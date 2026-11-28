@@ -1,5 +1,9 @@
 # Release Updates
 
+## Unreleased: a handoff being written no longer says it interrupts
+
+The Hand off button fills the composer with `@codex:1:handoff:@` and opens the list of successors. Since the interrupt hints (#2176), that draft showed `· Interrupt` on its chip until a successor was picked: with no successor yet it was read as a plain address of a busy Instance. A handoff written whole never showed the hint. A handoff still being written is now read as the command it will be, so the chip says nothing of interrupting. The two browser tests of the Hand off button had failed since #2176; browser tests run only before a stable, so the 4.15.0 stable train was the first to run them. Web only. Recovery is a CI-validated beta reverting this change.
+
 ## Unreleased: the Overview's briefings are written in the background, and are there when it opens
 
 A briefing was begun when its reader opened the Overview, so every opening after a page had changed showed "Today · being written…" for about a minute, and opening was what spent a Machine's quota (Daniel, 2026-11-29: "不能我每次打开一次就重写吧，这个要异步，要定期或者有个机制去写"). Nowledge Mem, Grok's automations, OpenClaw and ChatGPT Pulse all write on a clock, away from the reader, and show a finished result with its time; none writes on opening.
