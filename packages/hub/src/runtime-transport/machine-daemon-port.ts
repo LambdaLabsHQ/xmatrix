@@ -366,6 +366,17 @@ export class MachineDaemonRuntimeTransport {
   }
 
   /**
+   * The CLI version of the live socket on this route: null when no socket is
+   * open, "" when it named no version. Observation only (do-wake-observation.ts).
+   */
+  liveRouteClientVersion(identity: MachineDaemonRouteIdentity): string | null {
+    for (const [ws, session] of this.sockets.entries()) {
+      if (sameRouteIdentity(session.principal, identity) && isWebSocketOpen(ws)) return session.clientVersion ?? "";
+    }
+    return null;
+  }
+
+  /**
    * Close every edge-heartbeat daemon whose last answered heartbeat is older
    * than {@link MACHINE_DAEMON_EDGE_SILENCE_MS}. A clean close already reached
    * `handleClose`; this finds the socket that vanished without one. It runs on

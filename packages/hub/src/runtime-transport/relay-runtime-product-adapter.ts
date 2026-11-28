@@ -258,6 +258,19 @@ export class RelayRuntimeProductCallbackAdapter {
     return this.human.deliverToUser(userId, message);
   }
 
+  /** Which product socket family `socket` belongs to, for observation only. */
+  socketKind(socket: WebSocket): "human" | "agent" | "daemon" | "other" {
+    if (this.humanSockets.has(socket)) return "human";
+    if (this.agentInstanceSockets.has(socket)) return "agent";
+    if (this.machineDaemonSockets.has(socket)) return "daemon";
+    return "other";
+  }
+
+  /** The live daemon socket's CLI version on a route; null when none is open here. Observation only. */
+  machineDaemonRouteClientVersion(route: { ownerUserId: string; machineId: string; hostId: string }): string | null {
+    return this.machineDaemon.liveRouteClientVersion(route);
+  }
+
   liveAgentSessions(selection?: LiveAgentSessionSelection) {
     return liveAgentSessionSnapshots(this.agentInstance.liveSessions(), selection,
       (route) => this.machineDaemon.isRouteReachable(route));
