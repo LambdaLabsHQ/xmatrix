@@ -2,25 +2,43 @@
 
 Status: decided by Daniel on 2026-11-28 after five drawn drafts, and built: the
 Hub side (results, read state, the list of what waits on a person) and the Web
-view (`page-overview.tsx`, its lists in `page-overview-model.ts`). §1.1 was
-added the same day, from the first use on real data: 75 open requests, most of
-them weeks old, none of which said what it was about.
+view (`page-overview.tsx`, its lists in `page-overview-model.ts`). Its first
+day on real data changed it twice (§1.1, and what leads in §1): it listed 75
+open requests, most of them weeks old, none of which said what it was about,
+and nothing of what had changed.
 
 Pages are the Space's current state (`pages-and-conversations.md`). The
-Overview answers a different question for one person: **what do I have to do,
-and what happened while I was away?** It is the first entry of the Pages list
+Overview answers a different question for one person: **what changed while I
+was away, and what do I have to do?** It is the first entry of the Pages list
 and replaces "Recent changes", which listed the three pages that changed last
 with the first text each change added. That was an excerpt of edits: a fixed
 typo and a decision read alike.
 
+What changed comes first. The first build led with what waits on the reader
+and listed only results under "Happened", new since their last look. Results
+exist only from the release that began keeping them, and what is new is empty
+after one look, so on its first day the Overview showed no change at all beside
+75 requests: an approval list (Daniel, 2026-11-29). What changed must not
+depend on anything kept for it.
+
 ## 1. What it shows
 
-Two columns where the surface is wide enough for both, stacked under that and
-on a phone, under one strip (its name, how many things are left to handle, how
-many were handled on this visit):
+Two columns where the surface is wide enough for both, one under that and on a
+phone, under one strip (its name, how many things are left to handle, how many
+were handled on this visit):
 
-1. **Needs you**: everything that waits on this person in the Space, as one
-   list with the newest first.
+1. **Changed** (the wide column): every page whose head moved within the week,
+   the newest first, as one list under the day each stretch is from. A row is
+   the page's name, when it changed, and one line: what the change resulted in
+   where the Hub kept that for the page's head (§2), and otherwise the page's
+   own line saying how it stands. A page that changed since the reader last
+   looked carries a dot. The row opens the page. The list is read from the page
+   tree, which the app already holds, so a Space has a week of it on the day
+   the Overview arrives, and there is no range to pick and none that starts out
+   empty.
+2. **Needs you** (beside it; first in one column): what waits on this person
+   in the Space and was asked within the week, as one list with the newest
+   first.
    - Each open Norn request they hold (`ask`, `choose`, `confirm`), answered
      where it stands: an option, their own words, or declined.
    - Each conversation with a declared wait on them (`xmatrix send --wait`):
@@ -29,18 +47,16 @@ many were handled on this visit):
    A row is one sentence out of a conversation, and "merge it as in the
    picture above?" cannot be answered from the sentence. So each row says which
    conversation it is in, who asked and when, and **opens that conversation
-   beside the Overview at the request** (§1.1). A request asked without a
-   deadline never closes by itself, so the list can hold questions left for
-   weeks: the date tells them from today's, and Decline clears one from its
-   row.
-2. **Problems**: results of kind `problem` they have not handled. A problem is
+   beside the Overview at the request** (§1.1).
+
+   A request asked without a deadline never closes by itself, and one answered
+   by typing in the conversation instead of on its card stays open, so a person
+   can hold questions left for weeks. What was asked before the week is folded
+   under one line ("68 asked more than a week ago") that opens in place, and is
+   not counted as left: it does not stand in front of the week.
+3. **Problems**: results of kind `problem` they have not handled. A problem is
    handled by replying (the reply goes to the Agent that made the change, in a
    conversation about that section of the page) or by checking it off.
-3. **Happened**: the other results in the range. Nothing to do: once seen they
-   are not shown again in the default range. The range is chosen over this
-   list, the only one it governs: new since the reader last looked (the
-   default), today, yesterday, or the week. It is a segmented control, as
-   everywhere in the app, not a menu.
 
 What is handled stays where it stood as a receipt of what the reader did, for
 as long as they stay, so nothing moves from under their hands; it counts as
@@ -66,8 +82,9 @@ Everything on the Overview opens what it is about, and comes back.
   open. The conversation's ✕, Escape and Back close it and the board is as it
   was. On a phone the conversation is a screen over the Overview and Back
   returns to the Overview.
-- **A problem or a result** opens its page at its section. Back returns to the
-  Overview: the browser's on a desktop, the screen's on a phone.
+- **A changed page or a problem** opens its page, at the section its result is
+  in. Back returns to the Overview: the browser's on a desktop, the screen's on
+  a phone.
 
 It is not a page: it has no title line, no document, no summary sentence above
 the list. An earlier draft opened with two sentences about the situation; they
@@ -90,9 +107,9 @@ Results exist from the release that added them: earlier changes have none.
 
 ## 3. A person's place
 
-- `data.page_overview_reads`: how far a person has seen the Space's results.
-  The Web moves it forward to the newest result it showed when the person
-  leaves the Overview. "While you were away" is what came after it.
+- `data.page_overview_reads`: how far a person has seen the Space's changes.
+  The Web moves it forward to the newest change it showed when the person
+  leaves the Overview. What changed after it carries the dot.
 - `data.page_result_marks`: the results a person has handled, and the
   conversation they answered in when they replied. When that conversation is
   deleted the mark goes with it, and the result waits on them again.

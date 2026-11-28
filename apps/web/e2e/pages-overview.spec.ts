@@ -6,14 +6,15 @@ import { E2E_CHANNEL, E2E_DESKTOP_CONTEXT, E2E_MOBILE_CONTEXT, E2E_SPACE, instal
 
 /**
  * The Overview (docs/design/pages-overview.md): the Pages area's first entry and, on a desktop, where it
- * lands. What waits on the reader is answered where it stands, a problem is checked off, what merely
- * happened is read, and leaving records how far the reader has seen.
+ * lands. It lists the pages that changed in the week, the newest first; what waits on the reader is
+ * answered where it stands, a problem is checked off, and leaving records how far the reader has seen.
  */
 
-const page = (pageId: string, title: string, position: string) => ({ pageId, parentPageId: null, title, position,
-  accessMode: "open", headRevision: 3, agentSuggestOnly: false, canEdit: true, updatedAt: new Date().toISOString(),
-  publishedAt: null, summary: { text: `${title} stands`, revision: 3, at: new Date().toISOString() } });
 const ago = (minutes: number) => new Date(Date.now() - minutes * 60_000).toISOString();
+const page = (pageId: string, title: string, position: string, changed: { at?: string; head?: number } = {}) => ({ pageId,
+  parentPageId: null, title, position, accessMode: "open", headRevision: changed.head ?? 3, agentSuggestOnly: false, canEdit: true,
+  updatedAt: changed.at ?? ago(0), publishedAt: null,
+  summary: { text: `${title} stands`, revision: changed.head ?? 3, at: changed.at ?? ago(0) } });
 const result = (pageId: string, title: string, revision: number, kind: string, text: string, minutes: number, block?: string) => ({
   pageId, title, revision, kind, text, block: block ? { id: block.toLowerCase(), title: block } : null, createdAt: ago(minutes),
   authors: [{ kind: "agent", id: "i-1", label: "codex:2" }], conversationIds: [] });
@@ -34,6 +35,12 @@ const OVERVIEW = {
   ],
   handled: [],
 };
+/** Two pages changed since the reader last looked, one three days ago, and one not within the week. */
+const RELAY_CHANGED = ago(20);
+const PAGES = [page("p-relay", "Relay", "A", { at: RELAY_CHANGED, head: 9 }), page("p-plan", "Plan", "B", { at: ago(90), head: 4 }),
+  page("p-notes", "Notes", "C", { at: ago(60 * 24 * 3), head: 2 }), page("p-archive", "Archive", "D", { at: ago(60 * 24 * 9), head: 1 })];
+/** How far the reader has seen once they leave: the newest change the Overview showed them. */
+const THROUGH = [RELAY_CHANGED, OVERVIEW.results[0]!.createdAt].sort().at(-1)!;
 const REQUEST = { channelId: E2E_CHANNEL.id, messageId: "norn:r1abcdef:1", deliveredAt: ago(120), pageId: "p-plan", pageName: "Plan",
   card: { ref: "r1abcdef", verb: "choose", holder: "@Tester", holderUserId: "e2e-user", text: "Publish the changelog today?",
     about: null, context: null, options: ["Hold", "PublishNow"], by: null, asker: "claude:1", otherwise: null, delegatedBy: null } };
@@ -45,7 +52,7 @@ const OLD_REQUEST = { ...REQUEST, messageId: "norn:r0oldold:1", deliveredAt: ago
 async function stubOverview(browser: Page, options: { overview?: unknown; requests?: unknown[] } = {}) {
   await installWorkspaceStubs(browser, { spaces: [E2E_SPACE], channels: [E2E_CHANNEL, waiting] });
   await fixtureJson(browser, "page-tree", /\/api\/xmatrix\/spaces\/[^/]+\/pages(?:\?.*)?$/u,
-    { pages: [page("p-relay", "Relay", "A"), page("p-plan", "Plan", "B")] });
+    { pages: PAGES });
   await fixtureJson(browser, "page-overview", /\/api\/xmatrix\/spaces\/[^/]+\/pages\/overview$/u, options.overview ?? OVERVIEW,
     { method: "GET" });
   await fixtureJson(browser, "waiting-requests", /\/api\/xmatrix\/spaces\/[^/]+\/norn-requests$/u,
@@ -77,7 +84,7 @@ test.describe("on a desktop", () => {
     const row = tree.getByTestId("page-overview-row");
     await expect(row).toContainText("Overview");
     await expect(tree.getByTestId("page-overview-left")).toHaveText("3");
-    await expect(row).toContainText("2 need you · 1 problem");
+    await expect(row, "what changed leads: it is what the Overview is for").toContainText("2 changed · 2 need you · 1 problem");
     await expect(tree).not.toContainText("Recent changes");
     const [rowBox, pageBox] = await Promise.all([row.boundingBox(), tree.locator(".app-page-row").first().boundingBox()]);
     expect(rowBox!.height).toBeGreaterThanOrEqual(84);
@@ -85,19 +92,32 @@ test.describe("on a desktop", () => {
     expect(rowBox!.width, "it runs the list's width like any row").toBeCloseTo(pageBox!.width, 0);
     await expect(row).toHaveCSS("border-radius", "0px");
 
-    // The view is a board, not a page: no title line, no editor; what to handle beside what happened.
+    // The view is a board, not a page: no title line, no editor; what changed in the wide column, what waits beside it.
     const view = browser.getByTestId("pages-overview");
     await expect(view).toBeVisible();
     await expect(browser.getByTestId("page-editor")).toHaveCount(0);
     await expect(view.getByTestId("overview-left")).toHaveText("3to handle");
-    const [todo, happened] = await Promise.all([view.getByTestId("overview-todo").boundingBox(),
-      view.getByTestId("overview-happened").boundingBox()]);
-    expect(happened!.x, "what happened stands beside what to handle").toBeGreaterThan(todo!.x + todo!.width - 1);
+    const [todo, changed] = await Promise.all([view.getByTestId("overview-todo").boundingBox(),
+      view.getByTestId("overview-changed").boundingBox()]);
+    expect(todo!.x, "what waits stands beside what changed, which leads").toBeGreaterThan(changed!.x + changed!.width - 1);
+    expect(changed!.width, "what changed has the wider column").toBeGreaterThan(todo!.width);
+    expect(Math.abs(changed!.y - todo!.y), "the two columns start level").toBeLessThanOrEqual(1);
     await expect(view.getByTestId("overview-request")).toContainText("Publish the changelog today?");
     await expect(view.getByTestId("overview-wait")).toContainText("Which headline ships?");
     await expect(view.getByTestId("overview-problem")).toContainText("Import fails on files over 10 MB");
-    // Since the reader last looked: the old number is not listed until the range is the week.
-    await expect(view.getByTestId("overview-result")).toHaveText([/Search is on beta/u, /Pricing stays monthly/u]);
+    // What changed: every page whose head moved within the week, the newest first, under the day it changed.
+    // A page says what its change resulted in where the Hub kept that, and otherwise how it stands, in its own line.
+    const changes = view.getByTestId("overview-change");
+    await expect(changes).toHaveText([/Relay.*Search is on beta/u, /Plan.*Pricing stays monthly/u, /Notes.*Notes stands/u]);
+    await expect(view.getByTestId("overview-changed")).toContainText("Changed3");
+    await expect(view.getByTestId("overview-changed")).toContainText("2 since you last looked");
+    await expect(changes.nth(0)).toHaveAttribute("data-fresh", "true");
+    await expect(changes.nth(2), "it changed before they last looked").not.toHaveAttribute("data-fresh", "true");
+    const days = view.getByTestId("overview-day");
+    expect(await days.count(), "the list is one list, with the day each stretch is from").toBeGreaterThanOrEqual(2);
+    await expect(days.first()).toHaveText(/^(Today|Yesterday)$/u);
+    await expect(days.last()).toHaveText(/day, \w+ \d+$/u);
+    await expect(view.getByRole("tablist"), "there is no range to pick: nothing here starts out empty").toHaveCount(0);
     await browser.screenshot({ path: test.info().outputPath("overview-desktop.png") });
 
     // A request is answered on its own row, with the option as the program wrote it.
@@ -118,29 +138,19 @@ test.describe("on a desktop", () => {
     await expect(view.getByTestId("overview-strip")).toContainText("All caught up");
     await expect(view.getByTestId("overview-strip")).toContainText("3 handled");
 
-    // The range is a segmented control over what happened; the week has the older number too.
-    await expect(view.getByRole("tab", { name: "New", exact: true })).toHaveAttribute("aria-selected", "true");
-    const [tabs, column] = await Promise.all([view.getByRole("tablist").boundingBox(), view.getByTestId("overview-happened").boundingBox()]);
-    expect(tabs!.x + tabs!.width, "all four ranges stand inside the column").toBeLessThanOrEqual(column!.x + column!.width + 0.5);
-    expect(await view.getByRole("tablist").evaluate((track) => track.scrollWidth <= track.clientWidth), "none is cut off").toBe(true);
-    await view.getByRole("tab", { name: "Week", exact: true }).click();
-    await expect(view.getByTestId("overview-result")).toHaveCount(3);
-    await expect(view.getByTestId("overview-result").last()).toContainText("Sign-ups rose from 40 to 55");
-
     // Turning away from the tab records how far was seen, and what was new stays listed for the rest of the visit.
     const turn = (state: string) => browser.evaluate((visibility) => {
       Object.defineProperty(document, "visibilityState", { configurable: true, get: () => visibility });
       document.dispatchEvent(new Event("visibilitychange"));
     }, state);
     await turn("hidden");
-    await expect.poll(async () => await fixtureRequestBodies(browser, "overview-seen"))
-      .toEqual([{ through: OVERVIEW.results[0]!.createdAt }]);
+    await expect.poll(async () => await fixtureRequestBodies(browser, "overview-seen")).toEqual([{ through: THROUGH }]);
     await turn("visible");
-    await view.getByRole("tab", { name: "New", exact: true }).click();
-    await expect(view.getByTestId("overview-result")).toHaveCount(2);
+    await expect(changes).toHaveCount(3);
+    await expect(changes.nth(0)).toHaveAttribute("data-fresh", "true");
 
-    // A result opens its page at the section it is in. Leaving says nothing again: nothing newer was shown.
-    await view.getByTestId("overview-result").first().click();
+    // A changed page opens at the section its result is in. Leaving says nothing again: nothing newer was shown.
+    await changes.first().click();
     await expect(browser).toHaveURL(/page=p-relay/u);
     await expect(view).toHaveCount(0);
     expect(await fixtureRequestBodies(browser, "overview-seen")).toHaveLength(1);
@@ -148,17 +158,17 @@ test.describe("on a desktop", () => {
 
   test("leaving the Overview records how far its reader has seen", async ({ page: browser }) => {
     await openDesktopPages(browser);
-    await expect(browser.getByTestId("pages-overview").getByTestId("overview-result")).toHaveCount(2);
+    await expect(browser.getByTestId("pages-overview").getByTestId("overview-change")).toHaveCount(3);
     expect(await fixtureRequestBodies(browser, "overview-seen")).toHaveLength(0);
     await browser.getByTestId("page-tree").locator(".app-page-row-title").first().click();
-    await expect.poll(async () => await fixtureRequestBodies(browser, "overview-seen"))
-      .toEqual([{ through: OVERVIEW.results[0]!.createdAt }]);
+    await expect.poll(async () => await fixtureRequestBodies(browser, "overview-seen")).toEqual([{ through: THROUGH }]);
   });
 
-  test("with nothing left, the row shows a check and the board says so", async ({ page: browser }) => {
+  test("with nothing changed and nothing left, the row shows a check and the board says so", async ({ page: browser }) => {
     await browser.setViewportSize({ width: 1440, height: 900 });
     await installWorkspaceStubs(browser, { spaces: [E2E_SPACE], channels: [E2E_CHANNEL] });
-    await fixtureJson(browser, "page-tree", /\/api\/xmatrix\/spaces\/[^/]+\/pages(?:\?.*)?$/u, { pages: [page("p-relay", "Relay", "A")] });
+    await fixtureJson(browser, "page-tree", /\/api\/xmatrix\/spaces\/[^/]+\/pages(?:\?.*)?$/u,
+      { pages: [page("p-relay", "Relay", "A", { at: ago(60 * 24 * 9) })] });
     await browser.goto("/app", { waitUntil: "domcontentloaded" });
     await browser.getByRole("button", { name: "Pages", exact: true }).first().click();
     const row = browser.getByTestId("page-tree").getByTestId("page-overview-row");
@@ -168,7 +178,7 @@ test.describe("on a desktop", () => {
     const view = browser.getByTestId("pages-overview");
     await expect(view.getByTestId("overview-clear")).toContainText("Nothing left to handle.");
     await expect(view.getByTestId("overview-strip")).toContainText("All caught up");
-    await expect(view.getByTestId("overview-happened")).toContainText("Nothing in this range.");
+    await expect(view.getByTestId("overview-changed")).toContainText("No page changed this week.");
     // A page is still one click away, and the Overview's row gives the selection back.
     await browser.getByTestId("page-tree").locator(".app-page-row-title").first().click();
     await expect(browser).toHaveURL(/page=p-relay/u);
@@ -191,8 +201,15 @@ test.describe("what waits, opened", () => {
     // The Overview is named in the URL, as a page a desktop lands on is: what opens beside it has a place to come back to.
     await expect(browser).toHaveURL(/page=overview/u);
 
-    // The newest leads: the conversation's waiting message, today's request, then the one left for weeks.
+    // What was asked this week stands open, the newest first. What was asked before it is folded under one line,
+    // and is not counted as left: a question left for weeks does not stand in front of the week.
     const rows = view.locator("[data-testid='overview-request'], [data-testid='overview-wait']");
+    await expect(rows).toHaveCount(2);
+    await expect(view.getByTestId("overview-left")).toHaveText("3to handle");
+    const older = view.getByTestId("overview-older");
+    await expect(older).toHaveText("1 asked more than a week ago");
+    await expect(older).toHaveAttribute("aria-expanded", "false");
+    await older.click();
     await expect(rows).toHaveCount(3);
     await expect(rows.nth(0)).toContainText("Which headline ships?");
     await expect(rows.nth(1)).toContainText("Publish the changelog today?");
@@ -243,7 +260,7 @@ test.describe("what waits, opened", () => {
   test("a page opened from the Overview goes back to it", async ({ page: browser }) => {
     await openDesktopPages(browser);
     const view = browser.getByTestId("pages-overview");
-    await view.getByTestId("overview-result").first().click();
+    await view.getByTestId("overview-change").first().click();
     await expect(browser).toHaveURL(/page=p-relay/u);
     await expect(view).toHaveCount(0);
     await browser.goBack();
@@ -273,11 +290,11 @@ test.describe("on a phone", () => {
     await expect(view).toBeVisible();
     await expect(browser.locator(".app-mobile-bar-title")).toHaveText("Overview");
     await expect(view.getByTestId("overview-left")).toHaveText("3to handle");
-    // One column: what happened comes under what to handle.
-    const [todo, happened] = await Promise.all([view.getByTestId("overview-todo").boundingBox(),
-      view.getByTestId("overview-happened").boundingBox()]);
-    expect(happened!.y).toBeGreaterThan(todo!.y + todo!.height - 1);
-    expect(Math.abs(happened!.x - todo!.x)).toBeLessThanOrEqual(1);
+    // One column: what changed comes under what waits.
+    const [todo, changed] = await Promise.all([view.getByTestId("overview-todo").boundingBox(),
+      view.getByTestId("overview-changed").boundingBox()]);
+    expect(changed!.y).toBeGreaterThan(todo!.y + todo!.height - 1);
+    expect(Math.abs(changed!.x - todo!.x)).toBeLessThanOrEqual(1);
     await browser.screenshot({ path: test.info().outputPath("overview-phone.png") });
 
     // What waits opens as a screen over the Overview, and Back returns to the Overview where it stood.
@@ -291,7 +308,7 @@ test.describe("on a phone", () => {
     await expect(view.getByTestId("overview-left")).toHaveText("3to handle");
 
     // A page opened from the Overview goes back to the Overview, not to the list.
-    await view.getByTestId("overview-result").first().tap();
+    await view.getByTestId("overview-change").first().tap();
     await expect(browser.locator(".app-mobile-bar-title")).toHaveText("Relay");
     await browser.getByRole("button", { name: "Back to Overview" }).tap();
     await expect(view).toBeVisible();

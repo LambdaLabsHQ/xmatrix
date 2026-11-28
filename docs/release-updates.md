@@ -1,5 +1,15 @@
 # Release Updates
 
+## Unreleased: the Overview leads with the pages that changed this week, and what was asked before it is folded away
+
+On its first day the Overview showed no change at all. "Happened" listed only the results the Hub keeps, which exist from the release that began keeping them, and only those new since the reader's last look, which is empty after one look. Beside it stood every open request the reader held, 75 in one Space, most of them weeks old: what was meant to say what changed had become an approval list.
+
+The wide column is now **Changed**: every page whose head moved within the week, the newest first, under the day each stretch is from. A row is the page's name, when it changed, and one line: what the change resulted in where the Hub kept that for the page's head, and otherwise the page's own line saying how it stands. A page that changed since the reader last looked carries a dot. It is read from the page tree the app already holds, so a Space has a week of it at once; the range control is gone, and nothing starts out empty. The Overview's row in the Pages list says how many pages changed since the reader looked, before what waits.
+
+**Needs you** stands beside it (first in one column) and lists what was asked within the week. What was asked before it is folded under one line ("68 asked more than a week ago") that opens in place, and is not counted as left to handle.
+
+Web only. Recovery is a CI-validated beta reverting this change.
+
 ## Unreleased: the list of what waits on a person keeps the requests asked last
 
 `GET /api/spaces/:spaceId/norn-requests` (the Overview's "Needs you") read the open requests a person holds oldest first, bounded at 200. A request asked without a deadline stays open until it is answered, so a person can hold many: one Space had 75 on the Overview's first day, most of them weeks old. Past the bound, the ones cut off would have been the newest, the ones most likely to still matter. The list is now read newest first, so the bound keeps what was asked last. The Web already orders what it shows by when it was asked.
