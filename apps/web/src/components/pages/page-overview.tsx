@@ -4,17 +4,16 @@ import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { keepPreviousData, useQuery, useQueryClient } from "@tanstack/react-query";
 import { WEB_PROXY_ROUTES, type ChannelSnapshot, type PageLinkAnchor, type PageOverview, type PageResult,
   type PageResultKind, type PageSummary, type PageTreeAgent } from "@xmatrix/protocol";
-import { ArrowUp, Check, ChevronRight, CircleCheck, Flag, LayoutDashboard, LineChart, Loader2, PenLine, Rocket,
+import { ArrowUp, Check, ChevronRight, CircleCheck, FileText, Flag, LayoutDashboard, LineChart, Loader2, PenLine, Rocket,
   TriangleAlert, Wrench, X, type LucideIcon } from "lucide-react";
 
 import { ContentSkeleton, useEmptySurfaceSkeleton } from "@/components/dashboard/content-skeleton";
 import { Face } from "@/components/dashboard/face";
-import { mobileChatTimeLabel } from "@/components/dashboard/time-display";
+import { dateTimeFormat, mobileChatTimeLabel } from "@/components/dashboard/time-display";
 import { nornRequestMetadata, nornRequestWords, postNornRequest, takesWords,
   type NornRequestMetadata } from "@/components/dashboard/norn-request-card";
 import { actionClass } from "@/components/ui/action-tone";
 import { AnimatedIcon } from "@/components/ui/animated-icon";
-import { SegmentedTabs } from "@/components/ui/segmented-tabs";
 import { statusChipClass, statusInkClass } from "@/components/ui/status-tone";
 import { useAuth } from "@/lib/auth-context";
 import { pageApi, type WaitingRequest } from "@/lib/pages/page-client";
@@ -23,15 +22,15 @@ import { useXMatrixQueryFetch } from "@/lib/query/use-query-fetch";
 import { userErrorMessage } from "@/lib/user-facing-error";
 import { cn } from "@/lib/utils";
 import { commentBody, commentTaker } from "./page-comment";
-import { OVERVIEW_RANGE_LABEL, OVERVIEW_RANGES, OVERVIEW_TITLE, overviewAttentionKey, overviewKept, overviewLists, overviewNeeds,
-  overviewSeenThrough, overviewTreeKey, overviewWaits, resultAgent, resultKey, type OverviewHandled, type OverviewNeed,
-  type OverviewRange } from "./page-overview-model";
+import { OVERVIEW_TITLE, overviewAttentionKey, overviewChanges, overviewKept, overviewLists, overviewNeeds, overviewNeedsByAge,
+  overviewSeenThrough, overviewTreeKey, overviewWaits, resultAgent, resultKey, type OverviewChange, type OverviewHandled,
+  type OverviewNeed } from "./page-overview-model";
 
 /**
- * The Overview (docs/design/pages-overview.md): what the reader has to handle
- * in this Space and what happened while they were away, in place of a page.
- * It is a board, not a document: a strip of controls, then what to handle
- * beside what happened, every item handled where it stands.
+ * The Overview (docs/design/pages-overview.md): what changed in this Space
+ * while the reader was away, and what they have to handle, in place of a page.
+ * It is a board, not a document: a strip, then the pages that changed beside
+ * what waits on the reader, every item handled where it stands.
  */
 
 export interface PageOverviewProps {
@@ -85,11 +84,16 @@ export function useWaitingRequests(spaceId: string | null, token: string, channe
   });
 }
 
-/** How many things the reader has left to handle: what waits on them, and the problems they have not dealt with. */
-export function overviewLeft(overview: PageOverview | undefined, requests: readonly WaitingRequest[] | undefined,
-  channels: readonly ChannelSnapshot[], now: Date): { needs: number; problems: number } {
-  return { needs: (requests?.length ?? 0) + overviewWaits(channels, requests ?? []).length,
-    problems: overview ? overviewLists(overview, "away", now).problems.length : 0 };
+/**
+ * What the Overview holds for the reader, as its row in the list counts it: the pages that changed since they
+ * last looked, what was asked of them within the week, and the problems they have not dealt with.
+ */
+export function overviewLeft(overview: PageOverview, requests: readonly WaitingRequest[], channels: readonly ChannelSnapshot[],
+  pages: readonly PageSummary[], now: Date): { changed: number; needs: number; problems: number } {
+  const asked = requests.map((item) => ({ deliveredAt: item.deliveredAt, card: { ref: item.messageId } }));
+  return { changed: overviewChanges(pages, overview, now).filter((change) => change.fresh).length,
+    needs: overviewNeedsByAge(overviewNeeds(asked, overviewWaits(channels, requests)), now).recent.length,
+    problems: overviewLists(overview).problems.length };
 }
 
 const KIND: Record<PageResultKind, { icon: LucideIcon; word: string; ink: string }> = {
@@ -100,8 +104,10 @@ const KIND: Record<PageResultKind, { icon: LucideIcon; word: string; ink: string
   problem: { icon: TriangleAlert, word: "Problem", ink: "text-destructive" },
 };
 
-/** A range as its tab names it: short enough that the four stand in the narrow column beside what to handle. */
-const RANGE_TAB: Record<OverviewRange, string> = { away: "New", today: "Today", yesterday: "Yesterday", week: "Week" };
+/** The day a group of changes is from, as its label says it. */
+const dayLabel = (change: OverviewChange<PageSummary>) => change.daysAgo === 0 ? "Today" : change.daysAgo === 1 ? "Yesterday"
+  : dateTimeFormat(undefined, { weekday: "long", month: "short", day: "numeric" }).format(new Date(change.at));
+const clock = (at: string) => dateTimeFormat(undefined, { hour: "2-digit", minute: "2-digit", hour12: false }).format(new Date(at));
 
 const harnessOf = (address: string) => address.split(":")[0]!;
 type Need = OverviewNeed<Omit<WaitingRequest, "card"> & { card: NornRequestMetadata }, ChannelSnapshot>;
@@ -373,10 +379,10 @@ export function PageOverviewView({ spaceId, token, layout, pages, agentsOnPages,
     return stood && stood.seenAt !== read.seenAt ? { ...read, seenAt: stood.seenAt } : read;
   }, [overviewQuery.data, stood]);
   const requests = requestsQuery.data ?? NO_REQUESTS;
-  const [range, setRange] = useState<OverviewRange>("away");
   // The reader's day does not move while they look: the lists keep their order under their hands.
   const [now] = useState(() => new Date());
-  const lists = useMemo(() => overviewLists(overview, range, now), [overview, range, now]);
+  const lists = useMemo(() => overviewLists(overview), [overview]);
+  const changes = useMemo(() => overviewChanges(pages, overview, now), [pages, overview, now]);
   const waits = useMemo(() => overviewWaits(channels, requests), [channels, requests]);
   const cards = useMemo(() => requests.flatMap((item) => {
     const card = nornRequestMetadata({ nornRequest: item.card });
@@ -385,7 +391,11 @@ export function PageOverviewView({ spaceId, token, layout, pages, agentsOnPages,
   const needed = useWorked<Need>(useMemo(() => overviewNeeds(cards, waits), [cards, waits]), needKey);
   const problems = useWorked(lists.problems, resultKey);
   const handled = needed.handled.size + problems.handled.size;
-  const needs = needed.left;
+  // What was asked before the week does not stand in front of it: it is folded under one line until asked for.
+  const { recent, older } = useMemo(() => overviewNeedsByAge(needed.rows, now), [needed.rows, now]);
+  const [showOlder, setShowOlder] = useState(false);
+  const open_ = (rows: readonly Need[]) => rows.filter((need) => !needed.handled.has(need.key)).length;
+  const needs = open_(recent);
   const left = needs + problems.left;
   // A conversation opens beside the Overview once this client holds it: one outside the loaded list is read first.
   const open = (conversationId: string, at?: { messageId: string; sequence?: number }) => {
@@ -407,8 +417,11 @@ export function PageOverviewView({ spaceId, token, layout, pages, agentsOnPages,
 
   // Leaving the Overview, or the tab it is in, moves how far the reader has seen to the newest result it showed.
   const read = overviewQuery.data;
-  const shown = useRef<PageOverview | undefined>(read);
-  useEffect(() => { shown.current = read; }, [read]);
+  const newest = changes[0]?.at;
+  const shown = useRef<{ seenAt: string | null; results: Array<{ createdAt: string }> } | undefined>(undefined);
+  useEffect(() => {
+    shown.current = read ? { seenAt: read.seenAt, results: [...read.results, ...(newest ? [{ createdAt: newest }] : [])] } : undefined;
+  }, [read, newest]);
   useEffect(() => {
     let marked: string | null = null;
     const mark = () => {
@@ -453,6 +466,28 @@ export function PageOverviewView({ spaceId, token, layout, pages, agentsOnPages,
     refresh();
   };
 
+  const needRow = (need: Need) => {
+    const done = needed.handled.get(need.key);
+    if (done) return <Receipt key={need.key}>{done.receipt}</Receipt>;
+    if (need.kind === "request") {
+      const { card, channelId, messageId, pageName } = need.request;
+      return <RequestRow key={need.key} request={card} channelId={channelId} at={need.at}
+        where={conversation(channelId)?.name ?? pageName} open={isOpen(need, channelId)}
+        token={token} userId={userId} onOpen={() => openNeed(need, channelId, { messageId })}
+        onSettled={(receipt) => { needed.handle(need, receipt); refresh(); }} />;
+    }
+    const { channel } = need;
+    const waiting = channel.attention;
+    return <WaitRow key={need.key} channel={channel} at={need.at} open={isOpen(need, channel.id)}
+      onOpen={() => openNeed(need, channel.id, waiting?.lastMessageId
+        ? { messageId: waiting.lastMessageId, sequence: waiting.lastMessageSequence } : undefined)}
+      onDone={() => { needed.handle(need, <>Marked <Strong>{channel.name}</Strong> done</>); onMarkDone(channel.id); }}
+      onReply={async (body) => {
+        if (await onSend(channel, body) === null) throw new Error("The message was not confirmed");
+        needed.handle(need, <>You replied in <Strong>{channel.name}</Strong></>);
+        onMarkDone(channel.id);
+      }} />;
+  };
   const loading = overviewQuery.isLoading || requestsQuery.isLoading;
   const skeleton = useEmptySurfaceSkeleton(loading);
   // A problem answered on this visit stands as its receipt above; it is in motion from the next visit on.
@@ -462,31 +497,18 @@ export function PageOverviewView({ spaceId, token, layout, pages, agentsOnPages,
       {skeleton && <ContentSkeleton label="Loading overview" lines={5} className="mt-4" />}
       {needed.rows.length > 0 && (
         <section>
-          <Heading title="Needs you" count={needs} tone={needs > 0 ? "attention" : undefined} note="newest first" />
-          <div className="app-paper-card app-ask-card w-full p-1.5" data-ask-card="open">
-            {needed.rows.map((need) => {
-              const done = needed.handled.get(need.key);
-              if (done) return <Receipt key={need.key}>{done.receipt}</Receipt>;
-              if (need.kind === "request") {
-                const { card, channelId, messageId, pageName } = need.request;
-                return <RequestRow key={need.key} request={card} channelId={channelId} at={need.at}
-                  where={conversation(channelId)?.name ?? pageName} open={isOpen(need, channelId)}
-                  token={token} userId={userId} onOpen={() => openNeed(need, channelId, { messageId })}
-                  onSettled={(receipt) => { needed.handle(need, receipt); refresh(); }} />;
-              }
-              const { channel } = need;
-              const waiting = channel.attention;
-              return <WaitRow key={need.key} channel={channel} at={need.at} open={isOpen(need, channel.id)}
-                onOpen={() => openNeed(need, channel.id, waiting?.lastMessageId
-                  ? { messageId: waiting.lastMessageId, sequence: waiting.lastMessageSequence } : undefined)}
-                onDone={() => { needed.handle(need, <>Marked <Strong>{channel.name}</Strong> done</>); onMarkDone(channel.id); }}
-                onReply={async (body) => {
-                  if (await onSend(channel, body) === null) throw new Error("The message was not confirmed");
-                  needed.handle(need, <>You replied in <Strong>{channel.name}</Strong></>);
-                  onMarkDone(channel.id);
-                }} />;
-            })}
-          </div>
+          <Heading title="Needs you" count={needs} tone={needs > 0 ? "attention" : undefined} note="asked this week" />
+          {recent.length > 0 && (
+            <div className="app-paper-card app-ask-card w-full p-1.5" data-ask-card="open">{recent.map(needRow)}</div>
+          )}
+          {older.length > 0 && (
+            <button type="button" aria-expanded={showOlder} onClick={() => setShowOlder((shown) => !shown)} data-testid="overview-older"
+              className="mt-1.5 flex w-full items-center gap-1.5 rounded-lg px-3 py-1.5 text-left text-[13px] text-muted-foreground hover:bg-foreground/[0.045]">
+              <ChevronRight className={cn("size-4 shrink-0 transition-transform", showOlder && "rotate-90")} aria-hidden="true" />
+              {open_(older)} asked more than a week ago
+            </button>
+          )}
+          {showOlder && older.length > 0 && <div className="mt-1 rounded-2xl bg-foreground/[0.04] p-1.5">{older.map(needRow)}</div>}
         </section>
       )}
       {problems.rows.length > 0 && (
@@ -527,28 +549,38 @@ export function PageOverviewView({ spaceId, token, layout, pages, agentsOnPages,
       )}
     </div>
   );
-  const happened = (
-    <section className="min-w-0" data-testid="overview-happened">
-      <Heading title="Happened" count={lists.happened.length} note="nothing to do" />
-      <SegmentedTabs label="Time range" value={range} onChange={setRange} className="mb-2"
-        items={OVERVIEW_RANGES.map((key) => ({ key, label: RANGE_TAB[key], title: OVERVIEW_RANGE_LABEL[key] }))} />
-      <div className="-mx-2">
-        {lists.happened.map((result) => (
-          <button key={resultKey(result)} type="button" onClick={() => onOpenSection(result.pageId, result.block?.id ?? null)}
-            title={`${KIND[result.kind].word} · ${result.title}${result.block ? ` › ${result.block.title}` : ""}`}
-            className="grid w-full grid-cols-[1.5rem_minmax(0,1fr)_auto] items-start rounded-[10px] px-2 py-1.5 text-left hover:bg-foreground/[0.045]"
-            data-testid="overview-result">
-            <ResultIcon kind={result.kind} className="size-[15px]" />
-            <span className="line-clamp-2 text-sm leading-normal">{result.text}</span>
-            <span className="pl-2.5 text-[12.5px] leading-[21px] text-muted-foreground tabular-nums">{mobileChatTimeLabel(result.createdAt)}</span>
+  const fresh = changes.filter((change) => change.fresh).length;
+  const changed = (
+    <section className="min-w-0" data-testid="overview-changed">
+      <Heading title="Changed" count={changes.length} note={fresh > 0 ? `${fresh} since you last looked` : "this week"} />
+      {skeleton && changes.length === 0 && <ContentSkeleton label="Loading what changed" lines={6} className="mt-2" />}
+      {changes.map((change, index) => (
+        <div key={change.page.pageId}>
+          {/* One list, the newest first, with the day each stretch is from. */}
+          {change.daysAgo !== changes[index - 1]?.daysAgo && (
+            <h3 className="mt-3 mb-1 text-[12.5px] font-bold text-muted-foreground first:mt-0" data-testid="overview-day">{dayLabel(change)}</h3>
+          )}
+          <button type="button" onClick={() => onOpenSection(change.page.pageId, change.result?.block?.id ?? null)}
+            className="-mx-2 grid w-[calc(100%+1rem)] grid-cols-[1.5rem_minmax(0,1fr)_auto] items-start rounded-[10px] px-2 py-1.5 text-left hover:bg-foreground/[0.045]"
+            data-testid="overview-change" data-fresh={change.fresh || undefined}>
+            {change.result ? <ResultIcon kind={change.result.kind} className="size-[15px]" />
+              : <FileText className="mt-[3px] size-[15px] shrink-0 text-muted-foreground" aria-hidden="true" />}
+            <span className="min-w-0">
+              <span className="flex min-w-0 items-center gap-1.5 text-sm font-semibold">
+                <span className="truncate">{change.page.title}</span>
+                {change.fresh && <span aria-label="Changed since you last looked" className="page-new-dot shrink-0" />}
+              </span>
+              {/* What the change resulted in, where the Hub kept that; otherwise how the page stands, in its own line. */}
+              <span className="line-clamp-2 text-[13.5px] leading-snug text-muted-foreground">
+                {change.result?.text ?? change.page.summary?.text}
+              </span>
+            </span>
+            <span className="pl-2.5 text-[12.5px] leading-[21px] text-muted-foreground tabular-nums">{clock(change.at)}</span>
           </button>
-        ))}
-      </div>
-      {skeleton && overviewQuery.isLoading && <ContentSkeleton label="Loading what happened" lines={4} className="mt-2" />}
-      {!overviewQuery.isLoading && lists.happened.length === 0 && (
-        <p className="px-0.5 py-2 text-sm text-muted-foreground">
-          {range === "away" && overview.seenAt ? "Nothing new since you last looked." : "Nothing in this range."}
-        </p>
+        </div>
+      ))}
+      {!skeleton && changes.length === 0 && (
+        <p className="px-0.5 py-2 text-sm text-muted-foreground">No page changed this week.</p>
       )}
     </section>
   );
@@ -591,12 +623,13 @@ export function PageOverviewView({ spaceId, token, layout, pages, agentsOnPages,
       )}
       <div className={phone ? "app-mobile-page-article min-h-0 min-w-0 flex-1 overflow-y-auto px-6 pb-32"
         : "app-page-article @container min-h-0 min-w-0 flex-1 overflow-y-auto px-6 pb-24 lg:px-12"}>
-        {/* Two columns where the surface has the width for both; under that, one, as on a phone. */}
+        {/* Where the surface has the width for both, what changed takes the wide column and what waits stands
+            beside it. Under that width, and on a phone, it is one column: what waits, then what changed. */}
         <div className={cn("mx-auto w-full max-w-[1040px]", !phone
-          && "items-start gap-x-9 @[760px]:grid @[760px]:grid-cols-[minmax(0,1.55fr)_minmax(0,1fr)]")}>
+          && "items-start gap-x-9 @[760px]:grid @[760px]:grid-flow-dense @[760px]:grid-cols-[minmax(0,1.55fr)_minmax(0,1fr)]")}>
           {phone && <div className="flex h-10 items-center">{strip}</div>}
-          {todo}
-          {happened}
+          <div className="min-w-0 @[760px]:col-start-2">{todo}</div>
+          <div className="min-w-0 @[760px]:col-start-1">{changed}</div>
         </div>
       </div>
     </div>
