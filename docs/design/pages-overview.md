@@ -180,7 +180,8 @@ is written (`page-briefing.ts`):
   a Space's Overview, with the time zone their days begin and end in (their Web
   says it with every asking). One who has not opened it for the week it covers
   is no longer written for, until they open it again: a briefing spends its
-  writer's quota.
+  writer's quota. Those already briefed when this shipped were made readers
+  by the migration, from the days their briefings were of.
 - **What makes them due**: a page of the Space changed and was left, which is
   when its summary execution answers (`page-summary-answer.ts`). Every reader
   who is not already due becomes due five minutes later, so what was changed

@@ -11,7 +11,7 @@ Briefings are now written by the Hub in the background for those who read the Ov
 - **Opening the Overview writes nothing**, except a reader's very first briefing of a day. It shows what is written, today's with "as of 10:05"; when the pages have moved on since, the new one takes its place once the Hub has written it.
 - A person who has not opened the Overview for the week it covers is no longer written for, until they open it again.
 
-Asking for a briefing reads which revisions changed and no page text; the text is read only when one is written. `data.page_briefing_readers` (migration 0281) holds each reader's time zone, when they last opened the Overview, and when their briefings are next due. `POST …/overview/briefing` takes `timeZone`, answers a written briefing with `writtenAt`, and marks one the pages have moved past as `behind`; `earlier` is gone.
+Asking for a briefing reads which revisions changed and no page text; the text is read only when one is written. `data.page_briefing_readers` (migration 0281) holds each reader's time zone, when they last opened the Overview, and when their briefings are next due. The migration makes whoever was already briefed a reader, due at once, so they are written for before they next open the Overview. `POST …/overview/briefing` takes `timeZone`, answers a written briefing with `writtenAt`, and marks one the pages have moved past as `behind`; `earlier` is gone.
 
 Hub and Web. Recovery is a CI-validated beta reverting this change; the new table is expand-only and stays.
 

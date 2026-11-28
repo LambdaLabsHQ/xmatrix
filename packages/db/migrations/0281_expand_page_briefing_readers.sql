@@ -21,3 +21,17 @@ CREATE TABLE data.page_briefing_readers (
 
 -- The minute pass reads who is due across the Spaces of a shard: only those rows are indexed.
 CREATE INDEX page_briefing_readers_due_idx ON data.page_briefing_readers (due_at) WHERE due_at IS NOT NULL;
+
+-- Whoever was already briefed reads the Overview, and is written for from the start: a kept briefing names
+-- its reader and the day it was of. A day beginning on a whole hour of UTC gives their clock as a fixed
+-- zone (`Etc/GMT-8` is eight hours east); their Web names the real one the next time they open the
+-- Overview. They are due at once.
+INSERT INTO data.page_briefing_readers (space_id, user_id, time_zone, opened_at, due_at)
+SELECT DISTINCT ON (b.space_id, b.reader_user_id) b.space_id, b.reader_user_id,
+  CASE WHEN h.hour = 0 THEN 'UTC' WHEN h.hour > 12 THEN 'Etc/GMT-' || (24 - h.hour) ELSE 'Etc/GMT+' || h.hour END,
+  b.updated_at, now()
+FROM data.page_briefings b
+CROSS JOIN LATERAL (SELECT extract(hour FROM b.stretch_from AT TIME ZONE 'UTC')::int AS hour) h
+WHERE b.stretch_to - b.stretch_from = interval '24 hours'
+  AND date_trunc('hour', b.stretch_from) = b.stretch_from
+ORDER BY b.space_id, b.reader_user_id, b.updated_at DESC;
