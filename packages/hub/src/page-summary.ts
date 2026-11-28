@@ -66,10 +66,14 @@ export function pageSummaryAnswer(text: string): { line: string; result: { kind:
 const CHANGED_MAX_CODE_UNITS = 24_000;
 
 /** What a change did to a page, as the lines it added (+) and took out (-), in the page's order. */
+export function pageChangeLines(before: string, after: string): string {
+  return pageLineDiff(before, after).flatMap((part) => part.kind === "same" ? []
+    : part.lines.filter((line) => line.trim()).map((line) => `${part.kind === "added" ? "+" : "-"} ${line}`)).join("\n");
+}
+
+/** A change as a page's summary execution is shown it: as much of it as leaves the page itself room. */
 export function pageSummaryChange(before: string, after: string): string {
-  const lines = pageLineDiff(before, after).flatMap((part) => part.kind === "same" ? []
-    : part.lines.filter((line) => line.trim()).map((line) => `${part.kind === "added" ? "+" : "-"} ${line}`));
-  return sliceCodeUnitsSafe(lines.join("\n"), CHANGED_MAX_CODE_UNITS);
+  return sliceCodeUnitsSafe(pageChangeLines(before, after), CHANGED_MAX_CODE_UNITS);
 }
 
 /**

@@ -1,0 +1,212 @@
+"use client";
+
+import { useMemo, useState, type ReactNode } from "react";
+import { useQuery } from "@tanstack/react-query";
+import type { PageBriefing, PageBriefingPage, PageBriefingRead, PageBriefingTone, PageSummary } from "@xmatrix/protocol";
+import { ChevronRight, FileText } from "lucide-react";
+
+import { ContentSkeleton } from "@/components/dashboard/content-skeleton";
+import { dateTimeFormat } from "@/components/dashboard/time-display";
+import { statusChipClass, statusInkClass } from "@/components/ui/status-tone";
+import { useAuth } from "@/lib/auth-context";
+import { pageApi } from "@/lib/pages/page-client";
+import { xmatrixQueryKeys } from "@/lib/query/query-keys";
+import { cn } from "@/lib/utils";
+import { overviewDays, type OverviewDay } from "./page-overview-model";
+
+/**
+ * What changed, as it is told (docs/design/pages-overview.md §1): one briefing for each of the reader's days,
+ * today first, written by an Agent's harness from that day's changes the way a chief of staff reports to
+ * whoever runs the Space. The words are the writer's own; the parts are named, so they are drawn as a board:
+ * a band for what the day comes to, a block for each thing told at length with how it weighs and the figures
+ * that carry it, a line for each smaller thing, and what waits on the reader set apart. A page it draws on
+ * is a chip that opens it. A day's briefing is written when it is first asked for and kept, so today's and
+ * yesterday's are asked for as the Overview opens and an earlier day's when its line is opened.
+ */
+
+const dayName = (day: OverviewDay) => day.daysAgo === 0 ? "Today" : day.daysAgo === 1 ? "Yesterday"
+  : dateTimeFormat(undefined, { weekday: "long", month: "short", day: "numeric" }).format(new Date(day.from));
+
+/** How a thing weighs, as the bar beside it says it. */
+const TONE: Record<PageBriefingTone, { ink: string; word: string }> = {
+  risk: { ink: "text-destructive", word: "At risk" },
+  shift: { ink: statusInkClass("attention"), word: "Changed course" },
+  win: { ink: "text-[oklch(0.5_0.12_155)]", word: "Good news" },
+  note: { ink: "text-muted-foreground", word: "Worth knowing" },
+};
+
+/** The pages a part draws on, each a chip that opens its page; one the reader's tree does not hold is not drawn. */
+function PageChips({ ids, title, onOpen }: { ids: readonly string[]; title: (pageId: string) => string | null;
+  onOpen: (pageId: string) => void }) {
+  const known = ids.flatMap((pageId) => { const name = title(pageId); return name ? [{ pageId, name }] : []; });
+  if (known.length === 0) return null;
+  return (
+    <span className="flex min-w-0 flex-wrap gap-1.5">
+      {known.map(({ pageId, name }) => (
+        <button key={pageId} type="button" onClick={() => onOpen(pageId)} data-testid="overview-briefing-page"
+          className="inline-flex max-w-full items-center gap-1 rounded-full bg-foreground/[0.06] px-2 py-0.5 text-[12.5px] text-muted-foreground hover:bg-foreground/[0.1] hover:text-foreground">
+          <FileText className="size-3 shrink-0" aria-hidden="true" /><span className="truncate">{name}</span>
+        </button>
+      ))}
+    </span>
+  );
+}
+
+function Briefing({ briefing, title, onOpen }: { briefing: PageBriefing; title: (pageId: string) => string | null;
+  onOpen: (pageId: string) => void }) {
+  const chips = (ids: readonly string[]) => <PageChips ids={ids} title={title} onOpen={onOpen} />;
+  return (
+    <div className="flex min-w-0 flex-col gap-3" data-testid="overview-briefing-body">
+      {briefing.lead && (
+        <p className="rounded-2xl bg-foreground/[0.045] px-4 py-3 text-[15.5px] leading-relaxed font-medium [overflow-wrap:anywhere]"
+          data-testid="overview-briefing-lead">{briefing.lead}</p>
+      )}
+      {briefing.items.map((item, index) => (
+        <article key={index} className="flex min-w-0 gap-3" data-testid="overview-briefing-item" data-tone={item.tone}>
+          <span className={cn("w-[3px] shrink-0 self-stretch rounded-full bg-current", TONE[item.tone].ink)} role="img"
+            aria-label={TONE[item.tone].word} />
+          <div className="min-w-0 flex-1">
+            <div className="flex min-w-0 flex-wrap items-center gap-x-2 gap-y-1">
+              <h3 className="min-w-0 text-[15px] font-extrabold tracking-tight [overflow-wrap:anywhere]">{item.topic}</h3>
+              {item.figures.map((figure) => (
+                <span key={figure} className="rounded-full bg-foreground/[0.07] px-2 py-0.5 text-[12px] font-bold whitespace-nowrap tabular-nums"
+                  data-testid="overview-briefing-figure">{figure}</span>
+              ))}
+            </div>
+            {item.body.split(/\n{2,}/u).map((paragraph, at) => (
+              <p key={at} className="mt-1 text-[14.5px] leading-relaxed [overflow-wrap:anywhere]">{paragraph}</p>
+            ))}
+            <div className="mt-1.5">{chips(item.pages)}</div>
+          </div>
+        </article>
+      ))}
+      {briefing.notes.length > 0 && (
+        <ul className="min-w-0 divide-y divide-foreground/10" data-testid="overview-briefing-notes">
+          {briefing.notes.map((note, index) => (
+            <li key={index} className="flex min-w-0 flex-wrap items-baseline gap-x-2 gap-y-1 py-1.5 text-[14px] leading-snug">
+              {note.label && <b className="shrink-0 font-bold">{note.label}</b>}
+              <span className="min-w-0 flex-1 basis-64 [overflow-wrap:anywhere]">{note.text}</span>
+              {chips(note.pages)}
+            </li>
+          ))}
+        </ul>
+      )}
+      {briefing.calls.length > 0 && (
+        <div className="app-paper-card app-ask-card w-full px-4 py-3" data-ask-card="open" data-testid="overview-briefing-calls">
+          <h3 className={cn("mb-1 text-[13px] font-extrabold tracking-tight", statusInkClass("attention"))}>Your call</h3>
+          <ul className="min-w-0 divide-y divide-foreground/10">
+            {briefing.calls.map((call, index) => (
+              <li key={index} className="min-w-0 py-2 first:pt-1 last:pb-0">
+                <div className="flex min-w-0 flex-wrap items-center gap-2">
+                  <b className="min-w-0 text-[15px] font-bold [overflow-wrap:anywhere]">{call.title}</b>
+                  <span className={statusChipClass(call.urgency === "now" ? "attention" : "settled")}>{call.urgency === "now" ? "Now" : "Soon"}</span>
+                </div>
+                {call.text && <p className="mt-0.5 text-[14px] leading-relaxed [overflow-wrap:anywhere]">{call.text}</p>}
+                <div className="mt-1.5">{chips(call.pages)}</div>
+              </li>
+            ))}
+          </ul>
+        </div>
+      )}
+    </div>
+  );
+}
+
+/** The pages a briefing was written from, each opening its page. */
+function BriefingPages({ pages, onOpen }: { pages: readonly PageBriefingPage[]; onOpen: (pageId: string) => void }) {
+  const [open, setOpen] = useState(false);
+  if (pages.length === 0) return null;
+  return (
+    <div className="mt-2">
+      <button type="button" aria-expanded={open} onClick={() => setOpen((shown) => !shown)} data-testid="overview-briefing-pages"
+        className="-ml-1 flex items-center gap-1 rounded-md px-1 py-0.5 text-[12.5px] text-muted-foreground hover:bg-foreground/[0.045]">
+        <ChevronRight className={cn("size-3.5 transition-transform", open && "rotate-90")} aria-hidden="true" />
+        Written from {pages.length} {pages.length === 1 ? "page" : "pages"} that changed
+      </button>
+      {open && (
+        <ul className="mt-1 columns-2 gap-x-6 text-[13px] max-md:columns-1">
+          {pages.map((page) => (
+            <li key={page.pageId} className="break-inside-avoid">
+              <button type="button" onClick={() => onOpen(page.pageId)}
+                className="flex w-full min-w-0 items-center gap-1.5 rounded-md px-1 py-0.5 text-left hover:bg-foreground/[0.045]">
+                <FileText className="size-3.5 shrink-0 text-muted-foreground" aria-hidden="true" />
+                <span className="truncate">{page.title}</span>
+              </button>
+            </li>
+          ))}
+        </ul>
+      )}
+    </div>
+  );
+}
+
+function DayBriefing({ day, open, onToggle, spaceId, token, title, onOpen }: { day: OverviewDay; open: boolean; onToggle: () => void;
+  spaceId: string; token: string; title: (pageId: string) => string | null; onOpen: (pageId: string) => void }) {
+  const { user } = useAuth();
+  const read = useQuery<PageBriefingRead>({
+    queryKey: xmatrixQueryKeys.domain({ userId: user?.id ?? "anonymous" }, "page-briefing", [spaceId, day.from]),
+    enabled: open && Boolean(spaceId && token && user?.id),
+    // A day is asked for once a visit: what was written is kept by the Hub, and a day that moved on is written again.
+    staleTime: Number.POSITIVE_INFINITY, refetchOnMount: "always",
+    // The reader waits for one being written: it is asked for again until it is there.
+    refetchInterval: (query) => query.state.data?.state === "writing" ? 4_000 : false,
+    queryFn: ({ signal }) => pageApi.briefing(spaceId, token,
+      { from: day.from, to: day.to, offsetMinutes: -new Date().getTimezoneOffset() }, signal),
+  });
+  const data = read.data;
+  const shown = data?.state === "written" ? data.briefing : data && data.state !== "none" ? data.earlier : undefined;
+  const pages = data?.state === "written" ? data.briefing.pages : data && data.state !== "none" ? data.pages : [];
+  let waiting: ReactNode = null;
+  if (!data) waiting = <ContentSkeleton label={`Loading the briefing of ${dayName(day)}`} lines={5} />;
+  else if (data.state === "none") {
+    waiting = <p className="text-sm text-muted-foreground">{day.daysAgo === 0 ? "Nothing has changed yet today." : "Nothing changed."}</p>;
+  } else if (data.state === "writing" && !shown) waiting = <ContentSkeleton label={`Writing the briefing of ${dayName(day)}`} lines={6} />;
+  else if (data.state === "unwritten" && !shown) {
+    waiting = (
+      <p className="text-sm text-muted-foreground">
+        This day&apos;s briefing could not be written just now: no Agent&apos;s machine took it, or the one that did failed.
+        It is tried again later.
+      </p>
+    );
+  }
+  return (
+    <section className="border-b border-foreground/10 py-3 last:border-b-0" data-testid="overview-briefing" data-day={day.key}
+      data-state={data?.state ?? (open ? "loading" : "closed")}>
+      <button type="button" aria-expanded={open} onClick={onToggle}
+        className="-mx-1 flex w-[calc(100%+0.5rem)] items-center gap-1.5 rounded-md px-1 py-0.5 text-left hover:bg-foreground/[0.045]">
+        <ChevronRight className={cn("size-4 shrink-0 text-muted-foreground transition-transform", open && "rotate-90")} aria-hidden="true" />
+        <h2 className="text-[15px] font-extrabold tracking-tight">{dayName(day)}</h2>
+        {data?.state === "writing" && (
+          <span className="text-[12.5px] text-muted-foreground">{shown ? "being rewritten…" : "being written…"}</span>
+        )}
+      </button>
+      {open && (
+        <div className="mt-2 min-w-0">
+          {waiting}
+          {shown && <Briefing briefing={shown} title={title} onOpen={onOpen} />}
+          <BriefingPages pages={pages} onOpen={onOpen} />
+        </div>
+      )}
+    </section>
+  );
+}
+
+export function OverviewBriefings({ spaceId, token, now, pages, onOpenSection }: { spaceId: string; token: string; now: Date;
+  pages: readonly PageSummary[]; onOpenSection: (pageId: string, blockId: string | null) => void }) {
+  const days = useMemo(() => overviewDays(now), [now]);
+  const [opened, setOpened] = useState<ReadonlySet<string>>(() => new Set(days.slice(0, 2).map((day) => day.key)));
+  const titles = useMemo(() => new Map(pages.map((page) => [page.pageId, page.title])), [pages]);
+  return (
+    <div className="min-w-0" data-testid="overview-briefings">
+      {days.map((day) => (
+        <DayBriefing key={day.key} day={day} open={opened.has(day.key)} spaceId={spaceId} token={token}
+          title={(pageId) => titles.get(pageId) ?? null} onOpen={(pageId) => onOpenSection(pageId, null)}
+          onToggle={() => setOpened((current) => {
+            const next = new Set(current);
+            if (!next.delete(day.key)) next.add(day.key);
+            return next;
+          })} />
+      ))}
+    </div>
+  );
+}

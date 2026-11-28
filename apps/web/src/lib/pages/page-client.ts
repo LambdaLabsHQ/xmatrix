@@ -1,7 +1,7 @@
 import {
   DEFAULT_HUB_URL, HUB_ROUTES, PAGE_DOCUMENT_FRAGMENT, PAGE_MEDIA_OWNER_KIND, WEB_PROXY_ROUTES, normalizeHubUrl, pageMediaRefId,
   spaceVisibilityScope,
-  type PageAwareness, type PageBlame, type PageConversation, type PageDocument,
+  type PageAwareness, type PageBlame, type PageBriefingRead, type PageConversation, type PageDocument,
   type PageGitHubFile, type PageLinkAnchor,
   type PageLink, type PageOverview, type PageResult, type PageRevision, type PageRevisionMoment, type PageSummary, type PageTreeActivity, type PageTreeAgent,
   type NornRequestView, type PageProgramStatus,
@@ -54,6 +54,13 @@ export const pageApi = {
   markOverviewSeen: (spaceId: string, token: string, through: string) =>
     xmatrixApiRequest<{ seenAt: string }>({ url: `${WEB_PROXY_ROUTES.space_pages(spaceId)}/overview/seen`, token,
       method: "PUT", body: { through }, keepalive: true }),
+  /**
+   * The briefing of a stretch of time, as far as it has come. Asking for one not yet written begins it, so it is
+   * asked again while it is being written. `offsetMinutes` is the reader's clock, east of UTC.
+   */
+  briefing: (spaceId: string, token: string, stretch: { from: string; to: string; offsetMinutes: number }, signal?: AbortSignal) =>
+    xmatrixApiRequest<PageBriefingRead>({ url: `${WEB_PROXY_ROUTES.space_pages(spaceId)}/overview/briefing`, token,
+      method: "POST", body: stretch, signal }),
   /** The reader has handled a result: checked it off, or answered it in `conversationId`. */
   markResultHandled: (spaceId: string, token: string, input: { pageId: string; revision: number; conversationId?: string }) =>
     xmatrixApiRequest<{ handled: true }>({ url: `${WEB_PROXY_ROUTES.space_pages(spaceId)}/overview/handled`, token,

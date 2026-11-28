@@ -4,12 +4,12 @@ import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { keepPreviousData, useQuery, useQueryClient } from "@tanstack/react-query";
 import { WEB_PROXY_ROUTES, type ChannelSnapshot, type PageLinkAnchor, type PageOverview, type PageResult,
   type PageResultKind, type PageSummary, type PageTreeAgent } from "@xmatrix/protocol";
-import { ArrowUp, Check, ChevronRight, CircleCheck, FileText, Flag, LayoutDashboard, LineChart, Loader2, PenLine, Rocket,
+import { ArrowUp, Check, ChevronRight, CircleCheck, Flag, LayoutDashboard, LineChart, Loader2, PenLine, Rocket,
   TriangleAlert, Wrench, X, type LucideIcon } from "lucide-react";
 
 import { ContentSkeleton, useEmptySurfaceSkeleton } from "@/components/dashboard/content-skeleton";
 import { Face } from "@/components/dashboard/face";
-import { dateTimeFormat, mobileChatTimeLabel } from "@/components/dashboard/time-display";
+import { mobileChatTimeLabel } from "@/components/dashboard/time-display";
 import { nornRequestMetadata, nornRequestWords, postNornRequest, takesWords,
   type NornRequestMetadata } from "@/components/dashboard/norn-request-card";
 import { actionClass } from "@/components/ui/action-tone";
@@ -22,8 +22,9 @@ import { useXMatrixQueryFetch } from "@/lib/query/use-query-fetch";
 import { userErrorMessage } from "@/lib/user-facing-error";
 import { cn } from "@/lib/utils";
 import { commentBody, commentTaker } from "./page-comment";
+import { OverviewBriefings } from "./page-overview-briefing";
 import { OVERVIEW_TITLE, overviewAttentionKey, overviewChanges, overviewKept, overviewLists, overviewNeeds, overviewNeedsByAge,
-  overviewSeenThrough, overviewTreeKey, overviewWaits, resultAgent, resultKey, type OverviewChange, type OverviewHandled,
+  overviewSeenThrough, overviewTreeKey, overviewWaits, resultAgent, resultKey, type OverviewHandled,
   type OverviewNeed } from "./page-overview-model";
 
 /**
@@ -103,11 +104,6 @@ const KIND: Record<PageResultKind, { icon: LucideIcon; word: string; ink: string
   number: { icon: LineChart, word: "Numbers", ink: "text-[oklch(45%_0.11_255)]" },
   problem: { icon: TriangleAlert, word: "Problem", ink: "text-destructive" },
 };
-
-/** The day a group of changes is from, as its label says it. */
-const dayLabel = (change: OverviewChange<PageSummary>) => change.daysAgo === 0 ? "Today" : change.daysAgo === 1 ? "Yesterday"
-  : dateTimeFormat(undefined, { weekday: "long", month: "short", day: "numeric" }).format(new Date(change.at));
-const clock = (at: string) => dateTimeFormat(undefined, { hour: "2-digit", minute: "2-digit", hour12: false }).format(new Date(at));
 
 const harnessOf = (address: string) => address.split(":")[0]!;
 type Need = OverviewNeed<Omit<WaitingRequest, "card"> & { card: NornRequestMetadata }, ChannelSnapshot>;
@@ -549,42 +545,6 @@ export function PageOverviewView({ spaceId, token, layout, pages, agentsOnPages,
       )}
     </div>
   );
-  const fresh = changes.filter((change) => change.fresh).length;
-  const changed = (
-    <section className="min-w-0" data-testid="overview-changed">
-      <Heading title="Changed" count={changes.length} note={fresh > 0 ? `${fresh} since you last looked` : "this week"} />
-      {skeleton && changes.length === 0 && <ContentSkeleton label="Loading what changed" lines={6} className="mt-2" />}
-      {changes.map((change, index) => (
-        <div key={change.page.pageId}>
-          {/* One list, the newest first, with the day each stretch is from. */}
-          {change.daysAgo !== changes[index - 1]?.daysAgo && (
-            <h3 className="mt-3 mb-1 text-[12.5px] font-bold text-muted-foreground first:mt-0" data-testid="overview-day">{dayLabel(change)}</h3>
-          )}
-          <button type="button" onClick={() => onOpenSection(change.page.pageId, change.result?.block?.id ?? null)}
-            className="-mx-2 grid w-[calc(100%+1rem)] grid-cols-[1.5rem_minmax(0,1fr)_auto] items-start rounded-[10px] px-2 py-1.5 text-left hover:bg-foreground/[0.045]"
-            data-testid="overview-change" data-fresh={change.fresh || undefined}>
-            {change.result ? <ResultIcon kind={change.result.kind} className="size-[15px]" />
-              : <FileText className="mt-[3px] size-[15px] shrink-0 text-muted-foreground" aria-hidden="true" />}
-            <span className="min-w-0">
-              <span className="flex min-w-0 items-center gap-1.5 text-sm font-semibold">
-                <span className="truncate">{change.page.title}</span>
-                {change.fresh && <span aria-label="Changed since you last looked" className="page-new-dot shrink-0" />}
-              </span>
-              {/* What the change resulted in, where the Hub kept that; otherwise how the page stands, in its own line. */}
-              <span className="line-clamp-2 text-[13.5px] leading-snug text-muted-foreground">
-                {change.result?.text ?? change.page.summary?.text}
-              </span>
-            </span>
-            <span className="pl-2.5 text-[12.5px] leading-[21px] text-muted-foreground tabular-nums">{clock(change.at)}</span>
-          </button>
-        </div>
-      ))}
-      {!skeleton && changes.length === 0 && (
-        <p className="px-0.5 py-2 text-sm text-muted-foreground">No page changed this week.</p>
-      )}
-    </section>
-  );
-
   const total = handled + left;
   const strip = (
     <div className="flex min-w-0 flex-1 items-center gap-3 text-sm" data-testid="overview-strip">
@@ -624,12 +584,17 @@ export function PageOverviewView({ spaceId, token, layout, pages, agentsOnPages,
       <div className={phone ? "app-mobile-page-article min-h-0 min-w-0 flex-1 overflow-y-auto px-6 pb-32"
         : "app-page-article @container min-h-0 min-w-0 flex-1 overflow-y-auto px-6 pb-24 lg:px-12"}>
         {/* Where the surface has the width for both, what changed takes the wide column and what waits stands
-            beside it. Under that width, and on a phone, it is one column: what waits, then what changed. */}
+            beside it. Under that width, and on a phone, it is one column. */}
         <div className={cn("mx-auto w-full max-w-[1040px]", !phone
           && "items-start gap-x-9 @[760px]:grid @[760px]:grid-flow-dense @[760px]:grid-cols-[minmax(0,1.55fr)_minmax(0,1fr)]")}>
           {phone && <div className="flex h-10 items-center">{strip}</div>}
-          <div className="min-w-0 @[760px]:col-start-2">{todo}</div>
-          <div className="min-w-0 @[760px]:col-start-1">{changed}</div>
+          {/* In one column what changed leads, as it does beside: except while a conversation is open, when the
+              reader is working through what waits. */}
+          {openConversationId && <div className="min-w-0 @[760px]:col-start-2">{todo}</div>}
+          <div className="min-w-0 @[760px]:col-start-1">
+            <OverviewBriefings spaceId={spaceId} token={token} now={now} pages={pages} onOpenSection={onOpenSection} />
+          </div>
+          {!openConversationId && <div className="min-w-0 @[760px]:col-start-2">{todo}</div>}
         </div>
       </div>
     </div>

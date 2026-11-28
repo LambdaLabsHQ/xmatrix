@@ -6,8 +6,8 @@ import { E2E_CHANNEL, E2E_DESKTOP_CONTEXT, E2E_MOBILE_CONTEXT, E2E_SPACE, instal
 
 /**
  * The Overview (docs/design/pages-overview.md): the Pages area's first entry and, on a desktop, where it
- * lands. It lists the pages that changed in the week, the newest first; what waits on the reader is
- * answered where it stands, a problem is checked off, and leaving records how far the reader has seen.
+ * lands. It tells what changed, a briefing for each of the reader's days drawn as a board; what waits on the
+ * reader is answered where it stands, a problem is checked off, and leaving records how far the reader has seen.
  */
 
 const ago = (minutes: number) => new Date(Date.now() - minutes * 60_000).toISOString();
@@ -41,6 +41,19 @@ const PAGES = [page("p-relay", "Relay", "A", { at: RELAY_CHANGED, head: 9 }), pa
   page("p-notes", "Notes", "C", { at: ago(60 * 24 * 3), head: 2 }), page("p-archive", "Archive", "D", { at: ago(60 * 24 * 9), head: 1 })];
 /** How far the reader has seen once they leave: the newest change the Overview showed them. */
 const THROUGH = [RELAY_CHANGED, OVERVIEW.results[0]!.createdAt].sort().at(-1)!;
+/**
+ * A day's briefing as the Hub answers it: the writer's words, its parts named. One page it names is not in the
+ * reader's tree.
+ */
+const BRIEFING = { lead: "A lot shipped, but sign-ups are flat.",
+  items: [
+    { topic: "Relay", tone: "risk", figures: ["actives 2→1"], pages: ["p-relay", "p-gone"],
+      body: "Search went to beta and nobody new came.\n\nI would fix the first run before more features." },
+    { topic: "Plan", tone: "win", figures: [], body: "Pricing stays monthly.", pages: ["p-plan"] },
+  ],
+  notes: [{ label: "Costs", text: "Hosting fell by a third.", pages: ["p-notes"] }],
+  calls: [{ title: "Pick the launch date", text: "Two weeks are open; I would take the later one.", urgency: "now", pages: ["p-plan"] }],
+  pages: [{ pageId: "p-relay", title: "Relay", at: RELAY_CHANGED }, { pageId: "p-plan", title: "Plan", at: ago(90) }] };
 const REQUEST = { channelId: E2E_CHANNEL.id, messageId: "norn:r1abcdef:1", deliveredAt: ago(120), pageId: "p-plan", pageName: "Plan",
   card: { ref: "r1abcdef", verb: "choose", holder: "@Tester", holderUserId: "e2e-user", text: "Publish the changelog today?",
     about: null, context: null, options: ["Hold", "PublishNow"], by: null, asker: "claude:1", otherwise: null, delegatedBy: null } };
@@ -49,7 +62,7 @@ const REQUEST = { channelId: E2E_CHANNEL.id, messageId: "norn:r1abcdef:1", deliv
 const OLD_REQUEST = { ...REQUEST, messageId: "norn:r0oldold:1", deliveredAt: ago(60 * 24 * 16),
   card: { ...REQUEST.card, ref: "r0oldold", verb: "confirm", text: "Merge the font change as in the picture above?", options: [] } };
 
-async function stubOverview(browser: Page, options: { overview?: unknown; requests?: unknown[] } = {}) {
+async function stubOverview(browser: Page, options: { overview?: unknown; requests?: unknown[]; briefing?: unknown } = {}) {
   await installWorkspaceStubs(browser, { spaces: [E2E_SPACE], channels: [E2E_CHANNEL, waiting] });
   await fixtureJson(browser, "page-tree", /\/api\/xmatrix\/spaces\/[^/]+\/pages(?:\?.*)?$/u,
     { pages: PAGES });
@@ -63,6 +76,8 @@ async function stubOverview(browser: Page, options: { overview?: unknown; reques
     { method: "PUT" });
   await fixtureJson(browser, "overview-seen", /\/api\/xmatrix\/spaces\/[^/]+\/pages\/overview\/seen$/u, { seenAt: ago(0) },
     { method: "PUT" });
+  await fixtureJson(browser, "page-briefing", /\/api\/xmatrix\/spaces\/[^/]+\/pages\/overview\/briefing$/u,
+    options.briefing ?? { state: "written", briefing: BRIEFING }, { method: "POST" });
 }
 
 /** A desktop's Pages area with things to handle: it lands on the Overview. */
@@ -79,11 +94,11 @@ test.describe("on a desktop", () => {
   test("the Pages area lands on the Overview, where what waits is answered and a problem checked off", async ({ page: browser }) => {
     await openDesktopPages(browser);
 
-    // Its row leads the list, where Recent changes stood: taller than a page's row, not a card, counting what is left.
+    // Its row leads the list, where Recent changes stood: taller than a page's row, not a card, saying what it holds.
     const tree = browser.getByTestId("page-tree");
     const row = tree.getByTestId("page-overview-row");
     await expect(row).toContainText("Overview");
-    await expect(tree.getByTestId("page-overview-left")).toHaveText("3");
+    await expect(row.locator(".app-page-row-title-line"), "no bare number: each count says what it counts").toHaveText("Overview");
     await expect(row, "what changed leads: it is what the Overview is for").toContainText("2 changed · 2 need you · 1 problem");
     await expect(tree).not.toContainText("Recent changes");
     const [rowBox, pageBox] = await Promise.all([row.boundingBox(), tree.locator(".app-page-row").first().boundingBox()]);
@@ -92,31 +107,65 @@ test.describe("on a desktop", () => {
     expect(rowBox!.width, "it runs the list's width like any row").toBeCloseTo(pageBox!.width, 0);
     await expect(row).toHaveCSS("border-radius", "0px");
 
-    // The view is a board, not a page: no title line, no editor; what changed in the wide column, what waits beside it.
+    // The view is a board, not a page: no title line, no editor; what changed is told in the wide column, what waits beside it.
     const view = browser.getByTestId("pages-overview");
     await expect(view).toBeVisible();
     await expect(browser.getByTestId("page-editor")).toHaveCount(0);
     await expect(view.getByTestId("overview-left")).toHaveText("3to handle");
     const [todo, changed] = await Promise.all([view.getByTestId("overview-todo").boundingBox(),
-      view.getByTestId("overview-changed").boundingBox()]);
+      view.getByTestId("overview-briefings").boundingBox()]);
     expect(todo!.x, "what waits stands beside what changed, which leads").toBeGreaterThan(changed!.x + changed!.width - 1);
     expect(changed!.width, "what changed has the wider column").toBeGreaterThan(todo!.width);
-    expect(Math.abs(changed!.y - todo!.y), "the two columns start level").toBeLessThanOrEqual(1);
+    const [told, waits] = await Promise.all([view.getByRole("heading", { level: 2, name: "Today" }).boundingBox(),
+      view.getByRole("heading", { level: 2, name: /^Needs you/u }).boundingBox()]);
+    expect(Math.abs(told!.y + told!.height / 2 - (waits!.y + waits!.height / 2)), "the two columns' first lines stand level").toBeLessThanOrEqual(3);
     await expect(view.getByTestId("overview-request")).toContainText("Publish the changelog today?");
     await expect(view.getByTestId("overview-wait")).toContainText("Which headline ships?");
     await expect(view.getByTestId("overview-problem")).toContainText("Import fails on files over 10 MB");
-    // What changed: every page whose head moved within the week, the newest first, under the day it changed.
-    // A page says what its change resulted in where the Hub kept that, and otherwise how it stands, in its own line.
-    const changes = view.getByTestId("overview-change");
-    await expect(changes).toHaveText([/Relay.*Search is on beta/u, /Plan.*Pricing stays monthly/u, /Notes.*Notes stands/u]);
-    await expect(view.getByTestId("overview-changed")).toContainText("Changed3");
-    await expect(view.getByTestId("overview-changed")).toContainText("2 since you last looked");
-    await expect(changes.nth(0)).toHaveAttribute("data-fresh", "true");
-    await expect(changes.nth(2), "it changed before they last looked").not.toHaveAttribute("data-fresh", "true");
-    const days = view.getByTestId("overview-day");
-    expect(await days.count(), "the list is one list, with the day each stretch is from").toBeGreaterThanOrEqual(2);
-    await expect(days.first()).toHaveText(/^(Today|Yesterday)$/u);
-    await expect(days.last()).toHaveText(/day, \w+ \d+$/u);
+    // What changed is told: a briefing for each of the reader's days, today first. Today's and yesterday's are asked
+    // for as the Overview opens, each as a stretch from midnight to midnight where the reader is; earlier days wait.
+    const days = view.getByTestId("overview-briefing");
+    await expect(days).toHaveCount(7);
+    await expect(days.nth(0).getByRole("heading", { level: 2 })).toHaveText("Today");
+    await expect(days.nth(1).getByRole("heading", { level: 2 })).toHaveText("Yesterday");
+    await expect(days.nth(2).getByRole("heading", { level: 2 })).toHaveText(/day, \w+ \d+$/u);
+    await expect(view.locator("[data-testid='overview-briefing'][data-state='written']")).toHaveCount(2);
+    await expect(view.locator("[data-testid='overview-briefing'][data-state='closed']")).toHaveCount(5);
+    const asked = async () => await fixtureRequestBodies(browser, "page-briefing") as Array<{ from: string; to: string; offsetMinutes: number }>;
+    await expect.poll(async () => (await asked()).length).toBe(2);
+    for (const stretch of await asked()) {
+      expect(Date.parse(stretch.to) - Date.parse(stretch.from)).toBe(24 * 3_600_000);
+      expect(stretch.offsetMinutes).toBe(0 - await browser.evaluate(() => new Date().getTimezoneOffset()));
+    }
+    // It is drawn as a board, not a document: a band for what the day comes to, a block for each thing told at length
+    // with how it weighs and the figures that carry it, a line for a smaller thing, and what waits on the reader apart.
+    const today = days.nth(0);
+    await expect(view.locator(".page-document, .ProseMirror")).toHaveCount(0);
+    await expect(today.getByTestId("overview-briefing-lead")).toHaveText("A lot shipped, but sign-ups are flat.");
+    const items = today.getByTestId("overview-briefing-item");
+    await expect(items).toHaveCount(2);
+    await expect(items.nth(0)).toHaveAttribute("data-tone", "risk");
+    await expect(items.nth(0).getByRole("img", { name: "At risk" })).toBeVisible();
+    await expect(items.nth(0).getByRole("heading", { level: 3 })).toHaveText("Relay");
+    await expect(items.nth(0).getByTestId("overview-briefing-figure")).toHaveText(["actives 2→1"]);
+    await expect(items.nth(0).locator("p")).toHaveText(["Search went to beta and nobody new came.", "I would fix the first run before more features."]);
+    await expect(items.nth(1)).toHaveAttribute("data-tone", "win");
+    // A page it draws on is a chip that opens it; one the reader's tree does not hold is not drawn.
+    await expect(items.nth(0).getByTestId("overview-briefing-page")).toHaveText(["Relay"]);
+    await expect(today.getByTestId("overview-briefing-notes")).toContainText("CostsHosting fell by a third.");
+    const calls = today.getByTestId("overview-briefing-calls");
+    await expect(calls).toContainText("Your call");
+    await expect(calls).toContainText("Pick the launch dateNow");
+    await expect(calls.getByTestId("overview-briefing-page")).toHaveText(["Plan"]);
+    // What it was written from is one line, and opens to the pages.
+    await today.getByTestId("overview-briefing-pages").click();
+    await expect(today.locator("ul.columns-2").getByRole("button")).toHaveText(["Relay", "Plan"]);
+    // An earlier day is written when its line is opened.
+    await days.nth(3).getByRole("button").first().click();
+    await expect(days.nth(3)).toHaveAttribute("data-state", "written");
+    await expect.poll(async () => (await asked()).length).toBe(3);
+    await days.nth(3).getByRole("button").first().click();
+    await expect(days.nth(3).getByTestId("overview-briefing-lead")).toHaveCount(0);
     await expect(view.getByRole("tablist"), "there is no range to pick: nothing here starts out empty").toHaveCount(0);
     await browser.screenshot({ path: test.info().outputPath("overview-desktop.png") });
 
@@ -146,11 +195,10 @@ test.describe("on a desktop", () => {
     await turn("hidden");
     await expect.poll(async () => await fixtureRequestBodies(browser, "overview-seen")).toEqual([{ through: THROUGH }]);
     await turn("visible");
-    await expect(changes).toHaveCount(3);
-    await expect(changes.nth(0)).toHaveAttribute("data-fresh", "true");
+    await expect(today.getByTestId("overview-briefing-lead")).toBeVisible();
 
-    // A changed page opens at the section its result is in. Leaving says nothing again: nothing newer was shown.
-    await changes.first().click();
+    // A page the briefing draws on opens from its chip. Leaving says nothing again: nothing newer was shown.
+    await items.nth(0).getByTestId("overview-briefing-page").click();
     await expect(browser).toHaveURL(/page=p-relay/u);
     await expect(view).toHaveCount(0);
     expect(await fixtureRequestBodies(browser, "overview-seen")).toHaveLength(1);
@@ -158,13 +206,13 @@ test.describe("on a desktop", () => {
 
   test("leaving the Overview records how far its reader has seen", async ({ page: browser }) => {
     await openDesktopPages(browser);
-    await expect(browser.getByTestId("pages-overview").getByTestId("overview-change")).toHaveCount(3);
+    await expect(browser.getByTestId("pages-overview").getByTestId("overview-briefing-lead").first()).toBeVisible();
     expect(await fixtureRequestBodies(browser, "overview-seen")).toHaveLength(0);
     await browser.getByTestId("page-tree").locator(".app-page-row-title").first().click();
     await expect.poll(async () => await fixtureRequestBodies(browser, "overview-seen")).toEqual([{ through: THROUGH }]);
   });
 
-  test("with nothing changed and nothing left, the row shows a check and the board says so", async ({ page: browser }) => {
+  test("with nothing changed and nothing left, the row and the board say so", async ({ page: browser }) => {
     await browser.setViewportSize({ width: 1440, height: 900 });
     await installWorkspaceStubs(browser, { spaces: [E2E_SPACE], channels: [E2E_CHANNEL] });
     await fixtureJson(browser, "page-tree", /\/api\/xmatrix\/spaces\/[^/]+\/pages(?:\?.*)?$/u,
@@ -173,12 +221,13 @@ test.describe("on a desktop", () => {
     await browser.getByRole("button", { name: "Pages", exact: true }).first().click();
     const row = browser.getByTestId("page-tree").getByTestId("page-overview-row");
     await expect(row).toContainText("All caught up");
-    await expect(browser.getByTestId("page-tree").getByTestId("page-overview-left")).toHaveCount(0);
     await expect(browser.getByTestId("page-tree")).toContainText("Up to date");
     const view = browser.getByTestId("pages-overview");
     await expect(view.getByTestId("overview-clear")).toContainText("Nothing left to handle.");
     await expect(view.getByTestId("overview-strip")).toContainText("All caught up");
-    await expect(view.getByTestId("overview-changed")).toContainText("No page changed this week.");
+    const days = view.getByTestId("overview-briefing");
+    await expect(days.nth(0)).toContainText("Nothing has changed yet today.");
+    await expect(days.nth(1)).toContainText("Nothing changed.");
     // A page is still one click away, and the Overview's row gives the selection back.
     await browser.getByTestId("page-tree").locator(".app-page-row-title").first().click();
     await expect(browser).toHaveURL(/page=p-relay/u);
@@ -186,6 +235,40 @@ test.describe("on a desktop", () => {
     await row.click();
     await expect(browser).toHaveURL(/page=overview/u);
     await expect(view).toBeVisible();
+  });
+});
+
+test.describe("a briefing not yet written", () => {
+  test.use(E2E_DESKTOP_CONTEXT);
+
+  test("a day being written again shows what its reader was last told of it", async ({ page: browser }) => {
+    await browser.setViewportSize({ width: 1440, height: 900 });
+    await stubOverview(browser, { briefing: { state: "writing", pages: BRIEFING.pages, earlier: BRIEFING } });
+    await browser.goto("/app", { waitUntil: "domcontentloaded" });
+    await browser.getByRole("button", { name: "Pages", exact: true }).first().click();
+    const today = browser.getByTestId("pages-overview").getByTestId("overview-briefing").first();
+    await expect(today).toHaveAttribute("data-state", "writing");
+    await expect(today).toContainText("being rewritten…");
+    await expect(today.getByTestId("overview-briefing-lead")).toHaveText("A lot shipped, but sign-ups are flat.");
+    // It is asked for again while it is being written: its reader waits for it.
+    await expect.poll(async () => (await fixtureRequestBodies(browser, "page-briefing")).length, { timeout: 15_000 }).toBeGreaterThan(2);
+  });
+
+  test("a day never written says it is being written, and one no Machine can write says so and lists its pages", async ({ page: browser }) => {
+    await browser.setViewportSize({ width: 1440, height: 900 });
+    await stubOverview(browser, { briefing: { state: "writing", pages: BRIEFING.pages } });
+    await browser.goto("/app", { waitUntil: "domcontentloaded" });
+    await browser.getByRole("button", { name: "Pages", exact: true }).first().click();
+    const today = browser.getByTestId("pages-overview").getByTestId("overview-briefing").first();
+    await expect(today).toContainText("being written…");
+    await expect(today.getByRole("status", { name: "Writing the briefing of Today" })).toBeVisible();
+    await expect(today.getByTestId("overview-briefing-lead")).toHaveCount(0);
+
+    await fixtureJson(browser, "page-briefing", /\/api\/xmatrix\/spaces\/[^/]+\/pages\/overview\/briefing$/u,
+      { state: "unwritten", pages: BRIEFING.pages }, { method: "POST" });
+    await expect(today).toHaveAttribute("data-state", "unwritten", { timeout: 15_000 });
+    await expect(today).toContainText("This day's briefing could not be written just now");
+    await expect(today.getByTestId("overview-briefing-pages")).toHaveText("Written from 2 pages that changed");
   });
 });
 
@@ -260,7 +343,7 @@ test.describe("what waits, opened", () => {
   test("a page opened from the Overview goes back to it", async ({ page: browser }) => {
     await openDesktopPages(browser);
     const view = browser.getByTestId("pages-overview");
-    await view.getByTestId("overview-change").first().click();
+    await view.getByTestId("overview-briefing-page").first().click();
     await expect(browser).toHaveURL(/page=p-relay/u);
     await expect(view).toHaveCount(0);
     await browser.goBack();
@@ -279,7 +362,6 @@ test.describe("on a phone", () => {
     const list = browser.getByTestId("page-list");
     const row = list.getByTestId("page-overview-row");
     await expect(row).toContainText("2 need you · 1 problem");
-    await expect(list.getByTestId("page-overview-left")).toHaveText("3");
     const [rowBox, firstPage] = await Promise.all([row.boundingBox(), list.locator(".app-page-row").first().boundingBox()]);
     expect(rowBox!.y, "above the pages").toBeLessThan(firstPage!.y);
     expect(rowBox!.height).toBeGreaterThanOrEqual(84);
@@ -290,11 +372,12 @@ test.describe("on a phone", () => {
     await expect(view).toBeVisible();
     await expect(browser.locator(".app-mobile-bar-title")).toHaveText("Overview");
     await expect(view.getByTestId("overview-left")).toHaveText("3to handle");
-    // One column: what changed comes under what waits.
+    // One column: what changed is told first, and what waits comes under it.
     const [todo, changed] = await Promise.all([view.getByTestId("overview-todo").boundingBox(),
-      view.getByTestId("overview-changed").boundingBox()]);
-    expect(changed!.y).toBeGreaterThan(todo!.y + todo!.height - 1);
+      view.getByTestId("overview-briefings").boundingBox()]);
+    expect(todo!.y).toBeGreaterThan(changed!.y + changed!.height - 1);
     expect(Math.abs(changed!.x - todo!.x)).toBeLessThanOrEqual(1);
+    await expect(view.getByTestId("overview-briefing-lead").first()).toHaveText("A lot shipped, but sign-ups are flat.");
     await browser.screenshot({ path: test.info().outputPath("overview-phone.png") });
 
     // What waits opens as a screen over the Overview, and Back returns to the Overview where it stood.
@@ -308,7 +391,7 @@ test.describe("on a phone", () => {
     await expect(view.getByTestId("overview-left")).toHaveText("3to handle");
 
     // A page opened from the Overview goes back to the Overview, not to the list.
-    await view.getByTestId("overview-change").first().tap();
+    await view.getByTestId("overview-briefing-page").first().tap();
     await expect(browser.locator(".app-mobile-bar-title")).toHaveText("Relay");
     await browser.getByRole("button", { name: "Back to Overview" }).tap();
     await expect(view).toBeVisible();
