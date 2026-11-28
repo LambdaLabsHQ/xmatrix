@@ -12,6 +12,7 @@ const pureContractFiles = Object.freeze([
   "scripts/release-publication-policy.test.mjs",
   "scripts/release-version-order.test.mjs",
   "scripts/rust-test-threads.test.mjs",
+  "scripts/turbo-cache.test.mjs",
 ]);
 
 const childProcessFiles = Object.freeze([
