@@ -2,8 +2,8 @@ const assert = require("node:assert/strict");
 const test = require("node:test");
 require("../dashboard/typescript-require.cjs").installTypeScriptRequire();
 
-const { overviewAttentionKey, overviewKept, overviewLists, overviewSeenThrough, overviewSpan, overviewTreeKey, overviewWaits,
-  resultAgent, resultKey } = require("./page-overview-model.ts");
+const { overviewAttentionKey, overviewKept, overviewLists, overviewNeeds, overviewSeenThrough, overviewSpan, overviewTreeKey,
+  overviewWaits, resultAgent, resultKey } = require("./page-overview-model.ts");
 
 const now = new Date(2026, 10, 28, 22, 0, 0);
 const at = (hoursAgo) => new Date(now.getTime() - hoursAgo * 3_600_000).toISOString();
@@ -56,6 +56,20 @@ test("a conversation that waits on the reader is listed once: a request's card i
   assert.equal(overviewAttentionKey(channels), "declared:1:m-1|card:1:norn:r1:1|both:2:norn:r2:1|card-then-wait:1:m-9");
   assert.notEqual(overviewAttentionKey(channels), overviewAttentionKey([...channels, channel("new", 1, "m-2")]));
   assert.equal(overviewAttentionKey([channel("quiet", 0), { id: "none" }]), "");
+});
+
+test("what waits on the reader is one list, the newest first, each with when it was asked", () => {
+  const request = (ref, hoursAgo) => ({ deliveredAt: at(hoursAgo), card: { ref } });
+  const wait = (id, hoursAgo, shape = "message") => ({ id, attention: shape === "message"
+    ? { unreadAttentionCount: 1, lastMessage: { sentAt: at(hoursAgo) } } : { unreadAttentionCount: 1, lastAttentionAt: at(hoursAgo) } });
+  const needs = overviewNeeds([request("r-old", 24 * 14), request("r-new", 1), request("r-mid", 30)],
+    [wait("c-newest", 0.5), wait("c-old", 24 * 3, "attention"), { id: "c-undated", attention: { unreadAttentionCount: 1 } }]);
+  assert.deepEqual(needs.map((need) => need.key),
+    ["wait:c-newest", "request:r-new", "request:r-mid", "wait:c-old", "request:r-old", "wait:c-undated"]);
+  assert.deepEqual(needs.map((need) => need.kind), ["wait", "request", "request", "wait", "request", "wait"]);
+  assert.equal(needs[1].at, at(1));
+  assert.equal(needs[3].at, at(24 * 3), "a wait without its message is dated by when it began to wait");
+  assert.deepEqual(overviewNeeds([], []), []);
 });
 
 test("what the reader handled here keeps its place after the list lets it go", () => {

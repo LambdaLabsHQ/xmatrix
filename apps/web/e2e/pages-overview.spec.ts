@@ -38,6 +38,10 @@ const REQUEST = { channelId: E2E_CHANNEL.id, messageId: "norn:r1abcdef:1", deliv
   card: { ref: "r1abcdef", verb: "choose", holder: "@Tester", holderUserId: "e2e-user", text: "Publish the changelog today?",
     about: null, context: null, options: ["Hold", "PublishNow"], by: null, asker: "claude:1", otherwise: null, delegatedBy: null } };
 
+/** A question left unanswered for weeks, with no deadline: it is still open, and listed after what is new. */
+const OLD_REQUEST = { ...REQUEST, messageId: "norn:r0oldold:1", deliveredAt: ago(60 * 24 * 16),
+  card: { ...REQUEST.card, ref: "r0oldold", verb: "confirm", text: "Merge the font change as in the picture above?", options: [] } };
+
 async function stubOverview(browser: Page, options: { overview?: unknown; requests?: unknown[] } = {}) {
   await installWorkspaceStubs(browser, { spaces: [E2E_SPACE], channels: [E2E_CHANNEL, waiting] });
   await fixtureJson(browser, "page-tree", /\/api\/xmatrix\/spaces\/[^/]+\/pages(?:\?.*)?$/u,
@@ -175,6 +179,79 @@ test.describe("on a desktop", () => {
   });
 });
 
+test.describe("what waits, opened", () => {
+  test.use(E2E_DESKTOP_CONTEXT);
+
+  test("a row says where and when it was asked, opens its conversation beside the list, and closing it comes back", async ({ page: browser }) => {
+    await browser.setViewportSize({ width: 1440, height: 900 });
+    await stubOverview(browser, { requests: [OLD_REQUEST, REQUEST] });
+    await browser.goto("/app", { waitUntil: "domcontentloaded" });
+    await browser.getByRole("button", { name: "Pages", exact: true }).first().click();
+    const view = browser.getByTestId("pages-overview");
+    // The Overview is named in the URL, as a page a desktop lands on is: what opens beside it has a place to come back to.
+    await expect(browser).toHaveURL(/page=overview/u);
+
+    // The newest leads: the conversation's waiting message, today's request, then the one left for weeks.
+    const rows = view.locator("[data-testid='overview-request'], [data-testid='overview-wait']");
+    await expect(rows).toHaveCount(3);
+    await expect(rows.nth(0)).toContainText("Which headline ships?");
+    await expect(rows.nth(1)).toContainText("Publish the changelog today?");
+    await expect(rows.nth(2)).toContainText("Merge the font change as in the picture above?");
+    // Each says which conversation it is in, who asked, and when: today a time, weeks ago a date.
+    await expect(rows.nth(0).getByTestId("overview-need-meta")).toHaveText(/^design·claude:3·\d{2}:\d{2}$/u);
+    await expect(rows.nth(1).getByTestId("overview-need-meta")).toHaveText(new RegExp(`^${E2E_CHANNEL.name}·claude:1·`, "u"));
+    await expect(rows.nth(2).getByTestId("overview-need-meta")).toHaveText(/·\d{1,2}\/\d{1,2}$/u);
+
+    // The row is one sentence out of a conversation: it opens that conversation beside the list, which stays.
+    await rows.nth(2).getByRole("button", { name: "Merge the font change as in the picture above?" }).click();
+    const beside = browser.getByTestId("page-conversation");
+    await expect(beside).toBeVisible();
+    await expect(browser).toHaveURL(new RegExp(`page=overview.*${E2E_CHANNEL.id}`, "u"));
+    await expect(rows.nth(2)).toHaveAttribute("data-open", "true");
+    await expect(rows.nth(1), "the other request in that conversation is not the one opened").not.toHaveAttribute("data-open", "true");
+    await expect(rows.nth(0)).not.toHaveAttribute("data-open", "true");
+    await expect(view.getByTestId("overview-todo")).toBeVisible();
+    const [board, conversation] = await Promise.all([view.boundingBox(), beside.boundingBox()]);
+    expect(conversation!.x, "the conversation stands beside the board, not over it").toBeGreaterThanOrEqual(board!.x + board!.width - 1);
+    await browser.screenshot({ path: test.info().outputPath("overview-opened.png") });
+
+    // Another row replaces what is open; anywhere on a row opens it, its own controls excepted.
+    await rows.nth(0).click({ position: { x: 8, y: 8 } });
+    await expect(browser).toHaveURL(/channel-waiting/u);
+    await expect(rows.nth(0)).toHaveAttribute("data-open", "true");
+    await expect(rows.nth(2)).not.toHaveAttribute("data-open", "true");
+
+    // Its ✕ closes it and the board is as it was; Escape does the same.
+    await beside.getByRole("button", { name: "Close the conversation" }).click();
+    await expect(beside).toHaveCount(0);
+    await expect(browser).not.toHaveURL(/channel-waiting/u);
+    await expect(rows).toHaveCount(3);
+    await rows.nth(1).click({ position: { x: 8, y: 8 } });
+    await expect(beside).toBeVisible();
+    await browser.keyboard.press("Escape");
+    await expect(beside).toHaveCount(0);
+    await expect(view).toBeVisible();
+
+    // A question that no longer matters is declined from its row.
+    await rows.nth(2).getByRole("button", { name: "Decline" }).click();
+    await expect.poll(async () => await fixtureRequestBodies(browser, "request-answer")).toEqual([{ outcome: "refused", text: "Declined" }]);
+    await expect(view.getByTestId("overview-receipt")).toHaveText("You declined");
+    await expect(beside, "a control on the row does not open it").toHaveCount(0);
+    await expect(view.getByTestId("overview-left")).toHaveText("3to handle");
+  });
+
+  test("a page opened from the Overview goes back to it", async ({ page: browser }) => {
+    await openDesktopPages(browser);
+    const view = browser.getByTestId("pages-overview");
+    await view.getByTestId("overview-result").first().click();
+    await expect(browser).toHaveURL(/page=p-relay/u);
+    await expect(view).toHaveCount(0);
+    await browser.goBack();
+    await expect(browser).toHaveURL(/page=overview/u);
+    await expect(view).toBeVisible();
+  });
+});
+
 test.describe("on a phone", () => {
   test.use(E2E_MOBILE_CONTEXT);
 
@@ -202,6 +279,24 @@ test.describe("on a phone", () => {
     expect(happened!.y).toBeGreaterThan(todo!.y + todo!.height - 1);
     expect(Math.abs(happened!.x - todo!.x)).toBeLessThanOrEqual(1);
     await browser.screenshot({ path: test.info().outputPath("overview-phone.png") });
+
+    // What waits opens as a screen over the Overview, and Back returns to the Overview where it stood.
+    await view.getByTestId("overview-request").getByRole("button", { name: "Publish the changelog today?" }).tap();
+    const beside = browser.getByTestId("page-conversation");
+    await expect(beside).toBeVisible();
+    await expect(view).toBeHidden();
+    await browser.getByRole("button", { name: "Back to Overview" }).tap();
+    await expect(beside).toHaveCount(0);
+    await expect(view).toBeVisible();
+    await expect(view.getByTestId("overview-left")).toHaveText("3to handle");
+
+    // A page opened from the Overview goes back to the Overview, not to the list.
+    await view.getByTestId("overview-result").first().tap();
+    await expect(browser.locator(".app-mobile-bar-title")).toHaveText("Relay");
+    await browser.getByRole("button", { name: "Back to Overview" }).tap();
+    await expect(view).toBeVisible();
+    await expect(browser.locator(".app-mobile-bar-title")).toHaveText("Overview");
+
     await browser.getByRole("button", { name: "Back to pages" }).tap();
     await expect(view).toHaveCount(0);
     await expect(row).toBeVisible();
