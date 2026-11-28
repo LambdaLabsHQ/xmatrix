@@ -56,7 +56,8 @@ export function githubWorkflowRunEventMessage(input: {
   if (input.event !== "workflow_run" || input.payload.action !== "completed") return undefined;
   const run = record(input.payload.workflow_run);
   const conclusion = text(run.conclusion) || "completed";
-  const name = text(run.display_title) || text(run.name) || "Workflow run";
+  // A run name often carries its commit (`Release train from 5a840e2bf4…`): seven characters name it, as GitHub does.
+  const name = (text(run.display_title) || text(run.name) || "Workflow run").replace(/\b([0-9a-f]{7})[0-9a-f]{33}\b/gu, "$1");
   const number = text(run.run_number);
   const url = text(run.html_url) || `${input.repository.url}/actions/runs/${text(run.id)}`;
   const ref = `${input.repository.owner}/${input.repository.repo}`;

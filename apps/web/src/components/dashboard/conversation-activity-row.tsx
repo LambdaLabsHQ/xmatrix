@@ -57,14 +57,19 @@ function isPullRequestStep(item: TimelineItem): boolean {
 }
 
 /** One step of a pull request, in words: "opened by claude:1", "CI passed", "merged". */
-function PullRequestStep({ item }: { item: TimelineItem }) {
+function PullRequestStep({ item, superseded }: {
+  item: TimelineItem;
+  /** A later CI verdict replaced this one: a failure that was fixed is history, not an alarm. */
+  superseded?: boolean;
+}) {
   if (timelineItemActivity(item)?.kind === "pull_request") return <>opened by {item.author}</>;
   const fact = timelineItemGitHubFact(item);
   if (!fact) return null;
   if (fact.event === "ci_passed") return <>CI passed</>;
   if (fact.event === "ci_failed") {
     return (
-      <span className={statusInkClass("alert", "[&_a]:text-inherit")}>
+      <span className={superseded ? "[&_a]:text-inherit" : statusInkClass("alert", "[&_a]:text-inherit")}
+        {...(superseded ? { "data-ci": "superseded" } : {})}>
         CI failed
         {fact.failed.length > 0 && ": "}
         {fact.failed.map((check, index) => (
@@ -122,18 +127,26 @@ function SlipHead({ icon: Icon, tone, children, time, passed }: {
  * tinted slip every App's receipt is drawn on (connector-receipt-card.tsx):
  * one entry per pull request, its mark and `#121 Reload on reconnect`, over
  * its steps `opened by claude:1 · CI passed · merged`. A stretch of several
- * messages puts each step's time on its entry.
+ * messages puts its latest time on its entry when that is not the header's.
  */
 export function PullRequestSlip({ lines }: { lines: NonNullable<TimelineItem["pullRequests"]> }) {
-  const several = lines.length > 1 || lines.some((line) => line.items.length > 1);
   return (
     <div className="app-connector-receipt" data-pull-requests={lines.map((line) => `#${line.ref.number}`).join(" ")}>
       {lines.map(({ ref, items, title }) => {
         const state = pullRequestState(items);
         const steps = items.filter(isPullRequestStep);
+        const lastVerdict = steps.reduce((found, item, index) => {
+          const event = timelineItemGitHubFact(item)?.event;
+          return event === "ci_passed" || event === "ci_failed" ? index : found;
+        }, -1);
+        const last = items[items.length - 1]!;
+        // The message's header already says when the stretch began; an entry says its time only
+        // when the slip holds several pull requests, or when it moved on to a later minute.
+        const time = lines.length > 1
+          || formatMessageTimestamp(last.sentAt) !== formatMessageTimestamp(items[0]!.sentAt) ? last.sentAt : undefined;
         return (
           <div key={`${ref.repository}#${ref.number}`} className="app-connector-receipt-entry" data-pull-request={`#${ref.number}`}>
-            <SlipHead icon={state.icon} tone={state.tone} passed={state.icon === CircleCheck} {...(several ? { time: items[items.length - 1]!.sentAt } : {})}>
+            <SlipHead icon={state.icon} tone={state.tone} passed={state.icon === CircleCheck} {...(time ? { time } : {})}>
               <PullRef {...ref} />{(state.title || title) && <> {state.title || title}</>}
             </SlipHead>
             {/* The subscription keeps its anchor, so a link to its message still lands on this entry. */}
@@ -144,7 +157,7 @@ export function PullRequestSlip({ lines }: { lines: NonNullable<TimelineItem["pu
               <p className="app-connector-receipt-detail text-[13px] text-muted-foreground">
                 {steps.map((item, index) => (
                   <span key={item.id} id={entryAnchorId(item)} title={formatMessageDateTime(item.sentAt)}>
-                    {index > 0 && " · "}<PullRequestStep item={item} />
+                    {index > 0 && " · "}<PullRequestStep item={item} superseded={index < lastVerdict} />
                   </span>
                 ))}
               </p>
