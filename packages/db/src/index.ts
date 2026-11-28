@@ -7,6 +7,7 @@ export {
   awaitPoolClientRemovals,
   CloudflarePostgresSocket,
   cloudflarePostgresStream,
+  openCloudflarePostgresSockets,
 } from "./cloudflare-socket.js";
 export {
   legacyChannelRouteUuidRanges,

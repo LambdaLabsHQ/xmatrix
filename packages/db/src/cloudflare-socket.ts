@@ -26,6 +26,18 @@ type CloudflareSocketConnect = (
 
 type WriteCallback = (error?: Error | null) => void;
 
+/**
+ * Outbound PostgreSQL sockets this isolate has opened and not yet seen closed.
+ * An open one keeps a Durable Object awake, so the Hub samples this count when
+ * a Runtime cell finishes an event; it is observation only.
+ */
+let openSockets = 0;
+
+/** How many PostgreSQL sockets in this isolate are open right now. */
+export function openCloudflarePostgresSockets(): number {
+  return openSockets;
+}
+
 async function loadCloudflareSocketsConnect(): Promise<CloudflareSocketConnect> {
   const mod = (await import("cloudflare:sockets")) as unknown as {
     connect: CloudflareSocketConnect;
@@ -100,6 +112,7 @@ export class CloudflarePostgresSocket extends EventEmitter {
       const options: CloudflareSocketOptions = this.ssl ? { secureTransport: "starttls" } : {};
       const socket = connect(`${host}:${port}`, options);
       this._socket = socket;
+      openSockets += 1;
       this._writer = socket.writable.getWriter();
       this._attachClosedHandler(socket);
       this._reader = socket.readable.getReader();
@@ -331,6 +344,7 @@ export class CloudflarePostgresSocket extends EventEmitter {
       }
       if (socket) {
         await Promise.resolve(socket.closed).catch(() => undefined);
+        openSockets = Math.max(0, openSockets - 1);
       }
       if (!this._closedEmitted) {
         this._closedEmitted = true;

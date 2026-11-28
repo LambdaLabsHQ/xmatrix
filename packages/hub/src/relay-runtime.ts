@@ -7,6 +7,7 @@ import { reportError, sendErrorReports } from "@xmatrix/protocol/error-reporting
 import { HUMAN_HEARTBEAT_PING, HUMAN_HEARTBEAT_PONG, parseBrowserReadAnswer } from "@xmatrix/protocol";
 import { parseAgentChannelLiveDelivery, parseHumanChannelLiveDelivery } from "./runtime-transport/channel-live-delivery";
 import { DurableObject } from "cloudflare:workers";
+import { observeCellEvent, observeDaemonControlWait, observeSocketClose } from "./do-wake-observation";
 import {
   parseHumanChannelCatalogChangedMessage,
   parseHumanTraceAccessServerMessage,
@@ -184,6 +185,9 @@ export class RelayRuntimeLive extends DurableObject<Env> {
   private readonly machineDaemonWakeSignals = new MachineDaemonWakeSignals();
   private readonly browserReads = new BrowserReadWaits();
   private readonly pageAssistantOutput = new PageAssistantOutputReceiver();
+  /** Events of this cell still running, and when the last one ended (do-wake-observation.ts). */
+  private eventsInFlight = 0;
+  private lastEventEndedAt = Date.now();
 
   constructor(ctx: DurableObjectState, env: Env) {
     super(ctx, env);
@@ -536,7 +540,12 @@ export class RelayRuntimeLive extends DurableObject<Env> {
           waitMs < 1 || waitMs > 25_000) return Response.json({ error: "Invalid Machine Daemon wait scope" }, {
         status: 400, headers: { "cache-control": "no-store" },
       });
+      const waitStarted = Date.now();
+      const clientVersion = this.productAdapter?.machineDaemonRouteClientVersion?.({ ownerUserId, machineId,
+        hostId }) ?? null;
       const woken = await this.machineDaemonWakeSignals.wait(ownerUserId, machineId, hostId, waitMs);
+      observeDaemonControlWait(this.env, { cell: this.cellLabel(), clientVersion, woken,
+        durationMs: Date.now() - waitStarted });
       return Response.json({ woken }, { headers: { "cache-control": "no-store" } });
     }
     if (request.method === "POST" && url.pathname === RELAY_RUNTIME_CLI_UPDATE_CHECK_PATH) {
@@ -584,6 +593,9 @@ export class RelayRuntimeLive extends DurableObject<Env> {
   async webSocketClose(socket: WebSocket, code?: number, reason?: string, wasClean?: boolean): Promise<void> {
     return this.asCell("socket_close", async () => {
       if (!this.productAdapter?.owns(socket)) return;
+      observeSocketClose(this.env, { cell: this.cellLabel(), socketKind: this.productAdapter.socketKind?.(socket) ?? "other",
+        ...(code !== undefined ? { code } : {}), ...(wasClean !== undefined ? { wasClean } : {}),
+        ...(reason !== undefined ? { reason } : {}) });
       await this.productAdapter.webSocketClose(socket, code, reason, wasClean);
     });
   }
@@ -640,13 +652,29 @@ export class RelayRuntimeLive extends DurableObject<Env> {
    */
   private asCell<T>(ingress: Parameters<typeof withRuntimeDeliveryIngress>[0], operation: () => Promise<T>): Promise<T> {
     return withRuntimeDeliveryIngress(ingress, () => runAsRuntimeCell(this.deliverySelf, async () => {
+      const started = Date.now();
+      const sinceLastEventMs = this.eventsInFlight > 0 ? 0 : started - (this.lastEventEndedAt ?? started);
+      this.eventsInFlight = (this.eventsInFlight ?? 0) + 1;
       try {
         return await operation();
       } finally {
         // Any event may have started or ended a Run on one of these machines.
         await this.watchMachineDaemonRuns();
+        this.eventsInFlight -= 1;
+        this.lastEventEndedAt = Date.now();
+        observeCellEvent(this.env, { cell: this.cellLabel(), ingress, durationMs: this.lastEventEndedAt - started,
+          inFlight: this.eventsInFlight, sinceLastEventMs });
       }
     }));
+  }
+
+  /** The leading part of this object's id, as Cloudflare's Durable Object analytics show it. */
+  private cellLabel(): string {
+    try {
+      return this.ctx.id.toString().slice(0, 16);
+    } catch {
+      return "unknown";
+    }
   }
 
   /** The Worker names the owner cell it routed a socket to; remember it. */
