@@ -1,5 +1,19 @@
 # Release Updates
 
+## Unreleased: the Overview tells what changed: a briefing for each day, written from that day's changes whenever it is asked for
+
+The Overview listed what changed and told nothing. Its first build showed one line per change, kept only from the release that began keeping them; its second a line per changed page, saying how the page stands. On real data neither said what had happened ("这看的出来个啥？你不是应该 AI 总结吗").
+
+Its wide column is now a **briefing** for each of the reader's days, today first, written the way a chief of staff reports to whoever runs the Space: what the day comes to, the few things worth telling at length with the writer's own judgment in them, the smaller things that are settled, and what waits on the reader's own decision. It is written from the changes themselves (each changed page's text before the day and at its end, read against how every page stands now), by one execution of an Agent's harness on a Machine, so it is written whenever it is asked for and needs nothing kept as the changes were made: a Space has its week on the day this ships. Today's and yesterday's are asked for as the Overview opens; an earlier day is one line, written when it is opened.
+
+It is drawn as a board, not a document: a band for what the day comes to, a block for each thing told at length with a bar for how it weighs and the figures that carry it, a line for each smaller thing, and what waits on the reader set apart. A page a part draws on is a chip that opens it.
+
+A briefing is written from what one reader may read, on a Machine whose owner may read the same, and is kept by what it was written from (`data.page_briefings`, migration 0280): the same day is written once, a day that moved on is written again, and until it is its reader keeps the last one they were told. `POST /api/spaces/:spaceId/pages/overview/briefing` asks for one.
+
+The Overview's row in the Pages list no longer ends in a bare number: its second line says what each count counts.
+
+Hub and Web. Recovery is a CI-validated beta reverting this change; the new table is expand-only and stays.
+
 ## Unreleased: the Overview leads with the pages that changed this week, and what was asked before it is folded away
 
 On its first day the Overview showed no change at all. "Happened" listed only the results the Hub keeps, which exist from the release that began keeping them, and only those new since the reader's last look, which is empty after one look. Beside it stood every open request the reader held, 75 in one Space, most of them weeks old: what was meant to say what changed had become an approval list.

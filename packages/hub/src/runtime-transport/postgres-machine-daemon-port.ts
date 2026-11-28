@@ -51,6 +51,7 @@ import { wakeAgentLaunchCoordinator } from "../agent-launch-coordinator-wake";
 import { wakeMachineChannels } from "../registration-authority-wake";
 import { wakeInstancesAwaitingMachine } from "../registration-launch-dispatch";
 import { verifyWaitedQuotaOnMachine } from "../quota-waits";
+import { pageBriefingAnswered, pageBriefingRequest } from "../page-briefing";
 import { pageSummaryAnswered } from "../page-summary-answer";
 import type { ScheduledStep } from "../postgres-agent-launch-schedule";
 import { machineDaemonCommand } from "../machines";
@@ -142,7 +143,8 @@ export class PostgresMachineDaemonPort implements MachineDaemonSocketBackend {
       textTaskAnswered: (task) => channelAboutRequest(task.requestId)
         ? channelAboutAnswered(input.env, task, input.runtimeSelf ? { runtimeSelf: {
           cellName: input.runtimeSelf.cellName(), fetch: request => input.runtimeSelf!.fetch(request),
-        } } : {}) : pageSummaryAnswered(input.env, task),
+        } } : {}) : pageBriefingRequest(task.requestId) ? pageBriefingAnswered(input.env, task)
+          : pageSummaryAnswered(input.env, task),
       terminateInstance: input.terminateInstance,
       quotaChanged: input.quotaChanged,
       observeAgentLaunchStage: (stage, outcome, durationMs) => recordAgentLaunchStage({

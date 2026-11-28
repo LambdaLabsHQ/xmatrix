@@ -11,11 +11,11 @@ import {
   type FaceOf, type ChannelSnapshot, type LiveChannel, type PageAuthor, type PageConversation, type PageLink, type SpaceMember,
 } from "@xmatrix/protocol";
 import {
-  Check, ChevronLeft, CircleCheck, Clock, Files, FileText, History, LayoutDashboard, Lock, MessageSquare, Play, Plus, Share, Trash2, Undo2, X,
+  Check, ChevronLeft, Clock, Files, FileText, History, LayoutDashboard, Lock, MessageSquare, Play, Plus, Share, Trash2, Undo2, X,
 } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { useAnimationActivity } from "@/components/ui/decoration-animation";
-import { noticeClass, statusInkClass } from "@/components/ui/status-tone";
+import { noticeClass } from "@/components/ui/status-tone";
 import { actionClass } from "@/components/ui/action-tone";
 import { useAuth } from "@/lib/auth-context";
 import { xmatrixQueryKeys } from "@/lib/query/query-keys";
@@ -278,8 +278,8 @@ function TreeNode({ page, childrenOf, activity, depth, selectedPageId, onSelect,
  */
 function OverviewRow({ left, selected, onOpen }: { left: { changed: number; needs: number; problems: number } | null;
   selected: boolean; onOpen: () => void }) {
-  const total = left ? left.needs + left.problems : 0;
-  // What changed leads: it is what the Overview is for. What waits follows.
+  // What changed leads: it is what the Overview is for. What waits follows. Each count says what it counts: a bare
+  // number at the row's end said nothing of what it was a number of.
   const holds = left ? [left.changed > 0 && `${left.changed} changed`, left.needs > 0 && `${left.needs} need you`,
     left.problems > 0 && `${left.problems} ${left.problems === 1 ? "problem" : "problems"}`].filter(Boolean).join(" · ") : "";
   return (
@@ -295,10 +295,6 @@ function OverviewRow({ left, selected, onOpen }: { left: { changed: number; need
         <span className="app-page-row-title-line flex min-w-0 items-center gap-2">
           <LayoutDashboard className="size-4 shrink-0" />
           <span className="app-list-row-title min-w-0 flex-1 truncate">{OVERVIEW_TITLE}</span>
-          {total > 0
-            ? <span className={statusInkClass("attention", "shrink-0 text-[26px] leading-[30px] font-extrabold tracking-tight")}
-              data-testid="page-overview-left">{total}</span>
-            : left && <CircleCheck className="size-[22px] shrink-0 text-[oklch(0.5_0.12_155)]" aria-label="All caught up" />}
         </span>
         <span className="app-list-row-meta truncate">{!left ? "\u00a0" : holds || "All caught up"}</span>
       </div>

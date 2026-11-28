@@ -27,18 +27,30 @@ Two columns where the surface is wide enough for both, one under that and on a
 phone, under one strip (its name, how many things are left to handle, how many
 were handled on this visit):
 
-1. **Changed** (the wide column): every page whose head moved within the week,
-   the newest first, as one list under the day each stretch is from. A row is
-   the page's name, when it changed, and one line: what the change resulted in
-   where the Hub kept that for the page's head (§2), and otherwise the page's
-   own line saying how it stands. A page that changed since the reader last
-   looked carries a dot. The row opens the page. The list is read from the page
-   tree, which the app already holds, so a Space has a week of it on the day
-   the Overview arrives, and there is no range to pick and none that starts out
-   empty.
-2. **Needs you** (beside it; first in one column): what waits on this person
-   in the Space and was asked within the week, as one list with the newest
-   first.
+1. **What changed, told** (the wide column; first in one column): a
+   **briefing** for each of the reader's days, today first (§2). It is written
+   the way a chief of staff reports to whoever runs the Space: what the day
+   comes to, the few things worth telling at length with the writer's own
+   judgment in them, the smaller things that are settled, and what waits on the
+   reader's own decision. Today's and yesterday's are asked for as the Overview
+   opens; an earlier day is one line that is written when it is opened.
+
+   It is drawn as a board, not as a document. The writer's words are its own,
+   as a person talks, but its parts are named: a band for what the day comes
+   to; a block for each thing told at length, with a bar for how it weighs (at
+   risk, a change of course, good news, worth knowing) and the one or two
+   figures that carry it; a line for each smaller thing; and what waits on the
+   reader set apart, marked now or soon. A page a part draws on is a chip that
+   opens it.
+
+   The first builds listed things instead of telling them: first one line per
+   change, then one line per changed page. Daniel, on real data: "这看的出来个
+   啥？你不是应该 AI 总结吗", then of free prose "起码我愿意读下去，像是读一个
+   报告", then "需要输出更结构化的信息避免 UI 像是文档". So the prose is the
+   writer's and the frame is the board's.
+2. **Needs you** (beside it; first in one column while a conversation is open
+   beside the board): what waits on this person in the Space and was asked
+   within the week, as one list with the newest first.
    - Each open Norn request they hold (`ask`, `choose`, `confirm`), answered
      where it stands: an option, their own words, or declined.
    - Each conversation with a declared wait on them (`xmatrix send --wait`):
@@ -91,7 +103,44 @@ the list. An earlier draft opened with two sentences about the situation; they
 repeated the list under them and took a third of the first screen. Count tiles
 ("8 problems") were dropped for the same reason: a count changes no decision.
 
-## 2. Results
+## 2. The briefing
+
+A briefing says what changed in the Space over a stretch of time, and is
+written from the changes themselves: for every page the reader may read that
+changed in the stretch, its text before the stretch and at its end. So it can
+be written whenever it is asked for, for any stretch, and nothing has to have
+been kept as the changes were made ("这东西不是任何时候都可以跑吗", Daniel).
+
+- **Who writes it**: one execution of an Agent's harness on a Machine, like a
+  page's summary (`page-briefing.ts`): no tools, no token, no conversation.
+  It reads the stretch and the present moment in the reader's time, how every
+  page stands now in its own line (the big picture, goals included), and each
+  changed page's added and removed lines under its place in the tree. The
+  changes share the room a task carries: a short one is shown whole, the long
+  ones divide what is left.
+- **How it is asked to write**: `PAGE_BRIEFING_INSTRUCTION`. Find the story of
+  the stretch; set facts from different pages side by side; say why, not only
+  what; put its own judgment into the telling; take a page's line as the
+  latest truth, so what was settled is not asked again; leave out upkeep. It
+  answers one JSON object (`lead`, `items`, `notes`, `calls`), every part
+  there only when the stretch has it, pages named in `pages` and never in the
+  prose. The wording was settled on one real day until a reader was willing
+  to read it to its end.
+- **Whose it is**: a briefing is written from what one reader may read, on a
+  Machine whose owner may read the very same changes (the reader's own first),
+  and names only pages its reader was briefed from. Two readers who may read
+  the same changes share one.
+- **Kept**: `data.page_briefings`, by a hash of the stretches of revisions it
+  was written from. The same stretch is written once; a stretch that moved on
+  is written again, and until it is, its reader is shown the last one they
+  were told. One a Machine fails on, or does not answer, is begun again the
+  next time it is asked for.
+- **Asked for**: `POST /api/spaces/:spaceId/pages/overview/briefing`
+  `{ from, to, offsetMinutes }` answers `none` (nothing changed), `writing`,
+  `written`, or `unwritten` (something changed and no Machine can write of it
+  now). The Web asks again while one is being written; nothing else keeps time.
+
+## 2.1 Results
 
 A **result** is what one change to a page resulted in, in one sentence, with a
 kind: `shipped`, `decided`, `problem`, `fixed` or `number`. It is written by
@@ -104,6 +153,8 @@ that change touched. A summary whose page has moved on is dropped with its
 result, so the next one covers the whole span once.
 
 Results exist from the release that added them: earlier changes have none.
+They are what the Overview's **Problems** are made of. They are not what tells
+the reader what changed: that is the briefing, which needs no history of them.
 
 ## 3. A person's place
 
