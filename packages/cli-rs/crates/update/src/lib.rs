@@ -665,6 +665,7 @@ fn current_platform_asset_name() -> error::Result<String> {
 }
 
 fn normalize_executable_path(path: PathBuf) -> error::Result<PathBuf> {
+    let path = xmatrix_cli_core::fs::resolve_installed_executable_path(path);
     let Some(file_name) = path.file_name().and_then(|name| name.to_str()) else {
         return Err(CliError::Launch(
             "Current executable path is invalid".into(),
@@ -1246,10 +1247,20 @@ fn schedule_unix_update_handoff(
     latest_version: &str,
     hub_url: &str,
 ) -> error::Result<()> {
-    let ownership_path = xmatrix_cli_core::config::unique_temporary_path(
-        &xmatrix_cli_core::config::config_dir().join("update-handoff.owned"),
-    );
+    let config_dir = xmatrix_cli_core::config::config_dir();
+    let _ = std::fs::create_dir_all(&config_dir);
+    let ownership_path =
+        xmatrix_cli_core::config::unique_temporary_path(&config_dir.join("update-handoff.owned"));
+    let stderr_path =
+        xmatrix_cli_core::config::unique_temporary_path(&config_dir.join("update-handoff.stderr"));
     let _ = std::fs::remove_file(&ownership_path);
+    let _ = std::fs::remove_file(&stderr_path);
+    let stderr_stdio = std::fs::OpenOptions::new()
+        .create_new(true)
+        .write(true)
+        .open(&stderr_path)
+        .map(Stdio::from)
+        .unwrap_or_else(|_| Stdio::null());
 
     let mut command = std::process::Command::new(temp_path);
     scrub_unix_update_child_environment(&mut command);
@@ -1262,17 +1273,24 @@ fn schedule_unix_update_handoff(
         .env(UNIX_UPDATE_OWNERSHIP_PATH_ENV, &ownership_path)
         .stdin(Stdio::null())
         .stdout(Stdio::null())
-        .stderr(Stdio::null());
+        .stderr(stderr_stdio);
     use std::os::unix::process::CommandExt;
     command.process_group(0);
-    let mut child = command
-        .spawn()
-        .map_err(|err| CliError::Launch(format!("Failed to start Unix update handoff: {err}")))?;
+    let mut child = match command.spawn() {
+        Ok(child) => child,
+        Err(err) => {
+            let _ = std::fs::remove_file(&stderr_path);
+            return Err(CliError::Launch(format!(
+                "Failed to start Unix update handoff: {err}"
+            )));
+        }
+    };
 
     let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
     loop {
         if ownership_path.is_file() {
             let _ = std::fs::remove_file(&ownership_path);
+            let _ = std::fs::remove_file(&stderr_path);
             println!(
                 "{} Update staged; daemon handoff will continue after this command exits",
                 "•".cyan().bold()
@@ -1280,19 +1298,39 @@ fn schedule_unix_update_handoff(
             return Ok(());
         }
         if let Some(status) = child.try_wait().map_err(|err| {
+            let _ = std::fs::remove_file(&stderr_path);
             CliError::Launch(format!("Could not inspect Unix update handoff: {err}"))
         })? {
+            let detail = read_bounded_handoff_stderr(&stderr_path);
+            let _ = std::fs::remove_file(&stderr_path);
+            let suffix = detail.map(|text| format!(": {text}")).unwrap_or_default();
             return Err(CliError::Launch(format!(
-                "Unix update handoff exited before taking ownership ({status})"
+                "Unix update handoff exited before taking ownership ({status}){suffix}"
             )));
         }
         if std::time::Instant::now() >= deadline {
+            let _ = std::fs::remove_file(&stderr_path);
             return Err(CliError::Launch(
                 "Unix update handoff did not take ownership within 10 seconds".to_string(),
             ));
         }
         std::thread::sleep(std::time::Duration::from_millis(50));
     }
+}
+
+#[cfg(not(windows))]
+fn read_bounded_handoff_stderr(path: &Path) -> Option<String> {
+    use std::io::Read;
+    let file = std::fs::File::open(path).ok()?;
+    let mut buf = Vec::new();
+    file.take(512).read_to_end(&mut buf).ok()?;
+    let text = String::from_utf8_lossy(&buf)
+        .lines()
+        .map(str::trim)
+        .filter(|line| !line.is_empty())
+        .collect::<Vec<_>>()
+        .join(" | ");
+    (!text.is_empty()).then_some(text)
 }
 
 #[cfg(not(windows))]
@@ -1325,11 +1363,25 @@ pub fn maybe_run_update_handoff_from_env() -> Option<error::Result<()>> {
 }
 
 #[cfg(not(windows))]
+fn resolve_unix_update_install_path(path: PathBuf) -> error::Result<PathBuf> {
+    let install_path = xmatrix_cli_core::fs::resolve_installed_executable_path(path);
+    if install_path.file_name().and_then(|value| value.to_str()) != Some("xmatrix") {
+        return Err(CliError::Launch(format!(
+            "Refusing Unix update handoff for unexpected install path {}",
+            install_path.display()
+        )));
+    }
+    Ok(install_path)
+}
+
+#[cfg(not(windows))]
 fn run_unix_update_handoff() -> error::Result<()> {
     let current_exe = std::env::current_exe().map_err(|err| {
         CliError::Launch(format!("Could not locate staged update executable: {err}"))
     })?;
-    let install_path = required_update_handoff_path(UNIX_UPDATE_INSTALL_PATH_ENV)?;
+    let install_path = resolve_unix_update_install_path(required_update_handoff_path(
+        UNIX_UPDATE_INSTALL_PATH_ENV,
+    )?)?;
     let ownership_path = required_update_handoff_path(UNIX_UPDATE_OWNERSHIP_PATH_ENV)?;
     let latest_version = required_update_handoff_value(UNIX_UPDATE_VERSION_ENV)?;
     let hub_url = required_update_handoff_value(UNIX_UPDATE_HUB_URL_ENV)?;
@@ -1340,12 +1392,6 @@ fn run_unix_update_handoff() -> error::Result<()> {
         return Err(CliError::Launch(format!(
             "Staged update version mismatch: expected {latest_version}, running {}",
             xmatrix_cli_core::version::current()
-        )));
-    }
-    if install_path.file_name().and_then(|value| value.to_str()) != Some("xmatrix") {
-        return Err(CliError::Launch(format!(
-            "Refusing Unix update handoff for unexpected install path {}",
-            install_path.display()
         )));
     }
 
@@ -3216,6 +3262,80 @@ mod tests {
             0,
             std::time::Duration::from_millis(50),
         ));
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    #[cfg(not(windows))]
+    #[test]
+    fn unix_update_resolves_deleted_current_exe_when_installed_binary_exists() {
+        let root = std::env::temp_dir().join(format!(
+            "xmatrix-unix-deleted-exe-{}-{}",
+            std::process::id(),
+            xmatrix_cli_core::config::unix_now_secs()
+        ));
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(&root).expect("create test root");
+        let installed = root.join("xmatrix");
+        std::fs::write(&installed, b"binary").expect("write installed binary");
+        let deleted = PathBuf::from(format!("{} (deleted)", installed.display()));
+
+        assert_eq!(
+            super::normalize_executable_path(deleted.clone()).unwrap(),
+            installed
+        );
+        assert_eq!(
+            super::resolve_unix_update_install_path(deleted).unwrap(),
+            installed
+        );
+
+        // A missing binary or unexpected filename is still rejected.
+        let missing = root.join("other").join("xmatrix (deleted)");
+        assert!(super::resolve_unix_update_install_path(missing).is_err());
+        let renamed = root.join("other-bin");
+        std::fs::write(&renamed, b"other").expect("write other binary");
+        assert!(
+            super::resolve_unix_update_install_path(PathBuf::from(format!(
+                "{} (deleted)",
+                renamed.display()
+            )))
+            .is_err()
+        );
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    #[cfg(not(windows))]
+    #[test]
+    fn unix_update_handoff_surfaces_helper_stderr_when_exiting_before_ownership() {
+        use std::os::unix::fs::PermissionsExt;
+        let root = std::env::temp_dir().join(format!(
+            "xmatrix-unix-handoff-stderr-{}-{}",
+            std::process::id(),
+            xmatrix_cli_core::config::unix_now_secs()
+        ));
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(&root).expect("create test root");
+        let helper = root.join("failing-helper.sh");
+        std::fs::write(
+            &helper,
+            b"#!/bin/sh\necho 'refused install path' >&2\nexit 1\n",
+        )
+        .expect("write helper");
+        std::fs::set_permissions(&helper, std::fs::Permissions::from_mode(0o755))
+            .expect("chmod helper");
+        let install_path = root.join("xmatrix");
+
+        let err = super::schedule_unix_update_handoff(
+            &helper,
+            &install_path,
+            "4.14.3-beta.37",
+            "https://example.invalid",
+        )
+        .expect_err("failing handoff helper must return error");
+        let message = err.to_string();
+        assert!(
+            message.contains("refused install path"),
+            "expected stderr detail in error message, got: {message}"
+        );
         let _ = std::fs::remove_dir_all(root);
     }
 

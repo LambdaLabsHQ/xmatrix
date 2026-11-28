@@ -1560,20 +1560,24 @@ fn write_current_connection_retry(attempt: u32, delay_ms: u64) {
     });
 }
 
+fn record_wrapper_respawn_recipe(marker: &mut DaemonRunStatusMarker, pid: u32) {
+    marker.pid = pid;
+    marker.updated_at_millis = unix_millis_now();
+    // Only the sidecar-owned wrapper reaches this write (the pid guard in
+    // callers filters nested commands), so these describe the wrapper process
+    // itself — the exact respawn recipe for a version handoff.
+    marker.wrapper_exe = std::env::current_exe()
+        .ok()
+        .map(xmatrix_cli_core::fs::resolve_installed_executable_path);
+    marker.wrapper_args = Some(std::env::args().skip(1).collect());
+    marker.wrapper_version = Some(xmatrix_cli_core::version::current().to_string());
+}
+
 fn refresh_daemon_run_status_heartbeat(path: &Path) -> bool {
     let Some(pid) = daemon_run_status_writer_pid(path) else {
         return false;
     };
-    update_daemon_run_status_marker(path, |marker| {
-        marker.pid = pid;
-        marker.updated_at_millis = unix_millis_now();
-        // Only the sidecar-owned wrapper reaches this write (the pid guard
-        // above filters nested commands), so these describe the wrapper
-        // process itself — the exact respawn recipe for a version handoff.
-        marker.wrapper_exe = std::env::current_exe().ok();
-        marker.wrapper_args = Some(std::env::args().skip(1).collect());
-        marker.wrapper_version = Some(xmatrix_cli_core::version::current().to_string());
-    })
+    update_daemon_run_status_marker(path, |marker| record_wrapper_respawn_recipe(marker, pid))
 }
 
 /// How long a replacement wrapper gets to register with the Hub and rejoin its
@@ -1664,11 +1668,7 @@ pub(crate) fn mark_daemon_run_wrapper_ready() {
         return;
     };
     let _ = update_daemon_run_status_marker(&path, |marker| {
-        marker.pid = pid;
-        marker.updated_at_millis = unix_millis_now();
-        marker.wrapper_exe = std::env::current_exe().ok();
-        marker.wrapper_args = Some(std::env::args().skip(1).collect());
-        marker.wrapper_version = Some(xmatrix_cli_core::version::current().to_string());
+        record_wrapper_respawn_recipe(marker, pid);
         let ready_at = unix_millis_now();
         marker.wrapper_ready_at_millis = Some(ready_at);
         record_startup_step(&mut marker.startup_steps, "channel_joined", ready_at);
@@ -1870,7 +1870,10 @@ fn spawn_daemon_run_handoff_task(run_registry: DaemonRunRegistry) -> tokio::task
         let mut last_requested = HashMap::<String, u64>::new();
         loop {
             tokio::time::sleep(Duration::from_secs(DAEMON_RUN_HANDOFF_SCAN_SECS)).await;
-            let Some(executable) = std::env::current_exe().ok().filter(|path| path.is_file())
+            let Some(executable) = std::env::current_exe()
+                .ok()
+                .map(xmatrix_cli_core::fs::resolve_installed_executable_path)
+                .filter(|path| path.is_file())
             else {
                 continue;
             };

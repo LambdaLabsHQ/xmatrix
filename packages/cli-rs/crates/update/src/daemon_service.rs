@@ -229,7 +229,7 @@ fn xml_escape(value: &str) -> String {
 fn resolve_binary(binary: Option<&Path>) -> error::Result<PathBuf> {
     let candidate = match binary {
         Some(path) => path.to_path_buf(),
-        None => std::env::current_exe()?,
+        None => xmatrix_cli_core::fs::resolve_installed_executable_path(std::env::current_exe()?),
     };
     let absolute = if candidate.is_absolute() {
         candidate

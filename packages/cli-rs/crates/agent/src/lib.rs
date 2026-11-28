@@ -882,6 +882,7 @@ pub async fn ensure_local_daemon_started(hub_url: &str, token: &str) -> error::R
     }
 
     let exe = std::env::current_exe()
+        .map(xmatrix_cli_core::fs::resolve_installed_executable_path)
         .map_err(|err| CliError::Launch(format!("Failed to locate xmatrix executable: {err}")))?;
     let mut command = std::process::Command::new(exe);
     command
