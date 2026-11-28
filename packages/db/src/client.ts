@@ -252,6 +252,16 @@ export function lostBeforeCommit(error: unknown): boolean {
 }
 
 const openingReplaySpent = new WeakSet<object>();
+const TIMEOUT_CODES = new Set(["ETIMEDOUT", "QUERY_READ_TIMEOUT", "CONNECT_TIMEOUT"]);
+
+/**
+ * The connection dropped under the opening round trip (terminated, reset,
+ * 08xxx). A read deadline is not one: it already spent its full wait, and a
+ * caller's own replay or reconciliation decides what follows.
+ */
+function droppedAtOpening(error: unknown): boolean {
+  return commitResultMayBeUnknown(error) && !TIMEOUT_CODES.has(errorCode(error).toUpperCase());
+}
 
 /**
  * The transaction already opened twice, losing both openings: the client's own
@@ -887,7 +897,7 @@ class PgAuthorityDatabaseSession implements AuthorityDatabaseSession {
           // every transaction, not only database-only work, opens once more
           // on a fresh checkout, through the shard breaker. A second loss, or
           // any other failure of that opening, surfaces with both attempts.
-          if (!commitResultMayBeUnknown(error)) throw error;
+          if (!droppedAtOpening(error)) throw error;
           client = await retry(client, error, async (fresh) => {
             if (preparation) await this.dingtalkPreparedIdentity(fresh, preparation);
             await this.open(fresh, context);

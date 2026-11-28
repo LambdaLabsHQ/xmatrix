@@ -90,8 +90,9 @@ test("a Durable Object reset by a deploy reaches a socket as retryable service_r
 async function answered(error) {
   const output = [];
   const sockets = new RuntimeSocketState("test", (requestId, message, failure) => ({ requestId, message, failure }), () => {});
+  const operation = typeof error === "function" ? error : async () => { throw error; };
   const logged = await capturingConsole(() => sockets.answerOperation(
-    { send: (value) => output.push(JSON.parse(value)) }, "request-1", "Request failed", async () => { throw error; }));
+    { send: (value) => output.push(JSON.parse(value)) }, "request-1", "Request failed", operation));
   assert.equal(output.length, 1);
   return { frame: output[0], logged };
 }
@@ -346,13 +347,9 @@ test("XMATRIX-HUB-8R: focusing a Channel that is gone answers channel_not_found 
       throw new MessageAuthorityError("channel_not_found", 404, "Channel not found");
     }),
   });
-  const output = [];
-  const sockets = new RuntimeSocketState("test", (requestId, message, failure) => ({ requestId, message, failure }), () => {});
-  const logged = await capturingConsole(() => sockets.answerOperation(
-    { send: (value) => output.push(JSON.parse(value)) }, "request-1", "Could not open this Channel",
-    () => port.focusChannel({ user: { id: "user-1" } }, { channelId: "deleted-channel", historyLimit: 30 })));
-  assert.equal(output.length, 1);
-  assert.deepEqual([output[0].failure.code, output[0].failure.retryable], ["channel_not_found", false]);
+  const { frame, logged } = await answered(
+    () => port.focusChannel({ user: { id: "user-1" } }, { channelId: "deleted-channel", historyLimit: 30 }));
+  assert.deepEqual([frame.failure.code, frame.failure.retryable], ["channel_not_found", false]);
   assert.equal(logged.error.length, 0, "a deleted Channel is the caller's fact, not a Hub error");
   assert.deepEqual(logged.warn.map(([message, detail]) => [message, detail.authorityCode, detail.operation, detail.status]),
     [["xMatrix runtime authority rejection", "channel_not_found", "channel-history", 404]]);

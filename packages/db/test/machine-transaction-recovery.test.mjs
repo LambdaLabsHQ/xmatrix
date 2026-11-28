@@ -50,16 +50,8 @@ for (const [name, run] of Object.entries(commands)) {
       const value = await run(database);
       assert.equal(name === "enroll" ? value.daemon.id : value.status,
         name === "enroll" ? "daemon" : "source_unavailable");
-      assert.ok(pools.every(pool => pool.ended));
-      if (stage === "begin") {
-        // The client opens again on a fresh checkout inside the same session.
-        assert.equal(pools.length, 1, stage);
-        assert.deepEqual(pools[0].releases, [true, false]);
-        assert.ok(!pools[0].queries.includes("ROLLBACK"));
-        assert.equal(pools[0].queries.at(-1), "COMMIT");
-        continue;
-      }
       assert.equal(pools.length, 2, stage);
+      assert.ok(pools.every(pool => pool.ended));
       assert.ok(!pools[0].queries.includes("COMMIT") && !pools[0].queries.includes("ROLLBACK"));
       assert.deepEqual(pools[0].releases, stage === "checkout" ? [] : [true]);
       assert.equal(pools[1].queries.at(-1), "COMMIT");
@@ -72,7 +64,7 @@ for (const [name, run] of Object.entries(commands)) {
       const failure = () => new Error(stage === "checkout" ? "timeout exceeded when trying to connect" : "Query read timeout");
       const second = failure(), { database, pools } = fixture(stage, [failure(), second]);
       await assert.rejects(run(database), error => error === second);
-      assert.equal(pools.length, stage === "begin" ? 1 : 2, stage);
+      assert.equal(pools.length, 2);
       assert.ok(pools.every(pool => pool.ended));
       assert.deepEqual(databaseFailureEvidence(second).map(item => item.phase),
         Array(2).fill(stage === "checkout" ? "pool_checkout" : stage === "write" ? "sql" : "begin"));

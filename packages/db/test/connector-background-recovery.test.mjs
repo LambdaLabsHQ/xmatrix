@@ -42,18 +42,10 @@ for (const [name, run] of Object.entries(operations)) {
       const { database, pools } = fixture(stage, [new Error(message)]);
       assert.deepEqual(await run(database), name === "GitHub catalog invalidation" ? ["linked-space"] :
         name.endsWith("room cleanup") ? undefined : []);
-      assert.equal(pools.every(pool => pool.ended), true);
-      assert.equal(pools.some(pool => pool.queries.includes("ROLLBACK")), false);
-      if (stage === "begin") {
-        // The client opens again on a fresh checkout inside the same session.
-        assert.equal(pools.length, 1, stage);
-        assert.deepEqual(pools[0].releases, [true, false]);
-        assert.equal(pools[0].queries.filter(sql => sql.startsWith("BEGIN;")).length, 2);
-        assert.equal(pools[0].queries.at(-1), "COMMIT");
-        continue;
-      }
       assert.equal(pools.length, 2, stage);
+      assert.equal(pools.every(pool => pool.ended), true);
       assert.equal(pools[0].queries.includes("COMMIT"), false);
+      assert.equal(pools[0].queries.includes("ROLLBACK"), false);
       assert.deepEqual(pools[0].releases, stage === "checkout" ? [] : [true]);
       assert.equal(pools[1].queries.at(-1), "COMMIT");
     }
@@ -72,8 +64,7 @@ for (const [name, run] of Object.entries(operations)) {
           ["sql", "second-delete", "invalidation-write"].includes(stage) ? "sql" : stage)));
         return true;
       });
-      // A spent opening replay is not replayed again by the caller.
-      assert.equal(pools.length, stage === "begin" ? 1 : 2, stage);
+      assert.equal(pools.length, 2, stage);
       assert.equal(pools.every(pool => pool.ended), true);
     }
   });
@@ -119,7 +110,7 @@ test("Gmail completion retries only before COMMIT", async () => {
     const finish = new PostgresGmailRoutingRepository(database, "fixture-key").finish(job, "done");
     if (stage === "commit") await assert.rejects(finish, DatabaseCommitUnknownError);
     else await finish;
-    assert.equal(pools.length, stage === "sql" ? 2 : 1);
+    assert.equal(pools.length, stage === "commit" ? 1 : 2);
   }
 });
 

@@ -431,7 +431,8 @@ test("lost wire responses discard the checkout without queuing rollback or anoth
   for (const [message, code] of [
     ["Query read timeout", "QUERY_READ_TIMEOUT"],
     ["Connection terminated unexpectedly", "CONNECTION_TERMINATED"],
-  ]) for (const stage of [/^SELECT stalled$/u, /^COMMIT$/u]) {
+  // A read deadline at the opening already spent its wait and is not replayed here; a dropped opening is (below).
+  ]) for (const stage of [...code === "QUERY_READ_TIMEOUT" ? [/^BEGIN;/u] : [], /^SELECT stalled$/u, /^COMMIT$/u]) {
     const failure = new Error(message);
     const fake = failedWirePool(stage, failure);
     const observations = [];
