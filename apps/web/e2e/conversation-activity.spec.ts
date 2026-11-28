@@ -539,3 +539,30 @@ test("GitHub's pull request facts are its messages: one slip per stretch, a revi
     `${getComputedStyle(element).backgroundColor}/${getComputedStyle(element).borderRadius}`);
   expect(await tint(review)).toBe(await tint(slips.nth(0)));
 });
+
+test("a followed workflow run's verdict is an entry on GitHub's slip, not a line of talk", async ({ page }) => {
+  sequence = 0;
+  const runUrl = (id: number) => `https://github.com/LambdaLabsHQ/NomadCafe/actions/runs/${id}`;
+  const run = (minute: number, id: number, body: string) => entry(github, minute, body, { messageId: `app:github:run:${id}:channel-general` });
+  const messages = [
+    entry(reviewer, 10, "Ship it when the train is green."),
+    entry(github, 11, `CI passed on [LambdaLabsHQ/NomadCafe#121](${pullUrl}) at 3ffa10b.`, {
+      metadata: { xmatrixGitHubPullRequest: { ...pullFact, event: "ci_passed", sha: "3ffa10b" } } }),
+    run(12, 41, `Workflow run [Production Release train from 5a840e2bf410162ca7f91cf8a833af805960effe #4111](${runUrl(41)}) in LambdaLabsHQ/NomadCafe passed.`),
+    run(13, 42, `Workflow run [Production Release beta.30 hub #1825](${runUrl(42)}) in LambdaLabsHQ/NomadCafe failed.`),
+  ];
+  await openGeneralChannelWithHistory(page, { ...E2E_CHANNEL, messageCount: messages.length,
+    lastMessageSequence: messages.length, updatedAt: at(13) }, messages);
+
+  const slips = page.locator("[data-pull-requests]");
+  await expect(slips).toHaveCount(1);
+  const runs = slips.locator("[data-workflow-run]");
+  await expect(runs).toHaveCount(2);
+  // A commit in a run's name reads by seven characters; the run's number is quiet beside it.
+  await expect(runs.nth(0)).toHaveText(/^Production Release train from 5a840e2 #4111/u);
+  await expect(runs.nth(0).getByRole("link")).toHaveAttribute("href", runUrl(41));
+  await expect(runs.nth(0).locator("svg[data-ci='passed']")).toHaveCount(1);
+  await expect(runs.nth(1)).toHaveAttribute("data-workflow-run", "failed");
+  await expect(runs.nth(1)).toContainText("failed");
+  await expect(page.locator(".app-message-timeline").getByText(/^Workflow run /u)).toHaveCount(0);
+});

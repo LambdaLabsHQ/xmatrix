@@ -274,6 +274,8 @@ export type TimelineItem = {
    */
   /** `title` is the pull request's latest title GitHub said up to this stretch, from any earlier fact too. */
   pullRequests?: { ref: { repository: string; number: number; url: string }; items: TimelineItem[]; title?: string }[];
+  /** GitHub's workflow run verdicts in the same stretch, drawn on its slip after the pull requests. */
+  workflowRuns?: TimelineItem[];
   /** Same sender as the row above, moments later, with the same tags: no header. */
   continuation?: boolean;
   /**
