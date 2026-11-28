@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import test from "node:test";
 
 import { TEXT_TASK_INPUT_MAX_BYTES, TEXT_TASK_INSTRUCTION_MAX_BYTES } from "@xmatrix/protocol";
-import { PAGE_BRIEFING_INSTRUCTION, pageBriefingInput, pageBriefingRequest, pageBriefingText } from "../src/page-briefing.ts";
+import { PAGE_BRIEFING_INSTRUCTION, pageBriefingBody, pageBriefingInput, pageBriefingRequest } from "../src/page-briefing.ts";
 
 const bytes = (text) => new TextEncoder().encode(text).length;
 const change = (pageId, path, before, after) => ({ pageId, path, summary: null, fromRevision: 1, revision: 2,
@@ -53,11 +53,33 @@ test("the changes share the room a task has: a short one is shown whole, the lon
   assert.ok(bytes(wide) <= TEXT_TASK_INPUT_MAX_BYTES, `${bytes(wide)} bytes`);
 });
 
-test("what was written is shown as written, without the fence a harness wrapped it in", () => {
-  assert.equal(pageBriefingText("  **最要紧的**是周活。\n\n其余照常。 page:p-1 \n"), "**最要紧的**是周活。\n\n其余照常。 page:p-1");
-  assert.equal(pageBriefingText("```markdown\n周活 1 人。\n\n- 一\n- 二\n```"), "周活 1 人。\n\n- 一\n- 二");
-  assert.equal(pageBriefingText("```\nplain\n```"), "plain");
-  assert.equal(pageBriefingText("Uses `code` and\n```sh\nls\n```\ninside."), "Uses `code` and\n```sh\nls\n```\ninside.", "a fence inside the report stays");
-  assert.equal(pageBriefingText(" \n "), null);
-  assert.equal(pageBriefingText("字".repeat(20_000)).length, 12_000);
+test("what the writer answered is read as the briefing it is: its parts named, its words left as written", () => {
+  const answer = { lead: "交付很多，但两条业务线在变弱。",
+    items: [{ topic: "xMatrix", tone: "risk", figures: ["周活 2→1", "付费 0"], body: "第一位外部用户 7 轮没有动静。\n\n我会先修首字。",
+      pages: ["page:p-1", "p-2", "p-2"] }],
+    notes: [{ label: "成本", text: "DO 时长降 96%。", pages: ["p-3"] }],
+    calls: [{ title: "QA profile", text: "挡着每日验收，建议最先办。", urgency: "now", pages: ["p-4"] }] };
+  const read = { lead: answer.lead,
+    items: [{ topic: "xMatrix", tone: "risk", figures: ["周活 2→1", "付费 0"], body: "第一位外部用户 7 轮没有动静。\n\n我会先修首字。", pages: ["p-1", "p-2"] }],
+    notes: [{ label: "成本", text: "DO 时长降 96%。", pages: ["p-3"] }],
+    calls: [{ title: "QA profile", text: "挡着每日验收，建议最先办。", urgency: "now", pages: ["p-4"] }] };
+  assert.deepEqual(pageBriefingBody(JSON.stringify(answer)), read, "a page is named by its id, with or without page:, once");
+  // The fence a harness wrapped it in, or words around it, are not part of it.
+  assert.deepEqual(pageBriefingBody("```json\n" + JSON.stringify(answer, null, 2) + "\n```"), read);
+  assert.deepEqual(pageBriefingBody("Here is the briefing:\n" + JSON.stringify(answer) + "\nDone."), read);
+  // Every part is there only when the stretch has it: a quiet day is a lead alone.
+  assert.deepEqual(pageBriefingBody('{"lead":"A quiet day."}'), { lead: "A quiet day.", items: [], notes: [], calls: [] });
+  // A part of the wrong shape is left out, a tone nobody knows is a note, and what is missing has its plainest value.
+  assert.deepEqual(pageBriefingBody(JSON.stringify({ lead: 7, items: [{ topic: "A", tone: "loud", body: "Said." }, { topic: "No body" }, "text"],
+    notes: [{ text: "Kept" }, { label: "No text" }], calls: [{ title: "Decide", urgency: "whenever" }, { text: "No title" }] })),
+  { lead: null, items: [{ topic: "A", tone: "note", figures: [], body: "Said.", pages: [] }],
+    notes: [{ label: null, text: "Kept", pages: [] }], calls: [{ title: "Decide", text: "", urgency: "soon", pages: [] }] });
+  // A writer that runs on is cut, not refused.
+  const long = pageBriefingBody(JSON.stringify({ items: Array.from({ length: 20 }, (_, at) => ({ topic: `T${at}`, tone: "win", body: "字".repeat(5_000),
+    figures: ["a", "b", "c", "d"], pages: Array.from({ length: 12 }, (_, page) => `p-${page}`) })) }));
+  assert.deepEqual([long.items.length, long.items[0].body.length, long.items[0].figures.length, long.items[0].pages.length], [8, 2_400, 3, 6]);
+  // Nothing that can be shown: prose that is no JSON, an empty object, parts with nothing in them.
+  for (const text of ["今天交付很多。", "{}", '{"items":[],"notes":[],"calls":[]}', '{"lead":"  "}', "```json\n{broken\n```", " "]) {
+    assert.equal(pageBriefingBody(text), null, text);
+  }
 });

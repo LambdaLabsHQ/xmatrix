@@ -232,13 +232,40 @@ export interface PageOverview {
   handled: Array<{ pageId: string; revision: number; conversationId: string | null; at: string }>;
 }
 
+/** How a point of a briefing weighs: at risk, a change of course, good news, or simply worth knowing. */
+export const PAGE_BRIEFING_TONES = ["risk", "shift", "win", "note"] as const;
+export type PageBriefingTone = typeof PAGE_BRIEFING_TONES[number];
+
+/** One thing a briefing tells at length: the writer's own connected prose about it, with their judgment in it. */
+export interface PageBriefingItem {
+  /** A few words naming what it is about. */
+  topic: string;
+  tone: PageBriefingTone;
+  /** The one or two figures that carry it, each a few words: `weekly actives 2→1`. */
+  figures: string[];
+  body: string;
+  /** The pages it draws on, by id. */
+  pages: string[];
+}
+
+/** A smaller thing that is settled: one line. */
+export interface PageBriefingNote { label: string | null; text: string; pages: string[] }
+
+/** Something that waits on the reader's own decision or hands. */
+export interface PageBriefingCall { title: string; text: string; urgency: "now" | "soon"; pages: string[] }
+
 /**
  * What changed in a Space over a stretch of time, written for whoever runs it as a chief of staff would
- * report it: the writer's own words and shape, not a form.
+ * report it. The words are the writer's own, as a person talks; the parts are named so the Overview draws
+ * them as a board and not as a document. Every part is there only when the stretch has it.
  */
 export interface PageBriefing {
-  /** Markdown as its writer shaped it. A page it draws on is named by its reference (`page:<id>`). */
-  text: string;
+  /** One or two sentences: what the stretch comes to. */
+  lead: string | null;
+  /** What is worth telling at length, the weightiest first. */
+  items: PageBriefingItem[];
+  notes: PageBriefingNote[];
+  calls: PageBriefingCall[];
   /** The pages whose changes it was written from, the most recently changed first. */
   pages: PageBriefingPage[];
 }

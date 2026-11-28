@@ -1,6 +1,6 @@
 import type { PageBriefingChange, PageBriefingStanding } from "@xmatrix/db";
-import { sha256Hex, sliceCodeUnitsSafe, TEXT_TASK_CLAIM_TTL_MS, utf8ByteLength, type PageBriefingPage, type PageBriefingRead,
-  type TextTaskResult } from "@xmatrix/protocol";
+import { PAGE_BRIEFING_TONES, sha256Hex, sliceCodeUnitsSafe, TEXT_TASK_CLAIM_TTL_MS, utf8ByteLength, type PageBriefing,
+  type PageBriefingPage, type PageBriefingRead, type PageBriefingTone, type TextTaskResult } from "@xmatrix/protocol";
 import { pageChangeLines, summaryPages } from "./page-summary";
 import { issueTextTask, textTaskMachines, type TextTaskMachine } from "./text-task-machines";
 import type { Env } from "./types";
@@ -14,32 +14,53 @@ import type { Env } from "./types";
  * that has moved on is written again.
  */
 /**
- * How the briefing is written. It reads as a report a person is willing to read to its end: a colleague's
- * connected prose with their judgment in it, not a form (Daniel, 2026-11-29: "像是读一个报告，一段话，一段交流").
- * The wording was settled on real changes: the same day's diffs, written by this instruction, until it read so.
+ * How the briefing is written. Its words read as a report a person is willing to read to its end: a
+ * colleague's connected prose with their judgment in it (Daniel, 2026-11-29: "像是读一个报告，一段话，一段交流").
+ * Its parts are named in JSON, so the Overview draws a board and not a document. The wording was settled on
+ * real changes: one day's diffs, written by this instruction, until it read so and parsed.
  */
 export const PAGE_BRIEFING_INSTRUCTION = [
-  "You are chief of staff to the person who runs this workspace. Write them a briefing on what happened during this stretch of time (usually a day).",
+  "You are chief of staff to the person who runs this workspace. Write them a briefing on what happened during this stretch of time (usually a day), returned as a single JSON object.",
   "",
-  "What you are given:",
-  "- <stretch> gives the time window of this briefing and the current date, so you know what is imminent.",
-  "- <workspace> shows how every page in the workspace stands right now — the big picture, goals, and latest status.",
-  "- <changes> shows the pages edited during this stretch, with added (+) and removed (-) lines and each page's reference (page:<id>).",
+  "Input:",
+  "- <stretch> gives the time window and current date so you know what is imminent.",
+  "- <workspace> shows how every page stands right now — goals, big picture, and latest status.",
+  "- <changes> shows pages edited in this stretch, with added (+) and removed (-) lines and each page's id (page:<id>).",
   "",
-  "How to think before writing:",
-  "1. Find the real story of the stretch. Open with a short paragraph naming the overall picture or central tension — what genuinely moved forward vs. what is stuck, slipping, or at risk.",
-  "2. Synthesize across pages instead of recapping page by page. Put related facts from different pages side by side: heavy shipping vs. flat user/revenue metrics, a product or churn diagnosis vs. an imminent external deadline or price change, big cost wins or upcoming billing shifts, or a line taking major effort without clear goals or tracking.",
-  "3. Explain why, not just what. When the changes uncover a root cause, rule out a suspected bug, or reveal a surprising pattern, center the paragraph on that insight — it changes what the reader should do.",
-  "4. Weave your own judgment right into the telling. After laying out a situation, state plainly what you make of it, what worries you, or what you would prioritize next. Never bolt on a separate 'AI thoughts' section that repeats the facts.",
-  "5. Reconcile state strictly. <workspace> reflects the latest truth, and a page's diff can contain both an earlier question and a later decision. Always cross-check <changes> against <workspace>: if something was already decided, fixed, or canceled, note the outcome and never ask the reader to decide it again or report it as a contradiction.",
-  "6. Filter ruthlessly. Drop routine upkeep and minor housekeeping. If anything genuinely needs the reader's hands or judgment, end with only the few highest-leverage blockers, time-sensitive calls, or real traps to avoid (typically 2–4 items) — never dump a long chore list, since individual requests already live in a separate queue.",
+  "How to think:",
+  "1. Find the real story: what genuinely moved forward vs. what is stuck, slipping, or at risk.",
+  "2. Synthesize across pages instead of recapping one by one. Pair output with user/revenue outcomes, pair a root-cause diagnosis with imminent external deadlines or price changes, note material cost shifts, and flag effort-vs-tracking mismatches.",
+  "3. Explain why, not just what. Center an item on the causal insight or surprise finding when one exists.",
+  "4. Weave your candid judgment directly into each item's body — what encourages you, what worries you, what you would prioritize next.",
+  "5. Reconcile state strictly: <workspace> is the latest truth, and a diff may hold both an earlier question and a later decision. Before reporting any item as open or putting anything in calls, cross-check that page's line in <workspace> — if <workspace> shows it was already decided, shipped, or canceled, reflect that latest status and never ask the reader to decide it again or report it as a contradiction.",
+  "6. Filter ruthlessly: drop routine upkeep. Put only the 0–4 highest-leverage blockers, time-sensitive calls, or real traps in calls (individual requests already live in a separate queue).",
   "",
-  "How to write:",
-  "- Write like a trusted, sharp colleague talking to the founder over two minutes — natural, flowing prose that is genuinely pleasant to read from start to finish, never clipped telegraph fragments, stiff memo-speak, or academic hedging.",
-  "- No rigid template, no title at the top, and no canned headings like 'Key Points' or 'AI Views'. Let the stretch's actual story shape the paragraphs; a bold opening phrase works well to pivot topics, and a short bullet list is fine when grouping a few smaller wins or decisions makes them easier to scan.",
-  "- Use concrete figures, dates, and names where they sharpen the point (strictly from the input, never invented). Skip PR numbers, commit hashes, and internal code/field names unless the reader needs them to act.",
-  "- Place page references cleanly in parentheses at the end of a paragraph or bullet, using the exact page:<id> token from <changes> (and combine multiple pages in one pair of parentheses, e.g. （page:1234、page:5678） or (page:1234, page:5678)) — never bare mid-sentence IDs that interrupt reading flow. Cite only the 1–2 main pages per point.",
-  "- Write in the language most of the pages use. Aim for a brisk 1–2 minute read (about 700–1,300 characters in Chinese or 400–800 words in English; much shorter on quiet stretches, never padded). Output only the briefing in Markdown.",
+  "Writing craft (do not stiffen just because output is JSON):",
+  "- Write like a sharp, trusted colleague talking to the founder for two minutes — warm, direct, natural prose in complete, flowing sentences. Never telegraph fragments, stiff memo-speak, or academic hedging.",
+  "- Use concrete figures, dates, and names from the input (never invented). Skip PR numbers, hashes, and internal code/field names unless needed to act.",
+  "- Never put page:<id> tokens inside prose strings (lead, body, text); put them only in pages arrays. Do not use Markdown headings or bullet lists inside body.",
+  "- Write in the language most of the pages use. Keep total prose to a brisk 1–2 minute read (about 700–1,300 chars in Chinese or 400–800 words in English; much shorter on quiet stretches, never padded).",
+  "",
+  "Output format — return ONLY one valid JSON object, no commentary before or after:",
+  "{",
+  "  \"lead\": \"1–2 natural sentences capturing the stretch's overall picture or central tension (optional; omit on trivial stretches)\",",
+  "  \"items\": [",
+  "    {",
+  "      \"topic\": \"short human label, e.g. product or theme name\",",
+  "      \"tone\": \"risk | shift | win | note\",",
+  "      \"figures\": [\"0–2 ultra-short metric pills (at most ~12 chars each), e.g. 周活 2→1, DO −96% (empty array if none)\"],",
+  "      \"body\": \"2–5 flowing sentences telling the story, why it matters, and your candid take\",",
+  "      \"pages\": [\"1–2 exact page:<id> values from <changes>\"]",
+  "    }",
+  "  ],",
+  "  \"notes\": [",
+  "    { \"label\": \"short label\", \"text\": \"one natural sentence for a smaller confirmed win/update\", \"pages\": [\"page:<id>\"] }",
+  "  ],",
+  "  \"calls\": [",
+  "    { \"title\": \"short action title\", \"text\": \"1–2 natural sentences: what needs the reader, why now, and your take\", \"urgency\": \"now | soon\", \"pages\": [\"page:<id>\"] }",
+  "  ]",
+  "}",
+  "Include 1–4 items ordered by importance. Omit notes or calls (or leave empty) when nothing belongs there. Use only page:<id> values that appear verbatim in <changes>.",
 ].join("\n");
 
 /** A task nobody claims is dropped after TEXT_TASK_CLAIM_TTL_MS, and one claimed answers within minutes. */
@@ -47,7 +68,8 @@ const BRIEFING_STALE_MS = TEXT_TASK_CLAIM_TTL_MS + 5 * 60_000;
 /** What the writer is shown of the changes, in bytes: a task carries 256 KiB in all. */
 const CHANGES_MAX_BYTES = 200 * 1024;
 const STANDING_MAX_BYTES = 32 * 1024;
-const BRIEFING_MAX_CHARACTERS = 12_000;
+/** The most of each part that is kept: a writer that runs on is cut, not refused. */
+const BRIEFING_LIMITS = { items: 8, notes: 12, calls: 6, figures: 3, pages: 6, line: 240, body: 2_400 };
 
 const REQUEST = /^page-briefing:([^:]{1,120}):([0-9a-f]{64}):[0-9a-f-]{36}$/u;
 
@@ -98,10 +120,63 @@ export function pageBriefingInput(changes: readonly PageBriefingChange[], standi
   return `${window}\n\n<workspace>\n${workspace}\n</workspace>\n\n<changes>\n${parts.join("\n\n")}\n</changes>`;
 }
 
-/** The report as it is shown: the writer's Markdown, without a fence a harness wrapped it in. */
-export function pageBriefingText(raw: string): string | null {
-  const text = raw.trim().replace(/^```(?:markdown|md)?\s*\n([\s\S]*?)\n```$/u, "$1").trim();
-  return text ? sliceCodeUnitsSafe(text, BRIEFING_MAX_CHARACTERS) : null;
+/** What was written, as it is kept: the briefing without the pages it was written from, which its reader's own access gives. */
+export type PageBriefingBody = Omit<PageBriefing, "pages">;
+
+const line = (value: unknown, most = BRIEFING_LIMITS.line): string =>
+  typeof value === "string" ? sliceCodeUnitsSafe(value.replace(/\s+/gu, " ").trim(), most) : "";
+/** Prose keeps its paragraphs. */
+const prose = (value: unknown): string => typeof value === "string"
+  ? sliceCodeUnitsSafe(value.replace(/[ \t]+/gu, " ").replace(/\s*\n\s*\n\s*/gu, "\n\n").trim(), BRIEFING_LIMITS.body) : "";
+const list = (value: unknown, most: number): unknown[] => Array.isArray(value) ? value.slice(0, most) : [];
+const record = (value: unknown): Record<string, unknown> =>
+  value && typeof value === "object" && !Array.isArray(value) ? value as Record<string, unknown> : {};
+/** A page as the writer named it: its id, with or without the `page:` its reference begins with. */
+const pageIds = (value: unknown): string[] => [...new Set(list(value, BRIEFING_LIMITS.pages)
+  .map((id) => line(id, 300).replace(/^page:/u, "")).filter(Boolean))];
+
+/**
+ * What the writer answered, read as the briefing it is: one JSON object, with or without the fence a harness
+ * wrapped it in. Every part is optional and a part of the wrong shape is left out, so a writer that strays is
+ * shown as far as it can be read. Null when nothing in it can be shown.
+ */
+export function pageBriefingBody(raw: string): PageBriefingBody | null {
+  const text = raw.trim().replace(/^```(?:json)?\s*\n([\s\S]*?)\n```$/u, "$1").trim();
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(text.slice(text.indexOf("{"), text.lastIndexOf("}") + 1));
+  } catch {
+    return null;
+  }
+  const answer = record(parsed);
+  const items = list(answer.items, BRIEFING_LIMITS.items).map(record).flatMap((item) => {
+    const body = prose(item.body);
+    const tone = PAGE_BRIEFING_TONES.find((known) => known === item.tone) ?? ("note" satisfies PageBriefingTone);
+    return body ? [{ topic: line(item.topic, 80), tone, figures: list(item.figures, BRIEFING_LIMITS.figures)
+      .map((figure) => line(figure, 60)).filter(Boolean), body, pages: pageIds(item.pages) }] : [];
+  });
+  const notes = list(answer.notes, BRIEFING_LIMITS.notes).map(record).flatMap((note) => {
+    const said = line(note.text, 600);
+    return said ? [{ label: line(note.label, 80) || null, text: said, pages: pageIds(note.pages) }] : [];
+  });
+  const calls = list(answer.calls, BRIEFING_LIMITS.calls).map(record).flatMap((call) => {
+    const title = line(call.title, 120);
+    return title ? [{ title, text: line(call.text, 800), urgency: call.urgency === "now" ? "now" as const : "soon" as const,
+      pages: pageIds(call.pages) }] : [];
+  });
+  const lead = line(answer.lead, 600) || null;
+  return lead || items.length || notes.length || calls.length ? { lead, items, notes, calls } : null;
+}
+
+/** A kept briefing as one reader is shown it: it names only the pages its reader was briefed from. */
+function briefingFor(body: unknown, listed: readonly PageBriefingPage[]): PageBriefing | null {
+  const kept = record(body);
+  if (!Array.isArray(kept.items) || !Array.isArray(kept.notes) || !Array.isArray(kept.calls)) return null;
+  const readable = new Set(listed.map((page) => page.pageId));
+  const only = <Part extends { pages: string[] }>(part: Part): Part => ({ ...part, pages: part.pages.filter((id) => readable.has(id)) });
+  const briefing = kept as unknown as PageBriefingBody;
+  return { lead: briefing.lead, items: briefing.items.map(only), notes: briefing.notes.map(only), calls: briefing.calls.map(only),
+    pages: [...listed] };
 }
 
 const sourceKey = (changes: readonly PageBriefingChange[]) =>
@@ -123,13 +198,11 @@ export async function pageBriefing(env: Env, input: { spaceId: string; userId: s
   const kept = await pages.readBriefing({ requestId: crypto.randomUUID(), spaceId: input.spaceId, sourceHash,
     readerUserId: input.userId, from: input.from, to: input.to });
   const existing = kept.briefing;
-  const textOf = (body: unknown) => typeof (body as { text?: unknown } | null)?.text === "string" ? (body as { text: string }).text : null;
-  const text = existing?.state === "done" ? textOf(existing.body) : null;
-  if (text !== null) return { state: "written", briefing: { text, pages: listed } };
+  const written = existing?.state === "done" ? briefingFor(existing.body, listed) : null;
+  if (written) return { state: "written", briefing: written };
   // What this reader was last told of the stretch, shown until it is written again from what it holds now.
-  const earlierText = kept.earlier ? textOf(kept.earlier.body) : null;
-  const earlier = earlierText !== null ? { earlier: { text: earlierText,
-    pages: Array.isArray(kept.earlier?.source) ? kept.earlier.source as PageBriefingPage[] : [] } } : {};
+  const before = kept.earlier ? briefingFor(kept.earlier.body, listed) : null;
+  const earlier = before ? { earlier: before } : {};
   if (existing?.state === "running" && Date.now() - Date.parse(existing.startedAt) < BRIEFING_STALE_MS) {
     return { state: "writing", pages: listed, ...earlier };
   }
@@ -156,7 +229,7 @@ export async function pageBriefing(env: Env, input: { spaceId: string; userId: s
 export async function pageBriefingAnswered(env: Env, task: { requestId: string; result: TextTaskResult }): Promise<void> {
   const request = pageBriefingRequest(task.requestId);
   if (!request) return;
-  const text = task.result.status === "completed" && task.result.text ? pageBriefingText(task.result.text) : null;
+  const body = task.result.status === "completed" && task.result.text ? pageBriefingBody(task.result.text) : null;
   await summaryPages(env).recordBriefing({ requestId: crypto.randomUUID(), spaceId: request.spaceId,
-    sourceHash: request.sourceHash, body: text ? { text } : null });
+    sourceHash: request.sourceHash, body });
 }

@@ -60,10 +60,15 @@ integration("a briefing is written once for what its reader may read, on a Machi
     assert.equal(commands.length, 1, "one being written is not begun again");
 
     // Answered, it is what the reader is shown, and asking again reads what was kept.
-    await answer("```markdown\n**Launch is set for March.** Cash covers 12 months.\n```");
+    const said = (lead, pages) => JSON.stringify({ lead, items: [{ topic: "Launch", tone: "shift", figures: ["March"],
+      body: "Launch is set for March. Cash covers 12 months.", pages }] });
+    await answer("```json\n" + said("Launch is set for March.", [`page:${open.pageId}`, secret.pageId, "page:unknown"]) + "\n```");
     const written = await ask(owner);
-    assert.deepEqual([written.state, written.briefing.text, written.briefing.pages.map(page => page.title)],
-      ["written", "**Launch is set for March.** Cash covers 12 months.", ["Plan", "Ledger"]]);
+    assert.deepEqual([written.state, written.briefing.lead, written.briefing.pages.map(page => page.title)],
+      ["written", "Launch is set for March.", ["Plan", "Ledger"]]);
+    assert.deepEqual(written.briefing.items, [{ topic: "Launch", tone: "shift", figures: ["March"],
+      body: "Launch is set for March. Cash covers 12 months.", pages: [open.pageId, secret.pageId] }],
+    "a page the writer named that its reader was not briefed from is not named to them");
     assert.equal(commands.length, 1);
 
     // Another reader's briefing is their own: written from what they may read, on their own Machine.
@@ -78,17 +83,20 @@ integration("a briefing is written once for what its reader may read, on a Machi
     assert.equal((await ask(member)).state, "writing");
     assert.equal(commands.length, 3);
     await answer("Launch is set for March.");
-    assert.equal((await ask(member)).briefing.text, "Launch is set for March.");
+    assert.equal((await ask(member)).state, "writing", "an answer that is no briefing is begun again too");
+    assert.equal(commands.length, 4);
+    await answer(said("Launch is set for March.", [open.pageId]));
+    assert.equal((await ask(member)).briefing.lead, "Launch is set for March.");
 
     // The stretch moves on: a page changes, and its briefing is written again from what it now holds.
     await pages.edit({ requestId: crypto.randomUUID(), spaceId, pageId: open.pageId, principal: owner, baseRevision: 1,
       body: "# Plan\n\nLaunch in April\n" });
     const again = await ask(owner);
     assert.equal(again.state, "writing");
-    assert.equal(again.earlier.text, "**Launch is set for March.** Cash covers 12 months.",
+    assert.equal(again.earlier.lead, "Launch is set for March.",
       "until it is written again, its reader has what they were last told of the stretch");
-    assert.equal(commands.length, 4);
-    assert.ok(commands[3].payload.input.includes("- Launch in March\n+ Launch in April") || commands[3].payload.input.includes("+ Launch in April"));
+    assert.equal(commands.length, 5);
+    assert.ok(commands[4].payload.input.includes("+ Launch in April"));
     // A stretch in which nothing changed has no briefing, whatever happened outside it.
     assert.deepEqual(await ask(owner, { from: new Date(Date.now() - 3 * 86_400_000).toISOString(),
       to: new Date(Date.now() - 2 * 86_400_000).toISOString(), offsetMinutes: 0 }), { state: "none" });
