@@ -10,6 +10,7 @@ import { drainSentryEvents } from "./connectors/sentry-event-drain";
 import { answerHarnessReleaseWatch, watchHarnessReleasesBesidePostgres } from "./harness-release-watch";
 import { maintainAccountDeletions } from "./index-routes-account-deletion";
 import { maintainMachineResourceHistoryOnSchedule } from "./index-routes-machine-resources";
+import { writeDueBriefings } from "./page-briefing";
 import { rollUpAdminActivityOnSchedule } from "./postgres-admin-activity-rollup";
 import { redeliverOwedQuotaWakes } from "./quota-waits";
 import { relayRuntimeSingleCell } from "./relay-authority-locator";
@@ -52,6 +53,8 @@ export async function runMinutePasses(env: Env, scheduledTime: number, inCell: b
       ? answerHarnessReleaseWatch(env).then(response => response.body?.cancel())
       : watchHarnessReleasesBesidePostgres(env) },
     { name: "CLI release notice", work: () => noticeCliReleases(env, { latest }) },
+    // The Overview's briefings that are due: each is handed to a Machine's daemon, which answers in its own time.
+    { name: "Page briefings due", work: () => writeDueBriefings(env) },
   ];
   // A pass that fails after its lane stopped waiting still sends its report.
   await runScheduledLanes([scheduledPassesDue(database, scheduledTime), network], (name, error) => {

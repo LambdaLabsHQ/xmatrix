@@ -14,7 +14,7 @@ export function textTaskImports(database, { targets, commands, issue = () => {},
     if (name === "@xmatrix/db") return xmatrixDb;
     if (name === "./postgres-authority-fleet") return {
       createPostgresAuthorityDatabase: () => database,
-      createPostgresAuthorityFleet: () => ({ directoryDatabase: database }),
+      createPostgresAuthorityFleet: () => ({ directoryDatabase: database, physicalShards: [{ shardId: "shard-0", database }] }),
     };
     if (name === "./agent-routing-quota-refresh") return { registrationQuotaProbeTargetReader: () => async () => targets() };
     if (name === "./machines") return { machineDatabase: () => database,

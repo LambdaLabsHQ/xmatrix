@@ -55,10 +55,12 @@ export const pageApi = {
     xmatrixApiRequest<{ seenAt: string }>({ url: `${WEB_PROXY_ROUTES.space_pages(spaceId)}/overview/seen`, token,
       method: "PUT", body: { through }, keepalive: true }),
   /**
-   * The briefing of a stretch of time, as far as it has come. Asking for one not yet written begins it, so it is
-   * asked again while it is being written. `offsetMinutes` is the reader's clock, east of UTC.
+   * The briefing of a stretch of time as it is written so far. The Hub writes it in the background for those who
+   * read the Overview, by their own days: `timeZone` says where the reader's days begin, and `offsetMinutes` is
+   * their clock, east of UTC. Asking begins one only for a reader who has none of the stretch yet.
    */
-  briefing: (spaceId: string, token: string, stretch: { from: string; to: string; offsetMinutes: number }, signal?: AbortSignal) =>
+  briefing: (spaceId: string, token: string, stretch: { from: string; to: string; offsetMinutes: number; timeZone: string },
+    signal?: AbortSignal) =>
     xmatrixApiRequest<PageBriefingRead>({ url: `${WEB_PROXY_ROUTES.space_pages(spaceId)}/overview/briefing`, token,
       method: "POST", body: stretch, signal }),
   /** The reader has handled a result: checked it off, or answered it in `conversationId`. */

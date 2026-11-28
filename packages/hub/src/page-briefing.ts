@@ -1,7 +1,9 @@
-import type { PageBriefingChange, PageBriefingStanding } from "@xmatrix/db";
+import { dueBriefingReaders, PageControlError, type PageBriefingChange, type PageBriefingReader, type PageBriefingSpan,
+  type PageBriefingStanding } from "@xmatrix/db";
 import { PAGE_BRIEFING_TONES, sha256Hex, sliceCodeUnitsSafe, TEXT_TASK_CLAIM_TTL_MS, utf8ByteLength, type PageBriefing,
   type PageBriefingPage, type PageBriefingRead, type PageBriefingTone, type TextTaskResult } from "@xmatrix/protocol";
 import { pageChangeLines, summaryPages } from "./page-summary";
+import { createPostgresAuthorityFleet } from "./postgres-authority-fleet";
 import { issueTextTask, textTaskMachines, type TextTaskMachine } from "./text-task-machines";
 import type { Env } from "./types";
 
@@ -12,6 +14,10 @@ import type { Env } from "./types";
  * be written whenever it is asked for and for any stretch: nothing has to have been kept as the changes
  * were made. It is kept by what it was written from, so the same stretch is written once and a stretch
  * that has moved on is written again.
+ *
+ * It is written away from its reader (§2.2). A page changing makes the Space's readers due; the Hub's minute
+ * pass writes what is behind of their today and yesterday, a day still running at most once an hour; and the
+ * reader, opening the Overview, is shown what is written and waits for nothing.
  */
 /**
  * How the briefing is written. Its words read as a report a person is willing to read to its end: a
@@ -65,8 +71,14 @@ export const PAGE_BRIEFING_INSTRUCTION = [
 
 /** A task nobody claims is dropped after TEXT_TASK_CLAIM_TTL_MS, and one claimed answers within minutes. */
 const BRIEFING_STALE_MS = TEXT_TASK_CLAIM_TTL_MS + 5 * 60_000;
-/** One that was begun and not written, twice over, is left this long: its reader asks again every few seconds. */
+/** One that was begun and not written, twice over, is left this long; so is a stretch no Machine could write of. */
 const BRIEFING_RETRY_AFTER_MS = 10 * 60_000;
+/** A day still running is written again at most this often: its pages change all day, and each writing spends a Machine's quota. */
+const BRIEFING_EVERY_MS = 60 * 60_000;
+/** A change is written of this long after it, so what was changed along with it is told with it. */
+const BRIEFING_SETTLE_MS = 5 * 60_000;
+/** The readers one minute's pass writes for on a shard; the rest are still due the next minute. */
+const DUE_READERS_PER_PASS = 20;
 /** What the writer is shown of the changes, in bytes: a task carries 256 KiB in all. */
 const CHANGES_MAX_BYTES = 200 * 1024;
 const STANDING_MAX_BYTES = 32 * 1024;
@@ -123,7 +135,7 @@ export function pageBriefingInput(changes: readonly PageBriefingChange[], standi
 }
 
 /** What was written, as it is kept: the briefing without the pages it was written from, which its reader's own access gives. */
-export type PageBriefingBody = Omit<PageBriefing, "pages">;
+export type PageBriefingBody = Omit<PageBriefing, "pages" | "writtenAt">;
 
 const line = (value: unknown, most = BRIEFING_LIMITS.line): string =>
   typeof value === "string" ? sliceCodeUnitsSafe(value.replace(/\s+/gu, " ").trim(), most) : "";
@@ -170,67 +182,199 @@ export function pageBriefingBody(raw: string): PageBriefingBody | null {
   return lead || items.length || notes.length || calls.length ? { lead, items, notes, calls } : null;
 }
 
-/** A kept briefing as one reader is shown it: it names only the pages its reader was briefed from. */
-function briefingFor(body: unknown, listed: readonly PageBriefingPage[]): PageBriefing | null {
-  const kept = record(body);
-  if (!Array.isArray(kept.items) || !Array.isArray(kept.notes) || !Array.isArray(kept.calls)) return null;
-  const readable = new Set(listed.map((page) => page.pageId));
+/**
+ * A kept briefing as one reader is shown it, with the pages it was written from: it names only those among
+ * them the reader may still read.
+ */
+function briefingFor(kept: { body: unknown; writtenAt: string }, from: readonly PageBriefingPage[],
+  readable: ReadonlySet<string>): PageBriefing | null {
+  const body = record(kept.body);
+  if (!Array.isArray(body.items) || !Array.isArray(body.notes) || !Array.isArray(body.calls)) return null;
   const only = <Part extends { pages: string[] }>(part: Part): Part => ({ ...part, pages: part.pages.filter((id) => readable.has(id)) });
-  const briefing = kept as unknown as PageBriefingBody;
+  const briefing = body as unknown as PageBriefingBody;
   return { lead: briefing.lead, items: briefing.items.map(only), notes: briefing.notes.map(only), calls: briefing.calls.map(only),
-    pages: [...listed] };
+    pages: from.filter((page) => readable.has(page.pageId)), writtenAt: kept.writtenAt };
 }
 
-const sourceKey = (changes: readonly PageBriefingChange[]) =>
-  changes.map((change) => `${change.pageId}:${change.fromRevision}:${change.revision}`).sort().join("\n");
+/** The pages a kept briefing says it was written from. */
+function writtenFrom(source: unknown): PageBriefingPage[] {
+  return (Array.isArray(source) ? source : []).map(record).flatMap((page) =>
+    typeof page.pageId === "string" && typeof page.title === "string" && typeof page.at === "string"
+      ? [{ pageId: page.pageId, title: page.title, at: page.at }] : []);
+}
+
+const sourceKey = (spans: ReadonlyArray<Pick<PageBriefingSpan, "pageId" | "fromRevision" | "revision">>) =>
+  spans.map((span) => `${span.pageId}:${span.fromRevision}:${span.revision}`).sort().join("\n");
+
+/** The wall clock a moment shows in a time zone, read as if it were UTC. */
+function wallClock(at: number, timeZone: string): number {
+  const parts = new Intl.DateTimeFormat("en-US", { timeZone, hourCycle: "h23", year: "numeric", month: "numeric", day: "numeric",
+    hour: "numeric", minute: "numeric", second: "numeric" }).formatToParts(new Date(at));
+  const part = (type: Intl.DateTimeFormatPartTypes) => Number(parts.find((item) => item.type === type)?.value);
+  return Date.UTC(part("year"), part("month") - 1, part("day"), part("hour"), part("minute"), part("second"));
+}
+
+/** The moment a time zone's wall clock shows a time: where its clock is set that day, the offset is taken at the moment itself. */
+function momentOf(wall: number, timeZone: string): number {
+  const near = wall - (wallClock(wall, timeZone) - wall);
+  return wall - (wallClock(near, timeZone) - near);
+}
+
+/** A time zone by its name (`Asia/Shanghai`), when this runtime knows it. */
+export function briefingTimeZone(value: unknown): string | null {
+  if (typeof value !== "string" || !value || value.length > 64) return null;
+  try {
+    new Intl.DateTimeFormat("en-US", { timeZone: value });
+    return value;
+  } catch {
+    return null;
+  }
+}
 
 /**
- * The briefing of a stretch of time for one person, as far as it has come. One not yet written is begun
- * here, on a Machine whose owner may read every page it is written from: the reader's own first.
+ * One of a reader's days as a stretch of time, midnight to midnight where they are: today (`daysAgo` 0) or
+ * one before it. The Web asks for the same stretches (`overviewDays`), so one written here is the one found there.
  */
-export async function pageBriefing(env: Env, input: { spaceId: string; userId: string; from: string; to: string;
-  offsetMinutes: number }): Promise<PageBriefingRead> {
+export function briefingDay(now: number, timeZone: string, daysAgo: number): { from: string; to: string; offsetMinutes: number } {
+  const wall = wallClock(now, timeZone);
+  const today = new Date(wall);
+  const midnight = Date.UTC(today.getUTCFullYear(), today.getUTCMonth(), today.getUTCDate() - daysAgo);
+  return { from: new Date(momentOf(midnight, timeZone)).toISOString(), to: new Date(momentOf(midnight + 86_400_000, timeZone)).toISOString(),
+    offsetMinutes: Math.round((wall - now) / 60_000) };
+}
+
+/** A stretch of time one person is briefed of, with their clock (minutes east of UTC) for the writer. */
+export interface PageBriefingAsked { spaceId: string; userId: string; from: string; to: string; offsetMinutes: number }
+
+/**
+ * The briefing of a stretch for one person, as far as it has come, and when the background is to look at it
+ * again (`again` null: it is written from how the pages stand, or nothing changed).
+ *
+ * Who asks decides what is begun. The reader, on opening the Overview, is shown what is written and waits
+ * for nothing: only where they have no briefing of the stretch at all is one begun for them there. The
+ * background (`writeDueBriefings`) begins whatever is behind, a stretch still running at most once in
+ * BRIEFING_EVERY_MS. A briefing is written on a Machine whose owner may read every page it is written from:
+ * the reader's own first.
+ */
+async function briefingOf(env: Env, input: PageBriefingAsked, asking: "reader" | "background"):
+  Promise<{ read: PageBriefingRead; again: number | null }> {
   const pages = summaryPages(env);
-  const read = (userId: string) => pages.briefingChanges({ requestId: crypto.randomUUID(), spaceId: input.spaceId,
-    principal: { kind: "user", id: userId }, from: input.from, to: input.to });
-  const { changes, standing } = await read(input.userId);
-  if (changes.length === 0) return { state: "none" };
-  const listed: PageBriefingPage[] = changes.map((change) => ({ pageId: change.pageId, title: change.path.at(-1) ?? "", at: change.at }));
-  const sourceHash = await sha256Hex(sourceKey(changes));
-  const kept = await pages.readBriefing({ requestId: crypto.randomUUID(), spaceId: input.spaceId, sourceHash,
-    readerUserId: input.userId, from: input.from, to: input.to });
-  const existing = kept.briefing;
-  const written = existing?.state === "done" ? briefingFor(existing.body, listed) : null;
-  if (written) return { state: "written", briefing: written };
-  // What this reader was last told of the stretch, shown until it is written again from what it holds now.
-  const before = kept.earlier ? briefingFor(kept.earlier.body, listed) : null;
-  const earlier = before ? { earlier: before } : {};
-  if (existing?.state === "running" && Date.now() - Date.parse(existing.startedAt) < BRIEFING_STALE_MS) {
-    return { state: "writing", pages: listed, ...earlier };
-  }
+  const stretch = { spaceId: input.spaceId, from: input.from, to: input.to };
+  const spansOf = (userId: string) => pages.briefingSpans({ requestId: crypto.randomUUID(), ...stretch, principal: { kind: "user", id: userId } });
+  const spans = await spansOf(input.userId);
+  if (spans.length === 0) return { read: { state: "none" }, again: null };
+  const listed: PageBriefingPage[] = spans.map(({ pageId, title, at }) => ({ pageId, title, at }));
+  const readable = new Set(spans.map((span) => span.pageId));
+  const kept = await pages.readBriefing({ requestId: crypto.randomUUID(), ...stretch, sourceHash: await sha256Hex(sourceKey(spans)),
+    readerUserId: input.userId });
+  const current = kept.briefing?.state === "done" ? briefingFor(kept.briefing, listed, readable) : null;
+  if (current) return { read: { state: "written", briefing: current }, again: null };
+  // What this reader was last told of the stretch: shown until it is written again from how the pages stand.
+  const last = kept.earlier ? briefingFor(kept.earlier, writtenFrom(kept.earlier.source), readable) : null;
+  const shown = (behind: "writing" | "waiting", bare: "writing" | "unwritten"): PageBriefingRead =>
+    last ? { state: "written", briefing: last, behind } : { state: bare, pages: listed };
+  const now = Date.now();
+  const lost = kept.briefing?.state === "running" ? Date.parse(kept.briefing.startedAt) + BRIEFING_STALE_MS : 0;
+  if (lost > now) return { read: shown("writing", "writing"), again: lost };
+  // A day still running changes all day: it is written again once in a while, and once more when it is over.
+  const next = last && Date.parse(input.to) > now ? Date.parse(last.writtenAt) + BRIEFING_EVERY_MS : 0;
+  if (next > now) return { read: shown("waiting", "writing"), again: next };
+  if (last && asking === "reader") return { read: shown("waiting", "writing"), again: now };
   // A Machine is its owner's environment: the reader's own, or one whose owner may read the very same changes.
   let machine: TextTaskMachine | null = null;
   for await (const candidate of textTaskMachines(env, input.spaceId, "page-briefing")) {
-    if (candidate.ownerUserId === input.userId || sourceKey((await read(candidate.ownerUserId)).changes) === sourceKey(changes)) {
+    if (candidate.ownerUserId === input.userId || sourceKey(await spansOf(candidate.ownerUserId)) === sourceKey(spans)) {
       machine = candidate;
       break;
     }
   }
-  if (!machine) return { state: "unwritten", pages: listed, ...earlier };
-  const { started } = await pages.startBriefing({ requestId: crypto.randomUUID(), spaceId: input.spaceId, sourceHash,
-    source: listed, staleAfterMs: BRIEFING_STALE_MS, retryAfterMs: BRIEFING_RETRY_AFTER_MS, readerUserId: input.userId,
-    from: input.from, to: input.to });
-  if (started) {
-    await issueTextTask(env, machine, { requestId: `page-briefing:${input.spaceId}:${sourceHash}:${crypto.randomUUID()}`,
-      instruction: PAGE_BRIEFING_INSTRUCTION, input: pageBriefingInput(changes, standing,
-        { from: input.from, to: input.to, now: Date.now(), offsetMinutes: input.offsetMinutes }) });
-    return { state: "writing", pages: listed, ...earlier };
-  }
+  if (!machine) return { read: shown("waiting", "unwritten"), again: now + BRIEFING_RETRY_AFTER_MS };
+  // The text is read as the Machine's owner, and the briefing is kept by what was read: a page may have moved since.
+  const { changes, standing } = await pages.briefingChanges({ requestId: crypto.randomUUID(), ...stretch,
+    principal: { kind: "user", id: machine.ownerUserId } });
+  if (changes.length === 0) return { read: { state: "none" }, again: null };
+  const sourceHash = await sha256Hex(sourceKey(changes));
+  const { started } = await pages.startBriefing({ requestId: crypto.randomUUID(), ...stretch, sourceHash,
+    source: changes.map((change) => ({ pageId: change.pageId, title: change.path.at(-1) ?? "", at: change.at })),
+    staleAfterMs: BRIEFING_STALE_MS, retryAfterMs: BRIEFING_RETRY_AFTER_MS, readerUserId: input.userId });
   // Not begun: someone else began it this moment, or its writer failed again and again and it is left for a while.
-  return { state: existing ? "unwritten" : "writing", pages: listed, ...earlier };
+  if (!started) return { read: shown("waiting", kept.briefing ? "unwritten" : "writing"), again: now + BRIEFING_RETRY_AFTER_MS };
+  await issueTextTask(env, machine, { requestId: `page-briefing:${input.spaceId}:${sourceHash}:${crypto.randomUUID()}`,
+    instruction: PAGE_BRIEFING_INSTRUCTION, input: pageBriefingInput(changes, standing,
+      { from: input.from, to: input.to, now, offsetMinutes: input.offsetMinutes }) });
+  return { read: shown("writing", "writing"), again: now + BRIEFING_STALE_MS };
 }
 
-/** A briefing's execution answered: what it wrote is kept, or that it wrote nothing, so it is begun again when next asked for. */
+/**
+ * The briefing of a stretch of time as its reader is shown it on opening the Overview. Opening makes them one
+ * of the Overview's readers, whose briefings are written in the background from then on; a Web that does not
+ * say where its reader's days begin (`timeZone`) is answered and not written for.
+ */
+export async function pageBriefing(env: Env, input: PageBriefingAsked & { timeZone: string | null }): Promise<PageBriefingRead> {
+  const { read, again } = await briefingOf(env, input, "reader");
+  if (input.timeZone) {
+    await summaryPages(env).noteBriefingReader({ requestId: crypto.randomUUID(), spaceId: input.spaceId, userId: input.userId,
+      timeZone: input.timeZone, behind: again !== null });
+  }
+  return read;
+}
+
+/** A page of the Space changed: what its Overview's readers are told of the day is written again, once the change has settled. */
+export async function briefingsDueAfterChange(env: Env, spaceId: string): Promise<void> {
+  await summaryPages(env).briefingsDue({ requestId: crypto.randomUUID(), spaceId, at: new Date(Date.now() + BRIEFING_SETTLE_MS).toISOString() });
+}
+
+/**
+ * Writes what is behind of one reader's briefings: of their today, and of their yesterday until its last one
+ * is written. They are looked at again when a briefing begun here should have been written, when a day still
+ * running may be written again, or when a Machine may be there to write; otherwise at the Space's next change.
+ */
+async function writeReaderBriefings(env: Env, reader: PageBriefingReader): Promise<void> {
+  let again: number | null = null;
+  let failed: unknown;
+  for (const daysAgo of [0, 1]) {
+    try {
+      const due = (await briefingOf(env, { spaceId: reader.spaceId, userId: reader.userId,
+        ...briefingDay(Date.now(), reader.timeZone, daysAgo) }, "background")).again;
+      if (due !== null) again = Math.min(again ?? due, due);
+    } catch (error) {
+      // An answered refusal stands (the reader left the Space); anything else is tried again.
+      if (error instanceof PageControlError) continue;
+      failed = error;
+      again = Math.min(again ?? Number.POSITIVE_INFINITY, Date.now() + BRIEFING_RETRY_AFTER_MS);
+    }
+  }
+  if (again !== null) {
+    await summaryPages(env).briefingReaderDueAt({ requestId: crypto.randomUUID(), spaceId: reader.spaceId, userId: reader.userId,
+      at: new Date(again).toISOString() });
+  }
+  if (failed) throw failed;
+}
+
+/**
+ * The minute pass (scheduled-minute.ts): the readers whose briefings are due are written for, shard by shard.
+ * A reader is taken before they are written for, so a change made meanwhile makes them due again; one who
+ * stopped reading the Overview is taken and left.
+ */
+export async function writeDueBriefings(env: Env): Promise<void> {
+  const pages = summaryPages(env);
+  const errors: unknown[] = [];
+  for (const shard of createPostgresAuthorityFleet(env, { applicationName: "xmatrix-page-briefing", statementTimeoutMs: 5_000,
+    transactionTimeoutMs: 10_000, lockTimeoutMs: 2_000 }).physicalShards) {
+    try {
+      for (const due of await dueBriefingReaders(shard.database, { requestId: crypto.randomUUID(), shardId: shard.shardId,
+        limit: DUE_READERS_PER_PASS })) {
+        try {
+          const reader = await pages.takeBriefingReader({ requestId: crypto.randomUUID(), spaceId: due.spaceId, userId: due.userId });
+          if (reader) await writeReaderBriefings(env, reader);
+        } catch (error) { errors.push(error); }
+      }
+    } catch (error) { errors.push(error); }
+  }
+  if (errors.length) throw new AggregateError(errors, "Briefings that were due were not all written");
+}
+
+/** A briefing's execution answered: what it wrote is kept, or that it wrote nothing, so the background begins it again. */
 export async function pageBriefingAnswered(env: Env, task: { requestId: string; result: TextTaskResult }): Promise<void> {
   const request = pageBriefingRequest(task.requestId);
   if (!request) return;
