@@ -1,4 +1,12 @@
-import { decodeChannelSnapshot, encodeChannelSnapshot, emptyChannelPresence, reduceChannelPresence, type HumanPresence, type SerializedChannel } from "@xmatrix/protocol";
+import {
+  decodeChannelSnapshot,
+  encodeChannelSnapshot,
+  emptyChannelPresence,
+  reduceChannelPresence,
+  type ChannelMemberPresence,
+  type HumanPresence,
+  type SerializedChannel,
+} from "@xmatrix/protocol";
 
 /**
  * Process-memory Human presence snapshot for RelayRuntime product sockets.
@@ -51,11 +59,9 @@ export function liveHumanSessionSnapshots(
   }));
 }
 
-export function buildHumanMemberPresenceForChannel(
-  visibleHumanMemberIds: readonly string[],
+function groupSessionsByUserId(
   sessions: readonly LiveHumanSessionSnapshot[],
-  channelId: string,
-): ReadonlyMap<string, HumanPresence> {
+): Map<string, LiveHumanSessionSnapshot[]> {
   const sessionsByUserId = new Map<string, LiveHumanSessionSnapshot[]>();
   for (const session of sessions) {
     const userId = session.userId.startsWith("user:")
@@ -65,42 +71,162 @@ export function buildHumanMemberPresenceForChannel(
     list.push(session);
     sessionsByUserId.set(userId, list);
   }
+  return sessionsByUserId;
+}
 
+function buildHumanPresenceBase(
+  userId: string,
+  userSessions: readonly LiveHumanSessionSnapshot[],
+): Omit<HumanPresence, "focused"> {
+  const latest = [...userSessions].sort((left, right) =>
+    right.lastSeenAt.localeCompare(left.lastSeenAt)
+  )[0];
+  // Room-era listing only surfaced labeled device instances (client without
+  // label is still online at the member level, but not a named instance row).
+  const devices = userSessions
+    .filter((session) => Boolean(session.deviceLabel?.trim()))
+    .map((session, index) => ({
+      id: `human:${userId}:${session.deviceClient || "device"}:${index}`,
+      status: "online" as const,
+      label: session.deviceLabel!.trim(),
+      hostName: session.deviceClient || session.platform || "web",
+      connectedAt: session.lastSeenAt,
+      lastSeenAt: session.lastSeenAt,
+      ...(session.platform ? { platform: session.platform } : {}),
+    }));
+  // Runtime presence reports liveness only. Human identity and offline
+  // membership come from the product directory, so omit offline rows.
+  const label = latest?.name || latest?.email;
+  return {
+    status: "online",
+    ...(label ? { label } : {}),
+    ...(latest?.email ? { email: latest.email } : {}),
+    ...(latest?.avatarUrl ? { avatarUrl: latest.avatarUrl } : {}),
+    ...(latest?.lastSeenAt ? { lastSeenAt: latest.lastSeenAt } : {}),
+    devices,
+  };
+}
+
+export function buildHumanMemberPresenceForChannel(
+  visibleHumanMemberIds: readonly string[],
+  sessions: readonly LiveHumanSessionSnapshot[],
+  channelId: string,
+): ReadonlyMap<string, HumanPresence> {
+  const sessionsByUserId = groupSessionsByUserId(sessions);
   const presence = new Map<string, HumanPresence>();
   for (const userId of visibleHumanUserIds(visibleHumanMemberIds)) {
-    const memberId = `user:${userId}`;
-    const userSessions = sessionsByUserId.get(userId) || [];
-    if (userSessions.length === 0) continue;
-    const latest = [...userSessions].sort((left, right) =>
-      right.lastSeenAt.localeCompare(left.lastSeenAt)
-    )[0];
-    // Room-era listing only surfaced labeled device instances (client without
-    // label is still online at the member level, but not a named instance row).
-    const instances = userSessions
-      .filter((session) => Boolean(session.deviceLabel?.trim()))
-      .map((session, index) => ({
-        id: `human:${userId}:${session.deviceClient || "device"}:${index}`,
-        status: "online" as const,
-        label: session.deviceLabel!.trim(),
-        hostName: session.deviceClient || session.platform || "web",
-        connectedAt: session.lastSeenAt,
-        lastSeenAt: session.lastSeenAt,
-        ...(session.platform ? { platform: session.platform } : {}),
-      }));
-    // Runtime presence reports liveness only. Human identity and offline
-    // membership come from the product directory, so omit offline rows.
-    const label = latest?.name || latest?.email;
-    presence.set(memberId, {
-      status: "online",
+    const userSessions = sessionsByUserId.get(userId);
+    if (!userSessions || userSessions.length === 0) continue;
+    presence.set(`user:${userId}`, {
+      ...buildHumanPresenceBase(userId, userSessions),
       focused: userSessions.some((session) => session.focusedChannelId === channelId),
-      ...(label ? { label } : {}),
-      ...(latest?.email ? { email: latest.email } : {}),
-      ...(latest?.avatarUrl ? { avatarUrl: latest.avatarUrl } : {}),
-      ...(latest?.lastSeenAt ? { lastSeenAt: latest.lastSeenAt } : {}),
-      devices: instances,
     });
   }
   return presence;
+}
+
+function isCanonicalAgentMemberPresence(channel: SerializedChannel): boolean {
+  if (channel.presenceCoverage === "agents") return false;
+  const presence = channel.memberPresence;
+  if (!presence || typeof presence !== "object" || Array.isArray(presence)) return false;
+  for (const [key, entry] of Object.entries(presence)) {
+    if (!entry || entry.kind !== "agent") return false;
+    if (!Array.isArray(entry.instances) || entry.instances.length !== 1) return false;
+    const instance = entry.instances[0];
+    if (!instance || typeof instance.id !== "string" || instance.id.trim() !== key) return false;
+    if ((instance as { channelId?: unknown }).channelId !== channel.id) return false;
+    if (
+      (entry.usage?.quotaSource === "provider_api" || entry.usage?.quotaState) &&
+      entry.usage !== instance.usage
+    ) {
+      return false;
+    }
+  }
+  return true;
+}
+
+/**
+ * Reuse one session index and pre-encoded live Human entries across a catalog
+ * read. Canonical Postgres-serialized Channels merge live Humans without
+ * decoding and cloning every Agent Instance; legacy shapes keep the full codec.
+ */
+export function createChannelHumanPresenceOverlayer(
+  sessions: readonly LiveHumanSessionSnapshot[],
+  openChannelHumanMemberIdsBySpace: OpenChannelHumanMemberIdsBySpace,
+): (channel: unknown) => unknown {
+  const sessionsByUserId = groupSessionsByUserId(sessions);
+  const encodedByUserId = new Map<
+    string,
+    {
+      memberId: string;
+      focusedChannelIds: Set<string>;
+      focusedEntry: ChannelMemberPresence;
+      unfocusedEntry: ChannelMemberPresence;
+    }
+  >();
+  for (const [userId, userSessions] of sessionsByUserId) {
+    const { devices, ...base } = buildHumanPresenceBase(userId, userSessions);
+    const instances = devices.map((device) => ({ ...device }));
+    const focusedChannelIds = new Set<string>();
+    for (const session of userSessions) {
+      if (session.focusedChannelId) focusedChannelIds.add(session.focusedChannelId);
+    }
+    encodedByUserId.set(userId, {
+      memberId: `user:${userId}`,
+      focusedChannelIds,
+      focusedEntry: { ...base, focused: true, kind: "user", instances },
+      unfocusedEntry: { ...base, focused: false, kind: "user", instances },
+    });
+  }
+  const openOnlineUsersBySpace = new Map<string, string[]>();
+  const onlineUsersForIds = (memberIds: readonly string[]): string[] => {
+    if (encodedByUserId.size === 0 || memberIds.length === 0) return [];
+    const seen = new Set<string>();
+    const online: string[] = [];
+    for (const memberId of memberIds) {
+      if (!memberId.startsWith("user:")) continue;
+      const userId = memberId.slice("user:".length);
+      if (!userId || seen.has(userId) || !encodedByUserId.has(userId)) continue;
+      seen.add(userId);
+      online.push(userId);
+    }
+    return online;
+  };
+  const onlineUsersForChannel = (channel: SerializedChannel): string[] => {
+    if (encodedByUserId.size === 0) return [];
+    if (channel.mode === "open") {
+      let cached = openOnlineUsersBySpace.get(channel.spaceId);
+      if (!cached) {
+        cached = onlineUsersForIds(openChannelHumanMemberIdsBySpace[channel.spaceId] || []);
+        openOnlineUsersBySpace.set(channel.spaceId, cached);
+      }
+      return cached;
+    }
+    return onlineUsersForIds(channel.visibleHumanMemberIds || []);
+  };
+
+  return (candidate: unknown): unknown => {
+    if (!candidate || typeof candidate !== "object" || Array.isArray(candidate)) return candidate;
+    const channel = candidate as SerializedChannel;
+    if (!isCanonicalAgentMemberPresence(channel)) {
+      return overlayHumanPresenceOnChannel(
+        channel,
+        sessions,
+        humanMemberIdsForChannel(channel, openChannelHumanMemberIdsBySpace),
+      );
+    }
+    const onlineUsers = onlineUsersForChannel(channel);
+    if (onlineUsers.length === 0) return channel;
+    const memberPresence: Record<string, ChannelMemberPresence> = {};
+    for (const userId of onlineUsers) {
+      const cached = encodedByUserId.get(userId)!;
+      memberPresence[cached.memberId] = cached.focusedChannelIds.has(channel.id)
+        ? cached.focusedEntry
+        : cached.unfocusedEntry;
+    }
+    Object.assign(memberPresence, channel.memberPresence);
+    return { ...channel, memberPresence };
+  };
 }
 
 export function visibleHumanUserIds(visibleHumanMemberIds: readonly string[]): string[] {

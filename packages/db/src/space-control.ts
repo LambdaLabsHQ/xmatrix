@@ -2684,15 +2684,29 @@ export class PostgresSpaceControlRepository {
         maxRows: limit + 1,
       });
       const page = rows.slice(0, limit);
+      const singleChannelRead = Boolean(channelId || familyOfChannelId);
+      // Space-wide catalog lists span thousands of Channels inside a 128 MB
+      // Worker: keep live Instances' catalogs, omit the ~7 KB/instance runtime
+      // catalogs from historical resting Instances, and omit the redundant
+      // `instanceRecords` duplicate while keeping every `memberPresence` row.
+      // Single-Channel/family reads stay full.
       const instances = await readChannelInstances(
-        transaction, spaceId, page.map((row) => row.channel_id),
+        transaction,
+        spaceId,
+        page.map((row) => row.channel_id),
+        undefined,
+        { includeCatalogs: singleChannelRead ? true : "live-only" },
       );
       const serialized: Record<string, unknown>[] = [];
       for (const row of page) {
-        serialized.push(withChannelInstanceRecords(serializeChannel(
-          row, row.visible_human_ids ?? [],
+        const channel = serializeChannel(
+          row,
+          row.visible_human_ids ?? [],
           instances.memberPresence.get(row.channel_id),
-        ), instances, row.channel_id));
+        );
+        serialized.push(
+          singleChannelRead ? withChannelInstanceRecords(channel, instances, row.channel_id) : channel,
+        );
       }
       const openMemberRows = page.some((row) => row.mode === "open")
         ? await transaction.query<QueryResultRow & { user_id: string }>({
