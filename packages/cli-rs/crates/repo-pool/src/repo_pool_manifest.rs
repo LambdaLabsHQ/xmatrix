@@ -4652,7 +4652,9 @@ pub(crate) fn apply_git_credential_helper(command: &mut tokio::process::Command)
     let Some(capability) = git_credential::scoped_or_env_capability() else {
         return;
     };
-    let Ok(exe) = std::env::current_exe() else {
+    let Ok(exe) =
+        std::env::current_exe().map(xmatrix_cli_core::fs::resolve_installed_executable_path)
+    else {
         return;
     };
     command.args(git_credential::git_credential_config_args(
