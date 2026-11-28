@@ -16,6 +16,7 @@ import { redeliverOwedQuotaWakes } from "./quota-waits";
 import { relayRuntimeSingleCell } from "./relay-authority-locator";
 import { runScheduledLanes, scheduledPassesDue, type ScheduledPass } from "./scheduled-passes";
 import { scheduledTaskFailed } from "./scheduled-task-failure";
+import { timedScheduledStep } from "./do-wake-observation";
 import type { Env } from "./types";
 
 export const RELAY_RUNTIME_SCHEDULED_MINUTE_PATH = "/internal/product-control/scheduled-minute";
@@ -30,7 +31,7 @@ export const RELAY_RUNTIME_SCHEDULED_MINUTE_PATH = "/internal/product-control/sc
 export async function runMinutePasses(env: Env, scheduledTime: number, inCell: boolean): Promise<void> {
   // Feeds first: a pass below holds a Hyperdrive connection, and six
   // header-waits is the invocation's whole budget (HUB-BX).
-  const latest = await readCliReleaseFeeds();
+  const latest = await timedScheduledStep(env, "CLI release feeds", () => readCliReleaseFeeds());
   const database: ScheduledPass[] = [
     { name: "Account deletion maintenance", work: () => maintainAccountDeletions(env) },
     { name: "Channel deletion maintenance", work: () => maintainChannelDeletions(env) },
@@ -57,11 +58,14 @@ export async function runMinutePasses(env: Env, scheduledTime: number, inCell: b
     { name: "Page briefings due", work: () => writeDueBriefings(env) },
   ];
   // A pass that fails after its lane stopped waiting still sends its report.
-  await runScheduledLanes([scheduledPassesDue(database, scheduledTime), network], (name, error) => {
+  // Each pass is timed for do-wake-observation.ts; the timing never changes its outcome.
+  const timed = (passes: ScheduledPass[]) => passes.map(pass => ({ ...pass,
+    work: () => timedScheduledStep(env, pass.name, pass.work) }));
+  await runScheduledLanes([timed(scheduledPassesDue(database, scheduledTime)), timed(network)], (name, error) => {
     scheduledTaskFailed(name, error);
     void sendErrorReports();
   });
-  await sendErrorReports();
+  await timedScheduledStep(env, "Error report flush", () => sendErrorReports());
 }
 
 /**
@@ -98,6 +102,6 @@ export async function answerScheduledMinute(env: Env, request: Request,
   if (typeof scheduledTime !== "number" || !Number.isSafeInteger(scheduledTime)) {
     return Response.json({ error: "Invalid scheduled minute" }, { status: 400 });
   }
-  await run(env, scheduledTime, true);
+  await timedScheduledStep(env, "Minute in cell", () => run(env, scheduledTime, true));
   return new Response(null, { status: 204 });
 }

@@ -6,6 +6,7 @@ import {
   awaitPoolClientRemovals,
   CloudflarePostgresSocket,
   cloudflarePostgresStream,
+  openCloudflarePostgresSockets,
 } from "../dist/index.js";
 
 function createFakeCloudflareSocket(options = {}) {
@@ -156,6 +157,18 @@ test("CloudflarePostgresSocket handles pg Connection.end two-argument write and 
   assert.ok(atClose.events.includes("reader.cancel"));
   assert.ok(atClose.events.includes("writer.close"));
   assert.ok(atClose.events.includes("socket.close"));
+});
+
+test("openCloudflarePostgresSockets counts a socket from connect until it has closed", async () => {
+  const before = openCloudflarePostgresSockets();
+  const { socket, closed } = await openTestSocket();
+  assert.equal(openCloudflarePostgresSockets(), before + 1);
+  socket.end();
+  await closed;
+  assert.equal(openCloudflarePostgresSockets(), before);
+  socket.destroy();
+  await new Promise((r) => setTimeout(r, 5));
+  assert.equal(openCloudflarePostgresSockets(), before, "a second teardown does not count the socket twice");
 });
 
 test("CloudflarePostgresSocket destroy aborts stalled writes, unlocks streams, and emits close once", async () => {
