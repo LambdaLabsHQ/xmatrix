@@ -69,6 +69,15 @@ test("a followed run says nothing until it completes, then its verdict once, and
   assert.equal(h.appended[1].messageId, h.appended[0].messageId, "a redelivered verdict is the same message");
 });
 
+test("a run named by its commit names it by seven characters", async () => {
+  const h = harness([runRoute]);
+  await dispatchProductGitHubWebhook(runEvent("completed",
+    { display_title: "Production Release train from 5a840e2bf410162ca7f91cf8a833af805960effe", conclusion: "success" }),
+  h.dependencies);
+  assert.equal(h.appended[0].body,
+    "Workflow run [Production Release train from 5a840e2 #88](https://github.com/acme/app/actions/runs/901) in acme/app passed.");
+});
+
 test("another run of the repository reaches no run subscription", async () => {
   const h = harness([runRoute]);
   const other = runEvent("completed", { id: 902 });

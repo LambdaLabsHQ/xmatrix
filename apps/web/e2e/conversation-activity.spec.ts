@@ -493,6 +493,8 @@ function pullRequestLife() {
       metadata: { xmatrixGitHubPullRequest: { ...pullFact, event: "ci_failed", sha: "9c41d2e",
         failed: [{ name: "web", url: "https://github.com/LambdaLabsHQ/NomadCafe/runs/1" }, { name: "ios" }], more: 0 } } }),
     opened(24, 122),
+    entry(github, 25, `CI passed on [LambdaLabsHQ/NomadCafe#121](${pullUrl}) at 7d02a1c.`, {
+      metadata: { xmatrixGitHubPullRequest: { ...pullFact, event: "ci_passed", sha: "7d02a1c" } } }),
     entry(github, 26, `Merged [LambdaLabsHQ/NomadCafe#121](${pullUrl}): Reload on reconnect`, {
       metadata: { xmatrixGitHubPullRequest: { ...pullFact, event: "merged", title: "Reload on reconnect" } } }),
   ];
@@ -518,7 +520,12 @@ test("GitHub's pull request facts are its messages: one slip per stretch, a revi
   const later = slips.nth(1).locator("[data-pull-request]");
   await expect(later).toHaveCount(2);
   // The latest title GitHub said names it; a merge says it is done without "stopped following".
-  await expect(later.nth(0)).toHaveText(/#121 Reload on reconnect.*CI failed: web, ios · merged$/u);
+  await expect(later.nth(0)).toHaveText(/#121 Reload on reconnect.*CI failed: web, ios · CI passed · merged$/u);
+  // A failure a later pass replaced is history: it reads in the line's ink, not the alarm's red.
+  const fixed = later.nth(0).locator("[data-ci='superseded']");
+  await expect(fixed).toHaveText("CI failed: web, ios");
+  expect(await fixed.evaluate((element) => getComputedStyle(element).color))
+    .toBe(await later.nth(0).locator(".app-connector-receipt-detail").evaluate((element) => getComputedStyle(element).color));
   await expect(later.nth(0).getByRole("link", { name: "web" }))
     .toHaveAttribute("href", "https://github.com/LambdaLabsHQ/NomadCafe/runs/1");
   await expect(later.nth(1)).toHaveText(/#122.*opened by claude:1/u);
