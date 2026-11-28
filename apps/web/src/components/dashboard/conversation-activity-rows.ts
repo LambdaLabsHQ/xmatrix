@@ -47,6 +47,31 @@ export function timelineItemPullRequest(item: TimelineItem): PullRequestRef | un
   return { repository: fact.repository, number: fact.number, url: fact.url };
 }
 
+/** A followed workflow run's verdict, as GitHub's message said it (packages/hub github-workflow-run-subscription.ts). */
+export type WorkflowRunVerdict = {
+  name: string; number?: number; url: string; repository: string;
+  /** "passed", "failed", or GitHub's other conclusion ("cancelled", "skipped", …). */
+  verdict: string;
+};
+
+const WORKFLOW_RUN_BODY = /^Workflow run \[(.+?)(?: #(\d+))?\]\((https:\/\/github\.com\/[^)\s]+)\) in (\S+) ([\w-]+)\.$/u;
+/** A commit in a run's name: seven characters name it, as GitHub does. */
+const FULL_SHA = /\b([0-9a-f]{7})[0-9a-f]{33}\b/gu;
+
+/**
+ * The verdict of a workflow run the conversation followed: GitHub's bare
+ * fact, drawn on the same slip as its pull request facts, not as talk.
+ */
+export function timelineItemWorkflowRun(item: TimelineItem): WorkflowRunVerdict | undefined {
+  if (item.senderKind !== "app" || item.recalledAt || item.sendStatus || item.isEvent) return undefined;
+  if (!item.messageId?.startsWith("app:github:run:")) return undefined;
+  const match = WORKFLOW_RUN_BODY.exec(item.body.trim());
+  if (!match) return undefined;
+  const number = match[2] ? Number(match[2]) : undefined;
+  return { name: match[1]!.replace(FULL_SHA, "$1"), ...(number ? { number } : {}), url: match[3]!,
+    repository: match[4]!, verdict: match[5]! };
+}
+
 function pullRequestKey(ref: PullRequestRef): string {
   return `${ref.repository.toLowerCase()}#${ref.number}`;
 }
@@ -177,21 +202,28 @@ export function buildConversationRows(timeline: readonly TimelineItem[]): Timeli
   };
   // One stretch of bare pull request facts is one GitHub message whose slip
   // has an entry per pull request, in the order each first appears
-  // (docs/design/conversation-activity.md §4.1).
+  // (docs/design/conversation-activity.md §4.1), then an entry per workflow
+  // run verdict GitHub said in the same stretch.
   let pulls = new Map<string, { ref: PullRequestRef; items: TimelineItem[] }>();
+  let runs: TimelineItem[] = [];
   // A pull request is named by the latest title GitHub said, in any stretch so far.
   const titles = new Map<string, string>();
   const flush = () => {
-    if (pulls.size > 0) {
+    if (pulls.size > 0 || runs.length > 0) {
       pushMessage(pullRequestStretch([...pulls].map(([key, line]) => {
         const title = titles.get(key);
         return title ? { ...line, title } : line;
-      })));
+      }), runs));
     }
     pulls = new Map();
+    runs = [];
   };
   for (const item of timeline) {
     if (retiredActivity(item)) continue;
+    if (timelineItemWorkflowRun(item)) {
+      runs.push(item);
+      continue;
+    }
     const pull = timelineItemPullRequest(item);
     if (pull) {
       const key = pullRequestKey(pull);
@@ -214,10 +246,13 @@ export function buildConversationRows(timeline: readonly TimelineItem[]): Timeli
  * reads, is replied to and reacts as that message, standing where the stretch
  * began. Only a stretch GitHub said nothing in is its opener's.
  */
-function pullRequestStretch(lines: NonNullable<TimelineItem["pullRequests"]>): TimelineItem {
-  const items = lines.flatMap((line) => line.items).sort((left, right) => (left.sequence ?? 0) - (right.sequence ?? 0));
-  const said = [...items].reverse().find((item) => timelineItemGitHubFact(item)) ?? items[items.length - 1]!;
-  return { ...said, id: `pull:${items[0]!.id}`, sequence: foldRow(items).sequence, folded: items, pullRequests: lines };
+function pullRequestStretch(lines: NonNullable<TimelineItem["pullRequests"]>, runs: TimelineItem[]): TimelineItem {
+  const items = [...lines.flatMap((line) => line.items), ...runs]
+    .sort((left, right) => (left.sequence ?? 0) - (right.sequence ?? 0));
+  const said = [...items].reverse().find((item) => timelineItemGitHubFact(item) || timelineItemWorkflowRun(item))
+    ?? items[items.length - 1]!;
+  return { ...said, id: `pull:${items[0]!.id}`, sequence: foldRow(items).sequence, folded: items, pullRequests: lines,
+    ...(runs.length > 0 ? { workflowRuns: runs } : {}) };
 }
 
 export type FoldSummary = {
