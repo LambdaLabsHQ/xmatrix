@@ -1,9 +1,13 @@
 import { SpaceControlError } from "@xmatrix/db";
-import type { SerializedChannel } from "@xmatrix/protocol";
+import type {
+  ChannelAttentionSnapshot,
+  ChannelCatalogSyncMetadata,
+  ChannelProjectionCacheManifest,
+  SerializedChannel,
+} from "@xmatrix/protocol";
 import { getChannel, type SpacesEnv } from "../spaces";
 import {
-  humanMemberIdsForChannel,
-  overlayHumanPresenceOnChannel,
+  createChannelHumanPresenceOverlayer,
   type OpenChannelHumanMemberIdsBySpace,
   type LiveHumanSessionSnapshot,
 } from "./human-live-presence";
@@ -58,14 +62,75 @@ export function overlayChannelsWithLiveHumanPresence(
   sessions: readonly LiveHumanSessionSnapshot[],
   openChannelHumanMemberIdsBySpace: OpenChannelHumanMemberIdsBySpace,
 ): unknown[] {
-  return channels.map((channel) => {
-    if (!channel || typeof channel !== "object" || Array.isArray(channel)) return channel;
-    const serializedChannel = channel as SerializedChannel;
-    return overlayHumanPresenceOnChannel(
-      serializedChannel,
-      sessions,
-      humanMemberIdsForChannel(serializedChannel, openChannelHumanMemberIdsBySpace),
-    );
+  const overlayChannel = createChannelHumanPresenceOverlayer(
+    sessions,
+    openChannelHumanMemberIdsBySpace,
+  );
+  return channels.map(overlayChannel);
+}
+
+const CATALOG_STREAM_BATCH_SIZE = 64;
+
+/**
+ * Stream the complete `/api/channels` JSON body in bounded batches so
+ * overlaying live Humans and stringifying thousands of Channels never
+ * allocates a second full array or a single multi-megabyte UTF-16 string
+ * inside a 128 MB Worker.
+ */
+export function channelCatalogJsonResponse(input: {
+  channels: readonly unknown[];
+  liveHumanSessions: readonly LiveHumanSessionSnapshot[];
+  openChannelHumanMemberIdsBySpace: OpenChannelHumanMemberIdsBySpace;
+  projectionCacheManifest?: ChannelProjectionCacheManifest;
+  catalogSync?: ChannelCatalogSyncMetadata;
+  attentionSnapshot?: ChannelAttentionSnapshot;
+}): Response {
+  const overlayChannel = createChannelHumanPresenceOverlayer(
+    input.liveHumanSessions,
+    input.openChannelHumanMemberIdsBySpace,
+  );
+  const encoder = new TextEncoder();
+  let index = 0;
+  let phase: "head" | "channels" | "tail" | "done" = "head";
+  const stream = new ReadableStream<Uint8Array>({
+    pull(controller) {
+      if (phase === "head") {
+        controller.enqueue(encoder.encode('{"channels":['));
+        phase = input.channels.length > 0 ? "channels" : "tail";
+        return;
+      }
+      if (phase === "channels") {
+        const end = Math.min(index + CATALOG_STREAM_BATCH_SIZE, input.channels.length);
+        let chunk = "";
+        for (; index < end; index += 1) {
+          if (index > 0) chunk += ",";
+          chunk += JSON.stringify(overlayChannel(input.channels[index]));
+        }
+        controller.enqueue(encoder.encode(chunk));
+        if (index >= input.channels.length) phase = "tail";
+        return;
+      }
+      if (phase === "tail") {
+        let tail = "]";
+        if (input.projectionCacheManifest) {
+          tail += `,"projectionCacheManifest":${JSON.stringify(input.projectionCacheManifest)}`;
+        }
+        if (input.catalogSync) {
+          tail += `,"catalogSync":${JSON.stringify(input.catalogSync)}`;
+        }
+        if (input.attentionSnapshot) {
+          tail += `,"attentionSnapshot":${JSON.stringify(input.attentionSnapshot)}`;
+        }
+        tail += "}";
+        controller.enqueue(encoder.encode(tail));
+        phase = "done";
+        controller.close();
+      }
+    },
+  });
+  return new Response(stream, {
+    status: 200,
+    headers: { "content-type": "application/json; charset=UTF-8" },
   });
 }
 
