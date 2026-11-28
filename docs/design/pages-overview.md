@@ -37,7 +37,12 @@ were handled on this visit):
    that are settled, and what waits on the reader's own decision. All are
    written in the background (§2.2) and are there when the Overview opens, each
    saying as of when it was written. The three narrower ones are open; the year
-   is one line that opens.
+   is one line that opens. Each stretch's heading sticks to the top and bottom
+   of the scroll viewport while scrolling through the pyramid, so expanding an
+   upper stretch docks the lower headings at the bottom instead of pushing them
+   out of sight; clicking a docked heading brings its stretch into view
+   (opening it first if closed), and clicking an open heading whose body is in
+   view folds it.
 
    The first build gave one briefing per calendar day, seven folded lines that
    all looked alike. Daniel, 2026-11-28: "不是这么分的。这样没意义", then no
