@@ -2,6 +2,7 @@ import type { AgentInvocationSelection, ChannelSnapshot, SerializedSpace } from 
 import {
   appViewPath, pagesViewPath, pagesViewSelection, pushBrowserPath, replaceBrowserPath, type AppView,
 } from "@/components/dashboard/workspace-shell-navigation";
+import { OVERVIEW_PAGE_ID } from "@/components/pages/page-overview-model";
 import { pageApi, type PageLinkAnchor } from "@/lib/pages/page-client";
 import type { ConversationRequest } from "@/components/dashboard/start-conversation";
 import type { DiscussionQuote } from "@/components/dashboard/selection-discussion";
@@ -43,15 +44,16 @@ export function pageShellActions(input: {
     pagesViewPath(appViewPath(null, "pages", input.currentSpaceId, input.spaces), pageId, conversationId);
 
   /** Opens a page in the Pages view; the URL names it so the link can be shared. */
-  function openPage(pageId: string) {
-    const fromList = input.view !== "pages" || !input.selectedPageId;
+  function openPage(pageId: string, options: { replace?: boolean } = {}) {
+    // Opening a page from the list (a phone's), or from the Overview, is a step Back returns from;
+    // moving between pages replaces it, and so does landing on the Overview.
+    const step = !options.replace && (input.view !== "pages" || !input.selectedPageId
+      || (input.selectedPageId === OVERVIEW_PAGE_ID && pageId !== OVERVIEW_PAGE_ID));
     input.setSelectedPageId(pageId);
     input.setView("pages");
     input.setSelectedChannelId(null);
     const nextPath = pagesPath(pageId, null);
-    // Opening a page from the list (a phone's) is a step Back returns from;
-    // moving between pages replaces it.
-    if (fromList) pushBrowserPath(nextPath);
+    if (step) pushBrowserPath(nextPath);
     else replaceBrowserPath(nextPath);
     input.setBrowserPath(nextPath);
   }
@@ -70,7 +72,7 @@ export function pageShellActions(input: {
    * §4.4): the page stays, and Back closes the conversation.
    */
   function openPageConversation(conversationId: string,
-    options: { focus?: boolean; at?: { messageId: string; sequence: number } } = {}) {
+    options: { focus?: boolean; at?: { messageId: string; sequence?: number } } = {}) {
     if (!input.selectedPageId) return;
     if (options.at) input.jumpToMessage(conversationId, options.at.messageId, options.at.sequence);
     const nextPath = pagesPath(input.selectedPageId, conversationId);

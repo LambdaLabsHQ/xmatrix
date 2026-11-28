@@ -5,7 +5,7 @@ import { keepPreviousData, useQuery, useQueryClient } from "@tanstack/react-quer
 import { WEB_PROXY_ROUTES, type ChannelSnapshot, type PageLinkAnchor, type PageOverview, type PageResult,
   type PageResultKind, type PageSummary, type PageTreeAgent } from "@xmatrix/protocol";
 import { ArrowUp, Check, ChevronRight, CircleCheck, Flag, LayoutDashboard, LineChart, Loader2, PenLine, Rocket,
-  TriangleAlert, Wrench, type LucideIcon } from "lucide-react";
+  TriangleAlert, Wrench, X, type LucideIcon } from "lucide-react";
 
 import { ContentSkeleton, useEmptySurfaceSkeleton } from "@/components/dashboard/content-skeleton";
 import { Face } from "@/components/dashboard/face";
@@ -23,8 +23,8 @@ import { useXMatrixQueryFetch } from "@/lib/query/use-query-fetch";
 import { userErrorMessage } from "@/lib/user-facing-error";
 import { cn } from "@/lib/utils";
 import { commentBody, commentTaker } from "./page-comment";
-import { OVERVIEW_RANGE_LABEL, OVERVIEW_RANGES, OVERVIEW_TITLE, overviewAttentionKey, overviewKept, overviewLists,
-  overviewSeenThrough, overviewTreeKey, overviewWaits, resultAgent, resultKey, type OverviewHandled,
+import { OVERVIEW_RANGE_LABEL, OVERVIEW_RANGES, OVERVIEW_TITLE, overviewAttentionKey, overviewKept, overviewLists, overviewNeeds,
+  overviewSeenThrough, overviewTreeKey, overviewWaits, resultAgent, resultKey, type OverviewHandled, type OverviewNeed,
   type OverviewRange } from "./page-overview-model";
 
 /**
@@ -47,7 +47,10 @@ export interface PageOverviewProps {
   channels: readonly ChannelSnapshot[];
   restricted: (pageId: string) => boolean;
   onOpenSection: (pageId: string, blockId: string | null) => void;
-  onOpenConversation: (conversationId: string, messageId?: string) => void;
+  /** Opens a conversation beside the Overview, at one of its messages: the Overview stays, and closing it comes back. */
+  onOpenConversation: (conversationId: string, at?: { messageId: string; sequence?: number }) => void;
+  /** The conversation open beside the Overview, when one is. */
+  openConversationId?: string | null;
   onMarkDone: (conversationId: string) => void;
   onSend: (channel: ChannelSnapshot, body: string) => Promise<string | null>;
   conversation: (conversationId: string) => ChannelSnapshot | null;
@@ -101,8 +104,8 @@ const KIND: Record<PageResultKind, { icon: LucideIcon; word: string; ink: string
 const RANGE_TAB: Record<OverviewRange, string> = { away: "New", today: "Today", yesterday: "Yesterday", week: "Week" };
 
 const harnessOf = (address: string) => address.split(":")[0]!;
-const requestKey = (item: { card: NornRequestMetadata }) => item.card.ref;
-const channelKey = (channel: ChannelSnapshot) => channel.id;
+type Need = OverviewNeed<Omit<WaitingRequest, "card"> & { card: NornRequestMetadata }, ChannelSnapshot>;
+const needKey = (need: Need) => need.key;
 
 function AgentFace({ address }: { address: string }) {
   return <Face of={{ kind: "agent", name: address, harness: harnessOf(address) }} size="xs" shape="circle" glass={false}
@@ -173,25 +176,52 @@ function Receipt({ children }: { children: ReactNode }) {
   );
 }
 
-const rowClass = "grid min-w-0 grid-cols-[minmax(0,1fr)_auto] items-start gap-x-3 rounded-xl px-3 py-2 hover:bg-foreground/[0.045]";
+const rowClass = "grid min-w-0 cursor-pointer grid-cols-[minmax(0,1fr)_auto] items-start gap-x-3 rounded-xl px-3 py-2 hover:bg-foreground/[0.045]";
+/** The row whose conversation is open beside the Overview. */
+const openRowClass = "bg-foreground/[0.07] hover:bg-foreground/[0.07]";
 
-/** One request that waits on the reader: what is asked, and its answers on the row itself. */
-function RequestRow({ request, channelId, pageName, token, userId, onAnswered }: { request: NornRequestMetadata;
-  channelId: string; pageName: string | null; token: string; userId: string; onAnswered: (text: string) => void }) {
+/** A click on a row opens it, unless it lands on one of the row's own controls. */
+const opensRow = (event: { target: EventTarget | null }) =>
+  !(event.target instanceof Element && event.target.closest("button, input, a"));
+
+/**
+ * Where something that waits was asked, by whom and when. A row is one sentence out of a conversation:
+ * this is what tells a question of today from one left for weeks, and names where its context is.
+ */
+function NeedMeta({ where, who, agent, at }: { where: string | null; who: string | null; agent: boolean; at: string }) {
+  return (
+    <p className="mt-0.5 flex min-w-0 items-center gap-1.5 text-[12.5px] text-muted-foreground" data-testid="overview-need-meta">
+      {where && <span className="min-w-0 truncate">{where}</span>}
+      {where && who && <span aria-hidden="true">·</span>}
+      {who && agent && <AgentFace address={who} />}
+      {who && <span className="shrink-0">{who}</span>}
+      {at && (who || where) && <span aria-hidden="true">·</span>}
+      {at && <time className="shrink-0 tabular-nums" dateTime={at} title={new Date(at).toLocaleString()}>{mobileChatTimeLabel(at)}</time>}
+    </p>
+  );
+}
+
+/**
+ * One request that waits on the reader: what is asked, where and when, and its answers on the row itself.
+ * The row opens its conversation at the request, where what it refers to stands.
+ */
+function RequestRow({ request, channelId, where, at, open, token, userId, onOpen, onSettled }: { request: NornRequestMetadata;
+  channelId: string; where: string | null; at: string; open: boolean; token: string; userId: string; onOpen: () => void;
+  onSettled: (receipt: ReactNode) => void }) {
   const fetch = useXMatrixQueryFetch(userId);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [writing, setWriting] = useState<string | null>(null);
   const choices = request.verb === "confirm" ? ["Yes", "No"] : request.verb === "choose" ? request.options : [];
   const { asked } = nornRequestWords(request.text);
-  const answer = async (text: string) => {
+  const settle = async (outcome: "answered" | "refused", text: string) => {
     setBusy(true);
     setError(null);
     try {
       const refusal = await postNornRequest(fetch, token, WEB_PROXY_ROUTES.channel_norn_request_answer(channelId, request.ref),
-        { outcome: "answered", text });
+        { outcome, text });
       if (refusal) setError(refusal);
-      else onAnswered(text);
+      else onSettled(outcome === "answered" ? <>You answered <Strong>{text}</Strong></> : "You declined");
     } catch (cause) {
       setError(userErrorMessage(cause, "Couldn't send your answer"));
     } finally {
@@ -200,49 +230,55 @@ function RequestRow({ request, channelId, pageName, token, userId, onAnswered }:
   };
   const closes = request.by ? mobileChatTimeLabel(request.by) : null;
   return (
-    <div className={rowClass} data-testid="overview-request">
+    <div className={cn(rowClass, open && openRowClass)} data-testid="overview-request" data-open={open || undefined}
+      onClick={(event) => { if (opensRow(event)) onOpen(); }}>
       <div className="min-w-0">
-        <p className="text-[15.5px] leading-snug font-semibold [overflow-wrap:anywhere]">{asked}</p>
+        <button type="button" onClick={onOpen} aria-expanded={open}
+          className="block text-left text-[15.5px] leading-snug font-semibold [overflow-wrap:anywhere]">{asked}</button>
+        <NeedMeta where={where} who={request.asker} agent at={at} />
         {writing === null ? (
           <div className="mt-1.5 flex flex-wrap items-center gap-1.5">
             {choices.map((choice, index) => (
               <button key={choice} type="button" disabled={busy}
-                onClick={() => (takesWords(choice) ? setWriting(choice) : void answer(choice))}
+                onClick={() => (takesWords(choice) ? setWriting(choice) : void settle("answered", choice))}
                 className={actionClass({ variant: index === 0 ? "primary" : "secondary", size: "sm" })}>{choice}</button>
             ))}
             <button type="button" disabled={busy} onClick={() => setWriting("")}
               className={actionClass({ variant: "quiet", size: "sm" })}><PenLine className="size-3.5" />Write…</button>
+            {/* A question that no longer matters is declined from here, without opening it. */}
+            <button type="button" disabled={busy} onClick={() => void settle("refused", "Declined")}
+              className={actionClass({ variant: "quiet", size: "sm" })}><X className="size-3.5" />Decline</button>
           </div>
         ) : (
           <Write placeholder={writing ? "Complete the option you picked" : "Write your answer…"} busy={busy}
-            onSend={(text) => void answer(writing ? `${writing} ${text}` : text)} onCancel={() => setWriting(null)} />
+            onSend={(text) => void settle("answered", writing ? `${writing} ${text}` : text)} onCancel={() => setWriting(null)} />
         )}
         {error && <p role="alert" className="mt-1 text-xs text-destructive">{error}</p>}
       </div>
-      <div className="flex flex-col items-end gap-1.5 pt-0.5 text-[12.5px] whitespace-nowrap text-muted-foreground">
-        {closes ? <span className={statusChipClass("attention")} title={`Closes ${new Date(request.by!).toLocaleString()}`}>{closes}</span>
-          : <span className={statusChipClass("settled")}>Waiting</span>}
-        <span className="flex items-center gap-1.5">
-          {request.asker && <AgentFace address={request.asker} />}{request.asker ?? pageName ?? "A program"}
-        </span>
+      <div className="flex items-center gap-1.5 pt-0.5 text-[12.5px] whitespace-nowrap text-muted-foreground">
+        {closes && <span className={statusChipClass("attention")} title={`Closes ${new Date(request.by!).toLocaleString()}`}>Closes {closes}</span>}
+        <ChevronRight className="size-4" aria-hidden="true" />
       </div>
     </div>
   );
 }
 
-/** A conversation whose message waits on the reader: answered in a line, opened, or marked done. */
-function WaitRow({ channel, onOpen, onDone, onReply }: { channel: ChannelSnapshot; onOpen: () => void; onDone: () => void;
-  onReply: (body: string) => Promise<void> }) {
+/** A conversation whose message waits on the reader: opened at that message, answered in a line, or marked done. */
+function WaitRow({ channel, at, open, onOpen, onDone, onReply }: { channel: ChannelSnapshot; at: string; open: boolean;
+  onOpen: () => void; onDone: () => void; onReply: (body: string) => Promise<void> }) {
   const [busy, setBusy] = useState(false);
   const [writing, setWriting] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const waiting = channel.attention?.lastMessage;
   return (
-    <div className={rowClass} data-testid="overview-wait">
+    <div className={cn(rowClass, open && openRowClass)} data-testid="overview-wait" data-open={open || undefined}
+      onClick={(event) => { if (opensRow(event)) onOpen(); }}>
       <div className="min-w-0">
-        <p className="line-clamp-2 text-[15.5px] leading-snug font-semibold [overflow-wrap:anywhere]">
+        <button type="button" onClick={onOpen} aria-expanded={open}
+          className="line-clamp-2 text-left text-[15.5px] leading-snug font-semibold [overflow-wrap:anywhere]">
           {waiting?.bodyPreview || channel.name}
-        </p>
+        </button>
+        <NeedMeta where={channel.name ?? null} who={waiting?.from.label ?? null} agent={waiting?.from.kind === "agent"} at={at} />
         {writing ? (
           <Write placeholder={`Reply to ${waiting?.from.label ?? "them"}…`} busy={busy} onCancel={() => setWriting(false)}
             onSend={(text) => {
@@ -253,20 +289,14 @@ function WaitRow({ channel, onOpen, onDone, onReply }: { channel: ChannelSnapsho
             }} />
         ) : (
           <div className="mt-1.5 flex flex-wrap items-center gap-1.5">
-            <button type="button" onClick={onOpen} className={actionClass({ variant: "primary", size: "sm" })}>Open</button>
+            <button type="button" onClick={() => setWriting(true)} className={actionClass({ variant: "primary", size: "sm" })}>
+              <PenLine className="size-3.5" />Reply…</button>
             <button type="button" onClick={onDone} className={actionClass({ variant: "secondary", size: "sm" })}>Done</button>
-            <button type="button" onClick={() => setWriting(true)} className={actionClass({ variant: "quiet", size: "sm" })}>
-              <PenLine className="size-3.5" />Write…</button>
           </div>
         )}
         {error && <p role="alert" className="mt-1 text-xs text-destructive">{error}</p>}
       </div>
-      <div className="flex flex-col items-end gap-1.5 pt-0.5 text-[12.5px] whitespace-nowrap text-muted-foreground">
-        <span className={statusChipClass("settled")}>{mobileChatTimeLabel(waiting?.sentAt ?? channel.attention?.lastAttentionAt)}</span>
-        <span className="flex max-w-40 items-center gap-1.5 truncate">
-          {waiting?.from.kind === "agent" && <AgentFace address={waiting.from.label} />}{waiting?.from.label ?? channel.name}
-        </span>
-      </div>
+      <ChevronRight className="mt-1 size-4 text-muted-foreground" aria-hidden="true" />
     </div>
   );
 }
@@ -326,7 +356,8 @@ function ProblemRow({ result, onOpen, onReply, onGotIt }: { result: PageResult; 
 }
 
 export function PageOverviewView({ spaceId, token, layout, pages, agentsOnPages, harnesses, channels, restricted, onOpenSection,
-  onOpenConversation, onMarkDone, onSend, conversation, onResolveConversation, onDiscuss }: PageOverviewProps) {
+  onOpenConversation, openConversationId = null, onMarkDone, onSend, conversation, onResolveConversation,
+  onDiscuss }: PageOverviewProps) {
   const { user } = useAuth();
   const userId = user?.id ?? "";
   const phone = layout === "phone";
@@ -351,12 +382,25 @@ export function PageOverviewView({ spaceId, token, layout, pages, agentsOnPages,
     const card = nornRequestMetadata({ nornRequest: item.card });
     return card ? [{ ...item, card }] : [];
   }), [requests]);
-  const asked = useWorked(cards, requestKey);
-  const waiting = useWorked(waits, channelKey);
+  const needed = useWorked<Need>(useMemo(() => overviewNeeds(cards, waits), [cards, waits]), needKey);
   const problems = useWorked(lists.problems, resultKey);
-  const handled = asked.handled.size + waiting.handled.size + problems.handled.size;
-  const needs = asked.left + waiting.left;
+  const handled = needed.handled.size + problems.handled.size;
+  const needs = needed.left;
   const left = needs + problems.left;
+  // A conversation opens beside the Overview once this client holds it: one outside the loaded list is read first.
+  const open = (conversationId: string, at?: { messageId: string; sequence?: number }) => {
+    if (conversation(conversationId)) onOpenConversation(conversationId, at);
+    else void onResolveConversation(conversationId).then((found) => { if (found) onOpenConversation(conversationId, at); });
+  };
+  // The row the reader opened, among the several one conversation may hold. A conversation opened another way
+  // (a link, a reload) marks every row it holds.
+  const [opened, setOpened] = useState<string | null>(null);
+  const openNeed = (need: Need, conversationId: string, at?: { messageId: string; sequence?: number }) => {
+    setOpened(need.key);
+    open(conversationId, at);
+  };
+  const isOpen = (need: Need, conversationId: string) => openConversationId === conversationId
+    && (opened === null || !needed.rows.some((row) => row.key === opened) || opened === need.key);
   // Both lists are read again once something is handled: the count on the Overview's row in the list follows.
   const refresh = () => void queryClient.invalidateQueries({ predicate: ({ queryKey }) => queryKey.includes(spaceId)
     && (queryKey.includes("page-overview") || queryKey.includes("page-overview-requests")) });
@@ -416,25 +460,32 @@ export function PageOverviewView({ spaceId, token, layout, pages, agentsOnPages,
   const todo = (
     <div className="min-w-0" data-testid="overview-todo">
       {skeleton && <ContentSkeleton label="Loading overview" lines={5} className="mt-4" />}
-      {asked.rows.length + waiting.rows.length > 0 && (
+      {needed.rows.length > 0 && (
         <section>
-          <Heading title="Needs you" count={needs} tone={needs > 0 ? "attention" : undefined} />
+          <Heading title="Needs you" count={needs} tone={needs > 0 ? "attention" : undefined} note="newest first" />
           <div className="app-paper-card app-ask-card w-full p-1.5" data-ask-card="open">
-            {asked.rows.map((item) => asked.handled.has(item.card.ref)
-              ? <Receipt key={item.card.ref}>{asked.handled.get(item.card.ref)!.receipt}</Receipt>
-              : <RequestRow key={item.card.ref} request={item.card} channelId={item.channelId} pageName={item.pageName}
-                token={token} userId={userId}
-                onAnswered={(text) => { asked.handle(item, <>You answered <Strong>{text}</Strong></>); refresh(); }} />)}
-            {waiting.rows.map((channel) => waiting.handled.has(channel.id)
-              ? <Receipt key={channel.id}>{waiting.handled.get(channel.id)!.receipt}</Receipt>
-              : <WaitRow key={channel.id} channel={channel}
-                onOpen={() => onOpenConversation(channel.id, channel.attention?.lastMessageId)}
-                onDone={() => { waiting.handle(channel, <>Marked <Strong>{channel.name}</Strong> done</>); onMarkDone(channel.id); }}
+            {needed.rows.map((need) => {
+              const done = needed.handled.get(need.key);
+              if (done) return <Receipt key={need.key}>{done.receipt}</Receipt>;
+              if (need.kind === "request") {
+                const { card, channelId, messageId, pageName } = need.request;
+                return <RequestRow key={need.key} request={card} channelId={channelId} at={need.at}
+                  where={conversation(channelId)?.name ?? pageName} open={isOpen(need, channelId)}
+                  token={token} userId={userId} onOpen={() => openNeed(need, channelId, { messageId })}
+                  onSettled={(receipt) => { needed.handle(need, receipt); refresh(); }} />;
+              }
+              const { channel } = need;
+              const waiting = channel.attention;
+              return <WaitRow key={need.key} channel={channel} at={need.at} open={isOpen(need, channel.id)}
+                onOpen={() => openNeed(need, channel.id, waiting?.lastMessageId
+                  ? { messageId: waiting.lastMessageId, sequence: waiting.lastMessageSequence } : undefined)}
+                onDone={() => { needed.handle(need, <>Marked <Strong>{channel.name}</Strong> done</>); onMarkDone(channel.id); }}
                 onReply={async (body) => {
                   if (await onSend(channel, body) === null) throw new Error("The message was not confirmed");
-                  waiting.handle(channel, <>You replied in <Strong>{channel.name}</Strong></>);
+                  needed.handle(need, <>You replied in <Strong>{channel.name}</Strong></>);
                   onMarkDone(channel.id);
-                }} />)}
+                }} />;
+            })}
           </div>
         </section>
       )}
@@ -464,7 +515,7 @@ export function PageOverviewView({ spaceId, token, layout, pages, agentsOnPages,
           <Heading title="In motion" count={moving.length} note="the answers come back here" />
           <div className="-mx-3">
             {moving.map(({ result, conversationId }) => (
-              <button key={resultKey(result)} type="button" onClick={() => onOpenConversation(conversationId)}
+              <button key={resultKey(result)} type="button" onClick={() => open(conversationId)}
                 className={cn(rowClass, "w-full grid-cols-[1.5rem_minmax(0,1fr)_auto] text-left")} data-testid="overview-moving">
                 <ResultIcon kind="problem" className="size-[17px] text-muted-foreground" />
                 <span className="min-w-0"><span className="block text-[15px] leading-normal">{result.text}</span><ResultMeta result={result} /></span>

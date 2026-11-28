@@ -2,7 +2,9 @@
 
 Status: decided by Daniel on 2026-11-28 after five drawn drafts, and built: the
 Hub side (results, read state, the list of what waits on a person) and the Web
-view (`page-overview.tsx`, its lists in `page-overview-model.ts`).
+view (`page-overview.tsx`, its lists in `page-overview-model.ts`). §1.1 was
+added the same day, from the first use on real data: 75 open requests, most of
+them weeks old, none of which said what it was about.
 
 Pages are the Space's current state (`pages-and-conversations.md`). The
 Overview answers a different question for one person: **what do I have to do,
@@ -17,11 +19,20 @@ Two columns where the surface is wide enough for both, stacked under that and
 on a phone, under one strip (its name, how many things are left to handle, how
 many were handled on this visit):
 
-1. **Needs you**: everything that waits on this person in the Space.
+1. **Needs you**: everything that waits on this person in the Space, as one
+   list with the newest first.
    - Each open Norn request they hold (`ask`, `choose`, `confirm`), answered
-     where it stands: an option, or their own words.
+     where it stands: an option, their own words, or declined.
    - Each conversation with a declared wait on them (`xmatrix send --wait`):
-     opened, answered in a line, or marked done.
+     answered in a line, or marked done.
+
+   A row is one sentence out of a conversation, and "merge it as in the
+   picture above?" cannot be answered from the sentence. So each row says which
+   conversation it is in, who asked and when, and **opens that conversation
+   beside the Overview at the request** (§1.1). A request asked without a
+   deadline never closes by itself, so the list can hold questions left for
+   weeks: the date tells them from today's, and Decline clears one from its
+   row.
 2. **Problems**: results of kind `problem` they have not handled. A problem is
    handled by replying (the reply goes to the Agent that made the change, in a
    conversation about that section of the page) or by checking it off.
@@ -40,8 +51,23 @@ waits on the reader in a conversation changes; the Overview has no clock of its
 own.
 
 A desktop's Pages area lands on the Overview when no page is chosen and the
-Space has pages; a Space without pages lands on the offer to make the first
-one. A phone lands on the list and opens the Overview from its row.
+Space has pages, and the URL names it (`page=overview`); a Space without pages
+lands on the offer to make the first one. A phone lands on the list and opens
+the Overview from its row.
+
+### 1.1 Going in and coming back
+
+Everything on the Overview opens what it is about, and comes back.
+
+- **What waits** opens its conversation beside the Overview, as a conversation
+  opens beside a page (`pages-live-document.md` §4.4): the conversation takes
+  the right of the window at the message that waits, the board keeps the left
+  in one column, and the opened row stays marked. Another row replaces what is
+  open. The conversation's ✕, Escape and Back close it and the board is as it
+  was. On a phone the conversation is a screen over the Overview and Back
+  returns to the Overview.
+- **A problem or a result** opens its page at its section. Back returns to the
+  Overview: the browser's on a desktop, the screen's on a phone.
 
 It is not a page: it has no title line, no document, no summary sentence above
 the list. An earlier draft opened with two sentences about the situation; they

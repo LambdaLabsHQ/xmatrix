@@ -578,7 +578,7 @@ export function TopWorkspaceBar({
       (use-mobile-list-transition), or the tab being left (use-dock-tab-slide). Inert and unread. */
   ghost?: "app-list-transition-target" | "app-dock-tab-slide-outgoing";
   /** A page open on a phone: the bar is its back bar, like a conversation's. */
-  page?: { title: string } | null;
+  page?: { title: string; back?: string } | null;
   onClosePage?: () => void;
   /** A conversation opened from a page on a phone is pushed over the page; Back returns to it. */
   onClosePageConversation?: () => void;
@@ -629,12 +629,13 @@ export function TopWorkspaceBar({
   // title alone: the Space is the one the list just showed, and a member count
   // under it says nothing about the conversation.
   const mobileSubtitle = companion ? spaceName : showBack || tabRoot ? null : spaceName;
+  // Where Back goes from a page or the conversation over it: the Overview, when that is where it was opened from.
+  const pageBack = page?.back ?? (conversationOverPage ? "Back to page" : "Back to pages");
   // A pushed screen's back chevron is cut into the same wood sign as its title.
   const backButton = (showBack || showMoreBack) && !companion ? (
     <button
-      title={conversationOverPage ? "Back to page" : pageOpen ? "Back to pages" : showBack ? "Back to channels" : "Back to More"}
-      aria-label={conversationOverPage ? "Back to page" : pageOpen ? "Back to pages" : showBack ? "Back to channels"
-        : "Back to More"}
+      title={conversationOverPage || pageOpen ? pageBack : showBack ? "Back to channels" : "Back to More"}
+      aria-label={conversationOverPage || pageOpen ? pageBack : showBack ? "Back to channels" : "Back to More"}
       className="app-mobile-topbar-back flex size-11 shrink-0 items-center justify-center rounded-md text-muted-foreground hover:bg-card/10 md:hidden"
       onClick={composingOpen ? onCloseComposing : conversationOverPage ? onClosePageConversation
         : pageOpen ? onClosePage : showBack ? onBack : onOpenMore}
