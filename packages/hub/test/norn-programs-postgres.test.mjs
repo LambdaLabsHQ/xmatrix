@@ -169,6 +169,16 @@ integration("a program's ledger, its delivery and its holder live in PostgreSQL,
       source: `switch ask(@Owner, "Approve the budget?")->wait { | Broke(why) => why | other => fail(other) }`, authorMention: null,
       request: "Approve the budget?" });
     assert.deepEqual(await waitingOn("someone-else"), []);
+    // What was asked later leads: the list is bounded, and the bound keeps what was asked last.
+    await message("person-later", 51, "user", "owner");
+    await programs.start({ ...scope("person-later"), authorKind: "user", authorId: "owner", authorityUserId: "owner",
+      source: `switch ask(@Owner, "Approve the hire?")->wait { | Broke(why) => why | other => fail(other) }`, ledger: nornStartLedger }, nornStep());
+    const [later] = (await programs.channelWork(scope())).deliveries;
+    await programs.delivered({ ...scope("person-later"), ledgerRequestId: later.requestId, epoch: later.epoch, holderUserId: "owner" });
+    assert.deepEqual((await waitingOn("owner")).map(item => item.programId), ["person-later", "person"]);
+    await sql("DELETE FROM data.norn_requests WHERE program_id='person-later'");
+    await sql("DELETE FROM data.norn_programs WHERE program_id='person-later'");
+    assert.deepEqual((await waitingOn("owner")).map(item => item.programId), ["person"]);
     // The conversation is closed to them: the request is left with nobody, and the next pass ends it with the reason.
     await sql("UPDATE data.channels SET mode='closed' WHERE channel_id='channel'");
     await sql("UPDATE data.space_members SET role='member' WHERE space_id='space' AND user_id='owner'");
