@@ -1,4 +1,4 @@
-import type { PageOverview, PageResult } from "@xmatrix/protocol";
+import { PAGE_BRIEFING_WINDOWS, pageBriefingWindow, type PageBriefingWindowKey, type PageOverview, type PageResult } from "@xmatrix/protocol";
 
 /**
  * The Overview (docs/design/pages-overview.md) as its view reads it: what
@@ -39,28 +39,19 @@ export function overviewLists(overview: PageOverview): OverviewLists {
   return lists;
 }
 
-/** One of the reader's own days, as a stretch of time: midnight to midnight where they are. */
-export interface OverviewDay {
-  /** The day's date where the reader is, `2026-11-28`. */
-  key: string;
-  /** 0 is today, 1 yesterday. */
-  daysAgo: number;
+/** One of the Overview's stretches as of a moment: the last 24 hours, 7 days, 30 days or year. */
+export interface OverviewWindow {
+  key: PageBriefingWindowKey;
   from: string;
   to: string;
 }
 
 /**
- * The reader's last days, today first. Each is briefed on its own: what changed in it is written as one
- * report, whenever it is asked for (docs/design/pages-overview.md §2).
+ * The Overview's stretches, the narrowest first: a pyramid, each told whole as one briefing
+ * (docs/design/pages-overview.md §2). They end at the close of the hour, so they are the same all that hour.
  */
-export function overviewDays(now: Date, count = 7): OverviewDay[] {
-  return Array.from({ length: count }, (_, daysAgo) => {
-    const from = new Date(now.getFullYear(), now.getMonth(), now.getDate() - daysAgo);
-    const to = new Date(now.getFullYear(), now.getMonth(), now.getDate() - daysAgo + 1);
-    const two = (value: number) => String(value).padStart(2, "0");
-    return { key: `${from.getFullYear()}-${two(from.getMonth() + 1)}-${two(from.getDate())}`, daysAgo,
-      from: from.toISOString(), to: to.toISOString() };
-  });
+export function overviewWindows(now: Date): OverviewWindow[] {
+  return PAGE_BRIEFING_WINDOWS.map(({ key }) => ({ key, ...pageBriefingWindow(now.getTime(), key) }));
 }
 
 /** A page that changed in the week, as the Overview counts it. */

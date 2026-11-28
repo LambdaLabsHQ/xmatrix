@@ -2,8 +2,8 @@ const assert = require("node:assert/strict");
 const test = require("node:test");
 require("../dashboard/typescript-require.cjs").installTypeScriptRequire();
 
-const { overviewAttentionKey, overviewChanges, overviewDays, overviewKept, overviewLists, overviewNeeds, overviewNeedsByAge,
-  overviewSeenThrough, overviewTreeKey, overviewWaits, resultAgent, resultKey } = require("./page-overview-model.ts");
+const { overviewAttentionKey, overviewChanges, overviewKept, overviewLists, overviewNeeds, overviewNeedsByAge,
+  overviewSeenThrough, overviewTreeKey, overviewWaits, overviewWindows, resultAgent, resultKey } = require("./page-overview-model.ts");
 
 const now = new Date(2026, 10, 28, 22, 0, 0);
 const at = (hoursAgo) => new Date(now.getTime() - hoursAgo * 3_600_000).toISOString();
@@ -23,14 +23,16 @@ test("the pages that changed are those whose head moved within the week, the new
   assert.deepEqual(overviewChanges([], { seenAt: null }, now), []);
 });
 
-test("the reader's days are stretches from midnight to midnight where they are, today first", () => {
-  const days = overviewDays(now, 3);
-  assert.deepEqual(days.map((day) => [day.key, day.daysAgo]), [["2026-11-28", 0], ["2026-11-27", 1], ["2026-11-26", 2]]);
-  assert.deepEqual([days[0].from, days[0].to], [new Date(2026, 10, 28).toISOString(), new Date(2026, 10, 29).toISOString()]);
-  assert.equal(days[1].to, days[0].from, "one day ends where the next begins");
-  // A month's first day follows the month before it.
-  assert.deepEqual(overviewDays(new Date(2026, 11, 1, 9), 2).map((day) => day.key), ["2026-12-01", "2026-11-30"]);
-  assert.equal(overviewDays(now).length, 7);
+test("the Overview's stretches are a pyramid: the last 24 hours, 7 days, 30 days and year, each ending with the hour", () => {
+  const moment = new Date(Date.UTC(2026, 10, 28, 21, 56, 34));
+  const windows = overviewWindows(moment);
+  assert.deepEqual(windows.map((window) => window.key), ["day", "week", "month", "year"]);
+  assert.deepEqual(windows.map((window) => (Date.parse(window.to) - Date.parse(window.from)) / 3_600_000), [24, 168, 720, 8760]);
+  for (const window of windows) assert.equal(window.to, "2026-11-28T22:00:00.000Z");
+  assert.equal(windows[0].from, "2026-11-27T22:00:00.000Z", "each is whole: none is what is left of another");
+  // The same all that hour, so what is written for it is found again; the next hour, the next ones.
+  assert.deepEqual(overviewWindows(new Date(Date.UTC(2026, 10, 28, 21, 0, 0))), windows);
+  assert.equal(overviewWindows(new Date(Date.UTC(2026, 10, 28, 22, 0, 0)))[0].to, "2026-11-28T23:00:00.000Z");
 });
 
 test("a problem waits until it is handled, whenever in the week it came", () => {

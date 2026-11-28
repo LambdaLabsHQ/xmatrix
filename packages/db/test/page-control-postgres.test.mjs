@@ -324,11 +324,13 @@ integration("pages: a briefing is written from what changed on the pages its rea
       changes.map((change) => [change.pageId, change.path.at(-1), change.fromRevision, change.revision, change.at]));
     assert.deepEqual(await spans(owner, ago(60 * 24 * 30 - 60), ago(60 * 24 * 29)), []);
     await assert.rejects(spans(owner, ago(0), ago(60)), code("invalid_request"));
+    // The widest stretch the Overview tells is a year.
+    assert.deepEqual((await changed(owner, ago(60 * 24 * 365), ago(-1))).changes.length, 2);
     // A stretch is a stretch of time: the week holds the page's making too, the future holds nothing.
     assert.deepEqual((await changed(owner, ago(60 * 24 * 3), ago(-1))).changes.map((change) => [change.path.at(-1), change.fromRevision, change.revision]),
       [["Plan", 0, 3], ["Budget", 0, 1]]);
     assert.deepEqual((await changed(owner, ago(60 * 24 * 3), ago(60 * 24))).changes.map((change) => [change.fromRevision, change.revision]), [[0, 1]]);
-    for (const [from, to] of [["soon", ago(0)], [ago(0), ago(60)], [ago(60 * 24 * 30), ago(0)]]) {
+    for (const [from, to] of [["soon", ago(0)], [ago(0), ago(60)], [ago(60 * 24 * 400), ago(0)]]) {
       await assert.rejects(changed(owner, from, to), code("invalid_request"));
     }
     // A reader is briefed on what they may read, and an Agent Run is briefed on nothing.
@@ -340,7 +342,10 @@ integration("pages: a briefing is written from what changed on the pages its rea
 
     // It is kept by what it was written from: begun once, written once, and begun again only after it failed.
     const sourceHash = "a".repeat(64);
-    const stretch = { readerUserId: ids.owner, from: ago(60), to: ago(-60) };
+    // One moment for every end, so stretches of the same length are exactly that long.
+    const base = Date.now();
+    const at = (minutes) => new Date(base - minutes * 60_000).toISOString();
+    const stretch = { readerUserId: ids.owner, from: at(60), to: at(-60) };
     const read = (hash = sourceHash, reader = ids.owner) => call("readBriefing", { ...stretch, sourceHash: hash, readerUserId: reader });
     const briefing = async () => (await read()).briefing;
     const begin = (staleAfterMs = 60_000, hash = sourceHash, retryAfterMs = 600_000) => call("startBriefing", { ...stretch,
@@ -367,6 +372,12 @@ integration("pages: a briefing is written from what changed on the pages its rea
     assert.equal(writtenAt, (await briefing()).writtenAt, "each says when it was written");
     assert.ok(Date.now() - Date.parse(writtenAt) < 60_000);
     assert.deepEqual((await read(moved, ids.member)).earlier, null);
+    // The Overview's stretches roll on by the hour: the one before is as long and ends earlier. One of another
+    // length, or ending later, is another stretch.
+    const readOf = (from, to) => call("readBriefing", { readerUserId: ids.owner, from, to, sourceHash: moved });
+    assert.equal((await readOf(at(0), at(-120))).earlier.body.text, "Two users on beta.");
+    assert.equal((await readOf(at(0), at(-60))).earlier, null);
+    assert.equal((await readOf(at(120), at(0))).earlier, null);
     assert.deepEqual(await begin(60_000, moved), { started: true });
     assert.equal((await read(moved)).earlier.body.text, "Two users on beta.");
     await call("recordBriefing", { sourceHash: moved, body: { text: "Three users on beta." } });
