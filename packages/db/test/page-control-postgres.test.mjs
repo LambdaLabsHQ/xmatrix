@@ -6,7 +6,7 @@ import { Client } from "pg";
 import { pageChangedBlocks, pageTitleLine } from "@xmatrix/protocol";
 import { createAuthorityDatabase } from "../dist/index.js";
 
-import { PostgresPageRepository, pagePositionBetween, renamedPageBody } from "../dist/page-control.js";
+import { dueBriefingReaders, PostgresPageRepository, pagePositionBetween, renamedPageBody } from "../dist/page-control.js";
 import { describePageConversations } from "../dist/page-conversations.js";
 import { keepSectionChanges, walkSectionChanges } from "../dist/page-section-changes.js";
 import { keepBlames, walkBlame } from "../dist/page-blame.js";
@@ -92,7 +92,7 @@ async function addSleepingInstance(client, ids) {
 }
 
 async function cleanup(client, ids) {
-  for (const table of ["page_briefings", "page_overview_reads", "page_result_marks", "page_results", "page_reads", "page_co_writing",
+  for (const table of ["page_briefing_readers", "page_briefings", "page_overview_reads", "page_result_marks", "page_results", "page_reads", "page_co_writing",
     "page_links", "page_unlinks", "page_access", "page_revisions", "pages"]) {
     await client.query(`DELETE FROM data.${table} WHERE space_id=$1`, [ids.space]).catch(() => {});
   }
@@ -318,6 +318,12 @@ integration("pages: a briefing is written from what changed on the pages its rea
     assert.deepEqual(changes.map((change) => change.summary), ["On beta, two users", null]);
     assert.ok(Date.parse(changes[0].at) > Date.parse(changes[1].at) - 60_000);
     assert.deepEqual(standing, [{ path: ["Plan"], summary: "On beta, two users" }], "how the Space stands is its pages' own lines");
+    // What a briefing is kept by is the same stretches without their text: asked whenever a briefing is.
+    const spans = (principal, from = ago(60), to = ago(-1)) => call("briefingSpans", { principal, from, to });
+    assert.deepEqual((await spans(owner)).map((span) => [span.pageId, span.title, span.fromRevision, span.revision, span.at]),
+      changes.map((change) => [change.pageId, change.path.at(-1), change.fromRevision, change.revision, change.at]));
+    assert.deepEqual(await spans(owner, ago(60 * 24 * 30 - 60), ago(60 * 24 * 29)), []);
+    await assert.rejects(spans(owner, ago(0), ago(60)), code("invalid_request"));
     // A stretch is a stretch of time: the week holds the page's making too, the future holds nothing.
     assert.deepEqual((await changed(owner, ago(60 * 24 * 3), ago(-1))).changes.map((change) => [change.path.at(-1), change.fromRevision, change.revision]),
       [["Plan", 0, 3], ["Budget", 0, 1]]);
@@ -328,7 +334,9 @@ integration("pages: a briefing is written from what changed on the pages its rea
     // A reader is briefed on what they may read, and an Agent Run is briefed on nothing.
     await call("update", { principal: owner, pageId: budget.pageId, accessMode: "restricted" });
     assert.deepEqual((await changed(member)).changes.map((change) => change.path), [["Plan"]]);
+    assert.deepEqual((await spans(member)).map((span) => span.title), ["Plan"]);
     await assert.rejects(changed(agent), code("page_overview_human_only"));
+    await assert.rejects(spans(agent), code("page_overview_human_only"));
 
     // It is kept by what it was written from: begun once, written once, and begun again only after it failed.
     const sourceHash = "a".repeat(64);
@@ -354,7 +362,10 @@ integration("pages: a briefing is written from what changed on the pages its rea
     // nobody else has it.
     const moved = "b".repeat(64);
     assert.deepEqual((await read()).earlier, null, "what is written needs nothing earlier");
-    assert.deepEqual(await read(moved), { briefing: null, earlier: { body: { text: "Two users on beta." }, source: [{ pageId: plan.pageId }] } });
+    const { earlier: { writtenAt, ...earlier }, ...first } = await read(moved);
+    assert.deepEqual({ ...first, earlier }, { briefing: null, earlier: { body: { text: "Two users on beta." }, source: [{ pageId: plan.pageId }] } });
+    assert.equal(writtenAt, (await briefing()).writtenAt, "each says when it was written");
+    assert.ok(Date.now() - Date.parse(writtenAt) < 60_000);
     assert.deepEqual((await read(moved, ids.member)).earlier, null);
     assert.deepEqual(await begin(60_000, moved), { started: true });
     assert.equal((await read(moved)).earlier.body.text, "Two users on beta.");
@@ -370,6 +381,78 @@ integration("pages: a briefing is written from what changed on the pages its rea
     await call("recordBriefing", { sourceHash: failing, body: null });
     assert.deepEqual(await begin(60_000, failing), { started: true }, "and counted from one again");
   } finally {
+    await cleanup(client, ids);
+    await client.end();
+  }
+});
+
+integration("pages: the Overview's readers are written for when a page changes, each taken once when due", async () => {
+  const { client, ids, pages } = await pageTest("page-briefing-readers");
+  try {
+    const call = (method, input) => pages[method]({ spaceId: ids.space, ...input, requestId: crypto.randomUUID() });
+    const due = async () => (await dueBriefingReaders(database(client), { requestId: crypto.randomUUID(), shardId: "shard-0", limit: 100 }))
+      .filter((reader) => reader.spaceId === ids.space);
+    const row = async (userId) => (await client.query(`SELECT time_zone, due_at, due_at - now() AS wait, now() - opened_at AS opened
+      FROM data.page_briefing_readers WHERE space_id=$1 AND user_id=$2`, [ids.space, userId])).rows[0];
+    const soon = new Date(Date.now() + 5 * 60_000).toISOString();
+    const reader = (userId, timeZone) => ({ spaceId: ids.space, userId, timeZone });
+
+    // A change in a Space nobody reads the Overview of makes nobody due.
+    await call("briefingsDue", { at: soon });
+    assert.deepEqual(await due(), []);
+    // Opening the Overview makes a person one of its readers, with where their days begin; it owes them nothing.
+    await call("noteBriefingReader", { userId: ids.owner, timeZone: "Asia/Shanghai", behind: false });
+    assert.deepEqual([(await row(ids.owner)).time_zone, (await row(ids.owner)).due_at], ["Asia/Shanghai", null]);
+    await assert.rejects(call("noteBriefingReader", { userId: ids.owner, timeZone: "x".repeat(65), behind: false }), code("invalid_request"));
+    // Asked again a moment later nothing is written; a zone that changed is, and so is one who has become behind.
+    await client.query("UPDATE data.page_briefing_readers SET opened_at=now() - interval '5 minutes' WHERE space_id=$1", [ids.space]);
+    await call("noteBriefingReader", { userId: ids.owner, timeZone: "Asia/Shanghai", behind: false });
+    assert.ok((await row(ids.owner)).opened.minutes >= 4, "the row is left as it was");
+    await call("noteBriefingReader", { userId: ids.owner, timeZone: "Europe/Berlin", behind: false });
+    assert.deepEqual([(await row(ids.owner)).time_zone, (await row(ids.owner)).opened.minutes ?? 0], ["Europe/Berlin", 0]);
+    await call("noteBriefingReader", { userId: ids.member, timeZone: "America/New_York", behind: true });
+    assert.deepEqual(await due(), [reader(ids.member, "America/New_York")], "one shown a briefing that is behind is due now");
+
+    // A page changed: every reader who is not yet due becomes due at the time given, and one already due stays so.
+    await call("briefingsDue", { at: soon });
+    assert.deepEqual([(await row(ids.owner)).due_at.toISOString(), (await row(ids.member)).wait.minutes ?? 0], [soon, 0]);
+    assert.deepEqual(await due(), [reader(ids.member, "America/New_York")], "who is due later is not due yet");
+    // Taken, a reader is no longer due, and nobody takes them twice; a change made meanwhile makes them due again.
+    assert.deepEqual(await call("takeBriefingReader", { userId: ids.member }), reader(ids.member, "America/New_York"));
+    assert.equal(await call("takeBriefingReader", { userId: ids.member }), null);
+    assert.equal(await call("takeBriefingReader", { userId: ids.owner }), null, "one due later is not taken");
+    assert.deepEqual(await due(), []);
+    await call("briefingsDue", { at: soon });
+    assert.equal((await row(ids.member)).due_at.toISOString(), soon);
+    // Their briefings are looked at again at a time: the sooner of it and when they were already due.
+    const sooner = new Date(Date.now() + 60_000).toISOString(), later = new Date(Date.now() + 3_600_000).toISOString();
+    await call("briefingReaderDueAt", { userId: ids.member, at: later });
+    assert.equal((await row(ids.member)).due_at.toISOString(), soon);
+    await call("briefingReaderDueAt", { userId: ids.member, at: sooner });
+    assert.equal((await row(ids.member)).due_at.toISOString(), sooner);
+    await client.query("UPDATE data.page_briefing_readers SET due_at=NULL WHERE space_id=$1 AND user_id=$2", [ids.space, ids.member]);
+    await call("briefingReaderDueAt", { userId: ids.member, at: later });
+    assert.equal((await row(ids.member)).due_at.toISOString(), later);
+
+    // The longest due comes first. One who has not opened the Overview for the week it covers is no longer written
+    // for: a change does not make them due, and if they were, they are taken and left until they open it again.
+    await client.query(`UPDATE data.page_briefing_readers SET due_at=now() - (CASE WHEN user_id=$2 THEN interval '2 minutes'
+      ELSE interval '1 minute' END) WHERE space_id=$1`, [ids.space, ids.owner]);
+    assert.deepEqual(await due(), [reader(ids.owner, "Europe/Berlin"), reader(ids.member, "America/New_York")]);
+    await client.query("UPDATE data.page_briefing_readers SET opened_at=now() - interval '8 days' WHERE space_id=$1 AND user_id=$2",
+      [ids.space, ids.owner]);
+    assert.equal(await call("takeBriefingReader", { userId: ids.owner }), null);
+    assert.equal((await row(ids.owner)).due_at, null);
+    await call("briefingsDue", { at: soon });
+    assert.equal((await row(ids.owner)).due_at, null);
+    await call("noteBriefingReader", { userId: ids.owner, timeZone: "Europe/Berlin", behind: true });
+    assert.equal((await row(ids.owner)).wait.minutes ?? 0, 0, "opening it again, behind, they are due at once");
+    // A Space whose placement is not settled is left for the pass that finds it settled.
+    assert.equal((await due()).length, 2);
+    await client.query("UPDATE control.space_placement SET state='blocked' WHERE space_id=$1", [ids.space]);
+    assert.deepEqual(await due(), []);
+  } finally {
+    await client.query("UPDATE control.space_placement SET state='active' WHERE space_id=$1", [ids.space]).catch(() => {});
     await cleanup(client, ids);
     await client.end();
   }
