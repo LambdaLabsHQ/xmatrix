@@ -1,5 +1,11 @@
 # Release Updates
 
+## Unreleased: the list of what waits on a person keeps the requests asked last
+
+`GET /api/spaces/:spaceId/norn-requests` (the Overview's "Needs you") read the open requests a person holds oldest first, bounded at 200. A request asked without a deadline stays open until it is answered, so a person can hold many: one Space had 75 on the Overview's first day, most of them weeks old. Past the bound, the ones cut off would have been the newest, the ones most likely to still matter. The list is now read newest first, so the bound keeps what was asked last. The Web already orders what it shows by when it was asked.
+
+Hub only. Recovery is a CI-validated beta reverting this change.
+
 ## Unreleased: what waits on the Overview opens its conversation beside it, says where and when it was asked, and comes back
 
 On its first day with real data the Overview listed 75 open requests in one Space. A row showed the first sentence of a question ("merge it as in the picture above?") and nothing else: not the conversation it was asked in, not when, and no way to open it. Requests asked without a deadline never close by themselves, so questions left for weeks stood among today's, oldest first, looking the same.
