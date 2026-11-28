@@ -100,7 +100,27 @@ export function overviewKept<Item>(current: readonly Item[], keyOf: (item: Item)
 /** A conversation whose declared wait is on the reader, as the conversation list knows it. */
 export interface OverviewWaitSource {
   id: string;
-  attention?: { unreadAttentionCount?: number; lastMessageId?: string } | null;
+  attention?: { unreadAttentionCount?: number; lastMessageId?: string; lastAttentionAt?: string;
+    lastMessage?: { sentAt?: string } | null } | null;
+}
+
+/** Something that waits on the reader: a request they hold, or a conversation whose message waits on them. */
+export type OverviewNeed<Request, Channel> = { key: string; at: string }
+  & ({ kind: "request"; request: Request } | { kind: "wait"; channel: Channel });
+
+/**
+ * What waits on the reader as one list, the newest first: what was asked today leads what has gone
+ * unanswered for weeks, and each carries when it was asked so the two are told apart.
+ */
+export function overviewNeeds<Request extends { deliveredAt: string; card: { ref: string } }, Channel extends OverviewWaitSource>(
+  requests: readonly Request[], waits: readonly Channel[]): OverviewNeed<Request, Channel>[] {
+  const needs: OverviewNeed<Request, Channel>[] = [
+    ...requests.map((request) => ({ kind: "request" as const, key: `request:${request.card.ref}`, at: request.deliveredAt, request })),
+    ...waits.map((channel) => ({ kind: "wait" as const, key: `wait:${channel.id}`,
+      at: channel.attention?.lastMessage?.sentAt ?? channel.attention?.lastAttentionAt ?? "", channel })),
+  ];
+  const time = (need: { at: string }) => Date.parse(need.at) || 0;
+  return needs.sort((a, b) => time(b) - time(a));
 }
 
 /**

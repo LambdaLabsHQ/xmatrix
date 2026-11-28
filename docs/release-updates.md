@@ -1,5 +1,15 @@
 # Release Updates
 
+## Unreleased: what waits on the Overview opens its conversation beside it, says where and when it was asked, and comes back
+
+On its first day with real data the Overview listed 75 open requests in one Space. A row showed the first sentence of a question ("merge it as in the picture above?") and nothing else: not the conversation it was asked in, not when, and no way to open it. Requests asked without a deadline never close by themselves, so questions left for weeks stood among today's, oldest first, looking the same.
+
+A row now names its conversation, who asked and when, and the list is one list with the newest first. Clicking a row opens its conversation beside the Overview at the message that waits, the way a conversation opens beside a page: the board stays on the left, the opened row stays marked, another row replaces what is open, and the conversation's ✕, Escape or Back closes it and leaves the board as it was. On a phone the conversation is a screen over the Overview. A request can be declined from its row, which is how a question that no longer matters is cleared without opening it.
+
+A problem or a result still opens its page at its section; Back now returns to the Overview (the browser's on a desktop, the screen's on a phone, where it went to the page list). A desktop that lands on the Overview names it in the URL (`page=overview`).
+
+Web only. Recovery is a CI-validated beta reverting this change.
+
 ## Unreleased: the Pages list leads with the Overview: what to handle, and what happened while you were away
 
 The Pages list began with "Recent changes": the three pages that changed last, each with the first text its change added, so a fixed typo and a decision read alike and nothing could be done from there. In its place the list now leads with one row, **Overview** (`docs/design/pages-overview.md`): the list's own row, taller than a page's, with the number of things left to handle at its end, or a check when nothing is left. A desktop's Pages area lands on it when the Space has pages; a phone opens it from the list.

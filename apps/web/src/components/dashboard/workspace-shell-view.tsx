@@ -719,6 +719,15 @@ export function WorkspaceShellView({ model }: { model: WorkspaceShellModel }) {
     setPageSectionRequest((current) => blockId || opening
       ? { pageId, blockId: blockId ?? "", seq: (current?.seq ?? 0) + 1, ...(opening ? { opening } : {}) } : null);
   });
+  // A page opened from the Overview goes back to the Overview: on a phone, where Back is the screen's parent.
+  const [pageFromOverview, setPageFromOverview] = useState<string | null>(null);
+  useEffect(() => {
+    if (pageFromOverview && selectedPageId !== pageFromOverview) setPageFromOverview(null);
+  }, [pageFromOverview, selectedPageId]);
+  const leavePage = useStableCallback(() => {
+    if (selectedPageId && selectedPageId === pageFromOverview) openPage(OVERVIEW_PAGE_ID, { replace: true });
+    else closePage();
+  });
   // `#` completion and `channel:<id>` chips read the channels this reader can see.
   const navigateToChannelRef = useRef(navigateToChannel);
   navigateToChannelRef.current = navigateToChannel;
@@ -766,8 +775,10 @@ export function WorkspaceShellView({ model }: { model: WorkspaceShellModel }) {
   // Keep the back bar and its content spacing while the title is loading.
   const openedPage = phonePageOpen
     ? selectedPageId === NEW_PAGE_ID ? { title: NEW_PAGE_TITLE }
-      : selectedPageId === OVERVIEW_PAGE_ID ? { title: OVERVIEW_TITLE }
-      : pageTree.data?.find((page) => page.pageId === selectedPageId) ?? { title: "Page" }
+      // Back from a conversation over the Overview, and from a page it opened, is the Overview.
+      : selectedPageId === OVERVIEW_PAGE_ID ? { title: OVERVIEW_TITLE, ...(phonePageConversation ? { back: `Back to ${OVERVIEW_TITLE}` } : {}) }
+      : { title: pageTree.data?.find((page) => page.pageId === selectedPageId)?.title ?? "Page",
+        ...(selectedPageId === pageFromOverview && !phonePageConversation ? { back: `Back to ${OVERVIEW_TITLE}` } : {}) }
     : null;
   // A conversation, a new one and an open page are pushed screens: their back bar replaces the dock.
   const nativeMobileTabVisible = !loading && Boolean(user) &&
@@ -1049,7 +1060,7 @@ export function WorkspaceShellView({ model }: { model: WorkspaceShellModel }) {
   useSystemBackHandler(isMobileViewport, () => {
     if (mobileChannelDetailsOpen) closeMobileChannelDetails();
     else if (phonePageConversation) closePageConversation();
-    else if (phonePageOpen) closePage();
+    else if (phonePageOpen) leavePage();
     else if (view === "messages" && selectedChannel) backToChannelList();
     else if (SPLIT_TOOL_VIEWS.includes(view) && closeViewSelection()) return true;
     else if (view !== "messages" && view !== "more" && MORE_TAB_VIEWS.includes(view)) backToMore();
@@ -1576,8 +1587,9 @@ export function WorkspaceShellView({ model }: { model: WorkspaceShellModel }) {
   // page not made until it is first written on.
   const pagesViewSurface = (
     <PagesSurface spaceId={currentSpaceId} token={token ?? ""} selectedPageId={selectedPageId} creation={pageCreation}
-      overview={{ channels: spaceChannels, onOpenConversation: (conversationId, messageId) => navigateToChannel(conversationId, messageId),
-        onMarkDone: (conversationId) => void markChannelResponded(conversationId) }}
+      overview={{ channels: spaceChannels, onMarkDone: (conversationId) => void markChannelResponded(conversationId),
+        onLand: () => openPage(OVERVIEW_PAGE_ID, { replace: true }),
+        onOpenSection: (pageId, blockId) => { setPageFromOverview(pageId); openPageAt(pageId, blockId); } }}
       members={currentSpace?.members}
       commentComposer={{ space: currentSpace, token: token ?? null, workspaces: projects,
         localContext: localMentionContext, onOpenAppsForSpace: openAppsForSpace,
@@ -1860,7 +1872,7 @@ export function WorkspaceShellView({ model }: { model: WorkspaceShellModel }) {
           ) : (
             <TopWorkspaceBar
               page={openedPage}
-              onClosePage={closePage}
+              onClosePage={leavePage}
               onClosePageConversation={phonePageConversation ? closePageConversation : undefined}
               composing={composingConversation}
               onCloseComposing={() => setComposingConversation(false)}

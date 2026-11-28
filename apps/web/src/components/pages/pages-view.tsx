@@ -611,7 +611,7 @@ export function PagesView({ spaceId, token, selectedPageId, onSelectPage, onOpen
   onExpandConversation?: (conversationId: string) => void;
   /** Opens a conversation beside the page (pages-live-document.md §4.4). */
   /** Opens a conversation beside the page, at `at` when given. */
-  onOpenConversation: (conversationId: string, at?: { messageId: string; sequence: number }) => void;
+  onOpenConversation: (conversationId: string, at?: { messageId: string; sequence?: number }) => void;
   /** The reader rests on one of the page's conversations, which may be opened next. */
   onConversationIntent?: (conversationId: string) => void;
   /** Resolves an exact comment destination even when it is outside the loaded catalog page. */
@@ -1913,7 +1913,10 @@ export function PagesView({ spaceId, token, selectedPageId, onSelectPage, onOpen
 type PagesViewProps = Parameters<typeof PagesView>[0];
 
 /** What the Overview takes from the shell beyond what a page does: the reader's conversations and how to act in them. */
-export type PagesOverviewActions = Pick<PageOverviewProps, "channels" | "onOpenConversation" | "onMarkDone">;
+export type PagesOverviewActions = Pick<PageOverviewProps, "channels" | "onMarkDone" | "onOpenSection"> & {
+  /** Names the Overview in the URL, as a page a desktop lands on is named: a conversation opens beside what is named. */
+  onLand: () => void;
+};
 
 /**
  * The Pages area's main surface: a page, or the Overview (docs/design/pages-overview.md). The Overview is
@@ -1927,12 +1930,17 @@ export function PagesSurface({ overview, ...page }: PagesViewProps & { overview:
   const [startedEmpty, setStartedEmpty] = useState<string | null>(null);
   const empty = tree.data?.length === 0 ? page.spaceId : page.selectedPageId ? null : startedEmpty;
   if (empty !== startedEmpty) setStartedEmpty(empty);
-  const landing = page.layout !== "phone" && page.selectedPageId === null && empty !== page.spaceId
-    && (tree.data === undefined || tree.data.length > 0);
-  if (page.spaceId && (page.selectedPageId === OVERVIEW_PAGE_ID || landing)) {
+  const hasPages = tree.data === undefined || tree.data.length > 0;
+  const landing = page.layout !== "phone" && page.selectedPageId === null && empty !== page.spaceId && hasPages;
+  const land = useRef(overview.onLand);
+  land.current = overview.onLand;
+  const landed = landing && tree.data !== undefined;
+  useEffect(() => { if (landed) land.current(); }, [landed]);
+  if (page.spaceId && hasPages && (page.selectedPageId === OVERVIEW_PAGE_ID || landing)) {
     return <PagesOverview spaceId={page.spaceId} pages={tree.data ?? NO_PAGES} overview={overview} page={page} />;
   }
-  return <PagesView {...page} />;
+  // The Overview named for a Space that has no pages is that Space's page view, where its first page is made.
+  return <PagesView {...page} selectedPageId={page.selectedPageId === OVERVIEW_PAGE_ID ? null : page.selectedPageId} />;
 }
 
 const NO_PAGES: PageSummary[] = [];
@@ -1943,10 +1951,34 @@ function PagesOverview({ spaceId, pages, overview, page }: { spaceId: string; pa
   const agents = usePageAgents(spaceId, page.token).data?.agents ?? NO_AGENTS_ON_PAGES;
   const writers = usePageWriters(spaceId, page.token, true);
   const harnesses = useMemo(() => writers.agents.map((agent) => agent.harness), [writers.agents]);
+  // What waits is one sentence out of a conversation. It opens beside the Overview, at that sentence, as a
+  // conversation opens beside a page: the list stays, and closing it (its ✕, Escape, Back) comes back. On a
+  // phone the shell shows it over the Overview, as it does over a page.
+  const openId = page.activeConversationId ?? null;
+  const docked = Boolean(openId) && page.layout !== "phone";
+  const { onConversationDockChange, onCloseConversation } = page;
+  useEffect(() => {
+    onConversationDockChange?.(docked);
+    return () => onConversationDockChange?.(false);
+  }, [docked, onConversationDockChange]);
+  useEffect(() => {
+    if (!docked || !onCloseConversation) return;
+    const close = (event: KeyboardEvent) => {
+      if (event.key !== "Escape" || event.defaultPrevented) return;
+      // Escape in a field, a menu or a dialog is theirs.
+      if (event.target instanceof Element && event.target.closest("input, textarea, [contenteditable], [role='dialog'], [role='menu']")) return;
+      onCloseConversation();
+    };
+    window.addEventListener("keydown", close);
+    return () => window.removeEventListener("keydown", close);
+  }, [docked, onCloseConversation]);
   return (
-    <PageOverviewView key={spaceId} spaceId={spaceId} token={page.token} layout={page.layout ?? "desktop"} pages={pages}
-      agentsOnPages={agents} harnesses={harnesses} restricted={(pageId) => effectivelyRestricted(pageId, pages)}
-      onOpenSection={page.onOpenSection} onSend={page.onSend} conversation={page.conversation}
-      onResolveConversation={page.onResolveConversation} onDiscuss={page.onDiscuss} {...overview} />
+    <div className="flex min-h-0 min-w-0 flex-1">
+      <PageOverviewView key={spaceId} spaceId={spaceId} token={page.token} layout={page.layout ?? "desktop"} pages={pages}
+        agentsOnPages={agents} harnesses={harnesses} restricted={(pageId) => effectivelyRestricted(pageId, pages)}
+        onSend={page.onSend} conversation={page.conversation} onResolveConversation={page.onResolveConversation}
+        onDiscuss={page.onDiscuss} onOpenConversation={page.onOpenConversation} openConversationId={openId} {...overview} />
+      {docked && page.renderConversation?.("dock")}
+    </div>
   );
 }
