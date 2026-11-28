@@ -59,7 +59,7 @@ import {
 import { formatRelativeAge, mobileChatTimeLabel } from "@/components/dashboard/time-display";
 import { ListSectionHeading } from "@/components/dashboard/list-section-heading";
 import { InlineRowPreview } from "@/components/dashboard/inline-row-preview";
-import { OVERVIEW_PAGE_ID, OVERVIEW_RANGE_LABEL, OVERVIEW_TITLE } from "./page-overview-model";
+import { OVERVIEW_AWAY_LABEL, OVERVIEW_PAGE_ID, OVERVIEW_TITLE } from "./page-overview-model";
 import { PageOverviewView, overviewLeft, usePageOverview, useWaitingRequests, type PageOverviewProps } from "./page-overview";
 import {
   discussionQuote, discussionTitle, quotedMessage, type DiscussionQuote,
@@ -276,10 +276,11 @@ function TreeNode({ page, childrenOf, activity, depth, selectedPageId, onSelect,
  * The Overview's place in the list (docs/design/pages-overview.md §5): the list's own row, taller than a
  * page's, its name at a heading's size and what is left to handle at its end. It is not a card.
  */
-function OverviewRow({ left, selected, onOpen }: { left: { needs: number; problems: number } | null; selected: boolean;
-  onOpen: () => void }) {
+function OverviewRow({ left, selected, onOpen }: { left: { changed: number; needs: number; problems: number } | null;
+  selected: boolean; onOpen: () => void }) {
   const total = left ? left.needs + left.problems : 0;
-  const waiting = left ? [left.needs > 0 && `${left.needs} need you`,
+  // What changed leads: it is what the Overview is for. What waits follows.
+  const holds = left ? [left.changed > 0 && `${left.changed} changed`, left.needs > 0 && `${left.needs} need you`,
     left.problems > 0 && `${left.problems} ${left.problems === 1 ? "problem" : "problems"}`].filter(Boolean).join(" · ") : "";
   return (
     <li>
@@ -299,7 +300,7 @@ function OverviewRow({ left, selected, onOpen }: { left: { needs: number; proble
               data-testid="page-overview-left">{total}</span>
             : left && <CircleCheck className="size-[22px] shrink-0 text-[oklch(0.5_0.12_155)]" aria-label="All caught up" />}
         </span>
-        <span className="app-list-row-meta truncate">{!left ? "\u00a0" : total > 0 ? waiting : "All caught up"}</span>
+        <span className="app-list-row-meta truncate">{!left ? "\u00a0" : holds || "All caught up"}</span>
       </div>
     </li>
   );
@@ -406,13 +407,15 @@ export function PageTreePanel({ spaceId, token, selectedPageId, onSelectPage, ch
     }
   }, [queryClient, spaceId, token, userId]);
   const drag = usePageRowDrag(tree.data ?? [], (pageId, drop) => void movePage(pageId, drop));
-  // What is left for the reader to handle, read again only when a page or what waits on them changes.
+  // What the Overview holds for the reader, read again only when a page or what waits on them changes.
   const overview = usePageOverview(spaceId, token, roots.length > 0 ? tree.data : undefined);
   const waitingRequests = useWaitingRequests(roots.length > 0 ? spaceId : null, token, channels);
-  const left = useMemo(() => overview.data && waitingRequests.data
-    ? overviewLeft(overview.data, waitingRequests.data, channels, new Date()) : null,
-  [channels, overview.data, waitingRequests.data]);
+  const left = useMemo(() => overview.data && waitingRequests.data && tree.data
+    ? overviewLeft(overview.data, waitingRequests.data, channels, tree.data, new Date()) : null,
+  [channels, overview.data, tree.data, waitingRequests.data]);
   const toHandle = left ? left.needs + left.problems : 0;
+  // The label is for the reader while anything there is: something changed since they looked, or something waits.
+  const forReader = toHandle + (left?.changed ?? 0) > 0;
 
   // The tree's other lines start where its rows' content and its header do.
   const inset = "px-[var(--app-list-row-start)]";
@@ -431,8 +434,8 @@ export function PageTreePanel({ spaceId, token, selectedPageId, onSelectPage, ch
         )}
         {roots.length > 0 && (
           <section data-testid="page-overview-entry">
-            <ListSectionHeading label={toHandle > 0 || !left ? OVERVIEW_RANGE_LABEL.away : "Up to date"}
-              mark={toHandle > 0 ? { icon: Clock, tone: "attention" } : { icon: left ? Check : Clock, tone: "plain" }} />
+            <ListSectionHeading label={forReader || !left ? OVERVIEW_AWAY_LABEL : "Up to date"}
+              mark={toHandle > 0 ? { icon: Clock, tone: "attention" } : { icon: left && !forReader ? Check : Clock, tone: "plain" }} />
             <ul>
               <OverviewRow left={left} onOpen={() => onSelectPage(OVERVIEW_PAGE_ID)}
                 selected={selectedPageId === OVERVIEW_PAGE_ID || (layout === "sidebar" && selectedPageId === null)} />

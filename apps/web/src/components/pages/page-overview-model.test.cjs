@@ -2,40 +2,53 @@ const assert = require("node:assert/strict");
 const test = require("node:test");
 require("../dashboard/typescript-require.cjs").installTypeScriptRequire();
 
-const { overviewAttentionKey, overviewKept, overviewLists, overviewNeeds, overviewSeenThrough, overviewSpan, overviewTreeKey,
-  overviewWaits, resultAgent, resultKey } = require("./page-overview-model.ts");
+const { overviewAttentionKey, overviewChanges, overviewKept, overviewLists, overviewNeeds, overviewNeedsByAge, overviewSeenThrough,
+  overviewTreeKey, overviewWaits, resultAgent, resultKey } = require("./page-overview-model.ts");
 
 const now = new Date(2026, 10, 28, 22, 0, 0);
 const at = (hoursAgo) => new Date(now.getTime() - hoursAgo * 3_600_000).toISOString();
 const result = (pageId, revision, kind, hoursAgo) => ({ pageId, title: pageId, revision, kind, text: `${kind} ${revision}`,
   block: null, createdAt: at(hoursAgo), authors: [], conversationIds: [] });
 
-test("a range is a stretch of the reader's own days, and away begins where they last saw", () => {
-  const midnight = new Date(2026, 10, 28).getTime();
-  assert.deepEqual(overviewSpan("today", now, null), { from: midnight, to: Infinity });
-  assert.deepEqual(overviewSpan("yesterday", now, null), { from: new Date(2026, 10, 27).getTime(), to: midnight });
-  const week = now.getTime() - 7 * 24 * 3_600_000;
-  assert.deepEqual(overviewSpan("week", now, at(3)), { from: week, to: Infinity }, "the week does not depend on what they saw");
-  assert.deepEqual(overviewSpan("away", now, at(3)), { from: Date.parse(at(3)), to: Infinity });
-  assert.deepEqual(overviewSpan("away", now, null), { from: week, to: Infinity }, "before their first look, the whole week");
-  assert.deepEqual(overviewSpan("away", now, at(24 * 30)), { from: week, to: Infinity }, "never further back than results are kept");
+test("what changed is every page whose head moved within the week, the newest first, by the reader's own days", () => {
+  const page = (pageId, hoursAgo, headRevision = 3) => ({ pageId, headRevision, updatedAt: at(hoursAgo) });
+  // 22:00 on the 28th: 1 h ago is today, 23 h ago is yesterday 23:00, 30 h ago yesterday 16:00, 50 h ago the day before.
+  const pages = [page("old", 24 * 8), page("yesterday", 30), page("today", 1), page("late-yesterday", 23), page("two-days", 50),
+    page("edge", 24 * 7 - 1)];
+  const overview = { seenAt: at(25), results: [result("today", 3, "shipped", 1), result("today", 2, "fixed", 5),
+    result("yesterday", 3, "problem", 30), result("two-days", 2, "decided", 60)], handled: [] };
+  const changes = overviewChanges(pages, overview, now);
+  assert.deepEqual(changes.map((change) => change.page.pageId), ["today", "late-yesterday", "yesterday", "two-days", "edge"],
+    "a page that last changed more than a week ago is not listed");
+  assert.deepEqual(changes.map((change) => change.daysAgo), [0, 1, 1, 2, 7]);
+  assert.deepEqual(changes.map((change) => change.fresh), [true, true, false, false, false], "fresh is after the reader last looked");
+  assert.deepEqual(changes.map((change) => change.result && resultKey(change.result)), ["today:3", null, null, null, null],
+    "a result is the page's line only when it is for its head, and a problem never is: it is listed on its own");
+  assert.equal(changes[0].at, at(1));
+  assert.deepEqual(overviewChanges(pages, { ...overview, seenAt: null }, now).map((change) => change.fresh), [true, true, true, true, true],
+    "before their first look everything is");
+  assert.deepEqual(overviewChanges([], overview, now), []);
 });
 
-test("a problem waits until it is handled; what merely happened is listed for the range", () => {
+test("a problem waits until it is handled, whenever in the week it came", () => {
   const overview = { seenAt: at(5),
     results: [result("a", 9, "shipped", 1), result("b", 4, "problem", 2), result("a", 8, "problem", 30),
       result("c", 2, "decided", 40), result("c", 1, "problem", 50), result("d", 3, "problem", 60)],
     handled: [{ pageId: "c", revision: 1, conversationId: null, at: at(1) },
       { pageId: "d", revision: 3, conversationId: "conversation-1", at: at(1) }] };
-  const keys = (items) => items.map(resultKey);
-  const away = overviewLists(overview, "away", now);
-  assert.deepEqual(keys(away.problems), ["b:4", "a:8"], "an old problem is still listed, a checked-off one is not");
-  assert.deepEqual(away.moving.map((item) => [resultKey(item.result), item.conversationId]), [["d:3", "conversation-1"]],
+  const lists = overviewLists(overview);
+  assert.deepEqual(lists.problems.map(resultKey), ["b:4", "a:8"], "one checked off is not listed");
+  assert.deepEqual(lists.moving.map((item) => [resultKey(item.result), item.conversationId]), [["d:3", "conversation-1"]],
     "one they answered is in motion, with where they answered");
-  assert.deepEqual(keys(away.happened), ["a:9"], "only what came after they last saw");
-  assert.deepEqual(keys(overviewLists(overview, "week", now).happened), ["a:9", "c:2"]);
-  assert.deepEqual(keys(overviewLists(overview, "yesterday", now).happened), ["c:2"]);
-  assert.deepEqual(keys(overviewLists({ ...overview, seenAt: null }, "away", now).happened), ["a:9", "c:2"]);
+});
+
+test("what was asked before the week is kept apart from what was asked within it", () => {
+  const need = (key, hoursAgo) => ({ key, at: hoursAgo === null ? "" : at(hoursAgo) });
+  const { recent, older } = overviewNeedsByAge([need("now", 1), need("six-days", 24 * 6), need("eight-days", 24 * 8),
+    need("weeks", 24 * 30), need("undated", null)], now);
+  assert.deepEqual(recent.map((item) => item.key), ["now", "six-days", "undated"]);
+  assert.deepEqual(older.map((item) => item.key), ["eight-days", "weeks"]);
+  assert.deepEqual(overviewNeedsByAge([], now), { recent: [], older: [] });
 });
 
 test("leaving moves what the reader has seen to the newest result they were shown, never back", () => {

@@ -1,69 +1,77 @@
 import type { PageOverview, PageResult } from "@xmatrix/protocol";
 
 /**
- * The Overview (docs/design/pages-overview.md) as its view reads it: what a
- * reader has to handle, and what happened in the range they look at. Kept
- * apart from the view so it can be checked without drawing anything.
+ * The Overview (docs/design/pages-overview.md) as its view reads it: what
+ * changed in the week, and what a reader has to handle. Kept apart from the
+ * view so it can be checked without drawing anything.
  */
 
 /** The Overview's place among a Space's pages: opened and linked as a page is, but it is not one. */
 export const OVERVIEW_PAGE_ID = "overview";
 export const OVERVIEW_TITLE = "Overview";
 
-export type OverviewRange = "away" | "today" | "yesterday" | "week";
-export const OVERVIEW_RANGES: readonly OverviewRange[] = ["away", "today", "yesterday", "week"];
-export const OVERVIEW_RANGE_LABEL: Record<OverviewRange, string> = {
-  away: "While you were away", today: "Today", yesterday: "Yesterday", week: "This week",
-};
+/** The label over the Overview's row in the Pages list while something there is for the reader. */
+export const OVERVIEW_AWAY_LABEL = "While you were away";
 
 const DAY_MS = 24 * 60 * 60 * 1000;
-/** As far back as the Hub keeps results for the Overview. */
+/** As far back as the Overview looks: the week's changes, and what was asked within it. */
 const WEEK_MS = 7 * DAY_MS;
-
-/**
- * The stretch of time a range names, in the reader's own day: `away` begins
- * where they last saw the results (a week back before their first look) and
- * every range but yesterday runs to now.
- */
-export function overviewSpan(range: OverviewRange, now: Date, seenAt: string | null): { from: number; to: number } {
-  const midnight = new Date(now.getFullYear(), now.getMonth(), now.getDate()).getTime();
-  if (range === "today") return { from: midnight, to: Infinity };
-  if (range === "yesterday") return { from: new Date(now.getFullYear(), now.getMonth(), now.getDate() - 1).getTime(), to: midnight };
-  const week = now.getTime() - WEEK_MS;
-  const seen = range === "away" && seenAt ? Date.parse(seenAt) : Number.NaN;
-  return { from: Number.isFinite(seen) ? Math.max(seen, week) : week, to: Infinity };
-}
 
 export const resultKey = (result: Pick<PageResult, "pageId" | "revision">) => `${result.pageId}:${result.revision}`;
 
 export interface OverviewLists {
-  /** Problems the reader has neither answered nor checked off, whenever in the week they came. */
+  /** Problems the reader has neither answered nor checked off. */
   problems: PageResult[];
   /** Problems they answered, with the conversation they answered in: the answer comes back there. */
   moving: Array<{ result: PageResult; conversationId: string }>;
-  /** Everything else that happened in the range. */
-  happened: PageResult[];
+}
+
+/** The problems among the week's results, each newest first: a problem waits until it is handled. */
+export function overviewLists(overview: PageOverview): OverviewLists {
+  const handled = new Map(overview.handled.map((mark) => [resultKey(mark), mark]));
+  const lists: OverviewLists = { problems: [], moving: [] };
+  for (const result of overview.results) {
+    if (result.kind !== "problem") continue;
+    const mark = handled.get(resultKey(result));
+    if (!mark) lists.problems.push(result);
+    else if (mark.conversationId) lists.moving.push({ result, conversationId: mark.conversationId });
+  }
+  return lists;
+}
+
+/** A page that changed in the week, as the Overview lists it. */
+export interface OverviewChange<Page> {
+  page: Page;
+  /** When it last changed. */
+  at: string;
+  /** The day it last changed, in the reader's own days: 0 is today, 1 yesterday. */
+  daysAgo: number;
+  /** What that change resulted in, where the Hub kept it. The page's own line says how it stands otherwise. */
+  result: PageResult | null;
+  /** It changed after the reader last looked at the Overview. */
+  fresh: boolean;
 }
 
 /**
- * The reader's results as the Overview lists them, each newest first. A problem waits until it is
- * handled, so it is listed outside the range too; what merely happened is listed for the range only.
+ * What changed: every page whose head moved within the week, the newest first. This is what the
+ * Overview is for, and it needs nothing kept for it: a page says when it changed and, in its one line,
+ * how it stands now. A result says more where the Hub has one for the page's head; a problem is listed
+ * on its own until it is handled, so it is not the page's line here.
  */
-export function overviewLists(overview: PageOverview, range: OverviewRange, now: Date): OverviewLists {
-  const handled = new Map(overview.handled.map((mark) => [resultKey(mark), mark]));
-  const { from, to } = overviewSpan(range, now, overview.seenAt);
-  const lists: OverviewLists = { problems: [], moving: [], happened: [] };
-  for (const result of overview.results) {
-    const mark = handled.get(resultKey(result));
-    if (result.kind === "problem") {
-      if (!mark) lists.problems.push(result);
-      else if (mark.conversationId) lists.moving.push({ result, conversationId: mark.conversationId });
-      continue;
-    }
-    const at = Date.parse(result.createdAt);
-    if (at > from && at < to) lists.happened.push(result);
+export function overviewChanges<Page extends { pageId: string; headRevision: number; updatedAt: string }>(pages: readonly Page[],
+  overview: PageOverview, now: Date): OverviewChange<Page>[] {
+  const from = now.getTime() - WEEK_MS;
+  const midnight = new Date(now.getFullYear(), now.getMonth(), now.getDate()).getTime();
+  const seen = overview.seenAt ? Date.parse(overview.seenAt) : Number.NEGATIVE_INFINITY;
+  const results = new Map(overview.results.filter((result) => result.kind !== "problem").map((result) => [resultKey(result), result]));
+  const changes: OverviewChange<Page>[] = [];
+  for (const page of pages) {
+    const time = Date.parse(page.updatedAt);
+    if (!(time > from)) continue;
+    changes.push({ page, at: page.updatedAt, daysAgo: time >= midnight ? 0 : Math.ceil((midnight - time) / DAY_MS),
+      result: results.get(resultKey({ pageId: page.pageId, revision: page.headRevision })) ?? null, fresh: time > seen });
   }
-  return lists;
+  return changes.sort((a, b) => Date.parse(b.at) - Date.parse(a.at));
 }
 
 /**
@@ -78,6 +86,18 @@ export function overviewSeenThrough(seenAt: string | null, shown: readonly Pick<
     if (at > newest) { newest = at; through = result.createdAt; }
   }
   return through;
+}
+
+/**
+ * What waits, by when it was asked: within the week the Overview covers, and before it. A request asked
+ * without a deadline stays open until it is answered, so what was asked weeks ago can still wait; it is
+ * kept apart, so it does not stand in front of the week. What has no time is taken as recent.
+ */
+export function overviewNeedsByAge<Need extends { at: string }>(needs: readonly Need[], now: Date): { recent: Need[]; older: Need[] } {
+  const from = now.getTime() - WEEK_MS;
+  const recent: Need[] = [], older: Need[] = [];
+  for (const need of needs) (Date.parse(need.at) <= from ? older : recent).push(need);
+  return { recent, older };
 }
 
 /** Something the reader handled on this visit: the item as it stood, and the key of the one it followed. */
