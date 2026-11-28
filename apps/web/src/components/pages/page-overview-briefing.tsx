@@ -164,7 +164,8 @@ function DayBriefing({ day, open, onToggle, spaceId, token, title, onOpen }: { d
   else if (data.state === "unwritten" && !shown) {
     waiting = (
       <p className="text-sm text-muted-foreground">
-        No Agent&apos;s machine is online to write this day&apos;s briefing. It is written the next time one is.
+        This day&apos;s briefing could not be written just now: no Agent&apos;s machine took it, or the one that did failed.
+        It is tried again later.
       </p>
     );
   }

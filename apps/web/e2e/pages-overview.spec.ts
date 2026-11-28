@@ -267,7 +267,7 @@ test.describe("a briefing not yet written", () => {
     await fixtureJson(browser, "page-briefing", /\/api\/xmatrix\/spaces\/[^/]+\/pages\/overview\/briefing$/u,
       { state: "unwritten", pages: BRIEFING.pages }, { method: "POST" });
     await expect(today).toHaveAttribute("data-state", "unwritten", { timeout: 15_000 });
-    await expect(today).toContainText("No Agent's machine is online to write this day's briefing.");
+    await expect(today).toContainText("This day's briefing could not be written just now");
     await expect(today.getByTestId("overview-briefing-pages")).toHaveText("Written from 2 pages that changed");
   });
 });

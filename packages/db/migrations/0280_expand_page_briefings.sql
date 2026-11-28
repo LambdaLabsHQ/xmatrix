@@ -5,6 +5,8 @@
 --   on the pages one reader may read, that fall in one stretch of time. `source_json` lists those pages,
 --   and `body_json` is what was written. `reader_user_id` and the stretch are whom it was first written
 --   for and of when: while a stretch that moved on is written again, that reader is shown their last one.
+--   `attempts` counts the times it was begun without being written, so a writer that keeps failing is not
+--   begun again on every asking.
 
 -- Fail fast instead of queueing Runtime traffic behind this transaction.
 SET LOCAL lock_timeout = '5s';
@@ -18,6 +20,7 @@ CREATE TABLE data.page_briefings (
   stretch_to TIMESTAMPTZ NOT NULL,
   source_json JSONB NOT NULL,
   body_json JSONB,
+  attempts INTEGER NOT NULL DEFAULT 1 CHECK (attempts >= 1),
   started_at TIMESTAMPTZ NOT NULL DEFAULT clock_timestamp(),
   updated_at TIMESTAMPTZ NOT NULL DEFAULT clock_timestamp(),
   PRIMARY KEY (space_id, source_hash),

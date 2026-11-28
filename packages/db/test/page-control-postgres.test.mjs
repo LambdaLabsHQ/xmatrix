@@ -335,16 +335,16 @@ integration("pages: a briefing is written from what changed on the pages its rea
     const stretch = { readerUserId: ids.owner, from: ago(60), to: ago(-60) };
     const read = (hash = sourceHash, reader = ids.owner) => call("readBriefing", { ...stretch, sourceHash: hash, readerUserId: reader });
     const briefing = async () => (await read()).briefing;
-    const begin = (staleAfterMs = 60_000, hash = sourceHash) => call("startBriefing", { ...stretch, sourceHash: hash,
-      source: [{ pageId: plan.pageId }], staleAfterMs });
+    const begin = (staleAfterMs = 60_000, hash = sourceHash, retryAfterMs = 600_000) => call("startBriefing", { ...stretch,
+      sourceHash: hash, source: [{ pageId: plan.pageId }], staleAfterMs, retryAfterMs });
     assert.deepEqual(await read(), { briefing: null, earlier: null });
     assert.deepEqual(await begin(), { started: true });
     assert.deepEqual(await begin(), { started: false }, "one is being written");
     assert.equal((await briefing()).state, "running");
-    assert.deepEqual(await begin(0), { started: true }, "one a Machine never answered is begun again");
     assert.deepEqual(await call("recordBriefing", { sourceHash, body: null }), { recorded: true });
     assert.equal((await briefing()).state, "failed");
     assert.deepEqual(await begin(), { started: true }, "one that failed is begun again");
+    assert.deepEqual(await begin(0, sourceHash, 0), { started: true }, "and so is one a Machine never answered, once a while has passed");
     assert.deepEqual(await call("recordBriefing", { sourceHash, body: { text: "Two users on beta." } }), { recorded: true });
     assert.deepEqual([(await briefing()).state, (await briefing()).body], ["done", { text: "Two users on beta." }]);
     assert.deepEqual(await begin(0), { started: false }, "one that was written stays");
@@ -360,6 +360,15 @@ integration("pages: a briefing is written from what changed on the pages its rea
     assert.equal((await read(moved)).earlier.body.text, "Two users on beta.");
     await call("recordBriefing", { sourceHash: moved, body: { text: "Three users on beta." } });
     assert.deepEqual((await read(moved)).earlier, null);
+    // A writer that keeps failing is begun twice, then left until a while has passed since.
+    const failing = "c".repeat(64);
+    for (const expected of [true, true, false, false]) {
+      assert.deepEqual(await begin(60_000, failing), { started: expected });
+      await call("recordBriefing", { sourceHash: failing, body: null });
+    }
+    assert.deepEqual(await begin(60_000, failing, 0), { started: true }, "after the while it is begun afresh");
+    await call("recordBriefing", { sourceHash: failing, body: null });
+    assert.deepEqual(await begin(60_000, failing), { started: true }, "and counted from one again");
   } finally {
     await cleanup(client, ids);
     await client.end();

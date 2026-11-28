@@ -80,7 +80,14 @@ integration("a briefing is written once for what its reader may read, on a Machi
     assert.equal((await ask(member)).state, "writing");
     assert.equal(commands.length, 3);
     await answer("Launch is set for March.");
-    assert.equal((await ask(member)).state, "writing", "an answer that is no briefing is begun again too");
+    // An answer that is no briefing fails too. Begun twice and not written, it is left for a while: its reader is told
+    // it is not written, and nothing more is handed to a Machine however often they ask.
+    const left = await ask(member);
+    assert.deepEqual([left.state, left.pages.map(page => page.title)], ["unwritten", ["Plan"]]);
+    assert.equal((await ask(member)).state, "unwritten");
+    assert.equal(commands.length, 3);
+    await client.query("UPDATE data.page_briefings SET updated_at=now() - interval '1 hour' WHERE space_id=$1 AND state='failed'", [spaceId]);
+    assert.equal((await ask(member)).state, "writing", "after a while it is begun again");
     assert.equal(commands.length, 4);
     await answer(said("Launch is set for March.", [open.pageId]));
     assert.equal((await ask(member)).briefing.lead, "Launch is set for March.");

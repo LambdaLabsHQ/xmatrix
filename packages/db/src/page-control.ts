@@ -70,6 +70,8 @@ const MAX_RECENT_CHANGES = 10;
 const RECENT_CHANGE_SPARES = 4;
 /** The Overview reads this far back, and at most this many results. */
 const OVERVIEW_DAYS = 7;
+/** A briefing is begun this many times without being written before it is left for a while. */
+const BRIEFING_ATTEMPTS = 2;
 /** The most pages one briefing is written from: the most recently changed. */
 const MAX_BRIEFING_PAGES = 200;
 
@@ -1737,24 +1739,30 @@ export class PostgresPageRepository {
 
   /**
    * Begins a briefing, if none is being written from the same source: one never written, one whose writing
-   * failed, or one a Machine has not answered within `staleAfterMs`. `source` lists the pages it is written from.
+   * failed, or one a Machine has not answered within `staleAfterMs`. One that was begun BRIEFING_ATTEMPTS
+   * times without being written is left until `retryAfterMs` has passed since the last time, so a writer that
+   * keeps failing is not begun again by everyone who asks. `source` lists the pages it is written from.
    */
   async startBriefing(input: { requestId: string; spaceId: string; sourceHash: string; source: unknown; staleAfterMs: number;
-    readerUserId: string; from: string; to: string }): Promise<{ started: boolean }> {
+    retryAfterMs: number; readerUserId: string; from: string; to: string }): Promise<{ started: boolean }> {
     const spaceId = bounded(input.spaceId, "spaceId");
     const readerUserId = bounded(input.readerUserId, "readerUserId");
     return this.inSpace(bounded(input.requestId, "requestId"), "page.briefing.start", spaceId, async (tx) => {
-      const rows = await tx.query({ name: "page_briefing_start_v2",
+      const rows = await tx.query({ name: "page_briefing_start_v3",
         text: `INSERT INTO data.page_briefings (space_id,source_hash,state,source_json,reader_user_id,stretch_from,stretch_to)
           VALUES ($1,$2,'running',$3::jsonb,$5,$6,$7)
           ON CONFLICT (space_id,source_hash) DO UPDATE
             SET state='running', body_json=NULL, source_json=EXCLUDED.source_json, started_at=clock_timestamp(),
-              updated_at=clock_timestamp()
-            WHERE data.page_briefings.state='failed' OR (data.page_briefings.state='running'
-              AND data.page_briefings.started_at < clock_timestamp() - make_interval(secs => $4::double precision / 1000.0))
+              updated_at=clock_timestamp(),
+              attempts=CASE WHEN data.page_briefings.updated_at < clock_timestamp() - make_interval(secs => $8::double precision / 1000.0)
+                THEN 1 ELSE data.page_briefings.attempts + 1 END
+            WHERE (data.page_briefings.state='failed' OR (data.page_briefings.state='running'
+                AND data.page_briefings.started_at < clock_timestamp() - make_interval(secs => $4::double precision / 1000.0)))
+              AND (data.page_briefings.attempts < $9
+                OR data.page_briefings.updated_at < clock_timestamp() - make_interval(secs => $8::double precision / 1000.0))
           RETURNING source_hash`,
         values: [spaceId, briefingHash(input.sourceHash), JSON.stringify(input.source), input.staleAfterMs, readerUserId,
-          input.from, input.to], maxRows: 1 });
+          input.from, input.to, input.retryAfterMs, BRIEFING_ATTEMPTS], maxRows: 1 });
       return { started: rows.length > 0 };
     });
   }

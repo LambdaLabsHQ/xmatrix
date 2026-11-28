@@ -65,6 +65,8 @@ export const PAGE_BRIEFING_INSTRUCTION = [
 
 /** A task nobody claims is dropped after TEXT_TASK_CLAIM_TTL_MS, and one claimed answers within minutes. */
 const BRIEFING_STALE_MS = TEXT_TASK_CLAIM_TTL_MS + 5 * 60_000;
+/** One that was begun and not written, twice over, is left this long: its reader asks again every few seconds. */
+const BRIEFING_RETRY_AFTER_MS = 10 * 60_000;
 /** What the writer is shown of the changes, in bytes: a task carries 256 KiB in all. */
 const CHANGES_MAX_BYTES = 200 * 1024;
 const STANDING_MAX_BYTES = 32 * 1024;
@@ -216,13 +218,16 @@ export async function pageBriefing(env: Env, input: { spaceId: string; userId: s
   }
   if (!machine) return { state: "unwritten", pages: listed, ...earlier };
   const { started } = await pages.startBriefing({ requestId: crypto.randomUUID(), spaceId: input.spaceId, sourceHash,
-    source: listed, staleAfterMs: BRIEFING_STALE_MS, readerUserId: input.userId, from: input.from, to: input.to });
+    source: listed, staleAfterMs: BRIEFING_STALE_MS, retryAfterMs: BRIEFING_RETRY_AFTER_MS, readerUserId: input.userId,
+    from: input.from, to: input.to });
   if (started) {
     await issueTextTask(env, machine, { requestId: `page-briefing:${input.spaceId}:${sourceHash}:${crypto.randomUUID()}`,
       instruction: PAGE_BRIEFING_INSTRUCTION, input: pageBriefingInput(changes, standing,
         { from: input.from, to: input.to, now: Date.now(), offsetMinutes: input.offsetMinutes }) });
+    return { state: "writing", pages: listed, ...earlier };
   }
-  return { state: "writing", pages: listed, ...earlier };
+  // Not begun: someone else began it this moment, or its writer failed again and again and it is left for a while.
+  return { state: existing ? "unwritten" : "writing", pages: listed, ...earlier };
 }
 
 /** A briefing's execution answered: what it wrote is kept, or that it wrote nothing, so it is begun again when next asked for. */
