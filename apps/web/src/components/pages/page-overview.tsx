@@ -545,6 +545,7 @@ export function PageOverviewView({ spaceId, token, layout, pages, agentsOnPages,
       )}
     </div>
   );
+  const scrollerRef = useRef<HTMLDivElement | null>(null);
   const total = handled + left;
   const strip = (
     <div className="flex min-w-0 flex-1 items-center gap-3 text-sm" data-testid="overview-strip">
@@ -575,24 +576,28 @@ export function PageOverviewView({ spaceId, token, layout, pages, agentsOnPages,
   );
 
   return (
-    <div className="relative flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden" data-testid="pages-overview">
+    <div className={cn("relative flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden", phone && "pb-[env(safe-area-inset-bottom)]")}
+      data-testid="pages-overview">
       {!phone && (
         <div className="app-page-band shrink-0 px-6 lg:px-12">
           <header className="app-band-header mx-auto flex w-full max-w-[1040px] items-center">{strip}</header>
         </div>
       )}
-      <div className={phone ? "app-mobile-page-article min-h-0 min-w-0 flex-1 overflow-y-auto px-6 pb-32"
-        : "app-page-article @container min-h-0 min-w-0 flex-1 overflow-y-auto px-6 pb-24 lg:px-12"}>
+      {/* Bottom padding lives on the inner wrapper, not the scroll container, so bottom-docked stretch headings
+          stick flush to the scrollport bottom with no content peeking underneath. */}
+      <div ref={scrollerRef} className={phone ? "min-h-0 min-w-0 flex-1 overflow-y-auto px-6"
+        : "app-page-article @container min-h-0 min-w-0 flex-1 overflow-y-auto px-6 lg:px-12"}>
         {/* Where the surface has the width for both, what changed takes the wide column and what waits stands
             beside it. Under that width, and on a phone, it is one column. */}
-        <div className={cn("mx-auto w-full max-w-[1040px]", !phone
-          && "items-start gap-x-9 @[760px]:grid @[760px]:grid-flow-dense @[760px]:grid-cols-[minmax(0,1.55fr)_minmax(0,1fr)]")}>
+        <div className={cn("mx-auto w-full max-w-[1040px]", phone ? "pt-1 pb-10"
+          : "items-start gap-x-9 pb-24 @[760px]:grid @[760px]:grid-flow-dense @[760px]:grid-cols-[minmax(0,1.55fr)_minmax(0,1fr)]")}>
           {phone && <div className="flex h-10 items-center">{strip}</div>}
           {/* In one column what changed leads, as it does beside: except while a conversation is open, when the
               reader is working through what waits. */}
           {openConversationId && <div className="min-w-0 @[760px]:col-start-2">{todo}</div>}
           <div className="min-w-0 @[760px]:col-start-1">
-            <OverviewBriefings spaceId={spaceId} token={token} now={now} pages={pages} onOpenSection={onOpenSection} />
+            <OverviewBriefings spaceId={spaceId} token={token} now={now} pages={pages} onOpenSection={onOpenSection}
+              scrollerRef={scrollerRef} />
           </div>
           {!openConversationId && <div className="min-w-0 @[760px]:col-start-2">{todo}</div>}
         </div>

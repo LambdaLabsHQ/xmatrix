@@ -1,6 +1,6 @@
 "use client";
 
-import { useMemo, useState, type ReactNode } from "react";
+import { useId, useMemo, useRef, useState, type ReactNode, type RefObject } from "react";
 import { useQuery } from "@tanstack/react-query";
 import type { PageBriefing, PageBriefingPage, PageBriefingRead, PageBriefingTone, PageSummary } from "@xmatrix/protocol";
 import { ChevronRight, FileText } from "lucide-react";
@@ -32,6 +32,8 @@ const WINDOW_NAME: Record<OverviewWindow["key"], string> = {
   day: "Last 24 hours", week: "Last 7 days", month: "Last 30 days", year: "Last year",
 };
 const OPEN_AT_FIRST: ReadonlySet<OverviewWindow["key"]> = new Set(["day", "week", "month"]);
+/** Height of each sticky stretch header in pixels; divisible by 4 to avoid fractional-DPR seams when stacked. */
+const STRETCH_HEADER_HEIGHT = 44;
 
 /** While one is being written the reader waits for it; one that is behind is written again within the hour. */
 const WRITING_ASK_MS = 4_000;
@@ -150,9 +152,17 @@ function BriefingPages({ pages, onOpen }: { pages: readonly PageBriefingPage[]; 
   );
 }
 
-function StretchBriefing({ stretch, open, onToggle, spaceId, token, moved, title, onOpen }: { stretch: OverviewWindow; open: boolean; onToggle: () => void;
-  spaceId: string; token: string; moved: string; title: (pageId: string) => string | null; onOpen: (pageId: string) => void }) {
+function StretchBriefing({ stretch, index, count, open, onToggle, scrollerRef, spaceId, token, moved, title, onOpen }: {
+  stretch: OverviewWindow; index: number; count: number; open: boolean; onToggle: () => void;
+  scrollerRef: RefObject<HTMLDivElement | null>; spaceId: string; token: string; moved: string;
+  title: (pageId: string) => string | null; onOpen: (pageId: string) => void;
+}) {
   const { user } = useAuth();
+  const headingId = useId();
+  const headerRef = useRef<HTMLDivElement | null>(null);
+  const bodyRef = useRef<HTMLElement | null>(null);
+  const topOffset = index * STRETCH_HEADER_HEIGHT;
+  const bottomOffset = (count - 1 - index) * STRETCH_HEADER_HEIGHT;
   const read = useQuery<PageBriefingRead>({
     // Each is asked for again when a page moves: that is when what is written falls behind.
     queryKey: xmatrixQueryKeys.domain({ userId: user?.id ?? "anonymous" }, "page-briefing", [spaceId, stretch.from, stretch.to, moved]),
@@ -184,41 +194,83 @@ function StretchBriefing({ stretch, open, onToggle, spaceId, token, moved, title
   }
   // Every stretch runs up to now, so each says as of when it is told.
   const asOf = shown ? `as of ${dateTimeFormat(undefined, { hour: "numeric", minute: "2-digit" }).format(new Date(shown.writtenAt))}` : null;
+  const scrollToStretch = () => {
+    const scroller = scrollerRef.current;
+    const body = bodyRef.current;
+    if (!scroller || !body) return;
+    const delta = body.getBoundingClientRect().top - (scroller.getBoundingClientRect().top + topOffset + STRETCH_HEADER_HEIGHT);
+    scroller.scrollTo({ top: Math.max(0, scroller.scrollTop + delta) });
+  };
+  const handleToggle = () => {
+    const header = headerRef.current;
+    const body = bodyRef.current;
+    if (!header || !body) { onToggle(); return; }
+    const headerBox = header.getBoundingClientRect();
+    const bodyBox = body.getBoundingClientRect();
+    // Because header is sticky and body stays in normal flow immediately after it, comparing their edges tells
+    // whether this heading is currently docked at the bottom or pinned at the top without any scroll listener.
+    const dockedBottom = bodyBox.top > headerBox.bottom + 2;
+    const scrolledPastTop = bodyBox.top < headerBox.bottom - 2;
+    const bodyOffScreenAbove = scrolledPastTop && bodyBox.bottom <= headerBox.bottom + 8;
+    if (!open) {
+      onToggle();
+      if (dockedBottom || scrolledPastTop) requestAnimationFrame(scrollToStretch);
+      return;
+    }
+    if (dockedBottom || bodyOffScreenAbove) {
+      scrollToStretch();
+      return;
+    }
+    onToggle();
+    if (scrolledPastTop) requestAnimationFrame(scrollToStretch);
+  };
+  const state = data?.state ?? (open ? "loading" : "closed");
   return (
-    <section className="border-b border-foreground/10 py-3 last:border-b-0" data-testid="overview-briefing" data-window={stretch.key}
-      data-state={data?.state ?? (open ? "loading" : "closed")} data-behind={behind}>
-      <button type="button" aria-expanded={open} onClick={onToggle}
-        className="-mx-1 flex w-[calc(100%+0.5rem)] items-center gap-1.5 rounded-md px-1 py-0.5 text-left hover:bg-foreground/[0.045]">
-        <ChevronRight className={cn("size-4 shrink-0 text-muted-foreground transition-transform", open && "rotate-90")} aria-hidden="true" />
-        <h2 className="text-[15px] font-extrabold tracking-tight">{name}</h2>
-        {data?.state === "writing" && <span className="text-[12.5px] text-muted-foreground">being written…</span>}
-        {asOf && (
-          <span className="text-[12.5px] text-muted-foreground" data-testid="overview-briefing-as-of">
-            {asOf}{behind === "writing" && " · being updated…"}
-          </span>
+    <>
+      <div ref={headerRef} data-testid="overview-briefing" data-window={stretch.key} data-state={state} data-behind={behind}
+        className={cn("sticky z-10 -mx-1 flex h-11 w-[calc(100%+0.5rem)] items-center bg-[var(--app-panel-paper,var(--background))]",
+          index > 0 && "border-t border-foreground/10")}
+        style={{ top: topOffset, bottom: bottomOffset }}>
+        <button type="button" aria-expanded={open} onClick={handleToggle}
+          className="flex w-full min-w-0 items-center gap-1.5 rounded-md px-1 py-1.5 text-left hover:bg-foreground/[0.045]">
+          <ChevronRight className={cn("size-4 shrink-0 text-muted-foreground transition-transform", open && "rotate-90")} aria-hidden="true" />
+          <h2 id={headingId} className="shrink-0 text-[15px] font-extrabold tracking-tight whitespace-nowrap">{name}</h2>
+          {data?.state === "writing" && <span className="min-w-0 truncate text-[12.5px] text-muted-foreground">being written…</span>}
+          {asOf && (
+            <span className="min-w-0 truncate text-[12.5px] text-muted-foreground" data-testid="overview-briefing-as-of">
+              {asOf}{behind === "writing" && " · being updated…"}
+            </span>
+          )}
+        </button>
+      </div>
+      <section ref={bodyRef} aria-labelledby={headingId} data-testid="overview-briefing-panel" data-window={stretch.key}
+        className={open ? "min-w-0 pb-4" : "h-0"}>
+        {open && (
+          <>
+            {waiting}
+            {shown && <Briefing briefing={shown} title={title} onOpen={onOpen} />}
+            <BriefingPages pages={data?.state === "written" ? data.briefing.pages : data && data.state !== "none" ? data.pages : []} onOpen={onOpen} />
+          </>
         )}
-      </button>
-      {open && (
-        <div className="mt-2 min-w-0">
-          {waiting}
-          {shown && <Briefing briefing={shown} title={title} onOpen={onOpen} />}
-          <BriefingPages pages={data?.state === "written" ? data.briefing.pages : data && data.state !== "none" ? data.pages : []} onOpen={onOpen} />
-        </div>
-      )}
-    </section>
+      </section>
+    </>
   );
 }
 
-export function OverviewBriefings({ spaceId, token, now, pages, onOpenSection }: { spaceId: string; token: string; now: Date;
-  pages: readonly PageSummary[]; onOpenSection: (pageId: string, blockId: string | null) => void }) {
+export function OverviewBriefings({ spaceId, token, now, pages, onOpenSection, scrollerRef }: {
+  spaceId: string; token: string; now: Date; pages: readonly PageSummary[];
+  onOpenSection: (pageId: string, blockId: string | null) => void;
+  scrollerRef: RefObject<HTMLDivElement | null>;
+}) {
   const windows = useMemo(() => overviewWindows(now), [now]);
   const [opened, setOpened] = useState<ReadonlySet<string>>(() => new Set(OPEN_AT_FIRST));
   const titles = useMemo(() => new Map(pages.map((page) => [page.pageId, page.title])), [pages]);
   const moved = useMemo(() => overviewTreeKey(pages), [pages]);
   return (
     <div className="min-w-0" data-testid="overview-briefings">
-      {windows.map((stretch) => (
-        <StretchBriefing key={stretch.key} stretch={stretch} open={opened.has(stretch.key)} spaceId={spaceId} token={token} moved={moved}
+      {windows.map((stretch, index) => (
+        <StretchBriefing key={stretch.key} stretch={stretch} index={index} count={windows.length}
+          open={opened.has(stretch.key)} scrollerRef={scrollerRef} spaceId={spaceId} token={token} moved={moved}
           title={(pageId) => titles.get(pageId) ?? null} onOpen={(pageId) => onOpenSection(pageId, null)}
           onToggle={() => setOpened((current) => {
             const next = new Set(current);

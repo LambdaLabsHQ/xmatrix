@@ -147,7 +147,8 @@ test.describe("on a desktop", () => {
     await expect(days.nth(1).getByTestId("overview-briefing-as-of")).toHaveText(/^as of /u);
     // It is drawn as a board, not a document: a band for what the stretch comes to, a block for each thing told at length
     // with how it weighs and the figures that carry it, a line for a smaller thing, and what waits on the reader apart.
-    const today = days.nth(0);
+    const panels = view.getByTestId("overview-briefing-panel");
+    const today = panels.nth(0);
     await expect(view.locator(".page-document, .ProseMirror")).toHaveCount(0);
     await expect(today.getByTestId("overview-briefing-lead")).toHaveText("A lot shipped, but sign-ups are flat.");
     const items = today.getByTestId("overview-briefing-item");
@@ -168,12 +169,13 @@ test.describe("on a desktop", () => {
     // What it was written from is one line, and opens to the pages.
     await today.getByTestId("overview-briefing-pages").click();
     await expect(today.locator("ul.columns-2").getByRole("button")).toHaveText(["Relay", "Plan"]);
-    // The year is asked for when its line is opened.
+    // The year is asked for when its line is opened; clicking it again folds it once in view.
     await days.nth(3).getByRole("button").first().click();
     await expect(days.nth(3)).toHaveAttribute("data-state", "written");
     await expect.poll(async () => (await asked()).length).toBe(4);
+    await expect(panels.nth(3).getByTestId("overview-briefing-lead")).toBeVisible();
     await days.nth(3).getByRole("button").first().click();
-    await expect(days.nth(3).getByTestId("overview-briefing-lead")).toHaveCount(0);
+    await expect(panels.nth(3).getByTestId("overview-briefing-lead")).toHaveCount(0);
     await expect(view.getByRole("tablist"), "there is no range to pick: nothing here starts out empty").toHaveCount(0);
     await browser.screenshot({ path: test.info().outputPath("overview-desktop.png") });
 
@@ -233,9 +235,9 @@ test.describe("on a desktop", () => {
     const view = browser.getByTestId("pages-overview");
     await expect(view.getByTestId("overview-clear")).toContainText("Nothing left to handle.");
     await expect(view.getByTestId("overview-strip")).toContainText("All caught up");
-    const days = view.getByTestId("overview-briefing");
-    await expect(days.nth(0)).toContainText("Nothing changed in the last 24 hours.");
-    await expect(days.nth(1)).toContainText("Nothing changed in the last 7 days.");
+    const panels = view.getByTestId("overview-briefing-panel");
+    await expect(panels.nth(0)).toContainText("Nothing changed in the last 24 hours.");
+    await expect(panels.nth(1)).toContainText("Nothing changed in the last 7 days.");
     // A page is still one click away, and the Overview's row gives the selection back.
     await browser.getByTestId("page-tree").locator(".app-page-row-title").first().click();
     await expect(browser).toHaveURL(/page=p-relay/u);
@@ -254,21 +256,24 @@ test.describe("a briefing behind, or not yet written", () => {
     await stubOverview(browser, { briefing: { state: "written", briefing: BRIEFING, behind: "writing" } });
     await browser.goto("/app", { waitUntil: "domcontentloaded" });
     await browser.getByRole("button", { name: "Pages", exact: true }).first().click();
-    const days = browser.getByTestId("pages-overview").getByTestId("overview-briefing");
+    const view = browser.getByTestId("pages-overview");
+    const days = view.getByTestId("overview-briefing");
+    const panels = view.getByTestId("overview-briefing-panel");
     const today = days.first();
+    const todayPanel = panels.first();
     // Nothing is waited for: what was last written is shown whole, and says it is being written again.
     await expect(today).toHaveAttribute("data-state", "written");
     await expect(today).toHaveAttribute("data-behind", "writing");
-    await expect(today.getByTestId("overview-briefing-lead")).toHaveText("A lot shipped, but sign-ups are flat.");
+    await expect(todayPanel.getByTestId("overview-briefing-lead")).toHaveText("A lot shipped, but sign-ups are flat.");
     await expect(today.getByTestId("overview-briefing-as-of")).toHaveText(/^as of \d{1,2}:\d\d( [AP]M)? · being updated…$/u);
-    await expect(today.getByRole("status")).toHaveCount(0);
+    await expect(todayPanel.getByRole("status")).toHaveCount(0);
     // A wider stretch says as of when too.
     await expect(days.nth(1).getByTestId("overview-briefing-as-of")).toContainText("as of");
     // The new one takes its place when the Hub has written it: the reader does nothing.
     await expect.poll(async () => (await fixtureRequestBodies(browser, "page-briefing")).length, { timeout: 15_000 }).toBeGreaterThan(3);
     await fixtureJson(browser, "page-briefing", /\/api\/xmatrix\/spaces\/[^/]+\/pages\/overview\/briefing$/u,
       { state: "written", briefing: { ...BRIEFING, lead: "Sign-ups moved after the first-run fix.", writtenAt: ago(0) } }, { method: "POST" });
-    await expect(today.getByTestId("overview-briefing-lead")).toHaveText("Sign-ups moved after the first-run fix.", { timeout: 15_000 });
+    await expect(todayPanel.getByTestId("overview-briefing-lead")).toHaveText("Sign-ups moved after the first-run fix.", { timeout: 15_000 });
     await expect(today).not.toHaveAttribute("data-behind");
     await expect(today.getByTestId("overview-briefing-as-of")).toHaveText(/^as of \d{1,2}:\d\d( [AP]M)?$/u);
   });
@@ -278,16 +283,61 @@ test.describe("a briefing behind, or not yet written", () => {
     await stubOverview(browser, { briefing: { state: "writing", pages: BRIEFING.pages } });
     await browser.goto("/app", { waitUntil: "domcontentloaded" });
     await browser.getByRole("button", { name: "Pages", exact: true }).first().click();
-    const today = browser.getByTestId("pages-overview").getByTestId("overview-briefing").first();
+    const view = browser.getByTestId("pages-overview");
+    const today = view.getByTestId("overview-briefing").first();
+    const todayPanel = view.getByTestId("overview-briefing-panel").first();
     await expect(today).toContainText("being written…");
-    await expect(today.getByRole("status", { name: "Writing the briefing of the last 24 hours" })).toBeVisible();
-    await expect(today.getByTestId("overview-briefing-lead")).toHaveCount(0);
+    await expect(todayPanel.getByRole("status", { name: "Writing the briefing of the last 24 hours" })).toBeVisible();
+    await expect(todayPanel.getByTestId("overview-briefing-lead")).toHaveCount(0);
 
     await fixtureJson(browser, "page-briefing", /\/api\/xmatrix\/spaces\/[^/]+\/pages\/overview\/briefing$/u,
       { state: "unwritten", pages: BRIEFING.pages }, { method: "POST" });
     await expect(today).toHaveAttribute("data-state", "unwritten", { timeout: 15_000 });
-    await expect(today).toContainText("This briefing could not be written just now");
-    await expect(today.getByTestId("overview-briefing-pages")).toHaveText("Written from 2 pages that changed");
+    await expect(todayPanel).toContainText("This briefing could not be written just now");
+    await expect(todayPanel.getByTestId("overview-briefing-pages")).toHaveText("Written from 2 pages that changed");
+  });
+
+  test("expanding upper stretches docks lower stretch headings at the bottom instead of pushing them off-screen", async ({ page: browser }) => {
+    await browser.setViewportSize({ width: 1440, height: 640 });
+    const tall = {
+      ...BRIEFING,
+      items: Array.from({ length: 6 }, (_, index) => ({
+        topic: `Topic ${index + 1}`, tone: "note" as const, figures: [`#${index + 1}`], pages: ["p-relay"],
+        body: "First paragraph with enough detail to push subsequent stretches past the viewport height.\n\nSecond paragraph confirming the stretch spans well beyond one screen.",
+      })),
+    };
+    await stubOverview(browser, { briefing: { state: "written", briefing: tall } });
+    await browser.goto("/app", { waitUntil: "domcontentloaded" });
+    await browser.getByRole("button", { name: "Pages", exact: true }).first().click();
+    const view = browser.getByTestId("pages-overview");
+    const headers = view.getByTestId("overview-briefing");
+    const panels = view.getByTestId("overview-briefing-panel");
+    await expect(panels.nth(0).getByTestId("overview-briefing-item")).toHaveCount(6);
+
+    // Lower stretch headings stay docked inside the bottom of the scroll viewport rather than pushed below it.
+    const scrollerBox = await view.locator(".app-page-article").boundingBox();
+    const [h0, h1, h2, h3] = await Promise.all([0, 1, 2, 3].map((i) => headers.nth(i).boundingBox()));
+    expect(h0!.y, "Last 24 hours stands at the top of the column").toBeCloseTo(scrollerBox!.y, 0);
+    expect(h3!.y + h3!.height, "Last year docks flush at the bottom of the viewport").toBeCloseTo(scrollerBox!.y + scrollerBox!.height, 0);
+    expect(h2!.y + h2!.height, "Last 30 days stacks directly above Last year").toBeCloseTo(h3!.y, 0);
+    expect(h1!.y + h1!.height, "Last 7 days stacks directly above Last 30 days").toBeCloseTo(h2!.y, 0);
+    await browser.screenshot({ path: test.info().outputPath("overview-sticky-docked.png") });
+
+    // Clicking a bottom-docked open heading jumps straight to its stretch instead of collapsing it off-screen.
+    await headers.nth(1).getByRole("button").click();
+    await expect.poll(async () => {
+      const [top0, top1, panel1] = await Promise.all([headers.nth(0).boundingBox(), headers.nth(1).boundingBox(), panels.nth(1).boundingBox()]);
+      return Math.abs(top1!.y - (top0!.y + top0!.height)) <= 2 && Math.abs(panel1!.y - (top1!.y + top1!.height)) <= 2;
+    }).toBe(true);
+    await expect(headers.nth(1).getByRole("button")).toHaveAttribute("aria-expanded", "true");
+    // Clicking it again once in view folds it.
+    await headers.nth(1).getByRole("button").click();
+    await expect(headers.nth(1).getByRole("button")).toHaveAttribute("aria-expanded", "false");
+
+    // Clicking a top-docked open heading whose body was scrolled above jumps back to it.
+    await headers.nth(0).getByRole("button").click();
+    await expect.poll(async () => await view.locator(".app-page-article").evaluate((el) => el.scrollTop)).toBe(0);
+    await expect(headers.nth(0).getByRole("button")).toHaveAttribute("aria-expanded", "true");
   });
 });
 
