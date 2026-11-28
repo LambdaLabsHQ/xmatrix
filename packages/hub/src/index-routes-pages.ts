@@ -26,6 +26,7 @@ import { syncPagePrograms } from "./norn-page-programs";
 import { tellPageCoWriter } from "./page-co-write-instruction";
 import { readGitHubFile, type GitHubFileContent } from "./app-connectors";
 import { findAppConnection } from "./apps";
+import { pageBriefing } from "./page-briefing";
 import type { Env } from "./types";
 import { platformAdminSpaceId } from "./admin-platform-access";
 import { relayContentRepository } from "./relay-r2-upload-private-api";
@@ -336,6 +337,16 @@ export function registerPageRoutes(app: Hono<{ Bindings: Env }>): void {
   // seen that, and which results they have handled. Registered before the routes that take a page id.
   app.get(`${base}/overview`, async (c) => run(c, async () => repository(c.env).overview({
     requestId: crypto.randomUUID(), spaceId: c.req.param("spaceId"), principal: await principal(c) })));
+  // The briefing of a stretch of time, as far as it has come; one not yet written is begun by asking for it.
+  app.post(`${base}/overview/briefing`, async (c) => run(c, async () => {
+    const [body, who] = [await json(c), await principal(c)];
+    if (who.kind !== "user") throw new PageControlError("page_overview_human_only", 403);
+    // The reader's clock, minutes east of UTC: the writer is told the stretch and the present in their time.
+    const offset = Number.isSafeInteger(body.offsetMinutes) && Math.abs(body.offsetMinutes as number) <= 14 * 60
+      ? body.offsetMinutes as number : 0;
+    return pageBriefing(c.env, { spaceId: c.req.param("spaceId"), userId: who.id, offsetMinutes: offset,
+      from: typeof body.from === "string" ? body.from : "", to: typeof body.to === "string" ? body.to : "" });
+  }));
   app.put(`${base}/overview/seen`, async (c) => run(c, async () => {
     const body = await json(c);
     return repository(c.env).markOverviewSeen({ requestId: crypto.randomUUID(), spaceId: c.req.param("spaceId"),

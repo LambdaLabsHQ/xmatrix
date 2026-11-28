@@ -254,6 +254,8 @@ export async function fixtureSpaceResources(page: Page) {
   await fixtureJson(page, "page-overview", /\/api\/xmatrix\/spaces\/[^/]+\/pages\/overview$/u,
     { seenAt: null, results: [], handled: [] }, { method: "GET" });
   await fixtureJson(page, "waiting-requests", /\/api\/xmatrix\/spaces\/[^/]+\/norn-requests$/u, { requests: [] });
+  await fixtureJson(page, "page-briefing", /\/api\/xmatrix\/spaces\/[^/]+\/pages\/overview\/briefing$/u, { state: "none" },
+    { method: "POST" });
   await fixtureJson(page, "page-links", /\/api\/xmatrix\/spaces\/[^/]+\/page-links(?:\?.*)?$/u, { links: [] },
     { method: "GET" });
   await fixtureJson(page, "page-agents", /\/api\/xmatrix\/spaces\/[^/]+\/page-links\/agents$/u, { pages: [] });

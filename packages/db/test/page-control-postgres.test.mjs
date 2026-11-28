@@ -92,7 +92,7 @@ async function addSleepingInstance(client, ids) {
 }
 
 async function cleanup(client, ids) {
-  for (const table of ["page_overview_reads", "page_result_marks", "page_results", "page_reads", "page_co_writing",
+  for (const table of ["page_briefings", "page_overview_reads", "page_result_marks", "page_results", "page_reads", "page_co_writing",
     "page_links", "page_unlinks", "page_access", "page_revisions", "pages"]) {
     await client.query(`DELETE FROM data.${table} WHERE space_id=$1`, [ids.space]).catch(() => {});
   }
@@ -286,6 +286,80 @@ integration("pages: what a change resulted in is kept with its revision and make
     const left = await client.query(`SELECT (SELECT count(*) FROM data.page_results WHERE space_id=$1)::int AS results,
       (SELECT count(*) FROM data.page_result_marks WHERE space_id=$1)::int AS marks`, [ids.space]);
     assert.deepEqual(left.rows[0], { results: 0, marks: 0 });
+  } finally {
+    await cleanup(client, ids);
+    await client.end();
+  }
+});
+
+integration("pages: a briefing is written from what changed on the pages its reader may read, and kept by what it was written from", async () => {
+  const { client, ids, pages, owner, member, agent } = await pageTest("page-briefing");
+  try {
+    const call = (method, input) => pages[method]({ spaceId: ids.space, ...input, requestId: crypto.randomUUID() });
+    const ago = (minutes) => new Date(Date.now() - minutes * 60_000).toISOString();
+    const changed = (principal, from = ago(60), to = ago(-1)) => call("briefingChanges", { principal, from, to });
+    assert.deepEqual(await changed(owner), { changes: [], standing: [] }, "nothing changed, nothing to write from");
+
+    const { page: plan } = await call("create", { principal: owner, title: "Plan", body: "# Plan\n\nPlanned\n" });
+    const { page: budget } = await call("create", { principal: owner, parentPageId: plan.pageId, title: "Budget", body: "# Budget\n\n100\n" });
+    await call("edit", { principal: owner, pageId: plan.pageId, baseRevision: 1, body: "# Plan\n\nOn beta\n" });
+    await call("edit", { principal: owner, pageId: plan.pageId, baseRevision: 2, body: "# Plan\n\nOn beta\n\nTwo users\n" });
+    await call("recordSummary", { pageId: plan.pageId, revision: 3, summary: "On beta, two users" });
+    // The page was made two days ago and changed twice within the hour; its child was made within the hour.
+    await client.query("UPDATE data.page_revisions SET created_at=now() - interval '2 days' WHERE space_id=$1 AND page_id=$2 AND revision=1",
+      [ids.space, plan.pageId]);
+
+    // Each page's whole stretch is one change: from the revision before it began to its last, the latest change first.
+    const { changes, standing } = await changed(owner);
+    assert.deepEqual(changes.map((change) => [change.path, change.fromRevision, change.revision, change.before.trim(), change.after.trim()]), [
+      [["Plan"], 1, 3, "# Plan\n\nPlanned", "# Plan\n\nOn beta\n\nTwo users"],
+      [["Plan", "Budget"], 0, 1, "", "# Budget\n\n100"],
+    ]);
+    assert.deepEqual(changes.map((change) => change.summary), ["On beta, two users", null]);
+    assert.ok(Date.parse(changes[0].at) > Date.parse(changes[1].at) - 60_000);
+    assert.deepEqual(standing, [{ path: ["Plan"], summary: "On beta, two users" }], "how the Space stands is its pages' own lines");
+    // A stretch is a stretch of time: the week holds the page's making too, the future holds nothing.
+    assert.deepEqual((await changed(owner, ago(60 * 24 * 3), ago(-1))).changes.map((change) => [change.path.at(-1), change.fromRevision, change.revision]),
+      [["Plan", 0, 3], ["Budget", 0, 1]]);
+    assert.deepEqual((await changed(owner, ago(60 * 24 * 3), ago(60 * 24))).changes.map((change) => [change.fromRevision, change.revision]), [[0, 1]]);
+    for (const [from, to] of [["soon", ago(0)], [ago(0), ago(60)], [ago(60 * 24 * 30), ago(0)]]) {
+      await assert.rejects(changed(owner, from, to), code("invalid_request"));
+    }
+    // A reader is briefed on what they may read, and an Agent Run is briefed on nothing.
+    await call("update", { principal: owner, pageId: budget.pageId, accessMode: "restricted" });
+    assert.deepEqual((await changed(member)).changes.map((change) => change.path), [["Plan"]]);
+    await assert.rejects(changed(agent), code("page_overview_human_only"));
+
+    // It is kept by what it was written from: begun once, written once, and begun again only after it failed.
+    const sourceHash = "a".repeat(64);
+    const stretch = { readerUserId: ids.owner, from: ago(60), to: ago(-60) };
+    const read = (hash = sourceHash, reader = ids.owner) => call("readBriefing", { ...stretch, sourceHash: hash, readerUserId: reader });
+    const briefing = async () => (await read()).briefing;
+    const begin = (staleAfterMs = 60_000, hash = sourceHash) => call("startBriefing", { ...stretch, sourceHash: hash,
+      source: [{ pageId: plan.pageId }], staleAfterMs });
+    assert.deepEqual(await read(), { briefing: null, earlier: null });
+    assert.deepEqual(await begin(), { started: true });
+    assert.deepEqual(await begin(), { started: false }, "one is being written");
+    assert.equal((await briefing()).state, "running");
+    assert.deepEqual(await begin(0), { started: true }, "one a Machine never answered is begun again");
+    assert.deepEqual(await call("recordBriefing", { sourceHash, body: null }), { recorded: true });
+    assert.equal((await briefing()).state, "failed");
+    assert.deepEqual(await begin(), { started: true }, "one that failed is begun again");
+    assert.deepEqual(await call("recordBriefing", { sourceHash, body: { text: "Two users on beta." } }), { recorded: true });
+    assert.deepEqual([(await briefing()).state, (await briefing()).body], ["done", { text: "Two users on beta." }]);
+    assert.deepEqual(await begin(0), { started: false }, "one that was written stays");
+    assert.deepEqual(await call("recordBriefing", { sourceHash, body: { text: "Late." } }), { recorded: false });
+    await assert.rejects(read("nope"), code("invalid_request"));
+    // The stretch moves on and is written again from something else: until then its reader has their last one, and
+    // nobody else has it.
+    const moved = "b".repeat(64);
+    assert.deepEqual((await read()).earlier, null, "what is written needs nothing earlier");
+    assert.deepEqual(await read(moved), { briefing: null, earlier: { body: { text: "Two users on beta." }, source: [{ pageId: plan.pageId }] } });
+    assert.deepEqual((await read(moved, ids.member)).earlier, null);
+    assert.deepEqual(await begin(60_000, moved), { started: true });
+    assert.equal((await read(moved)).earlier.body.text, "Two users on beta.");
+    await call("recordBriefing", { sourceHash: moved, body: { text: "Three users on beta." } });
+    assert.deepEqual((await read(moved)).earlier, null);
   } finally {
     await cleanup(client, ids);
     await client.end();
