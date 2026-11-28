@@ -40,6 +40,9 @@ function record(value: unknown): Record<string, unknown> {
 /** GitHub's own outage, the same class a repository-token mint answers as unavailable. */
 const GITHUB_API_OUTAGE = /^github_api_(?:429|5\d\d)$/u;
 
+/** A rate limit already arrives as 429 (`fetchGitHubJson`), so a 403 left here is about access. */
+const GITHUB_ACCESS_ANSWER = /^github_api_(?:403|404)$/u;
+
 function githubApiOutage(error: unknown): boolean {
   return error instanceof Error && GITHUB_API_OUTAGE.test(error.message);
 }
@@ -61,7 +64,11 @@ async function readSettledCheckVerdict(read: () => Promise<GitHubCommitCheckVerd
       return await read();
     } catch (error) {
       if (!githubApiOutage(error)) {
-        console.error("GitHub check verdict failed", { delivery, error: errorText(error) });
+        // The installation no longer reaches the repository or pull request
+        // (403/404): GitHub's answer about access, which the installation's
+        // owner changes, not a Hub fault. Anything else is ours to look at.
+        (GITHUB_ACCESS_ANSWER.test(errorText(error)) ? console.warn : console.error)(
+          "GitHub check verdict failed", { delivery, error: errorText(error) });
         return undefined;
       }
     }

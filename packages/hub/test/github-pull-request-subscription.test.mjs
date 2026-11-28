@@ -10,6 +10,9 @@ import {
 } from "../src/github-pull-request-subscription.ts";
 import { ServiceUnavailable } from "../src/error-contract.ts";
 import { dispatchProductGitHubWebhook } from "../src/product-github-webhook-authority-adapter.ts";
+import { githubCommitCheckVerdict } from "../src/app-connectors.ts";
+import { capturingConsole } from "./support/capturing-console.mjs";
+import { githubAppEnv, jsonResponse, stubGitHubFetch } from "./support/github-app.mjs";
 
 /**
  * A pull request a Run opens is subscribed to its conversation
@@ -330,20 +333,53 @@ test("a GitHub outage while reading a settled verdict is replayed once, then the
     assert.equal(refused.appended.length, 0, "a refused delivery has not posted the verdict");
     assert.equal(logged.length, 0);
 
-    const missing = harness({ routes: [issueRoute] });
-    let missingReads = 0;
-    missing.dependencies.checkVerdict = async () => {
-      missingReads += 1;
-      throw new Error("github_api_404");
-    };
-    assert.equal((await dispatchProductGitHubWebhook({ env: {}, event: "check_suite", delivery: "d-missing", payload },
-      missing.dependencies)).delivered, 0);
-    assert.equal(missingReads, 1, "a missing pull request is not replayed");
-    assert.equal(missing.appended.length, 0);
-    assert.equal(logged.length, 1);
-    assert.equal(logged[0][1].error, "github_api_404");
+    const broken = harness({ routes: [issueRoute] });
+    broken.dependencies.checkVerdict = async () => { throw new Error("github_installation_token_missing"); };
+    assert.equal((await dispatchProductGitHubWebhook({ env: {}, event: "check_suite", delivery: "d-broken", payload },
+      broken.dependencies)).delivered, 0);
+    assert.equal(logged.length, 1, "a failure that is not GitHub's answer stays a Hub error");
+    assert.equal(logged[0][1].error, "github_installation_token_missing");
   } finally {
     console.error = original;
+  }
+});
+
+test("an installation that lost the repository is GitHub's answer, not a Hub error (XMATRIX-HUB-AJ)", async () => {
+  const payload = { ...base, action: "completed",
+    check_suite: { head_sha: "abcdef1234567", pull_requests: [{ number: 7 }] } };
+  for (const status of [403, 404]) {
+    const missing = harness({ routes: [issueRoute] });
+    let reads = 0;
+    missing.dependencies.checkVerdict = async () => { reads += 1; throw new Error(`github_api_${status}`); };
+    const logged = await capturingConsole(async () => {
+      assert.equal((await dispatchProductGitHubWebhook({ env: {}, event: "check_suite", delivery: "d-missing", payload },
+        missing.dependencies)).delivered, 0);
+    });
+    assert.equal(reads, 1, "an access answer is not replayed");
+    assert.equal(missing.appended.length, 0);
+    assert.equal(logged.error.length, 0);
+    assert.deepEqual(logged.warn.map(([message, detail]) => [message, detail.error]),
+      [["GitHub check verdict failed", `github_api_${status}`]]);
+  }
+});
+
+test("a 403 carrying GitHub's rate-limit evidence is read as the 429 outage it is (XMATRIX-HUB-AJ)", async () => {
+  const env = { ...await githubAppEnv(), GITHUB_API_BASE_URL: "https://api.github.test" };
+  for (const [limited, headers, body] of [
+    [true, { "x-ratelimit-remaining": "0" }, { message: "API rate limit exceeded for installation ID 777." }],
+    [true, { "retry-after": "60" }, { message: "forbidden" }],
+    [true, {}, { message: "You have exceeded a secondary rate limit. Please wait a few minutes before you try again." }],
+    [false, { "x-ratelimit-remaining": "4999" }, { message: "Resource not accessible by integration" }],
+  ]) {
+    const github = stubGitHubFetch(call => call.url.includes("/access_tokens")
+      ? jsonResponse({ token: "ghs_scoped", permissions: { checks: "read", pull_requests: "read" } })
+      : new Response(JSON.stringify(body), { status: 403, headers: { "content-type": "application/json", ...headers } }));
+    try {
+      await assert.rejects(githubCommitCheckVerdict(env, "777", "acme", "app", "abcdef1234567", 7),
+        error => error.message === (limited ? "github_api_429" : "github_api_403"));
+    } finally {
+      github.restore();
+    }
   }
 });
 

@@ -57,7 +57,7 @@ import type { ScheduledStep } from "../postgres-agent-launch-schedule";
 import { machineDaemonCommand } from "../machines";
 import { machineRunLifecycleReport } from "../machine-run-lifecycle-report";
 import { updateAgentLaunch } from "../runtime";
-import { supersededMachineDaemonConnection } from "./runtime-operation-failure";
+import { RuntimeClientOperationError, supersededMachineDaemonConnection } from "./runtime-operation-failure";
 import { assertMachineRegistryCausality } from "./machine-registry-causality";
 import { captureServerErrorDiagnostic } from "../server-error-diagnostic";
 
@@ -223,7 +223,7 @@ export class PostgresMachineDaemonPort implements MachineDaemonSocketBackend {
       const controlId = requiredString(message.controlId, "controlId");
       const requestId = requiredString(message.requestId, "requestId");
       const relayLease = messageRelayLease(message);
-      if (!relayLease) throw new Error("Machine Daemon command lease renewal requires authority");
+      if (!relayLease) throw new RuntimeClientOperationError("machine_command_lease_evidence_required");
       const result = await this.dependencies.daemonCommand({
         ...sessionCommand(session, "renew", message, relayLease),
         controlId,
@@ -242,7 +242,7 @@ export class PostgresMachineDaemonPort implements MachineDaemonSocketBackend {
         const controlId = requiredString(message.controlId, "controlId");
         const requestId = requiredString(message.requestId, "requestId");
         const relayLease = messageRelayLease(message);
-        if (!relayLease) throw new Error("Machine Daemon admission requires authority lease evidence");
+        if (!relayLease) throw new RuntimeClientOperationError("machine_command_lease_evidence_required");
         const result = await this.dependencies.daemonCommand({
           ...sessionCommand(session, "renew", message, relayLease),
           controlId,
@@ -270,25 +270,31 @@ export class PostgresMachineDaemonPort implements MachineDaemonSocketBackend {
     assertMachineRegistryCausality(session, message);
     if (message.type === "machine_harness_action_result" &&
         !session.capabilities.includes(MACHINE_HARNESS_ACTION_CAPABILITY)) {
-      throw new Error("Harness action result does not come from a capable connection");
+      throw new RuntimeClientOperationError("machine_report_unsupported");
     }
     if (message.type === "machine_text_task_result" && !session.capabilities.includes(MACHINE_TEXT_TASK_CAPABILITY)) {
-      throw new Error("Text task result does not come from a capable connection");
+      throw new RuntimeClientOperationError("machine_report_unsupported");
     }
     if (message.type === "machine_sleep_result" && !session.capabilities.includes(MACHINE_SLEEP_CAPABILITY)) {
-      throw new Error("Sleep result does not come from a capable connection");
+      throw new RuntimeClientOperationError("machine_report_unsupported");
     }
     if (message.type === "machine_log_excerpt_result" && !session.capabilities.includes(MACHINE_LOG_EXCERPT_CAPABILITY)) {
-      throw new Error("Log excerpt result does not come from a capable connection");
+      throw new RuntimeClientOperationError("machine_report_unsupported");
     }
     if (message.type === "machine_worktree_action_result" &&
         !session.capabilities.includes(MACHINE_WORKTREE_ACTION_CAPABILITY)) {
-      throw new Error("Worktree action result does not come from a capable connection");
+      throw new RuntimeClientOperationError("machine_report_unsupported");
     }
-    if (message.type === "machine_quota_probe_result" &&
-        (!session.capabilities.includes("machine_quota_probe_v2") ||
-          message.probe?.connectionEpoch !== session.connectionEpoch || message.probe?.requestId !== message.requestId)) {
-      throw new Error("Quota probe result does not match the capable active connection");
+    if (message.type === "machine_quota_probe_result") {
+      if (!session.capabilities.includes("machine_quota_probe_v2") || message.probe?.requestId !== message.requestId) {
+        throw new RuntimeClientOperationError("machine_report_unsupported");
+      }
+      // A probe is bound to the connection that asked for it. One answered
+      // after the daemon reconnected is the daemon's ordinary race, refused
+      // without a Hub error; the refusal drops its kept result (XMATRIX-HUB-AX).
+      if (message.probe?.connectionEpoch !== session.connectionEpoch) {
+        throw new RuntimeClientOperationError("machine_quota_probe_stale");
+      }
     }
     const action = message.type === "unregister"
       ? "unregister"

@@ -27,6 +27,13 @@ export class ConnectorRemedy extends ProviderRequestError {
   }
 }
 
+/** A provider call that outran its time bound, as the connector failure it is: the Hub words it,
+ * it carries no provider data, and it is not an xMatrix fault, so it is never reported as one. */
+export function providerTimeout(error: unknown): ConnectorRemedy | undefined {
+  return error instanceof Error && error.name === "TimeoutError"
+    ? new ConnectorRemedy(504, "the provider did not answer in time") : undefined;
+}
+
 export function providerUrl(base: string, path = ""): URL {
   let url: URL;
   try {

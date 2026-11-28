@@ -583,7 +583,19 @@ test("Machine spawn completion validates the fields its result protocol can echo
       payload: { ...input.payload, identityId: "other-identity" },
     }),
     (error) => error instanceof MachineControlError &&
-      error.code === "machine_command_result_mismatch",
+      error.code === "machine_command_result_mismatch" &&
+      error.reason === "complete.target.identity_id" && error.commandType === "spawn",
+  );
+  const { identityId: _dropped, ...withoutIdentity } = input.payload;
+  await assert.rejects(
+    new PostgresMachineControlRepository(mismatchDb).command({
+      ...input, commandId: "complete-spawn-missing", payload: withoutIdentity }),
+    (error) => error.reason === "complete.target.identity_id.missing" && error.commandType === "spawn",
+  );
+  await assert.rejects(
+    new PostgresMachineControlRepository(mismatchDb).command({
+      ...input, commandId: "complete-spawn-type", eventType: "machine_stop_result" }),
+    (error) => error.reason === "complete.type" && error.commandType === "spawn",
   );
 });
 
@@ -1147,8 +1159,11 @@ test("a sleep result names the issued Run and says whether it slept", async () =
     daemonId: "daemon-1", connectionEpoch: 1, eventType: "machine_sleep_result", payload,
     principal: machinePrincipal() };
   assert.equal((await repository.command(input)).reused, true);
-  for (const patch of [{ runId: "run-2" }, { slept: "yes" }, { reason: "bored" }]) {
+  // A result for the already-settled command says it was a replay, and which check refused it.
+  for (const [patch, reason] of [[{ runId: "run-2" }, "replay.target.run_id"], [{ slept: "yes" }, "replay.sleep"],
+    [{ reason: "bored" }, "replay.sleep"]]) {
     await assert.rejects(repository.command({ ...input, payload: { ...payload, ...patch } }),
-      error => error.code === "machine_command_result_mismatch");
+      error => error.code === "machine_command_result_mismatch" && error.reason === reason &&
+        error.commandType === "sleep");
   }
 });

@@ -15,7 +15,9 @@ import {
 } from "../src/runtime-transport/runtime-operation-failure.ts";
 import { sentryEventMetadata } from "../src/connectors/actions/sentry-event-metadata.ts";
 import { PostgresAgentInstancePort } from "../src/runtime-transport/postgres-agent-instance-port.ts";
-import { ControlError } from "@xmatrix/db";
+import { PostgresHumanPort } from "../src/runtime-transport/postgres-human-port.ts";
+import { messageCall } from "../src/runtime-transport/runtime-messages.ts";
+import { ControlError, MessageAuthorityError } from "@xmatrix/db";
 import { InvalidAuthTokenError } from "../src/auth.ts";
 import { capturingConsole } from "./support/capturing-console.mjs";
 
@@ -105,6 +107,31 @@ test("a lost transaction conflict reaches a socket under its own retryable code"
   assert.doesNotMatch(JSON.stringify(frame), /deadlock/);
 });
 
+test("a message call's database outage is reported once and the socket only warns (XMATRIX-HUB-CH)", async () => {
+  // The acknowledge-message call classifies the outage itself before the socket sees it.
+  let rejection;
+  const classified = await capturingConsole(async () => {
+    rejection = await messageCall("acknowledge-message", async () => {
+      throw new Error("Connection terminated unexpectedly");
+    }).catch(error => error);
+  });
+  assert.ok(rejection instanceof RuntimeAuthorityOperationError);
+  assert.equal(classified.error.length, 0);
+  const reported = classified.warn.find(([message]) => message === "xMatrix server operation failed")?.[1];
+  assert.equal(reported?.event, "postgres.message-authority", "the classification owns the one report");
+  const { frame, logged } = await answered(rejection);
+  assert.equal(frame.failure.retryable, true);
+  assert.equal(frame.failure.diagnosticId, reported.diagnosticId, "the client gets the reported id");
+  assert.equal(logged.error.length, 0, "no second, error-level capture of the same outage");
+  assert.deepEqual(classified.warn.concat(logged.warn).filter(([message]) => message === "xMatrix runtime authority rejection")
+    .map(([, detail]) => [detail.authorityCode, detail.status]), [["postgres_message_authority_unavailable", 503]]);
+  // A decided message rejection was never reported, so the socket still owns its log.
+  const refused = await messageCall("append-message", async () => {
+    throw new MessageAuthorityError("message_exists", 409, "refused");
+  }).catch(error => error);
+  assert.equal(refused.reported, false);
+});
+
 test("a repository rejection on a socket is reported once, under the id its client is given", async () => {
   const { frame, logged } = await answered(new ControlError("forbidden", 403, "principal cannot manage this Space"));
   assert.deepEqual(logged.error.map(([message, detail]) => [message, detail.diagnosticId]),
@@ -141,6 +168,17 @@ test("XMATRIX-HUB-7F: a stale lease logs which fence refused it and on what comm
   const [[, plain]] = unlabelled.logged.warn;
   assert.equal(plain.authorityReason, undefined);
   assert.equal(plain.commandType, undefined);
+});
+
+test("XMATRIX-HUB-7S: a result mismatch logs which check refused it and on what command type", async () => {
+  const mismatch = Object.assign(new ControlError("machine_command_result_mismatch", 409,
+    "Quota result differs from the issued probe"), { reason: "complete.quota_probe", commandType: "quota_probe" });
+  const { frame, logged } = await answered(mismatch);
+  assert.equal(frame.failure.code, "runtime.authority_rejected");
+  const [[, detail]] = logged.error.filter(([message]) => message === "xMatrix runtime authority rejection");
+  assert.deepEqual([detail.authorityCode, detail.authorityReason, detail.commandType],
+    ["machine_command_result_mismatch", "complete.quota_probe", "quota_probe"]);
+  assert.doesNotMatch(JSON.stringify(frame), /complete\.quota_probe/, "the labels stay in the Hub's log");
 });
 
 test("HUB-7F lease timing is logged once, bounded and absent from the socket reply", async () => {
@@ -299,4 +337,23 @@ test("a credential check that fails for another reason stays a reported session 
   assert.deepEqual(logged.warn, []);
   assert.equal(output[0].failure.code, "runtime.session_failed");
   assert.equal(output[0].message, "Agent session request could not be completed");
+});
+
+test("XMATRIX-HUB-8R: focusing a Channel that is gone answers channel_not_found without a Hub error", async () => {
+  const port = new PostgresHumanPort({
+    authenticate: async () => { throw new Error("unused"); },
+    readHistory: () => messageCall("channel-history", async () => {
+      throw new MessageAuthorityError("channel_not_found", 404, "Channel not found");
+    }),
+  });
+  const output = [];
+  const sockets = new RuntimeSocketState("test", (requestId, message, failure) => ({ requestId, message, failure }), () => {});
+  const logged = await capturingConsole(() => sockets.answerOperation(
+    { send: (value) => output.push(JSON.parse(value)) }, "request-1", "Could not open this Channel",
+    () => port.focusChannel({ user: { id: "user-1" } }, { channelId: "deleted-channel", historyLimit: 30 })));
+  assert.equal(output.length, 1);
+  assert.deepEqual([output[0].failure.code, output[0].failure.retryable], ["channel_not_found", false]);
+  assert.equal(logged.error.length, 0, "a deleted Channel is the caller's fact, not a Hub error");
+  assert.deepEqual(logged.warn.map(([message, detail]) => [message, detail.authorityCode, detail.operation, detail.status]),
+    [["xMatrix runtime authority rejection", "channel_not_found", "channel-history", 404]]);
 });

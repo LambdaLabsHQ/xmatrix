@@ -1,7 +1,11 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 
+import { MessageAuthorityError } from "@xmatrix/db";
 import { appendNoticeWithReplyFallback, stalledTurnNotice } from "../src/runtime-transport/agent-stalled-turn-notice.ts";
+import { messageCall } from "../src/runtime-transport/runtime-messages.ts";
+import { RuntimeAuthorityOperationError } from "../src/runtime-transport/runtime-operation-failure.ts";
+import { capturingConsole } from "./support/capturing-console.mjs";
 
 const base = { channelId: "ch-1", instanceId: "ch-1:3", address: "@deepseek:3", now: 1_000_000 + 6 * 60_000 };
 const running = (issue) => ({ status: "running", activeChannelId: "ch-1", activeMessageId: "m-1", ...(issue ? { issue } : {}) });
@@ -47,4 +51,23 @@ test("only a refused reply target falls back; another failure still fails the no
     throw failure;
   }, "m-1", error => error?.code === "invalid_reply_target"), error => error === failure);
   assert.deepEqual(seen, ["m-1"]);
+});
+
+test("XMATRIX-HUB-D4: a refused reply target that falls back is not reported as a Hub error", async () => {
+  const seen = [];
+  const logged = await capturingConsole(() => appendNoticeWithReplyFallback(
+    (replyToMessageId) => messageCall("append-message", async () => {
+      seen.push(replyToMessageId);
+      if (replyToMessageId) throw new MessageAuthorityError("invalid_reply_target", 400, "Reply target is not available");
+      return { sequence: 1 };
+    }),
+    "m-1",
+    // The predicate the Agent Instance port gives it.
+    (error) => error instanceof RuntimeAuthorityOperationError && error.status === 400 &&
+      error.authorityCode === "invalid_reply_target",
+  ));
+  assert.deepEqual(seen, ["m-1", undefined]);
+  assert.equal(logged.error.length, 0, "the notice was said at the top level; nothing failed");
+  assert.deepEqual(logged.warn.map(([message, detail]) => [message, detail.authorityCode, detail.status]),
+    [["xMatrix runtime authority rejection", "invalid_reply_target", 400]]);
 });

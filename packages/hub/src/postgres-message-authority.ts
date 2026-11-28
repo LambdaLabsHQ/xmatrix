@@ -350,6 +350,13 @@ export function postgresMessageFailure(error: unknown): {
   body: { error: string; code: string; retryable: boolean };
   /** A transient outage or lost conflict, answered as a retryable 503 with `Retry-After`, rather than a decided rejection. */
   outage: boolean;
+  /**
+   * This classification already reported the failure, with its database
+   * evidence, under `diagnosticId` when it has one. A boundary that carries
+   * it on (a runtime socket) must not report it a second time (XMATRIX-HUB-CH).
+   */
+  reported: boolean;
+  diagnosticId?: string;
 } {
   // Every message operation first resolves its Channel through Space control,
   // which answers an unknown Channel with a 404 of its own. That is the
@@ -358,18 +365,18 @@ export function postgresMessageFailure(error: unknown): {
   if (error instanceof MessageAuthorityError || error instanceof ContentControlError ||
       (error instanceof SpaceControlError && (error.status < 500 || error.retryable))) {
     return { status: error.status, body: { error: error.message, code: error.code, retryable: error.retryable },
-      outage: error.retryable && error.status === 503 };
+      outage: error.retryable && error.status === 503, reported: false };
   }
   if (postgresTransactionConflict(error)) {
     reportPostgresConflict(error);
-    return { status: 503, outage: true, body: { ...TRANSACTION_CONFLICT, retryable: true } };
+    return { status: 503, outage: true, reported: true, body: { ...TRANSACTION_CONFLICT, retryable: true } };
   }
-  captureServerErrorDiagnostic("postgres.message-authority", error);
+  const { diagnosticId } = captureServerErrorDiagnostic("postgres.message-authority", error);
   const outage = retryablePostgresFailure(error);
   return outage
-    ? { status: 503, outage, body: { error: "PostgreSQL message authority is unavailable",
+    ? { status: 503, outage, reported: true, diagnosticId, body: { error: "PostgreSQL message authority is unavailable",
       code: "postgres_message_authority_unavailable", retryable: true } }
-    : { status: 500, outage, body: { error: "PostgreSQL message request failed",
+    : { status: 500, outage, reported: true, diagnosticId, body: { error: "PostgreSQL message request failed",
       code: "postgres_message_authority_internal_error", retryable: false } };
 }
 
