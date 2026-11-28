@@ -2,7 +2,7 @@
 
 import { Fragment, type ReactNode } from "react";
 import {
-  CircleCheck, CircleX, Eye, GitMerge, GitPullRequest, GitPullRequestClosed, MessageSquare,
+  CircleCheck, CircleDot, CircleX, Eye, GitMerge, GitPullRequest, GitPullRequestClosed, MessageSquare,
   type LucideIcon,
 } from "lucide-react";
 
@@ -10,7 +10,7 @@ import { cn } from "@/lib/utils";
 import { statusInkClass, type StatusTone } from "@/components/ui/status-tone";
 import { formatMessageDateTime, formatMessageTimestamp } from "./channel-history";
 import { RichMessageContent } from "./workspace-shell-rich-message";
-import { timelineItemActivity, timelineItemGitHubFact } from "./conversation-activity-rows";
+import { timelineItemActivity, timelineItemGitHubFact, timelineItemWorkflowRun } from "./conversation-activity-rows";
 import type { TimelineItem } from "./workspace-shell-message-model";
 import type { GitHubPullRequestFact } from "@xmatrix/protocol";
 
@@ -129,7 +129,10 @@ function SlipHead({ icon: Icon, tone, children, time, passed }: {
  * its steps `opened by claude:1 · CI passed · merged`. A stretch of several
  * messages puts its latest time on its entry when that is not the header's.
  */
-export function PullRequestSlip({ lines }: { lines: NonNullable<TimelineItem["pullRequests"]> }) {
+export function PullRequestSlip({ lines, runs = [] }: {
+  lines: NonNullable<TimelineItem["pullRequests"]>; runs?: readonly TimelineItem[];
+}) {
+  const entries = lines.length + runs.length;
   return (
     <div className="app-connector-receipt" data-pull-requests={lines.map((line) => `#${line.ref.number}`).join(" ")}>
       {lines.map(({ ref, items, title }) => {
@@ -142,7 +145,7 @@ export function PullRequestSlip({ lines }: { lines: NonNullable<TimelineItem["pu
         const last = items[items.length - 1]!;
         // The message's header already says when the stretch began; an entry says its time only
         // when the slip holds several pull requests, or when it moved on to a later minute.
-        const time = lines.length > 1
+        const time = entries > 1
           || formatMessageTimestamp(last.sentAt) !== formatMessageTimestamp(items[0]!.sentAt) ? last.sentAt : undefined;
         return (
           <div key={`${ref.repository}#${ref.number}`} className="app-connector-receipt-entry" data-pull-request={`#${ref.number}`}>
@@ -166,6 +169,30 @@ export function PullRequestSlip({ lines }: { lines: NonNullable<TimelineItem["pu
           </div>
         );
       })}
+      {runs.map((item) => <WorkflowRunEntry key={item.id} item={item} timed={entries > 1} />)}
+    </div>
+  );
+}
+
+/**
+ * A followed workflow run's verdict as one entry of GitHub's slip: its mark,
+ * then its name linked to the run. The repository is in the link's tooltip.
+ */
+function WorkflowRunEntry({ item, timed }: { item: TimelineItem; timed: boolean }) {
+  const run = timelineItemWorkflowRun(item);
+  if (!run) return null;
+  const passed = run.verdict === "passed";
+  const failed = run.verdict === "failed";
+  return (
+    <div id={entryAnchorId(item)} className="app-connector-receipt-entry" data-workflow-run={run.verdict}>
+      <SlipHead icon={passed ? CircleCheck : failed ? CircleX : CircleDot} tone={failed ? "alert" : passed ? "settled" : "secondary"}
+        passed={passed} {...(timed ? { time: item.sentAt } : {})}>
+        <ExternalLink url={run.url} label={`${run.repository}: ${run.name}${run.number ? ` #${run.number}` : ""}`}>
+          {run.name}
+        </ExternalLink>
+        {run.number && <> <span className="font-normal text-muted-foreground">#{run.number}</span></>}
+        {!passed && <> <span className={cn("font-normal", failed ? statusInkClass("alert") : "text-muted-foreground")}>{run.verdict}</span></>}
+      </SlipHead>
     </div>
   );
 }

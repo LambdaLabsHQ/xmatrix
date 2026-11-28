@@ -2730,7 +2730,7 @@ export const MessageRow = memo(function MessageRow({
   ) : eventCard ? (
     <EventCard card={eventCard} spaceId={channel?.spaceId ?? null} token={token} userId={currentUserIdentityId.replace(/^user:/, "")} />
   ) : message.pullRequests ? (
-    <PullRequestSlip lines={message.pullRequests} />
+    <PullRequestSlip lines={message.pullRequests} runs={message.workflowRuns} />
   ) : githubFact ? (
     <GitHubWordsSlip fact={githubFact} />
   ) : connectorReceipt ? (
