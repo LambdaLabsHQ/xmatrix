@@ -39,37 +39,52 @@ export function overviewLists(overview: PageOverview): OverviewLists {
   return lists;
 }
 
-/** A page that changed in the week, as the Overview lists it. */
+/** One of the reader's own days, as a stretch of time: midnight to midnight where they are. */
+export interface OverviewDay {
+  /** The day's date where the reader is, `2026-11-28`. */
+  key: string;
+  /** 0 is today, 1 yesterday. */
+  daysAgo: number;
+  from: string;
+  to: string;
+}
+
+/**
+ * The reader's last days, today first. Each is briefed on its own: what changed in it is written as one
+ * report, whenever it is asked for (docs/design/pages-overview.md §2).
+ */
+export function overviewDays(now: Date, count = 7): OverviewDay[] {
+  return Array.from({ length: count }, (_, daysAgo) => {
+    const from = new Date(now.getFullYear(), now.getMonth(), now.getDate() - daysAgo);
+    const to = new Date(now.getFullYear(), now.getMonth(), now.getDate() - daysAgo + 1);
+    const two = (value: number) => String(value).padStart(2, "0");
+    return { key: `${from.getFullYear()}-${two(from.getMonth() + 1)}-${two(from.getDate())}`, daysAgo,
+      from: from.toISOString(), to: to.toISOString() };
+  });
+}
+
+/** A page that changed in the week, as the Overview counts it. */
 export interface OverviewChange<Page> {
   page: Page;
   /** When it last changed. */
   at: string;
-  /** The day it last changed, in the reader's own days: 0 is today, 1 yesterday. */
-  daysAgo: number;
-  /** What that change resulted in, where the Hub kept it. The page's own line says how it stands otherwise. */
-  result: PageResult | null;
   /** It changed after the reader last looked at the Overview. */
   fresh: boolean;
 }
 
 /**
- * What changed: every page whose head moved within the week, the newest first. This is what the
- * Overview is for, and it needs nothing kept for it: a page says when it changed and, in its one line,
- * how it stands now. A result says more where the Hub has one for the page's head; a problem is listed
- * on its own until it is handled, so it is not the page's line here.
+ * The pages whose head moved within the week, the newest first: how many changed since the reader last
+ * looked, and how far they have seen once they leave. What the changes come to is told by the day's
+ * briefing, which the Hub writes from the changes themselves.
  */
-export function overviewChanges<Page extends { pageId: string; headRevision: number; updatedAt: string }>(pages: readonly Page[],
-  overview: PageOverview, now: Date): OverviewChange<Page>[] {
+export function overviewChanges<Page extends { updatedAt: string }>(pages: readonly Page[], overview: Pick<PageOverview, "seenAt">,
+  now: Date): OverviewChange<Page>[] {
   const from = now.getTime() - WEEK_MS;
-  const midnight = new Date(now.getFullYear(), now.getMonth(), now.getDate()).getTime();
   const seen = overview.seenAt ? Date.parse(overview.seenAt) : Number.NEGATIVE_INFINITY;
-  const results = new Map(overview.results.filter((result) => result.kind !== "problem").map((result) => [resultKey(result), result]));
   const changes: OverviewChange<Page>[] = [];
   for (const page of pages) {
     const time = Date.parse(page.updatedAt);
-    if (!(time > from)) continue;
-    changes.push({ page, at: page.updatedAt, daysAgo: time >= midnight ? 0 : Math.ceil((midnight - time) / DAY_MS),
-      result: results.get(resultKey({ pageId: page.pageId, revision: page.headRevision })) ?? null, fresh: time > seen });
+    if (time > from) changes.push({ page, at: page.updatedAt, fresh: time > seen });
   }
   return changes.sort((a, b) => Date.parse(b.at) - Date.parse(a.at));
 }

@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { Client } from "pg";
 import * as db from "@xmatrix/db";
 import * as protocol from "@xmatrix/protocol";
 import { retryablePostgresFailure } from "../../src/postgres-error-classification.ts";
@@ -47,3 +48,16 @@ export const onlineTextTaskDaemons = { ...db, PostgresMachineControlRepository: 
   async getDaemon() { return { daemon: { id: "daemon", email: "machine@example.test", status: "online",
     capabilities: [protocol.MACHINE_TEXT_TASK_CAPABILITY] } }; }
 } };
+
+/** Runs `work` on the test database inside one transaction, undone when it ends. */
+export async function inUndoneTransaction(connectionString, work) {
+  const client = new Client({ connectionString });
+  await client.connect();
+  try {
+    await client.query("BEGIN");
+    return await work(client);
+  } finally {
+    await client.query("ROLLBACK").catch(() => {});
+    await client.end();
+  }
+}

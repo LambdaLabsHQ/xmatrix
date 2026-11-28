@@ -2,32 +2,35 @@ const assert = require("node:assert/strict");
 const test = require("node:test");
 require("../dashboard/typescript-require.cjs").installTypeScriptRequire();
 
-const { overviewAttentionKey, overviewChanges, overviewKept, overviewLists, overviewNeeds, overviewNeedsByAge, overviewSeenThrough,
-  overviewTreeKey, overviewWaits, resultAgent, resultKey } = require("./page-overview-model.ts");
+const { overviewAttentionKey, overviewChanges, overviewDays, overviewKept, overviewLists, overviewNeeds, overviewNeedsByAge,
+  overviewSeenThrough, overviewTreeKey, overviewWaits, resultAgent, resultKey } = require("./page-overview-model.ts");
 
 const now = new Date(2026, 10, 28, 22, 0, 0);
 const at = (hoursAgo) => new Date(now.getTime() - hoursAgo * 3_600_000).toISOString();
 const result = (pageId, revision, kind, hoursAgo) => ({ pageId, title: pageId, revision, kind, text: `${kind} ${revision}`,
   block: null, createdAt: at(hoursAgo), authors: [], conversationIds: [] });
 
-test("what changed is every page whose head moved within the week, the newest first, by the reader's own days", () => {
-  const page = (pageId, hoursAgo, headRevision = 3) => ({ pageId, headRevision, updatedAt: at(hoursAgo) });
-  // 22:00 on the 28th: 1 h ago is today, 23 h ago is yesterday 23:00, 30 h ago yesterday 16:00, 50 h ago the day before.
-  const pages = [page("old", 24 * 8), page("yesterday", 30), page("today", 1), page("late-yesterday", 23), page("two-days", 50),
-    page("edge", 24 * 7 - 1)];
-  const overview = { seenAt: at(25), results: [result("today", 3, "shipped", 1), result("today", 2, "fixed", 5),
-    result("yesterday", 3, "problem", 30), result("two-days", 2, "decided", 60)], handled: [] };
-  const changes = overviewChanges(pages, overview, now);
-  assert.deepEqual(changes.map((change) => change.page.pageId), ["today", "late-yesterday", "yesterday", "two-days", "edge"],
-    "a page that last changed more than a week ago is not listed");
-  assert.deepEqual(changes.map((change) => change.daysAgo), [0, 1, 1, 2, 7]);
-  assert.deepEqual(changes.map((change) => change.fresh), [true, true, false, false, false], "fresh is after the reader last looked");
-  assert.deepEqual(changes.map((change) => change.result && resultKey(change.result)), ["today:3", null, null, null, null],
-    "a result is the page's line only when it is for its head, and a problem never is: it is listed on its own");
+test("the pages that changed are those whose head moved within the week, the newest first", () => {
+  const page = (pageId, hoursAgo) => ({ pageId, updatedAt: at(hoursAgo) });
+  const pages = [page("old", 24 * 8), page("yesterday", 30), page("today", 1), page("late-yesterday", 23), page("edge", 24 * 7 - 1)];
+  const changes = overviewChanges(pages, { seenAt: at(25) }, now);
+  assert.deepEqual(changes.map((change) => change.page.pageId), ["today", "late-yesterday", "yesterday", "edge"],
+    "a page that last changed more than a week ago is not counted");
+  assert.deepEqual(changes.map((change) => change.fresh), [true, true, false, false], "fresh is after the reader last looked");
   assert.equal(changes[0].at, at(1));
-  assert.deepEqual(overviewChanges(pages, { ...overview, seenAt: null }, now).map((change) => change.fresh), [true, true, true, true, true],
+  assert.deepEqual(overviewChanges(pages, { seenAt: null }, now).map((change) => change.fresh), [true, true, true, true],
     "before their first look everything is");
-  assert.deepEqual(overviewChanges([], overview, now), []);
+  assert.deepEqual(overviewChanges([], { seenAt: null }, now), []);
+});
+
+test("the reader's days are stretches from midnight to midnight where they are, today first", () => {
+  const days = overviewDays(now, 3);
+  assert.deepEqual(days.map((day) => [day.key, day.daysAgo]), [["2026-11-28", 0], ["2026-11-27", 1], ["2026-11-26", 2]]);
+  assert.deepEqual([days[0].from, days[0].to], [new Date(2026, 10, 28).toISOString(), new Date(2026, 10, 29).toISOString()]);
+  assert.equal(days[1].to, days[0].from, "one day ends where the next begins");
+  // A month's first day follows the month before it.
+  assert.deepEqual(overviewDays(new Date(2026, 11, 1, 9), 2).map((day) => day.key), ["2026-12-01", "2026-11-30"]);
+  assert.equal(overviewDays(now).length, 7);
 });
 
 test("a problem waits until it is handled, whenever in the week it came", () => {

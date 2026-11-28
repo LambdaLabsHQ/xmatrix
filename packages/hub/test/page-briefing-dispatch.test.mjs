@@ -1,16 +1,13 @@
 import assert from "node:assert/strict";
-import { Client } from "pg";
 import * as db from "@xmatrix/db";
 
 import { connectionString, integration, savepointDatabase } from "../../db/test/postgres-database.fixture.mjs";
 import { loadCommonJsSourceModule } from "./support/commonjs-source-module.mjs";
-import { loadTextTaskMachines, onlineTextTaskDaemons, seedTextTaskSpace, textTaskImports } from "./support/text-task-fixture.mjs";
+import { inUndoneTransaction, loadTextTaskMachines, onlineTextTaskDaemons, seedTextTaskSpace,
+  textTaskImports } from "./support/text-task-fixture.mjs";
 
-integration("a briefing is written once for what its reader may read, on a Machine whose owner may read the same", async () => {
-  const client = new Client({ connectionString });
-  await client.connect();
-  try {
-    await client.query("BEGIN");
+integration("a briefing is written once for what its reader may read, on a Machine whose owner may read the same", () =>
+  inUndoneTransaction(connectionString, async (client) => {
     const spaceId = `briefing-${crypto.randomUUID()}`;
     const owner = { kind: "user", id: `${spaceId}-owner` };
     const member = { kind: "user", id: `${spaceId}-member` };
@@ -100,8 +97,4 @@ integration("a briefing is written once for what its reader may read, on a Machi
     // A stretch in which nothing changed has no briefing, whatever happened outside it.
     assert.deepEqual(await ask(owner, { from: new Date(Date.now() - 3 * 86_400_000).toISOString(),
       to: new Date(Date.now() - 2 * 86_400_000).toISOString(), offsetMinutes: 0 }), { state: "none" });
-  } finally {
-    await client.query("ROLLBACK").catch(() => {});
-    await client.end();
-  }
-});
+  }));
