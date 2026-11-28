@@ -2,33 +2,10 @@ import assert from "node:assert/strict";
 import { Client } from "pg";
 import * as db from "@xmatrix/db";
 import * as protocol from "@xmatrix/protocol";
-import { retryablePostgresFailure } from "../src/postgres-error-classification.ts";
 
 import { connectionString, integration, savepointDatabase } from "../../db/test/postgres-database.fixture.mjs";
 import { loadCommonJsSourceModule } from "./support/commonjs-source-module.mjs";
-
-/** text-task-machines.ts's imports over one test database: the Space's Agents are `targets()`, in
- *  selection order, and every task it issues lands in `commands`. */
-function textTaskImports(database, { targets, commands, issue = () => {}, xmatrixDb = db }) {
-  return name => {
-    if (name === "@xmatrix/protocol") return protocol;
-    if (name === "@xmatrix/db") return xmatrixDb;
-    if (name === "./postgres-authority-fleet") return {
-      createPostgresAuthorityDatabase: () => database,
-      createPostgresAuthorityFleet: () => ({ directoryDatabase: database }),
-    };
-    if (name === "./agent-routing-quota-refresh") return { registrationQuotaProbeTargetReader: () => async () => targets() };
-    if (name === "./machines") return { machineDatabase: () => database,
-      machineDaemonCommand: async (_env, command) => { commands.push(command); await issue(command); } };
-    if (name === "./postgres-error-classification") return { retryablePostgresFailure };
-    if (name === "./postgres-authority-http") return { POSTGRES_AUTHORITY_TIMEOUTS: {} };
-    if (name === "./postgres-message-database-policy") return { POSTGRES_MESSAGE_CONNECT_TIMEOUT_MS: 1000 };
-    assert.fail(`unexpected import: ${name}`);
-  };
-}
-
-const loadTextTaskMachines = resolve =>
-  loadCommonJsSourceModule(new URL("../src/text-task-machines.ts", import.meta.url), resolve);
+import { loadTextTaskMachines, onlineTextTaskDaemons, seedTextTaskSpace, textTaskImports } from "./support/text-task-fixture.mjs";
 
 integration("a page summary sends text only to a Machine whose owner currently reads that page", async () => {
   const client = new Client({ connectionString });
@@ -39,16 +16,7 @@ integration("a page summary sends text only to a Machine whose owner currently r
     const owner = { kind: "user", id: `${spaceId}-owner` };
     const member = { kind: "user", id: `${spaceId}-member` };
     const outsider = { kind: "user", id: `${spaceId}-outsider` };
-    await client.query(`INSERT INTO control.postgres_shards (shard_id,state,capacity_class,created_at,updated_at)
-      VALUES ('shard-0','active','test',now(),now()) ON CONFLICT DO NOTHING`);
-    await client.query(`INSERT INTO control.space_placement
-      (space_id,shard_id,placement_epoch,state,plan_class,created_at,updated_at)
-      VALUES ($1,'shard-0',1,'active','test',now(),now())`, [spaceId]);
-    await client.query(`INSERT INTO data.spaces
-      (space_id,owner_user_id,name,search_rank_sequence,version,metadata_json,created_at,updated_at)
-      VALUES ($1,$2,'Summary test',$1,1,'{}',now(),now())`, [spaceId, owner.id]);
-    await client.query(`INSERT INTO data.space_members (space_id,user_id,role,version,created_at,updated_at)
-      VALUES ($1,$2,'owner',1,now(),now()),($1,$3,'member',1,now(),now())`, [spaceId, owner.id, member.id]);
+    await seedTextTaskSpace(client, { spaceId, owner, member, name: "Summary test" });
     let unavailable = false, readAttempts = 0;
     let readFailures = [];
     const database = savepointDatabase(client, text => text, context => {
@@ -76,10 +44,7 @@ integration("a page summary sends text only to a Machine whose owner currently r
         return candidates.map(candidate => ({ ownerUserId: candidate.id, machineId: candidate.id, hostId: "host",
           harness: "claude" }));
       },
-      xmatrixDb: { ...db, PostgresMachineControlRepository: class {
-        async getDaemon() { return { daemon: { id: "daemon", email: "machine@example.test", status: "online",
-          capabilities: [protocol.MACHINE_TEXT_TASK_CAPABILITY] } }; }
-      } } });
+      xmatrixDb: onlineTextTaskDaemons });
     const machines = await loadTextTaskMachines(resolve);
     const { startPageSummary } = await loadCommonJsSourceModule(new URL("../src/page-summary.ts", import.meta.url),
       name => name === "./text-task-machines" ? machines : resolve(name));

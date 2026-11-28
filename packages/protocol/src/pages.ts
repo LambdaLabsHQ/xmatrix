@@ -232,6 +232,28 @@ export interface PageOverview {
   handled: Array<{ pageId: string; revision: number; conversationId: string | null; at: string }>;
 }
 
+/**
+ * What changed in a Space over a stretch of time, written for whoever runs it as a chief of staff would
+ * report it: the writer's own words and shape, not a form.
+ */
+export interface PageBriefing {
+  /** Markdown as its writer shaped it. A page it draws on is named by its reference (`page:<id>`). */
+  text: string;
+  /** The pages whose changes it was written from, the most recently changed first. */
+  pages: PageBriefingPage[];
+}
+
+export interface PageBriefingPage { pageId: string; title: string; at: string }
+
+/**
+ * A briefing as far as it has come: `none` when nothing changed in the stretch; `writing` while a Machine
+ * writes it; `written`; `unwritten` when something changed and no Machine can write of it now. While a
+ * stretch that moved on is written again, `earlier` is the reader's last briefing of it.
+ */
+export type PageBriefingRead = { state: "none" }
+  | { state: "writing" | "unwritten"; pages: PageBriefingPage[]; earlier?: PageBriefing }
+  | { state: "written"; briefing: PageBriefing };
+
 export interface PageChanges {
   pageId: string;
   since: number;

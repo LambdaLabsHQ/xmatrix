@@ -270,7 +270,7 @@ export {
   pagePositionBetween, pageTitle, PostgresPageRepository, renamedPageBody, UNNAMED_PAGE,
 } from "./page-control.js";
 export type {
-  PageActor, PageAuthor, PageCommit, PageDocument, PageLink, PagePrincipal, PageRevision,
+  PageActor, PageAuthor, PageBriefingChange, PageBriefingStanding, PageCommit, PageDocument, PageLink, PagePrincipal, PageRevision,
   PageSummary, PublicPage,
 } from "./page-control.js";
 export {

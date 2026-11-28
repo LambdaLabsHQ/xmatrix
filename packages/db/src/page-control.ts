@@ -70,6 +70,33 @@ const MAX_RECENT_CHANGES = 10;
 const RECENT_CHANGE_SPARES = 4;
 /** The Overview reads this far back, and at most this many results. */
 const OVERVIEW_DAYS = 7;
+/** The most pages one briefing is written from: the most recently changed. */
+const MAX_BRIEFING_PAGES = 200;
+
+/** One page's change over a stretch of time, as a briefing's writer is shown it. */
+export interface PageBriefingChange {
+  pageId: string;
+  /** The page's ancestors' names and its own, from the root down. */
+  path: string[];
+  /** How the page stands now, in its own line. */
+  summary: string | null;
+  /** The revision before the stretch began; 0 when the page was made in it. */
+  fromRevision: number;
+  /** The last revision in the stretch, and when it was made. */
+  revision: number;
+  at: string;
+  /** The page's text before the stretch and at its end. */
+  before: string;
+  after: string;
+}
+
+/** How a page stands now, in its own line: the big picture a briefing's writer reads the changes against. */
+export interface PageBriefingStanding { path: string[]; summary: string }
+
+function briefingHash(hash: string): string {
+  if (!/^[0-9a-f]{64}$/u.test(hash)) throw new PageControlError("invalid_request", 400, "sourceHash is invalid");
+  return hash;
+}
 const MAX_OVERVIEW_RESULTS = 500;
 const MAX_LINKS = 500;
 /**
@@ -1621,6 +1648,128 @@ export class PostgresPageRepository {
         values: [spaceId, actor.userId, pageId, input.revision, conversationId], maxRows: 1 });
       if (!marked.length) throw new PageControlError("page_result_not_found", 404);
       return { handled: true };
+    });
+  }
+
+  /**
+   * What changed over a stretch of time on the pages a person may read, the most recently changed first: for
+   * each page, its text before the stretch and at the stretch's end. A briefing for them is written from this.
+   * The stretch lies within the week the Overview covers.
+   */
+  async briefingChanges(input: { requestId: string; spaceId: string; principal: PagePrincipal; from: string; to: string }):
+    Promise<{ changes: PageBriefingChange[]; standing: PageBriefingStanding[] }> {
+    const spaceId = bounded(input.spaceId, "spaceId");
+    if (input.principal.kind !== "user") throw new PageControlError("page_overview_human_only", 403);
+    const from = Date.parse(input.from), to = Date.parse(input.to);
+    if (!Number.isFinite(from) || !Number.isFinite(to) || !(from < to) || to - from > (OVERVIEW_DAYS + 1) * 86_400_000) {
+      throw new PageControlError("invalid_request", 400, "the stretch of time is invalid");
+    }
+    return this.readInSpace(bounded(input.requestId, "requestId"), "page.briefing.changes", spaceId, async (tx) => {
+      const actor = await pageActor(tx, spaceId, input.principal, false);
+      const tree = new Map((await this.accessibleTree(tx, spaceId, actor)).map((row) => [row.page_id, row]));
+      if (tree.size === 0) return { changes: [], standing: [] };
+      const spans = await tx.query<QueryResultRow & { page_id: string; first: string; last: string; at: Date | string }>({
+        name: "page_briefing_spans_v1",
+        text: `SELECT page_id, min(revision)::text AS first, max(revision)::text AS last, max(created_at) AS at
+          FROM data.page_revisions
+          WHERE space_id=$1 AND page_id=ANY($2::text[]) AND created_at >= $3 AND created_at < $4
+            AND created_at > now() - make_interval(days => $5)
+          GROUP BY page_id ORDER BY max(created_at) DESC, page_id LIMIT ${MAX_BRIEFING_PAGES}`,
+        values: [spaceId, [...tree.keys()], new Date(from).toISOString(), new Date(to).toISOString(), OVERVIEW_DAYS + 1],
+        maxRows: MAX_BRIEFING_PAGES });
+      if (spans.length === 0) return { changes: [], standing: [] };
+      // Both ends of every stretch in one read: the revision before it began, and its last.
+      const ends = spans.flatMap((span) => [[span.page_id, Number(span.first) - 1], [span.page_id, Number(span.last)]] as const)
+        .filter(([, revision]) => revision >= 1);
+      const bodies = await tx.query<QueryResultRow & { page_id: string; revision: string; body: string | null }>({
+        name: "page_briefing_bodies_v1",
+        text: `SELECT v.page_id, v.revision::text, v.body FROM data.page_revisions v
+          JOIN unnest($2::text[], $3::bigint[]) AS wanted(page_id, revision)
+            ON wanted.page_id=v.page_id AND wanted.revision=v.revision
+          WHERE v.space_id=$1 LIMIT ${MAX_BRIEFING_PAGES * 2}`,
+        values: [spaceId, ends.map(([pageId]) => pageId), ends.map(([, revision]) => revision)], maxRows: MAX_BRIEFING_PAGES * 2 });
+      const body = new Map(bodies.map((row) => [`${row.page_id}:${row.revision}`, row.body ?? ""]));
+      const path = (pageId: string): string[] => {
+        const titles: string[] = [];
+        for (let row = tree.get(pageId), depth = 0; row && depth < 64;
+          row = row.parent_page_id ? tree.get(row.parent_page_id) : undefined, depth++) titles.unshift(row.title ?? UNNAMED_PAGE);
+        return titles;
+      };
+      const changes = spans.map((span) => {
+        const fromRevision = Number(span.first) - 1, revision = Number(span.last);
+        const before = body.get(`${span.page_id}:${fromRevision}`) ?? "";
+        return { pageId: span.page_id, path: path(span.page_id), summary: tree.get(span.page_id)?.summary ?? null,
+          fromRevision, revision, at: iso(span.at), before: fromRevision === 1 ? canonicalPageMarkdown(before) : before,
+          after: body.get(`${span.page_id}:${revision}`) ?? "" };
+      });
+      // How the Space stands, page by page in the tree's order: what the changes are read against.
+      const standing = [...tree.values()].flatMap((row) => row.summary ? [{ path: path(row.page_id), summary: row.summary }] : []);
+      return { changes, standing };
+    });
+  }
+
+  /**
+   * A briefing by what it was written from, as far as it has come (null when none was begun), and with it
+   * the last one written for this reader of the same stretch of time from something else: what they are
+   * shown while a stretch that moved on is written again.
+   */
+  async readBriefing(input: { requestId: string; spaceId: string; sourceHash: string; readerUserId: string; from: string;
+    to: string }): Promise<{ briefing: { state: "running" | "done" | "failed"; body: unknown; startedAt: string } | null;
+      earlier: { body: unknown; source: unknown } | null }> {
+    const spaceId = bounded(input.spaceId, "spaceId");
+    const readerUserId = bounded(input.readerUserId, "readerUserId");
+    return this.readInSpace(bounded(input.requestId, "requestId"), "page.briefing.read", spaceId, async (tx) => {
+      const sourceHash = briefingHash(input.sourceHash);
+      const [row] = await tx.query<QueryResultRow & { state: "running" | "done" | "failed"; body_json: unknown;
+        started_at: Date | string }>({ name: "page_briefing_read_v1",
+        text: "SELECT state,body_json,started_at FROM data.page_briefings WHERE space_id=$1 AND source_hash=$2",
+        values: [spaceId, sourceHash], maxRows: 1 });
+      const [earlier] = row?.state === "done" ? [] : await tx.query<QueryResultRow & { body_json: unknown; source_json: unknown }>({
+        name: "page_briefing_earlier_v1",
+        text: `SELECT body_json,source_json FROM data.page_briefings
+          WHERE space_id=$1 AND reader_user_id=$2 AND stretch_from=$3 AND stretch_to=$4 AND state='done' AND source_hash<>$5
+          ORDER BY updated_at DESC LIMIT 1`,
+        values: [spaceId, readerUserId, input.from, input.to, sourceHash], maxRows: 1 });
+      return { briefing: row ? { state: row.state, body: row.body_json, startedAt: iso(row.started_at) } : null,
+        earlier: earlier ? { body: earlier.body_json, source: earlier.source_json } : null };
+    });
+  }
+
+  /**
+   * Begins a briefing, if none is being written from the same source: one never written, one whose writing
+   * failed, or one a Machine has not answered within `staleAfterMs`. `source` lists the pages it is written from.
+   */
+  async startBriefing(input: { requestId: string; spaceId: string; sourceHash: string; source: unknown; staleAfterMs: number;
+    readerUserId: string; from: string; to: string }): Promise<{ started: boolean }> {
+    const spaceId = bounded(input.spaceId, "spaceId");
+    const readerUserId = bounded(input.readerUserId, "readerUserId");
+    return this.inSpace(bounded(input.requestId, "requestId"), "page.briefing.start", spaceId, async (tx) => {
+      const rows = await tx.query({ name: "page_briefing_start_v2",
+        text: `INSERT INTO data.page_briefings (space_id,source_hash,state,source_json,reader_user_id,stretch_from,stretch_to)
+          VALUES ($1,$2,'running',$3::jsonb,$5,$6,$7)
+          ON CONFLICT (space_id,source_hash) DO UPDATE
+            SET state='running', body_json=NULL, source_json=EXCLUDED.source_json, started_at=clock_timestamp(),
+              updated_at=clock_timestamp()
+            WHERE data.page_briefings.state='failed' OR (data.page_briefings.state='running'
+              AND data.page_briefings.started_at < clock_timestamp() - make_interval(secs => $4::double precision / 1000.0))
+          RETURNING source_hash`,
+        values: [spaceId, briefingHash(input.sourceHash), JSON.stringify(input.source), input.staleAfterMs, readerUserId,
+          input.from, input.to], maxRows: 1 });
+      return { started: rows.length > 0 };
+    });
+  }
+
+  /** What a briefing's writer answered, or that it wrote nothing that can be shown (`body` null). */
+  async recordBriefing(input: { requestId: string; spaceId: string; sourceHash: string; body: unknown | null }):
+    Promise<{ recorded: boolean }> {
+    const spaceId = bounded(input.spaceId, "spaceId");
+    return this.inSpace(bounded(input.requestId, "requestId"), "page.briefing.record", spaceId, async (tx) => {
+      const rows = await tx.query({ name: "page_briefing_record_v1",
+        text: `UPDATE data.page_briefings SET state=$3, body_json=$4::jsonb, updated_at=clock_timestamp()
+          WHERE space_id=$1 AND source_hash=$2 AND state='running' RETURNING source_hash`,
+        values: [spaceId, briefingHash(input.sourceHash), input.body === null ? "failed" : "done",
+          input.body === null ? null : JSON.stringify(input.body)], maxRows: 1 });
+      return { recorded: rows.length > 0 };
     });
   }
 
