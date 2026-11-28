@@ -124,9 +124,10 @@ const catalogSql = (alias: string, key: SharedCatalogKey) =>
  * intent and runtimeState are temporary work and stay off this read. Catalogs
  * travel by digest beside it.
  */
-const DURABLE_PRESENTATION_SQL = `jsonb_strip_nulls(jsonb_build_object(${AGENT_INSTANCE_DURABLE_KEYS
+const BASE_DURABLE_PRESENTATION_SQL = `jsonb_strip_nulls(jsonb_build_object(${AGENT_INSTANCE_DURABLE_KEYS
   .filter(key => !(SHARED_CATALOG_KEYS as readonly string[]).includes(key))
-  .map(key => `'${key}',i.presentation_json->'${key}'`).join(",")})) AS instance_presentation,
+  .map(key => `'${key}',i.presentation_json->'${key}'`).join(",")})) AS instance_presentation`;
+const DURABLE_PRESENTATION_SQL = `${BASE_DURABLE_PRESENTATION_SQL},
         ${SHARED_CATALOG_KEYS.map(key =>
           `encode(sha256(convert_to(${catalogSql("i", key)}::text,'UTF8')),'hex') AS catalog_digest_${key}`).join(",")}`;
 /** The order every Instance read answers in. */
@@ -173,17 +174,20 @@ const AGENT_NAME_SQL = "COALESCE(s.display_name,r.metadata_json->>'agentName','A
 const SHOWN_OFFLINE_REASON_SQL = "i.presentation_json->>'offlineReason'";
 const LIVE_RECORD_FILTER_SQL = `i.status IN (${LIVE_AGENT_STATUS_SQL}) AND r.status IN ('running','stopping')`;
 /** What every Instance record is made of, whichever read selects it. */
-const RECORD_COLUMNS_SQL = `i.instance_id,i.channel_id,i.channel_instance_id,i.status,r.status AS run_status,
+function recordColumnsSql(includeCatalogs: boolean): string {
+  return `i.instance_id,i.channel_id,i.channel_instance_id,i.status,r.status AS run_status,
         i.version AS instance_version,i.presentation_json->'presenceVersion' AS presence_version,
         i.presentation_json->'presenceSequence' AS presence_sequence,
         ${SHOWN_OFFLINE_REASON_SQL} AS shown_offline_reason,
-        i.created_at,i.updated_at,${DURABLE_PRESENTATION_SQL},
+        i.created_at,i.updated_at,${includeCatalogs ? DURABLE_PRESENTATION_SQL : BASE_DURABLE_PRESENTATION_SQL},
         r.workspace_machine_id,
         r.workspace_canonical_cwd,${PRESENCE_RUN_METADATA_SQL} AS run_metadata_json,
         ${AGENT_NAME_SQL} AS agent_name,
         owner.email AS owner_email,
         b.owner_user_id AS registration_owner,b.machine_id AS registration_machine,b.harness AS registration_harness,
         s.space_id AS registration_space,s.display_name AS registration_display_name,s.version AS registration_version`;
+}
+const RECORD_COLUMNS_SQL = recordColumnsSql(true);
 /** Why an offline Instance is still its Channel's (docs/instance-sleep.md §5). */
 const REST_COLUMNS_SQL = `i.rest_state,i.rest_reason,
         (r.status='starting' OR EXISTS (SELECT 1 FROM data.agent_reborn_intents intent
@@ -223,21 +227,26 @@ export async function loadChannelInstanceRecords(
   transaction: DatabaseTransaction,
   spaceId: string,
   channelIds: readonly string[],
+  options: { includeCatalogs?: boolean } = {},
 ): Promise<Map<string, AgentInstanceRecord[]>> {
   const selected = selectedChannels(channelIds);
   const byChannel = new Map<string, AgentInstanceRecord[]>(selected.map((channelId) => [channelId, []]));
   if (selected.length === 0) return byChannel;
-  const live = withSharedCatalogs(await transaction.query<InstanceRecordRow>({
-    name: "channel_agent_presence_v13",
-    text: sharingCatalogs(`SELECT ${RECORD_COLUMNS_SQL}
+  const includeCatalogs = options.includeCatalogs !== false;
+  const columnsSql = includeCatalogs ? RECORD_COLUMNS_SQL : recordColumnsSql(false);
+  const liveSql = `SELECT ${columnsSql}
       ${recordFromSql("$1")}
       WHERE i.channel_id=ANY($2::text[])
         AND ${LIVE_RECORD_FILTER_SQL}
       ORDER BY i.channel_id,i.channel_instance_id,i.instance_id
-      LIMIT 513`),
+      LIMIT 513`;
+  const liveRows = await transaction.query<InstanceRecordRow>({
+    name: includeCatalogs ? "channel_agent_presence_v13" : "channel_agent_presence_compact_v1",
+    text: includeCatalogs ? sharingCatalogs(liveSql) : liveSql,
     values: [spaceId, selected],
     maxRows: MAX_ACTIVE_AGENT_INSTANCES + 1,
-  }));
+  });
+  const live = includeCatalogs ? withSharedCatalogs(liveRows) : liveRows;
   if (live.length > MAX_ACTIVE_AGENT_INSTANCES) {
     throw new DatabaseContractError("Active Agent Instance presence limit exceeded");
   }
@@ -251,9 +260,7 @@ export async function loadChannelInstanceRecords(
   // A resting Instance is offline but still the Channel's: the next message
   // wakes it (docs/instance-sleep.md §5). Newest first, a bounded few per
   // Channel; unlike live Instances, a Channel with more simply shows fewer.
-  const resting = withSharedCatalogs(await transaction.query<InstanceRecordRow>({
-    name: "channel_agent_resting_presence_v9",
-    text: sharingCatalogs(`SELECT * FROM (SELECT ${RECORD_COLUMNS_SQL},${REST_COLUMNS_SQL},
+  const restingSql = `SELECT * FROM (SELECT ${columnsSql},${REST_COLUMNS_SQL},
         row_number() OVER (PARTITION BY i.channel_id ORDER BY i.updated_at DESC,i.instance_id) AS rest_rank
       ${recordFromSql("$1")}
       WHERE i.channel_id=ANY($2::text[]) AND i.status='offline'
@@ -263,10 +270,14 @@ export async function loadChannelInstanceRecords(
               AND launch.state IN ('prepared','queued','admitted','spawned'))))) resting
       WHERE resting.rest_rank<=$3
       ORDER BY resting.channel_id,resting.channel_instance_id,resting.instance_id
-      LIMIT 2048`),
+      LIMIT 2048`;
+  const restingRows = await transaction.query<InstanceRecordRow>({
+    name: includeCatalogs ? "channel_agent_resting_presence_v9" : "channel_agent_resting_presence_compact_v1",
+    text: includeCatalogs ? sharingCatalogs(restingSql) : restingSql,
     values: [spaceId, selected, MAX_RESTING_INSTANCES_PER_CHANNEL],
     maxRows: MAX_RESTING_AGENT_INSTANCES,
-  }));
+  });
+  const resting = includeCatalogs ? withSharedCatalogs(restingRows) : restingRows;
   for (const row of resting) {
     const record = instanceRecord(row);
     if (!record.rest) throw new DatabaseContractError("Resting Agent presence state is invalid");
@@ -385,8 +396,9 @@ export async function readChannelInstances(
   spaceId: string,
   channelIds: readonly string[],
   knownInstanceIds?: readonly string[],
+  options?: { includeCatalogs?: boolean },
 ): Promise<ChannelInstances> {
-  const window = await loadChannelInstanceRecords(transaction, spaceId, channelIds);
+  const window = await loadChannelInstanceRecords(transaction, spaceId, channelIds, options);
   const memberPresence = channelMemberPresence(window);
   if (knownInstanceIds === undefined) return { memberPresence, records: window };
   if (!Array.isArray(knownInstanceIds) || knownInstanceIds.length > MAX_KNOWN_INSTANCE_IDS) {

@@ -26,7 +26,7 @@ import { linkedPages } from "./index-routes-pages";
 import { runPrincipalOf } from "./run-principal";
 import { authorizeMachineDaemonAgentRun } from "./machine-daemon-agent-run-authorization";
 import { crossSpaceRetryOwner, retryDeniedAgentReadAcrossSpaces } from "./cross-space-read";
-import { loadLiveHumanPresenceFromRuntime, overlayChannelsWithLiveHumanPresence } from "./runtime-transport/human-presence-fanout";
+import { channelCatalogJsonResponse, loadLiveHumanPresenceFromRuntime } from "./runtime-transport/human-presence-fanout";
 import {
   beginLiveHumanPresenceRead,
   channelWithLiveHumanPresence,
@@ -278,14 +278,12 @@ export function registerIndexRoutesChannelAgent(app: Hono<{ Bindings: Env }>): v
       observedChannelCount = visibleChannels.length;
       observationOutcome = "ok";
       // Scoped-authority channel serialization is durable membership only. Overlay
-      // live Human sessions from RelayRuntime so member surfaces show
-      // online status for authenticated product sockets.
-      return c.json({
-        channels: overlayChannelsWithLiveHumanPresence(
-          visibleChannels,
-          liveHumanSessions,
-          catalog.openChannelHumanMemberIdsBySpace,
-        ),
+      // live Human sessions from RelayRuntime in streamed batches so listing a
+      // large Space stays well inside the Worker memory bound.
+      return channelCatalogJsonResponse({
+        channels: visibleChannels,
+        liveHumanSessions,
+        openChannelHumanMemberIdsBySpace: catalog.openChannelHumanMemberIdsBySpace,
         ...(catalog.projectionCacheManifest
           ? { projectionCacheManifest: catalog.projectionCacheManifest }
           : {}),
