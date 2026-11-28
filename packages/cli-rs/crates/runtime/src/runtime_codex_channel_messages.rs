@@ -846,17 +846,13 @@ fn format_attachment_prompt_line(
 /// executable is the installed CLI it was just run as.
 #[cfg(not(windows))]
 pub(crate) fn installed_wrapper_path(recorded: std::path::PathBuf) -> std::path::PathBuf {
-    if recorded.exists() {
-        return recorded;
+    let resolved = xmatrix_cli_core::fs::resolve_installed_executable_path(recorded);
+    if resolved.exists() {
+        return resolved;
     }
-    let text = recorded.to_string_lossy();
-    if let Some(original) = text.strip_suffix(" (deleted)") {
-        let original = std::path::PathBuf::from(original);
-        if original.exists() {
-            return original;
-        }
-    }
-    std::env::current_exe().unwrap_or(recorded)
+    std::env::current_exe()
+        .map(xmatrix_cli_core::fs::resolve_installed_executable_path)
+        .unwrap_or(resolved)
 }
 
 #[cfg(all(test, not(windows)))]
