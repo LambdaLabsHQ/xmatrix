@@ -28,16 +28,26 @@ phone, under one strip (its name, how many things are left to handle, how many
 were handled on this visit):
 
 1. **What changed, told** (the wide column; first in one column): a
-   **briefing** for each of the reader's days, today first (§2). It is written
-   the way a chief of staff reports to whoever runs the Space: what the day
-   comes to, the few things worth telling at length with the writer's own
-   judgment in them, the smaller things that are settled, and what waits on the
-   reader's own decision. Today's and yesterday's are written in the background
-   (§2.2) and are there when the Overview opens, today's saying as of when it
-   was written; an earlier day is one line that is written when it is opened.
+   **pyramid of briefings** (§2): the last 24 hours on top, then the last 7
+   days, the last 30 days and the last year. Each tells its whole stretch, so a
+   wider one holds what a narrower one tells; none is what is left of another,
+   which would misstate it. Each is written the way a chief of staff reports to
+   whoever runs the Space: what the stretch comes to, the few things worth
+   telling at length with the writer's own judgment in them, the smaller things
+   that are settled, and what waits on the reader's own decision. All are
+   written in the background (§2.2) and are there when the Overview opens, each
+   saying as of when it was written. The three narrower ones are open; the year
+   is one line that opens.
+
+   The first build gave one briefing per calendar day, seven folded lines that
+   all looked alike. Daniel, 2026-11-28: "不是这么分的。这样没意义", then no
+   range picker ("我不想搞成切换"), then "有点像金字塔的感觉", "今天就是24小时
+   之内", "不要搞昨天" and "也没必要除去，不然你信息就失真". A single
+   briefing with no stretch named was also dropped: "如果只是一个的话，不知道他
+   代表什么了".
 
    It is drawn as a board, not as a document. The writer's words are its own,
-   as a person talks, but its parts are named: a band for what the day comes
+   as a person talks, but its parts are named: a band for what the stretch comes
    to; a block for each thing told at length, with a bar for how it weighs (at
    risk, a change of course, good news, worth knowing) and the one or two
    figures that carry it; a line for each smaller thing; and what waits on the
@@ -75,7 +85,7 @@ What is handled stays where it stood as a receipt of what the reader did, for
 as long as they stay, so nothing moves from under their hands; it counts as
 handled at once and the count runs to zero. A problem they replied to is listed
 as in motion from their next visit, with the conversation the answer comes back
-to. The lists, and today's briefing, are read again when a page's head or
+to. The lists, and the briefings, are read again when a page's head or
 summary moves and when what waits on the reader in a conversation changes. The
 one clock the Overview has is for a briefing the Hub is writing again: it is
 asked for until the new one is there.
@@ -132,11 +142,17 @@ been kept as the changes were made ("这东西不是任何时候都可以跑吗"
   Machine whose owner may read the very same changes (the reader's own first),
   and names only pages its reader was briefed from. Two readers who may read
   the same changes share one.
+- **The stretches** (`PAGE_BRIEFING_WINDOWS`, `pageBriefingWindow`): each
+  ends at the close of the current hour and reaches back 24 hours, 7, 30 or
+  365 days, so it is the same stretch all that hour. A day tells what moved in
+  it; a wider stretch tells the arc, not a log of its days.
 - **Kept**: `data.page_briefings`, by a hash of the stretches of revisions it
-  was written from, which are read without any page's text. The same stretch
+  was written from and the stretch's length, which are read without any page's
+  text. The same changes told as a day and as a year are two briefings. The same stretch
   is written once; a stretch that moved on is written again in the background
-  (§2.2), and until it is, its reader is shown the last one they were told,
-  with when it was written.
+  (§2.2), and until it is, its reader is shown the last one they were told of
+  a stretch as long (the one an hour before, as the stretches roll on), with
+  when it was written.
 - **Asked for**: `POST /api/spaces/:spaceId/pages/overview/briefing`
   `{ from, to, offsetMinutes, timeZone }` answers `none` (nothing changed);
   `written`, the reader's last briefing of the stretch with `writtenAt`, and
@@ -188,23 +204,24 @@ is written (`page-briefing.ts`):
   along with it is told with it. No clock runs for a Space nothing changes in.
 - **What writes**: the Hub's minute pass (`writeDueBriefings`) reads the
   readers who are due on each shard, takes each (so a change made meanwhile
-  makes them due again), and writes what is behind of their today and their
-  yesterday. It is where the retries live: it looks again ten minutes after it
+  makes them due again), and writes what is behind of each of their four
+  stretches. It is where the retries live: it looks again ten minutes after it
   began a briefing, to find it written or begin it again, and ten minutes after
   it found no Machine to write on.
-- **How often**: a day still running is written again at most once an hour,
-  however often its pages change; the pass comes back when the hour is over. A
-  day that is over is written once more without waiting, from all of it, and
-  then stays: after midnight the reader has yesterday's last briefing and
-  today's so far.
+- **How often**: however often its pages change, the last 24 hours are
+  written again at most once an hour, the 7 days every 3 hours, the 30 days
+  every 12 hours and the year once a day: a wider stretch moves less in an
+  hour, and each writing spends a Machine's quota. The pass comes back when the
+  soonest is due.
 - **Opening**: reads. A briefing that is behind is shown with when it was
   written ("as of 10:05") and makes its reader due if they are not; the Web
   asks again until the new one is there and puts it in place. Only where a
-  reader has no briefing of the stretch at all (their first day, or a day
-  further back that they open) is one begun by asking, and waited for.
+  reader has no briefing of a stretch that long at all (their first visit) is
+  one begun by asking, and waited for.
 
 There is no hour to set, as a daily briefing has: what a reader finds in the
-morning is already yesterday's whole and today's so far.
+morning is already the last 24 hours, and the wider stretches as of their last
+writing.
 
 ## 3. A person's place
 

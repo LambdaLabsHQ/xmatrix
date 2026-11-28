@@ -236,6 +236,35 @@ export interface PageOverview {
 export const PAGE_BRIEFING_TONES = ["risk", "shift", "win", "note"] as const;
 export type PageBriefingTone = typeof PAGE_BRIEFING_TONES[number];
 
+const HOUR_MS = 60 * 60_000;
+
+/**
+ * The stretches the Overview tells, as a pyramid: the last 24 hours on top, then the last 7 days, 30 days and
+ * year, each told whole on its own (a wider one holds what a narrower one tells, so neither is a remainder of
+ * the other). A wider one is written again less often: it moves less in an hour, and each writing spends a
+ * Machine's quota. The Web asks for the same stretches the Hub writes in the background.
+ */
+export const PAGE_BRIEFING_WINDOWS = [
+  { key: "day", hours: 24, everyMs: HOUR_MS },
+  { key: "week", hours: 7 * 24, everyMs: 3 * HOUR_MS },
+  { key: "month", hours: 30 * 24, everyMs: 12 * HOUR_MS },
+  { key: "year", hours: 365 * 24, everyMs: 24 * HOUR_MS },
+] as const;
+export type PageBriefingWindowKey = typeof PAGE_BRIEFING_WINDOWS[number]["key"];
+
+/** The longest stretch a briefing is of, in days. */
+export const PAGE_BRIEFING_MAX_DAYS = 365;
+
+/**
+ * One of the Overview's stretches as of a moment: it ends at the close of the hour it is in, so the same
+ * stretch is asked for all that hour, and reaches back its length from there.
+ */
+export function pageBriefingWindow(now: number, key: PageBriefingWindowKey): { from: string; to: string } {
+  const window = PAGE_BRIEFING_WINDOWS.find((each) => each.key === key)!;
+  const to = Math.floor(now / HOUR_MS) * HOUR_MS + HOUR_MS;
+  return { from: new Date(to - window.hours * HOUR_MS).toISOString(), to: new Date(to).toISOString() };
+}
+
 /** One thing a briefing tells at length: the writer's own connected prose about it, with their judgment in it. */
 export interface PageBriefingItem {
   /** A few words naming what it is about. */

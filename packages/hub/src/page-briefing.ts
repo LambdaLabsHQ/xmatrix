@@ -1,6 +1,6 @@
 import { dueBriefingReaders, PageControlError, type PageBriefingChange, type PageBriefingReader, type PageBriefingSpan,
   type PageBriefingStanding } from "@xmatrix/db";
-import { PAGE_BRIEFING_TONES, sha256Hex, sliceCodeUnitsSafe, TEXT_TASK_CLAIM_TTL_MS, utf8ByteLength, type PageBriefing,
+import { PAGE_BRIEFING_TONES, PAGE_BRIEFING_WINDOWS, pageBriefingWindow, sha256Hex, sliceCodeUnitsSafe, TEXT_TASK_CLAIM_TTL_MS, utf8ByteLength, type PageBriefing,
   type PageBriefingPage, type PageBriefingRead, type PageBriefingTone, type TextTaskResult } from "@xmatrix/protocol";
 import { pageChangeLines, summaryPages } from "./page-summary";
 import { createPostgresAuthorityFleet } from "./postgres-authority-fleet";
@@ -16,8 +16,8 @@ import type { Env } from "./types";
  * that has moved on is written again.
  *
  * It is written away from its reader (§2.2). A page changing makes the Space's readers due; the Hub's minute
- * pass writes what is behind of their today and yesterday, a day still running at most once an hour; and the
- * reader, opening the Overview, is shown what is written and waits for nothing.
+ * pass writes what is behind of each of their stretches (the last 24 hours, 7 days, 30 days and year), a wider
+ * one less often; and the reader, opening the Overview, is shown what is written and waits for nothing.
  */
 /**
  * How the briefing is written. Its words read as a report a person is willing to read to its end: a
@@ -26,7 +26,7 @@ import type { Env } from "./types";
  * real changes: one day's diffs, written by this instruction, until it read so and parsed.
  */
 export const PAGE_BRIEFING_INSTRUCTION = [
-  "You are chief of staff to the person who runs this workspace. Write them a briefing on what happened during this stretch of time (usually a day), returned as a single JSON object.",
+  "You are chief of staff to the person who runs this workspace. Write them a briefing on what happened during this stretch of time (the last 24 hours, 7 days, 30 days or year), returned as a single JSON object.",
   "",
   "Input:",
   "- <stretch> gives the time window and current date so you know what is imminent.",
@@ -39,7 +39,8 @@ export const PAGE_BRIEFING_INSTRUCTION = [
   "3. Explain why, not just what. Center an item on the causal insight or surprise finding when one exists.",
   "4. Weave your candid judgment directly into each item's body — what encourages you, what worries you, what you would prioritize next.",
   "5. Reconcile state strictly: <workspace> is the latest truth, and a diff may hold both an earlier question and a later decision. Before reporting any item as open or putting anything in calls, cross-check that page's line in <workspace> — if <workspace> shows it was already decided, shipped, or canceled, reflect that latest status and never ask the reader to decide it again or report it as a contradiction.",
-  "6. Filter ruthlessly: drop routine upkeep. Put only the 0–4 highest-leverage blockers, time-sensitive calls, or real traps in calls (individual requests already live in a separate queue).",
+  "6. Match the telling to the stretch's length: the last 24 hours tell what moved in them; a week, month or year tells the arc (where things started, where they stand now, and what turned them), never a day-by-day log.",
+  "7. Filter ruthlessly: drop routine upkeep. Put only the 0–4 highest-leverage blockers, time-sensitive calls, or real traps in calls (individual requests already live in a separate queue).",
   "",
   "Writing craft (do not stiffen just because output is JSON):",
   "- Write like a sharp, trusted colleague talking to the founder for two minutes — warm, direct, natural prose in complete, flowing sentences. Never telegraph fragments, stiff memo-speak, or academic hedging.",
@@ -73,8 +74,6 @@ export const PAGE_BRIEFING_INSTRUCTION = [
 const BRIEFING_STALE_MS = TEXT_TASK_CLAIM_TTL_MS + 5 * 60_000;
 /** One that was begun and not written, twice over, is left this long; so is a stretch no Machine could write of. */
 const BRIEFING_RETRY_AFTER_MS = 10 * 60_000;
-/** A day still running is written again at most this often: its pages change all day, and each writing spends a Machine's quota. */
-const BRIEFING_EVERY_MS = 60 * 60_000;
 /** A change is written of this long after it, so what was changed along with it is told with it. */
 const BRIEFING_SETTLE_MS = 5 * 60_000;
 /** The readers one minute's pass writes for on a shard; the rest are still due the next minute. */
@@ -206,18 +205,20 @@ function writtenFrom(source: unknown): PageBriefingPage[] {
 const sourceKey = (spans: ReadonlyArray<Pick<PageBriefingSpan, "pageId" | "fromRevision" | "revision">>) =>
   spans.map((span) => `${span.pageId}:${span.fromRevision}:${span.revision}`).sort().join("\n");
 
+/**
+ * What a briefing is kept by: the stretches of revisions it is written from, and how long a stretch it tells.
+ * The same changes told as a day and as a year are told differently, so each length is written on its own.
+ */
+const briefingSourceHash = (stretch: { from: string; to: string },
+  spans: ReadonlyArray<Pick<PageBriefingSpan, "pageId" | "fromRevision" | "revision">>) =>
+  sha256Hex(`${Math.round((Date.parse(stretch.to) - Date.parse(stretch.from)) / 60_000)}m\n${sourceKey(spans)}`);
+
 /** The wall clock a moment shows in a time zone, read as if it were UTC. */
 function wallClock(at: number, timeZone: string): number {
   const parts = new Intl.DateTimeFormat("en-US", { timeZone, hourCycle: "h23", year: "numeric", month: "numeric", day: "numeric",
     hour: "numeric", minute: "numeric", second: "numeric" }).formatToParts(new Date(at));
   const part = (type: Intl.DateTimeFormatPartTypes) => Number(parts.find((item) => item.type === type)?.value);
   return Date.UTC(part("year"), part("month") - 1, part("day"), part("hour"), part("minute"), part("second"));
-}
-
-/** The moment a time zone's wall clock shows a time: where its clock is set that day, the offset is taken at the moment itself. */
-function momentOf(wall: number, timeZone: string): number {
-  const near = wall - (wallClock(wall, timeZone) - wall);
-  return wall - (wallClock(near, timeZone) - near);
 }
 
 /** A time zone by its name (`Asia/Shanghai`), when this runtime knows it. */
@@ -231,16 +232,15 @@ export function briefingTimeZone(value: unknown): string | null {
   }
 }
 
-/**
- * One of a reader's days as a stretch of time, midnight to midnight where they are: today (`daysAgo` 0) or
- * one before it. The Web asks for the same stretches (`overviewDays`), so one written here is the one found there.
- */
-export function briefingDay(now: number, timeZone: string, daysAgo: number): { from: string; to: string; offsetMinutes: number } {
-  const wall = wallClock(now, timeZone);
-  const today = new Date(wall);
-  const midnight = Date.UTC(today.getUTCFullYear(), today.getUTCMonth(), today.getUTCDate() - daysAgo);
-  return { from: new Date(momentOf(midnight, timeZone)).toISOString(), to: new Date(momentOf(midnight + 86_400_000, timeZone)).toISOString(),
-    offsetMinutes: Math.round((wall - now) / 60_000) };
+/** The reader's clock as of a moment, in minutes east of UTC: the writer is told the stretch in their time. */
+export function briefingOffsetMinutes(now: number, timeZone: string): number {
+  return Math.round((wallClock(now, timeZone) - now) / 60_000);
+}
+
+/** How often a stretch still running is written again: by its length, a wider one less often (PAGE_BRIEFING_WINDOWS). */
+function briefingEveryMs(input: { from: string; to: string }): number {
+  const hours = Math.round((Date.parse(input.to) - Date.parse(input.from)) / 3_600_000);
+  return PAGE_BRIEFING_WINDOWS.find((window) => window.hours >= hours)?.everyMs ?? PAGE_BRIEFING_WINDOWS.at(-1)!.everyMs;
 }
 
 /** A stretch of time one person is briefed of, with their clock (minutes east of UTC) for the writer. */
@@ -252,8 +252,8 @@ export interface PageBriefingAsked { spaceId: string; userId: string; from: stri
  *
  * Who asks decides what is begun. The reader, on opening the Overview, is shown what is written and waits
  * for nothing: only where they have no briefing of the stretch at all is one begun for them there. The
- * background (`writeDueBriefings`) begins whatever is behind, a stretch still running at most once in
- * BRIEFING_EVERY_MS. A briefing is written on a Machine whose owner may read every page it is written from:
+ * background (`writeDueBriefings`) begins whatever is behind, a stretch still running at most once in its
+ * window's `everyMs`. A briefing is written on a Machine whose owner may read every page it is written from:
  * the reader's own first.
  */
 async function briefingOf(env: Env, input: PageBriefingAsked, asking: "reader" | "background"):
@@ -265,7 +265,7 @@ async function briefingOf(env: Env, input: PageBriefingAsked, asking: "reader" |
   if (spans.length === 0) return { read: { state: "none" }, again: null };
   const listed: PageBriefingPage[] = spans.map(({ pageId, title, at }) => ({ pageId, title, at }));
   const readable = new Set(spans.map((span) => span.pageId));
-  const kept = await pages.readBriefing({ requestId: crypto.randomUUID(), ...stretch, sourceHash: await sha256Hex(sourceKey(spans)),
+  const kept = await pages.readBriefing({ requestId: crypto.randomUUID(), ...stretch, sourceHash: await briefingSourceHash(stretch, spans),
     readerUserId: input.userId });
   const current = kept.briefing?.state === "done" ? briefingFor(kept.briefing, listed, readable) : null;
   if (current) return { read: { state: "written", briefing: current }, again: null };
@@ -276,8 +276,8 @@ async function briefingOf(env: Env, input: PageBriefingAsked, asking: "reader" |
   const now = Date.now();
   const lost = kept.briefing?.state === "running" ? Date.parse(kept.briefing.startedAt) + BRIEFING_STALE_MS : 0;
   if (lost > now) return { read: shown("writing", "writing"), again: lost };
-  // A day still running changes all day: it is written again once in a while, and once more when it is over.
-  const next = last && Date.parse(input.to) > now ? Date.parse(last.writtenAt) + BRIEFING_EVERY_MS : 0;
+  // A stretch still running changes all the while: it is written again once in a while, a wider one less often.
+  const next = last && Date.parse(input.to) > now ? Date.parse(last.writtenAt) + briefingEveryMs(input) : 0;
   if (next > now) return { read: shown("waiting", "writing"), again: next };
   if (last && asking === "reader") return { read: shown("waiting", "writing"), again: now };
   // A Machine is its owner's environment: the reader's own, or one whose owner may read the very same changes.
@@ -293,7 +293,7 @@ async function briefingOf(env: Env, input: PageBriefingAsked, asking: "reader" |
   const { changes, standing } = await pages.briefingChanges({ requestId: crypto.randomUUID(), ...stretch,
     principal: { kind: "user", id: machine.ownerUserId } });
   if (changes.length === 0) return { read: { state: "none" }, again: null };
-  const sourceHash = await sha256Hex(sourceKey(changes));
+  const sourceHash = await briefingSourceHash(stretch, changes);
   const { started } = await pages.startBriefing({ requestId: crypto.randomUUID(), ...stretch, sourceHash,
     source: changes.map((change) => ({ pageId: change.pageId, title: change.path.at(-1) ?? "", at: change.at })),
     staleAfterMs: BRIEFING_STALE_MS, retryAfterMs: BRIEFING_RETRY_AFTER_MS, readerUserId: input.userId });
@@ -308,7 +308,7 @@ async function briefingOf(env: Env, input: PageBriefingAsked, asking: "reader" |
 /**
  * The briefing of a stretch of time as its reader is shown it on opening the Overview. Opening makes them one
  * of the Overview's readers, whose briefings are written in the background from then on; a Web that does not
- * say where its reader's days begin (`timeZone`) is answered and not written for.
+ * say its reader's time zone (`timeZone`, which the writer is told the stretch in) is answered and not written for.
  */
 export async function pageBriefing(env: Env, input: PageBriefingAsked & { timeZone: string | null }): Promise<PageBriefingRead> {
   const { read, again } = await briefingOf(env, input, "reader");
@@ -319,23 +319,23 @@ export async function pageBriefing(env: Env, input: PageBriefingAsked & { timeZo
   return read;
 }
 
-/** A page of the Space changed: what its Overview's readers are told of the day is written again, once the change has settled. */
+/** A page of the Space changed: what its Overview's readers are told is written again, once the change has settled. */
 export async function briefingsDueAfterChange(env: Env, spaceId: string): Promise<void> {
   await summaryPages(env).briefingsDue({ requestId: crypto.randomUUID(), spaceId, at: new Date(Date.now() + BRIEFING_SETTLE_MS).toISOString() });
 }
 
 /**
- * Writes what is behind of one reader's briefings: of their today, and of their yesterday until its last one
- * is written. They are looked at again when a briefing begun here should have been written, when a day still
- * running may be written again, or when a Machine may be there to write; otherwise at the Space's next change.
+ * Writes what is behind of one reader's briefings: of each of the Overview's stretches as of now. They are
+ * looked at again when a briefing begun here should have been written, when a stretch may be written again, or when a Machine may be there to write; otherwise at the Space's next change.
  */
 async function writeReaderBriefings(env: Env, reader: PageBriefingReader): Promise<void> {
   let again: number | null = null;
   let failed: unknown;
-  for (const daysAgo of [0, 1]) {
+  const now = Date.now();
+  for (const window of PAGE_BRIEFING_WINDOWS) {
     try {
       const due = (await briefingOf(env, { spaceId: reader.spaceId, userId: reader.userId,
-        ...briefingDay(Date.now(), reader.timeZone, daysAgo) }, "background")).again;
+        ...pageBriefingWindow(now, window.key), offsetMinutes: briefingOffsetMinutes(now, reader.timeZone) }, "background")).again;
       if (due !== null) again = Math.min(again ?? due, due);
     } catch (error) {
       // An answered refusal stands (the reader left the Space); anything else is tried again.

@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import test from "node:test";
 
 import { TEXT_TASK_INPUT_MAX_BYTES, TEXT_TASK_INSTRUCTION_MAX_BYTES } from "@xmatrix/protocol";
-import { briefingDay, briefingTimeZone, PAGE_BRIEFING_INSTRUCTION, pageBriefingBody, pageBriefingInput,
+import { briefingOffsetMinutes, briefingTimeZone, PAGE_BRIEFING_INSTRUCTION, pageBriefingBody, pageBriefingInput,
   pageBriefingRequest } from "../src/page-briefing.ts";
 
 const bytes = (text) => new TextEncoder().encode(text).length;
@@ -85,25 +85,15 @@ test("what the writer answered is read as the briefing it is: its parts named, i
   }
 });
 
-test("a reader's day is midnight to midnight where they are, also on a day their clock is set", () => {
-  const day = (now, timeZone, daysAgo = 0) => briefingDay(Date.parse(now), timeZone, daysAgo);
-  assert.deepEqual(day("2026-11-28T20:14:00.000Z", "Asia/Shanghai"),
-    { from: "2026-11-28T16:00:00.000Z", to: "2026-11-29T16:00:00.000Z", offsetMinutes: 480 }, "04:14 on the 29th there");
-  assert.deepEqual(day("2026-11-28T20:14:00.000Z", "Asia/Shanghai", 1),
-    { from: "2026-11-27T16:00:00.000Z", to: "2026-11-28T16:00:00.000Z", offsetMinutes: 480 }, "one day ends where the next begins");
-  assert.deepEqual(day("2026-11-28T20:14:30.500Z", "Asia/Kolkata"),
-    { from: "2026-11-28T18:30:00.000Z", to: "2026-11-29T18:30:00.000Z", offsetMinutes: 330 });
-  assert.deepEqual(day("2026-11-28T20:14:00.000Z", "UTC"), { from: "2026-11-28T00:00:00.000Z", to: "2026-11-29T00:00:00.000Z", offsetMinutes: 0 });
-  // The clock is set forward: the day is 23 hours, and each end is told by the offset at that end.
-  assert.deepEqual(day("2026-03-08T18:00:00.000Z", "America/New_York"),
-    { from: "2026-03-08T05:00:00.000Z", to: "2026-03-09T04:00:00.000Z", offsetMinutes: -240 });
-  // Set back: 25 hours.
-  assert.deepEqual(day("2026-11-01T18:00:00.000Z", "America/New_York"),
-    { from: "2026-11-01T04:00:00.000Z", to: "2026-11-02T05:00:00.000Z", offsetMinutes: -300 });
-  assert.deepEqual(day("2026-11-02T18:00:00.000Z", "America/New_York", 1),
-    { from: "2026-11-01T04:00:00.000Z", to: "2026-11-02T05:00:00.000Z", offsetMinutes: -300 }, "the same day, asked for the day after");
-  // The year's turn.
-  assert.equal(day("2027-01-01T03:00:00.000Z", "Europe/Berlin", 1).from, "2026-12-30T23:00:00.000Z");
+test("the writer is told the stretch by its reader's clock as of the moment, also on a day their clock is set", () => {
+  const offset = (now, timeZone) => briefingOffsetMinutes(Date.parse(now), timeZone);
+  assert.equal(offset("2026-11-28T20:14:00.000Z", "Asia/Shanghai"), 480);
+  assert.equal(offset("2026-11-28T20:14:30.500Z", "Asia/Kolkata"), 330);
+  assert.equal(offset("2026-11-28T20:14:00.000Z", "UTC"), 0);
+  // Before and after the clock is set forward, and set back.
+  assert.equal(offset("2026-03-08T06:00:00.000Z", "America/New_York"), -300);
+  assert.equal(offset("2026-03-08T18:00:00.000Z", "America/New_York"), -240);
+  assert.equal(offset("2026-11-01T18:00:00.000Z", "America/New_York"), -300);
 });
 
 test("a time zone is taken by a name the runtime knows", () => {

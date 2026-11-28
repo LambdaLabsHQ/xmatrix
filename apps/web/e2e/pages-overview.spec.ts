@@ -117,35 +117,35 @@ test.describe("on a desktop", () => {
       view.getByTestId("overview-briefings").boundingBox()]);
     expect(todo!.x, "what waits stands beside what changed, which leads").toBeGreaterThan(changed!.x + changed!.width - 1);
     expect(changed!.width, "what changed has the wider column").toBeGreaterThan(todo!.width);
-    const [told, waits] = await Promise.all([view.getByRole("heading", { level: 2, name: "Today" }).boundingBox(),
+    const [told, waits] = await Promise.all([view.getByRole("heading", { level: 2, name: "Last 24 hours" }).boundingBox(),
       view.getByRole("heading", { level: 2, name: /^Needs you/u }).boundingBox()]);
     expect(Math.abs(told!.y + told!.height / 2 - (waits!.y + waits!.height / 2)), "the two columns' first lines stand level").toBeLessThanOrEqual(3);
     await expect(view.getByTestId("overview-request")).toContainText("Publish the changelog today?");
     await expect(view.getByTestId("overview-wait")).toContainText("Which headline ships?");
     await expect(view.getByTestId("overview-problem")).toContainText("Import fails on files over 10 MB");
-    // What changed is told: a briefing for each of the reader's days, today first. Today's and yesterday's are asked
-    // for as the Overview opens, each as a stretch from midnight to midnight where the reader is; earlier days wait.
+    // What changed is told as a pyramid: the last 24 hours on top, then the last 7 days, 30 days and year, each one
+    // briefing of the whole stretch, named by what it covers. The three narrower ones are asked for as the Overview
+    // opens; the year waits to be opened.
     const days = view.getByTestId("overview-briefing");
-    await expect(days).toHaveCount(7);
-    await expect(days.nth(0).getByRole("heading", { level: 2 })).toHaveText("Today");
-    await expect(days.nth(1).getByRole("heading", { level: 2 })).toHaveText("Yesterday");
-    await expect(days.nth(2).getByRole("heading", { level: 2 })).toHaveText(/day, \w+ \d+$/u);
-    await expect(view.locator("[data-testid='overview-briefing'][data-state='written']")).toHaveCount(2);
-    await expect(view.locator("[data-testid='overview-briefing'][data-state='closed']")).toHaveCount(5);
+    await expect(days.getByRole("heading", { level: 2 })).toHaveText(["Last 24 hours", "Last 7 days", "Last 30 days", "Last year"]);
+    await expect(view.locator("[data-testid='overview-briefing'][data-state='written']")).toHaveCount(3);
+    await expect(view.locator("[data-testid='overview-briefing'][data-state='closed']")).toHaveCount(1);
     const asked = async () => await fixtureRequestBodies(browser, "page-briefing") as Array<{ from: string; to: string;
       offsetMinutes: number; timeZone: string }>;
-    await expect.poll(async () => (await asked()).length).toBe(2);
-    // Each says where the reader's days begin: the Hub writes their days in the background by it.
+    await expect.poll(async () => (await asked()).length).toBe(3);
+    // Each stretch ends with the hour, so it is the same all that hour, and says the reader's time zone, which the
+    // Hub tells the writer the stretch in.
     const clock = await browser.evaluate(() => ({ offset: 0 - new Date().getTimezoneOffset(), zone: Intl.DateTimeFormat().resolvedOptions().timeZone }));
-    for (const stretch of await asked()) {
-      expect(Date.parse(stretch.to) - Date.parse(stretch.from)).toBe(24 * 3_600_000);
+    const stretches = await asked();
+    expect(stretches.map((stretch) => (Date.parse(stretch.to) - Date.parse(stretch.from)) / 3_600_000).sort((a, b) => a - b)).toEqual([24, 168, 720]);
+    for (const stretch of stretches) {
+      expect(Date.parse(stretch.to) % 3_600_000).toBe(0);
       expect([stretch.offsetMinutes, stretch.timeZone]).toEqual([clock.offset, clock.zone]);
     }
-    // They are already written when the Overview opens. Today is still running, so it says as of when it is told;
-    // a day that is over and written from all of it does not.
+    // They are already written when the Overview opens. Every stretch runs up to now, so each says as of when it is told.
     await expect(days.nth(0).getByTestId("overview-briefing-as-of")).toHaveText(/^as of \d{1,2}:\d\d( [AP]M)?$/u);
-    await expect(days.nth(1).getByTestId("overview-briefing-as-of")).toHaveCount(0);
-    // It is drawn as a board, not a document: a band for what the day comes to, a block for each thing told at length
+    await expect(days.nth(1).getByTestId("overview-briefing-as-of")).toHaveText(/^as of /u);
+    // It is drawn as a board, not a document: a band for what the stretch comes to, a block for each thing told at length
     // with how it weighs and the figures that carry it, a line for a smaller thing, and what waits on the reader apart.
     const today = days.nth(0);
     await expect(view.locator(".page-document, .ProseMirror")).toHaveCount(0);
@@ -168,10 +168,10 @@ test.describe("on a desktop", () => {
     // What it was written from is one line, and opens to the pages.
     await today.getByTestId("overview-briefing-pages").click();
     await expect(today.locator("ul.columns-2").getByRole("button")).toHaveText(["Relay", "Plan"]);
-    // An earlier day is written when its line is opened.
+    // The year is asked for when its line is opened.
     await days.nth(3).getByRole("button").first().click();
     await expect(days.nth(3)).toHaveAttribute("data-state", "written");
-    await expect.poll(async () => (await asked()).length).toBe(3);
+    await expect.poll(async () => (await asked()).length).toBe(4);
     await days.nth(3).getByRole("button").first().click();
     await expect(days.nth(3).getByTestId("overview-briefing-lead")).toHaveCount(0);
     await expect(view.getByRole("tablist"), "there is no range to pick: nothing here starts out empty").toHaveCount(0);
@@ -234,8 +234,8 @@ test.describe("on a desktop", () => {
     await expect(view.getByTestId("overview-clear")).toContainText("Nothing left to handle.");
     await expect(view.getByTestId("overview-strip")).toContainText("All caught up");
     const days = view.getByTestId("overview-briefing");
-    await expect(days.nth(0)).toContainText("Nothing has changed yet today.");
-    await expect(days.nth(1)).toContainText("Nothing changed.");
+    await expect(days.nth(0)).toContainText("Nothing changed in the last 24 hours.");
+    await expect(days.nth(1)).toContainText("Nothing changed in the last 7 days.");
     // A page is still one click away, and the Overview's row gives the selection back.
     await browser.getByTestId("page-tree").locator(".app-page-row-title").first().click();
     await expect(browser).toHaveURL(/page=p-relay/u);
@@ -262,10 +262,10 @@ test.describe("a briefing behind, or not yet written", () => {
     await expect(today.getByTestId("overview-briefing-lead")).toHaveText("A lot shipped, but sign-ups are flat.");
     await expect(today.getByTestId("overview-briefing-as-of")).toHaveText(/^as of \d{1,2}:\d\d( [AP]M)? · being updated…$/u);
     await expect(today.getByRole("status")).toHaveCount(0);
-    // A day that is over says as of when too, until its last briefing is written.
+    // A wider stretch says as of when too.
     await expect(days.nth(1).getByTestId("overview-briefing-as-of")).toContainText("as of");
     // The new one takes its place when the Hub has written it: the reader does nothing.
-    await expect.poll(async () => (await fixtureRequestBodies(browser, "page-briefing")).length, { timeout: 15_000 }).toBeGreaterThan(2);
+    await expect.poll(async () => (await fixtureRequestBodies(browser, "page-briefing")).length, { timeout: 15_000 }).toBeGreaterThan(3);
     await fixtureJson(browser, "page-briefing", /\/api\/xmatrix\/spaces\/[^/]+\/pages\/overview\/briefing$/u,
       { state: "written", briefing: { ...BRIEFING, lead: "Sign-ups moved after the first-run fix.", writtenAt: ago(0) } }, { method: "POST" });
     await expect(today.getByTestId("overview-briefing-lead")).toHaveText("Sign-ups moved after the first-run fix.", { timeout: 15_000 });
@@ -273,20 +273,20 @@ test.describe("a briefing behind, or not yet written", () => {
     await expect(today.getByTestId("overview-briefing-as-of")).toHaveText(/^as of \d{1,2}:\d\d( [AP]M)?$/u);
   });
 
-  test("a day never written says it is being written, and one no Machine can write says so and lists its pages", async ({ page: browser }) => {
+  test("a stretch never written says it is being written, and one no Machine can write says so and lists its pages", async ({ page: browser }) => {
     await browser.setViewportSize({ width: 1440, height: 900 });
     await stubOverview(browser, { briefing: { state: "writing", pages: BRIEFING.pages } });
     await browser.goto("/app", { waitUntil: "domcontentloaded" });
     await browser.getByRole("button", { name: "Pages", exact: true }).first().click();
     const today = browser.getByTestId("pages-overview").getByTestId("overview-briefing").first();
     await expect(today).toContainText("being written…");
-    await expect(today.getByRole("status", { name: "Writing the briefing of Today" })).toBeVisible();
+    await expect(today.getByRole("status", { name: "Writing the briefing of the last 24 hours" })).toBeVisible();
     await expect(today.getByTestId("overview-briefing-lead")).toHaveCount(0);
 
     await fixtureJson(browser, "page-briefing", /\/api\/xmatrix\/spaces\/[^/]+\/pages\/overview\/briefing$/u,
       { state: "unwritten", pages: BRIEFING.pages }, { method: "POST" });
     await expect(today).toHaveAttribute("data-state", "unwritten", { timeout: 15_000 });
-    await expect(today).toContainText("This day's briefing could not be written just now");
+    await expect(today).toContainText("This briefing could not be written just now");
     await expect(today.getByTestId("overview-briefing-pages")).toHaveText("Written from 2 pages that changed");
   });
 });
