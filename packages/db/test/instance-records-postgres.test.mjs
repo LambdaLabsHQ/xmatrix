@@ -199,6 +199,51 @@ integration("each distinct catalog leaves PostgreSQL once per read, and every In
     assert.equal(new Set(shipped.map((row) => row.catalog_digest_models)).size, 1);
     assert.ok(shipped.every((row) => !Object.hasOwn(row.instance_presentation, "models")),
       "the presentation itself carries no catalog");
+
+    // Compact reads (used by Space-wide listChannels) skip runtime catalogs in
+    // SQL and omit redundant instanceRecords while keeping memberPresence rows.
+    const compactShipped = [];
+    const compactWindow = await loadChannelInstanceRecords({ async query(input) {
+      const rows = await transaction.query(input);
+      compactShipped.push(...rows);
+      return rows;
+    } }, f.ids.space, [f.ids.channel], { includeCatalogs: false });
+    const compactRecords = compactWindow.get(f.ids.channel);
+    assert.equal(compactRecords.length, 3);
+    assert.ok(compactShipped.every((row) =>
+      !Object.hasOwn(row, "catalog_models") && !Object.hasOwn(row, "catalog_digest_models")));
+    for (const record of compactRecords) {
+      assert.equal(record.model, "opus");
+      assert.equal(record.models, undefined);
+      assert.equal(record.commands, undefined);
+      assert.equal(record.parameters, undefined);
+    }
+
+    await f.client.query(
+      "INSERT INTO data.space_control_heads(space_id,commit_sequence,updated_at) VALUES($1,1,now()) ON CONFLICT (space_id) DO NOTHING",
+      [f.ids.space],
+    );
+    const spaces = new PostgresSpaceControlRepository(f.database, "shard-0");
+    const principal = { kind: "user", id: f.ids.owner };
+    const wide = await spaces.listChannels({ requestId: randomUUID(), spaceId: f.ids.space, principal });
+    const wideChannel = wide.channels.find((channel) => channel.id === f.ids.channel);
+    assert.ok(wideChannel, "Space-wide list includes the Channel");
+    assert.equal(Object.hasOwn(wideChannel, "instanceRecords"), false,
+      "Space-wide list omits duplicate instanceRecords");
+    assert.equal(wideChannel.memberPresence[f.ids.instance].instances[0].model, "opus");
+    assert.equal(wideChannel.memberPresence[f.ids.instance].instances[0].models, undefined);
+    assert.equal(wideChannel.memberPresence[added.sleeping.instanceId].instances[0].rest, "sleeping");
+
+    const family = await spaces.listChannels({
+      requestId: randomUUID(), spaceId: f.ids.space, principal, familyOfChannelId: f.ids.channel,
+    });
+    const familyChannel = family.channels.find((channel) => channel.id === f.ids.channel);
+    assert.equal(familyChannel.instanceRecords.length, 3,
+      "single-Channel family read retains instanceRecords");
+    assert.deepEqual(
+      familyChannel.memberPresence[f.ids.instance].instances[0].models,
+      [{ id: "opus", model: "opus", displayName: "Opus" }],
+    );
   } finally {
     await added.remove();
     await f.close();
