@@ -21,7 +21,7 @@ import type {
   ChannelSnapshot,
   LiveChannel,
 } from "@xmatrix/protocol";
-import { MENTION_BROADCAST_NAMES, addressesInstance, agentPresetForLauncher, isAutoHandoffSuccessor, isChannelResidentInstance, isOperationalMentionStart, mentionAddressTokens, nonOperationalMentionRanges, parseAgentControlInvocations, parseAgentStopInvocation, parseAutoLaunchMentions,
+import { HANDOFF_INSTANCE_MENTION_AT_CARET_RE, MENTION_BROADCAST_NAMES, addressesInstance, agentPresetForLauncher, isAutoHandoffSuccessor, isChannelResidentInstance, isOperationalMentionStart, mentionAddressTokens, nonOperationalMentionRanges, parseAgentControlInvocations, parseAgentStopInvocation, parseAutoLaunchMentions,
   parseHandoffInstanceMentions, parseHarnessCapabilityMentions, parseRebornInstanceMentions, scanMentionAddresses } from "@xmatrix/protocol";
 
 import type { MentionCandidate, MentionInstanceTargetScope } from "./mention-complete";
@@ -399,9 +399,12 @@ export function composerMentionSpans(text: string, index: MentionReadIndex | nul
         ...(mention.tags.harness ? { face: { kind: "agent" as const, name: mention.tags.harness, harness: mention.tags.harness } } : {}),
       })),
   ];
+  // A handoff still being written (`@codex:1:handoff:@`, as the Hand off button fills it) is a command to be,
+  // not an address: it says nothing of interrupting while its successor is chosen.
   const canInterrupt = busyInstances.length > 0 &&
     autoLaunchMentions.length === 0 &&
     handoffMentions.length === 0 &&
+    !HANDOFF_INSTANCE_MENTION_AT_CARET_RE.test(text) &&
     parseRebornInstanceMentions(text).length === 0 &&
     !parseAgentStopInvocation(text) &&
     parseAgentControlInvocations(text).length === 0;
