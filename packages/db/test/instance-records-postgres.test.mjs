@@ -200,24 +200,24 @@ integration("each distinct catalog leaves PostgreSQL once per read, and every In
     assert.ok(shipped.every((row) => !Object.hasOwn(row.instance_presentation, "models")),
       "the presentation itself carries no catalog");
 
-    // Compact reads (used by Space-wide listChannels) skip runtime catalogs in
-    // SQL and omit redundant instanceRecords while keeping memberPresence rows.
+    // Space-wide listChannels keeps live Instances' runtime catalogs while
+    // omitting resting Instances' catalogs and redundant instanceRecords.
     const compactShipped = [];
     const compactWindow = await loadChannelInstanceRecords({ async query(input) {
       const rows = await transaction.query(input);
-      compactShipped.push(...rows);
+      compactShipped.push({ name: input.name, rows });
       return rows;
-    } }, f.ids.space, [f.ids.channel], { includeCatalogs: false });
-    const compactRecords = compactWindow.get(f.ids.channel);
-    assert.equal(compactRecords.length, 3);
-    assert.ok(compactShipped.every((row) =>
+    } }, f.ids.space, [f.ids.channel], { includeCatalogs: "live-only" });
+    const compactById = new Map(compactWindow.get(f.ids.channel).map((record) => [record.id, record]));
+    assert.equal(compactById.size, 3);
+    assert.deepEqual(compactById.get(f.ids.instance).models, [{ id: "opus", model: "opus", displayName: "Opus" }]);
+    assert.equal(compactById.get(added.sleeping.instanceId).model, "opus");
+    assert.equal(compactById.get(added.sleeping.instanceId).models, undefined);
+    assert.equal(compactById.get(added.sleeping.instanceId).commands, undefined);
+    assert.equal(compactById.get(added.launching.instanceId).parameters, undefined);
+    const restingBatch = compactShipped.find((batch) => batch.name === "channel_agent_resting_presence_compact_v1");
+    assert.ok(restingBatch && restingBatch.rows.every((row) =>
       !Object.hasOwn(row, "catalog_models") && !Object.hasOwn(row, "catalog_digest_models")));
-    for (const record of compactRecords) {
-      assert.equal(record.model, "opus");
-      assert.equal(record.models, undefined);
-      assert.equal(record.commands, undefined);
-      assert.equal(record.parameters, undefined);
-    }
 
     await f.client.query(
       "INSERT INTO data.space_control_heads(space_id,commit_sequence,updated_at) VALUES($1,1,now()) ON CONFLICT (space_id) DO NOTHING",
@@ -230,9 +230,14 @@ integration("each distinct catalog leaves PostgreSQL once per read, and every In
     assert.ok(wideChannel, "Space-wide list includes the Channel");
     assert.equal(Object.hasOwn(wideChannel, "instanceRecords"), false,
       "Space-wide list omits duplicate instanceRecords");
-    assert.equal(wideChannel.memberPresence[f.ids.instance].instances[0].model, "opus");
-    assert.equal(wideChannel.memberPresence[f.ids.instance].instances[0].models, undefined);
+    assert.deepEqual(
+      wideChannel.memberPresence[f.ids.instance].instances[0].models,
+      [{ id: "opus", model: "opus", displayName: "Opus" }],
+      "Space-wide list keeps live Instance catalogs",
+    );
     assert.equal(wideChannel.memberPresence[added.sleeping.instanceId].instances[0].rest, "sleeping");
+    assert.equal(wideChannel.memberPresence[added.sleeping.instanceId].instances[0].models, undefined,
+      "Space-wide list omits resting Instance catalogs");
 
     const family = await spaces.listChannels({
       requestId: randomUUID(), spaceId: f.ids.space, principal, familyOfChannelId: f.ids.channel,
@@ -241,8 +246,9 @@ integration("each distinct catalog leaves PostgreSQL once per read, and every In
     assert.equal(familyChannel.instanceRecords.length, 3,
       "single-Channel family read retains instanceRecords");
     assert.deepEqual(
-      familyChannel.memberPresence[f.ids.instance].instances[0].models,
+      familyChannel.memberPresence[added.sleeping.instanceId].instances[0].models,
       [{ id: "opus", model: "opus", displayName: "Opus" }],
+      "single-Channel family read retains resting Instance catalogs",
     );
   } finally {
     await added.remove();

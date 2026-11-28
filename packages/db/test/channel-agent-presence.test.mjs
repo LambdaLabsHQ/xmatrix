@@ -247,29 +247,28 @@ test("a catalog shared by several Instances is read once and shown on each of th
     "an Instance without a commands digest reported no commands");
 });
 
-test("compact instance reads omit runtime catalogs from SQL and records", async () => {
+test("live-only catalog reads keep active catalogs and omit resting catalogs from SQL", async () => {
+  const models = [{ id: "gpt-5.4", displayName: "GPT-5.4" }];
   const statements = [];
   const recordsByChannel = await loadChannelInstanceRecords({ async query(input) {
     statements.push(input);
-    return input.name === "channel_agent_presence_compact_v1"
-      ? [row({ instance_presentation: { model: "gpt-5.4", effort: "high" } })]
+    return input.name === "channel_agent_presence_v13"
+      ? [row({ instance_presentation: { model: "gpt-5.4", effort: "high" }, catalog_digest_models: "m1", catalog_models: models })]
       : [row({ instance_id: "sleeping", channel_instance_id: 8, status: "offline", rest_state: "sleeping",
         instance_presentation: { model: "gpt-5.4" } })];
-  } }, "space-1", ["channel-1"], { includeCatalogs: false });
+  } }, "space-1", ["channel-1"], { includeCatalogs: "live-only" });
   assert.deepEqual(statements.map((statement) => statement.name), [
-    "channel_agent_presence_compact_v1",
+    "channel_agent_presence_v13",
     "channel_agent_resting_presence_compact_v1",
   ]);
-  for (const statement of statements) {
-    assert.equal(statement.text.includes("catalog_digest_"), false,
-      "compact read must not hash or fetch runtime catalogs");
-  }
+  assert.equal(statements[0].text.includes("catalog_digest_"), true);
+  assert.equal(statements[1].text.includes("catalog_digest_"), false,
+    "resting compact read must not hash or fetch runtime catalogs");
   const records = recordsByChannel.get("channel-1");
   assert.equal(records.length, 2);
-  assert.equal(records[0].model, "gpt-5.4");
-  assert.equal(records[0].effort, "high");
-  assert.equal(records[0].models, undefined);
+  assert.equal(records[0].models[0].id, "gpt-5.4");
   assert.equal(records[1].rest, "sleeping");
+  assert.equal(records[1].models, undefined);
 });
 
 test("a catalog digest no row of the read carries fails closed", async () => {
