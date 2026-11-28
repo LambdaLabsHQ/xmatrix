@@ -17,7 +17,7 @@ import { discordActionCapability } from "./discord-native";
 import { feishuActionCapability } from "./feishu-native";
 import { googleChatActionCapability } from "./googlechat-native";
 import { connectorPermissionRepository, connectorActionRequestRepository, connectorCredentialRepository, connectorMailSnapshotLeaseRepository } from "./credentials";
-import { ConnectorRemedy, ProviderRequestError } from "./http";
+import { ConnectorRemedy, ProviderRequestError, providerTimeout } from "./http";
 import { notifyWorkspaceResource } from "../workspace-resource-notification";
 import type { Env } from "../types";
 import type { ConnectorAction, ConnectorActionContext, ConnectorActionResult, ConnectorCommandHandler, ConnectorCommandInput, ConnectorSubscriptionSync } from "./provider";
@@ -170,10 +170,10 @@ export async function callConnectorRead(providerId: string, input: ConnectorComm
       return { status: "completed", summary: resultVisibility === "private" ? PRIVATE_CONNECTOR_RESULT
         : `${result.summary}${result.url ? ` — ${result.url}` : ""}` };
     } catch (error) {
-      failure = error;
-      return { status: error instanceof ProviderRequestError && error.status === 403 ? "blocked" : "failed",
-        summary: resultVisibility === "private" ? privateFailure(error)
-          : error instanceof ProviderRequestError ? error.message : "The connector call failed", remedy: remedyOf(error) };
+      failure = providerTimeout(error) ?? error;
+      return { status: failure instanceof ProviderRequestError && failure.status === 403 ? "blocked" : "failed",
+        summary: resultVisibility === "private" ? privateFailure(failure)
+          : failure instanceof ProviderRequestError ? failure.message : "The connector call failed", remedy: remedyOf(failure) };
     }
   });
   if (!result) throw failure;
@@ -340,8 +340,7 @@ async function runAction(providerId: string, input: ConnectorCommandInput, actio
         const authority = actionAuthorityFailure(error);
         if (authority) return { status: "blocked", summary: authority };
         const reason = error instanceof ProviderRequestError ? error.message
-          : error instanceof DOMException && error.name === "TimeoutError"
-            ? "the provider did not answer in time" : "the provider call failed";
+          : providerTimeout(error)?.message ?? "the provider call failed";
         return { status: "failed", remedy: remedyOf(error), summary: reason +
           (context.x?.billingSummary?.() ? `\n${context.x.billingSummary()}` : "") };
       }
@@ -350,8 +349,7 @@ async function runAction(providerId: string, input: ConnectorCommandInput, actio
       if (shared) return { status: "blocked", summary: shared };
       if (error instanceof ProviderRequestError) return { status: error instanceof ConnectorRemedy && error.status === 403 ? "blocked" : "failed",
         summary: error.message, remedy: remedyOf(error) };
-      return { status: "failed", summary: error instanceof DOMException && error.name === "TimeoutError"
-        ? "the provider did not answer in time" : "the provider call failed" };
+      return { status: "failed", summary: providerTimeout(error)?.message ?? "the provider call failed" };
     }
   });
 }

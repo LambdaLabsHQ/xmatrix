@@ -7,7 +7,7 @@ import { connectorActionCatalog } from "../src/connectors/action-catalog.ts";
 import * as subscriptionParse from "../src/connectors/subscription-parse.ts";
 import { loadCommonJsSourceModule } from "./support/commonjs-source-module.mjs";
 import { withProviderResponses } from "./support/fetch-responses.mjs";
-import { ConnectorRemedy, ProviderRequestError } from "../src/connectors/http.ts";
+import { ConnectorRemedy, ProviderRequestError, providerTimeout } from "../src/connectors/http.ts";
 import * as metering from "../src/usage-cost-metering.ts";
 import { AppControlError } from "../../db/src/app-control.ts";
 import { ControlError } from "../../db/src/control-error.ts";
@@ -51,7 +51,7 @@ async function harness(credentials = { mailboxes: JSON.stringify([mailbox]), com
     "./provider-egress": { providerEgress },
     "./credentials": { connectorPermissionRepository: () => ({ mode: async () => "write" }) },
     "./agent-caller": { agentRegistrationOf: async () => ({ ownerUserId: "owner", machineId: "machine", harnessId: "codex" }) },
-    "./http": { ConnectorRemedy, ProviderRequestError },
+    "./http": { ConnectorRemedy, ProviderRequestError, providerTimeout },
     "../usage-cost-metering": metering,
   };
   const commands = await loadCommonJsSourceModule(new URL("../src/connectors/connector-commands.ts", import.meta.url), name => dependencies[name] ?? {});

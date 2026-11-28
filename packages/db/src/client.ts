@@ -251,6 +251,26 @@ export function lostBeforeCommit(error: unknown): boolean {
     commitResultMayBeUnknown(error);
 }
 
+const openingReplaySpent = new WeakSet<object>();
+const TIMEOUT_CODES = new Set(["ETIMEDOUT", "QUERY_READ_TIMEOUT", "CONNECT_TIMEOUT"]);
+
+/**
+ * The connection dropped under the opening round trip (terminated, reset,
+ * 08xxx). A read deadline is not one: it already spent its full wait, and a
+ * caller's own replay or reconciliation decides what follows.
+ */
+function droppedAtOpening(error: unknown): boolean {
+  return commitResultMayBeUnknown(error) && !TIMEOUT_CODES.has(errorCode(error).toUpperCase());
+}
+
+/**
+ * The transaction already opened twice, losing both openings: the client's own
+ * replay is spent, so a caller's replay would only stack a third and fourth.
+ */
+export function openingReplayExhausted(error: unknown): boolean {
+  return Boolean(error && typeof error === "object" && openingReplaySpent.has(error));
+}
+
 /**
  * The server canceled a statement on its lock deadline (`55P03`), aborting the
  * transaction before COMMIT. Every lock is released and nothing was written,
@@ -855,7 +875,7 @@ class PgAuthorityDatabaseSession implements AuthorityDatabaseSession {
         readFailure = failure;
         return this.retrySingleRead(context, stalled, failure, attempt);
       };
-      const client = await this.connection(context).catch(error => {
+      let client = await this.connection(context).catch(error => {
         // No callback or SQL has run. Checkout and query recovery share one
         // attempt so a stalled connection followed by a stalled read is bounded.
         if (context.statement !== "single_read" || !commitResultMayBeUnknown(error)) throw error;
@@ -870,7 +890,23 @@ class PgAuthorityDatabaseSession implements AuthorityDatabaseSession {
         // A failed opening can leave its transaction block open. ROLLBACK
         // closes it; without one, PostgreSQL only answers with a warning.
         began = true;
-        await this.open(client, context);
+        await this.open(client, context).catch(async (error: unknown) => {
+          // The opening round trip lost its connection (XMATRIX-HUB-AP/CJ/DG/
+          // DR/E9/EE). No callback has run and COMMIT was never sent, so the
+          // transaction cannot have committed and has no effect anywhere:
+          // every transaction, not only database-only work, opens once more
+          // on a fresh checkout, through the shard breaker. A second loss, or
+          // any other failure of that opening, surfaces with both attempts.
+          if (!droppedAtOpening(error)) throw error;
+          client = await retry(client, error, async (fresh) => {
+            if (preparation) await this.dingtalkPreparedIdentity(fresh, preparation);
+            await this.open(fresh, context);
+            return fresh;
+          }).catch((failure: unknown) => {
+            if (failure && typeof failure === "object") openingReplaySpent.add(failure);
+            throw failure;
+          });
+        });
         const transaction=new PgDatabaseTransaction(client, context, this.options, this.stats);
         if (preparation) registerDingTalkPreparedTransaction(transaction,preparation);
         const value = await heldTransaction.run({ operation: context.operation, session: this },

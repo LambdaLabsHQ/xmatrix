@@ -2442,11 +2442,26 @@ async function fetchGitHubJson(
   }
   const response = await fetch(url, { method: init?.method || "GET", headers, body: init?.body });
   if (!response.ok) {
+    // GitHub answers an exhausted primary or a secondary rate limit with 403
+    // as often as 429. It is the same passing refusal, never an answer about
+    // access, so callers replaying 429 replay it too (XMATRIX-HUB-AJ).
+    if (response.status === 403 && await githubRateLimited(response)) throw new Error("github_api_429");
     throw new Error(`github_api_${response.status}`);
   }
   if (response.status === 204) return {};
   const responseText = await response.text();
   return responseText ? JSON.parse(responseText) : {};
+}
+
+/**
+ * GitHub's documented rate-limit evidence on a 403: no requests left in the
+ * window, a `retry-after`, or the secondary limit's own sentence.
+ * https://docs.github.com/en/rest/using-the-rest-api/troubleshooting-the-rest-api#rate-limit-errors
+ */
+async function githubRateLimited(response: Response): Promise<boolean> {
+  if (response.headers.get("x-ratelimit-remaining") === "0" || response.headers.has("retry-after")) return true;
+  const text = await response.text().catch(() => "");
+  return /\brate limit\b/iu.test(text.slice(0, 2048));
 }
 
 function githubConnectorTerminalFailure(

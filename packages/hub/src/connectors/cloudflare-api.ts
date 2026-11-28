@@ -89,6 +89,8 @@ async function cloudflare(token: string, path: string, init: RequestInit & { jso
  * never reports its last page; real lists end long before it.
  */
 const MAX_PAGES = 100;
+/* D1 lets one query run for up to 30 seconds; the API call waits that long and a little more for its answer. */
+const D1_QUERY_TIMEOUT_MS = 35_000;
 async function cloudflareList(token: string, path: string, perPage: number): Promise<Record<string, unknown>[]> {
   const items: Record<string, unknown>[] = [];
   for (let page = 1; page <= MAX_PAGES; page++) {
@@ -634,7 +636,7 @@ export const CLOUDFLARE_ACTIONS: Record<string, ConnectorAction> = {
       const { database, result } = await granted(target, D1_GRANT, async (token) => {
         const found = await databaseId(target, token, input.database!);
         return { database: found, result: await cloudflare(token, `accounts/${target.account}/d1/database/${found.id}/query`,
-          { method: "POST", json: { sql: input.sql } }) };
+          { method: "POST", json: { sql: input.sql }, timeoutMs: D1_QUERY_TIMEOUT_MS }) };
       });
       const first = record(Array.isArray(result) ? result[0] : undefined);
       const rows = (Array.isArray(first.results) ? first.results : []).map(record);

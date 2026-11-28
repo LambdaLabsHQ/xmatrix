@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 
 import { authorityPort, recordingCommands } from "./support/machine-daemon-port.mjs";
+import { capturingConsole } from "./support/capturing-console.mjs";
 
 const session = Object.freeze({
   principal: Object.freeze({
@@ -125,8 +126,20 @@ test("quota probes are capability gated and complete through the existing lease"
   assert.equal(calls.at(-1).input.action, "complete");
   assert.deepEqual(calls.at(-1).input.relayLease, lease);
   const before = calls.length;
-  await assert.rejects(port.execute(session, response), /capable active connection/);
-  await assert.rejects(port.execute({ ...capable, connectionEpoch: 8 }, response), /capable active connection/);
+  const logged = await capturingConsole(async () => {
+    await assert.rejects(port.execute(session, response),
+      (error) => error.failure?.code === "machine_report_unsupported");
+    await assert.rejects(port.execute(capable, { ...response, probe: { ...response.probe, requestId: "other" } }),
+      (error) => error.failure?.code === "machine_report_unsupported");
+  });
+  assert.equal(logged.error.length, 2, "a result from an incapable connection is a protocol fault");
+  // A probe answered after its daemon reconnected (XMATRIX-HUB-AX): the
+  // daemon's own race, refused by a named, non-retryable code without an error.
+  const stale = await capturingConsole(async () => {
+    await assert.rejects(port.execute({ ...capable, connectionEpoch: 8 }, response),
+      (error) => error.failure?.code === "machine_quota_probe_stale" && error.failure.retryable === false);
+  });
+  assert.equal(stale.error.length, 0);
   assert.equal(calls.length, before, "rejected responses never reach the authority");
 });
 
@@ -270,7 +283,7 @@ test("live-socket lease renew fails closed without Authority lease evidence", as
       requestId: "renew-2",
       controlId: "spawn-2",
     }),
-    /requires authority/,
+    (error) => error.failure?.code === "machine_command_lease_evidence_required",
   );
 });
 

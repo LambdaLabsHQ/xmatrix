@@ -107,6 +107,8 @@ test("no Hub route hand-writes a retryable 503 or its Retry-After", () => {
     "private-response.ts",
     // The message authority's own outage mapper; folding it into requestFailure is open (audit §1).
     "postgres-message-authority.ts",
+    // Reads GitHub's Retry-After to recognise a rate-limited 403; writes none.
+    "app-connectors.ts",
   ]);
   const offenders = [];
   const dir = new URL("../src/", import.meta.url);

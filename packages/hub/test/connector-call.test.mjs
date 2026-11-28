@@ -10,7 +10,7 @@ import { privateResponse } from "../src/private-response.ts";
 import { parseActionCommand } from "../src/connectors/action-parse.ts";
 import { connectorActionCatalog } from "../src/connectors/action-catalog.ts";
 import { connectorForCommand } from "../src/connectors/registry.ts";
-import { ConnectorRemedy, ProviderRequestError } from "../src/connectors/http.ts";
+import { ConnectorRemedy, ProviderRequestError, providerTimeout } from "../src/connectors/http.ts";
 import * as metering from "../src/usage-cost-metering.ts";
 import { runCliCommand } from "../src/cli-commands.ts";
 import { CONNECTOR_CALL_COMMAND } from "../src/cli-commands-call.ts";
@@ -68,7 +68,7 @@ function fixture({ mode = null, failAtAuthorization, otherMailbox = false, noMai
     "./connection-credentials": connectionCredentialsDouble(async () => credentials),
     "./gmail-attachments": { commandMailAttachments },
     "./provider-egress": { providerEgress },
-    "./http": { ConnectorRemedy, ProviderRequestError },
+    "./http": { ConnectorRemedy, ProviderRequestError, providerTimeout },
     "../usage-cost-metering": metering,
   })[name] ?? {});
   const app = new Hono();
@@ -279,6 +279,22 @@ test("provider failures remain caller-only; unexpected errors cannot enter error
     assert.ok(result.status >= 400);
     assert.equal(result.headers.get("cache-control"), "private, no-store");
     assert.ok(f.reports.every(report => !report.includes("654321") && !report.includes("fixture-private")));
+  }
+});
+
+test("XMATRIX-HUB-EW: a provider that outran its time bound is an ordinary connector failure, not an xMatrix outage", async () => {
+  for (const visibility of ["public", "private"]) {
+    const f = fixture();
+    // The Workers runtime marks a fetch aborted by its timeout signal `retryable`, which read as a Durable Object restart.
+    const timeout = Object.assign(new DOMException("The operation was aborted due to timeout", "TimeoutError"), { retryable: true });
+    const { result } = await fetched([{ error: timeout }], () => f.request({ command: `@gmail:read:${id}`, resultVisibility: visibility }));
+    assert.equal(result.status, 504);
+    assert.deepEqual(await result.json(), { error: "the provider did not answer in time" });
+    assert.deepEqual(f.refused, [], "the timeout never reaches the Hub's error reporting");
+    assert.match(f.appends[1].body, /failed; the provider did not answer in time\./, "the receipt says why, unmasked: it carries no provider data");
+    const finalized = f.persisted.find(row => row.kind === "finalize-execution").input;
+    assert.equal(finalized.status, "failed");
+    assert.equal(finalized.reason, "the provider did not answer in time");
   }
 });
 
