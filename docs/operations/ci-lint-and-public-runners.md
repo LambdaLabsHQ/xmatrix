@@ -129,7 +129,13 @@ and aggregate, the full matrix has 19 jobs. The primary job also saves its
 Next.js and Turbo build caches without waiting for browser sampling to finish.
 Product jobs and browser shards use separate Turbo scopes, and those scope
 names are not prefixes of each other: Actions restore-keys match by prefix,
-so a `web` prefix also selects `web-browser` caches.
+so a `web` prefix also selects `web-browser` caches. Because Turbo does not
+garbage-collect its local cache directory, hosted cache writers normalize
+restored `atime` to archived `mtime` (`scripts/turbo-cache.mjs prepare`) and
+evict the least recently used artifact groups atomically before saving
+(`scripts/turbo-cache.mjs prune`, capped at `32 MiB` for `hub` and `160 MiB`
+for `product` and `web-browser`), preventing unbounded multi-gigabyte cache
+growth and egress stalls across parallel shards.
 
 Hub shards share the checked-in `packages/hub/test/timing-history.json` snapshot.
 Refresh it from complete passing hosted suites when new files accumulate:
