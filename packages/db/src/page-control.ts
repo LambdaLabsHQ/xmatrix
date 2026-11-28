@@ -1,5 +1,5 @@
 import type { QueryResultRow } from "pg";
-import { LIVE_AGENT_STATUS_SQL, PAGE_RESULT_KINDS, pageBlocks, pageChangeGist, pagePositionBetween as positionBetween, PagePositionError, pageTitleLine, utf8ByteLength } from "@xmatrix/protocol";
+import { LIVE_AGENT_STATUS_SQL, PAGE_BRIEFING_MAX_DAYS, PAGE_RESULT_KINDS, pageBlocks, pageChangeGist, pagePositionBetween as positionBetween, PagePositionError, pageTitleLine, utf8ByteLength } from "@xmatrix/protocol";
 import { canonicalPageMarkdown } from "@xmatrix/protocol/page-document";
 import { spaceBilling } from "@xmatrix/billing";
 import { readsOnly } from "./space-roles.js";
@@ -101,10 +101,10 @@ export type PageBriefingSpan = Pick<PageBriefingChange, "pageId" | "fromRevision
 /** A person who reads a Space's Overview, as far as their briefings are written in the background. */
 export interface PageBriefingReader { spaceId: string; userId: string; timeZone: string }
 
-/** The stretch of time a briefing is of: within the week the Overview covers. */
+/** The stretch of time a briefing is of: within the year the Overview's widest briefing covers. */
 function briefingStretch(input: { from: string; to: string }): { from: string; to: string } {
   const from = Date.parse(input.from), to = Date.parse(input.to);
-  if (!Number.isFinite(from) || !Number.isFinite(to) || !(from < to) || to - from > (OVERVIEW_DAYS + 1) * 86_400_000) {
+  if (!Number.isFinite(from) || !Number.isFinite(to) || !(from < to) || to - from > (PAGE_BRIEFING_MAX_DAYS + 1) * 86_400_000) {
     throw new PageControlError("invalid_request", 400, "the stretch of time is invalid");
   }
   return { from: new Date(from).toISOString(), to: new Date(to).toISOString() };
@@ -122,7 +122,7 @@ function briefingSpanRows(tx: DatabaseTransaction, spaceId: string, pageIds: rea
       WHERE space_id=$1 AND page_id=ANY($2::text[]) AND created_at >= $3 AND created_at < $4
         AND created_at > now() - make_interval(days => $5)
       GROUP BY page_id ORDER BY max(created_at) DESC, page_id LIMIT ${MAX_BRIEFING_PAGES}`,
-    values: [spaceId, [...pageIds], stretch.from, stretch.to, OVERVIEW_DAYS + 1], maxRows: MAX_BRIEFING_PAGES });
+    values: [spaceId, [...pageIds], stretch.from, stretch.to, PAGE_BRIEFING_MAX_DAYS + 1], maxRows: MAX_BRIEFING_PAGES });
 }
 
 /**
@@ -1731,7 +1731,7 @@ export class PostgresPageRepository {
   /**
    * What changed over a stretch of time on the pages a person may read, the most recently changed first: for
    * each page, its text before the stretch and at the stretch's end. A briefing for them is written from this.
-   * The stretch lies within the week the Overview covers.
+   * The stretch lies within the year the Overview's widest briefing covers.
    */
   async briefingChanges(input: { requestId: string; spaceId: string; principal: PagePrincipal; from: string; to: string }):
     Promise<{ changes: PageBriefingChange[]; standing: PageBriefingStanding[] }> {
@@ -1776,8 +1776,9 @@ export class PostgresPageRepository {
 
   /**
    * A briefing by what it was written from, as far as it has come (null when none was begun), and with it
-   * the last one written for this reader of the same stretch of time from something else: what they are
-   * shown while a stretch that moved on is written again.
+   * the last one written for this reader of a stretch as long, ending no later, from something else: what they
+   * are shown while a stretch that moved on is written again. The Overview's stretches roll forward by the hour,
+   * so the one before is the same length and ends earlier.
    */
   async readBriefing(input: { requestId: string; spaceId: string; sourceHash: string; readerUserId: string; from: string;
     to: string }): Promise<{ briefing: { state: "running" | "done" | "failed"; body: unknown; startedAt: string; writtenAt: string } | null;
@@ -1791,9 +1792,10 @@ export class PostgresPageRepository {
         text: "SELECT state,body_json,started_at,updated_at FROM data.page_briefings WHERE space_id=$1 AND source_hash=$2",
         values: [spaceId, sourceHash], maxRows: 1 });
       const [earlier] = row?.state === "done" ? [] : await tx.query<QueryResultRow & { body_json: unknown; source_json: unknown;
-        updated_at: Date | string }>({ name: "page_briefing_earlier_v2",
+        updated_at: Date | string }>({ name: "page_briefing_earlier_v3",
         text: `SELECT body_json,source_json,updated_at FROM data.page_briefings
-          WHERE space_id=$1 AND reader_user_id=$2 AND stretch_from=$3 AND stretch_to=$4 AND state='done' AND source_hash<>$5
+          WHERE space_id=$1 AND reader_user_id=$2 AND stretch_to - stretch_from = $4::timestamptz - $3::timestamptz
+            AND stretch_to <= $4::timestamptz AND state='done' AND source_hash<>$5
           ORDER BY updated_at DESC LIMIT 1`,
         values: [spaceId, readerUserId, input.from, input.to, sourceHash], maxRows: 1 });
       return { briefing: row ? { state: row.state, body: row.body_json, startedAt: iso(row.started_at), writtenAt: iso(row.updated_at) } : null,

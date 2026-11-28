@@ -12,23 +12,26 @@ import { useAuth } from "@/lib/auth-context";
 import { pageApi } from "@/lib/pages/page-client";
 import { xmatrixQueryKeys } from "@/lib/query/query-keys";
 import { cn } from "@/lib/utils";
-import { overviewDays, overviewTreeKey, type OverviewDay } from "./page-overview-model";
+import { overviewTreeKey, overviewWindows, type OverviewWindow } from "./page-overview-model";
 
 /**
- * What changed, as it is told (docs/design/pages-overview.md §1): one briefing for each of the reader's days,
- * today first, written by an Agent's harness from that day's changes the way a chief of staff reports to
- * whoever runs the Space. The words are the writer's own; the parts are named, so they are drawn as a board:
- * a band for what the day comes to, a block for each thing told at length with how it weighs and the figures
+ * What changed, as it is told (docs/design/pages-overview.md §1): a pyramid of briefings, the last 24 hours on
+ * top, then the last 7 days, 30 days and year, each told whole from that stretch's changes by an Agent's harness
+ * the way a chief of staff reports to whoever runs the Space. There is no range to pick: every stretch is there,
+ * named by what it covers. The words are the writer's own; the parts are named, so they are drawn as a board:
+ * a band for what the stretch comes to, a block for each thing told at length with how it weighs and the figures
  * that carry it, a line for each smaller thing, and what waits on the reader set apart. A page it draws on
  * is a chip that opens it.
  *
- * The Hub writes a reader's today and yesterday in the background, as the Space's pages change, so the Overview
- * opens on what is already written and says as of when (§2.2). Only a reader's very first briefing of a day is
- * waited for; an earlier day is asked for when its line is opened.
+ * The Hub writes every stretch in the background as the Space's pages change, a wider one less often, so the
+ * Overview opens on what is already written and says as of when (§2.2). Only a reader's very first briefing of
+ * a stretch is waited for. The year is opened by its reader: the narrower ones are open from the start.
  */
 
-const dayName = (day: OverviewDay) => day.daysAgo === 0 ? "Today" : day.daysAgo === 1 ? "Yesterday"
-  : dateTimeFormat(undefined, { weekday: "long", month: "short", day: "numeric" }).format(new Date(day.from));
+const WINDOW_NAME: Record<OverviewWindow["key"], string> = {
+  day: "Last 24 hours", week: "Last 7 days", month: "Last 30 days", year: "Last year",
+};
+const OPEN_AT_FIRST: ReadonlySet<OverviewWindow["key"]> = new Set(["day", "week", "month"]);
 
 /** While one is being written the reader waits for it; one that is behind is written again within the hour. */
 const WRITING_ASK_MS = 4_000;
@@ -147,47 +150,47 @@ function BriefingPages({ pages, onOpen }: { pages: readonly PageBriefingPage[]; 
   );
 }
 
-function DayBriefing({ day, open, onToggle, spaceId, token, moved, title, onOpen }: { day: OverviewDay; open: boolean; onToggle: () => void;
+function StretchBriefing({ stretch, open, onToggle, spaceId, token, moved, title, onOpen }: { stretch: OverviewWindow; open: boolean; onToggle: () => void;
   spaceId: string; token: string; moved: string; title: (pageId: string) => string | null; onOpen: (pageId: string) => void }) {
   const { user } = useAuth();
   const read = useQuery<PageBriefingRead>({
-    // Today is asked for again when a page moves: that is when what is written falls behind.
-    queryKey: xmatrixQueryKeys.domain({ userId: user?.id ?? "anonymous" }, "page-briefing", [spaceId, day.from, day.daysAgo === 0 ? moved : ""]),
+    // Each is asked for again when a page moves: that is when what is written falls behind.
+    queryKey: xmatrixQueryKeys.domain({ userId: user?.id ?? "anonymous" }, "page-briefing", [spaceId, stretch.from, stretch.to, moved]),
     enabled: open && Boolean(spaceId && token && user?.id),
-    // A day is asked for once a visit: the Hub keeps what was written and writes on in the background.
+    // A stretch is asked for once a visit: the Hub keeps what was written and writes on in the background.
     staleTime: Number.POSITIVE_INFINITY, refetchOnMount: "always", placeholderData: (shown) => shown,
     // One being written is asked for until it is there; one that is behind, until the Hub has written it again.
     refetchInterval: ({ state: { data: last } }) => last?.state === "writing" ? WRITING_ASK_MS
       : last?.state !== "written" || !last.behind ? false : last.behind === "writing" ? WRITING_ASK_MS : BEHIND_ASK_MS,
-    queryFn: ({ signal }) => pageApi.briefing(spaceId, token, { from: day.from, to: day.to,
+    queryFn: ({ signal }) => pageApi.briefing(spaceId, token, { from: stretch.from, to: stretch.to,
       offsetMinutes: -new Date().getTimezoneOffset(), timeZone: dateTimeFormat(undefined, {}).resolvedOptions().timeZone }, signal),
   });
   const data = read.data;
   const shown = data?.state === "written" ? data.briefing : undefined;
   const behind = data?.state === "written" ? data.behind : undefined;
   let waiting: ReactNode = null;
-  if (!data) waiting = <ContentSkeleton label={`Loading the briefing of ${dayName(day)}`} lines={5} />;
+  const name = WINDOW_NAME[stretch.key];
+  if (!data) waiting = <ContentSkeleton label={`Loading the briefing of the ${name.toLowerCase()}`} lines={5} />;
   else if (data.state === "none") {
-    waiting = <p className="text-sm text-muted-foreground">{day.daysAgo === 0 ? "Nothing has changed yet today." : "Nothing changed."}</p>;
-  } else if (data.state === "writing") waiting = <ContentSkeleton label={`Writing the briefing of ${dayName(day)}`} lines={6} />;
+    waiting = <p className="text-sm text-muted-foreground">Nothing changed in the {name.toLowerCase()}.</p>;
+  } else if (data.state === "writing") waiting = <ContentSkeleton label={`Writing the briefing of the ${name.toLowerCase()}`} lines={6} />;
   else if (data.state === "unwritten") {
     waiting = (
       <p className="text-sm text-muted-foreground">
-        This day&apos;s briefing could not be written just now: no Agent&apos;s machine took it, or the one that did failed.
+        This briefing could not be written just now: no Agent&apos;s machine took it, or the one that did failed.
         It is tried again later.
       </p>
     );
   }
-  // A day still running says as of when it is told; a day that is over says so only until its last briefing is written.
-  const asOf = shown && (day.daysAgo === 0 || behind)
-    ? `as of ${dateTimeFormat(undefined, { hour: "numeric", minute: "2-digit" }).format(new Date(shown.writtenAt))}` : null;
+  // Every stretch runs up to now, so each says as of when it is told.
+  const asOf = shown ? `as of ${dateTimeFormat(undefined, { hour: "numeric", minute: "2-digit" }).format(new Date(shown.writtenAt))}` : null;
   return (
-    <section className="border-b border-foreground/10 py-3 last:border-b-0" data-testid="overview-briefing" data-day={day.key}
+    <section className="border-b border-foreground/10 py-3 last:border-b-0" data-testid="overview-briefing" data-window={stretch.key}
       data-state={data?.state ?? (open ? "loading" : "closed")} data-behind={behind}>
       <button type="button" aria-expanded={open} onClick={onToggle}
         className="-mx-1 flex w-[calc(100%+0.5rem)] items-center gap-1.5 rounded-md px-1 py-0.5 text-left hover:bg-foreground/[0.045]">
         <ChevronRight className={cn("size-4 shrink-0 text-muted-foreground transition-transform", open && "rotate-90")} aria-hidden="true" />
-        <h2 className="text-[15px] font-extrabold tracking-tight">{dayName(day)}</h2>
+        <h2 className="text-[15px] font-extrabold tracking-tight">{name}</h2>
         {data?.state === "writing" && <span className="text-[12.5px] text-muted-foreground">being written…</span>}
         {asOf && (
           <span className="text-[12.5px] text-muted-foreground" data-testid="overview-briefing-as-of">
@@ -208,18 +211,18 @@ function DayBriefing({ day, open, onToggle, spaceId, token, moved, title, onOpen
 
 export function OverviewBriefings({ spaceId, token, now, pages, onOpenSection }: { spaceId: string; token: string; now: Date;
   pages: readonly PageSummary[]; onOpenSection: (pageId: string, blockId: string | null) => void }) {
-  const days = useMemo(() => overviewDays(now), [now]);
-  const [opened, setOpened] = useState<ReadonlySet<string>>(() => new Set(days.slice(0, 2).map((day) => day.key)));
+  const windows = useMemo(() => overviewWindows(now), [now]);
+  const [opened, setOpened] = useState<ReadonlySet<string>>(() => new Set(OPEN_AT_FIRST));
   const titles = useMemo(() => new Map(pages.map((page) => [page.pageId, page.title])), [pages]);
   const moved = useMemo(() => overviewTreeKey(pages), [pages]);
   return (
     <div className="min-w-0" data-testid="overview-briefings">
-      {days.map((day) => (
-        <DayBriefing key={day.key} day={day} open={opened.has(day.key)} spaceId={spaceId} token={token} moved={moved}
+      {windows.map((stretch) => (
+        <StretchBriefing key={stretch.key} stretch={stretch} open={opened.has(stretch.key)} spaceId={spaceId} token={token} moved={moved}
           title={(pageId) => titles.get(pageId) ?? null} onOpen={(pageId) => onOpenSection(pageId, null)}
           onToggle={() => setOpened((current) => {
             const next = new Set(current);
-            if (!next.delete(day.key)) next.add(day.key);
+            if (!next.delete(stretch.key)) next.add(stretch.key);
             return next;
           })} />
       ))}
