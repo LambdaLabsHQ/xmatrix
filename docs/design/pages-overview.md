@@ -32,8 +32,9 @@ were handled on this visit):
    the way a chief of staff reports to whoever runs the Space: what the day
    comes to, the few things worth telling at length with the writer's own
    judgment in them, the smaller things that are settled, and what waits on the
-   reader's own decision. Today's and yesterday's are asked for as the Overview
-   opens; an earlier day is one line that is written when it is opened.
+   reader's own decision. Today's and yesterday's are written in the background
+   (§2.2) and are there when the Overview opens, today's saying as of when it
+   was written; an earlier day is one line that is written when it is opened.
 
    It is drawn as a board, not as a document. The writer's words are its own,
    as a person talks, but its parts are named: a band for what the day comes
@@ -74,9 +75,10 @@ What is handled stays where it stood as a receipt of what the reader did, for
 as long as they stay, so nothing moves from under their hands; it counts as
 handled at once and the count runs to zero. A problem they replied to is listed
 as in motion from their next visit, with the conversation the answer comes back
-to. The lists are read again when a page's head or summary moves and when what
-waits on the reader in a conversation changes; the Overview has no clock of its
-own.
+to. The lists, and today's briefing, are read again when a page's head or
+summary moves and when what waits on the reader in a conversation changes. The
+one clock the Overview has is for a briefing the Hub is writing again: it is
+asked for until the new one is there.
 
 A desktop's Pages area lands on the Overview when no page is chosen and the
 Space has pages, and the URL names it (`page=overview`); a Space without pages
@@ -131,14 +133,17 @@ been kept as the changes were made ("这东西不是任何时候都可以跑吗"
   and names only pages its reader was briefed from. Two readers who may read
   the same changes share one.
 - **Kept**: `data.page_briefings`, by a hash of the stretches of revisions it
-  was written from. The same stretch is written once; a stretch that moved on
-  is written again, and until it is, its reader is shown the last one they
-  were told. One a Machine fails on, or does not answer, is begun again the
-  next time it is asked for.
+  was written from, which are read without any page's text. The same stretch
+  is written once; a stretch that moved on is written again in the background
+  (§2.2), and until it is, its reader is shown the last one they were told,
+  with when it was written.
 - **Asked for**: `POST /api/spaces/:spaceId/pages/overview/briefing`
-  `{ from, to, offsetMinutes }` answers `none` (nothing changed), `writing`,
-  `written`, or `unwritten` (something changed and no Machine can write of it
-  now). The Web asks again while one is being written; nothing else keeps time.
+  `{ from, to, offsetMinutes, timeZone }` answers `none` (nothing changed);
+  `written`, the reader's last briefing of the stretch with `writtenAt`, and
+  `behind` when pages changed after it (`writing`: the Hub is writing it again
+  now; `waiting`: it will when it is next due); and for a reader with no
+  briefing of the stretch yet, `writing`, or `unwritten` when no Machine can
+  write of it now. Asking writes nothing, except that first one.
 
 ## 2.1 Results
 
@@ -156,6 +161,50 @@ Results exist from the release that added them: earlier changes have none.
 They are what the Overview's **Problems** are made of. They are not what tells
 the reader what changed: that is the briefing, which needs no history of them.
 
+## 2.2 Written in the background
+
+The first build began a briefing when its reader asked for it. Every opening
+after a page had changed showed "Today · being written…" for about a minute,
+and it was the opening that spent a Machine's quota. Daniel, 2026-11-29: "不能
+我每次打开一次就重写吧，这个要异步，要定期或者有个机制去写". The products he
+named do the same thing: Nowledge Mem writes its briefing once a day at a set
+hour and refreshes a working memory a while after new material arrives; Grok's
+automations, OpenClaw's and ChatGPT Pulse run on a clock in the cloud or on an
+always-on host. In all of them the reader opens on a finished result with its
+time, and nothing is written by opening.
+
+So a briefing is written away from its reader, and the Overview opens on what
+is written (`page-briefing.ts`):
+
+- **Who is written for**: `data.page_briefing_readers`, a person who has opened
+  a Space's Overview, with the time zone their days begin and end in (their Web
+  says it with every asking). One who has not opened it for the week it covers
+  is no longer written for, until they open it again: a briefing spends its
+  writer's quota.
+- **What makes them due**: a page of the Space changed and was left, which is
+  when its summary execution answers (`page-summary-answer.ts`). Every reader
+  who is not already due becomes due five minutes later, so what was changed
+  along with it is told with it. No clock runs for a Space nothing changes in.
+- **What writes**: the Hub's minute pass (`writeDueBriefings`) reads the
+  readers who are due on each shard, takes each (so a change made meanwhile
+  makes them due again), and writes what is behind of their today and their
+  yesterday. It is where the retries live: it looks again ten minutes after it
+  began a briefing, to find it written or begin it again, and ten minutes after
+  it found no Machine to write on.
+- **How often**: a day still running is written again at most once an hour,
+  however often its pages change; the pass comes back when the hour is over. A
+  day that is over is written once more without waiting, from all of it, and
+  then stays: after midnight the reader has yesterday's last briefing and
+  today's so far.
+- **Opening**: reads. A briefing that is behind is shown with when it was
+  written ("as of 10:05") and makes its reader due if they are not; the Web
+  asks again until the new one is there and puts it in place. Only where a
+  reader has no briefing of the stretch at all (their first day, or a day
+  further back that they open) is one begun by asking, and waited for.
+
+There is no hour to set, as a daily briefing has: what a reader finds in the
+morning is already yesterday's whole and today's so far.
+
 ## 3. A person's place
 
 - `data.page_overview_reads`: how far a person has seen the Space's changes.
@@ -164,8 +213,10 @@ the reader what changed: that is the briefing, which needs no history of them.
 - `data.page_result_marks`: the results a person has handled, and the
   conversation they answered in when they replied. When that conversation is
   deleted the mark goes with it, and the result waits on them again.
+- `data.page_briefing_readers`: that they read the Space's Overview, and when
+  their briefings are next written (§2.2).
 
-Both are a person's own; an Agent Run has no Overview.
+All are a person's own; an Agent Run has no Overview.
 
 ## 4. Hub
 

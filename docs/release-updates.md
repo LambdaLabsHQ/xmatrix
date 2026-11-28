@@ -1,5 +1,20 @@
 # Release Updates
 
+## Unreleased: the Overview's briefings are written in the background, and are there when it opens
+
+A briefing was begun when its reader opened the Overview, so every opening after a page had changed showed "Today · being written…" for about a minute, and opening was what spent a Machine's quota (Daniel, 2026-11-29: "不能我每次打开一次就重写吧，这个要异步，要定期或者有个机制去写"). Nowledge Mem, Grok's automations, OpenClaw and ChatGPT Pulse all write on a clock, away from the reader, and show a finished result with its time; none writes on opening.
+
+Briefings are now written by the Hub in the background for those who read the Overview (`docs/design/pages-overview.md` §2.2):
+
+- **A page changes** (its summary execution answers): the Space's readers become due five minutes later, so what was changed along with it is told with it.
+- **The Hub's minute pass** takes the readers who are due and writes what is behind of their today and their yesterday, by their own time zone. A day still running is written again at most once an hour; a day that is over is written once more at once, and then stays. A briefing no Machine answered, or no Machine could take, is looked at again ten minutes later.
+- **Opening the Overview writes nothing**, except a reader's very first briefing of a day. It shows what is written, today's with "as of 10:05"; when the pages have moved on since, the new one takes its place once the Hub has written it.
+- A person who has not opened the Overview for the week it covers is no longer written for, until they open it again.
+
+Asking for a briefing reads which revisions changed and no page text; the text is read only when one is written. `data.page_briefing_readers` (migration 0281) holds each reader's time zone, when they last opened the Overview, and when their briefings are next due. `POST …/overview/briefing` takes `timeZone`, answers a written briefing with `writtenAt`, and marks one the pages have moved past as `behind`; `earlier` is gone.
+
+Hub and Web. Recovery is a CI-validated beta reverting this change; the new table is expand-only and stays.
+
 ## Unreleased: the Overview tells what changed: a briefing for each day, written from that day's changes whenever it is asked for
 
 The Overview listed what changed and told nothing. Its first build showed one line per change, kept only from the release that began keeping them; its second a line per changed page, saying how the page stands. On real data neither said what had happened ("这看的出来个啥？你不是应该 AI 总结吗").

@@ -268,18 +268,21 @@ export interface PageBriefing {
   calls: PageBriefingCall[];
   /** The pages whose changes it was written from, the most recently changed first. */
   pages: PageBriefingPage[];
+  /** When it was written: what changed after that is not in it. */
+  writtenAt: string;
 }
 
 export interface PageBriefingPage { pageId: string; title: string; at: string }
 
 /**
- * A briefing as far as it has come: `none` when nothing changed in the stretch; `writing` while a Machine
- * writes it; `written`; `unwritten` when something changed and no Machine can write of it now. While a
- * stretch that moved on is written again, `earlier` is the reader's last briefing of it.
+ * A briefing as far as it has come: `none` when nothing changed in the stretch; `written`, the reader's last
+ * briefing of it; and where they have none yet, `writing` while a Machine writes the first, or `unwritten`
+ * when no Machine can write of it now. A written one is `behind` when pages changed after it was written:
+ * the Hub writes it again in the background, now (`writing`) or when it is next due (`waiting`).
  */
 export type PageBriefingRead = { state: "none" }
-  | { state: "writing" | "unwritten"; pages: PageBriefingPage[]; earlier?: PageBriefing }
-  | { state: "written"; briefing: PageBriefing };
+  | { state: "writing" | "unwritten"; pages: PageBriefingPage[] }
+  | { state: "written"; briefing: PageBriefing; behind?: "writing" | "waiting" };
 
 export interface PageChanges {
   pageId: string;

@@ -266,12 +266,12 @@ export type { SwitchTargetFacts } from "./registration-reborn.js";
 
 export type { RegistrationRepositoryCatalog, RegistrationRepositoryReader } from "./registration-repository-authority.js";
 export {
-  inActiveSpace, readInActiveSpace, namedPageBody, pageActor, pageBody, PageControlError,
+  dueBriefingReaders, inActiveSpace, readInActiveSpace, namedPageBody, pageActor, pageBody, PageControlError,
   pagePositionBetween, pageTitle, PostgresPageRepository, renamedPageBody, UNNAMED_PAGE,
 } from "./page-control.js";
 export type {
-  PageActor, PageAuthor, PageBriefingChange, PageBriefingStanding, PageCommit, PageDocument, PageLink, PagePrincipal, PageRevision,
-  PageSummary, PublicPage,
+  PageActor, PageAuthor, PageBriefingChange, PageBriefingReader, PageBriefingSpan, PageBriefingStanding, PageCommit, PageDocument,
+  PageLink, PagePrincipal, PageRevision, PageSummary, PublicPage,
 } from "./page-control.js";
 export {
   describePageConversations, MAX_PAGE_CONVERSATIONS,
