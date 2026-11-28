@@ -3,7 +3,7 @@ import test from "node:test";
 import * as protocol from "@xmatrix/protocol";
 import { gmailPreview } from "../src/connectors/actions/gmail.ts";
 import { loadCommonJsSourceModule } from "./support/commonjs-source-module.mjs";
-import { ConnectorRemedy, ProviderRequestError } from "../src/connectors/http.ts";
+import { ConnectorRemedy, ProviderRequestError, providerTimeout } from "../src/connectors/http.ts";
 import { commandResult } from "../src/connectors/command-support.ts";
 import * as metering from "../src/usage-cost-metering.ts";
 import { AppControlError } from "../../db/src/app-control.ts";
@@ -20,7 +20,7 @@ async function dispatcher({ providerId, spaceId, mode, repository, publish = asy
       withExecution: async (manifest, _input, _scope, action, run) => commandResult(manifest.name, action.id, await run()),
       publishCommandStatus: publish },
     "./credentials": { connectorPermissionRepository: () => ({ mode }), connectorActionRequestRepository: () => repository },
-    "./http": { ConnectorRemedy, ProviderRequestError },
+    "./http": { ConnectorRemedy, ProviderRequestError, providerTimeout },
     "../usage-cost-metering": metering,
     "./actions/gmail": { gmailPreview },
     "./gmail-attachments": { commandMailAttachments },

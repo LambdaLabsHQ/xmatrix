@@ -210,6 +210,15 @@ command has left `leased`, is that fence holding. The socket still returns the
 non-retryable refusal with these fields, and the log is a warning: console
 capture records errors only, so the refusal is not a Hub error.
 
+HUB-8R and HUB-D4 were the same shape: the authority refused a name that is
+gone. A Human focusing a deleted (or unreadable) Channel gets `channel_not_found`
+from `channel-history`; a stalled-turn notice whose turn message was recalled
+gets `invalid_reply_target` from `append-message` and is then said at the top
+level. `RuntimeAuthorityOperationError` logs when it is built, before any caller
+falls back, so both were captured as errors although the client was answered
+with the code and the notice landed. Both authority codes now log as warnings;
+the socket reply and the reply-target fallback are unchanged.
+
 HUB-C1/C2 were two reports of the same Agent handshake binding refusal. The
 original event did not identify the failed comparison. Binding failures now
 retain a fixed source (`connect_message`, `authority_snapshot`,

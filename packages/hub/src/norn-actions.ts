@@ -58,10 +58,6 @@ export async function deliverNornAppRequest(env: Env, input: { spaceId: string; 
           const reason = heldAuthorityFailure(error) ?? error.message;
           return { reply: { tag: "Revoked" }, say: `${label}: revoked; ${reason}` };
         }
-        if (error instanceof DOMException && error.name === "TimeoutError") {
-          const reason = "the provider did not answer in time";
-          return { reply: { tag: "Broke", reason }, say: `${label}: failed; ${reason}` };
-        }
         throw error;
       }
     }

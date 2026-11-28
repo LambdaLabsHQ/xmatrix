@@ -1,15 +1,21 @@
 import assert from "node:assert/strict";
 import { ConnectivityBreaker, createAuthorityDatabase } from "../dist/index.js";
 
-/** Driver faults exercise real transaction/session ownership, without implementing recovery. */
+/**
+ * Driver faults exercise real transaction/session ownership, without implementing recovery.
+ * `failures[n]` belongs to checkout attempt n, whichever session takes it: a
+ * session that replaces a lost connection itself takes its next attempt.
+ */
 export function wireRecoveryDatabase(stage, failures, { shardId = "fixture",
   breaker = new ConnectivityBreaker(shardId), phaseForQuery = () => "sql", rowsForQuery = () => [] } = {}) {
   const pools = [];
+  let attempts = 0;
   const database = createAuthorityDatabase({ connectionString: "postgres://fixture", shardId,
     connectivityBreaker: breaker, poolFactory: () => {
-      const index = pools.length;
+      const poolIndex = pools.length;
       const pool = { ended: false, queries: [], releases: [], async connect() {
-        assert.ok(pools.slice(0, index).every(previous => previous.ended), "close before a fresh session");
+        assert.ok(pools.slice(0, poolIndex).every(previous => previous.ended), "close before a fresh session");
+        const index = attempts++;
         if (stage === "checkout" && failures[index]) throw failures[index];
         return { async query(input) {
           const text = typeof input === "string" ? input : input.text;

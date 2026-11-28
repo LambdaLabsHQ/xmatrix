@@ -37,6 +37,12 @@ const SUPERSEDED_CONNECTION_CODE = "machine_daemon_stale_epoch";
 // The caller no longer holds the command lease (`complete.owner`, `renew.status`,
 // and the other static reasons). The 409 is that fence; the Hub has not failed.
 const STALE_COMMAND_LEASE_CODE = "machine_command_stale_lease";
+// The caller named something that is gone: a Channel deleted (or never
+// readable) before a Human focused it (XMATRIX-HUB-8R), or a reply target
+// recalled before a notice answered it, which the notice then says at the top
+// level (XMATRIX-HUB-D4). The client is answered with the code; the Hub has
+// not failed.
+const ORDINARY_GONE_CODES = new Set(["channel_not_found", "invalid_reply_target"]);
 const AUTHORITY_CODE = /^[a-z][a-z0-9_.]{0,79}$/u;
 
 /** Keeps safe classification across an authority rejection without copying its body. */
@@ -71,7 +77,8 @@ export class RuntimeAuthorityOperationError extends Error {
     const label = (field: unknown) => typeof field === "string" && AUTHORITY_CODE.test(field) ? field : undefined;
     const authorityReason = label(value.reason), commandType = label(value.commandType);
     (reported || this.committedIdentityConflict || code === SUPERSEDED_CONNECTION_CODE ||
-      code === STALE_COMMAND_LEASE_CODE || code === TRANSACTION_CONFLICT.code ? console.warn : console.error)(
+      code === STALE_COMMAND_LEASE_CODE || code === TRANSACTION_CONFLICT.code ||
+      ORDINARY_GONE_CODES.has(authorityCode) ? console.warn : console.error)(
       "xMatrix runtime authority rejection", { ...this.failure, authorityCode, operation, status,
         ...(authorityReason ? { authorityReason } : {}), ...(commandType ? { commandType } : {}),
         ...leaseTimingDiagnostic(value) });
@@ -237,6 +244,10 @@ const CLIENT_FAILURES = {
   machine_activation_context_required: ["Machine Daemon activation requires a recovering connection", "daemon.activation"],
   machine_delivery_binding_stale: ["Machine Daemon delivery binding is stale; reconnect required", "daemon.delivery"],
   machine_credential_mismatch: ["Machine Daemon credential does not match its enrolled identity", "daemon.authenticate"],
+  /* Daemon protocol fences in PostgresMachineDaemonPort.execute, named instead of an unclassified Error (XMATRIX-HUB-AX). */
+  machine_command_lease_evidence_required: ["Machine Daemon command requires its lease evidence", "daemon.report"],
+  machine_report_unsupported: ["Machine Daemon result does not come from a capable connection", "daemon.report"],
+  machine_quota_probe_stale: ["Quota probe result belongs to an earlier connection", "daemon.report"],
   channel_access_changed: ["You no longer have access to this Channel", "authority.access"],
   human_auth_invalid: ["Your sign-in expired or is not valid here. Sign in again.", "relay.authenticate"],
   human_rate_limited: ["Too many connections from this account. Reconnecting shortly.", "relay.authenticate"],
@@ -259,6 +270,7 @@ const CLIENT_FAILURES = {
 // client's ordinary state, not a Hub fault.
 const ORDINARY_CLIENT_FAILURES = new Set<keyof typeof CLIENT_FAILURES>([
   "human_auth_invalid", "human_rate_limited", "agent_run_credential_invalid", "channel_activity_retired",
+  "machine_quota_probe_stale",
 ]);
 
 /** Only an owning boundary may choose this finite code; no exception text is public copy. */

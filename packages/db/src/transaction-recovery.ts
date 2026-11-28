@@ -1,5 +1,5 @@
 import { linkDatabaseFailures } from "./database-failure-evidence.js";
-import { lostBeforeCommit, lockTimeoutBeforeCommit } from "./client.js";
+import { lostBeforeCommit, lockTimeoutBeforeCommit, openingReplayExhausted } from "./client.js";
 import type { AuthorityDatabase, DatabaseTransaction } from "./contracts.js";
 import type { DatabaseRequestContext } from "./context.js";
 
@@ -8,13 +8,15 @@ import type { DatabaseRequestContext } from "./context.js";
  * this one replay takes a fresh checkout. COMMIT/PREPARE uncertainty and
  * answered database errors still escape to the caller's reconciliation; the
  * one exception a caller may opt into is a lock-deadline abort (`55P03`),
- * which released its locks and committed nothing.
+ * which released its locks and committed nothing. A lost opening is replayed
+ * by the database client itself; once that replay is spent, so is this one.
  */
 export async function retryBeforeCommit<T>(run: () => Promise<T>,
   options: { lockTimeout?: boolean } = {}): Promise<T> {
   try { return await run(); }
   catch (error) {
-    if (!lostBeforeCommit(error) && !(options.lockTimeout && lockTimeoutBeforeCommit(error))) throw error;
+    if (openingReplayExhausted(error) ||
+        (!lostBeforeCommit(error) && !(options.lockTimeout && lockTimeoutBeforeCommit(error)))) throw error;
     try { return await run(); }
     catch (retryError) { linkDatabaseFailures(retryError, error); throw retryError; }
   }

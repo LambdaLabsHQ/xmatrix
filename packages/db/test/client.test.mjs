@@ -431,7 +431,8 @@ test("lost wire responses discard the checkout without queuing rollback or anoth
   for (const [message, code] of [
     ["Query read timeout", "QUERY_READ_TIMEOUT"],
     ["Connection terminated unexpectedly", "CONNECTION_TERMINATED"],
-  ]) for (const stage of [/^BEGIN;/u, /^SELECT stalled$/u, /^COMMIT$/u]) {
+  // A read deadline at the opening already spent its wait and is not replayed here; a dropped opening is (below).
+  ]) for (const stage of [...code === "QUERY_READ_TIMEOUT" ? [/^BEGIN;/u] : [], /^SELECT stalled$/u, /^COMMIT$/u]) {
     const failure = new Error(message);
     const fake = failedWirePool(stage, failure);
     const observations = [];
@@ -468,6 +469,68 @@ test("lost wire responses discard the checkout without queuing rollback or anoth
   }
 });
 
+
+// Hyperdrive drops the origin connection while the transaction's opening
+// round trip is in flight (XMATRIX-HUB-AP/CJ/DG/DR/E9/EE): nothing ran yet.
+for (const failure of [
+  () => new Error("Connection terminated unexpectedly"),
+  () => Object.assign(new Error("Connection to the origin database was lost."), { code: "08006" }),
+]) test(`a transaction whose opening lost "${failure().message}" opens once more on a fresh checkout`, async () => {
+  for (const placement of [undefined, context.placement]) {
+    // A placed opening reads its fence row; every statement answers it here.
+    const fake = retryPool(/^BEGIN;/u, [failure()], undefined, [], placement
+      ? [{ id: 1, shard_id: "shard-0", placement_epoch: 2, state: "active", target_shard_id: null }] : undefined);
+    const sessions = [];
+    const session = createAuthorityDatabase({
+      connectionString: "postgres://example.invalid/xmatrix", shardId: "shard-0", poolFactory: fake.factory,
+      sessionObserver: (summary) => sessions.push(summary), connectivityBreaker: new ConnectivityBreaker("shard-0"),
+    }).openSession();
+    let entered = 0;
+    const request = { requestId: "begin-lost", operation: "machine-control.get-daemon",
+      ...(placement ? { placement } : {}) };
+    const rows = await session.transaction(request, async (tx) => { entered++; return (await readOne(tx))[0].id; });
+    assert.equal(rows, 1, "the fresh checkout answered");
+    assert.equal(entered, 1, "the callback runs once, only on the fresh checkout");
+    assert.equal(fake.clients.length, 2);
+    assert.deepEqual(fake.clients[0].releases, [true], "the stalled checkout is destroyed");
+    assert.equal(fake.clients[0].queries.length, 1, "nothing but the opening reached the lost connection");
+    assert.deepEqual(fake.clients[1].queries.slice(1), ["SELECT one", "COMMIT"]);
+    assert.equal((await session.transaction(request, readOne)).length, 1, "the session stays usable");
+    assert.equal(fake.clients.length, 2, "and keeps the replay's checkout");
+    await session.close();
+    assert.deepEqual(fake.clients[1].releases, [false]);
+    assert.equal(sessions[0].outcome, "error", "the lost opening stays recorded");
+  }
+});
+
+test("a second lost opening surfaces with both attempts and no third checkout", async () => {
+  const second = new Error("Connection terminated unexpectedly");
+  const fake = retryPool(/^BEGIN;/u, [new Error("Connection terminated unexpectedly"), second, new Error("third")]);
+  const session = createAuthorityDatabase({
+    connectionString: "postgres://example.invalid/xmatrix", shardId: "shard-0", poolFactory: fake.factory,
+    connectivityBreaker: new ConnectivityBreaker("shard-0"),
+  }).openSession();
+  let entered = 0;
+  await assert.rejects(session.transaction(context, async () => { entered++; }), (error) => error === second);
+  assert.equal(entered, 0);
+  assert.deepEqual(databaseFailureEvidence(second).map((item) => [item.phase, item.code]),
+    [["begin", "CONNECTION_TERMINATED"], ["begin", "CONNECTION_TERMINATED"]]);
+  assert.equal(fake.clients.length, 2);
+  assert.equal(fake.clients.some((client) => client.queries.includes("ROLLBACK")), false);
+  await assert.rejects(session.transaction(context, async () => {}), /session is unusable/u);
+  await session.close();
+  assert.deepEqual(fake.clients.map((client) => client.releases), [[true], [true]]);
+});
+
+test("an answered opening failure is not replayed", async () => {
+  const answered = Object.assign(new Error("lock timeout"), { code: "55P03" });
+  const fake = retryPool(/^BEGIN;/u, [answered]);
+  await assert.rejects(createAuthorityDatabase({
+    connectionString: "postgres://example.invalid/xmatrix", shardId: "shard-0", poolFactory: fake.factory,
+  }).transaction(context, async () => assert.fail("callback ran")), (error) => error === answered);
+  assert.equal(fake.clients.length, 1);
+  assert.equal(fake.clients[0].queries.includes("ROLLBACK"), true);
+});
 
 const singleRead = { requestId: "single-timeout", operation: "read", statement: "single_read" };
 const readOne = (transaction) => transaction.query({ name: "read_v1", text: "SELECT one", maxRows: 1 });

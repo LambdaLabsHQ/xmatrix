@@ -137,8 +137,11 @@ export async function messageCall(
   try {
     return await work();
   } catch (error) {
+    // The classification reported a database failure once; the socket's
+    // rejection carries its diagnostic id and only warns (XMATRIX-HUB-CH).
     const failure = postgresMessageFailure(error);
-    throw new RuntimeAuthorityOperationError(family, failure.status, failure.body);
+    throw new RuntimeAuthorityOperationError(family, failure.status,
+      { ...failure.body, ...(failure.diagnosticId ? { diagnosticId: failure.diagnosticId } : {}) }, failure.reported);
   }
 }
 

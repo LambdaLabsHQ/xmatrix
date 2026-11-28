@@ -330,12 +330,24 @@ function validatePrincipal(principal: Record<string, unknown>, action: string, o
     "forbidden", 403, "Machine command requires the exact Machine principal");
 }
 
-function exactResult(commandType: string, issued: Record<string, unknown>, eventType: string,
-  payload: Record<string, unknown>, controlId: string) {
-  if (eventType !== RESULT_TYPES[commandType] || payload.requestId !== controlId) {
-    throw new MachineControlError("machine_command_result_mismatch", 409,
-      "Machine result does not match the leased command");
+/** Which check refused a daemon's result, and on what command type: static
+ * labels only, logged with the rejection so a mismatch names its cause
+ * (XMATRIX-HUB-7S logged neither). `replay.*` answers a command that is
+ * already settled; `complete.*` is the first answer under its lease. */
+class MachineResultMismatchError extends MachineControlError {
+  constructor(message: string, readonly reason: string, readonly commandType: string) {
+    super("machine_command_result_mismatch", 409, message);
   }
+}
+
+const snakeCase = (field: string) => field.replace(/[A-Z]/gu, letter => `_${letter.toLowerCase()}`);
+
+function exactResult(commandType: string, issued: Record<string, unknown>, eventType: string,
+  payload: Record<string, unknown>, controlId: string, phase: "complete" | "replay") {
+  const mismatch = (message: string, check: string) =>
+    new MachineResultMismatchError(message, `${phase}.${check}`, commandType);
+  if (eventType !== RESULT_TYPES[commandType]) throw mismatch("Machine result does not match the leased command", "type");
+  if (payload.requestId !== controlId) throw mismatch("Machine result does not match the leased command", "request_id");
   if (commandType === "quota_probe") {
     try {
       parseRoutingQuotaProbeResponse(payload.probe, parseRoutingQuotaProbeRequest(issued.probe), Date.now());
@@ -343,7 +355,7 @@ function exactResult(commandType: string, issued: Record<string, unknown>, event
         throw new Error("Unexpected quota result field");
       }
     } catch {
-      throw new MachineControlError("machine_command_result_mismatch", 409, "Quota result differs from the issued probe");
+      throw mismatch("Quota result differs from the issued probe", "quota_probe");
     }
   }
   if (commandType === "harness_action") {
@@ -353,7 +365,7 @@ function exactResult(commandType: string, issued: Record<string, unknown>, event
         throw new Error("Unexpected harness result field");
       }
     } catch {
-      throw new MachineControlError("machine_command_result_mismatch", 409, "Harness result differs from the issued action");
+      throw mismatch("Harness result differs from the issued action", "harness_action");
     }
   }
   if (commandType === "worktree_action") {
@@ -363,7 +375,7 @@ function exactResult(commandType: string, issued: Record<string, unknown>, event
         throw new Error("Unexpected worktree result field");
       }
     } catch {
-      throw new MachineControlError("machine_command_result_mismatch", 409, "Worktree result differs from the issued action");
+      throw mismatch("Worktree result differs from the issued action", "worktree_action");
     }
   }
   if (commandType === "log_excerpt") {
@@ -374,7 +386,7 @@ function exactResult(commandType: string, issued: Record<string, unknown>, event
         throw new Error("Unexpected log excerpt result field");
       }
     } catch {
-      throw new MachineControlError("machine_command_result_mismatch", 409, "Log excerpt result is invalid");
+      throw mismatch("Log excerpt result is invalid", "log_excerpt");
     }
   }
   if (commandType === "text_task") {
@@ -384,14 +396,14 @@ function exactResult(commandType: string, issued: Record<string, unknown>, event
         throw new Error("Unexpected text task result field");
       }
     } catch {
-      throw new MachineControlError("machine_command_result_mismatch", 409, "Text task result differs from the issued task");
+      throw mismatch("Text task result differs from the issued task", "text_task");
     }
   }
   if (commandType === "sleep" && (typeof payload.slept !== "boolean" ||
       (payload.reason !== undefined && !["not_idle", "not_running", "not_resumable"].includes(String(payload.reason))) ||
       Object.keys(payload).some(key =>
         !["type", "requestId", "runId", "executionKey", "instanceId", "slept", "reason", "relayLease"].includes(key)))) {
-    throw new MachineControlError("machine_command_result_mismatch", 409, "Sleep result differs from the issued command");
+    throw mismatch("Sleep result differs from the issued command", "sleep");
   }
   const identityFields = commandType === "spawn"
     ? ["launchId", "runId", "executionKey", "instanceId", "channelId", "agentName", "identityId"]
@@ -402,11 +414,12 @@ function exactResult(commandType: string, issued: Record<string, unknown>, event
     ? payload.result as Record<string, unknown> : undefined;
   if (commandType === "recover_reply" && (!recoveryResult ||
       recoveryResult.status === "committed" && issued.messageId !== undefined && recoveryResult.messageId !== issued.messageId)) {
-    throw new MachineControlError("machine_command_result_mismatch", 409, "Recovery result differs from the selected reply");
+    throw mismatch("Recovery result differs from the selected reply", "recover_reply");
   }
-  if (identityFields.some((field) => issued[field] !== undefined && payload[field] !== issued[field])) {
-    throw new MachineControlError("machine_command_result_mismatch", 409,
-      "Machine result target differs from the issued command");
+  const differing = identityFields.find((field) => issued[field] !== undefined && payload[field] !== issued[field]);
+  if (differing) {
+    throw mismatch("Machine result target differs from the issued command",
+      `target.${snakeCase(differing)}${payload[differing] === undefined ? ".missing" : ""}`);
   }
 }
 
@@ -1645,11 +1658,11 @@ export class PostgresMachineControlRepository {
     const prior = await this.lockCommand(tx, controlId, ownerUserId, machineId);
     if (prior.command_type === "quota_probe" &&
         parseRoutingQuotaProbeRequest((prior.payload_json as Record<string, unknown>).probe).connectionEpoch !== connectionEpoch) {
-      throw new MachineControlError("machine_command_result_mismatch", 409, "Quota probe connection changed");
+      throw new MachineResultMismatchError("Quota probe connection changed", "complete.quota_probe.connection", "quota_probe");
     }
     if (prior.status === "completed" || prior.status === "failed") {
       exactResult(String(prior.command_type), prior.payload_json as Record<string, unknown>,
-        text(input.eventType, "eventType", 80), payload, controlId);
+        text(input.eventType, "eventType", 80), payload, controlId, "replay");
       const expectedStatus = input.success === false ? "failed" : "completed";
       if (prior.status !== expectedStatus || stable(prior.result_json) !== stable(payload)) {
         throw new MachineControlError("idempotency_mismatch", 409,
@@ -1662,7 +1675,7 @@ export class PostgresMachineControlRepository {
       // A quota probe answers for one connection; its result expires with it.
       prior.command_type === "quota_probe" ? "live" : "generation", prior);
     exactResult(String(exact.command.command_type), exact.command.payload_json as Record<string, unknown>,
-      text(input.eventType, "eventType", 80), payload, exact.controlId);
+      text(input.eventType, "eventType", 80), payload, exact.controlId, "complete");
     const status = input.success === false ? "failed" : "completed";
     const rows = await tx.query({ name: "machine_control_complete_v1", text: `UPDATE
       data.machine_daemon_commands SET status=$1,result_json=$2::jsonb,lease_owner=NULL,
