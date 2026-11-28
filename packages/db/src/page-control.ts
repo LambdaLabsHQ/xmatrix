@@ -95,6 +95,54 @@ export interface PageBriefingChange {
 /** How a page stands now, in its own line: the big picture a briefing's writer reads the changes against. */
 export interface PageBriefingStanding { path: string[]; summary: string }
 
+/** The stretch of a page's revisions that falls in a stretch of time: what a briefing is kept by, without the text. */
+export type PageBriefingSpan = Pick<PageBriefingChange, "pageId" | "fromRevision" | "revision" | "at"> & { title: string };
+
+/** A person who reads a Space's Overview, as far as their briefings are written in the background. */
+export interface PageBriefingReader { spaceId: string; userId: string; timeZone: string }
+
+/** The stretch of time a briefing is of: within the week the Overview covers. */
+function briefingStretch(input: { from: string; to: string }): { from: string; to: string } {
+  const from = Date.parse(input.from), to = Date.parse(input.to);
+  if (!Number.isFinite(from) || !Number.isFinite(to) || !(from < to) || to - from > (OVERVIEW_DAYS + 1) * 86_400_000) {
+    throw new PageControlError("invalid_request", 400, "the stretch of time is invalid");
+  }
+  return { from: new Date(from).toISOString(), to: new Date(to).toISOString() };
+}
+
+type BriefingSpanRow = QueryResultRow & { page_id: string; first: string; last: string; at: Date | string };
+
+/** For each of these pages that changed in the stretch, its first and last revision in it: the most recently changed first. */
+function briefingSpanRows(tx: DatabaseTransaction, spaceId: string, pageIds: readonly string[],
+  stretch: { from: string; to: string }): Promise<readonly BriefingSpanRow[]> {
+  return tx.query<BriefingSpanRow>({
+    name: "page_briefing_spans_v1",
+    text: `SELECT page_id, min(revision)::text AS first, max(revision)::text AS last, max(created_at) AS at
+      FROM data.page_revisions
+      WHERE space_id=$1 AND page_id=ANY($2::text[]) AND created_at >= $3 AND created_at < $4
+        AND created_at > now() - make_interval(days => $5)
+      GROUP BY page_id ORDER BY max(created_at) DESC, page_id LIMIT ${MAX_BRIEFING_PAGES}`,
+    values: [spaceId, [...pageIds], stretch.from, stretch.to, OVERVIEW_DAYS + 1], maxRows: MAX_BRIEFING_PAGES });
+}
+
+/**
+ * The readers whose briefings are due on this shard, the longest due first (the Hub's minute pass). A Space
+ * that is being moved is left to the shard it arrives on.
+ */
+export async function dueBriefingReaders(database: AuthorityDatabase, input: { requestId: string; shardId: string;
+  limit: number }): Promise<PageBriefingReader[]> {
+  const limit = Math.max(1, Math.min(100, Math.trunc(input.limit)));
+  return database.transaction({ requestId: bounded(input.requestId, "requestId"), operation: "page.briefing.due",
+    statement: "single_read" }, async (tx) =>
+    (await tx.query<QueryResultRow & { space_id: string; user_id: string; time_zone: string }>({ name: "page_briefing_due_v1",
+      text: `SELECT r.space_id,r.user_id,r.time_zone FROM data.page_briefing_readers r
+        JOIN control.space_placement p ON p.space_id=r.space_id
+        WHERE r.due_at <= now() AND p.state='active' AND p.target_shard_id IS NULL AND p.shard_id=$1
+        ORDER BY r.due_at,r.space_id,r.user_id LIMIT $2`,
+      values: [input.shardId, limit], maxRows: limit }))
+      .map((row) => ({ spaceId: row.space_id, userId: row.user_id, timeZone: row.time_zone })));
+}
+
 function briefingHash(hash: string): string {
   if (!/^[0-9a-f]{64}$/u.test(hash)) throw new PageControlError("invalid_request", 400, "sourceHash is invalid");
   return hash;
@@ -1654,6 +1702,33 @@ export class PostgresPageRepository {
   }
 
   /**
+   * Which pages a person may read changed over a stretch of time, and through which revisions: what their
+   * briefing of the stretch is kept by. It reads no page's text, so it is asked whenever a briefing is.
+   */
+  async briefingSpans(input: { requestId: string; spaceId: string; principal: PagePrincipal; from: string; to: string }):
+    Promise<PageBriefingSpan[]> {
+    const spaceId = bounded(input.spaceId, "spaceId");
+    if (input.principal.kind !== "user") throw new PageControlError("page_overview_human_only", 403);
+    const stretch = briefingStretch(input);
+    return this.readInSpace(bounded(input.requestId, "requestId"), "page.briefing.spans", spaceId, async (tx) => {
+      const actor = await pageActor(tx, spaceId, input.principal, false);
+      // Access alone: a title is read from a page's text, and only the pages that changed are named.
+      const readable = (await this.accessibleTree(tx, spaceId, actor, [])).map((row) => row.page_id);
+      if (readable.length === 0) return [];
+      const spans = await briefingSpanRows(tx, spaceId, readable, stretch);
+      if (spans.length === 0) return [];
+      const titles = new Map((await tx.query<QueryResultRow & { page_id: string; title: string | null }>({
+        name: "page_briefing_titles_v1",
+        text: `SELECT p.page_id, data.page_title(r.body) AS title FROM data.pages p
+          JOIN data.page_revisions r ON r.space_id=p.space_id AND r.page_id=p.page_id AND r.revision=p.head_revision
+          WHERE p.space_id=$1 AND p.page_id=ANY($2::text[]) LIMIT ${MAX_BRIEFING_PAGES}`,
+        values: [spaceId, spans.map((span) => span.page_id)], maxRows: MAX_BRIEFING_PAGES })).map((row) => [row.page_id, row.title]));
+      return spans.map((span) => ({ pageId: span.page_id, title: titles.get(span.page_id) ?? UNNAMED_PAGE,
+        fromRevision: Number(span.first) - 1, revision: Number(span.last), at: iso(span.at) }));
+    });
+  }
+
+  /**
    * What changed over a stretch of time on the pages a person may read, the most recently changed first: for
    * each page, its text before the stretch and at the stretch's end. A briefing for them is written from this.
    * The stretch lies within the week the Overview covers.
@@ -1662,23 +1737,12 @@ export class PostgresPageRepository {
     Promise<{ changes: PageBriefingChange[]; standing: PageBriefingStanding[] }> {
     const spaceId = bounded(input.spaceId, "spaceId");
     if (input.principal.kind !== "user") throw new PageControlError("page_overview_human_only", 403);
-    const from = Date.parse(input.from), to = Date.parse(input.to);
-    if (!Number.isFinite(from) || !Number.isFinite(to) || !(from < to) || to - from > (OVERVIEW_DAYS + 1) * 86_400_000) {
-      throw new PageControlError("invalid_request", 400, "the stretch of time is invalid");
-    }
+    const stretch = briefingStretch(input);
     return this.readInSpace(bounded(input.requestId, "requestId"), "page.briefing.changes", spaceId, async (tx) => {
       const actor = await pageActor(tx, spaceId, input.principal, false);
       const tree = new Map((await this.accessibleTree(tx, spaceId, actor)).map((row) => [row.page_id, row]));
       if (tree.size === 0) return { changes: [], standing: [] };
-      const spans = await tx.query<QueryResultRow & { page_id: string; first: string; last: string; at: Date | string }>({
-        name: "page_briefing_spans_v1",
-        text: `SELECT page_id, min(revision)::text AS first, max(revision)::text AS last, max(created_at) AS at
-          FROM data.page_revisions
-          WHERE space_id=$1 AND page_id=ANY($2::text[]) AND created_at >= $3 AND created_at < $4
-            AND created_at > now() - make_interval(days => $5)
-          GROUP BY page_id ORDER BY max(created_at) DESC, page_id LIMIT ${MAX_BRIEFING_PAGES}`,
-        values: [spaceId, [...tree.keys()], new Date(from).toISOString(), new Date(to).toISOString(), OVERVIEW_DAYS + 1],
-        maxRows: MAX_BRIEFING_PAGES });
+      const spans = await briefingSpanRows(tx, spaceId, [...tree.keys()], stretch);
       if (spans.length === 0) return { changes: [], standing: [] };
       // Both ends of every stretch in one read: the revision before it began, and its last.
       const ends = spans.flatMap((span) => [[span.page_id, Number(span.first) - 1], [span.page_id, Number(span.last)]] as const)
@@ -1716,24 +1780,24 @@ export class PostgresPageRepository {
    * shown while a stretch that moved on is written again.
    */
   async readBriefing(input: { requestId: string; spaceId: string; sourceHash: string; readerUserId: string; from: string;
-    to: string }): Promise<{ briefing: { state: "running" | "done" | "failed"; body: unknown; startedAt: string } | null;
-      earlier: { body: unknown; source: unknown } | null }> {
+    to: string }): Promise<{ briefing: { state: "running" | "done" | "failed"; body: unknown; startedAt: string; writtenAt: string } | null;
+      earlier: { body: unknown; source: unknown; writtenAt: string } | null }> {
     const spaceId = bounded(input.spaceId, "spaceId");
     const readerUserId = bounded(input.readerUserId, "readerUserId");
     return this.readInSpace(bounded(input.requestId, "requestId"), "page.briefing.read", spaceId, async (tx) => {
       const sourceHash = briefingHash(input.sourceHash);
       const [row] = await tx.query<QueryResultRow & { state: "running" | "done" | "failed"; body_json: unknown;
-        started_at: Date | string }>({ name: "page_briefing_read_v1",
-        text: "SELECT state,body_json,started_at FROM data.page_briefings WHERE space_id=$1 AND source_hash=$2",
+        started_at: Date | string; updated_at: Date | string }>({ name: "page_briefing_read_v2",
+        text: "SELECT state,body_json,started_at,updated_at FROM data.page_briefings WHERE space_id=$1 AND source_hash=$2",
         values: [spaceId, sourceHash], maxRows: 1 });
-      const [earlier] = row?.state === "done" ? [] : await tx.query<QueryResultRow & { body_json: unknown; source_json: unknown }>({
-        name: "page_briefing_earlier_v1",
-        text: `SELECT body_json,source_json FROM data.page_briefings
+      const [earlier] = row?.state === "done" ? [] : await tx.query<QueryResultRow & { body_json: unknown; source_json: unknown;
+        updated_at: Date | string }>({ name: "page_briefing_earlier_v2",
+        text: `SELECT body_json,source_json,updated_at FROM data.page_briefings
           WHERE space_id=$1 AND reader_user_id=$2 AND stretch_from=$3 AND stretch_to=$4 AND state='done' AND source_hash<>$5
           ORDER BY updated_at DESC LIMIT 1`,
         values: [spaceId, readerUserId, input.from, input.to, sourceHash], maxRows: 1 });
-      return { briefing: row ? { state: row.state, body: row.body_json, startedAt: iso(row.started_at) } : null,
-        earlier: earlier ? { body: earlier.body_json, source: earlier.source_json } : null };
+      return { briefing: row ? { state: row.state, body: row.body_json, startedAt: iso(row.started_at), writtenAt: iso(row.updated_at) } : null,
+        earlier: earlier ? { body: earlier.body_json, source: earlier.source_json, writtenAt: iso(earlier.updated_at) } : null };
     });
   }
 
@@ -1779,6 +1843,68 @@ export class PostgresPageRepository {
           input.body === null ? null : JSON.stringify(input.body)], maxRows: 1 });
       return { recorded: rows.length > 0 };
     });
+  }
+
+  /**
+   * This person opened the Space's Overview: they are one of its readers, with where their days begin. With
+   * `behind`, what they were shown is not written from how the pages stand, so their briefings are due unless
+   * they already are. Asked for again and again while a briefing is awaited, it writes only when something moved.
+   */
+  async noteBriefingReader(input: { requestId: string; spaceId: string; userId: string; timeZone: string; behind: boolean }):
+    Promise<void> {
+    const spaceId = bounded(input.spaceId, "spaceId");
+    const userId = bounded(input.userId, "userId");
+    const timeZone = bounded(input.timeZone, "timeZone", 64);
+    await this.inSpace(bounded(input.requestId, "requestId"), "page.briefing.reader", spaceId, (tx) => tx.query({
+      name: "page_briefing_reader_note_v1",
+      text: `INSERT INTO data.page_briefing_readers AS r (space_id,user_id,time_zone,opened_at,due_at)
+        VALUES ($1,$2,$3,now(),CASE WHEN $4 THEN now() END)
+        ON CONFLICT (space_id,user_id) DO UPDATE
+          SET time_zone=EXCLUDED.time_zone, opened_at=EXCLUDED.opened_at, due_at=COALESCE(r.due_at, EXCLUDED.due_at)
+          WHERE r.time_zone<>EXCLUDED.time_zone OR r.opened_at < now() - interval '10 minutes'
+            OR (r.due_at IS NULL AND EXCLUDED.due_at IS NOT NULL)`,
+      values: [spaceId, userId, timeZone, input.behind], maxRows: 0 }));
+  }
+
+  /**
+   * A page of the Space changed: the briefings of those who read its Overview are due at `at`, unless they
+   * are due already. One who has not opened the Overview for the week it covers is not written for.
+   */
+  async briefingsDue(input: { requestId: string; spaceId: string; at: string }): Promise<void> {
+    const spaceId = bounded(input.spaceId, "spaceId");
+    await this.inSpace(bounded(input.requestId, "requestId"), "page.briefing.due.set", spaceId, (tx) => tx.query({
+      name: "page_briefing_readers_due_v1",
+      text: `UPDATE data.page_briefing_readers SET due_at=$2
+        WHERE space_id=$1 AND due_at IS NULL AND opened_at > now() - make_interval(days => $3)`,
+      values: [spaceId, input.at, OVERVIEW_DAYS], maxRows: 0 }));
+  }
+
+  /**
+   * Takes a reader whose briefings are due, so one pass writes them: null when another took them first, or
+   * when they stopped reading the Overview and are left until they open it again.
+   */
+  async takeBriefingReader(input: { requestId: string; spaceId: string; userId: string }): Promise<PageBriefingReader | null> {
+    const spaceId = bounded(input.spaceId, "spaceId");
+    const userId = bounded(input.userId, "userId");
+    return this.inSpace(bounded(input.requestId, "requestId"), "page.briefing.reader.take", spaceId, async (tx) => {
+      const [taken] = await tx.query<QueryResultRow & { time_zone: string; reading: boolean }>({ name: "page_briefing_reader_take_v1",
+        text: `UPDATE data.page_briefing_readers SET due_at=NULL
+          WHERE space_id=$1 AND user_id=$2 AND due_at <= now()
+          RETURNING time_zone, opened_at > now() - make_interval(days => $3) AS reading`,
+        values: [spaceId, userId, OVERVIEW_DAYS], maxRows: 1 });
+      return taken?.reading ? { spaceId, userId, timeZone: taken.time_zone } : null;
+    });
+  }
+
+  /** This reader's briefings are looked at again at `at`, or sooner when they are already due sooner. */
+  async briefingReaderDueAt(input: { requestId: string; spaceId: string; userId: string; at: string }): Promise<void> {
+    const spaceId = bounded(input.spaceId, "spaceId");
+    const userId = bounded(input.userId, "userId");
+    await this.inSpace(bounded(input.requestId, "requestId"), "page.briefing.reader.due", spaceId, (tx) => tx.query({
+      name: "page_briefing_reader_due_v1",
+      text: `UPDATE data.page_briefing_readers SET due_at=LEAST(COALESCE(due_at, $3::timestamptz), $3::timestamptz)
+        WHERE space_id=$1 AND user_id=$2`,
+      values: [spaceId, userId, input.at], maxRows: 0 }));
   }
 
   /**
