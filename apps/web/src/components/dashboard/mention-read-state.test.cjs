@@ -109,6 +109,12 @@ test("draft mention spans flag busy addressed instances and broadcasts as interr
   assert.equal(composerMentionSpans("@codex:2 pause", index, undefined, busy)[0]?.interrupt, undefined);
   assert.equal(composerMentionSpans("@codex fix it", index, undefined, busy)[0]?.interrupt, undefined, "a summon starts a new Agent");
   assert.equal(composerMentionSpans("@codex:1:stop", index, undefined, busy)[0]?.interrupt, undefined, "stop uses its own control path");
+  // A handoff says nothing of interrupting, written whole or still being written as the Hand off button fills it.
+  for (const handoff of ["@codex:1:handoff:@claude continue", "@codex:1:handoff:@", "@codex:1:handoff:", "@codex:1:handoff:@cl"]) {
+    assert.ok(composerMentionSpans(handoff, index, undefined, busy).every((span) => !span.interrupt), handoff);
+  }
+  assert.equal(composerMentionSpans("@codex:1:handoff:@ and then stop", index, undefined, busy)[0]?.interrupt, true,
+    "one abandoned before its successor addresses the Instance as written");
   assert.equal(composerMentionSpans("@codex:1 /model gpt-5", index, undefined, busy)[0]?.interrupt, undefined);
   assert.equal(composerMentionSpans("@all stop", index, undefined, busy)[0]?.interrupt, true);
   assert.equal(composerMentionSpans("@all stop", index, undefined, []).length, 0);
