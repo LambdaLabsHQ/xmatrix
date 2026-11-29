@@ -266,10 +266,12 @@ const CLIENT_FAILURES = {
   channel_activity_retired: ["Plan activity is no longer recorded", "request.validate"],
 } as const;
 
-// An expired sign-in or run credential, or a redial over the limit, is the
-// client's ordinary state, not a Hub fault.
+// An expired sign-in or run credential, a reconnect after a Run or Instance
+// already ended, or a redial over the limit, is the client's ordinary state,
+// not a Hub fault.
 const ORDINARY_CLIENT_FAILURES = new Set<keyof typeof CLIENT_FAILURES>([
-  "human_auth_invalid", "human_rate_limited", "agent_run_credential_invalid", "channel_activity_retired",
+  "human_auth_invalid", "human_rate_limited", "agent_run_credential_invalid",
+  "agent_run_not_live", "agent_instance_not_live", "channel_activity_retired",
   "machine_quota_probe_stale",
 ]);
 

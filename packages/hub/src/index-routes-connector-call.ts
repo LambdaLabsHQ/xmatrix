@@ -32,6 +32,11 @@ function maskedConnectorFailure(error: unknown): Error {
   return masked;
 }
 
+function safeConnectorFailure(error: unknown): unknown {
+  return error instanceof ControlError || error instanceof AuthFailure || error instanceof PermissionFailure
+    || transientError(error) ? error : maskedConnectorFailure(error);
+}
+
 /** Recorded calls keep their invocation visible. A private result crosses
  * the calling response and the Human owner’s protected view; shared history receives a mask. */
 export function registerConnectorCallRoutes(app: Hono<{ Bindings: Env }>): void {
@@ -81,14 +86,11 @@ export function registerConnectorCallRoutes(app: Hono<{ Bindings: Env }>): void 
       // Hub's retryable refusal instead of becoming an unexplained 500.
       if (error instanceof ProviderRequestError && authorizeCaller) {
         try { await authorizeCaller(); }
-        catch (denied) { return privateResponse(requestErrorResponse(c,
-          denied instanceof PermissionFailure || denied instanceof AuthFailure ? denied : new Error("Caller access is unavailable"))); }
+        catch (denied) { return privateResponse(requestErrorResponse(c, safeConnectorFailure(denied))); }
       }
       if (error instanceof ProviderRequestError) return c.json({ error: error.message },
         (error.status >= 400 && error.status <= 599 ? error.status : 502) as ContentfulStatusCode, NO_STORE);
-      const safe = error instanceof ControlError || error instanceof AuthFailure || error instanceof PermissionFailure
-        ? error : transientError(error) ? error : maskedConnectorFailure(error);
-      return privateResponse(requestErrorResponse(c, safe));
+      return privateResponse(requestErrorResponse(c, safeConnectorFailure(error)));
     }
   });
   /* A person runs a failed read again from where it shows, as themselves and

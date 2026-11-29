@@ -11,6 +11,7 @@ import {
 import { RegistrationAccessError } from "@xmatrix/db";
 import { dispatchRegistrationLaunchesAfterMessage } from "../src/registration-launch-dispatch.ts";
 import { AgentLaunchHandoverUnavailable } from "../src/agent-launch-coordinator-wake.ts";
+import { capturingConsole } from "./support/capturing-console.mjs";
 
 test("quota-exhausted dispatch publishes a source-bound failure receipt without a launch or wake", async () => {
   const input = { env: {}, channelId: "channel", messageId: "summon",
@@ -159,12 +160,19 @@ test("a launch whose database connection drops before commit is retried with the
     return { selectionCount: 1, prepared: [{ launchId: "l" }] };
   };
   const notices = [];
-  assert.equal(await dispatchProductMessageLaunches(input, { registration, sleep: async ms => { waits.push(ms); } },
-    async value => { notices.push(value); }), true);
+  let launched;
+  const logged = await capturingConsole(async () => {
+    launched = await dispatchProductMessageLaunches(input, { registration, sleep: async ms => { waits.push(ms); } },
+      async value => { notices.push(value); });
+  });
+  assert.equal(launched, true);
   assert.equal(calls.length, 3);
   assert.ok(calls.every(call => call === input), "every attempt is the same idempotent message dispatch");
   assert.deepEqual(waits, [1_000, 3_000]);
   assert.equal(notices.length, 0);
+  // XMATRIX-HUB-ED: intermediate retries before recovery warn instead of reporting an error.
+  assert.equal(logged.error.length, 0);
+  assert.equal(logged.warn.length, 2);
 });
 
 test("a launch the database keeps dropping says so, and that nothing started", async () => {

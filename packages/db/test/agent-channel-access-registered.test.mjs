@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { requireAgentChannelAccess } from "../dist/index.js";
+import { PostgresAgentChannelAccessRepository, requireAgentChannelAccess } from "../dist/index.js";
+import { placedChannel, recordingDatabase } from "./recording-database.fixture.mjs";
 
 const reached = new Error("reached registration admission");
 
@@ -27,4 +28,25 @@ test("a Run reaches its registration admission as its Instance", async () => {
 
 test("a Run without a registration binding is forbidden", async () => {
   await assert.rejects(() => requireAgentChannelAccess(fakeTx({}), input), error => error.code === "agent_run_forbidden");
+});
+
+test("XMATRIX-HUB-EN: agent.channel.access replays a connection dropped during SQL on a fresh session", async () => {
+  let dropped = false;
+  const db = recordingDatabase(query => {
+    const routed = placedChannel(query);
+    if (routed) return routed;
+    if (query.name === "agent_channel_registered_run_access_v2") {
+      if (!dropped) {
+        dropped = true;
+        throw Object.assign(new Error("Connection to the origin database was lost."), { code: "08006" });
+      }
+      return [{ ...liveRun, channel_id: "channel-1", instance_channel_id: "channel-1" }];
+    }
+    return [];
+  });
+  await assert.rejects(() => new PostgresAgentChannelAccessRepository(db).check({
+    requestId: "req-1", channelId: "channel-1", agentId: "instance", runProof: input.runProof,
+  }), error => error.code === "registration_run_admission_missing");
+  assert.equal(db.sessionOpens, 2, "the dropped read replayed once on a fresh session and stopped on the answered 403");
+  assert.equal(db.sessionCloses, 2);
 });
