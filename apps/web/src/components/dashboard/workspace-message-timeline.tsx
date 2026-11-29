@@ -1301,7 +1301,7 @@ export const MessageTimeline = memo(function MessageTimeline({
         );
         if (scrollTop <= 240) requestOlderHistoryIfEligible();
       }}
-      style={compactLayout ? ({ "--app-message-avatar-size": "1.25rem" } as CSSProperties) : undefined}
+      style={compactLayout ? ({ "--app-message-avatar-size": "2rem" } as CSSProperties) : undefined}
       className={cn(
         "app-message-timeline min-h-0 flex-1 overflow-y-auto bg-card",
         hasWorkDock && "app-message-timeline-work-dock-offset",
@@ -1694,9 +1694,9 @@ export function MessageTimelineSkeleton({ messageCount, compactLayout = false }:
             </div>
           )}
           <div className={MESSAGE_COLUMN_CLASS_NAME}>
-            <div className={MESSAGE_HEAD_CLASS_NAME}>
+            <div className={cn(MESSAGE_HEAD_CLASS_NAME, compactLayout && "mb-1 items-center gap-2")}>
+              {compactLayout && <span className="app-message-skeleton-avatar inline-block size-8 shrink-0 rounded-lg" />}
               <div className={MESSAGE_META_CLASS_NAME}>
-                {compactLayout && <span className="app-message-skeleton-avatar inline-block size-5 shrink-0 rounded-full" />}
                 <span className={MESSAGE_AUTHOR_NAME_CLASS_NAME}>
                   <span className="app-skeleton-bar app-message-skeleton-line" style={{ width: "5rem" }} />
                 </span>
@@ -2859,10 +2859,10 @@ export const MessageRow = memo(function MessageRow({
           instanceId={message.senderKind === "agent" ? message.senderInstanceId : undefined}
           senderId={message.linkOrigin?.kind === "reply" ? undefined : message.senderId}
           status={senderStatus}
-          size={compactLayout ? "xs" : "md"}
+          size={compactLayout ? "sm" : "md"}
           showKindBadge={false}
           glass={false}
-          className={compactLayout ? "message-author-avatar size-5 min-h-5 min-w-5 max-h-5 max-w-5 p-0" : MESSAGE_AVATAR_CLASS_NAME}
+          className={compactLayout ? "message-author-avatar size-8 min-h-8 min-w-8 max-h-8 max-w-8 p-0" : MESSAGE_AVATAR_CLASS_NAME}
           onClick={
             message.senderKind === "agent" && !message.reservedSystemAgent
               ? () => onOpenAgentTrace({
@@ -2974,7 +2974,8 @@ export const MessageRow = memo(function MessageRow({
           <div className="mb-0.5"><MessageSendingMark label /></div>
         )}
         {!message.continuation && (
-        <div className={MESSAGE_HEAD_CLASS_NAME}>
+        <div className={cn(MESSAGE_HEAD_CLASS_NAME, compactLayout && "mb-1 items-center gap-2")}>
+          {compactLayout && avatarNode}
           {/* Sender, then the time, then every tag. The time is a property of the
               message itself, so it stays next to the author instead of being
               pushed around by however many tags the sender happens to carry.
@@ -2982,7 +2983,6 @@ export const MessageRow = memo(function MessageRow({
               something about the sender, so none is hidden or cut at the edge
               (user 2026-09-27, a phone showed half a Goal pill). */}
           <div className={cn(MESSAGE_META_CLASS_NAME, compactLayout && "gap-x-1.5")}>
-          {compactLayout && avatarNode}
           <span className={cn(MESSAGE_AUTHOR_NAME_CLASS_NAME, compactLayout && "text-[13.5px] font-bold")}>{message.author}</span>
           {sourceApplication && (
             <span className="text-xs text-muted-foreground" title="OAuth application name supplied by its registration">
