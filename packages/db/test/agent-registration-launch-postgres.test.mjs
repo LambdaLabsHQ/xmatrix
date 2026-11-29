@@ -1212,6 +1212,9 @@ integration("launch survives a hostname change with stale Workspace metadata and
       targetInstanceId: sleeper.instanceId })).woken, [], "receipt replay creates no duplicate wake");
     assert.deepEqual((await reborn.wakeResting({ commandId: "wake-wrong-channel", channelId: "another-channel",
       sourceMessageId: "message", targetInstanceId: repoSleeper.instanceId })).woken, [], "a target cannot cross Channels");
+    // The owner's own message: a source the woken Run's first turn can name.
+    await sql(`INSERT INTO data.messages VALUES ('space','channel','event','user','owner',$1,1,1,42,NULL,NULL,NULL,NULL)`,
+      [await digestCanonicalCloneCborV1("event")]);
     const broadcast = await reborn.wakeResting({ commandId: "wake-event", channelId: "channel", sourceMessageId: "event" });
     const woke = { woken: [...targeted.woken, ...broadcast.woken], refused: [...targeted.refused, ...broadcast.refused] };
     assert.deepEqual(woke.woken.map(item => item.instanceId).sort(), [sleeper.instanceId, repoSleeper.instanceId].sort());
@@ -1219,6 +1222,9 @@ integration("launch survives a hostname change with stale Workspace metadata and
     const repoWake = (await sql(`SELECT * FROM data.agent_reborn_intents WHERE intent_id=$1`,
       [woke.woken.find(item => item.instanceId === repoSleeper.instanceId).intentId])).rows[0];
     assert.equal(repoWake.spawn_payload_json.remoteRepo, 'owner/shared');
+    assert.deepEqual([repoWake.spawn_payload_json.sourceMessageId, repoWake.spawn_payload_json.context?.initialMessageSource?.messageId,
+      repoWake.spawn_payload_json.context?.initialMessageSource?.sequence], ["event", "event", 42],
+      "a wake carries its message as the first turn's source, as a fresh launch does");
     assert.equal(Object.hasOwn(repoWake.run_input_json.metadata, 'connectorRepositoryAuthorization'), false);
     const wakeIntent = (await sql(`SELECT * FROM data.agent_reborn_intents WHERE intent_id=$1`,
       [woke.woken.find(item => item.instanceId === sleeper.instanceId).intentId])).rows[0];
@@ -1233,6 +1239,8 @@ integration("launch survives a hostname change with stale Workspace metadata and
     // which replays nothing: the waking message must be its first prompt.
     assert.equal(wakeIntent.spawn_payload_json.prompt, "what was the codeword?");
     assert.equal(wakeIntent.spawn_payload_json.context.requestedEffort, "high", "the effort chosen while it rested starts with it");
+    assert.equal(wakeIntent.spawn_payload_json.context.initialMessageSource, undefined,
+      "another member's message is not a source the owner's wake can name");
     assert.equal(Object.hasOwn(wakeIntent.run_input_json.metadata, "wakeRuntimeEffort"), false, "and is not chosen again for the wake after");
     assert.equal(wakeIntent.spawn_payload_json.sourceMessageId, "message",
       "a catch-up copy of the waking message is dropped as the summon echo");
