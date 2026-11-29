@@ -1,5 +1,9 @@
 # Release Updates
 
+## Unreleased: a reader already resting near the top loads older messages as soon as eligibility arrives
+
+`requestOlderHistoryIfEligible` only checked on scroll events and Virtuoso's `atTopStateChange`. A reader who had already scrolled near the top before older-history eligibility arrived (for example while a channel's initial tail had not yet reported `hasMore: true`, or while the opening tail finished handing over on a short conversation) stayed at the top without loading earlier pages until they scrolled again. `MessageTimeline` now re-checks eligibility while the reader rests within 240 px of the top after a scroll gesture, without firing early on `olderLoading` completion before prepend anchoring shifts the viewport. `history-prepend-anchor` and `channel-history-autoload` e2e specs also wait for `conversationOpened` before scrolling so Virtuoso's initial landing and opening-tail handover (#1893) cannot overwrite the test's first scroll under CPU throttling (#2215). Web only. Recovery is a CI-validated beta reverting this change.
+
 ## Unreleased: a Page program's app action stays in the program's conversation
 
 Giving each `spawn` and `forEach` branch its own conversation (#2151) also sent every request opened inside it there, including a connected app's prepare and perform. `X.prepareVideo` names an MP4 that lives in the program's conversation, so preparing a scheduled video post failed at once ("could not prepare the action") and the approval card opened in the empty branch conversation. A connected app's request now stays in the program's conversation: the approval, the receipt and the attachment are read there. An Agent or a person asked inside the branch still gets the branch's conversation. A request already delivered in a branch keeps it. `xmatrix page read` prints why the latest request broke, was refused or was revoked. Hub and CLI. Recovery is a CI-validated beta reverting this change.

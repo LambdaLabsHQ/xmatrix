@@ -6,9 +6,12 @@ import {
   E2E_SPACE,
   E2E_USER_SENDER,
   channelHistoryFixture,
+  conversationOpened,
   installWorkspaceStubs,
   openGeneralChannelWithPagedHistory,
   requestedHistoryCursors,
+  routeChannelHistoryPages,
+  routeHumanSocket,
   sparseHeadChannelHistory,
   fixtureRequests,
   fixtureRule,
@@ -21,11 +24,7 @@ const MESSAGE_COUNT = 56;
 const HISTORY = channelHistoryFixture(MESSAGE_COUNT, "message-autoload");
 const SLOW_HISTORY_RULE = "slow-channel-general-history";
 
-async function loadOlderHistoryPage(
-  page: Page,
-  beforeSequence: number,
-  remainingScrollOffset = 0,
-) {
+async function wheelTimelineToTop(page: Page, remainingScrollOffset = 0) {
   const timeline = page.locator(".app-message-timeline");
   const { clientHeight, scrollHeight } = await timeline.evaluate((element) => ({
     clientHeight: element.clientHeight,
@@ -33,6 +32,14 @@ async function loadOlderHistoryPage(
   }));
   await timeline.hover();
   await page.mouse.wheel(0, -Math.max(1, scrollHeight - clientHeight - remainingScrollOffset));
+}
+
+async function loadOlderHistoryPage(
+  page: Page,
+  beforeSequence: number,
+  remainingScrollOffset = 0,
+) {
+  await wheelTimelineToTop(page, remainingScrollOffset);
   await expect
     .poll(async () => (await requestedHistoryCursors(page)).includes(beforeSequence))
     .toBe(true);
@@ -100,6 +107,7 @@ test("scrolling upward automatically loads the complete older history", async ({
 
   const timeline = page.locator(".app-message-timeline");
   await expect(page.locator(".app-message-timeline").getByText("Message 56.", { exact: false })).toBeVisible();
+  await conversationOpened(page);
   await expect.poll(async () => (await requestedHistoryCursors(page)).includes(null)).toBe(true);
 
   // The virtualizer's own prefetch viewport must request before the reader
@@ -123,10 +131,69 @@ test("a short timeline keeps loading older pages through its managed boundary", 
 
   const timeline = page.locator(".app-message-timeline");
   await expect(page.locator(".app-message-timeline").getByText("Message 11.", { exact: false })).toBeVisible();
+  await conversationOpened(page);
   await loadOlderHistoryPage(page, 2);
   await timeline.evaluate((element) => element.scrollTo({ top: 0 }));
   await expect(page.locator(".app-message-timeline").getByText("Message 1.", { exact: false })).toBeVisible();
   expect(await requestedHistoryCursors(page)).toContain(2);
+});
+
+test("a reader resting near the top loads older history once eligibility arrives", async ({ page }) => {
+  const channel = {
+    ...E2E_CHANNEL,
+    messageCount: HISTORY.length,
+    lastMessageSequence: HISTORY.length,
+    updatedAt: E2E_NOW,
+  };
+  let pushHistory: ((frame: unknown) => void) | undefined;
+  let focusRequestId: string | undefined;
+  await routeHumanSocket(page, (frame, reply) => {
+    if (frame.type === "user_focus_channel" && frame.channelId === E2E_CHANNEL.id) {
+      pushHistory = reply;
+      focusRequestId = frame.requestId;
+      reply({
+        type: "channel_history",
+        channelId: frame.channelId,
+        requestId: frame.requestId,
+        messages: HISTORY.slice(46),
+        hasMore: false,
+      });
+    }
+  });
+  await installWorkspaceStubs(page, { spaces: [E2E_SPACE], channels: [channel] });
+  await fixtureRule(page, {
+    id: "channel-general-history-initial",
+    pattern: "**/api/xmatrix/channels/channel-general/history**",
+    responder: { kind: "static", json: { messages: HISTORY.slice(46), hasMore: false } },
+  });
+  await page.goto("/app/personal-sspaceperso/channels/general-cchannelgen", {
+    waitUntil: "domcontentloaded",
+  });
+
+  const timeline = page.locator(".app-message-timeline");
+  await expect(timeline.getByText("Message 56.", { exact: false })).toBeVisible();
+  await conversationOpened(page);
+
+  // Scroll once to the top while `hasOlderMessages` is still false, then stop.
+  await wheelTimelineToTop(page);
+  await expect.poll(() => timeline.evaluate((element) => element.scrollTop)).toBeLessThanOrEqual(240);
+
+  // Eligibility arrives while the reader stays resting near the top: older
+  // history must load without requiring a second scroll.
+  await routeChannelHistoryPages(page, HISTORY);
+  expect(pushHistory).toBeDefined();
+  pushHistory!({
+    type: "channel_history",
+    channelId: E2E_CHANNEL.id,
+    requestId: focusRequestId,
+    messages: HISTORY.slice(46),
+    hasMore: true,
+  });
+
+  await expect
+    .poll(async () => (await requestedHistoryCursors(page)).includes(47))
+    .toBe(true);
+  await expect(timeline.getByText("Message 46.", { exact: false })).toBeVisible();
 });
 
 test.describe("mobile channel history", () => {
@@ -154,6 +221,7 @@ test.describe("mobile channel history", () => {
 
     const timeline = page.locator(".app-message-timeline");
     await expect(timeline.getByText("Message 11.", { exact: false })).toBeVisible();
+    await conversationOpened(page);
     await loadOlderHistoryPage(page, 3);
 
     await timeline.evaluate((element) => element.scrollTo({ top: 0 }));
