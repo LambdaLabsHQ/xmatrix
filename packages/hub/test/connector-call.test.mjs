@@ -32,7 +32,7 @@ const gmail = text => ({ body: { status: 200, data: { payload: { mimeType: "text
 // their own PostgreSQL tests own membership, registration and grant validation.
 // Here we protect private response delivery, policy admission, and masking
 // before result persistence, which public Channel-command tests cannot see.
-function fixture({ mode = null, failAtAuthorization, otherMailbox = false, noMailbox = false, changeConnection = false, retry,
+function fixture({ mode = null, failAtAuthorization, authorizationError, otherMailbox = false, noMailbox = false, changeConnection = false, retry,
   receiptRefusal, appendError, providerId = "gmail", stored } = {}) {
   const checks = [], reports = [], refused = [], policies = [], appends = [], persisted = [], privateRecords = [];
   let scopes = 0;
@@ -85,7 +85,7 @@ function fixture({ mode = null, failAtAuthorization, otherMailbox = false, noMai
         return c.json({ error: error.message }, 403); } },
     "./agent-run-channel-delegation": { requireAgentRunChannelDelegation: async (_env, caller, channels) => {
       assert.equal(caller, run); assert.deepEqual(channels, []); checks.push(caller.runId);
-      if (checks.length === failAtAuthorization) throw new PermissionFailure("Run access revoked");
+      if (checks.length === failAtAuthorization) throw authorizationError ?? new PermissionFailure("Run access revoked");
     } },
     "./connectors/action-parse": { parseActionCommand },
     "./connectors/action-catalog": { connectorActionCatalog },
@@ -327,6 +327,24 @@ test("XMATRIX-HUB-AH: an unexpected connector failure names its class, never its
   assert.equal(f.refused[0].message, "Private connector call failed");
   assert.equal(f.refused[0].name, "PrivateConnectorCallError(TypeError)");
   assert.ok(f.reports.every(report => !report.includes("654321") && !report.includes("fixture-private")));
+});
+
+test("XMATRIX-HUB-EV: post-provider authorization outages keep their retryable refusal and unexpected errors stay masked", async () => {
+  const providerDown = { body: { status: 502, data: { error: { message: "upstream failed" } } } };
+  const outage = new Error("Query read timeout");
+  const retryableControl = new ControlError("space_placement_unavailable", 503, "Space placement is moving", true);
+  for (const error of [outage, retryableControl]) {
+    const f = fixture({ failAtAuthorization: 3, authorizationError: error });
+    await fetched([providerDown], () => f.request({ command: `@gmail:read:${id}`, resultVisibility: "private" }));
+    assert.equal(f.refused.length, 1);
+    assert.equal(f.refused[0], error, "retryable authorization outage is preserved instead of masked as Caller access is unavailable");
+    assert.ok(!f.reports.includes("Caller access is unavailable"));
+  }
+  const unexpected = fixture({ failAtAuthorization: 3, authorizationError: new TypeError(privateText) });
+  await fetched([providerDown], () => unexpected.request({ command: `@gmail:read:${id}`, resultVisibility: "private" }));
+  assert.equal(unexpected.refused.length, 1);
+  assert.equal(unexpected.refused[0].name, "PrivateConnectorCallError(TypeError)");
+  assert.ok(unexpected.reports.every(report => !report.includes("654321") && !report.includes("fixture-private")));
 });
 
 test("a write whose result is the caller's own capability runs only as a call and is always masked in the Channel", async () => {

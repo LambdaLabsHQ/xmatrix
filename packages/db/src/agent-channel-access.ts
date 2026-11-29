@@ -3,6 +3,7 @@ import type { AuthorityDatabase, DatabaseTransaction } from "./contracts.js";
 import { lockChannelLifecycles, requireChannelCapability } from "./channel-capability-policy.js";
 import { requireRunRegistrationAccess } from "./agent-registration-run.js";
 import { PostgresChannelSpaceDirectory, PostgresSpacePlacementDirectory } from "./placement.js";
+import { retryTransactionBeforeCommit } from "./transaction-recovery.js";
 
 export interface AgentChannelRunProof {
   runId: string; instanceId: string; executionKey: string;
@@ -84,7 +85,9 @@ export class PostgresAgentChannelAccessRepository {
     if (placement.state !== "active" || placement.targetShardId !== null) {
       throw new AgentChannelAccessError("space_placement_unavailable", 503, true);
     }
-    await this.database.transaction({ requestId: input.requestId, operation: "agent.channel.access",
+    // Lock-free preflight read with no effect outside the database. Replay a
+    // connection dropped before COMMIT once on a fresh session (XMATRIX-HUB-EN).
+    await retryTransactionBeforeCommit(this.database, { requestId: input.requestId, operation: "agent.channel.access",
       placement: { spaceId: route.spaceId, shardId: placement.shardId, placementEpoch: placement.placementEpoch } },
     tx => requireAgentChannelAccess(tx, { ...input, spaceId: route.spaceId, capability: "message_active_command_preflight" }));
   }

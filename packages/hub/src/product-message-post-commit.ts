@@ -257,7 +257,11 @@ export async function dispatchProductMessageLaunches(input: ProductMessagePostCo
         allLostBeforeCommit &&= lost;
         const delay = LAUNCH_DATABASE_RETRY_DELAYS_MS[attempts - 1];
         if (!lost || delay === undefined) throw error;
-        logPostCommitFailure("Registration launch dispatch lost its database connection; retrying", input, error);
+        console.warn("Registration launch dispatch lost its database connection; retrying", {
+          attempt: attempts,
+          delayMs: delay,
+          errorClass: error instanceof Error ? error.name : typeof error,
+        });
         await (dispatch.sleep ?? sleep)(delay);
       }
     }
