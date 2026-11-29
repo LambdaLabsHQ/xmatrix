@@ -40,7 +40,7 @@ function question(verb: "ask" | "confirm" | "choose", about: string): CliCommand
         ...(typeof options.by === "string" ? { by: options.by } : {}),
         ...(typeof options.otherwise === "string" ? { otherwise: options.otherwise } : {}) }) as { refusal?: string };
       if (result.refusal) return { stdout: "", stderr: `error: ${result.refusal}\n`, exitCode: 1 };
-      return { stdout: "Asked. The answer comes back to you in this conversation as the program's result; end your turn if nothing else is left to do.\n" };
+      return { stdout: "Asked. The answer comes back to you in this conversation as the program's result; end your turn if nothing else is left to do. If you settle it yourself before they answer, find it with `xmatrix requests` and call it off with `xmatrix cancel <request>`.\n" };
     },
   };
 }
