@@ -21,6 +21,7 @@ import { commitRuntime, expireInstanceTraceAccess, runtimeChannelCapability } fr
 import { prepareReborn, prepareHandoff, advanceReborn } from "./runtime-reborn.js";
 import { naturalInstanceOrdinal, reserveNaturalKey } from "./natural-keys.js";
 import { readContinuationSource } from "./runtime-continuation-source.js";
+import { initialMessageSource, withInitialMessageSource } from "./runtime-initial-input.js";
 import { handoffResumeSource } from "./handoff-resume-source.js";
 import { currentRegistrationQuotaJoin, isRegistrationBillingRefusalRow, modelQuotaScopes, recordRegistrationUsageLimit, REGISTRATION_QUOTA_POOL_SQL,
   registrationQuotaColumns, registrationQuotaReading, registrationQuotaUsage, registrationQuotaVerdict,
@@ -558,7 +559,13 @@ export class PostgresRegistrationRebornRepository extends RegistrationPreparatio
       metadata: runMetadata, ...(workspace ? { workspace } : {}), registration };
     const instance = { instanceId: input.sourceInstanceId, runId, channelId: input.channelId, status: "offline",
       channelInstanceId: source.channelInstanceId, spaceId };
-    const spawn = { type: "machine_spawn_agent", requestId: `reborn:1-spawn:${suffix}`, spaceId, channelId: input.channelId,
+    // The message it resumes for is its first turn's source, exactly as on a
+    // fresh launch: without it the turn's execution names no message, and the
+    // Hub cannot tell which program request the Run is working on (the
+    // admission policy's `work`).
+    const messageSource = await initialMessageSource(tx, { spaceId, channelId: input.channelId,
+      messageId: input.sourceMessageId, actorUserId: input.actorUserId });
+    const spawn = withInitialMessageSource({ type: "machine_spawn_agent", requestId: `reborn:1-spawn:${suffix}`, spaceId, channelId: input.channelId,
       runId, instanceId: input.sourceInstanceId, executionKey, identityId: input.sourceInstanceId,
       resumeInstanceId: input.sourceInstanceId, resume: true, resumeSessionKey: source.resumeSessionKey,
       ...(source.handedOff && source.remoteRepo && source.repoPool ? { handoffTransfer: true, ...legacyHandoff } : {}),
@@ -572,7 +579,7 @@ export class PostgresRegistrationRebornRepository extends RegistrationPreparatio
       context: { ...(model ? { requestedModel: model } : preferredRuntimeModel ? { preferredModel: preferredRuntimeModel } : {}),
         // An effort a person chose for it while it rested (`chooseWakeEffort`).
         ...(source.wakeRuntimeEffort ? { requestedEffort: source.wakeRuntimeEffort } : {}) },
-      ...continuationSpawnWorkspace(source, key, hostId, physical, at) };
+      ...continuationSpawnWorkspace(source, key, hostId, physical, at) }, messageSource);
     return { source, successor: { run, instance, spawn } };
   }
 
