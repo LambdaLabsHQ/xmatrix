@@ -35,6 +35,9 @@ pub(crate) struct PageProgramRequest {
     pub outcome: Option<String>,
     #[serde(default)]
     pub settled_at: Option<String>,
+    /// The answer, or why it was refused, revoked or could not be done.
+    #[serde(default)]
+    pub reply: Option<String>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -66,7 +69,18 @@ fn render_page_program(program: &PageProgram) -> String {
         let asked = program.requests.len();
         let latest = match (&request.outcome, &request.settled_at) {
             (Some(outcome), Some(at)) => {
-                format!("{} {} {at}", request.holder, outcome.replace('_', " "))
+                let mut text = format!("{} {} {at}", request.holder, outcome.replace('_', " "));
+                if matches!(outcome.as_str(), "broke" | "refused" | "revoked") {
+                    if let Some(why) = request
+                        .reply
+                        .as_deref()
+                        .and_then(|reply| reply.lines().find(|line| !line.is_empty()))
+                    {
+                        text.push_str(": ");
+                        text.push_str(why);
+                    }
+                }
+                text
             }
             _ => format!("{} asked {}, open", request.holder, request.asked_at),
         };
@@ -106,14 +120,18 @@ mod tests {
             { "name": "main", "state": "not_started", "problem": "1:1 Unbound name remind\nmore", "requests": [] },
             { "name": "check", "channelId": "conv-2", "state": "completed", "result": "()",
               "requests": [{ "holder": "@auto", "text": "Check", "askedAt": "2026-11-12T09:00:00.000Z", "by": null,
-                "outcome": "answered", "reply": "fine", "settledAt": "2026-11-12T09:04:00.000Z" }] }
+                "outcome": "answered", "reply": "fine", "settledAt": "2026-11-12T09:04:00.000Z" }] },
+            { "name": "queue", "channelId": "conv-3", "state": "running", "requests": [
+                { "holder": "@X", "text": "Approve publish_video", "askedAt": "2026-11-29T01:04:00.000Z", "by": null,
+                  "outcome": "broke", "reply": "could not prepare the action\nmore", "settledAt": "2026-11-29T01:04:01.000Z" }] }
         ]))
         .unwrap();
         assert_eq!(
             render_page_programs_header(&programs),
             "programs:\n  - audit · running in conv-1 · 2 asked, latest: @claude asked 2026-11-13T18:00:01.000Z, open\n\
              \x20 - main · not started\n    1:1 Unbound name remind\n\
-             \x20 - check · completed in conv-2 · 1 asked, latest: @auto answered 2026-11-12T09:04:00.000Z\n    ()\n"
+             \x20 - check · completed in conv-2 · 1 asked, latest: @auto answered 2026-11-12T09:04:00.000Z\n    ()\n\
+             \x20 - queue · running in conv-3 · 1 asked, latest: @X broke 2026-11-29T01:04:01.000Z: could not prepare the action\n"
         );
         assert_eq!(render_page_programs_header(&[]), "");
     }
