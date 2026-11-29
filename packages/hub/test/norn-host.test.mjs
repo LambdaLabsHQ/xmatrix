@@ -927,6 +927,9 @@ work->wait`;
     source, nowMs: 1_000, stopReason: null,
     ledger: nornStartLedger(1_000), requests: [],
   };
+  const delivered = (requests) => requests.map(request => ({
+    ...request, deliveryMessageId: `norn:${request.requestRef}:0`, delivered: true, abandoned: false, brokeOff: false,
+  }));
   const first = nornStep()(structuredClone(state));
   assert.equal(first.result.status, "running");
   const prepare = first.write.requests.find(request => first.write.ledger.requests[request.requestId].verb === "prepare");
@@ -941,9 +944,7 @@ work->wait`;
     ...state,
     nowMs: 2_000,
     ledger: first.write.ledger,
-    requests: first.write.requests.map(request => ({
-      ...request, deliveryMessageId: `norn:${request.requestRef}:0`, delivered: true, abandoned: false, brokeOff: false,
-    })),
+    requests: delivered(first.write.requests),
   });
   const perform = admitted.write.requests.find(request => admitted.write.ledger.requests[request.requestId].verb === "perform");
   assert.ok(perform);
@@ -957,9 +958,7 @@ work->wait`;
     ...state,
     nowMs: 2_000,
     ledger: kept,
-    requests: first.write.requests.map(request => ({
-      ...request, deliveryMessageId: `norn:${request.requestRef}:0`, delivered: true, abandoned: false, brokeOff: false,
-    })),
+    requests: delivered(first.write.requests),
   });
   const keptPrepare = again.write.requests.find(request => request.requestId === prepare.requestId);
   assert.equal(keptPrepare.channelId, nornBranchConversationId("page-1", "x-queue", "spawn:clip-1"));

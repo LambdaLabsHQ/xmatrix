@@ -70,15 +70,14 @@ fn render_page_program(program: &PageProgram) -> String {
         let latest = match (&request.outcome, &request.settled_at) {
             (Some(outcome), Some(at)) => {
                 let mut text = format!("{} {} {at}", request.holder, outcome.replace('_', " "));
-                if matches!(outcome.as_str(), "broke" | "refused" | "revoked") {
-                    if let Some(why) = request
+                if matches!(outcome.as_str(), "broke" | "refused" | "revoked")
+                    && let Some(why) = request
                         .reply
                         .as_deref()
                         .and_then(|reply| reply.lines().find(|line| !line.is_empty()))
-                    {
-                        text.push_str(": ");
-                        text.push_str(why);
-                    }
+                {
+                    text.push_str(": ");
+                    text.push_str(why);
                 }
                 text
             }
