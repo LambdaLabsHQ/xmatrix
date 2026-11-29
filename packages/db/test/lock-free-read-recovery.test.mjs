@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 
-import { getMachineName, PostgresPageRepository, readDeletedConversations, readNornProgram, readNornRequest,
+import { getMachineName, PostgresPageRepository, PostgresWorkspaceRepository, readDeletedConversations, readNornProgram, readNornRequest,
   readPageNornPrograms, readWaitingNornPrograms } from "../dist/index.js";
 import { PostgresMachineLifecycleRepository } from "../dist/runtime-lifecycle-control.js";
 import { activePlacementRow, recordingDatabase } from "./recording-database.fixture.mjs";
@@ -42,6 +42,10 @@ function respond(query) {
   if (query.name === "machine_lifecycle_instance_rest_v2") return [{ instance_id: "instance-1" }];
   if (query.name === "machine_lifecycle_head_advance_v1") return [{ commit_sequence: 15 }];
   if (query.name === "machine_lifecycle_terminal_instances_v1") return [{ instance_id: "instance-1" }];
+  if (query.name === "workspace_list_v3" || query.name === "workspace_get_exact_v1") return [{
+    owner_user_id: "user-1", machine_id: "machine-1", canonical_cwd: "/srv/repo",
+    created_at: "2026-11-15T00:00:00.000Z", updated_at: "2026-11-15T00:00:00.000Z", metadata_json: {},
+  }];
   return [];
 }
 
@@ -75,6 +79,14 @@ test("lock-free name, tree, norn and terminal-instance reads do not open BEGIN (
   }))[0].programId, "program-1");
   assert.deepEqual(await readWaitingNornPrograms(database, { requestId: "waiting" }), []);
 
+  const workspaces = new PostgresWorkspaceRepository(database);
+  assert.equal((await workspaces.list({
+    requestId: "ws-list", ownerUserId: "user-1", limit: 20,
+  })).workspaces[0].canonicalCwd, "/srv/repo");
+  assert.equal((await workspaces.getExact({
+    requestId: "ws-exact", ownerUserId: "user-1", machineId: "machine-1", canonicalCwd: "/srv/repo",
+  })).workspace.canonicalCwd, "/srv/repo");
+
   const report = await new PostgresMachineLifecycleRepository(database).apply({
     commandId: "life-1", ownerUserId: "user-1", machineId: "machine-1", hostId: "host-1",
     channelId: "channel-1", eventType: "machine_run_exited",
@@ -92,7 +104,8 @@ test("lock-free name, tree, norn and terminal-instance reads do not open BEGIN (
   requireSingleRead(database, "machine.get-name");
   requireSingleRead(unnamed, "machine.get-name");
   for (const operation of ["page.tree", "norn.program", "norn.request", "norn.deleted-conversations",
-    "norn.page-programs", "norn.waiting-programs", "machine-lifecycle.terminal-instances"]) {
+    "norn.page-programs", "norn.waiting-programs", "machine-lifecycle.terminal-instances",
+    "workspace.list", "workspace.get_exact"]) {
     requireSingleRead(database, operation);
   }
   const writes = contextsOf(database).filter((context) => context.operation === "runtime.machine-lifecycle.machine_run_exited");

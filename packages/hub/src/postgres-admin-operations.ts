@@ -27,6 +27,7 @@ import {
   adminIso,
   adminOptionalIso,
   adminPaidCallKinds,
+  adminReadTransaction,
   type AdminCountValue,
   type AdminPaidCallRow,
   type AdminTimeValue,
@@ -96,10 +97,7 @@ async function readShard(
   const since = new Date(window.since);
   const bound = ADMIN_OPERATIONS_MAX_ROWS;
   const active = [...ACTIVE_RUN_STATUSES];
-  return database.transaction({
-    requestId: `admin-operations:${shardId}`.slice(0, 200),
-    operation: "admin.operations.read",
-  }, async (transaction) => {
+  return adminReadTransaction(database, `admin-operations:${shardId}`, "admin.operations.read", async (transaction) => {
     const machines = includeMachines ? await transaction.query<MachineRow>({
       name: "postgres_admin_operations_machines_v1",
       text: `SELECT machine_id, owner_user_id, owner_email, status, created_at, updated_at
@@ -239,10 +237,7 @@ async function readMachineCounts(
   machineIds: readonly string[],
 ): Promise<{ agents: readonly MachineCountRow[]; runs: readonly MachineCountRow[] }> {
   if (machineIds.length === 0) return { agents: [], runs: [] };
-  return database.transaction({
-    requestId: `admin-operations-machines:${shardId}`.slice(0, 200),
-    operation: "admin.operations.machines.read",
-  }, async (transaction) => ({
+  return adminReadTransaction(database, `admin-operations-machines:${shardId}`, "admin.operations.machines.read", async (transaction) => ({
     agents: await transaction.query<MachineCountRow>({
       name: "postgres_admin_operations_machine_agents_v1",
       text: `SELECT machine_id, COUNT(*) AS total FROM data.space_agent_registrations

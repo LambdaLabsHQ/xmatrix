@@ -159,3 +159,48 @@ test("admin Space detail answers from the shard that holds the Space, metadata o
     physicalShards: [{ shardId: "shard-0", database: empty }],
   }, "absent", NOW), null);
 });
+
+test("admin operations and Space detail replay once on a fresh session after a lost connection", async () => {
+  let opsAttempts = 0;
+  let machineAttempts = 0;
+  const opsShard = database(operationsResults({
+    postgres_admin_operations_machines_v1: () => {
+      opsAttempts += 1;
+      if (opsAttempts === 1) throw Object.assign(new Error("Connection to the origin database was lost."), { code: "08006" });
+      return [{
+        machine_id: "machine-1", owner_user_id: "user-1", owner_email: "one@example.com", status: "online",
+        created_at: "2026-08-01T00:00:00.000Z", updated_at: "2026-09-30T11:00:00.000Z",
+      }];
+    },
+    postgres_admin_operations_machine_agents_v1: () => {
+      machineAttempts += 1;
+      if (machineAttempts === 1) throw Object.assign(new Error("Query read timeout"), { code: "QUERY_READ_TIMEOUT" });
+      return [{ machine_id: "machine-1", total: 2 }];
+    },
+  }));
+  const ops = await readPostgresAdminOperationsFromFleet({
+    defaultShardId: "shard-0",
+    physicalShards: [{ shardId: "shard-0", database: opsShard }],
+  }, NOW);
+  assert.equal(opsAttempts, 2);
+  assert.equal(machineAttempts, 2);
+  assert.equal(ops.machines[0].agents, 2);
+  assert.equal(opsShard.sessionsOpened, 4);
+  assert.equal(opsShard.sessionsClosed, 4);
+
+  let spaceAttempts = 0;
+  const spaceShard = database(spaceResults({
+    postgres_admin_space_v1: () => {
+      spaceAttempts += 1;
+      if (spaceAttempts === 1) throw Object.assign(new Error("Connection terminated unexpectedly"), { code: "CONNECTION_TERMINATED" });
+      return [{ space_id: "space-1", name: "One", owner_user_id: "user-1", created_at: "2026-08-01T00:00:00.000Z" }];
+    },
+  }));
+  const spaceDetail = await readPostgresAdminSpaceDetailFromFleet({
+    physicalShards: [{ shardId: "shard-0", database: spaceShard }],
+  }, "space-1", NOW);
+  assert.equal(spaceAttempts, 2);
+  assert.equal(spaceDetail.space.name, "One");
+  assert.equal(spaceShard.sessionsOpened, 2);
+  assert.equal(spaceShard.sessionsClosed, 2);
+});
