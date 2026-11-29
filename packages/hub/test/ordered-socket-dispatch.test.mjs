@@ -1,7 +1,8 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 
-import { OrderedSocketDispatch } from "../src/runtime-transport/ordered-socket-dispatch.ts";
+import { OrderedSocketDispatch, RuntimeSocketState } from "../src/runtime-transport/ordered-socket-dispatch.ts";
+import { runtimeFailureOrigin } from "../src/runtime-transport/runtime-operation-failure.ts";
 
 const socket = () => ({});
 const tick = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
@@ -50,4 +51,62 @@ test("a failing operation still releases the next frame", async () => {
   let ran = false;
   await dispatch.enqueue(ws, async () => { ran = true; });
   assert.equal(ran, true);
+});
+
+// XMATRIX-HUB-AX: a peer socket closing while an async operation finishes
+// must not turn reply delivery into an unclassified runtime.session_failed error.
+test("RuntimeSocketState.sendOutput warns when the caller socket closed mid-operation (XMATRIX-HUB-AX)", async (t) => {
+  const errors = [];
+  const warnings = [];
+  t.mock.method(console, "error", (...args) => { errors.push(args); });
+  t.mock.method(console, "warn", (...args) => { warnings.push(args); });
+  const sockets = new RuntimeSocketState("machine_daemon", (requestId, message, failure) => ({ requestId, message, failure }), () => {});
+
+  // 1. Cloudflare workerd throws TypeError("Can't call WebSocket send() after close().") even before readyState flips.
+  let attempts = 0;
+  const closedOnSend = {
+    readyState: 1,
+    send() {
+      attempts += 1;
+      throw new TypeError("Can't call WebSocket send() after close().");
+    },
+  };
+  let delivered = true;
+  await sockets.answerOperation(closedOnSend, "req-1", "Report failed", async () => {
+    delivered = sockets.sendOutput(closedOnSend, { ok: true });
+  });
+  assert.equal(delivered, false);
+  assert.equal(attempts, 1, "sendFailure must not retry sending onto the closed socket");
+  assert.equal(errors.length, 0);
+  assert.equal(warnings.length, 1);
+
+  // 2. A socket whose readyState is already CLOSED skips ws.send() completely.
+  let closedCalls = 0;
+  const alreadyClosed = { readyState: 3, send() { closedCalls += 1; } };
+  await sockets.answerOperation(alreadyClosed, "req-2", "Report failed", async () => {
+    delivered = sockets.sendOutput(alreadyClosed, { ok: true });
+  });
+  assert.equal(delivered, false);
+  assert.equal(closedCalls, 0);
+  assert.equal(errors.length, 0);
+  assert.equal(warnings.length, 2);
+
+  // 3. A failed operation whose socket also closed logs its real error once without throwing from sendFailure.
+  await sockets.answerOperation(closedOnSend, "req-3", "Report failed", async () => {
+    throw new Error("real backend failure");
+  });
+  assert.equal(errors.length, 1);
+
+  // 4. Serialization defects are never masked as a closed socket.
+  await sockets.answerOperation(alreadyClosed, "req-4", "Report failed", async () => {
+    sockets.sendOutput(alreadyClosed, { bad: 1n });
+  });
+  assert.equal(errors.length, 2);
+
+  // 5. Direct send() still throws so reverse-delivery lease release (claimPending) keeps its failure signal.
+  assert.throws(() => sockets.send(closedOnSend, { ok: true }), /after close/u);
+
+  // 6. workerd's punctuated close sentence maps to its fixed shape token rather than unlisted_17_80.
+  assert.equal(runtimeFailureOrigin(new TypeError("Can't call WebSocket send() after close().")).errorShape,
+    "websocket_send_after_close");
 });

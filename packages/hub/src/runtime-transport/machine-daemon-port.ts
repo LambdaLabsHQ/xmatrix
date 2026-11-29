@@ -20,7 +20,7 @@ import {
   type MachineDaemonConnectionPort,
 } from "../connections/machine-daemon/controller";
 import { RuntimeClientOperationError, supersededMachineDaemonConnection } from "./runtime-operation-failure";
-import { RuntimeSocketState } from "./ordered-socket-dispatch";
+import { isWebSocketOpen, RuntimeSocketState } from "./ordered-socket-dispatch";
 import { admissionGate, closedIfRefused, refuseConnect, RuntimeSocketRefused, type RuntimeSocketAdmit } from "./runtime-socket-admission";
 import {
   MACHINE_DAEMON_CATALOG_HEAL_INTERVAL_MS,
@@ -679,21 +679,19 @@ export class MachineDaemonRuntimeTransport {
         superseded = supersededMachineDaemonConnection(error);
         throw error;
       });
-      this.sockets.sendOutput(ws, output);
-      const receipt = activationReceiptFromOutput(output);
-      if (receipt) session.activationPhase = receipt.phase;
-      if (receipt?.phase === "stable_granted") {
-        session.activationPhase = undefined;
-        this.installSoleRouteOwner(ws, session, MACHINE_DAEMON_ROUTE_CLOSE.replacedByConnect);
-        await this.catchUpReverseDelivery(ws, session);
-      }
-      if (receipt?.phase === "aborted") {
-        session.activationPhase = undefined;
-        this.installSoleRouteOwner(ws, session, MACHINE_DAEMON_ROUTE_CLOSE.replacedByConnect);
-        await this.catchUpReverseDelivery(ws, session);
+      const delivered = this.sockets.sendOutput(ws, output);
+      if (delivered) {
+        const receipt = activationReceiptFromOutput(output);
+        if (receipt) session.activationPhase = receipt.phase;
+        if (receipt?.phase === "stable_granted" || receipt?.phase === "aborted") {
+          session.activationPhase = undefined;
+          this.installSoleRouteOwner(ws, session, MACHINE_DAEMON_ROUTE_CLOSE.replacedByConnect);
+          await this.catchUpReverseDelivery(ws, session);
+        }
       }
       if (message.type === "unregister") this.sockets.remove(ws);
       else if (
+        delivered &&
         !session.activationPhase &&
         (message.type === "machine_run_exited" ||
           message.type === "machine_stop_result" ||
@@ -874,12 +872,6 @@ function compareRouteRecency(
   const leftConnected = Date.parse(left.connectedAt) || 0;
   const rightConnected = Date.parse(right.connectedAt) || 0;
   return leftConnected - rightConnected;
-}
-
-/** Cloudflare and browser WebSockets both expose readyState; OPEN === 1. */
-function isWebSocketOpen(ws: WebSocket): boolean {
-  const state = (ws as { readyState?: number }).readyState;
-  return state === undefined || state === 1;
 }
 
 /**
