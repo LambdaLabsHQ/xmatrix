@@ -213,6 +213,41 @@ test("Machine enroll rejects mismatched migrated audit evidence", async () => {
   assert.equal(db.calls.some((call) => call.name === "machine_control_replay_write_v1"), false);
 });
 
+test("Machine list, daemon and status reads are lock-free so a dropped connection replays once (HUB-EX)", async () => {
+  const db = database((query) => query.name === "machine_control_list_v8" ? [daemon]
+    : query.name === "machine_control_get_daemon_v4" ? [daemon]
+    : query.name === "machine_control_status_v3" ? [{
+      command_type: "spawn", status: "pending", payload_json: { runId: "run-1" },
+      result_json: null, completed_at: null, machine_id: "machine-1", hostname: "host-1",
+    }] : []);
+  const repository = new PostgresMachineControlRepository(db);
+  await repository.list({ requestId: "list-ex", ownerUserId: "user-1" });
+  await repository.getDaemon({ requestId: "daemon-ex", ownerUserId: "user-1",
+    machineId: "machine-1", hostId: "host-1" });
+  await repository.status({ requestId: "status-ex", ownerUserId: "user-1", controlId: "spawn-1",
+    commandType: "spawn", expected: { runId: "run-1" }, machineId: "machine-1", hostId: "host-1" });
+  for (const operation of ["machine-control.list", "machine-control.get-daemon", "machine-control.status"]) {
+    const matches = db.calls.filter((call) => call.context?.operation === operation);
+    assert.ok(matches.length >= 1, operation);
+    assert.ok(matches.every((call) => call.context.statement === "single_read"),
+      `${operation} still opens a transaction`);
+  }
+
+  let reads = 0;
+  const batchDb = database(() => {
+    reads += 1;
+    if (reads === 1) throw Object.assign(new Error("origin connection dropped"), { code: "08006" });
+    return [];
+  });
+  const batch = await new PostgresMachineControlRepository(batchDb).statusMany({
+    requestId: "batch-ex", ownerUserId: "user-1", machineId: "machine-1", hostId: "host-1",
+    commands: [{ controlId: "spawn-1", expected: { runId: "run-1" } }],
+  });
+  assert.equal(batch.commands[0].status, "missing");
+  assert.equal(reads, 3, "the dropped first read is followed by both batch queries");
+  assert.equal(batchDb.sessionOpens, 2);
+});
+
 test("Machine list emits the required public connection timestamps", async () => {
   const db = database((query) => query.name === "machine_control_list_v8"
     ? [{ ...daemon, machine_name: "Studio", active_runs: "2", auto_assign: false },

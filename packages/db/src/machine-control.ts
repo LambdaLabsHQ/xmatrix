@@ -1717,8 +1717,11 @@ export class PostgresMachineControlRepository {
     const ownerUserId = text(input.ownerUserId, "ownerUserId", 200);
     const cursor = typeof input.cursor === "string" ? input.cursor : "";
     const limit = Math.min(integer(input.limit ?? 100, "limit", 1), 200);
+    // One lock-free SELECT. A dropped origin connection during it has committed
+    // nothing; single_read replays that read once (XMATRIX-HUB-EX). A transaction
+    // that only reached SQL still reported the disconnect and failed the list.
     return this.database.transaction({ requestId: text(input.requestId, "requestId", 200),
-      operation: "machine-control.list" }, async (tx) => {
+      operation: "machine-control.list", statement: "single_read" }, async (tx) => {
       // A retired Machine is gone from its owner's list; a live one says how many Agents it is running.
       // Reachability follows connection events only, so an online daemon also says since when it
       // left work unanswered: a command available but unclaimed, or a lease it stopped renewing,
@@ -1751,7 +1754,7 @@ export class PostgresMachineControlRepository {
     const ownerUserId = text(input.ownerUserId, "ownerUserId", 200);
     const machineId = text(input.machineId, "machineId", 160);
     return this.database.transaction({ requestId: text(input.requestId, "requestId", 200),
-      operation: "machine-control.get-daemon" }, async (tx) => {
+      operation: "machine-control.get-daemon", statement: "single_read" }, async (tx) => {
       // The Machine's automatic assignment rides along: it decides what may start there unnamed.
       const rows = await tx.query<QueryResultRow>({ name: "machine_control_get_daemon_v4", text: `SELECT
         daemon.*,machine.auto_assign FROM data.machine_daemons daemon
@@ -1770,7 +1773,7 @@ export class PostgresMachineControlRepository {
     const controlId = text(input.controlId, "controlId", 200);
     const commandType = text(input.commandType, "commandType", 32);
     return this.database.transaction({ requestId: text(input.requestId, "requestId", 200),
-      operation: "machine-control.status" }, async (tx) => {
+      operation: "machine-control.status", statement: "single_read" }, async (tx) => {
       const rows = await tx.query<QueryResultRow>({ name: "machine_control_status_v3", text: `SELECT
         command_type,payload_json,status,result_json,completed_at,machine_id,hostname FROM data.machine_daemon_commands
         WHERE command_id=$1 AND owner_user_id=$2 LIMIT 1`, values: [controlId, ownerUserId], maxRows: 1 });
@@ -1799,7 +1802,9 @@ export class PostgresMachineControlRepository {
       throw new MachineControlError("invalid_machine_command", 400,
         "Machine status batch contains duplicate commands");
     }
-    return this.database.transaction({ requestId: text(input.requestId, "requestId", 200),
+    // Two lock-free reads and no effect outside the database. A connection lost
+    // before COMMIT is replayed once on a fresh session (XMATRIX-HUB-EX).
+    return retryTransactionBeforeCommit(this.database, { requestId: text(input.requestId, "requestId", 200),
       operation: "machine-control.status-batch" }, async (tx) => {
       // A pending command past its expiry can no longer be claimed (claim
       // checks the same expiry under its row lock), so it never will run.
