@@ -4,8 +4,17 @@
  * through `inspect` first so a test can assert what SQL is issued.
  */
 export function adminQueryDatabase(resultByQuery, inspect = () => {}) {
-  return {
+  const db = {
     cacheMode: "disabled",
+    sessionsOpened: 0,
+    sessionsClosed: 0,
+    openSession() {
+      db.sessionsOpened += 1;
+      return {
+        transaction: db.transaction,
+        async close() { db.sessionsClosed += 1; },
+      };
+    },
     async transaction(_context, callback) {
       return callback({
         async query(query) {
@@ -20,6 +29,7 @@ export function adminQueryDatabase(resultByQuery, inspect = () => {}) {
       });
     },
   };
+  return db;
 }
 
 /* Columns that hold user content or private detail. No operator query may name them. */

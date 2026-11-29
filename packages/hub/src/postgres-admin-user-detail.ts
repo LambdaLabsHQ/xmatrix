@@ -26,6 +26,7 @@ import {
   adminIso as iso,
   adminListBound,
   adminOptionalIso as optionalIso,
+  adminReadTransaction,
   type AdminCountValue as Count,
   type AdminTimeValue as Time,
 } from "./postgres-admin-values";
@@ -116,10 +117,7 @@ async function readShard(
   const window7d = adminActivityUtcWindow(now.getTime(), 7);
   const window30d = adminActivityUtcWindow(now.getTime(), 30);
   const bound = ADMIN_USER_DETAIL_MAX_ROWS;
-  return database.transaction({
-    requestId: `admin-user-detail:${shardId}`.slice(0, 200),
-    operation: "admin.user.detail.read",
-  }, async (transaction) => {
+  return adminReadTransaction(database, `admin-user-detail:${shardId}`, "admin.user.detail.read", async (transaction) => {
     const memberships = await transaction.query<MembershipRow>({
       name: "postgres_admin_user_spaces_v1",
       text: `SELECT m.space_id, s.name, m.role, s.owner_user_id, m.created_at AS joined_at,

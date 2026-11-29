@@ -154,3 +154,32 @@ test("admin audit records metadata only and lists newest first", async () => {
     createdAt: "2026-09-30T12:00:00.000Z",
   }]);
 });
+
+test("admin user detail replays once on a fresh session after a pre-COMMIT SQL read timeout (HUB-E6)", async () => {
+  let attempts = 0;
+  const shard = database(shardResults({
+    postgres_admin_user_spaces_v1: () => {
+      attempts += 1;
+      if (attempts === 1) throw Object.assign(new Error("Query read timeout"), { code: "QUERY_READ_TIMEOUT" });
+      return [];
+    },
+  }));
+  const detail = await readPostgresAdminUserDetailFromFleet({
+    defaultShardId: "shard-0",
+    physicalShards: [{ shardId: "shard-0", database: shard }],
+  }, "user-1", NOW);
+  assert.equal(attempts, 2);
+  assert.equal(shard.sessionsOpened, 2);
+  assert.equal(shard.sessionsClosed, 2);
+  assert.deepEqual(detail.spaces, []);
+
+  const broken = database(shardResults({
+    postgres_admin_user_spaces_v1: () => { throw Object.assign(new Error("permission denied"), { code: "42501" }); },
+  }));
+  await assert.rejects(() => readPostgresAdminUserDetailFromFleet({
+    defaultShardId: "shard-0",
+    physicalShards: [{ shardId: "shard-0", database: broken }],
+  }, "user-1", NOW), /permission denied/u);
+  assert.equal(broken.sessionsOpened, 1);
+  assert.equal(broken.sessionsClosed, 1);
+});

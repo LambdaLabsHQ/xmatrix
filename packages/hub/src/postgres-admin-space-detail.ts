@@ -23,6 +23,7 @@ import {
   adminListBound,
   adminOptionalIso as optionalIso,
   adminPaidCallKinds,
+  adminReadTransaction,
   type AdminCountValue as Count,
   type AdminPaidCallRow,
   type AdminTimeValue as Time,
@@ -89,10 +90,7 @@ async function readShard(
   const window = adminActivityUtcWindow(now.getTime(), ADMIN_SPACE_DETAIL_DAYS);
   const since = new Date(window.since);
   const bound = ADMIN_SPACE_DETAIL_MAX_ROWS;
-  return database.transaction({
-    requestId: `admin-space-detail:${shardId}`.slice(0, 200),
-    operation: "admin.space.detail.read",
-  }, async (transaction) => {
+  return adminReadTransaction(database, `admin-space-detail:${shardId}`, "admin.space.detail.read", async (transaction) => {
     const space = (await transaction.query<SpaceRow>({
       name: "postgres_admin_space_v1",
       text: "SELECT space_id, name, owner_user_id, created_at FROM data.spaces WHERE space_id = $1",
