@@ -2,7 +2,7 @@ const assert = require("node:assert/strict");
 const test = require("node:test");
 require("../dashboard/typescript-require.cjs").installTypeScriptRequire();
 
-const { overviewAttentionKey, overviewChanges, overviewKept, overviewLists, overviewNeeds, overviewNeedsByAge,
+const { overviewAttentionKey, overviewChanges, overviewDigestSignals, overviewKept, overviewLists, overviewNeeds, overviewNeedsByAge,
   overviewSeenThrough, overviewTreeKey, overviewWaits, overviewWindows, resultAgent, resultKey } = require("./page-overview-model.ts");
 
 const now = new Date(2026, 10, 28, 22, 0, 0);
@@ -117,4 +117,24 @@ test("the tree key moves with a page's head and with its summary, which a result
 test("a result's Agent is the one that made the change, by its address", () => {
   assert.equal(resultAgent({ authors: [{ kind: "user", id: "u", label: "Daniel" }, { kind: "agent", id: "i", label: "codex:2" }] }), "codex:2");
   assert.equal(resultAgent({ authors: [{ kind: "user", id: "u", label: "Daniel" }] }), null);
+});
+
+test("phone digest fallback signals prioritize problems, then recent needs, then fresh changed pages", () => {
+  const problems = [{ pageId: "p-1", revision: 4, text: "Import fails on files over 10 MB" }];
+  const needs = [{ key: "request:r1", text: "Publish the changelog today?" }, { key: "wait:c1", text: "Which headline ships?" }];
+  const changes = [
+    { page: { pageId: "p-1", title: "Relay", summary: { text: "Search is on beta" } }, fresh: true },
+    { page: { pageId: "p-2", title: "Old", summary: { text: "Already seen" } }, fresh: false },
+  ];
+  assert.deepEqual(overviewDigestSignals({ problems, needs, changes }), [
+    { key: "problem:p-1:4", kind: "problem", text: "Import fails on files over 10 MB" },
+    { key: "request:r1", kind: "need", text: "Publish the changelog today?" },
+  ]);
+  assert.deepEqual(overviewDigestSignals({ problems: [], needs: [], changes }), [
+    { key: "change:p-1", kind: "change", text: "Relay — Search is on beta" },
+  ]);
+  assert.deepEqual(overviewDigestSignals({ problems: [], needs: [], changes: [{ page: { pageId: "p-3", title: "Notes", summary: null }, fresh: true }] }), [
+    { key: "change:p-3", kind: "change", text: "Notes" },
+  ]);
+  assert.deepEqual(overviewDigestSignals({ problems: [], needs: [{ key: "empty", text: "   " }], changes: [] }), []);
 });

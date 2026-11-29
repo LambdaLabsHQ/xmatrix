@@ -4,11 +4,12 @@ import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { keepPreviousData, useQuery, useQueryClient } from "@tanstack/react-query";
 import { WEB_PROXY_ROUTES, type ChannelSnapshot, type PageLinkAnchor, type PageOverview, type PageResult,
   type PageResultKind, type PageSummary, type PageTreeAgent } from "@xmatrix/protocol";
-import { ArrowUp, Check, ChevronRight, CircleCheck, Flag, LayoutDashboard, LineChart, Loader2, PenLine, Rocket,
+import { ArrowUp, Check, ChevronRight, CircleCheck, Clock, Flag, LayoutDashboard, LineChart, Loader2, PenLine, Rocket,
   TriangleAlert, Wrench, X, type LucideIcon } from "lucide-react";
 
 import { ContentSkeleton, useEmptySurfaceSkeleton } from "@/components/dashboard/content-skeleton";
 import { Face } from "@/components/dashboard/face";
+import { ListSectionHeading } from "@/components/dashboard/list-section-heading";
 import { mobileChatTimeLabel } from "@/components/dashboard/time-display";
 import { nornRequestMetadata, nornRequestWords, postNornRequest, takesWords,
   type NornRequestMetadata } from "@/components/dashboard/norn-request-card";
@@ -22,10 +23,11 @@ import { useXMatrixQueryFetch } from "@/lib/query/use-query-fetch";
 import { userErrorMessage } from "@/lib/user-facing-error";
 import { cn } from "@/lib/utils";
 import { commentBody, commentTaker } from "./page-comment";
-import { OverviewBriefings } from "./page-overview-briefing";
-import { OVERVIEW_TITLE, overviewAttentionKey, overviewChanges, overviewKept, overviewLists, overviewNeeds, overviewNeedsByAge,
-  overviewSeenThrough, overviewTreeKey, overviewWaits, resultAgent, resultKey, type OverviewHandled,
-  type OverviewNeed } from "./page-overview-model";
+import { BRIEFING_TONE, BRIEFING_WINDOW_NAME, OverviewBriefings, formatBriefingAsOf,
+  useBriefingStretch } from "./page-overview-briefing";
+import { OVERVIEW_AWAY_LABEL, OVERVIEW_TITLE, overviewAttentionKey, overviewChanges, overviewDigestSignals, overviewKept,
+  overviewLists, overviewNeeds, overviewNeedsByAge, overviewSeenThrough, overviewTreeKey, overviewWaits, overviewWindows,
+  resultAgent, resultKey, type OverviewHandled, type OverviewNeed } from "./page-overview-model";
 
 /**
  * The Overview (docs/design/pages-overview.md): what changed in this Space
@@ -95,6 +97,177 @@ export function overviewLeft(overview: PageOverview, requests: readonly WaitingR
   return { changed: overviewChanges(pages, overview, now).filter((change) => change.fresh).length,
     needs: overviewNeedsByAge(overviewNeeds(asked, overviewWaits(channels, requests)), now).recent.length,
     problems: overviewLists(overview).problems.length };
+}
+
+/**
+ * The Overview's entry on a phone (docs/design/pages-overview.md §5): a desktop opens the Overview beside its
+ * list, so its sidebar row only names it; a phone lands on the list alone, so this leads directly with the
+ * latest written briefing (lead, weighted topics with figures, urgent call) or concrete waiting items/problems,
+ * and tapping opens the full Overview board.
+ */
+export function PhoneOverviewEntry({ spaceId, token, pages, overview, waitingRequests, channels, left, live, onOpen }: {
+  spaceId: string | null;
+  token: string;
+  pages: readonly PageSummary[];
+  overview: PageOverview | undefined;
+  waitingRequests: readonly WaitingRequest[] | undefined;
+  channels: readonly ChannelSnapshot[];
+  left: { changed: number; needs: number; problems: number } | null;
+  live: boolean;
+  onOpen: () => void;
+}) {
+  const [now] = useState(() => new Date());
+  const [dayWindow, weekWindow] = useMemo(() => overviewWindows(now), [now]);
+  const moved = useMemo(() => overviewTreeKey(pages), [pages]);
+  const dayRead = useBriefingStretch({ spaceId, token, stretch: dayWindow!, moved, enabled: pages.length > 0, live });
+  const weekRead = useBriefingStretch({ spaceId, token, stretch: weekWindow!, moved,
+    enabled: pages.length > 0 && dayRead.data?.state === "none", live });
+  const active = useMemo(() => (dayRead.data?.state === "written"
+    ? { key: "day" as const, briefing: dayRead.data.briefing, behind: dayRead.data.behind }
+    : dayRead.data?.state === "none" && weekRead.data?.state === "written"
+      ? { key: "week" as const, briefing: weekRead.data.briefing, behind: weekRead.data.behind }
+      : null), [dayRead.data, weekRead.data]);
+  const writing = dayRead.data?.state === "writing" || (dayRead.data?.state === "none" && weekRead.data?.state === "writing");
+  const briefingLoading = dayRead.isLoading || (dayRead.data?.state === "none" && weekRead.isLoading);
+  const signals = useMemo(() => {
+    if (active || !overview || !waitingRequests) return [];
+    const cards = waitingRequests.flatMap((item) => {
+      const card = nornRequestMetadata({ nornRequest: item.card });
+      return card ? [{ ...item, card }] : [];
+    });
+    const recentNeeds = overviewNeedsByAge(overviewNeeds(cards, overviewWaits(channels, waitingRequests)), now).recent;
+    return overviewDigestSignals({
+      problems: overviewLists(overview).problems,
+      needs: recentNeeds.map((need) => ({
+        key: need.key,
+        text: need.kind === "request" ? nornRequestWords(need.request.card.text).asked
+          : need.channel.attention?.lastMessage?.bodyPreview || need.channel.name || "",
+      })),
+      changes: overviewChanges(pages, overview, now),
+    }, 2);
+  }, [active, channels, now, overview, pages, waitingRequests]);
+
+  const toHandle = left ? left.needs + left.problems : 0;
+  const forReader = toHandle + (left?.changed ?? 0) > 0;
+  const label = active ? BRIEFING_WINDOW_NAME[active.key]
+    : (forReader || writing || !left ? OVERVIEW_AWAY_LABEL : "Up to date");
+  const mark = toHandle > 0 ? { icon: Clock, tone: "attention" as const }
+    : { icon: !active && left && !forReader && !writing ? Check : Clock, tone: "plain" as const };
+  const briefing = active?.briefing;
+  const topCall = briefing ? (briefing.calls.find((call) => call.urgency === "now") ?? briefing.calls[0] ?? null) : null;
+  const metaParts = [
+    !briefing && left && left.changed > 0 && `${left.changed} changed`,
+    left && left.needs > 0 && `${left.needs} need you`,
+    left && left.problems > 0 && `${left.problems} ${left.problems === 1 ? "problem" : "problems"}`,
+    briefing ? `${formatBriefingAsOf(briefing.writtenAt)}${active?.behind === "writing" ? " · updating…" : ""}` : null,
+    !briefing && writing && "Writing briefing…",
+  ].filter(Boolean).join(" · ");
+  const renderFooter = (text: string, spacing: "mt-1" | "mt-2" = "mt-2", size = "text-[12.5px]") => (
+    <div className={cn(spacing, "flex min-w-0 items-center justify-between gap-2 text-[var(--app-panel-ink-muted,var(--muted-foreground))]", size)}
+      data-testid="phone-overview-meta">
+      <span className="min-w-0 truncate tabular-nums">{text}</span>
+      <ChevronRight className="size-4 shrink-0 text-[var(--app-panel-ink-faint,var(--muted-foreground))]" aria-hidden="true" />
+    </div>
+  );
+
+  return (
+    <section data-testid="page-overview-entry">
+      <ListSectionHeading label={label} mark={mark} action={{ label: OVERVIEW_TITLE, onClick: onOpen }} />
+      <ul>
+        <li>
+          <div role="button" tabIndex={0} onClick={onOpen} data-testid="page-overview-row"
+            onKeyDown={(event) => {
+              if (event.key !== "Enter" && event.key !== " ") return;
+              event.preventDefault();
+              onOpen();
+            }}
+            className="app-page-overview-row app-list-row flex min-w-0 cursor-pointer flex-col justify-center">
+            {briefing ? (
+              <>
+                {briefing.lead && (
+                  <p className="line-clamp-3 text-[14.5px] leading-[1.48] font-medium [overflow-wrap:anywhere]"
+                    data-testid="phone-overview-lead">
+                    {briefing.lead}
+                  </p>
+                )}
+                {briefing.items.length > 0 ? (
+                  <ul className={cn("flex min-w-0 flex-col gap-1.5", briefing.lead && "mt-2")} data-testid="phone-overview-items">
+                    {briefing.items.slice(0, 3).map((item, index) => (
+                      <li key={index} className="flex min-w-0 items-center gap-2">
+                        <span className={cn("h-3.5 w-[3px] shrink-0 rounded-full bg-current", BRIEFING_TONE[item.tone].ink)}
+                          role="img" aria-label={BRIEFING_TONE[item.tone].word} />
+                        <span className={cn("text-[13.5px] font-semibold", item.figures.length === 0 && item.body
+                          ? "max-w-[45%] shrink-0 truncate" : "min-w-0 truncate")}>{item.topic}</span>
+                        {item.figures.length > 0 ? item.figures.slice(0, 2).map((figure) => (
+                          <span key={figure}
+                            className="max-w-[45%] shrink-0 truncate rounded-full bg-foreground/[0.07] px-1.5 py-0.5 text-[11.5px] font-bold whitespace-nowrap tabular-nums">
+                            {figure}
+                          </span>
+                        )) : item.body ? (
+                          <span className="min-w-0 flex-1 truncate text-[13px] text-[var(--app-panel-ink-muted,var(--muted-foreground))]">
+                            {item.body.replace(/\s+/gu, " ")}
+                          </span>
+                        ) : null}
+                      </li>
+                    ))}
+                  </ul>
+                ) : briefing.notes.length > 0 ? (
+                  <ul className={cn("flex min-w-0 flex-col gap-1", briefing.lead && "mt-2")} data-testid="phone-overview-items">
+                    {briefing.notes.slice(0, 2).map((note, index) => (
+                      <li key={index} className="flex min-w-0 items-baseline gap-1.5 text-[13.5px] leading-snug">
+                        {note.label && <b className="shrink-0 font-semibold">{note.label}</b>}
+                        <span className="min-w-0 truncate text-[var(--app-panel-ink-muted,var(--muted-foreground))]">{note.text}</span>
+                      </li>
+                    ))}
+                  </ul>
+                ) : null}
+                {topCall && (
+                  <div className="mt-2 flex min-w-0 items-center gap-1.5 text-[13px] leading-snug" data-testid="phone-overview-call">
+                    <span className={cn("shrink-0 font-bold", statusInkClass("attention"))}>Your call</span>
+                    <span className="min-w-0 flex-1 truncate font-medium">{topCall.title}</span>
+                  </div>
+                )}
+                {renderFooter(metaParts)}
+              </>
+            ) : (!left || briefingLoading) ? (
+              <div className="flex flex-col gap-2" aria-busy="true">
+                <span className="app-skeleton-bar block h-4 w-4/5" />
+                <span className="app-skeleton-bar block h-3.5 w-3/5" />
+              </div>
+            ) : signals.length > 0 ? (
+              <>
+                <ul className="flex min-w-0 flex-col gap-1.5" data-testid="phone-overview-signals">
+                  {signals.map((signal) => (
+                    <li key={signal.key} className="flex min-w-0 items-center gap-2 text-[14px] leading-snug">
+                      <span className={cn("h-3.5 w-[3px] shrink-0 rounded-full bg-current",
+                        signal.kind === "problem" ? "text-destructive"
+                          : signal.kind === "need" ? statusInkClass("attention")
+                          : "text-[var(--app-panel-ink-faint,var(--muted-foreground))]")}
+                        aria-hidden="true" />
+                      <span className="min-w-0 flex-1 truncate font-medium">{signal.text}</span>
+                    </li>
+                  ))}
+                </ul>
+                {renderFooter(metaParts)}
+              </>
+            ) : writing ? (
+              <>
+                <span className="text-[14.5px] font-medium">Writing briefing…</span>
+                {renderFooter("Summarizing recent page changes", "mt-1")}
+              </>
+            ) : (
+              <>
+                <span className="flex min-w-0 items-center gap-1.5 text-[15px] font-semibold">
+                  <CircleCheck className="size-4 shrink-0 text-[oklch(0.5_0.12_155)]" aria-hidden="true" />All caught up
+                </span>
+                {renderFooter("No recent changes or waiting requests", "mt-1", "text-[13px]")}
+              </>
+            )}
+          </div>
+        </li>
+      </ul>
+    </section>
+  );
 }
 
 const KIND: Record<PageResultKind, { icon: LucideIcon; word: string; ink: string }> = {

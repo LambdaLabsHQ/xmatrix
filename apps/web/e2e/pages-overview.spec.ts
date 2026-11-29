@@ -424,17 +424,29 @@ test.describe("what waits, opened", () => {
 test.describe("on a phone", () => {
   test.use(E2E_MOBILE_CONTEXT);
 
-  test("the Overview's row leads the Pages list and opens as a pushed screen", async ({ page: browser }) => {
+  test("the phone Pages list leads directly with the briefing digest and opens the full Overview on tap", async ({ page: browser }) => {
     await stubOverview(browser);
     await browser.goto("/app", { waitUntil: "domcontentloaded" });
     await browser.getByRole("navigation", { name: "Primary" }).getByRole("button", { name: "Pages" }).tap();
     const list = browser.getByTestId("page-list");
+    const entry = list.getByTestId("page-overview-entry");
     const row = list.getByTestId("page-overview-row");
-    await expect(row).toContainText("2 need you · 1 problem");
+    // Directly surfaces the 24h briefing's substance instead of a hollow "Overview" title row.
+    await expect(entry.getByRole("heading", { level: 2 })).toHaveText("Last 24 hours");
+    await expect(entry.getByRole("button", { name: "Overview", exact: true })).toBeVisible();
+    await expect(row.getByTestId("phone-overview-lead")).toHaveText("A lot shipped, but sign-ups are flat.");
+    await expect(row.getByTestId("phone-overview-items")).toContainText("Relay");
+    await expect(row.getByTestId("phone-overview-items")).toContainText("actives 2→1");
+    await expect(row.getByTestId("phone-overview-items")).toContainText("Plan");
+    await expect(row.getByTestId("phone-overview-items")).toContainText("Pricing stays monthly.");
+    await expect(row.getByTestId("phone-overview-call")).toContainText("Pick the launch date");
+    await expect(row.getByTestId("phone-overview-meta")).toContainText("2 need you · 1 problem");
+    await expect(row.getByTestId("phone-overview-meta")).toContainText("as of ");
     const [rowBox, firstPage] = await Promise.all([row.boundingBox(), list.locator(".app-page-row").first().boundingBox()]);
     expect(rowBox!.y, "above the pages").toBeLessThan(firstPage!.y);
-    expect(rowBox!.height).toBeGreaterThanOrEqual(84);
+    expect(rowBox!.x + rowBox!.width, "stays inside the phone viewport").toBeLessThanOrEqual(browser.viewportSize()!.width + 1);
     await expect(browser.getByTestId("pages-overview"), "a phone starts from the list").toHaveCount(0);
+    await browser.screenshot({ path: test.info().outputPath("overview-phone-list.png") });
 
     await row.tap();
     const view = browser.getByTestId("pages-overview");
@@ -469,5 +481,16 @@ test.describe("on a phone", () => {
     await browser.getByRole("button", { name: "Back to pages" }).tap();
     await expect(view).toHaveCount(0);
     await expect(row).toBeVisible();
+  });
+
+  test("without a written briefing, the phone Pages list surfaces concrete problems and waiting requests directly", async ({ page: browser }) => {
+    await stubOverview(browser, { briefing: { state: "none" } });
+    await browser.goto("/app", { waitUntil: "domcontentloaded" });
+    await browser.getByRole("navigation", { name: "Primary" }).getByRole("button", { name: "Pages" }).tap();
+    const row = browser.getByTestId("page-list").getByTestId("page-overview-row");
+    await expect(row.getByTestId("phone-overview-signals")).toContainText("Import fails on files over 10 MB");
+    await expect(row.getByTestId("phone-overview-signals")).toContainText("Which headline ships?");
+    await expect(row.getByTestId("phone-overview-meta")).toContainText("2 changed · 2 need you · 1 problem");
+    await browser.screenshot({ path: test.info().outputPath("overview-phone-fallback.png") });
   });
 });
