@@ -213,6 +213,48 @@ test("Machine enroll rejects mismatched migrated audit evidence", async () => {
   assert.equal(db.calls.some((call) => call.name === "machine_control_replay_write_v1"), false);
 });
 
+test("Machine list, daemon and status reads are lock-free so a dropped connection replays once (HUB-EX)", async () => {
+  const db = database((query) => query.name === "machine_control_list_v8" ? [daemon]
+    : query.name === "machine_control_get_daemon_v4" ? [daemon]
+    : query.name === "machine_control_status_v3" ? [{
+      command_type: "spawn", status: "pending", payload_json: { runId: "run-1" },
+      result_json: null, completed_at: null, machine_id: "machine-1", hostname: "host-1",
+    }] : []);
+  const repository = new PostgresMachineControlRepository(db);
+  await repository.list({ requestId: "list-ex", ownerUserId: "user-1" });
+  await repository.getDaemon({ requestId: "daemon-ex", ownerUserId: "user-1",
+    machineId: "machine-1", hostId: "host-1" });
+  await repository.status({ requestId: "status-ex", ownerUserId: "user-1", controlId: "spawn-1",
+    commandType: "spawn", expected: { runId: "run-1" }, machineId: "machine-1", hostId: "host-1" });
+  for (const operation of ["machine-control.list", "machine-control.get-daemon", "machine-control.status"]) {
+    const matches = db.calls.filter((call) => call.context?.operation === operation);
+    assert.ok(matches.length >= 1, operation);
+    assert.ok(matches.every((call) => call.context.statement === "single_read"),
+      `${operation} still opens a transaction`);
+  }
+
+  const lost = Object.assign(new Error("Connection to the origin database was lost."), { code: "08006" });
+  const base = database(() => []);
+  let attempts = 0;
+  const flaky = {
+    ...base,
+    openSession() { base.sessionOpens += 1; return flaky; },
+    async transaction(context, callback) {
+      if (context.operation === "machine-control.status-batch" && attempts++ === 0) {
+        return callback({ async query() { throw lost; } });
+      }
+      return base.transaction(context, callback);
+    },
+  };
+  const batch = await new PostgresMachineControlRepository(flaky).statusMany({
+    requestId: "batch-ex", ownerUserId: "user-1", machineId: "machine-1", hostId: "host-1",
+    commands: [{ controlId: "spawn-1", expected: { runId: "run-1" } }],
+  });
+  assert.equal(batch.commands[0].status, "missing");
+  assert.equal(attempts, 2, "the batch read runs a second time");
+  assert.equal(base.sessionOpens, 2, "each attempt checks out its own session");
+});
+
 test("Machine list emits the required public connection timestamps", async () => {
   const db = database((query) => query.name === "machine_control_list_v8"
     ? [{ ...daemon, machine_name: "Studio", active_runs: "2", auto_assign: false },
