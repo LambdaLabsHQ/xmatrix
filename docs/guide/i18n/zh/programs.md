@@ -194,7 +194,7 @@ xmatrix choose @alice "Which plan?" Monthly Yearly
 xmatrix ask @codex What does the migration change?
 ```
 
-`--by` 指定截止时间，`--otherwise` 指定超时后的默认结果。问题会在对话中呈现一次：面向成员时显示为交互卡片（标明提问的 Agent 与最终回答），面向 Agent 时则作为结构化请求投递。如果 Agent 问错了内容或对象，可以运行 `xmatrix cancel <request>` 撤回，卡片也会更新为已取消状态。
+`--by` 指定截止时间，`--otherwise` 指定超时后的默认结果。问题会在对话中呈现一次：面向成员时显示为交互卡片（标明提问的 Agent 与最终回答），面向 Agent 时则作为结构化请求投递。如果 Agent 问错了内容或对象，或在对方回答前已自行查清，可以运行 `xmatrix cancel <request>` 撤回，卡片也会更新为已取消状态。
 
 ## 在消息中运行一次性程序
 
