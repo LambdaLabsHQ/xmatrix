@@ -1022,6 +1022,18 @@ export const MessageTimeline = memo(function MessageTimeline({
     stableOnNearTop();
   });
 
+  const hasTimelineRows = timeline.length > 0;
+  // A reader who already scrolled near the top before older-history eligibility
+  // arrived (or while the opening tail finished handing over on a short list)
+  // must not have to scroll a second time. Deliberately exclude `olderLoading`
+  // so finishing a page does not trigger another fetch before prepend anchoring
+  // shifts `scrollTop` down.
+  useEffect(() => {
+    if (!hasOlderMessages || loading || opening || !hasTimelineRows) return;
+    if (!timelineScrollRoot || timelineScrollRoot.scrollTop > 240) return;
+    requestOlderHistoryIfEligible();
+  }, [hasOlderMessages, hasTimelineRows, loading, opening, requestOlderHistoryIfEligible, timelineScrollRoot]);
+
   const handleTimelineAtTopStateChange = useStableCallback((atTop: boolean) => {
     if (!atTop) return;
     requestOlderHistoryIfEligible();
