@@ -108,7 +108,8 @@ what it does next. The Page draws that as the program's flow, joined under
 the block (`page-program-chips.ts`).
 `xmatrix page read` prints the same under `programs:` in its header, one
 line a block: its state, its conversation, how many requests it made and how
-the latest stands.
+the latest stands. When that latest request broke, was refused or was revoked,
+the line includes why.
 A whole-document edit answers with each block that does not run as written
 and why (`nornProgramProblems`, in the edit's `scheduleProblems`), so an
 Agent that writes a program reads the checker's words at once. What only the
@@ -224,10 +225,15 @@ For a Page program that fans out into named branches (`Std.each`,
 `forEach(~per=...)`, or `spawn(~key=...)`), each branch gets its own
 deterministic conversation (`norn-page-branch`, keyed by `(pageId, programName,
 branchKey)`), linked to the program's Page and—when the partition key is a
-readable Space Page ID—to that target Page as well. Requests opened inside a
-branch are stored with that branch's `channel_id` in `data.norn_requests` so
-each branch runs with isolated Agent instances and conversation history, while
-the parent program's ledger stays the single source of truth. `GET
+readable Space Page ID—to that target Page as well. Requests a branch opens of an Agent or a person are stored with that
+branch's `channel_id` in `data.norn_requests` so each branch runs with isolated
+Agent instances and conversation history. A request of a connected app
+(`Actions.prepare`, `Actions.perform`, `Actions.read`) stays in the program's
+own conversation: the approval card, the receipt, and an attachment the action
+names (an MP4 for `X.prepareVideo`) are read there, which is where a person
+approves a week of posts in one sitting. A request already delivered in a
+branch keeps that conversation; the index row's channel is not rewritten. The
+parent program's ledger stays the single source of truth. `GET
 /api/spaces/:space/pages/:page/programs` exposes per-branch status (`branches`)
 alongside the program's overall status.
 
@@ -560,7 +566,8 @@ A program that ends and is edited afterwards runs again from an empty ledger
 Read and write send, everything its text still lists. A list of posts that
 keeps growing therefore stays running (`never()->wait` as its last line) and
 gives each post its own keyed scope (`spawn(~key=…)`): the ledger then
-remembers each post by its key, and no edit sends one twice.
+remembers each post by its key, and no edit sends one twice. The approval
+card, the receipt and the video stay in the program's conversation.
 
 **What an app can be asked.** Every action a connected app declares, GitHub's
 excepted (`NORN_CONNECTOR_EVENT_MANIFESTS`, `norn-libraries.ts`), which the checker
