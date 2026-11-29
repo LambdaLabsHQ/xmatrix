@@ -1,5 +1,6 @@
 /** Value parsing shared by the platform-admin PostgreSQL reads. */
 
+import { retryTransactionBeforeCommit, type AuthorityDatabase, type DatabaseTransaction } from "@xmatrix/db";
 import type { AdminPaidCallKind } from "@xmatrix/protocol";
 import type { QueryResultRow } from "pg";
 
@@ -70,4 +71,17 @@ export function adminPaidCallKinds(rows: readonly AdminPaidCallRow[]): AdminPaid
 /** Add one status-keyed count map into another. */
 export function addAdminCounts(target: Record<string, number>, source: Record<string, number>): void {
   for (const [key, value] of Object.entries(source)) target[key] = (target[key] ?? 0) + value;
+}
+
+/**
+ * Lock-free read-only admin shard snapshot with no side effects outside the database;
+ * a lost connection or SQL read timeout before COMMIT replays once on a fresh session (XMATRIX-HUB-E6).
+ */
+export function adminReadTransaction<T>(
+  database: AuthorityDatabase,
+  requestId: string,
+  operation: string,
+  read: (transaction: DatabaseTransaction) => Promise<T>,
+): Promise<T> {
+  return retryTransactionBeforeCommit(database, { requestId: requestId.slice(0, 200), operation }, read);
 }

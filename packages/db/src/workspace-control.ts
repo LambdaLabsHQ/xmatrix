@@ -165,7 +165,9 @@ export class PostgresWorkspaceRepository {
         throw new WorkspaceControlError("invalid_workspace_request", 400, "cursor is invalid");
       }
     }
-    return this.database.transaction({ requestId, operation: "workspace.list" }, async (tx) => {
+    // One lock-free SELECT. A dropped origin connection or read timeout during it
+    // has committed nothing; single_read skips BEGIN/COMMIT and replays once (XMATRIX-HUB-E4).
+    return this.database.transaction({ requestId, operation: "workspace.list", statement: "single_read" }, async (tx) => {
       // A retired Machine's directories leave the list with it.
       const rows = await tx.query<QueryResultRow>({ name: "workspace_list_v3",
         text: `SELECT * FROM data.workspaces w WHERE owner_user_id = $1 AND machine_id IS NOT NULL
@@ -193,7 +195,7 @@ export class PostgresWorkspaceRepository {
     const ownerUserId = text(input.ownerUserId, "ownerUserId");
     const machineId = text(input.machineId, "machineId", 160);
     const canonicalCwd = path(input.canonicalCwd);
-    return this.database.transaction({ requestId, operation: "workspace.get_exact" }, async (tx) => {
+    return this.database.transaction({ requestId, operation: "workspace.get_exact", statement: "single_read" }, async (tx) => {
       const rows = await tx.query<QueryResultRow>({
         name: "workspace_get_exact_v1",
         text: `SELECT * FROM data.workspaces
