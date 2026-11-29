@@ -25,7 +25,7 @@ export function ListSectionHeading({ label, count, action, mark }: {
   mark?: ListSectionMark;
 }) {
   return (
-    <div className="app-list-section-heading flex min-w-0 items-end gap-1.5 pl-[var(--app-list-row-start)] pr-[var(--app-list-row-end)] text-xs font-bold text-muted-foreground">
+    <div className="app-list-section-heading flex min-w-0 items-end gap-1.5 pl-[var(--app-list-row-start)] pr-[var(--app-list-row-end)] text-xs font-bold text-[var(--app-panel-ink-muted,var(--muted-foreground))]">
       <ListSectionLabel as="h2" label={label} count={count} mark={mark} />
       {action && (
         <button type="button" className="app-list-section-action ml-auto pl-2 font-medium hover:text-foreground"

@@ -257,6 +257,20 @@ the Web already holds.
 ## 5. Entry in the Pages list
 
 One section label over one row, where "Recent changes" stood. The row is not a
-card: it is the list's own row, taller (86 px against a page row's 56), its name
-at heading size, and the count left to handle at its end, which becomes a check
-when nothing is left.
+card: it is the list's own row, flat on the list surface.
+
+- **Desktop**: because the Overview board already opens beside the sidebar by
+  default, the sidebar row acts as a compact navigation entry—taller (86 px
+  against a page row's 56), its name at heading size, and the labeled counts
+  underneath (`N changed · N need you · N problems`, or `All caught up`).
+- **Phone**: a phone lands on the Pages list alone without a split pane, so a
+  bare `Overview` title with raw counts hides the substance behind an extra tap
+  (Daniel, 2026-11-29). Instead, the section names the stretch (`Last 24 hours`,
+  falling back to `Last 7 days` when the last 24 hours are quiet) with an
+  `Overview` text action at the right end of the heading, and the row directly
+  displays the briefing's lead, up to three weighted highlights (tone bar, topic
+  and figures), the top `Your call` when present, and a compact footer with what
+  waits and the `as of` time. When no briefing is written yet, it surfaces the
+  top unhandled problems, recent waiting items, or freshly changed pages
+  directly; when truly caught up, it reads `All caught up`. Tapping opens the
+  full Overview board.

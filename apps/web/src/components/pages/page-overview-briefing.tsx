@@ -28,7 +28,7 @@ import { overviewTreeKey, overviewWindows, type OverviewWindow } from "./page-ov
  * a stretch is waited for. The year is opened by its reader: the narrower ones are open from the start.
  */
 
-const WINDOW_NAME: Record<OverviewWindow["key"], string> = {
+export const BRIEFING_WINDOW_NAME: Record<OverviewWindow["key"], string> = {
   day: "Last 24 hours", week: "Last 7 days", month: "Last 30 days", year: "Last year",
 };
 const OPEN_AT_FIRST: ReadonlySet<OverviewWindow["key"]> = new Set(["day", "week", "month"]);
@@ -40,12 +40,37 @@ const WRITING_ASK_MS = 4_000;
 const BEHIND_ASK_MS = 60_000;
 
 /** How a thing weighs, as the bar beside it says it. */
-const TONE: Record<PageBriefingTone, { ink: string; word: string }> = {
+export const BRIEFING_TONE: Record<PageBriefingTone, { ink: string; word: string }> = {
   risk: { ink: "text-destructive", word: "At risk" },
   shift: { ink: statusInkClass("attention"), word: "Changed course" },
   win: { ink: "text-[oklch(0.5_0.12_155)]", word: "Good news" },
   note: { ink: "text-muted-foreground", word: "Worth knowing" },
 };
+
+/** Every stretch runs up to now, so each says as of when it is told. */
+export function formatBriefingAsOf(writtenAt: string): string {
+  return `as of ${dateTimeFormat(undefined, { hour: "numeric", minute: "2-digit" }).format(new Date(writtenAt))}`;
+}
+
+/** Reads one stretch's briefing from the Hub, sharing the cache between the phone digest and the Overview board. */
+export function useBriefingStretch({ spaceId, token, stretch, moved, enabled, live = true }: {
+  spaceId: string | null; token: string; stretch: OverviewWindow; moved: string; enabled: boolean; live?: boolean;
+}) {
+  const { user } = useAuth();
+  return useQuery<PageBriefingRead>({
+    // Each is asked for again when a page moves: that is when what is written falls behind.
+    queryKey: xmatrixQueryKeys.domain({ userId: user?.id ?? "anonymous" }, "page-briefing", [spaceId, stretch.from, stretch.to, moved]),
+    enabled: enabled && Boolean(spaceId && token && user?.id),
+    // A stretch is asked for once a visit: the Hub keeps what was written and writes on in the background.
+    staleTime: Number.POSITIVE_INFINITY, refetchOnMount: "always", placeholderData: (shown) => shown,
+    // One being written is asked for until it is there; one that is behind, until the Hub has written it again.
+    refetchInterval: ({ state: { data: last } }) => !live ? false
+      : last?.state === "writing" ? WRITING_ASK_MS
+      : last?.state !== "written" || !last.behind ? false : last.behind === "writing" ? WRITING_ASK_MS : BEHIND_ASK_MS,
+    queryFn: ({ signal }) => pageApi.briefing(spaceId!, token, { from: stretch.from, to: stretch.to,
+      offsetMinutes: -new Date().getTimezoneOffset(), timeZone: dateTimeFormat(undefined, {}).resolvedOptions().timeZone }, signal),
+  });
+}
 
 /** The pages a part draws on, each a chip that opens its page; one the reader's tree does not hold is not drawn. */
 function PageChips({ ids, title, onOpen }: { ids: readonly string[]; title: (pageId: string) => string | null;
@@ -75,8 +100,8 @@ function Briefing({ briefing, title, onOpen }: { briefing: PageBriefing; title: 
       )}
       {briefing.items.map((item, index) => (
         <article key={index} className="flex min-w-0 gap-3" data-testid="overview-briefing-item" data-tone={item.tone}>
-          <span className={cn("w-[3px] shrink-0 self-stretch rounded-full bg-current", TONE[item.tone].ink)} role="img"
-            aria-label={TONE[item.tone].word} />
+          <span className={cn("w-[3px] shrink-0 self-stretch rounded-full bg-current", BRIEFING_TONE[item.tone].ink)} role="img"
+            aria-label={BRIEFING_TONE[item.tone].word} />
           <div className="min-w-0 flex-1">
             <div className="flex min-w-0 flex-wrap items-center gap-x-2 gap-y-1">
               <h3 className="min-w-0 text-[15px] font-extrabold tracking-tight [overflow-wrap:anywhere]">{item.topic}</h3>
@@ -157,29 +182,17 @@ function StretchBriefing({ stretch, index, count, open, onToggle, scrollerRef, s
   scrollerRef: RefObject<HTMLDivElement | null>; spaceId: string; token: string; moved: string;
   title: (pageId: string) => string | null; onOpen: (pageId: string) => void;
 }) {
-  const { user } = useAuth();
   const headingId = useId();
   const headerRef = useRef<HTMLDivElement | null>(null);
   const bodyRef = useRef<HTMLElement | null>(null);
   const topOffset = index * STRETCH_HEADER_HEIGHT;
   const bottomOffset = (count - 1 - index) * STRETCH_HEADER_HEIGHT;
-  const read = useQuery<PageBriefingRead>({
-    // Each is asked for again when a page moves: that is when what is written falls behind.
-    queryKey: xmatrixQueryKeys.domain({ userId: user?.id ?? "anonymous" }, "page-briefing", [spaceId, stretch.from, stretch.to, moved]),
-    enabled: open && Boolean(spaceId && token && user?.id),
-    // A stretch is asked for once a visit: the Hub keeps what was written and writes on in the background.
-    staleTime: Number.POSITIVE_INFINITY, refetchOnMount: "always", placeholderData: (shown) => shown,
-    // One being written is asked for until it is there; one that is behind, until the Hub has written it again.
-    refetchInterval: ({ state: { data: last } }) => last?.state === "writing" ? WRITING_ASK_MS
-      : last?.state !== "written" || !last.behind ? false : last.behind === "writing" ? WRITING_ASK_MS : BEHIND_ASK_MS,
-    queryFn: ({ signal }) => pageApi.briefing(spaceId, token, { from: stretch.from, to: stretch.to,
-      offsetMinutes: -new Date().getTimezoneOffset(), timeZone: dateTimeFormat(undefined, {}).resolvedOptions().timeZone }, signal),
-  });
+  const read = useBriefingStretch({ spaceId, token, stretch, moved, enabled: open });
   const data = read.data;
   const shown = data?.state === "written" ? data.briefing : undefined;
   const behind = data?.state === "written" ? data.behind : undefined;
   let waiting: ReactNode = null;
-  const name = WINDOW_NAME[stretch.key];
+  const name = BRIEFING_WINDOW_NAME[stretch.key];
   if (!data) waiting = <ContentSkeleton label={`Loading the briefing of the ${name.toLowerCase()}`} lines={5} />;
   else if (data.state === "none") {
     waiting = <p className="text-sm text-muted-foreground">Nothing changed in the {name.toLowerCase()}.</p>;
@@ -193,7 +206,7 @@ function StretchBriefing({ stretch, index, count, open, onToggle, scrollerRef, s
     );
   }
   // Every stretch runs up to now, so each says as of when it is told.
-  const asOf = shown ? `as of ${dateTimeFormat(undefined, { hour: "numeric", minute: "2-digit" }).format(new Date(shown.writtenAt))}` : null;
+  const asOf = shown ? formatBriefingAsOf(shown.writtenAt) : null;
   const scrollToStretch = () => {
     const scroller = scrollerRef.current;
     const body = bodyRef.current;
