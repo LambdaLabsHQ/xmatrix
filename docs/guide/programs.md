@@ -171,7 +171,7 @@ What admitting means follows the app's one permission:
 | Ask first | A Space admin answers it in the conversation's Pending approvals, seeing the account, the text and the attachment that will be used |
 | Read only | It is declined |
 
-An approval covers that one action with that content, and is good for 30 days. When the time comes xMatrix checks again that the connection and account are the ones approved and that whoever approved may still approve; if not, nothing is sent and the program reads why. An action whose result is unknown is reported as failed and never tried again. A video attachment must be in the program's own conversation.
+An approval covers that one action with that content, and is good for 30 days. When the time comes xMatrix checks again that the connection and account are the ones approved and that whoever approved may still approve; if not, nothing is sent and the program reads why. An action whose result is unknown is reported as failed and never tried again. A video attachment must be in the program's own conversation. Inside `spawn`, the approval card and the receipt stay in that conversation too, which is where the posts are approved together.
 
 `X.preparePost(account, text)` prepares a post without a video. Any other app's action is asked for by name with the two parts of its command, as `xmatrix connector list` shows them:
 

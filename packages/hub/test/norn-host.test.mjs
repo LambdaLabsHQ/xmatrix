@@ -910,6 +910,60 @@ each(sites, site => {
   assert.ok(!e2.result.wakeChannels.includes(alphaReq.channelId));
 });
 
+test("a connected app asked inside spawn stays in the program conversation", async () => {
+  const { nornBranchConversationId } = await import("../src/norn-branches.ts");
+  const { nornPreparedReply } = await import("../src/norn-host.ts");
+  const source = `open Std
+let posted = spawn(~key="clip-1", () => {
+  let ready = X.prepareVideo("@acme", "message-1/video-1", "Stop pasting API keys.")->wait?
+  X.publish(ready)->wait
+})
+let work = spawn(~key="alpha", () => ask(@codex, "Task A")->wait)
+ignore(posted->wait)
+work->wait`;
+  const state = {
+    spaceId: "space", channelId: "ch-prog", programId: "prog-queue",
+    pageId: "page-1", pageName: "x-queue",
+    source, nowMs: 1_000, stopReason: null,
+    ledger: nornStartLedger(1_000), requests: [],
+  };
+  const delivered = (requests) => requests.map(request => ({
+    ...request, deliveryMessageId: `norn:${request.requestRef}:0`, delivered: true, abandoned: false, brokeOff: false,
+  }));
+  const first = nornStep()(structuredClone(state));
+  assert.equal(first.result.status, "running");
+  const prepare = first.write.requests.find(request => first.write.ledger.requests[request.requestId].verb === "prepare");
+  const task = first.write.requests.find(request => first.write.ledger.requests[request.requestId].text === "Task A");
+  assert.equal(prepare.channelId, undefined);
+  assert.equal(first.write.ledger.requestBranches[prepare.requestId], undefined);
+  assert.equal(task.channelId, nornBranchConversationId("page-1", "x-queue", "spawn:alpha"));
+  assert.ok(first.result.wakeChannels.includes("ch-prog"));
+  assert.ok(!first.result.wakeChannels.includes(nornBranchConversationId("page-1", "x-queue", "spawn:clip-1")));
+
+  const admitted = nornStep({ requestId: prepare.requestId, epoch: 0, reply: nornPreparedReply(first.write.ledger.requests[prepare.requestId]) })({
+    ...state,
+    nowMs: 2_000,
+    ledger: first.write.ledger,
+    requests: delivered(first.write.requests),
+  });
+  const perform = admitted.write.requests.find(request => admitted.write.ledger.requests[request.requestId].verb === "perform");
+  assert.ok(perform);
+  assert.equal(perform.channelId, undefined);
+  assert.equal(admitted.write.ledger.requestBranches[perform.requestId], undefined);
+
+  // A request already delivered in the branch keeps that channel: the index row is not rewritten.
+  const kept = structuredClone(first.write.ledger);
+  kept.requestBranches[prepare.requestId] = "spawn:clip-1";
+  const again = nornStep()({
+    ...state,
+    nowMs: 2_000,
+    ledger: kept,
+    requests: delivered(first.write.requests),
+  });
+  const keptPrepare = again.write.requests.find(request => request.requestId === prepare.requestId);
+  assert.equal(keptPrepare.channelId, nornBranchConversationId("page-1", "x-queue", "spawn:clip-1"));
+});
+
 test("norn 1 facts blocks validate against Space libraries, ignore prose edits, and suppress self-trigger via editorConversationId", async () => {
   const { checkPageFactBlock, collectSpaceLibraries, nornFactBlocks, nornProgramProblems, pageFactsKey } = await import("../src/norn-host.ts");
   const { text } = await import("../src/vendor/norn/runtime/value.ts");

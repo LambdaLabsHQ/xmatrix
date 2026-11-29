@@ -1238,7 +1238,11 @@ export function nornStep(act?: NornAct,
           .sort((a, b) => b.norm.length - a.norm.length);
         const bySpawnId = new Map(descriptors.filter(d => d.spawnId).map(d => [d.spawnId!, d]));
         for (const req of Object.values(ledger.requests)) {
-          if (req.verb === "spawn" || reqBranches[req.id]) continue;
+          // A connected app's prepare, perform or read stays in the program's conversation.
+          // The branch isolates Agent instances; the approval card, the receipt and an
+          // attachment the action names (an MP4 for X.prepareVideo) are read where the
+          // program runs. A request already recorded on a branch keeps that channel.
+          if (req.verb === "spawn" || reqBranches[req.id] || appRequest(req)) continue;
           const reqNorm = normalizeBranchScope(req.scope ?? req.openedBy ?? "");
           const matched = byScopeDesc.find(({ norm }) => reqNorm === norm || reqNorm.startsWith(`${norm}/`))?.desc
             ?? (req.spawnOwner ? bySpawnId.get(req.spawnOwner) : undefined);
