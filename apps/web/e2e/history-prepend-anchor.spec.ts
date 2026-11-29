@@ -4,6 +4,7 @@ import {
   E2E_DESKTOP_CONTEXT,
   E2E_NOW,
   E2E_USER_SENDER,
+  conversationOpened,
   openGeneralChannelWithPagedHistory,
   requestedHistoryCursors,
 } from "./workspace-fixtures";
@@ -42,6 +43,10 @@ async function sampleReaderAcrossPrepend(
   await openGeneralChannelWithPagedHistory(page, HISTORY);
   const timeline = page.locator(".app-message-timeline");
   await expect(timeline.getByText("Message 56.", { exact: false })).toBeVisible();
+  // Wait for the opening tail to hand over to the virtual list before throttling
+  // CPU and scrolling; otherwise Virtuoso's initial landing and the handover's
+  // bottom alignment (#1893) can overwrite the single scroll back to the end.
+  await conversationOpened(page);
 
   // A constrained renderer exposes delayed virtualizer measurements that
   // otherwise finish between our scroll and the next painted frame.
