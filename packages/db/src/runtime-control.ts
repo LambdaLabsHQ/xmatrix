@@ -427,11 +427,11 @@ export class PostgresRuntimeRepository {
   async launchChannelSpace(input: { requestId: string; channelId: string; actorUserId: string }): Promise<{ spaceId: string }> {
     const placement = await this.channelPlacement(input.requestId, input.channelId,
       "runtime.launch.channel.locate", "runtime.launch.placement");
-    return this.spaces.transaction(input.requestId, "runtime.launch.channel", placement, async tx => {
+    return retryBeforeCommit(() => this.spaces.transaction(input.requestId, "runtime.launch.channel", placement, async tx => {
       const channel = await runtimeChannelCapability(tx, input.channelId, input.actorUserId, "runtime_new_work");
       if (channel.spaceId !== placement.spaceId) throw new RuntimeControlError("conflict", 409, "Space changed");
       return { spaceId: channel.spaceId };
-    });
+    }));
   }
 
   /** An exact Run's Hub-owned retry control. Its separate columns cannot be

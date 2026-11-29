@@ -354,3 +354,12 @@ test("XMATRIX-HUB-8R: focusing a Channel that is gone answers channel_not_found 
   assert.deepEqual(logged.warn.map(([message, detail]) => [message, detail.authorityCode, detail.operation, detail.status]),
     [["xMatrix runtime authority rejection", "channel_not_found", "channel-history", 404]]);
 });
+
+test("XMATRIX-HUB-AA: terminal Run or Instance reconnect rejections are ordinary client refusals", async () => {
+  for (const code of ["agent_run_not_live", "agent_instance_not_live"]) {
+    const { frame, logged } = await answered(() => { throw new RuntimeClientOperationError(code); });
+    assert.deepEqual([frame.failure.code, frame.failure.retryable], [code, false]);
+    assert.equal(logged.error.length, 0, "a reconnect after a Run or Instance ended is not a Hub fault");
+    assert.deepEqual(logged.warn.map(([message]) => message), ["xMatrix runtime product rejection"]);
+  }
+});

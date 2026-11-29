@@ -241,7 +241,8 @@ export async function readRegistrationQuotaProbeTargets(input: {
   onlyUnread?: boolean;
 }): Promise<RegistrationQuotaProbeTarget[]> {
   const registrations = await input.database.transaction({ requestId: input.requestId,
-    operation: "registration.quota-probe.registrations", placement: input.placement }, async tx => {
+    operation: "registration.quota-probe.registrations", placement: input.placement,
+    statement: "single_read" }, async tx => {
     return tx.query<QueryResultRow>({ name: "registration_quota_probe_registrations_v1", text: `SELECT
         r.owner_user_id,r.machine_id,r.harness FROM data.space_agent_registrations r
         JOIN data.space_members m ON m.space_id=r.space_id AND m.user_id=r.owner_user_id
@@ -278,7 +279,7 @@ export async function registrationQuotaProbeTargets(directory: AuthorityDatabase
   const registrations = input.registrations.slice(0, 100);
   if (!registrations.length) return [];
   const rows = await directory.transaction({ requestId: input.requestId,
-    operation: "registration.quota-probe.daemons" }, tx => tx.query<QueryResultRow>({
+    operation: "registration.quota-probe.daemons", statement: "single_read" }, tx => tx.query<QueryResultRow>({
     name: "registration_quota_probe_daemons_v9", text: `SELECT requested.owner,requested.machine,requested.harness,
         e.version AS environment_version,${REGISTRATION_QUOTA_POOL_SQL} AS quota_pool_id,
         d.hostname,d.connection_epoch,CASE WHEN ${UNREAD_HOLD_SQL} THEN to_json(q.observed_at)#>>'{}' END AS held_since,

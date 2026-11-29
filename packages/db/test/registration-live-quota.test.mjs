@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { registrationLiveQuota } from "../dist/agent-registration-quota-probe.js";
+import { readRegistrationQuotaProbeTargets, registrationLiveQuota } from "../dist/agent-registration-quota-probe.js";
+import { recordingDatabase } from "./recording-database.fixture.mjs";
 
 const reading = { remainingPercent: 100, observedAt: "2026-11-14T21:40:09.471Z", expiresAt: "2026-11-14T21:55:09.471Z" };
 const window = { label: "1mo", usedPercent: 33, resetAt: "2026-12-10T17:29:34.000Z" };
@@ -25,4 +26,16 @@ test("a windowed reading, with or without credit units, stays a quota", () => {
   assert.deepEqual(Object.keys(registrationLiveQuota(reading, [window], money)), ["quota"]);
   assert.deepEqual(registrationLiveQuota(reading, [], undefined), { quota: reading });
   assert.deepEqual(registrationLiveQuota(undefined, [], money), {});
+});
+
+test("XMATRIX-HUB-ER: quota probe target reads run as single_read", async () => {
+  const shard = recordingDatabase(query => query.name === "registration_quota_probe_registrations_v1"
+    ? [{ owner_user_id: "owner", machine_id: "machine", harness: "codex" }] : []);
+  const directory = recordingDatabase(() => []);
+  await readRegistrationQuotaProbeTargets({
+    database: shard, directory, requestId: "req-1",
+    placement: { spaceId: "space-1", shardId: "shard-0", placementEpoch: 1 },
+  });
+  assert.equal(shard.calls[0].context.statement, "single_read");
+  assert.equal(directory.calls[0].context.statement, "single_read");
 });

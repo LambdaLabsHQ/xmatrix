@@ -2,8 +2,12 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import {
   refreshAgentRoutingQuota,
+  scheduleAgentRoutingQuotaRefresh,
 } from "../src/agent-routing-quota-refresh.ts";
+import { ControlError } from "@xmatrix/db";
 import { dispatchRegistrationLaunchesAfterMessage } from "../src/registration-launch-dispatch.ts";
+import { capturingConsole } from "./support/capturing-console.mjs";
+import { captureErrorReports, exceptionEvents } from "./support/error-reports.mjs";
 
 function machines(capabilities = ["machine_quota_probe_v2"]) {
   return { getDaemon: async ({ ownerUserId }) => ({ daemon: { id: `daemon-${ownerUserId}`,
@@ -107,4 +111,25 @@ test("a composite registration dispatch schedules a quota refresh; a legacy one 
     assert.equal(refreshed.length > 0, expected, `${mode}/${selectionCount}`);
     if (expected) assert.deepEqual(refreshed, [{ channelId: "channel", actorUserId: "caller" }]);
   }
+});
+
+test("XMATRIX-HUB-ER: background quota refresh warns on transient outages and reports unexpected failures", async (t) => {
+  const envelopes = captureErrorReports(t);
+  for (const error of [new Error("Query read timeout"), new ControlError("space_placement_unavailable", 503, "moving", true)]) {
+    const tasks = [];
+    const logged = await capturingConsole(async () => {
+      scheduleAgentRoutingQuotaRefresh(async () => { throw error; }, task => tasks.push(task));
+      await Promise.all(tasks);
+    });
+    assert.equal(logged.error.length, 0, "transient background quota refresh outage only warns");
+    assert.equal(logged.warn.length, 1);
+  }
+  assert.equal(exceptionEvents(envelopes).length, 0);
+
+  const tasks = [];
+  scheduleAgentRoutingQuotaRefresh(async () => { throw new TypeError("unexpected quota bug"); }, task => tasks.push(task));
+  await Promise.all(tasks);
+  const reported = exceptionEvents(envelopes);
+  assert.equal(reported.length, 1);
+  assert.equal(reported[0].exception.values[0].type, "TypeError");
 });

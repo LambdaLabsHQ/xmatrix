@@ -1,7 +1,9 @@
 import type { RoutingQuotaProbeRequest } from "@xmatrix/protocol";
-import { PostgresMachineControlRepository, PostgresSpacePlacementDirectory,
+import { reportError } from "@xmatrix/protocol/error-reporting";
+import { ControlError, PostgresMachineControlRepository, PostgresSpacePlacementDirectory,
   readRegistrationQuotaProbeTargets, type AuthorityDatabase, type PostgresRuntimeRepository,
   type RegistrationQuotaProbeTarget } from "@xmatrix/db";
+import { transientError } from "./error-contract";
 import { machineDaemonCommand } from "./machines";
 import type { Env } from "./types";
 
@@ -109,15 +111,20 @@ export function scheduleAgentRoutingQuotaRefresh(
   scheduleBackground?: (task: Promise<unknown>) => void,
 ): void {
   const task = new Promise<unknown>(resolve => { resolve(start()); }).catch((error: unknown) => {
-    console.error("agent routing quota refresh failed", {
-      error: error instanceof Error ? error.message : String(error),
-    });
+    // Background quota refresh leaves prior authoritative facts in place; a
+    // transient DB/DO outage is already owned by its boundary and only warns here.
+    if (transientError(error) || (error instanceof ControlError && error.retryable)) {
+      console.warn("agent routing quota refresh unavailable", {
+        errorClass: error instanceof Error ? error.name : typeof error,
+        ...(error instanceof ControlError ? { code: error.code } : {}),
+      });
+      return;
+    }
+    reportError(error, { operation: "agent-routing.quota-refresh" });
   });
   if (!scheduleBackground) return;
   try { scheduleBackground(task); }
   catch (error) {
-    console.error("agent routing quota refresh was not retained", {
-      error: error instanceof Error ? error.message : String(error),
-    });
+    reportError(error, { operation: "agent-routing.quota-refresh.retain" });
   }
 }
