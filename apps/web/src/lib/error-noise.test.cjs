@@ -2,6 +2,7 @@ const assert = require("node:assert/strict");
 const test = require("node:test");
 require("../components/dashboard/typescript-require.cjs").installTypeScriptRequire();
 const { earlyScriptLocation, isBrowserNotice, isBrowserNoticeReport, isClientDisconnect, isStaleBuild } = require("./error-noise.ts");
+const { webErrorReporting } = require("./server-error-reporting.ts");
 
 test("a stale build is recognised from a failed chunk fetch or a module webpack no longer has", () => {
   const chunk = Object.assign(new Error("Loading chunk 925 failed."), { name: "ChunkLoadError" });
@@ -45,4 +46,38 @@ test("only a response the visitor stopped reading counts as a disconnect", () =>
   assert.equal(isClientDisconnect(new Error("failed to pipe response", { cause: new Error("Network connection lost.") })), true);
   assert.equal(isClientDisconnect(new Error("failed to pipe response", { cause: new Error("render failed") })), false);
   assert.equal(isClientDisconnect(new Error("failed to pipe response")), false);
+});
+
+// XMATRIX-WEB-4: Next.js logs pipe failures through console.error in addition
+// to onRequestError; the Web Worker reporter must drop client disconnects on
+// both paths while still reporting real server pipe failures.
+test("XMATRIX-WEB-4: Web server console reporting drops client disconnects and keeps real pipe errors", async (t) => {
+  const sent = [];
+  const previousDsn = process.env.NEXT_PUBLIC_SENTRY_DSN;
+  const previousRelease = process.env.NEXT_PUBLIC_SENTRY_RELEASE;
+  const previousFetch = globalThis.fetch;
+  process.env.NEXT_PUBLIC_SENTRY_DSN = "https://key@o1.ingest.us.sentry.io/2";
+  process.env.NEXT_PUBLIC_SENTRY_RELEASE = "xmatrix-web-test";
+  globalThis.fetch = async (_url, init) => {
+    sent.push(String(init.body));
+    return new Response("{}", { status: 200 });
+  };
+  t.after(() => {
+    globalThis.fetch = previousFetch;
+    if (previousDsn === undefined) delete process.env.NEXT_PUBLIC_SENTRY_DSN;
+    else process.env.NEXT_PUBLIC_SENTRY_DSN = previousDsn;
+    if (previousRelease === undefined) delete process.env.NEXT_PUBLIC_SENTRY_RELEASE;
+    else process.env.NEXT_PUBLIC_SENTRY_RELEASE = previousRelease;
+  });
+
+  const reporting = await webErrorReporting();
+  assert.ok(reporting);
+  console.error(new Error("failed to pipe response", { cause: new Error("Network connection lost.") }));
+  await reporting.sendErrorReports();
+  assert.equal(sent.length, 0);
+
+  console.error(new Error("failed to pipe response", { cause: new Error("render failed") }));
+  await reporting.sendErrorReports();
+  assert.equal(sent.length, 1);
+  assert.match(sent[0], /render failed/u);
 });

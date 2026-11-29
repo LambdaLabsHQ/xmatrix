@@ -1,15 +1,16 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import { ConnectivityBreaker, databaseFailureEvidence, DatabaseCircuitOpenError,
-  DatabaseCommitUnknownError, PostgresGmailRoutingRepository, PostgresSentryEventRepository,
-  PostgresGoogleChatRoomRepository, PostgresFeishuRoomRepository, PostgresTelegramRoomRepository,
-  PostgresTeamsRoomRepository, PostgresAppRepository } from "../dist/index.js";
+  DatabaseCommitUnknownError, PostgresAppleCommerceRepository, PostgresGmailRoutingRepository,
+  PostgresSentryEventRepository, PostgresGoogleChatRoomRepository, PostgresFeishuRoomRepository,
+  PostgresTelegramRoomRepository, PostgresTeamsRoomRepository, PostgresAppRepository } from "../dist/index.js";
 
 import { wireRecoveryDatabase } from "./wire-recovery.fixture.mjs";
 
 const operations = {
   "GitHub catalog invalidation": database => new PostgresAppRepository(database).invalidateGitHubRepositoryCatalog({
     requestId: "invalidate", installationId: "777", limit: 1000 }),
+  "Apple commerce claim": database => new PostgresAppleCommerceRepository(database).claim(),
   "Gmail cleanup": database => new PostgresGmailRoutingRepository(database, "fixture-key").cleanup(),
   "Gmail claim": database => new PostgresGmailRoutingRepository(database, "fixture-key").claim(),
   "Sentry claim": database => new PostgresSentryEventRepository(database).claim({ requestId: "claim",
@@ -101,20 +102,29 @@ for (const [name, run] of Object.entries(operations)) {
   });
 }
 
-// HUB-9T: a failed completion must not strand a successfully processed mailbox
-// for its full lease. This exercises the same wire owner as the claim tests.
-test("Gmail completion retries only before COMMIT", async () => {
-  const job = { id: "route", leaseId: "00000000-0000-4000-8000-000000000002", wakeVersion: 3 };
-  for (const stage of ["begin", "sql", "commit"]) {
-    const { database, pools } = fixture(stage, [new Error("Query read timeout")]);
-    const finish = new PostgresGmailRoutingRepository(database, "fixture-key").finish(job, "done");
-    if (stage === "commit") await assert.rejects(finish, DatabaseCommitUnknownError);
-    else await finish;
-    assert.equal(pools.length, stage === "commit" ? 1 : 2);
-  }
-});
+// HUB-9T / HUB-92: a failed completion must not strand a successfully processed
+// watch or mailbox for its full lease. This exercises the same wire owner as
+// the claim tests.
+for (const [name, finish] of [
+  ["Gmail completion", database => new PostgresGmailRoutingRepository(database, "fixture-key").finish(
+    { id: "route", leaseId: "00000000-0000-4000-8000-000000000002", wakeVersion: 3 }, "done")],
+  ["Apple commerce completion", database => new PostgresAppleCommerceRepository(database).finish(
+    { relationId: "relation", leaseId: "00000000-0000-4000-8000-000000000003" }, false)],
+]) {
+  test(`${name} retries only before COMMIT`, async () => {
+    for (const stage of ["begin", "sql", "commit"]) {
+      const { database, pools } = fixture(stage, [new Error("Query read timeout")]);
+      const result = finish(database);
+      if (stage === "commit") await assert.rejects(result, DatabaseCommitUnknownError);
+      else await result;
+      assert.equal(pools.length, stage === "commit" ? 1 : 2);
+    }
+  });
+}
 
 for (const [name, run, expected] of [
+  ["Apple commerce status", database => new PostgresAppleCommerceRepository(database).status({
+    spaceId: "space", channelId: "channel", userId: "user", sourceRef: "appstoreconnect:com.example.app" }), null],
   ["Gmail pending IDs", database => new PostgresGmailRoutingRepository(database, "fixture-key").pending({ id: "route" }), []],
   ["Sentry current grant", database => new PostgresSentryEventRepository(database).current({ requestId: "current", appClientId: "client",
     appUuid: "00000000-0000-4000-8000-000000000001", installationId: "00000000-0000-4000-8000-000000000002",
