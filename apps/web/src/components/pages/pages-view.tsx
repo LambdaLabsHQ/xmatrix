@@ -60,7 +60,7 @@ import { formatRelativeAge, mobileChatTimeLabel } from "@/components/dashboard/t
 import { ListSectionHeading } from "@/components/dashboard/list-section-heading";
 import { InlineRowPreview } from "@/components/dashboard/inline-row-preview";
 import { OVERVIEW_AWAY_LABEL, OVERVIEW_PAGE_ID, OVERVIEW_TITLE } from "./page-overview-model";
-import { PageOverviewView, overviewLeft, usePageOverview, useWaitingRequests, type PageOverviewProps } from "./page-overview";
+import { PageOverviewView, PhoneOverviewEntry, overviewLeft, usePageOverview, useWaitingRequests, type PageOverviewProps } from "./page-overview";
 import {
   discussionQuote, discussionTitle, quotedMessage, type DiscussionQuote,
 } from "@/components/dashboard/selection-discussion";
@@ -428,16 +428,20 @@ export function PageTreePanel({ spaceId, token, selectedPageId, onSelectPage, ch
             </Button>
           </div>
         )}
-        {roots.length > 0 && (
+        {roots.length > 0 && (layout === "phone" ? (
+          <PhoneOverviewEntry spaceId={spaceId} token={token} pages={tree.data ?? []} overview={overview.data}
+            waitingRequests={waitingRequests.data} channels={channels} left={left} live={paneActive}
+            onOpen={() => onSelectPage(OVERVIEW_PAGE_ID)} />
+        ) : (
           <section data-testid="page-overview-entry">
             <ListSectionHeading label={forReader || !left ? OVERVIEW_AWAY_LABEL : "Up to date"}
               mark={toHandle > 0 ? { icon: Clock, tone: "attention" } : { icon: left && !forReader ? Check : Clock, tone: "plain" }} />
             <ul>
               <OverviewRow left={left} onOpen={() => onSelectPage(OVERVIEW_PAGE_ID)}
-                selected={selectedPageId === OVERVIEW_PAGE_ID || (layout === "sidebar" && selectedPageId === null)} />
+                selected={selectedPageId === OVERVIEW_PAGE_ID || selectedPageId === null} />
             </ul>
           </section>
-        )}
+        ))}
         {/* The list always meets the plank with a section's name, never a bare row. */}
         {roots.length > 0 && <ListSectionHeading label="All pages" mark={{ icon: Files, tone: "primary" }} />}
         {moveError && <p className={`${inset} text-sm text-destructive`}>{moveError}</p>}

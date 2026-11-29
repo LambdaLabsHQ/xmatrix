@@ -174,6 +174,39 @@ export function resultAgent(result: Pick<PageResult, "authors">): string | null 
   return result.authors.find((author) => author.kind === "agent")?.label ?? null;
 }
 
+/** One concrete signal shown on a phone's Pages list when no briefing is written yet. */
+export interface OverviewDigestSignal {
+  key: string;
+  kind: "problem" | "need" | "change";
+  text: string;
+}
+
+/**
+ * The highest-signal concrete items to surface directly on a phone when no briefing is written yet:
+ * unhandled problems lead, then recent questions/waits asked this week, then pages that changed since
+ * the reader last looked.
+ */
+export function overviewDigestSignals(input: {
+  problems: ReadonlyArray<Pick<PageResult, "pageId" | "revision" | "text">>;
+  needs: ReadonlyArray<{ key: string; text: string }>;
+  changes: ReadonlyArray<{ page: { pageId: string; title: string; summary?: { text: string } | null }; fresh: boolean }>;
+}, limit = 2): OverviewDigestSignal[] {
+  const signals: OverviewDigestSignal[] = [];
+  const push = (kind: OverviewDigestSignal["kind"], key: string, text: string) => {
+    const clean = text.trim();
+    if (!clean || signals.length >= limit) return;
+    signals.push({ key, kind, text: clean });
+  };
+  for (const problem of input.problems) push("problem", `problem:${resultKey(problem)}`, problem.text);
+  for (const need of input.needs) push("need", need.key, need.text);
+  for (const change of input.changes) {
+    if (!change.fresh) continue;
+    const summary = change.page.summary?.text?.trim();
+    push("change", `change:${change.page.pageId}`, summary ? `${change.page.title} — ${summary}` : change.page.title);
+  }
+  return signals;
+}
+
 /**
  * Changes whenever a page's head or its summary does. A result is written with its page's summary,
  * so the Overview is read again then: it rides the tree's refresh and has no clock of its own.
