@@ -1,3 +1,5 @@
+import { isClientDisconnect } from "./error-noise";
+
 /**
  * The web Worker's error reporting, started on first use. `register()` in
  * instrumentation.ts does not reach every server bundle's copy of the
@@ -12,6 +14,7 @@ export async function webErrorReporting() {
     dsn: process.env.NEXT_PUBLIC_SENTRY_DSN,
     release: process.env.NEXT_PUBLIC_SENTRY_RELEASE,
     component: "web",
+    ignore: isClientDisconnect,
   });
   return reporting;
 }

@@ -2,6 +2,7 @@ import type { QueryResultRow } from "pg";
 import type { AuthorityDatabase, DatabaseTransaction } from "./contracts.js";
 import { AppControlError } from "./app-control.js";
 import { channelCapabilityPredicate } from "./channel-capability-policy.js";
+import { retryTransactionBeforeCommit } from "./transaction-recovery.js";
 
 export interface AppleCommerceState { kind: "subscription" | "inAppPurchase"; id: string; state: string }
 export interface AppleCommerceChange extends AppleCommerceState { previous: string; sequence: string }
@@ -45,10 +46,16 @@ export class PostgresAppleCommerceRepository {
     if (database.cacheMode !== "disabled") throw new AppControlError("cached_authority_forbidden", 500, "Commerce watches require uncached authority");
   }
   private transaction<T>(operation: string, work: (tx: DatabaseTransaction) => Promise<T>) {
-    return this.database.transaction({ requestId: crypto.randomUUID(), operation: `app.apple-commerce.${operation}` }, work);
+    return retryTransactionBeforeCommit(
+      this.database,
+      { requestId: crypto.randomUUID(), operation: `app.apple-commerce.${operation}` },
+      work,
+    );
   }
   async status(input: { spaceId:string; channelId:string; userId:string; sourceRef:string }) {
-    return this.transaction("status",async tx => {
+    return this.database.transaction(
+      { requestId: crypto.randomUUID(), operation: "app.apple-commerce.status", statement: "single_read" },
+      async tx => {
       const rows=await tx.query<QueryResultRow>({ name:"apple_commerce_status_v1",text:`SELECT r.version,c.search_rank_sequence,k.version AS current_credential_version,
         w.relation_version,w.connection_generation,w.credential_version,w.observed_at,w.available_at,w.retrying,
         COALESCE(jsonb_array_length(w.snapshot_json),0) AS products,COALESCE(jsonb_array_length(w.pending_json),0) AS pending

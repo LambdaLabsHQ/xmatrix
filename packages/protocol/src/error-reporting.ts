@@ -25,6 +25,8 @@ export type ErrorReportingTarget = {
   dsn: string | undefined;
   release: string | undefined;
   component: "hub" | "web";
+  /** Errors that belong to the caller, never the server (for example a closed response stream). */
+  ignore?: (error: unknown) => boolean;
 };
 
 let reporting = false;
@@ -118,7 +120,7 @@ function prepareErrorReport(event: ErrorEvent, hint: EventHint): ErrorEvent {
  * callers, and only `console.error` lines are reported, as the failures the
  * Worker logged.
  */
-export function startErrorReporting({ dsn, release, component }: ErrorReportingTarget): void {
+export function startErrorReporting({ dsn, release, component, ignore }: ErrorReportingTarget): void {
   if (!dsn || reporting) return;
   const client = new ServerRuntimeClient({
     dsn,
@@ -129,7 +131,9 @@ export function startErrorReporting({ dsn, release, component }: ErrorReportingT
     dataCollection: { userInfo: false, cookies: false, httpHeaders: false, httpBodies: [], urlQueryParams: false },
     stackParser: workerStackParser,
     // The report leaves as the contract's allowlisted shape, its text scrubbed.
-    beforeSend: (event, hint) => serverErrorReport(prepareErrorReport(event, hint)),
+    beforeSend: (event, hint) => ignore?.(hint.originalException)
+      ? null
+      : serverErrorReport(prepareErrorReport(event, hint)),
     integrations: [
       dedupeIntegration(),
       linkedErrorsIntegration(),
