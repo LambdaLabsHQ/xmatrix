@@ -195,6 +195,8 @@ export function runtimeFailureOrigin(error: unknown): { errorClass: string; orig
 /** Exact platform sentences. The circular-JSON prefix is the one exception: V8 appends a constructor path, and the token stops before that tail. */
 const RUNTIME_ERROR_SHAPES: ReadonlyMap<string, string> = new Map([
   ["Can't call WebSocket send() after close()", "websocket_send_after_close"],
+  ["Can't call WebSocket send() after close().", "websocket_send_after_close"],
+  ["Can't call WebSocket send() after close.", "websocket_send_after_close"],
   ["Network connection lost.", "network_connection_lost"],
   ["The operation was aborted.", "aborted"],
   ["The user aborted a request.", "aborted"],

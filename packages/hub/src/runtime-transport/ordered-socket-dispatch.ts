@@ -82,6 +82,18 @@ export interface RuntimeDisconnectDetails {
 
 type ErrorMessage<Message> = (requestId: string | undefined, message: string, failure?: RuntimeOperationFailure) => Message;
 
+/** Cloudflare and browser WebSockets both expose readyState; OPEN === 1. */
+export function isWebSocketOpen(ws: WebSocket): boolean {
+  const state = (ws as { readyState?: number }).readyState;
+  return state === undefined || state === 1;
+}
+
+/** Whether `ws.send()` rejected only because Cloudflare/browser closed the peer socket. */
+function isWebSocketSendAfterCloseError(error: unknown): boolean {
+  return error instanceof TypeError &&
+    /^Can't call WebSocket send\(\) after close(?:\(\))?\.?$/u.test(error.message);
+}
+
 /** Shared ephemeral socket/session mechanics; domain authority remains in each Authority port. */
 export class RuntimeSocketState<Session extends RuntimeTransportSession, Message> {
   readonly ordered: OrderedSocketDispatch;
@@ -89,7 +101,7 @@ export class RuntimeSocketState<Session extends RuntimeTransportSession, Message
   private readonly sessions = new Map<WebSocket, Session>();
 
   constructor(
-    domain: string,
+    private readonly domain: string,
     private readonly errorMessage: ErrorMessage<Message>,
     private readonly onDisconnected: (
       session: Readonly<Session>,
@@ -140,15 +152,39 @@ export class RuntimeSocketState<Session extends RuntimeTransportSession, Message
 
   send(ws: WebSocket, message: Message): void { ws.send(JSON.stringify(message)); }
 
-  authenticationRefreshed(ws: WebSocket, session: Session, response: (ts: string) => Message): void {
-    session.lastSeenAt = new Date().toISOString();
-    this.send(ws, response(session.lastSeenAt));
+  /**
+   * Deliver a reply frame when the caller's socket is still open (XMATRIX-HUB-AX).
+   * Serialization stays outside the close guard so circular/BigInt defects still
+   * fail and report; only a peer socket closed while work was in flight warns.
+   */
+  private sendReply(ws: WebSocket, message: Message): boolean {
+    const encoded = JSON.stringify(message);
+    if (!isWebSocketOpen(ws)) {
+      console.warn("xMatrix runtime reply dropped: socket closed", { domain: this.domain });
+      return false;
+    }
+    try {
+      ws.send(encoded);
+      return true;
+    } catch (error) {
+      if (!isWebSocketOpen(ws) || isWebSocketSendAfterCloseError(error)) {
+        console.warn("xMatrix runtime reply dropped: socket closed", { domain: this.domain });
+        return false;
+      }
+      throw error;
+    }
   }
 
-  sendOutput(ws: WebSocket, output: Message | readonly Message[] | undefined): void {
+  authenticationRefreshed(ws: WebSocket, session: Session, response: (ts: string) => Message): void {
+    session.lastSeenAt = new Date().toISOString();
+    this.sendReply(ws, response(session.lastSeenAt));
+  }
+
+  sendOutput(ws: WebSocket, output: Message | readonly Message[] | undefined): boolean {
     for (const response of output === undefined ? [] : Array.isArray(output) ? output : [output]) {
-      this.send(ws, response as Message);
+      if (!this.sendReply(ws, response as Message)) return false;
     }
+    return true;
   }
 
   sendFailure(ws: WebSocket, requestId: string | undefined, error: unknown, fallback: string, stage?: RuntimeFailureStage): void {
@@ -158,7 +194,7 @@ export class RuntimeSocketState<Session extends RuntimeTransportSession, Message
       const ordinary = error instanceof RuntimeClientOperationError && error.ordinary;
       (ordinary || runtimeFailureReported(error) ? console.warn : console.error)("xMatrix runtime failure stage", failure);
     }
-    this.send(ws, this.errorMessage(requestId, runtimeTransportError(error, fallback), failure));
+    this.sendReply(ws, this.errorMessage(requestId, runtimeTransportError(error, fallback), failure));
   }
 
   async answerOperation(
@@ -188,7 +224,7 @@ export class RuntimeSocketState<Session extends RuntimeTransportSession, Message
   }
 
   sendUnauthenticated(ws: WebSocket, requestId: string | undefined, subject: string): void {
-    this.send(ws, this.errorMessage(requestId, `An authenticated ${subject} is required`));
+    this.sendReply(ws, this.errorMessage(requestId, `An authenticated ${subject} is required`));
   }
 
   private async disconnect(ws: WebSocket, details: RuntimeDisconnectDetails): Promise<void> {
