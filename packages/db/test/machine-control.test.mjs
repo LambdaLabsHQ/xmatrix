@@ -233,26 +233,19 @@ test("Machine list, daemon and status reads are lock-free so a dropped connectio
       `${operation} still opens a transaction`);
   }
 
-  const lost = Object.assign(new Error("Connection to the origin database was lost."), { code: "08006" });
-  const base = database(() => []);
-  let attempts = 0;
-  const flaky = {
-    ...base,
-    openSession() { base.sessionOpens += 1; return flaky; },
-    async transaction(context, callback) {
-      if (context.operation === "machine-control.status-batch" && attempts++ === 0) {
-        return callback({ async query() { throw lost; } });
-      }
-      return base.transaction(context, callback);
-    },
-  };
-  const batch = await new PostgresMachineControlRepository(flaky).statusMany({
+  let reads = 0;
+  const batchDb = database(() => {
+    reads += 1;
+    if (reads === 1) throw Object.assign(new Error("origin connection dropped"), { code: "08006" });
+    return [];
+  });
+  const batch = await new PostgresMachineControlRepository(batchDb).statusMany({
     requestId: "batch-ex", ownerUserId: "user-1", machineId: "machine-1", hostId: "host-1",
     commands: [{ controlId: "spawn-1", expected: { runId: "run-1" } }],
   });
   assert.equal(batch.commands[0].status, "missing");
-  assert.equal(attempts, 2, "the batch read runs a second time");
-  assert.equal(base.sessionOpens, 2, "each attempt checks out its own session");
+  assert.equal(reads, 3, "the dropped first read is followed by both batch queries");
+  assert.equal(batchDb.sessionOpens, 2);
 });
 
 test("Machine list emits the required public connection timestamps", async () => {
