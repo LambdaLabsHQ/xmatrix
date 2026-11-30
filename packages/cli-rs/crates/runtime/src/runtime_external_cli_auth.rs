@@ -1533,9 +1533,10 @@ struct AcpRun<'a> {
     available_models: Vec<protocol::AgentModelInfo>,
     latest_goal: Option<protocol::AgentGoalStatus>,
     latest_usage: Option<protocol::LlmUsage>,
-    /// The startup quota read, still running beside the Run.
+    /// A quota read (at startup, or after a turn) still running beside the
+    /// Run. One at a time.
     seed_usage: Option<tokio::task::JoinHandle<Option<protocol::LlmUsage>>>,
-    /// The startup quota read once it landed, until the run loop folds it in.
+    /// A quota read that landed, until the run loop folds it in.
     landed_seed_usage: Option<Option<protocol::LlmUsage>>,
     last_channel_id: Option<String>,
     pending_bg_message: Option<Option<Value>>,
@@ -1634,12 +1635,14 @@ impl AcpRun<'_> {
             Ok(turn) => {
                 self.latest_usage = merge_llm_usage(self.latest_usage.take(), turn.usage.clone());
                 self.latest_model = turn.model.clone().or(self.latest_model.take());
-                self.latest_usage = merge_llm_usage(
-                    self.latest_usage.take(),
-                    self.config
-                        .read_quota_usage(true, self.latest_model.as_deref())
-                        .await,
-                );
+                // The turn spent quota: read it fresh, but beside the Run.
+                // Antigravity's read takes ~5s, and waiting for it here kept
+                // the Run busy and the next message queued that long.
+                if self.seed_usage.is_none() {
+                    self.seed_usage = self
+                        .config
+                        .spawn_turn_quota_usage(self.latest_model.clone());
+                }
                 self.latest_goal = if turn
                     .goal
                     .as_ref()
@@ -2732,18 +2735,6 @@ struct AcpVendorConfig {
 }
 
 impl AcpVendorConfig {
-    /// The vendor's subscription quota; vendors without a hook have none.
-    async fn read_quota_usage(
-        &self,
-        force: bool,
-        model: Option<&str>,
-    ) -> Option<protocol::LlmUsage> {
-        match self.quota_usage {
-            Some(hook) => hook(force, model.map(str::to_string)).await,
-            None => None,
-        }
-    }
-
     /// Start the unforced quota read a Run begins with, then the account
     /// `model` draws on (a cache hit for single-account vendors), off the
     /// startup path. None when the vendor has no quota hook.
@@ -2759,6 +2750,15 @@ impl AcpVendorConfig {
                 None => seed,
             }
         }))
+    }
+
+    /// Start the forced quota read that follows a turn, off the turn's path.
+    fn spawn_turn_quota_usage(
+        &self,
+        model: Option<String>,
+    ) -> Option<tokio::task::JoinHandle<Option<protocol::LlmUsage>>> {
+        let hook = self.quota_usage?;
+        Some(tokio::spawn(hook(true, model)))
     }
 
     fn grok() -> Self {
