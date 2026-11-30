@@ -128,6 +128,13 @@ export function useChannelWithInstanceIdentities(channel: ChannelSnapshot | null
   return useRealtimeChannelSnapshot(channel, channel?.id ?? "", source, select);
 }
 
+/** An Instance as the composer reads it: everything it advertises (commands,
+ * parameters, models, effort, capabilities) and its busy/idle/offline status,
+ * without the fields that move while it works (activity, intent, files, heartbeat). */
+export function composerInstance(instance: AgentInstancePresence): AgentInstancePresence {
+  return { ...instance, activity: undefined, intent: undefined, files: undefined, lastSeenAt: instance.connectedAt };
+}
+
 /**
  * The Channel as the composer needs it: who is here and whether each Instance
  * is busy, idle or offline, without live activity/intent/heartbeat updates.
@@ -147,7 +154,7 @@ export function useChannelForComposer(channel: ChannelSnapshot | null,
     const rawHumans = live?.presence?.humans ?? channel.presence?.humans ?? new Map<string, HumanPresence>();
     const humans = prior && sameValue(prior.humans, rawHumans) ? prior.humans : rawHumans;
     const rawInstances = new Map([...live?.presence?.instances ?? []]
-      .map(([id, instance]) => [id, { ...instanceIdentity(instance), status: instance.status }]));
+      .map(([id, instance]) => [id, composerInstance(instance)]));
     const instances = prior && sameValue(prior.instances, rawInstances) ? prior.instances : rawInstances;
     if (prior && prior.channel === channel && prior.humans === humans && prior.instances === instances) {
       return prior.view;
