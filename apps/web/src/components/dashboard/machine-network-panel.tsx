@@ -54,14 +54,16 @@ export function MachineNetworkPanel({ network, now }: { network?: Network; now: 
   const [expanded, setExpanded] = useState(false);
   const failed = network && network.failures === network.attempts;
   const partial = network && network.failures > 0;
-  const status = !network ? "Not measured" : failed ? "HTTPS probe failed" : partial ? "Some HTTPS requests failed" : "HTTPS reachable";
+  const status = !network ? "Not measured" : failed ? "HTTPS probe failed" : partial ? "Some HTTPS requests failed"
+    : network.stale ? "Measurement stale" : "HTTPS reachable";
   const loss = network?.packetLoss;
+  const harnesses = network?.harnesses ? Object.entries(network.harnesses).sort(([a], [b]) => a.localeCompare(b)) : [];
   return <section aria-label="Machine network quality" className="mt-5 border-t border-border/70 pt-4">
     <div className="flex items-center justify-between gap-4">
       <div className="flex items-center gap-2"><h3 className="font-semibold">Network</h3>
         <span role="img" aria-label={status} title={status}
           className={`size-1.5 rounded-full border border-current ${network ? "bg-current" : ""} ${statusInkClass(
-            !network ? "secondary" : failed ? "alert" : partial ? "attention" : "settled")}`} />
+            !network ? "secondary" : failed ? "alert" : partial || network.stale ? "attention" : "settled")}`} />
       </div>
       <button type="button" aria-label="Network details" aria-expanded={expanded} onClick={() => setExpanded(!expanded)}
         className="rounded p-2 text-muted-foreground transition-colors hover:text-foreground focus-visible:outline-2 focus-visible:outline-offset-2"
@@ -86,6 +88,11 @@ export function MachineNetworkPanel({ network, now }: { network?: Network; now: 
       <p>Display bands: latency &lt;50 / &lt;100 / ≥100 ms; loss &lt;1 / &lt;5 / ≥5%; speed ≥10 / ≥1 / &lt;1 Mbps.</p>
       <p>Quality describes the probe target. ≈ Short samples are unrated.</p>
       {network ? <>
+        {network.stale && <p>Stale reading (over 15 minutes old); routing applies staleness decay until a fresh probe arrives.</p>}
+        {network.hub && <p>HTTPS to Hub: {network.hub.attempts - network.hub.failures}/{network.hub.attempts} succeeded · p50/p95 {milliseconds(network.hub.latencyMedianMs)}/{milliseconds(network.hub.latencyP95Ms)}</p>}
+        {harnesses.map(([harness, reading]) => <p key={harness}>
+          HTTPS to {harness} API: {reading.attempts - reading.failures}/{reading.attempts} succeeded · p50/p95 {milliseconds(reading.latencyMedianMs)}/{milliseconds(reading.latencyP95Ms)}
+        </p>)}
         <p>HTTPS to Cloudflare Speed: {network.attempts - network.failures}/{network.attempts} requests succeeded.</p>
         <p>Latency p95: {milliseconds(network.latencyP95Ms)} · Jitter: {milliseconds(network.jitterMs)}</p>
         <p>ICMP directly to 1.1.1.1: {loss ? `${loss.received}/${loss.sent} replies` : "Unknown"}</p>

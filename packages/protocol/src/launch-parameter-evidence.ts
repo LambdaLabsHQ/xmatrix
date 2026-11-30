@@ -132,6 +132,7 @@ function parsePlacement(value: unknown, evaluatedAt: number): LaunchParameterEvi
       [item.startupFailedAt, item.unansweredAt, item.machineUnansweredAt].some(at => at !== undefined && (typeof at !== "string" ||
         at.length > 40 || !Number.isFinite(Date.parse(at)))) ||
       item.network !== undefined && (!network || !unit(item.networkQuality, 0, 1)) ||
+      item.networkQuality !== undefined && !unit(item.networkQuality, 0, 1) ||
       (item.startupLatencyMs !== undefined || item.startupQuality !== undefined) &&
         (!unit(item.startupLatencyMs, 0, 86_400_000) || !unit(item.startupQuality, 0, 1)) ||
       (item.responseLatencyMs !== undefined || item.responseQuality !== undefined) &&
@@ -144,7 +145,8 @@ function parsePlacement(value: unknown, evaluatedAt: number): LaunchParameterEvi
       ...(item.startupFailedAt !== undefined ? { startupFailedAt: item.startupFailedAt as string } : {}),
       ...(item.unansweredAt !== undefined ? { unansweredAt: item.unansweredAt as string } : {}),
       ...(item.machineUnansweredAt !== undefined ? { machineUnansweredAt: item.machineUnansweredAt as string } : {}),
-      ...(network ? { network, networkQuality: item.networkQuality as number } : {}),
+      ...(network ? { network } : {}),
+      ...(item.networkQuality !== undefined ? { networkQuality: item.networkQuality as number } : {}),
       ...(item.startupLatencyMs !== undefined ? { startupLatencyMs: item.startupLatencyMs as number,
         startupQuality: item.startupQuality as number } : {}),
       ...(item.responseLatencyMs !== undefined ? { responseLatencyMs: item.responseLatencyMs as number,

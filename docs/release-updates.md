@@ -6,6 +6,14 @@
 - In its place `startupQuality` compares machines only: a machine's median time from a durable launch command to a connected Run for one harness, over its latest 200 launches of the last 30 days (at least 10), against the fastest measured machine offering that same harness. A harness that starts slowly everywhere is not held back for it. Decision records write `startupLatencyMs` and `startupQuality`; `responseLatencyMs` and `responseQuality` are still read from older records and their explanation is unchanged.
 - Hub and Web. Migration `0283` adds the online index `agent_launches_machine_startup_latency_idx`; `agent_launches_response_latency_idx` is no longer read and is left for a later contract migration, since the previous Hub uses it until it is replaced. Recovery is a CI-validated beta reverting this change; the new index may stay.
 
+## Unreleased: decompose and functionalize Pages view state and viewport projection (-314 net prod lines)
+
+- Decomposed `apps/web/src/components/pages/pages-view.tsx` (**2,016 → 1,189 lines, −41.0%**) with genuine net production LOC reduction across all files (**−314 net prod lines**, `+980 / −1,294`) and lowered `moduleState` budget (**84 → 83**):
+  - Extracted pure immutable session state fold (`stepPageSession`, `initialPageSession`, `isPageSessionDrawn`) and pure viewport geometry projection (`projectPageViewport`) into `page-session-state.ts` with 5 algebraic law unit tests (`page-session-state.test.cjs`), replacing 7 separate session `useState`s, mutable `edited` ref / `connectedNow` closure, 10-setter teardown, and ~175 lines of inline geometry IIFEs.
+  - Extracted `PageTreePanel`, `TreeNode`, `OverviewRow`, and page query helpers into `page-tree-panel.tsx`, replacing manual `moveError` `useState`+`try/catch` with `useMutation`, manual overlay-dismissal and batch-prefetch effects with `useScopedEffect`, and removing module-level `NO_ACTIVITY` / `NO_AGENTS_ON_PAGES` Maps.
+  - Eliminated `writeOn` `useState`+`useEffect` (derived directly from `pending && editorReady`), fixed `usePresence` stale return when `session` becomes `null`, and bound timer/interval/keydown/catalog-debounce effects to RAII `useScopedEffect`.
+- Web only; no schema migration. Recovery is a CI-validated beta reverting this change.
+
 ## Unreleased: further slim composer draft algebra, draft atom, and RAII Scope (-262 net prod lines)
 
 - Tightened `composer-draft-algebra.ts` (434 → 285), `composer-draft-atom.ts` (210 → 166), `scope.ts` (192 → 131), and `use-scope.ts` (28 → 20), removing **−262 net production lines** (`+167 / −429`) while keeping all 8 algebraic laws, deep freezing, >65,000 invariant checks, and zero-leak RAII Scope guarantees unchanged.

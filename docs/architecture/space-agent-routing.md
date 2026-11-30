@@ -389,11 +389,25 @@ send the summon again after sign-in.
 ### Machine network measurement
 
 Machine selection uses active network measurements, not Agent turn time or
-token throughput. The daemon performs warmed HTTPS zero-byte requests to
-`https://speed.cloudflare.com/__down?bytes=0`: ten attempts about every five
-minutes report median/p95 request RTT, consecutive-success jitter and the
-separate request-failure count. Request RTT includes HTTP service time; it is
-not an ICMP RTT, one-way delay or a model provider's latency.
+token throughput. Every five minutes the daemon runs warmed HTTPS probes in
+one bounded background cycle:
+
+- **Hub (`network.hub`):** six warmed `GET` requests to the daemon's own Hub
+  origin root (`/`), requiring HTTP 2xx, capturing real round-trip latency to
+  the placed Hub.
+- **Installed harness provider APIs (`network.harnesses.<harness>`):** six
+  warmed unauthenticated `HEAD` requests to the canonical fixed public API
+  origin for each installed harness (Anthropic, OpenAI, Google, xAI, Cursor,
+  DeepSeek, Moonshot, GitHub, OpenCode). Any HTTP status counts as reachable;
+  only transport, TLS, proxy, or timeout errors count as failures. Probes use
+  the harness's own proxy settings from its JSON settings files (such as
+  `~/.claude/settings.json` `env`), falling back to the daemon's environment
+  and OS system proxy (`reqwest` `system-proxy`). Harnesses sharing the same
+  origin and effective proxy are deduplicated into one probe batch.
+- **General path (`cloudflare-speed`):** ten warmed HTTPS zero-byte requests to
+  `https://speed.cloudflare.com/__down?bytes=0` reporting median/p95 request
+  RTT, consecutive-success jitter and request-failure count, retained for
+  backward compatibility with older daemons and bandwidth/loaded-RTT sampling.
 
 On startup and about once an hour, adaptive transfers use the same download
 endpoint and `https://speed.cloudflare.com/__up`. Sizes progress from 256 KiB
@@ -413,31 +427,41 @@ probes cannot resolve sub-percent loss. Probe launches are spaced by at least
 through a proxy, so ICMP loss is diagnostic and never substituted for HTTPS
 reliability in placement. No elevated permissions or raw sockets are requested.
 
-All work runs in one daemon-owned background task with fixed endpoints,
-redirects disabled, bounded responses, per-request timeouts and a 90-second
-cycle deadline. Probes carry synthetic bytes without credentials, source code,
-model requests or private provider URLs. Standard daemon HTTP proxy settings
-apply to HTTPS. Reports contain only bounded typed measurements; IPs, geography,
-proxy configuration and response headers are discarded. Tests do not contact
-public probe endpoints.
+All work runs in one daemon-owned background task with fixed public endpoints
+(plus the daemon's configured Hub), redirects disabled, bounded responses,
+per-request timeouts and a 90-second cycle deadline. If a cycle times out, the
+previous cached observation is kept with its original `observedAt` so it ages
+visibly rather than disappearing. Probes carry synthetic bytes without
+credentials, source code, model requests or private URLs. Reports contain only
+bounded typed measurements; IPs, geography, proxy URLs, endpoint URLs and
+response headers are discarded. Tests do not contact public probe endpoints.
 
 The existing authenticated live daemon's `machineResources.network` is the
 source of truth, retaining the resource connection-epoch check. Network batches
-expire after fifteen minutes; transfer samples after two hours. Heartbeats and
-reconnects do not refresh measurement times. Old hosts/clients omit or ignore
-the optional field. Older inference-throughput facts are ignored; their
-collection and placement use have been removed.
+are fresh for fifteen minutes and retained as `stale: true` up to two hours
+(matching transfer samples); heartbeats and reconnects do not refresh
+measurement times. Old hosts/clients omit or ignore the optional fields. Older
+inference-throughput facts are ignored; their collection and placement use have
+been removed.
 
 The balanced selector includes a network factor in its Pareto/maximin choice.
-For the fixed HTTPS target it multiplies request success fraction by the
-fastest comparable observed tail/loaded RTT divided by that machine's RTT
-(at least five successes are needed for RTT comparison). Unknown is neutral,
-not fabricated zero latency. After balance, network quality precedes quota
-pace; complete, non-short bidirectional bandwidth breaks later ties. This is
-the product's explicit ranking policy, not a standardized Internet quality
-score. CPU/memory pressure, authorization, provider quota and explicit machine
-constraints still apply. Decision evidence and Machine details show the
-measurements, target, sampling uncertainty and timestamps.
+For each endpoint with at least five successes, its score is request success
+fraction times fastest comparable observed p95 RTT divided by that machine's
+p95 RTT. Hub RTT compares across all machines; each harness's provider API RTT
+compares only within that same harness so vendor server geography never biases
+harness choice. When every measured candidate reports `hub`, placement uses the
+bottleneck of Hub and provider API quality; during mixed rollout with older
+daemons, Cloudflare Speed tail/loaded RTT remains included for apples-to-apples
+comparison. Readings older than fifteen minutes decay linearly down to 0.5×
+over the next 45 minutes instead of being dropped to full credit; a candidate
+with no observation (or one older than two hours) receives 0.5 whenever any
+peer is measured, and 1 only when no candidate has network data. After balance,
+network quality precedes quota pace; complete, non-short bidirectional bandwidth
+breaks later ties. This is the product's explicit ranking policy, not a
+standardized Internet quality score. CPU/memory pressure, authorization,
+provider quota and explicit machine constraints still apply. Decision evidence
+and Machine details show the measurements, target, sampling uncertainty and
+timestamps.
 
 Machine details add a compact quality glyph beside each reading: check for
 Good, minus for Fair, warning for Poor, and question mark for Unrated. The
