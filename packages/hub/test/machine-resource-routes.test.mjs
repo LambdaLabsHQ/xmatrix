@@ -61,8 +61,42 @@ test("scheduled maintenance runs once an hour, at its minute", async () => {
   assert.equal(queries.length, 0);
   await maintainMachineResourceHistoryOnSchedule(ENV, Date.parse("2026-10-07T12:07:00Z"), database({}, queries));
   assert.deepEqual(queries.map(query => query.name), ["machine_resource_history_rollup_v2",
-    "machine_resource_history_prune_samples_v2", "machine_resource_history_prune_hours_v2"]);
+    "machine_resource_history_prune_samples_v2", "machine_resource_history_prune_hours_v2", "machine_turn_timing_prune_v1"]);
   // The Hub's database client refuses a query that may answer more than 10000 rows.
   assert.ok(queries.every(query => query.maxRows >= 0 && query.maxRows <= 10_000));
   assert.equal(queries[0].values[0], "2026-10-07T12:07:00.000Z");
+});
+
+test("a Run's turn timing is recorded under the Machine and harness of its registration, not what it claims", async () => {
+  const report = (user, body, registration = { ownerUserId: "owner", machineId: "machine:a", harness: "claude" }) => {
+    const app = new Hono(), queries = [], asked = [];
+    registerMachineResourceRoutes(app, { now: () => NOW, database: database({ machine_turn_timing_record_v1: [{ recorded: 1 }] }, queries),
+      authenticate: async () => user, registration: async (_env, run) => (asked.push(run), registration) });
+    return { queries, asked, response: app.request("/api/agent-runs/turn-timing", { method: "POST",
+      body: typeof body === "string" ? body : JSON.stringify(body) }, ENV) };
+  };
+  const run = { id: "owner", agentRun: { ownerUserId: "owner", channelId: "channel", runId: "channel:1#1", machineId: "machine:claimed" } };
+  const timing = { startedAtMillis: NOW - 60_000, turnMs: 40_000, firstOutputMs: 1_800, toolMs: 9_000, modelRequests: 7,
+    outputTokens: 3_100, model: "model-a", effort: "high" };
+
+  const recorded = report(run, { ...timing, machineId: "machine:other", harness: "codex", ownerUserId: "stranger" });
+  assert.equal((await recorded.response).status, 200);
+  assert.deepEqual(recorded.asked, [run.agentRun]);
+  assert.deepEqual(recorded.queries[0].values, ["owner", "machine:a", "claude", NOW - 60_000, "model-a", "high",
+    40_000, 1_800, 9_000, null, 7, 3_100, 600]);
+
+  // A person's own token reports no turn.
+  const human = report({ id: "owner" }, timing);
+  assert.equal((await human.response).status, 403);
+  // Out of range, from another day, ending in the future, oversized or not JSON: refused before any read.
+  for (const body of [{ ...timing, turnMs: -1 }, { ...timing, startedAtMillis: NOW - 86_400_001 },
+    { ...timing, startedAtMillis: NOW + 300_000 }, { ...timing, model: "m".repeat(2048) }, "{"]) {
+    const refused = report(run, body);
+    assert.equal((await refused.response).status, 400);
+    assert.equal(refused.asked.length + refused.queries.length, 0);
+  }
+  // A Run without a registration has no Machine to record under.
+  const unbound = report(run, timing, null);
+  assert.equal((await unbound.response).status, 404);
+  assert.equal(unbound.queries.length, 0);
 });
