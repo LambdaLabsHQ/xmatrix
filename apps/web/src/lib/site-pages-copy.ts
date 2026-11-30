@@ -29,6 +29,7 @@ export interface DownloadPageCopy {
   windowsBuild: string;
   androidNote: string;
   iosNote: string;
+  chromeNote: string;
   webNote: string;
   webBuild: string;
   desktopNotes: string;
@@ -129,6 +130,7 @@ export const sitePagesCopy: Readonly<Record<SiteLocale, SitePagesCopy>> = {
       windowsBuild: "Installer",
       androidNote: "Phone app",
       iosNote: "iPhone and iPad app",
+      chromeNote: "Browser extension",
       webNote: "Linux and any browser",
       webBuild: "Open",
       desktopNotes: "Desktop release notes",
@@ -224,6 +226,7 @@ export const sitePagesCopy: Readonly<Record<SiteLocale, SitePagesCopy>> = {
       windowsBuild: "安装程序",
       androidNote: "手机应用",
       iosNote: "iPhone 与 iPad 应用",
+      chromeNote: "浏览器扩展",
       webNote: "Linux 及任意浏览器",
       webBuild: "打开",
       desktopNotes: "桌面端版本说明",
@@ -313,6 +316,7 @@ export const sitePagesCopy: Readonly<Record<SiteLocale, SitePagesCopy>> = {
       windowsBuild: "安裝程式",
       androidNote: "手機應用",
       iosNote: "iPhone 與 iPad 應用",
+      chromeNote: "瀏覽器擴充功能",
       webNote: "Linux 與任意瀏覽器",
       webBuild: "開啟",
       desktopNotes: "桌面端版本說明",
@@ -402,6 +406,7 @@ export const sitePagesCopy: Readonly<Record<SiteLocale, SitePagesCopy>> = {
       windowsBuild: "インストーラー",
       androidNote: "モバイルアプリ",
       iosNote: "iPhone・iPad アプリ",
+      chromeNote: "ブラウザ拡張機能",
       webNote: "Linux、その他ブラウザ",
       webBuild: "開く",
       desktopNotes: "デスクトップ版リリースノート",
@@ -491,6 +496,7 @@ export const sitePagesCopy: Readonly<Record<SiteLocale, SitePagesCopy>> = {
       windowsBuild: "설치 파일",
       androidNote: "모바일 앱",
       iosNote: "iPhone·iPad 앱",
+      chromeNote: "브라우저 확장 프로그램",
       webNote: "Linux 및 모든 브라우저",
       webBuild: "열기",
       desktopNotes: "데스크톱 릴리스 노트",
@@ -580,6 +586,7 @@ export const sitePagesCopy: Readonly<Record<SiteLocale, SitePagesCopy>> = {
       windowsBuild: "Instalador",
       androidNote: "App móvil",
       iosNote: "App para iPhone y iPad",
+      chromeNote: "Extensión de navegador",
       webNote: "Linux y cualquier navegador",
       webBuild: "Abrir",
       desktopNotes: "Notas de versión de escritorio",
