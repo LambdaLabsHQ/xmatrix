@@ -17,7 +17,8 @@ pub fn unknown_command_error(cli: &Cli) -> Option<clap::Error> {
     let Some(Commands::External(args)) = &cli.command else {
         return None;
     };
-    let in_run = std::env::var("XMATRIX_RUN_ID").is_ok_and(|run| !run.trim().is_empty());
+    let in_run =
+        xmatrix_cli_core::run_env::var("XMATRIX_RUN_ID").is_ok_and(|run| !run.trim().is_empty());
     unknown_command_error_for(args, in_run)
 }
 

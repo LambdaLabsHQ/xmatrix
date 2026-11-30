@@ -2691,14 +2691,14 @@ fn daemon_run_key(kind: &str, value: &str) -> String {
 
 fn read_initial_message_attachments_from_env()
 -> error::Result<Option<Vec<protocol::ChannelAttachment>>> {
-    if let Ok(path) = std::env::var("XMATRIX_INITIAL_MESSAGE_ATTACHMENTS_FILE") {
+    if let Ok(path) = xmatrix_cli_core::run_env::var("XMATRIX_INITIAL_MESSAGE_ATTACHMENTS_FILE") {
         let text = std::fs::read_to_string(&path)?;
         let attachments = serde_json::from_str::<Vec<protocol::ChannelAttachment>>(&text)?;
         let _ = std::fs::remove_file(path);
         return Ok(Some(attachments));
     }
 
-    if let Ok(json) = std::env::var("XMATRIX_INITIAL_MESSAGE_ATTACHMENTS_JSON") {
+    if let Ok(json) = xmatrix_cli_core::run_env::var("XMATRIX_INITIAL_MESSAGE_ATTACHMENTS_JSON") {
         let attachments = serde_json::from_str::<Vec<protocol::ChannelAttachment>>(&json)?;
         return Ok(Some(attachments));
     }

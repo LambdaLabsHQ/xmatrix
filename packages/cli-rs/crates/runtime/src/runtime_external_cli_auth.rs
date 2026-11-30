@@ -31,9 +31,15 @@ async fn cmd_external_inner(
             )));
         }
     }
+    // A standby slot starts before its Run: bring the harness up, then wait
+    // to be claimed.
+    if xmatrix_cli_core::run_env::awaits_standby_run() && !serve_standby_slot(cmd, cmd_args).await?
+    {
+        return Ok(());
+    }
     // Every Agent Run is a Run of a Space registration, started by the daemon
     // when the Agent is summoned. A hand-started runtime has no Run to join as.
-    if std::env::var("XMATRIX_RUN_ID").map_or(true, |run| run.trim().is_empty()) {
+    if xmatrix_cli_core::run_env::var("XMATRIX_RUN_ID").map_or(true, |run| run.trim().is_empty()) {
         return Err(CliError::Launch(format!(
             "`xmatrix {cmd}` runs only as a daemon-started Agent Run. Add this harness with `xmatrix agent add <harness> --space <space-id>`, then summon it in a Channel with `@<harness>`."
         )));
@@ -68,7 +74,7 @@ async fn cmd_external_inner(
                     .into(),
             )
         })?;
-    let owner_user_id = std::env::var("XMATRIX_OWNER_USER_ID").unwrap_or_default();
+    let owner_user_id = xmatrix_cli_core::run_env::var("XMATRIX_OWNER_USER_ID").unwrap_or_default();
     let relay_url = agent_instance_connection::derive_connection_url_for_owner(
         hub_url,
         &owner_user_id,
@@ -154,18 +160,18 @@ async fn cmd_external_inner(
         "workspaceMachineId": metadata_workspace_machine_id,
         "workspaceCwd": metadata_workspace_cwd,
         "workspaceName": metadata_workspace_name,
-        "runWorktreeBaseRef": std::env::var(run_worktree::RUN_WORKTREE_BASE_REF_ENV).ok(),
-        "runId": std::env::var("XMATRIX_RUN_ID").ok(),
-        "autoJoinChannelId": std::env::var("XMATRIX_AUTO_JOIN_CHANNEL_ID").ok(),
-        "launcherId": std::env::var("XMATRIX_LAUNCHER_ID").ok(),
-        "materializerId": std::env::var("XMATRIX_MATERIALIZER_ID").ok(),
-        "executionKey": std::env::var("XMATRIX_EXECUTION_KEY").ok(),
-        "previousInstanceId": std::env::var("XMATRIX_RESUME_INSTANCE_ID").ok(),
+        "runWorktreeBaseRef": xmatrix_cli_core::run_env::var(run_worktree::RUN_WORKTREE_BASE_REF_ENV).ok(),
+        "runId": xmatrix_cli_core::run_env::var("XMATRIX_RUN_ID").ok(),
+        "autoJoinChannelId": xmatrix_cli_core::run_env::var("XMATRIX_AUTO_JOIN_CHANNEL_ID").ok(),
+        "launcherId": xmatrix_cli_core::run_env::var("XMATRIX_LAUNCHER_ID").ok(),
+        "materializerId": xmatrix_cli_core::run_env::var("XMATRIX_MATERIALIZER_ID").ok(),
+        "executionKey": xmatrix_cli_core::run_env::var("XMATRIX_EXECUTION_KEY").ok(),
+        "previousInstanceId": xmatrix_cli_core::run_env::var("XMATRIX_RESUME_INSTANCE_ID").ok(),
     });
-    if let Ok(preset_id) = std::env::var("XMATRIX_AGENT_PRESET_ID") {
+    if let Ok(preset_id) = xmatrix_cli_core::run_env::var("XMATRIX_AGENT_PRESET_ID") {
         metadata["presetId"] = serde_json::json!(preset_id);
     }
-    if let Ok(backend) = std::env::var("XMATRIX_AGENT_BACKEND") {
+    if let Ok(backend) = xmatrix_cli_core::run_env::var("XMATRIX_AGENT_BACKEND") {
         metadata["backend"] = serde_json::json!(backend);
     }
 
@@ -489,8 +495,8 @@ async fn resolve_local_daemon_auth_token_for_refresh() -> error::Result<Option<S
 
 fn local_daemon_auth_env() -> Option<(String, String)> {
     daemon_broker_binding_from_values(
-        std::env::var(DAEMON_AUTH_URL_ENV).ok().as_deref(),
-        std::env::var(DAEMON_AUTH_CAPABILITY_ENV).ok().as_deref(),
+        xmatrix_cli_core::run_env::var(DAEMON_AUTH_URL_ENV).ok().as_deref(),
+        xmatrix_cli_core::run_env::var(DAEMON_AUTH_CAPABILITY_ENV).ok().as_deref(),
     )
     .or_else(local_daemon_auth_lineage_binding)
 }
@@ -1124,6 +1130,18 @@ async fn run_acp_app_external(config: AcpVendorConfig, run: ExternalRun<'_>) -> 
         .trusted_rules
         .and_then(|channel| acp_trusted_rules_for(auto_join_channel_id.as_deref(), channel));
     let (mut app, initial_presentation) = async {
+        // A standby slot's harness is already past its handshake.
+        if let Some(mut app) = take_standby_acp_session() {
+            let presentation = app
+                .open_session(
+                    cwd,
+                    resume_session_key.as_deref(),
+                    resume_requested && !role_active,
+                    trusted_rules.as_deref(),
+                )
+                .await?;
+            return error::Result::Ok((app, presentation));
+        }
         let mut app = AcpSession::spawn(cmd, cmd_args, cwd, config.clone()).await?;
         let presentation = app
             .initialize(
@@ -1160,7 +1178,7 @@ async fn run_acp_app_external(config: AcpVendorConfig, run: ExternalRun<'_>) -> 
     let mut latest_effort = app.current_effort().and_then(clean_run_effort);
     latest_usage = merge_llm_usage(latest_usage, initial_presentation.usage);
     if let Some(preferred_model_env) = config.preferred_model_env
-        && let Ok(preferred) = std::env::var(preferred_model_env)
+        && let Ok(preferred) = xmatrix_cli_core::run_env::var(preferred_model_env)
     {
         let preferred = preferred.trim();
         if !preferred.is_empty() {
@@ -1283,7 +1301,7 @@ async fn run_acp_app_external(config: AcpVendorConfig, run: ExternalRun<'_>) -> 
             .then(|| run.app.goal_profile())
             .flatten()
             .and_then(|profile| {
-                let raw = std::env::var("XMATRIX_INITIAL_MESSAGE").ok()?;
+                let raw = xmatrix_cli_core::run_env::var("XMATRIX_INITIAL_MESSAGE").ok()?;
                 let passthrough = slash_command_passthrough(&raw, &agent)?;
                 let command = parse_goal_command(passthrough)?;
                 Some((command, profile))
@@ -3101,7 +3119,7 @@ fn generic_acp_spawn_args(
     if !cmd_args.is_empty() {
         return cmd_args.to_vec();
     }
-    if let Ok(raw) = std::env::var("XMATRIX_ACP_ARGS")
+    if let Ok(raw) = xmatrix_cli_core::run_env::var("XMATRIX_ACP_ARGS")
         && let Some(args) = acp_args_from_json(&raw)
     {
         return args;
