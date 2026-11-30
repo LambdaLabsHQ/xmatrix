@@ -14,6 +14,7 @@ sign-in. Whether a provider's app opens is the provider's choice: X's App Store
 app excludes `/i/oauth2/*` from its universal links, so connecting X signs in
 in the sheet. Older mobile builds keep the previous behavior. Web, iOS and
 Android; the Hub is unchanged. Recovery is a CI-validated beta reverting this change.
+
 ## Unreleased: six more actions read their progress from the request itself
 
 Renaming, removing and auto-assigning a Machine, answering an outside app's OAuth request, confirming a Sentry installation and choosing whether to wait out a provider quota each kept a hand-advanced `busy`/`pending` flag and error beside the request they described. Each is now one `useMutation`: whether it is on its way, for which Machine, and how it failed are read from the request. The OAuth and Sentry pages keep their controls off once answered, since the page is leaving. Saving a Machine name now has one path: Enter leaves the field and leaving it saves, so Enter and the blur it causes no longer need a separate in-flight ref. A failed read of the OAuth client, the Sentry setup or the quota offer stays a note of its own.
@@ -23,6 +24,7 @@ Renaming, removing and auto-assigning a Machine, answering an outside app's OAut
 ## Unreleased: eight more actions read their progress from the request itself
 
 The page setting toggle and delete dialog, the Overview's request, waiting and problem rows, the channel transfer queue, the GitHub account list and the machine setup approval each kept a hand-advanced flag and error beside the request they described. Each now reads pending, failure and result from a `useMutation` (fourth batch). No behaviour change is intended. Web only; no schema migration. Recovery is a CI-validated beta reverting this change.
+
 ## Unreleased: functional composer draft algebra, RAII lifetime Scope, and elimination of composer draft mirrors and sticky request state
 
 - **Pure functional draft algebra (`composer-draft-algebra.ts`) & reactive Atom (`composer-draft-atom.ts`)**: Replaced the shell's four-way composer draft mirror (`draft`, `draftRef`, `composerDraftSeedRevision`, `localDraft`, `syncComposerDraftSeed`), sticky one-shot request state (`mentionInsertRequest`, `composerAutoFocusRequest`, `handled*Ref`), and global channel-less reply/quote refs with deep-readonly immutable `ComposerDraft` / `DraftBook` values updated through pure composable `Draft → Draft` functions lifted over the single `overChannel` lens combinator and projected into `<Composer>` via per-channel `useSyncExternalStore`. Lifecycle events (mount, unmount, channel switch, view switch) no longer mutate draft state.
