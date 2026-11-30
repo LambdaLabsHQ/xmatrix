@@ -905,7 +905,8 @@ export class PostgresMachineControlRepository {
         "machine_activation_invalid", 400, "payload.adoptedRuns is invalid"); })();
     if (evidence.length !== input.adoptedRunIds.length || evidence.length > MACHINE_ACTIVATION_RUN_LIMIT ||
         evidence.some((row) => !input.adoptedRunIds.includes(text(row.runId, "adoptedRuns.runId", 200)) ||
-          !fullDigest(row.adoptionKeyHash) || !fullDigest(row.executableSha256) ||
+          !fullDigest(row.adoptionKeyHash) ||
+          (row.executableSha256 != null && !fullDigest(row.executableSha256)) ||
           typeof row.wrapperNonce !== "string" || row.wrapperNonce.length < 32 ||
           typeof row.processBirthId !== "string" || !/^\d{1,20}$/u.test(row.processBirthId))) {
       throw new MachineControlError("machine_activation_run_evidence_conflict", 409,
@@ -933,7 +934,7 @@ export class PostgresMachineControlRepository {
       const bound = continuity && typeof continuity === "object" && !Array.isArray(continuity)
         ? continuity as Record<string, unknown> : {};
       if (["adoptionKeyHash", "wrapperNonce", "processBirthId", "executableSha256"]
-        .some((field) => bound[field] !== row[field])) throw new MachineControlError(
+        .some((field) => (bound[field] ?? undefined) !== (row[field] ?? undefined))) throw new MachineControlError(
         "machine_activation_run_evidence_conflict", 409,
         "Run challenge evidence does not match its Hub execution binding");
     }
