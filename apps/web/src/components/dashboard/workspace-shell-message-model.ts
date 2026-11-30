@@ -34,6 +34,8 @@ import type { SentUpload } from "./sent-upload";
 export type ComposerSendSnapshot = {
   body: string;
   invocationSelections?: AgentInvocationSelections;
+  /** False when the author explicitly declined auto-start in the composer. */
+  launch?: boolean;
   attachments: ChannelAttachment[];
   /** Files still uploading when Send was pressed; the message is appended once they land. */
   uploads?: SentUpload[];
