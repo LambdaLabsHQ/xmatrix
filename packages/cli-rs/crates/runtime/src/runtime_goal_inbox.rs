@@ -226,10 +226,9 @@ fn private_truncating_file(path: &Path) -> std::io::Result<std::fs::File> {
         .open(path)
 }
 
-/// How often the wrapper looks for a goal the model queued for itself. The
-/// command is issued mid-turn and cannot apply before the turn ends anyway, so
-/// this only has to be fast relative to a turn.
-const GOAL_INBOX_POLL_INTERVAL: Duration = Duration::from_millis(750);
+/// How often the wrapper looks for a goal the model queued for itself. Steering
+/// ACP runtimes apply queued goals mid-turn, so keep the poll responsive.
+const GOAL_INBOX_POLL_INTERVAL: Duration = Duration::from_millis(300);
 
 /// The canonical slash command for one queued record, so the wrapper reuses the
 /// same `/goal` parsing and per-runtime rewriting that a channel-sent command

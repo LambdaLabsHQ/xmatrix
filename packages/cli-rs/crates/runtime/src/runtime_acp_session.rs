@@ -77,6 +77,7 @@ impl AcpSession {
             subagent_wakeup_grace: ACP_SUBAGENT_WAKEUP_GRACE,
             inbox_closed: false,
             steered_prompts: AcpSteeredPrompts::default(),
+            shared_goal: AcpSharedGoalState::default(),
         })
     }
 
@@ -120,6 +121,10 @@ impl AcpSession {
         self.goal_profile()
             .map(AcpGoalProfile::capabilities)
             .unwrap_or_default()
+    }
+
+    fn sync_shared_goal_profile(&self) {
+        self.shared_goal.set_profile(self.goal_profile());
     }
 
     fn poll_goal_transcript(&mut self) -> Option<protocol::AgentGoalStatus> {
@@ -224,6 +229,7 @@ impl AcpSession {
     }
 
     fn interrupter(&self) -> error::Result<AcpInterrupter> {
+        self.sync_shared_goal_profile();
         Ok(AcpInterrupter {
             write: self.write.clone(),
             questions: self.questions.clone(),
@@ -231,6 +237,8 @@ impl AcpSession {
                 .config
                 .steers_mid_turn
                 .then(|| self.steered_prompts.clone()),
+            shared_goal: self.shared_goal.clone(),
+            goal_turn_input: self.config.goal_turn_input,
             session_id: self.session_id.clone().ok_or_else(|| {
                 CliError::Launch(format!(
                     "{} agent session not initialized",
@@ -275,6 +283,7 @@ impl AcpSession {
             self.config
                 .presentation_adapter
                 .observe_acp(&message, &mut self.presentation);
+            self.sync_shared_goal_profile();
             if acp_handle_server_request(self, &message)
                 .await
                 .map_err(|err| AcpRequestError {
@@ -539,12 +548,51 @@ impl AcpSession {
             })?;
         save_acp_resume_session_id(&resume_namespace, resume_session_key, Some(&session_id))?;
         self.session_id = Some(session_id);
+        self.observe_post_open_commands(ACP_POST_OPEN_COMMANDS_WAIT)
+            .await;
+        self.sync_shared_goal_profile();
         if self.presentation.session_resumed
             && let Some(goal) = self.poll_goal_transcript()
         {
             self.loaded_goal = Some(goal);
         }
         Ok(self.presentation_snapshot(&[]))
+    }
+
+    /// ACP agents (including Antigravity, OpenCode, and Kilo) commonly emit the
+    /// session's initial `available_commands_update` notification right after
+    /// answering `session/new` or `session/load`. Wait briefly so startup
+    /// presentation, `goal.*` capabilities, `supports_self_goal` bootstrap, and
+    /// an initial `/goal` summon observe it without blocking agents that never
+    /// send one.
+    async fn observe_post_open_commands(&mut self, window: Duration) {
+        if self.presentation.commands_reported || self.inbox_closed {
+            return;
+        }
+        let deadline = Instant::now() + window;
+        while !self.presentation.commands_reported {
+            match tokio::time::timeout_at(deadline.into(), self.inbox.recv()).await {
+                Ok(Some(message)) => {
+                    self.config
+                        .presentation_adapter
+                        .observe_acp(&message, &mut self.presentation);
+                    let is_commands_update = message.get("method").and_then(Value::as_str)
+                        == Some("session/update")
+                        && message
+                            .pointer("/params/update/sessionUpdate")
+                            .and_then(Value::as_str)
+                            == Some("available_commands_update");
+                    if !is_commands_update {
+                        let _ = self.inbox.defer(message);
+                    }
+                }
+                Ok(None) => {
+                    self.inbox_closed = true;
+                    break;
+                }
+                Err(_) => break,
+            }
+        }
     }
 
     async fn set_model(&mut self, model_id: &str) -> error::Result<String> {
@@ -874,6 +922,10 @@ impl AcpSession {
             },
         });
         self.steered_prompts.clear();
+        let shared_goal = self.shared_goal.clone();
+        shared_goal.set_profile(self.goal_profile());
+        shared_goal.set_current_goal(self.current_goal.clone());
+        shared_goal.clear_pending_steered();
         self.write_message(&request).await?;
         crate::runtime_wake_metrics::record_acp_prompt_sent();
         // Whether this turn's own prompt has answered; a prompt joined to the
@@ -883,8 +935,22 @@ impl AcpSession {
         let mut output = String::new();
         let mut latest_usage = self.presentation.usage.clone();
         let mut latest_model = self.presentation.model.clone();
+        let mut active_goal_command: Option<GoalCommand> = goal_command.cloned();
         let mut latest_goal: Option<protocol::AgentGoalStatus> = None;
         let mut published_goal: Option<protocol::AgentGoalStatus> = self.current_goal.clone();
+        let absorb_steered_goals = |active_goal_command: &mut Option<GoalCommand>,
+                                        latest_goal: &mut Option<protocol::AgentGoalStatus>,
+                                        published_goal: &mut Option<protocol::AgentGoalStatus>| {
+            for (command, optimistic) in shared_goal.drain_steered_updates() {
+                *active_goal_command = Some(command);
+                if let Some(next_goal) = optimistic {
+                    *latest_goal = Some(next_goal.clone());
+                    let wire_goal =
+                        (!goal_status_represents_absence(&next_goal)).then_some(next_goal);
+                    *published_goal = wire_goal;
+                }
+            }
+        };
         let publish_live_goal = |next_goal: protocol::AgentGoalStatus,
                                      latest_goal: &mut Option<protocol::AgentGoalStatus>,
                                      published_goal: &mut Option<protocol::AgentGoalStatus>| {
@@ -898,6 +964,7 @@ impl AcpSession {
             *latest_goal = Some(next_goal.clone());
             let wire_goal = (!goal_status_represents_absence(&next_goal)).then_some(next_goal);
             *published_goal = wire_goal.clone();
+            shared_goal.set_current_goal(wire_goal.clone());
             if changed {
                 publish_bound_goal_state(wire_goal.as_ref());
                 if let Some(relay) = trace_relay {
@@ -967,6 +1034,12 @@ impl AcpSession {
                     message
                 }
                 Ok(None) => {
+                    absorb_steered_goals(
+                        &mut active_goal_command,
+                        &mut latest_goal,
+                        &mut published_goal,
+                    );
+                    self.current_goal = published_goal.clone();
                     self.inbox_closed = true;
                     self.clear_background_tasks();
                     report_runtime_waiting(trace_relay, runtime_state, None);
@@ -995,6 +1068,12 @@ impl AcpSession {
                     continue;
                 }
                 Err(_) => {
+                    absorb_steered_goals(
+                        &mut active_goal_command,
+                        &mut latest_goal,
+                        &mut published_goal,
+                    );
+                    self.current_goal = published_goal.clone();
                     let error = format!(
                         "{} ACP turn timed out after {}s without agent events",
                         display_name,
@@ -1018,10 +1097,16 @@ impl AcpSession {
                 }
             };
             let received = (Instant::now(), unix_millis_now());
+            absorb_steered_goals(
+                &mut active_goal_command,
+                &mut latest_goal,
+                &mut published_goal,
+            );
 
             self.config
                 .presentation_adapter
                 .observe_acp(&message, &mut self.presentation);
+            self.sync_shared_goal_profile();
             if let Some(relay) = trace_relay
                 && relay.set_goal_capabilities(self.goal_capabilities())
             {
@@ -1124,8 +1209,11 @@ impl AcpSession {
                 if let Some(goal) = self.poll_goal_transcript() {
                     publish_live_goal(goal, &mut latest_goal, &mut published_goal);
                 }
-                let text_goal =
-                    self.observe_goal_from_text(&output, goal_command, published_goal.as_ref());
+                let text_goal = self.observe_goal_from_text(
+                    &output,
+                    active_goal_command.as_ref(),
+                    published_goal.as_ref(),
+                );
                 if let Some(goal) = text_goal {
                     let supersedes_active = latest_goal.is_none()
                         || (latest_goal.as_ref().is_some_and(|g| g.active == Some(true))
@@ -1136,10 +1224,15 @@ impl AcpSession {
                 }
                 // Optimistic local goal state when we issued a control slash and
                 // the harness didn't emit a structured goal update or marker.
-                if latest_goal.is_none() {
+                let needs_control_fallback = latest_goal.is_none()
+                    || (matches!(
+                        active_goal_command,
+                        Some(GoalCommand::Clear | GoalCommand::Pause)
+                    ) && latest_goal.as_ref().is_some_and(|g| g.active == Some(true)));
+                if needs_control_fallback {
                     let current_objective =
                         published_goal.as_ref().and_then(|g| g.objective.clone());
-                    let optimistic = match goal_command {
+                    let optimistic = match active_goal_command.as_ref() {
                         Some(GoalCommand::Set { objective })
                         | Some(GoalCommand::Replace { objective }) => {
                             Some(acp_goal_status_record(true, Some(objective.clone()), "active"))
@@ -1160,6 +1253,7 @@ impl AcpSession {
                     }
                 }
                 self.current_goal = published_goal;
+                shared_goal.set_current_goal(self.current_goal.clone());
                 if cancellation_detail.is_none()
                     && incomplete_detail.is_none()
                     && self.config.supports_background_tasks
@@ -1246,7 +1340,7 @@ impl AcpSession {
                         .and_then(Value::as_str)
                     {
                         output.push_str(delta);
-                        let goal_in_flight = goal_command.is_some()
+                        let goal_in_flight = active_goal_command.is_some()
                             || published_goal
                                 .as_ref()
                                 .is_some_and(|goal| goal.active == Some(true));
@@ -1390,6 +1484,11 @@ fn acp_plan_payload(update: &Value) -> Value {
         },
     })
 }
+
+/// Bounded window after `session/new` or `session/load` returns to observe the
+/// initial `available_commands_update` notification that ACP agents (such as
+/// Antigravity, OpenCode, and Kilo) send right after opening a session.
+const ACP_POST_OPEN_COMMANDS_WAIT: Duration = Duration::from_millis(120);
 
 /// Quiet window after a reactive wakeup's final `usage_update` before settling
 /// back to `idle` (or remaining background waits). Tool calls arrive within

@@ -662,6 +662,27 @@ function handleAcp(message) {
           },
         ],
       });
+      if (provider === "acp-steer-goal") {
+        // Mirror Antigravity (`agy acp`), which emits `available_commands_update`
+        // ~20ms after answering `session/new`.
+        setTimeout(() => send({
+          jsonrpc: "2.0",
+          method: "session/update",
+          params: {
+            sessionId: "acp-fixture-session",
+            update: {
+              sessionUpdate: "available_commands_update",
+              availableCommands: [
+                {
+                  name: "goal",
+                  description: "Run agent in persistent goal mode",
+                  input: { hint: "<objective>" },
+                },
+              ],
+            },
+          },
+        }), 25);
+      }
       break;
     case "session/load":
       response(message, { sessionId: "acp-fixture-session" });
@@ -673,7 +694,7 @@ function handleAcp(message) {
       }
       // Antigravity joins a prompt sent mid-turn to the running turn: the
       // earlier prompt answers end_turn at once and the work carries on.
-      if (provider === "acp-steer") {
+      if (provider === "acp-steer" || provider === "acp-steer-goal") {
         const chunk = (text) => send({ jsonrpc: "2.0", method: "session/update", params: {
           sessionId: "acp-fixture-session",
           update: { sessionUpdate: "agent_message_chunk", content: { type: "text", text } } } });
@@ -684,7 +705,12 @@ function handleAcp(message) {
         }
         response({ id: acpState.steerFirstId }, { stopReason: "end_turn" });
         const joined = message.params.prompt.map((block) => block.text ?? "").join("");
-        chunk(`joined:${joined.includes("PINEAPPLE") ? "PINEAPPLE" : "missing"}`);
+        if (provider === "acp-steer-goal") {
+          const sentinel = joined.includes("FINISH_NOW") ? " <!-- GOAL_COMPLETE -->" : "";
+          chunk(`joined:${joined}${sentinel}`);
+        } else {
+          chunk(`joined:${joined.includes("PINEAPPLE") ? "PINEAPPLE" : "missing"}`);
+        }
         setTimeout(() => response(message, { stopReason: "end_turn",
           usage: { inputTokens: 5, outputTokens: 3, totalTokens: 8 } }), 50);
         break;
@@ -755,6 +781,7 @@ const handlers = {
   "acp-browser-login": handleAcp,
   "acp-live-canary": handleAcp,
   "acp-steer": handleAcp,
+  "acp-steer-goal": handleAcp,
 };
 
 if (!handlers[provider]) {
