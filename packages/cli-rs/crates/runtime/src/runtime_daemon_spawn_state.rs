@@ -195,7 +195,7 @@ fn daemon_run_registry_path() -> PathBuf {
 /// no Runs to rehydrate.
 fn daemon_run_state_root() -> PathBuf {
     #[cfg(test)]
-    if std::env::var_os("XMATRIX_CONFIG_DIR").is_none()
+    if xmatrix_cli_core::run_env::var_os("XMATRIX_CONFIG_DIR").is_none()
         && config::active_profile_context().is_none()
     {
         static ROOT: std::sync::OnceLock<PathBuf> = std::sync::OnceLock::new();

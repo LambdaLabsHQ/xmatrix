@@ -787,7 +787,7 @@ pub fn agent_spawn_path(profile_path: Option<&str>) -> Option<std::ffi::OsString
     let mut paths = Vec::new();
     let base_path = profile_path
         .map(std::ffi::OsString::from)
-        .or_else(|| std::env::var_os("PATH"));
+        .or_else(|| xmatrix_cli_core::run_env::var_os("PATH"));
 
     if let Some(base_path) = base_path {
         for path in std::env::split_paths(&base_path) {
@@ -839,7 +839,7 @@ pub fn apply_agent_cli_binary(command: &mut std::process::Command, daemon_cli: &
         .get_envs()
         .find(|(key, _)| *key == "PATH")
         .and_then(|(_, value)| value.map(std::ffi::OsString::from))
-        .or_else(|| std::env::var_os("PATH"));
+        .or_else(|| xmatrix_cli_core::run_env::var_os("PATH"));
     if let Some(path) = agent_path_with_cli_first(daemon_cli, base_path.as_deref()) {
         command.env("PATH", path);
     }

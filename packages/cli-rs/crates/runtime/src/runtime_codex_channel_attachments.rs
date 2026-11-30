@@ -73,7 +73,7 @@ fn seed_attachment_download_bindings(
     attachments: &[protocol::ChannelAttachment],
 ) {
     // Birth / auto-join channel is always in-scope for product-media on this run.
-    if let Ok(auto_join) = std::env::var("XMATRIX_AUTO_JOIN_CHANNEL_ID") {
+    if let Ok(auto_join) = xmatrix_cli_core::run_env::var("XMATRIX_AUTO_JOIN_CHANNEL_ID") {
         relay.allow_attachment_download_channel(auto_join.trim());
     }
     // Hub-issued attachment coordinates (including thread-root images whose

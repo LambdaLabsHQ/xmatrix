@@ -233,7 +233,7 @@ pub fn scoped_or_env_capability() -> Option<String> {
     {
         return Some(capability);
     }
-    std::env::var(GIT_CREDENTIAL_CAPABILITY_ENV)
+    crate::run_env::var(GIT_CREDENTIAL_CAPABILITY_ENV)
         .ok()
         .map(|value| value.trim().to_string())
         .filter(|value| !value.is_empty())
@@ -276,7 +276,7 @@ struct RepositoryTokenResponse {
 /// this repository. Git then falls back to its own credential machinery, which
 /// is the same behaviour as having no helper installed.
 pub async fn request_repository_token(repository: &str) -> Result<Option<String>> {
-    let Some(capability) = std::env::var(GIT_CREDENTIAL_CAPABILITY_ENV)
+    let Some(capability) = crate::run_env::var(GIT_CREDENTIAL_CAPABILITY_ENV)
         .ok()
         .map(|value| value.trim().to_string())
         .filter(|value| !value.is_empty())
@@ -293,7 +293,7 @@ pub async fn request_repository_token(repository: &str) -> Result<Option<String>
 /// existing auth broker is handed to agents. The machine-wide state file is the
 /// fallback for callers inside the daemon itself.
 async fn broker_url_for_git_credentials() -> Result<Option<String>> {
-    if let Ok(url) = std::env::var(DAEMON_AUTH_URL_ENV)
+    if let Ok(url) = crate::run_env::var(DAEMON_AUTH_URL_ENV)
         && !url.trim().is_empty()
     {
         return Ok(Some(url.trim().to_string()));

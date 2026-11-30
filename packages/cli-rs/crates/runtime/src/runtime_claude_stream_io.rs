@@ -205,55 +205,48 @@ pub(crate) struct ClaudeSessionState {
     pub(crate) model_state: Arc<ClaudeSessionControls>,
 }
 
-pub(crate) fn start_claude_stream_process(
-    launch: ClaudeStreamLaunch<'_>,
-    shared: ClaudeStreamShared,
-) -> error::Result<ClaudeStreamProcess> {
-    let ClaudeStreamLaunch {
-        cmd,
-        cmd_args,
-        cwd,
-        resume_id,
-        model,
-        effort,
-    } = launch;
-    let ClaudeStreamShared {
-        relay,
-        agent,
-        active,
-        alive,
-        last_activity,
-        session,
-        probe_stdin,
-        watchdog_timings,
-        runtime_state,
-    } = shared;
+/// A Claude stream process before anything reads it: what a standby slot
+/// starts ahead of its Run, and what every launch starts first.
+pub(crate) struct ClaudeStreamChild {
+    /// The exact command line, so a launch takes a prestarted process only if
+    /// it would have started the very same one.
+    spawn_line: (String, Vec<String>),
+    cwd: Option<String>,
+    process_tree: process_tree::ProcessTreeGuard,
+    child: tokio::process::Child,
+    stdin: ChildStdin,
+    stdout: tokio::process::ChildStdout,
+    stderr: tokio::process::ChildStderr,
+}
+
+/// The command line `launch` starts Claude with.
+fn claude_stream_spawn_line(launch: &ClaudeStreamLaunch<'_>) -> (String, Vec<String>) {
     // A daemon-spawned wrapper can carry a launcher id (for example
     // `cmd:claude_code`) which is identity/lineage metadata, not an executable
     // name. The daemon separately records the Profile's reviewed runtime in
     // XMATRIX_SPAWN_RUNTIME; keep that value authoritative when the wrapper
     // starts Claude's child stream.
-    let expected_runtime = std::env::var("XMATRIX_SPAWN_RUNTIME").ok();
-    let runtime_cmd = claude_stream_runtime_command(cmd, expected_runtime.as_deref());
-    let (spawn_cmd, mut spawn_args) = shell_wrap(runtime_cmd, cmd_args);
+    let expected_runtime = xmatrix_cli_core::run_env::var("XMATRIX_SPAWN_RUNTIME").ok();
+    let runtime_cmd = claude_stream_runtime_command(launch.cmd, expected_runtime.as_deref());
+    let (spawn_cmd, mut spawn_args) = shell_wrap(runtime_cmd, launch.cmd_args);
     let role_system_prompt = trusted_role_system_prompt_from_env();
     spawn_args.extend(claude_stream_extra_args(
-        resume_id,
-        model,
-        effort,
+        launch.resume_id,
+        launch.model,
+        launch.effort,
         role_system_prompt.as_deref(),
     ));
+    (spawn_cmd, spawn_args)
+}
 
-    // Advance past restored history before the provider can append this
-    // process's first assistant record. Priming on init would race a buffered
-    // stdout stream and discard the first turn's actual effort.
-    let mut effort_transcript =
-        crate::runtime_agent_goal_status::ClaudeTranscriptWatcher::new(cwd, None);
-    effort_transcript.poll(resume_id);
+/// Start the Claude process `launch` describes, with nothing reading it yet.
+pub(crate) fn spawn_claude_stream_child(
+    launch: &ClaudeStreamLaunch<'_>,
+) -> error::Result<ClaudeStreamChild> {
+    let (spawn_cmd, spawn_args) = claude_stream_spawn_line(launch);
     let mut command = tokio::process::Command::new(&spawn_cmd);
-    let presentation_pending = crate::write_current_run_presentation_pending(true);
     apply_windows_utf8_env_tokio(&mut command)?;
-    if let Some(dir) = cwd {
+    if let Some(dir) = launch.cwd {
         command.current_dir(dir);
     }
     // Set after the sandbox env rebuild so nested `xmatrix goal` calls from the
@@ -265,6 +258,7 @@ pub(crate) fn start_claude_stream_process(
     {
         command.env(crate::GOAL_INBOX_ENV, inbox);
     }
+    crate::apply_standby_run_env_endpoint(&mut command);
     label_claude_entrypoint(&mut command);
     command
         .args(&spawn_args)
@@ -273,7 +267,6 @@ pub(crate) fn start_claude_stream_process(
         .stderr(Stdio::piped());
     process_tree::configure_tokio_process_tree(&mut command);
     let mut child = command.spawn().map_err(|err| {
-        crate::write_current_run_presentation_pending(false);
         CliError::Launch(format!(
             "Failed to start Claude stream process '{}': {err}",
             spawn_cmd
@@ -297,6 +290,56 @@ pub(crate) fn start_claude_stream_process(
         .stderr
         .take()
         .ok_or_else(|| CliError::Launch("Claude stream stderr unavailable".to_string()))?;
+    Ok(ClaudeStreamChild {
+        spawn_line: (spawn_cmd, spawn_args),
+        cwd: launch.cwd.map(str::to_string),
+        process_tree,
+        child,
+        stdin,
+        stdout,
+        stderr,
+    })
+}
+
+pub(crate) fn start_claude_stream_process(
+    launch: ClaudeStreamLaunch<'_>,
+    shared: ClaudeStreamShared,
+) -> error::Result<ClaudeStreamProcess> {
+    // A standby slot's Claude serves this launch when it was started exactly
+    // as this launch would start it.
+    let prestarted = crate::take_standby_claude_stream().filter(|prestarted| {
+        prestarted.spawn_line == claude_stream_spawn_line(&launch)
+            && prestarted.cwd.as_deref() == launch.cwd
+    });
+    let ClaudeStreamChild {
+        process_tree,
+        child,
+        stdin,
+        stdout,
+        stderr,
+        ..
+    } = match prestarted {
+        Some(prestarted) => prestarted,
+        None => spawn_claude_stream_child(&launch)?,
+    };
+    let ClaudeStreamShared {
+        relay,
+        agent,
+        active,
+        alive,
+        last_activity,
+        session,
+        probe_stdin,
+        watchdog_timings,
+        runtime_state,
+    } = shared;
+    // Advance past restored history before the provider can append this
+    // process's first assistant record. Priming on init would race a buffered
+    // stdout stream and discard the first turn's actual effort.
+    let mut effort_transcript =
+        crate::runtime_agent_goal_status::ClaudeTranscriptWatcher::new(launch.cwd, None);
+    effort_transcript.poll(launch.resume_id);
+    let presentation_pending = crate::write_current_run_presentation_pending(true);
 
     // Drain stderr so the pipe never fills (which would back-pressure and stall
     // the child); surface non-empty lines for diagnostics.
@@ -891,7 +934,9 @@ pub(crate) async fn claude_stream_reader(
                     send_presence(
                         &relay,
                         Some("busy"),
-                        PresencePatch::default().goal_patch(None).runtime_state(None),
+                        PresencePatch::default()
+                            .goal_patch(None)
+                            .runtime_state(None),
                     );
                 }
             }

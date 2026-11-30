@@ -15,7 +15,7 @@ mod tests {
     fn default_pool_root_tracks_the_local_config_root() {
         let _guard = crate::test_process_env_lock();
         let config_root = unique_temp("cfg");
-        let previous = std::env::var_os("XMATRIX_CONFIG_DIR");
+        let previous = xmatrix_cli_core::run_env::var_os("XMATRIX_CONFIG_DIR");
         // This test owns the crate's process-wide env lock.
         unsafe { std::env::set_var("XMATRIX_CONFIG_DIR", &config_root) };
         let pool_root = default_repo_pools_root().expect("pool root");

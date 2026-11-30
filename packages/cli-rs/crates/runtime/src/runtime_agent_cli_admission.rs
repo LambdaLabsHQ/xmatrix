@@ -2,8 +2,8 @@
 /// Reading/creating the Human registry here both violates isolation and fails
 /// under Seatbelt. The wrapper/daemon still use normal registry admission.
 fn admit_agent_cli_hub(cli: &Cli) -> error::Result<String> {
-    let inherited = std::env::var("XMATRIX_HUB_URL").ok();
-    let pinned = std::env::var("XMATRIX_RUN_PROFILE_ID").ok();
+    let inherited = xmatrix_cli_core::run_env::var("XMATRIX_HUB_URL").ok();
+    let pinned = xmatrix_cli_core::run_env::var("XMATRIX_RUN_PROFILE_ID").ok();
     let hub = validate_agent_cli_target(
         inherited.as_deref(),
         pinned.as_deref(),

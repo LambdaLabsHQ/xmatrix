@@ -9,7 +9,7 @@ use crate::protocol::{AuthUser, DEFAULT_HUB_URL, normalize_hub_url};
 
 /// A configured text value, with surrounding whitespace removed and blanks absent.
 pub fn non_empty_env(name: &str) -> Option<String> {
-    std::env::var(name)
+    crate::run_env::var(name)
         .ok()
         .map(|value| value.trim().to_string())
         .filter(|value| !value.is_empty())
@@ -150,7 +150,7 @@ pub fn load_config_sync() -> CliConfig {
 
 pub fn quota_probes_disabled() -> bool {
     let config = load_config_sync();
-    quota_probes_disabled_with(&config, |key| std::env::var(key).ok())
+    quota_probes_disabled_with(&config, |key| crate::run_env::var(key).ok())
 }
 
 pub async fn set_quota_probes_enabled(enabled: bool) -> Result<()> {
@@ -166,7 +166,7 @@ pub async fn set_telemetry_enabled(enabled: bool) -> Result<()> {
 }
 
 pub fn config_dir() -> PathBuf {
-    if let Ok(dir) = std::env::var("XMATRIX_CONFIG_DIR") {
+    if let Ok(dir) = crate::run_env::var("XMATRIX_CONFIG_DIR") {
         let trimmed = dir.trim();
         if !trimmed.is_empty() {
             return PathBuf::from(trimmed);
@@ -341,7 +341,7 @@ where
 
 /// The configured location for local Run logs and registry sidecars.
 pub fn daemon_run_log_dir() -> PathBuf {
-    std::env::var("XMATRIX_RUN_LOG_DIR")
+    crate::run_env::var("XMATRIX_RUN_LOG_DIR")
         .ok()
         .map(|value| value.trim().to_string())
         .filter(|value| !value.is_empty())
@@ -450,7 +450,7 @@ pub fn write_json_atomically(
 /// `--resume <id>` against the transcript directory for the *current* working
 /// directory, so this is how we verify a resume session belongs to a given cwd.
 pub fn claude_projects_dir() -> Option<PathBuf> {
-    if let Ok(dir) = std::env::var("CLAUDE_CONFIG_DIR") {
+    if let Ok(dir) = crate::run_env::var("CLAUDE_CONFIG_DIR") {
         let trimmed = dir.trim();
         if !trimmed.is_empty() {
             return Some(PathBuf::from(trimmed).join("projects"));
@@ -926,7 +926,7 @@ fn wsl_distro_name() -> Option<String> {
     }
     // A service started without WSL's environment still resolves its
     // distribution through `wslpath`, so both paths name the same Machine.
-    std::env::var("WSL_DISTRO_NAME")
+    crate::run_env::var("WSL_DISTRO_NAME")
         .ok()
         .map(|name| name.trim().to_string())
         .filter(|name| !name.is_empty())

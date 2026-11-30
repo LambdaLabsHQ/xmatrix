@@ -411,7 +411,7 @@ async fn space_or_run_space(
     if let Some(space_id) = space_id.filter(|value| !value.trim().is_empty()) {
         return xmatrix_cli_core::space_ref::resolve_space_ref(hub_url, token, &space_id).await;
     }
-    let Some(conversation) = std::env::var("XMATRIX_AUTO_JOIN_CHANNEL_ID")
+    let Some(conversation) = xmatrix_cli_core::run_env::var("XMATRIX_AUTO_JOIN_CHANNEL_ID")
         .ok()
         .filter(|value| !value.trim().is_empty())
     else {
@@ -1247,7 +1247,7 @@ fn uploaded_attachment_bindings(uploaded: &[UploadedMessageAttachment]) -> Vec<s
 
 pub fn agent_sender_env_value(names: &[&str]) -> Option<String> {
     names.iter().find_map(|name| {
-        std::env::var(name)
+        xmatrix_cli_core::run_env::var(name)
             .ok()
             .map(|value| value.trim().to_string())
             .filter(|value| !value.is_empty())
@@ -2582,8 +2582,8 @@ async fn daemon_cached_channel_history(
     Vec<wire_compat::WireRepair>,
     usize,
 )> {
-    let url = std::env::var(DAEMON_REQUEST_URL_ENV).ok()?;
-    let capability = std::env::var(DAEMON_REQUEST_CAPABILITY_ENV).ok()?;
+    let url = xmatrix_cli_core::run_env::var(DAEMON_REQUEST_URL_ENV).ok()?;
+    let capability = xmatrix_cli_core::run_env::var(DAEMON_REQUEST_CAPABILITY_ENV).ok()?;
     let url = url.trim();
     let capability = capability.trim();
     if url.is_empty() || capability.is_empty() {
@@ -3786,7 +3786,7 @@ mod tests {
         ];
         let previous = env_names
             .iter()
-            .map(|name| (*name, std::env::var_os(name)))
+            .map(|name| (*name, xmatrix_cli_core::run_env::var_os(name)))
             .collect::<Vec<_>>();
         unsafe {
             for name in env_names {
@@ -4365,7 +4365,7 @@ mod tests {
         let _ = rustls::crypto::ring::default_provider().install_default();
         let cache_root =
             std::env::temp_dir().join(format!("xmatrix-history-parallel-{}", uuid::Uuid::new_v4()));
-        let previous_config = std::env::var_os("XMATRIX_CONFIG_DIR");
+        let previous_config = xmatrix_cli_core::run_env::var_os("XMATRIX_CONFIG_DIR");
         unsafe {
             std::env::set_var("XMATRIX_CONFIG_DIR", &cache_root);
         }

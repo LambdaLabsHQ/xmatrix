@@ -22,7 +22,7 @@ async fn run_codex_app_external(run: ExternalRun<'_>) -> error::Result<()> {
     let resume_session_key = non_empty_env("XMATRIX_RESUME_SESSION_KEY");
     let resume_requested = env_flag("XMATRIX_RESUME_REQUESTED");
     let runtime_state = AgentRuntimeStateTracker::for_current_run("codex_app_server");
-    let mut latest_model: Option<String> = std::env::var("OPENAI_MODEL")
+    let mut latest_model: Option<String> = xmatrix_cli_core::run_env::var("OPENAI_MODEL")
         .ok()
         .and_then(|value| clean_run_model(&value))
         .or_else(codex_default_model);

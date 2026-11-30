@@ -316,7 +316,7 @@ fn recorder() -> Option<&'static Mutex<Recorder>> {
             if cfg!(test) {
                 return None;
             }
-            std::env::var_os("XMATRIX_RUN_STATUS_FILE")?;
+            xmatrix_cli_core::run_env::var_os("XMATRIX_RUN_STATUS_FILE")?;
             Some(Mutex::new(Recorder::default()))
         })
         .as_ref()

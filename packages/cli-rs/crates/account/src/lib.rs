@@ -72,7 +72,7 @@ pub async fn cmd_login(
         println!("  Saved for this Hub without changing the active daemon environment");
         return Ok(());
     }
-    if std::env::var("XMATRIX_SKIP_DAEMON_AUTOSTART")
+    if xmatrix_cli_core::run_env::var("XMATRIX_SKIP_DAEMON_AUTOSTART")
         .ok()
         .as_deref()
         == Some("1")
@@ -402,7 +402,7 @@ pub async fn cmd_list(hub_url: &str, token: &str, json_output: bool) -> error::R
 }
 
 fn current_channel_id() -> Option<String> {
-    std::env::var("XMATRIX_AUTO_JOIN_CHANNEL_ID")
+    xmatrix_cli_core::run_env::var("XMATRIX_AUTO_JOIN_CHANNEL_ID")
         .ok()
         .map(|value| value.trim().to_string())
         .filter(|value| !value.is_empty())

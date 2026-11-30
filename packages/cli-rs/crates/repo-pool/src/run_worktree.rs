@@ -133,7 +133,7 @@ enum BaseRefFreshness {
 pub fn run_worktree_spawn_enabled(marker: bool) -> bool {
     spawn_enabled_from(
         marker,
-        std::env::var(RUN_WORKTREES_ENABLED_ENV).ok().as_deref(),
+        xmatrix_cli_core::run_env::var(RUN_WORKTREES_ENABLED_ENV).ok().as_deref(),
     )
 }
 
@@ -150,7 +150,7 @@ fn spawn_enabled_from(marker: bool, env: Option<&str>) -> bool {
 /// GC sweeps opportunistically whenever run worktrees may exist on disk and
 /// the kill-switch is not set.
 pub fn gc_sweep_enabled() -> bool {
-    !flag_value_disabled(std::env::var(RUN_WORKTREES_ENABLED_ENV).ok().as_deref())
+    !flag_value_disabled(xmatrix_cli_core::run_env::var(RUN_WORKTREES_ENABLED_ENV).ok().as_deref())
         && run_worktrees_root().is_dir()
 }
 
@@ -169,7 +169,7 @@ fn flag_value_disabled(value: Option<&str>) -> bool {
 }
 
 pub fn run_worktrees_root() -> PathBuf {
-    if let Ok(dir) = std::env::var(RUN_WORKTREES_DIR_ENV) {
+    if let Ok(dir) = xmatrix_cli_core::run_env::var(RUN_WORKTREES_DIR_ENV) {
         let trimmed = dir.trim();
         if !trimmed.is_empty() {
             return PathBuf::from(trimmed);
@@ -296,8 +296,8 @@ pub fn is_linked_git_worktree(path: &Path) -> bool {
 
 /// Natural workspace authority provided by the daemon for this spawn.
 pub fn daemon_provided_workspace() -> Option<DaemonProvidedWorkspace> {
-    let machine_id = std::env::var(SPAWN_WORKSPACE_MACHINE_ID_ENV).ok()?;
-    let canonical_cwd = std::env::var(SPAWN_WORKSPACE_CWD_ENV).ok()?;
+    let machine_id = xmatrix_cli_core::run_env::var(SPAWN_WORKSPACE_MACHINE_ID_ENV).ok()?;
+    let canonical_cwd = xmatrix_cli_core::run_env::var(SPAWN_WORKSPACE_CWD_ENV).ok()?;
     let machine_id = machine_id.trim();
     let canonical_cwd = canonical_cwd.trim();
     if machine_id.is_empty() || canonical_cwd.is_empty() {
@@ -871,7 +871,7 @@ pub struct RunWorktreeGcOutcome {
 }
 
 pub(crate) fn gc_apply_enabled() -> bool {
-    gc_apply_from_env(std::env::var(RUN_WORKTREES_GC_APPLY_ENV).ok().as_deref())
+    gc_apply_from_env(xmatrix_cli_core::run_env::var(RUN_WORKTREES_GC_APPLY_ENV).ok().as_deref())
 }
 
 fn gc_apply_from_env(value: Option<&str>) -> bool {
@@ -908,7 +908,7 @@ pub(crate) fn set_test_disk_min_bytes(bytes: Option<u64>) {
 }
 
 fn env_u64(name: &str) -> Option<u64> {
-    std::env::var(name)
+    xmatrix_cli_core::run_env::var(name)
         .ok()
         .and_then(|value| value.trim().parse::<u64>().ok())
 }

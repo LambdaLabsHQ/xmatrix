@@ -357,7 +357,7 @@ pub(crate) fn enc(value: &str) -> String {
 
 /// The conversation this Run works in, if it is a Run.
 fn run_conversation() -> Option<String> {
-    std::env::var("XMATRIX_AUTO_JOIN_CHANNEL_ID")
+    xmatrix_cli_core::run_env::var("XMATRIX_AUTO_JOIN_CHANNEL_ID")
         .ok()
         .filter(|value| !value.trim().is_empty())
 }

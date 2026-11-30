@@ -96,7 +96,7 @@ pub(crate) async fn prime_channel_history_bootstrap(
         crate::env_flag("XMATRIX_RESUME_REQUESTED"),
         join_history_limit > 0,
         matches!(
-            std::env::var("XMATRIX_CHANNEL_HISTORY_BOOTSTRAP")
+            xmatrix_cli_core::run_env::var("XMATRIX_CHANNEL_HISTORY_BOOTSTRAP")
                 .unwrap_or_default()
                 .trim(),
             "0" | "false" | "no" | "off"
@@ -105,7 +105,8 @@ pub(crate) async fn prime_channel_history_bootstrap(
     let Some(channel_id) = target else {
         return;
     };
-    let started_for = std::env::var("XMATRIX_INITIAL_MESSAGE_ID").unwrap_or_default();
+    let started_for =
+        xmatrix_cli_core::run_env::var("XMATRIX_INITIAL_MESSAGE_ID").unwrap_or_default();
     let started_for = Some(started_for.trim()).filter(|value| !value.is_empty());
     let context =
         match xmatrix_cli_channel::load_launch_context(hub_url, token, &channel_id, started_for)
@@ -213,7 +214,9 @@ pub(crate) async fn register_while_priming<T, E>(
 pub(crate) fn with_channel_history_bootstrap(bootstrap_prompt: Option<String>) -> Option<String> {
     if resumed_without_message(
         crate::env_flag("XMATRIX_RESUME_REQUESTED"),
-        std::env::var("XMATRIX_INITIAL_MESSAGE").ok().as_deref(),
+        xmatrix_cli_core::run_env::var("XMATRIX_INITIAL_MESSAGE")
+            .ok()
+            .as_deref(),
     ) {
         return None;
     }
@@ -483,8 +486,8 @@ mod tests {
         question.metadata = Some(serde_json::json!({
             "browserPage": { "title": "Profile  Page", "href": "https://example.test/profile" }
         }));
-        let block = render_channel_context_block("channel-1", &[question], None)
-            .expect("context block");
+        let block =
+            render_channel_context_block("channel-1", &[question], None).expect("context block");
         assert!(
             block.contains(
                 "  Viewing in Chrome: Profile Page <https://example.test/profile> (`xmatrix browse` reads this page from their browser)\n"

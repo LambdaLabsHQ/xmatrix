@@ -42,7 +42,7 @@ const DEFAULT_ORPHAN_MIN_AGE: Duration = Duration::from_secs(60 * 60);
 const DEFAULT_EVICT_MIN_IDLE: Duration = Duration::from_secs(7 * 24 * 60 * 60);
 
 fn idle_keep_count() -> usize {
-    std::env::var(REPO_POOL_IDLE_KEEP_ENV)
+    xmatrix_cli_core::run_env::var(REPO_POOL_IDLE_KEEP_ENV)
         .ok()
         .and_then(|raw| raw.trim().parse::<usize>().ok())
         .unwrap_or(DEFAULT_IDLE_KEEP)
@@ -73,7 +73,7 @@ fn resting_evict_min_idle(keep_idle: usize) -> Duration {
 }
 
 fn env_duration(name: &str) -> Option<Duration> {
-    std::env::var(name)
+    xmatrix_cli_core::run_env::var(name)
         .ok()
         .and_then(|raw| raw.trim().parse::<u64>().ok())
         .map(Duration::from_secs)

@@ -225,7 +225,7 @@ pub async fn write_choice(hub_base_url: &str, token: &str, choice: DiagnosticsCh
 /// (no explicit choice anywhere), so sign-in shows the one-line notice.
 pub async fn telemetry_on_by_default(hub_base_url: &str, token: &str) -> bool {
     let config = config::load_config_sync();
-    let env = |key: &str| std::env::var(key).ok();
+    let env = |key: &str| crate::run_env::var(key).ok();
     let beta = is_beta_version(crate::version::current());
     if !beta || local_choice_with(&config, &env).is_some() {
         return false;
@@ -245,7 +245,7 @@ pub async fn telemetry_on_by_default(hub_base_url: &str, token: &str) -> bool {
 /// The gate every CLI diagnostics send goes through.
 pub async fn telemetry_allowed_now(hub_base_url: &str, token: &str) -> bool {
     let config = config::load_config_sync();
-    let env = |key: &str| std::env::var(key).ok();
+    let env = |key: &str| crate::run_env::var(key).ok();
     PROCESS_GATE
         .allowed(
             hub_base_url,

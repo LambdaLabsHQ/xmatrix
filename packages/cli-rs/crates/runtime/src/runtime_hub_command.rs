@@ -20,7 +20,7 @@ pub(crate) fn hub_command_candidate(args: &[String]) -> bool {
         && word
             .chars()
             .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '-');
-    let spawned = std::env::var("XMATRIX_SPAWN_RUNTIME")
+    let spawned = xmatrix_cli_core::run_env::var("XMATRIX_SPAWN_RUNTIME")
         .is_ok_and(|runtime| xmatrix_cli_agent::launcher_stem(&runtime) == *word);
     plain && !spawned && xmatrix_cli_agent::agent_preset_for_launcher(word).is_none()
 }
@@ -98,7 +98,7 @@ mod tests {
             super::hub_command_candidate(&words)
         };
         let _guard = crate::tests::test_process_env_lock();
-        let previous = std::env::var_os("XMATRIX_SPAWN_RUNTIME");
+        let previous = xmatrix_cli_core::run_env::var_os("XMATRIX_SPAWN_RUNTIME");
         unsafe { std::env::remove_var("XMATRIX_SPAWN_RUNTIME") };
         assert!(candidate("settings status"));
         assert!(candidate("commands"));

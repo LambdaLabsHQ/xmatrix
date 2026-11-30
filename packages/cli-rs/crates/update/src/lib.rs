@@ -1355,7 +1355,7 @@ pub fn maybe_run_update_handoff_from_env() -> Option<error::Result<()>> {
 
     #[cfg(not(windows))]
     {
-        if std::env::var(UNIX_UPDATE_HANDOFF_ENV).ok().as_deref() != Some("1") {
+        if xmatrix_cli_core::run_env::var(UNIX_UPDATE_HANDOFF_ENV).ok().as_deref() != Some("1") {
             return None;
         }
         Some(run_unix_update_handoff())
@@ -1555,7 +1555,7 @@ fn run_unix_update_handoff() -> error::Result<()> {
 
 #[cfg(not(windows))]
 fn required_update_handoff_value(name: &str) -> error::Result<String> {
-    std::env::var(name)
+    xmatrix_cli_core::run_env::var(name)
         .ok()
         .filter(|value| !value.trim().is_empty())
         .ok_or_else(|| CliError::Launch(format!("Missing internal update handoff value {name}")))
@@ -1611,7 +1611,7 @@ fn detect_unix_daemon_manager() -> UnixDaemonManager {
 
 #[cfg(target_os = "linux")]
 fn reconcile_linux_daemon_update_boundary() -> error::Result<()> {
-    let home = std::env::var_os("HOME")
+    let home = xmatrix_cli_core::run_env::var_os("HOME")
         .map(PathBuf::from)
         .ok_or_else(|| CliError::Launch("HOME is unavailable for systemd user service".into()))?;
     let drop_in_dir = home.join(".config/systemd/user/xmatrix-daemon.service.d");
@@ -1647,7 +1647,7 @@ fn reconcile_linux_daemon_update_boundary() -> error::Result<()> {
 
 #[cfg(target_os = "macos")]
 fn reconcile_macos_daemon_update_boundary() -> error::Result<()> {
-    let home = std::env::var_os("HOME")
+    let home = xmatrix_cli_core::run_env::var_os("HOME")
         .map(PathBuf::from)
         .ok_or_else(|| CliError::Launch("HOME is unavailable for launchd user service".into()))?;
     let plist_path = home.join("Library/LaunchAgents/sh.xmatrix.daemon.plist");
@@ -1761,7 +1761,7 @@ fn restart_unix_daemon(
                 let uid = unsafe { libc::getuid() };
                 let domain = format!("gui/{uid}");
                 let service = format!("{domain}/sh.xmatrix.daemon");
-                let home = std::env::var_os("HOME").map(PathBuf::from).ok_or_else(|| {
+                let home = xmatrix_cli_core::run_env::var_os("HOME").map(PathBuf::from).ok_or_else(|| {
                     CliError::Launch("HOME is unavailable for launchd user service".into())
                 })?;
                 let plist_path = home.join("Library/LaunchAgents/sh.xmatrix.daemon.plist");
@@ -2996,7 +2996,7 @@ mod tests {
         std::fs::create_dir_all(&generation).unwrap();
         std::fs::create_dir_all(legacy.parent().unwrap()).unwrap();
         std::fs::write(&launcher, WINDOWS_DAEMON_LAUNCHER).unwrap();
-        let system_root = std::env::var_os("SystemRoot").expect("SystemRoot");
+        let system_root = xmatrix_cli_core::run_env::var_os("SystemRoot").expect("SystemRoot");
         std::fs::copy(
             PathBuf::from(&system_root)
                 .join("System32")

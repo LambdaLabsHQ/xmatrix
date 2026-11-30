@@ -99,7 +99,8 @@ pub fn maybe_run_utf8_shell() -> Option<Result<i32, String>> {
             _ => return None,
         };
         Some((|| {
-            let real = std::env::var_os(key).ok_or("UTF-8 shell target is missing")?;
+            let real =
+                xmatrix_cli_core::run_env::var_os(key).ok_or("UTF-8 shell target is missing")?;
             let real = std::path::PathBuf::from(real);
             if !real.is_absolute()
                 || std::fs::canonicalize(&real).ok() == std::fs::canonicalize(&exe).ok()
@@ -163,7 +164,7 @@ pub(crate) fn child_env(
     // Unit-test providers execute the test runner, which has no alias entrypoint.
     // Binary integration tests exercise the real alias entrypoint.
     #[cfg(test)]
-    if std::env::var_os("XMATRIX_UTF8_TEST_CLI_EXE").is_none() {
+    if xmatrix_cli_core::run_env::var_os("XMATRIX_UTF8_TEST_CLI_EXE").is_none() {
         return Ok(Vec::new());
     }
     use std::path::PathBuf;
@@ -174,7 +175,7 @@ pub(crate) fn child_env(
     std::fs::create_dir_all(&directory).map_err(|_| "Cannot prepare UTF-8 shell directory")?;
     let original = path
         .map(std::ffi::OsStr::to_os_string)
-        .or_else(|| std::env::var_os("PATH"))
+        .or_else(|| xmatrix_cli_core::run_env::var_os("PATH"))
         .unwrap_or_default();
     let original_paths = std::env::split_paths(&original)
         .filter(|p| !p.starts_with(&root))
@@ -187,7 +188,7 @@ pub(crate) fn child_env(
         ("pwsh.exe", "XMATRIX_UTF8_PWSH_REAL"),
         ("powershell.exe", "XMATRIX_UTF8_POWERSHELL_REAL"),
     ] {
-        let inherited = std::env::var_os(key)
+        let inherited = xmatrix_cli_core::run_env::var_os(key)
             .map(PathBuf::from)
             .filter(|p| p.is_absolute() && p.is_file() && !p.starts_with(&root));
         let real = inherited.or_else(|| which::which_in(name, Some(&search_path), &cwd).ok());

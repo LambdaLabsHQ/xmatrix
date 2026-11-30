@@ -163,7 +163,7 @@ pub(crate) fn selected_runtime_supports_trusted_role(
         return AcpVendorConfig::generic(tool).trusted_rules.is_some();
     }
     env_flag("XMATRIX_HEADLESS")
-        && (std::env::var("XMATRIX_AGENT_BACKEND")
+        && (xmatrix_cli_core::run_env::var("XMATRIX_AGENT_BACKEND")
             .ok()
             .is_some_and(|backend| backend == "claude-print")
             || uses_claude_code_runtime(tool, cmd, cmd_args))

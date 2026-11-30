@@ -31,7 +31,7 @@ async fn codex_start_and_resume_install_trusted_instructions_outside_user_input(
         let _restore = RestoreEnv(
             variables
                 .iter()
-                .map(|(key, _)| (*key, std::env::var_os(key)))
+                .map(|(key, _)| (*key, xmatrix_cli_core::run_env::var_os(key)))
                 .collect(),
         );
         for (key, value) in variables {

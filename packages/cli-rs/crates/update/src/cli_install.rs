@@ -357,7 +357,7 @@ mod tests {
     #[test]
     #[ignore = "subprocess helper for the running-install replacement regression"]
     fn running_install_helper() {
-        if std::env::var("XMATRIX_TEST_RUNNING_INSTALL_HELPER").as_deref() == Ok("1") {
+        if xmatrix_cli_core::run_env::var("XMATRIX_TEST_RUNNING_INSTALL_HELPER").as_deref() == Ok("1") {
             std::thread::sleep(std::time::Duration::from_secs(60));
         }
     }

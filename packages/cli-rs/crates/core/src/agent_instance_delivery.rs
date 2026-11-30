@@ -129,7 +129,7 @@ fn sender_identity_is(sender_identity: &str, agent_id: &str) -> bool {
 /// every later instance of the same agent — replays it and its whole backlog as
 /// new work. Acknowledging it once on arrival lets the cursor move past it.
 pub(crate) fn spawn_initial_message_id() -> Option<String> {
-    std::env::var("XMATRIX_INITIAL_MESSAGE_ID")
+    crate::run_env::var("XMATRIX_INITIAL_MESSAGE_ID")
         .ok()
         .map(|value| value.trim().to_string())
         .filter(|value| !value.is_empty())

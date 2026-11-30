@@ -196,7 +196,7 @@ struct HostView<'a> {
 }
 
 fn resolve_target(target_id: &str) -> Resolution {
-    let inherited = |key: &str| std::env::var(key).ok();
+    let inherited = |key: &str| xmatrix_cli_core::run_env::var(key).ok();
     resolve_target_on(
         target_id,
         &HostView {

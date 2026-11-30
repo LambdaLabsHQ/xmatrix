@@ -539,19 +539,19 @@ fn daemon_activation_from_env() -> error::Result<Option<MachineDaemonActivationC
     const TRANSACTION: &str = "XMATRIX_DAEMON_ACTIVATION_TRANSACTION_ID";
     const ARTIFACT: &str = "XMATRIX_DAEMON_ACTIVATION_ARTIFACT_SHA256";
     const SOURCE_EPOCH: &str = "XMATRIX_DAEMON_ACTIVATION_SOURCE_EPOCH";
-    let Some(transaction_id) = std::env::var(TRANSACTION).ok() else {
-        if std::env::var_os(ARTIFACT).is_some() || std::env::var_os(SOURCE_EPOCH).is_some() {
+    let Some(transaction_id) = xmatrix_cli_core::run_env::var(TRANSACTION).ok() else {
+        if xmatrix_cli_core::run_env::var_os(ARTIFACT).is_some() || xmatrix_cli_core::run_env::var_os(SOURCE_EPOCH).is_some() {
             return Err(CliError::Launch(
                 "Incomplete Supervisor daemon activation environment".into(),
             ));
         }
         return Ok(None);
     };
-    let transaction_nonce = std::env::var("XMATRIX_SUPERVISOR_TRANSACTION_NONCE")
+    let transaction_nonce = xmatrix_cli_core::run_env::var("XMATRIX_SUPERVISOR_TRANSACTION_NONCE")
         .map_err(|_| CliError::Launch("Daemon activation nonce is missing".into()))?;
-    let artifact_sha256 = std::env::var(ARTIFACT)
+    let artifact_sha256 = xmatrix_cli_core::run_env::var(ARTIFACT)
         .map_err(|_| CliError::Launch("Daemon activation artifact digest is missing".into()))?;
-    let source_connection_epoch = std::env::var(SOURCE_EPOCH)
+    let source_connection_epoch = xmatrix_cli_core::run_env::var(SOURCE_EPOCH)
         .map_err(|_| CliError::Launch("Daemon activation source epoch is missing".into()))?
         .parse::<u64>()
         .map_err(|_| CliError::Launch("Daemon activation source epoch is invalid".into()))?;
@@ -567,7 +567,7 @@ fn daemon_activation_from_env() -> error::Result<Option<MachineDaemonActivationC
             "Supervisor daemon activation identity is invalid".into(),
         ));
     }
-    let mode = std::env::var("XMATRIX_DAEMON_ACTIVATION_MODE")
+    let mode = xmatrix_cli_core::run_env::var("XMATRIX_DAEMON_ACTIVATION_MODE")
         .ok()
         .filter(|value| value == "rollback")
         .unwrap_or_else(|| "recovering".into());
@@ -635,7 +635,7 @@ type SharedSupervisorControl = Arc<AsyncMutex<Option<SupervisorControlSession>>>
 async fn cmd_daemon(token_override: Option<&str>) -> error::Result<()> {
     xmatrix_cli_core::daemon_log::stamp_diagnostics();
     #[cfg(windows)]
-    if std::env::var("XMATRIX_DAEMON_PREFLIGHT").ok().as_deref() == Some("1") {
+    if xmatrix_cli_core::run_env::var("XMATRIX_DAEMON_PREFLIGHT").ok().as_deref() == Some("1") {
         let executable = std::fs::canonicalize(std::env::current_exe()?)?;
         let metadata = std::fs::metadata(&executable)?;
         if !metadata.is_file() || metadata.len() == 0 || !config::config_dir().is_absolute() {
@@ -1163,7 +1163,7 @@ async fn control_offline_deadline(offline_since: Option<tokio::time::Instant>) {
 
 #[cfg(windows)]
 fn connect_supervisor_control() -> error::Result<Option<SupervisorControlSession>> {
-    if std::env::var_os(xmatrix_windows_continuity::CONTROL_PROTOCOL_ENV).is_none() {
+    if xmatrix_cli_core::run_env::var_os(xmatrix_windows_continuity::CONTROL_PROTOCOL_ENV).is_none() {
         return Ok(None);
     }
     let pipe = xmatrix_windows_continuity::connect_inherited_control_pipe().map_err(|error| {
@@ -1171,7 +1171,7 @@ fn connect_supervisor_control() -> error::Result<Option<SupervisorControlSession
             "Daemon inherited Supervisor pipe is invalid: {error}"
         ))
     })?;
-    let nonce = std::env::var("XMATRIX_SUPERVISOR_TRANSACTION_NONCE").map_err(|_| {
+    let nonce = xmatrix_cli_core::run_env::var("XMATRIX_SUPERVISOR_TRANSACTION_NONCE").map_err(|_| {
         CliError::Launch("Supervisor-launched daemon is missing its transaction nonce".into())
     })?;
     let receive_guard =
@@ -2127,7 +2127,7 @@ async fn run_daemon_connection(
     if let Some(parent) = machine_identity.parent_machine_id {
         metadata["parentMachineId"] = serde_json::json!(parent);
     }
-    if let Ok(app_version) = std::env::var("XMATRIX_APP_VERSION")
+    if let Ok(app_version) = xmatrix_cli_core::run_env::var("XMATRIX_APP_VERSION")
         && !app_version.trim().is_empty()
     {
         metadata["xmatrixAppVersion"] = serde_json::json!(app_version);

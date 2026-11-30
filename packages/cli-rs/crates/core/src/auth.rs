@@ -300,7 +300,7 @@ async fn hub_browser_login_available(login_url: &str) -> bool {
 }
 
 fn web_login_url(hub_url: &str, redirect_uri: &str, state: &str) -> Option<String> {
-    let base_url = std::env::var("XMATRIX_WEB_URL")
+    let base_url = crate::run_env::var("XMATRIX_WEB_URL")
         .ok()
         .map(|value| value.trim().trim_end_matches('/').to_string())
         .filter(|value| !value.is_empty())
