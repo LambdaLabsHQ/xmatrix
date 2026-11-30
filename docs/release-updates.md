@@ -1,5 +1,13 @@
 # Release Updates
 
+## Unreleased: derive two-factor, upgrade-required, harness sign-in, and composer completion UI state directly from source data
+
+- `two-factor-settings.tsx`: removed mirrored `stage`, `askPassword`, and `error` `useState` copies; setup QR, backup codes, password prompt, and error messages are derived directly from the four `useMutation` instances (`start`, `confirm`, `turnOff`, `newCodes`).
+- `upgrade-required-screen.tsx`: replaced manual `ScreenState` / `updating` `useState`, `check` `useEffect`, and `try/finally` with `useQuery` (`checkAppCompatibility`) and `useMutation` (`updateNativeApp`).
+- `harness-sign-in.tsx`: replaced mirrored `operation`, `prompt`, and `notice` `useState` copies and the `settled` transition `useEffect` with query-owned `start`/`finish`/`cancel` statuses and pure `deriveHarnessSignIn` derivation.
+- `composer-completion.tsx`: replaced the `mentionListReset` ref and two competing reset/unavailable-skip `useEffect`s with a single query-keyed selection state and pure `stepSelectableMentionIndex` derivation.
+- Web only; no schema migration. Recovery is a CI-validated beta reverting this change.
+
 ## Unreleased: key Composer by conversation identity and bind attachment upload lifecycle to RAII Scope
 
 - Keyed `Composer` internally by `draftIdentity ?? channel?.id` (`ComposerVisit`), removing manual channel-switch reset effects and refs (`channelIdRef`, `invocationScopeRef`, `mountedRef`, `openComposerImageId` reset, redundant `inputHistory` reset, and the channel-switch upload/preview cleanup effect).

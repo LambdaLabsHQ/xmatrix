@@ -1,12 +1,12 @@
 "use client";
 
 import { AnimatedIcon } from "@/components/ui/animated-icon";
-import { useEffect, useMemo, useState, type ReactNode } from "react";
+import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { Copy, ExternalLink, Loader2, LogIn } from "lucide-react";
 import {
   MACHINE_HARNESS_LOGIN_CAPABILITY, MACHINE_HARNESS_LOGIN_START_CANCEL_CAPABILITY, agentPresetById, parseHarnessInventory,
-  type AgentRegistrationSummary, type HarnessActionStatus, type HarnessLoginProgress,
+  type AgentRegistrationSummary, type HarnessActionStatus,
 } from "@xmatrix/protocol";
 
 import { Button } from "@/components/ui/button";
@@ -23,10 +23,59 @@ import { UserFacingProblem, userErrorMessage } from "@/lib/user-facing-error";
 
 type Step = "start" | "finish" | "cancel";
 type Operation = { controlId: string; step: Step; startedAt: number };
+type Run = { start?: Operation; finish?: Operation; cancel?: Operation };
 
 const SETTLED = (status?: HarnessActionStatus["status"]) => Boolean(status && !["queued", "running"].includes(status));
 const OBSERVATION_TIMEOUT = 20 * 60_000;
 const LOGIN_STATE_LABEL = { signed_in: "Signed in", signed_out: "Not signed in", unknown: "Could not check" } as const;
+
+/** Pure derivation of the sign-in UI from the queued operations and their Hub action statuses. */
+export function deriveHarnessSignIn(
+  run: Run,
+  startData: HarnessActionStatus | undefined,
+  finishData: HarnessActionStatus | undefined,
+  cancelData: HarnessActionStatus | undefined,
+  queueError: unknown,
+) {
+  const doneStart = run.start && SETTLED(startData?.status) ? startData : undefined;
+  const doneFinish = run.finish && SETTLED(finishData?.status) ? finishData : undefined;
+  const doneCancel = run.cancel && SETTLED(cancelData?.status) ? cancelData : undefined;
+  const activeOp = doneCancel ? null
+    : run.cancel ? run.cancel
+    : run.finish && !doneFinish ? run.finish
+    : run.start && !doneStart ? run.start
+    : null;
+  const startLogin = doneStart?.result?.login;
+  const finishLogin = doneFinish?.result?.login;
+  const startPrompt = doneStart?.status === "succeeded" && startLogin?.state === "awaiting_user" ? startLogin : null;
+  const prompt = doneCancel ? null : doneFinish ? (finishLogin?.state === "awaiting_user" ? finishLogin : null) : startPrompt;
+  const signedIn = Boolean(!doneCancel && doneFinish?.status === "succeeded" && finishLogin?.state === "signed_in");
+  const terminalControlId = doneCancel?.controlId
+    ?? (doneFinish && finishLogin?.state !== "awaiting_user" ? doneFinish.controlId : null)
+    ?? (doneStart && !startPrompt ? doneStart.controlId : null);
+  const queueNotice: { text: string; error: boolean; outputTail?: string } | null = queueError
+    ? { text: userErrorMessage(queueError, "Couldn't request the sign-in") ?? "", error: true } : null;
+  const notice: { text: string; error: boolean; outputTail?: string } | null = queueNotice ?? (doneCancel ? null
+    : doneFinish ? (finishLogin?.state === "awaiting_user"
+      ? { text: doneFinish.error ?? "The code was not accepted. Paste it again.", error: true }
+      : signedIn ? { text: "Signed in.", error: false }
+      : finishLogin?.state === "cancelled" ? null
+      : { text: doneFinish.error ?? "The sign-in did not finish.", error: true, outputTail: doneFinish.result?.outputTail })
+    : doneStart && !startPrompt
+      ? { text: doneStart.error ?? "The harness did not start its sign-in.", error: true, outputTail: doneStart.result?.outputTail }
+    : null);
+  return { activeOp, prompt, notice, terminalControlId, signedIn };
+}
+
+function useHarnessActionStatus(userId: string, token: string, op: Operation | undefined, expired: boolean) {
+  return useQuery({
+    queryKey: xmatrixQueryKeys.domain({ userId }, "harness-actions", [op?.controlId ?? null]),
+    queryFn: ({ signal }) => readHarnessAction(token, op!.controlId, signal),
+    enabled: Boolean(op) && !expired, retry: false,
+    refetchInterval: (query) => op && Date.now() - op.startedAt < OBSERVATION_TIMEOUT && !SETTLED(query.state.data?.status) ? 2_000 : false,
+    refetchIntervalInBackground: true,
+  });
+}
 
 /** Which program on whose Machine a sign-in is for: an Agent registration, or
  * just the owner's Machine, since a harness signs in on its Machine, not in a Space. */
@@ -89,30 +138,15 @@ export function HarnessSignInSection({ registration, token, userId, bare = false
   const daemons = useQuery({ queryKey: daemonKey, queryFn: ({ signal }) => fetchMachineDaemons(token, signal),
     staleTime: 15_000, refetchInterval: 15_000, refetchIntervalInBackground: false });
   const view = harnessSignInView({ registration, userId, daemons: daemons.data });
-  const [operation, setOperation] = useState<Operation | null>(null);
-  const [prompt, setPrompt] = useState<HarnessLoginProgress | null>(null);
+  const [run, setRun] = useState<Run>({});
   const [code, setCode] = useState("");
-  const [notice, setNotice] = useState<{ text: string; error: boolean; outputTail?: string } | null>(null);
   const [copied, setCopied] = useState(false);
 
+  // Determine whether the current operation has expired before polling; refreshed by timer below.
   const [waitState, setWaitState] = useState<"normal" | "slow" | "expired">("normal");
-  useEffect(() => {
-    setWaitState("normal");
-    if (!operation) return;
-    const slow = setTimeout(() => setWaitState("slow"), Math.max(0, operation.startedAt + 60_000 - Date.now()));
-    const expired = setTimeout(() => setWaitState("expired"),
-      Math.max(0, operation.startedAt + OBSERVATION_TIMEOUT - Date.now()));
-    return () => { clearTimeout(slow); clearTimeout(expired); };
-  }, [operation]);
-
-  const status = useQuery({
-    queryKey: xmatrixQueryKeys.domain({ userId }, "harness-actions", [operation?.controlId ?? null]),
-    queryFn: ({ signal }) => readHarnessAction(token, operation!.controlId, signal),
-    enabled: Boolean(operation) && waitState !== "expired", retry: false,
-    refetchInterval: (query) => operation && Date.now() - operation.startedAt < OBSERVATION_TIMEOUT &&
-      !SETTLED(query.state.data?.status) ? 2_000 : false,
-    refetchIntervalInBackground: true,
-  });
+  const startStatus = useHarnessActionStatus(userId, token, run.start, Boolean(run.cancel) || (waitState === "expired" && !run.finish));
+  const finishStatus = useHarnessActionStatus(userId, token, run.finish, Boolean(run.cancel) || waitState === "expired");
+  const cancelStatus = useHarnessActionStatus(userId, token, run.cancel, waitState === "expired");
 
   const queue = useMutation({
     mutationFn: async (input: { step: Step; code?: string }) => {
@@ -123,48 +157,41 @@ export function HarnessSignInSection({ registration, token, userId, bare = false
       return { ...input, controlId: result.controlId };
     },
     onSuccess: ({ step, controlId }) => {
-      setOperation({ controlId, step, startedAt: Date.now() });
-      if (step !== "finish") setNotice(null);
+      const next: Operation = { controlId, step, startedAt: Date.now() };
+      if (step === "start") setRun({ start: next });
+      else if (step === "finish") { setRun((cur) => ({ ...cur, finish: next, cancel: undefined })); setCode(""); }
+      else { setRun((cur) => ({ ...cur, cancel: next })); setCode(""); }
     },
-    onError: (error) => setNotice({ text: userErrorMessage(error, "Couldn't request the sign-in") ?? "", error: true }),
   });
 
-  const settled = SETTLED(status.data?.status) ? status.data : undefined;
+  const { activeOp: operation, prompt, notice, terminalControlId, signedIn } = deriveHarnessSignIn(
+    run, startStatus.data, finishStatus.data, cancelStatus.data, queue.error,
+  );
+  const status = operation === run.cancel ? cancelStatus : operation === run.finish ? finishStatus : startStatus;
+
   useEffect(() => {
-    if (!settled || !operation) return;
-    const login = settled.result?.login;
-    setOperation(null);
-    if (operation.step === "start") {
-      if (settled.status === "succeeded" && login?.state === "awaiting_user") {
-        setPrompt(login);
-        // A device code finishes on its own once the owner approves it there.
-        if (login.flow === "device_code") queue.mutate({ step: "finish" });
-      } else {
-        setNotice({ text: settled.error ?? "The harness did not start its sign-in.", error: true,
-          outputTail: settled.result?.outputTail });
-        void queryClient.invalidateQueries({ queryKey: daemonKey });
-      }
-      return;
+    setWaitState("normal");
+    if (!operation) return;
+    const slow = setTimeout(() => setWaitState("slow"), Math.max(0, operation.startedAt + 60_000 - Date.now()));
+    const expired = setTimeout(() => setWaitState("expired"),
+      Math.max(0, operation.startedAt + OBSERVATION_TIMEOUT - Date.now()));
+    return () => { clearTimeout(slow); clearTimeout(expired); };
+  }, [operation]);
+
+  const settledRefs = useRef({ autoFinished: null as string | null, reported: null as string | null, onSignedIn });
+  settledRefs.current.onSignedIn = onSignedIn;
+  const deviceStartId = prompt?.flow === "device_code" && !run.finish && !run.cancel ? run.start?.controlId ?? null : null;
+  useEffect(() => {
+    if (deviceStartId && settledRefs.current.autoFinished !== deviceStartId) {
+      settledRefs.current.autoFinished = deviceStartId;
+      queue.mutate({ step: "finish" });
     }
-    setCode("");
-    if (operation.step === "finish" && login?.state === "awaiting_user") {
-      // The harness refused the code and still waits for another one.
-      setPrompt(login);
-      setNotice({ text: settled.error ?? "The code was not accepted. Paste it again.", error: true });
-      return;
+    if (terminalControlId && settledRefs.current.reported !== terminalControlId) {
+      settledRefs.current.reported = terminalControlId;
+      if (signedIn) settledRefs.current.onSignedIn?.();
+      void queryClient.invalidateQueries({ queryKey: daemonKey });
     }
-    setPrompt(null);
-    if (operation.step === "cancel") return;
-    if (settled.status === "succeeded" && login?.state === "signed_in") {
-      setNotice({ text: "Signed in.", error: false });
-      onSignedIn?.();
-    } else if (login?.state !== "cancelled") {
-      setNotice({ text: settled.error ?? "The sign-in did not finish.", error: true,
-        outputTail: settled.result?.outputTail });
-    }
-    void queryClient.invalidateQueries({ queryKey: daemonKey });
-    // eslint-disable-next-line react-hooks/exhaustive-deps -- runs once per settled operation
-  }, [settled?.controlId]);
+  }, [deviceStartId, terminalControlId, signedIn, queryClient, daemonKey, queue]);
 
   if (!view.visible) return null;
   const busy = queue.isPending || Boolean(operation);
