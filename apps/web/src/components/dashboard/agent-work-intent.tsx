@@ -173,7 +173,7 @@ function intentInkVisibility(element: HTMLElement) {
   };
 }
 
-function IntentInk({ text, animated }: { text: string | undefined; animated: boolean }) {
+export function IntentInk({ text, animated }: { text: string | undefined; animated: boolean }) {
   const animationRef = useDecorationAnimationGroup(createIntentInkEffects, animated, intentInkVisibility);
   return <span ref={animationRef} className="app-agent-work-intent-ink truncate">
     <span className="app-agent-work-intent-ink-base">{text}</span>

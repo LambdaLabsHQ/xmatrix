@@ -117,12 +117,10 @@ export function resolveComposerLaunchIntent(input: {
   if (plan.launches.length === 1) {
     const summon = plan.launches[0]!;
     if (summon.error) return null;
-    const prose = `${draft.slice(0, summon.start)}${draft.slice(summon.end)}`.trim();
-    // Wait until the user has finished typing the summon token (space after it)
-    // and either typed prose or is summoning into an existing conversation.
+    // Start immediately once the summon token is completed by a trailing space
+    // or followed by prose (or in an existing conversation with history).
     const endedAtEnd = summon.end === draft.length && !/\s$/u.test(draft);
     if (endedAtEnd && !input.hasChannelHistory) return null;
-    if (prose.length < MIN_PROSE_CHARS && !input.hasChannelHistory) return null;
     return {
       mode: "explicit-summon",
       body: draft,
