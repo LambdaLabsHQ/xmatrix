@@ -5,6 +5,7 @@ import {
   decideFirstMessageLaunch,
   executeRegistrationLaunchDispatch,
   executeFirstMessageDecision,
+  executeSpaceLaunchPreview,
 } from "../src/registration-launch-dispatch.ts";
 
 /** A directory that places the Channel in an active Space and answers nothing else. */
@@ -173,4 +174,47 @@ test('a dispatch records how long it resolved, decided and prepared its Launch',
   assert.ok(stages.launch_resolve.ms >= 35, 'the resolve covers the time before the choice');
   assert.equal(stages.launch_decision.outcome, 'error', 'a refused choice is recorded as one');
   assert.ok(stages.launch_prepare.ms >= 25, 'the prepare covers the time after the choice');
+});
+
+test('composer launch preview maps summon, conversation, unavailable, and cross-space channel boundaries', async t => {
+  const { PostgresRegistrationLaunchRepository, RegistrationAccessError } = await import('@xmatrix/db');
+  const database = placedChannelDirectory();
+  const base = { database, directory: database, commandId: 'preview-1', actorUserId: 'caller', spaceId: 'space', body: 'fix oauth' };
+
+  assert.deepEqual(await executeSpaceLaunchPreview(base), {
+    spaceId: 'space', decision: 'unavailable', code: 'registration_selection_unconfigured',
+  });
+
+  const evaluator = async () => ({ answers: {} });
+  let mode = 'summon';
+  t.mock.method(PostgresRegistrationLaunchRepository.prototype, 'previewLaunch', async () => {
+    if (mode === 'conversation') throw new RegistrationAccessError('start_intent_declined', 409);
+    if (mode === 'offline') throw new RegistrationAccessError('registration_daemon_offline', 409);
+    return { harness: 'claude', machineId: 'machine:m1', machineName: 'MacBook', model: 'claude-opus-4-6', effort: 'high', source: 'jev' };
+  });
+
+  assert.deepEqual(await executeSpaceLaunchPreview({ ...base, evaluator, askToStart: true }), {
+    spaceId: 'space',
+    decision: 'summon',
+    selection: { harness: 'claude', machineId: 'machine:m1', machineName: 'MacBook', model: 'claude-opus-4-6', effort: 'high', source: 'jev' },
+  });
+
+  mode = 'conversation';
+  assert.deepEqual(await executeSpaceLaunchPreview({ ...base, evaluator, askToStart: true }), {
+    spaceId: 'space', decision: 'conversation',
+  });
+
+  mode = 'offline';
+  assert.deepEqual(await executeSpaceLaunchPreview({ ...base, evaluator }), {
+    spaceId: 'space', decision: 'unavailable', code: 'registration_daemon_offline',
+  });
+
+  // A channelId placed in another Space must fail closed with 404.
+  const otherSpaceDir = { cacheMode: 'disabled', transaction: async (_context, callback) => callback({ query: async query => {
+    if (query.name === 'space_placement_resolve_v1') return [{ space_id: 'space', shard_id: 'shard', placement_epoch: 1, state: 'active', target_shard_id: null, plan_class: 'single' }];
+    if (query.name === 'channel_space_directory_resolve_v2') return [{ channel_id: 'other-ch', space_id: 'other-space', shard_id: 'shard', placement_epoch: 1, entity_version: 1 }];
+    throw new Error(`unexpected ${query.name}`);
+  } }) };
+  await assert.rejects(executeSpaceLaunchPreview({ ...base, directory: otherSpaceDir, evaluator, channelId: 'other-ch' }),
+    error => error.code === 'registration_not_found' && error.status === 404);
 });

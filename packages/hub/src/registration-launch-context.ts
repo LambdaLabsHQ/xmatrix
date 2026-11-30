@@ -83,3 +83,29 @@ export function registrationLaunchContextReader(input: {
     })();
   };
 }
+
+/** Authorized latest channel context for a composer draft that has no committed sequence yet. */
+export function registrationLaunchPreviewContextReader(input: {
+  database: AuthorityDatabase; spaceId: string; channelId: string; actorUserId: string;
+}) {
+  let cached: Promise<Record<string, unknown>> | undefined;
+  return () => cached ??= (async () => {
+    const principal = { kind: "user" as const, id: input.actorUserId };
+    const requestId = `launch-preview-context:${crypto.randomUUID()}`;
+    const [catalog, history] = await Promise.all([
+      new PostgresChannelCatalogRepository(input.database).resolve({ requestId, spaceId: input.spaceId, principal,
+        channelIds: [input.channelId], includeParticipants: false }),
+      new PostgresMessageRepository(input.database).history({ requestId, spaceId: input.spaceId, principal,
+        channelId: input.channelId, limit: 20 }),
+    ]);
+    const messages = history.messages.map(postgresProductMessage);
+    const latest = messages.reduce((max, item) => Math.max(max, Number(item.sequence) || 0), 0);
+    return launchChannelContext({
+      channelId: input.channelId,
+      sourceMessageId: "composer-preview",
+      sourceSequence: latest + 1,
+      catalog,
+      history: { ...history, messages },
+    });
+  })();
+}

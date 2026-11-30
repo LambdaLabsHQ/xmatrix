@@ -10,6 +10,7 @@ import type {
 } from "./authority-runtime.js";
 
 import { AGENT_PRESETS, agentPresetForLauncher } from "./agent-presets.js";
+import type { AutoLaunchTags } from "./agent-auto-mention.js";
 import { agentFaceUrl } from "./faces.js";
 
 export {
@@ -204,6 +205,9 @@ export const HUB_ROUTES = {
   /** The Space's GitHub connector authorizes the repos; directories are the caller's own. */
   space_launch_targets: (spaceId: string) =>
     `/api/spaces/${encodeURIComponent(spaceId)}/launch-targets`,
+  /** Read-only Jev launch preview while composing a message in this Space. */
+  space_launch_preview: (spaceId: string) =>
+    `/api/spaces/${encodeURIComponent(spaceId)}/launch-preview`,
   space_member_permissions: (spaceId: string) =>
     `/api/spaces/${encodeURIComponent(spaceId)}/member-permissions`,
   machine_daemons: "/api/machine-daemons",
@@ -549,6 +553,8 @@ export const WEB_PROXY_ROUTES = {
     `/api/xmatrix/channels/${encodeURIComponent(channelId)}/messages/${encodeURIComponent(messageId)}/launch-choice`,
   space_launch_targets: (spaceId: string) =>
     `/api/xmatrix/spaces/${encodeURIComponent(spaceId)}/launch-targets`,
+  space_launch_preview: (spaceId: string) =>
+    `/api/xmatrix/spaces/${encodeURIComponent(spaceId)}/launch-preview`,
   workspaces: "/api/xmatrix/workspaces",
   status: "/api/xmatrix/status",
   relay_v2_client_projection_readiness:
@@ -1480,3 +1486,34 @@ export interface SpaceLaunchTargetsResponse {
   repoStatusDetail?: string;
   workspaces: SerializedWorkspace[];
 }
+
+/**
+ * Read-only launch preview requested while composing a message. Evaluates
+ * against the Space's authorized registrations (and optional Channel context)
+ * without allocating a Run, writing a message, or storing decision evidence.
+ */
+export interface SpaceLaunchPreviewRequest {
+  body: string;
+  channelId?: string;
+  askToStart?: boolean;
+  tags?: AutoLaunchTags;
+}
+
+export interface SpaceLaunchPreviewSelection {
+  harness: string;
+  machineId: string;
+  machineName?: string;
+  model?: string;
+  defaultModel?: string;
+  useRuntimeDefaultModel?: boolean;
+  effort?: string;
+  repo?: string;
+  pwd?: string;
+  parameters?: Record<string, string>;
+  source: "jev" | "deterministic";
+}
+
+export type SpaceLaunchPreviewResponse =
+  | { spaceId: string; decision: "summon"; selection: SpaceLaunchPreviewSelection }
+  | { spaceId: string; decision: "conversation" }
+  | { spaceId: string; decision: "unavailable"; code: string };

@@ -75,6 +75,7 @@ export type ComposerInputAuthorityProps = ComposerContextFields & {
   onFieldChange?: (value: string, field: ComposerField) => void;
   onFieldBeforeInput?: (event: InputEvent, field: ComposerField) => void;
   onFieldCompositionStart?: (field: ComposerField) => void;
+  onFieldCompositionEnd?: (field: ComposerField) => void;
   onFieldFocus?: (field: ComposerField) => void;
   onFieldBlur?: (field: ComposerField) => void;
   onFieldTouchStart?: (field: ComposerField) => void;
@@ -144,6 +145,7 @@ function ComposerInputSurface({
   onFieldChange,
   onFieldBeforeInput,
   onFieldCompositionStart,
+  onFieldCompositionEnd,
   onFieldFocus,
   onFieldBlur,
   onFieldTouchStart,
@@ -398,6 +400,7 @@ function ComposerInputSurface({
             onSelect={completion.syncCursor}
             onBeforeInput={onFieldBeforeInput}
             onCompositionStart={onFieldCompositionStart}
+            onCompositionEnd={onFieldCompositionEnd}
             onFocus={onFieldFocus}
             onBlur={onFieldBlur}
             onTouchStart={onFieldTouchStart}

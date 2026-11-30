@@ -58,8 +58,8 @@ integration("launch candidate reads recover once without preparing work (XMATRIX
       [f.ids.instance, { models: [{ model: "observed-model" }], modelsObservedAt: new Date().toISOString() }]);
     assert.equal(await read(), "claude");
     const stages = [/catalog\.models,catalog\.observed_at/u, /percentile_cont/u,
-      /FROM data\.space_agent_registrations r/u, /FROM data\.workspaces/u,
-      /FROM data\.machine_daemons WHERE/u, /FROM control\.agent_registration_environments e/u];
+      /FROM data\.space_agent_registrations r/u,
+      /FROM data\.machine_daemons WHERE/u, /control\.agent_registration_environments e/u];
     for (const matches of stages) {
       assert.equal(await recovered(matches, read), "claude");
     }

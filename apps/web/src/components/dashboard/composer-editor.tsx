@@ -72,6 +72,7 @@ export interface ComposerEditorProps {
   onKeyDown?: (event: ComposerKeyEvent, field: ComposerField) => void;
   onBeforeInput?: (event: InputEvent, field: ComposerField) => void;
   onCompositionStart?: (field: ComposerField) => void;
+  onCompositionEnd?: (field: ComposerField) => void;
   onFocus?: (field: ComposerField) => void;
   onBlur?: (field: ComposerField) => void;
   onTouchStart?: (field: ComposerField) => void;
@@ -181,6 +182,10 @@ export function ComposerEditor(props: ComposerEditorProps) {
         },
         compositionstart: () => {
           propsRef.current.onCompositionStart?.(field);
+          return false;
+        },
+        compositionend: () => {
+          propsRef.current.onCompositionEnd?.(field);
           return false;
         },
         focus: () => {
