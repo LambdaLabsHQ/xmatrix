@@ -57,7 +57,7 @@ integration("launch candidate reads recover once without preparing work (XMATRIX
     await f.client.query(`UPDATE data.instances SET presentation_json=$2 WHERE instance_id=$1`,
       [f.ids.instance, { models: [{ model: "observed-model" }], modelsObservedAt: new Date().toISOString() }]);
     assert.equal(await read(), "claude");
-    const stages = [/catalog\.models,catalog\.observed_at/u, /percentile_cont/u,
+    const stages = [/mi\.presentation_json->'models' AS models,lm\.observed_at/u, /percentile_cont/u,
       /FROM data\.space_agent_registrations r/u,
       /FROM data\.machine_daemons WHERE/u, /control\.agent_registration_environments e/u];
     for (const matches of stages) {
