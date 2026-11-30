@@ -208,6 +208,7 @@ export {
   MachineResourceHistoryError, maintainMachineResourceHistory, parseMachineResourceHistoryRange,
   readMachineResourceHistory,
 } from "./machine-resource-history.js";
+export { pruneMachineTurnTimings, recordMachineTurnTiming } from "./machine-turn-timings.js";
 export { MachineIdentityAdoptionError, adoptLegacyMachineIds } from "./machine-identity-adoption.js";
 export {
   PostgresTraceAccessRepository,

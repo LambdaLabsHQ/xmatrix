@@ -244,6 +244,7 @@ export type {
   RoutingBillingHolds, RoutingModelOption, RoutingObservation, RoutingQuotaObservationOptions, RoutingQuotaVerdict,
 } from "./agent-routing.js";
 export { MACHINE_RESOURCE_HISTORY_RANGES } from "./machine-resource-history.js";
+export { parseMachineTurnTiming, type MachineTurnTiming } from "./machine-turn-timing.js";
 export type {
   MachineResourceHistory, MachineResourceHistoryPoint, MachineResourceHistoryRange,
 } from "./machine-resource-history.js";
