@@ -50,6 +50,9 @@ fn standby_acp_config(tool: &str) -> Option<AcpVendorConfig> {
 /// slot (stdin closed) and the wrapper should exit.
 async fn serve_standby_slot(cmd: &str, cmd_args: &[String]) -> error::Result<bool> {
     let tool = cmd.rsplit('/').next().unwrap_or(cmd);
+    // The harness must not inherit the bootstrap pipe meant for this wrapper.
+    #[cfg(windows)]
+    runtime_windows_run_adoption::secure_standby_bootstrap_pipe()?;
     let capability = uuid::Uuid::new_v4().to_string();
     let url = xmatrix_cli_core::run_env::serve(capability.clone(), xmatrix_cli_core::run_env::bound)?;
     let _ = STANDBY_RUN_ENV_ENDPOINT.set((url, capability));
@@ -83,5 +86,8 @@ async fn serve_standby_slot(cmd: &str, cmd_args: &[String]) -> error::Result<boo
     if !xmatrix_cli_core::run_env::install(env) {
         return Err(CliError::Launch("Standby slot was already bound".into()));
     }
+    // The daemon authorizes the claimed wrapper as it would a spawned one.
+    #[cfg(windows)]
+    runtime_windows_run_adoption::complete_wrapper_bootstrap()?;
     Ok(true)
 }

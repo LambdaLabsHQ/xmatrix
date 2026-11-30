@@ -75,6 +75,25 @@ struct AdoptionProof {
     signature: String,
 }
 
+/// A standby wrapper's bootstrap pipe, taken before it starts its harness.
+static STANDBY_CONTROL_PIPE: Mutex<Option<xmatrix_windows_continuity::InheritedControlPipe>> =
+    Mutex::new(None);
+
+/// For a standby wrapper about to start its harness long before it is
+/// claimed: take its bootstrap pipe now, which stops its handles being
+/// inherited, and keep it for `complete_wrapper_bootstrap`.
+pub(super) fn secure_standby_bootstrap_pipe() -> error::Result<()> {
+    if xmatrix_cli_core::run_env::var(BOOTSTRAP_NONCE_ENV).is_err() {
+        return Ok(());
+    }
+    let control = connect_inherited_control_pipe()
+        .map_err(|error| CliError::Launch(format!("Run bootstrap pipe is invalid: {error}")))?;
+    *STANDBY_CONTROL_PIPE
+        .lock()
+        .unwrap_or_else(|poison| poison.into_inner()) = Some(control);
+    Ok(())
+}
+
 pub(super) fn complete_wrapper_bootstrap() -> error::Result<()> {
     let Some(bootstrap_nonce) = xmatrix_cli_core::run_env::var(BOOTSTRAP_NONCE_ENV).ok() else {
         return Ok(());
@@ -141,8 +160,16 @@ pub(super) fn complete_wrapper_bootstrap() -> error::Result<()> {
         })
         .map_err(|error| CliError::Launch(format!("Run adoption server failed: {error}")))?;
 
-    let mut control = connect_inherited_control_pipe()
-        .map_err(|error| CliError::Launch(format!("Run bootstrap pipe is invalid: {error}")))?;
+    let secured = STANDBY_CONTROL_PIPE
+        .lock()
+        .unwrap_or_else(|poison| poison.into_inner())
+        .take();
+    let mut control = match secured {
+        Some(control) => control,
+        None => connect_inherited_control_pipe().map_err(|error| {
+            CliError::Launch(format!("Run bootstrap pipe is invalid: {error}"))
+        })?,
+    };
     clear_bootstrap_environment();
     control
         .send(&ControlMessage::WrapperObserved {
@@ -468,6 +495,10 @@ fn install_broker_proxy(
         .name(format!("xmatrix-run-{label}-proxy"))
         .spawn(move || proxy_server(listener, worker))
         .map_err(|error| CliError::Launch(format!("Run {label} proxy failed: {error}")))?;
+    // A standby wrapper bound after it started keeps its Run in an overlay,
+    // which it and its harness's commands read before the environment.
+    xmatrix_cli_core::run_env::rebind(url_env, &proxy_url);
+    xmatrix_cli_core::run_env::rebind(capability_env, &stable_capability);
     unsafe {
         std::env::set_var(url_env, proxy_url);
         std::env::set_var(capability_env, stable_capability);

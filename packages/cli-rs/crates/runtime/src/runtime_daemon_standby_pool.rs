@@ -5,8 +5,8 @@
 // adopts its process as the Run's, instead of spawning one. A waiting slot
 // holds no broker capability: it gets the Run's with that environment.
 //
-// Unix only for now: a Windows Run's wrapper is authorized over an inherited
-// bootstrap pipe at spawn, which a slot started before its Run cannot have.
+// On Windows a slot is started with the bootstrap pipe a spawned Run's wrapper
+// gets, and is authorized over it once claimed, as a spawned one is.
 
 /// Tell a wrapper where to report its status and where its output goes.
 fn apply_daemon_run_files_env(command: &mut std::process::Command, files: &DaemonRunFiles) {
@@ -28,11 +28,9 @@ fn apply_daemon_run_files_env(command: &mut std::process::Command, files: &Daemo
 /// Turns the pool off: every launch spawns its own wrapper.
 const STANDBY_POOL_DISABLE_ENV: &str = "XMATRIX_DISABLE_STANDBY_POOL";
 /// Waiting slots on this machine, across all launch shapes.
-#[cfg(unix)]
 const STANDBY_POOL_LIMIT: usize = 3;
 /// A slot nobody claimed for this long is stopped; the next launch of its
 /// shape starts a new one.
-#[cfg(unix)]
 const STANDBY_SLOT_IDLE_LIMIT: Duration = Duration::from_secs(30 * 60);
 /// A slot is started this long after the launch that called for it, so it
 /// does not compete with that launch's own harness for the machine.
@@ -116,7 +114,6 @@ impl StandbyShape {
 
 /// The `XMATRIX_*` environment a launch's command gives its Run: what a slot
 /// claimed for it installs (`xmatrix_cli_core::run_env`).
-#[cfg_attr(not(unix), allow(dead_code))]
 fn standby_run_env(command: &std::process::Command) -> BTreeMap<String, String> {
     command
         .get_envs()
@@ -128,24 +125,31 @@ fn standby_run_env(command: &std::process::Command) -> BTreeMap<String, String> 
         .collect()
 }
 
-#[cfg(unix)]
 struct StandbySlot {
     shape: StandbyShape,
     child: std::process::Child,
     stdin: std::process::ChildStdin,
     files: DaemonRunFiles,
     started: Instant,
+    #[cfg(windows)]
+    bootstrap: (xmatrix_windows_continuity::InheritedControlPipe, String),
 }
 
-#[cfg(unix)]
+/// A slot claimed for a Run: its wrapper, now that Run's.
+struct ClaimedStandbySlot {
+    child: std::process::Child,
+    /// The claimed wrapper's adoption evidence, as a spawned one's.
+    #[cfg(windows)]
+    evidence: Option<xmatrix_windows_continuity::RunEvidence>,
+}
+
 static STANDBY_SLOTS: std::sync::Mutex<Vec<StandbySlot>> = std::sync::Mutex::new(Vec::new());
 
 fn standby_pool_enabled() -> bool {
-    cfg!(unix) && xmatrix_cli_core::run_env::var_os(STANDBY_POOL_DISABLE_ENV).is_none()
+    xmatrix_cli_core::run_env::var_os(STANDBY_POOL_DISABLE_ENV).is_none()
 }
 
 /// Drop slots whose wrapper exited, and stop slots idle too long.
-#[cfg(unix)]
 fn prune_standby_slots(slots: &mut Vec<StandbySlot>) {
     let now = Instant::now();
     slots.retain_mut(|slot| {
@@ -161,12 +165,11 @@ fn prune_standby_slots(slots: &mut Vec<StandbySlot>) {
 
 /// Claim a waiting slot of `shape` for the Run `command` launches. Returns the
 /// slot's wrapper, now serving that Run, or `None` when no slot can.
-#[cfg(unix)]
 fn claim_standby_slot(
     shape: &StandbyShape,
     command: &std::process::Command,
     run_files: Option<&DaemonRunFiles>,
-) -> Option<std::process::Child> {
+) -> Option<ClaimedStandbySlot> {
     use std::io::Write as _;
     let run_env = standby_run_env(command);
     run_env.contains_key("XMATRIX_RUN_ID").then_some(())?;
@@ -191,16 +194,43 @@ fn claim_standby_slot(
         let _ = std::fs::rename(&slot.files.stderr_log_path, &files.stderr_log_path);
     }
     let _ = std::fs::remove_file(&slot.files.status_file_path);
-    Some(slot.child)
-}
-
-#[cfg(not(unix))]
-fn claim_standby_slot(
-    _shape: &StandbyShape,
-    _command: &std::process::Command,
-    _run_files: Option<&DaemonRunFiles>,
-) -> Option<std::process::Child> {
-    None
+    #[cfg(windows)]
+    let evidence = {
+        let (control, nonce) = slot.bootstrap;
+        let ids = (
+            run_env.get("XMATRIX_RUN_ID"),
+            run_env.get("XMATRIX_EXECUTION_KEY"),
+            run_env.get("XMATRIX_AGENT_INSTANCE_ID"),
+            run_files,
+        );
+        let (Some(run_id), Some(execution_key), Some(instance_id), Some(files)) = ids else {
+            let _ = slot.child.kill();
+            let _ = slot.child.wait();
+            return None;
+        };
+        match runtime_windows_run_adoption::authorize_spawned_wrapper(
+            control,
+            &nonce,
+            slot.child.id(),
+            run_id,
+            execution_key,
+            instance_id,
+            &files.status_file_path,
+        ) {
+            Ok(evidence) => Some(evidence),
+            Err(err) => {
+                eprintln!("{} standby slot not authorized: {err}", "⚠".yellow().bold());
+                let _ = slot.child.kill();
+                let _ = slot.child.wait();
+                return None;
+            }
+        }
+    };
+    Some(ClaimedStandbySlot {
+        child: slot.child,
+        #[cfg(windows)]
+        evidence,
+    })
 }
 
 /// After a launch of `shape`, keep a slot of that shape waiting for the next.
@@ -216,7 +246,6 @@ fn refill_standby_slot_later(shape: StandbyShape, agent_name: String) {
     });
 }
 
-#[cfg(unix)]
 fn start_standby_slot(shape: StandbyShape, agent_name: &str) -> error::Result<()> {
     {
         let mut slots = STANDBY_SLOTS.lock().unwrap_or_else(|poison| poison.into_inner());
@@ -248,10 +277,28 @@ fn start_standby_slot(shape: StandbyShape, agent_name: &str) -> error::Result<()
         .stdin(std::process::Stdio::piped())
         .stdout(daemon_run_log_stdio(Some(&files.stdout_log_path)))
         .stderr(daemon_run_log_stdio(Some(&files.stderr_log_path)));
+    // A Windows wrapper is authorized over this pipe once claimed.
+    #[cfg(windows)]
+    let mut bootstrap = {
+        let control = xmatrix_windows_continuity::InheritedControlPipe::create().map_err(
+            |error| CliError::Launch(format!("standby bootstrap pipe creation failed: {error}")),
+        )?;
+        let nonce = uuid::Uuid::new_v4().simple().to_string();
+        control
+            .child_handles()
+            .map_err(|error| {
+                CliError::Launch(format!("standby bootstrap handles are unavailable: {error}"))
+            })?
+            .apply(&mut command);
+        command.env("XMATRIX_RUN_BOOTSTRAP_NONCE", &nonce);
+        (control, nonce)
+    };
     detach_daemon_child_process(&mut command);
     let mut child = command
         .spawn()
         .map_err(|err| CliError::Launch(format!("standby slot spawn failed: {err}")))?;
+    #[cfg(windows)]
+    bootstrap.0.release_child_handles();
     let Some(stdin) = child.stdin.take() else {
         let _ = child.kill();
         let _ = child.wait();
@@ -266,12 +313,9 @@ fn start_standby_slot(shape: StandbyShape, agent_name: &str) -> error::Result<()
             stdin,
             files,
             started: Instant::now(),
+            #[cfg(windows)]
+            bootstrap,
         });
-    Ok(())
-}
-
-#[cfg(not(unix))]
-fn start_standby_slot(_shape: StandbyShape, _agent_name: &str) -> error::Result<()> {
     Ok(())
 }
 
@@ -368,7 +412,7 @@ mod standby_pool_tests {
             .args(shape.args.clone())
             .env("XMATRIX_ACP", "1")
             .env("XMATRIX_RUN_ID", "run:claimed");
-        let mut child = claim_standby_slot(&shape, &launch, None).expect("claimed");
+        let mut child = claim_standby_slot(&shape, &launch, None).expect("claimed").child;
         assert!(child.wait().unwrap().success());
         let line = std::fs::read_to_string(&received).unwrap();
         let env: BTreeMap<String, String> = serde_json::from_str(&line).unwrap();

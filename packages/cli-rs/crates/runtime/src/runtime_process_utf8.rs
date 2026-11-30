@@ -670,8 +670,12 @@ pub async fn run(mut cli: Cli) -> error::Result<()> {
                 "Failed to bind headless agent wrapper to its process-tree lifetime: {err}"
             ))
         })?;
+        // A standby wrapper has no Run yet: it completes its bootstrap once
+        // claimed (`serve_standby_slot`).
         #[cfg(windows)]
-        runtime_windows_run_adoption::complete_wrapper_bootstrap()?;
+        if !xmatrix_cli_core::run_env::awaits_standby_run() {
+            runtime_windows_run_adoption::complete_wrapper_bootstrap()?;
+        }
     }
     let _run_status_heartbeat = spawn_current_run_status_heartbeat();
     let _daemon_handoff_request_watch = spawn_daemon_handoff_request_watch();

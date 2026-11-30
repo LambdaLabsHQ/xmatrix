@@ -2646,10 +2646,29 @@ async fn spawn_headless_agent(
             )));
         }
     }
+    // Wake metrics measure the first response from this moment.
+    command.env(
+        runtime_wake_metrics::RUN_SPAWNED_AT_ENV,
+        unix_millis_now().to_string(),
+    );
+    // An ACP launch starting fresh work may take a standby slot already
+    // waiting with its harness up, instead of spawning one.
+    let standby_shape = (standby_pool_enabled() && provisional_sidecar.is_none())
+        .then(|| StandbyShape::of(&command))
+        .flatten();
+    let claimed = standby_shape
+        .as_ref()
+        .and_then(|shape| claim_standby_slot(shape, &command, run_files.as_ref()));
+    if claimed.is_some() {
+        eprintln!("{} {agent_name} took a standby slot", "✓".green().bold());
+    }
+    if let Some(shape) = standby_shape {
+        refill_standby_slot_later(shape, agent_name.to_string());
+    }
     #[cfg(windows)]
     let (mut run_bootstrap, run_bootstrap_nonce) =
-        match (run_id, execution_key, instance_id, run_files.as_ref()) {
-            (Some(_), Some(_), Some(_), Some(_)) => {
+        match (run_id, execution_key, instance_id, run_files.as_ref(), claimed.is_none()) {
+            (Some(_), Some(_), Some(_), Some(_), true) => {
                 let nonce = uuid::Uuid::new_v4().simple().to_string();
                 let control = xmatrix_windows_continuity::InheritedControlPipe::create().map_err(
                     |error| {
@@ -2673,34 +2692,16 @@ async fn spawn_headless_agent(
         command.env("XMATRIX_RUN_BOOTSTRAP_NONCE", nonce);
     }
     detach_daemon_child_process(&mut command);
-    // Wake metrics measure the first response from this moment.
-    command.env(
-        runtime_wake_metrics::RUN_SPAWNED_AT_ENV,
-        unix_millis_now().to_string(),
-    );
-
-    // An ACP launch starting fresh work may take a standby slot already
-    // waiting with its harness up, instead of spawning one. Windows Runs need
-    // the bootstrap pipe above, which a slot cannot have.
-    let standby_shape = (standby_pool_enabled()
-        && provisional_sidecar.is_none()
-        && !cfg!(windows))
-    .then(|| StandbyShape::of(&command))
-    .flatten();
-    let claimed = standby_shape.as_ref().and_then(|shape| {
-        claim_standby_slot(shape, &command, run_files.as_ref())
-    });
-    if claimed.is_some() {
-        eprintln!(
-            "{} {agent_name} took a standby slot",
-            "✓".green().bold()
-        );
-    }
-    if let Some(shape) = standby_shape {
-        refill_standby_slot_later(shape, agent_name.to_string());
-    }
+    #[cfg(windows)]
+    let mut claimed_evidence = None;
     let spawned = match claimed {
-        Some(child) => Ok(child),
+        Some(claimed) => {
+            #[cfg(windows)]
+            {
+                claimed_evidence = claimed.evidence;
+            }
+            Ok(claimed.child)
+        }
         None => command.spawn(),
     };
     let child = match spawned {
@@ -2730,7 +2731,9 @@ async fn spawn_headless_agent(
     let mut process_tree = process_tree::track_detached_std_child(&child);
     let pid = child.id();
     #[cfg(windows)]
-    let adoption_evidence = match (
+    let adoption_evidence = match claimed_evidence {
+        Some(evidence) => Some(evidence),
+        None => match (
         run_bootstrap.take(),
         run_bootstrap_nonce.as_deref(),
         run_id,
@@ -2763,6 +2766,7 @@ async fn spawn_headless_agent(
             }
         }
         _ => None,
+        },
     };
     if let Some(sidecar) = provisional_sidecar.as_mut() {
         sidecar.pid = pid;

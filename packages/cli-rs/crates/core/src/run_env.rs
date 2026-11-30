@@ -18,7 +18,7 @@
 
 use std::collections::BTreeMap;
 use std::ffi::OsString;
-use std::sync::OnceLock;
+use std::sync::{OnceLock, RwLock};
 use std::time::Duration;
 
 /// Set on a standby slot's processes: their Run comes from the wrapper.
@@ -35,30 +35,56 @@ pub const RUN_ENV_CAPABILITY_HEADER: &str = "x-xmatrix-run-env-capability";
 const RUN_ID_ENV: &str = "XMATRIX_RUN_ID";
 const RESPONSE_LIMIT: u64 = 256 * 1024;
 
-static BOUND: OnceLock<BTreeMap<String, String>> = OnceLock::new();
+static BOUND: OnceLock<RwLock<BTreeMap<String, String>>> = OnceLock::new();
 
 /// Keep the Run this process now serves. Only `XMATRIX_*` keys are kept, and
 /// only the first binding counts: a process serves one Run.
 pub fn install(env: BTreeMap<String, String>) -> bool {
-    BOUND.set(only_run_keys(env)).is_ok()
+    BOUND.set(RwLock::new(only_run_keys(env))).is_ok()
 }
 
-/// The Run this process was bound to after it started, if any.
-pub fn bound() -> Option<&'static BTreeMap<String, String>> {
-    BOUND.get()
+/// The Run this process was bound to after it started, if any, as it stands.
+pub fn bound() -> Option<BTreeMap<String, String>> {
+    BOUND
+        .get()
+        .map(|bound| bound.read().unwrap_or_else(|poison| poison.into_inner()).clone())
+}
+
+/// Change one key of the Run this process was bound to, as it changes the
+/// same key in its own environment for its children (a broker proxy taking
+/// over the broker address). Does nothing in a process that was not bound.
+pub fn rebind(key: &str, value: &str) {
+    if let Some(bound) = BOUND.get()
+        && key.starts_with("XMATRIX_")
+    {
+        bound
+            .write()
+            .unwrap_or_else(|poison| poison.into_inner())
+            .insert(key.to_string(), value.to_string());
+    }
+}
+
+fn bound_value(key: &str) -> Option<String> {
+    BOUND.get().and_then(|bound| {
+        bound
+            .read()
+            .unwrap_or_else(|poison| poison.into_inner())
+            .get(key)
+            .cloned()
+    })
 }
 
 /// `std::env::var`, preferring the Run this process was bound to.
 pub fn var(key: &str) -> Result<String, std::env::VarError> {
-    match BOUND.get().and_then(|bound| bound.get(key)) {
-        Some(value) => Ok(value.clone()),
+    match bound_value(key) {
+        Some(value) => Ok(value),
         None => std::env::var(key),
     }
 }
 
 /// `std::env::var_os`, preferring the Run this process was bound to.
 pub fn var_os(key: &str) -> Option<OsString> {
-    match BOUND.get().and_then(|bound| bound.get(key)) {
+    match bound_value(key) {
         Some(value) => Some(OsString::from(value)),
         None => std::env::var_os(key),
     }
@@ -147,7 +173,7 @@ pub fn adopt_standby_run_env() {
 /// Returns the endpoint's URL; it lives as long as this process.
 pub fn serve(
     capability: String,
-    run: fn() -> Option<&'static BTreeMap<String, String>>,
+    run: fn() -> Option<BTreeMap<String, String>>,
 ) -> std::io::Result<String> {
     let listener = std::net::TcpListener::bind((std::net::Ipv4Addr::LOCALHOST, 0))?;
     let url = format!("http://{}", listener.local_addr()?);
@@ -164,7 +190,7 @@ pub fn serve(
 fn answer_run_env_request(
     mut stream: std::net::TcpStream,
     capability: &str,
-    run: fn() -> Option<&'static BTreeMap<String, String>>,
+    run: fn() -> Option<BTreeMap<String, String>>,
 ) {
     use std::io::{Read, Write};
     let _ = stream.set_read_timeout(Some(Duration::from_secs(5)));
@@ -189,7 +215,7 @@ fn answer_run_env_request(
         && presented.as_deref() == Some(capability))
     .then(run)
     .flatten()
-    .and_then(|env| serde_json::to_string(env).ok());
+    .and_then(|env| serde_json::to_string(&env).ok());
     let (status, body) = match body {
         Some(body) => ("200 OK", body),
         None => ("401 Unauthorized", r#"{"error":"unauthorized"}"#.to_string()),
@@ -270,15 +296,12 @@ mod tests {
         assert!(fetch("http://example.com:80", "slot").await.is_none());
     }
 
-    fn unbound() -> Option<&'static BTreeMap<String, String>> {
+    fn unbound() -> Option<BTreeMap<String, String>> {
         None
     }
 
-    fn bound_run() -> Option<&'static BTreeMap<String, String>> {
-        static RUN: OnceLock<BTreeMap<String, String>> = OnceLock::new();
-        Some(RUN.get_or_init(|| {
-            [("XMATRIX_RUN_ID".to_string(), "c:1#1".to_string())].into()
-        }))
+    fn bound_run() -> Option<BTreeMap<String, String>> {
+        Some([("XMATRIX_RUN_ID".to_string(), "c:1#1".to_string())].into())
     }
 
     #[tokio::test]
