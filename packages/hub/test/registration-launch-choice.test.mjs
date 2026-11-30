@@ -24,10 +24,41 @@ test('network placement favours HTTPS reliability/tail latency and never confuse
   const directLoss = at(candidates[0], 20, 0, { packetLoss: {
     protocol: 'icmp', target: '1.1.1.1', sent: 20, received: 1 } });
   assert.equal(jointRanking([directLoss, fast], () => 1 / 3, now)[0].candidate, directLoss);
-  const stale = at(candidates[0], 1, 0, { observedAt: new Date(now - 3600_000).toISOString() });
+  const stale = at(candidates[0], 20, 0, { observedAt: new Date(now - 45 * 60_000).toISOString() });
   const staleRanking = jointRanking([stale, fast], () => 1 / 3, now);
-  assert.equal(staleRanking[0].network, undefined);
-  assert.equal(staleRanking[0].candidate, stale, 'missing network facts preserve candidate order');
+  assert.equal(staleRanking[0].candidate, fast, 'fresh measurement beats stale decayed observation');
+  assert.equal(staleRanking[1].network?.stale, true);
+  assert.ok(staleRanking[1].networkQuality < 1 && staleRanking[1].networkQuality >= 0.5);
+  const expired = at(candidates[0], 1, 0, { observedAt: new Date(now - 3 * 3600_000).toISOString() });
+  const expiredRanking = jointRanking([expired, fast], () => 1 / 3, now);
+  assert.equal(expiredRanking[0].candidate, fast, 'expired/missing network never gets full score against a measured peer');
+  assert.equal(expiredRanking[1].network, undefined);
+  assert.equal(expiredRanking[1].networkQuality, 0.5);
+  // Real Hub + per-harness provider API probes supersede Cloudflare edge latency
+  // once both machines report them, and provider RTT compares only within the same harness.
+  const endpoint = (latency, failures = 0) => ({ observedAt, protocol: 'https', attempts: 6, failures,
+    latencyMedianMs: latency, latencyP95Ms: latency });
+  const slowEdgeFastApi = at(candidates[0], 300, 0, {
+    hub: endpoint(350), harnesses: { codex: endpoint(45) } });
+  const fastEdgeSlowApi = at(candidates[1], 30, 0, {
+    hub: endpoint(900), harnesses: { codex: endpoint(650) } });
+  const apiRanked = jointRanking([fastEdgeSlowApi, slowEdgeFastApi], () => 1 / 3, now);
+  assert.equal(apiRanked[0].candidate, slowEdgeFastApi);
+  assert.equal(apiRanked[0].networkQuality, 1);
+  assert.ok(apiRanked[1].networkQuality < 0.1);
+  const unreachableProvider = at(candidates[0], 20, 0, {
+    hub: endpoint(350), harnesses: { codex: endpoint(45, 6) } });
+  const unreachableRanked = jointRanking([unreachableProvider, fastEdgeSlowApi], () => 1 / 3, now);
+  assert.equal(unreachableRanked[0].candidate, fastEdgeSlowApi);
+  assert.equal(unreachableRanked[1].networkQuality, 0);
+  // Different harnesses compare provider RTT only within their own harness so
+  // vendor geography does not bias harness choice.
+  const usClaude = at(twoHarnesses[1], 50, 0, { hub: endpoint(350), harnesses: { claude: endpoint(40) } });
+  const usDeepseek = at({ ...twoHarnesses[0], key: { ...twoHarnesses[0].key, harness: 'deepseek' } }, 50, 0,
+    { hub: endpoint(350), harnesses: { deepseek: endpoint(320) } });
+  const crossHarness = jointRanking([usDeepseek, usClaude], () => 1 / 3, now);
+  assert.equal(crossHarness[0].networkQuality, 1);
+  assert.equal(crossHarness[1].networkQuality, 1);
   const result = await registrationLaunchChooser(answer)({ message: '@codex inspect', tags: {}, candidates: [slow, fast] });
   assert.equal(result.key.machineId, fast.key.machineId);
   assert.equal(result.parameterEvidence.placement.ranking[0].network.latencyP95Ms, 20);
