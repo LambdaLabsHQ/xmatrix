@@ -22,7 +22,7 @@ import {
 } from "./hub-client.js";
 import { capturableUrl, discussionTitle, pagePassage, pageTitle } from "./passage.js";
 import { OUTBOX_ALARM_NAME, createOutbox } from "./outbox.js";
-import { clearAllTabThreads, clearTabThread, isTrustedWebAppOrigin, migrateTabThread, pageKey, readTabSnapshot, selectBrowserReadTab, setTabThread, showWebPage, tabPageThread } from "./page-tab.js";
+import { clearAllTabThreads, clearTabThread, continuableThread, conversationTabs, isTrustedWebAppOrigin, migrateTabThread, pageKey, readTabSnapshot, selectBrowserReadTab, setTabThread, showWebPage, tabPageThread } from "./page-tab.js";
 import {
   PLAY_BUCKET_PATTERN,
   findOpenPlayConsoleBuckets,
@@ -255,8 +255,11 @@ async function setPendingAsk(tab, text, page = {}) {
   // Chrome names a tab's address and title only where this extension may read the tab; the page's own script knows them.
   const passage = pagePassage({ text, title: tab.title ?? page.title, url: tab.url ?? page.url, target: "new" });
   if (!passage || tab.id === undefined) throw new Error("xMatrix can only ask about web pages.");
+  // Where the page was come to from, as an origin only: it tells a link followed into a new tab from a tab merely opened.
+  const cameFrom = capturableUrl(String(page.referrer ?? ""));
   await chrome.storage.session.set({ [`ask:${tab.id}`]: {
-    text: passage.text, label: passage.label || new URL(passage.href).host, href: passage.href } });
+    text: passage.text, label: passage.label || new URL(passage.href).host, href: passage.href,
+    ...(cameFrom ? { cameFrom: new URL(cameFrom).origin } : {}) } });
   // The box opens this tab's panel when it sends: it has to be turned on for the tab before then.
   await enablePanel(tab.id).catch(() => undefined);
 }
@@ -286,6 +289,9 @@ async function askContext(tab, { optionalPassage = false } = {}) {
     outbox.listFailures().catch(() => []),
   ]);
   if (thread) await enablePanel(tab.id).catch(() => undefined);
+  // A tab with no conversation of its own may continue one another open tab is in (the box offers it; the person decides).
+  const continueThread = thread ? null : await continuableThread(chrome, tab, lastSpace?.id ?? "",
+    { cameFrom: passage?.cameFrom }).catch(() => null);
   return {
     token: session.token,
     user: session.user,
@@ -297,6 +303,7 @@ async function askContext(tab, { optionalPassage = false } = {}) {
       title: thread.title ?? passage?.label ?? "",
       snapshot: thread.snapshot ?? null,
     } : null,
+    continueThread,
     outboxFailures,
     panelOpen: openPanels.has(tab.id),
     tabId: tab.id,
@@ -308,6 +315,26 @@ async function readSnapshotAnswer(targetTab) {
   if (!targetTab?.id || !href) return { refusal: "no-page" };
   const text = await readTabSnapshot(chrome, targetTab.id);
   return text ? { title: targetTab.title || "", href, text } : { refusal: "unreadable" };
+}
+
+/** The open tab the person joined to `channelId` that shows `href`, if any. */
+async function joinedTabShowing(channelId, href) {
+  const clean = capturableUrl(href);
+  if (!clean || !channelId) return null;
+  const target = pageKey(clean);
+  const tabs = await conversationTabs(chrome, channelId);
+  return tabs.find((tab) => pageKey(capturableUrl(tab.url ?? "") ?? "") === target) ?? null;
+}
+
+/** A page read, with the conversation's other joined tabs named (title and address only), so the Agent can ask for one. */
+async function withOtherPages(answer, channelId, readTabId) {
+  if (!answer || answer.refusal || !channelId) return answer;
+  const others = (await conversationTabs(chrome, channelId).catch(() => []))
+    .filter((tab) => tab.id !== readTabId)
+    .map((tab) => ({ title: String(tab.title ?? "").slice(0, 300), href: capturableUrl(tab.url ?? "") }))
+    .filter((page) => page.href && page.href !== answer.href)
+    .slice(0, 8);
+  return others.length > 0 ? { ...answer, pages: others } : answer;
 }
 
 /** Picks an open side panel port to show a cross-tab `--tab <url>` approval dialog. */
@@ -327,7 +354,15 @@ async function pickApprovalPanelPort(preferredTabId = null) {
  */
 async function resolveBrowserRead({ requestId, target, channelId, agentName, panelTabId } = {}) {
   if (typeof requestId !== "string" || !requestId || !panelHandlers.claimBrowserRead({ requestId })) return;
+  const conversationId = typeof channelId === "string" ? channelId : "";
   if (target !== "current" && target !== "conversation") {
+    // A tab the person joined to this conversation is already shown to its Agents: no second question.
+    const joined = await joinedTabShowing(conversationId, String(target ?? "")).catch(() => null);
+    if (joined) {
+      const answer = await readSnapshotAnswer(joined).catch(() => ({ refusal: "unreadable" }));
+      await panelHandlers.browserReadAnswer({ requestId, answer: await withOtherPages(answer, conversationId, joined.id) });
+      return;
+    }
     const port = await pickApprovalPanelPort(panelTabId);
     if (port) {
       try {
@@ -355,7 +390,7 @@ async function resolveBrowserRead({ requestId, target, channelId, agentName, pan
     if (selected.refusal || !selected.tab) {
       answer = { refusal: selected.refusal ?? "no-page" };
     } else {
-      answer = await readSnapshotAnswer(selected.tab);
+      answer = await withOtherPages(await readSnapshotAnswer(selected.tab), conversationId, selected.tab.id);
     }
   } catch {
     answer = { refusal: "unreadable" };
@@ -413,7 +448,8 @@ async function askThread(tab, spaceId) {
   return thread && thread.spaceId === spaceId ? thread : null;
 }
 
-async function askSend(tab, { body, invocationSelections, channelId: explicitChannelId, spaceId: explicitSpaceId, page: explicitPage }) {
+async function askSend(tab, { body, invocationSelections, channelId: explicitChannelId, spaceId: explicitSpaceId, page: explicitPage,
+  clientMessageId: explicitClientMessageId, title: explicitTitle }) {
   const passage = await pendingAsk(tab.id).catch(() => {
     const href = capturableUrl(explicitPage?.href ?? tab.url ?? "");
     if (!href) throw new Error("Select some text on the page first.");
@@ -423,12 +459,14 @@ async function askSend(tab, { body, invocationSelections, channelId: explicitCha
   if (!text.trim()) throw new Error("Write a question first.");
   const session = await store.get();
   if (!session) throw new Error("Sign in to xMatrix in the side panel first.");
-  const clientMessageId = crypto.randomUUID();
+  // The box may name the message itself, to show it as sending before this answers.
+  const clientMessageId = typeof explicitClientMessageId === "string" && /^[A-Za-z0-9_-]{8,128}$/u.test(explicitClientMessageId)
+    ? explicitClientMessageId : crypto.randomUUID();
   const metadata = { browserPage: { title: passage.label, href: passage.href } };
   const threadTitle = discussionTitle(passage.text || passage.label);
   const show = async (space, channel) => {
     await setTabThread(chrome, tab.id, { page: pageKey(passage.href), spaceId: space.id,
-      channelId: channel.id, title: channel.snapshot?.name || threadTitle, snapshot: channel.snapshot ?? null });
+      channelId: channel.id, title: channel.snapshot?.name || channel.title || threadTitle, snapshot: channel.snapshot ?? null });
     boundThreadTabs?.add(tab.id);
     await chrome.storage.local.set({ lastSpace: { id: space.id, name: space.name } });
     await chrome.storage.session.set({ [`openPath:${tab.id}`]: { channel: channel.snapshot ?? null,
@@ -448,9 +486,23 @@ async function askSend(tab, { body, invocationSelections, channelId: explicitCha
         ? { invocationSelections } : {}) });
     if (typeof explicitChannelId === "string" && explicitChannelId) {
       const targetSpace = typeof explicitSpaceId === "string" && explicitSpaceId ? { id: explicitSpaceId, name: space.name } : space;
-      const channel = { id: explicitChannelId, snapshot: null };
+      // A conversation joined from another tab keeps its own name, not this page's passage.
+      const channel = { id: explicitChannelId, snapshot: null,
+        title: typeof explicitTitle === "string" ? explicitTitle.slice(0, 300) : "" };
+      // This tab joins the conversation another tab is in: from here on its questions go there too.
       await show(targetSpace, channel);
-      await message(explicitChannelId, targetSpace.id);
+      try {
+        await message(explicitChannelId, targetSpace.id);
+      } catch (error) {
+        // The conversation is gone or no longer ours: the tab does not stay in it.
+        if (error instanceof HubError && [403, 404].includes(error.status)) {
+          await clearTabThread(chrome, tab.id);
+          boundThreadTabs?.delete(tab.id);
+          await chrome.storage.session.remove(`openPath:${tab.id}`).catch(() => undefined);
+          throw Object.assign(new Error("That conversation is no longer available."), { code: "conversation_gone" });
+        }
+        throw error;
+      }
       return { space: targetSpace, channel };
     }
     const thread = await askThread(tab, space.id);
@@ -692,7 +744,8 @@ const panelHandlers = {
     const body = typeof answer.refusal === "string"
       ? { refusal: answer.refusal.slice(0, 500) }
       : { title: String(answer.title ?? "").slice(0, 300), href: String(answer.href ?? ""),
-        text: String(answer.text ?? "").slice(0, 200_000) };
+        text: String(answer.text ?? "").slice(0, 200_000),
+        ...(Array.isArray(answer.pages) && answer.pages.length > 0 ? { pages: answer.pages.slice(0, 8) } : {}) };
     return authed((scoped, token) => answerBrowserRead(scoped, token, requestId, body));
   },
   /** The Space the side panel's app shows: where questions asked on a page go. */
@@ -858,6 +911,7 @@ chrome.runtime.onMessage.addListener((message, sender, reply) => {
       await setPendingAsk(sender.tab, String(message.text ?? ""), {
         title: typeof message.title === "string" ? message.title : undefined,
         url,
+        referrer: typeof message.referrer === "string" ? message.referrer.slice(0, 2_000) : undefined,
       });
       return tabAskPageState(sender.tab.id);
     })());

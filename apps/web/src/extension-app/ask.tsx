@@ -26,6 +26,7 @@ import { discussionTitle } from "@/components/dashboard/selection-discussion";
 import { APP_CONNECTORS } from "@/lib/app-connectors";
 import { askMessage } from "./ask-message";
 import {
+  ContinueThreadChip,
   EdgeDockTab,
   InlineThreadCard,
   QuoteToPanelPill,
@@ -132,6 +133,8 @@ type AskContext = {
   spaceId: string | null;
   passage: { text: string; label: string; href: string } | null;
   thread?: InlineThreadTarget | null;
+  /** A conversation another open tab is in, which this tab may join; `inherited` when this tab was opened from that one. */
+  continueThread?: (InlineThreadTarget & { inherited?: boolean }) | null;
   outboxFailures?: OutboxFailure[];
   panelOpen?: boolean;
   /** The tab the box is on: its panel is the one that opens. */
@@ -197,6 +200,9 @@ function Surface() {
   const [space, setSpace] = useState<SerializedSpace | null>(null);
   const [problem, setProblem] = useState<string | null>(null);
   const [outboxFailures, setOutboxFailures] = useState<OutboxFailure[]>([]);
+  // Whether this question joins the conversation another tab is in (the chip above the box) instead of starting one.
+  const [continueOn, setContinueOn] = useState(false);
+  const continueOfferRef = useRef<string | null>(null);
   const [askDraftSeed, setAskDraftSeed] = useState("");
   const [askDraftSeedRevision, setAskDraftSeedRevision] = useState(0);
   const sending = useRef(false);
@@ -385,6 +391,12 @@ function Surface() {
       markExtensionAskSurface(next.token);
       setContext({ ...next, round });
       setOutboxFailures(Array.isArray(next.outboxFailures) ? next.outboxFailures : []);
+      // A new offer starts as the tab's origin suggests; the same offer keeps the person's choice across selections.
+      const offered = next.continueThread?.channelId ?? null;
+      if (continueOfferRef.current !== offered) {
+        continueOfferRef.current = offered;
+        setContinueOn(Boolean(next.continueThread?.inherited));
+      }
       setActiveThread((current) => {
         if (!next.thread) return null;
         return current?.channelId === next.thread.channelId ? current : next.thread;
@@ -536,17 +548,45 @@ function Surface() {
       return;
     }
 
-    const title = discussionTitle(context.passage.text || context.passage.label);
     const makeId = (prefix: string) => (
       typeof crypto !== "undefined" && typeof crypto.randomUUID === "function"
         ? crypto.randomUUID()
         : `${prefix}-${Date.now()}-${Math.random().toString(36).slice(2, 10)}`
     );
+    const clientMessageId = makeId("msg");
+    const pageMeta = browserPageMetadata({ title: context.passage.label, href: context.passage.href });
+    const joined = continueOn ? context.continueThread ?? null : null;
+    if (joined) {
+      // This tab joins the conversation another tab is in. The service worker binds the tab and sends (it outlives
+      // this page); the card shows the conversation at once with the question as its sending row.
+      setActiveThread({ spaceId: joined.spaceId, channelId: joined.channelId, title: joined.title, snapshot: joined.snapshot ?? null });
+      setPendingStart(null);
+      setPendingMessage({ clientMessageId, body, metadata: pageMeta });
+      setWarmApp(true);
+      setExpandingFromAsk(true);
+      setMode("thread");
+      tellFrame({ type: "mode", mode: "thread" });
+      resetAskDraft("");
+      sending.current = false;
+      void ask("askSend", {
+        body,
+        ...(invocationSelections ? { invocationSelections } : {}),
+        channelId: joined.channelId,
+        spaceId: joined.spaceId,
+        title: joined.title,
+        clientMessageId,
+      }).catch((error: unknown) => {
+        // Gone or no longer theirs: back to the box with the question, to ask it in a new conversation.
+        if ((error as { code?: unknown }).code !== "conversation_gone") return;
+        setContinueOn(false);
+        handleThreadCleared(question, error instanceof Error ? error.message : undefined);
+      });
+      return;
+    }
+    const title = discussionTitle(context.passage.text || context.passage.label);
     const startId = makeId("start");
     const requestKey = makeId("req");
-    const clientMessageId = makeId("msg");
     const appMentions = parseAppMentions(body, APP_CONNECTORS);
-    const pageMeta = browserPageMetadata({ title: context.passage.label, href: context.passage.href });
     // Register durably with the extension service worker BEFORE handing off to the
     // embedded App, so closing or navigating the tab even 50ms after Enter never drops it.
     void ask("outboxRegister", {
@@ -713,7 +753,7 @@ function Surface() {
       }}
       onMouseDown={(event) => {
         if (modeRef.current !== "ask") return;
-        if (event.target instanceof Element && event.target.closest(".app-composer-box")) return;
+        if (event.target instanceof Element && event.target.closest(".app-composer-box, [data-ask-keep]")) return;
         resetAskDraft("");
         tellFrame({ type: "close" });
       }}
@@ -743,6 +783,13 @@ function Surface() {
           <GrantedAuthProvider token={context.token} user={context.user}>
             <AskCompletionCacheBridge userId={context.user.id} spaceId={effectiveSpace?.id} />
             <MessageReferenceCatalogProvider catalog={referenceCatalog}>
+              {context.continueThread ? (
+                <ContinueThreadChip
+                  title={context.continueThread.title}
+                  selected={continueOn}
+                  onToggle={() => setContinueOn((current) => !current)}
+                />
+              ) : null}
               <Composer
                 channel={null}
                 draftIdentity="extension-ask"

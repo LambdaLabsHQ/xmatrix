@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 
-import { clearAllTabThreads, clearTabThread, findConversationTab, findTabForPage, isTrustedWebAppOrigin, migrateTabThread, pageKey, pruneClosedTabThreads, selectBrowserReadTab, setTabThread, showWebPage, tabPageThread } from "../src/page-tab.js";
+import { clearAllTabThreads, clearTabThread, continuableThread, conversationTabs, findConversationTab, findTabForPage, isTrustedWebAppOrigin, migrateTabThread, pageKey, pruneClosedTabThreads, selectBrowserReadTab, setTabThread, showWebPage, tabPageThread } from "../src/page-tab.js";
 
 function mockChrome({ tabs = [], session = {}, local = {} } = {}) {
   const calls = { updatedTabs: [], focusedWindows: [], createdTabs: [] };
@@ -242,4 +242,52 @@ test("selectBrowserReadTab prefers the active tab when multiple tabs are bound t
   const chosen = await selectBrowserReadTab(api, { channelId: "chan-shared", openPanelTabIds: new Set() });
   assert.equal(chosen.refusal, null);
   assert.equal(chosen.tab?.id, 11);
+});
+
+test("a tab with no conversation is offered the one another open tab is in, in the same Space only", async () => {
+  const thread = (channelId, spaceId = "s1") => ({ page: "", spaceId, channelId, title: `Thread ${channelId}`, snapshot: null });
+  const { api } = mockChrome({
+    tabs: [
+      { id: 1, url: "https://a.test/pricing", lastAccessed: 100 },
+      { id: 2, url: "https://b.test/pricing", lastAccessed: 300 },
+      { id: 3, url: "https://c.test/", lastAccessed: 900 },
+      { id: 4, url: "https://d.test/", lastAccessed: 50, openerTabId: 1 },
+      { id: 5, url: "https://e.test/", lastAccessed: 60 },
+    ],
+    local: {
+      "askThread:1": thread("c1"),
+      "askThread:2": thread("c2"),
+      "askThread:3": thread("c3", "other-space"),
+      // A tab that closed without its entry being cleared yet is no live task.
+      "askThread:77": thread("c77"),
+    },
+  });
+  // A link on tab 1's page opened it: that tab's conversation, although tab 2 was looked at later.
+  assert.deepEqual(await continuableThread(api, await api.tabs.get(4), "s1", { cameFrom: "https://a.test" }),
+    { spaceId: "s1", channelId: "c1", title: "Thread c1", snapshot: null, inherited: true });
+  // Merely opened while tab 1 was in front (Chrome still names it the opener): offered, not presumed.
+  assert.equal((await continuableThread(api, await api.tabs.get(4), "s1")).inherited, false);
+  assert.equal((await continuableThread(api, await api.tabs.get(4), "s1", { cameFrom: "https://elsewhere.test" })).inherited, false);
+  // No opener: the conversation of the tab looked at last, never one of another Space.
+  assert.deepEqual(await continuableThread(api, await api.tabs.get(5), "s1"),
+    { spaceId: "s1", channelId: "c2", title: "Thread c2", snapshot: null, inherited: false });
+  // A tab already in a conversation is offered nothing, and so is a Space with no open conversation.
+  assert.equal(await continuableThread(api, await api.tabs.get(1), "s1"), null);
+  assert.equal(await continuableThread(api, await api.tabs.get(5), "empty-space"), null);
+});
+
+test("conversationTabs names only the open tabs joined to that conversation", async () => {
+  const thread = (channelId) => ({ page: "", spaceId: "s1", channelId, title: "", snapshot: null });
+  const { api } = mockChrome({
+    tabs: [
+      { id: 1, url: "https://a.test/pricing" },
+      { id: 2, url: "https://b.test/pricing" },
+      { id: 3, url: "https://bank.test/account" },
+      { id: 4, url: "chrome://settings" },
+    ],
+    local: { "askThread:1": thread("c1"), "askThread:2": thread("c1"), "askThread:3": thread("c2"),
+      "askThread:4": thread("c1"), "askThread:9": thread("c1") },
+  });
+  assert.deepEqual((await conversationTabs(api, "c1")).map((tab) => tab.id), [1, 2]);
+  assert.deepEqual(await conversationTabs(api, ""), []);
 });
