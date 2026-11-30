@@ -1,5 +1,11 @@
 # Release Updates
 
+## Unreleased: the open conversation reads its rows from the history book
+
+The shell held a Channel's history twice: `historyCacheRef` (every Channel) and a hand-synchronised copy of the open conversation (`history`, `historyRef`, `hasOlderMessages`, `hasOlderMessagesRef`, `latestHistorySequenceRef`), with five writers (`rememberChannelHistory`, `commitChannelHistory`, `heldChannelWindow`, `mergeAndRememberChannelHistory`, the remote-history adopt) keeping them in step. It is now one `HistoryBook` (`channel-history-book.ts`): one window per Channel, a write to one never changes another's window, compaction never trims or evicts the window being read, and subscribers hear only real changes. The open conversation's rows and older-page flag are read from it with `useSyncExternalStore`; the copy, its refs and every mirror write are gone, and so are the cache compaction helpers and the hand-bumped cache revision. A history read enters a Channel once per selection (`enteredChannelIdRef`) instead of inferring it from the copy's rows.
+
+- Web only; no schema migration. Recovery is a CI-validated beta reverting this change.
+
 ## Unreleased: further slim composer draft algebra, draft atom, and RAII Scope (-262 net prod lines)
 
 - Tightened `composer-draft-algebra.ts` (434 → 285), `composer-draft-atom.ts` (210 → 166), `scope.ts` (192 → 131), and `use-scope.ts` (28 → 20), removing **−262 net production lines** (`+167 / −429`) while keeping all 8 algebraic laws, deep freezing, >65,000 invariant checks, and zero-leak RAII Scope guarantees unchanged.
