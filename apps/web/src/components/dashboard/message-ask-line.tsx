@@ -24,7 +24,7 @@ export function MessageAskLine({ options, catalogReady, hasRegistrations, spaceI
   const [menu, setMenu] = useState(false);
   const line = useRef<HTMLDivElement>(null);
   const closeMenu = useCallback(() => setMenu(false), []);
-  return <div ref={line} className="launch-line" data-state="ask" role="group" aria-label={copy.askAgent}>
+  return <div ref={line} className="launch-line" data-launch-line data-state="ask" role="group" aria-label={copy.askAgent}>
     <span className="launch-line-status">{copy.nobodyAsked}</span>
     {options.length > 0 && (
       <button type="button" className="launch-line-action" aria-haspopup="menu" aria-expanded={menu}
