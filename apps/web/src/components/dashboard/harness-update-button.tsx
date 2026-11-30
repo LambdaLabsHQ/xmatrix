@@ -1,6 +1,6 @@
 "use client";
 
-import { useState } from "react";
+import { useMutation } from "@tanstack/react-query";
 import type { HarnessTooOld } from "@xmatrix/protocol";
 import { Loader2 } from "lucide-react";
 import { AnimatedIcon } from "@/components/ui/animated-icon";
@@ -22,38 +22,32 @@ export function HarnessUpdateButton({ token, machineId, hostId, presetId, progra
   program: string;
   onUpdated: () => void;
 }) {
-  const [state, setState] = useState<"idle" | "running" | "failed">("idle");
-  const [error, setError] = useState<string | null>(null);
-  const run = async () => {
-    if (!token) return;
-    setState("running");
-    setError(null);
-    try {
-      const { controlId } = await queueHarnessAction(token, machineId, hostId, presetId, "update");
+  // The update is one request followed to its end; whether it is running and how it failed are read from it.
+  const update = useMutation({
+    mutationFn: async (session: string) => {
+      const { controlId } = await queueHarnessAction(session, machineId, hostId, presetId, "update");
       const startedAt = Date.now();
       for (;;) {
         await new Promise((resolve) => setTimeout(resolve, POLL_MS));
-        const status = await readHarnessAction(token, controlId);
+        const status = await readHarnessAction(session, controlId);
         if (status.status === "queued" || status.status === "running") {
           if (Date.now() - startedAt > GIVE_UP_MS) throw new UserFacingProblem(`${program} is still updating on that machine.`);
           continue;
         }
         if (status.status !== "succeeded") throw new UserFacingProblem(status.error || `${program} could not be updated there.`);
-        break;
+        return;
       }
-      setState("idle");
-      onUpdated();
-    } catch (reason) {
-      setState("failed");
-      setError(userErrorMessage(reason, "Couldn't send that to the machine"));
-    }
-  };
+    },
+    onSuccess: onUpdated,
+  });
+  const running = update.isPending;
+  const error = update.error ? userErrorMessage(update.error, "Couldn't send that to the machine") : null;
   return (
     <span className="inline-flex flex-wrap items-center gap-2">
-      <button type="button" disabled={!token || state === "running"} onClick={() => void run()}
+      <button type="button" disabled={!token || running} onClick={() => { if (token) update.mutate(token); }}
         className={actionClass({ variant: "secondary", size: "sm" })}>
-        {state === "running" ? <AnimatedIcon icon={Loader2} className="size-4 animate-spin" /> : null}
-        {state === "running" ? "Updating…" : `Update ${program}`}
+        {running ? <AnimatedIcon icon={Loader2} className="size-4 animate-spin" /> : null}
+        {running ? "Updating…" : `Update ${program}`}
       </button>
       {error && <span role="alert" className="text-[13px] leading-5 text-destructive">{error}</span>}
     </span>

@@ -1,5 +1,9 @@
 # Release Updates
 
+## Unreleased: four actions read their progress from the request itself
+
+`SpaceOpenParticipation`, `HarnessUpdateButton`, `MachineOfflineNotice` and `MessageAskLine` each kept a hand-advanced flag (`busy`, or `idle | running | failed`) beside the request it described. Each now reads pending, failure and result from a `useMutation`, the first batch of moving hand-advanced state to values read from their source. No behaviour change is intended. Web only; no schema migration. Recovery is a CI-validated beta reverting this change.
+
 ## Unreleased: a draft survives its composer leaving the screen, a quote leaves the draft around it whole, and a reply survives a recall elsewhere
 
 Four rules the composer relied on without stating them did not hold; each is now checked case by case in `apps/web/src/components/dashboard/composer-draft-invariants.test.cjs` and in the browser in `apps/web/e2e/composer-draft-lifecycle.spec.ts`.
