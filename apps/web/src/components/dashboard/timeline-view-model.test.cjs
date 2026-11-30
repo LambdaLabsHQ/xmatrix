@@ -97,22 +97,7 @@ test("Law 6: reactionReactorsSummary formats current user as You with Oxford-fre
 });
 
 test("Law 7: selectInvocationPlaceholderData preserves launchChoices, asks, and targets alongside launches so message rows do not vanish while a wider scope loads", () => {
-  const previous = {
-    launches: [{ launchId: "l1", sourceMessageId: "m1" }, { launchId: "l2", sourceMessageId: "m2" }],
-    rejections: [{ invocationId: "r1", sourceMessageId: "m1" }],
-    continuations: [{ runId: "c1", sourceMessageId: "m1" }],
-    executions: [{ id: "e1", sourceMessageId: "m1" }],
-    stops: [{ id: "s1", sourceMessageId: "m1" }],
-    targets: [{ id: "t1", sourceMessageId: "m1" }, { id: "t2", sourceMessageId: "m2" }],
-    launchChoices: [{ messageId: "m1", state: "open" }, { messageId: "m2", state: "open" }],
-    asks: [{ messageId: "m1", canAsk: true }, { messageId: "m2", canAsk: true }],
-    nextCursor: "cursor-1",
-  };
-  assert.equal(selectInvocationPlaceholderData(previous, new Set()), undefined);
-  assert.equal(selectInvocationPlaceholderData(undefined, new Set(["m1"])), undefined);
-
-  const retained = selectInvocationPlaceholderData(previous, new Set(["m1"]));
-  assert.deepEqual(retained, {
+  const kept = {
     launches: [{ launchId: "l1", sourceMessageId: "m1" }],
     rejections: [{ invocationId: "r1", sourceMessageId: "m1" }],
     continuations: [{ runId: "c1", sourceMessageId: "m1" }],
@@ -121,6 +106,20 @@ test("Law 7: selectInvocationPlaceholderData preserves launchChoices, asks, and 
     targets: [{ id: "t1", sourceMessageId: "m1" }],
     launchChoices: [{ messageId: "m1", state: "open" }],
     asks: [{ messageId: "m1", canAsk: true }],
+  };
+  const previous = {
+    ...kept,
+    launches: [...kept.launches, { launchId: "l2", sourceMessageId: "m2" }],
+    targets: [...kept.targets, { id: "t2", sourceMessageId: "m2" }],
+    launchChoices: [...kept.launchChoices, { messageId: "m2", state: "open" }],
+    asks: [...kept.asks, { messageId: "m2", canAsk: true }],
+    nextCursor: "cursor-1",
+  };
+  assert.equal(selectInvocationPlaceholderData(previous, new Set()), undefined);
+  assert.equal(selectInvocationPlaceholderData(undefined, new Set(["m1"])), undefined);
+
+  assert.deepEqual(selectInvocationPlaceholderData(previous, new Set(["m1"])), {
+    ...kept,
     nextCursor: null,
   });
 });
