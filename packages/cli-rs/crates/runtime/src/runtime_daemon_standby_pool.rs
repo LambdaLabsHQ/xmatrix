@@ -236,19 +236,19 @@ fn claim_standby_slot(
 }
 
 /// After a launch of `shape`, keep a slot of that shape waiting for the next.
-fn refill_standby_slot_later(shape: StandbyShape, agent_name: String) {
+fn refill_standby_slot_later(shape: StandbyShape) {
     if !standby_pool_enabled() {
         return;
     }
     tokio::spawn(async move {
         tokio::time::sleep(STANDBY_REFILL_DELAY).await;
-        if let Err(err) = start_standby_slot(shape, &agent_name) {
+        if let Err(err) = start_standby_slot(shape) {
             eprintln!("{} standby slot not started: {err}", "⚠".yellow().bold());
         }
     });
 }
 
-fn start_standby_slot(shape: StandbyShape, agent_name: &str) -> error::Result<()> {
+fn start_standby_slot(shape: StandbyShape) -> error::Result<()> {
     {
         let mut slots = STANDBY_SLOTS.lock().unwrap_or_else(|poison| poison.into_inner());
         prune_standby_slots(&mut slots);
@@ -257,8 +257,15 @@ fn start_standby_slot(shape: StandbyShape, agent_name: &str) -> error::Result<()
         }
     }
     let slot_id = format!("standby-{}", uuid::Uuid::new_v4().simple());
-    let files = prepare_daemon_run_files(Some(&slot_id), None, agent_name)
-        .ok_or_else(|| CliError::Launch("standby slot files are unavailable".into()))?;
+    // Apart from Runs' files, so a slot that exits is never taken for a Run
+    // that ended.
+    let dir = daemon_run_log_dir().join("standby");
+    std::fs::create_dir_all(&dir)?;
+    let files = DaemonRunFiles {
+        status_file_path: dir.join(format!("{slot_id}.status.json")),
+        stdout_log_path: dir.join(format!("{slot_id}.out.log")),
+        stderr_log_path: dir.join(format!("{slot_id}.err.log")),
+    };
     let mut command = std::process::Command::new(&shape.program);
     command.args(&shape.args);
     if let Some(cwd) = shape.cwd.as_ref() {

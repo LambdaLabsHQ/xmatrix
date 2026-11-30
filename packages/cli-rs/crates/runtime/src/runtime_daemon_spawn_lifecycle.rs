@@ -2663,7 +2663,7 @@ async fn spawn_headless_agent(
         eprintln!("{} {agent_name} took a standby slot", "✓".green().bold());
     }
     if let Some(shape) = standby_shape {
-        refill_standby_slot_later(shape, agent_name.to_string());
+        refill_standby_slot_later(shape);
     }
     #[cfg(windows)]
     let (mut run_bootstrap, run_bootstrap_nonce) =
