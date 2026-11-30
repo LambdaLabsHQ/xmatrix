@@ -54,7 +54,6 @@ import {
   useLayoutEffect,
   useRef,
   useState,
-  type MutableRefObject,
   type PointerEvent as ReactPointerEvent,
 } from "react";
 
@@ -697,17 +696,6 @@ export type MessageRowProps = {
   onOpenInternalAppLink: (href: string) => boolean;
   onJumpToMessage: (messageId: string, sequence?: number) => void;
 };
-
-export function clearMessageLongPress(
-  timerRef: MutableRefObject<number | null>,
-  startRef: MutableRefObject<{ x: number; y: number } | null>
-) {
-  if (timerRef.current !== null) {
-    window.clearTimeout(timerRef.current);
-    timerRef.current = null;
-  }
-  startRef.current = null;
-}
 
 export function canMentionMessageSender(message: TimelineItem): boolean {
   return !message.recalledAt && (message.senderKind === "agent" || message.senderKind === "user");

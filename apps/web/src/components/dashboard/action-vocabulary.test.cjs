@@ -31,6 +31,8 @@ const ACTION_TONE = "components/ui/action-tone.ts";
 const NOT_THE_BOARD = new Set([
   "workspace-channel-sidebar.tsx",
   "workspace-message-timeline.tsx",
+  "agent-work-dock.tsx",
+  "message-row-chrome.tsx",
   "workspace-shell-chrome.tsx",
   "workspace-composer-dialogs.tsx",
   "composer-input.tsx",

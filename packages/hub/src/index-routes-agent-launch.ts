@@ -9,7 +9,8 @@ import { actorUserId, requireAuth, requireHumanAuth, jsonErrors } from "./index-
 import { claimFirstMessageLaunch, dispatchRegistrationLaunchAnyway, messageAskAction, showFirstMessageLaunch } from "./registration-launch-dispatch";
 import { runtimePlacement, runtimeRepository } from "./runtime";
 import { summonFirstMessageHarness } from "./product-message-post-commit";
-import { AgentLaunchHandoverUnavailable, wakeAgentLaunchChannel, wakeAgentLaunchCoordinator } from "./agent-launch-coordinator-wake";
+import { wakeAgentLaunchCoordinator } from "./agent-launch-coordinator-wake";
+import { dispatchPreparedAgentLaunches } from "./postgres-agent-launch-publish";
 
 const NO_STORE = { "cache-control": "private, no-store" };
 
@@ -141,9 +142,7 @@ export function registerAgentLaunchRoutes(app: Hono<{ Bindings: Env }>): void {
     const channelId = body.channelId.trim();
     const retried = await runtimeRepository(c.env).retryAgentLaunch({ requestId: crypto.randomUUID(),
       launchId: c.req.param("launchId"), channelId, actorUserId: actorUserId(authUser), at: new Date().toISOString() });
-    const wake = await wakeAgentLaunchChannel(c.env.RELAY_POSTGRES_AGENT_LAUNCH_CHANNEL,
-      { channelId, launchIds: [c.req.param("launchId")], work: ["launch"] }).catch(() => undefined);
-    if (!wake?.ok) throw new AgentLaunchHandoverUnavailable(wake?.status);
+    await dispatchPreparedAgentLaunches({ env: c.env, channelId, launchIds: [c.req.param("launchId")] });
     return c.json(retried, 200, NO_STORE);
   }));
 }

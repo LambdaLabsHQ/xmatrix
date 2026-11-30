@@ -14,7 +14,7 @@ import {
   PostgresFirstMessageLaunchChoiceRepository, PostgresMessageAskRepository, PostgresMessageRepository, MACHINE_OFFLINE_REST_REASON,
 } from "@xmatrix/db";
 import { postgresProductMessage } from "./postgres-message-authority";
-import { dispatchPreparedAgentLaunchWake } from "./product-agent-mention-authority-adapter";
+import { dispatchPreparedAgentLaunches } from "./postgres-agent-launch-publish";
 import { scheduleAgentRoutingQuotaRefresh } from "./agent-routing-quota-refresh";
 import { jevEvaluator, jevPreviewEvaluator, refreshChannelRoutingQuota, runtimePlacement } from "./runtime";
 import { wakeAgentLaunchCoordinator } from "./agent-launch-coordinator-wake";
@@ -547,10 +547,10 @@ export async function dispatchRegistrationInput(input: RegistrationInputRequest 
   if (!evaluatorFor) throw new RegistrationAccessError("registration_selection_unconfigured", 503);
   const result = await executeRegistrationInputDispatch({ ...runtimePlacement(env), evaluatorFor, ...request }) as
     RegistrationInputLaunch & { shardId?: string };
-  // The launch is answered only once its Channel's coordinator owns it; the
-  // caller's retry of the same command recovers the prepare and wakes again.
-  await dispatchPreparedAgentLaunchWake({
-    channels: env.RELAY_POSTGRES_AGENT_LAUNCH_CHANNEL,
+  // Publish directly to the Machine Daemon when possible, then hand the
+  // Channel to its coordinator so durable reconciliation owns the Launch.
+  await dispatchPreparedAgentLaunches({
+    env,
     channelId: request.channelId, launchIds: [result.launchId],
     ...(typeof result.shardId === "string" ? { shardId: result.shardId } : {}),
   });
@@ -698,8 +698,8 @@ async function dispatchFromMessage(input: MessageLaunch, dependencies: MessageLa
   const result = await (dependencies.launch ?? launchFromMessage)(input);
   const prepared = Array.isArray(result.prepared) ? result.prepared.filter(item => typeof item.launchId === "string") : [];
   if (prepared.length) {
-    await dispatchPreparedAgentLaunchWake({
-      channels: input.env.RELAY_POSTGRES_AGENT_LAUNCH_CHANNEL,
+    await dispatchPreparedAgentLaunches({
+      env: input.env,
       channelId: input.channelId, launchIds: prepared.map(item => item.launchId),
       ...(typeof result.shardId === "string" ? { shardId: result.shardId } : {}),
     });

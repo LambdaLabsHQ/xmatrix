@@ -20,7 +20,7 @@
     "components/dashboard/time-display.ts": 1,
     "components/dashboard/use-system-back.ts": 2,
     "components/dashboard/workspace-channel-sidebar.tsx": 1,
-    "components/dashboard/workspace-message-timeline.tsx": 2,
+    "components/dashboard/workspace-message-timeline.tsx": 1,
     "components/dashboard/workspace-resource-push.ts": 2,
     "components/dashboard/workspace-shell-helpers.tsx": 1,
     "components/landing/app-window-preview.tsx": 1,
