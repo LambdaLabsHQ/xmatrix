@@ -582,13 +582,23 @@ export function useChannelCatalogPaging(input: {
       const counts = client.getQueryData<ChannelSnapshotCatalogPage["counts"]>(
         xmatrixQueryKeys.channelCatalogCounts({ userId, spaceId }),
       );
+      const pageCache = new Map<string, ChannelCatalogClientPage>();
       return {
         spaceId,
         page: (query: ChannelCatalogQuery) => {
           const key = queryKey(spaceId, query);
           if (!key) return EMPTY_PAGE;
+          const cacheId = JSON.stringify(key);
+          const cached = pageCache.get(cacheId);
+          if (cached) return cached;
           const page = pageFromCache(client, key);
-          return { ...page, counts: counts ?? page.counts, rows: page.rows.map(liveRow) };
+          const result: ChannelCatalogClientPage = {
+            ...page,
+            counts: counts ?? page.counts,
+            rows: page.rows.map(liveRow),
+          };
+          pageCache.set(cacheId, result);
+          return result;
         },
         load: (query, options) => load(spaceId, query, options),
         resolve: (channelIds, routeToken) => resolve(spaceId, channelIds, routeToken),

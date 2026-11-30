@@ -2,6 +2,7 @@
 
 import { CliBehind } from "./cli-update-check";
 import { AnimatedIcon } from "@/components/ui/animated-icon";
+import { useAnimationActivity } from "@/components/ui/decoration-animation";
 import { agentLaunchExecutable } from "@xmatrix/protocol";
 import { openRepositoryToStar } from "./star-prompt";
 import { connectorIcon } from "./connector-icon";
@@ -873,12 +874,16 @@ export function MachinePaper({
   });
   const assignBusy = assignment.isPending ? assignment.variables.machineId : null;
   const assignError = assignment.error ? userErrorMessage(assignment.error, "Couldn't change automatic assignment") : null;
-  // Load samples expire after 90 seconds; re-judge freshness between refreshes.
+  // Load samples expire after 90 seconds; re-judge freshness between refreshes while visible.
+  const paneActive = useAnimationActivity();
   const [now, setNow] = useState(() => Date.now());
   useEffect(() => {
-    const timer = window.setInterval(() => setNow(Date.now()), 15_000);
+    if (!paneActive) return;
+    const timer = window.setInterval(() => {
+      if (document.visibilityState === "visible") setNow(Date.now());
+    }, 15_000);
     return () => window.clearInterval(timer);
-  }, []);
+  }, [paneActive]);
   // Leaving the field is the one way a name is saved; Enter leaves it, so Enter and the blur it causes do not
   // both send.
   const saveName = () => {

@@ -37,7 +37,7 @@ html[data-app-theme] .xmatrix-app :is(.app-page-title, .app-empty-state) p {
 }
 
 /* ---- controls inside panels: glass troughs ---- */
-html[data-app-theme] .xmatrix-app :is(.app-tool-surface, .app-details) :is(input, textarea, select) {
+html[data-app-theme] .xmatrix-app :is(.app-tool-surface, .app-details) :is(input:not(.hidden):not([hidden]):not([type="file"]), textarea, select) {
   background: var(--m-trough-bg) !important;
   border-color: transparent !important;
   box-shadow: var(--m-trough-shadow) !important;

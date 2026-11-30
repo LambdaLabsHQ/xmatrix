@@ -59,6 +59,7 @@ export function MachineOfflineNotice({ offline, sourceMention, spaceId, token, u
     if (back || !spaceId || !token) return;
     const timer = window.setInterval(() => {
       if (Date.now() - mountedAt > RECHECK_FOR_MS) { window.clearInterval(timer); return; }
+      if (document.visibilityState !== "visible") return;
       setNow(Date.now());
       void refetch();
     }, RECHECK_MS);
