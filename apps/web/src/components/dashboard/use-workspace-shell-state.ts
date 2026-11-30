@@ -3,6 +3,8 @@ import { createHistoryBook } from "./channel-history-book";
 import { startHumanRelay } from "./human-relay";
 import { useShellReadState } from "./use-shell-read-state";
 import { useChannelReconcile } from "./use-channel-reconcile";
+import { useShellLocationSync } from "./use-shell-location-sync";
+import { useWorkingSpaceSync } from "./use-working-space-sync";
 import { startChannelHistoryRead } from "./channel-history-read";
 import { channelEventViews } from "./workspace-shell-presence";
 import type { ChannelEventView } from "./realtime-channels";
@@ -147,12 +149,9 @@ import {
   fetchEvents,
   fetchProjects,
   fetchSpacesForLanding,
-  fetchWorkingSpace,
   historyMessageCountEstimate,
   isLlmTraceEvent,
-  isMobileChannelDetailsLocation,
   isThreadChannel,
-  isTimelineNearBottom,
   metadataString,
   latestHistoryEntry,
   latestHistorySentAt,
@@ -161,7 +160,6 @@ import {
   persistWorkingSpace,
   readChannelMentionClearedAt,
   readChannelReadCounts,
-  readWorkingSpaceCache,
   conversationAddress,
   readLastConversation,
   writeLastConversation,
@@ -170,7 +168,6 @@ import {
   replaceBrowserPath,
   resolveSelectedChannelIdAfterChannelListChange,
   selectedChannelIdAfterRouteChange,
-  scrollTimelineToBottom,
   sortChannels,
   timestampMs,
   useIsMobileViewport,
@@ -995,110 +992,18 @@ export function useWorkspaceShellState({ children }: { children?: React.ReactNod
     }
   }, [pendingExplicitSpaceId, routeSpaceId]);
 
-  useEffect(() => {
-    setBrowserPath(currentBrowserLocation(pathname));
-  }, [pathname]);
 
-  useEffect(() => {
-    const syncDetailsFromLocation = () => {
-      setMobileChannelDetailsOpen(isMobileChannelDetailsLocation(window.location.hash));
-    };
-    const handlePopState = () => {
-      setBrowserPath(currentBrowserLocation(pathname));
-      setBrowserHash(window.location.hash);
-      // Back and forward between pages restore the page the URL names.
-      setSelectedPageId(pagesViewSelection(currentBrowserLocation()).pageId);
-      // Summary / channel-info is a hash + history-state overlay on the same
-      // channel route. Swipe-back must close it here; the pathname did not change.
-      syncDetailsFromLocation();
-    };
-    const handleHashChange = () => {
-      setBrowserHash(window.location.hash);
-      syncDetailsFromLocation();
-    };
-    setBrowserHash(window.location.hash);
-    window.addEventListener("popstate", handlePopState);
-    window.addEventListener("hashchange", handleHashChange);
-    return () => {
-      window.removeEventListener("popstate", handlePopState);
-      window.removeEventListener("hashchange", handleHashChange);
-    };
-  }, [pathname]);
-
-  useEffect(() => {
-    const markInactive = () => {
-      timelineActiveRef.current = false;
-      const scrollContainer = timelineScrollRef.current;
-      if (!scrollContainer) return;
-      timelinePinnedToBottomRef.current = isTimelineNearBottom(scrollContainer);
-      timelineScrollTopRef.current = scrollContainer.scrollTop;
-    };
-    const markActive = () => {
-      timelineActiveRef.current = true;
-      markSelectedChannelReadNow();
-      if (timelinePinnedToBottomRef.current) {
-        window.requestAnimationFrame(() => {
-          scrollTimelineToBottom(timelineScrollRef.current, messagesEndRef.current);
-          timelinePinnedToBottomRef.current = true;
-        });
-      }
-    };
-    const handleVisibilityChange = () => {
-      if (document.hidden) {
-        markInactive();
-      } else {
-        markActive();
-      }
-    };
-
-    window.addEventListener("blur", markInactive);
-    window.addEventListener("focus", markActive);
-    document.addEventListener("visibilitychange", handleVisibilityChange);
-    return () => {
-      window.removeEventListener("blur", markInactive);
-      window.removeEventListener("focus", markActive);
-      document.removeEventListener("visibilitychange", handleVisibilityChange);
-    };
-  }, [markSelectedChannelReadNow]);
-
-  useEffect(() => {
-    if (isExtensionCompanion()) {
-      isMobileViewportRef.current = false;
-      return;
-    }
-    const query = window.matchMedia("(max-width: 767px)");
-    const update = () => {
-      isMobileViewportRef.current = query.matches;
-    };
-    update();
-    query.addEventListener("change", update);
-    return () => query.removeEventListener("change", update);
-  }, []);
+  useShellLocationSync({
+    setMobileChannelDetailsOpen, setBrowserPath, pathname, setBrowserHash, setSelectedPageId, timelineActiveRef,
+    timelineScrollRef, timelinePinnedToBottomRef, timelineScrollTopRef, markSelectedChannelReadNow, messagesEndRef,
+    isMobileViewportRef,
+  });
 
   /* working workspace: seed instantly from the localStorage mirror, then
      reconcile from the cloud (authoritative, cross-device). */
-  const workingSpaceQuery = useQuery({
-    queryKey: xmatrixQueryKeys.domain(
-      { userId: user?.id ?? "anonymous" }, "working-space",
-    ),
-    queryFn: ({ signal }) => fetchWorkingSpace(token!, signal),
-    enabled: Boolean(token && user?.id),
-    staleTime: 30_000,
+  useWorkingSpaceSync({
+    user, token, setWorkingSpaceId, persistedWorkingSpaceRef, setWorkingSpaceLoaded,
   });
-  useEffect(() => {
-    if (!user?.id) return;
-    const cached = readWorkingSpaceCache(user.id);
-    if (cached) {
-      setWorkingSpaceId(cached);
-      persistedWorkingSpaceRef.current = cached;
-    }
-    if (workingSpaceQuery.data) {
-      setWorkingSpaceId(workingSpaceQuery.data);
-      persistedWorkingSpaceRef.current = workingSpaceQuery.data;
-      writeWorkingSpaceCache(user.id, workingSpaceQuery.data);
-    }
-    if (workingSpaceQuery.isFetched) setWorkingSpaceLoaded(true);
-  }, [user?.id, workingSpaceQuery.data, workingSpaceQuery.isFetched]);
 
   useEffect(() => {
     setView(routeInfo.view);
