@@ -62,7 +62,7 @@ impl Fixture {
             instance_id: "instance:handoff".into(),
             pid: old_pid,
             process_birth_id: runtime_windows_run_adoption::process_birth_id(old_pid).unwrap(),
-            executable_sha256: "a".repeat(64),
+            executable_sha256: Some("a".repeat(64)),
             wrapper_nonce: "b".repeat(32),
             adoption_key_hash: "c".repeat(64),
             job_name: "test-job".into(),
