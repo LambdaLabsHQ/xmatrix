@@ -524,53 +524,53 @@ export const alternativesCopyZh: Readonly<Record<AlternativeSlug, AlternativeLoc
     ],
   },
   orca: {
-    verifiedDate: "2026 年 11 月 22 日",
+    verifiedDate: "2026 年 11 月 30 日",
     metaTitle: "Orca 替代方案 (2026)：Orca vs xMatrix",
     metaDescription:
-      "对比 Orca (stablyai/orca) 替代方案与团队平替？告别单机内存飙升、8,900+ 未关闭 Issue 与脆弱的局域网扫码配对，迁往 xMatrix 多人频道与活页面。",
+      "对比 Orca 替代方案？Orca Bots 只能在同一个人的多台电脑间共享群组房间；xMatrix 让同事、34 种编程智能体、Space 密钥和活页面同处一个频道。",
     eyebrow: "Orca 替代方案 · Orca vs xMatrix",
     headline: "Orca vs xMatrix",
-    lead: "Orca 是一款热门的开源单人 ADE，擅长把单条提示词扇出到多个本地并行 worktree，但多人协作 UI 至今缺失，将一条提示词扇出给 N 个智能体会成倍放大 Token 消耗，重度并发还容易打爆本机内存。xMatrix 从 34 种编程智能体中为每项任务路由最合适的一位，并持续为全队更新活页面。",
+    lead: "Orca 是一款热门的开源 ADE，擅长把单条提示词扇出到多个并行 worktree；它的 Orca Bots 测试版让一个人的多个 Bot 跨自己已配对的电脑共处群组房间。把 Bot 分享给同事仍在开发中，每个 Bot 的记忆也只属于它自己。xMatrix 已经让同事和 34 种编程智能体同处一个频道，为每项任务路由最合适的一位，并持续为全队更新活页面。",
     productCaption:
       "在 xMatrix 中：把并行编码任务分散到你名下的所有机器上，避免内嵌浏览器吃光内存，并在桌面或手机上清爽掌控全局。",
     painPoints: [
       {
-        title: "仍是单人工具——缺少共享频道、团队身份与 Space 密钥",
+        title: "Bot 只属于一个人——同事还进不了房间",
         problem:
-          "Orca 为单名开发者本地指挥多路智能体而生；多人界面至今未上线，实验性的 Slack/Discord 桥接仅把同事消息当作被动上下文，也没有 Space 级密钥库或按应用审批层。",
+          "Orca Bots 的群组房间里只有同一位主人、在其已配对电脑上的 Bot。让同事以自己的身份使用 Bot 仍停留在未合并的 PR 中；凭证按 Bot、按电脑分别保存，没有 Space 级密钥库。",
         xmatrixAnswer:
           "xMatrix 原生面向多人协作。多名同事与多个智能体共享公开或私有频道，按应用策略审批外部操作，并安全共用 Space 密钥。",
       },
       {
         title: "本机资源飙升、崩溃积压与界面状态漂移",
         problem:
-          "stablyai/orca 当前积压了 8,988 个未关闭 Issue（其中 100+ 涉及崩溃），用户高频反馈并行 xterm 加内嵌 Chromium 导致内存与 CPU 飙升、开发助手权限报错 (#26498)、界面假死把仍在改文件的任务误标为「已完成」，以及一条提示词扇出 4–5 个智能体飞速烧干额度。",
+          "stablyai/orca 当前积压了 10,700+ 个未关闭 Issue（其中 100+ 涉及崩溃），用户高频反馈并行 xterm 加内嵌 Chromium 导致内存与 CPU 飙升、开发助手权限报错 (#26498)、界面假死把仍在改文件的任务误标为「已完成」，以及一条提示词扇出 4–5 个智能体飞速烧干额度。",
         xmatrixAnswer:
           "xMatrix 不在每个面板里塞入浏览器进程，也不鼓励浪费额度的盲目扇出。智能体在最合适的已注册机器上干净运行，上报清晰的状态流转，并把结果写进易读的活页面。",
       },
       {
-        title: "脆弱的局域网移动端配对，且没有活页面项目记忆",
+        title: "Bot 记忆各自私有，没有项目活页面",
         problem:
-          "Orca 移动端依赖局域网端到端加密扫码配对，在企业 VPN 或隔离 Wi-Fi 环境下经常断联；而且任务结束后不会沉淀出持续维护的项目 Wiki。",
+          "每个 Orca Bot 会为自己完成的事项记日志，并保存自己的记忆和技能，但没有一张让全队看清项目进展的共享页面。",
         xmatrixAnswer:
-          "xMatrix 通过 Hub 在蜂窝网络、企业 VPN 或桌面端都能稳定中继，智能体还会把完成的工作记录进团队在 Web、桌面和手机上随时可查的活页面。",
+          "在 xMatrix 中，完成工作的那次运行会把结论写回活页面，团队里任何人都能在 Web、桌面和手机上阅读和编辑。",
       },
     ],
     comparisonRows: [
       {
         dimension: "多人协作与权限",
         xmatrix: "多人多智能体频道、角色权限、Space 密钥、按应用审批",
-        competitor: "单人桌面 ADE；多人 UI 未发布；无共享密钥",
+        competitor: "同一主人的 Bot 共处群组房间；分享给同事仍在开发；无共享密钥",
       },
       {
         dimension: "项目活页面状态",
         xmatrix: "智能体随工作落地更新活页面；与成员无锁协同编辑",
-        competitor: "Worktree diff 与实验性 DAG 编排；无活页面",
+        competitor: "每个 Bot 各自的日志与记忆；worktree diff；无共享活页面",
       },
       {
         dimension: "移动端与远程访问",
         xmatrix: "经 Hub 稳定中继，覆盖 Web、桌面端、iPhone 与 iPad 以及 Android 应用，无惧 VPN",
-        competitor: "局域网扫码配对，易受企业 VPN 与防火墙阻断",
+        competitor: "手机 App 与你自己的电脑配对",
       },
       {
         dimension: "路由与 Token 消耗",
@@ -580,7 +580,7 @@ export const alternativesCopyZh: Readonly<Record<AlternativeSlug, AlternativeLoc
       {
         dimension: "运维应用连接器",
         xmatrix: "40+ 个连接器按应用配置权限策略 + Space 密钥",
-        competitor: "实验性 Slack/Discord 上下文桥接；无运维审批层",
+        competitor: "每个 Bot 可接 Slack、Linear、GitHub、Google、Composio 等；无 Space 密钥",
       },
     ],
     stayWhen: [
@@ -590,7 +590,7 @@ export const alternativesCopyZh: Readonly<Record<AlternativeSlug, AlternativeLoc
     switchWhen: [
       "你需要与同事在同一个工作区里拥有各自独立身份、通知提醒与操作审批。",
       "本地内嵌浏览器与多路 worktree 正在榨干笔记本内存，或疯狂烧掉 Claude/OpenAI 额度。",
-      "你需要跨 VPN/蜂窝网络稳定可用的移动端控制，以及能看清项目进展的活页面。",
+      "你需要一张让全队看清每个项目进展的活页面。",
     ],
     migrationSteps: [
       {

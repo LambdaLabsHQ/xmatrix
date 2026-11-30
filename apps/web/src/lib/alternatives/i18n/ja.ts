@@ -524,53 +524,53 @@ export const alternativesCopyJa: Readonly<Record<AlternativeSlug, AlternativeLoc
     ],
   },
   orca: {
-    verifiedDate: "2026年11月22日",
+    verifiedDate: "2026年11月30日",
     metaTitle: "Orca 代替 (2026)：Orca vs xMatrix",
     metaDescription:
-      "Orca（stablyai/orca）の代替ツールをお探しですか？単一ユーザー設計、RAM 急増、8,900 件超の未解決 Issue、不安定な LAN モバイル連携から離れ、マルチプレイヤーチャンネルと生きたページの xMatrix へ。",
+      "Orca の代替をお探しですか？Orca Bots のグループルームは 1 人の所有者の PC 間だけ。xMatrix は同僚、34 種のエージェント、Space シークレット、生きたページを 1 つのチャンネルに。",
     eyebrow: "Orca 代替 · Orca vs xMatrix",
     headline: "Orca vs xMatrix",
-    lead: "Orca はローカルの並列 worktree へプロンプトを一斉送信できる人気オープンソース ADE ですが、マルチプレイヤー UI は未実装のままで、1 プロンプトの N 並列送信はトークン消費を倍増させ、大規模実行でローカル RAM も急増します。xMatrix は 34 種類のコーディングエージェントから最適なエージェントへルーティングし、エージェントがチーム全員で読む生きたページを最新に保ちます。",
+    lead: "Orca は並列 worktree へプロンプトを一斉送信できる人気オープンソース ADE で、Orca Bots ベータでは 1 人の Bot たちが、ペアリング済みの自分の PC をまたいでグループルームに同居できます。Bot を同僚と共有する機能はまだ開発中で、各 Bot の記憶もその Bot だけのものです。xMatrix はすでに同僚と 34 種類のコーディングエージェントを 1 つのチャンネルに集め、タスクごとに最適なエージェントへルーティングし、チーム全員で読む生きたページを最新に保ちます。",
     productCaption:
       "xMatrix の画面：ペインごとの内蔵ブラウザによる RAM 急増を避けつつ、所有マシン全体へ並列コーディング作業を分散し、デスクトップやスマホから成果を静かに確認できます。",
     painPoints: [
       {
-        title: "依然としてシングルプレイヤー設計。共有チャンネルもチーム ID も Space シークレットもない",
+        title: "Bot は 1 人のもの。同僚はまだルームに入れない",
         problem:
-          "Orca は 1 人の開発者がローカル艦隊を指揮する前提で作られており、マルチプレイヤー UI は未リリースです。実験的な Slack/Discord ブリッジも仲間の発言を受動的な文脈として扱うだけで、Space 共通のシークレット保管庫やアプリ別承認レイヤーがありません。",
+          "Orca Bots のグループルームにいるのは、1 人の所有者がペアリングした PC 上の Bot だけです。同僚が自分の ID で Bot を使う機能は未マージの PR の段階で、認証情報は Bot ごと・PC ごとに保存され、Space 全体のシークレット保管庫はありません。",
         xmatrixAnswer:
           "xMatrix はネイティブにマルチプレイヤー設計です。複数メンバーとエージェントがパブリック／プライベートチャンネルを共有し、アプリ別ポリシーのもとで外部操作を承認し、Space シークレットを安全に共有できます。",
       },
       {
         title: "ローカル資源の急増、クラッシュ Issue の山積、UI とエージェント状態の乖離",
         problem:
-          "stablyai/orca には 8,988 件のオープン Issue（うち 100 件以上がクラッシュ関連）があり、並列 xterm と内蔵 Chromium による激しい RAM/CPU スパイク、dev helper の権限エラー（#26498）、エージェントがファイル編集中なのに UI が「完了」と誤表示するフリーズ、さらに 1 プロンプトを 4〜5 エージェントに同時展開することによるクォータ急消費が頻発しています。",
+          "stablyai/orca には 10,700+ 件のオープン Issue（うち 100 件以上がクラッシュ関連）があり、並列 xterm と内蔵 Chromium による激しい RAM/CPU スパイク、dev helper の権限エラー（#26498）、エージェントがファイル編集中なのに UI が「完了」と誤表示するフリーズ、さらに 1 プロンプトを 4〜5 エージェントに同時展開することによるクォータ急消費が頻発しています。",
         xmatrixAnswer:
           "xMatrix はペインごとにブラウザを埋め込んだり、無駄なファンアウト重複実行を強いたりしません。最適な登録マシンでクリーンに実行し、明示的な実行状態を配信し、エージェントが結果を読みやすいページへ書き戻します。",
       },
       {
-        title: "壊れやすい LAN モバイルペアリングと、残らないプロジェクト記憶",
+        title: "Bot の記憶は個別に閉じていて、プロジェクトの生きたページがない",
         problem:
-          "Orca のモバイル連携はローカルネットワーク上の E2EE QR ペアリングに依存しており、企業 VPN や分離された Wi-Fi 環境で途切れがちです。また作業完了後に最新化され続けるプロジェクト Wiki も残りません。",
+          "Orca の各 Bot は完了した項目を自分のジャーナルに記録し、自分の記憶とスキルを持ちますが、チーム全員がプロジェクトの現状を確認できる共有ページはありません。",
         xmatrixAnswer:
-          "xMatrix は Hub 経由でセルラー回線・VPN・デスクトップのどこからでも安定接続でき、エージェントが完了した作業を、チーム全員が Web・デスクトップ・モバイルで読める生きたページに記録します。",
+          "xMatrix では、作業を終えた実行が結論を生きたページへ書き戻し、チームの誰もが Web・デスクトップ・モバイルで読んで編集できます。",
       },
     ],
     comparisonRows: [
       {
         dimension: "マルチプレイヤーと権限",
         xmatrix: "複数人＋複数エージェントチャンネル、ロール、Space シークレット、アプリ別承認",
-        competitor: "単一ユーザー向けデスクトップ ADE。マルチプレイヤー UI 未実装、共有シークレットなし",
+        competitor: "1 人の所有者の Bot がグループルームに同居。同僚との共有は開発中、共有シークレットなし",
       },
       {
         dimension: "プロジェクトの最新状態",
         xmatrix: "作業の進行に合わせてエージェントが更新する生きたページ（人とロックなしで共同編集）",
-        competitor: "worktree 差分と実験的 DAG オーケストレーション。生きたドキュメントなし",
+        competitor: "Bot ごとのジャーナルと記憶、worktree 差分。共有の生きたページなし",
       },
       {
         dimension: "モバイルとリモートアクセス",
         xmatrix: "どの VPN からでも使える Hub リレー型の Web・デスクトップ・iPhone・iPad・Android アプリ",
-        competitor: "企業 VPN やファイアウォールで切れやすいローカルネットワーク QR ペアリング",
+        competitor: "自分の PC とペアリングするスマホアプリ",
       },
       {
         dimension: "ルーティングとトークン消費",
@@ -580,7 +580,7 @@ export const alternativesCopyJa: Readonly<Record<AlternativeSlug, AlternativeLoc
       {
         dimension: "運用コネクタ",
         xmatrix: "アプリ別ポリシー付きの 40 以上の連携アプリ + Space シークレット",
-        competitor: "実験的 Slack/Discord 文脈ブリッジのみ。運用承認レイヤーなし",
+        competitor: "Bot ごとに Slack、Linear、GitHub、Google、Composio などに接続。Space シークレットなし",
       },
     ],
     stayWhen: [
@@ -590,7 +590,7 @@ export const alternativesCopyJa: Readonly<Record<AlternativeSlug, AlternativeLoc
     switchWhen: [
       "同じワークスペースで個別のユーザー ID・通知・承認権限を持ってチームメイトと協業したい。",
       "ローカルのブラウザ／worktree 並列実行がノート PC のメモリを圧迫したり、Claude/OpenAI の上限を焼き切っている。",
-      "VPN やモバイル回線越しでも確実に操作でき、プロジェクトの現在地が生きたページでわかる環境がほしい。",
+      "すべてのプロジェクトの現状をチーム全員に示す生きたページがほしい。",
     ],
     migrationSteps: [
       {

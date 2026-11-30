@@ -49,9 +49,12 @@ export const alternativePainPointSources: Readonly<
     [{ label: "Conductor", href: "https://www.conductor.build/" }],
   ],
   orca: [
+    [
+      { label: "Orca v1.4.271 release notes", href: "https://github.com/stablyai/orca/releases/tag/v1.4.271" },
+      { label: "GitHub · stablyai/orca#48256", href: "https://github.com/stablyai/orca/pull/48256" },
+    ],
     [{ label: "GitHub · stablyai/orca#26498", href: "https://github.com/stablyai/orca/issues/26498" }],
-    [{ label: "Orca Docs", href: "https://www.onorca.dev/docs" }],
-    [{ label: "Orca Docs", href: "https://www.onorca.dev/docs" }],
+    [{ label: "Orca v1.4.271 release notes", href: "https://github.com/stablyai/orca/releases/tag/v1.4.271" }],
   ],
   lobehub: [
     [{ label: "GitHub · lobehub/lobehub", href: "https://github.com/lobehub/lobehub" }],
