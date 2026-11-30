@@ -64,11 +64,11 @@ test("a Reborn refusal whose notice cannot be published remains an error", async
 });
 
 import {
-  dispatchPreparedAgentLaunchWake,
   dispatchProductAgentSystemNotice,
   productAgentSystemNoticeId,
   productAgentSystemNoticeSenderSnapshot,
 } from "../src/product-agent-mention-authority-adapter.ts";
+import { dispatchPreparedAgentLaunches } from "../src/postgres-agent-launch-publish.ts";
 
 test("filesystem paths are never treated as owner/repo summon refs", () => {
   assert.equal(repoSummonReference("/tmp/project"), undefined);
@@ -150,8 +150,8 @@ test("fully rejected PostgreSQL prepare does not wake the Launch coordinator", a
       throw new Error("empty Launch set must not touch coordinator");
     },
   });
-  assert.equal(await dispatchPreparedAgentLaunchWake({
-    channels: coordinator,
+  assert.equal(await dispatchPreparedAgentLaunches({
+    env: { RELAY_POSTGRES_AGENT_LAUNCH_CHANNEL: coordinator },
     channelId: "ch-rejected",
     launchIds: [],
   }), "skipped");
@@ -173,8 +173,8 @@ test("prepared PostgreSQL Launch wake goes to its own Channel's coordinator with
       } };
     },
   };
-  assert.equal(await dispatchPreparedAgentLaunchWake({
-    channels: coordinator,
+  assert.equal(await dispatchPreparedAgentLaunches({
+    env: { RELAY_POSTGRES_AGENT_LAUNCH_CHANNEL: coordinator },
     channelId: "ch-1",
     launchIds: ["launch-1", "launch-2"],
     shardId: "shard-1",

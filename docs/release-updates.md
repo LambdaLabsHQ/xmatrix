@@ -1,17 +1,23 @@
 # Release Updates
 
-## Unreleased: bind attachment lightbox and mobile list transition to RAII Scope and explicit state (-259 net prod lines)
+## Unreleased: a Run reports how long each of its turns took
 
-- Converted `apps/web/src/components/dashboard/attachment-lightbox.tsx` (**389 → 226 lines**) and `apps/web/src/components/dashboard/use-mobile-list-transition.ts` (**402 → 306 lines**) for **−259 net production lines** (`+198 / −457`):
-  - `attachment-lightbox.tsx`: replaced 11 manual `addEventListener`/`removeEventListener` pairs, `ResizeObserver`, and `viewer.mounted()/dispose()` cleanup with `useScopedEffect` / `useScopedLayoutEffect`; replaced `GallerySlide`'s dual `phase`+`shownSrc` render-phase `setState` reset with a single `{ src, phase }` state object.
-  - `use-mobile-list-transition.ts`: replaced the 10-field mutable `m` bag with a 5-variant discriminated union (`TransitionSession`: `"idle" | "prepared" | "dragging" | "waiting-paint" | "landing"`) and RAII `useScopedEffect` teardown so active animations, `whenQuiet` callbacks, `putAway` timers, inline styles, and `data-list-transition` are always cleaned up on unmount.
-- Web only; no schema migration. Recovery is a CI-validated beta reverting this change.
+- The Run wrapper times every turn from its harness's own stream (Claude, Codex and ACP harnesses): from the prompt to the first model output, the whole turn, its tool calls with overlapping calls counted once, model requests where the harness shows them, and output tokens. When the turn ends it sends those numbers with the model and effort to `POST /api/agent-runs/turn-timing`. No message text, tool input or model output is read into it.
+- Sending is best effort and follows the same diagnostics consent as the CLI's other client metrics, so a CLI with diagnostics off sends nothing. An older Hub without the route answers 404 and the timing is dropped.
+- CLI only; no schema migration. The privacy guide lists the new report. Recovery is a CI-validated beta reverting this change.
 
 ## Unreleased: the Hub records how long a Machine's turns take
 
 - A Run can report each finished turn to `POST /api/agent-runs/turn-timing`: when the first model output arrived, how long the turn and its tool calls took, how many model requests and output tokens, and the model and effort it ran. The Hub stores one row per turn in `data.machine_turn_timings`, under the owner, Machine and harness of the Run's registration; the report cannot name them. Only durations, counts and the model and effort names are kept: no message, Channel, Space or Run.
 - Nothing reads the rows yet and no released CLI sends them; the wrapper change follows. They are for comparing Machines that run the same harness, model and effort, never for choosing a model.
 - Hub only. Migration `0284` creates the table with its account-deletion fence; rows are pruned after 30 days by the hourly Machine history pass, and erased with the owner's account. Recovery is a CI-validated beta reverting this change; the empty table may stay.
+
+## Unreleased: bind attachment lightbox and mobile list transition to RAII Scope and explicit state (-259 net prod lines)
+
+- Converted `apps/web/src/components/dashboard/attachment-lightbox.tsx` (**389 → 226 lines**) and `apps/web/src/components/dashboard/use-mobile-list-transition.ts` (**402 → 306 lines**) for **−259 net production lines** (`+198 / −457`):
+  - `attachment-lightbox.tsx`: replaced 11 manual `addEventListener`/`removeEventListener` pairs, `ResizeObserver`, and `viewer.mounted()/dispose()` cleanup with `useScopedEffect` / `useScopedLayoutEffect`; replaced `GallerySlide`'s dual `phase`+`shownSrc` render-phase `setState` reset with a single `{ src, phase }` state object.
+  - `use-mobile-list-transition.ts`: replaced the 10-field mutable `m` bag with a 5-variant discriminated union (`TransitionSession`: `"idle" | "prepared" | "dragging" | "waiting-paint" | "landing"`) and RAII `useScopedEffect` teardown so active animations, `whenQuiet` callbacks, `putAway` timers, inline styles, and `data-list-transition` are always cleaned up on unmount.
+- Web only; no schema migration. Recovery is a CI-validated beta reverting this change.
 
 ## Unreleased: routing tells machines apart by startup time, and no longer ranks harnesses by reply time
 
