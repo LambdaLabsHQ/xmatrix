@@ -43,6 +43,35 @@ test("any other answer is a failure and never a second run: the cell may have ru
   }
 });
 
+test("a deploy code-update reset of the Runtime cell defers to the next minute without replaying", async () => {
+  const { env } = cellEnv(() => { throw new Error("Durable Object reset because its code was updated."); });
+  const local = [];
+  const warnings = [];
+  const originalWarn = console.warn;
+  console.warn = (...args) => { warnings.push(args); };
+  try {
+    assert.equal(await runMinutePassesBesidePostgres(env, 42, async () => { local.push(1); }), "deferred");
+  } finally {
+    console.warn = originalWarn;
+  }
+  assert.equal(local.length, 0);
+  assert.equal(warnings.length, 1);
+});
+
+test("non-deploy Durable Object failures still reject and never replay the minute", async () => {
+  const retryableOther = Object.assign(new Error("Network connection lost."), { retryable: true });
+  for (const failure of [
+    retryableOther,
+    new Error("Durable Object is overloaded."),
+    new Error("Internal error in Durable Object storage caused object to be reset; reference = abc123"),
+  ]) {
+    const { env } = cellEnv(() => { throw failure; });
+    const local = [];
+    await assert.rejects(runMinutePassesBesidePostgres(env, 42, async () => { local.push(1); }), error => error === failure);
+    assert.equal(local.length, 0);
+  }
+});
+
 test("the cell runs the minute it was given, as the cell, and refuses anything else", async () => {
   const runs = [];
   const run = async (_env, scheduledTime, inCell) => { runs.push([scheduledTime, inCell]); };
