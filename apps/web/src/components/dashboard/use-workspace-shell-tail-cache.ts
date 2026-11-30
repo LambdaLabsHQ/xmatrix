@@ -33,7 +33,6 @@ import {
   browserTailCacheNamespace,
   sortChannels,
   PRODUCT_TAIL_CACHE_PERSIST_DEBOUNCE_MS,
-  type HistoryRenderAuthority,
   type OutgoingMessage,
 } from "./workspace-shell-modules";
 import type { ChannelMessage, ChannelSnapshot } from "@xmatrix/protocol";
@@ -82,14 +81,11 @@ export function useWorkspaceShellTailCache(deps: {
   outgoingMessagesRef: React.MutableRefObject<OutgoingMessage[]>;
   setOutgoingMessages: React.Dispatch<React.SetStateAction<OutgoingMessage[]>>;
   historyBook: HistoryBook;
-  historyRenderAuthoritiesRef: React.MutableRefObject<Map<string, HistoryRenderAuthority>>;
-  historyRevisionRef: React.MutableRefObject<number>;
   selectedChannelIdRef: React.MutableRefObject<string | null>;
   historyChannelIdRef: React.MutableRefObject<string | null>;
   relayPushConnectedRef: React.MutableRefObject<boolean>;
   relaySocketRef: React.MutableRefObject<SocketTransport | null>;
   setLoadingHistory: (value: boolean) => void;
-  authorizeHistoryRender: (authority: HistoryRenderAuthority) => void;
   bumpHistoryCacheRevision: () => void;
   clearChannelHistory: (channelId?: string) => void;
   syncChannelSummaryFromHistory: (channelId: string, messages: ChannelMessage[]) => void;
@@ -111,14 +107,11 @@ export function useWorkspaceShellTailCache(deps: {
     outgoingMessagesRef,
     setOutgoingMessages,
     historyBook,
-    historyRenderAuthoritiesRef,
-    historyRevisionRef,
     selectedChannelIdRef,
     historyChannelIdRef,
     relayPushConnectedRef,
     relaySocketRef,
     setLoadingHistory,
-    authorizeHistoryRender,
     bumpHistoryCacheRevision,
     clearChannelHistory,
     syncChannelSummaryFromHistory,
@@ -566,11 +559,6 @@ export function useWorkspaceShellTailCache(deps: {
       if (historyBook.has(channelId)) continue;
       const messages = admission.entry.messages as unknown as ChannelMessage[];
       historyBook.set(channelId, messages, admission.entry.hasOlderMessages, admission.entry.cachedAt);
-      historyRenderAuthoritiesRef.current.set(channelId, {
-        userId,
-        channelId,
-        historyRevision: historyRevisionRef.current,
-      });
       productTailCacheHydratedStampsRef.current.set(channelId, {
         appliedContentRevision: entry.appliedContentRevision,
       });
@@ -586,24 +574,16 @@ export function useWorkspaceShellTailCache(deps: {
     if (!hydrated) return;
     bumpHistoryCacheRevision();
     const selectedChannelId = selectedChannelIdRef.current;
-    if (selectedChannelId && historyChannelIdRef.current === selectedChannelId) {
-      const authority = historyRenderAuthoritiesRef.current.get(selectedChannelId);
-      if (historyBook.messages(selectedChannelId).length > 0 && authority) {
-        setLoadingHistory(false);
-        authorizeHistoryRender(authority);
-      }
-    }
+    if (selectedChannelId && historyChannelIdRef.current === selectedChannelId &&
+        historyBook.messages(selectedChannelId).length > 0) setLoadingHistory(false);
     setProductTailCacheHydrationTick((current) => current + 1);
   }, [
-    authorizeHistoryRender,
     bumpHistoryCacheRevision,
     channels,
     clearChannelHistory,
     hasAuthoritativeCatalog,
     historyBook,
     historyChannelIdRef,
-    historyRenderAuthoritiesRef,
-    historyRevisionRef,
     productTailCacheAdmissionInput,
     selectedChannelIdRef,
     setLoadingHistory,

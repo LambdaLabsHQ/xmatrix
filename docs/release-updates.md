@@ -1,5 +1,11 @@
 # Release Updates
 
+## Unreleased: history rows need no render authority; a read belongs to its window
+
+The shell gated the open conversation's rows behind a render authority (`historyRenderAuthority` state, ref and a per-Channel map; `authorizeHistoryRender`, `deactivateHistoryRenderAuthority`, `invalidateHistoryRenderAuthority`) keyed by user, Channel and a global `historyRevision` counter. The history book is now built per account and holds one window per Channel, so what it holds for the open Channel is that reader's and may be shown; the authority, the revision counter and every call that kept them are gone. A history read runs under its own `AbortController`: removing its Channel's window (a deleted message, a stale disk cache) ends the read under way and starts another, instead of a global revision cancelling every read.
+
+- Web only; no schema migration. Recovery is a CI-validated beta reverting this change.
+
 ## Unreleased: a recall anywhere no longer blanks the conversation being read
 
 A message recalled in any Channel cleared that Channel's history and bumped a global history revision, which hid the open conversation's rows until they were read again; on their return the timeline could restore a stale scroll position and pull the reader to an older message. A recall is now merged into its own Channel's window (if held), and the merge treats a recall as final, so a page read before the recall reached the Hub cannot bring the message back. A deletion still clears its Channel as before.
