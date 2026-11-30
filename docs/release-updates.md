@@ -1,5 +1,12 @@
 # Release Updates
 
+## Unreleased: decompose and functionalize message timeline, agent work dock, and row chrome (-1,441 net prod lines)
+
+- Decomposed `apps/web/src/components/dashboard/workspace-message-timeline.tsx` (**4,355 → 1,839 lines, −57.8%**) with **−1,441 net production lines** (`+1,993 / −3,434` across all non-test source files) and lowered `moduleState` budget (**83 → 82**):
+  - Extracted pure timeline view-model helpers (`groupBySourceMessageId`, `heldScope`, `resolveNextFirstItemIndex`, `computeExposedHighWater`, `timelineBelongsToChannel`, `reactionReactorsSummary`, `useChannelAgentLaunches`) into `timeline-view-model.ts` with 6 algebraic law unit tests (`timeline-view-model.test.cjs`), deduplicating 5 invocation grouping loops and 4 invocation POST helpers, and eliminating the `NO_ROW_HEIGHTS` module-level Map.
+  - Extracted `AgentWorkDetailsDock` and `AgentWorkAvatar` into `agent-work-dock.tsx` and row/attachment/reaction/skeleton chrome into `message-row-chrome.tsx`; replaced `MarkdownAttachmentViewer`'s manual fetch `useState`/`useEffect` with `useQuery`; added StrictMode-safe `useMountScope` in `use-scope.ts` so `MessageRow`, `AgentWorkAvatar`, `ReactionChip`, and `MessagePassageActions` bind timers, DOM listeners, and media progress subscriptions to RAII scopes (fixing leaked copy/long-press timers on unmount and deleting now-obsolete `clearMessageLongPress`).
+- Web only; no schema migration. Recovery is a CI-validated beta reverting this change.
+
 ## Unreleased: routing tells machines apart by startup time, and no longer ranks harnesses by reply time
 
 - The joint choice of harness and machine weighed `responseQuality`: each harness's median time to a first reply across every launch, against the fastest harness offered. That let measured speed choose the harness, and with it the model, although a slower one that gets the work right the first time finishes sooner. It is removed.
