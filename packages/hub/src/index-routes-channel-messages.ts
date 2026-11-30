@@ -469,6 +469,7 @@ export function registerChannelMessageRoutes(app: Hono<{ Bindings: Env }>): void
             ...((principal?.runId || attributedAgent?.runId)
               ? { senderRunId: principal?.runId || attributedAgent?.runId } : {}),
             sequence: Number(committed.sequence),
+            ...(body.launch === false ? { skipFirstMessageAutoStart: true } : {}),
             ...(committedAttachments?.length ? { attachments: committedAttachments } : {}),
             ...(crossChannelReplyOrigin(committed.replyOrigin)
               ? { replyOrigin: crossChannelReplyOrigin(committed.replyOrigin) } : {}),

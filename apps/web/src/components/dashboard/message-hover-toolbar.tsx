@@ -38,9 +38,10 @@ function isRowShortcut(event: KeyboardEvent) {
    with a header and one without. Above the row, not on it, so the first line
    it would cover stays readable; what it
    covers instead is the end of the line before, which is usually short. Paper,
-   not glass: glass over text blurs it into a smudge (user 2026-10-24). Edit and
-   Recall wait behind "⋯", so the bar keeps one length and a destructive action
-   is never one stray click away. */
+   not glass: glass over text blurs it into a smudge (user 2026-10-24). Edit
+   sits directly on the bar for one's own messages so it is immediately
+   discoverable; destructive Recall waits behind "⋯" so it is never one stray
+   click away. */
 export function MessageHoverToolbar({
   copied,
   onCopy,
@@ -59,6 +60,7 @@ export function MessageHoverToolbar({
   compactLayout?: boolean;
 }) {
   const [open, setOpen] = useState<"reactions" | "menu" | null>(null);
+  const [openUpward, setOpenUpward] = useState(false);
   // Riding the edge would put it past the top of the timeline, which clips it.
   const [inside, setInside] = useState(false);
   const frameRef = useRef<HTMLDivElement>(null);
@@ -109,16 +111,38 @@ export function MessageHoverToolbar({
     setOpen(null);
     onReact(emoji);
   };
-  const toggle = (which: "reactions" | "menu") => setOpen((current) => current === which ? null : which);
-  const hasMenu = Boolean(onEdit || onRecall);
+  const toggle = (which: "reactions" | "menu") => {
+    if (open === which) {
+      setOpen(null);
+      return;
+    }
+    const frame = frameRef.current;
+    if (frame) {
+      const frameRect = frame.getBoundingClientRect();
+      const timelineRect = frame.closest(".app-message-timeline")?.getBoundingClientRect();
+      const bottomLimit = timelineRect ? Math.min(timelineRect.bottom, window.innerHeight) : window.innerHeight;
+      const topLimit = timelineRect ? Math.max(timelineRect.top, 0) : 0;
+      const needed = which === "menu" ? 56 : 44;
+      const spaceBelow = bottomLimit - frameRect.bottom;
+      const spaceAbove = frameRect.top - topLimit;
+      setOpenUpward(spaceBelow < needed && spaceAbove > spaceBelow);
+    } else {
+      setOpenUpward(false);
+    }
+    setOpen(which);
+  };
+  const hasMenu = Boolean(onRecall);
+  const popoverVerticalClass = openUpward ? "bottom-full mb-1" : "top-full mt-1";
 
   return (
     <div
       ref={frameRef}
       className={cn(
         // Hidden means untouchable too: the bar hangs over the row above, whose
-        // pointer must not wake this row's bar.
-        "app-message-hover-toolbar pointer-events-none absolute z-10 hidden opacity-0 transition-opacity md:block",
+        // pointer must not wake this row's bar. Driven by hover capability
+        // rather than viewport width so narrow desktop split windows keep hover
+        // actions while touch tablets fall through to tap-to-open inline actions.
+        "app-message-hover-toolbar pointer-events-none absolute z-10 hidden opacity-0 transition-opacity [@media(hover:hover)]:block",
         compactLayout ? "right-3" : "right-5",
         "group-hover:pointer-events-auto group-hover:opacity-100 has-[:focus-visible]:pointer-events-auto has-[:focus-visible]:opacity-100",
         inside ? "top-1" : "-top-8",
@@ -144,6 +168,12 @@ export function MessageHoverToolbar({
           className={BUTTON_CLASS_NAME} onClick={onCopy}>
           {copied ? <Check className="size-3.5" /> : <Copy className="size-3.5" />}
         </button>
+        {onEdit && (
+          <button type="button" title="Edit message (E)" aria-label="Edit message" className={BUTTON_CLASS_NAME}
+            onClick={() => { setOpen(null); onEdit(); }}>
+            <Pencil className="size-3.5" />
+          </button>
+        )}
         {hasMenu && (
           <button type="button" title="More actions" aria-label="More actions" aria-haspopup="menu"
             aria-expanded={open === "menu"} aria-pressed={open === "menu"} className={BUTTON_CLASS_NAME}
@@ -154,7 +184,7 @@ export function MessageHoverToolbar({
       </PaperPopover>
       {open === "reactions" && (
         <PaperPopover role="toolbar" aria-label="Quick reactions"
-          className="absolute right-0 top-full mt-1 flex rounded-full p-0.5">
+          className={cn("absolute right-0 flex rounded-full p-0.5", popoverVerticalClass)}>
           {PICKER_REACTIONS.map((emoji) => (
             <button key={emoji} type="button" aria-label={`React ${emoji}`}
               className={cn(BUTTON_CLASS_NAME, "text-[15px]")} onClick={() => react(emoji)}>
@@ -165,15 +195,7 @@ export function MessageHoverToolbar({
       )}
       {open === "menu" && (
         <PaperPopover role="menu" aria-label="More message actions"
-          className="absolute right-0 top-full mt-1 w-44">
-          {onEdit && (
-            <button type="button" role="menuitem" className={MENU_ITEM_CLASS_NAME}
-              onClick={() => { setOpen(null); onEdit(); }}>
-              <Pencil className="size-3.5 shrink-0 text-muted-foreground" />
-              <span className="flex-1">Edit</span>
-              <kbd className="font-sans text-xs text-muted-foreground">E</kbd>
-            </button>
-          )}
+          className={cn("absolute right-0 w-44", popoverVerticalClass)}>
           {onRecall && (
             <button type="button" role="menuitem" className={cn(MENU_ITEM_CLASS_NAME, "text-destructive")}
               onClick={() => { setOpen(null); onRecall(); }}>

@@ -2,11 +2,11 @@ import { recordCommandResult } from "./command-result";
 import { publishChannelInvocationsChanged, publishChannelPresenceChanged } from "./channel-live-judgment";
 import type { AppConnectorEnv } from "./app-connectors";
 import { registrationRepositoryCatalog } from "./registration-repository-catalog";
-import { registrationLaunchContextReader } from "./registration-launch-context";
+import { registrationLaunchContextReader, registrationLaunchPreviewContextReader } from "./registration-launch-context";
 import { START_INTENT_DECLINED, registrationLaunchChooser } from "./registration-launch-choice";
 import { REGISTRATION_PREPARATION_REJECTION_CODES, digestCanonicalCloneCborV1 } from "@xmatrix/protocol";
 import type { RoutingEvaluator } from "./agent-routing-evaluation";
-import type { AutoLaunchTags, HarnessTooOld, MachineAgents, OfflineMachine, QuotaExhausted, QuotaRetryRegistration, SpaceAgentRegistrationKey } from "@xmatrix/protocol";
+import type { AutoLaunchTags, HarnessTooOld, MachineAgents, OfflineMachine, QuotaExhausted, QuotaRetryRegistration, SpaceAgentRegistrationKey, SpaceLaunchPreviewResponse } from "@xmatrix/protocol";
 import {
   PostgresChannelSpaceDirectory, PostgresRegistrationLaunchRepository, PostgresRegistrationRebornRepository,
   PostgresQuotaRetryRepository,
@@ -16,7 +16,7 @@ import {
 import { postgresProductMessage } from "./postgres-message-authority";
 import { dispatchPreparedAgentLaunchWake } from "./product-agent-mention-authority-adapter";
 import { scheduleAgentRoutingQuotaRefresh } from "./agent-routing-quota-refresh";
-import { jevEvaluator, refreshChannelRoutingQuota, runtimePlacement } from "./runtime";
+import { jevEvaluator, jevPreviewEvaluator, refreshChannelRoutingQuota, runtimePlacement } from "./runtime";
 import { wakeAgentLaunchCoordinator } from "./agent-launch-coordinator-wake";
 import { QUOTA_VERIFY_WINDOW_MS, waitAfterQuotaRefusal } from "./quota-waits";
 import { createPostgresAuthorityFleet } from "./postgres-authority-fleet";
@@ -30,9 +30,15 @@ async function channelLaunchRepository(input: { database: AuthorityDatabase; dir
   const route = await new PostgresChannelSpaceDirectory(input.directory).resolve(
     { requestId: input.commandId, operation: "registration.launch.channel" }, input.channelId);
   if (!route) throw new RegistrationAccessError("registration_not_found", 404);
+  return spaceLaunchRepository({ ...input, spaceId: route.spaceId });
+}
+
+/** A Space's active placement owns read-only launch previews before a Channel exists. */
+async function spaceLaunchRepository(input: { database: AuthorityDatabase; directory: AuthorityDatabase;
+  commandId: string; spaceId: string; env?: AppConnectorEnv }) {
   const placement = await new PostgresSpacePlacementDirectory(input.directory).resolve(
-    { requestId: input.commandId, operation: "registration.launch.placement" }, route.spaceId);
-  if (placement.state !== "active" || placement.spaceId !== route.spaceId) {
+    { requestId: input.commandId, operation: "registration.launch.placement" }, input.spaceId);
+  if (placement.state !== "active" || placement.spaceId !== input.spaceId) {
     throw new RegistrationAccessError("registration_placement_unavailable", 503);
   }
   return { placement, repository: new PostgresRegistrationLaunchRepository(input.database, input.directory, {
@@ -185,6 +191,60 @@ export async function showFirstMessageLaunch(input: { database: AuthorityDatabas
     actorUserId: input.actorUserId, body: input.body });
 }
 
+/** Read-only composer launch preview: evaluates Jev and joint ranking over the
+ * Space's authorized registrations (and optional Channel context) without
+ * allocating a Run or recording decision evidence. */
+export async function executeSpaceLaunchPreview(input: {
+  env?: AppConnectorEnv; database: AuthorityDatabase; directory: AuthorityDatabase;
+  evaluator?: RoutingEvaluator; commandId: string; actorUserId: string; spaceId: string;
+  channelId?: string; body: string; tags?: AutoLaunchTags; askToStart?: boolean;
+}): Promise<SpaceLaunchPreviewResponse> {
+  if (!input.evaluator) {
+    return { spaceId: input.spaceId, decision: "unavailable", code: "registration_selection_unconfigured" };
+  }
+  const { placement, repository } = await spaceLaunchRepository(input);
+  let readContext: ((sourceSequence: number) => Promise<Record<string, unknown>>) | undefined;
+  if (input.channelId) {
+    const route = await new PostgresChannelSpaceDirectory(input.directory).resolve(
+      { requestId: input.commandId, operation: "registration.preview.channel" }, input.channelId);
+    if (!route || route.spaceId !== placement.spaceId) {
+      throw new RegistrationAccessError("registration_not_found", 404);
+    }
+    const reader = registrationLaunchPreviewContextReader({
+      database: input.database, spaceId: placement.spaceId, channelId: input.channelId, actorUserId: input.actorUserId,
+    });
+    readContext = () => reader();
+  }
+  try {
+    const selection = await repository.previewLaunch({
+      actorUserId: input.actorUserId,
+      body: input.body,
+      ...(input.tags ? { tags: input.tags } : {}),
+      ...(input.askToStart ? { askToStart: true } : {}),
+      ...(readContext ? { sourceSequence: 1 } : {}),
+    }, registrationLaunchChooser(input.evaluator, readContext));
+    return { spaceId: placement.spaceId, decision: "summon", selection };
+  } catch (error) {
+    if (error instanceof RegistrationAccessError) {
+      if (error.code === START_INTENT_DECLINED) return { spaceId: placement.spaceId, decision: "conversation" };
+      return { spaceId: placement.spaceId, decision: "unavailable", code: error.code };
+    }
+    throw error;
+  }
+}
+
+/** Hub-side composer launch preview entrypoint. */
+export function previewSpaceLaunch(env: Env, input: {
+  actorUserId: string; spaceId: string; channelId?: string; body: string; tags?: AutoLaunchTags; askToStart?: boolean;
+}): Promise<SpaceLaunchPreviewResponse> {
+  return executeSpaceLaunchPreview({
+    ...runtimePlacement(env),
+    evaluator: jevPreviewEvaluator(env, input.spaceId),
+    commandId: `launch-preview:${crypto.randomUUID()}`,
+    ...input,
+  });
+}
+
 /** The author's pick for their new conversation's first message, written as
  * its one decision; `harness` absent is "start nothing". */
 export async function claimFirstMessageLaunch(input: { database: AuthorityDatabase; directory: AuthorityDatabase;
@@ -194,6 +254,19 @@ export async function claimFirstMessageLaunch(input: { database: AuthorityDataba
     spaceId: placement.spaceId, shardId: placement.shardId, placementEpoch: placement.placementEpoch });
   return choices.claim({ requestId: input.commandId, channelId: input.channelId, messageId: input.messageId,
     by: "author", actorUserId: input.actorUserId, body: input.body, ...(input.harness ? { harness: input.harness } : {}) });
+}
+
+/** Author already declined auto-start in the composer (`launch: false`): record
+ * the "none" decision immediately so no post-send 3-second countdown opens. */
+export async function declineFirstMessageLaunch(env: Env, input: {
+  actorUserId: string; channelId: string; messageId: string; body: string;
+}): Promise<void> {
+  await claimFirstMessageLaunch({
+    ...runtimePlacement(env),
+    commandId: `first-message-decline:${input.messageId}`.slice(0, 200),
+    ...input,
+  });
+  await publishChannelInvocationsChanged(env, input.channelId);
 }
 
 /** Positive delivery evidence and explicit author choices use the Channel's
