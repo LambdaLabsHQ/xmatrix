@@ -101,6 +101,7 @@ Optional client diagnostics and browser crash reporting are **off by default in 
 
 - **Error and crash reports (Sentry):** inside the signed-in app, uncaught browser errors and defects are sent as the error's class, its code when it has one, and the code locations of its stack. The error's message, breadcrumbs, URLs, cookies, headers, request bodies and user details are never sent. Self-hosted/local builds without a DSN send nothing. (Server-side Hub errors remain reported server-side to operate the hosted service; see below.)
 - **First-party diagnostics (xMatrix Hub → Cloudflare Analytics Engine):** clients send startup timing (`/api/observable/startup-timing`), onboarding setup step counts (`/api/observable/onboarding-step`), desktop daemon startup failures (`/api/observable/desktop-daemon-failure`), and CLI reconnect samples (`/api/observable/client-metrics`). Identifiers are pseudonymized server-side with a keyed HMAC-SHA-256 secret.
+- **Turn timing (xMatrix Hub → its database):** when an Agent Run on your machine finishes a turn, the CLI sends how long the turn took, how long until the first model output, how long its tool calls ran, how many model requests and output tokens it used, and the names of the model and effort (`/api/agent-runs/turn-timing`). The Hub keeps it for 30 days under your machine and the harness, to tell faster machines from slower ones when it chooses where to run work. No message, prompt, tool input, model output, channel or Space is included, and it is erased with your account.
 
 ### What a diagnostic event may contain
 
