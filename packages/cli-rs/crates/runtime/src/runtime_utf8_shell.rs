@@ -156,6 +156,29 @@ fn install_alias(exe: &std::path::Path, alias: &std::path::Path) -> Result<(), S
     Ok(())
 }
 
+/// Alias directories used to be named by the SHA-256 of the CLI binary.
+/// CLIs that still do reinstall theirs on every launch, so removing those
+/// directories once per process is safe; a file a running command holds
+/// simply stays until a later pass.
+#[cfg(windows)]
+fn retire_digest_directories(root: &std::path::Path) {
+    static ONCE: std::sync::Once = std::sync::Once::new();
+    ONCE.call_once(|| {
+        let Ok(entries) = std::fs::read_dir(root) else {
+            return;
+        };
+        for entry in entries.flatten() {
+            let name = entry.file_name();
+            let digest = name.to_str().is_some_and(|name| {
+                name.len() == 64 && name.bytes().all(|b| b.is_ascii_hexdigit())
+            });
+            if digest {
+                let _ = std::fs::remove_dir_all(entry.path());
+            }
+        }
+    });
+}
+
 #[cfg(windows)]
 pub(crate) fn child_env(
     path: Option<&std::ffi::OsStr>,
@@ -172,6 +195,7 @@ pub(crate) fn child_env(
     // Never replace a binary that another Run may still be executing on Windows.
     let directory = shell_directory(&root, xmatrix_cli_core::version::current());
     std::fs::create_dir_all(&directory).map_err(|_| "Cannot prepare UTF-8 shell directory")?;
+    retire_digest_directories(&root);
     let original = path
         .map(std::ffi::OsStr::to_os_string)
         .or_else(|| std::env::var_os("PATH"))
