@@ -51,7 +51,7 @@ test("Windows CLI release build steps never invoke bash", () => {
   );
 });
 
-// Requesting two concurrent `macos-26` VMs per CLI release or cache warm hit
+// Requesting two concurrent macOS VMs per CLI release or cache warm hit
 // GitHub's Apple Silicon pool capacity and cancelled the second job after 15m.
 // Both workflows must request one macOS VM while still covering both macOS
 // targets (`aarch64-apple-darwin` / `macos-arm64` and `x86_64-apple-darwin` /
@@ -65,7 +65,8 @@ test("macOS CLI release and cache warm use one Apple Silicon job for both archit
     const macEntries = entries.filter((entry) => String(entry.target).includes("apple-darwin"));
     assert.equal(macEntries.length, 1, `${file} must schedule exactly one macOS job`);
     const [mac] = macEntries;
-    assert.match(String(mac.runner), /macos-26/u);
+    // GitHub's macOS 27 image answers to `xcode-27`; no `macos-27` label exists.
+    assert.match(String(mac.runner), /xcode-27/u);
     assert.equal(mac.primary_target, "aarch64-apple-darwin");
     assert.equal(mac.secondary_target, "x86_64-apple-darwin");
     assert.equal(mac.part, "macos-arm64");
