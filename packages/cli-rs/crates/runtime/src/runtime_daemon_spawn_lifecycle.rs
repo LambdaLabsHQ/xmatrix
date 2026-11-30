@@ -830,6 +830,7 @@ async fn handle_daemon_spawn_request(
             prompt: baseline_warning_prompt.as_deref().unwrap_or(&intent.prompt),
             source_message_id: intent.source_message_id(),
             attachments: intent.attachments(),
+            inline_launch_context: intent.inline_launch_context.as_deref(),
             // Direct daemon routing workspace (registered cwd or management
             // managed dir): hand the child Hub workspace id + display name so
             // cmd_external skips upsert_workspace git probing but still reports
@@ -1487,6 +1488,23 @@ async fn with_daemon_command_admission_timeout<T>(
         .map_err(|_| CliError::RelayTransient(format!("{label} timed out after {timeout:?}")))?
 }
 
+/// A Hub that supports `machine_spawn_inline_auth_v1` attaches the preflighted
+/// lease and Run token directly on the pushed spawn command. Fall back to the
+/// HTTP combined-admission endpoint whenever absent or incomplete.
+fn inline_spawn_admission_token(command: &MachineDaemonCommand) -> Option<String> {
+    let MachineDaemonCommand::MachineSpawnAgent {
+        inline_admission: Some(admission),
+        ..
+    } = command
+    else {
+        return None;
+    };
+    if admission.lease_until.trim().is_empty() || admission.token.trim().is_empty() {
+        return None;
+    }
+    Some(admission.token.clone())
+}
+
 /// A Run is admitted only by this lease-proving preflight of its registration
 /// binding; its token route is a continuation. A reborn successor carries the
 /// binding but no Launch, so the binding, not the Launch, selects this path.
@@ -2125,6 +2143,7 @@ struct HeadlessAgentSpawn<'a> {
     prompt: &'a str,
     source_message_id: Option<&'a str>,
     attachments: Option<&'a [protocol::ChannelAttachment]>,
+    inline_launch_context: Option<&'a str>,
     routing_workspace: Option<DaemonRoutingWorkspace<'a>>,
     run_worktree_env: Option<&'a run_worktree::RunWorktreeSpawnEnv>,
     repo_pool_binding: Option<&'a DaemonRepoPoolBinding>,
@@ -2237,6 +2256,7 @@ async fn spawn_headless_agent(
         prompt,
         source_message_id,
         attachments,
+        inline_launch_context,
         routing_workspace,
         run_worktree_env,
         repo_pool_binding,
@@ -2399,6 +2419,7 @@ async fn spawn_headless_agent(
         "XMATRIX_HANDOFF_SESSION_DIR",
         "XMATRIX_INITIAL_CONTEXT_JSON",
         "XMATRIX_INITIAL_GOAL_JSON",
+        "XMATRIX_INITIAL_LAUNCH_CONTEXT_JSON",
         "XMATRIX_RUN_ID",
         "XMATRIX_PROFILE",
         "XMATRIX_RUN_PROFILE_ID",
@@ -2455,6 +2476,11 @@ async fn spawn_headless_agent(
     }
     if let Some(path) = attachment_file.as_ref() {
         command.env("XMATRIX_INITIAL_MESSAGE_ATTACHMENTS_FILE", path);
+    }
+    if !resume
+        && let Some(json) = inline_launch_context
+    {
+        command.env("XMATRIX_INITIAL_LAUNCH_CONTEXT_JSON", json);
     }
     if let Some(identity_id) = identity_id {
         command.env("XMATRIX_AGENT_IDENTITY_ID_OVERRIDE", identity_id);

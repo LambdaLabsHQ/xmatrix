@@ -322,6 +322,23 @@ struct DaemonSpawnLog<'a> {
     agent_name: &'a str,
 }
 
+#[cfg(windows)]
+const INLINE_LAUNCH_CONTEXT_ENV_MAX_BYTES: usize = 24 * 1024;
+#[cfg(not(windows))]
+const INLINE_LAUNCH_CONTEXT_ENV_MAX_BYTES: usize = 128 * 1024;
+
+fn serialize_inline_launch_context_for_env(
+    inline_launch_context: Option<serde_json::Value>,
+    max_bytes: usize,
+) -> Option<String> {
+    let value = inline_launch_context?;
+    if value.is_null() {
+        return None;
+    }
+    let serialized = serde_json::to_string(&value).ok()?;
+    (serialized.len() <= max_bytes).then_some(serialized)
+}
+
 #[derive(Clone)]
 struct DaemonSpawnRequest {
     registration: Option<xmatrix_cli_core::agent_registration::RegistrationLaunchBinding>,
@@ -380,6 +397,7 @@ struct DaemonSpawnRequest {
     prompt: String,
     attachments: Option<Vec<protocol::ChannelAttachment>>,
     relay_lease: Option<MachineDaemonCommandLease>,
+    inline_launch_context: Option<String>,
 }
 
 impl DaemonSpawnRequest {
@@ -430,6 +448,8 @@ impl DaemonSpawnRequest {
             prompt,
             attachments,
             relay_lease,
+            inline_admission: _,
+            inline_launch_context,
         } = command
         else {
             return None;
@@ -495,6 +515,10 @@ impl DaemonSpawnRequest {
             prompt,
             attachments,
             relay_lease,
+            inline_launch_context: serialize_inline_launch_context_for_env(
+                inline_launch_context,
+                INLINE_LAUNCH_CONTEXT_ENV_MAX_BYTES,
+            ),
         })
     }
 
@@ -2827,7 +2851,9 @@ async fn prepare_polled_daemon_command(
 ) -> error::Result<Option<(String, Option<String>)>> {
     match dispatch_daemon_command(command_results, command)? {
         CommandResultDispatch::Execute(control_id) => {
-            let initial_agent_token = if daemon_spawn_has_combined_admission_authority(command) {
+            let initial_agent_token = if let Some(token) = inline_spawn_admission_token(command) {
+                Some(token)
+            } else if daemon_spawn_has_combined_admission_authority(command) {
                 match admit_and_authorize_daemon_spawn_http(hub_url, token, command).await? {
                     DaemonSpawnAdmission::Authorized(token) => Some(token),
                     DaemonSpawnAdmission::Rejected(error) => {

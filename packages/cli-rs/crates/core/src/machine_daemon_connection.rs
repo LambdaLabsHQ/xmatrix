@@ -520,6 +520,28 @@ impl AgentAccessGrant {
     }
 }
 
+/// Daemon capability: Hub may attach a freshly authorized `inlineAdmission`
+/// directly to pushed `machine_spawn_agent` frames, eliminating the daemon's
+/// `POST /api/daemon/command-admit-authorize` round trip.
+pub const MACHINE_SPAWN_INLINE_AUTH_CAPABILITY: &str = "machine_spawn_inline_auth_v1";
+
+/// Daemon capability: alongside `inlineAdmission`, Hub may attach a bounded
+/// `inlineLaunchContext` on non-resume `machine_spawn_agent` push frames so the
+/// wrapper skips its cold HTTP launch-context round trip.
+pub const MACHINE_SPAWN_INLINE_LAUNCH_CONTEXT_CAPABILITY: &str =
+    "machine_spawn_inline_launch_context_v1";
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct MachineDaemonInlineSpawnAdmission {
+    pub lease_until: String,
+    pub token: String,
+    #[serde(default)]
+    pub expires_in: Option<u64>,
+    #[serde(default)]
+    pub principal: Option<serde_json::Value>,
+}
+
 /// Hub control intents understood by a Machine Daemon.
 ///
 /// This protocol contains no Human presence or Agent Instance channel
@@ -636,6 +658,10 @@ pub enum MachineDaemonCommand {
         attachments: Option<Vec<ChannelAttachment>>,
         #[serde(default)]
         relay_lease: Option<MachineDaemonCommandLease>,
+        #[serde(default)]
+        inline_admission: Option<MachineDaemonInlineSpawnAdmission>,
+        #[serde(default)]
+        inline_launch_context: Option<serde_json::Value>,
     },
     MachineStopAgent {
         request_id: String,

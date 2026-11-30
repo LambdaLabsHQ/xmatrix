@@ -420,6 +420,12 @@ impl TurnTimingReporter {
     }
 }
 
+struct PendingInlineJoin {
+    channel_id: String,
+    request_id: String,
+    response_rx: oneshot::Receiver<AgentInstanceServerMessage>,
+}
+
 pub struct AgentInstanceConnectionClient {
     relay_url: String,
     token: Arc<RwLock<String>>,
@@ -432,6 +438,8 @@ pub struct AgentInstanceConnectionClient {
     metadata: Option<serde_json::Value>,
     runtime_capabilities: Arc<RwLock<Vec<String>>>,
     instance_resume_key: Option<String>,
+    initial_join_channel: Option<(String, u32)>,
+    pending_inline_join: Mutex<Option<PendingInlineJoin>>,
 
     // Runtime state
     write_tx: Arc<Mutex<Option<mpsc::Sender<String>>>>,
@@ -532,6 +540,8 @@ impl AgentInstanceConnectionClient {
             metadata,
             runtime_capabilities: Arc::new(RwLock::new(Vec::new())),
             instance_resume_key,
+            initial_join_channel: None,
+            pending_inline_join: Mutex::new(None),
             write_tx: Arc::new(Mutex::new(None)),
             event_tx,
             event_rx: Some(event_rx),
@@ -563,6 +573,16 @@ impl AgentInstanceConnectionClient {
 
     pub fn set_runtime_capabilities(&mut self, capabilities: Vec<String>) {
         self.update_runtime_capabilities(capabilities);
+    }
+
+    /// Fold the initial channel join into `agent_instance_connect` so a Hub
+    /// advertising `connect_join_channel_v1` completes connect and join in one
+    /// round trip. Only call this once any upfront history bootstrap has
+    /// already recorded its `afterSequence` floor.
+    pub fn set_initial_join_channel(&mut self, channel_id: String, history_limit: u32) {
+        let trimmed = channel_id.trim();
+        self.initial_join_channel =
+            (!trimmed.is_empty()).then(|| (trimmed.to_string(), history_limit));
     }
 
     pub fn update_runtime_capabilities(&self, capabilities: Vec<String>) {
@@ -686,7 +706,10 @@ impl AgentInstanceConnectionClient {
             .read()
             .map_err(|_| CliError::Relay("Auth token state poisoned".into()))?
             .clone();
-        let json = self.connection_message_json(token)?;
+        if let Ok(mut slot) = self.pending_inline_join.lock() {
+            *slot = None;
+        }
+        let (json, inline_join) = self.connection_message_json(token)?;
         send_ws_text_with_timeout(&mut write, json).await?;
 
         // Wait for Registered response
@@ -758,6 +781,31 @@ impl AgentInstanceConnectionClient {
         if let Ok(mut store) = self.trace_store.lock() {
             store.bind_session(&registration.0, now_ms());
         }
+        if let Ok(mut author) = self.registered_author.lock() {
+            *author = registered_author_from(&registration.0);
+        }
+        if let Some(join) = inline_join
+            && self.hub_accepts(AGENT_CONNECT_JOIN_CHANNEL_CAPABILITY)
+            && let Some(request_id) = join.request_id
+        {
+            advance_channel_waterline(
+                &self.channel_waterlines,
+                join.channel_id.clone(),
+                join.after_sequence,
+            );
+            let (tx, rx) = oneshot::channel();
+            {
+                let mut guard = self.pending.lock().await;
+                guard.insert(request_id.clone(), tx);
+            }
+            if let Ok(mut slot) = self.pending_inline_join.lock() {
+                *slot = Some(PendingInlineJoin {
+                    channel_id: join.channel_id,
+                    request_id,
+                    response_rx: rx,
+                });
+            }
+        }
 
         let signals = ConnectionSignals {
             generation: self.generation.clone(),
@@ -818,10 +866,27 @@ impl AgentInstanceConnectionClient {
         Ok(registration)
     }
 
-    fn connection_message_json(&self, token: String) -> Result<String> {
+    fn connection_message_json(
+        &self,
+        token: String,
+    ) -> Result<(String, Option<AgentInstanceInlineJoinChannel>)> {
         let current = self.runtime_capabilities();
         let capabilities = (!current.is_empty()).then_some(current);
-        Ok(serde_json::to_string(&AgentInstanceConnectMessage {
+        let join_channel = self
+            .initial_join_channel
+            .as_ref()
+            .map(|(channel_id, history_limit)| {
+                let after_sequence = (*history_limit == 0)
+                    .then(|| join_after_sequence(channel_id, PROMPT_CARRIED_HISTORY.get()))
+                    .flatten();
+                AgentInstanceInlineJoinChannel {
+                    request_id: Some(format!("inline-join-{}", uuid::Uuid::new_v4())),
+                    channel_id: channel_id.clone(),
+                    history_limit: *history_limit,
+                    after_sequence,
+                }
+            });
+        let json = serde_json::to_string(&AgentInstanceConnectMessage {
             message_type: "agent_instance_connect",
             request_id: None,
             token,
@@ -834,7 +899,9 @@ impl AgentInstanceConnectionClient {
                 capabilities,
             },
             run_context: self.metadata.clone(),
-        })?)
+            join_channel: join_channel.clone(),
+        })?;
+        Ok((json, join_channel))
     }
 
     /// Spawn a background supervisor that awaits `disconnect_notify` and then
@@ -1013,6 +1080,7 @@ impl AgentInstanceConnectionClient {
                             capabilities,
                         },
                         run_context: metadata.clone(),
+                        join_channel: None,
                     });
                     let json = match json {
                         Ok(j) => j,
@@ -1522,26 +1590,12 @@ impl AgentInstanceConnectionClient {
         Ok(ChannelAttachmentDownload { bytes, mime_type })
     }
 
-    pub async fn join_channel(&self, channel_id: String, history_limit: u32) -> Result<()> {
-        // Tell the hub what the first prompt already carried, so its catch-up
-        // starts after it instead of at a durable cursor a stopped predecessor
-        // of this Agent left behind. Seeding the waterline keeps the same floor
-        // on every reconnect of this socket.
-        // A positive limit asks for a context window instead, which the
-        // prompt read does not replace.
-        let after_sequence = (history_limit == 0)
-            .then(|| join_after_sequence(&channel_id, PROMPT_CARRIED_HISTORY.get()))
-            .flatten();
-        advance_channel_waterline(&self.channel_waterlines, channel_id.clone(), after_sequence);
-        match self
-            .request(AgentInstanceClientMessage::JoinChannel {
-                request_id: None,
-                channel_id: channel_id.clone(),
-                history_limit,
-                after_sequence,
-            })
-            .await?
-        {
+    fn finish_join_channel_response(
+        &self,
+        channel_id: String,
+        response: AgentInstanceServerMessage,
+    ) -> Result<()> {
+        match response {
             AgentInstanceServerMessage::ChannelJoined { .. } => {
                 // Insert without clearing: product-media allowlist may already
                 // include birth/auto-join plus Hub-issued attachment channel
@@ -1569,6 +1623,48 @@ impl AgentInstanceConnectionClient {
             } => Err(agent_operation_error(message, failure)),
             _ => Err(CliError::Relay("Unexpected join_channel response".into())),
         }
+    }
+
+    pub async fn join_channel(&self, channel_id: String, history_limit: u32) -> Result<()> {
+        let pending_inline = self.pending_inline_join.lock().ok().and_then(|mut slot| {
+            slot.as_ref()
+                .is_some_and(|pending| pending.channel_id == channel_id)
+                .then(|| slot.take())
+                .flatten()
+        });
+        if let Some(pending) = pending_inline {
+            let _pending_request = PendingRequestGuard {
+                client: self,
+                request_id: pending.request_id,
+            };
+            if let Ok(Ok(response)) = tokio::time::timeout(
+                std::time::Duration::from_millis(REQUEST_TIMEOUT_MS),
+                pending.response_rx,
+            )
+            .await
+            {
+                return self.finish_join_channel_response(channel_id, response);
+            }
+        }
+        // Tell the hub what the first prompt already carried, so its catch-up
+        // starts after it instead of at a durable cursor a stopped predecessor
+        // of this Agent left behind. Seeding the waterline keeps the same floor
+        // on every reconnect of this socket.
+        // A positive limit asks for a context window instead, which the
+        // prompt read does not replace.
+        let after_sequence = (history_limit == 0)
+            .then(|| join_after_sequence(&channel_id, PROMPT_CARRIED_HISTORY.get()))
+            .flatten();
+        advance_channel_waterline(&self.channel_waterlines, channel_id.clone(), after_sequence);
+        let response = self
+            .request(AgentInstanceClientMessage::JoinChannel {
+                request_id: None,
+                channel_id: channel_id.clone(),
+                history_limit,
+                after_sequence,
+            })
+            .await?;
+        self.finish_join_channel_response(channel_id, response)
     }
 
     pub async fn send_channel_message(&self, channel_id: String, body: String) -> Result<()> {
@@ -4799,5 +4895,159 @@ mod operation_failure_tests {
             agent_operation_error("Denied".into(), None),
             CliError::Relay(_)
         ));
+    }
+
+    fn test_serialized_agent() -> serde_json::Value {
+        serde_json::json!({
+            "id": "agent-1",
+            "instanceId": "instance-1",
+            "userId": "user-1",
+            "name": "builder",
+            "type": "codex",
+            "email": "builder@xmatrix.local",
+            "metadata": {},
+            "status": "online",
+            "connectedAt": "2026-12-01T00:00:00.000Z",
+            "lastSeenAt": "2026-12-01T00:00:00.000Z"
+        })
+    }
+
+    #[tokio::test]
+    async fn inline_join_channel_resolves_in_single_round_trip_when_hub_advertises_capability() {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let address = listener.local_addr().unwrap();
+        let (done_tx, done_rx) = tokio::sync::oneshot::channel::<()>();
+        let server = tokio::spawn(async move {
+            let (stream, _) = listener.accept().await.unwrap();
+            let mut socket = tokio_tungstenite::accept_async(stream).await.unwrap();
+            let request = socket.next().await.unwrap().unwrap().into_text().unwrap();
+            let body: serde_json::Value = serde_json::from_str(&request).unwrap();
+            assert_eq!(body["type"], "agent_instance_connect");
+            let inline = &body["joinChannel"];
+            assert_eq!(inline["channelId"], "channel-inline-1");
+            assert_eq!(inline["historyLimit"], 0);
+            let inline_request_id = inline["requestId"]
+                .as_str()
+                .expect("inline joinChannel requestId")
+                .to_string();
+
+            let agent = test_serialized_agent();
+            socket
+                .send(Message::Text(
+                    serde_json::json!({
+                        "type": "agent_instance_connected",
+                        "agent": agent,
+                        "peers": [],
+                        "hubCapabilities": [AGENT_CONNECT_JOIN_CHANNEL_CAPABILITY]
+                    })
+                    .to_string()
+                    .into(),
+                ))
+                .await
+                .unwrap();
+            socket
+                .send(Message::Text(
+                    serde_json::json!({
+                        "type": "channel_joined",
+                        "requestId": inline_request_id,
+                        "channelId": "channel-inline-1",
+                        "agent": agent
+                    })
+                    .to_string()
+                    .into(),
+                ))
+                .await
+                .unwrap();
+
+            // Verify client does NOT send a redundant standalone join_channel frame.
+            tokio::select! {
+                _ = done_rx => {}
+                next = socket.next() => {
+                    if let Some(Ok(Message::Text(text))) = next {
+                        let extra: serde_json::Value = serde_json::from_str(&text).unwrap();
+                        assert_ne!(extra["type"], "join_channel", "unexpected standalone join_channel");
+                    }
+                }
+            }
+        });
+
+        let mut client = AgentInstanceConnectionClient::new(
+            format!("ws://{address}/ws/agent-instances"),
+            "fixture-token".into(),
+            "builder".into(),
+            "codex".into(),
+            None,
+        );
+        client.set_initial_join_channel("channel-inline-1".into(), 0);
+        client.register().await.expect("register");
+        client
+            .join_channel("channel-inline-1".into(), 0)
+            .await
+            .expect("inline join_channel");
+        let _ = done_tx.send(());
+        client.disconnect();
+        server.await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn inline_join_channel_falls_back_to_standalone_join_on_legacy_hub() {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let address = listener.local_addr().unwrap();
+        let server = tokio::spawn(async move {
+            let (stream, _) = listener.accept().await.unwrap();
+            let mut socket = tokio_tungstenite::accept_async(stream).await.unwrap();
+            let request = socket.next().await.unwrap().unwrap().into_text().unwrap();
+            let body: serde_json::Value = serde_json::from_str(&request).unwrap();
+            assert_eq!(body["type"], "agent_instance_connect");
+
+            let agent = test_serialized_agent();
+            socket
+                .send(Message::Text(
+                    serde_json::json!({
+                        "type": "agent_instance_connected",
+                        "agent": agent,
+                        "peers": [],
+                        "hubCapabilities": []
+                    })
+                    .to_string()
+                    .into(),
+                ))
+                .await
+                .unwrap();
+
+            let join_text = socket.next().await.unwrap().unwrap().into_text().unwrap();
+            let join_body: serde_json::Value = serde_json::from_str(&join_text).unwrap();
+            assert_eq!(join_body["type"], "join_channel");
+            assert_eq!(join_body["channelId"], "channel-legacy-1");
+            socket
+                .send(Message::Text(
+                    serde_json::json!({
+                        "type": "channel_joined",
+                        "requestId": join_body["requestId"],
+                        "channelId": "channel-legacy-1",
+                        "agent": agent
+                    })
+                    .to_string()
+                    .into(),
+                ))
+                .await
+                .unwrap();
+        });
+
+        let mut client = AgentInstanceConnectionClient::new(
+            format!("ws://{address}/ws/agent-instances"),
+            "fixture-token".into(),
+            "builder".into(),
+            "codex".into(),
+            None,
+        );
+        client.set_initial_join_channel("channel-legacy-1".into(), 0);
+        client.register().await.expect("register");
+        client
+            .join_channel("channel-legacy-1".into(), 0)
+            .await
+            .expect("fallback join_channel");
+        client.disconnect();
+        server.await.unwrap();
     }
 }
