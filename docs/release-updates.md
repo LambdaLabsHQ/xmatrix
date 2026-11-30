@@ -1,5 +1,11 @@
 # Release Updates
 
+## Unreleased: page comments and conversations beside a page send again
+
+Since #2251, a message sent from a page's comment box or a conversation beside a page stayed pending and never reached the Hub: the send checked that the row was still in the outgoing list before the list had rendered it. The check now runs only after a real wait (uploads, or a launch decision), as before.
+
+- Web only; no schema migration. Recovery is a CI-validated beta reverting this change.
+
 ## Unreleased: decompose and functionalize message timeline, agent work dock, and row chrome (-1,441 net prod lines)
 
 - Decomposed `apps/web/src/components/dashboard/workspace-message-timeline.tsx` (**4,355 → 1,839 lines, −57.8%**) with **−1,441 net production lines** (`+1,993 / −3,434` across all non-test source files) and lowered `moduleState` budget (**83 → 82**):
