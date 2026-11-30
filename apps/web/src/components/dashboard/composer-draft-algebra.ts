@@ -1,28 +1,13 @@
-/**
- * Pure functional algebra for per-account, per-channel Composer drafts.
- *
- * Zero React, zero DOM, zero ProseMirror, zero clock dependencies.
- * Every per-channel update passes through `overChannel(book, channel, fn)` which
- * freezes stored records, defends against in-place mutation, and preserves `===`
- * reference identity for untouched channels.
- */
+/** Pure functional algebra for per-account, per-channel Composer drafts (`overChannel` guarantees isolation & freezing). */
 
 import {
-  discussionHead,
-  discussionHeadsIn,
-  sameValue,
-  type AgentInvocationSelection,
-  type ChannelAttachment,
-  type DiscussionSource,
+  discussionHead, discussionHeadsIn, sameValue,
+  type AgentInvocationSelection, type ChannelAttachment, type DiscussionSource,
 } from "@xmatrix/protocol";
 import { insertHandoffIntoDraft } from "./auto-launch-completion";
 import {
-  selectComposerInvocation,
-  selectComposerReference,
-  updateComposerInvocationDraft,
-  type ComposerInvocationBinding,
-  type ComposerInvocationDraft,
-  type ComposerReferenceBinding,
+  selectComposerInvocation, selectComposerReference, updateComposerInvocationDraft,
+  type ComposerInvocationBinding, type ComposerInvocationDraft, type ComposerReferenceBinding,
 } from "./composer-invocation-bindings";
 import { putBlockInDraft } from "./inline-attachments";
 import type { DiscussionQuote } from "./selection-discussion";
@@ -51,127 +36,66 @@ export type ComposerDraft = {
   readonly implicitWebQuote: Readonly<DiscussionQuote> | null;
 };
 
-export type DraftBook = {
-  readonly accountId: AccountId | null;
-  readonly drafts: ReadonlyMap<ChannelKey, ComposerDraft>;
-};
-
-export type SendCommitSnapshot = {
-  readonly text?: string;
-  readonly attachmentIds?: readonly string[];
-};
-
-type PersistedDraftRecord = {
-  readonly text: string;
-  readonly invocationDraft?: ComposerInvocationDraft;
-  readonly workspaceTarget: string | null;
-};
+export type DraftBook = { readonly accountId: AccountId | null; readonly drafts: ReadonlyMap<ChannelKey, ComposerDraft> };
+export type SendCommitSnapshot = { readonly text?: string; readonly attachmentIds?: readonly string[] };
 
 const EMPTY_ATTACHMENTS: readonly ChannelAttachment[] = Object.freeze([]);
 const EMPTY_ALIASES: Readonly<Record<string, string>> = Object.freeze({});
 const EMPTY_DRAFT: ComposerDraft = Object.freeze({
-  text: "",
-  cursor: 0,
-  workspaceTarget: null,
-  attachments: EMPTY_ATTACHMENTS,
-  pictureAliases: EMPTY_ALIASES,
-  replyTarget: null,
-  discussionQuote: null,
-  implicitWebQuote: null,
+  text: "", cursor: 0, workspaceTarget: null, attachments: EMPTY_ATTACHMENTS,
+  pictureAliases: EMPTY_ALIASES, replyTarget: null, discussionQuote: null, implicitWebQuote: null,
 });
 
 export const emptyDraft = (): ComposerDraft => EMPTY_DRAFT;
+export const isDraftEmpty = (d: ComposerDraft): boolean =>
+  !d.text.length && d.workspaceTarget === null && !d.attachments.length && !Object.keys(d.pictureAliases).length &&
+  d.replyTarget === null && d.discussionQuote === null && d.implicitWebQuote === null;
 
-export function isDraftEmpty(draft: ComposerDraft): boolean {
-  return (
-    draft.text.length === 0 &&
-    draft.workspaceTarget === null &&
-    draft.attachments.length === 0 &&
-    Object.keys(draft.pictureAliases).length === 0 &&
-    draft.replyTarget === null &&
-    draft.discussionQuote === null &&
-    draft.implicitWebQuote === null
-  );
-}
-
-const clampCursor = (cursor: number, length: number) =>
-  Number.isFinite(cursor) ? Math.max(0, Math.min(Math.trunc(cursor), length)) : length;
-
-const freezeRecord = <T>(value: T): T =>
-  value && typeof value === "object" && !Object.isFrozen(value)
-    ? (Object.freeze({ ...(value as Record<string, unknown>) }) as T)
-    : value;
-
-const cloneRecord = <T>(value: T): T =>
-  value && typeof value === "object" ? ({ ...(value as Record<string, unknown>) } as T) : value;
-
-function cloneInvocationDraft(draft: ComposerInvocationDraft | undefined): ComposerInvocationDraft | undefined {
-  if (!draft) return undefined;
-  return { body: draft.body, bindings: draft.bindings.map((b) => structuredClone(b)) };
-}
-
-function freezeInvocationDraft(draft: ComposerInvocationDraft | undefined, text: string): ComposerInvocationDraft | undefined {
-  if (!draft || draft.bindings.length === 0) return undefined;
-  const normalized = updateComposerInvocationDraft(cloneInvocationDraft(draft), text);
-  if (normalized.bindings.length === 0) return undefined;
-  return Object.freeze({
-    body: normalized.body,
-    bindings: Object.freeze(normalized.bindings.map((b) => Object.freeze(b))),
-  });
-}
+const copyObj = <T>(v: T): T => (v && typeof v === "object" ? ({ ...(v as Record<string, unknown>) } as T) : v);
+const freezeObj = <T>(v: T): T => (v && typeof v === "object" && !Object.isFrozen(v) ? Object.freeze(copyObj(v)) : v);
+const cloneInv = (d: ComposerInvocationDraft | undefined): ComposerInvocationDraft | undefined =>
+  d ? { body: d.body, bindings: d.bindings.map((b) => structuredClone(b)) } : undefined;
 
 export function normalizeDraft(draft: ComposerDraft): ComposerDraft {
   if (isDraftEmpty(draft)) return emptyDraft();
-  const text = draft.text;
-  const invocationDraft = freezeInvocationDraft(draft.invocationDraft, text);
+  const inv = draft.invocationDraft?.bindings.length ? updateComposerInvocationDraft(cloneInv(draft.invocationDraft), draft.text) : undefined;
+  const invocationDraft = inv?.bindings.length
+    ? Object.freeze({ body: inv.body, bindings: Object.freeze(inv.bindings.map((b) => Object.freeze(b))) })
+    : undefined;
   return Object.freeze({
-    text,
-    cursor: clampCursor(draft.cursor, text.length),
+    text: draft.text,
+    cursor: Number.isFinite(draft.cursor) ? Math.max(0, Math.min(Math.trunc(draft.cursor), draft.text.length)) : draft.text.length,
     ...(invocationDraft ? { invocationDraft } : {}),
     workspaceTarget: draft.workspaceTarget,
-    attachments: draft.attachments.length === 0 ? EMPTY_ATTACHMENTS : Object.freeze(draft.attachments.map(freezeRecord)),
-    pictureAliases: Object.keys(draft.pictureAliases).length === 0 ? EMPTY_ALIASES : Object.freeze({ ...draft.pictureAliases }),
-    replyTarget: draft.replyTarget ? freezeRecord(draft.replyTarget) : null,
-    discussionQuote: draft.discussionQuote ? freezeRecord(draft.discussionQuote) : null,
-    implicitWebQuote: draft.implicitWebQuote ? freezeRecord(draft.implicitWebQuote) : null,
+    attachments: draft.attachments.length ? Object.freeze(draft.attachments.map(freezeObj)) : EMPTY_ATTACHMENTS,
+    pictureAliases: Object.keys(draft.pictureAliases).length ? Object.freeze({ ...draft.pictureAliases }) : EMPTY_ALIASES,
+    replyTarget: draft.replyTarget ? freezeObj(draft.replyTarget) : null,
+    discussionQuote: draft.discussionQuote ? freezeObj(draft.discussionQuote) : null,
+    implicitWebQuote: draft.implicitWebQuote ? freezeObj(draft.implicitWebQuote) : null,
   });
 }
 
-function detachDraft(draft: ComposerDraft): ComposerDraft {
-  const invocationDraft = cloneInvocationDraft(draft.invocationDraft);
-  return {
-    text: draft.text,
-    cursor: draft.cursor,
-    ...(invocationDraft ? { invocationDraft } : {}),
-    workspaceTarget: draft.workspaceTarget,
-    attachments: draft.attachments.map(cloneRecord),
-    pictureAliases: { ...draft.pictureAliases },
-    replyTarget: draft.replyTarget ? cloneRecord(draft.replyTarget) : null,
-    discussionQuote: draft.discussionQuote ? { ...draft.discussionQuote } : null,
-    implicitWebQuote: draft.implicitWebQuote ? { ...draft.implicitWebQuote } : null,
-  };
-}
+const detachDraft = (d: ComposerDraft): ComposerDraft => ({
+  text: d.text, cursor: d.cursor, ...(d.invocationDraft ? { invocationDraft: cloneInv(d.invocationDraft) } : {}),
+  workspaceTarget: d.workspaceTarget, attachments: d.attachments.map(copyObj), pictureAliases: { ...d.pictureAliases },
+  replyTarget: d.replyTarget ? copyObj(d.replyTarget) : null,
+  discussionQuote: d.discussionQuote ? { ...d.discussionQuote } : null,
+  implicitWebQuote: d.implicitWebQuote ? { ...d.implicitWebQuote } : null,
+});
 
 export const emptyDraftBook = (account: AccountId | null = null): DraftBook =>
   Object.freeze({ accountId: account, drafts: new Map<ChannelKey, ComposerDraft>() });
-
 export const readChannel = (book: DraftBook, channel: ChannelKey | null | undefined): ComposerDraft =>
   (channel ? book.drafts.get(channel) : undefined) ?? emptyDraft();
 
 /** Single channel-scoped lens combinator guaranteeing cross-channel isolation and `===` identity on untouched channels. */
-export function overChannel(
-  book: DraftBook,
-  channel: ChannelKey,
-  transform: (draft: ComposerDraft) => ComposerDraft,
-): DraftBook {
+export function overChannel(book: DraftBook, channel: ChannelKey, transform: (draft: ComposerDraft) => ComposerDraft): DraftBook {
   if (!channel) return book;
   const current = readChannel(book, channel);
   const normalized = normalizeDraft(transform(detachDraft(current)));
   const nextEmpty = isDraftEmpty(normalized);
   const hadEntry = book.drafts.has(channel);
-  if (nextEmpty && !hadEntry) return book;
-  if (!nextEmpty && hadEntry && sameValue(current, normalized)) return book;
-
+  if ((nextEmpty && !hadEntry) || (!nextEmpty && hadEntry && sameValue(current, normalized))) return book;
   const nextDrafts = new Map(book.drafts);
   nextDrafts.delete(channel);
   if (!nextEmpty) nextDrafts.set(channel, normalized);
@@ -179,26 +103,14 @@ export function overChannel(
 }
 
 export const hasAnyDraftAttachments = (book: DraftBook): boolean =>
-  Array.from(book.drafts.values()).some((draft) => draft.attachments.length > 0);
+  [...book.drafts.values()].some((draft) => draft.attachments.length > 0);
 
 // --- Pure text-block insertion primitives ---
 
-export function insertQuoteIntoDraft(
-  draft: string,
-  cursor: number,
-  quote: string,
-  source: DiscussionSource,
-): { value: string; cursor: number } {
+export function insertQuoteIntoDraft(draft: string, cursor: number, quote: string, source: DiscussionSource): { value: string; cursor: number } {
   let caret = Math.max(0, Math.min(cursor, draft.length));
-  for (const head of discussionHeadsIn(draft)) {
-    if (caret >= head.start && caret < head.end) caret = head.end;
-  }
-  return putBlockInDraft(
-    draft,
-    caret,
-    discussionHead(quote, source).split("\n").slice(0, -1),
-    (lineAbove) => /^(?:>|— \[)/u.test(lineAbove),
-  );
+  for (const head of discussionHeadsIn(draft)) if (caret >= head.start && caret < head.end) caret = head.end;
+  return putBlockInDraft(draft, caret, discussionHead(quote, source).split("\n").slice(0, -1), (lineAbove) => /^(?:>|— \[)/u.test(lineAbove));
 }
 
 export function insertMentionIntoDraft(draft: string, cursor: number, mention: string): { value: string; cursor: number } {
@@ -212,59 +124,31 @@ export function insertMentionIntoDraft(draft: string, cursor: number, mention: s
 
 // --- Pure Draft → Draft endomorphisms ---
 
-export const patchDraft = (draft: ComposerDraft, patch: Partial<ComposerDraft>): ComposerDraft =>
-  normalizeDraft({ ...draft, ...patch });
-
-export const editText = (draft: ComposerDraft, text: string, cursor = text.length): ComposerDraft =>
-  normalizeDraft({ ...draft, text, cursor });
-
-export const selectInvocation = (
-  draft: ComposerDraft, text: string, selected: AgentInvocationSelection, label?: string,
-): ComposerDraft =>
-  normalizeDraft({
-    ...draft,
-    text,
-    cursor: text.length,
-    invocationDraft: selectComposerInvocation(cloneInvocationDraft(draft.invocationDraft), text, selected, label),
-  });
-
-export const selectReference = (
-  draft: ComposerDraft, text: string, selected: ComposerReferenceBinding,
-): ComposerDraft =>
-  normalizeDraft({
-    ...draft,
-    text,
-    cursor: text.length,
-    invocationDraft: selectComposerReference(cloneInvocationDraft(draft.invocationDraft), text, selected),
-  });
-
-export const applyHistoryEntry = (
-  draft: ComposerDraft, body: string, bindings: readonly ComposerInvocationBinding[],
-): ComposerDraft =>
+export const patchDraft = (draft: ComposerDraft, patch: Partial<ComposerDraft>): ComposerDraft => normalizeDraft({ ...draft, ...patch });
+export const editText = (draft: ComposerDraft, text: string, cursor = text.length): ComposerDraft => normalizeDraft({ ...draft, text, cursor });
+export const selectInvocation = (draft: ComposerDraft, text: string, selected: AgentInvocationSelection, label?: string): ComposerDraft =>
+  normalizeDraft({ ...draft, text, cursor: text.length, invocationDraft: selectComposerInvocation(cloneInv(draft.invocationDraft), text, selected, label) });
+export const selectReference = (draft: ComposerDraft, text: string, selected: ComposerReferenceBinding): ComposerDraft =>
+  normalizeDraft({ ...draft, text, cursor: text.length, invocationDraft: selectComposerReference(cloneInv(draft.invocationDraft), text, selected) });
+export const applyHistoryEntry = (draft: ComposerDraft, body: string, bindings: readonly ComposerInvocationBinding[]): ComposerDraft =>
   normalizeDraft({ ...draft, text: body, cursor: body.length, invocationDraft: { body, bindings: bindings.map((b) => structuredClone(b)) } });
 
 const applyInserted = (draft: ComposerDraft, next: { value: string; cursor: number }): ComposerDraft =>
   normalizeDraft({ ...draft, text: next.value, cursor: next.cursor, workspaceTarget: null });
-
 export const insertQuote = (draft: ComposerDraft, quote: string, source: DiscussionSource): ComposerDraft =>
   applyInserted(draft, insertQuoteIntoDraft(draft.text, draft.cursor, quote, source));
-
 export const insertMention = (draft: ComposerDraft, mention: string): ComposerDraft =>
   applyInserted(draft, insertMentionIntoDraft(draft.text, draft.cursor, mention));
-
 export const insertHandoff = (draft: ComposerDraft, source: string): ComposerDraft =>
   applyInserted(draft, insertHandoffIntoDraft(draft.text, source));
 
-export function aliasPicture(draft: ComposerDraft, fromRef: string, toId: string): ComposerDraft {
-  if (!fromRef || !toId || draft.pictureAliases[fromRef] === toId) return draft;
-  return normalizeDraft({ ...draft, pictureAliases: { ...draft.pictureAliases, [fromRef]: toId } });
-}
+export const aliasPicture = (draft: ComposerDraft, fromRef: string, toId: string): ComposerDraft =>
+  !fromRef || !toId || draft.pictureAliases[fromRef] === toId
+    ? draft : normalizeDraft({ ...draft, pictureAliases: { ...draft.pictureAliases, [fromRef]: toId } });
 
 export function resolvePictureRef(draft: ComposerDraft, ref: string): string {
   let id = ref;
-  for (let step = 0; step < 8 && Object.prototype.hasOwnProperty.call(draft.pictureAliases, id); step += 1) {
-    id = draft.pictureAliases[id]!;
-  }
+  for (let step = 0; step < 8 && Object.prototype.hasOwnProperty.call(draft.pictureAliases, id); step += 1) id = draft.pictureAliases[id]!;
   return id;
 }
 
@@ -280,47 +164,22 @@ export function clearAllImplicitWebQuotes(book: DraftBook): DraftBook {
   return next;
 }
 
-/**
- * Conservation split on send: partitions `draft` into `{ sent, remaining }`.
- * Strict conservation holds when `snapshot.text` is a prefix of `draft.text`;
- * if the user rewrote earlier text mid-send, live edits are kept intact rather than dropped.
- */
+/** Conservation split on send: partitions `draft` into `{ sent, remaining }` without dropping mid-send edits. */
 export function splitDraftForSend(draft: ComposerDraft, snapshot?: SendCommitSnapshot) {
   const isPrefix = snapshot?.text !== undefined && draft.text.startsWith(snapshot.text);
-  const sentText = snapshot?.text ?? draft.text;
   const remainingText = snapshot?.text === undefined ? "" : isPrefix ? draft.text.slice(snapshot.text.length) : draft.text;
   const remainingCursor = snapshot?.text === undefined ? 0 : isPrefix ? Math.max(0, draft.cursor - snapshot.text.length) : draft.cursor;
-
-  let sentAttachments: readonly ChannelAttachment[] = draft.attachments;
-  let remainingAttachments: readonly ChannelAttachment[] = EMPTY_ATTACHMENTS;
-  if (snapshot?.attachmentIds !== undefined) {
-    const sentIds = new Set(snapshot.attachmentIds);
-    sentAttachments = Object.freeze(draft.attachments.filter((a) => sentIds.has(a.id)));
-    remainingAttachments = Object.freeze(draft.attachments.filter((a) => !sentIds.has(a.id)));
-  }
-
+  const sentIds = snapshot?.attachmentIds ? new Set(snapshot.attachmentIds) : null;
+  const sentAttachments = sentIds ? Object.freeze(draft.attachments.filter((a) => sentIds.has(a.id))) : draft.attachments;
+  const remainingAttachments = sentIds ? Object.freeze(draft.attachments.filter((a) => !sentIds.has(a.id))) : EMPTY_ATTACHMENTS;
   const sent = Object.freeze({
-    text: sentText,
-    attachments: sentAttachments,
-    workspaceTarget: draft.workspaceTarget,
-    replyTarget: draft.replyTarget,
-    discussionQuote: draft.discussionQuote,
-    implicitWebQuote: draft.implicitWebQuote,
+    text: snapshot?.text ?? draft.text, attachments: sentAttachments, workspaceTarget: draft.workspaceTarget,
+    replyTarget: draft.replyTarget, discussionQuote: draft.discussionQuote, implicitWebQuote: draft.implicitWebQuote,
   });
-  const remaining =
-    remainingText.length === 0 && remainingAttachments.length === 0
-      ? EMPTY_DRAFT
-      : normalizeDraft({
-          text: remainingText,
-          cursor: remainingCursor,
-          invocationDraft: draft.invocationDraft,
-          workspaceTarget: null,
-          attachments: remainingAttachments,
-          pictureAliases: remainingText.length > 0 ? draft.pictureAliases : EMPTY_ALIASES,
-          replyTarget: null,
-          discussionQuote: null,
-          implicitWebQuote: null,
-        });
+  const remaining = !remainingText.length && !remainingAttachments.length ? EMPTY_DRAFT : normalizeDraft({
+    ...EMPTY_DRAFT, text: remainingText, cursor: remainingCursor, invocationDraft: draft.invocationDraft,
+    attachments: remainingAttachments, pictureAliases: remainingText.length ? draft.pictureAliases : EMPTY_ALIASES,
+  });
   return Object.freeze({ sent, remaining });
 }
 
@@ -338,36 +197,34 @@ function resolveStorage(userId: string | null | undefined, storage?: StorageLike
   return target ? { key: `${STORAGE_PREFIX}${userId}`, target } : null;
 }
 
-function isValidBinding(value: unknown): value is ComposerInvocationBinding {
-  if (!value || typeof value !== "object") return false;
-  const c = value as Record<string, unknown>;
+const isValidBinding = (v: unknown): v is ComposerInvocationBinding => {
+  if (!v || typeof v !== "object") return false;
+  const c = v as Record<string, unknown>;
   if (!Number.isSafeInteger(c.start) || !Number.isSafeInteger(c.end) || (c.start as number) < 0 ||
       (c.end as number) < (c.start as number) || typeof c.text !== "string") return false;
   return "reference" in c ? typeof c.reference === "string" : Boolean(c.target) && typeof c.target === "object";
-}
+};
 
 function parsePersistedInvocation(value: unknown, text: string): ComposerInvocationDraft | undefined {
   if (!value || typeof value !== "object") return undefined;
-  const c = value as { body?: unknown; bindings?: unknown };
-  if (typeof c.body !== "string" || !Array.isArray(c.bindings)) return undefined;
-  const bindings = c.bindings.filter(isValidBinding);
-  if (bindings.length === 0) return undefined;
-  const normalized = updateComposerInvocationDraft({ body: c.body, bindings }, text);
-  return normalized.bindings.length > 0 ? normalized : undefined;
+  const { body, bindings } = value as { body?: unknown; bindings?: unknown };
+  if (typeof body !== "string" || !Array.isArray(bindings)) return undefined;
+  const valid = bindings.filter(isValidBinding);
+  if (!valid.length) return undefined;
+  const normalized = updateComposerInvocationDraft({ body, bindings: valid }, text);
+  return normalized.bindings.length ? normalized : undefined;
 }
 
 export function encodeDraftBook(book: DraftBook): string | null {
-  const serializable: [string, PersistedDraftRecord][] = [];
+  const serializable: [string, { text: string; invocationDraft?: ComposerInvocationDraft; workspaceTarget: string | null }][] = [];
   for (const [channelId, draft] of book.drafts) {
-    if (!channelId || (draft.text.length === 0 && draft.workspaceTarget === null)) continue;
-    const entry: PersistedDraftRecord = {
+    if (!channelId || (!draft.text.length && draft.workspaceTarget === null)) continue;
+    const entry = {
       text: draft.text,
-      ...(draft.invocationDraft?.bindings.length ? { invocationDraft: cloneInvocationDraft(draft.invocationDraft) } : {}),
+      ...(draft.invocationDraft?.bindings.length ? { invocationDraft: cloneInv(draft.invocationDraft) } : {}),
       workspaceTarget: draft.workspaceTarget,
     };
-    // Skip any single oversized draft so it never forces other channels out of the budget.
-    if (JSON.stringify({ [channelId]: entry }).length > MAX_PERSISTED_BYTES) continue;
-    serializable.push([channelId, entry]);
+    if (JSON.stringify({ [channelId]: entry }).length <= MAX_PERSISTED_BYTES) serializable.push([channelId, entry]);
   }
   const recent = serializable.slice(-MAX_PERSISTED_DRAFTS);
   for (let start = 0; start < recent.length; start += 1) {
@@ -388,14 +245,10 @@ export function decodeDraftBook(account: AccountId | null, raw: string | null | 
     const c = entry as Record<string, unknown>;
     const text = typeof c.text === "string" ? c.text : "";
     const workspaceTarget = typeof c.workspaceTarget === "string" ? c.workspaceTarget : null;
-    if (text.length === 0 && workspaceTarget === null) continue;
+    if (!text.length && workspaceTarget === null) continue;
     const invocationDraft = parsePersistedInvocation(c.invocationDraft, text);
     drafts.set(channelKey(channelId), normalizeDraft({
-      ...EMPTY_DRAFT,
-      text,
-      cursor: text.length,
-      ...(invocationDraft ? { invocationDraft } : {}),
-      workspaceTarget,
+      ...EMPTY_DRAFT, text, cursor: text.length, ...(invocationDraft ? { invocationDraft } : {}), workspaceTarget,
     }));
     if (drafts.size >= MAX_PERSISTED_DRAFTS) break;
   }
@@ -405,9 +258,7 @@ export function decodeDraftBook(account: AccountId | null, raw: string | null | 
 export function mergeHydratedDraftBook(current: DraftBook, hydrated: DraftBook): DraftBook {
   let changed = false;
   const merged = new Map<ChannelKey, ComposerDraft>();
-  for (const [key, draft] of hydrated.drafts) {
-    if (!current.drafts.has(key)) { merged.set(key, draft); changed = true; }
-  }
+  for (const [key, draft] of hydrated.drafts) if (!current.drafts.has(key)) { merged.set(key, draft); changed = true; }
   if (!changed) return current;
   for (const [key, draft] of current.drafts) merged.set(key, draft);
   return Object.freeze({ accountId: current.accountId, drafts: merged });
