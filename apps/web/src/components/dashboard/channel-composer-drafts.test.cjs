@@ -9,100 +9,74 @@ const { registrationMentionCandidates } = require("./registration-mention-candid
 const { parseAgentInvocationSelections, staticFace } = require("@xmatrix/protocol");
 
 const {
-  clearChannelComposerDraft,
-  clearPersistedChannelComposerDrafts,
-  emptyChannelComposerDraft,
-  hasChannelComposerAttachments,
-  hydrateChannelComposerDrafts,
-  isChannelComposerDraftEmpty,
-  persistChannelComposerDrafts,
-  readChannelComposerDraft,
-  writeChannelComposerDraft,
-} = require("./channel-composer-drafts.ts");
+  accountId,
+  channelKey,
+  clearPersistedDraftBook,
+  createDraftBook,
+  editText,
+  emptyDraft,
+  emptyDraftBook,
+  hasAnyDraftAttachments,
+  isDraftEmpty,
+  mergeHydratedDraftBook,
+  overChannel,
+  persistDraftBook,
+  readChannel,
+  setAttachments,
+  setWorkspaceTarget,
+} = require("./composer-draft-algebra.ts");
 
-test("empty drafts report as empty and omit store entries", () => {
-  const store = new Map();
-  assert.equal(isChannelComposerDraftEmpty(emptyChannelComposerDraft()), true);
-  writeChannelComposerDraft(store, "channel-a", emptyChannelComposerDraft());
-  assert.equal(store.has("channel-a"), false);
+test("empty drafts report as empty and omit book entries", () => {
+  assert.equal(isDraftEmpty(emptyDraft()), true);
+  const book = overChannel(emptyDraftBook(accountId("user-a")), channelKey("channel-a"), () => emptyDraft());
+  assert.equal(book.drafts.has(channelKey("channel-a")), false);
 });
 
 test("drafts are isolated per channel and restored independently", () => {
-  const store = new Map();
+  let book = emptyDraftBook(accountId("user-a"));
+  book = overChannel(book, channelKey("channel-a"), (d) =>
+    setAttachments(setWorkspaceTarget(editText(d, "hello a"), "/work/project"), [{ id: "att-a" }]));
+  book = overChannel(book, channelKey("channel-b"), (d) => editText(d, "hello b"));
 
-  writeChannelComposerDraft(store, "channel-a", {
-    text: "hello a",
-    workspaceTarget: "/work/project",
-    attachments: [{ id: "att-a" }],
-  });
-  writeChannelComposerDraft(store, "channel-b", {
-    text: "hello b",
-    workspaceTarget: null,
-    attachments: [],
-  });
+  const draftA = readChannel(book, channelKey("channel-a"));
+  assert.equal(draftA.text, "hello a");
+  assert.equal(draftA.workspaceTarget, "/work/project");
+  assert.deepEqual(draftA.attachments, [{ id: "att-a" }]);
 
-  assert.deepEqual(readChannelComposerDraft(store, "channel-a"), {
-    text: "hello a",
-    workspaceTarget: "/work/project",
-    attachments: [{ id: "att-a" }],
-  });
-  assert.deepEqual(readChannelComposerDraft(store, "channel-b"), {
-    text: "hello b",
-    workspaceTarget: null,
-    attachments: [],
-  });
-  assert.deepEqual(readChannelComposerDraft(store, "channel-c"), emptyChannelComposerDraft());
-  assert.deepEqual(readChannelComposerDraft(store, null), emptyChannelComposerDraft());
+  const draftB = readChannel(book, channelKey("channel-b"));
+  assert.equal(draftB.text, "hello b");
+  assert.equal(draftB.workspaceTarget, null);
+  assert.deepEqual(draftB.attachments, []);
+
+  assert.equal(readChannel(book, channelKey("channel-c")), emptyDraft());
+  assert.equal(readChannel(book, null), emptyDraft());
 });
 
-test("read returns a copy of attachments so callers cannot mutate the store", () => {
-  const store = new Map();
-  writeChannelComposerDraft(store, "channel-a", {
-    text: "with attachment",
-    workspaceTarget: null,
-    attachments: [{ id: "att-1" }],
-  });
+test("drafts are frozen so callers cannot mutate stored state", () => {
+  const book = overChannel(emptyDraftBook(accountId("user-a")), channelKey("channel-a"), (d) =>
+    setAttachments(editText(d, "with attachment"), [{ id: "att-1" }]));
 
-  const restored = readChannelComposerDraft(store, "channel-a");
-  restored.attachments.push({ id: "att-2" });
-  restored.text = "mutated";
-
-  assert.deepEqual(readChannelComposerDraft(store, "channel-a"), {
-    text: "with attachment",
-    workspaceTarget: null,
-    attachments: [{ id: "att-1" }],
-  });
+  const restored = readChannel(book, channelKey("channel-a"));
+  assert.equal(Object.isFrozen(restored), true);
+  assert.equal(Object.isFrozen(restored.attachments), true);
+  assert.deepEqual(restored.attachments, [{ id: "att-1" }]);
 });
 
-test("clear removes only the requested channel draft", () => {
-  const store = new Map();
-  writeChannelComposerDraft(store, "channel-a", {
-    text: "a",
-    workspaceTarget: null,
-    attachments: [],
-  });
-  writeChannelComposerDraft(store, "channel-b", {
-    text: "b",
-    workspaceTarget: null,
-    attachments: [],
-  });
+test("clearing removes only the requested channel draft", () => {
+  let book = emptyDraftBook(accountId("user-a"));
+  book = overChannel(book, channelKey("channel-a"), (d) => editText(d, "a"));
+  book = overChannel(book, channelKey("channel-b"), (d) => editText(d, "b"));
 
-  clearChannelComposerDraft(store, "channel-a");
-  assert.equal(store.has("channel-a"), false);
-  assert.equal(store.has("channel-b"), true);
-  clearChannelComposerDraft(store, null);
-  assert.equal(store.has("channel-b"), true);
+  const afterClear = overChannel(book, channelKey("channel-a"), () => emptyDraft());
+  assert.equal(afterClear.drafts.has(channelKey("channel-a")), false);
+  assert.equal(afterClear.drafts.has(channelKey("channel-b")), true);
 });
 
 test("overwriting a channel draft with empty content deletes the entry", () => {
-  const store = new Map();
-  writeChannelComposerDraft(store, "channel-a", {
-    text: "temporary",
-    workspaceTarget: "/work/project",
-    attachments: [{ id: "x" }],
-  });
-  writeChannelComposerDraft(store, "channel-a", emptyChannelComposerDraft());
-  assert.equal(store.has("channel-a"), false);
+  let book = overChannel(emptyDraftBook(accountId("user-a")), channelKey("channel-a"), (d) =>
+    setAttachments(setWorkspaceTarget(editText(d, "temporary"), "/work/project"), [{ id: "x" }]));
+  book = overChannel(book, channelKey("channel-a"), () => emptyDraft());
+  assert.equal(book.drafts.has(channelKey("channel-a")), false);
 });
 
 const key = { spaceId: "space", ownerUserId: "owner", machineId: "machine", harness: "codex" };
@@ -139,16 +113,15 @@ test("editing a picked Agent's context retires its target and the message still 
 });
 
 test("selected identities survive channel switching, attachment changes and immutable reads", () => {
-  const store = new Map();
+  let book = emptyDraftBook(accountId("user-a"));
   const invocationDraft = selectComposerInvocation(undefined, "@codex task", selection);
-  writeChannelComposerDraft(store, "a", { text: invocationDraft.body, invocationDraft, attachments: [], workspaceTarget: null });
-  writeChannelComposerDraft(store, "b", { text: "@codex", attachments: [], workspaceTarget: null });
-  writeChannelComposerDraft(store, "a", { text: "Please @codex task", attachments: [{ id: "file" }], workspaceTarget: null });
-  const restored = readChannelComposerDraft(store, "a");
+  book = overChannel(book, channelKey("a"), (d) => ({ ...d, text: invocationDraft.body, invocationDraft }));
+  book = overChannel(book, channelKey("b"), (d) => editText(d, "@codex"));
+  book = overChannel(book, channelKey("a"), (d) => setAttachments(editText(d, "Please @codex task"), [{ id: "file" }]));
+  const restored = readChannel(book, channelKey("a"));
   assert.deepEqual(composerSendDraft(restored.invocationDraft, restored.text).selections, [{ ...selection, start: 7, end: 13 }]);
-  restored.invocationDraft.bindings[0].target.key.machineId = "tampered";
-  assert.equal(readChannelComposerDraft(store, "a").invocationDraft.bindings[0].target.key.machineId, "machine");
-  assert.equal(readChannelComposerDraft(store, "b").invocationDraft, undefined);
+  assert.equal(Object.isFrozen(restored.invocationDraft.bindings[0]), true);
+  assert.equal(readChannel(book, channelKey("b")).invocationDraft, undefined);
 });
 
 test("editing selected text sends it as written, never bound to the old pick", () => {
@@ -285,59 +258,51 @@ function draftMemoryStorage() {
 
 test("session persistence restores unsent drafts and picks per user without leaking across accounts", () => {
   const storage = draftMemoryStorage();
-  const first = new Map();
   const invocationDraft = selectComposerInvocation(undefined, "@codex ship it", selection);
-  writeChannelComposerDraft(first, "channel-1", {
-    text: invocationDraft.body,
-    invocationDraft,
-    workspaceTarget: "/work/repo",
-    attachments: [{ id: "att-1" }],
-  });
-  assert.equal(hasChannelComposerAttachments(first), true);
-  persistChannelComposerDrafts(first, "user-a", storage);
+  const first = overChannel(emptyDraftBook(accountId("user-a")), channelKey("channel-1"), (d) =>
+    setAttachments(
+      setWorkspaceTarget({ ...d, text: invocationDraft.body, invocationDraft }, "/work/repo"),
+      [{ id: "att-1" }],
+    ));
+  assert.equal(hasAnyDraftAttachments(first), true);
+  persistDraftBook(first, storage);
 
   // Another account cannot read user-a's saved drafts.
-  const otherUser = new Map();
-  assert.equal(hydrateChannelComposerDrafts(otherUser, "user-b", storage), 0);
-  assert.equal(otherUser.size, 0);
+  const otherUser = createDraftBook(accountId("user-b"), storage);
+  assert.equal(otherUser.drafts.size, 0);
 
   // Reloading for user-a restores text, workspace target and picked Agent binding (never binary attachments).
-  const reloaded = new Map();
-  assert.equal(hydrateChannelComposerDrafts(reloaded, "user-a", storage), 1);
-  const restored = readChannelComposerDraft(reloaded, "channel-1");
+  const reloaded = createDraftBook(accountId("user-a"), storage);
+  assert.equal(reloaded.drafts.size, 1);
+  const restored = readChannel(reloaded, channelKey("channel-1"));
   assert.equal(restored.text, "@codex ship it");
   assert.equal(restored.workspaceTarget, "/work/repo");
   assert.deepEqual(restored.attachments, []);
   assert.deepEqual(composerSendDraft(restored.invocationDraft, restored.text).selections, [selection]);
 
   // Existing in-memory edits win over stored copies on hydration.
-  const edited = new Map();
-  writeChannelComposerDraft(edited, "channel-1", { text: "newer draft", workspaceTarget: null, attachments: [] });
-  assert.equal(hydrateChannelComposerDrafts(edited, "user-a", storage), 0);
-  assert.equal(readChannelComposerDraft(edited, "channel-1").text, "newer draft");
+  const edited = overChannel(emptyDraftBook(accountId("user-a")), channelKey("channel-1"), (d) => editText(d, "newer draft"));
+  const merged = mergeHydratedDraftBook(edited, createDraftBook(accountId("user-a"), storage));
+  assert.equal(readChannel(merged, channelKey("channel-1")).text, "newer draft");
 
   // Clearing drafts on logout removes persisted storage.
-  clearPersistedChannelComposerDrafts("user-a", storage);
+  clearPersistedDraftBook("user-a", storage);
   assert.equal(storage.entries.size, 0);
 });
 
 test("session persistence bounds stored channels and survives corrupted storage", () => {
   const storage = draftMemoryStorage();
-  const store = new Map();
+  let book = emptyDraftBook(accountId("user-a"));
   for (let index = 0; index < 25; index += 1) {
-    writeChannelComposerDraft(store, `channel-${index}`, {
-      text: `draft ${index}`,
-      workspaceTarget: null,
-      attachments: [],
-    });
+    book = overChannel(book, channelKey(`channel-${index}`), (d) => editText(d, `draft ${index}`));
   }
-  persistChannelComposerDrafts(store, "user-a", storage);
-  const restored = new Map();
-  assert.equal(hydrateChannelComposerDrafts(restored, "user-a", storage), 20);
-  assert.equal(restored.has("channel-0"), false);
-  assert.equal(restored.has("channel-24"), true);
+  persistDraftBook(book, storage);
+  const restored = createDraftBook(accountId("user-a"), storage);
+  assert.equal(restored.drafts.size, 20);
+  assert.equal(restored.drafts.has(channelKey("channel-0")), false);
+  assert.equal(restored.drafts.has(channelKey("channel-24")), true);
 
   storage.setItem("xmatrix:composer-drafts:v1:user-a", "{corrupt");
-  const fromCorrupt = new Map();
-  assert.equal(hydrateChannelComposerDrafts(fromCorrupt, "user-a", storage), 0);
+  const fromCorrupt = createDraftBook(accountId("user-a"), storage);
+  assert.equal(fromCorrupt.drafts.size, 0);
 });

@@ -10,8 +10,6 @@ import { fetchChannelCatalogResolve } from "./channel-catalog-query";
 import { createPresentedChannelTail } from "./presented-channel-tail";
 import { useMachineDaemonLoad } from "./use-machine-daemon-load";
 
-import type { ComposerInvocationDraft } from "./composer-invocation-bindings";
-
 import { ChannelHistoryPreload } from "./channel-history-preload";
 import { useStartupBackgroundReady } from "./use-startup-background-ready";
 import { nativeBackOwnsAnimation } from "./use-system-back";
@@ -84,17 +82,16 @@ import {
 } from "@/components/dashboard/channel-history";
 import { clearChannelContentRevision, latestChannelContentRevision } from "@/lib/relay-v2/channel-content-revision";
 import { sameValue } from "../../lib/same-value";
+import { useScopedEffect } from "@/lib/lifecycle/use-scope";
 import {
-  hasChannelComposerAttachments,
-  hydrateChannelComposerDrafts,
-  persistChannelComposerDrafts,
-  readChannelComposerDraft,
-  writeChannelComposerDraft,
-  type ChannelComposerDraft,
-} from "@/components/dashboard/channel-composer-drafts";
+  accountId,
+  channelKey,
+  hasAnyDraftAttachments,
+  reconcileRecalled,
+} from "@/components/dashboard/composer-draft-algebra";
+import { createComposerDraftAtom } from "@/components/dashboard/composer-draft-atom";
 import { NEW_PAGE_ID } from "@/components/pages/page-creation";
 import { startWebBuildMonitor } from "@/lib/stale-build-reload";
-import type { DiscussionQuote } from "@/components/dashboard/selection-discussion";
 import {
   purgeAgentTraceReplicas,
   purgeThirdPartyAgentTraceReplicas,
@@ -144,9 +141,6 @@ import {
   AgentTraceTarget,
   AppView,
   ChannelHistoryCacheEntry,
-  ComposerAutoFocusRequest,
-  ComposerMentionInsertPayload,
-  ComposerMentionInsertRequest,
   EMPTY_CHANNEL_HISTORY,
   EVENT_LIMIT,
   HISTORY_REFRESH_INTERVAL_MS,
@@ -425,16 +419,14 @@ export function useWorkspaceShellState({ children }: { children?: React.ReactNod
     view: AppView;
   }>({ routeChannelId: null, routeSpaceId: null, view: "messages" });
 
-  const channelComposerDraftsRef = useRef<Map<string, ChannelComposerDraft<ChannelAttachment>>>(
-    new Map()
+  // Single functional source of truth for per-account, per-channel composer drafts.
+  // Lifecycle events (mount/unmount/channel switch/view switch) never mutate draft state.
+  const [composerDraftAtom] = useState(() =>
+    createComposerDraftAtom<ChannelAttachment, TimelineItem>({
+      accountId: authenticatedUserId ? accountId(authenticatedUserId) : null,
+      label: "workspace-shell-drafts",
+    }),
   );
-
-  // Track which channel owns the live composer state so switches can save/restore drafts.
-  const draftChannelIdRef = useRef<string | null>(null);
-  const draftUserIdRef = useRef<string | null>(null);
-  const draftPersistTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
-
-  const draftWorkspaceTargetValueRef = useRef<string | null>(null);
 
   const [view, setView] = useState<AppView>("messages");
 
@@ -623,81 +615,6 @@ export function useWorkspaceShellState({ children }: { children?: React.ReactNod
 
   const [checkingDesktopUpdates, setCheckingDesktopUpdates] = useState(false);
 
-  // `draft` is only updated for external seeds (channel restore, send clear, role inject).
-  // Keystrokes update draftRef + Composer local state so typing does not re-render the shell.
-  // `composerDraftSeedRevision` forces Composer localDraft resync even when the seed text
-  // is unchanged (empty→empty after send, or same restored text across channels).
-  const [draft, setDraft] = useState("");
-
-  const [composerDraftSeedRevision, setComposerDraftSeedRevision] = useState(0);
-
-  const [mentionInsertRequest, setMentionInsertRequest] =
-    useState<ComposerMentionInsertRequest | null>(null);
-
-  const [composerAutoFocusRequest, setComposerAutoFocusRequest] =
-    useState<ComposerAutoFocusRequest | null>(null);
-
-  const nextMentionInsertRequestIdRef = useRef(0);
-  const nextAutoFocusRequestIdRef = useRef(0);
-
-  const queueMentionInsertRequest = useCallback((request: ComposerMentionInsertPayload) => {
-    nextMentionInsertRequestIdRef.current += 1;
-    setMentionInsertRequest({ ...request, id: nextMentionInsertRequestIdRef.current });
-  }, []);
-
-  const consumeMentionInsertRequest = useCallback((id: number) => {
-    setMentionInsertRequest((current) => (current?.id === id ? null : current));
-  }, []);
-
-  const clearMentionInsertRequestForChannel = useCallback((channelId: string) => {
-    setMentionInsertRequest((current) => (current?.channelId === channelId ? null : current));
-  }, []);
-
-  const requestComposerAutoFocus = useCallback((scope: string) => {
-    nextAutoFocusRequestIdRef.current += 1;
-    setComposerAutoFocusRequest({ id: nextAutoFocusRequestIdRef.current, scope });
-  }, []);
-
-  const consumeComposerAutoFocusRequest = useCallback((id: number) => {
-    setComposerAutoFocusRequest((current) => (current?.id === id ? null : current));
-  }, []);
-
-  const [draftWorkspaceTarget, setDraftWorkspaceTarget] = useState<string | null>(null);
-
-  const [draftAttachments, setDraftAttachments] = useState<ChannelAttachment[]>([]);
-
-  const [replyTarget, setReplyTarget] = useState<TimelineItem | null>(null);
-
-  // The passage each discussion's composer holds until its first message carries it (selection-discussion.ts).
-  const [discussionQuotes, setDiscussionQuotes] = useState<ReadonlyMap<string, DiscussionQuote>>(() => new Map());
-
-  const draftRef = useRef(draft);
-
-  const draftAttachmentsRef = useRef(draftAttachments);
-
-  const replyTargetRef = useRef(replyTarget);
-
-  const replyTargetHistoryRevisionRef = useRef(-1);
-
-  draftWorkspaceTargetValueRef.current = draftWorkspaceTarget;
-
-  draftAttachmentsRef.current = draftAttachments;
-
-  replyTargetRef.current = replyTarget;
-
-  const seedComposerDraftText = useCallback((text: string) => {
-    draftRef.current = text;
-    setDraft(text);
-    setComposerDraftSeedRevision((value) => value + 1);
-  }, []);
-
-  // Typing never updates `draft`, so a composer that leaves the screen and comes back in the same conversation
-  // (New conversation, Pages) would open on the last seed and hide what was typed since. When it leaves, the
-  // seed catches up with the text.
-  const syncComposerDraftSeed = useCallback(() => {
-    setDraft(draftRef.current);
-  }, []);
-
   // Why a thread reply did not land, carried per root message so the draft that
   // sent it can say so. See ThreadDraftComposer.
 
@@ -800,25 +717,17 @@ export function useWorkspaceShellState({ children }: { children?: React.ReactNod
     handleDesktopSidebarResizeKey,
   } = useDesktopSidebarLayout();
 
-  const clearReplyTarget = useCallback((): void => {
-    replyTargetRef.current = null;
-    replyTargetHistoryRevisionRef.current = -1;
-    setReplyTarget(null);
-  }, []);
-
   const invalidateHistoryRenderAuthority = useCallback((): void => {
     const channelId = historyRenderAuthorityRef.current?.channelId;
     if (channelId) historyRenderAuthoritiesRef.current.delete(channelId);
     historyRenderAuthorityRef.current = null;
     setHistoryRenderAuthority(null);
-    clearReplyTarget();
-  }, [clearReplyTarget]);
+  }, []);
 
   const deactivateHistoryRenderAuthority = useCallback((): void => {
     historyRenderAuthorityRef.current = null;
     setHistoryRenderAuthority(null);
-    clearReplyTarget();
-  }, [clearReplyTarget]);
+  }, []);
 
   const authorizeHistoryRender = useCallback((authority: HistoryRenderAuthority): void => {
     historyRenderAuthoritiesRef.current.set(authority.channelId, authority);
@@ -1543,115 +1452,31 @@ export function useWorkspaceShellState({ children }: { children?: React.ReactNod
     clearChannelHistory();
   }, [clearChannelHistory, user?.id]);
 
-  const flushComposerDrafts = useCallback(() => {
-    if (draftPersistTimerRef.current !== null) {
-      clearTimeout(draftPersistTimerRef.current);
-      draftPersistTimerRef.current = null;
-    }
-    if (draftChannelIdRef.current) {
-      writeChannelComposerDraft(channelComposerDraftsRef.current, draftChannelIdRef.current, {
-        text: draftRef.current,
-        workspaceTarget: draftWorkspaceTargetValueRef.current,
-        attachments: draftAttachmentsRef.current,
-      });
-    }
-    persistChannelComposerDrafts(channelComposerDraftsRef.current, draftUserIdRef.current);
-  }, []);
-
-  const schedulePersistComposerDrafts = useCallback(() => {
-    if (draftPersistTimerRef.current !== null) clearTimeout(draftPersistTimerRef.current);
-    draftPersistTimerRef.current = setTimeout(() => {
-      draftPersistTimerRef.current = null;
-      persistChannelComposerDrafts(channelComposerDraftsRef.current, draftUserIdRef.current);
-    }, 250);
-  }, []);
-
-  // Account-scoped draft hydration: restore session-saved text drafts on mount/reload
-  // and clear in-memory drafts if the signed-in account changes.
+  // Account-scoped draft hydration & isolation: switching accounts constructs a
+  // brand-new DraftBook solely from the next account's storage slot.
   useEffect(() => {
-    const nextUserId = user?.id ?? null;
-    const previousUserId = draftUserIdRef.current;
-    if (previousUserId && previousUserId !== nextUserId) {
-      channelComposerDraftsRef.current.clear();
-      draftWorkspaceTargetValueRef.current = null;
-      draftAttachmentsRef.current = [];
-      seedComposerDraftText("");
-      setDraftWorkspaceTarget(null);
-      setDraftAttachments([]);
-      setMentionInsertRequest(null);
-      setComposerAutoFocusRequest(null);
-      // A passage waiting for a discussion's first message was the previous account's to send.
-      setDiscussionQuotes(new Map());
-    }
-    draftUserIdRef.current = nextUserId;
-    if (!nextUserId) return;
-    hydrateChannelComposerDrafts(channelComposerDraftsRef.current, nextUserId);
-    const activeChannelId = draftChannelIdRef.current;
-    if (
-      activeChannelId &&
-      draftRef.current.length === 0 &&
-      draftWorkspaceTargetValueRef.current === null &&
-      draftAttachmentsRef.current.length === 0
-    ) {
-      const restored = readChannelComposerDraft(channelComposerDraftsRef.current, activeChannelId);
-      if (restored.text.length > 0 || restored.workspaceTarget !== null) {
-        draftWorkspaceTargetValueRef.current = restored.workspaceTarget;
-        seedComposerDraftText(restored.text);
-        setDraftWorkspaceTarget(restored.workspaceTarget);
-      }
-    }
-  }, [seedComposerDraftText, user?.id]);
+    composerDraftAtom.setAccount(user?.id ? accountId(user.id) : null);
+  }, [composerDraftAtom, user?.id]);
 
-  // Flush the latest keystroke to sessionStorage before pagehide/hide so reloads keep unsent drafts.
-  useEffect(() => {
-    const onVisibility = () => {
-      if (document.visibilityState === "hidden") flushComposerDrafts();
-    };
-    window.addEventListener("pagehide", flushComposerDrafts);
-    document.addEventListener("visibilitychange", onVisibility);
-    return () => {
-      window.removeEventListener("pagehide", flushComposerDrafts);
-      document.removeEventListener("visibilitychange", onVisibility);
-      flushComposerDrafts();
-    };
-  }, [flushComposerDrafts]);
+  // Flush the latest keystroke to sessionStorage on pagehide / visibility hidden
+  // and tear down listeners & pending debounce timers via RAII Scope.
+  useScopedEffect(
+    "app",
+    "workspace-shell-draft-persistence",
+    (scope) => {
+      composerDraftAtom.attachWindowPersistence(scope);
+    },
+    [composerDraftAtom],
+  );
 
   // Quietly refresh deployed Web builds while the tab rests in the background with nothing unsafe in flight.
   useEffect(() => startWebBuildMonitor({
     canReloadQuietly: () =>
       outgoingMessagesRef.current.length === 0 &&
-      draftAttachmentsRef.current.length === 0 &&
-      !hasChannelComposerAttachments(channelComposerDraftsRef.current) &&
+      !hasAnyDraftAttachments(composerDraftAtom.getBook()) &&
       selectedPageIdRef.current !== NEW_PAGE_ID,
-    onBeforeReload: flushComposerDrafts,
-  }), [flushComposerDrafts]);
-
-  useEffect(() => {
-    const previousChannelId = draftChannelIdRef.current;
-    if (previousChannelId && previousChannelId !== selectedChannelId) {
-      writeChannelComposerDraft(channelComposerDraftsRef.current, previousChannelId, {
-        text: draftRef.current,
-        workspaceTarget: draftWorkspaceTargetValueRef.current,
-        attachments: draftAttachmentsRef.current,
-      });
-      persistChannelComposerDrafts(channelComposerDraftsRef.current, draftUserIdRef.current);
-    }
-
-    draftChannelIdRef.current = selectedChannelId;
-    const restored = readChannelComposerDraft(channelComposerDraftsRef.current, selectedChannelId);
-    draftWorkspaceTargetValueRef.current = restored.workspaceTarget;
-    draftAttachmentsRef.current = restored.attachments;
-    replyTargetRef.current = null;
-    replyTargetHistoryRevisionRef.current = -1;
-    seedComposerDraftText(restored.text);
-    setDraftWorkspaceTarget(restored.workspaceTarget);
-    setDraftAttachments(restored.attachments);
-    // Reply targets and one-shot composer requests are channel-scoped UI state,
-    // never carried across a channel switch.
-    setReplyTarget(null);
-    setMentionInsertRequest((current) => (current && current.channelId !== selectedChannelId ? null : current));
-    setComposerAutoFocusRequest((current) => (current && current.scope && current.scope !== selectedChannelId ? null : current));
-  }, [seedComposerDraftText, selectedChannelId]);
+    onBeforeReload: () => composerDraftAtom.flush(),
+  }), [composerDraftAtom]);
 
   useEffect(() => {
     if (!loading && !user) {
@@ -2398,20 +2223,14 @@ export function useWorkspaceShellState({ children }: { children?: React.ReactNod
           if (!isValidChannelMessage(message.message)) {
             break;
           }
-          if (replyTargetRef.current?.messageId === message.message.messageId) {
-            clearReplyTarget();
-          }
           if (message.message.deletedAt || message.message.recalledAt) {
-            // Clearing a window and the shared revision both drop the reply being written. It answers another
-            // message, which is still there, so it is kept and stamped with the new revision.
-            const replyKept = replyTargetRef.current;
+            composerDraftAtom.updateChannel(
+              channelKey(message.channelId),
+              (draft) => reconcileRecalled(draft, message.message.messageId),
+              { persist: "none" },
+            );
             clearChannelHistory(message.channelId);
             bumpHistoryRevision();
-            if (replyKept) {
-              replyTargetRef.current = replyKept;
-              replyTargetHistoryRevisionRef.current = historyRevisionRef.current;
-              setReplyTarget(replyKept);
-            }
             window.dispatchEvent(new CustomEvent("xmatrix:channel-catalog-change", {
               detail: { kind: "content", channelId: message.channelId },
             }));
@@ -2520,7 +2339,7 @@ export function useWorkspaceShellState({ children }: { children?: React.ReactNod
     authorizeHistoryRender,
     bumpHistoryRevision,
     cancelAgentTraceHistoryBootstrap,
-    clearReplyTarget,
+    composerDraftAtom,
     clearChannelHistory,
     invalidateAgentTraceChannels,
     forgetDeletedChannel,
@@ -3292,6 +3111,7 @@ export function useWorkspaceShellState({ children }: { children?: React.ReactNod
   }, [authenticatedUserId]);
 
   const logoutAndClearDeviceData = useCallback(async () => {
+    composerDraftAtom.setAccount(null);
     if (authenticatedUserId && isExtensionCompanion()) {
       clearSharedHumanSocketUser(authenticatedUserId);
     }
@@ -3302,7 +3122,7 @@ export function useWorkspaceShellState({ children }: { children?: React.ReactNod
     clearChannelHistory();
     await logout();
     router.push("/login");
-  }, [authenticatedUserId, clearChannelHistory, logout, productTailCacheStoreRef, router, setCachedCatalogChannels]);
+  }, [authenticatedUserId, clearChannelHistory, composerDraftAtom, logout, productTailCacheStoreRef, router, setCachedCatalogChannels]);
 
   useEffect(() => {
     void removeRetiredBrowserReplica();
@@ -3321,17 +3141,6 @@ export function useWorkspaceShellState({ children }: { children?: React.ReactNod
       token, spaceId: currentSpaceId, query, candidates, signal,
     }) };
   }, [currentSpaceId, token]);
-
-  const persistComposerDraftSnapshot = useCallback((text: string, invocationDraft?: ComposerInvocationDraft) => {
-    draftRef.current = text;
-    writeChannelComposerDraft(channelComposerDraftsRef.current, draftChannelIdRef.current, {
-      text,
-      invocationDraft,
-      workspaceTarget: draftWorkspaceTargetValueRef.current,
-      attachments: draftAttachmentsRef.current,
-    });
-    schedulePersistComposerDrafts();
-  }, [schedulePersistComposerDrafts]);
 
   const pendingSendCount = useMemo(
     () => creatingChannelIds.size + outgoingMessages.filter((item) => item.status === "pending").length,
@@ -3405,9 +3214,7 @@ export function useWorkspaceShellState({ children }: { children?: React.ReactNod
     messageJumpRevision,
     bumpMessageJumpRevision,
     desktopCliSessionSyncTokenRef,
-    channelComposerDraftsRef,
-    draftChannelIdRef,
-    draftWorkspaceTargetValueRef,
+    composerDraftAtom,
     view,
     setView,
     browserHash,
@@ -3506,29 +3313,6 @@ export function useWorkspaceShellState({ children }: { children?: React.ReactNod
     setRuntimeCheck,
     checkingDesktopUpdates,
     setCheckingDesktopUpdates,
-    draft,
-    composerDraftSeedRevision,
-    mentionInsertRequest,
-    queueMentionInsertRequest,
-    consumeMentionInsertRequest,
-    clearMentionInsertRequestForChannel,
-    composerAutoFocusRequest,
-    requestComposerAutoFocus,
-    consumeComposerAutoFocusRequest,
-    draftWorkspaceTarget,
-    setDraftWorkspaceTarget,
-    draftAttachments,
-    setDraftAttachments,
-    replyTarget,
-    setReplyTarget,
-    discussionQuotes,
-    setDiscussionQuotes,
-    draftRef,
-    draftAttachmentsRef,
-    replyTargetRef,
-    replyTargetHistoryRevisionRef,
-    seedComposerDraftText,
-    syncComposerDraftSeed,
     agentTraceTarget,
     setAgentTraceTarget,
     agentTraceHistoryPanelState,
@@ -3595,7 +3379,6 @@ export function useWorkspaceShellState({ children }: { children?: React.ReactNod
     logoutAndClearDeviceData,
     messageSearch,
     searchRerank,
-    persistComposerDraftSnapshot,
   };
 }
 export type WorkspaceShellState = ReturnType<typeof useWorkspaceShellState>;

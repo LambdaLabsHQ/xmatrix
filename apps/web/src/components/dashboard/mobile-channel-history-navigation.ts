@@ -24,7 +24,6 @@ export function createMobileChannelHistoryNavigation(options: {
   currentSpaceId: string | null;
   spaces: SerializedSpace[];
   setSelectedChannelId: (id: string | null) => void;
-  setReplyTarget: (target: null) => void;
   setBrowserPath: (path: string) => void;
   setBrowserHash: (hash: string) => void;
   runMobileScreenTransition: (direction: "forward" | "back", update: () => void) => void;
@@ -37,7 +36,6 @@ export function createMobileChannelHistoryNavigation(options: {
     currentSpaceId,
     spaces,
     setSelectedChannelId,
-    setReplyTarget,
     setBrowserPath,
     setBrowserHash,
     runMobileScreenTransition,
@@ -65,7 +63,6 @@ export function createMobileChannelHistoryNavigation(options: {
       setSelectedChannelId(null);
       selectedChannelIdRef.current = null;
       setMobileChannelDetailsOpen(false);
-      setReplyTarget(null);
       replaceBrowserPath(nextPath);
       setBrowserPath(nextPath);
       setBrowserHash("");

@@ -3,6 +3,13 @@
 ## Unreleased: eight more actions read their progress from the request itself
 
 The page setting toggle and delete dialog, the Overview's request, waiting and problem rows, the channel transfer queue, the GitHub account list and the machine setup approval each kept a hand-advanced flag and error beside the request they described. Each now reads pending, failure and result from a `useMutation` (fourth batch). No behaviour change is intended. Web only; no schema migration. Recovery is a CI-validated beta reverting this change.
+## Unreleased: functional composer draft algebra, RAII lifetime Scope, and elimination of composer draft mirrors and sticky request state
+
+- **Pure functional draft algebra (`composer-draft-algebra.ts`) & reactive Atom (`composer-draft-atom.ts`)**: Replaced the shell's four-way composer draft mirror (`draft`, `draftRef`, `composerDraftSeedRevision`, `localDraft`, `syncComposerDraftSeed`), sticky one-shot request state (`mentionInsertRequest`, `composerAutoFocusRequest`, `handled*Ref`), and global channel-less reply/quote refs with deep-readonly immutable `ComposerDraft` / `DraftBook` values updated through pure composable `Draft → Draft` functions lifted over the single `overChannel` lens combinator and projected into `<Composer>` via per-channel `useSyncExternalStore`. Lifecycle events (mount, unmount, channel switch, view switch) no longer mutate draft state.
+- **RAII lifetime `Scope` (`lib/lifecycle/scope.ts`, `use-scope.ts`)**: Introduced structured LIFO lifetime scopes (`app`, `account`, `space`, `visit`, `task`) with dev/test leak assertions, deterministic timer/listener/object-URL teardown, and StrictMode-safe React `useScopedEffect` / `useScopedLayoutEffect` hooks; bound draft persistence timers, visibility listeners, and ephemeral `<Composer>` DOM surface handlers to explicit scopes.
+- **Eliminated remaining composer counterexamples**: Inline picture alias mappings (`pictureAliases`) now live in the channel draft instead of a `<Composer>` local ref so they survive same-channel unmount/remount (`New conversation` / `Pages` and back); `implicitWebQuote` and `discussionQuote` live inside the account-scoped `DraftBook` and wipe atomically on account switch; async send commits target the channel captured before `await` via `commitSent`, conserving any suffix typed or attachment added during pre-send async steps; focus handoffs across navigation expire automatically after 1 animation frame instead of replaying later.
+- **Formal algebraic & leak tests**: Added `scope.test.cjs` (including a 500-step randomized open/close/nest/transfer leak proof), `composer-draft-algebra.test.cjs` (all 8 algebraic laws: lens laws, isolation against evil mutators & commutativity, codec round-trip, send conservation, insert monotonicity, recall iff, binding consistency, and account isolation), and `composer-draft-atom.test.cjs`.
+- Web only; no schema migration. Recovery is a CI-validated beta reverting this change.
 
 ## Unreleased: nine more actions read their progress from the request itself
 
@@ -17,7 +24,6 @@ The harness description editor, the support handoff card and dialog, the Space-t
 ## Unreleased: six more actions read their progress from the request itself
 
 `BrowserPushSetting`, the cross-Space read card, the Space deletion form, the connector action approval and both secret request cards each kept a hand-advanced `busy` flag and error beside the request they described. Each now reads pending, failure and result from a `useMutation` (second batch; see "four actions read their progress" below). No behaviour change is intended. Web only; no schema migration. Recovery is a CI-validated beta reverting this change.
-
 ## Unreleased: four actions read their progress from the request itself
 
 `SpaceOpenParticipation`, `HarnessUpdateButton`, `MachineOfflineNotice` and `MessageAskLine` each kept a hand-advanced flag (`busy`, or `idle | running | failed`) beside the request it described. Each now reads pending, failure and result from a `useMutation`, the first batch of moving hand-advanced state to values read from their source. No behaviour change is intended. Web only; no schema migration. Recovery is a CI-validated beta reverting this change.
