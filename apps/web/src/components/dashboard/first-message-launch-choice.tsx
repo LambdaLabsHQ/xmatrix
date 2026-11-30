@@ -111,6 +111,7 @@ export function FirstMessageLaunchChoice({ messageId, window, own, followed, opt
   return (
     <div
       ref={line}
+      data-launch-line
       className="mt-1.5 flex flex-wrap items-center gap-x-1.5 gap-y-1 text-[13px] text-muted-foreground"
       data-state={view.kind}
       data-live={reading || undefined}
