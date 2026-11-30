@@ -39,6 +39,11 @@ export function parseDiagnosticsChoice(value: unknown): DiagnosticsChoice | null
   return DIAGNOSTICS_CHOICES.includes(value as DiagnosticsChoice) ? value as DiagnosticsChoice : null;
 }
 
+/** The account a diagnostics read is about. A Run token's subject is the Run, not the person. */
+export function diagnosticsAccountId(user: { id: string; agentRun?: { ownerUserId: string } }): string {
+  return user.agentRun?.ownerUserId || user.id;
+}
+
 function requirePostgres(env: Env): void {
   if (authAuthority(env) !== "postgres") throw new Error("Diagnostics consent needs the PostgreSQL authority");
 }
