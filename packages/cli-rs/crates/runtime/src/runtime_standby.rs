@@ -13,6 +13,8 @@ static STANDBY_RUN_ENV_ENDPOINT: std::sync::OnceLock<(String, String)> = std::sy
 /// Point a harness this wrapper starts at the wrapper's Run endpoint, so its
 /// `xmatrix` commands learn the Run the slot is claimed for.
 fn apply_standby_run_env_endpoint(command: &mut tokio::process::Command) {
+    #[cfg(windows)]
+    runtime_windows_run_adoption::remove_bootstrap_env(command);
     if let Some((url, capability)) = STANDBY_RUN_ENV_ENDPOINT.get() {
         command
             .env(xmatrix_cli_core::run_env::RUN_ENV_URL_ENV, url)

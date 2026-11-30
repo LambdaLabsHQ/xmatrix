@@ -24,6 +24,13 @@ use super::{CliError, config, error, write_daemon_private_file};
 
 const BOOTSTRAP_NONCE_ENV: &str = "XMATRIX_RUN_BOOTSTRAP_NONCE";
 const JOB_NAME_ENV: &str = "XMATRIX_RUN_JOB_NAME";
+const BOOTSTRAP_ENV_VARS: [&str; 5] = [
+    BOOTSTRAP_NONCE_ENV,
+    JOB_NAME_ENV,
+    xmatrix_windows_continuity::CONTROL_PROTOCOL_ENV,
+    xmatrix_windows_continuity::CONTROL_READ_HANDLE_ENV,
+    xmatrix_windows_continuity::CONTROL_WRITE_HANDLE_ENV,
+];
 const MAX_ADOPTION_FRAME_BYTES: usize = 4 * 1024;
 const ADOPTION_IO_TIMEOUT: Duration = Duration::from_secs(3);
 const JOB_OBJECT_QUERY: u32 = 0x0004;
@@ -75,33 +82,73 @@ struct AdoptionProof {
     signature: String,
 }
 
-/// A standby wrapper's bootstrap pipe, taken before it starts its harness.
-static STANDBY_CONTROL_PIPE: Mutex<Option<xmatrix_windows_continuity::InheritedControlPipe>> =
-    Mutex::new(None);
+struct StandbyBootstrap {
+    nonce: String,
+    job_name: String,
+    control: xmatrix_windows_continuity::InheritedControlPipe,
+}
 
-/// For a standby wrapper about to start its harness long before it is
-/// claimed: take its bootstrap pipe now, which stops its handles being
-/// inherited, and keep it for `complete_wrapper_bootstrap`.
-pub(super) fn secure_standby_bootstrap_pipe() -> error::Result<()> {
-    if xmatrix_cli_core::run_env::var(BOOTSTRAP_NONCE_ENV).is_err() {
-        return Ok(());
+/// A standby wrapper's bootstrap pipe and fields, taken before it starts its
+/// harness so none of the bootstrap variables leak into the harness process.
+static STANDBY_BOOTSTRAP: Mutex<Option<StandbyBootstrap>> = Mutex::new(None);
+
+/// Strip wrapper bootstrap variables from a harness child command so nested
+/// `xmatrix` commands never see their parent wrapper's adoption pipe.
+pub(super) fn remove_bootstrap_env(command: &mut tokio::process::Command) {
+    for name in BOOTSTRAP_ENV_VARS {
+        command.env_remove(name);
     }
+}
+
+fn take_bootstrap_from_env() -> error::Result<Option<StandbyBootstrap>> {
+    let Some(nonce) = xmatrix_cli_core::run_env::var(BOOTSTRAP_NONCE_ENV)
+        .ok()
+        .filter(|value| !value.trim().is_empty())
+    else {
+        return Ok(None);
+    };
+    let job_name = required_env(JOB_NAME_ENV)?;
     let control = connect_inherited_control_pipe()
         .map_err(|error| CliError::Launch(format!("Run bootstrap pipe is invalid: {error}")))?;
-    *STANDBY_CONTROL_PIPE
-        .lock()
-        .unwrap_or_else(|poison| poison.into_inner()) = Some(control);
+    clear_bootstrap_environment();
+    Ok(Some(StandbyBootstrap {
+        nonce,
+        job_name,
+        control,
+    }))
+}
+
+/// For a standby wrapper about to start its harness long before it is
+/// claimed: take its bootstrap pipe and bootstrap variables now, and clear
+/// them from the process environment so the harness never inherits them.
+pub(super) fn secure_standby_bootstrap_pipe() -> error::Result<()> {
+    if let Some(bootstrap) = take_bootstrap_from_env()? {
+        *STANDBY_BOOTSTRAP
+            .lock()
+            .unwrap_or_else(|poison| poison.into_inner()) = Some(bootstrap);
+    }
     Ok(())
 }
 
 pub(super) fn complete_wrapper_bootstrap() -> error::Result<()> {
-    let Some(bootstrap_nonce) = xmatrix_cli_core::run_env::var(BOOTSTRAP_NONCE_ENV).ok() else {
+    let secured = STANDBY_BOOTSTRAP
+        .lock()
+        .unwrap_or_else(|poison| poison.into_inner())
+        .take();
+    let Some(StandbyBootstrap {
+        nonce: bootstrap_nonce,
+        job_name,
+        mut control,
+    }) = (match secured {
+        Some(secured) => Some(secured),
+        None => take_bootstrap_from_env()?,
+    })
+    else {
         return Ok(());
     };
     let run_id = required_env("XMATRIX_RUN_ID")?;
     let execution_key = required_env("XMATRIX_EXECUTION_KEY")?;
     let instance_id = required_env("XMATRIX_AGENT_INSTANCE_ID")?;
-    let job_name = required_env(JOB_NAME_ENV)?;
     let executable_path = std::fs::canonicalize(std::env::current_exe()?)?;
     let process_birth_id = process_birth_id(std::process::id())?;
     let wrapper_nonce = uuid::Uuid::new_v4().simple().to_string();
@@ -160,16 +207,6 @@ pub(super) fn complete_wrapper_bootstrap() -> error::Result<()> {
         })
         .map_err(|error| CliError::Launch(format!("Run adoption server failed: {error}")))?;
 
-    let secured = STANDBY_CONTROL_PIPE
-        .lock()
-        .unwrap_or_else(|poison| poison.into_inner())
-        .take();
-    let mut control = match secured {
-        Some(control) => control,
-        None => connect_inherited_control_pipe()
-            .map_err(|error| CliError::Launch(format!("Run bootstrap pipe is invalid: {error}")))?,
-    };
-    clear_bootstrap_environment();
     control
         .send(&ControlMessage::WrapperObserved {
             nonce: bootstrap_nonce.clone(),
@@ -680,13 +717,7 @@ fn required_env(name: &str) -> error::Result<String> {
 }
 
 fn clear_bootstrap_environment() {
-    for name in [
-        BOOTSTRAP_NONCE_ENV,
-        JOB_NAME_ENV,
-        xmatrix_windows_continuity::CONTROL_PROTOCOL_ENV,
-        xmatrix_windows_continuity::CONTROL_READ_HANDLE_ENV,
-        xmatrix_windows_continuity::CONTROL_WRITE_HANDLE_ENV,
-    ] {
+    for name in BOOTSTRAP_ENV_VARS {
         unsafe { std::env::remove_var(name) };
     }
 }
@@ -927,5 +958,57 @@ mod proxy_reconnect_tests {
         assert_eq!(current.broker.capability, target.capability);
         assert!(!current.discover_profile_broker);
         std::fs::remove_file(state_path).unwrap();
+    }
+
+    #[test]
+    fn remove_bootstrap_env_strips_all_wrapper_bootstrap_vars() {
+        let mut command = tokio::process::Command::new("cmd");
+        for name in BOOTSTRAP_ENV_VARS {
+            command.env(name, "present");
+        }
+        remove_bootstrap_env(&mut command);
+        let envs: std::collections::HashMap<_, _> = command.as_std().get_envs().collect();
+        for name in BOOTSTRAP_ENV_VARS {
+            assert_eq!(
+                envs.get(std::ffi::OsStr::new(name)),
+                Some(&None),
+                "{name} must be removed from harness child commands"
+            );
+        }
+    }
+
+    #[test]
+    fn secure_standby_bootstrap_pipe_clears_env_and_keeps_fields_for_claim() {
+        let parent = xmatrix_windows_continuity::InheritedControlPipe::create().unwrap();
+        let mut probe = std::process::Command::new("cmd");
+        parent.child_handles().unwrap().apply(&mut probe);
+        for (key, value) in probe.get_envs() {
+            if let Some(value) = value {
+                unsafe { std::env::set_var(key, value) };
+            }
+        }
+        unsafe {
+            std::env::set_var(BOOTSTRAP_NONCE_ENV, "standby-nonce-123");
+            std::env::set_var(JOB_NAME_ENV, "Local\\xmatrix-standby-job-test");
+        }
+        // Transfer ownership of the child handles to `connect_inherited_control_pipe`
+        // without double-closing them when `parent` leaves scope.
+        std::mem::forget(parent);
+
+        secure_standby_bootstrap_pipe().unwrap();
+
+        for name in BOOTSTRAP_ENV_VARS {
+            assert!(
+                std::env::var_os(name).is_none(),
+                "{name} must be cleared before a standby wrapper spawns its harness"
+            );
+        }
+        let secured = STANDBY_BOOTSTRAP
+            .lock()
+            .unwrap()
+            .take()
+            .expect("secured standby bootstrap state");
+        assert_eq!(secured.nonce, "standby-nonce-123");
+        assert_eq!(secured.job_name, "Local\\xmatrix-standby-job-test");
     }
 }
