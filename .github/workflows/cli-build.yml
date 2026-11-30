@@ -132,9 +132,11 @@ jobs:
             asset: xmatrix-linux-x64
             binary: xmatrix
             part: linux-x64
-          # Build both macOS architectures sequentially on a single `macos-26`
-          # Apple Silicon VM (arm64 natively, x86_64 cross-compiled and verified
-          # via lipo + Rosetta). Requesting two concurrent `macos-26` VMs per
+          # Build both macOS architectures sequentially on a single `xcode-27`
+          # Apple Silicon VM, GitHub's macOS 27 image (arm64 natively, x86_64
+          # cross-compiled and verified via lipo + Rosetta). There is no
+          # `macos-27` label: a job asking for one waits for a runner that
+          # never comes. Requesting two concurrent macOS VMs per
           # CLI release hit GitHub's Apple Silicon pool capacity (6/46 releases
           # cancelled after 15 minutes with no runner while the first VM passed
           # in ~2 minutes). One VM builds, signs, verifies and uploads both R2
@@ -142,7 +144,7 @@ jobs:
           # stores.
           - target: aarch64-apple-darwin,x86_64-apple-darwin
             primary_target: aarch64-apple-darwin
-            runner: ${{ vars.XMATRIX_RUNNER_FLEET == 'self-hosted' && '["self-hosted","xmatrix-macos-release"]' || '"macos-26"' }}
+            runner: ${{ vars.XMATRIX_RUNNER_FLEET == 'self-hosted' && '["self-hosted","xmatrix-macos-release"]' || '"xcode-27"' }}
             asset: xmatrix-macos-arm64
             binary: xmatrix
             part: macos-arm64
