@@ -15,15 +15,9 @@ import {
   channelCreateId,
   HUB_ROUTES,
   sha256Hex,
-  type ChannelMessage,
-  type ChannelSummarySource,
-  type InstanceRecord,
 } from "@xmatrix/protocol";
 import type { Env } from "./types";
-import { NORN_DELIVERY_PREFIX } from "@xmatrix/db";
-import { channelPeerInstances, readLaunchContext } from "./agent-launch-context";
-import { linkedPages } from "./index-routes-pages";
-import { runPrincipalOf } from "./run-principal";
+import { readChannelLaunchContextForCaller } from "./channel-launch-context-read";
 import { authorizeMachineDaemonAgentRun } from "./machine-daemon-agent-run-authorization";
 import { crossSpaceRetryOwner, retryDeniedAgentReadAcrossSpaces } from "./cross-space-read";
 import { channelCatalogJsonResponse, loadLiveHumanPresenceFromRuntime } from "./runtime-transport/human-presence-fanout";
@@ -528,45 +522,11 @@ export function registerIndexRoutesChannelAgent(app: Hono<{ Bindings: Env }>): v
   app.get("/api/channels/:channelId/launch-context", (c) => jsonErrors(c, async () => {
     const authUser = await requireAuth(c.req.raw, c.env);
     const channelId = c.req.param("channelId");
-    const run = authUser.agentRun;
     const startedForId = c.req.query("startedFor")?.trim() || undefined;
-    const read = (principal: { kind: "user" | "agent"; id: string; agentSpaceId?: string }) => {
-      let channelRead: Promise<Awaited<ReturnType<typeof getChannel>>> | undefined;
-      const loadChannel = () => (channelRead ??= getChannel(c.env, { channelId, principal, purpose: "launch-context" }));
-      return channelMessageResponse(async () => ({ ...await readLaunchContext({
-        channelId, startedForId, readAt: new Date().toISOString().replace(/\.\d{3}Z$/u, "Z"),
-        reader: run ? { agentId: run.agentId, instanceId: run.instanceId ?? undefined } : undefined,
-        history: async (page) => {
-          const result = await channelMessageHistory(c.env, { channelId, principal, ...page });
-          // A Run started for a Norn request reads that request and the linked pages, not the conversation
-          // behind it: the request carries what the program gives it, and a program that repeats would
-          // otherwise hand each new Run a longer history than the last.
-          if (startedForId?.startsWith(NORN_DELIVERY_PREFIX)) {
-            return { messages: (result.messages as ChannelMessage[]).filter((message) => message.messageId === startedForId), hasMore: false };
-          }
-          return { messages: result.messages as ChannelMessage[], hasMore: result.hasMore === true };
-        },
-        about: async () => {
-          const { channel } = await loadChannel();
-          return channel as { summary?: string; summarySource?: ChannelSummarySource };
-        },
-        // As the caller itself; a Run's read through its owner's cross-Space grant goes without pages.
-        pages: async () => run && principal.kind !== "agent" ? { pages: [] }
-          : linkedPages(c.env, channelId, runPrincipalOf(authUser)),
-        peers: async () => {
-          const { channel } = await loadChannel();
-          const records = (channel as { instanceRecords?: InstanceRecord[] }).instanceRecords;
-          return channelPeerInstances(records, run?.instanceId ?? undefined);
-        },
-      }) }));
-    };
-    let response = await read(run
-      ? { kind: "agent", id: run.agentId, agentSpaceId: run.spaceId }
-      : { kind: "user", id: authUser.id });
-    if (run) {
-      response = await retryDeniedAgentReadAcrossSpaces(c.env, run, { channelId }, response, read);
-    }
-    return response;
+    const result = await readChannelLaunchContextForCaller(c.env, authUser, { channelId, startedForId });
+    return result.ok
+      ? Response.json(result.context, { status: 200, headers: { "cache-control": "private, no-store" } })
+      : result.response;
   }));
   app.post("/api/channels/:channelId/annotations", (c) => jsonErrors(c, async () => {
     const authUser = await requireHumanCaller(c, ANNOTATION_API_HUMAN_ONLY);
