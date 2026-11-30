@@ -2,7 +2,7 @@
 
 import { AnimatedIcon } from "@/components/ui/animated-icon";
 import { createContext, useContext, useState, type ReactNode } from "react";
-import { useQuery, useQueryClient, type UseQueryResult } from "@tanstack/react-query";
+import { useMutation, useQuery, useQueryClient, type UseQueryResult } from "@tanstack/react-query";
 import { Check, KeyRound, Loader2, Settings2 } from "lucide-react";
 import {
   parseSecretAccessRequestCard, parseSecretRequestCard, WEB_PROXY_ROUTES,
@@ -70,8 +70,6 @@ export function SecretRequestCardView({ request, messageId, token, userId, onHan
   const fetch = useXMatrixQueryFetch(userId);
   const queryClient = useQueryClient();
   const [value, setValue] = useState("");
-  const [busy, setBusy] = useState(false);
-  const [error, setError] = useState<string | null>(null);
   const queryKey = statusQueryKey(userId, request);
   const statusQuery = useQuery<SecretRequestStatus>({
     queryKey,
@@ -91,25 +89,25 @@ export function SecretRequestCardView({ request, messageId, token, userId, onHan
   const done = Boolean(status?.readable);
   const canApprove = status?.canApprove === true;
 
-  async function save() {
-    setBusy(true);
-    setError(null);
-    try {
+  // Saving is one request: whether it is on its way and how it failed are read from it.
+  const saving = useMutation({
+    mutationFn: async () => {
       const response = await fetch(WEB_PROXY_ROUTES.secret_request_fulfill, {
         method: "POST",
         headers: { Authorization: `Bearer ${token}`, "Content-Type": "application/json" },
         body: JSON.stringify({ ...request, ...(messageId ? { messageId } : {}), ...(value.trim() ? { value } : {}) }),
       });
       if (!response.ok) throw await errorFromResponse(response);
-      const payload = await response.json();
+      return requestStatus(await response.json());
+    },
+    onSuccess: (saved) => {
       setValue("");
-      queryClient.setQueryData(queryKey, requestStatus(payload));
-    } catch (saveError) {
-      setError(userErrorMessage(saveError, "Couldn't save the secret"));
-    } finally {
-      setBusy(false);
-    }
-  }
+      queryClient.setQueryData(queryKey, saved);
+    },
+  });
+  const busy = saving.isPending;
+  const error = saving.error ? userErrorMessage(saving.error, "Couldn't save the secret") : null;
+  const save = saving.mutate;
 
   const inputId = `secret-request-${request.runId}-${request.secretRef}`;
   const needsValue = !status?.saved;
@@ -252,8 +250,6 @@ export function SecretAccessRequestCardView({ request, messageId, token, userId,
   const fetch = useXMatrixQueryFetch(userId);
   const queryClient = useQueryClient();
   const [declined, setDeclined] = useState<ReadonlySet<string>>(new Set());
-  const [busy, setBusy] = useState(false);
-  const [error, setError] = useState<string | null>(null);
   const queryKey = ["secret-access-request-status", userId, request.runId, request.secretRefs.join("\n")];
   const call = async (route: string, body: Record<string, unknown>, signal?: AbortSignal) => {
     const response = await fetch(route, {
@@ -277,18 +273,15 @@ export function SecretAccessRequestCardView({ request, messageId, token, userId,
   const chosen = asking.filter((ref) => !declined.has(ref));
   const done = Boolean(status) && asking.length === 0;
 
-  async function approve() {
-    setBusy(true);
-    setError(null);
-    try {
-      queryClient.setQueryData(queryKey, await call(WEB_PROXY_ROUTES.secret_request_fulfill,
-        { runId: request.runId, channelId: request.channelId, secretRefs: chosen, ...(messageId ? { messageId } : {}) }));
-    } catch (approveError) {
-      setError(userErrorMessage(approveError, "Couldn't change these secrets"));
-    } finally {
-      setBusy(false);
-    }
-  }
+  // Approving is one request: whether it is on its way and how it failed are read from it.
+  const approval = useMutation({
+    mutationFn: () => call(WEB_PROXY_ROUTES.secret_request_fulfill,
+      { runId: request.runId, channelId: request.channelId, secretRefs: chosen, ...(messageId ? { messageId } : {}) }),
+    onSuccess: (approved) => queryClient.setQueryData(queryKey, approved),
+  });
+  const busy = approval.isPending;
+  const error = approval.error ? userErrorMessage(approval.error, "Couldn't change these secrets") : null;
+  const approve = approval.mutate;
 
   const lone = request.secretRefs.length === 1 ? request.secretRefs[0] : undefined;
   return (

@@ -314,6 +314,7 @@ export const Composer = memo(function Composer({
   sendIcon,
   inlineActions,
   afterSend,
+  boxLead,
 }: {
   compact?: boolean;
   channel: ChannelSnapshot | null;
@@ -383,6 +384,8 @@ export const Composer = memo(function Composer({
   /** Extra controls inside the input box, before Send. */
   inlineActions?: ReactNode;
   afterSend?: ReactNode;
+  /** A choice made before writing, at the top of the input box itself (the extension's "where this question goes"). */
+  boxLead?: ReactNode;
 }) {
   const channel = useRealtimeChannel(catalogChannel);
   const quoteIsHere = useCallback((href: string) => Boolean(channel && messageHere(href, channel)), [channel]);
@@ -1835,6 +1838,7 @@ export const Composer = memo(function Composer({
           }
           boxHeader={
             <>
+              {boxLead}
               <ComposerLaunchBar
                 intent={launchPreview.intent}
                 preview={launchPreview.preview}
