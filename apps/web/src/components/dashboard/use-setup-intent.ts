@@ -1,7 +1,7 @@
 "use client";
 
-import { useCallback, useEffect, useState } from "react";
-import { useQuery, useQueryClient } from "@tanstack/react-query";
+import { useEffect, useState } from "react";
+import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { WEB_PROXY_ROUTES, type SetupIntentStatus } from "@xmatrix/protocol";
 import { XMatrixApiError, xmatrixApiRequest } from "@/lib/query/api-client";
 import { xmatrixQueryKeys } from "@/lib/query/query-keys";
@@ -42,7 +42,6 @@ export function useSetupIntent(spaceId: string | null, token: string | undefined
   const [restoredFromStorage, setRestoredFromStorage] = useState<boolean>(() => Boolean(spaceId && rememberedIntent(spaceId)));
   const [shownAt, setShownAt] = useState(() => Date.now());
   const [error, setError] = useState<string | null>(null);
-  const [busy, setBusy] = useState(false);
   const [preparationAttempt, setPreparationAttempt] = useState(0);
   const queryClient = useQueryClient();
 
@@ -98,18 +97,19 @@ export function useSetupIntent(spaceId: string | null, token: string | undefined
     }
   }, [statusExpired, restoredFromStorage, spaceId]);
 
-  const act = useCallback(async (work: () => Promise<unknown>) => {
-    setBusy(true);
-    setError(null);
-    try {
+  // Approving or declining is one request: whether it is on its way and how it failed are read from it. A
+  // failed preparation is a note of its own (`error`).
+  const answering = useMutation({
+    mutationFn: async (work: () => Promise<unknown>) => {
       await work();
       await status.refetch();
-    } catch (reason) {
-      setError(userErrorMessage(reason, "Couldn't answer the connection request"));
-    } finally {
-      setBusy(false);
-    }
-  }, [status]);
+    },
+  });
+  const busy = answering.isPending;
+  const act = (work: () => Promise<unknown>) => {
+    setError(null);
+    answering.mutate(work);
+  };
 
   const approve = (userCode: string) => act(() => xmatrixApiRequest({
     url: WEB_PROXY_ROUTES.setup_intent_approve(intentId!), token, method: "POST", body: { userCode },
@@ -119,6 +119,7 @@ export function useSetupIntent(spaceId: string | null, token: string | undefined
   }));
   const retry = () => {
     setError(null);
+    answering.reset();
     if (expired) {
       if (spaceId) remember(spaceId, null);
       if (intentId) queryClient.removeQueries({ queryKey: ["setup-intent", intentId] });
@@ -131,7 +132,8 @@ export function useSetupIntent(spaceId: string | null, token: string | undefined
   };
   return {
     intentId, status: status.error ? undefined : status.data, shownAt, expired,
-    error: error || (!statusExpired && status.error ? userErrorMessage(status.error, "Couldn't prepare a setup command", "Couldn't check the connection") : null),
+    error: error || (answering.error ? userErrorMessage(answering.error, "Couldn't answer the connection request") : null)
+      || (!statusExpired && status.error ? userErrorMessage(status.error, "Couldn't prepare a setup command", "Couldn't check the connection") : null),
     busy, retrying: status.isFetching, approve, decline, retry,
   };
 }
