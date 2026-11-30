@@ -843,77 +843,69 @@ export function MachinePaper({
   const { setRenamed, setRemoved, setAssigned } = edits;
   const { nameOf, hostOf, autoAssigned, thisRecord, showingThis, shown, showThisBeside, listed: machines } = model;
   const [editing, setEditing] = useState<{ machineId: string; draft: string; create?: boolean } | null>(null);
-  const [renameBusy, setRenameBusy] = useState(false);
-  const [renameError, setRenameError] = useState<string | null>(null);
   const skipSave = useRef(false);
-  const savingName = useRef(false);
-  const [removingId, setRemovingId] = useState<string | null>(null);
-  const [removeError, setRemoveError] = useState<string | null>(null);
-  const [assignBusy, setAssignBusy] = useState<string | null>(null);
-  const [assignError, setAssignError] = useState<string | null>(null);
+  // Renaming, removing and assigning are each one request: whether it is on its way, for which Machine, and how
+  // it failed are read from it.
+  const nameChange = useMutation({
+    mutationFn: ({ session, machineId, name, create }: { session: string; machineId: string; name: string; create?: boolean }) =>
+      renameMachine(session, machineId, name, create),
+    onSuccess: (name, { machineId }) => {
+      setRenamed((current) => ({ ...current, [machineId]: name }));
+      setEditing(null);
+    },
+  });
+  const renameBusy = nameChange.isPending;
+  const renameError = nameChange.error ? userErrorMessage(nameChange.error, "Couldn't rename the Machine") : null;
+  const removal = useMutation({
+    mutationFn: ({ session, machineId }: { session: string; machineId: string }) => removeMachine(session, machineId),
+    onSuccess: (_, { machineId }) => {
+      setRemoved((current) => new Set(current).add(machineId));
+      setEditing(null);
+      select(null);
+    },
+  });
+  const removingId = removal.isPending ? removal.variables.machineId : null;
+  const removeError = removal.error ? userErrorMessage(removal.error, "Couldn't remove the Machine") : null;
+  const assignment = useMutation({
+    mutationFn: ({ session, machineId, on }: { session: string; machineId: string; on: boolean }) =>
+      setMachineAutoAssign(session, machineId, on),
+    onSuccess: (saved, { machineId }) => setAssigned((current) => ({ ...current, [machineId]: saved })),
+  });
+  const assignBusy = assignment.isPending ? assignment.variables.machineId : null;
+  const assignError = assignment.error ? userErrorMessage(assignment.error, "Couldn't change automatic assignment") : null;
   // Load samples expire after 90 seconds; re-judge freshness between refreshes.
   const [now, setNow] = useState(() => Date.now());
   useEffect(() => {
     const timer = window.setInterval(() => setNow(Date.now()), 15_000);
     return () => window.clearInterval(timer);
   }, []);
-  const saveName = async () => {
+  // Leaving the field is the one way a name is saved; Enter leaves it, so Enter and the blur it causes do not
+  // both send.
+  const saveName = () => {
     if (skipSave.current) {
       skipSave.current = false;
       return;
     }
-    if (!editing || !token || savingName.current) return;
+    if (!editing || !token || nameChange.isPending) return;
     const machine = machines.find((candidate) => candidate.machineId === editing.machineId);
     const next = editing.draft.trim();
     if (!next || (machine && !editing.create && next === nameOf(machine))) {
       setEditing(null);
       return;
     }
-    savingName.current = true;
-    setRenameBusy(true);
-    setRenameError(null);
-    try {
-      const name = await renameMachine(token, editing.machineId, next, editing.create);
-      setRenamed((current) => ({ ...current, [editing.machineId]: name }));
-      setEditing(null);
-    } catch (reason) {
-      setRenameError(userErrorMessage(reason, "Couldn't rename the Machine"));
-    } finally {
-      savingName.current = false;
-      setRenameBusy(false);
-    }
+    nameChange.mutate({ session: token, machineId: editing.machineId, name: next, create: editing.create });
   };
-  const assign = async (machine: MachineSummary, on: boolean) => {
+  const assign = (machine: MachineSummary, on: boolean) => {
     const machineId = machine.machineId;
     if (!token || !machineId || assignBusy) return;
-    setAssignBusy(machineId);
-    setAssignError(null);
-    try {
-      const saved = await setMachineAutoAssign(token, machineId, on);
-      setAssigned((current) => ({ ...current, [machineId]: saved }));
-    } catch (reason) {
-      setAssignError(userErrorMessage(reason, "Couldn't change automatic assignment"));
-    } finally {
-      setAssignBusy(null);
-    }
+    assignment.mutate({ session: token, machineId, on });
   };
-  const remove = async (machine: MachineSummary) => {
+  const remove = (machine: MachineSummary) => {
     const machineId = machine.machineId;
     if (!token || !machineId || removingId) return;
     if (!window.confirm(`Remove ${nameOf(machine)}? Every agent running on it stops and it leaves your Machines. `
       + "Run `xmatrix login` on it to add it back.")) return;
-    setRemovingId(machineId);
-    setRemoveError(null);
-    try {
-      await removeMachine(token, machineId);
-      setRemoved((current) => new Set(current).add(machineId));
-      setEditing(null);
-      select(null);
-    } catch (reason) {
-      setRemoveError(userErrorMessage(reason, "Couldn't remove the Machine"));
-    } finally {
-      setRemovingId(null);
-    }
+    removal.mutate({ session: token, machineId });
   };
   const thisTag = <ThisMachineTag label={model.thisLabel} />;
 
@@ -940,7 +932,7 @@ export function MachinePaper({
           description={autoAssigned(machine) ? "Agents may start here whenever it suits the work."
             : `Agents start here only when named, e.g. machine:${name}`}
           control={<Switch checked={autoAssigned(machine)} disabled={assignBusy === machine.machineId}
-            label={`Automatic assignment: ${name}`} onChange={(on) => void assign(machine, on)} />} />
+            label={`Automatic assignment: ${name}`} onChange={(on) => assign(machine, on)} />} />
         {assignError && <p role="alert" className="text-sm text-destructive">{assignError}</p>}
       </ToolDetailSection>
     );
@@ -952,7 +944,7 @@ export function MachinePaper({
         backAlways={backAlways}
         context="Machine"
         title={renaming && editing ? (
-          <form className="w-full" onSubmit={(event) => { event.preventDefault(); void saveName(); }}>
+          <form className="w-full" onSubmit={(event) => { event.preventDefault(); (document.activeElement as HTMLElement | null)?.blur(); }}>
             <input
               aria-label="Machine name"
               value={editing.draft}
@@ -961,12 +953,12 @@ export function MachinePaper({
               disabled={renameBusy}
               placeholder="Machine name"
               onChange={(event) => setEditing({ ...editing, draft: event.target.value })}
-              onBlur={() => void saveName()}
+              onBlur={saveName}
               onKeyDown={(event) => {
                 if (event.key !== "Escape") return;
                 event.preventDefault();
                 skipSave.current = true;
-                setRenameError(null);
+                nameChange.reset();
                 setEditing(null);
               }}
               className="w-full border-0 border-b border-foreground/25 bg-transparent text-2xl font-black leading-none text-foreground outline-none placeholder:text-muted-foreground/50 focus:border-foreground"
@@ -978,7 +970,7 @@ export function MachinePaper({
             <button type="button" className={titleControl}
               title={unnamed ? "Name it" : "Rename"}
               aria-label={unnamed ? "Name it" : "Rename"}
-              onClick={() => { setRenameError(null); setEditing({ machineId: machine.machineId!,
+              onClick={() => { nameChange.reset(); setEditing({ machineId: machine.machineId!,
                 draft: unnamed ? "" : name, create: unnamed }); }}>
               {renameBusy ? <AnimatedIcon icon={Loader2} className="size-4 animate-spin" /> : <Pencil className="size-4" />}
             </button>
@@ -986,7 +978,7 @@ export function MachinePaper({
               title={`Remove ${name}`}
               aria-label={`Remove ${name}`}
               disabled={Boolean(removingId)}
-              onClick={() => void remove(machine)}>
+              onClick={() => remove(machine)}>
               {removingId === machine.machineId ? <AnimatedIcon icon={Loader2} className="size-4 animate-spin" /> : <Trash2 className="size-4" />}
             </button>
           </>
