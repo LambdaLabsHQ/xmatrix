@@ -2261,3 +2261,245 @@ fn parameter_controls_require_one_explicit_instance_and_never_consume_attachment
     assert!(crate::single_message_parameter_control(&[with_attachment], &agent).is_none());
     assert!(crate::single_message_parameter_control(&[explicit(), explicit()], &agent).is_none());
 }
+
+#[test]
+fn acp_goal_profile_derives_exact_controls_from_live_available_commands() {
+    use crate::runtime_agent_goal_status::{
+        AcpGoalProfile, acp_goal_profile_from_available_commands, acp_goal_turn_input,
+    };
+
+    // Grok advertises full slash syntax in input.hint.
+    let grok = acp_goal_profile_from_available_commands(&serde_json::json!([
+        {
+            "name": "goal",
+            "description": "Set, manage, or check an autonomous goal",
+            "input": { "hint": "<objective> [--budget <tokens>] | status | pause | resume | clear" }
+        }
+    ]))
+    .expect("Grok advertises /goal");
+    assert_eq!(grok, AcpGoalProfile::full());
+    assert_eq!(
+        grok.capabilities(),
+        ["goal", "goal.set", "goal.clear", "goal.get", "goal.pause", "goal.resume"]
+    );
+
+    // Kilo advertises pause/resume/clear in description, without status.
+    let kilo = acp_goal_profile_from_available_commands(&serde_json::json!([
+        {
+            "name": "goal",
+            "description": "Keep working toward a session goal. /goal <objective> or pause, resume, clear."
+        }
+    ]))
+    .expect("Kilo advertises /goal");
+    assert_eq!(
+        kilo,
+        AcpGoalProfile {
+            supports_status: false,
+            supports_pause: true,
+            supports_resume: true,
+            native_clear_slash: true,
+        }
+    );
+    assert_eq!(
+        kilo.capabilities(),
+        ["goal", "goal.set", "goal.clear", "goal.pause", "goal.resume"]
+    );
+    assert_eq!(
+        acp_goal_turn_input(&GoalCommand::Pause, kilo, None),
+        "/goal pause"
+    );
+    assert_eq!(
+        acp_goal_turn_input(&GoalCommand::Clear, kilo, None),
+        "/goal clear"
+    );
+
+    // Antigravity advertises set-only /goal and cancels via follow-up instruction.
+    let antigravity = acp_goal_profile_from_available_commands(&serde_json::json!([
+        {
+            "name": "goal",
+            "description": "Run until the specified goal is completely finished."
+        }
+    ]))
+    .expect("Antigravity advertises /goal");
+    assert_eq!(
+        antigravity,
+        AcpGoalProfile {
+            supports_status: false,
+            supports_pause: false,
+            supports_resume: false,
+            native_clear_slash: false,
+        }
+    );
+    assert_eq!(
+        antigravity.capabilities(),
+        ["goal", "goal.set", "goal.clear"]
+    );
+    assert_eq!(
+        acp_goal_turn_input(
+            &GoalCommand::Set {
+                objective: "ship release".into()
+            },
+            antigravity,
+            None,
+        ),
+        "/goal ship release"
+    );
+    assert_eq!(
+        acp_goal_turn_input(&GoalCommand::Clear, antigravity, None),
+        "Stop and cancel the current goal."
+    );
+
+    // OpenCode / Cursor / Kimi without /goal return None.
+    assert_eq!(
+        acp_goal_profile_from_available_commands(&serde_json::json!([
+            { "name": "init", "description": "guided AGENTS.md setup" },
+            { "name": "review", "description": "review changes" }
+        ])),
+        None
+    );
+}
+
+#[test]
+fn acp_goal_status_parses_structured_updates_and_sentinels_without_false_positives() {
+    use crate::runtime_agent_goal_status::{
+        acp_goal_status_from_assistant_text, acp_goal_status_from_session_update,
+    };
+
+    // Unrelated shell command mentioning "goal" must not fabricate goal status.
+    let shell_cmd = serde_json::json!({
+        "sessionUpdate": "tool_call",
+        "name": "run_command",
+        "title": "echo goal",
+        "rawInput": { "CommandLine": "echo goal" }
+    });
+    assert!(acp_goal_status_from_session_update(&shell_cmd).is_none());
+
+    // Direct ACP goal_update notification works for any ACP harness.
+    let direct = serde_json::json!({
+        "sessionUpdate": "goal_update",
+        "status": "active",
+        "objective": "keep CI green",
+        "iterationCount": 2
+    });
+    let parsed = acp_goal_status_from_session_update(&direct).expect("direct goal_update");
+    assert_eq!(parsed.active, Some(true));
+    assert_eq!(parsed.objective.as_deref(), Some("keep CI green"));
+    assert_eq!(parsed.iteration_count, Some(2));
+
+    // Inline-quoted sentinel in ordinary non-goal prose must not trigger.
+    assert!(
+        acp_goal_status_from_assistant_text(
+            "Antigravity uses `<!-- GOAL_COMPLETE -->` to end a goal.",
+            None,
+            None,
+        )
+        .is_none()
+    );
+    // Inline-quoted sentinel even while a goal is active must not complete it prematurely.
+    assert!(
+        acp_goal_status_from_assistant_text(
+            "Still working; I will emit `<!-- GOAL_COMPLETE -->` later.",
+            None,
+            Some(&parsed),
+        )
+        .is_none()
+    );
+
+    // Real sentinel completes the active goal and preserves its objective.
+    let completed = acp_goal_status_from_assistant_text(
+        "All checks passed.\n\n<!-- GOAL_COMPLETE -->",
+        None,
+        Some(&parsed),
+    )
+    .expect("complete sentinel");
+    assert_eq!(completed.active, Some(false));
+    assert_eq!(completed.status.as_deref(), Some("complete"));
+    assert_eq!(completed.objective.as_deref(), Some("keep CI green"));
+    assert_eq!(completed.iteration_count, Some(2));
+
+    // Cancellation marker clears the goal.
+    let cancelled = acp_goal_status_from_assistant_text(
+        "Stopped as requested.\n\n<!-- GOAL_CANCELLED -->",
+        Some(&GoalCommand::Clear),
+        Some(&parsed),
+    )
+    .expect("cancel sentinel");
+    assert_eq!(cancelled.active, Some(false));
+    assert!(goal_status_represents_absence(&cancelled));
+}
+
+#[test]
+fn antigravity_transcript_watcher_tracks_goal_lifecycle_and_resume() {
+    use crate::runtime_agent_goal_status::AntigravityTranscriptGoalWatcher;
+
+    let brain_dir =
+        std::env::temp_dir().join(format!("xmatrix-agy-goal-{}", uuid::Uuid::new_v4()));
+    let session_id = "session-agy-goal";
+    let log_dir = brain_dir
+        .join(session_id)
+        .join(".system_generated")
+        .join("logs");
+    fs::create_dir_all(&log_dir).expect("create fake Antigravity brain log dir");
+    let transcript = log_dir.join("transcript.jsonl");
+
+    let mut watcher = AntigravityTranscriptGoalWatcher::new(brain_dir.clone());
+    assert!(!watcher.poll(Some(session_id)));
+    assert!(watcher.current().is_none());
+
+    // Step 1: USER_INPUT with /goal slash command expansion.
+    let start_line = serde_json::json!({
+        "step_index": 0,
+        "type": "USER_INPUT",
+        "content": "<USER_REQUEST>\n/goal Fix all failing tests\n</USER_REQUEST>\n<ADDITIONAL_METADATA>\n/goal is a [Slash Command]:\nOnce complete, include <!-- GOAL_COMPLETE --> in your response.\n</ADDITIONAL_METADATA>"
+    });
+    fs::write(&transcript, format!("{start_line}\n")).expect("write start record");
+    assert!(watcher.poll(Some(session_id)));
+    let active = watcher.current().expect("active goal after USER_INPUT");
+    assert_eq!(active.active, Some(true));
+    assert_eq!(active.status.as_deref(), Some("active"));
+    assert_eq!(active.objective.as_deref(), Some("Fix all failing tests"));
+
+    // Step 2: SYSTEM_MESSAGE stop-hook continuation increments iteration count.
+    let hook_line = serde_json::json!({
+        "step_index": 2,
+        "type": "SYSTEM_MESSAGE",
+        "content": "<SYSTEM_MESSAGE>\nStop hook blocked termination: You are still working toward the user's goal.\n\nTime spent so far: 4s\nContinuation: #2\n\nOriginal request: Fix all failing tests\n</SYSTEM_MESSAGE>"
+    });
+    fs::OpenOptions::new()
+        .append(true)
+        .open(&transcript)
+        .and_then(|mut f| std::io::Write::write_all(&mut f, format!("{hook_line}\n").as_bytes()))
+        .expect("append continuation record");
+    assert!(watcher.poll(Some(session_id)));
+    let cont = watcher.current().expect("continued goal");
+    assert_eq!(cont.active, Some(true));
+    assert_eq!(cont.iteration_count, Some(2));
+    assert_eq!(cont.reason.as_deref(), Some("Continuation #2"));
+
+    // Step 3: PLANNER_RESPONSE emits GOAL_COMPLETE.
+    let done_line = serde_json::json!({
+        "step_index": 3,
+        "type": "PLANNER_RESPONSE",
+        "content": "Everything is green.\n\n<!-- GOAL_COMPLETE -->"
+    });
+    fs::OpenOptions::new()
+        .append(true)
+        .open(&transcript)
+        .and_then(|mut f| std::io::Write::write_all(&mut f, format!("{done_line}\n").as_bytes()))
+        .expect("append completion record");
+    assert!(watcher.poll(Some(session_id)));
+    let done = watcher.current().expect("completed goal");
+    assert_eq!(done.active, Some(false));
+    assert_eq!(done.status.as_deref(), Some("complete"));
+    assert_eq!(done.objective.as_deref(), Some("Fix all failing tests"));
+    assert_eq!(done.iteration_count, Some(2));
+
+    // A fresh watcher (session/load resume) replays the transcript to the same final state.
+    let mut resumed = AntigravityTranscriptGoalWatcher::new(brain_dir.clone());
+    assert!(resumed.poll(Some(session_id)));
+    let restored = resumed.current().expect("resumed goal");
+    assert_eq!(restored.status.as_deref(), Some("complete"));
+    assert_eq!(restored.objective.as_deref(), Some("Fix all failing tests"));
+
+    fs::remove_dir_all(&brain_dir).ok();
+}

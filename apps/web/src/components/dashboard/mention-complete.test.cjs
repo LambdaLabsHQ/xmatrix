@@ -987,6 +987,75 @@ test("segmented completion exposes the exact advertised goal controls", () => {
   );
 });
 
+test("segmented completion gates /goal and sub-controls by live ACP advertisement", () => {
+  const channel = decodeChannelSnapshot({
+    id: "channel-1",
+    spaceId: "space-1",
+    mode: "open",
+    memberPresence: {
+      "agent:antigravity": {
+        registration: { ownerUserId: "owner-1", machineId: "machine-1", harness: "antigravity" },
+        kind: "agent",
+        status: "online",
+        label: "antigravity",
+        instances: [
+          {
+            id: "inst-agy",
+            channelInstanceId: "1",
+            label: "antigravity:1",
+            status: "online",
+            capabilities: ["goal", "goal.set", "goal.clear"],
+            commands: [
+              { token: "/goal", label: "goal", mode: "typed", freeform: true },
+              { token: "/compact", label: "compact", mode: "passthrough" },
+            ],
+          },
+        ],
+      },
+      "agent:opencode": {
+        registration: { ownerUserId: "owner-1", machineId: "machine-1", harness: "opencode" },
+        kind: "agent",
+        status: "online",
+        label: "opencode",
+        instances: [
+          {
+            id: "inst-oc",
+            channelInstanceId: "2",
+            label: "opencode:2",
+            status: "online",
+            capabilities: ["harness_parameters_v1"],
+            commands: [{ token: "/init", label: "init", mode: "passthrough" }],
+          },
+        ],
+      },
+    },
+  });
+  const agents = [
+    { id: "agent:antigravity", name: "antigravity", type: "antigravity", kind: "agent", status: "online" },
+    { id: "agent:opencode", name: "opencode", type: "opencode", kind: "agent", status: "online" },
+  ];
+
+  const agySlash = resolveAtEnd("@antigravity:1 /", channel, agents);
+  const agyGoalEntry = agySlash.candidates.find((c) => c.mention === "antigravity:1 /goal");
+  assert.equal(agyGoalEntry?.action, "agent-goal-set");
+  assert.equal(agyGoalEntry?.name, "Goal");
+
+  const agyControls = resolveAtEnd("@antigravity:1 /goal ", channel, agents);
+  assert.equal(agyControls.stage, "agent-goal");
+  assert.deepEqual(
+    agyControls.candidates.map((c) => `${c.name}:${c.action}`),
+    ["Clear goal:agent-goal-clear"]
+  );
+
+  const ocSlash = resolveAtEnd("@opencode:2 /", channel, agents);
+  assert.ok(
+    !ocSlash.candidates.some((c) => c.mention === "opencode:2 /goal"),
+    "ACP harness without /goal must not offer /goal"
+  );
+  const ocGoalArgs = resolveAtEnd("@opencode:2 /goal ", channel, agents);
+  assert.deepEqual(ocGoalArgs.candidates, []);
+});
+
 test("channelMentionCandidates does not add goal actions for unsupported runtimes", () => {
   const channel = liveInstanceChannel("aider", "online");
 

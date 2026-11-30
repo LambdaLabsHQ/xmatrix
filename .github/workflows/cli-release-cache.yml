@@ -21,6 +21,7 @@ on:
       - .github/actions/setup-windows-rust-cli/**
       - .github/actions/setup-rust-kache/**
       - .github/scripts/reset-kache-store.sh
+      - .github/scripts/stop-kache-daemon.sh
       - .github/scripts/setup-kache.sh
       - .github/scripts/setup-kache.ps1
       - scripts/kache.toml
