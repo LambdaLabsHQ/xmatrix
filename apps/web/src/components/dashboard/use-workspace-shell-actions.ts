@@ -2885,7 +2885,10 @@ export function useWorkspaceShellActions(s: WorkspaceShellState) {
         uploads?.length ? settleSentUploads(attachments, uploads) : Promise.resolve(attachments),
         pendingLaunch ? pendingLaunch.result() : Promise.resolve(null),
       ]);
-      if (!s.outgoingMessagesRef.current.some((item) => item.clientMessageId === clientMessageId)) return null;
+      // Gone while its files uploaded or its launch was decided: nothing is left to send. A message
+      // that waited on neither was added this turn, before the list the ref mirrors has rendered it.
+      if ((uploads?.length || pendingLaunch) &&
+          !s.outgoingMessagesRef.current.some((item) => item.clientMessageId === clientMessageId)) return null;
       let changedOutgoing = false;
       if (uploads?.length) {
         attachments = settledAttachments;
