@@ -1,4 +1,4 @@
-// The daemon's standby pool: for each ACP or Claude launch shape it has started, it
+// The daemon's standby pool: for each ACP launch shape it has started, it
 // keeps one wrapper waiting with its harness already up (`runtime_standby.rs`
 // is that wrapper). A launch whose command matches a waiting slot claims it:
 // the daemon hands the wrapper the Run's `XMATRIX_*` environment on stdin and
@@ -36,11 +36,21 @@ const STANDBY_SLOT_IDLE_LIMIT: Duration = Duration::from_secs(30 * 60);
 /// does not compete with that launch's own harness for the machine.
 const STANDBY_REFILL_DELAY: Duration = Duration::from_secs(10);
 
-/// Environment a launch sets for its own Run alone. The rest of its command
-/// (program, arguments, working directory, environment) is its shape, which a
-/// slot must match exactly.
+/// Environment a launch sets for its own Run alone: its identity, its
+/// conversation, its files and its directory. The rest of its command
+/// (program, arguments, environment) is its shape, which a slot must match
+/// exactly. Every fresh launch sets all of these, so leaving one out here
+/// makes every launch a shape of its own and no slot is ever claimed.
 const STANDBY_PER_RUN_ENV: &[&str] = &[
     "XMATRIX_RUN_ID",
+    "XMATRIX_AGENT_ID",
+    "XMATRIX_AGENT_IDENTITY_ID_OVERRIDE",
+    // The key a later reborn resumes this Run's session by; a fresh launch
+    // has one too, so it names the Run, not continued work.
+    "XMATRIX_RESUME_SESSION_KEY",
+    // The Run's directory: the claimed wrapper enters it and opens its
+    // session there (`prepare_headless_spawn_cwd`).
+    "XMATRIX_SPAWN_CWD",
     "XMATRIX_EXECUTION_KEY",
     "XMATRIX_AGENT_INSTANCE_ID",
     "XMATRIX_AUTO_JOIN_CHANNEL_ID",
@@ -74,7 +84,6 @@ const STANDBY_PER_RUN_ENV: &[&str] = &[
 const STANDBY_EXCLUDING_ENV: &[&str] = &[
     "XMATRIX_RESUME_REQUESTED",
     "XMATRIX_RESUME_INSTANCE_ID",
-    "XMATRIX_RESUME_SESSION_KEY",
     "XMATRIX_HANDOFF_SESSION_DIR",
 ];
 
@@ -83,20 +92,23 @@ const STANDBY_EXCLUDING_ENV: &[&str] = &[
 struct StandbyShape {
     program: std::ffi::OsString,
     args: Vec<std::ffi::OsString>,
-    cwd: Option<PathBuf>,
     env: BTreeMap<std::ffi::OsString, Option<std::ffi::OsString>>,
 }
 
 impl StandbyShape {
-    /// The shape of `command`, when a slot could serve it: an ACP harness or
-    /// Claude Code, starting fresh work.
+    /// The shape of `command`, when a slot could serve it: an ACP harness
+    /// starting fresh work.
+    ///
+    /// Not Claude Code: it takes its project directory when it starts, and
+    /// each Run works in a directory of its own (a managed one is keyed by
+    /// its Instance), so a Claude started before its Run could never serve it.
     fn of(command: &std::process::Command) -> Option<Self> {
         let mut env = BTreeMap::new();
         for (key, value) in command.get_envs() {
             env.insert(key.to_os_string(), value.map(std::ffi::OsStr::to_os_string));
         }
         let set = |key: &str| env.get(std::ffi::OsStr::new(key)).is_some_and(Option::is_some);
-        if !(set("XMATRIX_ACP") || set("XMATRIX_GROK_APP") || set("XMATRIX_CLAUDE_PRINT")) {
+        if !(set("XMATRIX_ACP") || set("XMATRIX_GROK_APP")) || set("XMATRIX_CLAUDE_PRINT") {
             return None;
         }
         if STANDBY_EXCLUDING_ENV.iter().any(|key| set(key)) {
@@ -108,7 +120,6 @@ impl StandbyShape {
         Some(Self {
             program: command.get_program().to_os_string(),
             args: command.get_args().map(std::ffi::OsStr::to_os_string).collect(),
-            cwd: command.get_current_dir().map(Path::to_path_buf),
             env,
         })
     }
@@ -266,11 +277,12 @@ fn start_standby_slot(shape: StandbyShape) -> error::Result<()> {
         stdout_log_path: dir.join(format!("{slot_id}.out.log")),
         stderr_log_path: dir.join(format!("{slot_id}.err.log")),
     };
+    // A slot waits outside every Run's directory; once claimed it enters
+    // its Run's.
+    let cwd = dir.join("cwd");
+    std::fs::create_dir_all(&cwd)?;
     let mut command = std::process::Command::new(&shape.program);
-    command.args(&shape.args);
-    if let Some(cwd) = shape.cwd.as_ref() {
-        command.current_dir(cwd);
-    }
+    command.args(&shape.args).current_dir(&cwd);
     for (key, value) in &shape.env {
         match value {
             Some(value) => command.env(key, value),
@@ -339,16 +351,23 @@ mod standby_pool_tests {
             .env("XMATRIX_ACP", "1")
             .env("XMATRIX_AGENT_NAME", "antigravity")
             .env("XMATRIX_RUN_ID", run_id)
+            .env("XMATRIX_AGENT_ID", format!("{channel}:{run_id}"))
+            .env("XMATRIX_AGENT_IDENTITY_ID_OVERRIDE", format!("{channel}:{run_id}"))
             .env("XMATRIX_AUTO_JOIN_CHANNEL_ID", channel)
+            .env("XMATRIX_RESUME_SESSION_KEY", format!("resume:{run_id}"))
+            .env("XMATRIX_SPAWN_CWD", format!("/managed/{run_id}"))
+            .env(runtime_wake_metrics::RUN_SPAWNED_AT_ENV, run_id.len().to_string())
             .env(DAEMON_AUTH_CAPABILITY_ENV, format!("cap-{run_id}"))
-            .env_remove("XMATRIX_TOKEN");
+            .env_remove("XMATRIX_TOKEN")
+            .current_dir(std::env::temp_dir().join(run_id.replace(':', "-")));
         command
     }
 
     #[test]
     fn launches_differing_only_in_their_run_share_a_shape() {
+        // Each fresh launch has its own identity, resume key and directory.
         let first = StandbyShape::of(&acp_command("run:1", "channel-a")).expect("acp");
-        let second = StandbyShape::of(&acp_command("run:2", "channel-b")).expect("acp");
+        let second = StandbyShape::of(&acp_command("run:22", "channel-b")).expect("acp");
         assert_eq!(first, second);
         assert!(!first.env.contains_key(std::ffi::OsStr::new("XMATRIX_RUN_ID")));
         assert!(!first.env.contains_key(std::ffi::OsStr::new(DAEMON_AUTH_CAPABILITY_ENV)));
@@ -362,6 +381,7 @@ mod standby_pool_tests {
 
     #[test]
     fn continuing_work_and_non_acp_harnesses_never_use_a_slot() {
+        assert!(StandbyShape::of(&acp_command("run:1", "channel-a")).is_some());
         let mut resumed = acp_command("run:1", "channel-a");
         resumed.env("XMATRIX_RESUME_REQUESTED", "1");
         assert!(StandbyShape::of(&resumed).is_none());
@@ -373,7 +393,7 @@ mod standby_pool_tests {
         assert!(StandbyShape::of(&codex).is_none());
         let mut claude = std::process::Command::new("/bin/sh");
         claude.env("XMATRIX_CLAUDE_PRINT", "1").env("XMATRIX_RUN_ID", "run:1");
-        assert!(StandbyShape::of(&claude).is_some());
+        assert!(StandbyShape::of(&claude).is_none());
     }
 
     #[test]
