@@ -17,8 +17,9 @@ test("a machine whose daemon predates exports still hands off with branch retrie
   assert.match(successor.prompt, /If the branch never appears, its directory remains on its machine/);
 });
 
-test("an explicit source machine refuses cross-machine quota handoff", async () => {
-  await usageLimitedOnMachineA(() => ({}), { pinned: true });
+test("an explicit source machine is only preferred: with no quota there, the quota handoff moves to another machine", async () => {
+  const { branch, successor } = await usageLimitedOnMachineA(() => ({}), { pinned: true });
+  assert.ok(successor.prompt.includes(`git fetch origin ${branch} && git checkout --detach FETCH_HEAD`));
 });
 
 test("handing off a sleeping source stops it before the successor's reply can wake it", async () => {
