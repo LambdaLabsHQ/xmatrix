@@ -51,6 +51,8 @@ export interface ComposerKeyEvent {
 
 export interface ComposerEditorProps {
   value: string;
+  /** Identifies which channel/draft this editor is editing; switching clears the undo stack. */
+  draftKey?: string;
   fieldRef: RefObject<ComposerField | null>;
   ariaLabel: string;
   className: string;
@@ -98,6 +100,7 @@ export function ComposerEditor(props: ComposerEditorProps) {
   const propsRef = useRef(props);
   const hostRef = useRef<HTMLDivElement>(null);
   const viewRef = useRef<EditorView | null>(null);
+  const historyRef = useRef<TextHistory | null>(null);
   const [portals] = useState(() => new PortalRegistry());
   const portalEntries = useSyncExternalStore(portals.subscribe, portals.snapshot, portals.snapshot);
 
@@ -110,6 +113,7 @@ export function ComposerEditor(props: ComposerEditorProps) {
     const host = hostRef.current;
     if (!host) return;
     const history = new TextHistory();
+    historyRef.current = history;
     let reporting = true;
     let placeCaret = () => {};
     const fieldRef = propsRef.current.fieldRef;
@@ -272,12 +276,18 @@ export function ComposerEditor(props: ComposerEditorProps) {
     placeCaret = caret.place;
     return () => {
       caret.stop();
+      if (historyRef.current === history) historyRef.current = null;
       if (fieldRef.current === field) fieldRef.current = null;
       viewRef.current = null;
       view.destroy();
     };
     // The view lives as long as the component; props reach it through propsRef.
   }, [portals]);
+
+  // Undo history belongs to one channel/draft, never across a channel switch.
+  useLayoutEffect(() => {
+    historyRef.current?.clear();
+  }, [props.draftKey]);
 
   // A draft written from outside (a channel's restored draft, a send that
   // cleared it, a completion pick) replaces the text and puts the caret at its
@@ -416,6 +426,11 @@ class TextHistory {
     const entry = this.undone.pop();
     if (entry) this.done.push({ ...current, at: 0 });
     return entry;
+  }
+
+  clear() {
+    this.done = [];
+    this.undone = [];
   }
 }
 

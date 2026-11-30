@@ -762,7 +762,7 @@ function Surface() {
                 replyTarget={null}
                 attachments={[]}
                 mentionInsertRequest={null}
-                autoFocusRequest={0}
+                autoFocusRequest={null}
                 error={problem}
                 ariaLabel="Ask about this"
                 sendTitle="Ask"

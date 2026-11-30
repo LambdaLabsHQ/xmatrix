@@ -232,8 +232,9 @@ export function useWorkspaceShellActions(s: WorkspaceShellState) {
     setLocalActionError,
     setRuntimeCheck,
     setCheckingDesktopUpdates,
-    setMentionInsertRequest,
-    setComposerAutoFocusRequest,
+    queueMentionInsertRequest,
+    clearMentionInsertRequestForChannel,
+    requestComposerAutoFocus,
     setDraftWorkspaceTarget,
     setDraftAttachments,
     setReplyTarget,
@@ -1424,7 +1425,7 @@ export function useWorkspaceShellActions(s: WorkspaceShellState) {
       s.selectedChannelIdRef.current = channelId;
       setWorkspaceSearchOpen(false);
       if (!messageId && !s.isMobileViewportRef.current) {
-        setComposerAutoFocusRequest((current) => current + 1);
+        requestComposerAutoFocus(channelId);
       }
       // No eager mark-read here: the timeline reports rendered rows through
       // handleTimelineMessageExposed once the navigation lands, so the cursor
@@ -1535,7 +1536,7 @@ export function useWorkspaceShellActions(s: WorkspaceShellState) {
     closePageConversation } = pageShellActions({
     token: s.token, user: s.user, view: s.view, beginConversation, selectedPageId: s.selectedPageId, selectedChannelId: s.selectedChannelId, currentSpaceId: s.currentSpaceId, spaces: s.spaces, setView,
     setSelectedPageId: s.setSelectedPageId, setSelectedChannelId, setBrowserPath,
-    focusComposer: () => setComposerAutoFocusRequest((current) => current + 1),
+    focusComposer: requestComposerAutoFocus,
     seedComposer,
     jumpToMessage: queueMessageJump,
     deliver: sendInConversation,
@@ -1566,9 +1567,9 @@ export function useWorkspaceShellActions(s: WorkspaceShellState) {
   }
 
   /** Puts a quote into a composer's draft as a block (composer-blocks.ts), where the next message carries it. */
-  function quoteIntoComposer(quote: DiscussionQuote) {
-    setMentionInsertRequest((current) => ({ id: (current?.id || 0) + 1, kind: "quote", quote: quote.text,
-      source: { label: quote.label, href: quote.href } }));
+  function quoteIntoComposer(channelId: string, quote: DiscussionQuote) {
+    queueMentionInsertRequest({ channelId, kind: "quote", quote: quote.text,
+      source: { label: quote.label, href: quote.href } });
   }
 
   /**
@@ -1619,8 +1620,8 @@ export function useWorkspaceShellActions(s: WorkspaceShellState) {
     const sourceId = message.channelId ?? s.selectedChannelIdRef.current;
     const source = s.channelsRef.current.find((channel) => channel.id === sourceId);
     if (!source || !message.messageId) return;
-    quoteIntoComposer(messagePassageQuote(source, message, message.messageId, quote));
-    setComposerAutoFocusRequest((current) => current + 1);
+    quoteIntoComposer(source.id, messagePassageQuote(source, message, message.messageId, quote));
+    requestComposerAutoFocus(source.id);
   });
 
   /**
@@ -1656,10 +1657,10 @@ export function useWorkspaceShellActions(s: WorkspaceShellState) {
         return;
       }
       implicitWebQuoteRef.current = null;
-      quoteIntoComposer(quote);
+      quoteIntoComposer(openChannelId, quote);
       // In the narrow panel the list may be showing: the quote is seen in its conversation.
       navigateToChannel(openChannelId);
-      if (passage.focus !== false) setComposerAutoFocusRequest((current) => current + 1);
+      if (passage.focus !== false) requestComposerAutoFocus(openChannelId);
       return;
     }
     try {
@@ -1670,7 +1671,7 @@ export function useWorkspaceShellActions(s: WorkspaceShellState) {
         text: discussionHead(quote.text, quote) });
       persistChannelComposerDrafts(s.channelComposerDraftsRef.current, s.user?.id);
       navigateToChannel(channel.id);
-      setComposerAutoFocusRequest((current) => current + 1);
+      requestComposerAutoFocus(channel.id);
     } catch (err) {
       setHistoryError(userErrorMessage(err, "Couldn't start the conversation"));
     }
@@ -1732,7 +1733,7 @@ export function useWorkspaceShellActions(s: WorkspaceShellState) {
         attachments: [],
         invocationSelections: start.invocationSelections,
       }, start.clientMessageId ? { clientMessageId: start.clientMessageId } : undefined);
-      setComposerAutoFocusRequest((current) => current + 1);
+      requestComposerAutoFocus(channel.id);
     } catch (err) {
       if (start.clientMessageId && isPermanentOutboxRefusal(err)) {
         announceEmbedOutboxAck(start.clientMessageId);
@@ -2513,12 +2514,14 @@ export function useWorkspaceShellActions(s: WorkspaceShellState) {
       return;
     }
 
+    const channelId = s.selectedChannelIdRef.current;
+    if (!channelId) return;
     s.setAgentTraceTarget(null);
-    setMentionInsertRequest((current) => ({
-      id: (current?.id || 0) + 1,
+    queueMentionInsertRequest({
+      channelId,
       kind: "handoff",
       source: `${mentionName}:${channelInstanceId}`,
-    }));
+    });
   }
 
   async function rebornMessageSender(message: TimelineItem) {
@@ -2694,13 +2697,14 @@ export function useWorkspaceShellActions(s: WorkspaceShellState) {
   }
 
   function insertMentionIntoComposer(mention: string) {
+    const channelId = s.selectedChannelIdRef.current;
     const normalized = mention.trim().replace(/^[@＠]/, "");
-    if (!normalized) return;
-    setMentionInsertRequest((current) => ({
-      id: (current?.id || 0) + 1,
+    if (!channelId || !normalized) return;
+    queueMentionInsertRequest({
+      channelId,
       kind: "mention",
       mention: normalized,
-    }));
+    });
   }
 
   async function sendChannelMessage(
@@ -2758,6 +2762,7 @@ export function useWorkspaceShellActions(s: WorkspaceShellState) {
       : undefined;
     if (fromComposer) {
       // The composer wrote the discussion's passage into this message.
+      clearMentionInsertRequestForChannel(channelId);
       dropDiscussionQuote(channelId);
       clearChannelComposerDraft(s.channelComposerDraftsRef.current, channelId);
       persistChannelComposerDrafts(s.channelComposerDraftsRef.current, s.user?.id);
