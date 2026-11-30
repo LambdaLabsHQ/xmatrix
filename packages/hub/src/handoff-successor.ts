@@ -1,8 +1,10 @@
 import { HANDOFF_BRANCH_PREFIX, sha256Hex, type AutoLaunchTags } from "@xmatrix/protocol";
 import { createProductAgentInterventionAuthorityPort } from "./product-agent-intervention-authority-adapter";
-import { dispatchRegistrationInput } from "./registration-launch-dispatch";
+import { dispatchRegistrationInput, precheckRegistrationInput } from "./registration-launch-dispatch";
+import { RegistrationAccessError } from "@xmatrix/db";
 import type { Env } from "./types";
 import { offerUsageLimitRecovery } from "./agent-quota-retry";
+import { isUsageLimitHandoffMessage } from "./runtime-transport/agent-usage-limit-handoff";
 
 /** Bound the source stop wait to the Worker's background lifetime. A pending
  * stop refuses the handoff; its exact command remains safe to retry. */
@@ -34,10 +36,16 @@ export interface HandoffSuccessor {
   directory?: string;
   /** Authored launch conditions, admitted by the ordinary launch authority. */
   tags?: AutoLaunchTags;
+  /** The machine the source was launched on by an explicit condition. Work
+   * travels between machines, so it is only a preference: the successor
+   * starts there when one can, and anywhere else otherwise. */
+  preferredMachine?: string;
 }
 
 type Dependencies = {
   dispatch?: typeof dispatchRegistrationInput;
+  precheck?: typeof precheckRegistrationInput;
+  recover?: typeof offerUsageLimitRecovery;
   intervention?: typeof createProductAgentInterventionAuthorityPort;
 };
 
@@ -95,18 +103,22 @@ export async function launchHandoffSuccessor(env: Env, input: HandoffSuccessor,
     throw Object.assign(new Error("Handoff work site conflicts with the source"), { code: "handoff_location_conflict" });
   }
   const branch = repository ? await handoffBranch(input.sourceRunId) : undefined;
+  const site = repository && branch ? { repository, branch } : directory ? { directory } : {};
+  const body = handoffSuccessorPrompt({ channelId: input.channelId, sourceAddress: input.sourceAddress,
+    sourceInstanceId: input.sourceInstanceId, request: input.request, ...site });
+  const authored: AutoLaunchTags = { ...(repository ? { repo: repository } : directory ? { pwd: directory } : {}),
+    ...input.tags,
+    ...(input.harness ? { harness: input.harness } : {}) };
+  // Choose the conditions before the source stops, so a successor nobody can
+  // run refuses the handoff while the source still works.
+  const tags = await successorConditions(env, input, body, authored, dependencies);
   // A confirmed stop may omit the conversation; it never omits the exit fence.
   const { handoffContext } = await stopSource(env, input, branch, dependencies);
-  const site = repository && branch ? { repository, branch } : directory ? { directory } : {};
   // Stop/export observations change as the source exits. Keep the launch
   // request identical so a retry recovers a staged successor after a lost wake.
   const launched = await (dependencies.dispatch ?? dispatchRegistrationInput)({
     env, commandId: input.commandId, actorUserId: input.actorUserId, channelId: input.channelId,
-    body: handoffSuccessorPrompt({ channelId: input.channelId, sourceAddress: input.sourceAddress,
-      sourceInstanceId: input.sourceInstanceId, request: input.request, ...site }),
-    tags: { ...(repository ? { repo: repository } : directory ? { pwd: directory } : {}),
-      ...input.tags,
-      ...(input.harness ? { harness: input.harness } : {}) },
+    body, tags,
     excludeSourceInstanceId: input.sourceInstanceId,
     ...(handoffContext ? { handoffContext } : {}),
     // The pick is a registration launch, not a continuation. Drawing it on the
@@ -117,13 +129,54 @@ export async function launchHandoffSuccessor(env: Env, input: HandoffSuccessor,
   }).catch(async (error: unknown) => {
     const code = error && typeof error === "object" && "code" in error ? error.code : undefined;
     if (!input.harness && ["registration_quota_exhausted", "registration_not_found", "registration_daemon_offline", "registration_harness_unavailable"].includes(String(code))) {
-      await offerUsageLimitRecovery(env, { channelId: input.channelId, actorUserId: input.actorUserId,
+      await (dependencies.recover ?? offerUsageLimitRecovery)(env, { channelId: input.channelId, actorUserId: input.actorUserId,
         sourceMessageId: input.sourceMessageId, sourceMention: input.sourceMention ?? input.sourceAddress,
         sourceRunId: input.sourceRunId, sourceInstanceId: input.sourceInstanceId });
     }
     throw error;
   });
   return { agentName: launched.agentName };
+}
+
+/** Codes that say no registration can take the work now; anything else is a fault, not an answer. */
+const NO_SUCCESSOR_CODES = new Set(["registration_quota_exhausted", "registration_not_found", "registration_daemon_offline",
+  "registration_harness_unavailable", "registration_machine_unavailable", "registration_machine_not_auto_assigned",
+  "registration_model_unavailable", "registration_effort_unavailable", "registration_parameter_unavailable",
+  "registration_capability_unavailable", "registration_directory_unavailable", "invalid_registration_repository"]);
+
+/**
+ * The successor's launch conditions, checked before the source stops: the
+ * source's machine when a successor can start there, else the authored
+ * conditions alone. A replay repeats what its first attempt prepared.
+ * xMatrix's own usage-limit handoff keeps its source's old order (stop, then
+ * offer to wait for quota): its source has no quota left to keep working with.
+ */
+async function successorConditions(env: Env, input: HandoffSuccessor, body: string, authored: AutoLaunchTags,
+  dependencies: Dependencies): Promise<AutoLaunchTags> {
+  const precheck = dependencies.precheck ?? precheckRegistrationInput;
+  const check = (tags: AutoLaunchTags) => precheck(env, { commandId: input.commandId, actorUserId: input.actorUserId,
+    channelId: input.channelId, body, tags, excludeSourceInstanceId: input.sourceInstanceId });
+  const preferred = input.preferredMachine && !authored.machine && !authored.pwd
+    ? { ...authored, machine: input.preferredMachine } : undefined;
+  if (preferred) {
+    try {
+      const { preparedConditions } = await check(preferred);
+      return preparedConditions ?? preferred;
+    } catch (error) {
+      if (!(error instanceof RegistrationAccessError) || !NO_SUCCESSOR_CODES.has(error.code)) throw error;
+    }
+  }
+  try {
+    const { preparedConditions } = await check(authored);
+    return preparedConditions ?? authored;
+  } catch (error) {
+    if (!(error instanceof RegistrationAccessError) || !NO_SUCCESSOR_CODES.has(error.code)) throw error;
+    if (isUsageLimitHandoffMessage(input.sourceMessageId)) return authored;
+    // Say what held it, rather than that nothing exists anywhere.
+    const code = authored.machine || authored.pwd ? "handoff_kept_placement"
+      : error.code === "registration_quota_exhausted" ? "handoff_kept_quota_exhausted" : "handoff_kept_unavailable";
+    throw Object.assign(new Error("No successor can take over; the source keeps running"), { code, cause: error.code });
+  }
 }
 
 /** Stop the source; with a branch its daemon pushes its checkout. The

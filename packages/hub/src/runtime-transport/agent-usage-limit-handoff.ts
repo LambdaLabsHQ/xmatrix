@@ -19,6 +19,13 @@ export async function usageLimitHandoffIds(noticeMessageId: string): Promise<{
   const key = (await sha256Hex(noticeMessageId)).slice(0, 32);
   return {
     commandId: `usage-limit-handoff:${key}`,
-    noticeMessageId: `system:usage-limit-handoff:${key}`,
+    noticeMessageId: `${USAGE_LIMIT_HANDOFF_PREFIX}${key}`,
   };
+}
+
+const USAGE_LIMIT_HANDOFF_PREFIX = "system:usage-limit-handoff:";
+
+/** Whether a handoff message is the one xMatrix sent for a usage-limited Instance. */
+export function isUsageLimitHandoffMessage(messageId: string): boolean {
+  return messageId.startsWith(USAGE_LIMIT_HANDOFF_PREFIX);
 }

@@ -341,12 +341,13 @@ test("condition-first handoff routes with explicit machine, model, effort and ha
   assert.equal(port.handoffs[0].sourceMention, '@claude:2:handoff:@machine:"My Laptop" model:claude-opus-4-6 effort:high fast:on');
 });
 
-test("automatic handoff retains the source's explicit machine; only an authored override replaces it", async () => {
-  for (const [tail, expected] of [["", "machine:laptop"], [" machine:Server", "Server"]]) {
+test("the source's explicit machine is only a preference; an authored machine is a condition", async () => {
+  for (const [tail, machine] of [["", undefined], [" machine:Server", "Server"]]) {
     const port = basePort({ getRebornTarget: repoSource({ launchMachineId: "machine:laptop" }) });
     await orchestrateProductAgentMentions({ channelId: "ch-1", messageId: "inherit",
       body: `@claude:2:handoff:@auto${tail}`, actorUserId: "user-1", port });
-    assert.equal(port.handoffs[0].tags.machine, expected);
+    assert.equal(port.handoffs[0].tags?.machine, machine);
+    assert.equal(port.handoffs[0].preferredMachine, "machine:laptop");
   }
 });
 

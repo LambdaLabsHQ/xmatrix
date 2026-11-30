@@ -346,7 +346,7 @@ export const START_INTENT_DECLINED = "start_intent_declined";
  * runs the work is a whole registered key offering all of them. */
 export function registrationLaunchChooser(evaluate: RoutingEvaluator, readContext?: (sourceSequence: number) => Promise<Record<string, unknown>>): RegistrationLaunchChooser {
   return async ({ message, sourceSequence, tags, candidates, blocked: blockedRegistrations, managedWorkspace, managedOnly, summon,
-    automaticHarness, askToStart, onHarness }) => {
+    automaticHarness, askToStart, onHarness, eligibilityOnly }) => {
     // A summon that names its harness reaches a billing-refused account (#1630).
     // Whether a model is used up is `routingQuotaVerdict`: a named summon
     // ignores billing holds, and provider windows still count.
@@ -436,6 +436,7 @@ export function registrationLaunchChooser(evaluate: RoutingEvaluator, readContex
         back.length ? new Date(Math.min(...back)).toISOString() : undefined);
     }
     narrow("registration_quota_exhausted", candidate => !usedUp(candidate));
+    if (eligibilityOnly) return { key: eligible[0]!.key, model: "" };
     if (eligible.length > 100) throw new RegistrationAccessError("registration_candidates_limit", 409);
     let context: Record<string, unknown> | undefined;
     try { context = readContext && sourceSequence !== undefined ? await readContext(sourceSequence) : undefined; }

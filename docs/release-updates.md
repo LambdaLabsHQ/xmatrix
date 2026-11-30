@@ -1,5 +1,13 @@
 # Release Updates
 
+## Unreleased: a handoff prefers its source's machine and checks its successor before stopping the source
+
+On 2026-11-30 `@grok:9:handoff:@claude` was refused twice with "every @claude that could continue it has used up its provider quota" while another machine's claude still had quota. grok:9 had inherited `machine:srv2018194` from claude:1's summon through a usage-limit handoff, and since #1370 a source's explicit machine bound every later successor; the claude on srv2018194 was at 0%. grok:9 was stopped anyway, because a handoff stopped its source before choosing a successor.
+
+- The source's explicit machine is now a preference (`preferredMachine`): Hub prechecks a successor there first and drops the machine when none can start there. A machine written in the handoff, or a registered directory, still binds.
+- Before stopping the source, Hub prechecks the successor (`precheckInput`: same candidates and deterministic eligibility checks as the launch, no Jev, nothing allocated). A refusal leaves the source running and says what held it: `handoff_kept_quota_exhausted`, `handoff_kept_placement` (a written machine or registered directory) or `handoff_kept_unavailable`. xMatrix's own usage-limit handoff keeps its old order (stop, then offer the quota wait). A replay repeats the conditions its first attempt prepared.
+- Hub, protocol and docs, plus the CLI's bootstrap line; no schema migration. Recovery is a CI-validated beta reverting this change.
+
 ## Unreleased: history rows need no render authority; a read belongs to its window
 
 The shell gated the open conversation's rows behind a render authority (`historyRenderAuthority` state, ref and a per-Channel map; `authorizeHistoryRender`, `deactivateHistoryRenderAuthority`, `invalidateHistoryRenderAuthority`) keyed by user, Channel and a global `historyRevision` counter. The history book is now built per account and holds one window per Channel, so what it holds for the open Channel is that reader's and may be shown; the authority, the revision counter and every call that kept them are gone. A history read runs under its own `AbortController`: removing its Channel's window (a deleted message, a stale disk cache) ends the read under way and starts another, instead of a global revision cancelling every read.
