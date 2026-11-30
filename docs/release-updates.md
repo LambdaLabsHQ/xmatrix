@@ -13,6 +13,13 @@ Since #2251, a message sent from a page's comment box or a conversation beside a
   - Extracted `AgentWorkDetailsDock` and `AgentWorkAvatar` into `agent-work-dock.tsx` and row/attachment/reaction/skeleton chrome into `message-row-chrome.tsx`; replaced `MarkdownAttachmentViewer`'s manual fetch `useState`/`useEffect` with `useQuery`; added StrictMode-safe `useMountScope` in `use-scope.ts` so `MessageRow`, `AgentWorkAvatar`, `ReactionChip`, and `MessagePassageActions` bind timers, DOM listeners, and media progress subscriptions to RAII scopes (fixing leaked copy/long-press timers on unmount and deleting now-obsolete `clearMessageLongPress`).
 - Web only; no schema migration. Recovery is a CI-validated beta reverting this change.
 
+## Unreleased: stop stale URL hashes and in-flight jumps from yanking readers to historical messages
+
+- Fixed two causes of unexpected jumps to a historical message while reading:
+  - In-app message jumps no longer write `#message:<id>` into React `browserHash` state, and cold `#message:` deep-link promotion now reads the live `window.location.hash` via `promoteLocationHashJump`, so a same-commit `useEffect` never re-arms a jump that `useLayoutEffect` just landed or cleared on channel switch.
+  - Wheel and touch scroll gestures (`handleTimelineScrollGesture`) now cancel any armed jump (`cancelMessageJump`), aborting in-flight seek requests and clearing pending settle timers so late seek or history arrivals never pull the reader away from where they are reading.
+- Web only; no schema migration. Recovery is a CI-validated beta reverting this change.
+
 ## Unreleased: a Run reports how long each of its turns took
 
 - The Run wrapper times every turn from its harness's own stream (Claude, Codex and ACP harnesses): from the prompt to the first model output, the whole turn, its tool calls with overlapping calls counted once, model requests where the harness shows them, and output tokens. When the turn ends it sends those numbers with the model and effort to `POST /api/agent-runs/turn-timing`. No message text, tool input or model output is read into it.

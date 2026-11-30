@@ -126,7 +126,6 @@ import {
   buildTimeline,
   agentBusyTraceStaleActivity,
   canInviteToSpace,
-  clearBrowserHash,
   copyTextToClipboard,
   daemonStatusNeedsSessionSync,
   desktopDaemonNeedsFirstSession,
@@ -189,6 +188,7 @@ import { spaceMemberCanCreate } from "./space-member-permissions";
 import { questionnaireAnswerPayload, type QuestionnaireAnswer } from "./questionnaire-card";
 import { SCROLLING_MOVES_NO_ROWS, timelineScrollRest } from "./timeline-scroll-rest";
 import { SentUploadFailed, settleSentUploads } from "./sent-upload";
+import { promoteLocationHashJump } from "./use-message-jump";
 
 
 export function useWorkspaceShellActions(s: WorkspaceShellState) {
@@ -204,6 +204,7 @@ export function useWorkspaceShellActions(s: WorkspaceShellState) {
     settleMessageJump,
     armMessageJumpHighlight,
     queueMessageJump,
+    cancelMessageJump,
     beginMessageJumpSeek,
     finishMessageJumpSeek,
     setChannels,
@@ -296,12 +297,13 @@ export function useWorkspaceShellActions(s: WorkspaceShellState) {
   });
 
   // Touching or wheeling the timeline hands the scroll position back to the
-  // reader immediately, whatever the open-channel landing is still doing.
+  // reader immediately, whatever the open-channel landing or jump is doing.
   const handleTimelineScrollGesture = useStableCallback(() => {
     if (!s.timelineScrollRef.current) return;
     s.timelineBottomStickUntilRef.current = 0;
     s.timelineBottomStickCleanupRef.current?.();
     s.pendingChannelScrollRef.current = null;
+    cancelMessageJump();
     s.timelinePinnedToBottomRef.current = isTimelineNearBottom(s.timelineScrollRef.current);
   });
 
@@ -538,6 +540,8 @@ export function useWorkspaceShellActions(s: WorkspaceShellState) {
     const stillHoldingBottom = () =>
       s.selectedChannelIdRef.current === channelId &&
       !hash &&
+      !s.pendingMessageJumpRef.current &&
+      !appLinkMessageIdFromHash(typeof window !== "undefined" ? window.location.hash : "") &&
       Boolean(s.timelineScrollRef.current) &&
       s.timelinePinnedToBottomRef.current;
 
@@ -573,24 +577,20 @@ export function useWorkspaceShellActions(s: WorkspaceShellState) {
       s.timelineBottomStickCleanupRef.current = null;
       stopObservingResize();
     };
-  }, [s.timelineScrollRef, s.messagesEndRef, s.timelinePinnedToBottomRef, s.timelineBottomStickUntilRef, s.selectedChannelIdRef, s.timelineBottomStickCleanupRef]);
+  }, [s.timelineScrollRef, s.messagesEndRef, s.timelinePinnedToBottomRef, s.timelineBottomStickUntilRef, s.selectedChannelIdRef, s.timelineBottomStickCleanupRef, s.pendingMessageJumpRef]);
 
   /* A cold `#message:` deep link is an intent, not a landing. Promote it to a
      real jump request once its channel is selected so it gets the same
      paging/seek path as an in-app jump instead of silently failing whenever the
      target sits outside the first history page. */
   useEffect(() => {
-    if (!s.selectedChannelId) return;
-    const hashMessageId = appLinkMessageIdFromHash(s.browserHash);
-    if (!hashMessageId) return;
-    const pending = s.pendingMessageJumpRef.current;
-    if (
-      pending &&
-      pending.channelId === s.selectedChannelId &&
-      pending.messageId === hashMessageId
-    ) {
-      return;
-    }
+    const liveHash = typeof window !== "undefined" ? window.location.hash : s.browserHash;
+    const hashMessageId = promoteLocationHashJump(
+      s.selectedChannelId,
+      liveHash,
+      s.pendingMessageJumpRef.current,
+    );
+    if (!hashMessageId || !s.selectedChannelId) return;
     queueMessageJump(s.selectedChannelId, hashMessageId);
   }, [s.browserHash, s.pendingMessageJumpRef, queueMessageJump, s.selectedChannelId]);
 
@@ -605,11 +605,12 @@ export function useWorkspaceShellActions(s: WorkspaceShellState) {
       pendingMessageJump && pendingMessageJump.channelId === s.selectedChannelId
         ? pendingMessageJump
         : null;
-    // Prefer the armed in-app jump target; fall back to the URL hash for cold
-    // deep links that never went through navigateToChannel.
+    // Prefer the armed in-app jump target; fall back to the live URL hash for
+    // cold deep links that never went through navigateToChannel.
+    const liveHash = typeof window !== "undefined" ? window.location.hash : s.browserHash;
     const jumpHash = pendingJumpForChannel
       ? `#message:${pendingJumpForChannel.messageId}`
-      : s.browserHash;
+      : liveHash;
     if (
       pendingChannelScroll?.channelId === s.selectedChannelId &&
       (s.loadingWorkspace ||
@@ -648,10 +649,10 @@ export function useWorkspaceShellActions(s: WorkspaceShellState) {
         s.pendingChannelScrollRef.current = null;
       }
       if (
-        pendingJumpForChannel &&
+        !pendingJumpForChannel ||
         s.pendingMessageJumpRef.current?.requestId === pendingJumpForChannel.requestId
       ) {
-        s.pendingMessageJumpRef.current = null;
+        cancelMessageJump();
       }
       s.timelinePinnedToBottomRef.current = false;
       // The intent is consumed right here, so the highlight must outlive it —
@@ -659,8 +660,6 @@ export function useWorkspaceShellActions(s: WorkspaceShellState) {
       if (jumpTargetMessageId) {
         armMessageJumpHighlight(jumpTargetMessageId);
       }
-      clearBrowserHash();
-      setBrowserHash("");
       return;
     }
 
@@ -713,9 +712,7 @@ export function useWorkspaceShellActions(s: WorkspaceShellState) {
         // The channel history is exhausted and the snapshot points at a message
         // that is no longer available. Release the jump so ordinary timeline
         // scrolling is not permanently suppressed by a stale follow-up.
-        s.pendingMessageJumpRef.current = null;
-        clearBrowserHash();
-        setBrowserHash("");
+        cancelMessageJump();
         return;
       }
 
@@ -737,7 +734,7 @@ export function useWorkspaceShellActions(s: WorkspaceShellState) {
       s.timelinePinnedToBottomRef.current = true;
       s.pendingChannelScrollRef.current = null;
       s.timelineBottomStickUntilRef.current = Date.now() + TIMELINE_BOTTOM_STICK_MS;
-      settleTimelineBottom(s.selectedChannelId, s.browserHash);
+      settleTimelineBottom(s.selectedChannelId, liveHash);
       return;
     }
 
@@ -752,13 +749,14 @@ export function useWorkspaceShellActions(s: WorkspaceShellState) {
         // history stage, and expire once the channel stops changing.
         s.timelineBottomStickUntilRef.current = Date.now() + TIMELINE_BOTTOM_STICK_MS;
       }
-      settleTimelineBottom(s.selectedChannelId, s.browserHash);
+      settleTimelineBottom(s.selectedChannelId, liveHash);
     } else if (timelineRehydrated) {
       restoreTimelineScrollTop(s.timelineScrollRef.current, s.timelineScrollTopRef.current);
     }
   }, [
     armMessageJumpHighlight,
     s.browserHash,
+    cancelMessageJump,
     handleTimelineLoadOlder,
     handleTimelineSeekForJump,
     s.hasOlderMessages,
@@ -773,7 +771,7 @@ export function useWorkspaceShellActions(s: WorkspaceShellState) {
     s.selectedChannelId,
     settleTimelineBottom,
     timeline,
-    timeline.length, s.messagesEndRef, s.pendingMessageJumpRef, setBrowserHash, s.previousTimelineLengthRef, s.pendingChannelScrollRef, s.lastTimelineScrollTargetRef, s.timelinePinnedToBottomRef, s.timelineScrollRef, s.historyRefreshInFlightRef, s.timelineBottomStickUntilRef, s.timelineScrollTopRef,
+    timeline.length, s.messagesEndRef, s.pendingMessageJumpRef, s.previousTimelineLengthRef, s.pendingChannelScrollRef, s.lastTimelineScrollTargetRef, s.timelinePinnedToBottomRef, s.timelineScrollRef, s.historyRefreshInFlightRef, s.timelineBottomStickUntilRef, s.timelineScrollTopRef,
   ]);
 
 
@@ -1439,8 +1437,7 @@ export function useWorkspaceShellActions(s: WorkspaceShellState) {
       // otherwise make a second follow-up click a no-op.
       queueMessageJump(channelId, messageId, sequence);
     } else {
-      s.pendingMessageJumpRef.current = null;
-      setBrowserHash("");
+      cancelMessageJump();
     }
   }
 
