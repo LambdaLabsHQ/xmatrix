@@ -109,6 +109,11 @@ const config = [
           selector: "JSXExpressionContainer MemberExpression[property.name='message'][object.property.name=/[eE]rror$/]",
           message: "Render a failure with <ErrorNotice>, not its raw message.",
         },
+        {
+          // The composer's caret is part of the page's one selection (it is contenteditable).
+          selector: "CallExpression[callee.property.name='removeAllRanges']",
+          message: "Clear only a selection inside your own element: clearSelectionWithin(root) (src/lib/clear-selection-within.ts).",
+        },
       ],
     },
   },
