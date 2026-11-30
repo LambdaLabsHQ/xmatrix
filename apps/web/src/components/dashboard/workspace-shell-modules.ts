@@ -5,6 +5,7 @@ export * from "./workspace-channel-sidebar";
 export * from "./workspace-composer-dialogs";
 export { daemonStatusNeedsSessionSync, desktopDaemonNeedsFirstSession, desktopUpdateErrorStatus } from "./workspace-shell-desktop-labels";
 export * from "./workspace-message-timeline";
+export { AgentWorkDetailsDock } from "./agent-work-dock";
 export * from "./workspace-shell-chrome";
 export * from "./workspace-shell-constants";
 export * from "./workspace-shell-formatters";
