@@ -864,17 +864,25 @@ export const Composer = memo(function Composer({
   function focusComposerTextarea() {
     const textarea = fieldRef.current;
     if (!textarea || textarea.disabled) return;
-    if (localDraft.length === 0) {
+    // Read the live draft from activeAtom rather than the render closure so a
+    // synchronous updateChannel + focusChannel call never mistakes a newly
+    // populated draft for empty and re-arms the empty-paste sentinel.
+    const liveDraftLength = activeChannelKeyRef.current
+      ? activeAtom.read(activeChannelKeyRef.current).text.length
+      : localDraft.length;
+    if (liveDraftLength === 0) {
       setEmptyPasteAnchorActive(true);
+    } else {
+      setEmptyPasteAnchorActive(false);
     }
 
     const selection = composerPointerFocusSelection({
-      draftLength: localDraft.length,
+      draftLength: liveDraftLength,
       textareaValueLength: textarea.value.length,
     });
     textarea.focus({ preventScroll: true });
     textarea.setSelectionRange(selection.start, selection.end);
-    if (localDraft.length === 0) {
+    if (liveDraftLength === 0) {
       const scheduledTextarea = textarea;
       window.requestAnimationFrame(() => {
         const currentTextarea = fieldRef.current;

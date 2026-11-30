@@ -119,28 +119,28 @@ test("ComposerDraftAtom preserves pictureAliases across surface unmount/remount 
 });
 
 test("focusChannel delivers immediately when mounted, hands off across 1 frame, and expires if never mounted (no replay)", async () => {
-  const atom = createComposerDraftAtom({ accountId: accountId("u-1"), storage: createFakeStorage() });
-  const chA = channelKey("ch-a");
-  const chB = channelKey("ch-b");
+  const atom = createComposerDraftAtom({ accountId: accountId("focus-user"), storage: createFakeStorage() });
+  const alpha = channelKey("focus-a");
+  const beta = channelKey("focus-b");
 
   let focusA = 0;
   let focusB = 0;
 
   // Immediate delivery when already mounted.
-  const visitA = mountSurface(atom, chA, "a", { focus: () => { focusA += 1; } });
-  atom.focusChannel(chA);
+  const visitA = mountSurface(atom, alpha, "a", { focus: () => { focusA += 1; } });
+  atom.focusChannel(alpha);
   assert.equal(focusA, 1);
 
   // 1-frame handoff consumed on immediate next mount.
-  atom.focusChannel(chB);
-  const visitB = mountSurface(atom, chB, "b", { focus: () => { focusB += 1; } });
+  atom.focusChannel(beta);
+  const visitB = mountSurface(atom, beta, "b", { focus: () => { focusB += 1; } });
   assert.equal(focusB, 1);
   visitB.dispose();
 
-  // Delayed expiry: focus requested for chB, but chB does not mount within the frame -> never replays later!
-  atom.focusChannel(chB);
+  // Delayed expiry: focus requested for beta, but beta does not mount within the frame -> never replays later!
+  atom.focusChannel(beta);
   await new Promise((resolve) => setTimeout(resolve, 25));
-  const visitBLate = mountSurface(atom, chB, "b-late", { focus: () => { focusB += 1; } });
+  const visitBLate = mountSurface(atom, beta, "b-late", { focus: () => { focusB += 1; } });
   assert.equal(focusB, 1);
 
   visitA.dispose();
@@ -149,23 +149,20 @@ test("focusChannel delivers immediately when mounted, hands off across 1 frame, 
 });
 
 test("async send commit targets the captured channel and preserves mid-send typing", () => {
-  const atom = createComposerDraftAtom({ accountId: accountId("u-1"), storage: createFakeStorage() });
-  const chA = channelKey("ch-a");
-  const chB = channelKey("ch-b");
+  const [sourceChannel, otherChannel] = [channelKey("send-src"), channelKey("send-other")];
+  const atom = createComposerDraftAtom({ accountId: accountId("send-user"), storage: createFakeStorage() });
 
-  atom.updateChannel(chA, (d) => editText(d, "first message"));
-  atom.updateChannel(chB, (d) => editText(d, "draft in B"));
+  atom.updateChannel(sourceChannel, (d) => editText(d, "first message"));
+  atom.updateChannel(otherChannel, (d) => editText(d, "draft in B"));
 
-  // User hits Send on chA ("first message"), then types " next" before async pre-send finishes.
-  const capturedChannel = chA;
+  // User hits Send on sourceChannel ("first message"), then types " next" before async pre-send finishes.
   const sentSnapshot = "first message";
-  atom.updateChannel(chA, (d) => editText(d, "first message next"));
+  atom.updateChannel(sourceChannel, (d) => editText(d, "first message next"));
+  atom.updateChannel(sourceChannel, (d) => commitSent(d, { text: sentSnapshot }), { persist: "immediate" });
 
-  atom.updateChannel(capturedChannel, (d) => commitSent(d, { text: sentSnapshot }), { persist: "immediate" });
-
-  // chA keeps " next"; chB is untouched!
-  assert.equal(atom.read(chA).text, " next");
-  assert.equal(atom.read(chB).text, "draft in B");
+  // sourceChannel keeps " next"; otherChannel is untouched!
+  assert.equal(atom.read(sourceChannel).text, " next");
+  assert.equal(atom.read(otherChannel).text, "draft in B");
 
   atom.dispose();
 });

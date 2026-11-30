@@ -2,8 +2,6 @@
   "eventAsState": {
     "app/(en)/login/page.tsx": 1,
     "components/dashboard/use-workspace-shell-actions.ts": 1,
-    "components/dashboard/use-workspace-shell-state.ts": 2,
-    "components/dashboard/workspace-composer-dialogs.tsx": 2,
     "components/dashboard/workspace-shell-view.tsx": 2
   },
   "moduleState": {

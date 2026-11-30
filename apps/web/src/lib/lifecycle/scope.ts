@@ -64,8 +64,7 @@ function isAbortError(error: unknown): boolean {
   );
 }
 
-let globalActiveResources = 0;
-let globalActiveScopes = 0;
+const scopeMetrics = { resources: 0, scopes: 0 };
 
 interface InternalScope<K extends ScopeKind = ScopeKind> extends Scope<K> {
   readonly _attachDisposer: (fn: Disposer) => Disposer;
@@ -81,7 +80,7 @@ function createScopeInternal<K extends ScopeKind>(
   const children = new Set<InternalScope<ScopeKind>>();
   let alive = true;
 
-  globalActiveScopes += 1;
+  scopeMetrics.scopes += 1;
 
   const trackDisposer = (fn: Disposer): Disposer => {
     if (!alive) {
@@ -93,17 +92,17 @@ function createScopeInternal<K extends ScopeKind>(
       if (!active) return;
       active = false;
       disposers.delete(entry);
-      globalActiveResources -= 1;
+      scopeMetrics.resources -= 1;
       fn();
     };
     disposers.add(entry);
-    globalActiveResources += 1;
+    scopeMetrics.resources += 1;
     // Cancel handle removes the disposer WITHOUT invoking `fn` (used when a one-shot timer fires or ownership moves).
     return () => {
       if (!active) return;
       active = false;
       disposers.delete(entry);
-      globalActiveResources -= 1;
+      scopeMetrics.resources -= 1;
     };
   };
 
@@ -283,7 +282,7 @@ function createScopeInternal<K extends ScopeKind>(
     dispose(): void {
       if (!alive) return;
       alive = false;
-      globalActiveScopes -= 1;
+      scopeMetrics.scopes -= 1;
       detachFromParent?.();
       controller.abort();
 
@@ -334,11 +333,11 @@ export const createScope = Object.assign(
   {
     /** Total non-disposed resources currently tracked across all live scopes. */
     activeResourceCount(): number {
-      return globalActiveResources;
+      return scopeMetrics.resources;
     },
     /** Total non-disposed scopes currently alive. */
     activeScopeCount(): number {
-      return globalActiveScopes;
+      return scopeMetrics.scopes;
     },
   },
 );
