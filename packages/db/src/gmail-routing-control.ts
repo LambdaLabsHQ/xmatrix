@@ -165,8 +165,8 @@ export class PostgresGmailRoutingRepository {
   }
   private claimOnce() {
     return this.transaction("claim", async tx => {
-      const rows = await tx.query<QueryResultRow>({ name: "gmail_route_claim_v1", text: `WITH due AS
-        (SELECT route_id FROM data.app_gmail_routes WHERE enabled AND (wake_version>processed_version OR renew_at<=now() OR next_poll_at<=now())
+      const rows = await tx.query<QueryResultRow>({ name: "gmail_route_claim_v2", text: `WITH due AS
+        (SELECT route_id FROM data.app_gmail_routes WHERE enabled AND (wake_version>processed_version OR renew_at<=now() OR (notification_mode='poll' AND next_poll_at<=now()))
           AND (attempts<8 OR renew_at<=now() OR notification_mode='poll')
           AND available_at<=now() AND (lease_until IS NULL OR lease_until<=now())
           ORDER BY available_at,route_id LIMIT 20 FOR UPDATE SKIP LOCKED)

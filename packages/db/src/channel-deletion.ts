@@ -15,6 +15,15 @@ const UPLOAD_SCOPE = "(scope_id='channel:'||$2 OR starts_with(scope_id,$3))";
 const REPLAY_CHANNEL_IDS = "result_json->>'channelId', result_json->'message'->>'channelId', result_json->'channel'->>'id', result_json->'task'->>'channelId'";
 const REPLAY_CHANNEL = `ARRAY[${REPLAY_CHANNEL_IDS}] @> ARRAY[$2]`;
 
+// Tables whose Channel-lookup indexes lead with (space_id, channel_id) and whose
+// rows move with their Channel on Space transfer. Omitting space_id=$1 forced a
+// full table scan during erasure.
+const SPACE_SCOPED_CHANNEL_TABLES = new Set([
+  "data.channel_access", "data.channel_content_counters", "data.channel_message_sequences",
+  "data.delivery_cursors", "data.message_annotations", "data.message_mutations",
+  "data.message_reactions", "data.message_sequence_reservations", "data.messages",
+]);
+
 /** Order preserves the identities needed to find indirectly owned records. */
 export const CHANNEL_PURGE_STEPS: readonly { table: string; predicate: string }[] = [
   ...["data.norn_shadow_observations","data.norn_shadow_transitions","data.norn_shadow_comparisons",
@@ -51,7 +60,10 @@ export const CHANNEL_PURGE_STEPS: readonly { table: string; predicate: string }[
     "data.machine_run_routes", "data.machine_run_snapshot_heads", "data.machine_run_terminal_reports",
     "data.trace_access_grants", "data.natural_key_counters", "data.natural_key_reservations",
     "data.instances", "data.runs",
-  ].map(table => ({ table, predicate: "channel_id=$2" })),
+  ].map(table => ({
+    table,
+    predicate: SPACE_SCOPED_CHANNEL_TABLES.has(table) ? "space_id=$1 AND channel_id=$2" : "channel_id=$2",
+  })),
   // Message receipts and outbox rows may contain replay copies of erased bytes.
   { table: "data.idempotency_keys", predicate:
     REPLAY_CHANNEL },
@@ -120,7 +132,7 @@ export async function purgeChannelRows(tx: DatabaseTransaction, input: {
   while (step < CHANNEL_PURGE_STEPS.length && removed < 2_000 && queries < 8 && performance.now() < deadline) {
     const { table, predicate } = CHANNEL_PURGE_STEPS[step]!;
     const limit = Math.min(500, 2_000 - removed);
-    const rows = await tx.query({ name: `channel_purge_${table.replace(".", "_")}_v1`, text:
+    const rows = await tx.query({ name: `channel_purge_${table.replace(".", "_")}_v2`, text:
       `DELETE FROM ${table} WHERE ctid IN (SELECT ctid FROM ${table}
         WHERE (${predicate}) AND $1::text IS NOT NULL AND $2::text IS NOT NULL
           AND $3::text IS NOT NULL AND $4::text IS NOT NULL LIMIT $5) RETURNING 1`,

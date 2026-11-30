@@ -228,9 +228,9 @@ import { PageEditCards, useMessagePageEdits } from "@/components/dashboard/page-
 
 import type { SerializedAgentInvocationRejection, SerializedAgentStop, AgentInvocationQueryPage, InteractionDecisionWindow, PageMessageEdit,
   InteractionLaunchOption } from "@xmatrix/protocol";
-import { firstMessageDecisionWindow, harnessLaunchOption, hasOperationalAgentInvocation, parseAgentControlInvocations, parseAgentStopInvocation, parseAutoLaunchMentions, parseConnectorInvocation, parseConnectorReceipt, connectorReceiptFixesOf, settingsCardOf } from "@xmatrix/protocol";
+import { firstMessageDecisionWindow, harnessLaunchOption, parseAgentControlInvocations, parseAgentStopInvocation, parseConnectorInvocation, parseConnectorReceipt, connectorReceiptFixesOf, settingsCardOf } from "@xmatrix/protocol";
+import { PendingLaunchDecisionLine } from "./composer-launch-bar";
 import { FirstMessageLaunchChoice } from "./first-message-launch-choice";
-import { launchChoiceOffered } from "./first-message-launch-choice-state";
 import { useAgentRegistrationCatalog } from "./agent-capability-select";
 import { InvocationAccessError, invocationSourceMessages, isInvocationSource } from "./mention-invocation-query";
 import { readChannelInvocations } from "./channel-invocations";
@@ -428,15 +428,6 @@ function useChannelAgentLaunches(channel: ChannelSnapshot | null, token: string 
   });
 }
 
-/** The author's own first message of a new, unnamed conversation that
- * summons nobody: the Hub offers it a short launch choice. */
-function offersLaunchChoice(message: TimelineItem, channel: ChannelSnapshot | null): boolean {
-  return Boolean(message.own && message.senderKind === "user" && message.sequence === 1 &&
-    channel?.metadata?.autoName === true && !message.recalledAt && !message.editedAt &&
-    !hasOperationalAgentInvocation(message.body) && parseAutoLaunchMentions(message.body).length === 0 &&
-    launchChoiceOffered(message.sentAt, Date.now()));
-}
-
 /* Whether the receipts have loaded matters to the one message that is a stop
    command. Every other row is told the same thing always: the answer changes
    each time the question does, and must not render them all. */
@@ -629,12 +620,12 @@ export const MessageTimeline = memo(function MessageTimeline({
     () => (channelId && channelSpaceId ? { id: channelId, spaceId: channelSpaceId } : null),
     [channelId, channelSpaceId],
   );
-  const chooseFirstLaunch = useCallback(async (messageId: string, body: string, harness: string | null | "shown") => {
+  const chooseFirstLaunch = useCallback(async (messageId: string, body: string, harness: string | null) => {
     if (!token || !channelId) return;
     const response = await xmatrixRawResponse(WEB_PROXY_ROUTES.channel_message_launch_choice(channelId, messageId), {
       method: "POST", cache: "no-store",
       headers: { Authorization: `Bearer ${token}`, "content-type": "application/json" },
-      body: JSON.stringify({ body, ...(harness === "shown" ? { shown: true } : harness ? { harness } : {}) }),
+      body: JSON.stringify({ body, ...(harness ? { harness } : {}) }),
     });
     // Someone already decided: the refreshed record says what.
     if (!response.ok && response.status !== 409) throw await errorFromResponse(response);
@@ -1188,7 +1179,6 @@ export const MessageTimeline = memo(function MessageTimeline({
   const renderTimelineRow = (_index: number, message: TimelineItem) => {
     const messageKey = message.messageId || message.id;
     const launchWindow = launchWindowsByMessage.get(messageKey);
-    const launchChoiceOffered = offersLaunchChoice(message, channel);
     return (
               <div
                 key={message.id}
@@ -1235,13 +1225,12 @@ export const MessageTimeline = memo(function MessageTimeline({
                   askHasRegistrations={Boolean(registrationCatalog.data?.registrations.length)}
                   onAskAgent={askAgent}
                   launchWindow={launchWindow}
-                  launchChoiceOffered={launchChoiceOffered}
                   launchOptions={launchOptions}
                   onLaunchChoice={chooseFirstLaunch}
                   // Only a row carrying a first-message launch choice cares whether
                   // another message follows it; computing it for every row re-renders
                   // the previous tail on every incoming message.
-                  followed={(Boolean(launchWindow) || launchChoiceOffered) && rows[rows.length - 1]?.id !== message.id}
+                  followed={Boolean(launchWindow) && rows[rows.length - 1]?.id !== message.id}
                   onComposeMention={onComposeMention}
                   initiallyExpanded={isThread && _index < (threadRootMessage ? 1 : 2)}
                   foldsDiscussionHead={inPageMargin}
@@ -1831,7 +1820,6 @@ export const MessageRow = memo(function MessageRow({
   askHasRegistrations = false,
   onAskAgent,
   launchWindow,
-  launchChoiceOffered = false,
   launchOptions = NO_LAUNCH_OPTIONS,
   onLaunchChoice,
   followed = false,
@@ -1886,11 +1874,8 @@ export const MessageRow = memo(function MessageRow({
   askHasRegistrations?: boolean;
   onAskAgent?: (messageId: string, body: string, harness: string) => Promise<void>;
   launchWindow?: InteractionDecisionWindow;
-  /** The author's own fresh first message, offered before the Hub's record arrives. */
-  launchChoiceOffered?: boolean;
   launchOptions?: readonly InteractionLaunchOption[];
-  /** `shown`: the author now sees the choice, so its window starts there. */
-  onLaunchChoice?: (messageId: string, body: string, harness: string | null | "shown") => Promise<void>;
+  onLaunchChoice?: (messageId: string, body: string, harness: string | null) => Promise<void>;
   /** Something follows this message in the conversation. */
   followed?: boolean;
   /** Puts `@<mention>` in the composer, for a summon its author finishes there. */
@@ -3148,13 +3133,15 @@ export const MessageRow = memo(function MessageRow({
             <span className="truncate">{browserPage.title || new URL(browserPage.href).host}</span>
           </a>
         )}
-        {/* After the words and the pictures. A choice between them reads as a second message. */}
-        {!recalled && !editing && !contextOnly && !askOffered && message.messageId && onLaunchChoice && (launchWindow || launchChoiceOffered) && (
-          <FirstMessageLaunchChoice messageId={message.messageId} window={launchWindow} offeredAt={launchChoiceOffered ? message.sentAt : undefined}
+        {/* After the words and the pictures: unified live Jev decision line (pending handover or Hub window). */}
+        {!recalled && !editing && !contextOnly && message.pendingLaunch && (
+          <PendingLaunchDecisionLine decision={message.pendingLaunch} />
+        )}
+        {!recalled && !editing && !contextOnly && !askOffered && message.messageId && onLaunchChoice && launchWindow && (
+          <FirstMessageLaunchChoice messageId={message.messageId} window={launchWindow}
             own={Boolean(message.own)} followed={followed} options={launchOptions}
             onSummon={message.own ? onRunCommand : undefined} onCompose={onComposeMention}
-            onChoose={harness => onLaunchChoice(message.messageId!, message.body, harness)}
-            onShown={() => onLaunchChoice(message.messageId!, message.body, "shown")} />
+            onChoose={harness => onLaunchChoice(message.messageId!, message.body, harness)} />
         )}
         {!recalled && !editing && !contextOnly && message.own && askOffered && message.messageId && onAskAgent && channel && (
           <MessageAskLine options={launchOptions} catalogReady={askCatalogReady} hasRegistrations={askHasRegistrations}

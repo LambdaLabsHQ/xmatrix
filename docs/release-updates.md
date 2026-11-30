@@ -1,5 +1,11 @@
 # Release Updates
 
+## Unreleased: six more actions read their progress from the request itself
+
+Renaming, removing and auto-assigning a Machine, answering an outside app's OAuth request, confirming a Sentry installation and choosing whether to wait out a provider quota each kept a hand-advanced `busy`/`pending` flag and error beside the request they described. Each is now one `useMutation`: whether it is on its way, for which Machine, and how it failed are read from the request. The OAuth and Sentry pages keep their controls off once answered, since the page is leaving. Saving a Machine name now has one path: Enter leaves the field and leaving it saves, so Enter and the blur it causes no longer need a separate in-flight ref. A failed read of the OAuth client, the Sentry setup or the quota offer stays a note of its own.
+
+- Web only; no schema migration. Recovery is a CI-validated beta reverting this change.
+
 ## Unreleased: eight more actions read their progress from the request itself
 
 The page setting toggle and delete dialog, the Overview's request, waiting and problem rows, the channel transfer queue, the GitHub account list and the machine setup approval each kept a hand-advanced flag and error beside the request they described. Each now reads pending, failure and result from a `useMutation` (fourth batch). No behaviour change is intended. Web only; no schema migration. Recovery is a CI-validated beta reverting this change.

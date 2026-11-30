@@ -14,7 +14,7 @@
     "components/dashboard/composer-attachment-picker.ts": 3,
     "components/dashboard/content-skeleton.tsx": 1,
     "components/dashboard/desktop-app-update-now.tsx": 1,
-    "components/dashboard/first-message-launch-choice.tsx": 2,
+    "components/dashboard/first-message-launch-choice.tsx": 1,
     "components/dashboard/jev-filled-tags.ts": 1,
     "components/dashboard/mention-complete.ts": 1,
     "components/dashboard/message-attachment-media-store.ts": 2,

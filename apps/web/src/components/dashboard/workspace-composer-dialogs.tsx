@@ -1226,22 +1226,27 @@ export const Composer = memo(function Composer({
       return uploaded;
     });
     const uploads = handOverUploads();
+    let pendingLaunch: ComposerSendSnapshot["pendingLaunch"];
     let handedOver = false;
     try {
       const { body: draftedBody, selections } = sendDraft();
-      const launchApplied = applyComposerLaunchToSend({
-        body: draftedBody,
-        intent: launchPreview.intent,
-        preview: launchPreview.preview,
-        overrides: launchPreview.overrides,
-        registrations: launchRegistrations,
-      });
+      pendingLaunch = launchPreview.handOver(draftedBody) ?? undefined;
+      const launchApplied = pendingLaunch
+        ? { body: draftedBody, launch: true, rewritten: false }
+        : applyComposerLaunchToSend({
+          body: draftedBody,
+          intent: launchPreview.intent,
+          preview: launchPreview.preview,
+          overrides: launchPreview.overrides,
+          registrations: launchRegistrations,
+        });
       const body = launchApplied.body;
       const invocationSelections = launchApplied.rewritten
         ? undefined
         : await invocationSelectionsEnvelope(body, selections, space?.id ?? channel?.spaceId ?? "");
       if (invocationScopeRef.current !== sendScope) {
         // The composer moved to another conversation, which ends its uploads.
+        pendingLaunch?.cancel();
         for (const upload of uploads) {
           sentUploadsRef.current.delete(upload.id);
           upload.cancel();
@@ -1258,6 +1263,7 @@ export const Composer = memo(function Composer({
         ...(sendChannelId ? { channelId: sendChannelId } : {}),
         ...(invocationSelections ? { invocationSelections } : {}),
         ...(launchApplied.launch === false ? { launch: false } : {}),
+        ...(pendingLaunch ? { pendingLaunch } : {}),
         attachments: sentAttachments,
         ...(uploads.length ? { uploads } : {}),
       });
@@ -1268,7 +1274,10 @@ export const Composer = memo(function Composer({
     } catch (error) {
       setAttachmentError(userErrorMessage(error, "Couldn't prepare the message"));
     } finally {
-      if (!handedOver) takeBackUploads(uploads);
+      if (!handedOver) {
+        takeBackUploads(uploads);
+        pendingLaunch?.cancel();
+      }
       preparingSendRef.current = false;
       setPreparingSend(false);
     }

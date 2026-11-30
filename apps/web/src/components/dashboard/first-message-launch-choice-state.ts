@@ -52,7 +52,7 @@ export function launchChoiceView(window: InteractionDecisionWindow | undefined,
 
 /** The author's first message may still offer the choice: the Hub holds it
  * open at most this long after sending. */
-export function launchChoiceOffered(sentAt: string | undefined, now: number): boolean {
+function launchChoiceOffered(sentAt: string | undefined, now: number): boolean {
   const sent = sentAt ? Date.parse(sentAt) : NaN;
   return Number.isFinite(sent) && now < sent + FIRST_MESSAGE_LAUNCH_HOLD_LIMIT_MS;
 }
