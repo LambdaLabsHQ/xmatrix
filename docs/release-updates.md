@@ -7,6 +7,10 @@
 - Hover toolbar popovers (`Quick reactions` and `More message actions`) now flip upward (`bottom-full mb-1`) when space below the row inside `.app-message-timeline` would clip them (e.g. near the bottom of a page margin discussion).
 - Web only; no schema migration. Recovery is a CI-validated beta reverting this change.
 
+## Unreleased: six more actions read their progress from the request itself
+
+`BrowserPushSetting`, the cross-Space read card, the Space deletion form, the connector action approval and both secret request cards each kept a hand-advanced `busy` flag and error beside the request they described. Each now reads pending, failure and result from a `useMutation` (second batch; see "four actions read their progress" below). No behaviour change is intended. Web only; no schema migration. Recovery is a CI-validated beta reverting this change.
+
 ## Unreleased: four actions read their progress from the request itself
 
 `SpaceOpenParticipation`, `HarnessUpdateButton`, `MachineOfflineNotice` and `MessageAskLine` each kept a hand-advanced flag (`busy`, or `idle | running | failed`) beside the request it described. Each now reads pending, failure and result from a `useMutation`, the first batch of moving hand-advanced state to values read from their source. No behaviour change is intended. Web only; no schema migration. Recovery is a CI-validated beta reverting this change.

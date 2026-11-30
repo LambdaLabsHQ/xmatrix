@@ -2,7 +2,7 @@
 
 import { AnimatedIcon } from "@/components/ui/animated-icon";
 import { useState } from "react";
-import { useQuery, useQueryClient } from "@tanstack/react-query";
+import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { Check, Eye, Loader2, X } from "lucide-react";
 import { WEB_PROXY_ROUTES } from "@xmatrix/protocol";
 
@@ -113,8 +113,6 @@ export function CrossSpaceReadCard({ request, token, userId, onHandleInSidePanel
   const fetch = useXMatrixQueryFetch(userId);
   const readGrant = useGrantFetch(userId, token);
   const queryClient = useQueryClient();
-  const [busy, setBusy] = useState(false);
-  const [error, setError] = useState<string | null>(null);
   const [narrow, setNarrow] = useState(false);
   const isOwner = Boolean(request.ownerUserId && request.ownerUserId === userId);
   const queryKey = grantQueryKey(userId, request);
@@ -127,25 +125,25 @@ export function CrossSpaceReadCard({ request, token, userId, onHandleInSidePanel
   });
   const grant = grantQuery.data;
 
-  async function decide(action: "approve" | "deny" | "revoke") {
-    setBusy(true);
-    setError(null);
-    try {
+  // A decision is one request: whether it is on its way and how it failed are read from it.
+  const decision = useMutation({
+    mutationFn: async (action: "approve" | "deny" | "revoke") => {
       const response = await fetch(WEB_PROXY_ROUTES.cross_space_read_grant_decision(request.spaceId, request.grantId), {
         method: "POST",
         headers: { Authorization: `Bearer ${token}`, "Content-Type": "application/json" },
         body: JSON.stringify(action === "approve" && narrow ? { action, scope: "channel" } : { action }),
       });
       if (!response.ok) throw await errorFromResponse(response);
-      const payload = await response.json();
-      queryClient.setQueryData(queryKey, payload.grant as CrossSpaceReadGrant);
+      return (await response.json()).grant as CrossSpaceReadGrant;
+    },
+    onSuccess: (decided) => {
+      queryClient.setQueryData(queryKey, decided);
       void queryClient.invalidateQueries({ queryKey: ["channel-pending-cross-space-reads", userId] });
-    } catch (decisionError) {
-      setError(userErrorMessage(decisionError, "Couldn't record your decision"));
-    } finally {
-      setBusy(false);
-    }
-  }
+    },
+  });
+  const busy = decision.isPending;
+  const error = decision.error ? userErrorMessage(decision.error, "Couldn't record your decision") : null;
+  const decide = decision.mutate;
 
   const status = grant?.status ?? "pending";
   const agentName = grant?.agentName || request.agentName || "Agent";
