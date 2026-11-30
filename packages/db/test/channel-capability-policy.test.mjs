@@ -3,6 +3,8 @@ import test from "node:test";
 
 import {
   CHANNEL_CAPABILITY_POLICIES,
+  catalogPrincipalContextCte,
+  catalogReadChannelPredicateFromContext,
   channelCapabilityCte,
   channelCapabilityPredicate,
   requireChannelCapability,
@@ -85,4 +87,22 @@ test("lock behavior comes only from the capability registry", async () => {
   assert.match(cte, /FOR SHARE OF c/u);
   assert.throws(() => requireAuthorizedChannel(null, error), (value) => value.code === "channel_not_found");
   assert.doesNotThrow(() => requireAuthorizedChannel(true, error));
+});
+
+test("context-backed catalog_read resolves membership once and avoids per-channel member/instance probes", () => {
+  const contextCte = catalogPrincipalContextCte("catalog_input");
+  assert.match(contextCte, /principal_context AS MATERIALIZED/u);
+  assert.match(contextCte, /data\.space_members/u);
+  assert.match(contextCte, /data\.instances/u);
+  assert.match(contextCte, /data\.run_agent_registrations/u);
+  const predicate = catalogReadChannelPredicateFromContext({
+    channelAlias: "c", principalKindSql: "input.principal_kind", principalIdSql: "input.principal_id",
+  });
+  assert.doesNotMatch(predicate, /data\.space_members/u);
+  assert.doesNotMatch(predicate, /data\.instances/u);
+  assert.doesNotMatch(predicate, /agent_profiles/u);
+  assert.match(predicate, /c\.mode='open'/u);
+  assert.match(predicate, /context\.role IN \('owner','admin'\)/u);
+  assert.match(predicate, /c\.channel_id=context\.agent_channel_id/u);
+  assert.match(predicate, /data\.channel_access/u);
 });

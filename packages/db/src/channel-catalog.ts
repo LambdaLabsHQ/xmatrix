@@ -3,7 +3,10 @@ import type { QueryResultRow } from "pg";
 
 import type { AuthorityDatabase, DatabaseTransaction } from "./contracts.js";
 import { singleReadStatements } from "./single-read-statements.js";
-import { channelCapabilityPredicate } from "./channel-capability-policy.js";
+import {
+  catalogPrincipalContextCte,
+  catalogReadChannelPredicateFromContext,
+} from "./channel-capability-policy.js";
 import { readChannelInstances, withChannelInstanceRecords } from "./channel-agent-presence.js";
 import {
   channelVisibilityScope,
@@ -349,40 +352,50 @@ function serialize(
   };
 }
 
-const PRINCIPAL_CONTEXT_CTE = `principal_context AS MATERIALIZED (
-  SELECT
-    CASE WHEN input.principal_kind='user' THEN (
-      SELECT member.role FROM data.space_members member
-      WHERE member.space_id=input.space_id AND member.user_id=input.principal_id LIMIT 1
-    ) ELSE NULL END AS role,
-    CASE WHEN input.principal_kind='user' THEN EXISTS (
-      SELECT 1 FROM data.space_members member
-      WHERE member.space_id=input.space_id AND member.user_id=input.principal_id
-    ) ELSE EXISTS (
-      -- An Agent principal is a registered Run's Instance.
-      SELECT 1 FROM data.instances instance
-      JOIN data.run_agent_registrations binding ON binding.run_id=instance.run_id
-      WHERE binding.space_id=input.space_id AND instance.instance_id=input.principal_id
-    ) END AS authorized
-  FROM catalog_input input
-)`;
+const PRINCIPAL_CONTEXT_CTE = catalogPrincipalContextCte("catalog_input");
 
-const AUTHORIZED_CHANNEL_PREDICATE = channelCapabilityPredicate({
-  capability: "catalog_read", channelAlias: "c",
-  principalKindSql: "input.principal_kind", principalIdSql: "input.principal_id",
+const AUTHORIZED_CHANNEL_PREDICATE = catalogReadChannelPredicateFromContext({
+  channelAlias: "c",
+  principalKindSql: "input.principal_kind",
+  principalIdSql: "input.principal_id",
+  contextAlias: "context",
 });
 
 /**
- * Every Channel of the Space the principal may read. A page or count reads all
- * of them, so it materializes them once; resolve reads only the requested
- * targets, and leaving the CTE unmaterialized lets PostgreSQL reach those rows
- * by the Channel primary key.
+ * Every Channel of the Space the principal may read, carrying only the narrow
+ * keys needed for ranking/filtering before `LIMIT`. Wide presentation fields
+ * (`name`, `metadata_json`, `data.spaces`) are loaded only for the bounded
+ * page in `page_rows`.
  */
-function authorizedChannelsCte(
-  materialized: "MATERIALIZED" | "NOT MATERIALIZED",
-  channelFilterSql = "",
-): string {
-  return `authorized_channels AS ${materialized} (
+function authorizedChannelsForPageCte(view: ChannelCatalogPageView): string {
+  const searchColumn = view === "search" ? "LOWER(c.name) AS name_key_search," : "";
+  return `authorized_channels AS MATERIALIZED (
+  SELECT c.channel_id,c.space_id,${searchColumn}
+    GREATEST(c.updated_at,COALESCE(c.activity_at,c.updated_at)) AS activity_at
+  FROM data.channels c
+  CROSS JOIN catalog_input input
+  CROSS JOIN principal_context context
+  WHERE c.space_id=input.space_id ${pageChannelFilterSql(view)} AND ${AUTHORIZED_CHANNEL_PREDICATE}
+)`;
+}
+
+/**
+ * Narrow authorized Channel IDs for `channel_catalog_counts`: no `data.spaces`
+ * join, no `metadata_json` / `LOWER(c.name)`, and no intermediate tuplestore.
+ */
+const AUTHORIZED_CHANNELS_FOR_COUNTS_CTE = `authorized_channels AS (
+  SELECT c.channel_id,c.space_id
+  FROM data.channels c
+  CROSS JOIN catalog_input input
+  CROSS JOIN principal_context context
+  WHERE c.space_id=input.space_id AND ${AUTHORIZED_CHANNEL_PREDICATE}
+)`;
+
+/**
+ * Resolve and attention read only targeted Channels, so leaving the CTE
+ * unmaterialized lets PostgreSQL reach those rows by the Channel primary key.
+ */
+const RESOLVE_AUTHORIZED_CHANNELS_CTE = `authorized_channels AS NOT MATERIALIZED (
   SELECT c.channel_id,c.space_id,c.name,c.mode,
     c.metadata_json,c.version,c.created_at,c.updated_at,LOWER(c.name) AS name_key_search,
     GREATEST(c.updated_at,COALESCE(c.activity_at,c.updated_at)) AS activity_at,
@@ -391,9 +404,8 @@ function authorizedChannelsCte(
   JOIN data.spaces s ON s.space_id=c.space_id
   CROSS JOIN catalog_input input
   CROSS JOIN principal_context context
-  WHERE c.space_id=input.space_id ${channelFilterSql} AND context.authorized AND ${AUTHORIZED_CHANNEL_PREDICATE}
+  WHERE c.space_id=input.space_id AND ${AUTHORIZED_CHANNEL_PREDICATE}
 )`;
-}
 
 function pageChannelFilterSql(view: ChannelCatalogPageView): string {
   if (view === "intake") return "AND c.metadata_json->>'intakeOf' IS NOT NULL";
@@ -402,41 +414,6 @@ function pageChannelFilterSql(view: ChannelCatalogPageView): string {
   }
   return "AND (input.search_query='' OR LOWER(c.name) LIKE '%'||input.search_query||'%')";
 }
-
-const AUTHORIZED_CHANNELS_CTE = authorizedChannelsCte("MATERIALIZED");
-const RESOLVE_AUTHORIZED_CHANNELS_CTE = authorizedChannelsCte("NOT MATERIALIZED");
-
-/* The newest message rides every catalog row so chat lists render its preview
-   from the same read that ranks the row; a list that only learns previews from
-   live pushes shows "No messages yet" (or an old preview beside a newer time)
-   for every conversation that stayed quiet since the page loaded. */
-const HEAD_MESSAGE_COLUMNS = `message.message_id,message.timeline_sequence,message.sent_at,
-  message.author_kind,message.author_id,message.recalled_at,
-  ${messagePreviewColumnsSql("message")}`;
-const HEAD_MESSAGE_FIELDS = `
-  COALESCE((SELECT counter.content_revision FROM data.channel_content_counters counter
-    WHERE counter.space_id=channel.space_id AND counter.channel_id=channel.channel_id),0)
-    AS content_revision,
-  preview.message_id AS head_message_id,preview.sent_at AS head_sent_at,
-  preview.author_kind AS head_author_kind,preview.author_id AS head_author_id,
-  preview.recalled_at AS head_recalled_at,preview.preview_json AS head_preview_json,
-  preview.payload_bundle_base64 AS head_payload_bundle_base64,
-  preview.legacy_body AS head_legacy_body,`;
-
-/* The newest message that holds the principal's attention rides the row too,
-   read by its sequence on the timeline index, only for a row that has one. */
-const WAITING_MESSAGE_FIELDS = `
-  waiting.message_id AS waiting_message_id,waiting.sent_at AS waiting_sent_at,
-  waiting.author_kind AS waiting_author_kind,waiting.author_id AS waiting_author_id,
-  waiting.recalled_at AS waiting_recalled_at,waiting.preview_json AS waiting_preview_json,
-  waiting.payload_bundle_base64 AS waiting_payload_bundle_base64,
-  waiting.legacy_body AS waiting_legacy_body,`;
-const WAITING_MESSAGE_JOIN = `LEFT JOIN LATERAL (
-  SELECT ${HEAD_MESSAGE_COLUMNS} FROM data.messages message
-  WHERE message.space_id=channel.space_id AND message.channel_id=channel.channel_id
-    AND message.timeline_sequence=attention.last_attention_sequence
-    AND message.deleted_at IS NULL LIMIT 1
-) waiting ON TRUE`;
 
 /* Messages nobody needs to read: activity entries (docs/design/conversation-activity.md
    §3.2), instructions to one Agent Instance, and the switch receipt an older Hub
@@ -451,6 +428,89 @@ const NOT_FOR_PREVIEW_KINDS = [...AGENT_INSTRUCTION_MESSAGE_KINDS, "xmatrix.syst
 const notNornAskSql = (alias: string): string => `${alias}.message_id NOT LIKE '${NORN_ASK_MESSAGE_PREFIX}%'
         AND ${alias}.message_id NOT LIKE 'norn-end:${NORN_ASK_MESSAGE_PREFIX}%'`;
 
+/* The newest message rides every catalog row so chat lists render its preview
+   from the same read that ranks the row; a list that only learns previews from
+   live pushes shows "No messages yet" (or an old preview beside a newer time)
+   for every conversation that stayed quiet since the page loaded. */
+const HEAD_MESSAGE_COLUMNS = `message.message_id,message.message_kind,message.timeline_sequence,message.sent_at,
+  message.author_kind,message.author_id,message.recalled_at,
+  ${messagePreviewColumnsSql("message")}`;
+const HEAD_IS_PREVIEW_SQL = `(head.message_id IS NOT NULL AND head.message_kind NOT IN (${NOT_FOR_PREVIEW_KINDS})
+  AND ${notNornAskSql("head")})`;
+const PREVIEW_FALLBACK_JOIN = `LEFT JOIN LATERAL (
+  SELECT ${HEAD_MESSAGE_COLUMNS} FROM data.messages message
+  WHERE message.space_id=channel.space_id AND message.channel_id=channel.channel_id
+    AND message.deleted_at IS NULL AND message.message_kind NOT IN (${NOT_FOR_PREVIEW_KINDS})
+    AND ${notNornAskSql("message")}
+  ORDER BY message.timeline_sequence DESC LIMIT 1
+) preview_fallback ON head.message_id IS NOT NULL AND NOT ${HEAD_IS_PREVIEW_SQL}`;
+const HEAD_MESSAGE_FIELDS = `
+  COALESCE((SELECT counter.content_revision FROM data.channel_content_counters counter
+    WHERE counter.space_id=channel.space_id AND counter.channel_id=channel.channel_id),0)
+    AS content_revision,
+  CASE WHEN ${HEAD_IS_PREVIEW_SQL} THEN head.message_id ELSE preview_fallback.message_id END AS head_message_id,
+  CASE WHEN ${HEAD_IS_PREVIEW_SQL} THEN head.sent_at ELSE preview_fallback.sent_at END AS head_sent_at,
+  CASE WHEN ${HEAD_IS_PREVIEW_SQL} THEN head.author_kind ELSE preview_fallback.author_kind END AS head_author_kind,
+  CASE WHEN ${HEAD_IS_PREVIEW_SQL} THEN head.author_id ELSE preview_fallback.author_id END AS head_author_id,
+  CASE WHEN ${HEAD_IS_PREVIEW_SQL} THEN head.recalled_at ELSE preview_fallback.recalled_at END AS head_recalled_at,
+  CASE WHEN ${HEAD_IS_PREVIEW_SQL} THEN head.preview_json ELSE preview_fallback.preview_json END AS head_preview_json,
+  CASE WHEN ${HEAD_IS_PREVIEW_SQL} THEN head.payload_bundle_base64 ELSE preview_fallback.payload_bundle_base64 END AS head_payload_bundle_base64,
+  CASE WHEN ${HEAD_IS_PREVIEW_SQL} THEN head.legacy_body ELSE preview_fallback.legacy_body END AS head_legacy_body,`;
+
+/* The newest message that holds the principal's attention rides the row too,
+   read by its sequence on the timeline index, only for a row that has one. */
+const WAITING_MESSAGE_FIELDS = `
+  waiting.message_id AS waiting_message_id,waiting.sent_at AS waiting_sent_at,
+  waiting.author_kind AS waiting_author_kind,waiting.author_id AS waiting_author_id,
+  waiting.recalled_at AS waiting_recalled_at,waiting.preview_json AS waiting_preview_json,
+  waiting.payload_bundle_base64 AS waiting_payload_bundle_base64,
+  waiting.legacy_body AS waiting_legacy_body,`;
+const WAITING_MESSAGE_JOIN = `LEFT JOIN LATERAL (
+  SELECT ${HEAD_MESSAGE_COLUMNS} FROM data.messages message
+  WHERE message.space_id=channel.space_id AND message.channel_id=channel.channel_id
+    AND message.timeline_sequence=attention.last_attention_sequence
+    AND message.deleted_at IS NULL LIMIT 1
+) waiting ON attention.last_attention_sequence IS NOT NULL`;
+
+/**
+ * Single-row array of Channel IDs currently holding the principal's attention
+ * in the Space: declared waits via the partial `awaiting_response` index, plus
+ * unread mentions/replies/broadcasts via an index-only `MAX(timeline_sequence)`
+ * group scan on `message_attention_subject_idx`. Keeping the result as one
+ * scalar array lets callers test `channel_id = ANY((SELECT channel_ids FROM attended))`
+ * in memory without per-Channel `message_attention` probes or a join that
+ * PostgreSQL could nested-loop across thousands of Channels.
+ */
+function attendedChannelsCte(subjectIdSql: string): string {
+  return `attended AS MATERIALIZED (
+  SELECT COALESCE(ARRAY_AGG(channel_id), ARRAY[]::text[]) AS channel_ids
+  FROM (
+    SELECT DISTINCT attention.channel_id
+    FROM catalog_input input
+    CROSS JOIN principal_context context
+    JOIN data.message_attention attention
+      ON attention.space_id=input.space_id AND attention.subject_id=${subjectIdSql}
+    WHERE context.authorized AND attention.awaiting_response AND ${declaredWaitStandsSql("attention")}
+    UNION
+    SELECT latest.channel_id
+    FROM (
+      SELECT attention.space_id,attention.subject_id,attention.channel_id,
+        MAX(attention.timeline_sequence) AS max_sequence
+      FROM catalog_input input
+      CROSS JOIN principal_context context
+      JOIN data.message_attention attention
+        ON attention.space_id=input.space_id AND attention.subject_id=${subjectIdSql}
+      WHERE context.authorized
+      GROUP BY attention.space_id,attention.subject_id,attention.channel_id
+    ) latest
+    LEFT JOIN data.delivery_cursors cursor_row
+      ON cursor_row.space_id=latest.space_id AND cursor_row.subject_id=latest.subject_id
+        AND cursor_row.channel_id=latest.channel_id
+    WHERE latest.max_sequence>COALESCE(cursor_row.acknowledged_sequence,0)
+  ) waiting
+)`;
+}
+
 /**
  * How far the principal has read a conversation. Activity entries after the
  * cursor need no reading (docs/design/conversation-activity.md §3.2), so a
@@ -460,13 +520,15 @@ const notNornAskSql = (alias: string): string => `${alias}.message_id NOT LIKE '
  * anyone's behalf.
  */
 function effectiveReadSequenceSql(head: string): string {
-  return `COALESCE((
+  return `CASE WHEN ${head}<=COALESCE(cursor_row.acknowledged_sequence,0)
+    THEN COALESCE(cursor_row.acknowledged_sequence,0)
+    ELSE COALESCE((
       SELECT MIN(unread.timeline_sequence)-1 FROM data.messages unread
       WHERE unread.space_id=channel.space_id AND unread.channel_id=channel.channel_id
         AND unread.deleted_at IS NULL
         AND unread.timeline_sequence>COALESCE(cursor_row.acknowledged_sequence,0)
         AND unread.message_kind NOT IN (${NOT_FOR_READING_KINDS}) AND ${notNornAskSql("unread")}
-    ),GREATEST(${head},COALESCE(cursor_row.acknowledged_sequence,0)))`;
+    ),${head}) END`;
 }
 
 /** Whether anything after the principal's cursor needs reading. */
@@ -476,7 +538,8 @@ const UNREAD_MESSAGE_EXISTS_SQL = `EXISTS (SELECT 1 FROM data.messages message
         AND message.timeline_sequence>COALESCE(cursor_row.acknowledged_sequence,0)
         AND message.message_kind NOT IN (${NOT_FOR_READING_KINDS}) AND ${notNornAskSql("message")})`;
 
-function catalogIndexCtes(filter: ChannelCatalogPageFilter): string {
+function catalogIndexCtes(filter: ChannelCatalogPageFilter, view: ChannelCatalogPageView): string {
+  const searchColumn = view === "search" ? ",channel.name_key_search" : "";
   const pinsCte = `, pins AS MATERIALIZED (
     SELECT pin_value.channel_id,pin_value.ordinality::int AS pin_rank
     FROM data.user_space_channel_view_preferences preference
@@ -490,34 +553,27 @@ function catalogIndexCtes(filter: ChannelCatalogPageFilter): string {
     // View predicates already ran in authorized_channels; avoid a second
     // full-width materialization and skip delivery_cursors until page_rows.
     return `${pinsCte}, catalog_index AS (
-    SELECT channel.channel_id,channel.activity_at,channel.name_key_search,pin.pin_rank
+    SELECT channel.channel_id,channel.activity_at${searchColumn},pin.pin_rank
     FROM authorized_channels channel
     LEFT JOIN pins pin ON pin.channel_id=channel.channel_id
   )`;
   }
-  const hasUnread = UNREAD_MESSAGE_EXISTS_SQL;
-  const attentionCount = `CASE WHEN EXISTS (
-      SELECT 1 FROM data.message_attention attention
-      WHERE attention.space_id=channel.space_id AND attention.channel_id=channel.channel_id
-        AND attention.subject_id=input.principal_kind||':'||input.principal_id
-        AND (${declaredWaitStandsSql("attention")} OR attention.timeline_sequence>COALESCE(cursor_row.acknowledged_sequence,0))
-    ) THEN 1 ELSE 0 END`;
-  return `${pinsCte}, catalog_index AS MATERIALIZED (
-    SELECT channel.channel_id,channel.activity_at,channel.name_key_search,pin.pin_rank,
-      ${hasUnread} AS has_unread,
-      ${attentionCount} AS attention_count
+  return `${pinsCte}, ${attendedChannelsCte("input.principal_kind||':'||input.principal_id")}, catalog_index AS MATERIALIZED (
+    SELECT channel.channel_id,channel.activity_at${searchColumn},pin.pin_rank,
+      (channel.channel_id = ANY(attended.channel_ids) OR ${UNREAD_MESSAGE_EXISTS_SQL}) AS has_unread_or_attention
     FROM authorized_channels channel
     CROSS JOIN catalog_input input
+    CROSS JOIN attended
     LEFT JOIN pins pin ON pin.channel_id=channel.channel_id
     LEFT JOIN data.delivery_cursors cursor_row
-      ON cursor_row.space_id=channel.space_id AND cursor_row.channel_id=channel.channel_id
+      ON cursor_row.space_id=input.space_id AND cursor_row.channel_id=channel.channel_id
         AND cursor_row.subject_id=input.principal_kind||':'||input.principal_id
   )`;
 }
 
 function filterSql(filter: ChannelCatalogPageFilter): string {
   if (filter === "unread") {
-    return "(has_unread OR attention_count>0)";
+    return "has_unread_or_attention";
   }
   return "TRUE";
 }
@@ -617,15 +673,15 @@ export class PostgresChannelCatalogRepository {
           AND channel_id>(SELECT cursor_channel_id FROM catalog_input))
       )` : "";
       const envelopes = input.countsOnly ? [] : await transaction.query<CatalogPageEnvelope>({
-        name: `channel_catalog_page_${input.view}_${input.filter}_v16`,
-        text: `WITH RECURSIVE catalog_input AS (
+        name: `channel_catalog_page_${input.view}_${input.filter}_v17`,
+        text: `WITH catalog_input AS (
           SELECT $1::text AS space_id,$2::text AS principal_id,$3::text AS principal_kind,
             $4::text AS search_query,
             $5::integer AS cursor_sort_group,$6::integer AS cursor_pin_rank,
             $7::timestamptz AS cursor_activity_at,$8::text AS cursor_channel_id,
             $9::integer AS page_limit
-        ), ${PRINCIPAL_CONTEXT_CTE}, ${authorizedChannelsCte("MATERIALIZED", pageChannelFilterSql(input.view))}
-        ${catalogIndexCtes(input.filter)}, candidates AS (
+        ), ${PRINCIPAL_CONTEXT_CTE}, ${authorizedChannelsForPageCte(input.view)}
+        ${catalogIndexCtes(input.filter, input.view)}, candidates AS (
           SELECT v.channel_id,v.activity_at,v.pin_rank,
             ${selected.sortGroup} AS sort_group,COALESCE(v.pin_rank,2147483647) AS pin_sort
           FROM catalog_index v
@@ -638,8 +694,8 @@ export class PostgresChannelCatalogRepository {
           SELECT channel.channel_id,channel.space_id,
             channel.name,channel.mode,channel.metadata_json,
             channel.version,channel.created_at,channel.updated_at,
-            channel.name_key_search,channel.created_by_fallback,
-            GREATEST(channel.activity_at,COALESCE(head.sent_at,channel.activity_at)) AS activity_at,
+            LOWER(channel.name) AS name_key_search,s.owner_user_id AS created_by_fallback,
+            GREATEST(selected.activity_at,COALESCE(head.sent_at,selected.activity_at)) AS activity_at,
             COALESCE(head.timeline_sequence,0) AS history_head_sequence,${HEAD_MESSAGE_FIELDS}
             ${effectiveReadSequenceSql("COALESCE(head.timeline_sequence,0)")} AS read_sequence,
             COALESCE(attention.attention_count,0) AS attention_count,
@@ -658,7 +714,8 @@ export class PostgresChannelCatalogRepository {
             ) ELSE NULL END AS visible_human_ids,
             selected.sort_group,selected.pin_rank,selected.pin_sort
           FROM selected_ids selected
-          JOIN authorized_channels channel ON channel.channel_id=selected.channel_id
+          JOIN data.channels channel ON channel.channel_id=selected.channel_id
+          JOIN data.spaces s ON s.space_id=channel.space_id
           CROSS JOIN catalog_input input
           LEFT JOIN LATERAL (
             SELECT ${HEAD_MESSAGE_COLUMNS} FROM data.messages message
@@ -666,13 +723,7 @@ export class PostgresChannelCatalogRepository {
               AND message.deleted_at IS NULL
             ORDER BY message.timeline_sequence DESC LIMIT 1
           ) head ON TRUE
-          LEFT JOIN LATERAL (
-            SELECT ${HEAD_MESSAGE_COLUMNS} FROM data.messages message
-            WHERE message.space_id=channel.space_id AND message.channel_id=channel.channel_id
-              AND message.deleted_at IS NULL AND message.message_kind NOT IN (${NOT_FOR_PREVIEW_KINDS})
-              AND ${notNornAskSql("message")}
-            ORDER BY message.timeline_sequence DESC LIMIT 1
-          ) preview ON TRUE
+          ${PREVIEW_FALLBACK_JOIN}
           LEFT JOIN data.delivery_cursors cursor_row
             ON cursor_row.space_id=channel.space_id AND cursor_row.channel_id=channel.channel_id
               AND cursor_row.subject_id=input.principal_kind||':'||input.principal_id
@@ -708,33 +759,31 @@ export class PostgresChannelCatalogRepository {
       }
       const statsRows = input.countsOnly || input.includeCounts !== false
         ? await transaction.query<StatsRow>({
-        name: "channel_catalog_counts_v13",
-        // Per-channel index probes, never a join against an aggregate of the
-        // principal's attention: PostgreSQL estimates both sides at a handful of
-        // rows and nested-loops them, which for a Space of thousands of
-        // channels compares every channel with every attended one.
+        name: "channel_catalog_counts_v14",
+        // Pre-resolve the principal's attended Channel IDs into one scalar array
+        // (never a join against an attention aggregate that PostgreSQL could
+        // nested-loop across thousands of Channels) and short-circuit unread
+        // message probes when a Channel is already attended.
         text: `WITH catalog_input AS (
             SELECT $1::text AS space_id,$2::text AS principal_id,$3::text AS principal_kind,
               $3::text||':'||$2::text AS subject_id
-          ), ${PRINCIPAL_CONTEXT_CTE}, ${AUTHORIZED_CHANNELS_CTE}, facts AS MATERIALIZED (
-            SELECT ${UNREAD_MESSAGE_EXISTS_SQL} AS has_unread,
-              (EXISTS (SELECT 1 FROM data.message_attention attention
-                WHERE attention.space_id=channel.space_id AND attention.subject_id=input.subject_id
-                  AND attention.channel_id=channel.channel_id
-                  AND attention.timeline_sequence>COALESCE(cursor_row.acknowledged_sequence,0))
-              OR EXISTS (SELECT 1 FROM data.message_attention attention
-                WHERE attention.space_id=channel.space_id AND attention.subject_id=input.subject_id
-                  AND attention.channel_id=channel.channel_id
-                  AND ${declaredWaitStandsSql("attention")})) AS has_attention
-            FROM authorized_channels channel CROSS JOIN catalog_input input
-            LEFT JOIN data.delivery_cursors cursor_row
-              ON cursor_row.space_id=channel.space_id AND cursor_row.subject_id=input.subject_id
-                AND cursor_row.channel_id=channel.channel_id
-          ), counts AS (SELECT
+          ), ${PRINCIPAL_CONTEXT_CTE}, ${AUTHORIZED_CHANNELS_FOR_COUNTS_CTE},
+          ${attendedChannelsCte("input.subject_id")},
+          counts AS (SELECT
             COUNT(*) AS active_count,
-            COUNT(*) FILTER (WHERE has_unread OR has_attention) AS unread_count,
-            COUNT(*) FILTER (WHERE has_attention) AS mentions_count
-          FROM facts) SELECT context.authorized AS principal_authorized,
+            COUNT(*) FILTER (WHERE channel.has_attention OR ${UNREAD_MESSAGE_EXISTS_SQL}) AS unread_count,
+            COUNT(*) FILTER (WHERE channel.has_attention) AS mentions_count
+          FROM (
+            SELECT authorized.channel_id,authorized.space_id,
+              (authorized.channel_id = ANY(attended.channel_ids)) AS has_attention
+            FROM authorized_channels authorized
+            CROSS JOIN attended
+          ) channel
+          CROSS JOIN catalog_input input
+          LEFT JOIN data.delivery_cursors cursor_row
+            ON cursor_row.space_id=input.space_id AND cursor_row.subject_id=input.subject_id
+              AND cursor_row.channel_id=channel.channel_id
+          ) SELECT context.authorized AS principal_authorized,
             COALESCE((SELECT commit_sequence FROM data.space_control_heads
               WHERE space_id=(SELECT space_id FROM catalog_input) LIMIT 1),0) AS commit_sequence,
             counts.* FROM principal_context context CROSS JOIN counts`,
@@ -787,7 +836,7 @@ export class PostgresChannelCatalogRepository {
     return this.withPlacedReads(
       requestId, "channel-catalog.attention", spaceId, async (transaction) => {
       const envelopes = await transaction.query<CatalogAttentionEnvelope>({
-        name: "channel_catalog_attention_v1",
+        name: "channel_catalog_attention_v2",
         text: `WITH catalog_input AS (
             SELECT $1::text AS space_id,$2::text AS principal_id,$3::text AS principal_kind
           ), ${PRINCIPAL_CONTEXT_CTE}, ${RESOLVE_AUTHORIZED_CHANNELS_CTE},
@@ -855,7 +904,7 @@ export class PostgresChannelCatalogRepository {
     return this.withPlacedReads(
       requestId, "channel-catalog.resolve", spaceId, async (transaction) => {
       const envelopes = await transaction.query<CatalogResolveEnvelope>({
-        name: "channel_catalog_resolve_v17",
+        name: "channel_catalog_resolve_v18",
         text: `WITH catalog_input AS (
             SELECT $1::text AS space_id,$2::text AS principal_id,$3::text AS principal_kind,
               $4::text[] AS requested_channel_ids,$5::text[] AS route_range_lowers,
@@ -916,13 +965,7 @@ export class PostgresChannelCatalogRepository {
                 AND message.deleted_at IS NULL
               ORDER BY message.timeline_sequence DESC LIMIT 1
             ) head ON TRUE
-            LEFT JOIN LATERAL (
-              SELECT ${HEAD_MESSAGE_COLUMNS} FROM data.messages message
-              WHERE message.space_id=channel.space_id AND message.channel_id=channel.channel_id
-                AND message.deleted_at IS NULL AND message.message_kind NOT IN (${NOT_FOR_PREVIEW_KINDS})
-              AND ${notNornAskSql("message")}
-              ORDER BY message.timeline_sequence DESC LIMIT 1
-            ) preview ON TRUE
+            ${PREVIEW_FALLBACK_JOIN}
             LEFT JOIN data.delivery_cursors cursor_row
               ON cursor_row.space_id=channel.space_id AND cursor_row.channel_id=channel.channel_id
                 AND cursor_row.subject_id=input.principal_kind||':'||input.principal_id

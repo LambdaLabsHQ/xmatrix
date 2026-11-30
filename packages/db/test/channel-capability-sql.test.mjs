@@ -6,6 +6,8 @@ import { parse } from "libpg-query";
 
 import {
   CHANNEL_CAPABILITY_POLICIES,
+  catalogPrincipalContextCte,
+  catalogReadChannelPredicateFromContext,
   channelCapabilityCte,
   channelCapabilityPredicate,
   requireChannelCapability,
@@ -40,6 +42,14 @@ test("all Channel capability SQL variants parse with PostgreSQL", async () => {
     } }, { capability, channelId: "channel", spaceId: "space",
       principal: { kind: "user", id: "owner" }, error: (value) => new Error(value.message) });
   }
+  await checkSql(`WITH catalog_input AS (SELECT $1::text AS space_id,
+    $2::text AS principal_id,$3::text AS principal_kind),
+    ${catalogPrincipalContextCte("catalog_input")}
+    SELECT c.channel_id FROM data.channels c CROSS JOIN catalog_input input
+    CROSS JOIN principal_context context
+    WHERE c.space_id=input.space_id AND ${catalogReadChannelPredicateFromContext({
+      channelAlias: "c", principalKindSql: "input.principal_kind", principalIdSql: "input.principal_id",
+    })}`, "catalog_read: context-backed predicate");
 });
 
 test("catalog query variants parse after their SQL fragments are assembled", async () => {
@@ -57,7 +67,7 @@ test("catalog query variants parse after their SQL fragments are assembled", asy
     if (query.name.startsWith("channel_catalog_resolve_")) return [{
       principal_authorized: true, resolved_rows: [],
     }];
-    if (query.name === "channel_catalog_attention_v1") return [{
+    if (query.name === "channel_catalog_attention_v2") return [{
       principal_authorized: true, attention_rows: [],
     }];
     if (query.name === "space_placement_resolve_v1") return [activePlacementRow("space", { planClass: "test" })];
@@ -70,7 +80,7 @@ test("catalog query variants parse after their SQL fragments are assembled", asy
   const catalog = new PostgresChannelCatalogRepository(database, true);
   for (const principal of [{ kind: "user", id: "owner" }, { kind: "agent", id: "agent" }]) {
     const base = { requestId: "catalog", spaceId: "space", principal };
-    for (const view of ["tree", "flat", "archive", "direct", "search"]) {
+    for (const view of ["flat", "intake", "search"]) {
       for (const filter of ["all", "unread"]) {
         for (const cursor of [undefined, { sortGroup: 1, pinRank: 0, channelId: "channel",
           ownActivityAt: "2026-09-15T00:00:00Z", subtreeActivityAt: "2026-09-15T00:00:00Z" }]) {
@@ -78,7 +88,7 @@ test("catalog query variants parse after their SQL fragments are assembled", asy
         }
       }
     }
-    await catalog.page({ ...base, view: "tree", filter: "all", scopeChannelId: "channel", limit: 10 });
+    await catalog.page({ ...base, view: "flat", filter: "all", limit: 10, countsOnly: true });
     await catalog.resolve({ ...base, channelIds: ["channel"] });
     await catalog.resolve({ ...base, channelIds: [], routeToken: "c72dq68erek" });
     await catalog.attention(base);
@@ -90,7 +100,7 @@ test("catalog query variants parse after their SQL fragments are assembled", asy
   assert.ok([...checked].some((name) => name.startsWith("channel_catalog_page_")));
   assert.ok([...checked].some((name) => name.startsWith("channel_catalog_counts_")));
   assert.ok([...checked].some((name) => name.startsWith("channel_catalog_resolve_")));
-  assert.ok(checked.has("channel_catalog_attention_v1"));
+  assert.ok(checked.has("channel_catalog_attention_v2"));
   assert.ok(checked.has("channel_list_v10"));
 });
 
