@@ -68,6 +68,10 @@ public final class NativeBridge {
           openExternal(payload.optString("url", ""));
           value = JSONObject.NULL;
           break;
+        case "openConnect":
+          openConnect(payload.optString("url", ""));
+          value = JSONObject.NULL;
+          break;
         default:
           return failure("Unsupported native bridge method: " + method);
       }
@@ -217,6 +221,19 @@ public final class NativeBridge {
     NotificationManager manager = (NotificationManager) activity.getSystemService(Context.NOTIFICATION_SERVICE);
     manager.notify((int) System.currentTimeMillis(), builder.build());
     return true;
+  }
+
+  /**
+   * A connect's authorization page: in the provider's own app when it has one,
+   * otherwise in a browser tab over the app. Either way the grant comes back
+   * through `xmatrix://connect/oauth`.
+   */
+  private void openConnect(String value) {
+    Uri uri = Uri.parse(value == null ? "" : value.trim());
+    if (!AppConfiguration.isConnectAuthorizationPage(uri)) {
+      throw new IllegalArgumentException("Not an authorization page");
+    }
+    activity.runOnUiThread(() -> activity.openConnect(uri));
   }
 
   private void openExternal(String value) {

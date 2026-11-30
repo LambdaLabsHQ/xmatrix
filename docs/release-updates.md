@@ -1,5 +1,20 @@
 # Release Updates
 
+## Unreleased: connecting an app from the iPhone or Android app opens the provider's own app and returns to xMatrix
+
+A one-click connect started in the iOS or Android app sent the provider's
+sign-in to the browser and then finished, and stayed, on the web, where the
+person was not signed in. The mobile apps now open the authorization page in
+the provider's own app when it is installed and claims that page (a universal
+link on iOS, an app that is not a browser on Android 11+); otherwise iOS shows
+it in the system sign-in sheet, which shares the browser's sign-ins, and
+Android in a browser tab over the app. Either way the grant comes back through
+`xmatrix://connect/oauth` and the app finishes the connection with its own
+sign-in. Whether a provider's app opens is the provider's choice: X's App Store
+app excludes `/i/oauth2/*` from its universal links, so connecting X signs in
+in the sheet. Older mobile builds keep the previous behavior. Web, iOS and
+Android; the Hub is unchanged. Recovery is a CI-validated beta reverting this change.
+
 ## Unreleased: eight more actions read their progress from the request itself
 
 The page setting toggle and delete dialog, the Overview's request, waiting and problem rows, the channel transfer queue, the GitHub account list and the machine setup approval each kept a hand-advanced flag and error beside the request they described. Each now reads pending, failure and result from a `useMutation` (fourth batch). No behaviour change is intended. Web only; no schema migration. Recovery is a CI-validated beta reverting this change.

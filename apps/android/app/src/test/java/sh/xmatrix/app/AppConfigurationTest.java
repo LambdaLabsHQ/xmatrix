@@ -119,13 +119,36 @@ public final class AppConfigurationTest {
       { "xmatrix", "channel", "/../../login", null },
       { "xmatrix", "channel", "/a'+alert(1)+'", null },
       { "xmatrix", "channel", "", null },
-      { "xmatrix", "connect", "/oauth", "state=s&code=c" },
+      { "xmatrix", "connect", "/oauth", "code=c" },
+      { "xmatrix", "connect", "/oauth", "state=a&state=b" },
+      { "xmatrix", "connect", "/oauth", "state=a'b" },
+      { "xmatrix", "connect", "/other", "state=s" },
       { "xmatrix", "other", "/", "next=https://evil.example" },
     };
     for (String[] link : plainOpens) {
       assertEquals(String.join(" ", String.valueOf(link[0]), String.valueOf(link[1]), String.valueOf(link[2])),
         null, AppConfiguration.entryLink(web, link[0], link[1], link[2], link[3]));
     }
+  }
+
+  @Test
+  public void aConnectReturnsToThePageThatFinishesItWithOnlyWhatTheHubSends() {
+    assertEquals("https://xmatrix.sh/connect/oauth?state=s%2Bt&code=a+b&teamId=T1",
+      AppConfiguration.entryLink("xmatrix.sh", "xmatrix", "connect", "/oauth", "code=a+b&other=x&teamId=T1&state=s%2Bt"));
+    assertEquals("https://beta.xmatrix.sh/connect/oauth?state=s",
+      AppConfiguration.entryLink("beta.xmatrix.sh", "xmatrix", "connect", "/oauth", "state=s"));
+  }
+
+  @Test
+  public void aConnectOpensOnlyAProvidersHttpsPage() {
+    assertTrue(AppConfiguration.isConnectAuthorizationPage("https", "x.com", -1, null, false));
+    assertTrue(AppConfiguration.isConnectAuthorizationPage("https", "x.com", 443, null, false));
+    assertFalse(AppConfiguration.isConnectAuthorizationPage("http", "x.com", -1, null, false));
+    assertFalse(AppConfiguration.isConnectAuthorizationPage("https", "x.com", 8443, null, false));
+    assertFalse(AppConfiguration.isConnectAuthorizationPage("https", "x.com", -1, "user", false));
+    assertFalse(AppConfiguration.isConnectAuthorizationPage("xmatrix", "connect", -1, null, false));
+    assertFalse(AppConfiguration.isConnectAuthorizationPage("https", "xmatrix.sh", -1, null, true));
+    assertFalse(AppConfiguration.isConnectAuthorizationPage("https", "", -1, null, false));
   }
 
   @Test
