@@ -296,6 +296,28 @@ async function effectiveBackground(locator: import("@playwright/test").Locator) 
   });
 }
 
+async function expectSeamlessSearchSurface(
+  panel: import("@playwright/test").Locator,
+  results: import("@playwright/test").Locator,
+  surface: import("@playwright/test").Locator,
+) {
+  const [panelStyle, resultsStyle, panelBg, surfaceBg] = await Promise.all([
+    panel.evaluate((node) => {
+      const s = getComputedStyle(node);
+      return [s.position, s.backdropFilter, s.backgroundColor, s.backgroundImage, s.borderBottomWidth, s.boxShadow];
+    }),
+    results.evaluate((node) => {
+      const s = getComputedStyle(node);
+      return [s.borderTopWidth, s.borderBottomWidth, s.boxShadow];
+    }),
+    effectiveBackground(panel),
+    effectiveBackground(surface),
+  ]);
+  expect(panelStyle).toEqual(["static", "none", "rgba(0, 0, 0, 0)", "none", "0px", "none"]);
+  expect(panelBg).toBe(surfaceBg);
+  expect(resultsStyle).toEqual(["0px", "0px", "none"]);
+}
+
 test("search opens an in-flow space matching the content background and pushes content down", async ({ page }) => {
   await installWorkspaceStubs(page, { spaces: [E2E_SPACE], channels: [E2E_CHANNEL, RELEASE] });
   await stubMessageSearch(page);
@@ -313,7 +335,7 @@ test("search opens an in-flow space matching the content background and pushes c
     // Closing after the delayed response must work too, rather than passing
     // only when the click beats the rerank request.
     await expect.poll(async () => (await fixtureRequests(page, "search-rerank")).length).toBeGreaterThan(reranks);
-    const [panelBox, field, close, contentAfter, glyph, rowIcon, inputBox, rowText, panelBg, surfaceBg] = await Promise.all([
+    const [panelBox, field, close, contentAfter, glyph, rowIcon, inputBox, rowText] = await Promise.all([
       panel.boundingBox(),
       page.locator(".app-search-panel-field").boundingBox(),
       panel.getByRole("button", { name: "Close search" }).boundingBox(),
@@ -322,24 +344,13 @@ test("search opens an in-flow space matching the content background and pushes c
       page.locator(".app-search-panel-row > svg").first().boundingBox(),
       page.locator("[data-workspace-search-input]").boundingBox(),
       page.locator(".app-search-panel-row > span").first().boundingBox(),
-      effectiveBackground(panel),
-      effectiveBackground(target.surface),
     ]);
     // Input stays in the top bar where the search button was.
     expect(field!.y + field!.height / 2).toBeCloseTo(control.y + control.height / 2, 0);
     expect(centre(close!)).toBeCloseTo(centre(control), 0);
     await expect(page.locator("[data-search-anchor]").filter({ visible: true })).toHaveCount(0);
     // Transparent in-flow surface matching the content background: zero glass, line, gradient, or shadow.
-    const results = page.locator(".app-search-panel-results");
-    expect(await panel.evaluate((node) => {
-      const s = getComputedStyle(node);
-      return [s.position, s.backdropFilter, s.backgroundColor, s.backgroundImage, s.borderBottomWidth, s.boxShadow];
-    })).toEqual(["static", "none", "rgba(0, 0, 0, 0)", "none", "0px", "none"]);
-    expect(panelBg).toBe(surfaceBg);
-    expect(await results.evaluate((node) => {
-      const s = getComputedStyle(node);
-      return [s.borderTopWidth, s.borderBottomWidth, s.boxShadow];
-    })).toEqual(["0px", "0px", "none"]);
+    await expectSeamlessSearchSurface(panel, page.locator(".app-search-panel-results"), target.surface);
     // Leading glyph and input text align with result icons and titles.
     expect(glyph!.x).toBeCloseTo(rowIcon!.x, 0);
     expect(inputBox!.x).toBeCloseTo(rowText!.x, 0);
@@ -374,15 +385,13 @@ test.describe("on a phone", () => {
     const results = page.locator(".app-search-panel-results");
     // Wait for the 200ms wood-sign collapse transition to settle.
     await expect.poll(async () => (await woodSign.boundingBox())!.width).toBeCloseTo(52, 0);
-    const [box, fieldBox, close, inputBox, signAfter, rowAfter, panelBg, listBg] = await Promise.all([
+    const [box, fieldBox, close, inputBox, signAfter, rowAfter] = await Promise.all([
       panel.boundingBox(),
       field.boundingBox(),
       panel.getByRole("button", { name: "Close search" }).boundingBox(),
       input.boundingBox(),
       woodSign.boundingBox(),
       firstRow.boundingBox(),
-      effectiveBackground(panel),
-      effectiveBackground(listPane),
     ]);
     const viewport = page.viewportSize()!;
     const centreX = (b: { x: number; width: number }) => b.x + b.width / 2;
@@ -397,15 +406,7 @@ test.describe("on a phone", () => {
     // Transparent surface inheriting the list's exact background, zero lines or shadows.
     expect(box!.x).toBeCloseTo(0, 0);
     expect(box!.width).toBeCloseTo(viewport.width, 0);
-    expect(await panel.evaluate((node) => {
-      const s = getComputedStyle(node);
-      return [s.position, s.backdropFilter, s.backgroundColor, s.backgroundImage, s.borderBottomWidth, s.boxShadow];
-    })).toEqual(["static", "none", "rgba(0, 0, 0, 0)", "none", "0px", "none"]);
-    expect(panelBg).toBe(listBg);
-    expect(await results.evaluate((node) => {
-      const s = getComputedStyle(node);
-      return [s.borderTopWidth, s.borderBottomWidth, s.boxShadow];
-    })).toEqual(["0px", "0px", "none"]);
+    await expectSeamlessSearchSurface(panel, results, listPane);
     // The close button lands where the top bar's search button was.
     expect(centreX(close!)).toBeCloseTo(centreX(control), 0);
     expect(await input.evaluate((node) => getComputedStyle(node).fontSize)).toBe("16px");
