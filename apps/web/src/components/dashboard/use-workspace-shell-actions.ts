@@ -147,7 +147,6 @@ import {
   isThreadChannel,
   isTimelineNearBottom,
   isValidChannelMessage,
-  latestSequence,
   localWorkspacesForDesktop,
   metadataString,
   nativeNotificationEventMessageId,
@@ -402,8 +401,8 @@ export function useWorkspaceShellActions(s: WorkspaceShellState) {
     if (!s.historyRenderAuthorized || !s.selectedChannelId || s.historyCacheRevision < 0 || !s.channels) {
       return new Map<string, ChannelHistoryCacheEntry>();
     }
-    return new Map(s.historyCacheRef.current);
-  }, [s.channels, s.historyCacheRef, s.historyCacheRevision, s.historyRenderAuthorized, s.selectedChannelId]);
+    return new Map(s.historyBook.channelIds().map((id) => [id, s.historyBook.get(id)!]));
+  }, [s.channels, s.historyBook, s.historyCacheRevision, s.historyRenderAuthorized, s.selectedChannelId]);
 
   const renderableOutgoingMessages = useMemo(() => {
     const authorizedById = new Map(s.renderableHistory.map((message) => [message.messageId, message]));
@@ -777,9 +776,6 @@ export function useWorkspaceShellActions(s: WorkspaceShellState) {
     timeline.length, s.messagesEndRef, s.pendingMessageJumpRef, setBrowserHash, s.previousTimelineLengthRef, s.pendingChannelScrollRef, s.lastTimelineScrollTargetRef, s.timelinePinnedToBottomRef, s.timelineScrollRef, s.historyRefreshInFlightRef, s.timelineBottomStickUntilRef, s.timelineScrollTopRef,
   ]);
 
-  useEffect(() => {
-    s.latestHistorySequenceRef.current = latestSequence(s.history);
-  }, [s.history, s.latestHistorySequenceRef]);
 
 
   const liveTraceActivity = useStableCallback((target: AgentTraceTarget) => {
@@ -1410,7 +1406,7 @@ export function useWorkspaceShellActions(s: WorkspaceShellState) {
     const nextPath = `${channelAppPath(channel, navigationSpaces)}${messageId ? `#message:${messageId}` : ""}`;
     const commitNavigation = () => {
       const hasImmediateHistory = Boolean(
-        s.mobileListFixture?.history[channelId] || s.historyCacheRef.current.has(channelId)
+        s.mobileListFixture?.history[channelId] || s.historyBook.has(channelId)
       );
       setView("messages");
       setMobileChannelDetailsOpen(false);
@@ -1799,7 +1795,7 @@ export function useWorkspaceShellActions(s: WorkspaceShellState) {
     const { clientMessageId, body, metadata } = pending;
     if (s.outgoingMessagesRef.current.some((item) => item.clientMessageId === clientMessageId)) return;
     if ([...s.outboundClientIdsByMessageIdRef.current.values()].includes(clientMessageId)) return;
-    if (s.historyCacheRef.current.get(channelId)?.messages.some((message) => message.messageId === clientMessageId)) return;
+    if (s.historyBook.get(channelId)?.messages.some((message) => message.messageId === clientMessageId)) return;
     const outgoing: OutgoingMessage = { clientMessageId, channelId, body, attachments: [],
       appMentions: parseAppMentions(body, APP_CONNECTORS), ...(metadata ? { metadata } : {}),
       sentAt: new Date().toISOString(), status: "pending" };
@@ -2306,7 +2302,7 @@ export function useWorkspaceShellActions(s: WorkspaceShellState) {
     // is not a navigation or a newly sent message. Requesting a tail landing
     // here races the refreshed rows and pulls a reader away from the message
     // they were reading on both the desktop and mobile surfaces.
-    if (s.historyRef.current.length === 0) setLoadingHistory(true);
+    if (s.historyBook.messages(channelId).length === 0) setLoadingHistory(true);
     try {
       const onlinePage = await fetchChannelHistory(s.token, channelId, {
         limit: INITIAL_HISTORY_LIMIT,
@@ -2321,7 +2317,7 @@ export function useWorkspaceShellActions(s: WorkspaceShellState) {
       if (s.user?.id) authorizeHistoryRender({ userId: s.user.id, channelId, historyRevision: s.historyRevision });
       setHistoryError(null);
     } catch (err) {
-      if (s.historyRef.current.length === 0) setHistoryError(userErrorMessage(err, "Couldn't load messages"));
+      if (s.historyBook.messages(channelId).length === 0) setHistoryError(userErrorMessage(err, "Couldn't load messages"));
     } finally {
       setLoadingHistory(false);
     }
@@ -2373,7 +2369,7 @@ export function useWorkspaceShellActions(s: WorkspaceShellState) {
         channelId,
         seekMessages,
         // Preserve any already-known older flag when merging into a live tail.
-        s.hasOlderMessagesRef.current || nextHasOlderMessages,
+        Boolean(s.historyBook.get(channelId)?.hasOlderMessages) || nextHasOlderMessages,
       );
       setHistoryError(null);
       // Force the jump layout effect to re-run after the seek page lands.

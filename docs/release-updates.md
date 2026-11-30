@@ -1,5 +1,9 @@
 # Release Updates
 
+## Unreleased: the open conversation reads its rows from the history book
+
+The shell held a Channel's history twice: `historyCacheRef` (every Channel) and a hand-synchronised copy of the open conversation (`history`, `historyRef`, `hasOlderMessages`, `hasOlderMessagesRef`, `latestHistorySequenceRef`), with five writers (`rememberChannelHistory`, `commitChannelHistory`, `heldChannelWindow`, `mergeAndRememberChannelHistory`, the remote-history adopt) keeping them in step. It is now one `HistoryBook` (`channel-history-book.ts`): one window per Channel, a write to one never changes another's window, compaction never trims or evicts the window being read, and subscribers hear only real changes. The open conversation's rows and older-page flag are read from it with `useSyncExternalStore`; the copy, its refs and every mirror write are gone, and so are the cache compaction helpers and the hand-bumped cache revision. A history read enters a Channel once per selection (`enteredChannelIdRef`) instead of inferring it from the copy's rows.
+
 ## Unreleased: decompose and functionalize Pages view state and viewport projection (-314 net prod lines)
 
 - Decomposed `apps/web/src/components/pages/pages-view.tsx` (**2,016 → 1,189 lines, −41.0%**) with genuine net production LOC reduction across all files (**−314 net prod lines**, `+980 / −1,294`) and lowered `moduleState` budget (**84 → 83**):
