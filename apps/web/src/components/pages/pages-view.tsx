@@ -763,6 +763,7 @@ export function PagesView({ spaceId, token, selectedPageId, onSelectPage, onOpen
     openingSeq.current = focusSection.seq;
     setCameFrom({ pageId: focusSection.pageId, from: opening.from });
   }, [focusSection]);
+  const paneActive = useAnimationActivity();
   const queryClient = useQueryClient();
   const userId = user?.id ?? null;
   const userName = user?.name || user?.email || "";
@@ -909,7 +910,7 @@ export function PagesView({ spaceId, token, selectedPageId, onSelectPage, onOpen
   const presence = usePresence(session);
   const links = useQuery({
     ...pageLinksQuery(userId, spaceId ?? "", pageId ?? "", token),
-    enabled: Boolean(spaceId && pageId), refetchInterval: 30_000,
+    enabled: Boolean(spaceId && pageId), refetchInterval: paneActive ? 30_000 : false,
   });
   // Discussions this reader just started, shown where they are before the Hub has linked them.
   const [startedLinks, setStartedLinks] = useState<PageLink[]>([]);
@@ -987,7 +988,7 @@ export function PagesView({ spaceId, token, selectedPageId, onSelectPage, onOpen
   // When each section last changed, and by whom where; refreshed as revisions land.
   const awareness = useQuery({
     queryKey: xmatrixQueryKeys.domain({ userId: user?.id ?? "anonymous" }, "page-awareness", [spaceId, pageId]),
-    enabled: Boolean(spaceId && pageId && token), refetchInterval: 30_000,
+    enabled: Boolean(spaceId && pageId && token), refetchInterval: paneActive ? 30_000 : false,
     queryFn: ({ signal }) => pageApi.awareness(spaceId!, pageId!, token, signal),
   });
   // Who changed the page last and when, said by History's button as Google Docs says it by its clock.
@@ -1082,9 +1083,9 @@ export function PagesView({ spaceId, token, selectedPageId, onSelectPage, onOpen
   }, [liveOnPage]);
   const present = useMemo(() => presence.filter(({ state }) => cursorPresence(state) !== null),
     [cursorPresence, presence]);
-  // Ticks each second only while an Agent on the page is thinking, so its time shows.
+  // Ticks each second only while an Agent on the page is thinking and this pane is active.
   const anyoneThinking = present.some(({ state }) => state.user?.kind === "agent" && state.activity === "thinking");
-  const clock = useTicking(anyoneThinking);
+  const clock = useTicking(paneActive && anyoneThinking);
   // An Agent on the page is its face at the right edge, beside its line (§3.2): the conversations
   // they work from, whose Agents a section's heading does not draw again.
   const atEdge = useMemo(() => [...new Set([

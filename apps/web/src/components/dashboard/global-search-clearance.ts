@@ -42,8 +42,8 @@ export function useGlobalSearchClearance(iconRef: RefObject<HTMLElement | null>)
       const geometry = [icon, ...boxes].map((box) => `${box.left}:${box.top}:${box.right}:${box.bottom}`).join(";");
       if (geometry === lastGeometry && headers.length === measuredHeaders.length &&
         headers.every((header, index) => header === measuredHeaders[index])) return;
-      for (const header of measuredHeaders) if (!headers.includes(header)) resize.unobserve(header);
-      for (const header of headers) if (!measuredHeaders.includes(header)) resize.observe(header);
+      for (const header of measuredHeaders) if (!headers.includes(header)) resize?.unobserve(header);
+      for (const header of headers) if (!measuredHeaders.includes(header)) resize?.observe(header);
       measuredHeaders = headers;
       lastGeometry = geometry;
       if (!icon.width) {
@@ -79,32 +79,60 @@ export function useGlobalSearchClearance(iconRef: RefObject<HTMLElement | null>)
     const schedule = () => {
       if (!frame) frame = window.requestAnimationFrame(update);
     };
-    const resize = new ResizeObserver(schedule);
-    resize.observe(document.body);
-    resize.observe(iconElement);
-    update();
+    const desktopQuery = window.matchMedia?.("(min-width: 768px)");
     const NON_BAND_CONTAINERS = ".app-message-timeline, .ProseMirror, .app-composer, .app-sidebar-pane-body";
-    const mutations = new MutationObserver((records) => {
-      // A message, editor keystroke, composer hint, or sidebar row cannot
-      // add/remove a top-band header; skip subtree scans inside those regions.
-      const containsHeader = (node: Node) => node instanceof Element &&
-        (node.matches(BAND_HEADERS) || node.querySelector(BAND_HEADERS) !== null);
-      for (const record of records) {
-        if (record.target instanceof Element && record.target.closest(NON_BAND_CONTAINERS)) continue;
-        if ([...record.addedNodes, ...record.removedNodes].some(containsHeader)) {
-          schedule();
-          return;
-        }
+    let resize: ResizeObserver | null = null;
+    let mutations: MutationObserver | null = null;
+    let listening = false;
+    const stop = () => {
+      if (frame) {
+        window.cancelAnimationFrame(frame);
+        frame = 0;
       }
-    });
-    mutations.observe(document.body, { childList: true, subtree: true });
-    window.addEventListener("resize", schedule);
-    return () => {
-      if (frame) window.cancelAnimationFrame(frame);
-      resize.disconnect();
-      mutations.disconnect();
-      window.removeEventListener("resize", schedule);
+      resize?.disconnect();
+      resize = null;
+      mutations?.disconnect();
+      mutations = null;
+      if (listening) {
+        window.removeEventListener("resize", schedule);
+        listening = false;
+      }
       clear();
+    };
+    const start = () => {
+      if (listening) return;
+      resize = new ResizeObserver(schedule);
+      resize.observe(document.body);
+      resize.observe(iconElement);
+      update();
+      mutations = new MutationObserver((records) => {
+        // A message, editor keystroke, composer hint, or sidebar row cannot
+        // add/remove a top-band header; skip subtree scans inside those regions.
+        const containsHeader = (node: Node) => node instanceof Element &&
+          (node.matches(BAND_HEADERS) || node.querySelector(BAND_HEADERS) !== null);
+        for (const record of records) {
+          if (record.target instanceof Element && record.target.closest(NON_BAND_CONTAINERS)) continue;
+          if ([...record.addedNodes, ...record.removedNodes].some(containsHeader)) {
+            schedule();
+            return;
+          }
+        }
+      });
+      mutations.observe(document.body, { childList: true, subtree: true });
+      window.addEventListener("resize", schedule);
+      listening = true;
+    };
+    // The global search icon is `hidden md:flex`: skip attaching document-wide
+    // observers on mobile viewports where it is never visible.
+    const syncViewport = () => {
+      if (!desktopQuery || desktopQuery.matches) start();
+      else stop();
+    };
+    syncViewport();
+    desktopQuery?.addEventListener("change", syncViewport);
+    return () => {
+      desktopQuery?.removeEventListener("change", syncViewport);
+      stop();
     };
   }, [iconRef]);
 }

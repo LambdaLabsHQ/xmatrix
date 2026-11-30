@@ -13,7 +13,6 @@ export const RealtimeEventsContext = createContext<RealtimeCollection<ChannelEve
 
 const noSubscription = () => () => {};
 const NO_CHANNELS: LiveChannel[] = [];
-const noChannels = () => NO_CHANNELS;
 const wholeChannel = (channel: LiveChannel | null) => channel;
 
 const unplacedViews = new WeakMap<ChannelSnapshot, LiveChannel>();
@@ -30,20 +29,28 @@ function withoutInstances(channel: ChannelSnapshot): LiveChannel {
 }
 
 function useRealtimeChannelSnapshot<T>(channel: ChannelSnapshot | null, id: string,
-  source: LiveChannelSource | undefined, select: (channel: LiveChannel | null) => T) {
+  source: LiveChannelSource | undefined, select: (channel: LiveChannel | null) => T, active = true) {
   const context = useContext(RealtimeChannelsContext);
   const store = source ?? context;
-  const subscribe = useCallback((notify: () => void) => store?.subscribeKey(id, notify) ?? noSubscription(), [store, id]);
-  const snapshot = useCallback(() => select(store?.get(id) ?? (channel && withoutInstances(channel))),
-    [store, id, channel, select]);
+  const held = useRef<{ has: boolean; value: T }>({ has: false, value: undefined as T });
+  const subscribe = useCallback((notify: () => void) => (
+    active ? (store?.subscribeKey(id, notify) ?? noSubscription()) : noSubscription()
+  ), [active, store, id]);
+  const snapshot = useCallback(() => {
+    if (!active && held.current.has) return held.current.value;
+    const value = select(store?.get(id) ?? (channel && withoutInstances(channel)));
+    held.current = { has: true, value };
+    return value;
+  }, [active, store, id, channel, select]);
   return useSyncExternalStore(subscribe, snapshot, snapshot);
 }
 
 /** A mounted row subscribes to its Channel, including reports that reach it
- * under an Instance id rather than the catalog's member id. */
+ * under an Instance id rather than the catalog's member id. Pass `active = false`
+ * for offscreen panes so background tabs do not re-render while hidden. */
 export function useRealtimeChannel(channel: ChannelSnapshot | null, id = channel?.id ?? "",
-  source?: LiveChannelSource) {
-  return useRealtimeChannelSnapshot(channel, id, source, wholeChannel);
+  source?: LiveChannelSource, active = true) {
+  return useRealtimeChannelSnapshot(channel, id, source, wholeChannel, active);
 }
 
 /** Primitive selections stay stable when unrelated live fields change. */
@@ -219,9 +226,33 @@ export function useRealtimeChannelsSelection<T>(ids: readonly string[],
   return useSyncExternalStore(subscribe, snapshot, snapshot);
 }
 
-/** Every live Channel, Instances included. It changes on every report, so
- * read it only where each report is drawn. */
-export function useLiveChannels(): readonly LiveChannel[] {
+/** Projected view over all live Channels. Only re-renders when `equal` says
+ * the projected value changed, and pauses completely when `active = false`. */
+export function useLiveChannelsSelection<T>(
+  select: (channels: readonly LiveChannel[]) => T,
+  equal: (left: T, right: T) => boolean,
+  active = true,
+): T {
   const store = useContext(RealtimeChannelsContext);
-  return useSyncExternalStore(store?.subscribe ?? noSubscription, store?.getSnapshot ?? noChannels, store?.getSnapshot ?? noChannels);
+  const held = useRef<{ has: boolean; channels: readonly LiveChannel[] | null; value: T }>({
+    has: false,
+    channels: null,
+    value: undefined as T,
+  });
+  const subscribe = useCallback((notify: () => void) => (
+    active && store ? store.subscribe(notify) : noSubscription()
+  ), [active, store]);
+  const snapshot = useCallback(() => {
+    if (!active && held.current.has) return held.current.value;
+    const channels = store ? store.getSnapshot() : NO_CHANNELS;
+    if (held.current.has && held.current.channels === channels) return held.current.value;
+    const next = select(channels);
+    if (held.current.has && equal(held.current.value, next)) {
+      held.current = { has: true, channels, value: held.current.value };
+      return held.current.value;
+    }
+    held.current = { has: true, channels, value: next };
+    return next;
+  }, [active, store, select, equal]);
+  return useSyncExternalStore(subscribe, snapshot, snapshot);
 }

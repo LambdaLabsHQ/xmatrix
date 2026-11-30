@@ -38,7 +38,7 @@ export type ComposerInputAuthorityProps = ComposerContextFields & {
   onEscape?: () => void;
   sending?: boolean;
   canSend?: boolean;
-  placeholder: string;
+  placeholder?: string;
   ariaLabel: string;
   /** Compact thread-inline styles vs main channel composer. */
   density?: "default" | "compact";
@@ -84,6 +84,8 @@ export type ComposerInputAuthorityProps = ComposerContextFields & {
   onFieldClick?: (field: ComposerField) => void;
   onFieldPaste?: (event: ClipboardEvent, field: ComposerField) => void;
   sendTitle?: string;
+  /** Rotating trigger hint owned by a leaf inside ComposerEditor (avoids re-rendering the composer every 4s). */
+  rotatingHint?: { active: boolean; commands: boolean; channels: boolean };
   /** Icon inside the primary send button; defaults to the upward send arrow for chat timelines. */
   sendIcon?: ReactNode;
   formClassName?: string;
@@ -121,6 +123,7 @@ function ComposerInputSurface({
   sending = false,
   canSend,
   placeholder,
+  rotatingHint,
   ariaLabel,
   density = "default",
   autoFocus = false,
@@ -434,7 +437,8 @@ function ComposerInputSurface({
             references={referenceRanges}
             quoteIsHere={quoteIsHere}
             renderPicture={renderPicture}
-            hint={stripEmptyPasteSentinel(fieldValue ?? draft).length === 0 ? placeholder : undefined} />
+            hint={stripEmptyPasteSentinel(fieldValue ?? draft).length === 0 ? placeholder : undefined}
+            rotatingHint={stripEmptyPasteSentinel(fieldValue ?? draft).length === 0 && !placeholder ? rotatingHint : undefined} />
           {inputTrailing}
           <button
             type={compact ? "submit" : "button"}

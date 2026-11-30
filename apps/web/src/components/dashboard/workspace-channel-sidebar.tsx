@@ -2,6 +2,7 @@
 
 import { AnimatedIcon } from "@/components/ui/animated-icon";
 import { isExtensionCompanion } from "@/lib/extension-embed";
+import { useAnimationActivity } from "@/components/ui/decoration-animation";
 import { useRealtimeChannel } from "./realtime-channels";
 import { listenForOverlayDismissal } from "./use-overlay-dismiss";
 import { MobileInlineActions } from "./mobile-inline-actions";
@@ -1230,7 +1231,8 @@ export const MobileChannelChatRow = memo(function MobileChannelChatRow({
   onOpen: (channel: ChannelSnapshot) => void;
   onOpenActions: (channel: ChannelSnapshot) => void;
 }) {
-  const displayChannel = useChannelAsTimelineShows(useRealtimeChannel(catalogChannel)!);
+  const paneActive = useAnimationActivity();
+  const displayChannel = useChannelAsTimelineShows(useRealtimeChannel(catalogChannel, catalogChannel.id, undefined, paneActive)!);
   const badgeCount = displayChannel === catalogChannel || readCountsBaselineReady === undefined
     ? listedBadgeCount
     : Math.max(
@@ -1710,7 +1712,8 @@ export const ChannelNavItem = memo(function ChannelNavItem({
   onMarkDone,
   onOpenContextMenu,
 }: ChannelNavItemProps) {
-  const channel = useChannelAsTimelineShows(useRealtimeChannel(catalogChannel)!);
+  const paneActive = useAnimationActivity();
+  const channel = useChannelAsTimelineShows(useRealtimeChannel(catalogChannel, catalogChannel.id, undefined, paneActive)!);
   const unreadCount = rowUnreadCount(channel, catalogChannel, listedUnreadCount, readCount, readCountsBaselineReady);
   const { onRowPointerDown, onRowClick } = usePointerFirstSelect(() => onSelect(channel));
   const focusedHumanMembers = channelFocusedHumanMembers(channel);

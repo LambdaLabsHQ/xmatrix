@@ -450,8 +450,8 @@ export function useWorkspaceShellState({ children }: { children?: React.ReactNod
 
   const [realtimeChannels] = useState(() => createRealtimeChannels(mobileListFixture?.channels ?? []));
   const channels = useSyncExternalStore(
-    view === "messages" || view === "pages" ? realtimeChannels.subscribeCatalog : realtimeChannels.subscribe,
-    view === "messages" || view === "pages" ? realtimeChannels.getCatalogSnapshot : realtimeChannels.getSnapshot,
+    realtimeChannels.subscribeCatalog,
+    realtimeChannels.getCatalogSnapshot,
     realtimeChannels.getCatalogSnapshot,
   );
   const setChannels = realtimeChannels.set;
@@ -464,7 +464,20 @@ export function useWorkspaceShellState({ children }: { children?: React.ReactNod
 
   const [projects, setProjects] = useState<SerializedWorkspace[]>([]);
 
-  const [events, setEvents] = useState<ObservabilityEvent[]>([]);
+  const [events, setEventsState] = useState<ObservabilityEvent[]>([]);
+  const setEvents = useCallback(
+    (next: ObservabilityEvent[] | ((current: ObservabilityEvent[]) => ObservabilityEvent[])) => {
+      if (typeof next === "function") {
+        const resolved = next(eventsRef.current);
+        eventsRef.current = resolved;
+        setEventsState(resolved);
+      } else {
+        eventsRef.current = next;
+        setEventsState(next);
+      }
+    },
+    [],
+  );
   const [realtimeEventViews] = useState(() => createRealtimeCollection<ChannelEventView>());
   const [presentedChannelTail] = useState(createPresentedChannelTail);
 
@@ -472,8 +485,8 @@ export function useWorkspaceShellState({ children }: { children?: React.ReactNod
 
   const [realtimeAgents] = useState(() => createRealtimeCollection<SerializedAgent>([], agent => agent.name));
   const agents = useSyncExternalStore(
-    view === "messages" || view === "pages" ? realtimeAgents.subscribeCatalog : realtimeAgents.subscribe,
-    view === "messages" || view === "pages" ? realtimeAgents.getCatalogSnapshot : realtimeAgents.getSnapshot,
+    realtimeAgents.subscribeCatalog,
+    realtimeAgents.getCatalogSnapshot,
     realtimeAgents.getCatalogSnapshot,
   );
 
@@ -1420,8 +1433,10 @@ export function useWorkspaceShellState({ children }: { children?: React.ReactNod
   }, [hasOlderMessages]);
 
   useEffect(() => {
-    eventsRef.current = events;
-  }, [events]);
+    if (view === "activity" && eventsRef.current !== events) {
+      setEventsState(eventsRef.current);
+    }
+  }, [view, events]);
 
   useEffect(() => {
     accessTokenRef.current = token;
@@ -1557,7 +1572,7 @@ export function useWorkspaceShellState({ children }: { children?: React.ReactNod
     setChannelReadCountsBaselineReady(false);
     setChannelReadCounts(readChannelReadCounts(authenticatedUserId));
     setChannelMentionClearedAt(readChannelMentionClearedAt(authenticatedUserId));
-  }, [authenticatedUserId, clearChannels, resetChannelReadSync, realtimeAgents]);
+  }, [authenticatedUserId, clearChannels, resetChannelReadSync, realtimeAgents, setEvents]);
 
   /* A deleted Channel leaves every place that still holds it: the list, its
      history, and the address. An address left naming it kept the reader on a
@@ -1668,6 +1683,7 @@ export function useWorkspaceShellState({ children }: { children?: React.ReactNod
         let channelBatch: ReturnType<typeof createChannelPresenceBatch> | null = null;
         let agents: SerializedAgent[] = [];
         let presence: SerializedAgent[] = [];
+        let pendingActivities: Array<Parameters<typeof realtimeChannels.instances.receiveActivity>[0][number]> = [];
         const events: ObservabilityEvent[] = [];
         const channels = () => {
           if (channelBatch) return channelBatch;
@@ -1705,6 +1721,9 @@ export function useWorkspaceShellState({ children }: { children?: React.ReactNod
         };
         const flushState = (kind: "live" | "catalog" = "live") => {
           flushPresence();
+          const incomingActivities = pendingActivities;
+          pendingActivities = [];
+          if (incomingActivities.length) realtimeChannels.instances.receiveActivity(incomingActivities);
           const incomingAgents = agents;
           agents = [];
           if (incomingAgents.length) realtimeAgents.receive(incomingAgents);
@@ -1726,6 +1745,10 @@ export function useWorkspaceShellState({ children }: { children?: React.ReactNod
               // Legacy cards cannot overwrite or repair the modern Instance table.
               presence.push(...incoming.filter(agent => !(agent.instances ?? []).some(instance =>
                 instance.channelId && realtimeChannels.instances.hasChannel(instance.channelId))));
+            } else if (frame.type === "instance_activity") {
+              if (Array.isArray(frame.activities) && frame.activities.length) {
+                pendingActivities.push(...frame.activities);
+              }
             } else if (frame.type === "channel_updated") {
               flushPresence();
               let presenceOnly = false;
@@ -1749,11 +1772,14 @@ export function useWorkspaceShellState({ children }: { children?: React.ReactNod
                   detail: { kind: "structure", spaceId: updated.spaceId },
                 }));
               }
+            } else if (frame.type === "observable_event") {
+              flushState();
+              if (!isLlmTraceEvent(frame.event)) events.push(frame.event);
+              handleRelayMessage(frame);
             } else {
               // Every message, lifecycle note, history and access/control frame
               // observes the preceding reports, including channelsRef readers.
               flushState();
-              if (frame.type === "observable_event" && !isLlmTraceEvent(frame.event)) events.push(frame.event);
               handleRelayMessage(frame);
             }
           } catch (error) {
@@ -1764,7 +1790,18 @@ export function useWorkspaceShellState({ children }: { children?: React.ReactNod
         flushPresence();
         placeUnplaced(true);
         flushState();
-        if (events.length) setEvents(current => mergeObservabilityEvents(current, events, TRACE_EVENT_LIMIT));
+        if (events.length) {
+          const merged = mergeObservabilityEvents(eventsRef.current, events, TRACE_EVENT_LIMIT);
+          eventsRef.current = merged;
+          // Non-Activity views only read mentions and agent spawn events from root
+          // `events`; keep other observability events in `eventsRef` and sync them
+          // when Activity opens instead of re-rendering the whole shell on every frame.
+          const affectsShell = viewRef.current === "activity" || events.some((event) =>
+            event.type === "channel_mention"
+            || event.type === "agent_spawn_started"
+            || event.type === "agent_spawn_finished");
+          if (affectsShell) setEventsState(merged);
+        }
       },
     });
 
@@ -2158,7 +2195,7 @@ export function useWorkspaceShellState({ children }: { children?: React.ReactNod
             setChannels((current) => updateChannelReadState(current, entry.channelId, {
               attention: message.notification!.attention,
               readSequence: undefined,
-            }));
+            }), selected ? "catalog" : "live");
           }
           maybePushRecipientScopedNativeMessageNotification({
             entry,
@@ -2505,6 +2542,7 @@ export function useWorkspaceShellState({ children }: { children?: React.ReactNod
     clearChannels,
     authenticatedUserId,
     setChannels,
+    setEvents,
     eventsQuery.data,
     mobileListFixture,
     projectsQuery.data,
