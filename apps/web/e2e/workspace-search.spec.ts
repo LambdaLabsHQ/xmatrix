@@ -51,7 +51,7 @@ function searchParams(url: string) {
   return new URL(url, "http://localhost").searchParams;
 }
 
-test("⌘F inside a conversation scopes to it, truncates long chips cleanly, and lets keyboard or click delete filters without losing the query", async ({ page }) => {
+test("⌘F inside a conversation scopes to it via below-input tabs, truncates long names, and lets keyboard or tab clicks switch scope without losing the query", async ({ page }) => {
   const longChannel = {
     ...E2E_CHANNEL,
     name: "SEO 体检后续：robots、/support 跳转、IndexNow 与长标题测试验证",
@@ -67,22 +67,25 @@ test("⌘F inside a conversation scopes to it, truncates long chips cleanly, and
   await expect(dialog).toBeVisible();
   const field = page.locator(".app-search-panel-field");
   const input = dialog.locator("[data-workspace-search-input]");
-  const chip = field.locator(".app-search-chip").first();
-  const removeChannel = field.getByRole("button", { name: `Remove in #${longChannel.name}` });
+  const tabs = dialog.getByRole("tablist", { name: "Search scope" });
+  const channelTab = tabs.getByRole("tab", { name: `#${longChannel.name}` });
+  const allTab = tabs.getByRole("tab", { name: "All", exact: true });
 
-  // Original single-row inline chip layout, bounded so the input and close button stay usable.
-  await expect(chip).toBeVisible();
-  const [panelBox, inputBox, chipBox, removeBox] = await Promise.all([
+  // No chips embedded inside the input row; scope lives on the tab row below it.
+  await expect(field.locator(".app-search-chip")).toHaveCount(0);
+  await expect(channelTab).toHaveAttribute("aria-selected", "true");
+  await expect(allTab).toHaveAttribute("aria-selected", "false");
+  const [panelBox, fieldBox, inputBox, tabBox] = await Promise.all([
     dialog.boundingBox(),
+    field.boundingBox(),
     input.boundingBox(),
-    chip.boundingBox(),
-    removeChannel.boundingBox(),
+    channelTab.boundingBox(),
   ]);
-  expect(inputBox!.width).toBeGreaterThanOrEqual(75);
-  expect(chipBox!.x + chipBox!.width).toBeLessThanOrEqual(panelBox!.x + panelBox!.width + 0.5);
-  expect(removeBox!.x + removeBox!.width).toBeLessThanOrEqual(panelBox!.x + panelBox!.width + 0.5);
+  expect(inputBox!.width).toBeGreaterThanOrEqual(200);
+  expect(tabBox!.y).toBeGreaterThanOrEqual(fieldBox!.y + fieldBox!.height - 1);
+  expect(tabBox!.x + tabBox!.width).toBeLessThanOrEqual(panelBox!.x + panelBox!.width + 0.5);
 
-  // Type a query, verify scoped search, then move caret to start and press Backspace: removes chip while keeping query.
+  // Type a query, verify scoped search, then move caret to start and press Backspace: switches to All while keeping query.
   await page.keyboard.type("deploy");
   await expect(dialog.getByText("deploy the hub (1)")).toBeVisible();
   await expect.poll(async () => (await fixtureRequests(page, "message-search"))
@@ -90,31 +93,22 @@ test("⌘F inside a conversation scopes to it, truncates long chips cleanly, and
 
   await input.evaluate((node: HTMLInputElement) => node.setSelectionRange(0, 0));
   await page.keyboard.press("Backspace");
-  await expect(field.locator(".app-search-chip")).toHaveCount(0);
+  await expect(allTab).toHaveAttribute("aria-selected", "true");
   await expect(input).toHaveValue("deploy");
   await expect.poll(async () => (await fixtureRequests(page, "message-search"))
     .some((url) => searchParams(url).get("query") === "deploy" && !searchParams(url).has("channelId"))).toBe(true);
 
-  // Add an in: filter via typing, select the chip with ArrowLeft at start of input, and delete it with Delete.
+  // Typing `in:release` and picking a channel switches the scope tab without putting a chip in the input.
   await input.evaluate((node: HTMLInputElement) => node.setSelectionRange(node.value.length, node.value.length));
   await page.keyboard.type(" in:release");
   await dialog.getByRole("button", { name: /#release-train/u }).click();
-  await expect(field.getByText("in #release-train")).toBeVisible();
+  await expect(field.locator(".app-search-chip")).toHaveCount(0);
+  await expect(tabs.getByRole("tab", { name: "#release-train" })).toHaveAttribute("aria-selected", "true");
   await expect(input).toHaveValue("deploy ");
 
-  await input.evaluate((node: HTMLInputElement) => node.setSelectionRange(0, 0));
-  await page.keyboard.press("ArrowLeft");
-  await expect(field.locator('.app-search-chip[data-selected="true"]')).toHaveCount(1);
-  await page.keyboard.press("Delete");
-  await expect(field.getByText("in #release-train")).toHaveCount(0);
-  await expect(input).toHaveValue("deploy ");
-
-  // Clicking × on a chip also removes it and refocuses the input without losing the query.
-  await input.evaluate((node: HTMLInputElement) => node.setSelectionRange(node.value.length, node.value.length));
-  await page.keyboard.type("in:release");
-  await dialog.getByRole("button", { name: /#release-train/u }).click();
-  await field.getByRole("button", { name: "Remove in #release-train" }).click();
-  await expect(field.getByText("in #release-train")).toHaveCount(0);
+  // Clicking All clears the channel scope and refocuses the input without losing the query.
+  await allTab.click();
+  await expect(allTab).toHaveAttribute("aria-selected", "true");
   await expect(input).toHaveValue("deploy ");
   await expect(input).toBeFocused();
 });
@@ -290,14 +284,26 @@ async function openSearchFromControl(page: Page) {
   return { control, panel };
 }
 
-test("search opens an in-flow space at the top and pushes the content below it down", async ({ page }) => {
+async function effectiveBackground(locator: import("@playwright/test").Locator) {
+  return locator.evaluate((node) => {
+    let el: HTMLElement | null = node as HTMLElement;
+    while (el) {
+      const bg = getComputedStyle(el).backgroundColor;
+      if (bg && bg !== "rgba(0, 0, 0, 0)" && bg !== "transparent") return bg;
+      el = el.parentElement;
+    }
+    return "rgba(0, 0, 0, 0)";
+  });
+}
+
+test("search opens an in-flow space matching the content background and pushes content down", async ({ page }) => {
   await installWorkspaceStubs(page, { spaces: [E2E_SPACE], channels: [E2E_CHANNEL, RELEASE] });
   await stubMessageSearch(page);
   const centre = (b: { x: number; width: number }) => b.x + b.width / 2;
 
   for (const target of [
-    { path: `channels/${E2E_CHANNEL.name}--${E2E_CHANNEL.id}`, content: page.locator(".app-main .app-panel-header").first() },
-    { path: "pages", content: page.locator(".app-main h1").first() },
+    { path: `channels/${E2E_CHANNEL.name}--${E2E_CHANNEL.id}`, content: page.locator(".app-main .app-panel-header").first(), surface: page.locator(".app-message-surface").first() },
+    { path: "pages", content: page.locator(".app-main h1").first(), surface: page.locator(".app-main").first() },
   ]) {
     await page.goto(`/app/${E2E_SPACE.id}/${target.path}`, { waitUntil: "domcontentloaded" });
     await expect(target.content).toBeVisible();
@@ -307,7 +313,7 @@ test("search opens an in-flow space at the top and pushes the content below it d
     // Closing after the delayed response must work too, rather than passing
     // only when the click beats the rerank request.
     await expect.poll(async () => (await fixtureRequests(page, "search-rerank")).length).toBeGreaterThan(reranks);
-    const [panelBox, field, close, contentAfter, glyph, rowIcon, inputBox, rowText] = await Promise.all([
+    const [panelBox, field, close, contentAfter, glyph, rowIcon, inputBox, rowText, panelBg, surfaceBg] = await Promise.all([
       panel.boundingBox(),
       page.locator(".app-search-panel-field").boundingBox(),
       panel.getByRole("button", { name: "Close search" }).boundingBox(),
@@ -316,17 +322,20 @@ test("search opens an in-flow space at the top and pushes the content below it d
       page.locator(".app-search-panel-row > svg").first().boundingBox(),
       page.locator("[data-workspace-search-input]").boundingBox(),
       page.locator(".app-search-panel-row > span").first().boundingBox(),
+      effectiveBackground(panel),
+      effectiveBackground(target.surface),
     ]);
     // Input stays in the top bar where the search button was.
     expect(field!.y + field!.height / 2).toBeCloseTo(control.y + control.height / 2, 0);
     expect(centre(close!)).toBeCloseTo(centre(control), 0);
     await expect(page.locator("[data-search-anchor]").filter({ visible: true })).toHaveCount(0);
-    // In-flow pure-white space: no floating fixed overlay, glass, divider line, or shadow.
+    // Transparent in-flow surface matching the content background: zero glass, line, gradient, or shadow.
     const results = page.locator(".app-search-panel-results");
     expect(await panel.evaluate((node) => {
       const s = getComputedStyle(node);
-      return [s.position, s.backdropFilter, s.backgroundColor, s.borderBottomWidth, s.boxShadow];
-    })).toEqual(["static", "none", "rgb(255, 255, 255)", "0px", "none"]);
+      return [s.position, s.backdropFilter, s.backgroundColor, s.backgroundImage, s.borderBottomWidth, s.boxShadow];
+    })).toEqual(["static", "none", "rgba(0, 0, 0, 0)", "none", "0px", "none"]);
+    expect(panelBg).toBe(surfaceBg);
     expect(await results.evaluate((node) => {
       const s = getComputedStyle(node);
       return [s.borderTopWidth, s.borderBottomWidth, s.boxShadow];
@@ -348,11 +357,12 @@ test("search opens an in-flow space at the top and pushes the content below it d
 test.describe("on a phone", () => {
   test.use(E2E_MOBILE_CONTEXT);
 
-  test("search opens inline to the right of the wood sign on pure white and pushes the list down", async ({ page }) => {
+  test("search folds the wood sign into a compact square, matches list background, and pushes the list down", async ({ page }) => {
     await installWorkspaceStubs(page, { spaces: [E2E_SPACE], channels: [E2E_CHANNEL] });
     await stubMessageSearch(page);
     await page.goto(`/app/${E2E_SPACE.id}/channels`, { waitUntil: "domcontentloaded" });
-    const firstRow = page.locator(".app-mobile-channel-list-pane .app-list-row").first();
+    const listPane = page.locator(".app-mobile-channel-list-pane");
+    const firstRow = listPane.locator(".app-list-row").first();
     const woodSign = page.locator(".app-topbar :is(.app-mobile-space-trigger, .app-mobile-title)").first();
     await expect(firstRow).toBeVisible();
     await expect(woodSign).toBeVisible();
@@ -362,31 +372,36 @@ test.describe("on a phone", () => {
     const input = page.locator("[data-workspace-search-input]");
     const field = page.locator(".app-search-panel-field");
     const results = page.locator(".app-search-panel-results");
-    const [box, fieldBox, close, inputBox, signAfter, rowAfter] = await Promise.all([
+    // Wait for the 200ms wood-sign collapse transition to settle.
+    await expect.poll(async () => (await woodSign.boundingBox())!.width).toBeCloseTo(52, 0);
+    const [box, fieldBox, close, inputBox, signAfter, rowAfter, panelBg, listBg] = await Promise.all([
       panel.boundingBox(),
       field.boundingBox(),
       panel.getByRole("button", { name: "Close search" }).boundingBox(),
       input.boundingBox(),
       woodSign.boundingBox(),
       firstRow.boundingBox(),
+      effectiveBackground(panel),
+      effectiveBackground(listPane),
     ]);
     const viewport = page.viewportSize()!;
     const centreX = (b: { x: number; width: number }) => b.x + b.width / 2;
     const centreY = (b: { y: number; height: number }) => b.y + b.height / 2;
-    // The wood sign stays untouched in place; the field sits on the same row to its right.
+    // The wood sign folds into a 52x52 square keeping its left edge and cast shadow; field sits beside it.
     expect(signAfter!.x).toBeCloseTo(signBefore!.x, 0);
-    expect(signAfter!.y).toBeCloseTo(signBefore!.y, 0);
-    expect(signAfter!.width).toBeCloseTo(signBefore!.width, 0);
-    expect(signAfter!.height).toBeCloseTo(signBefore!.height, 0);
+    expect(signAfter!.width).toBeCloseTo(signAfter!.height, 0);
+    expect(signAfter!.width).toBeLessThan(signBefore!.width);
     expect(centreY(fieldBox!)).toBeCloseTo(centreY(signAfter!), 0);
     expect(inputBox!.x).toBeGreaterThanOrEqual(signAfter!.x + signAfter!.width);
-    // Pure white continuous surface with zero divider lines or shadows.
+    expect(inputBox!.width).toBeGreaterThanOrEqual(180);
+    // Transparent surface inheriting the list's exact background, zero lines or shadows.
     expect(box!.x).toBeCloseTo(0, 0);
     expect(box!.width).toBeCloseTo(viewport.width, 0);
     expect(await panel.evaluate((node) => {
       const s = getComputedStyle(node);
-      return [s.position, s.backdropFilter, s.backgroundColor, s.borderBottomWidth, s.boxShadow];
-    })).toEqual(["static", "none", "rgb(255, 255, 255)", "0px", "none"]);
+      return [s.position, s.backdropFilter, s.backgroundColor, s.backgroundImage, s.borderBottomWidth, s.boxShadow];
+    })).toEqual(["static", "none", "rgba(0, 0, 0, 0)", "none", "0px", "none"]);
+    expect(panelBg).toBe(listBg);
     expect(await results.evaluate((node) => {
       const s = getComputedStyle(node);
       return [s.borderTopWidth, s.borderBottomWidth, s.boxShadow];
@@ -401,11 +416,12 @@ test.describe("on a phone", () => {
 
     await panel.getByRole("button", { name: "Close search" }).click();
     await expect(panel).toHaveCount(0);
+    await expect.poll(async () => (await woodSign.boundingBox())!.width).toBeCloseTo(signBefore!.width, 0);
     const rowRestored = (await firstRow.boundingBox())!;
     expect(rowRestored.y).toBeCloseTo(rowBefore!.y, 0);
   });
 
-  test("long conversation filter chip stays bounded and removable on a phone", async ({ page }) => {
+  test("long conversation scope switches to the below-input tab bar cleanly on a phone", async ({ page }) => {
     const longChannel = {
       ...E2E_CHANNEL,
       name: "SEO 体检后续：robots、/support 跳转、IndexNow 与长标题测试验证",
@@ -417,25 +433,33 @@ test.describe("on a phone", () => {
     await page.keyboard.type(" in:SEO");
     await panel.getByRole("button", { name: new RegExp(`#${longChannel.name}`, "u") }).click();
     const field = page.locator(".app-search-panel-field");
-    const remove = field.getByRole("button", { name: `Remove in #${longChannel.name}` });
-    await expect(remove).toBeVisible();
-    const [panelBox, removeBox, inputBox] = await Promise.all([
+    const tabs = panel.getByRole("tablist", { name: "Search scope" });
+    const channelTab = tabs.getByRole("tab", { name: `#${longChannel.name}` });
+    const allTab = tabs.getByRole("tab", { name: "All", exact: true });
+    await expect(field.locator(".app-search-chip")).toHaveCount(0);
+    await expect(channelTab).toHaveAttribute("aria-selected", "true");
+    const [panelBox, tabBox, inputBox] = await Promise.all([
       panel.boundingBox(),
-      remove.boundingBox(),
+      channelTab.boundingBox(),
       panel.locator("[data-workspace-search-input]").boundingBox(),
     ]);
-    expect(inputBox!.width).toBeGreaterThanOrEqual(75);
-    expect(removeBox!.x + removeBox!.width).toBeLessThanOrEqual(panelBox!.x + panelBox!.width + 0.5);
-    await remove.click();
-    await expect(remove).toHaveCount(0);
+    expect(inputBox!.width).toBeGreaterThanOrEqual(180);
+    expect(tabBox!.x + tabBox!.width).toBeLessThanOrEqual(panelBox!.x + panelBox!.width + 0.5);
+    await allTab.click();
+    await expect(allTab).toHaveAttribute("aria-selected", "true");
     await expect(panel.locator("[data-workspace-search-input]")).toHaveValue("deploy ");
   });
 
-  test("in-channel search on a phone keeps the wood back sign untouched and places input to its right", async ({ page }) => {
+  test("in-channel search on a phone folds the back sign to a square, scopes to the channel, and matches message background", async ({ page }) => {
     await installWorkspaceStubs(page, { spaces: [E2E_SPACE], channels: [E2E_CHANNEL, RELEASE] });
     await stubMessageSearch(page);
+    await fixtureJson(page, "message-search-release", new RegExp(`/api/xmatrix/messages/search\\?.*channelId=${RELEASE.id}`, "u"), {
+      execution: "proven",
+      results: [hit(2, RELEASE.id)],
+    });
     await page.goto(`/app/${E2E_SPACE.id}/channels/${RELEASE.name}--${RELEASE.id}`, { waitUntil: "domcontentloaded" });
     const backSign = page.locator(".app-topbar .app-mobile-back-sign");
+    const messageSurface = page.locator(".app-message-surface");
     await expect(backSign).toBeVisible();
     await expect(page.locator(".app-composer").first()).toBeVisible();
     const signBefore = (await backSign.boundingBox())!;
@@ -443,26 +467,40 @@ test.describe("on a phone", () => {
     await page.keyboard.press("Control+f");
     const panel = page.getByRole("dialog", { name: "Search workspace" });
     await expect(panel).toBeVisible();
+    await expect.poll(async () => (await backSign.boundingBox())!.width).toBeCloseTo(52, 0);
     await page.keyboard.type("deploy");
-    await expect(panel.getByText("deploy the hub (1)")).toBeVisible();
+    await expect(panel.getByText("deploy the hub (2)")).toBeVisible();
+    // Scoped to release-train: messages from other channels are excluded.
+    await expect(panel.getByText("deploy the hub (1)")).toHaveCount(0);
 
-    const [signAfter, fieldBox, inputBox] = await Promise.all([
+    const tabs = panel.getByRole("tablist", { name: "Search scope" });
+    await expect(tabs.getByRole("tab", { name: "#release-train" })).toHaveAttribute("aria-selected", "true");
+    await expect(page.locator(".app-search-panel-field .app-search-chip")).toHaveCount(0);
+
+    const [signAfter, fieldBox, inputBox, panelBg, messageBg] = await Promise.all([
       backSign.boundingBox(),
       page.locator(".app-search-panel-field").boundingBox(),
       page.locator("[data-workspace-search-input]").boundingBox(),
+      effectiveBackground(panel),
+      effectiveBackground(messageSurface),
     ]);
     const centreY = (b: { y: number; height: number }) => b.y + b.height / 2;
     expect(signAfter!.x).toBeCloseTo(signBefore.x, 0);
-    expect(signAfter!.y).toBeCloseTo(signBefore.y, 0);
-    expect(signAfter!.width).toBeCloseTo(signBefore.width, 0);
-    expect(signAfter!.height).toBeCloseTo(signBefore.height, 0);
+    expect(signAfter!.width).toBeCloseTo(signAfter!.height, 0);
+    expect(signAfter!.width).toBeLessThan(signBefore.width);
     expect(centreY(fieldBox!)).toBeCloseTo(centreY(signAfter!), 0);
     expect(inputBox!.x).toBeGreaterThanOrEqual(signAfter!.x + signAfter!.width);
-    // The wood back sign paints above the pure-white search shelf (not covered by it).
+    expect(panelBg).toBe(messageBg);
+    // The square wood back sign paints above the search area.
     expect(await backSign.evaluate((node) => {
       const box = node.getBoundingClientRect();
       const top = document.elementFromPoint(box.left + box.width / 2, box.top + box.height / 2);
       return Boolean(top && node.contains(top));
     })).toBe(true);
+
+    // Switching to All includes messages from other channels.
+    await tabs.getByRole("tab", { name: "All", exact: true }).click();
+    await expect(panel.getByText("deploy the hub (1)")).toBeVisible();
+    await expect(panel.getByText("deploy the hub (2)")).toBeVisible();
   });
 });

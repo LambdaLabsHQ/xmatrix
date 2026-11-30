@@ -2592,29 +2592,8 @@ html[data-app-theme] .xmatrix-app .app-search-panel .app-search-panel-input.app-
   border-radius: 9999px;
 }
 
-.xmatrix-app .app-search-panel-section {
-  font-size: 0.6875rem;
-  font-weight: 600;
-}
-
 .xmatrix-app .app-search-panel-row.app-search-panel-row-active {
   background: oklch(0.42 0.012 238 / 0.07);
-}
-
-.xmatrix-app .app-search-panel-hint {
-  width: 1rem;
-  text-align: center;
-  font-family: inherit;
-  font-size: 0.75rem;
-}
-
-.xmatrix-app .app-search-panel-empty {
-  font-size: 0.8125rem;
-  line-height: 1.25rem;
-}
-
-.xmatrix-app .app-search-panel-status {
-  font-size: 0.75rem;
 }
 
 /* A phone: 16px text, or iOS zooms the page when the field takes focus. */
@@ -6349,6 +6328,7 @@ html[data-app-theme] .xmatrix-app.xmatrix-app.xmatrix-app.xmatrix-app .app-share
     gap: 0.625rem;
     border-radius: 0.875rem;
     box-shadow: var(--app-wood-plank-cast) !important;
+    transition: max-width 200ms ease-out, padding 200ms ease-out, gap 200ms ease-out;
   }
 
   /* A pushed screen's sign carries its back chevron too: one board, chevron
@@ -6364,6 +6344,25 @@ html[data-app-theme] .xmatrix-app.xmatrix-app.xmatrix-app.xmatrix-app .app-share
     padding: 0 1.25rem 0 0.25rem;
     border-radius: 0.875rem;
     box-shadow: var(--app-wood-plank-cast) !important;
+    transition: max-width 200ms ease-out, padding 200ms ease-out;
+  }
+
+  /* While phone search is open, the wood plaque folds smoothly into a compact
+     square block (keeping grain, corners and cast shadow) so the input takes
+     the rest of the top row. */
+  html[data-app-theme] .xmatrix-app.xmatrix-app.xmatrix-app.xmatrix-app-shell.app-search-open .app-topbar.app-topbar.app-topbar :is(.app-mobile-space-trigger, .app-mobile-title:not(.app-mobile-channel-heading), .app-mobile-back-sign) {
+    width: 3.25rem !important;
+    max-width: 3.25rem !important;
+    padding: 0 !important;
+    gap: 0 !important;
+    justify-content: center !important;
+    overflow: hidden;
+  }
+
+  @media (prefers-reduced-motion: reduce) {
+    html[data-app-theme] .xmatrix-app.xmatrix-app.xmatrix-app.xmatrix-app-shell .app-topbar.app-topbar.app-topbar :is(.app-mobile-space-trigger, .app-mobile-title, .app-mobile-back-sign) {
+      transition: none;
+    }
   }
 
   html[data-app-theme] .xmatrix-app.xmatrix-app.xmatrix-app.xmatrix-app-shell .app-topbar.app-topbar.app-topbar .app-mobile-back-sign :is(.app-mobile-space-trigger, .app-mobile-title) {

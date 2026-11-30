@@ -1328,10 +1328,14 @@ export function WorkspaceShellView({ model }: { model: WorkspaceShellModel }) {
   // other desktop view and every phone view places it at the top of .app-main.
   const searchInMessageColumn = !isMobileViewport && !companion && !agentConfigDialog &&
     view === "messages" && Boolean(selectedChannel) && !composingConversation;
+  const searchCurrentChannel = view === "messages" && selectedChannel && !composingConversation
+    ? { id: selectedChannel.id, label: channelTitle(selectedChannel) }
+    : null;
   const workspaceSearchDrawer = (
     <WorkspaceSearchDialog
       open={workspaceSearchOpen}
       initialFilters={searchHereFilters}
+      currentChannel={searchCurrentChannel}
       spaceId={currentSpaceId}
       // Match the channel-list surface: when live catalog is still empty the
       // durable presentation cache is what the user can already see and type.

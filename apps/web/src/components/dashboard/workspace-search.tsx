@@ -165,44 +165,6 @@ function hitChannelLabel(hit: MessageSearchHit, channelById: Map<string, Channel
 }
 
 type FilterKind = "in" | "from";
-type ActiveChip = { kind: FilterKind; label: string };
-
-function FilterChip({
-  label,
-  selected,
-  onRemove,
-}: {
-  label: string;
-  selected?: boolean;
-  onRemove: () => void;
-}) {
-  return (
-    <span
-      title={label}
-      data-selected={selected ? "true" : undefined}
-      className={cn(
-        "app-search-chip inline-flex min-w-0 shrink items-center gap-0.5 text-[12px] font-semibold md:text-[13px]",
-        selected && "bg-[oklch(0.42_0.012_238/0.16)] ring-1 ring-[oklch(0.42_0.012_238/0.28)]",
-      )}
-    >
-      <span className="truncate">{label}</span>
-      <button
-        type="button"
-        aria-label={`Remove ${label}`}
-        onClick={onRemove}
-        onKeyDown={(event) => {
-          if (event.key === "Backspace" || event.key === "Delete") {
-            event.preventDefault();
-            onRemove();
-          }
-        }}
-        className="flex size-4 shrink-0 items-center justify-center text-muted-foreground hover:text-foreground"
-      >
-        <X className="size-3" />
-      </button>
-    </span>
-  );
-}
 
 /** A trailing `in:` or `from:` being typed, to complete into a filter. */
 function pendingFilter(text: string): { kind: FilterKind; needle: string; start: number } | null {
@@ -272,6 +234,7 @@ function searchAuthors(space: SerializedSpace | undefined, agents: readonly Seri
 export const WorkspaceSearchDialog = memo(function WorkspaceSearchDialog({
   open,
   initialFilters,
+  currentChannel = null,
   spaceId,
   channels,
   spaces,
@@ -294,6 +257,8 @@ export const WorkspaceSearchDialog = memo(function WorkspaceSearchDialog({
   open: boolean;
   /** Where ⌘F was pressed: the conversation it is scoped to. */
   initialFilters: SearchFilters;
+  /** Currently open conversation, offered as a quick scope tab even when search opened unscoped. */
+  currentChannel?: { id: string; label: string } | null;
   spaceId: string | null;
   channels: ChannelSnapshot[];
   spaces: SerializedSpace[];
@@ -324,7 +289,6 @@ export const WorkspaceSearchDialog = memo(function WorkspaceSearchDialog({
     open && realtimeAgents ? realtimeAgents.getSnapshot : () => catalogAgents, () => catalogAgents);
   const [text, setText] = useState("");
   const [filters, setFilters] = useState<SearchFilters>(initialFilters);
-  const [selectedChipIndex, setSelectedChipIndex] = useState<number | null>(null);
   const [activeIndex, setActiveIndex] = useState(0);
   const inputRef = useRef<HTMLInputElement | null>(null);
   const rowRefs = useRef<Array<HTMLButtonElement | null>>([]);
@@ -335,65 +299,36 @@ export const WorkspaceSearchDialog = memo(function WorkspaceSearchDialog({
     setText("");
     const scope = searchRequestFromParams(new URLSearchParams(initialKey));
     setFilters({ channel: scope.channel, from: scope.from });
-    setSelectedChipIndex(null);
     setActiveIndex(0);
     window.requestAnimationFrame(() => inputRef.current?.focus());
   }, [initialKey, open]);
   useEffect(() => {
     setActiveIndex(0);
-    setSelectedChipIndex(null);
   }, [text, filters]);
-
-  const activeChips = useMemo<ActiveChip[]>(() => [
-    ...(filters.channel ? [{ kind: "in" as const, label: `in #${filters.channel.label}` }] : []),
-    ...(filters.from ? [{ kind: "from" as const, label: `from ${filters.from.label}` }] : []),
-  ], [filters.channel, filters.from]);
 
   const removeFilter = useCallback((kind: FilterKind) => {
     setFilters((current) => kind === "in"
       ? { ...current, channel: undefined }
       : { ...current, from: undefined });
-    setSelectedChipIndex(null);
     window.requestAnimationFrame(() => inputRef.current?.focus());
   }, []);
 
-  const handleChipKeyDown = useCallback((event: React.KeyboardEvent<HTMLInputElement>): boolean => {
-    if (!activeChips.length) return false;
+  const handleScopeKeyDown = useCallback((event: React.KeyboardEvent<HTMLInputElement>): boolean => {
     const atStart = event.currentTarget.selectionStart === 0 && event.currentTarget.selectionEnd === 0;
-    if (selectedChipIndex !== null) {
-      if (event.key === "Backspace" || event.key === "Delete") {
-        event.preventDefault();
-        const chip = activeChips[selectedChipIndex];
-        if (chip) removeFilter(chip.kind);
-        return true;
-      }
-      if (event.key === "ArrowLeft") {
-        event.preventDefault();
-        if (selectedChipIndex > 0) setSelectedChipIndex(selectedChipIndex - 1);
-        return true;
-      }
-      if (event.key === "ArrowRight") {
-        event.preventDefault();
-        setSelectedChipIndex(selectedChipIndex < activeChips.length - 1 ? selectedChipIndex + 1 : null);
-        return true;
-      }
-      if (event.key.length === 1) {
-        setSelectedChipIndex(null);
-        return false;
-      }
-    }
-    if (event.key === "ArrowLeft" && atStart) {
-      event.preventDefault();
-      setSelectedChipIndex(activeChips.length - 1);
-      return true;
-    }
     if (event.key === "Backspace" && !event.repeat && atStart) {
-      event.preventDefault();
-      removeFilter(activeChips[activeChips.length - 1].kind);
-      return true;
+      if (filters.from) {
+        event.preventDefault();
+        removeFilter("from");
+        return true;
+      }
+      if (filters.channel) {
+        event.preventDefault();
+        removeFilter("in");
+        return true;
+      }
     }
     return false;
-  }, [activeChips, removeFilter, selectedChipIndex]);
+  }, [filters.channel, filters.from, removeFilter]);
 
   const pending = pendingFilter(text);
   const searchText = pending ? text.slice(0, pending.start).trim() : text.trim();
@@ -507,6 +442,59 @@ export const WorkspaceSearchDialog = memo(function WorkspaceSearchDialog({
         : undefined
     : undefined;
 
+  const scopeChannel = filters.channel ?? initialFilters.channel ?? currentChannel ?? null;
+  const channelScoped = Boolean(filters.channel && scopeChannel && filters.channel.id === scopeChannel.id);
+  const tabClass = (active: boolean) => cn(
+    "inline-flex max-w-[14rem] items-center rounded-md px-2.5 py-1 text-xs transition-colors md:max-w-[20rem]",
+    active
+      ? "bg-[color-mix(in_oklch,var(--app-wood-panel-base,oklch(0.83_0.07_76))_34%,transparent)] font-semibold text-[oklch(0.32_0.06_58)]"
+      : "font-medium text-muted-foreground hover:text-foreground",
+  );
+  const scopeBar = (
+    <div role="tablist" aria-label="Search scope" className="flex min-w-0 flex-wrap items-center gap-1">
+      {scopeChannel && (
+        <button
+          type="button"
+          role="tab"
+          aria-selected={channelScoped}
+          title={`#${scopeChannel.label}`}
+          onClick={() => {
+            setFilters((current) => ({ ...current, channel: scopeChannel }));
+            inputRef.current?.focus();
+          }}
+          className={tabClass(channelScoped)}
+        >
+          <span className="truncate">#{scopeChannel.label}</span>
+        </button>
+      )}
+      <button
+        type="button"
+        role="tab"
+        aria-selected={!filters.channel}
+        onClick={() => {
+          setFilters((current) => ({ ...current, channel: undefined }));
+          inputRef.current?.focus();
+        }}
+        className={tabClass(!filters.channel)}
+      >
+        All
+      </button>
+      {filters.from && (
+        <span className="inline-flex max-w-[12rem] items-center gap-1 rounded-md bg-[color-mix(in_oklch,var(--app-wood-panel-base,oklch(0.83_0.07_76))_34%,transparent)] px-2 py-1 text-xs font-semibold text-[oklch(0.32_0.06_58)]">
+          <span className="truncate">from {filters.from.label}</span>
+          <button
+            type="button"
+            aria-label={`Remove from ${filters.from.label}`}
+            onClick={() => removeFilter("from")}
+            className="flex size-3.5 shrink-0 items-center justify-center opacity-75 hover:opacity-100"
+          >
+            <X className="size-3" />
+          </button>
+        </span>
+      )}
+    </div>
+  );
+
   let index = -1;
   return (
     <SearchPanel
@@ -514,27 +502,15 @@ export const WorkspaceSearchDialog = memo(function WorkspaceSearchDialog({
       title="Search workspace"
       query={text}
       inputRef={inputRef}
-      placeholder={scoped ? "Search here" : `Search ${space?.name ?? "this Space"}`}
+      placeholder={filters.channel ? `Search #${filters.channel.label}` : scoped ? "Search here" : `Search ${space?.name ?? "this Space"}`}
       emptyLabel={pending
         ? pending.kind === "in" ? "No conversation by that name" : "Nobody by that name"
         : runnable ? status ?? "No results"
           : "Search messages, pages, conversations and people. Type in: or from: to narrow it."}
       activeIndex={activeIndex}
       resultCount={rows.length}
-      chips={activeChips.length ? (
-        <>
-          {activeChips.map((chip, chipIndex) => (
-            <FilterChip
-              key={chip.kind}
-              label={chip.label}
-              selected={chipIndex === selectedChipIndex}
-              onRemove={() => removeFilter(chip.kind)}
-            />
-          ))}
-        </>
-      ) : null}
-      onInputKeyDown={handleChipKeyDown}
-      onInputMouseDown={() => setSelectedChipIndex(null)}
+      scopeBar={scopeBar}
+      onInputKeyDown={handleScopeKeyDown}
       onQueryChange={setText}
       onActiveIndexChange={setActiveIndex}
       onCancel={onCancel}
@@ -546,7 +522,7 @@ export const WorkspaceSearchDialog = memo(function WorkspaceSearchDialog({
       {sections.map((section, sectionIndex) => (
         <div key={section.title ?? `section-${sectionIndex}`} role="group" aria-label={section.title}>
           {section.title && (
-            <div className="app-search-panel-section px-[calc(var(--mobile-content-inset,20px)-0.5rem)] pb-1 pt-2.5 text-muted-foreground md:px-2.5">
+            <div className="app-search-panel-section px-[calc(var(--mobile-content-inset,20px)-0.5rem)] pb-1 pt-2.5 text-[11px] font-semibold text-muted-foreground md:px-2.5">
               {section.title}
             </div>
           )}
@@ -597,7 +573,7 @@ export const WorkspaceSearchDialog = memo(function WorkspaceSearchDialog({
         </div>
       ))}
       {status && rows.length > 0 && (
-        <div className="app-search-panel-status px-[calc(var(--mobile-content-inset,20px)-0.5rem)] py-2 text-muted-foreground md:px-2.5" role="status">{status}</div>
+        <div className="app-search-panel-status px-[calc(var(--mobile-content-inset,20px)-0.5rem)] py-2 text-xs text-muted-foreground md:px-2.5" role="status">{status}</div>
       )}
     </SearchPanel>
   );

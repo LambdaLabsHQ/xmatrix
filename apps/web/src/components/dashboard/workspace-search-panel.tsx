@@ -77,19 +77,6 @@ function searchResultsMaxHeight(viewport: { width: number; height: number }): nu
   return Math.max(180, Math.min(380, Math.round(viewport.height * 0.44)));
 }
 
-/** Right edge of the visible phone topbar wood sign so the inline field sits on the same row beside it. */
-function mobileWoodSignRight(): number | null {
-  if (typeof document === "undefined" || window.innerWidth >= 768) return null;
-  const sign =
-    document.querySelector<HTMLElement>('.app-topbar:not([aria-hidden="true"]) .app-mobile-back-sign') ??
-    document.querySelector<HTMLElement>(
-      '.app-topbar:not([aria-hidden="true"]) :is(.app-mobile-space-trigger, .app-mobile-title)',
-    );
-  if (!sign) return null;
-  const box = sign.getBoundingClientRect();
-  return box.width > 0 && box.height > 0 ? Math.ceil(box.right) : null;
-}
-
 export function SearchPanel({
   open,
   title,
@@ -100,9 +87,8 @@ export function SearchPanel({
   activeIndex,
   resultCount,
   children,
-  chips,
+  scopeBar,
   onInputKeyDown,
-  onInputMouseDown,
   onQueryChange,
   onActiveIndexChange,
   onCancel,
@@ -117,11 +103,10 @@ export function SearchPanel({
   activeIndex: number;
   resultCount: number;
   children: React.ReactNode;
-  /** Filters already applied, drawn in the field ahead of the text. */
-  chips?: React.ReactNode;
-  /** Extra keyboard handling for chips (e.g. Backspace/Delete/Arrow selection); return true when handled. */
+  /** Scope tabs shown directly below the input row. */
+  scopeBar?: React.ReactNode;
+  /** Extra keyboard handling (e.g. Backspace clearing active scope); return true when handled. */
   onInputKeyDown?: (event: React.KeyboardEvent<HTMLInputElement>) => boolean;
-  onInputMouseDown?: () => void;
   onQueryChange: (query: string) => void;
   onActiveIndexChange: (index: number) => void;
   onCancel: () => void;
@@ -130,7 +115,6 @@ export function SearchPanel({
   const drawerRef = useRef<HTMLDivElement | null>(null);
   const [revealed, setRevealed] = useState(false);
   const [resultsMaxHeight, setResultsMaxHeight] = useState(320);
-  const [mobileStart, setMobileStart] = useState<number | null>(null);
 
   useSystemBackDismiss(open, onCancel);
 
@@ -146,7 +130,6 @@ export function SearchPanel({
   useLayoutEffect(() => {
     if (!open) {
       setRevealed(false);
-      setMobileStart(null);
       return undefined;
     }
     const measure = () => {
@@ -154,8 +137,6 @@ export function SearchPanel({
         width: window.innerWidth,
         height: window.visualViewport?.height ?? window.innerHeight,
       }));
-      const right = mobileWoodSignRight();
-      setMobileStart(right !== null ? right + 10 : null);
     };
     measure();
     const frame = window.requestAnimationFrame(() => setRevealed(true));
@@ -170,31 +151,21 @@ export function SearchPanel({
 
   if (!open) return null;
 
-  const tightMobileField = mobileStart !== null && typeof window !== "undefined" && window.innerWidth - mobileStart < 210;
-
   return (
-    <div ref={drawerRef} className="relative z-[var(--z-nav)] shrink-0">
+    <div ref={drawerRef} className="relative z-[var(--z-nav)] mb-5 shrink-0 md:mb-6">
       <div
         role="dialog"
         aria-label={title}
         data-workspace-search-drawer=""
-        style={mobileStart !== null ? ({ "--app-search-mobile-start": `${mobileStart}px` } as CSSProperties) : undefined}
-        className="app-search-panel bg-white pt-[var(--mobile-topbar-safe-top,0px)] text-foreground md:pt-0"
+        className="app-search-panel bg-transparent pt-[var(--mobile-topbar-safe-top,0px)] text-foreground md:pt-0"
       >
-        <div className="app-search-panel-field flex h-[var(--mobile-topbar-height,60px)] shrink-0 items-center gap-2 pl-[var(--app-search-mobile-start,var(--mobile-content-inset,20px))] pr-[calc(var(--mobile-content-inset,20px)-0.25rem)] md:h-[var(--app-band,52px)] md:gap-3 md:pl-4 md:pr-[var(--app-global-search-inset,1rem)]">
-          <SearchGlyph
-            className={cn(
-              "size-4 shrink-0 text-muted-foreground",
-              (Boolean(chips) || tightMobileField) && "hidden md:block",
-            )}
-          />
-          {chips}
+        <div className="app-search-panel-field flex h-[var(--mobile-topbar-height,60px)] shrink-0 items-center gap-2.5 pl-[calc(var(--mobile-horizontal-padding,1rem)+3.25rem+0.75rem)] pr-[calc(var(--mobile-content-inset,20px)-0.25rem)] md:h-[var(--app-band,52px)] md:gap-3 md:pl-4 md:pr-[var(--app-global-search-inset,1rem)]">
+          <SearchGlyph className="size-4 shrink-0 text-muted-foreground" />
           <input
             ref={inputRef}
             type="text"
             autoFocus
             value={query}
-            onMouseDown={onInputMouseDown}
             onChange={(event) => onQueryChange(event.target.value)}
             onKeyDown={(event) => {
               // A composing input method owns Enter, the arrows and Escape.
@@ -217,10 +188,7 @@ export function SearchPanel({
             data-workspace-search-input=""
             placeholder={placeholder}
             aria-label={title}
-            className={cn(
-              "app-search-panel-input flex-1",
-              chips ? (tightMobileField ? "min-w-[3.75rem] md:min-w-[5rem]" : "min-w-[5rem]") : "min-w-0",
-            )}
+            className="app-search-panel-input min-w-0 flex-1"
           />
           <button
             type="button"
@@ -232,6 +200,11 @@ export function SearchPanel({
             <X className="size-4" />
           </button>
         </div>
+        {scopeBar && (
+          <div className="flex flex-wrap items-center gap-1.5 pb-1 pt-2.5 pl-[var(--mobile-content-inset,20px)] pr-[var(--mobile-content-inset,20px)] md:pl-4 md:pr-4 md:pt-0.5">
+            {scopeBar}
+          </div>
+        )}
         <div
           className={cn(
             "grid transition-[grid-template-rows] duration-200 ease-[cubic-bezier(0.32,0.72,0,1)] motion-reduce:transition-none",
@@ -240,11 +213,11 @@ export function SearchPanel({
         >
           <div className="min-h-0 overflow-hidden">
             <div
-              className="app-search-panel-results overflow-y-auto overscroll-contain px-2 pb-2 pt-2 md:px-1.5 md:pb-2 md:pt-1"
+              className="app-search-panel-results overflow-y-auto overscroll-contain px-2 pb-1 pt-1 md:px-1.5 md:pb-1"
               style={{ maxHeight: resultsMaxHeight } as CSSProperties}
             >
               {resultCount === 0 ? (
-                <div className="app-search-panel-empty px-[calc(var(--mobile-content-inset,20px)-0.5rem)] py-2 text-muted-foreground md:px-2.5">
+                <div className="app-search-panel-empty px-[calc(var(--mobile-content-inset,20px)-0.5rem)] py-2 text-[13px] leading-5 text-muted-foreground md:px-2.5">
                   {emptyLabel}
                 </div>
               ) : children}
@@ -252,8 +225,6 @@ export function SearchPanel({
           </div>
         </div>
       </div>
-      {/* Soft whitespace fade from pure white into the paper below — no hairline or hard edge. */}
-      <div aria-hidden="true" className="pointer-events-none h-5 bg-gradient-to-b from-white to-transparent md:h-6" />
     </div>
   );
 }
@@ -294,7 +265,7 @@ export function SearchResultRow({
         <span className="block truncate text-[13px] font-semibold leading-5">{title}</span>
         <span className="block truncate text-[11px] leading-4 text-muted-foreground">{subtitle}</span>
       </span>
-      {hint && <kbd className="app-search-panel-hint shrink-0 text-muted-foreground">{hint}</kbd>}
+      {hint && <kbd className="w-4 shrink-0 text-center font-[inherit] text-xs text-muted-foreground">{hint}</kbd>}
     </button>
   );
 }

@@ -679,7 +679,7 @@ export function TopWorkspaceBar({
                 </span>
               )}
               {currentSpace && tabRoot && <Building className="app-mobile-space-glyph shrink-0" aria-hidden="true" />}
-              <span className="min-w-0 flex-1">
+              <span className={cn("min-w-0 flex-1 transition-[max-width,opacity] duration-200 ease-out motion-reduce:transition-none", searching && "max-w-0 flex-none overflow-hidden opacity-0")}>
                 <span className="flex min-w-0 items-center gap-1">
                   <span className="app-mobile-bar-title min-w-0 truncate text-sm font-black leading-tight">{mobileTitle}</span>
                   {!mobileSubtitle && (
@@ -703,12 +703,19 @@ export function TopWorkspaceBar({
             />
           </>
         ) : (
-          <div className={cn("app-mobile-title pointer-events-auto min-w-0", showBack && "app-mobile-channel-heading")}>
-            <p className="flex min-w-0 items-center gap-1.5 truncate text-sm font-black" title={mobileTitle}>
+          <div className={cn(
+            "app-mobile-title pointer-events-auto min-w-0",
+            showBack && "app-mobile-channel-heading transition-[max-width,opacity] duration-200 ease-out motion-reduce:transition-none",
+            showBack && searching && "max-w-0 overflow-hidden opacity-0",
+          )}>
+            <p className={cn("flex min-w-0 items-center truncate text-sm font-black", searching && !showBack ? "justify-center gap-0" : "gap-1.5")} title={mobileTitle}>
               {tabRoot && <Building className="app-mobile-space-glyph shrink-0" aria-hidden="true" />}
-              <span className="app-mobile-bar-title min-w-0 truncate">{mobileTitle}</span>
+              <span className={cn(
+                "app-mobile-bar-title min-w-0 truncate transition-[max-width,opacity] duration-200 ease-out motion-reduce:transition-none",
+                searching && !showBack && "max-w-0 overflow-hidden opacity-0",
+              )}>{mobileTitle}</span>
             </p>
-            {mobileSubtitle && (
+            {mobileSubtitle && !searching && (
               <p className="truncate text-[11px] text-muted-foreground">{mobileSubtitle}</p>
             )}
           </div>
