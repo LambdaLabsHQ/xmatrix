@@ -138,7 +138,7 @@ pub fn bootstrap_prompt(
         trimmed_env("XMATRIX_AUTO_JOIN_CHANNEL_ID").unwrap_or_else(|| "<channel-id>".into());
     let channel_policy = render_prompt(&prompts.channel_contract, &[("channel_id", &channel_id)]);
 
-    Some(render_prompt(
+    let prompt = render_prompt(
         &prompts.bootstrap,
         &[
             ("agent_name", agent_name),
@@ -157,7 +157,21 @@ pub fn bootstrap_prompt(
             ),
             ("working_mode", WorkingMode::from_env().prompt(&prompts)),
         ],
-    ))
+    );
+    Some(match trimmed_env(CHECKOUT_REPO_ENV) {
+        Some(repo) => format!("{prompt}\n\n{}", checkout_repo_instruction(&repo)),
+        None => prompt,
+    })
+}
+
+/// The repository a summon named, when its Run starts in an xMatrix-managed
+/// directory and checks the repository out itself.
+pub const CHECKOUT_REPO_ENV: &str = "XMATRIX_CHECKOUT_REPO";
+
+fn checkout_repo_instruction(repo: &str) -> String {
+    format!(
+        "This summon names the repository `{repo}`. You start in an xMatrix-managed directory: before working on it, run `xmatrix repo checkout {repo}` and work in the worktree it prints. That worktree's own instructions (CLAUDE.md, AGENTS.md) apply there."
+    )
 }
 
 /// Fills `{slot}` placeholders in one pass, so a value that itself contains
