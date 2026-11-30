@@ -1183,6 +1183,21 @@ pub(crate) struct AgentInstanceRuntimeIdentity {
     pub capabilities: Option<Vec<String>>,
 }
 
+/// Advertised in `agent_instance_connected.hubCapabilities` when the Hub honors
+/// `agent_instance_connect.joinChannel` in the same round trip as connect.
+pub const AGENT_CONNECT_JOIN_CHANNEL_CAPABILITY: &str = "connect_join_channel_v1";
+
+#[derive(Debug, Clone, Serialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct AgentInstanceInlineJoinChannel {
+    #[serde(skip_serializing_if = "Option::is_none", default)]
+    pub request_id: Option<String>,
+    pub channel_id: String,
+    pub history_limit: u32,
+    #[serde(skip_serializing_if = "Option::is_none", default)]
+    pub after_sequence: Option<u64>,
+}
+
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub(crate) struct AgentInstanceConnectMessage {
@@ -1197,6 +1212,8 @@ pub(crate) struct AgentInstanceConnectMessage {
     pub runtime: AgentInstanceRuntimeIdentity,
     #[serde(skip_serializing_if = "Option::is_none", default)]
     pub run_context: Option<serde_json::Value>,
+    #[serde(skip_serializing_if = "Option::is_none", default)]
+    pub join_channel: Option<AgentInstanceInlineJoinChannel>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

@@ -198,16 +198,29 @@ async fn cmd_external_inner(
     // Every backend receives the channel through its own delivery, so the join
     // replays no history as channel turns.
     let history_limit = 0;
+    let history_primed_inline = auto_join_channel_id.as_deref().is_some_and(|channel_id| {
+        runtime_channel_history_bootstrap::try_prime_channel_history_bootstrap_inline(
+            channel_id,
+            history_limit,
+        )
+    });
+    if history_primed_inline
+        && let Some(channel_id) = auto_join_channel_id.as_deref()
+    {
+        relay.set_initial_join_channel(channel_id.to_string(), history_limit);
+    }
     write_current_run_status("relay_registering", false, None);
     // A newly woken instance joins with limit 0 and would otherwise start blind
     // to everything the channel has already decided. Read the channel once,
     // before the backend builds its first prompt. A positive limit already
     // replays the recent messages as channel turns, so the bootstrap stands
-    // down for that launch. The read runs while the Hub registers this
-    // instance: both are seconds long and independent, and only the join has
-    // to wait for the read.
+    // down for that launch. When the daemon already passed the Hub's inline
+    // launch-context (or resume skips bootstrap), afterSequence is already in
+    // hand so connect+join rides a single round trip without an HTTP read.
     let prime_history = async {
-        if let Some(channel_id) = auto_join_channel_id.as_deref() {
+        if !history_primed_inline
+            && let Some(channel_id) = auto_join_channel_id.as_deref()
+        {
             runtime_channel_history_bootstrap::prime_channel_history_bootstrap(
                 hub_url,
                 &token,
