@@ -167,13 +167,40 @@ function freezeInvocationDraft(
   });
 }
 
+function freezeShallowRecord<T>(value: T): T {
+  if (!value || typeof value !== "object") return value;
+  if (Object.isFrozen(value)) return value;
+  return Object.freeze({ ...(value as Record<string, unknown>) }) as T;
+}
+
+function cloneShallowRecord<T>(value: T): T {
+  if (!value || typeof value !== "object") return value;
+  return { ...(value as Record<string, unknown>) } as T;
+}
+
+function sameShallowObject(a: unknown, b: unknown): boolean {
+  if (Object.is(a, b)) return true;
+  if (!a || !b || typeof a !== "object" || typeof b !== "object") return false;
+  const aRec = a as Record<string, unknown>;
+  const bRec = b as Record<string, unknown>;
+  const aKeys = Object.keys(aRec);
+  const bKeys = Object.keys(bRec);
+  if (aKeys.length !== bKeys.length) return false;
+  for (const key of aKeys) {
+    if (!Object.prototype.hasOwnProperty.call(bRec, key) || !Object.is(aRec[key], bRec[key])) {
+      return false;
+    }
+  }
+  return true;
+}
+
 function freezeQuote(quote: Readonly<DiscussionQuote> | null): Readonly<DiscussionQuote> | null {
-  return quote ? Object.freeze({ ...quote }) : null;
+  return quote ? freezeShallowRecord(quote) : null;
 }
 
 /**
- * Normalizes and deep-freezes a `ComposerDraft`, enforcing cursor bounds,
- * invocation binding consistency, and container isolation from callers.
+ * Normalizes and freezes a `ComposerDraft`, enforcing cursor bounds,
+ * invocation binding consistency, and container/element isolation from callers.
  */
 export function normalizeDraft<
   TAttachment = unknown,
@@ -186,7 +213,7 @@ export function normalizeDraft<
   const attachments =
     draft.attachments.length === 0
       ? (EMPTY_ATTACHMENTS as readonly TAttachment[])
-      : Object.freeze(draft.attachments.slice());
+      : Object.freeze(draft.attachments.map(freezeShallowRecord));
   const aliasKeys = Object.keys(draft.pictureAliases);
   const pictureAliases =
     aliasKeys.length === 0 ? EMPTY_ALIASES : Object.freeze({ ...draft.pictureAliases });
@@ -197,7 +224,7 @@ export function normalizeDraft<
     workspaceTarget: draft.workspaceTarget,
     attachments,
     pictureAliases,
-    replyTarget: draft.replyTarget,
+    replyTarget: draft.replyTarget ? freezeShallowRecord(draft.replyTarget) : null,
     discussionQuote: freezeQuote(draft.discussionQuote),
     implicitWebQuote: freezeQuote(draft.implicitWebQuote),
   });
@@ -221,29 +248,20 @@ function detachDraftForTransform<
         }
       : {}),
     workspaceTarget: draft.workspaceTarget,
-    attachments: draft.attachments.slice(),
+    attachments: draft.attachments.map(cloneShallowRecord),
     pictureAliases: { ...draft.pictureAliases },
-    replyTarget: draft.replyTarget,
+    replyTarget: draft.replyTarget ? cloneShallowRecord(draft.replyTarget) : null,
     discussionQuote: draft.discussionQuote ? { ...draft.discussionQuote } : null,
     implicitWebQuote: draft.implicitWebQuote ? { ...draft.implicitWebQuote } : null,
   };
 }
 
 function sameRecord(a: Readonly<Record<string, string>>, b: Readonly<Record<string, string>>): boolean {
-  if (a === b) return true;
-  const aKeys = Object.keys(a);
-  const bKeys = Object.keys(b);
-  if (aKeys.length !== bKeys.length) return false;
-  for (const key of aKeys) {
-    if (a[key] !== b[key]) return false;
-  }
-  return true;
+  return sameShallowObject(a, b);
 }
 
 function sameQuote(a: Readonly<DiscussionQuote> | null, b: Readonly<DiscussionQuote> | null): boolean {
-  if (a === b) return true;
-  if (!a || !b) return false;
-  return a.text === b.text && a.label === b.label && a.href === b.href && a.anchored === b.anchored;
+  return sameShallowObject(a, b);
 }
 
 function sameInvocationDraft(
@@ -260,7 +278,7 @@ function sameAttachments<TAttachment>(a: readonly TAttachment[], b: readonly TAt
   if (a === b) return true;
   if (a.length !== b.length) return false;
   for (let i = 0; i < a.length; i += 1) {
-    if (a[i] !== b[i]) return false;
+    if (!sameShallowObject(a[i], b[i])) return false;
   }
   return true;
 }
@@ -274,7 +292,7 @@ export function sameDraft<
     a.text === b.text &&
     a.cursor === b.cursor &&
     a.workspaceTarget === b.workspaceTarget &&
-    a.replyTarget === b.replyTarget &&
+    sameShallowObject(a.replyTarget, b.replyTarget) &&
     sameInvocationDraft(a.invocationDraft, b.invocationDraft) &&
     sameAttachments(a.attachments, b.attachments) &&
     sameRecord(a.pictureAliases, b.pictureAliases) &&

@@ -17,6 +17,7 @@ const {
   insertHandoff,
   insertMention,
   insertQuote,
+  mergeHydratedDraftBook,
   normalizeDraft,
   overChannel,
   persistDraftBook,
@@ -82,31 +83,46 @@ test("Law 1: overChannel satisfies Put-Get, Get-Put (identity) and Put-Put lens 
   }
 });
 
-test("Law 2: Isolation lemma holds against arbitrary (including mutating/evil) transforms and commutes across channels", () => {
+test("Law 2: Isolation lemma holds against arbitrary (including nested-mutating/evil) transforms and commutes across channels", () => {
   const chA = channelKey("ch-a");
   const chB = channelKey("ch-b");
-  const sharedAtt = { id: "att-1" };
+  const sharedAtt = { id: "att-1", name: "orig.png" };
   let book = emptyDraftBook(accountId("u-1"));
-  book = overChannel(book, chA, (d) => aliasPicture(setAttachments(editText(d, "alpha"), [sharedAtt]), "p1", "att-1"));
-  book = overChannel(book, chB, (d) => setReplyTarget(editText(d, "beta"), { messageId: "m-b" }));
+  book = overChannel(book, chA, (d) =>
+    setReplyTarget(
+      aliasPicture(setAttachments(editText(d, "alpha"), [sharedAtt]), "p1", "att-1"),
+      { messageId: "m-a", body: "original reply" },
+    ),
+  );
+  book = overChannel(book, chB, (d) => setReplyTarget(editText(d, "beta"), { messageId: "m-b", body: "beta reply" }));
 
   const beforeA = readChannel(book, chA);
   const beforeB = readChannel(book, chB);
+  assert.equal(Object.isFrozen(beforeA.attachments[0]), true);
+  assert.equal(Object.isFrozen(beforeA.replyTarget), true);
 
-  // Evil transform mutates every container passed to it in-place.
-  const evil = (draft) => {
-    draft.attachments.push({ id: "injected" });
+  // Evil transform mutates containers AND nested attachment / replyTarget objects in-place.
+  const evilNested = (draft) => {
+    draft.attachments[0].name = "tampered.png";
+    draft.replyTarget.body = "tampered reply";
     draft.pictureAliases.p1 = "corrupted";
-    draft.pictureAliases.extra = "evil";
-    return { ...draft, text: "mutated" };
+    return draft;
   };
 
-  const next = overChannel(book, chA, evil);
+  const next = overChannel(book, chA, evilNested);
 
-  // Original book is completely unaffected.
+  // Original book is completely unaffected (old value immutability holds even for nested attachment & reply objects).
+  assert.notEqual(next, book);
   assert.equal(readChannel(book, chA), beforeA);
-  assert.deepEqual(beforeA.attachments, [sharedAtt]);
+  assert.equal(readChannel(book, chA).attachments[0].name, "orig.png");
+  assert.equal(readChannel(book, chA).replyTarget.body, "original reply");
   assert.deepEqual(beforeA.pictureAliases, { p1: "att-1" });
+
+  // New book reflects the transform and keeps newly stored objects frozen.
+  assert.equal(readChannel(next, chA).attachments[0].name, "tampered.png");
+  assert.equal(readChannel(next, chA).replyTarget.body, "tampered reply");
+  assert.equal(Object.isFrozen(readChannel(next, chA).attachments[0]), true);
+  assert.equal(Object.isFrozen(readChannel(next, chA).replyTarget), true);
 
   // Untouched channel keeps exact reference equality (===).
   assert.equal(readChannel(next, chB), beforeB);
@@ -258,6 +274,28 @@ test("Law 8: createDraftBook constructs an account's DraftBook exclusively from 
 
   const restoredA = createDraftBook(acctA, storage);
   assert.equal(readChannel(restoredA, channelKey("c-1")).text, "secret A");
+});
+
+test("mergeHydratedDraftBook restores non-conflicting channels without ever overwriting live in-memory drafts", () => {
+  const acct = accountId("acct-merge");
+  const chLive = channelKey("ch-live");
+  const chSaved = channelKey("ch-saved");
+
+  let hydrated = emptyDraftBook(acct);
+  hydrated = overChannel(hydrated, chLive, (d) => editText(d, "stale stored text"));
+  hydrated = overChannel(hydrated, chSaved, (d) => editText(d, "saved earlier"));
+
+  const live = overChannel(emptyDraftBook(acct), chLive, (d) => editText(d, "currently typing"));
+  const merged = mergeHydratedDraftBook(live, hydrated);
+
+  // Live in-memory channel MUST keep its live value, never overwritten by hydrated storage.
+  assert.equal(readChannel(merged, chLive).text, "currently typing");
+  // Non-conflicting channel from storage IS restored.
+  assert.equal(readChannel(merged, chSaved).text, "saved earlier");
+
+  // When every hydrated channel already exists in memory, mergeHydratedDraftBook is a strict no-op.
+  const allLive = overChannel(live, chSaved, (d) => editText(d, "also live"));
+  assert.equal(mergeHydratedDraftBook(allLive, hydrated), allLive);
 });
 
 test("pictureAliases survive inside ComposerDraft and resolve chains safely", () => {
