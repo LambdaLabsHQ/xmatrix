@@ -1,6 +1,7 @@
 "use client";
 
 import { useState, type ComponentType, type ReactNode } from "react";
+import { useMutation } from "@tanstack/react-query";
 import { ChevronLeft, Loader2, PlugZap, RefreshCw, Shield } from "lucide-react";
 import type {
   SerializedAppConnectorConnection,
@@ -629,25 +630,25 @@ function GitHubSettings({ connection, onSave }: {
       ? metadata.actionsWorkflowIds.filter((value): value is string => typeof value === "string").join("\n") : "",
   };
   const [draft, setDraft] = useState(initial);
-  const [saving, setSaving] = useState(false);
-  const [problem, setProblem] = useState<string | null>(null);
+  // Saving is one request: whether it is on its way and how it failed are read from it. What is wrong with the
+  // list before any request is sent is a note of its own.
+  const [invalid, setInvalid] = useState<string | null>(null);
+  const saved = useMutation({ mutationFn: (actionsWorkflowIds: string[]) =>
+    onSave({ ...metadata, repository: draft.repository.trim(), actionsWorkflowIds }) });
+  const saving = saved.isPending;
+  const problem = invalid ?? (saved.error
+    ? userErrorMessage(saved.error, "Couldn't save the app settings", "Couldn't save the GitHub settings") : null);
   const dirty = draft.repository !== initial.repository || draft.workflows !== initial.workflows;
-  async function save() {
+  function save() {
     const actionsWorkflowIds = Array.from(new Set(draft.workflows.split(/[\r\n,]+/u).map((value) => value.trim()).filter(Boolean)));
     if (actionsWorkflowIds.length > 32 || actionsWorkflowIds.some((value) =>
       value.length > 128 || !/^(?:[1-9][0-9]*|[A-Za-z0-9_.-]+\.ya?ml)$/u.test(value))) {
-      setProblem("List at most 32 workflows, each a numeric id or a .yml/.yaml file name.");
+      saved.reset();
+      setInvalid("List at most 32 workflows, each a numeric id or a .yml/.yaml file name.");
       return;
     }
-    setSaving(true);
-    setProblem(null);
-    try {
-      await onSave({ ...metadata, repository: draft.repository.trim(), actionsWorkflowIds });
-    } catch (caught) {
-      setProblem(userErrorMessage(caught, "Couldn't save the app settings", "Couldn't save the GitHub settings"));
-    } finally {
-      setSaving(false);
-    }
+    setInvalid(null);
+    saved.mutate(actionsWorkflowIds);
   }
   return (
     <ConnectorSection title="Settings" testId="github-settings">
@@ -668,7 +669,7 @@ function GitHubSettings({ connection, onSave }: {
             <button type="submit" disabled={saving} className={actionClass({ variant: "secondary", size: "sm" })}>
               {saving ? <AnimatedIcon icon={Loader2} className="size-3.5 animate-spin" /> : null} Save settings
             </button>
-            <ConnectorAction disabled={saving} onClick={() => { setDraft(initial); setProblem(null); }}>Cancel</ConnectorAction>
+            <ConnectorAction disabled={saving} onClick={() => { setDraft(initial); setInvalid(null); saved.reset(); }}>Cancel</ConnectorAction>
           </div>
         ) : null}
       </form>

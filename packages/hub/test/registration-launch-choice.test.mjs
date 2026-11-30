@@ -7,6 +7,8 @@ const candidates = ['first', 'last'].map(id => ({ key: { spaceId: 'space', owner
   description: id, models: ['small', 'large'], workspaceReferences: ['workspace-a', 'workspace-b'], workspaces: ['a', 'b'].map(letter => ({ reference: `workspace-${letter}`, machineId: id, canonicalCwd: `/projects/${letter}`, description: `Project ${letter}` })) }));
 // Two harnesses, so Jev scores each one's fit.
 const twoHarnesses = [candidates[0], { ...candidates[1], key: { ...candidates[1].key, harness: 'claude' } }];
+// Environments of one harness with differing model catalogs still require a second parameter call.
+const twoPhaseCandidates = [candidates[0], { ...candidates[1], models: ['large', 'huge'] }];
 test('network placement favours HTTPS reliability/tail latency and never confuses ICMP with proxy traffic', async () => {
   const now = Date.now();
   const observedAt = new Date(now - 1000).toISOString();
@@ -77,7 +79,8 @@ test('Jev scores each harness on its own question and never sees load, quota or 
     message: 'review this design', tags: {}, candidates: twoHarnesses.map(candidate => ({ ...candidate,
       observations: { evaluatedAt: 'now', outstandingMachineAllocations: 2, outstandingRegistrationAllocations: 1,
         quota: { remainingPercent: 40, assumed: false } } })) });
-  assert.deepEqual(Object.keys(calls[0].questions), ['workspace', 'fit_0', 'fit_1']);
+  assert.equal(calls.length, 1, 'multi-harness fit and uniform per-harness models run in one Jev wave');
+  assert.deepEqual(Object.keys(calls[0].questions), ['workspace', 'fit_0', 'fit_1', 'modelEffort_0', 'modelEffort_1']);
   const described = key => JSON.parse(calls[0].questions[key].instructions.slice(calls[0].questions[key].instructions.indexOf('{')));
   assert.deepEqual([described('fit_0'), described('fit_1')], [
     { harness: 'codex', descriptions: ['first'], models: ['small', 'large'] },
@@ -434,7 +437,7 @@ test('Jev provider failure is observable at the environment and parameter decisi
     await assert.rejects(registrationLaunchChooser(async input => {
       if (++calls === failedCall) throw Object.assign(new Error('private provider payload'), { code: 'jev_auth_failed' });
       return answer(input);
-    })({ message: '@auto', tags: {}, candidates: twoHarnesses }), error => {
+    })({ message: '@auto', tags: {}, candidates: twoPhaseCandidates }), error => {
       assert.equal(error.code, `registration_${failedCall === 1 ? 'environment' : 'parameter'}_jev_auth_failed`);
       assert.doesNotMatch(String(error), /private/);
       return true;
@@ -462,7 +465,7 @@ test('authorized channel context reaches both decisions while explicit current c
 });
 
 test('registration failures identify the actual phase without retaining provider or context text', async () => {
-  const invocation = { message: '@auto inspect', sourceSequence: 10, tags: {}, candidates: twoHarnesses };
+  const invocation = { message: '@auto inspect', sourceSequence: 10, tags: {}, candidates: twoPhaseCandidates };
   for (const stage of ['context', 'environment', 'parameter']) {
     let calls = 0;
     await assert.rejects(registrationLaunchChooser(async input => {
@@ -488,7 +491,7 @@ test('both registration decisions identify evidence storage failure', async () =
     const evaluate = Object.assign(async input => { calls++; return answer(input); }, {
       recordDecision: async () => { if (++records === failAt) throw new Error('private storage error'); },
     });
-    await assert.rejects(registrationLaunchChooser(evaluate)({ message: '@auto inspect', tags: {}, candidates: twoHarnesses }), error => {
+    await assert.rejects(registrationLaunchChooser(evaluate)({ message: '@auto inspect', tags: {}, candidates: twoPhaseCandidates }), error => {
       assert.equal(error.code, 'registration_evidence_unavailable');
       assert.doesNotMatch(String(error), /private/);
       return true;
@@ -796,7 +799,7 @@ test('a message that summons nobody asks Jev whether to start and a no refuses',
   const choose = registrationLaunchChooser(async input => { calls.push(input); return answer(input, { intent: 'conversation' }); });
   await assert.rejects(choose({ message: 'thanks everyone', tags: {}, candidates: twoHarnesses, askToStart: true }),
     error => error.code === 'start_intent_declined' && error.status === 409);
-  assert.deepEqual(Object.keys(calls[0].questions), ['intent', 'workspace', 'fit_0', 'fit_1']);
+  assert.deepEqual(Object.keys(calls[0].questions), ['intent', 'workspace', 'fit_0', 'fit_1', 'modelEffort_0', 'modelEffort_1']);
   assert.deepEqual(Object.keys(calls[0].questions.intent.criteria), ['summon', 'conversation']);
   const result = await registrationLaunchChooser(async input => answer(input, { intent: 'summon' }))({
     message: 'fix the flaky login test', tags: {}, candidates, askToStart: true });

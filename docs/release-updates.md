@@ -8,6 +8,9 @@
 - **Formal algebraic & leak tests**: Added `scope.test.cjs` (including a 500-step randomized open/close/nest/transfer leak proof), `composer-draft-algebra.test.cjs` (all 8 algebraic laws: lens laws, isolation against evil mutators & commutativity, codec round-trip, send conservation, insert monotonicity, recall iff, binding consistency, and account isolation), and `composer-draft-atom.test.cjs`.
 - Web only; no schema migration. Recovery is a CI-validated beta reverting this change.
 
+## Unreleased: nine more actions read their progress from the request itself
+
+The harness description editor, the support handoff card and dialog, the Space-to-pages review, the diagnostics prompt, the name-yourself step, the Space join page, the Norn request card and the GitHub connector settings each kept a hand-advanced flag and error beside the request they described. Each now reads pending, failure and result from a `useMutation` (third batch). No behaviour change is intended. Web only; no schema migration. Recovery is a CI-validated beta reverting this change.
 ## Unreleased: message Edit sits directly on the hover bar and works on narrow desktops and wide touch tablets
 
 - `MessageHoverToolbar` previously hid both Edit and Recall inside the `⋯` ("More actions") menu, making message editing hard to discover. Edit (`Pencil`, `E`) now sits directly on the hover bar for one's own messages while destructive Recall stays behind `⋯`.

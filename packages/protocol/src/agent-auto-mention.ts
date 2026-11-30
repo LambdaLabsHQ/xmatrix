@@ -133,6 +133,28 @@ function validateTags(tags: AutoLaunchTags): void {
   if (tags.launch && tags.launch !== "force") throw new Error("Launch must be force.");
 }
 
+const PREVIEW_LAUNCH_FIELDS: ReadonlySet<string> = new Set([
+  "repo", "pwd", "machine", "model", "effort", "harness", "parameters",
+]);
+
+/** Validate untrusted JSON launch tags using the same rules as message mentions. */
+export function parseAutoLaunchTags(value: unknown): AutoLaunchTags {
+  if (value === undefined) return {};
+  if (!value || typeof value !== "object" || Array.isArray(value)) {
+    throw new Error("Launch tags must be an object.");
+  }
+  const tags: AutoLaunchTags = {};
+  for (const [key, raw] of Object.entries(value as Record<string, unknown>)) {
+    if (raw === undefined) continue;
+    if (!PREVIEW_LAUNCH_FIELDS.has(key) || typeof raw !== "string") {
+      throw new Error("Invalid launch parameter value.");
+    }
+    tags[key as AutoLaunchField] = raw;
+  }
+  validateTags(tags);
+  return tags;
+}
+
 /**
  * The break between conditions. One class, shared by every check below.
  *

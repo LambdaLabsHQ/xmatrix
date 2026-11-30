@@ -2,6 +2,7 @@
 
 import { AnimatedIcon } from "@/components/ui/animated-icon";
 import { useEffect, useRef, useState } from "react";
+import { useMutation } from "@tanstack/react-query";
 import { Loader2 } from "lucide-react";
 import { APP_VIEW_SELECTION_FIELDS, HARNESS_PROFILE_DESCRIPTION_LIMIT, WEB_PROXY_ROUTES, type AgentRegistrationSummary } from "@xmatrix/protocol";
 
@@ -31,8 +32,19 @@ export function HarnessProfileSection({ registration, token, onSaved }: {
   onSaved: () => Promise<unknown>;
 }) {
   const [draft, setDraft] = useState<string | null>(null);
-  const [saving, setSaving] = useState(false);
-  const [error, setError] = useState<string | null>(null);
+  // Saving is one request: whether it is on its way and how it failed are read from it. Writing on, or
+  // cancelling, puts the failure away.
+  const saved = useMutation({
+    mutationFn: async (input: { description: string; expectedRevision: number }) => {
+      await xmatrixApiRequest({ url: WEB_PROXY_ROUTES.space_harness_profile_command(registration.key.spaceId), token,
+        method: "POST", body: { harness: registration.key.harness, ...input } });
+      await onSaved();
+    },
+    onSuccess: () => setDraft(null),
+  });
+  const saving = saved.isPending;
+  const error = saved.error
+    ? userErrorMessage(saved.error, "Couldn't update the agent", "Couldn't save the description") : null;
   const fieldRef = useRef<HTMLTextAreaElement>(null);
   const { user } = useAuth();
   const profile = registration.profile;
@@ -52,20 +64,8 @@ export function HarnessProfileSection({ registration, token, onSaved }: {
   if (!profile) return null;
   const changed = draft !== null && draft.trim() !== profile.description;
 
-  async function save() {
-    if (!changed || saving) return;
-    setSaving(true);
-    setError(null);
-    try {
-      await xmatrixApiRequest({ url: WEB_PROXY_ROUTES.space_harness_profile_command(spaceId), token, method: "POST",
-        body: { harness, description: draft.trim(), expectedRevision: profile!.revision } });
-      await onSaved();
-      setDraft(null);
-    } catch (failure) {
-      setError(userErrorMessage(failure, "Couldn't update the agent", "Couldn't save the description"));
-    } finally {
-      setSaving(false);
-    }
+  function save() {
+    if (changed && !saving) saved.mutate({ description: draft.trim(), expectedRevision: profile!.revision });
   }
 
   return (
@@ -80,7 +80,7 @@ export function HarnessProfileSection({ registration, token, onSaved }: {
             maxLength={HARNESS_PROFILE_DESCRIPTION_LIMIT}
             disabled={saving}
             placeholder={copy.placeholder(harness)}
-            onChange={(event) => { setDraft(event.target.value); setError(null); }}
+            onChange={(event) => { setDraft(event.target.value); saved.reset(); }}
             className="w-full border border-border bg-background px-3 py-2 text-sm outline-none focus:ring-2 focus:ring-ring disabled:opacity-60"
           />
           {error && <p role="alert" className={noticeClass("alert", "rounded-lg p-3")}>{error}</p>}
@@ -89,7 +89,7 @@ export function HarnessProfileSection({ registration, token, onSaved }: {
               {copy.applies(harness)}
             </p>
             {changed && <>
-              <button type="button" disabled={saving} onClick={() => { setDraft(null); setError(null); }}
+              <button type="button" disabled={saving} onClick={() => { setDraft(null); saved.reset(); }}
                 className={actionClass({ variant: "secondary", size: "sm" })}>{copy.cancel}</button>
               <button type="submit" disabled={saving} className={actionClass({ variant: "primary", size: "sm" })}>
                 {saving ? <AnimatedIcon icon={Loader2} className="size-4 animate-spin" /> : null}

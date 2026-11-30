@@ -1,6 +1,7 @@
 "use client";
 
 import { useEffect, useRef, useState } from "react";
+import { useMutation } from "@tanstack/react-query";
 import { LifeBuoy } from "lucide-react";
 import { SUPPORT_HANDOFF_DAYS, SUPPORT_HANDOFF_LINE_MAX, type SupportHandoff, type SupportHandoffPart } from "@xmatrix/protocol";
 
@@ -40,20 +41,25 @@ interface LogPreview {
 export function SupportHandoffDialog({ token }: { token: string | null | undefined }) {
   const target = useSupportHandoffTarget();
   const [draft, setDraft] = useState<SupportHandoffDraft>(emptySupportHandoffDraft);
-  const [busy, setBusy] = useState(false);
-  const [error, setError] = useState<string | null>(null);
-  const [sent, setSent] = useState<SupportHandoff | null>(null);
+  // Handing over is one request: whether it is on its way, how it failed and the handoff it made are read from it.
+  const handing = useMutation({
+    mutationFn: (asked: { token: string; channelId: string; request: Parameters<typeof sendSupportHandoff>[2] }) =>
+      sendSupportHandoff(asked.token, asked.channelId, asked.request),
+  });
+  const { reset: forgetHandoff } = handing;
+  const busy = handing.isPending;
+  const error = handing.error ? userErrorMessage(handing.error, "Couldn't hand this conversation to support") : null;
+  const sent: SupportHandoff | null = handing.data?.handoff ?? null;
   const [logs, setLogs] = useState<LogPreview>({ machines: [], reading: false });
   const logRead = useRef<AbortController | null>(null);
 
   useEffect(() => {
     // Each conversation's handoff starts from nothing ticked.
     setDraft(emptySupportHandoffDraft());
-    setError(null);
-    setSent(null);
+    forgetHandoff();
     setLogs({ machines: [], reading: false });
     return () => logRead.current?.abort();
-  }, [target?.channelId]);
+  }, [forgetHandoff, target?.channelId]);
 
   if (!target) return null;
   const request = supportHandoffRequestOf(draft);
@@ -103,17 +109,8 @@ export function SupportHandoffDialog({ token }: { token: string | null | undefin
   };
   const machineLabel = logs.machines.find((machine) => machine.machineId === logs.machineId)?.label;
 
-  async function send() {
-    if (!target || !token || !request) return;
-    setBusy(true);
-    setError(null);
-    try {
-      setSent((await sendSupportHandoff(token, target.channelId, request)).handoff);
-    } catch (sendError) {
-      setError(userErrorMessage(sendError, "Couldn't hand this conversation to support"));
-    } finally {
-      setBusy(false);
-    }
+  function send() {
+    if (target && token && request) handing.mutate({ token, channelId: target.channelId, request });
   }
 
   return (

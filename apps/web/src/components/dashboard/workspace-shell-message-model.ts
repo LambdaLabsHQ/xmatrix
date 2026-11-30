@@ -38,6 +38,8 @@ export type ComposerSendSnapshot = {
   /** Target channel captured when Send began, so async pre-send work commits only against that channel. */
   channelId?: string;
   invocationSelections?: AgentInvocationSelections;
+  /** False when the author explicitly declined auto-start in the composer. */
+  launch?: boolean;
   attachments: ChannelAttachment[];
   /** Files still uploading when Send was pressed; the message is appended once they land. */
   uploads?: SentUpload[];

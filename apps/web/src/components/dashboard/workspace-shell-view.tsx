@@ -1486,6 +1486,13 @@ export function WorkspaceShellView({ model }: { model: WorkspaceShellModel }) {
       {selectedChannel && (
         <Composer
           channel={selectedChannel}
+          isEmptyAutoConversation={Boolean(
+            (selectedChannel.metadata?.autoName === true ||
+              Boolean(selectedChannel.metadata?.fromPageId) ||
+              Boolean(selectedChannel.metadata?.fromChannelId && selectedChannel.metadata?.fromMessageId)) &&
+            renderableHistory.length === 0,
+          )}
+          hasChannelHistory={renderableHistory.length > 0}
           space={currentSpace}
           token={token ?? null}
           workspaces={projects}

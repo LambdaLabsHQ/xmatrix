@@ -2092,6 +2092,7 @@ export function useWorkspaceShellActions(s: WorkspaceShellState) {
       attachments: snapshot.attachments,
       uploads: snapshot.uploads,
       invocationSelections: snapshot.invocationSelections,
+      ...(snapshot.launch === false ? { launch: false } : {}),
       appMentions: parseAppMentions(snapshot.body, APP_CONNECTORS),
     }, undefined, options);
   }
@@ -2808,15 +2809,17 @@ export function useWorkspaceShellActions(s: WorkspaceShellState) {
       );
     }
     await deliverOutgoingMessage(channel, {
-      body, invocationSelections, attachments, uploads, replyToMessageId, replyTo, appMentions,
+      body, invocationSelections,
+      ...(fromComposer && composerSnapshot?.launch === false ? { launch: false } : {}),
+      attachments, uploads, replyToMessageId, replyTo, appMentions,
     }, fromComposer ? rawComposerBody : undefined);
   }
 
   /** Shows the message as pending in its channel at once, then appends it. */
   async function deliverOutgoingMessage(
     channel: ChannelSnapshot,
-    { body, invocationSelections, attachments, uploads, replyToMessageId, replyTo, appMentions }:
-      Pick<OutgoingMessage, "body" | "invocationSelections" | "attachments" | "uploads" | "replyToMessageId" | "replyTo" | "appMentions">,
+    { body, invocationSelections, launch, attachments, uploads, replyToMessageId, replyTo, appMentions }:
+      Pick<OutgoingMessage, "body" | "invocationSelections" | "launch" | "attachments" | "uploads" | "replyToMessageId" | "replyTo" | "appMentions">,
     rawComposerBody?: string,
     options?: { clientMessageId?: string },
   ): Promise<string | null> {
@@ -2840,6 +2843,7 @@ export function useWorkspaceShellActions(s: WorkspaceShellState) {
       channelId,
       body,
       invocationSelections,
+      ...(launch === false ? { launch: false } : {}),
       attachments,
       ...(uploads?.length ? { uploads } : {}),
       replyToMessageId,
@@ -2881,7 +2885,7 @@ export function useWorkspaceShellActions(s: WorkspaceShellState) {
    * Answers the stored message's id, or null when the row stayed unsent or unconfirmed.
    */
   async function attemptOutgoingSend(token: string, channel: ChannelSnapshot, outgoing: OutgoingMessage): Promise<string | null> {
-    const { clientMessageId, body, invocationSelections, replyToMessageId, appMentions, sentAt, uploads, metadata } = outgoing;
+    const { clientMessageId, body, invocationSelections, launch, replyToMessageId, appMentions, sentAt, uploads, metadata } = outgoing;
     let { attachments } = outgoing;
     const channelId = channel.id;
     try {
@@ -2904,6 +2908,7 @@ export function useWorkspaceShellActions(s: WorkspaceShellState) {
         clientMessageId,
         body,
         invocationSelections,
+        ...(launch === false ? { launch: false } : {}),
         attachments,
         replyToMessageId,
         appMentions,

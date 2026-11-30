@@ -374,6 +374,7 @@ async function appendChannelMessageWithAttachments(input: {
   replyToMessageId?: string;
   appMentions: ReturnType<typeof parseAppMentions>;
   invocationSelections?: AgentInvocationSelections;
+  launch?: boolean;
   metadata?: Record<string, unknown>;
   deadlineMs?: number;
 }): Promise<{
@@ -398,8 +399,8 @@ async function appendChannelMessageWithAttachments(input: {
     appMentions: input.appMentions.length > 0 ? input.appMentions : undefined,
     invocationSelections: input.invocationSelections,
     metadata: input.metadata,
-    // A person sends from here: the Agents the message summons start.
-    launch: true,
+    // A person sends from here: the Agents the message summons start unless declined in the composer.
+    launch: input.launch ?? true,
     attachments: committedAttachments.length > 0 ? committedAttachments : undefined,
   });
   // The deadline, retry bounding and outcome classification live in

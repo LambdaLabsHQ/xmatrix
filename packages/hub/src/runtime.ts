@@ -83,6 +83,15 @@ export function jevEvaluator(env: RuntimeEnv, context: {
     createJevClient({ apiKey, timeoutMs: 5000 }).evaluate) });
 }
 
+/** Read-only Jev evaluator for composer launch previews: metered to the Space,
+ * without storing durable summon decision evidence. */
+export function jevPreviewEvaluator(env: RuntimeEnv, spaceId: string): RoutingEvaluator | undefined {
+  const apiKey = env.JEV_AI_GATEWAY_API_KEY?.trim();
+  if (!apiKey) return undefined;
+  return meterJev(env, { feature: "launch_preview", scope: { spaceId } },
+    createJevClient({ apiKey, timeoutMs: 5000 }).evaluate);
+}
+
 /**
  * An Instance's display state — model, effort, usage — which is not a
  * lifecycle transition: it writes no command replay and publishes no route.
