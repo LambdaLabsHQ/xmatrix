@@ -2046,6 +2046,10 @@ pub(crate) const DAEMON_CAPABILITIES: &[&str] = &[
     // A Run checks out a repository worktree itself (`xmatrix repo checkout`),
     // so a summon that names no repository starts in its managed directory.
     "run_repo_checkout_v1",
+    // A summon naming a repository starts in a managed directory too, and
+    // its Run checks the repository out first (`XMATRIX_CHECKOUT_REPO`), so
+    // it can take a standby slot.
+    "managed_repo_launch_v1",
     "reply_recovery_v1",
     "machine_quota_probe_v2",
     "machine_harness_inventory_v1",
@@ -3753,6 +3757,7 @@ mod daemon_capability_tests {
             "registration_access_ask_v1",
             "registration_managed_v1",
             "run_repo_checkout_v1",
+            "managed_repo_launch_v1",
         ] {
             assert!(DAEMON_CAPABILITIES.contains(&capability), "{capability}");
         }

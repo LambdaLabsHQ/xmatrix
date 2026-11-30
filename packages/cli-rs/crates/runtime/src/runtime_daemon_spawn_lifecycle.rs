@@ -821,6 +821,7 @@ async fn handle_daemon_spawn_request(
             goal: intent.goal.as_ref(),
             initial_message_source: intent.initial_message_source.as_ref(),
             requested_model: intent.requested_model.as_deref(),
+            checkout_repo: intent.checkout_repo.as_deref(),
             requested_effort: intent.requested_effort.as_deref(),
             requested_parameters: intent.requested_parameters.as_ref(),
             run_id: intent.run_id.as_deref(),
@@ -2180,6 +2181,8 @@ struct HeadlessAgentSpawn<'a> {
     goal: Option<&'a protocol::AgentGoalStatus>,
     initial_message_source: Option<&'a protocol::AgentRuntimeMessageSource>,
     requested_model: Option<&'a str>,
+    /// The repository a managed-directory Run checks out first.
+    checkout_repo: Option<&'a str>,
     requested_effort: Option<&'a str>,
     requested_parameters: Option<&'a BTreeMap<String, String>>,
     run_id: Option<&'a str>,
@@ -2294,6 +2297,7 @@ async fn spawn_headless_agent(
         goal,
         initial_message_source,
         requested_model,
+        checkout_repo,
         requested_effort,
         requested_parameters,
         run_id,
@@ -2465,6 +2469,7 @@ async fn spawn_headless_agent(
         "XMATRIX_RESUME_INSTANCE_ID",
         "XMATRIX_RESUME_SESSION_KEY",
         "XMATRIX_HANDOFF_SESSION_DIR",
+        xmatrix_cli_core::bootstrap::CHECKOUT_REPO_ENV,
         "XMATRIX_INITIAL_CONTEXT_JSON",
         "XMATRIX_INITIAL_GOAL_JSON",
         "XMATRIX_INITIAL_LAUNCH_CONTEXT_JSON",
@@ -2545,6 +2550,9 @@ async fn spawn_headless_agent(
     }
     if let Some(resume_session_key) = resume_session_key {
         command.env("XMATRIX_RESUME_SESSION_KEY", resume_session_key);
+    }
+    if let Some(repo) = checkout_repo {
+        command.env(xmatrix_cli_core::bootstrap::CHECKOUT_REPO_ENV, repo);
     }
     // A cross-machine handoff carries the predecessor's conversation; the
     // same-machine path still points at its session files.
