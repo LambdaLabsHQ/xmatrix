@@ -78,16 +78,19 @@ export function reconnectDelayMs(attempt: number, backoff = DEFAULT_BACKOFF, ran
   return ceiling / 2 + random() * (ceiling / 2);
 }
 
+/** When the next dial comes after a socket's life ends. */
+type Ending = "now" | "backoff" | "idle";
+
+/** `start` runs one loop: dial, live with the socket until its life ends, wait, dial again. */
 export class ReconnectingSocket<S extends SocketTransport = WebSocket> {
   private socket: S | null = null;
-  private dialing = false;
-  private stopped = true;
-  private retry: ReturnType<typeof setTimeout> | undefined;
-  private connectTimer: ReturnType<typeof setTimeout> | undefined;
-  private pingTimer: ReturnType<typeof setInterval> | undefined;
+  private session: AbortController | null = null;
+  /** Settles the current socket's life; present only while one lives. */
+  private end: ((ending: Ending, code?: number) => void) | null = null;
+  /** Ends the current wait for a dial; present only while the loop waits. */
+  private wake: (() => void) | null = null;
   private pongTimer: ReturnType<typeof setTimeout> | undefined;
   private unsubscribe: (() => void) | undefined;
-  private unsubscribePackets: (() => void) | undefined;
   private readonly attempts: { current: number };
 
   constructor(private readonly options: ReconnectingSocketOptions<S>) {
@@ -100,20 +103,21 @@ export class ReconnectingSocket<S extends SocketTransport = WebSocket> {
   }
 
   start(): void {
-    if (!this.stopped) return;
-    this.stopped = false;
+    if (this.session) return;
+    const session = this.session = new AbortController();
     this.unsubscribe = subscribeResume((signal) => this.resume(signal));
-    if (this.attempts.current > 0) this.schedule();
-    else void this.dial();
+    void this.run(session.signal);
   }
 
   stop(): void {
-    if (this.stopped) return;
-    this.stopped = true;
+    const session = this.session;
+    if (!session) return;
+    this.session = null;
     this.unsubscribe?.();
     this.unsubscribe = undefined;
-    this.clearRetry();
-    this.drop(1000);
+    session.abort();
+    this.wake?.();
+    this.end?.("idle", 1000);
   }
 
   /** The session works: the next failure starts backing off from the beginning. */
@@ -123,18 +127,15 @@ export class ReconnectingSocket<S extends SocketTransport = WebSocket> {
 
   /** Drop the current socket and dial again at once. */
   replace(): void {
-    if (this.stopped) return;
-    this.drop(4000);
-    this.clearRetry();
+    if (!this.session) return;
     this.attempts.current = 0;
-    void this.dial();
+    if (this.end) this.end("now", 4000);
+    else this.wake?.();
   }
 
   /** Drop the current socket and dial again after backoff (the server refused this attempt). */
   backOff(): void {
-    if (this.stopped) return;
-    this.drop(4000);
-    this.schedule();
+    this.end?.("backoff", 4000);
   }
 
   /** Send a heartbeat now; a dead socket is replaced when it stays silent. */
@@ -153,7 +154,7 @@ export class ReconnectingSocket<S extends SocketTransport = WebSocket> {
   }
 
   private resume(signal: ResumeSignal): void {
-    if (this.stopped) return;
+    if (!this.session) return;
     const socket = this.socket;
     if (socket && signal.suspended) {
       // An iOS WebView or a slept laptop resumes with a socket that reports
@@ -165,120 +166,121 @@ export class ReconnectingSocket<S extends SocketTransport = WebSocket> {
       this.probe();
       return;
     }
-    if (!socket && !this.dialing) {
-      // Waiting out a backoff while the page is back only delays recovery.
-      this.clearRetry();
-      this.attempts.current = 0;
-      void this.dial();
+    // Waiting out a backoff while the page is back only delays recovery.
+    if (!socket && this.wake) this.replace();
+  }
+
+  private async run(session: AbortSignal): Promise<void> {
+    // A re-created owner keeps backing off.
+    let next: Ending | Promise<Ending> = this.attempts.current > 0 ? "backoff" : "now";
+    while (!session.aborted) {
+      await this.waitToDial(next);
+      if (session.aborted) return;
+      let socket: S;
+      try {
+        socket = await this.options.open();
+      } catch {
+        next = "backoff";
+        continue;
+      }
+      if (session.aborted) {
+        closeWhenPossible(socket, 1000);
+        return;
+      }
+      ({ next } = await this.live(socket));
     }
   }
 
-  private async dial(): Promise<void> {
-    if (this.stopped || this.socket || this.dialing) return;
-    this.dialing = true;
-    let socket: S;
-    try {
-      socket = await this.options.open();
-    } catch {
-      this.dialing = false;
-      this.schedule();
-      return;
-    }
-    this.dialing = false;
-    if (this.stopped || this.socket) {
-      closeWhenPossible(socket, 1000);
-      return;
-    }
-    this.socket = socket;
-    this.connectTimer = setTimeout(() => {
-      if (this.socket === socket && socket.readyState === WebSocket.CONNECTING) this.backOff();
-    }, this.options.connectTimeoutMs ?? DEFAULT_CONNECT_TIMEOUT_MS);
-    socket.addEventListener("open", () => {
-      if (this.socket !== socket) return;
-      this.clearConnectTimer();
-      this.startHeartbeat();
-      this.options.onOpen?.(socket);
+  /**
+   * Waits until the next dial: at once, after backoff, or (idle) until woken.
+   * A close whose owner has not decided yet waits for that decision, and is
+   * wakeable meanwhile; a backoff counts as one retry only if it is waited out.
+   */
+  private waitToDial(next: Ending | Promise<Ending>): Promise<void> {
+    if (next === "now") return Promise.resolve();
+    return new Promise<void>((resolve) => {
+      let timer: ReturnType<typeof setTimeout> | undefined;
+      const done = () => {
+        if (this.wake !== done) return;
+        this.wake = null;
+        clearTimeout(timer);
+        resolve();
+      };
+      this.wake = done;
+      void Promise.resolve(next).then((ending) => {
+        if (this.wake !== done || ending !== "backoff") return;
+        const delay = reconnectDelayMs(this.attempts.current, this.options.backoff, this.options.random);
+        this.attempts.current += 1;
+        this.options.onRetry?.();
+        timer = setTimeout(done, delay);
+      });
     });
-    if (this.options.onPacket && socket.subscribePackets) {
-      this.unsubscribePackets = socket.subscribePackets((frames) => {
-        if (this.socket !== socket) return;
+  }
+
+  /** Lives with one socket until its life ends, and says how (a close says once its owner decides). */
+  private live(socket: S): Promise<{ next: Ending | Promise<Ending> }> {
+    return new Promise((settle) => {
+      const heartbeat = this.options.heartbeat;
+      let pingTimer: ReturnType<typeof setInterval> | undefined;
+      let unsubscribePackets: (() => void) | undefined;
+      const connectTimer = setTimeout(() => {
+        if (socket.readyState === WebSocket.CONNECTING) this.backOff();
+      }, this.options.connectTimeoutMs ?? DEFAULT_CONNECT_TIMEOUT_MS);
+      /** The socket is gone: release what was its, once. */
+      const release = () => {
+        if (this.end !== end) return false;
+        this.end = null;
+        this.socket = null;
+        clearTimeout(connectTimer);
+        clearInterval(pingTimer);
         this.clearPong();
-        this.options.onPacket?.(socket, frames);
+        unsubscribePackets?.();
+        this.options.onDown?.();
+        return true;
+      };
+      const end = (ending: Ending, code = 1000) => {
+        if (!release()) return;
+        closeWhenPossible(socket, code);
+        settle({ next: ending });
+      };
+      const live = () => this.end === end;
+      this.socket = socket;
+      this.end = end;
+      socket.addEventListener("open", () => {
+        if (!live()) return;
+        clearTimeout(connectTimer);
+        if (heartbeat) pingTimer = setInterval(() => this.probe(), heartbeat.intervalMs);
+        this.options.onOpen?.(socket);
       });
-    } else {
-      socket.addEventListener("message", (event) => {
-        if (this.socket !== socket) return;
-        // Any frame proves the connection is alive.
-        this.clearPong();
-        this.options.onMessage?.(socket, event);
-      });
-    }
-    socket.addEventListener("close", (event) => {
-      if (this.socket !== socket) return;
-      this.socket = null;
-      this.stopTimers();
-      this.options.onDown?.();
-      void Promise.resolve(this.options.onClose?.(event) ?? "reconnect")
-        .catch((): CloseDecision => "reconnect")
-        .then((decision) => {
-          if (decision === "reconnect") this.schedule();
+      if (this.options.onPacket && socket.subscribePackets) {
+        unsubscribePackets = socket.subscribePackets((frames) => {
+          if (!live()) return;
+          this.clearPong();
+          this.options.onPacket?.(socket, frames);
         });
+      } else {
+        socket.addEventListener("message", (event) => {
+          if (!live()) return;
+          // Any frame proves the connection is alive.
+          this.clearPong();
+          this.options.onMessage?.(socket, event);
+        });
+      }
+      socket.addEventListener("close", (event) => {
+        if (!release()) return;
+        settle({ next: Promise.resolve(this.options.onClose?.(event) ?? "reconnect")
+          .catch((): CloseDecision => "reconnect")
+          .then((decision): Ending => decision === "reconnect" ? "backoff" : "idle") });
+      });
+      socket.addEventListener("error", () => {
+        if (live()) socket.close();
+      });
     });
-    socket.addEventListener("error", () => {
-      if (this.socket === socket) socket.close();
-    });
-  }
-
-  private schedule(): void {
-    if (this.stopped || this.socket || this.dialing) return;
-    this.clearRetry();
-    const delay = reconnectDelayMs(this.attempts.current, this.options.backoff, this.options.random);
-    this.attempts.current += 1;
-    this.options.onRetry?.();
-    this.retry = setTimeout(() => {
-      this.retry = undefined;
-      void this.dial();
-    }, delay);
-  }
-
-  /** Forget the current socket without waiting for its close event. */
-  private drop(code: number): void {
-    const socket = this.socket;
-    if (!socket) return;
-    this.socket = null;
-    this.stopTimers();
-    this.options.onDown?.();
-    closeWhenPossible(socket, code);
-  }
-
-  private startHeartbeat(): void {
-    const heartbeat = this.options.heartbeat;
-    if (!heartbeat) return;
-    this.pingTimer = setInterval(() => this.probe(), heartbeat.intervalMs);
-  }
-
-  private stopTimers(): void {
-    this.unsubscribePackets?.();
-    this.unsubscribePackets = undefined;
-    this.clearConnectTimer();
-    if (this.pingTimer !== undefined) clearInterval(this.pingTimer);
-    this.pingTimer = undefined;
-    this.clearPong();
   }
 
   private clearPong(): void {
-    if (this.pongTimer !== undefined) clearTimeout(this.pongTimer);
+    clearTimeout(this.pongTimer);
     this.pongTimer = undefined;
-  }
-
-  private clearConnectTimer(): void {
-    if (this.connectTimer !== undefined) clearTimeout(this.connectTimer);
-    this.connectTimer = undefined;
-  }
-
-  private clearRetry(): void {
-    if (this.retry !== undefined) clearTimeout(this.retry);
-    this.retry = undefined;
   }
 }
 
