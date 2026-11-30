@@ -50,7 +50,7 @@ import { markStartup, reportStartupTiming, STARTUP_REPORT_SETTLE_MS } from "@/li
 import { reportDesktopDaemonFailure } from "@/lib/desktop-daemon-failure-report";
 import { Loader2, Maximize2, X } from "lucide-react";
 import { LiquidGlassFilter } from "@/components/ui/liquid-glass-filter";
-import { writeChannelComposerDraft } from "@/components/dashboard/channel-composer-drafts";
+import { channelKey } from "@/components/dashboard/composer-draft-algebra";
 import {
   decideSpaceJoinRequest,
   spaceJoinRequestsQueryOptions,
@@ -170,9 +170,8 @@ export function WorkspaceShellView({ model }: { model: WorkspaceShellModel }) {
     timelineJumpRef,
     bumpMessageJumpRevision,
     messagesEndRef,
-    channelComposerDraftsRef,
-    draftChannelIdRef,
-    draftWorkspaceTargetValueRef,
+    composerDraftAtom,
+    selectedChannelIdRef,
     view,
     highlightedMessageId,
     channels,
@@ -195,7 +194,6 @@ export function WorkspaceShellView({ model }: { model: WorkspaceShellModel }) {
     selectedPageId,
     toggleChannelPinned,
     markChannelResponded,
-    historyRevision,
     loadingWorkspace,
     startupBackgroundReady,
     startupCatalogKey,
@@ -222,24 +220,6 @@ export function WorkspaceShellView({ model }: { model: WorkspaceShellModel }) {
     localActionError,
     runtimeCheck,
     checkingDesktopUpdates,
-    draft,
-    composerDraftSeedRevision,
-    mentionInsertRequest,
-    consumeMentionInsertRequest,
-    composerAutoFocusRequest,
-    consumeComposerAutoFocusRequest,
-    draftWorkspaceTarget,
-    setDraftWorkspaceTarget,
-    draftAttachments,
-    setDraftAttachments,
-    replyTarget,
-    setReplyTarget,
-    discussionQuotes,
-    draftRef,
-    draftAttachmentsRef,
-    replyTargetRef,
-    replyTargetHistoryRevisionRef,
-    syncComposerDraftSeed,
     agentTraceTarget,
     agentTraceHistoryPanelState,
     agentConfigDialog,
@@ -273,7 +253,6 @@ export function WorkspaceShellView({ model }: { model: WorkspaceShellModel }) {
     logoutAndClearDeviceData,
     messageSearch,
     searchRerank,
-    persistComposerDraftSnapshot,
     handleTimelineScrollPositionChange,
     handleTimelineScrollGesture,
     handleTimelineNearTop,
@@ -921,13 +900,15 @@ export function WorkspaceShellView({ model }: { model: WorkspaceShellModel }) {
       if (event.key !== "Escape" || event.defaultPrevented || event.metaKey || event.ctrlKey || event.altKey) return;
       const target = event.target instanceof Element ? event.target : null;
       if (target?.closest('[role="dialog"], [role="menu"], [role="listbox"], .app-composer-box-mentions-open')) return;
-      if (target?.closest(".composer-textarea") && draftRef.current.trim().length > 0) return;
+      const activeChannelId = selectedChannelIdRef.current;
+      const activeText = activeChannelId ? composerDraftAtom.read(channelKey(activeChannelId)).text : "";
+      if (target?.closest(".composer-textarea") && activeText.trim().length > 0) return;
       event.preventDefault();
       announceEmbedMinimize();
     };
     window.addEventListener("keydown", onKeyDown);
     return () => window.removeEventListener("keydown", onKeyDown);
-  }, [inlinePopover, draftRef]);
+  }, [composerDraftAtom, inlinePopover, selectedChannelIdRef]);
   const createCompanionConversation = useStableCallback(async (body: string, mode: "open" | "closed") => {
     const channel = await createConversationFromComposer(body, mode);
     // Started in this tab's side panel: bind this tab to the new conversation.
@@ -1095,23 +1076,6 @@ export function WorkspaceShellView({ model }: { model: WorkspaceShellModel }) {
     void rebornAgentInstance(...args));
   const handoffDockInstance = useStableCallback((...args: Parameters<typeof handoffAgentInstance>) =>
     handoffAgentInstance(...args));
-  const cancelComposerReply = useStableCallback(() => {
-    replyTargetRef.current = null;
-    replyTargetHistoryRevisionRef.current = -1;
-    setReplyTarget(null);
-  });
-  const changeDraftAttachments = useStableCallback((updater: Parameters<ComponentProps<typeof Composer>["onAttachmentsChange"]>[0]) =>
-    setDraftAttachments((current) => {
-      const next =
-        typeof updater === "function" ? updater(current) : updater;
-      draftAttachmentsRef.current = next;
-      writeChannelComposerDraft(channelComposerDraftsRef.current, draftChannelIdRef.current, {
-        text: draftRef.current,
-        workspaceTarget: draftWorkspaceTargetValueRef.current,
-        attachments: next,
-      });
-      return next;
-    }));
   const sendComposerMessage = useStableCallback((snapshot: Parameters<ComponentProps<typeof Composer>["onSend"]>[0]) =>
     void sendChannelMessage(undefined, snapshot));
   const openComposerApps = useStableCallback((spaceId: string) => openAppsForSpace(spaceId));
@@ -1534,31 +1498,13 @@ export function WorkspaceShellView({ model }: { model: WorkspaceShellModel }) {
           workspaces={projects}
           localContext={localMentionContext}
           isJoined={canUseSelectedChannel}
-          draft={draft}
-          draftSeedRevision={composerDraftSeedRevision}
-          invocationDraft={channelComposerDraftsRef.current.get(selectedChannel.id)?.invocationDraft}
-          selectedWorkspaceId={draftWorkspaceTarget}
-          replyTarget={
-            historyRenderAuthorized &&
-            replyTargetHistoryRevisionRef.current === historyRevision
-              ? replyTarget
-              : null
-          }
-          attachments={draftAttachments}
-          mentionInsertRequest={mentionInsertRequest}
-          onConsumeMentionInsertRequest={consumeMentionInsertRequest}
-          autoFocusRequest={composerAutoFocusRequest}
-          onConsumeAutoFocusRequest={consumeComposerAutoFocusRequest}
+          draftAtom={composerDraftAtom}
           error={historyError}
-          onDraftChange={persistComposerDraftSnapshot}
-          onLeave={syncComposerDraftSeed}
-          onWorkspaceSelect={setDraftWorkspaceTarget}
-          onCancelReply={cancelComposerReply}
-          quote={discussionQuotes.get(selectedChannel.id) ?? null}
-          onAttachmentsChange={changeDraftAttachments}
           onSend={sendComposerMessage}
           onEscape={inlinePopover ? () => {
-            if (draftRef.current.trim().length === 0) announceEmbedMinimize();
+            if (composerDraftAtom.read(channelKey(selectedChannel.id)).text.trim().length === 0) {
+              announceEmbedMinimize();
+            }
           } : undefined}
           onOpenAppsForSpace={openComposerApps}
           onEditHarnessProfile={openHarnessProfile}
