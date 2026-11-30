@@ -949,7 +949,7 @@ test('every environment on a machine that left the Hub\'s last command unanswere
 });
 
 test('of the machines offering a harness, the one that measurably starts it sooner runs the work; speed never chooses the harness', async () => {
-  // 2026-11-30, antigravity from a prepared launch to its first turn: srv2018194 4.35 s, Workstation 8.4 s.
+  // 2026-11-30, antigravity from a prepared launch to its first turn: 4.35 s on a Linux server, 8.4 s on a Windows workstation.
   const environment = (harness, machineId, startupLatencyMs) => ({ ...candidates[0],
     key: { ...candidates[0].key, harness, machineId }, machineName: machineId, ...(startupLatencyMs ? { startupLatencyMs } : {}),
     workspaces: candidates[0].workspaces.map(workspace => ({ ...workspace, machineId })),
