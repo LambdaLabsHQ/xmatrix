@@ -112,7 +112,7 @@ async fn page_text_for_agent_downloads_images_concurrently() {
         std::process::id()
     ));
     let _ = std::fs::remove_dir_all(&cache_root);
-    let previous_config = std::env::var_os("XMATRIX_CONFIG_DIR");
+    let previous_config = xmatrix_cli_core::run_env::var_os("XMATRIX_CONFIG_DIR");
     unsafe {
         std::env::set_var("XMATRIX_CONFIG_DIR", &cache_root);
     }

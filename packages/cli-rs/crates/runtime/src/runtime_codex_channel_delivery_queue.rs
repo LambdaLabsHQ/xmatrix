@@ -408,7 +408,7 @@ fn drain_ready_inbound_channel_messages(
 
 fn inbound_delivery_batch_max_messages() -> usize {
     inbound_delivery_batch_max_messages_from_env(
-        std::env::var(INBOUND_DELIVERY_BATCH_MAX_MESSAGES_ENV)
+        xmatrix_cli_core::run_env::var(INBOUND_DELIVERY_BATCH_MAX_MESSAGES_ENV)
             .ok()
             .as_deref(),
     )
@@ -548,7 +548,7 @@ fn encode_submission_enter(flags: u32) -> &'static [u8] {
 }
 
 fn submission_enter_override() -> Option<&'static [u8]> {
-    let value = std::env::var("XMATRIX_SUBMISSION_ENTER").ok()?;
+    let value = xmatrix_cli_core::run_env::var("XMATRIX_SUBMISSION_ENTER").ok()?;
     match value.trim().to_ascii_lowercase().as_str() {
         "cr" => Some(b"\r"),
         "lf" => Some(b"\n"),

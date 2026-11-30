@@ -1002,7 +1002,8 @@ mod tests {
     #[tokio::test]
     #[ignore = "runs an installed harness"]
     async fn live_sign_in_reaches_its_prompt_and_cancels() {
-        let id = std::env::var("XMATRIX_LIVE_LOGIN_PRESET").unwrap_or_else(|_| "codex".into());
+        let id = xmatrix_cli_core::run_env::var("XMATRIX_LIVE_LOGIN_PRESET")
+            .unwrap_or_else(|_| "codex".into());
         let started = execute(&id, HarnessAction::LoginStart, None).await;
         eprintln!("{started:#?}");
         let login = started.login.expect("progress");
