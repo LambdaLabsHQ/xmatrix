@@ -1,10 +1,20 @@
 # Release Updates
 
+## Unreleased: stop individual message rows and live timelines from flickering during background updates
+
+- Fixed four sources of flicker and unexpected row movement on the messages page:
+  - `useChannelAgentLaunches` `placeholderData` (`timeline-view-model.ts`) now retains `launchChoices`, `asks`, and `targets` alongside `launches`/`rejections`/`continuations`/`executions`/`stops`, stopping `<FirstMessageLaunchChoice>` and `<MessageAskLine>` rows (and related onboarding replies) from vanishing and re-entering with height jumps whenever a new message or viewport scroll widens the invocation query; per-message invocation maps in `workspace-message-timeline.tsx` also reuse unchanged references (`shareMapValues`) so unaffected rows skip re-renders.
+  - WebSocket `channel_history` focus pushes and HTTP focus fallbacks (`use-workspace-shell-state.ts`) now clear `productTailCacheHydratedStampsRef` and `productTailCacheGapRef` once a network-authoritative page lands, preventing later edits or recalls (`contentRevision` bumps) from falsely clearing the live channel via the disk tail-cache barrier.
+  - `AgentWorkDetailsDock` (`agent-work-dock.tsx`) now keys its clearance `useLayoutEffect` on boolean `hasApprovals` instead of the unstable JSX Fragment reference so pending approval cards or allowance notices no longer tear down and rebuild `ResizeObserver`s on every shell render.
+  - `MessageProgramFlow` (`message-program-flow.tsx`) now runs its 60-second countdown tick only when a running Norn program actually has an open request with a `by` deadline, instead of replacing its entire DOM every minute when nothing depends on elapsed time.
+- Web only; no schema migration. Recovery is a CI-validated beta reverting this change.
+
 ## Unreleased: history rows need no render authority; a read belongs to its window
 
 The shell gated the open conversation's rows behind a render authority (`historyRenderAuthority` state, ref and a per-Channel map; `authorizeHistoryRender`, `deactivateHistoryRenderAuthority`, `invalidateHistoryRenderAuthority`) keyed by user, Channel and a global `historyRevision` counter. The history book is now built per account and holds one window per Channel, so what it holds for the open Channel is that reader's and may be shown; the authority, the revision counter and every call that kept them are gone. A history read runs under its own `AbortController`: removing its Channel's window (a deleted message, a stale disk cache) ends the read under way and starts another, instead of a global revision cancelling every read.
 
 - Web only; no schema migration. Recovery is a CI-validated beta reverting this change.
+
 ## Unreleased: macOS CLI builds move to the macOS 27 image
 
 - The CLI release build and the release-cache warm ran their one macOS job on `macos-26`. On 2026-11-30 two beta CLI releases were cancelled because that job waited 15 minutes without being given a runner, while Linux and Windows built in under four minutes.
