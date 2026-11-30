@@ -1,11 +1,11 @@
 "use client";
 
 import { useEffect, useRef, useState, type KeyboardEvent, type ReactNode } from "react";
-import { Check, ChevronDown, Globe, Smartphone, Tablet } from "lucide-react";
+import { Check, ChevronDown, Globe, Puzzle, Smartphone, Tablet } from "lucide-react";
 
 import { MachineGlyph } from "@/components/dashboard/machine-glyph";
 import { PaperPopover } from "@/components/ui/material-surfaces";
-import { APP_STORE_URL, GOOGLE_PLAY_URL } from "@/lib/app-stores";
+import { APP_STORE_URL, CHROME_WEB_STORE_URL, GOOGLE_PLAY_URL } from "@/lib/app-stores";
 import type { SiteLocale } from "@/lib/site-locales";
 import { sitePagesCopy, type DownloadPageCopy } from "@/lib/site-pages-copy";
 
@@ -45,6 +45,10 @@ function platforms(channel: Channel, copy: DownloadPageCopy): PlatformRow[] {
         ...(channel === "stable" ? [{ label: "Google Play", href: GOOGLE_PLAY_URL, store: true }] : []),
         { label: "APK", href: `/api/android/releases/${channel}/latest.apk` },
       ],
+    },
+    {
+      name: "Chrome", icon: <Puzzle className="size-5" strokeWidth={1.75} aria-hidden />, note: copy.chromeNote,
+      builds: [{ label: "Chrome Web Store", href: CHROME_WEB_STORE_URL, store: true }],
     },
     {
       name: "Web", icon: <Globe className="size-5" strokeWidth={1.75} aria-hidden />, note: copy.webNote,
