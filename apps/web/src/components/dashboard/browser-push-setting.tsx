@@ -1,6 +1,6 @@
 "use client";
 
-import { useState } from "react";
+import { useMutation } from "@tanstack/react-query";
 import { Bell, BellOff } from "lucide-react";
 
 import { actionClass } from "@/components/ui/action-tone";
@@ -27,20 +27,13 @@ export function BrowserPushSetting({ token, state, onState }: {
   state: BrowserPushState | null;
   onState: (state: BrowserPushState) => void;
 }) {
-  const [busy, setBusy] = useState(false);
-  const [error, setError] = useState<string | null>(null);
-
-  async function change(next: () => Promise<BrowserPushState>) {
-    setBusy(true);
-    setError(null);
-    try {
-      onState(await next());
-    } catch (changeError) {
-      setError(userErrorMessage(changeError, "Couldn't change notifications"));
-    } finally {
-      setBusy(false);
-    }
-  }
+  // Turning push on or off is one request: whether it is on its way and how it failed are read from it.
+  const change = useMutation({
+    mutationFn: (turnOff: boolean) => turnOff ? disableBrowserPush(token) : enableBrowserPush(token),
+    onSuccess: onState,
+  });
+  const busy = change.isPending;
+  const error = change.error ? userErrorMessage(change.error, "Couldn't change notifications") : null;
 
   const canChange = state === "on" || state === "off";
   return (
@@ -50,7 +43,7 @@ export function BrowserPushSetting({ token, state, onState }: {
         description={error ?? (state ? DESCRIPTION[state] : "Checking this browser…")}
         control={canChange ? (
           <button type="button" disabled={busy} className={actionClass({ variant: "secondary" })}
-            onClick={() => void change(() => state === "on" ? disableBrowserPush(token) : enableBrowserPush(token))}>
+            onClick={() => change.mutate(state === "on")}>
             {state === "on" ? <BellOff className="size-4" /> : <Bell className="size-4" />}
             {state === "on" ? "Turn off" : "Turn on"}
           </button>
