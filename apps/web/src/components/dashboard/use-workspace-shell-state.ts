@@ -1544,7 +1544,24 @@ export function useWorkspaceShellState({ children }: { children?: React.ReactNod
 
   applyRemoteDeleteRef.current = (channelId) => forgetDeletedChannel(channelId, { broadcast: false });
 
-  const humanHistoryFallback = useHumanFocusHistoryHttpFallback({ token, selectedChannelIdRef, historyChannelIdRef, channelsRef, applyHistory: (channelId, messages, hasOlderMessages) => applyChannelHistory(channelId, messages, hasOlderMessages), recordTailBase: recordHistoryTailBase, authorizeOnlineHistory: (channelId) => { if (user?.id) authorizeHistoryRender({ userId: user.id, channelId, historyRevision: historyRevisionRef.current }); }, onChannelNotFound: forgetDeletedChannel, setHistoryError, setLoadingHistory });
+  const humanHistoryFallback = useHumanFocusHistoryHttpFallback({
+    token,
+    selectedChannelIdRef,
+    historyChannelIdRef,
+    channelsRef,
+    applyHistory: (channelId, messages, hasOlderMessages) => {
+      applyChannelHistory(channelId, messages, hasOlderMessages);
+      productTailCacheGapRef.current.delete(channelId);
+      // This window is now network-authoritative; the hydration stamp
+      // barrier only guards windows still made of disk bytes.
+      productTailCacheHydratedStampsRef.current.delete(channelId);
+    },
+    recordTailBase: recordHistoryTailBase,
+    authorizeOnlineHistory: (channelId) => { if (user?.id) authorizeHistoryRender({ userId: user.id, channelId, historyRevision: historyRevisionRef.current }); },
+    onChannelNotFound: forgetDeletedChannel,
+    setHistoryError,
+    setLoadingHistory,
+  });
 
   useEffect(() => {
     if (!hasToken || !user) return;
@@ -2054,6 +2071,10 @@ export function useWorkspaceShellState({ children }: { children?: React.ReactNod
             onlineMessages,
             message.hasMore,
           );
+          productTailCacheGapRef.current.delete(message.channelId);
+          // This window is now network-authoritative; the hydration stamp
+          // barrier only guards windows still made of disk bytes.
+          productTailCacheHydratedStampsRef.current.delete(message.channelId);
           recordHistoryTailBase(message.channelId);
           authorizeHistoryRender({
             userId,
@@ -2205,7 +2226,12 @@ export function useWorkspaceShellState({ children }: { children?: React.ReactNod
               }
             } else {
               clearChannelHistory(message.channelId);
-              bumpHistoryRevision();
+              if (
+                selectedChannelIdRef.current === message.channelId ||
+                historyChannelIdRef.current === message.channelId
+              ) {
+                bumpHistoryRevision();
+              }
             }
             window.dispatchEvent(new CustomEvent("xmatrix:channel-catalog-change", {
               detail: { kind: "content", channelId: message.channelId },
@@ -2325,6 +2351,8 @@ export function useWorkspaceShellState({ children }: { children?: React.ReactNod
     humanHistoryFallback,
     relaySocketGenerationRef,
     historyTailBaseGenerationRef,
+    productTailCacheGapRef,
+    productTailCacheHydratedStampsRef,
     queryClient,
     realtimeAgents,
     realtimeChannels,

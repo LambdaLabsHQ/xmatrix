@@ -137,8 +137,10 @@ export const AgentWorkDetailsDock = memo(function AgentWorkDetailsDock({
     };
   }, [animationRoster]);
 
+  const hasApprovals = Boolean(approvals);
+
   useLayoutEffect(() => {
-    if (inPageMargin || (workItems.length === 0 && !approvals)) {
+    if (inPageMargin || (workItems.length === 0 && !hasApprovals)) {
       surfaceRef.current?.style.removeProperty("--app-agent-work-dock-clearance");
       return;
     }
@@ -169,7 +171,7 @@ export const AgentWorkDetailsDock = memo(function AgentWorkDetailsDock({
       window.removeEventListener("resize", publishClearance);
       surface.style.removeProperty("--app-agent-work-dock-clearance");
     };
-  }, [workItems.length, approvals, inPageMargin]);
+  }, [workItems.length, hasApprovals, inPageMargin]);
 
   if (workItems.length === 0 && !approvals) return null;
   const controlsBusy = (id: string) => stoppingAgentInstanceIds.has(id) || reborningAgentInstanceIds.has(id);

@@ -1,5 +1,14 @@
 # Release Updates
 
+## Unreleased: stop individual message rows and live timelines from flickering during background updates
+
+- Fixed four sources of flicker and unexpected row movement on the messages page:
+  - `useChannelAgentLaunches` `placeholderData` (`timeline-view-model.ts`) now retains `launchChoices`, `asks`, and `targets` alongside `launches`/`rejections`/`continuations`/`executions`/`stops`, stopping `<FirstMessageLaunchChoice>` and `<MessageAskLine>` rows (and related onboarding replies) from vanishing and re-entering with height jumps whenever a new message or viewport scroll widens the invocation query; per-message invocation maps in `workspace-message-timeline.tsx` also reuse unchanged references (`shareMapValues`) so unaffected rows skip re-renders.
+  - WebSocket `channel_history` focus pushes and HTTP focus fallbacks (`use-workspace-shell-state.ts`) now clear `productTailCacheHydratedStampsRef` and `productTailCacheGapRef` once a network-authoritative page lands, preventing later edits or recalls (`contentRevision` bumps) from falsely clearing the live channel via the disk tail-cache barrier; cross-channel `deletedAt` events also no longer bump the global history revision for another open channel.
+  - `AgentWorkDetailsDock` (`agent-work-dock.tsx`) now keys its clearance `useLayoutEffect` on boolean `hasApprovals` instead of the unstable JSX Fragment reference so pending approval cards or allowance notices no longer tear down and rebuild `ResizeObserver`s on every shell render.
+  - `MessageProgramFlow` (`message-program-flow.tsx`) now runs its 60-second countdown tick only when a running Norn program actually has an open request with a `by` deadline, instead of replacing its entire DOM every minute when nothing depends on elapsed time.
+- Web only; no schema migration. Recovery is a CI-validated beta reverting this change.
+
 ## Unreleased: a recall anywhere no longer blanks the conversation being read
 
 A message recalled in any Channel cleared that Channel's history and bumped a global history revision, which hid the open conversation's rows until they were read again; on their return the timeline could restore a stale scroll position and pull the reader to an older message. A recall is now merged into its own Channel's window (if held), and the merge treats a recall as final, so a page read before the recall reached the Hub cannot bring the message back. A deletion still clears its Channel as before.
