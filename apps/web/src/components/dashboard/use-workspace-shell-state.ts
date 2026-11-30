@@ -6,7 +6,6 @@ import { useChannelReconcile } from "./use-channel-reconcile";
 import { startChannelHistoryRead } from "./channel-history-read";
 import { channelEventViews } from "./workspace-shell-presence";
 import type { ChannelEventView } from "./realtime-channels";
-import { type ViewerReads } from "./channel-message-summary";
 import { createRealtimeCollection } from "./realtime-collection";
 import { createRealtimeChannels } from "./instance-store";
 import { createPresentedChannelTail } from "./presented-channel-tail";
