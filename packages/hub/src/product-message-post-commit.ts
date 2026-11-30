@@ -24,7 +24,8 @@ import { connectorForCommand } from "./connectors/registry";
 import type { Env } from "./types";
 import { relayCrossChannelReply, type CrossChannelReplyOrigin } from "./product-cross-channel-reply";
 import { recordAgentLaunchStage } from "./postgres-observability";
-import { dispatchRegistrationLaunchesAfterMessage, markFirstMessageSummoned, messageAskAction, wakeRestingInstances } from "./registration-launch-dispatch";
+import { declineFirstMessageLaunch, dispatchRegistrationLaunchesAfterMessage, markFirstMessageSummoned, messageAskAction, wakeRestingInstances } from "./registration-launch-dispatch";
+import { getChannel } from "./spaces";
 import { recordAgentLaunchFirstReply } from "./runtime";
 import { ControlError, lostBeforeCommit } from "@xmatrix/db";
 import { AgentLaunchHandoverUnavailable, wakeAgentLaunchCoordinator } from "./agent-launch-coordinator-wake";
@@ -63,6 +64,9 @@ export interface ProductMessagePostCommitInput {
   committedAt?: string;
   attachments?: ChannelAttachment[];
   sequence?: number;
+  /** Explicit `launch: false` from the author: skip first-message auto-start
+   * and record the author's "none" decision so no 3-second countdown opens. */
+  skipFirstMessageAutoStart?: boolean;
   /** Keeps the quota probe running after this decision returns. */
   scheduleBackground?: (task: Promise<unknown>) => void;
   /** Set by the append when this message replies to a cross-Channel link. */
@@ -315,8 +319,28 @@ export async function dispatchProductMessageLaunches(input: ProductMessagePostCo
     }
     if (selectionCount > 0 || directMention) return selectionCount > 0;
     // Nobody was summoned by the first message of a conversation: Jev reads
-    // whether its author wants an Agent to start (an unnamed one or a discussion).
-    if (input.sequence === 1) await (dispatch.newConversation ?? startNewConversation)(input);
+    // whether its author wants an Agent to start (an unnamed one or a discussion),
+    // unless the author already declined auto-start in the composer (`launch: false`).
+    if (input.sequence === 1) {
+      if (input.skipFirstMessageAutoStart && input.senderKind === "user") {
+        const channel = await getChannel(input.env, {
+          channelId: input.channelId, principal: { kind: "user", id: input.actorUserId }, purpose: "first-message-decline",
+        }).then(result => result.channel as { archivedAt?: unknown; metadata?: Record<string, unknown> } | undefined).catch(() => undefined);
+        const metadata = channel?.metadata;
+        const discussion = Boolean(
+          (typeof metadata?.fromPageId === "string" && metadata.fromPageId.trim()) ||
+          (typeof metadata?.fromChannelId === "string" && metadata.fromChannelId.trim() &&
+            typeof metadata?.fromMessageId === "string" && metadata.fromMessageId.trim()),
+        );
+        if (channel && !channel.archivedAt && input.body.trim() && (metadata?.autoName === true || discussion)) {
+          await declineFirstMessageLaunch(input.env, {
+            actorUserId: input.actorUserId, channelId: input.channelId, messageId: input.messageId, body: input.body,
+          });
+        }
+      } else {
+        await (dispatch.newConversation ?? startNewConversation)(input);
+      }
+    }
     // The welcome conversation opens with xMatrix's own step, so a person's
     // first words there are never its first message. Nobody else reads it:
     // with no agent of theirs, they are answered with how to bring one in.
