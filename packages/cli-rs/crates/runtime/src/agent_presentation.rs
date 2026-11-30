@@ -26,6 +26,9 @@ pub(crate) struct AgentPresentationFacts {
     pub supported_efforts: Vec<protocol::AgentModelReasoningEffort>,
     pub commands: Vec<protocol::AgentInstanceCommand>,
     pub(crate) commands_reported: bool,
+    /// Native `/goal` grammar derived from ACP `available_commands_update`, if
+    /// the harness advertises `/goal`.
+    pub(crate) acp_goal_profile: Option<crate::runtime_agent_goal_status::AcpGoalProfile>,
     pub status_chips: Vec<protocol::AgentStatusChip>,
     pub(crate) usage: Option<protocol::LlmUsage>,
 }
@@ -840,13 +843,14 @@ fn commands_from_acp_value(value: &Value) -> Vec<protocol::AgentInstanceCommand>
         .filter_map(|entry| {
             let token = clean_string(entry.get("name").or_else(|| entry.get("token")), 128)
                 .and_then(|name| normalize_slash_command_token(&name))?;
-            let freeform = entry.get("input").is_some_and(|input| !input.is_null());
+            let is_goal = token.eq_ignore_ascii_case("/goal");
+            let freeform = is_goal || entry.get("input").is_some_and(|input| !input.is_null());
             Some(protocol::AgentInstanceCommand {
                 label: clean_string(entry.get("label"), 128)
                     .unwrap_or_else(|| token.trim_start_matches('/').to_string()),
                 token,
                 description: clean_string(entry.get("description"), 512),
-                mode: Some("passthrough".to_string()),
+                mode: Some(if is_goal { "typed" } else { "passthrough" }.to_string()),
                 argument_source: None,
                 freeform: freeform.then_some(true),
             })
@@ -1113,6 +1117,8 @@ fn observe_acp_node(value: &Value, facts: &mut AgentPresentationFacts, source: &
     {
         facts.commands = commands_from_acp_value(commands);
         facts.commands_reported = true;
+        facts.acp_goal_profile =
+            crate::runtime_agent_goal_status::acp_goal_profile_from_available_commands(commands);
     }
     if map.get("availableModels").is_some()
         || map.get("available_models").is_some()

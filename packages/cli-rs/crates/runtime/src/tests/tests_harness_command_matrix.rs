@@ -54,11 +54,10 @@ fn matrix_route(
             Err(format!("{backend} cannot answer a {token} switch"))
         };
     }
-    // Generic ACP peers get `/goal` as prompt text; only these intercept it.
-    let intercepts_goal = matches!(
-        backend,
-        "codex-app" | "claude-print" | "grok-acp"
-    );
+    // Codex, Claude, Grok, and every ACP harness that advertises `/goal` in
+    // `available_commands_update` intercept `/goal` in the runtime.
+    let intercepts_goal = matches!(backend, "codex-app" | "claude-print" | "grok-acp")
+        || (backend == "acp" && live.contains("/goal"));
     if intercepts_goal && super::parse_goal_command(&token).is_some()
         || crate::harness_parameters::command(&token).is_some()
     {

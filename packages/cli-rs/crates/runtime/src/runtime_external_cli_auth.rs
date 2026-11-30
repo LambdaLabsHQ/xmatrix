@@ -1097,6 +1097,7 @@ async fn run_acp_app_external(config: AcpVendorConfig, run: ExternalRun<'_>) -> 
         initial_attachment_lines,
         auto_join_channel_id,
     } = read_initial_message_launch(tool, &agent, hub_url, &relay, false).await?;
+    let goal_inbox = bind_goal_inbox_path(agent.instance_id.as_deref());
     let resume_session_key = non_empty_env("XMATRIX_RESUME_SESSION_KEY");
     let resume_requested = env_flag("XMATRIX_RESUME_REQUESTED");
     let runtime_state = AgentRuntimeStateTracker::for_current_run(config.trace_source.clone());
@@ -1138,6 +1139,20 @@ async fn run_acp_app_external(config: AcpVendorConfig, run: ExternalRun<'_>) -> 
     // Keep bootstrap/history in ordinary user content even when the vendor
     // accepted separate trusted rules. History must never become system text.
     latest_goal = app.loaded_goal.take().or(latest_goal);
+    app.current_goal = latest_goal.clone();
+    relay.set_goal_capabilities(app.goal_capabilities());
+    if app.goal_profile().is_some() {
+        bootstrap = with_channel_history_bootstrap(bootstrap::bootstrap_prompt(
+            tool,
+            &agent.name,
+            hub_url,
+            true,
+        ));
+        if let Some(inbox) = goal_inbox {
+            publish_bound_goal_state(latest_goal.as_ref());
+            spawn_goal_inbox_poller(inbox, relay.local_event_sender());
+        }
+    }
     let skill_overlay = config.slash_overlay.map(|scan| scan()).unwrap_or_default();
     let available_models = initial_presentation.models.unwrap_or_default();
     let mut latest_model = app.current_model().and_then(clean_run_model);
@@ -1260,20 +1275,47 @@ async fn run_acp_app_external(config: AcpVendorConfig, run: ExternalRun<'_>) -> 
         run.sync();
     }
     if let Some(initial_message) = initial_message {
-        let initial_prompt =
-            format!("{initial_message}\n{initial_attachment_lines}");
-        let initial_prompt =
-            match runtime_state.final_reply_instruction(auto_join_channel_id.as_deref()) {
-                Some(instruction) => format!("{initial_prompt}\n\n{instruction}"),
-                None => initial_prompt,
+        let initial_attachments_empty = initial_message_attachments
+            .as_deref()
+            .is_none_or(|items| items.is_empty());
+        let initial_goal_command = (!resume_requested && initial_attachments_empty)
+            .then(|| run.app.goal_profile())
+            .flatten()
+            .and_then(|profile| {
+                let raw = std::env::var("XMATRIX_INITIAL_MESSAGE").ok()?;
+                let passthrough = slash_command_passthrough(&raw, &agent)?;
+                let command = parse_goal_command(passthrough)?;
+                Some((command, profile))
+            });
+        let (payload, initial_content_blocks, goal_command) =
+            if let Some((command, profile)) = initial_goal_command {
+                run.apply_optimistic_goal_start(&command);
+                send_presence(&relay, Some("busy"), run.presence());
+                let rewritten = run.goal_input_for(&command, profile);
+                let mut payload = prompt_with_optional_bootstrap(&mut bootstrap, &rewritten);
+                if let Some(instruction) =
+                    runtime_state.final_reply_instruction(auto_join_channel_id.as_deref())
+                {
+                    payload.push_str(&format!("\n\n{instruction}"));
+                }
+                let blocks = vec![acp_text_block(&payload)];
+                (payload, blocks, Some(command))
+            } else {
+                let initial_prompt = format!("{initial_message}\n{initial_attachment_lines}");
+                let initial_prompt =
+                    match runtime_state.final_reply_instruction(auto_join_channel_id.as_deref()) {
+                        Some(instruction) => format!("{initial_prompt}\n\n{instruction}"),
+                        None => initial_prompt,
+                    };
+                let payload = prompt_with_optional_bootstrap(&mut bootstrap, &initial_prompt);
+                let blocks = acp_prompt_content_blocks(
+                    &payload,
+                    initial_message_attachments.as_deref(),
+                    Some(initial_message_attachment_files.image_paths()),
+                    run.config.inline_prompt_images,
+                )?;
+                (payload, blocks, None)
             };
-        let payload = prompt_with_optional_bootstrap(&mut bootstrap, &initial_prompt);
-        let initial_content_blocks = acp_prompt_content_blocks(
-            &payload,
-            initial_message_attachments.as_deref(),
-            Some(initial_message_attachment_files.image_paths()),
-            run.config.inline_prompt_images,
-        )?;
         write_current_run_status("turn_running", false, None);
         let turn = submit_acp_turn_interruptible(
             &mut run.app,
@@ -1282,7 +1324,7 @@ async fn run_acp_app_external(config: AcpVendorConfig, run: ExternalRun<'_>) -> 
             &payload,
             initial_content_blocks,
             run.latest_model.as_deref(),
-            None,
+            goal_command.as_ref(),
             false,
             &agent,
             Some(&relay),
@@ -1313,22 +1355,20 @@ async fn run_acp_app_external(config: AcpVendorConfig, run: ExternalRun<'_>) -> 
                 messages: inbound_messages,
                 passthrough,
             } => {
-                // Goal commands are only intercepted when the vendor has a
-                // native goal grammar; hook-less vendors (generic ACP)
-                // receive the slash text as a plain passthrough prompt.
-                let goal_command = if config.goal_turn_input.is_some() {
-                    passthrough.as_deref().and_then(parse_goal_command)
-                } else {
-                    None
-                };
-                let (mut payload, mut content_blocks) =
-                    match (&goal_command, config.goal_turn_input) {
-                        (Some(command), Some(rewrite)) => {
-                            let text = rewrite(command, run.latest_goal.as_ref());
-                            let blocks = vec![acp_text_block(&text)];
-                            (text, blocks)
-                        }
-                        _ => {
+                // Goal commands are intercepted for every ACP harness that
+                // advertises `/goal` in `available_commands_update` (and Grok
+                // before enumeration); harnesses without `/goal` receive the
+                // slash text as a plain prompt.
+                let goal_profile = run.app.goal_profile();
+                let goal_command = goal_profile
+                    .and_then(|_| passthrough.as_deref().and_then(parse_goal_command));
+                let (mut payload, mut content_blocks) = match (&goal_command, goal_profile) {
+                    (Some(command), Some(profile)) => {
+                        let text = run.goal_input_for(command, profile);
+                        let blocks = vec![acp_text_block(&text)];
+                        (text, blocks)
+                    }
+                    _ => {
                             let mut blocks: Vec<Value> = Vec::new();
                             let mut prompt_parts = Vec::with_capacity(inbound_messages.len());
                             for message in &inbound_messages {
@@ -1386,6 +1426,9 @@ async fn run_acp_app_external(config: AcpVendorConfig, run: ExternalRun<'_>) -> 
                     content_blocks.push(acp_text_block(&instruction));
                 }
                 run.fold_finished_seed_usage();
+                if let Some(command) = goal_command.as_ref() {
+                    run.apply_optimistic_goal_start(command);
+                }
                 send_presence(&relay, Some("busy"), run.presence());
                 write_current_run_status("turn_running", false, Some(&primary_message_id));
                 if let Some(command) = goal_command.as_ref() {
@@ -1432,34 +1475,45 @@ async fn run_acp_app_external(config: AcpVendorConfig, run: ExternalRun<'_>) -> 
                 events.turn_ended(&primary_channel_id, cancelled);
             }
             RunLoopInput::Resume { channel_id, prompt } => {
-                run.finish_reactive_wakeup(true).await;
-                run.last_channel_id = Some(channel_id.clone());
-                send_presence(&relay, Some("busy"), run.presence());
-                write_current_run_status("turn_running", false, None);
-                let turn = submit_acp_turn_interruptible(
-                    &mut run.app,
-                    &mut events.rx,
-                    &mut events.pending,
+                run.run_text_turn(
+                    &mut events,
+                    &channel_id,
                     &prompt,
-                    vec![acp_text_block(&prompt)],
-                    run.latest_model.as_deref(),
                     None,
-                    true,
-                    &agent,
-                    Some(&relay),
-                    Some(&channel_id),
-                    &runtime_state,
-                    run.latest_usage.clone(),
                     &mut materialized_inbound_images,
                 )
-                .await;
-                let cancelled = run
-                    .settle_turn(turn, Some(&channel_id), None, None)
-                    .await?;
-                events.turn_ended(&channel_id, cancelled);
+                .await?;
             }
             RunLoopInput::Event(event) => {
                 let event = *event;
+                if let agent_instance_connection::AgentInstanceConnectionEvent::LocalCommand {
+                    body,
+                } = event
+                {
+                    let (Some(profile), Some(command), Some(channel_id)) = (
+                        run.app.goal_profile(),
+                        parse_goal_command(&body),
+                        run.last_channel_id
+                            .clone()
+                            .or_else(|| auto_join_channel_id.clone()),
+                    ) else {
+                        eprintln!(
+                            "{} Ignoring queued self-command `{body}`; this ACP run does not support `/goal` or has no bound channel",
+                            "⚠".yellow().bold()
+                        );
+                        continue;
+                    };
+                    let payload = run.goal_input_for(&command, profile);
+                    run.run_text_turn(
+                        &mut events,
+                        &channel_id,
+                        &payload,
+                        Some(&command),
+                        &mut materialized_inbound_images,
+                    )
+                    .await?;
+                    continue;
+                }
                 if let Some(reply) = crate::runtime_harness_questions::questionnaire_reply(&event)
                     && let Ok(interrupter) = run.app.interrupter()
                     && interrupter.answer_question(&reply).await
@@ -1573,6 +1627,84 @@ impl AcpRun<'_> {
             .runtime_state(Some(self.runtime_state.snapshot()))
     }
 
+    fn apply_goal(&mut self, goal: Option<protocol::AgentGoalStatus>) {
+        self.latest_goal = goal;
+        self.app.current_goal = self.latest_goal.clone();
+        publish_bound_goal_state(self.latest_goal.as_ref());
+    }
+
+    fn publish_observed_goal(&mut self, goal: protocol::AgentGoalStatus) {
+        let wire = (!goal_status_represents_absence(&goal)).then_some(goal);
+        self.apply_goal(wire.clone());
+        send_presence(self.relay, None, PresencePatch::default().goal(wire));
+    }
+
+    fn goal_input_for(&self, command: &GoalCommand, profile: AcpGoalProfile) -> String {
+        match self.config.goal_turn_input {
+            Some(rewrite) => rewrite(command, self.latest_goal.as_ref()),
+            None => acp_goal_turn_input(command, profile, self.latest_goal.as_ref()),
+        }
+    }
+
+    fn apply_optimistic_goal_start(&mut self, command: &GoalCommand) {
+        match command {
+            GoalCommand::Set { objective } | GoalCommand::Replace { objective } => {
+                self.apply_goal(Some(acp_goal_status_record(
+                    true,
+                    Some(objective.clone()),
+                    "active",
+                )));
+            }
+            GoalCommand::Resume => {
+                if let Some(goal) = self.latest_goal.as_ref() {
+                    self.apply_goal(Some(acp_goal_status_record(
+                        true,
+                        goal.objective.clone(),
+                        "active",
+                    )));
+                }
+            }
+            GoalCommand::Clear | GoalCommand::Get | GoalCommand::Pause => {}
+        }
+    }
+
+    async fn run_text_turn(
+        &mut self,
+        events: &mut RunLoopEvents<'_>,
+        channel_id: &str,
+        prompt: &str,
+        goal_command: Option<&GoalCommand>,
+        materialized_inbound_images: &mut Vec<LocalImageFiles>,
+    ) -> error::Result<()> {
+        self.finish_reactive_wakeup(true).await;
+        self.last_channel_id = Some(channel_id.to_string());
+        if let Some(command) = goal_command {
+            self.apply_optimistic_goal_start(command);
+        }
+        send_presence(self.relay, Some("busy"), self.presence());
+        write_current_run_status("turn_running", false, None);
+        let turn = submit_acp_turn_interruptible(
+            &mut self.app,
+            &mut events.rx,
+            &mut events.pending,
+            prompt,
+            vec![acp_text_block(prompt)],
+            self.latest_model.as_deref(),
+            goal_command,
+            true,
+            self.agent,
+            Some(self.relay),
+            Some(channel_id),
+            self.runtime_state,
+            self.latest_usage.clone(),
+            materialized_inbound_images,
+        )
+        .await;
+        let cancelled = self.settle_turn(turn, Some(channel_id), None, None).await?;
+        events.turn_ended(channel_id, cancelled);
+        Ok(())
+    }
+
     /// Fold the startup quota read in under whatever turns have reported
     /// since (they are newer), and show it.
     fn fold_seed_usage(&mut self, seed: Option<protocol::LlmUsage>) {
@@ -1609,7 +1741,9 @@ impl AcpRun<'_> {
             self.trusted_rules.as_deref(),
         )
         .await?;
-        self.latest_goal = self.app.loaded_goal.take().or(self.latest_goal.take());
+        let restored_goal = self.app.loaded_goal.take().or(self.latest_goal.take());
+        self.apply_goal(restored_goal);
+        self.relay.set_goal_capabilities(self.app.goal_capabilities());
         self.sync();
         Ok(())
     }
@@ -1643,7 +1777,7 @@ impl AcpRun<'_> {
                         .config
                         .spawn_turn_quota_usage(self.latest_model.clone());
                 }
-                self.latest_goal = if turn
+                let next_goal = if turn
                     .goal
                     .as_ref()
                     .is_some_and(goal_status_represents_absence)
@@ -1652,6 +1786,7 @@ impl AcpRun<'_> {
                 } else {
                     turn.goal.clone().or(self.latest_goal.take())
                 };
+                self.apply_goal(next_goal);
                 self.sync();
                 cancelled = acp_turn_result_is_cancelled(&turn);
                 // The outcome is already decided here; record it before a
@@ -2016,6 +2151,9 @@ impl AcpRun<'_> {
             .model
             .clone()
             .or(self.latest_model.take());
+        if self.relay.set_goal_capabilities(self.app.goal_capabilities()) {
+            send_presence(self.relay, None, self.presence());
+        }
 
         let channel_id = self.last_channel_id.clone();
         match self
@@ -2106,12 +2244,8 @@ impl AcpRun<'_> {
                 if bg_changed {
                     self.app.publish_background_tasks();
                 }
-                if let Some(goal) = self
-                    .config
-                    .goal_status_from_update
-                    .and_then(|hook| hook(update))
-                {
-                    self.latest_goal = Some(goal);
+                if let Some(goal) = self.app.observe_goal_from_update(update) {
+                    self.publish_observed_goal(goal);
                 }
                 let event = if session_update == Some("tool_call") {
                     "tool_call"
@@ -2128,6 +2262,11 @@ impl AcpRun<'_> {
                 )
                 .await;
             }
+            Some("goal_update" | "goal_status" | "session_goal_update") => {
+                if let Some(goal) = self.app.observe_goal_from_update(update) {
+                    self.publish_observed_goal(goal);
+                }
+            }
             Some("agent_message_chunk" | "agent_thought_chunk") => {
                 if let Some(delta) = update
                     .get("content")
@@ -2135,6 +2274,17 @@ impl AcpRun<'_> {
                     .and_then(Value::as_str)
                 {
                     let is_message = session_update == Some("agent_message_chunk");
+                    if is_message
+                        && self
+                            .latest_goal
+                            .as_ref()
+                            .is_some_and(|goal| goal.active == Some(true))
+                        && (delta.contains("GOAL_COMPLETE") || delta.contains("GOAL_CANCELLED"))
+                        && let Some(goal) =
+                            acp_goal_status_from_sentinel_markers(delta, self.latest_goal.as_ref())
+                    {
+                        self.publish_observed_goal(goal);
+                    }
                     let turn_id = {
                         let wakeup = self.ensure_reactive_wakeup(received.0).await;
                         if is_message {
@@ -2194,6 +2344,9 @@ impl AcpRun<'_> {
                 }
             }
             Some("usage_update") => {
+                if let Some(goal) = self.app.poll_goal_transcript() {
+                    self.publish_observed_goal(goal);
+                }
                 if let Some(wakeup) = self.reactive_wakeup.as_mut() {
                     wakeup.safety_idle_deadline = None;
                     if wakeup.tool_waits.is_empty() || wakeup.saw_message_since_tool {
@@ -2719,6 +2872,9 @@ struct AcpVendorConfig {
     /// `run_command` or `schedule`) open across `end_turn` and emits their
     /// completion plus reactive wakeup updates between turns.
     supports_background_tasks: bool,
+    /// Whether this ACP harness writes Antigravity's local `transcript.jsonl`
+    /// under `~/.gemini/antigravity-cli/brain/<session_id>`.
+    uses_antigravity_transcript: bool,
     /// Whether a `session/prompt` sent while a turn runs joins that turn
     /// (Antigravity's queued messages): the earlier prompt then returns
     /// `end_turn` and the work carries on under the newer one. Without it a
@@ -2780,6 +2936,7 @@ impl AcpVendorConfig {
             presentation_adapter: agent_presentation_adapter_for_runtime("grok"),
             preset_acp_args: None,
             supports_background_tasks: false,
+            uses_antigravity_transcript: false,
             steers_mid_turn: false,
             inline_prompt_images: true,
             service_probe_url: None,
@@ -2831,6 +2988,7 @@ impl AcpVendorConfig {
             presentation_adapter: agent_presentation_adapter_for_acp_runtime(&stem),
             preset_acp_args: preset.and_then(|preset| preset.acp_args.clone()),
             supports_background_tasks: stem == "antigravity",
+            uses_antigravity_transcript: stem == "antigravity",
             steers_mid_turn: stem == "antigravity",
             inline_prompt_images: stem != "antigravity",
             // Google accounts refresh their tokens here.
@@ -2973,6 +3131,10 @@ struct AcpSession {
     session_id: Option<String>,
     /// Latest structured goal from a successful session/load history replay.
     loaded_goal: Option<protocol::AgentGoalStatus>,
+    /// Live goal currently tracked on this session (kept in sync with `AcpRun`).
+    current_goal: Option<protocol::AgentGoalStatus>,
+    /// Incremental reader for Antigravity's local `transcript.jsonl` goal records.
+    goal_transcript: Option<AntigravityTranscriptGoalWatcher>,
     /// `authMethods` ids the agent advertised in its initialize result.
     auth_method_ids: Vec<String>,
     /// `promptCapabilities.image` from the initialize result. An agent that
