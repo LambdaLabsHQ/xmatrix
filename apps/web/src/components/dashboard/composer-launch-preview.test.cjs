@@ -54,8 +54,17 @@ test("resolveComposerLaunchIntent activates on new conversation drafts and expli
   // Slash commands and incomplete @ typing do not trigger preview.
   assert.equal(resolveComposerLaunchIntent({ draft: "/model opus", startsConversation: true }), null);
   assert.equal(resolveComposerLaunchIntent({ draft: "@cl", startsConversation: true }), null);
+  assert.equal(resolveComposerLaunchIntent({ draft: "@claude", startsConversation: false }), null);
 
-  // Explicit @auto or @claude summon triggers in any channel once prose is written.
+  // Explicit @auto or @claude summon triggers immediately once completed with a trailing space.
+  const immediateAuto = resolveComposerLaunchIntent({ draft: "@auto ", startsConversation: false });
+  assert.equal(immediateAuto?.mode, "explicit-summon");
+  assert.equal(immediateAuto?.summonSpan?.text, "@auto");
+  const immediateClaude = resolveComposerLaunchIntent({ draft: "@claude ", startsConversation: false });
+  assert.equal(immediateClaude?.mode, "explicit-summon");
+  assert.deepEqual(immediateClaude?.writtenTags, { harness: "claude" });
+
+  // Explicit @auto or @claude summon also triggers in any channel with prose.
   const explicit = resolveComposerLaunchIntent({
     draft: "@auto fix the flaky test",
     startsConversation: false,
