@@ -1,6 +1,7 @@
 import { launchHarnessParameters, launchRefusal, validateHarnessParameterValues,
   routingModelOptionNamed, routingQuotaVerdict, routingQuotaPace,
-  machineNetworkObservation, type MachineNetworkObservation, type QuotaRetryModel, type QuotaRetryRegistration,
+  MACHINE_NETWORK_FRESH_MS, machineNetworkObservation,
+  type EndpointNetworkObservation, type MachineNetworkObservation, type QuotaRetryModel, type QuotaRetryRegistration,
   type RoutingModelOption } from "@xmatrix/protocol";
 import { RegistrationAccessError, type RegistrationLaunchCandidate, type RegistrationLaunchChooser,
   type RegistrationModelFacts } from "@xmatrix/db";
@@ -204,17 +205,82 @@ export type PlacedEnvironment<T> = { candidate: T; fit: number; headroom: number
  * did not, and is weighed only against its own kind.
  * Every environment is ranked.
  */
-export function jointRanking<T extends RegistrationLaunchCandidate>(candidates: readonly T[],
-  fitOf: (candidate: T) => number, now = Date.now()): PlacedEnvironment<T>[] {
-  const networks = candidates.map(candidate => machineNetworkObservation(candidate.observations?.machineResources?.network, now));
+const STALE_NETWORK_DECAY_SPAN_MS = 45 * 60_000;
+const STALE_NETWORK_MIN_FACTOR = 0.5;
+const UNMEASURED_NETWORK_QUALITY = 0.5;
+
+function endpointTailLatency(endpoint: EndpointNetworkObservation | undefined): number | undefined {
+  return endpoint?.latencyP95Ms !== undefined && endpoint.attempts - endpoint.failures >= 5
+    ? Math.max(1, endpoint.latencyP95Ms) : undefined;
+}
+
+function endpointQualityScore(endpoint: EndpointNetworkObservation | undefined, fastest: number): number | undefined {
+  if (!endpoint) return undefined;
+  const reliability = 1 - endpoint.failures / endpoint.attempts;
+  const latency = endpointTailLatency(endpoint);
+  return reliability * (latency !== undefined && Number.isFinite(fastest) ? Math.min(1, fastest / latency) : 1);
+}
+
+function networkFreshnessFactor(network: MachineNetworkObservation, now: number): number {
+  const age = now - Date.parse(network.observedAt);
+  if (age <= MACHINE_NETWORK_FRESH_MS) return 1;
+  const decayed = 1 - (1 - STALE_NETWORK_MIN_FACTOR) *
+    Math.min(1, (age - MACHINE_NETWORK_FRESH_MS) / STALE_NETWORK_DECAY_SPAN_MS);
+  return Math.max(STALE_NETWORK_MIN_FACTOR, decayed);
+}
+
+function computeNetworkQualities<T extends RegistrationLaunchCandidate>(
+  candidates: readonly T[],
+  networks: readonly (MachineNetworkObservation | undefined)[],
+  now: number,
+): { anyMeasured: boolean; scores: number[] } {
+  const anyMeasured = networks.some(network => network !== undefined);
   // Prefer reliability and tail latency. ICMP's direct path is diagnostic,
   // never substituted for the HTTPS path (which may use an owner proxy).
-  const cost = (network: MachineNetworkObservation | undefined) => network?.latencyP95Ms !== undefined &&
+  const generalCost = (network: MachineNetworkObservation | undefined) => network?.latencyP95Ms !== undefined &&
     network.attempts - network.failures >= 5
     ? Math.max(1, network.latencyP95Ms,
       network.download && !network.download.shortSample ? network.download.loadedLatencyMs ?? 0 : 0,
       network.upload && !network.upload.shortSample ? network.upload.loadedLatencyMs ?? 0 : 0) : undefined;
-  const fastest = Math.min(...networks.map(cost).filter(value => value !== undefined));
+  const fastestGeneral = Math.min(...networks.map(generalCost).filter(value => value !== undefined));
+  const fastestHub = Math.min(...networks.map(network => endpointTailLatency(network?.hub)).filter(value => value !== undefined));
+  const allMeasuredHaveHub = anyMeasured && networks.every(network => !network || network.hub !== undefined);
+  // Compare each harness's provider API RTT only within that same harness so
+  // vendor server geography never penalizes one harness against another.
+  const fastestProviderByHarness = new Map<string, number>();
+  for (let index = 0; index < candidates.length; index++) {
+    const harness = candidates[index]!.key.harness;
+    const latency = endpointTailLatency(networks[index]?.harnesses?.[harness]);
+    if (latency !== undefined) {
+      const current = fastestProviderByHarness.get(harness);
+      if (current === undefined || latency < current) fastestProviderByHarness.set(harness, latency);
+    }
+  }
+  const scores = candidates.map((candidate, index) => {
+    const network = networks[index];
+    if (!network) return anyMeasured ? UNMEASURED_NETWORK_QUALITY : 1;
+    const generalLatency = generalCost(network);
+    const generalScore = (1 - network.failures / network.attempts) *
+      (generalLatency !== undefined && Number.isFinite(fastestGeneral) ? Math.min(1, fastestGeneral / generalLatency) : 1);
+    const hubScore = endpointQualityScore(network.hub, fastestHub);
+    const harness = candidate.key.harness;
+    const providerScore = endpointQualityScore(
+      network.harnesses?.[harness],
+      fastestProviderByHarness.get(harness) ?? Number.POSITIVE_INFINITY,
+    );
+    const active = allMeasuredHaveHub
+      ? [hubScore, providerScore].filter((value): value is number => value !== undefined)
+      : [generalScore, hubScore, providerScore].filter((value): value is number => value !== undefined);
+    const raw = active.length ? Math.min(...active) : generalScore;
+    return raw * networkFreshnessFactor(network, now);
+  });
+  return { anyMeasured, scores };
+}
+
+export function jointRanking<T extends RegistrationLaunchCandidate>(candidates: readonly T[],
+  fitOf: (candidate: T) => number, now = Date.now()): PlacedEnvironment<T>[] {
+  const networks = candidates.map(candidate => machineNetworkObservation(candidate.observations?.machineResources?.network, now));
+  const { anyMeasured, scores: networkQualities } = computeNetworkQualities(candidates, networks, now);
   const bandwidth = (network: MachineNetworkObservation | undefined) => {
     const down = network?.download, up = network?.upload;
     return down && up && !down.shortSample && !up.shortSample ? Math.min(down.mbps, up.mbps) : undefined;
@@ -224,9 +290,8 @@ export function jointRanking<T extends RegistrationLaunchCandidate>(candidates: 
   const weighed = candidates.map((candidate, index) => {
     const fit = fitOf(candidate), headroom = environmentHeadroom(candidate, now);
     const room = headroom ?? 0, quotaPace = environmentQuotaPace(candidate, now);
-    const network = networks[index], latency = cost(network), rate = bandwidth(network);
-    const networkQuality = network ? (1 - network.failures / network.attempts) *
-      (latency !== undefined ? fastest / latency : 1) : 1;
+    const network = networks[index], rate = bandwidth(network);
+    const networkQuality = networkQualities[index]!;
     const transferQuality = rate !== undefined && highestBandwidth > 0 ? rate / highestBandwidth : 1;
     const replyLatency = candidate.responseLatencyMs;
     const responseQuality = replyLatency !== undefined ? Math.min(1, Math.max(1, quickest) / Math.max(1, replyLatency)) : 1;
@@ -257,7 +322,8 @@ export function jointRanking<T extends RegistrationLaunchCandidate>(candidates: 
       right.transferQuality - left.transferQuality || right.utility - left.utility ||
       outstanding(left.candidate) - outstanding(right.candidate) || left.index - right.index)
     .map(({ candidate, fit, headroom, quotaPace, network, networkQuality, responseQuality, frontier, utility }) => ({ candidate, fit,
-      headroom, quotaPace, ...(network ? { network, networkQuality } : {}),
+      headroom, quotaPace, ...(network ? { network } : {}),
+      ...(network || anyMeasured ? { networkQuality } : {}),
       ...(candidate.responseLatencyMs !== undefined ? { responseQuality } : {}), frontier, utility }));
 }
 
@@ -543,7 +609,8 @@ export function registrationLaunchChooser(evaluate: RoutingEvaluator, readContex
         ...(item.candidate.machineName ? { machineName: item.candidate.machineName } : {}),
         fit: round(item.fit), ...(item.headroom !== undefined ? { headroom: round(item.headroom) } : {}),
         quotaPace: round(item.quotaPace), frontier: item.frontier, utility: round(item.utility),
-        ...(item.network ? { network: item.network, networkQuality: round(item.networkQuality!) } : {}),
+        ...(item.network ? { network: item.network } : {}),
+        ...(item.networkQuality !== undefined ? { networkQuality: round(item.networkQuality) } : {}),
         ...(item.candidate.responseLatencyMs !== undefined ? { responseLatencyMs: item.candidate.responseLatencyMs,
           responseQuality: round(item.responseQuality!) } : {}),
         described: Boolean(item.candidate.description),

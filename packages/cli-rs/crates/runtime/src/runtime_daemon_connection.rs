@@ -2194,6 +2194,7 @@ async fn run_daemon_connection(
             "⚠".yellow().bold()
         ),
     }
+    crate::runtime_machine_network::configure(hub_url.to_string());
     let run_registry: DaemonRunRegistry = Arc::new(AsyncMutex::new(HashMap::new()));
     let auth_broker =
         spawn_daemon_auth_broker(hub_url.to_string(), daemon_session.clone(), relay.clone())
