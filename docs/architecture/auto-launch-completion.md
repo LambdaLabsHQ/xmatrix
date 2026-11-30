@@ -189,6 +189,39 @@ The decision is still written once and the reply keeps its derived id, so
 this never starts a second Agent. A row still unsummoned 15 minutes after it
 was created is given up.
 
+## Live composer launch preview
+
+To start work immediately on Send without waiting for a post-send decision or
+the three-second countdown, the Web composer evaluates Jev while the author is
+typing through the read-only Space endpoint `POST /api/spaces/:spaceId/launch-preview`
+(metered as `launch_preview`, writing no Run, message, or R2 decision evidence).
+It activates after a short pause (never mid-IME composition) for:
+
+- A new conversation draft (or an empty auto-named / discussion conversation)
+  without an explicit mention, slash command, or connector command (`askToStart: true`).
+- A single operational launch summon (`@auto`, `@claude`, `@machine:…`) in any
+  conversation (`askToStart: false`, preserving written tags as constraints and
+  reading authorized recent Channel context on the server when `channelId` is given).
+
+The composer renders Jev's live harness, model, reasoning effort, machine, and
+workspace picks in a single quiet bar inside the composer capsule. Each field
+can be changed from the Space's authoritative registration and target catalogs
+(or reset to Auto); author-pinned fields survive subsequent text edits while
+Jev re-evaluates only unpinned fields. On Send, the resolved harness and
+parameters materialize into the canonical `@<harness> …` summon in the sent
+message body (keeping message text as the single source of truth so Hub
+allocates immediately with zero extra Jev calls). When the author selects
+"Don't start" (or Jev reads a new conversation draft as `conversation` with no
+manual pin), the composer sends `launch: false`, and Hub records the author's
+`none` first-message decision immediately without opening a post-send countdown.
+If the author sends before the preview settles and pinned nothing, the draft
+falls back seamlessly to the existing post-send first-message path.
+
+To keep preview and launch selection fast, candidate loading batches workspace,
+daemon, and environment observation reads in parallel, and multi-harness
+routing asks uniform per-harness model/effort choices in the same parallel Jev
+wave as harness fit instead of a second sequential round-trip.
+
 ## Routing and rollout
 
 Replay recovers the durable launch before querying candidates or evaluating

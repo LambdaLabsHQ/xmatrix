@@ -34,7 +34,7 @@ import {
   type RegistrationLaunchBinding,
   registrationLaunchBindingForDaemon,
   parseStoredAgentRegistrationEnvironment,
-  routingModelCatalogObservation, routingModelOptionNamed,
+  routingModelCatalogObservation, routingModelOptionNamed, routingModelWrittenName,
   hostObservedRequirements,
   machineResourceObservation,
   machineMentionValue, machineTagSelects,
@@ -53,6 +53,7 @@ import {
   type OfflineMachine,
   type LaunchMachineBlock,
   type LaunchParameterEvidence,
+  type SpaceLaunchPreviewSelection,
   type AgentRegistrationLaunch, utf8ByteLength, hasControlCharacter,
   currentRoutingQuotaWindows, RUN_PHASES_BEFORE_READY,
 } from "@xmatrix/protocol";
@@ -1212,6 +1213,67 @@ export class PostgresRegistrationLaunchRepository extends RegistrationPreparatio
     return selected.key.harness;
   }
 
+  /** Read-only launch preview for the composer: evaluates the exact same
+   * authorized candidate set and Jev chooser without allocating a Run or
+   * writing durable decision evidence. */
+  async previewLaunch(input: {
+    actorUserId: string; body: string; tags?: AutoLaunchTags; askToStart?: boolean; sourceSequence?: number;
+  }, choose: RegistrationLaunchChooser): Promise<SpaceLaunchPreviewSelection> {
+    const tags = input.tags ?? {};
+    const repositoryCatalog = repositoryCatalogRead(() =>
+      summonRepositoryCatalog(this.repositoryReader, text(input.actorUserId), tags.repo));
+    const listed = await this.candidatesFor({
+      ...(tags.harness ? { harness: canonicalRegistrationHarness(tags.harness) } : {}),
+      managedWorkspace: true,
+      checkoutAtRun: !tags.repo && !tags.pwd,
+    }, repositoryCatalog);
+    const candidates = listed.offered;
+    if (!candidates.length) {
+      if (listed.offlineOnly) throw RegistrationAccessError.refusal(daemonOfflineRefusal(listed.blocked), 409);
+      const refusal = launchRefusal(tags.harness ? "registration_harness_unavailable" : "registration_not_found",
+        tags.machine, listed.blocked);
+      throw RegistrationAccessError.refusal(refusal, 404);
+    }
+    const selected = await choose({
+      message: input.body,
+      ...(input.sourceSequence !== undefined ? { sourceSequence: input.sourceSequence } : {}),
+      tags,
+      candidates,
+      blocked: listed.blocked,
+      managedWorkspace: true,
+      automaticHarness: !tags.harness,
+      ...(input.askToStart ? { askToStart: true as const } : {}),
+    });
+    const matched = candidates.find(candidate => sameAgentRegistration(candidate.key, selected.key));
+    const machine = boundMachine(selected.key.machineId, matched?.machineName);
+    const catalog = matched?.modelCatalog ?? [];
+    const rawModel = selected.useRuntimeDefaultModel ? selected.preferredModel : selected.model || undefined;
+    const observed = rawModel ? catalog.find(item => routingModelOptionNamed(item, rawModel)) : undefined;
+    const writtenModel = rawModel
+      ? (selected.useRuntimeDefaultModel && observed ? routingModelWrittenName(observed, catalog) : rawModel)
+      : undefined;
+    const defaultRow = selected.useRuntimeDefaultModel && !writtenModel
+      ? catalog.find(item => item.isDefault || (matched?.parameterModel && item.model === matched.parameterModel))
+      : undefined;
+    const defaultModel = defaultRow ? routingModelWrittenName(defaultRow, catalog) : matched?.parameterModel;
+    const workspace = selected.workspaceReference
+      ? matched?.workspaces.find(item => item.reference === selected.workspaceReference && item.machineId === selected.key.machineId)
+      : undefined;
+    return {
+      harness: selected.key.harness,
+      machineId: machine.id,
+      ...(machine.name ? { machineName: machine.name } : {}),
+      ...(writtenModel ? { model: writtenModel } : {}),
+      ...(defaultModel && !writtenModel ? { defaultModel } : {}),
+      ...(selected.useRuntimeDefaultModel ? { useRuntimeDefaultModel: true } : {}),
+      ...(selected.effort ? { effort: selected.effort } : {}),
+      ...(workspace?.repo ? { repo: workspace.repo } : {}),
+      ...(!workspace?.repo && workspace?.canonicalCwd ? { pwd: workspace.canonicalCwd } : {}),
+      ...(selected.parameters ? { parameters: selected.parameters } : {}),
+      source: selected.parameterEvidence && jevDecided(selected.parameterEvidence) ? "jev" : "deterministic",
+    };
+  }
+
   private async withHost<T extends { launchId: string }>(commandId: string, launch: T): Promise<T & { hostId: string }> {
     const rows = await this.database.transaction({ requestId: commandId, operation: "registration.launch.host",
       placement: this.placement, statement: "single_read" }, tx => tx.query({ name: "registration_launch_host_v1",
@@ -1275,245 +1337,265 @@ export class PostgresRegistrationLaunchRepository extends RegistrationPreparatio
         description: typeof row.profile_description === "string" ? row.profile_description : "",
         models, workspaceReferences }];
     });
+    if (!candidates.length) return { offered: [], blocked: [], routeDropped: false, offlineOnly: false };
     const modelReads = singleReadStatements(this.database, { requestId: `registration-models:${target.harness ?? "auto"}`,
       operation: "registration.launch.model-catalog", placement: this.placement });
-    const observed = await modelReads.query({
-      name: "registration_launch_model_catalog_v8", text: `SELECT requested.owner,requested.machine,requested.harness,silent.unanswered_at,catalog.models,catalog.observed_at,parameter_catalog.parameters,parameter_catalog.parameter_model,parameter_catalog.parameters_observed_at,startup.startup_failed_at,signed_out.signed_out_at,replied.replied_at
-        FROM jsonb_to_recordset($1::jsonb) AS requested(owner text,machine text,harness text)
-        LEFT JOIN LATERAL (SELECT i.presentation_json->'models' AS models,
-          i.presentation_json->>'modelsObservedAt' AS observed_at
-          FROM data.run_agent_registrations r JOIN data.instances i ON i.run_id=r.run_id
-          WHERE r.space_id=$2 AND r.owner_user_id=requested.owner AND r.machine_id=requested.machine AND r.harness=requested.harness
-            AND i.updated_at>=statement_timestamp()-interval '48 hours'
-            AND jsonb_typeof(i.presentation_json->'models')='array'
-            AND CASE WHEN pg_input_is_valid(i.presentation_json->>'modelsObservedAt','timestamp with time zone')
-              THEN (i.presentation_json->>'modelsObservedAt')::timestamptz BETWEEN statement_timestamp()-interval '24 hours' AND statement_timestamp()
-              ELSE FALSE END
-          ORDER BY (i.presentation_json->>'modelsObservedAt')::timestamptz DESC,i.instance_id LIMIT 1) catalog ON TRUE
-        LEFT JOIN LATERAL (SELECT i.presentation_json->'parameters' AS parameters,
-          i.presentation_json->>'model' AS parameter_model,i.presentation_json->>'parametersObservedAt' AS parameters_observed_at
-          FROM data.run_agent_registrations r JOIN data.instances i ON i.run_id=r.run_id
-          WHERE r.space_id=$2 AND r.owner_user_id=requested.owner AND r.machine_id=requested.machine AND r.harness=requested.harness
-            AND i.updated_at>=statement_timestamp()-interval '48 hours'
-            AND jsonb_typeof(i.presentation_json->'parameters')='array'
-            AND CASE WHEN pg_input_is_valid(i.presentation_json->>'parametersObservedAt','timestamp with time zone')
-              THEN (i.presentation_json->>'parametersObservedAt')::timestamptz BETWEEN statement_timestamp()-interval '24 hours' AND statement_timestamp()
-              ELSE FALSE END
-          ORDER BY (i.presentation_json->>'parametersObservedAt')::timestamptz DESC,i.instance_id LIMIT 1) parameter_catalog ON TRUE
-        LEFT JOIN LATERAL (SELECT max(run.finished_at) AS startup_failed_at
-          FROM data.run_agent_registrations r JOIN data.runs run ON run.run_id=r.run_id
-          WHERE r.space_id=$2 AND r.owner_user_id=requested.owner AND r.machine_id=requested.machine AND r.harness=requested.harness
-            AND run.status IN ('failed','exited') AND run.finished_at>=statement_timestamp()-interval '${STARTUP_FAILURE_WINDOW_MINUTES} minutes'
-            AND run.metadata_json->'stopRequest' IS NULL AND run.metadata_json->'executionCancellation' IS NULL
-            AND (run.metadata_json->'spawnResult'->>'ok'='false'
-              OR run.metadata_json->'invocationProgress'->>'phase'=ANY($3::text[]))) startup ON TRUE
-        LEFT JOIN LATERAL (SELECT max(COALESCE(
-            CASE WHEN pg_input_is_valid(run.metadata_json->>'turnSignedOutAt','timestamp with time zone')
-              THEN (run.metadata_json->>'turnSignedOutAt')::timestamptz END,
-            run.finished_at)) AS signed_out_at
-          FROM data.run_agent_registrations r JOIN data.runs run ON run.run_id=r.run_id
-          WHERE r.space_id=$2 AND r.owner_user_id=requested.owner AND r.machine_id=requested.machine AND r.harness=requested.harness
-            AND run.metadata_json->'stopRequest' IS NULL AND run.metadata_json->'executionCancellation' IS NULL
-            AND (run.metadata_json->'invocationProgress'->'operationFailure'->>'code'='harness_signed_out'
-              OR run.metadata_json ? 'turnSignedOutAt')) signed_out ON TRUE
-        LEFT JOIN LATERAL (SELECT max(launch.first_reply_at) AS replied_at
-          FROM data.run_agent_registrations r JOIN data.agent_launches launch ON launch.run_id=r.run_id
-          WHERE r.space_id=$2 AND r.owner_user_id=requested.owner AND r.machine_id=requested.machine AND r.harness=requested.harness
-            AND launch.state='connected' AND launch.first_reply_at IS NOT NULL) replied ON TRUE
-        -- Its latest summons whose first turn has ended, newest first. Silent: the turn completed and the Run
-        -- never replied, in the conversation or to a program's request, however long it took.
-        LEFT JOIN LATERAL (SELECT CASE WHEN count(*)=${SILENT_SUMMONS} AND bool_and(recent.silent)
-            AND max(recent.connected_at)>=statement_timestamp()-interval '${SILENT_SUMMON_WINDOW_HOURS} hours' THEN max(recent.connected_at) END AS unanswered_at
-          FROM (SELECT launch.connected_at,launch.first_reply_at IS NULL AS silent
-            FROM data.run_agent_registrations r JOIN data.agent_launches launch ON launch.run_id=r.run_id
-              JOIN LATERAL (SELECT 1 AS ended
-                FROM data.agent_message_executions execution
-                WHERE execution.run_id=launch.run_id AND execution.source_message_id=launch.trigger_id
-                  AND execution.state='completed' AND execution.finished_at_millis IS NOT NULL
-                ORDER BY execution.started_at_millis LIMIT 1) turn ON TRUE
+    const directoryReads = singleReadStatements(this.directory, {
+      requestId: `registration-workspaces:${target.harness ?? "auto"}`, operation: "registration.launch.workspace-catalog" });
+    const candidateTuples = candidates.map(candidate => ({
+      owner: candidate.key.ownerUserId, machine: candidate.key.machineId, harness: candidate.key.harness,
+    }));
+    const machineRefs = new Map<string, { owner: string; machine: string; refs: Set<string> }>();
+    for (const candidate of candidates) {
+      const id = `${candidate.key.ownerUserId}\0${candidate.key.machineId}`;
+      const existing = machineRefs.get(id) ?? { owner: candidate.key.ownerUserId, machine: candidate.key.machineId, refs: new Set<string>() };
+      for (const ref of candidate.workspaceReferences) existing.refs.add(ref);
+      machineRefs.set(id, existing);
+    }
+    const uniqueMachines = [...machineRefs.values()].map(({ owner, machine }) => ({ owner, machine }));
+    const workspaceRequests = [...machineRefs.values()]
+      .filter(entry => entry.refs.size > 0)
+      .map(({ owner, machine, refs }) => ({ owner, machine, refs: [...refs] }));
+    const [observed, latencies, allWorkspaces, allDaemons, allFacts] = await Promise.all([
+      modelReads.query({
+        name: "registration_launch_model_catalog_v8", text: `SELECT requested.owner,requested.machine,requested.harness,silent.unanswered_at,catalog.models,catalog.observed_at,parameter_catalog.parameters,parameter_catalog.parameter_model,parameter_catalog.parameters_observed_at,startup.startup_failed_at,signed_out.signed_out_at,replied.replied_at
+          FROM jsonb_to_recordset($1::jsonb) AS requested(owner text,machine text,harness text)
+          LEFT JOIN LATERAL (SELECT i.presentation_json->'models' AS models,
+            i.presentation_json->>'modelsObservedAt' AS observed_at
+            FROM data.run_agent_registrations r JOIN data.instances i ON i.run_id=r.run_id
             WHERE r.space_id=$2 AND r.owner_user_id=requested.owner AND r.machine_id=requested.machine AND r.harness=requested.harness
-              AND launch.connected_at>=statement_timestamp()-interval '${SILENT_SUMMON_HISTORY_DAYS} days'
-            ORDER BY launch.connected_at DESC LIMIT ${SILENT_SUMMONS}) recent) silent ON TRUE`,
-      values: [JSON.stringify(candidates.map(candidate => ({ owner: candidate.key.ownerUserId,
-        machine: candidate.key.machineId, harness: candidate.key.harness }))),this.placement.spaceId,
-        [...RUN_PHASES_BEFORE_READY]], maxRows: 100 });
-    // How long each harness takes to answer is the harness's own, measured
-    // over every launch: a new Space has none of its own to go on.
-    const latencies = await modelReads.query({ name: "registration_launch_response_latency_v1", text: `SELECT
-          spawn_payload_json->'registration'->'key'->>'harness' AS harness,
-          percentile_cont(0.5) WITHIN GROUP (ORDER BY extract(epoch FROM first_reply_at-connected_at)*1000) AS p50_ms
-        FROM data.agent_launches
-        WHERE created_at>=statement_timestamp()-interval '${RESPONSE_LATENCY_WINDOW_DAYS} days' AND first_reply_at>=connected_at
-          AND spawn_payload_json->'registration'->'key'->>'harness'=ANY($1::text[])
-        GROUP BY 1 HAVING count(*)>=${RESPONSE_LATENCY_MIN_SAMPLES}`,
-        values: [[...new Set(candidates.map(candidate => candidate.key.harness))]], maxRows: 100 });
+              AND i.updated_at>=statement_timestamp()-interval '48 hours'
+              AND jsonb_typeof(i.presentation_json->'models')='array'
+              AND CASE WHEN pg_input_is_valid(i.presentation_json->>'modelsObservedAt','timestamp with time zone')
+                THEN (i.presentation_json->>'modelsObservedAt')::timestamptz BETWEEN statement_timestamp()-interval '24 hours' AND statement_timestamp()
+                ELSE FALSE END
+            ORDER BY (i.presentation_json->>'modelsObservedAt')::timestamptz DESC,i.instance_id LIMIT 1) catalog ON TRUE
+          LEFT JOIN LATERAL (SELECT i.presentation_json->'parameters' AS parameters,
+            i.presentation_json->>'model' AS parameter_model,i.presentation_json->>'parametersObservedAt' AS parameters_observed_at
+            FROM data.run_agent_registrations r JOIN data.instances i ON i.run_id=r.run_id
+            WHERE r.space_id=$2 AND r.owner_user_id=requested.owner AND r.machine_id=requested.machine AND r.harness=requested.harness
+              AND i.updated_at>=statement_timestamp()-interval '48 hours'
+              AND jsonb_typeof(i.presentation_json->'parameters')='array'
+              AND CASE WHEN pg_input_is_valid(i.presentation_json->>'parametersObservedAt','timestamp with time zone')
+                THEN (i.presentation_json->>'parametersObservedAt')::timestamptz BETWEEN statement_timestamp()-interval '24 hours' AND statement_timestamp()
+                ELSE FALSE END
+            ORDER BY (i.presentation_json->>'parametersObservedAt')::timestamptz DESC,i.instance_id LIMIT 1) parameter_catalog ON TRUE
+          LEFT JOIN LATERAL (SELECT max(run.finished_at) AS startup_failed_at
+            FROM data.run_agent_registrations r JOIN data.runs run ON run.run_id=r.run_id
+            WHERE r.space_id=$2 AND r.owner_user_id=requested.owner AND r.machine_id=requested.machine AND r.harness=requested.harness
+              AND run.status IN ('failed','exited') AND run.finished_at>=statement_timestamp()-interval '${STARTUP_FAILURE_WINDOW_MINUTES} minutes'
+              AND run.metadata_json->'stopRequest' IS NULL AND run.metadata_json->'executionCancellation' IS NULL
+              AND (run.metadata_json->'spawnResult'->>'ok'='false'
+                OR run.metadata_json->'invocationProgress'->>'phase'=ANY($3::text[]))) startup ON TRUE
+          LEFT JOIN LATERAL (SELECT max(COALESCE(
+              CASE WHEN pg_input_is_valid(run.metadata_json->>'turnSignedOutAt','timestamp with time zone')
+                THEN (run.metadata_json->>'turnSignedOutAt')::timestamptz END,
+              run.finished_at)) AS signed_out_at
+            FROM data.run_agent_registrations r JOIN data.runs run ON run.run_id=r.run_id
+            WHERE r.space_id=$2 AND r.owner_user_id=requested.owner AND r.machine_id=requested.machine AND r.harness=requested.harness
+              AND run.metadata_json->'stopRequest' IS NULL AND run.metadata_json->'executionCancellation' IS NULL
+              AND (run.metadata_json->'invocationProgress'->'operationFailure'->>'code'='harness_signed_out'
+                OR run.metadata_json ? 'turnSignedOutAt')) signed_out ON TRUE
+          LEFT JOIN LATERAL (SELECT max(launch.first_reply_at) AS replied_at
+            FROM data.run_agent_registrations r JOIN data.agent_launches launch ON launch.run_id=r.run_id
+            WHERE r.space_id=$2 AND r.owner_user_id=requested.owner AND r.machine_id=requested.machine AND r.harness=requested.harness
+              AND launch.state='connected' AND launch.first_reply_at IS NOT NULL) replied ON TRUE
+          -- Its latest summons whose first turn has ended, newest first. Silent: the turn completed and the Run
+          -- never replied, in the conversation or to a program's request, however long it took.
+          LEFT JOIN LATERAL (SELECT CASE WHEN count(*)=${SILENT_SUMMONS} AND bool_and(recent.silent)
+              AND max(recent.connected_at)>=statement_timestamp()-interval '${SILENT_SUMMON_WINDOW_HOURS} hours' THEN max(recent.connected_at) END AS unanswered_at
+            FROM (SELECT launch.connected_at,launch.first_reply_at IS NULL AS silent
+              FROM data.run_agent_registrations r JOIN data.agent_launches launch ON launch.run_id=r.run_id
+                JOIN LATERAL (SELECT 1 AS ended
+                  FROM data.agent_message_executions execution
+                  WHERE execution.run_id=launch.run_id AND execution.source_message_id=launch.trigger_id
+                    AND execution.state='completed' AND execution.finished_at_millis IS NOT NULL
+                  ORDER BY execution.started_at_millis LIMIT 1) turn ON TRUE
+              WHERE r.space_id=$2 AND r.owner_user_id=requested.owner AND r.machine_id=requested.machine AND r.harness=requested.harness
+                AND launch.connected_at>=statement_timestamp()-interval '${SILENT_SUMMON_HISTORY_DAYS} days'
+              ORDER BY launch.connected_at DESC LIMIT ${SILENT_SUMMONS}) recent) silent ON TRUE`,
+        values: [JSON.stringify(candidateTuples), this.placement.spaceId, [...RUN_PHASES_BEFORE_READY]], maxRows: 100 }),
+      // How long each harness takes to answer is the harness's own, measured
+      // over every launch: a new Space has none of its own to go on.
+      modelReads.query({ name: "registration_launch_response_latency_v1", text: `SELECT
+            spawn_payload_json->'registration'->'key'->>'harness' AS harness,
+            percentile_cont(0.5) WITHIN GROUP (ORDER BY extract(epoch FROM first_reply_at-connected_at)*1000) AS p50_ms
+          FROM data.agent_launches
+          WHERE created_at>=statement_timestamp()-interval '${RESPONSE_LATENCY_WINDOW_DAYS} days' AND first_reply_at>=connected_at
+            AND spawn_payload_json->'registration'->'key'->>'harness'=ANY($1::text[])
+          GROUP BY 1 HAVING count(*)>=${RESPONSE_LATENCY_MIN_SAMPLES}`,
+          values: [[...new Set(candidates.map(candidate => candidate.key.harness))]], maxRows: 100 }),
+      workspaceRequests.length ? directoryReads.query({
+        name: "registration_launch_workspace_catalog_batch_v1",
+        text: `SELECT req.owner,req.machine,w.workspace_id,w.canonical_cwd,w.metadata_json
+          FROM jsonb_to_recordset($1::jsonb) AS req(owner text,machine text,refs text[])
+          JOIN LATERAL (SELECT workspace_id,canonical_cwd,metadata_json FROM data.workspaces
+            WHERE owner_user_id=req.owner AND machine_id=req.machine AND workspace_id=ANY(req.refs)
+            ORDER BY workspace_id LIMIT 101) w ON TRUE`,
+        values: [JSON.stringify(workspaceRequests)], maxRows: Math.max(101, workspaceRequests.length * 101) }) : Promise.resolve([]),
+      directoryReads.query({
+        name: "registration_launch_daemon_facts_batch_v1",
+        text: `SELECT req.owner,req.machine,d.hostname,d.capabilities_json,d.metadata_json,d.connection_epoch,d.status,
+          d.status='offline' AND d.updated_at>=statement_timestamp()-interval '${MACHINE_RECONNECT_GRACE_SECONDS} seconds' AS reconnecting,
+          ${machineUnansweredAtSql("req.owner", "req.machine")} AS machine_unanswered_at,
+          m.name AS machine_name,m.auto_assign
+          FROM jsonb_to_recordset($1::jsonb) AS req(owner text,machine text)
+          LEFT JOIN data.machines m ON m.owner_user_id=req.owner AND m.machine_id=req.machine
+          JOIN LATERAL (SELECT hostname,capabilities_json,metadata_json,connection_epoch,status,updated_at
+            FROM data.machine_daemons WHERE owner_user_id=req.owner AND machine_id=req.machine
+            ORDER BY (status='online') DESC, hostname LIMIT 8) d ON TRUE`,
+        values: [JSON.stringify(uniqueMachines)], maxRows: Math.max(8, uniqueMachines.length * 8) }),
+      directoryReads.query({
+        name: "registration_launch_observations_batch_v1",
+        text: `SELECT req.owner,req.machine,req.harness,e.declaration_json,statement_timestamp() AS evaluated_at,
+          (SELECT count(*)::int FROM control.registration_execution_allocations a
+            WHERE a.owner_user_id=req.owner AND a.machine_id=req.machine AND a.state<>'released') AS machine_allocations,
+          (SELECT count(*)::int FROM control.registration_execution_allocations a
+            WHERE a.owner_user_id=req.owner AND a.machine_id=req.machine AND a.harness=req.harness AND a.state<>'released') AS registration_allocations,
+          ${registrationQuotaColumns("q")}
+          FROM jsonb_to_recordset($1::jsonb) AS req(owner text,machine text,harness text)
+          JOIN control.agent_registration_environments e
+            ON e.owner_user_id=req.owner AND e.machine_id=req.machine AND e.harness=req.harness
+          ${currentRegistrationQuotaJoin("q")}`,
+        values: [JSON.stringify(candidateTuples)], maxRows: Math.max(1, candidateTuples.length) }),
+    ]);
     const responseLatency = new Map(latencies.map(row => [String(row.harness), Math.round(Number(row.p50_ms))]));
+    const workspacesByMachine = new Map<string, QueryResultRow[]>();
+    for (const row of allWorkspaces) {
+      const id = `${row.owner}\0${row.machine}`;
+      const list = workspacesByMachine.get(id);
+      if (list) list.push(row); else workspacesByMachine.set(id, [row]);
+    }
+    const daemonsByMachine = new Map<string, QueryResultRow[]>();
+    for (const row of allDaemons) {
+      const id = `${row.owner}\0${row.machine}`;
+      const list = daemonsByMachine.get(id);
+      if (list) list.push(row); else daemonsByMachine.set(id, [row]);
+    }
+    const factsByCandidate = new Map<string, QueryResultRow>();
+    for (const row of allFacts) factsByCandidate.set(`${row.owner}\0${row.machine}\0${row.harness}`, row);
+    const observedByCandidate = new Map<string, QueryResultRow>();
+    for (const row of observed) observedByCandidate.set(`${row.owner}\0${row.machine}\0${row.harness}`, row);
     // Resolve only references explicitly granted to this registration. Directory
     // metadata is factual context, never a source of new launch permissions.
-    const workspaceCatalog = async (tx: DatabaseTransaction) => {
-      const offered: RegistrationLaunchCandidate[] = [];
-      const blocked: LaunchMachineBlock[] = [];
-      /** Offered through a daemon in the reconnect grace. */
-      const waiting = new Set<RegistrationLaunchCandidate>();
-      let droppedOther = false, routeDropped = false;
-      for (const candidate of candidates) {
-        const workspaces = await tx.query({ name: "registration_launch_workspace_catalog_v1",
-          text: `SELECT workspace_id,canonical_cwd,metadata_json FROM data.workspaces
-            WHERE owner_user_id=$1 AND machine_id=$2 AND workspace_id=ANY($3::text[])
-            ORDER BY workspace_id LIMIT 101`,
-          values: [candidate.key.ownerUserId,candidate.key.machineId,candidate.workspaceReferences], maxRows: 101 });
-        if (workspaces.length > 100) throw new RegistrationAccessError("registration_workspaces_limit", 409);
-        // The daemons preparation can route to (see workspace()): online, or
-        // in the reconnect grace, and taking launch settings from the Hub registration.
-        const daemons = await tx.query({ name: "registration_launch_daemon_facts_v9",
-          text: `SELECT hostname,capabilities_json,metadata_json,connection_epoch,status,
-            status='offline' AND updated_at>=statement_timestamp()-interval '${MACHINE_RECONNECT_GRACE_SECONDS} seconds' AS reconnecting,
-            ${machineUnansweredAtSql("$1", "$2")} AS machine_unanswered_at,
-            (SELECT name FROM data.machines machine
-            WHERE machine.owner_user_id=$1 AND machine.machine_id=$2) AS machine_name,(SELECT auto_assign FROM data.machines machine
-            WHERE machine.owner_user_id=$1 AND machine.machine_id=$2) AS auto_assign
-            FROM data.machine_daemons WHERE owner_user_id=$1 AND machine_id=$2
-            ORDER BY (status='online') DESC, hostname LIMIT 8`,
-          values: [candidate.key.ownerUserId,candidate.key.machineId], maxRows: 8 });
-        // A known daemon that is not connected is the cause. Dropping it here
-        // used to make the chooser say the machine had no registration. One
-        // that dropped moments ago is restarting: the launch waits for it.
-        const online = daemons.filter(row => row.status === "online");
-        const reconnecting = online.length ? [] : daemons.filter(row => row.reconnecting === true);
-        const offline = () => {
-          const machineName = typeof daemons[0]?.machine_name === "string" ? daemons[0].machine_name : "";
-          blocked.push({ machineId: candidate.key.machineId, ...(machineName ? { machineName } : {}), reason: "daemon_offline" });
-        };
-        if (daemons.length > 0 && !online.length && !reconnecting.length) { offline(); continue; }
-        // A reconnecting machine that cannot be offered stays refused as offline.
-        const drop = () => { if (reconnecting.length) offline(); else droppedOther = true; };
-        const facts = await tx.query({ name: "registration_launch_observations_v4", text: `SELECT
-          e.declaration_json,statement_timestamp() AS evaluated_at,
-          (SELECT count(*)::int FROM control.registration_execution_allocations a
-            WHERE a.owner_user_id=$1 AND a.machine_id=$2 AND a.state<>'released') AS machine_allocations,
-          (SELECT count(*)::int FROM control.registration_execution_allocations a
-            WHERE a.owner_user_id=$1 AND a.machine_id=$2 AND a.harness=$3 AND a.state<>'released') AS registration_allocations,
-          ${registrationQuotaColumns("q")}
-          FROM control.agent_registration_environments e
-          ${currentRegistrationQuotaJoin("q")}
-          WHERE e.owner_user_id=$1 AND e.machine_id=$2 AND e.harness=$3`,
-          values: [candidate.key.ownerUserId,candidate.key.machineId,candidate.key.harness], maxRows: 1 });
-        const fact = facts[0];
-        const evaluatedAt = new Date(fact?.evaluated_at ?? Date.now()).toISOString();
-        const environment = fact ? parseStoredAgentRegistrationEnvironment(fact.declaration_json) : undefined;
-        if (!environment?.enabled || environment.availableUntil && Date.parse(environment.availableUntil) <= Date.parse(evaluatedAt) ||
-            (!refusedAgentHarness(candidate.key.harness) && (refusedAgentHarness(environment.launch?.runtime) || refusedAgentHarness(environment.launch?.backend)))) {
-          drop(); continue;
-        }
-        // A machine whose owner declared no models keeps the runtime's
-        // default authority: the Space's models then run from the runtime's
-        // own catalog, which needs a daemon that switches the runtime to one.
-        const catalogModels = !environment.models.length && candidate.models.length ? candidate.models : undefined;
-        const models = candidate.models.filter(model => environment.models.includes(model));
-        if (candidate.models.length && !models.length && !catalogModels) { drop(); continue; }
-        const route = routableRegistrationLaunch((online.length ? online : reconnecting)
-          .filter(row => daemonCapable(row, "registration_launch_v3")), { runtimeDefaultOnly: !models.length,
-          workspaceReferences: candidate.workspaceReferences, managedWorkspace: target.managedWorkspace === true,
-          registeredWorkspaceIds: new Set(workspaces.map(row => String(row.workspace_id))) });
-        if (!route) { routeDropped = true; drop(); continue; }
-        const { daemon, workspaceReferences } = route;
-        if (catalogModels && !daemonCapable(daemon, "registration_native_model_v1")) { drop(); continue; }
-        // A harness the machine reports older than the version xMatrix can
-        // talk to would only fail at startup: it is named, never routed to.
-        const tooOld = harnessTooOldOn(daemon, candidate.key.harness);
-        if (tooOld) {
-          blocked.push({ machineId: candidate.key.machineId, ...(tooOld.machineName ? { machineName: tooOld.machineName } : {}),
-            reason: "harness_outdated", tooOld });
-          continue;
-        }
-        // Named summons always reach this registration (`#1630`), even when its
-        // harness was reported uninstalled, signed out, or billing-refused;
-        // unnamed `@auto` excludes those candidates until signed in or replied.
-        // Jev never sees a machine whose daemon cannot show the host abilities
-        // the work needs; workspace() checks the same evidence again at launch.
-        const machineResources = currentMachineResources(daemon, Date.parse(evaluatedAt));
-        if (target.requiredHostCapabilities?.some(capability =>
-            !machineResources?.hostCapabilities?.includes(capability))) { drop(); continue; }
-        const directories = workspaces.filter(row => workspaceReferences.includes(String(row.workspace_id)));
+    const offered: RegistrationLaunchCandidate[] = [];
+    const blocked: LaunchMachineBlock[] = [];
+    /** Offered through a daemon in the reconnect grace. */
+    const waiting = new Set<RegistrationLaunchCandidate>();
+    let droppedOther = false, routeDropped = false;
+    for (const candidate of candidates) {
+      const machineKey = `${candidate.key.ownerUserId}\0${candidate.key.machineId}`;
+      const refSet = new Set(candidate.workspaceReferences);
+      const workspaces = (workspacesByMachine.get(machineKey) ?? []).filter(row => refSet.has(String(row.workspace_id)));
+      if (workspaces.length > 100) throw new RegistrationAccessError("registration_workspaces_limit", 409);
+      const daemons = daemonsByMachine.get(machineKey) ?? [];
+      const online = daemons.filter(row => row.status === "online");
+      const reconnecting = online.length ? [] : daemons.filter(row => row.reconnecting === true);
+      const offline = () => {
+        const machineName = typeof daemons[0]?.machine_name === "string" ? daemons[0].machine_name : "";
+        blocked.push({ machineId: candidate.key.machineId, ...(machineName ? { machineName } : {}), reason: "daemon_offline" });
+      };
+      if (daemons.length > 0 && !online.length && !reconnecting.length) { offline(); continue; }
+      const drop = () => { if (reconnecting.length) offline(); else droppedOther = true; };
+      const candidateKey = `${machineKey}\0${candidate.key.harness}`;
+      const fact = factsByCandidate.get(candidateKey);
+      const evaluatedAt = new Date(fact?.evaluated_at ?? Date.now()).toISOString();
+      const environment = fact ? parseStoredAgentRegistrationEnvironment(fact.declaration_json) : undefined;
+      if (!environment?.enabled || environment.availableUntil && Date.parse(environment.availableUntil) <= Date.parse(evaluatedAt) ||
+          (!refusedAgentHarness(candidate.key.harness) && (refusedAgentHarness(environment.launch?.runtime) || refusedAgentHarness(environment.launch?.backend)))) {
+        drop(); continue;
+      }
+      const catalogModels = !environment.models.length && candidate.models.length ? candidate.models : undefined;
+      const models = candidate.models.filter(model => environment.models.includes(model));
+      if (candidate.models.length && !models.length && !catalogModels) { drop(); continue; }
+      const route = routableRegistrationLaunch((online.length ? online : reconnecting)
+        .filter(row => daemonCapable(row, "registration_launch_v3")), { runtimeDefaultOnly: !models.length,
+        workspaceReferences: candidate.workspaceReferences, managedWorkspace: target.managedWorkspace === true,
+        registeredWorkspaceIds: new Set(workspaces.map(row => String(row.workspace_id))) });
+      if (!route) { routeDropped = true; drop(); continue; }
+      const { daemon, workspaceReferences } = route;
+      if (catalogModels && !daemonCapable(daemon, "registration_native_model_v1")) { drop(); continue; }
+      const tooOld = harnessTooOldOn(daemon, candidate.key.harness);
+      if (tooOld) {
+        blocked.push({ machineId: candidate.key.machineId, ...(tooOld.machineName ? { machineName: tooOld.machineName } : {}),
+          reason: "harness_outdated", tooOld });
+        continue;
+      }
+      const machineResources = currentMachineResources(daemon, Date.parse(evaluatedAt));
+      if (target.requiredHostCapabilities?.some(capability =>
+          !machineResources?.hostCapabilities?.includes(capability))) { drop(); continue; }
+      const directories = workspaces.filter(row => workspaceReferences.includes(String(row.workspace_id)));
 
-        // The account's own headroom ranks the environment; the stored
-        // reading tells each model's (`routingQuotaObservation`).
-        const quota = registrationQuotaReading(fact);
-        const quotaUsage = registrationQuotaUsage(fact);
-        const quotaWindows = quota ? currentRoutingQuotaWindows(fact?.windows_json, Date.now()) : [];
-        const observation = observed.find(row => row.owner === candidate.key.ownerUserId &&
-          row.machine === candidate.key.machineId && row.harness === candidate.key.harness);
-        const modelCatalog = routingModelCatalogObservation(observation?.models, observation?.observed_at, Date.now())?.value;
-        const parameterObservation = daemonCapable(daemon, "machine_routing_parameters_v1")
-          ? harnessParameterObservation(observation?.parameters, observation?.parameters_observed_at,
-              observation?.parameter_model, models.map(model => environment.modelAliases?.[model] ?? model), Date.now()) : undefined;
-        const startupFailedAt = observation?.startup_failed_at ? new Date(observation.startup_failed_at).toISOString() : undefined;
-        const unansweredAt = observation?.unanswered_at ? new Date(observation.unanswered_at).toISOString() : undefined;
-        const machineUnansweredAt = daemon.machine_unanswered_at
-          ? new Date(daemon.machine_unanswered_at as string | Date).toISOString() : undefined;
-        const harnessInventory = daemonHarnessInventory(daemon);
-        const harnessEntry = harnessInventory?.items.find(item => item.id === candidate.key.harness);
-        const uninstalled = harnessEntry?.installed === false;
-        const inventoryObservedMs = harnessInventory && harnessEntry ? harnessItemObservedAt(harnessInventory, harnessEntry) : Number.NaN;
-        const signedOutAtMs = observation?.signed_out_at ? Date.parse(String(observation.signed_out_at)) : Number.NaN;
-        const repliedAtMs = observation?.replied_at ? Date.parse(String(observation.replied_at)) : Number.NaN;
-        const signedOut = harnessEntry?.login === "signed_out"
-          ? !(Number.isFinite(repliedAtMs) && Number.isFinite(inventoryObservedMs) && repliedAtMs > inventoryObservedMs)
-          : harnessEntry?.login === "signed_in" && Number.isFinite(inventoryObservedMs)
-            && (!Number.isFinite(signedOutAtMs) || inventoryObservedMs >= signedOutAtMs)
-            ? false
-            : Number.isFinite(signedOutAtMs) && !(Number.isFinite(repliedAtMs) && repliedAtMs > signedOutAtMs);
-        const factObservedMs = fact?.observed_at ? Date.parse(String(fact.observed_at)) : Number.NaN;
-        const accountBillingRefusal = isRegistrationBillingRefusalRow(fact, Date.now()) &&
-          !(Number.isFinite(repliedAtMs) && Number.isFinite(factObservedMs) && repliedAtMs > factObservedMs);
-        offered.push({ ...candidate, workspaceReferences, models, modelCatalog, ...parameterObservation,
-          ...(catalogModels ? { catalogModels } : {}),
-          ...(startupFailedAt ? { startupFailedAt } : {}), ...(unansweredAt ? { unansweredAt } : {}),
-          ...(machineUnansweredAt ? { machineUnansweredAt } : {}),
-          ...(uninstalled ? { uninstalled: true } : {}),
-          ...(signedOut ? { signedOut: true } : {}),
-          ...(accountBillingRefusal ? { accountBillingRefusal: true } : {}),
-          ...(responseLatency.has(candidate.key.harness) ? { responseLatencyMs: responseLatency.get(candidate.key.harness)! } : {}),
-          modelAliases: environment.modelAliases,
-          ...(daemonCapable(daemon, "registration_native_model_v1") ? { supportsNativeModel: true } : {}),
-          ...(daemonCapable(daemon, "run_repo_checkout_v1") ? { supportsRepoCheckout: true } : {}),
-          // A machine tag selects by the owner's name or id, never a hostname.
-          machineName: String(daemon.machine_name || ""),
-          // A launch addressed to this Machine (one of its registrations or its id) named it.
-          ...(daemon.auto_assign === false && !target.machineId ? { autoAssign: false as const } : {}),
-          ...(fact ? { observations: { evaluatedAt,
-            machineResources,
-            outstandingMachineAllocations: Number(fact.machine_allocations), outstandingRegistrationAllocations: Number(fact.registration_allocations),
-            quota: { ...quota ? { ...quota, assumed: false, source: fact.source,
-              ...(quotaWindows.length ? { windows: quotaWindows } : {}) }
-              : { remainingPercent: 100, assumed: true }, ...(quotaUsage ? { usage: quotaUsage } : {}) } } } : {}),
-          supportsRequestedParameters: daemonCapable(daemon, "machine_routing_parameters_v1"),
-          supportsRequestedEffort: daemonCapable(daemon, "machine_routing_effort_v1"),
-          supportsDefaultModelEffort: daemonCapable(daemon, "machine_routing_effort_v1") &&
-            daemonCapable(daemon, "registration_default_effort_v1"), workspaces: [...workspaceReferences.flatMap(reference => {
-            const repo = reference.startsWith("repo:") ? reference.slice(5) : undefined;
-            return repo && repoSummonReference(repo) === repo ? [{ reference, repo,
-              description: repositoryCatalog?.descriptions?.[repo] || "Authorized registered repository",
-              machineId: candidate.key.machineId }] : [];
-          }), ...directories.map(row => ({ reference: row.workspace_id,
-          canonicalCwd: row.canonical_cwd, machineId: candidate.key.machineId,
-          description: typeof row.metadata_json?.displayName === "string"
-            ? row.metadata_json.displayName.slice(0, 500) : "Registered workspace" }))] });
-        if (!online.length) waiting.add(offered.at(-1)!);
-      }
-      // A machine that is online starts the work now; one still reconnecting
-      // is offered only when no other can take it.
-      const ready = offered.filter(candidate => !waiting.has(candidate));
-      if (ready.length && ready.length < offered.length) {
-        for (const candidate of offered) if (waiting.has(candidate)) blocked.push({ machineId: candidate.key.machineId,
-          ...(candidate.machineName ? { machineName: candidate.machineName } : {}), reason: "daemon_offline" });
-        offered.splice(0, offered.length, ...ready);
-      }
-      return { offered, blocked, routeDropped, offlineOnly: offered.length === 0 && blocked.length > 0 && !droppedOther &&
-        blocked.every(block => block.reason === "daemon_offline") };
-    };
-    return workspaceCatalog(singleReadStatements(this.directory, {
-      requestId: `registration-workspaces:${target.harness ?? "auto"}`, operation: "registration.launch.workspace-catalog" }));
+      const quota = registrationQuotaReading(fact);
+      const quotaUsage = registrationQuotaUsage(fact);
+      const quotaWindows = quota ? currentRoutingQuotaWindows(fact?.windows_json, Date.now()) : [];
+      const observation = observedByCandidate.get(candidateKey);
+      const modelCatalog = routingModelCatalogObservation(observation?.models, observation?.observed_at, Date.now())?.value;
+      const parameterObservation = daemonCapable(daemon, "machine_routing_parameters_v1")
+        ? harnessParameterObservation(observation?.parameters, observation?.parameters_observed_at,
+            observation?.parameter_model, models.map(model => environment.modelAliases?.[model] ?? model), Date.now()) : undefined;
+      const startupFailedAt = observation?.startup_failed_at ? new Date(observation.startup_failed_at).toISOString() : undefined;
+      const unansweredAt = observation?.unanswered_at ? new Date(observation.unanswered_at).toISOString() : undefined;
+      const machineUnansweredAt = daemon.machine_unanswered_at
+        ? new Date(daemon.machine_unanswered_at as string | Date).toISOString() : undefined;
+      const harnessInventory = daemonHarnessInventory(daemon);
+      const harnessEntry = harnessInventory?.items.find(item => item.id === candidate.key.harness);
+      const uninstalled = harnessEntry?.installed === false;
+      const inventoryObservedMs = harnessInventory && harnessEntry ? harnessItemObservedAt(harnessInventory, harnessEntry) : Number.NaN;
+      const signedOutAtMs = observation?.signed_out_at ? Date.parse(String(observation.signed_out_at)) : Number.NaN;
+      const repliedAtMs = observation?.replied_at ? Date.parse(String(observation.replied_at)) : Number.NaN;
+      const signedOut = harnessEntry?.login === "signed_out"
+        ? !(Number.isFinite(repliedAtMs) && Number.isFinite(inventoryObservedMs) && repliedAtMs > inventoryObservedMs)
+        : harnessEntry?.login === "signed_in" && Number.isFinite(inventoryObservedMs)
+          && (!Number.isFinite(signedOutAtMs) || inventoryObservedMs >= signedOutAtMs)
+          ? false
+          : Number.isFinite(signedOutAtMs) && !(Number.isFinite(repliedAtMs) && repliedAtMs > signedOutAtMs);
+      const factObservedMs = fact?.observed_at ? Date.parse(String(fact.observed_at)) : Number.NaN;
+      const accountBillingRefusal = isRegistrationBillingRefusalRow(fact, Date.now()) &&
+        !(Number.isFinite(repliedAtMs) && Number.isFinite(factObservedMs) && repliedAtMs > factObservedMs);
+      offered.push({ ...candidate, workspaceReferences, models, modelCatalog, ...parameterObservation,
+        ...(catalogModels ? { catalogModels } : {}),
+        ...(startupFailedAt ? { startupFailedAt } : {}), ...(unansweredAt ? { unansweredAt } : {}),
+        ...(machineUnansweredAt ? { machineUnansweredAt } : {}),
+        ...(uninstalled ? { uninstalled: true } : {}),
+        ...(signedOut ? { signedOut: true } : {}),
+        ...(accountBillingRefusal ? { accountBillingRefusal: true } : {}),
+        ...(responseLatency.has(candidate.key.harness) ? { responseLatencyMs: responseLatency.get(candidate.key.harness)! } : {}),
+        modelAliases: environment.modelAliases,
+        ...(daemonCapable(daemon, "registration_native_model_v1") ? { supportsNativeModel: true } : {}),
+        ...(daemonCapable(daemon, "run_repo_checkout_v1") ? { supportsRepoCheckout: true } : {}),
+        machineName: String(daemon.machine_name || ""),
+        ...(daemon.auto_assign === false && !target.machineId ? { autoAssign: false as const } : {}),
+        ...(fact ? { observations: { evaluatedAt,
+          machineResources,
+          outstandingMachineAllocations: Number(fact.machine_allocations), outstandingRegistrationAllocations: Number(fact.registration_allocations),
+          quota: { ...quota ? { ...quota, assumed: false, source: fact.source,
+            ...(quotaWindows.length ? { windows: quotaWindows } : {}) }
+            : { remainingPercent: 100, assumed: true }, ...(quotaUsage ? { usage: quotaUsage } : {}) } } } : {}),
+        supportsRequestedParameters: daemonCapable(daemon, "machine_routing_parameters_v1"),
+        supportsRequestedEffort: daemonCapable(daemon, "machine_routing_effort_v1"),
+        supportsDefaultModelEffort: daemonCapable(daemon, "machine_routing_effort_v1") &&
+          daemonCapable(daemon, "registration_default_effort_v1"), workspaces: [...workspaceReferences.flatMap(reference => {
+          const repo = reference.startsWith("repo:") ? reference.slice(5) : undefined;
+          return repo && repoSummonReference(repo) === repo ? [{ reference, repo,
+            description: repositoryCatalog?.descriptions?.[repo] || "Authorized registered repository",
+            machineId: candidate.key.machineId }] : [];
+        }), ...directories.map(row => ({ reference: row.workspace_id,
+        canonicalCwd: row.canonical_cwd, machineId: candidate.key.machineId,
+        description: typeof row.metadata_json?.displayName === "string"
+          ? row.metadata_json.displayName.slice(0, 500) : "Registered workspace" }))] });
+      if (!online.length) waiting.add(offered.at(-1)!);
+    }
+    // A machine that is online starts the work now; one still reconnecting
+    // is offered only when no other can take it.
+    const ready = offered.filter(candidate => !waiting.has(candidate));
+    if (ready.length && ready.length < offered.length) {
+      for (const candidate of offered) if (waiting.has(candidate)) blocked.push({ machineId: candidate.key.machineId,
+        ...(candidate.machineName ? { machineName: candidate.machineName } : {}), reason: "daemon_offline" });
+      offered.splice(0, offered.length, ...ready);
+    }
+    return { offered, blocked, routeDropped, offlineOnly: offered.length === 0 && blocked.length > 0 && !droppedOther &&
+      blocked.every(block => block.reason === "daemon_offline") };
   }
 
 }

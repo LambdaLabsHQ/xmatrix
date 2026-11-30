@@ -8,7 +8,7 @@ import {
   relayRuntimeOwnerCellName,
   relayRuntimeSingleCell,
 } from "./relay-authority-locator";
-import { HUB_ROUTES, REPOSITORY_ACCESS_UNAVAILABLE, deriveHumanConnectionUrl, githubRepositoryReference, repositoryAccessUnavailableDetail, stableMachineDaemonId, withMachineSpawnHarness, hasControlCharacter, sha256Hex } from "@xmatrix/protocol";
+import { HUB_ROUTES, REPOSITORY_ACCESS_UNAVAILABLE, deriveHumanConnectionUrl, githubRepositoryReference, parseAutoLaunchTags, repositoryAccessUnavailableDetail, stableMachineDaemonId, withMachineSpawnHarness, hasControlCharacter, sha256Hex } from "@xmatrix/protocol";
 import { admitAttempt, loginEmailAttemptLimits } from "./auth-attempt-limit";
 import { launchTargetRepos } from "./launch-target-repositories";
 import type { Env } from "./types";
@@ -42,6 +42,7 @@ import { SESSION_LABELS, sessionLabel } from "./auth-sessions";
 import { registerReplyRecoveryRoutes } from "./index-routes-reply-recovery";
 import { wakeAgentLaunchCoordinator } from "./agent-launch-coordinator-wake";
 import { connectionUseRefused, getAppConnection } from "./apps";
+import { previewSpaceLaunch } from "./registration-launch-dispatch";
 import { getChannel, getSpace } from "./spaces";
 
 /** Records each successful-session metric, then hands the client its session and endpoints. */
@@ -465,6 +466,42 @@ export function registerIndexRoutesAuthSpace(app: Hono<{ Bindings: Env }>): void
       200,
       { "cache-control": "private, no-store" },
     );
+  }));
+  /** Read-only Jev launch preview while composing in a Space. Evaluates the
+   * exact same candidate set and chooser without allocating or writing evidence. */
+  app.post("/api/spaces/:spaceId/launch-preview", (c) => jsonErrors(c, async () => {
+    const authUser = requireHumanAuth(await requireAuth(c.req.raw, c.env));
+    const spaceId = c.req.param("spaceId");
+    const raw = await c.req.json().catch(() => null) as Record<string, unknown> | null;
+    if (!raw || typeof raw !== "object" || Array.isArray(raw) ||
+        Object.keys(raw).some((key) => !["body", "channelId", "askToStart", "tags"].includes(key))) {
+      return c.json({ error: "Invalid launch preview request" }, 400);
+    }
+    if (typeof raw.body !== "string" || !raw.body.trim() || raw.body.length > 16_000) {
+      return c.json({ error: "body must be a non-empty string up to 16000 characters" }, 400);
+    }
+    if (raw.channelId !== undefined && (typeof raw.channelId !== "string" || !raw.channelId.trim() ||
+        raw.channelId.length > 300 || hasControlCharacter(raw.channelId))) {
+      return c.json({ error: "channelId must be a valid channel id" }, 400);
+    }
+    if (raw.askToStart !== undefined && typeof raw.askToStart !== "boolean") {
+      return c.json({ error: "askToStart must be a boolean" }, 400);
+    }
+    let tags;
+    try { tags = parseAutoLaunchTags(raw.tags); }
+    catch (error) {
+      return c.json({ error: error instanceof Error ? error.message : "Invalid launch tags" }, 400);
+    }
+    await getSpace(c.env, { spaceId, principal: { kind: "user", id: authUser.id } });
+    const result = await previewSpaceLaunch(c.env, {
+      actorUserId: authUser.id,
+      spaceId,
+      ...(typeof raw.channelId === "string" ? { channelId: raw.channelId.trim() } : {}),
+      body: raw.body,
+      ...(Object.keys(tags).length ? { tags } : {}),
+      ...(raw.askToStart === true ? { askToStart: true } : {}),
+    });
+    return c.json(result, 200, { "cache-control": "private, no-store" });
   }));
   app.get(HUB_ROUTES.machine_daemons, (c) => jsonErrors(c, async () => {
     const authUser = await requireAuth(c.req.raw, c.env);
