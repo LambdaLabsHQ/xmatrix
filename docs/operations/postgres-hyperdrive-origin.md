@@ -159,6 +159,31 @@ transaction. Check ordering and buffer work with accumulated completed history
 using `registration-launch-cancel-index-postgres.test.mjs`; do not infer future
 weekly CPU or latency improvements from a single empty-queue probe.
 
+The 23–30 November 2026 PlanetScale report flagged five indexes as unused on the
+primary (`app_gmail_routes_poll_idx`, `channel_deletions_pending_idx`,
+`channel_deletions_space_idx`, `first_message_launch_choices_unsummoned_idx`,
+and `message_reactions_channel_idx`). Keep all five:
+
+- `channel_deletions_pending_idx` serves the per-minute `channel_purge_pending_v1`
+  scan and `space_purge_pending_channels_v1`, and `channel_deletions_space_idx`
+  covers `norn_deleted_conversations_v1` with an Index-Only Scan; both showed
+  zero scans only while `data.channel_deletions` remained tiny, whereas retired
+  Channel tombstones accumulate permanently.
+- `first_message_launch_choices_unsummoned_idx` matches
+  `FIRST_MESSAGE_SUMMON_PENDING_SQL` verbatim and keeps the coordinator handover
+  scan (`agent_launch_channels_with_work_v8`) from scanning completed launch
+  choice history.
+- `app_gmail_routes_poll_idx` was unreachable by `gmail_route_claim_v1` because
+  the query omitted `notification_mode='poll'` from its `next_poll_at <= now()`
+  disjunct, forcing a sequential scan instead of a three-way `BitmapOr`;
+  `gmail_route_claim_v2` restores the partial-index predicate.
+- `message_reactions_channel_idx` serves `channel_move_message_reactions_v1`
+  (rare Space transfers) because the primary key omits `channel_id`. Channel
+  erasure (`purgeChannelRows`) also scopes `space_id=$1 AND channel_id=$2` on
+  `data.message_reactions` and the other eight `(space_id, channel_id)`-indexed
+  Channel fact tables (including `data.messages`) so deletion uses those indexes
+  instead of scanning the whole table.
+
 ## Watching the pool
 
 `hyperdrivePoolSizesAdaptiveGroups` in the Cloudflare GraphQL API reports

@@ -262,3 +262,31 @@ integration("a delivering pass renews only the lease it still holds",async()=>{
     assert.equal((await sql("SELECT lease_until<now() AS expired FROM data.app_gmail_routes WHERE route_id=$1",[id])).rows[0].expired,true);
   });
 });
+
+integration("claiming due routes matches the poll partial index instead of scanning all routes",async()=>{
+  await fixture(async({sql,spaceId,connectionId})=>{
+    await sql(`INSERT INTO data.app_gmail_routes(route_id,space_id,connection_id,credential_version,connection_generation,
+      created_by,mailbox_digest,token_digest,oauth_nonce_digest,oauth_consumed,expires_at,renew_at,encrypted_value_json,
+      history_id,enabled,wake_version,processed_version,attempts,available_at,notification_mode,next_poll_at)
+      SELECT $1||'-'||n,$1,$2,1,'1','owner','mbox-'||n,'tok-'||n,'nonce-'||n,true,
+        CASE WHEN n%2=0 THEN now()+interval '5 days' END,CASE WHEN n%2=0 THEN now()+interval '1 day' END,'{}'::jsonb,'1',true,
+        1,1,0,CASE WHEN n=3 THEN now()-interval '1 minute' ELSE now()+interval '10 minutes' END,
+        CASE WHEN n%2=0 THEN 'native' ELSE 'poll' END,
+        CASE WHEN n%2=1 THEN CASE WHEN n=3 THEN now()-interval '1 minute' ELSE now()+interval '10 minutes' END END
+      FROM generate_series(1,2000) n`,[spaceId,connectionId]);
+    await sql("ANALYZE data.app_gmail_routes");
+    let claimSql;
+    const inspected=new PostgresGmailRoutingRepository({cacheMode:"disabled",transaction:async(_ctx,run)=>run({
+      async query(input){claimSql=input.text;return [];},
+    })},"fixture-encryption-key");
+    await inspected.claim();
+    assert.ok(claimSql,"claim must issue its due-route query");
+    const plan=(await sql(`EXPLAIN (FORMAT JSON) ${claimSql}`)).rows[0]["QUERY PLAN"][0].Plan;
+    const nodes=node=>[node,...(node.Plans??[]).flatMap(nodes)];
+    const all=nodes(plan);
+    assert.equal(all.some(node=>node["Node Type"]==="Seq Scan" && node["Relation Name"]==="app_gmail_routes"),false,
+      "claiming due routes must not sequentially scan data.app_gmail_routes");
+    assert.equal(all.some(node=>node["Index Name"]==="app_gmail_routes_poll_idx"),true,
+      "claiming due routes must use app_gmail_routes_poll_idx for poll-mode routes");
+  });
+});
