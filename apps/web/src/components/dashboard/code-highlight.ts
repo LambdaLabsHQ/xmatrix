@@ -2,6 +2,7 @@
 
 import { useEffect, useMemo, useState } from "react";
 import type { HLJSApi } from "highlight.js";
+import { setBounded } from "@/lib/bounded-collection";
 
 // highlight.js and its grammars load after the first code block appears, so a conversation without code never
 // downloads them; a block draws as plain ink until they arrive and then takes its colours in place.
@@ -73,8 +74,7 @@ export function highlightCode(hljs: HLJSApi, text: string, language: string): st
   if (cacheable) {
     const cached = highlightCache.get(cacheKey);
     if (cached !== undefined) {
-      highlightCache.delete(cacheKey);
-      highlightCache.set(cacheKey, cached);
+      setBounded(highlightCache, cacheKey, cached, HIGHLIGHT_CACHE_LIMIT);
       return cached;
     }
   }
@@ -85,13 +85,7 @@ export function highlightCode(hljs: HLJSApi, text: string, language: string): st
     const detected = hljs.highlightAuto(text, DETECTED);
     result = detected.relevance >= DETECTION_RELEVANCE ? detected.value : null;
   }
-  if (cacheable) {
-    if (highlightCache.size >= HIGHLIGHT_CACHE_LIMIT) {
-      const oldest = highlightCache.keys().next().value;
-      if (oldest !== undefined) highlightCache.delete(oldest);
-    }
-    highlightCache.set(cacheKey, result);
-  }
+  if (cacheable) setBounded(highlightCache, cacheKey, result, HIGHLIGHT_CACHE_LIMIT);
   return result;
 }
 

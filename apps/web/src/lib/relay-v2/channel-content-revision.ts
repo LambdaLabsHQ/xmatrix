@@ -11,7 +11,10 @@
  * WS-only session) simply yields no signal.
  */
 
+import { setBounded } from "../bounded-collection";
+
 const CHANNEL_CONTENT_PROTOCOL_VERSION = 1;
+const MAX_TRACKED_CHANNELS = 512;
 
 const latestRevisions = new Map<string, number>();
 
@@ -31,11 +34,13 @@ export function noteChannelContentRevision(
   revision: number | undefined,
 ): void {
   if (revision === undefined) return;
-  latestRevisions.set(channelId, revision);
+  setBounded(latestRevisions, channelId, revision, MAX_TRACKED_CHANNELS);
 }
 
 export function latestChannelContentRevision(channelId: string): number | undefined {
-  return latestRevisions.get(channelId);
+  const revision = latestRevisions.get(channelId);
+  if (revision !== undefined) setBounded(latestRevisions, channelId, revision, MAX_TRACKED_CHANNELS);
+  return revision;
 }
 
 /** Drops recorded applied content revisions for one channel or the whole session

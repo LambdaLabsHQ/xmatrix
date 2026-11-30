@@ -38,6 +38,7 @@ import {
   spaceMemberForChannelIdentity,
   visibleHumanChannelMemberIds,
 } from "./channel-human-members";
+import { setBounded } from "../../lib/bounded-collection";
 
 export type MentionAppConnector = {
   id: string;
@@ -331,14 +332,11 @@ const registries = new Map<string, { registry: MessageInteractionRegistry; accep
 function registryOf(descriptors: readonly InteractionTargetDescriptor[]) {
   const key = JSON.stringify(descriptors);
   let built = registries.get(key);
-  if (built) {
-    registries.delete(key);
-  } else {
+  if (!built) {
     const registry = interactionRegistry(descriptors);
     built = { registry, accepted: new Set(registry.descriptors().map(descriptor => descriptor.targetId)) };
   }
-  registries.set(key, built);
-  if (registries.size > REGISTRIES_KEPT) registries.delete(registries.keys().next().value!);
+  setBounded(registries, key, built, REGISTRIES_KEPT);
   return built;
 }
 

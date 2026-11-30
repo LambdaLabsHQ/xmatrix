@@ -125,10 +125,13 @@ export function jevFilledAnnouncement(tags: readonly JevFilledTag[]): string | u
 /** Summons whose reader just saw "Jev is reading". A fill that arrives after
  *  that plays once; a decision already present when the message is opened does
  *  not replay. */
+const AWAITING_FILL_LIMIT = 128;
 const awaitingFill = new Set<string>();
 
 export function noteJevReading(key: string) {
+  awaitingFill.delete(key);
   awaitingFill.add(key);
+  if (awaitingFill.size > AWAITING_FILL_LIMIT) awaitingFill.delete(awaitingFill.keys().next().value!);
 }
 
 export function jevFillShouldArrive(key: string): boolean {

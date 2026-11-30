@@ -125,6 +125,15 @@ test("the arrival plays once, only after a reading the reader actually saw", () 
   assert.equal(jevFillShouldArrive("message:1"), false);
 });
 
+test("unconsumed readings are bounded so long-lived tabs never grow without limit", () => {
+  for (let index = 0; index < 140; index += 1) noteJevReading(`bounded:${index}`);
+  assert.equal(jevFillShouldArrive("bounded:0"), false);
+  assert.equal(jevFillShouldArrive("bounded:11"), false);
+  assert.equal(jevFillShouldArrive("bounded:12"), true);
+  assert.equal(jevFillShouldArrive("bounded:139"), true);
+  for (let index = 12; index < 140; index += 1) consumeJevFillArrival(`bounded:${index}`);
+});
+
 test("a jointly placed harness is filled by routing beside the machine", () => {
   const parameters = evidence({ rubricVersion: "registration-parameters-v10", harness: undefined,
     fit: { inputDigest: DIGEST, scores: { codex: { score: 1, probabilities: {} }, claude: { score: 1, probabilities: {} } } },

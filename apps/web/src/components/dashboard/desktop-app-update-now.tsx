@@ -2,6 +2,7 @@
 
 import { useEffect } from "react";
 import { CircleArrowUp, RefreshCw } from "lucide-react";
+import { addBounded } from "@/lib/bounded-collection";
 import { getDesktopBridge, type DesktopUpdateStatus } from "@/lib/desktop/bridge";
 import { actionClass } from "@/components/ui/action-tone";
 import { AnimatedIcon } from "@/components/ui/animated-icon";
@@ -11,6 +12,7 @@ import { formatVersion } from "./workspace-shell-formatters";
 
 /* Releases this page already asked the App to check for: one quiet check per
    release per page, however many places show the version. */
+const CHECKED_RELEASES_LIMIT = 32;
 const checkedReleases = new Set<string>();
 
 /* This machine's App behind its channel's newest release. Seeing that starts
@@ -30,7 +32,7 @@ export function DesktopAppBehind({ latestVersion, status, checking, onCheck, onI
   const asked = checkedReleases.has(latestVersion);
   useEffect(() => {
     if (!resting || !checkQuietly || checkedReleases.has(latestVersion)) return;
-    checkedReleases.add(latestVersion);
+    addBounded(checkedReleases, latestVersion, CHECKED_RELEASES_LIMIT);
     void checkQuietly();
   }, [resting, checkQuietly, latestVersion]);
 
