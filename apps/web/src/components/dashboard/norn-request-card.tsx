@@ -1,6 +1,7 @@
 "use client";
 
 import { useRef, useState, type ReactNode } from "react";
+import { useMutation } from "@tanstack/react-query";
 import { NORN_DELEGATED_NOTE, WEB_PROXY_ROUTES } from "@xmatrix/protocol";
 import { ArrowUp, Forward, Loader2, MessageCircleQuestion, Pencil, Undo2, X } from "lucide-react";
 
@@ -78,10 +79,18 @@ export function NornRequestCard({ request, channelId, outcome, token, userId, re
   onHandleInSidePanel?: () => void;
 }) {
   const fetch = useXMatrixQueryFetch(userId);
-  const [busy, setBusy] = useState(false);
-  const [error, setError] = useState<string | null>(null);
   const [words, setWords] = useState("");
   const [sent, setSent] = useState<string | null>(null);
+  // An answer or a delegation is one request: whether it is on its way, and how it failed or was refused, are
+  // read from it. `note` is what the card says once it went through.
+  const reply = useMutation({
+    mutationFn: async (asked: { url: string; body: unknown; note: string; failure: Parameters<typeof userErrorMessage>[1] }) =>
+      ({ refusal: await postNornRequest(fetch, token, asked.url, asked.body), note: asked.note }),
+    onSuccess: (answered) => { if (!answered.refusal) setSent(answered.note); },
+  });
+  const busy = reply.isPending;
+  const error = reply.error && reply.variables ? userErrorMessage(reply.error, reply.variables.failure)
+    : reply.data?.refusal || null;
   const isHolder = request.holderUserId === userId;
   const open = isHolder && !outcome && sent === null;
   const choices = request.verb === "confirm" ? ["Yes", "No"] : request.verb === "choose" ? request.options : [];
@@ -99,37 +108,20 @@ export function NornRequestCard({ request, channelId, outcome, token, userId, re
   const [delegating, setDelegating] = useState(false);
   const [to, setTo] = useState("");
   const [why, setWhy] = useState("");
-  const post = (url: string, body: unknown) => postNornRequest(fetch, token, url, body);
 
-  async function send(result: "answered" | "refused", text: string) {
-    setBusy(true);
-    setError(null);
-    try {
-      const refusal = await post(WEB_PROXY_ROUTES.channel_norn_request_answer(channelId, request.ref), { outcome: result, text });
-      if (refusal) setError(refusal);
-      else setSent(result === "answered" ? `You answered: ${text}`
-        : request.delegatedBy ? `You gave it back to ${request.delegatedBy.replace(/^@/u, "")}: ${text}` : `You declined: ${text}`);
-    } catch (answerError) {
-      setError(userErrorMessage(answerError, "Couldn't send your answer"));
-    } finally {
-      setBusy(false);
-    }
+  function send(result: "answered" | "refused", text: string) {
+    reply.mutate({ url: WEB_PROXY_ROUTES.channel_norn_request_answer(channelId, request.ref), body: { outcome: result, text },
+      note: result === "answered" ? `You answered: ${text}`
+        : request.delegatedBy ? `You gave it back to ${request.delegatedBy.replace(/^@/u, "")}: ${text}` : `You declined: ${text}`,
+      failure: "Couldn't send your answer" });
   }
 
-  async function delegate() {
+  function delegate() {
     const who = to.trim().startsWith("@") ? to.trim() : `@${to.trim()}`;
-    setBusy(true);
-    setError(null);
-    try {
-      const refusal = await post(WEB_PROXY_ROUTES.channel_norn_request_delegate(channelId, request.ref),
-        { to: who, ...(why.trim() ? { reason: why.trim() } : {}) });
-      if (refusal) setError(refusal);
-      else setSent(`${NORN_DELEGATED_NOTE}${who.slice(1)}${why.trim() ? `: ${why.trim()}` : ""}`);
-    } catch (delegateError) {
-      setError(userErrorMessage(delegateError, "Couldn't delegate the request"));
-    } finally {
-      setBusy(false);
-    }
+    reply.mutate({ url: WEB_PROXY_ROUTES.channel_norn_request_delegate(channelId, request.ref),
+      body: { to: who, ...(why.trim() ? { reason: why.trim() } : {}) },
+      note: `${NORN_DELEGATED_NOTE}${who.slice(1)}${why.trim() ? `: ${why.trim()}` : ""}`,
+      failure: "Couldn't delegate the request" });
   }
 
   const decline = (
@@ -182,7 +174,7 @@ export function NornRequestCard({ request, channelId, outcome, token, userId, re
         // Buttons say an answer is wanted; a line to write on has to be told.
         : choices.length === 0 && { tone: "attention", label: "Waiting for your answer" }}
     >
-      <AskError error={error} loadError={null} action="Couldn't send your answer" onRetry={() => setError(null)} />
+      <AskError error={error} loadError={null} action="Couldn't send your answer" onRetry={() => reply.reset()} />
       {onHandleInSidePanel ? (
         (open || delegatedAway) ? (
           <div className="mt-3">
@@ -191,7 +183,7 @@ export function NornRequestCard({ request, channelId, outcome, token, userId, re
         ) : null
       ) : (
         <>
-      {delegatedAway && <TakeBack requestRef={request.ref} onTakeBack={() => post(WEB_PROXY_ROUTES.channel_norn_request_reclaim(channelId, request.ref), {})} />}
+      {delegatedAway && <TakeBack requestRef={request.ref} onTakeBack={() => postNornRequest(fetch, token, WEB_PROXY_ROUTES.channel_norn_request_reclaim(channelId, request.ref), {})} />}
       {open && delegating && (
         <form
           className="mt-3 flex flex-wrap items-center gap-2"

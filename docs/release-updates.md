@@ -4,6 +4,10 @@
 
 Workspace search (`SearchPanel` / `WorkspaceSearchDialog`) no longer floats as a fixed liquid-glass overlay over messages or lists. On both desktop and mobile, opening search reveals an in-flow warm-paper search area at the top of the active column (the message column on desktop conversations, `.app-main` on all other desktop and mobile views) whose input row keeps the top bar's position with `×` aligned to the search control, while pushing the content below it downward separated cleanly by paper tone and whitespace. In-page find (`PageFind`) is unchanged. Web only; no schema migration. Recovery is a CI-validated beta reverting this change.
 
+## Unreleased: nine more actions read their progress from the request itself
+
+The harness description editor, the support handoff card and dialog, the Space-to-pages review, the diagnostics prompt, the name-yourself step, the Space join page, the Norn request card and the GitHub connector settings each kept a hand-advanced flag and error beside the request they described. Each now reads pending, failure and result from a `useMutation` (third batch). No behaviour change is intended. Web only; no schema migration. Recovery is a CI-validated beta reverting this change.
+
 ## Unreleased: message Edit sits directly on the hover bar and works on narrow desktops and wide touch tablets
 
 - `MessageHoverToolbar` previously hid both Edit and Recall inside the `⋯` ("More actions") menu, making message editing hard to discover. Edit (`Pencil`, `E`) now sits directly on the hover bar for one's own messages while destructive Recall stays behind `⋯`.
