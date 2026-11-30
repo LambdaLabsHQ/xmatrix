@@ -1,5 +1,9 @@
 # Release Updates
 
+## Unreleased: smooth mobile workspace search open, close, and wood-plaque fold motion
+
+On phones, opening workspace search previously snapped the wood plaque directly from `width: fit-content` to `52px`, jumped the list downward on frame 0 before expanding results, and unmounted the drawer immediately on close with no collapse animation. The wood plaque now keeps `width: fit-content` and interpolates `padding-inline`, `gap`, and its inner title's `grid-template-columns: 1fr → 0fr` every frame over `360ms` on open / `320ms` on close with `cubic-bezier(0.22, 1, 0.36, 1)`. `SearchPanel` uses double-rAF priming, folds the scope bar, results, and bottom breathing room together from `0fr → 1fr`, keeps the field row's fade/glide and displayed results intact while playing the `320ms` closing glide (restoring the top-bar offset in the exact unmount commit), recovers cleanly from rapid mid-flight toggles, and stays instant under `prefers-reduced-motion: reduce`. Web only; no schema migration. Recovery is a CI-validated beta reverting this change.
+
 ## Unreleased: slim composer draft algebra, draft atom, Scope, and Composer props
 
 - Removed ~980 net production lines from the functional draft algebra, reactive draft atom, RAII `Scope`, and `<Composer>` call sites without changing runtime behavior or weakening any algebraic law or isolation guarantee:

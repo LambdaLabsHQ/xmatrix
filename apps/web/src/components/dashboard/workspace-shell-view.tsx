@@ -627,11 +627,17 @@ export function WorkspaceShellView({ model }: { model: WorkspaceShellModel }) {
   const isMobileDockView = view === "messages" || view === "more";
   // A conversation and a new one are pushed screens over the dock track.
   const mobileDockCovered = view === "messages" && (Boolean(selectedChannel) || composingConversation);
+  // Keep topbar transparency and zeroed mobile topbar offset while the search
+  // shelf plays its closing glide, restoring them in the exact commit it unmounts.
+  const [searchSurfaceMounted, setSearchSurfaceMounted] = useState(false);
+  if (workspaceSearchOpen && !searchSurfaceMounted) setSearchSurfaceMounted(true);
+  const searchSurfaceActive = workspaceSearchOpen || searchSurfaceMounted;
+  const handleSearchExited = useCallback(() => setSearchSurfaceMounted(false), []);
   // Between a conversation and its channel list only the lists move; the bar,
   // its sign and the controls at the bottom stay (use-mobile-list-transition).
   const shellRootRef = useRef<HTMLDivElement | null>(null);
   const listTransitionFree = isMobileViewport && mobileDockPager && view === "messages" && !composingConversation &&
-    !mobileChannelDetailsOpen && !agentConfigDialog && !workspaceSearchOpen;
+    !mobileChannelDetailsOpen && !agentConfigDialog && !searchSurfaceActive;
   const listTransition = useMobileListTransition({
     conversationOverList: listTransitionFree && Boolean(selectedChannel),
     listShowing: listTransitionFree && !selectedChannel,
@@ -645,7 +651,7 @@ export function WorkspaceShellView({ model }: { model: WorkspaceShellModel }) {
     tabTapped: dockTabTapped,
     slot: mobileDockSlot,
     tabRootShowing: isMobileViewport && mobileDockPager && !mobileDockCovered && !(view === "pages" && selectedPageId) &&
-      !agentConfigDialog && !workspaceSearchOpen && DOCK_TAB_VIEWS.includes(view),
+      !agentConfigDialog && !searchSurfaceActive && DOCK_TAB_VIEWS.includes(view),
     rootRef: shellRootRef,
   });
   // A tab whose screen is already on the track slides there first and renders
@@ -878,6 +884,18 @@ export function WorkspaceShellView({ model }: { model: WorkspaceShellModel }) {
   // conversation and nothing else of the workspace; with none, a new conversation about the page.
   const companion = useExtensionCompanion();
   const companionPage = companion?.page ?? null;
+  // Desktop conversations place the push-down search space at the top of the
+  // message column so the details planks stay calm and × lands over 🔍. Every
+  // other desktop view and every phone view places it at the top of .app-main.
+  const searchInMessageColumn = !isMobileViewport && !companion && !agentConfigDialog &&
+    view === "messages" && Boolean(selectedChannel) && !composingConversation;
+  const searchSlotRef = useRef(searchInMessageColumn);
+  useEffect(() => {
+    if (searchSlotRef.current !== searchInMessageColumn) {
+      searchSlotRef.current = searchInMessageColumn;
+      if (!workspaceSearchOpen) setSearchSurfaceMounted(false);
+    }
+  }, [searchInMessageColumn, workspaceSearchOpen]);
   // The page the open new conversation is about. The composer shows it as its page chip, and the message carries
   // it; an Agent reads the page itself with `xmatrix browse` (Daniel 2026-11-24: a web page is not a file).
   const [companionAsk, setCompanionAsk] = useState<string | null>(null);
@@ -1304,14 +1322,11 @@ export function WorkspaceShellView({ model }: { model: WorkspaceShellModel }) {
     ? () => handleInlineApprovalInSidePanel()
     : undefined;
 
-  // Desktop conversations place the push-down search space at the top of the
-  // message column so the details planks stay calm and × lands over 🔍. Every
-  // other desktop view and every phone view places it at the top of .app-main.
-  const searchInMessageColumn = !isMobileViewport && !companion && !agentConfigDialog &&
-    view === "messages" && Boolean(selectedChannel) && !composingConversation;
   const workspaceSearchDrawer = (
     <WorkspaceSearchDialog
       open={workspaceSearchOpen}
+      keepMounted={searchSurfaceActive}
+      onExited={handleSearchExited}
       initialFilters={searchHereFilters}
       currentChannel={searchCurrentChannel}
       spaceId={currentSpaceId}
@@ -1742,7 +1757,7 @@ export function WorkspaceShellView({ model }: { model: WorkspaceShellModel }) {
         className={cn(
           "xmatrix-app xmatrix-app-shell relative isolate m-0 flex w-screen max-w-[100dvw] justify-start bg-background text-foreground",
           desktopFrameClass,
-          workspaceSearchOpen && "app-search-open",
+          searchSurfaceActive && "app-search-open",
           view === "pages" && selectedPageId && selectedChannel && (isMobileViewport || pageConversationDocked) && "app-page-conversation-open",
           mobileBackState(view, { channel: Boolean(!composingConversation && selectedChannel), page: Boolean(openedPage),
             composing: composingConversation, conversationOverPage: phonePageConversation }).showBack && "app-mobile-back-open",
@@ -1778,7 +1793,7 @@ export function WorkspaceShellView({ model }: { model: WorkspaceShellModel }) {
           />
         )}
         {!companion && !(view === "messages" && selectedChannel && !composingConversation) && <GlobalSearchBar
-          searching={workspaceSearchOpen}
+          searching={searchSurfaceActive}
           onOpenSearch={openWorkspaceSearch}
         />}
         {!companion && <CreateFab action={mobileCreate} />}
@@ -1946,7 +1961,7 @@ export function WorkspaceShellView({ model }: { model: WorkspaceShellModel }) {
               && pageTree.data?.length === 0 && canMovePages ? (
             // Moving the Space to pages replaces the list while it is still empty.
             <div className="flex min-h-0 min-w-0 flex-1 flex-col md:flex-row"
-              style={{ paddingTop: workspaceSearchOpen ? "0px" : "var(--mobile-topbar-space)" }}>
+              style={{ paddingTop: searchSurfaceActive ? "0px" : "var(--mobile-topbar-space)" }}>
               <div className="flex min-h-0 min-w-0 flex-1">{pagesViewSurface}</div>
             </div>
           ) : composingConversation && view === "messages" && !mobileDockPager ? (
@@ -1964,7 +1979,7 @@ export function WorkspaceShellView({ model }: { model: WorkspaceShellModel }) {
                   list empty for a frame while its rows measured. */}
               {mobileDockPager && (
                 <div
-                  style={workspaceSearchOpen ? ({ "--mobile-topbar-space": "0px" } as CSSProperties) : undefined}
+                  style={searchSurfaceActive ? ({ "--mobile-topbar-space": "0px" } as CSSProperties) : undefined}
                   className={cn(
                     "app-mobile-dock-pager relative flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden",
                     mobileDockCovered && "invisible absolute inset-0 [content-visibility:hidden]"

@@ -77,6 +77,13 @@ function searchResultsMaxHeight(viewport: { width: number; height: number }): nu
   return Math.max(180, Math.min(380, Math.round(viewport.height * 0.44)));
 }
 
+const CLOSE_DURATION_MS = 320;
+const SEARCH_EASE = "ease-[cubic-bezier(0.22,1,0.36,1)]";
+
+function prefersReducedMotion(): boolean {
+  return typeof window !== "undefined" && window.matchMedia("(prefers-reduced-motion: reduce)").matches;
+}
+
 export function SearchPanel({
   open,
   title,
@@ -92,6 +99,7 @@ export function SearchPanel({
   onQueryChange,
   onActiveIndexChange,
   onCancel,
+  onExited,
   onSubmit,
 }: {
   open: boolean;
@@ -110,11 +118,17 @@ export function SearchPanel({
   onQueryChange: (query: string) => void;
   onActiveIndexChange: (index: number) => void;
   onCancel: () => void;
+  /** Called once the closing transition settles and the drawer leaves the DOM. */
+  onExited?: () => void;
   onSubmit: () => void;
 }) {
   const drawerRef = useRef<HTMLDivElement | null>(null);
-  const [revealed, setRevealed] = useState(false);
+  const shelfRef = useRef<HTMLDivElement | null>(null);
+  const [present, setPresent] = useState(open);
+  const [expanded, setExpanded] = useState(false);
   const [resultsMaxHeight, setResultsMaxHeight] = useState(320);
+
+  if (open && !present) setPresent(true);
 
   useSystemBackDismiss(open, onCancel);
 
@@ -128,38 +142,79 @@ export function SearchPanel({
   }, [open, onCancel]);
 
   useLayoutEffect(() => {
-    if (!open) {
-      setRevealed(false);
+    if (!present) return undefined;
+    const reduced = prefersReducedMotion();
+    if (open) {
+      const measure = () => {
+        setResultsMaxHeight(searchResultsMaxHeight({
+          width: window.innerWidth,
+          height: window.visualViewport?.height ?? window.innerHeight,
+        }));
+      };
+      measure();
+      let frame1 = 0;
+      let frame2 = 0;
+      if (reduced) {
+        setExpanded(true);
+      } else {
+        // Double rAF guarantees the 0fr initial frame commits and paints before
+        // expanding to 1fr so iOS WebKit never drops the opening transition.
+        frame1 = window.requestAnimationFrame(() => {
+          frame2 = window.requestAnimationFrame(() => setExpanded(true));
+        });
+      }
+      window.addEventListener("resize", measure);
+      window.visualViewport?.addEventListener("resize", measure);
+      return () => {
+        window.cancelAnimationFrame(frame1);
+        window.cancelAnimationFrame(frame2);
+        window.removeEventListener("resize", measure);
+        window.visualViewport?.removeEventListener("resize", measure);
+      };
+    }
+
+    setExpanded(false);
+    if (reduced) {
+      setPresent(false);
+      onExited?.();
       return undefined;
     }
-    const measure = () => {
-      setResultsMaxHeight(searchResultsMaxHeight({
-        width: window.innerWidth,
-        height: window.visualViewport?.height ?? window.innerHeight,
-      }));
+    let finished = false;
+    const finish = () => {
+      if (finished) return;
+      finished = true;
+      setPresent(false);
+      onExited?.();
     };
-    measure();
-    const frame = window.requestAnimationFrame(() => setRevealed(true));
-    window.addEventListener("resize", measure);
-    window.visualViewport?.addEventListener("resize", measure);
+    const shelf = shelfRef.current;
+    const onEnd = (event: TransitionEvent) => {
+      if (event.target === shelf && event.propertyName === "grid-template-rows") finish();
+    };
+    shelf?.addEventListener("transitionend", onEnd);
+    const timer = window.setTimeout(finish, CLOSE_DURATION_MS + 60);
     return () => {
-      window.cancelAnimationFrame(frame);
-      window.removeEventListener("resize", measure);
-      window.visualViewport?.removeEventListener("resize", measure);
+      shelf?.removeEventListener("transitionend", onEnd);
+      window.clearTimeout(timer);
     };
-  }, [open]);
+  }, [open, present, onExited]);
 
-  if (!open) return null;
+  if (!present) return null;
 
   return (
-    <div ref={drawerRef} className="relative z-[var(--z-nav)] mb-5 shrink-0 md:mb-6">
+    <div ref={drawerRef} className={cn("relative z-[var(--z-nav)] shrink-0", !open && "pointer-events-none")}>
       <div
         role="dialog"
         aria-label={title}
         data-workspace-search-drawer=""
         className="app-search-panel bg-transparent pt-[var(--mobile-topbar-safe-top,0px)] text-foreground md:pt-0"
       >
-        <div className="app-search-panel-field flex h-[var(--mobile-topbar-height,60px)] shrink-0 items-center gap-2.5 pl-[calc(var(--mobile-horizontal-padding,1rem)+3.25rem+0.75rem)] pr-[calc(var(--mobile-content-inset,20px)-0.25rem)] md:h-[var(--app-band,52px)] md:gap-3 md:pl-4 md:pr-[var(--app-global-search-inset,1rem)]">
+        <div
+          className={cn(
+            "app-search-panel-field flex h-[var(--mobile-topbar-height,60px)] shrink-0 items-center gap-2.5 pl-[calc(var(--mobile-horizontal-padding,1rem)+3.25rem+0.75rem)] pr-[calc(var(--mobile-content-inset,20px)-0.25rem)] transition-[opacity,transform] motion-reduce:transition-none md:h-[var(--app-band,52px)] md:gap-3 md:pl-4 md:pr-[var(--app-global-search-inset,1rem)]",
+            SEARCH_EASE,
+            expanded ? "translate-x-0 opacity-100 duration-[360ms]" : "translate-x-2 opacity-0 duration-[240ms]",
+          )}
+        >
           <SearchGlyph className="size-4 shrink-0 text-muted-foreground" />
           <input
             ref={inputRef}
@@ -200,18 +255,20 @@ export function SearchPanel({
             <X className="size-4" />
           </button>
         </div>
-        {scopeBar && (
-          <div className="flex flex-wrap items-center gap-1.5 pb-1 pt-2.5 pl-[var(--mobile-content-inset,20px)] pr-[var(--mobile-content-inset,20px)] md:pl-4 md:pr-4 md:pt-0.5">
-            {scopeBar}
-          </div>
-        )}
         <div
+          ref={shelfRef}
           className={cn(
-            "grid transition-[grid-template-rows] duration-200 ease-[cubic-bezier(0.32,0.72,0,1)] motion-reduce:transition-none",
-            revealed ? "grid-rows-[1fr]" : "grid-rows-[0fr]",
+            "grid transition-[grid-template-rows,opacity] motion-reduce:transition-none",
+            SEARCH_EASE,
+            expanded ? "grid-rows-[1fr] opacity-100 duration-[360ms]" : "grid-rows-[0fr] opacity-0 duration-[320ms]",
           )}
         >
           <div className="min-h-0 overflow-hidden">
+            {scopeBar && (
+              <div className="flex flex-wrap items-center gap-1.5 pb-1 pt-2.5 pl-[var(--mobile-content-inset,20px)] pr-[var(--mobile-content-inset,20px)] md:pl-4 md:pr-4 md:pt-0.5">
+                {scopeBar}
+              </div>
+            )}
             <div
               className="app-search-panel-results overflow-y-auto overscroll-contain px-2 pb-1 pt-1 md:px-1.5 md:pb-1"
               style={{ maxHeight: resultsMaxHeight } as CSSProperties}
@@ -223,6 +280,18 @@ export function SearchPanel({
               ) : children}
             </div>
           </div>
+        </div>
+      </div>
+      <div
+        aria-hidden="true"
+        className={cn(
+          "grid transition-[grid-template-rows] motion-reduce:transition-none",
+          SEARCH_EASE,
+          expanded ? "grid-rows-[1fr] duration-[360ms]" : "grid-rows-[0fr] duration-[320ms]",
+        )}
+      >
+        <div className="min-h-0 overflow-hidden">
+          <div className="h-5 md:h-6" />
         </div>
       </div>
     </div>

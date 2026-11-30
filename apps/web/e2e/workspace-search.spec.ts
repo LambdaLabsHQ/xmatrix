@@ -504,4 +504,80 @@ test.describe("on a phone", () => {
     await expect(panel.getByText("deploy the hub (1)")).toBeVisible();
     await expect(panel.getByText("deploy the hub (2)")).toBeVisible();
   });
+
+  test("phone search animates smoothly on open and close, handles rapid toggles, and respects reduced motion", async ({ page }) => {
+    await installWorkspaceStubs(page, { spaces: [E2E_SPACE], channels: [E2E_CHANNEL] });
+    await stubMessageSearch(page);
+    await page.goto(`/app/${E2E_SPACE.id}/channels`, { waitUntil: "domcontentloaded" });
+    const woodSign = page.locator(".app-topbar :is(.app-mobile-space-trigger, .app-mobile-title)").first();
+    const firstRow = page.locator(".app-mobile-channel-list-pane .app-list-row").first();
+    await expect(firstRow).toBeVisible();
+    await expect(woodSign).toBeVisible();
+    const signBefore = (await woodSign.boundingBox())!;
+    const rowBefore = (await firstRow.boundingBox())!;
+
+    const sampleFramesAfterClick = (target: import("@playwright/test").Locator, durationMs: number) =>
+      target.evaluate((button, ms) => new Promise<Array<{ w: number; y: number }>>((resolve) => {
+        button.addEventListener("click", () => {
+          const sign = document.querySelector<HTMLElement>(".app-topbar :is(.app-mobile-space-trigger, .app-mobile-title)");
+          const row = document.querySelector<HTMLElement>(".app-mobile-channel-list-pane .app-list-row");
+          const samples: Array<{ w: number; y: number }> = [];
+          const start = performance.now();
+          const tick = () => {
+            if (sign && row) samples.push({ w: sign.getBoundingClientRect().width, y: row.getBoundingClientRect().top });
+            if (performance.now() - start < ms) requestAnimationFrame(tick);
+            else resolve(samples);
+          };
+          requestAnimationFrame(tick);
+        }, { capture: true, once: true });
+      }), durationMs);
+
+    // Open: sample frames across the 360ms glide and verify intermediate widths and positions (no 0ms snap).
+    const searchButton = page.locator("[data-search-anchor]").filter({ visible: true }).first();
+    const openSampler = sampleFramesAfterClick(searchButton, 600);
+    await searchButton.click();
+    const openSamples = await openSampler;
+    const panel = page.getByRole("dialog", { name: "Search workspace" });
+    await expect(panel).toBeVisible();
+    const signOpen = (await woodSign.boundingBox())!;
+    const rowOpen = (await firstRow.boundingBox())!;
+    expect(signOpen.width).toBeCloseTo(52, 0);
+    expect(rowOpen.y).toBeGreaterThan(rowBefore.y + 40);
+    expect(openSamples.some((s) => s.w > 54 && s.w < signBefore.width - 2)).toBe(true);
+    expect(openSamples.some((s) => s.y > rowBefore.y + 2 && s.y < rowOpen.y - 2)).toBe(true);
+
+    // Close: sample frames across the 320ms return glide and verify smooth un-push + wood unfold.
+    const closeButton = panel.getByRole("button", { name: "Close search" });
+    const closeSampler = sampleFramesAfterClick(closeButton, 600);
+    await closeButton.click();
+    const closeSamples = await closeSampler;
+    await expect(panel).toHaveCount(0);
+    const signRestored = (await woodSign.boundingBox())!;
+    const rowRestored = (await firstRow.boundingBox())!;
+    expect(signRestored.width).toBeCloseTo(signBefore.width, 0);
+    expect(rowRestored.y).toBeCloseTo(rowBefore.y, 0);
+    expect(closeSamples.some((s) => s.w > 54 && s.w < signBefore.width - 2)).toBe(true);
+    expect(closeSamples.some((s) => s.y > rowBefore.y + 2 && s.y < rowOpen.y - 2)).toBe(true);
+
+    // Rapid open -> close -> open mid-transition never locks up and lands cleanly open.
+    await page.locator("[data-search-anchor]").filter({ visible: true }).first().click();
+    await page.waitForTimeout(90);
+    await page.keyboard.press("Escape");
+    await page.waitForTimeout(90);
+    await page.keyboard.press("Control+f");
+    await expect(panel).toBeVisible();
+    await expect(page.locator("[data-workspace-search-input]")).toBeFocused();
+    await expect.poll(async () => (await woodSign.boundingBox())!.width).toBeCloseTo(52, 0);
+    await panel.getByRole("button", { name: "Close search" }).click();
+    await expect(panel).toHaveCount(0);
+
+    // prefers-reduced-motion: reduce opens and closes immediately with zero transition.
+    await page.emulateMedia({ reducedMotion: "reduce" });
+    await page.locator("[data-search-anchor]").filter({ visible: true }).first().click();
+    await expect(panel).toBeVisible();
+    expect((await woodSign.boundingBox())!.width).toBeCloseTo(52, 0);
+    await panel.getByRole("button", { name: "Close search" }).click();
+    await expect(panel).toHaveCount(0);
+    expect((await woodSign.boundingBox())!.width).toBeCloseTo(signBefore.width, 0);
+  });
 });
