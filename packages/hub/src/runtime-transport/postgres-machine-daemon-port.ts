@@ -2,24 +2,29 @@ import { AGENT_BOOTSTRAP_PROMPTS, AGENT_BOOTSTRAP_PROMPTS_WITH_TEXTS, BOOTSTRAP_
 import { harnessRegistryForConnect } from "../harness-registry-delivery";
 import { plainRecord } from "@xmatrix/protocol";
 import { machineHostnameObservation } from "../machine-hostname-observation";
-import type {
-  MachineDaemonClientMessage,
-  MachineDaemonCommandLease,
-  MachineDaemonConnectMessage,
-  MachineDaemonRequestResolveCommand,
-  MachineDaemonServerMessage,
-  MachineDaemonSpawnCommand,
-  MachineDaemonRecoverReplyCommand,
-  MachineDaemonQuotaProbeCommand,
-  MachineDaemonHarnessActionCommand,
-  MachineDaemonStopCommand,
-  MachineDaemonTextTaskCommand,
-  MachineDaemonSleepCommand,
-  MachineDaemonLogExcerptCommand,
-  MachineDaemonWorktreeActionCommand,
-  MachineDaemonWorktreeCleanupCommand,
+import {
+  MACHINE_SPAWN_INLINE_AUTH_CAPABILITY,
+  MACHINE_SPAWN_INLINE_LAUNCH_CONTEXT_CAPABILITY,
+  type MachineDaemonClientMessage,
+  type MachineDaemonCommandLease,
+  type MachineDaemonConnectMessage,
+  type MachineDaemonInlineLaunchContext,
+  type MachineDaemonInlineSpawnAdmission,
+  type MachineDaemonRequestResolveCommand,
+  type MachineDaemonServerMessage,
+  type MachineDaemonSpawnCommand,
+  type MachineDaemonRecoverReplyCommand,
+  type MachineDaemonQuotaProbeCommand,
+  type MachineDaemonHarnessActionCommand,
+  type MachineDaemonStopCommand,
+  type MachineDaemonTextTaskCommand,
+  type MachineDaemonSleepCommand,
+  type MachineDaemonLogExcerptCommand,
+  type MachineDaemonWorktreeActionCommand,
+  type MachineDaemonWorktreeCleanupCommand,
 } from "@xmatrix/protocol/connections/machine-daemon";
 import type { SerializedMachineDaemon } from "@xmatrix/protocol";
+import type { AuthUser } from "../auth";
 import { isAgentStatus, MACHINE_HARNESS_ACTION_CAPABILITY, MACHINE_LOG_EXCERPT_CAPABILITY, MACHINE_SLEEP_CAPABILITY,
   MACHINE_TEXT_TASK_CAPABILITY, parseLogExcerptRequest,
   MACHINE_WORKTREE_ACTION_CAPABILITY,
@@ -55,6 +60,8 @@ import { pageBriefingAnswered, pageBriefingRequest } from "../page-briefing";
 import { pageSummaryAnswered } from "../page-summary-answer";
 import type { ScheduledStep } from "../postgres-agent-launch-schedule";
 import { machineDaemonCommand } from "../machines";
+import { admitMachineDaemonSpawn } from "../machine-daemon-agent-run-authorization";
+import { boundedInlineLaunchContext, readChannelLaunchContextForCaller } from "../channel-launch-context-read";
 import { machineRunLifecycleReport } from "../machine-run-lifecycle-report";
 import { updateAgentLaunch } from "../runtime";
 import { RuntimeClientOperationError, supersededMachineDaemonConnection } from "./runtime-operation-failure";
@@ -117,6 +124,20 @@ export interface PostgresMachineDaemonPortDependencies {
   textTaskAnswered?(task: { requestId: string; result: TextTaskResult; ownerUserId: string }): Promise<void>;
   /** The daemon connected: wake the Channels whose work waits on this Machine. */
   machineConnected?(route: { ownerUserId: string; machineId: string }): Promise<unknown>;
+  /**
+   * Transient push-path spawn preflight for daemons advertising
+   * `machine_spawn_inline_auth_v1`: authorizes the workspace + Run and
+   * optionally pre-renders a bounded launch context. Returns undefined on
+   * refusal or omission so the daemon falls back to HTTP `admit-authorize`.
+   */
+  admitInlineSpawn?(input: {
+    session: Readonly<MachineDaemonRuntimeSession>;
+    command: MachineDaemonSpawnCommand;
+    daemonId?: string;
+    connectionEpoch: number;
+    leaseUntil?: string;
+    includeLaunchContext: boolean;
+  }): Promise<{ inlineAdmission: MachineDaemonInlineSpawnAdmission; inlineLaunchContext?: MachineDaemonInlineLaunchContext } | undefined>;
 }
 
 /** Machine Daemon composition whose durable effects are PostgreSQL commands on the owner's Machine and its Runs. */
@@ -151,6 +172,8 @@ export class PostgresMachineDaemonPort implements MachineDaemonSocketBackend {
         env: input.env, stage, outcome, durationMs,
       }),
       wakeCoordinator: (channelId, work) => wakeAgentLaunchCoordinator(input.env, channelId, work),
+      admitInlineSpawn: ({ session, command, daemonId, connectionEpoch, leaseUntil, includeLaunchContext }) =>
+        admitInlineSpawnForEnv(input.env, { session, command, daemonId, connectionEpoch, leaseUntil, includeLaunchContext }),
       ...(input.keepAlive ? { keepAlive: input.keepAlive } : {}),
     });
   }
@@ -604,9 +627,11 @@ export class PostgresMachineDaemonPort implements MachineDaemonSocketBackend {
           ...(session.capabilities.includes(MACHINE_LOG_EXCERPT_CAPABILITY) && !commandTypes.includes("log_excerpt")
             ? ["log_excerpt"] : [])],
         // Reverse push is primary; lease covers in-flight host execution until
-        // complete. Delivery failure must release (see deliverPendingOnce), not rely on
-        // shortening this window for bounded HTTP recovery.
-        leaseMs: session.capabilities.includes("machine_command_admission_ack_v1") ? 10_000 : 30_000,
+        // complete. Daemons using inline spawn admission skip the immediate
+        // HTTP renew preflight, so they claim the full 60 s spawn window upfront.
+        leaseMs: session.capabilities.includes(MACHINE_SPAWN_INLINE_AUTH_CAPABILITY)
+          ? 60_000
+          : session.capabilities.includes("machine_command_admission_ack_v1") ? 10_000 : 30_000,
         payload: {},
       });
       this.dependencies.observeAgentLaunchStage?.("daemon_claim", "ok", performance.now() - claimStarted);
@@ -618,7 +643,15 @@ export class PostgresMachineDaemonPort implements MachineDaemonSocketBackend {
     if (!Array.isArray(result.commands)) {
       throw new Error("PostgreSQL response is missing commands");
     }
-    return result.commands.map((item) => {
+    const inlineAuthEnabled = session.capabilities.includes(MACHINE_SPAWN_INLINE_AUTH_CAPABILITY) &&
+      typeof this.dependencies.admitInlineSpawn === "function";
+    const inlineLaunchContextEnabled = session.capabilities.includes(MACHINE_SPAWN_INLINE_LAUNCH_CONTEXT_CAPABILITY);
+    const daemonRecord = recordOrUndefined(result.daemon);
+    const daemonId = optionalString(daemonRecord?.id);
+    const claimedEpoch = Number.isSafeInteger(Number(result.connectionEpoch)) && Number(result.connectionEpoch) >= 1
+      ? Number(result.connectionEpoch)
+      : session.connectionEpoch;
+    return Promise.all(result.commands.map(async (item) => {
       const wrapper = recordValue(item, "commands[]");
       const command = claimedCommand(wrapper.payload, session.capabilities);
       if (command.type === "machine_quota_probe" &&
@@ -646,13 +679,37 @@ export class PostgresMachineDaemonPort implements MachineDaemonSocketBackend {
       );
       const relayLease = machineCommandLease(wrapper);
       this.activeLeases.set(machineLeaseKey(session, requestId), relayLease);
-      const leasedCommand: MachineDaemonLeasedCommand = { ...command, relayLease };
+      let leasedCommand: MachineDaemonLeasedCommand = { ...command, relayLease };
       if ("runId" in command && typeof command.runId === "string" &&
           "channelId" in command && typeof command.channelId === "string") {
         this.activeRunChannels.set(command.runId, command.channelId);
       }
+      if (inlineAuthEnabled && command.type === "machine_spawn_agent") {
+        try {
+          const inline = await this.dependencies.admitInlineSpawn!({
+            session,
+            command,
+            daemonId,
+            connectionEpoch: claimedEpoch,
+            leaseUntil: optionalString(wrapper.leaseUntil),
+            includeLaunchContext: inlineLaunchContextEnabled && command.resume !== true,
+          });
+          if (inline) {
+            leasedCommand = {
+              ...leasedCommand,
+              inlineAdmission: inline.inlineAdmission,
+              ...(inline.inlineLaunchContext ? { inlineLaunchContext: inline.inlineLaunchContext } : {}),
+            } as MachineDaemonSpawnCommand;
+          }
+        } catch (error) {
+          console.warn("Inline spawn admission fell back to HTTP preflight", {
+            requestId,
+            errorCode: error instanceof Error ? error.name : "unknown",
+          });
+        }
+      }
       return leasedCommand;
-    });
+    }));
   }
 
   private async releaseClaimedCommand(
@@ -1060,4 +1117,86 @@ function recordOrEmpty(value: unknown): Record<string, unknown> {
 
 function recordOrUndefined(value: unknown): Record<string, unknown> | undefined {
   return plainRecord(value);
+}
+
+async function admitInlineSpawnForEnv(
+  env: Env,
+  input: {
+    session: Readonly<MachineDaemonRuntimeSession>;
+    command: MachineDaemonSpawnCommand;
+    daemonId?: string;
+    connectionEpoch: number;
+    leaseUntil?: string;
+    includeLaunchContext: boolean;
+  },
+): Promise<{ inlineAdmission: MachineDaemonInlineSpawnAdmission; inlineLaunchContext?: MachineDaemonInlineLaunchContext } | undefined> {
+  const { session, command, daemonId, connectionEpoch, leaseUntil, includeLaunchContext } = input;
+  const runId = optionalString(command.runId);
+  const instanceId = optionalString(command.instanceId);
+  const executionKey = optionalString(command.executionKey);
+  const agentId = optionalString(command.identityId) ?? instanceId;
+  const canonicalCwd = optionalString(command.workspace?.canonicalCwd);
+  const registration = (command as unknown as { registration?: unknown }).registration;
+  const registeredWithoutLaunch = !optionalString(command.launchId) &&
+    registration !== undefined && registration !== null;
+  if (!leaseUntil || (!optionalString(command.launchId) && !registeredWithoutLaunch) ||
+      !runId || !instanceId || !executionKey || !agentId || !canonicalCwd) {
+    return undefined;
+  }
+  const daemonPrincipal: MachineDaemonPrincipal = {
+    ownerUserId: session.principal.ownerUserId,
+    ownerEmail: session.principal.ownerEmail,
+    machineId: session.principal.machineId,
+    hostId: session.principal.hostId,
+    ...(session.principal.hostName ? { hostName: session.principal.hostName } : {}),
+    ...(session.principal.hostname ? { hostname: session.principal.hostname } : {}),
+  };
+  const managedKey = optionalString(command.workspace.managedKey);
+  const managementSpaceId = optionalString(command.managementSpaceId);
+  const remoteRepo = optionalString(command.remoteRepo);
+  const authorized = await admitMachineDaemonSpawn(env, daemonPrincipal, {
+    requestId: command.requestId,
+    spaceId: command.spaceId,
+    channelId: command.channelId,
+    runId,
+    instanceId,
+    executionKey,
+    agentId,
+    registration,
+    canonicalCwd,
+    ...(managedKey ? { managedKey } : {}),
+    ...(managementSpaceId ? { managementSpaceId } : {}),
+    ...(remoteRepo ? { remoteRepo } : {}),
+  }, {
+    ...(daemonId ? { daemonId } : {}),
+    connectionEpoch,
+  });
+  if (authorized instanceof Response) return undefined;
+  const inlineAdmission: MachineDaemonInlineSpawnAdmission = {
+    leaseUntil,
+    token: authorized.token,
+    expiresIn: authorized.expiresIn,
+    principal: authorized.principal,
+  };
+  if (!includeLaunchContext) return { inlineAdmission };
+  const agentAuthUser = {
+    id: session.principal.ownerUserId,
+    email: session.principal.ownerEmail,
+    name: session.principal.ownerEmail,
+    agentRun: {
+      ...authorized.principal,
+      ownerUserId: session.principal.ownerUserId,
+    },
+  } as unknown as AuthUser;
+  const startedForId = optionalString((command as unknown as { sourceMessageId?: unknown }).sourceMessageId) ??
+    optionalString(command.context?.initialMessageSource?.messageId);
+  const contextResult = await readChannelLaunchContextForCaller(env, agentAuthUser, {
+    channelId: command.channelId,
+    startedForId,
+  }).catch(() => undefined);
+  const inlineLaunchContext = contextResult?.ok ? boundedInlineLaunchContext(contextResult.context) : undefined;
+  return {
+    inlineAdmission,
+    ...(inlineLaunchContext ? { inlineLaunchContext } : {}),
+  };
 }

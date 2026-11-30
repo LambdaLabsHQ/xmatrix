@@ -146,6 +146,38 @@ export interface MachineDaemonCommandLease {
 /** Closed worktree lifecycle intent carried by an exact daemon stop command. */
 export type MachineWorktreeDisposition = "retain" | "abandon";
 
+/**
+ * Daemon capability: Hub may attach a freshly authorized `inlineAdmission`
+ * (leaseUntil + Run JWT + principal) directly to pushed `machine_spawn_agent`
+ * frames, eliminating the daemon's `POST /api/daemon/command-admit-authorize`
+ * round trip. Never persisted in PostgreSQL; omitted on refusal so the daemon
+ * falls back to the HTTP preflight and receives the exact error.
+ */
+export const MACHINE_SPAWN_INLINE_AUTH_CAPABILITY = "machine_spawn_inline_auth_v1";
+
+/**
+ * Daemon capability: alongside `inlineAdmission`, Hub may attach a bounded
+ * `inlineLaunchContext` (matching `GET /api/channels/:id/launch-context`) on
+ * non-resume `machine_spawn_agent` push frames so the wrapper skips its cold
+ * HTTP launch-context round trip.
+ */
+export const MACHINE_SPAWN_INLINE_LAUNCH_CONTEXT_CAPABILITY = "machine_spawn_inline_launch_context_v1";
+
+export interface MachineDaemonInlineSpawnAdmission {
+  leaseUntil: string;
+  token: string;
+  expiresIn: number;
+  principal: Record<string, unknown>;
+}
+
+export interface MachineDaemonInlineLaunchContext {
+  text?: string;
+  throughSequence?: number;
+  startedFor?: import("../channel-message.js").ChannelMessage;
+  startedForPrompt?: string;
+  coWrite?: { version: 1; spaceId: string; pageId: string; active: boolean };
+}
+
 export interface MachineDaemonSpawnCommand {
   type: "machine_spawn_agent";
   requestId: string;
@@ -219,6 +251,10 @@ export interface MachineDaemonSpawnCommand {
   prompt: string;
   attachments?: ChannelAttachment[];
   relayLease?: MachineDaemonCommandLease;
+  /** Transient push-only spawn authorization; never stored in PostgreSQL. */
+  inlineAdmission?: MachineDaemonInlineSpawnAdmission;
+  /** Transient push-only channel launch context; omitted when oversized or unavailable. */
+  inlineLaunchContext?: MachineDaemonInlineLaunchContext;
 }
 
 export interface MachineDaemonSpawnAuthRequiredReport {
