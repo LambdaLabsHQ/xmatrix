@@ -15,6 +15,7 @@ const deleted = (caches, openPullRequests = new Set()) =>
 
 test("a cache family strips commit SHA, lockfile digest on commit-keyed caches, and CodeQL CLI version", () => {
   assert.equal(cacheFamily(`kache-Linux-rust-cli-${digest("f")}-${sha("a")}`), "kache-Linux-rust-cli");
+  assert.equal(cacheFamily(`kache-Linux-rust-cli-v2-${digest("f")}-${sha("a")}`), "kache-Linux-rust-cli-v2");
   assert.equal(cacheFamily(`kache-cli-release-v1-macos-x64-${digest("1")}-${sha("a")}`), "kache-cli-release-v1-macos-x64");
   assert.equal(cacheFamily(`kache-Windows-test-v2-${digest("2")}-${sha("b")}`), "kache-Windows-test-v2");
   assert.equal(cacheFamily(`next-cache-${digest("3")}-${sha("c")}`), "next-cache");

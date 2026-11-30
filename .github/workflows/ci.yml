@@ -500,18 +500,22 @@ jobs:
       - *setup_node
       - *select_ci_ref
       - uses: ./.github/actions/clear-linux-proxy
-      # An ephemeral hosted runner restores kache's store from the Actions
-      # cache; a persistent runner keeps its own.
+      # An ephemeral hosted runner restores kache's persistent store and SQLite
+      # index from the Actions cache; a persistent runner keeps its own.
+      # v2 archives only persistent payloads after the cache writer exits;
+      # restore and save must name identical paths for Actions cache versions.
       - name: Restore the kache store on a GitHub-hosted runner
         id: kache-cache
         if: runner.environment == 'github-hosted'
         uses: actions/cache/restore@v6
         with:
-          path: ~/.cache/kache
-          key: kache-${{ runner.os }}-rust-cli-${{ hashFiles('packages/cli-rs/Cargo.lock') }}-${{ github.sha }}
+          path: |
+            ~/.cache/kache/store
+            ~/.cache/kache/index.db*
+          key: kache-${{ runner.os }}-rust-cli-v2-${{ hashFiles('packages/cli-rs/Cargo.lock') }}-${{ github.sha }}
           restore-keys: |
-            kache-${{ runner.os }}-rust-cli-${{ hashFiles('packages/cli-rs/Cargo.lock') }}-
-            kache-${{ runner.os }}-rust-cli-
+            kache-${{ runner.os }}-rust-cli-v2-${{ hashFiles('packages/cli-rs/Cargo.lock') }}-
+            kache-${{ runner.os }}-rust-cli-v2-
       - uses: ./.github/actions/setup-rust-kache
       # Node only for scripts/ci.mjs; cargo tests do not need a pnpm install.
       - uses: ./.github/actions/setup-pnpm-node
@@ -523,20 +527,29 @@ jobs:
       - name: Run Rust CLI checks
         if: steps.ledger.outputs.hit != 'true'
         run: node scripts/ci.mjs ${{ needs.changes.outputs.tier == 'fast' && 'rust-clippy' || 'rust-cli' }}
-      # A restored store keeps every earlier run's artifacts, so each save
-      # grew it (340 MiB to 670 MiB in a day). Least-recently-used entries
-      # beyond the cap go before it is saved again.
-      - name: Trim the kache store
-        if: steps.ledger.outputs.hit != 'true' && runner.environment == 'github-hosted' && success() && (github.ref == 'refs/heads/main' || steps.kache-cache.outputs.cache-matched-key == '')
+      # A restored cache from an older lockfile is only a fallback: seed this
+      # lockfile on the PR too, so corrective pushes reuse their new artifacts.
+      # Trim beyond the cap and stop the daemon before archiving, because Cargo
+      # exiting alone leaves kache's SQLite writer active.
+      - name: Trim and stop the kache cache writer
+        if: steps.ledger.outputs.hit != 'true' && runner.environment == 'github-hosted' && env.RUSTC_WRAPPER != '' && success() && (github.ref == 'refs/heads/main' || !startsWith(steps.kache-cache.outputs.cache-matched-key, format('kache-{0}-rust-cli-v2-{1}-', runner.os, hashFiles('packages/cli-rs/Cargo.lock'))))
         env:
           KACHE_MAX_SIZE: 640MiB
-        run: '"$RUSTC_WRAPPER" gc'
+        run: |
+          set -euo pipefail
+          "$RUSTC_WRAPPER" gc
+          bash .github/scripts/stop-kache-daemon.sh
+      # Persist artifacts and the closed SQLite index, not daemon state,
+      # sockets, locks or logs. Archiving the live root failed with tar exit
+      # code 1 ("file changed as we read it"), leaving Linux on a stale cache.
       - name: Save the kache store
-        if: steps.ledger.outputs.hit != 'true' && runner.environment == 'github-hosted' && success() && (github.ref == 'refs/heads/main' || steps.kache-cache.outputs.cache-matched-key == '')
+        if: steps.ledger.outputs.hit != 'true' && runner.environment == 'github-hosted' && env.RUSTC_WRAPPER != '' && success() && (github.ref == 'refs/heads/main' || !startsWith(steps.kache-cache.outputs.cache-matched-key, format('kache-{0}-rust-cli-v2-{1}-', runner.os, hashFiles('packages/cli-rs/Cargo.lock'))))
         uses: actions/cache/save@v6
         with:
-          path: ~/.cache/kache
-          key: kache-${{ runner.os }}-rust-cli-${{ hashFiles('packages/cli-rs/Cargo.lock') }}-${{ github.sha }}
+          path: |
+            ~/.cache/kache/store
+            ~/.cache/kache/index.db*
+          key: kache-${{ runner.os }}-rust-cli-v2-${{ hashFiles('packages/cli-rs/Cargo.lock') }}-${{ github.sha }}
 
   rust-cli-windows:
     needs: changes
