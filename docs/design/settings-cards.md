@@ -49,6 +49,11 @@ the answer is that same text, so a library edited since it was shown is not
 adopted. It is satisfied by its state: the adopted text is the Page's, also
 when it was adopted before the card asked.
 
+People see it as "secret pre-approvals": the card and Settings › Secrets
+say *approve* and *in effect*, never *adopt* or *admission policy*, and the
+button names what it does ("Approve these rules", or "Approve the edited
+rules" when an earlier text is in effect).
+
 Some connector fields are never exercised by the connection check, for
 example App Store Connect's web session beside its API key. Such a field names
 a `verify` read in its manifest (`webSession` → `web_session`). Its state then

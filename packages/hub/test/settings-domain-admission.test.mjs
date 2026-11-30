@@ -27,7 +27,7 @@ test("an admin is shown the library's text and adopts exactly what was shown", a
   const before = await s.describe();
   assert.deepEqual([before.domain, before.control, before.writer, before.state, before.satisfied, before.canWrite, before.value],
     ["admission", "adopt", "space-admin", "missing", false, true, POLICY]);
-  assert.match(before.description, /AlsoAsk, the request gets its card, as without a policy, whoever is named/u);
+  assert.match(before.description, /AlsoAsk, or do not name, still gets its card/u);
   await s.write(before.value);
   assert.deepEqual(s.state.policy, { pageId: "page-1", libraryName: "Access", sourceText: POLICY, sourceSha256: await sha256Hex(POLICY),
     adoptedByUserId: "admin-1", adoptedAt: "" });
@@ -39,7 +39,7 @@ test("a text that changed on the Page since it was shown is not adopted", async 
   const s = space();
   const shown = (await s.describe()).value;
   s.pages["page-1"] = page(`${POLICY}\n// edited`);
-  await assert.rejects(s.write(shown), (error) => error.status === 409 && /changed on its Page/u.test(error.message));
+  await assert.rejects(s.write(shown), (error) => error.status === 409 && /changed on their Page/u.test(error.message));
   assert.deepEqual(s.state.calls, []);
   // What is adopted stays in force; the card is no longer satisfied, because the Page's text is another.
   const stale = space({ pages: { "page-1": page(`${POLICY}\n// edited`) },

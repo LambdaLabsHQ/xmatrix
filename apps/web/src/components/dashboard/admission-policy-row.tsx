@@ -37,14 +37,14 @@ export function AdmissionPolicyRow({ spaceId, token, userId }: { spaceId: string
     : userErrorMessage(read.error, "Couldn't load secrets");
   const standing = view?.policy ? admissionPolicyStanding(view) : undefined;
   return (
-    <ToolDetailSection title="Admission policy">
+    <ToolDetailSection title="Secret pre-approvals">
       {!view ? (
         <p className="py-4 text-sm text-muted-foreground">{read.isError ? error : "Loading…"}</p>
       ) : !view.policy || !standing ? (
         <p className="max-w-[60ch] py-4 text-sm leading-relaxed text-muted-foreground">
-          None adopted: every Agent asks on a card before it uses an <b>ask</b> secret. A policy pre-authorizes the requests it
-          names, so they need no card: it is a <code>norn 1 lib</code> block on a Page that an Agent proposes on a card and only
-          a Space admin adopts. It decides nothing for an <b>auto</b> secret.
+          None approved: every Agent asks on a card before it uses an <b>ask</b> secret. Pre-approval rules let the requests
+          they name through without a card. They are a <code>norn 1 lib</code> block on a Page that an Agent proposes on a card
+          and only a Space admin approves. They decide nothing for an <b>auto</b> secret.
         </p>
       ) : (
         <div className="grid gap-3 py-3.5">
@@ -53,7 +53,7 @@ export function AdmissionPolicyRow({ spaceId, token, userId }: { spaceId: string
               <p className="text-sm font-semibold [overflow-wrap:anywhere]">
                 <a className="underline-offset-2 hover:underline"
                   href={`/app/${encodeURIComponent(spaceId)}/pages?page=${encodeURIComponent(view.policy.pageId)}`}>
-                  {view.setting?.label ?? `Admission policy ${view.policy.libraryName}`}
+                  {view.setting?.label ?? `Secret pre-approvals: ${view.policy.libraryName}`}
                 </a>
               </p>
               <p className="mt-1 text-xs text-muted-foreground">{standing.word} · {relativeTime(view.policy.adoptedAt)}</p>
@@ -68,7 +68,7 @@ export function AdmissionPolicyRow({ spaceId, token, userId }: { spaceId: string
                 </>
               ) : (
                 <button type="button" disabled={change.isPending} className={actionClass({ variant: "danger", size: "sm" })}
-                  onClick={() => setConfirming(true)}>Withdraw</button>
+                  onClick={() => setConfirming(true)}>Turn off</button>
               )}
             </div>}
           </div>
@@ -80,7 +80,7 @@ export function AdmissionPolicyRow({ spaceId, token, userId }: { spaceId: string
               {view.setting.description ? <p className="max-w-[60ch] text-[12px] text-muted-foreground">{view.setting.description}</p> : null}
               <div>
                 <button type="button" disabled={change.isPending} className={actionClass({ variant: "primary", size: "sm" })}
-                  onClick={() => change.mutate({ address: view.setting!.address, value: standing.adoptable! })}>Adopt the Page&apos;s text</button>
+                  onClick={() => change.mutate({ address: view.setting!.address, value: standing.adoptable! })}>Approve the edited rules</button>
               </div>
             </>
           ) : null}
