@@ -239,6 +239,7 @@ export function WorkspaceShellView({ model }: { model: WorkspaceShellModel }) {
     draftAttachmentsRef,
     replyTargetRef,
     replyTargetHistoryRevisionRef,
+    syncComposerDraftSeed,
     agentTraceTarget,
     agentTraceHistoryPanelState,
     agentConfigDialog,
@@ -1543,6 +1544,7 @@ export function WorkspaceShellView({ model }: { model: WorkspaceShellModel }) {
           onConsumeAutoFocusRequest={consumeComposerAutoFocusRequest}
           error={historyError}
           onDraftChange={persistComposerDraftSnapshot}
+          onLeave={syncComposerDraftSeed}
           onWorkspaceSelect={setDraftWorkspaceTarget}
           onCancelReply={cancelComposerReply}
           quote={discussionQuotes.get(selectedChannel.id) ?? null}
