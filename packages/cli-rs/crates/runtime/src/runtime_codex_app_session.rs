@@ -2246,12 +2246,7 @@ impl CodexAppSession {
         Some(message)
     }
 
-    async fn initialize(
-        &mut self,
-        cwd: Option<&str>,
-        resume_session_key: Option<&str>,
-        resume_requested: bool,
-    ) -> error::Result<()> {
+    async fn handshake(&mut self) -> error::Result<()> {
         let initialized = self
             .request(
                 "initialize",
@@ -2268,7 +2263,15 @@ impl CodexAppSession {
             .await?;
         self.codex_version = codex_quota::codex_version_from_initialize(&initialized);
         self.notify("initialized").await?;
+        Ok(())
+    }
 
+    async fn open_thread(
+        &mut self,
+        cwd: Option<&str>,
+        resume_session_key: Option<&str>,
+        resume_requested: bool,
+    ) -> error::Result<()> {
         let resume_thread_id = resume_requested
             .then(|| load_codex_resume_session_id(resume_session_key))
             .flatten();
@@ -2360,6 +2363,17 @@ impl CodexAppSession {
         }
 
         Ok(())
+    }
+
+    async fn initialize(
+        &mut self,
+        cwd: Option<&str>,
+        resume_session_key: Option<&str>,
+        resume_requested: bool,
+    ) -> error::Result<()> {
+        self.handshake().await?;
+        self.open_thread(cwd, resume_session_key, resume_requested)
+            .await
     }
 
     async fn submit_turn_attempt(

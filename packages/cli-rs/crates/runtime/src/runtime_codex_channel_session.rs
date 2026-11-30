@@ -1,3 +1,35 @@
+async fn read_codex_startup_catalogs(
+    app: &mut CodexAppSession,
+    cmd: &str,
+) -> (
+    crate::harness_parameters::CodexParameterSchemas,
+    Option<protocol::LlmUsage>,
+) {
+    tokio::join!(
+        crate::harness_parameters::discover_codex_parameters(cmd),
+        async {
+            if xmatrix_cli_core::config::quota_probes_disabled() {
+                None
+            } else {
+                app.read_account_usage().await
+            }
+        }
+    )
+}
+
+async fn read_codex_model_catalog(app: &mut CodexAppSession) -> Vec<protocol::AgentModelInfo> {
+    match app.list_models().await {
+        Ok(models) => models,
+        Err(err) => {
+            eprintln!(
+                "{} Codex model catalog unavailable: {err}",
+                "⚠".yellow().bold()
+            );
+            Vec::new()
+        }
+    }
+}
+
 async fn run_codex_app_external(run: ExternalRun<'_>) -> error::Result<()> {
     let ExternalRun {
         tool,
@@ -45,14 +77,27 @@ async fn run_codex_app_external(run: ExternalRun<'_>) -> error::Result<()> {
         latest_goal.clone(),
     );
 
-    let mut app = spawn_initialized_codex_app(
-        cmd,
-        cwd,
-        &agent,
-        resume_session_key.as_deref(),
-        resume_requested,
-    )
-    .await?;
+    let (mut app, standby_catalogs) = if let Some(standby) = take_standby_codex_session() {
+        let StandbyCodexSession {
+            mut app,
+            parameter_schemas,
+            available_models,
+            initial_usage,
+        } = standby;
+        app.open_thread(cwd, resume_session_key.as_deref(), resume_requested)
+            .await?;
+        (app, Some((parameter_schemas, available_models, initial_usage)))
+    } else {
+        let app = spawn_initialized_codex_app(
+            cmd,
+            cwd,
+            &agent,
+            resume_session_key.as_deref(),
+            resume_requested,
+        )
+        .await?;
+        (app, None)
+    };
     if let Some(goal) = initial_goal.as_ref()
         && let Some(objective) = goal
             .objective
@@ -95,31 +140,26 @@ async fn run_codex_app_external(run: ExternalRun<'_>) -> error::Result<()> {
         .or(latest_effort);
     // Seed the account-level Codex 5h/1w quota from the app-server's
     // `account/rateLimits/read` while the parameter schema export runs, so the
-    // start does not wait on the provider. After this the quota is read when a
-    // turn ends, not on a timer.
-    let (parameter_schemas, latest_usage) = tokio::join!(
-        crate::harness_parameters::discover_codex_parameters(cmd),
-        async {
-            if xmatrix_cli_core::config::quota_probes_disabled() {
-                None
-            } else {
-                app.read_account_usage().await
-            }
+    // start does not wait on the provider. A standby slot already fetched its
+    // schemas, model catalog and initial quota before claim; after this the
+    // quota is read when a turn ends, not on a timer.
+    let (parameter_schemas, latest_usage, preloaded_models) = match standby_catalogs {
+        Some((parameter_schemas, available_models, latest_usage)) => {
+            (parameter_schemas, latest_usage, Some(available_models))
         }
-    );
+        None => {
+            let (parameter_schemas, latest_usage) =
+                read_codex_startup_catalogs(&mut app, cmd).await;
+            (parameter_schemas, latest_usage, None)
+        }
+    };
     app.install_parameter_schemas(parameter_schemas);
     if let Some(usage) = latest_usage.clone() {
         send_presence(&relay, None, PresencePatch::usage(Some(usage)));
     }
-    let available_models = match app.list_models().await {
-        Ok(models) => models,
-        Err(err) => {
-            eprintln!(
-                "{} Codex model catalog unavailable: {err}",
-                "⚠".yellow().bold()
-            );
-            Vec::new()
-        }
+    let available_models = match preloaded_models {
+        Some(models) if !models.is_empty() => models,
+        _ => read_codex_model_catalog(&mut app).await,
     };
     if let Some(effort) = initial_spawn_context
         .as_ref()
