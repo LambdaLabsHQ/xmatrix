@@ -9,8 +9,23 @@ import { ImageGalleryLightbox } from "./attachment-lightbox";
 import { useSystemBackHandler } from "./use-system-back";
 import { useComposerHint } from "./composer-hints";
 import { useMessageReferenceCatalog } from "./message-reference-catalog";
-import { updateComposerInvocationDraft, selectComposerInvocation, selectComposerReference, composerSendDraft,
-  invocationSelectionsEnvelope, isAgentBinding, type ComposerInvocationDraft, type ComposerReferenceBinding } from "./composer-invocation-bindings";
+import { composerSendDraft, invocationSelectionsEnvelope, isAgentBinding,
+  type ComposerInvocationDraft, type ComposerReferenceBinding } from "./composer-invocation-bindings";
+import { useScopedLayoutEffect } from "@/lib/lifecycle/use-scope";
+import {
+  aliasPicture,
+  applyHistoryEntry,
+  channelKey,
+  editText,
+  resolvePictureRef,
+  selectInvocation as selectDraftInvocation,
+  selectReference as selectDraftReference,
+  setAttachments as setDraftAttachmentsValue,
+  setReplyTarget as setDraftReplyTarget,
+  setWorkspaceTarget as setDraftWorkspaceTargetValue,
+  type ChannelKey,
+} from "./composer-draft-algebra";
+import { createComposerDraftAtom, type ComposerDraftAtom } from "./composer-draft-atom";
 import {
   agentModelLabel,
   type AgentInvocationSelection,
@@ -39,11 +54,6 @@ import {
   BALANCE_TAG_KEY,
   UsageLimitSummary,
 } from "./workspace-shell-formatters";
-
-import {
-  insertMentionIntoDraft,
-} from "./workspace-shell-helpers-extra";
-import { insertHandoffIntoDraft } from "./auto-launch-completion";
 
 import {
   ATTACHMENT_UPLOAD_CONCURRENCY,
@@ -195,7 +205,7 @@ import { xmatrixQueryKeys } from "@/lib/query/query-keys";
 
 import { cn } from "@/lib/utils";
 
-import { attachmentKind, spaceVisibilityScope, WEB_PROXY_ROUTES, type DiscussionSource } from "@xmatrix/protocol";
+import { attachmentKind, spaceVisibilityScope, WEB_PROXY_ROUTES } from "@xmatrix/protocol";
 
 import type {
   ChannelAttachment,
@@ -212,27 +222,11 @@ import type {
 
 export type { ComposerChannelAttachment } from "./workspace-shell-message-model";
 
-export type ComposerMentionInsertPayload =
-  | { channelId: string; kind: "mention"; mention: string }
-  /** Opens handoff completion in the composer for this channel instance (`<name>:<n>`). */
-  | { channelId: string; kind: "handoff"; source: string }
-  /** A passage quoted into the draft as a block on the line after the caret (composer-blocks.ts). */
-  | { channelId: string; kind: "quote"; quote: string; source: DiscussionSource };
-
-export type ComposerMentionInsertRequest = ComposerMentionInsertPayload & { id: number };
-
-/** One-shot focus request scoped to a composer identity so remounts or channel switches never replay it. */
-export type ComposerAutoFocusRequest = {
-  id: number;
-  scope?: string;
-};
-
 export type { AgentTraceTarget } from "./workspace-shell-message-model";
 import type { AgentTraceTarget, ComposerSendSnapshot } from "./workspace-shell-message-model";
 import { InlineRowPreview } from "./inline-row-preview";
 import { foldedDiscussionBody, quotedMessage, type DiscussionQuote } from "./selection-discussion";
 import { messageHere } from "./cited-passage";
-import { insertQuoteIntoDraft } from "./composer-blocks";
 import { draftPictures, insertPicturesIntoDraft, sentPictures } from "./inline-attachments";
 
 export type AgentTraceHistoryPanelState = {
@@ -280,17 +274,14 @@ export const Composer = memo(function Composer({
   localContext,
   isJoined,
   instanceTargetScope,
-  draft,
-  draftSeedRevision,
-  invocationDraft,
-  selectedWorkspaceId,
-  replyTarget,
-  quote = null,
-  attachments,
-  mentionInsertRequest,
-  onConsumeMentionInsertRequest,
-  autoFocusRequest,
-  onConsumeAutoFocusRequest,
+  draftAtom,
+  draft: draftProp = "",
+  draftSeedRevision = 0,
+  selectedWorkspaceId: selectedWorkspaceIdProp = null,
+  replyTarget: replyTargetProp = null,
+  quote: quoteProp = null,
+  attachments: attachmentsProp,
+  autoFocusOnMount = false,
   sending = false,
   error,
   onDraftChange,
@@ -301,7 +292,6 @@ export const Composer = memo(function Composer({
   onEditHarnessProfile,
   onSend,
   onEscape,
-  onLeave,
   placeholder,
   ariaLabel,
   sendTitle,
@@ -335,28 +325,28 @@ export const Composer = memo(function Composer({
    * conversation — so no live instance is addressable from here.
    */
   instanceTargetScope?: MentionInstanceTargetScope;
-  draft: string;
-  /** Bumped by parent on every external seed so empty→empty / same-text channel switches still apply. */
-  draftSeedRevision: number;
-  invocationDraft?: ComposerInvocationDraft;
-  selectedWorkspaceId: string | null;
-  replyTarget: TimelineItem | null;
+  /** Functional draft store shared with the shell; omitted only by standalone composers (New conversation, preview, ask). */
+  draftAtom?: ComposerDraftAtom<ChannelAttachment, TimelineItem>;
+  /** Standalone initial/external draft seed when `draftAtom` is omitted. */
+  draft?: string;
+  /** Standalone seed revision when `draftAtom` is omitted. */
+  draftSeedRevision?: number;
+  selectedWorkspaceId?: string | null;
+  replyTarget?: TimelineItem | null;
   /**
    * The passage a discussion is about, which its first message carries
    * (selection-discussion.ts); shown here unless its thread shows it.
    */
   quote?: DiscussionQuote | null;
-  attachments: ChannelAttachment[];
-  mentionInsertRequest: ComposerMentionInsertRequest | null;
-  onConsumeMentionInsertRequest?: (id: number) => void;
-  autoFocusRequest: ComposerAutoFocusRequest | null;
-  onConsumeAutoFocusRequest?: (id: number) => void;
+  attachments?: ChannelAttachment[];
+  /** Focuses the textarea once on mount (used by standalone New conversation). */
+  autoFocusOnMount?: boolean;
   sending?: boolean;
   error: string | null;
-  onDraftChange: (value: string, invocationDraft?: ComposerInvocationDraft) => void;
-  onWorkspaceSelect: (workspaceTarget: string | null) => void;
-  onCancelReply: () => void;
-  onAttachmentsChange: (
+  onDraftChange?: (value: string, invocationDraft?: ComposerInvocationDraft) => void;
+  onWorkspaceSelect?: (workspaceTarget: string | null) => void;
+  onCancelReply?: () => void;
+  onAttachmentsChange?: (
     value: ChannelAttachment[] | ((current: ChannelAttachment[]) => ChannelAttachment[])
   ) => void;
   onOpenAppsForSpace: (spaceId: string) => void;
@@ -364,8 +354,6 @@ export const Composer = memo(function Composer({
   onEditHarnessProfile?: (harness: string) => void;
   onSend: (snapshot: ComposerSendSnapshot) => void | Promise<void>;
   onEscape?: () => void;
-  /** The composer is leaving the screen: its owner brings what it seeds a later one with up to date. */
-  onLeave?: () => void;
   placeholder?: string;
   ariaLabel?: string;
   sendTitle?: string;
@@ -380,31 +368,128 @@ export const Composer = memo(function Composer({
   const channel = useRealtimeChannel(catalogChannel);
   const quoteIsHere = useCallback((href: string) => Boolean(channel && messageHere(href, channel)), [channel]);
   const writable = isJoined && (Boolean(channel) || startsConversation);
+  const writableRef = useRef(writable);
+  writableRef.current = writable;
   const composerRef = useRef<HTMLDivElement | null>(null);
   const fieldRef = useRef<ComposerField | null>(null);
   const fileInputRef = useRef<HTMLInputElement | null>(null);
-  // Local draft text so keystrokes re-render only Composer, not the message shell.
-  // Parent `draft` is an external seed (channel restore / send clear / role inject).
-  const [localDraft, setLocalDraft] = useState(draft);
-  const invocationDraftRef = useRef<ComposerInvocationDraft | undefined>(invocationDraft);
-  const invocationSeedRef = useRef(invocationDraft);
-  invocationSeedRef.current = invocationDraft;
-  const invocationScope = draftIdentity ?? channel?.id;
+
+  const composerIdentity = draftIdentity ?? channel?.id ?? null;
+  const invocationScope = composerIdentity ?? undefined;
   const invocationScopeRef = useRef(invocationScope);
+  invocationScopeRef.current = invocationScope;
+  const activeChannelKey: ChannelKey | null = composerIdentity ? channelKey(composerIdentity) : null;
+  const activeChannelKeyRef = useRef<ChannelKey | null>(activeChannelKey);
+  activeChannelKeyRef.current = activeChannelKey;
+
+  // Standalone callers without a shell-owned `draftAtom` get a local atom so
+  // every Composer shares one pure functional projection path.
+  const [fallbackAtom] = useState(() =>
+    createComposerDraftAtom<ChannelAttachment, TimelineItem>({ label: "standalone-composer" }),
+  );
+  const activeAtom = draftAtom ?? fallbackAtom;
+  const subscribeActiveDraft = useCallback(
+    (listener: () => void) => activeAtom.subscribeChannel(activeChannelKey, listener),
+    [activeAtom, activeChannelKey],
+  );
+  const readActiveDraft = useCallback(
+    () => activeAtom.read(activeChannelKey),
+    [activeAtom, activeChannelKey],
+  );
+  const activeDraft = useSyncExternalStore(subscribeActiveDraft, readActiveDraft, readActiveDraft);
+
+  // Sync external seed only for standalone callers (preview / ask / new conversation).
   useLayoutEffect(() => {
-    setLocalDraft(draft);
-    const previous = invocationScopeRef.current === invocationScope ? invocationDraftRef.current : undefined;
-    invocationDraftRef.current = updateComposerInvocationDraft(invocationSeedRef.current ?? previous, draft);
-    invocationScopeRef.current = invocationScope;
-  }, [invocationScope, draft, draftSeedRevision]);
+    if (draftAtom || !activeChannelKey) return;
+    fallbackAtom.updateChannel(activeChannelKey, (current) => editText(current, draftProp), { persist: "none" });
+  }, [activeChannelKey, draftAtom, draftProp, draftSeedRevision, fallbackAtom]);
+
+  const localDraft = activeDraft.text;
+  const activeInvocationDraft = activeDraft.invocationDraft;
+  const selectedWorkspaceId = draftAtom
+    ? activeDraft.workspaceTarget
+    : (selectedWorkspaceIdProp ?? activeDraft.workspaceTarget);
+  const replyTarget = draftAtom ? activeDraft.replyTarget : (replyTargetProp ?? null);
+  const quote = draftAtom ? activeDraft.discussionQuote : (quoteProp ?? null);
+  const attachments = draftAtom ? activeDraft.attachments : (attachmentsProp ?? activeDraft.attachments);
+
   const setDraftText = useCallback(
     (value: string) => {
-      setLocalDraft(value);
-      invocationDraftRef.current = updateComposerInvocationDraft(invocationDraftRef.current, value);
-      onDraftChange(value, invocationDraftRef.current);
+      const targetKey = activeChannelKeyRef.current;
+      if (!targetKey) {
+        onDraftChange?.(value);
+        return;
+      }
+      const next = activeAtom.updateChannel(
+        targetKey,
+        (current) => editText(current, value),
+        { persist: draftAtom ? "debounced" : "none" },
+      );
+      onDraftChange?.(next.text, next.invocationDraft);
     },
-    [onDraftChange]
+    [activeAtom, draftAtom, onDraftChange],
   );
+
+  const handleWorkspaceSelect = useCallback(
+    (workspaceTarget: string | null) => {
+      const targetKey = activeChannelKeyRef.current;
+      if (targetKey) {
+        activeAtom.updateChannel(
+          targetKey,
+          (current) => setDraftWorkspaceTargetValue(current, workspaceTarget),
+          { persist: draftAtom ? "debounced" : "none" },
+        );
+      }
+      onWorkspaceSelect?.(workspaceTarget);
+    },
+    [activeAtom, draftAtom, onWorkspaceSelect],
+  );
+
+  const handleCancelReply = useCallback(() => {
+    const targetKey = activeChannelKeyRef.current;
+    if (targetKey) {
+      activeAtom.updateChannel(
+        targetKey,
+        (current) => setDraftReplyTarget(current, null),
+        { persist: "none" },
+      );
+    }
+    onCancelReply?.();
+  }, [activeAtom, onCancelReply]);
+
+  const updateDraftAttachments = useCallback(
+    (
+      updater: ChannelAttachment[] | ((current: ChannelAttachment[]) => ChannelAttachment[]),
+      targetKey: ChannelKey | null = activeChannelKeyRef.current,
+    ) => {
+      if (targetKey) {
+        activeAtom.updateChannel(
+          targetKey,
+          (current) =>
+            setDraftAttachmentsValue(
+              current,
+              typeof updater === "function" ? updater([...current.attachments]) : updater,
+            ),
+          { persist: "none" },
+        );
+      }
+      if (!draftAtom) onAttachmentsChange?.(updater);
+    },
+    [activeAtom, draftAtom, onAttachmentsChange],
+  );
+
+  const recordPictureAlias = useCallback(
+    (fromRef: string, toId: string, targetKey: ChannelKey | null = activeChannelKeyRef.current) => {
+      if (!targetKey) return;
+      activeAtom.updateChannel(
+        targetKey,
+        (current) => aliasPicture(current, fromRef, toId),
+        { persist: "none" },
+      );
+    },
+    [activeAtom],
+  );
+
   /** The input history while its list is open (composer-input-history.ts), with the highlighted entry. */
   const { user } = useAuth();
   const userId = user?.id;
@@ -420,10 +505,16 @@ export const Composer = memo(function Composer({
   useEffect(() => setInputHistory(null), [invocationScope, userId, historySpaceId]);
   function putInputHistoryEntry(entry: ComposerInputHistoryEntry) {
     setInputHistory(null);
-    invocationDraftRef.current = { body: entry.body, bindings: structuredClone(entry.references) };
     clearEmptyPasteAnchor();
-    setLocalDraft(entry.body);
-    onDraftChange(entry.body, invocationDraftRef.current);
+    const targetKey = activeChannelKeyRef.current;
+    const next = targetKey
+      ? activeAtom.updateChannel(
+          targetKey,
+          (current) => applyHistoryEntry(current, entry.body, entry.references),
+          { persist: draftAtom ? "debounced" : "none" },
+        )
+      : undefined;
+    onDraftChange?.(entry.body, next?.invocationDraft);
     setCursor(entry.body.length);
     scheduleTextareaSelection(() => fieldRef.current, entry.body, { start: entry.body.length, end: entry.body.length });
   }
@@ -443,21 +534,31 @@ export const Composer = memo(function Composer({
     return true;
   }
   /** The attachment a picture line of the draft names, after its upload landed or its quality changed. */
-  const pictureAliasesRef = useRef(new Map<string, string>());
-  const resolvePicture = useCallback((ref: string) => {
-    let id = ref;
-    for (let step = 0; step < 8 && pictureAliasesRef.current.has(id); step += 1) id = pictureAliasesRef.current.get(id)!;
-    return id;
-  }, []);
+  const resolvePicture = useCallback(
+    (ref: string) => resolvePictureRef(activeDraft, ref),
+    [activeDraft],
+  );
   const selectInvocation = (value: string, selected: AgentInvocationSelection, label?: string) => {
-    invocationDraftRef.current = selectComposerInvocation(invocationDraftRef.current, value, selected, label);
-    setLocalDraft(value);
-    onDraftChange(value, invocationDraftRef.current);
+    const targetKey = activeChannelKeyRef.current;
+    const next = targetKey
+      ? activeAtom.updateChannel(
+          targetKey,
+          (current) => selectDraftInvocation(current, value, selected, label),
+          { persist: draftAtom ? "debounced" : "none" },
+        )
+      : undefined;
+    onDraftChange?.(value, next?.invocationDraft);
   };
   const selectReference = (value: string, selected: ComposerReferenceBinding) => {
-    invocationDraftRef.current = selectComposerReference(invocationDraftRef.current, value, selected);
-    setLocalDraft(value);
-    onDraftChange(value, invocationDraftRef.current);
+    const targetKey = activeChannelKeyRef.current;
+    const next = targetKey
+      ? activeAtom.updateChannel(
+          targetKey,
+          (current) => selectDraftReference(current, value, selected),
+          { persist: draftAtom ? "debounced" : "none" },
+        )
+      : undefined;
+    onDraftChange?.(value, next?.invocationDraft);
   };
   const [attachmentError, setAttachmentError] = useState<string | null>(null);
   const [attachmentMenuActive, setAttachmentMenuActive] = useState<number | null>(null);
@@ -474,8 +575,6 @@ export const Composer = memo(function Composer({
   const [emptyPasteAnchorActive, setEmptyPasteAnchorActive] = useState(false);
   const uploadRegistryRef = useRef(createAttachmentUploadRegistry());
   const mountedRef = useRef(true);
-  const onLeaveRef = useRef(onLeave);
-  onLeaveRef.current = onLeave;
   const draftRevisionRef = useRef(0);
   const composerOwnerId = useId();
   const pendingFileInputPickRef = useRef<DraftPickOrigin | null>(null);
@@ -484,8 +583,6 @@ export const Composer = memo(function Composer({
     getActiveNativeAttachmentPanel,
     () => null
   );
-  const handledMentionInsertRequestIdRef = useRef<number | null>(null);
-  const handledAutoFocusRequestRef = useRef(0);
   // Set while files are inbound but have no row yet (the desktop clipboard
   // bridge, a new conversation's round-trip). Every source goes through
   // beginAttachmentIntake, so no source can forget it.
@@ -496,7 +593,6 @@ export const Composer = memo(function Composer({
   // Rows sent before their upload finished: their run reports to the message from here on.
   const sentUploadsRef = useRef(new Map<string, SentUpload>());
   const uploadGateRef = useRef(boundedConcurrency(ATTACHMENT_UPLOAD_CONCURRENCY));
-  const composerIdentity = draftIdentity ?? channel?.id ?? null;
   // Separate "this WebView page still has an in-flight native open panel" from
   // "the currently visible draft is waiting on its own pick before Send".
   // Switching channels or closing New Conversation lets other drafts send text
@@ -537,11 +633,12 @@ export const Composer = memo(function Composer({
   const reopenCompletion = useCallback(() => {
     completionApiRef.current?.reopenCompletion();
   }, []);
-  const cursor = completionApiRef.current?.cursor ?? 0;
+  const cursor = completionApiRef.current?.cursor ?? activeDraft.cursor;
   // What each picture of the draft shows, and which files the draft holds as pictures rather than in the strip.
-  const inlinedPictures = useMemo(() => new Set(draftPictures(localDraft).map((picture) => resolvePicture(picture.ref))),
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-    [localDraft, resolvePicture, attachments]);
+  const inlinedPictures = useMemo(
+    () => new Set(draftPictures(localDraft).map((picture) => resolvePicture(picture.ref))),
+    [localDraft, resolvePicture],
+  );
 
   // Gallery navigation follows the visible cards, including in-place quality changes.
   const composerImages = useMemo(() => [
@@ -584,16 +681,12 @@ export const Composer = memo(function Composer({
     }
   }, [composerImages, openComposerImageId]);
 
+  // Focus once on mount for standalone composers that ask for it (e.g. New conversation).
   useLayoutEffect(() => {
-    if (!writable || !autoFocusRequest || autoFocusRequest.id <= 0) return;
-    if (autoFocusRequest.scope && autoFocusRequest.scope !== composerIdentity) return;
-    if (handledAutoFocusRequestRef.current === autoFocusRequest.id) return;
-    handledAutoFocusRequestRef.current = autoFocusRequest.id;
-    onConsumeAutoFocusRequest?.(autoFocusRequest.id);
-
+    if (!autoFocusOnMount || !writable) return;
     focusComposerTextarea();
-    // eslint-disable-next-line react-hooks/exhaustive-deps -- runs once per focus request, not per draft edit
-  }, [autoFocusRequest, composerIdentity, onConsumeAutoFocusRequest, writable]);
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- mount-only standalone focus
+  }, [autoFocusOnMount]);
 
   useLayoutEffect(() => {
     if (!emptyPasteAnchorActive || localDraft.length > 0) return;
@@ -680,7 +773,6 @@ export const Composer = memo(function Composer({
     input?.addEventListener("cancel", handleFileInputCancel);
     return () => {
       mountedRef.current = false;
-      onLeaveRef.current?.();
       input?.removeEventListener("cancel", handleFileInputCancel);
       pendingFileInputPickRef.current = null;
       uploadRegistry.cancelAll();
@@ -711,43 +803,35 @@ export const Composer = memo(function Composer({
     draftRevisionRef.current += 1;
   }, [composerIdentity]);
 
-  useEffect(() => {
-    if (!mentionInsertRequest || handledMentionInsertRequestIdRef.current === mentionInsertRequest.id) {
-      return;
-    }
-    if (!composerIdentity || mentionInsertRequest.channelId !== composerIdentity) {
-      return;
-    }
-    handledMentionInsertRequestIdRef.current = mentionInsertRequest.id;
-    onConsumeMentionInsertRequest?.(mentionInsertRequest.id);
-    if (!writable) return;
-
-    const target = fieldRef.current;
-    const currentDraft = target ? stripEmptyPasteSentinel(target.value) : localDraft;
-    const nextCursor = target
-      ? composerDraftCursor(target.value, target.selectionStart)
-      : cursor;
-    const next = mentionInsertRequest.kind === "quote"
-      // The field's own text: what was typed a moment ago may not have reached the draft state yet.
-      ? insertQuoteIntoDraft(currentDraft, nextCursor, mentionInsertRequest.quote, mentionInsertRequest.source)
-      : mentionInsertRequest.kind === "handoff"
-        ? insertHandoffIntoDraft(currentDraft, mentionInsertRequest.source)
-        : insertMentionIntoDraft(localDraft, nextCursor, mentionInsertRequest.mention);
-    clearEmptyPasteAnchor();
-    setDraftText(next.value);
-    setCursor(next.cursor);
-    if (mentionInsertRequest.kind === "handoff") {
-      reopenCompletion();
-    } else {
-      dismissCompletion();
-    }
-    onWorkspaceSelect(null);
-    scheduleTextareaSelection(
-      () => fieldRef.current,
-      next.value,
-      { start: next.cursor, end: next.cursor }
-    );
-  }, [composerIdentity, cursor, dismissCompletion, localDraft, mentionInsertRequest, onConsumeMentionInsertRequest, onWorkspaceSelect, reopenCompletion, setCursor, setDraftText, writable]);
+  // Register ephemeral DOM impulse handlers bound to this visit's RAII Scope.
+  const focusComposerTextareaRef = useRef<() => void>(() => {});
+  useScopedLayoutEffect(
+    "visit",
+    `composer-surface:${composerIdentity ?? "none"}`,
+    (scope) => {
+      if (!draftAtom || !activeChannelKey) return;
+      draftAtom.registerSurface(scope, activeChannelKey, {
+        focus: () => {
+          if (writableRef.current) focusComposerTextareaRef.current();
+        },
+        reopenCompletion,
+        dismissCompletion,
+        syncCaret: (nextCursor, nextText) => {
+          clearEmptyPasteAnchor();
+          setCursor(nextCursor);
+          scheduleTextareaSelection(() => fieldRef.current, nextText, {
+            start: nextCursor,
+            end: nextCursor,
+          });
+        },
+        readLiveCursor: () => {
+          const target = fieldRef.current;
+          return target ? composerDraftCursor(target.value, target.selectionStart) : undefined;
+        },
+      });
+    },
+    [activeChannelKey, dismissCompletion, draftAtom, reopenCompletion, setCursor],
+  );
 
   function syncCursor(target: ComposerField) {
     setCursor(composerDraftCursor(target.value, target.selectionStart));
@@ -780,17 +864,25 @@ export const Composer = memo(function Composer({
   function focusComposerTextarea() {
     const textarea = fieldRef.current;
     if (!textarea || textarea.disabled) return;
-    if (localDraft.length === 0) {
+    // Read the live draft from activeAtom rather than the render closure so a
+    // synchronous updateChannel + focusChannel call never mistakes a newly
+    // populated draft for empty and re-arms the empty-paste sentinel.
+    const liveDraftLength = activeChannelKeyRef.current
+      ? activeAtom.read(activeChannelKeyRef.current).text.length
+      : localDraft.length;
+    if (liveDraftLength === 0) {
       setEmptyPasteAnchorActive(true);
+    } else {
+      setEmptyPasteAnchorActive(false);
     }
 
     const selection = composerPointerFocusSelection({
-      draftLength: localDraft.length,
+      draftLength: liveDraftLength,
       textareaValueLength: textarea.value.length,
     });
     textarea.focus({ preventScroll: true });
     textarea.setSelectionRange(selection.start, selection.end);
-    if (localDraft.length === 0) {
+    if (liveDraftLength === 0) {
       const scheduledTextarea = textarea;
       window.requestAnimationFrame(() => {
         const currentTextarea = fieldRef.current;
@@ -813,6 +905,7 @@ export const Composer = memo(function Composer({
       { preventScroll: true }
     );
   }
+  focusComposerTextareaRef.current = focusComposerTextarea;
 
   function insertClipboardText(text: string, selectionStart: number, selectionEnd: number) {
     if (!text) return;
@@ -963,6 +1056,7 @@ export const Composer = memo(function Composer({
     useOriginalMedia = false,
     replaces?: ChannelAttachment,
   ): Promise<void> {
+    const targetChannelKey = activeChannelKeyRef.current;
     const registry = uploadRegistryRef.current;
     // Claimed before the first await, so a card removed meanwhile is already
     // dead when its task starts.
@@ -1058,11 +1152,14 @@ export const Composer = memo(function Composer({
       };
       clearPendingAttachment(entry.id);
       // A picture in the draft names the file it was put in as; it is this attachment now.
-      pictureAliasesRef.current.set(replaces?.id ?? entry.id, uploaded.id);
+      recordPictureAlias(replaces?.id ?? entry.id, uploaded.id, targetChannelKey);
       if (replaces) {
-        onAttachmentsChange((current) => current.map((attachment) => attachment.id === replaces.id ? uploaded : attachment));
+        updateDraftAttachments(
+          (current) => current.map((attachment) => attachment.id === replaces.id ? uploaded : attachment),
+          targetChannelKey,
+        );
         if (replaces.url) URL.revokeObjectURL(replaces.url);
-      } else appendDraftAttachment(uploaded);
+      } else appendDraftAttachment(uploaded, targetChannelKey);
     }
   }
 
@@ -1073,7 +1170,7 @@ export const Composer = memo(function Composer({
   const sendDraft = () => {
     const places = [...attachments.map((attachment) => attachment.id),
       ...uploadingAttachments.filter((attachment) => !attachment.replacesId).map((attachment) => attachment.id)];
-    const typed = sentPictures(composerSendDraft(invocationDraftRef.current, localDraft),
+    const typed = sentPictures(composerSendDraft(activeInvocationDraft, localDraft),
       (ref) => { const at = places.indexOf(resolvePicture(ref)); return at < 0 ? undefined : at + 1; });
     return quote ? quotedMessage(quote, typed) : typed;
   };
@@ -1086,7 +1183,8 @@ export const Composer = memo(function Composer({
     setPreparingSend(true);
     setAttachmentError(null);
     const sendScope = invocationScope;
-    const sentDraft = invocationDraftRef.current;
+    const sendChannelId = channel?.id;
+    const sentDraft = activeInvocationDraft;
     const sentText = localDraft;
     // Taken in the same render that enabled Send: a file that lands while the
     // send is prepared reaches the message, not a draft that is about to clear.
@@ -1115,6 +1213,8 @@ export const Composer = memo(function Composer({
       if (ids.size) setPendingAttachments((current) => current.filter((attachment) => !ids.has(attachment.id)));
       await onSend({
         body,
+        rawText: sentText,
+        ...(sendChannelId ? { channelId: sendChannelId } : {}),
         ...(invocationSelections ? { invocationSelections } : {}),
         attachments: sentAttachments,
         ...(uploads.length ? { uploads } : {}),
@@ -1170,6 +1270,7 @@ export const Composer = memo(function Composer({
 
   /** The send did not happen: the files come back to the composer as they now stand. */
   function takeBackUploads(sent: SentUpload[]) {
+    const targetChannelKey = activeChannelKeyRef.current;
     const ids = new Set(sent.map((upload) => upload.id));
     if (ids.size) setPendingAttachments((current) => current.filter((attachment) => !ids.has(attachment.id)));
     for (const upload of sent) {
@@ -1178,8 +1279,11 @@ export const Composer = memo(function Composer({
         upload.release();
         void upload.result().then((attachment) => {
           if (upload.replacesId) {
-            onAttachmentsChange((current) => current.map((item) => item.id === upload.replacesId ? attachment : item));
-          } else appendDraftAttachment(attachment);
+            updateDraftAttachments(
+              (current) => current.map((item) => item.id === upload.replacesId ? attachment : item),
+              targetChannelKey,
+            );
+          } else appendDraftAttachment(attachment, targetChannelKey);
         });
         continue;
       }
@@ -1437,7 +1541,7 @@ export const Composer = memo(function Composer({
         setAttachmentError(null);
         const entry = { id: crypto.randomUUID(), file, name: file.name, kind: attachment.kind, size: file.size, rejection: null };
         // Its picture in the draft is the new upload's.
-        pictureAliasesRef.current.set(attachment.id, entry.id);
+        recordPictureAlias(attachment.id, entry.id);
         const previewUrl = entry.kind === "image" ? pendingPreviewUrl(entry) : undefined;
         setPendingAttachments((current) => [...current, { ...entry, sourceFile: file, previewUrl, original, status: "reading", progress: 0 }]);
         void uploadAttachmentEntries([entry], original);
@@ -1467,11 +1571,11 @@ export const Composer = memo(function Composer({
     for (const pending of pendingAttachments) {
       if (pending.replacesId === id) removePendingAttachment(pending.id);
     }
-    onAttachmentsChange((current) => current.filter((attachment) => attachment.id !== id));
+    updateDraftAttachments((current) => current.filter((attachment) => attachment.id !== id));
   }
 
-  function appendDraftAttachment(attachment: ChannelAttachment) {
-    onAttachmentsChange((current) => [...current, attachment]);
+  function appendDraftAttachment(attachment: ChannelAttachment, targetKey: ChannelKey | null = activeChannelKeyRef.current) {
+    updateDraftAttachments((current) => [...current, attachment], targetKey);
   }
 
   function updatePendingAttachment(id: string, patch: Partial<PendingAttachment>) {
@@ -1626,8 +1730,8 @@ export const Composer = memo(function Composer({
     >
       {error && <p className="mb-2 text-sm font-medium text-destructive">{error}</p>}
       {attachmentError && <p className="mb-2 text-sm font-medium text-destructive">{attachmentError}</p>}
-      {showSelectedAgentsStrip && Boolean(invocationDraftRef.current?.bindings.some(isAgentBinding)) && <div aria-label="Selected Agents" className="mb-2 flex flex-wrap gap-2 text-xs text-muted-foreground">
-        {invocationDraftRef.current?.bindings.filter(isAgentBinding).map(binding => <span key={`${binding.start}:${binding.end}`}>
+      {showSelectedAgentsStrip && Boolean(activeInvocationDraft?.bindings.some(isAgentBinding)) && <div aria-label="Selected Agents" className="mb-2 flex flex-wrap gap-2 text-xs text-muted-foreground">
+        {activeInvocationDraft?.bindings.filter(isAgentBinding).map(binding => <span key={`${binding.start}:${binding.end}`}>
           {binding.label ?? binding.text}
         </span>)}
       </div>}
@@ -1670,7 +1774,7 @@ export const Composer = memo(function Composer({
           onDraftChange={setDraftText}
           onInvocationSelect={selectInvocation}
           onReferenceSelect={selectReference}
-          referenceRanges={invocationDraftRef.current?.bindings.filter((binding) => !isAgentBinding(binding))}
+          referenceRanges={activeInvocationDraft?.bindings.filter((binding) => !isAgentBinding(binding))}
           quoteIsHere={quoteIsHere}
           renderPicture={renderPicture}
           channel={channel}
@@ -1685,7 +1789,7 @@ export const Composer = memo(function Composer({
           canSend={canSend}
           onSend={() => void submitComposer()}
           selectedWorkspaceId={selectedWorkspaceId}
-          onWorkspaceSelect={onWorkspaceSelect}
+          onWorkspaceSelect={handleWorkspaceSelect}
           onConfigureAppConnector={() => {
             if (space) onOpenAppsForSpace(space.id);
           }}
@@ -1812,7 +1916,7 @@ export const Composer = memo(function Composer({
                       type="button"
                       title="Cancel reply"
                       aria-label="Cancel reply"
-                      onClick={onCancelReply}
+                      onClick={handleCancelReply}
                       className="composer-quote-block-remove"
                     >
                       <X className="size-3.5" />

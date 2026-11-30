@@ -5,11 +5,9 @@ import { Lock, LockOpen, X } from "lucide-react";
 import type { ChannelAttachment, ChannelSnapshot, SerializedSpace, SerializedWorkspace } from "@xmatrix/protocol";
 import type { MentionLocalContext } from "./mention-complete";
 import type { ComposerSendSnapshot } from "./workspace-shell-message-model";
-import { Composer, ComposerIcon, type ComposerAutoFocusRequest } from "./workspace-composer-dialogs";
+import { Composer, ComposerIcon } from "./workspace-composer-dialogs";
 import { useSystemBackDismiss } from "./use-system-back";
 import { SpaceAllowanceNotice } from "./space-allowance-notice";
-
-const INITIAL_AUTO_FOCUS: ComposerAutoFocusRequest = { id: 1, scope: "new-conversation" };
 
 /**
  * A new conversation is an empty conversation with the usual composer. Its
@@ -105,8 +103,7 @@ export function NewConversation({
         selectedWorkspaceId={workspaceTarget}
         replyTarget={null}
         attachments={attachments}
-        mentionInsertRequest={null}
-        autoFocusRequest={autoFocus ? INITIAL_AUTO_FOCUS : null}
+        autoFocusOnMount={autoFocus}
         sending={sending}
         error={error}
         ariaLabel="What should happen"

@@ -33,6 +33,10 @@ import type { SentUpload } from "./sent-upload";
 
 export type ComposerSendSnapshot = {
   body: string;
+  /** Pre-transform composer draft text (before inline picture / quote wrapping) for send conservation. */
+  rawText?: string;
+  /** Target channel captured when Send began, so async pre-send work commits only against that channel. */
+  channelId?: string;
   invocationSelections?: AgentInvocationSelections;
   attachments: ChannelAttachment[];
   /** Files still uploading when Send was pressed; the message is appended once they land. */
