@@ -74,12 +74,12 @@ fn broker_url_from_state(bytes: &[u8], active_profile: Option<&str>) -> Option<S
 pub(crate) fn daemon_request_broker() -> Option<(String, String)> {
     // The capability is this Run's own secret and only ever arrives by
     // environment; the locator is public routing and must stay current.
-    let capability = std::env::var(DAEMON_REQUEST_CAPABILITY_ENV).ok()?;
+    let capability = crate::run_env::var(DAEMON_REQUEST_CAPABILITY_ENV).ok()?;
     let capability = capability.trim().to_string();
     if capability.is_empty() {
         return None;
     }
-    let seed = std::env::var(DAEMON_REQUEST_URL_ENV).ok()?;
+    let seed = crate::run_env::var(DAEMON_REQUEST_URL_ENV).ok()?;
     let url = if config::agent_cli_hub().is_some() {
         // A child CLI uses its wrapper's stable, Run-bound proxy; an ambient
         // installation locator may belong to a different connection profile.
@@ -94,7 +94,7 @@ pub(crate) fn daemon_request_broker() -> Option<(String, String)> {
 /// then authenticates the CLI as that Agent, and Agent principals never manage
 /// Agents or decide human-reviewed requests.
 pub fn inside_agent_run() -> bool {
-    std::env::var("XMATRIX_RUN_ID")
+    crate::run_env::var("XMATRIX_RUN_ID")
         .ok()
         .is_some_and(|value| !value.trim().is_empty())
 }
@@ -118,7 +118,7 @@ pub(crate) enum DaemonRequestCapabilityRediscovery {
 pub(crate) fn rediscovered_daemon_request_capability(
     current_capability: &str,
 ) -> DaemonRequestCapabilityRediscovery {
-    let Some(run_id) = std::env::var("XMATRIX_RUN_ID")
+    let Some(run_id) = crate::run_env::var("XMATRIX_RUN_ID")
         .ok()
         .map(|value| value.trim().to_string())
         .filter(|value| !value.is_empty())
@@ -176,7 +176,7 @@ struct PersistedRunRequestCapability {
 /// brokered request already rests on.
 pub fn run_execution_key() -> Option<String> {
     let env = |name: &str| {
-        std::env::var(name)
+        crate::run_env::var(name)
             .ok()
             .map(|value| value.trim().to_string())
             .filter(|value| !value.is_empty())
@@ -452,9 +452,9 @@ mod broker_locator_tests {
             ));
             let config_dir = dir.join("config");
             std::fs::create_dir_all(config_dir.join("runs")).unwrap();
-            let saved_config = std::env::var_os("XMATRIX_CONFIG_DIR");
-            let saved_run_id = std::env::var_os("XMATRIX_RUN_ID");
-            let saved_execution = std::env::var_os("XMATRIX_EXECUTION_KEY");
+            let saved_config = crate::run_env::var_os("XMATRIX_CONFIG_DIR");
+            let saved_run_id = crate::run_env::var_os("XMATRIX_RUN_ID");
+            let saved_execution = crate::run_env::var_os("XMATRIX_EXECUTION_KEY");
             unsafe {
                 std::env::set_var("XMATRIX_CONFIG_DIR", &config_dir);
                 std::env::set_var("XMATRIX_RUN_ID", run_id);

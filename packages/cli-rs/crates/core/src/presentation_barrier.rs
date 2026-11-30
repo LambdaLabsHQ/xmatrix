@@ -10,7 +10,7 @@ const SEND_WAIT: Duration = Duration::from_secs(30);
 /// Older wrappers, other harnesses and missing markers require no wait.
 /// Metadata timeout never vetoes a message or invents a presentation value.
 pub async fn wait_for_current_presentation() {
-    let Some(path) = std::env::var_os("XMATRIX_RUN_STATUS_FILE").map(PathBuf::from) else {
+    let Some(path) = crate::run_env::var_os("XMATRIX_RUN_STATUS_FILE").map(PathBuf::from) else {
         return;
     };
     if !wait_for_path(&path, SEND_WAIT).await {

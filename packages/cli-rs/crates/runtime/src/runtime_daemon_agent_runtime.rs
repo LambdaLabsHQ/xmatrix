@@ -6,7 +6,7 @@ use xmatrix_cli_agent::{
 };
 
 fn agent_type_for_runtime(tool: &str) -> String {
-    let preset_id = std::env::var("XMATRIX_AGENT_PRESET_ID").ok();
+    let preset_id = xmatrix_cli_core::run_env::var("XMATRIX_AGENT_PRESET_ID").ok();
     agent_type_for_preset_or_runtime(preset_id.as_deref(), tool)
 }
 
@@ -46,7 +46,7 @@ authority on what a name may be: it accepts any display name (`测试助手`,
 ASCII slug made every such Agent fail its handshake with "Agent credential
 does not match the live Authority run", so the name is taken as given. */
 fn build_agent_name(tool: &str) -> String {
-    let override_name = std::env::var("XMATRIX_AGENT_NAME_OVERRIDE").ok();
+    let override_name = xmatrix_cli_core::run_env::var("XMATRIX_AGENT_NAME_OVERRIDE").ok();
     build_agent_name_from(override_name.as_deref(), tool)
 }
 
@@ -192,7 +192,7 @@ fn use_claude_print_backend(
     cmd: &str,
     cmd_args: &[String],
 ) -> bool {
-    if std::env::var("XMATRIX_AGENT_BACKEND")
+    if xmatrix_cli_core::run_env::var("XMATRIX_AGENT_BACKEND")
         .ok()
         .is_some_and(|backend| backend == "claude-print")
     {
@@ -217,7 +217,7 @@ fn daemon_spawn_uses_claude_print(runtime: &str, runtime_args: &[String]) -> boo
 }
 
 fn use_codex_app_backend(tool: &str) -> bool {
-    if std::env::var("XMATRIX_AGENT_BACKEND")
+    if xmatrix_cli_core::run_env::var("XMATRIX_AGENT_BACKEND")
         .ok()
         .is_some_and(|backend| backend == "codex-app")
     {
@@ -229,7 +229,7 @@ fn use_codex_app_backend(tool: &str) -> bool {
     // Default every platform to Codex app-server (WebSocket transport by default).
     // Force classic PTY with XMATRIX_CODEX_APP=0, or force stdio app-server with
     // XMATRIX_CODEX_TRANSPORT=stdio.
-    match std::env::var("XMATRIX_CODEX_APP") {
+    match xmatrix_cli_core::run_env::var("XMATRIX_CODEX_APP") {
         Ok(value) => !matches!(
             value.trim().to_ascii_lowercase().as_str(),
             "0" | "false" | "no" | "off"
@@ -239,7 +239,7 @@ fn use_codex_app_backend(tool: &str) -> bool {
 }
 
 fn use_grok_app_backend(tool: &str) -> bool {
-    if std::env::var("XMATRIX_AGENT_BACKEND")
+    if xmatrix_cli_core::run_env::var("XMATRIX_AGENT_BACKEND")
         .ok()
         .is_some_and(|backend| backend == "grok-acp")
     {
@@ -250,7 +250,7 @@ fn use_grok_app_backend(tool: &str) -> bool {
     if !is_grok_tool(tool) {
         return false;
     }
-    match std::env::var("XMATRIX_GROK_APP") {
+    match xmatrix_cli_core::run_env::var("XMATRIX_GROK_APP") {
         Ok(value) => !matches!(
             value.trim().to_ascii_lowercase().as_str(),
             "0" | "false" | "no" | "off"
@@ -269,7 +269,7 @@ fn use_acp_backend() -> bool {
     if env_flag("XMATRIX_ACP") {
         return true;
     }
-    std::env::var("XMATRIX_AGENT_BACKEND")
+    xmatrix_cli_core::run_env::var("XMATRIX_AGENT_BACKEND")
         .ok()
         .is_some_and(|backend| acp_backend_matches(&backend))
 }

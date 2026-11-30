@@ -605,6 +605,31 @@ struct DaemonAuthGrant {
     git_credentials: DaemonGitCredentialGrants,
 }
 
+impl DaemonAuthGrant {
+    /// Let a claimed standby slot's capability speak for this grant's Run, and
+    /// answer `/run/env` with `run_env`. It is revoked with this grant.
+    fn bind_standby_slot(
+        &self,
+        slot_capability_key: &str,
+        run_env: std::collections::BTreeMap<String, String>,
+    ) -> bool {
+        let Ok(mut capabilities) = self.capabilities.lock() else {
+            return false;
+        };
+        let Some(state) = capabilities.get(&self.capability_key).cloned() else {
+            return false;
+        };
+        capabilities.insert(
+            slot_capability_key.to_string(),
+            DaemonAgentAuthGrantState {
+                run_env: Some(Arc::new(run_env)),
+                ..state
+            },
+        );
+        true
+    }
+}
+
 #[cfg(windows)]
 impl DaemonAuthGrant {
     /// Restored grants retain an admitted verifier, not the original raw secret.
@@ -1048,11 +1073,19 @@ impl Drop for DaemonAuthGrant {
             .ok()
             .and_then(|capabilities| capabilities.get(&self.capability_key).cloned())
             .map(|state| (state.context.run_id, state.context.execution_key));
-        if let Some((run_id, execution_key)) = run {
-            revoke_git_credential_grants_for_run(&self.git_credentials, &run_id, &execution_key);
+        if let Some((run_id, execution_key)) = run.as_ref() {
+            revoke_git_credential_grants_for_run(&self.git_credentials, run_id, execution_key);
         }
         if let Ok(mut capabilities) = self.capabilities.lock() {
             capabilities.remove(&self.capability_key);
+            // A standby slot claimed for this Run spoke for it too.
+            if let Some((run_id, execution_key)) = run.as_ref() {
+                capabilities.retain(|_, state| {
+                    !(state.run_env.is_some()
+                        && &state.context.run_id == run_id
+                        && &state.context.execution_key == execution_key)
+                });
+            }
         }
     }
 }
@@ -1150,7 +1183,7 @@ fn daemon_run_log_dir() -> PathBuf {
 }
 
 fn daemon_run_log_dir_is_default() -> bool {
-    std::env::var("XMATRIX_RUN_LOG_DIR")
+    xmatrix_cli_core::run_env::var("XMATRIX_RUN_LOG_DIR")
         .ok()
         .map(|value| value.trim().is_empty())
         .unwrap_or(true)
@@ -1493,14 +1526,14 @@ fn write_current_run_status(phase: &str, completed: bool, detail: Option<&str>) 
     if phase == "turn_completed" {
         crate::clear_pending_turn_failure();
     }
-    let Some(path) = std::env::var_os("XMATRIX_RUN_STATUS_FILE").map(PathBuf::from) else {
+    let Some(path) = xmatrix_cli_core::run_env::var_os("XMATRIX_RUN_STATUS_FILE").map(PathBuf::from) else {
         return;
     };
     write_daemon_run_status_marker_to_path(&path, phase, completed, detail);
 }
 
 fn write_current_run_error_status(phase: &str, completed: bool, error: &CliError) {
-    let Some(path) = std::env::var_os("XMATRIX_RUN_STATUS_FILE").map(PathBuf::from) else {
+    let Some(path) = xmatrix_cli_core::run_env::var_os("XMATRIX_RUN_STATUS_FILE").map(PathBuf::from) else {
         return;
     };
     let detail = truncate_chars(&error.to_string(), 2_000);
@@ -1550,7 +1583,7 @@ fn write_task_execution_to_path(path: &Path, state: protocol::AgentRuntimeState)
 }
 
 fn write_current_connection_retry(attempt: u32, delay_ms: u64) {
-    let Some(path) = std::env::var_os("XMATRIX_RUN_STATUS_FILE").map(PathBuf::from) else {
+    let Some(path) = xmatrix_cli_core::run_env::var_os("XMATRIX_RUN_STATUS_FILE").map(PathBuf::from) else {
         return;
     };
     let Some(pid) = daemon_run_status_writer_pid(&path) else {
@@ -1680,7 +1713,7 @@ fn update_self_handoff_log(path: &Option<PathBuf>) -> Option<(Stdio, Stdio)> {
 /// wait for proof that the replacement actually came up before retiring the
 /// wrapper it replaces.
 pub(crate) fn mark_daemon_run_wrapper_ready() {
-    let Some(path) = std::env::var_os("XMATRIX_RUN_STATUS_FILE").map(PathBuf::from) else {
+    let Some(path) = xmatrix_cli_core::run_env::var_os("XMATRIX_RUN_STATUS_FILE").map(PathBuf::from) else {
         return;
     };
     let Some(pid) = daemon_run_status_writer_pid(&path) else {
@@ -1744,7 +1777,7 @@ const DAEMON_HANDOFF_REQUEST_POLL_SECS: u64 = 5;
 /// every tick because a replacement owns the run only once its predecessor
 /// has rebound it.
 pub(crate) fn spawn_daemon_handoff_request_watch() -> Option<tokio::task::JoinHandle<()>> {
-    let status_path = std::env::var_os("XMATRIX_RUN_STATUS_FILE").map(PathBuf::from)?;
+    let status_path = xmatrix_cli_core::run_env::var_os("XMATRIX_RUN_STATUS_FILE").map(PathBuf::from)?;
     let request_path = daemon_handoff_request_path(&status_path)?;
     Some(tokio::spawn(async move {
         let mut attempted = None;
@@ -1965,7 +1998,7 @@ fn write_daemon_handoff_request(path: &Path, request: &DaemonHandoffRequest) -> 
 }
 
 fn spawn_current_run_status_heartbeat() -> Option<tokio::task::JoinHandle<()>> {
-    let path = std::env::var_os("XMATRIX_RUN_STATUS_FILE").map(PathBuf::from)?;
+    let path = xmatrix_cli_core::run_env::var_os("XMATRIX_RUN_STATUS_FILE").map(PathBuf::from)?;
     let _ = refresh_daemon_run_status_heartbeat(&path);
     Some(tokio::spawn(async move {
         loop {
@@ -1992,7 +2025,7 @@ fn clean_run_effort(value: &str) -> Option<String> {
 }
 
 fn write_current_run_model(model: Option<&str>) {
-    let Some(path) = std::env::var_os("XMATRIX_RUN_STATUS_FILE").map(PathBuf::from) else {
+    let Some(path) = xmatrix_cli_core::run_env::var_os("XMATRIX_RUN_STATUS_FILE").map(PathBuf::from) else {
         return;
     };
     let _ = update_daemon_run_status_marker(&path, |marker| {
@@ -2002,7 +2035,7 @@ fn write_current_run_model(model: Option<&str>) {
 }
 
 fn write_current_run_effort(effort: Option<&str>) {
-    let Some(path) = std::env::var_os("XMATRIX_RUN_STATUS_FILE").map(PathBuf::from) else {
+    let Some(path) = xmatrix_cli_core::run_env::var_os("XMATRIX_RUN_STATUS_FILE").map(PathBuf::from) else {
         return;
     };
     let _ = update_daemon_run_status_marker(&path, |marker| {
@@ -2012,7 +2045,7 @@ fn write_current_run_effort(effort: Option<&str>) {
 }
 
 fn write_current_run_presentation_pending(pending: bool) -> bool {
-    let Some(path) = std::env::var_os("XMATRIX_RUN_STATUS_FILE").map(PathBuf::from) else {
+    let Some(path) = xmatrix_cli_core::run_env::var_os("XMATRIX_RUN_STATUS_FILE").map(PathBuf::from) else {
         return false;
     };
     let Some(pid) = daemon_run_status_writer_pid(&path) else {
@@ -2031,7 +2064,7 @@ fn write_current_run_presentation_pending(pending: bool) -> bool {
 /// Record how many background tasks the provider reports as running, or that
 /// nobody knows (`None`).
 fn write_current_run_background_tasks(count: Option<u32>) {
-    let Some(path) = std::env::var_os("XMATRIX_RUN_STATUS_FILE").map(PathBuf::from) else {
+    let Some(path) = xmatrix_cli_core::run_env::var_os("XMATRIX_RUN_STATUS_FILE").map(PathBuf::from) else {
         return;
     };
     let _ = update_daemon_run_status_marker(&path, |marker| {
@@ -2042,7 +2075,7 @@ fn write_current_run_background_tasks(count: Option<u32>) {
 
 /// Record this wrapper's wake metrics in its own sidecar.
 fn write_current_run_wake_metrics(wake: &runtime_wake_metrics::RunWakeMetrics) {
-    let Some(path) = std::env::var_os("XMATRIX_RUN_STATUS_FILE").map(PathBuf::from) else {
+    let Some(path) = xmatrix_cli_core::run_env::var_os("XMATRIX_RUN_STATUS_FILE").map(PathBuf::from) else {
         return;
     };
     let pid = std::process::id();
@@ -2258,10 +2291,10 @@ fn daemon_restart_waits_for_lock_from_env(
 
 fn daemon_restart_waits_for_lock() -> bool {
     daemon_restart_waits_for_lock_from_env(
-        std::env::var("XMATRIX_DAEMON_RESTART_WAIT_LOCK")
+        xmatrix_cli_core::run_env::var("XMATRIX_DAEMON_RESTART_WAIT_LOCK")
             .ok()
             .as_deref(),
-        std::env::var("XPC_SERVICE_NAME").ok().as_deref(),
+        xmatrix_cli_core::run_env::var("XPC_SERVICE_NAME").ok().as_deref(),
         cfg!(target_os = "macos"),
     )
 }
@@ -2299,7 +2332,7 @@ fn acquire_daemon_lock(wait: bool) -> error::Result<DaemonLock> {
 
 fn daemon_self_update_disabled() -> bool {
     matches!(
-        std::env::var("XMATRIX_SKIP_DAEMON_SELF_UPDATE")
+        xmatrix_cli_core::run_env::var("XMATRIX_SKIP_DAEMON_SELF_UPDATE")
             .ok()
             .as_deref(),
         Some("1" | "true" | "TRUE" | "yes" | "YES")
@@ -2314,7 +2347,7 @@ enum DaemonSelfUpdateOutcome {
 }
 
 fn daemon_self_update_release_api_url() -> String {
-    std::env::var("XMATRIX_RELEASE_API_URL")
+    xmatrix_cli_core::run_env::var("XMATRIX_RELEASE_API_URL")
         .unwrap_or_else(|_| default_cli_release_api_url().to_string())
 }
 

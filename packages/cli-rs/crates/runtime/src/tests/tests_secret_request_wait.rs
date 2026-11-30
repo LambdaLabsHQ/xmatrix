@@ -80,7 +80,7 @@ impl SecretWaitEnv {
             ("XMATRIX_DAEMON_AUTH_CAPABILITY", Some("run-auth-capability".to_string())),
             ("XMATRIX_AGENT_SESSION", Some("1".to_string())),
         ];
-        let previous = values.iter().map(|(key, _)| (*key, std::env::var_os(key))).collect();
+        let previous = values.iter().map(|(key, _)| (*key, xmatrix_cli_core::run_env::var_os(key))).collect();
         for (key, value) in values {
             unsafe { std::env::set_var(key, value.unwrap()) };
         }

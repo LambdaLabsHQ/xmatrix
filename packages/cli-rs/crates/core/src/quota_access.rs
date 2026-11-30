@@ -129,7 +129,7 @@ pub fn quota_access_with(
 pub fn quota_access(harness: &str) -> QuotaAccess {
     quota_access_with(
         &config::load_config_sync(),
-        |key| std::env::var(key).ok(),
+        |key| crate::run_env::var(key).ok(),
         harness,
     )
 }
@@ -155,7 +155,7 @@ pub async fn set_quota_access(harness: &str, on: bool) -> Result<QuotaAccess> {
     }
     Ok(quota_access_with(
         &config,
-        |key| std::env::var(key).ok(),
+        |key| crate::run_env::var(key).ok(),
         harness,
     ))
 }
@@ -239,7 +239,7 @@ pub async fn read_granted_quota(harness: &str, force: bool, model: Option<&str>)
     let config = config::load_config_sync();
     let read = read_with(
         &config,
-        |key| std::env::var(key).ok(),
+        |key| crate::run_env::var(key).ok(),
         harness,
         |grant| async move {
             quota::read_granted(

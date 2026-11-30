@@ -1387,7 +1387,7 @@ fn a_failed_update_holds_the_next_attempt_and_a_current_one_does_not() {
 #[tokio::test]
 async fn self_update_turned_off_is_reported_as_the_reason_not_silence() {
     let _guard = test_process_env_lock();
-    let previous = std::env::var_os("XMATRIX_SKIP_DAEMON_SELF_UPDATE");
+    let previous = xmatrix_cli_core::run_env::var_os("XMATRIX_SKIP_DAEMON_SELF_UPDATE");
     unsafe { std::env::set_var("XMATRIX_SKIP_DAEMON_SELF_UPDATE", "1") };
     let reports = std::sync::Mutex::new(Vec::new());
     let attempt = daemon_self_update_attempt("https://hub.invalid", None, "notice", &|status| {

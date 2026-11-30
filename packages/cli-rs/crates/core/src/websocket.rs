@@ -27,11 +27,11 @@ pub async fn connect(
     };
     let proxy = proxy_for(
         &host,
-        std::env::var("HTTPS_PROXY")
-            .or_else(|_| std::env::var("https_proxy"))
+        crate::run_env::var("HTTPS_PROXY")
+            .or_else(|_| crate::run_env::var("https_proxy"))
             .ok(),
-        std::env::var("NO_PROXY")
-            .or_else(|_| std::env::var("no_proxy"))
+        crate::run_env::var("NO_PROXY")
+            .or_else(|_| crate::run_env::var("no_proxy"))
             .ok(),
     );
     let stream = if let Some(proxy) = proxy {

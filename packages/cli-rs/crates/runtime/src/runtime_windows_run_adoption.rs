@@ -76,7 +76,7 @@ struct AdoptionProof {
 }
 
 pub(super) fn complete_wrapper_bootstrap() -> error::Result<()> {
-    let Some(bootstrap_nonce) = std::env::var(BOOTSTRAP_NONCE_ENV).ok() else {
+    let Some(bootstrap_nonce) = xmatrix_cli_core::run_env::var(BOOTSTRAP_NONCE_ENV).ok() else {
         return Ok(());
     };
     let run_id = required_env("XMATRIX_RUN_ID")?;
@@ -440,10 +440,10 @@ fn install_broker_proxy(
     capability_env: &str,
     label: &'static str,
 ) -> error::Result<Option<ProxyControl>> {
-    let url = std::env::var(url_env)
+    let url = xmatrix_cli_core::run_env::var(url_env)
         .ok()
         .filter(|value| !value.trim().is_empty());
-    let capability = std::env::var(capability_env)
+    let capability = xmatrix_cli_core::run_env::var(capability_env)
         .ok()
         .filter(|value| !value.trim().is_empty());
     let (Some(url), Some(capability)) = (url, capability) else {
@@ -643,7 +643,7 @@ fn sidecar_path(status_path: &Path) -> error::Result<PathBuf> {
 }
 
 fn required_env(name: &str) -> error::Result<String> {
-    std::env::var(name)
+    xmatrix_cli_core::run_env::var(name)
         .ok()
         .filter(|value| !value.trim().is_empty())
         .ok_or_else(|| CliError::Launch(format!("{name} is required for Run bootstrap")))

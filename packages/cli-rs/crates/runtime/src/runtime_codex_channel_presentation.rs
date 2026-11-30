@@ -53,9 +53,9 @@ async fn restart_codex_app_session(
 /// with no command catalog — but that gap is the launcher's to close, not a
 /// fourth env var's.
 pub(crate) fn runtime_presentation_hint() -> String {
-    std::env::var("XMATRIX_AGENT_PRESET_ID")
+    xmatrix_cli_core::run_env::var("XMATRIX_AGENT_PRESET_ID")
         .ok()
-        .or_else(|| std::env::var("XMATRIX_AGENT_BACKEND").ok())
+        .or_else(|| xmatrix_cli_core::run_env::var("XMATRIX_AGENT_BACKEND").ok())
         .unwrap_or_default()
 }
 
@@ -311,7 +311,7 @@ fn scan_grok_skill_command_tokens() -> Vec<String> {
         roots.push(cwd.join("skills"));
     }
     // Optional config paths from env (comma-separated).
-    if let Ok(extra) = std::env::var("XMATRIX_GROK_SKILL_PATHS") {
+    if let Ok(extra) = xmatrix_cli_core::run_env::var("XMATRIX_GROK_SKILL_PATHS") {
         for part in extra.split(',') {
             let part = part.trim();
             if !part.is_empty() {

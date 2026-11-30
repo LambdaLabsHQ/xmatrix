@@ -5,7 +5,7 @@ use xmatrix_cli_core::protocol;
 /// A field of the registration of the Run this CLI runs inside.
 fn run_registration_field(field: &str) -> Option<String> {
     let registration: Value =
-        serde_json::from_str(&std::env::var("XMATRIX_AGENT_REGISTRATION").ok()?).ok()?;
+        serde_json::from_str(&xmatrix_cli_core::run_env::var("XMATRIX_AGENT_REGISTRATION").ok()?).ok()?;
     registration[field]
         .as_str()
         .filter(|value| !value.is_empty())

@@ -3616,8 +3616,8 @@ async fn codex_resume_refused_by_active_writer_names_the_holder_and_keeps_the_th
         let _guard = test_process_env_lock();
         let root = std::env::temp_dir().join(format!("codex-writer-{}", uuid::Uuid::new_v4()));
         std::fs::create_dir_all(&root).unwrap();
-        let previous_config = std::env::var_os("XMATRIX_CONFIG_DIR");
-        let previous_run = std::env::var_os("XMATRIX_RUN_ID");
+        let previous_config = xmatrix_cli_core::run_env::var_os("XMATRIX_CONFIG_DIR");
+        let previous_run = xmatrix_cli_core::run_env::var_os("XMATRIX_RUN_ID");
         unsafe {
             std::env::set_var("XMATRIX_CONFIG_DIR", &root);
             std::env::set_var("XMATRIX_RUN_ID", "instance-held#1");

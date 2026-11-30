@@ -264,7 +264,7 @@ fn codex_default_effort() -> Option<String> {
 
 /// The user's Codex `config.toml`, under `CODEX_HOME` or `~/.codex`.
 fn read_codex_config_toml() -> Option<String> {
-    let config_dir = std::env::var_os("CODEX_HOME")
+    let config_dir = xmatrix_cli_core::run_env::var_os("CODEX_HOME")
         .map(PathBuf::from)
         .or_else(|| dirs::home_dir().map(|home| home.join(".codex")))?;
     std::fs::read_to_string(config_dir.join("config.toml")).ok()
@@ -674,7 +674,7 @@ impl AgentRuntimeStateTracker {
 
     fn for_current_run(source: impl Into<String>) -> Self {
         let mut tracker = Self::new(source);
-        tracker.marker_path = std::env::var_os("XMATRIX_RUN_STATUS_FILE").map(PathBuf::from);
+        tracker.marker_path = xmatrix_cli_core::run_env::var_os("XMATRIX_RUN_STATUS_FILE").map(PathBuf::from);
         tracker.execution_outbox = runtime_execution_outbox::ExecutionOutbox::from_environment();
         tracker
     }
@@ -1578,7 +1578,7 @@ async fn write_codex_turn_interrupt(
 }
 
 fn codex_transport_kind() -> CodexTransportKind {
-    match std::env::var("XMATRIX_CODEX_TRANSPORT") {
+    match xmatrix_cli_core::run_env::var("XMATRIX_CODEX_TRANSPORT") {
         Ok(value) => match value.trim().to_ascii_lowercase().as_str() {
             "stdio" | "std" | "pipe" => CodexTransportKind::Stdio,
             "ws" | "websocket" | "serve" | "server" | "" => CodexTransportKind::WebSocket,
@@ -2231,7 +2231,7 @@ impl CodexAppSession {
         match tokio::time::timeout(ACCOUNT_READ_TIMEOUT, read).await {
             Ok(Ok(result)) => codex_quota::codex_account_usage_from_response(&result),
             Ok(Err(err)) => {
-                if std::env::var_os("XMATRIX_CODEX_QUOTA_DEBUG").is_some() {
+                if xmatrix_cli_core::run_env::var_os("XMATRIX_CODEX_QUOTA_DEBUG").is_some() {
                     eprintln!("{} codex quota {err}", "⚠".yellow().bold());
                 }
                 None

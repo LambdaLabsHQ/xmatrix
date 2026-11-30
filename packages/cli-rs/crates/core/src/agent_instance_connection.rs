@@ -487,7 +487,7 @@ impl AgentInstanceConnectionClient {
         metadata: Option<serde_json::Value>,
     ) -> Self {
         let (event_tx, event_rx) = mpsc::unbounded_channel();
-        let agent_id = std::env::var("XMATRIX_AGENT_IDENTITY_ID_OVERRIDE")
+        let agent_id = crate::run_env::var("XMATRIX_AGENT_IDENTITY_ID_OVERRIDE")
             .ok()
             .map(|value| value.trim().to_string())
             .filter(|value| !value.is_empty());
@@ -974,7 +974,8 @@ impl AgentInstanceConnectionClient {
                         .read()
                         .map(|guard| guard.clone())
                         .unwrap_or_default();
-                    let capabilities = (!current_capabilities.is_empty()).then_some(current_capabilities);
+                    let capabilities =
+                        (!current_capabilities.is_empty()).then_some(current_capabilities);
                     let json = serde_json::to_string(&AgentInstanceConnectMessage {
                         message_type: "agent_instance_connect",
                         request_id: None,
@@ -2813,7 +2814,7 @@ fn instance_resume_key(
         agent_name,
         agent_type,
         metadata,
-        std::env::var("XMATRIX_HEADLESS").ok().is_some(),
+        crate::run_env::var("XMATRIX_HEADLESS").ok().is_some(),
     )
 }
 

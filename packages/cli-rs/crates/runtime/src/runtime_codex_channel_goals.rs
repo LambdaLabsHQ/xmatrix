@@ -547,7 +547,7 @@ fn goal_runtime_capabilities(tool: &str, cmd: &str, cmd_args: &[String]) -> Vec<
         // pre-advertise `/goal` for harnesses that do not offer it.
         return Vec::new();
     } else if env_flag("XMATRIX_HEADLESS")
-        && (std::env::var("XMATRIX_AGENT_BACKEND")
+        && (xmatrix_cli_core::run_env::var("XMATRIX_AGENT_BACKEND")
             .ok()
             .is_some_and(|backend| backend == "claude-print")
             || env_flag("XMATRIX_CLAUDE_PRINT")
@@ -703,7 +703,7 @@ async fn refresh_codex_goal_status(
     match app.get_goal().await {
         Ok(value) => Ok(codex_goal_status_from_get_response(&value)),
         Err(err) => {
-            if std::env::var("XMATRIX_CODEX_GOAL_DEBUG").is_ok() {
+            if xmatrix_cli_core::run_env::var("XMATRIX_CODEX_GOAL_DEBUG").is_ok() {
                 eprintln!("{} codex goal refresh failed: {err}", "⚠".yellow().bold());
             }
             Err(err)
@@ -876,7 +876,7 @@ fn env_initial_message_source(
     channel_id: Option<&str>,
 ) -> Option<protocol::AgentRuntimeMessageSource> {
     let context = read_initial_spawn_context_from_env()?;
-    let expected = std::env::var("XMATRIX_INITIAL_MESSAGE_ID").ok()?;
+    let expected = xmatrix_cli_core::run_env::var("XMATRIX_INITIAL_MESSAGE_ID").ok()?;
     scoped_initial_message_source(context, channel_id, &expected)
 }
 

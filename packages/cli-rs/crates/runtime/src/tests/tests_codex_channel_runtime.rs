@@ -462,7 +462,7 @@ async fn materialize_reuses_durable_attachment_cache_across_drops() {
         uuid::Uuid::new_v4()
     ));
     std::fs::create_dir_all(&root).unwrap();
-    let previous = std::env::var("XMATRIX_CONFIG_DIR").ok();
+    let previous = xmatrix_cli_core::run_env::var("XMATRIX_CONFIG_DIR").ok();
     unsafe { std::env::set_var("XMATRIX_CONFIG_DIR", &root) };
 
     let original_bytes: Vec<u8> = vec![37, 80, 68, 70, 45, 49, 46, 52];

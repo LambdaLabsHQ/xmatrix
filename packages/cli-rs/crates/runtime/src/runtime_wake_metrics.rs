@@ -422,12 +422,13 @@ fn recorder() -> Option<&'static Mutex<WakeObserver>> {
                 return None;
             }
             // Only a daemon-managed Run has a sidecar to keep the block in.
-            std::env::var_os("XMATRIX_RUN_STATUS_FILE")?;
-            let runtime = std::env::var("XMATRIX_SPAWN_RUNTIME").unwrap_or_default();
+            xmatrix_cli_core::run_env::var_os("XMATRIX_RUN_STATUS_FILE")?;
+            let runtime =
+                xmatrix_cli_core::run_env::var("XMATRIX_SPAWN_RUNTIME").unwrap_or_default();
             let resumed = crate::env_flag("XMATRIX_RESUME_REQUESTED");
             let started_with_input = crate::runtime_resume_input::initial_runtime_message()
                 .is_some_and(|message| !message.trim().is_empty());
-            let spawned_at = std::env::var(RUN_SPAWNED_AT_ENV)
+            let spawned_at = xmatrix_cli_core::run_env::var(RUN_SPAWNED_AT_ENV)
                 .ok()
                 .and_then(|raw| raw.trim().parse::<u64>().ok());
             Some(Mutex::new(WakeObserver::new(

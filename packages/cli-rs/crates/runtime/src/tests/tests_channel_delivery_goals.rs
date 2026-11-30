@@ -915,8 +915,8 @@ async fn reborn_claude_stream_strips_resume_after_pre_accept_failure() {
     let claude_config_dir = root.join("claude-config");
     std::fs::create_dir_all(&config_dir).expect("create temp config");
     std::fs::create_dir_all(&claude_config_dir).expect("create temp claude config");
-    let previous_config = std::env::var("XMATRIX_CONFIG_DIR").ok();
-    let previous_claude = std::env::var("CLAUDE_CONFIG_DIR").ok();
+    let previous_config = xmatrix_cli_core::run_env::var("XMATRIX_CONFIG_DIR").ok();
+    let previous_claude = xmatrix_cli_core::run_env::var("CLAUDE_CONFIG_DIR").ok();
     unsafe {
         std::env::set_var("XMATRIX_CONFIG_DIR", &config_dir);
         std::env::set_var("CLAUDE_CONFIG_DIR", &claude_config_dir);

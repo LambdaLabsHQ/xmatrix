@@ -41,7 +41,7 @@ struct PendingExecution {
 impl ExecutionOutbox {
     pub(super) fn from_environment() -> Option<Self> {
         let value = |key| {
-            std::env::var(key).ok().filter(|value| {
+            xmatrix_cli_core::run_env::var(key).ok().filter(|value| {
                 !value.is_empty() && value.len() <= 300 && !value.chars().any(char::is_control)
             })
         };

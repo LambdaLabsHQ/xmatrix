@@ -727,7 +727,7 @@ sleep 1"#,
 #[tokio::test]
 async fn claude_first_tool_send_waits_for_native_effort_and_hub_commit() {
     const CHILD: &str = "XMATRIX_TEST_CLAUDE_PRESENTATION_CHILD";
-    if std::env::var_os(CHILD).is_none() {
+    if xmatrix_cli_core::run_env::var_os(CHILD).is_none() {
         // Other session fixtures legitimately clear their ambient Run marker
         // during shutdown. A process-env mutex only excludes cooperating tests;
         // run this real marker/send boundary in its own process, like a wrapper.
@@ -774,7 +774,7 @@ async fn claude_first_tool_send_waits_for_native_effort_and_hub_commit() {
             }
         }
     }
-    let restore = RestoreStatus(std::env::var_os("XMATRIX_RUN_STATUS_FILE"));
+    let restore = RestoreStatus(xmatrix_cli_core::run_env::var_os("XMATRIX_RUN_STATUS_FILE"));
     unsafe { std::env::set_var("XMATRIX_RUN_STATUS_FILE", &marker) };
     assert!(crate::write_current_run_presentation_pending(true));
     let transcript = fixture.root.join("first.jsonl");

@@ -81,7 +81,7 @@ fn app_owned_storage_roots() -> Vec<PathBuf> {
         roots.push(home.join(".xmatrix-management-quarantine"));
     }
     // The daemon's run-worktree root may be moved off `~/.xmatrix`.
-    if let Ok(dir) = std::env::var("XMATRIX_RUN_WORKTREES_DIR")
+    if let Ok(dir) = xmatrix_cli_core::run_env::var("XMATRIX_RUN_WORKTREES_DIR")
         && !dir.trim().is_empty()
     {
         roots.push(PathBuf::from(dir.trim()));

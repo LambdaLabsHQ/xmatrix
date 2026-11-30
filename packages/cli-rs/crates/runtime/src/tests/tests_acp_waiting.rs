@@ -289,7 +289,7 @@ impl ScopedAppDataDir {
     fn new(prefix: &str) -> Self {
         let path = std::env::temp_dir().join(format!("{prefix}-{}", uuid::Uuid::new_v4()));
         std::fs::create_dir_all(&path).expect("create temp app data dir");
-        let previous = std::env::var_os("ANTIGRAVITY_APP_DATA_DIR");
+        let previous = xmatrix_cli_core::run_env::var_os("ANTIGRAVITY_APP_DATA_DIR");
         unsafe {
             std::env::set_var("ANTIGRAVITY_APP_DATA_DIR", &path);
         }

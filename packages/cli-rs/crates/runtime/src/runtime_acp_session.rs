@@ -419,6 +419,32 @@ impl AcpSession {
         resume_requested: bool,
         trusted_rules: Option<&str>,
     ) -> error::Result<AgentPresentationSnapshot> {
+        self.handshake().await?;
+        self.open_session(cwd, resume_session_key, resume_requested, trusted_rules)
+            .await
+    }
+
+    /// Open and close a session nobody will use, so the agent has loaded what
+    /// a session needs before a Run asks for its own. A warm `agy acp` opens
+    /// a session in ~46ms against ~1.7s cold. A failure only means the Run's
+    /// own session starts cold.
+    async fn warm_up_session(&mut self, cwd: Option<&str>) {
+        let Ok(workspace_path) = app_server_workspace_path(cwd) else {
+            return;
+        };
+        let params = acp_session_new_params(&workspace_path, None, self.config.trusted_rules);
+        if let Err(err) = self.request("session/new", Some(params)).await {
+            eprintln!(
+                "{} {} standby warm-up session failed: {err}",
+                "⚠".yellow().bold(),
+                self.config.display_name
+            );
+        }
+    }
+
+    /// `initialize` and, where the vendor wants it, `authenticate`: everything
+    /// before a session, which needs no Run.
+    async fn handshake(&mut self) -> error::Result<()> {
         let initialized = self
             .request_with_login_retry("initialize", acp_initialize_params())
             .await?;
@@ -441,6 +467,17 @@ impl AcpSession {
             }
         }
 
+        Ok(())
+    }
+
+    /// Open the Run's session: resume the one it names, or start a new one.
+    async fn open_session(
+        &mut self,
+        cwd: Option<&str>,
+        resume_session_key: Option<&str>,
+        resume_requested: bool,
+        trusted_rules: Option<&str>,
+    ) -> error::Result<AgentPresentationSnapshot> {
         let workspace_path = app_server_workspace_path(cwd)?;
         let resume_namespace = self.config.resume_namespace.clone();
         let resume_session_id = resume_requested
@@ -1632,7 +1669,7 @@ fn grok_acp_spawn_args(
     }
 
     let mut args = vec!["agent".to_string()];
-    if let Ok(model) = std::env::var("XMATRIX_GROK_MODEL") {
+    if let Ok(model) = xmatrix_cli_core::run_env::var("XMATRIX_GROK_MODEL") {
         let model = model.trim();
         if !model.is_empty() {
             args.push("-m".to_string());
@@ -1648,7 +1685,7 @@ fn grok_acp_spawn_args(
 
 fn acp_turn_timeout(env_var: &str) -> Duration {
     const DEFAULT_SECS: u64 = 60 * 30;
-    match std::env::var(env_var) {
+    match xmatrix_cli_core::run_env::var(env_var) {
         Ok(raw) => raw
             .trim()
             .parse::<u64>()

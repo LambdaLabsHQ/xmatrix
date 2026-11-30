@@ -2691,7 +2691,31 @@ async fn spawn_headless_agent(
         unix_millis_now().to_string(),
     );
 
-    let child = match command.spawn() {
+    // An ACP launch starting fresh work may take a standby slot already
+    // waiting with its harness up, instead of spawning one. Windows Runs need
+    // the bootstrap pipe above, which a slot cannot have.
+    let standby_shape = (standby_pool_enabled()
+        && provisional_sidecar.is_none()
+        && !cfg!(windows))
+    .then(|| StandbyShape::of(&command))
+    .flatten();
+    let claimed = standby_shape.as_ref().and_then(|shape| {
+        claim_standby_slot(shape, &command, auth_grant.as_ref(), run_files.as_ref())
+    });
+    if claimed.is_some() {
+        eprintln!(
+            "{} {agent_name} took a standby slot",
+            "✓".green().bold()
+        );
+    }
+    if let Some(shape) = standby_shape {
+        refill_standby_slot_later(shape, agent_name.to_string());
+    }
+    let spawned = match claimed {
+        Some(child) => Ok(child),
+        None => command.spawn(),
+    };
+    let child = match spawned {
         Ok(child) => child,
         Err(err) => {
             if let Some(sidecar) = provisional_sidecar.as_ref() {

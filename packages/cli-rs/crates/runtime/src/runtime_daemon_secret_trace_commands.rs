@@ -829,8 +829,8 @@ fn valid_env_name(value: &str) -> bool {
 
 fn local_daemon_request_agent_env() -> Option<(String, String)> {
     daemon_broker_binding_from_values(
-        std::env::var(DAEMON_REQUEST_URL_ENV).ok().as_deref(),
-        std::env::var(DAEMON_REQUEST_CAPABILITY_ENV).ok().as_deref(),
+        xmatrix_cli_core::run_env::var(DAEMON_REQUEST_URL_ENV).ok().as_deref(),
+        xmatrix_cli_core::run_env::var(DAEMON_REQUEST_CAPABILITY_ENV).ok().as_deref(),
     )
     .or_else(local_daemon_request_lineage_binding)
 }
@@ -1399,8 +1399,8 @@ fn print_daemon_run_doctor_line(run: &PersistedDaemonRun, alive: bool) {
 }
 
 fn daemon_run_capability_env_doctor_detail(run: &PersistedDaemonRun) -> Option<String> {
-    let env_run_id = std::env::var("XMATRIX_RUN_ID").ok()?;
-    let env_execution_key = std::env::var("XMATRIX_EXECUTION_KEY").ok()?;
+    let env_run_id = xmatrix_cli_core::run_env::var("XMATRIX_RUN_ID").ok()?;
+    let env_execution_key = xmatrix_cli_core::run_env::var("XMATRIX_EXECUTION_KEY").ok()?;
     if run.run_id.as_deref() != Some(env_run_id.trim())
         || run.execution_key.as_deref() != Some(env_execution_key.trim())
     {
