@@ -18,6 +18,20 @@ import type { ChannelActivity } from "../channel-activity.js";
 import type { LlmUsage } from "../authority-runtime.js";
 
 /**
+ * Advertised in `agent_instance_connected.hubCapabilities` when the Hub honors
+ * `agent_instance_connect.joinChannel` in the same round trip as connect.
+ */
+export const AGENT_CONNECT_JOIN_CHANNEL_CAPABILITY = "connect_join_channel_v1";
+
+export interface AgentInstanceInlineJoinChannel {
+  requestId?: string;
+  channelId: string;
+  historyLimit: number;
+  /** Reconnect waterline; Hub replays messages with a greater sequence. */
+  afterSequence?: number;
+}
+
+/**
  * First message accepted by the Agent Instance connection endpoint.
  *
  * This describes one running process. It never creates or mutates an Agent
@@ -36,6 +50,8 @@ export interface AgentInstanceConnectMessage {
     capabilities?: string[];
   };
   runContext?: Record<string, unknown>;
+  /** Optional initial channel join folded into the connect round trip. */
+  joinChannel?: AgentInstanceInlineJoinChannel;
 }
 
 export interface AgentInstanceJoinChannelMessage {
