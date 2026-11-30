@@ -20,17 +20,12 @@ const {
   mergeHydratedDraftBook,
   normalizeDraft,
   overChannel,
+  patchDraft,
   persistDraftBook,
   readChannel,
   reconcileRecalled,
   resolvePictureRef,
   selectReference,
-  setAttachments,
-  setCursor,
-  setDiscussionQuote,
-  setImplicitWebQuote,
-  setReplyTarget,
-  setWorkspaceTarget,
   splitDraftForSend,
 } = require("./composer-draft-algebra.ts");
 
@@ -60,9 +55,9 @@ test("Law 1: overChannel satisfies Put-Get, Get-Put (identity) and Put-Put lens 
   const sampleDrafts = [
     emptyDraft(),
     editText(emptyDraft(), "hello", 2),
-    setReplyTarget(editText(emptyDraft(), "replying"), { messageId: "m-1" }),
-    aliasPicture(setAttachments(editText(emptyDraft(), "img"), [{ id: "att-1" }]), "tmp-1", "att-1"),
-    setWorkspaceTarget(editText(emptyDraft(), "work"), "ws-1"),
+    patchDraft(editText(emptyDraft(), "replying"), { replyTarget: { messageId: "m-1" } }),
+    aliasPicture(patchDraft(editText(emptyDraft(), "img"), { attachments: [{ id: "att-1" }] }), "tmp-1", "att-1"),
+    patchDraft(editText(emptyDraft(), "work"), { workspaceTarget: "ws-1" }),
   ];
 
   for (const d1 of sampleDrafts) {
@@ -89,12 +84,12 @@ test("Law 2: Isolation lemma holds against arbitrary (including nested-mutating/
   const sharedAtt = { id: "att-1", name: "orig.png" };
   let book = emptyDraftBook(accountId("u-1"));
   book = overChannel(book, chA, (d) =>
-    setReplyTarget(
-      aliasPicture(setAttachments(editText(d, "alpha"), [sharedAtt]), "p1", "att-1"),
-      { messageId: "m-a", body: "original reply" },
-    ),
+    patchDraft(aliasPicture(editText(d, "alpha"), "p1", "att-1"), {
+      attachments: [sharedAtt],
+      replyTarget: { messageId: "m-a", body: "original reply" },
+    }),
   );
-  book = overChannel(book, chB, (d) => setReplyTarget(editText(d, "beta"), { messageId: "m-b", body: "beta reply" }));
+  book = overChannel(book, chB, (d) => patchDraft(editText(d, "beta"), { replyTarget: { messageId: "m-b", body: "beta reply" } }));
 
   const beforeA = readChannel(book, chA);
   const beforeB = readChannel(book, chB);
@@ -131,8 +126,8 @@ test("Law 2: Isolation lemma holds against arbitrary (including nested-mutating/
   const ops = [
     (d) => editText(d, `${d.text}!`),
     (d) => insertMention(d, "codex"),
-    (d) => setWorkspaceTarget(d, "ws-9"),
-    (d) => setReplyTarget(d, { messageId: "m-7" }),
+    (d) => patchDraft(d, { workspaceTarget: "ws-9" }),
+    (d) => patchDraft(d, { replyTarget: { messageId: "m-7" } }),
     () => emptyDraft(),
   ];
   for (const f of ops) {
@@ -148,9 +143,9 @@ test("Law 3: Codec round-trips persistable fields and oversized drafts never dro
   const acct = accountId("user-codec");
   let book = emptyDraftBook(acct);
   book = overChannel(book, channelKey("c-1"), (d) =>
-    setWorkspaceTarget(
+    patchDraft(
       selectReference(d, "check #general", { start: 6, end: 14, text: "#general", reference: "channel:c-1" }),
-      "ws-1",
+      { workspaceTarget: "ws-1" },
     ),
   );
   book = overChannel(book, channelKey("c-2"), (d) => editText(d, "second draft"));
@@ -180,10 +175,10 @@ test("Law 4: splitDraftForSend / commitSent conserves every typed character and 
   for (const sentText of texts) {
     for (const suffix of suffixes) {
       const fullText = sentText + suffix;
-      const draft = setReplyTarget(
-        setAttachments(editText(emptyDraft(), fullText, fullText.length), [att1, att2]),
-        { messageId: "m-1" },
-      );
+      const draft = patchDraft(editText(emptyDraft(), fullText, fullText.length), {
+        attachments: [att1, att2],
+        replyTarget: { messageId: "m-1" },
+      });
 
       // Snapshot matching prefix: sent + remaining === original text & attachments partition.
       const { sent, remaining } = splitDraftForSend(draft, { text: sentText, attachmentIds: ["a1"] });
@@ -218,7 +213,7 @@ test("Law 5 & Law 7: insertQuote / insertMention / insertHandoff preserve conten
     reference: "channel:docs",
   });
 
-  const quoted = insertQuote(setCursor(base, 4), "quoted passage", source);
+  const quoted = insertQuote(patchDraft(base, { cursor: 4 }), "quoted passage", source);
   assert.equal(discussionHeadsIn(quoted.text).length, 1);
   assert.equal(withoutDiscussionHeads(quoted.text).replace(/\s+/gu, ""), "lookat#docs");
   assert.equal(quoted.workspaceTarget, null);
@@ -226,7 +221,7 @@ test("Law 5 & Law 7: insertQuote / insertMention / insertHandoff preserve conten
     assert.equal(quoted.text.slice(b.start, b.end), b.text);
   }
 
-  const mentioned = insertMention(setCursor(base, base.text.length), "claude");
+  const mentioned = insertMention(patchDraft(base, { cursor: base.text.length }), "claude");
   assert.equal(mentioned.text, "look at #docs @claude ");
   for (const b of mentioned.invocationDraft?.bindings ?? []) {
     assert.equal(mentioned.text.slice(b.start, b.end), b.text);
@@ -243,7 +238,7 @@ test("Law 6: reconcileRecalled clears replyTarget if and only if messageId match
   const dEmpty = emptyDraft();
   assert.equal(reconcileRecalled(dEmpty, "m-1"), dEmpty);
 
-  const dReply = setReplyTarget(editText(emptyDraft(), "draft"), { messageId: "m-42" });
+  const dReply = patchDraft(editText(emptyDraft(), "draft"), { replyTarget: { messageId: "m-42" } });
   assert.equal(reconcileRecalled(dReply, "m-other"), dReply);
 
   const afterRecall = reconcileRecalled(dReply, "m-42");
@@ -258,10 +253,10 @@ test("Law 8: createDraftBook constructs an account's DraftBook exclusively from 
 
   let bookA = emptyDraftBook(acctA);
   bookA = overChannel(bookA, channelKey("c-1"), (d) =>
-    setDiscussionQuote(
-      setImplicitWebQuote(editText(d, "secret A"), { text: "q", label: "L", href: "https://a.example", anchored: false }),
-      { text: "dq", label: "DL", href: "https://a.example/d", anchored: false },
-    ),
+    patchDraft(editText(d, "secret A"), {
+      implicitWebQuote: { text: "q", label: "L", href: "https://a.example", anchored: false },
+      discussionQuote: { text: "dq", label: "DL", href: "https://a.example/d", anchored: false },
+    }),
   );
   persistDraftBook(bookA, storage);
 

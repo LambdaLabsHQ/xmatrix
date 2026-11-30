@@ -11,9 +11,8 @@ const {
   channelKey,
   commitSent,
   editText,
+  patchDraft,
   resolvePictureRef,
-  setDiscussionQuote,
-  setReplyTarget,
 } = require("./composer-draft-algebra.ts");
 const { createComposerDraftAtom } = require("./composer-draft-atom.ts");
 
@@ -86,10 +85,10 @@ test("ComposerDraftAtom preserves pictureAliases across surface unmount/remount 
   atom.updateChannel(
     chA,
     (d) =>
-      setDiscussionQuote(
-        setReplyTarget(aliasPicture(editText(d, "![p](attachment:tmp-1)"), "tmp-1", "att-9"), { messageId: "m-1" }),
-        { text: "passage", label: "L", href: "https://x.example", anchored: false },
-      ),
+      patchDraft(aliasPicture(editText(d, "![p](attachment:tmp-1)"), "tmp-1", "att-9"), {
+        replyTarget: { messageId: "m-1" },
+        discussionQuote: { text: "passage", label: "L", href: "https://x.example", anchored: false },
+      }),
     { persist: "immediate" },
   );
 
