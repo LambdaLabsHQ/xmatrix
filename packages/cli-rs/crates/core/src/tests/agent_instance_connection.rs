@@ -1867,24 +1867,13 @@ mod operation_failure_tests {
             event_id: Some("evt-pre-register".into()),
             timestamp: Some("2026-11-30T00:00:00Z".into()),
         });
-        let _ = client.send_message(AgentInstanceClientMessage::PresenceUpdate {
-            request_id: None,
-            status: Some("busy".into()),
-            activity: Some("thinking".into()),
-            files: None,
-            intent: None,
-            git_branch: None,
-            capabilities: None,
-            runtime_state: None,
-            goal: None,
-            model: None,
-            models: None,
-            effort: None,
-            commands: None,
-            parameters: None,
-            status_chips: None,
-            usage: None,
-        });
+        let busy_presence: AgentInstanceClientMessage = serde_json::from_value(serde_json::json!({
+            "type": "presence_update",
+            "status": "busy",
+            "activity": "thinking"
+        }))
+        .unwrap();
+        let _ = client.send_message(busy_presence);
 
         let (registered, _) = client.register().await.expect("register via Arc");
         assert_eq!(registered.instance_id, provisional.instance_id);
