@@ -181,7 +181,7 @@ function FilterChip({
       title={label}
       data-selected={selected ? "true" : undefined}
       className={cn(
-        "app-search-chip inline-flex min-w-0 shrink items-center gap-0.5 text-[13px] font-semibold",
+        "app-search-chip inline-flex min-w-0 shrink items-center gap-0.5 text-[12px] font-semibold md:text-[13px]",
         selected && "bg-[oklch(0.42_0.012_238/0.16)] ring-1 ring-[oklch(0.42_0.012_238/0.28)]",
       )}
     >

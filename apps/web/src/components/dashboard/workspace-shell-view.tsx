@@ -1914,6 +1914,7 @@ export function WorkspaceShellView({ model }: { model: WorkspaceShellModel }) {
               }
               onOpenChannelDetails={openMobileChannelDetails}
               onSelectSpace={selectSpace}
+              searching={workspaceSearchOpen}
               companion={companionBar}
             />
           )}

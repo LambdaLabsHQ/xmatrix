@@ -321,15 +321,21 @@ test("search opens an in-flow space at the top and pushes the content below it d
     expect(field!.y + field!.height / 2).toBeCloseTo(control.y + control.height / 2, 0);
     expect(centre(close!)).toBeCloseTo(centre(control), 0);
     await expect(page.locator("[data-search-anchor]").filter({ visible: true })).toHaveCount(0);
-    // In-flow pure-white space: no floating fixed overlay or frosted glass.
-    expect(await panel.evaluate((node) => getComputedStyle(node).position)).toBe("static");
-    expect(await panel.evaluate((node) => getComputedStyle(node).backdropFilter)).toBe("none");
-    expect(await panel.evaluate((node) => getComputedStyle(node).backgroundColor)).toBe("rgb(255, 255, 255)");
+    // In-flow pure-white space: no floating fixed overlay, glass, divider line, or shadow.
+    const results = page.locator(".app-search-panel-results");
+    expect(await panel.evaluate((node) => {
+      const s = getComputedStyle(node);
+      return [s.position, s.backdropFilter, s.backgroundColor, s.borderBottomWidth, s.boxShadow];
+    })).toEqual(["static", "none", "rgb(255, 255, 255)", "0px", "none"]);
+    expect(await results.evaluate((node) => {
+      const s = getComputedStyle(node);
+      return [s.borderTopWidth, s.borderBottomWidth, s.boxShadow];
+    })).toEqual(["0px", "0px", "none"]);
     // Leading glyph and input text align with result icons and titles.
     expect(glyph!.x).toBeCloseTo(rowIcon!.x, 0);
     expect(inputBox!.x).toBeCloseTo(rowText!.x, 0);
     // Content below is pushed downward below the search space with whitespace separation.
-    expect(contentAfter!.y).toBeGreaterThanOrEqual(panelBox!.y + panelBox!.height + 8);
+    expect(contentAfter!.y).toBeGreaterThanOrEqual(panelBox!.y + panelBox!.height + 16);
     expect(contentAfter!.y).toBeGreaterThan(contentBefore.y + 80);
 
     await panel.getByRole("button", { name: "Close search" }).click();
@@ -342,52 +348,61 @@ test("search opens an in-flow space at the top and pushes the content below it d
 test.describe("on a phone", () => {
   test.use(E2E_MOBILE_CONTEXT);
 
-  test("search opens a dedicated top space and pushes the list below it down", async ({ page }) => {
+  test("search opens inline to the right of the wood sign on pure white and pushes the list down", async ({ page }) => {
     await installWorkspaceStubs(page, { spaces: [E2E_SPACE], channels: [E2E_CHANNEL] });
     await stubMessageSearch(page);
     await page.goto(`/app/${E2E_SPACE.id}/channels`, { waitUntil: "domcontentloaded" });
     const firstRow = page.locator(".app-mobile-channel-list-pane .app-list-row").first();
+    const woodSign = page.locator(".app-topbar :is(.app-mobile-space-trigger, .app-mobile-title)").first();
     await expect(firstRow).toBeVisible();
-    const rowBefore = (await firstRow.boundingBox())!;
+    await expect(woodSign).toBeVisible();
+    const [rowBefore, signBefore] = await Promise.all([firstRow.boundingBox(), woodSign.boundingBox()]);
 
     const { control, panel } = await openSearchFromControl(page);
     const input = page.locator("[data-workspace-search-input]");
-    const [box, close, glyph, rowIcon, inputBox, rowText, rowAfter] = await Promise.all([
+    const field = page.locator(".app-search-panel-field");
+    const results = page.locator(".app-search-panel-results");
+    const [box, fieldBox, close, inputBox, signAfter, rowAfter] = await Promise.all([
       panel.boundingBox(),
+      field.boundingBox(),
       panel.getByRole("button", { name: "Close search" }).boundingBox(),
-      page.locator(".app-search-panel-field > svg").boundingBox(),
-      page.locator(".app-search-panel-row > svg").first().boundingBox(),
       input.boundingBox(),
-      page.locator(".app-search-panel-row > span").first().boundingBox(),
+      woodSign.boundingBox(),
       firstRow.boundingBox(),
     ]);
     const viewport = page.viewportSize()!;
-    const centre = (b: { x: number; width: number }) => b.x + b.width / 2;
-    // Spans the screen in flow on pure white below the wood Space sign without covering the list.
-    const woodSign = page.locator(".app-topbar :is(.app-mobile-space-trigger, .app-mobile-title)").first();
-    await expect(woodSign).toBeVisible();
-    const signBox = (await woodSign.boundingBox())!;
+    const centreX = (b: { x: number; width: number }) => b.x + b.width / 2;
+    const centreY = (b: { y: number; height: number }) => b.y + b.height / 2;
+    // The wood sign stays untouched in place; the field sits on the same row to its right.
+    expect(signAfter!.x).toBeCloseTo(signBefore!.x, 0);
+    expect(signAfter!.y).toBeCloseTo(signBefore!.y, 0);
+    expect(signAfter!.width).toBeCloseTo(signBefore!.width, 0);
+    expect(signAfter!.height).toBeCloseTo(signBefore!.height, 0);
+    expect(centreY(fieldBox!)).toBeCloseTo(centreY(signAfter!), 0);
+    expect(inputBox!.x).toBeGreaterThanOrEqual(signAfter!.x + signAfter!.width);
+    // Pure white continuous surface with zero divider lines or shadows.
     expect(box!.x).toBeCloseTo(0, 0);
     expect(box!.width).toBeCloseTo(viewport.width, 0);
-    expect(box!.y).toBeGreaterThanOrEqual(signBox.y + signBox.height);
-    expect(await panel.evaluate((node) => getComputedStyle(node).position)).toBe("static");
-    expect(await panel.evaluate((node) => getComputedStyle(node).backdropFilter)).toBe("none");
-    expect(await panel.evaluate((node) => getComputedStyle(node).backgroundColor)).toBe("rgb(255, 255, 255)");
+    expect(await panel.evaluate((node) => {
+      const s = getComputedStyle(node);
+      return [s.position, s.backdropFilter, s.backgroundColor, s.borderBottomWidth, s.boxShadow];
+    })).toEqual(["static", "none", "rgb(255, 255, 255)", "0px", "none"]);
+    expect(await results.evaluate((node) => {
+      const s = getComputedStyle(node);
+      return [s.borderTopWidth, s.borderBottomWidth, s.boxShadow];
+    })).toEqual(["0px", "0px", "none"]);
     // The close button lands where the top bar's search button was.
-    expect(centre(close!)).toBeCloseTo(centre(control), 0);
-    // The field's magnifier and text align on the rows' icon and text columns.
-    expect(glyph!.x).toBeCloseTo(rowIcon!.x, 0);
-    expect(inputBox!.x).toBeCloseTo(rowText!.x, 0);
+    expect(centreX(close!)).toBeCloseTo(centreX(control), 0);
     expect(await input.evaluate((node) => getComputedStyle(node).fontSize)).toBe("16px");
     // The channel list is pushed down below the search space and stays visible underneath.
-    expect(rowAfter!.y).toBeGreaterThanOrEqual(box!.y + box!.height);
-    expect(rowAfter!.y).toBeGreaterThan(rowBefore.y + 60);
+    expect(rowAfter!.y).toBeGreaterThanOrEqual(box!.y + box!.height + 16);
+    expect(rowAfter!.y).toBeGreaterThan(rowBefore!.y + 60);
     expect(rowAfter!.y + rowAfter!.height).toBeLessThan(viewport.height);
 
     await panel.getByRole("button", { name: "Close search" }).click();
     await expect(panel).toHaveCount(0);
     const rowRestored = (await firstRow.boundingBox())!;
-    expect(rowRestored.y).toBeCloseTo(rowBefore.y, 0);
+    expect(rowRestored.y).toBeCloseTo(rowBefore!.y, 0);
   });
 
   test("long conversation filter chip stays bounded and removable on a phone", async ({ page }) => {
@@ -414,5 +429,40 @@ test.describe("on a phone", () => {
     await remove.click();
     await expect(remove).toHaveCount(0);
     await expect(panel.locator("[data-workspace-search-input]")).toHaveValue("deploy ");
+  });
+
+  test("in-channel search on a phone keeps the wood back sign untouched and places input to its right", async ({ page }) => {
+    await installWorkspaceStubs(page, { spaces: [E2E_SPACE], channels: [E2E_CHANNEL, RELEASE] });
+    await stubMessageSearch(page);
+    await page.goto(`/app/${E2E_SPACE.id}/channels/${RELEASE.name}--${RELEASE.id}`, { waitUntil: "domcontentloaded" });
+    const backSign = page.locator(".app-topbar .app-mobile-back-sign");
+    await expect(backSign).toBeVisible();
+    await expect(page.locator(".app-composer").first()).toBeVisible();
+    const signBefore = (await backSign.boundingBox())!;
+
+    await page.keyboard.press("Control+f");
+    const panel = page.getByRole("dialog", { name: "Search workspace" });
+    await expect(panel).toBeVisible();
+    await page.keyboard.type("deploy");
+    await expect(panel.getByText("deploy the hub (1)")).toBeVisible();
+
+    const [signAfter, fieldBox, inputBox] = await Promise.all([
+      backSign.boundingBox(),
+      page.locator(".app-search-panel-field").boundingBox(),
+      page.locator("[data-workspace-search-input]").boundingBox(),
+    ]);
+    const centreY = (b: { y: number; height: number }) => b.y + b.height / 2;
+    expect(signAfter!.x).toBeCloseTo(signBefore.x, 0);
+    expect(signAfter!.y).toBeCloseTo(signBefore.y, 0);
+    expect(signAfter!.width).toBeCloseTo(signBefore.width, 0);
+    expect(signAfter!.height).toBeCloseTo(signBefore.height, 0);
+    expect(centreY(fieldBox!)).toBeCloseTo(centreY(signAfter!), 0);
+    expect(inputBox!.x).toBeGreaterThanOrEqual(signAfter!.x + signAfter!.width);
+    // The wood back sign paints above the pure-white search shelf (not covered by it).
+    expect(await backSign.evaluate((node) => {
+      const box = node.getBoundingClientRect();
+      const top = document.elementFromPoint(box.left + box.width / 2, box.top + box.height / 2);
+      return Boolean(top && node.contains(top));
+    })).toBe(true);
   });
 });

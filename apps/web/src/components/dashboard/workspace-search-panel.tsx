@@ -73,8 +73,21 @@ export function searchPanelPlacement(anchor: Pick<DOMRect, "top" | "right" | "wi
 
 /** Cap the dedicated results area so the pushed-down content stays visible below it, including above a phone keyboard. */
 function searchResultsMaxHeight(viewport: { width: number; height: number }): number {
-  if (viewport.width < 768) return Math.max(120, Math.min(300, Math.round(viewport.height * 0.42) - 60));
+  if (viewport.width < 768) return Math.max(120, Math.min(340, Math.round(viewport.height * 0.46) - 60));
   return Math.max(180, Math.min(380, Math.round(viewport.height * 0.44)));
+}
+
+/** Right edge of the visible phone topbar wood sign so the inline field sits on the same row beside it. */
+function mobileWoodSignRight(): number | null {
+  if (typeof document === "undefined" || window.innerWidth >= 768) return null;
+  const sign =
+    document.querySelector<HTMLElement>('.app-topbar:not([aria-hidden="true"]) .app-mobile-back-sign') ??
+    document.querySelector<HTMLElement>(
+      '.app-topbar:not([aria-hidden="true"]) :is(.app-mobile-space-trigger, .app-mobile-title)',
+    );
+  if (!sign) return null;
+  const box = sign.getBoundingClientRect();
+  return box.width > 0 && box.height > 0 ? Math.ceil(box.right) : null;
 }
 
 export function SearchPanel({
@@ -117,6 +130,7 @@ export function SearchPanel({
   const drawerRef = useRef<HTMLDivElement | null>(null);
   const [revealed, setRevealed] = useState(false);
   const [resultsMaxHeight, setResultsMaxHeight] = useState(320);
+  const [mobileStart, setMobileStart] = useState<number | null>(null);
 
   useSystemBackDismiss(open, onCancel);
 
@@ -132,12 +146,17 @@ export function SearchPanel({
   useLayoutEffect(() => {
     if (!open) {
       setRevealed(false);
+      setMobileStart(null);
       return undefined;
     }
-    const measure = () => setResultsMaxHeight(searchResultsMaxHeight({
-      width: window.innerWidth,
-      height: window.visualViewport?.height ?? window.innerHeight,
-    }));
+    const measure = () => {
+      setResultsMaxHeight(searchResultsMaxHeight({
+        width: window.innerWidth,
+        height: window.visualViewport?.height ?? window.innerHeight,
+      }));
+      const right = mobileWoodSignRight();
+      setMobileStart(right !== null ? right + 10 : null);
+    };
     measure();
     const frame = window.requestAnimationFrame(() => setRevealed(true));
     window.addEventListener("resize", measure);
@@ -151,80 +170,90 @@ export function SearchPanel({
 
   if (!open) return null;
 
+  const tightMobileField = mobileStart !== null && typeof window !== "undefined" && window.innerWidth - mobileStart < 210;
+
   return (
-    <div
-      ref={drawerRef}
-      role="dialog"
-      aria-label={title}
-      data-workspace-search-drawer=""
-      className={cn(
-        "app-search-panel shrink-0 bg-white text-foreground",
-        "shadow-[0_1px_0_oklch(0.42_0.012_238/0.06)]",
-        "mt-[calc(var(--mobile-topbar-space,60px)+0.75rem)] md:mb-3 md:mt-0",
-      )}
-    >
-      <div className="app-search-panel-field flex h-12 shrink-0 items-center gap-3 pl-[var(--mobile-content-inset,20px)] pr-[calc(var(--mobile-content-inset,20px)-0.25rem)] md:h-[var(--app-band,52px)] md:pl-4 md:pr-[var(--app-global-search-inset,1rem)]">
-        <SearchGlyph className="size-4 shrink-0 text-muted-foreground" />
-        {chips}
-        <input
-          ref={inputRef}
-          type="text"
-          autoFocus
-          value={query}
-          onMouseDown={onInputMouseDown}
-          onChange={(event) => onQueryChange(event.target.value)}
-          onKeyDown={(event) => {
-            // A composing input method owns Enter, the arrows and Escape.
-            if (isImeKeyDown(event.nativeEvent)) return;
-            if (onInputKeyDown?.(event)) return;
-            if (event.key === "ArrowDown" && resultCount > 0) {
-              event.preventDefault();
-              onActiveIndexChange((activeIndex + 1) % resultCount);
-            } else if (event.key === "ArrowUp" && resultCount > 0) {
-              event.preventDefault();
-              onActiveIndexChange(activeIndex === 0 ? resultCount - 1 : activeIndex - 1);
-            } else if (event.key === "Enter") {
-              event.preventDefault();
-              onSubmit();
-            } else if (event.key === "Escape") {
-              event.preventDefault();
-              onCancel();
-            }
-          }}
-          data-workspace-search-input=""
-          placeholder={placeholder}
-          aria-label={title}
-          className={cn("app-search-panel-input flex-1", chips ? "min-w-[5rem]" : "min-w-0")}
-        />
-        <button
-          type="button"
-          aria-label="Close search"
-          title="Close (Esc)"
-          onClick={onCancel}
-          className="app-search-panel-close flex size-8 shrink-0 items-center justify-center text-muted-foreground"
-        >
-          <X className="size-4" />
-        </button>
-      </div>
+    <div ref={drawerRef} className="relative z-[var(--z-nav)] shrink-0">
       <div
-        className={cn(
-          "grid transition-[grid-template-rows] duration-200 ease-[cubic-bezier(0.32,0.72,0,1)] motion-reduce:transition-none",
-          revealed ? "grid-rows-[1fr]" : "grid-rows-[0fr]",
-        )}
+        role="dialog"
+        aria-label={title}
+        data-workspace-search-drawer=""
+        style={mobileStart !== null ? ({ "--app-search-mobile-start": `${mobileStart}px` } as CSSProperties) : undefined}
+        className="app-search-panel bg-white pt-[var(--mobile-topbar-safe-top,0px)] text-foreground md:pt-0"
       >
-        <div className="min-h-0 overflow-hidden">
-          <div
-            className="app-search-panel-results overflow-y-auto px-2 pb-2.5 pt-1 md:px-1.5 md:pb-2.5"
-            style={{ maxHeight: resultsMaxHeight } as CSSProperties}
+        <div className="app-search-panel-field flex h-[var(--mobile-topbar-height,60px)] shrink-0 items-center gap-2 pl-[var(--app-search-mobile-start,var(--mobile-content-inset,20px))] pr-[calc(var(--mobile-content-inset,20px)-0.25rem)] md:h-[var(--app-band,52px)] md:gap-3 md:pl-4 md:pr-[var(--app-global-search-inset,1rem)]">
+          <SearchGlyph
+            className={cn(
+              "size-4 shrink-0 text-muted-foreground",
+              (Boolean(chips) || tightMobileField) && "hidden md:block",
+            )}
+          />
+          {chips}
+          <input
+            ref={inputRef}
+            type="text"
+            autoFocus
+            value={query}
+            onMouseDown={onInputMouseDown}
+            onChange={(event) => onQueryChange(event.target.value)}
+            onKeyDown={(event) => {
+              // A composing input method owns Enter, the arrows and Escape.
+              if (isImeKeyDown(event.nativeEvent)) return;
+              if (onInputKeyDown?.(event)) return;
+              if (event.key === "ArrowDown" && resultCount > 0) {
+                event.preventDefault();
+                onActiveIndexChange((activeIndex + 1) % resultCount);
+              } else if (event.key === "ArrowUp" && resultCount > 0) {
+                event.preventDefault();
+                onActiveIndexChange(activeIndex === 0 ? resultCount - 1 : activeIndex - 1);
+              } else if (event.key === "Enter") {
+                event.preventDefault();
+                onSubmit();
+              } else if (event.key === "Escape") {
+                event.preventDefault();
+                onCancel();
+              }
+            }}
+            data-workspace-search-input=""
+            placeholder={placeholder}
+            aria-label={title}
+            className={cn(
+              "app-search-panel-input flex-1",
+              chips ? (tightMobileField ? "min-w-[3.75rem] md:min-w-[5rem]" : "min-w-[5rem]") : "min-w-0",
+            )}
+          />
+          <button
+            type="button"
+            aria-label="Close search"
+            title="Close (Esc)"
+            onClick={onCancel}
+            className="app-search-panel-close flex size-8 shrink-0 items-center justify-center text-muted-foreground"
           >
-            {resultCount === 0 ? (
-              <div className="app-search-panel-empty px-[calc(var(--mobile-content-inset,20px)-0.5rem)] py-2.5 text-muted-foreground md:px-2.5">
-                {emptyLabel}
-              </div>
-            ) : children}
+            <X className="size-4" />
+          </button>
+        </div>
+        <div
+          className={cn(
+            "grid transition-[grid-template-rows] duration-200 ease-[cubic-bezier(0.32,0.72,0,1)] motion-reduce:transition-none",
+            revealed ? "grid-rows-[1fr]" : "grid-rows-[0fr]",
+          )}
+        >
+          <div className="min-h-0 overflow-hidden">
+            <div
+              className="app-search-panel-results overflow-y-auto overscroll-contain px-2 pb-2 pt-2 md:px-1.5 md:pb-2 md:pt-1"
+              style={{ maxHeight: resultsMaxHeight } as CSSProperties}
+            >
+              {resultCount === 0 ? (
+                <div className="app-search-panel-empty px-[calc(var(--mobile-content-inset,20px)-0.5rem)] py-2 text-muted-foreground md:px-2.5">
+                  {emptyLabel}
+                </div>
+              ) : children}
+            </div>
           </div>
         </div>
       </div>
+      {/* Soft whitespace fade from pure white into the paper below — no hairline or hard edge. */}
+      <div aria-hidden="true" className="pointer-events-none h-5 bg-gradient-to-b from-white to-transparent md:h-6" />
     </div>
   );
 }

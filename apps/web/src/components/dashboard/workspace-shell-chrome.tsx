@@ -565,6 +565,7 @@ export function TopWorkspaceBar({
   onOpenChannelDetails,
   onSelectSpace,
   onClosePageConversation,
+  searching = false,
   ghost,
   companion,
 }: {
@@ -597,6 +598,7 @@ export function TopWorkspaceBar({
   onShareChannel?: () => void | Promise<void>;
   onOpenChannelDetails?: () => void;
   onSelectSpace: (spaceId: string) => void;
+  searching?: boolean;
 }) {
   const [spaceMenuOpen, setSpaceMenuOpen] = useState(false);
   const [shareCopied, setShareCopied] = useState(false);
@@ -669,7 +671,7 @@ export function TopWorkspaceBar({
               aria-haspopup="dialog"
               aria-expanded={spaceMenuOpen}
               onClick={() => setSpaceMenuOpen(true)}
-              className="app-mobile-space-trigger flex h-11 w-full min-w-0 items-center gap-2.5 rounded-xl px-1 text-left active:bg-card/10"
+              className="app-mobile-space-trigger pointer-events-auto flex h-11 w-full min-w-0 items-center gap-2.5 rounded-xl px-1 text-left active:bg-card/10"
             >
               {!currentSpace && (
                 <span className="flex size-7 shrink-0 items-center justify-center rounded-md border border-border text-muted-foreground">
@@ -701,7 +703,7 @@ export function TopWorkspaceBar({
             />
           </>
         ) : (
-          <div className={cn("app-mobile-title min-w-0", showBack && "app-mobile-channel-heading")}>
+          <div className={cn("app-mobile-title pointer-events-auto min-w-0", showBack && "app-mobile-channel-heading")}>
             <p className="flex min-w-0 items-center gap-1.5 truncate text-sm font-black" title={mobileTitle}>
               {tabRoot && <Building className="app-mobile-space-glyph shrink-0" aria-hidden="true" />}
               <span className="app-mobile-bar-title min-w-0 truncate">{mobileTitle}</span>
@@ -729,7 +731,7 @@ export function TopWorkspaceBar({
         </button>
       )}
       {/* Empty on a plank, where it would only push the search glyph off the content line. */}
-      <div className="flex items-center gap-0.5 empty:hidden sm:col-start-3 sm:justify-self-end">
+      <div className={cn("flex items-center gap-0.5 empty:hidden sm:col-start-3 sm:justify-self-end", searching && "invisible pointer-events-none")}>
         {companion && <CompanionActions companion={companion} />}
         {conversationOpen && channel && onShareChannel && !companion && (
           <button
@@ -1457,7 +1459,7 @@ export function channelHasWorkInHand(channel: LiveChannel, events: readonly Obse
 
 function SignWithBack({ back, children }: { back: React.ReactNode; children: React.ReactNode }) {
   if (!back) return <>{children}</>;
-  return <div className="app-mobile-back-sign">{back}{children}</div>;
+  return <div className="app-mobile-back-sign pointer-events-auto">{back}{children}</div>;
 }
 
 export function SpaceAvatar({ space }: { space: SerializedSpace }) {
