@@ -451,12 +451,12 @@ export const WorkspaceSearchDialog = memo(function WorkspaceSearchDialog({
       : "font-medium text-muted-foreground hover:text-foreground",
   );
   const scopeBar = (
-    <div role="tablist" aria-label="Search scope" className="flex min-w-0 flex-wrap items-center gap-1">
+    <div role="radiogroup" aria-label="Search scope" className="flex min-w-0 flex-wrap items-center gap-1">
       {scopeChannel && (
         <button
           type="button"
-          role="tab"
-          aria-selected={channelScoped}
+          role="radio"
+          aria-checked={channelScoped}
           title={`#${scopeChannel.label}`}
           onClick={() => {
             setFilters((current) => ({ ...current, channel: scopeChannel }));
@@ -469,8 +469,8 @@ export const WorkspaceSearchDialog = memo(function WorkspaceSearchDialog({
       )}
       <button
         type="button"
-        role="tab"
-        aria-selected={!filters.channel}
+        role="radio"
+        aria-checked={!filters.channel}
         onClick={() => {
           setFilters((current) => ({ ...current, channel: undefined }));
           inputRef.current?.focus();

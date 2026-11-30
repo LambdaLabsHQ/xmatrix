@@ -67,14 +67,14 @@ test("⌘F inside a conversation scopes to it via below-input tabs, truncates lo
   await expect(dialog).toBeVisible();
   const field = page.locator(".app-search-panel-field");
   const input = dialog.locator("[data-workspace-search-input]");
-  const tabs = dialog.getByRole("tablist", { name: "Search scope" });
-  const channelTab = tabs.getByRole("tab", { name: `#${longChannel.name}` });
-  const allTab = tabs.getByRole("tab", { name: "All", exact: true });
+  const tabs = dialog.getByRole("radiogroup", { name: "Search scope" });
+  const channelTab = tabs.getByRole("radio", { name: `#${longChannel.name}` });
+  const allTab = tabs.getByRole("radio", { name: "All", exact: true });
 
   // No chips embedded inside the input row; scope lives on the tab row below it.
   await expect(field.locator(".app-search-chip")).toHaveCount(0);
-  await expect(channelTab).toHaveAttribute("aria-selected", "true");
-  await expect(allTab).toHaveAttribute("aria-selected", "false");
+  await expect(channelTab).toHaveAttribute("aria-checked", "true");
+  await expect(allTab).toHaveAttribute("aria-checked", "false");
   const [panelBox, fieldBox, inputBox, tabBox] = await Promise.all([
     dialog.boundingBox(),
     field.boundingBox(),
@@ -93,7 +93,7 @@ test("⌘F inside a conversation scopes to it via below-input tabs, truncates lo
 
   await input.evaluate((node: HTMLInputElement) => node.setSelectionRange(0, 0));
   await page.keyboard.press("Backspace");
-  await expect(allTab).toHaveAttribute("aria-selected", "true");
+  await expect(allTab).toHaveAttribute("aria-checked", "true");
   await expect(input).toHaveValue("deploy");
   await expect.poll(async () => (await fixtureRequests(page, "message-search"))
     .some((url) => searchParams(url).get("query") === "deploy" && !searchParams(url).has("channelId"))).toBe(true);
@@ -103,12 +103,12 @@ test("⌘F inside a conversation scopes to it via below-input tabs, truncates lo
   await page.keyboard.type(" in:release");
   await dialog.getByRole("button", { name: /#release-train/u }).click();
   await expect(field.locator(".app-search-chip")).toHaveCount(0);
-  await expect(tabs.getByRole("tab", { name: "#release-train" })).toHaveAttribute("aria-selected", "true");
+  await expect(tabs.getByRole("radio", { name: "#release-train" })).toHaveAttribute("aria-checked", "true");
   await expect(input).toHaveValue("deploy ");
 
   // Clicking All clears the channel scope and refocuses the input without losing the query.
   await allTab.click();
-  await expect(allTab).toHaveAttribute("aria-selected", "true");
+  await expect(allTab).toHaveAttribute("aria-checked", "true");
   await expect(input).toHaveValue("deploy ");
   await expect(input).toBeFocused();
 });
@@ -434,11 +434,11 @@ test.describe("on a phone", () => {
     await page.keyboard.type(" in:SEO");
     await panel.getByRole("button", { name: new RegExp(`#${longChannel.name}`, "u") }).click();
     const field = page.locator(".app-search-panel-field");
-    const tabs = panel.getByRole("tablist", { name: "Search scope" });
-    const channelTab = tabs.getByRole("tab", { name: `#${longChannel.name}` });
-    const allTab = tabs.getByRole("tab", { name: "All", exact: true });
+    const tabs = panel.getByRole("radiogroup", { name: "Search scope" });
+    const channelTab = tabs.getByRole("radio", { name: `#${longChannel.name}` });
+    const allTab = tabs.getByRole("radio", { name: "All", exact: true });
     await expect(field.locator(".app-search-chip")).toHaveCount(0);
-    await expect(channelTab).toHaveAttribute("aria-selected", "true");
+    await expect(channelTab).toHaveAttribute("aria-checked", "true");
     const [panelBox, tabBox, inputBox] = await Promise.all([
       panel.boundingBox(),
       channelTab.boundingBox(),
@@ -447,7 +447,7 @@ test.describe("on a phone", () => {
     expect(inputBox!.width).toBeGreaterThanOrEqual(180);
     expect(tabBox!.x + tabBox!.width).toBeLessThanOrEqual(panelBox!.x + panelBox!.width + 0.5);
     await allTab.click();
-    await expect(allTab).toHaveAttribute("aria-selected", "true");
+    await expect(allTab).toHaveAttribute("aria-checked", "true");
     await expect(panel.locator("[data-workspace-search-input]")).toHaveValue("deploy ");
   });
 
@@ -474,8 +474,8 @@ test.describe("on a phone", () => {
     // Scoped to release-train: messages from other channels are excluded.
     await expect(panel.getByText("deploy the hub (1)")).toHaveCount(0);
 
-    const tabs = panel.getByRole("tablist", { name: "Search scope" });
-    await expect(tabs.getByRole("tab", { name: "#release-train" })).toHaveAttribute("aria-selected", "true");
+    const tabs = panel.getByRole("radiogroup", { name: "Search scope" });
+    await expect(tabs.getByRole("radio", { name: "#release-train" })).toHaveAttribute("aria-checked", "true");
     await expect(page.locator(".app-search-panel-field .app-search-chip")).toHaveCount(0);
 
     const [signAfter, fieldBox, inputBox, panelBg, messageBg] = await Promise.all([
@@ -500,7 +500,7 @@ test.describe("on a phone", () => {
     })).toBe(true);
 
     // Switching to All includes messages from other channels.
-    await tabs.getByRole("tab", { name: "All", exact: true }).click();
+    await tabs.getByRole("radio", { name: "All", exact: true }).click();
     await expect(panel.getByText("deploy the hub (1)")).toBeVisible();
     await expect(panel.getByText("deploy the hub (2)")).toBeVisible();
   });
