@@ -205,6 +205,8 @@ export function useWorkspaceShellActions(s: WorkspaceShellState) {
     settleMessageJump,
     armMessageJumpHighlight,
     queueMessageJump,
+    beginMessageJumpSeek,
+    finishMessageJumpSeek,
     setChannels,
     setSpaces,
     setProjects,
@@ -677,10 +679,8 @@ export function useWorkspaceShellActions(s: WorkspaceShellState) {
           typeof evidenceSequence === "number" &&
           evidenceSequence > 0 &&
           (earliestLoaded === undefined || evidenceSequence < earliestLoaded);
-        const seekInFlight =
-          s.messageJumpSeekInFlightRef.current === pendingJumpForChannel.requestId;
-        const seekAlreadyTried =
-          s.messageJumpSeekAttemptedRef.current === pendingJumpForChannel.requestId;
+        const seekInFlight = pendingJumpForChannel.seekState === "in_flight";
+        const seekAlreadyTried = pendingJumpForChannel.seekState === "attempted";
         if (canSeekBySequence && !seekAlreadyTried && !seekInFlight) {
           handleTimelineSeekForJump(
             pendingJumpForChannel.channelId,
@@ -774,7 +774,7 @@ export function useWorkspaceShellActions(s: WorkspaceShellState) {
     s.selectedChannelId,
     settleTimelineBottom,
     timeline,
-    timeline.length, s.messagesEndRef, s.pendingMessageJumpRef, setBrowserHash, s.previousTimelineLengthRef, s.messageJumpSeekAttemptedRef, s.pendingChannelScrollRef, s.lastTimelineScrollTargetRef, s.timelinePinnedToBottomRef, s.messageJumpSeekInFlightRef, s.timelineScrollRef, s.historyRefreshInFlightRef, s.timelineBottomStickUntilRef, s.timelineScrollTopRef,
+    timeline.length, s.messagesEndRef, s.pendingMessageJumpRef, setBrowserHash, s.previousTimelineLengthRef, s.pendingChannelScrollRef, s.lastTimelineScrollTargetRef, s.timelinePinnedToBottomRef, s.timelineScrollRef, s.historyRefreshInFlightRef, s.timelineBottomStickUntilRef, s.timelineScrollTopRef,
   ]);
 
   useEffect(() => {
@@ -2332,12 +2332,7 @@ export function useWorkspaceShellActions(s: WorkspaceShellState) {
     sequence: number,
     requestId: number,
   ) {
-    if (
-      !s.token ||
-      !s.selectedChannel ||
-      s.selectedChannel.id !== channelId ||
-      s.messageJumpSeekInFlightRef.current === requestId
-    ) {
+    if (!s.token || !s.selectedChannel || s.selectedChannel.id !== channelId) {
       return;
     }
     const pendingJump = s.pendingMessageJumpRef.current;
@@ -2350,8 +2345,10 @@ export function useWorkspaceShellActions(s: WorkspaceShellState) {
       return;
     }
 
-    s.messageJumpSeekInFlightRef.current = requestId;
+    const seekSignal = beginMessageJumpSeek(requestId);
+    if (!seekSignal) return;
     const readStillCurrent = (): boolean =>
+      !seekSignal.aborted &&
       s.selectedChannelIdRef.current === channelId &&
       s.pendingMessageJumpRef.current?.requestId === requestId;
 
@@ -2360,6 +2357,7 @@ export function useWorkspaceShellActions(s: WorkspaceShellState) {
       const seekPage = await fetchChannelHistory(s.token, channelId, {
         limit: OLDER_HISTORY_LIMIT,
         beforeSequence: sequence + 1,
+        signal: seekSignal,
       });
       const seekMessages = seekPage.messages;
       const nextHasOlderMessages = seekPage.hasMore;
@@ -2380,16 +2378,9 @@ export function useWorkspaceShellActions(s: WorkspaceShellState) {
       // Force the jump layout effect to re-run after the seek page lands.
       bumpMessageJumpRevision();
     } catch {
-      // Leave the jump armed; the layout effect may still page older or wait.
+      // Leave the jump armed (unless aborted by leaving channel); layout effect may page older or wait.
     } finally {
-      if (s.messageJumpSeekInFlightRef.current === requestId) {
-        s.messageJumpSeekInFlightRef.current = 0;
-      }
-      // One seek attempt per jump request — empty or failed seeks fall back to
-      // older pagination / abandon instead of looping forever.
-      if (s.pendingMessageJumpRef.current?.requestId === requestId) {
-        s.messageJumpSeekAttemptedRef.current = requestId;
-      }
+      finishMessageJumpSeek(requestId);
     }
   }
 

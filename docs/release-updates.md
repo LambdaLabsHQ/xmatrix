@@ -1,5 +1,11 @@
 # Release Updates
 
+## Unreleased: model message jump as pure immutable state bound to RAII Scope and cancel on channel leave
+
+- `use-message-jump.ts`, `use-workspace-shell-state.ts`, `use-workspace-shell-actions.ts`: folded `seekState` and `settleFrames` onto `MessageJumpIntent` with pure transitions (`armJump`, `reconcileJumpForChannel`, `beginJumpSeek`, `finishJumpSeek`, `stepJumpSettle`), removing `messageJumpSeekInFlightRef`, `messageJumpSeekAttemptedRef`, `highlightedMessageTimerRef`, and `messageJumpSettleRef` manual timer/rAF cleanup in favor of RAII `Scope`.
+- Fixed the desktop channel-switch scroll hijack bug where an unlanded jump in channel A survived `A → B → A` (because `selectedChannelId` never became `null`): leaving a channel now reconciles the jump immediately, aborts any in-flight sequence seek via `AbortSignal`, clears the settle rAF/highlight timer, and clears the stale `#message:` hash.
+- Web only; no schema migration. Recovery is a CI-validated beta reverting this change.
+
 ## Unreleased: an Agent's `/` commands, `/model` and `/effort` complete in the composer again
 
 Since the composer read its Channel through `useChannelForComposer` (#2262), each Instance there kept only its identity fields, so the commands, parameters, models, effort and capabilities it advertises were gone and `@agent /…` completion offered nothing beyond the built-ins. The composer now keeps everything an Instance advertises and drops only what moves while it works (activity, intent, files and the heartbeat), so streaming work still does not re-render the editor.
