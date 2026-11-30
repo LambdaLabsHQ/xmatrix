@@ -1,5 +1,11 @@
 # Release Updates
 
+## Unreleased: model message jump as pure immutable state bound to RAII Scope and cancel on channel leave
+
+- `use-message-jump.ts`, `use-workspace-shell-state.ts`, `use-workspace-shell-actions.ts`: folded `seekState` and `settleFrames` onto `MessageJumpIntent` with pure transitions (`armJump`, `reconcileJumpForChannel`, `beginJumpSeek`, `finishJumpSeek`, `stepJumpSettle`), removing `messageJumpSeekInFlightRef`, `messageJumpSeekAttemptedRef`, `highlightedMessageTimerRef`, and `messageJumpSettleRef` manual timer/rAF cleanup in favor of RAII `Scope`.
+- Fixed the desktop channel-switch scroll hijack bug where an unlanded jump in channel A survived `A → B → A` (because `selectedChannelId` never became `null`): leaving a channel now reconciles the jump immediately, aborts any in-flight sequence seek via `AbortSignal`, clears the settle rAF/highlight timer, and clears the stale `#message:` hash.
+- Web only; no schema migration. Recovery is a CI-validated beta reverting this change.
+
 ## Unreleased: derive two-factor, upgrade-required, harness sign-in, and composer completion UI state directly from source data
 
 - `two-factor-settings.tsx`: removed mirrored `stage`, `askPassword`, and `error` `useState` copies; setup QR, backup codes, password prompt, and error messages are derived directly from the four `useMutation` instances (`start`, `confirm`, `turnOff`, `newCodes`).

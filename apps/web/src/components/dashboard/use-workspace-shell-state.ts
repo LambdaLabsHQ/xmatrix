@@ -431,23 +431,6 @@ export function useWorkspaceShellState({ children }: { children?: React.ReactNod
 
   const [browserHash, setBrowserHash] = useState("");
 
-  /* The jump intent state machine lives in its own module: arm, reach, land,
-     consume. It only needs the scroll container and the hash setter; it never
-     reaches into channel or history authority. */
-  const {
-    pendingMessageJumpRef,
-    messageJumpSeekInFlightRef,
-    messageJumpSeekAttemptedRef,
-    messageJumpRevision,
-    bumpMessageJumpRevision,
-    highlightedMessageId,
-    armMessageJumpHighlight,
-    queueMessageJump,
-    timelineJumpRef,
-    landMessageJump,
-    settleMessageJump,
-  } = useMessageJump({ timelineScrollRef, setBrowserHash });
-
   const [realtimeChannels] = useState(() => createRealtimeChannels(mobileListFixture?.channels ?? []));
   const channels = useSyncExternalStore(
     realtimeChannels.subscribeCatalog,
@@ -501,6 +484,20 @@ export function useWorkspaceShellState({ children }: { children?: React.ReactNod
   const [channelReadCountsBaselineReady, setChannelReadCountsBaselineReady] = useState(Boolean(mobileListFixture));
 
   const [selectedChannelId, setSelectedChannelId] = useState<string | null>(null);
+
+  const {
+    pendingMessageJumpRef,
+    messageJumpRevision,
+    bumpMessageJumpRevision,
+    highlightedMessageId,
+    armMessageJumpHighlight,
+    queueMessageJump,
+    beginMessageJumpSeek,
+    finishMessageJumpSeek,
+    timelineJumpRef,
+    landMessageJump,
+    settleMessageJump,
+  } = useMessageJump({ selectedChannelId, timelineScrollRef, setBrowserHash });
 
   /** The page open in the Pages view; a shared page link names it with `?page=`. */
   const [selectedPageId, setSelectedPageId] = useState<string | null>(() => pagesViewSelection(currentBrowserLocation()).pageId);
@@ -1448,15 +1445,12 @@ export function useWorkspaceShellState({ children }: { children?: React.ReactNod
     timelineBottomStickCleanupRef.current?.();
     if (!selectedChannelId) {
       pendingChannelScrollRef.current = null;
-      // Drop in-app evidence jumps when the conversation is closed so a later
-      // open of the same channel is not stolen by a stale follow-up target.
-      pendingMessageJumpRef.current = null;
       return;
     }
 
     queueChannelTimelineScroll(selectedChannelId);
     previousTimelineLengthRef.current = 0;
-  }, [queueChannelTimelineScroll, selectedChannelId, pendingMessageJumpRef]);
+  }, [queueChannelTimelineScroll, selectedChannelId]);
 
   useEffect(() => () => timelineBottomStickCleanupRef.current?.(), []);
 
@@ -3246,10 +3240,10 @@ export function useWorkspaceShellState({ children }: { children?: React.ReactNod
     lastTimelineScrollTargetRef,
     pendingChannelScrollRef,
     pendingMessageJumpRef,
-    messageJumpSeekInFlightRef,
-    messageJumpSeekAttemptedRef,
     messageJumpRevision,
     bumpMessageJumpRevision,
+    beginMessageJumpSeek,
+    finishMessageJumpSeek,
     desktopCliSessionSyncTokenRef,
     composerDraftAtom,
     view,
