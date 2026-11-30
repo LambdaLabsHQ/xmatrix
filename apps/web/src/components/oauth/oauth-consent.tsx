@@ -1,6 +1,7 @@
 "use client";
 
 import { useEffect, useState } from "react";
+import { useMutation } from "@tanstack/react-query";
 import { Button } from "@/components/ui/button";
 import { useAuth } from "@/lib/auth-context";
 import { answerOAuthConsent, readOAuthClient, type OAuthClientSummary } from "@/lib/auth-client";
@@ -26,8 +27,7 @@ export function OAuthConsent() {
   const [query, setQuery] = useState<URLSearchParams | null>(null);
   useEffect(() => setQuery(new URLSearchParams(window.location.search)), []);
   const [client, setClient] = useState<OAuthClientSummary | null>(null);
-  const [pending, setPending] = useState(false);
-  const [error, setError] = useState("");
+  const [readError, setError] = useState("");
   const clientId = query?.get("client_id") ?? "";
   const returnHost = (() => { try { return new URL(query?.get("redirect_uri") ?? "").host; } catch { return ""; } })();
   const requested = new Set((query?.get("scope") ?? "").split(" "));
@@ -45,16 +45,17 @@ export function OAuthConsent() {
     return () => { current = false; };
   }, [clientId, user]);
 
-  async function answer(accept: boolean) {
-    if (!query || (accept && (!client || !returnHost))) return;
-    setPending(true);
-    setError("");
-    try {
-      window.location.assign(await answerOAuthConsent(accept, query));
-    } catch (reason) {
-      setError(userErrorMessage(reason, "Couldn't answer the app's request") ?? "");
-      setPending(false);
-    }
+  // The answer is one request: whether it is on its way and how it failed are read from it. Once answered the
+  // page is leaving, so the buttons stay off. A failed read of the request is a note of its own.
+  const answering = useMutation({
+    mutationFn: async ({ accept, asked }: { accept: boolean; asked: URLSearchParams }) =>
+      window.location.assign(await answerOAuthConsent(accept, asked)),
+  });
+  const pending = answering.isPending || answering.isSuccess;
+  const error = answering.error ? userErrorMessage(answering.error, "Couldn't answer the app's request") ?? "" : readError;
+  function answer(accept: boolean) {
+    if (!query || pending || (accept && (!client || !returnHost))) return;
+    answering.mutate({ accept, asked: query });
   }
 
   const appName = client?.name ?? "An app";
@@ -73,8 +74,8 @@ export function OAuthConsent() {
         {returnHost ? <p className="text-sm">Access will be returned to <strong className="break-all"><bdi>{returnHost}</bdi></strong>.</p>
           : <p role="alert" className="text-sm text-destructive">The return address is missing or invalid. Start again from the app.</p>}
         <div className="flex gap-3">
-          <Button disabled={pending || !client || !returnHost} onClick={() => void answer(true)}>Allow</Button>
-          <Button variant="outline" disabled={pending} onClick={() => void answer(false)}>Deny</Button>
+          <Button disabled={pending || !client || !returnHost} onClick={() => answer(true)}>Allow</Button>
+          <Button variant="outline" disabled={pending} onClick={() => answer(false)}>Deny</Button>
         </div>
       </>}
     {error ? <p role="alert" className="text-sm text-destructive">{error}</p> : null}
