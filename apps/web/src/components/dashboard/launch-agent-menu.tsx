@@ -10,7 +10,7 @@ import { avatarImageSrc } from "./identity-avatar";
 import { useAnchoredMenuDismiss } from "./use-overlay-dismiss";
 
 /** The face of the harness the option starts (protocol faces.ts); blank for one with no mark. */
-export function OptionMark({ option }: { option: InteractionLaunchOption }) {
+function OptionMark({ option }: { option: InteractionLaunchOption }) {
   const icon = avatarImageSrc(useFace({ kind: "agent", name: option.displayName, harness: option.harness }).imageUrl);
   return icon
     // eslint-disable-next-line @next/next/no-img-element -- a small harness preset icon, as on summon chips.

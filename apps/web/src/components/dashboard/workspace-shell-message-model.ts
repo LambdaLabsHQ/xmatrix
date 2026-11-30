@@ -29,6 +29,7 @@ import type {
 } from "react";
 import { UserFacingProblem } from "../../lib/user-facing-error";
 import type { CommandNotice } from "./command-notices";
+import type { SentLaunchDecision } from "./sent-launch-decision";
 import type { SentUpload } from "./sent-upload";
 
 export type ComposerSendSnapshot = {
@@ -40,6 +41,8 @@ export type ComposerSendSnapshot = {
   invocationSelections?: AgentInvocationSelections;
   /** False when the author explicitly declined auto-start in the composer. */
   launch?: boolean;
+  /** In-flight Jev decision handed over from the composer when Send was pressed before it settled. */
+  pendingLaunch?: SentLaunchDecision;
   attachments: ChannelAttachment[];
   /** Files still uploading when Send was pressed; the message is appended once they land. */
   uploads?: SentUpload[];
@@ -294,6 +297,8 @@ export type TimelineItem = {
   sendError?: string;
   /** Files of a pending row still uploading, drawn with their progress. */
   uploads?: SentUpload[];
+  /** In-flight Jev launch decision handed over from the composer to this pending row. */
+  pendingLaunch?: SentLaunchDecision;
   clientMessageId?: string;
 };
 
