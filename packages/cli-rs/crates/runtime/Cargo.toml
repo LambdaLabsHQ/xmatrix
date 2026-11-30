@@ -18,7 +18,7 @@ keyring = { workspace = true, features = ["v1"] }
 libc = { workspace = true }
 open = { workspace = true }
 portable-pty = { workspace = true }
-reqwest = { workspace = true, features = ["json", "rustls-no-provider"] }
+reqwest = { workspace = true, features = ["json", "rustls-no-provider", "system-proxy"] }
 regex = { workspace = true }
 rustls = { workspace = true, features = ["ring", "std", "tls12"] }
 serde = { workspace = true, features = ["derive"] }

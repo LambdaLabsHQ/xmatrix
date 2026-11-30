@@ -1721,13 +1721,14 @@ fn machine_resource_signature(sample: &serde_json::Value) -> Vec<u64> {
         percent("swapFreeBytes", "swapTotalBytes") / 10,
         percent("diskAvailableBytes", "diskTotalBytes"),
         load,
-        // Gaining or losing a host ability is always a material change.
+        // Gaining or losing a host ability or initial network sample is material.
         sample
             .get("hostCapabilities")
             .and_then(serde_json::Value::as_array)
             .map_or(0, |capabilities| {
                 capabilities.iter().any(|value| value == "github") as u64
             }),
+        sample.get("network").is_some() as u64,
     ]
 }
 
