@@ -7,7 +7,7 @@ export type ComposerAgentBinding = AgentInvocationSelection & { label?: string }
 /** A picked channel or page shown by name in the draft; the message carries `reference` in its place. */
 export type ComposerReferenceBinding = { start: number; end: number; text: string; reference: string };
 export type ComposerInvocationBinding = ComposerAgentBinding | ComposerReferenceBinding;
-export type ComposerInvocationDraft = { body: string; bindings: ComposerInvocationBinding[] };
+export type ComposerInvocationDraft = { readonly body: string; readonly bindings: readonly ComposerInvocationBinding[] };
 
 export function isAgentBinding(binding: ComposerInvocationBinding): binding is ComposerAgentBinding {
   return "target" in binding;
@@ -19,7 +19,7 @@ export function isAgentBinding(binding: ComposerInvocationBinding): binding is C
 export function updateComposerInvocationDraft(previous: ComposerInvocationDraft | undefined,
   body: string): ComposerInvocationDraft {
   if (!previous || !body) return { body, bindings: [] };
-  if (previous.body === body) return { body, bindings: operationalBindings(body, structuredClone(previous.bindings)) };
+  if (previous.body === body) return { body, bindings: operationalBindings(body, previous.bindings.map((binding) => structuredClone(binding))) };
   const before = previous.body;
   let start = 0, end = before.length, nextEnd = body.length;
   while (start < end && start < nextEnd && before[start] === body[start]) start++;

@@ -1,6 +1,7 @@
 "use client";
 
 import { useCallback, useEffect, useState, type ReactNode } from "react";
+import { useMutation } from "@tanstack/react-query";
 import { WEB_PROXY_ROUTES } from "@xmatrix/protocol";
 import { Link2 } from "lucide-react";
 import { SearchGlyph } from "@/components/ui/search-glyph";
@@ -44,8 +45,7 @@ export function GitHubInstallationAccounts({ spaceId, token, hideWhenEmpty = fal
 }) {
   const [grant, setGrant] = useState<string | undefined>(undefined);
   const [installations, setInstallations] = useState<GitHubInstallations | null>(null);
-  const [busyId, setBusyId] = useState<string | null>(null);
-  const [error, setError] = useState<string | null>(null);
+  const [loadError, setError] = useState<string | null>(null);
   const url = WEB_PROXY_ROUTES.space_app_connection_github_installations(spaceId);
 
   const load = useCallback(async (currentGrant: string | undefined) => {
@@ -68,17 +68,19 @@ export function GitHubInstallationAccounts({ spaceId, token, hideWhenEmpty = fal
     void load(current);
   }, [load]);
 
-  async function change(installationId: string, request: () => Promise<unknown>) {
-    setBusyId(installationId);
-    setError(null);
-    try {
-      await request();
+  // Linking or unlinking is one request, one account at a time: which account it is for, whether it is on its
+  // way and how it failed are read from it. A failed read of the list is a note of its own.
+  const changing = useMutation({
+    mutationFn: async (asked: { installationId: string; request: () => Promise<unknown> }) => {
+      await asked.request();
       await Promise.all([load(grant), onChanged()]);
-    } catch (caught) {
-      setError(userErrorMessage(caught, "Couldn't change the GitHub account"));
-    } finally {
-      setBusyId(null);
-    }
+    },
+  });
+  const busyId = changing.isPending ? changing.variables.installationId : null;
+  const error = changing.error ? userErrorMessage(changing.error, "Couldn't change the GitHub account") : loadError;
+  function change(installationId: string, request: () => Promise<unknown>) {
+    setError(null);
+    changing.mutate({ installationId, request });
   }
 
   const link = (installationId: string) => change(installationId, () =>
