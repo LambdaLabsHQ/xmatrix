@@ -4,6 +4,7 @@ import { useQueryClient } from "@tanstack/react-query";
 import { appViewSelectionQuery, browserPageMetadata, decodeChannelSnapshot, discussionHead, isAppSelectionView, presenceInstanceId, type SerializedChannel } from "@xmatrix/protocol";
 
 import { pageShellActions } from "./page-shell-actions";
+import { applyComposerLaunchToSend } from "./composer-launch-preview";
 import { invocationSelectionsEnvelope, prependQuotePreservingInvocations } from "./composer-invocation-bindings";
 import { useDesktopFullScreen } from "@/lib/desktop/use-desktop-full-screen";
 import { reportDesktopDaemonFailure } from "@/lib/desktop-daemon-failure-report";
@@ -2093,6 +2094,7 @@ export function useWorkspaceShellActions(s: WorkspaceShellState) {
       uploads: snapshot.uploads,
       invocationSelections: snapshot.invocationSelections,
       ...(snapshot.launch === false ? { launch: false } : {}),
+      ...(snapshot.pendingLaunch ? { pendingLaunch: snapshot.pendingLaunch } : {}),
       appMentions: parseAppMentions(snapshot.body, APP_CONNECTORS),
     }, undefined, options);
   }
@@ -2766,6 +2768,7 @@ export function useWorkspaceShellActions(s: WorkspaceShellState) {
       ? (composerSnapshot?.attachments ?? [...currentDraft.attachments])
       : [];
     const uploads = fromComposer ? composerSnapshot?.uploads : undefined;
+    const pendingLaunch = fromComposer ? composerSnapshot?.pendingLaunch : undefined;
     const replySnapshot = fromComposer && s.historyRenderAuthorized
       ? currentDraft.replyTarget
       : null;
@@ -2811,6 +2814,7 @@ export function useWorkspaceShellActions(s: WorkspaceShellState) {
     await deliverOutgoingMessage(channel, {
       body, invocationSelections,
       ...(fromComposer && composerSnapshot?.launch === false ? { launch: false } : {}),
+      ...(pendingLaunch ? { pendingLaunch } : {}),
       attachments, uploads, replyToMessageId, replyTo, appMentions,
     }, fromComposer ? rawComposerBody : undefined);
   }
@@ -2818,8 +2822,8 @@ export function useWorkspaceShellActions(s: WorkspaceShellState) {
   /** Shows the message as pending in its channel at once, then appends it. */
   async function deliverOutgoingMessage(
     channel: ChannelSnapshot,
-    { body, invocationSelections, launch, attachments, uploads, replyToMessageId, replyTo, appMentions }:
-      Pick<OutgoingMessage, "body" | "invocationSelections" | "launch" | "attachments" | "uploads" | "replyToMessageId" | "replyTo" | "appMentions">,
+    { body, invocationSelections, launch, pendingLaunch, attachments, uploads, replyToMessageId, replyTo, appMentions }:
+      Pick<OutgoingMessage, "body" | "invocationSelections" | "launch" | "pendingLaunch" | "attachments" | "uploads" | "replyToMessageId" | "replyTo" | "appMentions">,
     rawComposerBody?: string,
     options?: { clientMessageId?: string },
   ): Promise<string | null> {
@@ -2844,6 +2848,7 @@ export function useWorkspaceShellActions(s: WorkspaceShellState) {
       body,
       invocationSelections,
       ...(launch === false ? { launch: false } : {}),
+      ...(pendingLaunch ? { pendingLaunch } : {}),
       attachments,
       ...(uploads?.length ? { uploads } : {}),
       replyToMessageId,
@@ -2858,7 +2863,7 @@ export function useWorkspaceShellActions(s: WorkspaceShellState) {
       sentAt,
       attachments,
     });
-    if (isExtensionCompanion() && attachments.length === 0 && !uploads?.length) {
+    if (isExtensionCompanion() && attachments.length === 0 && !uploads?.length && !pendingLaunch) {
       const pendingCreate = pendingEmbedChannelCreateRef.current.get(channelId);
       announceEmbedOutboxRegister({
         clientMessageId,
@@ -2885,22 +2890,59 @@ export function useWorkspaceShellActions(s: WorkspaceShellState) {
    * Answers the stored message's id, or null when the row stayed unsent or unconfirmed.
    */
   async function attemptOutgoingSend(token: string, channel: ChannelSnapshot, outgoing: OutgoingMessage): Promise<string | null> {
-    const { clientMessageId, body, invocationSelections, launch, replyToMessageId, appMentions, sentAt, uploads, metadata } = outgoing;
-    let { attachments } = outgoing;
+    const { clientMessageId, replyToMessageId, sentAt, uploads, pendingLaunch, metadata } = outgoing;
+    let { body, invocationSelections, launch, attachments, appMentions } = outgoing;
     const channelId = channel.id;
     try {
-      // A conversation still being created takes the message once it exists.
-      await s.channelCreationsRef.current.get(channelId);
+      // Channel creation, in-flight uploads, and a handed-over composer Jev
+      // decision all finish in parallel so Send never waits sequentially.
+      const [, settledAttachments, settledLaunch] = await Promise.all([
+        s.channelCreationsRef.current.get(channelId),
+        uploads?.length ? settleSentUploads(attachments, uploads) : Promise.resolve(attachments),
+        pendingLaunch ? pendingLaunch.result() : Promise.resolve(null),
+      ]);
+      if (!s.outgoingMessagesRef.current.some((item) => item.clientMessageId === clientMessageId)) return null;
+      let changedOutgoing = false;
       if (uploads?.length) {
-        // Nobody reads the words without the files they were sent with.
-        attachments = await settleSentUploads(attachments, uploads);
-        if (!s.outgoingMessagesRef.current.some((item) => item.clientMessageId === clientMessageId)) return null;
+        attachments = settledAttachments;
         // The row now holds the files as the message will, and a resend reuses them.
         for (const upload of uploads) upload.release();
         s.outboundPreviewByClientIdRef.current.set(clientMessageId, { sentAt, attachments });
-        const landed = attachments;
+        changedOutgoing = true;
+      }
+      if (pendingLaunch && settledLaunch) {
+        const applied = applyComposerLaunchToSend({
+          body,
+          intent: pendingLaunch.intent,
+          preview: settledLaunch.preview,
+          overrides: settledLaunch.overrides,
+          registrations: pendingLaunch.registrations,
+        });
+        body = applied.body;
+        if (applied.launch === false) launch = false;
+        if (applied.rewritten) invocationSelections = undefined;
+        appMentions = parseAppMentions(body, APP_CONNECTORS);
+        changedOutgoing = true;
+      }
+      if (changedOutgoing) {
+        const nextAttachments = attachments;
+        const nextBody = body;
+        const nextLaunch = launch;
+        const nextSelections = invocationSelections;
+        const nextAppMentions = appMentions;
         setOutgoingMessages((current) => current.map((item) =>
-          item.clientMessageId === clientMessageId ? { ...item, attachments: landed, uploads: undefined } : item));
+          item.clientMessageId === clientMessageId
+            ? {
+              ...item,
+              body: nextBody,
+              invocationSelections: nextSelections,
+              ...(nextLaunch === false ? { launch: false } : {}),
+              attachments: nextAttachments,
+              appMentions: nextAppMentions,
+              uploads: undefined,
+              pendingLaunch: undefined,
+            }
+            : item));
       }
       const payload = await appendChannelMessageWithAttachments({
         token,
@@ -3023,6 +3065,7 @@ export function useWorkspaceShellActions(s: WorkspaceShellState) {
     const outgoing = s.outgoingMessagesRef.current.find((item) => item.clientMessageId === message.clientMessageId);
     if (!outgoing || outgoing.status === "pending") return;
     if (action === "discard") {
+      outgoing.pendingLaunch?.cancel();
       for (const upload of outgoing.uploads ?? []) {
         upload.cancel();
         upload.release();
