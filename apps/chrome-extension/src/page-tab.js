@@ -16,6 +16,22 @@ export function pageKey(href) {
   }
 }
 
+function hostOf(href) {
+  try {
+    return new URL(href).host;
+  } catch {
+    return "";
+  }
+}
+
+function originOf(href) {
+  try {
+    return new URL(href).origin;
+  } catch {
+    return "";
+  }
+}
+
 /** Only xMatrix's own Web app origins may ask the extension to switch back to a tab. */
 export function isTrustedWebAppOrigin(origin, { allowLocalhost = false } = {}) {
   if (typeof origin !== "string" || !origin) return false;
@@ -186,20 +202,7 @@ export async function pruneClosedTabThreads(chromeApi) {
 export async function findConversationTab(chromeApi, channelId) {
   if (typeof channelId !== "string" || !channelId) return { tab: null, hasBinding: false };
   const storedLocal = chromeApi.storage?.local?.get ? await chromeApi.storage.local.get(null).catch(() => ({})) : {};
-  const liveBound = [];
-  let hasBinding = false;
-  let fallbackPage = "";
-  for (const [key, thread] of Object.entries(storedLocal ?? {})) {
-    if (!key.startsWith("askThread:") || thread?.channelId !== channelId) continue;
-    hasBinding = true;
-    const tabId = Number(key.slice("askThread:".length));
-    const tab = Number.isInteger(tabId) ? await chromeApi.tabs.get(tabId).catch(() => null) : null;
-    if (tab?.id !== undefined && capturableUrl(tab.url ?? "")) {
-      liveBound.push(tab);
-    } else if (!fallbackPage && thread.page) {
-      fallbackPage = thread.page;
-    }
-  }
+  const { tabs: liveBound, hasBinding, fallbackPage } = await boundTabs(chromeApi, storedLocal, channelId);
   if (liveBound.length > 0) {
     return { tab: liveBound.find((tab) => tab.active) ?? liveBound[0], hasBinding: true };
   }
@@ -215,6 +218,80 @@ export async function findConversationTab(chromeApi, channelId) {
   const open = await findTabForPage(chromeApi, href).catch(() => null);
   return { tab: open, hasBinding: true };
 }
+
+/** The open web tabs whose `askThread:<tabId>` names `channelId`, and whether any tab (open or not) names it. */
+async function boundTabs(chromeApi, storedLocal, channelId) {
+  const tabs = [];
+  let hasBinding = false;
+  let fallbackPage = "";
+  for (const [key, thread] of Object.entries(storedLocal ?? {})) {
+    if (!key.startsWith("askThread:") || thread?.channelId !== channelId) continue;
+    hasBinding = true;
+    const tabId = Number(key.slice("askThread:".length));
+    const tab = Number.isInteger(tabId) ? await chromeApi.tabs.get(tabId).catch(() => null) : null;
+    if (tab?.id !== undefined && capturableUrl(tab.url ?? "")) {
+      tabs.push(tab);
+    } else if (!fallbackPage && thread.page) {
+      fallbackPage = thread.page;
+    }
+  }
+  return { tabs, hasBinding, fallbackPage };
+}
+
+/**
+ * Every open web tab the person joined to `channelId` (several tabs may serve one conversation:
+ * comparing two pricing pages, checking a claim against its source). These are the pages an Agent
+ * of that conversation may read with no further prompt; a tab that never joined is not among them.
+ */
+export async function conversationTabs(chromeApi, channelId) {
+  if (typeof channelId !== "string" || !channelId) return [];
+  const storedLocal = chromeApi.storage?.local?.get ? await chromeApi.storage.local.get(null).catch(() => ({})) : {};
+  return (await boundTabs(chromeApi, storedLocal, channelId)).tabs;
+}
+
+/**
+ * The conversations a tab with none of its own may continue instead of starting a new one: those
+ * other open tabs are in, in the Space the question would be asked in, each once, at most
+ * `MAX_CONTINUABLE`. A task is alive while its tab is open; no timer decides it. First the one
+ * `inherited`, when this tab was opened by a link on that tab's page (most likely the same task, as
+ * a link followed in place already is): Chrome names the opener, and `cameFrom` (the origin the page
+ * was come to from) tells a followed link from a tab the person merely opened while that one was in
+ * front. Then by the tab the person looked at last.
+ */
+export async function continuableThreads(chromeApi, tab, spaceId, { cameFrom = "" } = {}) {
+  if (!Number.isInteger(tab?.id) || typeof spaceId !== "string" || !spaceId) return [];
+  const storedLocal = chromeApi.storage?.local?.get ? await chromeApi.storage.local.get(null).catch(() => ({})) : {};
+  if (storedLocal?.[`askThread:${tab.id}`]?.channelId) return [];
+  const candidates = [];
+  for (const [key, thread] of Object.entries(storedLocal ?? {})) {
+    if (!key.startsWith("askThread:") || !thread?.channelId || thread.spaceId !== spaceId) continue;
+    const otherId = Number(key.slice("askThread:".length));
+    const other = Number.isInteger(otherId) ? await chromeApi.tabs.get(otherId).catch(() => null) : null;
+    if (other?.id === undefined) continue;
+    const inherited = other.id === tab.openerTabId && Boolean(cameFrom)
+      && originOf(other.url || thread.page) === cameFrom;
+    candidates.push({ thread, inherited, seen: Number(other.lastAccessed) || 0,
+      page: { title: String(other.title ?? "").slice(0, 300), host: hostOf(other.url || thread.page) } });
+  }
+  candidates.sort((a, b) => Number(b.inherited) - Number(a.inherited) || b.seen - a.seen);
+  const offered = [];
+  for (const { thread, inherited, page } of candidates) {
+    if (offered.some((item) => item.channelId === thread.channelId)) continue;
+    offered.push({
+      spaceId: thread.spaceId,
+      channelId: thread.channelId,
+      title: String(thread.title ?? "").slice(0, 300),
+      snapshot: thread.snapshot ?? null,
+      inherited,
+      // The page its tab shows: what tells one open conversation from another at a glance.
+      page,
+    });
+    if (offered.length === MAX_CONTINUABLE) break;
+  }
+  return offered;
+}
+
+const MAX_CONTINUABLE = 3;
 
 /**
  * Privacy-bounded tab selection for `xmatrix browse` (`current` / `conversation`):
