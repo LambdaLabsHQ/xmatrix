@@ -51,3 +51,15 @@ test("the registry keeps the newest noted revision per channel", () => {
   clearChannelContentRevision();
   assert.equal(latestChannelContentRevision("registry-b"), undefined);
 });
+
+test("the registry caps tracked channels and keeps recently read ones", () => {
+  clearChannelContentRevision();
+  for (let index = 0; index < 512; index += 1) noteChannelContentRevision(`ch-${index}`, index);
+  // Reading ch-0 refreshes its recency so ch-1 is evicted when ch-512 arrives.
+  assert.equal(latestChannelContentRevision("ch-0"), 0);
+  noteChannelContentRevision("ch-512", 512);
+  assert.equal(latestChannelContentRevision("ch-0"), 0);
+  assert.equal(latestChannelContentRevision("ch-1"), undefined);
+  assert.equal(latestChannelContentRevision("ch-512"), 512);
+  clearChannelContentRevision();
+});

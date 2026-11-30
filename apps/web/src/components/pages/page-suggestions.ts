@@ -5,6 +5,7 @@ import {
 import { DOMSerializer, type Node as DocNode } from "prosemirror-model";
 import { Plugin, PluginKey, type Transaction } from "prosemirror-state";
 import { Decoration, DecorationSet, type EditorView } from "prosemirror-view";
+import { addBounded } from "@/lib/bounded-collection";
 import { edgeRoom, edgeRoomAt } from "./page-editor-setup";
 
 /**
@@ -72,8 +73,7 @@ const serializer = DOMSerializer.fromSchema(pageSchema);
 /** Who is writing the change in front of the reader: their colour, and the picture of the face their pen carries. */
 interface Writer { color: string; faceUrl?: string }
 
-/** The words already written out once, so laying the suggestions over the page again does not write them twice. */
-const written = new Set<string>();
+const WRITTEN_LIMIT = 200;
 
 /** The Agent's pen: its own face, in the line at the height of the words, moving with them as it writes. */
 function pen(writer: Writer): HTMLElement {
@@ -108,7 +108,7 @@ function inkBlocks(element: HTMLElement): void {
  * the change reads as being written there and then. Once written, they stand whole with the pen resting
  * at their end.
  */
-function writeOut(element: HTMLElement, writer: Writer, key: string): void {
+function writeOut(element: HTMLElement, writer: Writer, key: string, written: Set<string>): void {
   const nodes: Text[] = [];
   const walk = document.createTreeWalker(element, NodeFilter.SHOW_TEXT);
   for (let node = walk.nextNode(); node; node = walk.nextNode()) nodes.push(node as Text);
@@ -118,7 +118,7 @@ function writeOut(element: HTMLElement, writer: Writer, key: string): void {
   const total = words.reduce((sum, text) => sum + text.length, 0);
   if (written.has(key) || total === 0 || window.matchMedia("(prefers-reduced-motion: reduce)").matches) {
     if (nodes.length) rest(); else element.append(caret);
-    written.add(key);
+    addBounded(written, key, WRITTEN_LIMIT);
     return;
   }
   for (const node of nodes) node.data = "";
@@ -142,14 +142,14 @@ function writeOut(element: HTMLElement, writer: Writer, key: string): void {
     }
     shown = target;
     if (shown < total) requestAnimationFrame(step);
-    else { written.add(key); rest(); }
+    else { addBounded(written, key, WRITTEN_LIMIT); rest(); }
   };
   element.append(caret);
   requestAnimationFrame(step);
 }
 
 /** New blocks as they would read, ghosted where they would go; the one being written is lit in its Agent's colour. */
-function ghostBlocks(hunk: PageDocHunk, current: boolean, writer: Writer, key: string): HTMLElement {
+function ghostBlocks(hunk: PageDocHunk, current: boolean, writer: Writer, key: string, written: Set<string>): HTMLElement {
   const element = document.createElement("div");
   element.className = `page-suggest-in is-block${current ? " is-current" : ""}`;
   element.style.setProperty("--page-suggest-color", writer.color);
@@ -158,22 +158,22 @@ function ghostBlocks(hunk: PageDocHunk, current: boolean, writer: Writer, key: s
   if (current) {
     inkBlocks(element);
     element.querySelector("p, h1, h2, h3, h4, h5, h6")?.prepend(edgeRoom("suggestion"));
-    writeOut(element, writer, key);
+    writeOut(element, writer, key, written);
   }
   return element;
 }
 
-function putIn(text: string, block: boolean, current: boolean, writer: Writer, key: string): HTMLElement {
+function putIn(text: string, block: boolean, current: boolean, writer: Writer, key: string, written: Set<string>): HTMLElement {
   const element = document.createElement(block ? "div" : "span");
   element.className = `page-suggest-in${block ? " is-block" : ""}${current ? " is-current page-suggest-ink" : ""}`;
   element.style.setProperty("--page-suggest-color", writer.color);
   element.contentEditable = "false";
   element.textContent = text;
-  if (current) writeOut(element, writer, key);
+  if (current) writeOut(element, writer, key, written);
   return element;
 }
 
-function decorate(doc: DocNode, hunks: readonly PageDocHunk[], current: number, writer: Writer): DecorationSet {
+function decorate(doc: DocNode, hunks: readonly PageDocHunk[], current: number, writer: Writer, written: Set<string>): DecorationSet {
   const color = writer.color;
   const decorations: Decoration[] = [];
   hunks.forEach((hunk, index) => {
@@ -181,7 +181,7 @@ function decorate(doc: DocNode, hunks: readonly PageDocHunk[], current: number, 
     const tag = now ? " is-current" : "";
     if (hunk.from === hunk.to) {
       const key = `suggest-blocks:${String(now)}:${color}:${JSON.stringify(hunk.content.toJSON())}`;
-      decorations.push(Decoration.widget(hunk.from, () => ghostBlocks(hunk, now, writer, key), {
+      decorations.push(Decoration.widget(hunk.from, () => ghostBlocks(hunk, now, writer, key, written), {
         side: -1, ignoreSelection: true, key,
       }));
       return;
@@ -226,7 +226,7 @@ function decorate(doc: DocNode, hunks: readonly PageDocHunk[], current: number, 
       const replaced = outs.find((out) => out.kind === "added" && !out.block && out.from === change.at);
       const at = replaced?.kind === "added" ? replaced.to : change.at;
       const key = `suggest-in:${index}:${at}:${String(now)}:${color}:${change.text}`;
-      decorations.push(Decoration.widget(at, () => putIn(change.text, change.block, now, writer, key), {
+      decorations.push(Decoration.widget(at, () => putIn(change.text, change.block, now, writer, key, written), {
         side: change.block ? -1 : 1, ignoreSelection: true, marks: [], key,
       }));
     }
@@ -255,6 +255,8 @@ const RELAY_MS = 120;
  * and the one in front of the reader is taken with Tab or left with Escape, then the next comes up.
  */
 export function pageSuggestions(report: () => ((state: SuggestionsReport) => void) | undefined): Plugin<SuggestionsState> {
+  // The words already written out in this editor session, so relaying suggestions does not replay them.
+  const written = new Set<string>();
   return new Plugin<SuggestionsState>({
     key: suggestionsKey,
     state: {
@@ -276,7 +278,7 @@ export function pageSuggestions(report: () => ((state: SuggestionsReport) => voi
         if (!meta && !tr.docChanged) return value;
         const last = suggestions[suggestions.length - 1];
         const writer = { color: last?.color ?? "", ...(last?.faceUrl ? { faceUrl: last.faceUrl } : {}) };
-        return { suggestions, hunks, left, current, through, decorations: decorate(state.doc, hunks, current, writer) };
+        return { suggestions, hunks, left, current, through, decorations: decorate(state.doc, hunks, current, writer, written) };
       },
     },
     props: { decorations: (state) => suggestionsKey.getState(state)?.decorations },

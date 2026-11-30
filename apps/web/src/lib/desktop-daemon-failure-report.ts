@@ -2,9 +2,11 @@
 
 import { useSyncExternalStore } from "react";
 import { DESKTOP_DAEMON_FAILURE_DETAIL_MAX, parseDesktopDaemonFailureReport, WEB_PROXY_ROUTES, type DesktopDaemonFailure } from "@xmatrix/protocol";
+import { addBounded } from "./bounded-collection";
 import { diagnosticsMaySendNow } from "@/lib/diagnostics-preference";
 import { xmatrixApiRequest } from "@/lib/query/api-client";
 
+const FAILURE_REPORT_LIMIT = 64;
 /** Per failure and per kind: the automatic report never stands in for the person's own. */
 const reported = new Set<string>();
 /** Failures the person sent and the Hub accepted: only these may say they were sent. */
@@ -31,7 +33,7 @@ export function reportDesktopDaemonFailure(
   const explicit = options?.explicit === true;
   const attempt = `${explicit ? "sent" : "automatic"}\n${key}`;
   if (!token || reported.has(attempt)) return;
-  reported.add(attempt);
+  addBounded(reported, attempt, FAILURE_REPORT_LIMIT);
   // Only a report that is its declared fields leaves (protocol diagnostic-events).
   const report = parseDesktopDaemonFailureReport({
     stage: failure.stage,
@@ -52,7 +54,7 @@ export function reportDesktopDaemonFailure(
     return xmatrixApiRequest({ url: WEB_PROXY_ROUTES.observable_desktop_daemon_failure, token, method: "POST", body: report })
       .then(() => {
         if (!explicit) return;
-        delivered.add(key);
+        addBounded(delivered, key, FAILURE_REPORT_LIMIT);
         for (const listener of listeners) listener();
       }, (error: unknown) => {
         // Not sent: a later showing of the same failure may try again.

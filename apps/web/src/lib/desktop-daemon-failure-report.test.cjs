@@ -28,3 +28,21 @@ test("the automatic report never carries the CLI's lines; the person's Send does
   assert.equal(sent.length, 2);
   assert.equal(parseDesktopDaemonFailureReport(sent[1])?.detail, SENTINEL);
 });
+
+test("failure deduplication stays bounded across long-lived sessions", async (t) => {
+  const sent = [];
+  t.mock.method(global, "fetch", async (_url, init) => {
+    sent.push(JSON.parse(init.body));
+    return new Response("{}", { status: 202, headers: { "content-type": "application/json" } });
+  });
+  for (let index = 0; index < 65; index += 1) {
+    reportDesktopDaemonFailure("token", { stage: "exit", exitCode: 1, detail: `bounded-${index}` }, app, { explicit: true });
+  }
+  await new Promise((resolve) => setImmediate(resolve));
+  assert.equal(sent.length, 65);
+  // The newest entry is still deduplicated; the oldest was evicted past the cap.
+  reportDesktopDaemonFailure("token", { stage: "exit", exitCode: 1, detail: "bounded-64" }, app, { explicit: true });
+  reportDesktopDaemonFailure("token", { stage: "exit", exitCode: 1, detail: "bounded-0" }, app, { explicit: true });
+  await new Promise((resolve) => setImmediate(resolve));
+  assert.equal(sent.length, 66);
+});
