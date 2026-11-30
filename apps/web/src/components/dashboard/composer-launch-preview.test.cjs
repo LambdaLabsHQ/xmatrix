@@ -191,6 +191,17 @@ test("applyComposerLaunchToSend materializes canonical summon for instant launch
   assert.equal(explicitApplied.rewritten, true);
   assert.equal(explicitApplied.body, "@claude machine:MacBook model:claude-sonnet-4-6 effort:low fix login");
 
+  // Explicit @auto summon also carries preview-selected parameters so Hub does not re-run Jev.
+  const explicitWithParams = applyComposerLaunchToSend({
+    body: "@auto fix login",
+    intent: explicitIntent,
+    preview: summonPreview({ parameters: { thinking: "high" } }),
+    overrides: {},
+    registrations: regs,
+  });
+  assert.equal(explicitWithParams.rewritten, true);
+  assert.equal(explicitWithParams.body, "@claude machine:MacBook param.thinking:high fix login");
+
   // Options derive strictly from authoritative registrations.
   const opts = composerLaunchOptions(regs, undefined, { harness: "claude" });
   assert.deepEqual(opts.harnesses.map(h => h.harness), ["claude"]);
