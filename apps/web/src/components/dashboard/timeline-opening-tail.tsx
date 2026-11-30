@@ -24,25 +24,47 @@ import { cn } from "@/lib/utils";
    which the tail holds first and the list's item adopts when it takes over,
    so a row keeps its DOM and its state across the handover. */
 
+/**
+ * Re-attaches native media controls after `moveBefore`. Chromium leaves the
+ * user-agent Shadow DOM of `<audio controls>` / `<video controls>` blank and
+ * unclickable when an ancestor moves with `moveBefore`; toggling `controls`
+ * synchronously rebuilds the native bar without pausing playback or dropping
+ * focus.
+ */
+function refreshMediaControlsAfterMove(host: ParentNode): void {
+  for (const media of host.querySelectorAll<HTMLMediaElement>("audio[controls], video[controls]")) {
+    if (!media.controls) continue;
+    media.controls = false;
+    media.controls = true;
+  }
+}
+
+/** @testonly */
+export function adoptTimelineRowHost(slot: HTMLElement, host: HTMLElement): void {
+  if (host.parentElement === slot) return;
+  // A move keeps the row's focus, selection, hover and running animations;
+  // where the browser has none, or the host is not in the page yet, it is
+  // appended.
+  const movable = slot as HTMLElement & { moveBefore?: (node: Node, before: Node | null) => void };
+  if (movable.moveBefore && host.isConnected && slot.isConnected) {
+    // The virtual list drops its `invisible` class in the same commit that
+    // mounts these slots. Resolve the slot's visibility before moving a live
+    // row into it: landing `moveBefore` inside an ancestor whose cached
+    // style is still `visibility: hidden` makes Chromium drop `:hover` for a
+    // frame, flashing the row highlight and restarting the hover bar's fade.
+    void slot.ownerDocument.defaultView?.getComputedStyle(slot).visibility;
+    movable.moveBefore(host, null);
+    refreshMediaControlsAfterMove(host);
+  } else {
+    slot.appendChild(host);
+  }
+}
+
 /** Where one row's host sits: in the tail, then in the virtual list's item. */
 export const TimelineRowSlot = memo(function TimelineRowSlot({ host, ...attributes }: { host: HTMLElement } & HTMLAttributes<HTMLDivElement>) {
   const adopt = useCallback((slot: HTMLDivElement | null) => {
-    if (!slot || host.parentElement === slot) return;
-    // A move keeps the row's focus, selection, hover and running animations;
-    // where the browser has none, or the host is not in the page yet, it is
-    // appended.
-    const movable = slot as HTMLDivElement & { moveBefore?: (node: Node, before: Node | null) => void };
-    if (movable.moveBefore && host.isConnected && slot.isConnected) {
-      // The virtual list drops its `invisible` class in the same commit that
-      // mounts these slots. Resolve the slot's visibility before moving a live
-      // row into it: landing `moveBefore` inside an ancestor whose cached
-      // style is still `visibility: hidden` makes Chromium drop `:hover` for a
-      // frame, flashing the row highlight and restarting the hover bar's fade.
-      void slot.ownerDocument.defaultView?.getComputedStyle(slot).visibility;
-      movable.moveBefore(host, null);
-    } else {
-      slot.appendChild(host);
-    }
+    if (!slot) return;
+    adoptTimelineRowHost(slot, host);
   }, [host]);
   return <div ref={adopt} {...attributes} />;
 });
