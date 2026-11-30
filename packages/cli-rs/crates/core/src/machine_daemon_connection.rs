@@ -1380,7 +1380,8 @@ pub struct MachineDaemonAdoptedRunEvidence {
     pub adoption_key_hash: String,
     pub wrapper_nonce: String,
     pub process_birth_id: String,
-    pub executable_sha256: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub executable_sha256: Option<String>,
 }
 
 #[derive(Clone)]

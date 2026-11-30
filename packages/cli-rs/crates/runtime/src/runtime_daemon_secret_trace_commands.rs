@@ -1388,8 +1388,8 @@ fn print_daemon_run_doctor_line(run: &PersistedDaemonRun, alive: bool) {
             .as_deref()
             .and_then(|path| runtime_windows_run_adoption::read_evidence(path).ok())
             .map(|evidence| format!(
-                "v2 birth={} digest={} job=verified-on-adoption",
-                evidence.process_birth_id, evidence.executable_sha256
+                "v2 birth={} job=verified-on-adoption",
+                evidence.process_birth_id
             ))
             .unwrap_or_else(|| "legacy/defer".into())
     );
