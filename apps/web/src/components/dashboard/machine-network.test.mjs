@@ -10,4 +10,10 @@ test('network display keeps HTTP failures, ICMP uncertainty and short bandwidth 
   assert.match(text, /ICMP loss unknown/);
   assert.match(text, /120.0 Mbps \(short sample\)/);
   assert.match(machineNetworkText({ ...network, packetLoss: { sent: 20, received: 19 } }), /5.0% \(20 ICMP probes\)/);
+  const withEndpoints = machineNetworkText({
+    ...network, stale: true,
+    hub: { attempts: 6, failures: 0, latencyMedianMs: 360, latencyP95Ms: 420 },
+    harnesses: { claude: { attempts: 6, failures: 1, latencyMedianMs: 45, latencyP95Ms: 80 } },
+  });
+  assert.match(withEndpoints, /^stale · Hub HTTPS p50\/p95 360 ms\/420 ms · claude API p50\/p95 45 ms\/80 ms \(1\/6 failed\)/);
 });
