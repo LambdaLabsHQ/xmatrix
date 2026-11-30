@@ -243,7 +243,7 @@ test("the source's machine is preferred, and another machine takes over when nob
   await launchHandoffSuccessor({}, preferred.input, preferred.dependencies);
   assert.deepEqual(preferred.calls.find(call => call[0] === "dispatch")[1].tags, { harness: "claude", machine: "machine:laptop" });
 
-  // srv2018194's claude is out of quota; another machine's claude takes over.
+  // The preferred machine's claude is out of quota; another machine's claude takes over.
   const elsewhere = fixture({ site: {}, harness: "claude",
     precheck: async request => { if (request.tags.machine) throw refused("registration_quota_exhausted"); return {}; } });
   elsewhere.input.preferredMachine = "machine:laptop";
