@@ -72,6 +72,59 @@ final class AppSignIn: NSObject {
         }
     }
 
+    /// Opens a connect's authorization page (`url`, the provider's own
+    /// https page). The provider's app opens it when that app claims the page
+    /// as a universal link, and its grant then returns through the browser and
+    /// the app's `xmatrix://connect/oauth` link: the answer is nil. Otherwise
+    /// the system sign-in sheet shows it, sharing the browser's sign-ins, and
+    /// answers the `xmatrix://connect/oauth` address it returned to.
+    func connect(url value: String) async throws -> URL? {
+        guard let url = URL(string: value), Self.isConnectAuthorizationPage(url) else {
+            throw NSError(domain: "sh.xmatrix.app", code: 400,
+                          userInfo: [NSLocalizedDescriptionKey: "Not an authorization page"])
+        }
+        if await UIApplication.shared.open(url, options: [.universalLinksOnly: true]) {
+            return nil
+        }
+
+        webSession?.cancel()
+        let callback: URL = try await withCheckedThrowingContinuation { continuation in
+            let session = ASWebAuthenticationSession(url: url, callback: .customScheme(Self.callbackScheme)) { callback, error in
+                if let callback {
+                    continuation.resume(returning: callback)
+                } else {
+                    continuation.resume(throwing: error ?? CancellationError())
+                }
+            }
+            session.presentationContextProvider = self
+            webSession = session
+            if !session.start() {
+                continuation.resume(throwing: NSError(domain: "sh.xmatrix.app", code: 500,
+                    userInfo: [NSLocalizedDescriptionKey: "The sign-in sheet couldn't open"]))
+            }
+        }
+        guard Self.isConnectReturn(callback) else {
+            throw NSError(domain: "sh.xmatrix.app", code: 400,
+                          userInfo: [NSLocalizedDescriptionKey: "The connect returned an unexpected address"])
+        }
+        return callback
+    }
+
+    /// A provider's authorization page: https on the default port, without
+    /// credentials, and not this app's own Web, which never needs the sheet.
+    static func isConnectAuthorizationPage(_ url: URL) -> Bool {
+        guard url.scheme == "https", let host = url.host, !host.isEmpty, url.port == nil || url.port == 443,
+              url.user == nil, url.password == nil else {
+            return false
+        }
+        return !AppConfiguration.isTrustedNavigation(url)
+    }
+
+    /// Where a connect started in this app comes back: `xmatrix://connect/oauth`.
+    static func isConnectReturn(_ url: URL) -> Bool {
+        url.scheme == callbackScheme && url.host == "connect" && url.path == "/oauth"
+    }
+
     /// Sign in with Apple for `nonce` (already hashed by the page): Apple's identity token and, the first time, the name.
     func signInWithApple(nonce: String) async throws -> [String: Any] {
         heldWindow = existingWindow()
