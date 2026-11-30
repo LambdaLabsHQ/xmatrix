@@ -648,6 +648,7 @@ export function TopWorkspaceBar({
   return (
     <>
     <header
+      data-searching={searching ? "true" : undefined}
       className={cn(
         "app-topbar flex h-12 shrink-0 items-center gap-2 bg-background px-3 text-foreground sm:grid sm:grid-cols-[minmax(0,1fr)_minmax(0,36rem)_minmax(0,1fr)]",
         showBack && "app-mobile-channel-detail-bar",
@@ -674,24 +675,33 @@ export function TopWorkspaceBar({
               className="app-mobile-space-trigger pointer-events-auto flex h-11 w-full min-w-0 items-center gap-2.5 rounded-xl px-1 text-left active:bg-card/10"
             >
               {!currentSpace && (
-                <span className="flex size-7 shrink-0 items-center justify-center rounded-md border border-border text-muted-foreground">
+                <span className="flex size-5 shrink-0 items-center justify-center rounded-md border border-border text-muted-foreground">
                   <Building className="app-mobile-space-trigger-caret size-4" />
                 </span>
               )}
               {currentSpace && tabRoot && <Building className="app-mobile-space-glyph shrink-0" aria-hidden="true" />}
-              <span className={cn("min-w-0 flex-1 transition-[max-width,opacity] duration-200 ease-out motion-reduce:transition-none", searching && "max-w-0 flex-none overflow-hidden opacity-0")}>
-                <span className="flex min-w-0 items-center gap-1">
-                  <span className="app-mobile-bar-title min-w-0 truncate text-sm font-black leading-tight">{mobileTitle}</span>
-                  {!mobileSubtitle && (
-                    <ChevronDown className="app-mobile-space-trigger-caret size-3 shrink-0 text-muted-foreground" />
+              <span
+                className={cn(
+                  "grid min-w-0 transition-[grid-template-columns,opacity] ease-[cubic-bezier(0.22,1,0.36,1)] motion-reduce:transition-none",
+                  searching
+                    ? "grid-cols-[0fr] opacity-0 duration-[360ms]"
+                    : "grid-cols-[1fr] opacity-100 duration-[320ms]",
+                )}
+              >
+                <span className="min-w-0 overflow-hidden whitespace-nowrap">
+                  <span className="flex min-w-0 items-center gap-1">
+                    <span className="app-mobile-bar-title min-w-0 truncate text-sm font-black leading-tight">{mobileTitle}</span>
+                    {!mobileSubtitle && (
+                      <ChevronDown className="app-mobile-space-trigger-caret size-3 shrink-0 text-muted-foreground" />
+                    )}
+                  </span>
+                  {mobileSubtitle && (
+                    <span className="mt-0.5 flex min-w-0 items-center gap-1 text-[11px] font-semibold leading-tight text-muted-foreground">
+                      <span className="truncate">{mobileSubtitle}</span>
+                      <ChevronDown className="app-mobile-space-trigger-caret size-3 shrink-0" />
+                    </span>
                   )}
                 </span>
-                {mobileSubtitle && (
-                  <span className="mt-0.5 flex min-w-0 items-center gap-1 text-[11px] font-semibold leading-tight text-muted-foreground">
-                    <span className="truncate">{mobileSubtitle}</span>
-                    <ChevronDown className="app-mobile-space-trigger-caret size-3 shrink-0" />
-                  </span>
-                )}
               </span>
             </button>
             <MobileSpaceSheet
@@ -702,21 +712,58 @@ export function TopWorkspaceBar({
               onSelectSpace={onSelectSpace}
             />
           </>
+        ) : showBack ? (
+          <div
+            className={cn(
+              "grid min-w-0 transition-[grid-template-columns,opacity] ease-[cubic-bezier(0.22,1,0.36,1)] motion-reduce:transition-none",
+              searching
+                ? "grid-cols-[0fr] opacity-0 duration-[360ms]"
+                : "grid-cols-[1fr] opacity-100 duration-[320ms]",
+            )}
+          >
+            <div className="min-w-0 overflow-hidden whitespace-nowrap">
+              <div className="app-mobile-title app-mobile-channel-heading pointer-events-auto min-w-0">
+                <p className="flex min-w-0 items-center gap-1.5 truncate text-sm font-black" title={mobileTitle}>
+                  <span className="app-mobile-bar-title min-w-0 truncate">{mobileTitle}</span>
+                </p>
+                {mobileSubtitle && (
+                  <p className="truncate text-[11px] text-muted-foreground">{mobileSubtitle}</p>
+                )}
+              </div>
+            </div>
+          </div>
         ) : (
-          <div className={cn(
-            "app-mobile-title pointer-events-auto min-w-0",
-            showBack && "app-mobile-channel-heading transition-[max-width,opacity] duration-200 ease-out motion-reduce:transition-none",
-            showBack && searching && "max-w-0 overflow-hidden opacity-0",
-          )}>
-            <p className={cn("flex min-w-0 items-center truncate text-sm font-black", searching && !showBack ? "justify-center gap-0" : "gap-1.5")} title={mobileTitle}>
+          <div className="app-mobile-title pointer-events-auto min-w-0">
+            <p
+              className={cn(
+                "flex min-w-0 items-center text-sm font-black transition-[gap] ease-[cubic-bezier(0.22,1,0.36,1)] motion-reduce:transition-none",
+                searching ? "gap-0 duration-[360ms]" : "gap-1.5 duration-[320ms]",
+              )}
+              title={mobileTitle}
+            >
               {tabRoot && <Building className="app-mobile-space-glyph shrink-0" aria-hidden="true" />}
-              <span className={cn(
-                "app-mobile-bar-title min-w-0 truncate transition-[max-width,opacity] duration-200 ease-out motion-reduce:transition-none",
-                searching && !showBack && "max-w-0 overflow-hidden opacity-0",
-              )}>{mobileTitle}</span>
+              <span
+                className={cn(
+                  "grid min-w-0 transition-[grid-template-columns,opacity] ease-[cubic-bezier(0.22,1,0.36,1)] motion-reduce:transition-none",
+                  searching
+                    ? "grid-cols-[0fr] opacity-0 duration-[360ms]"
+                    : "grid-cols-[1fr] opacity-100 duration-[320ms]",
+                )}
+              >
+                <span className="app-mobile-bar-title min-w-0 overflow-hidden whitespace-nowrap truncate">{mobileTitle}</span>
+              </span>
             </p>
-            {mobileSubtitle && !searching && (
-              <p className="truncate text-[11px] text-muted-foreground">{mobileSubtitle}</p>
+            {mobileSubtitle && (
+              <div
+                className={cn(
+                  "grid min-w-0 transition-[grid-template-rows,opacity] ease-[cubic-bezier(0.22,1,0.36,1)] motion-reduce:transition-none",
+                  searching
+                    ? "grid-rows-[0fr] opacity-0 duration-[360ms]"
+                    : "grid-rows-[1fr] opacity-100 duration-[320ms]",
+                )}
+              >
+                <p className="min-w-0 overflow-hidden truncate text-[11px] text-muted-foreground">{mobileSubtitle}</p>
+              </div>
             )}
           </div>
         )}
@@ -738,7 +785,12 @@ export function TopWorkspaceBar({
         </button>
       )}
       {/* Empty on a plank, where it would only push the search glyph off the content line. */}
-      <div className={cn("flex items-center gap-0.5 empty:hidden sm:col-start-3 sm:justify-self-end", searching && "invisible pointer-events-none")}>
+      <div
+        className={cn(
+          "flex items-center gap-0.5 transition-opacity duration-[260ms] ease-[cubic-bezier(0.22,1,0.36,1)] motion-reduce:transition-none empty:hidden sm:col-start-3 sm:justify-self-end",
+          searching ? "pointer-events-none opacity-0" : "opacity-100",
+        )}
+      >
         {companion && <CompanionActions companion={companion} />}
         {conversationOpen && channel && onShareChannel && !companion && (
           <button

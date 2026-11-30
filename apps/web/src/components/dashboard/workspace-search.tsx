@@ -69,7 +69,7 @@ type MessageSearchState = {
  * never as an empty result.
  */
 export function useMessageSearch(reader: WorkspaceMessageSearch | undefined, request: SearchRequest,
-  enabled: boolean): MessageSearchState {
+  enabled: boolean, keepResults = false): MessageSearchState {
   const key = searchRequestKey(request);
   const [state, setState] = useState<{ key: string; hits: MessageSearchHit[]; resumeToken?: string;
     status: MessageSearchState["status"]; loadingMore: boolean }>({ key: "", hits: [], status: "idle", loadingMore: false });
@@ -84,7 +84,7 @@ export function useMessageSearch(reader: WorkspaceMessageSearch | undefined, req
   useEffect(() => {
     const current = requestRef.current;
     if (!enabled || !reader || !searchIsRunnable(current)) {
-      setState({ key, hits: [], status: "idle", loadingMore: false });
+      if (!keepResults) setState({ key, hits: [], status: "idle", loadingMore: false });
       return undefined;
     }
     let cancelled = false;
@@ -102,7 +102,7 @@ export function useMessageSearch(reader: WorkspaceMessageSearch | undefined, req
       cancelled = true;
       window.clearTimeout(timer);
     };
-  }, [enabled, key, reader]);
+  }, [enabled, keepResults, key, reader]);
 
   const current = state.key === key ? state : { key, hits: [], status: "loading" as const, loadingMore: false };
   return {
@@ -128,7 +128,7 @@ export function useMessageSearch(reader: WorkspaceMessageSearch | undefined, req
 }
 
 function usePageSearch(searchPages: ((query: string) => Promise<{ results: PageSearchHit[] }>) | undefined,
-  text: string, enabled: boolean): PageSearchHit[] {
+  text: string, enabled: boolean, keepResults = false): PageSearchHit[] {
   const [state, setState] = useState<{ text: string; hits: PageSearchHit[] }>({ text: "", hits: [] });
   const trimmed = text.trim();
   useEffect(() => {
@@ -146,7 +146,7 @@ function usePageSearch(searchPages: ((query: string) => Promise<{ results: PageS
       window.clearTimeout(timer);
     };
   }, [enabled, searchPages, trimmed]);
-  return enabled && state.text === trimmed ? state.hits : [];
+  return (enabled || keepResults) && state.text === trimmed ? state.hits : [];
 }
 
 export function Highlighted({ text, needle }: { text: string; needle: string }) {
@@ -253,8 +253,14 @@ export const WorkspaceSearchDialog = memo(function WorkspaceSearchDialog({
   onSelectMember,
   onChangeView,
   onCancel,
+  keepMounted = false,
+  onExited,
 }: {
   open: boolean;
+  /** Keep last displayed rows frozen while the closing transition runs. */
+  keepMounted?: boolean;
+  /** Called once the closing transition completes and the drawer unmounts. */
+  onExited?: () => void;
   /** Where ⌘F was pressed: the conversation it is scoped to. */
   initialFilters: SearchFilters;
   /** Currently open conversation, offered as a quick scope tab even when search opened unscoped. */
@@ -334,19 +340,19 @@ export const WorkspaceSearchDialog = memo(function WorkspaceSearchDialog({
   const searchText = pending ? text.slice(0, pending.start).trim() : text.trim();
   const request: SearchRequest = { text: searchText, ...filters };
   const scoped = searchHasFilters(filters);
-  const messages = useMessageSearch(searchMessages, request, open && !pending);
-  const pageHits = usePageSearch(searchPages, searchText, open && !pending && !scoped);
+  const messages = useMessageSearch(searchMessages, request, open && !pending, keepMounted);
+  const pageHits = usePageSearch(searchPages, searchText, open && !pending && !scoped, keepMounted);
   useCatalogSearch(open && !scoped, searchText, catalogPaging);
   const space = spaces.find((item) => item.id === spaceId);
   const channelById = useMemo(() => new Map(channels.map((channel) => [channel.id, channel])), [channels]);
 
-  const directory = useMemo(() => open && !scoped && searchText
+  const directory = useMemo(() => (open || keepMounted) && !scoped && searchText
     ? buildWorkspaceSearchResults({
         query: searchText, channels: channels.filter((channel) => !spaceId || channel.spaceId === spaceId),
         spaces: space ? [space] : [], agents, projects, machineDaemons, events: [] as ObservabilityEvent[],
         messages: [], pages,
       }).filter((result) => result.kind !== "message" && result.kind !== "event" && result.kind !== "space")
-    : [], [agents, channels, machineDaemons, open, pages, projects, scoped, searchText, space, spaceId]);
+    : [], [agents, channels, keepMounted, machineDaemons, open, pages, projects, scoped, searchText, space, spaceId]);
 
   // One list ranked by match and recency (`workspace-search-rank.ts`); the
   // icon on each row says what kind of thing it is. On Pro, Jev then reorders
@@ -514,6 +520,7 @@ export const WorkspaceSearchDialog = memo(function WorkspaceSearchDialog({
       onQueryChange={setText}
       onActiveIndexChange={setActiveIndex}
       onCancel={onCancel}
+      onExited={onExited}
       onSubmit={() => {
         const row = rows[activeIndex] ?? rows[0];
         if (row) choose(row);
