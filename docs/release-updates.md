@@ -1,5 +1,11 @@
 # Release Updates
 
+## Unreleased: key Composer by conversation identity and bind attachment upload lifecycle to RAII Scope
+
+- Keyed `Composer` internally by `draftIdentity ?? channel?.id` (`ComposerVisit`), removing manual channel-switch reset effects and refs (`channelIdRef`, `invocationScopeRef`, `mountedRef`, `openComposerImageId` reset, redundant `inputHistory` reset, and the channel-switch upload/preview cleanup effect).
+- Bound `createAttachmentUploadRegistry(scope)` and pending image preview URLs (`scope.objectUrl`) directly to the composer visit's single RAII `Scope`, removing the manual upload `generation` counter and `pendingPreviewUrlsRef` map. Uploads handed over to a sent message transfer preview URL ownership via `ManagedObjectUrl.moveTo(sentScope)` and detach from the visit scope so channel switches never abort or revoke in-flight message attachments, while failed sends move previews cleanly back or dispose immediately if the visit ended.
+- Web only; no schema migration. Recovery is a CI-validated beta reverting this change.
+
 ## Unreleased: read sync is one async loop per Channel
 
 `ChannelReadSyncCoordinator` advanced each Channel's read acknowledgement by hand: an `inFlight` flag, a timer handle, a failure count and a session `generation` counter checked after every await. It is now `channelReadSync`, where each Channel that needs syncing runs one `async` loop (wait, send the latest exposed sequence, back off on failure) and a session is an `AbortSignal` that `reset` aborts. Behaviour is unchanged: one request per Channel at a time, the latest sequence wins, one bounded backoff, and answers for a reset session or another reader are dropped. An acknowledgement seen from the Hub now also ends a pending backoff, as the old timer cancel did.

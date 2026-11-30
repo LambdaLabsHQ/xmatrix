@@ -55,6 +55,8 @@ export function createSentUpload(input: {
   state: SentUploadState;
   /** Ends the run the composer started. */
   cancelHandedOver: () => void;
+  /** Releases the local preview resource (defaults to revoking `preview.url`). */
+  releasePreview?: () => void;
   rerun: SentUploadRun;
 }): SentUpload {
   const listeners = new Set<() => void>();
@@ -133,7 +135,8 @@ export function createSentUpload(input: {
       settle.reject(uploadCancelled());
     },
     release() {
-      if (input.preview.url) URL.revokeObjectURL(input.preview.url);
+      if (input.releasePreview) input.releasePreview();
+      else if (input.preview.url) URL.revokeObjectURL(input.preview.url);
     },
     handover: {
       update: (patch) => { if (!cancelled) update(patch); },

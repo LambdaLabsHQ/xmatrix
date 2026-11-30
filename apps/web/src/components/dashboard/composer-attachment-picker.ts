@@ -76,7 +76,6 @@ export function clearPendingAttachmentSource(): void {
 
 export type DraftPickOrigin = {
   ownerId: string;
-  generation: number;
   draftRevision: number;
   scope: string | null;
 };
@@ -91,7 +90,6 @@ export function isDraftPickCurrent(
   current: {
     ownerId?: string;
     mounted: boolean;
-    generation: number;
     draftRevision: number;
     scope: string | null;
     requireOrigin?: boolean;
@@ -100,11 +98,7 @@ export function isDraftPickCurrent(
   if (!current.mounted) return false;
   if (!origin) return !current.requireOrigin;
   if (current.ownerId !== undefined && origin.ownerId !== current.ownerId) return false;
-  return (
-    origin.generation === current.generation &&
-    origin.draftRevision === current.draftRevision &&
-    origin.scope === current.scope
-  );
+  return origin.draftRevision === current.draftRevision && origin.scope === current.scope;
 }
 
 type ActiveNativePanelRequest = {
