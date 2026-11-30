@@ -365,6 +365,58 @@ test("search opens an in-flow space matching the content background and pushes c
   }
 });
 
+test("desktop search folds the whole drawer, field row included, so the conversation never jumps when it mounts or leaves", async ({ page }) => {
+  await installWorkspaceStubs(page, { spaces: [E2E_SPACE], channels: [E2E_CHANNEL] });
+  await stubMessageSearch(page);
+  await page.goto(`/app/${E2E_SPACE.id}/channels/${E2E_CHANNEL.name}--${E2E_CHANNEL.id}`, { waitUntil: "domcontentloaded" });
+  const header = page.locator(".app-main .app-panel-header").first();
+  await expect(header).toBeVisible();
+  const headerBefore = (await header.boundingBox())!;
+
+  type Sample = { y: number; drawer: boolean };
+  const sampleFramesAfterClick = (target: import("@playwright/test").Locator, durationMs: number) =>
+    target.evaluate((button, ms) => new Promise<Sample[]>((resolve) => {
+      button.addEventListener("click", () => {
+        const samples: Sample[] = [];
+        const start = performance.now();
+        const tick = () => {
+          const head = document.querySelector<HTMLElement>(".app-main .app-panel-header");
+          if (head) samples.push({ y: head.getBoundingClientRect().top, drawer: Boolean(document.querySelector("[data-workspace-search-drawer]")) });
+          if (performance.now() - start < ms) requestAnimationFrame(tick);
+          else resolve(samples);
+        };
+        tick();
+      }, { capture: true, once: true });
+    }), durationMs);
+  // The frame the drawer mounts or unmounts must not move the header by itself: every pixel of
+  // travel belongs to the fold, never to a field row appearing or vanishing at once.
+  const edgeStep = (samples: Sample[]) => {
+    const edge = samples.findIndex((sample, index) => index > 0 && sample.drawer !== samples[index - 1].drawer);
+    expect(edge).toBeGreaterThan(0);
+    return Math.abs(samples[edge].y - samples[edge - 1].y);
+  };
+
+  const control = page.locator("[data-search-anchor]").filter({ visible: true }).first();
+  const openSampler = sampleFramesAfterClick(control, 700);
+  await control.click();
+  const openSamples = await openSampler;
+  const panel = page.getByRole("dialog", { name: "Search workspace" });
+  await expect(panel).toBeVisible();
+  const headerOpen = (await header.boundingBox())!;
+  expect(headerOpen.y).toBeGreaterThan(headerBefore.y + 80);
+  expect(edgeStep(openSamples)).toBeLessThan(2);
+  expect(openSamples.some((sample) => sample.y > headerBefore.y + 4 && sample.y < headerOpen.y - 4)).toBe(true);
+
+  const close = panel.getByRole("button", { name: "Close search" });
+  const closeSampler = sampleFramesAfterClick(close, 700);
+  await close.click();
+  const closeSamples = await closeSampler;
+  await expect(panel).toHaveCount(0);
+  expect(edgeStep(closeSamples)).toBeLessThan(2);
+  expect(closeSamples.some((sample) => sample.y > headerBefore.y + 4 && sample.y < headerOpen.y - 4)).toBe(true);
+  expect((await header.boundingBox())!.y).toBeCloseTo(headerBefore.y, 0);
+});
+
 test.describe("on a phone", () => {
   test.use(E2E_MOBILE_CONTEXT);
 
