@@ -2,7 +2,7 @@
 
 import { useCallback, useRef, useState } from "react";
 import { Lock, LockOpen, X } from "lucide-react";
-import type { ChannelAttachment, ChannelSnapshot, SerializedSpace, SerializedWorkspace } from "@xmatrix/protocol";
+import type { ChannelSnapshot, SerializedSpace, SerializedWorkspace } from "@xmatrix/protocol";
 import type { MentionLocalContext } from "./mention-complete";
 import type { ComposerSendSnapshot } from "./workspace-shell-message-model";
 import { Composer, ComposerIcon } from "./workspace-composer-dialogs";
@@ -40,9 +40,6 @@ export function NewConversation({
   /** Rendered inside the Chrome extension side panel, which provides its own bar above this surface. */
   companion?: boolean;
 }) {
-  const draftRef = useRef(initialDraft);
-  const [attachments, setAttachments] = useState<ChannelAttachment[]>([]);
-  const [workspaceTarget, setWorkspaceTarget] = useState<string | null>(null);
   const [mode, setMode] = useState<"open" | "closed">("open");
   const [sending, setSending] = useState(false);
   // Created once, by the first send, so a retry after a failed send never
@@ -51,10 +48,10 @@ export function NewConversation({
   const [locked, setLocked] = useState(false);
   useSystemBackDismiss(true, onCancel, sending);
 
-  const conversation = useCallback(() => {
+  const conversation = useCallback((body: string) => {
     if (!created.current) {
       setLocked(true);
-      created.current = onCreate(draftRef.current, mode).catch((error: unknown) => {
+      created.current = onCreate(body, mode).catch((error: unknown) => {
         created.current = null;
         setLocked(false);
         throw error;
@@ -100,27 +97,19 @@ export function NewConversation({
         isJoined
         draft={initialDraft}
         draftSeedRevision={0}
-        selectedWorkspaceId={workspaceTarget}
-        replyTarget={null}
-        attachments={attachments}
         autoFocusOnMount={autoFocus}
         sending={sending}
         error={error}
         ariaLabel="What should happen"
         sendTitle="Start conversation"
-        onDraftChange={(value) => { draftRef.current = value; }}
-        onWorkspaceSelect={setWorkspaceTarget}
-        onCancelReply={() => {}}
-        onAttachmentsChange={setAttachments}
         onOpenAppsForSpace={onOpenAppsForSpace}
         onEditHarnessProfile={onEditHarnessProfile}
         onEscape={onCancel}
         onSend={async (snapshot) => {
-          draftRef.current = snapshot.body;
           setSending(true);
           // A failure throws back into the composer, which keeps the draft and says why.
           try {
-            await onSend(await conversation(), snapshot);
+            await onSend(await conversation(snapshot.body), snapshot);
           } finally {
             setSending(false);
           }

@@ -296,14 +296,7 @@ export function AppWindowPreview({ scene = "landing" }: { scene?: PreviewScene }
                 isJoined
                 draft={scene === "launch" ? "Ship Friday, behind one switch." : "Next up: a dark-mode pass on the same section"}
                 draftSeedRevision={1}
-                selectedWorkspaceId={null}
-                replyTarget={null}
-                attachments={[]}
                 error={null}
-                onDraftChange={noop}
-                onWorkspaceSelect={noop}
-                onCancelReply={noop}
-                onAttachmentsChange={noop}
                 onOpenAppsForSpace={noop}
                 onSend={noop}
               />

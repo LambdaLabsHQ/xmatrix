@@ -14,19 +14,17 @@ import { useSystemBackHandler } from "./use-system-back";
 import { useComposerHint } from "./composer-hints";
 import { useMessageReferenceCatalog } from "./message-reference-catalog";
 import { composerSendDraft, invocationSelectionsEnvelope, isAgentBinding,
-  type ComposerInvocationDraft, type ComposerReferenceBinding } from "./composer-invocation-bindings";
+  type ComposerReferenceBinding } from "./composer-invocation-bindings";
 import { useScopedLayoutEffect } from "@/lib/lifecycle/use-scope";
 import {
   aliasPicture,
   applyHistoryEntry,
   channelKey,
   editText,
+  patchDraft,
   resolvePictureRef,
   selectInvocation as selectDraftInvocation,
   selectReference as selectDraftReference,
-  setAttachments as setDraftAttachmentsValue,
-  setReplyTarget as setDraftReplyTarget,
-  setWorkspaceTarget as setDraftWorkspaceTargetValue,
   type ChannelKey,
 } from "./composer-draft-algebra";
 import { createComposerDraftAtom, type ComposerDraftAtom } from "./composer-draft-atom";
@@ -42,7 +40,7 @@ import { DetailBlock } from "./workspace-admin-views";
 
 import { WoodPanel } from "@/components/ui/material-surfaces";
 
-import type { ComposerChannelAttachment, TimelineItem } from "./workspace-shell-message-model";
+import type { ComposerChannelAttachment } from "./workspace-shell-message-model";
 
 import {
   MAX_ATTACHMENT_BYTES,
@@ -229,7 +227,7 @@ export type { ComposerChannelAttachment } from "./workspace-shell-message-model"
 export type { AgentTraceTarget } from "./workspace-shell-message-model";
 import type { AgentTraceTarget, ComposerSendSnapshot } from "./workspace-shell-message-model";
 import { InlineRowPreview } from "./inline-row-preview";
-import { foldedDiscussionBody, quotedMessage, type DiscussionQuote } from "./selection-discussion";
+import { foldedDiscussionBody, quotedMessage } from "./selection-discussion";
 import { messageHere } from "./cited-passage";
 import { draftPictures, insertPicturesIntoDraft, sentPictures } from "./inline-attachments";
 
@@ -283,17 +281,9 @@ export const Composer = memo(function Composer({
   draftAtom,
   draft: draftProp = "",
   draftSeedRevision = 0,
-  selectedWorkspaceId: selectedWorkspaceIdProp = null,
-  replyTarget: replyTargetProp = null,
-  quote: quoteProp = null,
-  attachments: attachmentsProp,
   autoFocusOnMount = false,
   sending = false,
   error,
-  onDraftChange,
-  onWorkspaceSelect,
-  onCancelReply,
-  onAttachmentsChange,
   onOpenAppsForSpace,
   onEditHarnessProfile,
   onSend,
@@ -336,29 +326,15 @@ export const Composer = memo(function Composer({
    */
   instanceTargetScope?: MentionInstanceTargetScope;
   /** Functional draft store shared with the shell; omitted only by standalone composers (New conversation, preview, ask). */
-  draftAtom?: ComposerDraftAtom<ChannelAttachment, TimelineItem>;
+  draftAtom?: ComposerDraftAtom;
   /** Standalone initial/external draft seed when `draftAtom` is omitted. */
   draft?: string;
   /** Standalone seed revision when `draftAtom` is omitted. */
   draftSeedRevision?: number;
-  selectedWorkspaceId?: string | null;
-  replyTarget?: TimelineItem | null;
-  /**
-   * The passage a discussion is about, which its first message carries
-   * (selection-discussion.ts); shown here unless its thread shows it.
-   */
-  quote?: DiscussionQuote | null;
-  attachments?: ChannelAttachment[];
   /** Focuses the textarea once on mount (used by standalone New conversation). */
   autoFocusOnMount?: boolean;
   sending?: boolean;
   error: string | null;
-  onDraftChange?: (value: string, invocationDraft?: ComposerInvocationDraft) => void;
-  onWorkspaceSelect?: (workspaceTarget: string | null) => void;
-  onCancelReply?: () => void;
-  onAttachmentsChange?: (
-    value: ChannelAttachment[] | ((current: ChannelAttachment[]) => ChannelAttachment[])
-  ) => void;
   onOpenAppsForSpace: (spaceId: string) => void;
   /** Opens what this harness is good at. Omitted where the workspace is not behind the composer. */
   onEditHarnessProfile?: (harness: string) => void;
@@ -392,12 +368,9 @@ export const Composer = memo(function Composer({
   const activeChannelKeyRef = useRef<ChannelKey | null>(activeChannelKey);
   activeChannelKeyRef.current = activeChannelKey;
 
-  // Standalone callers without a shell-owned `draftAtom` get a local atom so
-  // every Composer shares one pure functional projection path.
-  const [fallbackAtom] = useState(() =>
-    createComposerDraftAtom<ChannelAttachment, TimelineItem>({ label: "standalone-composer" }),
-  );
+  const [fallbackAtom] = useState(() => createComposerDraftAtom({ label: "standalone-composer" }));
   const activeAtom = draftAtom ?? fallbackAtom;
+  const persistMode = draftAtom ? "debounced" : "none";
   const subscribeActiveDraft = useCallback(
     (listener: () => void) => activeAtom.subscribeChannel(activeChannelKey, listener),
     [activeAtom, activeChannelKey],
@@ -414,94 +387,66 @@ export const Composer = memo(function Composer({
     fallbackAtom.updateChannel(activeChannelKey, (current) => editText(current, draftProp), { persist: "none" });
   }, [activeChannelKey, draftAtom, draftProp, draftSeedRevision, fallbackAtom]);
 
-  const localDraft = activeDraft.text;
-  const activeInvocationDraft = activeDraft.invocationDraft;
+  const {
+    text: localDraft,
+    invocationDraft: activeInvocationDraft,
+    workspaceTarget: selectedWorkspaceId,
+    replyTarget,
+    discussionQuote: quote,
+    attachments,
+  } = activeDraft;
   const referenceRanges = useMemo(
     () => activeInvocationDraft?.bindings.filter((binding) => !isAgentBinding(binding)),
     [activeInvocationDraft],
   );
-  const selectedWorkspaceId = draftAtom
-    ? activeDraft.workspaceTarget
-    : (selectedWorkspaceIdProp ?? activeDraft.workspaceTarget);
-  const replyTarget = draftAtom ? activeDraft.replyTarget : (replyTargetProp ?? null);
-  const quote = draftAtom ? activeDraft.discussionQuote : (quoteProp ?? null);
-  const attachments = draftAtom ? activeDraft.attachments : (attachmentsProp ?? activeDraft.attachments);
+
+  const updateActiveDraft = useCallback(
+    (
+      transform: Parameters<ComposerDraftAtom["updateChannel"]>[1],
+      persist: "none" | "debounced" = "none",
+      targetKey: ChannelKey | null = activeChannelKeyRef.current,
+    ) => {
+      if (targetKey) activeAtom.updateChannel(targetKey, transform, { persist });
+    },
+    [activeAtom],
+  );
 
   const setDraftText = useCallback(
-    (value: string) => {
-      const targetKey = activeChannelKeyRef.current;
-      if (!targetKey) {
-        onDraftChange?.(value);
-        return;
-      }
-      const next = activeAtom.updateChannel(
-        targetKey,
-        (current) => editText(current, value),
-        { persist: draftAtom ? "debounced" : "none" },
-      );
-      onDraftChange?.(next.text, next.invocationDraft);
-    },
-    [activeAtom, draftAtom, onDraftChange],
+    (value: string) => updateActiveDraft((current) => editText(current, value), persistMode),
+    [persistMode, updateActiveDraft],
   );
 
   const handleWorkspaceSelect = useCallback(
-    (workspaceTarget: string | null) => {
-      const targetKey = activeChannelKeyRef.current;
-      if (targetKey) {
-        activeAtom.updateChannel(
-          targetKey,
-          (current) => setDraftWorkspaceTargetValue(current, workspaceTarget),
-          { persist: draftAtom ? "debounced" : "none" },
-        );
-      }
-      onWorkspaceSelect?.(workspaceTarget);
-    },
-    [activeAtom, draftAtom, onWorkspaceSelect],
+    (workspaceTarget: string | null) =>
+      updateActiveDraft((current) => patchDraft(current, { workspaceTarget }), persistMode),
+    [persistMode, updateActiveDraft],
   );
 
-  const handleCancelReply = useCallback(() => {
-    const targetKey = activeChannelKeyRef.current;
-    if (targetKey) {
-      activeAtom.updateChannel(
-        targetKey,
-        (current) => setDraftReplyTarget(current, null),
-        { persist: "none" },
-      );
-    }
-    onCancelReply?.();
-  }, [activeAtom, onCancelReply]);
+  const handleCancelReply = useCallback(
+    () => updateActiveDraft((current) => patchDraft(current, { replyTarget: null })),
+    [updateActiveDraft],
+  );
 
   const updateDraftAttachments = useCallback(
     (
       updater: ChannelAttachment[] | ((current: ChannelAttachment[]) => ChannelAttachment[]),
       targetKey: ChannelKey | null = activeChannelKeyRef.current,
-    ) => {
-      if (targetKey) {
-        activeAtom.updateChannel(
-          targetKey,
-          (current) =>
-            setDraftAttachmentsValue(
-              current,
-              typeof updater === "function" ? updater([...current.attachments]) : updater,
-            ),
-          { persist: "none" },
-        );
-      }
-      if (!draftAtom) onAttachmentsChange?.(updater);
-    },
-    [activeAtom, draftAtom, onAttachmentsChange],
+    ) =>
+      updateActiveDraft(
+        (current) =>
+          patchDraft(current, {
+            attachments: typeof updater === "function" ? updater([...current.attachments]) : updater,
+          }),
+        "none",
+        targetKey,
+      ),
+    [updateActiveDraft],
   );
 
   const recordPictureAlias = useCallback(
-    (fromRef: string, toId: string, targetKey: ChannelKey | null = activeChannelKeyRef.current) => {
-      if (!targetKey) return;
-      activeAtom.updateChannel(
-        targetKey,
-        (current) => aliasPicture(current, fromRef, toId),
-        { persist: "none" },
-      );
-    },
-    [activeAtom],
+    (fromRef: string, toId: string, targetKey: ChannelKey | null = activeChannelKeyRef.current) =>
+      updateActiveDraft((current) => aliasPicture(current, fromRef, toId), "none", targetKey),
+    [updateActiveDraft],
   );
 
   /** The input history while its list is open (composer-input-history.ts), with the highlighted entry. */
@@ -520,15 +465,7 @@ export const Composer = memo(function Composer({
   function putInputHistoryEntry(entry: ComposerInputHistoryEntry) {
     setInputHistory(null);
     clearEmptyPasteAnchor();
-    const targetKey = activeChannelKeyRef.current;
-    const next = targetKey
-      ? activeAtom.updateChannel(
-          targetKey,
-          (current) => applyHistoryEntry(current, entry.body, entry.references),
-          { persist: draftAtom ? "debounced" : "none" },
-        )
-      : undefined;
-    onDraftChange?.(entry.body, next?.invocationDraft);
+    updateActiveDraft((current) => applyHistoryEntry(current, entry.body, entry.references), persistMode);
     setCursor(entry.body.length);
     scheduleTextareaSelection(() => fieldRef.current, entry.body, { start: entry.body.length, end: entry.body.length });
   }
@@ -552,28 +489,10 @@ export const Composer = memo(function Composer({
     (ref: string) => resolvePictureRef(activeDraft, ref),
     [activeDraft],
   );
-  const selectInvocation = (value: string, selected: AgentInvocationSelection, label?: string) => {
-    const targetKey = activeChannelKeyRef.current;
-    const next = targetKey
-      ? activeAtom.updateChannel(
-          targetKey,
-          (current) => selectDraftInvocation(current, value, selected, label),
-          { persist: draftAtom ? "debounced" : "none" },
-        )
-      : undefined;
-    onDraftChange?.(value, next?.invocationDraft);
-  };
-  const selectReference = (value: string, selected: ComposerReferenceBinding) => {
-    const targetKey = activeChannelKeyRef.current;
-    const next = targetKey
-      ? activeAtom.updateChannel(
-          targetKey,
-          (current) => selectDraftReference(current, value, selected),
-          { persist: draftAtom ? "debounced" : "none" },
-        )
-      : undefined;
-    onDraftChange?.(value, next?.invocationDraft);
-  };
+  const selectInvocation = (value: string, selected: AgentInvocationSelection, label?: string) =>
+    updateActiveDraft((current) => selectDraftInvocation(current, value, selected, label), persistMode);
+  const selectReference = (value: string, selected: ComposerReferenceBinding) =>
+    updateActiveDraft((current) => selectDraftReference(current, value, selected), persistMode);
   const [attachmentError, setAttachmentError] = useState<string | null>(null);
   const [attachmentMenuActive, setAttachmentMenuActive] = useState<number | null>(null);
   const attachmentMenuId = useId();
