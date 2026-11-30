@@ -274,7 +274,7 @@ removed because `@xmatrix/db` no longer uses Drizzle. Use its `check` command
 for migration validation and the documented PostgreSQL release path for
 applying migrations.
 
-## Windows compile cache
+## Rust compile cache
 
 Windows CI and CLI release first fetch the locked dependencies for
 `x86_64-pc-windows-msvc`. Recognized transient curl and HTTP transfer failures
@@ -283,23 +283,28 @@ between attempts. Lockfile, authorization, checksum and process failures stop
 immediately. Subsequent Cargo metadata, compilation and tests use the fetched
 registry offline; compiler, build-script and test failures are never retried.
 
-Native Windows CI archives kache's artifact store and SQLite index after
-trimming the store to 640 MiB, stopping its job-local writer, and waiting up to
-45 seconds for that process to exit. Cargo finishing alone does not stop the
-writer: archiving its live root previously failed with tar's "file changed as
-we read it" error while the test job still succeeded. Coordination files,
-locks and logs are excluded. Restore and save use identical payload paths.
+Both hosted Linux (`rust-cli` / `rust-clippy`) and native Windows
+(`rust-cli-windows`) CI archive only kache's persistent `store` directory and
+SQLite `index.db*` files after trimming the store to 640 MiB, stopping its
+job-local daemon, and waiting up to 45 seconds for that writer process to exit
+(via `.github/scripts/stop-kache-daemon.sh` on Unix, shared with
+`cli-release-kache-save` and `reset-kache-store.sh`). Cargo finishing alone
+does not stop the writer: archiving its live root previously failed with tar's
+"file changed as we read it" error while the CI job still succeeded, leaving
+caches stale for weeks. Coordination files, sockets, locks and logs are
+excluded. Restore and save use identical payload paths.
 
-The `kache-Windows-test-v2-` namespace starts this payload format with a cold
-build; it does not restore the old live-root archives. Main refreshes the
-cache, and a PR seeds it when no cache for its lockfile was restored, including
-when it only found a different lockfile's fallback. Actions cache pruning
-(`scripts/prune-actions-caches.mjs`, triggered after `CI`, `Public Snapshot CI`,
-`CLI Release Cache`, `Production Release Request`, and `CodeQL`) retains one
-newest entry per ref and cache family across lockfile changes and rolling CodeQL
-CLI versions for commit-keyed caches, preserves exact-match lockfile caches
-until three days without access, and removes closed PR caches. These caches save
-compilation work; the required native suite still runs on the selected content.
+The `kache-Linux-rust-cli-v2-` and `kache-Windows-test-v2-` namespaces start
+this payload format with a cold build; they do not restore the old live-root
+archives. Main refreshes the cache, and a PR seeds it when no cache for its
+lockfile was restored, including when it only found a different lockfile's
+fallback. Actions cache pruning (`scripts/prune-actions-caches.mjs`, triggered
+after `CI`, `Public Snapshot CI`, `CLI Release Cache`, `Production Release
+Request`, and `CodeQL`) retains one newest entry per ref and cache family across
+lockfile changes and rolling CodeQL CLI versions for commit-keyed caches,
+preserves exact-match lockfile caches until three days without access, and
+removes closed PR caches. These caches save compilation work; the required
+native suites still run on the selected content.
 
 Windows handoff coverage follows the daemon's monitor retries under a five-second
 test deadline, since process queries can be transiently denied during teardown.
