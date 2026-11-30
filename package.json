@@ -10,7 +10,7 @@
     "dev:stack": "node scripts/dev-stack.mjs",
     "build": "turbo build",
     "ci": "node scripts/ci.mjs",
-    "check": "pnpm check:reachability && pnpm check:unused-imports && pnpm check:css-duplicate-rules && pnpm check:duplicates && pnpm check:line-limit",
+    "check": "pnpm check:reachability && pnpm check:unused-imports && pnpm check:css-duplicate-rules && pnpm check:duplicates && pnpm check:line-limit && pnpm check:lifecycle",
     "check:reachability": "knip --reporter compact && knip --production --include exports --reporter compact",
     "check:css-duplicate-rules": "node scripts/check-css-duplicate-rules.mjs",
     "check:duplicates": "node scripts/check-duplicates.mjs",
@@ -45,6 +45,7 @@
     "android:release-assets": "node scripts/android-release-assets.mjs",
     "mock:agent": "pnpm --filter @xmatrix/mock-agent start",
     "check:line-limit": "node scripts/check-line-limit.mjs",
+    "check:lifecycle": "node scripts/check-lifecycle-ratchet.mjs",
     "check:unused-imports": "node scripts/check-unused-imports.mjs",
     "lint:check": "oxlint --config .oxlintrc.json --deny-warnings .",
     "lint:clippy": "cargo clippy --manifest-path packages/cli-rs/Cargo.toml --workspace --all-targets --locked -- -D warnings"
