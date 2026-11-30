@@ -322,7 +322,8 @@
     }
     mode = panelOpen ? "quote" : hasThread ? "thread" : "ask";
     ensureFrame();
-    const prepared = await chrome.runtime.sendMessage({ type: "askPrepare", text, title: document.title, url: location.href });
+    const prepared = await chrome.runtime.sendMessage({ type: "askPrepare", text, title: document.title, url: location.href,
+      referrer: document.referrer });
     if (shown !== text || (mode !== "ask" && mode !== "quote" && mode !== "thread")) return;
     if (prepared?.ok && prepared.value) {
       if (typeof prepared.value.panelOpen === "boolean") panelOpen = prepared.value.panelOpen;
