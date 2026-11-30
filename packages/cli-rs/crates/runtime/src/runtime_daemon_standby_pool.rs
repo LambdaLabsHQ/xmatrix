@@ -109,7 +109,11 @@ impl StandbyShape {
             env.insert(key.to_os_string(), value.map(std::ffi::OsStr::to_os_string));
         }
         let set = |key: &str| env.get(std::ffi::OsStr::new(key)).is_some_and(Option::is_some);
-        if !(set("XMATRIX_ACP") || set("XMATRIX_GROK_APP") || set("XMATRIX_CLAUDE_PRINT")) {
+        if !(set("XMATRIX_ACP")
+            || set("XMATRIX_GROK_APP")
+            || set("XMATRIX_CLAUDE_PRINT")
+            || set("XMATRIX_CODEX_APP"))
+        {
             return None;
         }
         if STANDBY_EXCLUDING_ENV.iter().any(|key| set(key)) {
@@ -417,7 +421,10 @@ mod standby_pool_tests {
         assert!(StandbyShape::of(&handoff).is_none());
         let mut codex = std::process::Command::new("/bin/sh");
         codex.env("XMATRIX_CODEX_APP", "1").env("XMATRIX_RUN_ID", "run:1");
-        assert!(StandbyShape::of(&codex).is_none());
+        assert!(StandbyShape::of(&codex).is_some());
+        let mut pty = std::process::Command::new("/bin/sh");
+        pty.env("XMATRIX_RUN_ID", "run:1");
+        assert!(StandbyShape::of(&pty).is_none());
         let mut claude = std::process::Command::new("/bin/sh");
         claude.env("XMATRIX_CLAUDE_PRINT", "1").env("XMATRIX_RUN_ID", "run:1");
         assert!(StandbyShape::of(&claude).is_some());
