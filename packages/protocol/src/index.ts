@@ -697,7 +697,8 @@ export { connectorPermission, type ConnectorPermission, connectorActionPolicy, t
   X_DURABLE_ACTIONS, isXDurableAction } from "./app-connector-policy.js";
 
 export { parseGmailWatchConfig, GMAIL_WATCH_KEYS } from "./gmail-watch-config.js";
-export { machineNetworkObservation, type MachineNetworkObservation, type NetworkTransferObservation } from "./machine-network.js";
+export { MACHINE_NETWORK_FRESH_MS, MACHINE_NETWORK_STALE_MS, machineNetworkObservation,
+  type EndpointNetworkObservation, type MachineNetworkObservation, type NetworkTransferObservation } from "./machine-network.js";
 
 export type { AgentBootstrapPrompts } from "./agent-bootstrap.js";
 

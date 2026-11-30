@@ -4,6 +4,12 @@
 
 The shell held a Channel's history twice: `historyCacheRef` (every Channel) and a hand-synchronised copy of the open conversation (`history`, `historyRef`, `hasOlderMessages`, `hasOlderMessagesRef`, `latestHistorySequenceRef`), with five writers (`rememberChannelHistory`, `commitChannelHistory`, `heldChannelWindow`, `mergeAndRememberChannelHistory`, the remote-history adopt) keeping them in step. It is now one `HistoryBook` (`channel-history-book.ts`): one window per Channel, a write to one never changes another's window, compaction never trims or evicts the window being read, and subscribers hear only real changes. The open conversation's rows and older-page flag are read from it with `useSyncExternalStore`; the copy, its refs and every mirror write are gone, and so are the cache compaction helpers and the hand-bumped cache revision. A history read enters a Channel once per selection (`enteredChannelIdRef`) instead of inferring it from the copy's rows.
 
+## Unreleased: decompose and functionalize Pages view state and viewport projection (-314 net prod lines)
+
+- Decomposed `apps/web/src/components/pages/pages-view.tsx` (**2,016 → 1,189 lines, −41.0%**) with genuine net production LOC reduction across all files (**−314 net prod lines**, `+980 / −1,294`) and lowered `moduleState` budget (**84 → 83**):
+  - Extracted pure immutable session state fold (`stepPageSession`, `initialPageSession`, `isPageSessionDrawn`) and pure viewport geometry projection (`projectPageViewport`) into `page-session-state.ts` with 5 algebraic law unit tests (`page-session-state.test.cjs`), replacing 7 separate session `useState`s, mutable `edited` ref / `connectedNow` closure, 10-setter teardown, and ~175 lines of inline geometry IIFEs.
+  - Extracted `PageTreePanel`, `TreeNode`, `OverviewRow`, and page query helpers into `page-tree-panel.tsx`, replacing manual `moveError` `useState`+`try/catch` with `useMutation`, manual overlay-dismissal and batch-prefetch effects with `useScopedEffect`, and removing module-level `NO_ACTIVITY` / `NO_AGENTS_ON_PAGES` Maps.
+  - Eliminated `writeOn` `useState`+`useEffect` (derived directly from `pending && editorReady`), fixed `usePresence` stale return when `session` becomes `null`, and bound timer/interval/keydown/catalog-debounce effects to RAII `useScopedEffect`.
 - Web only; no schema migration. Recovery is a CI-validated beta reverting this change.
 
 ## Unreleased: further slim composer draft algebra, draft atom, and RAII Scope (-262 net prod lines)

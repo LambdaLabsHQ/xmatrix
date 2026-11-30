@@ -115,14 +115,7 @@ fn observed_auto_update(
         // once recorded, that policy also sets any switch the harness has.
         return state(recorded == Some(true));
     }
-    let file_env: BTreeMap<String, String> = auto
-        .env_files
-        .iter()
-        .filter_map(|path| read_json(path, home).ok().flatten())
-        .filter_map(|document| document.get("env")?.as_object().cloned())
-        .flatten()
-        .filter_map(|(key, value)| Some((key, value.as_str()?.to_string())))
-        .collect();
+    let file_env = preset_env_file_vars(preset, home);
     // An xMatrix launch sets or clears each env switch per the recorded policy;
     // the harness's own settings files still apply on top.
     let env = |key: &str| {
@@ -208,6 +201,26 @@ fn observed_auto_update(
         .or(auto.default_enabled)
         .map(state)
         .unwrap_or("unknown")
+}
+
+/// Environment variables declared in a preset's own JSON settings files
+/// (for example `~/.claude/settings.json`'s `"env"` object).
+pub(crate) fn preset_env_file_vars(
+    preset: &AgentPreset,
+    home: Option<&Path>,
+) -> BTreeMap<String, String> {
+    let Some(management) = preset.management.as_ref() else {
+        return BTreeMap::new();
+    };
+    management
+        .auto_update
+        .env_files
+        .iter()
+        .filter_map(|path| read_json(path, home).ok().flatten())
+        .filter_map(|document| document.get("env")?.as_object().cloned())
+        .flatten()
+        .filter_map(|(key, value)| Some((key, value.as_str()?.to_string())))
+        .collect()
 }
 
 /// `Ok(None)` when the file does not exist; `Err` when it cannot be read as JSON.
