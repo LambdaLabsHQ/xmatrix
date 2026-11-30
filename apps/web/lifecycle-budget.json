@@ -25,7 +25,6 @@
     "components/dashboard/workspace-shell-helpers.tsx": 1,
     "components/landing/app-window-preview.tsx": 1,
     "components/pages/page-document-render.ts": 1,
-    "components/pages/pages-view.tsx": 1,
     "components/ui/animation-visibility.ts": 3,
     "components/ui/decoration-animation.tsx": 2,
     "components/ui/liquid-glass-lens.tsx": 8,
