@@ -122,7 +122,12 @@ export interface PageSessionState {
   agents?: RestingAgent[];
   /** Delivery receipts, saved atomically with the document they describe. */
   outputs?: StoredPageOutputReceipt[];
+  /** Document fingerprints last read by live co-writer Runs, so socket reconnects do not re-ask over unchanged text. */
+  coWriters?: SeenCoWriter[];
 }
+
+/** A co-writer Run's last observed document fingerprint, persisted across socket reconnects and DO restarts. */
+export interface SeenCoWriter { key: string; bodyHash: string; at: number }
 
 /**
  * An Agent's awareness as it last read or edited the page. Its caret rests
@@ -189,9 +194,31 @@ const AGENT_REST_MS = 24 * 60 * 60_000;
 const AGENT_RENEW_MS = 15_000;
 /** How long an Agent counts as present after it read or edited, for readers that cannot tell its Run is live. */
 const AGENT_PRESENT_MS = 30_000;
+const MAX_SEEN_CO_WRITERS = 64;
 
 function principalKey(principal: PageSessionPrincipal): string {
   return `${principal.kind}:${principal.id}`;
+}
+
+/** Identifies one live co-writer Run across socket reconnects. */
+function coWriterRunKey(principal: PageSessionPrincipal): string | null {
+  if (principal.kind !== "agent") return null;
+  if (principal.runProof) {
+    return `${principal.id}:${principal.runProof.runId}:${principal.runProof.executionKey}`;
+  }
+  return principal.conversationId ? `${principal.id}:${principal.conversationId}` : null;
+}
+
+/** Fast synchronous fingerprint of canonical page markdown for reconnect change detection. */
+function markdownFingerprint(text: string): string {
+  let h1 = 0x811c9dc5;
+  let h2 = 0x01000193;
+  for (let i = 0; i < text.length; i++) {
+    const code = text.charCodeAt(i);
+    h1 = Math.imul(h1 ^ code, 0x01000193) >>> 0;
+    h2 = Math.imul(h2 ^ (code + i), 0x85ebca6b) >>> 0;
+  }
+  return `${text.length}:${h1.toString(16)}:${h2.toString(16)}`;
 }
 
 /** Stable 31-bit awareness client id for an Agent, distinct from Yjs's random ids in practice. */
@@ -275,6 +302,8 @@ export class PageSession {
   private readonly resting = new Map<number, RestingAgent>();
   /** Agents co-writing the page live, by their runtime's connection. */
   private readonly coWriters = new Map<string, PageCoWriter>();
+  /** Document fingerprints last read by live co-writer Runs, keyed by `coWriterRunKey`. */
+  private readonly seenCoWriters = new Map<string, SeenCoWriter>();
   private readonly outputReceipts = new PageOutputReceipts();
   private readonly outputConnections = new Map<string, {
     expiresAt: number; notices: PageCoWriteRequest[]; source: string; turn: number; virtual: boolean;
@@ -402,6 +431,9 @@ export class PageSession {
         for (const agent of persisted.agents ?? []) {
           if (Date.now() - agent.at < AGENT_REST_MS) this.resting.set(agent.clientId, agent);
         }
+        for (const seen of persisted.coWriters ?? []) {
+          if (Date.now() - seen.at < AGENT_REST_MS) this.seenCoWriters.set(seen.key, seen);
+        }
         this.renewAgents(0);
         // A session kept from before pages were documents holds markdown text:
         // its pending edits move into the document, and the text is emptied.
@@ -457,7 +489,31 @@ export class PageSession {
     if (!this.base || this.ended) return;
     await this.ports.persist({ base: this.base, update: Y.encodeStateAsUpdate(this.doc),
       editors: [...this.editors.values()], editSeq: this.editSeq, agents: [...this.resting.values()],
-      outputs: this.outputReceipts.snapshot() });
+      outputs: this.outputReceipts.snapshot(), coWriters: [...this.seenCoWriters.values()] });
+  }
+
+  private noteCoWriterRead(principal: PageSessionPrincipal, markdown: string, shouldPersist = true): void {
+    const key = coWriterRunKey(principal);
+    if (!key) return;
+    const now = Date.now();
+    for (const [k, entry] of this.seenCoWriters) {
+      if (now - entry.at >= AGENT_REST_MS) this.seenCoWriters.delete(k);
+    }
+    this.seenCoWriters.delete(key);
+    this.seenCoWriters.set(key, { key, bodyHash: markdownFingerprint(markdown), at: now });
+    while (this.seenCoWriters.size > MAX_SEEN_CO_WRITERS) {
+      const oldest = this.seenCoWriters.keys().next().value;
+      if (oldest === undefined) break;
+      this.seenCoWriters.delete(oldest);
+    }
+    if (shouldPersist) void this.persist();
+  }
+
+  private hasHumanConnections(): boolean {
+    for (const connection of this.connections.values()) {
+      if (connection.principal.kind === "user" && !connection.coWriter) return true;
+    }
+    return false;
   }
 
   /** An authorized, ordered write from the Hub's assistant-output parser. */
@@ -543,7 +599,11 @@ export class PageSession {
       const writer = new PageCoWriter(this.coWriterHost(connection), { streams: connection.streams === true,
         immediate: connection.acknowledged === true || this.outputConnections.has(connection.id) });
       this.coWriters.set(connection.id, writer);
-      writer.start(this.canCoWrite(connection), options.resumed === true);
+      const key = !connection.streams && !connection.initialInput ? coWriterRunKey(connection.principal) : null;
+      const seen = key ? this.seenCoWriters.get(key) : undefined;
+      const unchangedReconnect = Boolean(seen && Date.now() - seen.at < AGENT_REST_MS
+        && seen.bodyHash === markdownFingerprint(this.markdown()));
+      writer.start(this.canCoWrite(connection), options.resumed === true || unchangedReconnect);
       return;
     }
     const encoder = encoding.createEncoder();
@@ -750,6 +810,10 @@ export class PageSession {
           at: change.at })) });
       },
       people: () => this.people(),
+      hasPeople: () => this.hasHumanConnections(),
+      onRead: (markdown) => {
+        if (!connection.streams) this.noteCoWriterRead(principal, markdown);
+      },
       send: (request) => {
         const outputId = this.sourceOutputs.get(connection.id);
         const output = outputId ? this.outputConnections.get(outputId) : undefined;
@@ -930,6 +994,8 @@ export class PageSession {
         ...(at ? { cursor: { anchor: at, head: at } } : {}),
         ...(from && at ? { wrote: [{ from, to: at, at: Date.now() }] } : {}) });
       this.settle();
+      const writerKey = coWriterRunKey(principal);
+      if (writerKey && this.seenCoWriters.has(writerKey)) this.noteCoWriterRead(principal, this.markdown(), false);
       await this.persist();
       this.ports.broadcast(encodeNotice({ type: "committed", revision: result.revision,
         headRevision: result.headRevision, author: principal.label }));

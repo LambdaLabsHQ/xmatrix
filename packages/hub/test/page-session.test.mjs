@@ -1189,7 +1189,9 @@ test("summary: a fast completion waits for its pending dispatch to be recorded",
  * An Agent's runtime co-writing the page (page-co-writer.ts): what the session asks it, and its
  * answers, streamed in as the harness writes them.
  */
-function joinCoWriter(h, id = "w-agent", { canEdit = true, resumed = false, streams = false, acknowledged = false, initialInput } = {}) {
+function joinCoWriter(h, id = "w-agent", {
+  canEdit = true, resumed = false, streams = false, acknowledged = false, initialInput, principal = agent,
+} = {}) {
   const asked = [];
   const send = h.ports.send;
   h.ports.send = (to, data) => {
@@ -1200,7 +1202,7 @@ function joinCoWriter(h, id = "w-agent", { canEdit = true, resumed = false, stre
     assert.equal(type, PAGE_MESSAGE_CO_WRITE);
     asked.push(JSON.parse(decoding.readVarString(decoder)));
   };
-  h.session.connect({ id, principal: agent, canEdit, coWriter: true, streams, acknowledged, initialInput }, { resumed });
+  h.session.connect({ id, principal, canEdit, coWriter: true, streams, acknowledged, initialInput }, { resumed });
   const reply = (frame) => {
     const encoder = encoding.createEncoder();
     encoding.writeVarUint(encoder, PAGE_MESSAGE_CO_WRITE);
@@ -2019,4 +2021,63 @@ test("a person's typing asks to wake co-writers; the Agent's own writing does no
   assert.equal(h.wakes.length, before, "the Agent writing is not people typing");
   ann.text.insert(HEAD.indexOf("In progress") + "In progress".length, "!");
   assert.equal(h.wakes.length, before + 1);
+});
+
+test("reconnecting the same co-writer Run over an unchanged page does not start an unsolicited turn", async () => {
+  const h = harness();
+  const ann = await annConnected(h);
+  const runAgent = { ...agent, runProof: { runId: "run-1", instanceId: "inst-1", executionKey: "exec-1" } };
+
+  const first = joinCoWriter(h, "w-1", { principal: runAgent });
+  assert.equal(first.turns().length, 1, "first join reads the page");
+  first.write(1, "⟦after \"none\"⟧\nOwn addition\n");
+  first.done(1);
+  h.session.disconnect("w-1");
+
+  // Reconnect in the same session after its own write: page has no unseen changes.
+  const second = joinCoWriter(h, "w-2", { principal: runAgent });
+  assert.equal(second.turns().length, 0, "reconnecting over unchanged page (including own write) asks no new turn");
+  h.session.disconnect("w-2");
+
+  // Reconnect after a DO restart from persisted state: still no unsolicited turn.
+  const restartedPorts = { ...h.ports };
+  const restartedSession = new PageSession(restartedPorts);
+  cleanups.push(() => restartedSession.destroy());
+  await restartedSession.ensureLoaded(human("ann"), h.persisted.at(-1));
+  const third = joinCoWriter({ session: restartedSession, ports: restartedPorts }, "w-3", { principal: runAgent });
+  assert.equal(third.turns().length, 0, "persisted co-writer fingerprint survives DO restart");
+  restartedSession.disconnect("w-3");
+
+  // A new Run (e.g. after sleep/reborn) or a human edit while disconnected DOES trigger a turn.
+  const reborn = joinCoWriter(h, "w-4", {
+    principal: { ...agent, runProof: { runId: "run-2", instanceId: "inst-1", executionKey: "exec-2" } },
+  });
+  assert.equal(reborn.turns().length, 1, "a new Run reads the page on join");
+  h.session.disconnect("w-4");
+
+  ann.text.insert(HEAD.indexOf("In progress") + "In progress".length, ", updated");
+  const afterHumanEdit = joinCoWriter(h, "w-5", { principal: runAgent });
+  assert.equal(afterHumanEdit.turns().length, 1, "a reconnect after unseen human edits reads the updated page");
+});
+
+test("with no human on the page, one co-writing Agent editing does not trigger another into a loop", async (t) => {
+  t.mock.timers.enable({ apis: ["setTimeout", "Date"], now: 1_000_000 });
+  const h = harness();
+  await h.session.ensureLoaded(agent);
+  const agentA = { kind: "agent", id: "agent-a", label: "antigravity", conversationId: "conv-a",
+    runProof: { runId: "run-a", instanceId: "inst-a", executionKey: "exec-a" } };
+  const agentB = { kind: "agent", id: "agent-b", label: "codex", conversationId: "conv-b",
+    runProof: { runId: "run-b", instanceId: "inst-b", executionKey: "exec-b" } };
+
+  const writerA = joinCoWriter(h, "w-a", { principal: agentA });
+  const writerB = joinCoWriter(h, "w-b", { principal: agentB });
+  writerB.write(1, "⟦pass⟧");
+  writerB.done(1);
+
+  // Agent A edits the page while no human is connected.
+  writerA.write(1, "⟦after \"none\"⟧\nAgent A line\n");
+  writerA.done(1);
+  t.mock.timers.tick(CO_WRITER_KEEP_UP_MS + CO_WRITER_PAUSE_MS);
+  assert.equal(writerB.turns().length, 1,
+    "Agent B is not asked again over Agent A's edit when no human is on the page");
 });
