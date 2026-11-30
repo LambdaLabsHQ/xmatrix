@@ -1,5 +1,6 @@
 "use client";
 import { useEffect, useRef, useState } from "react";
+import { useMutation } from "@tanstack/react-query";
 import { Clock } from "lucide-react";
 import { WEB_PROXY_ROUTES, type AgentQuotaRetry } from "@xmatrix/protocol";
 import { actionClass } from "@/components/ui/action-tone";
@@ -26,8 +27,7 @@ export function QuotaRetryNotice({
 }) {
   const zh = useOnboardingLocale(spaceId, token, userId) === "zh";
   const [retry, setRetry] = useState<AgentQuotaRetry | null>(null);
-  const [pending, setPending] = useState(false);
-  const [failed, setFailed] = useState(false);
+  const [readFailed, setFailed] = useState(false);
   const [readRevision, setReadRevision] = useState(0);
   const version = useRef(0);
   const url = WEB_PROXY_ROUTES.channel_quota_retry(channelId, id);
@@ -57,12 +57,10 @@ export function QuotaRetryNotice({
       clearTimeout(timer);
     };
   }, [token, url, readRevision]);
-  const choose = async (action: "wait" | "cancel") => {
-    if (pending) return;
-    version.current++;
-    setPending(true);
-    setFailed(false);
-    try {
+  // A choice is one request: whether it is on its way and whether it failed are read from it. A failed read of
+  // the offer is a note of its own.
+  const choice = useMutation({
+    mutationFn: async (action: "wait" | "cancel") => {
       const response = await xmatrixRawResponse(url, {
         method: "POST",
         cache: "no-store",
@@ -73,16 +71,23 @@ export function QuotaRetryNotice({
         body: JSON.stringify({ action }),
       });
       if (!response.ok) throw new Error("Could not change quota retry");
-      setRetry((await response.json()) as AgentQuotaRetry);
-    } catch {
-      setFailed(true);
-    } finally {
+      return (await response.json()) as AgentQuotaRetry;
+    },
+    onSuccess: (value) => setRetry(value),
+    onSettled: () => {
       // Fence reads started while the choice was in flight and renew their
       // bounded polling loop, even if the previous read is still pending.
       version.current++;
       setReadRevision((revision) => revision + 1);
-      setPending(false);
-    }
+    },
+  });
+  const pending = choice.isPending;
+  const failed = choice.isError || readFailed;
+  const choose = (action: "wait" | "cancel") => {
+    if (pending) return;
+    version.current++;
+    setFailed(false);
+    choice.mutate(action);
   };
   const state = retry?.state;
   const waiting = state === "waiting" || state === "dispatching";
@@ -120,7 +125,7 @@ export function QuotaRetryNotice({
                 type="button"
                 className={actionClass({ variant: "primary", size: "sm" })}
                 disabled={pending}
-                onClick={() => void choose("wait")}
+                onClick={() => choose("wait")}
               >
                 {zh ? "额度恢复后自动重试" : "Retry when quota recovers"}
               </button>
@@ -128,7 +133,7 @@ export function QuotaRetryNotice({
                 type="button"
                 className={actionClass({ variant: "secondary", size: "sm" })}
                 disabled={pending}
-                onClick={() => void choose("cancel")}
+                onClick={() => choose("cancel")}
               >
                 {zh ? "暂不重试" : "Not now"}
               </button>
@@ -139,7 +144,7 @@ export function QuotaRetryNotice({
               type="button"
               className={actionClass({ variant: "secondary", size: "sm" })}
               disabled={pending}
-              onClick={() => void choose("cancel")}
+              onClick={() => choose("cancel")}
             >
               {zh ? "取消等待" : "Cancel waiting"}
             </button>

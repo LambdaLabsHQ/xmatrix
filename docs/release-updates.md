@@ -14,6 +14,11 @@ sign-in. Whether a provider's app opens is the provider's choice: X's App Store
 app excludes `/i/oauth2/*` from its universal links, so connecting X signs in
 in the sheet. Older mobile builds keep the previous behavior. Web, iOS and
 Android; the Hub is unchanged. Recovery is a CI-validated beta reverting this change.
+## Unreleased: six more actions read their progress from the request itself
+
+Renaming, removing and auto-assigning a Machine, answering an outside app's OAuth request, confirming a Sentry installation and choosing whether to wait out a provider quota each kept a hand-advanced `busy`/`pending` flag and error beside the request they described. Each is now one `useMutation`: whether it is on its way, for which Machine, and how it failed are read from the request. The OAuth and Sentry pages keep their controls off once answered, since the page is leaving. Saving a Machine name now has one path: Enter leaves the field and leaving it saves, so Enter and the blur it causes no longer need a separate in-flight ref. A failed read of the OAuth client, the Sentry setup or the quota offer stays a note of its own.
+
+- Web only; no schema migration. Recovery is a CI-validated beta reverting this change.
 
 ## Unreleased: eight more actions read their progress from the request itself
 
