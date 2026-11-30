@@ -23,7 +23,7 @@ const LAUNCH_PAGES_MAX_CHARS = 120_000;
 
 interface LaunchCoWrite { version: 1; spaceId: string; pageId: string; active: boolean }
 
-interface LaunchContext {
+export interface LaunchContext {
   /** Context and transcript, ready to append to the first prompt; absent when there is nothing to say. */
   text?: string;
   /** The newest sequence the text covers: the Run has read through it. */

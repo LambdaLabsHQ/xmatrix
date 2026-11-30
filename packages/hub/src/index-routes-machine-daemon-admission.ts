@@ -8,10 +8,9 @@ import {
   requireMachineDaemonAuth,
   requestErrorResponse,
 } from "./index-shared";
-import { authorizeMachineDaemonAgentRun } from "./machine-daemon-agent-run-authorization";
+import { admitMachineDaemonSpawn } from "./machine-daemon-agent-run-authorization";
 import { recordAgentLaunchStage } from "./postgres-observability";
 import { controlErrorResponse } from "./postgres-authority-http";
-import { workspaceRepository } from "./postgres-workspace-authority";
 import { updateAgentLaunch } from "./runtime";
 import type { MachineDaemonPrincipal } from "./connections/machine-daemon/auth";
 import { isRecoverableLaunchFailure } from "./live-run-admission";
@@ -156,25 +155,16 @@ export function registerIndexRoutesMachineDaemonAdmission(
       const managementSpaceId = requiredText(body.managementSpaceId, 200);
       const remoteRepo = requiredText(body.remoteRepo, 500);
       // Only a directory its owner registered on this Machine is admitted.
-      const exactWorkspacePromise: Promise<Response | null> = !managementSpaceId && !(remoteRepo && managedKey)
-        ? workspaceRepository(c.env).getExact({
-            requestId: `daemon-workspace-authorize:${requestId}`,
-            ownerUserId: principal.ownerUserId,
-            machineId: principal.machineId,
-            canonicalCwd,
-          }).then(() => null, controlErrorResponse)
-        : Promise.resolve(null);
-      const [unregistered, authorized] = await Promise.all([
-        exactWorkspacePromise,
-        authorizeMachineDaemonAgentRun(c.env, principal, {
-          runId, instanceId, executionKey, agentId, spaceId, channelId,
-          registration: body.registration,
-        }, {
-          daemonId: requiredText((renewed.daemon as Record<string, unknown> | undefined)?.id, 300),
-          connectionEpoch: Number(renewed.connectionEpoch),
-        }),
-      ]);
-      if (unregistered) return terminalAdmissionResponse(unregistered, renewed.leaseUntil);
+      const authorized = await admitMachineDaemonSpawn(c.env, principal, {
+        requestId, runId, instanceId, executionKey, agentId, spaceId, channelId,
+        registration: body.registration, canonicalCwd,
+        ...(managedKey ? { managedKey } : {}),
+        ...(managementSpaceId ? { managementSpaceId } : {}),
+        ...(remoteRepo ? { remoteRepo } : {}),
+      }, {
+        daemonId: requiredText((renewed.daemon as Record<string, unknown> | undefined)?.id, 300),
+        connectionEpoch: Number(renewed.connectionEpoch),
+      });
       if (authorized instanceof Response) {
         return terminalAdmissionResponse(authorized, renewed.leaseUntil);
       }

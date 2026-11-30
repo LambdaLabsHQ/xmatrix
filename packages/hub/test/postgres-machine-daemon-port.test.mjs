@@ -703,3 +703,100 @@ function lifecycleRecordingPort(order, result = {}, options = {}) {
     return { runLifecycleChannelId: "channel-1", ...result };
   } }, ...options });
 }
+
+test("inline spawn admission and launch context are capability-gated and fall back cleanly on refusal or error", async () => {
+  const lease = { leaseOwner: "machine-lease", leaseGeneration: 1, entityVersion: 2, daemonEpoch: 7,
+    leaseUntil: "2026-08-06T00:01:00.000Z" };
+  const baseSpawn = {
+    type: "machine_spawn_agent",
+    requestId: "spawn-inline-1",
+    spaceId: "space-1",
+    channelId: "channel-1",
+    runId: "run-1",
+    instanceId: "channel-1:1",
+    identityId: "channel-1:1",
+    executionKey: "exec-1",
+    launchId: "launch-1",
+    runtime: "acp",
+    agentName: "antigravity",
+    prompt: "hello",
+    workspace: { ownerUserId: "user-1", machineId: "machine-1", hostId: "host-1", canonicalCwd: "/repo",
+      displayName: "Repo", runtimesSeen: [], boundChannelIds: [], visibility: "private",
+      createdAt: "2026-08-06T00:00:00.000Z", updatedAt: "2026-08-06T00:00:00.000Z", lastSeenAt: "2026-08-06T00:00:00.000Z" },
+  };
+  const calls = [];
+  const admitCalls = [];
+  let admitMode = "ok";
+  const makePort = () => authorityPort({
+    commands: recordingCommands(calls, (_name, input) => (input.action === "claim"
+      ? { daemon: { id: "daemon-1" }, connectionEpoch: 7, commands: [{ ...lease, payload: baseSpawn }] }
+      : {})),
+    async admitInlineSpawn(input) {
+      admitCalls.push(input);
+      if (admitMode === "refuse") return undefined;
+      if (admitMode === "throw") throw new Error("transient auth error");
+      return {
+        inlineAdmission: { leaseUntil: input.leaseUntil, token: "run-jwt-1", expiresIn: 600,
+          principal: { runId: "run-1", instanceId: "channel-1:1" } },
+        ...(input.includeLaunchContext ? { inlineLaunchContext: { throughSequence: 42, text: "Channel history" } } : {}),
+      };
+    },
+  });
+
+  // 1. Legacy daemon without inline capability keeps 10s lease and skips inline admission.
+  const port = makePort();
+  const [legacy] = await port.claimCommands({ ...session, capabilities: ["machine_command_admission_ack_v1"] });
+  assert.equal(calls.at(-1).input.leaseMs, 10_000);
+  assert.equal(admitCalls.length, 0);
+  assert.equal(legacy.inlineAdmission, undefined);
+  assert.equal(legacy.inlineLaunchContext, undefined);
+
+  // 2. Capable daemon gets 60s lease, inlineAdmission, and inlineLaunchContext on fresh spawn.
+  const [capable] = await port.claimCommands({
+    ...session,
+    capabilities: ["machine_command_admission_ack_v1", "machine_spawn_inline_auth_v1", "machine_spawn_inline_launch_context_v1"],
+  });
+  assert.equal(calls.at(-1).input.leaseMs, 60_000);
+  assert.equal(admitCalls.length, 1);
+  assert.equal(admitCalls[0].daemonId, "daemon-1");
+  assert.equal(admitCalls[0].includeLaunchContext, true);
+  assert.deepEqual(capable.inlineAdmission, {
+    leaseUntil: lease.leaseUntil,
+    token: "run-jwt-1",
+    expiresIn: 600,
+    principal: { runId: "run-1", instanceId: "channel-1:1" },
+  });
+  assert.deepEqual(capable.inlineLaunchContext, { throughSequence: 42, text: "Channel history" });
+
+  // 3. Resume spawn skips launch context even when capability is advertised.
+  const resumePort = authorityPort({
+    commands: recordingCommands([], () => ({
+      daemon: { id: "daemon-1" }, connectionEpoch: 7,
+      commands: [{ ...lease, payload: { ...baseSpawn, resume: true } }],
+    })),
+    async admitInlineSpawn(input) {
+      admitCalls.push(input);
+      return {
+        inlineAdmission: { leaseUntil: input.leaseUntil, token: "run-jwt-resume", expiresIn: 600, principal: {} },
+      };
+    },
+  });
+  const [resumed] = await resumePort.claimCommands({
+    ...session,
+    capabilities: ["machine_spawn_inline_auth_v1", "machine_spawn_inline_launch_context_v1"],
+  });
+  assert.equal(admitCalls.at(-1).includeLaunchContext, false);
+  assert.equal(resumed.inlineAdmission.token, "run-jwt-resume");
+  assert.equal(resumed.inlineLaunchContext, undefined);
+
+  // 4. Refusal or transient error still delivers the spawn command without inlineAdmission so daemon falls back to HTTP.
+  const warn = console.warn; console.warn = () => {};
+  try {
+    for (const mode of ["refuse", "throw"]) {
+      admitMode = mode;
+      const [fallback] = await port.claimCommands({ ...session, capabilities: ["machine_spawn_inline_auth_v1"] });
+      assert.equal(fallback.type, "machine_spawn_agent");
+      assert.equal(fallback.inlineAdmission, undefined);
+    }
+  } finally { console.warn = warn; }
+});

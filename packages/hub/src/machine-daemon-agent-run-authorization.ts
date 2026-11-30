@@ -5,6 +5,7 @@ import { signAgentRunToken } from "./auth";
 import { agentRunTokenContextMismatch } from "./live-run-admission";
 import { authorizeRegistrationExecution, type ConfirmedMachineLease } from "./registration-execution-admission";
 import { controlErrorResponse } from "./postgres-authority-http";
+import { workspaceRepository } from "./postgres-workspace-authority";
 import { runtimeRepository } from "./runtime";
 
 export interface MachineDaemonAgentRunAuthorizationInput {
@@ -84,6 +85,50 @@ export async function authorizeMachineDaemonAgentRun(
     context,
   );
   return { token, expiresIn: 600, principal: context };
+}
+
+export interface MachineDaemonSpawnAdmissionInput extends MachineDaemonAgentRunAuthorizationInput {
+  requestId: string;
+  canonicalCwd: string;
+  managedKey?: string;
+  managementSpaceId?: string;
+  remoteRepo?: string;
+}
+
+/**
+ * Shared spawn admission gate used by both `POST /api/daemon/command-admit-authorize`
+ * and inline push-path authorization: verifies exact registered workspace
+ * ownership (when not a managed or remote-repo workspace) in parallel with Run
+ * registration admission and Run JWT signing.
+ */
+export async function admitMachineDaemonSpawn(
+  env: Env,
+  principal: MachineDaemonPrincipal,
+  input: MachineDaemonSpawnAdmissionInput,
+  confirmedLease: ConfirmedMachineLease,
+): Promise<MachineDaemonAgentRunAuthorization | Response> {
+  const exactWorkspacePromise: Promise<Response | null> = !input.managementSpaceId && !(input.remoteRepo && input.managedKey)
+    ? workspaceRepository(env).getExact({
+        requestId: `daemon-workspace-authorize:${input.requestId}`,
+        ownerUserId: principal.ownerUserId,
+        machineId: principal.machineId,
+        canonicalCwd: input.canonicalCwd,
+      }).then(() => null, controlErrorResponse)
+    : Promise.resolve(null);
+  const [unregistered, authorized] = await Promise.all([
+    exactWorkspacePromise,
+    authorizeMachineDaemonAgentRun(env, principal, {
+      runId: input.runId,
+      instanceId: input.instanceId,
+      executionKey: input.executionKey,
+      agentId: input.agentId,
+      spaceId: input.spaceId,
+      channelId: input.channelId,
+      registration: input.registration,
+    }, confirmedLease),
+  ]);
+  if (unregistered) return unregistered;
+  return authorized;
 }
 
 /** Only the lease-renewing command admission performs a starting Run's first
