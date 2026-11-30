@@ -15,7 +15,7 @@
  *   or after idle.
  */
 import { useEffect, useRef, useState } from "react";
-import { Check, ChevronLeft, CornerDownRight, Loader2, PanelRightOpen, X } from "lucide-react";
+import { Check, ChevronLeft, CornerDownRight, Loader2, MessageCirclePlus, PanelRightOpen, X } from "lucide-react";
 import type { AuthUser, SerializedChannel } from "@xmatrix/protocol";
 import type { EmbedPendingMessage, EmbedStartConversation } from "@/lib/extension-embed";
 
@@ -451,38 +451,55 @@ export function EdgeDockTab({
 }
 
 /**
- * Where the question goes, on a tab with no conversation of its own while another open tab has one:
- * pressed, it joins that conversation (several pages can serve one task); otherwise it starts a new one.
+ * Where the question goes, on a tab with no conversation of its own while other open tabs have one:
+ * a new conversation, or one of theirs, which this tab then joins (several pages can serve one task).
+ * It is the top of the composer's own box, drawn as the box's attachment choices are.
  */
-export function ContinueThreadChip({
-  title,
-  selected,
-  onToggle,
+export function AskDestinationPicker({
+  threads,
+  selectedChannelId,
+  onSelect,
 }: {
-  title: string;
-  selected: boolean;
-  onToggle: () => void;
+  threads: readonly InlineThreadTarget[];
+  selectedChannelId: string | null;
+  onSelect: (channelId: string | null) => void;
 }) {
-  // A conversation named by its passage is already in quotation marks.
-  const name = title.replace(/^“|”$/gu, "").trim() || "the open conversation";
+  const choices = [
+    { channelId: null as string | null, label: "New conversation", icon: MessageCirclePlus },
+    // A conversation named by its passage is already in quotation marks.
+    ...threads.map((thread) => ({ channelId: thread.channelId as string | null, icon: CornerDownRight,
+      label: thread.title.replace(/^“|”$/gu, "").trim() || "Open conversation" })),
+  ];
   return (
-    <button
-      type="button"
-      data-ask-keep="true"
-      aria-pressed={selected}
-      title={selected ? "This question joins that conversation. Click to start a new one instead." : "Ask in that conversation instead of starting a new one"}
-      // The page's selection is the quote: a click here must not take the focus from it.
-      onMouseDown={(event) => event.preventDefault()}
-      onClick={onToggle}
-      className={selected
-        ? "ask-continue-chip mb-2 inline-flex h-7 max-w-full cursor-pointer items-center gap-1.5 rounded-full bg-[oklch(0.27_0.012_70)] px-3 text-[12px] font-medium tracking-[-0.01em] text-white shadow-[0_6px_18px_rgba(32,24,16,0.18),0_1px_3px_rgba(32,24,16,0.08)] transition-colors"
-        : "ask-continue-chip mb-2 inline-flex h-7 max-w-full cursor-pointer items-center gap-1.5 rounded-full bg-white px-3 text-[12px] font-medium tracking-[-0.01em] text-foreground/70 shadow-[0_6px_18px_rgba(32,24,16,0.13),0_1px_3px_rgba(32,24,16,0.06)] transition-colors hover:text-foreground"}
+    <div
+      role="radiogroup"
+      aria-label="Ask in"
+      className="app-composer-attach-menu ask-destination-picker flex flex-col gap-0.5 border-b border-border/45 px-1.5 pt-1.5 pb-1 [animation:app-composer-attach-in_180ms_cubic-bezier(0.16,1,0.3,1)] motion-reduce:animate-none"
     >
-      {selected
-        ? <Check className="size-3.5 shrink-0" strokeWidth={2.4} />
-        : <CornerDownRight className="size-3.5 shrink-0" strokeWidth={2.1} />}
-      <span className="min-w-0 truncate">{selected ? "Continuing" : "Continue"} “{name}”</span>
-    </button>
+      {choices.map(({ channelId, label, icon: Icon }) => {
+        const selected = channelId === selectedChannelId;
+        return (
+          <button
+            key={channelId ?? "new"}
+            type="button"
+            role="radio"
+            aria-checked={selected}
+            // The page's selection is the quote: a click here must not take the focus from it.
+            onMouseDown={(event) => event.preventDefault()}
+            onClick={() => onSelect(channelId)}
+            className={selected
+              ? "app-composer-attach-option [--app-composer-option-r:0.75rem] flex min-h-8 w-full cursor-pointer items-center gap-1 !bg-[color-mix(in_oklch,var(--foreground)_6%,transparent)] pr-2.5 pl-0 text-left text-[13px] font-medium text-foreground"
+              : "app-composer-attach-option [--app-composer-option-r:0.75rem] flex min-h-8 w-full cursor-pointer items-center gap-1 !bg-transparent pr-2.5 pl-0 text-left text-[13px] font-medium text-foreground/60 transition-colors hover:!bg-[color-mix(in_oklch,var(--foreground)_4%,transparent)] hover:text-foreground"}
+          >
+            <span className="flex size-8 shrink-0 items-center justify-center">
+              <Icon className="size-4 stroke-[1.75]" />
+            </span>
+            <span className="min-w-0 flex-1 truncate">{label}</span>
+            {selected ? <Check className="size-3.5 shrink-0 text-foreground/70" strokeWidth={2.4} /> : null}
+          </button>
+        );
+      })}
+    </div>
   );
 }
 

@@ -242,18 +242,18 @@ export async function conversationTabs(chromeApi, channelId) {
 }
 
 /**
- * The conversation a tab with none of its own may continue instead of starting a new one: one that
- * another open tab is in, in the Space the question would be asked in. The task is alive while its
- * tab is open; no timer decides it. `inherited` when this tab was opened by a link on that tab's
- * page (most likely the same task, as a link followed in place already is): Chrome names the
- * opener, and `cameFrom` (the origin the page was come to from) tells a followed link from a tab
- * the person merely opened while that one was in front. Otherwise the conversation of the tab the
- * person looked at last.
+ * The conversations a tab with none of its own may continue instead of starting a new one: those
+ * other open tabs are in, in the Space the question would be asked in, each once, at most
+ * `MAX_CONTINUABLE`. A task is alive while its tab is open; no timer decides it. First the one
+ * `inherited`, when this tab was opened by a link on that tab's page (most likely the same task, as
+ * a link followed in place already is): Chrome names the opener, and `cameFrom` (the origin the page
+ * was come to from) tells a followed link from a tab the person merely opened while that one was in
+ * front. Then by the tab the person looked at last.
  */
-export async function continuableThread(chromeApi, tab, spaceId, { cameFrom = "" } = {}) {
-  if (!Number.isInteger(tab?.id) || typeof spaceId !== "string" || !spaceId) return null;
+export async function continuableThreads(chromeApi, tab, spaceId, { cameFrom = "" } = {}) {
+  if (!Number.isInteger(tab?.id) || typeof spaceId !== "string" || !spaceId) return [];
   const storedLocal = chromeApi.storage?.local?.get ? await chromeApi.storage.local.get(null).catch(() => ({})) : {};
-  if (storedLocal?.[`askThread:${tab.id}`]?.channelId) return null;
+  if (storedLocal?.[`askThread:${tab.id}`]?.channelId) return [];
   const candidates = [];
   for (const [key, thread] of Object.entries(storedLocal ?? {})) {
     if (!key.startsWith("askThread:") || !thread?.channelId || thread.spaceId !== spaceId) continue;
@@ -264,17 +264,23 @@ export async function continuableThread(chromeApi, tab, spaceId, { cameFrom = ""
       && originOf(other.url || thread.page) === cameFrom;
     candidates.push({ thread, inherited, seen: Number(other.lastAccessed) || 0 });
   }
-  if (candidates.length === 0) return null;
   candidates.sort((a, b) => Number(b.inherited) - Number(a.inherited) || b.seen - a.seen);
-  const [{ thread, inherited }] = candidates;
-  return {
-    spaceId: thread.spaceId,
-    channelId: thread.channelId,
-    title: String(thread.title ?? "").slice(0, 300),
-    snapshot: thread.snapshot ?? null,
-    inherited,
-  };
+  const offered = [];
+  for (const { thread, inherited } of candidates) {
+    if (offered.some((item) => item.channelId === thread.channelId)) continue;
+    offered.push({
+      spaceId: thread.spaceId,
+      channelId: thread.channelId,
+      title: String(thread.title ?? "").slice(0, 300),
+      snapshot: thread.snapshot ?? null,
+      inherited,
+    });
+    if (offered.length === MAX_CONTINUABLE) break;
+  }
+  return offered;
 }
+
+const MAX_CONTINUABLE = 3;
 
 /**
  * Privacy-bounded tab selection for `xmatrix browse` (`current` / `conversation`):

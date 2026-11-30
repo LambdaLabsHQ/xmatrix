@@ -26,7 +26,7 @@ import { discussionTitle } from "@/components/dashboard/selection-discussion";
 import { APP_CONNECTORS } from "@/lib/app-connectors";
 import { askMessage } from "./ask-message";
 import {
-  ContinueThreadChip,
+  AskDestinationPicker,
   EdgeDockTab,
   InlineThreadCard,
   QuoteToPanelPill,
@@ -133,8 +133,8 @@ type AskContext = {
   spaceId: string | null;
   passage: { text: string; label: string; href: string } | null;
   thread?: InlineThreadTarget | null;
-  /** A conversation another open tab is in, which this tab may join; `inherited` when this tab was opened from that one. */
-  continueThread?: (InlineThreadTarget & { inherited?: boolean }) | null;
+  /** The conversations other open tabs are in, which this tab may join; `inherited` when a link on that one's page opened this tab. */
+  continueThreads?: (InlineThreadTarget & { inherited?: boolean })[];
   outboxFailures?: OutboxFailure[];
   panelOpen?: boolean;
   /** The tab the box is on: its panel is the one that opens. */
@@ -200,9 +200,9 @@ function Surface() {
   const [space, setSpace] = useState<SerializedSpace | null>(null);
   const [problem, setProblem] = useState<string | null>(null);
   const [outboxFailures, setOutboxFailures] = useState<OutboxFailure[]>([]);
-  // Whether this question joins the conversation another tab is in (the chip above the box) instead of starting one.
-  const [continueOn, setContinueOn] = useState(false);
-  const continueOfferRef = useRef<string | null>(null);
+  // The conversation of another tab this question joins (picked at the top of the box); null starts a new one.
+  const [destinationId, setDestinationId] = useState<string | null>(null);
+  const continueOfferRef = useRef("");
   const [askDraftSeed, setAskDraftSeed] = useState("");
   const [askDraftSeedRevision, setAskDraftSeedRevision] = useState(0);
   const sending = useRef(false);
@@ -392,10 +392,11 @@ function Surface() {
       setContext({ ...next, round });
       setOutboxFailures(Array.isArray(next.outboxFailures) ? next.outboxFailures : []);
       // A new offer starts as the tab's origin suggests; the same offer keeps the person's choice across selections.
-      const offered = next.continueThread?.channelId ?? null;
+      const offers = next.continueThreads ?? [];
+      const offered = offers.map((item) => item.channelId).join(" ");
       if (continueOfferRef.current !== offered) {
         continueOfferRef.current = offered;
-        setContinueOn(Boolean(next.continueThread?.inherited));
+        setDestinationId(offers.find((item) => item.inherited)?.channelId ?? null);
       }
       setActiveThread((current) => {
         if (!next.thread) return null;
@@ -555,7 +556,8 @@ function Surface() {
     );
     const clientMessageId = makeId("msg");
     const pageMeta = browserPageMetadata({ title: context.passage.label, href: context.passage.href });
-    const joined = continueOn ? context.continueThread ?? null : null;
+    const joined = destinationId
+      ? context.continueThreads?.find((item) => item.channelId === destinationId) ?? null : null;
     if (joined) {
       // This tab joins the conversation another tab is in. The service worker binds the tab and sends (it outlives
       // this page); the card shows the conversation at once with the question as its sending row.
@@ -578,7 +580,7 @@ function Surface() {
       }).catch((error: unknown) => {
         // Gone or no longer theirs: back to the box with the question, to ask it in a new conversation.
         if ((error as { code?: unknown }).code !== "conversation_gone") return;
-        setContinueOn(false);
+        setDestinationId(null);
         handleThreadCleared(question, error instanceof Error ? error.message : undefined);
       });
       return;
@@ -753,7 +755,7 @@ function Surface() {
       }}
       onMouseDown={(event) => {
         if (modeRef.current !== "ask") return;
-        if (event.target instanceof Element && event.target.closest(".app-composer-box, [data-ask-keep]")) return;
+        if (event.target instanceof Element && event.target.closest(".app-composer-box")) return;
         resetAskDraft("");
         tellFrame({ type: "close" });
       }}
@@ -783,13 +785,6 @@ function Surface() {
           <GrantedAuthProvider token={context.token} user={context.user}>
             <AskCompletionCacheBridge userId={context.user.id} spaceId={effectiveSpace?.id} />
             <MessageReferenceCatalogProvider catalog={referenceCatalog}>
-              {context.continueThread ? (
-                <ContinueThreadChip
-                  title={context.continueThread.title}
-                  selected={continueOn}
-                  onToggle={() => setContinueOn((current) => !current)}
-                />
-              ) : null}
               <Composer
                 channel={null}
                 draftIdentity="extension-ask"
@@ -814,6 +809,13 @@ function Surface() {
                 ariaLabel="Ask about this"
                 sendTitle="Ask"
                 sendIcon={<MessageCircle className="size-[19px]" strokeWidth={2.2} />}
+                boxLead={context.continueThreads?.length ? (
+                  <AskDestinationPicker
+                    threads={context.continueThreads}
+                    selectedChannelId={destinationId}
+                    onSelect={setDestinationId}
+                  />
+                ) : null}
                 onDraftChange={() => undefined}
                 onWorkspaceSelect={() => undefined}
                 onCancelReply={() => undefined}

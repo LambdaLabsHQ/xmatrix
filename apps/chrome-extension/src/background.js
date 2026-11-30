@@ -22,7 +22,7 @@ import {
 } from "./hub-client.js";
 import { capturableUrl, discussionTitle, pagePassage, pageTitle } from "./passage.js";
 import { OUTBOX_ALARM_NAME, createOutbox } from "./outbox.js";
-import { clearAllTabThreads, clearTabThread, continuableThread, conversationTabs, isTrustedWebAppOrigin, migrateTabThread, pageKey, readTabSnapshot, selectBrowserReadTab, setTabThread, showWebPage, tabPageThread } from "./page-tab.js";
+import { clearAllTabThreads, clearTabThread, continuableThreads, conversationTabs, isTrustedWebAppOrigin, migrateTabThread, pageKey, readTabSnapshot, selectBrowserReadTab, setTabThread, showWebPage, tabPageThread } from "./page-tab.js";
 import {
   PLAY_BUCKET_PATTERN,
   findOpenPlayConsoleBuckets,
@@ -289,9 +289,9 @@ async function askContext(tab, { optionalPassage = false } = {}) {
     outbox.listFailures().catch(() => []),
   ]);
   if (thread) await enablePanel(tab.id).catch(() => undefined);
-  // A tab with no conversation of its own may continue one another open tab is in (the box offers it; the person decides).
-  const continueThread = thread ? null : await continuableThread(chrome, tab, lastSpace?.id ?? "",
-    { cameFrom: passage?.cameFrom }).catch(() => null);
+  // A tab with no conversation of its own may continue one another open tab is in (the box offers them; the person decides).
+  const continueThreads = thread ? [] : await continuableThreads(chrome, tab, lastSpace?.id ?? "",
+    { cameFrom: passage?.cameFrom }).catch(() => []);
   return {
     token: session.token,
     user: session.user,
@@ -303,7 +303,7 @@ async function askContext(tab, { optionalPassage = false } = {}) {
       title: thread.title ?? passage?.label ?? "",
       snapshot: thread.snapshot ?? null,
     } : null,
-    continueThread,
+    continueThreads,
     outboxFailures,
     panelOpen: openPanels.has(tab.id),
     tabId: tab.id,
@@ -332,7 +332,9 @@ async function withOtherPages(answer, channelId, readTabId) {
   const others = (await conversationTabs(chrome, channelId).catch(() => []))
     .filter((tab) => tab.id !== readTabId)
     .map((tab) => ({ title: String(tab.title ?? "").slice(0, 300), href: capturableUrl(tab.url ?? "") }))
-    .filter((page) => page.href && page.href !== answer.href)
+    // Two joined tabs may show one page: it is named once.
+    .filter((page, index, all) => page.href && page.href !== answer.href
+      && all.findIndex((other) => other.href === page.href) === index)
     .slice(0, 8);
   return others.length > 0 ? { ...answer, pages: others } : answer;
 }
