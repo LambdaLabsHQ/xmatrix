@@ -269,7 +269,7 @@ test("a long conversation name keeps its search and actions visible without a de
 
 /**
  * Opens search from the visible search control, types a query and waits for
- * the drop-down to settle; returns where the control was and the panel.
+ * the dedicated search space to settle; returns where the control was and the panel.
  */
 async function openSearchFromControl(page: Page) {
   const anchor = page.locator("[data-search-anchor]").filter({ visible: true }).first();
@@ -280,64 +280,108 @@ async function openSearchFromControl(page: Page) {
   await expect(page.locator("[data-workspace-search-input]")).toBeFocused();
   await page.keyboard.type("deploy");
   await expect(panel.getByText("deploy the hub (1)")).toBeVisible();
-  await expect.poll(() => panel.evaluate((node) => getComputedStyle(node).opacity)).toBe("1");
-  await expect.poll(() => panel.evaluate((node) => getComputedStyle(node).transform)).toMatch(/^(none|matrix\(1, 0, 0, 1, 0, 0\))$/u);
+  // Wait for the grid-template-rows expand transition to settle.
+  await expect.poll(async () => {
+    const first = (await panel.boundingBox())?.height ?? 0;
+    await page.waitForTimeout(60);
+    const second = (await panel.boundingBox())?.height ?? 0;
+    return first > 80 && Math.abs(first - second) < 0.5;
+  }).toBe(true);
   return { control, panel };
 }
 
-test("the search panel drops from the control that opened it, one glass with nothing glass inside", async ({ page }) => {
+test("search opens an in-flow space at the top and pushes the content below it down", async ({ page }) => {
   await installWorkspaceStubs(page, { spaces: [E2E_SPACE], channels: [E2E_CHANNEL, RELEASE] });
   await stubMessageSearch(page);
-  for (const path of [`channels/${E2E_CHANNEL.name}--${E2E_CHANNEL.id}`, "pages"]) {
-    await page.goto(`/app/${E2E_SPACE.id}/${path}`, { waitUntil: "domcontentloaded" });
+  const centre = (b: { x: number; width: number }) => b.x + b.width / 2;
+
+  for (const target of [
+    { path: `channels/${E2E_CHANNEL.name}--${E2E_CHANNEL.id}`, content: page.locator(".app-main .app-panel-header").first() },
+    { path: "pages", content: page.locator(".app-main h1").first() },
+  ]) {
+    await page.goto(`/app/${E2E_SPACE.id}/${target.path}`, { waitUntil: "domcontentloaded" });
+    await expect(target.content).toBeVisible();
+    const contentBefore = (await target.content.boundingBox())!;
     const reranks = (await fixtureRequests(page, "search-rerank")).length;
     const { control, panel } = await openSearchFromControl(page);
     // Closing after the delayed response must work too, rather than passing
     // only when the click beats the rerank request.
     await expect.poll(async () => (await fixtureRequests(page, "search-rerank")).length).toBeGreaterThan(reranks);
-    const field = (await page.locator(".app-search-panel-field").boundingBox())!;
-    const close = (await panel.getByRole("button", { name: "Close search" }).boundingBox())!;
-    expect(field.y + field.height / 2).toBeCloseTo(control.y + control.height / 2, 0);
-    expect(close.x + close.width).toBeGreaterThan(control.x);
-    expect(close.x).toBeLessThan(control.x + control.width);
-    // The control is under the field row; the panel takes its place.
+    const [panelBox, field, close, contentAfter, glyph, rowIcon, inputBox, rowText] = await Promise.all([
+      panel.boundingBox(),
+      page.locator(".app-search-panel-field").boundingBox(),
+      panel.getByRole("button", { name: "Close search" }).boundingBox(),
+      target.content.boundingBox(),
+      page.locator(".app-search-panel-field > svg").boundingBox(),
+      page.locator(".app-search-panel-row > svg").first().boundingBox(),
+      page.locator("[data-workspace-search-input]").boundingBox(),
+      page.locator(".app-search-panel-row > span").first().boundingBox(),
+    ]);
+    // Input stays in the top bar where the search button was.
+    expect(field!.y + field!.height / 2).toBeCloseTo(control.y + control.height / 2, 0);
+    expect(centre(close!)).toBeCloseTo(centre(control), 0);
     await expect(page.locator("[data-search-anchor]").filter({ visible: true })).toHaveCount(0);
-    expect(await panel.evaluate((node) => getComputedStyle(node).backdropFilter)).not.toBe("none");
-    const nestedGlass = await panel.evaluate((node) => Array.from(node.querySelectorAll("*"))
-      .filter((child) => getComputedStyle(child).backdropFilter !== "none").length);
-    expect(nestedGlass).toBe(0);
+    // In-flow paper space: no floating fixed overlay or frosted glass.
+    expect(await panel.evaluate((node) => getComputedStyle(node).position)).toBe("static");
+    expect(await panel.evaluate((node) => getComputedStyle(node).backdropFilter)).toBe("none");
+    // Leading glyph and input text align with result icons and titles.
+    expect(glyph!.x).toBeCloseTo(rowIcon!.x, 0);
+    expect(inputBox!.x).toBeCloseTo(rowText!.x, 0);
+    // Content below is pushed downward below the search space with whitespace separation.
+    expect(contentAfter!.y).toBeGreaterThanOrEqual(panelBox!.y + panelBox!.height + 8);
+    expect(contentAfter!.y).toBeGreaterThan(contentBefore.y + 80);
+
     await panel.getByRole("button", { name: "Close search" }).click();
     await expect(panel).toHaveCount(0);
+    const contentRestored = (await target.content.boundingBox())!;
+    expect(contentRestored.y).toBeCloseTo(contentBefore.y, 0);
   }
 });
 
 test.describe("on a phone", () => {
   test.use(E2E_MOBILE_CONTEXT);
 
-  test("search is the whole screen, down to its foot, its columns on the top bar's", async ({ page }) => {
+  test("search opens a dedicated top space and pushes the list below it down", async ({ page }) => {
     await installWorkspaceStubs(page, { spaces: [E2E_SPACE], channels: [E2E_CHANNEL] });
     await stubMessageSearch(page);
     await page.goto(`/app/${E2E_SPACE.id}/channels`, { waitUntil: "domcontentloaded" });
+    const firstRow = page.locator(".app-mobile-channel-list-pane .app-list-row").first();
+    await expect(firstRow).toBeVisible();
+    const rowBefore = (await firstRow.boundingBox())!;
+
     const { control, panel } = await openSearchFromControl(page);
     const input = page.locator("[data-workspace-search-input]");
-    const box = (await panel.boundingBox())!;
+    const [box, close, glyph, rowIcon, inputBox, rowText, rowAfter] = await Promise.all([
+      panel.boundingBox(),
+      panel.getByRole("button", { name: "Close search" }).boundingBox(),
+      page.locator(".app-search-panel-field > svg").boundingBox(),
+      page.locator(".app-search-panel-row > svg").first().boundingBox(),
+      input.boundingBox(),
+      page.locator(".app-search-panel-row > span").first().boundingBox(),
+      firstRow.boundingBox(),
+    ]);
     const viewport = page.viewportSize()!;
     const centre = (b: { x: number; width: number }) => b.x + b.width / 2;
-    // Edge to edge with the phone's margin, down to the screen's foot.
-    expect(box.x).toBeCloseTo(viewport.width - (box.x + box.width), 0);
-    expect(box.y + box.height).toBeCloseTo(viewport.height - 8, 0);
-    // The close button is where the top bar's search button was.
-    const close = (await panel.getByRole("button", { name: "Close search" }).boundingBox())!;
-    expect(centre(close)).toBeCloseTo(centre(control), 0);
-    // The field's magnifier and text start on the rows' icon and text columns.
-    const glyph = (await page.locator(".app-search-panel-field > svg").boundingBox())!;
-    const rowIcon = (await page.locator(".app-search-panel-row > svg").first().boundingBox())!;
-    const inputBox = (await input.boundingBox())!;
-    const rowText = (await page.locator(".app-search-panel-row > span").first().boundingBox())!;
-    expect(glyph.x).toBeCloseTo(rowIcon.x, 0);
-    expect(inputBox.x).toBeCloseTo(rowText.x, 0);
-    expect(centre(glyph) - box.x).toBeCloseTo(box.x + box.width - centre(close), 0);
+    // Spans the screen in flow without covering the pushed-down list.
+    expect(box!.x).toBeCloseTo(0, 0);
+    expect(box!.width).toBeCloseTo(viewport.width, 0);
+    expect(await panel.evaluate((node) => getComputedStyle(node).position)).toBe("static");
+    expect(await panel.evaluate((node) => getComputedStyle(node).backdropFilter)).toBe("none");
+    // The close button lands where the top bar's search button was.
+    expect(centre(close!)).toBeCloseTo(centre(control), 0);
+    // The field's magnifier and text align on the rows' icon and text columns.
+    expect(glyph!.x).toBeCloseTo(rowIcon!.x, 0);
+    expect(inputBox!.x).toBeCloseTo(rowText!.x, 0);
     expect(await input.evaluate((node) => getComputedStyle(node).fontSize)).toBe("16px");
+    // The channel list is pushed down below the search space and stays visible underneath.
+    expect(rowAfter!.y).toBeGreaterThanOrEqual(box!.y + box!.height);
+    expect(rowAfter!.y).toBeGreaterThan(rowBefore.y + 60);
+    expect(rowAfter!.y + rowAfter!.height).toBeLessThan(viewport.height);
+
+    await panel.getByRole("button", { name: "Close search" }).click();
+    await expect(panel).toHaveCount(0);
+    const rowRestored = (await firstRow.boundingBox())!;
+    expect(rowRestored.y).toBeCloseTo(rowBefore.y, 0);
   });
 
   test("long conversation filter chip stays bounded and removable on a phone", async ({ page }) => {

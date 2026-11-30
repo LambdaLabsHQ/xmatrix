@@ -546,7 +546,7 @@ export const WorkspaceSearchDialog = memo(function WorkspaceSearchDialog({
       {sections.map((section, sectionIndex) => (
         <div key={section.title ?? `section-${sectionIndex}`} role="group" aria-label={section.title}>
           {section.title && (
-            <div className="app-search-panel-section text-muted-foreground">
+            <div className="app-search-panel-section px-[calc(var(--mobile-content-inset,20px)-0.5rem)] pb-1 pt-2.5 text-muted-foreground md:px-2.5">
               {section.title}
             </div>
           )}
@@ -597,7 +597,7 @@ export const WorkspaceSearchDialog = memo(function WorkspaceSearchDialog({
         </div>
       ))}
       {status && rows.length > 0 && (
-        <div className="app-search-panel-status text-muted-foreground" role="status">{status}</div>
+        <div className="app-search-panel-status px-[calc(var(--mobile-content-inset,20px)-0.5rem)] py-2 text-muted-foreground md:px-2.5" role="status">{status}</div>
       )}
     </SearchPanel>
   );
