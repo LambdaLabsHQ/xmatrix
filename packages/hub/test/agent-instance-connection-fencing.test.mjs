@@ -368,3 +368,112 @@ test("binding failures retain their source and field once, without compared valu
     assert.deepEqual(sentryEventMetadata({ context: extra }), []);
   }
 });
+
+test("agent_instance_connect with joinChannel advertises connect_join_channel_v1 and joins in the same round trip", async () => {
+  const joined = [];
+  const f = fixture();
+  const port = new PostgresAgentInstancePort({
+    atomicInstanceConnect: true,
+    authenticate: async () => ({ id: "owner", email: "owner@example.test", agentRun: f.principal }),
+    runtime: {
+      async getRun() { return { run: structuredClone(f.state) }; },
+      async transition(input) {
+        if (input.kind === "instance_connect") {
+          f.state.instanceStatus = "online";
+          f.state.status = "running";
+          return { entityVersion: ++f.state.instanceVersion };
+        }
+        return { entityVersion: ++f.state.instanceVersion };
+      },
+    },
+    history: {
+      async join(_session, message) {
+        joined.push(message);
+        return [{
+          type: "channel_joined",
+          requestId: message.requestId,
+          channelId: message.channelId,
+          agent: { id: "instance", name: "Agent" },
+        }];
+      },
+      async leave() {},
+      async replay() {},
+      async history() {},
+    },
+    signals: { async publish() {}, connected() {}, disconnected() {} },
+  });
+  const transport = new AgentInstanceRuntimeTransport(port);
+  const socket = new Socket();
+  transport.accept(socket);
+  await transport.handleFrame(socket, JSON.stringify({
+    ...f.message,
+    requestId: "connect-1",
+    joinChannel: { requestId: "join-1", channelId: "channel", historyLimit: 0, afterSequence: 12 },
+  }));
+  assert.equal(socket.readyState, 1);
+  assert.equal(socket.sent.length, 2);
+  assert.equal(socket.sent[0].type, "agent_instance_connected");
+  assert.ok(socket.sent[0].hubCapabilities.includes("connect_join_channel_v1"));
+  assert.deepEqual(socket.sent[1], {
+    type: "channel_joined",
+    requestId: "join-1",
+    channelId: "channel",
+    agent: { id: "instance", name: "Agent" },
+  });
+  assert.deepEqual(joined, [{
+    type: "join_channel",
+    requestId: "join-1",
+    channelId: "channel",
+    historyLimit: 0,
+    afterSequence: 12,
+  }]);
+});
+
+test("inline joinChannel fails closed on foreign channels, malformed payloads, and refused connects", async () => {
+  // Foreign channel: fails closed with an error frame on the live authenticated socket.
+  const f1 = fixture();
+  const t1 = new AgentInstanceRuntimeTransport(f1.port);
+  const s1 = new Socket(); t1.accept(s1);
+  await t1.handleFrame(s1, JSON.stringify({
+    ...f1.message,
+    joinChannel: { requestId: "join-foreign", channelId: "other-channel", historyLimit: 0 },
+  }));
+  assert.equal(s1.readyState, 1);
+  assert.equal(s1.sent.length, 2);
+  assert.equal(s1.sent[0].type, "agent_instance_connected");
+  assert.equal(s1.sent[1].type, "error");
+  assert.equal(s1.sent[1].requestId, "join-foreign");
+
+  // Malformed joinChannel payload: rejected with error frame, socket stays connected.
+  const f2 = fixture();
+  const t2 = new AgentInstanceRuntimeTransport(f2.port);
+  const s2 = new Socket(); t2.accept(s2);
+  await t2.handleFrame(s2, JSON.stringify({
+    ...f2.message,
+    joinChannel: { requestId: "join-bad", channelId: "channel", historyLimit: "not-a-number", extra: true },
+  }));
+  assert.equal(s2.readyState, 1);
+  assert.equal(s2.sent.length, 2);
+  assert.equal(s2.sent[1].type, "error");
+  assert.equal(s2.sent[1].requestId, "join-bad");
+
+  // Refused connect: inline joinChannel must never execute.
+  let joinCalled = false;
+  const f3 = fixture();
+  const t3 = new AgentInstanceRuntimeTransport(
+    Object.assign(f3.port, {}),
+    undefined, undefined, undefined, false,
+    () => ({ allowed: false, code: "wrong_cell", retryAfterMs: 100 }),
+  );
+  const origExecute = f3.port.execute.bind(f3.port);
+  f3.port.execute = async (session, message) => {
+    if (message.type === "join_channel") joinCalled = true;
+    return origExecute(session, message);
+  };
+  const s3 = new Socket(); t3.accept(s3);
+  await t3.handleFrame(s3, JSON.stringify({
+    ...f3.message,
+    joinChannel: { requestId: "join-refused", channelId: "channel", historyLimit: 0 },
+  }));
+  assert.equal(joinCalled, false);
+});

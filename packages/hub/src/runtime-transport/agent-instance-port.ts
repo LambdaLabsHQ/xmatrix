@@ -764,6 +764,7 @@ export class AgentInstanceRuntimeTransport {
     }
     let failureStage: RuntimeFailureStage = "relay.authenticate";
     let setupComplete = false;
+    let connected = false;
     try {
       await this.sockets.answerOperation(ws, message.requestId, "Agent session request could not be completed", async () => {
         const admit = admissionGate(this.admit);
@@ -811,6 +812,7 @@ export class AgentInstanceRuntimeTransport {
         await this.bindLiveDelivery(ws, this.sockets.get(ws)!);
         failureStage = "relay.publish_presence";
         await this.onPresenceChange?.({ reason: "connect", session: this.sockets.get(ws)! });
+        connected = true;
         setupComplete = true;
       }, () => failureStage);
     } finally {
@@ -818,6 +820,20 @@ export class AgentInstanceRuntimeTransport {
       // leave that half-initialized socket usable; its normal close handler
       // performs version-fenced offline cleanup without touching a successor.
       if (!setupComplete) ws.close(1011, "Agent connection setup failed");
+    }
+    if (connected && message.joinChannel !== undefined && this.sockets.has(ws)) {
+      const inlineJoin = parseInlineJoinChannel(message.joinChannel);
+      if (!inlineJoin) {
+        const rawRequestId = message.joinChannel && typeof message.joinChannel === "object" && !Array.isArray(message.joinChannel)
+          ? (message.joinChannel as { requestId?: unknown }).requestId : undefined;
+        this.sockets.send(ws, {
+          type: "error",
+          requestId: typeof rawRequestId === "string" ? rawRequestId : message.requestId,
+          message: "Invalid joinChannel payload on agent_instance_connect",
+        });
+        return;
+      }
+      await this.dispatch(ws, inlineJoin);
     }
   }
 
@@ -1135,5 +1151,25 @@ function messageSenderFromDelivery(value: unknown): MessageSender | undefined {
     ...(typeof record.avatarUrl === "string" && record.avatarUrl
       ? { avatarUrl: record.avatarUrl }
       : {}),
+  };
+}
+
+const INLINE_JOIN_CHANNEL_KEYS = new Set(["requestId", "channelId", "historyLimit", "afterSequence"]);
+
+function parseInlineJoinChannel(value: unknown): Message<"join_channel"> | undefined {
+  const record = plainDeliveryRecord(value);
+  if (!record || Object.keys(record).some((key) => !INLINE_JOIN_CHANNEL_KEYS.has(key))) return undefined;
+  if (typeof record.channelId !== "string" || !record.channelId.trim()) return undefined;
+  if (typeof record.historyLimit !== "number" || !Number.isFinite(record.historyLimit)) return undefined;
+  if (record.requestId !== undefined && typeof record.requestId !== "string") return undefined;
+  if (record.afterSequence !== undefined && (typeof record.afterSequence !== "number" || !Number.isFinite(record.afterSequence))) {
+    return undefined;
+  }
+  return {
+    type: "join_channel",
+    channelId: record.channelId,
+    historyLimit: record.historyLimit,
+    ...(record.requestId !== undefined ? { requestId: record.requestId } : {}),
+    ...(record.afterSequence !== undefined ? { afterSequence: record.afterSequence } : {}),
   };
 }

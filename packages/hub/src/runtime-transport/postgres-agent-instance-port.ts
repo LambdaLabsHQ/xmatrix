@@ -7,10 +7,11 @@ import { wakeAgentLaunchCoordinator } from "../agent-launch-coordinator-wake";
 import { subscribeConversationToPullRequest } from "../github-pull-request-subscription";
 import { RuntimeAuthorityOperationError, RuntimeClientOperationError } from "./runtime-operation-failure";
 import type { InstanceRecordCache } from "./instance-record-cache";
-import type {
-  AgentInstanceClientMessage,
-  AgentInstanceConnectMessage,
-  AgentInstanceServerMessage,
+import {
+  AGENT_CONNECT_JOIN_CHANNEL_CAPABILITY,
+  type AgentInstanceClientMessage,
+  type AgentInstanceConnectMessage,
+  type AgentInstanceServerMessage,
 } from "@xmatrix/protocol/connections/agent-instance";
 import type { AgentRuntimeState, LiveAgentStatus, SerializedAgent } from "@xmatrix/protocol";
 import { appendNoticeWithReplyFallback, stalledTurnNotice } from "./agent-stalled-turn-notice";
@@ -122,6 +123,7 @@ type AuthorityOutput = AgentInstanceServerMessage | readonly AgentInstanceServer
  */
 export const AGENT_INSTANCE_HUB_CAPABILITIES = ["channel_activity", "agent_turn_retry", "agent_turn_retry_channel_message",
   "harness_question_closed", "agent_parameter_control_result", "agent_parameter_control_pending_v1", "switch_continuation",
+  AGENT_CONNECT_JOIN_CHANNEL_CAPABILITY,
   PAGE_ASSISTANT_OUTPUT_CAPABILITY, PAGE_COWRITE_OUTPUT_CAPABILITY, PAGE_COWRITE_INPUT_CAPABILITY] as const;
 
 /** The card a Run posts when its harness asks its own question (runtime_harness_questions.rs). */
