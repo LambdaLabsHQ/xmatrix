@@ -35,6 +35,19 @@ async fn wait_for_frame(
     }
 }
 
+/// The runtime reported its wait over and holds none.
+async fn wait_until_wait_clears(
+    frames: &TraceFixtureLog,
+    from: usize,
+    runtime_state: &AgentRuntimeStateTracker,
+) {
+    wait_for_frame(frames, from, |frame| {
+        acp_waiting_report(frame) && frame["runtimeState"]["waiting"].is_null()
+    })
+    .await;
+    assert!(runtime_state.waiting_snapshot().is_none());
+}
+
 async fn spawn_acp_waiting_fixture(
     name: &str,
     tool: &str,
@@ -257,11 +270,7 @@ async fn non_antigravity_acp_reports_tool_waits_and_clears_unclosed_tools_at_end
             frames.lock().unwrap()[tool]["runtimeState"]["waiting"]["label"],
             "gh pr checks 9 --watch"
         );
-        wait_for_frame(&frames, tool + 1, |frame| {
-            acp_waiting_report(frame) && frame["runtimeState"]["waiting"].is_null()
-        })
-        .await;
-        assert!(runtime_state.waiting_snapshot().is_none());
+        wait_until_wait_clears(&frames, tool + 1, &runtime_state).await;
 
         app.shutdown().await;
     })
@@ -376,11 +385,7 @@ async fn antigravity_turn_silent_on_its_subagents_reports_a_wait_not_a_stall() {
             assert_eq!(recorded[waiting]["runtimeState"]["status"], "running");
         }
         // ...and the report waking the turn cleared that wait.
-        wait_for_frame(&frames, waiting + 1, |frame| {
-            acp_waiting_report(frame) && frame["runtimeState"]["waiting"].is_null()
-        })
-        .await;
-        assert!(runtime_state.waiting_snapshot().is_none());
+        wait_until_wait_clears(&frames, waiting + 1, &runtime_state).await;
 
         app.shutdown().await;
     })
