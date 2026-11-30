@@ -7,7 +7,7 @@ import { keymap } from "prosemirror-keymap";
 import { EditorState, Selection, TextSelection, type Transaction } from "prosemirror-state";
 import { Decoration, DecorationSet, EditorView } from "prosemirror-view";
 import type { FaceOf } from "@xmatrix/protocol";
-import { composerHintParts } from "./composer-hints";
+import { composerHintParts, useComposerHint } from "./composer-hints";
 import {
   composerDocFromText,
   composerOffsetOf,
@@ -59,6 +59,8 @@ export interface ComposerEditorProps {
   disabled?: boolean;
   /** Faint words shown where the text would start while the draft is empty. */
   hint?: string;
+  /** Rotating trigger hint rendered by a leaf component so the 4s timer never re-renders the editor. */
+  rotatingHint?: { active: boolean; commands: boolean; channels: boolean };
   /** The Channel's member index; the same one the timeline resolves chips with. */
   mentionIndex: MentionReadIndex | null;
   /** Live busy Instances in this Channel, so addressing one warns that it interrupts the turn. */
@@ -294,7 +296,7 @@ export function ComposerEditor(props: ComposerEditorProps) {
 
   // The hint is drawn over the field where the text would start, outside the
   // editable content: inside it, a select-all and type took its words along.
-  const showHint = Boolean(props.hint) && !props.value.replaceAll("\u200B", "");
+  const showHint = Boolean(props.hint || props.rotatingHint) && !props.value.replaceAll("\u200B", "");
   const hintRef = useRef<HTMLSpanElement>(null);
   useLayoutEffect(() => {
     const view = viewRef.current;
@@ -329,7 +331,17 @@ export function ComposerEditor(props: ComposerEditorProps) {
   return <div ref={hostRef} className="composer-field-host relative min-w-0 flex-1">
     {portalEntries.map((entry) => createPortal(entry.face ? <MentionChipFace of={entry.face} />
       : props.renderPicture?.(entry.picture!) ?? null, entry.element, entry.key))}
-    {showHint && <span ref={hintRef} className="app-composer-hint-overlay" aria-hidden="true"><ComposerHint hint={props.hint!} /></span>}
+    {showHint && (
+      <span ref={hintRef} className="app-composer-hint-overlay" aria-hidden="true">
+        {props.hint
+          ? <ComposerHint hint={props.hint} />
+          : <RotatingComposerHint
+              active={Boolean(props.rotatingHint?.active)}
+              commands={Boolean(props.rotatingHint?.commands)}
+              channels={Boolean(props.rotatingHint?.channels)}
+            />}
+      </span>
+    )}
   </div>;
 }
 
@@ -567,6 +579,12 @@ function chipData(span: ComposerMentionSpan): Record<string, string> {
     ...(span.invalid ? { "data-invalid": "true" } : {}),
     ...(span.interrupt ? { "data-interrupt": "true" } : {}),
   };
+}
+
+/** Rotating trigger hint isolated in a leaf so its 4s interval never re-renders ComposerEditor or ChannelComposer. */
+function RotatingComposerHint({ active, commands, channels }: { active: boolean; commands: boolean; channels: boolean }) {
+  const hint = useComposerHint(active, { commands, channels });
+  return <ComposerHint hint={hint} />;
 }
 
 /** Faint words after the trigger they teach; keyed by text so each change rises in. */

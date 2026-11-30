@@ -126,7 +126,7 @@ export function FleetView({
   const copy = useOnboardingCopy(spaceId, token, currentUserId);
   // Ticks with the catalog refresh, so ages, load samples and reset countdowns keep moving.
   const now = useNow(AGENT_USAGE_REFRESH_MS, paneActive);
-  const status = useFleetStatus({ catalog: catalog.data, machines, channels, events });
+  const status = useFleetStatus({ catalog: catalog.data, machines, channels, events, active: paneActive });
   const [selectedAgentId, selectAgent] = useViewSelection("agents");
   const [selectedMachineId, selectMachine] = useViewSelection("machines");
   const edits = useMachineEdits();
