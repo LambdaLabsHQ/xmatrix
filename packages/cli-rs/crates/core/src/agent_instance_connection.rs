@@ -396,6 +396,30 @@ impl Drop for PendingRequestGuard<'_> {
     }
 }
 
+/// Sends a Run's turn timings to the Hub with the Run's current credential.
+#[derive(Clone)]
+pub struct TurnTimingReporter {
+    hub_base_url: String,
+    token: Arc<RwLock<String>>,
+}
+
+impl TurnTimingReporter {
+    /// Best effort: a refusal, an older Hub without the route or a lost
+    /// request drops this turn's timing and nothing else.
+    pub async fn report(&self, timing: serde_json::Value) {
+        let Ok(token) = self.token.read().map(|token| token.clone()) else {
+            return;
+        };
+        // Decided before anything leaves the machine (telemetry_consent.rs).
+        if !crate::telemetry_consent::telemetry_allowed_now(&self.hub_base_url, &token).await {
+            return;
+        }
+        let url = with_route(&self.hub_base_url, HubRoutes::AGENT_RUN_TURN_TIMING);
+        let _ =
+            http::request_json::<serde_json::Value>(&url, "POST", Some(&token), Some(timing)).await;
+    }
+}
+
 pub struct AgentInstanceConnectionClient {
     relay_url: String,
     token: Arc<RwLock<String>>,
@@ -1626,6 +1650,14 @@ impl AgentInstanceConnectionClient {
             _ => Err(CliError::Relay(
                 "Unexpected presence commit response".into(),
             )),
+        }
+    }
+
+    /// What a Run needs to send its finished turns' timing to the Hub.
+    pub fn turn_timing_reporter(&self) -> TurnTimingReporter {
+        TurnTimingReporter {
+            hub_base_url: derive_http_base_url(&self.relay_url),
+            token: self.token.clone(),
         }
     }
 

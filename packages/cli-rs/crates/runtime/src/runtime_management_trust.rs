@@ -634,6 +634,9 @@ struct DaemonAgentAuthGrantState {
     context: DaemonAgentAuthContext,
     /// The Run token this grant last handed out, while it may still be reused.
     held_token: Option<HeldAgentRunToken>,
+    /// For a claimed standby slot: the Run's identity environment, which the
+    /// slot's processes started without and ask for at `/run/env`.
+    run_env: Option<Arc<std::collections::BTreeMap<String, String>>>,
 }
 
 /// How long after it was minted the broker hands out the same Run token again.
@@ -781,6 +784,21 @@ fn take_daemon_agent_auth_grant(
             .and_then(|held| held.reusable_at(now))
             .map(str::to_string);
         Some((grant.context.clone(), reusable))
+    })
+}
+
+/// The identity environment of the standby Run `capability` was claimed for.
+/// `None` for an unknown capability and for an ordinary Run, which already
+/// has its identity in its environment.
+fn daemon_agent_run_env(
+    capabilities: &Arc<Mutex<HashMap<String, DaemonAgentAuthGrantState>>>,
+    capability: &str,
+) -> Option<Arc<std::collections::BTreeMap<String, String>>> {
+    capabilities.lock().ok().and_then(|capabilities| {
+        daemon_capability_candidates(capability)
+            .find_map(|key| capabilities.get(&key))?
+            .run_env
+            .clone()
     })
 }
 
@@ -976,6 +994,7 @@ impl DaemonAuthBroker {
                 DaemonAgentAuthGrantState {
                     context,
                     held_token,
+                    run_env: None,
                 },
             );
         }
@@ -1976,6 +1995,7 @@ fn write_current_run_model(model: Option<&str>) {
     let Some(path) = xmatrix_cli_core::run_env::var_os("XMATRIX_RUN_STATUS_FILE").map(PathBuf::from) else {
         return;
     };
+    runtime_turn_timing::note_model(model.and_then(clean_run_model));
     let _ = update_daemon_run_status_marker(&path, |marker| {
         marker.model = model.and_then(clean_run_model);
         marker.updated_at_millis = unix_millis_now();
@@ -1986,6 +2006,7 @@ fn write_current_run_effort(effort: Option<&str>) {
     let Some(path) = xmatrix_cli_core::run_env::var_os("XMATRIX_RUN_STATUS_FILE").map(PathBuf::from) else {
         return;
     };
+    runtime_turn_timing::note_effort(effort.and_then(clean_run_effort));
     let _ = update_daemon_run_status_marker(&path, |marker| {
         marker.effort = effort.and_then(clean_run_effort);
         marker.updated_at_millis = unix_millis_now();
@@ -3004,9 +3025,28 @@ mod restored_run_auth_capability_tests {
             DaemonAgentAuthGrantState {
                 context: context(),
                 held_token: None,
+                run_env: None,
             },
         );
         Arc::new(Mutex::new(map))
+    }
+
+    #[test]
+    fn only_a_claimed_standby_slot_answers_with_a_run_environment() {
+        let raw = "3f0f0b9e-0000-4000-8000-0000000000aa";
+        let map = capabilities(&daemon_capability_key(raw));
+        // An ordinary Run has its identity in its environment already.
+        assert!(daemon_agent_run_env(&map, raw).is_none());
+        let env: std::collections::BTreeMap<String, String> =
+            [("XMATRIX_RUN_ID".to_string(), "run:1".to_string())].into();
+        map.lock()
+            .unwrap()
+            .get_mut(&daemon_capability_key(raw))
+            .unwrap()
+            .run_env = Some(Arc::new(env.clone()));
+        assert_eq!(daemon_agent_run_env(&map, raw).as_deref(), Some(&env));
+        // An unclaimed slot capability is unknown to the broker.
+        assert!(daemon_agent_run_env(&map, "3f0f0b9e-0000-4000-8000-0000000000bb").is_none());
     }
 
     #[test]

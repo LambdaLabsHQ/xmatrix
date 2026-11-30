@@ -128,6 +128,7 @@ mod runtime_page_stream_write;
 mod runtime_presence_updates;
 mod runtime_trusted_role_prompt;
 mod runtime_turn_failure;
+mod runtime_turn_timing;
 mod runtime_usage_limit;
 mod runtime_wake_metrics;
 use runtime_agent_goal_status::{

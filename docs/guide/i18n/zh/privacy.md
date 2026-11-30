@@ -101,6 +101,7 @@ xMatrix 不使用广告 Cookie、跨站追踪、会话录屏，也不集成 Post
 
 - **错误与崩溃报告（Sentry）**：仅在已登录应用内生效，只发送错误的类型、错误自带的代码（如有）以及调用栈中的代码位置；错误消息、面包屑、URL、Cookie、HTTP 头、请求体与用户信息一律不发送。未配置 DSN 的本地或自托管构建不发送任何报告。（Hub 服务端自身故障仍在服务端上报以保障托管服务运行，见下文。）
 - **第一方诊断指标（xMatrix Hub → Cloudflare Analytics Engine）**：发送启动耗时（`/api/observable/startup-timing`）、新手引导步骤计数（`/api/observable/onboarding-step`）、桌面端 daemon 启动失败原因（`/api/observable/desktop-daemon-failure`）与 CLI 网络重连样本（`/api/observable/client-metrics`）。标识符在服务端通过密钥 HMAC-SHA-256 假名化。
+- **每轮耗时（xMatrix Hub → 其数据库）**：你机器上的 Agent Run 每完成一轮，CLI 会发送这一轮的总耗时、首个模型输出出现前的耗时、工具调用耗时、模型请求次数和输出 token 数，以及模型和 effort 的名称（`/api/agent-runs/turn-timing`）。Hub 按你的机器和 harness 保存 30 天，用于在选择运行位置时区分快慢机器。其中不含消息、提示词、工具输入、模型输出、频道或 Space，并随账号删除一并清除。
 
 ### 诊断事件可以包含什么
 

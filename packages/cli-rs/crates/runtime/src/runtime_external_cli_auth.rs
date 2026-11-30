@@ -220,6 +220,7 @@ async fn cmd_external_inner(
     let register = async {
         let registered = register_long_lived_relay(&mut relay, "agent", true).await?;
         write_current_run_status("relay_registered", false, Some(&registered.0.name));
+        runtime_turn_timing::set_reporter(relay.turn_timing_reporter());
         eprintln!(
             "{} Registered as {} ({})",
             "✓".green().bold(),

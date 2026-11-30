@@ -174,6 +174,7 @@ export const GLOBAL_DATA_TABLES = Object.freeze([
   "machine_resource_samples",
   "machine_run_routes",
   "machine_run_terminal_reports",
+  "machine_turn_timings",
   "machines",
   "roles",
   "secret_grant_audit",

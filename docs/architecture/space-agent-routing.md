@@ -279,6 +279,15 @@ it counts as 1. Evidence recorded before this compared harnesses on their
 median time to a first reply (`responseLatencyMs`, `responseQuality`); those
 fields are still read from old decisions and no longer written.
 
+Startup stops at a connected Run. What happens after it is measured per turn:
+a Run wrapper reports each finished turn's time to first model output, turn and
+tool durations, model requests and output tokens to
+`POST /api/agent-runs/turn-timing`, and the Hub keeps them for 30 days in
+`data.machine_turn_timings` under the Machine and harness of the Run's
+registration, with the model and effort the turn ran. Routing does not read
+them yet. When it does, a Machine is compared only with Machines that ran the
+same harness, model and effort, so the measure never ranks models.
+
 Environments another one beats on fit, headroom, quota pace, network quality and
 startup quality drop out (the Pareto frontier). The rest are ranked leximin
 over `fit`, `headroom`, `networkQuality` and `startupQuality`: the strongest
