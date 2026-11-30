@@ -1115,7 +1115,11 @@ pub struct RunEvidence {
     pub instance_id: String,
     pub pid: u32,
     pub process_birth_id: u64,
-    pub executable_sha256: String,
+    /// Written by wrappers of CLIs that still hashed their executable. The
+    /// birth identity, image path, Job and adoption key identify the
+    /// process; Windows does not let a mapped image be rewritten.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub executable_sha256: Option<String>,
     pub wrapper_nonce: String,
     pub adoption_key_hash: String,
     pub job_name: String,
@@ -1134,7 +1138,10 @@ impl RunEvidence {
             || self.process_birth_id == 0
             || self.wrapper_nonce.len() < 32
             || self.adoption_key_hash.len() != 64
-            || self.executable_sha256.len() != 64
+            || self
+                .executable_sha256
+                .as_ref()
+                .is_some_and(|digest| digest.len() != 64)
             || self.protocol_major != SUPERVISOR_PROTOCOL_MAJOR
             || self.job_name.trim().is_empty()
             || self.adoption_public_key.trim().is_empty()

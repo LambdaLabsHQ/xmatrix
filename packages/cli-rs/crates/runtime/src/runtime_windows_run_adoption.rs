@@ -17,7 +17,6 @@ use windows_sys::Win32::System::Threading::{
 use xmatrix_cli_core::hex::sha256_hex;
 use xmatrix_windows_continuity::{
     ControlMessage, RunEvidence, SUPERVISOR_PROTOCOL_MAJOR, connect_inherited_control_pipe,
-    sha256_file,
 };
 
 use super::runtime_broker_proxy_reconnect::{connect_broker_upstream, loopback_broker_address};
@@ -85,9 +84,6 @@ pub(super) fn complete_wrapper_bootstrap() -> error::Result<()> {
     let instance_id = required_env("XMATRIX_AGENT_INSTANCE_ID")?;
     let job_name = required_env(JOB_NAME_ENV)?;
     let executable_path = std::fs::canonicalize(std::env::current_exe()?)?;
-    let executable_sha256 = sha256_file(&executable_path).map_err(|error| {
-        CliError::Launch(format!("Run wrapper executable digest failed: {error}"))
-    })?;
     let process_birth_id = process_birth_id(std::process::id())?;
     let wrapper_nonce = uuid::Uuid::new_v4().simple().to_string();
     let mut secret = [0u8; 32];
@@ -107,7 +103,7 @@ pub(super) fn complete_wrapper_bootstrap() -> error::Result<()> {
         instance_id,
         pid: std::process::id(),
         process_birth_id,
-        executable_sha256,
+        executable_sha256: None,
         wrapper_nonce: wrapper_nonce.clone(),
         adoption_key_hash,
         job_name,
@@ -120,7 +116,6 @@ pub(super) fn complete_wrapper_bootstrap() -> error::Result<()> {
         CliError::Launch(format!("Run wrapper adoption evidence is invalid: {error}"))
     })?;
     let event_run_id = evidence.run_id.clone();
-    let event_executable_sha256 = evidence.executable_sha256.clone();
 
     let auth_proxy = install_broker_proxy(
         "XMATRIX_DAEMON_AUTH_URL",
@@ -163,7 +158,7 @@ pub(super) fn complete_wrapper_bootstrap() -> error::Result<()> {
             record_continuity_event(
                 "run_launch_authorized",
                 Some(&event_run_id),
-                Some(&event_executable_sha256),
+                None,
                 Some("launch_authorized"),
                 None,
             );
@@ -278,7 +273,7 @@ pub(super) fn challenge(
             "run_quarantined"
         },
         Some(transaction_id),
-        Some(&evidence.executable_sha256),
+        evidence.executable_sha256.as_deref(),
         Some(if result.is_ok() {
             "adopted"
         } else {
@@ -304,10 +299,7 @@ fn challenge_inner(
         ));
     }
     let executable = process_executable(evidence.pid)?;
-    if std::fs::canonicalize(&executable)? != std::fs::canonicalize(&evidence.executable_path)?
-        || sha256_file(&executable).map_err(|error| CliError::Launch(error.to_string()))?
-            != evidence.executable_sha256
-    {
+    if std::fs::canonicalize(&executable)? != std::fs::canonicalize(&evidence.executable_path)? {
         return Err(CliError::Launch(
             "Run wrapper executable identity changed".into(),
         ));
