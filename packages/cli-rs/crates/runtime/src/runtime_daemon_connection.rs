@@ -2020,6 +2020,8 @@ pub(crate) const DAEMON_CAPABILITIES: &[&str] = &[
     "agent:spawn_in_workspace",
     "pty:headless",
     "machine_command_admission_ack_v1",
+    xmatrix_cli_core::machine_daemon_connection::MACHINE_SPAWN_INLINE_AUTH_CAPABILITY,
+    xmatrix_cli_core::machine_daemon_connection::MACHINE_SPAWN_INLINE_LAUNCH_CONTEXT_CAPABILITY,
     // The Hub reads this daemon's liveness from its edge heartbeat.
     xmatrix_cli_core::machine_daemon_connection::MACHINE_DAEMON_EDGE_HEARTBEAT_CAPABILITY,
     "machine_run_snapshot_causal_v1",
@@ -2360,7 +2362,11 @@ async fn run_daemon_connection(
                         config::spawn_profile_task(async move {
                             let _in_flight = in_flight;
                             let DaemonSpawnRuntime { hub_url, relay, command_results, .. } = &runtime;
-                            let admission = if daemon_spawn_has_combined_admission_authority(&command) {
+                            let admission = if let Some(token) =
+                                inline_spawn_admission_token(&command)
+                            {
+                                Ok(DaemonSpawnAdmission::Authorized(token))
+                            } else if daemon_spawn_has_combined_admission_authority(&command) {
                                 match relay.machine_credential() {
                                     Ok(credential) => admit_and_authorize_daemon_spawn_http(
                                         hub_url,

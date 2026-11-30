@@ -1541,7 +1541,86 @@ fn daemon_test_spawn_request() -> super::DaemonSpawnRequest {
         prompt: "test".to_string(),
         attachments: None,
         relay_lease: None,
+        inline_launch_context: None,
     }
+}
+
+#[test]
+fn step2_inline_spawn_protocols_extract_admission_bound_context_and_advertise_capabilities() {
+    assert!(
+        super::DAEMON_CAPABILITIES.contains(
+            &xmatrix_cli_core::machine_daemon_connection::MACHINE_SPAWN_INLINE_AUTH_CAPABILITY
+        )
+    );
+    assert!(super::DAEMON_CAPABILITIES.contains(
+        &xmatrix_cli_core::machine_daemon_connection::MACHINE_SPAWN_INLINE_LAUNCH_CONTEXT_CAPABILITY
+    ));
+
+    let spawn_with = |inline_admission, inline_launch_context| {
+        serde_json::from_value::<xmatrix_cli_core::machine_daemon_connection::MachineDaemonCommand>(
+            serde_json::json!({
+                "type": "machine_spawn_agent",
+                "requestId": "req-inline-1",
+                "spaceId": "space-a",
+                "channelId": "channel-a",
+                "runtime": "codex",
+                "agentName": "codex-a",
+                "prompt": "hello",
+                "workspace": {
+                    "ownerUserId": "owner-a",
+                    "machineId": "machine-a",
+                    "canonicalCwd": "/work",
+                    "displayName": "work",
+                    "visibility": "private",
+                    "createdAt": "1",
+                    "updatedAt": "1",
+                    "lastSeenAt": "1"
+                },
+                "inlineAdmission": inline_admission,
+                "inlineLaunchContext": inline_launch_context
+            }),
+        )
+        .expect("spawn command")
+    };
+
+    let valid = spawn_with(
+        Some(serde_json::json!({
+            "leaseUntil": "2026-12-01T00:01:00.000Z",
+            "token": "run-jwt-inline",
+            "expiresIn": 3600,
+            "principal": { "runId": "run-1" }
+        })),
+        Some(serde_json::json!({
+            "text": "Recent channel context",
+            "throughSequence": 42
+        })),
+    );
+    assert_eq!(
+        super::inline_spawn_admission_token(&valid).as_deref(),
+        Some("run-jwt-inline")
+    );
+    let intent = super::DaemonSpawnRequest::from_command(valid).expect("spawn request");
+    let serialized = intent
+        .inline_launch_context
+        .as_deref()
+        .expect("inline launch context");
+    assert!(serialized.contains("\"throughSequence\":42"));
+
+    let empty_lease = spawn_with(
+        Some(serde_json::json!({
+            "leaseUntil": "   ",
+            "token": "run-jwt-inline"
+        })),
+        None,
+    );
+    assert!(super::inline_spawn_admission_token(&empty_lease).is_none());
+
+    let missing = spawn_with(None, None);
+    assert!(super::inline_spawn_admission_token(&missing).is_none());
+
+    let oversized = serde_json::json!({ "text": "x".repeat(512) });
+    assert!(super::serialize_inline_launch_context_for_env(Some(oversized.clone()), 128).is_none());
+    assert!(super::serialize_inline_launch_context_for_env(Some(oversized), 1024).is_some());
 }
 
 #[test]

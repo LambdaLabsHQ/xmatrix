@@ -80,6 +80,74 @@ fn channel_history_bootstrap_target(
         .map(str::to_string)
 }
 
+const INITIAL_LAUNCH_CONTEXT_ENV: &str = "XMATRIX_INITIAL_LAUNCH_CONTEXT_JSON";
+
+fn resolve_channel_history_bootstrap_target(
+    auto_join_channel_id: &str,
+    join_history_limit: u32,
+) -> Option<String> {
+    channel_history_bootstrap_target(
+        Some(auto_join_channel_id),
+        crate::env_flag("XMATRIX_RESUME_REQUESTED"),
+        join_history_limit > 0,
+        matches!(
+            xmatrix_cli_core::run_env::var("XMATRIX_CHANNEL_HISTORY_BOOTSTRAP")
+                .unwrap_or_default()
+                .trim(),
+            "0" | "false" | "no" | "off"
+        ),
+    )
+}
+
+fn parse_inline_launch_context(raw: Option<&str>) -> Option<xmatrix_cli_channel::LaunchContext> {
+    let raw = raw.map(str::trim).filter(|value| !value.is_empty())?;
+    serde_json::from_str::<xmatrix_cli_channel::LaunchContext>(raw).ok()
+}
+
+fn apply_launch_context(channel_id: &str, context: xmatrix_cli_channel::LaunchContext) {
+    if let Some(instruction) = context.co_write {
+        let _ = CHANNEL_CO_WRITE.set(instruction);
+    }
+    if let Some(through) = context.through_sequence {
+        xmatrix_cli_core::agent_instance_connection::record_prompt_carried_history(
+            channel_id, through,
+        );
+        // The first prompt shows this history: the run has read it.
+        xmatrix_cli_core::read_through::record(channel_id, through);
+    }
+    if let Some(started_for) = context.started_for {
+        let _ = STARTED_FOR.set(started_for);
+    }
+    if let Some(prompt) = context.started_for_prompt {
+        let _ = STARTED_FOR_PROMPT.set(prompt);
+    }
+    if let Some(text) = context.text.filter(|text| !text.is_empty()) {
+        let _ = CHANNEL_HISTORY_BLOCK.set(text);
+    }
+}
+
+/// Prime the channel history bootstrap synchronously when either no bootstrap
+/// read is needed (e.g. resume) or the Hub already delivered `launch-context`
+/// inline via `XMATRIX_INITIAL_LAUNCH_CONTEXT_JSON`. Returns `true` when the
+/// HTTP bootstrap read can be skipped and `afterSequence` is already ready for
+/// an inline `agent_instance_connect.joinChannel`.
+pub(crate) fn try_prime_channel_history_bootstrap_inline(
+    auto_join_channel_id: &str,
+    join_history_limit: u32,
+) -> bool {
+    let Some(channel_id) =
+        resolve_channel_history_bootstrap_target(auto_join_channel_id, join_history_limit)
+    else {
+        return true;
+    };
+    let raw = xmatrix_cli_core::run_env::var(INITIAL_LAUNCH_CONTEXT_ENV).ok();
+    let Some(context) = parse_inline_launch_context(raw.as_deref()) else {
+        return false;
+    };
+    apply_launch_context(&channel_id, context);
+    true
+}
+
 /// Read the channel this instance was started in, once, at join time. The Hub
 /// chooses and renders what goes in front of the first turn
 /// (`/api/channels/:id/launch-context`); this keeps only where it goes. Any
@@ -91,18 +159,9 @@ pub(crate) async fn prime_channel_history_bootstrap(
     auto_join_channel_id: &str,
     join_history_limit: u32,
 ) {
-    let target = channel_history_bootstrap_target(
-        Some(auto_join_channel_id),
-        crate::env_flag("XMATRIX_RESUME_REQUESTED"),
-        join_history_limit > 0,
-        matches!(
-            xmatrix_cli_core::run_env::var("XMATRIX_CHANNEL_HISTORY_BOOTSTRAP")
-                .unwrap_or_default()
-                .trim(),
-            "0" | "false" | "no" | "off"
-        ),
-    );
-    let Some(channel_id) = target else {
+    let Some(channel_id) =
+        resolve_channel_history_bootstrap_target(auto_join_channel_id, join_history_limit)
+    else {
         return;
     };
     let started_for =
@@ -118,26 +177,7 @@ pub(crate) async fn prime_channel_history_bootstrap(
                 return;
             }
         };
-    if let Some(instruction) = context.co_write {
-        let _ = CHANNEL_CO_WRITE.set(instruction);
-    }
-    if let Some(through) = context.through_sequence {
-        xmatrix_cli_core::agent_instance_connection::record_prompt_carried_history(
-            &channel_id,
-            through,
-        );
-        // The first prompt shows this history: the run has read it.
-        xmatrix_cli_core::read_through::record(&channel_id, through);
-    }
-    if let Some(started_for) = context.started_for {
-        let _ = STARTED_FOR.set(started_for);
-    }
-    if let Some(prompt) = context.started_for_prompt {
-        let _ = STARTED_FOR_PROMPT.set(prompt);
-    }
-    if let Some(text) = context.text.filter(|text| !text.is_empty()) {
-        let _ = CHANNEL_HISTORY_BLOCK.set(text);
-    }
+    apply_launch_context(&channel_id, context);
 }
 
 /// The message this run was started for, written as every later turn writes
@@ -554,5 +594,19 @@ mod tests {
         .await;
         assert_eq!(registered, Err("rejected"));
         assert_eq!(started.elapsed(), Duration::from_secs(1));
+    }
+
+    #[test]
+    fn parse_inline_launch_context_decodes_valid_json_and_ignores_invalid() {
+        let parsed = parse_inline_launch_context(Some(
+            r#"{"text":"Recent channel context","throughSequence":17,"startedForPrompt":"Prompt"}"#,
+        ))
+        .expect("valid inline launch context");
+        assert_eq!(parsed.text.as_deref(), Some("Recent channel context"));
+        assert_eq!(parsed.through_sequence, Some(17));
+        assert_eq!(parsed.started_for_prompt.as_deref(), Some("Prompt"));
+        assert!(parse_inline_launch_context(None).is_none());
+        assert!(parse_inline_launch_context(Some("   ")).is_none());
+        assert!(parse_inline_launch_context(Some("{not json")).is_none());
     }
 }

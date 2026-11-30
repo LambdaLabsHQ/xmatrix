@@ -119,7 +119,7 @@ test("the shared CLI action-name macro expands from its own crate", () => {
   const root = new URL("../packages/cli-rs/", import.meta.url);
   const macro = readFileSync(new URL("crates/action-names/src/lib.rs", root), "utf8");
   assert.match(macro, /#\[macro_export\]\s*macro_rules! harness_action_names/u);
-  for (const file of ["crates/args/src/harness.rs", "crates/core/src/machine_daemon_connection.rs"]) {
+  for (const file of ["crates/args/src/harness.rs", "crates/core/src/machine_daemon_protocol.rs"]) {
     const source = readFileSync(new URL(file, root), "utf8");
     assert.match(source, /xmatrix_action_names::harness_action_names!/u);
     assert.doesNotMatch(source, /include!\(/u);
