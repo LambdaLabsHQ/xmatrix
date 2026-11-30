@@ -406,7 +406,7 @@ pub struct AgentInstanceConnectionClient {
     agent_name: String,
     agent_type: String,
     metadata: Option<serde_json::Value>,
-    runtime_capabilities: Vec<String>,
+    runtime_capabilities: Arc<RwLock<Vec<String>>>,
     instance_resume_key: Option<String>,
 
     // Runtime state
@@ -506,7 +506,7 @@ impl AgentInstanceConnectionClient {
             agent_name,
             agent_type,
             metadata,
-            runtime_capabilities: Vec::new(),
+            runtime_capabilities: Arc::new(RwLock::new(Vec::new())),
             instance_resume_key,
             write_tx: Arc::new(Mutex::new(None)),
             event_tx,
@@ -538,15 +538,50 @@ impl AgentInstanceConnectionClient {
     }
 
     pub fn set_runtime_capabilities(&mut self, capabilities: Vec<String>) {
-        self.runtime_capabilities = capabilities
+        self.update_runtime_capabilities(capabilities);
+    }
+
+    pub fn update_runtime_capabilities(&self, capabilities: Vec<String>) {
+        let cleaned = capabilities
             .into_iter()
             .map(|capability| capability.trim().to_string())
             .filter(|capability| !capability.is_empty())
             .collect();
+        if let Ok(mut guard) = self.runtime_capabilities.write() {
+            *guard = cleaned;
+        }
+    }
+
+    /// Replaces only `goal` / `goal.*` runtime capabilities with the live set
+    /// observed from the harness, leaving transport and product capabilities
+    /// untouched. Returns `true` when the capability set changed.
+    pub fn set_goal_capabilities(&self, goal_capabilities: Vec<String>) -> bool {
+        let Ok(mut guard) = self.runtime_capabilities.write() else {
+            return false;
+        };
+        let mut next: Vec<String> = guard
+            .iter()
+            .filter(|cap| *cap != "goal" && !cap.starts_with("goal."))
+            .cloned()
+            .collect();
+        for cap in goal_capabilities {
+            let trimmed = cap.trim();
+            if !trimmed.is_empty() && !next.iter().any(|existing| existing == trimmed) {
+                next.push(trimmed.to_string());
+            }
+        }
+        if *guard == next {
+            return false;
+        }
+        *guard = next;
+        true
     }
 
     pub fn runtime_capabilities(&self) -> Vec<String> {
-        self.runtime_capabilities.clone()
+        self.runtime_capabilities
+            .read()
+            .map(|guard| guard.clone())
+            .unwrap_or_default()
     }
 
     /// How this instance joins a page's live session as its co-writer, with
@@ -760,11 +795,8 @@ impl AgentInstanceConnectionClient {
     }
 
     fn connection_message_json(&self, token: String) -> Result<String> {
-        let capabilities = if self.runtime_capabilities.is_empty() {
-            None
-        } else {
-            Some(self.runtime_capabilities.clone())
-        };
+        let current = self.runtime_capabilities();
+        let capabilities = (!current.is_empty()).then_some(current);
         Ok(serde_json::to_string(&AgentInstanceConnectMessage {
             message_type: "agent_instance_connect",
             request_id: None,
@@ -938,11 +970,11 @@ impl AgentInstanceConnectionClient {
                             continue;
                         }
                     };
-                    let capabilities = if runtime_capabilities.is_empty() {
-                        None
-                    } else {
-                        Some(runtime_capabilities.clone())
-                    };
+                    let current_capabilities = runtime_capabilities
+                        .read()
+                        .map(|guard| guard.clone())
+                        .unwrap_or_default();
+                    let capabilities = (!current_capabilities.is_empty()).then_some(current_capabilities);
                     let json = serde_json::to_string(&AgentInstanceConnectMessage {
                         message_type: "agent_instance_connect",
                         request_id: None,

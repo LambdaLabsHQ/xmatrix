@@ -921,10 +921,16 @@ function resolveAgentCommandCompletion(
   const advertised = advertisedCommands.find(
     (command) => command.token.replace(/^\//, "").toLowerCase() === commandToken
   );
+  const schemaNode = AGENT_INSTANCE_COMMAND_COMPLETION_SCHEMA.find(
+    (node) => node.token.replace(/^\//, "").toLowerCase() === commandToken
+  );
   const commandNode =
-    AGENT_INSTANCE_COMMAND_COMPLETION_SCHEMA.find(
-      (node) => node.token.replace(/^\//, "").toLowerCase() === commandToken
-    ) ||
+    (schemaNode &&
+    (schemaNode.id !== "goal" ||
+      advertised ||
+      agentSupportsGoalCommand(target.agent, target.instance))
+      ? schemaNode
+      : undefined) ||
     (advertised
       ? {
           id: advertised.token.replace(/^\//, ""),
