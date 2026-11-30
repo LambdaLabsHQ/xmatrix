@@ -39,7 +39,7 @@ impl ClaudeCliTurnFixture {
         let mut agent = test_serialized_agent("claude-cli-turn");
         agent.agent_type = "claude_code".into();
         let (url, frames, traces, commit_gate) = trace_fixture_hub(agent.clone()).await;
-        let mut relay = AgentInstanceConnectionClient::new(
+        let relay = AgentInstanceConnectionClient::new(
             url,
             "token".into(),
             "claude-cli-turn".into(),
