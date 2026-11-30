@@ -4,17 +4,19 @@ import type { ReactNode } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { Loader2, LogIn } from "lucide-react";
 import {
-  parseSettingAddress, WEB_PROXY_ROUTES, type SettingControl, type SettingDescriptor, type SettingWriter,
+  parseSettingAddress, WEB_PROXY_ROUTES, type SettingControl, type SettingDescriptor,
 } from "@xmatrix/protocol";
 import { AnimatedIcon } from "@/components/ui/animated-icon";
 import { actionClass } from "@/components/ui/action-tone";
 import { getDesktopBridge } from "@/lib/desktop/bridge";
+import { useReaderLocale } from "@/lib/onboarding-locale";
 import { xmatrixApiRequest } from "@/lib/query/api-client";
 import { xmatrixQueryKeys } from "@/lib/query/query-keys";
 import { userErrorMessage } from "@/lib/user-facing-error";
 import { HandleInSidePanelButton } from "./ask-card";
 import { CredentialValueForm } from "./connector-credentials";
 import { HarnessSignInSection } from "./harness-sign-in";
+import { settingsCardCopy, type SettingsCardCopy } from "./settings-card-copy";
 
 /** While a card is open, everyone's card notices a setting made elsewhere (the Apps page, another card). */
 const OPEN_REFRESH_MS = 30_000;
@@ -42,6 +44,7 @@ interface ControlProps {
   suggestedBy?: string;
   token: string;
   userId: string;
+  copy: SettingsCardCopy;
 }
 
 /**
@@ -76,14 +79,14 @@ const CONTROLS: Record<SettingControl, (props: ControlProps) => ReactNode> = {
       onClick={() => void make(setting.address, "granted").catch(() => undefined)}>Allow</button>
   ),
   // The person reads the text as it stands and answers with that same text: the Hub adopts nothing that changed since.
-  adopt: ({ setting, busy, make }) => setting.value ? (
+  adopt: ({ setting, busy, make, copy }) => setting.value ? (
     <>
       <pre className="max-h-72 basis-full overflow-auto rounded-md border border-border p-2.5 font-mono text-[12px] whitespace-pre-wrap"
         data-setting-text="">{setting.value}</pre>
-      {setting.description ? <p className="basis-full text-[12px] text-muted-foreground">{setting.description}</p> : null}
+      <p className="basis-full text-[12px] text-muted-foreground">{copy.preApprovalsDescription}</p>
       <button type="button" disabled={busy} className={actionClass({ variant: "primary", size: "sm" })}
         onClick={() => void make(setting.address, setting.value!).catch(() => undefined)}>
-        {setting.state === "set" ? "Approve the edited rules" : "Approve these rules"}
+        {setting.state === "set" ? copy.approveEdited : copy.approve}
       </button>
     </>
   ) : null,
@@ -127,18 +130,12 @@ function SignInControl({ setting, busy, make }: ControlProps) {
   </>;
 }
 
-/** Who a setting waits on, for a viewer who cannot make it. */
-const WAITS_ON: Record<SettingWriter, string> = {
-  "space-admin": "A Space admin can make this.",
-  "machine-owner": "The Machine's owner signs in on it.",
-};
-
 /** Where a setting stands, in the words of its control. */
-function stateWord(setting: CardSetting): string {
+function stateWord(setting: CardSetting, copy: SettingsCardCopy): string {
   // An adopted text is its own value: the row says where it stands, not the text again.
   if (setting.control === "adopt") {
-    return setting.satisfied ? "In effect" : setting.state === "invalid" ? "Has errors"
-      : setting.state === "set" ? "Edited, waiting for approval" : "Not approved yet";
+    return setting.satisfied ? copy.inEffect : setting.state === "invalid" ? copy.hasErrors
+      : setting.state === "set" ? copy.editedWaiting : copy.notApproved;
   }
   if (setting.satisfied) return setting.value ?? (setting.control === "grant" ? "Allowed" : "Done");
   if (setting.state === "invalid") return "Refused";
@@ -148,12 +145,13 @@ function stateWord(setting: CardSetting): string {
 }
 
 /** The card's heading: one setting by what it asks, several by count. */
-function heading(settings: readonly CardSetting[], satisfied: boolean): string {
+function heading(settings: readonly CardSetting[], satisfied: boolean, copy: SettingsCardCopy): string {
   const [only] = settings;
-  if (settings.length !== 1 || !only) return satisfied ? "All set" : `${settings.length} settings needed`;
+  if (settings.length !== 1 || !only) return satisfied ? copy.allSet : copy.needed(settings.length);
   if (satisfied) return only.control === "sign-in" || only.control === "connect" ? `${only.scope} is ready` : `${only.label}: done`;
   return only.control === "sign-in" ? `Sign in to ${only.scope}` : only.control === "connect" ? `Connect ${only.scope} again`
-    : only.control === "harness-sign-in" ? only.scope : only.control === "grant" || only.control === "adopt" ? only.label
+    : only.control === "harness-sign-in" ? only.scope : only.control === "adopt" ? copy.preApprovalsLabel(only.label)
+    : only.control === "grant" ? only.label
     : `${only.scope} needs ${only.label}`;
 }
 
@@ -176,6 +174,7 @@ export function SettingsCard({ channelId, messageId, sequence, token, userId, ag
   onHandleInSidePanel?: () => void;
 }) {
   const queryClient = useQueryClient();
+  const copy = settingsCardCopy(useReaderLocale());
   const key = xmatrixQueryKeys.domain({ userId }, "settings-card", [channelId, messageId]);
   const card = useQuery({
     queryKey: key,
@@ -211,17 +210,17 @@ export function SettingsCard({ channelId, messageId, sequence, token, userId, ag
   const makeOne: Make = (address, value) => make.mutateAsync({ address, value });
   return (
     <section className="app-paper-card app-settings-card mt-2 w-full max-w-2xl" data-settings-card={view.satisfied ? "settled" : "open"}
-      aria-label={heading(view.settings, view.satisfied)}>
+      aria-label={heading(view.settings, view.satisfied, copy)}>
       {asked !== undefined ? (
         <div data-settings-request="">
-          <p className="text-[14px]"><strong>{asked || "An Agent"}</strong> asks for
-            {view.settings.length === 1 ? " this setting" : " these settings"}{reason ? ":" : "."}</p>
+          <p className="text-[14px]"><strong>{asked || copy.anAgent}</strong>
+            {copy.asks(view.settings.length !== 1, Boolean(reason))}</p>
           {reason ? <p className="mt-1 border-l-2 border-border pl-2.5 text-[13.5px] text-muted-foreground">{reason}</p> : null}
         </div>
       ) : null}
       <div className="mt-1 flex items-baseline justify-between gap-3">
-        <p className="text-[14px] font-semibold">{heading(view.settings, view.satisfied)}</p>
-        <span className="text-[12px] text-muted-foreground">Settings</span>
+        <p className="text-[14px] font-semibold">{heading(view.settings, view.satisfied, copy)}</p>
+        <span className="text-[12px] text-muted-foreground">{copy.settings}</span>
       </div>
       {view.settings.map((setting) => {
         const Control = CONTROLS[setting.control];
@@ -229,24 +228,24 @@ export function SettingsCard({ channelId, messageId, sequence, token, userId, ag
           <div key={setting.address} className="app-settings-card-row mt-2" data-setting={setting.address}>
             <div className="flex items-center gap-3">
               <div className="min-w-0 flex-1">
-                <p className="text-[13.5px] font-medium">{setting.label}</p>
+                <p className="text-[13.5px] font-medium">{setting.control === "adopt" ? copy.preApprovalsLabel(setting.label) : setting.label}</p>
                 <p className="truncate font-mono text-[11.5px] text-muted-foreground">{setting.address}</p>
               </div>
               <span className="app-settings-card-state inline-flex items-center gap-1.5 text-[12.5px] font-semibold"
                 data-settled={setting.satisfied ? "true" : "false"} role="status">
                 <span aria-hidden="true" className="app-settings-card-dot" />{make.isPending && make.variables?.address === setting.address
-                  ? "Checking…" : stateWord(setting)}
+                  ? copy.checking : stateWord(setting, copy)}
               </span>
             </div>
             {!setting.satisfied && setting.canWrite && !onHandleInSidePanel && Control ? (
               <div className="mt-2 flex flex-wrap items-center gap-2">
                 <Control setting={setting} busy={make.isPending} make={makeOne} refresh={() => void card.refetch()}
-                  suggestedBy={asked} token={token} userId={userId} />
+                  suggestedBy={asked} token={token} userId={userId} copy={copy} />
               </div>
             ) : null}
             {/* A setting with a problem waits on nobody's role: what is wrong is said below. */}
             {!setting.satisfied && !setting.canWrite && !setting.problem ? (
-              <p className="mt-2 text-[13px] text-muted-foreground">{WAITS_ON[setting.writer]}</p>
+              <p className="mt-2 text-[13px] text-muted-foreground">{copy.waitsOn[setting.writer]}</p>
             ) : null}
             {!setting.satisfied && setting.problem ? (
               <p role="alert" className="mt-2 text-[13px] font-medium text-destructive">{setting.problem}</p>
@@ -259,7 +258,7 @@ export function SettingsCard({ channelId, messageId, sequence, token, userId, ag
           <HandleInSidePanelButton onClick={onHandleInSidePanel} />
         </div>
       ) : null}
-      {view.satisfied && rerun.data ? <p className="mt-2 text-[13px] text-muted-foreground">Ran it again: {rerun.data.summary}</p> : null}
+      {view.satisfied && rerun.data ? <p className="mt-2 text-[13px] text-muted-foreground">{copy.ranAgain(rerun.data.summary)}</p> : null}
       {error ? <p role="alert" className="mt-2 text-[13px] font-medium text-destructive">{error}</p> : null}
     </section>
   );

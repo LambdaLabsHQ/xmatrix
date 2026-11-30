@@ -20,3 +20,14 @@ test("an adopted policy says how it stands against its Page", () => {
   assert.equal(broken.adoptable, undefined);
   assert.match(broken.note, /stay in effect\. 1:1 no admit$/u);
 });
+
+test("a Chinese reader sees the standing and the card's words in Chinese", () => {
+  const { settingsCardCopy } = require("./settings-card-copy.ts");
+  const zh = settingsCardCopy("zh");
+  assert.equal(admissionPolicyStanding({ policy, canAdopt: true }, zh).word, "已生效");
+  assert.equal(admissionPolicyStanding({ policy, canAdopt: true, setting: setting() }, zh).word, "页面上已修改");
+  assert.equal(zh.preApprovalsLabel("Secret pre-approvals: Access on 内测、反馈与安全"), "密钥预授权：Access（内测、反馈与安全）");
+  assert.equal(zh.preApprovalsLabel("Secret pre-approvals: Access"), "密钥预授权：Access");
+  // A label the Hub wrote for another setting stays as written.
+  assert.equal(zh.preApprovalsLabel("Vendor number"), "Vendor number");
+});

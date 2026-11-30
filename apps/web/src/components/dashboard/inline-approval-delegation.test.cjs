@@ -74,7 +74,7 @@ const commonStubs = {
   "@/lib/query/api-client": { errorFromResponse: async () => new Error("err"), xmatrixApiRequest: async () => ({}) },
   "@/lib/user-facing-error": { userErrorMessage: (err) => (err ? String(err) : null) },
   "@/lib/desktop/bridge": { getDesktopBridge: () => null },
-  "@/lib/onboarding-locale": { useOnboardingCopy: () => ({ tellAgent: () => "", signedInResent: "", sendAgain: "", resendFailed: "" }) },
+  "@/lib/onboarding-locale": { useReaderLocale: () => "en", useOnboardingCopy: () => ({ tellAgent: () => "", signedInResent: "", sendAgain: "", resendFailed: "" }) },
   "./page-reference-chip": { useNornRequest: () => ({ found: null }) },
   "./workspace-resource-push": { refetchUnlessHumanPush: () => false },
 };

@@ -1,4 +1,5 @@
 import type { SettingDescriptor } from "@xmatrix/protocol";
+import { settingsCardCopy, type SettingsCardCopy } from "./settings-card-copy";
 
 /** The Space's adopted admission policy as the Hub reads it for this viewer; its text only for one who may adopt. */
 export interface AdmissionPolicyView {
@@ -9,12 +10,12 @@ export interface AdmissionPolicyView {
 }
 
 /** What the row says about the adopted text against its Page, and whether the Page's text can replace it. */
-export function admissionPolicyStanding(view: AdmissionPolicyView): { word: string; note?: string; adoptable?: string } {
+export function admissionPolicyStanding(view: AdmissionPolicyView, copy: SettingsCardCopy = settingsCardCopy("en")): { word: string; note?: string; adoptable?: string } {
   const { setting } = view;
-  if (!setting || setting.satisfied) return { word: "In effect" };
+  if (!setting || setting.satisfied) return { word: copy.inEffect };
   if (setting.state === "invalid") {
-    return { word: "In effect", note: `The rules on its Page now have errors and cannot be approved; the approved rules stay in effect. ${setting.problem ?? ""}`.trim() };
+    return { word: copy.inEffect, note: copy.brokenOnPageNote(setting.problem ?? "") };
   }
-  return { word: "Edited on its Page", note: "The rules were edited on their Page since; the approved rules stay in effect until the edit is approved.",
+  return { word: copy.editedOnPage, note: copy.editedOnPageNote,
     ...(view.canAdopt && setting.canWrite && setting.value ? { adoptable: setting.value } : {}) };
 }

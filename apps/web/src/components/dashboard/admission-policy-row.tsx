@@ -6,8 +6,10 @@ import { WEB_PROXY_ROUTES } from "@xmatrix/protocol";
 import { actionClass } from "@/components/ui/action-tone";
 import { xmatrixApiRequest } from "@/lib/query/api-client";
 import { xmatrixQueryKeys } from "@/lib/query/query-keys";
+import { useReaderLocale } from "@/lib/onboarding-locale";
 import { userErrorMessage } from "@/lib/user-facing-error";
 import { admissionPolicyStanding, type AdmissionPolicyView } from "./admission-policy-standing";
+import { settingsCardCopy } from "./settings-card-copy";
 import { ToolDetailSection } from "./tool-split";
 import { relativeTime } from "./workspace-shell-recovered";
 
@@ -20,6 +22,7 @@ const TEXT = "max-h-72 overflow-auto rounded-md border border-border p-2.5 font-
  */
 export function AdmissionPolicyRow({ spaceId, token, userId }: { spaceId: string; token: string; userId: string }) {
   const queryClient = useQueryClient();
+  const copy = settingsCardCopy(useReaderLocale());
   const key = xmatrixQueryKeys.domain({ userId }, "space-admission-policy", [spaceId]);
   const url = WEB_PROXY_ROUTES.space_admission_policy(spaceId);
   const [confirming, setConfirming] = useState(false);
@@ -35,16 +38,14 @@ export function AdmissionPolicyRow({ spaceId, token, userId }: { spaceId: string
   // Both words are from the shared list of what a client reports as failed; the list has none for a policy alone.
   const error = change.error ? userErrorMessage(change.error, "Couldn't change these secrets")
     : userErrorMessage(read.error, "Couldn't load secrets");
-  const standing = view?.policy ? admissionPolicyStanding(view) : undefined;
+  const standing = view?.policy ? admissionPolicyStanding(view, copy) : undefined;
   return (
-    <ToolDetailSection title="Secret pre-approvals">
+    <ToolDetailSection title={copy.preApprovals}>
       {!view ? (
         <p className="py-4 text-sm text-muted-foreground">{read.isError ? error : "Loading…"}</p>
       ) : !view.policy || !standing ? (
         <p className="max-w-[60ch] py-4 text-sm leading-relaxed text-muted-foreground">
-          None approved: every Agent asks on a card before it uses an <b>ask</b> secret. Pre-approval rules let the requests
-          they name through without a card. They are a <code>norn 1 lib</code> block on a Page that an Agent proposes on a card
-          and only a Space admin approves. They decide nothing for an <b>auto</b> secret.
+          {copy.noneApproved}
         </p>
       ) : (
         <div className="grid gap-3 py-3.5">
@@ -53,7 +54,7 @@ export function AdmissionPolicyRow({ spaceId, token, userId }: { spaceId: string
               <p className="text-sm font-semibold [overflow-wrap:anywhere]">
                 <a className="underline-offset-2 hover:underline"
                   href={`/app/${encodeURIComponent(spaceId)}/pages?page=${encodeURIComponent(view.policy.pageId)}`}>
-                  {view.setting?.label ?? `Secret pre-approvals: ${view.policy.libraryName}`}
+                  {copy.preApprovalsLabel(view.setting?.label ?? `Secret pre-approvals: ${view.policy.libraryName}`)}
                 </a>
               </p>
               <p className="mt-1 text-xs text-muted-foreground">{standing.word} · {relativeTime(view.policy.adoptedAt)}</p>
@@ -62,13 +63,13 @@ export function AdmissionPolicyRow({ spaceId, token, userId }: { spaceId: string
               {confirming ? (
                 <>
                   <button type="button" disabled={change.isPending} className={actionClass({ variant: "danger", size: "sm" })}
-                    onClick={() => change.mutate(undefined)}>Confirm</button>
+                    onClick={() => change.mutate(undefined)}>{copy.confirm}</button>
                   <button type="button" disabled={change.isPending} className={actionClass({ variant: "quiet", size: "sm" })}
-                    onClick={() => setConfirming(false)}>Cancel</button>
+                    onClick={() => setConfirming(false)}>{copy.cancel}</button>
                 </>
               ) : (
                 <button type="button" disabled={change.isPending} className={actionClass({ variant: "danger", size: "sm" })}
-                  onClick={() => setConfirming(true)}>Turn off</button>
+                  onClick={() => setConfirming(true)}>{copy.turnOff}</button>
               )}
             </div>}
           </div>
@@ -77,10 +78,10 @@ export function AdmissionPolicyRow({ spaceId, token, userId }: { spaceId: string
           {standing.adoptable && view.setting ? (
             <>
               <pre className={TEXT} data-admission-page-text="">{standing.adoptable}</pre>
-              {view.setting.description ? <p className="max-w-[60ch] text-[12px] text-muted-foreground">{view.setting.description}</p> : null}
+              <p className="max-w-[60ch] text-[12px] text-muted-foreground">{copy.preApprovalsDescription}</p>
               <div>
                 <button type="button" disabled={change.isPending} className={actionClass({ variant: "primary", size: "sm" })}
-                  onClick={() => change.mutate({ address: view.setting!.address, value: standing.adoptable! })}>Approve the edited rules</button>
+                  onClick={() => change.mutate({ address: view.setting!.address, value: standing.adoptable! })}>{copy.approveEdited}</button>
               </div>
             </>
           ) : null}
