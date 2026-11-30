@@ -205,3 +205,14 @@ test("an edited system note replaces the held text live, keeps what accrued, and
   assert.equal(editedHistoryMessage([{ ...note, recalledAt: "2026-11-24T14:04:00.000Z" }],
     update(3, "2026-11-24T14:03:00.000Z")), undefined, "a recalled message stays recalled");
 });
+
+test("a recall is final: a page read before it reached the Hub does not bring the message back", () => {
+  const sentAt = "2026-11-30T10:00:00.000Z";
+  const original = { messageId: "m1", channelId: "c", sequence: 1, sentAt, body: "hello" };
+  const recalled = { ...original, body: "", recalledAt: "2026-11-30T10:01:00.000Z" };
+  const afterRecall = mergeChannelHistory("c", [original], [recalled]);
+  assert.equal(afterRecall[0].recalledAt, recalled.recalledAt);
+  const staleRead = mergeChannelHistory("c", afterRecall, [original]);
+  assert.equal(staleRead[0].recalledAt, recalled.recalledAt);
+  assert.equal(staleRead[0].body, "");
+});
