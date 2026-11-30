@@ -1,5 +1,9 @@
 # Release Updates
 
+## Unreleased: workspace search opens a dedicated top space that pushes content down
+
+Workspace search (`SearchPanel` / `WorkspaceSearchDialog`) no longer floats as a fixed liquid-glass overlay over messages or lists. On both desktop and mobile, opening search reveals a transparent in-flow search area inheriting the exact paper background of the messages or list below, pushing content downward separated purely by whitespace with no divider lines, gradients, or shadows. Scope filters (`#<channel>` | `All`, plus active `from:` filters) sit on a wood-tinted tab row directly beneath the clean text-only input row; typing `in:` or `from:` still switches scope tabs without embedding chips in the input. On phones, the top-bar wood plaque folds smoothly (`200ms ease-out`, disabled under `prefers-reduced-motion`) into a compact square wood block keeping its grain, corners and cast shadow so the search input takes the rest of the top row. In-page find (`PageFind`) is unchanged. Web only; no schema migration. Recovery is a CI-validated beta reverting this change.
+
 ## Unreleased: saved-reply recovery reads its progress from the request itself
 
 `MentionReplyRecovery` kept a hand-advanced `busy` flag and error beside the recovery request. It is now one `useMutation`: whether it is on its way and how it failed are read from the request; an `unavailable` answer is shown from the answer itself. The last answer stays on screen while a retry is on its way, so a choice among saved replies keeps its buttons.
@@ -26,6 +30,7 @@ The page setting toggle and delete dialog, the Overview's request, waiting and p
 ## Unreleased: nine more actions read their progress from the request itself
 
 The harness description editor, the support handoff card and dialog, the Space-to-pages review, the diagnostics prompt, the name-yourself step, the Space join page, the Norn request card and the GitHub connector settings each kept a hand-advanced flag and error beside the request they described. Each now reads pending, failure and result from a `useMutation` (third batch). No behaviour change is intended. Web only; no schema migration. Recovery is a CI-validated beta reverting this change.
+
 ## Unreleased: message Edit sits directly on the hover bar and works on narrow desktops and wide touch tablets
 
 - `MessageHoverToolbar` previously hid both Edit and Recall inside the `⋯` ("More actions") menu, making message editing hard to discover. Edit (`Pencil`, `E`) now sits directly on the hover bar for one's own messages while destructive Recall stays behind `⋯`.
