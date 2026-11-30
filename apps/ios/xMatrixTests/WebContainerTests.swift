@@ -571,6 +571,27 @@ final class WebContainerTests: XCTestCase {
         }
     }
 
+    func testAConnectOpensOnlyAProvidersPageAndComesBackToItsFinishingPage() {
+        XCTAssertTrue(AppSignIn.isConnectAuthorizationPage(URL(string: "https://x.com/i/oauth2/authorize?state=s")!))
+        for page in ["http://x.com/i/oauth2/authorize", "https://x.com:8443/i/oauth2/authorize",
+                     "https://user@x.com/i/oauth2/authorize", "xmatrix://connect/oauth?state=s",
+                     "javascript:alert(1)", AppConfiguration.startURL.absoluteString] {
+            XCTAssertFalse(AppSignIn.isConnectAuthorizationPage(URL(string: page)!), page)
+        }
+        XCTAssertTrue(AppSignIn.isConnectReturn(URL(string: "xmatrix://connect/oauth?state=s&code=c")!))
+        XCTAssertFalse(AppSignIn.isConnectReturn(URL(string: "xmatrix://auth?state=s&code=c")!))
+
+        let finished = AppConfiguration.mapDeepLink(
+            URL(string: "xmatrix://connect/oauth?state=s%2Bt&code=a+b&next=https://evil.example&state2=x&teamId=T1")!)
+        XCTAssertEqual(finished.host, AppConfiguration.startURL.host)
+        XCTAssertEqual(finished.path, "/connect/oauth")
+        // Only what the Hub returns, each once, in its original encoding.
+        XCTAssertEqual(finished.query, "state=s%2Bt&code=a+b&teamId=T1&next=https://evil.example")
+        for link in ["xmatrix://connect/oauth?code=c", "xmatrix://connect/oauth?state=a&state=b", "xmatrix://connect/other?state=s"] {
+            XCTAssertEqual(AppConfiguration.mapDeepLink(URL(string: link)!).path, "/app", link)
+        }
+    }
+
     func testAttachmentStagingStoreStagesDiskBackedFilesWithBoundedTTLAndEviction() throws {
         let root = FileManager.default.temporaryDirectory
             .appendingPathComponent("xmatrix-staging-test-\(UUID().uuidString)", isDirectory: true)

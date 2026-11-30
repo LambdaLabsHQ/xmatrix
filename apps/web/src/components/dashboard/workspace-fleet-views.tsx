@@ -1289,12 +1289,17 @@ export function AppsView({
             returnOrigin: window.location.origin },
         });
         if (!started.url) throw unexpectedResponse("The sign-in link");
-        window.location.assign(started.url);
+        // On a phone the provider's own app signs in when it has one; the grant returns to this app either way.
+        const shell = getDesktopBridge();
+        if (shell?.openConnect) await shell.openConnect(started.url);
+        else window.location.assign(started.url);
         return;
       }
 
       await connectWithCredentials(connector);
     } catch (error) {
+      // Closing the sign-in sheet is not a failure.
+      if (error instanceof Error && error.name === "AbortError") return;
       setConnectionsError(userErrorMessage(error, "Couldn't connect the app", `Couldn't connect ${connector.name}`));
     } finally {
       setUpdatingProviderId(null);

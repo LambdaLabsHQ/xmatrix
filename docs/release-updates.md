@@ -1,5 +1,20 @@
 # Release Updates
 
+## Unreleased: connecting an app from the iPhone or Android app opens the provider's own app and returns to xMatrix
+
+A one-click connect started in the iOS or Android app sent the provider's
+sign-in to the browser and then finished, and stayed, on the web, where the
+person was not signed in. The mobile apps now open the authorization page in
+the provider's own app when it is installed and claims that page (a universal
+link on iOS, an app that is not a browser on Android 11+); otherwise iOS shows
+it in the system sign-in sheet, which shares the browser's sign-ins, and
+Android in a browser tab over the app. Either way the grant comes back through
+`xmatrix://connect/oauth` and the app finishes the connection with its own
+sign-in. Whether a provider's app opens is the provider's choice: X's App Store
+app excludes `/i/oauth2/*` from its universal links, so connecting X signs in
+in the sheet. Older mobile builds keep the previous behavior. Web, iOS and
+Android; the Hub is unchanged. Recovery is a CI-validated beta reverting this change.
+
 ## Unreleased: workspace search opens a dedicated top space that pushes content down
 
 Workspace search (`SearchPanel` / `WorkspaceSearchDialog`) no longer floats as a fixed liquid-glass overlay over messages or lists. On both desktop and mobile, opening search reveals a transparent in-flow search area inheriting the exact paper background of the messages or list below, pushing content downward separated purely by whitespace with no divider lines, gradients, or shadows. Scope filters (`#<channel>` | `All`, plus active `from:` filters) sit on a wood-tinted tab row directly beneath the clean text-only input row; typing `in:` or `from:` still switches scope tabs without embedding chips in the input. On phones, the top-bar wood plaque folds smoothly (`200ms ease-out`, disabled under `prefers-reduced-motion`) into a compact square wood block keeping its grain, corners and cast shadow so the search input takes the rest of the top row. In-page find (`PageFind`) is unchanged. Web only; no schema migration. Recovery is a CI-validated beta reverting this change.
@@ -19,6 +34,7 @@ Renaming, removing and auto-assigning a Machine, answering an outside app's OAut
 ## Unreleased: eight more actions read their progress from the request itself
 
 The page setting toggle and delete dialog, the Overview's request, waiting and problem rows, the channel transfer queue, the GitHub account list and the machine setup approval each kept a hand-advanced flag and error beside the request they described. Each now reads pending, failure and result from a `useMutation` (fourth batch). No behaviour change is intended. Web only; no schema migration. Recovery is a CI-validated beta reverting this change.
+
 ## Unreleased: functional composer draft algebra, RAII lifetime Scope, and elimination of composer draft mirrors and sticky request state
 
 - **Pure functional draft algebra (`composer-draft-algebra.ts`) & reactive Atom (`composer-draft-atom.ts`)**: Replaced the shell's four-way composer draft mirror (`draft`, `draftRef`, `composerDraftSeedRevision`, `localDraft`, `syncComposerDraftSeed`), sticky one-shot request state (`mentionInsertRequest`, `composerAutoFocusRequest`, `handled*Ref`), and global channel-less reply/quote refs with deep-readonly immutable `ComposerDraft` / `DraftBook` values updated through pure composable `Draft → Draft` functions lifted over the single `overChannel` lens combinator and projected into `<Composer>` via per-channel `useSyncExternalStore`. Lifecycle events (mount, unmount, channel switch, view switch) no longer mutate draft state.
