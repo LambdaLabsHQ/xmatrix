@@ -1,6 +1,7 @@
 "use client";
 import { createHistoryBook } from "./channel-history-book";
 import { startHumanRelay } from "./human-relay";
+import { startChannelHistoryRead } from "./channel-history-read";
 import { channelEventViews } from "./workspace-shell-presence";
 import type { ChannelEventView } from "./realtime-channels";
 import { channelAfterMessage, createViewerReads, type ChannelMessageArrival, type ViewerReads } from "./channel-message-summary";
@@ -73,7 +74,7 @@ import {
   filterHistoryForChannel,
   mergeChannelHistory,
   } from "@/components/dashboard/channel-history";
-import { clearChannelContentRevision, latestChannelContentRevision } from "@/lib/relay-v2/channel-content-revision";
+import { clearChannelContentRevision } from "@/lib/relay-v2/channel-content-revision";
 import { useScopedEffect } from "@/lib/lifecycle/use-scope";
 import {
   accountId,
@@ -128,8 +129,6 @@ import {
   EVENT_LIMIT,
   HISTORY_REFRESH_INTERVAL_MS,
   HUMAN_FOCUS_STABILITY_MS,
-  HUMAN_SOCKET_HISTORY_GRACE_MS,
-  HUMAN_SOCKET_HISTORY_PAINTED_GRACE_MS,
   OLDER_HISTORY_LIMIT,
   OutgoingMessage,
   WorkspaceMessageSearch,
@@ -1742,235 +1741,15 @@ export function useWorkspaceShellState({ children }: { children?: React.ReactNod
   // Whether the catalog knows the selected channel; the read below needs only
   // that, not every catalog update to the channel's row.
   const selectedChannelKnown = Boolean(selectedChannel);
-  useLayoutEffect(() => {
-    if (mobileListFixture && selectedChannelId) {
-      const fixtureHistory = mobileListFixture.history[selectedChannelId];
-      if (fixtureHistory) {
-        historyChannelIdRef.current = selectedChannelId;
-        historyBook.set(selectedChannelId, fixtureHistory, false);
-        setHistoryError(null);
-        setLoadingHistory(false);
-        return;
-      }
-    }
-
-    if (!token || !selectedChannelId) {
-      historyChannelIdRef.current = null;
-      enteredChannelIdRef.current = null;
-      if (!token) {
-        historyBook.delete();
-        historyTailBaseGenerationRef.current.clear();
-        // The durable per-user store is NOT purged here: a transient token
-        // refresh dip must not destroy restart bytes. Real sign-out clears it
-        // in logout; user switches clear it on boot.
-      }
-      setHistoryError(null);
-      setLoadingHistory(false);
-      return;
-    }
-    if (!selectedChannelKnown || selectedChannelCreating) {
-      clearChannelHistory(selectedChannelId);
-      setHistoryError(null);
-      setLoadingHistory(false);
-      return;
-    }
-
-    let cancelled = false;
-    const accessToken = token;
-    const channelId = selectedChannelId;
-    // A read belongs to the window it was started for: removing the window (a
-    // deleted message) ends the read under way and starts another.
-    let windowRead = new AbortController();
-    const readStillCurrent = (read = windowRead.signal): boolean =>
-      !cancelled && !read.aborted && selectedChannelIdRef.current === channelId;
-    const cachedHistory = historyBook.get(channelId);
-    // sendHumanChannelFocus stamps historyChannelIdRef before the socket
-    // send, so it cannot say whether this read enters the Channel; the first
-    // read of a selection does.
-    const enteringChannel = enteredChannelIdRef.current !== channelId;
-    enteredChannelIdRef.current = channelId;
-    historyChannelIdRef.current = channelId;
-    if (enteringChannel) {
-      queueChannelTimelineScroll(channelId);
-      const liveFocus = lastHumanFocusRequestRef.current;
-      const liveResponse = lastHumanHistoryResponseRef.current;
-      const waitingForFocusPage = Boolean(
-        liveFocus &&
-        liveFocus.channelId === channelId &&
-        liveFocus.socket.readyState === WebSocket.OPEN &&
-        (!liveResponse ||
-          liveResponse.channelId !== channelId ||
-          liveResponse.receivedAt < liveFocus.sentAt)
-      );
-      if (!cachedHistory?.messages.length && waitingForFocusPage) {
-        // A focus page is already in flight. Do not paint an empty window
-        // that can flush after that page and look like "No messages yet."
-        setLoadingHistory(true);
-      } else {
-        setHistoryError(null);
-        setLoadingHistory(false);
-      }
-    }
-    const held = () => historyBook.messages(channelId);
-    // Read the latest window from the Hub. Any failure keeps the presented
-    // rows and the loading state; the periodic and foreground reads retry.
-    // Why the latest read last failed, until one succeeds.
-    let historyFailure: unknown = null;
-    async function bridgeLatestHistoryOnline(forceRefresh = false): Promise<boolean> {
-      const read = windowRead.signal;
-      const focusAnswered = (): boolean => {
-        const focusRequest = lastHumanFocusRequestRef.current;
-        const response = lastHumanHistoryResponseRef.current;
-        const presented = historyChannelIdRef.current === channelId &&
-          held().length > 0;
-        return (
-          focusRequest?.channelId === channelId &&
-          focusRequest.socket.readyState === WebSocket.OPEN &&
-          response?.channelId === channelId &&
-          response.receivedAt >= focusRequest.sentAt &&
-          performance.now() - response.receivedAt < HISTORY_REFRESH_INTERVAL_MS &&
-          presented
-        );
-      };
-      // The live socket is the primary source for this page: the debounced
-      // focus effect makes the Hub push it. On channel entry that request may
-      // not have been sent yet, so wait on the connected socket itself rather
-      // than only on an already-sent request; the HTTP fetch below is the
-      // fallback, not a parallel duplicate.
-      const socketWillServe = (): boolean =>
-        relaySocketLive() &&
-        conversationViewOpen(viewRef.current) &&
-        selectedChannelIdRef.current === channelId;
-      // A hydrated tail-cache window is revision-proven up to its tail; fill
-      // anything after it deterministically over HTTP (empty when fresh)
-      // instead of waiting on a socket push that only covers the newest page.
-      const manifestGap = productTailCacheGapRef.current.get(channelId);
-      if (!forceRefresh && manifestGap === undefined && focusAnswered()) return true;
-      if (!forceRefresh && manifestGap === undefined && socketWillServe() &&
-          !historyPreloadRef.current.has(historyPreloadKey(accessToken, channelId))) {
-        const deadline = performance.now() + (
-          held().length > 0
-            ? HUMAN_SOCKET_HISTORY_PAINTED_GRACE_MS
-            : HUMAN_SOCKET_HISTORY_GRACE_MS
-        );
-        while (readStillCurrent(read) && performance.now() < deadline && socketWillServe()) {
-          if (focusAnswered()) return true;
-          await new Promise((resolve) => window.setTimeout(resolve, 8));
-        }
-        if (focusAnswered()) return true;
-        if (!readStillCurrent(read)) return false;
-      }
-      try {
-        // A tail-contiguous painted window only needs rows after its latest
-        // sequence; anything else re-pulls a full latest page.
-        const heldLatest = latestSequence(held());
-        const contiguousAfter = historyTailContiguous(channelId) && heldLatest > 0 ? heldLatest : undefined;
-        const afterSequence = forceRefresh ? undefined : manifestGap !== undefined
-          ? Math.max(manifestGap, heldLatest)
-          : contiguousAfter;
-        if (afterSequence !== undefined && afterSequence > 0) {
-          // The revision the held rows were read at: rows after the tail only
-          // complete them while no held row has changed since.
-          const heldRevision = latestChannelContentRevision(channelId);
-          // Capture socket generation BEFORE the HTTP request starts so a
-          // disconnect/reconnect during the fetch cannot claim tail contiguity.
-          const markIncrementalTailRead = beginHistoryTailRead();
-          const newerPage = await fetchChannelHistoryQuery(accessToken, channelId, {
-            limit: OLDER_HISTORY_LIMIT,
-            afterSequence,
-          });
-          if (!readStillCurrent(read)) return false;
-          const heldRowsChanged = heldRevision !== undefined && newerPage.contentRevision !== undefined &&
-            newerPage.contentRevision !== heldRevision;
-          if (!newerPage.hasMore && !heldRowsChanged) {
-            // Merging never shrinks the window, and passing false keeps the
-            // current hasOlderMessages untouched.
-            adoptIncrementalHistory(channelId, newerPage.messages, markIncrementalTailRead);
-            return true;
-          }
-          // A full incremental page can hide more rows beyond it, and a moved
-          // content revision means a held row was edited or withdrawn; either
-          // way resync with a full latest page.
-          historyTailBaseGenerationRef.current.delete(channelId);
-        }
-        const markFullTailRead = beginHistoryTailRead();
-        const onlinePage = await fetchChannelHistoryQuery(accessToken, channelId, {
-          limit: INITIAL_HISTORY_LIMIT,
-        });
-        if (!readStillCurrent(read)) return false;
-        applyChannelHistory(
-          channelId,
-          onlinePage.messages,
-          onlinePage.hasMore,
-        );
-        productTailCacheGapRef.current.delete(channelId);
-        // This window is now network-authoritative; the hydration stamp
-        // barrier only guards windows still made of disk bytes.
-        productTailCacheHydratedStampsRef.current.delete(channelId);
-        markFullTailRead(channelId);
-        historyFailure = null;
-        return true;
-      } catch (error) {
-        historyFailure = error;
-        return false;
-      }
-    }
-
-    async function readLatestHistory(): Promise<void> {
-      historyRefreshInFlightRef.current = true;
-      try {
-        const bridged = await bridgeLatestHistoryOnline();
-        if (!readStillCurrent()) return;
-        // A read that failed says so where the messages would be, instead of
-        // a skeleton that never ends; the periodic read keeps retrying.
-        const failure = bridged || held().length > 0 ? null : historyFailure;
-        setHistoryError(failure ? userErrorMessage(failure, "Couldn't load messages") : null);
-        setLoadingHistory(!bridged && !failure);
-      } finally {
-        historyRefreshInFlightRef.current = false;
-      }
-    }
-
-    let foregroundRefreshRunning = false;
-    const stopForegroundRefresh = listenForForegroundRefresh(() => {
-      if (foregroundRefreshRunning || !readStillCurrent()) return;
-      foregroundRefreshRunning = true;
-      // A prior focus response cannot prove that nothing was missed during
-      // suspension. Fetch an authorized latest page without waiting for ping
-      // timeout or the periodic history read.
-      void bridgeLatestHistoryOnline(true).then((refreshed) => {
-        if (refreshed && readStillCurrent()) {
-          setHistoryError(null);
-          setLoadingHistory(false);
-        }
-      }).finally(() => { foregroundRefreshRunning = false; });
-    });
-    if (!cachedHistory) {
-      setLoadingHistory(true);
-      // Read the Hub now rather than waiting out the socket's grace period.
-      preloadChannelHistory(channelId);
-    }
-    void readLatestHistory();
-    const stopWindowWatch = historyBook.subscribe((changed) => {
-      if ((changed !== channelId && changed !== null) || historyBook.has(channelId)) return;
-      windowRead.abort();
-      windowRead = new AbortController();
-      void readLatestHistory();
-    });
-    const interval = window.setInterval(() => {
-      if (!document.hidden && !historyRefreshInFlightRef.current) void readLatestHistory();
-    }, HISTORY_REFRESH_INTERVAL_MS);
-    // historyHeadSequence / readSequence intentionally omitted from deps: realtime
-    // sends and WS echoes advance those fields on every message. Live watermarks are
-    // read from channelsRef; the 30s interval refreshes without canceling painted
-    // history on each outbound/inbound message.
-    return () => {
-      cancelled = true;
-      stopWindowWatch();
-      stopForegroundRefresh();
-      window.clearInterval(interval);
-    };
-  }, [
+  useLayoutEffect(() => startChannelHistoryRead({
+    mobileListFixture, selectedChannelId, historyChannelIdRef, historyBook, setHistoryError, setLoadingHistory,
+    token, enteredChannelIdRef, historyTailBaseGenerationRef, selectedChannelKnown, selectedChannelCreating,
+    clearChannelHistory, selectedChannelIdRef, queueChannelTimelineScroll, lastHumanFocusRequestRef,
+    lastHumanHistoryResponseRef, relaySocketLive, viewRef, productTailCacheGapRef, historyPreloadRef,
+    historyPreloadKey, historyTailContiguous, beginHistoryTailRead, fetchChannelHistoryQuery,
+    adoptIncrementalHistory, applyChannelHistory, productTailCacheHydratedStampsRef, historyRefreshInFlightRef,
+    preloadChannelHistory,
+  }), [
     historyBook,
     adoptIncrementalHistory,
     applyChannelHistory,
