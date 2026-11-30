@@ -189,6 +189,31 @@ export function handleComposerTextareaKeyDown(
   return false;
 }
 
+type CompletionSelection = {
+  key: string;
+  index: number;
+  launchNav: boolean;
+  expanded: ReadonlySet<MentionCandidateSection["kind"]>;
+};
+
+/** Walks `items` from `start` skipping unavailable candidates (`minStep = 0` finds initial, `1` steps with arrows). */
+function stepSelectableMentionIndex(
+  items: ReadonlyArray<{ type: "candidate"; candidate: MentionCandidate } | { type: "expand" }>,
+  start: number,
+  direction: 1 | -1 = 1,
+  minStep: 0 | 1 = 0,
+): number {
+  const count = items.length;
+  if (!count) return minStep ? 0 : start;
+  const origin = ((start % count) + count) % count;
+  for (let step = minStep; step < count + minStep; step++) {
+    const index = (origin + direction * step + count) % count;
+    const item = items[index];
+    if (!item || item.type !== "candidate" || !item.candidate.unavailable) return index;
+  }
+  return origin;
+}
+
 export function useComposerCompletion({
   draft,
   onDraftChange,
@@ -210,20 +235,19 @@ export function useComposerCompletion({
   const referenceCatalog = useMessageReferenceCatalog();
   const mentionListRef = useRef<HTMLDivElement | null>(null);
   const mentionOptionRefs = useRef<Array<HTMLElement | null>>([]);
-  // The query reset and the offline-row skip run in one commit. The reset
-  // claims that commit so the skip does not put the highlight back on the old row.
-  const mentionListReset = useRef(false);
+  const emptyExpandedKinds = useMemo<ReadonlySet<MentionCandidateSection["kind"]>>(() => new Set(), []);
   const [cursor, setCursor] = useState(0);
-  const [activeIndex, setActiveIndex] = useState(0);
+  const [selection, setSelection] = useState<CompletionSelection>(() => ({
+    key: "",
+    index: 0,
+    launchNav: false,
+    expanded: emptyExpandedKinds,
+  }));
   const [afterLaunchPick, setAfterLaunchPick] = useState<{ body: string; cursor: number } | null>(null);
-  const [launchNavigation, setLaunchNavigation] = useState(false);
   const boundarySummon = /\s$/u.test(draft.slice(0, cursor))
     ? summonAtCompletion(draft.slice(0, cursor), cursor) : undefined;
   const continuingLaunch = Boolean(boundarySummon) ||
     afterLaunchPick?.body === draft && afterLaunchPick.cursor === cursor;
-  const [expandedMentionKinds, setExpandedMentionKinds] = useState<Set<MentionCandidateSection["kind"]>>(
-    () => new Set()
-  );
   const emptyMentionDynamicValues = useMemo<MentionDynamicCompletionValues>(() => ({}), []);
   const [dismissedCompletionDraft, setDismissedCompletionDraft] = useState<string | null>(null);
   const fieldCompletion = findLaunchFieldCompletion(draft, cursor);
@@ -421,6 +445,38 @@ export function useComposerCompletion({
       setDismissedCompletionDraft(null);
     }
   }, [dismissedCompletionDraft, draft]);
+  /* Slash-first completion is resolved from the same draft and caret. It only
+     claims a draft that starts with `/`, so `@instance /model` still belongs to
+     the mention stage below — but `/model @cl` opens an `@` the mention parser
+     would also answer, and there the slash stage is the one that knows the
+     answer has to be rewritten into `@instance /model`. */
+  const slashCompletion = useMemo(
+    () => resolveSlashCompletion(draft, cursor, channel, localContext),
+    [channel, cursor, draft, localContext]
+  );
+  const slashActive = Boolean(slashCompletion.active);
+  const slashItems = useMemo(
+    () =>
+      slashCompletion.stage === "command" ? slashCompletion.commands : slashCompletion.targets,
+    [slashCompletion]
+  );
+  const appMentions = useMemo(() => parseAppMentions(draft, APP_CONNECTORS), [draft]);
+  /* `#` and `[[` references. They never claim a draft that a slash command or
+     an `@` address is completing: those stages own their own text. */
+  const referenceSpaceId = space?.id ?? channel?.spaceId ?? null;
+  const activeReference = useMemo(
+    () => slashActive || activeMention ? null : findActiveReference(draft, cursor),
+    [activeMention, cursor, draft, slashActive],
+  );
+  const activeReferenceSection = activeReference?.kind === "page" ? activeReference.section : null;
+
+  const completionQueryKey = `${activeMention?.query ?? ""}\0${activeMention?.start ?? ""}\0${channel?.id ?? ""}\0${slashCompletion.active?.query ?? ""}\0${slashCompletion.active?.stage ?? ""}\0${activeReference?.kind ?? ""}\0${activeReference?.start ?? ""}\0${activeReference?.query ?? ""}\0${activeReferenceSection ?? ""}`;
+  const defaultSel = (): CompletionSelection => ({ key: completionQueryKey, index: 0, launchNav: false, expanded: emptyExpandedKinds });
+  const currentSelection = selection.key === completionQueryKey ? selection : defaultSel();
+  const { launchNav: launchNavigation, expanded: expandedMentionKinds } = currentSelection;
+  const updateSelection = (patch: (cur: CompletionSelection) => Partial<CompletionSelection>) =>
+    setSelection((prev) => { const base = prev.key === completionQueryKey ? prev : defaultSel(); return { ...base, ...patch(base) }; });
+
   const mentionSuggestions = mentionCompletion.candidates;
   /* Folding is a browsing affordance for the bare `@` listing only. Once the
      human types, the query is already the filter, so a folded section would
@@ -473,30 +529,9 @@ export function useComposerCompletion({
       }),
     [mentionSuggestionSections]
   );
-  /* Slash-first completion is resolved from the same draft and caret. It only
-     claims a draft that starts with `/`, so `@instance /model` still belongs to
-     the mention stage below — but `/model @cl` opens an `@` the mention parser
-     would also answer, and there the slash stage is the one that knows the
-     answer has to be rewritten into `@instance /model`. */
-  const slashCompletion = useMemo(
-    () => resolveSlashCompletion(draft, cursor, channel, localContext),
-    [channel, cursor, draft, localContext]
-  );
-  const slashActive = Boolean(slashCompletion.active);
-  const slashItems = useMemo(
-    () =>
-      slashCompletion.stage === "command" ? slashCompletion.commands : slashCompletion.targets,
-    [slashCompletion]
-  );
-  const appMentions = useMemo(() => parseAppMentions(draft, APP_CONNECTORS), [draft]);
-  /* `#` and `[[` references. They never claim a draft that a slash command or
-     an `@` address is completing: those stages own their own text. */
-  const referenceSpaceId = space?.id ?? channel?.spaceId ?? null;
-  const activeReference = useMemo(
-    () => slashActive || activeMention ? null : findActiveReference(draft, cursor),
-    [activeMention, cursor, draft, slashActive],
-  );
-  const activeReferenceSection = activeReference?.kind === "page" ? activeReference.section : null;
+  const activeIndex = !slashActive && !activeReference
+    ? stepSelectableMentionIndex(visibleMentionItems, currentSelection.index)
+    : currentSelection.index;
   const referenceIdentity = { userId: user?.id ?? "anonymous" };
   const referencePages = useQuery({
     queryKey: xmatrixQueryKeys.domain(referenceIdentity, "page-tree", [referenceSpaceId]),
@@ -577,49 +612,6 @@ export function useComposerCompletion({
   }
 
   useEffect(() => {
-    mentionListReset.current = true;
-    let next = 0;
-    for (let index = 0; index < visibleMentionItems.length; index++) {
-      const item = visibleMentionItems[index];
-      if (!item || item.type !== "candidate" || !item.candidate.unavailable) { next = index; break; }
-    }
-    setActiveIndex(next);
-    setLaunchNavigation(false);
-    setExpandedMentionKinds(new Set());
-    // visibleMentionItems is the list this query shows. Depending on it would
-    // reset the highlight again whenever a group expands.
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [
-    activeMention?.query,
-    activeMention?.start,
-    channel?.id,
-    slashCompletion.active?.query,
-    slashCompletion.active?.stage,
-    activeReference?.kind,
-    activeReference?.start,
-    activeReference?.query,
-    activeReferenceSection,
-  ]);
-
-  useEffect(() => {
-    if (mentionListReset.current) {
-      mentionListReset.current = false;
-      return;
-    }
-    const item = visibleMentionItems[activeIndex];
-    if (item?.type !== "candidate" || !item.candidate.unavailable) return;
-    const count = visibleMentionItems.length;
-    for (let step = 1; step <= count; step++) {
-      const index = (activeIndex + step) % count;
-      const next = visibleMentionItems[index];
-      if (!next || next.type !== "candidate" || !next.candidate.unavailable) {
-        if (index !== activeIndex) setActiveIndex(index);
-        return;
-      }
-    }
-  }, [activeIndex, visibleMentionItems]);
-
-  useEffect(() => {
     mentionOptionRefs.current.length = showSlashSuggestions
         ? slashItems.length
         : showReferenceSuggestions
@@ -682,7 +674,7 @@ export function useComposerCompletion({
   function pickedLaunch(value: string, nextCursor: number, write: () => void) {
     write();
     setAfterLaunchPick({ body: value, cursor: nextCursor });
-    setLaunchNavigation(false);
+    updateSelection(() => ({ launchNav: false }));
     setDismissedCompletionDraft(null);
     setCursor(nextCursor);
     focusAndSelect(value, nextCursor);
@@ -714,10 +706,7 @@ export function useComposerCompletion({
   }
 
   function expandMentionKind(kind: MentionCandidateSection["kind"]) {
-    setExpandedMentionKinds((current) => {
-      if (current.has(kind)) return current;
-      return new Set([...current, kind]);
-    });
+    updateSelection((cur) => (cur.expanded.has(kind) ? {} : { expanded: new Set([...cur.expanded, kind]) }));
   }
 
   function expandableMentionKindForActiveItem(): MentionCandidateSection["kind"] | null {
@@ -828,8 +817,7 @@ export function useComposerCompletion({
     if (continuingLaunch && !launchNavigation) {
       if (event.key === "ArrowDown") {
         event.preventDefault();
-        setLaunchNavigation(true);
-        setActiveIndex(0);
+        updateSelection(() => ({ launchNav: true, index: 0 }));
         return true;
       }
       return false;
@@ -847,28 +835,18 @@ export function useComposerCompletion({
     }
 
     const mentionChoices = !showSlashSuggestions && !showReferenceSuggestions;
-    // An offline machine stays in the list so the reason is visible, and it is
-    // not a choice: arrows and Enter move past it.
-    const nextMentionIndex = (current: number, direction: 1 | -1) => {
-      const count = visibleMentionItems.length;
-      if (!count) return 0;
-      for (let step = 1; step <= count; step++) {
-        const index = (current + direction * step + count) % count;
-        const item = visibleMentionItems[index];
-        if (!item || item.type !== "candidate" || !item.candidate.unavailable) return index;
-      }
-      return current;
-    };
     if (event.key === "ArrowDown") {
       event.preventDefault();
-      setActiveIndex((current) => mentionChoices ? nextMentionIndex(current, 1) : (current + 1) % optionCount);
+      updateSelection(() => ({ index: mentionChoices ? stepSelectableMentionIndex(visibleMentionItems, activeIndex, 1, 1) : (activeIndex + 1) % optionCount }));
       return true;
     }
     if (event.key === "ArrowUp") {
       event.preventDefault();
-      setActiveIndex((current) => mentionChoices
-        ? nextMentionIndex(current, -1)
-        : (current === 0 ? optionCount - 1 : current - 1));
+      updateSelection(() => ({
+        index: mentionChoices
+          ? stepSelectableMentionIndex(visibleMentionItems, activeIndex, -1, 1)
+          : (activeIndex === 0 ? optionCount - 1 : activeIndex - 1),
+      }));
       return true;
     }
     if (event.key === "ArrowRight" && showMentionSuggestions) {
