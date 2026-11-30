@@ -1,5 +1,11 @@
 # Release Updates
 
+## Unreleased: reconnect is one async loop
+
+`ReconnectingSocket` advanced its connection by hand: `dialing`, `stopped`, a retry timer, a connect timer, a ping interval and a packet subscription, each cleared on every path. `start` now runs one `async` loop — dial, live with the socket until its life ends, wait (at once, after backoff, or until woken), dial again — and a socket's life is one promise that a close, a timeout, `replace`, `backOff` or `stop` settles once. The public API and its guarantees are unchanged: one dial at a time, jittered backoff reset only by `markHealthy`, abandoned hung dials, heartbeat replacement, and resume handling. A resume while the owner is still deciding about a close dials at once, and the late decision opens no second socket.
+
+- Web only; no schema migration. Recovery is a CI-validated beta reverting this change.
+
 ## Unreleased: eliminate remaining eventAsState patterns across login, workspace shell, and pages
 
 - Brought the entire `apps/web` `eventAsState` lifecycle ratchet from **4 to 0**:
