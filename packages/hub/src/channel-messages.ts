@@ -152,7 +152,7 @@ export async function settleQuestionnaireCard(
   env: Env,
   input: Parameters<typeof postgresSettleQuestionnaire>[1],
 ) {
-  return withPostgresMessageRequestScope(env, (scope) => postgresSettleQuestionnaire(env, input, scope));
+  return postgresSettleQuestionnaire(env, input);
 }
 
 export async function appendChannelMessage(
@@ -321,7 +321,7 @@ export async function acknowledgeChannelMessage(
   channelId: string,
   input: Record<string, unknown>,
 ): Promise<Record<string, unknown>> {
-  return withPostgresMessageRequestScope(env, (scope) => postgresMessageAcknowledge(env, channelId, input, scope));
+  return postgresMessageAcknowledge(env, channelId, input);
 }
 
 export async function publishChannelLiveDelivery(

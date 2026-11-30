@@ -451,6 +451,8 @@ function acknowledgeDatabase() {
   return {
     writes,
     cacheMode: "disabled",
+    openSession() { return this; },
+    async close() {},
     async transaction(_context, callback) {
       return callback({ async query(query) {
         if (query.name === "channel_space_directory_resolve_v2") return [{
