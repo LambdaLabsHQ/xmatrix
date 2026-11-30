@@ -1,5 +1,6 @@
 import {
   PostgresMachineRunTerminalReportRepository,
+  RuntimeControlError,
   type AuthorityDatabase,
   type MachineRunTerminalReport,
 } from "@xmatrix/db";
@@ -36,11 +37,19 @@ async function finalizeReport(report: MachineRunTerminalReport, port: MachineRun
   }
 }
 
+function isPermanentLifecycleRejection(error: unknown): error is RuntimeControlError {
+  if (!(error instanceof RuntimeControlError) || error.retryable) return false;
+  if (error.status === 400 || error.status === 403 || error.status === 404) return true;
+  return error.status === 409 && error.code === "conflict" && error.message !== "Lifecycle Channel Space placement changed";
+}
+
 /**
  * One coordinator pass over committed terminal reports. A report is settled
- * finalized only after every step succeeded; a failure retries it with backoff
- * and never blocks the others. Every step is idempotent, so a retry replays
- * what already committed. Returns how many reports it finalized.
+ * finalized only after every step succeeded, or when the lifecycle authority
+ * rejects the immutable report permanently (missing Channel/Run, wrong owner
+ * or Machine, invalid shape, or execution key conflict); transient failures
+ * retry with backoff and never block the others. Every step is idempotent, so
+ * a retry replays what already committed. Returns how many reports it finalized.
  */
 export async function finalizeMachineRunTerminalReportsWith(
   repository: TerminalReportRepository, port: MachineRunTerminalPort, channelId: string,
@@ -54,6 +63,14 @@ export async function finalizeMachineRunTerminalReportsWith(
       return true;
     } catch (error) {
       const errorCode = error instanceof Error ? error.message : String(error);
+      if (isPermanentLifecycleRejection(error)) {
+        console.warn("Machine Run terminal finalization rejected permanently", {
+          runId: report.runId, eventType: report.eventType, attempts: report.attempts,
+          code: error.code, status: error.status, errorCode,
+        });
+        await repository.settle({ report, finalized: true, errorCode });
+        return false;
+      }
       console.warn("Machine Run terminal finalization deferred", {
         runId: report.runId, eventType: report.eventType, attempts: report.attempts, errorCode,
       });
