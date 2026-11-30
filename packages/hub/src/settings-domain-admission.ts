@@ -84,9 +84,10 @@ export function admissionSettingsDomain(port: AdmissionSettingsPort = PORT): Set
         const current = Boolean(adoptedHere && text.sourceSha256 && policy!.sourceSha256 === text.sourceSha256);
         described.push({
           address: address.address, domain: "admission", scope: "Space secrets",
-          label: `Admission policy ${text.libraryName}${text.title ? ` on ${text.title}` : ""}`,
-          description: "Decides which Agent Runs use a secret that asks first without a card. " +
-            "Where it answers AlsoAsk, the request gets its card, as without a policy, whoever is named.",
+          label: `Secret pre-approvals: ${text.libraryName}${text.title ? ` on ${text.title}` : ""}`,
+          description: "Once approved, these rules let the Agent Runs they name use ask-first secrets without an approval card. " +
+            "A request they answer AlsoAsk, or do not name, still gets its card. " +
+            "An edit on the Page takes effect only when a Space admin approves it again.",
           control: "adopt", sensitivity: "plain", writer: "space-admin",
           state: text.problem ? "invalid" : adoptedHere ? "set" : "missing",
           satisfied: current && !text.problem,
@@ -103,11 +104,11 @@ export function admissionSettingsDomain(port: AdmissionSettingsPort = PORT): Set
       if (value === null) { await port.withdraw(reader); return; }
       const text = await standing(port, reader, address);
       if (text.problem || !text.sourceText || !text.sourceSha256) {
-        throw new SettingWriteRefused(text.problem ?? "That library cannot be adopted");
+        throw new SettingWriteRefused(text.problem ?? "These rules cannot be approved");
       }
       // The answer is the text the person was shown: one that changed on the Page since is not adopted.
       if (value !== text.sourceText) {
-        throw new SettingWriteRefused("The library changed on its Page since it was shown; read it again before adopting", 409);
+        throw new SettingWriteRefused("The rules changed on their Page after this was shown; read the new text before approving", 409);
       }
       await port.adopt(reader, { pageId: text.pageId, libraryName: text.libraryName, sourceText: text.sourceText,
         sourceSha256: text.sourceSha256 });

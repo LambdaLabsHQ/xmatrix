@@ -82,7 +82,9 @@ const CONTROLS: Record<SettingControl, (props: ControlProps) => ReactNode> = {
         data-setting-text="">{setting.value}</pre>
       {setting.description ? <p className="basis-full text-[12px] text-muted-foreground">{setting.description}</p> : null}
       <button type="button" disabled={busy} className={actionClass({ variant: "primary", size: "sm" })}
-        onClick={() => void make(setting.address, setting.value!).catch(() => undefined)}>Adopt this text</button>
+        onClick={() => void make(setting.address, setting.value!).catch(() => undefined)}>
+        {setting.state === "set" ? "Approve the edited rules" : "Approve these rules"}
+      </button>
     </>
   ) : null,
   "harness-sign-in": ({ setting, refresh, token, userId }) => {
@@ -135,8 +137,8 @@ const WAITS_ON: Record<SettingWriter, string> = {
 function stateWord(setting: CardSetting): string {
   // An adopted text is its own value: the row says where it stands, not the text again.
   if (setting.control === "adopt") {
-    return setting.satisfied ? "Adopted" : setting.state === "invalid" ? "Cannot be adopted"
-      : setting.state === "set" ? "Changed since adopted" : "Not adopted";
+    return setting.satisfied ? "In effect" : setting.state === "invalid" ? "Has errors"
+      : setting.state === "set" ? "Edited, waiting for approval" : "Not approved yet";
   }
   if (setting.satisfied) return setting.value ?? (setting.control === "grant" ? "Allowed" : "Done");
   if (setting.state === "invalid") return "Refused";
