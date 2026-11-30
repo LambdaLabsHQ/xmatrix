@@ -1,5 +1,17 @@
 # Release Updates
 
+## Unreleased: the Orca comparison describes Orca Bots
+
+Orca shipped Orca Bots (beta) on 2026-11-19. Bots share group rooms across one owner's
+paired computers and come with Slack, Linear, GitHub, Google and Composio
+connectors. The Orca page (all 6 languages) still said Orca had only
+experimental Slack/Discord bridges, no ops connectors and LAN-only phone
+pairing. It now describes what Orca does today and what it still lacks:
+teammate sharing of a bot is in open pull requests, each bot's memory is
+private, and there are no Space secrets. Pain-point sources point at the
+release notes and the sharing PR. Web only. Recovery is a CI-validated beta
+reverting this change.
+
 ## Unreleased: stop infinite terminal-report retries on permanent rejections and read-only cache writes on unknown static slugs
 
 - `finalizeMachineRunTerminalReportsWith` (`packages/hub/src/machine-run-terminal-finalizer.ts`) deferred every error uniformly, so a committed `data.machine_run_terminal_reports` row rejected permanently by the lifecycle authority (`RuntimeControlError` 400/403/404 or non-placement 409 conflict, such as a purged Run returning `Machine lifecycle Run is not owned by this principal`) stayed `pending` and woke its Channel coordinator every 5 minutes indefinitely (~286 retries/day). Permanent lifecycle rejections now settle as `finalized` with their `last_error_code` preserved for 7-day diagnostic retention and log a single warning, while transient errors (`5xx`, `retryable: true`, and `Lifecycle Channel Space placement changed`) continue retrying with backoff.

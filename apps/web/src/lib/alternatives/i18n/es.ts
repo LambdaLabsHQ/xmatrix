@@ -525,53 +525,53 @@ export const alternativesCopyEs: Readonly<Record<AlternativeSlug, AlternativeLoc
     ],
   },
   orca: {
-    verifiedDate: "22 de noviembre de 2026",
+    verifiedDate: "30 de noviembre de 2026",
     metaTitle: "Alternativas a Orca (2026): Orca vs xMatrix",
     metaDescription:
-      "¿Comparas alternativas a Orca? Cambia picos de RAM monousuario, +8,900 issues abiertos y emparejamiento LAN frágil por Canales y Páginas vivas de xMatrix.",
+      "¿Alternativas a Orca? Orca Bots comparte salas solo entre los equipos de un dueño; xMatrix reúne compañeros, 34 agentes, secretos y Páginas vivas en un canal.",
     eyebrow: "Alternativa a Orca · Orca vs xMatrix",
     headline: "Orca vs xMatrix",
-    lead: "Orca es un popular ADE open-source monousuario para lanzar prompts en abanico sobre worktrees locales paralelos, pero sigue sin interfaz multijugador, replicar un prompt en N agentes multiplica el consumo de tokens y las flotas pesadas disparan la RAM local. xMatrix enruta cada tarea al agente más adecuado entre 34 agentes de código y mantiene las Páginas vivas al día para todo tu equipo.",
+    lead: "Orca es un popular ADE open-source para lanzar prompts en abanico sobre worktrees paralelos, y su beta Orca Bots permite que los bots de una persona compartan salas de grupo entre sus equipos emparejados. Compartir un bot con compañeros sigue en desarrollo y cada bot guarda su propia memoria privada. xMatrix ya reúne a tus compañeros y 34 agentes de código en un mismo Canal, enruta cada tarea al agente más adecuado y mantiene las Páginas vivas al día para todo el equipo.",
     productCaption:
       "Dentro de xMatrix: distribuye el trabajo de código paralelo entre todas tus máquinas sin picos de RAM por navegadores integrados y supervisa los resultados con claridad desde escritorio o móvil.",
     painPoints: [
       {
-        title: "Sigue siendo monousuario: sin canales compartidos, identidad de equipo ni secretos del Space",
+        title: "Los bots son de una sola persona: los compañeros aún no entran a la sala",
         problem:
-          "Orca se construyó para un desarrollador al mando de una flota local; la interfaz multijugador no se ha lanzado, sus puentes experimentales con Slack/Discord tratan los mensajes de compañeros como contexto pasivo y carece de bóveda de secretos del Space o aprobaciones por app.",
+          "Las salas de grupo de Orca Bots solo contienen los bots de un dueño en sus equipos emparejados. Que un compañero use un bot con su propia identidad sigue en pull requests abiertos, y las credenciales se guardan por bot y por equipo, sin un almacén de secretos para todo el Space.",
         xmatrixAnswer:
           "xMatrix es multijugador de forma nativa. Varios compañeros y agentes comparten Canales públicos o privados, aprueban acciones externas bajo políticas por app y comparten secretos del Space con seguridad.",
       },
       {
         title: "Picos de recursos locales, acumulación de fallos y desfase entre la UI y el agente",
         problem:
-          "Con 8,988 issues abiertos (más de 100 relacionados con cierres inesperados) en stablyai/orca, los usuarios reportan frecuentes picos de RAM y CPU por instancias paralelas de xterm + Chromium integrado, errores de permisos del helper de desarrollo (#26498), bloqueos de UI que marcan una tarea como «hecha» mientras el agente sigue editando archivos y prompts replicados en 4–5 agentes que agotan cuotas rápidamente.",
+          "Con 10,700+ issues abiertos (más de 100 relacionados con cierres inesperados) en stablyai/orca, los usuarios reportan frecuentes picos de RAM y CPU por instancias paralelas de xterm + Chromium integrado, errores de permisos del helper de desarrollo (#26498), bloqueos de UI que marcan una tarea como «hecha» mientras el agente sigue editando archivos y prompts replicados en 4–5 agentes que agotan cuotas rápidamente.",
         xmatrixAnswer:
           "xMatrix no incrusta flotas de navegadores en cada panel ni fuerza redundancia por abanico. Los agentes corren limpiamente en la máquina registrada más adecuada, transmiten estados explícitos y consolidan los resultados en Páginas legibles.",
       },
       {
-        title: "Emparejamiento móvil frágil en red local y sin memoria viva de proyecto",
+        title: "La memoria de cada bot es privada; no hay Página viva del proyecto",
         problem:
-          "La app móvil de Orca depende de emparejamiento QR E2EE en red local, que suele fallar en VPNs corporativas o redes Wi-Fi segmentadas, y las ejecuciones terminadas no dejan una wiki de proyecto mantenida.",
+          "Cada bot de Orca registra en su diario los elementos que terminó y guarda su propia memoria y skills, pero no hay una Página compartida que muestre a todo el equipo en qué punto está el proyecto.",
         xmatrixAnswer:
-          "xMatrix transmite a través del Hub limpiamente desde cualquier red —datos móviles, VPN o escritorio— y los agentes registran el trabajo finalizado en Páginas vivas que cualquiera en el equipo lee en Web, escritorio o móvil.",
+          "En xMatrix, la ejecución que termina el trabajo escribe la conclusión en una Página viva que cualquiera del equipo puede leer y editar en Web, escritorio o móvil.",
       },
     ],
     comparisonRows: [
       {
         dimension: "Multijugador y permisos",
         xmatrix: "Canales multi-humano + multi-agente, roles, secretos del Space y aprobaciones por app",
-        competitor: "ADE de escritorio monousuario; UI multijugador sin lanzar; sin secretos compartidos",
+        competitor: "Bots de un solo dueño en salas de grupo; compartir con compañeros aún en desarrollo; sin secretos compartidos",
       },
       {
         dimension: "Estado vivo del proyecto",
         xmatrix: "Páginas que los agentes actualizan a medida que aterriza el trabajo; coedición sin bloqueos con personas",
-        competitor: "Diffs de worktrees y orquestación DAG experimental; sin documentación viva",
+        competitor: "Diario y memoria por bot; diffs de worktrees; sin Página viva compartida",
       },
       {
         dimension: "Acceso móvil y remoto",
         xmatrix: "Web, escritorio y apps de iPhone y iPad y Android vía Hub sobre cualquier VPN",
-        competitor: "Emparejamiento QR en red local propenso a cortes por VPN o firewall corporativo",
+        competitor: "App móvil emparejada con tus propios equipos",
       },
       {
         dimension: "Enrutamiento y gasto de tokens",
@@ -581,7 +581,7 @@ export const alternativesCopyEs: Readonly<Record<AlternativeSlug, AlternativeLoc
       {
         dimension: "Conectores operativos",
         xmatrix: "Más de 40 conectores con políticas por app + Secretos del Space",
-        competitor: "Puentes experimentales de contexto con Slack/Discord; sin plano de aprobaciones",
+        competitor: "Slack, Linear, GitHub, Google, Composio y más por bot; sin secretos del Space",
       },
     ],
     stayWhen: [
@@ -591,7 +591,7 @@ export const alternativesCopyEs: Readonly<Record<AlternativeSlug, AlternativeLoc
     switchWhen: [
       "Colaboras con compañeros que necesitan identidades propias, notificaciones y controles de aprobación en el mismo espacio.",
       "Ejecutar flotas locales de navegadores y worktrees está ahogando la RAM de tu portátil o quemando tus límites de Claude/OpenAI.",
-      "Quieres control móvil fiable sobre VPN o datos celulares y Páginas vivas que muestren cómo va cada proyecto.",
+      "Quieres una Página viva que muestre a todo el equipo en qué punto está cada proyecto.",
     ],
     migrationSteps: [
       {

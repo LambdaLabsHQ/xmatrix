@@ -522,52 +522,52 @@ export const directCompetitorEntries: readonly AlternativeEntry[] = [
   {
     slug: "orca",
     name: "Orca",
-    verifiedDate: "November 22, 2026",
+    verifiedDate: "November 30, 2026",
     metaTitle: "Orca Alternatives (2026): Orca vs xMatrix",
     metaDescription:
-      "Comparing Orca alternatives? Trade single-player RAM spikes, 8,900+ open issues and brittle LAN phone pairing for xMatrix's multiplayer Channels and Pages.",
+      "Comparing Orca alternatives? Orca Bots share rooms across one owner's computers; xMatrix puts teammates, 34 agents, Space secrets and living Pages in a Channel.",
     eyebrow: "Orca Alternative · Orca vs xMatrix",
     headline: "Orca vs xMatrix",
-    lead: "Orca is a popular open-source single-player ADE for fanning prompts across parallel local worktrees, but multiplayer UI is still missing, fanning one prompt to N agents multiplies token burn, and heavy fleets spike local RAM. xMatrix routes each task to the best-fit agent across 34 harnesses and keeps living Pages current for your whole team.",
+    lead: "Orca is a popular open-source ADE for fanning prompts across parallel worktrees, and its Orca Bots beta lets one person's bots share group rooms across their paired computers. Sharing a bot with teammates is still in development, and each bot keeps its own private memory. xMatrix already puts teammates and 34 coding harnesses in one Channel, routes each task to the best-fit agent, and keeps living Pages current for the whole team.",
     productCaption: "Inside xMatrix: distribute parallel coding work across all your machines without embedded browser RAM spikes—and monitor outcomes cleanly from desktop or mobile.",
     painPoints: [
       {
-        title: "Still single-player—no shared channels, team identity, or Space secrets",
+        title: "Bots belong to one person—teammates can't join the room yet",
         problem:
-          "Orca was built for one developer commanding a local fleet; multiplayer UI has not shipped, its experimental Slack/Discord bridges treat teammate messages as passive context, and there is no Space-wide secret vault or per-app approval layer.",
+          "Orca Bots group rooms hold one owner's bots across that owner's paired computers. Letting a teammate use a bot under their own identity is still in open pull requests, and credentials are stored per bot and per computer, with no Space-wide secret vault.",
         xmatrixAnswer:
           "xMatrix is natively multiplayer. Multiple teammates and agents share public or private Channels, approve external actions under per-app policies, and share Space secrets safely.",
       },
       {
         title: "Local resource spikes, crash backlog, and UI-vs-agent state drift",
         problem:
-          "With 8,988 open issues (100+ referencing crashes) on stablyai/orca, users frequently report heavy RAM/CPU spikes from parallel xterm + embedded Chromium instances, dev helper permission errors (#26498), UI freezes that mark a task 'done' while the agent keeps editing files, and single prompts fanned across 4–5 agents burning through quotas.",
+          "With 10,700+ open issues (100+ referencing crashes) on stablyai/orca, users frequently report heavy RAM/CPU spikes from parallel xterm + embedded Chromium instances, dev helper permission errors (#26498), UI freezes that mark a task 'done' while the agent keeps editing files, and single prompts fanned across 4–5 agents burning through quotas.",
         xmatrixAnswer:
           "xMatrix doesn't embed browser fleets per pane or force fan-out redundancy. Agents run cleanly on whichever registered machine fits, stream explicit run states, and roll outcomes up to one readable Page.",
       },
       {
-        title: "Brittle local-network mobile pairing and no living project memory",
+        title: "Bot memory stays private; no living project Page",
         problem:
-          "Orca's mobile companion relies on local-network E2EE QR pairing that often breaks across corporate VPNs or segmented Wi-Fi, and finished runs leave no maintained project wiki behind.",
+          "Each Orca bot journals the items it finished and keeps its own memory and skills, but there is no shared Page that shows everyone on the team where a project stands.",
         xmatrixAnswer:
-          "xMatrix relays over the Hub cleanly from anywhere—cellular, VPN, or desktop—and agents record completed work in living Pages anyone on the team can read on Web, desktop, or mobile.",
+          "In xMatrix, the Run that finishes the work writes the conclusion back to a living Page that anyone on the team can read and edit on Web, desktop, or mobile.",
       },
     ],
     comparisonRows: [
       {
         dimension: "Multiplayer & permissions",
         xmatrix: "Multi-human + multi-agent Channels, roles, Space secrets, per-app approvals",
-        competitor: "Single-player desktop ADE; multiplayer UI unshipped; no shared secrets",
+        competitor: "One owner's bots in group rooms; teammate sharing still in development; no shared secrets",
       },
       {
         dimension: "Living project state",
         xmatrix: "Pages updated by agents as work lands; lock-free co-editing with people",
-        competitor: "Worktree diffs and experimental DAG orchestration; no living docs",
+        competitor: "Per-bot journal and memory; worktree diffs; no shared living Page",
       },
       {
         dimension: "Mobile & remote access",
         xmatrix: "Hub-relayed Web, desktop, iPhone & iPad, and Android apps across any VPN",
-        competitor: "Local-network QR pairing prone to corporate VPN/firewall drops",
+        competitor: "Phone app paired to your own computers",
       },
       {
         dimension: "Routing & token spend",
@@ -577,7 +577,7 @@ export const directCompetitorEntries: readonly AlternativeEntry[] = [
       {
         dimension: "Operational connectors",
         xmatrix: "40+ connectors with per-app policies + Space secrets",
-        competitor: "Experimental Slack/Discord context bridges; no ops approval plane",
+        competitor: "Slack, Linear, GitHub, Google, Composio and more per bot; no Space secrets",
       },
     ],
     stayWhen: [
@@ -587,7 +587,7 @@ export const directCompetitorEntries: readonly AlternativeEntry[] = [
     switchWhen: [
       "You collaborate with teammates who need their own identities, notifications, and approval controls in the same workspace.",
       "Running local browser/worktree fleets is choking your laptop RAM or burning through your Claude/OpenAI caps.",
-      "You want reliable remote mobile control over VPN/cellular and a living Page showing where every project stands.",
+      "You want a living Page that shows the whole team where every project stands.",
     ],
     migrationSteps: [
       {

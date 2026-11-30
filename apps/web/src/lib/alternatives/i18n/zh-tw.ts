@@ -517,53 +517,53 @@ export const alternativesCopyZhTw: Readonly<Record<AlternativeSlug, AlternativeL
     ],
   },
   orca: {
-    verifiedDate: "2026 年 11 月 22 日",
+    verifiedDate: "2026 年 11 月 30 日",
     metaTitle: "Orca 替代方案 (2026)：Orca vs xMatrix",
     metaDescription:
-      "正在比較 Orca（stablyai/orca）替代方案？擺脫單人記憶體暴衝、8,900+ 未解 Issue 與脆弱的區網手機配對，改用 xMatrix 多人頻道與即時頁面。",
+      "比較 Orca 替代方案？Orca Bots 只能在同一個人的多台電腦間共享群組房間；xMatrix 讓同事、34 種程式設計代理、Space 機密與即時頁面同處一個頻道。",
     eyebrow: "Orca 替代方案 · Orca vs xMatrix",
     headline: "Orca vs xMatrix",
-    lead: "Orca 是一款熱門的開源單人 ADE，擅長將單一提示詞同時扇出（fan-out）到多個本機 worktree，但多人介面仍未推出、把同一提示扇出給 N 個 Agent 會讓 Token 消耗倍增，大型艦隊也容易吃爆本機記憶體。xMatrix 會從 34 種程式設計代理中將每項任務精準路由給最合適的 Agent，並為整個團隊持續維護即時頁面。",
+    lead: "Orca 是一款熱門的開源 ADE，擅長將單一提示詞扇出（fan-out）到多個並行 worktree；它的 Orca Bots 測試版讓同一個人的多個 Bot 跨自己已配對的電腦共處群組房間。把 Bot 分享給同事仍在開發中，每個 Bot 的記憶也只屬於它自己。xMatrix 已讓同事與 34 種程式設計代理同處一個頻道，將每項任務路由給最合適的 Agent，並為整個團隊持續維護即時頁面。",
     productCaption:
       "xMatrix 實景：將並行開發任務分散到你所有的主機上，不再因內嵌瀏覽器而吃爆記憶體，無論桌面或手機都能清爽掌握進度。",
     painPoints: [
       {
-        title: "仍是單人工具——缺乏共享頻道、團隊身分與 Space 機密",
+        title: "Bot 只屬於一個人——同事還進不了房間",
         problem:
-          "Orca 是為單一開發者指揮本機艦隊而設計；多人協作介面尚未推出，實驗性的 Slack／Discord 橋接僅把隊友訊息當作被動脈絡，也沒有 Space 層級機密庫或個別應用核准層。",
+          "Orca Bots 的群組房間裡只有同一位擁有者、在其已配對電腦上的 Bot。讓同事以自己的身分使用 Bot 仍停留在尚未合併的 PR；憑證按 Bot、按電腦分別儲存，沒有 Space 層級的機密庫。",
         xmatrixAnswer:
           "xMatrix 原生即為多人設計。多位隊友與 Agent 共享公開或私人頻道、依據個別應用原則核准外部操作，並安全共用 Space 機密。",
       },
       {
         title: "本機資源暴衝、當機積壓與介面／Agent 狀態脫節",
         problem:
-          "stablyai/orca 目前累積 8,988 個未關閉 Issue（其中逾 100 則提及當機），使用者常回報並行 xterm 加上內嵌 Chromium 導致 RAM／CPU 飆升、dev helper 權限錯誤（#26498）、介面凍結並誤將任務標示為「完成」但 Agent 其實還在改檔，以及單一提示同時扇出給 4–5 個 Agent 瞬間燒光配額。",
+          "stablyai/orca 目前累積 10,700+ 個未關閉 Issue（其中逾 100 則提及當機），使用者常回報並行 xterm 加上內嵌 Chromium 導致 RAM／CPU 飆升、dev helper 權限錯誤（#26498）、介面凍結並誤將任務標示為「完成」但 Agent 其實還在改檔，以及單一提示同時扇出給 4–5 個 Agent 瞬間燒光配額。",
         xmatrixAnswer:
           "xMatrix 不在每個窗格塞入瀏覽器艦隊，也不強制冗餘扇出。Agent 會在最合適的註冊主機上乾淨運行、回報明確的執行狀態，並將最終結果收斂到一份易讀的頁面。",
       },
       {
-        title: "脆弱的區網手機配對，且缺乏動態專案記憶",
+        title: "Bot 記憶各自私有，沒有專案即時頁面",
         problem:
-          "Orca 行動端仰賴區域網路 E2EE QR Code 配對，在企業 VPN 或分段 Wi-Fi 環境下經常失效，且任務跑完後不會留下持續維護的專案 Wiki。",
+          "每個 Orca Bot 會為自己完成的項目寫日誌，並保存自己的記憶與技能，但沒有一張讓全隊看清專案進度的共用頁面。",
         xmatrixAnswer:
-          "xMatrix 透過 Hub 在任何網路環境（行動網路、VPN 或桌面端）穩定連線，並由 Agent 將完成的工作記錄在即時頁面中，讓整個團隊隨時在網頁、桌面或手機查閱。",
+          "在 xMatrix 中，完成工作的那次執行會把結論寫回即時頁面，團隊裡任何人都能在 Web、桌面與手機上閱讀與編輯。",
       },
     ],
     comparisonRows: [
       {
         dimension: "多人協作與權限",
         xmatrix: "多人多 Agent 頻道、角色權限、Space 機密、個別應用核准",
-        competitor: "單人桌面 ADE；多人介面尚未推出；無共用機密",
+        competitor: "同一擁有者的 Bot 共處群組房間；分享給同事仍在開發；無共用機密",
       },
       {
         dimension: "動態專案狀態",
         xmatrix: "隨工作落地由 Agent 更新的頁面；與成員無鎖定共同編輯",
-        competitor: "worktree diff 與實驗性 DAG 編排；無動態文件",
+        competitor: "每個 Bot 各自的日誌與記憶；worktree diff；無共用即時頁面",
       },
       {
         dimension: "行動端與遠端存取",
         xmatrix: "透過 Hub 中繼的 Web、桌面端、iPhone 與 iPad 及 Android 應用程式，跨任何網路與 VPN",
-        competitor: "區域網路 QR 配對，易受企業 VPN／防火牆阻斷",
+        competitor: "手機 App 與你自己的電腦配對",
       },
       {
         dimension: "路由與 Token 消耗",
@@ -573,7 +573,7 @@ export const alternativesCopyZhTw: Readonly<Record<AlternativeSlug, AlternativeL
       {
         dimension: "維運連接器",
         xmatrix: "40 多個具個別應用原則的整合工具 + Space 機密",
-        competitor: "實驗性 Slack／Discord 脈絡橋接；無維運核准層",
+        competitor: "每個 Bot 可接 Slack、Linear、GitHub、Google、Composio 等；無 Space 機密",
       },
     ],
     stayWhen: [
@@ -583,7 +583,7 @@ export const alternativesCopyZhTw: Readonly<Record<AlternativeSlug, AlternativeL
     switchWhen: [
       "你需要與隊友協作，讓每個人在同一個工作區擁有獨立身分、通知與核准權限。",
       "本機瀏覽器與 worktree 艦隊正在拖垮你的筆電記憶體，或加速燒乾 Claude／OpenAI 配額。",
-      "你需要跨 VPN 與行動網路都穩定可靠的手機控制，以及一份呈現所有專案現況的即時頁面。",
+      "你需要一張讓全隊看清每個專案進度的即時頁面。",
     ],
     migrationSteps: [
       {
