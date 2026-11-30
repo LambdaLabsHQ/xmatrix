@@ -114,3 +114,15 @@ test("a route's channel key names a channel by its id, and only a legacy key is 
   assert.deepEqual(routeChannelTarget("general"), { channelId: "general", routeToken: null });
   assert.equal(routeChannelTarget("  "), null);
 });
+
+test("the short /channels/<id> address an Agent writes opens in the app, not in a browser", () => {
+  const id = "16e1a74d-dd5d-e2f2-e017-79551b3e3760";
+  assert.deepEqual(parseInternalChannelLink(`https://xmatrix.example/channels/${id}`, "https://xmatrix.example/app"),
+    { spaceKey: null, channelKey: id, messageId: undefined });
+  assert.deepEqual(parseInternalChannelLink(`/channels/${id}#message:m1`, "https://xmatrix.example/app"),
+    { spaceKey: null, channelKey: id, messageId: "m1" });
+  assert.equal(resolveChannelRouteKey([channel], channel.id, null)?.id, channel.id);
+  // The channel list itself and other sites stay out.
+  assert.equal(parseInternalChannelLink("/channels", "https://xmatrix.example/app"), null);
+  assert.equal(parseInternalChannelLink(`https://example.com/channels/${id}`, "https://xmatrix.example/app"), null);
+});
