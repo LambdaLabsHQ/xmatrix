@@ -25,6 +25,8 @@ import { channelMentionCandidates } from "./mention-complete";
 import { buildMentionReadIndex, busyMentionInstances } from "./mention-read-state";
 
 export type ComposerInputAuthorityProps = ComposerContextFields & {
+  /** Identifies which channel/draft this composer is editing; switching clears editor undo history. */
+  draftKey?: string;
   /** Picked channel and page references in the draft, highlighted as the chips they send as. */
   referenceRanges?: ReadonlyArray<{ start: number; end: number; text: string }>;
   /** Whether a quote in the draft is of a message in this conversation (composer-blocks.ts). */
@@ -98,6 +100,7 @@ export function ComposerInputAuthority(props: ComposerInputAuthorityProps) {
 }
 
 function ComposerInputSurface({
+  draftKey,
   draft,
   onDraftChange,
   onInvocationSelect,
@@ -381,6 +384,7 @@ function ComposerInputSurface({
         <div className="composer-input-row flex min-w-0 items-end gap-2">
           {inputLeading}
           <ComposerEditor
+            draftKey={draftKey}
             fieldRef={fieldRef}
             value={fieldValue ?? draft}
             onChange={(value, field) => {

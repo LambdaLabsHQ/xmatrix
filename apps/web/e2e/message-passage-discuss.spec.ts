@@ -1,4 +1,4 @@
-import { E2E_CHANNEL, E2E_DESKTOP_CONTEXT, E2E_SPACE, E2E_USER_SENDER, E2E_NOW, openGeneralChannelWithHistory } from "./workspace-fixtures";
+import { E2E_CHANNEL, E2E_DESKTOP_CONTEXT, E2E_SPACE, E2E_USER_SENDER, E2E_NOW, installWorkspaceStubs, openGeneralChannelWithHistory } from "./workspace-fixtures";
 import type { Locator } from "@playwright/test";
 import { expect, test } from "./fixtures";
 import { CREATED_CHANNEL_ID, fixtureChannelCreate, fixtureJson, fixtureRequestBodies } from "./in-page-api-fixtures";
@@ -215,4 +215,67 @@ test("a passage quoted from this conversation opens its message with the words m
     .toBe("我们的成本几乎都花在\"在线\"上");
   await page.mouse.move(0, 0);
   await page.locator(".message-jump-highlight").screenshot({ path: test.info().outputPath("message-citation-landed.png") });
+});
+
+// Quoting a passage in one channel must never replay into another channel when the composer remounts
+// (e.g. after visiting New conversation or another view), and undo history stays isolated per channel.
+test("a quote never replays across channels after composer remount or undo", async ({ page }) => {
+  const otherChannel = { ...E2E_CHANNEL, id: "channel-other", name: "other" };
+  const message = {
+    messageId: "m-quote-leak",
+    channelId: E2E_CHANNEL.id,
+    sequence: 1,
+    sentAt: E2E_NOW,
+    from: E2E_USER_SENDER,
+    body: "This quoted line belongs only to general.",
+  };
+  await installWorkspaceStubs(page, { spaces: [E2E_SPACE], channels: [E2E_CHANNEL, otherChannel] });
+  await fixtureJson(page, "general-history", new RegExp(`/api/xmatrix/channels/${E2E_CHANNEL.id}/history`, "u"), {
+    messages: [message],
+    hasMore: false,
+  });
+  await fixtureJson(page, "other-history", new RegExp(`/api/xmatrix/channels/${otherChannel.id}/history`, "u"), {
+    messages: [],
+    hasMore: false,
+  });
+  await page.goto(`/app/${E2E_SPACE.id}/channels/general--${E2E_CHANNEL.id}`, { waitUntil: "domcontentloaded" });
+
+  const text = page.locator("[data-message-body='m-quote-leak']");
+  await expect(text).toBeVisible();
+  const composer = page.locator(".composer-textarea").first();
+  // Focus the empty composer first so the empty-paste anchor (\u200B) is active before quoting.
+  await composer.click();
+  await selectFrom(text, "This quoted line");
+  await page.getByTestId("message-selection-menu").getByRole("button", { name: "Quote", exact: true }).click();
+
+  const quotes = page.getByTestId("composer-quote");
+  await expect(quotes).toHaveCount(1);
+  expect(await draftValue(composer)).not.toContain("\u200B");
+
+  // Remove the quote in #general, then unmount Composer via New conversation and switch to #other.
+  await quotes.first().getByRole("button", { name: "Remove quote" }).click();
+  await expect(quotes).toHaveCount(0);
+  await expectDraft(composer, "");
+
+  await page.locator(".app-sidebar .app-list-create").click();
+  await expect(page.getByTestId("new-conversation")).toBeVisible();
+  await page.locator(`[data-channel-row-id="${otherChannel.id}"]`).click();
+  await expect(page).toHaveURL(new RegExp(`--${otherChannel.id}$`, "u"));
+
+  const otherComposer = page.locator(".composer-textarea").first();
+  await expect(otherComposer).toBeVisible();
+  await expect(page.getByTestId("composer-quote")).toHaveCount(0);
+  await expectDraft(otherComposer, /^\u200B?$/u);
+
+  // Undo in #other must not resurrect the deleted quote from #general.
+  await otherComposer.click();
+  await page.keyboard.press("ControlOrMeta+z");
+  await expect(page.getByTestId("composer-quote")).toHaveCount(0);
+  await expectDraft(otherComposer, /^\u200B?$/u);
+
+  // Returning to #general after the remount must also stay clean.
+  await page.locator(`[data-channel-row-id="${E2E_CHANNEL.id}"]`).click();
+  await expect(page).toHaveURL(new RegExp(`--${E2E_CHANNEL.id}$`, "u"));
+  await expect(page.getByTestId("composer-quote")).toHaveCount(0);
+  await expectDraft(page.locator(".composer-textarea").first(), /^\u200B?$/u);
 });

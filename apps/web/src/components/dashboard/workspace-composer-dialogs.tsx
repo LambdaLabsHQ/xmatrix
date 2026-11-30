@@ -212,12 +212,20 @@ import type {
 
 export type { ComposerChannelAttachment } from "./workspace-shell-message-model";
 
-export type ComposerMentionInsertRequest =
-  | { id: number; kind: "mention"; mention: string }
+export type ComposerMentionInsertPayload =
+  | { channelId: string; kind: "mention"; mention: string }
   /** Opens handoff completion in the composer for this channel instance (`<name>:<n>`). */
-  | { id: number; kind: "handoff"; source: string }
+  | { channelId: string; kind: "handoff"; source: string }
   /** A passage quoted into the draft as a block on the line after the caret (composer-blocks.ts). */
-  | { id: number; kind: "quote"; quote: string; source: DiscussionSource };
+  | { channelId: string; kind: "quote"; quote: string; source: DiscussionSource };
+
+export type ComposerMentionInsertRequest = ComposerMentionInsertPayload & { id: number };
+
+/** One-shot focus request scoped to a composer identity so remounts or channel switches never replay it. */
+export type ComposerAutoFocusRequest = {
+  id: number;
+  scope?: string;
+};
 
 export type { AgentTraceTarget } from "./workspace-shell-message-model";
 import type { AgentTraceTarget, ComposerSendSnapshot } from "./workspace-shell-message-model";
@@ -280,7 +288,9 @@ export const Composer = memo(function Composer({
   quote = null,
   attachments,
   mentionInsertRequest,
+  onConsumeMentionInsertRequest,
   autoFocusRequest,
+  onConsumeAutoFocusRequest,
   sending = false,
   error,
   onDraftChange,
@@ -336,7 +346,9 @@ export const Composer = memo(function Composer({
   quote?: DiscussionQuote | null;
   attachments: ChannelAttachment[];
   mentionInsertRequest: ComposerMentionInsertRequest | null;
-  autoFocusRequest: number;
+  onConsumeMentionInsertRequest?: (id: number) => void;
+  autoFocusRequest: ComposerAutoFocusRequest | null;
+  onConsumeAutoFocusRequest?: (id: number) => void;
   sending?: boolean;
   error: string | null;
   onDraftChange: (value: string, invocationDraft?: ComposerInvocationDraft) => void;
@@ -373,7 +385,7 @@ export const Composer = memo(function Composer({
   invocationSeedRef.current = invocationDraft;
   const invocationScope = draftIdentity ?? channel?.id;
   const invocationScopeRef = useRef(invocationScope);
-  useEffect(() => {
+  useLayoutEffect(() => {
     setLocalDraft(draft);
     const previous = invocationScopeRef.current === invocationScope ? invocationDraftRef.current : undefined;
     invocationDraftRef.current = updateComposerInvocationDraft(invocationSeedRef.current ?? previous, draft);
@@ -565,13 +577,15 @@ export const Composer = memo(function Composer({
   }, [composerImages, openComposerImageId]);
 
   useLayoutEffect(() => {
-    if (!writable || autoFocusRequest <= 0) return;
-    if (handledAutoFocusRequestRef.current === autoFocusRequest) return;
-    handledAutoFocusRequestRef.current = autoFocusRequest;
+    if (!writable || !autoFocusRequest || autoFocusRequest.id <= 0) return;
+    if (autoFocusRequest.scope && autoFocusRequest.scope !== composerIdentity) return;
+    if (handledAutoFocusRequestRef.current === autoFocusRequest.id) return;
+    handledAutoFocusRequestRef.current = autoFocusRequest.id;
+    onConsumeAutoFocusRequest?.(autoFocusRequest.id);
 
     focusComposerTextarea();
     // eslint-disable-next-line react-hooks/exhaustive-deps -- runs once per focus request, not per draft edit
-  }, [autoFocusRequest, writable]);
+  }, [autoFocusRequest, composerIdentity, onConsumeAutoFocusRequest, writable]);
 
   useLayoutEffect(() => {
     if (!emptyPasteAnchorActive || localDraft.length > 0) return;
@@ -692,19 +706,25 @@ export const Composer = memo(function Composer({
     if (!mentionInsertRequest || handledMentionInsertRequestIdRef.current === mentionInsertRequest.id) {
       return;
     }
+    if (!composerIdentity || mentionInsertRequest.channelId !== composerIdentity) {
+      return;
+    }
     handledMentionInsertRequestIdRef.current = mentionInsertRequest.id;
+    onConsumeMentionInsertRequest?.(mentionInsertRequest.id);
     if (!writable) return;
 
     const target = fieldRef.current;
+    const currentDraft = target ? stripEmptyPasteSentinel(target.value) : localDraft;
     const nextCursor = target
-      ? target.selectionStart || 0
+      ? composerDraftCursor(target.value, target.selectionStart)
       : cursor;
     const next = mentionInsertRequest.kind === "quote"
       // The field's own text: what was typed a moment ago may not have reached the draft state yet.
-      ? insertQuoteIntoDraft(target?.value ?? localDraft, nextCursor, mentionInsertRequest.quote, mentionInsertRequest.source)
+      ? insertQuoteIntoDraft(currentDraft, nextCursor, mentionInsertRequest.quote, mentionInsertRequest.source)
       : mentionInsertRequest.kind === "handoff"
-        ? insertHandoffIntoDraft(target?.value ?? localDraft, mentionInsertRequest.source)
+        ? insertHandoffIntoDraft(currentDraft, mentionInsertRequest.source)
         : insertMentionIntoDraft(localDraft, nextCursor, mentionInsertRequest.mention);
+    clearEmptyPasteAnchor();
     setDraftText(next.value);
     setCursor(next.cursor);
     if (mentionInsertRequest.kind === "handoff") {
@@ -718,7 +738,7 @@ export const Composer = memo(function Composer({
       next.value,
       { start: next.cursor, end: next.cursor }
     );
-  }, [dismissCompletion, reopenCompletion, cursor, writable, localDraft, mentionInsertRequest, onWorkspaceSelect, setCursor, setDraftText]);
+  }, [composerIdentity, cursor, dismissCompletion, localDraft, mentionInsertRequest, onConsumeMentionInsertRequest, onWorkspaceSelect, reopenCompletion, setCursor, setDraftText, writable]);
 
   function syncCursor(target: ComposerField) {
     setCursor(composerDraftCursor(target.value, target.selectionStart));
@@ -1634,6 +1654,7 @@ export const Composer = memo(function Composer({
         }}
       />
               <ComposerInputAuthority
+          draftKey={composerIdentity ?? undefined}
           density={compact ? "compact" : "default"}
           panelPlacement={panelPlacement}
           draft={localDraft}
