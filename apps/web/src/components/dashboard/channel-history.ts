@@ -180,6 +180,8 @@ const HUB_JUDGMENTS = ["questionnaireState", "commandResult"] as const;
 
 function withHeldJudgments<T extends ChannelHistoryLike>(held: T, incoming: T): T {
   if ((incoming as { recalledAt?: string }).recalledAt) return incoming;
+  // A recall is final: a page read before it reached the Hub does not bring the message back.
+  if ((held as { recalledAt?: string }).recalledAt) return held;
   if (held.commandResult && incoming.commandResult) incoming = {
     ...incoming, commandResult: mergeCommandResults(held.commandResult, incoming.commandResult),
   };

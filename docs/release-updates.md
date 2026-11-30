@@ -1,5 +1,11 @@
 # Release Updates
 
+## Unreleased: a recall anywhere no longer blanks the conversation being read
+
+A message recalled in any Channel cleared that Channel's history and bumped a global history revision, which hid the open conversation's rows until they were read again; on their return the timeline could restore a stale scroll position and pull the reader to an older message. A recall is now merged into its own Channel's window (if held), and the merge treats a recall as final, so a page read before the recall reached the Hub cannot bring the message back. A deletion still clears its Channel as before.
+
+- Web only; no schema migration. Recovery is a CI-validated beta reverting this change.
+
 ## Unreleased: page comments and conversations beside a page send again
 
 Since #2251, a message sent from a page's comment box or a conversation beside a page stayed pending and never reached the Hub: the send checked that the row was still in the outgoing list before the list had rendered it. The check now runs only after a real wait (uploads, or a launch decision), as before.
