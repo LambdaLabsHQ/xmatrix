@@ -240,13 +240,14 @@ requests are not scanned. Recovery is a CI-validated change that makes the
 train's `gates` need a scan again.
 
 CLI release builds run both macOS architectures sequentially on a single hosted
-`macos-26` (Apple Silicon) VM: `aarch64-apple-darwin` natively and
+`xcode-27` (Apple Silicon, macOS 27) VM; GitHub names that image by its Xcode and
+has no `macos-27` label: `aarch64-apple-darwin` natively and
 `x86_64-apple-darwin` cross-compiled, each with its own restored per-target
 `kache` store (`macos-arm64`, then `macos-x64`) and one isolated Developer ID
-signing keychain. Running both on two concurrent `macos-26` VMs hit GitHub's
+signing keychain. Running both on two concurrent macOS VMs hit GitHub's
 Apple Silicon pool capacity and cancelled the second VM after 15 minutes while
 the first completed in ~2 minutes. Consolidating both architectures onto one
-`macos-26` VM halves Apple Silicon runner demand in both `cli-build.yml` and
+VM halves Apple Silicon runner demand in both `cli-build.yml` and
 `cli-release-cache.yml` while keeping total macOS build time near 2.5–3 minutes
 (faster than `macos-26-intel` and below the parallel Web/Hub/iOS stages). Both
 targets verify their Mach-O architecture (`lipo -archs`), Developer ID
