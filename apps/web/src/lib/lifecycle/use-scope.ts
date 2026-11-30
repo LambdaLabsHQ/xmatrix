@@ -3,18 +3,9 @@
 import { useEffect, useLayoutEffect, type DependencyList } from "react";
 import { createScope, type Scope, type ScopeKind } from "./scope";
 
-/**
- * Binds an RAII `Scope` to a React `useEffect` activation.
- *
- * Creating a fresh `Scope` per effect mount guarantees StrictMode double-invoke
- * safety and deterministic LIFO cleanup when dependencies change or the
- * component unmounts.
- */
+/** Binds a StrictMode-safe RAII `Scope` to a React `useEffect` activation. */
 export function useScopedEffect<K extends ScopeKind>(
-  kind: K,
-  label: string,
-  setup: (scope: Scope<K>) => void,
-  deps: DependencyList,
+  kind: K, label: string, setup: (scope: Scope<K>) => void, deps: DependencyList,
 ): void {
   useEffect(() => {
     const scope = createScope(kind, label);
@@ -24,14 +15,9 @@ export function useScopedEffect<K extends ScopeKind>(
   }, deps);
 }
 
-/**
- * Binds an RAII `Scope` to a React `useLayoutEffect` activation.
- */
+/** Binds a StrictMode-safe RAII `Scope` to a React `useLayoutEffect` activation. */
 export function useScopedLayoutEffect<K extends ScopeKind>(
-  kind: K,
-  label: string,
-  setup: (scope: Scope<K>) => void,
-  deps: DependencyList,
+  kind: K, label: string, setup: (scope: Scope<K>) => void, deps: DependencyList,
 ): void {
   useLayoutEffect(() => {
     const scope = createScope(kind, label);

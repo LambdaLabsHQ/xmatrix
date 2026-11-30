@@ -20,10 +20,9 @@ const {
   isDraftEmpty,
   mergeHydratedDraftBook,
   overChannel,
+  patchDraft,
   persistDraftBook,
   readChannel,
-  setAttachments,
-  setWorkspaceTarget,
 } = require("./composer-draft-algebra.ts");
 
 test("empty drafts report as empty and omit book entries", () => {
@@ -35,7 +34,7 @@ test("empty drafts report as empty and omit book entries", () => {
 test("drafts are isolated per channel and restored independently", () => {
   let book = emptyDraftBook(accountId("user-a"));
   book = overChannel(book, channelKey("channel-a"), (d) =>
-    setAttachments(setWorkspaceTarget(editText(d, "hello a"), "/work/project"), [{ id: "att-a" }]));
+    patchDraft(editText(d, "hello a"), { workspaceTarget: "/work/project", attachments: [{ id: "att-a" }] }));
   book = overChannel(book, channelKey("channel-b"), (d) => editText(d, "hello b"));
 
   const draftA = readChannel(book, channelKey("channel-a"));
@@ -54,7 +53,7 @@ test("drafts are isolated per channel and restored independently", () => {
 
 test("drafts are frozen so callers cannot mutate stored state", () => {
   const book = overChannel(emptyDraftBook(accountId("user-a")), channelKey("channel-a"), (d) =>
-    setAttachments(editText(d, "with attachment"), [{ id: "att-1" }]));
+    patchDraft(editText(d, "with attachment"), { attachments: [{ id: "att-1" }] }));
 
   const restored = readChannel(book, channelKey("channel-a"));
   assert.equal(Object.isFrozen(restored), true);
@@ -74,7 +73,7 @@ test("clearing removes only the requested channel draft", () => {
 
 test("overwriting a channel draft with empty content deletes the entry", () => {
   let book = overChannel(emptyDraftBook(accountId("user-a")), channelKey("channel-a"), (d) =>
-    setAttachments(setWorkspaceTarget(editText(d, "temporary"), "/work/project"), [{ id: "x" }]));
+    patchDraft(editText(d, "temporary"), { workspaceTarget: "/work/project", attachments: [{ id: "x" }] }));
   book = overChannel(book, channelKey("channel-a"), () => emptyDraft());
   assert.equal(book.drafts.has(channelKey("channel-a")), false);
 });
@@ -117,7 +116,7 @@ test("selected identities survive channel switching, attachment changes and immu
   const invocationDraft = selectComposerInvocation(undefined, "@codex task", selection);
   book = overChannel(book, channelKey("a"), (d) => ({ ...d, text: invocationDraft.body, invocationDraft }));
   book = overChannel(book, channelKey("b"), (d) => editText(d, "@codex"));
-  book = overChannel(book, channelKey("a"), (d) => setAttachments(editText(d, "Please @codex task"), [{ id: "file" }]));
+  book = overChannel(book, channelKey("a"), (d) => patchDraft(editText(d, "Please @codex task"), { attachments: [{ id: "file" }] }));
   const restored = readChannel(book, channelKey("a"));
   assert.deepEqual(composerSendDraft(restored.invocationDraft, restored.text).selections, [{ ...selection, start: 7, end: 13 }]);
   assert.equal(Object.isFrozen(restored.invocationDraft.bindings[0]), true);
@@ -260,9 +259,9 @@ test("session persistence restores unsent drafts and picks per user without leak
   const storage = draftMemoryStorage();
   const invocationDraft = selectComposerInvocation(undefined, "@codex ship it", selection);
   const first = overChannel(emptyDraftBook(accountId("user-a")), channelKey("channel-1"), (d) =>
-    setAttachments(
-      setWorkspaceTarget({ ...d, text: invocationDraft.body, invocationDraft }, "/work/repo"),
-      [{ id: "att-1" }],
+    patchDraft(
+      { ...d, text: invocationDraft.body, invocationDraft },
+      { workspaceTarget: "/work/repo", attachments: [{ id: "att-1" }] },
     ));
   assert.equal(hasAnyDraftAttachments(first), true);
   persistDraftBook(first, storage);

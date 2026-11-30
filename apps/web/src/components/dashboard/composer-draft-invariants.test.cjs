@@ -14,9 +14,9 @@ const {
   emptyDraftBook,
   mergeHydratedDraftBook,
   overChannel,
+  patchDraft,
   persistDraftBook,
   readChannel,
-  setWorkspaceTarget,
 } = require("./composer-draft-algebra.ts");
 
 /* The composer's drafts rest on rules nothing states: a quote put into a draft leaves what the draft held as it
@@ -114,7 +114,7 @@ test("saved drafts come back for their account alone, newest kept, and never ove
   let book = emptyDraftBook(accountId("user-a"));
   for (let index = 0; index < 25; index += 1) {
     book = overChannel(book, channelKey(`channel-${index}`), (d) =>
-      setWorkspaceTarget(editText(d, `text ${index}`), index % 2 ? "w" : null));
+      patchDraft(editText(d, `text ${index}`), { workspaceTarget: index % 2 ? "w" : null }));
   }
   persistDraftBook(book, kept);
   const back = createDraftBook(accountId("user-a"), kept);
