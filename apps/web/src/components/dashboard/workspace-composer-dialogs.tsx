@@ -4,6 +4,10 @@ import { AnimatedIcon } from "@/components/ui/animated-icon";
 import { useAnimationActivity } from "@/components/ui/decoration-animation";
 import { useRealtimeChannel } from "./realtime-channels";
 import { useAgentRegistrationCatalog } from "./agent-capability-select";
+import { spaceLaunchTargetsQuery } from "./space-launch-targets-query";
+import { applyComposerLaunchToSend } from "./composer-launch-preview";
+import { useComposerLaunchPreview } from "./use-composer-launch-preview";
+import { ComposerLaunchBar } from "./composer-launch-bar";
 import { registrationMachineBusy, registrationMachineName } from "./machine-name-presentation";
 import { ImageGalleryLightbox } from "./attachment-lightbox";
 import { useSystemBackHandler } from "./use-system-back";
@@ -274,6 +278,8 @@ export const Composer = memo(function Composer({
   panelPlacement = "above",
   draftIdentity,
   startsConversation = false,
+  isEmptyAutoConversation = false,
+  hasChannelHistory = false,
   space,
   token,
   workspaces,
@@ -325,6 +331,10 @@ export const Composer = memo(function Composer({
    * to the Space as they arrive, as they do everywhere.
    */
   startsConversation?: boolean;
+  /** True when composing the first message of an already-created auto-named or discussion channel. */
+  isEmptyAutoConversation?: boolean;
+  /** True when the current channel already has messages for context-aware summon preview. */
+  hasChannelHistory?: boolean;
   space: SerializedSpace | null;
   token: string | null;
   workspaces: SerializedWorkspace[];
@@ -386,6 +396,7 @@ export const Composer = memo(function Composer({
   // Local draft text so keystrokes re-render only Composer, not the message shell.
   // Parent `draft` is an external seed (channel restore / send clear / role inject).
   const [localDraft, setLocalDraft] = useState(draft);
+  const [composingIme, setComposingIme] = useState(false);
   const invocationDraftRef = useRef<ComposerInvocationDraft | undefined>(invocationDraft);
   const invocationSeedRef = useRef(invocationDraft);
   invocationSeedRef.current = invocationDraft;
@@ -497,6 +508,28 @@ export const Composer = memo(function Composer({
   const sentUploadsRef = useRef(new Map<string, SentUpload>());
   const uploadGateRef = useRef(boundedConcurrency(ATTACHMENT_UPLOAD_CONCURRENCY));
   const composerIdentity = draftIdentity ?? channel?.id ?? null;
+  const launchSpaceId = space?.id ?? channel?.spaceId;
+  const launchCatalog = useAgentRegistrationCatalog(launchSpaceId ?? "", token ?? "",
+    Boolean(writable && token && launchSpaceId));
+  const launchRegistrations = useMemo(
+    () => launchCatalog.data?.registrations ?? [],
+    [launchCatalog.data?.registrations],
+  );
+  const launchTargetsQuery = useQuery(spaceLaunchTargetsQuery(userId, token, launchSpaceId, Boolean(writable)));
+  const launchPreview = useComposerLaunchPreview({
+    draft: localDraft,
+    spaceId: launchSpaceId,
+    channelId: channel?.id,
+    token,
+    enabled: Boolean(writable && !compact),
+    startsConversation,
+    isEmptyAutoConversation,
+    hasChannelHistory,
+    composingIme,
+    registrations: launchRegistrations,
+    targets: launchTargetsQuery.data,
+    scopeKey: composerIdentity ?? undefined,
+  });
   // Separate "this WebView page still has an in-flight native open panel" from
   // "the currently visible draft is waiting on its own pick before Send".
   // Switching channels or closing New Conversation lets other drafts send text
@@ -1098,9 +1131,18 @@ export const Composer = memo(function Composer({
     const uploads = handOverUploads();
     let handedOver = false;
     try {
-      const { body, selections } = sendDraft();
-      const invocationSelections = await invocationSelectionsEnvelope(body, selections,
-        space?.id ?? channel?.spaceId ?? "");
+      const { body: draftedBody, selections } = sendDraft();
+      const launchApplied = applyComposerLaunchToSend({
+        body: draftedBody,
+        intent: launchPreview.intent,
+        preview: launchPreview.preview,
+        overrides: launchPreview.overrides,
+        registrations: launchRegistrations,
+      });
+      const body = launchApplied.body;
+      const invocationSelections = launchApplied.rewritten
+        ? undefined
+        : await invocationSelectionsEnvelope(body, selections, space?.id ?? channel?.spaceId ?? "");
       if (invocationScopeRef.current !== sendScope) {
         // The composer moved to another conversation, which ends its uploads.
         for (const upload of uploads) {
@@ -1116,9 +1158,11 @@ export const Composer = memo(function Composer({
       await onSend({
         body,
         ...(invocationSelections ? { invocationSelections } : {}),
+        ...(launchApplied.launch === false ? { launch: false } : {}),
         attachments: sentAttachments,
         ...(uploads.length ? { uploads } : {}),
       });
+      launchPreview.reset();
       draftRevisionRef.current += 1;
       handedOver = true;
       rememberInput({ userId, spaceId: historySpaceId }, sentDraft, sentText);
@@ -1715,7 +1759,11 @@ export const Composer = memo(function Composer({
             }
           }}
           onFieldCompositionStart={(field) => {
+            setComposingIme(true);
             clearEmptyPasteAnchorForIme(field);
+          }}
+          onFieldCompositionEnd={() => {
+            setComposingIme(false);
           }}
           onFieldFocus={(field) => {
             primeEmptyPasteAnchor(field);
@@ -1791,6 +1839,16 @@ export const Composer = memo(function Composer({
           boxHeader={
             <>
               {boxLead}
+              <ComposerLaunchBar
+                intent={launchPreview.intent}
+                preview={launchPreview.preview}
+                loading={launchPreview.loading}
+                overrides={launchPreview.overrides}
+                options={launchPreview.options}
+                panelPlacement={panelPlacement}
+                onUpdateOverrides={launchPreview.updateOverrides}
+                onRestoreFocus={focusComposerTextarea}
+              />
               {replyTarget && (
                 /* The message replied to is quoted whole: the same slip as a quoted passage in the draft. */
                 <div className="px-3 pt-3">
