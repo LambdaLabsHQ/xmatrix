@@ -2451,19 +2451,7 @@ async fn spawn_headless_agent(
         command.env("XMATRIX_RUN_PROFILE_ID", profile.id.as_str());
     }
     if let Some(files) = run_files.as_ref() {
-        command
-            .env(
-                "XMATRIX_RUN_STATUS_FILE",
-                files.status_file_path.display().to_string(),
-            )
-            .env(
-                "XMATRIX_RUN_STDOUT_LOG",
-                files.stdout_log_path.display().to_string(),
-            )
-            .env(
-                "XMATRIX_RUN_STDERR_LOG",
-                files.stderr_log_path.display().to_string(),
-            );
+        apply_daemon_run_files_env(&mut command, files);
     }
     if let Some(path) = attachment_file.as_ref() {
         command.env("XMATRIX_INITIAL_MESSAGE_ATTACHMENTS_FILE", path);

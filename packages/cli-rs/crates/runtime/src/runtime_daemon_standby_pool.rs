@@ -8,12 +8,31 @@
 // Unix only for now: a Windows Run's wrapper is authorized over an inherited
 // bootstrap pipe at spawn, which a slot started before its Run cannot have.
 
+/// Tell a wrapper where to report its status and where its output goes.
+fn apply_daemon_run_files_env(command: &mut std::process::Command, files: &DaemonRunFiles) {
+    command
+        .env(
+            "XMATRIX_RUN_STATUS_FILE",
+            files.status_file_path.display().to_string(),
+        )
+        .env(
+            "XMATRIX_RUN_STDOUT_LOG",
+            files.stdout_log_path.display().to_string(),
+        )
+        .env(
+            "XMATRIX_RUN_STDERR_LOG",
+            files.stderr_log_path.display().to_string(),
+        );
+}
+
 /// Turns the pool off: every launch spawns its own wrapper.
 const STANDBY_POOL_DISABLE_ENV: &str = "XMATRIX_DISABLE_STANDBY_POOL";
 /// Waiting slots on this machine, across all launch shapes.
+#[cfg(unix)]
 const STANDBY_POOL_LIMIT: usize = 3;
 /// A slot nobody claimed for this long is stopped; the next launch of its
 /// shape starts a new one.
+#[cfg(unix)]
 const STANDBY_SLOT_IDLE_LIMIT: Duration = Duration::from_secs(30 * 60);
 /// A slot is started this long after the launch that called for it, so it
 /// does not compete with that launch's own harness for the machine.
@@ -97,6 +116,7 @@ impl StandbyShape {
 
 /// The `XMATRIX_*` environment a launch's command gives its Run: what a slot
 /// claimed for it installs (`xmatrix_cli_core::run_env`).
+#[cfg_attr(not(unix), allow(dead_code))]
 fn standby_run_env(command: &std::process::Command) -> BTreeMap<String, String> {
     command
         .get_envs()
@@ -222,20 +242,9 @@ fn start_standby_slot(shape: StandbyShape, agent_name: &str) -> error::Result<()
     for key in STANDBY_PER_RUN_ENV {
         command.env_remove(key);
     }
+    apply_daemon_run_files_env(&mut command, &files);
     command
         .env(xmatrix_cli_core::run_env::STANDBY_SLOT_ENV, &slot_id)
-        .env(
-            "XMATRIX_RUN_STATUS_FILE",
-            files.status_file_path.display().to_string(),
-        )
-        .env(
-            "XMATRIX_RUN_STDOUT_LOG",
-            files.stdout_log_path.display().to_string(),
-        )
-        .env(
-            "XMATRIX_RUN_STDERR_LOG",
-            files.stderr_log_path.display().to_string(),
-        )
         .stdin(std::process::Stdio::piped())
         .stdout(daemon_run_log_stdio(Some(&files.stdout_log_path)))
         .stderr(daemon_run_log_stdio(Some(&files.stderr_log_path)));
