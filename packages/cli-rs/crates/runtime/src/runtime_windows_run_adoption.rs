@@ -166,9 +166,8 @@ pub(super) fn complete_wrapper_bootstrap() -> error::Result<()> {
         .take();
     let mut control = match secured {
         Some(control) => control,
-        None => connect_inherited_control_pipe().map_err(|error| {
-            CliError::Launch(format!("Run bootstrap pipe is invalid: {error}"))
-        })?,
+        None => connect_inherited_control_pipe()
+            .map_err(|error| CliError::Launch(format!("Run bootstrap pipe is invalid: {error}")))?,
     };
     clear_bootstrap_environment();
     control

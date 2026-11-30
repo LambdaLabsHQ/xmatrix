@@ -23,6 +23,20 @@ fn apply_standby_run_env_endpoint(command: &mut tokio::process::Command) {
 /// The harness a standby wrapper started, for the Run that claims it.
 static STANDBY_ACP_SESSION: std::sync::Mutex<Option<AcpSession>> = std::sync::Mutex::new(None);
 
+/// The Claude process a standby wrapper started, for the Run that claims it.
+static STANDBY_CLAUDE_STREAM: std::sync::Mutex<
+    Option<crate::runtime_claude_stream_io::ClaudeStreamChild>,
+> = std::sync::Mutex::new(None);
+
+/// The prestarted Claude process, once.
+pub(crate) fn take_standby_claude_stream()
+-> Option<crate::runtime_claude_stream_io::ClaudeStreamChild> {
+    STANDBY_CLAUDE_STREAM
+        .lock()
+        .unwrap_or_else(|poison| poison.into_inner())
+        .take()
+}
+
 /// The prestarted harness, once: the Run that claimed the slot takes it.
 fn take_standby_acp_session() -> Option<AcpSession> {
     STANDBY_ACP_SESSION
@@ -66,6 +80,24 @@ async fn serve_standby_slot(cmd: &str, cmd_args: &[String]) -> error::Result<boo
         *STANDBY_ACP_SESSION
             .lock()
             .unwrap_or_else(|poison| poison.into_inner()) = Some(app);
+    } else if env_flag("XMATRIX_CLAUDE_PRINT") {
+        // Started as a launch without a model of its own would start it; a
+        // launch that asks for anything else starts its own.
+        let prepared = prepare_headless_spawn_cwd()?;
+        let cwd = external_registration_cwd(prepared.as_deref())
+            .map(|path| path.to_string_lossy().to_string());
+        let launch = crate::runtime_claude_stream_io::ClaudeStreamLaunch {
+            cmd,
+            cmd_args,
+            cwd: cwd.as_deref(),
+            resume_id: None,
+            model: None,
+            effort: None,
+        };
+        let child = crate::runtime_claude_stream_io::spawn_claude_stream_child(&launch)?;
+        *STANDBY_CLAUDE_STREAM
+            .lock()
+            .unwrap_or_else(|poison| poison.into_inner()) = Some(child);
     }
     write_current_run_status(STANDBY_READY_PHASE, false, None);
 
@@ -76,6 +108,7 @@ async fn serve_standby_slot(cmd: &str, cmd_args: &[String]) -> error::Result<boo
         if let Some(mut app) = take_standby_acp_session() {
             app.shutdown().await;
         }
+        drop(take_standby_claude_stream());
         return Ok(false);
     }
     let env: std::collections::BTreeMap<String, String> = serde_json::from_str(line.trim())

@@ -1,4 +1,4 @@
-// The daemon's standby pool: for each ACP launch shape it has started, it
+// The daemon's standby pool: for each ACP or Claude launch shape it has started, it
 // keeps one wrapper waiting with its harness already up (`runtime_standby.rs`
 // is that wrapper). A launch whose command matches a waiting slot claims it:
 // the daemon hands the wrapper the Run's `XMATRIX_*` environment on stdin and
@@ -86,15 +86,15 @@ struct StandbyShape {
 }
 
 impl StandbyShape {
-    /// The shape of `command`, when a slot could serve it: an ACP harness,
-    /// starting fresh work.
+    /// The shape of `command`, when a slot could serve it: an ACP harness or
+    /// Claude Code, starting fresh work.
     fn of(command: &std::process::Command) -> Option<Self> {
         let mut env = BTreeMap::new();
         for (key, value) in command.get_envs() {
             env.insert(key.to_os_string(), value.map(std::ffi::OsStr::to_os_string));
         }
         let set = |key: &str| env.get(std::ffi::OsStr::new(key)).is_some_and(Option::is_some);
-        if !(set("XMATRIX_ACP") || set("XMATRIX_GROK_APP")) {
+        if !(set("XMATRIX_ACP") || set("XMATRIX_GROK_APP") || set("XMATRIX_CLAUDE_PRINT")) {
             return None;
         }
         if STANDBY_EXCLUDING_ENV.iter().any(|key| set(key)) {
@@ -359,9 +359,12 @@ mod standby_pool_tests {
         let mut handoff = acp_command("run:1", "channel-a");
         handoff.env("XMATRIX_HANDOFF_SESSION_DIR", "/tmp/handoff");
         assert!(StandbyShape::of(&handoff).is_none());
+        let mut codex = std::process::Command::new("/bin/sh");
+        codex.env("XMATRIX_CODEX_APP", "1").env("XMATRIX_RUN_ID", "run:1");
+        assert!(StandbyShape::of(&codex).is_none());
         let mut claude = std::process::Command::new("/bin/sh");
         claude.env("XMATRIX_CLAUDE_PRINT", "1").env("XMATRIX_RUN_ID", "run:1");
-        assert!(StandbyShape::of(&claude).is_none());
+        assert!(StandbyShape::of(&claude).is_some());
     }
 
     #[test]
