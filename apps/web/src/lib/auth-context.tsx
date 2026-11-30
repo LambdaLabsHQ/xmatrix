@@ -37,6 +37,7 @@ import { handDesktopSessionToCli } from "./desktop/session-exchange";
 import { disableBrowserPush, forgetPhonePush, registerPhonePush } from "./push-subscription";
 import { XMatrixQueryProvider } from "./query/query-provider";
 import { clearPersistedChannelComposerDrafts } from "@/components/dashboard/channel-composer-drafts";
+import { faceDirectory } from "@/lib/faces/face-directory";
 import { xmatrixApiRequest, xmatrixRawResponse } from "@/lib/query/api-client";
 import {
   announceEmbedAccount,
@@ -295,6 +296,10 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     };
   }, [applySessionState, loadSessionStateOnce, mockAuthState]);
 
+  useEffect(() => {
+    faceDirectory.setAccount(state.user?.id ?? null);
+  }, [state.user?.id]);
+
   const signInWithOtp = async (email: string) => {
     await sendBetterAuthOtp(email);
   };
@@ -369,6 +374,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     // Recorded first: the person is leaving this account, whatever the sign-out below answers.
     rememberAppSignOut();
     clearPersistedChannelComposerDrafts(state.user?.id);
+    faceDirectory.clear();
     if (mockAuthState) {
       setState(mockAuthState || { session: null, user: null, loading: false });
       router.push(destination);

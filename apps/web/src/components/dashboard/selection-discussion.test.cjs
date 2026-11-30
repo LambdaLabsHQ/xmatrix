@@ -4,6 +4,7 @@ require("./typescript-require.cjs").installTypeScriptRequire();
 
 const { MAX_DISCUSSION_QUOTE_CHARS, discussionQuote, discussionTitle, foldedDiscussionBody, quotedMessage,
   selectedMessagePassage } = require("./selection-discussion.ts");
+const { clearOpenedPassage, notePassageOpened, takeOpenedPassage } = require("./cited-passage.ts");
 
 test("a discussion is named by its passage, on one line and bounded", () => {
   assert.equal(discussionTitle("  Ship the\n relay  "), "“Ship the relay”");
@@ -86,4 +87,19 @@ test("a selection across messages, outside a message's text, or outside the time
   assert.equal(selectedMessagePassage(selection(textIn(first), textIn(first), "   "), root), null);
   assert.equal(selectedMessagePassage({ ...selection(textIn(first), textIn(first), "a"), isCollapsed: true }, root), null);
   assert.equal(selectedMessagePassage(null, root), null);
+});
+
+test("an opened cited passage is consumed by any jump landing and cleared on channel leave", () => {
+  notePassageOpened("m1", "quoted line");
+  // Landing on a different message consumes the superseded quote so a later unrelated jump to m1 marks only its row.
+  assert.equal(takeOpenedPassage("m2"), null);
+  assert.equal(takeOpenedPassage("m1"), null);
+
+  notePassageOpened("m1", "second quote");
+  clearOpenedPassage();
+  assert.equal(takeOpenedPassage("m1"), null);
+
+  notePassageOpened("m1", "matched quote");
+  assert.equal(takeOpenedPassage("m1"), "matched quote");
+  assert.equal(takeOpenedPassage("m1"), null);
 });

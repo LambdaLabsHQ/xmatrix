@@ -36,8 +36,57 @@ export class FaceDirectory {
   private readonly wanted = new Map<string, { token: string; keys: Set<string> }>();
   private readonly reading = new Set<string>();
   private restored = false;
+  private accountId: string | null = null;
+  private generation = 0;
   private flushTimer: ReturnType<typeof setTimeout> | null = null;
   private saveTimer: ReturnType<typeof setTimeout> | null = null;
+
+  private storageKey(): string {
+    return this.accountId ? `${STORAGE_KEY}:${this.accountId}` : STORAGE_KEY;
+  }
+
+  /** Switches the active signed-in account partition. Changing accounts wipes
+   *  in-memory state and bumps the generation so in-flight reads from a prior
+   *  account cannot write into the next account's cache. */
+  setAccount(userId: string | null): void {
+    const next = userId?.trim() || null;
+    if (this.accountId === next) return;
+    this.resetInMemory();
+    this.accountId = next;
+    this.notify();
+  }
+
+  /** Clears both in-memory faces and persisted entries for the active account
+   *  (plus the legacy unscoped key) on sign-out. */
+  clear(): void {
+    const currentKey = this.storageKey();
+    this.resetInMemory();
+    if (typeof window !== "undefined") {
+      try {
+        window.localStorage.removeItem?.(currentKey);
+        window.localStorage.removeItem?.(STORAGE_KEY);
+      } catch {
+        // Storage removal failure must not block sign-out.
+      }
+    }
+    this.notify();
+  }
+
+  private resetInMemory(): void {
+    this.generation += 1;
+    if (this.flushTimer !== null) {
+      clearTimeout(this.flushTimer);
+      this.flushTimer = null;
+    }
+    if (this.saveTimer !== null) {
+      clearTimeout(this.saveTimer);
+      this.saveTimer = null;
+    }
+    this.entries.clear();
+    this.wanted.clear();
+    this.reading.clear();
+    this.restored = false;
+  }
 
   readonly subscribe = (listener: () => void) => {
     this.listeners.add(listener);
@@ -78,6 +127,7 @@ export class FaceDirectory {
   }
 
   private async read(spaceId: string, token: string, keys: string[]): Promise<void> {
+    const generation = this.generation;
     for (const key of keys) this.reading.add(key);
     const query = new URLSearchParams();
     for (const key of keys) {
@@ -88,23 +138,31 @@ export class FaceDirectory {
     try {
       const read = await xmatrixHubRead<FacesRead>({ hubPath: `${HUB_ROUTES.space_faces(spaceId)}${search}`,
         webUrl: `${WEB_PROXY_ROUTES.space_faces(spaceId)}${search}`, token });
+      if (generation !== this.generation) return;
       const at = Date.now();
       // A face the answer does not name has no picture: the Hub names every id it can read.
       for (const key of keys) this.entries.set(key, { imageUrl: null, at });
       for (const face of read.users) this.entries.set(`user:${face.id}`, { imageUrl: face.imageUrl, at });
       for (const face of read.agents) this.entries.set(`agent:${face.id}`, { imageUrl: face.imageUrl, at });
     } catch {
+      if (generation !== this.generation) return;
       // Unread, a face keeps what it had, or shows its letters until it is tried again.
       const at = Date.now() - FRESH_MS + RETRY_MS;
       for (const key of keys) this.entries.set(key, { imageUrl: this.entries.get(key)?.imageUrl ?? null, at });
     } finally {
-      for (const key of keys) this.reading.delete(key);
-      this.changed();
+      if (generation === this.generation) {
+        for (const key of keys) this.reading.delete(key);
+        this.changed();
+      }
     }
   }
 
-  private changed(): void {
+  private notify(): void {
     for (const listener of this.listeners) listener();
+  }
+
+  private changed(): void {
+    this.notify();
     this.saveTimer ??= setTimeout(() => this.save(), 1_000);
   }
 
@@ -112,7 +170,7 @@ export class FaceDirectory {
     if (this.restored || typeof window === "undefined") return;
     this.restored = true;
     try {
-      const kept = JSON.parse(window.localStorage.getItem(STORAGE_KEY) ?? "{}") as Record<string, FaceEntry>;
+      const kept = JSON.parse(window.localStorage.getItem(this.storageKey()) ?? "{}") as Record<string, FaceEntry>;
       for (const [key, entry] of Object.entries(kept)) {
         if (entry && typeof entry.at === "number" && (typeof entry.imageUrl === "string" || entry.imageUrl === null)) {
           this.entries.set(key, entry);
@@ -127,7 +185,7 @@ export class FaceDirectory {
     this.saveTimer = null;
     try {
       const newest = [...this.entries].sort((a, b) => b[1].at - a[1].at).slice(0, MAX_KEPT);
-      window.localStorage.setItem(STORAGE_KEY, JSON.stringify(Object.fromEntries(newest)));
+      window.localStorage.setItem(this.storageKey(), JSON.stringify(Object.fromEntries(newest)));
     } catch {
       // Full or unavailable storage only costs the next reload a read.
     }
