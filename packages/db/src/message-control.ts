@@ -1193,6 +1193,18 @@ export class PostgresMessageRepository {
     return this.database.transaction({ requestId, operation, placement: { spaceId, shardId, placementEpoch } }, work);
   }
 
+  /** Runs `work` in one database-only transaction on the Space's placement, replaying once before COMMIT. */
+  private async retryInSpace<T>(requestId: string, operation: string, spaceId: string,
+    work: (transaction: DatabaseTransaction) => Promise<T>,
+    supplied?: PostgresMessagePlacement): Promise<T> {
+    const { shardId, placementEpoch } = await this.placement(requestId, operation, spaceId, supplied);
+    return retryTransactionBeforeCommit(
+      this.database,
+      { requestId, operation, placement: { spaceId, shardId, placementEpoch } },
+      work,
+    );
+  }
+
   /**
    * Runs `apply` on the message a mutation names, locked and still at the
    * version its caller saw, unless the same command already committed.
@@ -1202,7 +1214,7 @@ export class PostgresMessageRepository {
     apply: (transaction: DatabaseTransaction, candidate: MutableMessageRow) => Promise<Record<string, unknown>>,
   ): Promise<Record<string, unknown>> {
     const { requestId, spaceId, channelId, messageId, principal, commandId, requestDigest } = mutation;
-    return this.inSpace(requestId, operation, spaceId, async (transaction) => {
+    return this.retryInSpace(requestId, operation, spaceId, async (transaction) => {
       const replay = await mutationReplay(transaction, { spaceId, commandId, commandKind, requestDigest });
       if (replay) return replay;
       const candidate = await mutableMessage(transaction, { spaceId, channelId, messageId, principal }, true, access);
@@ -2771,7 +2783,7 @@ export class PostgresMessageRepository {
     const messageId = bounded(input.messageId, "messageId");
     const commandKind = "message-questionnaire-settle";
     const principal = { kind: "system" as const, id: "xmatrix" };
-    return this.inSpace(requestId, commandKind, spaceId, async (transaction) => {
+    return this.retryInSpace(requestId, commandKind, spaceId, async (transaction) => {
       const candidate = (await transaction.query<MutableMessageRow>({
         name: "message_questionnaire_candidate_v1",
         text: `SELECT m.* FROM data.messages m WHERE m.space_id = $1 AND m.channel_id = $2
@@ -2852,13 +2864,9 @@ export class PostgresMessageRepository {
     const commandKind = "message-system-annotation";
     const operation = "message.system-annotation";
     const principal = { kind: "system" as const, id: "xmatrix" };
-    const placement = await this.placement(requestId, operation, spaceId);
     // Only database facts are recorded here; live publication follows outside
     // this boundary. A fresh attempt rechecks the message and its annotation.
-    return retryTransactionBeforeCommit(this.database, {
-      requestId, operation,
-      placement: { spaceId, shardId: placement.shardId, placementEpoch: placement.placementEpoch },
-    }, async (transaction) => {
+    return this.retryInSpace(requestId, operation, spaceId, async (transaction) => {
       const rows = await transaction.query<MutableMessageRow>({
         name: "message_system_annotation_candidate_v1",
         text: `SELECT m.* FROM data.messages m WHERE m.space_id = $1 AND m.channel_id = $2
@@ -2913,7 +2921,7 @@ export class PostgresMessageRepository {
     if (new Set(repairs.map((entry) => entry.messageId)).size !== repairs.length) {
       throw new MessageAuthorityError("invalid_command", 400, "Repair message ids must be unique");
     }
-    return this.inSpace(requestId, "message.sender-repair", spaceId, async (transaction) => {
+    return this.retryInSpace(requestId, "message.sender-repair", spaceId, async (transaction) => {
       const replay = await mutationReplay(transaction, {
         spaceId, commandId, commandKind: "message-sender-repair", requestDigest,
       });
@@ -3038,7 +3046,10 @@ export class PostgresMessageRepository {
     if (input.sequence !== undefined && (!Number.isSafeInteger(input.sequence) || input.sequence < 0)) {
       throw new MessageAuthorityError("invalid_command", 400, "sequence is invalid");
     }
-    return this.inSpace(requestId, "message.acknowledge", spaceId, async (transaction) => {
+    // Only database facts are recorded here; live read/attention fanout follows
+    // outside this boundary. A fresh session rechecks capability and idempotency
+    // when a connection drops or hits a lock deadline before COMMIT (HUB-EZ).
+    return this.retryInSpace(requestId, "message.acknowledge", spaceId, async (transaction) => {
       await messageChannelCapability(transaction, { spaceId, channelId, principal },
         "message_viewer_state_update");
       await transaction.query({
