@@ -154,6 +154,63 @@ export function channelCapabilityPredicate(input: {
   return `(${c}.mode IN ('open','closed') AND ((${user}) OR (${agent})))`;
 }
 
+/**
+ * Resolve a principal's Space membership or registered Agent Instance once per
+ * catalog query so multi-Channel reads do not repeat `space_members` or
+ * `instances JOIN run_agent_registrations` probes for every Channel row.
+ */
+export function catalogPrincipalContextCte(inputCte = "catalog_input", cteName = "principal_context"): string {
+  return `${cteName} AS MATERIALIZED (
+  SELECT
+    member.role AS role,
+    agent.channel_id AS agent_channel_id,
+    CASE WHEN input.principal_kind='user' THEN member.is_member IS TRUE
+      WHEN input.principal_kind='agent' THEN agent.is_agent IS TRUE
+      ELSE FALSE END AS authorized
+  FROM ${inputCte} input
+  LEFT JOIN LATERAL (
+    SELECT m.role,TRUE AS is_member FROM data.space_members m
+    WHERE input.principal_kind='user' AND m.space_id=input.space_id AND m.user_id=input.principal_id
+    LIMIT 1
+  ) member ON TRUE
+  LEFT JOIN LATERAL (
+    -- An Agent principal is a registered Run's Instance.
+    SELECT instance.channel_id,TRUE AS is_agent FROM data.instances instance
+    JOIN data.run_agent_registrations binding ON binding.run_id=instance.run_id
+    WHERE input.principal_kind='agent' AND binding.space_id=input.space_id AND instance.instance_id=input.principal_id
+    LIMIT 1
+  ) agent ON TRUE
+)`;
+}
+
+/**
+ * `catalog_read` Channel authorization for queries already scoped to
+ * `c.space_id = input.space_id` with a `catalogPrincipalContextCte` in scope.
+ * Semantically identical to `channelCapabilityPredicate({ capability: "catalog_read" })`,
+ * while avoiding per-Channel `space_members` / `instances` SubPlans.
+ */
+export function catalogReadChannelPredicateFromContext(input: {
+  channelAlias: string;
+  principalKindSql: string;
+  principalIdSql: string;
+  contextAlias?: string;
+}): string {
+  const c = input.channelAlias;
+  const kind = input.principalKindSql;
+  const id = input.principalIdSql;
+  const ctx = input.contextAlias ?? "context";
+  return `(${c}.mode IN ('open','closed') AND ${ctx}.authorized AND ${kind} IN ('user','agent') AND (
+    ${c}.mode='open'
+    OR (${kind}='user' AND ${ctx}.role IN ('owner','admin'))
+    OR (${kind}='agent' AND ${c}.channel_id=${ctx}.agent_channel_id)
+    OR EXISTS (
+      SELECT 1 FROM data.channel_access channel_grant
+      WHERE channel_grant.space_id=${c}.space_id AND channel_grant.channel_id=${c}.channel_id
+        AND channel_grant.subject_kind=${kind} AND channel_grant.subject_id=${id}
+    )
+  ))`;
+}
+
 function lockClause(lock: LifecycleLock): string {
   if (lock === "share") return " FOR SHARE OF c";
   if (lock === "no_key_update") return " FOR NO KEY UPDATE OF c";

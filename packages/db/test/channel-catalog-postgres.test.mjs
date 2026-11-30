@@ -9,6 +9,11 @@ import {
   PostgresChannelCatalogRepository,
   PostgresSpaceControlRepository,
 } from "../dist/index.js";
+import {
+  catalogPrincipalContextCte,
+  catalogReadChannelPredicateFromContext,
+  channelCapabilityPredicate,
+} from "../dist/channel-capability-policy.js";
 import { planNodes, recordedStatements } from "./recording-database.fixture.mjs";
 
 const connectionString = process.env.XMATRIX_TEST_POSTGRES_URL;
@@ -1030,8 +1035,10 @@ async function withRecordedCatalog(run) {
 // Production nested-looped every readable Channel against an aggregate of the
 // principal's attention (both estimated at a handful of rows): a Space of
 // 2,920 Channels compared 2.7 million pairs, a 2.1 s count. Whichever join the
-// planner picks, the count probes each Channel's attention by index instead.
-integration("catalog counts probe each Channel's attention instead of joining an aggregate of it", async () => {
+// planner picks, the count pre-resolves attended Channel IDs into one scalar
+// array, avoids per-Channel space_members/message_attention probes, and never
+// joins data.spaces.
+integration("catalog counts use a single-row attended array without nested-looping or per-Channel member/attention probes", async () => {
   await withRecordedCatalog(async ({ client, recording, repository }) => {
     await client.query(`INSERT INTO data.message_attention
       (space_id,subject_id,channel_id,message_id,kind,timeline_sequence,created_at,awaiting_response)
@@ -1044,19 +1051,29 @@ integration("catalog counts probe each Channel's attention instead of joining an
       view: "flat", filter: "all", countsOnly: true });
     // The seed already holds a mention in one more Channel.
     assert.deepEqual(page.counts, { active: 60, unread: 56, mentions: 56 });
-    const counts = recording.statements.find((query) => query.name.startsWith("channel_catalog_counts_"));
+    const counts = recording.statements.find((query) => query.name === "channel_catalog_counts_v14");
+    assert.ok(counts, "expected channel_catalog_counts_v14");
     for (const planner of ["RESET ALL", "SET enable_hashjoin = off; SET enable_mergejoin = off"]) {
       await client.query(planner);
       const plan = (await client.query(`EXPLAIN (ANALYZE, FORMAT JSON) ${counts.text}`, counts.values))
         .rows[0]["QUERY PLAN"][0].Plan;
-      const compared = [...planNodes(plan)].reduce((total, node) =>
+      const nodes = [...planNodes(plan)];
+      const compared = nodes.reduce((total, node) =>
         total + (node["Rows Removed by Join Filter"] ?? 0), 0);
       assert.ok(compared <= 60, `${planner}: counting 60 Channels discarded ${compared} joined rows`);
+      const memberLoops = nodes.filter((node) => node["Relation Name"] === "space_members")
+        .reduce((sum, node) => sum + (node["Actual Loops"] ?? 0), 0);
+      assert.ok(memberLoops <= 1, `${planner}: counts probed space_members ${memberLoops} times instead of <=1`);
+      const spacesNodes = nodes.filter((node) => node["Relation Name"] === "spaces");
+      assert.equal(spacesNodes.length, 0, `${planner}: counts should not touch data.spaces`);
+      const attentionLoops = nodes.filter((node) => node["Relation Name"] === "message_attention")
+        .reduce((sum, node) => sum + (node["Actual Loops"] ?? 0), 0);
+      assert.ok(attentionLoops <= 4, `${planner}: counts looped message_attention ${attentionLoops} times instead of <=4`);
     }
   });
 });
 
-integration("catalog page pushes search filters before authorization and skips delivery_cursors for filter=all candidates", async () => {
+integration("catalog page pushes search filters before authorization, defers wide joins to page_rows, and skips delivery_cursors for filter=all candidates", async () => {
   await withRecordedCatalog(async ({ client, recording, repository }) => {
     await client.query(`INSERT INTO data.delivery_cursors
       (space_id,subject_id,channel_id,acknowledged_sequence,version,updated_at)
@@ -1075,10 +1092,10 @@ integration("catalog page pushes search filters before authorization and skips d
       view: "flat", filter: "all", limit: 5, includeCounts: false,
     });
     assert.equal(flat.rows.length, 5);
-    const searchStmt = recording.statements.find((query) => query.name === "channel_catalog_page_search_all_v16");
-    const flatStmt = recording.statements.find((query) => query.name === "channel_catalog_page_flat_all_v16");
-    assert.ok(searchStmt, "expected channel_catalog_page_search_all_v16");
-    assert.ok(flatStmt, "expected channel_catalog_page_flat_all_v16");
+    const searchStmt = recording.statements.find((query) => query.name === "channel_catalog_page_search_all_v17");
+    const flatStmt = recording.statements.find((query) => query.name === "channel_catalog_page_flat_all_v17");
+    assert.ok(searchStmt, "expected channel_catalog_page_search_all_v17");
+    assert.ok(flatStmt, "expected channel_catalog_page_flat_all_v17");
     const searchPlan = (await client.query(`EXPLAIN (ANALYZE, FORMAT JSON) ${searchStmt.text}`, searchStmt.values))
       .rows[0]["QUERY PLAN"][0].Plan;
     const flatPlan = (await client.query(`EXPLAIN (ANALYZE, FORMAT JSON) ${flatStmt.text}`, flatStmt.values))
@@ -1090,8 +1107,90 @@ integration("catalog page pushes search filters before authorization and skips d
     assert.equal(searchCursorLoops, 1, "search filter=all probes delivery_cursors only for matched page rows");
     assert.equal(cursorScans(flatPlan).length, 1, "flat filter=all touches delivery_cursors only in page_rows");
     assert.ok(flatCursorLoops <= 6, `flat limit=5 probed delivery_cursors ${flatCursorLoops} times instead of <=6`);
+    const flatNodes = [...planNodes(flatPlan)];
+    const flatMemberLoops = flatNodes.filter((node) => node["Relation Name"] === "space_members")
+      .reduce((sum, node) => sum + (node["Actual Loops"] ?? 0), 0);
+    assert.ok(flatMemberLoops <= 1, `flat limit=5 probed space_members ${flatMemberLoops} times instead of <=1`);
+    const flatSpacesLoops = flatNodes.filter((node) => node["Relation Name"] === "spaces")
+      .reduce((sum, node) => sum + (node["Actual Loops"] ?? 0), 0);
+    assert.ok(flatSpacesLoops <= 6, `flat limit=5 probed data.spaces ${flatSpacesLoops} times instead of <=6`);
     const authorizedCte = [...planNodes(searchPlan)].find((node) => node["Subplan Name"] === "CTE authorized_channels");
     assert.ok(authorizedCte, "expected materialized authorized_channels CTE");
     assert.equal(authorizedCte["Actual Rows"], 1, "search pushes name predicate into authorized_channels");
+  });
+});
+
+integration("context-backed catalog_read matches channelCapabilityPredicate for every principal role and agent scope", async () => {
+  await withRecordedCatalog(async ({ client }) => {
+    await client.query(`INSERT INTO data.space_members
+      (space_id,user_id,role,version,email,display_name,created_at,updated_at)
+      VALUES ('space-catalog','viewer-1','viewer',1,'viewer@example.test','Viewer',$1,$1),
+        ('space-catalog','participant-1','participant',1,'participant@example.test','Participant',$1,$1)`, [now]);
+    await client.query(`INSERT INTO data.runs
+      (run_id,owner_user_id,channel_id,status,version,metadata_json,created_at,updated_at)
+      VALUES ('closed-hidden:1#1','owner','closed-hidden','running',1,'{}',$1,$1)`, [now]);
+    await client.query(`INSERT INTO data.instances
+      (instance_id,run_id,channel_id,channel_instance_id,status,version,created_at,updated_at)
+      VALUES ('closed-hidden:1','closed-hidden:1#1','closed-hidden',1,'online',1,$1,$1)`, [now]);
+    await client.query("SET session_replication_role = replica");
+    try {
+      await client.query(`INSERT INTO data.run_agent_registrations
+        (run_id,space_id,owner_user_id,machine_id,harness,actor_user_id,allocation_id,authorization_digest,
+         grant_revision,grant_execution_revision,policy_revision,policy_execution_revision,requested_json)
+        VALUES ('closed-hidden:1#1','space-catalog','owner','machine-1','claude','owner',
+          'allocation-closed-hidden:1#1',repeat('a',64),1,1,1,1,'{}')`);
+    } finally { await client.query("SET session_replication_role = origin"); }
+
+    const directSql = `SELECT c.channel_id FROM data.channels c
+      WHERE c.space_id=$1 AND ${channelCapabilityPredicate({
+        capability: "catalog_read", channelAlias: "c", principalKindSql: "$3", principalIdSql: "$2",
+      })} ORDER BY c.channel_id`;
+    const contextSql = `WITH catalog_input AS (
+        SELECT $1::text AS space_id,$2::text AS principal_id,$3::text AS principal_kind
+      ), ${catalogPrincipalContextCte("catalog_input")}
+      SELECT c.channel_id FROM data.channels c
+      CROSS JOIN catalog_input input CROSS JOIN principal_context context
+      WHERE c.space_id=input.space_id AND ${catalogReadChannelPredicateFromContext({
+        channelAlias: "c", principalKindSql: "input.principal_kind", principalIdSql: "input.principal_id",
+      })} ORDER BY c.channel_id`;
+
+    for (const [kind, id] of [
+      ["user", "owner"],
+      ["user", "admin"],
+      ["user", "user-1"],
+      ["user", "viewer-1"],
+      ["user", "participant-1"],
+      ["user", "outsider"],
+      ["agent", "root-00:1"],
+      ["agent", "closed-hidden:1"],
+      ["agent", "unregistered-agent"],
+    ]) {
+      const direct = (await client.query(directSql, ["space-catalog", id, kind])).rows.map((r) => r.channel_id);
+      const fromContext = (await client.query(contextSql, ["space-catalog", id, kind])).rows.map((r) => r.channel_id);
+      assert.deepEqual(fromContext, direct, `catalog_read mismatch for ${kind}:${id}`);
+    }
+  });
+});
+
+integration("catalog page preview fast path falls back when head message is an agent instruction", async () => {
+  await withRecordedCatalog(async ({ client, repository }) => {
+    await client.query(`INSERT INTO data.messages
+      (space_id,channel_id,message_id,timeline_sequence,entity_version,author_kind,author_id,
+       message_kind,content_hash,payload_kind,payload_ref,sent_at,updated_at,search_rank_sequence,
+       legacy_body,created_at)
+      VALUES ('space-catalog','child','instruction-2',2,1,'system','system',
+        'xmatrix.switch-continuation','hash-2','inline','inline',
+        $1::timestamptz + interval '5 hours',$1::timestamptz + interval '5 hours',
+        'message-rank-2','hidden instruction',$1)`, [now]);
+    const page = await repository.page({
+      requestId: "preview-fallback", spaceId: "space-catalog",
+      principal: { kind: "user", id: "user-1" },
+      view: "flat", filter: "all", limit: 10, includeCounts: false,
+    });
+    const child = page.rows.find((row) => row.channel.id === "child")?.channel;
+    assert.ok(child, "expected child row in flat page");
+    assert.equal(child.historyHeadSequence, 2);
+    assert.equal(child.headMessage?.messageId, "message-1");
+    assert.equal(child.headMessage?.legacyBody, "hello");
   });
 });
