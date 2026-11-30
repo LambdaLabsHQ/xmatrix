@@ -51,6 +51,8 @@ const STANDBY_PER_RUN_ENV: &[&str] = &[
     // The Run's directory: the claimed wrapper enters it and opens its
     // session there (`prepare_headless_spawn_cwd`).
     "XMATRIX_SPAWN_CWD",
+    // The repository a summon names, checked out by the Run itself.
+    xmatrix_cli_core::bootstrap::CHECKOUT_REPO_ENV,
     "XMATRIX_EXECUTION_KEY",
     "XMATRIX_AGENT_INSTANCE_ID",
     "XMATRIX_AUTO_JOIN_CHANNEL_ID",
