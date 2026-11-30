@@ -191,6 +191,7 @@ import {
   messageAnchorId,
   messageCopyText,
   resolveNextFirstItemIndex,
+  shareMapValues,
   useChannelAgentLaunches,
 } from "./timeline-view-model";
 import { TimelineVirtuosoScroller } from "./timeline-virtuoso-scroller";
@@ -377,20 +378,60 @@ export const MessageTimeline = memo(function MessageTimeline({
   const refetchAgentLaunches = agentLaunchQuery.refetch;
   const invocationQueryData = agentLaunchQuery.error instanceof InvocationAccessError ? undefined : agentLaunchQuery.data;
 
-  const agentLaunchesByMessage = useMemo(() => groupBySourceMessageId(invocationQueryData?.launches), [invocationQueryData]);
-  const invocationRejectionsByMessage = useMemo(() => groupBySourceMessageId(invocationQueryData?.rejections), [invocationQueryData]);
-  const stopsByMessage = useMemo(() => groupBySourceMessageId(invocationQueryData?.stops), [invocationQueryData]);
-  const continuationsByMessage = useMemo(() => groupBySourceMessageId(invocationQueryData?.continuations), [invocationQueryData]);
+  const heldInvocationMapsRef = useRef<{
+    launches: Map<string, SerializedAgentLaunch[]>;
+    rejections: Map<string, SerializedAgentInvocationRejection[]>;
+    stops: Map<string, SerializedAgentStop[]>;
+    continuations: Map<string, SerializedAgentContinuation[]>;
+    evidence: Map<string, { executions: NonNullable<AgentInvocationQueryPage["executions"]> }>;
+    launchChoices: Map<string, NonNullable<AgentInvocationQueryPage["launchChoices"]>[number]>;
+    asks: Map<string, NonNullable<AgentInvocationQueryPage["asks"]>[number]>;
+    launchWindows: Map<string, InteractionDecisionWindow>;
+  }>({
+    launches: new Map(),
+    rejections: new Map(),
+    stops: new Map(),
+    continuations: new Map(),
+    evidence: new Map(),
+    launchChoices: new Map(),
+    asks: new Map(),
+    launchWindows: new Map(),
+  });
+  const agentLaunchesByMessage = useMemo(
+    () => (heldInvocationMapsRef.current.launches = shareMapValues(heldInvocationMapsRef.current.launches, groupBySourceMessageId(invocationQueryData?.launches))),
+    [invocationQueryData],
+  );
+  const invocationRejectionsByMessage = useMemo(
+    () => (heldInvocationMapsRef.current.rejections = shareMapValues(heldInvocationMapsRef.current.rejections, groupBySourceMessageId(invocationQueryData?.rejections))),
+    [invocationQueryData],
+  );
+  const stopsByMessage = useMemo(
+    () => (heldInvocationMapsRef.current.stops = shareMapValues(heldInvocationMapsRef.current.stops, groupBySourceMessageId(invocationQueryData?.stops))),
+    [invocationQueryData],
+  );
+  const continuationsByMessage = useMemo(
+    () => (heldInvocationMapsRef.current.continuations = shareMapValues(heldInvocationMapsRef.current.continuations, groupBySourceMessageId(invocationQueryData?.continuations))),
+    [invocationQueryData],
+  );
   const messageTargetEvidence = useMemo(() => {
     const byMsg = groupBySourceMessageId(invocationQueryData?.executions);
-    return new Map([...byMsg].map(([k, executions]) => [k, { executions }] as const));
+    return (heldInvocationMapsRef.current.evidence = shareMapValues(
+      heldInvocationMapsRef.current.evidence,
+      new Map([...byMsg].map(([k, executions]) => [k, { executions }] as const)),
+    ));
   }, [invocationQueryData]);
   const launchChoicesByMessage = useMemo(
-    () => new Map((invocationQueryData?.launchChoices ?? []).map((c) => [c.messageId, c] as const)),
+    () => (heldInvocationMapsRef.current.launchChoices = shareMapValues(
+      heldInvocationMapsRef.current.launchChoices,
+      new Map((invocationQueryData?.launchChoices ?? []).map((c) => [c.messageId, c] as const)),
+    )),
     [invocationQueryData],
   );
   const asksByMessage = useMemo(
-    () => new Map((invocationQueryData?.asks ?? []).map((a) => [a.messageId, a] as const)),
+    () => (heldInvocationMapsRef.current.asks = shareMapValues(
+      heldInvocationMapsRef.current.asks,
+      new Map((invocationQueryData?.asks ?? []).map((a) => [a.messageId, a] as const)),
+    )),
     [invocationQueryData],
   );
 
@@ -402,7 +443,10 @@ export const MessageTimeline = memo(function MessageTimeline({
     .filter((g) => g.locations.some((l) => l.state === "enabled" && l.routingReady))
     .map((g) => harnessLaunchOption(g.harness)), [registrationCatalog.data]);
   const launchWindowsByMessage = useMemo(
-    () => new Map([...launchChoicesByMessage].map(([id, choice]) => [id, firstMessageDecisionWindow(choice, launchOptions)] as const)),
+    () => (heldInvocationMapsRef.current.launchWindows = shareMapValues(
+      heldInvocationMapsRef.current.launchWindows,
+      new Map([...launchChoicesByMessage].map(([id, choice]) => [id, firstMessageDecisionWindow(choice, launchOptions)] as const)),
+    )),
     [launchChoicesByMessage, launchOptions],
   );
 

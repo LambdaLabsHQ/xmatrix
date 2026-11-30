@@ -44,14 +44,15 @@ export function MessageProgramFlow({ spaceId, programId, token, userId, render }
   const host = useRef<HTMLDivElement>(null);
   const [texts, setTexts] = useState<DrawnProgramFlow["texts"]>([]);
   const found = program.data ?? null;
-  // The time a step has left is told to the minute, so a program that runs is drawn again as the minutes pass.
-  const running = found?.state === "running";
+  // The time a step has left is told to the minute, so only a running program with an open deadline needs minute ticks.
+  const hasOpenDeadline = found?.state === "running"
+    && found.requests.some((request) => request.outcome === null && Boolean(request.by));
   const [minute, setMinute] = useState(0);
   useEffect(() => {
-    if (!running) return;
+    if (!hasOpenDeadline) return;
     const tick = window.setInterval(() => setMinute((count) => count + 1), 60_000);
     return () => window.clearInterval(tick);
-  }, [running]);
+  }, [hasOpenDeadline]);
   useLayoutEffect(() => {
     if (!host.current) return;
     if (!found) { host.current.replaceChildren(); setTexts([]); return; }

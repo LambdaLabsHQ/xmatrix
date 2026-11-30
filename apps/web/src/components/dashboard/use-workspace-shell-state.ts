@@ -1503,7 +1503,23 @@ export function useWorkspaceShellState({ children }: { children?: React.ReactNod
 
   applyRemoteDeleteRef.current = (channelId) => forgetDeletedChannel(channelId, { broadcast: false });
 
-  const humanHistoryFallback = useHumanFocusHistoryHttpFallback({ token, selectedChannelIdRef, historyChannelIdRef, channelsRef, applyHistory: (channelId, messages, hasOlderMessages) => applyChannelHistory(channelId, messages, hasOlderMessages), recordTailBase: recordHistoryTailBase, onChannelNotFound: forgetDeletedChannel, setHistoryError, setLoadingHistory });
+  const humanHistoryFallback = useHumanFocusHistoryHttpFallback({
+    token,
+    selectedChannelIdRef,
+    historyChannelIdRef,
+    channelsRef,
+    applyHistory: (channelId, messages, hasOlderMessages) => {
+      applyChannelHistory(channelId, messages, hasOlderMessages);
+      productTailCacheGapRef.current.delete(channelId);
+      // This window is now network-authoritative; the hydration stamp
+      // barrier only guards windows still made of disk bytes.
+      productTailCacheHydratedStampsRef.current.delete(channelId);
+    },
+    recordTailBase: recordHistoryTailBase,
+    onChannelNotFound: forgetDeletedChannel,
+    setHistoryError,
+    setLoadingHistory,
+  });
 
   useEffect(() => {
     if (!hasToken || !user) return;
@@ -2013,6 +2029,10 @@ export function useWorkspaceShellState({ children }: { children?: React.ReactNod
             onlineMessages,
             message.hasMore,
           );
+          productTailCacheGapRef.current.delete(message.channelId);
+          // This window is now network-authoritative; the hydration stamp
+          // barrier only guards windows still made of disk bytes.
+          productTailCacheHydratedStampsRef.current.delete(message.channelId);
           recordHistoryTailBase(message.channelId);
           setHistoryError(null);
           setLoadingHistory(false);
@@ -2274,6 +2294,8 @@ export function useWorkspaceShellState({ children }: { children?: React.ReactNod
     humanHistoryFallback,
     relaySocketGenerationRef,
     historyTailBaseGenerationRef,
+    productTailCacheGapRef,
+    productTailCacheHydratedStampsRef,
     queryClient,
     realtimeAgents,
     realtimeChannels,

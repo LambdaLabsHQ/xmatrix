@@ -13,6 +13,7 @@ import {
 import { InvocationAccessError, invocationSourceMessages } from "./mention-invocation-query";
 import { readChannelInvocations } from "./channel-invocations";
 import { normalizeMessageBodyForDisplay } from "./message-text";
+import { sameValue } from "../../lib/same-value";
 import type { TimelineItem } from "./workspace-shell-message-model";
 
 const bodyHashes = new WeakMap<TimelineItem, string>();
@@ -46,6 +47,40 @@ export function groupBySourceMessageId<T extends { sourceMessageId: string }>(
     else grouped.set(item.sourceMessageId, [item]);
   }
   return grouped;
+}
+
+/** Reuses equal values from `previous` so untouched message rows keep referential identity. */
+export function shareMapValues<K, V>(previous: ReadonlyMap<K, V>, next: Map<K, V>): Map<K, V> {
+  if (previous.size === 0 && next.size === 0) return previous as Map<K, V>;
+  let unchanged = previous.size === next.size;
+  for (const [key, value] of next) {
+    const prior = previous.get(key);
+    if (prior !== undefined && sameValue(prior, value)) {
+      next.set(key, prior);
+    } else {
+      unchanged = false;
+    }
+  }
+  return unchanged ? (previous as Map<K, V>) : next;
+}
+
+/** Retains every invocation record whose message stayed unchanged while a wider scope loads. */
+export function selectInvocationPlaceholderData(
+  previous: AgentInvocationQueryPage | undefined,
+  selected: ReadonlySet<string>,
+): AgentInvocationQueryPage | undefined {
+  if (!previous || !selected.size) return undefined;
+  return {
+    launches: previous.launches.filter((l) => selected.has(l.sourceMessageId)),
+    rejections: previous.rejections?.filter((r) => selected.has(r.sourceMessageId)),
+    continuations: previous.continuations?.filter((c) => selected.has(c.sourceMessageId)),
+    executions: previous.executions?.filter((e) => selected.has(e.sourceMessageId)),
+    stops: previous.stops?.filter((s) => selected.has(s.sourceMessageId)),
+    targets: previous.targets?.filter((t) => selected.has(t.sourceMessageId)),
+    launchChoices: previous.launchChoices?.filter((c) => selected.has(c.messageId)),
+    asks: previous.asks?.filter((a) => selected.has(a.messageId)),
+    nextCursor: null,
+  };
 }
 
 /** Retains the previous visible scope for `channelId` while it still covers every id in view. */
@@ -163,15 +198,7 @@ export function useChannelAgentLaunches(
       const priorRevisions = previousQuery.queryKey[4] as readonly unknown[] | undefined;
       const priorVersions = new Map(priorIds?.map((id, i) => [id, JSON.stringify(priorRevisions?.[i])]));
       const selected = new Set(sourceMessageIds.filter((id, i) => priorVersions.get(id) === JSON.stringify(sourceRevisionKey[i])));
-      if (!selected.size) return undefined;
-      return {
-        launches: previous.launches.filter((l) => selected.has(l.sourceMessageId)),
-        rejections: previous.rejections?.filter((r) => selected.has(r.sourceMessageId)),
-        continuations: previous.continuations?.filter((r) => selected.has(r.sourceMessageId)),
-        executions: previous.executions?.filter((r) => selected.has(r.sourceMessageId)),
-        stops: previous.stops?.filter((s) => selected.has(s.sourceMessageId)),
-        nextCursor: null,
-      };
+      return selectInvocationPlaceholderData(previous, selected);
     },
     queryFn: ({ signal }) => readChannelInvocations(channel!.id, token!, sourceMessageIds, signal),
   });
