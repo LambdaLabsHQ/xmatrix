@@ -11,10 +11,10 @@ export interface AdmissionPolicyView {
 /** What the row says about the adopted text against its Page, and whether the Page's text can replace it. */
 export function admissionPolicyStanding(view: AdmissionPolicyView): { word: string; note?: string; adoptable?: string } {
   const { setting } = view;
-  if (!setting || setting.satisfied) return { word: "Adopted" };
+  if (!setting || setting.satisfied) return { word: "In effect" };
   if (setting.state === "invalid") {
-    return { word: "Adopted", note: `Its Page no longer holds a text that can be adopted; the adopted text stays in force. ${setting.problem ?? ""}`.trim() };
+    return { word: "In effect", note: `The rules on its Page now have errors and cannot be approved; the approved rules stay in effect. ${setting.problem ?? ""}`.trim() };
   }
-  return { word: "Changed on its Page", note: "The Page's text changed since; the adopted text stays in force until the new one is adopted.",
+  return { word: "Edited on its Page", note: "The rules were edited on their Page since; the approved rules stay in effect until the edit is approved.",
     ...(view.canAdopt && setting.canWrite && setting.value ? { adoptable: setting.value } : {}) };
 }
