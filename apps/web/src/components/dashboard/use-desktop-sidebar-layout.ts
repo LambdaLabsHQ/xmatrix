@@ -48,13 +48,37 @@ export function useDesktopSidebarLayout() {
     document.body.style.cursor = "col-resize";
     document.body.style.userSelect = "none";
 
+    let resizeFrame = 0;
+    let pendingWidth: number | null = null;
+    let lastWidth: number | null = null;
+
     function handlePointerMove(event: PointerEvent) {
       const resize = desktopSidebarResizeRef.current;
       if (!resize) return;
-      updateDesktopSidebarWidth(resize.startWidth + event.clientX - resize.startX);
+      pendingWidth = clampDesktopSidebarWidth(resize.startWidth + event.clientX - resize.startX);
+      if (!resizeFrame) {
+        resizeFrame = window.requestAnimationFrame(() => {
+          resizeFrame = 0;
+          if (pendingWidth === null) return;
+          lastWidth = pendingWidth;
+          setDesktopSidebarWidth(pendingWidth);
+        });
+      }
     }
 
     function stopResize() {
+      if (resizeFrame) {
+        window.cancelAnimationFrame(resizeFrame);
+        resizeFrame = 0;
+      }
+      if (pendingWidth !== null) {
+        lastWidth = pendingWidth;
+        pendingWidth = null;
+      }
+      if (lastWidth !== null) {
+        updateDesktopSidebarWidth(lastWidth);
+        lastWidth = null;
+      }
       desktopSidebarResizeRef.current = null;
       setResizingDesktopSidebar(false);
     }
@@ -63,6 +87,7 @@ export function useDesktopSidebarLayout() {
     window.addEventListener("pointerup", stopResize);
     window.addEventListener("pointercancel", stopResize);
     return () => {
+      if (resizeFrame) window.cancelAnimationFrame(resizeFrame);
       window.removeEventListener("pointermove", handlePointerMove);
       window.removeEventListener("pointerup", stopResize);
       window.removeEventListener("pointercancel", stopResize);

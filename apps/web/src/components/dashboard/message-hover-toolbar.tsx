@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useRef, useState } from "react";
+import { memo, useEffect, useRef, useState } from "react";
 import { Check, Copy, MoreHorizontal, Pencil, Reply, SmilePlus, Trash2 } from "lucide-react";
 
 import { PaperPopover } from "@/components/ui/material-surfaces";
@@ -42,7 +42,7 @@ function isRowShortcut(event: KeyboardEvent) {
    sits directly on the bar for one's own messages so it is immediately
    discoverable; destructive Recall waits behind "⋯" so it is never one stray
    click away. */
-export function MessageHoverToolbar({
+export const MessageHoverToolbar = memo(function MessageHoverToolbar({
   copied,
   onCopy,
   onReply,
@@ -91,12 +91,26 @@ export function MessageHoverToolbar({
       event.preventDefault();
       run();
     };
+    let measureFrame = 0;
     const enter = () => {
-      const timeline = row.closest(".app-message-timeline");
-      if (timeline) setInside(row.getBoundingClientRect().top - EDGE_OVERHANG < timeline.getBoundingClientRect().top);
+      // Defer the geometry check to a rAF that cancels on pointerleave so rows
+      // scrolling past a stationary cursor do zero layout reads or re-renders.
+      if (!measureFrame) {
+        measureFrame = requestAnimationFrame(() => {
+          measureFrame = 0;
+          const timeline = row.closest(".app-message-timeline");
+          if (timeline) setInside(row.getBoundingClientRect().top - EDGE_OVERHANG < timeline.getBoundingClientRect().top);
+        });
+      }
       document.addEventListener("keydown", keydown);
     };
-    const leave = () => document.removeEventListener("keydown", keydown);
+    const leave = () => {
+      if (measureFrame) {
+        cancelAnimationFrame(measureFrame);
+        measureFrame = 0;
+      }
+      document.removeEventListener("keydown", keydown);
+    };
     row.addEventListener("pointerenter", enter);
     row.addEventListener("pointerleave", leave);
     if (row.matches(":hover")) enter();
@@ -144,7 +158,7 @@ export function MessageHoverToolbar({
         // actions while touch tablets fall through to tap-to-open inline actions.
         "app-message-hover-toolbar pointer-events-none absolute z-10 hidden opacity-0 transition-opacity [@media(hover:hover)]:block",
         compactLayout ? "right-3" : "right-5",
-        "group-hover:pointer-events-auto group-hover:opacity-100 has-[:focus-visible]:pointer-events-auto has-[:focus-visible]:opacity-100",
+        "[.app-message-row:hover>&]:pointer-events-auto [.app-message-row:hover>&]:opacity-100 has-[:focus-visible]:pointer-events-auto has-[:focus-visible]:opacity-100",
         inside ? "top-1" : "-top-8",
         open && "pointer-events-auto opacity-100",
       )}
@@ -207,4 +221,4 @@ export function MessageHoverToolbar({
       )}
     </div>
   );
-}
+});

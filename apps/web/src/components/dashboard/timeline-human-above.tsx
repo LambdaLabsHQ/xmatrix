@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { useQuery } from "@tanstack/react-query";
 import { ArrowUp } from "lucide-react";
 import { faceOfSender, type FaceOf } from "@xmatrix/protocol";
@@ -63,30 +63,64 @@ export function HumanAboveViewJump({ scrollRoot, rows, hidden, channelId, token,
   onJump: (messageId: string, sequence?: number) => void;
 }) {
   const [above, setAbove] = useState<HumanAbove>();
+  const lastAboveRef = useRef<HumanAbove>(undefined);
   const byId = useMemo(() => new Map(rows.map((row, index) => [row.id, index])), [rows]);
+  const mayHaveHumanAbove = useMemo(
+    () => hasOlderMessages || rows.some((row) => saidByHuman(row)),
+    [hasOlderMessages, rows],
+  );
   useEffect(() => {
-    if (!scrollRoot || hidden) {
-      setAbove(undefined);
+    if (!scrollRoot || hidden || !mayHaveHumanAbove) {
+      if (lastAboveRef.current !== undefined) {
+        lastAboveRef.current = undefined;
+        setAbove(undefined);
+      }
       return;
     }
     let frame = 0;
-    const update = () => {
-      cancelAnimationFrame(frame);
-      frame = requestAnimationFrame(() => setAbove((previous) => {
-        const next = humanAboveView(scrollRoot, rows, byId);
-        return sameAbove(previous, next) ? previous : next;
-      }));
+    let timer = 0;
+    let lastRun = 0;
+    const SCROLL_THROTTLE_MS = 120;
+    const measure = () => {
+      frame = 0;
+      lastRun = performance.now();
+      const next = humanAboveView(scrollRoot, rows, byId);
+      if (!sameAbove(lastAboveRef.current, next)) {
+        lastAboveRef.current = next;
+        setAbove(next);
+      }
     };
-    update();
-    scrollRoot.addEventListener("scroll", update, { passive: true });
-    const resize = new ResizeObserver(update);
+    const scheduleImmediate = () => {
+      if (timer) {
+        window.clearTimeout(timer);
+        timer = 0;
+      }
+      if (!frame) frame = requestAnimationFrame(measure);
+    };
+    const scheduleScroll = () => {
+      const elapsed = performance.now() - lastRun;
+      if (elapsed >= SCROLL_THROTTLE_MS) {
+        scheduleImmediate();
+        return;
+      }
+      if (!timer) {
+        timer = window.setTimeout(() => {
+          timer = 0;
+          scheduleImmediate();
+        }, SCROLL_THROTTLE_MS - elapsed);
+      }
+    };
+    scheduleImmediate();
+    scrollRoot.addEventListener("scroll", scheduleScroll, { passive: true });
+    const resize = new ResizeObserver(scheduleImmediate);
     resize.observe(scrollRoot);
     return () => {
       cancelAnimationFrame(frame);
-      scrollRoot.removeEventListener("scroll", update);
+      if (timer) window.clearTimeout(timer);
+      scrollRoot.removeEventListener("scroll", scheduleScroll);
       resize.disconnect();
     };
-  }, [scrollRoot, rows, byId, hidden]);
+  }, [scrollRoot, rows, byId, hidden, mayHaveHumanAbove]);
   const beforeSequence = above && "beforeSequence" in above && hasOlderMessages ? above.beforeSequence : undefined;
   const earlier = useQuery({
     queryKey: ["timeline-human-above", channelId, beforeSequence],

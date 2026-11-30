@@ -30,7 +30,7 @@ import {
   type AgentTraceTarget,
 } from "./workspace-shell-message-model";
 
-import { RealtimeMessageAvatar, useMessageSenderStatus } from "./realtime-message-avatar";
+import { useMessageSenderStatus } from "./realtime-message-avatar";
 import { EventCard } from "./event-card";
 import { ConnectorReceiptCard } from "./connector-receipt-card";
 import { SettingsCard } from "./settings-card";
@@ -1035,6 +1035,11 @@ export const MessageTimeline = memo(function MessageTimeline({
     requestOlderHistoryIfEligible();
   });
 
+  const timelineIdSet = useMemo(
+    () => new Set(timeline.map((message) => message.messageId || message.id)),
+    [timeline],
+  );
+
   const handleTimelineItemsRendered = useStableCallback((items: ListItem<TimelineItem>[]) => {
     if (channel?.id) {
       /* Only the rows that can carry invocation state are asked about, and
@@ -1042,12 +1047,11 @@ export const MessageTimeline = memo(function MessageTimeline({
          changes several times as each message arrives, and a new scope renders
          the whole timeline again for a question that is the same. With none
          of them in view the scope is empty, and nothing is asked. */
-      const currentIds = new Set(timeline.map((message) => message.messageId || message.id));
-      const ids = items.flatMap(({ data }) => data && currentIds.has(data.messageId || data.id) && isInvocationSource(data)
+      const ids = items.flatMap(({ data }) => data && timelineIdSet.has(data.messageId || data.id) && isInvocationSource(data)
         ? [data.messageId || data.id] : []);
       setVisibleInvocationScope((previous) => heldScope(previous, channel.id, ids));
       setVisibleAgentScope((previous) => heldScope(previous, channel.id, items.flatMap(({ data }) =>
-        data && data.senderKind === "agent" && data.messageId && currentIds.has(data.messageId) ? [data.messageId] : [])));
+        data && data.senderKind === "agent" && data.messageId && timelineIdSet.has(data.messageId) ? [data.messageId] : [])));
     }
     const exposedHighWaterByChannel = new Map<string, number>();
     for (const { data: message } of items) {
@@ -1106,7 +1110,7 @@ export const MessageTimeline = memo(function MessageTimeline({
     "app-message-timeline-scroll-end pb-4",
     hasWorkDock && "app-message-timeline-scroll-end-work-dock",
   );
-  const timelineHeader = (
+  const timelineHeader = useMemo(() => (
               <div className="pt-4" data-timeline-rise-row="">
                 {/* The top bar already carries the channel's name, visibility
                     and topic. Repeating them here as an icon, a title and a
@@ -1175,7 +1179,13 @@ export const MessageTimeline = memo(function MessageTimeline({
           )}
 
               </div>
-  );
+  ), [
+    error, hasOlderMessages, olderLoading, threadRootMessage, threadRootChannel, retryAgentLaunch,
+    compactLayout, onHandleApprovalInSidePanel, currentUserIdentityId, token, mediaStore, isJoined,
+    stableOnReact, stableOnEdit, stableOnRecall, stableOnUnsentAction, stableOnReply, stableOnOpenThread,
+    stableOnMentionSender, stableOnRebornSender, stableOnQuestionnaireAnswer, stableOnOpenAgentTrace,
+    stableOnOpenHumanProfile, stableOnOpenInternalAppLink, stableOnJumpToMessage,
+  ]);
   const renderTimelineRow = (_index: number, message: TimelineItem) => {
     const messageKey = message.messageId || message.id;
     const launchWindow = launchWindowsByMessage.get(messageKey);
@@ -1270,6 +1280,34 @@ export const MessageTimeline = memo(function MessageTimeline({
   const openingFallbackRowHeight = measuredRowHeights.length > 0
     ? measuredRowHeights.reduce((sum, height) => sum + height, 0) / measuredRowHeights.length
     : 64;
+
+  const virtuosoContext = useMemo(() => ({
+    // While the tail is up the list holds its place and draws nothing:
+    // the tail shows the header when it shows every row.
+    header: opening
+      ? openingComplete
+        ? <div style={{ height: openingMeasure?.listKey === timelineListKey ? openingMeasure.headerHeight : 0 }} />
+        : <div className="invisible">{timelineHeader}</div>
+      : timelineHeader,
+    // This footer belongs to Virtuoso's measured content. Its class
+    // receives the same composer and dock clearance that the
+    // non-virtualized timeline's content wrapper used to receive.
+    footer: (
+      <div ref={messagesEndRef} className={timelineFooterClassName}>
+        <TimelineHeightProbe />
+      </div>
+    ),
+  }), [opening, openingComplete, openingMeasure, timelineListKey, timelineHeader, messagesEndRef, timelineFooterClassName]);
+
+  const computeTimelineItemKey = useCallback((_index: number, message: TimelineItem) => message.id, []);
+
+  const renderVirtuosoItem = (index: number, message: TimelineItem) => {
+    const host = openingHosts.get(message.id);
+    if (opening && (host || !settling)) {
+      return <div style={{ height: openingRowHeights.get(message.id) ?? openingFallbackRowHeight }} />;
+    }
+    return host ? <TimelineRowSlot host={host} /> : renderTimelineRow(index, message);
+  };
 
   return (
     <PageReferenceScopeProvider scope={pageReferenceScope}>
@@ -1388,7 +1426,7 @@ export const MessageTimeline = memo(function MessageTimeline({
           // page before a reader reaches the visible boundary.
           atTopThreshold={240}
           atTopStateChange={handleTimelineAtTopStateChange}
-          computeItemKey={(_index, message) => message.id}
+          computeItemKey={computeTimelineItemKey}
           itemSize={exactTimelineRowHeight}
           itemsRendered={handleTimelineItemsRendered}
           components={TIMELINE_VIRTUOSO_COMPONENTS}
@@ -1396,33 +1434,11 @@ export const MessageTimeline = memo(function MessageTimeline({
           // context. An inline component is a new type on every render, so
           // React remounted the whole header - intro, loader, thread root -
           // each time the timeline rendered.
-          context={{
-            // While the tail is up the list holds its place and draws nothing:
-            // the tail shows the header when it shows every row.
-            header: opening
-              ? openingComplete
-                ? <div style={{ height: openingMeasure?.listKey === timelineListKey ? openingMeasure.headerHeight : 0 }} />
-                : <div className="invisible">{timelineHeader}</div>
-              : timelineHeader,
-            // This footer belongs to Virtuoso's measured content. Its class
-            // receives the same composer and dock clearance that the
-            // non-virtualized timeline's content wrapper used to receive.
-            footer: (
-              <div ref={messagesEndRef} className={timelineFooterClassName}>
-                <TimelineHeightProbe />
-              </div>
-            ),
-          }}
+          context={virtuosoContext}
           // A blank of the row's measured height until the list has landed.
           // Then the rows the tail does not hold render here, and when their
           // heights have settled the ones it drew move in.
-          itemContent={(index, message) => {
-            const host = openingHosts.get(message.id);
-            if (opening && (host || !settling)) {
-              return <div style={{ height: openingRowHeights.get(message.id) ?? openingFallbackRowHeight }} />;
-            }
-            return host ? <TimelineRowSlot host={host} /> : renderTimelineRow(index, message);
-          }}
+          itemContent={renderVirtuosoItem}
         />
       )}
       {(onQuotePassage || onDiscussPassage) && (
@@ -2128,11 +2144,12 @@ export const MessageRow = memo(function MessageRow({
   }, []);
 
   useEffect(() => {
+    if (!message.attachments?.length) return;
     mediaStore.progressListeners.add(refreshAttachmentMedia);
     return () => {
       mediaStore.progressListeners.delete(refreshAttachmentMedia);
     };
-  }, [mediaStore, refreshAttachmentMedia]);
+  }, [mediaStore, message.attachments?.length, refreshAttachmentMedia]);
 
   useLayoutEffect(() => {
     // A lightbox holds a resolved attachment separately from the row. Close it
@@ -2845,11 +2862,8 @@ export const MessageRow = memo(function MessageRow({
           }
         }}
       >
-        <RealtimeMessageAvatar
+        <Face
           of={message.face}
-          channelId={message.channelId}
-          instanceId={message.senderKind === "agent" ? message.senderInstanceId : undefined}
-          senderId={message.linkOrigin?.kind === "reply" ? undefined : message.senderId}
           status={senderStatus}
           size={compactLayout ? "sm" : "md"}
           showKindBadge={false}
@@ -2923,7 +2937,7 @@ export const MessageRow = memo(function MessageRow({
       onClick={handleRowClick}
       data-actions-open={actionsOpen || undefined}
       className={cn(
-        compactLayout ? "app-message-row group relative block px-4" : MESSAGE_ROW_CLASS_NAME,
+        compactLayout ? "app-message-row relative block px-4" : MESSAGE_ROW_CLASS_NAME,
         // Every message sits on the same paper: whose it is reads from the
         // header, not from a tinted row. An open action row or the row under
         // the pointer is a state, not an author, so it keeps its tone; the
@@ -2957,7 +2971,7 @@ export const MessageRow = memo(function MessageRow({
             <MessageSendingMark />
           ) : (
           <MessageTimestamp value={message.sentAt} clock
-            className="invisible whitespace-nowrap text-[10px] text-muted-foreground group-hover:visible" />
+            className="invisible whitespace-nowrap text-[10px] text-muted-foreground [.app-message-row:hover>.app-message-continuation-gutter>&]:visible" />
           )}
         </div>
       ) : avatarNode)}

@@ -171,6 +171,7 @@ export function PageFind({ scope }: { scope: RefObject<HTMLElement | null> }) {
       setPlacement(null);
       return undefined;
     }
+    document.body.dataset.pageFindOpen = "1";
     const place = () => {
       const at = searchPanelPlacement(visibleSearchAnchor(), { width: window.innerWidth, height: window.innerHeight });
       const width = Math.min(WIDTH, at.width);
@@ -178,7 +179,10 @@ export function PageFind({ scope }: { scope: RefObject<HTMLElement | null> }) {
     };
     place();
     window.addEventListener("resize", place);
-    return () => window.removeEventListener("resize", place);
+    return () => {
+      delete document.body.dataset.pageFindOpen;
+      window.removeEventListener("resize", place);
+    };
   }, [open]);
 
   // The field takes the keys once it is placed: hidden until then, it cannot hold focus.

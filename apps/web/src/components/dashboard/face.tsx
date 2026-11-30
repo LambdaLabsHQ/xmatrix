@@ -1,6 +1,6 @@
 "use client";
 
-import { createContext, useContext, useEffect, useSyncExternalStore, type ComponentProps } from "react";
+import { createContext, useCallback, useContext, useEffect, useSyncExternalStore, type ComponentProps } from "react";
 import { faceInitials, faceKey, staticFace, type FaceOf } from "@xmatrix/protocol";
 import { useAuthToken } from "@/lib/auth-context";
 import { faceDirectory } from "@/lib/faces/face-directory";
@@ -19,6 +19,7 @@ export interface DrawnFace {
 }
 
 const noEntry = () => undefined;
+const noUnsubscribe = () => () => {};
 
 /**
  * The face of a person, an Agent, an App or xMatrix (protocol faces.ts). An Agent by its harness, an App and xMatrix
@@ -31,7 +32,15 @@ export function useFace(of: FaceOf): DrawnFace {
   // Drawn outside a signed-in app (a landing preview), a face needing a read shows its letters.
   const token = useAuthToken();
   const spaceId = useContext(FaceSpaceContext);
-  const entry = useSyncExternalStore(faceDirectory.subscribe, key ? () => faceDirectory.get(key) : noEntry, noEntry);
+  const subscribe = useCallback(
+    (listener: () => void) => (key ? faceDirectory.subscribeKey(key, listener) : noUnsubscribe()),
+    [key],
+  );
+  const getSnapshot = useCallback(
+    () => (key ? faceDirectory.get(key) : undefined),
+    [key],
+  );
+  const entry = useSyncExternalStore(subscribe, getSnapshot, noEntry);
   useEffect(() => {
     if (key && spaceId && token) faceDirectory.want(key, spaceId, token);
   }, [entry, key, spaceId, token]);

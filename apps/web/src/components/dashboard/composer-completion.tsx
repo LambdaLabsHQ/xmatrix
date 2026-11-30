@@ -317,16 +317,18 @@ export function useComposerCompletion({
   const mentionDynamicValues = useMemo<MentionDynamicCompletionValues>(
     () => mentionDynamicCacheKey && mentionDynamicQuery.isSuccess
       ? { [mentionDynamicCacheKey]: mentionDynamicQuery.data }
-      : {},
-    [mentionDynamicCacheKey, mentionDynamicQuery.data, mentionDynamicQuery.isSuccess],
+      : emptyMentionDynamicValues,
+    [mentionDynamicCacheKey, mentionDynamicQuery.data, mentionDynamicQuery.isSuccess, emptyMentionDynamicValues],
   );
   const referenceCompletion = useMemo(
-    () => resolveMentionCompletion(
-      draft, cursor, channel, localContext, APP_CONNECTORS, space,
-      mentionDynamicValues, instanceTargetScope, successorHarnesses,
-    ),
-    [successorHarnesses, channel, cursor, draft, instanceTargetScope,
-      localContext, mentionDynamicValues, space],
+    () => mentionDynamicValues === emptyMentionDynamicValues
+      ? preliminaryMentionCompletion
+      : resolveMentionCompletion(
+          draft, cursor, channel, localContext, APP_CONNECTORS, space,
+          mentionDynamicValues, instanceTargetScope, successorHarnesses,
+        ),
+    [successorHarnesses, channel, cursor, draft, emptyMentionDynamicValues, instanceTargetScope,
+      localContext, mentionDynamicValues, preliminaryMentionCompletion, space],
   );
   const registrationMentionCompletion = useMemo(() => {
     // No `@` under the caret means no completion at all: an inactive "target"
@@ -640,7 +642,7 @@ export function useComposerCompletion({
 
     // The first option belongs with its category heading, above the row.
     if (activeIndex === 0) {
-      list.scrollTo({ top: 0 });
+      if (list.scrollTop !== 0) list.scrollTo({ top: 0 });
       return;
     }
 

@@ -20,13 +20,23 @@ function fenceLanguage(info: unknown): string {
   return String(info ?? "").trim().split(/\s+/)[0] ?? "";
 }
 
-function hasCode(doc: DocNode): boolean {
+function rangeHasCodeBlock(doc: DocNode, from: number, to: number): boolean {
   let found = false;
-  doc.descendants((node) => {
+  const clampedFrom = Math.max(0, Math.min(from, doc.content.size));
+  const clampedTo = Math.max(clampedFrom, Math.min(to, doc.content.size));
+  const $from = doc.resolve(clampedFrom);
+  for (let depth = $from.depth; depth > 0; depth -= 1) {
+    if ($from.node(depth).type === pageSchema.nodes.code_block) return true;
+  }
+  doc.nodesBetween(clampedFrom, clampedTo, (node) => {
     if (found || node.type === pageSchema.nodes.code_block) found = true;
     return !found && !node.isTextblock;
   });
   return found;
+}
+
+function hasCode(doc: DocNode): boolean {
+  return rangeHasCodeBlock(doc, 0, doc.content.size);
 }
 
 const key = new PluginKey<DecorationSet>("page-code-highlight");
@@ -50,25 +60,67 @@ function drawCode(doc: DocNode): DecorationSet {
   return DecorationSet.create(doc, drawn);
 }
 
+function transactionTouchesCodeBlock(
+  tr: import("prosemirror-state").Transaction,
+  oldDoc: DocNode,
+  newDoc: DocNode,
+): boolean {
+  let stepDoc = oldDoc;
+  for (let index = 0; index < tr.steps.length; index += 1) {
+    const step = tr.steps[index]!;
+    const map = tr.mapping.maps[index]!;
+    let touched = false;
+    let sawRange = false;
+    map.forEach((oldStart, oldEnd, newStart, newEnd) => {
+      sawRange = true;
+      if (touched) return;
+      if (rangeHasCodeBlock(stepDoc, oldStart, oldEnd)) {
+        touched = true;
+        return;
+      }
+      const nextDoc = index + 1 < tr.docs.length ? tr.docs[index + 1]! : newDoc;
+      if (rangeHasCodeBlock(nextDoc, newStart, newEnd)) touched = true;
+    });
+    if (touched) return true;
+    stepDoc = index + 1 < tr.docs.length ? tr.docs[index + 1]! : newDoc;
+    // Steps that don't report ranges via map.forEach (e.g. attr/mark steps) fall back to full check.
+    if (!sawRange && step) {
+      const json = step.toJSON() as { pos?: number };
+      if (typeof json.pos === "number" && rangeHasCodeBlock(newDoc, json.pos, json.pos + 1)) return true;
+    }
+  }
+  return false;
+}
+
 export function codeHighlight(): Plugin {
   return new Plugin<DecorationSet>({
     key,
     state: {
       init: (_config, state) => drawCode(state.doc),
-      apply: (tr, set, _previous, state) => (tr.docChanged || tr.getMeta(key) ? drawCode(state.doc) : set),
+      apply: (tr, set, previous, state) => {
+        if (tr.getMeta(key)) return drawCode(state.doc);
+        if (!tr.docChanged) return set;
+        if (!loadedHighlighter()) return DecorationSet.empty;
+        if (!transactionTouchesCodeBlock(tr, previous.doc, state.doc)) {
+          return set.map(tr.mapping, state.doc);
+        }
+        return drawCode(state.doc);
+      },
     },
     props: { decorations: (state) => key.getState(state) },
     // highlight.js loads the first time the page holds a code block, then the blocks take their inks.
     view: (view) => {
       let live = true;
-      const load = () => {
-        if (loadedHighlighter() || !hasCode(view.state.doc)) return;
+      const load = (prevDoc?: DocNode) => {
+        if (loadedHighlighter()) return;
+        if (prevDoc && prevDoc === view.state.doc) return;
+        if (!hasCode(view.state.doc)) return;
         void loadHighlighter().then(() => {
           if (live) view.dispatch(view.state.tr.setMeta(key, true));
         });
       };
       load();
-      return { update: load, destroy: () => { live = false; } };
+      return { update: (_view, prevState) => load(prevState.doc), destroy: () => { live = false; } };
     },
   });
 }
