@@ -7,6 +7,10 @@ import {
   publishClaimedAgentLaunches,
   reconnectWaitUntil,
 } from "../src/postgres-agent-launch-coordinator.ts";
+import {
+  dispatchPreparedAgentLaunches,
+} from "../src/postgres-agent-launch-publish.ts";
+import { AgentLaunchHandoverUnavailable } from "../src/agent-launch-coordinator-wake.ts";
 
 function launch(index, overrides = {}) {
   return {
@@ -269,3 +273,82 @@ test("spawn source context comes only from the scoped immutable launch witness",
 // Channel cb36dbb1 (2026-09-26): targeted wakes queued behind one global
 // object's reconciliation for up to 9 minutes. Claiming now belongs to each
 // Channel's own coordinator; the global one reconciles and wakes stragglers.
+
+test("direct launch dispatch publishes immediately, arms the coordinator without a duplicate launch pass, and refreshes invocations", async () => {
+  const publishedTargets = [];
+  const wakes = [];
+  const invocationChannels = [];
+  const outcome = await dispatchPreparedAgentLaunches({
+    env: { RELAY_POSTGRES_AGENT_LAUNCH_CHANNEL: {} },
+    channelId: "ch-direct",
+    launchIds: ["launch-1", "launch-2", "launch-1"],
+    shardId: "shard-0",
+  }, {
+    async publishDirect(target) {
+      publishedTargets.push(target);
+      return 2;
+    },
+    async wakeCoordinator(_channels, target) {
+      wakes.push(target);
+      return new Response(null, { status: 204 });
+    },
+    async publishInvocations(_env, channelId) {
+      invocationChannels.push(channelId);
+    },
+  });
+  assert.equal(outcome, "direct");
+  assert.deepEqual(publishedTargets, [{ channelId: "ch-direct", launchIds: ["launch-1", "launch-2"], shardId: "shard-0" }]);
+  assert.deepEqual(wakes, [{ channelId: "ch-direct", launchIds: ["launch-1", "launch-2"], shardId: "shard-0", work: [] }]);
+  assert.deepEqual(invocationChannels, ["ch-direct"]);
+});
+
+test("direct launch dispatch falls back to an immediate coordinator launch wake on partial claim or publish failure", async () => {
+  for (const mode of ["partial", "throw"]) {
+    const wakes = [];
+    let invocationsPublished = 0;
+    const outcome = await dispatchPreparedAgentLaunches({
+      env: { RELAY_POSTGRES_AGENT_LAUNCH_CHANNEL: {} },
+      channelId: "ch-fallback",
+      launchIds: ["launch-1", "launch-2"],
+      shardId: "shard-0",
+    }, {
+      async publishDirect() {
+        if (mode === "throw") throw new Error("transient pg outage");
+        return 1;
+      },
+      async wakeCoordinator(_channels, target) {
+        wakes.push(target);
+        return new Response(null, { status: 204 });
+      },
+      async publishInvocations() {
+        invocationsPublished += 1;
+      },
+    });
+    assert.equal(outcome, "woken");
+    assert.deepEqual(wakes, [{ channelId: "ch-fallback", launchIds: ["launch-1", "launch-2"], shardId: "shard-0", work: ["launch"] }]);
+    assert.equal(invocationsPublished, 0);
+  }
+});
+
+test("direct launch dispatch skips empty sets and fails closed if coordinator handover is unavailable", async () => {
+  let touched = false;
+  assert.equal(await dispatchPreparedAgentLaunches({
+    env: {},
+    channelId: "ch-empty",
+    launchIds: [],
+  }, {
+    async publishDirect() { touched = true; return 0; },
+    async wakeCoordinator() { touched = true; return new Response(null, { status: 204 }); },
+  }), "skipped");
+  assert.equal(touched, false);
+
+  await assert.rejects(dispatchPreparedAgentLaunches({
+    env: { RELAY_POSTGRES_AGENT_LAUNCH_CHANNEL: {} },
+    channelId: "ch-handover-fail",
+    launchIds: ["launch-1"],
+  }, {
+    async publishDirect() { return 1; },
+    async wakeCoordinator() { return new Response("unavailable", { status: 503 }); },
+    async publishInvocations() {},
+  }), AgentLaunchHandoverUnavailable);
+});

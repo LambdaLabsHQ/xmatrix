@@ -20,24 +20,7 @@ import {
   type ProductChannelView } from "./product-agent-mention";
 import { XMATRIX_SYSTEM_AVATAR_URL, XMATRIX_SYSTEM_LABEL } from "./xmatrix-system-identity";
 import { wakeAgentLaunchCoordinator } from "./agent-launch-coordinator-wake";
-import { AgentLaunchHandoverUnavailable, wakeAgentLaunchChannel } from "./agent-launch-coordinator-wake";
 import { sha256Hex } from "@xmatrix/protocol";
-
-export async function dispatchPreparedAgentLaunchWake(input: {
-  /** One coordinator per Channel: a Launch never waits behind another Channel's. */
-  channels?: DurableObjectNamespace;
-  channelId: string;
-  launchIds: readonly string[];
-  shardId?: string;
-}): Promise<"skipped" | "woken"> {
-  // A fully rejected batch is a valid prepare result. There is no durable work
-  // to wake, and the coordinator intentionally rejects an empty launch set.
-  if (input.launchIds.length === 0) return "skipped";
-  const wake = await wakeAgentLaunchChannel(input.channels, { ...input, work: ["launch"] })
-    .catch(() => { throw new AgentLaunchHandoverUnavailable(); });
-  if (!wake.ok) throw new AgentLaunchHandoverUnavailable(wake.status);
-  return "woken";
-}
 
 export interface ProductAgentMentionAuthorityEnv extends HubAuthorityEnv {
   XMATRIX_MOCK_AUTH_TOKEN?: string;
