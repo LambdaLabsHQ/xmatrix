@@ -299,3 +299,62 @@ test("a landed message stays put while rows above it grow", async ({ page }) => 
   for (let step = 0; step < 40; step += 1) await page.mouse.wheel(0, 2_000);
   await expect(timeline.getByText(NEWEST_BODY)).toBeInViewport();
 });
+
+test("scrolling cancels an in-flight message jump so a late seek never pulls the reader back", async ({ page }) => {
+  const history = historyFixture({
+    quotedSequence: MID_QUOTED_SEQUENCE,
+    previewCarriesSequence: true,
+  });
+  await openChannel(page, history);
+
+  // Hold the seek response until after the reader has scrolled, then let it
+  // resolve so a stale jump would visibly yank the reader back into history.
+  await page.evaluate((seekQuery) => {
+    const originalFetch = window.fetch;
+    let releaseSeek: (() => void) | null = null;
+    let seekSeen = false;
+    let seekDone = false;
+    (window as unknown as Record<string, unknown>).__jumpCancelProbe = {
+      hasSeenSeek: () => seekSeen,
+      isSeekDone: () => seekDone,
+      release: () => releaseSeek?.(),
+    };
+    window.fetch = async (...args) => {
+      const target = args[0];
+      const url = typeof target === "string" ? target : String((target as Request).url);
+      if (!url.includes(seekQuery)) return originalFetch(...args);
+      seekSeen = true;
+      await new Promise<void>((resolve) => {
+        releaseSeek = resolve;
+      });
+      window.fetch = originalFetch;
+      try {
+        return await originalFetch(...args);
+      } finally {
+        seekDone = true;
+      }
+    };
+  }, `beforeSequence=${MID_QUOTED_SEQUENCE + 1}`);
+
+  await replyPreview(page, MID_QUOTED_SEQUENCE).click();
+  await expect
+    .poll(() => page.evaluate(() => (window as unknown as { __jumpCancelProbe: { hasSeenSeek: () => boolean } }).__jumpCancelProbe.hasSeenSeek()))
+    .toBe(true);
+
+  // The reader scrolls while the seek is still in flight.
+  const timeline = page.locator(".app-message-timeline");
+  await timeline.hover();
+  await page.mouse.wheel(0, -120);
+  await page.mouse.wheel(0, 120);
+
+  // Let the held seek response arrive; it must not pull the timeline back.
+  await page.evaluate(() => (window as unknown as { __jumpCancelProbe: { release: () => void } }).__jumpCancelProbe.release());
+  await expect
+    .poll(() => page.evaluate(() => (window as unknown as { __jumpCancelProbe: { isSeekDone: () => boolean } }).__jumpCancelProbe.isSeekDone()))
+    .toBe(true);
+  await page.evaluate(() => new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(resolve))));
+
+  await expect(timeline.getByText(NEWEST_BODY)).toBeInViewport();
+  await expect(messageRow(page, MID_QUOTED_SEQUENCE)).toHaveCount(0);
+  await expect.poll(() => page.evaluate(() => window.location.hash)).toBe("");
+});
