@@ -3,7 +3,7 @@ async fn inject_remote_submission(
     downstream_kkp_flags: &Arc<AtomicU32>,
     text: &str,
 ) {
-    let debug_injection = std::env::var("XMATRIX_DEBUG_INJECTION")
+    let debug_injection = xmatrix_cli_core::run_env::var("XMATRIX_DEBUG_INJECTION")
         .map(|v| v == "1")
         .unwrap_or(false);
 
@@ -387,9 +387,9 @@ fn own_daemon_run_request_scope() -> error::Result<DaemonRunRequestScope> {
     let (url, capability) = local_daemon_request_agent_env().ok_or_else(|| {
         CliError::Launch("daemon request broker environment is not available".into())
     })?;
-    let run_id = std::env::var("XMATRIX_RUN_ID")
+    let run_id = xmatrix_cli_core::run_env::var("XMATRIX_RUN_ID")
         .map_err(|_| CliError::Launch("XMATRIX_RUN_ID is not set".into()))?;
-    let execution_key = std::env::var("XMATRIX_EXECUTION_KEY")
+    let execution_key = xmatrix_cli_core::run_env::var("XMATRIX_EXECUTION_KEY")
         .map_err(|_| CliError::Launch("XMATRIX_EXECUTION_KEY is not set".into()))?;
     Ok(DaemonRunRequestScope {
         url,
@@ -628,7 +628,7 @@ async fn cmd_update_self() -> error::Result<()> {
                 .into(),
         ));
     }
-    let status_path = std::env::var_os("XMATRIX_RUN_STATUS_FILE")
+    let status_path = xmatrix_cli_core::run_env::var_os("XMATRIX_RUN_STATUS_FILE")
         .map(PathBuf::from)
         .ok_or_else(|| {
             CliError::Launch(
