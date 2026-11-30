@@ -246,10 +246,12 @@ test("selectBrowserReadTab prefers the active tab when multiple tabs are bound t
 
 test("a tab with no conversation is offered those other open tabs are in, in the same Space only", async () => {
   const thread = (channelId, spaceId = "s1") => ({ page: "", spaceId, channelId, title: `Thread ${channelId}`, snapshot: null });
-  const offer = (channelId, inherited = false) => ({ spaceId: "s1", channelId, title: `Thread ${channelId}`, snapshot: null, inherited });
+  const pages = { c1: { title: "A pricing", host: "a.test" }, c2: { title: "", host: "b.test" } };
+  const offer = (channelId, inherited = false) => ({ spaceId: "s1", channelId, title: `Thread ${channelId}`, snapshot: null,
+    inherited, page: pages[channelId] });
   const { api, local } = mockChrome({
     tabs: [
-      { id: 1, url: "https://a.test/pricing", lastAccessed: 100 },
+      { id: 1, url: "https://a.test/pricing", title: "A pricing", lastAccessed: 100 },
       { id: 2, url: "https://b.test/pricing", lastAccessed: 300 },
       { id: 3, url: "https://c.test/", lastAccessed: 900 },
       { id: 4, url: "https://d.test/", lastAccessed: 50, openerTabId: 1 },

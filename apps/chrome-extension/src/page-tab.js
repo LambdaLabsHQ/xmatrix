@@ -16,6 +16,14 @@ export function pageKey(href) {
   }
 }
 
+function hostOf(href) {
+  try {
+    return new URL(href).host;
+  } catch {
+    return "";
+  }
+}
+
 function originOf(href) {
   try {
     return new URL(href).origin;
@@ -262,11 +270,12 @@ export async function continuableThreads(chromeApi, tab, spaceId, { cameFrom = "
     if (other?.id === undefined) continue;
     const inherited = other.id === tab.openerTabId && Boolean(cameFrom)
       && originOf(other.url || thread.page) === cameFrom;
-    candidates.push({ thread, inherited, seen: Number(other.lastAccessed) || 0 });
+    candidates.push({ thread, inherited, seen: Number(other.lastAccessed) || 0,
+      page: { title: String(other.title ?? "").slice(0, 300), host: hostOf(other.url || thread.page) } });
   }
   candidates.sort((a, b) => Number(b.inherited) - Number(a.inherited) || b.seen - a.seen);
   const offered = [];
-  for (const { thread, inherited } of candidates) {
+  for (const { thread, inherited, page } of candidates) {
     if (offered.some((item) => item.channelId === thread.channelId)) continue;
     offered.push({
       spaceId: thread.spaceId,
@@ -274,6 +283,8 @@ export async function continuableThreads(chromeApi, tab, spaceId, { cameFrom = "
       title: String(thread.title ?? "").slice(0, 300),
       snapshot: thread.snapshot ?? null,
       inherited,
+      // The page its tab shows: what tells one open conversation from another at a glance.
+      page,
     });
     if (offered.length === MAX_CONTINUABLE) break;
   }

@@ -15,7 +15,8 @@
  *   or after idle.
  */
 import { useEffect, useRef, useState } from "react";
-import { Check, ChevronLeft, CornerDownRight, Loader2, MessageCirclePlus, PanelRightOpen, X } from "lucide-react";
+import { Check, ChevronLeft, CornerDownRight, Hash, Loader2, PanelRightOpen, Plus, X } from "lucide-react";
+import { CompletionOptionButton } from "@/components/dashboard/completion-option-button";
 import type { AuthUser, SerializedChannel } from "@xmatrix/protocol";
 import type { EmbedPendingMessage, EmbedStartConversation } from "@/lib/extension-embed";
 
@@ -450,53 +451,74 @@ export function EdgeDockTab({
   );
 }
 
+export type ContinuableThread = InlineThreadTarget & {
+  inherited?: boolean;
+  page?: { title?: string; host?: string };
+};
+
 /**
  * Where the question goes, on a tab with no conversation of its own while other open tabs have one:
  * a new conversation, or one of theirs, which this tab then joins (several pages can serve one task).
- * It is the top of the composer's own box, drawn as the box's attachment choices are.
+ * It is the top of the composer's own box, and its rows are the ones the box completes `#` with: a
+ * conversation looks here as it does everywhere in the App.
  */
 export function AskDestinationPicker({
   threads,
   selectedChannelId,
   onSelect,
 }: {
-  threads: readonly InlineThreadTarget[];
+  threads: readonly ContinuableThread[];
   selectedChannelId: string | null;
   onSelect: (channelId: string | null) => void;
 }) {
   const choices = [
-    { channelId: null as string | null, label: "New conversation", icon: MessageCirclePlus },
-    // A conversation named by its passage is already in quotation marks.
-    ...threads.map((thread) => ({ channelId: thread.channelId as string | null, icon: CornerDownRight,
-      label: thread.title.replace(/^“|”$/gu, "").trim() || "Open conversation" })),
+    ...threads.map((thread) => ({
+      channelId: thread.channelId as string | null,
+      icon: <Hash />,
+      // A conversation named by its passage is already in quotation marks.
+      label: thread.title.replace(/^“|”$/gu, "").trim() || "Open conversation",
+      detail: [thread.page?.title, thread.page?.host].filter(Boolean).join(" · "),
+    })),
+    { channelId: null as string | null, icon: <Plus />, label: "New conversation", detail: "About this page only" },
   ];
   return (
     <div
-      role="radiogroup"
+      role="listbox"
       aria-label="Ask in"
-      className="app-composer-attach-menu ask-destination-picker flex flex-col gap-0.5 border-b border-border/45 px-1.5 pt-1.5 pb-1 [animation:app-composer-attach-in_180ms_cubic-bezier(0.16,1,0.3,1)] motion-reduce:animate-none"
+      className="app-mention-suggestions ask-destination-picker w-full border-b border-border/45 [animation:app-composer-attach-in_180ms_cubic-bezier(0.16,1,0.3,1)] motion-reduce:animate-none"
     >
-      {choices.map(({ channelId, label, icon: Icon }) => {
+      <div className="px-3 pt-1 pb-0.5 text-[10px] font-medium uppercase tracking-wider text-muted-foreground/70">
+        Ask in · conversations open in other tabs
+      </div>
+      {choices.map(({ channelId, icon, label, detail }) => {
         const selected = channelId === selectedChannelId;
         return (
-          <button
+          <CompletionOptionButton
             key={channelId ?? "new"}
-            type="button"
-            role="radio"
-            aria-checked={selected}
-            // The page's selection is the quote: a click here must not take the focus from it.
-            onMouseDown={(event) => event.preventDefault()}
-            onClick={() => onSelect(channelId)}
-            className={selected
-              ? "app-composer-attach-option [--app-composer-option-r:0.75rem] flex min-h-8 w-full cursor-pointer items-center gap-1 !bg-[color-mix(in_oklch,var(--foreground)_6%,transparent)] pr-2.5 pl-0 text-left text-[13px] font-medium text-foreground"
-              : "app-composer-attach-option [--app-composer-option-r:0.75rem] flex min-h-8 w-full cursor-pointer items-center gap-1 !bg-transparent pr-2.5 pl-0 text-left text-[13px] font-medium text-foreground/60 transition-colors hover:!bg-[color-mix(in_oklch,var(--foreground)_4%,transparent)] hover:text-foreground"}
+            optionRef={() => undefined}
+            selected={selected}
+            onSelect={() => onSelect(channelId)}
+            className="min-h-10 cursor-pointer !px-3"
           >
-            <span className="flex size-8 shrink-0 items-center justify-center">
-              <Icon className="size-4 stroke-[1.75]" />
+            <span className={selected
+              ? "flex size-7 shrink-0 items-center justify-center text-foreground [&_svg]:size-[18px] [&_svg]:stroke-[2.1]"
+              : "flex size-7 shrink-0 items-center justify-center text-foreground/45 [&_svg]:size-[18px] [&_svg]:stroke-[1.75]"}
+            >
+              {icon}
             </span>
-            <span className="min-w-0 flex-1 truncate">{label}</span>
-            {selected ? <Check className="size-3.5 shrink-0 text-foreground/70" strokeWidth={2.4} /> : null}
-          </button>
+            <span className="min-w-0 flex-1 truncate">
+              <span className="block truncate font-semibold">{label}</span>
+              {detail ? <span className="block truncate text-xs text-foreground/55">{detail}</span> : null}
+            </span>
+            <span
+              aria-hidden="true"
+              className={selected
+                ? "flex size-[18px] shrink-0 items-center justify-center rounded-full bg-foreground text-background"
+                : "size-[18px] shrink-0 rounded-full border-[1.5px] border-foreground/25"}
+            >
+              {selected ? <Check className="size-3" strokeWidth={3} /> : null}
+            </span>
+          </CompletionOptionButton>
         );
       })}
     </div>

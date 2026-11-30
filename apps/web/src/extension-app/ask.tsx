@@ -30,6 +30,7 @@ import {
   EdgeDockTab,
   InlineThreadCard,
   QuoteToPanelPill,
+  type ContinuableThread,
   type InlineThreadTarget,
 } from "./ask-thread";
 import {
@@ -134,7 +135,7 @@ type AskContext = {
   passage: { text: string; label: string; href: string } | null;
   thread?: InlineThreadTarget | null;
   /** The conversations other open tabs are in, which this tab may join; `inherited` when a link on that one's page opened this tab. */
-  continueThreads?: (InlineThreadTarget & { inherited?: boolean })[];
+  continueThreads?: ContinuableThread[];
   outboxFailures?: OutboxFailure[];
   panelOpen?: boolean;
   /** The tab the box is on: its panel is the one that opens. */
