@@ -651,17 +651,38 @@ function sectionOverlay(openConversation: (conversationId: string) => void, acti
 }
 
 /** Marks the heading of the section the cursor is in, so its tools show without hovering (on a phone too). */
+const currentHeadingKey = new PluginKey<{ blockId: string | null; decorations: DecorationSet | null }>("page-current-heading");
+
+function buildCurrentHeadingState(state: EditorState): { blockId: string | null; decorations: DecorationSet | null } {
+  const blockId = pageDocBlockAt(state.doc, state.selection.head);
+  const block = blockId ? pageDocBlocks(state.doc).find((entry) => entry.id === blockId) : undefined;
+  if (!block) return { blockId: null, decorations: null };
+  const heading = state.doc.nodeAt(block.pos);
+  return {
+    blockId,
+    decorations: heading
+      ? DecorationSet.create(state.doc, [Decoration.node(block.pos, block.pos + heading.nodeSize,
+          { class: "page-heading-current" })])
+      : null,
+  };
+}
+
 function currentHeading(): Plugin {
   return new Plugin({
-    props: {
-      decorations(state) {
-        const blockId = pageDocBlockAt(state.doc, state.selection.head);
-        const block = blockId ? pageDocBlocks(state.doc).find((entry) => entry.id === blockId) : undefined;
-        if (!block) return null;
-        const heading = state.doc.nodeAt(block.pos);
-        return heading ? DecorationSet.create(state.doc, [Decoration.node(block.pos, block.pos + heading.nodeSize,
-          { class: "page-heading-current" })]) : null;
+    key: currentHeadingKey,
+    state: {
+      init: (_config, state) => buildCurrentHeadingState(state),
+      apply: (tr, value, _prev, state) => {
+        if (!tr.docChanged && !tr.selectionSet) return value;
+        if (!tr.docChanged) {
+          const nextBlockId = pageDocBlockAt(state.doc, state.selection.head);
+          if (nextBlockId === value.blockId) return value;
+        }
+        return buildCurrentHeadingState(state);
       },
+    },
+    props: {
+      decorations: (state) => currentHeadingKey.getState(state)?.decorations ?? null,
     },
   });
 }
@@ -901,13 +922,20 @@ function namedCursor(user: { name?: string; color?: string; kind?: string },
  */
 function everyCaret(update: (cursor: HTMLElement, clientId: number) => void): Plugin {
   return new Plugin({
-    view: () => ({
-      update: (view) => {
-        for (const cursor of view.dom.querySelectorAll<HTMLElement>(".ProseMirror-yjs-cursor[data-client]")) {
-          update(cursor, Number(cursor.dataset.client));
-        }
-      },
-    }),
+    view: (initialView) => {
+      const liveCursors = initialView.dom.getElementsByClassName("ProseMirror-yjs-cursor");
+      return {
+        update: () => {
+          if (liveCursors.length === 0) return;
+          for (let index = 0; index < liveCursors.length; index += 1) {
+            const cursor = liveCursors[index];
+            if (cursor instanceof HTMLElement && cursor.dataset.client !== undefined) {
+              update(cursor, Number(cursor.dataset.client));
+            }
+          }
+        },
+      };
+    },
   });
 }
 

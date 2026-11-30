@@ -7,16 +7,43 @@ function isMatchAny(node) {
   return node.type === "pseudo" && MATCH_ANY.has(node.value.toLowerCase());
 }
 
-function plainClass(argument) {
-  if (argument.nodes.length !== 1) return null;
-  const node = argument.first;
-  return node.type === "class" && /^-?[_a-zA-Z][-_a-zA-Z0-9]*$/.test(node.value)
-    && node.toString().trim() === `.${node.value}` ? node.value : null;
+const PLAIN_IDENT = /^-?[_a-zA-Z][-_a-zA-Z0-9]*$/;
+
+/** Necessary simple selector (preferring class > id > tag) from an argument's
+ * subject compound. Adding `:where(key)` preserves exact matching and zero
+ * specificity while letting Blink place the rule in a class/id/tag bucket
+ * instead of the universal bucket. */
+function subjectKey(argument) {
+  let from = 0;
+  argument.nodes.forEach((node, index) => { if (node.type === "combinator") from = index + 1; });
+  const compound = argument.nodes.slice(from);
+  // Skip pseudo-elements inside the branch (cannot wrap them in :where()).
+  if (compound.some((node) => node.type === "pseudo" &&
+    (node.value.startsWith("::") || /^:(?:before|after|first-line|first-letter)$/i.test(node.value)))) {
+    return null;
+  }
+  const plain = (node, prefix = "") =>
+    PLAIN_IDENT.test(node.value) && node.toString().trim() === `${prefix}${node.value}`;
+  const cls = compound.find((node) => node.type === "class" && plain(node, "."));
+  if (cls) return { type: "class", value: cls.value, id: `.${cls.value}` };
+  const idNode = compound.find((node) => node.type === "id" && plain(node, "#"));
+  if (idNode) return { type: "id", value: idNode.value, id: `#${idNode.value}` };
+  const tag = compound.find((node) => node.type === "tag" && PLAIN_IDENT.test(node.value) && node.value !== "*");
+  if (tag) return { type: "tag", value: tag.value, id: tag.value };
+  return null;
 }
 
-/** Give an unkeyed subject a necessary class key without changing its predicate
- * or specificity: O implies (A or B), so (O and A) or (O and B) is still O.
- * The complete original :is/:where stays; each added :where(key) weighs zero. */
+function guardNodeForKey(key) {
+  const inner = key.type === "class" ? selectorParser.className({ value: key.value })
+    : key.type === "id" ? selectorParser.id({ value: key.value })
+    : selectorParser.tag({ value: key.value });
+  return selectorParser.pseudo({ value: ":where", nodes: [selectorParser.selector({ nodes: [inner] })] });
+}
+
+/** Give an unkeyed subject a necessary class/id/tag key without changing its
+ * predicate or specificity: O implies (A or B), so (O and A) or (O and B) is
+ * still O. The complete original :is/:where stays; each added :where(key)
+ * weighs zero. */
 export function bucketSubjectSelectors(selectorText, cap = MAX_SELECTORS) {
   if (!Number.isSafeInteger(cap) || cap < 1) return null;
   const limit = Math.min(cap, MAX_SELECTORS);
@@ -41,19 +68,23 @@ export function bucketSubjectSelectors(selectorText, cap = MAX_SELECTORS) {
     const terminal = pseudoElements.length === 0 || (pseudoElements.length === 1 &&
       pseudoElements[0] === selector.last && /^:{1,2}(?:before|after)$/i.test(selector.last.value));
     const keyed = compound.some(node => node.type === "class" || node.type === "id" ||
-      (isMatchAny(node) && node.nodes?.length === 1 && node.first.nodes.length === 1 && node.first.first.type === "class"));
+      (isMatchAny(node) && node.nodes?.length === 1 && node.first.nodes.length === 1 &&
+        (node.first.first.type === "class" || node.first.first.type === "id" || node.first.first.type === "tag")));
+    const outerHasTag = compound.some(node => node.type === "tag");
     const any = compound.find(node => isMatchAny(node) && node.nodes?.length > 1);
-    const keys = terminal && !keyed && any ? any.nodes.map(plainClass) : [];
-    if (!keys.length || keys.some(key => key === null)) {
+    const keys = terminal && !keyed && any ? any.nodes.map(subjectKey) : [];
+    const usable = keys.length > 0 && !keys.some(key => key === null) &&
+      !(outerHasTag && keys.every(key => key.type === "tag"));
+    if (!usable) {
       selectors.push(selector.clone());
     } else {
       changed = true;
       const at = selector.nodes.indexOf(any);
-      for (const key of new Set(keys)) {
+      const unique = new Map();
+      for (const key of keys) unique.set(key.id, key);
+      for (const key of unique.values()) {
         const copy = selector.clone();
-        const guard = selectorParser.pseudo({ value: ":where", nodes: [selectorParser.selector({
-          nodes: [selectorParser.className({ value: key })],
-        })] });
+        const guard = guardNodeForKey(key);
         const subject = copy.nodes[at];
         // List-leading space belongs before both predicates; between them it
         // would become a descendant combinator.

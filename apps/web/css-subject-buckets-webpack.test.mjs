@@ -8,6 +8,7 @@ import postcss from "postcss";
 import { SourceMapConsumer, SourceMapGenerator } from "source-map-js";
 
 import CssSubjectBucketsPlugin from "./css-subject-buckets-webpack.mjs";
+import { bucketSubjectSelectors } from "./css-subject-buckets.mjs";
 
 const require = createRequire(import.meta.url);
 const nextWebpack = require("next/dist/compiled/webpack/webpack");
@@ -169,4 +170,17 @@ test("final CSS buckets retain content hashes, manifest links and composed sourc
     }
     await rm(root, { recursive: true, force: true });
   }
+});
+
+test("subject bucketing guards tag lists and compound/mixed :is() subjects with zero-specificity :where() keys", () => {
+  const tags = bucketSubjectSelectors(".scope :is(p, li)");
+  assert.ok(tags?.includes(":where(p):is(p, li)") && tags?.includes(":where(li):is(p, li)"));
+
+  const mixed = bucketSubjectSelectors(".scope :is(.rounded-md.border, textarea)");
+  assert.ok(mixed?.includes(":where(.rounded-md):is(.rounded-md.border, textarea)"));
+  assert.ok(mixed?.includes(":where(textarea):is(.rounded-md.border, textarea)"));
+
+  const complex = bucketSubjectSelectors(".scope :is(.context > .deep-a, .deep-b)");
+  assert.ok(complex?.includes(":where(.deep-a):is(.context > .deep-a, .deep-b)"));
+  assert.ok(complex?.includes(":where(.deep-b):is(.context > .deep-a, .deep-b)"));
 });

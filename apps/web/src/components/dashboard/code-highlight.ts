@@ -5,8 +5,12 @@ import type { HLJSApi } from "highlight.js";
 
 // highlight.js and its grammars load after the first code block appears, so a conversation without code never
 // downloads them; a block draws as plain ink until they arrive and then takes its colours in place.
-let highlighter: HLJSApi | null = null;
-let loading: Promise<HLJSApi> | null = null;
+let loaderState: { highlighter: HLJSApi | null; loading: Promise<HLJSApi> | null } = {
+  highlighter: null,
+  loading: null,
+};
+const highlightCache = new Map<string, string | null>();
+const HIGHLIGHT_CACHE_LIMIT = 256;
 
 const GRAMMARS = {
   bash: () => import("highlight.js/lib/languages/bash"),
@@ -42,31 +46,53 @@ const DETECTION_RELEVANCE = 4;
 
 /** highlight.js once it has loaded, else null. */
 export function loadedHighlighter(): HLJSApi | null {
-  return highlighter;
+  return loaderState.highlighter;
 }
 
 export function loadHighlighter(): Promise<HLJSApi> {
-  loading ??= (async () => {
+  loaderState.loading ??= (async () => {
     const [{ default: hljs }, grammars] = await Promise.all([
       import("highlight.js/lib/core"),
       Promise.all(Object.entries(GRAMMARS).map(async ([name, load]) => [name, (await load()).default] as const)),
     ]);
     for (const [name, grammar] of grammars) hljs.registerLanguage(name, grammar);
-    highlighter = hljs;
+    loaderState.highlighter = hljs;
     return hljs;
   })().catch((error) => {
-    loading = null;
+    loaderState.loading = null;
     throw error;
   });
-  return loading;
+  return loaderState.loading;
 }
 
 export function highlightCode(hljs: HLJSApi, text: string, language: string): string | null {
-  if (language) {
-    return hljs.getLanguage(language) ? hljs.highlight(text, { language, ignoreIllegals: true }).value : null;
+  // Pure deterministic cache keyed by language + source text so scrolling code
+  // blocks in and out of virtualized timelines does not re-parse grammars.
+  const cacheable = text.length <= 24_000;
+  const cacheKey = cacheable ? `${language}\u0000${text}` : "";
+  if (cacheable) {
+    const cached = highlightCache.get(cacheKey);
+    if (cached !== undefined) {
+      highlightCache.delete(cacheKey);
+      highlightCache.set(cacheKey, cached);
+      return cached;
+    }
   }
-  const detected = hljs.highlightAuto(text, DETECTED);
-  return detected.relevance >= DETECTION_RELEVANCE ? detected.value : null;
+  let result: string | null;
+  if (language) {
+    result = hljs.getLanguage(language) ? hljs.highlight(text, { language, ignoreIllegals: true }).value : null;
+  } else {
+    const detected = hljs.highlightAuto(text, DETECTED);
+    result = detected.relevance >= DETECTION_RELEVANCE ? detected.value : null;
+  }
+  if (cacheable) {
+    if (highlightCache.size >= HIGHLIGHT_CACHE_LIMIT) {
+      const oldest = highlightCache.keys().next().value;
+      if (oldest !== undefined) highlightCache.delete(oldest);
+    }
+    highlightCache.set(cacheKey, result);
+  }
+  return result;
 }
 
 export type CodeInkRun = { from: number; to: number; className: string };
@@ -96,7 +122,7 @@ export function highlightRuns(hljs: HLJSApi, text: string, language: string): Co
 
 /** The block's highlighted markup (escaped by highlight.js), or null while loading or when nothing claims it. */
 export function useHighlightedCode(text: string, language: string): string | null {
-  const [hljs, setHljs] = useState(highlighter);
+  const [hljs, setHljs] = useState(loaderState.highlighter);
   useEffect(() => {
     if (hljs) return;
     let live = true;

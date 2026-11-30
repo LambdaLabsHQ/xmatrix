@@ -257,48 +257,16 @@ export function ComposerEditor(props: ComposerEditorProps) {
       return true;
     }
 
-    const field: ComposerField = {
-      element: view.dom,
-      get value() {
-        return composerTextOf(view.state.doc);
-      },
-      set value(text: string) {
-        reporting = false;
-        try {
-          setText(view, text, text.length, text.length, true);
-        } finally {
-          reporting = true;
-        }
-      },
-      get selectionStart() {
-        return composerOffsetOf(view.state.doc, view.state.selection.from);
-      },
-      get selectionEnd() {
-        return composerOffsetOf(view.state.doc, view.state.selection.to);
-      },
-      get disabled() {
-        return Boolean(propsRef.current.disabled);
-      },
-      setSelectionRange(start: number, end: number) {
-        const doc = view.state.doc;
-        const selection = TextSelection.create(doc, composerPosOf(doc, start), composerPosOf(doc, end));
-        if (!selection.eq(view.state.selection)) view.dispatch(view.state.tr.setSelection(selection).setMeta(EXTERNAL, true));
-      },
-      // The view's own focus also puts the browser's caret where the state has
-      // it; a bare element focus left it where the browser last had it.
-      // It never scrolls, as callers here ask.
-      focus() {
-        view.focus();
-      },
-      blur() {
-        view.dom.blur();
-      },
-    };
+    const field = createComposerField(
+      view,
+      () => Boolean(propsRef.current.disabled),
+      (next) => { reporting = next; },
+    );
     fieldRef.current = field;
     // The field on its element too, where tests and devtools read the draft as text.
     (view.dom as FieldElement).composerField = field;
     const caret = softCaret(view, host);
-    placeCaret = caret.place;
+    placeCaret = caret.schedule;
     return () => {
       window.clearTimeout(redrawAfterComposition);
       caret.stop();
@@ -618,14 +586,58 @@ function ComposerHint({ hint }: { hint: string }) {
   </span>;
 }
 
+function createComposerField(
+  view: EditorView,
+  isDisabled: () => boolean,
+  setReporting: (reporting: boolean) => void,
+): ComposerField {
+  return {
+    element: view.dom,
+    get value() {
+      return composerTextOf(view.state.doc);
+    },
+    set value(text: string) {
+      setReporting(false);
+      try {
+        setText(view, text, text.length, text.length, true);
+      } finally {
+        setReporting(true);
+      }
+    },
+    get selectionStart() {
+      return composerOffsetOf(view.state.doc, view.state.selection.from);
+    },
+    get selectionEnd() {
+      return composerOffsetOf(view.state.doc, view.state.selection.to);
+    },
+    get disabled() {
+      return isDisabled();
+    },
+    setSelectionRange(start: number, end: number) {
+      const doc = view.state.doc;
+      const selection = TextSelection.create(doc, composerPosOf(doc, start), composerPosOf(doc, end));
+      if (!selection.eq(view.state.selection)) view.dispatch(view.state.tr.setSelection(selection).setMeta(EXTERNAL, true));
+    },
+    // The view's own focus also puts the browser's caret where the state has
+    // it; a bare element focus left it where the browser last had it.
+    // It never scrolls, as callers here ask.
+    focus() {
+      view.focus();
+    },
+    blur() {
+      view.dom.blur();
+    },
+  };
+}
+
 /**
  * Draw the caret as a soft bar (globals.css, .app-composer-caret) and hide the
  * native one. It stands where the native caret would and restarts its fade on
  * every move. IME composition and touch screens keep the native caret: the
  * composition's own underline and the system's handles follow it.
  */
-function softCaret(view: EditorView, host: HTMLElement): { place: () => void; stop: () => void } {
-  if (!window.matchMedia("(pointer: fine)").matches) return { place: () => {}, stop: () => {} };
+function softCaret(view: EditorView, host: HTMLElement): { place: () => void; schedule: () => void; stop: () => void } {
+  if (!window.matchMedia("(pointer: fine)").matches) return { place: () => {}, schedule: () => {}, stop: () => {} };
   const input = view.dom;
   const caret = document.createElement("span");
   caret.className = "app-composer-caret";
@@ -637,7 +649,8 @@ function softCaret(view: EditorView, host: HTMLElement): { place: () => void; st
   const place = () => {
     const { selection } = view.state;
     const show = document.activeElement === input && !composing && view.editable && selection.empty;
-    input.dataset.softCaret = composing ? "false" : "true";
+    const wantSoftCaret = composing ? "false" : "true";
+    if (input.dataset.softCaret !== wantSoftCaret) input.dataset.softCaret = wantSoftCaret;
     let box: { left: number; top: number; bottom: number } | undefined;
     if (show) {
       try {
@@ -646,7 +659,8 @@ function softCaret(view: EditorView, host: HTMLElement): { place: () => void; st
         box = undefined;
       }
     }
-    caret.hidden = !box;
+    const wantHidden = !box;
+    if (caret.hidden !== wantHidden) caret.hidden = wantHidden;
     if (!box) return;
     const hostBox = host.getBoundingClientRect();
     const scale = host.offsetWidth ? hostBox.width / host.offsetWidth || 1 : 1;
@@ -666,12 +680,15 @@ function softCaret(view: EditorView, host: HTMLElement): { place: () => void; st
     composing = event.type === "compositionstart";
     place();
   };
-  // A key or click moves the selection right after its listeners run, but
-  // selectionchange can arrive a frame later; place again before that paint.
+  // Coalesce rapid transaction/key/input/selectionchange bursts into one
+  // pre-paint frame so typing does not force synchronous layout twice per key.
   let frame = 0;
   const soon = () => {
-    cancelAnimationFrame(frame);
-    frame = requestAnimationFrame(place);
+    if (frame) return;
+    frame = requestAnimationFrame(() => {
+      frame = 0;
+      place();
+    });
   };
   place();
   document.addEventListener("selectionchange", soon);
@@ -685,8 +702,8 @@ function softCaret(view: EditorView, host: HTMLElement): { place: () => void; st
   input.addEventListener("compositionend", compose);
   const observer = new ResizeObserver(place);
   observer.observe(input);
-  // Each view update places it too, so it moves with the selection in the same frame.
-  return { place, stop: () => {
+  // Each view update schedules it for the same frame before paint.
+  return { place, schedule: soon, stop: () => {
     cancelAnimationFrame(frame);
     document.removeEventListener("selectionchange", soon);
     input.removeEventListener("keydown", soon);

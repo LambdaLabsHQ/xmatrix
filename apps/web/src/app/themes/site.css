@@ -20,11 +20,6 @@
   background: var(--background);
 }
 
-html:has(.site-page) {
-  overflow-x: clip;
-  scroll-padding-top: 5.5rem;
-}
-
 html[data-highlight-inherit] .site-page::selection,
 html:not([data-highlight-inherit]) .site-page ::selection {
   color: var(--site-ink);

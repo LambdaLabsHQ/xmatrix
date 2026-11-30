@@ -1,7 +1,7 @@
 "use client";
 
 import { createContext, useCallback, useContext, useRef, useSyncExternalStore } from "react";
-import { isLiveChannel, presenceInstanceId, sameValue, type AgentInstancePresence, type ObservabilityEvent, type ChannelSnapshot, type LiveChannel,
+import { isLiveChannel, presenceInstanceId, sameValue, type AgentInstancePresence, type HumanPresence, type ObservabilityEvent, type ChannelSnapshot, type LiveChannel,
   type PresenceInstanceId } from "@xmatrix/protocol";
 import type { RealtimeCollection } from "./realtime-collection";
 
@@ -117,6 +117,45 @@ export function useChannelWithInstanceIdentities(channel: ChannelSnapshot | null
     if (!channel) return null;
     held.current = identityView(channel, live, held.current, currentIdentities);
     return held.current.view;
+  }, [channel]);
+  return useRealtimeChannelSnapshot(channel, channel?.id ?? "", source, select);
+}
+
+/**
+ * The Channel as the composer needs it: who is here and whether each Instance
+ * is busy, idle or offline, without live activity/intent/heartbeat updates.
+ * Streaming agent activity therefore never re-renders the editor while typing.
+ */
+export function useChannelForComposer(channel: ChannelSnapshot | null,
+  source?: LiveChannelSource): LiveChannel | null {
+  const held = useRef<{
+    channel: ChannelSnapshot;
+    humans: ReadonlyMap<string, HumanPresence>;
+    instances: ReadonlyMap<PresenceInstanceId, AgentInstancePresence>;
+    view: LiveChannel;
+  } | null>(null);
+  const select = useCallback((live: LiveChannel | null): LiveChannel | null => {
+    if (!channel) return null;
+    const prior = held.current?.channel.id === channel.id ? held.current : null;
+    const rawHumans = live?.presence?.humans ?? channel.presence?.humans ?? new Map<string, HumanPresence>();
+    const humans = prior && sameValue(prior.humans, rawHumans) ? prior.humans : rawHumans;
+    const rawInstances = new Map([...live?.presence?.instances ?? []]
+      .map(([id, instance]) => [id, { ...instanceIdentity(instance), status: instance.status }]));
+    const instances = prior && sameValue(prior.instances, rawInstances) ? prior.instances : rawInstances;
+    if (prior && prior.channel === channel && prior.humans === humans && prior.instances === instances) {
+      return prior.view;
+    }
+    const view: LiveChannel = {
+      ...channel,
+      presence: {
+        channelId: channel.id,
+        humans,
+        instances,
+        ...(channel.presence?.humansCovered === false ? { humansCovered: false as const } : {}),
+      },
+    };
+    held.current = { channel, humans, instances, view };
+    return view;
   }, [channel]);
   return useRealtimeChannelSnapshot(channel, channel?.id ?? "", source, select);
 }

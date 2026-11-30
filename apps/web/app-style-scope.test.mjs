@@ -48,7 +48,9 @@ const isPseudo = (node, ...values) => node.type === "pseudo" && values.includes(
 test("app root style state is explicit rather than inferred from descendants", async () => {
   const violations = await selectorViolations(compounds => compounds.some(compound =>
     compound.some(node => isPseudo(node, ":has")) &&
-    compound.some(node => node.type === "class" && ["xmatrix-app", "xmatrix-app-shell"].includes(node.value))));
+    compound.some(node =>
+      (node.type === "class" && ["xmatrix-app", "xmatrix-app-shell", "app-main"].includes(node.value)) ||
+      (node.type === "tag" && ["html", "body"].includes(node.value)))));
   assert.deepEqual(violations, [], "derive app state from its model, not its descendant DOM");
 });
 
