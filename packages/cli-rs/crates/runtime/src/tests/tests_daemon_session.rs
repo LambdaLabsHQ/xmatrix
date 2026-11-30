@@ -2632,3 +2632,43 @@ async fn an_automatic_update_waits_only_for_live_runs_of_its_own_harness() {
         .insert("run:old".to_string(), live(None));
     assert!(super::harness_has_live_run(&registry, "codex").await);
 }
+
+#[tokio::test(start_paused = true)]
+async fn a_dropped_join_retries_the_moment_the_relay_is_back() {
+    // Down for 400ms, then back: the retry does not sit out its 4s backoff.
+    let started = tokio::time::Instant::now();
+    let connected = || started.elapsed() >= std::time::Duration::from_millis(400);
+    super::wait_for_relay_or_delay(connected, std::time::Duration::from_secs(4)).await;
+    let waited = started.elapsed();
+    assert!(waited >= std::time::Duration::from_millis(400), "{waited:?}");
+    assert!(waited < std::time::Duration::from_millis(500), "{waited:?}");
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_dropped_join_waits_past_its_backoff_for_a_relay_still_down() {
+    // Retrying while the relay is down only fails again: wait for it instead.
+    let started = tokio::time::Instant::now();
+    let connected = || started.elapsed() >= std::time::Duration::from_secs(3);
+    super::wait_for_relay_or_delay(connected, std::time::Duration::from_secs(1)).await;
+    let waited = started.elapsed();
+    assert!(waited >= std::time::Duration::from_secs(3), "{waited:?}");
+    assert!(waited < std::time::Duration::from_millis(3100), "{waited:?}");
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_join_refused_on_a_live_relay_keeps_its_backoff_and_a_dead_relay_is_bounded() {
+    let started = tokio::time::Instant::now();
+    super::wait_for_relay_or_delay(|| true, std::time::Duration::from_secs(2)).await;
+    let waited = started.elapsed();
+    assert!(waited >= std::time::Duration::from_secs(2), "{waited:?}");
+    assert!(waited < std::time::Duration::from_millis(2100), "{waited:?}");
+
+    let started = tokio::time::Instant::now();
+    super::wait_for_relay_or_delay(|| false, std::time::Duration::from_secs(1)).await;
+    let waited = started.elapsed();
+    assert!(waited >= LONG_LIVED_REGISTER_RETRY_MAX, "{waited:?}");
+    assert!(
+        waited < LONG_LIVED_REGISTER_RETRY_MAX + std::time::Duration::from_millis(100),
+        "{waited:?}"
+    );
+}

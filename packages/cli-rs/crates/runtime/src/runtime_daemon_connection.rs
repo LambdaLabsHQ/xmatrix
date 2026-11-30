@@ -1892,16 +1892,48 @@ async fn join_long_lived_initial_channel(
             Err(err) if is_retryable_relay_operation_error(&err) => {
                 attempt = attempt.saturating_add(1);
                 write_current_run_error_status("channel_join_retrying", false, &err);
-                wait_long_lived_register_retry(
-                    &mut backoff,
-                    attempt,
-                    &format!("initial channel join failed ({err})"),
-                    true,
-                )
-                .await;
+                let delay = backoff.next_delay();
+                let sleep_ms = u64::try_from(delay.as_millis()).unwrap_or(u64::MAX);
+                write_current_connection_retry(attempt, sleep_ms);
+                eprintln!(
+                    "{} initial channel join failed ({err}); retrying when the relay is back, \
+                     within {}ms (attempt {})",
+                    "⚠".yellow().bold(),
+                    sleep_ms,
+                    attempt
+                );
+                wait_for_relay_or_delay(|| relay.is_connected(), delay).await;
             }
             Err(err) => return Err(err),
         }
+    }
+}
+
+/// How often a join waiting on the relay looks at its connection.
+const RELAY_RECONNECT_POLL: Duration = Duration::from_millis(25);
+
+/// Wait before retrying an operation the relay dropped. The failure usually
+/// is the connection going away, and a retry sent before the client has
+/// reconnected and re-registered only fails again and spends the next, longer
+/// backoff (a first join lost 6.35s to three of them). So once the relay is
+/// seen down, the wait ends the moment it is back (`connected` is true only
+/// after re-registration), and lasts until then, bounded by the backoff
+/// ceiling. A relay that stays up throughout is waited on for `delay` as
+/// before.
+async fn wait_for_relay_or_delay(connected: impl Fn() -> bool, delay: Duration) {
+    let started = tokio::time::Instant::now();
+    let mut seen_down = false;
+    loop {
+        let up = connected();
+        if up && seen_down {
+            return;
+        }
+        seen_down |= !up;
+        let waited = started.elapsed();
+        if (up && waited >= delay) || waited >= LONG_LIVED_REGISTER_RETRY_MAX.max(delay) {
+            return;
+        }
+        tokio::time::sleep(RELAY_RECONNECT_POLL).await;
     }
 }
 
