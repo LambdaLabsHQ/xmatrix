@@ -1644,7 +1644,6 @@ export function useWorkspaceShellActions(s: WorkspaceShellState) {
   const pendingWebPassagesRef = useRef<EmbedPassage[]>([]);
   // 0ms optimistic conversation starts queued if auth/space finishes hydrating a moment later.
   const pendingEmbedStartRef = useRef<EmbedStartConversation | null>(null);
-  const handledEmbedStartIdsRef = useRef(new Set<string>());
   // Raw user-typed text per pending send so 404 recovery restores only what they typed (never double-quoted).
   const rawComposerBodyByClientIdRef = useRef(new Map<string, string>());
   const webPassageTargetReady = Boolean(s.token && s.user && s.currentSpaceId);
@@ -1689,13 +1688,14 @@ export function useWorkspaceShellActions(s: WorkspaceShellState) {
   });
 
   const handleEmbedStartConversation = useStableCallback(async (start: EmbedStartConversation) => {
-    if (handledEmbedStartIdsRef.current.has(start.id)) return;
+    const claimKey = ["embed-start-claimed", start.id] as const;
+    if (queryClient.getQueryData<boolean>(claimKey)) return;
     const targetSpaceId = start.spaceId || s.currentSpaceId;
     if (!s.token || !s.user || !targetSpaceId) {
       pendingEmbedStartRef.current = start;
       return;
     }
-    handledEmbedStartIdsRef.current.add(start.id);
+    queryClient.setQueryData(claimKey, true);
     pendingEmbedStartRef.current = null;
     try {
       const embedRequest: ConversationRequest = start.title
@@ -1765,6 +1765,7 @@ export function useWorkspaceShellActions(s: WorkspaceShellState) {
     const queued = pendingEmbedStartRef.current;
     if (!queued) return;
     if (!s.token || !s.user || !(queued.spaceId || s.currentSpaceId)) return;
+    pendingEmbedStartRef.current = null;
     void handleEmbedStartConversation(queued);
   }, [s.token, s.user, s.currentSpaceId, handleEmbedStartConversation]);
 
