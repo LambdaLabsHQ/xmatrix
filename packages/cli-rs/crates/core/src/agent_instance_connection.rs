@@ -432,10 +432,10 @@ pub struct AgentInstanceConnectionClient {
     /// A reconnect refused this credential; its owning runtime refreshes it
     /// through the existing scoped daemon broker, independently of turn input.
     auth_refresh_notify: Arc<Notify>,
-    agent_id: Option<String>,
-    agent_name: String,
+    agent_id: RwLock<Option<String>>,
+    agent_name: RwLock<String>,
     agent_type: String,
-    metadata: Option<serde_json::Value>,
+    metadata: RwLock<Option<serde_json::Value>>,
     runtime_capabilities: Arc<RwLock<Vec<String>>>,
     instance_resume_key: Option<String>,
     initial_join_channel: Option<(String, u32)>,
@@ -534,10 +534,10 @@ impl AgentInstanceConnectionClient {
             relay_url,
             token: Arc::new(RwLock::new(token)),
             auth_refresh_notify: Arc::new(Notify::new()),
-            agent_id,
-            agent_name,
+            agent_id: RwLock::new(agent_id),
+            agent_name: RwLock::new(agent_name),
             agent_type,
-            metadata,
+            metadata: RwLock::new(metadata),
             runtime_capabilities: Arc::new(RwLock::new(Vec::new())),
             instance_resume_key,
             initial_join_channel: None,
@@ -641,27 +641,44 @@ impl AgentInstanceConnectionClient {
         self.event_tx.clone()
     }
 
+    /// Pre-bind the local host trace store before `register()` completes so
+    /// first-turn traces produced in parallel with registration are buffered
+    /// under the same `instance_id` and preserved once the server confirms it.
+    pub fn prebind_trace_session(&self, agent: &SerializedAgent) {
+        if let Ok(mut store) = self.trace_store.lock() {
+            store.bind_session(agent, now_ms());
+        }
+    }
+
     /// Connect to the relay and register. Returns (agent, online_agents) on success.
     /// Spawns background tasks for reading, heartbeat, and auto-reconnection.
-    pub async fn register(&mut self) -> Result<(SerializedAgent, Vec<SerializedAgent>)> {
+    pub async fn register(&self) -> Result<(SerializedAgent, Vec<SerializedAgent>)> {
         abort_task_handle(&self.reconnect_handle);
         self.intentional_close
             .store(false, std::sync::atomic::Ordering::Release);
         self.disconnect_generation
             .store(0, std::sync::atomic::Ordering::Release);
-        self.metadata = metadata_with_persisted_previous_instance_id(
-            self.metadata.clone(),
-            self.instance_resume_key.as_deref(),
-        );
+        if let Ok(mut metadata) = self.metadata.write() {
+            *metadata = metadata_with_persisted_previous_instance_id(
+                metadata.clone(),
+                self.instance_resume_key.as_deref(),
+            );
+        }
         let (agent, peers) = self.connect_and_register_inner().await?;
         // Adopt the server-assigned name (may differ from the requested name
         // if the server resolved a collision with a live agent).
-        self.agent_id = Some(agent.id.clone());
-        self.agent_name = agent.name.clone();
+        if let Ok(mut agent_id) = self.agent_id.write() {
+            *agent_id = Some(agent.id.clone());
+        }
+        if let Ok(mut agent_name) = self.agent_name.write() {
+            *agent_name = agent.name.clone();
+        }
         if let Ok(mut author) = self.registered_author.lock() {
             *author = registered_author_from(&agent);
         }
-        self.metadata = metadata_with_previous_instance_id(self.metadata.clone(), &agent);
+        if let Ok(mut metadata) = self.metadata.write() {
+            *metadata = metadata_with_previous_instance_id(metadata.clone(), &agent);
+        }
         save_persisted_instance_id(
             self.instance_resume_key.as_deref(),
             agent.instance_id.as_deref(),
@@ -677,7 +694,7 @@ impl AgentInstanceConnectionClient {
     /// On connection loss, the reader or ping task fires `disconnect_notify`
     /// which the reconnect supervisor awaits.
     async fn connect_and_register_inner(
-        &mut self,
+        &self,
     ) -> Result<(SerializedAgent, Vec<SerializedAgent>)> {
         // Bump generation — any lingering tasks from a previous session will
         // see the mismatch and exit.
@@ -866,6 +883,17 @@ impl AgentInstanceConnectionClient {
         Ok(registration)
     }
 
+    fn current_registration_identity(&self) -> (Option<String>, String, Option<serde_json::Value>) {
+        let agent_id = self.agent_id.read().ok().and_then(|guard| guard.clone());
+        let agent_name = self
+            .agent_name
+            .read()
+            .map(|guard| guard.clone())
+            .unwrap_or_default();
+        let metadata = self.metadata.read().ok().and_then(|guard| guard.clone());
+        (agent_id, agent_name, metadata)
+    }
+
     fn connection_message_json(
         &self,
         token: String,
@@ -886,19 +914,20 @@ impl AgentInstanceConnectionClient {
                     after_sequence,
                 }
             });
+        let (identity_id, name, run_context) = self.current_registration_identity();
         let json = serde_json::to_string(&AgentInstanceConnectMessage {
             message_type: "agent_instance_connect",
             request_id: None,
             token,
-            identity_id: self.agent_id.clone(),
-            name: self.agent_name.clone(),
+            identity_id,
+            name,
             runtime: AgentInstanceRuntimeIdentity {
                 kind: self.agent_type.clone(),
                 client_version: Some(crate::version::current().into()),
                 protocol_version: http::CLIENT_COMPATIBILITY_PROTOCOL_VERSION,
                 capabilities,
             },
-            run_context: self.metadata.clone(),
+            run_context,
             join_channel: join_channel.clone(),
         })?;
         Ok((json, join_channel))
@@ -907,17 +936,15 @@ impl AgentInstanceConnectionClient {
     /// Spawn a background supervisor that awaits `disconnect_notify` and then
     /// reconnects with exponential backoff. Loops forever until
     /// `intentional_close` is set.
-    fn spawn_reconnect_supervisor(&mut self) {
+    fn spawn_reconnect_supervisor(&self) {
         abort_task_handle(&self.reconnect_handle);
 
         let relay_url = self.relay_url.clone();
         let token = self.token.clone();
         let auth_refresh_notify = self.auth_refresh_notify.clone();
         let write_tx_slot = self.write_tx.clone();
-        let mut agent_id = self.agent_id.clone();
-        let mut agent_name = self.agent_name.clone();
+        let (mut agent_id, mut agent_name, mut metadata) = self.current_registration_identity();
         let agent_type = self.agent_type.clone();
-        let mut metadata = self.metadata.clone();
         let runtime_capabilities = self.runtime_capabilities.clone();
         let event_tx = self.event_tx.clone();
         let pending = self.pending.clone();

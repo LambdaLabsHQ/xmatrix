@@ -238,7 +238,7 @@ async fn continuation_hub_relay() -> (AgentInstanceConnectionClient, TraceFixtur
             }
         }
     });
-    let mut relay = AgentInstanceConnectionClient::new(
+    let relay = AgentInstanceConnectionClient::new(
         url,
         "token".into(),
         "claude-test".into(),
