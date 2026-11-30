@@ -39,8 +39,8 @@ const choiceUrl = `**/api/xmatrix/channels/channel-general/messages/${messageId}
 const sendUrl = /\/api\/xmatrix\/channels\/channel-general\/messages$/u;
 const shot = async (page: Page, name: string) => {
   // Virtuoso hides rows for a moment after a resize or reload.
-  await expect(page.locator(".launch-line")).toBeVisible();
-  const row = page.locator(".launch-line").locator("xpath=ancestor::*[contains(@class,'group')][1]");
+  await expect(page.locator("[data-launch-line]")).toBeVisible();
+  const row = page.locator("[data-launch-line]").locator("xpath=ancestor::*[contains(@class,'app-message-row')][1]");
   const box = (await row.boundingBox())!;
   // Room under the row for the menu, when it is open.
   await page.screenshot({ path: `test-results/${name}.png`,
@@ -61,29 +61,28 @@ async function openFresh(page: Page) {
 /** Jev picked codex, the author's window is running, and the author presses Change. */
 async function changeFromJevsPick(page: Page) {
   const push = await openFresh(page);
-  const line = page.locator(".launch-line");
+  const line = page.locator("[data-launch-line]");
   await launches(page, [open({ recommendation: { start: true, harness: "codex" } })]);
   await push();
   await page.clock.runFor(700);
   await expect(line.getByRole("button", { name: "Change" })).toBeEnabled();
-  await expect.poll(async () => (await fixtureRequestBodies(page, "first-choice")).length).toBe(1);
   // Opening the menu records "start nothing": choosing is not a race against the window.
   await launches(page, [open({ open: false, recommendation: { start: true, harness: "codex" },
     choice: { start: false, by: "author", at: E2E_NOW } })]);
   await line.getByRole("button", { name: "Change" }).click();
-  await expect.poll(async () => fixtureRequestBodies(page, "first-choice")).toEqual([{ body, shown: true }, { body }]);
+  await expect.poll(async () => fixtureRequestBodies(page, "first-choice")).toEqual([{ body }]);
   return line;
 }
 
-test("the line is one sentence: reading, then Jev's pick counting down, then the pick starting", async ({ page }) => {
+test("the line is one sentence: choosing, then Jev's pick starting, with no countdown", async ({ page }) => {
   // Opening the conversation took 2.5s and Jev has not read the message yet.
   const push = await openFresh(page);
-  const line = page.locator(".launch-line");
-  // The author may act at once, but nothing counts down before Jev's reading.
-  await expect(line).toContainText("Choosing an Agent…");
-  await expect(line.getByRole("button", { name: "Pick one" })).toBeEnabled();
+  const line = page.locator("[data-launch-line]");
+  // The author may act at once; nothing counts down.
+  await expect(line).toContainText("Choosing Agent & parameters…");
+  await expect(line.getByRole("button", { name: "Pick" })).toBeEnabled();
   await expect(line.getByRole("button", { name: "Don't start" })).toBeEnabled();
-  await expect(line.locator(".launch-line-count")).toHaveCount(0);
+  await expect(line).not.toContainText(/\d+s\b/u);
   // A sentence on the paper: no card, and no Agent listed until the author asks.
   expect(await line.evaluate(element => {
     const style = getComputedStyle(element);
@@ -93,17 +92,14 @@ test("the line is one sentence: reading, then Jev's pick counting down, then the
   expect(await fixtureRequestBodies(page, "first-choice")).toEqual([]);
   await shot(page, "launch-line-reading");
 
-  // Jev's reading arrives: the author's three seconds start, and the Hub is told.
+  // Jev's reading arrives: its pick is named as starting, and the author can still change it.
   await launches(page, [open({ recommendation: { start: true, harness: "codex" } })]);
   await push();
   await page.clock.runFor(700);
-  await expect(line).toContainText("codex starts in");
-  // Far enough ahead that a loaded runner has not already passed it.
-  await page.clock.pauseAt(await page.evaluate(() => Date.now() + 250));
-  await expect(line.locator(".launch-line-count")).toHaveText(/^[23]s$/u);
+  await expect(line).toContainText("codex is starting…");
+  await expect(line).not.toContainText(/\d+s\b/u);
   await expect(line.getByRole("button", { name: "Change" })).toBeEnabled();
-  await expect.poll(async () => (await fixtureRequestBodies(page, "first-choice")).length).toBe(1);
-  expect((await fixtureRequestBodies(page, "first-choice"))[0]).toEqual({ body, shown: true });
+  expect(await fixtureRequestBodies(page, "first-choice")).toEqual([]);
   await shot(page, "launch-line-jev");
 
   // Unchosen, the window closes and Jev's pick starts: xMatrix's `@codex` reply shows the launch.
@@ -146,7 +142,7 @@ test("the menu's last row hands the summon to the composer for its other paramet
 
 test("Don't start is one press and leaves a way back", async ({ page }) => {
   const push = await openFresh(page);
-  const line = page.locator(".launch-line");
+  const line = page.locator("[data-launch-line]");
   await line.getByRole("button", { name: "Don't start" }).click();
   await expect.poll(async () => fixtureRequestBodies(page, "first-choice")).toEqual([{ body }]);
   await launches(page, [open({ open: false, choice: { start: false, by: "author", at: E2E_NOW } })]);
@@ -161,9 +157,9 @@ test("unchosen, Jev's reading decides: conversation starts nothing and says so q
   await page.clock.install({ time: new Date(Date.parse(E2E_NOW) + 5_000) });
   await install(page, [openChoice({ recommendation: { start: false }, choice: { start: false, by: "jev", at: deadlineAt } })]);
   await page.goto("/app/personal-sspaceperso/channels/general-cchannelgen", { waitUntil: "domcontentloaded" });
-  const line = page.locator(".launch-line");
+  const line = page.locator("[data-launch-line]");
   await expect(line).toHaveAttribute("data-state", "none");
-  await expect(line).toHaveText(/^No Agent started · xMatrix read this as conversation\s*Ask an Agent$/u);
+  await expect(line).toHaveText(/^No Agent started · Read as conversation\s*Ask an Agent$/u);
   await expect(line.getByRole("button", { name: "Ask an Agent" })).toBeEnabled();
   await shot(page, "launch-line-none");
   await page.setViewportSize({ width: 390, height: 844 });
@@ -183,7 +179,7 @@ test("once anything follows the message, the line is gone: the summon says who s
   });
   await page.goto("/app/personal-sspaceperso/channels/general-cchannelgen", { waitUntil: "domcontentloaded" });
   await expect(page.getByText("One more detail: it only fails on Linux", { exact: true })).toBeVisible();
-  await expect(page.locator(".launch-line")).toHaveCount(0);
+  await expect(page.locator("[data-launch-line]")).toHaveCount(0);
 });
 
 test("xMatrix's summon under the first message does not quote the author's words again", async ({ page }) => {
@@ -202,7 +198,7 @@ test("xMatrix's summon under the first message does not quote the author's words
   await expect(page.locator(".app-mention-chip").first()).toBeVisible();
   // The author's words appear once: the summon right under them needs no quote.
   await expect(page.getByText(body, { exact: true })).toHaveCount(1);
-  await expect(page.locator(".launch-line")).toHaveCount(0);
+  await expect(page.locator("[data-launch-line]")).toHaveCount(0);
 });
 
 test("a picture stays with the words and the choice follows both", async ({ page }) => {
@@ -224,7 +220,7 @@ test("a picture stays with the words and the choice follows both", async ({ page
   await page.goto("/app/personal-sspaceperso/channels/general-cchannelgen", { waitUntil: "domcontentloaded" });
   const words = page.locator(".app-message-row .rich-message").getByText(body, { exact: true });
   const picture = page.locator(".message-image-attachment");
-  const choice = page.locator(".launch-line");
+  const choice = page.locator("[data-launch-line]");
   await expect(choice).toHaveAttribute("data-state", "chosen");
   await expect(picture).toBeVisible();
   const [wordBox, pictureBox, choiceBox] = await Promise.all([
@@ -251,7 +247,7 @@ test("reopened after Jev could not read it, the card says why and never counts d
   await install(page, [openChoice({ failureCode: "registration_environment_selection_failed" })]);
   await fixtureJson(page, "late-shown", `**/api/xmatrix/channels/channel-general/messages/${messageId}/launch-choice`, { claimed: false });
   await page.goto("/app/personal-sspaceperso/channels/general-cchannelgen", { waitUntil: "domcontentloaded" });
-  const failed = page.locator(".launch-line[data-state='none']");
+  const failed = page.locator("[data-launch-line][data-state='none']");
   await expect(failed).toContainText("xMatrix could not select a registered environment.");
   await expect(failed.getByRole("button", { name: "Ask an Agent" })).toBeEnabled();
   expect(await fixtureRequestBodies(page, "late-shown")).toEqual([]);
@@ -265,7 +261,6 @@ test("a named conversation offers its unanswered publication only after server e
   await page.goto("/app/personal-sspaceperso/channels/general-cchannelgen", { waitUntil: "domcontentloaded" });
   const line = page.getByRole("group", { name: "Ask an Agent", exact: true });
   await expect(line).toContainText("No Agent was asked");
-  await expect(line.locator(".launch-line-count")).toHaveCount(0);
   await expect(line.getByRole("button", { name: "Ask an Agent", exact: true })).toBeEnabled();
   expect(await fixtureRequestBodies(page, "ask-pick")).toEqual([]);
   await shot(page, "message-ask-unaddressed");
@@ -279,7 +274,7 @@ test("a named conversation offers its unanswered publication only after server e
   await launches(page, [openChoice({ open: false, choice: { start: true, harness: "codex", by: "author", at: E2E_NOW } })],
     [{ ...ask, canAsk: false }]);
   await push();
-  await expect(page.locator(".launch-line[data-state='chosen']")).toContainText("codex is starting");
+  await expect(page.locator("[data-launch-line][data-state='chosen']")).toContainText("codex is starting");
   await expect(line).toHaveCount(0);
   await shot(page, "message-ask-chosen");
 });
@@ -288,5 +283,5 @@ test("untracked history in a named conversation does not invent a failed-deliver
   await install(page, [], { metadata: {} });
   await page.goto("/app/personal-sspaceperso/channels/general-cchannelgen", { waitUntil: "domcontentloaded" });
   await expect(page.getByText(body, { exact: true })).toBeVisible();
-  await expect(page.locator(".launch-line")).toHaveCount(0);
+  await expect(page.locator("[data-launch-line]")).toHaveCount(0);
 });
