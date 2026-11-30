@@ -1,5 +1,5 @@
 import { BrandMark } from "@/components/shared/brand-mark";
-import { APP_STORE_URL, GOOGLE_PLAY_URL } from "@/lib/app-stores";
+import { APP_STORE_URL, CHROME_WEB_STORE_URL, GOOGLE_PLAY_URL } from "@/lib/app-stores";
 import { agentDocFiles, aiAskLinks } from "@/lib/agent-docs";
 import { footerAlternativePages } from "@/lib/alternatives";
 import { landingCopy, type LandingCopy, type Locale } from "@/lib/landing-copy";
@@ -12,7 +12,7 @@ export const X_ACCOUNT_URL = "https://x.com/xMatrix_hq";
 
 /* The stores ask for this credit wherever their badges or names are shown. */
 const STORE_MARKS = "Apple, the Apple logo, iPhone, iPad and Mac are trademarks of Apple Inc. App Store is a service mark of Apple Inc. "
-  + "Google Play and the Google Play logo are trademarks of Google LLC.";
+  + "Google Play, the Google Play logo and Chrome Web Store are trademarks of Google LLC.";
 
 function footerColumns(copy: LandingCopy, locale: Locale) {
   const { links, legalLinks } = copy.footer;
@@ -29,6 +29,7 @@ function footerColumns(copy: LandingCopy, locale: Locale) {
       { label: links.download, href: localizedPath(locale, "/download") },
       { label: "App Store", href: APP_STORE_URL },
       { label: "Google Play", href: GOOGLE_PLAY_URL },
+      { label: "Chrome Web Store", href: CHROME_WEB_STORE_URL },
     ]],
     [copy.footer.legal, [
       { label: legalLinks.privacy, href: "/privacy" },

@@ -5,7 +5,7 @@ import Link from "next/link";
 import { ArrowRight, Download } from "lucide-react";
 import { LiquidGlassPill, WoodPanel } from "@/components/ui/material-surfaces";
 import { useDeviceDownload, type Platform } from "@/components/landing/download-recommendation";
-import { APP_STORE_URL, GOOGLE_PLAY_URL } from "@/lib/app-stores";
+import { APP_STORE_URL, CHROME_WEB_STORE_URL, GOOGLE_PLAY_URL } from "@/lib/app-stores";
 import { landingCopy, type Locale } from "@/lib/landing-copy";
 import { localizedPath } from "@/lib/site-locales";
 import { sitePagesCopy } from "@/lib/site-pages-copy";
@@ -18,18 +18,21 @@ type Surface = "paper" | "wood";
 const ALSO_LINKS = "[&_a]:text-[#171714] [&_a]:underline [&_a]:decoration-[color-mix(in_oklch,#171714,transparent_72%)] [&_a]:underline-offset-4 [&_a:hover]:decoration-current";
 
 /** The App's platforms as the sentence under the action names them, and the device each one is. */
-const PLATFORMS = [["macOS", "macOS"], ["Windows", "Windows"], ["iPhone", "iOS"], ["Android", "Android"]] as const;
+const PLATFORMS = [["macOS", "macOS"], ["Windows", "Windows"], ["iPhone", "iOS"], ["Android", "Android"], ["Chrome", "Chrome"]] as const;
 
 /**
  * Where else the App runs, as one sentence: the platforms this device is not,
  * each a link to its store or to the download page, then the browser. Before
- * the device is known it names all four.
+ * the device is known it names all five.
  */
 function OtherPlatforms({ locale, platform, surface }: { locale: Locale; platform: Platform; surface: Surface }) {
   const { hero, lang } = landingCopy[locale];
   const others = PLATFORMS.filter(([, device]) => device !== platform);
   const hrefOf = (name: (typeof PLATFORMS)[number][0]) =>
-    name === "iPhone" ? APP_STORE_URL : name === "Android" ? GOOGLE_PLAY_URL : localizedPath(locale, "/download");
+    name === "iPhone" ? APP_STORE_URL
+      : name === "Android" ? GOOGLE_PLAY_URL
+        : name === "Chrome" ? CHROME_WEB_STORE_URL
+          : localizedPath(locale, "/download");
   // Chinese and Japanese set names of this kind apart with their comma alone; the others end the list with "and".
   const parts = /^(zh|ja)/u.test(lang)
     ? others.flatMap(([name], index) => index ? [{ type: "literal", value: "、" }, { type: "element", value: name }] : [{ type: "element", value: name }])
