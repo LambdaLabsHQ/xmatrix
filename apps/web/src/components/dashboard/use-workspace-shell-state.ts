@@ -1,6 +1,7 @@
 "use client";
 import { createHistoryBook } from "./channel-history-book";
 import { startHumanRelay } from "./human-relay";
+import { useShellReadState } from "./use-shell-read-state";
 import { startChannelHistoryRead } from "./channel-history-read";
 import { channelEventViews } from "./workspace-shell-presence";
 import type { ChannelEventView } from "./realtime-channels";
@@ -31,8 +32,7 @@ import {
   CHANNEL_HISTORY_CACHE_MAX_MESSAGES,
   CHANNEL_ROW_INTENT_DWELL_MS,
   INITIAL_HISTORY_LIMIT,
-  TIMELINE_BOTTOM_STICK_MS,
-} from "./workspace-shell-constants";
+  } from "./workspace-shell-constants";
 import { sendHumanChannelFocus } from "./send-human-channel-focus";
 import { useChannelHistoryWarmup } from "./use-channel-history-warmup";
 import { ReconnectingSocket, type SocketTransport } from "@/lib/connectivity/reconnecting-socket";
@@ -156,7 +156,6 @@ import {
   isThreadChannel,
   isTimelineNearBottom,
   metadataString,
-  latestChannelMentionTimestampMs,
   latestHistoryEntry,
   latestHistorySentAt,
   latestSequence,
@@ -178,8 +177,6 @@ import {
   sortChannels,
   timestampMs,
   useIsMobileViewport,
-  writeChannelMentionClearedAt,
-  writeChannelReadCounts,
   writeWorkingSpaceCache,
 } from "./workspace-shell-modules";
 import { isFleetView } from "./workspace-shell-navigation";
@@ -188,7 +185,6 @@ import { useDesktopSidebarLayout } from "./use-desktop-sidebar-layout";
 import { useShellDialogs } from "./use-shell-dialogs";
 import { useChannelPins } from "./use-channel-pins";
 import { readCountsFromHub } from "./channel-read-sync";
-import { useChannelReadSync } from "./use-channel-read-sync";
 import { spaceLaunchTargetsQuery } from "./space-launch-targets-query";
 
 
@@ -935,111 +931,15 @@ export function useWorkspaceShellState({ children }: { children?: React.ReactNod
     }
   };
 
-  const updateChannelReadCounts = useCallback((
-    updater: (current: Record<string, number>) => Record<string, number>
-  ) => {
-    if (!user?.id) return;
-    setChannelReadCounts((current) => {
-      const next = updater(current);
-      if (next === current) return current;
-      writeChannelReadCounts(user.id, next);
-      return next;
-    });
-  }, [user?.id]);
-
-  const updateChannelMentionClearedAt = useCallback((
-    updater: (current: Record<string, number>) => Record<string, number>
-  ) => {
-    if (!user?.id) return;
-    setChannelMentionClearedAt((current) => {
-      const next = updater(current);
-      if (next === current) return current;
-      writeChannelMentionClearedAt(user.id, next);
-      return next;
-    });
-  }, [user?.id]);
-
-  const markChannelMentionsSeen = useCallback((channelId: string) => {
-    const latestMentionAt = latestChannelMentionTimestampMs(channelId, eventsRef.current);
-    if (latestMentionAt <= 0) return;
-    // Keep clear timestamps ahead of slightly skewed server event clocks.
-    const seenAt = Math.max(Date.now(), latestMentionAt);
-    updateChannelMentionClearedAt((current) => {
-      if ((current[channelId] || 0) >= latestMentionAt) return current;
-      return {
-        ...current,
-        [channelId]: seenAt,
-      };
-    });
-  }, [updateChannelMentionClearedAt]);
-
-  const queueChannelTimelineScroll = useCallback((channelId: string) => {
-    pendingChannelScrollRef.current = {
-      channelId,
-    };
-    timelinePinnedToBottomRef.current = true;
-    timelineScrollTopRef.current = 0;
-    timelineBottomStickUntilRef.current = Date.now() + TIMELINE_BOTTOM_STICK_MS;
-  }, []);
-
-  // Hub read authority stays separate from the first-paint device mirror.
-  // The hook coalesces viewport signals before they become mutations.
   const {
-    markChannelResponded,
-    markChannelReadToSequence,
-    observeChannelReadSequence,
-    readOnThisDevice,
-    resetChannelReadSync,
-  } = useChannelReadSync({
-    accessTokenRef,
-    userId: user?.id,
-    channelsRef,
-    selectedChannelIdRef,
-    timelineActiveRef,
-    viewRef,
-    setChannels,
-    updateChannelReadCounts,
-    onReadStateAnswered: noteReadStateAnswered,
+    markSelectedChannelReadNow, queueChannelTimelineScroll, resetChannelReadSync, viewportExposureRef,
+    observeChannelReadSequence, updateChannelReadCounts, readOnThisDevice, markChannelResponded,
+    markChannelReadToSequence, handleTimelineMessageExposed,
+  } = useShellReadState({
+    user, setChannelReadCounts, setChannelMentionClearedAt, eventsRef, pendingChannelScrollRef,
+    timelinePinnedToBottomRef, timelineScrollTopRef, timelineBottomStickUntilRef, accessTokenRef, channelsRef,
+    selectedChannelIdRef, timelineActiveRef, viewRef, setChannels, noteReadStateAnswered, presentedHistory,
   });
-
-  const selectedChannelIsReadableNow = useCallback((channelId: string) => (
-    selectedChannelIdRef.current === channelId &&
-    conversationViewOpen(viewRef.current) &&
-    timelineActiveRef.current &&
-    !document.hidden &&
-    document.hasFocus()
-  ), []);
-
-  // Highest message sequence that has actually been rendered inside the
-  // timeline viewport, per channel. Read state only ever advances to this
-  // high-water mark: a focused-but-unscrolled channel no longer counts as
-  // having read messages that stayed above or below the fold.
-  const viewportExposureRef = useRef<Record<string, number>>({});
-
-  const handleTimelineMessageExposed = useCallback((channelId: string, sequence: number) => {
-    if (!Number.isFinite(sequence) || sequence <= 0) return;
-    const seen = viewportExposureRef.current[channelId] || 0;
-    if (sequence > seen) viewportExposureRef.current[channelId] = sequence;
-    const highWater = viewportExposureRef.current[channelId];
-    markChannelReadToSequence(channelId, highWater);
-    if (
-      selectedChannelIdRef.current === channelId &&
-      highWater >= latestSequence(presentedHistory())
-    ) {
-      markChannelMentionsSeen(channelId);
-    }
-  }, [markChannelMentionsSeen, markChannelReadToSequence, presentedHistory]);
-
-  const markSelectedChannelReadNow = useCallback(() => {
-    const channelId = selectedChannelIdRef.current;
-    if (!channelId || !selectedChannelIsReadableNow(channelId)) return;
-    const exposed = viewportExposureRef.current[channelId] || 0;
-    if (exposed <= 0) return;
-    markChannelReadToSequence(channelId, exposed);
-    if (exposed >= latestSequence(presentedHistory())) {
-      markChannelMentionsSeen(channelId);
-    }
-  }, [markChannelMentionsSeen, markChannelReadToSequence, presentedHistory, selectedChannelIsReadableNow]);
 
   /** Merges a Hub page into the Channel's window; a page never shrinks it. */
   const applyChannelHistory = useCallback((
@@ -1422,7 +1322,7 @@ export function useWorkspaceShellState({ children }: { children?: React.ReactNod
     setChannelReadCountsBaselineReady(false);
     setChannelReadCounts(readChannelReadCounts(authenticatedUserId));
     setChannelMentionClearedAt(readChannelMentionClearedAt(authenticatedUserId));
-  }, [authenticatedUserId, clearChannels, resetChannelReadSync, realtimeAgents, setEvents]);
+  }, [viewportExposureRef, authenticatedUserId, clearChannels, resetChannelReadSync, realtimeAgents, setEvents]);
 
   /* A deleted Channel leaves every place that still holds it: the list, its
      history, and the address. An address left naming it kept the reader on a
