@@ -201,7 +201,21 @@ export function SearchPanel({
   if (!present) return null;
 
   return (
-    <div ref={drawerRef} className={cn("relative z-[var(--z-nav)] shrink-0", !open && "pointer-events-none")}>
+    <div
+      ref={drawerRef}
+      className={cn(
+        "relative z-[var(--z-nav)] shrink-0",
+        // On desktop the field row sits in flow above the conversation header, so the whole drawer
+        // (field row included) folds its height: the header glides by the full drawer and nothing is
+        // left to drop in one frame when it unmounts. A phone's field row takes the top bar's place
+        // instead (its bar space is zeroed while search shows), so only the shelf below folds there.
+        "md:grid md:transition-[grid-template-rows] md:motion-reduce:transition-none",
+        SEARCH_EASE,
+        expanded ? "md:grid-rows-[1fr] md:duration-[360ms]" : "md:grid-rows-[0fr] md:duration-[320ms]",
+        !open && "pointer-events-none",
+      )}
+    >
+      <div className="md:min-h-0 md:overflow-hidden">
       <div
         role="dialog"
         aria-label={title}
@@ -293,6 +307,7 @@ export function SearchPanel({
         <div className="min-h-0 overflow-hidden">
           <div className="h-5 md:h-6" />
         </div>
+      </div>
       </div>
     </div>
   );
