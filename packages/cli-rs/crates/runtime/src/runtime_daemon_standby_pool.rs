@@ -36,11 +36,21 @@ const STANDBY_SLOT_IDLE_LIMIT: Duration = Duration::from_secs(30 * 60);
 /// does not compete with that launch's own harness for the machine.
 const STANDBY_REFILL_DELAY: Duration = Duration::from_secs(10);
 
-/// Environment a launch sets for its own Run alone. The rest of its command
-/// (program, arguments, working directory, environment) is its shape, which a
-/// slot must match exactly.
+/// Environment a launch sets for its own Run alone: its identity, its
+/// conversation, its files and its directory. The rest of its command
+/// (program, arguments, environment) is its shape, which a slot must match
+/// exactly. Every fresh launch sets all of these, so leaving one out here
+/// makes every launch a shape of its own and no slot is ever claimed.
 const STANDBY_PER_RUN_ENV: &[&str] = &[
     "XMATRIX_RUN_ID",
+    "XMATRIX_AGENT_ID",
+    "XMATRIX_AGENT_IDENTITY_ID_OVERRIDE",
+    // The key a later reborn resumes this Run's session by; a fresh launch
+    // has one too, so it names the Run, not continued work.
+    "XMATRIX_RESUME_SESSION_KEY",
+    // The Run's directory: the claimed wrapper enters it and opens its
+    // session there (`prepare_headless_spawn_cwd`).
+    "XMATRIX_SPAWN_CWD",
     "XMATRIX_EXECUTION_KEY",
     "XMATRIX_AGENT_INSTANCE_ID",
     "XMATRIX_AUTO_JOIN_CHANNEL_ID",
@@ -74,7 +84,6 @@ const STANDBY_PER_RUN_ENV: &[&str] = &[
 const STANDBY_EXCLUDING_ENV: &[&str] = &[
     "XMATRIX_RESUME_REQUESTED",
     "XMATRIX_RESUME_INSTANCE_ID",
-    "XMATRIX_RESUME_SESSION_KEY",
     "XMATRIX_HANDOFF_SESSION_DIR",
 ];
 
@@ -83,13 +92,15 @@ const STANDBY_EXCLUDING_ENV: &[&str] = &[
 struct StandbyShape {
     program: std::ffi::OsString,
     args: Vec<std::ffi::OsString>,
-    cwd: Option<PathBuf>,
     env: BTreeMap<std::ffi::OsString, Option<std::ffi::OsString>>,
 }
 
 impl StandbyShape {
     /// The shape of `command`, when a slot could serve it: an ACP harness or
-    /// Claude Code, starting fresh work.
+    /// Claude Code, starting fresh work. Only a launch into an xMatrix-managed
+    /// directory asks: the slot's own managed directory becomes its Run's,
+    /// which is what lets Claude Code, which takes its project directory
+    /// when it starts, be started before its Run.
     fn of(command: &std::process::Command) -> Option<Self> {
         let mut env = BTreeMap::new();
         for (key, value) in command.get_envs() {
@@ -108,7 +119,6 @@ impl StandbyShape {
         Some(Self {
             program: command.get_program().to_os_string(),
             args: command.get_args().map(std::ffi::OsStr::to_os_string).collect(),
-            cwd: command.get_current_dir().map(Path::to_path_buf),
             env,
         })
     }
@@ -129,6 +139,8 @@ fn standby_run_env(command: &std::process::Command) -> BTreeMap<String, String> 
 
 struct StandbySlot {
     shape: StandbyShape,
+    /// The xMatrix-managed directory the slot works in, and its Run will.
+    cwd: PathBuf,
     child: std::process::Child,
     stdin: std::process::ChildStdin,
     files: DaemonRunFiles,
@@ -140,12 +152,24 @@ struct StandbySlot {
 /// A slot claimed for a Run: its wrapper, now that Run's.
 struct ClaimedStandbySlot {
     child: std::process::Child,
+    /// The slot's managed directory, now its Run's.
+    cwd: PathBuf,
     /// The claimed wrapper's adoption evidence, as a spawned one's.
     #[cfg(windows)]
     evidence: Option<xmatrix_windows_continuity::RunEvidence>,
 }
 
 static STANDBY_SLOTS: std::sync::Mutex<Vec<StandbySlot>> = std::sync::Mutex::new(Vec::new());
+
+/// The names of the managed directories waiting slots work in.
+fn standby_slot_dir_names() -> Vec<std::ffi::OsString> {
+    STANDBY_SLOTS
+        .lock()
+        .unwrap_or_else(|poison| poison.into_inner())
+        .iter()
+        .filter_map(|slot| slot.cwd.file_name().map(ToOwned::to_owned))
+        .collect()
+}
 
 fn standby_pool_enabled() -> bool {
     xmatrix_cli_core::run_env::var_os(STANDBY_POOL_DISABLE_ENV).is_none()
@@ -161,6 +185,9 @@ fn prune_standby_slots(slots: &mut Vec<StandbySlot>) {
             let _ = slot.child.kill();
             let _ = slot.child.wait();
         }
+        if !(alive && fresh) {
+            let _ = std::fs::remove_dir_all(&slot.cwd);
+        }
         alive && fresh
     });
 }
@@ -173,7 +200,7 @@ fn claim_standby_slot(
     run_files: Option<&DaemonRunFiles>,
 ) -> Option<ClaimedStandbySlot> {
     use std::io::Write as _;
-    let run_env = standby_run_env(command);
+    let mut run_env = standby_run_env(command);
     run_env.contains_key("XMATRIX_RUN_ID").then_some(())?;
     let mut slot = {
         let mut slots = STANDBY_SLOTS.lock().unwrap_or_else(|poison| poison.into_inner());
@@ -181,6 +208,10 @@ fn claim_standby_slot(
         let index = slots.iter().position(|slot| &slot.shape == shape)?;
         slots.swap_remove(index)
     };
+    // The Run works in the slot's managed directory, where its harness is.
+    let cwd = slot.cwd.display().to_string();
+    run_env.insert("XMATRIX_SPAWN_CWD".into(), cwd.clone());
+    run_env.insert(run_worktree::SPAWN_WORKSPACE_CWD_ENV.into(), cwd);
     let mut line = serde_json::to_string(&run_env).ok()?;
     line.push('\n');
     if slot.stdin.write_all(line.as_bytes()).and_then(|()| slot.stdin.flush()).is_err() {
@@ -230,6 +261,7 @@ fn claim_standby_slot(
     };
     Some(ClaimedStandbySlot {
         child: slot.child,
+        cwd: slot.cwd,
         #[cfg(windows)]
         evidence,
     })
@@ -266,11 +298,12 @@ fn start_standby_slot(shape: StandbyShape) -> error::Result<()> {
         stdout_log_path: dir.join(format!("{slot_id}.out.log")),
         stderr_log_path: dir.join(format!("{slot_id}.err.log")),
     };
+    // A slot works in a managed directory of its own, which becomes its
+    // Run's when it is claimed.
+    let cwd = daemon_management_root().join(&slot_id);
+    std::fs::create_dir_all(&cwd)?;
     let mut command = std::process::Command::new(&shape.program);
-    command.args(&shape.args);
-    if let Some(cwd) = shape.cwd.as_ref() {
-        command.current_dir(cwd);
-    }
+    command.args(&shape.args).current_dir(&cwd);
     for (key, value) in &shape.env {
         match value {
             Some(value) => command.env(key, value),
@@ -281,6 +314,9 @@ fn start_standby_slot(shape: StandbyShape) -> error::Result<()> {
         command.env_remove(key);
     }
     apply_daemon_run_files_env(&mut command, &files);
+    command
+        .env("XMATRIX_SPAWN_CWD", &cwd)
+        .env(run_worktree::SPAWN_WORKSPACE_CWD_ENV, &cwd);
     command
         .env(xmatrix_cli_core::run_env::STANDBY_SLOT_ENV, &slot_id)
         .stdin(std::process::Stdio::piped())
@@ -318,6 +354,7 @@ fn start_standby_slot(shape: StandbyShape) -> error::Result<()> {
         .unwrap_or_else(|poison| poison.into_inner())
         .push(StandbySlot {
             shape,
+            cwd,
             child,
             stdin,
             files,
@@ -339,16 +376,23 @@ mod standby_pool_tests {
             .env("XMATRIX_ACP", "1")
             .env("XMATRIX_AGENT_NAME", "antigravity")
             .env("XMATRIX_RUN_ID", run_id)
+            .env("XMATRIX_AGENT_ID", format!("{channel}:{run_id}"))
+            .env("XMATRIX_AGENT_IDENTITY_ID_OVERRIDE", format!("{channel}:{run_id}"))
             .env("XMATRIX_AUTO_JOIN_CHANNEL_ID", channel)
+            .env("XMATRIX_RESUME_SESSION_KEY", format!("resume:{run_id}"))
+            .env("XMATRIX_SPAWN_CWD", format!("/managed/{run_id}"))
+            .env(runtime_wake_metrics::RUN_SPAWNED_AT_ENV, run_id.len().to_string())
             .env(DAEMON_AUTH_CAPABILITY_ENV, format!("cap-{run_id}"))
-            .env_remove("XMATRIX_TOKEN");
+            .env_remove("XMATRIX_TOKEN")
+            .current_dir(std::env::temp_dir().join(run_id.replace(':', "-")));
         command
     }
 
     #[test]
     fn launches_differing_only_in_their_run_share_a_shape() {
+        // Each fresh launch has its own identity, resume key and directory.
         let first = StandbyShape::of(&acp_command("run:1", "channel-a")).expect("acp");
-        let second = StandbyShape::of(&acp_command("run:2", "channel-b")).expect("acp");
+        let second = StandbyShape::of(&acp_command("run:22", "channel-b")).expect("acp");
         assert_eq!(first, second);
         assert!(!first.env.contains_key(std::ffi::OsStr::new("XMATRIX_RUN_ID")));
         assert!(!first.env.contains_key(std::ffi::OsStr::new(DAEMON_AUTH_CAPABILITY_ENV)));
@@ -362,6 +406,7 @@ mod standby_pool_tests {
 
     #[test]
     fn continuing_work_and_non_acp_harnesses_never_use_a_slot() {
+        assert!(StandbyShape::of(&acp_command("run:1", "channel-a")).is_some());
         let mut resumed = acp_command("run:1", "channel-a");
         resumed.env("XMATRIX_RESUME_REQUESTED", "1");
         assert!(StandbyShape::of(&resumed).is_none());
@@ -413,6 +458,7 @@ mod standby_pool_tests {
         let stdin = child.stdin.take().unwrap();
         STANDBY_SLOTS.lock().unwrap().push(StandbySlot {
             shape: shape.clone(),
+            cwd: dir.join("slot-cwd"),
             child,
             stdin,
             files,
@@ -429,6 +475,9 @@ mod standby_pool_tests {
         let line = std::fs::read_to_string(&received).unwrap();
         let env: BTreeMap<String, String> = serde_json::from_str(&line).unwrap();
         assert_eq!(env.get("XMATRIX_RUN_ID").map(String::as_str), Some("run:claimed"));
+        // The Run works where the slot's harness already is.
+        let slot_cwd = dir.join("slot-cwd").display().to_string();
+        assert_eq!(env.get("XMATRIX_SPAWN_CWD"), Some(&slot_cwd));
         assert!(
             !STANDBY_SLOTS.lock().unwrap().iter().any(|slot| slot.shape == shape),
             "a claimed slot leaves the pool"
