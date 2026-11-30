@@ -3478,6 +3478,27 @@ async fn handle_daemon_auth_broker_request<
         return;
     }
 
+    if method == "GET" && path == xmatrix_cli_core::run_env::RUN_ENV_PATH {
+        let capability = http_header_value(&request, DAEMON_AUTH_CAPABILITY_ENV).or_else(|| {
+            http_header_value(&request, xmatrix_cli_core::run_env::RUN_ENV_CAPABILITY_HEADER)
+        });
+        match capability.and_then(|capability| daemon_agent_run_env(&capabilities, capability)) {
+            Some(env) => {
+                let body = serde_json::to_string(env.as_ref()).unwrap_or_else(|_| "{}".into());
+                write_daemon_auth_broker_response(&mut stream, "200 OK", &body).await;
+            }
+            None => {
+                write_daemon_auth_broker_response(
+                    &mut stream,
+                    "401 Unauthorized",
+                    r#"{"error":"unauthorized"}"#,
+                )
+                .await;
+            }
+        }
+        return;
+    }
+
     if method != "GET" || path != "/auth/token" {
         write_daemon_auth_broker_response(&mut stream, "404 Not Found", r#"{"error":"not found"}"#)
             .await;
