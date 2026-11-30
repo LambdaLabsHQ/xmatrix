@@ -1,5 +1,11 @@
 # Release Updates
 
+## Unreleased: a Run reports how long each of its turns took
+
+- The Run wrapper times every turn from its harness's own stream (Claude, Codex and ACP harnesses): from the prompt to the first model output, the whole turn, its tool calls with overlapping calls counted once, model requests where the harness shows them, and output tokens. When the turn ends it sends those numbers with the model and effort to `POST /api/agent-runs/turn-timing`. No message text, tool input or model output is read into it.
+- Sending is best effort and follows the same diagnostics consent as the CLI's other client metrics, so a CLI with diagnostics off sends nothing. An older Hub without the route answers 404 and the timing is dropped.
+- CLI only; no schema migration. The privacy guide lists the new report. Recovery is a CI-validated beta reverting this change.
+
 ## Unreleased: routing tells machines apart by startup time, and no longer ranks harnesses by reply time
 
 - The joint choice of harness and machine weighed `responseQuality`: each harness's median time to a first reply across every launch, against the fastest harness offered. That let measured speed choose the harness, and with it the model, although a slower one that gets the work right the first time finishes sooner. It is removed.
