@@ -12,6 +12,7 @@
  */
 
 import type { AttachmentKind } from "@xmatrix/protocol";
+import type { Disposer, Scope } from "@/lib/lifecycle/scope";
 
 export type AttachmentIntakeCandidate<TFile> = {
   file: TFile;
@@ -97,36 +98,34 @@ function attachmentIntakeRejection(input: {
 export type AbortableRequest = { abort: () => void };
 
 /**
- * Cancellation for in-flight attachment work.
+ * Scope-backed RAII cancellation for in-flight attachment uploads.
  *
- * Aborting the XHR is not enough: a task can be queued behind the concurrency
- * gate, or busy compressing, or already uploaded and waiting its turn to commit
- * — in none of those states does an abortable request exist yet, so cancelling
- * by request alone let a removed card still land in the draft. Liveness is
- * therefore a property of the task, checked at every stage boundary. Leaving a
- * channel bumps the generation, so returning to it cannot revive work that
- * belonged to the previous visit.
- *
- * A task sent with its message before it finished is detached: it belongs to
- * that message now, so leaving the channel or closing the composer no longer
- * ends it. Only cancelling it by id does.
+ * Every draft upload attaches its cancellation disposer to the composer visit's
+ * `Scope`; leaving a channel or unmounting disposes the scope and aborts every
+ * non-detached task automatically (no generation counters). A task handed over
+ * to a sent message (`detach`) outlives the visit until cancelled by id.
  */
-export function createAttachmentUploadRegistry() {
-  const tasks = new Map<string, { cancelled: boolean; detached: boolean; request: AbortableRequest | null }>();
-  let generation = 0;
+export function createAttachmentUploadRegistry(scope: Scope) {
+  const tasks = new Map<string, { cancelled: boolean; request: AbortableRequest | null; detach: Disposer }>();
+
+  const cancel = (id: string) => {
+    const task = tasks.get(id);
+    if (!task) return;
+    task.cancelled = true;
+    tasks.delete(id);
+    task.detach();
+    task.request?.abort();
+  };
 
   return {
-    generation(): number {
-      return generation;
+    begin(id: string): boolean {
+      if (!scope.alive) return false;
+      const task = { cancelled: false, request: null as AbortableRequest | null, detach: () => {} };
+      tasks.set(id, task);
+      task.detach = scope.defer(() => cancel(id));
+      return true;
     },
-    begin(id: string) {
-      tasks.set(id, { cancelled: false, detached: false, request: null });
-    },
-    /**
-     * Returns false when the task is already dead, so the caller can skip the
-     * send outright. Aborting is not enough on its own: an XHR that has not
-     * been sent yet ignores `abort()`, and would go on to upload anyway.
-     */
+    /** Returns false when the task is already dead, so the caller can skip sending. */
     trackRequest(id: string, request: AbortableRequest): boolean {
       const task = tasks.get(id);
       if (!task || task.cancelled) {
@@ -136,45 +135,38 @@ export function createAttachmentUploadRegistry() {
       task.request = request;
       return true;
     },
-    isLive(id: string, taskGeneration: number): boolean {
+    isLive(id: string): boolean {
       const task = tasks.get(id);
-      if (!task || task.cancelled) return false;
-      return task.detached || taskGeneration === generation;
+      return Boolean(task && !task.cancelled);
     },
-    /** Returns false when there is no live task to hand over. */
+    /** Detaches from the visit Scope so the upload outlives channel switches. */
     detach(id: string): boolean {
       const task = tasks.get(id);
       if (!task || task.cancelled) return false;
-      task.detached = true;
+      task.detach();
+      task.detach = () => {};
       return true;
     },
-    /** The send it was handed to did not happen; the composer owns it again. */
-    reattach(id: string) {
+    /** The send did not happen; re-bind to the visit Scope (cancels immediately if dead). */
+    reattach(id: string): boolean {
       const task = tasks.get(id);
-      if (task) task.detached = false;
+      if (!task || task.cancelled) return false;
+      task.detach();
+      task.detach = scope.defer(() => cancel(id));
+      return !task.cancelled;
     },
-    cancel(id: string) {
+    cancel,
+    /** The task reached a terminal state on its own; release its Scope disposer. */
+    settle(id: string) {
       const task = tasks.get(id);
       if (!task) return;
-      task.cancelled = true;
-      task.request?.abort();
       tasks.delete(id);
-    },
-    /** The task reached a terminal state on its own; stop tracking it. */
-    settle(id: string) {
-      tasks.delete(id);
-    },
-    cancelAll() {
-      generation += 1;
-      for (const [id, task] of tasks) {
-        if (task.detached) continue;
-        task.cancelled = true;
-        task.request?.abort();
-        tasks.delete(id);
-      }
+      task.detach();
     },
   };
 }
+
+export type AttachmentUploadRegistry = ReturnType<typeof createAttachmentUploadRegistry>;
 
 /**
  * Gate for concurrent uploads. Returns a runner that starts at most `limit`

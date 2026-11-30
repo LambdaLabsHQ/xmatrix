@@ -15,6 +15,7 @@ import { useComposerHint } from "./composer-hints";
 import { useMessageReferenceCatalog } from "./message-reference-catalog";
 import { composerSendDraft, invocationSelectionsEnvelope, isAgentBinding,
   type ComposerReferenceBinding } from "./composer-invocation-bindings";
+import { createScope, type ManagedObjectUrl, type Scope } from "@/lib/lifecycle/scope";
 import { useScopedLayoutEffect } from "@/lib/lifecycle/use-scope";
 import {
   aliasPicture,
@@ -63,7 +64,7 @@ import {
   createAttachmentUploadRegistry,
   planAttachmentIntake,
 } from "./composer-attachment-intake";
-import type { AbortableRequest, AttachmentIntakeEntry } from "./composer-attachment-intake";
+import type { AbortableRequest, AttachmentIntakeEntry, AttachmentUploadRegistry } from "./composer-attachment-intake";
 import { createSentUpload, uploadCancelled } from "./sent-upload";
 import type { SentUpload, SentUploadState } from "./sent-upload";
 import { prepareVideoAttachmentFile } from "./video-attachment-compression";
@@ -262,40 +263,7 @@ export {
   agentTraceEventPhase,
 } from "./workspace-shell-presence";
 
-export const Composer = memo(function Composer({
-  compact = false,
-  channel: catalogChannel,
-  attachmentsEnabled = true,
-  showSelectedAgentsStrip = true,
-  panelPlacement = "above",
-  draftIdentity,
-  startsConversation = false,
-  isEmptyAutoConversation = false,
-  hasChannelHistory = false,
-  space,
-  token,
-  workspaces,
-  localContext,
-  isJoined,
-  instanceTargetScope,
-  draftAtom,
-  draft: draftProp = "",
-  draftSeedRevision = 0,
-  autoFocusOnMount = false,
-  sending = false,
-  error,
-  onOpenAppsForSpace,
-  onEditHarnessProfile,
-  onSend,
-  onEscape,
-  placeholder,
-  ariaLabel,
-  sendTitle,
-  sendIcon,
-  inlineActions,
-  afterSend,
-  boxLead,
-}: {
+type ComposerProps = {
   compact?: boolean;
   channel: ChannelSnapshot | null;
   attachmentsEnabled?: boolean;
@@ -350,7 +318,51 @@ export const Composer = memo(function Composer({
   afterSend?: ReactNode;
   /** A choice made before writing, at the top of the input box itself (the extension's "where this question goes"). */
   boxLead?: ReactNode;
-}) {
+};
+
+/**
+ * Keyed by `draftIdentity ?? channel?.id` so each conversation visit owns a fresh
+ * React subtree and RAII `Scope` — leaving a channel automatically tears down
+ * in-flight draft uploads, preview object URLs, and ephemeral UI state.
+ */
+export const Composer = memo(function Composer(props: ComposerProps) {
+  return <ComposerVisit key={props.draftIdentity ?? props.channel?.id ?? "none"} {...props} />;
+});
+
+const ComposerVisit = memo(function ComposerVisit({
+  compact = false,
+  channel: catalogChannel,
+  attachmentsEnabled = true,
+  showSelectedAgentsStrip = true,
+  panelPlacement = "above",
+  draftIdentity,
+  startsConversation = false,
+  isEmptyAutoConversation = false,
+  hasChannelHistory = false,
+  space,
+  token,
+  workspaces,
+  localContext,
+  isJoined,
+  instanceTargetScope,
+  draftAtom,
+  draft: draftProp = "",
+  draftSeedRevision = 0,
+  autoFocusOnMount = false,
+  sending = false,
+  error,
+  onOpenAppsForSpace,
+  onEditHarnessProfile,
+  onSend,
+  onEscape,
+  placeholder,
+  ariaLabel,
+  sendTitle,
+  sendIcon,
+  inlineActions,
+  afterSend,
+  boxLead,
+}: ComposerProps) {
   const channel = useChannelForComposer(catalogChannel);
   const quoteIsHere = useCallback((href: string) => Boolean(channel && messageHere(href, channel)), [channel]);
   const writable = isJoined && (Boolean(channel) || startsConversation);
@@ -361,15 +373,12 @@ export const Composer = memo(function Composer({
   const fileInputRef = useRef<HTMLInputElement | null>(null);
   const [composingIme, setComposingIme] = useState(false);
   const composerIdentity = draftIdentity ?? channel?.id ?? null;
-  const invocationScope = composerIdentity ?? undefined;
-  const invocationScopeRef = useRef(invocationScope);
-  invocationScopeRef.current = invocationScope;
   const activeChannelKey: ChannelKey | null = composerIdentity ? channelKey(composerIdentity) : null;
   const activeChannelKeyRef = useRef<ChannelKey | null>(activeChannelKey);
   activeChannelKeyRef.current = activeChannelKey;
 
-  const [fallbackAtom] = useState(() => createComposerDraftAtom({ label: "standalone-composer" }));
-  const activeAtom = draftAtom ?? fallbackAtom;
+  const [fallbackAtom] = useState(() => (draftAtom ? null : createComposerDraftAtom({ label: "standalone-composer" })));
+  const activeAtom = draftAtom ?? fallbackAtom!;
   const persistMode = draftAtom ? "debounced" : "none";
   const subscribeActiveDraft = useCallback(
     (listener: () => void) => activeAtom.subscribeChannel(activeChannelKey, listener),
@@ -383,7 +392,7 @@ export const Composer = memo(function Composer({
 
   // Sync external seed only for standalone callers (preview / ask / new conversation).
   useLayoutEffect(() => {
-    if (draftAtom || !activeChannelKey) return;
+    if (draftAtom || !fallbackAtom || !activeChannelKey) return;
     fallbackAtom.updateChannel(activeChannelKey, (current) => editText(current, draftProp), { persist: "none" });
   }, [activeChannelKey, draftAtom, draftProp, draftSeedRevision, fallbackAtom]);
 
@@ -461,7 +470,6 @@ export const Composer = memo(function Composer({
   useEffect(() => {
     if (localDraft) setInputHistory(null);
   }, [localDraft]);
-  useEffect(() => setInputHistory(null), [invocationScope, userId, historySpaceId]);
   function putInputHistoryEntry(entry: ComposerInputHistoryEntry) {
     setInputHistory(null);
     clearEmptyPasteAnchor();
@@ -501,13 +509,13 @@ export const Composer = memo(function Composer({
   const [openComposerImageId, setOpenComposerImageId] = useState<string | null>(null);
   // Draft images open out of their cards here and return into them.
   const attachmentStripRef = useRef<HTMLDivElement | null>(null);
-  // Object URLs behind pending image previews, revoked when their card goes.
-  const pendingPreviewUrlsRef = useRef(new Map<string, string>());
+  // RAII Scope for this conversation visit: owns non-detached uploads, preview URLs, and file-input listeners.
+  const visitScopeRef = useRef<Scope<"visit"> | null>(null);
+  const uploadRegistryRef = useRef<AttachmentUploadRegistry | null>(null);
+  const pendingPreviewsRef = useRef(new Map<string, ManagedObjectUrl>());
   const [preparingSend, setPreparingSend] = useState(false);
   const preparingSendRef = useRef(false);
   const [emptyPasteAnchorActive, setEmptyPasteAnchorActive] = useState(false);
-  const uploadRegistryRef = useRef(createAttachmentUploadRegistry());
-  const mountedRef = useRef(true);
   const draftRevisionRef = useRef(0);
   const composerOwnerId = useId();
   const pendingFileInputPickRef = useRef<DraftPickOrigin | null>(null);
@@ -523,8 +531,10 @@ export const Composer = memo(function Composer({
   const intakeDepthRef = useRef(0);
   // Each row's file, so a file sent while uploading can be uploaded again from the message.
   const uploadSourcesRef = useRef(new Map<string, { entry: AttachmentIntakeEntry<File>; original: boolean }>());
-  // Rows sent before their upload finished: their run reports to the message from here on.
-  const sentUploadsRef = useRef(new Map<string, SentUpload>());
+  // Rows sent before their upload finished: their run and preview Scope belong to the message from here on.
+  const sentUploadsRef = useRef(
+    new Map<string, { upload: SentUpload; previewHandle: ManagedObjectUrl; sentScope: Scope<"task"> }>(),
+  );
   const uploadGateRef = useRef(boundedConcurrency(ATTACHMENT_UPLOAD_CONCURRENCY));
   const launchSpaceId = space?.id ?? channel?.spaceId;
   const launchCatalog = useAgentRegistrationCatalog(launchSpaceId ?? "", token ?? "",
@@ -558,8 +568,6 @@ export const Composer = memo(function Composer({
     activeNativePanel !== null &&
     activeNativePanel.ownerId === composerOwnerId &&
     activeNativePanel.scope === composerIdentity;
-  useLayoutEffect(() => setOpenComposerImageId(null), [composerIdentity]);
-  const channelIdRef = useRef<string | null>(composerIdentity);
   const composerDropSinkId = useId();
   // A file still uploading goes with the message, which waits for it; only a
   // file without a row yet would be left behind.
@@ -716,54 +724,32 @@ export const Composer = memo(function Composer({
     };
   }, [compact]);
 
-  useEffect(() => {
-    mountedRef.current = true;
-    const uploadRegistry = uploadRegistryRef.current;
-    const previewUrls = pendingPreviewUrlsRef.current;
-    const input = fileInputRef.current;
-    const handleFileInputCancel = () => {
-      pendingFileInputPickRef.current = null;
-      clearPendingAttachmentSource();
-    };
-    input?.addEventListener("cancel", handleFileInputCancel);
-    return () => {
-      mountedRef.current = false;
-      input?.removeEventListener("cancel", handleFileInputCancel);
-      pendingFileInputPickRef.current = null;
-      uploadRegistry.cancelAll();
-      for (const url of previewUrls.values()) URL.revokeObjectURL(url);
-      previewUrls.clear();
-    };
-  }, []);
-
-  // The composer is reused across channels while `attachments` follows the
-  // selected channel's draft, so an upload that outlives the switch would
-  // commit into a draft it was never meant for. Leaving a channel bumps the
-  // registry generation, which is why coming back to it (A→B→A) cannot revive
-  // the work that belonged to the previous visit.
-  useEffect(() => {
-    const nextChannelId = composerIdentity;
-    if (channelIdRef.current === nextChannelId) return;
-    channelIdRef.current = nextChannelId;
-    uploadRegistryRef.current.cancelAll();
-    for (const url of pendingPreviewUrlsRef.current.values()) URL.revokeObjectURL(url);
-    pendingPreviewUrlsRef.current.clear();
-    setPendingAttachments([]);
-    setAttachmentError(null);
-    setAttachmentMenuActive(null);
-    // Keep any in-flight `pendingFileInputPickRef` / page-wide native panel
-    // origin intact across channel switches so late `change` events from the
-    // previous channel fail ownership validation while the new channel can
-    // compose and send text freely.
-    draftRevisionRef.current += 1;
-  }, [composerIdentity]);
-
-  // Register ephemeral DOM impulse handlers bound to this visit's RAII Scope.
+  // Bind this keyed conversation visit's single RAII Scope: disposing on unmount or
+  // channel switch aborts non-detached draft uploads, revokes preview object URLs,
+  // removes file-input listeners, and unregisters DOM impulse handlers automatically.
   const focusComposerTextareaRef = useRef<() => void>(() => {});
   useScopedLayoutEffect(
     "visit",
-    `composer-surface:${composerIdentity ?? "none"}`,
+    `composer:${composerIdentity ?? "none"}`,
     (scope) => {
+      visitScopeRef.current = scope;
+      uploadRegistryRef.current = createAttachmentUploadRegistry(scope);
+      const input = fileInputRef.current;
+      if (input) {
+        scope.listen(input, "cancel", () => {
+          pendingFileInputPickRef.current = null;
+          clearPendingAttachmentSource();
+        });
+      }
+      const previews = pendingPreviewsRef.current;
+      scope.defer(() => {
+        pendingFileInputPickRef.current = null;
+        previews.clear();
+        if (visitScopeRef.current === scope) {
+          visitScopeRef.current = null;
+          uploadRegistryRef.current = null;
+        }
+      });
       if (!draftAtom || !activeChannelKey) return;
       draftAtom.registerSurface(scope, activeChannelKey, {
         focus: () => {
@@ -887,12 +873,9 @@ export const Composer = memo(function Composer({
   async function beginAttachmentIntake(
     load: () => AttachmentDropCandidate[] | Promise<AttachmentDropCandidate[]>
   ): Promise<number> {
-    const origin: DraftPickOrigin = {
-      ownerId: composerOwnerId,
-      generation: uploadRegistryRef.current.generation(),
-      draftRevision: draftRevisionRef.current,
-      scope: channelIdRef.current,
-    };
+    const visitScope = visitScopeRef.current;
+    if (!visitScope?.alive) return 0;
+    const origin = currentDraftOrigin();
     intakeDepthRef.current += 1;
     setIntakeBusy(true);
     setAttachmentError(null);
@@ -903,20 +886,14 @@ export const Composer = memo(function Composer({
       intakeDepthRef.current -= 1;
       if (intakeDepthRef.current <= 0) {
         intakeDepthRef.current = 0;
-        if (mountedRef.current) setIntakeBusy(false);
+        if (visitScope.alive) setIntakeBusy(false);
       }
     };
     try {
       const candidates = await load();
       // If the reader switched conversations (including A→B→A), sent the draft,
       // or closed this composer while waiting for files, drop the stale pick cleanly.
-      if (!isDraftPickCurrent(origin, {
-        ownerId: composerOwnerId,
-        mounted: mountedRef.current,
-        generation: uploadRegistryRef.current.generation(),
-        draftRevision: draftRevisionRef.current,
-        scope: channelIdRef.current,
-      })) {
+      if (!visitScope.alive || !isPickLive(origin)) {
         loaded();
         return 0;
       }
@@ -929,13 +906,7 @@ export const Composer = memo(function Composer({
       // Drop and the file picker call this fire-and-forget, so a rejection here
       // would surface as an unhandled rejection and nothing else. Whatever rows
       // exist have already been failed by the stage that threw.
-      if (isDraftPickCurrent(origin, {
-        ownerId: composerOwnerId,
-        mounted: mountedRef.current,
-        generation: uploadRegistryRef.current.generation(),
-        draftRevision: draftRevisionRef.current,
-        scope: channelIdRef.current,
-      })) {
+      if (visitScope.alive && isPickLive(origin)) {
         setAttachmentError(userErrorMessage(error, "Couldn't attach the file"));
       }
       return 0;
@@ -1011,11 +982,10 @@ export const Composer = memo(function Composer({
     useOriginalMedia = false,
     replaces?: ChannelAttachment,
   ): Promise<void> {
-    const targetChannelKey = activeChannelKeyRef.current;
     const registry = uploadRegistryRef.current;
+    if (!registry) return;
     // Claimed before the first await, so a card removed meanwhile is already
     // dead when its task starts.
-    const generation = registry.generation();
     for (const entry of entries) {
       registry.begin(entry.id);
       uploadSourcesRef.current.set(entry.id, { entry, original: useOriginalMedia });
@@ -1028,7 +998,7 @@ export const Composer = memo(function Composer({
         return;
       }
       for (const entry of entries) {
-        registry.settle(entry.id);
+        registry?.settle(entry.id);
         updatePendingAttachment(entry.id, { status: "failed", error: message, progress: 0 });
       }
     }
@@ -1048,7 +1018,7 @@ export const Composer = memo(function Composer({
     const scope = spaceVisibilityScope(spaceId);
     const uploads = entries.map((entry) =>
       run(() => uploadAttachmentFile(entry, scope, uploadToken, useOriginalMedia, {
-        isLive: () => registry.isLive(entry.id, generation),
+        isLive: () => registry.isLive(entry.id),
         track: (request) => registry.trackRequest(entry.id, request),
         onState: (patch) => updatePendingAttachment(entry.id, patch),
       })).then(
@@ -1065,9 +1035,9 @@ export const Composer = memo(function Composer({
       const sent = sentUploadsRef.current.get(entry.id);
       // Checked here as well as inside the task: a card can be removed while an
       // upload that already finished waits its turn to commit.
-      if (!registry.isLive(entry.id, generation)) {
+      if (!registry.isLive(entry.id)) {
         if (result.ok && result.attachment?.url) URL.revokeObjectURL(result.attachment.url);
-        sent?.handover.reject(uploadCancelled());
+        sent?.upload.handover.reject(uploadCancelled());
         sentUploadsRef.current.delete(entry.id);
         clearPendingAttachment(entry.id);
         continue;
@@ -1077,9 +1047,9 @@ export const Composer = memo(function Composer({
         sentUploadsRef.current.delete(entry.id);
         registry.settle(entry.id);
         uploadSourcesRef.current.delete(entry.id);
-        if (!result.ok) sent.handover.reject(result.error);
-        else if (!result.attachment) sent.handover.reject(uploadCancelled());
-        else sent.handover.resolve(result.attachment);
+        if (!result.ok) sent.upload.handover.reject(result.error);
+        else if (!result.attachment) sent.upload.handover.reject(uploadCancelled());
+        else sent.upload.handover.resolve(result.attachment);
         continue;
       }
       if (!result.ok) {
@@ -1107,14 +1077,14 @@ export const Composer = memo(function Composer({
       };
       clearPendingAttachment(entry.id);
       // A picture in the draft names the file it was put in as; it is this attachment now.
-      recordPictureAlias(replaces?.id ?? entry.id, uploaded.id, targetChannelKey);
+      recordPictureAlias(replaces?.id ?? entry.id, uploaded.id, activeChannelKey);
       if (replaces) {
         updateDraftAttachments(
           (current) => current.map((attachment) => attachment.id === replaces.id ? uploaded : attachment),
-          targetChannelKey,
+          activeChannelKey,
         );
         if (replaces.url) URL.revokeObjectURL(replaces.url);
-      } else appendDraftAttachment(uploaded, targetChannelKey);
+      } else appendDraftAttachment(uploaded, activeChannelKey);
     }
   }
 
@@ -1133,11 +1103,11 @@ export const Composer = memo(function Composer({
   async function submitComposer() {
     // Enter reaches here without the Send button's gate: a file still being
     // read would otherwise be left behind while the text goes out.
-    if (!canSend || preparingSendRef.current) return;
+    const visitScope = visitScopeRef.current;
+    if (!canSend || preparingSendRef.current || !visitScope?.alive) return;
     preparingSendRef.current = true;
     setPreparingSend(true);
     setAttachmentError(null);
-    const sendScope = invocationScope;
     const sendChannelId = channel?.id;
     const sentDraft = activeInvocationDraft;
     const sentText = localDraft;
@@ -1167,8 +1137,8 @@ export const Composer = memo(function Composer({
       const invocationSelections = launchApplied.rewritten
         ? undefined
         : await invocationSelectionsEnvelope(body, selections, space?.id ?? channel?.spaceId ?? "");
-      if (invocationScopeRef.current !== sendScope) {
-        // The composer moved to another conversation, which ends its uploads.
+      if (!visitScope.alive) {
+        // The composer moved to another conversation or unmounted, which ends its uploads.
         pendingLaunch?.cancel();
         for (const upload of uploads) {
           sentUploadsRef.current.delete(upload.id);
@@ -1195,49 +1165,53 @@ export const Composer = memo(function Composer({
       handedOver = true;
       rememberInput({ userId, spaceId: historySpaceId }, sentDraft, sentText);
     } catch (error) {
-      setAttachmentError(userErrorMessage(error, "Couldn't prepare the message"));
+      if (visitScope.alive) setAttachmentError(userErrorMessage(error, "Couldn't prepare the message"));
     } finally {
       if (!handedOver) {
         takeBackUploads(uploads);
         pendingLaunch?.cancel();
       }
       preparingSendRef.current = false;
-      setPreparingSend(false);
+      if (visitScope.alive) setPreparingSend(false);
     }
   }
 
   /**
    * The files still uploading leave the composer with the message, which
    * shows them with their progress and is appended once they land
-   * (sent-upload.ts). Their runs carry on; the message can cancel them.
+   * (sent-upload.ts). Their runs and preview URLs move to a message-owned
+   * Scope so leaving the channel never cancels or revokes them.
    */
   function handOverUploads(): SentUpload[] {
     const registry = uploadRegistryRef.current;
     const spaceId = channel?.spaceId ?? space?.id;
-    if (!spaceId || !token) return [];
+    if (!registry || !spaceId || !token) return [];
     const scope = spaceVisibilityScope(spaceId);
     const uploadToken = token;
     const sent: SentUpload[] = [];
     for (const row of uploadingAttachments) {
       const source = uploadSourcesRef.current.get(row.id);
       if (!source || !registry.detach(row.id)) continue;
-      // The row's preview is the message's now; other files get a local copy to open meanwhile.
-      const previewUrl = pendingPreviewUrlsRef.current.get(row.id) ?? URL.createObjectURL(source.entry.file);
-      pendingPreviewUrlsRef.current.delete(row.id);
+      // Transfer preview URL ownership out of visitScope into a per-upload Scope.
+      const sentScope = createScope("task", `sent-upload:${row.id}`);
+      const existingPreview = pendingPreviewsRef.current.get(row.id);
+      pendingPreviewsRef.current.delete(row.id);
+      const previewHandle = existingPreview ? existingPreview.moveTo(sentScope) : sentScope.objectUrl(source.entry.file);
       const upload = createSentUpload({
         id: row.id,
         preview: {
           id: row.id, kind: row.kind, name: row.name, size: row.size,
           mimeType: source.entry.file.type || "application/octet-stream",
-          url: previewUrl,
+          url: previewHandle.url,
           localMediaBlob: source.entry.file,
         } as ComposerChannelAttachment,
         replacesId: row.replacesId,
         state: { status: row.status as SentUploadState["status"], progress: row.progress },
         cancelHandedOver: () => registry.cancel(row.id),
+        releasePreview: () => sentScope.dispose(),
         rerun: (hooks) => uploadAttachmentFile(source.entry, scope, uploadToken, source.original, hooks),
       });
-      sentUploadsRef.current.set(row.id, upload);
+      sentUploadsRef.current.set(row.id, { upload, previewHandle, sentScope });
       sent.push(upload);
     }
     return sent;
@@ -1245,34 +1219,45 @@ export const Composer = memo(function Composer({
 
   /** The send did not happen: the files come back to the composer as they now stand. */
   function takeBackUploads(sent: SentUpload[]) {
-    const targetChannelKey = activeChannelKeyRef.current;
+    const visitScope = visitScopeRef.current;
     const ids = new Set(sent.map((upload) => upload.id));
-    if (ids.size) setPendingAttachments((current) => current.filter((attachment) => !ids.has(attachment.id)));
+    if (ids.size && visitScope?.alive) {
+      setPendingAttachments((current) => current.filter((attachment) => !ids.has(attachment.id)));
+    }
     for (const upload of sent) {
       const state = upload.state();
+      const entry = sentUploadsRef.current.get(upload.id);
       if (state.status === "uploaded") {
+        sentUploadsRef.current.delete(upload.id);
         upload.release();
         void upload.result().then((attachment) => {
           if (upload.replacesId) {
             updateDraftAttachments(
               (current) => current.map((item) => item.id === upload.replacesId ? attachment : item),
-              targetChannelKey,
+              activeChannelKey,
             );
-          } else appendDraftAttachment(attachment, targetChannelKey);
+          } else appendDraftAttachment(attachment, activeChannelKey);
         });
         continue;
       }
-      const live = state.status !== "failed" && sentUploadsRef.current.has(upload.id);
+      const live = state.status !== "failed" && Boolean(entry);
       sentUploadsRef.current.delete(upload.id);
       if (!live && upload.replacesId) {
         // A quality change that failed leaves the draft attachment as it was.
         upload.release();
         continue;
       }
-      if (live) uploadRegistryRef.current.reattach(upload.id);
-      const previewUrl = upload.preview.kind === "image" ? upload.preview.url : undefined;
-      if (previewUrl) pendingPreviewUrlsRef.current.set(upload.id, previewUrl);
-      else upload.release();
+      if (live) uploadRegistryRef.current?.reattach(upload.id);
+      let previewUrl: string | undefined;
+      if (upload.preview.kind === "image" && entry && visitScope?.alive) {
+        entry.previewHandle.moveTo(visitScope);
+        pendingPreviewsRef.current.set(upload.id, entry.previewHandle);
+        entry.sentScope.dispose();
+        previewUrl = entry.previewHandle.url;
+      } else {
+        upload.release();
+      }
+      if (!visitScope?.alive) continue;
       setPendingAttachments((current) => [...current, {
         id: upload.id, kind: upload.preview.kind, name: upload.preview.name, size: upload.preview.size,
         previewUrl, replacesId: upload.replacesId,
@@ -1557,13 +1542,14 @@ export const Composer = memo(function Composer({
     const sent = sentUploadsRef.current.get(id);
     if (sent) {
       if (patch.status !== undefined || patch.progress !== undefined) {
-        sent.handover.update({
+        sent.upload.handover.update({
           ...(patch.status && patch.status !== "failed" ? { status: patch.status } : {}),
           ...(patch.progress !== undefined ? { progress: patch.progress } : {}),
         });
       }
       return;
     }
+    if (!visitScopeRef.current?.alive) return;
     setPendingAttachments((current) =>
       current.map((attachment) => (attachment.id === id ? { ...attachment, ...patch } : attachment))
     );
@@ -1572,25 +1558,26 @@ export const Composer = memo(function Composer({
   function removePendingAttachment(id: string) {
     // Tombstone rather than abort-only: at this moment the task may be queued or
     // compressing, with no request to abort and nothing else to stop it landing.
-    uploadRegistryRef.current.cancel(id);
+    uploadRegistryRef.current?.cancel(id);
     clearPendingAttachment(id);
   }
 
-  function pendingPreviewUrl(entry: AttachmentIntakeEntry<File>): string {
-    const url = URL.createObjectURL(entry.file);
-    pendingPreviewUrlsRef.current.set(entry.id, url);
-    return url;
+  function pendingPreviewUrl(entry: AttachmentIntakeEntry<File>): string | undefined {
+    const scope = visitScopeRef.current;
+    if (!scope?.alive) return undefined;
+    const managed = scope.objectUrl(entry.file);
+    pendingPreviewsRef.current.set(entry.id, managed);
+    return managed.url;
   }
 
   function clearPendingAttachment(id: string) {
-    const previewUrl = pendingPreviewUrlsRef.current.get(id);
-    if (previewUrl) {
-      pendingPreviewUrlsRef.current.delete(id);
-      URL.revokeObjectURL(previewUrl);
-    }
-    uploadRegistryRef.current.settle(id);
+    pendingPreviewsRef.current.get(id)?.revoke();
+    pendingPreviewsRef.current.delete(id);
+    uploadRegistryRef.current?.settle(id);
     uploadSourcesRef.current.delete(id);
-    setPendingAttachments((current) => current.filter((attachment) => attachment.id !== id));
+    if (visitScopeRef.current?.alive) {
+      setPendingAttachments((current) => current.filter((attachment) => attachment.id !== id));
+    }
   }
 
   // Drops are collected by the window-wide drop surface; the composer only says
@@ -1609,10 +1596,19 @@ export const Composer = memo(function Composer({
   function currentDraftOrigin(): DraftPickOrigin {
     return {
       ownerId: composerOwnerId,
-      generation: uploadRegistryRef.current.generation(),
       draftRevision: draftRevisionRef.current,
-      scope: channelIdRef.current,
+      scope: composerIdentity,
     };
+  }
+
+  function isPickLive(origin: DraftPickOrigin | null, requireOrigin = false): boolean {
+    return isDraftPickCurrent(origin, {
+      ownerId: composerOwnerId,
+      mounted: Boolean(visitScopeRef.current?.alive),
+      draftRevision: draftRevisionRef.current,
+      scope: composerIdentity,
+      requireOrigin,
+    });
   }
 
   function openComposerFileInput(source?: NativeAttachmentPickerSource) {
@@ -1624,17 +1620,7 @@ export const Composer = memo(function Composer({
         origin,
         deliver: (files, pickOrigin) => {
           const picked = files ? fileCandidates(files) : [];
-          if (
-            picked.length > 0 &&
-            isDraftPickCurrent(pickOrigin, {
-              ownerId: composerOwnerId,
-              mounted: mountedRef.current,
-              generation: uploadRegistryRef.current.generation(),
-              draftRevision: draftRevisionRef.current,
-              scope: channelIdRef.current,
-              requireOrigin: true,
-            })
-          ) {
+          if (picked.length > 0 && isPickLive(pickOrigin, true)) {
             void beginAttachmentIntake(() => picked);
           }
         },
@@ -1726,17 +1712,7 @@ export const Composer = memo(function Composer({
           clearPendingAttachmentSource();
           const picked = event.target.files ? fileCandidates(event.target.files) : [];
           event.target.value = "";
-          if (
-            picked.length > 0 &&
-            isDraftPickCurrent(pickOrigin, {
-              ownerId: composerOwnerId,
-              mounted: mountedRef.current,
-              generation: uploadRegistryRef.current.generation(),
-              draftRevision: draftRevisionRef.current,
-              scope: channelIdRef.current,
-              requireOrigin: Boolean(getDesktopBridge()?.nativeAttachmentOpenPanel),
-            })
-          ) {
+          if (picked.length > 0 && isPickLive(pickOrigin, Boolean(getDesktopBridge()?.nativeAttachmentOpenPanel))) {
             void beginAttachmentIntake(() => picked);
           }
         }}

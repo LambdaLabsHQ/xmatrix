@@ -95,3 +95,14 @@ test("cancelling ends the composer's run, and a late answer from it changes noth
   assert.deepEqual(cancelled, ["a"]);
   assert.equal(upload.state().status, "failed");
 });
+
+test("release invokes custom Scope preview cleanup when handed a ManagedObjectUrl", () => {
+  let released = 0;
+  const { upload } = sentUpload("a", {
+    releasePreview: () => {
+      released += 1;
+    },
+  });
+  upload.release();
+  assert.equal(released, 1);
+});

@@ -130,7 +130,7 @@ export function HumanAvatarPicker({
             openNativeAttachmentPanel({
               multiple: false,
               accept: HUMAN_AVATAR_ACCEPT,
-              origin: { ownerId, generation: 0, draftRevision: 0, scope: userId },
+              origin: { ownerId, draftRevision: 0, scope: userId },
               deliver: (files) => {
                 if (mountedRef.current) pick(files?.[0]);
               },

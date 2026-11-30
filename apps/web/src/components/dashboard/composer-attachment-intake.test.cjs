@@ -2,6 +2,7 @@ const assert = require("node:assert/strict");
 const test = require("node:test");
 require("./typescript-require.cjs").installTypeScriptRequire();
 
+const { createScope } = require("../../lib/lifecycle/scope.ts");
 const {
   boundedConcurrency,
   createAttachmentUploadRegistry,
@@ -87,27 +88,30 @@ test("an empty drop is a no-op rather than an error", () => {
 });
 
 test("a queued task cancelled before it starts never becomes live", () => {
-  const registry = createAttachmentUploadRegistry();
-  const generation = registry.generation();
+  const scope = createScope("visit", "test-queued");
+  const registry = createAttachmentUploadRegistry(scope);
   registry.begin("a");
 
   registry.cancel("a"); // still waiting behind the concurrency gate: no request exists
-  assert.equal(registry.isLive("a", generation), false);
+  assert.equal(registry.isLive("a"), false);
+  assert.equal(scope.liveResourceCount(), 0);
+  scope.dispose();
 });
 
 test("a task cancelled while compressing never becomes live", () => {
-  const registry = createAttachmentUploadRegistry();
-  const generation = registry.generation();
+  const scope = createScope("visit", "test-compress");
+  const registry = createAttachmentUploadRegistry(scope);
   registry.begin("a");
-  assert.equal(registry.isLive("a", generation), true, "compression has started");
+  assert.equal(registry.isLive("a"), true, "compression has started");
 
   registry.cancel("a"); // no XHR yet — compression is pure main-thread work
-  assert.equal(registry.isLive("a", generation), false);
+  assert.equal(registry.isLive("a"), false);
+  scope.dispose();
 });
 
 test("a finished upload waiting its turn to commit is still cancellable", () => {
-  const registry = createAttachmentUploadRegistry();
-  const generation = registry.generation();
+  const scope = createScope("visit", "test-commit-wait");
+  const registry = createAttachmentUploadRegistry(scope);
   const aborts = [];
   registry.begin("a");
   registry.trackRequest("a", { abort: () => aborts.push("a") });
@@ -115,31 +119,35 @@ test("a finished upload waiting its turn to commit is still cancellable", () => 
   // Upload done, waiting for an earlier file in the batch to commit first.
   registry.cancel("a");
 
-  assert.equal(registry.isLive("a", generation), false, "a removed card must not land in the draft");
+  assert.equal(registry.isLive("a"), false, "a removed card must not land in the draft");
   assert.deepEqual(aborts, ["a"]);
+  scope.dispose();
 });
 
-test("leaving and returning to a channel cannot revive the first visit's uploads", () => {
-  const registry = createAttachmentUploadRegistry();
-  const generationInA = registry.generation();
-  registry.begin("a");
+test("leaving and returning to a channel (A->B->A) disposes the first visit Scope and cannot revive its uploads", () => {
+  const baseScopes = createScope.activeScopeCount();
+  const baseResources = createScope.activeResourceCount();
+  const visitA1 = createScope("visit", "ch-a-1");
+  const regA1 = createAttachmentUploadRegistry(visitA1);
+  regA1.begin("a");
 
-  registry.cancelAll(); // A → B
-  registry.cancelAll(); // B → A
+  visitA1.dispose(); // A → B
+  const visitA2 = createScope("visit", "ch-a-2");
+  const regA2 = createAttachmentUploadRegistry(visitA2); // B → A
 
-  assert.equal(
-    registry.isLive("a", generationInA),
-    false,
-    "comparing channel ids alone would let the old upload pass again on the way back"
-  );
+  assert.equal(regA1.isLive("a"), false, "disposing visit A1 kills its uploads permanently");
+  assert.equal(regA1.begin("late"), false, "dead visit Scope refuses new uploads");
 
-  const generationInSecondA = registry.generation();
-  registry.begin("b");
-  assert.equal(registry.isLive("b", generationInSecondA), true, "work started after the return is live");
+  assert.equal(regA2.begin("b"), true);
+  assert.equal(regA2.isLive("b"), true, "work started after the return is live");
+  visitA2.dispose();
+  assert.equal(createScope.activeScopeCount(), baseScopes);
+  assert.equal(createScope.activeResourceCount(), baseResources);
 });
 
 test("a request handed to a dead task is refused, not merely aborted", () => {
-  const registry = createAttachmentUploadRegistry();
+  const scope = createScope("visit", "test-refuse");
+  const registry = createAttachmentUploadRegistry(scope);
   const aborts = [];
   registry.begin("a");
   registry.cancel("a");
@@ -152,60 +160,78 @@ test("a request handed to a dead task is refused, not merely aborted", () => {
     "an unsent request ignores abort(), so the caller has to be told not to send it"
   );
   assert.deepEqual(aborts, ["late"]);
+  scope.dispose();
 });
 
 test("a live task accepts its request", () => {
-  const registry = createAttachmentUploadRegistry();
+  const scope = createScope("visit", "test-accept");
+  const registry = createAttachmentUploadRegistry(scope);
   registry.begin("a");
   assert.equal(registry.trackRequest("a", { abort: () => {} }), true);
+  scope.dispose();
 });
 
-test("leaving a channel aborts everything in flight", () => {
-  const registry = createAttachmentUploadRegistry();
+test("disposing the visit Scope aborts everything in flight with zero leaked resources", () => {
+  const baseResources = createScope.activeResourceCount();
+  const scope = createScope("visit", "test-dispose");
+  const registry = createAttachmentUploadRegistry(scope);
   const aborts = [];
   registry.begin("a");
   registry.begin("b");
   registry.trackRequest("a", { abort: () => aborts.push("a") });
   registry.trackRequest("b", { abort: () => aborts.push("b") });
 
-  registry.cancelAll();
+  scope.dispose();
   assert.deepEqual(aborts.sort(), ["a", "b"]);
+  assert.equal(createScope.activeResourceCount(), baseResources);
 });
 
-test("a task sent with its message outlives leaving the channel until it is cancelled", () => {
-  const registry = createAttachmentUploadRegistry();
-  const generation = registry.generation();
+test("a task sent with its message outlives visit Scope disposal until cancelled, and reattaching to a dead Scope cancels it", () => {
+  const scope = createScope("visit", "test-detach");
+  const registry = createAttachmentUploadRegistry(scope);
   const aborts = [];
   registry.begin("sent");
   registry.begin("draft");
+  registry.begin("takeback");
   registry.trackRequest("sent", { abort: () => aborts.push("sent") });
   registry.trackRequest("draft", { abort: () => aborts.push("draft") });
+  registry.trackRequest("takeback", { abort: () => aborts.push("takeback") });
   assert.equal(registry.detach("sent"), true);
+  assert.equal(registry.detach("takeback"), true);
 
-  registry.cancelAll();
+  scope.dispose();
   assert.deepEqual(aborts, ["draft"]);
-  assert.equal(registry.isLive("sent", generation), true, "the message still waits for it");
-  assert.equal(registry.isLive("draft", generation), false);
+  assert.equal(registry.isLive("sent"), true, "the message still waits for it");
+  assert.equal(registry.isLive("draft"), false);
+
+  // Reattaching into an already-disposed visit Scope cancels immediately.
+  assert.equal(registry.reattach("takeback"), false);
+  assert.deepEqual(aborts, ["draft", "takeback"]);
 
   registry.cancel("sent");
-  assert.deepEqual(aborts, ["draft", "sent"]);
-  assert.equal(registry.isLive("sent", generation), false);
+  assert.deepEqual(aborts, ["draft", "takeback", "sent"]);
+  assert.equal(registry.isLive("sent"), false);
 });
 
 test("only a live task can be handed to a message", () => {
-  const registry = createAttachmentUploadRegistry();
+  const scope = createScope("visit", "test-detach-dead");
+  const registry = createAttachmentUploadRegistry(scope);
   registry.begin("a");
   registry.cancel("a");
   assert.equal(registry.detach("a"), false);
   assert.equal(registry.detach("never-started"), false);
+  scope.dispose();
 });
 
-test("a settled task is no longer live", () => {
-  const registry = createAttachmentUploadRegistry();
-  const generation = registry.generation();
+test("a settled task is no longer live and releases its Scope disposer", () => {
+  const scope = createScope("visit", "test-settle");
+  const registry = createAttachmentUploadRegistry(scope);
   registry.begin("a");
+  assert.equal(scope.liveResourceCount(), 1);
   registry.settle("a");
-  assert.equal(registry.isLive("a", generation), false, "a committed row must not be committed twice");
+  assert.equal(registry.isLive("a"), false, "a committed row must not be committed twice");
+  assert.equal(scope.liveResourceCount(), 0);
+  scope.dispose();
 });
 
 test("bounded concurrency overlaps uploads but never exceeds the limit", async () => {

@@ -35,24 +35,22 @@ test("clearPendingAttachmentSource resets any armed source record", () => {
   assert.equal(globalThis.window.__xmatrixPendingAttachmentSource, null);
 });
 
-test("draft pick ownership rejects A->B, A->B->A, same-channel sends, wrong owner, and unmounted drafts", () => {
-  const origin = { ownerId: "c1", generation: 3, draftRevision: 1, scope: "channel-a" };
-  assert.equal(isDraftPickCurrent(origin, { ownerId: "c1", mounted: true, generation: 3, draftRevision: 1, scope: "channel-a" }), true);
-  // Different composer instance.
-  assert.equal(isDraftPickCurrent(origin, { ownerId: "c2", mounted: true, generation: 3, draftRevision: 1, scope: "channel-a" }), false);
-  // Switched to channel B (scope changed + generation bumped).
-  assert.equal(isDraftPickCurrent(origin, { ownerId: "c1", mounted: true, generation: 4, draftRevision: 1, scope: "channel-b" }), false);
-  // Switched A -> B -> A (same scope, generation bumped).
-  assert.equal(isDraftPickCurrent(origin, { ownerId: "c1", mounted: true, generation: 5, draftRevision: 1, scope: "channel-a" }), false);
+test("draft pick ownership rejects A->B, A->B->A (new ownerId), same-channel sends, wrong owner, and unmounted drafts", () => {
+  const origin = { ownerId: "c1", draftRevision: 1, scope: "channel-a" };
+  assert.equal(isDraftPickCurrent(origin, { ownerId: "c1", mounted: true, draftRevision: 1, scope: "channel-a" }), true);
+  // Different composer visit / instance (including A -> B -> A remount with new ownerId).
+  assert.equal(isDraftPickCurrent(origin, { ownerId: "c2", mounted: true, draftRevision: 1, scope: "channel-a" }), false);
+  // Switched to channel B.
+  assert.equal(isDraftPickCurrent(origin, { ownerId: "c1", mounted: true, draftRevision: 1, scope: "channel-b" }), false);
   // Draft sent in the same channel while iCloud media was still downloading.
-  assert.equal(isDraftPickCurrent(origin, { ownerId: "c1", mounted: true, generation: 3, draftRevision: 2, scope: "channel-a" }), false);
-  // Composer/thread closed.
-  assert.equal(isDraftPickCurrent(origin, { ownerId: "c1", mounted: false, generation: 3, draftRevision: 1, scope: "channel-a" }), false);
+  assert.equal(isDraftPickCurrent(origin, { ownerId: "c1", mounted: true, draftRevision: 2, scope: "channel-a" }), false);
+  // Composer/thread closed or unmounted.
+  assert.equal(isDraftPickCurrent(origin, { ownerId: "c1", mounted: false, draftRevision: 1, scope: "channel-a" }), false);
   // Direct drop/setInputFiles with no pending click origin stays allowed when not required,
   // while native open-panel mode rejects any orphan change missing an origin.
-  assert.equal(isDraftPickCurrent(null, { ownerId: "c1", mounted: true, generation: 3, draftRevision: 1, scope: "channel-a" }), true);
-  assert.equal(isDraftPickCurrent(null, { ownerId: "c1", mounted: true, generation: 3, draftRevision: 1, scope: "channel-a", requireOrigin: true }), false);
-  assert.equal(isDraftPickCurrent(null, { ownerId: "c1", mounted: false, generation: 3, draftRevision: 1, scope: "channel-a" }), false);
+  assert.equal(isDraftPickCurrent(null, { ownerId: "c1", mounted: true, draftRevision: 1, scope: "channel-a" }), true);
+  assert.equal(isDraftPickCurrent(null, { ownerId: "c1", mounted: true, draftRevision: 1, scope: "channel-a", requireOrigin: true }), false);
+  assert.equal(isDraftPickCurrent(null, { ownerId: "c1", mounted: false, draftRevision: 1, scope: "channel-a" }), false);
 });
 
 test("page-wide native attachment panel serializes across composers and settles even after the opener unmounts", () => {
@@ -101,8 +99,8 @@ test("page-wide native attachment panel serializes across composers and settles 
   });
 
   const delivered = [];
-  const firstOrigin = { ownerId: "new-conv", generation: 0, draftRevision: 0, scope: "new-conversation" };
-  const secondOrigin = { ownerId: "channel-comp", generation: 0, draftRevision: 0, scope: "channel-b" };
+  const firstOrigin = { ownerId: "new-conv", draftRevision: 0, scope: "new-conversation" };
+  const secondOrigin = { ownerId: "channel-comp", draftRevision: 0, scope: "channel-b" };
 
   assert.equal(
     openNativeAttachmentPanel({
