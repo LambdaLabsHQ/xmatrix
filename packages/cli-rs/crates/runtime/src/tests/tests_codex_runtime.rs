@@ -2464,6 +2464,130 @@ async fn acp_turn_joins_a_mid_turn_prompt_instead_of_ending() {
     .expect("a steered ACP turn should not hang");
 }
 
+/// Drives one mid-turn `LocalCommand` goal steer against the Antigravity ACP
+/// fixture whose `available_commands_update` arrives after `session/new`.
+async fn run_acp_mid_turn_goal_steer_fixture(
+    goal_body: &str,
+) -> (
+    crate::CodexTurnResult,
+    Option<protocol::AgentGoalStatus>,
+    VecDeque<xmatrix_cli_core::agent_instance_connection::AgentInstanceConnectionEvent>,
+) {
+    require_node_fixture_runtime();
+    let cwd = env!("CARGO_MANIFEST_DIR");
+    let mut session = spawn_generic_acp_fixture("acp-steer-goal", "antigravity").await;
+    let presentation = session
+        .initialize(Some(cwd), None, false, None)
+        .await
+        .expect("initialize ACP steer-goal fixture");
+    assert!(
+        session.goal_profile().is_some(),
+        "open_session must observe post-session/new available_commands_update"
+    );
+    assert!(
+        session.goal_capabilities().iter().any(|cap| cap == "goal.set"),
+        "goal.set must be advertised right after open_session"
+    );
+    assert!(
+        presentation
+            .commands
+            .as_deref()
+            .unwrap_or_default()
+            .iter()
+            .any(|cmd| cmd.token == "/goal"),
+        "initial presentation snapshot must include /goal"
+    );
+    let agent = test_serialized_agent("antigravity-fixture");
+    let runtime_state = AgentRuntimeStateTracker::for_current_run("antigravity_acp");
+    let (event_tx, mut event_rx) = tokio::sync::mpsc::unbounded_channel();
+    let mut pending_events = VecDeque::new();
+    let mut materialized_images = Vec::new();
+    let body = goal_body.to_string();
+    let emitter = tokio::spawn(async move {
+        tokio::time::sleep(Duration::from_millis(120)).await;
+        let _ = event_tx.send(
+            xmatrix_cli_core::agent_instance_connection::AgentInstanceConnectionEvent::LocalCommand {
+                body,
+            },
+        );
+    });
+    let turn = crate::submit_acp_turn_interruptible(
+        &mut session,
+        &mut event_rx,
+        &mut pending_events,
+        "work on it",
+        vec![crate::acp_text_block("work on it")],
+        None,
+        None,
+        true,
+        &agent,
+        None,
+        Some("channel-1"),
+        &runtime_state,
+        None,
+        &mut materialized_images,
+    )
+    .await
+    .expect("steered ACP goal turn");
+    emitter.await.expect("emitter finished");
+    let current_goal = session.current_goal.clone();
+    session.shutdown().await;
+    (turn, current_goal, pending_events)
+}
+
+#[tokio::test]
+async fn acp_open_session_observes_post_open_commands_and_steers_local_goal_mid_turn() {
+    tokio::time::timeout(Duration::from_secs(10), async {
+        let (turn, current_goal, pending_events) =
+            run_acp_mid_turn_goal_steer_fixture("/goal ship beta.81 and verify live").await;
+        assert!(!turn.failed, "{:?}", turn.failure_detail);
+        assert!(
+            pending_events.is_empty(),
+            "LocalCommand must be steered mid-turn instead of parked in pending_events"
+        );
+        assert_eq!(
+            turn.local_output,
+            "working;joined:/goal ship beta.81 and verify live"
+        );
+        let goal = turn.goal.expect("steered goal must survive into turn result");
+        assert_eq!(goal.active, Some(true));
+        assert_eq!(goal.status.as_deref(), Some("active"));
+        assert_eq!(
+            goal.objective.as_deref(),
+            Some("ship beta.81 and verify live")
+        );
+        assert_eq!(
+            current_goal.as_ref().and_then(|g| g.objective.as_deref()),
+            Some("ship beta.81 and verify live")
+        );
+    })
+    .await
+    .expect("mid-turn ACP goal steer test should not hang");
+}
+
+#[tokio::test]
+async fn acp_mid_turn_steered_goal_observes_sentinel_completion() {
+    tokio::time::timeout(Duration::from_secs(10), async {
+        let (turn, current_goal, pending_events) =
+            run_acp_mid_turn_goal_steer_fixture("/goal FINISH_NOW verify end to end").await;
+        assert!(!turn.failed, "{:?}", turn.failure_detail);
+        assert!(pending_events.is_empty());
+        let goal = turn.goal.expect("completed goal in turn result");
+        assert_eq!(goal.active, Some(false));
+        assert_eq!(goal.status.as_deref(), Some("complete"));
+        assert_eq!(
+            goal.objective.as_deref(),
+            Some("FINISH_NOW verify end to end")
+        );
+        assert_eq!(
+            current_goal.as_ref().and_then(|g| g.status.as_deref()),
+            Some("complete")
+        );
+    })
+    .await
+    .expect("mid-turn ACP goal completion test should not hang");
+}
+
 /// An ACP agent that is not known to join mid-turn prompts is interrupted as
 /// before: steering declines.
 #[tokio::test]
