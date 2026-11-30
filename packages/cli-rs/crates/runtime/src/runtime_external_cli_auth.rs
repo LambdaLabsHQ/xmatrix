@@ -1121,12 +1121,7 @@ async fn run_acp_app_external(config: AcpVendorConfig, run: ExternalRun<'_>) -> 
     let trusted_rules = config
         .trusted_rules
         .and_then(|channel| acp_trusted_rules_for(auto_join_channel_id.as_deref(), channel));
-    // Seed monthly credit quota from the vendor billing hook so the channel
-    // Agents panel can show remaining allowance (1mo). Turn token usage alone
-    // rarely includes subscription windows. It is read beside the session's
-    // start, never ahead of it, and reaches the first full presence below.
-    // Generic ACP vendors have no quota hook and simply skip this.
-    let (seed_usage, started) = tokio::join!(config.read_quota_usage(false, None), async {
+    let (mut app, initial_presentation) = async {
         let mut app = AcpSession::spawn(cmd, cmd_args, cwd, config.clone()).await?;
         let presentation = app
             .initialize(
@@ -1137,9 +1132,9 @@ async fn run_acp_app_external(config: AcpVendorConfig, run: ExternalRun<'_>) -> 
             )
             .await?;
         error::Result::Ok((app, presentation))
-    });
-    let (mut app, initial_presentation) = started?;
-    let mut latest_usage = seed_usage;
+    }
+    .await?;
+    let mut latest_usage = None;
     // Keep bootstrap/history in ordinary user content even when the vendor
     // accepted separate trusted rules. History must never become system text.
     latest_goal = app.loaded_goal.take().or(latest_goal);
@@ -1189,17 +1184,13 @@ async fn run_acp_app_external(config: AcpVendorConfig, run: ExternalRun<'_>) -> 
     }
     write_current_run_model(latest_model.as_deref());
     write_current_run_effort(latest_effort.as_deref());
-    // The seed above ran before the session had a model. Now that it does,
-    // read the account that model draws on (a cache hit for single-account
-    // vendors).
-    if latest_model.is_some() {
-        latest_usage = merge_llm_usage(
-            latest_usage,
-            config
-                .read_quota_usage(false, latest_model.as_deref())
-                .await,
-        );
-    }
+    // Seed the subscription quota from the vendor billing hook so the
+    // channel Agents panel can show remaining allowance (1mo); turn token
+    // usage alone rarely includes subscription windows. The hook can take
+    // seconds (Antigravity runs `agy -p /usage`, ~5s), so it runs beside the
+    // Run instead of ahead of its first turn, and the run loop folds it in
+    // when it lands. Generic ACP vendors have no quota hook and skip this.
+    let seed_usage = config.spawn_quota_usage(latest_model.clone());
     {
         let mut presentation = app.presentation_snapshot(&skill_overlay);
         presentation.usage = latest_usage.clone();
@@ -1236,6 +1227,8 @@ async fn run_acp_app_external(config: AcpVendorConfig, run: ExternalRun<'_>) -> 
         available_models,
         latest_goal,
         latest_usage,
+        seed_usage,
+        landed_seed_usage: None,
         last_channel_id: auto_join_channel_id.clone(),
         pending_bg_message: None,
         reactive_wakeup: None,
@@ -1392,6 +1385,7 @@ async fn run_acp_app_external(config: AcpVendorConfig, run: ExternalRun<'_>) -> 
                     payload.push_str(&format!("\n\n{instruction}"));
                     content_blocks.push(acp_text_block(&instruction));
                 }
+                run.fold_finished_seed_usage();
                 send_presence(&relay, Some("busy"), run.presence());
                 write_current_run_status("turn_running", false, Some(&primary_message_id));
                 if let Some(command) = goal_command.as_ref() {
@@ -1539,6 +1533,10 @@ struct AcpRun<'a> {
     available_models: Vec<protocol::AgentModelInfo>,
     latest_goal: Option<protocol::AgentGoalStatus>,
     latest_usage: Option<protocol::LlmUsage>,
+    /// The startup quota read, still running beside the Run.
+    seed_usage: Option<tokio::task::JoinHandle<Option<protocol::LlmUsage>>>,
+    /// The startup quota read once it landed, until the run loop folds it in.
+    landed_seed_usage: Option<Option<protocol::LlmUsage>>,
     last_channel_id: Option<String>,
     pending_bg_message: Option<Option<Value>>,
     reactive_wakeup: Option<AcpReactiveWakeup>,
@@ -1572,6 +1570,27 @@ impl AcpRun<'_> {
         PresencePatch::presentation(self.presentation())
             .goal(self.latest_goal.clone())
             .runtime_state(Some(self.runtime_state.snapshot()))
+    }
+
+    /// Fold the startup quota read in under whatever turns have reported
+    /// since (they are newer), and show it.
+    fn fold_seed_usage(&mut self, seed: Option<protocol::LlmUsage>) {
+        if seed.is_none() {
+            return;
+        }
+        self.latest_usage = merge_llm_usage(seed, self.latest_usage.take());
+        send_presence(self.relay, None, PresencePatch::usage(self.latest_usage.clone()));
+    }
+
+    /// A startup quota read that already landed (for example during the
+    /// first turn, while the run loop was not polling it).
+    fn fold_finished_seed_usage(&mut self) {
+        if self.seed_usage.as_ref().is_some_and(|seed| seed.is_finished())
+            && let Some(usage) =
+                futures_util::FutureExt::now_or_never(landed_quota_usage(&mut self.seed_usage))
+        {
+            self.fold_seed_usage(usage);
+        }
     }
 
     async fn restart(&mut self) -> error::Result<()> {
@@ -1609,6 +1628,7 @@ impl AcpRun<'_> {
                 guard.finish_as(outcome);
             }
         };
+        self.fold_finished_seed_usage();
         let mut cancelled = false;
         match turn {
             Ok(turn) => {
@@ -1763,7 +1783,9 @@ impl ChannelControlledRuntime for AcpRun<'_> {
 
     async fn next_background_ready(&mut self) -> bool {
         if !self.should_poll_background() {
-            return std::future::pending().await;
+            let usage = landed_quota_usage(&mut self.seed_usage).await;
+            self.landed_seed_usage = Some(usage);
+            return true;
         }
         if self.pending_bg_message.is_some() {
             return true;
@@ -1782,6 +1804,10 @@ impl ChannelControlledRuntime for AcpRun<'_> {
                 }
                 () = tokio::time::sleep_until(at.into()) => true,
                 () = questions.changed(), if has_parked_questions => true,
+                usage = landed_quota_usage(&mut self.seed_usage) => {
+                    self.landed_seed_usage = Some(usage);
+                    true
+                }
             },
             None => tokio::select! {
                 msg = self.app.next_message() => {
@@ -1789,11 +1815,18 @@ impl ChannelControlledRuntime for AcpRun<'_> {
                     true
                 }
                 () = questions.changed(), if has_parked_questions => true,
+                usage = landed_quota_usage(&mut self.seed_usage) => {
+                    self.landed_seed_usage = Some(usage);
+                    true
+                }
             },
         }
     }
 
     async fn handle_background_ready(&mut self) {
+        if let Some(seed) = self.landed_seed_usage.take() {
+            self.fold_seed_usage(seed);
+        }
         if let Some(maybe_msg) = self.pending_bg_message.take() {
             match maybe_msg {
                 Some(message) => self.handle_background_acp_message(message).await,
@@ -2600,6 +2633,20 @@ async fn write_acp_message(write: &AppServerWrite, value: &Value) -> error::Resu
 /// Quota hook: `force` bypasses the reader cache; the model is the session's
 /// current `provider/model` id when known, so a multi-provider harness reads
 /// the account that model actually draws on.
+/// Wait for the startup quota read in `slot` and clear it; pending forever
+/// when there is none. Cancellation safe: the read stays in `slot` until it
+/// has landed.
+async fn landed_quota_usage(
+    slot: &mut Option<tokio::task::JoinHandle<Option<protocol::LlmUsage>>>,
+) -> Option<protocol::LlmUsage> {
+    let Some(seed) = slot.as_mut() else {
+        return std::future::pending().await;
+    };
+    let usage = seed.await.ok().flatten();
+    *slot = None;
+    usage
+}
+
 type AcpQuotaHook = fn(
     bool,
     Option<String>,
@@ -2695,6 +2742,23 @@ impl AcpVendorConfig {
             Some(hook) => hook(force, model.map(str::to_string)).await,
             None => None,
         }
+    }
+
+    /// Start the unforced quota read a Run begins with, then the account
+    /// `model` draws on (a cache hit for single-account vendors), off the
+    /// startup path. None when the vendor has no quota hook.
+    fn spawn_quota_usage(
+        &self,
+        model: Option<String>,
+    ) -> Option<tokio::task::JoinHandle<Option<protocol::LlmUsage>>> {
+        let hook = self.quota_usage?;
+        Some(tokio::spawn(async move {
+            let seed = hook(false, None).await;
+            match model {
+                Some(model) => merge_llm_usage(seed, hook(false, Some(model)).await),
+                None => seed,
+            }
+        }))
     }
 
     fn grok() -> Self {
