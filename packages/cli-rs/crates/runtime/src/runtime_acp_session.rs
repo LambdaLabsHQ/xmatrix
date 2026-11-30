@@ -783,6 +783,10 @@ impl AcpSession {
         let mut daemon_tool_ids: HashSet<String> = HashSet::new();
         let mut parked_question_keys: Vec<String> = Vec::new();
         let mut last_event_at = Instant::now();
+        // When the agent last said anything; unlike `last_event_at`, a wait
+        // that extends the turn deadline does not move it.
+        let mut quiet_since = (last_event_at, unix_millis_now());
+        let mut next_subagent_poll = last_event_at;
         loop {
             prune_answered_acp_question_waits(
                 &self.questions,
@@ -790,12 +794,37 @@ impl AcpSession {
                 &mut tool_waits,
             );
             let now = Instant::now();
-            report_runtime_waiting(trace_relay, runtime_state, tool_waits.waiting(now));
+            // Antigravity spawns subagents with a tool call it completes at
+            // once, then can keep the turn open, silent, until they report.
+            // Once the turn has been quiet a while, read their state so that
+            // silence reports as a wait on them rather than as no progress.
+            let quiet_long =
+                now.saturating_duration_since(quiet_since.0) >= self.tool_wait_threshold;
+            if self.config.supports_background_tasks && quiet_long && now >= next_subagent_poll {
+                self.refresh_active_subagents();
+                next_subagent_poll = now + self.subagent_poll_interval;
+            }
+            let subagent_wait = (quiet_long && self.has_active_subagents())
+                .then(|| {
+                    crate::runtime_waiting::background_wait(self.active_subagents, &[], quiet_since.1)
+                })
+                .flatten();
+            report_runtime_waiting(
+                trace_relay,
+                runtime_state,
+                tool_waits.waiting(now).or(subagent_wait),
+            );
             let turn_deadline = last_event_at + turn_timeout;
-            let wake_at = match tool_waits.deadline(now) {
-                Some(wait_deadline) if wait_deadline < turn_deadline => wait_deadline,
-                _ => turn_deadline,
-            };
+            let subagent_check = self
+                .config
+                .supports_background_tasks
+                .then(|| next_subagent_poll.max(quiet_since.0 + self.tool_wait_threshold));
+            let wake_at = [tool_waits.deadline(now), subagent_check]
+                .into_iter()
+                .flatten()
+                .filter(|deadline| *deadline < turn_deadline)
+                .min()
+                .unwrap_or(turn_deadline);
             let questions = self.questions.clone();
             let next = tokio::select! {
                 result = tokio::time::timeout_at(wake_at.into(), self.next_message()) => Some(result),
@@ -807,6 +836,7 @@ impl AcpSession {
             let message = match result {
                 Ok(Some(message)) => {
                     last_event_at = Instant::now();
+                    quiet_since = (last_event_at, unix_millis_now());
                     message
                 }
                 Ok(None) => {
@@ -831,8 +861,9 @@ impl AcpSession {
                     // Woke up solely because the oldest open tool call crossed the wait threshold.
                     continue;
                 }
-                // The agent is silent because it waits on its person.
-                Err(_) if self.questions.any() => {
+                // The agent is silent because it waits on its person, or on
+                // subagents still working for this turn.
+                Err(_) if self.questions.any() || self.has_active_subagents() => {
                     last_event_at = Instant::now();
                     continue;
                 }

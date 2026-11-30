@@ -186,7 +186,10 @@ interface AgentRuntimeWaiting {
 - **`background`**: the turn ended while background tasks it started are
   still running (the same count the daemon reads for idle sleep,
   `docs/instance-sleep.md` §2). It ends when the last task finishes or the
-  next turn starts.
+  next turn starts. Antigravity can also hold a turn open, silent, while
+  subagents it spawned work; once that turn has been quiet for 15 seconds its
+  live subagents are reported as a `background` wait (with their count), so
+  the silence is not read as a stall, and the turn timeout waits for them.
 - **`label`** is what the harness itself says about the call, unchanged: the
   description the model gave it, else its command, URL, query or tool name;
   for background tasks, their count. At most 160 characters, one line.
