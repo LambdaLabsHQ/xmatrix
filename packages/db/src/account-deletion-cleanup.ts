@@ -9,6 +9,7 @@ const PRIVATE_ROWS = [
   ["data.user_space_channel_view_preferences", "user_id"],
   ["data.machine_resource_samples", "owner_user_id"],
   ["data.machine_resource_hourly", "owner_user_id"],
+  ["data.machine_turn_timings", "owner_user_id"],
   ["data.machine_daemon_commands", "owner_user_id"],
   ["data.machine_daemon_activations", "daemon_id"],
   ["data.machine_daemons", "owner_user_id"],

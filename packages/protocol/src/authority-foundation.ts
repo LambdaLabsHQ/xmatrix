@@ -444,6 +444,7 @@ export const HUB_ROUTES = {
   support_handoff_replies: (spaceId: string, grantId: string) =>
     `/api/spaces/${encodeURIComponent(spaceId)}/support-handoffs/${encodeURIComponent(grantId)}/replies`,
   observable_client_metrics: "/api/observable/client-metrics",
+  agent_run_turn_timing: "/api/agent-runs/turn-timing",
   observable_onboarding_step: "/api/observable/onboarding-step",
   observable_startup_timing: "/api/observable/startup-timing",
   observable_desktop_daemon_failure: "/api/observable/desktop-daemon-failure",
