@@ -165,10 +165,12 @@ export interface RegistrationLaunchCandidate {
    * end, and has answered none since (machineUnansweredAtSql); routing ranks
    * every environment on it last. */
   machineUnansweredAt?: string;
-  /** The harness's median time from a connected Run to its first reply,
-   * across every launch in the last RESPONSE_LATENCY_WINDOW_DAYS; absent with
-   * fewer than RESPONSE_LATENCY_MIN_SAMPLES. Routing prefers the faster. */
-  responseLatencyMs?: number;
+  /** This machine's median time to bring this harness from a durable launch
+   * command to a connected Run, over its latest STARTUP_LATENCY_SAMPLES
+   * launches in the last STARTUP_LATENCY_WINDOW_DAYS; absent with fewer than
+   * STARTUP_LATENCY_MIN_SAMPLES. Routing compares it only with other machines
+   * running the same harness. */
+  startupLatencyMs?: number;
   /** Daemon inventory reports this harness is not installed on the machine. */
   uninstalled?: boolean;
   /** Daemon inventory or a recent unrecovered runtime refusal shows this harness signed out. */
@@ -197,9 +199,10 @@ export type RegistrationModelFacts = Pick<RegistrationLaunchCandidate, "models" 
   observations?: { quota?: Pick<NonNullable<RegistrationLaunchCandidate["observations"]>["quota"], "usage"> };
 };
 
-/** The window and the least sample a harness's measured reply latency needs. */
-export const RESPONSE_LATENCY_WINDOW_DAYS = 30;
-export const RESPONSE_LATENCY_MIN_SAMPLES = 20;
+/** The window, the most launches read and the least a machine's measured startup latency needs. */
+export const STARTUP_LATENCY_WINDOW_DAYS = 30;
+export const STARTUP_LATENCY_SAMPLES = 200;
+export const STARTUP_LATENCY_MIN_SAMPLES = 10;
 
 /** A daemon that disconnected this recently, while no daemon of its Machine is
  * online, is taken to be restarting — a self-update, a dropped connection — and
@@ -1472,17 +1475,21 @@ export class PostgresRegistrationLaunchRepository extends RegistrationPreparatio
                 AND r.space_id=$2 AND r.owner_user_id=requested.owner AND r.machine_id=requested.machine AND r.harness=requested.harness
               ORDER BY launch.connected_at DESC LIMIT ${SILENT_SUMMONS}) recent) silent ON TRUE`,
         values: [JSON.stringify(candidateTuples), this.placement.spaceId, [...RUN_PHASES_BEFORE_READY]], maxRows: 100 }),
-      // How long each harness takes to answer is the harness's own, measured
-      // over every launch: a new Space has none of its own to go on.
-      modelReads.query({ name: "registration_launch_response_latency_v2", text: `SELECT
-            spawn_payload_json->'registration'->'key'->>'harness' AS harness,
-            percentile_cont(0.5) WITHIN GROUP (ORDER BY extract(epoch FROM first_reply_at-connected_at)*1000) AS p50_ms
-          FROM data.agent_launches
-          WHERE first_reply_at IS NOT NULL AND connected_at IS NOT NULL
-            AND created_at>=statement_timestamp()-interval '${RESPONSE_LATENCY_WINDOW_DAYS} days' AND first_reply_at>=connected_at
-            AND spawn_payload_json->'registration'->'key'->>'harness'=ANY($1::text[])
-          GROUP BY 1 HAVING count(*)>=${RESPONSE_LATENCY_MIN_SAMPLES}`,
-          values: [[...new Set(candidates.map(candidate => candidate.key.harness))]], maxRows: 100 }),
+      // How long a machine takes to start a harness is that machine's own, in
+      // whichever Space it ran: the clock starts once the command is durable,
+      // so it reads the daemon, the spawn and the connection, not Jev.
+      modelReads.query({ name: "registration_launch_startup_latency_v1", text: `SELECT req.owner,req.machine,req.harness,startup.p50_ms
+          FROM jsonb_to_recordset($1::jsonb) AS req(owner text,machine text,harness text)
+          JOIN LATERAL (SELECT percentile_cont(0.5) WITHIN GROUP (ORDER BY recent.ms) AS p50_ms,count(*) AS samples
+            FROM (SELECT extract(epoch FROM launch.connected_at-COALESCE(launch.command_durable_at,launch.prepared_at,launch.created_at))*1000 AS ms
+              FROM data.agent_launches launch
+              WHERE launch.owner_user_id=req.owner AND launch.machine_id=req.machine
+                AND launch.spawn_payload_json->'registration'->'key'->>'harness'=req.harness
+                AND launch.connected_at IS NOT NULL
+                AND launch.created_at>=statement_timestamp()-interval '${STARTUP_LATENCY_WINDOW_DAYS} days'
+              ORDER BY launch.created_at DESC LIMIT ${STARTUP_LATENCY_SAMPLES}) recent
+            WHERE recent.ms>=0) startup ON startup.samples>=${STARTUP_LATENCY_MIN_SAMPLES}`,
+          values: [JSON.stringify(candidateTuples)], maxRows: Math.max(1, candidateTuples.length) }),
       workspaceRequests.length ? directoryReads.query({
         name: "registration_launch_workspace_catalog_batch_v1",
         text: `SELECT req.owner,req.machine,w.workspace_id,w.canonical_cwd,w.metadata_json
@@ -1517,7 +1524,8 @@ export class PostgresRegistrationLaunchRepository extends RegistrationPreparatio
           ${currentRegistrationQuotaJoin("q")}`,
         values: [JSON.stringify(candidateTuples)], maxRows: Math.max(1, candidateTuples.length) }),
     ]);
-    const responseLatency = new Map(latencies.map(row => [String(row.harness), Math.round(Number(row.p50_ms))]));
+    const startupLatency = new Map(latencies.map(row =>
+      [`${row.owner}\0${row.machine}\0${row.harness}`, Math.round(Number(row.p50_ms))]));
     const workspacesByMachine = new Map<string, QueryResultRow[]>();
     for (const row of allWorkspaces) {
       const id = `${row.owner}\0${row.machine}`;
@@ -1618,7 +1626,7 @@ export class PostgresRegistrationLaunchRepository extends RegistrationPreparatio
         ...(uninstalled ? { uninstalled: true } : {}),
         ...(signedOut ? { signedOut: true } : {}),
         ...(accountBillingRefusal ? { accountBillingRefusal: true } : {}),
-        ...(responseLatency.has(candidate.key.harness) ? { responseLatencyMs: responseLatency.get(candidate.key.harness)! } : {}),
+        ...(startupLatency.has(candidateKey) ? { startupLatencyMs: startupLatency.get(candidateKey)! } : {}),
         modelAliases: environment.modelAliases,
         ...(daemonCapable(daemon, "registration_native_model_v1") ? { supportsNativeModel: true } : {}),
         ...(daemonCapable(daemon, "run_repo_checkout_v1") ? { supportsRepoCheckout: true } : {}),
