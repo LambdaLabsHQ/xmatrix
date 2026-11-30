@@ -33,6 +33,7 @@ const READ_CHUNK = Math.min(50, MAX_FACES_PER_READ);
 export class FaceDirectory {
   private readonly entries = new Map<string, FaceEntry>();
   private readonly listeners = new Set<() => void>();
+  private readonly keyListeners = new Map<string, Set<() => void>>();
   private readonly wanted = new Map<string, { token: string; keys: Set<string> }>();
   private readonly reading = new Set<string>();
   private restored = false;
@@ -93,6 +94,19 @@ export class FaceDirectory {
     return () => { this.listeners.delete(listener); };
   };
 
+  subscribeKey(key: string, listener: () => void): () => void {
+    let bucket = this.keyListeners.get(key);
+    if (!bucket) {
+      bucket = new Set();
+      this.keyListeners.set(key, bucket);
+    }
+    bucket.add(listener);
+    return () => {
+      bucket.delete(listener);
+      if (bucket.size === 0) this.keyListeners.delete(key);
+    };
+  }
+
   get(key: string): FaceEntry | undefined {
     this.restore();
     return this.entries.get(key);
@@ -113,7 +127,7 @@ export class FaceDirectory {
   set(key: string, imageUrl: string | null): void {
     this.restore();
     this.entries.set(key, { imageUrl, at: Date.now() });
-    this.changed();
+    this.changed([key]);
   }
 
   private flush(): void {
@@ -135,6 +149,7 @@ export class FaceDirectory {
       query.append(kind === "user" ? "user" : "agent", id.join(":"));
     }
     const search = `?${query.toString()}`;
+    const touched = new Set<string>(keys);
     try {
       const read = await xmatrixHubRead<FacesRead>({ hubPath: `${HUB_ROUTES.space_faces(spaceId)}${search}`,
         webUrl: `${WEB_PROXY_ROUTES.space_faces(spaceId)}${search}`, token });
@@ -142,8 +157,16 @@ export class FaceDirectory {
       const at = Date.now();
       // A face the answer does not name has no picture: the Hub names every id it can read.
       for (const key of keys) this.entries.set(key, { imageUrl: null, at });
-      for (const face of read.users) this.entries.set(`user:${face.id}`, { imageUrl: face.imageUrl, at });
-      for (const face of read.agents) this.entries.set(`agent:${face.id}`, { imageUrl: face.imageUrl, at });
+      for (const face of read.users) {
+        const key = `user:${face.id}`;
+        this.entries.set(key, { imageUrl: face.imageUrl, at });
+        touched.add(key);
+      }
+      for (const face of read.agents) {
+        const key = `agent:${face.id}`;
+        this.entries.set(key, { imageUrl: face.imageUrl, at });
+        touched.add(key);
+      }
     } catch {
       if (generation !== this.generation) return;
       // Unread, a face keeps what it had, or shows its letters until it is tried again.
@@ -152,17 +175,27 @@ export class FaceDirectory {
     } finally {
       if (generation === this.generation) {
         for (const key of keys) this.reading.delete(key);
-        this.changed();
+        this.changed(touched);
       }
     }
   }
 
-  private notify(): void {
+  private notify(keys?: Iterable<string>): void {
     for (const listener of this.listeners) listener();
+    if (keys) {
+      for (const key of keys) {
+        const bucket = this.keyListeners.get(key);
+        if (bucket) for (const listener of bucket) listener();
+      }
+    } else {
+      for (const bucket of this.keyListeners.values()) {
+        for (const listener of bucket) listener();
+      }
+    }
   }
 
-  private changed(): void {
-    this.notify();
+  private changed(keys?: Iterable<string>): void {
+    this.notify(keys);
     this.saveTimer ??= setTimeout(() => this.save(), 1_000);
   }
 

@@ -703,16 +703,27 @@ export function PagesView({ spaceId, token, selectedPageId, onSelectPage, onOpen
   const articleElement = useRef<HTMLElement | null>(null);
   const docColumn = useRef<HTMLDivElement | null>(null);
   // What part of the page is in view, so people out of it show at its edges (§3.2).
+  // Only track scroll frames while something actually reacts to scrollTop
+  // (margin cards, remote co-writers, suggestions), so solo reading/scrolling
+  // triggers zero React commits.
   const [viewport, setViewport] = useState({ top: 0, height: 0 });
+  const needsScrollViewportRef = useRef(false);
   const scrollFrame = useRef(0);
+  const readViewportNow = useCallback(() => {
+    const article = articleElement.current;
+    if (!article) return;
+    const top = article.scrollTop;
+    const height = article.clientHeight;
+    startTransition(() => setViewport((current) =>
+      current.top === top && current.height === height ? current : { top, height }));
+  }, []);
   const readViewport = useCallback(() => {
-    if (scrollFrame.current) return;
+    if (!needsScrollViewportRef.current || scrollFrame.current) return;
     scrollFrame.current = requestAnimationFrame(() => {
       scrollFrame.current = 0;
-      const article = articleElement.current;
-      if (article) startTransition(() => setViewport({ top: article.scrollTop, height: article.clientHeight }));
+      readViewportNow();
     });
-  }, []);
+  }, [readViewportNow]);
   const measureArticle = useCallback((article: HTMLElement | null) => {
     observer.current?.disconnect();
     observer.current = null;
@@ -721,11 +732,11 @@ export function PagesView({ spaceId, token, selectedPageId, onSelectPage, onOpen
     if (!article) return;
     observer.current = new ResizeObserver(([entry]) => {
       setArticleWidth(entry?.contentRect.width ?? 0);
-      readViewport();
+      readViewportNow();
     });
     observer.current.observe(article);
     article.addEventListener("scroll", readViewport, { passive: true });
-  }, [readViewport]);
+  }, [readViewport, readViewportNow]);
   const [headRevision, setHeadRevision] = useState<number | null>(null);
   // The head whose blame is read, for the reads the editor asks for (page-blame.tsx).
   const blameRevision = useRef(headRevision);
@@ -1218,6 +1229,12 @@ export function PagesView({ spaceId, token, selectedPageId, onSelectPage, onOpen
   }, [mode]);
   // The versions a replay plays, oldest first: kept as one array so the replay reads them once.
   const replayTicks = useMemo(() => [...history.news].sort((a, b) => a.revision - b.revision), [history.news]);
+  const prevNeedsScrollViewportRef = useRef(false);
+  useEffect(() => {
+    const needs = needsScrollViewportRef.current;
+    if (needs && !prevNeedsScrollViewportRef.current) readViewportNow();
+    prevNeedsScrollViewportRef.current = needs;
+  });
   if (!spaceId) return <div className="p-6 text-sm text-muted-foreground">Choose a Space to see its pages.</div>;
   if (canMigrate && tree.data && (!page || reviewing === spaceId)) {
     return (
@@ -1455,11 +1472,21 @@ export function PagesView({ spaceId, token, selectedPageId, onSelectPage, onOpen
       && (liveRunOf(state, liveOnPage)?.name ?? user.name) === author.label;
   });
   // Where the document column, and the margin level with it, starts in the article's scrolled content.
-  const columnTop = (): number | null => {
+  // Memoized per render so multiple margin/pen/scroll-mark readers share one geometry read.
+  let cachedArticleRect: DOMRect | null | undefined;
+  let cachedColumnRect: DOMRect | null | undefined;
+  const readGeometry = () => {
+    if (cachedArticleRect !== undefined) return { article: articleElement.current, articleRect: cachedArticleRect, columnRect: cachedColumnRect ?? null };
     const article = articleElement.current;
     const column = docColumn.current;
-    if (!article || !column) return null;
-    return column.getBoundingClientRect().top - article.getBoundingClientRect().top + article.scrollTop;
+    cachedArticleRect = article ? article.getBoundingClientRect() : null;
+    cachedColumnRect = column ? column.getBoundingClientRect() : null;
+    return { article, articleRect: cachedArticleRect, columnRect: cachedColumnRect };
+  };
+  const columnTop = (): number | null => {
+    const { article, articleRect, columnRect } = readGeometry();
+    if (!article || !articleRect || !columnRect) return null;
+    return columnRect.top - articleRect.top + article.scrollTop;
   };
   // Where an anchor is in the article's scrolled content, or null before the page is laid out.
   const contentTop = (anchor: string): number | null => {
@@ -1513,10 +1540,10 @@ export function PagesView({ spaceId, token, selectedPageId, onSelectPage, onOpen
   const edgePens = writersInMargin ? [] : pens;
   // Room beside the text column for a face to carry its name: from the column's edge to the article's.
   const penRoom = ((): number => {
-    const article = articleElement.current;
-    const column = docColumn.current;
-    if (phone || !article || !column) return 0;
-    return article.getBoundingClientRect().right - column.getBoundingClientRect().right;
+    if (phone) return 0;
+    const { articleRect, columnRect } = readGeometry();
+    if (!articleRect || !columnRect) return 0;
+    return articleRect.right - columnRect.right;
   })();
   // The page's button: the face of the Agent the reader co-writes with, while no Agent is on the page;
   // an Agent just called shows there, starting, until it is on the page beside its line.
@@ -1590,12 +1617,16 @@ export function PagesView({ spaceId, token, selectedPageId, onSelectPage, onOpen
     return { above, below };
   })();
   // Where others are and where discussions are, along the scrollbar (§3.2).
+  needsScrollViewportRef.current = Boolean(suggestedBy || people.length > 0 || (marginOn && marginCards.length > 0));
+
   const scrollMarks = ((): PageScrollMark[] => {
+    if (mode !== "page" || !drawn) return [];
+    const liveDiscussions = marginCards.filter((card) => card.live && !card.resolved);
+    if (people.length === 0 && liveDiscussions.length === 0) return [];
     const article = articleElement.current;
-    const column = docColumn.current;
-    if (!article || !column || mode !== "page" || !drawn) return [];
+    const base = columnTop();
+    if (!article || base === null) return [];
     const height = article.scrollHeight || 1;
-    const base = column.getBoundingClientRect().top - article.getBoundingClientRect().top + article.scrollTop;
     const at = (anchor: string) => {
       const top = anchorTops.get(anchor);
       return top === undefined ? null : (base + top) / height;
@@ -1609,7 +1640,7 @@ export function PagesView({ spaceId, token, selectedPageId, onSelectPage, onOpen
       push({ key: `person:${person.key}`, kind: "person", color: person.color,
         title: `${person.name} · ${person.detail}` }, person.anchor);
     }
-    for (const item of marginCards.filter((card) => card.live && !card.resolved)) {
+    for (const item of liveDiscussions) {
       const top = base + anchorTop(anchorTops, item);
       marks.push({ key: `conversation:${item.conversationId}`, kind: "discussion", top, fraction: top / height,
         unread: item.unread, title: `${item.name ?? "Conversation"}${item.unread ? ` · ${item.unread} unread` : ""}` });

@@ -123,12 +123,23 @@ export function PageBlameLayer({ view, frame, source, inMargin }: {
     if (!element || !inMargin) return;
     let timer = 0;
     let block: { from: number; to: number } | null = null;
+    let moveFrame = 0;
+    let pendingEvent: MouseEvent | null = null;
     const clear = () => {
       window.clearTimeout(timer);
+      if (moveFrame) {
+        window.cancelAnimationFrame(moveFrame);
+        moveFrame = 0;
+      }
+      pendingEvent = null;
       block = null;
       setHovered(null);
     };
-    const move = (event: MouseEvent) => {
+    const processMove = () => {
+      moveFrame = 0;
+      const event = pendingEvent;
+      pendingEvent = null;
+      if (!event) return;
       const current = view.current;
       if (!current || !current.state.selection.empty || !(event.target instanceof Node) || !current.dom.contains(event.target)) {
         if (block) clear();
@@ -155,11 +166,16 @@ export function PageBlameLayer({ view, frame, source, inMargin }: {
         });
       }, HOVER_MS);
     };
+    const move = (event: MouseEvent) => {
+      pendingEvent = event;
+      if (!moveFrame) moveFrame = window.requestAnimationFrame(processMove);
+    };
     document.addEventListener("selectionchange", clear);
     element.addEventListener("mousemove", move);
     element.addEventListener("mouseleave", clear);
     return () => {
       window.clearTimeout(timer);
+      if (moveFrame) window.cancelAnimationFrame(moveFrame);
       document.removeEventListener("selectionchange", clear);
       element.removeEventListener("mousemove", move);
       element.removeEventListener("mouseleave", clear);

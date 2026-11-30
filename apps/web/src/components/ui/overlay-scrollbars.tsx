@@ -106,31 +106,56 @@ export function OverlayScrollbars() {
       }, HIDE_AFTER_MS);
     };
 
-    const place = (scroller: Scroller) => {
-      const { element } = scroller;
-      if (!element.isConnected) return release(scroller);
-      const box = viewportBox(element);
-      for (const [axis, thumb] of Object.entries(scroller.thumbs) as [Axis, HTMLDivElement][]) {
-        const vertical = axis === "y";
-        const track = trackLength(scroller, axis, box);
-        const geometry = overlayThumb(vertical ? element.clientHeight : element.clientWidth,
-          vertical ? element.scrollHeight : element.scrollWidth,
-          scrollFraction(element, axis, scroller.reversed[axis]), track);
-        if (!geometry) {
-          thumb.removeAttribute("data-visible");
-          continue;
-        }
-        thumb.style.left = `${vertical ? box.left + box.width - THICKNESS : box.left + INSET + geometry.start}px`;
-        thumb.style.top = `${vertical ? box.top + INSET + geometry.start : box.top + box.height - THICKNESS}px`;
-        thumb.style.width = `${vertical ? THICKNESS : geometry.length}px`;
-        thumb.style.height = `${vertical ? geometry.length : THICKNESS}px`;
-        thumb.setAttribute("data-visible", "");
-      }
-    };
-
     const placeAll = () => {
       frame = 0;
-      for (const scroller of active.values()) place(scroller);
+      // Batch every layout read across active scrollers before mutating thumb
+      // styles so multiple scrollers do not interleave read/write reflows.
+      const updates: Array<{
+        thumb: HTMLDivElement;
+        visible: boolean;
+        left: string;
+        top: string;
+        width: string;
+        height: string;
+      }> = [];
+      for (const scroller of active.values()) {
+        const { element } = scroller;
+        if (!element.isConnected) {
+          release(scroller);
+          continue;
+        }
+        const box = viewportBox(element);
+        for (const [axis, thumb] of Object.entries(scroller.thumbs) as [Axis, HTMLDivElement][]) {
+          const vertical = axis === "y";
+          const track = trackLength(scroller, axis, box);
+          const geometry = overlayThumb(vertical ? element.clientHeight : element.clientWidth,
+            vertical ? element.scrollHeight : element.scrollWidth,
+            scrollFraction(element, axis, scroller.reversed[axis]), track);
+          if (!geometry) {
+            updates.push({ thumb, visible: false, left: "", top: "", width: "", height: "" });
+            continue;
+          }
+          updates.push({
+            thumb,
+            visible: true,
+            left: `${vertical ? box.left + box.width - THICKNESS : box.left + INSET + geometry.start}px`,
+            top: `${vertical ? box.top + INSET + geometry.start : box.top + box.height - THICKNESS}px`,
+            width: `${vertical ? THICKNESS : geometry.length}px`,
+            height: `${vertical ? geometry.length : THICKNESS}px`,
+          });
+        }
+      }
+      for (const u of updates) {
+        if (!u.visible) {
+          if (u.thumb.hasAttribute("data-visible")) u.thumb.removeAttribute("data-visible");
+          continue;
+        }
+        if (u.thumb.style.left !== u.left) u.thumb.style.left = u.left;
+        if (u.thumb.style.top !== u.top) u.thumb.style.top = u.top;
+        if (u.thumb.style.width !== u.width) u.thumb.style.width = u.width;
+        if (u.thumb.style.height !== u.height) u.thumb.style.height = u.height;
+        if (!u.thumb.hasAttribute("data-visible")) u.thumb.setAttribute("data-visible", "");
+      }
     };
     const schedulePlace = () => {
       if (!frame) frame = window.requestAnimationFrame(placeAll);

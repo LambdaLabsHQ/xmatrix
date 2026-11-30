@@ -215,7 +215,10 @@ function OpenConversationCard({ conversation, quietAgents = false, room = null, 
     let list: Element | null = null;
     let empty: Element | null = null;
     let foot: HTMLElement[] = [];
+    let measureFrame = 0;
+    let attachFrame = 0;
     const measure = () => {
+      measureFrame = 0;
       const header = headerRef.current?.offsetHeight ?? 0;
       const rows = list ? [...list.children].reduce((sum, row) => sum + row.getBoundingClientRect().height, 0) : 0;
       const bottom = empty ? Math.max(0, ...[...empty.children].map((child) => child.getBoundingClientRect().bottom)) : 0;
@@ -225,8 +228,12 @@ function OpenConversationCard({ conversation, quietAgents = false, room = null, 
         : empty && foot.length > 0 ? Math.ceil(header + (note > 0 ? note + EMPTY_THREAD_GAP : 0) + under) : null;
       setHeight((current) => current === next ? current : next);
     };
-    const sizes = new ResizeObserver(measure);
+    const scheduleMeasure = () => {
+      if (!measureFrame) measureFrame = window.requestAnimationFrame(measure);
+    };
+    const sizes = new ResizeObserver(scheduleMeasure);
     const attach = () => {
+      attachFrame = 0;
       const viewport = body.querySelector(".app-message-timeline > div > div");
       const found = viewport?.querySelector(":scope > [data-timeline-rise-content]") ?? viewport;
       const foundEmpty = body.querySelector(".app-empty-conversation");
@@ -243,10 +250,18 @@ function OpenConversationCard({ conversation, quietAgents = false, room = null, 
       for (const part of foot) sizes.observe(part);
       measure();
     };
+    const scheduleAttach = () => {
+      if (!attachFrame) attachFrame = window.requestAnimationFrame(attach);
+    };
     attach();
-    const changes = new MutationObserver(attach);
+    const changes = new MutationObserver(scheduleAttach);
     changes.observe(body, { childList: true, subtree: true });
-    return () => { changes.disconnect(); sizes.disconnect(); };
+    return () => {
+      if (measureFrame) window.cancelAnimationFrame(measureFrame);
+      if (attachFrame) window.cancelAnimationFrame(attachFrame);
+      changes.disconnect();
+      sizes.disconnect();
+    };
   }, []);
   return (
     <section data-testid="page-margin-open" aria-label={conversation.name ?? "Conversation"}

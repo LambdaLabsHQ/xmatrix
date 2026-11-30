@@ -33,6 +33,9 @@ import React, { useEffect, useSyncExternalStore } from "react";
  */
 
 const SIZE_STEP = 0.25;
+const LARGE_SIZE_THRESHOLD = 80;
+const LARGE_SIZE_STEP = 1;
+const RESIZE_SETTLE_MS = 80;
 const MAX_LENSES = 64;
 const MAX_MAP_PIXELS = 48_000;
 const MAPS_PER_FRAME = 4;
@@ -60,6 +63,7 @@ type Surface = {
   key: string | null;
   width: number;
   height: number;
+  settleTimer: number;
 };
 
 const lenses = new Map<string, Lens>();
@@ -96,7 +100,8 @@ function isLensCapable() {
 }
 
 function snap(value: number) {
-  return Math.round(value / SIZE_STEP) * SIZE_STEP;
+  const step = value > LARGE_SIZE_THRESHOLD ? LARGE_SIZE_STEP : SIZE_STEP;
+  return Math.round(value / step) * step;
 }
 
 function release(element: HTMLElement, surface: Surface) {
@@ -200,13 +205,19 @@ function fit(
 
 function flush() {
   frame = 0;
-  let drawn = 0;
+  // Batch every getComputedStyle read before writing any `--app-liquid-lens`
+  // custom property so drawing up to MAPS_PER_FRAME lenses never interleaves
+  // style invalidations and reads.
+  const batch: Array<[HTMLElement, Surface, WantedLens | null | undefined]> = [];
   for (const element of pending) {
-    if (drawn >= MAPS_PER_FRAME) break;
     pending.delete(element);
     const surface = surfaces.get(element);
     if (!surface) continue;
-    if (fit(element, surface, wantedLens(element, surface), true) === "drew") drawn += 1;
+    batch.push([element, surface, wantedLens(element, surface)]);
+    if (batch.length >= MAPS_PER_FRAME) break;
+  }
+  for (const [element, surface, wanted] of batch) {
+    fit(element, surface, wanted, true);
   }
   if (pending.size > 0) schedule();
 }
@@ -218,6 +229,21 @@ function schedule() {
 function queue(element: HTMLElement) {
   pending.add(element);
   schedule();
+}
+
+function queueResize(element: HTMLElement, surface: Surface) {
+  // First-mount surfaces draw on the very next animation frame. A surface that
+  // already has a lens (e.g. a composer box animating height) stretches its
+  // existing smooth displacement field during motion and redraws once settled.
+  if (!surface.key) {
+    queue(element);
+    return;
+  }
+  if (surface.settleTimer) window.clearTimeout(surface.settleTimer);
+  surface.settleTimer = window.setTimeout(() => {
+    surface.settleTimer = 0;
+    if (surfaces.get(element) === surface) queue(element);
+  }, RESIZE_SETTLE_MS);
 }
 
 function sharedObserver() {
@@ -237,7 +263,7 @@ function sharedObserver() {
        write between two reads would have the second restyle the page. */
     const wanted = sized.map(([element, surface]) => wantedLens(element, surface));
     sized.forEach(([element, surface], index) => {
-      if (fit(element, surface, wanted[index], false) === "undrawn") queue(element);
+      if (fit(element, surface, wanted[index], false) === "undrawn") queueResize(element, surface);
     });
   });
   return observer;
@@ -246,10 +272,14 @@ function sharedObserver() {
 /** Keeps `element` fitted with its lens until the returned function is called. */
 export function watchLiquidGlassLens(element: HTMLElement): () => void {
   if (!isLensCapable()) return () => undefined;
-  const surface: Surface = { key: null, width: 0, height: 0 };
+  const surface: Surface = { key: null, width: 0, height: 0, settleTimer: 0 };
   surfaces.set(element, surface);
   sharedObserver().observe(element);
   return () => {
+    if (surface.settleTimer) {
+      window.clearTimeout(surface.settleTimer);
+      surface.settleTimer = 0;
+    }
     observer?.unobserve(element);
     pending.delete(element);
     surfaces.delete(element);
@@ -381,18 +411,27 @@ function drawLensMap(width: number, height: number, radius: number, bezelWidth: 
   const halfWidth = width / 2;
   const halfHeight = height / 2;
 
+  // Fill the flat neutral middle (R=128, G=128, B=0, A=255) in one typed-array
+  // sweep, then compute only pixels that lie inside the bezel band.
+  const neutral = new Uint32Array(new Uint8Array([128, 128, 0, 255]).buffer)[0]!;
+  new Uint32Array(data.buffer).fill(neutral);
+  const innerHalfW = Math.max(0, halfWidth - bezel);
+  const innerHalfH = Math.max(0, halfHeight - bezel);
+  const cornerInnerX = halfWidth - r;
+  const cornerInnerY = halfHeight - r;
+
   for (let my = 0; my < mapHeight; my += 1) {
+    const py = ((my + 0.5) / mapHeight) * height - halfHeight;
+    const absPy = Math.abs(py);
+    const inInteriorY = absPy < innerHalfH;
+    const rowOffset = my * mapWidth;
     for (let mx = 0; mx < mapWidth; mx += 1) {
-      const index = (my * mapWidth + mx) * 4;
-      data[index] = 128;
-      data[index + 1] = 128;
-      data[index + 2] = 0;
-      data[index + 3] = 255;
       const px = ((mx + 0.5) / mapWidth) * width - halfWidth;
-      const py = ((my + 0.5) / mapHeight) * height - halfHeight;
-      const qx = Math.abs(px) - (halfWidth - r);
-      const qy = Math.abs(py) - (halfHeight - r);
-      const distance = insideDistance(px, py, halfWidth, halfHeight, r);
+      const absPx = Math.abs(px);
+      if (inInteriorY && absPx < innerHalfW) continue;
+      const qx = absPx - cornerInnerX;
+      const qy = absPy - cornerInnerY;
+      const distance = -(Math.hypot(Math.max(qx, 0), Math.max(qy, 0)) + Math.min(Math.max(qx, qy), 0) - r);
       if (distance <= 0 || distance >= bezel) continue;
       let ox = 0;
       let oy = 0;
@@ -412,6 +451,7 @@ function drawLensMap(width: number, height: number, radius: number, bezelWidth: 
         offset -= 0.5;
       }
       const magnitude = thickness > 0 ? Math.max(0, offset) / thickness : 0;
+      const index = (rowOffset + mx) * 4;
       data[index] = 128 - ox * magnitude * 127;
       data[index + 1] = 128 - oy * magnitude * 127;
       data[index + 2] = Math.min(255, Math.round(rimLight(distance, ox, oy) * 255));

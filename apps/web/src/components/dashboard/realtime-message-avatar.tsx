@@ -1,8 +1,7 @@
 "use client";
 
-import { useCallback, useContext, useSyncExternalStore, type ComponentProps } from "react";
+import { useCallback, useContext, useSyncExternalStore } from "react";
 import { presenceInstanceId } from "@xmatrix/protocol";
-import { Face } from "./face";
 import { RealtimeChannelsContext, RealtimeEventsContext } from "./realtime-channels";
 import { agentInstanceDisplayStatus } from "./workspace-shell-presence";
 
@@ -33,11 +32,4 @@ export function useMessageSenderStatus({ channelId, instanceId, senderId, name, 
       events: events?.get(channelId ?? "")?.events ?? events?.get("")?.events ?? noEvents, name }) : undefined;
   }, [store, events, channelId, instanceId, senderId, fallbackStatus, name]);
   return useSyncExternalStore(subscribe, snapshot, snapshot);
-}
-
-export function RealtimeMessageAvatar({ channelId, instanceId, senderId, ...props }: ComponentProps<typeof Face> & {
-  channelId?: string; instanceId?: string; senderId?: string;
-}) {
-  const status = useMessageSenderStatus({ channelId, instanceId, senderId, name: props.of.name, fallbackStatus: props.status });
-  return <Face {...props} status={status} />;
 }
