@@ -2,6 +2,7 @@
 
 import { AnimatedIcon } from "@/components/ui/animated-icon";
 import { Suspense, useEffect, useMemo, useRef, useState, type FormEvent } from "react";
+import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { renderSVG } from "uqr";
 import { useRouter, useSearchParams } from "next/navigation";
 import Link from "next/link";
@@ -172,8 +173,6 @@ function LoginContent() {
      it is approved only by an explicit click after the person compares the
      code, never by opening a link while signed in. */
   const [deviceApprovalConfirmed, setDeviceApprovalConfirmed] = useState(false);
-  /* What the waiting device says about itself, read once to show beside its code. */
-  const [deviceRequest, setDeviceRequest] = useState<DeviceRequestDescription | "unknown" | null>(null);
   const [deviceDeclined, setDeviceDeclined] = useState(false);
   /* The older terminal sign-in hands a session to a local port; it too waits for an explicit click. */
   const [legacyApprovalConfirmed, setLegacyApprovalConfirmed] = useState(false);
@@ -231,15 +230,20 @@ function LoginContent() {
   /* A request scanned on another device has no app here to bring back. */
   const nativeReturnUrl = searchParams.get("scanned") ? null : nativeLoginReturnUrl(deviceClient);
 
-  useEffect(() => {
-    if (!awaitingDeviceConfirmation || !deviceCode || !userCode || deviceRequest !== null) return;
-    let cancelled = false;
-    void describeDeviceRequest(deviceCode, userCode)
-      .then((description) => { if (!cancelled) setDeviceRequest(description); })
-      // Not reading the description only leaves the code to compare.
-      .catch(() => undefined);
-    return () => { cancelled = true; };
-  }, [awaitingDeviceConfirmation, deviceCode, userCode, deviceRequest]);
+  const queryClient = useQueryClient();
+  const deviceDescriptionKey = useMemo(
+    () => ["device-request-description", deviceCode ?? "", userCode ?? ""] as const,
+    [deviceCode, userCode],
+  );
+  /* What the waiting device says about itself, read once per code to show beside it. */
+  const deviceDescription = useQuery<DeviceRequestDescription | "unknown" | null>({
+    queryKey: deviceDescriptionKey,
+    enabled: Boolean(awaitingDeviceConfirmation && deviceCode && userCode),
+    staleTime: Infinity,
+    retry: false,
+    // Not reading the description only leaves the code to compare.
+    queryFn: () => describeDeviceRequest(deviceCode!, userCode!).catch(() => null),
+  }).data ?? null;
 
   useEffect(() => {
     setLastUsed(readLastSignInMethod());
@@ -818,7 +822,7 @@ function LoginContent() {
       await declineDeviceRequest(deviceCode, userCode);
       setDeviceDeclined(true);
     } catch (nextError) {
-      if (isDeviceLoginAlreadyCompletedError(nextError)) setDeviceRequest("unknown");
+      if (isDeviceLoginAlreadyCompletedError(nextError)) queryClient.setQueryData(deviceDescriptionKey, "unknown");
       else setError(userErrorMessage(nextError, "Couldn't decline the sign-in") ?? "");
     } finally {
       setLoading(false);
@@ -894,7 +898,7 @@ function LoginContent() {
           Nothing was shared. The {deviceClientLabel} that asked can&apos;t use this request any more. You can
           close this tab.
         </AuthHeading>
-      ) : awaitingDeviceConfirmation && deviceRequest === "unknown" ? (
+      ) : awaitingDeviceConfirmation && deviceDescription === "unknown" ? (
         <>
           <AuthHeading title="This sign-in request has ended">
             It expired or was already answered. Start a fresh sign-in from your {deviceClientLabel}.
@@ -912,7 +916,7 @@ function LoginContent() {
             title={`${productName} is asking to sign in`}
             code={userCode}
           >
-            {deviceRequest && deviceRequest !== "unknown" ? <>{describeRequester(deviceRequest)}<br /></> : null}
+            {deviceDescription && deviceDescription !== "unknown" ? <>{describeRequester(deviceDescription)}<br /></> : null}
             {signingInAs}
           </AuthRequest>
           <ApprovalChoices error={formError} loading={loading} onApprove={() => setDeviceApprovalConfirmed(true)}
