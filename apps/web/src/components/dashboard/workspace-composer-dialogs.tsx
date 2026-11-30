@@ -11,7 +11,6 @@ import { ComposerLaunchBar } from "./composer-launch-bar";
 import { registrationMachineBusy, registrationMachineName } from "./machine-name-presentation";
 import { ImageGalleryLightbox } from "./attachment-lightbox";
 import { useSystemBackHandler } from "./use-system-back";
-import { useComposerHint } from "./composer-hints";
 import { useMessageReferenceCatalog } from "./message-reference-catalog";
 import { composerSendDraft, invocationSelectionsEnvelope, isAgentBinding,
   type ComposerReferenceBinding } from "./composer-invocation-bindings";
@@ -583,9 +582,15 @@ const ComposerVisit = memo(function ComposerVisit({
   // In the Chrome extension's side panel, what is written here goes with the page beside it (browser-page.ts).
   const browserPage = useEmbedBrowserPage();
   // Each hint the empty composer shows is one it completes here (composer-hints.ts).
+  // Owned by a leaf component inside ComposerEditor so the 4s timer never re-renders the composer tree.
   const referenceCatalog = useMessageReferenceCatalog();
-  const composerHint = useComposerHint(paneActive && writable && !placeholder && localDraft.length === 0,
-    { commands: Boolean(channel), channels: Boolean(referenceCatalog?.channels.length) });
+  const rotatingHintActive = paneActive && writable && !placeholder && !(channel && !isJoined);
+  const rotatingHintCommands = Boolean(channel);
+  const rotatingHintChannels = Boolean(referenceCatalog?.channels.length);
+  const rotatingHint = useMemo(
+    () => (rotatingHintActive ? { active: true, commands: rotatingHintCommands, channels: rotatingHintChannels } : undefined),
+    [rotatingHintActive, rotatingHintCommands, rotatingHintChannels],
+  );
   const completionApiRef = useRef<ComposerCompletionApi | null>(null);
   const setCursor = useCallback((value: number) => {
     completionApiRef.current?.setCursor(value);
@@ -688,37 +693,52 @@ const ComposerVisit = memo(function ComposerVisit({
       return composerElement.querySelector(".app-composer-box-mentions-open, .app-composer-box-morphing") !== null;
     }
 
+    let lastExpanded: boolean | null = null;
+    let lastHeight: number | null = null;
+    let metricsFrame = 0;
+
     function updateComposerMetrics() {
+      metricsFrame = 0;
       const expanded = completionExpanded();
-      if (expanded) surfaceElement.dataset.composerPanelOpen = "true";
-      else delete surfaceElement.dataset.composerPanelOpen;
-      if (expanded && surfaceElement.style.getPropertyValue("--app-composer-height")) return;
-      surfaceElement.style.setProperty("--app-composer-height", `${composerElement.offsetHeight}px`);
+      if (expanded !== lastExpanded) {
+        lastExpanded = expanded;
+        if (expanded) surfaceElement.dataset.composerPanelOpen = "true";
+        else delete surfaceElement.dataset.composerPanelOpen;
+      }
+      if (expanded && lastHeight !== null) return;
+      const nextHeight = composerElement.offsetHeight;
+      if (nextHeight === lastHeight) return;
+      lastHeight = nextHeight;
+      surfaceElement.style.setProperty("--app-composer-height", `${nextHeight}px`);
       // Overlays anchored to this variable only move, so nothing resizes and no
       // observer of theirs is delivered. Announce the write; see
       // MESSAGE_SURFACE_METRICS_EVENT for why the writer has to be the one to.
       surfaceElement.dispatchEvent(new Event(MESSAGE_SURFACE_METRICS_EVENT));
     }
 
+    function scheduleComposerMetrics() {
+      if (metricsFrame) return;
+      metricsFrame = window.requestAnimationFrame(updateComposerMetrics);
+    }
+
     // Mount once and let ResizeObserver react to real size changes (growing
     // field-sizing textarea, attachments, reply chrome). Do not depend on
     // `draft`: each keystroke would force layout of the whole message surface.
     updateComposerMetrics();
-    const observer = new ResizeObserver(updateComposerMetrics);
+    const observer = new ResizeObserver(scheduleComposerMetrics);
     observer.observe(composerElement);
     observer.observe(surfaceElement);
-    const completionObserver = new MutationObserver(updateComposerMetrics);
+    const completionObserver = new MutationObserver(scheduleComposerMetrics);
     const box = composerElement.querySelector(".app-composer-box");
     if (box) completionObserver.observe(box, { attributes: true, attributeFilter: ["class"] });
-    window.addEventListener("resize", updateComposerMetrics);
-    window.visualViewport?.addEventListener("resize", updateComposerMetrics);
-    window.visualViewport?.addEventListener("scroll", updateComposerMetrics);
+    window.addEventListener("resize", scheduleComposerMetrics);
+    window.visualViewport?.addEventListener("resize", scheduleComposerMetrics);
     return () => {
+      if (metricsFrame) window.cancelAnimationFrame(metricsFrame);
       observer.disconnect();
       completionObserver.disconnect();
-      window.removeEventListener("resize", updateComposerMetrics);
-      window.visualViewport?.removeEventListener("resize", updateComposerMetrics);
-      window.visualViewport?.removeEventListener("scroll", updateComposerMetrics);
+      window.removeEventListener("resize", scheduleComposerMetrics);
+      window.visualViewport?.removeEventListener("resize", scheduleComposerMetrics);
       surfaceElement.style.removeProperty("--app-composer-height");
       delete surfaceElement.dataset.composerPanelOpen;
     };
@@ -1747,7 +1767,8 @@ const ComposerVisit = memo(function ComposerVisit({
           onEditHarnessProfile={onEditHarnessProfile}
           completionApiRef={completionApiRef}
           fieldRef={fieldRef}
-          placeholder={placeholder || (channel && !isJoined ? "Join channel to send" : composerHint)}
+          placeholder={placeholder || (channel && !isJoined ? "Join channel to send" : undefined)}
+          rotatingHint={rotatingHint}
           ariaLabel={ariaLabel || "Message composer"}
           sendTitle={sendTitle || "Send"}
           sendIcon={sendIcon}

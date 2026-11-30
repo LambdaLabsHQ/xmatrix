@@ -218,10 +218,24 @@ export function PageReplayStage({ spaceId, pageId, token, since, ticks, paused, 
       setFrame((n) => n + 1);
     };
     w.__xmatrixReplayTick = tick;
-    const loop = () => { if (!live) return; if (!w.__xmatrixReplayClock) tick(); frame = requestAnimationFrame(loop); };
-    frame = requestAnimationFrame(loop);
+    const loop = () => {
+      if (!live) return;
+      if (pausedRef.current || cursor.current.finished) {
+        frame = 0;
+        return;
+      }
+      if (!w.__xmatrixReplayClock) tick();
+      if (!pausedRef.current && !cursor.current.finished) {
+        frame = requestAnimationFrame(loop);
+      } else {
+        frame = 0;
+      }
+    };
+    if (!pausedRef.current && !cursor.current.finished) {
+      frame = requestAnimationFrame(loop);
+    }
     return () => { live = false; cancelAnimationFrame(frame); if (w.__xmatrixReplayTick === tick) delete w.__xmatrixReplayTick; };
-  }, [bodies, diffs]);
+  }, [bodies, diffs, paused]);
 
   const c = cursor.current;
   const before = c.version === -1;

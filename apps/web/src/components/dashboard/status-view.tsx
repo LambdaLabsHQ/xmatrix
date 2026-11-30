@@ -1,10 +1,11 @@
 "use client";
 
 import { ChevronRight } from "lucide-react";
-import { useMemo, type ReactNode } from "react";
+import { useCallback, useMemo, type ReactNode } from "react";
 import {
   type AgentCapabilitySummary,
   type AgentRegistrationSummary,
+  type LiveChannel,
   type ObservabilityEvent,
   type ChannelSnapshot,
 } from "@xmatrix/protocol";
@@ -19,25 +20,37 @@ import { MachineGlyph } from "./machine-glyph";
 import { registrationListed } from "./my-agents-registrations";
 import { ToolDetailSection } from "./tool-split";
 import { channelWorkInHand } from "./workspace-shell-chrome";
-import { useLiveChannels } from "./realtime-channels";
+import { useLiveChannelsSelection } from "./realtime-channels";
 import type { MachineSummary } from "./workspace-shell-helpers";
 
+function sameIdSet(left: ReadonlySet<string>, right: ReadonlySet<string>): boolean {
+  if (left.size !== right.size) return false;
+  for (const id of left) if (!right.has(id)) return false;
+  return true;
+}
+
 /** What the Space is doing now, counted once for the list and the overview beside it. */
-export function useFleetStatus({ catalog, machines, channels, events }: {
+export function useFleetStatus({ catalog, machines, channels, events, active = true }: {
   catalog: { capabilities: AgentCapabilitySummary[] } | undefined;
   machines: MachineSummary[];
   channels: readonly ChannelSnapshot[];
   events: ObservabilityEvent[];
+  active?: boolean;
 }) {
   // Working is an Instance with work in hand in some conversation: a live
   // process waiting for its next message runs but does not work.
-  // The list copies hold no Instances: work in hand is read from the live Channels.
-  const liveChannels = useLiveChannels();
-  const working = useMemo(() => {
-    const listed = new Set(channels.map((channel) => channel.id));
-    return new Set(liveChannels.filter((channel) => listed.has(channel.id)).flatMap((channel) =>
-      channelWorkInHand(channel, events).map((work) => work.instance.id)));
-  }, [channels, liveChannels, events]);
+  // The list copies hold no Instances: work in hand is read from the live Channels,
+  // projected down to working instance IDs so activity text never re-renders the view.
+  const listedIds = useMemo(() => new Set(channels.map((channel) => channel.id)), [channels]);
+  const selectWorking = useCallback((liveChannels: readonly LiveChannel[]): ReadonlySet<string> => {
+    const ids = new Set<string>();
+    for (const channel of liveChannels) {
+      if (!listedIds.has(channel.id)) continue;
+      for (const work of channelWorkInHand(channel, events)) ids.add(work.instance.id);
+    }
+    return ids;
+  }, [listedIds, events]);
+  const working = useLiveChannelsSelection(selectWorking, sameIdSet, active);
   const workingOf = (registration: AgentRegistrationSummary) =>
     registration.live?.running.filter((instance) => working.has(instance.instanceId)).length ?? 0;
 

@@ -1793,11 +1793,6 @@ html[data-app-theme="wood"] .xmatrix-app :is(.app-sidebar, .app-mobile-chat-pane
   --app-liquid-backdrop-filter: none;
 }
 
-@keyframes flow {
-  from { background-position: 0 0; }
-  to { background-position: 24px 0; }
-}
-
 .xmatrix-app::before {
   content: none !important;
 }
@@ -2107,7 +2102,7 @@ html[data-app-theme="wood"] .xmatrix-app :is(.app-sidebar, .app-mobile-chat-pane
   }
 
   .xmatrix-app .app-agent-work-dock > div,
-  .xmatrix-app .app-composer > * {
+  .xmatrix-app .app-composer > *:not(.hidden):not([hidden]) {
     -webkit-backdrop-filter: var(--app-glass-filter-soft) !important;
     backdrop-filter: var(--app-glass-filter-soft) !important;
   }
@@ -3607,9 +3602,11 @@ html[data-app-theme="wood"] .xmatrix-app .app-agent-work-dock > div {
   pointer-events: auto;
 }
 
-.xmatrix-app .app-agent-work-morph.app-agent-work-morph.app-liquid-glass-surface {
+html[data-app-theme] .xmatrix-app.xmatrix-app.xmatrix-app .app-agent-work-morph.app-agent-work-morph.app-liquid-glass-surface.app-material-liquid-pill {
   /* The content sits on the bottom edge, so a glass smaller than it cuts
-     off the top and the right, never the island's row. */
+     off the top and the right, never the island's row. At rest (hidden behind
+     the island) drop backdrop-filter after the 240ms fold-back so closed
+     popups do not keep offscreen GPU backdrop layers allocated. */
   display: flex;
   flex-direction: column;
   justify-content: flex-end;
@@ -3618,16 +3615,22 @@ html[data-app-theme="wood"] .xmatrix-app .app-agent-work-dock > div {
   height: var(--app-agent-work-capsule-h, 0px);
   margin-left: var(--app-agent-work-capsule-x, 0px);
   border-radius: calc(var(--app-agent-work-capsule-h, 2.75rem) / 2) !important;
+  -webkit-backdrop-filter: none !important;
+  backdrop-filter: none !important;
   transition:
     width 240ms cubic-bezier(0.4, 0, 0.2, 1),
     height 240ms cubic-bezier(0.4, 0, 0.2, 1),
-    margin-left 240ms cubic-bezier(0.4, 0, 0.2, 1) !important;
+    margin-left 240ms cubic-bezier(0.4, 0, 0.2, 1),
+    backdrop-filter 0s linear 240ms,
+    -webkit-backdrop-filter 0s linear 240ms !important;
 }
 
-.xmatrix-app .app-agent-work-item:is(:hover, :focus-within, [data-trace-open], [data-controls-open]) > .app-agent-work-actions > .app-agent-work-morph.app-agent-work-morph {
+html[data-app-theme] .xmatrix-app.xmatrix-app.xmatrix-app .app-agent-work-item:is(:hover, :focus-within, [data-trace-open], [data-controls-open]) > .app-agent-work-actions > .app-agent-work-morph.app-agent-work-morph.app-liquid-glass-surface.app-material-liquid-pill {
   width: var(--app-agent-work-panel-w, max-content);
   height: var(--app-agent-work-panel-h, auto);
   margin-left: 0;
+  -webkit-backdrop-filter: var(--app-liquid-backdrop-filter) !important;
+  backdrop-filter: var(--app-liquid-backdrop-filter) !important;
   transition:
     width 360ms cubic-bezier(0.16, 1, 0.3, 1),
     height 360ms cubic-bezier(0.16, 1, 0.3, 1),
@@ -6809,6 +6812,8 @@ html[data-app-theme] .xmatrix-app.xmatrix-app .app-composer-send-ready {
     z-index: 20 !important;
     padding: 0 max(var(--mobile-horizontal-padding), env(safe-area-inset-left, 0px)) 0 max(var(--mobile-horizontal-padding), env(safe-area-inset-right, 0px)) !important;
     background: transparent !important;
+    -webkit-backdrop-filter: none !important;
+    backdrop-filter: none !important;
     transform: translate3d(0, 0, 0);
     -webkit-transform: translate3d(0, 0, 0);
     backface-visibility: hidden;
@@ -6817,6 +6822,8 @@ html[data-app-theme] .xmatrix-app.xmatrix-app .app-composer-send-ready {
 
   html[data-app-theme] .xmatrix-app.xmatrix-app.xmatrix-app-shell .app-composer-shell {
     gap: 0.5rem !important;
+    -webkit-backdrop-filter: none !important;
+    backdrop-filter: none !important;
     transform: translate3d(0, 0, 0);
     -webkit-transform: translate3d(0, 0, 0);
   }
@@ -6862,7 +6869,6 @@ html[data-app-theme] .xmatrix-app.xmatrix-app .app-composer-send-ready {
     -webkit-transform: translate3d(0, 0, 0);
     backface-visibility: hidden;
     -webkit-backface-visibility: hidden;
-    will-change: transform, backdrop-filter;
   }
 
   /* In the iOS app the composer floats like the native dock: a taller capsule
@@ -7782,6 +7788,8 @@ html .xmatrix-app.xmatrix-app.app-hint-tooltip {
 .xmatrix-app .app-mention-intent-declined[data-launching="true"] {
   text-decoration-style: solid;
   text-decoration-color: oklch(0.72 0.16 70);
+  background: color-mix(in oklab, oklch(0.72 0.16 70) 18%, transparent);
+  border-radius: 6px;
   animation: intent-relight 900ms ease-in-out infinite alternate;
 }
 .xmatrix-app .app-mention-intent-declined:focus-visible { outline: 2px solid var(--ring); outline-offset: 2px; border-radius: 4px; }
@@ -7790,8 +7798,8 @@ html .xmatrix-app.xmatrix-app.app-hint-tooltip {
   to { background: transparent; }
 }
 @keyframes intent-relight {
-  from { background: transparent; }
-  to { background: color-mix(in oklab, oklch(0.72 0.16 70) 18%, transparent); border-radius: 6px; }
+  from { opacity: 0.62; }
+  to { opacity: 1; }
 }
 
 .app-intent-reading { margin: 14px 0 10px; font-size: 13.5px; line-height: 1.55; }
@@ -7811,7 +7819,7 @@ html .xmatrix-app.xmatrix-app.app-hint-tooltip {
 .app-intent-launch:disabled { cursor: default; opacity: .8; }
 .app-intent-launch svg { color: oklch(0.68 0.16 70); }
 .app-intent-launch[data-state="launching"] [data-slot="animated-icon"] { animation: intent-zap 700ms ease-in-out infinite alternate; }
-@keyframes intent-zap { to { transform: scale(1.25); filter: drop-shadow(0 0 4px oklch(0.72 0.16 70)); } }
+@keyframes intent-zap { from { opacity: 0.72; transform: scale(1); } to { opacity: 1; transform: scale(1.25); } }
 
 /* The composer's editor (composer-editor.tsx): plain text in paragraphs, one per line. */
 .xmatrix-app .composer-textarea.ProseMirror {
@@ -9483,21 +9491,16 @@ html[data-app-theme] .xmatrix-app.xmatrix-app .app-tool-detail .app-liquid-glass
   from { opacity: 0; transform: translateY(-4px); }
 }
 
-/* While xMatrix or the Agent is at work the words carry a light sweeping
-   across them; they stand still once the author has something to decide. */
+/* While xMatrix or the Agent is at work the words pulse gently on the
+   compositor; they stand still once the author has something to decide. */
 .xmatrix-app.xmatrix-app.xmatrix-app .launch-line[data-working] .launch-line-status {
-  background-image: linear-gradient(90deg, var(--muted-foreground) 0%, var(--muted-foreground) 40%,
-    var(--foreground) 50%, var(--muted-foreground) 60%, var(--muted-foreground) 100%) !important;
-  background-size: 250% 100%;
-  -webkit-background-clip: text;
-  background-clip: text;
-  color: transparent;
-  animation: launch-line-sweep 1.8s linear infinite;
+  color: var(--foreground);
+  animation: launch-line-sweep 1.8s ease-in-out infinite;
 }
 
 @keyframes launch-line-sweep {
-  from { background-position: 100% 0; }
-  to { background-position: -150% 0; }
+  0%, 100% { opacity: 0.56; }
+  50% { opacity: 1; }
 }
 
 /* The ring around the mark of whoever acts next turns while they work. */

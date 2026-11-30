@@ -1417,8 +1417,14 @@ export const MessageTimeline = memo(function MessageTimeline({
           initialTopMostItemIndex={{ index: "LAST", align: "end" }}
           // Render a bounded buffer beyond the viewport. Without it, a quick
           // upward scroll can outrun dynamic row measurement and briefly show
-          // the timeline surface before the next messages mount.
-          increaseViewportBy={TIMELINE_VIRTUAL_VIEWPORT_PRELOAD_PX}
+          // the timeline surface before the next messages mount. On phones
+          // (~800px tall), halve the offscreen overscan so scrolling mounts and
+          // paints fewer offscreen Markdown rows per frame.
+          increaseViewportBy={
+            compactLayout || timelineScrollRoot.clientWidth < 768
+              ? { top: 320, bottom: 240 }
+              : TIMELINE_VIRTUAL_VIEWPORT_PRELOAD_PX
+          }
           minOverscanItemCount={TIMELINE_VIRTUAL_MIN_OVERSCAN_ITEMS}
           // `startReached` is tied to the absolute list index and misses this
           // inverse timeline because its first item index intentionally stays
@@ -3712,6 +3718,7 @@ export const AgentWorkDetailsDock = memo(function AgentWorkDetailsDock({
     const scrollerElement = scroller;
     const surfaceElement = surface;
 
+    let lastClearancePx: string | null = null;
     function publishClearance() {
       // The scroller overflows the dock's own box, so take whichever edge is
       // higher rather than assuming the dock bounds everything it paints.
@@ -3720,10 +3727,10 @@ export const AgentWorkDetailsDock = memo(function AgentWorkDetailsDock({
         dockElement.getBoundingClientRect().top
       );
       const clearance = surfaceElement.getBoundingClientRect().bottom - top;
-      surfaceElement.style.setProperty(
-        "--app-agent-work-dock-clearance",
-        `${Math.max(0, Math.round(clearance))}px`
-      );
+      const nextValue = `${Math.max(0, Math.round(clearance))}px`;
+      if (nextValue === lastClearancePx) return;
+      lastClearancePx = nextValue;
+      surfaceElement.style.setProperty("--app-agent-work-dock-clearance", nextValue);
     }
 
     publishClearance();
@@ -4012,6 +4019,9 @@ export const AgentWorkAvatar = memo(function AgentWorkAvatar({
     });
   }, [controlsPinned, itemElement]);
 
+  const [overlayEngaged, setOverlayEngaged] = useState(false);
+  const overlayActive = controlsPinned || traceOpen || overlayEngaged;
+
   useLayoutEffect(() => {
     const avatar = avatarButtonRef.current;
     const stack = hoverStackRef.current;
@@ -4020,17 +4030,21 @@ export const AgentWorkAvatar = memo(function AgentWorkAvatar({
     if (!avatar || !stack || !workItem || !layoutRoot) return;
 
     // The panel opens from the capsule's shape, so that shape has to be known
-    // before the pointer arrives: follow the capsule's size while at rest too.
+    // before the pointer arrives: follow only the capsule's own size while at
+    // rest. Heavy surface-wide MutationObserver and capturing scroll listeners
+    // attach only while this item's overlay is actually open/hovered/focused.
     const capsule = avatar.closest(".app-agent-work-island") ?? avatar;
     const capsuleObserver = new ResizeObserver(() => positionActionToolbar());
     capsuleObserver.observe(capsule);
-    const stopFollowingLayout = observeToolbarLayout(avatar, stack, layoutRoot, positionActionToolbar, true,
-      () => workItem.matches(":hover, :focus-within, [data-trace-open], [data-controls-open]"));
+    const stopFollowingLayout = overlayActive
+      ? observeToolbarLayout(avatar, stack, layoutRoot, positionActionToolbar, true,
+          () => workItem.matches(":hover, :focus-within, [data-trace-open], [data-controls-open]"))
+      : null;
     return () => {
       capsuleObserver.disconnect();
-      stopFollowingLayout();
+      stopFollowingLayout?.();
     };
-  }, [positionActionToolbar, hasHoverCards, island, traceOpen]);
+  }, [positionActionToolbar, hasHoverCards, island, traceOpen, overlayActive]);
 
   useLayoutEffect(() => {
     positionActionToolbar();
@@ -4139,14 +4153,19 @@ export const AgentWorkAvatar = memo(function AgentWorkAvatar({
       // push the items after it aside by exactly the width it grows.
       style={morphGeometry}
       onPointerOver={(event) => {
+        if (!overlayEngaged) setOverlayEngaged(true);
         // Moving onto the card itself keeps the card it is on.
         const target = event.target as Element;
         if (target.closest(".app-agent-work-actions")) return;
         setHoverPart(target.closest(".app-agent-work-intent") ? "intent" : "instance");
       }}
       onPointerLeave={(event) => {
+        if (overlayEngaged) setOverlayEngaged(false);
         if (event.pointerType !== "mouse") return;
         setArmedAction(null);
+      }}
+      onFocusCapture={() => {
+        if (!overlayEngaged) setOverlayEngaged(true);
       }}
       onBlur={(event) => {
         const next = event.relatedTarget as Node | null;
@@ -4156,6 +4175,7 @@ export const AgentWorkAvatar = memo(function AgentWorkAvatar({
         // `listenForOverlayDismissal`, so only reset on blur when focus moved
         // to another element outside this item or left the window.
         if (next ? event.currentTarget.contains(next) : document.hasFocus()) return;
+        if (overlayEngaged) setOverlayEngaged(false);
         setArmedAction(null);
       }}
     >

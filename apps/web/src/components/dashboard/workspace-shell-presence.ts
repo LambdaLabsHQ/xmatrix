@@ -142,21 +142,40 @@ export function isAgentSpawnEvent(event: ObservabilityEvent, target: AgentTraceT
   return isAgentTraceEvent(event, target);
 }
 
+const sortedWorkEventsCache = new WeakMap<readonly ObservabilityEvent[], readonly ObservabilityEvent[]>();
+
+function sortedWorkEventsOf(events: readonly ObservabilityEvent[]): readonly ObservabilityEvent[] {
+  const cached = sortedWorkEventsCache.get(events);
+  if (cached) return cached;
+  const work: Array<{ event: ObservabilityEvent; ts: number }> = [];
+  for (const event of events) {
+    if (
+      event.metadata?.eventType === "llm_trace"
+      || event.type === "agent_spawn_started"
+      || event.type === "agent_spawn_finished"
+    ) {
+      work.push({ event, ts: Date.parse(event.timestamp) || 0 });
+    }
+  }
+  work.sort((left, right) => right.ts - left.ts);
+  const sorted = work.map((entry) => entry.event);
+  sortedWorkEventsCache.set(events, sorted);
+  return sorted;
+}
+
 export function latestAgentWorkEvent(
   events: readonly ObservabilityEvent[],
   target: AgentTraceTarget,
   channelId?: string
 ): ObservabilityEvent | undefined {
-  return events
-    .filter(
-      (event) =>
-        (!channelId || !event.channelId || event.channelId === channelId) &&
-        (isAgentLlmTraceEvent(event, target) || isAgentSpawnEvent(event, target))
-    )
-    .sort(
-      (left, right) =>
-        new Date(right.timestamp).getTime() - new Date(left.timestamp).getTime()
-    )[0];
+  const candidates = sortedWorkEventsOf(events);
+  for (const event of candidates) {
+    if (channelId && event.channelId && event.channelId !== channelId) continue;
+    if (isAgentLlmTraceEvent(event, target) || isAgentSpawnEvent(event, target)) {
+      return event;
+    }
+  }
+  return undefined;
 }
 
 export function isTraceDeltaPhase(phase: string): boolean {
