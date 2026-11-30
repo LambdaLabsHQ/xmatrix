@@ -162,7 +162,7 @@ import { markdownRemarkPlugins } from "@/lib/markdown-plugins";
 import { MessageUnsentNotice } from "./message-unsent-notice";
 import { MessagePicturesContext } from "./inline-pictures";
 import { InlineRowPreview } from "./inline-row-preview";
-import { CitingConversationContext, PASSAGE_HIGHLIGHT, passageRange, takeOpenedPassage } from "./cited-passage";
+import { CitingConversationContext, clearOpenedPassage, PASSAGE_HIGHLIGHT, passageRange, takeOpenedPassage } from "./cited-passage";
 import { foldedDiscussionBody, MESSAGE_BODY_ATTRIBUTE, selectedMessagePassage, type MessagePassageSelection } from "./selection-discussion";
 
 import {
@@ -887,6 +887,11 @@ export const MessageTimeline = memo(function MessageTimeline({
 
   useLayoutEffect(() => {
     timelineUserGestureRef.current = false;
+    jumpAwaitsOpeningRef.current = false;
+    jumpScrollTargetRef.current = null;
+    jumpStartRef.current = null;
+    arrivalsRef.current = { at: new Map() };
+    clearOpenedPassage();
     readingAnchor.release();
   }, [channel?.id, readingAnchor]);
 
