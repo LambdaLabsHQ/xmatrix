@@ -596,14 +596,28 @@ export class PostgresRegistrationLaunchRepository extends RegistrationPreparatio
    * catalog; this only proves the launch is the model the author wrote, so a
    * replay after the catalog aged still matches. */
   private async preferredModelNamed(tx: DatabaseTransaction, input: LaunchRequest, written: string): Promise<boolean> {
-    const rows = await tx.query({ name: "registration_launch_preferred_model_v1", text: `SELECT i.presentation_json->'models' AS models,
+    const keyValues = [input.key.spaceId, input.key.ownerUserId, input.key.machineId, input.key.harness];
+    // Writing `modelsObservedAt` stamps `instances.updated_at`, so probing the
+    // last 48 hours via `instances_updated_at_idx` avoids detoasting every
+    // historical Instance for busy registrations while keeping the unbounded
+    // fallback for replays after the catalog aged.
+    const recent = await tx.query({ name: "registration_launch_preferred_model_recent_v1", text: `SELECT i.presentation_json->'models' AS models,
+        i.presentation_json->>'modelsObservedAt' AS observed_at
+      FROM data.instances i JOIN data.run_agent_registrations r ON r.run_id=i.run_id
+      WHERE i.updated_at>=statement_timestamp()-interval '48 hours'
+        AND r.space_id=$1 AND r.owner_user_id=$2 AND r.machine_id=$3 AND r.harness=$4
+        AND jsonb_typeof(i.presentation_json->'models')='array'
+        AND pg_input_is_valid(i.presentation_json->>'modelsObservedAt','timestamp with time zone')
+      ORDER BY (i.presentation_json->>'modelsObservedAt')::timestamptz DESC,i.instance_id LIMIT 1`,
+    values: keyValues, maxRows: 1 });
+    const rows = recent.length ? recent : await tx.query({ name: "registration_launch_preferred_model_v1", text: `SELECT i.presentation_json->'models' AS models,
         i.presentation_json->>'modelsObservedAt' AS observed_at
       FROM data.run_agent_registrations r JOIN data.instances i ON i.run_id=r.run_id
       WHERE r.space_id=$1 AND r.owner_user_id=$2 AND r.machine_id=$3 AND r.harness=$4
         AND jsonb_typeof(i.presentation_json->'models')='array'
         AND pg_input_is_valid(i.presentation_json->>'modelsObservedAt','timestamp with time zone')
       ORDER BY (i.presentation_json->>'modelsObservedAt')::timestamptz DESC,i.instance_id LIMIT 1`,
-    values: [input.key.spaceId, input.key.ownerUserId, input.key.machineId, input.key.harness], maxRows: 1 });
+    values: keyValues, maxRows: 1 });
     const observedAt = typeof rows[0]?.observed_at === "string" ? Date.parse(rows[0].observed_at) : NaN;
     // Read as of its own time: the catalog's age bounds selection, not this check.
     const catalog = Number.isFinite(observedAt)
@@ -1358,70 +1372,114 @@ export class PostgresRegistrationLaunchRepository extends RegistrationPreparatio
       .map(({ owner, machine, refs }) => ({ owner, machine, refs: [...refs] }));
     const [observed, latencies, allWorkspaces, allDaemons, allFacts] = await Promise.all([
       modelReads.query({
-        name: "registration_launch_model_catalog_v8", text: `SELECT requested.owner,requested.machine,requested.harness,silent.unanswered_at,catalog.models,catalog.observed_at,parameter_catalog.parameters,parameter_catalog.parameter_model,parameter_catalog.parameters_observed_at,startup.startup_failed_at,signed_out.signed_out_at,replied.replied_at
-          FROM jsonb_to_recordset($1::jsonb) AS requested(owner text,machine text,harness text)
-          LEFT JOIN LATERAL (SELECT i.presentation_json->'models' AS models,
-            i.presentation_json->>'modelsObservedAt' AS observed_at
-            FROM data.run_agent_registrations r JOIN data.instances i ON i.run_id=r.run_id
-            WHERE r.space_id=$2 AND r.owner_user_id=requested.owner AND r.machine_id=requested.machine AND r.harness=requested.harness
-              AND i.updated_at>=statement_timestamp()-interval '48 hours'
-              AND jsonb_typeof(i.presentation_json->'models')='array'
-              AND CASE WHEN pg_input_is_valid(i.presentation_json->>'modelsObservedAt','timestamp with time zone')
-                THEN (i.presentation_json->>'modelsObservedAt')::timestamptz BETWEEN statement_timestamp()-interval '24 hours' AND statement_timestamp()
-                ELSE FALSE END
-            ORDER BY (i.presentation_json->>'modelsObservedAt')::timestamptz DESC,i.instance_id LIMIT 1) catalog ON TRUE
-          LEFT JOIN LATERAL (SELECT i.presentation_json->'parameters' AS parameters,
-            i.presentation_json->>'model' AS parameter_model,i.presentation_json->>'parametersObservedAt' AS parameters_observed_at
-            FROM data.run_agent_registrations r JOIN data.instances i ON i.run_id=r.run_id
-            WHERE r.space_id=$2 AND r.owner_user_id=requested.owner AND r.machine_id=requested.machine AND r.harness=requested.harness
-              AND i.updated_at>=statement_timestamp()-interval '48 hours'
-              AND jsonb_typeof(i.presentation_json->'parameters')='array'
-              AND CASE WHEN pg_input_is_valid(i.presentation_json->>'parametersObservedAt','timestamp with time zone')
-                THEN (i.presentation_json->>'parametersObservedAt')::timestamptz BETWEEN statement_timestamp()-interval '24 hours' AND statement_timestamp()
-                ELSE FALSE END
-            ORDER BY (i.presentation_json->>'parametersObservedAt')::timestamptz DESC,i.instance_id LIMIT 1) parameter_catalog ON TRUE
-          LEFT JOIN LATERAL (SELECT max(run.finished_at) AS startup_failed_at
-            FROM data.run_agent_registrations r JOIN data.runs run ON run.run_id=r.run_id
-            WHERE r.space_id=$2 AND r.owner_user_id=requested.owner AND r.machine_id=requested.machine AND r.harness=requested.harness
-              AND run.status IN ('failed','exited') AND run.finished_at>=statement_timestamp()-interval '${STARTUP_FAILURE_WINDOW_MINUTES} minutes'
+        name: "registration_launch_model_catalog_v9", text: `WITH requested AS MATERIALIZED (
+            SELECT owner,machine,harness
+            FROM jsonb_to_recordset($1::jsonb) AS requested(owner text,machine text,harness text)
+          ),
+          recent_instances AS MATERIALIZED (
+            SELECT binding.owner_user_id,binding.machine_id,binding.harness,i.instance_id,
+              CASE WHEN jsonb_typeof(p.models)='array' AND pg_input_is_valid(p."modelsObservedAt",'timestamp with time zone')
+                THEN CASE WHEN p."modelsObservedAt"::timestamptz BETWEEN statement_timestamp()-interval '24 hours' AND statement_timestamp()
+                  THEN p."modelsObservedAt"::timestamptz END END AS models_ts,
+              p."modelsObservedAt" AS observed_at,
+              CASE WHEN jsonb_typeof(p.parameters)='array' AND pg_input_is_valid(p."parametersObservedAt",'timestamp with time zone')
+                THEN CASE WHEN p."parametersObservedAt"::timestamptz BETWEEN statement_timestamp()-interval '24 hours' AND statement_timestamp()
+                  THEN p."parametersObservedAt"::timestamptz END END AS parameters_ts,
+              p."parametersObservedAt" AS parameters_observed_at,
+              p.model AS parameter_model
+            FROM data.instances i
+            JOIN data.run_agent_registrations binding ON binding.run_id=i.run_id
+            CROSS JOIN LATERAL jsonb_to_record(i.presentation_json) AS p(
+              models jsonb,"modelsObservedAt" text,
+              parameters jsonb,"parametersObservedAt" text,model text
+            )
+            WHERE binding.space_id=$2 AND i.updated_at>=statement_timestamp()-interval '48 hours'
+          ),
+          latest_models AS (
+            SELECT DISTINCT ON (owner_user_id,machine_id,harness)
+              owner_user_id,machine_id,harness,instance_id,observed_at
+            FROM recent_instances WHERE models_ts IS NOT NULL
+            ORDER BY owner_user_id,machine_id,harness,models_ts DESC,instance_id
+          ),
+          latest_params AS (
+            SELECT DISTINCT ON (owner_user_id,machine_id,harness)
+              owner_user_id,machine_id,harness,instance_id,parameter_model,parameters_observed_at
+            FROM recent_instances WHERE parameters_ts IS NOT NULL
+            ORDER BY owner_user_id,machine_id,harness,parameters_ts DESC,instance_id
+          ),
+          startup_failures AS (
+            SELECT binding.owner_user_id,binding.machine_id,binding.harness,
+              max(run.finished_at) AS startup_failed_at
+            FROM data.runs run
+            JOIN data.run_agent_registrations binding ON binding.run_id=run.run_id
+            WHERE binding.space_id=$2
+              AND run.status IN ('failed','exited') AND run.finished_at IS NOT NULL
+              AND run.finished_at>=statement_timestamp()-interval '${STARTUP_FAILURE_WINDOW_MINUTES} minutes'
               AND run.metadata_json->'stopRequest' IS NULL AND run.metadata_json->'executionCancellation' IS NULL
               AND (run.metadata_json->'spawnResult'->>'ok'='false'
-                OR run.metadata_json->'invocationProgress'->>'phase'=ANY($3::text[]))) startup ON TRUE
-          LEFT JOIN LATERAL (SELECT max(COALESCE(
-              CASE WHEN pg_input_is_valid(run.metadata_json->>'turnSignedOutAt','timestamp with time zone')
-                THEN (run.metadata_json->>'turnSignedOutAt')::timestamptz END,
-              run.finished_at)) AS signed_out_at
-            FROM data.run_agent_registrations r JOIN data.runs run ON run.run_id=r.run_id
-            WHERE r.space_id=$2 AND r.owner_user_id=requested.owner AND r.machine_id=requested.machine AND r.harness=requested.harness
+                OR run.metadata_json->'invocationProgress'->>'phase'=ANY($3::text[]))
+            GROUP BY binding.owner_user_id,binding.machine_id,binding.harness
+          ),
+          signed_out_signals AS (
+            SELECT binding.owner_user_id,binding.machine_id,binding.harness,
+              max(COALESCE(
+                CASE WHEN pg_input_is_valid(run.metadata_json->>'turnSignedOutAt','timestamp with time zone')
+                  THEN (run.metadata_json->>'turnSignedOutAt')::timestamptz END,
+                run.finished_at)) AS signed_out_at
+            FROM data.runs run
+            JOIN data.run_agent_registrations binding ON binding.run_id=run.run_id
+            WHERE binding.space_id=$2
               AND run.metadata_json->'stopRequest' IS NULL AND run.metadata_json->'executionCancellation' IS NULL
               AND (run.metadata_json->'invocationProgress'->'operationFailure'->>'code'='harness_signed_out'
-                OR run.metadata_json ? 'turnSignedOutAt')) signed_out ON TRUE
-          LEFT JOIN LATERAL (SELECT max(launch.first_reply_at) AS replied_at
-            FROM data.run_agent_registrations r JOIN data.agent_launches launch ON launch.run_id=r.run_id
-            WHERE r.space_id=$2 AND r.owner_user_id=requested.owner AND r.machine_id=requested.machine AND r.harness=requested.harness
-              AND launch.state='connected' AND launch.first_reply_at IS NOT NULL) replied ON TRUE
+                OR run.metadata_json ? 'turnSignedOutAt')
+            GROUP BY binding.owner_user_id,binding.machine_id,binding.harness
+          )
+          SELECT requested.owner,requested.machine,requested.harness,silent.unanswered_at,
+            mi.presentation_json->'models' AS models,lm.observed_at,
+            pi.presentation_json->'parameters' AS parameters,lp.parameter_model,lp.parameters_observed_at,
+            startup.startup_failed_at,signed_out.signed_out_at,replied.replied_at
+          FROM requested
+          LEFT JOIN latest_models lm ON lm.owner_user_id=requested.owner AND lm.machine_id=requested.machine AND lm.harness=requested.harness
+          LEFT JOIN data.instances mi ON mi.instance_id=lm.instance_id
+          LEFT JOIN latest_params lp ON lp.owner_user_id=requested.owner AND lp.machine_id=requested.machine AND lp.harness=requested.harness
+          LEFT JOIN data.instances pi ON pi.instance_id=lp.instance_id
+          LEFT JOIN startup_failures startup ON startup.owner_user_id=requested.owner AND startup.machine_id=requested.machine AND startup.harness=requested.harness
+          LEFT JOIN signed_out_signals signed_out ON signed_out.owner_user_id=requested.owner AND signed_out.machine_id=requested.machine AND signed_out.harness=requested.harness
+          LEFT JOIN LATERAL (SELECT launch.first_reply_at AS replied_at
+            FROM data.agent_launches launch
+            JOIN data.run_agent_registrations r ON r.run_id=launch.run_id
+            WHERE launch.space_id=$2 AND launch.owner_user_id=requested.owner AND launch.machine_id=requested.machine
+              AND launch.spawn_payload_json->'registration'->'key'->>'harness'=requested.harness
+              AND launch.state='connected' AND launch.first_reply_at IS NOT NULL
+              AND r.space_id=$2 AND r.owner_user_id=requested.owner AND r.machine_id=requested.machine AND r.harness=requested.harness
+            ORDER BY launch.first_reply_at DESC LIMIT 1) replied ON TRUE
           -- Its latest summons whose first turn has ended, newest first. Silent: the turn completed and the Run
           -- never replied, in the conversation or to a program's request, however long it took.
           LEFT JOIN LATERAL (SELECT CASE WHEN count(*)=${SILENT_SUMMONS} AND bool_and(recent.silent)
               AND max(recent.connected_at)>=statement_timestamp()-interval '${SILENT_SUMMON_WINDOW_HOURS} hours' THEN max(recent.connected_at) END AS unanswered_at
             FROM (SELECT launch.connected_at,launch.first_reply_at IS NULL AS silent
-              FROM data.run_agent_registrations r JOIN data.agent_launches launch ON launch.run_id=r.run_id
-                JOIN LATERAL (SELECT 1 AS ended
-                  FROM data.agent_message_executions execution
-                  WHERE execution.run_id=launch.run_id AND execution.source_message_id=launch.trigger_id
-                    AND execution.state='completed' AND execution.finished_at_millis IS NOT NULL
-                  ORDER BY execution.started_at_millis LIMIT 1) turn ON TRUE
-              WHERE r.space_id=$2 AND r.owner_user_id=requested.owner AND r.machine_id=requested.machine AND r.harness=requested.harness
+              FROM data.agent_launches launch
+              JOIN data.run_agent_registrations r ON r.run_id=launch.run_id
+              JOIN LATERAL (SELECT 1 AS ended
+                FROM data.agent_message_executions execution
+                WHERE execution.run_id=launch.run_id AND execution.source_message_id=launch.trigger_id
+                  AND execution.state='completed' AND execution.finished_at_millis IS NOT NULL
+                ORDER BY execution.started_at_millis LIMIT 1) turn ON TRUE
+              WHERE launch.space_id=$2 AND launch.owner_user_id=requested.owner AND launch.machine_id=requested.machine
+                AND launch.spawn_payload_json->'registration'->'key'->>'harness'=requested.harness
+                AND launch.connected_at IS NOT NULL
                 AND launch.connected_at>=statement_timestamp()-interval '${SILENT_SUMMON_HISTORY_DAYS} days'
+                AND r.space_id=$2 AND r.owner_user_id=requested.owner AND r.machine_id=requested.machine AND r.harness=requested.harness
               ORDER BY launch.connected_at DESC LIMIT ${SILENT_SUMMONS}) recent) silent ON TRUE`,
         values: [JSON.stringify(candidateTuples), this.placement.spaceId, [...RUN_PHASES_BEFORE_READY]], maxRows: 100 }),
       // How long each harness takes to answer is the harness's own, measured
       // over every launch: a new Space has none of its own to go on.
-      modelReads.query({ name: "registration_launch_response_latency_v1", text: `SELECT
+      modelReads.query({ name: "registration_launch_response_latency_v2", text: `SELECT
             spawn_payload_json->'registration'->'key'->>'harness' AS harness,
             percentile_cont(0.5) WITHIN GROUP (ORDER BY extract(epoch FROM first_reply_at-connected_at)*1000) AS p50_ms
           FROM data.agent_launches
-          WHERE created_at>=statement_timestamp()-interval '${RESPONSE_LATENCY_WINDOW_DAYS} days' AND first_reply_at>=connected_at
+          WHERE first_reply_at IS NOT NULL AND connected_at IS NOT NULL
+            AND created_at>=statement_timestamp()-interval '${RESPONSE_LATENCY_WINDOW_DAYS} days' AND first_reply_at>=connected_at
             AND spawn_payload_json->'registration'->'key'->>'harness'=ANY($1::text[])
           GROUP BY 1 HAVING count(*)>=${RESPONSE_LATENCY_MIN_SAMPLES}`,
           values: [[...new Set(candidates.map(candidate => candidate.key.harness))]], maxRows: 100 }),
