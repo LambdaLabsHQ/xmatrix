@@ -1,5 +1,9 @@
 # Release Updates
 
+## Unreleased: push space and subject parameters directly into catalog delivery_cursors and message_attention scans
+
+In `channel_catalog_counts_v14` (shipped in #2256), joining `data.delivery_cursors` and `data.message_attention` on CTE columns (`input.space_id`, `input.subject_id`) prevented PostgreSQL from pushing `(space_id, subject_id)` into the inner side of a Hash Right Join, causing full-table `Seq Scan`s across all Spaces' `delivery_cursors` (observed live at 2,731 ms). `channel_catalog_counts_v15` and `channel_catalog_page_*_v18` bind `(space_id, subject_id)` directly to `$1` and `$3::text||':'||$2::text` on `data.channels`, `data.delivery_cursors`, and `data.message_attention`, restoring index scans under both custom and generic prepared plans (multi-Space PG 17 benchmark: 27.7 ms / 2 `delivery_cursors` Seq Scans → 3.2 ms / 0 Seq Scans). `@xmatrix/db` (Hub) only; no schema migration. Recovery is a CI-validated beta reverting this change.
+
 ## Unreleased: connecting an app from the iPhone or Android app opens the provider's own app and returns to xMatrix
 
 A one-click connect started in the iOS or Android app sent the provider's

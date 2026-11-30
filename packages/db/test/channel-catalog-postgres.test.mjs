@@ -1051,8 +1051,8 @@ integration("catalog counts use a single-row attended array without nested-loopi
       view: "flat", filter: "all", countsOnly: true });
     // The seed already holds a mention in one more Channel.
     assert.deepEqual(page.counts, { active: 60, unread: 56, mentions: 56 });
-    const counts = recording.statements.find((query) => query.name === "channel_catalog_counts_v14");
-    assert.ok(counts, "expected channel_catalog_counts_v14");
+    const counts = recording.statements.find((query) => query.name === "channel_catalog_counts_v15");
+    assert.ok(counts, "expected channel_catalog_counts_v15");
     for (const planner of ["RESET ALL", "SET enable_hashjoin = off; SET enable_mergejoin = off"]) {
       await client.query(planner);
       const plan = (await client.query(`EXPLAIN (ANALYZE, FORMAT JSON) ${counts.text}`, counts.values))
@@ -1092,10 +1092,10 @@ integration("catalog page pushes search filters before authorization, defers wid
       view: "flat", filter: "all", limit: 5, includeCounts: false,
     });
     assert.equal(flat.rows.length, 5);
-    const searchStmt = recording.statements.find((query) => query.name === "channel_catalog_page_search_all_v17");
-    const flatStmt = recording.statements.find((query) => query.name === "channel_catalog_page_flat_all_v17");
-    assert.ok(searchStmt, "expected channel_catalog_page_search_all_v17");
-    assert.ok(flatStmt, "expected channel_catalog_page_flat_all_v17");
+    const searchStmt = recording.statements.find((query) => query.name === "channel_catalog_page_search_all_v18");
+    const flatStmt = recording.statements.find((query) => query.name === "channel_catalog_page_flat_all_v18");
+    assert.ok(searchStmt, "expected channel_catalog_page_search_all_v18");
+    assert.ok(flatStmt, "expected channel_catalog_page_flat_all_v18");
     const searchPlan = (await client.query(`EXPLAIN (ANALYZE, FORMAT JSON) ${searchStmt.text}`, searchStmt.values))
       .rows[0]["QUERY PLAN"][0].Plan;
     const flatPlan = (await client.query(`EXPLAIN (ANALYZE, FORMAT JSON) ${flatStmt.text}`, flatStmt.values))
@@ -1192,5 +1192,53 @@ integration("catalog page preview fast path falls back when head message is an a
     assert.equal(child.historyHeadSequence, 2);
     assert.equal(child.headMessage?.messageId, "message-1");
     assert.equal(child.headMessage?.legacyBody, "hello");
+  });
+});
+
+// When delivery_cursors / message_attention hold rows across many Spaces and
+// principals, joining on CTE columns (`input.space_id`) prevents PostgreSQL
+// from pushing `(space_id, subject_id)` into Hash Right Join inner scans and
+// triggers full-table Seq Scans. Direct `$1`/`$2`/`$3` filters prevent that
+// under both custom and generic plans.
+integration("catalog counts push space and subject parameters into delivery_cursors and message_attention without Seq Scans across Spaces", async () => {
+  await withRecordedCatalog(async ({ client, recording, repository }) => {
+    await client.query(`INSERT INTO data.spaces
+      (space_id,owner_user_id,name,search_rank_sequence,version,metadata_json,created_at,updated_at)
+      SELECT 'other-space-'||s,'owner','Other '||s,'other-sr-'||s,1,'{}',$1,$1
+      FROM generate_series(1,5) s`, [now]);
+    await client.query(`INSERT INTO data.channels
+      (channel_id,space_id,name,name_key,mode,search_rank_sequence,version,metadata_json,created_at,updated_at,activity_at)
+      SELECT 'other-'||s||'-'||c,'other-space-'||s,'Other '||s||' '||c,'other-'||s||'-'||c,'open',
+        'other-ch-sr-'||s||'-'||c,1,'{}',$1,$1,$1
+      FROM generate_series(1,5) s, generate_series(1,400) c`, [now]);
+    await client.query(`INSERT INTO data.delivery_cursors
+      (space_id,subject_id,channel_id,acknowledged_sequence,version,updated_at)
+      SELECT 'other-space-'||s,'user:other-'||u,'other-'||s||'-'||c,3,1,$1
+      FROM generate_series(1,5) s, generate_series(1,5) u, generate_series(1,400) c`, [now]);
+    await client.query(`INSERT INTO data.message_attention
+      (space_id,subject_id,channel_id,message_id,kind,timeline_sequence,created_at,awaiting_response)
+      SELECT 'other-space-'||s,'user:other-'||u,'other-'||s||'-'||c,'other-msg-'||s||'-'||u||'-'||c,'mention',2,$1,FALSE
+      FROM generate_series(1,5) s, generate_series(1,3) u, generate_series(1,200) c`, [now]);
+    await client.query("ANALYZE data.channels, data.delivery_cursors, data.message_attention");
+
+    const page = await repository.page({
+      requestId: "counts-multi-space", spaceId: "space-catalog",
+      principal: { kind: "user", id: "user-1" },
+      view: "flat", filter: "all", countsOnly: true,
+    });
+    assert.deepEqual(page.counts, { active: 60, unread: 1, mentions: 1 });
+    const counts = recording.statements.find((query) => query.name === "channel_catalog_counts_v15");
+    assert.ok(counts, "expected channel_catalog_counts_v15");
+
+    for (const mode of ["RESET ALL", "RESET ALL; SET plan_cache_mode = force_generic_plan"]) {
+      await client.query(mode);
+      const plan = (await client.query(`EXPLAIN (ANALYZE, FORMAT JSON) ${counts.text}`, counts.values))
+        .rows[0]["QUERY PLAN"][0].Plan;
+      const nodes = [...planNodes(plan)];
+      for (const table of ["delivery_cursors", "message_attention", "channels"]) {
+        const seqScans = nodes.filter((node) => node["Node Type"] === "Seq Scan" && node["Relation Name"] === table);
+        assert.equal(seqScans.length, 0, `${mode}: unexpected Seq Scan on data.${table}`);
+      }
+    }
   });
 });
