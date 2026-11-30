@@ -1,6 +1,7 @@
 "use client";
 
 import { useCallback, useRef, useState } from "react";
+import { useMutation } from "@tanstack/react-query";
 import type { InteractionLaunchOption } from "@xmatrix/protocol";
 import { useOnboardingCopy } from "@/lib/onboarding-locale";
 import { userErrorMessage } from "@/lib/user-facing-error";
@@ -15,16 +16,14 @@ export function MessageAskLine({ options, catalogReady, hasRegistrations, spaceI
   spaceId: string; token: string | null; userId: string; onAsk: (harness: string) => Promise<void>;
 }) {
   const copy = useOnboardingCopy(spaceId, token, userId);
-  const [pending, setPending] = useState(false);
-  const [error, setError] = useState<string | null>(null);
+  // Asking is one request. Once it is through the line is on its way out, so it stays held; only a failure
+  // gives the choice back.
+  const ask = useMutation({ mutationFn: (harness: string) => onAsk(harness) });
+  const pending = ask.isPending || ask.isSuccess;
+  const error = ask.error ? userErrorMessage(ask.error, "Couldn't start the Agent") : null;
   const [menu, setMenu] = useState(false);
   const line = useRef<HTMLDivElement>(null);
   const closeMenu = useCallback(() => setMenu(false), []);
-  const choose = async (harness: string) => {
-    setPending(true); setError(null);
-    try { await onAsk(harness); }
-    catch (failure) { setPending(false); setError(userErrorMessage(failure, "Couldn't start the Agent")); }
-  };
   return <div ref={line} className="launch-line" data-state="ask" role="group" aria-label={copy.askAgent}>
     <span className="launch-line-status">{copy.nobodyAsked}</span>
     {options.length > 0 && (
@@ -37,7 +36,7 @@ export function MessageAskLine({ options, catalogReady, hasRegistrations, spaceI
     {error && <span role="alert" className="launch-line-error">{error}</span>}
     {menu && line.current && (
       <LaunchAgentMenu anchor={line.current} label={copy.askAgent} options={options}
-        onPick={option => void choose(option.harness)} onClose={closeMenu} />
+        onPick={option => ask.mutate(option.harness)} onClose={closeMenu} />
     )}
   </div>;
 }

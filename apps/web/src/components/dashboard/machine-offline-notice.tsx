@@ -1,6 +1,7 @@
 "use client";
 
 import { useEffect, useState } from "react";
+import { useMutation } from "@tanstack/react-query";
 import { WifiOff } from "lucide-react";
 import type { AgentRegistrationSummary, OfflineMachine } from "@xmatrix/protocol";
 import { actionClass } from "@/components/ui/action-tone";
@@ -50,7 +51,9 @@ export function MachineOfflineNotice({ offline, sourceMention, spaceId, token, u
   const mine = machines.some((machine) => machine.ownerUserId === userId) || !machines.some((machine) => machine.ownerUserId);
   const [mountedAt] = useState(() => Date.now());
   const [now, setNow] = useState(mountedAt);
-  const [resend, setResend] = useState<"sending" | "sent" | "failed" | null>(null);
+  // Sending again is one request: where it stands is read from it. One that answers "not sent" failed too.
+  const again = useMutation({ mutationFn: async () => Boolean(await onResend?.()) });
+  const resend = again.isPending ? "sending" : again.data ? "sent" : again.isError || again.data === false ? "failed" : null;
   const { refetch } = catalog;
   useEffect(() => {
     if (back || !spaceId || !token) return;
@@ -84,10 +87,7 @@ export function MachineOfflineNotice({ offline, sourceMention, spaceId, token, u
         {onResend && resend !== "sent" && <button type="button" className={actionClass({ variant: back ? "primary" : "secondary", size: "sm" })}
           disabled={resend === "sending" || (anyKnown && !back)}
           title={anyKnown && !back ? copy.machineOffline.waiting : undefined}
-          onClick={() => {
-            setResend("sending");
-            void onResend().then((sent) => setResend(sent ? "sent" : "failed"), () => setResend("failed"));
-          }}>{resend === "sending" ? copy.sending : copy.sendAgain}</button>}
+          onClick={() => again.mutate()}>{resend === "sending" ? copy.sending : copy.sendAgain}</button>}
         {openMachine && <button type="button" className={actionClass({ variant: "secondary", size: "sm" })} onClick={openMachine}>
           {copy.openMachine}</button>}
         {resend === "sent" && <span role="status" className="text-[13px] text-muted-foreground">{copy.resent}</span>}
