@@ -62,7 +62,7 @@ async fn spawn_acp_waiting_fixture(
     require_node_fixture_runtime();
     let agent = test_serialized_agent(name);
     let (url, frames, _, _) = trace_fixture_hub(agent.clone()).await;
-    let mut relay =
+    let relay =
         AgentInstanceConnectionClient::new(url, "token".into(), name.into(), tool.into(), None);
     relay.register().await.expect("register relay");
     let mut app = AcpSession::spawn_stdio_with_prefix_args(

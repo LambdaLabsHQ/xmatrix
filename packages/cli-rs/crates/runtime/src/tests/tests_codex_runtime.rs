@@ -3633,7 +3633,7 @@ async fn codex_trace_flushes_text_before_later_tools_and_preserves_message_ids()
     tokio::time::timeout(Duration::from_secs(10), async {
         let agent = test_serialized_agent("codex-trace");
         let (url, _, traces, _) = trace_fixture_hub(agent.clone()).await;
-        let mut relay = AgentInstanceConnectionClient::new(
+        let relay = AgentInstanceConnectionClient::new(
             url,
             "token".into(),
             "codex-trace".into(),
