@@ -1,6 +1,6 @@
 "use client";
 
-import { useCallback, useEffect, useRef, useState, type ReactNode } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore, type ReactNode } from "react";
 import { createPortal } from "react-dom";
 import { Check, ChevronDown, Sparkles, X } from "lucide-react";
 import {
@@ -15,23 +15,25 @@ import { IntentInk } from "./agent-work-intent";
 import { useFace } from "./face";
 import { avatarImageSrc } from "./identity-avatar";
 import { useAnchoredMenuDismiss } from "./use-overlay-dismiss";
-import type {
-  ComposerLaunchIntent,
-  ComposerLaunchOptions,
-  ComposerLaunchOverrides,
+import {
+  composerLaunchOptions,
+  type ComposerLaunchIntent,
+  type ComposerLaunchOptions,
+  type ComposerLaunchOverrides,
 } from "./composer-launch-preview";
+import type { SentLaunchDecision } from "./sent-launch-decision";
 
 type MenuField = "harness" | "model" | "effort" | "machine" | "workspace";
 
 const TOKEN_BUTTON_CLASS =
   "inline-flex h-6 items-center gap-1 rounded-md border-0 bg-transparent px-1.5 font-medium text-foreground/80 transition-colors duration-150 hover:bg-foreground/[0.07] hover:text-foreground aria-expanded:bg-foreground/[0.08] aria-expanded:text-foreground";
-const ACTION_BUTTON_CLASS =
+export const LAUNCH_ACTION_BUTTON_CLASS =
   "inline-flex h-6 items-center gap-0.5 rounded-md border-0 bg-transparent px-1.5 font-medium text-foreground/55 transition-colors duration-150 hover:bg-foreground/[0.07] hover:text-foreground";
 const BAR_CLASS =
   "composer-launch-bar flex flex-wrap items-center gap-x-1 gap-y-1 border-b border-border/45 px-3 py-1.5 text-[13px] text-muted-foreground";
 
 /** Reuses the Instance card's feathered light-beam shimmer while Jev is deciding. */
-function ShimmerText({ text, active, className }: { text: string; active: boolean; className?: string }) {
+export function ShimmerText({ text, active, className }: { text: string; active: boolean; className?: string }) {
   if (!active) return <span className={className}>{text}</span>;
   return (
     <span className={cn("app-agent-work-intent inline-flex min-w-0 max-w-full items-center", className)}>
@@ -40,7 +42,7 @@ function ShimmerText({ text, active, className }: { text: string; active: boolea
   );
 }
 
-function HarnessMark({ harness, displayName }: { harness?: string; displayName?: string }) {
+export function HarnessMark({ harness, displayName }: { harness?: string; displayName?: string }) {
   const face = useFace({ kind: "agent", name: displayName ?? harness ?? "Agent", harness });
   const icon = harness ? avatarImageSrc(face.imageUrl) : undefined;
   if (!harness) {
@@ -55,7 +57,7 @@ function HarnessMark({ harness, displayName }: { harness?: string; displayName?:
     : <span aria-hidden="true" className="size-4 shrink-0 rounded-full bg-foreground/15" />;
 }
 
-function LaunchFieldPopover({
+export function LaunchFieldPopover({
   anchor,
   label,
   panelPlacement,
@@ -96,7 +98,7 @@ function LaunchFieldPopover({
   );
 }
 
-function MenuRow({
+export function MenuRow({
   label,
   note,
   active,
@@ -285,7 +287,7 @@ export function ComposerLaunchBar({
           {overrides.disabled && (
             <button
               type="button"
-              className={ACTION_BUTTON_CLASS}
+              className={LAUNCH_ACTION_BUTTON_CLASS}
               onMouseDown={(event) => event.preventDefault()}
               onClick={() => onUpdateOverrides({ disabled: false })}
             >
@@ -315,7 +317,7 @@ export function ComposerLaunchBar({
           <span className="ml-auto flex items-center gap-0.5">
             <button
               type="button"
-              className={ACTION_BUTTON_CLASS}
+              className={LAUNCH_ACTION_BUTTON_CLASS}
               aria-haspopup="menu"
               aria-expanded={openMenu?.field === "harness"}
               onMouseDown={(event) => event.preventDefault()}
@@ -326,7 +328,7 @@ export function ComposerLaunchBar({
             {isNewConv && (
               <button
                 type="button"
-                className={ACTION_BUTTON_CLASS}
+                className={LAUNCH_ACTION_BUTTON_CLASS}
                 onMouseDown={(event) => event.preventDefault()}
                 onClick={() => onUpdateOverrides({ disabled: true })}
               >
@@ -389,7 +391,7 @@ export function ComposerLaunchBar({
           {isNewConv && (
             <button
               type="button"
-              className={cn(ACTION_BUTTON_CLASS, "ml-auto")}
+              className={cn(LAUNCH_ACTION_BUTTON_CLASS, "ml-auto")}
               title={zh ? "发送时不自动启动 Agent" : "Send without starting an Agent"}
               onMouseDown={(event) => event.preventDefault()}
               onClick={() => onUpdateOverrides({ disabled: true })}
@@ -529,6 +531,123 @@ export function ComposerLaunchBar({
                 : { pwd: item.value, repo: undefined, ...(item.machine ? { machine: item.machine } : {}) })}
             />
           ))}
+        </LaunchFieldPopover>
+      )}
+    </div>
+  );
+}
+
+/**
+ * Post-send continuation of the composer's live Jev decision when the user hits
+ * Send before Jev has finished. Shares the exact same `IntentInk` shimmer look
+ * and picker actions so pre-send and post-send form one seamless system.
+ */
+export function PendingLaunchDecisionLine({ decision }: { decision: SentLaunchDecision }) {
+  const locale = useReaderLocale();
+  const zh = locale === "zh";
+  const state = useSyncExternalStore(decision.subscribe, decision.state, decision.state);
+  const [menuAnchor, setMenuAnchor] = useState<HTMLElement | null>(null);
+  const options = useMemo(
+    () => composerLaunchOptions(decision.registrations, decision.targets, {}),
+    [decision.registrations, decision.targets],
+  );
+  const closeMenu = useCallback(() => {
+    setMenuAnchor(null);
+    decision.releaseHold();
+  }, [decision]);
+
+  useEffect(() => () => { decision.releaseHold(); }, [decision]);
+
+  if (state.status === "declined" || state.status === "failed") return null;
+
+  const isNewConv = decision.intent.mode === "new-conversation";
+  const pickedHarness = state.overrides.harness
+    ?? (state.preview?.decision === "summon" ? state.preview.selection.harness : undefined);
+  const pickedName = pickedHarness
+    ? options.harnesses.find(item => item.harness === pickedHarness)?.displayName
+      ?? agentPresetForLauncher(pickedHarness)?.displayName
+      ?? pickedHarness
+    : undefined;
+  const starting = state.status === "ready" && Boolean(pickedHarness);
+
+  return (
+    <div
+      className="mt-1.5 flex flex-wrap items-center gap-x-1.5 gap-y-1 text-[13px] text-muted-foreground"
+      data-testid="pending-launch-decision"
+      data-state={state.status}
+      data-working
+      role={starting ? "status" : "group"}
+      aria-label={zh ? "启动判定" : "Launch selection"}
+    >
+      <span className="inline-flex min-w-0 items-center gap-2 text-foreground">
+        <HarnessMark harness={starting ? pickedHarness : undefined} displayName={pickedName} />
+        <ShimmerText
+          text={starting
+            ? (zh ? `${pickedName} 正在启动…` : `${pickedName} is starting…`)
+            : (zh ? "正在选择 Agent 与参数…" : "Choosing Agent & parameters…")}
+          active
+          className="font-medium"
+        />
+      </span>
+      {!starting && options.harnesses.length > 0 && (
+        <button
+          type="button"
+          className={LAUNCH_ACTION_BUTTON_CLASS}
+          aria-haspopup="menu"
+          aria-expanded={menuAnchor !== null}
+          onClick={(event) => {
+            if (menuAnchor) {
+              closeMenu();
+            } else {
+              decision.hold();
+              setMenuAnchor(event.currentTarget);
+            }
+          }}
+        >
+          {zh ? "手动选" : "Pick"}
+        </button>
+      )}
+      {!starting && isNewConv && (
+        <button
+          type="button"
+          className={LAUNCH_ACTION_BUTTON_CLASS}
+          onClick={() => {
+            setMenuAnchor(null);
+            decision.override({ disabled: true });
+          }}
+        >
+          {zh ? "不启动" : "Don't start"}
+        </button>
+      )}
+      {menuAnchor && !starting && (
+        <LaunchFieldPopover anchor={menuAnchor} label={zh ? "选择 Agent" : "Choose Agent"} panelPlacement="below" onClose={closeMenu}>
+          {options.harnesses.map(item => (
+            <MenuRow
+              key={item.harness}
+              label={item.displayName}
+              note={pickedHarness === item.harness
+                ? (zh ? "Jev 推荐" : "Jev pick")
+                : !item.online ? (zh ? "离线" : "Offline") : undefined}
+              leading={<HarnessMark harness={item.harness} displayName={item.displayName} />}
+              onSelect={() => {
+                setMenuAnchor(null);
+                decision.override({ disabled: false, harness: item.harness });
+              }}
+            />
+          ))}
+          {isNewConv && (
+            <>
+              <span aria-hidden="true" className="launch-agent-menu-rule" />
+              <MenuRow
+                label={zh ? "不启动 Agent" : "Don't start an Agent"}
+                leading={<X aria-hidden="true" className="size-4 shrink-0 text-muted-foreground" />}
+                onSelect={() => {
+                  setMenuAnchor(null);
+                  decision.override({ disabled: true });
+                }}
+              />
+            </>
+          )}
         </LaunchFieldPopover>
       )}
     </div>
