@@ -82,7 +82,7 @@ import {
   commandResultHistoryMessage,
   editedHistoryMessage,
 } from "@/components/dashboard/channel-history";
-import { latestChannelContentRevision } from "@/lib/relay-v2/channel-content-revision";
+import { clearChannelContentRevision, latestChannelContentRevision } from "@/lib/relay-v2/channel-content-revision";
 import { sameValue } from "../../lib/same-value";
 import {
   hasChannelComposerAttachments,
@@ -843,6 +843,7 @@ export function useWorkspaceShellState({ children }: { children?: React.ReactNod
       historyTailBaseGenerationRef.current.delete(channelId);
     }
     purgeProductTailCacheChannel(channelId);
+    clearChannelContentRevision(channelId);
     if (channelId !== undefined && historyChannelIdRef.current !== channelId) return;
     invalidateHistoryRenderAuthority();
     historyRef.current = [];
@@ -2507,6 +2508,7 @@ export function useWorkspaceShellState({ children }: { children?: React.ReactNod
       if (humanConnectionRef.current === connection) humanConnectionRef.current = null;
       relayFrames.dispose();
       relayPushConnectedRef.current = false;
+      relaySocketGenerationRef.current += 1;
       setHumanPushConnected(false);
       relaySocketProbeRef.current = null;
     };
@@ -2771,12 +2773,13 @@ export function useWorkspaceShellState({ children }: { children?: React.ReactNod
   // that intermediate frame, otherwise cached channel switches visibly flash
   // an empty timeline between the click and this effect.
   const adoptIncrementalHistory = useCallback((channelId: string, messages: ChannelMessage[],
-    renderAuthority: HistoryRenderAuthority | null) => {
+    renderAuthority: HistoryRenderAuthority | null, markTailRead?: (channelId: string) => void) => {
     applyChannelHistory(channelId, messages, false);
     productTailCacheGapRef.current.delete(channelId);
     // A network-authoritative tail no longer needs its disk hydration stamp.
     productTailCacheHydratedStampsRef.current.delete(channelId);
-    recordHistoryTailBase(channelId);
+    if (markTailRead) markTailRead(channelId);
+    else recordHistoryTailBase(channelId);
     if (renderAuthority) authorizeHistoryRender(renderAuthority);
   }, [applyChannelHistory, authorizeHistoryRender, productTailCacheGapRef,
     productTailCacheHydratedStampsRef, recordHistoryTailBase]);
@@ -2951,6 +2954,9 @@ export function useWorkspaceShellState({ children }: { children?: React.ReactNod
           // The revision the held rows were read at: rows after the tail only
           // complete them while no held row has changed since.
           const heldRevision = latestChannelContentRevision(channelId);
+          // Capture socket generation BEFORE the HTTP request starts so a
+          // disconnect/reconnect during the fetch cannot claim tail contiguity.
+          const markIncrementalTailRead = beginHistoryTailRead();
           const newerPage = await fetchChannelHistoryQuery(accessToken, channelId, {
             limit: OLDER_HISTORY_LIMIT,
             afterSequence,
@@ -2961,7 +2967,7 @@ export function useWorkspaceShellState({ children }: { children?: React.ReactNod
           if (!newerPage.hasMore && !heldRowsChanged) {
             // Merging never shrinks the window, and passing false keeps the
             // current hasOlderMessages untouched.
-            adoptIncrementalHistory(channelId, newerPage.messages, renderAuthority);
+            adoptIncrementalHistory(channelId, newerPage.messages, renderAuthority, markIncrementalTailRead);
             return true;
           }
           // A full incremental page can hide more rows beyond it, and a moved
@@ -2969,6 +2975,7 @@ export function useWorkspaceShellState({ children }: { children?: React.ReactNod
           // way resync with a full latest page.
           historyTailBaseGenerationRef.current.delete(channelId);
         }
+        const markFullTailRead = beginHistoryTailRead();
         const onlinePage = await fetchChannelHistoryQuery(accessToken, channelId, {
           limit: INITIAL_HISTORY_LIMIT,
         });
@@ -2982,7 +2989,7 @@ export function useWorkspaceShellState({ children }: { children?: React.ReactNod
         // This window is now network-authoritative; the hydration stamp
         // barrier only guards windows still made of disk bytes.
         productTailCacheHydratedStampsRef.current.delete(channelId);
-        recordHistoryTailBase(channelId);
+        markFullTailRead(channelId);
         if (renderAuthority) authorizeHistoryRender(renderAuthority);
         historyFailure = null;
         return true;
@@ -3043,6 +3050,7 @@ export function useWorkspaceShellState({ children }: { children?: React.ReactNod
     adoptIncrementalHistory,
     applyChannelHistory,
     authorizeHistoryRender,
+    beginHistoryTailRead,
     bumpHistoryCacheRevision,
     queueChannelTimelineScroll,
     clearChannelHistory,
@@ -3050,7 +3058,6 @@ export function useWorkspaceShellState({ children }: { children?: React.ReactNod
     historyTailContiguous,
     productTailCacheHydrationTick,
     purgeProductTailCacheChannel,
-    recordHistoryTailBase,
     relaySocketLive,
     historyRevision,
     rememberChannelHistory,

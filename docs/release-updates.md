@@ -11,6 +11,13 @@ Four rules the composer relied on without stating them did not hold; each is now
 - Changing accounts also clears a passage waiting for a discussion's first message.
 
 Web only; no schema migration. Recovery is a CI-validated beta reverting this change.
+## Unreleased: close tail-contiguity fetch race, stale contentRevision carryover, cross-account face cache, and host-unmount prompt deadlock
+
+- **History tail contiguity (`H1`)**: `bridgeLatestHistoryOnline` and `adoptIncrementalHistory` previously stamped `recordHistoryTailBase` *after* `await fetchChannelHistoryQuery`, so a disconnect/reconnect during the HTTP read could mark a cache with a missing sequence gap as tail-contiguous. Both paths now capture the socket generation *before* starting the fetch via `beginHistoryTailRead()`, and WebSocket effect cleanup bumps `relaySocketGenerationRef`.
+- **Content revision & tail cache cleanup (`H2`–`H4`)**: `channel-content-revision.ts` now exposes `clearChannelContentRevision()`, called when clearing channel history or switching accounts so stale applied revisions cannot override fresher catalog revisions; `purgeProductTailCacheChannel` now cancels pending debounced persist timers before deleting IndexedDB entries, and `useWorkspaceShellTailCache` closes its store and clears timers on unmount.
+- **Cited passage & timeline jump isolation (`T1`–`T2`)**: `takeOpenedPassage()` now consumes any superseded armed passage instead of leaving it to poison a later unrelated jump, and `MessageTimeline` resets `jumpAwaitsOpeningRef`, `jumpScrollTargetRef`, `jumpStartRef`, `arrivalsRef`, and `openedPassage` on channel switch.
+- **Account-scoped face cache & access confirmation host (`A1`–`A2`)**: `FaceDirectory` now partitions storage by signed-in `userId`, guards in-flight fetches with a generation counter, and clears memory and storage on sign-out; `AgentAccessConfirmationHost` automatically declines an open prompt when the last host unmounts instead of hanging the caller or leaking the prompt to a later session.
+- Web only; no schema migration. Recovery is a CI-validated beta reverting this change.
 
 ## Unreleased: quoted passages, focus requests, and undo history stay inside the channel they came from
 

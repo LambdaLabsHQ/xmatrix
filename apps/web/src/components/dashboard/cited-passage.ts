@@ -38,12 +38,17 @@ export function notePassageOpened(messageId: string, quote: string) {
   openedPassage = { messageId, quote };
 }
 
-/** The quoted words opened in `messageId`, once: a later jump to the same message marks only its row. */
+/** The quoted words opened in `messageId`, once: any jump landing consumes the
+ *  armed passage so a superseded quote click never leaks onto a later unrelated jump. */
 export function takeOpenedPassage(messageId: string): string | null {
-  if (openedPassage?.messageId !== messageId) return null;
-  const { quote } = openedPassage;
+  if (!openedPassage) return null;
+  const quote = openedPassage.messageId === messageId ? openedPassage.quote : null;
   openedPassage = null;
   return quote;
+}
+
+export function clearOpenedPassage(): void {
+  openedPassage = null;
 }
 
 export const PASSAGE_HIGHLIGHT = "cited-passage";

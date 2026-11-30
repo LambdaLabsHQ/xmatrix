@@ -61,7 +61,15 @@ type AccessQuestion = { items: AccessItem[]; verb: "Add" | "Confirm"; answer: (c
 let question: AccessQuestion | null = null;
 const hosts = new Set<() => void>();
 const publish = (next: AccessQuestion | null) => { question = next; for (const host of hosts) host(); };
-const subscribe = (host: () => void) => { hosts.add(host); return () => { hosts.delete(host); }; };
+const subscribe = (host: () => void) => {
+  hosts.add(host);
+  return () => {
+    hosts.delete(host);
+    // Settling an open prompt when the last host unmounts prevents callers from
+    // hanging forever and prevents a later account/mount from inheriting it.
+    if (hosts.size === 0 && question) question.answer(null);
+  };
+};
 
 /** Shows what each mode means for each harness and resolves with the mode its
  * owner chose for each. With no dialog mounted to ask in, nothing was confirmed. */

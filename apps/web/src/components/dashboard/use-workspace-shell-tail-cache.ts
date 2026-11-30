@@ -21,6 +21,7 @@ import {
 } from "@/lib/relay-v2/shared-workspace-broadcast";
 import {
   channelCatalogContentRevision,
+  clearChannelContentRevision,
   latestChannelContentRevision,
   noteChannelContentRevision,
 } from "@/lib/relay-v2/channel-content-revision";
@@ -322,12 +323,20 @@ export function useWorkspaceShellTailCache(deps: {
   }, [channelsRef]);
 
   const purgeProductTailCacheChannel = useCallback((channelId?: string) => {
+    const timers = productTailCachePersistTimersRef.current;
     if (channelId === undefined) {
+      for (const timer of timers.values()) window.clearTimeout(timer);
+      timers.clear();
       productTailCacheCandidatesRef.current.clear();
       productTailCacheHydratedStampsRef.current.clear();
       productTailCacheGapRef.current.clear();
       void productTailCacheStoreRef.current?.clear();
     } else {
+      const pendingTimer = timers.get(channelId);
+      if (pendingTimer !== undefined) {
+        window.clearTimeout(pendingTimer);
+        timers.delete(channelId);
+      }
       productTailCacheCandidatesRef.current.delete(channelId);
       productTailCacheHydratedStampsRef.current.delete(channelId);
       productTailCacheGapRef.current.delete(channelId);
@@ -346,6 +355,9 @@ export function useWorkspaceShellTailCache(deps: {
       void previousStore.clearAll().finally(() => previousStore.close());
     } else {
       previousStore?.close();
+    }
+    if (previousUserId !== nextUserId) {
+      clearChannelContentRevision();
     }
     broadcastRef.current?.close();
     broadcastRef.current = null;
@@ -484,6 +496,10 @@ export function useWorkspaceShellTailCache(deps: {
     })();
     return () => {
       cancelled = true;
+      for (const timer of productTailCachePersistTimersRef.current.values()) {
+        window.clearTimeout(timer);
+      }
+      productTailCachePersistTimersRef.current.clear();
       broadcastRef.current?.close();
       broadcastRef.current = null;
     };
@@ -500,6 +516,19 @@ export function useWorkspaceShellTailCache(deps: {
     setChannels,
     setOutgoingMessages,
   ]);
+
+  // Close the durable store and drop any pending persist timers on true unmount
+  // without interfering with account-switch clearAll() in the effect above.
+  useEffect(() => {
+    const timers = productTailCachePersistTimersRef;
+    const storeRef = productTailCacheStoreRef;
+    return () => {
+      for (const timer of timers.current.values()) window.clearTimeout(timer);
+      timers.current.clear();
+      storeRef.current?.close();
+      storeRef.current = null;
+    };
+  }, []);
 
   // Keep the pre-auth list current once the Hub catalog has arrived: the next
   // cold start paints the rows this account last saw while its session is still
