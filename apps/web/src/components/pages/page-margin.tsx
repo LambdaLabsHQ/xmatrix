@@ -307,23 +307,19 @@ function OpenConversationCard({ conversation, quietAgents = false, room = null, 
  * icon under its face and the words under its name. Opened, the channel is the conversation itself, right under
  * the pill on the same left edge; what may be done to the Agent stands beside the pill then.
  */
-function WriterUnit({ writer, open, actions, onPress, children }: {
+/** An Agent at work beside the page whose conversation is not open: its pill, and the line that opens its channel. */
+function WriterUnit({ writer, onPress }: {
   writer: MarginWriter;
-  open: boolean;
-  actions: ReactNode;
   onPress: () => void;
-  /** The open conversation, under the pill. */
-  children?: ReactNode;
 }) {
   const name = writer.conversation?.name ?? writer.channel;
   const last = writer.conversation?.lastMessage ?? null;
   return (
     <div data-testid="page-margin-writer">
       <div className="flex items-center gap-2">
-        <MarginPen person={writer.person} open={open} onPress={onPress} />
-        {open && actions}
+        <MarginPen person={writer.person} open={false} onPress={onPress} />
       </div>
-      {open ? children : (name || last) && (
+      {(name || last) && (
         <button type="button" onClick={onPress} className="page-margin-writer-channel"
           aria-label={`Open ${name ?? "the conversation"} beside the page`}>
           <CommentIcon />
@@ -441,12 +437,16 @@ export function PageMargin({ conversations, writers = [], editors = [], view = n
   const cards = conversations.filter((conversation) => conversation.live && !withWriters.has(conversation.conversationId));
   // A channel open beside the page opens under the first of its Agents at work, or in its card's place.
   const holder = openId ? holding.find((writer) => writer.conversation?.conversationId === openId) ?? null : null;
-  const writerId = (writer: MarginWriter) => `writer:${writer.key}`;
+  // The open conversation is one item, keyed by its id, whether it stands under its Agent's pill or in its card's
+  // place: the Agent going busy or idle only moves it. Keyed by where it stood, it was mounted again, and the reply
+  // being written in it lost its focus.
+  const writerId = (writer: MarginWriter) => writer === holder ? openId! : `writer:${writer.key}`;
   const items = [
     ...cards.map((card) => ({ id: card.conversationId, top: anchorTop(tops, card), estimate: ESTIMATED_CARD_HEIGHT })),
     ...pens.map((writer) => ({ id: writerId(writer), estimate: ESTIMATED_WRITER_HEIGHT, top: writerTop(writer) - WRITER_RISE })),
   ];
-  const openItem = holder ? writerId(holder) : openId;
+  const openItem = openId;
+  const opening = holder?.conversation ?? cards.find((card) => card.conversationId === openId) ?? null;
   const cardKey = items.map((item) => item.id).join("\u0000");
 
   // Cards grow with their content; each measured height moves the ones after it.
@@ -569,34 +569,40 @@ export function PageMargin({ conversations, writers = [], editors = [], view = n
       <div className="relative" style={{ minHeight: bottom,
         ...(view && onJump ? { clipPath: `inset(${Math.max(0, view.top + (offscreen.above.length ? EDGE_ROOM : 0))}px 0 ${Math.max(0, bottom - view.top - view.height + (offscreen.below.length ? EDGE_ROOM : 0))}px 0)` } : {}),
       }} data-testid="page-margin" aria-label="Conversations on this page">
-        {cards.map((card) => place(card.conversationId, card.conversationId === openId && renderOpen ? openCard(card, false) : (
+        {cards.filter((card) => !(card.conversationId === openId && renderOpen)).map((card) => place(card.conversationId, (
           <ConversationCard conversation={card} writer={inCard.get(card.conversationId)}
             focused={card.conversationId === focusedId} canResolve={canResolve}
             onOpen={() => onOpen(card.conversationId)}
             onResolve={() => card.linkId && onResolve(card.linkId)}
             onFocus={(focused) => onFocus(focused ? card.conversationId : null)} />
         )))}
-        {pens.map((writer) => {
+        {pens.filter((writer) => !(writer === holder && renderOpen)).map((writer) => {
           const conversation = writer.conversation;
-          const open = Boolean(conversation && writer === holder && renderOpen);
           if (conversation && atPassage(writer)) {
             // Its discussion's card says the channel at the passage; the pill opens it there.
             return place(writerId(writer), (
-              <WriterUnit writer={{ ...writer, conversation: null, channel: null }} open={false} actions={null}
+              <WriterUnit writer={{ ...writer, conversation: null, channel: null }}
                 onPress={() => conversation.conversationId === openId ? onClose?.() : onOpen(conversation.conversationId)} />
             ));
           }
           return place(writerId(writer), (
-            <WriterUnit writer={writer} open={open} actions={writerActions?.(writer.person) ?? null}
-              onPress={() => {
-                if (open) onClose?.();
-                else if (conversation) onOpen(conversation.conversationId);
-                else onWriter?.(writer);
-              }}>
-              {open && conversation && <div className="mt-2">{openCard(conversation, true)}</div>}
-            </WriterUnit>
+            <WriterUnit writer={writer}
+              onPress={() => conversation ? onOpen(conversation.conversationId) : onWriter?.(writer)} />
           ));
         })}
+        {/* The open conversation: under its Agent's pill while one works in it, else in its card's place. One tree
+            either way, so the move between them keeps it mounted. */}
+        {renderOpen && opening && place(opening.conversationId, (
+          <div data-testid={holder ? "page-margin-writer" : undefined}>
+            {holder && (
+              <div className="flex items-center gap-2">
+                <MarginPen person={holder.person} open onPress={() => onClose?.()} />
+                {writerActions?.(holder.person) ?? null}
+              </div>
+            )}
+            <div className={holder ? "mt-2" : undefined}>{openCard(opening, Boolean(holder))}</div>
+          </div>
+        ))}
       </div>
     </>
   );

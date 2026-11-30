@@ -89,6 +89,8 @@ export interface ComposerEditorProps {
 const NO_SPANS: readonly ComposerMentionSpan[] = [];
 const NEVER_HERE = () => false;
 const UNDO_GROUP_MS = 600;
+/** After compositionend, ProseMirror reads the composed text in on a short timer of its own. */
+const COMPOSITION_SETTLE_MS = 50;
 
 /**
  * The composer's editor. The draft text is the source: each line is a
@@ -109,6 +111,9 @@ export function ComposerEditor(props: ComposerEditorProps) {
   useLayoutEffect(() => {
     propsRef.current = props;
   });
+  // The props the chips are drawn from. While an IME composes, redrawing a chip or its badge beside the words being
+  // composed broke the composition off, so they stay as drawn until it ends (the text itself is always current).
+  const drawnRef = useRef(props);
 
   useLayoutEffect(() => {
     const host = hostRef.current;
@@ -118,7 +123,17 @@ export function ComposerEditor(props: ComposerEditorProps) {
     let reporting = true;
     let placeCaret = () => {};
     const fieldRef = propsRef.current.fieldRef;
-    const decorationsFor = spanDecorations(propsRef, portals);
+    const decorationsFor = spanDecorations(drawnRef, portals);
+    // The view leaves composing only after compositionend, once it has read the composed text in.
+    let redrawAfterComposition = 0;
+    const redrawWhenComposed = () => {
+      window.clearTimeout(redrawAfterComposition);
+      redrawAfterComposition = window.setTimeout(() => {
+        if (view.composing || drawnRef.current === propsRef.current) return;
+        drawnRef.current = propsRef.current;
+        view.setProps({});
+      }, COMPOSITION_SETTLE_MS);
+    };
     // A draft already there when the editor mounts has the caret at its end, as one written from outside does:
     // the start of a draft may be a quote's own lines, where nothing is put.
     const openingDoc = composerDocFromText(propsRef.current.value);
@@ -186,6 +201,7 @@ export function ComposerEditor(props: ComposerEditorProps) {
         },
         compositionend: () => {
           propsRef.current.onCompositionEnd?.(field);
+          redrawWhenComposed();
           return false;
         },
         focus: () => {
@@ -252,6 +268,7 @@ export function ComposerEditor(props: ComposerEditorProps) {
     const caret = softCaret(view, host);
     placeCaret = caret.schedule;
     return () => {
+      window.clearTimeout(redrawAfterComposition);
       caret.stop();
       if (historyRef.current === history) historyRef.current = null;
       if (fieldRef.current === field) fieldRef.current = null;
@@ -300,9 +317,12 @@ export function ComposerEditor(props: ComposerEditorProps) {
     };
   }, [showHint]);
 
-  // Anything the chips are drawn from: redraw them.
+  // Anything the chips are drawn from: redraw them, unless an IME is composing (drawnRef).
   useLayoutEffect(() => {
-    viewRef.current?.setProps({});
+    const view = viewRef.current;
+    if (!view || view.composing) return;
+    drawnRef.current = propsRef.current;
+    view.setProps({});
   }, [props.disabled, props.ariaLabel, props.className, props.mentionIndex, props.busyInstances, props.currentUserIdentityId,
     props.references, props.quoteIsHere]);
 
@@ -450,10 +470,10 @@ class PortalRegistry {
  * drawn as two halves that read as one pill, the face as a widget and the
  * `@name` as the decorated text, since a decoration cannot wrap a widget.
  */
-function spanDecorations(propsRef: RefObject<ComposerEditorProps>, portals: PortalRegistry) {
+function spanDecorations(drawnRef: RefObject<ComposerEditorProps>, portals: PortalRegistry) {
   let cache: { text: string; inputs: unknown[]; set: DecorationSet } | null = null;
   return (state: EditorState): DecorationSet => {
-    const props = propsRef.current!;
+    const props = drawnRef.current!;
     const text = composerTextOf(state.doc);
     const inputs = [props.mentionIndex, props.busyInstances, props.currentUserIdentityId, props.references];
     if (cache && cache.text === text && inputs.every((input, index) => input === cache!.inputs[index])) return cache.set;

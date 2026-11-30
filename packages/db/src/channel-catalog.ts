@@ -375,7 +375,7 @@ function authorizedChannelsForPageCte(view: ChannelCatalogPageView): string {
   FROM data.channels c
   CROSS JOIN catalog_input input
   CROSS JOIN principal_context context
-  WHERE c.space_id=input.space_id ${pageChannelFilterSql(view)} AND ${AUTHORIZED_CHANNEL_PREDICATE}
+  WHERE c.space_id=$1::text ${pageChannelFilterSql(view)} AND ${AUTHORIZED_CHANNEL_PREDICATE}
 )`;
 }
 
@@ -388,7 +388,7 @@ const AUTHORIZED_CHANNELS_FOR_COUNTS_CTE = `authorized_channels AS (
   FROM data.channels c
   CROSS JOIN catalog_input input
   CROSS JOIN principal_context context
-  WHERE c.space_id=input.space_id AND ${AUTHORIZED_CHANNEL_PREDICATE}
+  WHERE c.space_id=$1::text AND ${AUTHORIZED_CHANNEL_PREDICATE}
 )`;
 
 /**
@@ -472,39 +472,38 @@ const WAITING_MESSAGE_JOIN = `LEFT JOIN LATERAL (
     AND message.deleted_at IS NULL LIMIT 1
 ) waiting ON attention.last_attention_sequence IS NOT NULL`;
 
+const CATALOG_SUBJECT_ID_PARAM_SQL = "$3::text||':'||$2::text";
+
 /**
  * Single-row array of Channel IDs currently holding the principal's attention
  * in the Space: declared waits via the partial `awaiting_response` index, plus
  * unread mentions/replies/broadcasts via an index-only `MAX(timeline_sequence)`
- * group scan on `message_attention_subject_idx`. Keeping the result as one
- * scalar array lets callers test `channel_id = ANY((SELECT channel_ids FROM attended))`
- * in memory without per-Channel `message_attention` probes or a join that
- * PostgreSQL could nested-loop across thousands of Channels.
+ * group scan on `message_attention_subject_idx`. Direct `$1`/`$2`/`$3` filters
+ * (instead of CTE column joins) ensure PostgreSQL pushes `(space_id, subject_id)`
+ * into `message_attention` and `delivery_cursors` index scans even under Hash
+ * Right Join or generic prepared plans.
  */
-function attendedChannelsCte(subjectIdSql: string): string {
+function attendedChannelsCte(): string {
   return `attended AS MATERIALIZED (
   SELECT COALESCE(ARRAY_AGG(channel_id), ARRAY[]::text[]) AS channel_ids
   FROM (
     SELECT DISTINCT attention.channel_id
-    FROM catalog_input input
-    CROSS JOIN principal_context context
+    FROM principal_context context
     JOIN data.message_attention attention
-      ON attention.space_id=input.space_id AND attention.subject_id=${subjectIdSql}
+      ON attention.space_id=$1::text AND attention.subject_id=${CATALOG_SUBJECT_ID_PARAM_SQL}
     WHERE context.authorized AND attention.awaiting_response AND ${declaredWaitStandsSql("attention")}
     UNION
     SELECT latest.channel_id
     FROM (
-      SELECT attention.space_id,attention.subject_id,attention.channel_id,
-        MAX(attention.timeline_sequence) AS max_sequence
-      FROM catalog_input input
-      CROSS JOIN principal_context context
+      SELECT attention.channel_id,MAX(attention.timeline_sequence) AS max_sequence
+      FROM principal_context context
       JOIN data.message_attention attention
-        ON attention.space_id=input.space_id AND attention.subject_id=${subjectIdSql}
+        ON attention.space_id=$1::text AND attention.subject_id=${CATALOG_SUBJECT_ID_PARAM_SQL}
       WHERE context.authorized
-      GROUP BY attention.space_id,attention.subject_id,attention.channel_id
+      GROUP BY attention.channel_id
     ) latest
     LEFT JOIN data.delivery_cursors cursor_row
-      ON cursor_row.space_id=latest.space_id AND cursor_row.subject_id=latest.subject_id
+      ON cursor_row.space_id=$1::text AND cursor_row.subject_id=${CATALOG_SUBJECT_ID_PARAM_SQL}
         AND cursor_row.channel_id=latest.channel_id
     WHERE latest.max_sequence>COALESCE(cursor_row.acknowledged_sequence,0)
   ) waiting
@@ -558,16 +557,15 @@ function catalogIndexCtes(filter: ChannelCatalogPageFilter, view: ChannelCatalog
     LEFT JOIN pins pin ON pin.channel_id=channel.channel_id
   )`;
   }
-  return `${pinsCte}, ${attendedChannelsCte("input.principal_kind||':'||input.principal_id")}, catalog_index AS MATERIALIZED (
+  return `${pinsCte}, ${attendedChannelsCte()}, catalog_index AS MATERIALIZED (
     SELECT channel.channel_id,channel.activity_at${searchColumn},pin.pin_rank,
       (channel.channel_id = ANY(attended.channel_ids) OR ${UNREAD_MESSAGE_EXISTS_SQL}) AS has_unread_or_attention
     FROM authorized_channels channel
-    CROSS JOIN catalog_input input
     CROSS JOIN attended
     LEFT JOIN pins pin ON pin.channel_id=channel.channel_id
     LEFT JOIN data.delivery_cursors cursor_row
-      ON cursor_row.space_id=input.space_id AND cursor_row.channel_id=channel.channel_id
-        AND cursor_row.subject_id=input.principal_kind||':'||input.principal_id
+      ON cursor_row.space_id=$1::text AND cursor_row.subject_id=${CATALOG_SUBJECT_ID_PARAM_SQL}
+        AND cursor_row.channel_id=channel.channel_id
   )`;
 }
 
@@ -673,7 +671,7 @@ export class PostgresChannelCatalogRepository {
           AND channel_id>(SELECT cursor_channel_id FROM catalog_input))
       )` : "";
       const envelopes = input.countsOnly ? [] : await transaction.query<CatalogPageEnvelope>({
-        name: `channel_catalog_page_${input.view}_${input.filter}_v17`,
+        name: `channel_catalog_page_${input.view}_${input.filter}_v18`,
         text: `WITH catalog_input AS (
           SELECT $1::text AS space_id,$2::text AS principal_id,$3::text AS principal_kind,
             $4::text AS search_query,
@@ -725,8 +723,8 @@ export class PostgresChannelCatalogRepository {
           ) head ON TRUE
           ${PREVIEW_FALLBACK_JOIN}
           LEFT JOIN data.delivery_cursors cursor_row
-            ON cursor_row.space_id=channel.space_id AND cursor_row.channel_id=channel.channel_id
-              AND cursor_row.subject_id=input.principal_kind||':'||input.principal_id
+            ON cursor_row.space_id=$1::text AND cursor_row.channel_id=channel.channel_id
+              AND cursor_row.subject_id=${CATALOG_SUBJECT_ID_PARAM_SQL}
           LEFT JOIN LATERAL (
             SELECT COUNT(*)::bigint AS attention_count,
               MAX(item.created_at) AS last_attention_at,
@@ -759,16 +757,17 @@ export class PostgresChannelCatalogRepository {
       }
       const statsRows = input.countsOnly || input.includeCounts !== false
         ? await transaction.query<StatsRow>({
-        name: "channel_catalog_counts_v14",
+        name: "channel_catalog_counts_v15",
         // Pre-resolve the principal's attended Channel IDs into one scalar array
         // (never a join against an attention aggregate that PostgreSQL could
-        // nested-loop across thousands of Channels) and short-circuit unread
-        // message probes when a Channel is already attended.
+        // nested-loop across thousands of Channels), bind delivery_cursors via
+        // direct `$1`/`$2`/`$3` parameters so Hash Left Join never Seq-Scans
+        // other Spaces' cursors, and short-circuit unread message probes when a
+        // Channel is already attended.
         text: `WITH catalog_input AS (
-            SELECT $1::text AS space_id,$2::text AS principal_id,$3::text AS principal_kind,
-              $3::text||':'||$2::text AS subject_id
+            SELECT $1::text AS space_id,$2::text AS principal_id,$3::text AS principal_kind
           ), ${PRINCIPAL_CONTEXT_CTE}, ${AUTHORIZED_CHANNELS_FOR_COUNTS_CTE},
-          ${attendedChannelsCte("input.subject_id")},
+          ${attendedChannelsCte()},
           counts AS (SELECT
             COUNT(*) AS active_count,
             COUNT(*) FILTER (WHERE channel.has_attention OR ${UNREAD_MESSAGE_EXISTS_SQL}) AS unread_count,
@@ -779,13 +778,12 @@ export class PostgresChannelCatalogRepository {
             FROM authorized_channels authorized
             CROSS JOIN attended
           ) channel
-          CROSS JOIN catalog_input input
           LEFT JOIN data.delivery_cursors cursor_row
-            ON cursor_row.space_id=input.space_id AND cursor_row.subject_id=input.subject_id
+            ON cursor_row.space_id=$1::text AND cursor_row.subject_id=${CATALOG_SUBJECT_ID_PARAM_SQL}
               AND cursor_row.channel_id=channel.channel_id
           ) SELECT context.authorized AS principal_authorized,
             COALESCE((SELECT commit_sequence FROM data.space_control_heads
-              WHERE space_id=(SELECT space_id FROM catalog_input) LIMIT 1),0) AS commit_sequence,
+              WHERE space_id=$1::text LIMIT 1),0) AS commit_sequence,
             counts.* FROM principal_context context CROSS JOIN counts`,
         values: [spaceId, principalId, input.principal.kind], maxRows: 1,
       }) : [];

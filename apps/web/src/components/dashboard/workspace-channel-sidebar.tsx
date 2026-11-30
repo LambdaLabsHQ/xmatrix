@@ -36,6 +36,7 @@ import {
   useStableCallback,
 } from "./workspace-shell-helpers";
 import { channelEventViews } from "./workspace-shell-presence";
+import { clearSelectionWithin } from "@/lib/clear-selection-within";
 
 const NO_EVENTS: readonly ObservabilityEvent[] = [];
 const NO_CHANNELS: readonly ChannelSnapshot[] = [];
@@ -1255,11 +1256,16 @@ export const MobileChannelChatRow = memo(function MobileChannelChatRow({
 
   useEffect(() => clearLongPress, [clearLongPress]);
 
-  const stopNativeSelectionSuppression = useCallback(() => {
+  // Only a press on this row suppresses a selection, and only the selection it
+  // started is cleared: the rows mount and unmount under an open conversation
+  // as the list re-sorts, and clearing the page's selection took the
+  // composer's caret (clear-selection-within.ts).
+  const stopNativeSelectionSuppression = useCallback((row: HTMLElement | null) => {
+    if (!suppressNativeSelectionRef.current && !selectionSuppressionCleanupRef.current) return;
     selectionSuppressionCleanupRef.current?.();
     selectionSuppressionCleanupRef.current = null;
     suppressNativeSelectionRef.current = false;
-    document.getSelection()?.removeAllRanges();
+    clearSelectionWithin(row);
   }, []);
 
   useEffect(() => {
@@ -1268,12 +1274,12 @@ export const MobileChannelChatRow = memo(function MobileChannelChatRow({
 
     const preventNativeSelection = (event: Event) => {
       event.preventDefault();
-      document.getSelection()?.removeAllRanges();
+      clearSelectionWithin(row);
     };
     row.addEventListener("selectstart", preventNativeSelection, true);
     return () => {
       row.removeEventListener("selectstart", preventNativeSelection, true);
-      stopNativeSelectionSuppression();
+      stopNativeSelectionSuppression(row);
     };
   }, [stopNativeSelectionSuppression]);
 
@@ -1303,19 +1309,19 @@ export const MobileChannelChatRow = memo(function MobileChannelChatRow({
   const startLongPress = (event: ReactPointerEvent<HTMLElement>) => {
     if (!event.isPrimary || (event.pointerType === "mouse" && event.button !== 0)) return;
     clearLongPress();
-    stopNativeSelectionSuppression();
+    stopNativeSelectionSuppression(rowRef.current);
     // Suppression is per gesture: a stale flag would eat the next real tap.
     suppressNextClickRef.current = false;
     suppressNativeSelectionRef.current = true;
-    document.getSelection()?.removeAllRanges();
+    clearSelectionWithin(rowRef.current);
     const clearSelectionWhilePressed = () => {
       if (!suppressNativeSelectionRef.current) return;
-      document.getSelection()?.removeAllRanges();
+      clearSelectionWithin(rowRef.current);
     };
     const finishPointerGesture = (pointerEvent: PointerEvent) => {
       if (pointerEvent.type === "pointerup") openFromPointerUp(pointerEvent);
       else clearLongPress();
-      stopNativeSelectionSuppression();
+      stopNativeSelectionSuppression(rowRef.current);
     };
     document.addEventListener("selectionchange", clearSelectionWhilePressed);
     window.addEventListener("pointerup", finishPointerGesture, true);
@@ -1333,14 +1339,14 @@ export const MobileChannelChatRow = memo(function MobileChannelChatRow({
     longPressTimerRef.current = window.setTimeout(() => {
       if (!longPressPointerRef.current) return;
       suppressNextClickRef.current = true;
-      document.getSelection()?.removeAllRanges();
+      clearSelectionWithin(rowRef.current);
       onOpenActions(displayChannel);
       clearLongPress();
     }, MOBILE_CHANNEL_ACTION_LONG_PRESS_MS);
   };
 
   const openActions = () => {
-    document.getSelection()?.removeAllRanges();
+    clearSelectionWithin(rowRef.current);
     onOpenActions(displayChannel);
   };
 
@@ -1388,16 +1394,16 @@ export const MobileChannelChatRow = memo(function MobileChannelChatRow({
           Math.abs(event.clientX - pointer.x) > MOBILE_CHANNEL_ACTION_MOVE_TOLERANCE_PX ||
           Math.abs(event.clientY - pointer.y) > MOBILE_CHANNEL_ACTION_MOVE_TOLERANCE_PX
         ) {
-          stopNativeSelectionSuppression();
+          stopNativeSelectionSuppression(rowRef.current);
           clearLongPress();
         }
       }}
       onPointerUp={() => {
-        stopNativeSelectionSuppression();
+        stopNativeSelectionSuppression(rowRef.current);
         clearLongPress();
       }}
       onPointerCancel={() => {
-        stopNativeSelectionSuppression();
+        stopNativeSelectionSuppression(rowRef.current);
         clearLongPress();
       }}
       onDragStart={(event) => event.preventDefault()}

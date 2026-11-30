@@ -13,6 +13,7 @@ import { sha256 } from "@noble/hashes/sha2.js";
 import { attachmentKind, playableMediaKind, harnessSignedOutNoticeOf, machineOfflineNoticeOf, nonOperationalMentionRanges, lowercaseHex, messageExternalAppSource, onboardingStageOf } from "@xmatrix/protocol";
 import { userErrorMessage } from "@/lib/user-facing-error";
 import { openWebPageLink } from "@/lib/extension-embed";
+import { clearSelectionWithin } from "@/lib/clear-selection-within";
 import { sameValue, shareByKey } from "../../lib/same-value";
 
 import { MESSAGE_SURFACE_METRICS_EVENT, messageSurfaceOf } from "./message-surface-metrics";
@@ -1496,7 +1497,8 @@ function MessagePassageActions({ rootRef, onAction, quote, discuss }: {
   const below = passage.rect.top < 56 || window.matchMedia("(pointer: coarse)").matches;
   const act = (action: "quote" | "discuss") => {
     onAction(action, passage.messageId, passage.quote);
-    document.getSelection()?.removeAllRanges();
+    // The quote may have put the caret in the composer already: clear only the passage's selection.
+    clearSelectionWithin(rootRef.current);
   };
   const actionClass = "flex items-center gap-1.5 whitespace-nowrap px-3 text-sm [&_svg]:size-4";
   return createPortal(

@@ -52,8 +52,29 @@ enum AppConfiguration {
             return components?.url ?? appURL(path: "/login")
         }
 
+        // A connect this app started comes back to the page that finishes it, with only what the Hub returns.
+        // Values keep their encoding as the browser page wrote them, so a `+` stays what it meant.
+        if url.host == "connect", url.path == "/oauth",
+           let items = URLComponents(url: url, resolvingAgainstBaseURL: false)?.percentEncodedQueryItems {
+            let kept = connectReturnKeys.compactMap { key -> URLQueryItem? in
+                let values = items.filter { $0.name == key }
+                guard values.count == 1, let value = values[0].value, !value.isEmpty, value.count <= 4_096 else {
+                    return nil
+                }
+                return URLQueryItem(name: key, value: value)
+            }
+            if kept.contains(where: { $0.name == "state" }),
+               var components = URLComponents(url: appURL(path: "/connect/oauth"), resolvingAgainstBaseURL: false) {
+                components.percentEncodedQueryItems = kept
+                if let target = components.url { return target }
+            }
+        }
+
         return appURL(path: "/app")
     }
+
+    /// What a connect's return carries (the Web's `/connect/oauth` reads the same).
+    static let connectReturnKeys = ["state", "code", "configurationId", "teamId", "next"]
 
     static func isTrustedNavigation(_ url: URL) -> Bool {
         web.isTrustedNavigation(url)

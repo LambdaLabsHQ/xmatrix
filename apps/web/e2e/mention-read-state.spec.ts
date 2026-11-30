@@ -1,5 +1,6 @@
 import { test, expect } from "./fixtures";
 import { type Page } from "@playwright/test";
+import { draftValue } from "./composer-draft";
 import {
   E2E_CHANNEL,
   E2E_NOW,
@@ -241,5 +242,30 @@ test.describe("mention read state", () => {
       expect(chip.face.bottom).toBeLessThanOrEqual(chip.pill.bottom);
       expect(Math.abs((chip.face.top + chip.face.bottom) / 2 - (chip.pill.top + chip.pill.bottom) / 2)).toBeLessThanOrEqual(1);
     }
+  });
+
+  // Composing with an IME beside the chip, the Agent finishing its turn redrew the chip and took its badge away
+  // before the words being composed, which broke the composition off. The chip waits for the composition to end.
+  test("a mentioned Agent finishing its turn leaves the draft's chip alone while an IME composes", async ({ page }) => {
+    const busy = { ...codexInstanceRecord(CHANNEL.id), status: "busy" as const };
+    const socket = await openInstanceChannel(page, busy, { ...HISTORY[0], body: "earlier" });
+    const draft = page.locator(".composer-textarea").first();
+    await draft.fill("@");
+    await page.getByRole("option", { name: /codex:1/u }).click();
+    const badge = draft.locator(".app-composer-chip-interrupt");
+    await expect(badge).toHaveCount(1);
+    await expect.poll(socket.connections).toBeGreaterThan(0);
+
+    const cdp = await page.context().newCDPSession(page);
+    await cdp.send("Input.imeSetComposition", { text: "ni", selectionStart: 2, selectionEnd: 2 });
+    socket.send({ type: "instance_records", records: [{ ...busy, status: "idle", revision: { version: 1, sequence: 2 } }] });
+    await page.waitForTimeout(800);
+    await cdp.send("Input.imeSetComposition", { text: "nihao", selectionStart: 5, selectionEnd: 5 });
+    // Still composing: the chip is as it was drawn when the composition began.
+    await expect(badge).toHaveCount(1);
+    await cdp.send("Input.insertText", { text: "你好" });
+    // Once the words are in, the chip says what is true now.
+    await expect(badge).toHaveCount(0);
+    await expect.poll(() => draftValue(draft)).toMatch(/你好$/u);
   });
 });
