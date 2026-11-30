@@ -797,6 +797,7 @@ async fn handle_daemon_spawn_request(
             auth_grant,
             request_broker: request_broker.clone(),
             workspace: &spawn_workspace,
+            managed_workspace_key: intent.management_space_id.as_deref(),
             space_id: &intent.space_id,
             channel_id: &intent.channel_id,
             runtime: &intent.runtime,
@@ -946,7 +947,7 @@ async fn remove_idle_management_workspaces(registry: &DaemonRunRegistry) {
     };
     // Compare leaf names: a Run's recorded cwd may be spelled differently
     // above the management root.
-    let in_use: HashSet<std::ffi::OsString> = registry
+    let mut in_use: HashSet<std::ffi::OsString> = registry
         .lock()
         .await
         .values()
@@ -957,6 +958,8 @@ async fn remove_idle_management_workspaces(registry: &DaemonRunRegistry) {
                 .map(ToOwned::to_owned)
         })
         .collect();
+    // A waiting standby slot works in its directory before any Run does.
+    in_use.extend(standby_slot_dir_names());
     let idle = entries
         .filter_map(Result::ok)
         .filter(|entry| entry.file_type().is_ok_and(|kind| kind.is_dir()))
@@ -985,8 +988,50 @@ pub(crate) fn daemon_managed_workspace_cwd(key: &str) -> error::Result<PathBuf> 
     // historical message:profile keys, which Windows rejects in a path segment
     // (ERROR_INVALID_NAME). 128 bits leave ample headroom while making a
     // collision negligible as machines accumulate workspace keys.
+    if let Some(assigned) = managed_workspace_assignments().get(normalized) {
+        return Ok(PathBuf::from(assigned));
+    }
     let dir_name = lowercase_hex(&Sha256::digest(normalized.as_bytes())[..16]);
     Ok(daemon_management_root().join(dir_name))
+}
+
+/// Managed directories handed to a key other than its digest: a standby
+/// slot's directory, once the slot is claimed for that key's Run. A later
+/// launch of the same key (a reborn) works in it again, so a harness that
+/// keys its sessions by directory finds them.
+fn managed_workspace_assignments_path() -> PathBuf {
+    config::config_dir().join("managed-workspace-assignments.json")
+}
+
+fn managed_workspace_assignments() -> BTreeMap<String, String> {
+    std::fs::read(managed_workspace_assignments_path())
+        .ok()
+        .and_then(|bytes| serde_json::from_slice(&bytes).ok())
+        .unwrap_or_default()
+}
+
+/// Record that `key`'s managed directory is `dir`.
+fn assign_managed_workspace_dir(key: &str, dir: &Path) {
+    let Some(normalized) = xmatrix_cli_core::config::normalized_management_workspace_key(key)
+    else {
+        return;
+    };
+    let mut assignments = managed_workspace_assignments();
+    assignments.insert(normalized.to_string(), dir.display().to_string());
+    let path = managed_workspace_assignments_path();
+    let written = serde_json::to_vec_pretty(&assignments)
+        .map_err(std::io::Error::other)
+        .and_then(|bytes| {
+            let staged = path.with_extension("json.tmp");
+            std::fs::write(&staged, bytes)?;
+            std::fs::rename(&staged, &path)
+        });
+    if let Err(err) = written {
+        eprintln!(
+            "{} managed directory of a claimed standby slot not recorded: {err}",
+            "⚠".yellow().bold()
+        );
+    }
 }
 
 fn push_unique_workspace_cwd(cwds: &mut Vec<PathBuf>, cwd: &str) {
@@ -2110,6 +2155,8 @@ struct HeadlessAgentSpawn<'a> {
     auth_grant: Option<DaemonAuthGrant>,
     request_broker: Option<DaemonRequestBroker>,
     workspace: &'a protocol::DaemonSpawnWorkspace,
+    /// The key of the xMatrix-managed directory `workspace` is, when it is one.
+    managed_workspace_key: Option<&'a str>,
     space_id: &'a str,
     channel_id: &'a str,
     runtime: &'a str,
@@ -2223,6 +2270,7 @@ async fn spawn_headless_agent(
         auth_grant,
         request_broker,
         workspace,
+        managed_workspace_key,
         space_id,
         channel_id,
         runtime,
@@ -2677,16 +2725,22 @@ async fn spawn_headless_agent(
         runtime_wake_metrics::RUN_SPAWNED_AT_ENV,
         unix_millis_now().to_string(),
     );
-    // An ACP launch starting fresh work may take a standby slot already
-    // waiting with its harness up, instead of spawning one.
-    let standby_shape = (standby_pool_enabled() && provisional_sidecar.is_none())
-        .then(|| StandbyShape::of(&command))
-        .flatten();
+    // A launch starting fresh work in an xMatrix-managed directory may take
+    // a standby slot already waiting with its harness up, instead of
+    // spawning one. The slot's own managed directory becomes the Run's.
+    let standby_shape = managed_workspace_key
+        .filter(|_| standby_pool_enabled() && provisional_sidecar.is_none())
+        .and_then(|_| StandbyShape::of(&command));
     let claimed = standby_shape
         .as_ref()
         .and_then(|shape| claim_standby_slot(shape, &command, run_files.as_ref()));
-    if claimed.is_some() {
+    let mut run_cwd = PathBuf::from(&workspace.canonical_cwd);
+    if let (Some(claimed), Some(key)) = (claimed.as_ref(), managed_workspace_key) {
         eprintln!("{} {agent_name} took a standby slot", "✓".green().bold());
+        assign_managed_workspace_dir(key, &claimed.cwd);
+        // The directory made for this launch was never used.
+        let _ = std::fs::remove_dir(&run_cwd);
+        run_cwd = claimed.cwd.clone();
     }
     if let Some(shape) = standby_shape {
         refill_standby_slot_later(shape);
@@ -2812,7 +2866,7 @@ async fn spawn_headless_agent(
     Ok(SpawnedHeadlessAgent {
         child,
         process_tree,
-        cwd: PathBuf::from(&workspace.canonical_cwd),
+        cwd: run_cwd,
         run_id: run_id.map(str::to_string),
         execution_key: execution_key.map(str::to_string),
         instance_id: instance_id.map(str::to_string),
