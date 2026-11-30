@@ -6,7 +6,7 @@ import type { Disposer, Scope } from "@/lib/lifecycle/scope";
 import { useScopedLayoutEffect } from "@/lib/lifecycle/use-scope";
 import { MESSAGE_JUMP_SETTLE_FRAMES } from "./workspace-shell-constants";
 import { resolveTimelineAnchor, timelineRowIsOnScreen } from "./workspace-shell-helpers";
-import { clearBrowserHash } from "./workspace-shell-navigation";
+import { appLinkMessageIdFromHash, clearBrowserHash } from "./workspace-shell-navigation";
 import type { TimelineJumpHandle, TimelineJumpOutcome } from "./workspace-message-timeline";
 
 /** One armed jump intent; seek progress and settle retries live on the value itself. */
@@ -66,6 +66,26 @@ export function stepJumpSettle(
   return { intent: { ...intent, settleFrames: intent.settleFrames + 1 }, action: "retry" };
 }
 
+/**
+ * Promotes a live `window.location.hash` (`#message:<id>`) into a jump target only
+ * when it is still present synchronously and not already armed for `selectedChannelId`.
+ * Because `clearBrowserHash()` clears `window.location.hash` synchronously, a
+ * same-commit `useEffect` never re-arms a jump that `useLayoutEffect` just cleared.
+ */
+export function promoteLocationHashJump(
+  selectedChannelId: string | null,
+  liveLocationHash: string,
+  pending: MessageJumpIntent | null,
+): string | null {
+  if (!selectedChannelId) return null;
+  const hashMessageId = appLinkMessageIdFromHash(liveLocationHash);
+  if (!hashMessageId) return null;
+  if (pending && pending.channelId === selectedChannelId && pending.messageId === hashMessageId) {
+    return null;
+  }
+  return hashMessageId;
+}
+
 export function useMessageJump({
   selectedChannelId,
   timelineScrollRef,
@@ -116,19 +136,26 @@ export function useMessageJump({
     });
   }, []);
 
+  const cancelMessageJump = useCallback(() => {
+    const hadJump = pendingMessageJumpRef.current !== null;
+    pendingMessageJumpRef.current = null;
+    cancelSettle();
+    abortSeek();
+    if (hadJump || (typeof window !== "undefined" && Boolean(appLinkMessageIdFromHash(window.location.hash)))) {
+      clearBrowserHash();
+      setBrowserHash("");
+    }
+  }, [abortSeek, cancelSettle, setBrowserHash]);
+
   // Leaving a channel (including A → B on desktop where selectedChannelId never passes through null)
   // cancels any unlanded jump for the departed channel so returning to A later cannot hijack scroll.
   useLayoutEffect(() => {
     const current = pendingMessageJumpRef.current;
     const kept = reconcileJumpForChannel(current, selectedChannelId);
     if (kept === current) return;
-    pendingMessageJumpRef.current = null;
-    cancelSettle();
-    abortSeek();
+    cancelMessageJump();
     clearHighlight();
-    clearBrowserHash();
-    setBrowserHash("");
-  }, [abortSeek, cancelSettle, clearHighlight, selectedChannelId, setBrowserHash]);
+  }, [cancelMessageJump, clearHighlight, selectedChannelId]);
 
   const armMessageJumpHighlight = useCallback((messageId: string) => {
     cancelHighlightRef.current();
@@ -149,8 +176,7 @@ export function useMessageJump({
     requestIdRef.current = next.requestId;
     pendingMessageJumpRef.current = next;
     bumpMessageJumpRevision();
-    setBrowserHash(`#message:${messageId}`);
-  }, [abortSeek, bumpMessageJumpRevision, cancelSettle, setBrowserHash]);
+  }, [abortSeek, bumpMessageJumpRevision, cancelSettle]);
 
   const beginMessageJumpSeek = useCallback((requestId: number): AbortSignal | null => {
     const scope = scopeRef.current;
@@ -205,6 +231,7 @@ export function useMessageJump({
     highlightedMessageId,
     armMessageJumpHighlight,
     queueMessageJump,
+    cancelMessageJump,
     beginMessageJumpSeek,
     finishMessageJumpSeek,
     timelineJumpRef,

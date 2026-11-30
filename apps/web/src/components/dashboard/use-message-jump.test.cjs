@@ -6,6 +6,7 @@ const {
   armJump,
   beginJumpSeek,
   finishJumpSeek,
+  promoteLocationHashJump,
   reconcileJumpForChannel,
   stepJumpSettle,
 } = require("./use-message-jump.ts");
@@ -71,4 +72,19 @@ test("Law 4 (Bounded Settle): retries up to maxFrames then gives up, and ignores
 
   const s3 = stepJumpSettle(s2.intent, intent.requestId, 2);
   assert.deepEqual(s3, { intent: null, action: "give_up" });
+});
+
+test("Law 5 (No Same-Commit Stale-Hash Re-Arm): cold hash promotes only when window.location.hash is still live and not already armed", () => {
+  // After useLayoutEffect lands or leaves a channel, clearBrowserHash() sets
+  // window.location.hash = "" synchronously. A same-commit useEffect must see
+  // null even if React state still held the previous browserHash.
+  assert.equal(promoteLocationHashJump("ch-a", "", null), null);
+  assert.equal(promoteLocationHashJump(null, "#message:msg-1", null), null);
+  assert.equal(promoteLocationHashJump("ch-a", "#channel-details", null), null);
+
+  // A live cold deep link promotes when not yet armed for the selected channel.
+  assert.equal(promoteLocationHashJump("ch-a", "#message:msg-1", null), "msg-1");
+  const armed = armJump(0, "ch-a", "msg-1");
+  assert.equal(promoteLocationHashJump("ch-a", "#message:msg-1", armed), null);
+  assert.equal(promoteLocationHashJump("ch-b", "#message:msg-1", armed), "msg-1");
 });
