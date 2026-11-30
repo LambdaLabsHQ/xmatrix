@@ -23,9 +23,6 @@ export {
 } from "./workspace-shell-search-model";
 
 import {
-  CHANNEL_HISTORY_CACHE_MAX_AGE_MS,
-  CHANNEL_HISTORY_CACHE_MAX_CHANNELS,
-  CHANNEL_HISTORY_CACHE_MAX_MESSAGES,
   CHANNEL_MENTION_CLEARED_STORAGE_PREFIX,
   WORKING_SPACE_KV_KEY,
   WORKING_SPACE_STORAGE_PREFIX,
@@ -47,7 +44,6 @@ export {
 } from "./machine-daemon-presence";
 
 import {
-  ChannelHistoryCacheEntry,
   LocalManagedAgent,
   MachineSummary,
 } from "./workspace-shell-helpers";
@@ -103,8 +99,6 @@ import {
   Radio,
   UserRound,
 } from "lucide-react";
-
-import { compactChannelHistoryWindow } from "@/components/dashboard/channel-history";
 
 import {
   workspaceKey,
@@ -726,41 +720,6 @@ export function latestChannelMentionTimestampMs(channelId: string, events: reado
     latest = Math.max(latest, timestampMs(event.timestamp));
   }
   return latest;
-}
-
-export function compactChannelHistoryCacheInPlace(cache: Map<string, ChannelHistoryCacheEntry>): void {
-  const compacted = compactChannelHistoryCache(cache);
-  cache.clear();
-  for (const [channelId, entry] of compacted) cache.set(channelId, entry);
-}
-
-export function compactChannelHistoryCache(
-  cache: Map<string, ChannelHistoryCacheEntry>
-): Map<string, ChannelHistoryCacheEntry> {
-  const now = Date.now();
-  const entries = Array.from(cache.entries())
-    .map(([channelId, entry]) => {
-      const compacted = compactChannelHistoryWindow(
-        channelId,
-        entry.messages,
-        entry.hasOlderMessages,
-        CHANNEL_HISTORY_CACHE_MAX_MESSAGES,
-      );
-      return [
-        channelId,
-        {
-          ...compacted,
-          cachedAt: entry.cachedAt || now,
-        },
-      ] as const;
-    })
-    .filter(([, entry]) =>
-      entry.messages.length > 0 && now - entry.cachedAt <= CHANNEL_HISTORY_CACHE_MAX_AGE_MS
-    )
-    .sort((left, right) => right[1].cachedAt - left[1].cachedAt)
-    .slice(0, CHANNEL_HISTORY_CACHE_MAX_CHANNELS);
-
-  return new Map(entries);
 }
 
 export function readChannelReadCounts(userId: string): Record<string, number> {

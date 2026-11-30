@@ -233,11 +233,7 @@ export type MachineSummary = {
   activeRuns?: number;
 };
 
-export type ChannelHistoryCacheEntry = {
-  messages: ChannelMessage[];
-  hasOlderMessages: boolean;
-  cachedAt: number;
-};
+export type { HistoryWindow as ChannelHistoryCacheEntry } from "./channel-history-book";
 
 /** Which user, Channel and history revision the presented rows were read for. */
 export type HistoryRenderAuthority = {
