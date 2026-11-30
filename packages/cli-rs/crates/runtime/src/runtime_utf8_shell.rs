@@ -154,6 +154,34 @@ fn install_alias(
     Ok(())
 }
 
+/// What this process already established about its UTF-8 shell aliases.
+/// Hashing the running CLI (tens of MB) and comparing each alias byte for
+/// byte took up to ~0.8s on every spawn on Windows (twice per Run: the
+/// daemon starting the wrapper, the wrapper starting the harness), so a
+/// process does it once and afterwards only checks the aliases still exist.
+#[cfg(windows)]
+#[derive(Default)]
+struct ShellAliasCache {
+    /// The executable and alias root the directory below was derived from.
+    source: Option<(std::path::PathBuf, std::path::PathBuf)>,
+    /// `root/<sha256 of the running executable>`.
+    directory: Option<std::path::PathBuf>,
+    /// Aliases this process installed or found byte-identical.
+    installed: std::collections::HashSet<std::path::PathBuf>,
+}
+
+#[cfg(windows)]
+static SHELL_ALIASES: std::sync::LazyLock<std::sync::Mutex<ShellAliasCache>> =
+    std::sync::LazyLock::new(Default::default);
+
+#[cfg(windows)]
+enum AliasPass {
+    Ready(Vec<(std::ffi::OsString, std::ffi::OsString)>),
+    /// The executable on disk no longer hashes to the cached directory:
+    /// start over from its current bytes.
+    Stale,
+}
+
 #[cfg(windows)]
 pub(crate) fn child_env(
     path: Option<&std::ffi::OsStr>,
@@ -164,12 +192,49 @@ pub(crate) fn child_env(
     if std::env::var_os("XMATRIX_UTF8_TEST_CLI_EXE").is_none() {
         return Ok(Vec::new());
     }
+    let mut cache = SHELL_ALIASES
+        .lock()
+        .unwrap_or_else(|poison| poison.into_inner());
+    match child_env_with(path, &mut cache)? {
+        AliasPass::Ready(env) => Ok(env),
+        AliasPass::Stale => {
+            *cache = ShellAliasCache::default();
+            match child_env_with(path, &mut cache)? {
+                AliasPass::Ready(env) => Ok(env),
+                AliasPass::Stale => Err("UTF-8 shell executable changed while installing".into()),
+            }
+        }
+    }
+}
+
+#[cfg(windows)]
+fn child_env_with(
+    path: Option<&std::ffi::OsStr>,
+    cache: &mut ShellAliasCache,
+) -> Result<AliasPass, String> {
     use std::path::PathBuf;
     let exe = std::env::current_exe().map_err(|_| "Cannot resolve UTF-8 shell executable")?;
-    let bytes = std::fs::read(&exe).map_err(|_| "Cannot read UTF-8 shell executable")?;
     let root = xmatrix_cli_core::config::config_dir().join("utf8-shells");
+    let source = (exe.clone(), root.clone());
+    if cache.source.as_ref() != Some(&source) {
+        *cache = ShellAliasCache {
+            source: Some(source),
+            ..ShellAliasCache::default()
+        };
+    }
+    let mut bytes: Option<Vec<u8>> = None;
+    let read_exe = || std::fs::read(&exe).map_err(|_| "Cannot read UTF-8 shell executable");
     // Never replace a binary that another Run may still be executing on Windows.
-    let directory = shell_directory(&root, &bytes);
+    let directory = match cache.directory.clone() {
+        Some(directory) => directory,
+        None => {
+            let read = read_exe()?;
+            let directory = shell_directory(&root, &read);
+            bytes = Some(read);
+            cache.directory = Some(directory.clone());
+            directory
+        }
+    };
     std::fs::create_dir_all(&directory).map_err(|_| "Cannot prepare UTF-8 shell directory")?;
     let original = path
         .map(std::ffi::OsStr::to_os_string)
@@ -192,6 +257,7 @@ pub(crate) fn child_env(
         let real = inherited.or_else(|| which::which_in(name, Some(&search_path), &cwd).ok());
         let Some(real) = real else {
             let alias = directory.join(name);
+            cache.installed.remove(&alias);
             if alias.exists() && std::fs::remove_file(alias).is_err() {
                 return Err(
                     "Cannot retire unavailable UTF-8 shell; retry after active commands finish"
@@ -201,7 +267,17 @@ pub(crate) fn child_env(
             continue;
         };
         let alias = directory.join(name);
-        install_alias(&exe, &alias, &bytes)?;
+        if !(cache.installed.contains(&alias) && alias.is_file()) {
+            if bytes.is_none() {
+                let read = read_exe()?;
+                if shell_directory(&root, &read) != directory {
+                    return Ok(AliasPass::Stale);
+                }
+                bytes = Some(read);
+            }
+            install_alias(&exe, &alias, bytes.as_deref().unwrap_or_default())?;
+            cache.installed.insert(alias);
+        }
         env.push((key.into(), real.into_os_string()));
     }
     if env.is_empty() {
@@ -221,7 +297,7 @@ pub(crate) fn child_env(
         "XMATRIX_UTF8_SHELL".into(),
         directory.join(preferred).into_os_string(),
     ));
-    Ok(env)
+    Ok(AliasPass::Ready(env))
 }
 
 #[cfg(test)]
