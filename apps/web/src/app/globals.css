@@ -6316,7 +6316,9 @@ html[data-app-theme] .xmatrix-app.xmatrix-app.xmatrix-app.xmatrix-app .app-share
   /* The sign: wood confined to the name, the bar's glyphs left on paper. */
   html[data-app-theme] .xmatrix-app.xmatrix-app.xmatrix-app.xmatrix-app-shell .app-topbar.app-topbar.app-topbar :is(.app-mobile-space-trigger, .app-mobile-title) {
     @apply app-wood-panel-recipe;
+    --app-wood-sign-collapsed-px: 1rem;
     width: fit-content;
+    min-width: 3.25rem;
     max-width: 100%;
     min-height: 3.25rem;
     margin-left: -0.875rem;
@@ -6324,15 +6326,17 @@ html[data-app-theme] .xmatrix-app.xmatrix-app.xmatrix-app.xmatrix-app .app-share
     gap: 0.625rem;
     border-radius: 0.875rem;
     box-shadow: var(--app-wood-plank-cast) !important;
-    transition: max-width 200ms ease-out, padding 200ms ease-out, gap 200ms ease-out;
+    transition: padding 320ms cubic-bezier(0.22, 1, 0.36, 1), gap 320ms cubic-bezier(0.22, 1, 0.36, 1);
   }
 
   /* A pushed screen's sign carries its back chevron too: one board, chevron
      then title, its edge on the gutter like the Space sign's. */
   html[data-app-theme] .xmatrix-app.xmatrix-app.xmatrix-app.xmatrix-app-shell .app-topbar .app-mobile-back-sign {
     @apply app-wood-panel-recipe;
+    --app-wood-sign-collapsed-px: 0.25rem;
     display: flex;
     width: fit-content;
+    min-width: 3.25rem;
     max-width: 100%;
     min-height: 3.25rem;
     align-items: center;
@@ -6340,19 +6344,17 @@ html[data-app-theme] .xmatrix-app.xmatrix-app.xmatrix-app.xmatrix-app .app-share
     padding: 0 1.25rem 0 0.25rem;
     border-radius: 0.875rem;
     box-shadow: var(--app-wood-plank-cast) !important;
-    transition: max-width 200ms ease-out, padding 200ms ease-out;
+    transition: padding 320ms cubic-bezier(0.22, 1, 0.36, 1);
   }
 
   /* While phone search is open, the wood plaque folds smoothly into a compact
-     square block (keeping grain, corners and cast shadow) so the input takes
-     the rest of the top row. */
-  html[data-app-theme] .xmatrix-app.xmatrix-app.xmatrix-app.xmatrix-app-shell.app-search-open .app-topbar.app-topbar.app-topbar :is(.app-mobile-space-trigger, .app-mobile-title:not(.app-mobile-channel-heading), .app-mobile-back-sign) {
-    width: 3.25rem !important;
-    max-width: 3.25rem !important;
-    padding: 0 !important;
+     square block (keeping width: fit-content so inner grid-template-columns
+     and padding-inline interpolate every frame without a 0ms width snap). */
+  html[data-app-theme] .xmatrix-app.xmatrix-app.xmatrix-app.xmatrix-app-shell .app-topbar.app-topbar.app-topbar[data-searching="true"] :is(.app-mobile-space-trigger, .app-mobile-title:not(.app-mobile-channel-heading), .app-mobile-back-sign) {
+    padding-inline: var(--app-wood-sign-collapsed-px, 1rem) !important;
     gap: 0 !important;
-    justify-content: center !important;
     overflow: hidden;
+    transition-duration: 360ms;
   }
 
   @media (prefers-reduced-motion: reduce) {
@@ -6362,6 +6364,7 @@ html[data-app-theme] .xmatrix-app.xmatrix-app.xmatrix-app.xmatrix-app .app-share
   }
 
   html[data-app-theme] .xmatrix-app.xmatrix-app.xmatrix-app.xmatrix-app-shell .app-topbar.app-topbar.app-topbar .app-mobile-back-sign :is(.app-mobile-space-trigger, .app-mobile-title) {
+    min-width: 0;
     min-height: 0;
     margin: 0;
     padding: 0 !important;
