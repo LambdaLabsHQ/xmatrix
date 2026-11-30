@@ -77,6 +77,10 @@ export interface PageCoWriterHost {
     stalled: boolean }): void;
   /** The people on the page now. */
   people(): PageCoWriterPerson[];
+  /** Whether any person currently has the page open (falls back to `people().length > 0`). */
+  hasPeople?(): boolean;
+  /** Called with the document markdown whenever this co-writer has read or settled on it. */
+  onRead?(markdown: string): void;
   /** To the Agent's runtime. */
   send(request: PageCoWriteRequest): void;
   observe?(event: PageCoWriteObservation): void;
@@ -272,6 +276,7 @@ export class PageCoWriter {
     if (resumed) {
       this.seen = this.host.markdown();
       this.readCount = 1;
+      this.host.onRead?.(this.seen);
       return;
     }
     this.ask();
@@ -330,7 +335,12 @@ export class PageCoWriter {
       this.finished(turn);
       this.close();
       this.show({ activity: "watching" });
-      if (!this.next()) this.askLater();
+      if (this.next()) return;
+      if (!this.options.streams && !this.changed) {
+        this.seen = this.host.markdown();
+        this.host.onRead?.(this.seen);
+      }
+      this.askLater();
     }, CO_WRITER_TURN_MS);
     // In Node (tests, local runs) a waiting turn does not keep the process alive; Workers have no unref.
     (this.turnTimer as { unref?: () => void }).unref?.();
@@ -339,12 +349,15 @@ export class PageCoWriter {
   /** Someone else changed the page. If it touched what the Agent is writing, the Agent stops there. */
   othersEdited(human = false): void {
     if (this.ended || !this.writable) return;
-    if (human) this.unheardHumanSince ??= Date.now();
-    this.changed = true;
     if (this.active?.action && !this.active.action.skipped && !this.intact(this.active.action)) {
       this.yieldTurn("someone edited what you were writing");
     }
     if (this.options.streams) return;
+    // An Agent's edit with no person on the page must not wake another Agent into an unattended loop.
+    const hasPeople = this.host.hasPeople ? this.host.hasPeople() : this.host.people().length > 0;
+    if (!human && !hasPeople) return;
+    if (human) this.unheardHumanSince ??= Date.now();
+    this.changed = true;
     if (this.timer) clearTimeout(this.timer);
     // A pause, or at the latest a few seconds after the first change it has not heard, whichever is sooner.
     this.unheardSince ??= Date.now();
@@ -449,6 +462,10 @@ export class PageCoWriter {
     this.close();
     this.show({ activity: "watching" });
     if (this.next()) return;
+    if (!this.options.streams && !this.changed) {
+      this.seen = this.host.markdown();
+      this.host.onRead?.(this.seen);
+    }
     // People who changed the page while it answered, and have paused since, are answered now.
     this.askLater();
   }

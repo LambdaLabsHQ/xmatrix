@@ -58,12 +58,15 @@ integration("sleep handoff preserves its deadline until durable acceptance, with
     await reconcile(async () => { throw new MachineControlError("sleep_unavailable", 409, "old daemon"); });
     assert.equal(await due(), null, "an incapable daemon is left alone");
 
-    // Its conversation co-writes a page live: the Run stays on the page however long people pause.
+    // Its conversation co-writes a page live: the Run stays on the page for CO_WRITING_AWAKE_HOURS,
+    // deferring its sleep deadline to that expiry rather than clearing it so it still sleeps once idle after 24h.
     await run(`INSERT INTO data.page_co_writing (space_id,page_id,conversation_id,started_by_user_id,started_at)
       VALUES ('space','page',$1,'owner',now())`, [channel]);
     await setDue(first);
     await reconcile(async () => { assert.fail("a Run co-writing a page live is not put to sleep"); });
-    assert.equal(await due(), null, "its resting period passes without sleep");
+    const deferred = await due();
+    assert.ok(deferred !== null && deferred !== first, "co-writing defers idle_sleep_at to the 24h expiry instead of clearing it");
+    assert.ok(Date.parse(deferred) > Date.now() + 23 * 60 * 60 * 1000, "deferred deadline tracks co-writing expiry");
     // Ended, or started long enough ago, co-writing no longer keeps it awake.
     await run("UPDATE data.page_co_writing SET started_at=now()-interval '25 hours'");
     await setDue(first);
