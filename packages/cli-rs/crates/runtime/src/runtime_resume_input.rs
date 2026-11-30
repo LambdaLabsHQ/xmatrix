@@ -10,8 +10,10 @@ use xmatrix_cli_core::bootstrap::official_text;
 pub(crate) fn initial_runtime_message() -> Option<String> {
     resumed_runtime_message(
         crate::env_flag("XMATRIX_RESUME_REQUESTED"),
-        std::env::var("XMATRIX_INITIAL_MESSAGE").ok().as_deref(),
-        std::env::var("XMATRIX_INITIAL_MESSAGE_ID")
+        xmatrix_cli_core::run_env::var("XMATRIX_INITIAL_MESSAGE")
+            .ok()
+            .as_deref(),
+        xmatrix_cli_core::run_env::var("XMATRIX_INITIAL_MESSAGE_ID")
             .ok()
             .is_some_and(|value| !value.trim().is_empty()),
     )

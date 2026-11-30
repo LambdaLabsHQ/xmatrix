@@ -125,7 +125,7 @@ pub fn bootstrap_prompt(
         return None;
     }
 
-    if let Ok(custom) = std::env::var("XMATRIX_BOOTSTRAP_PROMPT") {
+    if let Ok(custom) = crate::run_env::var("XMATRIX_BOOTSTRAP_PROMPT") {
         let trimmed = custom.trim();
         if !trimmed.is_empty() {
             return Some(trimmed.to_string());
@@ -204,7 +204,7 @@ fn goal_command_context(supports_self_goal: bool, prompts: &BootstrapPrompts) ->
 
 fn bootstrap_disabled() -> bool {
     matches!(
-        std::env::var("XMATRIX_DISABLE_BOOTSTRAP_PROMPT"),
+        crate::run_env::var("XMATRIX_DISABLE_BOOTSTRAP_PROMPT"),
         Ok(value) if matches!(value.trim().to_ascii_lowercase().as_str(), "1" | "true" | "yes" | "on")
     )
 }
@@ -268,7 +268,7 @@ mod tests {
             ];
             let saved = keys
                 .into_iter()
-                .map(|key| (key, std::env::var_os(key)))
+                .map(|key| (key, crate::run_env::var_os(key)))
                 .collect();
             // SAFETY: all bootstrap tests serialize process env access.
             for key in keys {

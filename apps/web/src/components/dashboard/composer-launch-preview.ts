@@ -443,6 +443,9 @@ export function applyComposerLaunchToSend(input: {
     if (selection?.repo) tags.repo = selection.repo;
     else if (selection?.pwd) tags.pwd = selection.pwd;
   }
+  if (!tags.parameters && selection?.parameters && Object.keys(selection.parameters).length) {
+    tags.parameters = JSON.stringify(selection.parameters);
+  }
 
   const replacement = formatAutoLaunchMention(tags, true);
   if (replacement === intent.summonSpan.text) return { body, launch: true, rewritten: false };
