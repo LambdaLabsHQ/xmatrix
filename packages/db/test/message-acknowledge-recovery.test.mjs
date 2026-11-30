@@ -126,13 +126,15 @@ for (const [name, spec] of Object.entries(commands)) {
       ["write", lockTimeout()],
     ]) {
       const { database, pools } = messageFixture(spec, stage, [failure]);
-      const value = await spec.run(database);
-      spec.assertValue(value);
-      assert.equal(pools.length, 2, `${name}:${stage}`);
-      assert.ok(pools.every((pool) => pool.ended));
-      assert.equal(pools[0].queries.includes("COMMIT"), false);
-      assert.equal(pools[1].queries.at(-1), "COMMIT");
-      assert.deepEqual(pools[1].releases, [false]);
+      spec.assertValue(await spec.run(database));
+      assert.deepEqual(
+        pools.map((pool) => ({ ended: pool.ended, committed: pool.queries.at(-1) === "COMMIT", releases: pool.releases })),
+        [
+          { ended: true, committed: false, releases: [failure.code === "55P03" ? false : true] },
+          { ended: true, committed: true, releases: [false] },
+        ],
+        `${name}:${stage}`,
+      );
     }
   });
 
@@ -140,20 +142,17 @@ for (const [name, spec] of Object.entries(commands)) {
     const second = originLost();
     const twice = messageFixture(spec, "sql", [originLost(), second]);
     await assert.rejects(spec.run(twice.database), (error) => error === second);
-    assert.equal(twice.pools.length, 2);
-    assert.ok(twice.pools.every((pool) => pool.ended));
+    assert.deepEqual(twice.pools.map((pool) => pool.ended), [true, true]);
     assert.equal(databaseFailureEvidence(second).length, 2);
 
     const commitLost = messageFixture(spec, "commit", [originLost()]);
     await assert.rejects(spec.run(commitLost.database), DatabaseCommitUnknownError);
-    assert.equal(commitLost.pools.length, 1);
-    assert.deepEqual(commitLost.pools[0].releases, [true]);
+    assert.deepEqual(commitLost.pools.map((pool) => pool.releases), [[true]]);
 
     const answered = Object.assign(new Error("deadlock detected"), { code: "40P01" });
     const rejected = messageFixture(spec, "sql", [answered]);
     await assert.rejects(spec.run(rejected.database), (error) => error === answered);
-    assert.equal(rejected.pools.length, 1);
-    assert.equal(rejected.pools[0].queries.at(-1), "ROLLBACK");
+    assert.deepEqual(rejected.pools.map((pool) => pool.queries.at(-1)), ["ROLLBACK"]);
   });
 }
 
