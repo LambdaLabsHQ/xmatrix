@@ -45,6 +45,7 @@ impl HubRoutes {
     pub const MESSAGE_ATTACHMENT_PRODUCT_MEDIA: &str =
         "/api/relay-v2/message-attachments/product-media";
     pub(crate) const OBSERVABLE_CLIENT_METRICS: &str = "/api/observable/client-metrics";
+    pub(crate) const AGENT_RUN_TURN_TIMING: &str = "/api/agent-runs/turn-timing";
     pub const MIGRATIONS_SLACK: &str = "/api/migrations/slack";
     pub const SLACK_OAUTH_START: &str = "/api/migrations/slack/oauth/start";
     pub const SLACK_OAUTH_TOKEN: &str = "/api/migrations/slack/oauth/token";

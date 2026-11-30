@@ -7,6 +7,12 @@
   - Extracted `AgentWorkDetailsDock` and `AgentWorkAvatar` into `agent-work-dock.tsx` and row/attachment/reaction/skeleton chrome into `message-row-chrome.tsx`; replaced `MarkdownAttachmentViewer`'s manual fetch `useState`/`useEffect` with `useQuery`; added StrictMode-safe `useMountScope` in `use-scope.ts` so `MessageRow`, `AgentWorkAvatar`, `ReactionChip`, and `MessagePassageActions` bind timers, DOM listeners, and media progress subscriptions to RAII scopes (fixing leaked copy/long-press timers on unmount and deleting now-obsolete `clearMessageLongPress`).
 - Web only; no schema migration. Recovery is a CI-validated beta reverting this change.
 
+## Unreleased: a Run reports how long each of its turns took
+
+- The Run wrapper times every turn from its harness's own stream (Claude, Codex and ACP harnesses): from the prompt to the first model output, the whole turn, its tool calls with overlapping calls counted once, model requests where the harness shows them, and output tokens. When the turn ends it sends those numbers with the model and effort to `POST /api/agent-runs/turn-timing`. No message text, tool input or model output is read into it.
+- Sending is best effort and follows the same diagnostics consent as the CLI's other client metrics, so a CLI with diagnostics off sends nothing. An older Hub without the route answers 404 and the timing is dropped.
+- CLI only; no schema migration. The privacy guide lists the new report. Recovery is a CI-validated beta reverting this change.
+
 ## Unreleased: the Hub records how long a Machine's turns take
 
 - A Run can report each finished turn to `POST /api/agent-runs/turn-timing`: when the first model output arrived, how long the turn and its tool calls took, how many model requests and output tokens, and the model and effort it ran. The Hub stores one row per turn in `data.machine_turn_timings`, under the owner, Machine and harness of the Run's registration; the report cannot name them. Only durations, counts and the model and effort names are kept: no message, Channel, Space or Run.

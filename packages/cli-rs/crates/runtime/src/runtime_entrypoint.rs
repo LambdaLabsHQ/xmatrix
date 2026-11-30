@@ -18,6 +18,9 @@ pub fn entrypoint(version: &'static str) {
         }
     }
     xmatrix_cli_core::version::register(version);
+    // A command a standby harness runs learns its Run here, while the process
+    // is still single-threaded.
+    xmatrix_cli_core::run_env::adopt_standby_run_env();
     // Clap's derived command tree exceeds the 1 MiB default Windows main-thread
     // stack in debug builds, so construct the Tokio runtime and CLI on a
     // deliberately sized thread there.
