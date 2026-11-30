@@ -948,34 +948,38 @@ test('every environment on a machine that left the Hub\'s last command unanswere
   assert.deepEqual(parseLaunchParameterEvidence(chosen.parameterEvidence), chosen.parameterEvidence);
 });
 
-test('equally fit, the harness that measurably replies sooner runs the work; a strong fit may still be slower', async () => {
-  // 2026-10-17 production medians, connected Run to first reply: Claude 22 s, Grok 60 s, OpenCode 160 s.
-  const harness = (name, responseLatencyMs) => ({ ...candidates[0],
-    key: { ...candidates[0].key, harness: name }, ...(responseLatencyMs ? { responseLatencyMs } : {}),
+test('of the machines offering a harness, the one that measurably starts it sooner runs the work; speed never chooses the harness', async () => {
+  // 2026-11-30, antigravity from a prepared launch to its first turn: 4.35 s on a Linux server, 8.4 s on a Windows workstation.
+  const environment = (harness, machineId, startupLatencyMs) => ({ ...candidates[0],
+    key: { ...candidates[0].key, harness, machineId }, machineName: machineId, ...(startupLatencyMs ? { startupLatencyMs } : {}),
+    workspaces: candidates[0].workspaces.map(workspace => ({ ...workspace, machineId })),
     observations: { evaluatedAt: 'now', outstandingMachineAllocations: 0, outstandingRegistrationAllocations: 0,
       quota: { remainingPercent: 100, assumed: true },
       machineResources: { observedAt: 'now', cpuLogicalCount: 8, loadAverage: [0, 0, 0] } } });
-  const claude = harness('claude', 22_000), grok = harness('grok', 60_000), opencode = harness('opencode', 160_000);
-  const ranked = jointRanking([opencode, grok, claude], () => 1 / 3);
-  assert.deepEqual(ranked.map(item => item.candidate.key.harness), ['claude', 'grok', 'opencode']);
-  assert.deepEqual(ranked.map(item => Math.round(item.responseQuality * 100) / 100), [1, 0.37, 0.14]);
-  assert.deepEqual(ranked.map(item => item.frontier), [true, false, false]);
-  // A strong fit outweighs a slower reply until the wait costs more than the fit gains.
-  const strong = name => candidate => candidate.key.harness === name ? 2 / 3 : 1 / 3;
-  assert.equal(jointRanking([claude, grok], strong('grok'))[0].candidate, grok);
-  assert.equal(jointRanking([claude, opencode], strong('opencode'))[0].candidate, claude);
-  // Without enough launches a harness is not judged on speed, and the only
+  const server = environment('antigravity', 'server', 4_350), workstation = environment('antigravity', 'workstation', 8_400);
+  const ranked = jointRanking([workstation, server], () => 1 / 3);
+  assert.deepEqual(ranked.map(item => item.candidate.key.machineId), ['server', 'workstation']);
+  assert.deepEqual(ranked.map(item => Math.round(item.startupQuality * 100) / 100), [1, 0.52]);
+  assert.deepEqual(ranked.map(item => item.frontier), [true, false]);
+  // A harness that starts slower everywhere is not held back for it: each is
+  // measured against the machines offering that same harness.
+  const slowHarness = environment('opencode', 'server', 40_000), fastHarness = environment('claude', 'server', 3_000);
+  assert.deepEqual(jointRanking([slowHarness, fastHarness], () => 1 / 3).map(item => [item.startupQuality, item.frontier]),
+    [[1, true], [1, true]]);
+  assert.equal(jointRanking([fastHarness, slowHarness],
+    candidate => candidate.key.harness === 'opencode' ? 2 / 3 : 1 / 3)[0].candidate, slowHarness);
+  // Without enough launches a machine is not judged on startup, and the only
   // measured one is its own fastest: neither is held back.
-  const unmeasured = harness('kimi');
-  assert.equal(jointRanking([unmeasured, grok], () => 1 / 3)[0].responseQuality, undefined);
-  assert.deepEqual(jointRanking([grok, unmeasured], () => 1 / 3).map(item => [item.candidate.key.harness, item.frontier]),
-    [['grok', true], ['kimi', true]]);
-  // The chooser records each one's measured latency, and the evidence parses.
+  const unmeasured = environment('antigravity', 'laptop');
+  assert.equal(jointRanking([unmeasured, workstation], () => 1 / 3)[0].startupQuality, undefined);
+  assert.deepEqual(jointRanking([workstation, unmeasured], () => 1 / 3).map(item => [item.candidate.key.machineId, item.frontier]),
+    [['workstation', true], ['laptop', true]]);
+  // The chooser records each one's measured startup, and the evidence parses.
   const chosen = await registrationLaunchChooser(async input => answer(input))({ message: '@auto', tags: {},
-    candidates: [grok, claude] });
-  assert.equal(chosen.key.harness, 'claude');
-  assert.deepEqual(chosen.parameterEvidence.placement.ranking.map(item => [item.harness, item.responseLatencyMs, item.responseQuality]),
-    [['claude', 22_000, 1], ['grok', 60_000, 0.367]]);
+    candidates: [workstation, server] });
+  assert.equal(chosen.key.machineId, 'server');
+  assert.deepEqual(chosen.parameterEvidence.placement.ranking.map(item => [item.machineId, item.startupLatencyMs, item.startupQuality]),
+    [['server', 4_350, 1], ['workstation', 8_400, 0.518]]);
   const { parseLaunchParameterEvidence } = await import('@xmatrix/protocol');
   assert.deepEqual(parseLaunchParameterEvidence(chosen.parameterEvidence), chosen.parameterEvidence);
 });
@@ -983,21 +987,23 @@ test('equally fit, the harness that measurably replies sooner runs the work; a s
 test('level on the weakest side, the next-weakest decides: a slow network does not hand the work to the worse fit', () => {
   // 2026-10-17 15:46: on one machine whose network quality was 0.05, every
   // environment was level on it, and a 0.25 fit Cursor beat a 0.94 fit Grok
-  // on reply time alone.
+  // on reply time alone, a side since replaced by startup time between machines.
   const now = Date.now(), observedAt = new Date(now - 1000).toISOString();
-  const slowNetwork = (harness, responseLatencyMs) => ({ ...candidates[0], key: { ...candidates[0].key, harness },
-    responseLatencyMs, observations: { evaluatedAt: observedAt, outstandingMachineAllocations: 0, outstandingRegistrationAllocations: 0,
+  const slowNetwork = harness => ({ ...candidates[0], key: { ...candidates[0].key, harness },
+    observations: { evaluatedAt: observedAt, outstandingMachineAllocations: 0, outstandingRegistrationAllocations: 0,
       quota: { remainingPercent: 100, assumed: true },
       machineResources: { observedAt, cpuLogicalCount: 8, loadAverage: [0, 0, 0], network: { observedAt,
         target: 'cloudflare-speed', protocol: 'https', attempts: 10, failures: 0, latencyP95Ms: 700, latencyMedianMs: 300 } } } });
-  const cursor = slowNetwork('cursor', 52_951), grok = slowNetwork('grok', 54_801), claude = slowNetwork('claude', 22_220);
+  const cursor = slowNetwork('cursor'), grok = slowNetwork('grok'), claude = slowNetwork('claude');
   const fits = { cursor: 0.25, grok: 0.94, claude: 0.01 };
   const fast = { ...claude, key: { ...claude.key, machineId: 'fast' }, observations: { ...claude.observations,
     machineResources: { ...claude.observations.machineResources, network: { ...claude.observations.machineResources.network,
       latencyP95Ms: 35, latencyMedianMs: 20 } } } };
   const ranked = jointRanking([cursor, grok, claude, fast], candidate => fits[candidate.key.harness], now);
   assert.equal(ranked[0].candidate, grok);
-  assert.deepEqual(ranked.slice(1, 3).map(item => item.candidate.key.harness), ['cursor', 'claude']);
+  // Grok beats Cursor outright there, so the fast machine's Claude, unbeaten on network, is next.
+  assert.deepEqual(ranked.slice(1).map(item => [item.candidate.key.harness, item.candidate.key.machineId, item.frontier]),
+    [['claude', 'fast', true], ['cursor', claude.key.machineId, false], ['claude', claude.key.machineId, false]]);
 });
 
 test("a Space's model on a machine that declares none runs from the runtime's catalog, and a named model still wins", async () => {
