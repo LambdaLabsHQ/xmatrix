@@ -1038,8 +1038,8 @@ async fn record_daemon_spawn_result(
                     "wrapperNonce": evidence.wrapper_nonce,
                     "processBirthId": evidence.process_birth_id.to_string(),
                 });
-                if let Some(digest) = evidence.executable_sha256 {
-                    continuity["executableSha256"] = Value::String(digest);
+                if let Some(digest) = &evidence.executable_sha256 {
+                    continuity["executableSha256"] = Value::String(digest.clone());
                 }
                 metadata.insert("continuity".into(), continuity);
             }
