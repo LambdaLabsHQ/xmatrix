@@ -162,3 +162,26 @@ test("attachment examples in literal Markdown remain text through editing and se
   await page.getByRole("button", { name: "Send", exact: true }).click();
   await expect.poll(() => fixtureRequestBodies(page, "picture-send")).toEqual([expect.objectContaining({ body })]);
 });
+
+// Inline picture alias mappings belong to the channel draft, not a mounted Composer ref:
+// unmounting and remounting Composer in the same channel (New conversation -> back) keeps
+// the picture inline and sends it as attachment:1.
+test("inline pictures survive Composer unmount and remount in the same channel", async ({ page }) => {
+  const composer = await openComposer(page);
+  const { pictures } = await attachTwo(page, composer, "Remount");
+  await expect(pictures).toHaveCount(2);
+
+  // Unmount Composer via New conversation and return via its Close button.
+  await page.getByRole("button", { name: "New conversation" }).click();
+  await expect(page.getByTestId("new-conversation")).toBeVisible();
+  await page.getByRole("button", { name: "Close", exact: true }).click();
+  await expect(page.getByTestId("new-conversation")).toHaveCount(0);
+
+  await expect(page.getByTestId("composer-picture")).toHaveCount(2);
+  await expect(page.getByRole("button", { name: "Open red.png" })).toHaveCount(1);
+  await page.getByRole("button", { name: "Send", exact: true }).click();
+  await expect.poll(() => fixtureRequestBodies(page, "picture-send")).toEqual([expect.objectContaining({
+    body: "Remount\n\n![red.png](attachment:1)\n![blue.png](attachment:2)",
+    attachments: [expect.objectContaining({ name: "red.png" }), expect.objectContaining({ name: "blue.png" })],
+  })]);
+});

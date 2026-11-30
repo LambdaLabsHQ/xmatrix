@@ -761,8 +761,6 @@ function Surface() {
                 selectedWorkspaceId={null}
                 replyTarget={null}
                 attachments={[]}
-                mentionInsertRequest={null}
-                autoFocusRequest={null}
                 error={problem}
                 ariaLabel="Ask about this"
                 sendTitle="Ask"

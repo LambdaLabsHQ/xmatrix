@@ -36,7 +36,7 @@ import { getDesktopBridge } from "./desktop/bridge";
 import { handDesktopSessionToCli } from "./desktop/session-exchange";
 import { disableBrowserPush, forgetPhonePush, registerPhonePush } from "./push-subscription";
 import { XMatrixQueryProvider } from "./query/query-provider";
-import { clearPersistedChannelComposerDrafts } from "@/components/dashboard/channel-composer-drafts";
+import { clearPersistedDraftBook } from "@/components/dashboard/composer-draft-algebra";
 import { faceDirectory } from "@/lib/faces/face-directory";
 import { xmatrixApiRequest, xmatrixRawResponse } from "@/lib/query/api-client";
 import {
@@ -373,7 +373,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     const destination = logoutDestination(options?.redirectTo);
     // Recorded first: the person is leaving this account, whatever the sign-out below answers.
     rememberAppSignOut();
-    clearPersistedChannelComposerDrafts(state.user?.id);
+    clearPersistedDraftBook(state.user?.id);
     faceDirectory.clear();
     if (mockAuthState) {
       setState(mockAuthState || { session: null, user: null, loading: false });

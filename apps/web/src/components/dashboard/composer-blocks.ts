@@ -7,12 +7,14 @@
  * of their lines; the caret steps over a block, and Backspace or Delete beside it, or its ×, removes a quote whole
  * or the picture next to the caret.
  */
-import { discussionHead, discussionHeadsIn, type DiscussionSource } from "@xmatrix/protocol";
+import { discussionHeadsIn } from "@xmatrix/protocol";
 import type { Node as DocNode } from "prosemirror-model";
 import { Plugin, TextSelection, type EditorState, type Transaction } from "prosemirror-state";
 import { Decoration, DecorationSet, type EditorView } from "prosemirror-view";
 import { composerTextOf } from "./composer-editor-text";
-import { draftPictures, putBlockInDraft } from "./inline-attachments";
+import { draftPictures } from "./inline-attachments";
+
+export { insertQuoteIntoDraft } from "./composer-draft-algebra";
 
 
 /** A quote's lines in the document: paragraphs `first` to `last`, from before the first to after the last. */
@@ -65,18 +67,6 @@ export function blocksOf(doc: DocNode): Block[] {
     } else rows.push({ kind: "pictures", first: line, last: line, from, to: pos, pictures: [entry] });
   });
   return [...quotes, ...rows].sort((a, b) => a.from - b.from);
-}
-
-/** The draft with a quote put as a block on the line after the caret's, where writing goes on after it. */
-export function insertQuoteIntoDraft(draft: string, cursor: number, quote: string, source: DiscussionSource):
-  { value: string; cursor: number } {
-  // A caret among a quote's own lines puts the new quote after that quote (and any right after it), which stays whole.
-  let caret = Math.max(0, Math.min(cursor, draft.length));
-  for (const head of discussionHeadsIn(draft)) if (caret >= head.start && caret < head.end) caret = head.end;
-  // The head ends in the line to write on, which the block's placing makes when it is needed. A quoted line or
-  // a quote's source right above would read as part of this quote, or lose its own end: a blank line parts them.
-  return putBlockInDraft(draft, caret, discussionHead(quote, source).split("\n").slice(0, -1),
-    (lineAbove) => /^(?:>|— \[)/u.test(lineAbove));
 }
 
 /** Removes a quote's lines, leaving the caret where they were. */
