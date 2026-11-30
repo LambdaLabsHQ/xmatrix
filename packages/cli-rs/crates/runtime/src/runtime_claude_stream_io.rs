@@ -861,6 +861,9 @@ pub(crate) async fn claude_stream_reader(
                 *goal_supported
                     .lock()
                     .unwrap_or_else(|poison| poison.into_inner()) = Some(supported);
+                if !supported {
+                    relay.set_goal_capabilities(Vec::new());
+                }
                 *slash_command_overlay
                     .lock()
                     .unwrap_or_else(|poison| poison.into_inner()) = init_tokens.clone();
@@ -884,6 +887,13 @@ pub(crate) async fn claude_stream_reader(
                 *goal_supported
                     .lock()
                     .unwrap_or_else(|poison| poison.into_inner()) = Some(supported);
+                if !supported && relay.set_goal_capabilities(Vec::new()) {
+                    send_presence(
+                        &relay,
+                        Some("busy"),
+                        PresencePatch::default().goal_patch(None).runtime_state(None),
+                    );
+                }
             }
             model_state.observe_cli_version(&value);
             if init_published {

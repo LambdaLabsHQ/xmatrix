@@ -542,9 +542,10 @@ fn goal_runtime_capabilities(tool: &str, cmd: &str, cmd_args: &[String]) -> Vec<
     } else if use_grok_app_backend(tool) {
         &["set", "get", "clear", "pause", "resume"]
     } else if use_acp_backend() {
-        // Generic ACP vendors have no native goal grammar; slash commands
-        // pass through as plain text, so advertise the conservative set only.
-        &["set", "get", "clear", "pause", "resume"]
+        // Generic ACP harnesses derive their goal capabilities live from
+        // `available_commands_update` once the session opens (P1#7): never
+        // pre-advertise `/goal` for harnesses that do not offer it.
+        return Vec::new();
     } else if env_flag("XMATRIX_HEADLESS")
         && (std::env::var("XMATRIX_AGENT_BACKEND")
             .ok()
