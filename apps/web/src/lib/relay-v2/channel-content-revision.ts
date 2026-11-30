@@ -38,6 +38,14 @@ export function latestChannelContentRevision(channelId: string): number | undefi
   return latestRevisions.get(channelId);
 }
 
+/** Drops recorded applied content revisions for one channel or the whole session
+ *  (e.g. after invalidating history or switching accounts) so stale values never
+ *  override a fresher catalog revision. */
+export function clearChannelContentRevision(channelId?: string): void {
+  if (channelId === undefined) latestRevisions.clear();
+  else latestRevisions.delete(channelId);
+}
+
 /** Server-current revision as carried on a catalog channel row's
  * `contentAuthority`; undefined (older Hub, malformed) is no signal. */
 export function channelCatalogContentRevision(

@@ -25,7 +25,13 @@ stub.exports = {
 };
 require.cache[hubRead] = stub;
 const stored = new Map();
-global.window = { localStorage: { getItem: (key) => stored.get(key) ?? null, setItem: (key, value) => stored.set(key, value) } };
+global.window = {
+  localStorage: {
+    getItem: (key) => stored.get(key) ?? null,
+    setItem: (key, value) => stored.set(key, value),
+    removeItem: (key) => stored.delete(key),
+  },
+};
 
 const { FaceDirectory } = require("./face-directory.ts");
 const settle = () => new Promise((resolve) => setTimeout(resolve, 5));
@@ -88,4 +94,31 @@ test("more faces than one read carries are read in several", async () => {
   for (let index = 0; index < 120; index++) directory.want(`user:u${index}`, "space-1", "token");
   await settle();
   assert.deepEqual(reads.map((read) => read.users.length), [50, 50, 20]);
+});
+
+test("switching accounts isolates cached faces and negative entries, and clear wipes storage on sign-out", async () => {
+  const directory = new FaceDirectory();
+  directory.setAccount("user-1");
+  directory.want("user:ada", "space-1", "token-1");
+  directory.want("user:private", "space-1", "token-1");
+  await settle();
+  assert.equal(directory.get("user:ada").imageUrl, faces["user:ada"]);
+  assert.equal(directory.get("user:private").imageUrl, null);
+  await new Promise((resolve) => setTimeout(resolve, 1_100));
+
+  // Switching to user-2 hides user-1's cached faces and negative cache, and reads fresh for user-2.
+  faces["user:private"] = "https://hub.example/api/avatars/private/1.png";
+  directory.setAccount("user-2");
+  assert.equal(directory.get("user:ada"), undefined);
+  assert.equal(directory.get("user:private"), undefined);
+  directory.want("user:private", "space-2", "token-2");
+  await settle();
+  assert.equal(directory.get("user:private").imageUrl, "https://hub.example/api/avatars/private/1.png");
+
+  // Sign-out clears in-memory and persisted storage for the active account.
+  await new Promise((resolve) => setTimeout(resolve, 1_100));
+  assert.equal(stored.has("xmatrix.faces.v1:user-2"), true);
+  directory.clear();
+  assert.equal(directory.get("user:private"), undefined);
+  assert.equal(stored.has("xmatrix.faces.v1:user-2"), false);
 });

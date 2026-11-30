@@ -3,6 +3,7 @@ const test = require("node:test");
 require("../../components/dashboard/typescript-require.cjs").installTypeScriptRequire();
 const {
   channelCatalogContentRevision,
+  clearChannelContentRevision,
   latestChannelContentRevision,
   noteChannelContentRevision,
   parseChannelContentRevision,
@@ -42,4 +43,11 @@ test("the registry keeps the newest noted revision per channel", () => {
   assert.equal(latestChannelContentRevision("registry-b"), 9);
   noteChannelContentRevision("registry-a", 6);
   assert.equal(latestChannelContentRevision("registry-a"), 6);
+
+  // Invalidating one channel drops only its stale revision; clearing all wipes the session.
+  clearChannelContentRevision("registry-a");
+  assert.equal(latestChannelContentRevision("registry-a"), undefined);
+  assert.equal(latestChannelContentRevision("registry-b"), 9);
+  clearChannelContentRevision();
+  assert.equal(latestChannelContentRevision("registry-b"), undefined);
 });
