@@ -9,6 +9,18 @@ async function retiredChannel(f) {
     updated_at,state,objects_done) VALUES('space','erased','owner',now(),now(),'purging',true)`);
 }
 
+function planNodes(node) {
+  return [node, ...(node.Plans ?? []).flatMap(planNodes)];
+}
+
+async function explainPurgeStep(f, input, table) {
+  const [{ "QUERY PLAN": plan }] = await f.run(`EXPLAIN (FORMAT JSON) ${input.text}`, input.values);
+  const nodes = planNodes(plan[0].Plan);
+  assert.equal(nodes.some(node => node["Node Type"] === "Seq Scan" &&
+    node["Relation Name"] === table.split(".")[1]), false, `${table} must find a sparse Channel without a full scan`);
+  return nodes;
+}
+
 // The existing deletion test has tiny replay tables. It cannot catch the full
 // scans that repeatedly roll back production erasure before its first commit.
 integration("Channel erasure finds every replay shape without scanning unrelated receipts", async () => {
@@ -61,10 +73,7 @@ integration("Channel erasure finds every replay shape without scanning unrelated
         purgeChannelRows({ async query(input) {
         const table = tables.find(([name]) => input.text.startsWith(`DELETE FROM ${name} `))?.[0];
         if (table) {
-          const [{ "QUERY PLAN": plan }] = await f.run(`EXPLAIN (FORMAT JSON) ${input.text}`, input.values);
-          const nodes = node => [node, ...(node.Plans ?? []).flatMap(nodes)];
-          assert.equal(nodes(plan[0].Plan).some(node => node["Node Type"] === "Seq Scan" &&
-            node["Relation Name"] === table.split(".")[1]), false, `${table} must find a sparse Channel without a full scan`);
+          await explainPurgeStep(f, input, table);
           checked.add(table);
         }
         return tx.query(input);
@@ -111,5 +120,39 @@ integration("Channel erasure commits progress before cumulative round trips exha
     assert.equal(complete, true);
     assert.equal((await f.run("SELECT count(*)::int AS n FROM data.channels"))[0].n, 0);
     assert.equal((await f.run("SELECT state FROM data.channel_deletions"))[0].state, "completed");
+  } finally { await f.close(); }
+});
+
+integration("Channel erasure uses space-scoped Channel indexes on message facts without scanning unrelated rows", async () => {
+  const f = await isolatedPostgres("purge_message_facts", { shard: true });
+  try {
+    await retiredChannel(f);
+    await f.run(`INSERT INTO data.messages(space_id,channel_id,message_id,timeline_sequence,entity_version,author_kind,
+      author_id,message_kind,content_hash,payload_kind,payload_ref,sent_at,updated_at,search_rank_sequence,legacy_body,created_at)
+      SELECT CASE WHEN n<=2 THEN 'space' ELSE 'space-'||(n%20) END, CASE WHEN n<=2 THEN 'erased' ELSE 'kept-'||(n%400) END,
+        'msg-'||n, n, 1, 'user', 'owner', 'message', 'hash', 'inline', 'inline', now(), now(), 'rank-'||n, 'body', now()
+      FROM generate_series(1,5002) n`);
+    await f.run(`INSERT INTO data.message_reactions(space_id,channel_id,message_id,emoji,reactor_user_id,reactor_label,created_at,updated_at)
+      SELECT CASE WHEN n<=2 THEN 'space' ELSE 'space-'||(n%20) END, CASE WHEN n<=2 THEN 'erased' ELSE 'kept-'||(n%400) END,
+        'msg-'||n, 'ok', 'owner', 'Owner', now(), now()
+      FROM generate_series(1,5002) n`);
+    await f.run("ANALYZE data.messages; ANALYZE data.message_reactions");
+    const checked = new Map();
+    const watched = ["data.messages", "data.message_reactions"];
+    let complete = false;
+    for (let attempt = 0; attempt < 32 && !complete; attempt++) {
+      complete = await f.session.transaction({ requestId: "purge-facts", operation: "channel-purge.advance" }, tx =>
+        purgeChannelRows({ async query(input) {
+          const table = watched.find(name => input.text.startsWith(`DELETE FROM ${name} `));
+          if (table) checked.set(table, await explainPurgeStep(f, input, table));
+          return tx.query(input);
+        } }, { spaceId: "space", channelId: "erased", at: new Date().toISOString() }));
+    }
+    assert.equal(complete, true);
+    assert.equal(checked.size, 2);
+    assert.equal(checked.get("data.message_reactions").some(node => node["Index Name"] === "message_reactions_channel_idx"),
+      true, "Channel erasure must use message_reactions_channel_idx");
+    assert.equal((await f.run("SELECT count(*)::int AS n FROM data.messages"))[0].n, 5000);
+    assert.equal((await f.run("SELECT count(*)::int AS n FROM data.message_reactions"))[0].n, 5000);
   } finally { await f.close(); }
 });
