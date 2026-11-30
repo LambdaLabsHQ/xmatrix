@@ -143,6 +143,8 @@ async fn start_settled_acp_run<'a>(
         available_models: Vec::new(),
         latest_goal: None,
         latest_usage: None,
+        seed_usage: None,
+        landed_seed_usage: None,
         last_channel_id: Some("channel-1".into()),
         pending_bg_message: None,
         reactive_wakeup: None,
@@ -436,4 +438,47 @@ async fn acp_publishes_pull_request_activity_over_relay_for_gh_pr_create_only() 
     })
     .await
     .expect("antigravity PR activity fixture must not hang");
+}
+
+#[tokio::test]
+async fn startup_quota_read_lands_once_and_then_waits_forever() {
+    let mut slot = Some(tokio::spawn(async {
+        Some(protocol::LlmUsage {
+            output_tokens: Some(7),
+            ..protocol::LlmUsage::default()
+        })
+    }));
+    let landed = super::landed_quota_usage(&mut slot).await;
+    assert_eq!(landed.and_then(|usage| usage.output_tokens), Some(7));
+    assert!(slot.is_none(), "a landed read leaves nothing to wait on");
+    let again = tokio::time::timeout(
+        std::time::Duration::from_millis(50),
+        super::landed_quota_usage(&mut slot),
+    )
+    .await;
+    assert!(again.is_err(), "with no read left the wait never ends");
+}
+
+#[tokio::test]
+async fn startup_quota_read_survives_a_cancelled_wait() {
+    let (release, released) = tokio::sync::oneshot::channel::<()>();
+    let mut slot = Some(tokio::spawn(async move {
+        let _ = released.await;
+        Some(protocol::LlmUsage {
+            input_tokens: Some(3),
+            ..protocol::LlmUsage::default()
+        })
+    }));
+    // The run loop races the read against channel events; an event winning
+    // drops this wait, and the read must still be there for the next one.
+    let raced = tokio::time::timeout(
+        std::time::Duration::from_millis(20),
+        super::landed_quota_usage(&mut slot),
+    )
+    .await;
+    assert!(raced.is_err());
+    assert!(slot.is_some());
+    release.send(()).expect("read still running");
+    let landed = super::landed_quota_usage(&mut slot).await;
+    assert_eq!(landed.and_then(|usage| usage.input_tokens), Some(3));
 }
