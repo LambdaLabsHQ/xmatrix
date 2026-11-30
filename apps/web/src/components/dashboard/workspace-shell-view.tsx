@@ -225,7 +225,9 @@ export function WorkspaceShellView({ model }: { model: WorkspaceShellModel }) {
     draft,
     composerDraftSeedRevision,
     mentionInsertRequest,
+    consumeMentionInsertRequest,
     composerAutoFocusRequest,
+    consumeComposerAutoFocusRequest,
     draftWorkspaceTarget,
     setDraftWorkspaceTarget,
     draftAttachments,
@@ -1536,7 +1538,9 @@ export function WorkspaceShellView({ model }: { model: WorkspaceShellModel }) {
           }
           attachments={draftAttachments}
           mentionInsertRequest={mentionInsertRequest}
+          onConsumeMentionInsertRequest={consumeMentionInsertRequest}
           autoFocusRequest={composerAutoFocusRequest}
+          onConsumeAutoFocusRequest={consumeComposerAutoFocusRequest}
           error={historyError}
           onDraftChange={persistComposerDraftSnapshot}
           onWorkspaceSelect={setDraftWorkspaceTarget}

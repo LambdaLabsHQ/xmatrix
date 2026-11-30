@@ -1,5 +1,9 @@
 # Release Updates
 
+## Unreleased: quoted passages, focus requests, and undo history stay inside the channel they came from
+
+`useWorkspaceShellState` kept `mentionInsertRequest` (message/extension quotes, `@` mentions, and handoffs) and `composerAutoFocusRequest` in shell state without clearing them after `<Composer>` handled them or binding them to a `channelId`, while `<Composer>` deduplicated them with a local ref. Whenever `<Composer>` unmounted and remounted (visiting Pages, starting a new conversation, switching Spaces, or returning from the mobile channel list), the last quote or focus request replayed into whichever channel opened next and was saved into that channel's draft. Both requests now carry their target channel/scope id, are cleared as soon as `<Composer>` consumes them or when switching channels/accounts or sending, `ComposerEditor` resets its `TextHistory` undo stack on channel switch, `Composer` syncs seeded drafts in `useLayoutEffect`, and quote/handoff insertion strips the empty-paste sentinel (`\u200B`). Web only; no schema migration. Recovery is a CI-validated beta reverting this change.
+
 ## Unreleased: the Orca comparison describes Orca Bots
 
 Orca shipped Orca Bots (beta) on 2026-11-19. Bots share group rooms across one owner's

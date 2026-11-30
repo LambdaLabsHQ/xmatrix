@@ -26,7 +26,7 @@ export function pageShellActions(input: {
   setSelectedChannelId: (channelId: string | null) => void;
   setBrowserPath: (path: string) => void;
   /** Puts the cursor in the conversation's composer. */
-  focusComposer: () => void;
+  focusComposer: (channelId: string) => void;
   /**
    * Readies a new conversation's composer, for when it opens: the passage it
    * discusses, which its first message carries.
@@ -83,7 +83,7 @@ export function pageShellActions(input: {
       else pushBrowserPath(nextPath, {});
       input.setBrowserPath(nextPath);
     }
-    if (options.focus) input.focusComposer();
+    if (options.focus) input.focusComposer(conversationId);
   }
 
   /** Closes the conversation beside the page, as Back does. */

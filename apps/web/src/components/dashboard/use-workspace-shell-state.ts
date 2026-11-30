@@ -144,6 +144,8 @@ import {
   AgentTraceTarget,
   AppView,
   ChannelHistoryCacheEntry,
+  ComposerAutoFocusRequest,
+  ComposerMentionInsertPayload,
   ComposerMentionInsertRequest,
   EMPTY_CHANNEL_HISTORY,
   EVENT_LIMIT,
@@ -632,7 +634,33 @@ export function useWorkspaceShellState({ children }: { children?: React.ReactNod
   const [mentionInsertRequest, setMentionInsertRequest] =
     useState<ComposerMentionInsertRequest | null>(null);
 
-  const [composerAutoFocusRequest, setComposerAutoFocusRequest] = useState(0);
+  const [composerAutoFocusRequest, setComposerAutoFocusRequest] =
+    useState<ComposerAutoFocusRequest | null>(null);
+
+  const nextMentionInsertRequestIdRef = useRef(0);
+  const nextAutoFocusRequestIdRef = useRef(0);
+
+  const queueMentionInsertRequest = useCallback((request: ComposerMentionInsertPayload) => {
+    nextMentionInsertRequestIdRef.current += 1;
+    setMentionInsertRequest({ ...request, id: nextMentionInsertRequestIdRef.current });
+  }, []);
+
+  const consumeMentionInsertRequest = useCallback((id: number) => {
+    setMentionInsertRequest((current) => (current?.id === id ? null : current));
+  }, []);
+
+  const clearMentionInsertRequestForChannel = useCallback((channelId: string) => {
+    setMentionInsertRequest((current) => (current?.channelId === channelId ? null : current));
+  }, []);
+
+  const requestComposerAutoFocus = useCallback((scope: string) => {
+    nextAutoFocusRequestIdRef.current += 1;
+    setComposerAutoFocusRequest({ id: nextAutoFocusRequestIdRef.current, scope });
+  }, []);
+
+  const consumeComposerAutoFocusRequest = useCallback((id: number) => {
+    setComposerAutoFocusRequest((current) => (current?.id === id ? null : current));
+  }, []);
 
   const [draftWorkspaceTarget, setDraftWorkspaceTarget] = useState<string | null>(null);
 
@@ -1542,6 +1570,8 @@ export function useWorkspaceShellState({ children }: { children?: React.ReactNod
       seedComposerDraftText("");
       setDraftWorkspaceTarget(null);
       setDraftAttachments([]);
+      setMentionInsertRequest(null);
+      setComposerAutoFocusRequest(null);
     }
     draftUserIdRef.current = nextUserId;
     if (!nextUserId) return;
@@ -1606,8 +1636,11 @@ export function useWorkspaceShellState({ children }: { children?: React.ReactNod
     seedComposerDraftText(restored.text);
     setDraftWorkspaceTarget(restored.workspaceTarget);
     setDraftAttachments(restored.attachments);
-    // Reply targets are message-scoped UI state, not a reusable text draft.
+    // Reply targets and one-shot composer requests are channel-scoped UI state,
+    // never carried across a channel switch.
     setReplyTarget(null);
+    setMentionInsertRequest((current) => (current && current.channelId !== selectedChannelId ? null : current));
+    setComposerAutoFocusRequest((current) => (current && current.scope && current.scope !== selectedChannelId ? null : current));
   }, [seedComposerDraftText, selectedChannelId]);
 
   useEffect(() => {
@@ -3452,9 +3485,12 @@ export function useWorkspaceShellState({ children }: { children?: React.ReactNod
     draft,
     composerDraftSeedRevision,
     mentionInsertRequest,
-    setMentionInsertRequest,
+    queueMentionInsertRequest,
+    consumeMentionInsertRequest,
+    clearMentionInsertRequestForChannel,
     composerAutoFocusRequest,
-    setComposerAutoFocusRequest,
+    requestComposerAutoFocus,
+    consumeComposerAutoFocusRequest,
     draftWorkspaceTarget,
     setDraftWorkspaceTarget,
     draftAttachments,
