@@ -19,7 +19,17 @@ import {
   type ComposerLaunchOverrides,
 } from "./composer-launch-preview";
 
-const TYPING_DEBOUNCE_MS = 250;
+/** Short trailing coalesce only after a first result has already started/landed. */
+const FOLLOW_UP_COALESCE_MS = 100;
+
+interface PendingPreviewRequest {
+  key: string;
+  spaceId: string;
+  token: string;
+  scopeKey: string | undefined;
+  mode: ComposerLaunchIntent["mode"];
+  payload: SpaceLaunchPreviewRequest;
+}
 
 export interface ComposerLaunchPreviewState {
   intent: ComposerLaunchIntent | null;
@@ -56,14 +66,16 @@ export function useComposerLaunchPreview(input: {
     scope: string | undefined;
     mode: string | undefined;
     data: SpaceLaunchPreviewResponse | null;
-  }>({ scope: scopeKey, mode: undefined, data: null });
-  const [loading, setLoading] = useState(false);
+    settledKey: string | null;
+  }>({ scope: scopeKey, mode: undefined, data: null, settledKey: null });
+  const [inFlight, setInFlight] = useState(false);
 
-  // An override change (clicking a dropdown) re-evaluates immediately; text
-  // edits debounce briefly so keystrokes stay snappy without spamming Jev.
-  const immediateRef = useRef(false);
-  const lastFetchedKeyRef = useRef<string | null>(null);
+  const inFlightRef = useRef<{ key: string; controller: AbortController } | null>(null);
+  const timerRef = useRef<number | null>(null);
+  const latestRef = useRef<PendingPreviewRequest | null>(null);
+  const forceImmediateRef = useRef(false);
   const prevScopeRef = useRef(scopeKey);
+  const mountedRef = useRef(true);
 
   const intent = useMemo(() => {
     if (!enabled) return null;
@@ -72,12 +84,32 @@ export function useComposerLaunchPreview(input: {
     });
   }, [enabled, draft, startsConversation, isEmptyAutoConversation, hasChannelHistory]);
 
+  const abortInFlight = useCallback(() => {
+    if (timerRef.current !== null) {
+      window.clearTimeout(timerRef.current);
+      timerRef.current = null;
+    }
+    if (inFlightRef.current) {
+      inFlightRef.current.controller.abort();
+      inFlightRef.current = null;
+    }
+  }, []);
+
   const clearState = useCallback(() => {
-    lastFetchedKeyRef.current = null;
+    abortInFlight();
+    latestRef.current = null;
     setOverrides({});
-    setPreviewState({ scope: scopeKey, mode: undefined, data: null });
-    setLoading(false);
-  }, [scopeKey]);
+    setPreviewState({ scope: scopeKey, mode: undefined, data: null, settledKey: null });
+    setInFlight(false);
+  }, [abortInFlight, scopeKey]);
+
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+      abortInFlight();
+    };
+  }, [abortInFlight]);
 
   useEffect(() => {
     if (prevScopeRef.current === scopeKey) return;
@@ -85,7 +117,6 @@ export function useComposerLaunchPreview(input: {
     clearState();
   }, [scopeKey, clearState]);
 
-  // Clearing the draft resets author pins so the next message starts fresh.
   useEffect(() => {
     if (draft.trim().length > 0) return;
     clearState();
@@ -104,6 +135,9 @@ export function useComposerLaunchPreview(input: {
   const preview = previewState.scope === scopeKey && previewState.mode === intent?.mode
     ? previewState.data
     : null;
+  const settledKey = previewState.scope === scopeKey && previewState.mode === intent?.mode
+    ? previewState.settledKey
+    : null;
 
   const effectiveForOptions = useMemo(() => {
     const selected = preview?.decision === "summon" ? preview.selection : undefined;
@@ -121,66 +155,115 @@ export function useComposerLaunchPreview(input: {
     [registrations, targets, effectiveForOptions],
   );
 
-  const requestKey = useMemo(() => {
+  const pendingRequest = useMemo<PendingPreviewRequest | null>(() => {
     if (!enabled || !spaceId || !token || !intent || routableCount === 0) return null;
     if (intent.mode === "new-conversation" && overrides.disabled) return null;
-    return JSON.stringify({
-      spaceId,
-      channelId: channelId ?? null,
+    const payload: SpaceLaunchPreviewRequest = {
       body: intent.body,
-      askToStart: intent.askToStart,
-      tags,
+      ...(channelId ? { channelId } : {}),
+      ...(intent.askToStart ? { askToStart: true } : {}),
+      ...(Object.keys(tags).length ? { tags } : {}),
+    };
+    return {
+      key: JSON.stringify({ spaceId, scopeKey, mode: intent.mode, payload }),
+      spaceId,
+      token,
+      scopeKey,
+      mode: intent.mode,
+      payload,
+    };
+  }, [enabled, spaceId, token, intent, routableCount, overrides.disabled, channelId, tags, scopeKey]);
+
+  const dispatchRef = useRef<(req: PendingPreviewRequest) => void>(() => {});
+  dispatchRef.current = (req: PendingPreviewRequest) => {
+    if (!mountedRef.current) return;
+    const controller = new AbortController();
+    inFlightRef.current = { key: req.key, controller };
+    setInFlight(true);
+    void xmatrixApiRequest<SpaceLaunchPreviewResponse>({
+      url: WEB_PROXY_ROUTES.space_launch_preview(req.spaceId),
+      method: "POST",
+      token: req.token,
+      body: req.payload,
+      signal: AbortSignal.any([controller.signal, AbortSignal.timeout(8_000)]),
+    }).then((response) => {
+      if (!mountedRef.current || controller.signal.aborted) return;
+      inFlightRef.current = null;
+      setPreviewState({ scope: req.scopeKey, mode: req.mode, data: response, settledKey: req.key });
+      const next = latestRef.current;
+      if (next && next.key !== req.key) {
+        if (timerRef.current !== null) window.clearTimeout(timerRef.current);
+        timerRef.current = window.setTimeout(() => {
+          timerRef.current = null;
+          const current = latestRef.current;
+          if (current && current.key !== req.key && !inFlightRef.current) dispatchRef.current(current);
+        }, FOLLOW_UP_COALESCE_MS);
+      } else {
+        setInFlight(false);
+      }
+    }).catch(() => {
+      if (!mountedRef.current || controller.signal.aborted) return;
+      inFlightRef.current = null;
+      setPreviewState((current) => ({ ...current, settledKey: req.key }));
+      const next = latestRef.current;
+      if (next && next.key !== req.key) {
+        dispatchRef.current(next);
+      } else {
+        setInFlight(false);
+      }
     });
-  }, [enabled, spaceId, token, intent, routableCount, overrides.disabled, channelId, tags]);
+  };
 
   useEffect(() => {
-    if (!requestKey || !spaceId || !token || !intent) {
-      setLoading(false);
+    if (!pendingRequest) {
+      latestRef.current = null;
+      abortInFlight();
+      setInFlight(false);
       return;
     }
     if (composingIme) return;
-    if (lastFetchedKeyRef.current === requestKey) return;
+    latestRef.current = pendingRequest;
+    if (settledKey === pendingRequest.key) return;
 
-    const controller = new AbortController();
-    const delay = immediateRef.current ? 0 : TYPING_DEBOUNCE_MS;
-    immediateRef.current = false;
+    const forceNow = forceImmediateRef.current;
+    forceImmediateRef.current = false;
 
-    const timer = window.setTimeout(() => {
-      setLoading(true);
-      const payload: SpaceLaunchPreviewRequest = {
-        body: intent.body,
-        ...(channelId ? { channelId } : {}),
-        ...(intent.askToStart ? { askToStart: true } : {}),
-        ...(Object.keys(tags).length ? { tags } : {}),
-      };
-      void xmatrixApiRequest<SpaceLaunchPreviewResponse>({
-        url: WEB_PROXY_ROUTES.space_launch_preview(spaceId),
-        method: "POST",
-        token,
-        body: payload,
-        signal: AbortSignal.any([controller.signal, AbortSignal.timeout(8_000)]),
-      }).then((response) => {
-        if (controller.signal.aborted) return;
-        lastFetchedKeyRef.current = requestKey;
-        setPreviewState({ scope: scopeKey, mode: intent.mode, data: response });
-        setLoading(false);
-      }).catch(() => {
-        if (controller.signal.aborted) return;
-        setLoading(false);
-      });
+    if (forceNow) {
+      abortInFlight();
+      dispatchRef.current(pendingRequest);
+      return;
+    }
+
+    // Do not abort an in-flight text evaluation while the user keeps typing:
+    // let it return fast so results appear live, then follow up with the latest draft.
+    if (inFlightRef.current) return;
+
+    if (timerRef.current !== null) {
+      window.clearTimeout(timerRef.current);
+      timerRef.current = null;
+    }
+    // Leading-edge 0ms fire when no preview has landed yet; tiny coalesce on subsequent edits.
+    const delay = preview === null ? 0 : FOLLOW_UP_COALESCE_MS;
+    if (delay === 0) {
+      dispatchRef.current(pendingRequest);
+      return;
+    }
+    timerRef.current = window.setTimeout(() => {
+      timerRef.current = null;
+      const current = latestRef.current;
+      if (current && !inFlightRef.current) dispatchRef.current(current);
     }, delay);
-
-    return () => {
-      window.clearTimeout(timer);
-      controller.abort();
-    };
-  }, [requestKey, spaceId, token, intent, channelId, tags, composingIme, scopeKey]);
+  }, [pendingRequest, composingIme, settledKey, preview, abortInFlight]);
 
   const updateOverrides = useCallback((patch: Partial<ComposerLaunchOverrides>) => {
-    immediateRef.current = true;
-    lastFetchedKeyRef.current = null;
+    forceImmediateRef.current = true;
     setOverrides(current => reconcileComposerOverrides(current, patch, registrations));
   }, [registrations]);
+
+  // Shimmer immediately the instant the draft/pin changes until Jev settles it.
+  const loading = Boolean(
+    pendingRequest && !composingIme && (inFlight || settledKey !== pendingRequest.key),
+  );
 
   return {
     intent,

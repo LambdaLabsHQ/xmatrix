@@ -2,7 +2,7 @@
 
 import { useCallback, useEffect, useRef, useState, type ReactNode } from "react";
 import { createPortal } from "react-dom";
-import { Check, ChevronDown, Loader2, Sparkles, X } from "lucide-react";
+import { Check, ChevronDown, Sparkles, X } from "lucide-react";
 import {
   agentPresetForLauncher,
   launchRejectionCause,
@@ -11,6 +11,7 @@ import {
 import { PaperPopover } from "@/components/ui/material-surfaces";
 import { useReaderLocale } from "@/lib/onboarding-locale";
 import { cn } from "@/lib/utils";
+import { IntentInk } from "./agent-work-intent";
 import { useFace } from "./face";
 import { avatarImageSrc } from "./identity-avatar";
 import { useAnchoredMenuDismiss } from "./use-overlay-dismiss";
@@ -23,11 +24,21 @@ import type {
 type MenuField = "harness" | "model" | "effort" | "machine" | "workspace";
 
 const TOKEN_BUTTON_CLASS =
-  "inline-flex h-6 items-center gap-1 rounded-md border-0 bg-foreground/[0.05] px-1.5 font-medium text-foreground/80 transition-colors duration-150 hover:bg-foreground/10 hover:text-foreground aria-expanded:bg-foreground/10 aria-expanded:text-foreground";
+  "inline-flex h-6 items-center gap-1 rounded-md border-0 bg-transparent px-1.5 font-medium text-foreground/80 transition-colors duration-150 hover:bg-foreground/[0.07] hover:text-foreground aria-expanded:bg-foreground/[0.08] aria-expanded:text-foreground";
 const ACTION_BUTTON_CLASS =
-  "inline-flex h-6 items-center gap-0.5 rounded-md border-0 bg-transparent px-1.5 font-medium text-foreground/60 transition-colors duration-150 hover:bg-foreground/[0.07] hover:text-foreground";
+  "inline-flex h-6 items-center gap-0.5 rounded-md border-0 bg-transparent px-1.5 font-medium text-foreground/55 transition-colors duration-150 hover:bg-foreground/[0.07] hover:text-foreground";
 const BAR_CLASS =
-  "composer-launch-bar flex flex-wrap items-center gap-x-1.5 gap-y-1 border-b border-border/50 px-3 py-1.5 text-[12.5px] text-muted-foreground";
+  "composer-launch-bar flex flex-wrap items-center gap-x-1 gap-y-1 border-b border-border/45 px-3 py-1.5 text-[13px] text-muted-foreground";
+
+/** Reuses the Instance card's feathered light-beam shimmer while Jev is deciding. */
+function ShimmerText({ text, active, className }: { text: string; active: boolean; className?: string }) {
+  if (!active) return <span className={className}>{text}</span>;
+  return (
+    <span className={cn("app-agent-work-intent inline-flex min-w-0 max-w-full items-center", className)}>
+      <IntentInk text={text} animated />
+    </span>
+  );
+}
 
 function HarnessMark({ harness, displayName }: { harness?: string; displayName?: string }) {
   const face = useFace({ kind: "agent", name: displayName ?? harness ?? "Agent", harness });
@@ -123,6 +134,7 @@ function LaunchTokenButton({
   title,
   leading,
   label,
+  shimmer = false,
   labelClassName,
   onOpen,
 }: {
@@ -130,6 +142,7 @@ function LaunchTokenButton({
   title?: string;
   leading?: ReactNode;
   label: string;
+  shimmer?: boolean;
   labelClassName?: string;
   onOpen: (target: HTMLElement) => void;
 }) {
@@ -144,17 +157,17 @@ function LaunchTokenButton({
       onClick={(event) => onOpen(event.currentTarget)}
     >
       {leading}
-      <span className={labelClassName}>{label}</span>
-      <ChevronDown aria-hidden="true" className="size-3 opacity-60" />
+      <ShimmerText text={label} active={shimmer} className={labelClassName} />
+      <ChevronDown aria-hidden="true" className="size-3 opacity-50" />
     </button>
   );
 }
 
 /**
  * Quiet single-row live Jev launch decision bar inside the composer.
- * Shows Jev's live harness + parameter picks as the user types, lets the user
- * modify any parameter or decline auto-start in one click, and never nests a
- * second liquid-glass surface inside the composer capsule.
+ * Starts immediately as the user types with the same feathered shimmer effect
+ * as Instance work cards, shows Jev's live harness + parameter picks, and lets
+ * the user edit any field or decline auto-start in one click.
  */
 export function ComposerLaunchBar({
   intent,
@@ -191,6 +204,13 @@ export function ComposerLaunchBar({
 
   const isNewConv = intent.mode === "new-conversation";
   const selection = preview?.decision === "summon" ? preview.selection : undefined;
+
+  const harnessPinned = overrides.harness !== undefined || Boolean(intent.writtenTags.harness);
+  const machinePinned = overrides.machine !== undefined || Boolean(intent.writtenTags.machine);
+  const modelPinned = overrides.model !== undefined || Boolean(intent.writtenTags.model);
+  const effortPinned = overrides.effort !== undefined || Boolean(intent.writtenTags.effort);
+  const workspacePinned = overrides.repo !== undefined || overrides.pwd !== undefined
+    || Boolean(intent.writtenTags.repo || intent.writtenTags.pwd);
 
   const activeHarness = overrides.harness ?? intent.writtenTags.harness ?? selection?.harness;
   const harnessOption = activeHarness ? options.harnesses.find(item => item.harness === activeHarness) : undefined;
@@ -246,7 +266,7 @@ export function ComposerLaunchBar({
       className={BAR_CLASS}
       data-testid="composer-launch-bar"
       data-state={stateAttr}
-      data-loading={loading || undefined}
+      data-working={loading || undefined}
       role="group"
       aria-label={zh ? "启动判定" : "Launch selection"}
     >
@@ -282,30 +302,38 @@ export function ComposerLaunchBar({
             onOpen={(target) => toggleMenu("harness", target)}
           />
         </>
-      ) : loading && !activeHarness ? (
+      ) : !activeHarness ? (
         <>
-          <Loader2 aria-hidden="true" className="size-3.5 shrink-0 animate-spin text-muted-foreground" />
-          <span>{zh ? "正在判定 Agent 与参数…" : "Choosing Agent & parameters…"}</span>
-          <button
-            type="button"
-            className={cn(ACTION_BUTTON_CLASS, "ml-auto")}
-            aria-haspopup="menu"
-            aria-expanded={openMenu?.field === "harness"}
-            onMouseDown={(event) => event.preventDefault()}
-            onClick={(event) => toggleMenu("harness", event.currentTarget)}
-          >
-            {zh ? "手动选" : "Pick"}
-          </button>
-          {isNewConv && (
+          <span className="inline-flex min-w-0 items-center gap-2 pl-0.5 text-foreground">
+            <HarnessMark />
+            <ShimmerText
+              text={zh ? "正在选择 Agent 与参数…" : "Choosing Agent & parameters…"}
+              active
+              className="font-medium"
+            />
+          </span>
+          <span className="ml-auto flex items-center gap-0.5">
             <button
               type="button"
               className={ACTION_BUTTON_CLASS}
+              aria-haspopup="menu"
+              aria-expanded={openMenu?.field === "harness"}
               onMouseDown={(event) => event.preventDefault()}
-              onClick={() => onUpdateOverrides({ disabled: true })}
+              onClick={(event) => toggleMenu("harness", event.currentTarget)}
             >
-              {zh ? "不启动" : "Don't start"}
+              {zh ? "手动选" : "Pick"}
             </button>
-          )}
+            {isNewConv && (
+              <button
+                type="button"
+                className={ACTION_BUTTON_CLASS}
+                onMouseDown={(event) => event.preventDefault()}
+                onClick={() => onUpdateOverrides({ disabled: true })}
+              >
+                {zh ? "不启动" : "Don't start"}
+              </button>
+            )}
+          </span>
         </>
       ) : (
         <>
@@ -314,6 +342,7 @@ export function ComposerLaunchBar({
             title={zh ? "切换 Agent" : "Change Agent"}
             leading={<HarnessMark harness={activeHarness} displayName={harnessName} />}
             label={harnessName ?? (zh ? "自动" : "Auto")}
+            shimmer={loading && !harnessPinned}
             labelClassName="max-w-[10rem] truncate font-semibold text-foreground"
             onOpen={(target) => toggleMenu("harness", target)}
           />
@@ -322,7 +351,8 @@ export function ComposerLaunchBar({
               expanded={openMenu?.field === "model"}
               title={zh ? "切换模型" : "Change model"}
               label={activeModelLabel}
-              labelClassName="max-w-[11rem] truncate"
+              shimmer={loading && !modelPinned}
+              labelClassName="max-w-[11rem] truncate text-foreground/85"
               onOpen={(target) => toggleMenu("model", target)}
             />
           )}
@@ -331,6 +361,8 @@ export function ComposerLaunchBar({
               expanded={openMenu?.field === "effort"}
               title={zh ? "切换思考强度 (effort)" : "Change reasoning effort"}
               label={activeEffort ? `effort:${activeEffort}` : (zh ? "effort:默认" : "effort:default")}
+              shimmer={loading && !effortPinned}
+              labelClassName="text-foreground/85"
               onOpen={(target) => toggleMenu("effort", target)}
             />
           )}
@@ -339,7 +371,8 @@ export function ComposerLaunchBar({
               expanded={openMenu?.field === "machine"}
               title={zh ? "切换运行机器" : "Change machine"}
               label={machineLabel ?? (zh ? "自动选机器" : "Auto machine")}
-              labelClassName="max-w-[9rem] truncate"
+              shimmer={loading && !machinePinned}
+              labelClassName="max-w-[9rem] truncate text-foreground/85"
               onOpen={(target) => toggleMenu("machine", target)}
             />
           )}
@@ -348,27 +381,23 @@ export function ComposerLaunchBar({
               expanded={openMenu?.field === "workspace"}
               title={zh ? "切换仓库或目录" : "Change repository or directory"}
               label={activeWorkspaceLabel ?? (zh ? "自动目录" : "Auto workspace")}
-              labelClassName="max-w-[10rem] truncate"
+              shimmer={loading && !workspacePinned}
+              labelClassName="max-w-[10rem] truncate text-foreground/85"
               onOpen={(target) => toggleMenu("workspace", target)}
             />
           )}
-          <span className="ml-auto flex items-center gap-1.5">
-            {loading && (
-              <Loader2 aria-label={zh ? "更新判定中" : "Updating"} className="size-3 shrink-0 animate-spin text-muted-foreground" />
-            )}
-            {isNewConv && (
-              <button
-                type="button"
-                className={ACTION_BUTTON_CLASS}
-                title={zh ? "发送时不自动启动 Agent" : "Send without starting an Agent"}
-                onMouseDown={(event) => event.preventDefault()}
-                onClick={() => onUpdateOverrides({ disabled: true })}
-              >
-                <X aria-hidden="true" className="size-3" />
-                <span>{zh ? "不启动" : "Don't start"}</span>
-              </button>
-            )}
-          </span>
+          {isNewConv && (
+            <button
+              type="button"
+              className={cn(ACTION_BUTTON_CLASS, "ml-auto")}
+              title={zh ? "发送时不自动启动 Agent" : "Send without starting an Agent"}
+              onMouseDown={(event) => event.preventDefault()}
+              onClick={() => onUpdateOverrides({ disabled: true })}
+            >
+              <X aria-hidden="true" className="size-3" />
+              <span>{zh ? "不启动" : "Don't start"}</span>
+            </button>
+          )}
         </>
       )}
 
@@ -389,7 +418,7 @@ export function ComposerLaunchBar({
             <MenuRow
               key={item.harness}
               label={item.displayName}
-              active={!isNoStart && activeHarness === item.harness && (overrides.harness === item.harness || Boolean(intent.writtenTags.harness))}
+              active={!isNoStart && activeHarness === item.harness && harnessPinned}
               note={selection?.harness === item.harness
                 ? (zh ? "Jev 推荐" : "Jev pick")
                 : !item.online ? (zh ? "离线" : "Offline") : undefined}
