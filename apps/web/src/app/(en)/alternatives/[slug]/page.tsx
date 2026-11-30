@@ -12,6 +12,8 @@ import { alternativePageMetadata, alternativePages, findAlternativePageByRouteSl
  */
 type Params = { params: Promise<{ slug: string }> };
 
+export const dynamicParams = false;
+
 /** Prerendered at build, so a crawler or visitor never waits for a cold render. */
 export function generateStaticParams() {
   return alternativePages.map((page) => ({ slug: page.routeSlug }));

@@ -4,6 +4,8 @@ import { NON_DEFAULT_SITE_LOCALES, SITE_LOCALES, isNonDefaultSiteLocale } from "
 
 export { metadata, viewport } from "@/components/site-document";
 
+export const dynamicParams = false;
+
 /** Every localized home, download, support and guide page is prerendered for these. */
 export function generateStaticParams() {
   return NON_DEFAULT_SITE_LOCALES.map((locale) => ({ locale }));
