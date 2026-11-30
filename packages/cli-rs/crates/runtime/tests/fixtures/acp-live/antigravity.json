@@ -1,0 +1,93 @@
+{
+ "session/new": {
+  "configOptions": [
+   {
+    "id": "model",
+    "name": "Model",
+    "category": "model",
+    "type": "select",
+    "currentValue": "gemini-4-neon",
+    "options": [
+     {
+      "value": "gemini-4-neon",
+      "name": "Gemini 4 Neon"
+     },
+     {
+      "value": "gemini-3.8-flash",
+      "name": "Gemini 3.8 Flash"
+     }
+    ]
+   },
+   {
+    "id": "thought_level",
+    "name": "Thinking Level",
+    "category": "thought_level",
+    "type": "select",
+    "currentValue": "high",
+    "options": [
+     {
+      "value": "low",
+      "name": "Low"
+     },
+     {
+      "value": "medium",
+      "name": "Medium"
+     },
+     {
+      "value": "high",
+      "name": "High"
+     },
+     {
+      "value": "xhigh",
+      "name": "Extra"
+     }
+    ]
+   },
+   {
+    "id": "mode",
+    "name": "Mode",
+    "category": "mode",
+    "type": "select",
+    "currentValue": "default",
+    "options": [
+     {
+      "value": "default",
+      "name": "Default",
+      "description": "Ask before edits and commands, per your permission settings."
+     },
+     {
+      "value": "accept-edits",
+      "name": "Accept edits",
+      "description": "Approve file edits in the workspace without asking."
+     },
+     {
+      "value": "plan",
+      "name": "Plan",
+      "description": "Plan carefully before executing a task."
+     }
+    ]
+   }
+  ]
+ },
+ "session/update": {
+  "sessionUpdate": "available_commands_update",
+  "availableCommands": [
+   {
+    "name": "goal",
+    "description": "Run until the specified goal is completely finished."
+   },
+   {
+    "name": "compact",
+    "description": "Compact the conversation now (summarize history to free up the context window)."
+   },
+   {
+    "name": "plan",
+    "description": "Plan carefully before executing a task."
+   },
+   {
+    "name": "schedule",
+    "description": "Run an instruction on a recurring schedule or as a one-time timer."
+   }
+  ]
+ }
+}

@@ -27,6 +27,11 @@ impl AcpSession {
             "ACP agent stdio",
             |command| {
                 command.stderr(Stdio::piped());
+                if let Some(inbox) =
+                    crate::bound_goal_inbox_path().or_else(crate::goal_inbox_path_of_this_run)
+                {
+                    command.env(crate::GOAL_INBOX_ENV, inbox);
+                }
             },
         )?;
         let stdin = server.take_stdin()?;
@@ -38,6 +43,13 @@ impl AcpSession {
             ..
         } = server;
         let inbox = spawn_stdio_json_value_reader(stdout, config.display_name.clone());
+        let goal_transcript = config
+            .uses_antigravity_transcript
+            .then(|| {
+                crate::runtime_waiting::antigravity_brain_dir()
+                    .map(AntigravityTranscriptGoalWatcher::new)
+            })
+            .flatten();
 
         Ok(Self {
             write: AppServerWrite::Stdio(Arc::new(AsyncMutex::new(stdin))),
@@ -48,6 +60,8 @@ impl AcpSession {
             next_id: 1,
             session_id: None,
             loaded_goal: None,
+            current_goal: None,
+            goal_transcript,
             auth_method_ids: Vec::new(),
             prompt_images: false,
             presentation: AgentPresentationFacts::default(),
@@ -90,6 +104,52 @@ impl AcpSession {
                 update,
             );
         }
+    }
+
+    fn goal_profile(&self) -> Option<AcpGoalProfile> {
+        if self.presentation.commands_reported {
+            return self.presentation.acp_goal_profile;
+        }
+        if self.config.flavor == AcpVendorFlavor::Grok {
+            return Some(AcpGoalProfile::full());
+        }
+        None
+    }
+
+    fn goal_capabilities(&self) -> Vec<String> {
+        self.goal_profile()
+            .map(AcpGoalProfile::capabilities)
+            .unwrap_or_default()
+    }
+
+    fn poll_goal_transcript(&mut self) -> Option<protocol::AgentGoalStatus> {
+        let watcher = self.goal_transcript.as_mut()?;
+        watcher
+            .poll(self.session_id.as_deref())
+            .then(|| watcher.current().cloned())
+            .flatten()
+    }
+
+    fn observe_goal_from_update(&self, update: &Value) -> Option<protocol::AgentGoalStatus> {
+        if let Some(hook) = self.config.goal_status_from_update {
+            return hook(update);
+        }
+        self.goal_profile()
+            .and_then(|_| acp_goal_status_from_session_update(update))
+    }
+
+    fn observe_goal_from_text(
+        &self,
+        text: &str,
+        command: Option<&GoalCommand>,
+        current_goal: Option<&protocol::AgentGoalStatus>,
+    ) -> Option<protocol::AgentGoalStatus> {
+        if let Some(hook) = self.config.goal_status_from_text {
+            return hook(text, command)
+                .or_else(|| acp_goal_status_from_assistant_text(text, command, current_goal));
+        }
+        self.goal_profile()
+            .and_then(|_| acp_goal_status_from_assistant_text(text, command, current_goal))
     }
 
     fn has_active_subagents(&self) -> bool {
@@ -153,9 +213,14 @@ impl AcpSession {
     }
 
     fn presentation_snapshot(&self, command_overlay: &[String]) -> AgentPresentationSnapshot {
-        self.config
+        let mut snapshot = self
+            .config
             .presentation_adapter
-            .present(&self.presentation, command_overlay)
+            .present(&self.presentation, command_overlay);
+        if self.presentation.effort_config_id.is_none() {
+            withdraw_effort_control(&mut snapshot);
+        }
+        snapshot
     }
 
     fn interrupter(&self) -> error::Result<AcpInterrupter> {
@@ -224,10 +289,9 @@ impl AcpSession {
                 // Presentation was observed above and server requests were answered.
                 // History already lives in the provider session; do not retain it
                 // for the next prompt or publish it as that turn's output.
-                if let Some(goal) = self
-                    .config
-                    .goal_status_from_update
-                    .and_then(|hook| message.pointer("/params/update").and_then(hook))
+                if let Some(goal) = message
+                    .pointer("/params/update")
+                    .and_then(|update| self.observe_goal_from_update(update))
                 {
                     self.loaded_goal = Some(goal);
                 }
@@ -438,6 +502,11 @@ impl AcpSession {
             })?;
         save_acp_resume_session_id(&resume_namespace, resume_session_key, Some(&session_id))?;
         self.session_id = Some(session_id);
+        if self.presentation.session_resumed
+            && let Some(goal) = self.poll_goal_transcript()
+        {
+            self.loaded_goal = Some(goal);
+        }
         Ok(self.presentation_snapshot(&[]))
     }
 
@@ -778,6 +847,27 @@ impl AcpSession {
         let mut latest_usage = self.presentation.usage.clone();
         let mut latest_model = self.presentation.model.clone();
         let mut latest_goal: Option<protocol::AgentGoalStatus> = None;
+        let mut published_goal: Option<protocol::AgentGoalStatus> = self.current_goal.clone();
+        let publish_live_goal = |next_goal: protocol::AgentGoalStatus,
+                                     latest_goal: &mut Option<protocol::AgentGoalStatus>,
+                                     published_goal: &mut Option<protocol::AgentGoalStatus>| {
+            let changed = published_goal.as_ref().is_none_or(|prev| {
+                prev.active != next_goal.active
+                    || prev.status != next_goal.status
+                    || prev.objective != next_goal.objective
+                    || prev.reason != next_goal.reason
+                    || prev.iteration_count != next_goal.iteration_count
+            });
+            *latest_goal = Some(next_goal.clone());
+            let wire_goal = (!goal_status_represents_absence(&next_goal)).then_some(next_goal);
+            *published_goal = wire_goal.clone();
+            if changed {
+                publish_bound_goal_state(wire_goal.as_ref());
+                if let Some(relay) = trace_relay {
+                    send_presence(relay, None, PresencePatch::default().goal(wire_goal));
+                }
+            }
+        };
         let turn_timeout = acp_turn_timeout(self.config.turn_timeout_env);
         let mut tool_waits = crate::runtime_waiting::ToolWaits::new(self.tool_wait_threshold);
         let mut daemon_tool_ids: HashSet<String> = HashSet::new();
@@ -895,6 +985,15 @@ impl AcpSession {
             self.config
                 .presentation_adapter
                 .observe_acp(&message, &mut self.presentation);
+            if let Some(relay) = trace_relay
+                && relay.set_goal_capabilities(self.goal_capabilities())
+            {
+                send_presence(
+                    relay,
+                    None,
+                    PresencePatch::presentation(self.presentation_snapshot(&[])),
+                );
+            }
             latest_usage = merge_llm_usage(latest_usage, self.presentation.usage.clone());
             latest_model = self.presentation.model.clone().or(latest_model);
 
@@ -985,50 +1084,45 @@ impl AcpSession {
                             .or_else(|| acp_account_refusal_detail(&display_name, &output))
                     })
                     .flatten();
-                if latest_goal.is_none() {
-                    latest_goal = self
-                        .config
-                        .goal_status_from_text
-                        .and_then(|hook| hook(&output, goal_command));
+                if let Some(goal) = self.poll_goal_transcript() {
+                    publish_live_goal(goal, &mut latest_goal, &mut published_goal);
+                }
+                let text_goal =
+                    self.observe_goal_from_text(&output, goal_command, published_goal.as_ref());
+                if let Some(goal) = text_goal {
+                    let supersedes_active = latest_goal.is_none()
+                        || (latest_goal.as_ref().is_some_and(|g| g.active == Some(true))
+                            && goal.active == Some(false));
+                    if supersedes_active {
+                        publish_live_goal(goal, &mut latest_goal, &mut published_goal);
+                    }
                 }
                 // Optimistic local goal state when we issued a control slash and
-                // Grok didn't emit a structured update_goal tool call.
+                // the harness didn't emit a structured goal update or marker.
                 if latest_goal.is_none() {
-                    latest_goal = match goal_command {
+                    let current_objective =
+                        published_goal.as_ref().and_then(|g| g.objective.clone());
+                    let optimistic = match goal_command {
                         Some(GoalCommand::Set { objective })
                         | Some(GoalCommand::Replace { objective }) => {
-                            Some(protocol::AgentGoalStatus {
-                                active: Some(true),
-                                objective: Some(objective.clone()),
-                                status: Some("active".to_string()),
-                                updated_at: Some(unix_millis_now().to_string()),
-                                ..Default::default()
-                            })
+                            Some(acp_goal_status_record(true, Some(objective.clone()), "active"))
                         }
-                        Some(GoalCommand::Clear) => Some(protocol::AgentGoalStatus {
-                            active: Some(false),
-                            objective: None,
-                            status: Some("cleared".to_string()),
-                            updated_at: Some(unix_millis_now().to_string()),
-                            ..Default::default()
-                        }),
-                        Some(GoalCommand::Pause) => Some(protocol::AgentGoalStatus {
-                            active: Some(false),
-                            objective: None,
-                            status: Some("paused".to_string()),
-                            updated_at: Some(unix_millis_now().to_string()),
-                            ..Default::default()
-                        }),
-                        Some(GoalCommand::Resume) => Some(protocol::AgentGoalStatus {
-                            active: Some(true),
-                            objective: None,
-                            status: Some("active".to_string()),
-                            updated_at: Some(unix_millis_now().to_string()),
-                            ..Default::default()
-                        }),
+                        Some(GoalCommand::Clear) => {
+                            Some(acp_goal_status_record(false, None, "cleared"))
+                        }
+                        Some(GoalCommand::Pause) => {
+                            Some(acp_goal_status_record(false, current_objective, "paused"))
+                        }
+                        Some(GoalCommand::Resume) => {
+                            Some(acp_goal_status_record(true, current_objective, "active"))
+                        }
                         Some(GoalCommand::Get) | None => None,
                     };
+                    if let Some(goal) = optimistic {
+                        publish_live_goal(goal, &mut latest_goal, &mut published_goal);
+                    }
                 }
+                self.current_goal = published_goal;
                 if cancellation_detail.is_none()
                     && incomplete_detail.is_none()
                     && self.config.supports_background_tasks
@@ -1115,6 +1209,18 @@ impl AcpSession {
                         .and_then(Value::as_str)
                     {
                         output.push_str(delta);
+                        let goal_in_flight = goal_command.is_some()
+                            || published_goal
+                                .as_ref()
+                                .is_some_and(|goal| goal.active == Some(true));
+                        if goal_in_flight
+                            && (output.contains("<!-- GOAL_COMPLETE -->")
+                                || output.contains("<!-- GOAL_CANCELLED -->"))
+                            && let Some(goal) =
+                                acp_goal_status_from_sentinel_markers(&output, published_goal.as_ref())
+                        {
+                            publish_live_goal(goal, &mut latest_goal, &mut published_goal);
+                        }
                         trace
                             .send(
                                 "assistant_delta",
@@ -1123,6 +1229,16 @@ impl AcpSession {
                                 turn_ids.chunk_payload(update, serde_json::json!({ "delta": delta })),
                             )
                             .await;
+                    }
+                }
+                Some("goal_update" | "goal_status" | "session_goal_update") => {
+                    if let Some(goal) = self.observe_goal_from_update(update) {
+                        publish_live_goal(goal, &mut latest_goal, &mut published_goal);
+                    }
+                }
+                Some("usage_update") => {
+                    if let Some(goal) = self.poll_goal_transcript() {
+                        publish_live_goal(goal, &mut latest_goal, &mut published_goal);
                     }
                 }
                 Some("tool_call") | Some("tool_call_update") => {
@@ -1137,12 +1253,8 @@ impl AcpSession {
                     ) {
                         self.publish_background_tasks();
                     }
-                    if let Some(goal) = self
-                        .config
-                        .goal_status_from_update
-                        .and_then(|hook| hook(update))
-                    {
-                        latest_goal = Some(goal);
+                    if let Some(goal) = self.observe_goal_from_update(update) {
+                        publish_live_goal(goal, &mut latest_goal, &mut published_goal);
                     }
                     let event = if session_update == Some("tool_call") {
                         "tool_call"
@@ -1390,9 +1502,47 @@ fn acp_session_notice_payload(update: &Value) -> Option<Value> {
     }))
 }
 
+/// An ACP session changes effort only through the config option it advertised
+/// (`set_effort`). Effort levels in a model catalog's `_meta`, or a reported
+/// `reasoningEffort`, describe the model; they give no way to switch it. Without
+/// that option, the `/effort` control would be offered and then always fail.
+fn withdraw_effort_control(snapshot: &mut AgentPresentationSnapshot) {
+    if let Some(commands) = snapshot.commands.as_mut() {
+        commands.retain(|command| command.argument_source.as_deref() != Some("agent-efforts"));
+    }
+}
+
 #[cfg(test)]
 mod session_notice_tests {
     use super::*;
+
+    #[test]
+    fn effort_control_is_withdrawn_without_an_effort_config_option() {
+        let command = |token: &str, source: Option<&str>| protocol::AgentInstanceCommand {
+            token: token.into(),
+            label: token.trim_start_matches('/').into(),
+            description: None,
+            mode: Some("typed".into()),
+            argument_source: source.map(str::to_string),
+            freeform: None,
+        };
+        let mut snapshot = AgentPresentationSnapshot {
+            commands: Some(vec![
+                command("/model", Some("agent-models")),
+                command("/effort", Some("agent-efforts")),
+                command("/review", None),
+            ]),
+            ..Default::default()
+        };
+        withdraw_effort_control(&mut snapshot);
+        let tokens: Vec<_> = snapshot
+            .commands
+            .unwrap()
+            .into_iter()
+            .map(|command| command.token)
+            .collect();
+        assert_eq!(tokens, ["/model", "/review"]);
+    }
 
     #[test]
     fn image_blocks_reach_only_an_agent_that_advertised_them() {

@@ -130,8 +130,10 @@ mod runtime_turn_failure;
 mod runtime_usage_limit;
 mod runtime_wake_metrics;
 use runtime_agent_goal_status::{
-    goal_status_represents_absence, grok_goal_status_from_assistant_text,
-    grok_goal_status_from_session_update,
+    AcpGoalProfile, AntigravityTranscriptGoalWatcher, acp_goal_status_from_assistant_text,
+    acp_goal_status_from_sentinel_markers, acp_goal_status_from_session_update,
+    acp_goal_status_record, acp_goal_turn_input, goal_status_represents_absence,
+    grok_goal_status_from_assistant_text, grok_goal_status_from_session_update,
 };
 use runtime_claude_messages::claude_is_tool_use_block;
 use runtime_codex_turn_errors::{
