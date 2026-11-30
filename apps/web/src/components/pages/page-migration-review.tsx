@@ -45,8 +45,24 @@ export function PageMigrationReview({ spaceId, token, onApplying, onDone }: {
   const migration = usePageMigration(spaceId, token);
   // Edits belong to the draft they were made on; a newer draft replaces them.
   const [edits, setEdits] = useState<{ version: number; drop: Set<string>; titles: Record<string, string> } | null>(null);
-  const [busy, setBusy] = useState(false);
-  const [error, setError] = useState<string | null>(null);
+  // Publishing is one request (the edited draft saved first, then applied): whether it is on its way and how
+  // it failed are read from it.
+  const publishing = useMutation({
+    mutationFn: async (input: { data: PageMigration; drop: string[]; titles: Record<string, string>; changed: boolean }) => {
+      let draft = input.data;
+      if (input.changed) {
+        draft = await xmatrixApiRequest<PageMigration>({ url: `${WEB_PROXY_ROUTES.space_page_migration(spaceId)}/draft`,
+          token, method: "PATCH", body: { version: input.data.version, drop: input.drop, titles: input.titles } });
+        queryClient.setQueryData(queryKey, draft);
+      }
+      queryClient.setQueryData(queryKey, await xmatrixApiRequest<PageMigration>({
+        url: `${WEB_PROXY_ROUTES.space_page_migration(spaceId)}/apply`, token, method: "POST",
+        body: { version: draft.version } }));
+      await queryClient.invalidateQueries({ predicate: (query) => query.queryKey.includes("page-tree") });
+    },
+  });
+  const busy = publishing.isPending;
+  const error = publishing.error ? userErrorMessage(publishing.error, "Couldn't move this Space to pages") : null;
 
   if (migration.isLoading) {
     return (
@@ -77,26 +93,9 @@ export function PageMigrationReview({ spaceId, token, onApplying, onDone }: {
   const closed = new Set(data.sources.filter((source) => source.closed).map((source) => source.conversationId));
   const names = new Map(data.sources.map((source) => [source.conversationId, source.name]));
 
-  const apply = async () => {
+  const apply = () => {
     onApplying();
-    setBusy(true);
-    setError(null);
-    try {
-      let draft = data;
-      if (changed) {
-        draft = await xmatrixApiRequest<PageMigration>({ url: `${WEB_PROXY_ROUTES.space_page_migration(spaceId)}/draft`,
-          token, method: "PATCH", body: { version: data.version, drop: [...current.drop], titles: current.titles } });
-        queryClient.setQueryData(queryKey, draft);
-      }
-      queryClient.setQueryData(queryKey, await xmatrixApiRequest<PageMigration>({
-        url: `${WEB_PROXY_ROUTES.space_page_migration(spaceId)}/apply`, token, method: "POST",
-        body: { version: draft.version } }));
-      await queryClient.invalidateQueries({ predicate: (query) => query.queryKey.includes("page-tree") });
-    } catch (cause) {
-      setError(userErrorMessage(cause, "Couldn't move this Space to pages"));
-    } finally {
-      setBusy(false);
-    }
+    publishing.mutate({ data, drop: [...current.drop], titles: current.titles, changed });
   };
 
   const kept = rows.filter(({ page }) => !current.drop.has(page.key)).length;

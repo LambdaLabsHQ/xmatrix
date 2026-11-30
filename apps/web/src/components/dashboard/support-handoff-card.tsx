@@ -2,7 +2,7 @@
 
 import { AnimatedIcon } from "@/components/ui/animated-icon";
 import { useState } from "react";
-import { useQuery, useQueryClient } from "@tanstack/react-query";
+import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { LifeBuoy, Loader2, Send, X } from "lucide-react";
 import type { ClientDefectAction, SupportHandoffPart } from "@xmatrix/protocol";
 
@@ -48,18 +48,16 @@ export function SupportHandoffCard({ card, body, token, userId, onHandleInSidePa
     },
   });
   const handoff = handoffQuery.data;
-  const [busy, setBusy] = useState(false);
-  const [error, setError] = useState<string | null>(null);
   const [read, setRead] = useState<{ part: SupportHandoffPart; result: SupportHandoffPartRead } | null>(null);
   const [reply, setReply] = useState("");
   const [replied, setReplied] = useState(false);
 
-  async function act(work: () => Promise<void>, failure: ClientDefectAction) {
-    setBusy(true);
-    setError(null);
-    try { await work(); } catch (actionError) { setError(userErrorMessage(actionError, failure)); }
-    finally { setBusy(false); }
-  }
+  // The card runs one action at a time: whether it is on its way and how it failed are read from it, the
+  // failure named for the action that was asked.
+  const action = useMutation({ mutationFn: (asked: { work: () => Promise<void>; failure: ClientDefectAction }) => asked.work() });
+  const busy = action.isPending;
+  const error = action.error && action.variables ? userErrorMessage(action.error, action.variables.failure) : null;
+  const act = (work: () => Promise<void>, failure: ClientDefectAction) => action.mutate({ work, failure });
 
   const live = handoff?.status === "approved";
   const support = handoff?.viewerRole === "support";

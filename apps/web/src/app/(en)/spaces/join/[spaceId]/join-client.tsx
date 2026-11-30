@@ -1,7 +1,7 @@
 "use client";
 
 import { AnimatedIcon } from "@/components/ui/animated-icon";
-import { useState } from "react";
+import { useMutation } from "@tanstack/react-query";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { Loader2 } from "lucide-react";
@@ -18,24 +18,19 @@ import { userErrorMessage } from "@/lib/user-facing-error";
 export function SpaceJoinClient({ spaceId }: { spaceId: string }) {
   const router = useRouter();
   const { loading, session } = useAuth();
-  const [busy, setBusy] = useState(false);
-  const [error, setError] = useState<string | null>(null);
   const here = `/spaces/join/${encodeURIComponent(spaceId)}`;
+  // Joining is one request. Once it is through the page is on its way to the Space, so the button stays held;
+  // a failure gives it back.
+  const joining = useMutation({
+    mutationFn: (accessToken: string) => pageApi.participate(spaceId, accessToken),
+    onSuccess: () => router.push(`/app/${encodeURIComponent(spaceId)}`),
+  });
+  const busy = joining.isPending || joining.isSuccess;
+  const error = joining.error ? userErrorMessage(joining.error, "Couldn't join this Space") : null;
 
-  const join = async () => {
-    if (!session?.access_token) {
-      router.push(`/login?next=${encodeURIComponent(here)}`);
-      return;
-    }
-    setBusy(true);
-    setError(null);
-    try {
-      await pageApi.participate(spaceId, session.access_token);
-      router.push(`/app/${encodeURIComponent(spaceId)}`);
-    } catch (cause) {
-      setError(userErrorMessage(cause, "Couldn't join this Space"));
-      setBusy(false);
-    }
+  const join = () => {
+    if (session?.access_token) joining.mutate(session.access_token);
+    else router.push(`/login?next=${encodeURIComponent(here)}`);
   };
 
   return (
