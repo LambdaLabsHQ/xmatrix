@@ -122,5 +122,6 @@ async fn serve_standby_slot(cmd: &str, cmd_args: &[String]) -> error::Result<boo
     // The daemon authorizes the claimed wrapper as it would a spawned one.
     #[cfg(windows)]
     runtime_windows_run_adoption::complete_wrapper_bootstrap()?;
+    spawn_run_watchers();
     Ok(true)
 }

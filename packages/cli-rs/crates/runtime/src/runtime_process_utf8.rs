@@ -677,8 +677,9 @@ pub async fn run(mut cli: Cli) -> error::Result<()> {
             runtime_windows_run_adoption::complete_wrapper_bootstrap()?;
         }
     }
-    let _run_status_heartbeat = spawn_current_run_status_heartbeat();
-    let _daemon_handoff_request_watch = spawn_daemon_handoff_request_watch();
+    if !xmatrix_cli_core::run_env::awaits_standby_run() {
+        spawn_run_watchers();
+    }
     if matches!(&cli.command, Some(Commands::Profile { .. })) {
         if env_flag("XMATRIX_HEADLESS") || env_flag("XMATRIX_AGENT_SESSION") {
             return Err(CliError::Auth(

@@ -1743,23 +1743,14 @@ const DAEMON_HANDOFF_REQUEST_POLL_SECS: u64 = 5;
 /// inherit the status file but never own it — and ownership is checked on
 /// every tick because a replacement owns the run only once its predecessor
 /// has rebound it.
-pub(crate) fn spawn_daemon_handoff_request_watch() -> Option<tokio::task::JoinHandle<()>> {
-    // Read on every tick: a standby wrapper's status file becomes its Run's
-    // once a Run claims it.
-    let paths = || {
-        let status_path =
-            xmatrix_cli_core::run_env::var_os("XMATRIX_RUN_STATUS_FILE").map(PathBuf::from)?;
-        let request_path = daemon_handoff_request_path(&status_path)?;
-        Some((status_path, request_path))
-    };
-    paths()?;
+pub(crate) fn spawn_daemon_handoff_request_watch(
+    status_path: PathBuf,
+) -> Option<tokio::task::JoinHandle<()>> {
+    let request_path = daemon_handoff_request_path(&status_path)?;
     Some(tokio::spawn(async move {
         let mut attempted = None;
         loop {
             tokio::time::sleep(Duration::from_secs(DAEMON_HANDOFF_REQUEST_POLL_SECS)).await;
-            let Some((status_path, request_path)) = paths() else {
-                continue;
-            };
             let owner = daemon_run_sidecar_path_for_status(&status_path).and_then(|sidecar| {
                 let raw = std::fs::read_to_string(sidecar).ok()?;
                 serde_json::from_str::<PersistedDaemonRun>(&raw)
@@ -1974,19 +1965,28 @@ fn write_daemon_handoff_request(path: &Path, request: &DaemonHandoffRequest) -> 
     written
 }
 
-fn spawn_current_run_status_heartbeat() -> Option<tokio::task::JoinHandle<()>> {
-    // Read on every beat: a standby wrapper reports to its slot's file until a
-    // Run claims it, and to the Run's from then on.
-    let path = || xmatrix_cli_core::run_env::var_os("XMATRIX_RUN_STATUS_FILE").map(PathBuf::from);
-    let _ = refresh_daemon_run_status_heartbeat(&path()?);
-    Some(tokio::spawn(async move {
+fn spawn_run_status_heartbeat(path: PathBuf) -> tokio::task::JoinHandle<()> {
+    let _ = refresh_daemon_run_status_heartbeat(&path);
+    tokio::spawn(async move {
         loop {
             tokio::time::sleep(Duration::from_secs(DAEMON_RUN_STATUS_HEARTBEAT_SECS)).await;
-            if let Some(path) = path() {
-                let _ = refresh_daemon_run_status_heartbeat(&path);
-            }
+            let _ = refresh_daemon_run_status_heartbeat(&path);
         }
-    }))
+    })
+}
+
+/// Start what keeps a Run's wrapper visible to its daemon: the status
+/// heartbeat and the live-update handoff watch, both on the Run's status
+/// file, taken once. A standby wrapper starts them when a Run claims it, with
+/// that Run's file; until then it is no Run's.
+fn spawn_run_watchers() {
+    let Some(status_path) =
+        xmatrix_cli_core::run_env::var_os("XMATRIX_RUN_STATUS_FILE").map(PathBuf::from)
+    else {
+        return;
+    };
+    spawn_run_status_heartbeat(status_path.clone());
+    spawn_daemon_handoff_request_watch(status_path);
 }
 
 fn clean_run_model(value: &str) -> Option<String> {
