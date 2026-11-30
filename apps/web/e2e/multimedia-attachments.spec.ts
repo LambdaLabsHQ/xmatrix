@@ -1,14 +1,21 @@
 import { expect, test } from "./fixtures";
 import { videoFixture } from "./recorded-video";
-import { E2E_CHANNEL, E2E_NOW, E2E_USER_SENDER, openGeneralChannelWithHistory } from "./workspace-fixtures";
+import { E2E_CHANNEL, E2E_NOW, E2E_USER_SENDER, conversationOpened, openGeneralChannelWithHistory } from "./workspace-fixtures";
+
+function silentWavFixture(seconds: number): Buffer {
+  const sampleRate = 8000;
+  const dataBytes = sampleRate * seconds;
+  const wav = Buffer.alloc(44 + dataBytes);
+  wav.write("RIFF"); wav.writeUInt32LE(wav.length - 8, 4); wav.write("WAVEfmt ", 8);
+  wav.writeUInt32LE(16, 16); wav.writeUInt16LE(1, 20); wav.writeUInt16LE(1, 22);
+  wav.writeUInt32LE(sampleRate, 24); wav.writeUInt32LE(sampleRate, 28); wav.writeUInt16LE(1, 32); wav.writeUInt16LE(8, 34);
+  wav.write("data", 36); wav.writeUInt32LE(dataBytes, 40); wav.fill(128, 44);
+  return wav;
+}
 
 test("generic MIME WebM plays inline and in the lightbox; audio files have native controls", async ({ page }) => {
   const video = videoFixture();
-  const wav = Buffer.alloc(44 + 8000);
-  wav.write("RIFF"); wav.writeUInt32LE(wav.length - 8, 4); wav.write("WAVEfmt ", 8);
-  wav.writeUInt32LE(16, 16); wav.writeUInt16LE(1, 20); wav.writeUInt16LE(1, 22);
-  wav.writeUInt32LE(8000, 24); wav.writeUInt32LE(8000, 28); wav.writeUInt16LE(1, 32); wav.writeUInt16LE(8, 34);
-  wav.write("data", 36); wav.writeUInt32LE(8000, 40); wav.fill(128, 44);
+  const wav = silentWavFixture(1);
   await page.route("**/e2e-media/clip.webm", (route) => route.fulfill({ contentType: "application/octet-stream", body: video }));
   await page.route("**/e2e-media/voice.wav", (route) => route.fulfill({ contentType: "application/octet-stream", body: wav }));
   await openGeneralChannelWithHistory(page, { ...E2E_CHANNEL, messageCount: 1, lastMessageSequence: 1 }, [{
@@ -119,4 +126,30 @@ test("a file attachment is a slip of tinted paper, not a glass card", async ({ p
   });
   expect(material).toMatchObject({ boxShadow: "none", backdropFilter: "none", borderWidth: "0px", before: "none", iconBackground: "rgba(0, 0, 0, 0)", iconShadow: "none" });
   expect(material.background).not.toBe("rgba(0, 0, 0, 0)");
+});
+
+test("audio attachment controls stay painted and clickable after opening-tail handover", async ({ page }) => {
+  await page.setViewportSize({ width: 1280, height: 900 });
+  const wav = silentWavFixture(3);
+  await page.route("**/e2e-media/handover-voice.wav", (route) =>
+    route.fulfill({ contentType: "audio/wav", body: wav }));
+  await openGeneralChannelWithHistory(page, { ...E2E_CHANNEL, messageCount: 1, lastMessageSequence: 1 }, [{
+    messageId: "audio-handover-message", channelId: E2E_CHANNEL.id, sequence: 1,
+    body: "Handover audio check", sentAt: E2E_NOW, from: E2E_USER_SENDER,
+    attachments: [
+      { id: "handover-voice", kind: "file", name: "handover-voice.wav", mimeType: "audio/wav", size: wav.length, url: "/e2e-media/handover-voice.wav" },
+    ],
+  }]);
+
+  const audio = page.locator('[data-testid="virtuoso-item-list"] audio');
+  await conversationOpened(page);
+  await expect(audio).toBeVisible();
+  await expect.poll(() => audio.evaluate((element: HTMLAudioElement) => element.readyState)).toBeGreaterThan(0);
+
+  // Clicking the native play button verifies Chromium's UA shadow controls
+  // survived `moveBefore` handover instead of rendering an empty pill.
+  const box = await audio.boundingBox();
+  expect(box).not.toBeNull();
+  await page.mouse.click(box!.x + 28, box!.y + box!.height / 2);
+  await expect.poll(() => audio.evaluate((element: HTMLAudioElement) => !element.paused)).toBe(true);
 });
