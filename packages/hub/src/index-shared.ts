@@ -410,6 +410,12 @@ export function agentRunHttpRouteAllowed(
   // The route stops the run itself, and refuses any Channel but its own.
   if (request.method === "POST" && /^\/api\/channels\/[^/]+\/leave$/.test(path)) return true;
   if (request.method === "POST" && path === "/api/invocations/diagnostics") return true;
+  // A Run reads its owner's diagnostics consent before sending a turn timing.
+  // The choice itself stays the person's: PUT is not admitted here.
+  if (request.method === "GET" && path === HUB_ROUTES.me_diagnostics) return true;
+  // A Run reports one finished turn's durations. The route files them under
+  // the Run's own registration, never under anything the body claims.
+  if (request.method === "POST" && path === HUB_ROUTES.agent_run_turn_timing) return true;
   // Reads a page through its owner's browser; the route refuses any Channel the Run is not delegated.
   if (request.method === "POST" && path === HUB_ROUTES.browser_read) return true;
   // Saves a credential the Run already holds into its Space: the route proves

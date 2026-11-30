@@ -2,6 +2,9 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import { Hono } from "hono";
 
+import { HUB_ROUTES } from "@xmatrix/protocol";
+import { diagnosticsAccountId } from "../src/diagnostics-consent.ts";
+import { agentRunHttpRouteAllowed } from "../src/index-shared.ts";
 import { maintainMachineResourceHistoryOnSchedule, registerMachineResourceRoutes } from "../src/index-routes-machine-resources.ts";
 
 const ENV = { RELAY_POSTGRES: { connectionString: "postgres://unused" }, RELAY_POSTGRES_SHARD_ID: "shard" };
@@ -65,6 +68,22 @@ test("scheduled maintenance runs once an hour, at its minute", async () => {
   // The Hub's database client refuses a query that may answer more than 10000 rows.
   assert.ok(queries.every(query => query.maxRows >= 0 && query.maxRows <= 10_000));
   assert.equal(queries[0].values[0], "2026-10-07T12:07:00.000Z");
+});
+
+test("a Run may read diagnostics consent and report a turn timing, and may not write the choice", () => {
+  const run = {
+    ownerUserId: "owner", agentId: "agent", agentName: "grok", runId: "run", executionKey: "key",
+    instanceId: "instance", spaceId: "space", channelId: "channel", machineId: "machine", hostId: "host",
+    permissions: [],
+  };
+  const allowed = (method, path) => agentRunHttpRouteAllowed(new Request(`https://hub.test${path}`, { method }), run);
+  assert.equal(allowed("GET", HUB_ROUTES.me_diagnostics), true);
+  assert.equal(allowed("PUT", HUB_ROUTES.me_diagnostics), false);
+  assert.equal(allowed("POST", HUB_ROUTES.agent_run_turn_timing), true);
+  assert.equal(allowed("GET", HUB_ROUTES.agent_run_turn_timing), false);
+  // A Run token's subject names the Run. The consent row belongs to the owner.
+  assert.equal(diagnosticsAccountId({ id: "agent-run:run", agentRun: { ownerUserId: "owner" } }), "owner");
+  assert.equal(diagnosticsAccountId({ id: "owner" }), "owner");
 });
 
 test("a Run's turn timing is recorded under the Machine and harness of its registration, not what it claims", async () => {
