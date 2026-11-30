@@ -5,7 +5,7 @@ import type { HLJSApi } from "highlight.js";
 
 // highlight.js and its grammars load after the first code block appears, so a conversation without code never
 // downloads them; a block draws as plain ink until they arrive and then takes its colours in place.
-let loaderState: { highlighter: HLJSApi | null; loading: Promise<HLJSApi> | null } = {
+const loaderState: { highlighter: HLJSApi | null; loading: Promise<HLJSApi> | null } = {
   highlighter: null,
   loading: null,
 };

@@ -1192,6 +1192,13 @@ export function WorkspaceShellView({ model }: { model: WorkspaceShellModel }) {
     return () => window.clearTimeout(timer);
   }, [token, listReached]);
 
+  const searchChannelId = view === "messages" && selectedChannel && !composingConversation ? selectedChannel.id : null;
+  const searchChannelLabel = view === "messages" && selectedChannel && !composingConversation ? channelTitle(selectedChannel) : null;
+  const searchCurrentChannel = useMemo(
+    () => (searchChannelId && searchChannelLabel ? { id: searchChannelId, label: searchChannelLabel } : null),
+    [searchChannelId, searchChannelLabel],
+  );
+
   if (loading || !user) {
     return (
       <StartupShell
@@ -1302,12 +1309,6 @@ export function WorkspaceShellView({ model }: { model: WorkspaceShellModel }) {
   // other desktop view and every phone view places it at the top of .app-main.
   const searchInMessageColumn = !isMobileViewport && !companion && !agentConfigDialog &&
     view === "messages" && Boolean(selectedChannel) && !composingConversation;
-  const searchChannelId = view === "messages" && selectedChannel && !composingConversation ? selectedChannel.id : null;
-  const searchChannelLabel = view === "messages" && selectedChannel && !composingConversation ? channelTitle(selectedChannel) : null;
-  const searchCurrentChannel = useMemo(
-    () => (searchChannelId && searchChannelLabel ? { id: searchChannelId, label: searchChannelLabel } : null),
-    [searchChannelId, searchChannelLabel],
-  );
   const workspaceSearchDrawer = (
     <WorkspaceSearchDialog
       open={workspaceSearchOpen}

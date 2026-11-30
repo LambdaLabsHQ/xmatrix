@@ -1229,6 +1229,12 @@ export function PagesView({ spaceId, token, selectedPageId, onSelectPage, onOpen
   }, [mode]);
   // The versions a replay plays, oldest first: kept as one array so the replay reads them once.
   const replayTicks = useMemo(() => [...history.news].sort((a, b) => a.revision - b.revision), [history.news]);
+  const prevNeedsScrollViewportRef = useRef(false);
+  useEffect(() => {
+    const needs = needsScrollViewportRef.current;
+    if (needs && !prevNeedsScrollViewportRef.current) readViewportNow();
+    prevNeedsScrollViewportRef.current = needs;
+  });
   if (!spaceId) return <div className="p-6 text-sm text-muted-foreground">Choose a Space to see its pages.</div>;
   if (canMigrate && tree.data && (!page || reviewing === spaceId)) {
     return (
@@ -1611,11 +1617,7 @@ export function PagesView({ spaceId, token, selectedPageId, onSelectPage, onOpen
     return { above, below };
   })();
   // Where others are and where discussions are, along the scrollbar (§3.2).
-  const needsScrollViewport = Boolean(suggestedBy || people.length > 0 || (marginOn && marginCards.length > 0));
-  needsScrollViewportRef.current = needsScrollViewport;
-  useEffect(() => {
-    if (needsScrollViewport) readViewportNow();
-  }, [needsScrollViewport, readViewportNow]);
+  needsScrollViewportRef.current = Boolean(suggestedBy || people.length > 0 || (marginOn && marginCards.length > 0));
 
   const scrollMarks = ((): PageScrollMark[] => {
     if (mode !== "page" || !drawn) return [];
