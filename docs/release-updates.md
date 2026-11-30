@@ -1,5 +1,8 @@
 # Release Updates
 
+## Unreleased: eight more actions read their progress from the request itself
+
+The page setting toggle and delete dialog, the Overview's request, waiting and problem rows, the channel transfer queue, the GitHub account list and the machine setup approval each kept a hand-advanced flag and error beside the request they described. Each now reads pending, failure and result from a `useMutation` (fourth batch). No behaviour change is intended. Web only; no schema migration. Recovery is a CI-validated beta reverting this change.
 ## Unreleased: functional composer draft algebra, RAII lifetime Scope, and elimination of composer draft mirrors and sticky request state
 
 - **Pure functional draft algebra (`composer-draft-algebra.ts`) & reactive Atom (`composer-draft-atom.ts`)**: Replaced the shell's four-way composer draft mirror (`draft`, `draftRef`, `composerDraftSeedRevision`, `localDraft`, `syncComposerDraftSeed`), sticky one-shot request state (`mentionInsertRequest`, `composerAutoFocusRequest`, `handled*Ref`), and global channel-less reply/quote refs with deep-readonly immutable `ComposerDraft` / `DraftBook` values updated through pure composable `Draft → Draft` functions lifted over the single `overChannel` lens combinator and projected into `<Composer>` via per-channel `useSyncExternalStore`. Lifecycle events (mount, unmount, channel switch, view switch) no longer mutate draft state.
