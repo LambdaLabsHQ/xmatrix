@@ -1,3 +1,7 @@
+use serde::{Deserialize, Serialize};
+
+use crate::protocol::{AgentGoalStatus, ChannelAttachment, DaemonSpawnWorkspace};
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct SerializedMachineDaemon {
@@ -1149,71 +1153,5 @@ pub struct MachineDaemonAdoptedRunEvidence {
     pub process_birth_id: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub executable_sha256: Option<String>,
-}
-
-#[derive(Clone)]
-struct MachineDaemonIdentity {
-    display_name: String,
-    machine_id: String,
-    hostname: String,
-    metadata: Arc<RwLock<Option<serde_json::Value>>>,
-    capabilities: Vec<String>,
-    activation: Arc<RwLock<Option<MachineDaemonActivationConnect>>>,
-}
-
-enum ConnectionInstruction {
-    Report(MachineDaemonReport),
-    ConfirmRunReport {
-        report: MachineDaemonReport,
-        request_id: String,
-        run_id: String,
-        reply: oneshot::Sender<std::result::Result<(), String>>,
-    },
-    AdmitCommand {
-        request_id: String,
-        report: MachineDaemonReport,
-        reply: oneshot::Sender<std::result::Result<String, String>>,
-    },
-    RefreshAuthCredential {
-        credential: String,
-        connection_epoch: Option<u64>,
-    },
-    /// The owner removed this Machine; Hub refused its credential refresh.
-    Retired(String),
-    RenewLease {
-        request_id: String,
-        control_id: String,
-        relay_lease: MachineDaemonCommandLease,
-        reply: oneshot::Sender<std::result::Result<String, String>>,
-    },
-    PrepareActivation {
-        request_id: String,
-        transaction_id: String,
-        artifact_sha256: String,
-        connection_epoch: u64,
-        run_set_digest: String,
-        expected_run_ids: Vec<String>,
-        adopted_run_ids: Vec<String>,
-        natural_terminal_run_ids: Vec<String>,
-        adopted_runs: Vec<MachineDaemonAdoptedRunEvidence>,
-        reply: oneshot::Sender<std::result::Result<MachineDaemonActivationReceipt, String>>,
-    },
-    BeginActivation {
-        request_id: String,
-        transaction_id: String,
-        transaction_nonce: String,
-        artifact_sha256: String,
-        connection_epoch: u64,
-        reply: oneshot::Sender<std::result::Result<MachineDaemonActivationReceipt, String>>,
-    },
-    AdvanceActivation {
-        request_id: String,
-        transaction_id: String,
-        artifact_sha256: String,
-        connection_epoch: u64,
-        phase: String,
-        reply: oneshot::Sender<std::result::Result<MachineDaemonActivationReceipt, String>>,
-    },
-    Close,
 }
 

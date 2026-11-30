@@ -1641,26 +1641,62 @@ fn metadata_previous_instance_id_value_preserves_existing_object_fields() {
 
 mod operation_failure_tests {
     use super::super::*;
+
+    type TestWsServer = tokio_tungstenite::WebSocketStream<tokio::net::TcpStream>;
+
+    async fn accept_connect_frame(
+        listener: tokio::net::TcpListener,
+    ) -> (TestWsServer, serde_json::Value) {
+        let (stream, _) = listener.accept().await.unwrap();
+        let mut socket = tokio_tungstenite::accept_async(stream).await.unwrap();
+        let request = socket.next().await.unwrap().unwrap().into_text().unwrap();
+        let body: serde_json::Value = serde_json::from_str(&request).unwrap();
+        assert_eq!(body["type"], "agent_instance_connect");
+        (socket, body)
+    }
+
+    async fn send_json_frame(socket: &mut TestWsServer, payload: serde_json::Value) {
+        socket
+            .send(Message::Text(payload.to_string().into()))
+            .await
+            .unwrap();
+    }
+
+    fn connect_test_client(address: std::net::SocketAddr) -> AgentInstanceConnectionClient {
+        AgentInstanceConnectionClient::new(
+            format!("ws://{address}/ws/agent-instances"),
+            "fixture-token".into(),
+            "builder".into(),
+            "codex".into(),
+            None,
+        )
+    }
+
+    fn test_serialized_agent() -> serde_json::Value {
+        serde_json::json!({
+            "id": "agent-1",
+            "instanceId": "instance-1",
+            "userId": "user-1",
+            "name": "builder",
+            "type": "codex",
+            "email": "builder@xmatrix.local",
+            "metadata": {},
+            "status": "online",
+            "connectedAt": "2026-12-01T00:00:00.000Z",
+            "lastSeenAt": "2026-12-01T00:00:00.000Z"
+        })
+    }
+
     #[tokio::test]
     async fn a_missing_registration_confirmation_produces_typed_deadline_evidence() {
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let address = listener.local_addr().unwrap();
         let (stop, stopped) = tokio::sync::oneshot::channel::<()>();
         let server = tokio::spawn(async move {
-            let (stream, _) = listener.accept().await.unwrap();
-            let mut socket = tokio_tungstenite::accept_async(stream).await.unwrap();
-            let request = socket.next().await.unwrap().unwrap().into_text().unwrap();
-            let body: serde_json::Value = serde_json::from_str(&request).unwrap();
-            assert_eq!(body["type"], "agent_instance_connect");
+            let (_socket, _body) = accept_connect_frame(listener).await;
             let _ = stopped.await;
         });
-        let mut client = AgentInstanceConnectionClient::new(
-            format!("ws://{address}/ws/agent-instances"),
-            "fixture-token".into(),
-            "builder".into(),
-            "codex".into(),
-            None,
-        );
+        let mut client = connect_test_client(address);
         let error = client.register().await.unwrap_err();
         let failure = error
             .operation_failure()
@@ -1699,32 +1735,13 @@ mod operation_failure_tests {
         ));
     }
 
-    fn test_serialized_agent() -> serde_json::Value {
-        serde_json::json!({
-            "id": "agent-1",
-            "instanceId": "instance-1",
-            "userId": "user-1",
-            "name": "builder",
-            "type": "codex",
-            "email": "builder@xmatrix.local",
-            "metadata": {},
-            "status": "online",
-            "connectedAt": "2026-12-01T00:00:00.000Z",
-            "lastSeenAt": "2026-12-01T00:00:00.000Z"
-        })
-    }
-
     #[tokio::test]
     async fn inline_join_channel_resolves_in_single_round_trip_when_hub_advertises_capability() {
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let address = listener.local_addr().unwrap();
         let (done_tx, done_rx) = tokio::sync::oneshot::channel::<()>();
         let server = tokio::spawn(async move {
-            let (stream, _) = listener.accept().await.unwrap();
-            let mut socket = tokio_tungstenite::accept_async(stream).await.unwrap();
-            let request = socket.next().await.unwrap().unwrap().into_text().unwrap();
-            let body: serde_json::Value = serde_json::from_str(&request).unwrap();
-            assert_eq!(body["type"], "agent_instance_connect");
+            let (mut socket, body) = accept_connect_frame(listener).await;
             let inline = &body["joinChannel"];
             assert_eq!(inline["channelId"], "channel-inline-1");
             assert_eq!(inline["historyLimit"], 0);
@@ -1734,32 +1751,26 @@ mod operation_failure_tests {
                 .to_string();
 
             let agent = test_serialized_agent();
-            socket
-                .send(Message::Text(
-                    serde_json::json!({
-                        "type": "agent_instance_connected",
-                        "agent": agent,
-                        "peers": [],
-                        "hubCapabilities": [AGENT_CONNECT_JOIN_CHANNEL_CAPABILITY]
-                    })
-                    .to_string()
-                    .into(),
-                ))
-                .await
-                .unwrap();
-            socket
-                .send(Message::Text(
-                    serde_json::json!({
-                        "type": "channel_joined",
-                        "requestId": inline_request_id,
-                        "channelId": "channel-inline-1",
-                        "agent": agent
-                    })
-                    .to_string()
-                    .into(),
-                ))
-                .await
-                .unwrap();
+            send_json_frame(
+                &mut socket,
+                serde_json::json!({
+                    "type": "agent_instance_connected",
+                    "agent": agent,
+                    "peers": [],
+                    "hubCapabilities": [AGENT_CONNECT_JOIN_CHANNEL_CAPABILITY]
+                }),
+            )
+            .await;
+            send_json_frame(
+                &mut socket,
+                serde_json::json!({
+                    "type": "channel_joined",
+                    "requestId": inline_request_id,
+                    "channelId": "channel-inline-1",
+                    "agent": agent
+                }),
+            )
+            .await;
 
             // Verify client does NOT send a redundant standalone join_channel frame.
             tokio::select! {
@@ -1773,13 +1784,7 @@ mod operation_failure_tests {
             }
         });
 
-        let mut client = AgentInstanceConnectionClient::new(
-            format!("ws://{address}/ws/agent-instances"),
-            "fixture-token".into(),
-            "builder".into(),
-            "codex".into(),
-            None,
-        );
+        let mut client = connect_test_client(address);
         client.set_initial_join_channel("channel-inline-1".into(), 0);
         client.register().await.expect("register");
         client
@@ -1796,53 +1801,36 @@ mod operation_failure_tests {
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let address = listener.local_addr().unwrap();
         let server = tokio::spawn(async move {
-            let (stream, _) = listener.accept().await.unwrap();
-            let mut socket = tokio_tungstenite::accept_async(stream).await.unwrap();
-            let request = socket.next().await.unwrap().unwrap().into_text().unwrap();
-            let body: serde_json::Value = serde_json::from_str(&request).unwrap();
-            assert_eq!(body["type"], "agent_instance_connect");
-
+            let (mut socket, _body) = accept_connect_frame(listener).await;
             let agent = test_serialized_agent();
-            socket
-                .send(Message::Text(
-                    serde_json::json!({
-                        "type": "agent_instance_connected",
-                        "agent": agent,
-                        "peers": [],
-                        "hubCapabilities": []
-                    })
-                    .to_string()
-                    .into(),
-                ))
-                .await
-                .unwrap();
+            send_json_frame(
+                &mut socket,
+                serde_json::json!({
+                    "type": "agent_instance_connected",
+                    "agent": agent,
+                    "peers": [],
+                    "hubCapabilities": []
+                }),
+            )
+            .await;
 
             let join_text = socket.next().await.unwrap().unwrap().into_text().unwrap();
             let join_body: serde_json::Value = serde_json::from_str(&join_text).unwrap();
             assert_eq!(join_body["type"], "join_channel");
             assert_eq!(join_body["channelId"], "channel-legacy-1");
-            socket
-                .send(Message::Text(
-                    serde_json::json!({
-                        "type": "channel_joined",
-                        "requestId": join_body["requestId"],
-                        "channelId": "channel-legacy-1",
-                        "agent": agent
-                    })
-                    .to_string()
-                    .into(),
-                ))
-                .await
-                .unwrap();
+            send_json_frame(
+                &mut socket,
+                serde_json::json!({
+                    "type": "channel_joined",
+                    "requestId": join_body["requestId"],
+                    "channelId": "channel-legacy-1",
+                    "agent": agent
+                }),
+            )
+            .await;
         });
 
-        let mut client = AgentInstanceConnectionClient::new(
-            format!("ws://{address}/ws/agent-instances"),
-            "fixture-token".into(),
-            "builder".into(),
-            "codex".into(),
-            None,
-        );
+        let mut client = connect_test_client(address);
         client.set_initial_join_channel("channel-legacy-1".into(), 0);
         client.register().await.expect("register");
         client

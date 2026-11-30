@@ -8,7 +8,7 @@ use std::{
 };
 
 use futures_util::{SinkExt, StreamExt};
-use serde::{Deserialize, Serialize};
+use serde::Deserialize;
 use tokio::sync::{mpsc, oneshot, watch};
 use tokio::time::Instant;
 use tokio_tungstenite::tungstenite::Message;
@@ -17,9 +17,7 @@ use crate::backoff::Backoff;
 use crate::connection_error::frame_hub_restarting;
 use crate::error::{CliError, Result};
 use crate::http::{self, CLIENT_COMPATIBILITY_PROTOCOL_VERSION, ClientComponent};
-use crate::protocol::{
-    AgentGoalStatus, ChannelAttachment, DaemonSpawnWorkspace, HubRoutes, with_route,
-};
+use crate::protocol::{HubRoutes, with_route};
 
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(15);
 const INITIAL_HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(15);
@@ -257,7 +255,75 @@ pub fn derive_connection_url_for_owner(hub_url: &str, owner_user_id: &str) -> St
     crate::websocket::with_runtime_owner(derive_connection_url(hub_url), owner_user_id)
 }
 
-include!("machine_daemon_protocol.rs");
+#[path = "machine_daemon_protocol.rs"]
+mod daemon_protocol;
+pub use daemon_protocol::*;
+
+#[derive(Clone)]
+struct MachineDaemonIdentity {
+    display_name: String,
+    machine_id: String,
+    hostname: String,
+    metadata: Arc<RwLock<Option<serde_json::Value>>>,
+    capabilities: Vec<String>,
+    activation: Arc<RwLock<Option<MachineDaemonActivationConnect>>>,
+}
+
+enum ConnectionInstruction {
+    Report(MachineDaemonReport),
+    ConfirmRunReport {
+        report: MachineDaemonReport,
+        request_id: String,
+        run_id: String,
+        reply: oneshot::Sender<std::result::Result<(), String>>,
+    },
+    AdmitCommand {
+        request_id: String,
+        report: MachineDaemonReport,
+        reply: oneshot::Sender<std::result::Result<String, String>>,
+    },
+    RefreshAuthCredential {
+        credential: String,
+        connection_epoch: Option<u64>,
+    },
+    /// The owner removed this Machine; Hub refused its credential refresh.
+    Retired(String),
+    RenewLease {
+        request_id: String,
+        control_id: String,
+        relay_lease: MachineDaemonCommandLease,
+        reply: oneshot::Sender<std::result::Result<String, String>>,
+    },
+    PrepareActivation {
+        request_id: String,
+        transaction_id: String,
+        artifact_sha256: String,
+        connection_epoch: u64,
+        run_set_digest: String,
+        expected_run_ids: Vec<String>,
+        adopted_run_ids: Vec<String>,
+        natural_terminal_run_ids: Vec<String>,
+        adopted_runs: Vec<MachineDaemonAdoptedRunEvidence>,
+        reply: oneshot::Sender<std::result::Result<MachineDaemonActivationReceipt, String>>,
+    },
+    BeginActivation {
+        request_id: String,
+        transaction_id: String,
+        transaction_nonce: String,
+        artifact_sha256: String,
+        connection_epoch: u64,
+        reply: oneshot::Sender<std::result::Result<MachineDaemonActivationReceipt, String>>,
+    },
+    AdvanceActivation {
+        request_id: String,
+        transaction_id: String,
+        artifact_sha256: String,
+        connection_epoch: u64,
+        phase: String,
+        reply: oneshot::Sender<std::result::Result<MachineDaemonActivationReceipt, String>>,
+    },
+    Close,
+}
 
 /// Independent, actor-owned Machine Daemon control connection.
 ///
