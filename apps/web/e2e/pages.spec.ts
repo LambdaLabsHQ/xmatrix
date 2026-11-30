@@ -2284,6 +2284,42 @@ test("an Agent at work stands in the margin beside its line, its channel under i
   await browser.screenshot({ path: test.info().outputPath("writer-on-phone.png") });
 });
 
+// The open conversation stood under its Agent's pill, keyed by that pill; the Agent's live session ending (or it going
+// idle) moved it, and it was mounted again: the reply being written lost its focus.
+test("a conversation open under its Agent stays mounted, focus and all, as the Agent's session comes and goes", async ({ page: browser }) => {
+  await browser.setViewportSize({ width: 1600, height: 900 });
+  const write = { ...E2E_CHANNEL, id: "channel-write", name: "Co-writing" };
+  await stubPages(browser, [page("p-relay", null, "Relay", "V")], [E2E_CHANNEL, write]);
+  const recent = new Date(Date.now() - 60_000).toISOString();
+  await fixtureJson(browser, "page-links", /\/api\/xmatrix\/spaces\/[^/]+\/page-links\?.*$/u, {
+    links: [{ linkId: "l-write", conversationId: write.id, pageId: "p-relay", blockId: "status", source: "edit",
+      createdAt: NOW, lastSeenAt: recent }],
+    conversations: [{ conversationId: write.id, name: write.name, activityAt: recent, headSequence: 1, readSequence: 1,
+      lastMessage: null, agents: [{ instanceId: "i-grok", name: "grok:1", status: "busy" }] }],
+  });
+  await fixtureJson(browser, "write-history", "**/api/xmatrix/channels/channel-write/history**", {
+    messages: [{ messageId: "write-1", channelId: write.id, sequence: 1, body: "Say what changed.", sentAt: recent,
+      reactions: [], annotations: [], attachments: [], from: E2E_USER_SENDER }],
+    hasMore: false, historyHeadSequence: 1 });
+  const { push, server } = await openWithGrokThinking(browser, write.id);
+
+  const margin = browser.getByTestId("page-margin");
+  await margin.getByTestId("page-margin-writer").getByRole("button", { name: "grok:1 is writing" }).click();
+  const reply = margin.getByTestId("page-margin-open").locator(".composer-textarea");
+  await reply.click();
+  await browser.keyboard.type("half a reply");
+  await reply.evaluate((node) => { (node as HTMLElement & { kept?: boolean }).kept = true; });
+
+  // Its live session ends; the page's own record of it carries on.
+  push(awarenessFrom(server, AGENT_CLIENT, 2, null));
+  await browser.waitForTimeout(1000);
+  await expect(margin.getByTestId("page-margin-open")).toBeVisible();
+  expect(await reply.evaluate((node) => ({ kept: (node as HTMLElement & { kept?: boolean }).kept === true,
+    focused: document.activeElement === node }))).toEqual({ kept: true, focused: true });
+  await browser.keyboard.type(" and the rest");
+  await expectDraft(reply, "half a reply and the rest");
+});
+
 /** A long page whose conversation `link` names, with claude:2 at work for it and writing in the Notes far below. */
 async function openLongPageWithClaudeWriting(browser: Page, link: (server: Y.Doc) => Record<string, unknown>) {
   await browser.setViewportSize({ width: 1600, height: 900 });
