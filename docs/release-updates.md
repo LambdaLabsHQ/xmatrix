@@ -1,5 +1,11 @@
 # Release Updates
 
+## Unreleased: further slim composer draft algebra, draft atom, and RAII Scope (-262 net prod lines)
+
+- Tightened `composer-draft-algebra.ts` (434 → 285), `composer-draft-atom.ts` (210 → 166), `scope.ts` (192 → 131), and `use-scope.ts` (28 → 20), removing **−262 net production lines** (`+167 / −429`) while keeping all 8 algebraic laws, deep freezing, >65,000 invariant checks, and zero-leak RAII Scope guarantees unchanged.
+- Removed redundant `InternalScope._attachDisposer` alias (`ManagedObjectUrl.moveTo` delegates directly to `target.defer`), unified `ComposerDraftAtom.update` / `updateChannel` through a single `applyBook` path, and collapsed repetitive clone/freeze/codec boilerplate in `composer-draft-algebra.ts`.
+- Web only; no schema migration. Recovery is a CI-validated beta reverting this change.
+
 ## Unreleased: reconnect is one async loop
 
 `ReconnectingSocket` advanced its connection by hand: `dialing`, `stopped`, a retry timer, a connect timer, a ping interval and a packet subscription, each cleared on every path. `start` now runs one `async` loop — dial, live with the socket until its life ends, wait (at once, after backoff, or until woken), dial again — and a socket's life is one promise that a close, a timeout, `replace`, `backOff` or `stop` settles once. The public API and its guarantees are unchanged: one dial at a time, jittered backoff reset only by `markHealthy`, abandoned hung dials, heartbeat replacement, and resume handling. A resume while the owner is still deciding about a close dials at once, and the late decision opens no second socket.
