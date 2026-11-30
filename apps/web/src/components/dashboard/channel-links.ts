@@ -111,6 +111,11 @@ export function parseInternalChannelLink(
 
   if (url.origin !== currentUrl.origin) return null;
   const segments = url.pathname.split("/").filter(Boolean).map(decodePathSegment);
+  // The short address an Agent or the CLI writes: `/channels/<channel id>`, no Space.
+  if ((segments[0] === "channels" || segments[0] === "c") && segments.length === 2) {
+    const channelKey = segments[1]?.trim();
+    return channelKey ? { spaceKey: null, channelKey, messageId: appLinkMessageIdFromHash(url.hash) } : null;
+  }
   if (segments[0] !== "app") return null;
 
   const spaceKey = segments[1] || null;
