@@ -4,6 +4,12 @@
 
 Workspace search (`SearchPanel` / `WorkspaceSearchDialog`) no longer floats as a fixed liquid-glass overlay over messages or lists. On both desktop and mobile, opening search reveals a transparent in-flow search area inheriting the exact paper background of the messages or list below, pushing content downward separated purely by whitespace with no divider lines, gradients, or shadows. Scope filters (`#<channel>` | `All`, plus active `from:` filters) sit on a wood-tinted tab row directly beneath the clean text-only input row; typing `in:` or `from:` still switches scope tabs without embedding chips in the input. On phones, the top-bar wood plaque folds smoothly (`200ms ease-out`, disabled under `prefers-reduced-motion`) into a compact square wood block keeping its grain, corners and cast shadow so the search input takes the rest of the top row. In-page find (`PageFind`) is unchanged. Web only; no schema migration. Recovery is a CI-validated beta reverting this change.
 
+## Unreleased: saved-reply recovery reads its progress from the request itself
+
+`MentionReplyRecovery` kept a hand-advanced `busy` flag and error beside the recovery request. It is now one `useMutation`: whether it is on its way and how it failed are read from the request; an `unavailable` answer is shown from the answer itself. The last answer stays on screen while a retry is on its way, so a choice among saved replies keeps its buttons.
+
+- Web only; no schema migration. Recovery is a CI-validated beta reverting this change.
+
 ## Unreleased: six more actions read their progress from the request itself
 
 Renaming, removing and auto-assigning a Machine, answering an outside app's OAuth request, confirming a Sentry installation and choosing whether to wait out a provider quota each kept a hand-advanced `busy`/`pending` flag and error beside the request they described. Each is now one `useMutation`: whether it is on its way, for which Machine, and how it failed are read from the request. The OAuth and Sentry pages keep their controls off once answered, since the page is leaving. Saving a Machine name now has one path: Enter leaves the field and leaving it saves, so Enter and the blur it causes no longer need a separate in-flight ref. A failed read of the OAuth client, the Sentry setup or the quota offer stays a note of its own.
