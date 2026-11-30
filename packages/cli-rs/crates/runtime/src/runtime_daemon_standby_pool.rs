@@ -1,9 +1,9 @@
 // The daemon's standby pool: for each ACP launch shape it has started, it
 // keeps one wrapper waiting with its harness already up (`runtime_standby.rs`
 // is that wrapper). A launch whose command matches a waiting slot claims it:
-// the daemon lets the slot's capability speak for the Run, hands the wrapper
-// the Run's `XMATRIX_*` environment on stdin, and adopts its process as the
-// Run's, instead of spawning one.
+// the daemon hands the wrapper the Run's `XMATRIX_*` environment on stdin and
+// adopts its process as the Run's, instead of spawning one. A waiting slot
+// holds no broker capability: it gets the Run's with that environment.
 //
 // Unix only for now: a Windows Run's wrapper is authorized over an inherited
 // bootstrap pipe at spawn, which a slot started before its Run cannot have.
@@ -113,7 +113,6 @@ struct StandbySlot {
     shape: StandbyShape,
     child: std::process::Child,
     stdin: std::process::ChildStdin,
-    capability_key: String,
     files: DaemonRunFiles,
     started: Instant,
 }
@@ -146,7 +145,6 @@ fn prune_standby_slots(slots: &mut Vec<StandbySlot>) {
 fn claim_standby_slot(
     shape: &StandbyShape,
     command: &std::process::Command,
-    auth_grant: Option<&DaemonAuthGrant>,
     run_files: Option<&DaemonRunFiles>,
 ) -> Option<std::process::Child> {
     use std::io::Write as _;
@@ -158,14 +156,6 @@ fn claim_standby_slot(
         let index = slots.iter().position(|slot| &slot.shape == shape)?;
         slots.swap_remove(index)
     };
-    // The slot's tools ask the broker for this Run under the slot capability.
-    if let Some(grant) = auth_grant
-        && !grant.bind_standby_slot(&slot.capability_key, run_env.clone())
-    {
-        let _ = slot.child.kill();
-        let _ = slot.child.wait();
-        return None;
-    }
     let mut line = serde_json::to_string(&run_env).ok()?;
     line.push('\n');
     if slot.stdin.write_all(line.as_bytes()).and_then(|()| slot.stdin.flush()).is_err() {
@@ -188,7 +178,6 @@ fn claim_standby_slot(
 fn claim_standby_slot(
     _shape: &StandbyShape,
     _command: &std::process::Command,
-    _auth_grant: Option<&DaemonAuthGrant>,
     _run_files: Option<&DaemonRunFiles>,
 ) -> Option<std::process::Child> {
     None
@@ -219,8 +208,6 @@ fn start_standby_slot(shape: StandbyShape, agent_name: &str) -> error::Result<()
     let slot_id = format!("standby-{}", uuid::Uuid::new_v4().simple());
     let files = prepare_daemon_run_files(Some(&slot_id), None, agent_name)
         .ok_or_else(|| CliError::Launch("standby slot files are unavailable".into()))?;
-    let capability = uuid::Uuid::new_v4().to_string();
-    let capability_key = daemon_capability_key(&capability);
     let mut command = std::process::Command::new(&shape.program);
     command.args(&shape.args);
     if let Some(cwd) = shape.cwd.as_ref() {
@@ -237,7 +224,6 @@ fn start_standby_slot(shape: StandbyShape, agent_name: &str) -> error::Result<()
     }
     command
         .env(xmatrix_cli_core::run_env::STANDBY_SLOT_ENV, &slot_id)
-        .env(DAEMON_AUTH_CAPABILITY_ENV, &capability)
         .env(
             "XMATRIX_RUN_STATUS_FILE",
             files.status_file_path.display().to_string(),
@@ -269,7 +255,6 @@ fn start_standby_slot(shape: StandbyShape, agent_name: &str) -> error::Result<()
             shape,
             child,
             stdin,
-            capability_key,
             files,
             started: Instant::now(),
         });
@@ -365,7 +350,6 @@ mod standby_pool_tests {
             shape: shape.clone(),
             child,
             stdin,
-            capability_key: "slot-key".into(),
             files,
             started: Instant::now(),
         });
@@ -375,7 +359,7 @@ mod standby_pool_tests {
             .args(shape.args.clone())
             .env("XMATRIX_ACP", "1")
             .env("XMATRIX_RUN_ID", "run:claimed");
-        let mut child = claim_standby_slot(&shape, &launch, None, None).expect("claimed");
+        let mut child = claim_standby_slot(&shape, &launch, None).expect("claimed");
         assert!(child.wait().unwrap().success());
         let line = std::fs::read_to_string(&received).unwrap();
         let env: BTreeMap<String, String> = serde_json::from_str(&line).unwrap();

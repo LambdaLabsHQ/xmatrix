@@ -2700,7 +2700,7 @@ async fn spawn_headless_agent(
     .then(|| StandbyShape::of(&command))
     .flatten();
     let claimed = standby_shape.as_ref().and_then(|shape| {
-        claim_standby_slot(shape, &command, auth_grant.as_ref(), run_files.as_ref())
+        claim_standby_slot(shape, &command, run_files.as_ref())
     });
     if claimed.is_some() {
         eprintln!(

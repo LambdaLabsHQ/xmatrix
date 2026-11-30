@@ -605,31 +605,6 @@ struct DaemonAuthGrant {
     git_credentials: DaemonGitCredentialGrants,
 }
 
-impl DaemonAuthGrant {
-    /// Let a claimed standby slot's capability speak for this grant's Run, and
-    /// answer `/run/env` with `run_env`. It is revoked with this grant.
-    fn bind_standby_slot(
-        &self,
-        slot_capability_key: &str,
-        run_env: std::collections::BTreeMap<String, String>,
-    ) -> bool {
-        let Ok(mut capabilities) = self.capabilities.lock() else {
-            return false;
-        };
-        let Some(state) = capabilities.get(&self.capability_key).cloned() else {
-            return false;
-        };
-        capabilities.insert(
-            slot_capability_key.to_string(),
-            DaemonAgentAuthGrantState {
-                run_env: Some(Arc::new(run_env)),
-                ..state
-            },
-        );
-        true
-    }
-}
-
 #[cfg(windows)]
 impl DaemonAuthGrant {
     /// Restored grants retain an admitted verifier, not the original raw secret.
@@ -659,9 +634,6 @@ struct DaemonAgentAuthGrantState {
     context: DaemonAgentAuthContext,
     /// The Run token this grant last handed out, while it may still be reused.
     held_token: Option<HeldAgentRunToken>,
-    /// For a claimed standby slot: the Run's identity environment, which the
-    /// slot's processes started without and ask for at `/run/env`.
-    run_env: Option<Arc<std::collections::BTreeMap<String, String>>>,
 }
 
 /// How long after it was minted the broker hands out the same Run token again.
@@ -809,21 +781,6 @@ fn take_daemon_agent_auth_grant(
             .and_then(|held| held.reusable_at(now))
             .map(str::to_string);
         Some((grant.context.clone(), reusable))
-    })
-}
-
-/// The identity environment of the standby Run `capability` was claimed for.
-/// `None` for an unknown capability and for an ordinary Run, which already
-/// has its identity in its environment.
-fn daemon_agent_run_env(
-    capabilities: &Arc<Mutex<HashMap<String, DaemonAgentAuthGrantState>>>,
-    capability: &str,
-) -> Option<Arc<std::collections::BTreeMap<String, String>>> {
-    capabilities.lock().ok().and_then(|capabilities| {
-        daemon_capability_candidates(capability)
-            .find_map(|key| capabilities.get(&key))?
-            .run_env
-            .clone()
     })
 }
 
@@ -1019,7 +976,6 @@ impl DaemonAuthBroker {
                 DaemonAgentAuthGrantState {
                     context,
                     held_token,
-                    run_env: None,
                 },
             );
         }
@@ -1073,19 +1029,11 @@ impl Drop for DaemonAuthGrant {
             .ok()
             .and_then(|capabilities| capabilities.get(&self.capability_key).cloned())
             .map(|state| (state.context.run_id, state.context.execution_key));
-        if let Some((run_id, execution_key)) = run.as_ref() {
-            revoke_git_credential_grants_for_run(&self.git_credentials, run_id, execution_key);
+        if let Some((run_id, execution_key)) = run {
+            revoke_git_credential_grants_for_run(&self.git_credentials, &run_id, &execution_key);
         }
         if let Ok(mut capabilities) = self.capabilities.lock() {
             capabilities.remove(&self.capability_key);
-            // A standby slot claimed for this Run spoke for it too.
-            if let Some((run_id, execution_key)) = run.as_ref() {
-                capabilities.retain(|_, state| {
-                    !(state.run_env.is_some()
-                        && &state.context.run_id == run_id
-                        && &state.context.execution_key == execution_key)
-                });
-            }
         }
     }
 }
@@ -3056,28 +3004,9 @@ mod restored_run_auth_capability_tests {
             DaemonAgentAuthGrantState {
                 context: context(),
                 held_token: None,
-                run_env: None,
             },
         );
         Arc::new(Mutex::new(map))
-    }
-
-    #[test]
-    fn only_a_claimed_standby_slot_answers_with_a_run_environment() {
-        let raw = "3f0f0b9e-0000-4000-8000-0000000000aa";
-        let map = capabilities(&daemon_capability_key(raw));
-        // An ordinary Run has its identity in its environment already.
-        assert!(daemon_agent_run_env(&map, raw).is_none());
-        let env: std::collections::BTreeMap<String, String> =
-            [("XMATRIX_RUN_ID".to_string(), "run:1".to_string())].into();
-        map.lock()
-            .unwrap()
-            .get_mut(&daemon_capability_key(raw))
-            .unwrap()
-            .run_env = Some(Arc::new(env.clone()));
-        assert_eq!(daemon_agent_run_env(&map, raw).as_deref(), Some(&env));
-        // An unclaimed slot capability is unknown to the broker.
-        assert!(daemon_agent_run_env(&map, "3f0f0b9e-0000-4000-8000-0000000000bb").is_none());
     }
 
     #[test]

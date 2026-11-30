@@ -7,6 +7,19 @@
 /// The status a standby wrapper reports while it waits to be claimed.
 const STANDBY_READY_PHASE: &str = "standby_ready";
 
+/// This slot's `run_env::serve` endpoint, for the harness it starts.
+static STANDBY_RUN_ENV_ENDPOINT: std::sync::OnceLock<(String, String)> = std::sync::OnceLock::new();
+
+/// Point a harness this wrapper starts at the wrapper's Run endpoint, so its
+/// `xmatrix` commands learn the Run the slot is claimed for.
+fn apply_standby_run_env_endpoint(command: &mut tokio::process::Command) {
+    if let Some((url, capability)) = STANDBY_RUN_ENV_ENDPOINT.get() {
+        command
+            .env(xmatrix_cli_core::run_env::RUN_ENV_URL_ENV, url)
+            .env(xmatrix_cli_core::run_env::RUN_ENV_CAPABILITY_ENV, capability);
+    }
+}
+
 /// The harness a standby wrapper started, for the Run that claims it.
 static STANDBY_ACP_SESSION: std::sync::Mutex<Option<AcpSession>> = std::sync::Mutex::new(None);
 
@@ -37,6 +50,9 @@ fn standby_acp_config(tool: &str) -> Option<AcpVendorConfig> {
 /// slot (stdin closed) and the wrapper should exit.
 async fn serve_standby_slot(cmd: &str, cmd_args: &[String]) -> error::Result<bool> {
     let tool = cmd.rsplit('/').next().unwrap_or(cmd);
+    let capability = uuid::Uuid::new_v4().to_string();
+    let url = xmatrix_cli_core::run_env::serve(capability.clone(), xmatrix_cli_core::run_env::bound)?;
+    let _ = STANDBY_RUN_ENV_ENDPOINT.set((url, capability));
     if let Some(config) = standby_acp_config(tool) {
         let prepared = prepare_headless_spawn_cwd()?;
         let cwd = external_registration_cwd(prepared.as_deref())

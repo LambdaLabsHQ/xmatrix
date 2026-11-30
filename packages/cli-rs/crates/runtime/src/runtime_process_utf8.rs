@@ -212,6 +212,7 @@ impl AppServerChild {
             .stdin(stdin)
             .stdout(Stdio::piped())
             .stderr(Stdio::inherit());
+        apply_standby_run_env_endpoint(&mut command);
         configure(&mut command);
         apply_windows_utf8_env_tokio(&mut command)?;
         if let Some(dir) = cwd {
