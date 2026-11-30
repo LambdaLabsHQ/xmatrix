@@ -6,6 +6,12 @@
 - Fixed the desktop channel-switch scroll hijack bug where an unlanded jump in channel A survived `A → B → A` (because `selectedChannelId` never became `null`): leaving a channel now reconciles the jump immediately, aborts any in-flight sequence seek via `AbortSignal`, clears the settle rAF/highlight timer, and clears the stale `#message:` hash.
 - Web only; no schema migration. Recovery is a CI-validated beta reverting this change.
 
+## Unreleased: an Agent's `/` commands, `/model` and `/effort` complete in the composer again
+
+Since the composer read its Channel through `useChannelForComposer` (#2262), each Instance there kept only its identity fields, so the commands, parameters, models, effort and capabilities it advertises were gone and `@agent /…` completion offered nothing beyond the built-ins. The composer now keeps everything an Instance advertises and drops only what moves while it works (activity, intent, files and the heartbeat), so streaming work still does not re-render the editor.
+
+- Web only; no schema migration. Recovery is a CI-validated beta reverting this change.
+
 ## Unreleased: derive two-factor, upgrade-required, harness sign-in, and composer completion UI state directly from source data
 
 - `two-factor-settings.tsx`: removed mirrored `stage`, `askPassword`, and `error` `useState` copies; setup QR, backup codes, password prompt, and error messages are derived directly from the four `useMutation` instances (`start`, `confirm`, `turnOff`, `newCodes`).
