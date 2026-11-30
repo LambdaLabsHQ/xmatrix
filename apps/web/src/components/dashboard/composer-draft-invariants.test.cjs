@@ -6,12 +6,18 @@ const { discussionHead, discussionHeadsIn, withoutDiscussionHeads } = require("@
 const { insertQuoteIntoDraft } = require("./composer-blocks.ts");
 const { selectComposerReference, updateComposerInvocationDraft } = require("./composer-invocation-bindings.ts");
 const {
-  clearChannelComposerDraft,
-  hydrateChannelComposerDrafts,
-  persistChannelComposerDrafts,
-  readChannelComposerDraft,
-  writeChannelComposerDraft,
-} = require("./channel-composer-drafts.ts");
+  accountId,
+  channelKey,
+  createDraftBook,
+  editText,
+  emptyDraft,
+  emptyDraftBook,
+  mergeHydratedDraftBook,
+  overChannel,
+  persistDraftBook,
+  readChannel,
+  setWorkspaceTarget,
+} = require("./composer-draft-algebra.ts");
 
 /* The composer's drafts rest on rules nothing states: a quote put into a draft leaves what the draft held as it
    was, a conversation's draft is its own, and a saved draft comes back. Each is checked here over every case of a
@@ -74,7 +80,6 @@ test("a quote's head reads back as the passage, the label and the link it was ma
   }
 });
 
-const draftOf = (text, workspaceTarget = null, attachments = []) => ({ text, workspaceTarget, attachments });
 function storage() {
   const held = new Map();
   return { held, getItem: (key) => held.get(key) ?? null, setItem: (key, value) => void held.set(key, value),
@@ -83,58 +88,57 @@ function storage() {
 
 test("writing or clearing one conversation's draft never changes another's, over every short history", () => {
   const steps = [];
-  for (const channel of ["a", "b"]) {
-    for (const text of ["", "x", "y"]) steps.push((store) => writeChannelComposerDraft(store, channel, draftOf(text)));
-    steps.push((store) => clearChannelComposerDraft(store, channel));
-    steps[steps.length - 1].channel = channel;
+  for (const channel of [channelKey("a"), channelKey("b")]) {
+    for (const text of ["", "x", "y"]) steps.push((book) => overChannel(book, channel, (d) => editText(d, text)));
+    steps.push((book) => overChannel(book, channel, () => emptyDraft()));
     for (let at = steps.length - 4; at < steps.length; at += 1) steps[at].channel = channel;
   }
   let transitions = 0;
-  const walk = (store, depth) => {
+  const walk = (book, depth) => {
     if (!depth) return;
     for (const step of steps) {
-      const next = new Map(store);
-      const other = step.channel === "a" ? "b" : "a";
-      const before = JSON.stringify(readChannelComposerDraft(next, other));
-      step(next);
+      const other = step.channel === channelKey("a") ? channelKey("b") : channelKey("a");
+      const before = readChannel(book, other);
+      const next = step(book);
       transitions += 1;
-      assert.equal(JSON.stringify(readChannelComposerDraft(next, other)), before);
+      assert.equal(readChannel(next, other), before);
       walk(next, depth - 1);
     }
   };
-  walk(new Map(), 4);
+  walk(emptyDraftBook(accountId("user-a")), 4);
   assert.equal(transitions, 8 + 8 ** 2 + 8 ** 3 + 8 ** 4);
 });
 
 test("saved drafts come back for their account alone, newest kept, and never over one being written", () => {
   const kept = storage();
-  const store = new Map();
-  for (let index = 0; index < 25; index += 1) writeChannelComposerDraft(store, `channel-${index}`, draftOf(`text ${index}`, index % 2 ? "w" : null));
-  persistChannelComposerDrafts(store, "user-a", kept);
-  const back = new Map();
-  assert.equal(hydrateChannelComposerDrafts(back, "user-a", kept), 20);
-  assert.deepEqual([...back.keys()], [...store.keys()].slice(-20));
-  for (const [channel, draft] of back) assert.deepEqual([draft.text, draft.workspaceTarget], [store.get(channel).text, store.get(channel).workspaceTarget]);
-  const stranger = new Map();
-  assert.equal(hydrateChannelComposerDrafts(stranger, "user-b", kept), 0);
-  assert.equal(stranger.size, 0);
-  const writing = new Map();
-  writeChannelComposerDraft(writing, "channel-24", draftOf("being written"));
-  hydrateChannelComposerDrafts(writing, "user-a", kept);
-  assert.equal(writing.get("channel-24").text, "being written");
+  let book = emptyDraftBook(accountId("user-a"));
+  for (let index = 0; index < 25; index += 1) {
+    book = overChannel(book, channelKey(`channel-${index}`), (d) =>
+      setWorkspaceTarget(editText(d, `text ${index}`), index % 2 ? "w" : null));
+  }
+  persistDraftBook(book, kept);
+  const back = createDraftBook(accountId("user-a"), kept);
+  assert.equal(back.drafts.size, 20);
+  assert.deepEqual([...back.drafts.keys()], [...book.drafts.keys()].slice(-20));
+  for (const [channel, draft] of back.drafts) {
+    assert.deepEqual([draft.text, draft.workspaceTarget], [readChannel(book, channel).text, readChannel(book, channel).workspaceTarget]);
+  }
+  const stranger = createDraftBook(accountId("user-b"), kept);
+  assert.equal(stranger.drafts.size, 0);
+  let writing = overChannel(emptyDraftBook(accountId("user-a")), channelKey("channel-24"), (d) => editText(d, "being written"));
+  writing = mergeHydratedDraftBook(writing, createDraftBook(accountId("user-a"), kept));
+  assert.equal(readChannel(writing, channelKey("channel-24")).text, "being written");
 });
 
 test("a draft too large to save leaves the other conversations' saved drafts in place", () => {
   const kept = storage();
-  const store = new Map();
-  writeChannelComposerDraft(store, "small", draftOf("keep me"));
-  persistChannelComposerDrafts(store, "user-a", kept);
-  writeChannelComposerDraft(store, "large", draftOf("x".repeat(70_000)));
-  persistChannelComposerDrafts(store, "user-a", kept);
-  const back = new Map();
-  hydrateChannelComposerDrafts(back, "user-a", kept);
-  assert.deepEqual([...back.keys()], ["small"]);
-  assert.equal(back.get("small").text, "keep me");
+  let book = overChannel(emptyDraftBook(accountId("user-a")), channelKey("small"), (d) => editText(d, "keep me"));
+  persistDraftBook(book, kept);
+  book = overChannel(book, channelKey("large"), (d) => editText(d, "x".repeat(70_000)));
+  persistDraftBook(book, kept);
+  const back = createDraftBook(accountId("user-a"), kept);
+  assert.deepEqual([...back.drafts.keys()], [channelKey("small")]);
+  assert.equal(readChannel(back, channelKey("small")).text, "keep me");
 });
 
 test("a picked reference names the same letters of the draft after any two edits, or is dropped", () => {

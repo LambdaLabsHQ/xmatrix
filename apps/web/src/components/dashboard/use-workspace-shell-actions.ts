@@ -56,11 +56,19 @@ import {
   parseAppMentions,
 } from "@/components/dashboard/mention-complete";
 import {
-  clearChannelComposerDraft,
-  emptyChannelComposerDraft,
-  persistChannelComposerDrafts,
-  writeChannelComposerDraft,
-} from "@/components/dashboard/channel-composer-drafts";
+  channelKey,
+  clearAllImplicitWebQuotes,
+  clearImplicitWebQuote,
+  commitSent,
+  editText,
+  insertHandoff,
+  insertMention,
+  insertQuote,
+  setCursor,
+  setDiscussionQuote,
+  setImplicitWebQuote,
+  setReplyTarget,
+} from "@/components/dashboard/composer-draft-algebra";
 import { useAgentTraceHistorySync } from "@/components/dashboard/use-agent-trace-history-sync";
 import {
   resolveAgentTraceTargetOwner,
@@ -232,13 +240,7 @@ export function useWorkspaceShellActions(s: WorkspaceShellState) {
     setLocalActionError,
     setRuntimeCheck,
     setCheckingDesktopUpdates,
-    queueMentionInsertRequest,
-    clearMentionInsertRequestForChannel,
-    requestComposerAutoFocus,
-    setDraftWorkspaceTarget,
-    setDraftAttachments,
-    setReplyTarget,
-    seedComposerDraftText,
+    composerDraftAtom,
     setAgentTraceTarget,
     setAgentTraceHistoryPanelState,
     cancelAgentTraceHistoryBootstrap,
@@ -343,9 +345,13 @@ export function useWorkspaceShellActions(s: WorkspaceShellState) {
   });
 
   const handleTimelineReply = useStableCallback((message: TimelineItem) => {
-    s.replyTargetRef.current = message;
-    s.replyTargetHistoryRevisionRef.current = s.historyRevision;
-    setReplyTarget(message);
+    const targetChannelId = message.channelId ?? s.selectedChannelIdRef.current;
+    if (!targetChannelId) return;
+    composerDraftAtom.updateChannel(
+      channelKey(targetChannelId),
+      (draft) => setReplyTarget(draft, message),
+      { persist: "none" },
+    );
   });
 
   /* Jumping to a quoted message inside the open channel arms the same intent a
@@ -1301,7 +1307,6 @@ export function useWorkspaceShellActions(s: WorkspaceShellState) {
     if (nextView !== "messages") {
       setSelectedChannelId(null);
       setMobileChannelDetailsOpen(false);
-      setReplyTarget(null);
     }
     const viewPath = appViewPath(nextView === "messages" ? s.selectedChannel : null, nextView, s.currentSpaceId, s.spaces);
     const nextPath = selection && isAppSelectionView(nextView)
@@ -1329,7 +1334,6 @@ export function useWorkspaceShellActions(s: WorkspaceShellState) {
     setView("profile");
     setSelectedChannelId(null);
     setMobileChannelDetailsOpen(false);
-    setReplyTarget(null);
     const nextPath = appViewPath(null, "profile", spaceId, s.spaces);
     pushBrowserPath(nextPath);
     setBrowserPath(nextPath);
@@ -1340,7 +1344,6 @@ export function useWorkspaceShellActions(s: WorkspaceShellState) {
     setWorkingSpaceId(spaceId);
     setSelectedChannelId(null);
     setMobileChannelDetailsOpen(false);
-    setReplyTarget(null);
     setView("apps");
     const nextPath = appViewPath(null, "apps", spaceId, s.spaces);
     pushBrowserPath(nextPath);
@@ -1352,7 +1355,6 @@ export function useWorkspaceShellActions(s: WorkspaceShellState) {
     setView("more");
     setSelectedChannelId(null);
     setMobileChannelDetailsOpen(false);
-    setReplyTarget(null);
     replaceBrowserPath(nextPath);
     setBrowserPath(nextPath);
   }
@@ -1382,7 +1384,6 @@ export function useWorkspaceShellActions(s: WorkspaceShellState) {
     currentSpaceId: s.currentSpaceId,
     spaces: s.spaces,
     setSelectedChannelId,
-    setReplyTarget,
     setBrowserPath,
     setBrowserHash,
     runMobileScreenTransition,
@@ -1425,7 +1426,7 @@ export function useWorkspaceShellActions(s: WorkspaceShellState) {
       s.selectedChannelIdRef.current = channelId;
       setWorkspaceSearchOpen(false);
       if (!messageId && !s.isMobileViewportRef.current) {
-        requestComposerAutoFocus(channelId);
+        composerDraftAtom.focusChannel(channelKey(channelId));
       }
       // No eager mark-read here: the timeline reports rendered rows through
       // handleTimelineMessageExposed once the navigation lands, so the cursor
@@ -1536,28 +1537,23 @@ export function useWorkspaceShellActions(s: WorkspaceShellState) {
     closePageConversation } = pageShellActions({
     token: s.token, user: s.user, view: s.view, beginConversation, selectedPageId: s.selectedPageId, selectedChannelId: s.selectedChannelId, currentSpaceId: s.currentSpaceId, spaces: s.spaces, setView,
     setSelectedPageId: s.setSelectedPageId, setSelectedChannelId, setBrowserPath,
-    focusComposer: requestComposerAutoFocus,
+    focusComposer: (channelId: string) => composerDraftAtom.focusChannel(channelKey(channelId)),
     seedComposer,
     jumpToMessage: queueMessageJump,
     deliver: sendInConversation,
   });
 
   function seedQuote(conversationId: string, quote: DiscussionQuote) {
-    s.setDiscussionQuotes((current) => new Map(current).set(conversationId, quote));
+    composerDraftAtom.updateChannel(
+      channelKey(conversationId),
+      (draft) => setDiscussionQuote(draft, quote),
+      { persist: "none" },
+    );
   }
 
   /** A new conversation's composer, ready before it opens with the passage it discusses. */
   function seedComposer(conversationId: string, seed: { quote?: DiscussionQuote }) {
     if (seed.quote) seedQuote(conversationId, seed.quote);
-  }
-
-  function dropDiscussionQuote(conversationId: string) {
-    s.setDiscussionQuotes((current) => {
-      if (!current.has(conversationId)) return current;
-      const next = new Map(current);
-      next.delete(conversationId);
-      return next;
-    });
   }
 
   /** A passage of a message, quoted with a link back to the message. */
@@ -1568,8 +1564,23 @@ export function useWorkspaceShellActions(s: WorkspaceShellState) {
 
   /** Puts a quote into a composer's draft as a block (composer-blocks.ts), where the next message carries it. */
   function quoteIntoComposer(channelId: string, quote: DiscussionQuote) {
-    queueMentionInsertRequest({ channelId, kind: "quote", quote: quote.text,
-      source: { label: quote.label, href: quote.href } });
+    const key = channelKey(channelId);
+    const liveCursor = composerDraftAtom.readLiveCursor(key);
+    const next = composerDraftAtom.updateChannel(
+      key,
+      (draft) =>
+        insertQuote(
+          liveCursor !== undefined ? setCursor(draft, liveCursor) : draft,
+          quote.text,
+          { label: quote.label, href: quote.href },
+        ),
+      { persist: "debounced" },
+    );
+    composerDraftAtom.syncSurfaceAfterInsert(key, {
+      cursor: next.cursor,
+      text: next.text,
+      completion: "dismiss",
+    });
   }
 
   /**
@@ -1592,9 +1603,11 @@ export function useWorkspaceShellActions(s: WorkspaceShellState) {
         metadata: { fromChannelId: source.id, fromMessageId: messageId, autoName: true } });
       // The new conversation's draft opens holding the passage as its first block, to write after.
       const passage = messagePassageQuote(source, message, messageId, quote);
-      writeChannelComposerDraft(s.channelComposerDraftsRef.current, channel.id, { ...emptyChannelComposerDraft(),
-        text: discussionHead(passage.text, passage) });
-      persistChannelComposerDrafts(s.channelComposerDraftsRef.current, s.user?.id);
+      composerDraftAtom.updateChannel(
+        channelKey(channel.id),
+        (draft) => editText(draft, discussionHead(passage.text, passage)),
+        { persist: "immediate" },
+      );
       // Beside a page it opens beside the page, as a discussion of the page does.
       if (s.viewRef.current === "pages" && s.selectedPageId) openPageConversation(channel.id, { focus: true });
       else navigateToChannel(channel.id);
@@ -1621,7 +1634,7 @@ export function useWorkspaceShellActions(s: WorkspaceShellState) {
     const source = s.channelsRef.current.find((channel) => channel.id === sourceId);
     if (!source || !message.messageId) return;
     quoteIntoComposer(source.id, messagePassageQuote(source, message, message.messageId, quote));
-    requestComposerAutoFocus(source.id);
+    composerDraftAtom.focusChannel(channelKey(source.id));
   });
 
   /**
@@ -1635,9 +1648,6 @@ export function useWorkspaceShellActions(s: WorkspaceShellState) {
   // 0ms optimistic conversation starts queued if auth/space finishes hydrating a moment later.
   const pendingEmbedStartRef = useRef<EmbedStartConversation | null>(null);
   const handledEmbedStartIdsRef = useRef(new Set<string>());
-  // Inline selection quote (#2004: the highlighted text on the page IS the quote, so the composer stays clean
-  // with no quote card and prepends the quote + link to the next message sent in that conversation).
-  const implicitWebQuoteRef = useRef<{ channelId: string; quote: DiscussionQuote } | null>(null);
   // Raw user-typed text per pending send so 404 recovery restores only what they typed (never double-quoted).
   const rawComposerBodyByClientIdRef = useRef(new Map<string, string>());
   const webPassageTargetReady = Boolean(s.token && s.user && s.currentSpaceId);
@@ -1652,26 +1662,30 @@ export function useWorkspaceShellActions(s: WorkspaceShellState) {
       { label: passage.label || new URL(passage.href).host, href: passage.href }, false);
     const openChannelId = s.selectedChannelIdRef.current;
     if (passage.target === "current" && openChannelId) {
+      const openKey = channelKey(openChannelId);
       if (passage.implicit) {
-        implicitWebQuoteRef.current = { channelId: openChannelId, quote };
+        composerDraftAtom.updateChannel(openKey, (draft) => setImplicitWebQuote(draft, quote), { persist: "none" });
         return;
       }
-      implicitWebQuoteRef.current = null;
+      composerDraftAtom.updateChannel(openKey, clearImplicitWebQuote, { persist: "none" });
       quoteIntoComposer(openChannelId, quote);
       // In the narrow panel the list may be showing: the quote is seen in its conversation.
       navigateToChannel(openChannelId);
-      if (passage.focus !== false) requestComposerAutoFocus(openChannelId);
+      if (passage.focus !== false) composerDraftAtom.focusChannel(openKey);
       return;
     }
     try {
       const { channel } = await beginConversation({ spaceId: s.currentSpaceId,
         memberName: s.user.name || s.user.email || "Human", name: discussionTitle(quote.text), mode: "open",
         metadata: { autoName: true } });
-      writeChannelComposerDraft(s.channelComposerDraftsRef.current, channel.id, { ...emptyChannelComposerDraft(),
-        text: discussionHead(quote.text, quote) });
-      persistChannelComposerDrafts(s.channelComposerDraftsRef.current, s.user?.id);
+      const nextKey = channelKey(channel.id);
+      composerDraftAtom.updateChannel(
+        nextKey,
+        (draft) => editText(draft, discussionHead(quote.text, quote)),
+        { persist: "immediate" },
+      );
       navigateToChannel(channel.id);
-      requestComposerAutoFocus(channel.id);
+      composerDraftAtom.focusChannel(nextKey);
     } catch (err) {
       setHistoryError(userErrorMessage(err, "Couldn't start the conversation"));
     }
@@ -1733,7 +1747,7 @@ export function useWorkspaceShellActions(s: WorkspaceShellState) {
         attachments: [],
         invocationSelections: start.invocationSelections,
       }, start.clientMessageId ? { clientMessageId: start.clientMessageId } : undefined);
-      requestComposerAutoFocus(channel.id);
+      composerDraftAtom.focusChannel(channelKey(channel.id));
     } catch (err) {
       if (start.clientMessageId && isPermanentOutboxRefusal(err)) {
         announceEmbedOutboxAck(start.clientMessageId);
@@ -1748,8 +1762,8 @@ export function useWorkspaceShellActions(s: WorkspaceShellState) {
   useEffect(() => subscribeEmbedPassages((passage) => void handleWebPassage(passage)), [handleWebPassage]);
   useEffect(() => subscribeEmbedStartConversation((start) => void handleEmbedStartConversation(start)), [handleEmbedStartConversation]);
   useEffect(() => subscribeEmbedClearPassage(() => {
-    implicitWebQuoteRef.current = null;
-  }), []);
+    composerDraftAtom.update(clearAllImplicitWebQuotes, { persist: "none" });
+  }), [composerDraftAtom]);
   useEffect(() => {
     const queued = pendingEmbedStartRef.current;
     if (!queued) return;
@@ -2518,10 +2532,17 @@ export function useWorkspaceShellActions(s: WorkspaceShellState) {
     const channelId = s.selectedChannelIdRef.current;
     if (!channelId) return;
     s.setAgentTraceTarget(null);
-    queueMentionInsertRequest({
-      channelId,
-      kind: "handoff",
-      source: `${mentionName}:${channelInstanceId}`,
+    const key = channelKey(channelId);
+    const next = composerDraftAtom.updateChannel(
+      key,
+      (draft) => insertHandoff(draft, `${mentionName}:${channelInstanceId}`),
+      { persist: "debounced" },
+    );
+    composerDraftAtom.syncSurfaceAfterInsert(key, {
+      cursor: next.cursor,
+      text: next.text,
+      completion: "reopen",
+      focus: true,
     });
   }
 
@@ -2701,10 +2722,22 @@ export function useWorkspaceShellActions(s: WorkspaceShellState) {
     const channelId = s.selectedChannelIdRef.current;
     const normalized = mention.trim().replace(/^[@＠]/, "");
     if (!channelId || !normalized) return;
-    queueMentionInsertRequest({
-      channelId,
-      kind: "mention",
-      mention: normalized,
+    const key = channelKey(channelId);
+    const liveCursor = composerDraftAtom.readLiveCursor(key);
+    const next = composerDraftAtom.updateChannel(
+      key,
+      (draft) =>
+        insertMention(
+          liveCursor !== undefined ? setCursor(draft, liveCursor) : draft,
+          normalized,
+        ),
+      { persist: "debounced" },
+    );
+    composerDraftAtom.syncSurfaceAfterInsert(key, {
+      cursor: next.cursor,
+      text: next.text,
+      completion: "dismiss",
+      focus: true,
     });
   }
 
@@ -2716,34 +2749,37 @@ export function useWorkspaceShellActions(s: WorkspaceShellState) {
       return;
     }
 
-    // Snapshot and clear composer immediately so the input never waits on the network
-    // and a second Enter before re-render cannot double-send the same draft.
+    // Capture target channel & draft snapshot BEFORE any await so channel switches
+    // or mid-send typing can never clear another channel or lose newly typed text.
     const fromComposer = !summon?.body;
-    // The Composer render that enabled Send owns the authoritative attachment
-    // snapshot. In particular, mobile can tap Send immediately after an XHR
-    // upload reports Ready, before the shell's ref-backed draft catches up.
-    let body = summon?.body ?? composerSnapshot?.body ?? s.draftRef.current;
+    const channel =
+      (composerSnapshot?.channelId
+        ? s.channelsRef.current.find((candidate) => candidate.id === composerSnapshot.channelId)
+        : undefined) ?? s.selectedChannel;
+    const channelId = channel.id;
+    const targetKey = channelKey(channelId);
+    const currentDraft = composerDraftAtom.read(targetKey);
+
+    let body = summon?.body ?? composerSnapshot?.body ?? currentDraft.text;
+    const sentRawText = composerSnapshot?.rawText ?? currentDraft.text;
     const attachments = fromComposer
-      ? (composerSnapshot?.attachments ?? s.draftAttachmentsRef.current)
+      ? (composerSnapshot?.attachments ?? [...currentDraft.attachments])
       : [];
     const uploads = fromComposer ? composerSnapshot?.uploads : undefined;
-    const replySnapshot = fromComposer && s.historyRenderAuthorized &&
-      s.replyTargetHistoryRevisionRef.current === s.historyRevision
-      ? s.replyTargetRef.current
+    const replySnapshot = fromComposer && s.historyRenderAuthorized
+      ? currentDraft.replyTarget
       : null;
     if (!body.trim() && attachments.length === 0 && !uploads?.length) {
       return;
     }
-    const channel = s.selectedChannel;
-    const channelId = channel.id;
 
     const rawComposerBody = body;
     let invocationSelections = fromComposer ? composerSnapshot?.invocationSelections : undefined;
-    if (fromComposer && body.trim() && implicitWebQuoteRef.current?.channelId === channelId) {
-      const pendingQuote = implicitWebQuoteRef.current;
+    const pendingQuote = fromComposer ? currentDraft.implicitWebQuote : null;
+    if (fromComposer && body.trim() && pendingQuote) {
       try {
-        const quoted = await prependQuotePreservingInvocations(body, invocationSelections, pendingQuote.quote, channel.spaceId);
-        implicitWebQuoteRef.current = null;
+        const quoted = await prependQuotePreservingInvocations(body, invocationSelections, pendingQuote, channel.spaceId);
+        composerDraftAtom.updateChannel(targetKey, clearImplicitWebQuote, { persist: "none" });
         body = quoted.body;
         invocationSelections = quoted.invocationSelections;
       } catch (err) {
@@ -2762,19 +2798,15 @@ export function useWorkspaceShellActions(s: WorkspaceShellState) {
         }
       : undefined;
     if (fromComposer) {
-      // The composer wrote the discussion's passage into this message.
-      clearMentionInsertRequestForChannel(channelId);
-      dropDiscussionQuote(channelId);
-      clearChannelComposerDraft(s.channelComposerDraftsRef.current, channelId);
-      persistChannelComposerDrafts(s.channelComposerDraftsRef.current, s.user?.id);
-      s.draftWorkspaceTargetValueRef.current = null;
-      s.draftAttachmentsRef.current = [];
-      s.replyTargetRef.current = null;
-      s.replyTargetHistoryRevisionRef.current = -1;
-      seedComposerDraftText("");
-      setDraftWorkspaceTarget(null);
-      setDraftAttachments([]);
-      setReplyTarget(null);
+      composerDraftAtom.updateChannel(
+        targetKey,
+        (draft) =>
+          commitSent(draft, {
+            text: sentRawText,
+            attachmentIds: attachments.map((attachment) => attachment.id),
+          }),
+        { persist: "immediate" },
+      );
     }
     await deliverOutgoingMessage(channel, {
       body, invocationSelections,
@@ -3272,7 +3304,6 @@ export function useWorkspaceShellActions(s: WorkspaceShellState) {
     openPage,
     closePage,
     openPageConversation,
-    dropDiscussionQuote,
     closePageConversation,
     updateSpaceMemberPermissions,
     updateSpacePreferredLanguage,

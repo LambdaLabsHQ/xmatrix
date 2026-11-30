@@ -132,24 +132,7 @@ import type {
   PageSummary,
 } from "@xmatrix/protocol";
 
-export function insertMentionIntoDraft(
-  draft: string,
-  cursor: number,
-  mention: string
-): { value: string; cursor: number } {
-  const target = mention.trim().replace(/^[@＠]/, "");
-  if (!target) return { value: draft, cursor };
-
-  const boundedCursor = Math.min(Math.max(cursor, 0), draft.length);
-  const beforeCursor = draft.slice(0, boundedCursor);
-  const afterCursor = draft.slice(boundedCursor);
-  const prefix = beforeCursor && !/\s$/.test(beforeCursor) ? " " : "";
-  const insert = `${prefix}@${target} `;
-  return {
-    value: `${beforeCursor}${insert}${afterCursor}`,
-    cursor: beforeCursor.length + insert.length,
-  };
-}
+export { insertMentionIntoDraft } from "./composer-draft-algebra";
 
 export function localWorkspacesForDesktop(
   workspaces: SerializedWorkspace[],
