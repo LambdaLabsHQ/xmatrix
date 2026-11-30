@@ -1941,7 +1941,7 @@ fn a_refused_run_credential_is_refreshed_once_before_registering_again() {
     with_run_token_fixture(|| async {
         for final_code in [None, Some("agent_run_credential_invalid"), Some("agent_run_forbidden")] {
             let refresh = fresh_run_token_fixture().await;
-            let (listener, mut relay) = run_token_relay_fixture().await;
+            let (listener, relay) = run_token_relay_fixture().await;
             let (stop, stopped) = tokio::sync::oneshot::channel::<()>();
             let server = tokio::spawn(async move {
                 for (attempt, expected_token) in ["expired-token", "fresh-token"].into_iter().enumerate() {
@@ -1951,7 +1951,7 @@ fn a_refused_run_credential_is_refreshed_once_before_registering_again() {
                 }
             });
             let result = tokio::time::timeout(Duration::from_secs(5),
-                super::register_long_lived_relay(&mut relay, "fixture", true)).await
+                super::register_long_lived_relay(&relay, "fixture", true)).await
                 .expect("refusal cannot cause an unbounded retry");
             if let Some(code) = final_code {
                 assert_eq!(result.unwrap_err().operation_failure().unwrap().code, code);
@@ -2671,4 +2671,57 @@ async fn a_join_refused_on_a_live_relay_keeps_its_backoff_and_a_dead_relay_is_bo
         waited < LONG_LIVED_REGISTER_RETRY_MAX + std::time::Duration::from_millis(100),
         "{waited:?}"
     );
+}
+
+#[test]
+fn parallel_transport_milestone_records_startup_step_without_regressing_runtime_phase() {
+    let status_path = std::env::temp_dir().join(format!(
+        "xmatrix-parallel-status-{}.json",
+        uuid::Uuid::new_v4()
+    ));
+    super::write_daemon_run_status_marker_to_path(&status_path, "relay_registering", false, None);
+    super::write_daemon_run_status_marker_to_path(
+        &status_path,
+        "turn_running",
+        false,
+        Some("active turn"),
+    );
+    super::write_daemon_run_status_marker_to_path(
+        &status_path,
+        "relay_registered",
+        false,
+        Some("antigravity"),
+    );
+    let marker = super::read_daemon_run_status_marker(Some(&status_path)).unwrap();
+    let _ = std::fs::remove_file(&status_path);
+    assert_eq!(marker.phase, "turn_running");
+    assert_eq!(marker.detail.as_deref(), Some("active turn"));
+    assert!(
+        marker
+            .startup_steps
+            .iter()
+            .any(|step| step.phase == "relay_registered"),
+        "expected relay_registered in startup_steps: {:?}",
+        marker.startup_steps
+    );
+}
+
+#[test]
+fn parallel_launch_preserves_advanced_phase_and_detects_missing_identity() {
+    assert!(super::should_preserve_advanced_runtime_phase(
+        "turn_running",
+        "relay_registered"
+    ));
+    assert!(super::should_preserve_advanced_runtime_phase(
+        "acp_app_ready",
+        "channel_join_retrying"
+    ));
+    assert!(!super::should_preserve_advanced_runtime_phase(
+        "relay_registering",
+        "relay_registered"
+    ));
+    assert!(!super::should_preserve_advanced_runtime_phase(
+        "turn_running",
+        "turn_completed"
+    ));
 }

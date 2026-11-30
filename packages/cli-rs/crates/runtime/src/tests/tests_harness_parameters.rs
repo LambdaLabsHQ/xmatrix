@@ -154,7 +154,7 @@ async fn pending_parameter_reports_use_text_until_the_hub_supports_pending_facts
                 }
                 value
             });
-            let mut relay = AgentInstanceConnectionClient::new(url, "token".into(), "codex".into(), "codex".into(), None);
+            let relay = AgentInstanceConnectionClient::new(url, "token".into(), "codex".into(), "codex".into(), None);
             relay.register().await.unwrap();
             crate::harness_parameters::report_parameter_control(
                 &relay, "channel", "control", &crate::harness_parameters::command("/fast on").unwrap(),

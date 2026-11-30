@@ -1726,7 +1726,7 @@ async fn wait_for_saved_daemon_session_change(
 }
 
 async fn register_long_lived_relay(
-    relay: &mut agent_instance_connection::AgentInstanceConnectionClient,
+    relay: &agent_instance_connection::AgentInstanceConnectionClient,
     label: &str,
     refresh_daemon_auth: bool,
 ) -> error::Result<(protocol::SerializedAgent, Vec<protocol::SerializedAgent>)> {

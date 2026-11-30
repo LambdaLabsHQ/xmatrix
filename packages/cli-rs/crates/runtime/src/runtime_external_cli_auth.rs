@@ -230,46 +230,79 @@ async fn cmd_external_inner(
             .await;
         }
     };
-    let register = async {
-        let registered = register_long_lived_relay(&mut relay, "agent", true).await?;
-        write_current_run_status("relay_registered", false, Some(&registered.0.name));
-        runtime_turn_timing::set_reporter(relay.turn_timing_reporter());
-        eprintln!(
-            "{} Registered as {} ({})",
-            "✓".green().bold(),
-            registered.0.name,
-            registered.0.id.dimmed()
-        );
-        Ok::<_, CliError>(registered)
-    };
-    let (agent, _initial_agents) =
-        runtime_channel_history_bootstrap::register_while_priming(register, prime_history).await?;
     let _sleep_guard = MacosSleepGuard::acquire("xMatrix agent");
     let event_rx = relay.event_rx.take().unwrap();
+    let relay = Arc::new(relay);
+    let parallel_launch = auto_join_channel_id.as_deref().and_then(|_| {
+        let provisional =
+            provisional_agent_for_parallel_launch(&agent_name, &agent_type, &metadata)?;
+        let backend = select_external_backend(&provisional, tool, cmd, cmd_args);
+        (backend != ExternalBackend::Headless).then_some((provisional, backend))
+    });
 
-    if let Some(channel_id) = auto_join_channel_id {
-        join_long_lived_initial_channel(&relay, channel_id.clone(), history_limit).await?;
-        runtime_channel_history_bootstrap::follow_bootstrap_co_write(&relay, &channel_id);
-    }
-    // Registered with the Hub and in the channel: this wrapper is serving. A
-    // live-update handoff waits for this stamp before retiring the wrapper
-    // being replaced, so a replacement that dies on the way here leaves the
-    // working wrapper in place instead of muting the run.
-    mark_daemon_run_wrapper_ready();
+    let mut parallel_register_handle = None;
+    let parallel_register_error: Arc<std::sync::Mutex<Option<CliError>>> =
+        Arc::new(std::sync::Mutex::new(None));
 
-    let backend = if use_codex_app_backend(tool) {
-        ExternalBackend::CodexApp
-    } else if use_grok_app_backend(tool) {
-        ExternalBackend::GrokAcp
-    } else if use_acp_backend() {
-        // Generic ACP backend (e.g. Kimi Code via `kimi acp`), driven by
-        // XMATRIX_AGENT_BACKEND=acp / *-acp. PTY remains the last-resort
-        // fallback for tools without an ACP or app-server adapter.
-        ExternalBackend::Acp
-    } else if use_claude_print_backend(&agent, tool, cmd, cmd_args) {
-        ExternalBackend::ClaudePrint
+    let (agent, backend) = if let Some((provisional, backend)) = parallel_launch {
+        relay.prebind_trace_session(&provisional);
+        runtime_turn_timing::set_reporter(relay.turn_timing_reporter());
+        let (history_done_tx, history_done_rx) = if history_primed_inline {
+            (None, None)
+        } else {
+            let (tx, rx) = tokio::sync::oneshot::channel();
+            (Some(tx), Some(rx))
+        };
+        let bg_relay = relay.clone();
+        let bg_channel_id = auto_join_channel_id.clone();
+        let bg_error = parallel_register_error.clone();
+        parallel_register_handle = Some(config::spawn_profile_task(async move {
+            if let Err(err) = complete_relay_registration_and_join(
+                &bg_relay,
+                bg_channel_id.as_deref(),
+                history_limit,
+                history_done_rx,
+            )
+            .await
+            {
+                let reason = err.to_string();
+                if let Ok(mut slot) = bg_error.lock() {
+                    *slot = Some(err);
+                }
+                let _ = bg_relay.local_event_sender().send(
+                    agent_instance_connection::AgentInstanceConnectionEvent::Server(
+                        protocol::AgentInstanceServerMessage::ShutdownRequested {
+                            reason: Some(reason),
+                        },
+                    ),
+                );
+            }
+        }));
+        if let Some(tx) = history_done_tx {
+            prime_history.await;
+            let _ = tx.send(());
+        }
+        (provisional, backend)
     } else {
-        ExternalBackend::Headless
+        let register = async {
+            let registered = register_long_lived_relay(&relay, "agent", true).await?;
+            record_relay_registered(&relay, &registered.0);
+            Ok::<_, CliError>(registered)
+        };
+        let (agent, _initial_agents) =
+            runtime_channel_history_bootstrap::register_while_priming(register, prime_history)
+                .await?;
+        if let Some(channel_id) = auto_join_channel_id.as_deref() {
+            join_long_lived_initial_channel(&relay, channel_id.to_string(), history_limit).await?;
+            runtime_channel_history_bootstrap::follow_bootstrap_co_write(&relay, channel_id);
+        }
+        // Registered with the Hub and in the channel: this wrapper is serving. A
+        // live-update handoff waits for this stamp before retiring the wrapper
+        // being replaced, so a replacement that dies on the way here leaves the
+        // working wrapper in place instead of muting the run.
+        mark_daemon_run_wrapper_ready();
+        let backend = select_external_backend(&agent, tool, cmd, cmd_args);
+        (agent, backend)
     };
     if backend == ExternalBackend::Headless
         && read_initial_spawn_context_from_env()
@@ -290,7 +323,6 @@ async fn cmd_external_inner(
             PresencePatch::default().parameters(Vec::new()),
         );
     }
-    let relay = Arc::new(relay);
     let token_refresh_handle = spawn_daemon_auth_token_refresh(relay.clone(), backend.label());
     let run = ExternalRun {
         tool,
@@ -310,7 +342,107 @@ async fn cmd_external_inner(
         ExternalBackend::Headless => run_headless_external(run).await,
     };
     token_refresh_handle.abort();
+    if let Some(handle) = parallel_register_handle {
+        handle.abort();
+    }
+    if let Some(err) = parallel_register_error
+        .lock()
+        .ok()
+        .and_then(|mut slot| slot.take())
+    {
+        return Err(err);
+    }
     result
+}
+
+fn record_relay_registered(
+    relay: &agent_instance_connection::AgentInstanceConnectionClient,
+    agent: &protocol::SerializedAgent,
+) {
+    write_current_run_status("relay_registered", false, Some(&agent.name));
+    runtime_turn_timing::set_reporter(relay.turn_timing_reporter());
+    eprintln!(
+        "{} Registered as {} ({})",
+        "✓".green().bold(),
+        agent.name,
+        agent.id.dimmed()
+    );
+}
+
+async fn complete_relay_registration_and_join(
+    relay: &agent_instance_connection::AgentInstanceConnectionClient,
+    auto_join_channel_id: Option<&str>,
+    history_limit: u32,
+    wait_for_history: Option<tokio::sync::oneshot::Receiver<()>>,
+) -> error::Result<()> {
+    let (agent, _initial_agents) = register_long_lived_relay(relay, "agent", true).await?;
+    record_relay_registered(relay, &agent);
+    if let Some(done_rx) = wait_for_history {
+        let _ = done_rx.await;
+    }
+    if let Some(channel_id) = auto_join_channel_id {
+        join_long_lived_initial_channel(relay, channel_id.to_string(), history_limit).await?;
+        runtime_channel_history_bootstrap::follow_bootstrap_co_write(relay, channel_id);
+    }
+    mark_daemon_run_wrapper_ready();
+    Ok(())
+}
+
+fn select_external_backend(
+    agent: &protocol::SerializedAgent,
+    tool: &str,
+    cmd: &str,
+    cmd_args: &[String],
+) -> ExternalBackend {
+    if use_codex_app_backend(tool) {
+        ExternalBackend::CodexApp
+    } else if use_grok_app_backend(tool) {
+        ExternalBackend::GrokAcp
+    } else if use_acp_backend() {
+        // Generic ACP backend (e.g. Kimi Code via `kimi acp`), driven by
+        // XMATRIX_AGENT_BACKEND=acp / *-acp. PTY remains the last-resort
+        // fallback for tools without an ACP or app-server adapter.
+        ExternalBackend::Acp
+    } else if use_claude_print_backend(agent, tool, cmd, cmd_args) {
+        ExternalBackend::ClaudePrint
+    } else {
+        ExternalBackend::Headless
+    }
+}
+
+/// Build the `SerializedAgent` fields a fresh daemon-launched Run already has
+/// in its environment so the first turn can start immediately while relay
+/// registration and channel join finish in parallel.
+fn provisional_agent_for_parallel_launch(
+    agent_name: &str,
+    agent_type: &str,
+    metadata: &serde_json::Value,
+) -> Option<protocol::SerializedAgent> {
+    if env_flag("XMATRIX_RESUME_REQUESTED") || non_empty_env("XMATRIX_INITIAL_MESSAGE").is_none() {
+        return None;
+    }
+    let id = non_empty_env("XMATRIX_AGENT_IDENTITY_ID_OVERRIDE")
+        .or_else(|| non_empty_env("XMATRIX_AGENT_ID"))?;
+    let instance_id = non_empty_env("XMATRIX_AGENT_INSTANCE_ID")?;
+    let user_id = non_empty_env("XMATRIX_OWNER_USER_ID")?;
+    Some(protocol::SerializedAgent {
+        id,
+        instance_id: Some(instance_id),
+        user_id,
+        name: agent_name.to_string(),
+        agent_type: agent_type.to_string(),
+        lifetime: Some("ephemeral".to_string()),
+        email: String::new(),
+        metadata: metadata.clone(),
+        connected_at: String::new(),
+        last_seen_at: String::new(),
+        status: "busy".to_string(),
+        avatar_url: None,
+        runtime_state: None,
+        model: None,
+        usage: None,
+        instances: None,
+    })
 }
 
 /// The backend an external runtime is served by, chosen once per launch.

@@ -121,7 +121,7 @@ async fn attachment_test_listener() -> (tokio::net::TcpListener, std::net::Socke
 async fn registered_test_client(
     address: std::net::SocketAddr,
 ) -> AgentInstanceConnectionClient {
-    let mut client = AgentInstanceConnectionClient::new(
+    let client = AgentInstanceConnectionClient::new(
         format!("ws://{address}/ws/agent-instances"),
         "token".into(),
         "builder".into(),
@@ -1696,7 +1696,7 @@ mod operation_failure_tests {
             let (_socket, _body) = accept_connect_frame(listener).await;
             let _ = stopped.await;
         });
-        let mut client = connect_test_client(address);
+        let client = connect_test_client(address);
         let error = client.register().await.unwrap_err();
         let failure = error
             .operation_failure()
@@ -1735,6 +1735,24 @@ mod operation_failure_tests {
         ));
     }
 
+    async fn send_agent_connected(
+        socket: &mut TestWsServer,
+        hub_capabilities: &[&str],
+    ) -> serde_json::Value {
+        let agent = test_serialized_agent();
+        send_json_frame(
+            socket,
+            serde_json::json!({
+                "type": "agent_instance_connected",
+                "agent": agent,
+                "peers": [],
+                "hubCapabilities": hub_capabilities
+            }),
+        )
+        .await;
+        agent
+    }
+
     #[tokio::test]
     async fn inline_join_channel_resolves_in_single_round_trip_when_hub_advertises_capability() {
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
@@ -1750,17 +1768,8 @@ mod operation_failure_tests {
                 .expect("inline joinChannel requestId")
                 .to_string();
 
-            let agent = test_serialized_agent();
-            send_json_frame(
-                &mut socket,
-                serde_json::json!({
-                    "type": "agent_instance_connected",
-                    "agent": agent,
-                    "peers": [],
-                    "hubCapabilities": [AGENT_CONNECT_JOIN_CHANNEL_CAPABILITY]
-                }),
-            )
-            .await;
+            let agent =
+                send_agent_connected(&mut socket, &[AGENT_CONNECT_JOIN_CHANNEL_CAPABILITY]).await;
             send_json_frame(
                 &mut socket,
                 serde_json::json!({
@@ -1802,17 +1811,7 @@ mod operation_failure_tests {
         let address = listener.local_addr().unwrap();
         let server = tokio::spawn(async move {
             let (mut socket, _body) = accept_connect_frame(listener).await;
-            let agent = test_serialized_agent();
-            send_json_frame(
-                &mut socket,
-                serde_json::json!({
-                    "type": "agent_instance_connected",
-                    "agent": agent,
-                    "peers": [],
-                    "hubCapabilities": []
-                }),
-            )
-            .await;
+            let agent = send_agent_connected(&mut socket, &[]).await;
 
             let join_text = socket.next().await.unwrap().unwrap().into_text().unwrap();
             let join_body: serde_json::Value = serde_json::from_str(&join_text).unwrap();
@@ -1837,6 +1836,54 @@ mod operation_failure_tests {
             .join_channel("channel-legacy-1".into(), 0)
             .await
             .expect("fallback join_channel");
+        client.disconnect();
+        server.await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn prebound_trace_and_presence_survive_parallel_arc_register() {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let address = listener.local_addr().unwrap();
+        let (seen_tx, seen_rx) = tokio::sync::oneshot::channel::<()>();
+        let server = tokio::spawn(async move {
+            let (mut socket, _body) = accept_connect_frame(listener).await;
+            let _agent = send_agent_connected(&mut socket, &[]).await;
+            let first_after_connect = socket.next().await.unwrap().unwrap().into_text().unwrap();
+            let presence: serde_json::Value = serde_json::from_str(&first_after_connect).unwrap();
+            assert_eq!(presence["type"], "presence_update");
+            assert_eq!(presence["status"], "busy");
+            let _ = seen_tx.send(());
+        });
+
+        let client = std::sync::Arc::new(connect_test_client(address));
+        let provisional: crate::protocol::SerializedAgent =
+            serde_json::from_value(test_serialized_agent()).unwrap();
+        client.prebind_trace_session(&provisional);
+        let _ = client.send_message(AgentInstanceClientMessage::EventPublish {
+            request_id: None,
+            channel_id: "channel-parallel-1".into(),
+            event_type: "llm_trace".into(),
+            payload: serde_json::json!({ "type": "turn_started", "source": "acp" }),
+            event_id: Some("evt-pre-register".into()),
+            timestamp: Some("2026-11-30T00:00:00Z".into()),
+        });
+        let busy_presence: AgentInstanceClientMessage = serde_json::from_value(serde_json::json!({
+            "type": "presence_update",
+            "status": "busy",
+            "activity": "thinking"
+        }))
+        .unwrap();
+        let _ = client.send_message(busy_presence);
+
+        let (registered, _) = client.register().await.expect("register via Arc");
+        assert_eq!(registered.instance_id, provisional.instance_id);
+        let retained = client.trace_store.lock().unwrap().retained_event_count();
+        assert_eq!(retained, 1, "prebound trace must survive registration");
+
+        tokio::time::timeout(std::time::Duration::from_secs(5), seen_rx)
+            .await
+            .expect("buffered presence must flush upon connect")
+            .unwrap();
         client.disconnect();
         server.await.unwrap();
     }
