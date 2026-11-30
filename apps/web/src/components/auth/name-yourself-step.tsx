@@ -1,6 +1,7 @@
 "use client";
 
 import { useState, type FormEvent } from "react";
+import { useMutation } from "@tanstack/react-query";
 import {
   HUMAN_DISPLAY_NAME_MAX_LENGTH,
   HUMAN_HANDLE_MAX_LENGTH,
@@ -29,30 +30,29 @@ export function NameYourselfStep({ token, email, onNamed }: {
 }) {
   const [name, setName] = useState(() => nameFromEmail(email));
   const [typedHandle, setTypedHandle] = useState<string | null>(null);
-  const [saving, setSaving] = useState(false);
-  const [error, setError] = useState("");
+  // Saving the name is one request. Once it is through this step is on its way out, so it stays held; a
+  // failure gives the form back, and writing on puts the failure away.
+  const saved = useMutation({
+    mutationFn: (profile: HumanProfileEdit) => xmatrixApiRequest({
+      url: WEB_PROXY_ROUTES.me_profile,
+      method: "PATCH",
+      token,
+      rawBody: JSON.stringify(profile),
+      headers: { "content-type": "application/json" },
+    }),
+    onSuccess: () => onNamed(),
+  });
+  const saving = saved.isPending || saved.isSuccess;
+  const error = !saved.error ? ""
+    : saved.error instanceof XMatrixApiError && saved.error.code
+      ? humanProfileErrorMessage(saved.error.code)
+      : userErrorMessage(saved.error, "Couldn't update your profile") ?? "";
   const { logout } = useAuth();
   const handle = typedHandle ?? suggestHumanHandle(name) ?? "";
 
-  async function save(event: FormEvent) {
+  function save(event: FormEvent) {
     event.preventDefault();
-    setSaving(true);
-    setError("");
-    try {
-      await xmatrixApiRequest({
-        url: WEB_PROXY_ROUTES.me_profile,
-        method: "PATCH",
-        token,
-        rawBody: JSON.stringify({ displayName: name.trim(), handle } satisfies HumanProfileEdit),
-        headers: { "content-type": "application/json" },
-      });
-      onNamed();
-    } catch (failure) {
-      setError(failure instanceof XMatrixApiError && failure.code
-        ? humanProfileErrorMessage(failure.code)
-        : userErrorMessage(failure, "Couldn't update your profile") ?? "");
-      setSaving(false);
-    }
+    saved.mutate({ displayName: name.trim(), handle });
   }
 
   return (
@@ -71,7 +71,7 @@ export function NameYourselfStep({ token, email, onNamed }: {
             onFocus={(event) => event.target.select()}
             maxLength={HUMAN_DISPLAY_NAME_MAX_LENGTH}
             value={name}
-            onChange={(event) => { setName(event.target.value); setError(""); }}
+            onChange={(event) => { setName(event.target.value); saved.reset(); }}
             className="auth-input"
           />
         </label>
@@ -84,7 +84,7 @@ export function NameYourselfStep({ token, email, onNamed }: {
             required
             maxLength={HUMAN_HANDLE_MAX_LENGTH}
             value={handle}
-            onChange={(event) => { setTypedHandle(canonicalHumanHandle(event.target.value)); setError(""); }}
+            onChange={(event) => { setTypedHandle(canonicalHumanHandle(event.target.value)); saved.reset(); }}
             className="auth-input"
           />
         </label>

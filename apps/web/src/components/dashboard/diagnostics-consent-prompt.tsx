@@ -1,6 +1,7 @@
 "use client";
 
 import { useEffect, useState, useSyncExternalStore } from "react";
+import { useMutation } from "@tanstack/react-query";
 import { HUB_ROUTES, WEB_PROXY_ROUTES, type DiagnosticsChoice } from "@xmatrix/protocol";
 import { X } from "lucide-react";
 
@@ -74,7 +75,16 @@ export function DiagnosticsConsentPrompt({
   useSyncExternalStore(subscribeDiagnosticsPreference, diagnosticsPreferenceVersion, () => 0);
   const { prompt } = currentDiagnosticsDecision();
   const [ticked, setTicked] = useState(false);
-  const [saving, setSaving] = useState(false);
+  // Saving the choice is one request. Once it is through the prompt is on its way out, so it stays held; a
+  // failure gives the button back.
+  const choice = useMutation({
+    mutationFn: async (optedIn: boolean) => {
+      // Only a ticked box is consent; leaving it unticked records nothing.
+      if (optedIn) await recordChoice("opted-in");
+      dismissDiagnosticsPrompt("opt-in");
+    },
+  });
+  const saving = choice.isPending || choice.isSuccess;
   if (prompt === "none" || diagnosticsPromptDismissed(prompt)) return null;
 
   const barClass = cn(
@@ -111,16 +121,7 @@ export function DiagnosticsConsentPrompt({
     );
   }
 
-  async function save() {
-    setSaving(true);
-    try {
-      // Only a ticked box is consent; leaving it unticked records nothing.
-      if (ticked) await recordChoice("opted-in");
-      dismissDiagnosticsPrompt("opt-in");
-    } catch {
-      setSaving(false);
-    }
-  }
+  const save = () => choice.mutate(ticked);
 
   return (
     <div className={barClass} data-testid="diagnostics-opt-in">
