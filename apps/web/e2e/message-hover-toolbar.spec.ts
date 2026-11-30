@@ -68,6 +68,7 @@ test("the bar rides the row's top edge on paper and leaves its first line readab
   expect(cardBox!.y + cardBox!.height).toBeLessThanOrEqual(textBox!.y + 5);
 
   // Edit and Recall are only for one's own messages.
+  await expect(card.getByRole("button", { name: "Edit message" })).toHaveCount(0);
   await expect(card.getByRole("button", { name: "More actions" })).toHaveCount(0);
   await page.screenshot({ path: test.info().outputPath("message-hover-toolbar.png"), clip: {
     x: rowBox!.x, y: rowBox!.y - 40, width: rowBox!.width, height: rowBox!.height + 40,
@@ -112,16 +113,43 @@ test("a common reaction is one click, and R replies to the message under the poi
   await expect(page.getByTestId("composer-reply")).toContainText("Daniel");
 });
 
-test("one's own message keeps Edit and Recall behind More actions", async ({ page }) => {
+test("one's own message puts Edit on the bar and keeps Recall behind More actions", async ({ page }) => {
   const { continuation: row } = await open(page, OWN);
   await row.hover();
   const card = row.getByRole("toolbar", { name: "Message actions" });
-  await expect(card.getByRole("button", { name: /Edit|Recall/ })).toHaveCount(0);
+  await expect(card.getByRole("button", { name: "Edit message" })).toBeVisible();
+  await expect(card.getByRole("button", { name: /Recall/ })).toHaveCount(0);
   await card.getByRole("button", { name: "More actions" }).click();
   const menu = row.getByRole("menu", { name: "More message actions" });
-  await expect(menu.getByRole("menuitem", { name: /Edit/ })).toBeVisible();
   await expect(menu.getByRole("menuitem", { name: /Recall/ })).toBeVisible();
-  await menu.getByRole("menuitem", { name: /Edit/ }).click();
+  await expect(menu.getByRole("menuitem", { name: /Edit/ })).toHaveCount(0);
+  await card.getByRole("button", { name: "Edit message" }).click();
   await expect(menu).toBeHidden();
   await expect(row.locator("textarea")).toBeVisible();
+});
+
+test("narrow desktop split window still shows the hover bar and Edit button", async ({ page }) => {
+  await page.setViewportSize({ width: 600, height: 900 });
+  const { continuation: row } = await open(page, OWN);
+  await row.hover();
+  const bar = row.locator(".app-message-hover-toolbar");
+  await expect(bar).toBeVisible();
+  await expect(bar).toHaveCSS("opacity", "1");
+  await bar.getByRole("button", { name: "Edit message" }).click();
+  await expect(row.locator("textarea")).toBeVisible();
+});
+
+test.describe("wide touch tablet", () => {
+  test.use({ viewport: { width: 1024, height: 768 }, hasTouch: true, isMobile: true });
+
+  test("tapping one's own message opens inline actions with Edit and Recall", async ({ page }) => {
+    const { continuation: row } = await open(page, OWN);
+    await row.locator(".rich-message").tap();
+    const actions = row.getByRole("toolbar", { name: "Message actions" });
+    await expect(actions).toBeVisible();
+    await expect(actions.getByRole("button", { name: "Edit", exact: true })).toBeVisible();
+    await expect(actions.getByRole("button", { name: "Recall", exact: true })).toBeVisible();
+    await actions.getByRole("button", { name: "Edit", exact: true }).tap();
+    await expect(row.locator("textarea")).toBeVisible();
+  });
 });

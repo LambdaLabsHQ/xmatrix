@@ -2417,12 +2417,14 @@ export const MessageRow = memo(function MessageRow({
     onOpenThread(message);
   }
 
-  /* A phone has no hover, so a tap on the message opens its actions as a row
-     under it, and a second tap closes them. Taps that already mean something
-     (links, buttons, mention chips, attachments) keep their meaning, and a
-     finished text selection is left alone so long-press still selects text. */
+  /* Touch devices have no hover (phones and tablets alike), so a tap on the
+     message opens its actions as a row under it, and a second tap closes them.
+     Taps that already mean something (links, buttons, mention chips,
+     attachments) keep their meaning, and a finished text selection is left
+     alone so long-press still selects text. */
   function handleRowClick(event: ReactMouseEvent<HTMLDivElement>) {
-    if (compactLayout || recalled || isOutboundPending || editing || window.innerWidth >= 768) return;
+    const hasHover = typeof window.matchMedia === "function" && window.matchMedia("(hover: hover)").matches;
+    if (compactLayout || recalled || isOutboundPending || editing || hasHover) return;
     if (isMessageActionBypassTarget(event.target)) return;
     if (event.target instanceof Element && event.target.closest("[data-mobile-inline-actions='true'], summary, label, img, video")) return;
     if (window.getSelection()?.isCollapsed === false) return;
@@ -2945,7 +2947,7 @@ export const MessageRow = memo(function MessageRow({
         // run apart from the last; every row closes alike, so the lines of a
         // run sit at one even pitch.
         message.continuation ? "py-0.5" : MESSAGE_ROW_HEADED_CLASS_NAME,
-        "md:hover:bg-foreground/[0.035]",
+        "[@media(hover:hover)]:hover:bg-foreground/[0.035]",
         actionsOpen && "bg-muted"
       )}
     >
@@ -2957,7 +2959,7 @@ export const MessageRow = memo(function MessageRow({
           onReact={(emoji) => onReact(message, emoji)}
           onEdit={canEditMessage ? requestEdit : undefined}
           onRecall={canEditMessage ? requestRecall : undefined}
-          compactLayout={compactLayout}
+          compactLayout={compactLayout || foldsDiscussionHead}
         />
       )}
       {!compactLayout && (message.continuation ? (
@@ -3217,7 +3219,7 @@ export const MessageRow = memo(function MessageRow({
         {!recalled && !isOutboundPending && actionsOpen && (
           <MobileInlineActions
             label="Message actions"
-            className="md:hidden"
+            className="[@media(hover:hover)]:hidden"
             actions={[
               { key: "reply", icon: Reply, label: "Reply", onSelect: requestReply },
               {
