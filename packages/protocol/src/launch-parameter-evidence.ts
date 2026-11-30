@@ -16,8 +16,12 @@ export interface LaunchPlacementCandidate {
   fit: number; headroom?: number; quotaPace?: number; frontier: boolean; utility: number;
   network?: MachineNetworkObservation;
   networkQuality?: number;
-  /** The harness's measured median time to its first reply, and the fastest
-   * offered harness's median over it (0..1). Absent without enough launches. */
+  /** Its machine's measured median time to start this harness, and the
+   * fastest machine offering the harness over it (0..1). Absent without enough launches. */
+  startupLatencyMs?: number;
+  startupQuality?: number;
+  /** Decisions made before startup was weighed compared harnesses instead, on
+   * the median time to a first reply. Read from those records only. */
   responseLatencyMs?: number;
   responseQuality?: number;
   /** Whether the Space had described the harness when its fit was read; false
@@ -129,6 +133,8 @@ function parsePlacement(value: unknown, evaluatedAt: number): LaunchParameterEvi
         at.length > 40 || !Number.isFinite(Date.parse(at)))) ||
       item.network !== undefined && (!network || !unit(item.networkQuality, 0, 1)) ||
       item.networkQuality !== undefined && !unit(item.networkQuality, 0, 1) ||
+      (item.startupLatencyMs !== undefined || item.startupQuality !== undefined) &&
+        (!unit(item.startupLatencyMs, 0, 86_400_000) || !unit(item.startupQuality, 0, 1)) ||
       (item.responseLatencyMs !== undefined || item.responseQuality !== undefined) &&
         (!unit(item.responseLatencyMs, 0, 86_400_000) || !unit(item.responseQuality, 0, 1))) return null;
     ranking.push({ harness: item.harness, machineId: item.machineId,
@@ -141,6 +147,8 @@ function parsePlacement(value: unknown, evaluatedAt: number): LaunchParameterEvi
       ...(item.machineUnansweredAt !== undefined ? { machineUnansweredAt: item.machineUnansweredAt as string } : {}),
       ...(network ? { network } : {}),
       ...(item.networkQuality !== undefined ? { networkQuality: item.networkQuality as number } : {}),
+      ...(item.startupLatencyMs !== undefined ? { startupLatencyMs: item.startupLatencyMs as number,
+        startupQuality: item.startupQuality as number } : {}),
       ...(item.responseLatencyMs !== undefined ? { responseLatencyMs: item.responseLatencyMs as number,
         responseQuality: item.responseQuality as number } : {}) });
   }

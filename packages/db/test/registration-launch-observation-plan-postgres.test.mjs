@@ -257,7 +257,7 @@ integration("launch candidate observations stay bounded by partial indexes as hi
       async transaction(context, callback) {
         return db.transaction(context, (tx) => callback({
           async query(q) {
-            if (q.name === "registration_launch_model_catalog_v9" || q.name === "registration_launch_response_latency_v2") {
+            if (q.name === "registration_launch_model_catalog_v9" || q.name === "registration_launch_startup_latency_v1") {
               captured.set(q.name, { text: q.text, values: q.values });
             }
             return tx.query(q);
@@ -274,7 +274,7 @@ integration("launch candidate observations stay bounded by partial indexes as hi
     assert.ok(claudeA);
     assert.deepEqual(claudeA.modelCatalog?.map((m) => m.model), ["m1"]);
     assert.equal(claudeA.signedOut, undefined, "newer reply clears older turnSignedOutAt");
-    assert.equal(claudeA.responseLatencyMs, 5000);
+    assert.equal(claudeA.startupLatencyMs, 2000);
 
     const codexA = offered.find((c) => c.key.machineId === "machine-a" && c.key.harness === "codex");
     assert.ok(codexA?.startupFailedAt, "recent non-stopped startup failure is reported");
@@ -287,9 +287,9 @@ integration("launch candidate observations stay bounded by partial indexes as hi
     assert.ok(cursorB?.unansweredAt, "3 recent completed silent summons mark unansweredAt");
 
     const catalogQ = captured.get("registration_launch_model_catalog_v9");
-    const latencyQ = captured.get("registration_launch_response_latency_v2");
+    const latencyQ = captured.get("registration_launch_startup_latency_v1");
     assert.ok(catalogQ, "captured registration_launch_model_catalog_v9");
-    assert.ok(latencyQ, "captured registration_launch_response_latency_v2");
+    assert.ok(latencyQ, "captured registration_launch_startup_latency_v1");
 
     for (const generic of [false, true]) {
       const catPlan = await explainNodes(client, catalogQ.text, catalogQ.values, generic);
@@ -323,10 +323,10 @@ integration("launch candidate observations stay bounded by partial indexes as hi
       const latSeqScans = latPlan.nodes
         .filter((n) => n["Node Type"] === "Seq Scan")
         .map((n) => n["Relation Name"]);
-      assert.deepEqual(latSeqScans, [], `latency_v2 generic=${generic} must not Seq Scan agent_launches`);
+      assert.deepEqual(latSeqScans, [], `startup_latency_v1 generic=${generic} must not Seq Scan agent_launches`);
       const latIndexes = new Set(latPlan.nodes.map((n) => n["Index Name"]).filter(Boolean));
-      assert.equal(latIndexes.has("agent_launches_response_latency_idx"), true,
-        `latency_v2 generic=${generic} must use agent_launches_response_latency_idx`);
+      assert.equal(latIndexes.has("agent_launches_machine_startup_latency_idx"), true,
+        `startup_latency_v1 generic=${generic} must use agent_launches_machine_startup_latency_idx`);
     }
   } finally {
     await isolated.close();
