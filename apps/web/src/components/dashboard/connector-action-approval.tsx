@@ -1,8 +1,7 @@
 "use client";
 
 import { AnimatedIcon } from "@/components/ui/animated-icon";
-import { useState } from "react";
-import { useQuery, useQueryClient } from "@tanstack/react-query";
+import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { Check, Loader2, Send, X } from "lucide-react";
 import { APP_CONNECTOR_PROVIDER_MANIFESTS, WEB_PROXY_ROUTES } from "@xmatrix/protocol";
 import { actionClass } from "@/components/ui/action-tone";
@@ -50,21 +49,18 @@ export function ConnectorActionApproval({ request, token, userId, onHandleInSide
   onHandleInSidePanel?: () => void;
 }) {
   const queryClient = useQueryClient();
-  const [busy, setBusy] = useState(false);
-  const [error, setError] = useState<string | null>(null);
-  const [settled, setSettled] = useState<string | null>(null);
-  async function decide(decision: "allow" | "disallow") {
-    setBusy(true); setError(null);
-    try {
-      const result = await xmatrixApiRequest<{ request: { status: string } }>({
-        url: WEB_PROXY_ROUTES.channel_connector_action_request(request.channelId, request.requestId),
-        token: token!, method: "POST", body: { decision },
-      });
-      setSettled(result.request.status);
-      void queryClient.invalidateQueries({ queryKey: queryKey(userId, request.channelId) });
-    } catch (failure) { setError(userErrorMessage(failure, "Couldn't record your decision")); }
-    finally { setBusy(false); }
-  }
+  // The decision is one request: whether it is on its way, how it failed and what it settled as are read from it.
+  const decision = useMutation({
+    mutationFn: (answer: "allow" | "disallow") => xmatrixApiRequest<{ request: { status: string } }>({
+      url: WEB_PROXY_ROUTES.channel_connector_action_request(request.channelId, request.requestId),
+      token: token!, method: "POST", body: { decision: answer },
+    }),
+    onSuccess: () => void queryClient.invalidateQueries({ queryKey: queryKey(userId, request.channelId) }),
+  });
+  const busy = decision.isPending;
+  const error = decision.error ? userErrorMessage(decision.error, "Couldn't record your decision") : null;
+  const settled = decision.data?.request.status ?? null;
+  const decide = decision.mutate;
   const app = APP_CONNECTOR_PROVIDER_MANIFESTS.find(manifest => manifest.id === request.providerId);
   let calendar: CalendarEventDraft | null = null;
   let previewError: string | null = app ? null : `This web version does not know the app ${request.providerId}; reload to update it`;

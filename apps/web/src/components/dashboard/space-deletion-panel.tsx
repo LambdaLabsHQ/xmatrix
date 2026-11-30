@@ -2,7 +2,7 @@
 
 import { AnimatedIcon } from "@/components/ui/animated-icon";
 import { useState } from "react";
-import { useQuery, useQueryClient } from "@tanstack/react-query";
+import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { Loader2, RotateCcw, Trash2 } from "lucide-react";
 import { WEB_PROXY_ROUTES } from "@xmatrix/protocol";
 
@@ -46,27 +46,26 @@ export function SpaceDangerZone({
   const queryClient = useQueryClient();
   const [open, setOpen] = useState(false);
   const [confirmation, setConfirmation] = useState("");
-  const [busy, setBusy] = useState(false);
-  const [error, setError] = useState<string | null>(null);
   const confirmed = confirmation.trim() === space.name;
-
-  async function submit() {
-    if (!confirmed || busy) return;
-    setBusy(true);
-    setError(null);
-    try {
+  // Deleting is one request. Once it is through the Space is on its way out, so the form stays held; only a
+  // failure gives it back.
+  const deletion = useMutation({
+    mutationFn: async () => {
       await onDeleteSpace(space.id);
       await queryClient.invalidateQueries({ queryKey: spaceDeletionsQueryKey(userId) });
-    } catch (err) {
-      setError(userErrorMessage(err, "Couldn't delete the Space"));
-      setBusy(false);
-    }
+    },
+  });
+  const busy = deletion.isPending || deletion.isSuccess;
+  const error = deletion.error ? userErrorMessage(deletion.error, "Couldn't delete the Space") : null;
+
+  function submit() {
+    if (confirmed && !busy) deletion.mutate();
   }
 
   function close() {
     setOpen(false);
     setConfirmation("");
-    setError(null);
+    deletion.reset();
   }
 
   // The last section of the paper, a settings row like its neighbours; red appears only on the
