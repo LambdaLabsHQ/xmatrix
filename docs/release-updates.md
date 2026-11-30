@@ -1,5 +1,9 @@
 # Release Updates
 
+## Unreleased: eight more actions read their progress from the request itself
+
+The page setting toggle and delete dialog, the Overview's request, waiting and problem rows, the channel transfer queue, the GitHub account list and the machine setup approval each kept a hand-advanced flag and error beside the request they described. Each now reads pending, failure and result from a `useMutation` (fourth batch). No behaviour change is intended. Web only; no schema migration. Recovery is a CI-validated beta reverting this change.
+
 ## Unreleased: nine more actions read their progress from the request itself
 
 The harness description editor, the support handoff card and dialog, the Space-to-pages review, the diagnostics prompt, the name-yourself step, the Space join page, the Norn request card and the GitHub connector settings each kept a hand-advanced flag and error beside the request they described. Each now reads pending, failure and result from a `useMutation` (third batch). No behaviour change is intended. Web only; no schema migration. Recovery is a CI-validated beta reverting this change.

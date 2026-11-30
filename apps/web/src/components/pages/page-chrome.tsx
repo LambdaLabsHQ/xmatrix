@@ -1,6 +1,7 @@
 "use client";
 
 import { useEffect, useLayoutEffect, useRef, useState, type CSSProperties, type ReactNode } from "react";
+import { useMutation } from "@tanstack/react-query";
 import { createPortal } from "react-dom";
 import type { ClientDefectAction, FaceOf } from "@xmatrix/protocol";
 import type { PageDocBlock } from "@xmatrix/protocol/page-document";
@@ -184,14 +185,11 @@ function ShareSwitch({ label, checked, disabled, failure, onChange }: {
   /** What the reader is told when the change does not go through. */
   failure: ClientDefectAction; onChange: () => Promise<void>;
 }) {
-  const [busy, setBusy] = useState(false);
-  const [error, setError] = useState<string | null>(null);
-  const change = () => {
-    setBusy(true);
-    setError(null);
-    onChange().catch((cause: unknown) => setError(userErrorMessage(cause, failure)))
-      .finally(() => setBusy(false));
-  };
+  // The change is one request: whether it is on its way and how it failed are read from it.
+  const changing = useMutation({ mutationFn: () => onChange() });
+  const busy = changing.isPending;
+  const error = changing.error ? userErrorMessage(changing.error, failure) : null;
+  const change = () => changing.mutate();
   return (
     <span className="flex shrink-0 flex-col items-end">
       <Switch label={label} checked={checked} disabled={disabled || busy} onChange={change} />
@@ -416,16 +414,14 @@ export function ConversationList({ conversations, blocks, onOpen, focusBlockId =
 export function DeletePageDialog({ open, title, hasChildren, onClose, onDelete }: {
   open: boolean; title: string; hasChildren: boolean; onClose: () => void; onDelete: () => Promise<void>;
 }) {
-  const [busy, setBusy] = useState(false);
-  const [error, setError] = useState<string | null>(null);
-  useEffect(() => { if (open) setError(null); }, [open]);
-  const remove = async () => {
-    setBusy(true);
-    setError(null);
-    try { await onDelete(); }
-    catch (cause) { setError(userErrorMessage(cause, "Couldn't delete this page")); }
-    finally { setBusy(false); }
-  };
+  // Deleting is one request: whether it is on its way and how it failed are read from it. Opening the dialog
+  // again starts without the last failure.
+  const removal = useMutation({ mutationFn: () => onDelete() });
+  const { reset: forgetFailure } = removal;
+  const busy = removal.isPending;
+  const error = removal.error ? userErrorMessage(removal.error, "Couldn't delete this page") : null;
+  useEffect(() => { if (open) forgetFailure(); }, [forgetFailure, open]);
+  const remove = () => removal.mutate();
   return (
     <CenteredDialogShell open={open} busy={busy} labelledBy="page-delete-title" onCancel={onClose}
       panelClassName="max-w-md">

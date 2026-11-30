@@ -1,7 +1,7 @@
 "use client";
 
 import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
-import { keepPreviousData, useQuery, useQueryClient } from "@tanstack/react-query";
+import { keepPreviousData, useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { WEB_PROXY_ROUTES, type ChannelSnapshot, type PageLinkAnchor, type PageOverview, type PageResult,
   type PageResultKind, type PageSummary, type PageTreeAgent } from "@xmatrix/protocol";
 import { ArrowUp, Check, ChevronRight, CircleCheck, Clock, Flag, LayoutDashboard, LineChart, Loader2, PenLine, Rocket,
@@ -384,25 +384,20 @@ function RequestRow({ request, channelId, where, at, open, token, userId, onOpen
   channelId: string; where: string | null; at: string; open: boolean; token: string; userId: string; onOpen: () => void;
   onSettled: (receipt: ReactNode) => void }) {
   const fetch = useXMatrixQueryFetch(userId);
-  const [busy, setBusy] = useState(false);
-  const [error, setError] = useState<string | null>(null);
   const [writing, setWriting] = useState<string | null>(null);
   const choices = request.verb === "confirm" ? ["Yes", "No"] : request.verb === "choose" ? request.options : [];
   const { asked } = nornRequestWords(request.text);
-  const settle = async (outcome: "answered" | "refused", text: string) => {
-    setBusy(true);
-    setError(null);
-    try {
-      const refusal = await postNornRequest(fetch, token, WEB_PROXY_ROUTES.channel_norn_request_answer(channelId, request.ref),
-        { outcome, text });
-      if (refusal) setError(refusal);
-      else onSettled(outcome === "answered" ? <>You answered <Strong>{text}</Strong></> : "You declined");
-    } catch (cause) {
-      setError(userErrorMessage(cause, "Couldn't send your answer"));
-    } finally {
-      setBusy(false);
-    }
-  };
+  // The answer is one request: whether it is on its way, and how it failed or was refused, are read from it.
+  const answer = useMutation({
+    mutationFn: async (given: { outcome: "answered" | "refused"; text: string }) => ({ ...given,
+      refusal: await postNornRequest(fetch, token, WEB_PROXY_ROUTES.channel_norn_request_answer(channelId, request.ref), given) }),
+    onSuccess: ({ refusal, outcome, text }) => {
+      if (!refusal) onSettled(outcome === "answered" ? <>You answered <Strong>{text}</Strong></> : "You declined");
+    },
+  });
+  const busy = answer.isPending;
+  const error = answer.error ? userErrorMessage(answer.error, "Couldn't send your answer") : answer.data?.refusal || null;
+  const settle = (outcome: "answered" | "refused", text: string) => answer.mutate({ outcome, text });
   const closes = request.by ? mobileChatTimeLabel(request.by) : null;
   return (
     <div className={cn(rowClass, open && openRowClass)} data-testid="overview-request" data-open={open || undefined}
@@ -441,9 +436,11 @@ function RequestRow({ request, channelId, where, at, open, token, userId, onOpen
 /** A conversation whose message waits on the reader: opened at that message, answered in a line, or marked done. */
 function WaitRow({ channel, at, open, onOpen, onDone, onReply }: { channel: ChannelSnapshot; at: string; open: boolean;
   onOpen: () => void; onDone: () => void; onReply: (body: string) => Promise<void> }) {
-  const [busy, setBusy] = useState(false);
   const [writing, setWriting] = useState(false);
-  const [error, setError] = useState<string | null>(null);
+  // The reply is one request: whether it is on its way and how it failed are read from it.
+  const reply = useMutation({ mutationFn: (text: string) => onReply(text) });
+  const busy = reply.isPending;
+  const error = reply.error ? userErrorMessage(reply.error, "Couldn't send the message") : null;
   const waiting = channel.attention?.lastMessage;
   return (
     <div className={cn(rowClass, open && openRowClass)} data-testid="overview-wait" data-open={open || undefined}
@@ -456,12 +453,7 @@ function WaitRow({ channel, at, open, onOpen, onDone, onReply }: { channel: Chan
         <NeedMeta where={channel.name ?? null} who={waiting?.from.label ?? null} agent={waiting?.from.kind === "agent"} at={at} />
         {writing ? (
           <Write placeholder={`Reply to ${waiting?.from.label ?? "them"}…`} busy={busy} onCancel={() => setWriting(false)}
-            onSend={(text) => {
-              setBusy(true);
-              setError(null);
-              void onReply(text).catch((cause: unknown) => setError(userErrorMessage(cause, "Couldn't send the message")))
-                .finally(() => setBusy(false));
-            }} />
+            onSend={(text) => reply.mutate(text)} />
         ) : (
           <div className="mt-1.5 flex flex-wrap items-center gap-1.5">
             <button type="button" onClick={() => setWriting(true)} className={actionClass({ variant: "primary", size: "sm" })}>
@@ -495,15 +487,13 @@ function ResultMeta({ result }: { result: PageResult }) {
 /** A problem: answered in a line that goes to whoever made the change, or checked off. */
 function ProblemRow({ result, onOpen, onReply, onGotIt }: { result: PageResult; onOpen: () => void;
   onReply: (text: string) => Promise<void>; onGotIt: () => Promise<void> }) {
-  const [busy, setBusy] = useState(false);
   const [replying, setReplying] = useState(false);
-  const [error, setError] = useState<string | null>(null);
   const agent = resultAgent(result);
-  const act = (work: Promise<void>) => {
-    setBusy(true);
-    setError(null);
-    void work.catch((cause: unknown) => setError(userErrorMessage(cause, "Couldn't send the message"))).finally(() => setBusy(false));
-  };
+  // A reply or a check-off, one at a time: whether it is on its way and how it failed are read from it.
+  const action = useMutation({ mutationFn: (work: Promise<void>) => work });
+  const busy = action.isPending;
+  const error = action.error ? userErrorMessage(action.error, "Couldn't send the message") : null;
+  const act = (work: Promise<void>) => action.mutate(work);
   return (
     <div className={cn(rowClass, "grid-cols-[1.5rem_minmax(0,1fr)_auto]")} data-testid="overview-problem">
       <ResultIcon kind="problem" className="size-[17px]" />

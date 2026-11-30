@@ -1,11 +1,11 @@
 "use client";
 import { actionClass } from "@/components/ui/action-tone";
-import { memo, useState } from "react";
+import { memo } from "react";
 import { ErrorNotice } from "@/components/ui/error-notice";
 import { errorFromResponse, isTransientFailure, unexpectedResponse, xmatrixApiRequest } from "@/lib/query/api-client";
 import { useXMatrixQueryFetch } from "@/lib/query/use-query-fetch";
 import { userErrorMessage } from "@/lib/user-facing-error";
-import { useQuery, useQueryClient } from "@tanstack/react-query";
+import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { WEB_PROXY_ROUTES } from "@xmatrix/protocol";
 import { refetchUnlessHumanPush } from "./workspace-resource-push";
 
@@ -22,8 +22,6 @@ export const ChannelTransferQueue = memo(function ChannelTransferQueue({ token, 
 }) {
   const client = useQueryClient();
   const fetch = useXMatrixQueryFetch(userId);
-  const [busy, setBusy] = useState<string | null>(null);
-  const [error, setError] = useState<string | null>(null);
   const query = useQuery({ queryKey: ["channel-transfers", userId, spaceId, channelId ?? ""],
     enabled: Boolean(enabled && token && spaceId), refetchInterval: () => refetchUnlessHumanPush(15_000),
     queryFn: async ({ signal }) => {
@@ -36,18 +34,21 @@ export const ChannelTransferQueue = memo(function ChannelTransferQueue({ token, 
       return response.proposals;
     },
   });
-  async function acknowledge(proposal: Proposal, role: "outbound" | "inbound") {
-    if (busy) return;
-    setBusy(`${proposal.id}:${role}`); setError(null);
-    try {
+  // A confirmation is one request, one at a time: whether it is on its way and how it failed are read from it.
+  const confirming = useMutation({
+    mutationFn: async ({ proposal, role }: { proposal: Proposal; role: "outbound" | "inbound" }) => {
       const response = await fetch(WEB_PROXY_ROUTES.channel_transfer_ack(proposal.sourceSpaceId, proposal.id), {
         method: "POST", headers: { Authorization: `Bearer ${token}`, "content-type": "application/json" },
         body: JSON.stringify({ role }),
       });
       if (!response.ok) throw await errorFromResponse(response);
       await client.invalidateQueries({ queryKey: ["channel-transfers", userId] });
-    } catch (failure) { setError(userErrorMessage(failure, "Couldn't confirm the transfer")); }
-    finally { setBusy(null); }
+    },
+  });
+  const busy = confirming.isPending;
+  const error = confirming.error ? userErrorMessage(confirming.error, "Couldn't confirm the transfer") : null;
+  function acknowledge(proposal: Proposal, role: "outbound" | "inbound") {
+    if (!busy) confirming.mutate({ proposal, role });
   }
   if (!enabled) return null;
   // A background poll that failed in passing retries on its own; it is not worth a panel.
