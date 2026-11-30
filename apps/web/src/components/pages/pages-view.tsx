@@ -585,7 +585,7 @@ const NO_MEMBERS: readonly SpaceMember[] = [];
 
 export function PagesView({ spaceId, token, selectedPageId, onSelectPage, onOpenSection, onPageDeleted, conversation, onSend, activeConversationId = null,
   renderConversation, onConversationDockChange, onCloseConversation, onExpandConversation, onOpenConversation,
-  onConversationIntent, onResolveConversation, onDiscuss, canMigrate, layout = "desktop", focusSection = null, onReturnToMessage,
+  onConversationIntent, onResolveConversation, onDiscuss, canMigrate, layout = "desktop", onRegisterSectionTarget, onReturnToMessage,
   creation, members = NO_MEMBERS, commentComposer }: {
   spaceId: string | null;
   /** What a comment's box completes from: the Space's Agents, conditions, apps, as a conversation's composer. */
@@ -632,8 +632,8 @@ export function PagesView({ spaceId, token, selectedPageId, onSelectPage, onOpen
   canMigrate: boolean;
   /** On a phone a page is a pushed screen, like a conversation; the shell's back bar carries its title. */
   layout?: "desktop" | "phone";
-  /** A section a reference opened the page at; a new `seq` brings it into view again. */
-  focusSection?: { pageId: string; blockId: string; seq: number; opening?: PageEditOpening } | null;
+  /** Registers this view's live handler for one-shot section focus and edit-card return links. */
+  onRegisterSectionTarget?: (deliver: (target: { pageId: string; blockId: string; opening?: PageEditOpening }) => void) => () => void;
   /** Goes back to the message whose edit card opened the page. */
   onReturnToMessage?: (from: PageEditOpening["from"]) => void;
   creation: PageCreation;
@@ -756,13 +756,11 @@ export function PagesView({ spaceId, token, selectedPageId, onSelectPage, onOpen
   }, [spaceId, pageId, session, token]);
   // Opened from a message's edit card, the page offers the way back to that message.
   const [cameFrom, setCameFrom] = useState<{ pageId: string; from: PageEditOpening["from"] } | null>(null);
-  const openingSeq = useRef<number | null>(null);
-  useEffect(() => {
-    const opening = focusSection?.opening;
-    if (!opening || openingSeq.current === focusSection.seq) return;
-    openingSeq.current = focusSection.seq;
-    setCameFrom({ pageId: focusSection.pageId, from: opening.from });
-  }, [focusSection]);
+  const [pendingSection, setPendingSection] = useState<{ pageId: string; blockId: string } | null>(null);
+  useEffect(() => onRegisterSectionTarget?.((target) => {
+    if (target.opening) setCameFrom({ pageId: target.pageId, from: target.opening.from });
+    setPendingSection(target.blockId ? { pageId: target.pageId, blockId: target.blockId } : null);
+  }), [onRegisterSectionTarget]);
   const paneActive = useAnimationActivity();
   const queryClient = useQueryClient();
   const userId = user?.id ?? null;
@@ -1004,13 +1002,12 @@ export function PagesView({ spaceId, token, selectedPageId, onSelectPage, onOpen
   const [follow, setFollow] = useState<{ blockId: string; seq: number } | null>(null);
   const followBlock = (blockId: string) => setFollow((current) => ({ blockId, seq: (current?.seq ?? 0) + 1 }));
   // Once the opened page's document has the referenced section, bring it into view once.
-  const focusedSectionSeq = useRef<number | null>(null);
   useEffect(() => {
-    if (!focusSection || focusSection.pageId !== pageId || focusedSectionSeq.current === focusSection.seq) return;
-    if (!blocks.some((block) => block.id === focusSection.blockId)) return;
-    focusedSectionSeq.current = focusSection.seq;
-    setFollow((current) => ({ blockId: focusSection.blockId, seq: (current?.seq ?? 0) + 1 }));
-  }, [focusSection, pageId, blocks]);
+    if (!pendingSection || pendingSection.pageId !== pageId) return;
+    if (!blocks.some((block) => block.id === pendingSection.blockId)) return;
+    setPendingSection(null);
+    followBlock(pendingSection.blockId);
+  }, [pendingSection, pageId, blocks]);
 
   // The Agents whose live Run read or edited the page stay on it while that Run lives, as in
   // the tree; a live session only shows an Agent at the moment it reads or edits (§3.2).

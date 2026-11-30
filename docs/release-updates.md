@@ -1,5 +1,14 @@
 # Release Updates
 
+## Unreleased: eliminate remaining eventAsState patterns across login, workspace shell, and pages
+
+- Brought the entire `apps/web` `eventAsState` lifecycle ratchet from **4 to 0**:
+  - `login/page.tsx`: replaced `deviceRequest` `useState` + manual `cancelled` `useEffect` with `useQuery` keyed by `(deviceCode, userCode)`, preventing stale device descriptions when URL codes change.
+  - `workspace-shell-view.tsx` (`welcomeRequest`): replaced manual `welcomeRequest` `useState` + `useEffect` with `useQuery` scoped by `(userId, spaceId)`, eliminating the one-frame flash before pending state was set and auto-clearing across account switches.
+  - `workspace-shell-view.tsx` & `pages-view.tsx` (`pageSectionRequest`): replaced `pageSectionRequest` `useState` + `seq` counter and `PagesView`'s `openingSeq` / `focusedSectionSeq` refs with a live-handler bridge (`onRegisterSectionTarget`) that consumes a queued open target once on mount, eliminating stale scroll/banner replay on remount.
+  - `use-workspace-shell-actions.ts` (`handledEmbedStartIdsRef`): replaced the unbounded ref set with account-scoped `QueryClient` claim entries (`gcTime`-bounded and cleared on account switch).
+- Web only; no schema migration. Recovery is a CI-validated beta reverting this change.
+
 ## Unreleased: bound long-lived module-level collections and scope account/editor caches to QueryClient and ProseMirror
 
 - Moved account- and editor-scoped caches out of module globals so they are automatically bounded and cleared on account switch or page close (`moduleState` budget lowered from 89 to 84):
