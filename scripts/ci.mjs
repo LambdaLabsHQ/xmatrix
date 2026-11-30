@@ -426,6 +426,13 @@ const nodeStaticStages = [
     parallelGroup: nodeStaticParallelGroup,
     parallelLane: "line-limit-check",
   },
+  {
+    label: "Check lifecycle shape budget",
+    command: pnpm,
+    args: ["run", "check:lifecycle"],
+    parallelGroup: nodeStaticParallelGroup,
+    parallelLane: "lifecycle-check",
+  },
 ];
 
 const partitions = {
