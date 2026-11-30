@@ -801,9 +801,6 @@ function Surface() {
                 isJoined
                 draft={askDraftSeed}
                 draftSeedRevision={askDraftSeedRevision}
-                selectedWorkspaceId={null}
-                replyTarget={null}
-                attachments={[]}
                 error={problem}
                 ariaLabel="Ask about this"
                 sendTitle="Ask"
@@ -815,10 +812,6 @@ function Surface() {
                     onSelect={setDestinationId}
                   />
                 ) : null}
-                onDraftChange={() => undefined}
-                onWorkspaceSelect={() => undefined}
-                onCancelReply={() => undefined}
-                onAttachmentsChange={() => undefined}
                 onOpenAppsForSpace={() => undefined}
                 onEscape={() => {
                   resetAskDraft("");

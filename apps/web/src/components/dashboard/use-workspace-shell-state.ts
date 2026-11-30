@@ -154,7 +154,6 @@ import {
   RELAY_PUSH_PING_INTERVAL_MS,
   RELAY_PUSH_PONG_TIMEOUT_MS,
   TRACE_EVENT_LIMIT,
-  TimelineItem,
   WorkspaceMessageSearch,
   appRouteInfo,
   appViewPath,
@@ -422,7 +421,7 @@ export function useWorkspaceShellState({ children }: { children?: React.ReactNod
   // Single functional source of truth for per-account, per-channel composer drafts.
   // Lifecycle events (mount/unmount/channel switch/view switch) never mutate draft state.
   const [composerDraftAtom] = useState(() =>
-    createComposerDraftAtom<ChannelAttachment, TimelineItem>({
+    createComposerDraftAtom({
       accountId: authenticatedUserId ? accountId(authenticatedUserId) : null,
       label: "workspace-shell-drafts",
     }),

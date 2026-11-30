@@ -1,21 +1,14 @@
 /**
- * Structured RAII lifetime Scope for frontend side effects and resources.
- *
- * Every timer, listener, object URL, child scope, or abortable async task is
- * attached to an explicit lifetime (`app` > `account` > `space` > `visit` > `task`).
- * Disposing a scope tears down all children and registered disposers in strict
- * LIFO order, idempotently, and asserts zero leaked resources in dev/test builds.
+ * Structured RAII lifetime Scope for frontend resources (`app` > `account` > `space` > `visit` > `task`).
+ * Disposes children and registered cleanups idempotently in LIFO order and asserts zero leaks in dev/test.
  */
 
 export type ScopeKind = "app" | "account" | "space" | "visit" | "task";
-
 export type Disposer = () => void;
 
 export interface ManagedObjectUrl {
   readonly url: string;
-  /** Transfers revocation ownership to `target`; revokes immediately if `target` is disposed. */
   moveTo(target: Scope<ScopeKind>): ManagedObjectUrl;
-  /** Revokes early and detaches from its owning Scope. Idempotent. */
   revoke(): void;
 }
 
@@ -24,47 +17,29 @@ export interface Scope<K extends ScopeKind = ScopeKind> {
   readonly label: string;
   readonly signal: AbortSignal;
   readonly alive: boolean;
-  /** Registers a cleanup callback (LIFO on dispose). Runs immediately if already disposed. */
   defer(dispose: Disposer): Disposer;
-  /** Creates a child scope automatically disposed when this scope disposes. */
   child<C extends ScopeKind>(kind: C, label?: string): Scope<C>;
-  /** Schedules a timeout bound to this scope; deregisters automatically once it fires. */
   timeout(fn: () => void, ms: number): Disposer;
-  /** Schedules an interval bound to this scope. */
   interval(fn: () => void, ms: number): Disposer;
-  /** Schedules an animation frame bound to this scope; deregisters automatically once it fires. */
   raf(fn: (time: number) => void): Disposer;
-  /** Attaches a DOM/EventTarget listener bound to this scope. */
   listen<E extends Event = Event>(
     target: EventTarget,
     type: string,
     listener: (event: E) => void,
     options?: boolean | AddEventListenerOptions,
   ): Disposer;
-  /** Creates a `URL.createObjectURL` owned by this scope, transferable via `.moveTo(...)`. */
   objectUrl(blob: Blob): ManagedObjectUrl;
-  /** Runs an abortable async task; returns `undefined` if disposed/aborted before settlement. */
   run<T>(task: (signal: AbortSignal) => Promise<T>): Promise<T | undefined>;
-  /** Live resources owned by this scope and its live descendants (non-zero triggers dev/test assert on dispose). */
   liveResourceCount(): number;
-  /** Idempotently disposes children and disposers in LIFO order and aborts `signal`. */
   dispose(): void;
 }
 
 const NOOP: Disposer = () => {};
-
-function isStrictLeakCheckingEnabled(): boolean {
-  return typeof process === "undefined" || process.env?.NODE_ENV !== "production";
-}
-
-function isAbortError(error: unknown): boolean {
-  return (
-    error instanceof Error &&
-    (error.name === "AbortError" || (error as { code?: unknown }).code === "ABORT_ERR")
-  );
-}
-
 const scopeMetrics = { resources: 0, scopes: 0 };
+
+const isStrictLeakCheck = () => typeof process === "undefined" || process.env?.NODE_ENV !== "production";
+const isAbortError = (err: unknown) =>
+  err instanceof Error && (err.name === "AbortError" || (err as { code?: unknown }).code === "ABORT_ERR");
 
 interface InternalScope<K extends ScopeKind = ScopeKind> extends Scope<K> {
   readonly _attachDisposer: (fn: Disposer) => Disposer;
@@ -79,176 +54,82 @@ function createScopeInternal<K extends ScopeKind>(
   const disposers = new Set<Disposer>();
   const children = new Set<InternalScope<ScopeKind>>();
   let alive = true;
-
   scopeMetrics.scopes += 1;
 
   const trackDisposer = (fn: Disposer): Disposer => {
-    if (!alive) {
-      fn();
-      return NOOP;
-    }
+    if (!alive) { fn(); return NOOP; }
     let active = true;
-    const entry: Disposer = () => {
-      if (!active) return;
-      active = false;
-      disposers.delete(entry);
-      scopeMetrics.resources -= 1;
-      fn();
-    };
+    const drop = () => { active = false; disposers.delete(entry); scopeMetrics.resources -= 1; };
+    const entry: Disposer = () => { if (!active) return; drop(); fn(); };
     disposers.add(entry);
     scopeMetrics.resources += 1;
-    // Cancel handle removes the disposer WITHOUT invoking `fn` (used when a one-shot timer fires or ownership moves).
-    return () => {
-      if (!active) return;
-      active = false;
-      disposers.delete(entry);
-      scopeMetrics.resources -= 1;
-    };
+    return () => { if (active) drop(); };
   };
 
-  const scheduleOneShot = <THandle>(
-    start: (onFire: () => void) => THandle,
-    stop: (handle: THandle) => void,
-  ): Disposer => {
+  const manage = <H>(start: (done: () => void) => H, stop: (handle: H) => void): Disposer => {
     if (!alive) return NOOP;
     let settled = false;
     let detach: Disposer = NOOP;
-    const handle = start(() => {
-      settled = true;
-      detach();
-    });
-    detach = trackDisposer(() => {
-      if (!settled) stop(handle);
-    });
-    return () => {
-      if (settled) return;
-      settled = true;
-      stop(handle);
-      detach();
-    };
+    const handle = start(() => { settled = true; detach(); });
+    detach = trackDisposer(() => { if (!settled) { settled = true; stop(handle); } });
+    return () => { if (settled) return; settled = true; stop(handle); detach(); };
   };
 
   const scope: InternalScope<K> = {
     kind,
     label,
-    get signal() {
-      return controller.signal;
-    },
-    get alive() {
-      return alive;
-    },
+    get signal() { return controller.signal; },
+    get alive() { return alive; },
     _attachDisposer: trackDisposer,
-
-    defer(dispose: Disposer): Disposer {
-      return trackDisposer(dispose);
-    },
+    defer: trackDisposer,
 
     child<C extends ScopeKind>(childKind: C, childLabel = `${label}/${childKind}`): Scope<C> {
-      const childRef: { current: InternalScope<C> | null } = { current: null };
-      const detach = () => {
-        if (childRef.current) children.delete(childRef.current);
-      };
-      const next = createScopeInternal(childKind, childLabel, detach);
-      childRef.current = next;
-      if (!alive) {
-        next.dispose();
-        return next;
-      }
+      const ref: { current: InternalScope<C> | null } = { current: null };
+      const next = createScopeInternal(childKind, childLabel, () => {
+        if (ref.current) children.delete(ref.current);
+      });
+      ref.current = next;
+      if (!alive) { next.dispose(); return next; }
       children.add(next);
       return next;
     },
 
-    timeout(fn: () => void, ms: number): Disposer {
-      return scheduleOneShot(
-        (onFire) =>
-          setTimeout(() => {
-            onFire();
-            if (alive) fn();
-          }, ms),
-        clearTimeout,
-      );
-    },
+    timeout: (fn, ms) => manage((done) => setTimeout(() => { done(); if (alive) fn(); }, ms), clearTimeout),
 
-    interval(fn: () => void, ms: number): Disposer {
-      if (!alive) return NOOP;
-      let cleared = false;
-      const id = setInterval(() => {
-        if (alive) fn();
-      }, ms);
-      const detach = trackDisposer(() => {
-        if (!cleared) {
-          cleared = true;
-          clearInterval(id);
-        }
-      });
-      return () => {
-        if (cleared) return;
-        cleared = true;
-        clearInterval(id);
-        detach();
-      };
-    },
+    interval: (fn, ms) => manage(() => setInterval(() => { if (alive) fn(); }, ms), clearInterval),
 
-    raf(fn: (time: number) => void): Disposer {
-      const hasNativeRaf =
-        typeof globalThis.requestAnimationFrame === "function" &&
-        typeof globalThis.cancelAnimationFrame === "function";
-      if (hasNativeRaf) {
-        return scheduleOneShot(
-          (onFire) =>
-            globalThis.requestAnimationFrame((time) => {
-              onFire();
-              if (alive) fn(time);
-            }),
+    raf(fn) {
+      if (typeof globalThis.requestAnimationFrame === "function" && typeof globalThis.cancelAnimationFrame === "function") {
+        return manage(
+          (done) => globalThis.requestAnimationFrame((t) => { done(); if (alive) fn(t); }),
           (id) => globalThis.cancelAnimationFrame(id),
         );
       }
       return scope.timeout(() => fn(Date.now()), 0);
     },
 
-    listen<E extends Event = Event>(
-      target: EventTarget,
-      type: string,
-      listener: (event: E) => void,
-      options?: boolean | AddEventListenerOptions,
-    ): Disposer {
-      if (!alive) return NOOP;
-      let removed = false;
+    listen(target, type, listener, options) {
       const wrapped = listener as EventListener;
-      target.addEventListener(type, wrapped, options);
-      const detach = trackDisposer(() => {
-        if (!removed) {
-          removed = true;
-          target.removeEventListener(type, wrapped, options);
-        }
-      });
-      return () => {
-        if (removed) return;
-        removed = true;
-        target.removeEventListener(type, wrapped, options);
-        detach();
-      };
+      return manage(
+        () => { target.addEventListener(type, wrapped, options); return wrapped; },
+        (fn) => target.removeEventListener(type, fn, options),
+      );
     },
 
-    objectUrl(blob: Blob): ManagedObjectUrl {
+    objectUrl(blob) {
       const url = URL.createObjectURL(blob);
       let revoked = false;
-      const doRevoke = () => {
-        if (revoked) return;
-        revoked = true;
-        URL.revokeObjectURL(url);
-      };
+      const doRevoke = () => { if (!revoked) { revoked = true; URL.revokeObjectURL(url); } };
       let detachCurrent = trackDisposer(doRevoke);
       const handle: ManagedObjectUrl = {
         url,
-        moveTo(target: Scope<ScopeKind>): ManagedObjectUrl {
+        moveTo(target) {
           if (revoked) return handle;
-          // Detach from previous owner without revoking, then attach to destination.
           detachCurrent();
           detachCurrent = (target as InternalScope<ScopeKind>)._attachDisposer(doRevoke);
           return handle;
         },
-        revoke(): void {
+        revoke() {
           if (revoked) return;
           detachCurrent();
           detachCurrent = NOOP;
@@ -258,28 +139,24 @@ function createScopeInternal<K extends ScopeKind>(
       return handle;
     },
 
-    async run<T>(task: (signal: AbortSignal) => Promise<T>): Promise<T | undefined> {
+    async run(task) {
       if (!alive || controller.signal.aborted) return undefined;
       try {
         const result = await task(controller.signal);
         return alive && !controller.signal.aborted ? result : undefined;
-      } catch (error) {
-        if (!alive || controller.signal.aborted || isAbortError(error)) {
-          return undefined;
-        }
-        throw error;
+      } catch (err) {
+        if (!alive || controller.signal.aborted || isAbortError(err)) return undefined;
+        throw err;
       }
     },
 
-    liveResourceCount(): number {
+    liveResourceCount() {
       let count = disposers.size;
-      for (const child of children) {
-        count += child.liveResourceCount();
-      }
+      for (const child of children) count += child.liveResourceCount();
       return count;
     },
 
-    dispose(): void {
+    dispose() {
       if (!alive) return;
       alive = false;
       scopeMetrics.scopes -= 1;
@@ -287,57 +164,29 @@ function createScopeInternal<K extends ScopeKind>(
       controller.abort();
 
       const errors: unknown[] = [];
-
-      // Dispose children in strict LIFO order.
       for (const child of [...children].reverse()) {
-        try {
-          child.dispose();
-        } catch (error) {
-          errors.push(error);
-        }
+        try { child.dispose(); } catch (err) { errors.push(err); }
       }
       children.clear();
-
-      // Run registered disposers in strict LIFO order.
       for (const entry of [...disposers].reverse()) {
-        try {
-          entry();
-        } catch (error) {
-          errors.push(error);
-        }
+        try { entry(); } catch (err) { errors.push(err); }
       }
-
-      if (isStrictLeakCheckingEnabled() && (disposers.size > 0 || children.size > 0)) {
-        errors.push(
-          new Error(
-            `Scope "${label}" (${kind}) disposed with ${disposers.size} leaked resource(s) and ${children.size} live child scope(s).`,
-          ),
-        );
+      if (isStrictLeakCheck() && (disposers.size > 0 || children.size > 0)) {
+        errors.push(new Error(`Scope "${label}" (${kind}) leaked ${disposers.size} resource(s), ${children.size} child(ren).`));
       }
-
       if (errors.length === 1) throw errors[0];
-      if (errors.length > 1) {
-        throw new AggregateError(errors, `Scope "${label}" (${kind}) encountered ${errors.length} disposal errors.`);
-      }
+      if (errors.length > 1) throw new AggregateError(errors, `Scope "${label}" (${kind}) disposal errors.`);
     },
   };
-
   return scope;
 }
 
-/** Creates a root RAII lifetime Scope. Diagnostic counters expose live totals for dev/test assertions. */
 export const createScope = Object.assign(
   function createScope<K extends ScopeKind = "app">(kind: K, label: string = kind): Scope<K> {
     return createScopeInternal(kind, label);
   },
   {
-    /** Total non-disposed resources currently tracked across all live scopes. */
-    activeResourceCount(): number {
-      return scopeMetrics.resources;
-    },
-    /** Total non-disposed scopes currently alive. */
-    activeScopeCount(): number {
-      return scopeMetrics.scopes;
-    },
+    activeResourceCount: () => scopeMetrics.resources,
+    activeScopeCount: () => scopeMetrics.scopes,
   },
 );

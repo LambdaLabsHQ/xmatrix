@@ -59,16 +59,12 @@ import {
 import {
   channelKey,
   clearAllImplicitWebQuotes,
-  clearImplicitWebQuote,
   commitSent,
   editText,
   insertHandoff,
   insertMention,
   insertQuote,
-  setCursor,
-  setDiscussionQuote,
-  setImplicitWebQuote,
-  setReplyTarget,
+  patchDraft,
 } from "@/components/dashboard/composer-draft-algebra";
 import { useAgentTraceHistorySync } from "@/components/dashboard/use-agent-trace-history-sync";
 import {
@@ -350,7 +346,7 @@ export function useWorkspaceShellActions(s: WorkspaceShellState) {
     if (!targetChannelId) return;
     composerDraftAtom.updateChannel(
       channelKey(targetChannelId),
-      (draft) => setReplyTarget(draft, message),
+      (draft) => patchDraft(draft, { replyTarget: message }),
       { persist: "none" },
     );
   });
@@ -1547,7 +1543,7 @@ export function useWorkspaceShellActions(s: WorkspaceShellState) {
   function seedQuote(conversationId: string, quote: DiscussionQuote) {
     composerDraftAtom.updateChannel(
       channelKey(conversationId),
-      (draft) => setDiscussionQuote(draft, quote),
+      (draft) => patchDraft(draft, { discussionQuote: quote }),
       { persist: "none" },
     );
   }
@@ -1571,7 +1567,7 @@ export function useWorkspaceShellActions(s: WorkspaceShellState) {
       key,
       (draft) =>
         insertQuote(
-          liveCursor !== undefined ? setCursor(draft, liveCursor) : draft,
+          liveCursor !== undefined ? patchDraft(draft, { cursor: liveCursor }) : draft,
           quote.text,
           { label: quote.label, href: quote.href },
         ),
@@ -1665,10 +1661,10 @@ export function useWorkspaceShellActions(s: WorkspaceShellState) {
     if (passage.target === "current" && openChannelId) {
       const openKey = channelKey(openChannelId);
       if (passage.implicit) {
-        composerDraftAtom.updateChannel(openKey, (draft) => setImplicitWebQuote(draft, quote), { persist: "none" });
+        composerDraftAtom.updateChannel(openKey, (draft) => patchDraft(draft, { implicitWebQuote: quote }), { persist: "none" });
         return;
       }
-      composerDraftAtom.updateChannel(openKey, clearImplicitWebQuote, { persist: "none" });
+      composerDraftAtom.updateChannel(openKey, (draft) => patchDraft(draft, { implicitWebQuote: null }), { persist: "none" });
       quoteIntoComposer(openChannelId, quote);
       // In the narrow panel the list may be showing: the quote is seen in its conversation.
       navigateToChannel(openChannelId);
@@ -2730,7 +2726,7 @@ export function useWorkspaceShellActions(s: WorkspaceShellState) {
       key,
       (draft) =>
         insertMention(
-          liveCursor !== undefined ? setCursor(draft, liveCursor) : draft,
+          liveCursor !== undefined ? patchDraft(draft, { cursor: liveCursor }) : draft,
           normalized,
         ),
       { persist: "debounced" },
@@ -2782,7 +2778,7 @@ export function useWorkspaceShellActions(s: WorkspaceShellState) {
     if (fromComposer && body.trim() && pendingQuote) {
       try {
         const quoted = await prependQuotePreservingInvocations(body, invocationSelections, pendingQuote, channel.spaceId);
-        composerDraftAtom.updateChannel(targetKey, clearImplicitWebQuote, { persist: "none" });
+        composerDraftAtom.updateChannel(targetKey, (draft) => patchDraft(draft, { implicitWebQuote: null }), { persist: "none" });
         body = quoted.body;
         invocationSelections = quoted.invocationSelections;
       } catch (err) {

@@ -1,5 +1,13 @@
 # Release Updates
 
+## Unreleased: slim composer draft algebra, draft atom, Scope, and Composer props
+
+- Removed ~980 net production lines from the functional draft algebra, reactive draft atom, RAII `Scope`, and `<Composer>` call sites without changing runtime behavior or weakening any algebraic law or isolation guarantee:
+  - `composer-draft-algebra.ts`: replaced repeated `<TAttachment, TReply>` generic boilerplate with concrete type-only imports (`ChannelAttachment`, `TimelineItem`), replaced hand-rolled deep equality helpers with `@xmatrix/protocol`'s `sameValue`, and collapsed seven single-field setter wrappers into `patchDraft`.
+  - `composer-draft-atom.ts`, `scope.ts`, `use-scope.ts`: dropped duplicated return-type interface declarations and compactly unified timer/listener/disposer registration while keeping LIFO teardown, idempotence, and dev/test leak checking intact.
+  - `workspace-composer-dialogs.tsx`, `new-conversation.tsx`, `app-window-preview.tsx`, `ask.tsx`: removed `<Composer>`'s dual-track legacy controlled props (`selectedWorkspaceId`, `replyTarget`, `quote`, `attachments`, `onDraftChange`, `onWorkspaceSelect`, `onCancelReply`, `onAttachmentsChange`) so every `<Composer>` reads exclusively from its `ComposerDraftAtom`.
+- Web only; no schema migration. Recovery is a CI-validated beta reverting this change.
+
 ## Unreleased: reduce frontend style recalculation, typing, scrolling, channel-switch, and page-editor jank
 
 - **Global CSS & style-recalc scope (`themes/site.css`, `globals.css`, `css-subject-buckets.mjs`, `app-style-scope.test.mjs`)**: Removed `html:has(.site-page)`, `body:has(> .app-page-find)`, `.app-main:has(.app-tool-split/.app-tool-paper)`, and unqualified `:has(> .app-details)` selectors in favor of explicit state classes/attributes (and tightened `app-style-scope.test.mjs` to guard `html`, `body`, and `.app-main`, lowering `css-rule-budget.json` to 2092). Generalized `css-subject-buckets.mjs` to bucket tag-list and compound/mixed `:is()`/`:where()` subjects with zero-specificity `:where(key)` guards, reducing unkeyed universal-bucket selectors in compiled CSS from 616 to 214 (-65%). Scoped `.app-message-row` hover visibility to direct-child selectors instead of descendant `group-hover:`.
