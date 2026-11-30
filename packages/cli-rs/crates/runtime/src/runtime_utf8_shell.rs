@@ -127,28 +127,30 @@ pub fn maybe_run_utf8_shell() -> Option<Result<i32, String>> {
     None
 }
 
+/// One alias directory per CLI release. Windows will not replace an
+/// executable a running command still holds, so an upgrade installs its
+/// aliases beside the old release's instead of over them.
 #[cfg(windows)]
-fn shell_directory(root: &std::path::Path, bytes: &[u8]) -> std::path::PathBuf {
-    root.join(xmatrix_cli_core::hex::sha256_hex(bytes))
+fn shell_directory(root: &std::path::Path, version: &str) -> std::path::PathBuf {
+    root.join(version)
 }
 
+/// Install `exe` as `alias` unless the release's alias is already there. An
+/// alias only ever appears by an atomic rename of a complete file, so an
+/// existing one is the release's own.
 #[cfg(windows)]
-fn install_alias(
-    exe: &std::path::Path,
-    alias: &std::path::Path,
-    bytes: &[u8],
-) -> Result<(), String> {
-    if std::fs::read(alias).is_ok_and(|old| old == bytes) {
+fn install_alias(exe: &std::path::Path, alias: &std::path::Path) -> Result<(), String> {
+    if alias.is_file() {
         return Ok(());
     }
     let temporary = alias.with_extension(format!("{}.tmp", uuid::Uuid::new_v4()));
     if std::fs::hard_link(exe, &temporary).is_err() {
-        std::fs::write(&temporary, bytes).map_err(|_| "Cannot write UTF-8 shell executable")?;
+        std::fs::copy(exe, &temporary).map_err(|_| "Cannot write UTF-8 shell executable")?;
     }
     let installed = std::fs::rename(&temporary, alias);
     let _ = std::fs::remove_file(&temporary);
-    // Concurrent launches may have installed the same immutable executable.
-    if installed.is_err() && !std::fs::read(alias).is_ok_and(|old| old == bytes) {
+    // Concurrent launches may have installed the same release meanwhile.
+    if installed.is_err() && !alias.is_file() {
         return Err("Cannot install UTF-8 shell executable".into());
     }
     Ok(())
@@ -166,10 +168,9 @@ pub(crate) fn child_env(
     }
     use std::path::PathBuf;
     let exe = std::env::current_exe().map_err(|_| "Cannot resolve UTF-8 shell executable")?;
-    let bytes = std::fs::read(&exe).map_err(|_| "Cannot read UTF-8 shell executable")?;
     let root = xmatrix_cli_core::config::config_dir().join("utf8-shells");
     // Never replace a binary that another Run may still be executing on Windows.
-    let directory = shell_directory(&root, &bytes);
+    let directory = shell_directory(&root, xmatrix_cli_core::version::current());
     std::fs::create_dir_all(&directory).map_err(|_| "Cannot prepare UTF-8 shell directory")?;
     let original = path
         .map(std::ffi::OsStr::to_os_string)
@@ -201,7 +202,7 @@ pub(crate) fn child_env(
             continue;
         };
         let alias = directory.join(name);
-        install_alias(&exe, &alias, &bytes)?;
+        install_alias(&exe, &alias)?;
         env.push((key.into(), real.into_os_string()));
     }
     if env.is_empty() {
@@ -240,11 +241,11 @@ mod tests {
         let new = b"new CLI";
         std::fs::write(&source, old).unwrap();
         let legacy = root.join("powershell.exe");
-        install_alias(&source, &legacy, old).unwrap();
-        let old_directory = shell_directory(&root, old);
+        install_alias(&source, &legacy).unwrap();
+        let old_directory = shell_directory(&root, "1.0.0");
         std::fs::create_dir_all(&old_directory).unwrap();
         let old_alias = old_directory.join("powershell.exe");
-        install_alias(&source, &old_alias, old).unwrap();
+        install_alias(&source, &old_alias).unwrap();
         let locks = [&legacy, &old_alias].map(|path| {
             std::fs::OpenOptions::new()
                 .read(true)
@@ -254,13 +255,13 @@ mod tests {
         });
         let next_source = root.join("next.exe");
         std::fs::write(&next_source, new).unwrap();
-        let directory = shell_directory(&root, new);
+        let directory = shell_directory(&root, "1.0.1");
         std::fs::create_dir_all(&directory).unwrap();
         let alias = directory.join("powershell.exe");
         std::thread::scope(|scope| {
             for _ in 0..8 {
                 let (source, alias) = (&next_source, &alias);
-                scope.spawn(move || install_alias(source, alias, new).unwrap());
+                scope.spawn(move || install_alias(source, alias).unwrap());
             }
         });
         let active = std::fs::OpenOptions::new()
@@ -268,7 +269,7 @@ mod tests {
             .share_mode(1)
             .open(&alias)
             .unwrap();
-        install_alias(&next_source, &alias, new).unwrap();
+        install_alias(&next_source, &alias).unwrap();
         assert_eq!(std::fs::read(&alias).unwrap(), new);
         assert_eq!(std::fs::read(&old_alias).unwrap(), old);
         assert_eq!(std::fs::read(&legacy).unwrap(), old);
