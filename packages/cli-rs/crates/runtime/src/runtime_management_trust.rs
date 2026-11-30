@@ -1976,6 +1976,7 @@ fn write_current_run_model(model: Option<&str>) {
     let Some(path) = std::env::var_os("XMATRIX_RUN_STATUS_FILE").map(PathBuf::from) else {
         return;
     };
+    runtime_turn_timing::note_model(model.and_then(clean_run_model));
     let _ = update_daemon_run_status_marker(&path, |marker| {
         marker.model = model.and_then(clean_run_model);
         marker.updated_at_millis = unix_millis_now();
@@ -1986,6 +1987,7 @@ fn write_current_run_effort(effort: Option<&str>) {
     let Some(path) = std::env::var_os("XMATRIX_RUN_STATUS_FILE").map(PathBuf::from) else {
         return;
     };
+    runtime_turn_timing::note_effort(effort.and_then(clean_run_effort));
     let _ = update_daemon_run_status_marker(&path, |marker| {
         marker.effort = effort.and_then(clean_run_effort);
         marker.updated_at_millis = unix_millis_now();

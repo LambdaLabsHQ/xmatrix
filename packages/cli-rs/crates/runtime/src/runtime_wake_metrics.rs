@@ -384,7 +384,7 @@ impl WakeObserver {
     }
 }
 
-fn acp_usage(value: &Value) -> Option<FirstTurnUsage> {
+pub(crate) fn acp_usage(value: &Value) -> Option<FirstTurnUsage> {
     let field = |names: &[&str]| names.iter().find_map(|name| value.get(*name)?.as_u64());
     let input = field(&["inputTokens", "input_tokens", "promptTokens"])?;
     let cache_read = field(&[
@@ -453,11 +453,13 @@ fn record(observe: impl FnOnce(&mut WakeObserver, u64) -> bool) {
 /// A main-agent Claude stream-json frame.
 pub(crate) fn record_claude_frame(frame: &Value) {
     record(|observer, now| observer.observe_claude(frame, now));
+    crate::runtime_turn_timing::record(|observer, now| observer.observe_claude(frame, now));
 }
 
 /// A message read from a Codex app-server or ACP provider.
 pub(crate) fn record_provider_message(message: &Value) {
     record(|observer, now| observer.observe_provider(message, now));
+    crate::runtime_turn_timing::record(|observer, now| observer.observe_provider(message, now));
 }
 
 /// The ACP client sent `session/prompt`.
@@ -466,6 +468,7 @@ pub(crate) fn record_acp_prompt_sent() {
         observer.note_acp_prompt_sent();
         false
     });
+    crate::runtime_turn_timing::record_prompt_sent();
 }
 
 // ---------------------------------------------------------------------------
