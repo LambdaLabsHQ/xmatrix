@@ -70,8 +70,13 @@ export function blocksOf(doc: DocNode): Block[] {
 /** The draft with a quote put as a block on the line after the caret's, where writing goes on after it. */
 export function insertQuoteIntoDraft(draft: string, cursor: number, quote: string, source: DiscussionSource):
   { value: string; cursor: number } {
-  // The head ends in the line to write on, which the block's placing makes when it is needed.
-  return putBlockInDraft(draft, cursor, discussionHead(quote, source).split("\n").slice(0, -1));
+  // A caret among a quote's own lines puts the new quote after that quote (and any right after it), which stays whole.
+  let caret = Math.max(0, Math.min(cursor, draft.length));
+  for (const head of discussionHeadsIn(draft)) if (caret >= head.start && caret < head.end) caret = head.end;
+  // The head ends in the line to write on, which the block's placing makes when it is needed. A quoted line or
+  // a quote's source right above would read as part of this quote, or lose its own end: a blank line parts them.
+  return putBlockInDraft(draft, caret, discussionHead(quote, source).split("\n").slice(0, -1),
+    (lineAbove) => /^(?:>|— \[)/u.test(lineAbove));
 }
 
 /** Removes a quote's lines, leaving the caret where they were. */

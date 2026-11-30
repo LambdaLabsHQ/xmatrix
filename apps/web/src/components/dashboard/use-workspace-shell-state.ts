@@ -691,6 +691,13 @@ export function useWorkspaceShellState({ children }: { children?: React.ReactNod
     setComposerDraftSeedRevision((value) => value + 1);
   }, []);
 
+  // Typing never updates `draft`, so a composer that leaves the screen and comes back in the same conversation
+  // (New conversation, Pages) would open on the last seed and hide what was typed since. When it leaves, the
+  // seed catches up with the text.
+  const syncComposerDraftSeed = useCallback(() => {
+    setDraft(draftRef.current);
+  }, []);
+
   // Why a thread reply did not land, carried per root message so the draft that
   // sent it can say so. See ThreadDraftComposer.
 
@@ -1572,6 +1579,8 @@ export function useWorkspaceShellState({ children }: { children?: React.ReactNod
       setDraftAttachments([]);
       setMentionInsertRequest(null);
       setComposerAutoFocusRequest(null);
+      // A passage waiting for a discussion's first message was the previous account's to send.
+      setDiscussionQuotes(new Map());
     }
     draftUserIdRef.current = nextUserId;
     if (!nextUserId) return;
@@ -2392,8 +2401,16 @@ export function useWorkspaceShellState({ children }: { children?: React.ReactNod
             clearReplyTarget();
           }
           if (message.message.deletedAt || message.message.recalledAt) {
+            // Clearing a window and the shared revision both drop the reply being written. It answers another
+            // message, which is still there, so it is kept and stamped with the new revision.
+            const replyKept = replyTargetRef.current;
             clearChannelHistory(message.channelId);
             bumpHistoryRevision();
+            if (replyKept) {
+              replyTargetRef.current = replyKept;
+              replyTargetHistoryRevisionRef.current = historyRevisionRef.current;
+              setReplyTarget(replyKept);
+            }
             window.dispatchEvent(new CustomEvent("xmatrix:channel-catalog-change", {
               detail: { kind: "content", channelId: message.channelId },
             }));
@@ -3504,6 +3521,7 @@ export function useWorkspaceShellState({ children }: { children?: React.ReactNod
     replyTargetRef,
     replyTargetHistoryRevisionRef,
     seedComposerDraftText,
+    syncComposerDraftSeed,
     agentTraceTarget,
     setAgentTraceTarget,
     agentTraceHistoryPanelState,

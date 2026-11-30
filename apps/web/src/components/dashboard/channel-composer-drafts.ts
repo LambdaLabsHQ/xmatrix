@@ -197,14 +197,14 @@ export function persistChannelComposerDrafts<TAttachment>(
   const serializable: [string, PersistedChannelComposerDraft][] = [];
   for (const [channelId, draft] of store.entries()) {
     if (draft.text.length === 0 && draft.workspaceTarget === null) continue;
-    serializable.push([
-      channelId,
-      {
-        text: draft.text,
-        ...(draft.invocationDraft?.bindings.length ? { invocationDraft: draft.invocationDraft } : {}),
-        workspaceTarget: draft.workspaceTarget,
-      },
-    ]);
+    const entry: PersistedChannelComposerDraft = {
+      text: draft.text,
+      ...(draft.invocationDraft?.bindings.length ? { invocationDraft: draft.invocationDraft } : {}),
+      workspaceTarget: draft.workspaceTarget,
+    };
+    // A draft too large to save on its own is left out, so the trimming below never drops the others for it.
+    if (JSON.stringify({ [channelId]: entry }).length > MAX_PERSISTED_DRAFTS_BYTES) continue;
+    serializable.push([channelId, entry]);
   }
   const recent = serializable.slice(-MAX_PERSISTED_DRAFTS);
   try {
