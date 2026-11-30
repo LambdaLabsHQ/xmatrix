@@ -2196,8 +2196,16 @@ export function useWorkspaceShellState({ children }: { children?: React.ReactNod
               (draft) => reconcileRecalled(draft, message.message.messageId),
               { persist: "none" },
             );
-            clearChannelHistory(message.channelId);
-            bumpHistoryRevision();
+            // A recall is applied to its own Channel's window, if held; nothing else is re-read or hidden.
+            if (message.message.recalledAt && !message.message.deletedAt) {
+              const recalled = message.message;
+              if (historyBook.messages(message.channelId).some((held) => held.messageId === recalled.messageId)) {
+                mergeAndRememberChannelHistory(message.channelId, [recalled]);
+              }
+            } else {
+              clearChannelHistory(message.channelId);
+              bumpHistoryRevision();
+            }
             window.dispatchEvent(new CustomEvent("xmatrix:channel-catalog-change", {
               detail: { kind: "content", channelId: message.channelId },
             }));
