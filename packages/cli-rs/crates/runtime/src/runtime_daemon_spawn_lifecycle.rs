@@ -1031,17 +1031,17 @@ async fn record_daemon_spawn_result(
             }
             #[cfg(windows)]
             if let Some(evidence) = child.adoption_evidence.as_ref() {
-                metadata.insert(
-                    "continuity".into(),
-                    serde_json::json!({
-                        "schemaVersion": 2,
-                        "protocolMajor": evidence.protocol_major,
-                        "adoptionKeyHash": evidence.adoption_key_hash,
-                        "wrapperNonce": evidence.wrapper_nonce,
-                        "processBirthId": evidence.process_birth_id.to_string(),
-                        "executableSha256": evidence.executable_sha256,
-                    }),
-                );
+                let mut continuity = serde_json::json!({
+                    "schemaVersion": 2,
+                    "protocolMajor": evidence.protocol_major,
+                    "adoptionKeyHash": evidence.adoption_key_hash,
+                    "wrapperNonce": evidence.wrapper_nonce,
+                    "processBirthId": evidence.process_birth_id.to_string(),
+                });
+                if let Some(digest) = evidence.executable_sha256 {
+                    continuity["executableSha256"] = Value::String(digest);
+                }
+                metadata.insert("continuity".into(), continuity);
             }
             let metadata = (!metadata.is_empty()).then_some(Value::Object(metadata));
             let warning_receipt = child.repo_pool_binding.as_ref()
