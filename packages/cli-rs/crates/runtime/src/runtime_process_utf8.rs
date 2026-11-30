@@ -116,7 +116,7 @@ fn apply_windows_utf8_env(command: &mut std::process::Command) -> error::Result<
     command.envs(WINDOWS_UTF8_CHILD_ENV.iter().copied());
     // Keep the existing .NET color-redirection default independent of encoding.
     const COLOR_ENV: &str = "DOTNET_SYSTEM_CONSOLE_ALLOW_ANSI_COLOR_REDIRECTION";
-    if std::env::var_os(COLOR_ENV).is_none()
+    if xmatrix_cli_core::run_env::var_os(COLOR_ENV).is_none()
         && !command
             .get_envs()
             .any(|(key, _)| key.to_string_lossy().eq_ignore_ascii_case(COLOR_ENV))
@@ -137,7 +137,7 @@ fn apply_windows_utf8_env(command: &mut std::process::Command) -> error::Result<
                 .map(|(_, value)| value.map(|value| value.to_string_lossy().into_owned()))
         };
         let env = windows_git_long_paths_env(|key| {
-            explicit(key).unwrap_or_else(|| std::env::var(key).ok())
+            explicit(key).unwrap_or_else(|| xmatrix_cli_core::run_env::var(key).ok())
         });
         command.envs(env);
     }
@@ -212,6 +212,7 @@ impl AppServerChild {
             .stdin(stdin)
             .stdout(Stdio::piped())
             .stderr(Stdio::inherit());
+        apply_standby_run_env_endpoint(&mut command);
         configure(&mut command);
         apply_windows_utf8_env_tokio(&mut command)?;
         if let Some(dir) = cwd {
@@ -432,7 +433,7 @@ fn append_windows_utf8_env(env_vars: &mut Vec<(String, String)>) -> error::Resul
             .any(|(key, _)| name.eq_ignore_ascii_case(key))
     });
     const COLOR_ENV: &str = "DOTNET_SYSTEM_CONSOLE_ALLOW_ANSI_COLOR_REDIRECTION";
-    if std::env::var_os(COLOR_ENV).is_none()
+    if xmatrix_cli_core::run_env::var_os(COLOR_ENV).is_none()
         && !env_vars
             .iter()
             .any(|(key, _)| key.eq_ignore_ascii_case(COLOR_ENV))
@@ -701,7 +702,7 @@ pub async fn run(mut cli: Cli) -> error::Result<()> {
     let hub_url = if env_flag("XMATRIX_AGENT_SESSION") && !env_flag("XMATRIX_HEADLESS") {
         admit_agent_cli_hub(&cli)?
     } else {
-        let pinned_profile_id = std::env::var("XMATRIX_RUN_PROFILE_ID").ok();
+        let pinned_profile_id = xmatrix_cli_core::run_env::var("XMATRIX_RUN_PROFILE_ID").ok();
         let admitted_selector = cli.profile.as_deref().or_else(|| {
             agent_runtime
                 .then_some(pinned_profile_id.as_deref())
@@ -1087,7 +1088,7 @@ async fn cmd_daemon_installation(
     token_override: Option<&str>,
 ) -> error::Result<()> {
     #[cfg(windows)]
-    if std::env::var("XMATRIX_DAEMON_PREFLIGHT").ok().as_deref() == Some("1") {
+    if xmatrix_cli_core::run_env::var("XMATRIX_DAEMON_PREFLIGHT").ok().as_deref() == Some("1") {
         return cmd_daemon(token_override).await;
     }
 
@@ -1579,7 +1580,7 @@ use xmatrix_cli_core::config::non_empty_env;
 
 fn env_flag(name: &str) -> bool {
     matches!(
-        std::env::var(name),
+        xmatrix_cli_core::run_env::var(name),
         Ok(value) if matches!(value.trim().to_ascii_lowercase().as_str(), "1" | "true" | "yes" | "on")
     )
 }
@@ -1833,7 +1834,7 @@ fn daemon_spawn_cwd_from_values(headless: bool, spawn_cwd: Option<&str>) -> Opti
 fn daemon_spawn_cwd_from_env() -> Option<PathBuf> {
     daemon_spawn_cwd_from_values(
         env_flag("XMATRIX_HEADLESS"),
-        std::env::var("XMATRIX_SPAWN_CWD").ok().as_deref(),
+        xmatrix_cli_core::run_env::var("XMATRIX_SPAWN_CWD").ok().as_deref(),
     )
 }
 
@@ -1880,14 +1881,14 @@ fn runtime_executable_name(runtime: &str) -> &str {
 fn nested_external_command_refusal(args: &[String]) -> Option<CliError> {
     let cmd = args.first()?;
     let tool = cmd.rsplit('/').next().unwrap_or(cmd);
-    let expected = std::env::var("XMATRIX_SPAWN_RUNTIME").ok();
+    let expected = xmatrix_cli_core::run_env::var("XMATRIX_SPAWN_RUNTIME").ok();
     if !headless_identity_runtime_mismatch(tool, expected.as_deref()) {
         return None;
     }
     let this_cli = std::env::current_exe()
         .map(|path| path.display().to_string())
         .unwrap_or_else(|_| "xmatrix".into());
-    let run_cli = std::env::var(xmatrix_cli_agent::XMATRIX_BIN_ENV)
+    let run_cli = xmatrix_cli_core::run_env::var(xmatrix_cli_agent::XMATRIX_BIN_ENV)
         .ok()
         .filter(|value| !value.trim().is_empty())
         .map(|bin| format!("; run it with this Run's CLI: {bin} {cmd}"))
@@ -1903,7 +1904,7 @@ fn nested_external_command_refusal(args: &[String]) -> Option<CliError> {
 fn headless_identity_runtime_mismatch(tool: &str, expected_runtime: Option<&str>) -> bool {
     headless_identity_runtime_mismatch_from_values(
         env_flag("XMATRIX_HEADLESS"),
-        std::env::var("XMATRIX_AGENT_IDENTITY_ID_OVERRIDE")
+        xmatrix_cli_core::run_env::var("XMATRIX_AGENT_IDENTITY_ID_OVERRIDE")
             .ok()
             .as_deref(),
         tool,

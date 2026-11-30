@@ -143,9 +143,17 @@ fn sanitize_id(id: &str) -> String {
 
 /// This process's inbox, when it was launched inside a managed agent run.
 pub(crate) fn goal_inbox_path_from_env() -> Option<PathBuf> {
-    std::env::var_os(GOAL_INBOX_ENV)
+    xmatrix_cli_core::run_env::var_os(GOAL_INBOX_ENV)
         .map(PathBuf::from)
         .filter(|path| !path.as_os_str().is_empty())
+        // A standby slot's harness started before its Run had an inbox; the
+        // Run it was claimed for names it.
+        .or_else(|| {
+            std::env::var_os(xmatrix_cli_core::run_env::STANDBY_SLOT_ENV)
+                .is_some()
+                .then(goal_inbox_path_of_this_run)
+                .flatten()
+        })
 }
 
 /// Appends one queued mutation. `O_APPEND` keeps a single short line whole, so

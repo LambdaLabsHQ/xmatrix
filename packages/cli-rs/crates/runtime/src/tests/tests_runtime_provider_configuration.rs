@@ -356,7 +356,7 @@ fn grok_runtime_detection_and_spawn_args() {
 #[test]
 fn grok_trusted_rules_use_native_session_metadata_not_user_input() {
     let _process_env = test_process_env_lock();
-    let previous_hub_prompts = std::env::var_os(xmatrix_cli_core::bootstrap_prompts::ENV);
+    let previous_hub_prompts = xmatrix_cli_core::run_env::var_os(xmatrix_cli_core::bootstrap_prompts::ENV);
     unsafe {
         std::env::remove_var(xmatrix_cli_core::bootstrap_prompts::ENV);
         std::env::set_var(

@@ -91,7 +91,7 @@ fn lock_policy(path: &Path) -> Result<crate::runtime_private_journal::JournalLoc
 /// conditions as configured on this machine, else its upstream default.
 pub(crate) fn effective_auto_update(preset: &AgentPreset, policy: &HarnessPolicy) -> &'static str {
     observed_auto_update(preset, policy, dirs::home_dir().as_deref(), |key| {
-        std::env::var(key).ok()
+        xmatrix_cli_core::run_env::var(key).ok()
     })
 }
 

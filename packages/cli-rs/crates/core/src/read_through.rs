@@ -18,7 +18,7 @@ use std::path::{Path, PathBuf};
 const MAX_CHANNELS: usize = 256;
 
 fn record_path() -> Option<PathBuf> {
-    let mut path = std::env::var_os("XMATRIX_RUN_STATUS_FILE")?;
+    let mut path = crate::run_env::var_os("XMATRIX_RUN_STATUS_FILE")?;
     path.push(".read-through");
     Some(PathBuf::from(path))
 }

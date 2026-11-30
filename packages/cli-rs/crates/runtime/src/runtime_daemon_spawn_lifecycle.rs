@@ -2451,19 +2451,7 @@ async fn spawn_headless_agent(
         command.env("XMATRIX_RUN_PROFILE_ID", profile.id.as_str());
     }
     if let Some(files) = run_files.as_ref() {
-        command
-            .env(
-                "XMATRIX_RUN_STATUS_FILE",
-                files.status_file_path.display().to_string(),
-            )
-            .env(
-                "XMATRIX_RUN_STDOUT_LOG",
-                files.stdout_log_path.display().to_string(),
-            )
-            .env(
-                "XMATRIX_RUN_STDERR_LOG",
-                files.stderr_log_path.display().to_string(),
-            );
+        apply_daemon_run_files_env(&mut command, files);
     }
     if let Some(path) = attachment_file.as_ref() {
         command.env("XMATRIX_INITIAL_MESSAGE_ATTACHMENTS_FILE", path);
@@ -2691,7 +2679,31 @@ async fn spawn_headless_agent(
         unix_millis_now().to_string(),
     );
 
-    let child = match command.spawn() {
+    // An ACP launch starting fresh work may take a standby slot already
+    // waiting with its harness up, instead of spawning one. Windows Runs need
+    // the bootstrap pipe above, which a slot cannot have.
+    let standby_shape = (standby_pool_enabled()
+        && provisional_sidecar.is_none()
+        && !cfg!(windows))
+    .then(|| StandbyShape::of(&command))
+    .flatten();
+    let claimed = standby_shape.as_ref().and_then(|shape| {
+        claim_standby_slot(shape, &command, run_files.as_ref())
+    });
+    if claimed.is_some() {
+        eprintln!(
+            "{} {agent_name} took a standby slot",
+            "✓".green().bold()
+        );
+    }
+    if let Some(shape) = standby_shape {
+        refill_standby_slot_later(shape, agent_name.to_string());
+    }
+    let spawned = match claimed {
+        Some(child) => Ok(child),
+        None => command.spawn(),
+    };
+    let child = match spawned {
         Ok(child) => child,
         Err(err) => {
             if let Some(sidecar) = provisional_sidecar.as_ref() {

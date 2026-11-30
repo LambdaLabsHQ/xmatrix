@@ -233,7 +233,7 @@ pub(crate) fn start_claude_stream_process(
     // name. The daemon separately records the Profile's reviewed runtime in
     // XMATRIX_SPAWN_RUNTIME; keep that value authoritative when the wrapper
     // starts Claude's child stream.
-    let expected_runtime = std::env::var("XMATRIX_SPAWN_RUNTIME").ok();
+    let expected_runtime = xmatrix_cli_core::run_env::var("XMATRIX_SPAWN_RUNTIME").ok();
     let runtime_cmd = claude_stream_runtime_command(cmd, expected_runtime.as_deref());
     let (spawn_cmd, mut spawn_args) = shell_wrap(runtime_cmd, cmd_args);
     let role_system_prompt = trusted_role_system_prompt_from_env();
@@ -891,7 +891,9 @@ pub(crate) async fn claude_stream_reader(
                     send_presence(
                         &relay,
                         Some("busy"),
-                        PresencePatch::default().goal_patch(None).runtime_state(None),
+                        PresencePatch::default()
+                            .goal_patch(None)
+                            .runtime_state(None),
                     );
                 }
             }

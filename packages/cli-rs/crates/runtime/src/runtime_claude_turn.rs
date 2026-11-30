@@ -592,7 +592,7 @@ pub(crate) fn save_claude_resume_session_id(
 /// `CLAUDE_CODE_EFFORT_LEVEL` is read first because the CLI says it outranks
 /// the flag ("CLAUDE_CODE_EFFORT_LEVEL overrides effort for this session").
 pub(crate) fn claude_initial_effort_from_args(cmd_args: &[String]) -> Option<String> {
-    if let Some(effort) = std::env::var("CLAUDE_CODE_EFFORT_LEVEL")
+    if let Some(effort) = xmatrix_cli_core::run_env::var("CLAUDE_CODE_EFFORT_LEVEL")
         .ok()
         .as_deref()
         .and_then(clean_run_effort)
