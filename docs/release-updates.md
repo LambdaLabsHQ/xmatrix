@@ -1,5 +1,17 @@
 # Release Updates
 
+## Unreleased: a draft survives its composer leaving the screen, a quote leaves the draft around it whole, and a reply survives a recall elsewhere
+
+Four rules the composer relied on without stating them did not hold; each is now checked case by case in `apps/web/src/components/dashboard/composer-draft-invariants.test.cjs` and in the browser in `apps/web/e2e/composer-draft-lifecycle.spec.ts`.
+
+- The shell's `draft` state is only a seed (typing updates `draftRef` and `<Composer>`'s own text), so a `<Composer>` that unmounted and mounted again in the same conversation (New conversation opened and left, Pages and back) opened on the text the conversation was entered with: what was typed since was hidden, and the next key saved over it. The seed now catches up when the composer leaves, and an editor mounting on a draft puts the caret at its end.
+- `insertQuoteIntoDraft` put a quote on the line after the caret's whatever that line was: a line the person wrote starting with `>` became part of the quoted passage, and a caret among an existing quote's lines split that quote. The new quote now goes after any quote the caret is in, with a blank line between it and a quoted line or a quote's source above.
+- A recalled or deleted message moves the history revision shared by every conversation, and a reply being written was valid for one revision only, so a recall in any conversation dropped the reply and the message went out answering nothing. The reply is kept unless its own message is the one recalled.
+- `persistChannelComposerDrafts` trimmed oldest-first to fit its budget, so one draft larger than the budget removed every conversation's saved draft. A draft too large to save is now left out on its own.
+- Changing accounts also clears a passage waiting for a discussion's first message.
+
+Web only; no schema migration. Recovery is a CI-validated beta reverting this change.
+
 ## Unreleased: quoted passages, focus requests, and undo history stay inside the channel they came from
 
 `useWorkspaceShellState` kept `mentionInsertRequest` (message/extension quotes, `@` mentions, and handoffs) and `composerAutoFocusRequest` in shell state without clearing them after `<Composer>` handled them or binding them to a `channelId`, while `<Composer>` deduplicated them with a local ref. Whenever `<Composer>` unmounted and remounted (visiting Pages, starting a new conversation, switching Spaces, or returning from the mobile channel list), the last quote or focus request replayed into whichever channel opened next and was saved into that channel's draft. Both requests now carry their target channel/scope id, are cleared as soon as `<Composer>` consumes them or when switching channels/accounts or sending, `ComposerEditor` resets its `TextHistory` undo stack on channel switch, `Composer` syncs seeded drafts in `useLayoutEffect`, and quote/handoff insertion strips the empty-paste sentinel (`\u200B`). Web only; no schema migration. Recovery is a CI-validated beta reverting this change.

@@ -301,6 +301,7 @@ export const Composer = memo(function Composer({
   onEditHarnessProfile,
   onSend,
   onEscape,
+  onLeave,
   placeholder,
   ariaLabel,
   sendTitle,
@@ -362,6 +363,8 @@ export const Composer = memo(function Composer({
   onEditHarnessProfile?: (harness: string) => void;
   onSend: (snapshot: ComposerSendSnapshot) => void | Promise<void>;
   onEscape?: () => void;
+  /** The composer is leaving the screen: its owner brings what it seeds a later one with up to date. */
+  onLeave?: () => void;
   placeholder?: string;
   ariaLabel?: string;
   sendTitle?: string;
@@ -468,6 +471,8 @@ export const Composer = memo(function Composer({
   const [emptyPasteAnchorActive, setEmptyPasteAnchorActive] = useState(false);
   const uploadRegistryRef = useRef(createAttachmentUploadRegistry());
   const mountedRef = useRef(true);
+  const onLeaveRef = useRef(onLeave);
+  onLeaveRef.current = onLeave;
   const draftRevisionRef = useRef(0);
   const composerOwnerId = useId();
   const pendingFileInputPickRef = useRef<DraftPickOrigin | null>(null);
@@ -672,6 +677,7 @@ export const Composer = memo(function Composer({
     input?.addEventListener("cancel", handleFileInputCancel);
     return () => {
       mountedRef.current = false;
+      onLeaveRef.current?.();
       input?.removeEventListener("cancel", handleFileInputCancel);
       pendingFileInputPickRef.current = null;
       uploadRegistry.cancelAll();
