@@ -1,7 +1,7 @@
 # Same-machine instance handoff
 
 > **Superseded for new handoffs.** Every handoff, named or `@auto`, is now an
-> ordinary launch through routing with explicit machine conditions preserved
+> ordinary launch through routing, preferring the source's explicit machine
 > (§2.2 is the only path; the
 > Hub no longer prepares same-machine handoff intents). The same-machine
 > machinery below remains only for handoffs already prepared, and is to be
@@ -135,11 +135,16 @@ successor starts in a fresh one. Every source's conversation travels (§2.3):
    for a named successor, `harness:<harness>`. Conditions immediately after the
    successor address—or directly after `:handoff:@` in condition-first form
    (`@<name>:<n>:handoff:@machine:<machine> model:<model> effort:<effort>`)—use
-   the ordinary launch parser and admission. An original
-   explicit machine condition is read from its immutable launch request and
-   inherited by stable machine ID, including across reborns and quota handoffs.
-   An authored machine override replaces it and is reauthorized; missing quota,
-   access or availability refuses instead of widening placement. Any-input
+   the ordinary launch parser and admission. Before the source stops, Hub
+   prechecks the successor's conditions (`precheckInput`: the same candidates
+   and deterministic eligibility checks, no Jev, no allocation); a refusal
+   leaves the source running (`handoff_kept_*`), except xMatrix's own
+   usage-limit handoff, which still stops its source and offers the quota wait.
+   An original explicit machine condition, read from its immutable launch
+   request, is only a preference: the precheck tries it first and drops it when
+   no successor can start there. An authored machine condition is reauthorized;
+   missing quota, access or availability refuses instead of widening placement.
+   A replay repeats the conditions its first attempt prepared. Any-input
    launch conditions are persisted and rechecked at allocation and replay.
    Repository/directory conditions may confirm the source site, never change it.
    The dispatch carries

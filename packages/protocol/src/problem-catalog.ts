@@ -72,6 +72,33 @@ export const HANDOFF_REFUSALS = {
       explanation: `${STOPPED_ZH}{successor} 没能启动。`,
       steps: ["换一个 Agent 接手：发送 {other}。", "或者再发一次同样的交接。"] },
   },
+  // Refused before the source stopped: no successor could be started, so the source keeps working.
+  handoff_kept_quota_exhausted: {
+    en: { title: "{successor} couldn't take over {source}: out of quota",
+      explanation: "Every {successor} that could take over has used up its provider quota. {source} keeps running; nothing was stopped or started.",
+      steps: ["Hand it to another Agent: send {other}. xMatrix picks one that still has quota.",
+        "Or wait until {successor}'s quota resets, then send the same handoff again."] },
+    zh: { title: "{successor} 额度用完了，没能接手 {source}",
+      explanation: "所有能接手的 {successor} 都用完了服务商额度。{source} 继续运行，什么都没停、什么都没启动。",
+      steps: ["换一个 Agent 接手：发送 {other}，xMatrix 会挑一个还有额度的。", "或者等 {successor} 的额度重置后，再发一次同样的交接。"] },
+  },
+  handoff_kept_placement: {
+    en: { title: "{successor} can't take over {source} on that machine",
+      explanation: "This handoff is held to one machine, by its machine: condition or by {source}'s registered directory, and no {successor} there can start now (out of quota, offline or not installed). {source} keeps running; nothing was stopped or started.",
+      steps: ["Name another machine: add machine:<name> after {successor}. A registered directory stays on its machine.",
+        "Or hand it to another Agent: send {other}."] },
+    zh: { title: "{successor} 没法在那台电脑上接手 {source}",
+      explanation: "这次交接被限定在一台电脑上（交接里写了 machine:，或者 {source} 用的是注册目录），而那里的 {successor} 现在启动不了（额度用完、离线或没装）。{source} 继续运行，什么都没停、什么都没启动。",
+      steps: ["换一台电脑：在 {successor} 后面写 machine:<名字>。注册目录只能留在它所在的电脑上。", "或者换一个 Agent 接手：发送 {other}。"] },
+  },
+  handoff_kept_unavailable: {
+    en: { title: "{successor} can't take over {source} now",
+      explanation: "No machine this conversation can use can start {successor} with these conditions. {source} keeps running; nothing was stopped or started.",
+      steps: ["Hand it to another Agent: send {other}.", "Or change the conditions, then send the handoff again."] },
+    zh: { title: "{successor} 现在没法接手 {source}",
+      explanation: "这个对话能用的电脑都没法按这些条件启动 {successor}。{source} 继续运行，什么都没停、什么都没启动。",
+      steps: ["换一个 Agent 接手：发送 {other}。", "或者改一下条件，再发一次交接。"] },
+  },
   handoff_source_stop_pending: {
     en: { title: "{source} is still stopping",
       explanation: "A handoff stops {source} before {successor} starts. Its computer hasn't confirmed the stop yet, so {successor} hasn't started.",

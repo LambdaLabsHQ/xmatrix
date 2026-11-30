@@ -225,7 +225,7 @@ export async function usageLimitedOnMachineA(answerStop, { sleeping = false, wai
       assert.equal(stop.resumeSessionKey, launch.resumeSessionKey);
       for (const [key, value] of Object.entries(repoPool)) assert.equal(stop[key], value);
     }
-    const spawnB = waitForQuota || pinned ? null : daemonB.inbox.waitFor(message => message.type === "machine_spawn_agent" && message.channelId === channel.id,
+    const spawnB = waitForQuota ? null : daemonB.inbox.waitFor(message => message.type === "machine_spawn_agent" && message.channelId === channel.id,
       "codex spawn on machine B", 30_000);
     daemonA.ws.send(JSON.stringify({ type: "machine_stop_result", requestId: stop.requestId, runId: stop.runId,
       executionKey: stop.executionKey, agentId: stop.agentId, instanceId: stop.instanceId,
@@ -236,17 +236,6 @@ export async function usageLimitedOnMachineA(answerStop, { sleeping = false, wai
     if (sleepingHandoff) {
       const response = await sleepingHandoff;
       assert.equal(response.status, 200, await response.clone().text());
-    }
-
-    if (pinned) {
-      await waitForChannelHistoryMessage(worker, MOCK_TOKEN, channel.id,
-        message => message.messageId === handoff.messageId && (message.commandResult?.notes ?? []).some(note =>
-          note.code === "registration_machine_unavailable"),
-        "explicit source machine prevents cross-machine handoff", 30_000);
-      const launches = await inTestTransaction(tx => tx.query({
-        text: "SELECT launch_id FROM data.agent_launches WHERE channel_id=$1", values: [channel.id] }));
-      assert.equal(launches.length, 1, "a portable successor must not bypass the owner's machine constraint");
-      return;
     }
 
     if (waitForQuota) {
