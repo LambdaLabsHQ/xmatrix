@@ -2,7 +2,10 @@ package sh.xmatrix.app;
 
 import android.net.Uri;
 import java.util.Collections;
+import java.util.HashMap;
 import java.util.LinkedHashSet;
+import java.util.List;
+import java.util.Map;
 import java.util.Set;
 import java.util.regex.Pattern;
 
@@ -23,6 +26,10 @@ final class AppConfiguration {
   private static final Pattern LOGIN_ERROR = Pattern.compile("auth_error=[a-z0-9_]{1,64}");
   private static final Set<String> SIGN_IN_CALLBACK_PARAMS = Set.of("code", "state", "error", "new_account");
   private static final Pattern SIGN_IN_CALLBACK_VALUE = Pattern.compile("[A-Za-z0-9._~%+-]{1,2048}");
+  /** What a connect's return carries, in this order (the Web's `/connect/oauth` reads the same). */
+  private static final List<String> CONNECT_RETURN_PARAMS =
+    List.of("state", "code", "configurationId", "teamId", "next");
+  private static final Pattern CONNECT_RETURN_VALUE = Pattern.compile("[A-Za-z0-9._~%+-]{1,4096}");
 
   private AppConfiguration() {}
 
@@ -141,6 +148,20 @@ final class AppConfiguration {
     return Collections.unmodifiableSet(origins);
   }
 
+  /** A provider's https authorization page, without credentials, and never this app's own Web. */
+  static boolean isConnectAuthorizationPage(Uri uri) {
+    return uri != null && isConnectAuthorizationPage(
+      uri.getScheme(), uri.getHost(), uri.getPort(), uri.getUserInfo(), isTrustedNavigation(uri));
+  }
+
+  static boolean isConnectAuthorizationPage(String scheme, String host, int port, String userInfo, boolean ownWeb) {
+    return "https".equalsIgnoreCase(scheme)
+      && host != null && !host.isEmpty()
+      && (port == -1 || port == 443)
+      && userInfo == null
+      && !ownWeb;
+  }
+
   static boolean isSafeExternalUrl(Uri uri) {
     String scheme = uri == null ? null : uri.getScheme();
     return "http".equalsIgnoreCase(scheme) || "https".equalsIgnoreCase(scheme) || "mailto".equalsIgnoreCase(scheme);
@@ -179,7 +200,43 @@ final class AppConfiguration {
       String authError = loginError(query);
       return authError == null ? "/login" : "/login?auth_error=" + authError;
     }
+    if ("connect".equalsIgnoreCase(host) && "/oauth".equals(path)) {
+      String connect = connectReturnQuery(query);
+      if (connect != null) return "/connect/oauth?" + connect;
+    }
     return "/app";
+  }
+
+  /**
+   * A connect this app started, back from the browser: only what the Hub
+   * returns, each once and still encoded as the browser page wrote it. The
+   * Hub finishes it only for the admin who started it, so a link another app
+   * makes up connects nothing.
+   */
+  static String connectReturnQuery(String query) {
+    if (query == null) {
+      return null;
+    }
+    Map<String, String> found = new HashMap<>();
+    for (String pair : query.split("&")) {
+      int equals = pair.indexOf('=');
+      String name = equals < 0 ? pair : pair.substring(0, equals);
+      if (!CONNECT_RETURN_PARAMS.contains(name)) continue;
+      String value = equals < 0 ? "" : pair.substring(equals + 1);
+      if (found.containsKey(name) || !CONNECT_RETURN_VALUE.matcher(value).matches()) {
+        return null;
+      }
+      found.put(name, value);
+    }
+    if (!found.containsKey("state")) {
+      return null;
+    }
+    StringBuilder kept = new StringBuilder();
+    for (String name : CONNECT_RETURN_PARAMS) {
+      if (!found.containsKey(name)) continue;
+      kept.append(kept.length() == 0 ? "" : "&").append(name).append('=').append(found.get(name));
+    }
+    return kept.toString();
   }
 
   private static String loginError(String query) {

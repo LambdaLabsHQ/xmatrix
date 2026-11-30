@@ -81,6 +81,9 @@ final class NativeBridge: NSObject, WKScriptMessageHandler {
         notify: (payload) => invoke("notify", payload),
         openExternal: (url) => invoke("openExternal", { url }),
         authorizeInBrowser: (request) => invoke("authorizeInBrowser", request),
+        // A connect started here opens the provider's app when it has one, and comes back here.
+        connectReturn: true,
+        openConnect: (url) => invoke("openConnect", { url }),
         signInWithApple: (request) => invoke("signInWithApple", request),
         getClipboardImages: () => invoke("getClipboardImages"),
         nativeAttachmentOpenPanel: true,
@@ -224,6 +227,13 @@ final class NativeBridge: NSObject, WKScriptMessageHandler {
                 redirectParam: payload?["redirectParam"] as? String ?? "",
                 ephemeral: boolValue(payload?["ephemeral"])
             )
+
+        case "openConnect":
+            // The sheet's return loads the page that finishes the connect; the provider's app returns through the app's link.
+            if let callback = try await appSignIn().connect(url: payload?["url"] as? String ?? "") {
+                onOpenURL?(AppConfiguration.mapDeepLink(callback))
+            }
+            return NSNull()
 
         case "signInWithApple":
             return try await appSignIn().signInWithApple(nonce: payload?["nonce"] as? String ?? "")
