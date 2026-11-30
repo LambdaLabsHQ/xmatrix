@@ -25,7 +25,8 @@ import { announceEmbedMinimize, announceEmbedPageThread, embedBrowserPage, isExt
 import type { AgentTraceTarget } from "./workspace-composer-dialogs";
 import { channelRecentActivityMs } from "./workspace-shell-helpers-extra";
 import { CrossSpaceReadCard, useChannelPendingCrossSpaceReads } from "./cross-space-read-card";
-import { useQueries } from "@tanstack/react-query";
+import { useQueries, useQuery } from "@tanstack/react-query";
+import { xmatrixQueryKeys } from "@/lib/query/query-keys";
 import { cn } from "@/lib/utils";
 
 import { AttachmentDropZoneProvider } from "./composer-attachment-drop-zone";
@@ -497,30 +498,34 @@ export function WorkspaceShellView({ model }: { model: WorkspaceShellModel }) {
      xMatrix tells them how to bring their agents in (index-routes-welcome.ts).
      The Hub decides whether this Space gets one; while it answers, the empty
      Space shows nothing rather than a screen about to be replaced. */
-  const [welcomeRequest, setWelcomeRequest] = useState<{ spaceId: string; pending: boolean; channelId?: string } | null>(null);
   const welcomeSpaceId = token && channelsLoaded && agentsLoaded && spaceChannelCount === 0 ? currentSpaceId : null;
   const welcomeLocale = useOnboardingLocale(currentSpaceId, token, user?.id);
-  useEffect(() => {
-    if (!welcomeSpaceId || !token || welcomeRequest?.spaceId === welcomeSpaceId) return;
-    setWelcomeRequest({ spaceId: welcomeSpaceId, pending: true });
-    void xmatrixApiRequest<{ channelId: string | null }>({
-      url: WEB_PROXY_ROUTES.space_welcome(welcomeSpaceId), token, method: "POST", body: { locale: welcomeLocale },
-    }).then(({ channelId }) => {
-      if (!channelId) return null;
-      void currentSpaceCatalog.load(CONVERSATION_QUERY, { force: true });
-      // A phone lists it; a wider screen opens it. The desktop app keeps its
-      // own first screen, which finds this computer's agents and can start
-      // the background service, and opens the conversation once one is in.
-      if (!isMobileViewport && !desktopBridge?.discoverAgentPresets) requestChannelNavigation(channelId);
-      return channelId;
-    }).catch((error: unknown) => {
-      console.warn("[xmatrix] welcome conversation unavailable", error);
-      return null;
-    }).then((channelId) => setWelcomeRequest({ spaceId: welcomeSpaceId, pending: false, ...(channelId ? { channelId } : {}) }));
-  }, [welcomeSpaceId, token, welcomeRequest?.spaceId, currentSpaceCatalog, isMobileViewport, desktopBridge,
-    requestChannelNavigation, welcomeLocale]);
-  const welcomePending = Boolean(welcomeRequest?.pending && welcomeRequest.spaceId === currentSpaceId);
-  const welcomeChannelId = welcomeRequest?.spaceId === currentSpaceId ? welcomeRequest.channelId : undefined;
+  const welcomeQuery = useQuery({
+    queryKey: xmatrixQueryKeys.domain({ userId: user?.id ?? "" }, "space-welcome", [currentSpaceId ?? ""]),
+    enabled: Boolean(welcomeSpaceId && token),
+    staleTime: Infinity,
+    gcTime: Infinity,
+    retry: false,
+    queryFn: async () => {
+      try {
+        const { channelId } = await xmatrixApiRequest<{ channelId: string | null }>({
+          url: WEB_PROXY_ROUTES.space_welcome(welcomeSpaceId!), token: token!, method: "POST", body: { locale: welcomeLocale },
+        });
+        if (!channelId) return null;
+        void currentSpaceCatalog.load(CONVERSATION_QUERY, { force: true });
+        // A phone lists it; a wider screen opens it. The desktop app keeps its
+        // own first screen, which finds this computer's agents and can start
+        // the background service, and opens the conversation once one is in.
+        if (!isMobileViewport && !desktopBridge?.discoverAgentPresets) requestChannelNavigation(channelId);
+        return channelId;
+      } catch (error: unknown) {
+        console.warn("[xmatrix] welcome conversation unavailable", error);
+        return null;
+      }
+    },
+  });
+  const welcomePending = Boolean(welcomeSpaceId && welcomeQuery.isPending);
+  const welcomeChannelId = welcomeQuery.data ?? undefined;
   const desktopWelcomeOpened = useRef<string | null>(null);
   useEffect(() => {
     if (!welcomeChannelId || !desktopBridge?.discoverAgentPresets || spaceAgents.length === 0) return;
@@ -708,14 +713,29 @@ export function WorkspaceShellView({ model }: { model: WorkspaceShellModel }) {
     ? { channel: { id: selectedChannel.id, label: channelTitle(selectedChannel) } }
     : {}, [selectedChannel, view, workspaceSearchHere]);
   const pageCreation = usePageCreation(currentSpaceId, token ?? "", openPage);
-  // A `page:<id>#<section>` chip opens the page at that section; a new seq scrolls there again.
-  // An edit card opens it with the way back to its message.
-  const [pageSectionRequest, setPageSectionRequest] =
-    useState<{ pageId: string; blockId: string; seq: number; opening?: PageEditOpening } | null>(null);
+  // A `page:<id>#<section>` chip or edit card hands its target directly to a mounted PagesView,
+  // or queues it once for the upcoming mount without leaving replayable state behind.
+  const pageSectionBridgeRef = useRef<{
+    deliver: ((target: { pageId: string; blockId: string; opening?: PageEditOpening }) => void) | null;
+    pending: { pageId: string; blockId: string; opening?: PageEditOpening } | null;
+  }>({ deliver: null, pending: null });
+  const registerPageSectionTarget = useCallback((deliver: (target: { pageId: string; blockId: string; opening?: PageEditOpening }) => void) => {
+    const bridge = pageSectionBridgeRef.current;
+    bridge.deliver = deliver;
+    if (bridge.pending) {
+      const queued = bridge.pending;
+      bridge.pending = null;
+      deliver(queued);
+    }
+    return () => { if (bridge.deliver === deliver) bridge.deliver = null; };
+  }, []);
   const openPageAt = useStableCallback((pageId: string, blockId?: string | null, opening?: PageEditOpening) => {
     openPage(pageId);
-    setPageSectionRequest((current) => blockId || opening
-      ? { pageId, blockId: blockId ?? "", seq: (current?.seq ?? 0) + 1, ...(opening ? { opening } : {}) } : null);
+    const bridge = pageSectionBridgeRef.current;
+    if (!blockId && !opening) { bridge.pending = null; return; }
+    const target = { pageId, blockId: blockId ?? "", ...(opening ? { opening } : {}) };
+    if (bridge.deliver) bridge.deliver(target);
+    else bridge.pending = target;
   });
   // A page opened from the Overview goes back to the Overview: on a phone, where Back is the screen's parent.
   const [pageFromOverview, setPageFromOverview] = useState<string | null>(null);
@@ -1621,7 +1641,7 @@ export function WorkspaceShellView({ model }: { model: WorkspaceShellModel }) {
       commentComposer={{ space: currentSpace, token: token ?? null, workspaces: projects,
         localContext: localMentionContext, onOpenAppsForSpace: openAppsForSpace,
         onEditHarnessProfile: openHarnessProfile }}
-      onSelectPage={openPage} onOpenSection={openPageAt} onPageDeleted={closePage} conversation={pageConversation} onSend={sendInConversation} focusSection={pageSectionRequest}
+      onSelectPage={openPage} onOpenSection={openPageAt} onPageDeleted={closePage} conversation={pageConversation} onSend={sendInConversation} onRegisterSectionTarget={registerPageSectionTarget}
       onReturnToMessage={(from) => navigateToChannel(from.channelId, from.messageId)}
       activeConversationId={selectedPageId ? selectedChannelId : null}
       {...(selectedChannel && selectedPageId ? { renderConversation: (placement: "margin" | "dock") =>

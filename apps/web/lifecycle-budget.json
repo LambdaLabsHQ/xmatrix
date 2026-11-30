@@ -1,9 +1,5 @@
 {
-  "eventAsState": {
-    "app/(en)/login/page.tsx": 1,
-    "components/dashboard/use-workspace-shell-actions.ts": 1,
-    "components/dashboard/workspace-shell-view.tsx": 2
-  },
+  "eventAsState": {},
   "moduleState": {
     "components/dashboard/agent-access.tsx": 2,
     "components/dashboard/agent-work-view.ts": 1,

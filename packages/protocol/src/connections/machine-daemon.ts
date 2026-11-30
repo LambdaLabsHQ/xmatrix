@@ -71,7 +71,9 @@ export interface MachineDaemonAdoptedRunEvidence {
   adoptionKeyHash: string;
   wrapperNonce: string;
   processBirthId: string;
-  executableSha256: string;
+  /** Sent by CLIs that still hash the wrapper executable; the Run's birth
+   * identity, nonce and adoption key already bind the process. */
+  executableSha256?: string;
 }
 
 export interface MachineDaemonActivationAdvance {
