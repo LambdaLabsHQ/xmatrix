@@ -14,6 +14,7 @@ import { writeDueBriefings } from "./page-briefing";
 import { rollUpAdminActivityOnSchedule } from "./postgres-admin-activity-rollup";
 import { redeliverOwedQuotaWakes } from "./quota-waits";
 import { relayRuntimeSingleCell } from "./relay-authority-locator";
+import { durableObjectResetForCodeUpdate } from "./durable-object-failure";
 import { runScheduledLanes, scheduledPassesDue, type ScheduledPass } from "./scheduled-passes";
 import { scheduledTaskFailed } from "./scheduled-task-failure";
 import { timedScheduledStep } from "./do-wake-observation";
@@ -77,14 +78,26 @@ export async function runMinutePasses(env: Env, scheduledTime: number, inCell: b
  *
  * Nothing depends on the cell for correctness. A cell still on an earlier
  * release has no such route (a deploy reaches this Worker first): its 404
- * names that release and the cron runs the passes itself. Any other failure
- * is reported and left to the next minute, since the cell may have run them.
+ * names that release and the cron runs the passes itself. When a Hub deploy
+ * evicts the cell mid-minute ("code was updated"), the minute is deferred
+ * with a warning to the next minute rather than replayed or reported as an
+ * error. Any other failure is reported and left to the next minute, since the
+ * cell may have run them.
  */
 export async function runMinutePassesBesidePostgres(env: Env, scheduledTime: number,
-  local: typeof runMinutePasses = runMinutePasses): Promise<"cell" | "cron"> {
-  const response = await relayRuntimeSingleCell(env).fetch(new Request(
-    `https://relay-runtime${RELAY_RUNTIME_SCHEDULED_MINUTE_PATH}`, { method: "POST",
-      headers: { "content-type": "application/json" }, body: JSON.stringify({ scheduledTime }) }));
+  local: typeof runMinutePasses = runMinutePasses): Promise<"cell" | "cron" | "deferred"> {
+  let response: Response;
+  try {
+    response = await relayRuntimeSingleCell(env).fetch(new Request(
+      `https://relay-runtime${RELAY_RUNTIME_SCHEDULED_MINUTE_PATH}`, { method: "POST",
+        headers: { "content-type": "application/json" }, body: JSON.stringify({ scheduledTime }) }));
+  } catch (error) {
+    if (durableObjectResetForCodeUpdate(error)) {
+      console.warn("Scheduled minute deferred: Runtime cell reset because its code was updated", { scheduledTime });
+      return "deferred";
+    }
+    throw error;
+  }
   if (response.status === 204) return "cell";
   const body = await response.json<Record<string, unknown>>().catch(() => ({} as Record<string, unknown>));
   if (response.status === 404 && typeof body.workerVersion === "string" && body.workerVersion !== analyticsWorkerVersion(env)) {
