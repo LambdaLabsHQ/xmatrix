@@ -52,6 +52,8 @@ final class BridgeScript {
     "    notify: (payload) => invoke('notify', payload),\n" +
     "    openExternal: (url) => invoke('openExternal', { url }),\n" +
     "    authorizeInBrowser: (request) => invoke('authorizeInBrowser', request),\n" +
+    "    connectReturn: true,\n" +
+    "    openConnect: (url) => invoke('openConnect', { url }),\n" +
     "    googlePlayProducts: (input) => invoke('googlePlayProducts', input),\n" +
     "    googlePlayPurchase: (input) => invoke('googlePlayPurchase', input),\n" +
     "    googlePlayPurchases: (input) => invoke('googlePlayPurchases', input),\n" +

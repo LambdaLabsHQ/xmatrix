@@ -19,6 +19,7 @@ import android.webkit.WebView;
 import android.webkit.WebViewClient;
 import androidx.activity.ComponentActivity;
 import androidx.activity.OnBackPressedCallback;
+import androidx.browser.customtabs.CustomTabsIntent;
 import androidx.core.graphics.Insets;
 import androidx.core.view.ViewCompat;
 import androidx.core.view.WindowCompat;
@@ -281,6 +282,31 @@ public final class WebAppActivity extends ComponentActivity {
       openExternal(uri);
     }
     return true;
+  }
+
+  /**
+   * The provider's own app opens its authorization page when it claims it;
+   * otherwise a browser tab over the app shows it.
+   */
+  void openConnect(Uri uri) {
+    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+      try {
+        startActivity(new Intent(Intent.ACTION_VIEW, uri)
+          .addCategory(Intent.CATEGORY_BROWSABLE)
+          .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK | Intent.FLAG_ACTIVITY_REQUIRE_NON_BROWSER));
+        return;
+      } catch (ActivityNotFoundException noProviderApp) {
+        // No app but browsers takes the page.
+      }
+    } else if (openExternal(uri)) {
+      // Before Android 11 the system already picks a verified provider app over the browser.
+      return;
+    }
+    try {
+      new CustomTabsIntent.Builder().setShowTitle(true).build().launchUrl(this, uri);
+    } catch (Exception noCustomTabs) {
+      openExternal(uri);
+    }
   }
 
   boolean openExternal(Uri uri) {

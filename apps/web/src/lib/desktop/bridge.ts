@@ -170,6 +170,15 @@ export type DesktopBridge = {
   authorizeInBrowser?: (request: { url: string; redirectParam: string; ephemeral?: boolean }) => Promise<string>;
   /** The shell takes `xmatrix://connect/oauth`, so a connect started in it returns to it from the browser. */
   connectReturn?: boolean;
+  /**
+   * Open a connect's authorization page (the provider's https page) in the
+   * provider's own app when one is installed and claims it, otherwise in the
+   * system's sign-in sheet (iOS) or a browser tab over the app (Android). The
+   * grant comes back through `xmatrix://connect/oauth`, so the shell, not a
+   * browser, finishes it. Rejects with an AbortError when the person closes
+   * the sheet. Absent on desktop and on mobile shells older than it.
+   */
+  openConnect?: (url: string) => Promise<void>;
   /** Sign in with Apple, natively (iOS): the identity token for `nonce`, and the name Apple shares the first time. */
   signInWithApple?: (request: { nonce: string }) => Promise<{
     identityToken: string; givenName?: string; familyName?: string;
