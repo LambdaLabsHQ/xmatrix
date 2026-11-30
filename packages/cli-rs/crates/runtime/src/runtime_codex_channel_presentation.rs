@@ -181,6 +181,7 @@ pub(crate) fn model_catalog_presentation_with_commands(
             supported_efforts: Vec::new(),
             commands: commands.unwrap_or_default(),
             commands_reported: false,
+            acp_goal_profile: None,
             status_chips: Vec::new(),
             usage,
         },
