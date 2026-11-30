@@ -1,45 +1,38 @@
 "use client";
 
 /**
- * The search panel drops down from the search control that opened it: one
- * liquid-glass sheet whose field row sits on the control, so the magnifier
- * becomes the field and the place it was pressed becomes the close button.
- * Results hang under the field inside the same glass; nothing in it carries
- * its own material.
+ * The workspace search shelf opens in flow at the top of the active column and
+ * pushes the content below it down, giving search its own clean paper space
+ * instead of floating over messages or lists. The field row stays at the top
+ * bar's position so the close button lands where the magnifier was.
  */
-import { useLayoutEffect, useState, type MutableRefObject } from "react";
-import { createPortal } from "react-dom";
+import { useEffect, useLayoutEffect, useRef, useState, type CSSProperties, type MutableRefObject } from "react";
 import { X } from "lucide-react";
 import { SearchGlyph } from "@/components/ui/search-glyph";
 import { isImeKeyDown } from "@/lib/ime-keydown";
 import { cn } from "@/lib/utils";
-import { LiquidGlassCard } from "@/components/ui/material-surfaces";
-import { useEscapeDismiss } from "./use-overlay-dismiss";
+import { listenForOverlayDismissal } from "./use-overlay-dismiss";
 import { useSystemBackDismiss } from "./use-system-back";
 
-/** Marks a control that opens search; the panel unfolds from it. */
+/** Marks a control that opens search; PageFind unfolds from it and workspace search hides it while open. */
 export const SEARCH_ANCHOR_ATTRIBUTE = "data-search-anchor";
 
-/** Height of the field row and of each result: the panel's top is centred on
- * the anchor by it. A phone's rows are a finger's height. */
+/** Height of the field row and of each result: PageFind centres on the anchor by it. */
 const FIELD_ROW = 44;
 const PHONE_FIELD_ROW = 48;
-/** Below this width the panel is the phone's whole search screen. */
+/** Below this width the viewport uses phone spacing and keyboard-aware sizing. */
 const PHONE_WIDTH = 640;
 /** A phone's glyph columns are centred this far in from the panel's sides, at most and at least. */
 const PHONE_COLUMN = 32;
 const PHONE_COLUMN_MIN = 20;
 /** A phone's panel may come this close to the screen's sides: the top bar's button sits on the content line. */
 const PHONE_EDGE = 4;
-/** Space kept between the panel and the window's edges. */
+/** Space kept between a floating slip and the window's edges (used by PageFind). */
 const EDGE = 8;
 /** The top edge may come closer: the field row centres on a top-band control. */
 const TOP_EDGE = 4;
 const WIDTH = 520;
 const MAX_HEIGHT = 560;
-/** Results are read through the glass: it frosts what is behind them, so a
- * title under the field does not show through the text. */
-const PANEL_MATERIAL = { blur: 16 } as const;
 
 type PanelPlacement = { top: number; right: number; width: number; maxHeight: number; row: number;
   /** How far in from each side the leading and trailing glyph columns are centred. */
@@ -59,12 +52,7 @@ export function visibleSearchAnchor(): DOMRect | null {
 }
 
 /**
- * Where the panel stands: its field row is centred on the anchor and its
- * right edge reaches just past it, so the close button lands where the
- * magnifier was. Without an anchor on screen it takes the window's top right.
- * On a phone it spans the screen and reaches down to the keyboard: search is
- * the whole screen there, not a card over it. Its glyph columns narrow until
- * the close button is centred on the top bar's button.
+ * Placement for floating slips anchored to the search control (used by PageFind).
  */
 export function searchPanelPlacement(anchor: Pick<DOMRect, "top" | "right" | "width" | "height"> | null,
   viewport: { width: number; height: number }): PanelPlacement {
@@ -83,6 +71,12 @@ export function searchPanelPlacement(anchor: Pick<DOMRect, "top" | "right" | "wi
   return { top, right, width, maxHeight: fill ? room : Math.min(MAX_HEIGHT, room), row, column, fill };
 }
 
+/** Cap the dedicated results area so the pushed-down content stays visible below it, including above a phone keyboard. */
+function searchResultsMaxHeight(viewport: { width: number; height: number }): number {
+  if (viewport.width < 768) return Math.max(120, Math.min(340, Math.round(viewport.height * 0.46) - 60));
+  return Math.max(180, Math.min(380, Math.round(viewport.height * 0.44)));
+}
+
 export function SearchPanel({
   open,
   title,
@@ -93,9 +87,8 @@ export function SearchPanel({
   activeIndex,
   resultCount,
   children,
-  chips,
+  scopeBar,
   onInputKeyDown,
-  onInputMouseDown,
   onQueryChange,
   onActiveIndexChange,
   onCancel,
@@ -110,110 +103,129 @@ export function SearchPanel({
   activeIndex: number;
   resultCount: number;
   children: React.ReactNode;
-  /** Filters already applied, drawn in the field ahead of the text. */
-  chips?: React.ReactNode;
-  /** Extra keyboard handling for chips (e.g. Backspace/Delete/Arrow selection); return true when handled. */
+  /** Scope tabs shown directly below the input row. */
+  scopeBar?: React.ReactNode;
+  /** Extra keyboard handling (e.g. Backspace clearing active scope); return true when handled. */
   onInputKeyDown?: (event: React.KeyboardEvent<HTMLInputElement>) => boolean;
-  onInputMouseDown?: () => void;
   onQueryChange: (query: string) => void;
   onActiveIndexChange: (index: number) => void;
   onCancel: () => void;
   onSubmit: () => void;
 }) {
-  const [placement, setPlacement] = useState<PanelPlacement | null>(null);
+  const drawerRef = useRef<HTMLDivElement | null>(null);
+  const [revealed, setRevealed] = useState(false);
+  const [resultsMaxHeight, setResultsMaxHeight] = useState(320);
 
   useSystemBackDismiss(open, onCancel);
-  useEscapeDismiss(open, onCancel);
+
+  useEffect(() => {
+    if (!open) return undefined;
+    return listenForOverlayDismissal((event) => {
+      const target = event.target instanceof Element ? event.target : null;
+      if (target && (drawerRef.current?.contains(target) || target.closest(`[${SEARCH_ANCHOR_ATTRIBUTE}]`))) return;
+      onCancel();
+    }, onCancel);
+  }, [open, onCancel]);
 
   useLayoutEffect(() => {
     if (!open) {
-      setPlacement(null);
+      setRevealed(false);
       return undefined;
     }
-    // The visual viewport shrinks when a phone's keyboard comes up.
-    const place = () => setPlacement(searchPanelPlacement(visibleSearchAnchor(),
-      { width: window.innerWidth, height: window.visualViewport?.height ?? window.innerHeight }));
-    place();
-    window.addEventListener("resize", place);
-    window.visualViewport?.addEventListener("resize", place);
+    const measure = () => {
+      setResultsMaxHeight(searchResultsMaxHeight({
+        width: window.innerWidth,
+        height: window.visualViewport?.height ?? window.innerHeight,
+      }));
+    };
+    measure();
+    const frame = window.requestAnimationFrame(() => setRevealed(true));
+    window.addEventListener("resize", measure);
+    window.visualViewport?.addEventListener("resize", measure);
     return () => {
-      window.removeEventListener("resize", place);
-      window.visualViewport?.removeEventListener("resize", place);
+      window.cancelAnimationFrame(frame);
+      window.removeEventListener("resize", measure);
+      window.visualViewport?.removeEventListener("resize", measure);
     };
   }, [open]);
 
-  if (!open || typeof document === "undefined") return null;
+  if (!open) return null;
 
-  return createPortal(
-    <div
-      className="xmatrix-app app-search-overlay fixed inset-0 z-[var(--z-popover)]"
-      role="presentation"
-      onMouseDown={(event) => {
-        if (event.target === event.currentTarget) onCancel();
-      }}
-    >
+  return (
+    <div ref={drawerRef} className="relative z-[var(--z-nav)] mb-5 shrink-0 md:mb-6">
       <div
-        className={cn("app-search-panel-frame fixed flex", !placement && "invisible")}
-        style={placement ? { top: placement.top, right: placement.right, width: placement.width,
-          maxHeight: placement.maxHeight, ...(placement.fill ? { height: placement.maxHeight } : {}),
-          "--app-search-panel-row": `${placement.row}px`,
-          "--app-search-panel-column": `${placement.column}px` } as React.CSSProperties : undefined}
+        role="dialog"
+        aria-label={title}
+        data-workspace-search-drawer=""
+        className="app-search-panel bg-transparent pt-[var(--mobile-topbar-safe-top,0px)] text-foreground md:pt-0"
       >
-        <LiquidGlassCard
-          role="dialog"
-          aria-modal="true"
-          aria-label={title}
-          material={PANEL_MATERIAL}
-          className="app-search-panel flex min-h-0 w-full flex-col text-foreground"
-          style={placement ? { transformOrigin: `calc(100% - ${placement.column}px) ${placement.row / 2}px` } : undefined}
+        <div className="app-search-panel-field flex h-[var(--mobile-topbar-height,60px)] shrink-0 items-center gap-2.5 pl-[calc(var(--mobile-horizontal-padding,1rem)+3.25rem+0.75rem)] pr-[calc(var(--mobile-content-inset,20px)-0.25rem)] md:h-[var(--app-band,52px)] md:gap-3 md:pl-4 md:pr-[var(--app-global-search-inset,1rem)]">
+          <SearchGlyph className="size-4 shrink-0 text-muted-foreground" />
+          <input
+            ref={inputRef}
+            type="text"
+            autoFocus
+            value={query}
+            onChange={(event) => onQueryChange(event.target.value)}
+            onKeyDown={(event) => {
+              // A composing input method owns Enter, the arrows and Escape.
+              if (isImeKeyDown(event.nativeEvent)) return;
+              if (onInputKeyDown?.(event)) return;
+              if (event.key === "ArrowDown" && resultCount > 0) {
+                event.preventDefault();
+                onActiveIndexChange((activeIndex + 1) % resultCount);
+              } else if (event.key === "ArrowUp" && resultCount > 0) {
+                event.preventDefault();
+                onActiveIndexChange(activeIndex === 0 ? resultCount - 1 : activeIndex - 1);
+              } else if (event.key === "Enter") {
+                event.preventDefault();
+                onSubmit();
+              } else if (event.key === "Escape") {
+                event.preventDefault();
+                onCancel();
+              }
+            }}
+            data-workspace-search-input=""
+            placeholder={placeholder}
+            aria-label={title}
+            className="app-search-panel-input min-w-0 flex-1"
+          />
+          <button
+            type="button"
+            aria-label="Close search"
+            title="Close (Esc)"
+            onClick={onCancel}
+            className="app-search-panel-close flex size-8 shrink-0 items-center justify-center text-muted-foreground"
+          >
+            <X className="size-4" />
+          </button>
+        </div>
+        {scopeBar && (
+          <div className="flex flex-wrap items-center gap-1.5 pb-1 pt-2.5 pl-[var(--mobile-content-inset,20px)] pr-[var(--mobile-content-inset,20px)] md:pl-4 md:pr-4 md:pt-0.5">
+            {scopeBar}
+          </div>
+        )}
+        <div
+          className={cn(
+            "grid transition-[grid-template-rows] duration-200 ease-[cubic-bezier(0.32,0.72,0,1)] motion-reduce:transition-none",
+            revealed ? "grid-rows-[1fr]" : "grid-rows-[0fr]",
+          )}
         >
-          <div className="app-search-panel-field flex shrink-0 items-center gap-3">
-            <SearchGlyph className="size-4 shrink-0 text-muted-foreground" />
-            {chips}
-            <input
-              ref={inputRef}
-              type="text"
-              autoFocus
-              value={query}
-              onMouseDown={onInputMouseDown}
-              onChange={(event) => onQueryChange(event.target.value)}
-              onKeyDown={(event) => {
-                // A composing input method owns Enter, the arrows and Escape.
-                if (isImeKeyDown(event.nativeEvent)) return;
-                if (onInputKeyDown?.(event)) return;
-                if (event.key === "ArrowDown" && resultCount > 0) {
-                  event.preventDefault();
-                  onActiveIndexChange((activeIndex + 1) % resultCount);
-                } else if (event.key === "ArrowUp" && resultCount > 0) {
-                  event.preventDefault();
-                  onActiveIndexChange(activeIndex === 0 ? resultCount - 1 : activeIndex - 1);
-                } else if (event.key === "Enter") {
-                  event.preventDefault();
-                  onSubmit();
-                } else if (event.key === "Escape") {
-                  event.preventDefault();
-                  onCancel();
-                }
-              }}
-              data-workspace-search-input=""
-              placeholder={placeholder}
-              aria-label={title}
-              className={cn("app-search-panel-input flex-1", chips ? "min-w-[5rem]" : "min-w-0")}
-            />
-            <button type="button" aria-label="Close search" title="Close (Esc)" onClick={onCancel}
-              className="app-search-panel-close flex size-8 shrink-0 items-center justify-center text-muted-foreground">
-              <X className="size-4" />
-            </button>
+          <div className="min-h-0 overflow-hidden">
+            <div
+              className="app-search-panel-results overflow-y-auto overscroll-contain px-2 pb-1 pt-1 md:px-1.5 md:pb-1"
+              style={{ maxHeight: resultsMaxHeight } as CSSProperties}
+            >
+              {resultCount === 0 ? (
+                <div className="app-search-panel-empty px-[calc(var(--mobile-content-inset,20px)-0.5rem)] py-2 text-[13px] leading-5 text-muted-foreground md:px-2.5">
+                  {emptyLabel}
+                </div>
+              ) : children}
+            </div>
           </div>
-          <div className="app-search-panel-results min-h-0 flex-1 overflow-y-auto">
-            {resultCount === 0 ? (
-              <div className="app-search-panel-empty text-muted-foreground">{emptyLabel}</div>
-            ) : children}
-          </div>
-        </LiquidGlassCard>
+        </div>
       </div>
-    </div>,
-    document.body
+    </div>
   );
 }
 
@@ -243,14 +255,17 @@ export function SearchResultRow({
       type="button"
       onMouseEnter={onMouseEnter}
       onClick={onSelect}
-      className={cn("app-search-panel-row flex w-full items-center gap-3 text-left", active && "app-search-panel-row-active")}
+      className={cn(
+        "app-search-panel-row flex min-h-12 w-full items-center gap-3 rounded-lg py-1.5 pl-[calc(var(--mobile-content-inset,20px)-0.5rem)] pr-[calc(var(--mobile-content-inset,20px)-0.5rem)] text-left md:min-h-11 md:pl-2.5 md:pr-[calc(var(--app-global-search-inset,1rem)-0.375rem)]",
+        active && "app-search-panel-row-active",
+      )}
     >
       <Icon className="size-4 shrink-0 text-muted-foreground" />
       <span className="w-0 min-w-0 flex-1">
         <span className="block truncate text-[13px] font-semibold leading-5">{title}</span>
         <span className="block truncate text-[11px] leading-4 text-muted-foreground">{subtitle}</span>
       </span>
-      {hint && <kbd className="app-search-panel-hint shrink-0 text-muted-foreground">{hint}</kbd>}
+      {hint && <kbd className="w-4 shrink-0 text-center font-[inherit] text-xs text-muted-foreground">{hint}</kbd>}
     </button>
   );
 }
