@@ -14,6 +14,7 @@ import { attachmentKind, playableMediaKind, harnessSignedOutNoticeOf, machineOff
 import { userErrorMessage } from "@/lib/user-facing-error";
 import { openWebPageLink } from "@/lib/extension-embed";
 import { clearSelectionWithin } from "@/lib/clear-selection-within";
+import { setBounded } from "../../lib/bounded-collection";
 import { sameValue, shareByKey } from "../../lib/same-value";
 
 import { MESSAGE_SURFACE_METRICS_EVENT, messageSurfaceOf } from "./message-surface-metrics";
@@ -1594,11 +1595,7 @@ const OPENING_SCREEN_ROWS_LIMIT = 200;
 const OPENING_SCREEN_ROWS_SPARE = 2;
 const openingScreenRows = new Map<string, number>();
 function rememberOpeningScreenRows(listKey: string, screenRows: number): void {
-  openingScreenRows.delete(listKey);
-  if (openingScreenRows.size >= OPENING_SCREEN_ROWS_LIMIT) {
-    openingScreenRows.delete(openingScreenRows.keys().next().value!);
-  }
-  openingScreenRows.set(listKey, screenRows + OPENING_SCREEN_ROWS_SPARE);
+  setBounded(openingScreenRows, listKey, screenRows + OPENING_SCREEN_ROWS_SPARE, OPENING_SCREEN_ROWS_LIMIT);
 }
 
 /* A row counts as just arrived only this long. The virtualizer mounts rows

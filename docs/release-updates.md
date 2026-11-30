@@ -1,5 +1,15 @@
 # Release Updates
 
+## Unreleased: bound long-lived module-level collections and scope account/editor caches to QueryClient and ProseMirror
+
+- Moved account- and editor-scoped caches out of module globals so they are automatically bounded and cleared on account switch or page close (`moduleState` budget lowered from 89 to 84):
+  - `summon-decision-records.tsx`: replaced the unbounded module-level `payloads` map with `QueryClient.fetchQuery` keyed by `userId` and record route.
+  - `use-search-rerank.ts`: moved both `readings` and `unavailableSpaces` into `QueryClient` (inheriting 10-minute `gcTime` and automatic account-switch reset).
+  - `first-message-launch-choice.tsx`: moved `summonedByMessage` into `QueryClient`.
+  - `page-suggestions.ts`: scoped `written` to each `pageSuggestions` ProseMirror plugin instance and bounded it to 200 entries.
+- Bounded the remaining process-level deduplication and cache collections via shared `setBounded` / `addBounded` LRU helpers (`content-skeleton.tsx` `retainedImages` ≤ 200, `jev-filled-tags.ts` `awaitingFill` ≤ 128, `desktop-app-update-now.tsx` `checkedReleases` ≤ 32, `desktop-daemon-failure-report.ts` `reported`/`delivered` ≤ 64, `channel-content-revision.ts` `latestRevisions` ≤ 512), and deduplicated existing ad-hoc LRU eviction in `code-highlight.ts`, `mention-complete.ts`, and `workspace-message-timeline.tsx`.
+- Web only; no schema migration. Recovery is a CI-validated beta reverting this change.
+
 ## Unreleased: model message jump as pure immutable state bound to RAII Scope and cancel on channel leave
 
 - `use-message-jump.ts`, `use-workspace-shell-state.ts`, `use-workspace-shell-actions.ts`: folded `seekState` and `settleFrames` onto `MessageJumpIntent` with pure transitions (`armJump`, `reconcileJumpForChannel`, `beginJumpSeek`, `finishJumpSeek`, `stepJumpSettle`), removing `messageJumpSeekInFlightRef`, `messageJumpSeekAttemptedRef`, `highlightedMessageTimerRef`, and `messageJumpSettleRef` manual timer/rAF cleanup in favor of RAII `Scope`.

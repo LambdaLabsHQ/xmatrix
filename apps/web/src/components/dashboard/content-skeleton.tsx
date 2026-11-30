@@ -1,6 +1,7 @@
 "use client";
 
 import { useEffect, useRef, useState, type MouseEvent, type ReactNode } from "react";
+import { setBounded } from "@/lib/bounded-collection";
 import { cn } from "@/lib/utils";
 import { ListSectionHeading, RECENT_SECTION } from "./list-section-heading";
 import {
@@ -209,6 +210,7 @@ export function MediaSkeleton({
    revalidated static icons — behind a skeleton. A held image stays in the
    memory cache, so a remount is complete before its first paint. Faces are
    few and small; attachments do not ask to be retained. */
+const RETAINED_IMAGES_LIMIT = 200;
 const retainedImages = new Map<string, HTMLImageElement>();
 
 export function LoadingImage({
@@ -241,7 +243,7 @@ export function LoadingImage({
   );
   const loaded = (image: HTMLImageElement) => {
     setPhase("ready");
-    if (retain && !retainedImages.has(src)) retainedImages.set(src, image);
+    if (retain) setBounded(retainedImages, src, image, RETAINED_IMAGES_LIMIT);
   };
 
   useEffect(() => {

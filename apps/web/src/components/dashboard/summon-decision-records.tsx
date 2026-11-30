@@ -1,8 +1,10 @@
 "use client";
 
 import { useCallback, useEffect, useState } from "react";
+import { useQueryClient } from "@tanstack/react-query";
 import { ChevronRight } from "lucide-react";
 import { useAuth } from "@/lib/auth-context";
+import { xmatrixQueryKeys } from "@/lib/query/query-keys";
 import { useXMatrixQueryFetch } from "@/lib/query/use-query-fetch";
 import { WEB_PROXY_ROUTES, parameterFailureCodeFromDecisionRecord, preparationFailureSummary,
   type LaunchParameterEvidence } from "@xmatrix/protocol";
@@ -17,8 +19,6 @@ type FailureRecord = { invocationId?: unknown; status?: unknown; reason?: unknow
 
 /** A page holds at most 50 records; a message rarely has more than a few readings. */
 const MAX_DETAILS = 50;
-/** A stored record never changes, so a payload read once is kept for the page's life. */
-const payloads = new Map<string, Promise<unknown>>();
 
 function failureSummary(record: FailureRecord, invocationId: string): string | undefined {
   if (record.invocationId !== invocationId) return undefined;
@@ -41,6 +41,7 @@ export function useJevDecisions({ channelId, messageId, sourceMention, invocatio
   channelId: string; messageId: string; sourceMention?: string; invocationId?: string; rejectedAt?: string; enabled?: boolean;
 }): JevDecisionState {
   const { user } = useAuth();
+  const queryClient = useQueryClient();
   const fetcher = useXMatrixQueryFetch(user?.id ?? "");
   const [records, setRecords] = useState<Array<DecisionRecord & { payload: unknown }> | null>(null);
   const [cursor, setCursor] = useState<string | null>(null);
@@ -58,19 +59,23 @@ export function useJevDecisions({ channelId, messageId, sourceMention, invocatio
       const result = await response.json() as { records: DecisionRecord[]; nextCursor: string | null };
       const read = await Promise.all(result.records.slice(0, MAX_DETAILS).map(async record => {
         const key = `${route}?refId=${encodeURIComponent(record.refId)}`;
-        let payload = payloads.get(key);
-        if (!payload) {
-          payload = fetcher(key, { cache: "no-store" }).then(detail => detail.ok ? detail.json() : Promise.reject(new Error("unavailable")));
-          payloads.set(key, payload);
-          payload.catch(() => payloads.delete(key));
-        }
-        return { ...record, payload: await payload.catch(() => undefined) };
+        const payload = await queryClient.fetchQuery({
+          queryKey: xmatrixQueryKeys.domain({ userId: user?.id ?? "" }, "jev-decision-payload", [key]),
+          queryFn: async () => {
+            const detail = await fetcher(key, { cache: "no-store" });
+            if (!detail.ok) throw new Error("unavailable");
+            return detail.json() as Promise<unknown>;
+          },
+          staleTime: Infinity,
+          retry: false,
+        }).catch(() => undefined);
+        return { ...record, payload };
       }));
       setRecords(previous => after ? [...(previous ?? []), ...read] : read);
       setCursor(result.nextCursor);
     } catch (failure) { setError(userErrorMessage(failure, "Couldn't load routing decisions") ?? ""); }
     finally { setBusy(false); }
-  }, [fetcher, route]);
+  }, [fetcher, queryClient, route, user?.id]);
   useEffect(() => { if (user && enabled) void load(null); }, [enabled, load, user]);
   // The newest retained failure for this invocation, up to the rejection it explains.
   const cutoff = rejectedAt && Number.isFinite(Date.parse(rejectedAt)) ? Date.parse(rejectedAt) : Infinity;

@@ -1,6 +1,7 @@
 "use client";
 
 import { useCallback, useRef, useState } from "react";
+import { useQueryClient } from "@tanstack/react-query";
 import { useReaderLocale } from "@/lib/onboarding-locale";
 import { launchRejectionCause, type ProblemLocale, type InteractionDecisionWindow, type InteractionLaunchOption } from "@xmatrix/protocol";
 import { LaunchAgentMenu } from "./launch-agent-menu";
@@ -14,7 +15,7 @@ const failureNote = (code: string, locale: ProblemLocale) => code === "message_a
 
 /** First messages whose author just summoned an Agent from the line's menu:
  * the summon they sent says the rest, so the line is gone before it lands. */
-const summonedByMessage = new Set<string>();
+const summonedKey = (messageId: string) => ["first-message-summoned", messageId] as const;
 
 /**
  * Post-send launch status line for Hub-driven `launch-choice.v1` windows
@@ -40,10 +41,11 @@ export function FirstMessageLaunchChoice({ messageId, window, own, followed, opt
 }) {
   const locale = useReaderLocale();
   const zh = locale === "zh";
+  const queryClient = useQueryClient();
   const line = useRef<HTMLDivElement>(null);
   const [pending, setPending] = useState(false);
   const [menu, setMenu] = useState(false);
-  const [summoned, setSummoned] = useState(() => summonedByMessage.has(messageId));
+  const [summoned, setSummoned] = useState(() => Boolean(queryClient.getQueryData<boolean>(summonedKey(messageId))));
   const [error, setError] = useState<string | null>(null);
   const closeMenu = useCallback(() => setMenu(false), []);
 
@@ -77,11 +79,12 @@ export function FirstMessageLaunchChoice({ messageId, window, own, followed, opt
     setMenu(true);
   };
   const summon = async (option: InteractionLaunchOption) => {
-    summonedByMessage.add(messageId);
+    const key = summonedKey(messageId);
+    queryClient.setQueryData(key, true);
     setSummoned(true);
     try { await onSummon?.(`@${option.harness}`); }
     catch (failure) {
-      summonedByMessage.delete(messageId);
+      queryClient.removeQueries({ queryKey: key, exact: true });
       setSummoned(false);
       setError(userErrorMessage(failure, "Couldn't start the Agent"));
     }
