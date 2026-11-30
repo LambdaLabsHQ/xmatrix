@@ -1,5 +1,11 @@
 # Release Updates
 
+## Unreleased: routing tells machines apart by startup time, and no longer ranks harnesses by reply time
+
+- The joint choice of harness and machine weighed `responseQuality`: each harness's median time to a first reply across every launch, against the fastest harness offered. That let measured speed choose the harness, and with it the model, although a slower one that gets the work right the first time finishes sooner. It is removed.
+- In its place `startupQuality` compares machines only: a machine's median time from a durable launch command to a connected Run for one harness, over its latest 200 launches of the last 30 days (at least 10), against the fastest measured machine offering that same harness. A harness that starts slowly everywhere is not held back for it. Decision records write `startupLatencyMs` and `startupQuality`; `responseLatencyMs` and `responseQuality` are still read from older records and their explanation is unchanged.
+- Hub and Web. Migration `0283` adds the online index `agent_launches_machine_startup_latency_idx`; `agent_launches_response_latency_idx` is no longer read and is left for a later contract migration, since the previous Hub uses it until it is replaced. Recovery is a CI-validated beta reverting this change; the new index may stay.
+
 ## Unreleased: decompose and functionalize Pages view state and viewport projection (-314 net prod lines)
 
 - Decomposed `apps/web/src/components/pages/pages-view.tsx` (**2,016 → 1,189 lines, −41.0%**) with genuine net production LOC reduction across all files (**−314 net prod lines**, `+980 / −1,294`) and lowered `moduleState` budget (**84 → 83**):

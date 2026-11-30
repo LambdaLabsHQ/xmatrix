@@ -195,7 +195,13 @@ export function placementReason(ranking: readonly LaunchPlacementCandidate[], co
   // The other breaker: an environment whose latest summons all ended without a reply.
   const silent = !chosen.unansweredAt && ranking.find(item => item.unansweredAt && item.fit >= chosen.fit);
   if (silent) return `${silent.harness}${silent.machineName ? ` on ${silent.machineName}` : ""} ended its last summons without a reply, so it goes last`;
-  // Measured reply time: a harness that fits as well but answers slower lost on it.
+  // Measured startup: a machine that takes longer to start the same harness lost on it.
+  const laggard = chosen.startupLatencyMs !== undefined && ranking.find(item => item.harness === chosen.harness &&
+    item.startupLatencyMs !== undefined && item.startupLatencyMs > chosen.startupLatencyMs! * 1.5);
+  const seconds = (ms: number) => ms < 9_950 ? (ms / 1000).toFixed(1) : String(Math.round(ms / 1000));
+  if (laggard) return `${laggard.machineName || "Another machine"} usually takes ${seconds(laggard.startupLatencyMs!)}s to start ${
+    chosen.harness}; ${chosen.machineName || "this one"} takes ${seconds(chosen.startupLatencyMs!)}s`;
+  // Decisions made before startup was weighed: a harness that fits as well but answers slower lost on it.
   const slower = chosen.responseLatencyMs !== undefined && ranking.find(item => item.harness !== chosen.harness &&
     item.fit >= chosen.fit && item.responseLatencyMs !== undefined && item.responseLatencyMs > chosen.responseLatencyMs! * 1.5);
   if (slower) return `${slower.harness} fits as well but usually takes ${Math.round(slower.responseLatencyMs! / 1000)}s to reply; ${
