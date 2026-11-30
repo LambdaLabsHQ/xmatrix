@@ -239,3 +239,29 @@ test("every subscriber agrees whether the page was suspended", () => {
   assert.equal(tracker.resume({ hidden: false, offline: true }), null, "offline cannot use it yet");
   assert.deepEqual(tracker.resume({ hidden: false, offline: false, online: true }), { suspended: true, online: true });
 });
+
+test("a resume while the owner is still deciding about a close dials at once", async (t) => {
+  let decide;
+  const { sockets } = await opened(t, { onClose: () => new Promise((resolve) => { decide = resolve; }) });
+  sockets[0].drop(4001);
+  await flush();
+  win.dispatchEvent(new Event("online"));
+  await flush();
+  assert.equal(sockets.length, 2, "the page is back; nothing waits on the decision");
+  decide("reconnect");
+  await flush();
+  t.mock.timers.tick(60_000);
+  await flush();
+  assert.equal(sockets.length, 2, "the late decision does not open a second socket");
+});
+
+test("stop closes the live socket and ends every wait", async (t) => {
+  const { connection, sockets, downs } = await opened(t);
+  connection.stop();
+  assert.equal(sockets[0].closedWith, 1000);
+  assert.deepEqual(downs, [1]);
+  t.mock.timers.tick(60_000);
+  win.dispatchEvent(new Event("online"));
+  await flush();
+  assert.equal(sockets.length, 1);
+});
