@@ -266,19 +266,25 @@ that offers the chosen location. Each has a fit (Jev's score for its harness ÷ 
 
 A machine without a current sample has unknown headroom, counted as none.
 
-Response quality is how fast the harness answers: the fastest offered
-harness's median time from a connected Run to its first reply, divided by this
-harness's, measured over every launch in the last 30 days and only with at least
-20 samples (`RESPONSE_LATENCY_WINDOW_DAYS`, `RESPONSE_LATENCY_MIN_SAMPLES`). A
-person waits for that reply, so a harness that takes three times as long weighs
-a third. Without enough samples it counts as 1.
+Startup quality is how fast the machine starts the harness: the median time
+from a durable launch command to a connected Run, over the machine's latest 200
+launches of that harness in the last 30 days, in any Space, and only with at
+least 10 of them (`STARTUP_LATENCY_WINDOW_DAYS`, `STARTUP_LATENCY_SAMPLES`,
+`STARTUP_LATENCY_MIN_SAMPLES`). The fastest measured machine offering the same
+harness is divided by this one's, so a machine that takes twice as long weighs
+a half. It is compared between machines only: measured speed never chooses a
+harness or a model, because a slower one that gets the work right the first
+time finishes sooner. Unmeasured, or the only machine measured for its harness,
+it counts as 1. Evidence recorded before this compared harnesses on their
+median time to a first reply (`responseLatencyMs`, `responseQuality`); those
+fields are still read from old decisions and no longer written.
 
 Environments another one beats on fit, headroom, quota pace, network quality and
-response quality drop out (the Pareto frontier). The rest are ranked leximin
-over `fit`, `headroom`, `networkQuality` and `responseQuality`: the strongest
+startup quality drop out (the Pareto frontier). The rest are ranked leximin
+over `fit`, `headroom`, `networkQuality` and `startupQuality`: the strongest
 weakest side wins; level there, the next-weakest decides, and so on. A slow
-network that levels every environment of a machine still leaves fit and reply
-time to choose among them. Remaining ties compare network quality, quota pace,
+network that levels every environment of a machine still leaves fit to choose
+among them. Remaining ties compare network quality, quota pace,
 complete bandwidth, then `balance + 0.001 × (fit + headroom)`, fewer outstanding
 Runs on the machine and candidate order. The network factor and bandwidth
 uncertainty are defined below. A model whose quota is used up is never

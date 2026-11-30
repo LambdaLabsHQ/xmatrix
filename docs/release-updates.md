@@ -1,5 +1,11 @@
 # Release Updates
 
+## Unreleased: routing tells machines apart by startup time, and no longer ranks harnesses by reply time
+
+- The joint choice of harness and machine weighed `responseQuality`: each harness's median time to a first reply across every launch, against the fastest harness offered. That let measured speed choose the harness, and with it the model, although a slower one that gets the work right the first time finishes sooner. It is removed.
+- In its place `startupQuality` compares machines only: a machine's median time from a durable launch command to a connected Run for one harness, over its latest 200 launches of the last 30 days (at least 10), against the fastest measured machine offering that same harness. A harness that starts slowly everywhere is not held back for it. Decision records write `startupLatencyMs` and `startupQuality`; `responseLatencyMs` and `responseQuality` are still read from older records and their explanation is unchanged.
+- Hub and Web. Migration `0283` adds the online index `agent_launches_machine_startup_latency_idx`; `agent_launches_response_latency_idx` is no longer read and is left for a later contract migration, since the previous Hub uses it until it is replaced. Recovery is a CI-validated beta reverting this change; the new index may stay.
+
 ## Unreleased: the open conversation reads its rows from the history book
 
 The shell held a Channel's history twice: `historyCacheRef` (every Channel) and a hand-synchronised copy of the open conversation (`history`, `historyRef`, `hasOlderMessages`, `hasOlderMessagesRef`, `latestHistorySequenceRef`), with five writers (`rememberChannelHistory`, `commitChannelHistory`, `heldChannelWindow`, `mergeAndRememberChannelHistory`, the remote-history adopt) keeping them in step. It is now one `HistoryBook` (`channel-history-book.ts`): one window per Channel, a write to one never changes another's window, compaction never trims or evicts the window being read, and subscribers hear only real changes. The open conversation's rows and older-page flag are read from it with `useSyncExternalStore`; the copy, its refs and every mirror write are gone, and so are the cache compaction helpers and the hand-bumped cache revision. A history read enters a Channel once per selection (`enteredChannelIdRef`) instead of inferring it from the copy's rows.
