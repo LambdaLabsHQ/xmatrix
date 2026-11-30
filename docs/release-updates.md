@@ -7,6 +7,12 @@
   - Extracted `AgentWorkDetailsDock` and `AgentWorkAvatar` into `agent-work-dock.tsx` and row/attachment/reaction/skeleton chrome into `message-row-chrome.tsx`; replaced `MarkdownAttachmentViewer`'s manual fetch `useState`/`useEffect` with `useQuery`; added StrictMode-safe `useMountScope` in `use-scope.ts` so `MessageRow`, `AgentWorkAvatar`, `ReactionChip`, and `MessagePassageActions` bind timers, DOM listeners, and media progress subscriptions to RAII scopes (fixing leaked copy/long-press timers on unmount and deleting now-obsolete `clearMessageLongPress`).
 - Web only; no schema migration. Recovery is a CI-validated beta reverting this change.
 
+## Unreleased: the Hub records how long a Machine's turns take
+
+- A Run can report each finished turn to `POST /api/agent-runs/turn-timing`: when the first model output arrived, how long the turn and its tool calls took, how many model requests and output tokens, and the model and effort it ran. The Hub stores one row per turn in `data.machine_turn_timings`, under the owner, Machine and harness of the Run's registration; the report cannot name them. Only durations, counts and the model and effort names are kept: no message, Channel, Space or Run.
+- Nothing reads the rows yet and no released CLI sends them; the wrapper change follows. They are for comparing Machines that run the same harness, model and effort, never for choosing a model.
+- Hub only. Migration `0284` creates the table with its account-deletion fence; rows are pruned after 30 days by the hourly Machine history pass, and erased with the owner's account. Recovery is a CI-validated beta reverting this change; the empty table may stay.
+
 ## Unreleased: routing tells machines apart by startup time, and no longer ranks harnesses by reply time
 
 - The joint choice of harness and machine weighed `responseQuality`: each harness's median time to a first reply across every launch, against the fastest harness offered. That let measured speed choose the harness, and with it the model, although a slower one that gets the work right the first time finishes sooner. It is removed.
