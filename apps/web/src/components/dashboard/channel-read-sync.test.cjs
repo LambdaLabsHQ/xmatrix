@@ -2,7 +2,7 @@ const assert = require("node:assert/strict");
 const test = require("node:test");
 require("./typescript-require.cjs").installTypeScriptRequire();
 
-const { ChannelReadSyncCoordinator, readCountsFromHub } = require("./channel-read-sync.ts");
+const { channelReadSync, readCountsFromHub } = require("./channel-read-sync.ts");
 
 function controlledTimers() {
   let nextId = 1;
@@ -41,7 +41,7 @@ function deferred() {
 test("rendered rows coalesce to one latest-sequence mutation", async () => {
   const timers = controlledTimers();
   const sent = [];
-  const coordinator = new ChannelReadSyncCoordinator({
+  const coordinator = channelReadSync({
     send: async (channelId, sequence) => {
       sent.push({ channelId, sequence });
       return { readSequence: sequence };
@@ -64,7 +64,7 @@ test("one in-flight mutation queues only the latest newly exposed sequence", asy
   const timers = controlledTimers();
   const first = deferred();
   const sent = [];
-  const coordinator = new ChannelReadSyncCoordinator({
+  const coordinator = channelReadSync({
     send: async (_channelId, sequence) => {
       sent.push(sequence);
       if (sent.length === 1) return first.promise;
@@ -91,7 +91,7 @@ test("one in-flight mutation queues only the latest newly exposed sequence", asy
 test("unread attention forces one reconciliation, not one request per render", async () => {
   const timers = controlledTimers();
   const sent = [];
-  const coordinator = new ChannelReadSyncCoordinator({
+  const coordinator = channelReadSync({
     send: async (_channelId, sequence) => {
       sent.push(sequence);
       return { readSequence: sequence };
@@ -113,7 +113,7 @@ test("unread attention forces one reconciliation, not one request per render", a
 test("a transient failure keeps one backoff timer despite repeated exposure", async () => {
   const timers = controlledTimers();
   let attempts = 0;
-  const coordinator = new ChannelReadSyncCoordinator({
+  const coordinator = channelReadSync({
     send: async () => {
       attempts += 1;
       return attempts === 1 ? undefined : { readSequence: 6 };
@@ -139,7 +139,7 @@ test("reset cancels delayed work and ignores an older in-flight result", async (
   const timers = controlledTimers();
   const first = deferred();
   const successes = [];
-  const coordinator = new ChannelReadSyncCoordinator({
+  const coordinator = channelReadSync({
     send: async () => first.promise,
     onSuccess: (_channelId, result) => successes.push(result),
     schedule: timers.schedule,
@@ -186,7 +186,7 @@ test("a Channel without read state starts from its message count and then keeps 
 });
 
 test("a Done the Hub answers after a reset writes nothing, even when the same reader is back", async () => {
-  const coordinator = new ChannelReadSyncCoordinator({ send: async () => undefined });
+  const coordinator = channelReadSync({ send: async () => undefined });
   const answer = deferred();
   const written = [];
   const responding = coordinator.respond("channel-c", 42, () => answer.promise, (state) => written.push(state));
@@ -201,7 +201,7 @@ test("a Done the Hub answers after a reset writes nothing, even when the same re
 });
 
 test("a Done is written in the step that finds its session still here: a reset queued behind it comes after", async () => {
-  const coordinator = new ChannelReadSyncCoordinator({ send: async () => undefined });
+  const coordinator = channelReadSync({ send: async () => undefined });
   const steps = [];
   const answer = { readSequence: 42 };
   const responding = coordinator.respond("channel-c", 42, () => Promise.resolve(answer), () => steps.push("written"));
@@ -225,7 +225,7 @@ test("a Done is written in the step that finds its session still here: a reset q
 });
 
 test("only a Done the Hub confirmed counts as read on this device", async () => {
-  const coordinator = new ChannelReadSyncCoordinator({ send: async () => undefined });
+  const coordinator = channelReadSync({ send: async () => undefined });
   const written = [];
   // Refused (401/403): no answer, so the Hub's next read state stands.
   await coordinator.respond("channel-c", 42, async () => undefined, (state) => written.push(state));
@@ -241,7 +241,7 @@ test("an answer that comes once another reader is here is nobody's, even before 
   let reader = "reader-a";
   const marked = deferred();
   const successes = [];
-  const coordinator = new ChannelReadSyncCoordinator({
+  const coordinator = channelReadSync({
     send: async () => marked.promise,
     onSuccess: (_channelId, result) => successes.push(result),
     reader: () => reader,
@@ -263,4 +263,40 @@ test("an answer that comes once another reader is here is nobody's, even before 
   assert.deepEqual(successes, []);
   assert.equal(coordinator.readHere("channel-c"), 5, "the Done answered for the reader who left raises nothing");
   assert.equal(timers.pending().length, 0, "nothing is sent again for the reader who left");
+});
+
+test("an acknowledgement seen elsewhere ends a backoff, so the next exposure is sent at once", async () => {
+  const timers = controlledTimers();
+  const sent = [];
+  // The first send fails; the rest are acknowledged.
+  const answer = (sequence) => (sent.push(sequence) === 1 ? undefined : { readSequence: sequence });
+  const coordinator = channelReadSync({ ...timers, send: async (_channelId, sequence) => answer(sequence), retryDelaysMs: [30_000] });
+  coordinator.enqueue("channel-1", 4, { attentionUnread: false });
+  await timers.runNext();
+  assert.equal(timers.pending()[0].delayMs, 30_000);
+  // Another device read past it; the Hub's read state says so.
+  coordinator.observe("channel-1", 4);
+  await new Promise((resolve) => setImmediate(resolve));
+  assert.equal(timers.pending().length, 0, "the backoff ends with nothing left to send");
+  coordinator.enqueue("channel-1", 6, { attentionUnread: false });
+  assert.equal(timers.pending()[0].delayMs, 0);
+  await timers.runNext();
+  assert.deepEqual(sent, [4, 6]);
+});
+
+test("a reset during a backoff ends it without sending", async () => {
+  const timers = controlledTimers();
+  let attempts = 0;
+  const coordinator = channelReadSync({
+    send: async () => { attempts += 1; return undefined; },
+    schedule: timers.schedule,
+    cancel: timers.cancel,
+  });
+  coordinator.enqueue("channel-1", 4, { attentionUnread: false });
+  await timers.runNext();
+  assert.equal(timers.pending().length, 1);
+  coordinator.reset();
+  await new Promise((resolve) => setImmediate(resolve));
+  assert.equal(timers.pending().length, 0);
+  assert.equal(attempts, 1);
 });

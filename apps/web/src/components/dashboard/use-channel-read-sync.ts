@@ -10,7 +10,7 @@ import {
 } from "react";
 import { xmatrixQueryKeys } from "@/lib/query/query-keys";
 import { applyChannelReadStateToCatalog } from "./channel-catalog-read-state";
-import { ChannelReadSyncCoordinator } from "./channel-read-sync";
+import { channelReadSync, type ChannelReadSync } from "./channel-read-sync";
 import {
   syncChannelReadCursor,
   updateChannelReadState,
@@ -47,7 +47,7 @@ export function useChannelReadSync({
   onReadStateAnswered,
 }: UseChannelReadSyncOptions) {
   const lastSyncedReadSequenceRef = useRef<Record<string, number>>({});
-  const coordinatorRef = useRef<ChannelReadSyncCoordinator<ChannelReadStateUpdate> | null>(null);
+  const coordinatorRef = useRef<ChannelReadSync | null>(null);
   const queryClient = useQueryClient();
   // The coordinator is built once, so the acknowledgement handler reads the
   // current viewer through a ref rather than closing over the first one.
@@ -81,7 +81,7 @@ export function useChannelReadSync({
   applyReadStateRef.current = applyReadState;
 
   if (!coordinatorRef.current) {
-    coordinatorRef.current = new ChannelReadSyncCoordinator({
+    coordinatorRef.current = channelReadSync<ChannelReadStateUpdate>({
       send: (channelId, sequence) => {
         const accessToken = accessTokenRef.current;
         return accessToken
