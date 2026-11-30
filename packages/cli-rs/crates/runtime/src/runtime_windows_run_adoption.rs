@@ -100,27 +100,33 @@ pub(super) fn remove_bootstrap_env(command: &mut tokio::process::Command) {
     }
 }
 
-/// For a standby wrapper about to start its harness long before it is
-/// claimed: take its bootstrap pipe and bootstrap variables now, and clear
-/// them from the process environment so the harness never inherits them.
-pub(super) fn secure_standby_bootstrap_pipe() -> error::Result<()> {
+fn take_bootstrap_from_env() -> error::Result<Option<StandbyBootstrap>> {
     let Some(nonce) = xmatrix_cli_core::run_env::var(BOOTSTRAP_NONCE_ENV)
         .ok()
         .filter(|value| !value.trim().is_empty())
     else {
-        return Ok(());
+        return Ok(None);
     };
     let job_name = required_env(JOB_NAME_ENV)?;
     let control = connect_inherited_control_pipe()
         .map_err(|error| CliError::Launch(format!("Run bootstrap pipe is invalid: {error}")))?;
     clear_bootstrap_environment();
-    *STANDBY_BOOTSTRAP
-        .lock()
-        .unwrap_or_else(|poison| poison.into_inner()) = Some(StandbyBootstrap {
+    Ok(Some(StandbyBootstrap {
         nonce,
         job_name,
         control,
-    });
+    }))
+}
+
+/// For a standby wrapper about to start its harness long before it is
+/// claimed: take its bootstrap pipe and bootstrap variables now, and clear
+/// them from the process environment so the harness never inherits them.
+pub(super) fn secure_standby_bootstrap_pipe() -> error::Result<()> {
+    if let Some(bootstrap) = take_bootstrap_from_env()? {
+        *STANDBY_BOOTSTRAP
+            .lock()
+            .unwrap_or_else(|poison| poison.into_inner()) = Some(bootstrap);
+    }
     Ok(())
 }
 
@@ -129,22 +135,16 @@ pub(super) fn complete_wrapper_bootstrap() -> error::Result<()> {
         .lock()
         .unwrap_or_else(|poison| poison.into_inner())
         .take();
-    let (bootstrap_nonce, job_name, mut control) = match secured {
-        Some(secured) => (secured.nonce, secured.job_name, secured.control),
-        None => {
-            let Some(bootstrap_nonce) = xmatrix_cli_core::run_env::var(BOOTSTRAP_NONCE_ENV)
-                .ok()
-                .filter(|value| !value.trim().is_empty())
-            else {
-                return Ok(());
-            };
-            let job_name = required_env(JOB_NAME_ENV)?;
-            let control = connect_inherited_control_pipe().map_err(|error| {
-                CliError::Launch(format!("Run bootstrap pipe is invalid: {error}"))
-            })?;
-            clear_bootstrap_environment();
-            (bootstrap_nonce, job_name, control)
-        }
+    let Some(StandbyBootstrap {
+        nonce: bootstrap_nonce,
+        job_name,
+        mut control,
+    }) = (match secured {
+        Some(secured) => Some(secured),
+        None => take_bootstrap_from_env()?,
+    })
+    else {
+        return Ok(());
     };
     let run_id = required_env("XMATRIX_RUN_ID")?;
     let execution_key = required_env("XMATRIX_EXECUTION_KEY")?;
