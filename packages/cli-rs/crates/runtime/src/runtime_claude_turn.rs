@@ -155,6 +155,7 @@ pub(crate) async fn run_claude_stream_turn(
             }
         };
         let runtime_state = session.runtime_state.clone();
+        crate::runtime_turn_timing::record_prompt_sent();
         let turn = session.submit_turn(&prompt, content_blocks, &channel_id);
         await_turn_with_events(turn, event_rx, pending_events, async |event| {
             if reassert_busy_on_reconnect(event, Some(relay), Some(&channel_id), || {

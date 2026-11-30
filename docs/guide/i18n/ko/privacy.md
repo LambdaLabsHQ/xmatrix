@@ -97,6 +97,7 @@ xMatrix는 광고 쿠키, 크로스사이트 추적, 세션 리플레이, PostHo
 
 - **오류 및 충돌 보고(Sentry)**: 로그인된 앱에서만 오류의 클래스, 오류 자체의 코드(있는 경우), 스택의 코드 위치만 전송합니다. 오류 메시지, 브레드크럼, URL, 쿠키, HTTP 헤더, 요청 본문, 사용자 정보는 전송하지 않습니다. DSN이 없는 로컬/셀프호스트 빌드에서는 전송하지 않습니다. (Hub 서버 측 오류는 호스팅 서비스 운영을 위해 서버 측에서 보고됩니다. 아래 참조.)
 - **퍼스트파티 진단(xMatrix Hub → Cloudflare Analytics Engine)**: 시작 시간(`/api/observable/startup-timing`), 온보딩 단계 수(`/api/observable/onboarding-step`), 데스크톱 데몬 시작 실패 정보(`/api/observable/desktop-daemon-failure`), CLI 재연결 샘플(`/api/observable/client-metrics`)을 전송합니다. 식별자는 서버 키 기반 HMAC-SHA-256으로 가명화됩니다.
+- **턴 소요 시간(xMatrix Hub → 자체 데이터베이스)**: 내 머신의 Agent Run이 한 턴을 마칠 때마다 CLI는 해당 턴의 소요 시간, 첫 모델 출력까지의 시간, 도구 호출 시간, 모델 요청 수와 출력 토큰 수, 모델과 effort 이름을 보냅니다(`/api/agent-runs/turn-timing`). Hub는 이를 머신과 harness별로 30일간 보관하며, 작업을 실행할 위치를 고를 때 빠른 머신과 느린 머신을 구분하는 데 사용합니다. 메시지, 프롬프트, 도구 입력, 모델 출력, 채널, Space는 포함되지 않으며 계정 삭제 시 함께 지워집니다.
 
 ### 진단 이벤트에 담길 수 있는 것
 
