@@ -690,7 +690,8 @@ export class PostgresRegistrationLaunchRepository extends RegistrationPreparatio
         // A daemon runs a registered launch with no workspace reference only
         // once it declares the managed-directory capability.
         const repoRoutes = (capabilities: readonly string[]) => tx.query({ name: "registration_launch_repo_route_v8",
-          text: `SELECT hostname,${RECONNECT_WAIT_UNTIL_SQL("daemon.")} AS reconnect_wait_until FROM data.machine_daemons daemon
+          text: `SELECT hostname,${RECONNECT_WAIT_UNTIL_SQL("daemon.")} AS reconnect_wait_until,
+            capabilities_json ? 'managed_repo_launch_v1' AS managed_repo FROM data.machine_daemons daemon
           WHERE owner_user_id=$1 AND machine_id=$2 AND (status='online' OR ${RECONNECTING_DAEMON_SQL("daemon.")})
             AND capabilities_json ? 'registration_launch_v3'
             AND ($3::text IS NULL OR capabilities_json ? $3)
@@ -708,11 +709,15 @@ export class PostgresRegistrationLaunchRepository extends RegistrationPreparatio
         if (!routes.length) throw await refuse(unrouted, () => repoRoutes([]), input.key);
         if (routes.length !== 1) throw new RegistrationAccessError(unrouted, 409);
         const managedKey = `registration-${(await digestCanonicalCloneCborV1([input.key,input.commandId])).slice(0,48)}`;
+        // A daemon that starts repository summons in a managed directory has
+        // the Run check the repository out itself, so the launch can take a
+        // standby slot and no checkout stands before its first turn.
+        const checkoutRepo = repo && routes[0]!.managed_repo === true ? repo : undefined;
         // The flag marks an unregistered cwd.
         return { hostname: routes[0]!.hostname, reconnect_wait_until: routes[0]!.reconnect_wait_until,
           canonical_cwd: `.xmatrix-management/${managedKey}`, managed_key: managedKey,
-          ...(repo ? { remote_repo: repo } : {}), metadata_json: { displayName: repo ?? "xMatrix", managedWorkspaceKey: managedKey,
-            syntheticManagedWorkspace: true, ...(repo ? { remoteRepo: repo } : {}) } };
+          ...(checkoutRepo ? { checkout_repo: checkoutRepo } : repo ? { remote_repo: repo } : {}), metadata_json: { displayName: repo ?? "xMatrix", managedWorkspaceKey: managedKey,
+            syntheticManagedWorkspace: true, ...(checkoutRepo ? { checkoutRepo } : repo ? { remoteRepo: repo } : {}) } };
       }
       const workspaceRoutes = (capabilities: readonly string[]) => tx.query({ name: "registration_launch_workspace_v7",
         text: `SELECT w.canonical_cwd,w.metadata_json,d.hostname,${RECONNECT_WAIT_UNTIL_SQL("d.")} AS reconnect_wait_until
@@ -784,7 +789,8 @@ export class PostgresRegistrationLaunchRepository extends RegistrationPreparatio
         context: { ...(!input.useRuntimeDefaultModel ? { requestedModel: allocation.runtimeModel } : {}),
           ...(input.useRuntimeDefaultModel && input.preferredModel ? { preferredModel: input.preferredModel } : {}),
           ...(input.requirements.effort ? { requestedEffort: input.requirements.effort } : {}),
-          ...(input.requirements.parameters ? { requestedParameters: input.requirements.parameters } : {}) },
+          ...(input.requirements.parameters ? { requestedParameters: input.requirements.parameters } : {}),
+          ...("checkout_repo" in workspace && workspace.checkout_repo ? { checkoutRepo: workspace.checkout_repo } : {}) },
         ...registrationInstructionsSpawnFields(configuration), ...spaceRules, ...connectedApps,
         ...(workspace.remote_repo ? { remoteRepo: workspace.remote_repo, runWorktree: true } : {}),
         workspace: { ...(workspace.managed_key ? { managedKey: workspace.managed_key, metadata: workspace.metadata_json } : {}), ownerUserId: input.key.ownerUserId, machineId: input.key.machineId, hostId: workspace.hostname ?? "", hostname: workspace.hostname ?? undefined,

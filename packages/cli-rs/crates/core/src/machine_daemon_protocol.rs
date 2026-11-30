@@ -43,6 +43,10 @@ pub struct MachineSpawnContext {
     pub preferred_model: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none", default)]
     pub requested_effort: Option<String>,
+    /// A summon naming a repository that starts in a managed directory
+    /// (`managed_repo_launch_v1`): the repository the Run checks out first.
+    #[serde(skip_serializing_if = "Option::is_none", default)]
+    pub checkout_repo: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none", default)]
     pub requested_parameters: Option<std::collections::BTreeMap<String, String>>,
     #[serde(

@@ -391,6 +391,7 @@ struct DaemonSpawnRequest {
     source_message_id: Option<String>,
     initial_message_source: Option<protocol::AgentRuntimeMessageSource>,
     requested_model: Option<String>,
+    checkout_repo: Option<String>,
     preferred_model: Option<String>,
     requested_effort: Option<String>,
     requested_parameters: Option<BTreeMap<String, String>>,
@@ -499,6 +500,9 @@ impl DaemonSpawnRequest {
             requested_model: context
                 .as_ref()
                 .and_then(|value| value.requested_model.clone()),
+            checkout_repo: context
+                .as_ref()
+                .and_then(|value| value.checkout_repo.clone()),
             preferred_model: context
                 .as_ref()
                 .and_then(|value| value.preferred_model.clone()),
