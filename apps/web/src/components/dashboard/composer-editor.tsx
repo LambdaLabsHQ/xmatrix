@@ -4,7 +4,7 @@ import { useLayoutEffect, useRef, useState, useSyncExternalStore, type ReactNode
 import { createPortal } from "react-dom";
 import { baseKeymap, splitBlock } from "prosemirror-commands";
 import { keymap } from "prosemirror-keymap";
-import { EditorState, TextSelection, type Transaction } from "prosemirror-state";
+import { EditorState, Selection, TextSelection, type Transaction } from "prosemirror-state";
 import { Decoration, DecorationSet, EditorView } from "prosemirror-view";
 import type { FaceOf } from "@xmatrix/protocol";
 import { composerHintParts } from "./composer-hints";
@@ -118,10 +118,14 @@ export function ComposerEditor(props: ComposerEditorProps) {
     let placeCaret = () => {};
     const fieldRef = propsRef.current.fieldRef;
     const decorationsFor = spanDecorations(propsRef, portals);
+    // A draft already there when the editor mounts has the caret at its end, as one written from outside does:
+    // the start of a draft may be a quote's own lines, where nothing is put.
+    const openingDoc = composerDocFromText(propsRef.current.value);
     const view: EditorView = new EditorView(host, {
       state: EditorState.create({
         schema: composerSchema,
-        doc: composerDocFromText(propsRef.current.value),
+        doc: openingDoc,
+        selection: Selection.atEnd(openingDoc),
         plugins: [
           keymap({
             "Mod-z": () => restore(history.undo(snapshot())),

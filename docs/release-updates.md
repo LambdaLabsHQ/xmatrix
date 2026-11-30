@@ -1,5 +1,16 @@
 # Release Updates
 
+## Unreleased: a draft survives its composer leaving the screen, a quote leaves the draft around it whole, and a reply survives a recall elsewhere
+
+Four rules the composer relied on without stating them did not hold; each is now checked case by case in `apps/web/src/components/dashboard/composer-draft-invariants.test.cjs` and in the browser in `apps/web/e2e/composer-draft-lifecycle.spec.ts`.
+
+- The shell's `draft` state is only a seed (typing updates `draftRef` and `<Composer>`'s own text), so a `<Composer>` that unmounted and mounted again in the same conversation (New conversation opened and left, Pages and back) opened on the text the conversation was entered with: what was typed since was hidden, and the next key saved over it. The seed now catches up when the composer leaves, and an editor mounting on a draft puts the caret at its end.
+- `insertQuoteIntoDraft` put a quote on the line after the caret's whatever that line was: a line the person wrote starting with `>` became part of the quoted passage, and a caret among an existing quote's lines split that quote. The new quote now goes after any quote the caret is in, with a blank line between it and a quoted line or a quote's source above.
+- A recalled or deleted message moves the history revision shared by every conversation, and a reply being written was valid for one revision only, so a recall in any conversation dropped the reply and the message went out answering nothing. The reply is kept unless its own message is the one recalled.
+- `persistChannelComposerDrafts` trimmed oldest-first to fit its budget, so one draft larger than the budget removed every conversation's saved draft. A draft too large to save is now left out on its own.
+- Changing accounts also clears a passage waiting for a discussion's first message.
+
+Web only; no schema migration. Recovery is a CI-validated beta reverting this change.
 ## Unreleased: close tail-contiguity fetch race, stale contentRevision carryover, cross-account face cache, and host-unmount prompt deadlock
 
 - **History tail contiguity (`H1`)**: `bridgeLatestHistoryOnline` and `adoptIncrementalHistory` previously stamped `recordHistoryTailBase` *after* `await fetchChannelHistoryQuery`, so a disconnect/reconnect during the HTTP read could mark a cache with a missing sequence gap as tail-contiguous. Both paths now capture the socket generation *before* starting the fetch via `beginHistoryTailRead()`, and WebSocket effect cleanup bumps `relaySocketGenerationRef`.
