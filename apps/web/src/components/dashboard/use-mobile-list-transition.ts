@@ -1,55 +1,19 @@
 "use client";
 
-import { useEffect, useRef, type MutableRefObject } from "react";
+import { useRef, type MutableRefObject } from "react";
 import { flushSync } from "react-dom";
-
+import { useScopedEffect } from "@/lib/lifecycle/use-scope";
 import { useScreenChangeStore, type ScreenChangeStore } from "./screen-change-store";
 import { SPRING_SAMPLES, springDuration, springOffset } from "./screen-spring";
 import { whenQuiet } from "./start-after-paint";
 import { systemBackLayerOpen } from "./use-system-back";
 
-/*
- * A phone's conversation and its Space's channel list trade places without the
- * page moving: the bar, its wood sign and the controls at the bottom stay where
- * they are, and only the two lists slide, side by side as one strip. The sign
- * keeps its place too; the names slide through it. (Switching dock tabs moves
- * the whole page, sign included: use-dock-tab-slide.ts.)
- *
- * It has to keep up with a finger at 120 Hz, so:
- * - Everything that moves is its own compositor layer for the length of the
- *   change and moves by transform or opacity alone; only the sign's length is
- *   laid out and repainted. Nothing the whole page inherits changes, and the
- *   shell does not render: the root's `data-list-transition` is set here, and
- *   only MobileListTransitionLayer draws the list's bar and controls.
- * - A drag seeks paused animations that hold the whole way: a frame resolves
- *   only the animated values, where inline styles would match every part's
- *   style rules again. The parts' own transitions are off meanwhile: one would
- *   trail the finger, started and cancelled by every move.
- * - Once let go, the rest of the way is handed to the compositor as keyframes
- *   sampled from the spring, so the layers land smoothly whatever the main
- *   thread does. The sign's length, which is laid out, follows on the main thread.
- * - Opening a conversation renders it first; its push waits for the frame that
- *   paints it before it starts (start-after-paint.ts).
- * - The iOS app announces a touch at the left edge (`prepare`) before its swipe
- *   is recognized; the change is set up then, invisibly, and the swipe starts
- *   on a page that is ready. A swipe that catches the screen springing back
- *   carries on from where the screen is.
- */
-
-/** `prepared`: set up and invisible, waiting for the swipe a touch at the edge may start. */
 export type MobileListTransitionStage = "prepared" | "back" | "forward";
-
-/** Which change is running, for the layer that draws the list's bar and controls during it. */
 export type MobileListTransitionStore = ScreenChangeStore<MobileListTransitionStage>;
-
-/** runMobileScreenTransition hands a screen change here first; true when it was drawn here. */
-export type MobileListTransitionDriver = {
-  run: (direction: "forward" | "back", update: () => void) => boolean;
-};
+export type MobileListTransitionDriver = { run: (direction: "forward" | "back", update: () => void) => boolean };
 
 declare global {
   interface Window {
-    /** The iOS app's left-edge swipe, drawn by the page: a touch at the edge, begin, its distance as it moves, then whether it went Back. */
     __xmatrixBackGesture?: {
       prepare: () => void;
       begin: () => boolean;
@@ -59,28 +23,18 @@ declare global {
   }
 }
 
-/** A prepared change no swipe took up is put away. */
 const PREPARED_FOR_MS = 700;
-/** How fast the bar's glyphs and the controls at the bottom trade places: the
-    leaving ones are gone 1/rate of the way along, and the arriving ones start
-    as far from the end. */
 const BAR_FADE = 1.7;
 const BOTTOM_FADE = 1.8;
-/** Where along the way (0 to 1) a fade starts or ends. Every pose is linear in between. */
 const POSE_STOPS = [0, 1 - 1 / BAR_FADE, 1 - 1 / BOTTOM_FADE, 1 / BOTTOM_FADE, 1 / BAR_FADE, 1].sort((a, b) => a - b);
+const reducedMotion = () => window.matchMedia("(prefers-reduced-motion: reduce)").matches;
+const all = (root: ParentNode, selector: string) => Array.from(root.querySelectorAll<HTMLElement>(selector));
 
-function reducedMotion(): boolean {
-  return window.matchMedia("(prefers-reduced-motion: reduce)").matches;
-}
-
-/** The elements that move during the change, found once when it is set up. */
 type Parts = {
   width: number;
   list: HTMLElement | null;
   conversation: HTMLElement[];
-  /** The conversation's rows and summary, which carry its paper while it moves. */
   conversationPaper: HTMLElement[];
-  /** The conversation bar's paper, a layer of its own while it clears. */
   band: HTMLElement | null;
   sign: { from: number; to: number; boards: HTMLElement[]; leaving: HTMLElement[]; arriving: HTMLElement[] } | null;
   leavingGlyphs: HTMLElement[];
@@ -89,16 +43,12 @@ type Parts = {
   composerParts: HTMLElement[];
   listControls: HTMLElement[];
 };
-
 type Pose = { transform?: string; opacity?: string; width?: string };
-
-const all = (root: ParentNode, selector: string) => Array.from(root.querySelectorAll<HTMLElement>(selector));
 
 function findParts(root: HTMLElement): Parts {
   const target = root.querySelector<HTMLElement>(".app-list-transition-target");
   const fromBoard = root.querySelector<HTMLElement>(".app-topbar:not(.app-list-transition-target) .app-mobile-back-sign");
   const toBoard = target?.querySelector<HTMLElement>(":is(.app-mobile-title, .app-mobile-space-trigger)") ?? null;
-  // Both boards are on the page at their natural lengths now.
   const sign = fromBoard && toBoard ? {
     from: fromBoard.getBoundingClientRect().width,
     to: toBoard.getBoundingClientRect().width,
@@ -121,7 +71,6 @@ function findParts(root: HTMLElement): Parts {
   };
 }
 
-/** Where everything stands `x` px along: 0 = the conversation, width = the list. */
 function poses(parts: Parts, x: number): Array<[HTMLElement, Pose]> {
   const p = Math.min(1, Math.max(0, x / parts.width));
   const out: Array<[HTMLElement, Pose]> = [];
@@ -129,7 +78,7 @@ function poses(parts: Parts, x: number): Array<[HTMLElement, Pose]> {
   const fadeOut = (rate: number) => String(Math.max(0, 1 - rate * p));
   const fadeIn = (rate: number) => String(Math.max(0, 1 - rate * (1 - p)));
   if (parts.list) out.push([parts.list, { transform: shift(x - parts.width) }]);
-  for (const element of parts.conversation) out.push([element, { transform: shift(x) }]);
+  for (const el of parts.conversation) out.push([el, { transform: shift(x) }]);
   if (parts.band) out.push([parts.band, { opacity: String(1 - p) }]);
   if (parts.sign) {
     const { from, to, boards, leaving, arriving } = parts.sign;
@@ -137,43 +86,33 @@ function poses(parts: Parts, x: number): Array<[HTMLElement, Pose]> {
     for (const name of leaving) out.push([name, { transform: shift((from + 6) * p) }]);
     for (const name of arriving) out.push([name, { transform: shift((to + 6) * (p - 1)) }]);
   }
-  for (const glyph of parts.leavingGlyphs) out.push([glyph, { opacity: fadeOut(BAR_FADE), transform: shift(14 * p) }]);
-  for (const glyph of parts.arrivingGlyphs) out.push([glyph, { opacity: fadeIn(BAR_FADE), transform: shift(-14 * (1 - p)) }]);
+  for (const g of parts.leavingGlyphs) out.push([g, { opacity: fadeOut(BAR_FADE), transform: shift(14 * p) }]);
+  for (const g of parts.arrivingGlyphs) out.push([g, { opacity: fadeIn(BAR_FADE), transform: shift(-14 * (1 - p)) }]);
   if (parts.composer) out.push([parts.composer, { transform: shift(0, 8 * p) }]);
-  // A glass fades on itself: faded through an ancestor it has nothing behind it to show.
   for (const part of parts.composerParts) out.push([part, { opacity: fadeOut(BOTTOM_FADE) }]);
-  for (const control of parts.listControls) {
-    out.push([control, { opacity: fadeIn(BOTTOM_FADE), transform: shift(0, 8 * (1 - p)) }]);
-  }
+  for (const c of parts.listControls) out.push([c, { opacity: fadeIn(BOTTOM_FADE), transform: shift(0, 8 * (1 - p)) }]);
   return out;
 }
 
-/** The whole way as paused animations, one for each moving part, for a drag to seek: their time is `x`. */
 function layTrack(parts: Parts): Animation[] {
   const frames = POSE_STOPS.map((stop) => poses(parts, stop * parts.width));
-  return frames[0].map(([element], part) => {
-    const animation = element.animate(
-      frames.map((pose, stop) => ({ ...pose[part][1], offset: POSE_STOPS[stop] })),
-      { duration: parts.width, fill: "both" },
-    );
-    animation.pause();
-    return animation;
+  return frames[0].map(([el], part) => {
+    const anim = el.animate(frames.map((pose, stop) => ({ ...pose[part][1], offset: POSE_STOPS[stop] })), { duration: parts.width, fill: "both" });
+    anim.pause();
+    return anim;
   });
 }
 
-function seek(animations: Animation[], x: number) {
-  for (const animation of animations) animation.currentTime = x;
-}
+const seek = (animations: readonly Animation[], x: number) => { for (const a of animations) a.currentTime = x; };
+const cancelAll = (animations: readonly Animation[]) => { for (const a of animations) a.cancel(); };
 
-/** What holds for the whole change, set once: the moving parts' own layers and no transitions of theirs, and the conversation's paper. */
 function setUp(parts: Parts) {
-  for (const [element, pose] of poses(parts, 0)) {
-    element.style.setProperty("transition", "none", "important");
-    const layered = Object.keys(pose).filter((property) => property !== "width");
-    if (layered.length) element.style.setProperty("will-change", layered.join(", "));
+  for (const [el, pose] of poses(parts, 0)) {
+    el.style.setProperty("transition", "none", "important");
+    const layered = Object.keys(pose).filter((prop) => prop !== "width");
+    if (layered.length) el.style.setProperty("will-change", layered.join(", "));
   }
-  for (const element of parts.conversationPaper) element.style.setProperty("background", "var(--background)", "important");
-  // Neither name shrinks to the board's changing length; the board covers what does not fit.
+  for (const el of parts.conversationPaper) el.style.setProperty("background", "var(--background)", "important");
   for (const name of parts.sign ? [...parts.sign.leaving, ...parts.sign.arriving] : []) {
     name.style.setProperty("flex-shrink", "0", "important");
     name.style.setProperty("min-width", "max-content", "important");
@@ -181,165 +120,134 @@ function setUp(parts: Parts) {
 }
 
 function tearDown(parts: Parts) {
-  const elements = new Set([...poses(parts, 0).map(([element]) => element), ...parts.conversationPaper]);
-  for (const element of elements) {
-    for (const property of ["transition", "will-change", "background", "flex-shrink", "min-width"]) {
-      element.style.removeProperty(property);
-    }
+  const elements = new Set([...poses(parts, 0).map(([el]) => el), ...parts.conversationPaper]);
+  for (const el of elements) {
+    for (const prop of ["transition", "will-change", "background", "flex-shrink", "min-width"]) el.style.removeProperty(prop);
   }
 }
 
-/** The rest of the way from `x` to `target`, on the compositor: keyframes sampled from the spring. */
 function settleOnCompositor(parts: Parts, x: number, target: number, speed: number) {
   const offset = x - target;
   const duration = springDuration(offset, speed);
-  const frames = Array.from({ length: SPRING_SAMPLES + 1 }, (_, index) => {
-    const t = (duration * index) / SPRING_SAMPLES;
-    return poses(parts, index === SPRING_SAMPLES ? target : target + springOffset(offset, speed, t));
-  });
-  const animations = frames[0].map(([element], part) => element.animate(
-    frames.map((pose) => ({ ...pose[part][1] })),
-    { duration: duration * 1000, easing: "linear", fill: "forwards" },
+  const frames = Array.from({ length: SPRING_SAMPLES + 1 }, (_, i) =>
+    poses(parts, i === SPRING_SAMPLES ? target : target + springOffset(offset, speed, (duration * i) / SPRING_SAMPLES)));
+  const animations = frames[0].map(([el], part) => el.animate(
+    frames.map((pose) => ({ ...pose[part][1] })), { duration: duration * 1000, easing: "linear", fill: "forwards" },
   ));
   return {
     animations,
-    /** Where the screen is now, for a swipe that catches it: by the animations' own time, which a held start does not count. */
-    position: () => {
-      const time = Number(animations[0]?.currentTime ?? 0) / 1000;
-      return target + springOffset(offset, speed, Math.min(duration, time));
-    },
+    position: () => target + springOffset(offset, speed, Math.min(duration, Number(animations[0]?.currentTime ?? 0) / 1000)),
   };
 }
 
+type TransitionSession =
+  | { kind: "idle" }
+  | { kind: "prepared"; parts: Parts; x: number; track: Animation[]; cancelPutAway: () => void }
+  | { kind: "dragging"; parts: Parts; x: number; dragFrom: number; track: Animation[] }
+  | { kind: "waiting-paint"; stage: MobileListTransitionStage; parts: Parts; x: number; track: Animation[]; cancelWait: () => void }
+  | { kind: "landing"; stage: MobileListTransitionStage; parts: Parts; toList: boolean; position: () => number; animations: Animation[] };
+
 export function useMobileListTransition({ conversationOverList, listShowing, rootRef, driverRef, onBack }: {
-  /** A conversation lies over its Space's channel list on a phone, with nothing open over it. */
   conversationOverList: boolean;
-  /** The channel list is the screen, and opening a conversation would push it. */
   listShowing: boolean;
   rootRef: MutableRefObject<HTMLElement | null>;
   driverRef: MutableRefObject<MobileListTransitionDriver | null>;
-  /** The conversation's Back to the channel list. */
   onBack: () => void;
 }): MobileListTransitionStore {
   const state = useRef({ conversationOverList, listShowing, onBack });
   state.current = { conversationOverList, listShowing, onBack };
   const store = useScreenChangeStore<MobileListTransitionStage>();
 
-  useEffect(() => {
-    const m = {
-      stage: null as MobileListTransitionStage | null,
-      parts: null as Parts | null,
-      x: 0,
-      dragging: false,
-      dragFrom: 0,
-      committing: false,
-      /** What a drag seeks, from the change's setup until it is let go. */
-      track: [] as Animation[],
-      landing: null as null | { toList: boolean; position: () => number; animations: Animation[] },
-      /** Cancels a landing waiting for a quiet frame. */
-      putOff: null as null | (() => void),
-      putAway: 0,
-    };
+  useScopedEffect("visit", "mobile-list-transition", (scope) => {
+    let session: TransitionSession = { kind: "idle" };
+    let committing = false;
 
     const stageAs = (stage: MobileListTransitionStage) => {
-      m.stage = stage;
       if (rootRef.current) rootRef.current.dataset.listTransition = stage;
-      // Only the layer renders: the list's bar and its controls, over the conversation's.
       flushSync(() => store.set(stage));
     };
 
-    const setUpAs = (stage: MobileListTransitionStage): boolean => {
+    const prepareParts = (stage: MobileListTransitionStage): { parts: Parts; x: number; track: Animation[] } | null => {
       const root = rootRef.current;
-      if (!root) return false;
-      // The bar's paper, read while it still paints it: the band takes it over.
+      if (!root) return null;
       const bar = root.querySelector(".app-topbar.app-mobile-channel-detail-bar");
       const barPaper = bar ? getComputedStyle(bar).backgroundColor : "";
       stageAs(stage);
-      m.parts = findParts(root);
-      m.parts.band?.style.setProperty("background", barPaper);
-      setUp(m.parts);
-      m.x = stage === "forward" ? m.parts.width : 0;
-      m.track = layTrack(m.parts);
-      seek(m.track, m.x);
-      return true;
+      const parts = findParts(root);
+      parts.band?.style.setProperty("background", barPaper);
+      setUp(parts);
+      const x = stage === "forward" ? parts.width : 0;
+      const track = layTrack(parts);
+      seek(track, x);
+      return { parts, x, track };
     };
 
-    const close = (update?: () => void) => {
-      window.clearTimeout(m.putAway);
-      m.putOff?.();
-      m.putOff = null;
-      // The screen holds its last pose until the new one is in.
-      const holding = [...m.track, ...(m.landing?.animations ?? [])];
-      m.stage = null;
-      m.dragging = false;
-      m.track = [];
-      m.landing = null;
-      m.committing = Boolean(update);
-      try {
-        // The change lands in one render: the new screen, and the layer gone.
-        flushSync(() => {
-          update?.();
-          store.set(null);
-        });
-      } finally {
-        m.committing = false;
+    const close = (update?: () => void, sync = true) => {
+      const prev = session;
+      session = { kind: "idle" };
+      if (prev.kind === "prepared") prev.cancelPutAway();
+      if (prev.kind === "waiting-paint") prev.cancelWait();
+      const holding = prev.kind === "landing" ? prev.animations : prev.kind === "idle" ? [] : prev.track;
+      const parts = prev.kind === "idle" ? null : prev.parts;
+      if (sync) {
+        committing = Boolean(update);
+        try {
+          flushSync(() => { update?.(); store.set(null); });
+        } finally {
+          committing = false;
+        }
+      } else {
+        store.set(null);
       }
-      for (const animation of holding) animation.cancel();
-      if (m.parts) tearDown(m.parts);
-      m.parts = null;
+      cancelAll(holding);
+      if (parts) tearDown(parts);
       if (rootRef.current) delete rootRef.current.dataset.listTransition;
     };
 
-    const land = (target: number, speed: number, then: () => void, afterPaint = false) => {
-      const parts = m.parts;
-      if (!parts) return;
+    const land = (stage: MobileListTransitionStage, parts: Parts, x: number, track: Animation[], target: number, speed: number, then: () => void, afterPaint = false) => {
       const start = () => {
-        m.putOff = null;
-        if (m.parts !== parts) return;
-        for (const animation of m.track) animation.cancel();
-        m.track = [];
-        const landing = settleOnCompositor(parts, m.x, target, speed);
-        m.landing = { toList: target > 0, ...landing };
-        // Settled, not all finished: a part cancelled by its own component (the
-        // composer box morphing) must not leave the change set up for good.
-        void Promise.allSettled(landing.animations.map((animation) => animation.finished)).then(() => {
-          if (m.landing?.animations !== landing.animations) return;
-          m.x = target;
+        if (session.kind === "waiting-paint" && session.parts !== parts) return;
+        cancelAll(track);
+        const landing = settleOnCompositor(parts, x, target, speed);
+        const next: TransitionSession = { kind: "landing", stage, parts, toList: target > 0, ...landing };
+        session = next;
+        void Promise.allSettled(landing.animations.map((a) => a.finished)).then(() => {
+          if (session !== next) return;
           then();
         });
       };
-      // A conversation just rendered keeps its first pose on the paused track,
-      // as a drag holds it, until the main thread is free (start-after-paint.ts);
-      // the landing is made and played only then.
-      if (afterPaint) m.putOff = whenQuiet(start);
-      else start();
+      if (afterPaint) {
+        session = { kind: "waiting-paint", stage, parts, x, track, cancelWait: whenQuiet(start) };
+      } else {
+        start();
+      }
     };
 
     const canDrawBack = () => state.current.conversationOverList && !systemBackLayerOpen() && !reducedMotion();
 
     driverRef.current = {
       run(direction, update) {
-        // The change lands under a finished drag, or under the native cover.
-        if (m.committing) {
-          update();
-          return true;
-        }
+        if (committing) { update(); return true; }
         if (reducedMotion()) return false;
         if (direction === "back") {
-          if (m.stage === "prepared") {
-            window.clearTimeout(m.putAway);
+          let active: { parts: Parts; x: number; track: Animation[] } | null = null;
+          if (session.kind === "prepared") {
+            session.cancelPutAway();
             stageAs("back");
-          } else if (m.stage || !state.current.conversationOverList || !setUpAs("back")) {
-            return false;
+            active = { parts: session.parts, x: session.x, track: session.track };
+          } else if (session.kind === "idle" && state.current.conversationOverList) {
+            active = prepareParts("back");
           }
-          land(m.parts!.width, 0, () => close(update));
+          if (!active) return false;
+          land("back", active.parts, active.x, active.track, active.parts.width, 0, () => close(update));
           return true;
         }
-        if (m.stage === "prepared") close();
-        if (m.stage || !state.current.listShowing) return false;
+        if (session.kind === "prepared") close();
+        if (session.kind !== "idle" || !state.current.listShowing) return false;
         flushSync(update);
-        if (state.current.conversationOverList && setUpAs("forward")) {
-          land(0, 0, () => close(), true);
+        if (state.current.conversationOverList) {
+          const active = prepareParts("forward");
+          if (active) land("forward", active.parts, active.x, active.track, 0, 0, () => close(), true);
         }
         return true;
       },
@@ -347,55 +255,51 @@ export function useMobileListTransition({ conversationOverList, listShowing, roo
 
     const gesture: NonNullable<Window["__xmatrixBackGesture"]> = {
       prepare() {
-        if (m.stage || !canDrawBack()) return;
-        setUpAs("prepared");
-        m.putAway = window.setTimeout(() => {
-          if (m.stage === "prepared") close();
-        }, PREPARED_FOR_MS);
+        if (session.kind !== "idle" || !canDrawBack()) return;
+        const active = prepareParts("prepared");
+        if (!active) return;
+        const cancelPutAway = scope.timeout(() => { if (session.kind === "prepared") close(); }, PREPARED_FOR_MS);
+        session = { kind: "prepared", ...active, cancelPutAway };
       },
       begin() {
-        if (m.landing) {
-          // Springing back to the conversation: the finger catches it where it is.
-          if (m.landing.toList) return true;
-          const caughtAt = m.landing.position();
-          for (const animation of m.landing.animations) animation.cancel();
-          m.landing = null;
-          m.dragging = true;
-          m.dragFrom = caughtAt;
-          m.x = caughtAt;
-          if (m.parts) m.track = layTrack(m.parts);
-          seek(m.track, caughtAt);
+        if (session.kind === "landing") {
+          if (session.toList) return true;
+          const caughtAt = session.position();
+          cancelAll(session.animations);
+          const track = layTrack(session.parts);
+          seek(track, caughtAt);
+          session = { kind: "dragging", parts: session.parts, x: caughtAt, dragFrom: caughtAt, track };
           return true;
         }
-        if (m.stage === "prepared") {
-          window.clearTimeout(m.putAway);
+        if (session.kind === "prepared") {
+          session.cancelPutAway();
           stageAs("back");
-        } else if (m.stage || !canDrawBack() || !setUpAs("back")) {
-          return false;
+          session = { kind: "dragging", parts: session.parts, x: session.x, dragFrom: 0, track: session.track };
+          return true;
         }
-        m.dragging = true;
-        m.dragFrom = 0;
+        if (session.kind !== "idle" || !canDrawBack()) return false;
+        const active = prepareParts("back");
+        if (!active) return false;
+        session = { kind: "dragging", ...active, dragFrom: 0 };
         return true;
       },
       move(distance) {
-        if (!m.dragging || !m.parts) return;
-        m.x = Math.max(0, m.dragFrom + distance);
-        seek(m.track, m.x);
+        if (session.kind !== "dragging") return;
+        session.x = Math.max(0, session.dragFrom + distance);
+        seek(session.track, session.x);
       },
       end(back, speed) {
-        if (!m.dragging || !m.parts) return;
-        m.dragging = false;
-        if (back) land(m.parts.width, speed, () => close(() => state.current.onBack()));
-        else land(0, speed, () => close());
+        if (session.kind !== "dragging") return;
+        const { parts, x, track } = session;
+        land("back", parts, x, track, back ? parts.width : 0, speed, () => close(back ? () => state.current.onBack() : undefined));
       },
     };
     window.__xmatrixBackGesture = gesture;
-
-    return () => {
-      window.clearTimeout(m.putAway);
+    scope.defer(() => {
+      if (session.kind !== "idle") close(undefined, false);
       if (window.__xmatrixBackGesture === gesture) delete window.__xmatrixBackGesture;
       driverRef.current = null;
-    };
+    });
   }, [driverRef, rootRef, store]);
 
   return store;
