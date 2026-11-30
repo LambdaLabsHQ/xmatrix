@@ -7,9 +7,12 @@ import { findGuidePage, guidePageMetadata, guidePages } from "@/lib/docs/guide";
 /**
  * The user guide, one address per file of docs/guide: /docs, /docs/syntax, …
  * Each page is prerendered at build and served from the Worker's read-only page
- * cache (open-next.config.ts); any other address still renders per request.
+ * cache (open-next.config.ts); unknown slugs 404 directly instead of trying to
+ * write back into the read-only incremental cache.
  */
 type Params = { params: Promise<{ slug?: string[] }> };
+
+export const dynamicParams = false;
 
 export function generateStaticParams() {
   return guidePages.map((page) => ({ slug: page.file === "index" ? [] : [page.file] }));

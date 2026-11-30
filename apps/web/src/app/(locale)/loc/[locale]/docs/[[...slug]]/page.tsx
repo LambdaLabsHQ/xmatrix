@@ -6,6 +6,8 @@ import { NON_DEFAULT_SITE_LOCALES, isNonDefaultSiteLocale } from "@/lib/site-loc
 
 type Params = { params: Promise<{ locale: string; slug?: string[] }> };
 
+export const dynamicParams = false;
+
 /** Prerendered at build, so a crawler or visitor never waits for a cold render. */
 export function generateStaticParams() {
   return NON_DEFAULT_SITE_LOCALES.flatMap((locale) =>
