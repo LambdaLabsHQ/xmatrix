@@ -1,5 +1,11 @@
 # Release Updates
 
+## Unreleased: read sync is one async loop per Channel
+
+`ChannelReadSyncCoordinator` advanced each Channel's read acknowledgement by hand: an `inFlight` flag, a timer handle, a failure count and a session `generation` counter checked after every await. It is now `channelReadSync`, where each Channel that needs syncing runs one `async` loop (wait, send the latest exposed sequence, back off on failure) and a session is an `AbortSignal` that `reset` aborts. Behaviour is unchanged: one request per Channel at a time, the latest sequence wins, one bounded backoff, and answers for a reset session or another reader are dropped. An acknowledgement seen from the Hub now also ends a pending backoff, as the old timer cancel did.
+
+- Web only; no schema migration. Recovery is a CI-validated beta reverting this change.
+
 ## Unreleased: smooth mobile workspace search open, close, and wood-plaque fold motion
 
 On phones, opening workspace search previously snapped the wood plaque directly from `width: fit-content` to `52px`, jumped the list downward on frame 0 before expanding results, and unmounted the drawer immediately on close with no collapse animation. The wood plaque now keeps `width: fit-content` and interpolates `padding-inline`, `gap`, and its inner title's `grid-template-columns: 1fr → 0fr` every frame over `360ms` on open / `320ms` on close with `cubic-bezier(0.22, 1, 0.36, 1)`. `SearchPanel` uses double-rAF priming, folds the scope bar, results, and bottom breathing room together from `0fr → 1fr`, keeps the field row's fade/glide and displayed results intact while playing the `320ms` closing glide (restoring the top-bar offset in the exact unmount commit), recovers cleanly from rapid mid-flight toggles, and stays instant under `prefers-reduced-motion: reduce`. Web only; no schema migration. Recovery is a CI-validated beta reverting this change.
