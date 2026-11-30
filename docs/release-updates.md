@@ -1,5 +1,11 @@
 # Release Updates
 
+## Unreleased: macOS CLI builds move to the macOS 27 image
+
+- The CLI release build and the release-cache warm ran their one macOS job on `macos-26`. On 2026-11-30 two beta CLI releases were cancelled because that job waited 15 minutes without being given a runner, while Linux and Windows built in under four minutes.
+- Both jobs now ask for `xcode-27`, GitHub's macOS 27 Apple Silicon image. It is named for its Xcode; there is no `macos-27` label, and a job asking for one would wait for a runner that never comes. Targets, signing, the `lipo` and Rosetta checks and the uploaded parts are unchanged.
+- CI only; the iOS, desktop and CodeQL jobs stay on `macos-26`. Recovery is reverting both `runner` values to `macos-26`.
+
 ## Unreleased: a recall anywhere no longer blanks the conversation being read
 
 A message recalled in any Channel cleared that Channel's history and bumped a global history revision, which hid the open conversation's rows until they were read again; on their return the timeline could restore a stale scroll position and pull the reader to an older message. A recall is now merged into its own Channel's window (if held), and the merge treats a recall as final, so a page read before the recall reached the Hub cannot bring the message back. A deletion still clears its Channel as before.
