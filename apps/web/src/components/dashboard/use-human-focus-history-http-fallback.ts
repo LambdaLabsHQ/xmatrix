@@ -16,7 +16,6 @@ type Input = {
   channelsRef: MutableRefObject<ChannelSnapshot[]>;
   applyHistory(channelId: string, messages: ChannelMessage[], hasOlderMessages: boolean): void;
   recordTailBase(channelId: string): void;
-  authorizeOnlineHistory(channelId: string): void;
   onChannelNotFound?: (channelId: string) => void;
   setHistoryError(error: string | null): void;
   setLoadingHistory(loading: boolean): void;
@@ -77,7 +76,6 @@ export function useHumanFocusHistoryHttpFallback(input: Input): HumanFocusHistor
           onlinePage.hasMore,
         );
         next.recordTailBase(channelId);
-        next.authorizeOnlineHistory(channelId);
         next.setHistoryError(null);
         next.setLoadingHistory(false);
       } catch (err) {

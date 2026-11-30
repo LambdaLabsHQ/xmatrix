@@ -234,13 +234,6 @@ export type MachineSummary = {
 
 export type { HistoryWindow as ChannelHistoryCacheEntry } from "./channel-history-book";
 
-/** Which user, Channel and history revision the presented rows were read for. */
-export type HistoryRenderAuthority = {
-  userId: string;
-  channelId: string;
-  historyRevision: number;
-};
-
 export type MobileListFixture = {
   channels: ChannelSnapshot[];
   spaces: SerializedSpace[];
