@@ -656,7 +656,7 @@ export function WorkspaceShellView({ model }: { model: WorkspaceShellModel }) {
     tabTapped: dockTabTapped,
     slot: mobileDockSlot,
     tabRootShowing: isMobileViewport && mobileDockPager && !mobileDockCovered && !(view === "pages" && selectedPageId) &&
-      !agentConfigDialog && DOCK_TAB_VIEWS.includes(view),
+      !agentConfigDialog && !workspaceSearchOpen && DOCK_TAB_VIEWS.includes(view),
     rootRef: shellRootRef,
   });
   // A tab whose screen is already on the track slides there first and renders
@@ -783,9 +783,10 @@ export function WorkspaceShellView({ model }: { model: WorkspaceShellModel }) {
       : { title: pageTree.data?.find((page) => page.pageId === selectedPageId)?.title ?? "Page",
         ...(selectedPageId === pageFromOverview && !phonePageConversation ? { back: `Back to ${OVERVIEW_TITLE}` } : {}) }
     : null;
-  // A conversation, a new one and an open page are pushed screens: their back bar replaces the dock.
+  // A conversation, a new one, an open page and open search replace the dock.
   const nativeMobileTabVisible = !loading && Boolean(user) &&
-    !(view === "messages" && (Boolean(selectedChannelId) || composingConversation)) && !phonePageOpen;
+    !(view === "messages" && (Boolean(selectedChannelId) || composingConversation)) && !phonePageOpen &&
+    !workspaceSearchOpen;
   /* Someone waiting for approval is invisible until an admin opens the Team
      page, so the count rides the rail. Only the current Space is asked, and
      only when this person administers it: the Hub refuses the rest, and
@@ -1322,6 +1323,38 @@ export function WorkspaceShellView({ model }: { model: WorkspaceShellModel }) {
     ? () => handleInlineApprovalInSidePanel()
     : undefined;
 
+  // Desktop conversations place the push-down search space at the top of the
+  // message column so the details planks stay calm and × lands over 🔍. Every
+  // other desktop view and every phone view places it at the top of .app-main.
+  const searchInMessageColumn = !isMobileViewport && !companion && !agentConfigDialog &&
+    view === "messages" && Boolean(selectedChannel) && !composingConversation;
+  const workspaceSearchDrawer = (
+    <WorkspaceSearchDialog
+      open={workspaceSearchOpen}
+      initialFilters={searchHereFilters}
+      spaceId={currentSpaceId}
+      // Match the channel-list surface: when live catalog is still empty the
+      // durable presentation cache is what the user can already see and type.
+      channels={channels}
+      spaces={spaces}
+      agents={agents}
+      realtimeAgents={model.realtimeAgents}
+      projects={projects}
+      machineDaemons={machineDaemons}
+      pages={pageTree.data ?? NO_PAGES}
+      searchMessages={messageSearch}
+      searchPages={searchPages}
+      searchRerank={searchRerank}
+      catalogPaging={currentSpaceCatalog}
+      onSelectChannel={selectSearchChannel}
+      onSelectMessage={selectSearchMessage}
+      onSelectPage={selectSearchPage}
+      onSelectMember={selectSearchMember}
+      onChangeView={changeSearchView}
+      onCancel={cancelSearch}
+    />
+  );
+
   // One conversation surface, shown as the Conversations view or docked beside
   // the page it is about (pages-live-document.md §4.4).
   // A page's conversation opens in the page's margin at what it is about, docks beside the page when
@@ -1346,6 +1379,7 @@ export function WorkspaceShellView({ model }: { model: WorkspaceShellModel }) {
       inert={mobileChannelDetailsOpen}
     >
       <AnimationActivityScope active={!mobileChannelDetailsOpen}>
+      {placement === "main" && searchInMessageColumn && workspaceSearchDrawer}
       {companion && (
         <div
           aria-hidden="true"
@@ -1731,30 +1765,6 @@ export function WorkspaceShellView({ model }: { model: WorkspaceShellModel }) {
       {/* One live root subscription per loaded Space. Renders nothing. */}
       {channelCatalogPaging.roots}
       {children}
-      <WorkspaceSearchDialog
-        open={workspaceSearchOpen}
-        initialFilters={searchHereFilters}
-        spaceId={currentSpaceId}
-        // Match the channel-list surface: when live catalog is still empty the
-        // durable presentation cache is what the user can already see and type.
-        channels={channels}
-        spaces={spaces}
-        agents={agents}
-        realtimeAgents={model.realtimeAgents}
-        projects={projects}
-        machineDaemons={machineDaemons}
-        pages={pageTree.data ?? NO_PAGES}
-        searchMessages={messageSearch}
-        searchPages={searchPages}
-        searchRerank={searchRerank}
-        catalogPaging={currentSpaceCatalog}
-        onSelectChannel={selectSearchChannel}
-        onSelectMessage={selectSearchMessage}
-        onSelectPage={selectSearchPage}
-        onSelectMember={selectSearchMember}
-        onChangeView={changeSearchView}
-        onCancel={cancelSearch}
-      />
       <div
         ref={shellRootRef}
         data-companion={companion ? "true" : undefined}
@@ -1867,6 +1877,9 @@ export function WorkspaceShellView({ model }: { model: WorkspaceShellModel }) {
         )}
 
         <main
+          style={workspaceSearchOpen && isMobileViewport
+            ? ({ "--mobile-topbar-space": "0px" } as CSSProperties)
+            : undefined}
           className="app-main relative flex min-w-0 max-w-full flex-1 flex-col overflow-hidden bg-card/80"
         >
           <ConnectionStatus />
@@ -1882,7 +1895,7 @@ export function WorkspaceShellView({ model }: { model: WorkspaceShellModel }) {
                 companion={companionBar}
               />
             ) : null
-          ) : (
+          ) : !workspaceSearchOpen || !isMobileViewport ? (
             <TopWorkspaceBar
               page={openedPage}
               onClosePage={leavePage}
@@ -1906,7 +1919,8 @@ export function WorkspaceShellView({ model }: { model: WorkspaceShellModel }) {
               onSelectSpace={selectSpace}
               companion={companionBar}
             />
-          )}
+          ) : null}
+          {!searchInMessageColumn && workspaceSearchDrawer}
           {!companion && <DockTabSlideLayer store={dockTabSlide} rootRef={shellRootRef} view={view} bar={tabRootBar} />}
           {!companion && <MobileListTransitionLayer
             store={listTransition}
