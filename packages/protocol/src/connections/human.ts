@@ -1,5 +1,6 @@
 import { isPlainRecord as isRecord } from "../plain-record.js";
 import { utf8ByteLength } from "../hex.js";
+import { BROWSER_PAGE_METADATA_KEY, browserPageOf, type BrowserPage } from "../browser-page.js";
 import type { AgentRegistrationKey } from "../agent-registration.js";
 import type {
   AgentLifecycleLayer,
@@ -172,10 +173,15 @@ export interface HumanBrowserReadRequestedMessage {
   agentName: string;
 }
 
-/** The side panel's answer: the page's text, or why it was not read. */
+/**
+ * The side panel's answer: the page's text, or why it was not read. `pages` names the other tabs the person
+ * joined to the same conversation (title and address only), each readable by its address.
+ */
 export type BrowserReadAnswer =
-  | { title: string; href: string; text: string }
+  | { title: string; href: string; text: string; pages?: BrowserPage[] }
   | { refusal: string };
+
+const MAX_BROWSER_READ_PAGES = 8;
 
 /** Bounds an answer from the person's browser: a web page's title, address and at most 200,000 characters of text. */
 export function parseBrowserReadAnswer(value: unknown): BrowserReadAnswer | null {
@@ -185,7 +191,13 @@ export function parseBrowserReadAnswer(value: unknown): BrowserReadAnswer | null
   const { title, href, text } = record;
   if (typeof title !== "string" || title.length > 300 || typeof text !== "string" || text.length > 200_000 ||
     typeof href !== "string" || href.length > 2_000 || !/^https?:\/\//u.test(href)) return null;
-  return { title, href, text };
+  // The same bounds a message's page has; a malformed entry is dropped, not the whole read.
+  const pages = Array.isArray(record.pages)
+    ? record.pages.slice(0, MAX_BROWSER_READ_PAGES)
+      .map((page) => browserPageOf({ [BROWSER_PAGE_METADATA_KEY]: page }))
+      .filter((page): page is BrowserPage => page !== null)
+    : [];
+  return { title, href, text, ...(pages.length > 0 ? { pages } : {}) };
 }
 
 export type HumanServerMessage =

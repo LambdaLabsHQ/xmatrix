@@ -26,7 +26,7 @@ export const CONNECTOR_CALL_COMMAND: CliCommand = {
  */
 export const BROWSE_COMMAND: CliCommand = {
   path: ["browse"], about: "Read the page your owner is looking at in Chrome: its accessibility snapshot, as Playwright's browser_snapshot gives it",
-  options: [{ name: "tab", kind: "string", help: "The address of another page your owner has open; they are asked to allow it" },
+  options: [{ name: "tab", kind: "string", help: "The address of another page your owner has open: one they brought into this conversation is read at once, for any other they are asked to allow it" },
     { name: "conversation", kind: "flag", help: "The page this conversation was started from, if it is still open" },
     { name: "json", kind: "flag", help: "Print {title, href, text} as JSON" }],
   async run(call, { options }) {

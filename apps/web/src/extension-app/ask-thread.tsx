@@ -15,7 +15,7 @@
  *   or after idle.
  */
 import { useEffect, useRef, useState } from "react";
-import { ChevronLeft, CornerDownRight, Loader2, PanelRightOpen, X } from "lucide-react";
+import { Check, ChevronLeft, CornerDownRight, Loader2, PanelRightOpen, X } from "lucide-react";
 import type { AuthUser, SerializedChannel } from "@xmatrix/protocol";
 import type { EmbedPendingMessage, EmbedStartConversation } from "@/lib/extension-embed";
 
@@ -446,6 +446,42 @@ export function EdgeDockTab({
         {/* oxlint-disable-next-line next/no-img-element */}
         <img src="../assets/mark.png" alt="" className="size-5 rounded-[5px]" />
       </span>
+    </button>
+  );
+}
+
+/**
+ * Where the question goes, on a tab with no conversation of its own while another open tab has one:
+ * pressed, it joins that conversation (several pages can serve one task); otherwise it starts a new one.
+ */
+export function ContinueThreadChip({
+  title,
+  selected,
+  onToggle,
+}: {
+  title: string;
+  selected: boolean;
+  onToggle: () => void;
+}) {
+  // A conversation named by its passage is already in quotation marks.
+  const name = title.replace(/^“|”$/gu, "").trim() || "the open conversation";
+  return (
+    <button
+      type="button"
+      data-ask-keep="true"
+      aria-pressed={selected}
+      title={selected ? "This question joins that conversation. Click to start a new one instead." : "Ask in that conversation instead of starting a new one"}
+      // The page's selection is the quote: a click here must not take the focus from it.
+      onMouseDown={(event) => event.preventDefault()}
+      onClick={onToggle}
+      className={selected
+        ? "ask-continue-chip mb-2 inline-flex h-7 max-w-full cursor-pointer items-center gap-1.5 rounded-full bg-[oklch(0.27_0.012_70)] px-3 text-[12px] font-medium tracking-[-0.01em] text-white shadow-[0_6px_18px_rgba(32,24,16,0.18),0_1px_3px_rgba(32,24,16,0.08)] transition-colors"
+        : "ask-continue-chip mb-2 inline-flex h-7 max-w-full cursor-pointer items-center gap-1.5 rounded-full bg-white px-3 text-[12px] font-medium tracking-[-0.01em] text-foreground/70 shadow-[0_6px_18px_rgba(32,24,16,0.13),0_1px_3px_rgba(32,24,16,0.06)] transition-colors hover:text-foreground"}
+    >
+      {selected
+        ? <Check className="size-3.5 shrink-0" strokeWidth={2.4} />
+        : <CornerDownRight className="size-3.5 shrink-0" strokeWidth={2.1} />}
+      <span className="min-w-0 truncate">{selected ? "Continuing" : "Continue"} “{name}”</span>
     </button>
   );
 }
