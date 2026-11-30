@@ -73,7 +73,7 @@ export function searchPanelPlacement(anchor: Pick<DOMRect, "top" | "right" | "wi
 
 /** Cap the dedicated results area so the pushed-down content stays visible below it, including above a phone keyboard. */
 function searchResultsMaxHeight(viewport: { width: number; height: number }): number {
-  if (viewport.width < 768) return Math.max(120, Math.min(340, Math.round(viewport.height * 0.46) - 60));
+  if (viewport.width < 768) return Math.max(120, Math.min(300, Math.round(viewport.height * 0.42) - 60));
   return Math.max(180, Math.min(380, Math.round(viewport.height * 0.44)));
 }
 
@@ -158,11 +158,12 @@ export function SearchPanel({
       aria-label={title}
       data-workspace-search-drawer=""
       className={cn(
-        "app-search-panel shrink-0 bg-[var(--app-mobile-head-paper,var(--app-panel-list))] text-foreground",
-        "pt-[var(--mobile-topbar-safe-top,0px)] md:mb-3 md:bg-[var(--app-panel-list)] md:pt-0",
+        "app-search-panel shrink-0 bg-white text-foreground",
+        "shadow-[0_1px_0_oklch(0.42_0.012_238/0.06)]",
+        "mt-[calc(var(--mobile-topbar-space,60px)+0.75rem)] md:mb-3 md:mt-0",
       )}
     >
-      <div className="app-search-panel-field flex h-[var(--mobile-topbar-height,60px)] shrink-0 items-center gap-3 pl-[var(--mobile-content-inset,20px)] pr-[calc(var(--mobile-content-inset,20px)-0.25rem)] md:h-[var(--app-band,52px)] md:pl-4 md:pr-[var(--app-global-search-inset,1rem)]">
+      <div className="app-search-panel-field flex h-12 shrink-0 items-center gap-3 pl-[var(--mobile-content-inset,20px)] pr-[calc(var(--mobile-content-inset,20px)-0.25rem)] md:h-[var(--app-band,52px)] md:pl-4 md:pr-[var(--app-global-search-inset,1rem)]">
         <SearchGlyph className="size-4 shrink-0 text-muted-foreground" />
         {chips}
         <input

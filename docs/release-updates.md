@@ -2,7 +2,7 @@
 
 ## Unreleased: workspace search opens a dedicated top space that pushes content down
 
-Workspace search (`SearchPanel` / `WorkspaceSearchDialog`) no longer floats as a fixed liquid-glass overlay over messages or lists. On both desktop and mobile, opening search reveals an in-flow warm-paper search area at the top of the active column (the message column on desktop conversations, `.app-main` on all other desktop and mobile views) whose input row keeps the top bar's position with `×` aligned to the search control, while pushing the content below it downward separated cleanly by paper tone and whitespace. In-page find (`PageFind`) is unchanged. Web only; no schema migration. Recovery is a CI-validated beta reverting this change.
+Workspace search (`SearchPanel` / `WorkspaceSearchDialog`) no longer floats as a fixed liquid-glass overlay over messages or lists. On both desktop and mobile, opening search reveals an in-flow pure-white (`#ffffff`) search area at the top of the active column (the message column on desktop conversations, below the wood Space sign in `.app-main` on phones, and at the top of `.app-main` on other desktop views), pushing the content below it downward separated cleanly by whitespace. In-page find (`PageFind`) is unchanged. Web only; no schema migration. Recovery is a CI-validated beta reverting this change.
 
 ## Unreleased: nine more actions read their progress from the request itself
 

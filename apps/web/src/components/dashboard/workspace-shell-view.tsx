@@ -1877,9 +1877,6 @@ export function WorkspaceShellView({ model }: { model: WorkspaceShellModel }) {
         )}
 
         <main
-          style={workspaceSearchOpen && isMobileViewport
-            ? ({ "--mobile-topbar-space": "0px" } as CSSProperties)
-            : undefined}
           className="app-main relative flex min-w-0 max-w-full flex-1 flex-col overflow-hidden bg-card/80"
         >
           <ConnectionStatus />
@@ -1895,7 +1892,7 @@ export function WorkspaceShellView({ model }: { model: WorkspaceShellModel }) {
                 companion={companionBar}
               />
             ) : null
-          ) : !workspaceSearchOpen || !isMobileViewport ? (
+          ) : (
             <TopWorkspaceBar
               page={openedPage}
               onClosePage={leavePage}
@@ -1919,7 +1916,7 @@ export function WorkspaceShellView({ model }: { model: WorkspaceShellModel }) {
               onSelectSpace={selectSpace}
               companion={companionBar}
             />
-          ) : null}
+          )}
           {!searchInMessageColumn && workspaceSearchDrawer}
           {!companion && <DockTabSlideLayer store={dockTabSlide} rootRef={shellRootRef} view={view} bar={tabRootBar} />}
           {!companion && <MobileListTransitionLayer
@@ -1976,7 +1973,7 @@ export function WorkspaceShellView({ model }: { model: WorkspaceShellModel }) {
               && pageTree.data?.length === 0 && canMovePages ? (
             // Moving the Space to pages replaces the list while it is still empty.
             <div className="flex min-h-0 min-w-0 flex-1 flex-col md:flex-row"
-              style={{ paddingTop: "var(--mobile-topbar-space)" }}>
+              style={{ paddingTop: workspaceSearchOpen ? "0px" : "var(--mobile-topbar-space)" }}>
               <div className="flex min-h-0 min-w-0 flex-1">{pagesViewSurface}</div>
             </div>
           ) : composingConversation && view === "messages" && !mobileDockPager ? (
@@ -1994,6 +1991,7 @@ export function WorkspaceShellView({ model }: { model: WorkspaceShellModel }) {
                   list empty for a frame while its rows measured. */}
               {mobileDockPager && (
                 <div
+                  style={workspaceSearchOpen ? ({ "--mobile-topbar-space": "0px" } as CSSProperties) : undefined}
                   className={cn(
                     "app-mobile-dock-pager relative flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden",
                     mobileDockCovered && "invisible absolute inset-0 [content-visibility:hidden]"

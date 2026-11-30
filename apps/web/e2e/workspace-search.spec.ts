@@ -321,9 +321,10 @@ test("search opens an in-flow space at the top and pushes the content below it d
     expect(field!.y + field!.height / 2).toBeCloseTo(control.y + control.height / 2, 0);
     expect(centre(close!)).toBeCloseTo(centre(control), 0);
     await expect(page.locator("[data-search-anchor]").filter({ visible: true })).toHaveCount(0);
-    // In-flow paper space: no floating fixed overlay or frosted glass.
+    // In-flow pure-white space: no floating fixed overlay or frosted glass.
     expect(await panel.evaluate((node) => getComputedStyle(node).position)).toBe("static");
     expect(await panel.evaluate((node) => getComputedStyle(node).backdropFilter)).toBe("none");
+    expect(await panel.evaluate((node) => getComputedStyle(node).backgroundColor)).toBe("rgb(255, 255, 255)");
     // Leading glyph and input text align with result icons and titles.
     expect(glyph!.x).toBeCloseTo(rowIcon!.x, 0);
     expect(inputBox!.x).toBeCloseTo(rowText!.x, 0);
@@ -362,11 +363,16 @@ test.describe("on a phone", () => {
     ]);
     const viewport = page.viewportSize()!;
     const centre = (b: { x: number; width: number }) => b.x + b.width / 2;
-    // Spans the screen in flow without covering the pushed-down list.
+    // Spans the screen in flow on pure white below the wood Space sign without covering the list.
+    const woodSign = page.locator(".app-topbar :is(.app-mobile-space-trigger, .app-mobile-title)").first();
+    await expect(woodSign).toBeVisible();
+    const signBox = (await woodSign.boundingBox())!;
     expect(box!.x).toBeCloseTo(0, 0);
     expect(box!.width).toBeCloseTo(viewport.width, 0);
+    expect(box!.y).toBeGreaterThanOrEqual(signBox.y + signBox.height);
     expect(await panel.evaluate((node) => getComputedStyle(node).position)).toBe("static");
     expect(await panel.evaluate((node) => getComputedStyle(node).backdropFilter)).toBe("none");
+    expect(await panel.evaluate((node) => getComputedStyle(node).backgroundColor)).toBe("rgb(255, 255, 255)");
     // The close button lands where the top bar's search button was.
     expect(centre(close!)).toBeCloseTo(centre(control), 0);
     // The field's magnifier and text align on the rows' icon and text columns.
