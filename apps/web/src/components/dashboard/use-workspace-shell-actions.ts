@@ -253,7 +253,6 @@ export function useWorkspaceShellActions(s: WorkspaceShellState) {
     setRenamingSpaceId,
     setNewSpaceName,
     setCreatingSpace,
-    authorizeHistoryRender,
     mergeAndRememberChannelHistory,
     queueChannelTimelineScroll,
     markChannelReadToSequence,
@@ -2311,7 +2310,6 @@ export function useWorkspaceShellActions(s: WorkspaceShellState) {
         onlinePage.hasMore,
       );
       recordHistoryTailBase(channelId);
-      if (s.user?.id) authorizeHistoryRender({ userId: s.user.id, channelId, historyRevision: s.historyRevision });
       setHistoryError(null);
     } catch (err) {
       if (s.historyBook.messages(channelId).length === 0) setHistoryError(userErrorMessage(err, "Couldn't load messages"));
