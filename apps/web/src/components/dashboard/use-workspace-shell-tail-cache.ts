@@ -1,3 +1,4 @@
+import type { HistoryBook } from "./channel-history-book";
 import type { SocketTransport } from "@/lib/connectivity/reconnecting-socket";
 // Product tail cache engine for the workspace shell (peeled by semantic
 // domain from use-workspace-shell-state.ts). Owns the durable bounded-tail
@@ -30,10 +31,8 @@ import { parseAppMentions } from "./mention-complete";
 import { replaceChannel } from "./workspace-admin-views";
 import {
   browserTailCacheNamespace,
-  latestSequence,
   sortChannels,
   PRODUCT_TAIL_CACHE_PERSIST_DEBOUNCE_MS,
-  type ChannelHistoryCacheEntry,
   type HistoryRenderAuthority,
   type OutgoingMessage,
 } from "./workspace-shell-modules";
@@ -82,18 +81,13 @@ export function useWorkspaceShellTailCache(deps: {
   setChannels: (updater: ChannelSnapshot[] | ((current: ChannelSnapshot[]) => ChannelSnapshot[])) => void;
   outgoingMessagesRef: React.MutableRefObject<OutgoingMessage[]>;
   setOutgoingMessages: React.Dispatch<React.SetStateAction<OutgoingMessage[]>>;
-  historyCacheRef: React.MutableRefObject<Map<string, ChannelHistoryCacheEntry>>;
+  historyBook: HistoryBook;
   historyRenderAuthoritiesRef: React.MutableRefObject<Map<string, HistoryRenderAuthority>>;
   historyRevisionRef: React.MutableRefObject<number>;
   selectedChannelIdRef: React.MutableRefObject<string | null>;
   historyChannelIdRef: React.MutableRefObject<string | null>;
-  historyRef: React.MutableRefObject<ChannelMessage[]>;
-  hasOlderMessagesRef: React.MutableRefObject<boolean>;
-  latestHistorySequenceRef: React.MutableRefObject<number>;
   relayPushConnectedRef: React.MutableRefObject<boolean>;
   relaySocketRef: React.MutableRefObject<SocketTransport | null>;
-  setHistory: (messages: ChannelMessage[]) => void;
-  setHasOlderMessages: (value: boolean) => void;
   setLoadingHistory: (value: boolean) => void;
   authorizeHistoryRender: (authority: HistoryRenderAuthority) => void;
   bumpHistoryCacheRevision: () => void;
@@ -116,18 +110,13 @@ export function useWorkspaceShellTailCache(deps: {
     setChannels,
     outgoingMessagesRef,
     setOutgoingMessages,
-    historyCacheRef,
+    historyBook,
     historyRenderAuthoritiesRef,
     historyRevisionRef,
     selectedChannelIdRef,
     historyChannelIdRef,
-    historyRef,
-    hasOlderMessagesRef,
-    latestHistorySequenceRef,
     relayPushConnectedRef,
     relaySocketRef,
-    setHistory,
-    setHasOlderMessages,
     setLoadingHistory,
     authorizeHistoryRender,
     bumpHistoryCacheRevision,
@@ -230,7 +219,7 @@ export function useWorkspaceShellTailCache(deps: {
     const userId = productTailCacheUserIdRef.current;
     if (!store || !userId) return;
     const channel = channelsRef.current.find((candidate) => candidate.id === channelId);
-    const cached = historyCacheRef.current.get(channelId);
+    const cached = historyBook.get(channelId);
     if (!channel || !cached) return;
     const contentRevision = latestChannelContentRevision(channelId) ??
       channelCatalogContentRevision(channel);
@@ -246,7 +235,7 @@ export function useWorkspaceShellTailCache(deps: {
     productTailCacheLastPersistAtRef.current.set(channelId, Date.now());
     if (entry) void store.put(entry);
     else void store.delete(channelId);
-  }, [channelsRef, historyCacheRef]);
+  }, [channelsRef, historyBook]);
 
   // Write-through persistence for the durable tail cache: leading-edge
   // immediate once a real Hub contentRevision is known, then throttled at
@@ -385,15 +374,9 @@ export function useWorkspaceShellTailCache(deps: {
       if (event.type === "snapshot-request") {
         const channel = channelsRef.current.find((candidate) => candidate.id === event.channelId);
         if (!channel) return;
-        const selectedHere = selectedChannelIdRef.current === event.channelId &&
-          historyChannelIdRef.current === event.channelId;
-        const cached = historyCacheRef.current.get(event.channelId);
-        const messages = selectedHere && historyRef.current.length > 0
-          ? historyRef.current
-          : (cached?.messages ?? []);
-        const hasOlderMessages = selectedHere
-          ? hasOlderMessagesRef.current
-          : (cached?.hasOlderMessages ?? false);
+        const cached = historyBook.get(event.channelId);
+        const messages = cached?.messages ?? [];
+        const hasOlderMessages = cached?.hasOlderMessages ?? false;
         const outgoing = outgoingMessagesRef.current
           .filter((item) => item.channelId === event.channelId)
           .map((item) => outgoingToShared(userId, item));
@@ -423,7 +406,7 @@ export function useWorkspaceShellTailCache(deps: {
         }
         if (event.outgoing.length > 0) {
           const confirmedIds = new Set(
-            (historyCacheRef.current.get(event.channel.id)?.messages ?? []).map((m) => m.messageId),
+            (historyBook.get(event.channel.id)?.messages ?? []).map((m) => m.messageId),
           );
           const additions = event.outgoing
             .filter((row) => row.userId === userId && !confirmedIds.has(row.clientMessageId))
@@ -454,7 +437,7 @@ export function useWorkspaceShellTailCache(deps: {
         );
       } else if (event.type === "outgoing-upsert") {
         if (event.message.userId !== userId) return;
-        const confirmed = historyCacheRef.current.get(event.message.channelId)?.messages.some(
+        const confirmed = historyBook.get(event.message.channelId)?.messages.some(
           (entry) => entry.messageId === event.message.clientMessageId,
         );
         if (confirmed) return;
@@ -507,10 +490,8 @@ export function useWorkspaceShellTailCache(deps: {
     user?.id,
     mobileListFixture,
     channelsRef,
-    hasOlderMessagesRef,
-    historyCacheRef,
+    historyBook,
     historyChannelIdRef,
-    historyRef,
     outgoingMessagesRef,
     selectedChannelIdRef,
     setChannels,
@@ -582,13 +563,9 @@ export function useWorkspaceShellTailCache(deps: {
         void store.delete(channelId);
         continue;
       }
-      if (historyCacheRef.current.has(channelId)) continue;
+      if (historyBook.has(channelId)) continue;
       const messages = admission.entry.messages as unknown as ChannelMessage[];
-      historyCacheRef.current.set(channelId, {
-        messages,
-        hasOlderMessages: admission.entry.hasOlderMessages,
-        cachedAt: admission.entry.cachedAt,
-      });
+      historyBook.set(channelId, messages, admission.entry.hasOlderMessages, admission.entry.cachedAt);
       historyRenderAuthoritiesRef.current.set(channelId, {
         userId,
         channelId,
@@ -609,19 +586,9 @@ export function useWorkspaceShellTailCache(deps: {
     if (!hydrated) return;
     bumpHistoryCacheRevision();
     const selectedChannelId = selectedChannelIdRef.current;
-    if (
-      selectedChannelId &&
-      historyChannelIdRef.current === selectedChannelId &&
-      historyRef.current.length === 0
-    ) {
-      const cached = historyCacheRef.current.get(selectedChannelId);
+    if (selectedChannelId && historyChannelIdRef.current === selectedChannelId) {
       const authority = historyRenderAuthoritiesRef.current.get(selectedChannelId);
-      if (cached && cached.messages.length > 0 && authority) {
-        historyRef.current = cached.messages;
-        hasOlderMessagesRef.current = cached.hasOlderMessages;
-        latestHistorySequenceRef.current = latestSequence(cached.messages);
-        setHistory(cached.messages);
-        setHasOlderMessages(cached.hasOlderMessages);
+      if (historyBook.messages(selectedChannelId).length > 0 && authority) {
         setLoadingHistory(false);
         authorizeHistoryRender(authority);
       }
@@ -633,17 +600,12 @@ export function useWorkspaceShellTailCache(deps: {
     channels,
     clearChannelHistory,
     hasAuthoritativeCatalog,
-    hasOlderMessagesRef,
-    historyCacheRef,
+    historyBook,
     historyChannelIdRef,
-    historyRef,
     historyRenderAuthoritiesRef,
     historyRevisionRef,
-    latestHistorySequenceRef,
     productTailCacheAdmissionInput,
     selectedChannelIdRef,
-    setHasOlderMessages,
-    setHistory,
     setLoadingHistory,
     syncChannelSummaryFromHistory,
   ]);
