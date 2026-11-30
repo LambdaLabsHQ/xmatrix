@@ -91,10 +91,16 @@ export function collapsedMessagePreview(body: string): string {
   return lineLimited.slice(0, COLLAPSED_MESSAGE_PREVIEW_LENGTH);
 }
 
+const markdownComponentsByHandler = new WeakMap<(href: string) => boolean, Components>();
+
 export function createMessageMarkdownComponents(
   onOpenInternalAppLink?: (href: string) => boolean
 ): Components {
-  return {
+  if (onOpenInternalAppLink) {
+    const cached = markdownComponentsByHandler.get(onOpenInternalAppLink);
+    if (cached) return cached;
+  }
+  const components: Components = {
   h1: ({ children, node }) => <h1 className="mt-5 text-lg font-black leading-7 first:mt-0">{renderMentionChildren(children, node)}</h1>,
   h2: ({ children, node }) => <h2 className="mt-5 text-base font-black leading-7 first:mt-0">{renderMentionChildren(children, node)}</h2>,
   h3: ({ children, node }) => <h3 className="mt-4 text-[15px] font-black leading-6 first:mt-0">{renderMentionChildren(children, node)}</h3>,
@@ -178,6 +184,8 @@ export function createMessageMarkdownComponents(
       <input type="checkbox" checked={Boolean(checked)} readOnly tabIndex={-1} className="mr-1.5 align-middle" />
     ) : null,
   };
+  if (onOpenInternalAppLink) markdownComponentsByHandler.set(onOpenInternalAppLink, components);
+  return components;
 }
 
 export function markdownTextContent(node: React.ReactNode): string {
@@ -212,9 +220,11 @@ export async function copyTextToClipboard(text: string): Promise<void> {
   document.body.removeChild(textarea);
 }
 
+const compactNumberFormatter = new Intl.NumberFormat(undefined, { notation: "compact", maximumFractionDigits: 1 });
+
 /** Compact number display for quota meters. */
 export function formatCompactNumber(value: number): string {
-  return new Intl.NumberFormat(undefined, { notation: "compact", maximumFractionDigits: 1 }).format(value);
+  return compactNumberFormatter.format(value);
 }
 
 export function busiestAgentInstance(

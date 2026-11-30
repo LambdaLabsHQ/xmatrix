@@ -423,20 +423,25 @@ export function WorkspaceShellView({ model }: { model: WorkspaceShellModel }) {
   const installedFleet = useInstalledHarnesses(currentSpaceId, token, user?.id, channelsLoaded && !selectedChannel);
   const [bringingLocal, setBringingLocal] = useState(false);
   const bringingLocalLock = useRef(false);
-  async function enableLocalHarnesses(presetIds: string[]) {
-    if (bringingLocalLock.current || !currentSpaceId || !user || !desktopContext?.machineId) return;
+  function enableLocalHarnesses(presetIds: string[]) {
+    if (bringingLocalLock.current || !currentSpaceId || !user || !desktopContext?.machineId) return Promise.resolve();
     bringingLocalLock.current = true;
     setBringingLocal(true);
-    try {
-      const adds = presetIds.flatMap((presetId) => {
-        const preset = AGENT_PRESETS.find((candidate) => candidate.id === presetId);
-        return preset ? [{ key: harnessSpaceKey(currentSpaceId, user.id, desktopContext.machineId!, presetId), preset }] : [];
+    const machineId = desktopContext.machineId;
+    const adds = presetIds.flatMap((presetId) => {
+      const preset = AGENT_PRESETS.find((candidate) => candidate.id === presetId);
+      return preset ? [{ key: harnessSpaceKey(currentSpaceId, user.id, machineId, presetId), preset }] : [];
+    });
+    // One question for everything about to be added, not one per harness.
+    return installedFleet.confirmAdds(adds)
+      .then(async (confirmed) => {
+        if (!confirmed) return;
+        for (const add of adds) if (!(await installedFleet.set(add.key, add.preset, true, confirmed))) break;
+      })
+      .finally(() => {
+        bringingLocalLock.current = false;
+        setBringingLocal(false);
       });
-      // One question for everything about to be added, not one per harness.
-      const confirmed = await installedFleet.confirmAdds(adds);
-      if (!confirmed) return;
-      for (const add of adds) if (!(await installedFleet.set(add.key, add.preset, true, confirmed))) break;
-    } finally { bringingLocalLock.current = false; setBringingLocal(false); }
   }
   const keepHarnessSetup = installedFleet.enablingAll || bringingLocal ||
     Boolean(installedFleet.error && installedFleet.candidates.length > 0);
@@ -541,55 +546,60 @@ export function WorkspaceShellView({ model }: { model: WorkspaceShellModel }) {
   const [firstTaskError, setFirstTaskError] = useState<string | null>(null);
   const [firstTaskWorkspace, setFirstTaskWorkspace] = useState<ChosenWorkspace | null>(null);
 
-  async function chooseFirstTaskWorkspace() {
-    if (!token || !desktopBridge?.chooseWorkspaceDirectory) return;
+  function chooseFirstTaskWorkspace() {
+    if (!token || !desktopBridge?.chooseWorkspaceDirectory) return Promise.resolve();
     setFirstTaskBusy(true);
     setFirstTaskError(null);
-    try {
-      const outcome = reviewChosenWorkspace(await desktopBridge.chooseWorkspaceDirectory());
-      if (outcome.kind === "cancelled") return;
-      if (outcome.kind === "rejected") {
-        setFirstTaskError(outcome.reason);
-        return;
-      }
-      // Registering is what authorises the daemon to launch there at all.
-      const registered = await registerWorkspace(token, outcome.workspace);
-      setProjects((current) => sortProjects(replaceWorkspace(current, registered)));
-      setFirstTaskWorkspace(outcome.workspace);
-    } catch (err) {
-      setFirstTaskError(userErrorMessage(err, "Couldn't use that folder"));
-    } finally {
-      setFirstTaskBusy(false);
-    }
+    return desktopBridge.chooseWorkspaceDirectory()
+      .then(async (chosen) => {
+        const outcome = reviewChosenWorkspace(chosen);
+        if (outcome.kind === "cancelled") return;
+        if (outcome.kind === "rejected") {
+          setFirstTaskError(outcome.reason);
+          return;
+        }
+        // Registering is what authorises the daemon to launch there at all.
+        const registered = await registerWorkspace(token, outcome.workspace);
+        setProjects((current) => sortProjects(replaceWorkspace(current, registered)));
+        setFirstTaskWorkspace(outcome.workspace);
+      })
+      .catch((err: unknown) => {
+        setFirstTaskError(userErrorMessage(err, "Couldn't use that folder"));
+      })
+      .finally(() => {
+        setFirstTaskBusy(false);
+      });
   }
 
-  async function startFirstTask(message: string) {
-    if (!token || !user || !currentSpaceId) return;
-    if (spaceFirstTask.kind !== "needs-workspace" || !firstTaskWorkspace) return;
+  function startFirstTask(message: string) {
+    if (!token || !user || !currentSpaceId) return Promise.resolve();
+    if (spaceFirstTask.kind !== "needs-workspace" || !firstTaskWorkspace) return Promise.resolve();
     const composed = composeFirstTaskMessage({
       workspacePath: firstTaskWorkspace.canonicalCwd,
       message,
     });
     if (!composed.ok) {
       setFirstTaskError(composed.reason);
-      return;
+      return Promise.resolve();
     }
     setFirstTaskBusy(true);
     setFirstTaskError(null);
-    try {
-      const channel = await startConversation({
-        token,
-        spaceId: currentSpaceId,
-        memberName: user.name || user.email || "Human",
-        body: composed.body,
+    return startConversation({
+      token,
+      spaceId: currentSpaceId,
+      memberName: user.name || user.email || "Human",
+      body: composed.body,
+    })
+      .then((channel) => {
+        setChannels((current) => replaceChannel(current, channel));
+        navigateToChannel(channel.id);
+      })
+      .catch((err: unknown) => {
+        setFirstTaskError(userErrorMessage(err, "Couldn't start the conversation"));
+      })
+      .finally(() => {
+        setFirstTaskBusy(false);
       });
-      setChannels((current) => replaceChannel(current, channel));
-      navigateToChannel(channel.id);
-    } catch (err) {
-      setFirstTaskError(userErrorMessage(err, "Couldn't start the conversation"));
-    } finally {
-      setFirstTaskBusy(false);
-    }
   }
   // Operator surface is offered only to the Hub allowlist; the admin route
   // re-checks the same allowlist on every read.
@@ -1182,6 +1192,13 @@ export function WorkspaceShellView({ model }: { model: WorkspaceShellModel }) {
     return () => window.clearTimeout(timer);
   }, [token, listReached]);
 
+  const searchChannelId = view === "messages" && selectedChannel && !composingConversation ? selectedChannel.id : null;
+  const searchChannelLabel = view === "messages" && selectedChannel && !composingConversation ? channelTitle(selectedChannel) : null;
+  const searchCurrentChannel = useMemo(
+    () => (searchChannelId && searchChannelLabel ? { id: searchChannelId, label: searchChannelLabel } : null),
+    [searchChannelId, searchChannelLabel],
+  );
+
   if (loading || !user) {
     return (
       <StartupShell
@@ -1292,9 +1309,6 @@ export function WorkspaceShellView({ model }: { model: WorkspaceShellModel }) {
   // other desktop view and every phone view places it at the top of .app-main.
   const searchInMessageColumn = !isMobileViewport && !companion && !agentConfigDialog &&
     view === "messages" && Boolean(selectedChannel) && !composingConversation;
-  const searchCurrentChannel = view === "messages" && selectedChannel && !composingConversation
-    ? { id: selectedChannel.id, label: channelTitle(selectedChannel) }
-    : null;
   const workspaceSearchDrawer = (
     <WorkspaceSearchDialog
       open={workspaceSearchOpen}
@@ -1334,6 +1348,7 @@ export function WorkspaceShellView({ model }: { model: WorkspaceShellModel }) {
       placement === "main" ? "flex-1"
         : placement === "page-margin" ? "app-page-conversation flex-1"
         : "app-page-conversation flex-1 md:w-[min(30rem,50%)] md:flex-none md:border-l md:border-border",
+      !companion && placement === "main" && selectedChannel && "app-has-details-rail",
       !selectedChannel && "hidden md:flex"
     )}
     data-testid={placement === "main" ? undefined : "page-conversation"}
@@ -1827,7 +1842,14 @@ export function WorkspaceShellView({ model }: { model: WorkspaceShellModel }) {
         )}
 
         <main
-          className="app-main relative flex min-w-0 max-w-full flex-1 flex-col overflow-hidden bg-card/80"
+          className={cn(
+            "app-main relative flex min-w-0 max-w-full flex-1 flex-col overflow-hidden bg-card/80",
+            !companion && (
+              Boolean(agentConfigDialog)
+              || (view !== "messages" && view !== "pages")
+              || (view === "messages" && !composingConversation && (showSpaceAgentSetup || showSpaceFirstTask))
+            ) && "app-main-tool"
+          )}
         >
           <ConnectionStatus />
           {companion && companionBar ? (

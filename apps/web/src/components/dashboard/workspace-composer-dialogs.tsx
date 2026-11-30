@@ -2,7 +2,7 @@
 
 import { AnimatedIcon } from "@/components/ui/animated-icon";
 import { useAnimationActivity } from "@/components/ui/decoration-animation";
-import { useRealtimeChannel } from "./realtime-channels";
+import { useChannelForComposer, useRealtimeChannel } from "./realtime-channels";
 import { useAgentRegistrationCatalog } from "./agent-capability-select";
 import { spaceLaunchTargetsQuery } from "./space-launch-targets-query";
 import { applyComposerLaunchToSend } from "./composer-launch-preview";
@@ -375,7 +375,7 @@ export const Composer = memo(function Composer({
   /** A choice made before writing, at the top of the input box itself (the extension's "where this question goes"). */
   boxLead?: ReactNode;
 }) {
-  const channel = useRealtimeChannel(catalogChannel);
+  const channel = useChannelForComposer(catalogChannel);
   const quoteIsHere = useCallback((href: string) => Boolean(channel && messageHere(href, channel)), [channel]);
   const writable = isJoined && (Boolean(channel) || startsConversation);
   const writableRef = useRef(writable);
@@ -416,6 +416,10 @@ export const Composer = memo(function Composer({
 
   const localDraft = activeDraft.text;
   const activeInvocationDraft = activeDraft.invocationDraft;
+  const referenceRanges = useMemo(
+    () => activeInvocationDraft?.bindings.filter((binding) => !isAgentBinding(binding)),
+    [activeInvocationDraft],
+  );
   const selectedWorkspaceId = draftAtom
     ? activeDraft.workspaceTarget
     : (selectedWorkspaceIdProp ?? activeDraft.workspaceTarget);
@@ -1826,7 +1830,7 @@ export const Composer = memo(function Composer({
           onDraftChange={setDraftText}
           onInvocationSelect={selectInvocation}
           onReferenceSelect={selectReference}
-          referenceRanges={activeInvocationDraft?.bindings.filter((binding) => !isAgentBinding(binding))}
+          referenceRanges={referenceRanges}
           quoteIsHere={quoteIsHere}
           renderPicture={renderPicture}
           channel={channel}

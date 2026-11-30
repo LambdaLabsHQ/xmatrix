@@ -3,7 +3,7 @@
    while it loads both read these, so a skeleton cannot drift from its row. */
 
 export const MESSAGE_ROW_CLASS_NAME =
-  "app-message-row group relative flex items-start gap-(--app-message-avatar-gap) px-5";
+  "app-message-row relative flex items-start gap-(--app-message-avatar-gap) px-5";
 /** A row that opens with its sender's header; a continuation is `py-0.5`. */
 export const MESSAGE_ROW_HEADED_CLASS_NAME = "pt-3 pb-0.5";
 export const MESSAGE_AVATAR_SLOT_CLASS_NAME = "app-message-author-avatar relative mt-0.5 self-start";

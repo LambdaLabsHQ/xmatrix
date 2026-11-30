@@ -136,16 +136,18 @@
   body {
     width: 100%;
     max-width: 100%;
-    overflow-x: hidden;
     }
   body {
     @apply bg-background text-foreground;
     min-width: 0;
+    overflow-x: hidden;
     font-feature-settings: "cv02", "cv03", "cv04", "cv11";
     background-attachment: fixed;
     }
   html {
     @apply font-sans scroll-smooth;
+    overflow-x: clip;
+    scroll-padding-top: 5.5rem;
     text-rendering: optimizeLegibility;
     font-optical-sizing: auto;
     }
@@ -2534,7 +2536,7 @@ html[data-app-theme="wood"] .xmatrix-app :is(.app-sidebar, .app-mobile-chat-pane
 /* The control the panel dropped from is under its field row: the panel's
    magnifier and close button take its place, so it is not drawn twice. */
 .xmatrix-app.app-search-open [data-search-anchor],
-body:has(> .app-page-find) [data-search-anchor] {
+body[data-page-find-open] [data-search-anchor] {
   visibility: hidden;
 }
 
@@ -4689,13 +4691,7 @@ html[data-app-theme="wood"] .xmatrix-app .app-rail button.bg-primary {
 /* With the details column open, it is the right edge and the conversation
    header is not under the buttons. */
 @media (min-width: 80rem) {
-  .xmatrix-app:is(.xmatrix-desktop-windows, :where(html[data-desktop-platform="win32"]) *) :has(> .app-details.xl\:flex) .app-panel-header {
-    padding-right: 1rem;
-  }
-}
-
-@media (min-width: 96rem) {
-  .xmatrix-app:is(.xmatrix-desktop-windows, :where(html[data-desktop-platform="win32"]) *) :has(> .app-details) .app-panel-header {
+  .xmatrix-app:is(.xmatrix-desktop-windows, :where(html[data-desktop-platform="win32"]) *) .app-has-details-rail .app-panel-header {
     padding-right: 1rem;
   }
 }
@@ -8530,9 +8526,7 @@ html[data-app-theme="wood"] .xmatrix-app :is(.app-sidebar.app-sidebar, .app-mobi
 }
 
 @media (min-width: 768px) {
-  .xmatrix-app .app-workspace-panel .app-main:has(> .app-tool-split),
-  .xmatrix-app .app-workspace-panel .app-main:has(.app-tool-split),
-  .xmatrix-app .app-workspace-panel .app-main:has(.app-tool-paper) {
+  .xmatrix-app .app-workspace-panel .app-main.app-main-tool {
     background: transparent;
   }
 }

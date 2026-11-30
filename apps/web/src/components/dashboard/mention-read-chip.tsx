@@ -163,9 +163,12 @@ type SourcePosition = { start: number; end: number };
 type MarkdownSourceNode = { children?: readonly { type: string; value?: unknown;
   position?: { start: { offset?: number }; end: { offset?: number } } }[] };
 
+const INTERACTIVE_TEXT_TRIGGER = /[@＠/:]/u;
+
 export function renderMentionChildren(children: ReactNode, node?: MarkdownSourceNode): ReactNode {
   let cursor = 0;
   const render = (text: string, key?: number) => {
+    if (!INTERACTIVE_TEXT_TRIGGER.test(text)) return text;
     let sourcePosition: SourcePosition | null | undefined;
     if (node) {
       const index = node.children?.findIndex((child, index) => index >= cursor && child.type === "text" && child.value === text) ?? -1;
@@ -204,7 +207,8 @@ export const MentionRichText = memo(function MentionRichText({ text, rawMarkdown
     };
   }, [rawMarkdown, text, sourcePosition, scope?.sourceBody, scope?.nonOperationalRanges]);
   const base = useContext(MentionIndexContext);
-  const starting = useSummonStarting(scope?.launchStatusUnavailable ? undefined : scope?.sentAt);
+  const hasAt = /[@＠]/u.test(text);
+  const starting = useSummonStarting(hasAt && !scope?.launchStatusUnavailable ? scope?.sentAt : undefined);
   const segments = useMemo(() => {
     const launches = scope?.launches ?? [];
     const index = base || launches.length
