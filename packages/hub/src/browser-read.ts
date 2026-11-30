@@ -15,7 +15,7 @@
  * Nothing is stored: a request lives in the cell's memory for the length of
  * the Agent's call, and the page's text goes back to the Agent alone.
  */
-import type { BrowserReadAnswer } from "@xmatrix/protocol";
+import type { BrowserPage, BrowserReadAnswer } from "@xmatrix/protocol";
 
 /** How long an Agent's call waits for the browser: long enough for the person to allow another tab. */
 export const BROWSER_READ_WAIT_MS = 90_000;
@@ -54,6 +54,10 @@ export class BrowserReadWaits {
  * What the Agent sees: the page's accessibility snapshot (the extension writes it as Playwright's `ariaSnapshot()`
  * does), framed as Playwright MCP's `browser_snapshot` frames it, so an Agent that knows Playwright reads it as is.
  */
-export function browserReadText(answer: { title: string; href: string; text: string }): string {
-  return `- Page URL: ${answer.href}\n- Page Title: ${answer.title}\n- Page Snapshot:\n\`\`\`yaml\n${answer.text.trim()}\n\`\`\`\n`;
+export function browserReadText(answer: { title: string; href: string; text: string; pages?: readonly BrowserPage[] }): string {
+  const read = `- Page URL: ${answer.href}\n- Page Title: ${answer.title}\n- Page Snapshot:\n\`\`\`yaml\n${answer.text.trim()}\n\`\`\`\n`;
+  if (!answer.pages?.length) return read;
+  // Titles are the pages' own words: one line each, JSON-quoted, so a title cannot pass for another entry.
+  const others = answer.pages.map((page) => `  - ${JSON.stringify(page.title.replace(/\s+/gu, " "))}: ${page.href}\n`).join("");
+  return `${read}- Other pages in this conversation (read one with \`xmatrix browse --tab <address>\`):\n${others}`;
 }

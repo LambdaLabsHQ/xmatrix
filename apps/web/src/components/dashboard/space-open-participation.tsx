@@ -1,8 +1,7 @@
 "use client";
 
 import { AnimatedIcon } from "@/components/ui/animated-icon";
-import { useState } from "react";
-import { useQuery, useQueryClient } from "@tanstack/react-query";
+import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { Loader2 } from "lucide-react";
 import { Switch } from "@/components/ui/switch";
 import { useAuth } from "@/lib/auth-context";
@@ -26,19 +25,13 @@ export function SpaceOpenParticipation({ spaceId, token }: { spaceId: string; to
     enabled: Boolean(token),
     queryFn: ({ signal }) => pageApi.governance(spaceId, token, signal),
   });
-  const [busy, setBusy] = useState(false);
-  const [error, setError] = useState<string | null>(null);
-  const toggle = async (openParticipation: boolean) => {
-    setBusy(true);
-    setError(null);
-    try {
-      queryClient.setQueryData(queryKey, await pageApi.setGovernance(spaceId, token, { openParticipation }));
-    } catch (cause) {
-      setError(userErrorMessage(cause, "Couldn't change who can join"));
-    } finally {
-      setBusy(false);
-    }
-  };
+  // Whether the change is on its way, and how it failed, are the request's own: nothing here keeps them in step.
+  const change = useMutation({
+    mutationFn: (openParticipation: boolean) => pageApi.setGovernance(spaceId, token, { openParticipation }),
+    onSuccess: (saved) => queryClient.setQueryData(queryKey, saved),
+  });
+  const busy = change.isPending;
+  const error = change.error ? userErrorMessage(change.error, "Couldn't change who can join") : null;
   return (
     <ToolSettingRow
       title="GitHub participants"
@@ -51,7 +44,7 @@ export function SpaceOpenParticipation({ spaceId, token }: { spaceId: string; to
         {busy ? <AnimatedIcon icon={Loader2} className="size-4 animate-spin text-muted-foreground" /> : null}
         <Switch label="Anyone with a linked GitHub account can join as a participant"
           checked={governance.data?.openParticipation ?? false} disabled={!governance.data || busy}
-          onChange={(open) => void toggle(open)} />
+          onChange={(open) => change.mutate(open)} />
       </>}
     />
   );
