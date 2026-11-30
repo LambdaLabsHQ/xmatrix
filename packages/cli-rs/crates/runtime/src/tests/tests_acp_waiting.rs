@@ -35,6 +35,19 @@ async fn wait_for_frame(
     }
 }
 
+/// The runtime reported its wait over and holds none.
+async fn wait_until_wait_clears(
+    frames: &TraceFixtureLog,
+    from: usize,
+    runtime_state: &AgentRuntimeStateTracker,
+) {
+    wait_for_frame(frames, from, |frame| {
+        acp_waiting_report(frame) && frame["runtimeState"]["waiting"].is_null()
+    })
+    .await;
+    assert!(runtime_state.waiting_snapshot().is_none());
+}
+
 async fn spawn_acp_waiting_fixture(
     name: &str,
     tool: &str,
@@ -257,11 +270,7 @@ async fn non_antigravity_acp_reports_tool_waits_and_clears_unclosed_tools_at_end
             frames.lock().unwrap()[tool]["runtimeState"]["waiting"]["label"],
             "gh pr checks 9 --watch"
         );
-        wait_for_frame(&frames, tool + 1, |frame| {
-            acp_waiting_report(frame) && frame["runtimeState"]["waiting"].is_null()
-        })
-        .await;
-        assert!(runtime_state.waiting_snapshot().is_none());
+        wait_until_wait_clears(&frames, tool + 1, &runtime_state).await;
 
         app.shutdown().await;
     })
@@ -350,6 +359,38 @@ async fn antigravity_stays_busy_across_end_turn_while_subagent_runs_and_handles_
     })
     .await
     .expect("antigravity subagent wakeup fixture must not hang");
+}
+
+#[tokio::test]
+async fn antigravity_turn_silent_on_its_subagents_reports_a_wait_not_a_stall() {
+    tokio::time::timeout(Duration::from_secs(15), async {
+        let _env_guard = crate::tests::test_process_env_lock();
+        let _app_data = ScopedAppDataDir::new("xmatrix-acp-subagent-in-turn");
+        let (_config, agent, relay, frames, mut app, runtime_state) =
+            spawn_antigravity_fixture("antigravity-in-turn", "antigravity-subagent-in-turn").await;
+        let _turn_guard = runtime_state.begin_turn(Some("channel-1"), None);
+        let turn = submit_acp_waiting_turn(&mut app, &agent, &relay, &runtime_state)
+            .await
+            .expect("antigravity turn");
+        assert!(!turn.failed, "{:?}", turn.failure_detail);
+
+        // The quiet turn reported its live subagent as what it waits on...
+        let waiting = wait_for_frame(&frames, 0, |frame| {
+            acp_waiting_report(frame) && frame["runtimeState"]["waiting"]["kind"] == "background"
+        })
+        .await;
+        {
+            let recorded = frames.lock().unwrap();
+            assert_eq!(recorded[waiting]["runtimeState"]["waiting"]["count"], 1);
+            assert_eq!(recorded[waiting]["runtimeState"]["status"], "running");
+        }
+        // ...and the report waking the turn cleared that wait.
+        wait_until_wait_clears(&frames, waiting + 1, &runtime_state).await;
+
+        app.shutdown().await;
+    })
+    .await
+    .expect("antigravity in-turn subagent fixture must not hang");
 }
 
 #[tokio::test]

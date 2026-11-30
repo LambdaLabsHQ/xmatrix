@@ -15,46 +15,69 @@ function writeJson(filePath, value) {
   fs.writeFileSync(filePath, JSON.stringify(value));
 }
 
+const antigravityBrainDir = () => path.join(process.env.ANTIGRAVITY_APP_DATA_DIR, "brain");
+
+// Real agy acp marks invoke_subagent completed immediately upon spawn.
+function spawnSubagent() {
+  const brainDir = antigravityBrainDir();
+  const childId = "subagent-child-1";
+  const subagentFile = path.join(brainDir, sessionId, ".system_generated", "subagents", `${childId}.json`);
+  notify({
+    sessionUpdate: "tool_call",
+    toolCallId: "call-subagent-async",
+    name: "invoke_subagent",
+    title: "Run invoke_subagent",
+    status: "in_progress",
+    rawInput: { TypeName: "self", Role: "Researcher", Prompt: "Write report" },
+  });
+  writeJson(subagentFile, {
+    conversationId: childId,
+    subagentDescriptor: { typeName: "self", role: "Researcher" },
+    state: "SUBAGENT_STATE_ALIVE",
+  });
+  writeJson(path.join(brainDir, childId, ".system_generated", "messages", "assign-1.json"), {
+    id: "assign-1",
+    sender: sessionId,
+    recipient: childId,
+    timestamp: "2026-11-20T09:10:00Z",
+  });
+  notify({
+    sessionUpdate: "tool_call_update",
+    toolCallId: "call-subagent-async",
+    name: "invoke_subagent",
+    status: "completed",
+  });
+  return { brainDir, childId, subagentFile };
+}
+
+function reportSubagent(brainDir, childId) {
+  const parentMessages = path.join(brainDir, sessionId, ".system_generated", "messages");
+  writeJson(path.join(parentMessages, "rep-1.json"), {
+    id: "rep-1",
+    sender: childId,
+    recipient: sessionId,
+    timestamp: "2026-11-20T09:10:15Z",
+    content: "Report complete.",
+  });
+  writeJson(path.join(parentMessages, "read.json"), { "rep-1": true });
+}
+
 async function runPrompt(req) {
+  if (mode === "antigravity-subagent-in-turn") {
+    // agy can keep the parent turn open, silent, until its subagent reports.
+    const { brainDir, childId } = spawnSubagent();
+    await sleep(600);
+    reportSubagent(brainDir, childId);
+    notify({
+      sessionUpdate: "agent_message_chunk",
+      content: { type: "text", text: "Subagent report merged." },
+    });
+    await sleep(50);
+    respond(req, { stopReason: "end_turn" });
+    return;
+  }
   if (mode === "antigravity-subagent" || mode === "antigravity-subagent-killed") {
-    const brainDir = path.join(process.env.ANTIGRAVITY_APP_DATA_DIR, "brain");
-    const childId = "subagent-child-1";
-    const subagentFile = path.join(
-      brainDir,
-      sessionId,
-      ".system_generated",
-      "subagents",
-      `${childId}.json`,
-    );
-    notify({
-      sessionUpdate: "tool_call",
-      toolCallId: "call-subagent-async",
-      name: "invoke_subagent",
-      title: "Run invoke_subagent",
-      status: "in_progress",
-      rawInput: { TypeName: "self", Role: "Researcher", Prompt: "Write report" },
-    });
-    writeJson(subagentFile, {
-      conversationId: childId,
-      subagentDescriptor: { typeName: "self", role: "Researcher" },
-      state: "SUBAGENT_STATE_ALIVE",
-    });
-    writeJson(
-      path.join(brainDir, childId, ".system_generated", "messages", "assign-1.json"),
-      {
-        id: "assign-1",
-        sender: sessionId,
-        recipient: childId,
-        timestamp: "2026-11-20T09:10:00Z",
-      },
-    );
-    // Real agy acp marks invoke_subagent completed immediately upon spawn.
-    notify({
-      sessionUpdate: "tool_call_update",
-      toolCallId: "call-subagent-async",
-      name: "invoke_subagent",
-      status: "completed",
-    });
+    const { brainDir, childId, subagentFile } = spawnSubagent();
     notify({
       sessionUpdate: "agent_message_chunk",
       content: { type: "text", text: "Launched subagent." },
@@ -73,15 +96,7 @@ async function runPrompt(req) {
     }
 
     setTimeout(() => {
-      const parentMessages = path.join(brainDir, sessionId, ".system_generated", "messages");
-      writeJson(path.join(parentMessages, "rep-1.json"), {
-        id: "rep-1",
-        sender: childId,
-        recipient: sessionId,
-        timestamp: "2026-11-20T09:10:15Z",
-        content: "Report complete.",
-      });
-      writeJson(path.join(parentMessages, "read.json"), { "rep-1": true });
+      reportSubagent(brainDir, childId);
       // Delay the first reactive token slightly to exercise the wakeup grace window.
       setTimeout(() => {
         notify({
