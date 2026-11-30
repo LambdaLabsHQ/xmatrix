@@ -1,4 +1,5 @@
 "use client";
+import { createHistoryBook } from "./channel-history-book";
 import { createChannelPresenceRepair } from "./channel-presence-repair";
 import { decodeChannelFrame, type ChannelSnapshotFrame } from "./channel-frame-codec";
 import { channelEventViews } from "./workspace-shell-presence";
@@ -25,6 +26,9 @@ import type {
   DesktopUpdateStatus,
 } from "@/lib/desktop/bridge";
 import {
+  CHANNEL_HISTORY_CACHE_MAX_AGE_MS,
+  CHANNEL_HISTORY_CACHE_MAX_CHANNELS,
+  CHANNEL_HISTORY_CACHE_MAX_MESSAGES,
   CHANNEL_ROW_INTENT_DWELL_MS,
   INITIAL_HISTORY_LIMIT,
   TIMELINE_BOTTOM_STICK_MS,
@@ -76,12 +80,10 @@ import { applyMemberReadEvent } from "./mention-read-state";
 import {
   filterHistoryForChannel,
   mergeChannelHistory,
-  sortChannelHistory,
   commandResultHistoryMessage,
   editedHistoryMessage,
 } from "@/components/dashboard/channel-history";
 import { clearChannelContentRevision, latestChannelContentRevision } from "@/lib/relay-v2/channel-content-revision";
-import { sameValue } from "../../lib/same-value";
 import { useScopedEffect } from "@/lib/lifecycle/use-scope";
 import {
   accountId,
@@ -140,7 +142,6 @@ import {
   AgentTraceHistoryPanelState,
   AgentTraceTarget,
   AppView,
-  ChannelHistoryCacheEntry,
   EMPTY_CHANNEL_HISTORY,
   EVENT_LIMIT,
   HISTORY_REFRESH_INTERVAL_MS,
@@ -168,7 +169,6 @@ import {
   browserDevicePresence,
   channelReadSequenceFromEvent,
   claimOutgoingClientIdForEntry,
-  compactChannelHistoryCacheInPlace,
   createMobileListFixture,
   currentBrowserLocation,
   currentLoginReturnPath,
@@ -269,9 +269,8 @@ export function useWorkspaceShellState({ children }: { children?: React.ReactNod
 
   const nativeNotifiedMessageIdsRef = useRef<Set<string>>(new Set());
 
-  const latestHistorySequenceRef = useRef(0);
-
-  const historyCacheRef = useRef<Map<string, ChannelHistoryCacheEntry>>(new Map());
+  const historyBook = useMemo(() => createHistoryBook({ maxMessages: CHANNEL_HISTORY_CACHE_MAX_MESSAGES,
+    maxChannels: CHANNEL_HISTORY_CACHE_MAX_CHANNELS, maxAgeMs: CHANNEL_HISTORY_CACHE_MAX_AGE_MS }), []);
 
   const historyRenderAuthoritiesRef = useRef<Map<string, HistoryRenderAuthority>>(new Map());
 
@@ -307,12 +306,10 @@ export function useWorkspaceShellState({ children }: { children?: React.ReactNod
   const selectedChannelIdRef = useRef<string | null>(null);
 
   const historyChannelIdRef = useRef<string | null>(null);
+  /** The Channel the history read last entered: a new selection scrolls to its tail once. */
+  const enteredChannelIdRef = useRef<string | null>(null);
 
   const viewRef = useRef<AppView>("messages");
-
-  const historyRef = useRef<ChannelMessage[]>([]);
-
-  const hasOlderMessagesRef = useRef(false);
 
   const eventsRef = useRef<ObservabilityEvent[]>([]);
 
@@ -344,10 +341,10 @@ export function useWorkspaceShellState({ children }: { children?: React.ReactNod
    * uncached Channel paints one Hub round trip after the reader's intent.
    */
   const preloadChannelHistory = useCallback((channelId: string) => {
-    if (!token || !authenticatedUserId || historyCacheRef.current.has(channelId)) return;
+    if (!token || !authenticatedUserId || historyBook.has(channelId)) return;
     historyPreloadRef.current.start(historyPreloadKey(token, channelId), (signal) =>
       fetchChannelHistory(token, channelId, { limit: INITIAL_HISTORY_LIMIT, signal }));
-  }, [authenticatedUserId, historyPreloadKey, token]);
+  }, [historyBook, authenticatedUserId, historyPreloadKey, token]);
 
   const fetchChannelHistoryQuery = useCallback(async (
     accessToken: string,
@@ -542,7 +539,13 @@ export function useWorkspaceShellState({ children }: { children?: React.ReactNod
 
   const workingSpaceRedirectedRef = useRef(false);
 
-  const [history, setHistory] = useState<ChannelMessage[]>([]);
+  // The open conversation's rows are its window in the book: there is no copy to keep in step.
+  const history = useSyncExternalStore(historyBook.subscribe, () => historyBook.messages(selectedChannelId),
+    () => EMPTY_CHANNEL_HISTORY);
+  const hasOlderMessages = useSyncExternalStore(historyBook.subscribe,
+    () => historyBook.get(selectedChannelId)?.hasOlderMessages ?? false, () => false);
+  /** The rows of the Channel the timeline presents. */
+  const presentedHistory = useCallback(() => historyBook.messages(historyChannelIdRef.current), [historyBook]);
 
   const [historyCacheRevision, setHistoryCacheRevision] = useState(0);
 
@@ -564,7 +567,6 @@ export function useWorkspaceShellState({ children }: { children?: React.ReactNod
 
   const [olderLoading, setOlderLoading] = useState(false);
 
-  const [hasOlderMessages, setHasOlderMessages] = useState(false);
 
   // Lifecycle requests still being sent, by Instance: each Instance waits only
   // on its own request, so several can be stopped one after another.
@@ -752,11 +754,11 @@ export function useWorkspaceShellState({ children }: { children?: React.ReactNod
 
   const clearChannelHistory = useCallback((channelId?: string): void => {
     if (channelId === undefined) {
-      historyCacheRef.current.clear();
+      historyBook.delete();
       historyRenderAuthoritiesRef.current.clear();
       historyTailBaseGenerationRef.current.clear();
     } else {
-      historyCacheRef.current.delete(channelId);
+      historyBook.delete(channelId);
       historyRenderAuthoritiesRef.current.delete(channelId);
       historyTailBaseGenerationRef.current.delete(channelId);
     }
@@ -764,11 +766,6 @@ export function useWorkspaceShellState({ children }: { children?: React.ReactNod
     clearChannelContentRevision(channelId);
     if (channelId !== undefined && historyChannelIdRef.current !== channelId) return;
     invalidateHistoryRenderAuthority();
-    historyRef.current = [];
-    hasOlderMessagesRef.current = false;
-    latestHistorySequenceRef.current = 0;
-    setHistory([]);
-    setHasOlderMessages(false);
     // The tail cache below consumes this callback, so its generation map and
     // purge callback (both stable) are declared after it and cannot be listed.
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -845,10 +842,10 @@ export function useWorkspaceShellState({ children }: { children?: React.ReactNod
     hasAuthoritativeCatalog: settledStartupCatalogKey !== null,
     setChannels,
     outgoingMessagesRef, setOutgoingMessages,
-    historyCacheRef,
+    historyBook,
     historyRenderAuthoritiesRef, historyRevisionRef, selectedChannelIdRef,
-    historyChannelIdRef, historyRef, hasOlderMessagesRef, latestHistorySequenceRef,
-    relayPushConnectedRef, relaySocketRef, setHistory, setHasOlderMessages, setLoadingHistory,
+    historyChannelIdRef,
+    relayPushConnectedRef, relaySocketRef, setLoadingHistory,
     authorizeHistoryRender, bumpHistoryCacheRevision, clearChannelHistory, syncChannelSummaryFromHistory,
     onRemoteHistoryMessages: (channelId, messages, hasOlderMessages, clientMessageId) =>
       applyRemoteHistoryRef.current?.(channelId, messages, hasOlderMessages, clientMessageId),
@@ -950,21 +947,20 @@ export function useWorkspaceShellState({ children }: { children?: React.ReactNod
   const rememberChannelHistory = useCallback((
     channelId: string,
     messages: ChannelMessage[],
-    nextHasOlderMessages = historyCacheRef.current.get(channelId)?.hasOlderMessages || false,
+    nextHasOlderMessages = historyBook.get(channelId)?.hasOlderMessages || false,
     // An arriving message writes its Channel's line itself, once.
     summarize = true,
   ) => {
-    const channelMessages = sortChannelHistory(filterHistoryForChannel(channelId, messages));
-    historyCacheRef.current.set(channelId, {
-      messages: channelMessages,
-      hasOlderMessages: nextHasOlderMessages,
-      cachedAt: Date.now(),
-    });
-    compactChannelHistoryCacheInPlace(historyCacheRef.current);
-    if (historyCacheIsShown(channelId)) bumpHistoryCacheRevision();
+    const { messages: channelMessages } = historyBook.set(channelId, messages, nextHasOlderMessages);
     if (summarize) syncChannelSummaryFromHistory(channelId, channelMessages);
     scheduleProductTailCachePersist(channelId);
-  }, [bumpHistoryCacheRevision, historyCacheIsShown, scheduleProductTailCachePersist, syncChannelSummaryFromHistory]);
+  }, [historyBook, scheduleProductTailCachePersist, syncChannelSummaryFromHistory]);
+
+  /* What is on screen reads the book for the open conversation, its threads and,
+     in a thread, its parent; a window nothing shows does not re-render the shell. */
+  useEffect(() => historyBook.subscribe((channelId) => {
+    if (channelId === null || historyCacheIsShown(channelId)) bumpHistoryCacheRevision();
+  }), [bumpHistoryCacheRevision, historyBook, historyCacheIsShown]);
 
   const commitChannelHistory = useCallback((
     channelId: string,
@@ -972,53 +968,14 @@ export function useWorkspaceShellState({ children }: { children?: React.ReactNod
     nextHasOlderMessages: boolean,
     summarize = true,
   ) => {
-    const channelMessages = sortChannelHistory(filterHistoryForChannel(channelId, messages));
     // A later empty refresh must not replace a focus page that already
-    // landed. Click-delayed effect work used to win this race and paint
-    // "No messages yet." after user_focus_channel had already answered.
-    // Focus stamps the target ref before its page arrives; retained rows
-    // still belong to the previous Channel until they are actually replaced.
-    if (
-      channelMessages.length === 0 &&
-      historyRef.current.length > 0 &&
-      historyRef.current.every((entry) => entry.channelId === channelId) &&
-      selectedChannelIdRef.current === channelId &&
-      historyChannelIdRef.current === channelId
-    ) {
-      return historyRef.current;
-    }
-    rememberChannelHistory(channelId, channelMessages, nextHasOlderMessages, summarize);
-    if (
-      selectedChannelIdRef.current !== channelId ||
-      historyChannelIdRef.current !== channelId
-    ) {
-      return channelMessages;
-    }
-    // A refresh that converges on the identical window must not visibly
-    // re-render the timeline. Identical means every message says the same: a
-    // reaction, an answered card or a thread's replies change no id or marker.
-    if (
-      sameValue(historyRef.current, channelMessages) &&
-      hasOlderMessagesRef.current === nextHasOlderMessages
-    ) {
-      return channelMessages;
-    }
-    historyRef.current = channelMessages;
-    hasOlderMessagesRef.current = nextHasOlderMessages;
-    setHistory(channelMessages);
-    setHasOlderMessages(nextHasOlderMessages);
-    return channelMessages;
-  }, [rememberChannelHistory]);
-
-  /** The window held for a Channel: its presented rows when selected, else its cache. */
-  const heldChannelWindow = useCallback((channelId: string, absentHasOlder: boolean) => {
-    if (selectedChannelIdRef.current === channelId && historyChannelIdRef.current === channelId &&
-        historyRef.current.every((entry) => entry.channelId === channelId)) {
-      return { messages: historyRef.current, hasOlder: hasOlderMessagesRef.current };
-    }
-    const cached = historyCacheRef.current.get(channelId);
-    return { messages: cached?.messages || [], hasOlder: cached?.hasOlderMessages ?? absentHasOlder };
-  }, []);
+    // landed: it would paint "No messages yet." after user_focus_channel answered.
+    const held = historyBook.messages(channelId);
+    if (held.length > 0 && !filterHistoryForChannel(channelId, messages).length &&
+        selectedChannelIdRef.current === channelId && historyChannelIdRef.current === channelId) return held;
+    rememberChannelHistory(channelId, messages, nextHasOlderMessages, summarize);
+    return historyBook.messages(channelId);
+  }, [historyBook, rememberChannelHistory]);
 
   const mergeAndRememberChannelHistory = useCallback((
     channelId: string,
@@ -1026,14 +983,14 @@ export function useWorkspaceShellState({ children }: { children?: React.ReactNod
     nextHasOlderMessages?: boolean,
     summarize = true,
   ) => {
-    const held = heldChannelWindow(channelId, true);
+    const held = historyBook.get(channelId);
     return commitChannelHistory(
       channelId,
-      mergeChannelHistory(channelId, held.messages, incoming),
-      nextHasOlderMessages ?? held.hasOlder,
+      mergeChannelHistory(channelId, held?.messages ?? [], incoming),
+      nextHasOlderMessages ?? held?.hasOlderMessages ?? true,
       summarize,
     );
-  }, [commitChannelHistory, heldChannelWindow]);
+  }, [commitChannelHistory, historyBook]);
 
   applyRemoteHistoryRef.current = (channelId, incoming, nextHasOlderMessages, clientMessageId) => {
     if (incoming.length === 0) return;
@@ -1053,17 +1010,7 @@ export function useWorkspaceShellState({ children }: { children?: React.ReactNod
     }
     mergeAndRememberChannelHistory(channelId, incoming, nextHasOlderMessages || undefined, true);
     if (user?.id && selectedChannelIdRef.current === channelId) {
-      if (historyChannelIdRef.current !== channelId) {
-        historyChannelIdRef.current = channelId;
-        const cached = historyCacheRef.current.get(channelId);
-        if (cached) {
-          historyRef.current = cached.messages;
-          hasOlderMessagesRef.current = cached.hasOlderMessages;
-          latestHistorySequenceRef.current = latestSequence(cached.messages);
-          setHistory(cached.messages);
-          setHasOlderMessages(cached.hasOlderMessages);
-        }
-      }
+      historyChannelIdRef.current = channelId;
       setLoadingHistory(false);
       authorizeHistoryRender({
         userId: user.id,
@@ -1162,11 +1109,11 @@ export function useWorkspaceShellState({ children }: { children?: React.ReactNod
     markChannelReadToSequence(channelId, highWater);
     if (
       selectedChannelIdRef.current === channelId &&
-      highWater >= latestSequence(historyRef.current)
+      highWater >= latestSequence(presentedHistory())
     ) {
       markChannelMentionsSeen(channelId);
     }
-  }, [markChannelMentionsSeen, markChannelReadToSequence]);
+  }, [markChannelMentionsSeen, markChannelReadToSequence, presentedHistory]);
 
   const markSelectedChannelReadNow = useCallback(() => {
     const channelId = selectedChannelIdRef.current;
@@ -1174,10 +1121,10 @@ export function useWorkspaceShellState({ children }: { children?: React.ReactNod
     const exposed = viewportExposureRef.current[channelId] || 0;
     if (exposed <= 0) return;
     markChannelReadToSequence(channelId, exposed);
-    if (exposed >= latestSequence(historyRef.current)) {
+    if (exposed >= latestSequence(presentedHistory())) {
       markChannelMentionsSeen(channelId);
     }
-  }, [markChannelMentionsSeen, markChannelReadToSequence, selectedChannelIsReadableNow]);
+  }, [markChannelMentionsSeen, markChannelReadToSequence, presentedHistory, selectedChannelIsReadableNow]);
 
   /** Merges a Hub page into the Channel's window; a page never shrinks it. */
   const applyChannelHistory = useCallback((
@@ -1185,17 +1132,17 @@ export function useWorkspaceShellState({ children }: { children?: React.ReactNod
     messages: ChannelMessage[],
     nextHasOlderMessages: boolean,
   ) => {
-    const held = heldChannelWindow(channelId, false);
+    const held = historyBook.get(channelId);
     commitChannelHistory(
       channelId,
-      mergeChannelHistory(channelId, held.messages, messages),
+      mergeChannelHistory(channelId, held?.messages ?? [], messages),
       // A sparse realtime/cache tail does not prove that this complete
       // history page has reached the beginning of the channel. Preserve
       // either source's older-page evidence so pagination can fill every
       // unseen middle range.
-      held.hasOlder || nextHasOlderMessages,
+      Boolean(held?.hasOlderMessages) || nextHasOlderMessages,
     );
-  }, [commitChannelHistory, heldChannelWindow]);
+  }, [commitChannelHistory, historyBook]);
 
   const routeSpaceId = useMemo(
     () => resolveSpaceRouteKey(spaces, routeInfo.spaceKey),
@@ -1248,12 +1195,12 @@ export function useWorkspaceShellState({ children }: { children?: React.ReactNod
   useEffect(() => {
     if (!user?.id || !requestedLiveChannelId) return;
     const hasChannel = channelsRef.current.some((item) => item.id === requestedLiveChannelId);
-    const hasRows = Boolean(historyCacheRef.current.get(requestedLiveChannelId)?.messages.length) ||
+    const hasRows = Boolean(historyBook.get(requestedLiveChannelId)?.messages.length) ||
       outgoingMessagesRef.current.some((item) => item.channelId === requestedLiveChannelId);
     if (!hasChannel || !hasRows) {
       requestLiveChannelSnapshot(requestedLiveChannelId);
     }
-  }, [user?.id, requestedLiveChannelId, requestLiveChannelSnapshot]);
+  }, [historyBook, user?.id, requestedLiveChannelId, requestLiveChannelSnapshot]);
   const hasChannelRoute = Boolean(routeInfo.channelKey || routeInfo.legacyChannelId);
   const startupHistoryChannelId = exactRouteHistoryId || routeChannelId;
   const startupBackgroundReady = useStartupBackgroundReady(
@@ -1421,13 +1368,8 @@ export function useWorkspaceShellState({ children }: { children?: React.ReactNod
     selectedChannelIdRef.current = selectedChannelId;
   }, [selectedChannelId]);
 
-  useEffect(() => {
-    historyRef.current = history;
-  }, [history]);
-
-  useEffect(() => {
-    hasOlderMessagesRef.current = hasOlderMessages;
-  }, [hasOlderMessages]);
+  // The window being read is kept whole and never evicted.
+  useLayoutEffect(() => historyBook.pin(selectedChannelId), [historyBook, selectedChannelId]);
 
   useEffect(() => {
     if (view === "activity" && eventsRef.current !== events) {
@@ -1537,7 +1479,7 @@ export function useWorkspaceShellState({ children }: { children?: React.ReactNod
     channels,
     selectedChannelId,
     selectedChannelIdRef,
-    historyCacheRef,
+    historyBook,
     socketGeneration: connectedSocketGeneration,
     socketLive: relaySocketLive,
     historyTailContiguous,
@@ -1574,7 +1516,7 @@ export function useWorkspaceShellState({ children }: { children?: React.ReactNod
   const forgetDeletedChannel = useCallback((channelId: string, { broadcast = true } = {}) => {
     const spaceId = channelsRef.current.find((channel) => channel.id === channelId)?.spaceId;
     invalidateAgentTraceChannels([channelId], "close");
-    historyCacheRef.current.delete(channelId);
+    historyBook.delete(channelId);
     historyTailBaseGenerationRef.current.delete(channelId);
     purgeProductTailCacheChannel(channelId);
     if (broadcast) broadcastChannelDelete(channelId);
@@ -1585,10 +1527,6 @@ export function useWorkspaceShellState({ children }: { children?: React.ReactNod
     }));
     if (selectedChannelIdRef.current === channelId) {
       historyChannelIdRef.current = null;
-      historyRef.current = [];
-      hasOlderMessagesRef.current = false;
-      setHistory([]);
-      setHasOlderMessages(false);
       setSelectedChannelId(null);
       if (isExtensionCompanion()) announceEmbedClearPageThread();
     }
@@ -1601,7 +1539,7 @@ export function useWorkspaceShellState({ children }: { children?: React.ReactNod
     setHistoryError(null);
     replaceBrowserPath(list);
     setBrowserPath(list);
-  }, [broadcastChannelDelete, historyTailBaseGenerationRef, invalidateAgentTraceChannels, purgeProductTailCacheChannel, setChannels]);
+  }, [historyBook, broadcastChannelDelete, historyTailBaseGenerationRef, invalidateAgentTraceChannels, purgeProductTailCacheChannel, setChannels]);
 
   applyRemoteDeleteRef.current = (channelId) => forgetDeletedChannel(channelId, { broadcast: false });
 
@@ -1944,7 +1882,7 @@ export function useWorkspaceShellState({ children }: { children?: React.ReactNod
           if (message.event.type === "channel_message_interactions_updated" && message.event.channelId) {
             const channelId = message.event.channelId;
             const answered = commandResultHistoryMessage(
-              heldChannelWindow(channelId, false).messages, message.event.metadata);
+              historyBook.messages(channelId), message.event.metadata);
             if (answered) mergeAndRememberChannelHistory(channelId, [answered], undefined, false);
           }
           if (message.event.type === "agent_disconnected") {
@@ -2158,10 +2096,9 @@ export function useWorkspaceShellState({ children }: { children?: React.ReactNod
             broadcastOutgoingRemove(entry.channelId, message.clientMessageId);
             announceEmbedOutboxAck(message.clientMessageId);
           }
-          const cached = historyCacheRef.current.get(entry.channelId);
           const selected = selectedChannelIdRef.current === entry.channelId &&
             historyChannelIdRef.current === entry.channelId;
-          const currentMessages = selected ? historyRef.current : (cached?.messages || []);
+          const currentMessages = historyBook.messages(entry.channelId);
           const alreadyCached = currentMessages.some(
             (cachedMessage) => cachedMessage.messageId === entry.messageId
           );
@@ -2268,11 +2205,7 @@ export function useWorkspaceShellState({ children }: { children?: React.ReactNod
           }
           // An edit (a person's, or the Hub's to its own note) replaces the text
           // of the copy this reader holds; a message not held is read with its window.
-          const cached = historyCacheRef.current.get(message.channelId);
-          const selected = selectedChannelIdRef.current === message.channelId &&
-            historyChannelIdRef.current === message.channelId;
-          const edited = editedHistoryMessage(selected ? historyRef.current : (cached?.messages || []),
-            message.message);
+          const edited = editedHistoryMessage(historyBook.messages(message.channelId), message.message);
           if (edited) mergeAndRememberChannelHistory(message.channelId, [edited]);
           break;
         }
@@ -2362,10 +2295,10 @@ export function useWorkspaceShellState({ children }: { children?: React.ReactNod
       relaySocketProbeRef.current = null;
     };
   }, [
+    historyBook,
     viewerReadsOf,
     reconcileInstances,
     applyChannelHistory,
-    heldChannelWindow,
     authorizeHistoryRender,
     bumpHistoryRevision,
     cancelAgentTraceHistoryBootstrap,
@@ -2642,17 +2575,8 @@ export function useWorkspaceShellState({ children }: { children?: React.ReactNod
       const fixtureHistory = mobileListFixture.history[selectedChannelId];
       if (fixtureHistory) {
         historyChannelIdRef.current = selectedChannelId;
-        historyRef.current = fixtureHistory;
-        hasOlderMessagesRef.current = false;
-        latestHistorySequenceRef.current = latestSequence(fixtureHistory);
-        historyCacheRef.current.set(selectedChannelId, {
-          messages: fixtureHistory,
-          hasOlderMessages: false,
-          cachedAt: Date.now(),
-        });
-        setHistory(fixtureHistory);
+        historyBook.set(selectedChannelId, fixtureHistory, false);
         setHistoryError(null);
-        setHasOlderMessages(false);
         setLoadingHistory(false);
         return;
       }
@@ -2661,20 +2585,16 @@ export function useWorkspaceShellState({ children }: { children?: React.ReactNod
     if (!token || !selectedChannelId) {
       deactivateHistoryRenderAuthority();
       historyChannelIdRef.current = null;
-      historyRef.current = [];
-      hasOlderMessagesRef.current = false;
-      latestHistorySequenceRef.current = 0;
+      enteredChannelIdRef.current = null;
       if (!token) {
-        historyCacheRef.current.clear();
+        historyBook.delete();
         historyRenderAuthoritiesRef.current.clear();
         historyTailBaseGenerationRef.current.clear();
         // The durable per-user store is NOT purged here: a transient token
         // refresh dip must not destroy restart bytes. Real sign-out clears it
         // in logout; user switches clear it on boot.
       }
-      setHistory([]);
       setHistoryError(null);
-      setHasOlderMessages(false);
       setLoadingHistory(false);
       return;
     }
@@ -2694,17 +2614,13 @@ export function useWorkspaceShellState({ children }: { children?: React.ReactNod
     const renderAuthority: HistoryRenderAuthority | null = user?.id
       ? { userId: user.id, channelId, historyRevision }
       : null;
-    const cachedHistory = historyCacheRef.current.get(channelId);
+    const cachedHistory = historyBook.get(channelId);
     // sendHumanChannelFocus stamps historyChannelIdRef before the socket
-    // send, so "ref !== id" is no longer a reliable enter signal. Hydrate
-    // from cache only when the presented rows are not already this channel —
-    // otherwise a late setHistory([]) clobbers the socket page that just landed.
-    const presentedBelongsToChannel = historyRef.current.length > 0 &&
-      historyRef.current.every((entry) => entry.channelId === channelId);
-    const enteringChannel = !presentedBelongsToChannel;
-    if (historyChannelIdRef.current !== channelId) {
-      historyChannelIdRef.current = channelId;
-    }
+    // send, so it cannot say whether this read enters the Channel; the first
+    // read of a selection does.
+    const enteringChannel = enteredChannelIdRef.current !== channelId;
+    enteredChannelIdRef.current = channelId;
+    historyChannelIdRef.current = channelId;
     if (enteringChannel) {
       queueChannelTimelineScroll(channelId);
       const liveFocus = lastHumanFocusRequestRef.current;
@@ -2717,18 +2633,11 @@ export function useWorkspaceShellState({ children }: { children?: React.ReactNod
           liveResponse.channelId !== channelId ||
           liveResponse.receivedAt < liveFocus.sentAt)
       );
-      const initialMessages = cachedHistory?.messages || [];
-      const initialHasOlderMessages = cachedHistory?.hasOlderMessages || false;
-      if (initialMessages.length === 0 && waitingForFocusPage) {
+      if (!cachedHistory?.messages.length && waitingForFocusPage) {
         // A focus page is already in flight. Do not paint an empty window
         // that can flush after that page and look like "No messages yet."
         setLoadingHistory(true);
       } else {
-        historyRef.current = initialMessages;
-        hasOlderMessagesRef.current = initialHasOlderMessages;
-        latestHistorySequenceRef.current = latestSequence(initialMessages);
-        setHistory(initialMessages);
-        setHasOlderMessages(initialHasOlderMessages);
         setHistoryError(null);
         setLoadingHistory(false);
         // Previously-opened channels keep an authenticated in-memory page. Authorize
@@ -2738,9 +2647,8 @@ export function useWorkspaceShellState({ children }: { children?: React.ReactNod
           authorizeHistoryRender(renderAuthority);
         }
       }
-    } else {
-      latestHistorySequenceRef.current = latestSequence(historyRef.current);
     }
+    const held = () => historyBook.messages(channelId);
     // Read the latest window from the Hub. Any failure keeps the presented
     // rows and the loading state; the periodic and foreground reads retry.
     // Why the latest read last failed, until one succeeds.
@@ -2750,7 +2658,7 @@ export function useWorkspaceShellState({ children }: { children?: React.ReactNod
         const focusRequest = lastHumanFocusRequestRef.current;
         const response = lastHumanHistoryResponseRef.current;
         const presented = historyChannelIdRef.current === channelId &&
-          (historyRef.current.length > 0 || Boolean(historyCacheRef.current.get(channelId)?.messages.length));
+          held().length > 0;
         return (
           focusRequest?.channelId === channelId &&
           focusRequest.socket.readyState === WebSocket.OPEN &&
@@ -2777,7 +2685,7 @@ export function useWorkspaceShellState({ children }: { children?: React.ReactNod
       if (!forceRefresh && manifestGap === undefined && socketWillServe() &&
           !historyPreloadRef.current.has(historyPreloadKey(accessToken, channelId))) {
         const deadline = performance.now() + (
-          historyRef.current.length > 0
+          held().length > 0
             ? HUMAN_SOCKET_HISTORY_PAINTED_GRACE_MS
             : HUMAN_SOCKET_HISTORY_GRACE_MS
         );
@@ -2791,14 +2699,10 @@ export function useWorkspaceShellState({ children }: { children?: React.ReactNod
       try {
         // A tail-contiguous painted window only needs rows after its latest
         // sequence; anything else re-pulls a full latest page.
-        const contiguousAfter =
-          historyTailContiguous(channelId) &&
-          historyRef.current.length > 0 &&
-          latestHistorySequenceRef.current > 0
-            ? latestHistorySequenceRef.current
-            : undefined;
+        const heldLatest = latestSequence(held());
+        const contiguousAfter = historyTailContiguous(channelId) && heldLatest > 0 ? heldLatest : undefined;
         const afterSequence = forceRefresh ? undefined : manifestGap !== undefined
-          ? Math.max(manifestGap, latestHistorySequenceRef.current)
+          ? Math.max(manifestGap, heldLatest)
           : contiguousAfter;
         if (afterSequence !== undefined && afterSequence > 0) {
           // The revision the held rows were read at: rows after the tail only
@@ -2856,7 +2760,7 @@ export function useWorkspaceShellState({ children }: { children?: React.ReactNod
         if (!readStillCurrent()) return;
         // A read that failed says so where the messages would be, instead of
         // a skeleton that never ends; the periodic read keeps retrying.
-        const failure = bridged || historyRef.current.length > 0 ? null : historyFailure;
+        const failure = bridged || held().length > 0 ? null : historyFailure;
         setHistoryError(failure ? userErrorMessage(failure, "Couldn't load messages") : null);
         setLoadingHistory(!bridged && !failure);
       } finally {
@@ -2897,6 +2801,7 @@ export function useWorkspaceShellState({ children }: { children?: React.ReactNod
       window.clearInterval(interval);
     };
   }, [
+    historyBook,
     adoptIncrementalHistory,
     applyChannelHistory,
     authorizeHistoryRender,
@@ -3213,8 +3118,7 @@ export function useWorkspaceShellState({ children }: { children?: React.ReactNod
     desktopUpdateBridgeAvailable,
     knownDesktopEventIdsRef,
     nativeNotifiedMessageIdsRef,
-    latestHistorySequenceRef,
-    historyCacheRef,
+    historyBook,
     relayPushConnectedRef,
     relaySocketRef,
     reconcileUnconfirmedOnReconnectRef,
@@ -3222,8 +3126,6 @@ export function useWorkspaceShellState({ children }: { children?: React.ReactNod
     selectedChannelIdRef,
     historyChannelIdRef,
     viewRef,
-    historyRef,
-    hasOlderMessagesRef,
     agentTraceHistoryBootstrapRef,
     accessTokenRef,
     channelsRef,

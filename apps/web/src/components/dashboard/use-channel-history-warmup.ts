@@ -1,6 +1,5 @@
 import type { ChannelSnapshot } from "@xmatrix/protocol";
 import { useEffect, useRef, type RefObject } from "react";
-import { sortChannelHistory } from "./channel-history";
 import {
   HISTORY_WARMUP_CONCURRENCY,
   HISTORY_WARMUP_DELAY_MS,
@@ -10,8 +9,8 @@ import {
 } from "./channel-history-warmup";
 import { fetchChannelHistory } from "./workspace-admin-views";
 import { INITIAL_HISTORY_LIMIT } from "./workspace-shell-constants";
-import { compactChannelHistoryCacheInPlace } from "./workspace-shell-helpers-extra";
-import { useStableCallback, type ChannelHistoryCacheEntry } from "./workspace-shell-helpers";
+import type { HistoryBook } from "./channel-history-book";
+import { useStableCallback } from "./workspace-shell-helpers";
 
 /**
  * Opening a Channel the reader has not visited this session costs a full Hub
@@ -31,7 +30,7 @@ export function useChannelHistoryWarmup(input: {
   channels: readonly ChannelSnapshot[];
   selectedChannelId: string | null;
   selectedChannelIdRef: RefObject<string | null>;
-  historyCacheRef: RefObject<Map<string, ChannelHistoryCacheEntry>>;
+  historyBook: HistoryBook;
   /** Changes each time the live socket connects; a new connection may leave windows behind. */
   socketGeneration: number;
   /** The live socket is up; while it is down no window can be shown current. */
@@ -42,7 +41,7 @@ export function useChannelHistoryWarmup(input: {
   beginHistoryTailRead: () => (channelId: string) => void;
 }): void {
   const {
-    token, ready, spaceId, channels, selectedChannelId, selectedChannelIdRef, historyCacheRef,
+    token, ready, spaceId, channels, selectedChannelId, selectedChannelIdRef, historyBook,
     socketGeneration,
   } = input;
   const socketLive = useStableCallback(input.socketLive);
@@ -81,7 +80,7 @@ export function useChannelHistoryWarmup(input: {
       channels, spaceId,
       selectedChannelId: selectedChannelIdRef.current,
       hasCurrentHistory: (id, head) => {
-        const cached = historyCacheRef.current.get(id);
+        const cached = historyBook.get(id);
         if (!cached || newestSequence(cached.messages) < head) return false;
         // Read again once the socket is back, not while it cannot prove anything.
         return !socketLive() || historyTailContiguous(id);
@@ -116,18 +115,13 @@ export function useChannelHistoryWarmup(input: {
             attempt.read = true;
             // An open that landed meanwhile owns the cache, and so does a
             // window that already reaches this page and has missed nothing.
-            const held = historyCacheRef.current.get(channelId)?.messages ?? [];
+            const held = historyBook.get(channelId)?.messages ?? [];
             if (signal.aborted || page.messages.length === 0 ||
                 selectedChannelIdRef.current === channelId ||
                 (newestSequence(held) >= newestSequence(page.messages) && historyTailContiguous(channelId))) continue;
-            historyCacheRef.current.set(channelId, {
-              // Live messages merged into the held window during the read stay.
-              messages: sortChannelHistory(warmedHistoryWindow(page.messages, held)),
-              hasOlderMessages: page.hasMore,
-              cachedAt: Date.now(),
-            });
+            // Live messages merged into the held window during the read stay.
+            historyBook.set(channelId, warmedHistoryWindow(page.messages, held), page.hasMore);
             markRead(channelId);
-            compactChannelHistoryCacheInPlace(historyCacheRef.current);
           } catch {
             // Speculative: a failed warm-up leaves the ordinary open path unchanged.
           }
@@ -144,6 +138,6 @@ export function useChannelHistoryWarmup(input: {
         void readLane();
       }
     }, HISTORY_WARMUP_DELAY_MS);
-  }, [beginHistoryTailRead, channels, historyCacheRef, historyTailContiguous, ready, selectedChannelId,
+  }, [beginHistoryTailRead, channels, historyBook, historyTailContiguous, ready, selectedChannelId,
     selectedChannelIdRef, socketGeneration, socketLive, spaceId, token]);
 }
