@@ -493,6 +493,7 @@ fn grok_entries(lines: &[Value]) -> Vec<MachineHandoffContextEntry> {
 /// package arrived, its `.bundle` files and workspace summary are also written
 /// here. The directory is set as `XMATRIX_HANDOFF_SESSION_DIR`. A failure here
 /// never fails the spawn.
+#[cfg(test)]
 pub(crate) fn materialize_handoff_context(
     context: &MachineHandoffContext,
     run_key: &str,
@@ -604,6 +605,7 @@ fn materialize_handoff_files(run_key: &str, files: &[(String, Vec<u8>)]) -> Opti
     }
 }
 
+#[cfg(test)]
 pub(crate) fn render_handoff_markdown(context: &MachineHandoffContext) -> String {
     render_handoff_markdown_with_workspaces(Some(context), None, None)
 }

@@ -2674,6 +2674,53 @@ async fn export_handoff_after_stop(
     }
 }
 
+async fn pack_checkout_workspace(
+    cwd: &Path,
+    captured: Option<run_worktree::HandoffWork>,
+    label: &str,
+    display_repo: String,
+    canonical_repo_identity: String,
+    temp_dir: &Path,
+    seen_repos: &mut HashSet<String>,
+    workspaces: &mut Vec<runtime_handoff_p2p::PackageWorkspaceInput>,
+) {
+    let key = canonical_repo_identity.to_ascii_lowercase();
+    if seen_repos.contains(&key) {
+        return;
+    }
+    let work = match captured {
+        Some(existing) => Ok(existing),
+        None => run_worktree::capture_handoff_work(cwd, label).await,
+    };
+    let Ok(work) = work else {
+        return;
+    };
+    let bundle_path = temp_dir.join(format!("ws-{}.bundle", workspaces.len()));
+    let Ok(Some(bundle)) = run_worktree::capture_handoff_bundle(cwd, &work, &bundle_path).await
+    else {
+        return;
+    };
+    let Ok((bundle_sha256, bundle_size)) = runtime_handoff_p2p::sha256_file(&bundle_path) else {
+        return;
+    };
+    seen_repos.insert(key);
+    workspaces.push(runtime_handoff_p2p::PackageWorkspaceInput {
+        meta: runtime_handoff_p2p::HandoffPackageWorkspaceMeta {
+            repository: display_repo,
+            canonical_repo_identity,
+            branch: bundle.branch,
+            base_commit: bundle.base_commit,
+            head_commit: bundle.head_commit,
+            dirty: bundle.dirty,
+            unpushed_commits: bundle.unpushed_commits,
+            changed_files: bundle.changed_files,
+            bundle_size,
+            bundle_sha256,
+        },
+        bundle_path,
+    });
+}
+
 /// Package the stopped Run's checkouts (launch slot + all `xmatrix repo checkout`
 /// slots + evicted snapshots + any unconsumed inherited workspaces from nested
 /// handoffs) into a local owner-only P2P E2EE archive. Never sends code or diffs
@@ -2703,40 +2750,21 @@ async fn handoff_package_for_stop(
         && let Some(repo) = source.repository.as_deref()
         && let Ok(canonical) = repo_pool::canonical_repo_identity(repo)
     {
-        let canonical_str = canonical.as_str().to_string();
-        let captured = match source
+        let captured = source
             .retained
             .as_ref()
-            .and_then(|retained| retained.captured.clone())
-        {
-            Some(work) => Ok(work),
-            None => run_worktree::capture_handoff_work(&source.cwd, label).await,
-        };
-        if let Ok(work) = captured {
-            let bundle_path = temp_dir.join(format!("ws-{}.bundle", workspaces.len()));
-            if let Ok(Some(bundle)) =
-                run_worktree::capture_handoff_bundle(&source.cwd, &work, &bundle_path).await
-                && let Ok((bundle_sha256, bundle_size)) =
-                    runtime_handoff_p2p::sha256_file(&bundle_path)
-            {
-                seen_repos.insert(canonical_str.to_ascii_lowercase());
-                workspaces.push(runtime_handoff_p2p::PackageWorkspaceInput {
-                    meta: runtime_handoff_p2p::HandoffPackageWorkspaceMeta {
-                        repository: repo.to_string(),
-                        canonical_repo_identity: canonical_str,
-                        branch: bundle.branch,
-                        base_commit: bundle.base_commit,
-                        head_commit: bundle.head_commit,
-                        dirty: bundle.dirty,
-                        unpushed_commits: bundle.unpushed_commits,
-                        changed_files: bundle.changed_files,
-                        bundle_size,
-                        bundle_sha256,
-                    },
-                    bundle_path,
-                });
-            }
-        }
+            .and_then(|retained| retained.captured.clone());
+        pack_checkout_workspace(
+            &source.cwd,
+            captured,
+            label,
+            repo.to_string(),
+            canonical.as_str().to_string(),
+            &temp_dir,
+            &mut seen_repos,
+            &mut workspaces,
+        )
+        .await;
     }
 
     // 2. Collect every `xmatrix repo checkout` worktree (and evicted snapshot)
@@ -2749,42 +2777,19 @@ async fn handoff_package_for_stop(
         )
         .await;
         for source in session_sources {
-            let key = source.canonical_repo_identity.to_ascii_lowercase();
-            if seen_repos.contains(&key) {
-                continue;
-            }
-            let captured = match source.captured {
-                Some(work) => Ok(work),
-                None => run_worktree::capture_handoff_work(&source.cwd, label).await,
-            };
-            if let Ok(work) = captured {
-                let bundle_path = temp_dir.join(format!("ws-{}.bundle", workspaces.len()));
-                if let Ok(Some(bundle)) =
-                    run_worktree::capture_handoff_bundle(&source.cwd, &work, &bundle_path).await
-                    && let Ok((bundle_sha256, bundle_size)) =
-                        runtime_handoff_p2p::sha256_file(&bundle_path)
-                {
-                    let display_repo =
-                        github_repository_of_pool_identity(&source.canonical_repo_identity)
-                            .unwrap_or_else(|| source.canonical_repo_identity.clone());
-                    seen_repos.insert(key);
-                    workspaces.push(runtime_handoff_p2p::PackageWorkspaceInput {
-                        meta: runtime_handoff_p2p::HandoffPackageWorkspaceMeta {
-                            repository: display_repo,
-                            canonical_repo_identity: source.canonical_repo_identity,
-                            branch: bundle.branch,
-                            base_commit: bundle.base_commit,
-                            head_commit: bundle.head_commit,
-                            dirty: bundle.dirty,
-                            unpushed_commits: bundle.unpushed_commits,
-                            changed_files: bundle.changed_files,
-                            bundle_size,
-                            bundle_sha256,
-                        },
-                        bundle_path,
-                    });
-                }
-            }
+            let display_repo = github_repository_of_pool_identity(&source.canonical_repo_identity)
+                .unwrap_or_else(|| source.canonical_repo_identity.clone());
+            pack_checkout_workspace(
+                &source.cwd,
+                source.captured,
+                label,
+                display_repo,
+                source.canonical_repo_identity,
+                &temp_dir,
+                &mut seen_repos,
+                &mut workspaces,
+            )
+            .await;
         }
     }
 

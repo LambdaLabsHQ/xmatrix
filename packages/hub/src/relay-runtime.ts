@@ -645,7 +645,7 @@ export class RelayRuntimeLive extends DurableObject<Env> {
   }
 
   async webSocketMessage(socket: WebSocket, message: string | ArrayBuffer): Promise<void> {
-    if (this.handoffPipes.handleMessage(socket, message)) return;
+    if (this.handoffPipes?.handleMessage(socket, message)) return;
     return this.asCell("socket_message", async () => {
       this.settleSilentMachineDaemons(socket);
       if (!this.productAdapter?.owns(socket)) {
@@ -657,7 +657,7 @@ export class RelayRuntimeLive extends DurableObject<Env> {
   }
 
   async webSocketClose(socket: WebSocket, code?: number, reason?: string, wasClean?: boolean): Promise<void> {
-    if (this.handoffPipes.handleClose(socket)) return;
+    if (this.handoffPipes?.handleClose(socket)) return;
     return this.asCell("socket_close", async () => {
       if (!this.productAdapter?.owns(socket)) return;
       observeSocketClose(this.env, { cell: this.cellLabel(), socketKind: this.productAdapter.socketKind?.(socket) ?? "other",
@@ -668,7 +668,7 @@ export class RelayRuntimeLive extends DurableObject<Env> {
   }
 
   async webSocketError(socket: WebSocket): Promise<void> {
-    if (this.handoffPipes.handleClose(socket)) return;
+    if (this.handoffPipes?.handleClose(socket)) return;
     return this.asCell("socket_error", async () => {
       if (this.productAdapter?.owns(socket)) {
         await this.productAdapter.webSocketError(socket);

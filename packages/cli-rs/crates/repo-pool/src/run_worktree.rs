@@ -1474,15 +1474,10 @@ pub async fn capture_handoff_bundle(
     work: &HandoffWork,
     bundle_out: &Path,
 ) -> Result<Option<CapturedHandoffBundle>, String> {
-    let branch = git(
-        cwd,
-        &["symbolic-ref", "--quiet", "--short", "HEAD"],
-        GIT_LOCAL_TIMEOUT,
-    )
-    .await
-    .ok()
-    .map(|value| value.trim().to_string())
-    .filter(|value| !value.is_empty());
+    let branch = match git(cwd, &["branch", "--show-current"], GIT_LOCAL_TIMEOUT).await {
+        Ok(raw) if !raw.trim().is_empty() => Some(raw.trim().to_string()),
+        _ => None,
+    };
 
     let origin_default = resolve_origin_default_ref(cwd).await;
     let default_ref = origin_default.as_ref().map(|(r, _, _)| r.as_str());
@@ -3064,11 +3059,15 @@ mod tests {
         assert_eq!(restored.head_commit, base_sha);
         assert!(restored.dirty_restored);
         assert_eq!(
-            std::fs::read_to_string(receiver.join("committed.txt")).unwrap(),
+            std::fs::read_to_string(receiver.join("committed.txt"))
+                .unwrap()
+                .replace("\r\n", "\n"),
             "uncommitted edit on top\n"
         );
         assert_eq!(
-            std::fs::read_to_string(receiver.join("new_untracked.txt")).unwrap(),
+            std::fs::read_to_string(receiver.join("new_untracked.txt"))
+                .unwrap()
+                .replace("\r\n", "\n"),
             "brand new file\n"
         );
         assert!(!receiver.join("secret.local").exists());

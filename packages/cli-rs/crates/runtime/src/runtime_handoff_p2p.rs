@@ -1210,13 +1210,9 @@ async fn connect_handoff_pipe(
     String,
 > {
     let base = xmatrix_cli_core::protocol::with_route(hub_url, pipe_path);
-    let ws_base = if let Some(rest) = base.strip_prefix("https://") {
-        format!("wss://{rest}")
-    } else if let Some(rest) = base.strip_prefix("http://") {
-        format!("ws://{rest}")
-    } else {
-        base
-    };
+    let ws_base = base
+        .replacen("https://", "wss://", 1)
+        .replacen("http://", "ws://", 1);
     let separator = if ws_base.contains('?') { '&' } else { '?' };
     let url = format!(
         "{ws_base}{separator}transferId={}&role={}&token={}",
