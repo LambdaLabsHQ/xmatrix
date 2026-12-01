@@ -28,15 +28,18 @@ const LIVE_ROW_ON_ATTENTION =
 
 /**
  * The words saying what an Agent is doing: a band of light crosses them, as
- * over "Thinking" in ChatGPT and Claude Desktop. They rest in the muted colour
- * and the band is the text colour, so they are legible at every point of the
- * sweep; still, in the text colour, for anyone who asked for less motion.
+ * over "Thinking" in ChatGPT and Claude Desktop. The words are in the text
+ * colour and a mask dims them outside the band, so they are legible at every
+ * point of the sweep. A mask, not a clipped background: the app's surfaces
+ * flatten `background-image` on what they hold, and the words went invisible.
+ * Still and undimmed for anyone who asked for less motion.
  */
 const LIVE_DOING = [
-  "app-live-doing bg-clip-text text-transparent bg-[length:250%_100%]",
-  "bg-[linear-gradient(100deg,var(--muted-foreground)_0%,var(--muted-foreground)_38%,var(--foreground)_50%,var(--muted-foreground)_62%,var(--muted-foreground)_100%)]",
+  "app-live-doing text-foreground [mask-size:250%_100%] [-webkit-mask-size:250%_100%]",
+  "[mask-image:linear-gradient(100deg,rgb(0_0_0/0.5)_0%,rgb(0_0_0/0.5)_38%,#000_50%,rgb(0_0_0/0.5)_62%,rgb(0_0_0/0.5)_100%)]",
+  "[-webkit-mask-image:linear-gradient(100deg,rgb(0_0_0/0.5)_0%,rgb(0_0_0/0.5)_38%,#000_50%,rgb(0_0_0/0.5)_62%,rgb(0_0_0/0.5)_100%)]",
   "animate-[app-live-doing-sweep_2.2s_linear_infinite]",
-  "motion-reduce:animate-none motion-reduce:bg-none motion-reduce:text-foreground",
+  "motion-reduce:animate-none motion-reduce:[mask-image:none] motion-reduce:[-webkit-mask-image:none]",
 ].join(" ");
 
 /** `12s`, `3m 05s`, `1h 02m`: how long a stretch of work has run. */
@@ -81,7 +84,7 @@ export const LiveWorkMark = memo(function LiveWorkMark({
     : "";
 
   return (
-    <span className="app-live-work-mark inline-flex min-w-0 max-w-full items-center gap-1.5 text-[11px] text-muted-foreground"
+    <span className="app-live-work-mark inline-flex min-w-0 max-w-full flex-1 items-center gap-1.5 text-[11px] text-muted-foreground"
       data-step={progress?.label}>
       <span role="status" aria-label={step} className="inline-flex min-w-0 items-center gap-1">
         {/* What the Agent is doing is the one thing this row is for: it reads as words, and the light crossing

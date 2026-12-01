@@ -1781,7 +1781,7 @@ const MessageRow = memo(function MessageRow({
         {!message.continuation && (
           <div className={cn(MESSAGE_HEAD_CLASS_NAME, compactLayout && "mb-1 items-center gap-2")}>
             {compactLayout && avatarNode}
-            <div className={cn(MESSAGE_META_CLASS_NAME, compactLayout && "gap-x-1.5", writing && "group/live")}>
+            <div className={cn(MESSAGE_META_CLASS_NAME, compactLayout && "gap-x-1.5", writing && !liveIdentityOpen && "flex-nowrap", writing && "group/live")}>
               {writing ? (
                 <button type="button" aria-expanded={liveIdentityOpen} title={liveIdentityOpen ? "Hide details" : "Show details"}
                   className={cn(MESSAGE_AUTHOR_NAME_CLASS_NAME, compactLayout && "text-[13.5px] font-bold", "text-left hover:underline")}
