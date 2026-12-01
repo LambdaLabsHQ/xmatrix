@@ -100,6 +100,11 @@ function runtime({ owners = ["owner-1"], readers = ["viewer-1", "owner-1"] } = {
 
 const of = (socket, type) => socket.sent.filter((frame) => frame.type === type);
 
+const sendCatalogChanged = (target, spaceId, revision = 7) => target.cell.fetch(runtimeJsonRequest(RUNTIME_COMMITTED_EVENT_URL, {
+  channelId: "space-channel-catalog", changeSeq: revision, recipientPrincipalIds: ["owner-1"],
+  event: { type: "space_channel_catalog_changed", spaceId, revision },
+}));
+
 test("a watch granted in the watcher's cell reaches the owner's cell, and the Instance's frames come back as its own", async () => {
   const hub = runtime();
   const reporting = instanceSocket("owner-1", "instance-1");
@@ -190,16 +195,13 @@ test("a catalog change in the Channel's Space ends its watches at once", async (
   const reporting = instanceSocket("owner-1", "instance-1");
   const showing = personSocket("owner-1");
   const owner = hub.cell("owner-1", [reporting, showing]);
-  const catalogChanged = (spaceId) => owner.cell.fetch(runtimeJsonRequest(RUNTIME_COMMITTED_EVENT_URL, {
-    channelId: "space-channel-catalog", changeSeq: 7, recipientPrincipalIds: ["owner-1"],
-    event: { type: "space_channel_catalog_changed", spaceId, revision: 7 } }));
 
   await owner.watch(showing);
-  assert.equal((await catalogChanged("space-2")).status, 200);
+  assert.equal((await sendCatalogChanged(owner, "space-2")).status, 200);
   await owner.write(reporting, { seq: 1 });
   assert.equal(of(showing, "instance_live").length, 1, "another Space's change ends nothing here");
 
-  assert.equal((await catalogChanged("space-1")).status, 200);
+  assert.equal((await sendCatalogChanged(owner, "space-1")).status, 200);
   await owner.write(reporting, { seq: 2 });
   assert.equal(of(showing, "instance_live").length, 1, "who may read the Channel may have changed: the frame reaches no one");
 
@@ -345,10 +347,7 @@ test("same-cell watch renewals reuse active authorization without re-reading Pos
   assert.equal(hub.reads.length, 1, "active same-cell renewals skip redundant PostgreSQL reads");
   assert.equal(of(reporting, "live_output_wanted").length, 3, "each renewal still extends the Instance's watch window");
 
-  const catalogChanged = (spaceId) => owner.cell.fetch(runtimeJsonRequest(RUNTIME_COMMITTED_EVENT_URL, {
-    channelId: "space-channel-catalog", changeSeq: 9, recipientPrincipalIds: ["owner-1"],
-    event: { type: "space_channel_catalog_changed", spaceId, revision: 9 } }));
-  assert.equal((await catalogChanged("space-1")).status, 200);
+  assert.equal((await sendCatalogChanged(owner, "space-1", 9)).status, 200);
 
   await owner.watch(showing);
   assert.equal(hub.reads.length, 2, "Space catalog change forces fresh authorization on next watch");
