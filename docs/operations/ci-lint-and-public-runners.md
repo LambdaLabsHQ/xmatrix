@@ -36,13 +36,20 @@ CI validates in two tiers, chosen in one place: the `changes` job of `ci.yml`
 (its `tier` output). Pull request CI is the fast tier, a pre-merge check whose
 jobs each finish in about two minutes including setup:
 
-- `node-tests`: Oxlint and the protocol, billing, PostgreSQL package and
-  script tests. The package check
+- `node-tests`: Oxlint and the protocol, billing, PostgreSQL package, Chrome
+  extension and script tests. The package check
   typechecks once, via the `tsc` build its tests run, then checks migration
   syntax. Migration files are normalized to LF before the checksum and the
   online-index marker, so a CRLF checkout does not change migration identity
   or hide `CREATE INDEX CONCURRENTLY`. A second `tsc --noEmit` of that same
-  program only repeated this lane's slowest stage;
+  program only repeated this lane's slowest stage. Script tests without
+  subprocesses or local servers run in the `pure-contract` lane across all
+  available cores while subprocess/server tests stay bounded in
+  `child-process` (`scripts/ci-node-tests.mjs`); the Chrome extension test
+  persists its content-addressed React Compiler transforms (keyed by
+  compiler version, repo-relative path and source) under
+  `~/.cache/xmatrix/chrome-extension-build-app` in CI, pruned by LRU to
+  `24 MiB` (`apps/chrome-extension/scripts/build-app-cache.mjs`) before saving;
 - `node-tests (static)`: the duplicate-code scan plus the static checks that
   need no test run (synchronized versions, dependency reachability, unused
   imports, the pinned Apple and Google catalogs, duplicate CSS rules and the
