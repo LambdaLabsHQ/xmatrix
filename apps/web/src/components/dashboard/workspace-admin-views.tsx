@@ -133,20 +133,22 @@ export function DetailBlock({
   title,
   action,
   children,
+  paper = false,
 }: {
   title: string;
   action?: React.ReactNode;
   children: React.ReactNode;
+  /** A sheet of the conversation's own paper instead of a wood plank: for what belongs to the conversation beside it. */
+  paper?: boolean;
 }) {
-  return (
-    <WoodPanel as="section" className="app-detail-plank p-4">
-      <div className="mb-3 flex min-w-0 items-center justify-between gap-2">
-        <h3 className="min-w-0 truncate text-sm font-black">{title}</h3>
-        {action}
-      </div>
-      {children}
-    </WoodPanel>
+  const head = (
+    <div className="mb-3 flex min-w-0 items-center justify-between gap-2">
+      <h3 className="min-w-0 truncate text-sm font-black">{title}</h3>
+      {action}
+    </div>
   );
+  if (paper) return <section className="app-detail-sheet app-paper-tile p-4">{head}{children}</section>;
+  return <WoodPanel as="section" className="app-detail-plank p-4">{head}{children}</WoodPanel>;
 }
 
 /* min-w-0 keeps the row from inflating its grid track: a nowrap value (a machine

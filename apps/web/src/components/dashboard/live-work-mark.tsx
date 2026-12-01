@@ -18,6 +18,30 @@ export type LiveWorkControls = Readonly<{
 
 export const LiveWorkControlsContext = createContext<LiveWorkControls | null>(null);
 
+/**
+ * Shown when the pointer is on a live row or focus is in it, and always where
+ * nothing hovers: how long the work has run, how many tools it used, and Stop.
+ * They keep their room in the row, so it does not shift when they appear.
+ */
+const LIVE_ROW_ON_ATTENTION =
+  "opacity-0 transition-opacity group-hover/live:opacity-100 group-focus-within/live:opacity-100 [@media(hover:none)]:opacity-100";
+
+/**
+ * The words saying what an Agent is doing: a band of light crosses them, as
+ * over "Thinking" in ChatGPT and Claude Desktop. The words are in the text
+ * colour and a mask dims them outside the band, so they are legible at every
+ * point of the sweep. A mask, not a clipped background: the app's surfaces
+ * flatten `background-image` on what they hold, and the words went invisible.
+ * Still and undimmed for anyone who asked for less motion.
+ */
+const LIVE_DOING = [
+  "app-live-doing text-foreground [mask-size:250%_100%] [-webkit-mask-size:250%_100%]",
+  "[mask-image:linear-gradient(100deg,rgb(0_0_0/0.62)_0%,rgb(0_0_0/0.62)_38%,#000_50%,rgb(0_0_0/0.62)_62%,rgb(0_0_0/0.62)_100%)]",
+  "[-webkit-mask-image:linear-gradient(100deg,rgb(0_0_0/0.62)_0%,rgb(0_0_0/0.62)_38%,#000_50%,rgb(0_0_0/0.62)_62%,rgb(0_0_0/0.62)_100%)]",
+  "animate-[app-live-doing-sweep_2.2s_linear_infinite]",
+  "motion-reduce:animate-none motion-reduce:[mask-image:none] motion-reduce:[-webkit-mask-image:none]",
+].join(" ");
+
 /** `12s`, `3m 05s`, `1h 02m`: how long a stretch of work has run. */
 export function workElapsed(ms: number): string {
   const seconds = Math.max(0, Math.floor(ms / 1000));
@@ -39,6 +63,8 @@ export const LiveWorkMark = memo(function LiveWorkMark({
   others,
   open,
   onToggle,
+  inBody = false,
+  reply,
 }: {
   instanceId: string | undefined;
   /** Said when the Instance reports no step, as when its runtime does not report live output. */
@@ -47,6 +73,13 @@ export const LiveWorkMark = memo(function LiveWorkMark({
   /** Whether the row lists its steps below, and how to change that: a row with a place for them passes both. */
   open?: boolean;
   onToggle?: () => void;
+  /** The mark stands where the row's words would: what the Agent is doing reads at the size of a message's text. */
+  inBody?: boolean;
+  /**
+   * The row is this reply, still being written or on its way as a message. Once its Instance has moved on,
+   * what the Instance does next is its work row's to say, so this row says nothing more.
+   */
+  reply?: string;
 }) {
   const progress = useInstanceLiveProgress(instanceId);
   const controls = useContext(LiveWorkControlsContext);
@@ -59,12 +92,14 @@ export const LiveWorkMark = memo(function LiveWorkMark({
       .filter(Boolean).join(" · ")
     : "";
 
+  if (reply && progress && progress.reply !== reply) return null;
   return (
-    <span className="app-live-work-mark inline-flex min-w-0 max-w-full items-center gap-1.5 text-[11px] text-muted-foreground"
+    <span className="app-live-work-mark inline-flex min-w-0 max-w-full flex-1 items-center gap-1.5 text-[11px] text-muted-foreground"
       data-step={progress?.label}>
       <span role="status" aria-label={step} className="inline-flex min-w-0 items-center gap-1">
-        <AnimatedIcon icon={Loader2} className="size-3 shrink-0 animate-spin" aria-hidden="true" />
-        <span className="min-w-0 truncate" title={step}>{step}</span>
+        {/* What the Agent is doing is the one thing this row is for: it reads as words, and the light crossing
+            them says the work is going on, so there is no spinner beside them. */}
+        <span className={`min-w-0 truncate ${inBody ? "text-[15px] leading-6" : "text-[13px]"} ${LIVE_DOING}`} title={step}>{step}</span>
       </span>
       {onToggle && progress && progress.steps.length > 0 && (
         <button type="button" aria-expanded={Boolean(open)} aria-label={open ? "Hide steps" : "Show steps"}
@@ -73,7 +108,9 @@ export const LiveWorkMark = memo(function LiveWorkMark({
           <ChevronRight aria-hidden="true" className={open ? "size-3 rotate-90 transition-transform" : "size-3 transition-transform"} />
         </button>
       )}
-      {tally && <span className="shrink-0 tabular-nums">{tally}</span>}
+      {tally && (
+        <span className={`ml-auto shrink-0 pl-2 tabular-nums ${LIVE_ROW_ON_ATTENTION}`}>{tally}</span>
+      )}
       {others && others.length > 0 && (
         <span className="shrink-0" title={others.join(", ")}>
           · +{others.length} {others.length === 1 ? "other" : "others"} working
@@ -82,7 +119,7 @@ export const LiveWorkMark = memo(function LiveWorkMark({
       {controls && instanceId && (
         <button type="button" disabled={stopping}
           aria-label={armed ? "Confirm stop" : "Stop"}
-          className="app-agent-work-action shrink-0 opacity-0 transition-opacity focus-visible:opacity-100 group-hover/live:opacity-100 group-focus-within/live:opacity-100 data-[armed]:opacity-100 [@media(hover:none)]:opacity-100"
+          className={`app-agent-work-action shrink-0 focus-visible:opacity-100 data-[armed]:opacity-100 ${LIVE_ROW_ON_ATTENTION}`}
           data-action="stop" data-armed={armed || undefined}
           onBlur={() => setArmed(false)}
           onClick={(event) => {

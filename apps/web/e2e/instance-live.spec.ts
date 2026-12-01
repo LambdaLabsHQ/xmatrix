@@ -10,7 +10,7 @@ type ClientFrame = HumanSocketFrame & { device?: { capabilities?: string[] } };
  * What an Agent writes is shown while it writes it (docs: the live output
  * contract). The Hub here is the fixture socket: the page declares the
  * capability, asks for the watch after it has focused the Channel, shows the
- * Instance's state in the work row, and draws a marked reply as a row that
+ * Instance's state in its work row in the timeline, and draws a marked reply as a row that
  * the committed message then takes over without the row being made again.
  */
 test("a reply an Agent is writing grows in the timeline and becomes its message in place", async ({ page }) => {
@@ -36,19 +36,18 @@ test("a reply an Agent is writing grows in the timeline and becomes its message 
   const live = (fields: Record<string, unknown>) => send({
     type: "instance_live", instanceId, channelId: E2E_CHANNEL.id, seq: ++seq, segmentId: "segment-1", state: "writing", ...fields,
   });
-  const dock = page.locator(".app-agent-work-dock");
   const timeline = page.locator(".app-message-timeline");
 
   // The work row says what the Instance is doing now.
   live({ state: "thinking" });
-  await expect(dock.getByText("Thinking", { exact: true })).toBeVisible();
+  await expect(timeline.getByRole("status", { name: "Thinking", exact: true })).toBeVisible();
   live({ state: "tool", toolName: "Bash" });
-  await expect(dock.getByText("Bash", { exact: true })).toBeVisible();
-  await expect(dock.getByText("Thinking", { exact: true })).toHaveCount(0);
+  await expect(timeline.getByRole("status", { name: "Bash", exact: true })).toBeVisible();
+  await expect(timeline.getByRole("status", { name: "Thinking", exact: true })).toHaveCount(0);
 
   // Text that stays local to the Run is never a row.
   live({ append: "private scratch text" });
-  await expect(dock.getByText("Writing", { exact: true })).toBeVisible();
+  await expect(timeline.getByRole("status", { name: "Writing", exact: true })).toBeVisible();
   await expect(timeline.getByText("private scratch text")).toHaveCount(0);
 
   // A frame for another Channel, or from an Instance this Channel does not hold, draws nothing.
@@ -73,7 +72,7 @@ test("a reply an Agent is writing grows in the timeline and becomes its message 
   // the same element, once, no longer marked.
   await row.evaluate((element) => { (element as HTMLElement & { watched?: boolean }).watched = true; });
   live({ segmentId: "segment-3", state: "thinking" });
-  await expect(dock.getByText("Thinking", { exact: true })).toBeVisible();
+  await expect(timeline.getByRole("status", { name: "Thinking", exact: true })).toBeVisible();
   await expect(row).toContainText("The answer is forty-two, as it was.");
   const agent = space.agents[0]!;
   send({ type: "channel_message_received", message: {
@@ -94,7 +93,7 @@ test("a reply an Agent is writing grows in the timeline and becomes its message 
 
   // Idle: the work row says nothing more.
   live({ segmentId: "segment-5", state: "thinking" });
-  await expect(dock.getByText("Thinking", { exact: true })).toBeVisible();
+  await expect(timeline.getByRole("status", { name: "Thinking", exact: true })).toBeVisible();
   live({ segmentId: "segment-5", state: "idle" });
-  await expect(dock.getByText("Thinking", { exact: true })).toHaveCount(0);
+  await expect(timeline.getByRole("status", { name: "Thinking", exact: true })).toHaveCount(0);
 });
