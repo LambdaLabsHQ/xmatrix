@@ -38,7 +38,6 @@ import { AgentIdentityLabels } from "./agent-identity-labels";
 import { MESSAGE_SURFACE_METRICS_EVENT, messageSurfaceOf } from "./message-surface-metrics";
 import { DetailBlock } from "./workspace-admin-views";
 
-import { WoodPanel } from "@/components/ui/material-surfaces";
 
 import type { ComposerChannelAttachment } from "./workspace-shell-message-model";
 
@@ -2295,7 +2294,7 @@ export const ChannelDetails = memo(function ChannelDetails({
         aria-label="Channel details"
       >
         <div className="app-details app-mobile-channel-details-surface flex min-h-0 flex-1 flex-col">
-          <WoodPanel as="header" className="app-detail-plank app-mobile-channel-details-header flex shrink-0 items-center gap-2 p-3">
+          <header className="app-detail-sheet app-paper-tile app-mobile-channel-details-header flex shrink-0 items-center gap-2 p-3">
             <button
               type="button"
               title="Back to channel"
@@ -2311,7 +2310,7 @@ export const ChannelDetails = memo(function ChannelDetails({
                 {mobileOverlayChannelLabel}
               </p>
             </div>
-          </WoodPanel>
+          </header>
           <div className="app-mobile-channel-details-sheet flex min-h-0 flex-1 flex-col">
             {detailsBody}
           </div>
