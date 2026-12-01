@@ -296,13 +296,19 @@ fn hub_verdict_decides_whether_catch_up_interrupts() {
     // An Agent's exact `@codex:1` steering interrupts in catch-up exactly as
     // it does live, though the older host rule queued every Agent replay.
     assert!(event_requests_active_turn_interrupt(
-        &replay(agent_channel_message("m2", "chan-a", "agent:peer", "@codex:1 stop"), true),
+        &replay(
+            agent_channel_message("m2", "chan-a", "agent:peer", "@codex:1 stop"),
+            true
+        ),
         Some("chan-a"),
         Some("agent:self")
     ));
     // Neither this instance's own message nor another channel's ever does.
     assert!(!event_requests_active_turn_interrupt(
-        &replay(agent_channel_message("m3", "chan-a", "agent:self", "my own send"), true),
+        &replay(
+            agent_channel_message("m3", "chan-a", "agent:self", "my own send"),
+            true
+        ),
         Some("chan-a"),
         Some("agent:self")
     ));
@@ -378,7 +384,10 @@ fn claude_stream_extra_args_enables_bidirectional_stream_json() {
     assert!(args.iter().any(|a| a == "--verbose"));
     assert!(args.iter().any(|a| a == "--include-partial-messages"));
     assert!(args.iter().any(|a| a == "--replay-user-messages"));
-    assert!(args.windows(2).any(|pair| pair == ["--permission-prompt-tool", "stdio"]));
+    assert!(
+        args.windows(2)
+            .any(|pair| pair == ["--permission-prompt-tool", "stdio"])
+    );
     assert!(!args.iter().any(|a| a == "--resume"));
     assert!(!args.iter().any(|a| a == "--model"));
 }
@@ -1232,7 +1241,10 @@ fn slash_command_passthrough_accepts_only_instance_targeted_commands() {
         ("@codex:1 /goal ship the fix", Some("/goal ship the fix")),
         ("  @codex:2   /goal clear  ", Some("/goal clear")),
         // A '/' inside the argument is fine; only the command name must be clean.
-        ("@codex:new /model anthropic/opus", Some("/model anthropic/opus")),
+        (
+            "@codex:new /model anthropic/opus",
+            Some("/model anthropic/opus"),
+        ),
         ("@codex:1 /review", Some("/review")),
         // Bare slash commands, ordinary prose, and questions keep their channel context.
         ("/goal ship the fix", None),
@@ -1257,7 +1269,11 @@ fn slash_command_passthrough_accepts_only_instance_targeted_commands() {
         ("", None),
     ];
     for (input, expected) in cases {
-        assert_eq!(slash_command_passthrough(input, &agent), expected, "{input:?}");
+        assert_eq!(
+            slash_command_passthrough(input, &agent),
+            expected,
+            "{input:?}"
+        );
     }
 }
 
@@ -1839,6 +1855,13 @@ fn final_reply_instruction_is_bound_to_the_captured_input_and_execution() {
         tracker.begin_message_turn(Some("channel"), Some("message"), 1, vec![source.clone()]);
     let instruction = tracker.final_reply_instruction(Some("channel")).unwrap();
     assert!(instruction.contains(&format!("--final-for {}", first.execution_id)));
+    let marked_instruction = tracker
+        .final_reply_instruction_for(Some("channel"), true)
+        .unwrap();
+    assert!(marked_instruction.contains(&first.execution_id));
+    assert!(marked_instruction.contains("⟦say final⟧"));
+    assert!(!marked_instruction.contains("xmatrix send"));
+    assert!(!marked_instruction.contains("--final-for"));
     assert!(tracker.final_reply_instruction(Some("other")).is_none());
     first.finish_as("completed");
     assert!(tracker.final_reply_instruction(Some("channel")).is_none());
@@ -2280,7 +2303,14 @@ fn acp_goal_profile_derives_exact_controls_from_live_available_commands() {
     assert_eq!(grok, AcpGoalProfile::full());
     assert_eq!(
         grok.capabilities(),
-        ["goal", "goal.set", "goal.clear", "goal.get", "goal.pause", "goal.resume"]
+        [
+            "goal",
+            "goal.set",
+            "goal.clear",
+            "goal.get",
+            "goal.pause",
+            "goal.resume"
+        ]
     );
 
     // Kilo advertises pause/resume/clear in description, without status.
@@ -2302,7 +2332,13 @@ fn acp_goal_profile_derives_exact_controls_from_live_available_commands() {
     );
     assert_eq!(
         kilo.capabilities(),
-        ["goal", "goal.set", "goal.clear", "goal.pause", "goal.resume"]
+        [
+            "goal",
+            "goal.set",
+            "goal.clear",
+            "goal.pause",
+            "goal.resume"
+        ]
     );
     assert_eq!(
         acp_goal_turn_input(&GoalCommand::Pause, kilo, None),
@@ -2432,8 +2468,7 @@ fn acp_goal_status_parses_structured_updates_and_sentinels_without_false_positiv
 fn antigravity_transcript_watcher_tracks_goal_lifecycle_and_resume() {
     use crate::runtime_agent_goal_status::AntigravityTranscriptGoalWatcher;
 
-    let brain_dir =
-        std::env::temp_dir().join(format!("xmatrix-agy-goal-{}", uuid::Uuid::new_v4()));
+    let brain_dir = std::env::temp_dir().join(format!("xmatrix-agy-goal-{}", uuid::Uuid::new_v4()));
     let session_id = "session-agy-goal";
     let log_dir = brain_dir
         .join(session_id)

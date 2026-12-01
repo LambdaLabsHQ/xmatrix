@@ -14,6 +14,8 @@ import sessionRecoveryQuiet from "../../cli-rs/crates/core/prompts/session-recov
 import replyMarker from "../../cli-rs/crates/core/prompts/reply-marker.md";
 import replyMarkerTurn from "../../cli-rs/crates/core/prompts/reply-marker-turn.md";
 import questionMarker from "../../cli-rs/crates/core/prompts/question-marker.md";
+import channelContractMarked from "../../cli-rs/crates/core/prompts/channel-contract-marked.md";
+import channelTurnMarked from "../../cli-rs/crates/core/prompts/channel-turn-marked.md";
 
 /** Filled at the trusted daemon delivery boundary, never from a message,
  * registration instructions or caller-supplied command metadata. */
@@ -37,5 +39,7 @@ export const AGENT_BOOTSTRAP_PROMPTS_WITH_TEXTS: Readonly<AgentBootstrapPrompts>
     "reply-marker": replyMarker,
     "reply-marker-turn": replyMarkerTurn,
     "question-marker": questionMarker,
+    "channel-contract-marked": channelContractMarked,
+    "channel-turn-marked": channelTurnMarked,
   }),
 });

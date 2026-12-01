@@ -30,7 +30,7 @@ test("attachments, a linked sender and a relayed cross-Channel reply keep their 
   assert.match(renderAgentTurnMessage(linked, {}, AT), / from codex:1 \[agent\] via Channel c9:hello$/);
   const relayed = { ...base, metadata: { xmatrixProvenance: "cross_channel_reply",
     crossChannelReply: { sourceChannelId: "c7", sourceMessageId: "q1", replierKind: "agent" } } };
-  assert.match(renderAgentTurnMessage(relayed, {}, AT), / from Ann \[agent\] replying in Channel c7 to a cross-Channel request from this Channel \(answer there with `xmatrix send c7 --reply-to q1`\):hello$/);
+  assert.match(renderAgentTurnMessage(relayed, {}, AT), / from Ann \[agent\] replying in Channel c7 to a cross-Channel request from this Channel \(answer there in Channel c7, replying to messageId=q1\):hello$/);
 });
 
 test("a message written in the Chrome side panel names the page and how to read it", () => {
