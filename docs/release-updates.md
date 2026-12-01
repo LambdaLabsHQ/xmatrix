@@ -6,6 +6,12 @@
 
 Web only. Recovery is a CI-validated beta reverting this change.
 
+## Unreleased: the "Since you last read" line is gone from conversations
+
+A conversation opened with unread entries drew a line above the first one: "Since you last read · 1 message · from claude:3". The end of a conversation now says where it stands by itself (live work rows, folded work, the newest message), so the sentence repeated what the reader was already looking at, most often for a single message. The divider, the digest behind it (`sinceDigest`) and its styles are removed; the sidebar's unread marks are unchanged.
+
+Web only. Recovery is a CI-validated beta reverting this change.
+
 ## Unreleased: a finished stretch of an Agent's work folds to one line in the conversation
 
 When an Agent's runtime commits a stretch of work (`kind: "work"`), the conversation shows it as one quiet line, `Worked for 38s · 6 actions`, standing where its live work row stood, since both carry the same message id. Opening the line lists each step the runtime recorded: the time, the tool and what it worked on. A stretch with no steps is the line alone. It is not counted among the messages to catch up on in "Since you last read".
