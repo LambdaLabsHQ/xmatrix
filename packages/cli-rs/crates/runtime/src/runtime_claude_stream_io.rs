@@ -855,7 +855,11 @@ pub(crate) async fn claude_stream_reader(
         let cli_originated_result =
             value_type == Some("result") && claude_result_is_cli_originated(&value);
         let mut guard = active.lock().await;
-        let Some(turn) = guard.as_mut() else {
+        // A turn whose result was handed over (`done` taken) is finished even
+        // while the submitter has not collected it yet. What the process says
+        // then is no longer that turn's: a task notification read in that gap
+        // starts a turn of its own, as it does once the turn is collected.
+        let Some(turn) = guard.as_mut().filter(|turn| turn.done.is_some()) else {
             drop(guard);
             // No channel turn is in flight. When a background task finishes the
             // CLI starts a turn by itself (`system/task_notification`, then a

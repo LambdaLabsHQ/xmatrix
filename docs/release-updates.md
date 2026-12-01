@@ -1,5 +1,9 @@
 # Release Updates
 
+## Unreleased: a turn Claude starts right behind a result is no longer lost, with the replies it marked
+
+When a background task finishes, Claude Code starts a turn by itself, and the runtime shows it on the Run's last Channel. If the task's notification was written right behind a Channel turn's result, the stream reader read it while the finished turn was still waiting to be collected, counted it as that turn's, and never opened the self-started turn. Everything Claude then wrote was dropped as belonging to no turn: no live output, no traces, and a reply marked `⟦say⟧ … ⟦/say⟧` in it was never sent, with nothing telling the Agent. The Run also looked idle, so a person's message was delivered as a new turn rather than as one joining the work in progress. A turn whose result was handed over now counts as finished for the reader at once (`claude_stream_reader`).
+
 ## Unreleased: the CLI no longer tracks or attests how far a Run has read its Channel
 
 With the Hub's read-before-send check gone, what served it in the CLI goes too: the per-Run `.read-through` file and the `read_through` module, the `readThroughSequence` field on a send, the resend without it for an older Hub, and the branch that fetched and printed unread messages after a refusal. `append_message` returns a plain `CliError`; a marked reply and `xmatrix send` are the same send again, so `attests_read` (added a few hours earlier) is removed. The daemon still accepts the field from an older CLI on the same machine.
