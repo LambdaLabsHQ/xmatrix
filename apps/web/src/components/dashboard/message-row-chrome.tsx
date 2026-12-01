@@ -17,7 +17,6 @@ import { useAgentRegistrationCatalog } from "./agent-capability-select";
 import { AgentIdentityLabels } from "./agent-identity-labels";
 import { formatMessageClockTime, formatMessageDateTime, formatMessageTimestamp } from "./channel-history";
 import { ContentSkeleton } from "./content-skeleton";
-import { sinceDigestLine, type SinceDigest } from "./conversation-activity-rows";
 import { InlineRowPreview } from "./inline-row-preview";
 import { messageMachineIdentity, registrationMachineBusy, registrationMachineName } from "./machine-name-presentation";
 import { messageLinkOriginLabel, messageLinkOriginTitle, type MessageLinkOrigin } from "./message-link-origin";
@@ -108,14 +107,6 @@ export function MessageSendingMark({ label = false, word = "Sending" }: { label?
       <AnimatedIcon icon={Loader2} className="size-3 animate-spin" aria-hidden="true" />
       {label && word}
     </span>
-  );
-}
-
-export function SinceDivider({ digest }: { digest: SinceDigest }) {
-  return (
-    <div className="app-since-divider flex px-5 pb-1 pt-3" role="separator" aria-label={sinceDigestLine(digest)}>
-      <span className="min-w-0 truncate text-[11px] font-semibold text-primary">{sinceDigestLine(digest)}</span>
-    </div>
   );
 }
 
