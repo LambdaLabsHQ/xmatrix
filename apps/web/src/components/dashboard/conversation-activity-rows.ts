@@ -233,8 +233,15 @@ export function buildConversationRows(timeline: readonly TimelineItem[]): Timeli
   const rows: TimelineItem[] = [];
   const pushMessage = (item: TimelineItem) => {
     const previous = rows[rows.length - 1];
+    // A finished stretch of work is a block, not a message: one line that names its Agent itself, under no header.
+    if (timelineItemActivity(item)?.kind === "work" && !item.recalledAt) {
+      rows.push({ ...item, continuation: true });
+      return;
+    }
     // A work row is where its Agent is now: it always shows whose it is, even right under that Agent's own message.
-    if (!liveWorkOf(item.metadata) && continuesPrevious(previous, item)) {
+    // And what follows a finished stretch of work says who speaks: that line carried no header to continue.
+    if (!liveWorkOf(item.metadata) && !(previous && timelineItemActivity(previous)?.kind === "work")
+      && continuesPrevious(previous, item)) {
       rows.push({ ...item, continuation: true });
       return;
     }

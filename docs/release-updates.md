@@ -1,6 +1,5 @@
 # Release Updates
 
-<<<<<<< HEAD
 ## Unreleased: a work row is who, and under the name what they are doing; the Agents card is paper
 
 Daniel, 2026-12-01: in a work row the one thing that matters is what the Agent is doing, it was the smallest text on the line, and it belongs where a message's words are, not in the header.
@@ -9,7 +8,10 @@ Daniel, 2026-12-01: in a work row the one thing that matters is what the Agent i
 - How long the work has run, how many tools it used, and Stop appear at the end of that line when the pointer is on the row or focus is in it, and always on a touch screen.
 - A reply still on its way as a message no longer repeats what its Instance went on to do: that is the work row's to say.
 - In the details rail, Agents is a sheet of the conversation's paper, not a wood plank (`DetailBlock paper`).
-=======
+- A finished stretch of work is one line under no message header, naming its Agent itself: a small face, `claude:1 worked for 11s · 3 actions`. What the Agent says next carries its own header. Dropping the header from what is a block, not a message, is part of the channel becoming a document.
+
+Web only. Recovery is a CI-validated beta reverting this change.
+
 ## Unreleased: a finished stretch of work reads apart from the reply
 
 `Worked for 27s · 2 actions` was small muted text with nothing around it, still easy to read as the last line of the reply above. It is now a tinted pill with a timer mark; opened, its steps hang from a rule beneath it, each tool in monospace.
@@ -19,7 +21,6 @@ Web only. Recovery is a CI-validated beta reverting this change.
 ## Unreleased: GitHub slips order pull requests and workflow runs chronologically
 
 A GitHub activity slip (`PullRequestSlip`) used to keep pull request entries in a separate list ahead of workflow run verdicts, keep each pull request at the position where it first appeared even after later updates, and stamp the message header with GitHub's newest item rather than the start of the stretch. When a workflow run finished between two pull requests, or when an earlier pull request received a later verdict, entries appeared with timestamps out of order (for example `3:15 AM`, `3:19 AM`, `3:18 AM` under a `3:19 AM` header). Pull requests and workflow runs in one stretch now share a single ordered `githubSlip` list sorted oldest-to-newest by each entry's latest event, and the slip header carries the timestamp of the stretch's first item.
->>>>>>> origin/main
 
 Web only. Recovery is a CI-validated beta reverting this change.
 
@@ -36,7 +37,6 @@ A work row, and a reply being written, carried the whole header of a message: th
 Committed messages are unchanged.
 
 Web only. Recovery is a CI-validated beta reverting this change.
->>>>>>> origin/main
 
 ## Unreleased: an Agent's live work row opens to list its steps so far
 

@@ -1637,7 +1637,10 @@ const MessageRow = memo(function MessageRow({
   } else if (githubFact) {
     baseCardBody = <GitHubWordsSlip fact={githubFact} />;
   } else if (workActivity) {
-    baseCardBody = <WorkActivityFold activity={workActivity} />;
+    baseCardBody = (
+      <WorkActivityFold activity={workActivity}
+        who={{ name: message.author, face: <Face of={message.face} size="xs" shape="circle" showKindBadge={false} glass={false} className="shrink-0" /> }} />
+    );
   } else if (liveWork) {
     baseCardBody = (
       <div className="group/live">
