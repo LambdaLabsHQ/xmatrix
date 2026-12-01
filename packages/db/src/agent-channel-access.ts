@@ -17,13 +17,13 @@ export class AgentChannelAccessError extends MessageAuthorityError {
 /** Static label naming which active-Run fence refused an Agent command (XMATRIX-HUB-F0). */
 export function agentRunForbiddenReason(input: {
   run: { runStatus: string; channelId: string; instanceChannelId: string; metadata: Record<string, unknown> } | undefined;
-  agentId: string;
+  agentId?: string;
   proof: AgentChannelRunProof;
   checkCancellation?: boolean;
 }): string | undefined {
   const { run, agentId, proof } = input;
   if (!run) return "run_missing";
-  if (proof.instanceId !== agentId) return "principal_mismatch";
+  if (agentId !== undefined && proof.instanceId !== agentId) return "principal_mismatch";
   if (run.metadata.executionKey !== proof.executionKey) return "execution_key_mismatch";
   if (run.instanceChannelId !== run.channelId) return "instance_channel_mismatch";
   if (!["starting", "running"].includes(run.runStatus)) return "run_not_live";
@@ -72,7 +72,7 @@ export async function requireAgentChannelAccess(tx: DatabaseTransaction, input: 
     run: run ? { runStatus: String(run.status), channelId: String(run.channel_id),
       instanceChannelId: String(run.instance_channel_id),
       metadata: (run.metadata_json as Record<string, unknown> | undefined) ?? {} } : undefined,
-    agentId: input.agentId, proof, checkCancellation: true,
+    proof, checkCancellation: true,
   });
   if (forbiddenReason) {
     throw new AgentChannelAccessError("agent_run_forbidden", 403, false, forbiddenReason);
