@@ -570,7 +570,7 @@ export type {
   ChannelReferenceSpan, MessageReferenceSpan, NornRequestView, RequestReferenceSpan,
 } from "./message-references.js";
 export {
-  isSupportedNornEdition, nornFactsBlock, nornLibBlock, nornRunBlock, PAGE_BRIEFING_MAX_DAYS, PAGE_BRIEFING_TONES, PAGE_BRIEFING_WINDOWS, pageBriefingWindow, PAGE_DOCUMENT_FRAGMENT, PAGE_RESULT_KINDS, pageAuthorColor, pageAuthorLabel,
+  isSupportedNornEdition, MAX_MESSAGE_NORN_PROGRAMS, nornFactsBlock, nornLibBlock, nornMessageProgramId, nornRunBlock, parseNornMessageProgramId, PAGE_BRIEFING_MAX_DAYS, PAGE_BRIEFING_TONES, PAGE_BRIEFING_WINDOWS, pageBriefingWindow, PAGE_DOCUMENT_FRAGMENT, PAGE_RESULT_KINDS, pageAuthorColor, pageAuthorLabel,
 } from "./pages.js";
 export { pagePositionBetween, PagePositionError } from "./page-position.js";
 

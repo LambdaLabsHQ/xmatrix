@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 
-import { nornLibBlock, nornRunBlock } from "../dist/index.js";
+import { nornLibBlock, nornMessageProgramId, nornRunBlock, parseNornMessageProgramId } from "../dist/index.js";
 
 test("a norn run block names its program, and any other block names none", () => {
   assert.deepEqual(["norn run", "norn run review", " norn  run  审计-2 ", "norn", "ts", "", null].map(nornRunBlock),
@@ -41,4 +41,15 @@ test("norn 1 lib blocks recognize Space library modules cleanly without collidin
   assert.match(nornLibBlock("norn 1 lib lowercase")?.problem ?? "", /names no library/u);
   assert.match(nornLibBlock("norn 1 lib")?.problem ?? "", /names no library/u);
   assert.match(nornLibBlock("norn 2 lib Review")?.problem ?? "", /does not support yet/u);
+});
+
+test("message norn program IDs preserve block 0 as the bare messageId and round-trip additional blocks", () => {
+  assert.equal(nornMessageProgramId("msg-1", 0), "msg-1");
+  assert.equal(nornMessageProgramId("msg-1", 1), "msg-1#norn:1");
+  assert.equal(nornMessageProgramId("msg-1", 19), "msg-1#norn:19");
+  assert.deepEqual(parseNornMessageProgramId("msg-1"), { messageId: "msg-1", blockIndex: 0 });
+  assert.deepEqual(parseNornMessageProgramId("msg-1#norn:1"), { messageId: "msg-1", blockIndex: 1 });
+  assert.deepEqual(parseNornMessageProgramId("msg-1#norn:19"), { messageId: "msg-1", blockIndex: 19 });
+  assert.deepEqual(parseNornMessageProgramId("msg-1#norn:0"), { messageId: "msg-1#norn:0", blockIndex: 0 });
+  assert.deepEqual(parseNornMessageProgramId("msg-1#other"), { messageId: "msg-1#other", blockIndex: 0 });
 });

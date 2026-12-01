@@ -203,6 +203,13 @@ export function markdownCodeLanguage(node: React.ReactNode): string {
   return typeof className === "string" ? /language-([A-Za-z0-9_-]+)/.exec(className)?.[1] || "" : "";
 }
 
+function markdownNornRunIndex(node: React.ReactNode): number | null {
+  if (!node || typeof node !== "object" || !("props" in node)) return null;
+  const raw = (node as { props?: Record<string, unknown> }).props?.["data-norn-run-index"];
+  if (typeof raw !== "string" || !/^\d+$/u.test(raw)) return null;
+  return Number(raw);
+}
+
 /** Pure clipboard helper (no shell reverse deps). */
 export async function copyTextToClipboard(text: string): Promise<void> {
   if (navigator.clipboard?.writeText) {
@@ -269,9 +276,10 @@ export function MarkdownPre({ children }: { children?: React.ReactNode }) {
   }
 
   const language = markdownCodeLanguage(children);
+  const runBlockIndex = markdownNornRunIndex(children);
   const highlighted = useHighlightedCode(text, language);
   // A program's flow stands over its text: what it does, before how it is written.
-  const programFlow = useMessageProgramFlow(language);
+  const programFlow = useMessageProgramFlow(language, runBlockIndex);
   // The block draws its own code element from the text, so a fence without a language never falls through to the
   // inline span's chip and gets a rim on every line.
   return (<>
