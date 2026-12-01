@@ -48,7 +48,7 @@ test("a retired plan entry is left out; talk and pull requests keep their place"
   ]);
   assert.equal(rows.length, 3);
   const [, pull, finding] = rows;
-  assert.deepEqual(pull.pullRequests.map((line) => line.ref),
+  assert.deepEqual(pull.githubSlip.map((entry) => entry.ref),
     [{ repository: "a/b", number: 3043, url: "https://github.com/a/b/pull/3043" }], "a pull request is its own slip");
   assert.deepEqual(foldSummary(pull.folded).segments, ["↗ a/b#3043"]);
   assert.equal(finding.folded, undefined, "a finding is talk and stays whole");
@@ -74,10 +74,11 @@ test("a stretch of pull request facts is one slip, one entry per pull request; p
     githubFact(122, 27, { event: "ci_failed", sha: "9c41d2e", failed: [{ name: "web" }], more: 0 }),
     githubFact(121, 29, { event: "merged", title: "Reload on reconnect" }),
   ]);
-  assert.deepEqual(rows.map((row) => row.pullRequests
-    ? row.pullRequests.map((line) => `#${line.ref.number}:${line.items.length}`).join(" ")
+  assert.deepEqual(rows.map((row) => row.githubSlip
+    ? row.githubSlip.map((entry) => `#${entry.ref.number}:${entry.items.length}`).join(" ")
     : row.body), ["Cause: no retry after the network drops.", "#121:2 #122:1", "reviewed", "#122:1 #121:1"]);
   assert.equal(rows[1].id, "pull:message:m-2");
+  assert.equal(rows[1].sentAt, at(18), "the slip header carries when the stretch began");
   assert.equal(rows[1].folded.length, 3, "every entry of the stretch is read with it");
   assert.equal(rows[1].author, "GitHub", "a stretch GitHub spoke in is GitHub's message");
   assert.equal(rows[2].continuation, true, "GitHub's messages moments apart read as one turn, like any sender's");
@@ -93,11 +94,11 @@ test("a pull request is named by the latest title GitHub said, in later stretche
     said(yiming, "Rename it?", 22),
     githubFact(121, 23, { event: "closed", title: "Reload on reconnect" }),
   ]);
-  const titles = rows.filter((row) => row.pullRequests).map((row) => row.pullRequests[0].title);
+  const titles = rows.filter((row) => row.githubSlip).map((row) => row.githubSlip[0].title);
   assert.deepEqual(titles, ["Reload when the network returns", "Reload when the network returns", "Reload on reconnect"]);
   sequence = 0;
   const untitled = buildConversationRows([pullRequest(claude1, 7, 18)]);
-  assert.equal("title" in untitled[0].pullRequests[0], false, "a pull request GitHub has not named is its number");
+  assert.equal("title" in untitled[0].githubSlip[0], false, "a pull request GitHub has not named is its number");
 });
 
 test("a message right after its sender's own drops the header, until tags or time change", () => {
@@ -238,7 +239,57 @@ test("followed workflow run verdicts and handoffs join GitHub's slip", () => {
     typed,
   ]);
   assert.equal(rows.length, 1, "handoffs fold into the same GitHub slip as PR facts");
-  assert.equal(rows[0].workflowRuns.length, 3);
+  assert.equal(rows[0].githubSlip.filter((entry) => entry.kind === "workflow_run").length, 3);
+});
+
+test("a GitHub slip orders pull requests and workflow runs chronologically by each entry's latest event", () => {
+  sequence = 0;
+  const runUrl = (id) => `https://github.com/LambdaLabsHQ/xmatrix/actions/runs/${id}`;
+  const run = (id, minute) => said(github, `Workflow run [Production Release beta.31 hub #${id}](${runUrl(id)}) in LambdaLabsHQ/xmatrix passed.`, minute, {
+    messageId: `app:github:run:${id}:c-1`,
+    metadata: {
+      xmatrixGitHubWorkflowRun: {
+        kind: "completed",
+        repository: "LambdaLabsHQ/xmatrix",
+        run: { name: "Production Release beta.31 hub", number: id, url: runUrl(id) },
+        verdict: "passed",
+      },
+    },
+  });
+
+  // Exact scenario where a workflow run completes between two PRs: 3:15 -> 3:18 -> 3:19.
+  const interleavedRun = buildConversationRows([
+    githubFact(2368, 15, { event: "ci_passed", sha: "aaa1111" }),
+    run(1971, 18),
+    pullRequest(claude1, 2370, 19),
+    githubFact(2370, 19, { event: "subscribed", title: "List sent marked replies" }),
+  ]);
+  assert.equal(interleavedRun.length, 1);
+  assert.equal(interleavedRun[0].sentAt, at(15), "header time is when the stretch began, not the newest entry");
+  assert.deepEqual(
+    interleavedRun[0].githubSlip.map((entry) => entry.kind === "pull_request"
+      ? `pr:#${entry.ref.number}@${entry.items[entry.items.length - 1].sentAt}`
+      : `run:${entry.item.messageId}@${entry.item.sentAt}`),
+    [
+      `pr:#2368@${at(15)}`,
+      `run:app:github:run:1971:c-1@${at(18)}`,
+      `pr:#2370@${at(19)}`,
+    ],
+  );
+
+  // Interleaved updates across two PRs: #121 moves below #122 once #121 receives a later event.
+  const interleavedPrs = buildConversationRows([
+    githubFact(121, 23, { event: "ci_failed", sha: "9c41d2e", failed: [{ name: "web" }], more: 0 }),
+    pullRequest(claude1, 122, 24),
+    githubFact(121, 25, { event: "ci_passed", sha: "7d02a1c" }),
+    githubFact(121, 26, { event: "merged", title: "Reload on reconnect" }),
+  ]);
+  assert.equal(interleavedPrs.length, 1);
+  assert.equal(interleavedPrs[0].sentAt, at(23), "header time stays at the stretch start");
+  assert.deepEqual(
+    interleavedPrs[0].githubSlip.map((entry) => `#${entry.ref.number}@${entry.items[entry.items.length - 1].sentAt}`),
+    [`#122@${at(24)}`, `#121@${at(26)}`],
+  );
 });
 
 test("a finished stretch of work stands as its own row", () => {
