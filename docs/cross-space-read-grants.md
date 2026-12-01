@@ -140,12 +140,17 @@ different grantee, the support Space instead of one Run
    admin of its Space, can hand it over, and only while they can read it. The
    Hub then opens a support conversation in the support Space
    (`support-handoff:<grant-id>`) with the line, who sent it, what is included
-   and until when, and posts a receipt in the person's conversation.
+   and until when, posts a receipt in the person's conversation, and launches
+   an Agent of the support Space's owner into that support conversation
+   (non-fatally in the background) to triage the report, read only the shared
+   parts on demand, draft a diagnosis and reply, and confirm with a person
+   before sending anything back.
 3. Support reads only the ticked parts, read-only:
    `GET /api/spaces/<space-id>/support-handoffs/<grant-id>/messages|diagnostics|logs`.
    Readers are the support Space's owners, admins and members (never its
    viewers) and the live Runs working in that support conversation, which can
-   also use `xmatrix channel history <channel>`. Every read is made as the
+   use `xmatrix support read <space-id>/<grant-id> <part>` or
+   `xmatrix channel history <channel>`. Every read is made as the
    person who handed it over, so it never reaches what they cannot read, and is
    counted on the grant.
 4. Every read is shown in the person's conversation, one note an hour so it is
@@ -163,9 +168,10 @@ different grantee, the support Space instead of one Run
    withdrew the handoff or when it expired and that only the customer can hand
    the conversation over again, not the generic
    `cross_space_read_grant_required` that suggests `xmatrix access request`.
-5. Support answers with `POST .../replies`; the answer lands in the person's
-   conversation as a message from "xMatrix support". Support may also answer by
-   email, which the support card shows.
+5. Support answers with `POST .../replies` (from the card or, after human
+   confirmation, via `xmatrix support reply <space-id>/<grant-id> "<reply>"`);
+   the answer lands in the person's conversation as a message from "xMatrix
+   support". Support may also answer by email, which the support card shows.
 6. The grant ends after 14 days, or at once when the person, or an owner or
    admin of their Space, withdraws it (`POST .../revoke`). Every read checks
    the grant first, so an expired or withdrawn handoff reads nothing. A
