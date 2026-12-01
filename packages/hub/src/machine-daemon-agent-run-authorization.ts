@@ -64,7 +64,10 @@ export async function authorizeMachineDaemonAgentRun(
     admission: runResult.registrationAdmission, confirmedLease,
     claimedBinding: body.registration === null ? undefined : body.registration, instanceId: targetInstanceId,
     workspaceCwd: (run.workspace as { canonicalCwd?: string } | undefined)?.canonicalCwd,
-    workspaceRepository: typeof runMetadata.remoteRepo === "string" ? runMetadata.remoteRepo : undefined });
+    // A repository summon runs in its repository pool checkout, or starts in
+    // a managed directory and checks that repository out itself.
+    workspaceRepository: typeof runMetadata.remoteRepo === "string" ? runMetadata.remoteRepo
+      : typeof runMetadata.checkoutRepo === "string" ? runMetadata.checkoutRepo : undefined });
   if (registrationFailure) return registrationFailure;
   const context = {
     // A Run acts as its Instance.
