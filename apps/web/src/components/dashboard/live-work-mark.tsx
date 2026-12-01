@@ -26,6 +26,19 @@ export const LiveWorkControlsContext = createContext<LiveWorkControls | null>(nu
 const LIVE_ROW_ON_ATTENTION =
   "opacity-0 transition-opacity group-hover/live:opacity-100 group-focus-within/live:opacity-100 [@media(hover:none)]:opacity-100";
 
+/**
+ * The words saying what an Agent is doing: a band of light crosses them, as
+ * over "Thinking" in ChatGPT and Claude Desktop. They rest in the muted colour
+ * and the band is the text colour, so they are legible at every point of the
+ * sweep; still, in the text colour, for anyone who asked for less motion.
+ */
+const LIVE_DOING = [
+  "app-live-doing bg-clip-text text-transparent bg-[length:250%_100%]",
+  "bg-[linear-gradient(100deg,var(--muted-foreground)_0%,var(--muted-foreground)_38%,var(--foreground)_50%,var(--muted-foreground)_62%,var(--muted-foreground)_100%)]",
+  "animate-[app-live-doing-sweep_2.2s_linear_infinite]",
+  "motion-reduce:animate-none motion-reduce:bg-none motion-reduce:text-foreground",
+].join(" ");
+
 /** `12s`, `3m 05s`, `1h 02m`: how long a stretch of work has run. */
 export function workElapsed(ms: number): string {
   const seconds = Math.max(0, Math.floor(ms / 1000));
@@ -73,7 +86,7 @@ export const LiveWorkMark = memo(function LiveWorkMark({
       <span role="status" aria-label={step} className="inline-flex min-w-0 items-center gap-1">
         {/* What the Agent is doing is the one thing this row is for: it reads as words, and the light crossing
             them says the work is going on, so there is no spinner beside them. */}
-        <span className="app-live-doing min-w-0 truncate text-[13px]" title={step}>{step}</span>
+        <span className={`min-w-0 truncate text-[13px] ${LIVE_DOING}`} title={step}>{step}</span>
       </span>
       {onToggle && progress && progress.steps.length > 0 && (
         <button type="button" aria-expanded={Boolean(open)} aria-label={open ? "Hide steps" : "Show steps"}

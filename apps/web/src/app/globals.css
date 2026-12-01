@@ -10054,34 +10054,9 @@ html[data-overlay-scrollbars] ::-webkit-scrollbar {
   z-index: var(--z-toast);
 }
 
-/* What an Agent is doing right now, in its live row: a band of light crosses
-   the words, as it does over "Thinking" in ChatGPT and Claude Desktop. The
-   words rest in the muted colour and the band is the text colour, so they are
-   legible at every point of the sweep. Still, in the text colour, for anyone
-   who asked for less motion. */
-.xmatrix-app .app-live-doing {
-  color: transparent;
-  background-image: linear-gradient(
-    100deg,
-    var(--muted-foreground) 0%,
-    var(--muted-foreground) 38%,
-    var(--foreground) 50%,
-    var(--muted-foreground) 62%,
-    var(--muted-foreground) 100%
-  );
-  background-size: 250% 100%;
-  background-clip: text;
-  -webkit-background-clip: text;
-  animation: app-live-doing-sweep 2.2s linear infinite;
-}
+/* The band of light that crosses the words saying what an Agent is doing, in
+   its live row (`LiveWorkMark`, which holds the rest as utility classes). */
 @keyframes app-live-doing-sweep {
   from { background-position: 100% 0; }
   to { background-position: -66% 0; }
-}
-@media (prefers-reduced-motion: reduce) {
-  .xmatrix-app .app-live-doing {
-    color: var(--foreground);
-    background-image: none;
-    animation: none;
-  }
 }
