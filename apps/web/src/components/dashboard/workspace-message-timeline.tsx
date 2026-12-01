@@ -87,8 +87,8 @@ import { PendingLaunchDecisionLine } from "./composer-launch-bar";
 import { ConnectorReceiptCard } from "./connector-receipt-card";
 import { ConnectorResultChip } from "./connector-inline-result";
 import { LoadingImage, MediaSkeleton } from "./content-skeleton";
-import { GitHubWordsSlip, PullRequestSlip } from "./conversation-activity-row";
-import { buildConversationRows, sinceDigest, timelineItemGitHubFact } from "./conversation-activity-rows";
+import { GitHubWordsSlip, PullRequestSlip, WorkActivityFold } from "./conversation-activity-row";
+import { buildConversationRows, sinceDigest, timelineItemActivity, timelineItemGitHubFact } from "./conversation-activity-rows";
 import { CrossSpaceReadCard, crossSpaceReadMetadata } from "./cross-space-read-card";
 import { EventCard } from "./event-card";
 import { Face } from "./face";
@@ -1180,6 +1180,10 @@ const MessageRow = memo(function MessageRow({
     const fact = timelineItemGitHubFact(message);
     return fact?.event === "reviewed" || fact?.event === "commented" ? fact : undefined;
   }, [message]);
+  const workActivity = useMemo(() => {
+    const activity = message.recalledAt ? undefined : timelineItemActivity(message);
+    return activity?.kind === "work" ? activity : undefined;
+  }, [message]);
   const connectorReceipt = useMemo(() => (message.senderKind !== "app" ? undefined
     : message.provenance === "system_fact" ? parseConnectorReceipt(message.body)
     : privateEventOwner ? [{ subject: "New message", detail: "", private: true }] : undefined),
@@ -1636,6 +1640,8 @@ const MessageRow = memo(function MessageRow({
     baseCardBody = <PullRequestSlip lines={message.pullRequests} runs={message.workflowRuns} />;
   } else if (githubFact) {
     baseCardBody = <GitHubWordsSlip fact={githubFact} />;
+  } else if (workActivity) {
+    baseCardBody = <WorkActivityFold activity={workActivity} />;
   } else if (connectorReceipt) {
     baseCardBody = (
       <div {...(message.messageId && !connectorReceipt.some((e) => e.private) ? { [MESSAGE_BODY_ATTRIBUTE]: message.messageId } : {})}>

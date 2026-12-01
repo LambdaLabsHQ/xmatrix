@@ -261,3 +261,17 @@ test("followed workflow run verdicts and handoffs join GitHub's slip", () => {
   assert.equal(rows.length, 1, "handoffs fold into the same GitHub slip as PR facts");
   assert.equal(rows[0].workflowRuns.length, 3);
 });
+
+test("a finished stretch of work stands as its own row and is not counted as a message to catch up on", () => {
+  const worked = said(claude1, "Worked for 38s · 2 actions", 3, {
+    metadata: { xmatrixProvenance: "activity", xmatrixActivity: {
+      kind: "work", startedAt: at(2), endedAt: at(3),
+      steps: [{ tool: "Read", detail: "agent-work-dock.tsx", at: at(2) }, { tool: "Bash", at: at(3) }] } },
+  });
+  const read = worked.sequence - 1;
+  const rows = buildConversationRows([worked, said(claude1, "Done: the dock is slimmer.", 3)]);
+  assert.deepEqual(rows.map((row) => row.body), ["Worked for 38s · 2 actions", "Done: the dock is slimmer."]);
+  assert.equal(rows[0].folded, undefined, "its steps are read from its own metadata, not from folded entries");
+  const digest = sinceDigest(rows, read, "user:yiming");
+  assert.equal(digest.messages, 1);
+});
