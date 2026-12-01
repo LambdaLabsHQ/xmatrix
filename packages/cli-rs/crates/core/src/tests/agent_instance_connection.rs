@@ -1634,6 +1634,7 @@ fn live_frame(channel_id: &str) -> crate::protocol::LiveOutputFrame {
         append: Some("words".into()),
         tool_name: None,
         tool_detail: None,
+        tool_diff: None,
         work_message_id: None,
         reply_message_id: None,
         reply_to_message_id: None,

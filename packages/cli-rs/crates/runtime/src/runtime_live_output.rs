@@ -22,10 +22,15 @@ use xmatrix_cli_channel::MarkedQuestion;
 use xmatrix_cli_core::agent_instance_connection::AgentInstanceConnectionClient;
 use xmatrix_cli_core::protocol::{
     ChannelActivity, LIVE_OUTPUT_APPEND_MAX_CHARS, LIVE_OUTPUT_TOOL_DETAIL_MAX_CHARS,
-    LiveOutputFrame, LiveOutputState, SerializedAgent, WORK_ACTIVITY_MAX_STEPS, WorkActivityStep,
+    LIVE_OUTPUT_TOOL_DIFF_MAX_CHARS, LiveOutputFrame, LiveOutputState, SerializedAgent,
+    WORK_ACTIVITY_MAX_STEPS, WORK_ACTIVITY_MAX_TOTAL_DIFF_CHARS, WorkActivityStep,
 };
 
 use crate::runtime_channel_activity::publish_work_activity;
+use crate::runtime_live_output_diff::{
+    extract_acp_diff_path, extract_acp_tool_diff, extract_codex_changes_detail,
+    extract_codex_tool_diff, extract_tool_diff_from_input, sanitize_tool_diff, truncate_diff,
+};
 use crate::runtime_page_stream_write::locked;
 use crate::runtime_say_marker::{SayAttrs, SayEvent, SayParser};
 
@@ -90,6 +95,35 @@ struct WorkSpan {
     message_id: String,
     started_at: String,
     steps: Vec<WorkActivityStep>,
+    total_diff_chars: usize,
+}
+
+impl WorkSpan {
+    fn fit_diff(&mut self, previous_len: usize, candidate: Option<String>) -> Option<String> {
+        let diff = candidate?;
+        self.total_diff_chars = self.total_diff_chars.saturating_sub(previous_len);
+        let remaining = WORK_ACTIVITY_MAX_TOTAL_DIFF_CHARS.saturating_sub(self.total_diff_chars);
+        let fitted = if diff.chars().count() <= remaining {
+            Some(diff)
+        } else if remaining >= 200 {
+            truncate_diff(&diff, remaining)
+        } else {
+            None
+        };
+        if let Some(ref kept) = fitted {
+            self.total_diff_chars += kept.chars().count();
+        }
+        fitted
+    }
+
+    fn fit_last_diff(&mut self, diff: Option<String>) -> Option<String> {
+        let prev_len = self
+            .steps
+            .last()
+            .and_then(|last| last.diff.as_ref())
+            .map_or(0, |d| d.chars().count());
+        self.fit_diff(prev_len, diff)
+    }
 }
 
 /// A finished work span ready to commit as a `work` channel activity entry
@@ -108,6 +142,7 @@ pub(crate) struct Reporter {
     state: LiveOutputState,
     tool_name: Option<String>,
     tool_detail: Option<String>,
+    tool_diff: Option<String>,
     work: Option<WorkSpan>,
     committed_work: Vec<CommittedWork>,
     draft: Option<Draft>,
@@ -132,6 +167,7 @@ impl Reporter {
             state: LiveOutputState::Idle,
             tool_name: None,
             tool_detail: None,
+            tool_diff: None,
             work: None,
             committed_work: Vec::new(),
             draft: None,
@@ -159,15 +195,15 @@ impl Reporter {
     /// The harness wrote text that is never a reply (it goes to a page).
     pub(crate) fn local_text(&mut self) {
         self.ensure_work_span();
-        self.set_state(LiveOutputState::Writing, None, None);
+        self.set_state(LiveOutputState::Writing, None, None, None);
     }
 
     pub(crate) fn thinking(&mut self) {
         self.ensure_work_span();
-        self.set_state(LiveOutputState::Thinking, None, None);
+        self.set_state(LiveOutputState::Thinking, None, None, None);
     }
 
-    pub(crate) fn tool(&mut self, name: Option<&str>, detail: Option<&str>) {
+    pub(crate) fn tool(&mut self, name: Option<&str>, detail: Option<&str>, diff: Option<&str>) {
         let name = name
             .map(|name| {
                 name.chars()
@@ -178,29 +214,92 @@ impl Reporter {
             .map(|name| name.trim().to_string())
             .filter(|name| !name.is_empty());
         let detail = detail.and_then(sanitize_tool_detail);
+        let diff = diff.and_then(|raw| sanitize_tool_diff(raw, LIVE_OUTPUT_TOOL_DIFF_MAX_CHARS));
         self.ensure_work_span();
         let step_tool = name.clone().unwrap_or_else(|| "tool".to_string());
+        let mut live_detail = detail.clone();
+        let mut live_diff = diff.clone();
         if let Some(work) = self.work.as_mut() {
             let enrich_last = self.state == LiveOutputState::Tool
-                && self.tool_detail.is_none()
-                && detail.is_some()
-                && work
-                    .steps
-                    .last()
-                    .is_some_and(|last| last.tool == step_tool && last.detail.is_none());
+                && work.steps.last().is_some_and(|last| {
+                    last.tool == step_tool
+                        && ((last.detail.is_none() && detail.is_some())
+                            || (last.diff.is_none() && diff.is_some()))
+                });
             if enrich_last {
+                let fitted_diff = work.fit_last_diff(diff);
                 if let Some(last) = work.steps.last_mut() {
-                    last.detail = detail.clone();
+                    if last.detail.is_none() && detail.is_some() {
+                        last.detail = detail.clone();
+                    }
+                    if let Some(fitted) = fitted_diff {
+                        last.diff = Some(fitted);
+                    }
+                    live_detail = last.detail.clone();
+                    live_diff = last.diff.clone();
                 }
             } else if work.steps.len() < WORK_ACTIVITY_MAX_STEPS {
+                let fitted_diff = work.fit_diff(0, diff);
+                live_diff = fitted_diff.clone();
                 work.steps.push(WorkActivityStep {
                     tool: step_tool,
                     detail: detail.clone(),
+                    diff: fitted_diff,
                     at: now_rfc3339(),
                 });
             }
         }
-        self.set_state(LiveOutputState::Tool, name, detail);
+        self.set_state(LiveOutputState::Tool, name, live_detail, live_diff);
+    }
+
+    /// Enriches the active tool step with late-arriving detail/diff (such as
+    /// ACP `tool_call_update` or Codex `fileChange` `patchUpdated`/`completed`).
+    /// When `finish_after` is true, queues the enriched tool frame for synced
+    /// watchers before transitioning back to `Thinking`.
+    pub(crate) fn enrich_tool(
+        &mut self,
+        name: Option<&str>,
+        detail: Option<&str>,
+        diff: Option<&str>,
+        finish_after: bool,
+    ) {
+        let detail = detail.and_then(sanitize_tool_detail);
+        let diff = diff.and_then(|raw| sanitize_tool_diff(raw, LIVE_OUTPUT_TOOL_DIFF_MAX_CHARS));
+        if detail.is_some() || diff.is_some() {
+            if self.work.as_ref().is_none_or(|work| work.steps.is_empty()) {
+                self.tool(name, detail.as_deref(), diff.as_deref());
+            } else if let Some(work) = self.work.as_mut() {
+                let fitted_diff = work.fit_last_diff(diff);
+                if let Some(last) = work.steps.last_mut() {
+                    let mut updated = false;
+                    if let Some(detail) = detail
+                        && last.detail.as_deref() != Some(detail.as_str())
+                    {
+                        last.detail = Some(detail);
+                        updated = true;
+                    }
+                    if let Some(fitted) = fitted_diff
+                        && last.diff.as_deref() != Some(fitted.as_str())
+                    {
+                        last.diff = Some(fitted);
+                        updated = true;
+                    }
+                    if updated {
+                        let tool_name = self.tool_name.clone().or_else(|| Some(last.tool.clone()));
+                        let step_detail = last.detail.clone();
+                        let step_diff = last.diff.clone();
+                        self.set_state(LiveOutputState::Tool, tool_name, step_detail, step_diff);
+                        if finish_after && self.synced {
+                            let frame = self.frame(None, None);
+                            self.outbox.push_back(frame);
+                        }
+                    }
+                }
+            }
+        }
+        if finish_after {
+            self.thinking();
+        }
     }
 
     /// A turn begins: whatever the last one left open is over.
@@ -208,7 +307,7 @@ impl Reporter {
         let ends = self.finish_text();
         self.finish_work_span();
         self.ensure_work_span();
-        self.set_state(LiveOutputState::Thinking, None, None);
+        self.set_state(LiveOutputState::Thinking, None, None, None);
         ends
     }
 
@@ -216,7 +315,7 @@ impl Reporter {
     pub(crate) fn turn_ended(&mut self) -> Vec<ReplyEnd> {
         let ends = self.finish_text();
         self.finish_work_span();
-        self.set_state(LiveOutputState::Idle, None, None);
+        self.set_state(LiveOutputState::Idle, None, None, None);
         ends
     }
 
@@ -226,6 +325,7 @@ impl Reporter {
                 message_id: new_id(),
                 started_at: now_rfc3339(),
                 steps: Vec::new(),
+                total_diff_chars: 0,
             });
         }
     }
@@ -331,16 +431,22 @@ impl Reporter {
         state: LiveOutputState,
         tool_name: Option<String>,
         tool_detail: Option<String>,
+        tool_diff: Option<String>,
     ) {
-        let tool_detail = if state == LiveOutputState::Tool {
-            tool_detail
+        let (tool_detail, tool_diff) = if state == LiveOutputState::Tool {
+            (tool_detail, tool_diff)
         } else {
-            None
+            (None, None)
         };
-        if self.state != state || self.tool_name != tool_name || self.tool_detail != tool_detail {
+        if self.state != state
+            || self.tool_name != tool_name
+            || self.tool_detail != tool_detail
+            || self.tool_diff != tool_diff
+        {
             self.state = state;
             self.tool_name = tool_name;
             self.tool_detail = tool_detail;
+            self.tool_diff = tool_diff;
             self.dirty = true;
         }
     }
@@ -358,7 +464,7 @@ impl Reporter {
                 SayEvent::LocalText(text) => {
                     if !text.trim().is_empty() {
                         self.ensure_work_span();
-                        self.set_state(LiveOutputState::Writing, None, None);
+                        self.set_state(LiveOutputState::Writing, None, None, None);
                     }
                 }
                 SayEvent::ReplyOpened(attrs) => {
@@ -376,7 +482,7 @@ impl Reporter {
                         attrs,
                         text: String::new(),
                     });
-                    self.set_state(LiveOutputState::Writing, None, None);
+                    self.set_state(LiveOutputState::Writing, None, None, None);
                     if streamed {
                         self.dirty = true;
                     }
@@ -474,6 +580,11 @@ impl Reporter {
             tool_name: self.tool_name.clone(),
             tool_detail: if is_tool {
                 self.tool_detail.clone()
+            } else {
+                None
+            },
+            tool_diff: if is_tool {
+                self.tool_diff.clone()
             } else {
                 None
             },
@@ -629,7 +740,7 @@ fn redact_url_secrets(word: &str) -> Option<String> {
     Some(result)
 }
 
-fn redact_tool_detail_tokens(text: &str) -> String {
+pub(crate) fn redact_tool_detail_tokens(text: &str) -> String {
     let mut out = Vec::new();
     let mut redact_next = false;
     for raw_word in text.split_whitespace() {
@@ -679,7 +790,7 @@ fn redact_tool_detail_tokens(text: &str) -> String {
 
 /// Compact display form of a filesystem path (keeps at most the trailing 3
 /// segments for long absolute paths so the relevant filename stays visible).
-fn compact_path(path: &str) -> String {
+pub(crate) fn compact_path(path: &str) -> String {
     let trimmed = path.trim();
     let sep = if trimmed.contains('\\') && !trimmed.contains('/') {
         '\\'
@@ -762,12 +873,17 @@ fn extract_acp_tool_detail(update: Option<&Value>) -> Option<String> {
     {
         return sanitize_tool_detail(&compact_path(path));
     }
+    if let Some(path) = extract_acp_diff_path(Some(update)) {
+        return sanitize_tool_detail(&path);
+    }
     extract_tool_detail_from_input(update.get("rawInput").or_else(|| update.get("args")))
 }
 
 fn extract_codex_tool_detail(payload: &Value) -> Option<String> {
     let details = payload.get("details");
-    extract_tool_detail_from_input(details)
+    extract_codex_changes_detail(payload)
+        .and_then(|path| sanitize_tool_detail(&path))
+        .or_else(|| extract_tool_detail_from_input(details))
         .or_else(|| extract_tool_detail_from_input(details.and_then(|d| d.get("input"))))
         .or_else(|| extract_tool_detail_from_input(details.and_then(|d| d.get("args"))))
         .or_else(|| {
@@ -885,14 +1001,30 @@ pub(crate) fn thinking(relay: &Arc<AgentInstanceConnectionClient>, channel_id: &
     report(relay, channel_id, Reporter::thinking);
 }
 
-/// The harness started a tool with an optional sanitized target detail.
+/// The harness started a tool with an optional sanitized target detail and file diff.
 pub(crate) fn tool(
     relay: &Arc<AgentInstanceConnectionClient>,
     channel_id: &str,
     name: Option<&str>,
     detail: Option<&str>,
+    diff: Option<&str>,
 ) {
-    report(relay, channel_id, |reporter| reporter.tool(name, detail));
+    report(relay, channel_id, |reporter| {
+        reporter.tool(name, detail, diff)
+    });
+}
+
+fn enrich_tool(
+    relay: &Arc<AgentInstanceConnectionClient>,
+    channel_id: &str,
+    name: Option<&str>,
+    detail: Option<&str>,
+    diff: Option<&str>,
+    finish_after: bool,
+) {
+    report(relay, channel_id, |reporter| {
+        reporter.enrich_tool(name, detail, diff, finish_after)
+    });
 }
 
 /// The reply `reply` was refused: watchers showing it drop it.
@@ -923,27 +1055,82 @@ pub(crate) fn observe_trace(
             }
         }
         "tool_call_started" => {
-            let detail = extract_tool_detail_from_input(
-                payload
-                    .pointer("/item/input")
-                    .or_else(|| payload.pointer("/item/arguments")),
+            let tool_name = field("/item/name");
+            let input = payload
+                .pointer("/item/input")
+                .or_else(|| payload.pointer("/item/arguments"));
+            let detail = extract_tool_detail_from_input(input);
+            let diff = extract_tool_diff_from_input(tool_name, input);
+            tool(
+                relay,
+                channel_id,
+                tool_name,
+                detail.as_deref(),
+                diff.as_deref(),
             );
-            tool(relay, channel_id, field("/item/name"), detail.as_deref());
         }
         // An ACP tool call names its kind (read, edit, execute); its title can
-        // quote raw input, so detail is taken only from allowlisted locations/rawInput fields.
+        // quote raw input, so detail and diff are taken only from allowlisted
+        // locations, diff content blocks, and rawInput fields.
         "tool_call" => {
-            let detail = extract_acp_tool_detail(payload.get("update"));
-            tool(relay, channel_id, field("/update/kind"), detail.as_deref());
+            let update = payload.get("update");
+            let detail = extract_acp_tool_detail(update);
+            let diff = extract_acp_tool_diff(update);
+            tool(
+                relay,
+                channel_id,
+                field("/update/kind"),
+                detail.as_deref(),
+                diff.as_deref(),
+            );
+        }
+        "tool_call_update" => {
+            let update = payload.get("update");
+            let detail = extract_acp_tool_detail(update);
+            let diff = extract_acp_tool_diff(update);
+            let status = field("/update/status");
+            let finished = matches!(
+                status,
+                Some("completed" | "failed" | "cancelled" | "canceled" | "error")
+            );
+            if detail.is_some() || diff.is_some() || finished {
+                enrich_tool(
+                    relay,
+                    channel_id,
+                    field("/update/kind"),
+                    detail.as_deref(),
+                    diff.as_deref(),
+                    finished,
+                );
+            }
         }
         "tool_result" => thinking(relay, channel_id),
         "runtime_event" => match (field("/category"), field("/status")) {
             (Some("reasoning"), _) => thinking(relay, channel_id),
             (Some("tool"), Some("started")) => {
+                let name = field("/toolName").or_else(|| field("/itemType"));
                 let detail = extract_codex_tool_detail(payload);
-                tool(relay, channel_id, field("/toolName"), detail.as_deref());
+                let diff = extract_codex_tool_diff(payload);
+                tool(relay, channel_id, name, detail.as_deref(), diff.as_deref());
             }
-            (Some("tool"), Some("completed")) => thinking(relay, channel_id),
+            (Some("tool"), Some(status @ ("delta" | "completed"))) => {
+                let finish = status == "completed";
+                let detail = extract_codex_tool_detail(payload);
+                let diff = extract_codex_tool_diff(payload);
+                if detail.is_some() || diff.is_some() {
+                    let name = field("/toolName").or_else(|| field("/itemType"));
+                    enrich_tool(
+                        relay,
+                        channel_id,
+                        name,
+                        detail.as_deref(),
+                        diff.as_deref(),
+                        finish,
+                    );
+                } else if finish {
+                    thinking(relay, channel_id);
+                }
+            }
             _ => {}
         },
         "turn_started" if payload.get("continued").and_then(Value::as_bool) != Some(true) => {
@@ -1009,7 +1196,7 @@ mod tests {
             (LiveOutputState::Writing, None)
         );
 
-        reporter.tool(Some("Bash"), Some("cargo test"));
+        reporter.tool(Some("Bash"), Some("cargo test"), None);
         let tool = reporter.next_frame(true).unwrap();
         assert_eq!(
             (
@@ -1080,7 +1267,7 @@ mod tests {
         );
 
         // What follows the reply is a new text, and not a reply.
-        reporter.tool(Some("Read"), None);
+        reporter.tool(Some("Read"), None, None);
         let after = reporter.next_frame(true).unwrap();
         assert_ne!(after.segment_id, opened.segment_id);
         assert_eq!(after.reply_message_id, None);
@@ -1141,7 +1328,7 @@ mod tests {
     fn a_watcher_who_comes_while_it_works_is_shown_what_it_is_doing() {
         let mut reporter = reporter();
         reporter.turn_started();
-        reporter.tool(Some("Bash"), None);
+        reporter.tool(Some("Bash"), None, None);
         assert!(reporter.next_frame(false).is_none());
         assert!(reporter.active(), "it keeps checking while it works");
         let late = reporter.next_frame(true).unwrap();
@@ -1241,7 +1428,7 @@ mod tests {
     fn a_cross_channel_reply_never_streams_text_or_abandons_in_the_current_channel() {
         let mut reporter = reporter();
         reporter.turn_started();
-        reporter.tool(Some("Read"), Some("README.md"));
+        reporter.tool(Some("Read"), Some("README.md"), None);
         let before = frames(&mut reporter);
         let work_id = before.last().and_then(|f| f.work_message_id.clone());
         assert!(work_id.is_some());
@@ -1451,12 +1638,16 @@ mod tests {
     #[test]
     fn only_a_tool_name_of_bounded_size_is_reported() {
         let mut reporter = reporter();
-        reporter.tool(Some(&format!("mcp__server__{}\n", "x".repeat(200))), None);
+        reporter.tool(
+            Some(&format!("mcp__server__{}\n", "x".repeat(200))),
+            None,
+            None,
+        );
         let frame = reporter.next_frame(true).unwrap();
         let name = frame.tool_name.unwrap();
         assert_eq!(name.chars().count(), TOOL_NAME_MAX_CHARS);
         assert!(!name.contains('\n'));
-        reporter.tool(Some(""), None);
+        reporter.tool(Some(""), None, None);
         assert_eq!(reporter.next_frame(true).unwrap().tool_name, None);
     }
 
@@ -1491,10 +1682,10 @@ mod tests {
         let span1 = reporter.next_frame(true).unwrap().work_message_id.unwrap();
         assert_ne!(span1, first_id);
 
-        reporter.tool(Some("Read"), None);
+        reporter.tool(Some("Read"), None, None);
         let _ = reporter.next_frame(true);
         // Enriching the active tool adds detail without double-counting the step.
-        reporter.tool(Some("Read"), Some("packages/hub/src/index.ts"));
+        reporter.tool(Some("Read"), Some("packages/hub/src/index.ts"), None);
         let enriched = reporter.next_frame(true).unwrap();
         assert_eq!(enriched.work_message_id.as_deref(), Some(span1.as_str()));
         assert_eq!(
@@ -1524,7 +1715,7 @@ mod tests {
         }
 
         // Subsequent work starts under a brand new work_message_id.
-        reporter.tool(Some("Bash"), Some("cargo test"));
+        reporter.tool(Some("Bash"), Some("cargo test"), None);
         let span2_frame = reporter.next_frame(true).unwrap();
         let span2 = span2_frame.work_message_id.unwrap();
         assert_ne!(span2, span1);
@@ -1534,5 +1725,83 @@ mod tests {
         let committed_after = reporter.take_committed_work();
         assert_eq!(committed_after.len(), 1);
         assert_eq!(committed_after[0].message_id, span2);
+    }
+
+    #[test]
+    fn tool_diff_streams_enriches_on_completion_and_respects_span_budget() {
+        let mut reporter = reporter();
+        reporter.turn_started();
+        let _ = reporter.next_frame(true);
+
+        // Claude 2-phase Edit: start with name only, then enrich with path + diff.
+        reporter.tool(Some("Edit"), None, None);
+        let _ = reporter.next_frame(true);
+        reporter.tool(
+            Some("Edit"),
+            Some("apps/web/src/a.tsx"),
+            Some("-const old = 1;\n+const next = 2;"),
+        );
+        let live_edit = reporter.next_frame(true).unwrap();
+        assert_eq!(live_edit.tool_detail.as_deref(), Some("apps/web/src/a.tsx"));
+        assert_eq!(
+            live_edit.tool_diff.as_deref(),
+            Some("-const old = 1;\n+const next = 2;")
+        );
+
+        // Codex/ACP completion-time enrichment queues the enriched tool frame before Thinking.
+        reporter.thinking();
+        let _ = reporter.next_frame(true);
+        reporter.tool(Some("fileChange"), None, None);
+        let _ = reporter.next_frame(true);
+        reporter.enrich_tool(
+            Some("fileChange"),
+            Some("apps/web/src/b.tsx"),
+            Some("@@ -1 +1 @@\n-a\n+b"),
+            true,
+        );
+        let queued = frames(&mut reporter);
+        assert_eq!(queued.len(), 2);
+        assert_eq!(queued[0].state, LiveOutputState::Tool);
+        assert_eq!(queued[0].tool_detail.as_deref(), Some("apps/web/src/b.tsx"));
+        assert_eq!(queued[0].tool_diff.as_deref(), Some("@@ -1 +1 @@\n-a\n+b"));
+        assert_eq!(queued[1].state, LiveOutputState::Thinking);
+        assert_eq!(queued[1].tool_diff, None);
+
+        reporter.turn_ended();
+        let committed = reporter.take_committed_work();
+        assert_eq!(committed.len(), 1);
+        match &committed[0].activity {
+            ChannelActivity::Work { steps, .. } => {
+                assert_eq!(steps.len(), 2);
+                assert_eq!(
+                    steps[0].diff.as_deref(),
+                    Some("-const old = 1;\n+const next = 2;")
+                );
+                assert_eq!(steps[1].diff.as_deref(), Some("@@ -1 +1 @@\n-a\n+b"));
+            }
+            other => panic!("expected work activity, got {other:?}"),
+        }
+
+        // Span total diff budget caps cumulative diffs across many edits.
+        reporter.turn_started();
+        let big = "+".repeat(LIVE_OUTPUT_TOOL_DIFF_MAX_CHARS);
+        for idx in 0..8 {
+            reporter.tool(Some("Write"), Some(&format!("f{idx}.ts")), Some(&big));
+            reporter.thinking();
+        }
+        reporter.turn_ended();
+        let capped = reporter.take_committed_work();
+        match &capped[0].activity {
+            ChannelActivity::Work { steps, .. } => {
+                let total: usize = steps
+                    .iter()
+                    .filter_map(|s| s.diff.as_ref())
+                    .map(|d| d.chars().count())
+                    .sum();
+                assert!(total <= WORK_ACTIVITY_MAX_TOTAL_DIFF_CHARS);
+                assert!(total > 0);
+            }
+            other => panic!("expected work activity, got {other:?}"),
+        }
     }
 }

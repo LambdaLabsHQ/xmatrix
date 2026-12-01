@@ -103,6 +103,15 @@ test("retired plan entries are left out, and talk and pull requests stay whole",
   await page.screenshot({ path: test.info().outputPath("conversation-activity.png"), fullPage: false });
 });
 
+async function openWorkFold(page: Page, messages: ReturnType<typeof entry>[]) {
+  await openGeneralChannelWithHistory(page, {
+    ...E2E_CHANNEL, messageCount: messages.length, lastMessageSequence: messages.length, updatedAt: at(1),
+  }, messages);
+  const fold = page.locator(".app-work-fold");
+  await expect(fold).toHaveCount(1);
+  return { fold, head: fold.locator(".app-work-fold-head") };
+}
+
 test("a finished stretch of work reads apart from the reply above it and opens to its steps", async ({ page }) => {
   sequence = 0;
   const messages = [
@@ -115,14 +124,8 @@ test("a finished stretch of work reads apart from the reply above it and opens t
           { tool: "Read", detail: "packages/protocol/src/channel-activity.ts", at: at(0) }] } },
     }),
   ];
-  await openGeneralChannelWithHistory(page, {
-    ...E2E_CHANNEL, messageCount: messages.length, lastMessageSequence: messages.length, updatedAt: at(1),
-  }, messages);
-
-  const fold = page.locator(".app-work-fold");
-  await expect(fold).toHaveCount(1);
-  const head = fold.locator(".app-work-fold-head");
-  await expect(head).toHaveText("Worked for 27s · 2 actions");
+  const { fold, head } = await openWorkFold(page, messages);
+  await expect(head).toContainText("worked for 27s · 2 actions");
   // Not body text: smaller than the reply it follows, on a tinted pill of its own.
   const reply = page.locator(".app-message-timeline").getByText("Root cause found; no code changed.");
   const style = (locator: Locator, key: "fontSize" | "backgroundColor") =>
@@ -134,6 +137,61 @@ test("a finished stretch of work reads apart from the reply above it and opens t
   await expect(fold.locator(".app-work-fold-tool").first()).toHaveText("Bash");
   await expect(fold.getByText("List directory")).toBeVisible();
   await page.screenshot({ path: test.info().outputPath("work-fold.png"), fullPage: false });
+});
+
+test("a finished stretch of work shows file modification diffs and stats", async ({ page }) => {
+  sequence = 0;
+  const messages = [
+    entry(reviewer, 0, "Update the greeting and add a helper."),
+    entry(claude, 1, "Worked for 18s · 3 actions · 2 files", {
+      metadata: {
+        xmatrixProvenance: "activity",
+        xmatrixActivity: {
+          kind: "work",
+          startedAt: at(0),
+          endedAt: new Date(Date.parse(at(0)) + 18_000).toISOString(),
+          steps: [
+            { tool: "Read", detail: "apps/web/src/greeting.ts", at: at(0) },
+            {
+              tool: "Edit",
+              detail: "apps/web/src/greeting.ts",
+              diff: " export function greet() {\n-  return \"hi\";\n+  return \"hello\";\n }",
+              at: at(0),
+            },
+            {
+              tool: "Write",
+              detail: "apps/web/src/helper.ts",
+              diff: "+export const ready = true;\n+export const version = 2;",
+              at: at(0),
+            },
+          ],
+        },
+      },
+    }),
+    entry(claude, 1, "Updated greeting.ts and added helper.ts."),
+  ];
+  const { fold, head } = await openWorkFold(page, messages);
+  await expect(head).toContainText("worked for 18s · 3 actions · 2 files");
+  await expect(head).toContainText("+3");
+  await expect(head).toContainText("−1");
+
+  await head.click();
+  const diffs = fold.locator("[data-work-step-diff]");
+  await expect(diffs).toHaveCount(2);
+  await expect(diffs.first().locator(".app-diff-line-removed")).toContainText('return "hi";');
+  await expect(diffs.first().locator(".app-diff-line-added")).toContainText('return "hello";');
+  await expect(diffs.nth(1).locator(".app-diff-line-added")).toHaveCount(2);
+
+  await page.screenshot({ path: test.info().outputPath("work-fold-diff-desktop.png"), fullPage: false });
+
+  // Verify individual file diff toggles cleanly.
+  await diffs.first().locator("summary").click();
+  await expect(diffs.first().locator(".app-diff-line-added")).toBeHidden();
+  await diffs.first().locator("summary").click();
+  await expect(diffs.first().locator(".app-diff-line-added")).toBeVisible();
+
+  await page.setViewportSize({ width: 390, height: 844 });
+  await page.screenshot({ path: test.info().outputPath("work-fold-diff-mobile.png"), fullPage: false });
 });
 
 /** A channel whose one claude Instance reports `waiting`. */

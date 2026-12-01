@@ -4,6 +4,7 @@ import { createContext, memo, useContext, useState } from "react";
 import { ChevronRight, Loader2, Square } from "lucide-react";
 import { AnimatedIcon } from "@/components/ui/animated-icon";
 import { useNow } from "./agent-work-intent";
+import { sumStepDiffStats, WorkStepDiffRow } from "./unified-diff-view";
 import { useInstanceLiveProgress } from "./use-channel-live";
 
 /**
@@ -147,11 +148,22 @@ export const LiveWorkMark = memo(function LiveWorkMark({
 export const LiveWorkSteps = memo(function LiveWorkSteps({ instanceId }: { instanceId: string }) {
   const steps = useInstanceLiveProgress(instanceId)?.steps ?? [];
   if (steps.length === 0) return null;
+  const openDiffsByDefault = sumStepDiffStats(steps).diffCount <= 3;
   return (
-    <ol className="app-work-fold space-y-0.5 pl-4 text-[12px] text-muted-foreground" data-work-steps={steps.length}>
+    <ol className="app-work-fold space-y-1 pl-4 text-[12px] text-muted-foreground" data-work-steps={steps.length}>
       {steps.map((step, index) => (
-        <li key={`${index}:${step.at}`} className="min-w-0 truncate" title={step.detail ? `${step.tool} · ${step.detail}` : step.tool}>
-          <span className="text-foreground">{step.tool}</span>{step.detail && <> · {step.detail}</>}
+        <li key={`${index}:${step.at}`} className={step.diff ? "flex min-w-0" : "min-w-0 truncate"}
+          title={step.diff ? undefined : (step.detail ? `${step.tool} · ${step.detail}` : step.tool)}>
+          {step.diff ? (
+            <WorkStepDiffRow
+              tool={step.tool}
+              detail={step.detail}
+              diff={step.diff}
+              defaultOpen={openDiffsByDefault}
+            />
+          ) : (
+            <><span className="text-foreground">{step.tool}</span>{step.detail && <> · {step.detail}</>}</>
+          )}
         </li>
       ))}
     </ol>

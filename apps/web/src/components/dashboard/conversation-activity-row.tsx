@@ -10,6 +10,7 @@ import { cn } from "@/lib/utils";
 import { statusInkClass, type StatusTone } from "@/components/ui/status-tone";
 import { formatMessageDateTime, formatMessageTimestamp } from "./channel-history";
 import { RichMessageContent } from "./workspace-shell-rich-message";
+import { DiffStatSummary, sumStepDiffStats, WorkStepDiffRow } from "./unified-diff-view";
 import { timelineItemActivity, timelineItemGitHubFact, timelineItemWorkflowRun } from "./conversation-activity-rows";
 import type { GitHubSlipEntry, TimelineItem } from "./workspace-shell-message-model";
 import {
@@ -310,13 +311,14 @@ export function GitHubWordsSlip({ fact }: { fact: GitHubPullRequestFact }) {
 }
 
 /**
- * A finished stretch of an Agent's work, folded to one line: how long it ran
- * and how many tools it used. Opened, it lists each step as the runtime
- * recorded it: the tool and what it worked on, never a tool's input or output.
+ * A finished stretch of an Agent's work, folded to one line: how long it ran,
+ * how many tools it used, and any file-edit diff summary. Opened, it lists
+ * each step as the runtime recorded it, with collapsible unified diffs on file
+ * modification steps.
  */
 /* A pill in small muted type with a timer mark: about the reply, not part of it. */
 const WORK_FOLD = "app-work-fold mt-0.5 text-[12px] leading-snug text-muted-foreground";
-const WORK_FOLD_HEAD = "app-work-fold-head inline-flex select-none items-center gap-[5px] rounded-full bg-foreground/[0.05] py-0.5 pl-[7px] pr-[9px]";
+const WORK_FOLD_HEAD = "app-work-fold-head inline-flex max-w-full select-none items-center gap-[5px] rounded-2xl bg-foreground/[0.05] py-0.5 pl-[7px] pr-[9px]";
 
 export function WorkActivityFold({ activity, who }: {
   activity: Extract<ChannelActivity, { kind: "work" }>;
@@ -324,27 +326,41 @@ export function WorkActivityFold({ activity, who }: {
   who?: { name: string; face: ReactNode };
 }) {
   const line = channelActivityLine(activity);
+  const diffSummary = sumStepDiffStats(activity.steps);
   // A pill in small muted type: it is about the reply, not part of it, so it must not read as one more line
   // of the reply. It names its Agent itself (`claude:1 worked for 11s · 3 actions`); a block needs no header.
   const head = who
-    ? <>{who.face}<span className="font-semibold text-foreground/80">{who.name}</span><span className="tabular-nums">{line.charAt(0).toLowerCase()}{line.slice(1)}</span></>
-    : <><Timer aria-hidden="true" className="size-3 shrink-0 opacity-75" /><span className="tabular-nums">{line}</span></>;
+    ? <>{who.face}<span className="font-semibold text-foreground/80">{who.name}</span><span className="tabular-nums">{line.charAt(0).toLowerCase()}{line.slice(1)}</span><DiffStatSummary added={diffSummary.added} removed={diffSummary.removed} /></>
+    : <><Timer aria-hidden="true" className="size-3 shrink-0 opacity-75" /><span className="tabular-nums">{line}</span><DiffStatSummary added={diffSummary.added} removed={diffSummary.removed} /></>;
   if (activity.steps.length === 0) {
     return <p className={WORK_FOLD} data-work-steps="0"><span className={WORK_FOLD_HEAD}>{head}</span></p>;
   }
+  const openDiffsByDefault = diffSummary.diffCount <= 3;
   return (
     <details className={cn(WORK_FOLD, "group")} data-work-steps={activity.steps.length}>
       <summary className={cn(WORK_FOLD_HEAD, "cursor-pointer list-none hover:text-foreground [&::-webkit-details-marker]:hidden")}>
         {head}
         <ChevronRight aria-hidden="true" className="size-3 shrink-0 opacity-75 transition-transform group-open:rotate-90" />
       </summary>
-      <ol className="ml-[7px] mt-1.5 flex flex-col gap-0.5 border-l-2 border-foreground/10 pl-3">
+      <ol className="ml-[7px] mt-1.5 flex flex-col gap-1 border-l-2 border-foreground/10 pl-3">
         {activity.steps.map((step, index) => (
           <li key={`${index}:${step.at}`} className="flex min-w-0 items-baseline gap-2">
-            <Time value={step.at} className="text-[11px]" />
-            <span className="min-w-0 truncate" title={step.detail ? `${step.tool} · ${step.detail}` : step.tool}>
-              <span className="app-work-fold-tool font-mono text-[11.5px] text-foreground/80">{step.tool}</span>{step.detail && <> {step.detail}</>}
-            </span>
+            {step.diff ? (
+              <WorkStepDiffRow
+                tool={step.tool}
+                detail={step.detail}
+                diff={step.diff}
+                defaultOpen={openDiffsByDefault}
+                time={<Time value={step.at} className="text-[11px]" />}
+              />
+            ) : (
+              <>
+                <Time value={step.at} className="text-[11px]" />
+                <span className="min-w-0 truncate" title={step.detail ? `${step.tool} · ${step.detail}` : step.tool}>
+                  <span className="app-work-fold-tool font-mono text-[11.5px] text-foreground/80">{step.tool}</span>{step.detail && <> {step.detail}</>}
+                </span>
+              </>
+            )}
           </li>
         ))}
       </ol>
