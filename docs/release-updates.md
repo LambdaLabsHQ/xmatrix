@@ -10,6 +10,18 @@ When a Claude Code background task completed (`system/task_notification`), the s
 
 CLI. Recovery is a CI-validated beta reverting this change.
 
+## Unreleased: a work row is who, and under the name what they are doing; the Agents card is paper
+
+Daniel, 2026-12-01: in a work row the one thing that matters is what the Agent is doing, it was the smallest text on the line, and it belongs where a message's words are, not in the header.
+
+- A work row reads like a message: the avatar and the name, and in the body line what the Agent is doing (`Bash · Run the web tests`) at the size of a message's text. A band of light crosses the words while the work goes on, as over "Thinking" in ChatGPT and Claude Desktop; with reduced motion they are still. The light is a mask over the words: the app's surfaces flatten `background-image`, and a clipped gradient left the words invisible, which only a rendered build showed.
+- How long the work has run, how many tools it used, and Stop appear at the end of that line when the pointer is on the row or focus is in it, and always on a touch screen.
+- A reply still on its way as a message no longer repeats what its Instance went on to do: that is the work row's to say.
+- In the details rail, Agents is a sheet of the conversation's paper, not a wood plank (`DetailBlock paper`).
+- A finished stretch of work is one line under no message header, naming its Agent itself: a small face, `claude:1 worked for 11s · 3 actions`. What the Agent says next carries its own header. Dropping the header from what is a block, not a message, is part of the channel becoming a document.
+
+Web only. Recovery is a CI-validated beta reverting this change.
+
 ## Unreleased: a finished stretch of work reads apart from the reply
 
 `Worked for 27s · 2 actions` was small muted text with nothing around it, still easy to read as the last line of the reply above. It is now a tinted pill with a timer mark; opened, its steps hang from a rule beneath it, each tool in monospace.
@@ -35,7 +47,6 @@ A work row, and a reply being written, carried the whole header of a message: th
 Committed messages are unchanged.
 
 Web only. Recovery is a CI-validated beta reverting this change.
->>>>>>> origin/main
 
 ## Unreleased: an Agent's live work row opens to list its steps so far
 
