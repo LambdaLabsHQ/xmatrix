@@ -236,7 +236,7 @@ export function MentionOnlyChip({ rejection, labelContent, onStart }: {
       {starting === "starting" ? "Starting…" : starting === "sent" ? "Start requested" : "Start"}
     </button>}
     {starting === "failed" && <p role="alert" className="app-invocation-action-error">The start was not accepted. Refresh the message and try again.</p>}
-    <p className="app-invocation-description">An Agent starts one with <code>xmatrix send --launch</code>.</p>
+    <p className="app-invocation-description">An Agent starts one with <code>⟦say launch⟧</code>.</p>
   </MentionProseCard>;
 }
 
