@@ -563,9 +563,6 @@ export async function claimAndPublishAgentLaunches(
             ...(expiresAt ? { expiresAt } : {}) };
         }),
         principal: { kind: "user", id: first.owner_user_id },
-      }, {
-        prepareInlineCommands: async (args) =>
-          (await import("./runtime-transport/machine-daemon-claimed-commands")).prepareInlineClaimedCommandsForEnv(env as Env, args),
       });
     },
     readBatch: (rows) => {

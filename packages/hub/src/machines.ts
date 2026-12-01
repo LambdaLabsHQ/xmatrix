@@ -233,6 +233,18 @@ export type MachineInlineCommandPreparer = (input: {
   rawCommands: readonly unknown[];
 }) => Promise<readonly { requestId?: string; relayLease?: unknown }[]>;
 
+type EnvInlineCommandPreparer = (
+  env: MachineCommandEnv,
+  input: Parameters<MachineInlineCommandPreparer>[0],
+) => ReturnType<MachineInlineCommandPreparer>;
+
+let defaultInlineCommandPreparer: EnvInlineCommandPreparer | undefined;
+
+/** Registered once by the Hub entrypoint so Worker `issue_batch` enriches inline without a static module cycle. */
+export function registerDefaultInlineCommandPreparer(preparer: EnvInlineCommandPreparer): void {
+  defaultInlineCommandPreparer = preparer;
+}
+
 export async function machineDaemonCommand(
   env: MachineCommandEnv,
   input: Record<string, unknown>,
@@ -251,9 +263,11 @@ export async function machineDaemonCommand(
     ? await repository.getDaemon({ requestId: crypto.randomUUID(), ownerUserId, machineId, hostId: "" }) : null;
   const daemonId = typeof input.daemonId === "string" && input.daemonId.trim()
     ? input.daemonId.trim() : current?.daemon?.id ?? stableMachineDaemonId(ownerUserId, machineId, hostId);
+  const prepareInlineCommands = dependencies.prepareInlineCommands ??
+    (defaultInlineCommandPreparer ? (args) => defaultInlineCommandPreparer!(env, args) : undefined);
   const useInlineWorkerDeliver = input.action === "issue_batch" && input.skipWake !== true &&
     !dependencies.database && !dependencies.wake && Boolean(env.RELAY_RUNTIME) &&
-    typeof dependencies.prepareInlineCommands === "function";
+    typeof prepareInlineCommands === "function";
   let value = await repository.command({
     ...input,
     ...(useInlineWorkerDeliver ? { inlineClaim: true } : {}),
@@ -273,7 +287,7 @@ export async function machineDaemonCommand(
     delete value.unansweredRunChannelIds;
   }
   if (input.action !== "issue" && input.action !== "issue_batch") return value;
-  if (useInlineWorkerDeliver && rawClaimed.length > 0 && env.RELAY_RUNTIME && dependencies.prepareInlineCommands) {
+  if (useInlineWorkerDeliver && rawClaimed.length > 0 && env.RELAY_RUNTIME && prepareInlineCommands) {
     const daemonRecord = value.daemon && typeof value.daemon === "object" && !Array.isArray(value.daemon)
       ? value.daemon as Record<string, unknown> : undefined;
     const connectionEpoch = Number(value.connectionEpoch);
@@ -285,7 +299,7 @@ export async function machineDaemonCommand(
       ? daemonRecord.capabilities.filter((item): item is string => typeof item === "string")
       : [];
     const prepared = Number.isSafeInteger(connectionEpoch) && connectionEpoch >= 1
-      ? await dependencies.prepareInlineCommands({
+      ? await prepareInlineCommands({
         principal: {
           ownerUserId,
           ownerEmail: resolvedOwnerEmail,
