@@ -5,7 +5,7 @@ import {
   type ChannelActivity, type GitHubPullRequestFact, type GitHubWorkflowRunFact,
 } from "@xmatrix/protocol";
 import { liveWorkOf } from "./live-reply-rows";
-import type { TimelineItem } from "./workspace-shell-message-model";
+import type { GitHubSlipEntry, TimelineItem } from "./workspace-shell-message-model";
 
 function exhaustive(value: never): never {
   throw new Error(`Unhandled GitHub fact: ${JSON.stringify(value)}`);
@@ -238,23 +238,25 @@ export function buildConversationRows(timeline: readonly TimelineItem[]): Timeli
     const retagged = retaggedFrom(rows, item);
     rows.push(retagged ? { ...item, retagged } : item);
   };
-  // One stretch of bare pull request facts is one GitHub message whose slip
-  // has an entry per pull request, in the order each first appears
-  // (docs/design/conversation-activity.md §4.1), then an entry per workflow
-  // run verdict GitHub said in the same stretch.
-  let pulls = new Map<string, { ref: PullRequestRef; items: TimelineItem[] }>();
-  let runs: TimelineItem[] = [];
+  // One stretch of bare GitHub facts (pull request openings, CI verdicts,
+  // merges/closes and followed workflow run verdicts) is one message whose
+  // slip lists every entry oldest-to-newest by its latest event
+  // (docs/design/conversation-activity.md §4.1).
+  let slip = new Map<string, GitHubSlipEntry>();
+  let stretchItems: TimelineItem[] = [];
   // A pull request is named by the latest title GitHub said, in any stretch so far.
   const titles = new Map<string, string>();
   const flush = () => {
-    if (pulls.size > 0 || runs.length > 0) {
-      pushMessage(pullRequestStretch([...pulls].map(([key, line]) => {
-        const title = titles.get(key);
-        return title ? { ...line, title } : line;
-      }), runs));
+    if (slip.size > 0) {
+      const entries = [...slip.values()].map((entry) => {
+        if (entry.kind !== "pull_request") return entry;
+        const title = titles.get(pullRequestKey(entry.ref));
+        return title ? { ...entry, title } : entry;
+      });
+      pushMessage(githubSlipStretch(entries, stretchItems));
     }
-    pulls = new Map();
-    runs = [];
+    slip = new Map();
+    stretchItems = [];
   };
   const connectorResults = connectorResultsByCommand(timeline);
   const drawnOnCommand = new Set([...connectorResults.values()].flat());
@@ -264,7 +266,8 @@ export function buildConversationRows(timeline: readonly TimelineItem[]): Timeli
     const item = results ? { ...listed, connectorResults: results } : listed;
     if (retiredActivity(item)) continue;
     if (timelineItemWorkflowRun(item)) {
-      runs.push(item);
+      slip.set(`run:${stretchItems.length}:${item.id}`, { kind: "workflow_run", item });
+      stretchItems.push(item);
       continue;
     }
     const pull = timelineItemPullRequest(item);
@@ -272,9 +275,17 @@ export function buildConversationRows(timeline: readonly TimelineItem[]): Timeli
       const key = pullRequestKey(pull);
       const fact = timelineItemGitHubFact(item);
       if (fact && "title" in fact && fact.title) titles.set(key, fact.title);
-      const line = pulls.get(key);
-      if (line) line.items.push(item);
-      else pulls.set(key, { ref: pull, items: [item] });
+      const entryKey = `pr:${key}`;
+      const existing = slip.get(entryKey);
+      if (existing && existing.kind === "pull_request") {
+        existing.items.push(item);
+        // Move the entry to its latest event's position so timestamps down the slip never go backwards.
+        slip.delete(entryKey);
+        slip.set(entryKey, existing);
+      } else {
+        slip.set(entryKey, { kind: "pull_request", ref: pull, items: [item] });
+      }
+      stretchItems.push(item);
       continue;
     }
     flush();
@@ -285,17 +296,22 @@ export function buildConversationRows(timeline: readonly TimelineItem[]): Timeli
 }
 
 /**
- * A stretch of pull request facts as one message: GitHub's newest one, so it
- * reads, is replied to and reacts as that message, standing where the stretch
- * began. Only a stretch GitHub said nothing in is its opener's.
+ * A stretch of bare GitHub facts as one message: GitHub's newest one, so it
+ * reads, is replied to and reacts as that message, stamped with when the
+ * stretch began so the header is never newer than the entries beneath it.
+ * Only a stretch GitHub said nothing in is its opener's.
  */
-function pullRequestStretch(lines: NonNullable<TimelineItem["pullRequests"]>, runs: TimelineItem[]): TimelineItem {
-  const items = [...lines.flatMap((line) => line.items), ...runs]
-    .sort((left, right) => (left.sequence ?? 0) - (right.sequence ?? 0));
+function githubSlipStretch(entries: GitHubSlipEntry[], items: TimelineItem[]): TimelineItem {
   const said = [...items].reverse().find((item) => timelineItemGitHubFact(item) || timelineItemWorkflowRun(item))
     ?? items[items.length - 1]!;
-  return { ...said, id: `pull:${items[0]!.id}`, sequence: foldRow(items).sequence, folded: items, pullRequests: lines,
-    ...(runs.length > 0 ? { workflowRuns: runs } : {}) };
+  return {
+    ...said,
+    id: `pull:${items[0]!.id}`,
+    sentAt: items[0]!.sentAt,
+    sequence: foldRow(items).sequence,
+    folded: items,
+    githubSlip: entries,
+  };
 }
 
 export type FoldSummary = {

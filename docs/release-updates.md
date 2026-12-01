@@ -1,5 +1,11 @@
 # Release Updates
 
+## Unreleased: GitHub slips order pull requests and workflow runs chronologically
+
+A GitHub activity slip (`PullRequestSlip`) used to keep pull request entries in a separate list ahead of workflow run verdicts, keep each pull request at the position where it first appeared even after later updates, and stamp the message header with GitHub's newest item rather than the start of the stretch. When a workflow run finished between two pull requests, or when an earlier pull request received a later verdict, entries appeared with timestamps out of order (for example `3:15 AM`, `3:19 AM`, `3:18 AM` under a `3:19 AM` header). Pull requests and workflow runs in one stretch now share a single ordered `githubSlip` list sorted oldest-to-newest by each entry's latest event, and the slip header carries the timestamp of the stretch's first item.
+
+Web only. Recovery is a CI-validated beta reverting this change.
+
 ## Unreleased: a row for work in progress is one line: who, and what they are doing now
 
 A work row, and a reply being written, carried the whole header of a message: the time, then the owner, machine, mode, context, model and effort chips, which wrapped onto a second line and buried the step. Such a row is now a presence mark (design page "从流到结晶", section 在场的统一表达):
