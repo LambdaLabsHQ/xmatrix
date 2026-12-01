@@ -152,7 +152,7 @@ import { QuotaRetryNotice } from "./quota-retry-notice";
 import { useChannelWithInstanceIdentities } from "./realtime-channels";
 import { useMessageSenderStatus } from "./realtime-message-avatar";
 import { useLiveReplyText } from "./use-channel-live";
-import { LiveWorkMark } from "./live-work-mark";
+import { LiveWorkMark, LiveWorkSteps } from "./live-work-mark";
 import { liveWorkOf } from "./live-reply-rows";
 import { parsePresentedRoutingDecision, RoutingDecisionBoard } from "./routing-decision-board";
 import {
@@ -1115,9 +1115,16 @@ const MessageRow = memo(function MessageRow({
   const writing = Boolean(message.writing);
   // A work row: an Agent at work that is not writing a reply. It has no words, only its step.
   const liveWork = writing ? liveWorkOf(message.metadata) : undefined;
+  // A work row has no words, so its steps have its body to open into; a reply being written keeps its body for its words.
+  const [workStepsOpen, setWorkStepsOpen] = useState(false);
+  const toggleWorkSteps = useCallback(() => setWorkStepsOpen((open) => !open), []);
+  // A row for work in progress is a presence mark: who, and what they are doing now. Who owns the Instance,
+  // its machine, model and effort do not change while it works, so they wait behind its name.
+  const [liveIdentityOpen, setLiveIdentityOpen] = useState(false);
+  const identityShown = !writing || liveIdentityOpen;
   const liveMark = writing && (
     <LiveWorkMark instanceId={liveWork?.instanceId ?? message.senderInstanceId} fallback={liveWork ? "Working" : "Writing"}
-      others={liveWork?.others} />
+      others={liveWork?.others} {...(liveWork ? { open: workStepsOpen, onToggle: toggleWorkSteps } : {})} />
   );
   const writingBody = useDeferredValue(useLiveReplyText(writing ? message.messageId : undefined));
   const messageBody = writing ? writingBody ?? "" : message.body;
@@ -1630,6 +1637,8 @@ const MessageRow = memo(function MessageRow({
     baseCardBody = <GitHubWordsSlip fact={githubFact} />;
   } else if (workActivity) {
     baseCardBody = <WorkActivityFold activity={workActivity} />;
+  } else if (liveWork && workStepsOpen) {
+    baseCardBody = <LiveWorkSteps instanceId={liveWork.instanceId} />;
   } else if (connectorReceipt) {
     baseCardBody = (
       <div {...(message.messageId && !connectorReceipt.some((e) => e.private) ? { [MESSAGE_BODY_ATTRIBUTE]: message.messageId } : {})}>
@@ -1768,19 +1777,27 @@ const MessageRow = memo(function MessageRow({
       ) : avatarNode)}
       <div className={MESSAGE_COLUMN_CLASS_NAME}>
         {compactLayout && message.continuation && message.sendStatus === "pending" && <div className="mb-0.5"><MessageSendingMark label /></div>}
-        {message.continuation && liveMark && <div className="mb-0.5 flex min-w-0">{liveMark}</div>}
+        {message.continuation && liveMark && <div className="group/live mb-0.5 flex min-w-0">{liveMark}</div>}
         {!message.continuation && (
           <div className={cn(MESSAGE_HEAD_CLASS_NAME, compactLayout && "mb-1 items-center gap-2")}>
             {compactLayout && avatarNode}
-            <div className={cn(MESSAGE_META_CLASS_NAME, compactLayout && "gap-x-1.5")}>
-              <span className={cn(MESSAGE_AUTHOR_NAME_CLASS_NAME, compactLayout && "text-[13.5px] font-bold")}>{message.author}</span>
+            <div className={cn(MESSAGE_META_CLASS_NAME, compactLayout && "gap-x-1.5", writing && "group/live")}>
+              {writing ? (
+                <button type="button" aria-expanded={liveIdentityOpen} title={liveIdentityOpen ? "Hide details" : "Show details"}
+                  className={cn(MESSAGE_AUTHOR_NAME_CLASS_NAME, compactLayout && "text-[13.5px] font-bold", "text-left hover:underline")}
+                  onClick={() => setLiveIdentityOpen((open) => !open)}>
+                  {message.author}
+                </button>
+              ) : (
+                <span className={cn(MESSAGE_AUTHOR_NAME_CLASS_NAME, compactLayout && "text-[13.5px] font-bold")}>{message.author}</span>
+              )}
               {sourceApplication && (
                 <span className="text-xs text-muted-foreground" title="OAuth application name supplied by its registration">via {sourceApplication.name}</span>
               )}
-              <MessageTimestamp value={message.sentAt} className={MESSAGE_HEADER_TIMESTAMP_CLASS_NAME} />
+              {!writing && <MessageTimestamp value={message.sentAt} className={MESSAGE_HEADER_TIMESTAMP_CLASS_NAME} />}
               {message.sendStatus === "pending" && <MessageSendingMark label />}
               {liveMark}
-              <span className="contents">
+              <span className={identityShown ? "contents" : "hidden"} data-live-identity={writing ? (liveIdentityOpen ? "open" : "closed") : undefined}>
                 {message.senderKind === "agent" && !message.reservedSystemAgent
                   && (!message.retagged || message.retagged.keys.some((k) => k === "owner" || k === "machine")) && (
                   <NamedAgentIdentityLabels message={message} spaceId={channel?.spaceId} token={token} />

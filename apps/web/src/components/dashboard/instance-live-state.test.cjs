@@ -201,7 +201,8 @@ test("an Instance thinking or using tools has a work row; one writing a reply ha
   const working = after([{ seq: 1, state: "thinking" }, { seq: 2, state: "tool", toolName: "Bash", toolDetail: "pnpm test" }]);
   assert.deepEqual(liveWork(working), [{ instanceId: "instance-1", channelId: "channel-1", since: 1_000 }]);
   const progress = instanceLiveProgress(working.instances.get("instance-1"));
-  assert.deepEqual(progress, { label: "Bash", detail: "pnpm test", actions: 1, since: 1_000 });
+  assert.deepEqual(progress, { label: "Bash", detail: "pnpm test", actions: 1, since: 1_000,
+    steps: [{ tool: "Bash", detail: "pnpm test", at: 1_001 }] });
   const replying = applyInstanceLive(working, frame({ seq: 3, replyMessageId: "reply-1", append: "Hi" }), 1_010);
   assert.deepEqual(liveWork(replying), []);
 });
@@ -214,6 +215,22 @@ test("each tool begun counts once, however many frames it reports, and the count
     { seq: 6, replyMessageId: "reply-1", append: "done" },
   ]);
   assert.equal(state.instances.get("instance-1").actions, 3);
+});
+
+test("a stretch keeps its steps in order, learns a step's target a frame late, and starts afresh with the next stretch", () => {
+  let state = after([
+    { seq: 1, state: "tool", toolName: "Read", workMessageId: "work-1" },
+    { seq: 2, state: "tool", toolName: "Read", toolDetail: "dock.tsx", workMessageId: "work-1" },
+    { seq: 3, state: "thinking", workMessageId: "work-1" },
+    { seq: 4, state: "tool", toolName: "Bash", toolDetail: "pnpm test", workMessageId: "work-1" },
+  ]);
+  const steps = state.instances.get("instance-1").steps;
+  assert.deepEqual(steps.map(({ tool, detail }) => [tool, detail]), [["Read", "dock.tsx"], ["Bash", "pnpm test"]]);
+  // A frame that changes nothing about the steps keeps the same list, so a row listing them does not redraw.
+  state = applyInstanceLive(state, frame({ seq: 5, state: "tool", toolName: "Bash", toolDetail: "pnpm test", workMessageId: "work-1" }), 1_050);
+  assert.equal(state.instances.get("instance-1").steps, steps);
+  state = applyInstanceLive(commitLiveReply(state, "work-1"), frame({ seq: 6, state: "tool", toolName: "Edit", workMessageId: "work-2" }), 2_000);
+  assert.deepEqual(state.instances.get("instance-1").steps, [{ tool: "Edit", at: 2_000 }]);
 });
 
 test("a tool summary is kept to one bounded line and only while a tool runs", () => {
