@@ -22,14 +22,15 @@ for (const mobile of [false, true]) {
     // Summary prose and provenance keep paper typography rather than inheriting wood's 740 engraving or glass hover.
     const regenerate = summary.getByRole('button', { name: 'Regenerate Summary' });
     if (!mobile) await regenerate.hover();
+    await expect(summary.locator('.identity-avatar-face')).toBeVisible();
     const paperType = await summary.evaluate((node) => {
       const prose = node.querySelector('p')!;
-      const colophon = node.querySelector('[title]')!;
+      const sequence = Array.from(node.querySelectorAll('span')).find((el) => el.textContent?.trim() === '#12')!;
       const button = node.querySelector('button')!;
       return {
         proseWeight: Number(getComputedStyle(prose).fontWeight),
         proseColor: getComputedStyle(prose).color,
-        colophonColor: getComputedStyle(colophon).color,
+        colophonColor: getComputedStyle(sequence).color,
         buttonRadius: getComputedStyle(button).borderRadius,
         buttonBackdrop: getComputedStyle(button).backdropFilter,
       };
