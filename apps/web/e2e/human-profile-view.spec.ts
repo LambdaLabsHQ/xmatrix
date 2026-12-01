@@ -145,11 +145,13 @@ test("picking a photo opens the crop step: drag reframes, save uploads", async (
     .toBeGreaterThan(0);
 });
 
-test("message avatar opens that member's profile page, and the timeline does not move", async ({ page }) => {
+test("message author opens that member's profile page, and the timeline does not move", async ({ page }) => {
   await openChannel(page);
-  const avatar = page.locator(".identity-avatar.message-author-avatar").first();
-  await avatar.waitFor({ state: "visible", timeout: 30_000 });
-  await avatar.click();
+  const row = page.locator(".app-message-timeline .app-message-row", { hasText: "Yiming Hu" }).first();
+  await row.waitFor({ state: "visible", timeout: 30_000 });
+  await row.hover();
+  const author = row.locator(".app-message-author-name", { hasText: "Yiming Hu" }).first();
+  await author.click();
   await expect(page.getByRole("heading", { name: "Yiming Hu" })).toBeVisible();
   // A colleague's profile is read-only: no editor, no sign-in email.
   await expect(page.getByRole("button", { name: "Edit profile" })).toHaveCount(0);

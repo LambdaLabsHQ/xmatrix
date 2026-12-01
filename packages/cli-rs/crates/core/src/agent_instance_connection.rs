@@ -17,7 +17,8 @@ use crate::agent_instance_delivery::{
     registered_author_from, spawn_initial_message_id,
 };
 pub use crate::agent_instance_delivery::{
-    PromptCarriedHistory, record_prompt_carried_history, take_context_for_next_turn,
+    PromptCarriedHistory, record_prompt_carried_history, take_context_evicted_count,
+    take_context_for_next_turn,
 };
 use crate::agent_runtime_issue::RuntimeIssueTracker;
 use crate::agent_trace_read::{
@@ -146,7 +147,11 @@ impl AgentPresenceSnapshot {
         let previous_model_label = self
             .status_chips
             .as_deref()
-            .and_then(|chips| chips.iter().find(|chip| chip.id.eq_ignore_ascii_case("model")))
+            .and_then(|chips| {
+                chips
+                    .iter()
+                    .find(|chip| chip.id.eq_ignore_ascii_case("model"))
+            })
             .and_then(|chip| chip.value.clone());
         merge_present(&mut self.model, model);
         let model_changed = self.model != previous_model;
@@ -184,7 +189,9 @@ impl AgentPresenceSnapshot {
                 .to_string();
         }
         if keep_existing
-            && let Some(label) = existing_label.map(str::trim).filter(|value| !value.is_empty())
+            && let Some(label) = existing_label
+                .map(str::trim)
+                .filter(|value| !value.is_empty())
         {
             return label.to_string();
         }
@@ -203,7 +210,11 @@ impl AgentPresenceSnapshot {
         let incoming_label = self
             .status_chips
             .as_deref()
-            .and_then(|chips| chips.iter().find(|chip| chip.id.eq_ignore_ascii_case("model")))
+            .and_then(|chips| {
+                chips
+                    .iter()
+                    .find(|chip| chip.id.eq_ignore_ascii_case("model"))
+            })
             .and_then(|chip| chip.value.as_deref());
         let fallback_label = if !model_changed
             && let Some(prev) = previous_model_label
@@ -215,7 +226,9 @@ impl AgentPresenceSnapshot {
         };
         let resolved = self.resolved_model_label(model, true, fallback_label);
         if let Some(chips) = self.status_chips.as_mut()
-            && let Some(chip) = chips.iter_mut().find(|chip| chip.id.eq_ignore_ascii_case("model"))
+            && let Some(chip) = chips
+                .iter_mut()
+                .find(|chip| chip.id.eq_ignore_ascii_case("model"))
         {
             chip.value = Some(resolved);
         }

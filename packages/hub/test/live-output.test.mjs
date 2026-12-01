@@ -11,7 +11,7 @@ import {
 import { MACHINE_DAEMON_AUTHORITY_REQUIRED_CAPABILITIES } from "../src/runtime-transport/machine-daemon-port.ts";
 import { createProductionRelayRuntimeProductPortFactory } from "../src/runtime-transport/production-product-port-factory.ts";
 import { RUNTIME_COMMITTED_EVENT_URL, runtimeJsonRequest } from "../src/runtime-transport/runtime-principal-delivery.ts";
-import { ChannelLiveOutput, LIVE_WATCHERS_PER_CHANNEL } from "../src/runtime-transport/live-output-watches.ts";
+import { ChannelLiveOutput, LIVE_WATCHERS_PER_CHANNEL, parseLiveOutputFrame } from "../src/runtime-transport/live-output-watches.ts";
 import {
   INSTANCE_LIVE_BATCH_FRAMES,
   InstanceLiveOutbox,
@@ -311,7 +311,7 @@ test("a client that declares it shows live output keeps reading it across hibern
   const woken = new HumanRuntimeTransport(backend);
   assert.equal(woken.rehydrate(socket, awake.hibernationAttachment(socket)), true);
   const frame = { type: "instance_live", instanceId: "instance-1", channelId: "channel-1", seq: 1, segmentId: "s",
-    state: "tool", toolName: "Read" };
+    state: "tool", toolName: "Read", anchorMessageId: "block-42" };
   assert.equal(woken.deliverInstanceLive("viewer-1", [frame, { ...frame, channelId: "channel-2" }]), 1);
   assert.deepEqual(of(socket, "instance_live"), [frame]);
 });
@@ -391,4 +391,15 @@ test("persisted live watches survive Durable Object hibernation without dropping
   const expired = new ChannelLiveOutput({ want() {}, deliverLocal() {}, storage });
   await expired.hydrate(now + WATCH_MS + 1);
   assert.equal(expired.wantedForMs("channel-1", now + WATCH_MS + 1), 0);
+});
+
+test("parseLiveOutputFrame accepts a bounded anchorMessageId and rejects malformed ones", () => {
+  const base = { channelId: "channel-1", seq: 1, segmentId: "s-1", state: "thinking" };
+  assert.deepEqual(
+    parseLiveOutputFrame({ ...base, anchorMessageId: "msg-99" }),
+    { ...base, anchorMessageId: "msg-99" },
+  );
+  assert.equal(parseLiveOutputFrame({ ...base, anchorMessageId: "" }), undefined);
+  assert.equal(parseLiveOutputFrame({ ...base, anchorMessageId: 42 }), undefined);
+  assert.equal(parseLiveOutputFrame({ ...base, anchorMessageId: " bad " }), undefined);
 });
