@@ -423,18 +423,23 @@ export async function wakeInstancesAwaitingMachine(env: Env, scope: { ownerUserI
   const shards = ports.shards ?? createPostgresAuthorityFleet(env, { applicationName: "xmatrix-hub-machine-reconnect",
     statementTimeoutMs: 5_000, transactionTimeoutMs: 10_000, lockTimeoutMs: 2_000 }).physicalShards;
   const wake = ports.wake ?? wakeRestingInstances, newest = ports.newest ?? newestMessageFor;
-  const waiting: Array<{ channelId: string; instanceId: string; ownerUserId: string }> = [];
+  const waiting: Array<{ channelId: string; instanceId: string; ownerUserId: string; awaitingMessageId?: string }> = [];
   for (const { database } of shards) {
     const rows = await database.transaction({ requestId: `machine-reconnect-instances:${crypto.randomUUID()}`,
-      operation: "registration.machine.waiting-instances" }, tx => tx.query<{ channel_id: string; instance_id: string }>({
-      name: "machine_waiting_instances_v1",
-      text: `SELECT i.channel_id,i.instance_id FROM data.instances i
+      operation: "registration.machine.waiting-instances" }, tx => tx.query<{ channel_id: string; instance_id: string;
+        awaiting_message_id?: string | null }>({
+      name: "machine_waiting_instances_v2",
+      text: `SELECT i.channel_id,i.instance_id,NULLIF(r.metadata_json->>'wakeAwaitingMessageId','') AS awaiting_message_id
+        FROM data.instances i
         JOIN data.run_agent_registrations b ON b.run_id=i.run_id
+        LEFT JOIN data.runs r ON r.run_id=i.run_id
         WHERE i.rest_state IN ('sleeping','interrupted') AND i.rest_reason=$3
           AND b.owner_user_id=$1 AND b.machine_id=$2 LIMIT ${MACHINE_WAKE_LIMIT}`,
       values: [scope.ownerUserId, scope.machineId, MACHINE_OFFLINE_REST_REASON], maxRows: MACHINE_WAKE_LIMIT }));
     for (const row of rows) waiting.push({ channelId: String(row.channel_id), instanceId: String(row.instance_id),
-      ownerUserId: scope.ownerUserId });
+      ownerUserId: scope.ownerUserId,
+      ...(typeof row.awaiting_message_id === "string" && row.awaiting_message_id
+        ? { awaitingMessageId: row.awaiting_message_id } : {}) });
   }
   const woken = await Promise.allSettled(waiting.map(async item => {
     const prompt = await newest(env, item);
@@ -447,21 +452,36 @@ export async function wakeInstancesAwaitingMachine(env: Env, scope: { ownerUserI
   return waiting.length;
 }
 
-/** The newest message in the Channel someone other than the Instance wrote, read as the Instance's owner. */
-async function newestMessageFor(env: Env, input: { channelId: string; instanceId: string; ownerUserId: string }) {
+/** The message a reconnect wakes an Instance with, read as the Instance's owner. */
+async function newestMessageFor(env: Env, input: { channelId: string; instanceId: string; ownerUserId: string;
+  awaitingMessageId?: string }) {
   const { database, directory } = runtimePlacement(env);
   const commandId = `machine-wake-prompt:${input.instanceId}`.slice(0, 200);
   const { placement } = await channelLaunchRepository({ database, directory, commandId, channelId: input.channelId });
   const page = await new PostgresMessageRepository(database).history({ requestId: commandId, spaceId: placement.spaceId,
     principal: { kind: "user", id: input.ownerUserId }, channelId: input.channelId, limit: 20 });
-  const newest = page.messages
-    // What someone said: not a notice xMatrix records under a person's name.
-    .filter(row => (row.senderKind === "user" || row.senderKind === "agent") && row.senderId !== input.instanceId &&
-      row.messageKind === "xmatrix.message.text" && !row.recalledAt && !row.deletedAt)
-    .map(postgresProductMessage)
+  return machineWakePrompt(page.messages, input);
+}
+
+/**
+ * The message whose wake the machine's absence refused, when it is still
+ * there: whoever wrote it, since a Norn request or other work xMatrix writes
+ * for the Instance is exactly what it was to wake for (2026-12-01: five Norn
+ * requests sent while a daemon restarted for an update woke nothing on its
+ * reconnect, and expired). Otherwise the newest message someone other than
+ * the Instance wrote; xMatrix's own notices under a person's name wake nobody.
+ */
+export function machineWakePrompt(rows: readonly Record<string, unknown>[],
+  input: { instanceId: string; awaitingMessageId?: string }): { messageId: string; body: string } | undefined {
+  const prompt = (candidates: readonly Record<string, unknown>[]) => candidates.map(postgresProductMessage)
     .filter(message => typeof message.messageId === "string" && typeof message.body === "string" && message.body)
-    .sort((a, b) => Number(b.sequence) - Number(a.sequence))[0];
-  return newest ? { messageId: newest.messageId as string, body: newest.body as string } : undefined;
+    .sort((a, b) => Number(b.sequence) - Number(a.sequence))
+    .map(message => ({ messageId: message.messageId as string, body: message.body as string }))[0];
+  const live = rows.filter(row => !row.recalledAt && !row.deletedAt);
+  const awaited = input.awaitingMessageId
+    ? prompt(live.filter(row => row.messageId === input.awaitingMessageId)) : undefined;
+  return awaited ?? prompt(live.filter(row => (row.senderKind === "user" || row.senderKind === "agent") &&
+    row.senderId !== input.instanceId && row.messageKind === "xmatrix.message.text"));
 }
 
 /** Records what a source Instance's refused turn used up of its provider quota. */

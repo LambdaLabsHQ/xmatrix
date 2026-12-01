@@ -653,11 +653,24 @@ export class PostgresRegistrationRebornRepository extends RegistrationPreparatio
         refused.push({ instanceId, code, permanent });
         if (code === "registration_daemon_offline") await this.database.transaction({
           requestId: `${commandId}:offline:${instanceId}`.slice(0, 200), operation: "registration.wake.machine-offline",
-          placement: this.placement }, tx => tx.query({ name: "registration_wake_resting_machine_offline_v1",
-          text: `UPDATE data.instances SET rest_reason=$2,version=version+1,updated_at=GREATEST(updated_at,$3::timestamptz)
-            WHERE instance_id=$1 AND channel_id=$4 AND status='offline' AND rest_state IN ('sleeping','interrupted')
-              AND rest_reason IS DISTINCT FROM $2 RETURNING instance_id`,
-          values: [instanceId, MACHINE_OFFLINE_REST_REASON, new Date().toISOString(), channelId], maxRows: 1 }));
+          placement: this.placement }, async tx => {
+          await tx.query({ name: "registration_wake_resting_machine_offline_v1",
+            text: `UPDATE data.instances SET rest_reason=$2,version=version+1,updated_at=GREATEST(updated_at,$3::timestamptz)
+              WHERE instance_id=$1 AND channel_id=$4 AND status='offline' AND rest_state IN ('sleeping','interrupted')
+                AND rest_reason IS DISTINCT FROM $2 RETURNING instance_id`,
+            values: [instanceId, MACHINE_OFFLINE_REST_REASON, new Date().toISOString(), channelId], maxRows: 1 });
+          // The message whose wake was refused is the one the reconnect wakes it
+          // with. Whoever wrote it: a Norn request or other xMatrix-authored
+          // work is no message the reconnect could otherwise find (2026-12-01).
+          // It rides on the resting Run, so the successor Run never carries it.
+          await tx.query({ name: "registration_wake_resting_awaiting_message_v1",
+            text: `UPDATE data.runs r SET metadata_json=jsonb_set(COALESCE(r.metadata_json,'{}'::jsonb),
+                '{wakeAwaitingMessageId}',to_jsonb($3::text)),version=r.version+1,updated_at=clock_timestamp()
+              FROM data.instances i WHERE i.instance_id=$1 AND i.channel_id=$2 AND r.run_id=i.run_id
+                AND i.status='offline' AND i.rest_state IN ('sleeping','interrupted') AND i.rest_reason=$4
+                AND r.metadata_json->>'wakeAwaitingMessageId' IS DISTINCT FROM $3`,
+            values: [instanceId, channelId, sourceMessageId, MACHINE_OFFLINE_REST_REASON], maxRows: 0 });
+        });
         if (permanent) await this.database.transaction({ requestId: `${commandId}:rest:${instanceId}`.slice(0, 200),
           operation: "registration.wake.retire", placement: this.placement }, tx => tx.query({
           name: "registration_wake_resting_fail_v1", text: WAKE_FAILED_SQL,
