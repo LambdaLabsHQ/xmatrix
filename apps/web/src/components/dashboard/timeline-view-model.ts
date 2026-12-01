@@ -126,13 +126,14 @@ export function resolveNextFirstItemIndex(
 
 /** Pure high-water exposure fold across rendered timeline items. */
 export function computeExposedHighWater(
-  items: ReadonlyArray<{ data?: Pick<TimelineItem, "channelId" | "sequence"> }>,
+  items: ReadonlyArray<{ data?: Pick<TimelineItem, "channelId" | "sequence" | "connectorResults"> }>,
   fallbackChannelId: string | undefined,
 ): Map<string, number> {
   const highWater = new Map<string, number>();
-  for (const { data: message } of items) {
-    const channelId = message?.channelId ?? fallbackChannelId;
-    const sequence = message?.sequence;
+  // A connector result drawn on its command is seen with that command.
+  for (const message of items.flatMap(({ data }) => data ? [data, ...(data.connectorResults ?? [])] : [])) {
+    const channelId = message.channelId ?? fallbackChannelId;
+    const sequence = message.sequence;
     if (!channelId || typeof sequence !== "number" || !Number.isFinite(sequence) || sequence <= 0) continue;
     highWater.set(channelId, Math.max(highWater.get(channelId) ?? 0, sequence));
   }

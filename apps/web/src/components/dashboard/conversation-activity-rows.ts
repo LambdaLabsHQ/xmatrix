@@ -1,6 +1,6 @@
 import {
-  channelActivityOf, githubPullRequestFactOf, isRetiredPlanActivity, messageExternalAppSource, type ChannelActivity,
-  type GitHubPullRequestFact,
+  channelActivityOf, connectorReceiptFixesOf, githubPullRequestFactOf, isRetiredPlanActivity, messageExternalAppSource,
+  parseConnectorInvocation, parseConnectorReceipt, type ChannelActivity, type GitHubPullRequestFact,
 } from "@xmatrix/protocol";
 import type { TimelineItem } from "./workspace-shell-message-model";
 
@@ -185,6 +185,35 @@ function foldRow(items: TimelineItem[]): TimelineItem {
   };
 }
 
+/** The command a connector receipt answers, when the item is a receipt the Hub wrote. */
+function connectorReceiptCommandId(item: TimelineItem): string | undefined {
+  if (item.senderKind !== "app" || item.provenance !== "system_fact" || item.recalledAt) return undefined;
+  const commandId = item.replyToMessageId ?? item.replyTo?.messageId;
+  return commandId && parseConnectorReceipt(item.body) ? commandId : undefined;
+}
+
+/**
+ * Receipts for connector commands loaded in the same timeline, oldest first, keyed by their command:
+ * the command draws its result right after its `@`, so a receipt takes no row of its own. A receipt
+ * whose command is not loaded, was edited or recalled, or that carries a fix for a person to make
+ * keeps its row, where its settings card is.
+ */
+export function connectorResultsByCommand(timeline: readonly TimelineItem[]): Map<string, TimelineItem[]> {
+  const commands = new Set<string>();
+  const results = new Map<string, TimelineItem[]>();
+  for (const item of timeline) {
+    if (item.messageId && item.senderKind !== "app" && !item.editedAt && !item.recalledAt && parseConnectorInvocation(item.body)) {
+      commands.add(item.messageId);
+    }
+    const commandId = connectorReceiptCommandId(item);
+    if (!commandId || !commands.has(commandId) || connectorReceiptFixesOf(item.metadata).length) continue;
+    const list = results.get(commandId);
+    if (list) list.push(item);
+    else results.set(commandId, [item]);
+  }
+  return results;
+}
+
 /**
  * Rows for the timeline, in order. `timeline` is ordered oldest first; the
  * rows keep that order, a fold standing where its first entry stood.
@@ -218,7 +247,12 @@ export function buildConversationRows(timeline: readonly TimelineItem[]): Timeli
     pulls = new Map();
     runs = [];
   };
-  for (const item of timeline) {
+  const connectorResults = connectorResultsByCommand(timeline);
+  const drawnOnCommand = new Set([...connectorResults.values()].flat());
+  for (const listed of timeline) {
+    if (drawnOnCommand.has(listed)) continue;
+    const results = listed.messageId ? connectorResults.get(listed.messageId) : undefined;
+    const item = results ? { ...listed, connectorResults: results } : listed;
     if (retiredActivity(item)) continue;
     if (timelineItemWorkflowRun(item)) {
       runs.push(item);

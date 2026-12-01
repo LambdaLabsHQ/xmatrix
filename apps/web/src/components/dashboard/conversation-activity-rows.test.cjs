@@ -188,3 +188,24 @@ test("an outside app source stays visible when the same person switches apps", (
   assert.deepEqual(rows.map((row) => Boolean(row.continuation)), [false, false, true, false, false]);
   assert.ok(rows.every((row) => row.senderId === yiming.id), "the application is not another actor");
 });
+
+test("a connector receipt is drawn on the command it answers, not as a row of its own", () => {
+  const sentry = { author: "Sentry", kind: "app", id: "app:sentry" };
+  const receipt = (commandId, minute, extra = {}) => said(sentry,
+    "App connector command status:\n- List issues: completed; 2 unresolved issues\n- TypeError in checkout", minute,
+    { provenance: "system_fact", replyToMessageId: commandId, ...extra });
+  const command = said(yiming, "@sentry:list_issues:nomadcafe is:unresolved", 0);
+  const answer = receipt(command.messageId, 1);
+  const needsFix = receipt(command.messageId, 2, { metadata: { xmatrixProvenance: "system_fact",
+    xmatrixConnectorFixes: [{ providerId: "sentry", actionId: "list_issues", remedy: { kind: "reconnect" } }] } });
+  const orphan = receipt("m-not-loaded", 3);
+  const after = said(yiming, "thanks", 4);
+
+  const rows = buildConversationRows([command, answer, needsFix, orphan, after]);
+  assert.deepEqual(rows.map((row) => row.messageId), [command.messageId, needsFix.messageId, orphan.messageId, after.messageId],
+    "a receipt with a fix to make, or whose command is not loaded, keeps its row");
+  assert.deepEqual(rows[0].connectorResults, [answer]);
+
+  const edited = buildConversationRows([{ ...command, editedAt: at(2) }, answer]);
+  assert.equal(edited.length, 2, "an edited command no longer draws what its original statement returned");
+});
