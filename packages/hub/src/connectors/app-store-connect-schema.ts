@@ -1,5 +1,5 @@
 import generated from "./generated/app-store-connect.json";
-import type { operations } from "./generated/app-store-connect";
+import type { AppleOperationId } from "./generated/app-store-connect";
 import type { AppStoreConnectApi } from "./app-store-connect-api";
 import { record } from "./event-format";
 import { ProviderRequestError } from "./http";
@@ -65,13 +65,9 @@ export function appleOperationRequest(id: string, input: AppleOperationInput) {
   return { operation: operation!, path, query, body: record(input.body) };
 }
 
-type ParametersOf<O extends keyof operations> = operations[O] extends { parameters: infer P } ? P : never;
-type BodyOf<O extends keyof operations> = operations[O] extends { requestBody: { content: { "application/json": infer B } } } ? { body: B } : { body?: never };
-type InputOf<O extends keyof operations> = ParametersOf<O> & BodyOf<O>;
-
-/** Zero-runtime generated types for business actions; the existing transport owns JWTs, origin and byte limits. */
-export function requestAppleOperation<O extends keyof operations>(api: AppStoreConnectApi, id: O, input: InputOf<O>) {
-  const call = appleOperationRequest(id, input as AppleOperationInput);
+/** Zero-runtime generated operation-id type for business actions; the existing transport owns JWTs, origin and byte limits. */
+export function requestAppleOperation(api: AppStoreConnectApi, id: AppleOperationId, input: AppleOperationInput) {
+  const call = appleOperationRequest(id, input);
   return api.request(call.path, { method: call.operation.method, query: call.query, data: call.body.data,
     ...(Array.isArray(call.body.included) ? { included: call.body.included } : {}) });
 }
