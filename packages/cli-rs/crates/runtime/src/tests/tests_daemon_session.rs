@@ -2725,3 +2725,33 @@ fn parallel_launch_preserves_advanced_phase_and_detects_missing_identity() {
         "turn_completed"
     ));
 }
+
+#[test]
+fn a_repository_summon_admitted_into_a_managed_directory_checks_that_repository_out() {
+    let wire = |context: serde_json::Value| {
+        serde_json::json!({
+            "type":"machine_spawn_agent", "requestId":"command", "spaceId":"space", "channelId":"channel",
+            "runId":"run", "instanceId":"instance", "identityId":"instance", "runtime":"claude",
+            "harness":{"id":"claude","runtime":"claude","agentType":"claude_code","backend":"claude-print",
+                "defaultArgs":[],"launcherNames":["claude"],"classicConfigDirs":[]},
+            "agentName":"Agent", "prompt":"task", "context":context,
+            "managementSpaceId":"registration-key",
+            "workspace":{"managedKey":"registration-key","ownerUserId":"owner","machineId":"machine","hostId":"host",
+                "canonicalCwd":".xmatrix-management/registration-key","displayName":"o/r","visibility":"private",
+                "createdAt":"now","updatedAt":"now","lastSeenAt":"now"},
+            "registration":{"schemaVersion":1,"key":{"spaceId":"space","ownerUserId":"owner","machineId":"machine","harness":"claude"},
+                "runId":"run","instanceId":"instance","allocationId":"allocation","authorizationDigest":"a".repeat(64),
+                "environmentVersion":1,
+                "resources":{"workspaces":["repo:o/r"],"models":[],"secrets":[],"capabilities":[]}}
+        })
+    };
+    let intent = |context| {
+        super::DaemonSpawnRequest::from_command(serde_json::from_value(wire(context)).unwrap()).unwrap()
+    };
+    // The admitted repository, checked out by the Run: a managed launch.
+    let resolved = super::resolve_registration_spawn(&intent(serde_json::json!({"checkoutRepo":"o/r"})), "machine");
+    assert_eq!(resolved.unwrap().checkout_repo.as_deref(), Some("o/r"));
+    // Any other repository, or none, is not what the launch was admitted for.
+    assert!(super::resolve_registration_spawn(&intent(serde_json::json!({"checkoutRepo":"o/other"})), "machine").is_err());
+    assert!(super::resolve_registration_spawn(&intent(serde_json::json!({})), "machine").is_err());
+}
