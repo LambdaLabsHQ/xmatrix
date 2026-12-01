@@ -9,7 +9,7 @@ import {
  * in `commands` and answers it with `respond`; history is inert.
  */
 export function recordingAgentInstancePort({ respond = () => ({}), signals = { async publish() {} },
-  pullRequestOpened, settleQuestionnaire, markResting, signedOutTurn, offerUsageLimitRetry, holdsNornRequest, recordSignedOutTurn } = {}) {
+  pullRequestOpened, settleQuestionnaire, markResting, signedOutTurn, offerUsageLimitRetry, holdsNornRequest, recordSignedOutTurn, updateWorkActivity } = {}) {
   const commands = [];
   const port = new PostgresAgentInstancePort({
     atomicInstanceConnect: true,
@@ -23,6 +23,12 @@ export function recordingAgentInstancePort({ respond = () => ({}), signals = { a
         commands.push({ family: "acknowledge-message", input, context: undefined });
         return respond("acknowledge-message", input);
       },
+      ...(updateWorkActivity ? {
+        async updateWorkActivity(input) {
+          commands.push({ family: "update-work-activity", input, context: undefined });
+          return updateWorkActivity(input);
+        },
+      } : {}),
     },
     runtime: {
       async getRun() { throw new Error("unexpected Run read"); },
