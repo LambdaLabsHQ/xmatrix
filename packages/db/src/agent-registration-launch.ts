@@ -811,6 +811,9 @@ export class PostgresRegistrationLaunchRepository extends RegistrationPreparatio
         agentName: row.display_name, useRuntimeDefaultModel: input.useRuntimeDefaultModel === true,
         ...(input.useRuntimeDefaultModel && input.preferredModel ? { preferredRuntimeModel: input.preferredModel } : {}),
         ...(workspace.remote_repo ? { remoteRepo: workspace.remote_repo, runWorktree: true } : {}),
+        // The repository a managed-directory Run checks out itself: the
+        // repository its launch was admitted for.
+        ...("checkout_repo" in workspace && workspace.checkout_repo ? { checkoutRepo: workspace.checkout_repo } : {}),
         ...(input.parameterEvidence ? { routingDecision: { source: jevDecided(input.parameterEvidence) ? "jev" : "deterministic",
           parameters: input.parameterEvidence, rows: [], machine: boundMachine(input.key.machineId, input.machineName) } } : {}) };
       await tx.query({ name: "registration_launch_run_v1", text: `INSERT INTO data.runs
