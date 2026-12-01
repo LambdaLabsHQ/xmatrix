@@ -46,7 +46,7 @@ async function open(page: Parameters<typeof openGeneralChannelWithHistory>[0], f
 
 test("the bar rides the row's top edge on paper and leaves its first line readable", async ({ page }) => {
   const { continuation: row } = await open(page, OTHER);
-  await expect(row.locator(".app-message-continuation-gutter")).toHaveCount(1);
+  await expect(row).toHaveAttribute("data-continuation", "true");
   const bar = row.locator(".app-message-hover-toolbar");
   await expect(bar).toHaveCSS("opacity", "0");
   // Hidden, it hangs over the row above and must not catch that row's pointer.

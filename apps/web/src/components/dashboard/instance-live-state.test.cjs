@@ -274,7 +274,18 @@ test("a frame whose tool summary or stretch name is not text is refused", () => 
   assert.equal(isInstanceLiveFrame(frame({ state: "tool", toolDetail: 3 })), false);
   assert.equal(isInstanceLiveFrame(frame({ state: "tool", toolDiff: 42 })), false);
   assert.equal(isInstanceLiveFrame(frame({ workMessageId: {} })), false);
-  assert.equal(isInstanceLiveFrame(frame({ state: "tool", toolName: "Edit", toolDetail: "a.ts", toolDiff: "-a\n+b", workMessageId: "w" })), true);
+  assert.equal(isInstanceLiveFrame(frame({ anchorMessageId: 123 })), false);
+  assert.equal(isInstanceLiveFrame(frame({ state: "tool", toolName: "Edit", toolDetail: "a.ts", toolDiff: "-a\n+b", workMessageId: "w", anchorMessageId: "m-1" })), true);
+});
+
+test("liveWork preserves anchorMessageId across frames and clears it on a new stretch", () => {
+  let state = after([
+    { seq: 1, state: "thinking", workMessageId: "work-1", anchorMessageId: "block-7" },
+    { seq: 2, state: "tool", toolName: "Read", toolDetail: "doc.md", workMessageId: "work-1" },
+  ]);
+  assert.equal(liveWork(state)[0].anchorMessageId, "block-7");
+  state = applyInstanceLive(state, frame({ seq: 3, state: "thinking", workMessageId: "work-2" }), 2_000);
+  assert.equal(liveWork(state)[0].anchorMessageId, undefined);
 });
 
 test("a tool step learns its file diff live and clears toolDiff outside tool state", () => {

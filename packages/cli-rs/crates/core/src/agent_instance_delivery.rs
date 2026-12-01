@@ -225,6 +225,7 @@ const CONTEXT_FOR_NEXT_TURN_MAX: usize = 20;
 
 static CONTEXT_FOR_NEXT_TURN: OnceLock<Mutex<HashMap<String, VecDeque<ChannelMessage>>>> =
     OnceLock::new();
+static CONTEXT_EVICTED_COUNT: OnceLock<Mutex<HashMap<String, usize>>> = OnceLock::new();
 
 /// Whether a dropped delivery is orientation this run has not been shown.
 ///
@@ -301,8 +302,7 @@ pub(crate) fn keep_updated_block_for_next_turn(
     message: &ChannelMessage,
     registered_author: Option<&RegisteredAuthor>,
 ) {
-    if message.message_id.starts_with("thread-root:")
-        || is_work_activity(message.metadata.as_ref())
+    if message.message_id.starts_with("thread-root:") || is_work_activity(message.metadata.as_ref())
     {
         return;
     }
@@ -347,6 +347,9 @@ fn push_context_entry(channel_id: &str, message: &ChannelMessage, replace_existi
     }
     if channel.len() == CONTEXT_FOR_NEXT_TURN_MAX {
         channel.pop_front();
+        if let Ok(mut evicted) = CONTEXT_EVICTED_COUNT.get_or_init(Default::default).lock() {
+            *evicted.entry(channel_id.to_string()).or_default() += 1;
+        }
     }
     channel.push_back(message.clone());
 }
@@ -359,6 +362,15 @@ pub fn take_context_for_next_turn(channel_id: &str) -> Vec<ChannelMessage> {
         .and_then(|kept| kept.lock().ok()?.remove(channel_id))
         .map(Vec::from)
         .unwrap_or_default()
+}
+
+/// How many context/block-diff entries for `channel_id` were evicted due to
+/// queue overflow since the last turn, resetting the counter.
+pub fn take_context_evicted_count(channel_id: &str) -> usize {
+    CONTEXT_EVICTED_COUNT
+        .get()
+        .and_then(|evicted| evicted.lock().ok()?.remove(channel_id))
+        .unwrap_or(0)
 }
 
 /// The newest channel message this run's first prompt already carried.
@@ -1120,5 +1132,29 @@ pub(crate) mod tests {
         assert_eq!(kept[0].entity_version, Some(3));
         assert_eq!(kept[1].message_id, "block-del");
         assert!(kept[1].deleted_at.is_some());
+    }
+
+    #[test]
+    fn context_queue_overflow_tracks_and_resets_evicted_count() {
+        let channel = "channel-eviction-tracking";
+        let _ = super::take_context_for_next_turn(channel);
+        let _ = super::take_context_evicted_count(channel);
+        for index in 0..(super::CONTEXT_FOR_NEXT_TURN_MAX + 3) {
+            let mut msg = test_channel_message(
+                &format!("evict-{index}"),
+                Some(index as u64 + 1),
+                "user",
+                Some("user:1"),
+                "edit",
+                "2026-08-17T00:05:00Z",
+            );
+            msg.channel_id = channel.into();
+            msg.edited_at = Some("2026-08-17T00:05:01Z".into());
+            super::keep_updated_block_for_next_turn(channel, &msg, None);
+        }
+        assert_eq!(super::take_context_evicted_count(channel), 3);
+        assert_eq!(super::take_context_evicted_count(channel), 0);
+        let kept = super::take_context_for_next_turn(channel);
+        assert_eq!(kept.len(), super::CONTEXT_FOR_NEXT_TURN_MAX);
     }
 }

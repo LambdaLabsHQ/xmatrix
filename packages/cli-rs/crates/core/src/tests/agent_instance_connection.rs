@@ -20,9 +20,8 @@ use crate::agent_trace_store::{
     AgentHostTraceAvailability, AgentHostTraceStore, HOST_TRACE_MAX_AGE_MS,
 };
 use crate::protocol::{
-    AgentGoalStatus, AgentInstanceClientMessage, AgentInstanceServerMessage,
-    AgentOperationFailure, AgentRuntimeState, ChannelActivity, LlmQuotaUsage, LlmUsage,
-    SerializedAgent,
+    AgentGoalStatus, AgentInstanceClientMessage, AgentInstanceServerMessage, AgentOperationFailure,
+    AgentRuntimeState, ChannelActivity, LlmQuotaUsage, LlmUsage, SerializedAgent,
 };
 
 use crate::agent_instance_delivery::tests::{replay_frame, test_channel_message};
@@ -68,8 +67,7 @@ async fn read_test_http_request(stream: &mut tokio::net::TcpStream) -> String {
         let read = stream.read(&mut buffer).await.unwrap();
         assert!(read > 0, "HTTP request closed before its body");
         request.extend_from_slice(&buffer[..read]);
-        let Some(header_end) = request.windows(4).position(|window| window == b"\r\n\r\n")
-        else {
+        let Some(header_end) = request.windows(4).position(|window| window == b"\r\n\r\n") else {
             continue;
         };
         let headers = String::from_utf8_lossy(&request[..header_end + 4]);
@@ -118,9 +116,7 @@ async fn attachment_test_listener() -> (tokio::net::TcpListener, std::net::Socke
 }
 
 /// A client registered with the fake Hub listening at `address`.
-async fn registered_test_client(
-    address: std::net::SocketAddr,
-) -> AgentInstanceConnectionClient {
+async fn registered_test_client(address: std::net::SocketAddr) -> AgentInstanceConnectionClient {
     let client = AgentInstanceConnectionClient::new(
         format!("ws://{address}/ws/agent-instances"),
         "token".into(),
@@ -196,8 +192,7 @@ async fn presence_commit_requires_correlated_pong_on_the_same_connection() {
         }
         let presence: serde_json::Value =
             serde_json::from_str(&frames.recv().await.unwrap()).unwrap();
-        let ping: serde_json::Value =
-            serde_json::from_str(&frames.recv().await.unwrap()).unwrap();
+        let ping: serde_json::Value = serde_json::from_str(&frames.recv().await.unwrap()).unwrap();
         assert_eq!(presence["type"], "presence_update");
         assert_eq!(ping["type"], "ping");
         assert_eq!(presence["requestId"], ping["requestId"]);
@@ -370,9 +365,8 @@ async fn attachment_download_uses_the_run_token_and_exact_owner_coordinates() {
         let (mut stream, _) = listener.accept().await.unwrap();
         let request = read_test_http_request(&mut stream).await;
         assert!(
-            request.starts_with(
-                "POST /api/relay-v2/message-attachments/product-media HTTP/1.1\r\n"
-            )
+            request
+                .starts_with("POST /api/relay-v2/message-attachments/product-media HTTP/1.1\r\n")
         );
         assert!(
             request
@@ -488,18 +482,17 @@ async fn a_waiting_trace_read_over_the_socket_answers_when_the_agent_publishes()
             },
         )
         .await;
-        let request =
-            serde_json::to_string(&AgentInstanceServerMessage::TraceHistoryRequested {
-                received_order: None,
-                request_id: "request:wait".into(),
-                instance_id: "instance:1".into(),
-                max_events: 500,
-                since: Some("2026-07-20T00:00:01Z".into()),
-                before: None,
-                max_bytes: None,
-                wait_ms: Some(10_000),
-            })
-            .unwrap();
+        let request = serde_json::to_string(&AgentInstanceServerMessage::TraceHistoryRequested {
+            received_order: None,
+            request_id: "request:wait".into(),
+            instance_id: "instance:1".into(),
+            max_events: 500,
+            since: Some("2026-07-20T00:00:01Z".into()),
+            before: None,
+            max_bytes: None,
+            wait_ms: Some(10_000),
+        })
+        .unwrap();
         // Give the host a moment to bind its trace session and record the baseline.
         tokio::time::sleep(Duration::from_millis(100)).await;
         socket
@@ -745,8 +738,7 @@ fn acks_taken_while_the_socket_is_down_are_replayed_on_the_next_writer() {
 
     let (writer, mut receiver) = mpsc::channel(4);
     assert_eq!(flush_pending_acks(&client.pending_acks, &writer), 1);
-    let flushed: serde_json::Value =
-        serde_json::from_str(&receiver.try_recv().unwrap()).unwrap();
+    let flushed: serde_json::Value = serde_json::from_str(&receiver.try_recv().unwrap()).unwrap();
     assert_eq!(flushed["type"], "channel_message_ack");
     assert_eq!(flushed["messageId"], "msg-7");
     assert_eq!(flushed["sequence"], 7);
@@ -803,8 +795,7 @@ fn a_report_is_sent_again_on_every_new_writer_until_the_hub_answers_it() {
         replay_unanswered_reports(&client.unanswered_reports, &writer),
         3
     );
-    let replayed: serde_json::Value =
-        serde_json::from_str(&receiver.try_recv().unwrap()).unwrap();
+    let replayed: serde_json::Value = serde_json::from_str(&receiver.try_recv().unwrap()).unwrap();
     assert_eq!(replayed["type"], "channel_activity");
     assert_eq!(replayed["requestId"], "r-1");
     assert_eq!(replayed["activity"]["kind"], "pull_request");
@@ -825,8 +816,7 @@ fn a_report_is_sent_again_on_every_new_writer_until_the_hub_answers_it() {
         replay_unanswered_reports(&client.unanswered_reports, &writer),
         1
     );
-    let retried: serde_json::Value =
-        serde_json::from_str(&receiver.try_recv().unwrap()).unwrap();
+    let retried: serde_json::Value = serde_json::from_str(&receiver.try_recv().unwrap()).unwrap();
     assert_eq!(retried["requestId"], "r-3");
 }
 
@@ -984,8 +974,7 @@ async fn a_reconnect_hands_the_runtime_only_what_it_does_not_already_hold() {
         )
     };
     let hub = tokio::spawn(async move {
-        let mut first =
-            agent_socket_fixture::registered_agent_socket(&listener, &connected).await;
+        let mut first = agent_socket_fixture::registered_agent_socket(&listener, &connected).await;
         first
             .send(frame(AgentInstanceServerMessage::ChannelMessageReceived {
                 message: message("message-1", 7),
@@ -999,8 +988,7 @@ async fn a_reconnect_hands_the_runtime_only_what_it_does_not_already_hold() {
             .await
             .unwrap();
         drop(first);
-        let mut second =
-            agent_socket_fixture::registered_agent_socket(&listener, &connected).await;
+        let mut second = agent_socket_fixture::registered_agent_socket(&listener, &connected).await;
         for (id, sequence) in [("message-1", 7), ("message-2", 8)] {
             second
                 .send(frame(replay_frame(message(id, sequence), None)))
@@ -1083,10 +1071,8 @@ fn dispatched_channel_message_completes_pending_request() {
 
 #[test]
 fn authority_compatible_channel_message_omits_live_delivery_ack_request() {
-    let message = authority_compatible_channel_message(
-        "channel-1".to_string(),
-        "visible error".to_string(),
-    );
+    let message =
+        authority_compatible_channel_message("channel-1".to_string(), "visible error".to_string());
     let json = serde_json::to_value(message).unwrap();
 
     assert_eq!(json["type"], "channel_message");
@@ -1112,9 +1098,7 @@ fn reconnect_stops_only_on_a_terminal_hub_rejection() {
         .expect("a binding mismatch can never reconnect");
     assert!(reason.contains("agent_run_binding_mismatch"));
     assert!(terminal_reconnect_rejection(&rejection("agent_run_not_live", false)).is_some());
-    assert!(
-        terminal_reconnect_rejection(&rejection("agent_run_binding_mismatch", true)).is_none()
-    );
+    assert!(terminal_reconnect_rejection(&rejection("agent_run_binding_mismatch", true)).is_none());
     assert!(terminal_reconnect_rejection(&rejection("relay_unavailable", false)).is_none());
     assert!(
         terminal_reconnect_rejection(&AgentInstanceServerMessage::Error {
@@ -1320,8 +1304,7 @@ fn reconnect_replays_merged_presence_and_preserves_quota_windows() {
 
     let (writer, mut receiver) = mpsc::channel(2);
     install_connected_writer(&client.write_tx, &client.latest_presence, writer).unwrap();
-    let replay: serde_json::Value =
-        serde_json::from_str(&receiver.try_recv().unwrap()).unwrap();
+    let replay: serde_json::Value = serde_json::from_str(&receiver.try_recv().unwrap()).unwrap();
     assert_eq!(replay["type"], "presence_update");
     assert_eq!(replay["model"], "gpt-5.6-sol");
     assert_eq!(replay["effort"], "xhigh");
@@ -1341,28 +1324,29 @@ fn reconnect_replays_merged_presence_and_preserves_quota_windows() {
 #[test]
 fn reconnect_snapshot_resolves_and_retains_model_display_name_from_catalog() {
     let mut snapshot = super::AgentPresenceSnapshot::default();
-    let presence = |model: Option<&str>,
-                    models: Option<Vec<crate::protocol::AgentModelInfo>>,
-                    status_chips: Option<Vec<crate::protocol::AgentStatusChip>>| {
-        AgentInstanceClientMessage::PresenceUpdate {
-            request_id: None,
-            status: Some("busy".into()),
-            activity: None,
-            files: None,
-            intent: None,
-            git_branch: None,
-            capabilities: None,
-            runtime_state: None,
-            goal: None,
-            model: model.map(str::to_string),
-            models,
-            effort: None,
-            commands: None,
-            parameters: None,
-            status_chips,
-            usage: None,
-        }
-    };
+    let presence =
+        |model: Option<&str>,
+         models: Option<Vec<crate::protocol::AgentModelInfo>>,
+         status_chips: Option<Vec<crate::protocol::AgentStatusChip>>| {
+            AgentInstanceClientMessage::PresenceUpdate {
+                request_id: None,
+                status: Some("busy".into()),
+                activity: None,
+                files: None,
+                intent: None,
+                git_branch: None,
+                capabilities: None,
+                runtime_state: None,
+                goal: None,
+                model: model.map(str::to_string),
+                models,
+                effort: None,
+                commands: None,
+                parameters: None,
+                status_chips,
+                usage: None,
+            }
+        };
     let catalog = vec![crate::protocol::AgentModelInfo {
         id: "claude-fable-5-2".into(),
         model: "claude-fable-5-2".into(),
@@ -1636,6 +1620,7 @@ fn live_frame(channel_id: &str) -> crate::protocol::LiveOutputFrame {
         tool_detail: None,
         tool_diff: None,
         work_message_id: None,
+        anchor_message_id: None,
         reply_message_id: None,
         reply_to_message_id: None,
         reply_abandoned: None,

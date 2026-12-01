@@ -95,7 +95,7 @@ test("retired plan entries are left out, and talk and pull requests stay whole",
   // A message moments later from the same sender drops the header: the
   // reviewer's second request, claude:1's finding (the plan between is gone),
   // and its pull request after its finding.
-  await expect(page.locator(".app-message-continuation-gutter")).toHaveCount(3);
+  await expect(page.locator('.app-message-row[data-continuation="true"]')).toHaveCount(3);
 
   // The work dock still says what the Instance is on now, as its presence says.
   await expect(page.locator(".app-agent-work-intent")).toContainText("Writing the Web part");
@@ -254,7 +254,7 @@ test("avatar status stays still while live work and rest states change", async (
       instanceId: agent.instances[0]!.id, instanceLabel: agent.instances[0]!.label, channelInstanceId: "1" },
   }));
   const send = await openWorkingAgentsSpace(page, space, messages, "Working now");
-  const avatar = page.locator(".app-message-timeline .message-author-avatar");
+  const avatar = page.locator(".identity-avatar:has(.identity-avatar-status)").first();
   const dot = avatar.locator(".identity-avatar-status");
   const face = avatar.locator(".identity-avatar-face");
   const still = async () => {
@@ -285,7 +285,7 @@ test("avatar status stays still while live work and rest states change", async (
   await expect(avatar).toHaveAttribute("data-rest", "waking");
   await expect(face).toHaveCSS("opacity", "0.55");
   expect(await dot.evaluate(node => getComputedStyle(node).boxShadow)).not.toBe("none");
-  expect(await face.evaluate(node => getComputedStyle(node).filter)).toContain("grayscale(1)");
+  await expect(face).toHaveClass(/\bgrayscale\b/);
   await still();
   await page.emulateMedia({ reducedMotion: "reduce" });
   await still();

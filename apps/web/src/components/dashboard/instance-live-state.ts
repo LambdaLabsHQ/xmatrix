@@ -47,6 +47,8 @@ export type InstanceLive = Readonly<{
   steps: readonly LiveWorkStep[];
   /** The stretch becomes the Channel message with this id when it ends, as its runtime said when it began. */
   workMessageId?: string;
+  /** Channel block/message id this live work anchors to, for right-rail jump-to-block navigation. */
+  anchorMessageId?: string;
   /** The last stretch's message, already here: a frame still naming it does not begin that stretch again. */
   workEnded?: string;
   /** The segment is a reply that becomes the Channel message with this id. */
@@ -84,6 +86,8 @@ export type LiveWorkRef = Readonly<{
   instanceId: string;
   /** The message the stretch becomes, from a runtime that records it; else the row is the Instance's alone. */
   workMessageId?: string;
+  /** Channel block/message id this live work anchors to (e.g. a block being edited in place). */
+  anchorMessageId?: string;
   channelId: string;
   since: number;
 }>;
@@ -118,6 +122,7 @@ export function isInstanceLiveFrame(value: unknown): value is HumanInstanceLiveM
     optionalString(frame.toolName) && optionalString((frame as { toolDetail?: unknown }).toolDetail) &&
     optionalString((frame as { toolDiff?: unknown }).toolDiff) &&
     optionalString((frame as { workMessageId?: unknown }).workMessageId) &&
+    optionalString((frame as { anchorMessageId?: unknown }).anchorMessageId) &&
     optionalString(frame.replyMessageId) && optionalString(frame.replyToMessageId) &&
     (frame.replyAbandoned === undefined || typeof frame.replyAbandoned === "boolean");
 }
@@ -186,6 +191,7 @@ export function applyInstanceLive(state: InstanceLiveState, frame: HumanInstance
     ? rawToolDiff.slice(0, LIVE_OUTPUT_TOOL_DIFF_MAX_CHARS)
     : undefined;
   const workMessageId = newStretch ? named : held?.workMessageId;
+  const anchorMessageId = (frame as { anchorMessageId?: string }).anchorMessageId || (newStretch ? undefined : held?.anchorMessageId);
   const workEnded = newStretch ? undefined : held?.workEnded;
   const before = held && !newStretch ? held.steps : [];
   const last = before[before.length - 1];
@@ -213,6 +219,7 @@ export function applyInstanceLive(state: InstanceLiveState, frame: HumanInstance
   return withInstance(state, frame.instanceId, {
     instanceId: frame.instanceId, channelId: frame.channelId, seq: frame.seq, segmentId: frame.segmentId,
     state: frame.state, text, workSince, actions, steps, ...(workMessageId ? { workMessageId } : {}),
+    ...(anchorMessageId ? { anchorMessageId } : {}),
     ...(workEnded ? { workEnded } : {}),
     ...(clipped ? { clipped: true as const } : {}),
     ...(frame.state === "tool" && frame.toolName ? { toolName: frame.toolName } : {}),
@@ -298,7 +305,8 @@ export function liveWork(state: InstanceLiveState): LiveWorkRef[] {
   for (const entry of state.instances.values()) {
     if (entry.replyMessageId || entry.state === "idle") continue;
     work.push({ instanceId: entry.instanceId, channelId: entry.channelId, since: entry.workSince,
-      ...(entry.workMessageId ? { workMessageId: entry.workMessageId } : {}) });
+      ...(entry.workMessageId ? { workMessageId: entry.workMessageId } : {}),
+      ...(entry.anchorMessageId ? { anchorMessageId: entry.anchorMessageId } : {}) });
   }
   return work.sort((left, right) => left.since - right.since || left.instanceId.localeCompare(right.instanceId));
 }
