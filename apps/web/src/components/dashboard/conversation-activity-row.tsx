@@ -2,7 +2,7 @@
 
 import { Fragment, type ReactNode } from "react";
 import {
-  CircleCheck, CircleDot, CircleX, Eye, GitMerge, GitPullRequest, GitPullRequestClosed, MessageSquare,
+  ChevronRight, CircleCheck, CircleDot, CircleX, Eye, GitMerge, GitPullRequest, GitPullRequestClosed, MessageSquare,
   type LucideIcon,
 } from "lucide-react";
 
@@ -12,7 +12,10 @@ import { formatMessageDateTime, formatMessageTimestamp } from "./channel-history
 import { RichMessageContent } from "./workspace-shell-rich-message";
 import { timelineItemActivity, timelineItemGitHubFact, timelineItemWorkflowRun } from "./conversation-activity-rows";
 import type { TimelineItem } from "./workspace-shell-message-model";
-import type { GitHubPullRequestFact, GitHubWorkflowRunFact, GitHubWorkflowRunRef } from "@xmatrix/protocol";
+import {
+  channelActivityLine,
+  type ChannelActivity, type GitHubPullRequestFact, type GitHubWorkflowRunFact, type GitHubWorkflowRunRef,
+} from "@xmatrix/protocol";
 
 function exhaustive(value: never): never {
   throw new Error(`Unhandled GitHub fact: ${JSON.stringify(value)}`);
@@ -300,5 +303,35 @@ export function GitHubWordsSlip({ fact }: { fact: GitHubPullRequestFact }) {
         {fact.words && <div className="app-connector-receipt-detail"><RichMessageContent body={fact.words} /></div>}
       </div>
     </div>
+  );
+}
+
+/**
+ * A finished stretch of an Agent's work, folded to one line: how long it ran
+ * and how many tools it used. Opened, it lists each step as the runtime
+ * recorded it: the tool and what it worked on, never a tool's input or output.
+ */
+export function WorkActivityFold({ activity }: { activity: Extract<ChannelActivity, { kind: "work" }> }) {
+  const line = channelActivityLine(activity);
+  if (activity.steps.length === 0) {
+    return <p className="app-work-fold text-[12px] text-muted-foreground" data-work-steps="0">{line}</p>;
+  }
+  return (
+    <details className="app-work-fold group text-[12px] text-muted-foreground" data-work-steps={activity.steps.length}>
+      <summary className="inline-flex cursor-pointer list-none items-center gap-1 hover:text-foreground [&::-webkit-details-marker]:hidden">
+        <ChevronRight aria-hidden="true" className="size-3 shrink-0 transition-transform group-open:rotate-90" />
+        <span className="tabular-nums">{line}</span>
+      </summary>
+      <ol className="mt-1 space-y-0.5 pl-4">
+        {activity.steps.map((step, index) => (
+          <li key={`${index}:${step.at}`} className="flex min-w-0 items-baseline gap-2">
+            <Time value={step.at} className="text-[11px]" />
+            <span className="min-w-0 truncate" title={step.detail ? `${step.tool} · ${step.detail}` : step.tool}>
+              <span className="text-foreground">{step.tool}</span>{step.detail && <> · {step.detail}</>}
+            </span>
+          </li>
+        ))}
+      </ol>
+    </details>
   );
 }
