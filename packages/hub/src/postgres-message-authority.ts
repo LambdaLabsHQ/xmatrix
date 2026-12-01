@@ -357,6 +357,8 @@ export function postgresMessageFailure(error: unknown): {
    */
   reported: boolean;
   diagnosticId?: string;
+  /** Static authority-fence label for internal runtime logs; never sent in HTTP bodies. */
+  reason?: string;
 } {
   // Every message operation first resolves its Channel through Space control,
   // which answers an unknown Channel with a 404 of its own. That is the
@@ -365,7 +367,8 @@ export function postgresMessageFailure(error: unknown): {
   if (error instanceof MessageAuthorityError || error instanceof ContentControlError ||
       (error instanceof SpaceControlError && (error.status < 500 || error.retryable))) {
     return { status: error.status, body: { error: error.message, code: error.code, retryable: error.retryable },
-      outage: error.retryable && error.status === 503, reported: false };
+      outage: error.retryable && error.status === 503, reported: false,
+      ...(error instanceof MessageAuthorityError && error.reason ? { reason: error.reason } : {}) };
   }
   if (postgresTransactionConflict(error)) {
     reportPostgresConflict(error);
