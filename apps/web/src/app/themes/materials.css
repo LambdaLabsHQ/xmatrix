@@ -418,9 +418,12 @@ html[data-app-theme] .xmatrix-app.app-dialog-overlay {
   backdrop-filter: none !important;
 }
 
+/* The lens bends the backdrop before the blur softens it. Blurred first, a 22px blur spreads the pane's own drop
+   shadow into its edge, and the lens then folds that grey into the pane: a thick band along the bottom and the
+   right (Daniel 2026-12-01). Small controls blur 2px and never showed it. */
 html[data-app-theme="wood"] .xmatrix-app .app-dialog-panel.app-liquid-glass-fill {
   --app-liquid-surface-bg: oklch(1 0.012 92 / 0.8);
-  --app-liquid-backdrop-filter: blur(22px) var(--app-liquid-lens,) saturate(1.6) brightness(1.04);
+  --app-liquid-backdrop-filter: var(--app-liquid-lens,) blur(22px) saturate(1.6) brightness(1.04);
   --muted-foreground: oklch(0.38 0.04 60);
   --border: oklch(0.4 0.07 60 / 0.16);
   color: oklch(0.16 0.02 55) !important;
