@@ -9,6 +9,7 @@
 //! reply was given up, and the Agent hears why as its conversation's next
 //! turn, the way it hears what did not reach a page.
 
+use std::collections::HashMap;
 use std::sync::{Arc, LazyLock, Mutex};
 use std::time::Duration;
 
@@ -54,6 +55,41 @@ fn final_reference(channel_id: &str) -> Option<String> {
         .as_ref()
         .filter(|(channel, _)| channel == channel_id)
         .map(|(_, execution)| execution.clone())
+}
+
+/// Replies that reached each Channel since its Agent was last given input.
+static SENT: LazyLock<Mutex<HashMap<String, Vec<String>>>> = LazyLock::new(Default::default);
+/// A receipt names this many replies; an Agent that wrote more is told how many.
+const RECEIPTS_SHOWN: usize = 10;
+const RECEIPT_WORDS: usize = 60;
+
+/// A reply was published as `message_id`: its Agent hears so with its next input.
+fn sent(channel_id: &str, message_id: &str, body: &str) {
+    let line = body.split_whitespace().collect::<Vec<_>>().join(" ");
+    let words: String = line.chars().take(RECEIPT_WORDS).collect();
+    let more = if line.chars().count() > RECEIPT_WORDS { "…" } else { "" };
+    locked(&SENT)
+        .entry(channel_id.to_string())
+        .or_default()
+        .push(format!("- {message_id}: {words}{more}"));
+}
+
+/// What the Agent's next input in `channel_id` says of the replies it marked
+/// since the last one: each that was published, by the id it has as a message.
+/// An Agent's output is confirmed by its input, so a reply it wrote and does
+/// not find here was not sent, however that came about.
+pub(crate) fn take_receipts(channel_id: &str) -> Option<String> {
+    let lines = locked(&SENT).remove(channel_id).filter(|lines| !lines.is_empty())?;
+    let earlier = lines.len().saturating_sub(RECEIPTS_SHOWN);
+    let shown = lines[earlier..].join("\n");
+    let earlier = if earlier > 0 {
+        format!(" ({earlier} earlier ones too)")
+    } else {
+        String::new()
+    };
+    Some(format!(
+        "[Reply] Sent from your ⟦say⟧ blocks since your last input{earlier}, by message id:\n{shown}\nA block you wrote that is not listed was not sent: write it again."
+    ))
 }
 
 fn enqueue(job: Job) {
@@ -170,8 +206,12 @@ async fn deliver(send: Outgoing) {
         None => Err("this Run's credential is unavailable".into()),
     };
     match sent {
-        Ok(None) => {}
-        Ok(Some(notice)) => notify(&relay, &channel_id, format!("[Reply] {notice}")),
+        Ok(notice) => {
+            self::sent(&channel_id, &reply.reply.message_id, &reply.body);
+            if let Some(notice) = notice {
+                notify(&relay, &channel_id, format!("[Reply] {notice}"));
+            }
+        }
         Err(reason) => {
             crate::runtime_live_output::reply_abandoned(&relay, &channel_id, &reply.reply);
             notify(
@@ -219,6 +259,25 @@ mod tests {
             message_body("plain ⟦after \"x\"⟧ text"),
             "plain ⟦after \"x\"⟧ text"
         );
+    }
+
+    #[test]
+    fn the_next_input_names_each_reply_that_was_sent_once() {
+        let channel = "receipts-channel";
+        assert_eq!(take_receipts(channel), None, "nothing was sent");
+        sent(channel, "m-1", "On it:\n  reading the dock.");
+        sent(channel, "m-2", &"长".repeat(80));
+        let receipts = take_receipts(channel).expect("two replies were sent");
+        assert!(receipts.contains("- m-1: On it: reading the dock.\n"), "{receipts}");
+        assert!(receipts.contains(&format!("- m-2: {}…", "长".repeat(60))), "{receipts}");
+        assert!(receipts.ends_with("was not sent: write it again."));
+        assert_eq!(take_receipts(channel), None, "a receipt is given once");
+        for index in 0..12 {
+            sent(channel, &format!("m-{index}"), "x");
+        }
+        let receipts = take_receipts(channel).unwrap();
+        assert!(receipts.contains("(2 earlier ones too)") && !receipts.contains("- m-1: x\n"), "{receipts}");
+        assert!(receipts.contains("- m-2: x") && receipts.contains("- m-11: x"), "{receipts}");
     }
 
     #[tokio::test]
