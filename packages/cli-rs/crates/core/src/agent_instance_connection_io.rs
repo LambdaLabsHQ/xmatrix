@@ -749,6 +749,25 @@ fn remember_unanswered_report(
     let Ok(mut queue) = reports.lock() else {
         return;
     };
+    if let AgentInstanceClientMessage::ChannelActivity {
+        message_id: Some(work_id),
+        activity: crate::protocol::ChannelActivity::Work { .. },
+        ..
+    } = &report
+    {
+        // A newer checkpoint or final commit supersedes any earlier queued snapshot
+        // of the same work span, so reconnects replay only the latest state.
+        queue.retain(|(_, existing)| {
+            !matches!(
+                existing,
+                AgentInstanceClientMessage::ChannelActivity {
+                    message_id: Some(other_id),
+                    activity: crate::protocol::ChannelActivity::Work { .. },
+                    ..
+                } if other_id == work_id
+            )
+        });
+    }
     if queue.len() >= UNANSWERED_REPORT_LIMIT {
         queue.pop_front();
     }
