@@ -12,8 +12,12 @@ import { runPrincipalOf } from "./run-principal";
 import { getChannel } from "./spaces";
 import type { Env } from "./types";
 
-/** Upper bound on launch context inlined onto a WebSocket spawn push frame. */
-export const MAX_INLINE_LAUNCH_CONTEXT_BYTES = 256 * 1024;
+/**
+ * Upper bound on launch context inlined onto a WebSocket spawn push frame.
+ * Kept well below Cloudflare Workers' 1 MiB WebSocket message limit while
+ * fitting active multilingual channels with linked pages.
+ */
+export const MAX_INLINE_LAUNCH_CONTEXT_BYTES = 512 * 1024;
 
 export type ChannelLaunchContextResult =
   | { ok: true; context: LaunchContext }
