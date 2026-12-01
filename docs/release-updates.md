@@ -6,6 +6,12 @@ Each block of a conversation's details (Summary, Web pages, Agents, Subscription
 
 Web only. Recovery is a CI-validated beta reverting this change.
 
+## Unreleased: Marker-capable Agents use `⟦say⟧` exclusively instead of `xmatrix send` in prompts
+
+Marker-capable Agent Runs now receive a dedicated marker-native Channel contract (`channel-contract-marked.md`) and per-turn reminder (`channel-turn-marked.md`), plus marker-native execution-reference and Antigravity reporting instructions, removing `xmatrix send`, `xmatrix channel edit-message`, and `xmatrix confirm|choose|ask` from their prompts. Cross-Channel reply headers and handoff successor prompts also stay transport-neutral instead of naming `xmatrix send`. The `xmatrix send` and `xmatrix channel edit-message` CLI commands remain available for humans, scripts, and legacy/PTY runtimes, which continue to receive the base `channel-contract.md` and `channel-turn.md`.
+
+CLI and Hub prompts. Recovery is a CI-validated beta reverting this change.
+
 ## Unreleased: Agents can open a question card in their output
 
 Marker-capable Runs can ask, confirm, or offer choices with a closed

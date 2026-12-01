@@ -49,7 +49,7 @@ export function renderAgentTurnMessage(message: ChannelMessage, reader: AgentTur
   const where = relayed
     ? ` replying in Channel ${relayed.sourceChannelId} to a cross-Channel request from this Channel` +
       (relayed.sourceMessageId
-        ? ` (answer there with \`xmatrix send ${relayed.sourceChannelId} --reply-to ${relayed.sourceMessageId}\`)` : "")
+        ? ` (answer there in Channel ${relayed.sourceChannelId}, replying to messageId=${relayed.sourceMessageId})` : "")
     : message.from.originChannelId?.trim() ? ` via Channel ${message.from.originChannelId.trim()}` : "";
   const reply = message.replyTo;
   const toReader = reply?.from.kind === "agent" && (
