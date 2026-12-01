@@ -299,7 +299,7 @@ export function foldSummary(items: readonly TimelineItem[]): FoldSummary {
   const summary: FoldSummary = { segments: [], pullRequests: [] };
   for (const item of items) {
     const activity = timelineItemActivity(item);
-    if (!activity) continue;
+    if (activity?.kind !== "pull_request") continue;
     summary.pullRequests.push({ repository: activity.repository, number: activity.number, url: activity.url });
     summary.segments.push(`↗ ${activity.repository}#${activity.number}`);
   }
