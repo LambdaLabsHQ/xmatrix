@@ -96,8 +96,34 @@ test("an ordinary socket message keeps caller metadata but never Hub-only keys",
   assert.deepEqual(input.residual.appMetadata, { kind: "xmatrix.questionnaire.v1" });
 });
 
+test("a work activity report keeps its pre-allocated workMessageId and refuses reserved ids", async () => {
+  const { commands, port, session } = harness();
+  const reply = await port.execute(session, {
+    type: "channel_activity", requestId: "r-work", channelId: "channel",
+    messageId: "550e8400-e29b-41d4-a716-446655440000",
+    activity: {
+      kind: "work",
+      startedAt: "2026-12-01T18:00:00Z",
+      endedAt: "2026-12-01T18:00:24Z",
+      steps: [{ tool: "Read", detail: "packages/hub/src/index.ts", at: "2026-12-01T18:00:02Z" }],
+    },
+  });
+  assert.equal(reply.type, "channel_message_dispatched");
+  assert.equal(reply.messageId, "550e8400-e29b-41d4-a716-446655440000");
+  assert.equal(commands[0].input.messageKind, "xmatrix.activity");
+  assert.equal(commands[0].input.body, "Worked for 24s · 1 action");
+  assert.equal(commands[0].input.residual.appMetadata.xmatrixActivity.kind, "work");
+
+  await assert.rejects(port.execute(session, {
+    type: "channel_activity", requestId: "r-bad-id", channelId: "channel",
+    messageId: "system:forged",
+    activity: { kind: "work", startedAt: "2026-12-01T18:00:00Z", endedAt: "2026-12-01T18:00:05Z", steps: [] },
+  }), (error) => error.failure?.code === "invalid_channel_activity");
+});
+
 test("a Hub that accepts activity says so when an Instance connects", async () => {
   const { AGENT_INSTANCE_HUB_CAPABILITIES } = await import(
     "../src/runtime-transport/postgres-agent-instance-port.ts");
   assert.ok(AGENT_INSTANCE_HUB_CAPABILITIES.includes("channel_activity"));
+  assert.ok(AGENT_INSTANCE_HUB_CAPABILITIES.includes("channel_activity_work"));
 });

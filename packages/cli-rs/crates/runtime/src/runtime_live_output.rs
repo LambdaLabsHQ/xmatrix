@@ -20,9 +20,11 @@ use std::time::Duration;
 use serde_json::Value;
 use xmatrix_cli_core::agent_instance_connection::AgentInstanceConnectionClient;
 use xmatrix_cli_core::protocol::{
-    LIVE_OUTPUT_APPEND_MAX_CHARS, LiveOutputFrame, LiveOutputState, SerializedAgent,
+    ChannelActivity, LIVE_OUTPUT_APPEND_MAX_CHARS, LIVE_OUTPUT_TOOL_DETAIL_MAX_CHARS,
+    LiveOutputFrame, LiveOutputState, SerializedAgent, WORK_ACTIVITY_MAX_STEPS, WorkActivityStep,
 };
 
+use crate::runtime_channel_activity::publish_work_activity;
 use crate::runtime_page_stream_write::locked;
 use crate::runtime_say_marker::{SayAttrs, SayEvent, SayParser};
 
@@ -68,6 +70,20 @@ struct Draft {
     text: String,
 }
 
+struct WorkSpan {
+    message_id: String,
+    started_at: String,
+    steps: Vec<WorkActivityStep>,
+}
+
+/// A finished work span ready to commit as a `work` channel activity entry
+/// under its pre-allocated `message_id`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct CommittedWork {
+    pub(crate) message_id: String,
+    pub(crate) activity: ChannelActivity,
+}
+
 /// One Channel's live output: what the harness reported, and how much of it
 /// the watchers have. Pure state; [`drive`] moves frames out of it.
 pub(crate) struct Reporter {
@@ -75,6 +91,9 @@ pub(crate) struct Reporter {
     parser: SayParser,
     state: LiveOutputState,
     tool_name: Option<String>,
+    tool_detail: Option<String>,
+    work: Option<WorkSpan>,
+    committed_work: Vec<CommittedWork>,
     draft: Option<Draft>,
     segment_id: String,
     /// How much of the draft the current segment's frames carried.
@@ -96,6 +115,9 @@ impl Reporter {
             parser: SayParser::default(),
             state: LiveOutputState::Idle,
             tool_name: None,
+            tool_detail: None,
+            work: None,
+            committed_work: Vec::new(),
             draft: None,
             segment_id: new_id(),
             sent: 0,
@@ -104,6 +126,11 @@ impl Reporter {
             dirty: false,
             outbox: VecDeque::new(),
         }
+    }
+
+    /// Drains work spans that finished and must be committed to the Channel.
+    pub(crate) fn take_committed_work(&mut self) -> Vec<CommittedWork> {
+        std::mem::take(&mut self.committed_work)
     }
 
     /// The harness wrote `delta`. The replies it closed are returned.
@@ -115,14 +142,16 @@ impl Reporter {
 
     /// The harness wrote text that is never a reply (it goes to a page).
     pub(crate) fn local_text(&mut self) {
-        self.set_state(LiveOutputState::Writing, None);
+        self.ensure_work_span();
+        self.set_state(LiveOutputState::Writing, None, None);
     }
 
     pub(crate) fn thinking(&mut self) {
-        self.set_state(LiveOutputState::Thinking, None);
+        self.ensure_work_span();
+        self.set_state(LiveOutputState::Thinking, None, None);
     }
 
-    pub(crate) fn tool(&mut self, name: Option<&str>) {
+    pub(crate) fn tool(&mut self, name: Option<&str>, detail: Option<&str>) {
         let name = name
             .map(|name| {
                 name.chars()
@@ -130,22 +159,80 @@ impl Reporter {
                     .take(TOOL_NAME_MAX_CHARS)
                     .collect::<String>()
             })
+            .map(|name| name.trim().to_string())
             .filter(|name| !name.is_empty());
-        self.set_state(LiveOutputState::Tool, name);
+        let detail = detail.and_then(sanitize_tool_detail);
+        self.ensure_work_span();
+        let step_tool = name.clone().unwrap_or_else(|| "tool".to_string());
+        if let Some(work) = self.work.as_mut() {
+            let enrich_last = self.state == LiveOutputState::Tool
+                && self.tool_detail.is_none()
+                && detail.is_some()
+                && work
+                    .steps
+                    .last()
+                    .is_some_and(|last| last.tool == step_tool && last.detail.is_none());
+            if enrich_last {
+                if let Some(last) = work.steps.last_mut() {
+                    last.detail = detail.clone();
+                }
+            } else if work.steps.len() < WORK_ACTIVITY_MAX_STEPS {
+                work.steps.push(WorkActivityStep {
+                    tool: step_tool,
+                    detail: detail.clone(),
+                    at: now_rfc3339(),
+                });
+            }
+        }
+        self.set_state(LiveOutputState::Tool, name, detail);
     }
 
     /// A turn begins: whatever the last one left open is over.
     pub(crate) fn turn_started(&mut self) -> Vec<ReplyEnd> {
         let ends = self.finish_text();
-        self.thinking();
+        self.finish_work_span();
+        self.ensure_work_span();
+        self.set_state(LiveOutputState::Thinking, None, None);
         ends
     }
 
     /// The turn is over, however it ended.
     pub(crate) fn turn_ended(&mut self) -> Vec<ReplyEnd> {
         let ends = self.finish_text();
-        self.set_state(LiveOutputState::Idle, None);
+        self.finish_work_span();
+        self.set_state(LiveOutputState::Idle, None, None);
         ends
+    }
+
+    fn ensure_work_span(&mut self) {
+        if self.work.is_none() {
+            self.work = Some(WorkSpan {
+                message_id: new_id(),
+                started_at: now_rfc3339(),
+                steps: Vec::new(),
+            });
+        }
+    }
+
+    /// Commits the current work span when it recorded at least one tool step,
+    /// and clears it so any subsequent work starts under a fresh `workMessageId`.
+    /// Silent-skip or zero-step spans are discarded without writing noise.
+    fn finish_work_span(&mut self) {
+        let Some(work) = self.work.take() else {
+            return;
+        };
+        if work.steps.is_empty() {
+            return;
+        }
+        let ended_at = now_rfc3339();
+        self.committed_work.push(CommittedWork {
+            message_id: work.message_id,
+            activity: ChannelActivity::Work {
+                started_at: work.started_at,
+                ended_at,
+                steps: work.steps,
+            },
+        });
     }
 
     /// A reply already closed will not become a message after all.
@@ -222,10 +309,21 @@ impl Reporter {
         self.dirty = false;
     }
 
-    fn set_state(&mut self, state: LiveOutputState, tool_name: Option<String>) {
-        if self.state != state || self.tool_name != tool_name {
+    fn set_state(
+        &mut self,
+        state: LiveOutputState,
+        tool_name: Option<String>,
+        tool_detail: Option<String>,
+    ) {
+        let tool_detail = if state == LiveOutputState::Tool {
+            tool_detail
+        } else {
+            None
+        };
+        if self.state != state || self.tool_name != tool_name || self.tool_detail != tool_detail {
             self.state = state;
             self.tool_name = tool_name;
+            self.tool_detail = tool_detail;
             self.dirty = true;
         }
     }
@@ -242,17 +340,21 @@ impl Reporter {
             match event {
                 SayEvent::LocalText(text) => {
                     if !text.trim().is_empty() {
-                        self.set_state(LiveOutputState::Writing, None);
+                        self.ensure_work_span();
+                        self.set_state(LiveOutputState::Writing, None, None);
                     }
                 }
                 SayEvent::ReplyOpened(attrs) => {
+                    // Commit any accumulated tool work before the reply so the
+                    // work entry lands in sequence order ahead of the reply it produced.
+                    self.finish_work_span();
                     self.draft = Some(Draft {
                         message_id: new_id(),
                         attrs,
                         text: String::new(),
                     });
                     self.open_segment();
-                    self.set_state(LiveOutputState::Writing, None);
+                    self.set_state(LiveOutputState::Writing, None, None);
                     self.dirty = true;
                 }
                 SayEvent::ReplyText(text) => {
@@ -322,12 +424,23 @@ impl Reporter {
     }
 
     fn frame(&self, reply: Option<&ReplyRef>, append: Option<String>) -> LiveOutputFrame {
+        let is_tool = self.state == LiveOutputState::Tool;
         LiveOutputFrame {
             channel_id: self.channel_id.clone(),
             segment_id: reply.map_or_else(|| self.segment_id.clone(), |r| r.segment_id.clone()),
             state: self.state,
             append,
             tool_name: self.tool_name.clone(),
+            tool_detail: if is_tool {
+                self.tool_detail.clone()
+            } else {
+                None
+            },
+            work_message_id: if self.state == LiveOutputState::Idle || reply.is_some() {
+                None
+            } else {
+                self.work.as_ref().map(|work| work.message_id.clone())
+            },
             reply_message_id: reply.map(|reply| reply.message_id.clone()),
             reply_to_message_id: reply.and_then(|reply| reply.reply_to.clone()),
             reply_abandoned: None,
@@ -346,11 +459,275 @@ fn new_id() -> String {
     uuid::Uuid::new_v4().to_string()
 }
 
+fn now_rfc3339() -> String {
+    xmatrix_cli_core::instant::now_utc_rfc3339()
+        .unwrap_or_else(|| "1970-01-01T00:00:00Z".to_string())
+}
+
 /// The start of `text` one frame carries.
 fn piece(text: &str) -> &str {
     text.char_indices()
         .nth(LIVE_OUTPUT_APPEND_MAX_CHARS)
         .map_or(text, |(end, _)| &text[..end])
+}
+
+/// Sanitizes a tool target summary into a single-line, redacted string of at
+/// most `LIVE_OUTPUT_TOOL_DETAIL_MAX_CHARS` chars. Never returns secrets or
+/// control characters.
+pub(crate) fn sanitize_tool_detail(raw: &str) -> Option<String> {
+    let first_line = raw.lines().find(|line| !line.trim().is_empty())?;
+    let collapsed: String = first_line
+        .chars()
+        .map(|c| if c.is_control() || c.is_whitespace() { ' ' } else { c })
+        .collect();
+    let redacted = redact_tool_detail_tokens(&collapsed);
+    let trimmed = redacted.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+    if trimmed.chars().count() <= LIVE_OUTPUT_TOOL_DETAIL_MAX_CHARS {
+        return Some(trimmed.to_string());
+    }
+    let mut out: String = trimmed
+        .chars()
+        .take(LIVE_OUTPUT_TOOL_DETAIL_MAX_CHARS - 1)
+        .collect();
+    out.push('…');
+    Some(out)
+}
+
+fn is_secret_key(key: &str) -> bool {
+    let lower = key.trim_start_matches('-').to_ascii_lowercase();
+    [
+        "token",
+        "secret",
+        "password",
+        "passwd",
+        "api_key",
+        "apikey",
+        "api-key",
+        "auth",
+        "cookie",
+        "credential",
+        "private_key",
+        "private-key",
+    ]
+    .iter()
+    .any(|needle| lower.contains(needle))
+}
+
+fn is_secret_token(word: &str) -> bool {
+    let clean = word.trim_matches(|c: char| matches!(c, '"' | '\'' | ',' | ';' | ')' | '('));
+    const PREFIXES: &[&str] = &[
+        "sk-",
+        "sk_live_",
+        "sk_test_",
+        "rk_live_",
+        "rk_test_",
+        "whsec_",
+        "ghp_",
+        "gho_",
+        "ghu_",
+        "ghs_",
+        "ghr_",
+        "github_pat_",
+        "xoxb-",
+        "xoxp-",
+        "xoxa-",
+        "xoxs-",
+        "glpat-",
+        "AKIA",
+        "AIza",
+    ];
+    PREFIXES.iter().any(|prefix| clean.starts_with(prefix))
+        || (clean.starts_with("eyJ") && clean.len() >= 20 && clean.contains('.'))
+}
+
+fn redact_url_secrets(word: &str) -> Option<String> {
+    let scheme_end = word.find("://")?;
+    let after_scheme = &word[scheme_end + 3..];
+    let authority_end = after_scheme.find(['/', '?', '#']).unwrap_or(after_scheme.len());
+    let authority = &after_scheme[..authority_end];
+    let mut result = String::with_capacity(word.len());
+    result.push_str(&word[..scheme_end + 3]);
+    if let Some(at) = authority.rfind('@') {
+        result.push_str("[redacted]@");
+        result.push_str(&authority[at + 1..]);
+    } else {
+        result.push_str(authority);
+    }
+    let rest = &after_scheme[authority_end..];
+    if let Some(q) = rest.find('?') {
+        result.push_str(&rest[..=q]);
+        let (query, frag) = match rest[q + 1..].find('#') {
+            Some(f) => (&rest[q + 1..q + 1 + f], Some(&rest[q + 1 + f..])),
+            None => (&rest[q + 1..], None),
+        };
+        let parts: Vec<String> = query
+            .split('&')
+            .map(|pair| match pair.split_once('=') {
+                Some((k, _)) if is_secret_key(k) => format!("{k}=[redacted]"),
+                _ => pair.to_string(),
+            })
+            .collect();
+        result.push_str(&parts.join("&"));
+        if let Some(frag) = frag {
+            result.push_str(frag);
+        }
+    } else {
+        result.push_str(rest);
+    }
+    Some(result)
+}
+
+fn redact_tool_detail_tokens(text: &str) -> String {
+    let mut out = Vec::new();
+    let mut redact_next = false;
+    for raw_word in text.split_whitespace() {
+        if redact_next {
+            let suffix: String = raw_word
+                .chars()
+                .rev()
+                .take_while(|c| matches!(c, '\'' | '"' | ',' | ';'))
+                .collect::<String>()
+                .chars()
+                .rev()
+                .collect();
+            out.push(format!("[redacted]{suffix}"));
+            redact_next = false;
+            continue;
+        }
+        let lower = raw_word.to_ascii_lowercase();
+        if lower == "bearer" || lower == "basic" {
+            out.push(raw_word.to_string());
+            redact_next = true;
+            continue;
+        }
+        if raw_word.starts_with('-') && !raw_word.contains('=') && is_secret_key(raw_word) {
+            out.push(raw_word.to_string());
+            redact_next = true;
+            continue;
+        }
+        if let Some(redacted_url) = redact_url_secrets(raw_word) {
+            out.push(redacted_url);
+            continue;
+        }
+        if let Some((key, val)) = raw_word.split_once('=')
+            && !key.is_empty()
+            && (is_secret_key(key) || is_secret_token(val))
+        {
+            out.push(format!("{key}=[redacted]"));
+            continue;
+        }
+        if is_secret_token(raw_word) {
+            out.push("[redacted]".to_string());
+            continue;
+        }
+        out.push(raw_word.to_string());
+    }
+    out.join(" ")
+}
+
+/// Compact display form of a filesystem path (keeps at most the trailing 3
+/// segments for long absolute paths so the relevant filename stays visible).
+fn compact_path(path: &str) -> String {
+    let trimmed = path.trim();
+    let sep = if trimmed.contains('\\') && !trimmed.contains('/') {
+        '\\'
+    } else {
+        '/'
+    };
+    let parts: Vec<&str> = trimmed.split(sep).filter(|part| !part.is_empty()).collect();
+    if parts.len() > 4 && (trimmed.starts_with('/') || trimmed.chars().nth(1) == Some(':')) {
+        parts[parts.len() - 3..].join("/")
+    } else {
+        trimmed.to_string()
+    }
+}
+
+/// Extracts a safe, allowlisted target summary from structured tool arguments.
+/// Never reads tool outputs or file contents.
+fn extract_tool_detail_from_input(input: Option<&Value>) -> Option<String> {
+    let map = input?.as_object()?;
+    for key in ["toolSummary", "description"] {
+        if let Some(value) = map.get(key).and_then(Value::as_str)
+            && let Some(detail) = sanitize_tool_detail(value)
+        {
+            return Some(detail);
+        }
+    }
+    for key in [
+        "file_path",
+        "path",
+        "Path",
+        "TargetFile",
+        "notebook_path",
+        "SearchPath",
+        "DirectoryPath",
+    ] {
+        if let Some(value) = map.get(key).and_then(Value::as_str)
+            && !value.trim().is_empty()
+        {
+            return sanitize_tool_detail(&compact_path(value));
+        }
+    }
+    for key in ["pattern", "Pattern", "query", "Query", "url", "Url", "uri"] {
+        if let Some(value) = map.get(key).and_then(Value::as_str)
+            && let Some(detail) = sanitize_tool_detail(value)
+        {
+            return Some(detail);
+        }
+    }
+    for key in ["command", "CommandLine"] {
+        match map.get(key) {
+            Some(Value::String(command)) => {
+                if let Some(detail) = sanitize_tool_detail(command) {
+                    return Some(detail);
+                }
+            }
+            Some(Value::Array(words)) => {
+                let joined = words
+                    .iter()
+                    .filter_map(Value::as_str)
+                    .collect::<Vec<_>>()
+                    .join(" ");
+                if let Some(detail) = sanitize_tool_detail(&joined) {
+                    return Some(detail);
+                }
+            }
+            _ => {}
+        }
+    }
+    None
+}
+
+fn extract_acp_tool_detail(update: Option<&Value>) -> Option<String> {
+    let update = update?;
+    if let Some(path) = update
+        .get("locations")
+        .and_then(Value::as_array)
+        .and_then(|items| items.first())
+        .and_then(|loc| loc.get("path"))
+        .and_then(Value::as_str)
+        .filter(|path| !path.trim().is_empty())
+    {
+        return sanitize_tool_detail(&compact_path(path));
+    }
+    extract_tool_detail_from_input(update.get("rawInput").or_else(|| update.get("args")))
+}
+
+fn extract_codex_tool_detail(payload: &Value) -> Option<String> {
+    let details = payload.get("details");
+    extract_tool_detail_from_input(details)
+        .or_else(|| extract_tool_detail_from_input(details.and_then(|d| d.get("input"))))
+        .or_else(|| extract_tool_detail_from_input(details.and_then(|d| d.get("args"))))
+        .or_else(|| {
+            details
+                .and_then(|d| d.get("arguments"))
+                .and_then(Value::as_str)
+                .and_then(|raw| serde_json::from_str::<Value>(raw).ok())
+                .and_then(|parsed| extract_tool_detail_from_input(Some(&parsed)))
+        })
 }
 
 struct Live {
@@ -362,26 +739,34 @@ struct Live {
 
 static LIVE: LazyLock<Mutex<HashMap<String, Live>>> = LazyLock::new(Default::default);
 
-/// Change what `channel_id` reports, and see that its frames go out.
+/// Change what `channel_id` reports, see that its frames go out, and publish
+/// any finished work spans to the Channel activity timeline.
 fn report<T>(
     relay: &Arc<AgentInstanceConnectionClient>,
     channel_id: &str,
     change: impl FnOnce(&mut Reporter) -> T,
 ) -> T {
-    let mut all = locked(&LIVE);
-    let live = all.entry(channel_id.to_string()).or_insert_with(|| Live {
-        reporter: Reporter::new(channel_id),
-        driving: false,
-        last_frame: None,
-    });
-    let changed = change(&mut live.reporter);
-    if live.reporter.active() && !live.driving {
-        live.driving = true;
-        tokio::spawn(drive(
-            relay.clone(),
-            channel_id.to_string(),
-            live.last_frame,
-        ));
+    let (changed, committed) = {
+        let mut all = locked(&LIVE);
+        let live = all.entry(channel_id.to_string()).or_insert_with(|| Live {
+            reporter: Reporter::new(channel_id),
+            driving: false,
+            last_frame: None,
+        });
+        let changed = change(&mut live.reporter);
+        let committed = live.reporter.take_committed_work();
+        if live.reporter.active() && !live.driving {
+            live.driving = true;
+            tokio::spawn(drive(
+                relay.clone(),
+                channel_id.to_string(),
+                live.last_frame,
+            ));
+        }
+        (changed, committed)
+    };
+    for work in committed {
+        publish_work_activity(relay, channel_id, work.message_id, work.activity);
     }
     changed
 }
@@ -451,13 +836,14 @@ pub(crate) fn thinking(relay: &Arc<AgentInstanceConnectionClient>, channel_id: &
     report(relay, channel_id, Reporter::thinking);
 }
 
-/// The harness started a tool. Only its name is ever reported.
+/// The harness started a tool with an optional sanitized target detail.
 pub(crate) fn tool(
     relay: &Arc<AgentInstanceConnectionClient>,
     channel_id: &str,
     name: Option<&str>,
+    detail: Option<&str>,
 ) {
-    report(relay, channel_id, |reporter| reporter.tool(name));
+    report(relay, channel_id, |reporter| reporter.tool(name, detail));
 }
 
 /// The reply `reply` was refused: watchers showing it drop it.
@@ -487,14 +873,27 @@ pub(crate) fn observe_trace(
                 text(relay, agent, channel_id, delta);
             }
         }
-        "tool_call_started" => tool(relay, channel_id, field("/item/name")),
-        // An ACP tool call names its kind (read, edit, execute); its title
-        // can quote its input, so that is not reported.
-        "tool_call" => tool(relay, channel_id, field("/update/kind")),
+        "tool_call_started" => {
+            let detail = extract_tool_detail_from_input(
+                payload
+                    .pointer("/item/input")
+                    .or_else(|| payload.pointer("/item/arguments")),
+            );
+            tool(relay, channel_id, field("/item/name"), detail.as_deref());
+        }
+        // An ACP tool call names its kind (read, edit, execute); its title can
+        // quote raw input, so detail is taken only from allowlisted locations/rawInput fields.
+        "tool_call" => {
+            let detail = extract_acp_tool_detail(payload.get("update"));
+            tool(relay, channel_id, field("/update/kind"), detail.as_deref());
+        }
         "tool_result" => thinking(relay, channel_id),
         "runtime_event" => match (field("/category"), field("/status")) {
             (Some("reasoning"), _) => thinking(relay, channel_id),
-            (Some("tool"), Some("started")) => tool(relay, channel_id, None),
+            (Some("tool"), Some("started")) => {
+                let detail = extract_codex_tool_detail(payload);
+                tool(relay, channel_id, field("/toolName"), detail.as_deref());
+            }
             (Some("tool"), Some("completed")) => thinking(relay, channel_id),
             _ => {}
         },
@@ -561,17 +960,21 @@ mod tests {
             (LiveOutputState::Writing, None)
         );
 
-        reporter.tool(Some("Bash"));
+        reporter.tool(Some("Bash"), Some("cargo test"));
         let tool = reporter.next_frame(true).unwrap();
         assert_eq!(
-            (tool.state, tool.tool_name.as_deref()),
-            (LiveOutputState::Tool, Some("Bash"))
+            (
+                tool.state,
+                tool.tool_name.as_deref(),
+                tool.tool_detail.as_deref(),
+            ),
+            (LiveOutputState::Tool, Some("Bash"), Some("cargo test"))
         );
         reporter.thinking();
         let thinking = reporter.next_frame(true).unwrap();
         assert_eq!(
-            (thinking.state, thinking.tool_name),
-            (LiveOutputState::Thinking, None)
+            (thinking.state, thinking.tool_name, thinking.tool_detail),
+            (LiveOutputState::Thinking, None, None)
         );
 
         reporter.turn_ended();
@@ -628,7 +1031,7 @@ mod tests {
         );
 
         // What follows the reply is a new text, and not a reply.
-        reporter.tool(Some("Read"));
+        reporter.tool(Some("Read"), None);
         let after = reporter.next_frame(true).unwrap();
         assert_ne!(after.segment_id, opened.segment_id);
         assert_eq!(after.reply_message_id, None);
@@ -689,7 +1092,7 @@ mod tests {
     fn a_watcher_who_comes_while_it_works_is_shown_what_it_is_doing() {
         let mut reporter = reporter();
         reporter.turn_started();
-        reporter.tool(Some("Bash"));
+        reporter.tool(Some("Bash"), None);
         assert!(reporter.next_frame(false).is_none());
         assert!(reporter.active(), "it keeps checking while it works");
         let late = reporter.next_frame(true).unwrap();
@@ -881,12 +1284,84 @@ mod tests {
     #[test]
     fn only_a_tool_name_of_bounded_size_is_reported() {
         let mut reporter = reporter();
-        reporter.tool(Some(&format!("mcp__server__{}\n", "x".repeat(200))));
+        reporter.tool(Some(&format!("mcp__server__{}\n", "x".repeat(200))), None);
         let frame = reporter.next_frame(true).unwrap();
         let name = frame.tool_name.unwrap();
         assert_eq!(name.chars().count(), TOOL_NAME_MAX_CHARS);
         assert!(!name.contains('\n'));
-        reporter.tool(Some(""));
+        reporter.tool(Some(""), None);
         assert_eq!(reporter.next_frame(true).unwrap().tool_name, None);
+    }
+
+    #[test]
+    fn tool_detail_is_single_line_bounded_and_redacts_secrets() {
+        assert_eq!(
+            sanitize_tool_detail("curl -H 'Authorization: Bearer secret123' https://user:pass@example.com/api?token=abc&q=1\nsecond line").as_deref(),
+            Some("curl -H 'Authorization: Bearer [redacted]' https://[redacted]@example.com/api?token=[redacted]&q=1")
+        );
+        assert_eq!(
+            sanitize_tool_detail("OPENAI_API_KEY=sk-1234567890abcdef --password supersecret").as_deref(),
+            Some("OPENAI_API_KEY=[redacted] --password [redacted]")
+        );
+        let long = sanitize_tool_detail(&"a".repeat(250)).unwrap();
+        assert_eq!(long.chars().count(), LIVE_OUTPUT_TOOL_DETAIL_MAX_CHARS);
+        assert!(long.ends_with('…'));
+        assert_eq!(sanitize_tool_detail("   \n\t  "), None);
+    }
+
+    #[test]
+    fn work_span_commits_before_reply_and_rotates_work_message_id_while_skipping_empty_turns() {
+        let mut reporter = reporter();
+        // Silent-skip turn (no tool steps, no reply): commits nothing.
+        reporter.turn_started();
+        let first_id = reporter.next_frame(true).unwrap().work_message_id.unwrap();
+        reporter.turn_ended();
+        assert!(reporter.take_committed_work().is_empty());
+
+        // Turn with Claude-style 2-phase tool enrichment + reply + follow-up tool:
+        reporter.turn_started();
+        let span1 = reporter.next_frame(true).unwrap().work_message_id.unwrap();
+        assert_ne!(span1, first_id);
+
+        reporter.tool(Some("Read"), None);
+        let _ = reporter.next_frame(true);
+        // Enriching the active tool adds detail without double-counting the step.
+        reporter.tool(Some("Read"), Some("packages/hub/src/index.ts"));
+        let enriched = reporter.next_frame(true).unwrap();
+        assert_eq!(enriched.work_message_id.as_deref(), Some(span1.as_str()));
+        assert_eq!(
+            enriched.tool_detail.as_deref(),
+            Some("packages/hub/src/index.ts")
+        );
+
+        // Opening a marked reply commits span1 ahead of the reply.
+        assert!(reporter.text("⟦say final⟧Done.⟦/say⟧").len() == 1);
+        let reply_frames = frames(&mut reporter);
+        assert_eq!(reply_frames.len(), 1);
+        assert_eq!(reply_frames[0].append.as_deref(), Some("Done."));
+        assert_eq!(reply_frames[0].work_message_id, None);
+        let committed = reporter.take_committed_work();
+        assert_eq!(committed.len(), 1);
+        assert_eq!(committed[0].message_id, span1);
+        match &committed[0].activity {
+            ChannelActivity::Work { steps, .. } => {
+                assert_eq!(steps.len(), 1);
+                assert_eq!(steps[0].tool, "Read");
+                assert_eq!(steps[0].detail.as_deref(), Some("packages/hub/src/index.ts"));
+            }
+            other => panic!("expected work activity, got {other:?}"),
+        }
+
+        // Subsequent work starts under a brand new work_message_id.
+        reporter.tool(Some("Bash"), Some("cargo test"));
+        let span2_frame = reporter.next_frame(true).unwrap();
+        let span2 = span2_frame.work_message_id.unwrap();
+        assert_ne!(span2, span1);
+        assert_eq!(span2_frame.tool_detail.as_deref(), Some("cargo test"));
+
+        reporter.turn_ended();
+        let committed_after = reporter.take_committed_work();
+        assert_eq!(committed_after.len(), 1);
+        assert_eq!(committed_after[0].message_id, span2);
     }
 }

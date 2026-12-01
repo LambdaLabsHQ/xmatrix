@@ -2961,6 +2961,9 @@ fn print_history_message_with_local_images(
     local_images: &HashMap<(String, String), PathBuf>,
     threads: &[OpenedChannelThread],
 ) {
+    if protocol::is_work_activity(message.metadata.as_ref()) {
+        return;
+    }
     print!(
         "{}",
         format_history_message_with_local_images(

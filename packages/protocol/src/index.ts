@@ -69,14 +69,14 @@ export type {
 } from "./channel-message.js";
 export {
   callerMessageMetadata, CHANNEL_ACTIVITY_MESSAGE_KIND, CHANNEL_ACTIVITY_PROVENANCE,
-  activityMessageKind, ChannelActivityInvalid, channelActivityLine, channelActivityOf, isAgentContextMessage, isChannelActivity, isRetiredPlanActivity, isReservedAnnotationNamespace,
-  isReservedMessageMetadataKey, normalizeChannelActivity,
+  activityMessageKind, ChannelActivityInvalid, channelActivityLine, channelActivityOf, isAgentContextMessage, isChannelActivity, isRetiredPlanActivity, isReservedAnnotationNamespace, isWorkActivity,
+  isReservedMessageMetadataKey, normalizeChannelActivity, WORK_ACTIVITY_MAX_STEPS,
   SYSTEM_ANNOTATION_AUTHOR, QUESTIONNAIRE_STATE_ANNOTATION_NAMESPACE, questionnaireStateOf,
   COMMAND_RESULT_ANNOTATION_NAMESPACE, commandResultOf, mergeCommandResult, mergeCommandResults,
   AGENT_INSTRUCTION_MESSAGE_KINDS, isAgentInstruction, NORN_ASK_MESSAGE_PREFIX, isNornAskProgramMessage, NORN_DELEGATED_NOTE,
 } from "./channel-activity.js";
 export type {
-  ChannelActivity, QuestionnaireState,
+  ChannelActivity, WorkActivityStep, QuestionnaireState,
   CommandResult, CommandResultInterrupt, CommandResultNote,
 } from "./channel-activity.js";
 export {

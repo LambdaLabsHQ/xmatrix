@@ -1551,9 +1551,12 @@ fn observe_claude_block_start(
         Some("thinking" | "redacted_thinking") => {
             crate::runtime_live_output::thinking(relay, channel_id)
         }
-        _ if claude_is_tool_use_block(block) => {
-            crate::runtime_live_output::tool(relay, channel_id, claude_tool_name(block).as_deref())
-        }
+        _ if claude_is_tool_use_block(block) => crate::runtime_live_output::tool(
+            relay,
+            channel_id,
+            claude_tool_name(block).as_deref(),
+            None,
+        ),
         _ => {}
     }
 }
