@@ -311,12 +311,27 @@ fn render_history_entry(message: &ChannelMessage, read_at: Option<&str>) -> Stri
             message.sent_at, message.from.label, message.from.kind, message.message_id
         );
     }
+    let edited = if message.edited_at.is_some()
+        && message.recalled_at.is_none()
+        && message.deleted_at.is_none()
+    {
+        match message.entity_version {
+            Some(version) => format!(" [edited v{version}]"),
+            None => " [edited]".to_string(),
+        }
+    } else {
+        String::new()
+    };
     let mut entry = format!(
-        "{}{age}{sequence} {} [{}] [messageId={}]{reply}:\n",
+        "{}{age}{sequence} {} [{}] [messageId={}]{reply}{edited}:\n",
         message.sent_at, message.from.label, message.from.kind, message.message_id
     );
     if message.recalled_at.is_some() {
         entry.push_str("  (recalled)\n");
+        return entry;
+    }
+    if message.deleted_at.is_some() {
+        entry.push_str("  (deleted)\n");
         return entry;
     }
     for line in message.body.lines() {
@@ -649,5 +664,21 @@ mod tests {
         assert_eq!(parsed.through_sequence, Some(401));
         assert_eq!(parsed.text.as_deref().map(str::len), Some(260 * 1024));
         assert!(read_and_unlink_inline_launch_context_file(&path).is_none());
+    }
+
+    #[test]
+    fn render_channel_context_block_marks_edited_and_deleted_blocks() {
+        let mut edited = message("m-edit", 2, "Daniel", "updated requirement");
+        edited.entity_version = Some(3);
+        edited.edited_at = Some("2026-08-10T17:02:30.000Z".into());
+
+        let mut deleted = message("m-del", 3, "Daniel", "");
+        deleted.deleted_at = Some("2026-08-10T17:03:30.000Z".into());
+
+        let block = render_channel_context_block("channel-1", &[edited, deleted], None)
+            .expect("context block");
+        assert!(block.contains("[messageId=m-edit] [edited v3]:"), "{block}");
+        assert!(block.contains("  updated requirement"), "{block}");
+        assert!(block.contains("[messageId=m-del]:\n  (deleted)"), "{block}");
     }
 }

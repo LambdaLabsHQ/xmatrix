@@ -468,6 +468,19 @@ fn spawn_reader(mut read: WsRead, ctx: ReaderContext) -> tokio::task::JoinHandle
                 note_live_output_wanted(&ctx.live_output, ctx.generation_id, channel_id, for_ms);
                 continue;
             }
+            if let AgentInstanceServerMessage::ChannelMessageUpdated {
+                channel_id,
+                message,
+            } = &server_msg
+            {
+                let own_author = ctx
+                    .registered_author
+                    .lock()
+                    .ok()
+                    .and_then(|author| author.clone());
+                keep_updated_block_for_next_turn(channel_id, message, own_author.as_ref());
+                continue;
+            }
             if matches!(
                 &server_msg,
                 AgentInstanceServerMessage::ShutdownRequested { .. }

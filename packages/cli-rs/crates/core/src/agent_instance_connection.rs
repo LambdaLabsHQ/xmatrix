@@ -13,8 +13,8 @@ use tokio_tungstenite::tungstenite::Message;
 
 use crate::agent_instance_delivery::{
     PROMPT_CARRIED_HISTORY, RegisteredAuthor, delivery_is_acknowledged_and_dropped,
-    join_after_sequence, keep_context_for_next_turn, registered_author_from,
-    spawn_initial_message_id,
+    join_after_sequence, keep_context_for_next_turn, keep_updated_block_for_next_turn,
+    registered_author_from, spawn_initial_message_id,
 };
 pub use crate::agent_instance_delivery::{
     PromptCarriedHistory, record_prompt_carried_history, take_context_for_next_turn,
