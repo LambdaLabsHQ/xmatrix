@@ -31,7 +31,8 @@ fn channel_contract(prompts: &BootstrapPrompts, channel_id: &str, marked_replies
     if !marked_replies {
         return contract;
     }
-    with_official_text(&contract, "\n", "reply-marker", channel_id)
+    let contract = with_official_text(&contract, "\n", "reply-marker", channel_id);
+    with_official_text(&contract, "\n", "question-marker", channel_id)
 }
 
 fn channel_turn(prompts: &BootstrapPrompts, channel_id: &str, marked_replies: bool) -> String {
@@ -461,6 +462,9 @@ mod tests {
             "⟦say channel:<channelId>⟧",
             "⟦say attach:<path>⟧",
             "⟦say edit:<messageId>⟧",
+            "⟦say ask @person⟧",
+            "⟦say confirm @person⟧",
+            "⟦say choose @person option:Approve option:Decline⟧",
             "`--launch`",
             "skip context-only messages and others' progress",
         ] {
@@ -480,7 +484,7 @@ mod tests {
             &serde_json::to_string(&templates).unwrap(),
         );
         assert!(
-            channel_contract(&templates, "channel-1", true).ends_with("\n- Hub marker channel-1")
+            channel_contract(&templates, "channel-1", true).contains("\n- Hub marker channel-1\n")
         );
     }
 

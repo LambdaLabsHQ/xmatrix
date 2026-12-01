@@ -18,6 +18,7 @@ a CLI release once the daemon supports this field.
 | `working-mode-cautious.md` | Cautious mode, selected by a Space owner/admin |
 | `session-recovery*.md` | Named text: the first input of a resumed session, with its three continuations |
 | `reply-marker.md`, `reply-marker-turn.md` | Named texts: the `⟦say⟧ … ⟦/say⟧` reply marker, appended to the Channel contract and to the per-turn reminder |
+| `question-marker.md` | Named text for the runtime that can open Norn request cards from marked questions |
 
 Named texts travel in the bundle's `texts` map, keyed by file name without
 `.md`, and the runtime reads them with `official_text(<name>)`. The Hub sends

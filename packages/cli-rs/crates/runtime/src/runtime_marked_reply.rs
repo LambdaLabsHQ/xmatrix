@@ -16,7 +16,9 @@ use std::sync::{Arc, LazyLock, Mutex};
 use std::time::Duration;
 
 use tokio::sync::{mpsc, oneshot};
-use xmatrix_cli_channel::{MarkedReply, ReplyAuthor, edit_marked_reply, send_marked_reply};
+use xmatrix_cli_channel::{
+    MarkedReply, ReplyAuthor, edit_marked_reply, send_marked_question, send_marked_reply,
+};
 use xmatrix_cli_core::agent_instance_connection::AgentInstanceConnectionClient;
 use xmatrix_cli_core::page_co_write::{PageWritePart, page_write_parts};
 use xmatrix_cli_core::protocol::SerializedAgent;
@@ -59,14 +61,20 @@ fn final_reference(channel_id: &str) -> Option<String> {
         .map(|(_, execution)| execution.clone())
 }
 
-/// Replies that reached each Channel since its Agent was last given input.
-static SENT: LazyLock<Mutex<HashMap<String, Vec<String>>>> = LazyLock::new(Default::default);
+#[derive(Default)]
+struct Sent {
+    replies: Vec<String>,
+    questions: Vec<String>,
+}
+
+/// Actions that reached each Channel since its Agent was last given input.
+static SENT: LazyLock<Mutex<HashMap<String, Sent>>> = LazyLock::new(Default::default);
 /// A receipt names this many replies; an Agent that wrote more is told how many.
 const RECEIPTS_SHOWN: usize = 10;
 const RECEIPT_WORDS: usize = 60;
 
 /// A reply was published as `message_id`: its Agent hears so with its next input.
-fn sent(channel_id: &str, message_id: &str, body: &str) {
+fn excerpt(body: &str) -> String {
     let line = body.split_whitespace().collect::<Vec<_>>().join(" ");
     let words: String = line.chars().take(RECEIPT_WORDS).collect();
     let more = if line.chars().count() > RECEIPT_WORDS {
@@ -74,10 +82,23 @@ fn sent(channel_id: &str, message_id: &str, body: &str) {
     } else {
         ""
     };
+    format!("{words}{more}")
+}
+
+fn sent(channel_id: &str, message_id: &str, body: &str) {
     locked(&SENT)
         .entry(channel_id.to_string())
         .or_default()
-        .push(format!("- {message_id}: {words}{more}"));
+        .replies
+        .push(format!("- {message_id}: {}", excerpt(body)));
+}
+
+fn asked(channel_id: &str, who: &str, body: &str) {
+    locked(&SENT)
+        .entry(channel_id.to_string())
+        .or_default()
+        .questions
+        .push(format!("- {who}: {}", excerpt(body)));
 }
 
 /// What the Agent's next input in `channel_id` says of the replies it marked
@@ -85,9 +106,27 @@ fn sent(channel_id: &str, message_id: &str, body: &str) {
 /// An Agent's output is confirmed by its input, so a reply it wrote and does
 /// not find here was not sent, however that came about.
 pub(crate) fn take_receipts(channel_id: &str) -> Option<String> {
-    let lines = locked(&SENT)
-        .remove(channel_id)
-        .filter(|lines| !lines.is_empty())?;
+    let Sent { replies, questions } = locked(&SENT).remove(channel_id)?;
+    let mut receipt = Vec::new();
+    if !replies.is_empty() {
+        let (earlier, shown) = receipt_lines(&replies);
+        receipt.push(format!(
+            "[Reply] Sent from your ⟦say⟧ blocks since your last input{earlier}, by message id:\n{shown}\nA reply you marked that is not listed was not sent: write it again."
+        ));
+    }
+    if !questions.is_empty() {
+        let (earlier, shown) = receipt_lines(&questions);
+        receipt.push(format!(
+            "[Question] Opened request cards from your marked questions since your last input{earlier}:\n{shown}\nThe answers come back in this Channel."
+        ));
+    }
+    if receipt.is_empty() {
+        return None;
+    }
+    Some(receipt.join("\n\n"))
+}
+
+fn receipt_lines(lines: &[String]) -> (String, String) {
     let earlier = lines.len().saturating_sub(RECEIPTS_SHOWN);
     let shown = lines[earlier..].join("\n");
     let earlier = if earlier > 0 {
@@ -95,9 +134,7 @@ pub(crate) fn take_receipts(channel_id: &str) -> Option<String> {
     } else {
         String::new()
     };
-    Some(format!(
-        "[Reply] Sent from your ⟦say⟧ blocks since your last input{earlier}, by message id:\n{shown}\nA block you wrote that is not listed was not sent: write it again."
-    ))
+    (earlier, shown)
 }
 
 fn enqueue(job: Job) {
@@ -193,6 +230,26 @@ async fn deliver(send: Outgoing) {
         reply,
         final_for,
     } = send;
+    if let Some(question) = reply.question.as_deref() {
+        let result = match relay.hub_http_credential() {
+            Some((hub_url, token)) => {
+                send_marked_question(&hub_url, &token, question, &reply.body).await
+            }
+            None => Err("this Run's credential is unavailable".into()),
+        };
+        match result {
+            Ok(()) => asked(&channel_id, &question.who, &reply.body),
+            Err(reason) => notify(
+                &relay,
+                &channel_id,
+                format!(
+                    "[Question] Your card for {} was not confirmed: {reason}. Check `xmatrix requests` for an open request before asking again.",
+                    question.who
+                ),
+            ),
+        }
+        return;
+    }
     let local_streamed = reply.edit.is_none() && reply.targets_channel(&channel_id);
     let target_channel = reply.channel.as_deref().unwrap_or(&channel_id);
     let rendered_body = message_body(&reply.body);
@@ -313,6 +370,30 @@ mod tests {
             receipts.contains("- m-2: x") && receipts.contains("- m-11: x"),
             "{receipts}"
         );
+    }
+
+    #[test]
+    fn the_next_input_acknowledges_opened_question_cards_alongside_replies() {
+        let channel = "question-receipts-channel";
+        assert_eq!(take_receipts(channel), None);
+        asked(channel, "@Daniel", "Proceed with the cutover?");
+        let receipts = take_receipts(channel).expect("question card was opened");
+        assert!(
+            receipts.starts_with("[Question] Opened request cards"),
+            "{receipts}"
+        );
+        assert!(
+            receipts.contains("- @Daniel: Proceed with the cutover?"),
+            "{receipts}"
+        );
+        assert!(!receipts.contains("[Reply]"), "{receipts}");
+        assert_eq!(take_receipts(channel), None);
+
+        sent(channel, "m-9", "Queued the card.");
+        asked(channel, "@Daniel", "Ship beta?");
+        let receipts = take_receipts(channel).expect("reply and question");
+        assert!(receipts.contains("[Reply]") && receipts.contains("- m-9: Queued the card."));
+        assert!(receipts.contains("[Question]") && receipts.contains("- @Daniel: Ship beta?"));
     }
 
     #[tokio::test]

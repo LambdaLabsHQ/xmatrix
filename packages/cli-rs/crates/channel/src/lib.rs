@@ -4,6 +4,8 @@ mod cross_space_access;
 pub use cross_space_access::cmd_access;
 mod invocation_diagnostics;
 pub use invocation_diagnostics::{cmd_decision_evidence, cmd_diagnose};
+mod marked_question;
+pub use marked_question::{MarkedQuestion, QuestionVerb, send_marked_question};
 mod marked_reply;
 pub use marked_reply::{MarkedReply, ReplyAuthor, edit_marked_reply, send_marked_reply};
 mod message_receipt;
@@ -801,8 +803,11 @@ async fn append_message(
     message: OutgoingMessage<'_>,
 ) -> std::result::Result<SendResponse, CliError> {
     let has_agent_sender_identity = sender.has_identity();
-    let (channel_id, client_message_id, launch) =
-        (message.channel_id, message.client_message_id, message.launch);
+    let (channel_id, client_message_id, launch) = (
+        message.channel_id,
+        message.client_message_id,
+        message.launch,
+    );
     let payload = message_payload(sender, message);
 
     if has_agent_sender_identity {

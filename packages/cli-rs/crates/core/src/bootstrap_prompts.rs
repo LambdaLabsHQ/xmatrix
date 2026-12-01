@@ -46,6 +46,10 @@ const COMPILED_TEXTS: &[(&str, &str)] = &[
     ),
     ("reply-marker", include_str!("../prompts/reply-marker.md")),
     (
+        "question-marker",
+        include_str!("../prompts/question-marker.md"),
+    ),
+    (
         "reply-marker-turn",
         include_str!("../prompts/reply-marker-turn.md"),
     ),
