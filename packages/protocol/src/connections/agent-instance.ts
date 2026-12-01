@@ -97,6 +97,8 @@ export interface AgentInstanceChannelActivityMessage {
   type: "channel_activity";
   requestId?: string;
   channelId: string;
+  /** Pre-allocated message id (e.g. `workMessageId` from live frames) so the stored entry replaces the live row in place. */
+  messageId?: string;
   activity: ChannelActivity;
 }
 
@@ -283,6 +285,9 @@ export type LiveOutputState = typeof LIVE_OUTPUT_STATES[number];
 /** A frame carries at most this much appended text; a runtime splits what is longer. */
 export const LIVE_OUTPUT_APPEND_MAX_CHARS = 4_000;
 
+/** A tool detail carries at most this many sanitized single-line characters. */
+export const LIVE_OUTPUT_TOOL_DETAIL_MAX_CHARS = 160;
+
 /**
  * What one Instance is writing now, as it writes it. Never stored, never a
  * Channel message and never a trace: it reaches only the people the Hub
@@ -299,6 +304,10 @@ export interface LiveOutputFrame {
   append?: string;
   /** With `tool`: the tool's name only. */
   toolName?: string;
+  /** With `tool`: sanitized short target (file path, command summary, search query), at most `LIVE_OUTPUT_TOOL_DETAIL_MAX_CHARS` chars. Never raw tool output or secrets. */
+  toolDetail?: string;
+  /** Pre-allocated message id for the current work span; committed as a `work` activity entry under this id when the span finishes. */
+  workMessageId?: string;
   /**
    * The segment is a reply the Instance is writing: when it finishes, the
    * runtime sends it as a Channel message with this message id, and a reader

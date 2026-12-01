@@ -1,3 +1,5 @@
+import { rfc3339TimestampEpochNanoseconds } from "./timestamp.js";
+
 /**
  * Conversation activity: what a Run's runtime observed about its own work,
  * kept in the Channel timeline as compact entries instead of narration
@@ -88,22 +90,43 @@ export function isReservedAnnotationNamespace(namespace: string): boolean {
   return namespace.trim().toLowerCase().startsWith("xmatrix.");
 }
 
+/** Maximum steps stored in one committed work activity entry. */
+export const WORK_ACTIVITY_MAX_STEPS = 50;
+const WORK_STEP_TOOL_MAX_CHARS = 80;
+const WORK_STEP_DETAIL_MAX_CHARS = 160;
+
+/** One sanitized tool step recorded in a committed work activity entry. */
+export interface WorkActivityStep {
+  tool: string;
+  detail?: string;
+  at: string;
+}
+
 /**
  * A fact a Run's runtime observed about its own work. A runtime's plan
  * (`kind: "plan"`) is retired: newer models keep track of multi-step work
  * without a written checklist, so it is no fact every Run has. Entries
  * already stored keep their provenance and their stored line.
  */
-export type ChannelActivity = {
-  kind: "pull_request";
-  /** `owner/name`, derived from the URL. */
-  repository: string;
-  number: number;
-  url: string;
-};
+export type ChannelActivity =
+  | {
+      kind: "pull_request";
+      /** `owner/name`, derived from the URL. */
+      repository: string;
+      number: number;
+      url: string;
+    }
+  | {
+      kind: "work";
+      startedAt: string;
+      endedAt: string;
+      steps: WorkActivityStep[];
+    };
 
 const PULL_REQUEST_URL =
   /^https:\/\/github\.com\/([A-Za-z0-9](?:[A-Za-z0-9-]{0,38}))\/([A-Za-z0-9._-]{1,100})\/pull\/([1-9][0-9]{0,8})$/u;
+// Disallows ASCII/Unicode control characters in single-line activity fields.
+const CONTROL_CHAR = /\p{Cc}/u;
 
 export class ChannelActivityInvalid extends Error {
   constructor(readonly reason: string) {
@@ -119,6 +142,27 @@ function record(value: unknown, reason: string): Record<string, unknown> {
 
 function onlyKeys(value: Record<string, unknown>, allowed: readonly string[], reason: string): void {
   if (Object.keys(value).some((key) => !allowed.includes(key))) throw new ChannelActivityInvalid(reason);
+}
+
+function singleLineText(value: unknown, maxChars: number, reason: string): string {
+  if (typeof value !== "string" || value.length === 0 || value.trim() !== value ||
+      [...value].length > maxChars || CONTROL_CHAR.test(value)) {
+    throw new ChannelActivityInvalid(reason);
+  }
+  return value;
+}
+
+function workStep(value: unknown): WorkActivityStep {
+  const step = record(value, "work_step");
+  onlyKeys(step, ["tool", "detail", "at"], "work_step_fields");
+  const tool = singleLineText(step.tool, WORK_STEP_TOOL_MAX_CHARS, "work_step_tool");
+  const detail = step.detail === undefined
+    ? undefined
+    : singleLineText(step.detail, WORK_STEP_DETAIL_MAX_CHARS, "work_step_detail");
+  if (rfc3339TimestampEpochNanoseconds(step.at) === undefined) {
+    throw new ChannelActivityInvalid("work_step_at");
+  }
+  return { tool, ...(detail !== undefined ? { detail } : {}), at: step.at as string };
 }
 
 /**
@@ -141,7 +185,31 @@ export function normalizeChannelActivity(value: unknown): ChannelActivity {
     }
     return { kind: "pull_request", repository, number, url: input.url as string };
   }
+  if (input.kind === "work") {
+    onlyKeys(input, ["kind", "startedAt", "endedAt", "steps"], "work_fields");
+    const startedNs = rfc3339TimestampEpochNanoseconds(input.startedAt);
+    const endedNs = rfc3339TimestampEpochNanoseconds(input.endedAt);
+    if (startedNs === undefined || endedNs === undefined || endedNs < startedNs) {
+      throw new ChannelActivityInvalid("work_timestamps");
+    }
+    if (!Array.isArray(input.steps) || input.steps.length > WORK_ACTIVITY_MAX_STEPS) {
+      throw new ChannelActivityInvalid("work_steps");
+    }
+    const steps = input.steps.map(workStep);
+    return { kind: "work", startedAt: input.startedAt as string, endedAt: input.endedAt as string, steps };
+  }
   throw new ChannelActivityInvalid("kind");
+}
+
+function formatWorkDuration(startedAt: string, endedAt: string): string {
+  const startedNs = rfc3339TimestampEpochNanoseconds(startedAt);
+  const endedNs = rfc3339TimestampEpochNanoseconds(endedAt);
+  if (startedNs === undefined || endedNs === undefined || endedNs <= startedNs) return "1s";
+  const totalSeconds = Math.max(1, Math.round(Number((endedNs - startedNs) / 1_000_000n) / 1000));
+  if (totalSeconds < 60) return `${totalSeconds}s`;
+  const minutes = Math.floor(totalSeconds / 60);
+  const seconds = totalSeconds % 60;
+  return seconds === 0 ? `${minutes}m` : `${minutes}m ${seconds}s`;
 }
 
 /**
@@ -150,7 +218,20 @@ export function normalizeChannelActivity(value: unknown): ChannelActivity {
  * be read as a mention, a summon or a command by anything that scans bodies.
  */
 export function channelActivityLine(activity: ChannelActivity): string {
-  return `↗ Opened pull request ${activity.repository}#${activity.number}`.replace(/[@＠]/gu, "");
+  const line = activity.kind === "pull_request"
+    ? `↗ Opened pull request ${activity.repository}#${activity.number}`
+    : (() => {
+        const duration = formatWorkDuration(activity.startedAt, activity.endedAt);
+        const count = activity.steps.length;
+        if (count === 0) return `Worked for ${duration}`;
+        return `Worked for ${duration} · ${count} ${count === 1 ? "action" : "actions"}`;
+      })();
+  return line.replace(/[@＠]/gu, "");
+}
+
+/** Whether a message is a committed runtime work summary (`kind: "work"`). */
+export function isWorkActivity(metadata: unknown): boolean {
+  return channelActivityOf(metadata)?.kind === "work";
 }
 
 /**

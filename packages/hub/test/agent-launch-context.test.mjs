@@ -59,6 +59,20 @@ test("a reply names its parent, activity folds to one line, a recall hides its b
   assert.ok(context.text.includes("[attachment] shot.png (image/png, 12 bytes) — run `xmatrix channel history c1`"));
 });
 
+test("work activity entries are skipped in Agent launch history while still advancing throughSequence", () => {
+  const context = renderLaunchContext({ channelId: "c1", complete: true, readAt: READ_AT, messages: [
+    message("m1", 1, "Ann", "check tests"),
+    message("w1", 2, "claude", "Worked for 12s · 2 actions", { from: { kind: "agent", label: "claude" }, metadata: {
+      xmatrixProvenance: "activity",
+      xmatrixActivity: { kind: "work", startedAt: "2026-09-18T20:01:00Z", endedAt: "2026-09-18T20:01:12Z",
+        steps: [{ tool: "Read", detail: "src/index.ts", at: "2026-09-18T20:01:03Z" }] } } }),
+  ] });
+  assert.equal(context.throughSequence, 2);
+  assert.ok(context.text.startsWith("Channel history for c1 — all 1 message(s), oldest first."));
+  assert.ok(!context.text.includes("Worked for 12s"));
+  assert.ok(!context.text.includes("[messageId=w1]"));
+});
+
 test("a launch transcript carries the Chrome page metadata of earlier side-panel messages", () => {
   const question = message("m1", 1, "Daniel", "who is this?", {
     metadata: { browserPage: { title: "Profile  Page", href: "https://example.test/profile" } },

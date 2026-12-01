@@ -121,7 +121,7 @@ type AuthorityOutput = AgentInstanceServerMessage | readonly AgentInstanceServer
  * connect: a Hub closes the socket on an unknown type, so a newer runtime
  * sends one only when its Hub lists it.
  */
-export const AGENT_INSTANCE_HUB_CAPABILITIES = ["channel_activity", "agent_turn_retry", "agent_turn_retry_channel_message",
+export const AGENT_INSTANCE_HUB_CAPABILITIES = ["channel_activity", "channel_activity_work", "agent_turn_retry", "agent_turn_retry_channel_message",
   "harness_question_closed", "agent_parameter_control_result", "agent_parameter_control_pending_v1", "switch_continuation",
   AGENT_CONNECT_JOIN_CHANNEL_CAPABILITY,
   PAGE_ASSISTANT_OUTPUT_CAPABILITY, PAGE_COWRITE_OUTPUT_CAPABILITY, PAGE_COWRITE_INPUT_CAPABILITY] as const;
@@ -1027,7 +1027,7 @@ export class PostgresAgentInstancePort implements AgentInstanceSocketBackend {
     session: Readonly<AgentInstanceRuntimeSession>,
     message: Message<"channel_activity">,
   ): Promise<AgentInstanceServerMessage> {
-    const allowed = new Set(["activity", "channelId", "requestId", "type"]);
+    const allowed = new Set(["activity", "channelId", "messageId", "requestId", "type"]);
     if (Object.keys(message).some((field) => !allowed.has(field))) {
       throw new RuntimeClientOperationError("invalid_agent_message_fields");
     }
@@ -1041,7 +1041,8 @@ export class PostgresAgentInstancePort implements AgentInstanceSocketBackend {
       }
       throw error;
     }
-    const messageId = runtimeCommandId("activity", message.requestId);
+    const clientMessageId = validatedActivityMessageId(message.messageId);
+    const messageId = clientMessageId ?? runtimeCommandId("activity", message.requestId);
     const appended = await this.appendAsRun(session, message.requestId, {
       messageId,
       commandPrefix: "agent-activity",
@@ -1307,6 +1308,17 @@ function assertBoundChannel(session: Readonly<AgentInstanceRuntimeSession>, mess
       message.channelId !== session.principal.channelId) {
     throw new RuntimeClientOperationError("agent_channel_scope_mismatch");
   }
+}
+
+const ACTIVITY_MESSAGE_ID = /^[A-Za-z0-9._-]{1,160}$/u;
+
+/** Validates an optional caller-chosen activity message id (no colons, so reserved system prefixes cannot be forged). */
+function validatedActivityMessageId(value: unknown): string | undefined {
+  if (value === undefined) return undefined;
+  if (typeof value !== "string" || !ACTIVITY_MESSAGE_ID.test(value)) {
+    throw new RuntimeClientOperationError("invalid_channel_activity");
+  }
+  return value;
 }
 
 function assertAgentAppendEnvelope(message: Message<"channel_message">): void {

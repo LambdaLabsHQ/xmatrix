@@ -2,6 +2,7 @@ import { isPlainRecord } from "@xmatrix/protocol";
 import {
   LIVE_OUTPUT_APPEND_MAX_CHARS,
   LIVE_OUTPUT_STATES,
+  LIVE_OUTPUT_TOOL_DETAIL_MAX_CHARS,
   type LiveOutputFrame,
 } from "@xmatrix/protocol/connections/agent-instance";
 import { CHANNEL_LIVE_WATCH_MS, type HumanInstanceLiveMessage } from "@xmatrix/protocol/connections/human";
@@ -161,6 +162,8 @@ export class ChannelLiveOutput {
   }
 }
 
+const CONTROL_CHAR = /\p{Cc}/u;
+
 /**
  * A frame as the protocol bounds it, holding only the fields the protocol
  * names: whatever else a runtime put in it goes no further.
@@ -169,14 +172,16 @@ export function parseLiveOutputFrame(value: unknown): LiveOutputFrame | undefine
   if (!isPlainRecord(value)) return undefined;
   const { channelId, seq, segmentId, state } = value;
   // A runtime may write an absent field as null.
-  const [append, toolName, replyMessageId, replyToMessageId, replyAbandoned] =
-    [value.append, value.toolName, value.replyMessageId, value.replyToMessageId, value.replyAbandoned]
-      .map((field) => field ?? undefined);
+  const [append, toolName, toolDetail, workMessageId, replyMessageId, replyToMessageId, replyAbandoned] = [
+    value.append, value.toolName, value.toolDetail, value.workMessageId,
+    value.replyMessageId, value.replyToMessageId, value.replyAbandoned,
+  ].map((field) => field ?? undefined);
   if (!boundedText(channelId, CHANNEL_ID_MAX_CHARS) || !boundedText(segmentId, ID_MAX_CHARS) ||
       !Number.isSafeInteger(seq) || (seq as number) < 0 ||
       !LIVE_OUTPUT_STATES.some((known) => known === state) ||
       !(append === undefined || (typeof append === "string" && append.length <= LIVE_OUTPUT_APPEND_MAX_CHARS)) ||
-      ![toolName, replyMessageId, replyToMessageId].every((text) => text === undefined || boundedText(text, ID_MAX_CHARS)) ||
+      ![toolName, workMessageId, replyMessageId, replyToMessageId].every((text) => text === undefined || boundedText(text, ID_MAX_CHARS)) ||
+      !(toolDetail === undefined || (state === "tool" && boundedSingleLine(toolDetail, LIVE_OUTPUT_TOOL_DETAIL_MAX_CHARS))) ||
       !(replyAbandoned === undefined || typeof replyAbandoned === "boolean")) return undefined;
   return {
     channelId: channelId as string,
@@ -185,10 +190,17 @@ export function parseLiveOutputFrame(value: unknown): LiveOutputFrame | undefine
     state: state as LiveOutputFrame["state"],
     ...(append ? { append: append as string } : {}),
     ...(toolName !== undefined ? { toolName: toolName as string } : {}),
+    ...(toolDetail !== undefined ? { toolDetail: toolDetail as string } : {}),
+    ...(workMessageId !== undefined ? { workMessageId: workMessageId as string } : {}),
     ...(replyMessageId !== undefined ? { replyMessageId: replyMessageId as string } : {}),
     ...(replyToMessageId !== undefined ? { replyToMessageId: replyToMessageId as string } : {}),
     ...(replyAbandoned !== undefined ? { replyAbandoned: replyAbandoned as boolean } : {}),
   };
+}
+
+function boundedSingleLine(value: unknown, limit: number): value is string {
+  return typeof value === "string" && value.length > 0 && value === value.trim() &&
+    [...value].length <= limit && !CONTROL_CHAR.test(value);
 }
 
 export function parseChannelLiveWatch(value: unknown): ChannelLiveWatch | undefined {
