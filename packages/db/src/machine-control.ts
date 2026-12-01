@@ -287,6 +287,31 @@ function storesReplay(action: string, input: Record<string, unknown>, payload: R
   return !(action === "report" && input.eventType === "machine_run_snapshot" && payload.snapshotComplete !== true);
 }
 
+/**
+ * Transport hints on `issue_batch` (`inlineClaim`, `skipWake`) choose whether
+ * the live daemon socket leases the batch inside the same transaction; they do
+ * not change the durable command batch, so replays with or without them share
+ * one request digest.
+ */
+function replayDigestInput(action: string, input: Record<string, unknown>): Record<string, unknown> {
+  if (action !== "issue_batch" || (input.inlineClaim === undefined && input.skipWake === undefined)) {
+    return input;
+  }
+  const canonical = { ...input };
+  delete canonical.inlineClaim;
+  delete canonical.skipWake;
+  return canonical;
+}
+
+function parseInlineClaim(input: Record<string, unknown>): { connectionEpoch: number; leaseMs: number } | undefined {
+  if (input.inlineClaim === undefined) return undefined;
+  const claim = record(input.inlineClaim, "inlineClaim");
+  return {
+    connectionEpoch: integer(claim.connectionEpoch, "inlineClaim.connectionEpoch", 1),
+    leaseMs: Math.min(integer(claim.leaseMs ?? 30_000, "inlineClaim.leaseMs", 1), 60_000),
+  };
+}
+
 async function storeReplay(tx: DatabaseTransaction, input: { ownerUserId: string; commandId: string;
   requestDigest: string; value: Record<string, unknown>; at: string; ttlMs: number }) {
   await storeScopedCommandReplay(tx, "machine_control_replay_write_v1", {
@@ -481,9 +506,10 @@ export class PostgresMachineControlRepository {
       throw new MachineControlError(
         "invalid_machine_command", 400, "Machine Daemon stop cleanup reason is invalid");
     }
+    const inlineClaim = action === "issue_batch" ? parseInlineClaim(input) : undefined;
     const at = new Date().toISOString();
     const replayable = storesReplay(action, input, payload);
-    const requestDigest = replayable ? await digest(input) : "";
+    const requestDigest = replayable ? await digest(replayDigestInput(action, input)) : "";
     // All effects here are transactional; socket wakes happen after this returns.
     return retryTransactionBeforeCommit(this.database, { requestId: commandId,
       operation: `machine-control.${action}` }, async (tx) => {
@@ -638,8 +664,16 @@ export class PostgresMachineControlRepository {
       if (action === "renew") return this.renew(tx, input, current!, connectionEpoch!, at);
       const issued = action === "issue"
         ? await this.issue(tx, input, ownerUserId, machineId, hostId, payload, at) : undefined;
+      const inlineLease = action === "issue_batch" && inlineClaim && current &&
+          String(current.status) === "online" &&
+          Number(current.connection_epoch) === inlineClaim.connectionEpoch &&
+          await this.activationMayClaim(tx, daemonId, inlineClaim.connectionEpoch)
+        ? inlineClaim : undefined;
+      const batchUnansweredRunChannelIds = inlineLease && current
+        ? await this.failUnansweredCommands(tx, current, inlineLease.connectionEpoch)
+        : [];
       const batchIssue = action === "issue_batch"
-        ? await this.issueBatch(tx, input, ownerUserId, machineId, hostId, at) : undefined;
+        ? await this.issueBatch(tx, input, ownerUserId, machineId, hostId, at, inlineLease) : undefined;
       // An older daemon still asks its owner to approve host commands. Nothing
       // decides those any more; it learns so at once instead of waiting.
       if (input.eventType === "machine_request_notice") throw new MachineControlError(
@@ -743,7 +777,7 @@ export class PostgresMachineControlRepository {
         connectionEpoch: Number(current.connection_epoch),
         audit: { commandId, action, eventType: input.eventType ?? input.commandType, at,
           persisted: action === "enroll" }, ...(input.controlId ? { controlId: input.controlId } : {}),
-        ...(batchIssue ? { commands: batchIssue } : {}),
+        ...(batchIssue ? { commands: batchIssue.commands } : {}),
         ...(issued?.coalescedInto ? { coalescedInto: issued.coalescedInto } : {}),
         ...(runLifecycleChannelId ? { runLifecycleChannelId } : {}),
         ...(runLifecycleChannelIds.length ? { runLifecycleChannelIds } : {}),
@@ -756,7 +790,13 @@ export class PostgresMachineControlRepository {
         await storeReplay(tx, { ownerUserId, commandId, requestDigest, value, at,
           ttlMs: action === "report" ? REPORT_REPLAY_TTL_MS : REPLAY_TTL_MS });
       }
-      return value;
+      return batchIssue?.claimedCommands.length || batchUnansweredRunChannelIds.length
+        ? {
+          ...value,
+          ...(batchIssue?.claimedCommands.length ? { claimedCommands: batchIssue.claimedCommands } : {}),
+          ...(batchUnansweredRunChannelIds.length ? { unansweredRunChannelIds: batchUnansweredRunChannelIds } : {}),
+        }
+        : value;
     });
   }
 
@@ -1356,7 +1396,11 @@ export class PostgresMachineControlRepository {
   }
 
   private async issueBatch(tx: DatabaseTransaction, input: Record<string, unknown>, ownerUserId: string,
-    machineId: string, hostId: string, at: string): Promise<Record<string, unknown>[]> {
+    machineId: string, hostId: string, at: string,
+    inlineLease?: { connectionEpoch: number; leaseMs: number }): Promise<{
+      commands: Record<string, unknown>[];
+      claimedCommands: Record<string, unknown>[];
+    }> {
     if (!Array.isArray(input.commands) || input.commands.length < 1 || input.commands.length > 100) {
       throw new MachineControlError("invalid_machine_command", 400,
         "Machine command batch must contain one to 100 commands");
@@ -1403,32 +1447,64 @@ export class PostgresMachineControlRepository {
       throw new MachineControlError("channel_not_found", 404, "Channel not found");
     }
     const expiresAt = new Date(Date.parse(at) + COMMAND_TTL_MS).toISOString();
-    const inserted = await tx.query<QueryResultRow>({ name: "machine_control_issue_batch_v2", text: `INSERT INTO
-        data.machine_daemon_commands
-        (command_id,owner_user_id,machine_id,hostname,command_type,payload_json,status,attempts,
-         lease_until,result_json,version,created_at,updated_at,lease_owner,lease_generation,
-         available_at,expires_at,completed_at)
-      SELECT x.command_id,$2,$3,$4,x.command_type,x.payload,'pending',0,NULL,NULL,1,$5,$5,NULL,0,$5,
-        LEAST(COALESCE(x.expires_at,$6::timestamptz),$6::timestamptz),NULL
-      FROM jsonb_to_recordset($1::jsonb)
-        AS x(command_id text,command_type text,payload jsonb,run_id text,channel_id text,execution_key text,expires_at timestamptz)
-      ON CONFLICT (command_id) DO NOTHING RETURNING command_id`,
-    values: [JSON.stringify(encoded), ownerUserId, machineId, hostId, at, expiresAt],
-    maxRows: commands.length });
+    const canInlineLease = Boolean(inlineLease && commands.length <= 5 &&
+      commands.every((command) => !command.expiresAt || Date.parse(command.expiresAt) > Date.parse(at)));
+    const leaseOwner = canInlineLease
+      ? `machine-daemon:${ownerUserId}:${machineId}:epoch:${inlineLease!.connectionEpoch}`
+      : "";
+    const inserted = canInlineLease
+      ? await tx.query<QueryResultRow>({ name: "machine_control_issue_batch_leased_v1", text: `INSERT INTO
+          data.machine_daemon_commands
+          (command_id,owner_user_id,machine_id,hostname,command_type,payload_json,status,attempts,
+           lease_until,result_json,version,created_at,updated_at,lease_owner,lease_generation,
+           available_at,expires_at,completed_at)
+        SELECT x.command_id,$2,$3,$4,x.command_type,x.payload,'leased',1,
+          clock_timestamp()+($8::integer*interval '1 millisecond'),NULL,2,$5,clock_timestamp(),$7,1,$5,
+          LEAST(COALESCE(x.expires_at,$6::timestamptz),$6::timestamptz),NULL
+        FROM jsonb_to_recordset($1::jsonb)
+          AS x(command_id text,command_type text,payload jsonb,run_id text,channel_id text,execution_key text,expires_at timestamptz)
+        ON CONFLICT (command_id) DO NOTHING
+        RETURNING command_id,owner_user_id,machine_id,hostname,command_type,payload_json,status,result_json,
+          created_at,version,lease_generation,lease_until`,
+      values: [JSON.stringify(encoded), ownerUserId, machineId, hostId, at, expiresAt, leaseOwner, inlineLease!.leaseMs],
+      maxRows: commands.length })
+      : await tx.query<QueryResultRow>({ name: "machine_control_issue_batch_v2", text: `INSERT INTO
+          data.machine_daemon_commands
+          (command_id,owner_user_id,machine_id,hostname,command_type,payload_json,status,attempts,
+           lease_until,result_json,version,created_at,updated_at,lease_owner,lease_generation,
+           available_at,expires_at,completed_at)
+        SELECT x.command_id,$2,$3,$4,x.command_type,x.payload,'pending',0,NULL,NULL,1,$5,$5,NULL,0,$5,
+          LEAST(COALESCE(x.expires_at,$6::timestamptz),$6::timestamptz),NULL
+        FROM jsonb_to_recordset($1::jsonb)
+          AS x(command_id text,command_type text,payload jsonb,run_id text,channel_id text,execution_key text,expires_at timestamptz)
+        ON CONFLICT (command_id) DO NOTHING RETURNING command_id`,
+      values: [JSON.stringify(encoded), ownerUserId, machineId, hostId, at, expiresAt],
+      maxRows: commands.length });
     const insertedIds = new Set(inserted.map((row) => String(row.command_id)));
-    const rows = await tx.query<QueryResultRow>({ name: "machine_control_issue_batch_read_v1", text: `SELECT
-        command_id,owner_user_id,machine_id,hostname,command_type,payload_json,status,result_json,created_at
-      FROM data.machine_daemon_commands WHERE command_id=ANY($1::text[]) ORDER BY command_id`,
-    values: [commands.map((command) => command.controlId)], maxRows: commands.length });
+    const sortedInserted = canInlineLease
+      ? [...inserted].sort((left, right) => {
+        const a = String(left.command_id);
+        const b = String(right.command_id);
+        return a < b ? -1 : a > b ? 1 : 0;
+      })
+      : [];
+    const rows = canInlineLease && inserted.length === commands.length
+      ? sortedInserted
+      : await tx.query<QueryResultRow>({ name: "machine_control_issue_batch_read_v1", text: `SELECT
+          command_id,owner_user_id,machine_id,hostname,command_type,payload_json,status,result_json,created_at
+        FROM data.machine_daemon_commands WHERE command_id=ANY($1::text[]) ORDER BY command_id`,
+      values: [commands.map((command) => command.controlId)], maxRows: commands.length });
     if (rows.length !== commands.length) throw new MachineControlError(
       "machine_command_batch_incomplete", 500, "Machine command batch did not persist completely");
-    const expected = new Map(commands.map((command) => [command.controlId, command]));
-    for (const row of rows) {
-      const command = expected.get(String(row.command_id));
-      if (!command || row.owner_user_id !== ownerUserId || row.machine_id !== machineId ||
-          row.command_type !== command.commandType ||
-          stable(row.payload_json) !== stable(command.payload)) throw new MachineControlError(
-        "idempotency_mismatch", 409, "Existing Machine command differs from batch publication");
+    if (!canInlineLease || inserted.length !== commands.length) {
+      const expected = new Map(commands.map((command) => [command.controlId, command]));
+      for (const row of rows) {
+        const command = expected.get(String(row.command_id));
+        if (!command || row.owner_user_id !== ownerUserId || row.machine_id !== machineId ||
+            row.command_type !== command.commandType ||
+            stable(row.payload_json) !== stable(command.payload)) throw new MachineControlError(
+          "idempotency_mismatch", 409, "Existing Machine command differs from batch publication");
+      }
     }
     const routeRows = await tx.query<QueryResultRow>({ name: "machine_control_run_routes_batch_v2", text: `INSERT INTO
         data.machine_run_routes
@@ -1445,21 +1521,36 @@ export class PostgresMachineControlRepository {
     maxRows: commands.length });
     if (routeRows.length !== commands.length) throw new MachineControlError(
       "run_route_conflict", 409, "A Run route is already bound to another Machine target");
-    return rows.map((row) => ({ controlId: String(row.command_id), status: String(row.status),
-      ...(row.result_json && typeof row.result_json === "object"
-        ? { result: row.result_json as Record<string, unknown> } : {}),
-      createdAt: new Date(row.created_at as string | Date).toISOString(),
-      reused: !insertedIds.has(String(row.command_id)) }));
+    const claimedCommands = sortedInserted.map((row) => {
+      const relayLease = {
+        leaseOwner,
+        leaseGeneration: Number(row.lease_generation),
+        entityVersion: Number(row.version),
+        daemonEpoch: inlineLease!.connectionEpoch,
+      };
+      return {
+        controlId: String(row.command_id),
+        commandType: String(row.command_type),
+        payload: { ...(row.payload_json as Record<string, unknown>), relayLease },
+        leaseUntil: new Date(row.lease_until as string | Date).toISOString(),
+        ...relayLease,
+      };
+    });
+    return {
+      commands: rows.map((row) => ({ controlId: String(row.command_id), status: String(row.status),
+        ...(row.result_json && typeof row.result_json === "object"
+          ? { result: row.result_json as Record<string, unknown> } : {}),
+        createdAt: new Date(row.created_at as string | Date).toISOString(),
+        reused: !insertedIds.has(String(row.command_id)) })),
+      claimedCommands,
+    };
   }
 
-  private async claim(tx: DatabaseTransaction, input: Record<string, unknown>, current: QueryResultRow,
-    connectionEpoch: number, at: string) {
-    const types = Array.isArray(input.commandTypes)
-      ? input.commandTypes.map((value) => text(value, "commandTypes[]", 32)) : [];
-    if (types.some((value) => !COMMAND_TYPES.has(value))) throw new MachineControlError(
-      "invalid_machine_command", 400, "Machine claim includes an unknown command type");
-    const leaseMs = Math.min(integer(input.leaseMs ?? 30_000, "leaseMs", 1), 60_000);
-    const leaseOwner = `machine-daemon:${String(current.owner_user_id)}:${String(current.machine_id)}:epoch:${connectionEpoch}`;
+  private async failUnansweredCommands(
+    tx: DatabaseTransaction,
+    current: QueryResultRow,
+    connectionEpoch: number,
+  ): Promise<string[]> {
     // `unanswered` tells this verdict from a failure the daemon reported: placement reads it
     // (machineUnansweredAtSql), and whoever issued the command answers for a silent machine.
     const silent = await tx.query<QueryResultRow>({ name: "machine_control_unanswered_fail_v2", text: `WITH silent AS (
@@ -1500,6 +1591,18 @@ export class PostgresMachineControlRepository {
       });
       unansweredRunChannelIds.add(channelId);
     }
+    return [...unansweredRunChannelIds];
+  }
+
+  private async claim(tx: DatabaseTransaction, input: Record<string, unknown>, current: QueryResultRow,
+    connectionEpoch: number, at: string) {
+    const types = Array.isArray(input.commandTypes)
+      ? input.commandTypes.map((value) => text(value, "commandTypes[]", 32)) : [];
+    if (types.some((value) => !COMMAND_TYPES.has(value))) throw new MachineControlError(
+      "invalid_machine_command", 400, "Machine claim includes an unknown command type");
+    const leaseMs = Math.min(integer(input.leaseMs ?? 30_000, "leaseMs", 1), 60_000);
+    const leaseOwner = `machine-daemon:${String(current.owner_user_id)}:${String(current.machine_id)}:epoch:${connectionEpoch}`;
+    const unansweredRunChannelIds = await this.failUnansweredCommands(tx, current, connectionEpoch);
     const rows = await tx.query<QueryResultRow>({ name: "machine_control_claim_candidates_v12", text: `SELECT
       command.command_id,command.command_type,
       CASE WHEN command.command_type='spawn' AND launch.launch_id IS NOT NULL
@@ -1564,7 +1667,7 @@ export class PostgresMachineControlRepository {
     }
     return { daemon: daemon(current), connectionEpoch, audit: {
       commandId: input.commandId, action: "claim", at, persisted: false }, commands,
-    ...(unansweredRunChannelIds.size ? { unansweredRunChannelIds: [...unansweredRunChannelIds] } : {}) };
+    ...(unansweredRunChannelIds.length ? { unansweredRunChannelIds } : {}) };
   }
 
   private async lockCommand(tx: DatabaseTransaction, controlId: string, ownerUserId: string, machineId: string) {

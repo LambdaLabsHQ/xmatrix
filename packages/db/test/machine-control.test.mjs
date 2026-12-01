@@ -502,6 +502,85 @@ test("Machine issue_batch persists exact spawn commands and reuses identical com
   assert.equal(db.calls.filter((call) => call.name === "machine_control_run_routes_batch_v2").length, 2);
 });
 
+test("Machine issue_batch with inlineClaim leases fresh spawns in one query and keeps replay digest canonical", async () => {
+  const payload = {
+    type: "machine_spawn_agent", requestId: "spawn-inline-1", launchId: "launch-inline-1",
+    spaceId: "space-1", runId: "run-inline-1", instanceId: "instance-inline-1",
+    executionKey: "execution-inline-1", channelId: "channel-1", identityId: "agent-1",
+    workspace: { canonicalCwd: "/workspace/one" },
+  };
+  const leasedRow = {
+    command_id: "spawn-inline-1", owner_user_id: "user-1", machine_id: "machine-1",
+    hostname: "host-1", command_type: "spawn", status: "leased", result_json: null,
+    created_at: new Date("2026-08-30T00:00:00.000Z"), version: 2, lease_generation: 1,
+    lease_until: new Date("2026-08-30T00:01:00.000Z"), payload_json: payload,
+  };
+  const db = database((query) => query.name.startsWith("machine_control_daemon_lock_")
+    ? [{ ...daemon, status: "online", connection_epoch: 3 }]
+    : query.name === "machine_control_unanswered_fail_v2"
+    ? [{
+      command_id: "spawn-silent-0", command_type: "spawn",
+      payload_json: { runId: "run-silent-0", channelId: "channel-silent", launchId: "launch-silent-0" },
+    }]
+    : query.name === "machine_control_issue_batch_channels_v3"
+    ? [{ channel_id: "channel-1", archived_at: null }]
+    : query.name === "machine_control_issue_batch_leased_v1"
+    ? [leasedRow]
+    : query.name === "machine_control_run_routes_batch_v2"
+    ? [{ run_id: "run-inline-1" }]
+    : []);
+  const base = {
+    commandId: "issue-inline-1", action: "issue_batch", ownerUserId: "user-1",
+    ownerEmail: "one@example.com", machineId: "machine-1", hostId: "host-1",
+    daemonId: "daemon-1", payload: {}, principal: { kind: "user", id: "user-1" },
+    commands: [{ controlId: "spawn-inline-1", commandType: "spawn", payload }],
+  };
+  const result = await new PostgresMachineControlRepository(db).command({
+    ...base,
+    skipWake: true,
+    inlineClaim: { connectionEpoch: 3, leaseMs: 60_000 },
+  });
+  assert.equal(db.calls.some((call) => call.name === "machine_control_issue_batch_leased_v1"), true);
+  assert.equal(db.calls.some((call) => call.name === "machine_control_issue_batch_v2"), false);
+  assert.equal(db.calls.some((call) => call.name === "machine_control_issue_batch_read_v1"), false);
+  assert.equal(result.claimedCommands.length, 1);
+  assert.equal(result.claimedCommands[0].entityVersion, 2);
+  assert.equal(result.claimedCommands[0].leaseGeneration, 1);
+  assert.equal(result.claimedCommands[0].daemonEpoch, 3);
+  assert.equal(result.claimedCommands[0].payload.relayLease.leaseOwner, "machine-daemon:user-1:machine-1:epoch:3");
+  assert.deepEqual(result.unansweredRunChannelIds, ["channel-silent"]);
+  const replayWrite = db.calls.find((call) => call.name === "machine_control_replay_write_v1");
+  assert.ok(replayWrite);
+  const storedReplay = JSON.parse(replayWrite.values[5]);
+  assert.equal(storedReplay.claimedCommands, undefined);
+  assert.equal(storedReplay.unansweredRunChannelIds, undefined);
+
+  const pendingBatchDb = (connectionEpoch) => database((query) => query.name.startsWith("machine_control_daemon_lock_")
+    ? [{ ...daemon, status: "online", connection_epoch: connectionEpoch }]
+    : query.name === "machine_control_issue_batch_channels_v3"
+    ? [{ channel_id: "channel-1", archived_at: null }]
+    : query.name === "machine_control_issue_batch_v2"
+    ? [{ command_id: "spawn-inline-1" }]
+    : batchIssueReadRows(query, [{ ...leasedRow, status: "pending" }]));
+
+  // Plain issue_batch (without inlineClaim/skipWake) computes the identical request_digest.
+  const plainDb = pendingBatchDb(3);
+  await new PostgresMachineControlRepository(plainDb).command(base);
+  const plainReplayWrite = plainDb.calls.find((call) => call.name === "machine_control_replay_write_v1");
+  assert.equal(replayWrite.values[4], plainReplayWrite.values[4]);
+
+  // Stale epoch falls back to pending insert without inline lease.
+  const staleDb = pendingBatchDb(4);
+  const stale = await new PostgresMachineControlRepository(staleDb).command({
+    ...base,
+    commandId: "issue-inline-stale",
+    inlineClaim: { connectionEpoch: 3, leaseMs: 60_000 },
+  });
+  assert.equal(staleDb.calls.some((call) => call.name === "machine_control_issue_batch_leased_v1"), false);
+  assert.equal(staleDb.calls.some((call) => call.name === "machine_control_issue_batch_v2"), true);
+  assert.equal(stale.claimedCommands, undefined);
+});
+
 test("Machine issue_batch accepts the coordinator's full 100-command claim", async () => {
   const rows = Array.from({ length: 100 }, (_, index) => ({
     command_id: `spawn-full-${index}`, owner_user_id: "user-1", machine_id: "machine-1",
