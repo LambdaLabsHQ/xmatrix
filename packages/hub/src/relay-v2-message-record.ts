@@ -94,6 +94,7 @@ export interface RelayV2MessagePayloadBundle {
 
 export interface RelayV2MessageRichFields {
   replyToMessageId?: string;
+  afterMessageId?: string;
   appMetadata?: Record<string, unknown>;
 }
 
@@ -105,6 +106,10 @@ export function relayV2MessageRichFieldsFromBundle(
   const replyToMessageId = typeof residual.replyToMessageId === "string" &&
       residual.replyToMessageId.length > 0
     ? residual.replyToMessageId
+    : undefined;
+  const afterMessageId = typeof residual.afterMessageId === "string" &&
+      residual.afterMessageId.length > 0
+    ? residual.afterMessageId
     : undefined;
   const directAppMetadata = residual.appMetadata;
   const legacyMetadata = residual.metadata;
@@ -121,6 +126,7 @@ export function relayV2MessageRichFieldsFromBundle(
         : undefined;
   return {
     ...(replyToMessageId ? { replyToMessageId } : {}),
+    ...(afterMessageId ? { afterMessageId } : {}),
     ...(appMetadata ? { appMetadata } : {}),
   };
 }

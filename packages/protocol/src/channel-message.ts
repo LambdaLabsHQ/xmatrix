@@ -34,6 +34,27 @@ export interface ChannelMessage {
   channelId: string;
   /** Monotonic per-channel sequence. Older persisted messages may not have one. */
   sequence?: number;
+  /**
+   * Effective Base-62 fractional sort key for document-order reads (`order=position`),
+   * compared bytewise (`COLLATE "C"`), with `messageId` breaking ties. Unpositioned
+   * tail/legacy messages resolve to `defaultMessagePosition(sequence)`.
+   */
+  position?: string;
+  /**
+   * Structural parent block id set when written `under:<messageId>` (or inherited
+   * when written `after:<childId>`). Currently capped at one level of nesting:
+   * targeting a child block attaches to the same parent. Independent of
+   * `replyToMessageId`, which records conversational provenance rather than
+   * document hierarchy.
+   */
+  parentMessageId?: string;
+  /**
+   * Write-time anchor block id specified when this block was inserted via
+   * `after:<messageId>`. Recorded once at write time and never updated if later
+   * blocks are inserted between that anchor and this block — do not treat it as
+   * the live immediate predecessor.
+   */
+  afterMessageId?: string;
   /** Authority publication coordinates. Absent when an older transport cannot prove them. */
   entityVersion?: number;
   bodyHash?: string;

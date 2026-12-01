@@ -86,6 +86,11 @@ export function runtimeMessages(
           channelId,
           messageId: input.messageId,
           sequence,
+          ...(typeof payload.position === "string" ? { position: payload.position } : {}),
+          ...(typeof payload.parentMessageId === "string" ? { parentMessageId: payload.parentMessageId } : {}),
+          ...(isRecord(input.residual) && typeof input.residual.afterMessageId === "string"
+            ? { afterMessageId: input.residual.afterMessageId }
+            : {}),
           body,
           from,
           sentAt,
@@ -173,8 +178,7 @@ export async function messageCall(
 /** A Channel's history as one principal reads it. */
 export function channelHistoryAs(
   env: Env,
-  input: { channelId: string; limit: number; before?: string; beforeSequence?: number; afterSequence?: number;
-    principal: { kind: "user" | "agent"; id: string } },
+  input: Parameters<typeof channelMessageHistory>[1],
 ): Promise<Record<string, unknown>> {
   return messageCall("channel-history", () => channelMessageHistory(env, input));
 }

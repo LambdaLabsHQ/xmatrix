@@ -86,6 +86,8 @@ export interface HumanFocusChannelMessage {
   channelId: string | null;
   /** Optional bounded online tail returned on the already-authenticated socket. */
   historyLimit?: number;
+  /** Read order for the initial history window: `"sequence"` (default) or `"position"`. */
+  order?: "sequence" | "position";
 }
 
 /**

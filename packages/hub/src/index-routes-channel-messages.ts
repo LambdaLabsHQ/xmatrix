@@ -78,6 +78,7 @@ export function registerChannelMessageRoutes(app: Hono<{ Bindings: Env }>): void
         return c.json({ error: "Message request must be a JSON object" }, 400);
       }
       const allowedMessageFields = new Set([
+        "afterMessageId",
         "awaitsResponse",
         "invocationSelections",
         "finalReplyExecutionId",
@@ -95,6 +96,7 @@ export function registerChannelMessageRoutes(app: Hono<{ Bindings: Env }>): void
         "senderExecutionKey",
         "senderRunId",
         "summonIntents",
+        "underMessageId",
       ]);
       const unexpectedMessageFields = Object.keys(rawBody).filter(
         (field) => !allowedMessageFields.has(field),
@@ -106,6 +108,8 @@ export function registerChannelMessageRoutes(app: Hono<{ Bindings: Env }>): void
         );
       }
       const body = rawBody as {
+        afterMessageId?: unknown;
+        underMessageId?: unknown;
         awaitsResponse?: unknown;
         readThroughSequence?: unknown;
         invocationSelections?: unknown;
@@ -156,6 +160,25 @@ export function registerChannelMessageRoutes(app: Hono<{ Bindings: Env }>): void
       }
       if (body.awaitsResponse !== undefined && typeof body.awaitsResponse !== "boolean") {
         return c.json({ error: "awaitsResponse must be a boolean" }, 400);
+      }
+      const afterMessageId = body.afterMessageId === undefined
+        ? undefined
+        : typeof body.afterMessageId === "string" && body.afterMessageId.trim().length > 0 && body.afterMessageId.trim().length <= 300
+          ? body.afterMessageId.trim()
+          : null;
+      if (afterMessageId === null) {
+        return c.json({ error: "afterMessageId must be a non-empty bounded string" }, 400);
+      }
+      const underMessageId = body.underMessageId === undefined
+        ? undefined
+        : typeof body.underMessageId === "string" && body.underMessageId.trim().length > 0 && body.underMessageId.trim().length <= 300
+          ? body.underMessageId.trim()
+          : null;
+      if (underMessageId === null) {
+        return c.json({ error: "underMessageId must be a non-empty bounded string" }, 400);
+      }
+      if (afterMessageId !== undefined && underMessageId !== undefined) {
+        return c.json({ error: "afterMessageId and underMessageId cannot both be set" }, 400);
       }
       if (body.readThroughSequence !== undefined &&
           (!Number.isSafeInteger(body.readThroughSequence) || (body.readThroughSequence as number) < 0)) {
@@ -329,6 +352,7 @@ export function registerChannelMessageRoutes(app: Hono<{ Bindings: Env }>): void
         };
         const residual = {
           ...(body.replyToMessageId ? { replyToMessageId: body.replyToMessageId } : {}),
+          ...(afterMessageId ? { afterMessageId } : {}),
           ...(Object.keys(appMetadata).length > 0 ? { appMetadata } : {}),
         };
         // A retained CLI JWT can still carry the name from before onboarding.
@@ -341,6 +365,8 @@ export function registerChannelMessageRoutes(app: Hono<{ Bindings: Env }>): void
           messageId,
           channelId,
           body: message.body,
+          ...(afterMessageId ? { afterMessageId } : {}),
+          ...(underMessageId ? { underMessageId } : {}),
           ...(body.invocationSelections === undefined ? {} : { invocationSelections: body.invocationSelections }),
           ...(body.finalReplyExecutionId === undefined ? {} : { finalReplyExecutionId: body.finalReplyExecutionId }),
           ...(body.awaitsResponse === true ? { awaitsResponse: true } : {}),
@@ -439,6 +465,11 @@ export function registerChannelMessageRoutes(app: Hono<{ Bindings: Env }>): void
           userId: actorUserId(authUser),
           email: authUser.email,
         };
+        const committedPlacement = {
+          ...(typeof committed.position === "string" ? { position: committed.position } : {}),
+          ...(typeof committed.parentMessageId === "string" ? { parentMessageId: committed.parentMessageId } : {}),
+          ...(afterMessageId ? { afterMessageId } : {}),
+        };
         scheduleChannelLiveDelivery(
           c.env,
           (task) => c.executionCtx.waitUntil(task),
@@ -447,6 +478,7 @@ export function registerChannelMessageRoutes(app: Hono<{ Bindings: Env }>): void
             channelId,
             messageId,
             sequence: Number(committed.sequence),
+            ...committedPlacement,
             ...messagePublicationEvidence(committed),
             body: message.body ?? "",
             from: committedSender || sender,
@@ -497,6 +529,7 @@ export function registerChannelMessageRoutes(app: Hono<{ Bindings: Env }>): void
             messageId,
             channelId,
             sequence: committed.sequence,
+            ...committedPlacement,
             ...messagePublicationEvidence(committed),
             changeSeq: committed.changeSeq,
             clientMessageId: body.clientMessageId?.trim() || undefined,

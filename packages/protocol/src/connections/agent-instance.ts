@@ -117,6 +117,12 @@ export interface AgentInstanceGetChannelHistoryMessage {
   before?: string;
   beforeSequence?: number;
   afterSequence?: number;
+  /** Read order: `"sequence"` (default) or `"position"` (document order). */
+  order?: "sequence" | "position";
+  beforePosition?: string;
+  beforeMessageId?: string;
+  afterPosition?: string;
+  afterMessageId?: string;
 }
 
 export interface AgentInstancePresenceUpdateMessage extends AgentPresentationSnapshot {

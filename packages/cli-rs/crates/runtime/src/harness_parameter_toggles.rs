@@ -239,6 +239,8 @@ mod tests {
             .unwrap(),
             body: "@codex:1 /fast".into(),
             reply_to_message_id: None,
+            after_message_id: None,
+            parent_message_id: None,
             reply_to: None,
             attachments: None,
             metadata: None,
