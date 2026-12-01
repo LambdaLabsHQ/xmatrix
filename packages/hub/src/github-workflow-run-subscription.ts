@@ -1,5 +1,5 @@
 import { appCommand, findAppConnection } from "./apps";
-import { githubConnectionInstallationFor, readGitHubWorkflowRun } from "./app-connectors";
+import { githubConnectionInstallationFor, listGitHubWorkflowRuns, readGitHubWorkflowRun, type GitHubWorkflowRunListed } from "./app-connectors";
 import { record, text, type GitHubRepositoryFeature } from "./github-subscription-domain";
 import type { Env } from "./types";
 
@@ -43,27 +43,76 @@ export function githubWebhookWorkflowRunId(event: string, payload: Record<string
   return Number.isSafeInteger(id) && id > 0 ? id : undefined;
 }
 
+/** Which attempt of its run a `workflow_run` delivery reports: a re-run is the same run, tried again. */
+export function githubWebhookWorkflowRunAttempt(payload: Record<string, unknown>): number {
+  const attempt = Number(record(payload.workflow_run).run_attempt);
+  return Number.isSafeInteger(attempt) && attempt > 0 ? attempt : 1;
+}
+
+/** How a message names a run: its title, with a commit in it cut to seven characters, its number and its link. */
+function runLabel(run: { name: string; number: string; url: string }): string {
+  // A run name often carries its commit (`Release train from 5a840e2bf4…`): seven characters name it, as GitHub does.
+  const name = (run.name || "Workflow run").replace(/\b([0-9a-f]{7})[0-9a-f]{33}\b/gu, "$1");
+  return `[${name}${run.number ? ` #${run.number}` : ""}](${run.url})`;
+}
+
+const verdictWord = (conclusion: string) =>
+  conclusion === "success" ? "passed" : conclusion === "failure" ? "failed" : conclusion || "completed";
+
 /**
- * The verdict a followed run posts once it completes; nothing before. A run
- * that is re-run completes again and would say so, but its relation ended
- * with the first verdict.
+ * The verdict a followed run posts once it completes; nothing before. A run that is re-run completes again
+ * and says so again: each attempt is its own verdict. `cancelled` marks a run that may have been replaced
+ * (github-workflow-run-subscription's successor).
  */
 export function githubWorkflowRunEventMessage(input: {
   event: string;
   payload: Record<string, unknown>;
   repository: { owner: string; repo: string; url: string };
-}): { body: string; completed: true } | undefined {
+}): { body: string; completed: true; cancelled: boolean; label: string } | undefined {
   if (input.event !== "workflow_run" || input.payload.action !== "completed") return undefined;
   const run = record(input.payload.workflow_run);
   const conclusion = text(run.conclusion) || "completed";
-  // A run name often carries its commit (`Release train from 5a840e2bf4…`): seven characters name it, as GitHub does.
-  const name = (text(run.display_title) || text(run.name) || "Workflow run").replace(/\b([0-9a-f]{7})[0-9a-f]{33}\b/gu, "$1");
-  const number = text(run.run_number);
-  const url = text(run.html_url) || `${input.repository.url}/actions/runs/${text(run.id)}`;
+  const label = runLabel({ name: text(run.display_title) || text(run.name), number: text(run.run_number),
+    url: text(run.html_url) || `${input.repository.url}/actions/runs/${text(run.id)}` });
   const ref = `${input.repository.owner}/${input.repository.repo}`;
-  const label = `[${name}${number ? ` #${number}` : ""}](${url})`;
-  const verdict = conclusion === "success" ? "passed" : conclusion === "failure" ? "failed" : conclusion;
-  return { body: `Workflow run ${label} in ${ref} ${verdict}.`, completed: true };
+  return { body: `Workflow run ${label} in ${ref} ${verdictWord(conclusion)}.`, completed: true,
+    cancelled: conclusion === "cancelled", label };
+}
+
+/**
+ * The run that took a cancelled one's place: the first later run of the same workflow on the same branch that
+ * was not cancelled itself. A newer run in a concurrency group cancels the older one (a release train that a
+ * newer train replaces does); whoever followed the old run wants the verdict of the one that went on instead.
+ */
+export function githubWorkflowRunSuccessor(runs: readonly GitHubWorkflowRunListed[], cancelledRunId: number):
+  GitHubWorkflowRunListed | undefined {
+  return runs.filter((run) => run.id > cancelledRunId && !(run.status === "completed" && run.conclusion === "cancelled"))
+    .sort((a, b) => a.id - b.id)[0];
+}
+
+/** Reads the run that took a cancelled run's place, through the Space's GitHub connection; none when unknown. */
+export async function readGitHubWorkflowRunSuccessor(env: Env, input: { spaceId: string; actorUserId: string;
+  owner: string; repo: string; payload: Record<string, unknown> }): Promise<GitHubWorkflowRunListed | undefined> {
+  const run = record(input.payload.workflow_run);
+  const runId = Number(run.id);
+  const workflowId = Number(run.workflow_id);
+  const branch = text(run.head_branch);
+  if (!Number.isSafeInteger(runId) || !Number.isSafeInteger(workflowId) || workflowId <= 0 || !branch) return undefined;
+  const connection = await findAppConnection(env, { spaceId: input.spaceId, providerId: "github",
+    actorUserId: input.actorUserId });
+  if (connection?.status !== "configured") return undefined;
+  return githubWorkflowRunSuccessor(await listGitHubWorkflowRuns(env, connection, { owner: input.owner, repo: input.repo },
+    { workflowId, branch }), runId);
+}
+
+/** What a followed run that was cancelled says when another run took its place, and how that one stands. */
+export function githubWorkflowRunHandoffMessage(input: { label: string; repository: string;
+  successor: GitHubWorkflowRunListed }): string {
+  const next = runLabel({ name: input.successor.name, number: input.successor.runNumber ? String(input.successor.runNumber) : "",
+    url: input.successor.url });
+  return input.successor.status === "completed"
+    ? `Workflow run ${input.label} in ${input.repository} was cancelled; ${next} took its place and ${verdictWord(input.successor.conclusion)}.`
+    : `Workflow run ${input.label} in ${input.repository} was cancelled; ${next} took its place, and this conversation follows it now.`;
 }
 
 export interface WorkflowRunSubscriptionDependencies {

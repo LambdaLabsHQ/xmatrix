@@ -11,9 +11,13 @@ import {
   githubWebhookIssueNumbers,
 } from "./github-pull-request-subscription";
 import {
+  githubWebhookWorkflowRunAttempt,
   githubWebhookWorkflowRunId,
   githubWorkflowRunEventMessage,
+  githubWorkflowRunHandoffMessage,
   githubWorkflowRunSourceRef,
+  readGitHubWorkflowRunSuccessor,
+  WORKFLOW_RUN_SUBSCRIPTION_FEATURES,
 } from "./github-workflow-run-subscription";
 import { wakeRestingInstances } from "./registration-launch-dispatch";
 import { dispatchProductMessageAppend } from "./product-message-append";
@@ -85,6 +89,7 @@ export interface ProductGitHubWebhookDependencies {
   wake: typeof wakeRestingInstances;
   command: typeof appCommand;
   delegated: typeof githubSpaceRepositoryDelegated;
+  successor: typeof readGitHubWorkflowRunSuccessor;
 }
 
 /**
@@ -122,6 +127,7 @@ export async function dispatchProductGitHubWebhook(input: {
   const wake = dependencies.wake ?? wakeRestingInstances;
   const command = dependencies.command ?? appCommand;
   const delegatedTo = dependencies.delegated ?? githubSpaceRepositoryDelegated;
+  const successorOf = dependencies.successor ?? readGitHubWorkflowRunSuccessor;
   const installationValue = record(input.payload.installation).id;
   const installationId = typeof installationValue === "string"
     ? installationValue.trim()
@@ -159,7 +165,8 @@ export async function dispatchProductGitHubWebhook(input: {
     const batch = routes.slice(offset, offset + 8);
     const results = await Promise.all(batch.map(async (route): Promise<number> => {
       const principal = { kind: "user" as const, id: route.authorityRootUserId };
-      /* A followed workflow run says only its verdict, and the verdict ends the relation. */
+      /* A followed workflow run says only its verdict, and the verdict ends the relation. A cancelled run that
+         another run of its workflow replaced hands the relation to that one, which says its own verdict. */
       if (route.sourceKind === "workflow_run") {
         if (route.sourceRef !== runSourceRef) return 0;
         const said = githubWorkflowRunEventMessage({ event: input.event, payload: input.payload, repository });
@@ -167,14 +174,36 @@ export async function dispatchProductGitHubWebhook(input: {
         try {
           if (!await githubContentAllowedInChannel(exposure, { repositoryPublic, channelId: route.channelId,
             userId: route.authorityRootUserId })) return 0;
-          const messageId = `app:github:run:${runId}:${route.channelId}`.slice(0, 200);
+          let body = said.body;
+          if (said.cancelled) {
+            const successor = await successorOf(input.env, { spaceId: route.spaceId, actorUserId: route.authorityRootUserId,
+              owner: repository.owner, repo: repository.repo, payload: input.payload }).catch((error: unknown) => {
+              console.warn("Workflow run successor unread", { channelId: route.channelId, error: errorText(error) });
+              return undefined;
+            });
+            if (successor) {
+              body = githubWorkflowRunHandoffMessage({ label: said.label, repository: repositoryName, successor });
+              if (successor.status !== "completed") {
+                await command(input.env, "put-relation", {
+                  commandId: `product:github-workflow-run:successor:${successor.id}:${route.channelId}`.slice(0, 200),
+                  connectionId: route.connectionId, channelId: route.channelId, sourceKind: "workflow_run",
+                  sourceRef: githubWorkflowRunSourceRef(repositoryName, successor.id),
+                  features: WORKFLOW_RUN_SUBSCRIPTION_FEATURES, principal,
+                });
+              }
+            }
+          }
+          // Each attempt of a run is its own verdict: a re-run's is a new message, not the first one's again.
+          const attempt = githubWebhookWorkflowRunAttempt(input.payload);
+          const key = `${runId}:${route.channelId}${attempt > 1 ? `:a${attempt}` : ""}`;
+          const messageId = `app:github:run:${key}`.slice(0, 200);
           const response = await append(input.env, route.channelId, {
-            commandId: `product:github-webhook:run:${runId}:${route.channelId}`.slice(0, 200),
-            messageId, channelId: route.channelId, body: said.body, principal, appAuthorId: "github",
+            commandId: `product:github-webhook:run:${key}`.slice(0, 200),
+            messageId, channelId: route.channelId, body, principal, appAuthorId: "github",
           });
           if (!response.ok) return 0;
           await wake(input.env, { commandId: `resting-wake:${messageId}`.slice(0, 200), channelId: route.channelId,
-            sourceMessageId: messageId, prompt: said.body }).catch((error: unknown) => {
+            sourceMessageId: messageId, prompt: body }).catch((error: unknown) => {
             console.error("Resting Instance wake failed", { channelId: route.channelId, messageId,
               error: error instanceof Error ? error.message : String(error) });
           });

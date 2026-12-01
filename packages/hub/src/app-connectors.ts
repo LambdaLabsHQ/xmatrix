@@ -1008,6 +1008,37 @@ export async function readGitHubWorkflowRun(
   };
 }
 
+/** A run of one workflow on one branch, as the runs after a cancelled one are read. */
+export interface GitHubWorkflowRunListed extends GitHubWorkflowRunState {
+  id: number;
+}
+
+/**
+ * The runs of a workflow on a branch, newest first: where the run that took a cancelled one's place is
+ * found (github-workflow-run-subscription.ts).
+ */
+export async function listGitHubWorkflowRuns(
+  env: AppConnectorEnv,
+  connection: AppConnectorConnectionView,
+  repository: { owner: string; repo: string },
+  workflow: { workflowId: number; branch: string }
+): Promise<GitHubWorkflowRunListed[]> {
+  const auth = await githubInstallationAuthWithCapability(env, connection, "github.actions.read", repository);
+  const listed = githubObject(await fetchGitHubJson(env,
+    `/repos/${encodeURIComponent(repository.owner)}/${encodeURIComponent(repository.repo)}/actions/workflows/${
+      workflow.workflowId}/runs?branch=${encodeURIComponent(workflow.branch)}&per_page=30`,
+    auth.token));
+  const runs = Array.isArray(listed.workflow_runs) ? listed.workflow_runs : [];
+  return runs.map((value) => githubObject(value)).map((run) => ({
+    id: Number(run.id) || 0,
+    status: githubString(run.status) ?? "",
+    conclusion: githubString(run.conclusion) ?? "",
+    name: githubString(run.display_title) || githubString(run.name) || "",
+    runNumber: Number(run.run_number) || 0,
+    url: githubString(run.html_url) ?? "",
+  })).filter((run) => Number.isSafeInteger(run.id) && run.id > 0);
+}
+
 export async function readGitHubPullRequestOpen(
   ...pull: Parameters<typeof readGitHubPullRequest>
 ): Promise<boolean> {
