@@ -1,12 +1,11 @@
 # Release Updates
 
-<<<<<<< Updated upstream
 ## Unreleased: a finished stretch of an Agent's work folds to one line in the conversation
 
 When an Agent's runtime commits a stretch of work (`kind: "work"`), the conversation shows it as one quiet line, `Worked for 38s · 6 actions`, standing where its live work row stood, since both carry the same message id. Opening the line lists each step the runtime recorded: the time, the tool and what it worked on. A stretch with no steps is the line alone. It is not counted among the messages to catch up on in "Since you last read".
 
 Web only. Recovery is a CI-validated beta reverting this change.
-=======
+
 ## Unreleased: an Agent's next input lists the replies it marked that were sent
 
 A reply marked `⟦say⟧ … ⟦/say⟧` was confirmed to its Agent only by silence: it heard when one was refused, and nothing when one went out, so a reply lost before any send (as on 2026-12-01) looked the same as one that landed. The runtime now keeps the message id of each marked reply the Hub published and puts them at the head of the Agent's next input in that Channel, each with its first words: `[Reply] Sent from your ⟦say⟧ blocks since your last input, by message id: …`. A block the Agent wrote that is not listed was not sent, and the Agent is told to write it again. The list also gives the Agent the id of a message it sent with a marker, one of the reasons it still had to use `xmatrix send`. The launch contract (`reply-marker.md`) says so.
@@ -14,7 +13,6 @@ A reply marked `⟦say⟧ … ⟦/say⟧` was confirmed to its Agent only by sil
 This is the first step toward Agents no longer needing `xmatrix send`: what an Agent writes is confirmed by what it reads.
 
 CLI. Recovery is a CI-validated beta reverting this change.
->>>>>>> Stashed changes
 
 ## Unreleased: a turn Claude starts right behind a result is no longer lost, with the replies it marked
 
