@@ -843,7 +843,7 @@ test("machine_run_snapshot batches recent executions and multi-Run updates withi
       return tx.query(query);
     },
   }));
-  const value = await new PostgresMachineLifecycleRepository(db).apply(machineReport(
+  const snapshotCommand = machineReport(
     "snapshot-batched", "machine_run_snapshot", {
       type: "machine_run_snapshot", snapshotComplete: true,
       registryConnectionEpoch: 4, registrySequence: 12, capturedAt: new Date(now).toISOString(),
@@ -853,7 +853,8 @@ test("machine_run_snapshot batches recent executions and multi-Run updates withi
         { runId: "run-2", executionKey: "execution-2", statusPhase: "turn_running",
           taskExecution: { recentExecutions: recent("r2"), execution: makeReport("r2-live", "running") } },
       ],
-    }, { connectionEpoch: 4 }));
+    }, { connectionEpoch: 4 });
+  const value = await new PostgresMachineLifecycleRepository(db).apply(snapshotCommand);
   assert.deepEqual(value.changedRunIds, ["run-3", "run-4", "run-5"]);
   // One batched prior read for all 14 executions across both Runs, and one batched upsert for only the 2 active ones.
   const priorCalls = db.calls.filter(q => q.name === "runtime_message_execution_prior_v3");
@@ -880,17 +881,7 @@ test("machine_run_snapshot batches recent executions and multi-Run updates withi
       replay_request_digest: commitWrite.values[7],
       replay_result_json: JSON.parse(commitWrite.values[4]),
     }] : []));
-  const replayed = await new PostgresMachineLifecycleRepository(replayDb).apply(machineReport(
-    "snapshot-batched", "machine_run_snapshot", {
-      type: "machine_run_snapshot", snapshotComplete: true,
-      registryConnectionEpoch: 4, registrySequence: 12, capturedAt: new Date(now).toISOString(),
-      runs: [
-        { runId: "run-1", executionKey: "execution-1", statusPhase: "turn_running",
-          taskExecution: { recentExecutions: recent("r1"), execution: makeReport("r1-live", "running") } },
-        { runId: "run-2", executionKey: "execution-2", statusPhase: "turn_running",
-          taskExecution: { recentExecutions: recent("r2"), execution: makeReport("r2-live", "running") } },
-      ],
-    }, { connectionEpoch: 4 }));
+  const replayed = await new PostgresMachineLifecycleRepository(replayDb).apply(snapshotCommand);
   assert.equal(replayed.reused, true);
   assert.deepEqual(replayed.changedRunIds, ["run-3", "run-4", "run-5"]);
   assert.equal(replayDb.calls.some(q => q.name === "machine_lifecycle_snapshot_runs_v4"), false);
