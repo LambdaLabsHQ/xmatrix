@@ -50,7 +50,12 @@ export interface ProductAgentInterventionPort {
     channelId: string,
     handoffExport: ProductAgentHandoffExport | undefined,
     timeoutMs: number,
-  ): Promise<{ stopped: boolean; handoffExport?: Record<string, unknown>; handoffContext?: Record<string, unknown> }>;
+  ): Promise<{
+    stopped: boolean;
+    handoffExport?: Record<string, unknown>;
+    handoffContext?: Record<string, unknown>;
+    handoffPackage?: Record<string, unknown>;
+  }>;
   /**
    * Whether the target's machine daemon is online to receive a stop now;
    * `undefined` when that could not be read. A stop to an offline daemon

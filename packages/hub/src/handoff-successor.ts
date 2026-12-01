@@ -5,6 +5,7 @@ import { RegistrationAccessError } from "@xmatrix/db";
 import type { Env } from "./types";
 import { offerUsageLimitRecovery } from "./agent-quota-retry";
 import { isUsageLimitHandoffMessage } from "./runtime-transport/agent-usage-limit-handoff";
+import { registerHandoffPipeTicket } from "./handoff-p2p-pipe";
 
 /** Bound the source stop wait to the Worker's background lifetime. A pending
  * stop refuses the handoff; its exact command remains safe to retry. */
@@ -62,7 +63,8 @@ export function handoffSuccessorPrompt(input: { channelId: string; sourceAddress
   const site = input.repository && input.branch ? [
     `Predecessor: ${input.sourceAddress} (instance ${input.sourceInstanceId}) in ${input.repository}`,
     "You run in a fresh checkout, possibly on another machine.",
-    `Its machine was asked to push its whole checkout, including uncommitted and untracked work, to branch \`${input.branch}\` as it stops.`,
+    `Running \`xmatrix repo checkout ${input.repository}\` automatically restores any unpushed commits and uncommitted/untracked changes transferred peer-to-peer from the predecessor (see \`HANDOFF.md\` in \`$XMATRIX_HANDOFF_SESSION_DIR\`).`,
+    `If no peer-to-peer package arrived, its machine was asked to push its whole checkout, including uncommitted and untracked work, to branch \`${input.branch}\` as it stops.`,
     `Fetch it with \`git fetch origin ${input.branch} && git checkout --detach FETCH_HEAD\`; if the branch is not there yet, retry for a few minutes.`,
     "If its last commit is \"xMatrix handoff: uncommitted work of …\", treat it as work in progress and reshape it into proper commits on your own branch.",
     "If the branch never appears, its directory remains on its machine. Continue from what it already pushed (its branch or pull request, named in the Channel or on the remote); do not redo finished work.",
@@ -71,7 +73,7 @@ export function handoffSuccessorPrompt(input: { channelId: string; sourceAddress
     "You run in the same directory; its files are as the predecessor left them.",
   ] : [
     `Predecessor: ${input.sourceAddress} (instance ${input.sourceInstanceId}) in a private directory`,
-    "You run in a fresh directory, possibly on another machine; the predecessor's files stayed on its machine.",
+    "You run in a fresh directory, possibly on another machine; any repository worktrees the predecessor checked out and modified are transferred peer-to-peer when supported—check `HANDOFF.md` in `$XMATRIX_HANDOFF_SESSION_DIR` and run `xmatrix repo checkout <owner/repo>` to restore them automatically.",
   ];
   return [
     `You were started by an xMatrix handoff: ${input.sourceAddress} handed its work to you.`,
@@ -113,7 +115,19 @@ export async function launchHandoffSuccessor(env: Env, input: HandoffSuccessor,
   // run refuses the handoff while the source still works.
   const tags = await successorConditions(env, input, body, authored, dependencies);
   // A confirmed stop may omit the conversation; it never omits the exit fence.
-  const { handoffContext } = await stopSource(env, input, branch, dependencies);
+  const { handoffContext, handoffPackage, sourceRoute } = await stopSource(env, input, branch, dependencies);
+  if (handoffPackage && sourceRoute && typeof handoffPackage.transferId === "string") {
+    // Register the ephemeral zero-storage pipe ticket in volatile RAM so NAT
+    // traversal works if direct P2P TCP cannot connect. Never fails the handoff.
+    await registerHandoffPipeTicket(env, {
+      transferId: handoffPackage.transferId,
+      sourceOwnerUserId: sourceRoute.ownerUserId,
+      sourceMachineId: sourceRoute.machineId,
+      sourceHostId: sourceRoute.hostId,
+      channelId: input.channelId,
+      ...(typeof handoffPackage.expiresAt === "string" ? { expiresAt: handoffPackage.expiresAt } : {}),
+    }).catch(() => {});
+  }
   // Stop/export observations change as the source exits. Keep the launch
   // request identical so a retry recovers a staged successor after a lost wake.
   const launched = await (dependencies.dispatch ?? dispatchRegistrationInput)({
@@ -121,6 +135,7 @@ export async function launchHandoffSuccessor(env: Env, input: HandoffSuccessor,
     body, tags,
     excludeSourceInstanceId: input.sourceInstanceId,
     ...(handoffContext ? { handoffContext } : {}),
+    ...(handoffPackage ? { handoffPackage } : {}),
     // The pick is a registration launch, not a continuation. Drawing it on the
     // handoff message is what lets `@auto` show the parameters Jev chose.
     presentationMessageId: input.sourceMessageId,
@@ -180,9 +195,13 @@ async function successorConditions(env: Env, input: HandoffSuccessor, body: stri
 }
 
 /** Stop the source; with a branch its daemon pushes its checkout. The
- * directory stays. Its daemon also exports its conversation. */
+ * directory stays. Its daemon also exports its conversation and P2P package offer. */
 async function stopSource(env: Env, input: HandoffSuccessor, branch: string | undefined,
-  dependencies: Dependencies): Promise<{ handoffContext?: Record<string, unknown> }> {
+  dependencies: Dependencies): Promise<{
+  handoffContext?: Record<string, unknown>;
+  handoffPackage?: Record<string, unknown>;
+  sourceRoute?: { ownerUserId: string; machineId: string; hostId: string };
+}> {
   const port = (dependencies.intervention ?? createProductAgentInterventionAuthorityPort)({
     env, actorUserId: input.actorUserId, sourceMessageId: input.sourceMessageId });
   const target = (await port.listKillTargets(input.channelId, {
@@ -199,5 +218,12 @@ async function stopSource(env: Env, input: HandoffSuccessor, branch: string | un
   if (!stopped.stopped) throw Object.assign(new Error("Source stop is still awaiting its daemon report"), {
     code: "handoff_source_stop_pending",
   });
-  return stopped.handoffContext ? { handoffContext: stopped.handoffContext } : {};
+  const sourceRoute = target.machineOwnerUserId && target.machineId
+    ? { ownerUserId: target.machineOwnerUserId, machineId: target.machineId, hostId: target.hostId ?? "" }
+    : undefined;
+  return {
+    ...(stopped.handoffContext ? { handoffContext: stopped.handoffContext } : {}),
+    ...(stopped.handoffPackage ? { handoffPackage: stopped.handoffPackage } : {}),
+    ...(sourceRoute ? { sourceRoute } : {}),
+  };
 }

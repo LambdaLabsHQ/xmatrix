@@ -87,7 +87,7 @@ test("a handoff's successor that failed to start hands the same handoff on, neve
   const rows = [];
   const database = { cacheMode: "disabled", async transaction(_context, callback) {
     return callback({ async query(statement) {
-      assert.equal(statement.name, "registration_launch_handoff_fallback_origin_v1");
+      assert.equal(statement.name, "registration_launch_handoff_fallback_origin_v2");
       assert.deepEqual(statement.values, ["run-1", "channel", "space"]);
       return rows;
     } });
@@ -96,11 +96,13 @@ test("a handoff's successor that failed to start hands the same handoff on, neve
   const origin = () => repository.handoffFallbackOrigin({ commandId: "startup-fallback:run-1", channelId: "channel", runId: "run-1" });
   assert.equal(await origin(), undefined, "a Run no handoff started");
   const row = { actor_user_id: "actor", owner_user_id: failed.ownerUserId, machine_id: failed.machineId, harness: failed.harness,
-    launch_request_json: request, prompt: "You were started by an xMatrix handoff", handoff_context: { session: "s" } };
+    launch_request_json: request, prompt: "You were started by an xMatrix handoff", handoff_context: { session: "s" },
+    handoff_package: { transferId: "xfer-1" } };
   rows.push(row);
   assert.deepEqual(await origin(), { actorUserId: "actor", body: row.prompt, tags: { machine: "mac" },
     failed: [{ ...failed, harness: "codex" }, failed], sourceInstanceId: "channel:1",
-    presentationMessageId: "handoff-message", sourceMention: "@claude:1:handoff:@auto", handoffContext: { session: "s" } });
+    presentationMessageId: "handoff-message", sourceMention: "@claude:1:handoff:@auto", handoffContext: { session: "s" },
+    handoffPackage: { transferId: "xfer-1" } });
   // `handoff:@codex` named its successor: nobody else takes it.
   request.launchConditions.harness = "codex";
   assert.equal(await origin(), undefined);

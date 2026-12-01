@@ -222,6 +222,52 @@ no harness can load another's tool-call blocks, reasoning or signatures.
    to treat it as context rather than instructions, to verify the state it
    describes, and never to resume it.
 
+### 2.4 Peer-to-peer E2EE workspace transfer (`machine_handoff_p2p_v1`)
+
+To preserve both user code privacy and unpushed/uncommitted work across machines
+(including dynamic `xmatrix repo checkout` worktrees, `managed_repo_launch_v1`
+launches, repositories with branch-creation rulesets, and nested handoffs
+`A -> B -> C`), daemons declaring `machine_handoff_p2p_v1` package checkouts
+locally and transfer them directly peer-to-peer with ephemeral end-to-end
+encryption:
+
+1. **Zero plaintext outside user machines**: uncommitted diffs, untracked files,
+   local commits, filenames, and branch names are packed into an owner-only local
+   archive (`XMHP` v1, containing incremental `git bundle`s and the merged nested
+   conversation chain). Nothing is stored in Hub PostgreSQL, Hub R2, or pushed to
+   a remote GitHub branch once P2P packaging succeeds.
+2. **Opaque offer**: `machine_stop_result` carries only an opaque
+   `handoffPackage` offer (`transferId`, `sourceMachineId`, ephemeral binding
+   salt, single-use `accessToken`, local direct TCP candidate endpoints,
+   `packageSha256`, `packageBytes`, `workspaceCount`, `expiresAt`), forwarded to
+   `machine_spawn_agent` outside launch request identity.
+3. **E2EE transfer (Direct TCP first, zero-storage blind pipe fallback)**:
+   - The successor daemon races direct TCP connections to the source daemon's
+     ephemeral listener (loopback on the same machine, LAN/Tailscale/public IP
+     across machines).
+   - If NAT/firewall blocks direct TCP, the successor requests an ephemeral
+     rendezvous pipe (`POST /api/machine-daemon/handoff-relay`); Hub authorizes
+     the daemon, wakes the source via transient `machine_handoff_relay`, and
+     pairs both sockets in volatile RAM on `RelayRuntimeLive` (`/ws/handoff-pipe`)
+     with zero Durable Object storage writes.
+   - Over either transport, peers run mutual HMAC authentication + ephemeral
+     X25519 ECDH + HKDF-SHA256 + ChaCha20-Poly1305 64 KiB streaming chunks,
+     followed by whole-archive SHA-256 verification and an encrypted ACK. After
+     ACK (or TTL expiry), the source closes its listener, wipes keys, and deletes
+     its local archive.
+4. **Automatic restore and nested handoffs**:
+   - The successor unpacks verified bundles into owner-only
+     `XMATRIX_HANDOFF_SESSION_DIR` (rendering a top workspace summary in
+     `HANDOFF.md`) and `~/.xmatrix/handoff-inherited/<session-digest>/`.
+   - When the successor runs `xmatrix repo checkout <owner/repo>` on a fresh
+     slot (or leases a fresh legacy `remote_repo` slot), the daemon automatically
+     imports the matching bundle and, when dirty, runs `git reset --mixed HEAD~1`
+     so unpushed commits remain in `git log` and uncommitted/untracked edits land
+     cleanly in the working tree with no synthetic handoff commit.
+   - On a nested handoff (`A -> B -> C`), any unapplied inherited workspace
+     bundles and prior conversation entries saved under `B`'s session key are
+     carried forward into `B`'s P2P package to `C`.
+
 ## 3. Grammar
 
 One definition in `packages/protocol/src/agent-mention.ts`, imported by Hub

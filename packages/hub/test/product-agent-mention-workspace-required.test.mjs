@@ -308,6 +308,20 @@ test("@auto leaves the harness to routing, with no same-machine preference", asy
   assert.equal(port.handoffs[0].sourceMention, "@claude:2:handoff:@auto");
 });
 
+test("a managed_repo_launch_v1 source (checkoutRepo metadata) carries its repository on handoff", async () => {
+  const port = basePort({
+    getRebornTarget: repoSource({
+      workspace: { machineId: "machine-1", canonicalCwd: ".xmatrix-management/reg-1" },
+      metadata: { runtime: "codex", managedWorkspaceKey: "reg-1", checkoutRepo: "LambdaLabsHQ/xmatrix" },
+    }),
+  });
+  const result = await orchestrateProductAgentMentions({ channelId: "ch-1", messageId: "m-checkout-repo",
+    body: "@codex:2:handoff:@antigravity", actorUserId: "user-1", port });
+  assert.equal(result.spawned, 1);
+  assert.equal(port.handoffs[0].repository, "LambdaLabsHQ/xmatrix");
+  assert.equal(port.handoffs[0].directory, undefined);
+});
+
 // Protect the handoff's authored conditions at the orchestration owner: the
 // previous parser delivered these words as prose and routed to another machine.
 test("handoff conditions use launch validation and cannot become task prose", async () => {
