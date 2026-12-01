@@ -251,3 +251,12 @@ test("a finished stretch of work stands as its own row", () => {
   assert.deepEqual(rows.map((row) => row.body), ["Worked for 38s · 2 actions", "Done: the dock is slimmer."]);
   assert.equal(rows[0].folded, undefined, "its steps are read from its own metadata, not from folded entries");
 });
+
+test("a work row shows whose it is even right under that Agent's own message; a reply being written still continues it", () => {
+  const spoke = said(claude1, "On it.", 3);
+  const working = said(claude1, "", 3, { writing: true, metadata: { liveWork: { instanceId: "i-1" } } });
+  const replying = said(claude1, "", 3, { writing: true });
+  const rows = buildConversationRows([spoke, working, replying]);
+  assert.equal(rows[1].continuation, undefined, "the work row keeps its avatar and name");
+  assert.equal(rows[2].continuation, true, "the reply reads on under its sender's rows, as its message will");
+});
