@@ -135,3 +135,68 @@ test("a conversation's About is written by xMatrix from one text task that reads
     await worker.stop();
   }
 });
+
+// When the first eligible Machine fails a channel-about task (e.g. expired OAuth),
+// Hub falls back once to another Machine so auto-naming still succeeds, and the
+// failed registration's breaker keeps subsequent tasks on the healthy Machine.
+test("a failed About task falls back once to another Machine and trips the failing one", async () => {
+  const worker = await startPgHubWorker({ vars: {
+    XMATRIX_MOCK_AUTH_TOKEN: MOCK_TOKEN, XMATRIX_MOCK_AUTH_USER_ID: `channel-about-fallback-${randomUUID()}`,
+    XMATRIX_MOCK_AUTH_EMAIL: "channel-about-fallback@example.com", XMATRIX_MOCK_AUTH_NAME: "Channel About Fallback",
+  } });
+  let firstDaemon, secondDaemon;
+  try {
+    const auth = { Authorization: `Bearer ${MOCK_TOKEN}` };
+    const spaceId = await homeSpaceId(worker);
+    const caps = [...REGISTERED_DAEMON_CAPABILITIES, "machine_text_task_v1", "machine_quota_probe_v2"];
+    const firstMachine = { machineId: `machine:0001-failing-${randomUUID()}`, hostId: "failing-host" };
+    const secondMachine = { machineId: `machine:9999-healthy-${randomUUID()}`, hostId: "healthy-host" };
+    firstDaemon = await connectDaemon(worker, { ...firstMachine, capabilities: caps });
+    secondDaemon = await connectDaemon(worker, { ...secondMachine, capabilities: caps });
+    await createRoutableAgent(worker, { spaceId, name: `failing-${randomUUID()}`, ...firstMachine });
+    await createRoutableAgent(worker, { spaceId, name: `healthy-${randomUUID()}`, ...secondMachine });
+
+    const created = await json(await worker.fetch("/api/channels", {
+      method: "POST", headers: { ...auth, "content-type": "application/json" },
+      body: JSON.stringify({ spaceId, mode: "closed", name: "machine:failing raw title",
+        metadata: { createdBy: "web", autoName: true }, access: [] }),
+    }));
+    const channelId = created.channel.id;
+    const waitTask = (daemon, prefix, label) => daemon.inbox.waitFor((message) => message.type === "machine_text_task" &&
+      message.requestId.startsWith(`channel-about:${channelId}:${prefix}`), label);
+    const report = async (daemon, command, result) => {
+      daemon.ws.send(JSON.stringify({ type: "machine_text_task_result", requestId: command.requestId, result,
+        ...(command.relayLease ? { relayLease: command.relayLease } : {}) }));
+      await daemon.inbox.waitFor((message) => message.type === "machine_command_completion_acked" &&
+        message.requestId === command.requestId, `ack for ${command.requestId}`);
+    };
+
+    const initialTask = waitTask(firstDaemon, "0:1:name:", "first attempt on first machine");
+    const fallbackTask = waitTask(secondDaemon, "0:1:name:", "fallback retry on second machine");
+    await postChannelMessage(worker, MOCK_TOKEN, channelId, "Investigate why channel title did not auto-update");
+    const initial = await initialTask;
+    await report(firstDaemon, initial, { presetId: initial.presetId, status: "failed", reason: "exit 1" });
+
+    const retry = await fallbackTask;
+    assert.ok(retry.requestId.endsWith(":retry"), "fallback carries bounded :retry marker");
+    await report(secondDaemon, retry, { presetId: retry.presetId, status: "completed",
+      text: JSON.stringify({ summary: "Auto-title fallback summary", name: "Channel auto-title fix" }) });
+    const revisions = (await json(await worker.fetch(
+      `/api/channels/${encodeURIComponent(channelId)}/metadata-history`, { headers: auth }))).revisions;
+    assert.equal(revisions[0].name, "Channel auto-title fix");
+    assert.equal(revisions[0].summary, "Auto-title fallback summary");
+
+    // Next manual refresh goes straight to the healthy machine without hitting the tripped first machine.
+    const nextTask = waitTask(secondDaemon, "1:1:name:", "subsequent task skips tripped machine");
+    const asked = await worker.fetch(`/api/spaces/${encodeURIComponent(spaceId)}/channel-about`, {
+      method: "POST", headers: { ...auth, "content-type": "application/json" }, body: JSON.stringify({ channelId }),
+    });
+    assert.equal(asked.status, 200, await asked.clone().text());
+    const next = await nextTask;
+    assert.ok(!next.requestId.endsWith(":retry"), "healthy machine is selected directly on the first attempt");
+  } finally {
+    if (firstDaemon) firstDaemon.ws.close();
+    if (secondDaemon) secondDaemon.ws.close();
+    await worker.stop();
+  }
+});

@@ -5,7 +5,7 @@ import * as protocol from "@xmatrix/protocol";
 
 import { connectionString, integration, savepointDatabase } from "../../db/test/postgres-database.fixture.mjs";
 import { loadCommonJsSourceModule } from "./support/commonjs-source-module.mjs";
-import { loadTextTaskMachines, onlineTextTaskDaemons, seedTextTaskSpace, textTaskImports } from "./support/text-task-fixture.mjs";
+import { inUndoneTransaction, loadTextTaskMachines, onlineTextTaskDaemons, seedTextTaskSpace, textTaskImports } from "./support/text-task-fixture.mjs";
 
 integration("a page summary sends text only to a Machine whose owner currently reads that page", async () => {
   const client = new Client({ connectionString });
@@ -129,31 +129,90 @@ integration("a page summary sends text only to a Machine whose owner currently r
   }
 });
 
-// 2026-10-15: nobody names a Machine for a text task (a conversation's About, a page's summary), so a
-// Machine whose owner turned automatic assignment off ("Agents start here only when named") gets none.
-integration("a text task goes only to a Machine its owner leaves to automatic assignment", async () => {
-  const client = new Client({ connectionString });
-  await client.connect();
-  try {
-    await client.query("BEGIN");
+// 2026-10-15 & 2026-12-01: nobody names a Machine for a text task (a conversation's About, a page's
+// summary), so selection reuses automatic launch routing: autoAssign=false, signed-out, uninstalled,
+// and quota-exhausted harnesses are excluded; verified live quota ranks ahead of unmeasured; and a
+// recent failed text task trips its breaker until a newer text task succeeds.
+integration("textTaskMachines reuses automatic routing exclusions, verified quota preference, and failure breakers", () =>
+  inUndoneTransaction(connectionString, async (client) => {
+    const spaceId = `text-task-space-${crypto.randomUUID()}`;
     const owner = `text-task-${crypto.randomUUID()}`;
+    await seedTextTaskSpace(client, { spaceId, owner: { id: owner }, member: { id: `${owner}-m` }, name: "Text task routing" });
     const machineId = name => `machine:${owner}:${name}`;
-    for (const [name, autoAssign] of [["Laptop", false], ["Server", null]]) {
-      await client.query(`INSERT INTO data.machines (owner_user_id,machine_id,name,auto_assign) VALUES ($1,$2,$3,$4)`,
-        [owner, machineId(name), name, autoAssign]);
+    const seedRegistration = async ({ name, harness = "claude", autoAssign = null, metadata = {}, quota }) => {
+      const mId = machineId(name);
+      await client.query(`INSERT INTO data.machines (owner_user_id,machine_id,name,auto_assign) VALUES ($1,$2,$3,$4)
+        ON CONFLICT (owner_user_id,machine_id) DO NOTHING`, [owner, mId, name, autoAssign]);
       await client.query(`INSERT INTO data.machine_daemons (daemon_id,owner_user_id,owner_email,machine_id,hostname,status,
           capabilities_json,metadata_json,connection_epoch,version,created_at,updated_at)
-        VALUES ($1,$2,'owner@example.test',$3,$4,'online',$5::jsonb,'{}',1,1,now(),now())`,
-      [`daemon:${owner}:${name}`, owner, machineId(name), name, JSON.stringify([protocol.MACHINE_TEXT_TASK_CAPABILITY])]);
-    }
+        VALUES ($1,$2,'owner@example.test',$3,$4,'online',$5::jsonb,$6::jsonb,1,1,now(),now())
+        ON CONFLICT (daemon_id) DO NOTHING`,
+      [`daemon:${owner}:${name}`, owner, mId, name,
+        JSON.stringify([protocol.MACHINE_TEXT_TASK_CAPABILITY]), JSON.stringify(metadata)]);
+      await client.query(`INSERT INTO data.agent_registrations (owner_user_id,machine_id,harness,version,created_at,updated_at)
+        VALUES ($1,$2,$3,1,now(),now())`, [owner, mId, harness]);
+      await client.query(`INSERT INTO data.space_agent_registrations
+          (space_id,owner_user_id,machine_id,harness,display_name,configuration_json,version,created_at,updated_at)
+        VALUES ($1,$2,$3,$4,$4,'{"workspaceReferences":[],"secretReferences":[],"routing":{"schemaVersion":1,"enabled":true,"models":[],"description":"","maxConcurrent":4}}'::jsonb,1,now(),now())`,
+      [spaceId, owner, mId, harness]);
+      await client.query(`INSERT INTO data.space_agent_registration_access
+          (space_id,owner_user_id,machine_id,harness,grant_state,grant_revision,grant_limits,policy_state,policy_revision,policy_limits,updated_at)
+        VALUES ($1,$2,$3,$4,'active',1,'{"workspaces":[],"models":[],"secrets":[],"capabilities":[],"maxConcurrent":4}'::jsonb,
+          'enabled',1,'{"workspaces":[],"models":[],"secrets":[],"capabilities":[],"maxConcurrent":4}'::jsonb,now())`,
+      [spaceId, owner, mId, harness]);
+      await client.query(`INSERT INTO control.machine_execution_capacity
+          (owner_user_id,machine_id,max_concurrent,version,updated_at)
+        VALUES ($1,$2,4,1,now()) ON CONFLICT (owner_user_id,machine_id) DO NOTHING`, [owner, mId]);
+      await client.query(`INSERT INTO control.agent_registration_environments
+          (owner_user_id,machine_id,harness,declaration_json,version,updated_at)
+        VALUES ($1,$2,$3,'{"schemaVersion":1,"enabled":true,"models":[],"description":"","availability":"unattended","maxConcurrent":4,"capabilities":[],"launch":{"runtime":"claude","runtimeArgs":[]}}'::jsonb,1,now())`,
+      [owner, mId, harness]);
+      if (quota) {
+        await client.query(`INSERT INTO control.registration_quota_observations
+            (owner_user_id,quota_pool_id,source,remaining,observed_at,expires_at,windows_json,account_json)
+          VALUES ($1,$2,$3,$4,now(),now()+interval '1 hour',$5::jsonb,$6::jsonb)`,
+        [owner, `registration:${mId}:${harness}`, quota.source ?? "provider", quota.remaining,
+          JSON.stringify(quota.windows ?? [{ label: "5h", usedPercent: 100 - quota.remaining, resetAt: new Date(Date.now() + 3_600_000).toISOString() }]),
+          JSON.stringify(quota.account ?? { allowed: quota.remaining > 0 })]);
+      }
+    };
+    const inv = (login, installed = true) => ({ harnesses: { schemaVersion: 1, capturedAt: new Date().toISOString(),
+      items: [{ id: "claude", installed, probeStatus: installed ? "ok" : "missing",
+        ...(installed ? { version: "2.1.0" } : {}), login }] } });
+    // Lexicographical order puts 1-laptop..4-unmeasured BEFORE 5-healthy.
+    await seedRegistration({ name: "1-laptop", autoAssign: false });
+    await seedRegistration({ name: "2-signed-out", metadata: inv("signed_out") });
+    await seedRegistration({ name: "3-exhausted", quota: { remaining: 0, account: { allowed: false } } });
+    await seedRegistration({ name: "4-unmeasured" });
+    await seedRegistration({ name: "5-healthy", quota: { remaining: 25 } });
     const { textTaskMachines } = await loadTextTaskMachines(textTaskImports(savepointDatabase(client, text => text), {
-      commands: [], targets: () => ["Laptop", "Server"].map(name => ({ ownerUserId: owner, machineId: machineId(name),
-        hostId: name, harness: "claude" })) }));
-    const chosen = [];
-    for await (const machine of textTaskMachines({}, "space", "test")) chosen.push(machine.machineId);
-    assert.deepEqual(chosen, [machineId("Server")], "the Laptop comes first but takes only named work");
-  } finally {
-    await client.query("ROLLBACK");
-    await client.end();
-  }
-});
+      commands: [] }));
+    const list = async () => {
+      const chosen = [];
+      for await (const machine of textTaskMachines({}, spaceId, "test")) chosen.push(machine.machineId);
+      return chosen;
+    };
+    assert.deepEqual(await list(), [machineId("5-healthy"), machineId("4-unmeasured")],
+      "autoAssign=false, signed-out, and exhausted are excluded; verified live quota beats unmeasured");
+
+    // A recent failed text task trips 5-healthy behind 4-unmeasured; a newer completed one clears it.
+    await client.query(`INSERT INTO data.machine_daemon_commands
+        (command_id,owner_user_id,machine_id,hostname,command_type,payload_json,status,attempts,version,
+         created_at,updated_at,completed_at,available_at,result_json)
+      VALUES ($1,$2,$3,'5-healthy','text_task','{"type":"machine_text_task","presetId":"claude"}'::jsonb,'completed',1,1,
+        now()-interval '2 minutes',now()-interval '2 minutes',now()-interval '2 minutes',now()-interval '2 minutes',
+        '{"type":"machine_text_task_result","result":{"presetId":"claude","status":"failed","reason":"exit 1"}}'::jsonb)`,
+    [`fail:${crypto.randomUUID()}`, owner, machineId("5-healthy")]);
+    assert.deepEqual(await list(), [machineId("4-unmeasured"), machineId("5-healthy")],
+      "a recent failed text task trips the registration behind untripped candidates");
+
+    await client.query(`INSERT INTO data.machine_daemon_commands
+        (command_id,owner_user_id,machine_id,hostname,command_type,payload_json,status,attempts,version,
+         created_at,updated_at,completed_at,available_at,result_json)
+      VALUES ($1,$2,$3,'5-healthy','text_task','{"type":"machine_text_task","presetId":"claude"}'::jsonb,'completed',1,1,
+        now()-interval '1 minute',now()-interval '1 minute',now()-interval '1 minute',now()-interval '1 minute',
+        '{"type":"machine_text_task_result","result":{"presetId":"claude","status":"completed","text":"ok"}}'::jsonb)`,
+    [`ok:${crypto.randomUUID()}`, owner, machineId("5-healthy")]);
+    assert.deepEqual(await list(), [machineId("5-healthy"), machineId("4-unmeasured")],
+      "a newer completed text task clears the breaker");
+  }));
