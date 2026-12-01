@@ -538,7 +538,28 @@ channel_instance_id: 7})]
     principal: { kind: "agent", id: "instance-1" },
     senderPrincipal: { kind: "agent", id: "instance-1" },
     runProof: { runId: "run-1", executionKey: "execution-1", instanceId: "instance-1" },
-  }), (error) => error instanceof MessageAuthorityError && error.code === "agent_run_forbidden");
+  }), (error) => error instanceof MessageAuthorityError && error.code === "agent_run_forbidden" && error.reason === "instance_channel_mismatch");
+});
+
+test("XMATRIX-HUB-F0: Agent append preparation names terminal Run and proof-mismatch fences", async () => {
+  for (const [overrides, expected] of [
+    [{ run_status: "stopped" }, "run_not_live"],
+    [{ metadata_json: { executionKey: "execution-1", instanceDeletion: { at: "2026-12-01T00:00:00Z" } } }, "instance_deleted"],
+    [{ metadata_json: { executionKey: "execution-1", instanceHandoff: { targetRunId: "run-2" } } }, "instance_handed_off"],
+    [{ metadata_json: { executionKey: "other-key" } }, "execution_key_mismatch"],
+  ]) {
+    const db = database((query) => placement(query) ?? (
+      query.name === "message_append_run_proof_v3"
+        ? [provenMessageRun({ instance_status: "online", channel_instance_id: 7, ...overrides })]
+        : []
+    ));
+    await assert.rejects(new PostgresMessageRepository(db).prepareAppend({
+      requestId: `prepare-agent-${expected}`, spaceId: "space-1", channelId: "channel-1",
+      principal: { kind: "agent", id: "instance-1" },
+      senderPrincipal: { kind: "agent", id: "instance-1" },
+      runProof: { runId: "run-1", executionKey: "execution-1", instanceId: "instance-1" },
+    }), (error) => error instanceof MessageAuthorityError && error.code === "agent_run_forbidden" && error.reason === expected, expected);
+  }
 });
 
 test("Message sequence reservation allocates in PostgreSQL and replays by command", async () => {

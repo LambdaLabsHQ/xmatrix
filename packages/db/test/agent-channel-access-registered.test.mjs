@@ -27,7 +27,21 @@ test("a Run reaches its registration admission as its Instance", async () => {
 });
 
 test("a Run without a registration binding is forbidden", async () => {
-  await assert.rejects(() => requireAgentChannelAccess(fakeTx({}), input), error => error.code === "agent_run_forbidden");
+  await assert.rejects(() => requireAgentChannelAccess(fakeTx({}), input),
+    error => error.code === "agent_run_forbidden" && error.reason === "run_missing");
+});
+
+test("XMATRIX-HUB-F0: agent channel access names the refusing Run fence", async () => {
+  for (const [row, expected] of [
+    [{ ...liveRun, status: "stopped" }, "run_not_live"],
+    [{ ...liveRun, metadata_json: { ...liveRun.metadata_json, instanceDeletion: { at: "2026-12-01T00:00:00Z" } } }, "instance_deleted"],
+    [{ ...liveRun, metadata_json: { ...liveRun.metadata_json, instanceHandoff: { to: "instance-2" } } }, "instance_handed_off"],
+    [{ ...liveRun, metadata_json: { ...liveRun.metadata_json, executionCancellation: { at: "2026-12-01T00:00:00Z" } } }, "execution_cancelled"],
+    [{ ...liveRun, metadata_json: { executionKey: "other" } }, "execution_key_mismatch"],
+  ]) {
+    await assert.rejects(() => requireAgentChannelAccess(fakeTx({ agent_channel_registered_run_access_v2: [row] }), input),
+      error => error.code === "agent_run_forbidden" && error.reason === expected, expected);
+  }
 });
 
 test("XMATRIX-HUB-EN: agent.channel.access replays a connection dropped during SQL on a fresh session", async () => {
