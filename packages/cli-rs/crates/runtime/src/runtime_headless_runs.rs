@@ -413,6 +413,10 @@ pub(crate) async fn run_claude_print_external(run: ExternalRun<'_>) -> error::Re
     session.runtime_state = crate::AgentRuntimeStateTracker::for_current_run("claude_code");
     let requested_effort =
         read_initial_spawn_context_from_env().and_then(|context| context.requested_effort);
+    // Claude starts (or a standby slot's prestarted Claude is taken) and
+    // reports its parameters here, as an ACP runtime starts: the same
+    // startup steps, so a launch's runtime start is measured the same way.
+    crate::write_current_run_status("runtime_starting", false, None);
     if let Err(error) = session.discover_parameters().await {
         if requested_effort.is_some() || !requested_parameters.is_empty() {
             return Err(CliError::Launch(error));
@@ -442,6 +446,7 @@ pub(crate) async fn run_claude_print_external(run: ExternalRun<'_>) -> error::Re
                 .map_err(CliError::Launch)?;
         }
     }
+    crate::write_current_run_status("runtime_ready", false, None);
     // Claude Code exposes `/goal` only to a human typing it, so `xmatrix goal`
     // is how this runtime's own turn reaches it. Queued commands arrive as
     // ordinary events and are therefore applied between turns.
