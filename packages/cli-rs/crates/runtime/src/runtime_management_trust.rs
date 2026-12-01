@@ -322,12 +322,11 @@ struct DaemonSpawnLog<'a> {
     agent_name: &'a str,
 }
 
-#[cfg(windows)]
-const INLINE_LAUNCH_CONTEXT_ENV_MAX_BYTES: usize = 24 * 1024;
-#[cfg(not(windows))]
-const INLINE_LAUNCH_CONTEXT_ENV_MAX_BYTES: usize = 128 * 1024;
+/// Safety bound on an inline launch context handed from daemon to wrapper
+/// through a private temporary file (well above Hub's inline frame budget).
+const INLINE_LAUNCH_CONTEXT_MAX_BYTES: usize = 1024 * 1024;
 
-fn serialize_inline_launch_context_for_env(
+fn serialize_inline_launch_context(
     inline_launch_context: Option<serde_json::Value>,
     max_bytes: usize,
 ) -> Option<String> {
@@ -519,9 +518,9 @@ impl DaemonSpawnRequest {
             prompt,
             attachments,
             relay_lease,
-            inline_launch_context: serialize_inline_launch_context_for_env(
+            inline_launch_context: serialize_inline_launch_context(
                 inline_launch_context,
-                INLINE_LAUNCH_CONTEXT_ENV_MAX_BYTES,
+                INLINE_LAUNCH_CONTEXT_MAX_BYTES,
             ),
         })
     }
