@@ -1,3 +1,4 @@
+import type { TailContiguity } from "./tail-contiguity";
 import { announceCatalogChange } from "./channel-catalog-refresh";
 import type { QueryClient } from "@tanstack/react-query";
 import type { ChannelAttachment, ChannelMessage, SerializedSpace } from "@xmatrix/protocol";
@@ -87,7 +88,7 @@ export interface HumanRelayContext {
   recordHistoryTailBase: (channelId: string) => void;
   relayPushConnectedRef: React.RefObject<boolean>;
   relayReconnectAttemptRef: React.RefObject<number>;
-  relaySocketGenerationRef: React.RefObject<number>;
+  tailContiguity: TailContiguity;
   relaySocketProbeRef: React.RefObject<(() => void) | null>;
   relaySocketRef: React.RefObject<SocketTransport | null>;
   requestedLiveChannelIdRef: React.RefObject<string | null>;
@@ -100,7 +101,7 @@ export interface HumanRelayContext {
   setAgentTraceTarget: React.Dispatch<React.SetStateAction<AgentTraceTarget | null>>;
   setBrowserPath: React.Dispatch<React.SetStateAction<string>>;
   setChannels: RealtimeChannels["set"];
-  setConnectedSocketGeneration: React.Dispatch<React.SetStateAction<number>>;
+  setConnectedSocket: React.Dispatch<React.SetStateAction<object | null>>;
   setEventsState: React.Dispatch<React.SetStateAction<ObservabilityEvent[]>>;
   setHistoryError: React.Dispatch<React.SetStateAction<string | null>>;
   setLoadingHistory: React.Dispatch<React.SetStateAction<boolean>>;
@@ -130,10 +131,10 @@ export function startHumanRelay(ctx: HumanRelayContext): (() => void) | undefine
     outboundClientIdsByMessageIdRef, outboundPreviewByClientIdRef, outgoingMessagesRef, queryClient,
     queueChannelTimelineScroll, realtimeAgents, realtimeChannels, reconcileAgentTraceChannelAccess,
     reconcileInstances, reconcileUnconfirmedOnReconnectRef, recordHistoryTailBase, relayPushConnectedRef,
-    relayReconnectAttemptRef, relaySocketGenerationRef, relaySocketProbeRef, relaySocketRef,
+    relayReconnectAttemptRef, tailContiguity, relaySocketProbeRef, relaySocketRef,
     requestedLiveChannelIdRef, routeSpaceIdRef, selectedChannelIdRef, setAgentsError,
     setAgentTraceHistoryBootstrapRevision, setAgentTraceHistoryPanelState, setAgentTraceReplicas,
-    setAgentTraceTarget, setBrowserPath, setChannels, setConnectedSocketGeneration, setEventsState, setHistoryError,
+    setAgentTraceTarget, setBrowserPath, setChannels, setConnectedSocket, setEventsState, setHistoryError,
     setLoadingHistory, setOutgoingMessages, setSelectedChannelId, setSpaces, setView, spacesRef, tokenRef, user,
     viewerReadsOf, viewRef,
   } = ctx;
@@ -354,7 +355,7 @@ export function startHumanRelay(ctx: HumanRelayContext): (() => void) | undefine
           }
           relayPushConnectedRef.current = true;
           setHumanPushConnected(true);
-          setConnectedSocketGeneration(relaySocketGenerationRef.current);
+          setConnectedSocket(tailContiguity.connection());
           connection.markHealthy();
           if (connectedBefore) {
             // Frames pushed while the socket was down are gone, and polling
@@ -844,7 +845,7 @@ export function startHumanRelay(ctx: HumanRelayContext): (() => void) | undefine
         relaySocketRef.current = null;
         relayPushConnectedRef.current = false;
         setHumanPushConnected(false);
-        relaySocketGenerationRef.current += 1;
+        tailContiguity.drop();
       },
       onClose: (event) => {
         // The renewed token reaches the next dial; the Hub decides when it is needed.
@@ -867,7 +868,7 @@ export function startHumanRelay(ctx: HumanRelayContext): (() => void) | undefine
       if (humanConnectionRef.current === connection) humanConnectionRef.current = null;
       relayFrames.dispose();
       relayPushConnectedRef.current = false;
-      relaySocketGenerationRef.current += 1;
+      tailContiguity.drop();
       setHumanPushConnected(false);
       relaySocketProbeRef.current = null;
     };
