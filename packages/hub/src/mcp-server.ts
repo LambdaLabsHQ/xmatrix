@@ -241,7 +241,13 @@ export function mcpServer(env: Env, caller: McpCaller, dispatch: (request: Reque
         : [];
       const edited = await route("PUT", `${pagesPath(spaceId)}/${encodeURIComponent(pageId)}`,
         { baseRevision: args.baseRevision, body: args.body, ...(removePrograms.length ? { removePrograms } : {}) });
-      return text({ pageId, revision: edited.headRevision, url: pageLink(spaceId, pageId) });
+      const mergedConflicts = typeof edited.mergedConflicts === "number" ? edited.mergedConflicts : 0;
+      return text({
+        pageId,
+        revision: edited.headRevision,
+        url: pageLink(spaceId, pageId),
+        ...(mergedConflicts > 0 ? { mergedConflicts } : {}),
+      });
     },
     send_message: async (args) => {
       const channelId = argument(args, "channelId");
