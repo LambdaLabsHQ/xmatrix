@@ -25,6 +25,16 @@ export type InstanceLive = Readonly<{
   /** Frames were missed, so `text` does not start where the segment did. */
   clipped?: true;
   toolName?: string;
+  /** With `tool`: what the tool works on (a file, a command, a query), as the runtime summarises it. */
+  toolDetail?: string;
+  /** When this reader saw the Instance begin the stretch of work it is in, in ms: what its work row counts from. */
+  workSince: number;
+  /** Tools begun in that stretch. */
+  actions: number;
+  /** The stretch becomes the Channel message with this id when it ends, as its runtime said when it began. */
+  workMessageId?: string;
+  /** The last stretch's message, already here: a frame still naming it does not begin that stretch again. */
+  workEnded?: string;
   /** The segment is a reply that becomes the Channel message with this id. */
   replyMessageId?: string;
   replyToMessageId?: string;
@@ -55,6 +65,18 @@ export type InstanceLiveState = Readonly<{
 
 export const NO_INSTANCE_LIVE: InstanceLiveState = { instances: new Map(), settling: [] };
 
+/** An Instance at work and not writing a reply: what the timeline needs to place its work row. */
+export type LiveWorkRef = Readonly<{
+  instanceId: string;
+  /** The message the stretch becomes, from a runtime that records it; else the row is the Instance's alone. */
+  workMessageId?: string;
+  channelId: string;
+  since: number;
+}>;
+
+/** A tool summary is a line, never a paragraph: the runtime bounds it and a reader still does. */
+export const LIVE_TOOL_DETAIL_MAX_CHARS = 160;
+
 /** A reply in progress, as the timeline needs it to place a row: never its text, which moves with every frame. */
 export type LiveReplyRef = Readonly<{
   replyMessageId: string;
@@ -79,7 +101,9 @@ export function isInstanceLiveFrame(value: unknown): value is HumanInstanceLiveM
     typeof frame.seq === "number" && Number.isSafeInteger(frame.seq) &&
     typeof frame.state === "string" && (LIVE_OUTPUT_STATES as readonly string[]).includes(frame.state) &&
     optionalString(frame.append) && (frame.append?.length ?? 0) <= LIVE_OUTPUT_APPEND_MAX_CHARS &&
-    optionalString(frame.toolName) && optionalString(frame.replyMessageId) && optionalString(frame.replyToMessageId) &&
+    optionalString(frame.toolName) && optionalString((frame as { toolDetail?: unknown }).toolDetail) &&
+    optionalString((frame as { workMessageId?: unknown }).workMessageId) &&
+    optionalString(frame.replyMessageId) && optionalString(frame.replyToMessageId) &&
     (frame.replyAbandoned === undefined || typeof frame.replyAbandoned === "boolean");
 }
 
@@ -136,11 +160,23 @@ export function applyInstanceLive(state: InstanceLiveState, frame: HumanInstance
   const settling = sameReply ? state.settling : settled(state.settling, held, now);
   const text = ((sameSegment && !gap ? held.text : "") + (frame.append ?? "")).slice(0, LIVE_TEXT_MAX_CHARS);
   const clipped = gap || (sameSegment && held.clipped === true);
+  // A stretch of work runs until the Instance goes idle; a reply it writes on the way does not end it.
+  const named = (frame as { workMessageId?: string }).workMessageId || undefined;
+  // A runtime that names each stretch's message begins a new stretch with a new name.
+  const newStretch = named !== undefined && named !== held?.workMessageId && named !== held?.workEnded;
+  const workSince = held && !newStretch ? held.workSince : now;
+  const toolBegins = frame.state === "tool" && (held?.state !== "tool" || !sameSegment || held.toolName !== frame.toolName);
+  const actions = (held && !newStretch ? held.actions : 0) + (toolBegins ? 1 : 0);
+  const toolDetail = (frame as { toolDetail?: string }).toolDetail?.trim().slice(0, LIVE_TOOL_DETAIL_MAX_CHARS);
+  const workMessageId = newStretch ? named : held?.workMessageId;
+  const workEnded = newStretch ? undefined : held?.workEnded;
   return withInstance(state, frame.instanceId, {
     instanceId: frame.instanceId, channelId: frame.channelId, seq: frame.seq, segmentId: frame.segmentId,
-    state: frame.state, text,
+    state: frame.state, text, workSince, actions, ...(workMessageId ? { workMessageId } : {}),
+    ...(workEnded ? { workEnded } : {}),
     ...(clipped ? { clipped: true as const } : {}),
     ...(frame.state === "tool" && frame.toolName ? { toolName: frame.toolName } : {}),
+    ...(frame.state === "tool" && toolDetail ? { toolDetail } : {}),
     ...(frame.replyMessageId ? {
       replyMessageId: frame.replyMessageId,
       replySince: sameReply ? held.replySince ?? now : now,
@@ -163,6 +199,15 @@ export function nextLiveReplyExpiry(state: InstanceLiveState): number | undefine
 /** The Channel message with this id arrived: it is the reply now, and nothing live stands for it. */
 export function commitLiveReply(state: InstanceLiveState, messageId: string): InstanceLiveState {
   const settling = withoutReply(state.settling, messageId);
+  // A stretch's own message ends the stretch, not the Instance's turn: a reply it is writing stays, and the
+  // next frame begins the next stretch (which names its own message).
+  const worker = [...state.instances.values()].find((entry) => entry.workMessageId === messageId);
+  if (worker) {
+    const next: { -readonly [K in keyof InstanceLive]: InstanceLive[K] } = { ...worker, workSince: Date.now(), actions: 0, workEnded: messageId };
+    delete next.workMessageId;
+    delete next.toolDetail;
+    return withInstance(state, worker.instanceId, next, settling);
+  }
   const writer = [...state.instances.values()].find((entry) => entry.replyMessageId === messageId);
   if (!writer) return settling === state.settling ? state : { instances: state.instances, settling };
   return withInstance(state, writer.instanceId, undefined, settling);
@@ -199,6 +244,30 @@ export function liveReplies(state: InstanceLiveState): LiveReplyRef[] {
     });
   }
   return replies.sort((left, right) => left.since - right.since);
+}
+
+/**
+ * The Instances at work that are not writing a reply, oldest stretch first:
+ * each has a work row under everything said. One writing a reply has that
+ * reply's row instead, so it never stands twice.
+ */
+export function liveWork(state: InstanceLiveState): LiveWorkRef[] {
+  const work: LiveWorkRef[] = [];
+  for (const entry of state.instances.values()) {
+    if (entry.replyMessageId || entry.state === "idle") continue;
+    work.push({ instanceId: entry.instanceId, channelId: entry.channelId, since: entry.workSince,
+      ...(entry.workMessageId ? { workMessageId: entry.workMessageId } : {}) });
+  }
+  return work.sort((left, right) => left.since - right.since || left.instanceId.localeCompare(right.instanceId));
+}
+
+/** What an Instance's work row says now: the step, then how far the stretch has come. */
+export type InstanceLiveProgress = Readonly<{ label: string; detail?: string; actions: number; since: number }>;
+
+export function instanceLiveProgress(entry: InstanceLive | undefined): InstanceLiveProgress | undefined {
+  const label = instanceLiveLabel(entry);
+  if (!entry || !label) return undefined;
+  return { label, actions: entry.actions, since: entry.workSince, ...(entry.toolDetail ? { detail: entry.toolDetail } : {}) };
 }
 
 /** A reply's words so far. A reply whose start was missed says so with a leading ellipsis. */

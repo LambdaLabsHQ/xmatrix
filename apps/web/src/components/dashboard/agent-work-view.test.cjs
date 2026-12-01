@@ -41,3 +41,17 @@ test("a second Instance can be stopped while the first stop is still being sent"
   assert.equal(withBusyInstance(second, "instance-codex-1", true), second);
   assert.equal(withBusyInstance(second, "instance-codex-1", false), NO_BUSY_INSTANCES);
 });
+
+const { dockHoldsWork } = require("./agent-work-view.ts");
+
+test("the dock keeps what asks for a person and leaves live work and rest to the timeline", () => {
+  const view = (fields) => ({ instanceId: "i-1", displayStatus: "busy", ...fields });
+  const live = new Set(["i-1"]);
+  assert.equal(dockHoldsWork(view({}), live), false, "at work and drawn in the timeline");
+  assert.equal(dockHoldsWork(view({}), new Set()), true, "at work with no live output to draw");
+  assert.equal(dockHoldsWork(view({ displayStatus: "idle" }), new Set()), false, "at rest");
+  assert.equal(dockHoldsWork(view({ displayStatus: "waiting", waiting: { kind: "background" } }), live), true);
+  assert.equal(dockHoldsWork(view({ issue: { kind: "retrying" } }), live), true);
+  assert.equal(dockHoldsWork(view({ usageLimit: { label: "90%", severity: "warning", title: "" } }), live), true);
+  assert.equal(dockHoldsWork(view({ displayStatus: "offline" }), new Set()), true);
+});

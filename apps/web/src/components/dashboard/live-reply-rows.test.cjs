@@ -65,3 +65,38 @@ test("the provisional row and the committed message's row are the same row", () 
   // Once the history holds the message, nothing provisional is added beside it.
   assert.deepEqual(liveReplyMessages([reply()], "channel-1", [...history, committed], instances), []);
 });
+
+const { liveWorkOf, liveWorkRowId, LIVE_WORK_ROWS_SHOWN } = require("./live-reply-rows.ts");
+
+function instanceNamed(n) {
+  return [`instance-${n}`, {
+    id: `instance-${n}`, channelId: "channel-1", channelInstanceId: String(n), label: `agent${n}:1`, agentName: `agent${n}`,
+    registration, status: "busy", connectedAt: "2026-12-01T10:00:00.000Z", lastSeenAt: "2026-12-01T10:00:00.000Z",
+  }];
+}
+
+test("work rows stand under the replies being written, each the Instance's own, without words", () => {
+  const work = [{ instanceId: "instance-1", channelId: "channel-1", since: Date.parse("2026-12-01T10:04:00.000Z") }];
+  const rows = liveReplyMessages([reply()], "channel-1", [], instances, work);
+  assert.deepEqual(rows.map((row) => row.messageId), ["reply-1", "live-work:instance-1"]);
+  assert.ok(Date.parse(rows[1].sentAt) > Date.parse(rows[0].sentAt));
+  assert.equal(rows[1].body, "");
+  assert.deepEqual(liveWorkOf(rows[1].metadata), { instanceId: "instance-1" });
+  assert.equal(liveWorkOf(rows[0].metadata), undefined);
+});
+
+test("a stretch that names its message is drawn as that message, and has no row once the history holds it", () => {
+  const entry = { instanceId: "instance-1", channelId: "channel-1", since: 1, workMessageId: "work-1" };
+  assert.equal(liveWorkRowId(entry), "work-1");
+  assert.deepEqual(liveReplyMessages([], "channel-1", [], instances, [entry]).map((row) => row.messageId), ["work-1"]);
+  assert.deepEqual(liveReplyMessages([], "channel-1", [said("work-1", "2026-12-01T10:05:00.000Z", human)], instances, [entry]), []);
+});
+
+test("beyond the rows shown, the others at work are named on the first", () => {
+  const many = new Map([1, 2, 3, 4, 5].map(instanceNamed));
+  const work = [1, 2, 3, 4, 5].map((n) => ({ instanceId: `instance-${n}`, channelId: "channel-1", since: n }));
+  const rows = liveReplyMessages([], "channel-1", [], many, work);
+  assert.equal(rows.length, LIVE_WORK_ROWS_SHOWN);
+  assert.deepEqual(rows.map((row) => liveWorkOf(row.metadata).instanceId), ["instance-3", "instance-4", "instance-5"]);
+  assert.deepEqual(liveWorkOf(rows[0].metadata).others, ["agent1:agent1:1", "agent2:agent2:1"]);
+});

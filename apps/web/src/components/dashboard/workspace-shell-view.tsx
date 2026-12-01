@@ -34,6 +34,8 @@ import { FaceSpaceContext } from "./face";
 import { realtimeCollectionAny } from "./realtime-collection";
 import { RealtimeChannelsContext, RealtimeEventsContext, useRealtimeChannelValue } from "./realtime-channels";
 import { InstanceLiveContext } from "./use-channel-live";
+import { LiveWorkControlsContext, type LiveWorkControls } from "./live-work-mark";
+import { presenceInstanceId, type SerializedAgentInstance } from "@xmatrix/protocol";
 import { PresentedChannelTailContext } from "./presented-channel-tail";
 import { channelReferences, MessageReferenceCatalogProvider, type ChannelReference, type MessageReferenceCatalog } from "./message-reference-catalog";
 import { MachineLinkProvider, type MachineLinks } from "./machine-link";
@@ -1123,6 +1125,16 @@ export function WorkspaceShellView({ model }: { model: WorkspaceShellModel }) {
   const openTimelineHumanProfile = useStableCallback((userId: string) => openHumanProfile(userId));
   const stopDockInstance = useStableCallback((...args: Parameters<typeof stopAgentInstance>) =>
     void stopAgentInstance(...args));
+  // Stop from the timeline row that shows an Instance's work: the Instance is read from presence when pressed.
+  const stopLiveWorkInstance = useStableCallback((instanceId: string) => {
+    const instance = selectedChannel
+      ? model.realtimeChannels.get(selectedChannel.id)?.presence?.instances.get(presenceInstanceId(instanceId))
+      : undefined;
+    if (instance) void stopAgentInstance(instance.id, instance as unknown as SerializedAgentInstance, instance.agentName);
+  });
+  const liveWorkControls = useMemo<LiveWorkControls>(
+    () => ({ stop: stopLiveWorkInstance, stopping: stoppingAgentInstanceIds }),
+    [stopLiveWorkInstance, stoppingAgentInstanceIds]);
   const rebornDockInstance = useStableCallback((...args: Parameters<typeof rebornAgentInstance>) =>
     void rebornAgentInstance(...args));
   const handoffDockInstance = useStableCallback((...args: Parameters<typeof handoffAgentInstance>) =>
@@ -1468,6 +1480,7 @@ export function WorkspaceShellView({ model }: { model: WorkspaceShellModel }) {
         />
       )}
       {!showSpaceAgentSetup && !showSpaceFirstTask && (
+      <LiveWorkControlsContext.Provider value={liveWorkControls}>
       <MessageTimeline
         channel={selectedChannel}
         onRunChannelCommand={canUseSelectedChannel ? sendSelectedChannelCommand : undefined}
@@ -1527,6 +1540,7 @@ export function WorkspaceShellView({ model }: { model: WorkspaceShellModel }) {
         compactLayout={Boolean(companion)}
         onHandleApprovalInSidePanel={handleInlineApprovalInSidePanel}
       />
+      </LiveWorkControlsContext.Provider>
       )}
       <AgentWorkDetailsDock
         approvals={channelHasPendingApprovals || spaceAllowance.notice ? (<>
