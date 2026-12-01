@@ -1,5 +1,19 @@
 # Release Updates
 
+## Unreleased: share a page with people outside the Space, and choose who in the Space reads it
+
+A page could be read by everyone in its Space or by anyone with its public link, and nothing between: there was no way to show a client one project page without making it public, and a page could be restricted to some members only from the CLI at creation (`--restricted`) or through the API.
+
+Share on a page now says who reads it in three parts, each changed in place by a Space owner or admin:
+
+- **The Space.** "Restrict to people you choose" restricts the page; the members it is given to are listed under it, each reading or editing it, and others are added from the Space's members.
+- **People outside the Space.** Enter an email address and the page is shared with it: the address is emailed a link, and whoever signs in with it reads the page, and the pages below it that are not restricted, at its reader address `/p/<space>/<page>`, read-only and live, and nothing else of the Space. Each address shows when it last opened the page; removing it turns its reader away on their next read. Agents do not share pages.
+- **Anyone with the link.** Unchanged, and now says plainly that anyone with the link reads the page and every change Agents make to it.
+
+The reader address serves all of them: a public page as before; any other page to its signed-in reader, or asks them to sign in with the address it was shared with, without saying whether the page exists.
+
+`data.page_guests` (migration 0285) keeps the shares. New Hub routes: `GET …/pages/:pageId/sharing`, `POST …/pages/:pageId/guests`, `DELETE …/pages/:pageId/guests/:email`, `GET …/pages/:pageId/reader` and `GET …/pages/:pageId/reader/media/:file`. Hub, DB and Web. Recovery is a CI-validated beta reverting this change; the new table is expand-only and stays.
+
 ## Unreleased: sign-in, account deletion, store billing and connector flows read their progress from the request
 
 The sign-in page (email, code, second factor, device approval and decline, switching account; Google, GitHub, passkey, the app's provider sign-in and Apple), the account deletion page (delete, cancel, leave a Space), a store's Billing section and the Apps page's connect/disconnect/remove/check each advanced `loading`/`busy` flags or provider ids by hand around their requests. Each is now a `useMutation` whose `isPending` and variables say what is on its way; a sign-in that hands the page to a provider ends as "leaving", which keeps the page busy until it goes, as before. Notices stay where they were.

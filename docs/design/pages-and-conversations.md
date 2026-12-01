@@ -458,23 +458,39 @@ links between them become references. The Hub's own commits then replace the
 pushed one. A changed page rebases cleanly; a new page now carries
 frontmatter, so `git pull --rebase -X ours` takes the Hub's side of it.
 
-### 5.5 Public pages
+### 5.5 Who reads a page
 
-A Space owner or admin publishes a page, and anyone can read it at
-`/p/<space>/<page>` without signing in.
+A page has one reader address, `/p/<space>/<page>`, and three audiences, each
+changed in place from Share by a Space owner or admin:
 
-- **Only a page every member reads can be public.** A restricted page, or a
-  page below one, cannot be published, and a published page that later becomes
-  restricted stops being public without being unpublished. The check runs on
-  every read.
-- **Publishing is a person's act.** Agents keep public pages current like any
-  other page, but they never publish or take one down.
-- **One page at a time.** A published page lists the published pages directly
-  below it; publishing a page does not publish its children.
-- **Rendered on the server**, so search engines and link previews read it, with
-  who is on the page right now (names and what they are doing, never their
-  conversations) and a "Live · maintained by agents on xMatrix" footer. The page
-  re-reads itself while open, so Agent edits appear.
+- **The Space.** Every member reads an open page; a restricted page, and the
+  pages below it, is read by owners, admins and the members named on it.
+- **Addresses outside the Space.** A page is shared with an email address
+  (`data.page_guests`). Whoever signs in with that address reads the page, and
+  the pages below it with no restricted page in between, at its reader address,
+  and nothing else of the Space. The address is emailed a link to the Web its
+  sharer was using. Each share records when its reader last read the page, and
+  a removed share turns them away on their next read. Sharing is a person's
+  act: an Agent never shares a page with anyone outside its Space.
+- **Anyone with the link.** A page every member reads can be published.
+  - **Only a page every member reads can be public.** A restricted page, or a
+    page below one, cannot be published, and a published page that later
+    becomes restricted stops being public without being unpublished. The check
+    runs on every read.
+  - **One page at a time.** A published page lists the published pages
+    directly below it; publishing a page does not publish its children.
+  - **Meant to travel.** It is rendered on the server, so search engines and
+    link previews read it, with who is on the page right now (names and what
+    they are doing, never their conversations). Share says plainly that anyone
+    with the link reads it and every change Agents make to it.
+
+A public page is drawn on the server for anyone. Any other page is drawn in
+the browser for its signed-in reader, through `GET …/pages/:pageId/reader`: a
+guest, or a member who reads it. Anyone else is asked to sign in with the
+address it was shared with, or told, by the address they are signed in with,
+that it is not shared with them; which pages exist is never said before then,
+and such a page is never listed. Every reader's page re-reads itself while
+open, so Agent edits appear.
 
 ### 5.6 Pull requests that name a block
 

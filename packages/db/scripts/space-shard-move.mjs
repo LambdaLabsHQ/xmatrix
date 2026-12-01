@@ -44,6 +44,7 @@ export const MOVABLE_SPACE_TABLES = Object.freeze([
   "outbox",
   "page_access",
   "page_briefing_readers",
+  "page_guests",
   "page_briefings",
   "page_co_writing",
   "page_links",
