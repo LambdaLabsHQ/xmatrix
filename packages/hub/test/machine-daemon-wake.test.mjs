@@ -3,8 +3,8 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 
 import {
+  deliverPreparedMachineDaemonCommands,
   emptyMachineDaemonWakeResult,
-  issueBatchThroughMachineDaemonRuntime,
   machineDaemonWakeFanOut,
   wakeCommittedPostgresMachineDaemonIssue,
 } from "../src/relay-authority-machine-daemon-wake.ts";
@@ -61,32 +61,33 @@ test("wake posts exact claim route and reports deliverability", async () => {
   assert.equal(result.deliverable, true);
 });
 
-test("issueBatchThroughMachineDaemonRuntime returns committed wake result when owned and falls back otherwise", async () => {
+test("deliverPreparedMachineDaemonCommands posts exact deliver route and preserves epochMismatch", async () => {
   const { fetches, fetcher } = recordingWakeFetcher({
-    owned: true,
-    value: { action: "issue_batch", commands: [{ controlId: "c-1", status: "leased" }] },
     matched: 1,
     delivered: 1,
     owners: 1,
     healed: false,
+    epochMismatch: false,
   });
-  const direct = await issueBatchThroughMachineDaemonRuntime(
+  const ok = await deliverPreparedMachineDaemonCommands(
     fetcher,
     { ownerUserId: "user-1", machineId: "machine-1", hostId: "host-1" },
-    { action: "issue_batch", commandId: "batch-1" },
+    { connectionEpoch: 7, commands: [{ type: "machine_spawn_agent", requestId: "c-1" }] },
   );
   assert.equal(fetches.length, 1);
-  assert.equal(fetches[0].url, "https://relay-runtime/internal/product-control/machine-daemon-issue-batch");
-  assert.equal(direct.value.action, "issue_batch");
-  assert.equal(direct.wake.delivered, 1);
-  assert.equal(direct.wake.deliverable, true);
+  assert.equal(fetches[0].url, "https://relay-runtime/internal/product-control/machine-daemon-deliver");
+  assert.equal(ok.delivered, 1);
+  assert.equal(ok.deliverable, true);
+  assert.equal(ok.epochMismatch, undefined);
 
-  const notOwned = await issueBatchThroughMachineDaemonRuntime(
-    recordingWakeFetcher({ owned: false, matched: 0, delivered: 0, owners: 0, healed: false }).fetcher,
+  const mismatch = await deliverPreparedMachineDaemonCommands(
+    recordingWakeFetcher({ matched: 1, delivered: 0, owners: 1, healed: false, epochMismatch: true }).fetcher,
     { ownerUserId: "user-1", machineId: "machine-1", hostId: "host-1" },
-    { action: "issue_batch", commandId: "batch-1" },
+    { connectionEpoch: 7, commands: [{ type: "machine_spawn_agent", requestId: "c-1" }] },
   );
-  assert.equal(notOwned, undefined);
+  assert.equal(mismatch.delivered, 0);
+  assert.equal(mismatch.deliverable, false);
+  assert.equal(mismatch.epochMismatch, true);
 });
 
 for (const { name, fetch, warning, detail } of [
