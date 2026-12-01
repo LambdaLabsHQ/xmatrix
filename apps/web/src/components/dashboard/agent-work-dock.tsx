@@ -27,6 +27,7 @@ import { cn } from "@/lib/utils";
 import { Face } from "./face";
 import { AgentRuntimeNotice, agentRuntimeIssuePhrase, agentRuntimeNoticePhrase } from "./agent-runtime-notice";
 import { AgentWorkIntent, AgentWorkIntentCard, agentWaitingPhrase, useIntentSince, useNow } from "./agent-work-intent";
+import { useDesktopDetailsRailVisible } from "./agent-rail-helpers";
 import { agentWorkCanReborn, createAgentWorkSelection, dockHoldsWork, type AgentWorkView } from "./agent-work-view";
 import { MESSAGE_SURFACE_METRICS_EVENT, messageSurfaceOf } from "./message-surface-metrics";
 import { RealtimeChannelsContext, RealtimeEventsContext, useRealtimeChannelSelection } from "./realtime-channels";
@@ -43,6 +44,7 @@ import type { AgentTraceTarget, TimelineItem } from "./workspace-shell-message-m
 import { buildAgentWorkItems } from "./workspace-shell-recovered";
 
 const NO_LAUNCHES: readonly SerializedAgentLaunch[] = [];
+const NO_WORK_VIEWS: readonly AgentWorkView[] = [];
 
 export const AgentWorkDetailsDock = memo(function AgentWorkDetailsDock({
   approvals,
@@ -59,11 +61,16 @@ export const AgentWorkDetailsDock = memo(function AgentWorkDetailsDock({
   traceAnchor = null,
   inPageMargin = false,
   compactLayout = false,
+  statusInRail = false,
+  wideOnly = false,
 }: {
   approvals?: ReactNode;
   traceAnchor?: Element | null;
   inPageMargin?: boolean;
   compactLayout?: boolean;
+  /** True when the desktop right-side Agents rail is mounted for this surface; hides bottom capsules whenever that rail is visible. */
+  statusInRail?: boolean;
+  wideOnly?: boolean;
   channel: ChannelSnapshot | null;
   token: string | null;
   timeline: TimelineItem[];
@@ -75,6 +82,7 @@ export const AgentWorkDetailsDock = memo(function AgentWorkDetailsDock({
   onHandoffAgentInstance: (agentId: string, instance: SerializedAgentInstance, agentLabel: string) => void;
   onOpenAgentTrace: (target: AgentTraceTarget, anchor?: Element) => void;
 }) {
+  const railShowsStatus = useDesktopDetailsRailVisible(statusInRail, wideOnly);
   const realtimeChannels = useContext(RealtimeChannelsContext);
   const realtimeEvents = useContext(RealtimeEventsContext);
   const launches = useChannelAgentLaunches(catalogChannel, token, timeline).data?.launches ?? NO_LAUNCHES;
@@ -86,13 +94,16 @@ export const AgentWorkDetailsDock = memo(function AgentWorkDetailsDock({
   );
   const allWorkItems = useRealtimeChannelSelection(catalogChannel, selectWork);
   useLayoutEffect(() => { presentedViews.current = allWorkItems; }, [allWorkItems]);
-  // What the timeline already shows live is not drawn here again (dockHoldsWork).
+  // What the timeline already shows live is not drawn here again (dockHoldsWork);
+  // on desktop viewports where the right-side Agents rail is visible, all agent
+  // status and controls live in that rail instead of bottom capsules.
   const timelineLiveKey = useTimelineLiveInstanceIds();
   const workItems = useMemo(() => {
+    if (railShowsStatus) return NO_WORK_VIEWS;
     const live = new Set(timelineLiveKey ? timelineLiveKey.split("\n") : []);
     const held = allWorkItems.filter((item) => dockHoldsWork(item, live));
     return held.length === allWorkItems.length ? allWorkItems : held;
-  }, [allWorkItems, timelineLiveKey]);
+  }, [allWorkItems, railShowsStatus, timelineLiveKey]);
 
   const readLatest = useCallback((key: string) => {
     const ch = realtimeChannels?.get(channelId);

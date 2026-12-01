@@ -69,14 +69,20 @@ for (const [device, context] of [["desktop", E2E_DESKTOP_CONTEXT], ["mobile", E2
       const channel = (items: unknown[], name = "general") => ({...E2E_CHANNEL,name,memberPresence:{"agent:codex":{ registration: FIXTURE_AGENT_REGISTRATION,kind:"agent",label:"Codex",instances:items}}});
       await installWorkspaceStubs(page,{spaces:[E2E_SPACE],channels:[channel(instances)]});
       await page.goto("/app/personal-sspaceperso/channels/channel-general");
-      const dock = page.locator(".app-agent-work-dock");
-      const retry = dock.locator("[data-runtime-issue='retrying']");
+      const surface = device === "desktop" ? page.locator(".app-details") : page.locator(".app-agent-work-dock");
+      if (device === "desktop") {
+        await expect(page.locator(".app-agent-work-item")).toHaveCount(0);
+      }
+      const retry = surface.locator("[data-runtime-issue='retrying']");
       await expect(retry).toContainText("Connection retrying");
       await expect(retry).toBeVisible();
-      await expect(retry.locator("..").locator(".app-agent-work-intent")).toContainText("Verify current task");
-      const stalled = dock.locator("[data-runtime-issue='stalled']");
+      const retryContainer = device === "desktop"
+        ? retry.locator("xpath=ancestor::*[@data-rail-agent][1]")
+        : retry.locator("..");
+      await expect(retryContainer).toContainText("Verify current task");
+      const stalled = surface.locator("[data-runtime-issue='stalled']");
       await expect(stalled).toContainText("No runtime progress");
-      const advisory = dock.locator("[data-runtime-notice='error']");
+      const advisory = surface.locator("[data-runtime-notice='error']");
       await advisory.scrollIntoViewIfNeeded();
       await expect(advisory).toContainText("Agent error notice");
       await expect(advisory.locator("..").locator("[data-runtime-issue='failed']")).toHaveCount(0);
@@ -92,7 +98,7 @@ for (const [device, context] of [["desktop", E2E_DESKTOP_CONTEXT], ["mobile", E2
       expect(geometry.left).toBeGreaterThanOrEqual(0);
       expect(geometry.right).toBeLessThanOrEqual(geometry.viewport);
       const screenshot = testInfo.outputPath(`runtime-issues-${device}.png`);
-      await dock.screenshot({path:screenshot});
+      await surface.screenshot({path:screenshot});
       await testInfo.attach(`runtime-issues-${device}`,{path:screenshot,contentType:"image/png"});
       // Public symptoms and dismissal must never open or fetch private Trace.
       const traceReads = /\/trace\/instances\/[^/]+\/events|trace.*history|trace-history/;
@@ -107,8 +113,8 @@ for (const [device, context] of [["desktop", E2E_DESKTOP_CONTEXT], ["mobile", E2
       await expect(page.getByRole("dialog")).toHaveCount(0);
       const recovered = instances.map(instance => ({...instance,lastSeenAt:"2026-07-01T00:00:20.000Z",runtimeState:{status:"running"}}));
       await refreshCatalogChannel(page,`runtime-recovered-${device}`,channel(recovered,"recovered"));
-      await expect(dock.locator("[data-runtime-issue]")).toHaveCount(0);
-      await expect(dock.locator(".app-agent-work-intent").first()).toContainText("Verify current task");
+      await expect(surface.locator("[data-runtime-issue]")).toHaveCount(0);
+      await expect(surface).toContainText("Verify current task");
     });
   });
 }

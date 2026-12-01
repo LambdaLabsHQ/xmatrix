@@ -64,7 +64,7 @@ test("a minute of messages into a thousand conversations costs each of them once
 
   const send = await openWorkingAgentsSpace(page, space, history, `Row ${HISTORY}:`, { routeSocket: routeNativeHumanSocket });
   await conversationOpened(page);
-  await expect(page.locator(".app-agent-work-intent:not(.app-agent-work-intent-stale)")).toHaveCount(FOCUSED_INSTANCES);
+  await expect(page.locator("[data-rail-agent]")).toHaveCount(FOCUSED_INSTANCES);
   await page.waitForLoadState("networkidle");
   await delay(2_000);
 

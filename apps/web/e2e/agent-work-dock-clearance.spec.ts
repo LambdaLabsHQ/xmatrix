@@ -17,7 +17,8 @@ import {
    at its bottom edge: pointing at a hover control hit the dock instead, so the
    button lost :hover, faded back to opacity 0, and could not be clicked. */
 
-test.use(E2E_DESKTOP_CONTEXT);
+/* Narrow desktop viewport where the right rail is hidden and the bottom dock floats over the timeline. */
+test.use({ ...E2E_DESKTOP_CONTEXT, viewport: { height: 900, width: 1024 } });
 
 const MESSAGE_COUNT = 30;
 
@@ -92,7 +93,8 @@ async function openChannelWithAgents(page: Page, agentCount: number, additionalC
     additionalChannels
   );
   await expect(page.locator(".app-message-row").last()).toBeVisible();
-  await expect(page.locator(".app-agent-work-scroller")).toBeVisible();
+  const railVisible = (page.viewportSize()?.width ?? 0) >= 1280;
+  await expect(page.locator(railVisible ? ".app-details" : ".app-agent-work-scroller")).toBeVisible();
   // Geometry is read from the conversation's own list, not the rows it opens on.
   await conversationOpened(page);
 }
