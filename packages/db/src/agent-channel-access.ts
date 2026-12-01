@@ -9,7 +9,28 @@ export interface AgentChannelRunProof {
   runId: string; instanceId: string; executionKey: string;
 }
 export class AgentChannelAccessError extends MessageAuthorityError {
-  constructor(code: string, status: number, retryable = false) { super(code, status, code, retryable); }
+  constructor(code: string, status: number, retryable = false, reason?: string) {
+    super(code, status, code, retryable, reason);
+  }
+}
+
+/** Static label naming which active-Run fence refused an Agent command (XMATRIX-HUB-F0). */
+export function agentRunForbiddenReason(input: {
+  run: { runStatus: string; channelId: string; instanceChannelId: string; metadata: Record<string, unknown> } | undefined;
+  agentId?: string;
+  proof: AgentChannelRunProof;
+  checkCancellation?: boolean;
+}): string | undefined {
+  const { run, agentId, proof } = input;
+  if (!run) return "run_missing";
+  if (agentId !== undefined && proof.instanceId !== agentId) return "principal_mismatch";
+  if (run.metadata.executionKey !== proof.executionKey) return "execution_key_mismatch";
+  if (run.instanceChannelId !== run.channelId) return "instance_channel_mismatch";
+  if (!["starting", "running"].includes(run.runStatus)) return "run_not_live";
+  if (run.metadata.instanceDeletion !== undefined) return "instance_deleted";
+  if (run.metadata.instanceHandoff !== undefined) return "instance_handed_off";
+  if (input.checkCancellation && run.metadata.executionCancellation !== undefined) return "execution_cancelled";
+  return undefined;
 }
 
 /** Channel lifecycle writers, including stop messages, precede Run locks.
@@ -44,15 +65,17 @@ export async function requireAgentChannelAccess(tx: DatabaseTransaction, input: 
   if (hold && run) {
     await lockAgentRunChannels(tx, String(run.channel_id), input.channelId);
     const locked = (await readRun(true))[0];
-    if (locked?.channel_id !== run.channel_id) throw new AgentChannelAccessError("agent_run_forbidden", 403);
+    if (locked?.channel_id !== run.channel_id) throw new AgentChannelAccessError("agent_run_forbidden", 403, false, "channel_changed");
     run = locked;
   }
-  const metadata = run?.metadata_json as Record<string, unknown> | undefined;
-  if (!run || !["starting", "running"].includes(String(run.status)) ||
-      run.channel_id !== run.instance_channel_id || metadata?.executionKey !== proof.executionKey ||
-      metadata.instanceDeletion !== undefined || metadata.instanceHandoff !== undefined ||
-      metadata.executionCancellation !== undefined) {
-    throw new AgentChannelAccessError("agent_run_forbidden", 403);
+  const forbiddenReason = agentRunForbiddenReason({
+    run: run ? { runStatus: String(run.status), channelId: String(run.channel_id),
+      instanceChannelId: String(run.instance_channel_id),
+      metadata: (run.metadata_json as Record<string, unknown> | undefined) ?? {} } : undefined,
+    proof, checkCancellation: true,
+  });
+  if (forbiddenReason) {
+    throw new AgentChannelAccessError("agent_run_forbidden", 403, false, forbiddenReason);
   }
   await requireRunRegistrationAccess(tx, { runId: proof.runId, channelId: String(run.channel_id),
     phase: run.status === "starting" ? "admission" : "continuation", lock: hold ? "hold" : "none",

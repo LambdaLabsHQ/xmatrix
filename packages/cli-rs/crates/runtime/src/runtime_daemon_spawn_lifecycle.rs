@@ -2391,6 +2391,11 @@ async fn spawn_headless_agent(
     // now-unlinked inode, so launches remain exact and never search PATH.
     let exe = headless_wrapper_executable()?;
     let attachment_file = write_initial_message_attachments_file(attachments)?;
+    let mut inline_launch_context_file = if resume {
+        PendingLaunchTempFile(None)
+    } else {
+        write_inline_launch_context_file(inline_launch_context)
+    };
     let run_files = prepare_daemon_run_files(run_id, execution_key, agent_name);
     if repo_pool_binding.is_some() && (repo_pool_spawn_claim.is_none() || run_files.is_none()) {
         return Err(CliError::Launch(
@@ -2483,6 +2488,7 @@ async fn spawn_headless_agent(
         xmatrix_cli_core::bootstrap::CHECKOUT_REPO_ENV,
         "XMATRIX_INITIAL_CONTEXT_JSON",
         "XMATRIX_INITIAL_GOAL_JSON",
+        "XMATRIX_INITIAL_LAUNCH_CONTEXT_FILE",
         "XMATRIX_INITIAL_LAUNCH_CONTEXT_JSON",
         "XMATRIX_RUN_ID",
         "XMATRIX_PROFILE",
@@ -2541,10 +2547,8 @@ async fn spawn_headless_agent(
     if let Some(path) = attachment_file.as_ref() {
         command.env("XMATRIX_INITIAL_MESSAGE_ATTACHMENTS_FILE", path);
     }
-    if !resume
-        && let Some(json) = inline_launch_context
-    {
-        command.env("XMATRIX_INITIAL_LAUNCH_CONTEXT_JSON", json);
+    if let Some(path) = inline_launch_context_file.path() {
+        command.env("XMATRIX_INITIAL_LAUNCH_CONTEXT_FILE", path);
     }
     if let Some(identity_id) = identity_id {
         command.env("XMATRIX_AGENT_IDENTITY_ID_OVERRIDE", identity_id);
@@ -2819,6 +2823,7 @@ async fn spawn_headless_agent(
         }
     };
     let spawned_at = daemon_event_at_rfc3339();
+    inline_launch_context_file.hand_off_to_child();
     #[cfg(windows)]
     if let Some(control) = run_bootstrap.as_mut() {
         control.release_child_handles();

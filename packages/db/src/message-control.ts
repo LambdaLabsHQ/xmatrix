@@ -1,7 +1,7 @@
 import { retryTransactionBeforeCommit } from "./transaction-recovery.js";
 import { recordMessageAskAtAppend } from "./message-asks.js";
 import { authorizeDingTalkEffect, finishDingTalkEffect, type DingTalkEffectAuthority } from "./dingtalk-effect-authority.js";
-import { lockAgentRunChannels, requireAgentChannelAccess } from "./agent-channel-access.js";
+import { agentRunForbiddenReason, lockAgentRunChannels, requireAgentChannelAccess } from "./agent-channel-access.js";
 import type { QueryResultRow } from "pg";
 import { resolveMessageAgentTargets } from "./message-agent-targets.js";
 import { channelStopScope, fenceChannelRunsForStop } from "./channel-stop-fence.js";
@@ -547,7 +547,7 @@ async function effectiveAppendPrincipal(
     await lockAgentRunChannels(transaction, run.channel_id, input.channelId);
     const locked = (await readRun(true))[0];
     if (locked?.channel_id !== run.channel_id) throw new MessageAuthorityError(
-      "agent_run_forbidden", 403, "Agent Run Channel changed",
+      "agent_run_forbidden", 403, "Agent Run Channel changed", false, "channel_changed",
     );
     run = locked;
   }
@@ -555,12 +555,14 @@ async function effectiveAppendPrincipal(
   // A transport disconnect changes presence, not this exact Run's authority.
   // Terminal Runs, replacement bindings and explicit lifecycle fences still deny.
   // A Run acts as its Instance.
-  if (!run || proof.instanceId !== input.principal.id ||
-      metadata.executionKey !== proof.executionKey || run.instance_channel_id !== run.channel_id ||
-      !["starting", "running"].includes(run.run_status) ||
-      metadata.instanceDeletion !== undefined || metadata.instanceHandoff !== undefined) {
+  const forbiddenReason = agentRunForbiddenReason({
+    run: run ? { runStatus: run.run_status, channelId: run.channel_id,
+      instanceChannelId: run.instance_channel_id, metadata } : undefined,
+    agentId: input.principal.id, proof,
+  });
+  if (!run || forbiddenReason) {
     throw new MessageAuthorityError(
-      "agent_run_forbidden", 403, "Message requires its exact active Agent Run",
+      "agent_run_forbidden", 403, "Message requires its exact active Agent Run", false, forbiddenReason ?? "run_missing",
     );
   }
   const channelInstanceId = Number(run.channel_instance_id);
@@ -1767,7 +1769,7 @@ export class PostgresMessageRepository {
           return probe.result_json!;
         }
         if (!probe?.run_channel_id) throw new MessageAuthorityError(
-          "agent_run_forbidden", 403, "Message requires its exact active Agent Run",
+          "agent_run_forbidden", 403, "Message requires its exact active Agent Run", false, "run_missing",
         );
         await lockAgentRunChannels(transaction, probe.run_channel_id, channelId);
         const auth = (await transaction.query<AppendAgentAuthorizeRow>({
@@ -1840,15 +1842,17 @@ export class PostgresMessageRepository {
         }))[0];
         const run = auth?.run_json;
         if (run?.channel_id !== probe.run_channel_id) throw new MessageAuthorityError(
-          "agent_run_forbidden", 403, "Agent Run Channel changed",
+          "agent_run_forbidden", 403, "Agent Run Channel changed", false, "channel_changed",
         );
         const metadata = run.metadata_json ?? {};
-        if (proof.instanceId !== principal.id ||
-            metadata.executionKey !== proof.executionKey || run.instance_channel_id !== run.channel_id ||
-            !["starting", "running"].includes(run.run_status) ||
-            metadata.instanceDeletion !== undefined || metadata.instanceHandoff !== undefined) {
+        const forbiddenReason = agentRunForbiddenReason({
+          run: { runStatus: run.run_status, channelId: run.channel_id,
+            instanceChannelId: run.instance_channel_id, metadata },
+          agentId: principal.id, proof,
+        });
+        if (forbiddenReason) {
           throw new MessageAuthorityError(
-            "agent_run_forbidden", 403, "Message requires its exact active Agent Run",
+            "agent_run_forbidden", 403, "Message requires its exact active Agent Run", false, forbiddenReason,
           );
         }
         const binding = auth?.binding_json;
@@ -1893,8 +1897,11 @@ export class PostgresMessageRepository {
           );
         }
         if (run.channel_id !== channelId) {
-          if (key.spaceId !== spaceId || metadata.executionCancellation !== undefined) {
-            throw new MessageAuthorityError("agent_run_forbidden", 403, "agent_run_forbidden");
+          if (key.spaceId !== spaceId) {
+            throw new MessageAuthorityError("agent_run_forbidden", 403, "agent_run_forbidden", false, "cross_space");
+          }
+          if (metadata.executionCancellation !== undefined) {
+            throw new MessageAuthorityError("agent_run_forbidden", 403, "agent_run_forbidden", false, "execution_cancelled");
           }
           if (!auth.source_agent_authorized || !auth.source_owner_authorized ||
               !auth.target_agent_authorized || !auth.target_owner_authorized) {
@@ -2302,7 +2309,7 @@ export class PostgresMessageRepository {
     if (principal.kind !== "user" && principal.kind !== "agent") throw new MessageAuthorityError(
       "forbidden", 403, "Message receipts require a Human or Agent principal");
     if (principal.kind === "agent" && !input.runProof) throw new MessageAuthorityError(
-      "agent_run_forbidden", 403, "An Agent receipt requires its exact active Run");
+      "agent_run_forbidden", 403, "An Agent receipt requires its exact active Run", false, "proof_missing");
     const placement = await this.placement(requestId, "message.http-append-receipt", spaceId);
     return this.database.transaction({ requestId, operation: "message.http-append-receipt",
       placement: { spaceId, shardId: placement.shardId, placementEpoch: placement.placementEpoch } }, async (tx) => {

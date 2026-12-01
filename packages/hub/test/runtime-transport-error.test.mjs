@@ -363,3 +363,21 @@ test("XMATRIX-HUB-AA: terminal Run or Instance reconnect rejections are ordinary
     assert.deepEqual(logged.warn.map(([message]) => message), ["xMatrix runtime product rejection"]);
   }
 });
+
+test("XMATRIX-HUB-F0: ended Agent Run append rejections warn with their fence reason; mismatches stay errors", async () => {
+  const cases = [
+    ...["run_not_live", "instance_deleted", "instance_handed_off", "execution_cancelled"].map(reason => [reason, "warn"]),
+    ...["principal_mismatch", "execution_key_mismatch", undefined].map(reason => [reason, "error"]),
+  ];
+  for (const [reason, level] of cases) {
+    const { frame, logged } = await answered(() => messageCall("append-message", async () => {
+      throw new MessageAuthorityError("agent_run_forbidden", 403, "Message requires its exact active Agent Run", false, reason);
+    }));
+    assert.deepEqual([frame.failure.code, frame.failure.retryable], ["agent_run_forbidden", false]);
+    const other = level === "warn" ? "error" : "warn";
+    assert.equal(logged[other].length, 0, `${reason ?? "unlabeled"} must log at ${level}`);
+    assert.deepEqual(logged[level].map(([message, detail]) => [message, detail.authorityCode, detail.authorityReason, detail.operation, detail.status]),
+      [["xMatrix runtime authority rejection", "agent_run_forbidden", reason, "append-message", 403]]);
+    if (reason) assert.doesNotMatch(JSON.stringify(frame), new RegExp(reason), "internal fence reason stays out of socket frames");
+  }
+});

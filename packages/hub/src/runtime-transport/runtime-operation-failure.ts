@@ -43,6 +43,13 @@ const STALE_COMMAND_LEASE_CODE = "machine_command_stale_lease";
 // level (XMATRIX-HUB-D4). The client is answered with the code; the Hub has
 // not failed.
 const ORDINARY_GONE_CODES = new Set(["channel_not_found", "invalid_reply_target"]);
+// An Agent Run that already ended (stopped, deleted, handed off, or cancelled)
+// cannot commit an in-flight socket write. The 403 is that lifecycle fence,
+// not a Hub fault (XMATRIX-HUB-F0); unexpected proof or scope mismatches keep
+// logging at error with their static reason.
+const ENDED_AGENT_RUN_REASONS = new Set([
+  "run_not_live", "instance_deleted", "instance_handed_off", "execution_cancelled",
+]);
 const AUTHORITY_CODE = /^[a-z][a-z0-9_.]{0,79}$/u;
 
 /** Keeps safe classification across an authority rejection without copying its body. */
@@ -78,7 +85,9 @@ export class RuntimeAuthorityOperationError extends Error {
     const authorityReason = label(value.reason), commandType = label(value.commandType);
     (reported || this.committedIdentityConflict || code === SUPERSEDED_CONNECTION_CODE ||
       code === STALE_COMMAND_LEASE_CODE || code === TRANSACTION_CONFLICT.code ||
-      ORDINARY_GONE_CODES.has(authorityCode) ? console.warn : console.error)(
+      ORDINARY_GONE_CODES.has(authorityCode) ||
+      (authorityCode === "agent_run_forbidden" && authorityReason !== undefined &&
+        ENDED_AGENT_RUN_REASONS.has(authorityReason)) ? console.warn : console.error)(
       "xMatrix runtime authority rejection", { ...this.failure, authorityCode, operation, status,
         ...(authorityReason ? { authorityReason } : {}), ...(commandType ? { commandType } : {}),
         ...leaseTimingDiagnostic(value) });
