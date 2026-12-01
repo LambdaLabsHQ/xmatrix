@@ -216,6 +216,10 @@ export type ThreadReplyParticipant = {
   face: FaceOf;
 };
 
+export type GitHubSlipEntry =
+  | { kind: "pull_request"; ref: { repository: string; number: number; url: string }; items: TimelineItem[]; title?: string }
+  | { kind: "workflow_run"; item: TimelineItem };
+
 export type TimelineItem = {
   id: string;
   messageId?: string;
@@ -284,14 +288,12 @@ export type TimelineItem = {
    */
   folded?: TimelineItem[];
   /**
-   * Set on a folded row that is one stretch of pull request facts: per pull
-   * request, its opening and what GitHub reported about it, in the order each
-   * first appears (conversation-activity-rows.ts).
+   * Set on a folded row that is one stretch of bare GitHub facts (pull request
+   * openings/verdicts/merges and followed workflow run verdicts), ordered oldest
+   * to newest by each entry's latest event so timestamps down the slip read
+   * chronologically (conversation-activity-rows.ts).
    */
-  /** `title` is the pull request's latest title GitHub said up to this stretch, from any earlier fact too. */
-  pullRequests?: { ref: { repository: string; number: number; url: string }; items: TimelineItem[]; title?: string }[];
-  /** GitHub's workflow run verdicts in the same stretch, drawn on its slip after the pull requests. */
-  workflowRuns?: TimelineItem[];
+  githubSlip?: GitHubSlipEntry[];
   /** Same sender as the row above, moments later, with the same tags: no header. */
   continuation?: boolean;
   /**

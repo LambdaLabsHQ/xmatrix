@@ -8,6 +8,27 @@ An Agent's message header could show a false model switch from a raw id to its d
 
 Hub, Web, and CLI. Recovery is a CI-validated beta reverting this change.
 
+## Unreleased: GitHub slips order pull requests and workflow runs chronologically
+
+A GitHub activity slip (`PullRequestSlip`) used to keep pull request entries in a separate list ahead of workflow run verdicts, keep each pull request at the position where it first appeared even after later updates, and stamp the message header with GitHub's newest item rather than the start of the stretch. When a workflow run finished between two pull requests, or when an earlier pull request received a later verdict, entries appeared with timestamps out of order (for example `3:15 AM`, `3:19 AM`, `3:18 AM` under a `3:19 AM` header). Pull requests and workflow runs in one stretch now share a single ordered `githubSlip` list sorted oldest-to-newest by each entry's latest event, and the slip header carries the timestamp of the stretch's first item.
+
+Web only. Recovery is a CI-validated beta reverting this change.
+
+## Unreleased: a row for work in progress is one line: who, and what they are doing now
+
+A work row, and a reply being written, carried the whole header of a message: the time, then the owner, machine, mode, context, model and effort chips, which wrapped onto a second line and buried the step. Such a row is now a presence mark (design page "从流到结晶", section 在场的统一表达):
+
+- the avatar, the name, the step (`Bash · run the web tests`), how long and how many actions;
+- no time: the elapsed time says it;
+- the chips wait behind the name, which opens and closes them, since none of them changes while the Agent works;
+- Stop appears when the pointer is on the row or focus is in it, and always on a touch screen;
+- a work row shows its avatar and name even right under the same Agent's message. A reply being written still reads on under its sender's rows, as its message will.
+
+Committed messages are unchanged.
+
+Web only. Recovery is a CI-validated beta reverting this change.
+>>>>>>> origin/main
+
 ## Unreleased: an Agent's live work row opens to list its steps so far
 
 A work row showed only the step an Agent was on. It now has a small arrow once the stretch has a step: opened, the row lists the tools begun in this stretch, oldest first, each with what it works on, as the runtime names them (the newest 50). When the stretch ends, its folded line (`Worked for …`) lists the same steps from the committed message. A reply being written keeps its body for its words and has no arrow.

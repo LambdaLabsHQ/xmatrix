@@ -11,7 +11,7 @@ import { statusInkClass, type StatusTone } from "@/components/ui/status-tone";
 import { formatMessageDateTime, formatMessageTimestamp } from "./channel-history";
 import { RichMessageContent } from "./workspace-shell-rich-message";
 import { timelineItemActivity, timelineItemGitHubFact, timelineItemWorkflowRun } from "./conversation-activity-rows";
-import type { TimelineItem } from "./workspace-shell-message-model";
+import type { GitHubSlipEntry, TimelineItem } from "./workspace-shell-message-model";
 import {
   channelActivityLine,
   type ChannelActivity, type GitHubPullRequestFact, type GitHubWorkflowRunFact, type GitHubWorkflowRunRef,
@@ -158,13 +158,18 @@ function SlipHead({ icon: Icon, tone, children, time, passed }: {
  * its steps `opened by claude:1 · CI passed · merged`. A stretch of several
  * messages puts its latest time on its entry when that is not the header's.
  */
-export function PullRequestSlip({ lines, runs = [] }: {
-  lines: NonNullable<TimelineItem["pullRequests"]>; runs?: readonly TimelineItem[];
-}) {
-  const entries = lines.length + runs.length;
+export function PullRequestSlip({ entries }: { entries: readonly GitHubSlipEntry[] }) {
+  const pullRequests = entries
+    .filter((entry): entry is Extract<GitHubSlipEntry, { kind: "pull_request" }> => entry.kind === "pull_request")
+    .map((entry) => `#${entry.ref.number}`)
+    .join(" ");
   return (
-    <div className="app-connector-receipt" data-pull-requests={lines.map((line) => `#${line.ref.number}`).join(" ")}>
-      {lines.map(({ ref, items, title }) => {
+    <div className="app-connector-receipt" data-pull-requests={pullRequests}>
+      {entries.map((entry) => {
+        if (entry.kind === "workflow_run") {
+          return <WorkflowRunEntry key={entry.item.id} item={entry.item} timed={entries.length > 1} />;
+        }
+        const { ref, items, title } = entry;
         const state = pullRequestState(items);
         const steps = items.filter(isPullRequestStep);
         const lastVerdict = steps.reduce((found, item, index) => {
@@ -173,8 +178,8 @@ export function PullRequestSlip({ lines, runs = [] }: {
         }, -1);
         const last = items[items.length - 1]!;
         // The message's header already says when the stretch began; an entry says its time only
-        // when the slip holds several pull requests, or when it moved on to a later minute.
-        const time = entries > 1
+        // when the slip holds several entries, or when it moved on to a later minute.
+        const time = entries.length > 1
           || formatMessageTimestamp(last.sentAt) !== formatMessageTimestamp(items[0]!.sentAt) ? last.sentAt : undefined;
         return (
           <div key={`${ref.repository}#${ref.number}`} className="app-connector-receipt-entry" data-pull-request={`#${ref.number}`}>
@@ -194,11 +199,9 @@ export function PullRequestSlip({ lines, runs = [] }: {
                 ))}
               </p>
             )}
-
           </div>
         );
       })}
-      {runs.map((item) => <WorkflowRunEntry key={item.id} item={item} timed={entries > 1} />)}
     </div>
   );
 }
