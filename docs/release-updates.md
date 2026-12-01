@@ -1,5 +1,11 @@
 # Release Updates
 
+## Unreleased: a reply an Agent streams with ⟦say⟧ is sent whatever arrived while it was written
+
+A marked reply (`⟦say⟧ … ⟦/say⟧`) went through the same read check as `xmatrix send`: the Hub refuses a message from a sender that has not read the Channel's newest messages. For a reply people watch being written this is the wrong way round. A message that arrived while the Agent wrote made the finished reply be refused and taken off the screen, and the person saw their question go unanswered. A marked reply now attests no read position (`OutgoingMessage::attests_read`), so the Hub has nothing to refuse it over; the message that arrived reaches the Agent as any other does. `xmatrix send` keeps the check.
+
+CLI. Recovery is a CI-validated beta reverting this change.
+
 ## Unreleased: a person's message that joins a running turn is answered before the Agent's next step
 
 A plain message sent while an Agent was working joins its running turn without interrupting it. The note the Agent read with it asked only for an acknowledgment "if continuing will take more than one quick step", so an Agent that judged its next step quick kept working and the person saw no answer until the turn ended; with live output showing the Agent busy, it read as the message being ignored, and people took to @-mentioning the Agent, which cancels its running turn and whatever command it was in. The note (`steered_turn_input`) now says that a person's message is answered in the Channel before the next step, even in one sentence, and that the work then continues or adjusts. Which messages join, interrupt or wait is unchanged.
