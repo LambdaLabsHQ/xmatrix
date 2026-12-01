@@ -731,27 +731,14 @@ struct OutgoingMessage<'a> {
     reply_to: Option<&'a str>,
     wait: bool,
     launch: bool,
-    /// Whether the Hub refuses the message over newer ones its sender has not
-    /// read. A reply people watched being written is sent whatever came since.
-    attests_read: bool,
     /// The bindings of attachments already uploaded for this message.
     attachments: Vec<serde_json::Value>,
-}
-
-enum SendFailure {
-    /// The Hub refused the message over newer ones its sender has not read,
-    /// the last it read being `after`.
-    Unread {
-        after: u64,
-    },
-    Other(CliError),
 }
 
 /// The body of the append request for `message` from `sender`.
 fn message_payload(
     sender: AgentSenderIdentity,
     message: OutgoingMessage<'_>,
-    read_through: Option<u64>,
 ) -> serde_json::Map<String, serde_json::Value> {
     let OutgoingMessage {
         channel_id: _,
@@ -761,7 +748,6 @@ fn message_payload(
         reply_to,
         wait,
         launch,
-        attests_read: _,
         attachments,
     } = message;
     let mut payload = serde_json::Map::new();
@@ -788,9 +774,6 @@ fn message_payload(
         "clientMessageId".into(),
         serde_json::Value::String(client_message_id.to_string()),
     );
-    if let Some(sequence) = read_through {
-        payload.insert("readThroughSequence".into(), sequence.into());
-    }
     for (key, value) in [
         ("senderAgentId", sender.agent_id),
         ("senderAgentName", sender.agent_name),
@@ -809,22 +792,17 @@ fn message_payload(
 }
 
 /// Append `message` to its Channel as `sender`: an Agent's goes through its
-/// daemon's send journal and attests how far its Run has read. `xmatrix send`
+/// daemon's send journal. `xmatrix send`
 /// and a reply the runtime sends for its Agent (`marked_reply`) both end here.
 async fn append_message(
     hub_url: &str,
     token: &str,
     sender: AgentSenderIdentity,
     message: OutgoingMessage<'_>,
-) -> std::result::Result<SendResponse, SendFailure> {
+) -> std::result::Result<SendResponse, CliError> {
     let has_agent_sender_identity = sender.has_identity();
     let (channel_id, client_message_id) = (message.channel_id, message.client_message_id);
-    // How far this Run has read the Channel: the Hub sends nothing over a
-    // newer message from someone else that it has not read.
-    let read_through = (has_agent_sender_identity && message.attests_read)
-        .then(|| xmatrix_cli_core::read_through::current(channel_id))
-        .flatten();
-    let mut payload = message_payload(sender, message, read_through);
+    let payload = message_payload(sender, message);
 
     if has_agent_sender_identity {
         xmatrix_cli_core::presentation_barrier::wait_for_current_presentation().await;
@@ -833,41 +811,18 @@ async fn append_message(
         hub_url,
         &format!("/api/channels/{}/messages", urlencoding::encode(channel_id)),
     );
-    let mut sent = http::request_journaled_message::<SendResponse>(
+    let response = http::request_journaled_message::<SendResponse>(
         &append_url,
         token,
-        serde_json::Value::Object(payload.clone()),
+        serde_json::Value::Object(payload),
         has_agent_sender_identity,
     )
-    .await;
-    // A daemon or Hub from before the read check refuses the field before
-    // anything is journaled or appended; the same send goes without it.
-    if read_through.is_some()
-        && sent
-            .as_ref()
-            .is_err_and(|error| read_through_field_unsupported(&error.to_string()))
-    {
-        payload.remove("readThroughSequence");
-        sent = http::request_journaled_message::<SendResponse>(
-            &append_url,
-            token,
-            serde_json::Value::Object(payload),
-            has_agent_sender_identity,
-        )
-        .await;
-    }
-    let response = match (sent, read_through) {
-        (Ok(response), _) => response,
-        (Err(error), Some(after)) if error.to_string().contains(UNREAD_REFUSAL_CODE) => {
-            return Err(SendFailure::Unread { after });
-        }
-        (Err(error), _) => return Err(SendFailure::Other(error)),
-    };
+    .await?;
     if response.message.message_id != client_message_id || response.message.channel_id != channel_id
     {
-        return Err(SendFailure::Other(CliError::Relay(format!(
+        return Err(CliError::Relay(format!(
             "The send response did not confirm message {client_message_id} in the requested Channel"
-        ))));
+        )));
     }
     Ok(response)
 }
@@ -963,7 +918,6 @@ pub(crate) async fn cmd_send(
     } else {
         message.clone()
     };
-    let wrote_into_pages = written != message;
     let message = written;
     eprintln!("Sending message {client_message_id}");
     let uploaded = upload_channel_file_attachments(
@@ -975,7 +929,6 @@ pub(crate) async fn cmd_send(
     )
     .await?;
 
-    let own_instance_id = sender.instance_id.clone();
     let outgoing = OutgoingMessage {
         channel_id,
         client_message_id: &client_message_id,
@@ -984,25 +937,13 @@ pub(crate) async fn cmd_send(
         reply_to,
         wait,
         launch,
-        attests_read: true,
         attachments: uploaded_attachment_bindings(&uploaded),
     };
     let response = match append_message(hub_url, token, sender, outgoing).await {
         Ok(response) => response,
-        Err(SendFailure::Unread { after }) => {
-            return Err(show_unread_messages(
-                hub_url,
-                token,
-                channel_id,
-                after,
-                own_instance_id.as_deref(),
-                wrote_into_pages,
-            )
-            .await);
-        }
         // A daemon from before --launch refuses the field before anything is
         // sent; dropping it would send the summons as mere mentions.
-        Err(SendFailure::Other(error))
+        Err(error)
             if launch
                 && error
                     .to_string()
@@ -1012,7 +953,7 @@ pub(crate) async fn cmd_send(
                 "{error}. This machine's xMatrix daemon is too old for --launch: run `xmatrix update`, then send again."
             )));
         }
-        Err(SendFailure::Other(error)) => return Err(error),
+        Err(error) => return Err(error),
     };
 
     println!(
@@ -1056,79 +997,6 @@ fn command_refusal_message(refusals: &[String]) -> String {
             .collect::<Vec<_>>()
             .join("\n")
     )
-}
-
-/// The Hub's refusal of a send over messages its sender has not read.
-const UNREAD_REFUSAL_CODE: &str = "channel_read_stale";
-/// Newer messages one refusal prints; a longer gap is read in turns.
-const UNREAD_MESSAGES_SHOWN: u32 = 50;
-
-fn read_through_field_unsupported(error: &str) -> bool {
-    error.contains("Journaled send contains unsupported fields")
-        || (error.contains("unexpected fields") && error.contains("readThroughSequence"))
-}
-
-/// A send was refused because the Channel moved on after `after`, the last
-/// sequence this Run read: show the model what it has not read, count it as
-/// read, and say that nothing was sent.
-async fn show_unread_messages(
-    hub_url: &str,
-    token: &str,
-    channel_id: &str,
-    after: u64,
-    own_instance_id: Option<&str>,
-    wrote_into_pages: bool,
-) -> CliError {
-    let mut messages = match fetch_channel_chat_history(
-        hub_url,
-        token,
-        channel_id,
-        UNREAD_MESSAGES_SHOWN,
-        Some(after),
-    )
-    .await
-    {
-        Ok(messages) => messages,
-        Err(error) => {
-            return CliError::Relay(format!(
-                "Not sent: this Channel has newer messages than the last one you read, and they \
-                 could not be loaded ({error}). Run `xmatrix channel history {channel_id}`, then \
-                 send again."
-            ));
-        }
-    };
-    messages.sort_by(protocol::compare_channel_messages);
-    let unread: Vec<_> = messages
-        .iter()
-        .filter(|message| {
-            own_instance_id.is_none() || message.from.instance_id.as_deref() != own_instance_id
-        })
-        .collect();
-    println!(
-        "{} newer message(s) arrived in this Channel after the last one you read:\n",
-        unread.len()
-    );
-    for message in &unread {
-        print_history_message_with_local_images(message, &HashMap::new(), &[]);
-    }
-    if let Some(through) = messages.iter().filter_map(|message| message.sequence).max() {
-        xmatrix_cli_core::read_through::advance(channel_id, through);
-    }
-    let more = if messages.len() >= UNREAD_MESSAGES_SHOWN as usize {
-        " More may follow them; the next send shows those."
-    } else {
-        ""
-    };
-    let pages = if wrote_into_pages {
-        " Its page writes were already made, so leave the ⟦write⟧ blocks out if you send it again."
-    } else {
-        ""
-    };
-    CliError::Launch(format!(
-        "Your message was not sent: the Channel moved on after the last message you read. \
-         Read the messages above.{more} If your message still fits, send it again; otherwise \
-         send what fits now.{pages}"
-    ))
 }
 
 #[derive(Debug)]
@@ -2735,10 +2603,6 @@ async fn cmd_channel_history(
     let local_images = materialize_history_image_attachments(hub_url, token, &messages).await;
     for message in &messages {
         print_history_message_with_local_images(message, &local_images, &threads);
-    }
-    // A Run that reads the Channel has read it through what was printed.
-    if let Some(through) = messages.iter().filter_map(|message| message.sequence).max() {
-        xmatrix_cli_core::read_through::advance(channel_id, through);
     }
 
     Ok(())
