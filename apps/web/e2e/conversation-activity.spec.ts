@@ -182,6 +182,28 @@ test("a finished stretch of work shows file modification diffs and stats", async
   await expect(diffs.first().locator(".app-diff-line-added")).toContainText('return "hello";');
   await expect(diffs.nth(1).locator(".app-diff-line-added")).toHaveCount(2);
 
+  // Paper style: diff surfaces sit flat on the timeline with no drop shadow, border, or glass caustics.
+  const surfaces = fold.locator("[data-work-step-diff-surface]");
+  await expect(surfaces).toHaveCount(2);
+  const surfaceStyles = await surfaces.evaluateAll((nodes) =>
+    nodes.map((node) => {
+      const style = getComputedStyle(node);
+      const before = getComputedStyle(node, "::before");
+      return {
+        boxShadow: style.boxShadow,
+        borderTopWidth: style.borderTopWidth,
+        beforeContent: before.content,
+      };
+    }),
+  );
+  for (const surface of surfaceStyles) {
+    expect(surface.boxShadow).toBe("none");
+    expect(surface.borderTopWidth).toBe("0px");
+    expect(surface.beforeContent).toBe("none");
+  }
+  expect(await fold.locator(".identity-avatar-face").evaluate((node) => getComputedStyle(node).boxShadow)).toBe("none");
+
+  await page.mouse.move(0, 0);
   await page.screenshot({ path: test.info().outputPath("work-fold-diff-desktop.png"), fullPage: false });
 
   // Verify individual file diff toggles cleanly.
