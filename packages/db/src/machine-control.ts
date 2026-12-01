@@ -669,6 +669,9 @@ export class PostgresMachineControlRepository {
           Number(current.connection_epoch) === inlineClaim.connectionEpoch &&
           await this.activationMayClaim(tx, daemonId, inlineClaim.connectionEpoch)
         ? inlineClaim : undefined;
+      const batchUnansweredRunChannelIds = inlineLease && current
+        ? await this.failUnansweredCommands(tx, current, inlineLease.connectionEpoch)
+        : [];
       const batchIssue = action === "issue_batch"
         ? await this.issueBatch(tx, input, ownerUserId, machineId, hostId, at, inlineLease) : undefined;
       // An older daemon still asks its owner to approve host commands. Nothing
@@ -787,8 +790,12 @@ export class PostgresMachineControlRepository {
         await storeReplay(tx, { ownerUserId, commandId, requestDigest, value, at,
           ttlMs: action === "report" ? REPORT_REPLAY_TTL_MS : REPLAY_TTL_MS });
       }
-      return batchIssue?.claimedCommands.length
-        ? { ...value, claimedCommands: batchIssue.claimedCommands }
+      return batchIssue?.claimedCommands.length || batchUnansweredRunChannelIds.length
+        ? {
+          ...value,
+          ...(batchIssue?.claimedCommands.length ? { claimedCommands: batchIssue.claimedCommands } : {}),
+          ...(batchUnansweredRunChannelIds.length ? { unansweredRunChannelIds: batchUnansweredRunChannelIds } : {}),
+        }
         : value;
     });
   }
@@ -1539,14 +1546,11 @@ export class PostgresMachineControlRepository {
     };
   }
 
-  private async claim(tx: DatabaseTransaction, input: Record<string, unknown>, current: QueryResultRow,
-    connectionEpoch: number, at: string) {
-    const types = Array.isArray(input.commandTypes)
-      ? input.commandTypes.map((value) => text(value, "commandTypes[]", 32)) : [];
-    if (types.some((value) => !COMMAND_TYPES.has(value))) throw new MachineControlError(
-      "invalid_machine_command", 400, "Machine claim includes an unknown command type");
-    const leaseMs = Math.min(integer(input.leaseMs ?? 30_000, "leaseMs", 1), 60_000);
-    const leaseOwner = `machine-daemon:${String(current.owner_user_id)}:${String(current.machine_id)}:epoch:${connectionEpoch}`;
+  private async failUnansweredCommands(
+    tx: DatabaseTransaction,
+    current: QueryResultRow,
+    connectionEpoch: number,
+  ): Promise<string[]> {
     // `unanswered` tells this verdict from a failure the daemon reported: placement reads it
     // (machineUnansweredAtSql), and whoever issued the command answers for a silent machine.
     const silent = await tx.query<QueryResultRow>({ name: "machine_control_unanswered_fail_v2", text: `WITH silent AS (
@@ -1587,6 +1591,18 @@ export class PostgresMachineControlRepository {
       });
       unansweredRunChannelIds.add(channelId);
     }
+    return [...unansweredRunChannelIds];
+  }
+
+  private async claim(tx: DatabaseTransaction, input: Record<string, unknown>, current: QueryResultRow,
+    connectionEpoch: number, at: string) {
+    const types = Array.isArray(input.commandTypes)
+      ? input.commandTypes.map((value) => text(value, "commandTypes[]", 32)) : [];
+    if (types.some((value) => !COMMAND_TYPES.has(value))) throw new MachineControlError(
+      "invalid_machine_command", 400, "Machine claim includes an unknown command type");
+    const leaseMs = Math.min(integer(input.leaseMs ?? 30_000, "leaseMs", 1), 60_000);
+    const leaseOwner = `machine-daemon:${String(current.owner_user_id)}:${String(current.machine_id)}:epoch:${connectionEpoch}`;
+    const unansweredRunChannelIds = await this.failUnansweredCommands(tx, current, connectionEpoch);
     const rows = await tx.query<QueryResultRow>({ name: "machine_control_claim_candidates_v12", text: `SELECT
       command.command_id,command.command_type,
       CASE WHEN command.command_type='spawn' AND launch.launch_id IS NOT NULL
@@ -1651,7 +1667,7 @@ export class PostgresMachineControlRepository {
     }
     return { daemon: daemon(current), connectionEpoch, audit: {
       commandId: input.commandId, action: "claim", at, persisted: false }, commands,
-    ...(unansweredRunChannelIds.size ? { unansweredRunChannelIds: [...unansweredRunChannelIds] } : {}) };
+    ...(unansweredRunChannelIds.length ? { unansweredRunChannelIds } : {}) };
   }
 
   private async lockCommand(tx: DatabaseTransaction, controlId: string, ownerUserId: string, machineId: string) {

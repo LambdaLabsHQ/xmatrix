@@ -236,7 +236,9 @@ export async function machineDaemonCommand(
     ? input.daemonId.trim() : current?.daemon?.id ?? stableMachineDaemonId(ownerUserId, machineId, hostId);
   let value = await repository.command({ ...input, requireMachineName: env.MACHINE_NAME_REQUIRED === "true",
     daemonId });
-  if (input.action === "claim") await wakeUnansweredRunChannels(env, value.unansweredRunChannelIds);
+  if (input.action === "claim" || input.action === "issue_batch") {
+    await wakeUnansweredRunChannels(env, value.unansweredRunChannelIds);
+  }
   if (input.action !== "issue" && input.action !== "issue_batch") return value;
   const wake = dependencies.wake ?? runtimeIssueWake(env);
   const woken = wake ? await wake(input, value) : undefined;

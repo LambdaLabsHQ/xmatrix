@@ -621,6 +621,7 @@ export class PostgresMachineDaemonPort implements MachineDaemonSocketBackend {
     const rawClaimed = Array.isArray(rawResult.claimedCommands) ? rawResult.claimedCommands : [];
     const value = { ...rawResult };
     delete value.claimedCommands;
+    delete value.unansweredRunChannelIds;
     try {
       if (rawClaimed.length === 0) {
         return { value, delivered: await this.deliverPendingOnce(session, deliver) };

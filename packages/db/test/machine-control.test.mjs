@@ -517,6 +517,11 @@ test("Machine issue_batch with inlineClaim leases fresh spawns in one query and 
   };
   const db = database((query) => query.name.startsWith("machine_control_daemon_lock_")
     ? [{ ...daemon, status: "online", connection_epoch: 3 }]
+    : query.name === "machine_control_unanswered_fail_v2"
+    ? [{
+      command_id: "spawn-silent-0", command_type: "spawn",
+      payload_json: { runId: "run-silent-0", channelId: "channel-silent", launchId: "launch-silent-0" },
+    }]
     : query.name === "machine_control_issue_batch_channels_v3"
     ? [{ channel_id: "channel-1", archived_at: null }]
     : query.name === "machine_control_issue_batch_leased_v1"
@@ -543,10 +548,12 @@ test("Machine issue_batch with inlineClaim leases fresh spawns in one query and 
   assert.equal(result.claimedCommands[0].leaseGeneration, 1);
   assert.equal(result.claimedCommands[0].daemonEpoch, 3);
   assert.equal(result.claimedCommands[0].payload.relayLease.leaseOwner, "machine-daemon:user-1:machine-1:epoch:3");
+  assert.deepEqual(result.unansweredRunChannelIds, ["channel-silent"]);
   const replayWrite = db.calls.find((call) => call.name === "machine_control_replay_write_v1");
   assert.ok(replayWrite);
   const storedReplay = JSON.parse(replayWrite.values[5]);
   assert.equal(storedReplay.claimedCommands, undefined);
+  assert.equal(storedReplay.unansweredRunChannelIds, undefined);
 
   const pendingBatchDb = (connectionEpoch) => database((query) => query.name.startsWith("machine_control_daemon_lock_")
     ? [{ ...daemon, status: "online", connection_epoch: connectionEpoch }]
