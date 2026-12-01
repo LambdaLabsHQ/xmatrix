@@ -7,6 +7,7 @@ pub const DEFAULT_HUB_URL: &str = "https://xmatrix-hub.xmatrix.sh";
 pub(crate) const DEFAULT_WEB_URL: &str = "https://xmatrix.sh";
 pub struct HubRoutes;
 impl HubRoutes {
+    pub const NORN_REQUEST_ASK: &str = "/api/norn/requests/ask";
     pub(crate) const LOGIN: &str = "/api/auth/cli/login";
     pub(crate) const DEVICE_START: &str = "/api/auth/cli/device/start";
     pub const SETUP_INTENTS: &str = "/api/setup-intents";
@@ -886,10 +887,7 @@ fn activity_kind(metadata: Option<&serde_json::Value>) -> Option<&str> {
     if !is_channel_activity(metadata) {
         return None;
     }
-    metadata?
-        .get("xmatrixActivity")?
-        .get("kind")?
-        .as_str()
+    metadata?.get("xmatrixActivity")?.get("kind")?.as_str()
 }
 
 /// Whether a message is a committed runtime work summary (`kind: "work"`).
