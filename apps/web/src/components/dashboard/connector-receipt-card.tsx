@@ -11,7 +11,7 @@ import { GmailMessageCard } from "./gmail-message-card";
 import { splitConnectorResult } from "@/lib/connector-result";
 import { ConnectorResultLinkAction } from "./connector-result-link";
 
-export const CONNECTOR_RECEIPT_OUTCOMES: Record<ConnectorReceiptStatus, { label: string; tone: StatusTone; Icon: typeof CircleCheck }> = {
+const CONNECTOR_RECEIPT_OUTCOMES: Record<ConnectorReceiptStatus, { label: string; tone: StatusTone; Icon: typeof CircleCheck }> = {
   completed: { label: "Completed", tone: "settled", Icon: CircleCheck },
   failed: { label: "Failed", tone: "alert", Icon: CircleX },
   blocked: { label: "Blocked", tone: "alert", Icon: Ban },

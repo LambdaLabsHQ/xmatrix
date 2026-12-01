@@ -2,24 +2,28 @@
 
 import { useMemo } from "react";
 import type { Components } from "react-markdown";
-import { Popover } from "@base-ui/react/popover";
-import { Lock, X } from "lucide-react";
-import { connectorResultPreviewOf, parseConnectorReceipt, type ConnectorInvocation } from "@xmatrix/protocol";
-import { LiquidGlassCard } from "@/components/ui/material-surfaces";
-import { statusInkClass } from "@/components/ui/status-tone";
+import { Lock } from "lucide-react";
+import {
+  connectorResultPreviewOf, parseConnectorReceipt, type ConnectorInvocation, type ConnectorReceiptStatus,
+} from "@xmatrix/protocol";
 import { cn } from "@/lib/utils";
 import { connectorResultPreviewLines } from "@/lib/connector-result";
 import { parseGmailMessage } from "@/lib/gmail-message";
-import { useAppPortalContainer } from "./app-portal-container";
-import { CONNECTOR_RECEIPT_OUTCOMES, ConnectorReceiptCard } from "./connector-receipt-card";
+import { ConnectorReceiptCard } from "./connector-receipt-card";
+import { InvocationChip } from "./mention-invocation-chip";
+import { invocationChipStatus, type InvocationChip as InvocationChipWord } from "./mention-invocation-state";
+import { ConnectorCommandLabel } from "./mention-read-chip";
 import type { TimelineItem } from "./workspace-shell-message-model";
 
-/* Quiet beside the command, brighter while it is hovered or its result is open. */
-const TRIGGER = "max-w-full items-baseline gap-[.4em] text-[.92em] text-muted-foreground cursor-default rounded-md " +
+/** A receipt's outcome in the words, tones and icons every `@` chip uses. */
+const CHIP_WORD: Record<ConnectorReceiptStatus, InvocationChipWord> = {
+  completed: "Done", failed: "Failed", blocked: "Blocked", denied: "Denied", queued: "Queued", ignored: "Ignored",
+};
+
+/* The preview after the chip: quiet, brighter while its card is open. */
+const PREVIEW = "max-w-full items-baseline gap-[.4em] text-[.92em] text-muted-foreground cursor-pointer rounded-md " +
   "outline-offset-2 hover:text-foreground data-[popup-open]:text-foreground focus-visible:outline-2 focus-visible:outline-ring";
-const BADGE = "inline-flex flex-none items-center gap-[.25em] self-center whitespace-nowrap font-medium";
 const LINE = "overflow-hidden text-ellipsis whitespace-nowrap";
-const UNDERLINED = "underline decoration-dotted decoration-muted-foreground/50 underline-offset-[3px]";
 
 type Receipt = {
   messageId?: string;
@@ -38,73 +42,58 @@ function receiptsOf(items: readonly TimelineItem[]): Receipt[] {
 }
 
 /**
- * A connector command's result, drawn right after its `@` instead of as a reply row of its own:
- * how it ended when that is not plain success, then the preview its connector chose
- * (`ConnectorResultPreview`). Hovering or pressing it opens the whole receipt.
+ * A connector command with what it returned, drawn like an `@` Agent's chip: the outcome follows the
+ * command inside its highlight, in the same tone, and hovering or pressing it opens the whole receipt.
+ * After it comes the preview its connector chose (`ConnectorResultPreview`), which opens the same card.
  */
-export function ConnectorInlineResult({ invocation, results, components, channelId, token }: {
+export function ConnectorResultChip({ invocation, text, results, components, channelId, token }: {
   invocation: ConnectorInvocation;
+  text: string;
   /** The receipts that answered this command, oldest first; the newest one is previewed. */
   results: readonly TimelineItem[];
   components: Components;
   channelId?: string;
   token: string | null;
 }) {
-  const portal = useAppPortalContainer();
   const receipts = useMemo(() => receiptsOf(results), [results]);
   const latest = receipts[receipts.length - 1];
   const entry = latest?.entries[0];
-  if (!latest || !entry) return null;
+  const name = `${invocation.provider}:${invocation.action}`;
+  const label = text.replace(/^[@＠]/u, "");
+  const face = { kind: "app" as const, id: invocation.provider, name: invocation.provider };
+  const labelContent = <ConnectorCommandLabel invocation={invocation} text={text} />;
+  if (!latest || !entry) {
+    return <InvocationChip label={label} labelContent={labelContent} name={name} face={face} sourceAddress={text}
+      subtitle="Connector call" view={{ ...invocationChipStatus("Unconfirmed", "The result could not be read."), steps: [], terminal: true }} />;
+  }
 
   const style = connectorResultPreviewOf(invocation.provider, invocation.action);
-  const outcome = entry.status ? CONNECTOR_RECEIPT_OUTCOMES[entry.status] : undefined;
   const email = entry.private || !entry.detail ? undefined : parseGmailMessage(entry.detail);
   const preview = entry.private ? [] : email ? [email.subject].filter(Boolean) : connectorResultPreviewLines(entry.detail, style);
   const lines = style === "lines" && preview.length > 1;
-  const quiet = entry.status === "completed" && preview.length > 0;
   const more = latest.entries.length - 1;
-  const label = [outcome?.label, entry.private ? "Private result" : preview.join(" · ")].filter(Boolean).join(": ");
+  const word = entry.status ? CHIP_WORD[entry.status] : "Unconfirmed";
 
   return (
-    <Popover.Root>
-      <Popover.Trigger ref={portal.triggerRef} openOnHover delay={200} closeDelay={180} nativeButton={false} render={<span />}
-        className={cn(TRIGGER, lines ? "mt-1 flex rounded-none border-s-2 border-muted-foreground/30 ps-2.5" : "ms-[.45em] inline-flex align-bottom")}
-        data-status={entry.status ?? "unknown"}
-        aria-label={`Result: ${label || "no details"}. Open the full result.`}
-        onPointerDown={(event) => event.stopPropagation()} onClick={(event) => event.stopPropagation()}>
-        {outcome && !quiet ? (
-          <span className={statusInkClass(outcome.tone, BADGE)}>
-            <outcome.Icon aria-hidden="true" className="size-[.9em]" />{outcome.label}
-          </span>
-        ) : null}
-        {entry.private ? (
-          <span className={BADGE}><Lock aria-hidden="true" className="size-[.9em]" />Private result</span>
-        ) : preview.length ? (
-          <span className="inline-grid min-w-0">
-            {preview.map((line, index) => <span key={index} className={cn(LINE, !lines && UNDERLINED)}>{line}</span>)}
-          </span>
-        ) : !outcome ? (
-          <span className={cn(LINE, UNDERLINED)}>Result</span>
-        ) : null}
-        {more > 0 ? <span className="flex-none text-[.9em] tabular-nums">+{more}</span> : null}
-      </Popover.Trigger>
-      <Popover.Portal container={portal.container}>
-        <Popover.Positioner side="bottom" align="start" sideOffset={8} collisionPadding={12} className="app-invocation-positioner">
-          <Popover.Popup render={<LiquidGlassCard />} className="app-invocation-popup" data-tone="neutral"
-            style={{ width: "min(560px, calc(100vw - 24px))" }}
-            onClick={(event) => event.stopPropagation()}>
-            <div className="app-invocation-heading"><div>
-              <Popover.Title className="app-invocation-title">Result</Popover.Title>
-              <p className="app-invocation-machine">{invocation.text.split(/\r?\n/u, 1)[0]}</p>
-            </div><Popover.Close className="app-invocation-close" aria-label="Close"><X size={16} /></Popover.Close></div>
-            {receipts.map((receipt, index) => (
-              <ConnectorReceiptCard key={receipt.messageId ?? index} entries={receipt.entries} components={components}
-                {...(channelId && receipt.messageId && receipt.privateOwner
-                  ? { privateResult: { channelId, messageId: receipt.messageId, ownerUserId: receipt.privateOwner, token } } : {})} />
-            ))}
-          </Popover.Popup>
-        </Popover.Positioner>
-      </Popover.Portal>
-    </Popover.Root>
+    <InvocationChip label={label} labelContent={labelContent} name={name} face={face} sourceAddress={text}
+      subtitle={entry.subject || "Connector call"}
+      view={{ ...invocationChipStatus(word, ""), steps: [], terminal: true }}
+      context={receipts.map((receipt, index) => (
+        <ConnectorReceiptCard key={receipt.messageId ?? index} entries={receipt.entries} components={components}
+          {...(channelId && receipt.messageId && receipt.privateOwner
+            ? { privateResult: { channelId, messageId: receipt.messageId, ownerUserId: receipt.privateOwner, token } } : {})} />
+      ))}
+      {...(entry.private || preview.length || more > 0 ? { trailing: {
+        className: cn(PREVIEW, lines ? "mt-1 flex rounded-none border-s-2 border-muted-foreground/30 ps-2.5" : "ms-[.45em] inline-flex align-bottom"),
+        ariaLabel: `Result: ${entry.private ? "private" : preview.join(" · ") || word}. Open the full result.`,
+        content: <>
+          {entry.private ? <span className="inline-flex flex-none items-center gap-[.25em] self-center whitespace-nowrap font-medium">
+            <Lock aria-hidden="true" className="size-[.9em]" />Private result</span> : null}
+          {preview.length ? <span className="inline-grid min-w-0">
+            {preview.map((line, index) => <span key={index} className={LINE}>{line}</span>)}
+          </span> : null}
+          {more > 0 ? <span className="flex-none text-[.9em] tabular-nums">+{more}</span> : null}
+        </>,
+      } } : {})} />
   );
 }

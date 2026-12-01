@@ -30,8 +30,8 @@ type RichMessageInput = {
   collapsed?: boolean;
   components?: Components;
   connector?: ConnectorInvocation;
-  /** What the connector command returned, drawn right after its chip. */
-  connectorResult?: ReactNode;
+  /** Draws the connector command with what it returned, in place of its plain chip. */
+  connectorChip?: (invocation: ConnectorInvocation, text: string) => ReactNode;
 };
 
 export const RichMessageContent = memo(function RichMessageContent(input: RichMessageInput) {
@@ -46,7 +46,7 @@ export function prepareRichMessageContent({
   collapsed = false,
   components = messageMarkdownComponents,
   connector,
-  connectorResult,
+  connectorChip,
 }: RichMessageInput) {
   const picturedPlaces = new Set<number>();
   if (!body) {
@@ -81,8 +81,7 @@ export function prepareRichMessageContent({
     >
       {command && invocation ? (
         <p className={RICH_MESSAGE_PARAGRAPH_CLASS_NAME}>
-          <ConnectorCommandChip invocation={invocation} text={command} />
-          {connectorResult}
+          {connectorChip?.(invocation, command) ?? <ConnectorCommandChip invocation={invocation} text={command} />}
         </p>
       ) : null}
       {prose}

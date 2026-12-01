@@ -39,6 +39,7 @@ import {
   type AgentInvocationQueryPage,
   type ChannelAttachment,
   type ChannelSnapshot,
+  type ConnectorInvocation,
   type InteractionDecisionWindow,
   type InteractionLaunchOption,
   type PageMessageEdit,
@@ -83,7 +84,7 @@ import { CitingConversationContext, clearOpenedPassage, PASSAGE_HIGHLIGHT, passa
 import { scheduleTextareaSelection } from "./composer-caret";
 import { PendingLaunchDecisionLine } from "./composer-launch-bar";
 import { ConnectorReceiptCard } from "./connector-receipt-card";
-import { ConnectorInlineResult } from "./connector-inline-result";
+import { ConnectorResultChip } from "./connector-inline-result";
 import { LoadingImage, MediaSkeleton } from "./content-skeleton";
 import { GitHubWordsSlip, PullRequestSlip } from "./conversation-activity-row";
 import { buildConversationRows, sinceDigest, timelineItemGitHubFact } from "./conversation-activity-rows";
@@ -1650,14 +1651,14 @@ const MessageRow = memo(function MessageRow({
       render={(text) => <RichMessageContent body={text} components={markdownComponents} />} />
   ) : null), [programSpaceId, token, message.messageId, viewerUserId, markdownComponents]);
   const connectorResults = message.connectorResults;
-  const connectorResult = useMemo(() => connectorResults?.length && connectorInvocation ? (
-    <ConnectorInlineResult invocation={connectorInvocation} results={connectorResults} components={markdownComponents}
+  const connectorChip = useMemo(() => connectorResults?.length ? (invocation: ConnectorInvocation, text: string) => (
+    <ConnectorResultChip invocation={invocation} text={text} results={connectorResults} components={markdownComponents}
       {...(channel ? { channelId: channel.id } : {})} token={token} />
-  ) : null, [connectorResults, connectorInvocation, markdownComponents, channel, token]);
+  ) : undefined, [connectorResults, markdownComponents, channel, token]);
   const richMessage = useMemo(
     () => prepareRichMessageContent({ body: hasCardBody ? "" : displayBody, collapsed: collapsible && !expanded, components: markdownComponents,
-      connector: connectorInvocation, connectorResult }),
-    [hasCardBody, displayBody, collapsible, expanded, markdownComponents, connectorInvocation, connectorResult],
+      connector: connectorInvocation, connectorChip }),
+    [hasCardBody, displayBody, collapsible, expanded, markdownComponents, connectorInvocation, connectorChip],
   );
   const drawPicture = (place: number) => {
     const attachment = message.attachments?.[place - 1];

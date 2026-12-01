@@ -7659,7 +7659,7 @@ html .xmatrix-app.xmatrix-app.app-hint-tooltip {
   }
 }
 
-.app-invocation-popup:has(.app-routing-board) { width: min(520px, calc(100vw - 24px)); }
+.app-invocation-popup:has(.app-routing-board, .app-connector-receipt) { width: min(520px, calc(100vw - 24px)); }
 .app-routing-board { --invocation-color: var(--primary); display: grid; gap: 8px; margin: 4px 0 12px; }
 .app-routing-verdict { margin: 0; color: var(--foreground); font-size: 13px; line-height: 1.45; }
 .app-routing-rule { margin: 0; color: var(--muted-foreground); font-size: 12px; line-height: 1.45; }

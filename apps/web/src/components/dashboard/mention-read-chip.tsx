@@ -464,9 +464,19 @@ export function MentionReadChip({
  * target marked where it sits, the way a summon's conditions are. Its result
  * is the connector's reply.
  */
-export function ConnectorCommandChip({ invocation, text }: { invocation: ConnectorInvocation; text: string }) {
+/** A connector command as written: `@provider:action:` with its target marked, then its arguments. */
+export function ConnectorCommandLabel({ invocation, text }: { invocation: ConnectorInvocation; text: string }) {
   const at = (offset: number) => Math.min(text.length, offset - invocation.start);
   const target = invocation.target;
+  return <>
+    {text.slice(0, at(target?.start ?? invocation.commandEnd))}
+    {target ? <span className="app-summon-condition">{text.slice(at(target.start), at(target.end))}</span> : null}
+    {at(invocation.commandEnd) < text.length
+      ? <span className="app-connector-command-arguments">{text.slice(at(invocation.commandEnd))}</span> : null}
+  </>;
+}
+
+export function ConnectorCommandChip({ invocation, text }: { invocation: ConnectorInvocation; text: string }) {
   return (
     <span className="app-mention-chip app-connector-command-chip" data-connector={invocation.provider}>
       <span className="app-mention-chip-avatar" aria-hidden="true">
@@ -474,12 +484,7 @@ export function ConnectorCommandChip({ invocation, text }: { invocation: Connect
           <MentionChipFace of={{ kind: "app", id: invocation.provider, name: invocation.provider }} />
         </span>
       </span>
-      <span className="app-mention-chip-label">
-        {text.slice(0, at(target?.start ?? invocation.commandEnd))}
-        {target ? <span className="app-summon-condition">{text.slice(at(target.start), at(target.end))}</span> : null}
-        {at(invocation.commandEnd) < text.length
-          ? <span className="app-connector-command-arguments">{text.slice(at(invocation.commandEnd))}</span> : null}
-      </span>
+      <span className="app-mention-chip-label"><ConnectorCommandLabel invocation={invocation} text={text} /></span>
     </span>
   );
 }

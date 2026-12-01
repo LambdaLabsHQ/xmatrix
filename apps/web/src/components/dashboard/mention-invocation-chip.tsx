@@ -445,8 +445,8 @@ export function MentionInstanceCallChip({ name, harness, conversation, busy, sen
     subtitle={conversation !== null ? `Live Instance in # ${conversation}` : "Live Instance"} view={view} context={open} />;
 }
 
-function InvocationChip({ label, labelContent, announcement, name, instanceOrdinal, destinationName, face, sourceAddress, subtitle, invocationId, errorCode,
-  diagnosticId, view, lead, context, details, onRetry, action: offered, variant, jev }: {
+export function InvocationChip({ label, labelContent, announcement, name, instanceOrdinal, destinationName, face, sourceAddress, subtitle, invocationId, errorCode,
+  diagnosticId, view, lead, context, details, onRetry, action: offered, variant, jev, trailing }: {
   /** A handoff draws both Agents in its label, so it has no leading avatar. */
   variant?: "handoff";
   label: string; labelContent?: ReactNode; announcement?: string; name: string; instanceOrdinal?: string; destinationName?: string;
@@ -460,6 +460,8 @@ function InvocationChip({ label, labelContent, announcement, name, instanceOrdin
   action?: InvocationAction;
   /** The message whose retained Jev decisions lead the timeline. */
   jev?: JevSource;
+  /** Drawn after the chip as a second way to open the same card, such as a connector result's preview. */
+  trailing?: { content: ReactNode; className: string; ariaLabel: string };
 }) {
   const { rootProps, portal } = useInvocationPopover();
   const action: InvocationAction | undefined = offered ?? (onRetry && { label: "Retry startup", busyLabel: "Requesting retry…",
@@ -507,6 +509,11 @@ function InvocationChip({ label, labelContent, announcement, name, instanceOrdin
           : <span>{view.label}</span>}
       </span>}
     </Popover.Trigger>
+    {trailing && <Popover.Trigger openOnHover delay={250} closeDelay={180} nativeButton={false} render={<span />}
+      className={trailing.className} aria-label={trailing.ariaLabel}
+      onPointerDown={(event) => event.stopPropagation()} onClick={(event) => event.stopPropagation()}>
+      {trailing.content}
+    </Popover.Trigger>}
     <Popover.Portal container={portal.container}>
       <Popover.Positioner side="bottom" align="start" sideOffset={8} collisionPadding={12} className="app-invocation-positioner">
         <Popover.Popup render={<LiquidGlassCard />} className="app-invocation-popup" data-tone={view.tone} onClick={(event) => event.stopPropagation()} onWheel={(event) => event.stopPropagation()}>
