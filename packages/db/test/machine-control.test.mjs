@@ -538,7 +538,7 @@ test("Machine issue_batch with inlineClaim leases fresh spawns in one query and 
   const result = await new PostgresMachineControlRepository(db).command({
     ...base,
     skipWake: true,
-    inlineClaim: { connectionEpoch: 3, leaseMs: 60_000 },
+    inlineClaim: true,
   });
   assert.equal(db.calls.some((call) => call.name === "machine_control_issue_batch_leased_v1"), true);
   assert.equal(db.calls.some((call) => call.name === "machine_control_issue_batch_v2"), false);

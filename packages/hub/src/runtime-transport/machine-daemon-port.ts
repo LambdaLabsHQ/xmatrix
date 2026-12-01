@@ -166,11 +166,9 @@ export interface MachineDaemonClaimWakeResult {
   deliverable: boolean;
 }
 
-export interface MachineDaemonIssueBatchWakeResult extends MachineDaemonClaimWakeResult {
-  /** Whether this Runtime cell owned the live socket and committed the batch. */
-  owned: boolean;
-  /** Canonical PostgreSQL `issue_batch` response when `owned` is true. */
-  value?: Record<string, unknown>;
+export interface MachineDaemonDeliverPreparedResult extends MachineDaemonClaimWakeResult {
+  /** True when the sole live socket had already advanced past the leased epoch. */
+  epochMismatch: boolean;
 }
 
 export interface MachineDaemonSocketBackend {
@@ -197,11 +195,11 @@ export interface MachineDaemonSocketBackend {
     session: Readonly<MachineDaemonRuntimeSession>,
     deliver: (message: MachineDaemonServerMessage) => Promise<void>,
   ): Promise<number>;
-  issueBatch?(
+  /** Register leases and Run routes for commands prepared on the Worker before direct WS write. */
+  recordDeliveredCommands?(
     session: Readonly<MachineDaemonRuntimeSession>,
-    command: Record<string, unknown>,
-    deliver: (message: MachineDaemonServerMessage) => Promise<void>,
-  ): Promise<{ value: Record<string, unknown>; delivered: number; deliveryFailed?: boolean }>;
+    commands: readonly MachineDaemonServerMessage[],
+  ): void;
   disconnected(
     session: Readonly<MachineDaemonRuntimeSession>,
     details: { code?: number; reason?: string; wasClean?: boolean },
@@ -325,7 +323,8 @@ export class MachineDaemonRuntimeTransport {
       return Promise.resolve();
     }
     this.scheduleCatalogHeal(ws);
-    return this.sockets.ordered.run(ws, () => this.controller.handleFrame(ws, frame));
+    return this.sockets.ordered.run(ws, input.ok ? input.message.type : "frame",
+      () => this.controller.handleFrame(ws, frame));
   }
 
   /**
@@ -502,6 +501,7 @@ export class MachineDaemonRuntimeTransport {
   ): Promise<void> {
     return this.sockets.ordered.run(
       ws,
+      "close",
       () => this.controller.socket.handleClose(ws, code, reason, wasClean),
       false,
     );
@@ -520,7 +520,7 @@ export class MachineDaemonRuntimeTransport {
         cliReleaseSupersedes(notice.version, running);
     });
     let told = 0;
-    await Promise.all(behind.map(([ws, session]) => this.sockets.ordered.enqueue(ws, async () => {
+    await Promise.all(behind.map(([ws, session]) => this.sockets.ordered.enqueue(ws, "cli_release_notice", async () => {
       if (this.sockets.get(ws) !== session) return;
       this.sockets.send(ws, notice);
       told += 1;
@@ -561,7 +561,7 @@ export class MachineDaemonRuntimeTransport {
     const route = this.resolveSoleRoute(identity);
     if (!route.owner) return 0;
     const [ws, session] = route.owner;
-    await this.sockets.ordered.enqueue(ws, async () => {
+    await this.sockets.ordered.enqueue(ws, "deliver", async () => {
       if (this.sockets.get(ws) !== session) return;
       this.sockets.send(ws, message);
     }, true);
@@ -605,7 +605,7 @@ export class MachineDaemonRuntimeTransport {
     }
     let delivered = 0;
     try {
-      await this.sockets.ordered.enqueue(ws, async () => {
+      await this.sockets.ordered.enqueue(ws, "claim_pending", async () => {
         if (this.sockets.get(ws) !== session || !this.backend.claimPending) return;
         if (!isWebSocketOpen(ws)) {
           this.evictRouteSocket(ws, MACHINE_DAEMON_ROUTE_CLOSE.failedDeliver);
@@ -634,28 +634,27 @@ export class MachineDaemonRuntimeTransport {
   }
 
   /**
-   * Issue a spawn batch and lease it directly for the sole live owner of this
-   * machine route so online launches commit and deliver in one database
-   * transaction. Returns `{ owned: false }` without touching PostgreSQL when no
-   * live socket is bound here, or when the transaction itself fails before
-   * committing so the caller can run its standard fallback path.
+   * Write pre-leased, pre-enriched commands straight onto the sole live socket
+   * without touching PostgreSQL from this Runtime cell. If the socket is gone
+   * or has already advanced past `connectionEpoch`, nothing is written and the
+   * Worker releases any unsent leases beside the database.
    */
-  async issueBatch(
+  async deliverPrepared(
     identity: MachineDaemonRouteIdentity,
-    command: Record<string, unknown>,
-  ): Promise<MachineDaemonIssueBatchWakeResult> {
+    input: { connectionEpoch: number; commands: readonly MachineDaemonServerMessage[] },
+  ): Promise<MachineDaemonDeliverPreparedResult> {
     const route = this.resolveSoleRoute(identity);
     if (route.healed) {
-      console.error("Machine Daemon route ownership self-healed before issue_batch", {
+      console.error("Machine Daemon route ownership self-healed before direct deliver", {
         ownerUserId: identity.ownerUserId,
         machineId: identity.machineId,
         hostId: identity.hostId,
         matched: route.matched,
       });
     }
-    if (!route.owner || !this.backend.issueBatch) {
+    if (!route.owner) {
       return {
-        owned: false,
+        epochMismatch: false,
         ...claimWakeResult({ matched: route.matched, delivered: 0, owners: 0, healed: route.healed }),
       };
     }
@@ -663,51 +662,50 @@ export class MachineDaemonRuntimeTransport {
     if (!isWebSocketOpen(ws)) {
       this.evictRouteSocket(ws, MACHINE_DAEMON_ROUTE_CLOSE.failedDeliver);
       return {
-        owned: false,
+        epochMismatch: false,
         ...claimWakeResult({ matched: route.matched, delivered: 0, owners: 0, healed: true }),
       };
     }
-    let outcome: { value: Record<string, unknown>; delivered: number; deliveryFailed?: boolean } | undefined;
-    try {
-      await this.sockets.ordered.enqueue(ws, async () => {
-        if (this.sockets.get(ws) !== session || !this.backend.issueBatch) return;
-        if (!isWebSocketOpen(ws)) {
+    if (session.connectionEpoch !== input.connectionEpoch) {
+      return {
+        epochMismatch: true,
+        ...claimWakeResult({ matched: route.matched, delivered: 0, owners: 1, healed: route.healed }),
+      };
+    }
+    let delivered = 0;
+    let healed = route.healed;
+    let epochMismatch = false;
+    await this.sockets.ordered.enqueue(ws, "deliver_preleased", async () => {
+      if (this.sockets.get(ws) !== session) return;
+      if (!isWebSocketOpen(ws)) {
+        this.evictRouteSocket(ws, MACHINE_DAEMON_ROUTE_CLOSE.failedDeliver);
+        healed = true;
+        return;
+      }
+      if (session.connectionEpoch !== input.connectionEpoch) {
+        epochMismatch = true;
+        return;
+      }
+      this.backend.recordDeliveredCommands?.(session, input.commands);
+      for (const command of input.commands) {
+        try {
+          this.sendForSession(ws, session, command);
+          delivered += 1;
+        } catch {
           this.evictRouteSocket(ws, MACHINE_DAEMON_ROUTE_CLOSE.failedDeliver);
-          return;
+          healed = true;
+          break;
         }
-        outcome = await this.backend.issueBatch(session, command, async (message) => {
-          this.sendForSession(ws, session, message);
-        });
-        if (outcome.delivered > 0) session.lastSeenAt = new Date().toISOString();
-      }, true);
-    } catch {
-      return {
-        owned: false,
-        ...claimWakeResult({ matched: route.matched, delivered: 0, owners: 0, healed: route.healed }),
-      };
-    }
-    if (!outcome) {
-      return {
-        owned: false,
-        ...claimWakeResult({ matched: route.matched, delivered: 0, owners: 0, healed: route.healed }),
-      };
-    }
-    if (outcome.deliveryFailed) {
-      this.evictRouteSocket(ws, MACHINE_DAEMON_ROUTE_CLOSE.failedDeliver);
-      return {
-        owned: true,
-        value: outcome.value,
-        ...claimWakeResult({ matched: route.matched, delivered: 0, owners: 0, healed: true }),
-      };
-    }
+      }
+      if (delivered > 0) session.lastSeenAt = new Date().toISOString();
+    }, true);
     return {
-      owned: true,
-      value: outcome.value,
+      epochMismatch,
       ...claimWakeResult({
         matched: route.matched,
-        delivered: outcome.delivered,
+        delivered,
         owners: this.sockets.get(ws) === session ? 1 : 0,
-        healed: route.healed,
+        healed,
       }),
     };
   }

@@ -144,11 +144,30 @@ test("a person hands a conversation to support; support reads only what was tick
     assert.match(await noteOf(), /^xMatrix support read this conversation 4 times /u,
       "the Run's read is shown; the context beside it is not a second read");
 
+    // The same Run can read shared parts and send replies through the Hub-defined `xmatrix support` CLI commands.
+    const handoffRef = `${handoff.spaceId}/${handoff.id}`;
+    const agentCli = async (argv) => ok(await worker.fetch("/api/cli/commands/run", {
+      method: "POST",
+      headers: { ...agent.headers, "content-type": "application/json" },
+      body: JSON.stringify({ argv }),
+    }));
+    const cliRead = await agentCli(["support", "read", handoffRef, "messages"]);
+    assert.equal(cliRead.exitCode, 0, cliRead.stderr);
+    assert.match(cliRead.stdout, /the agent never starts/u, "support read CLI reads through the handoff grant");
+    assert.match(await noteOf(), /^xMatrix support read this conversation 5 times /u,
+      "CLI support read is counted on the same access note");
+    const cliReply = await agentCli(["support", "reply", handoffRef, "Confirmed", "reply", "from", "triage."]);
+    assert.equal(cliReply.exitCode, 0, cliReply.stderr);
+    const triageReply = (await history(customer, channel.id)).find((message) => message.body === "Confirmed reply from triage.");
+    assert.equal(triageReply?.senderSnapshot?.name ?? triageReply?.sender?.name ?? triageReply?.senderName, "xMatrix support");
+
     assert.equal((await call(staff, `${base}/revoke`, {})).status, 404, "support cannot withdraw it for the person");
     assert.equal((await ok(await call(customer, `${base}/revoke`, {}))).handoff.status, "revoked");
     const ended = await call(staff, `${base}/messages`);
     assert.equal(ended.status, 403);
     assert.equal((await ended.json()).code, "support_handoff_ended", "withdrawal stops reads at once");
+    const cliEnded = await agentCli(["support", "read", handoffRef, "messages"]);
+    assert.equal(cliEnded.exitCode, 1, "withdrawal also stops Hub CLI support reads");
     for (const path of [agentHistory, family]) {
       const refused = await worker.fetch(path, agent);
       assert.equal(refused.status, 403, await refused.clone().text());

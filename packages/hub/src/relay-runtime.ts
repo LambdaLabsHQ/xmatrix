@@ -25,7 +25,7 @@ import {
   RELAY_RUNTIME_HUMAN_OBSERVABLE_EVENT_PATH,
   RELAY_RUNTIME_AGENT_TRACE_TERMINATE_PATH,
   RELAY_RUNTIME_MACHINE_DAEMON_CLAIM_PATH,
-  RELAY_RUNTIME_MACHINE_DAEMON_ISSUE_BATCH_PATH,
+  RELAY_RUNTIME_MACHINE_DAEMON_DELIVER_PATH,
   RELAY_RUNTIME_MACHINE_DAEMON_WAIT_PATH,
   RELAY_RUNTIME_BROWSER_READ_WAIT_PATH,
   RELAY_RUNTIME_BROWSER_READ_ANSWER_PATH,
@@ -53,6 +53,12 @@ import {
   readChannelAgentPresenceDelivery,
   RELAY_RUNTIME_CHANNEL_AGENT_PRESENCE_PATH,
 } from "./runtime-transport/channel-agent-presence-delivery";
+import { parseChannelLiveWatch } from "./runtime-transport/live-output-watches";
+import {
+  readInstanceLiveDelivery,
+  RELAY_RUNTIME_CHANNEL_LIVE_WATCH_PATH,
+  RELAY_RUNTIME_INSTANCE_LIVE_PATH,
+} from "./runtime-transport/live-output-delivery";
 import { createProductionRelayRuntimeProductPortFactory } from "./runtime-transport/production-product-port-factory";
 import {
   AGENT_HOST_TRACE_MAX_EVENTS,
@@ -459,6 +465,17 @@ export class RelayRuntimeLive extends DurableObject<Env> {
       }
       return observableDeliveryResponse(this.productAdapter.deliverChannelAgentPresence(delivery));
     }
+    if (request.method === "POST" && url.pathname === RELAY_RUNTIME_CHANNEL_LIVE_WATCH_PATH) {
+      // The caller is the watcher's own cell, which read the Channel as that person.
+      const watch = parseChannelLiveWatch(await request.json().catch(() => undefined));
+      if (!watch) return Response.json({ error: "Invalid Channel live watch" }, { status: 400 });
+      return Response.json({ granted: this.productAdapter?.grantChannelLiveWatch(watch) ?? false });
+    }
+    if (request.method === "POST" && url.pathname === RELAY_RUNTIME_INSTANCE_LIVE_PATH) {
+      const delivery = await readInstanceLiveDelivery(request).catch(() => undefined);
+      if (!delivery) return Response.json({ error: "Invalid Instance live delivery" }, { status: 400 });
+      return observableDeliveryResponse(this.productAdapter?.deliverInstanceLive(delivery) ?? 0);
+    }
     if (request.method === "POST" && url.pathname === RELAY_RUNTIME_HUMAN_OBSERVABLE_EVENT_PATH) {
       if (!this.productAdapter) return runtimeTransportUnavailable("product");
       const body = await request.json<Record<string, unknown>>().catch(() => null);
@@ -517,27 +534,27 @@ export class RelayRuntimeLive extends DurableObject<Env> {
         { headers: { "cache-control": "no-store" } },
       );
     }
-    if (request.method === "POST" && url.pathname === RELAY_RUNTIME_MACHINE_DAEMON_ISSUE_BATCH_PATH) {
+    if (request.method === "POST" && url.pathname === RELAY_RUNTIME_MACHINE_DAEMON_DELIVER_PATH) {
       const body = await request.json<Record<string, unknown>>().catch(() => null);
       const ownerUserId = boundedId(body?.ownerUserId, 200);
       const machineId = boundedId(body?.machineId);
       const hostId = boundedId(body?.hostId) || "";
-      const command = body?.command && typeof body.command === "object" && !Array.isArray(body.command)
-        ? body.command as Record<string, unknown>
+      const connectionEpoch = Number(body?.connectionEpoch);
+      const commands = Array.isArray(body?.commands) && body.commands.length >= 1 && body.commands.length <= 5 &&
+          body.commands.every((entry) => entry && typeof entry === "object" && !Array.isArray(entry))
+        ? body.commands as import("@xmatrix/protocol/connections/machine-daemon").MachineDaemonServerMessage[]
         : null;
-      if (!ownerUserId || !machineId || !command || command.action !== "issue_batch") {
-        return Response.json({ error: "Invalid Machine Daemon issue_batch scope" }, {
-          status: 400,
-          headers: { "cache-control": "no-store" },
-        });
-      }
-      if (!this.productAdapter) return runtimeTransportUnavailable("product");
-      const result = await this.productAdapter.issueBatchMachineDaemonCommands(
-        { ownerUserId, machineId, hostId },
-        command,
-      );
-      if (result.owned) this.machineDaemonWakeSignals.wake(ownerUserId, machineId, hostId);
-      return Response.json(result, { headers: { "cache-control": "no-store" } });
+      const scope = ownerUserId && machineId && Number.isSafeInteger(connectionEpoch) && connectionEpoch >= 1 && commands
+        ? { ownerUserId, machineId, hostId, connectionEpoch, commands } : undefined;
+      return answerMachineControl(this.productAdapter, scope, "Invalid Machine Daemon deliver scope", async (adapter, value) => {
+        this.machineDaemonWakeSignals.wake(value.ownerUserId, value.machineId, value.hostId);
+        return {
+          ...await adapter.deliverPreparedMachineDaemonCommands(
+            { ownerUserId: value.ownerUserId, machineId: value.machineId, hostId: value.hostId },
+            { connectionEpoch: value.connectionEpoch, commands: value.commands },
+          ),
+        };
+      });
     }
     if (request.method === "POST" && url.pathname === RELAY_RUNTIME_BROWSER_READ_WAIT_PATH) {
       if (!this.productAdapter) return runtimeTransportUnavailable("product");

@@ -6,7 +6,7 @@
  */
 import {
   RELAY_RUNTIME_MACHINE_DAEMON_CLAIM_PATH,
-  RELAY_RUNTIME_MACHINE_DAEMON_ISSUE_BATCH_PATH,
+  RELAY_RUNTIME_MACHINE_DAEMON_DELIVER_PATH,
 } from "./runtime-transport/relay-runtime-product-adapter";
 import { machineDaemonDeliverable } from "./runtime-transport/machine-daemon-deliverable";
 
@@ -141,44 +141,45 @@ async function requestMachineDaemonWake(
   }
 }
 
-export interface MachineDaemonDirectIssueBatchResult {
-  value: Record<string, unknown>;
-  wake: MachineDaemonWakeResult;
+export interface MachineDaemonDirectDeliverResult extends MachineDaemonWakeResult {
+  epochMismatch?: boolean;
 }
 
 /**
- * Route an `issue_batch` through the owner's Runtime cell so a live daemon
- * socket commits and leases the batch in one transaction and pushes it without
- * a second claim round trip. Returns `undefined` whenever the cell does not
- * own a live socket or did not commit, letting the caller use the standard path.
+ * Push pre-leased, pre-enriched commands straight to the owner's Runtime cell
+ * so the live daemon socket receives them without a single database query on
+ * the cell. Returns `unavailable: true` if Runtime could not be reached.
  */
-export async function issueBatchThroughMachineDaemonRuntime(
+export async function deliverPreparedMachineDaemonCommands(
   fetcher: MachineDaemonWakeFetcher,
   route: { ownerUserId: string; machineId: string; hostId: string },
-  command: Record<string, unknown>,
-): Promise<MachineDaemonDirectIssueBatchResult | undefined> {
+  input: { connectionEpoch: number; commands: readonly unknown[] },
+): Promise<MachineDaemonDirectDeliverResult> {
   try {
     const response = await fetcher.fetch(new Request(
-      `https://relay-runtime${RELAY_RUNTIME_MACHINE_DAEMON_ISSUE_BATCH_PATH}`,
+      `https://relay-runtime${RELAY_RUNTIME_MACHINE_DAEMON_DELIVER_PATH}`,
       {
         method: "POST",
         headers: { "content-type": "application/json" },
-        body: JSON.stringify({ ...route, command }),
+        body: JSON.stringify({ ...route, connectionEpoch: input.connectionEpoch, commands: input.commands }),
       },
     ));
-    if (!response.ok) return undefined;
-    const payload = await response.json().catch(() => null);
-    if (!payload || typeof payload !== "object" || Array.isArray(payload)) return undefined;
-    const record = payload as Record<string, unknown>;
-    if (record.owned !== true || !record.value || typeof record.value !== "object" || Array.isArray(record.value)) {
-      return undefined;
+    if (!response.ok) {
+      console.warn("Machine Daemon direct deliver was unavailable", {
+        ...route, status: response.status,
+      });
+      return emptyMachineDaemonWakeResult();
     }
+    const payload = await response.json().catch(() => ({}));
+    const record = payload && typeof payload === "object" && !Array.isArray(payload)
+      ? payload as Record<string, unknown>
+      : {};
     return {
-      value: record.value as Record<string, unknown>,
-      wake: wakeResultFromUnknown(record),
+      ...wakeResultFromUnknown(record),
+      ...(record.epochMismatch === true ? { epochMismatch: true } : {}),
     };
-  } catch {
-    return undefined;
+  } catch (error) {
+    return failedMachineDaemonWake(error, route.ownerUserId, route.machineId, route.hostId);
   }
 }
 

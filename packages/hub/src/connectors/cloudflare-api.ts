@@ -3,7 +3,7 @@ import { ConnectorRemedy, providerJson, providerUrl, ProviderRequestError } from
 import { oneLine, record, text } from "./event-format";
 import type { ConnectorAction, ConnectorSubscriptionSync } from "./provider";
 import { connectorIngressUrl } from "./credentials";
-import { quoteRetrievedText } from "./actions/common";
+import { quoteRetrievedText, requireText, titleAndBody } from "./actions/common";
 import { CLOUDFLARE_ACCOUNT_ID, cloudflareSource } from "./cloudflare-events";
 import { addCloudflareLogin, parseCloudflareLogins, type CloudflareAccountRef } from "./cloudflare-logins";
 
@@ -29,6 +29,8 @@ import { addCloudflareLogin, parseCloudflareLogins, type CloudflareAccountRef } 
 const SCRIPT = /^[a-z0-9][a-z0-9_-]{0,62}$/u;
 const SECRET_NAME = /^[A-Za-z_][A-Za-z0-9_]{0,127}$/u;
 const MAX_SECRET_BYTES = 4_096;
+const MAX_EMAIL_ADDRESS = 254;
+const EMAIL_ADDRESS = /^[^\s@<>(),;:"\\[\]]+@[^\s@<>(),;:"\\[\]]+\.[^\s@<>(),;:"\\[\]]+$/u;
 const DOMAIN = /^(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z]{2,24}$/u;
 const DNS_TYPE = /^(?:A|AAAA|CNAME|TXT|MX|NS|CAA)$/u;
 const DNS_LABEL = /^(?:@|\*|[a-z0-9_](?:[a-z0-9_-]{0,62}[a-z0-9_])?(?:\.[a-z0-9_](?:[a-z0-9_-]{0,62}[a-z0-9_])?)*)$/u;
@@ -399,6 +401,16 @@ function isGrantRefusal(error: unknown): error is ProviderRequestError {
 const D1_GRANT = "D1 read access";
 const ACCESS_GRANT = "zone, DNS and registrar access";
 const WORKERS_GRANT = "Workers script edit access";
+const EMAIL_SENDING_GRANT = "Email Sending write access";
+
+function emailAddress(raw: string): string | undefined {
+  const value = raw.trim();
+  return value.length <= MAX_EMAIL_ADDRESS && EMAIL_ADDRESS.test(value) ? value : undefined;
+}
+
+function stringList(value: unknown): string[] {
+  return Array.isArray(value) ? value.map((item) => text(item)).filter(Boolean) : [];
+}
 
 /*
  * One call that needs a scope a login may lack. Each login that reaches the
@@ -863,6 +875,83 @@ export const CLOUDFLARE_ACTIONS: Record<string, ConnectorAction> = {
         { method: "PUT", json: { hostname: input.domain, service: input.worker, environment: "production", enabled: true, zone_id: zone.id, zone_name: zone.name } })));
       return { summary: `Attached ${text(attached.hostname) || input.domain} to ${text(attached.service) || input.worker}`,
         url: `https://dash.cloudflare.com/${target.account}/workers/services/view/${input.worker}/production/domains` };
+    },
+  },
+  send_email: {
+    effect: "write",
+    requires: ["logins|oauthToken|apiToken"],
+    parse(statement) {
+      const usage = "name recipient, sender, subject and body: @cloudflare:send_email:[<account id>/]<to address> from:<sender address> [reply_to:<address>] <subject>\\n<body>";
+      const { account, rest } = splitAccount(statement.target.trim());
+      const to = emailAddress(rest);
+      if (!to || to !== rest) return usage;
+      const bodyText = requireText(statement);
+      if (!bodyText) return usage;
+      let remainder = bodyText;
+      let from = "";
+      let replyTo = "";
+      for (;;) {
+        const option = remainder.match(/^(from|reply_to):(\S+)(?:\s+|$)/iu);
+        if (!option) break;
+        const key = option[1]!.toLowerCase();
+        const parsed = emailAddress(option[2]!);
+        if (!parsed) return usage;
+        if (key === "from") {
+          if (from) return usage;
+          from = parsed;
+        } else {
+          if (replyTo) return usage;
+          replyTo = parsed;
+        }
+        remainder = remainder.slice(option[0].length);
+      }
+      if (!from) return usage;
+      const { title: subject, body } = titleAndBody(remainder);
+      if (!subject || !body || /[\r\n\p{Cc}]/u.test(subject)) return usage;
+      return {
+        ...(account ? { account } : {}),
+        to,
+        from,
+        ...(replyTo ? { replyTo } : {}),
+        subject,
+        body,
+      };
+    },
+    async prepare({ credentials }, input) {
+      const target = await cloudflareTarget(credentials, input.account);
+      return { ...input, account: target.account, accountName: oneLine(target.name, 80) };
+    },
+    async execute({ credentials, authorizeWrite }, input) {
+      const target = await cloudflareTarget(credentials, input.account);
+      await authorizeWrite?.();
+      const sent = record(await granted(target, EMAIL_SENDING_GRANT, (token) =>
+        cloudflare(token, `accounts/${target.account}/email/sending/send`, {
+          method: "POST",
+          json: {
+            from: input.from,
+            to: input.to,
+            ...(input.replyTo ? { reply_to: input.replyTo } : {}),
+            subject: input.subject,
+            text: input.body,
+          },
+        })));
+      const delivered = stringList(sent.delivered);
+      const queued = stringList(sent.queued);
+      const bounced = stringList(sent.permanent_bounces);
+      const suppressed = stringList(sent.suppressed_recipients);
+      if (!delivered.length && !queued.length && (bounced.length || suppressed.length)) {
+        const reasons = [
+          bounced.length ? `permanently bounced (${bounced.join(", ")})` : "",
+          suppressed.length ? `suppressed (${suppressed.join(", ")})` : "",
+        ].filter(Boolean);
+        throw new ProviderRequestError(502, `Cloudflare did not accept email to ${input.to}: ${reasons.join("; ")}`);
+      }
+      const status = delivered.length ? "delivered" : queued.length ? "queued" : "accepted";
+      const messageId = text(sent.message_id);
+      return {
+        summary: `Sent email via Cloudflare (${status}${messageId ? `, message ${messageId}` : ""}) from ${input.from} to ${input.to}.`,
+        url: `https://dash.cloudflare.com/${target.account}/email/sending`,
+      };
     },
   },
 };

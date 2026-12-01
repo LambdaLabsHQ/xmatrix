@@ -2,10 +2,11 @@ import { daemonClientCompatibility as agentInstanceCompatibility } from "../lega
 import { renderAgentTurnMessage } from "../agent-turn-message";
 import { SWITCH_CONTINUATION_FRAME_CAPABILITY } from "../product-agent-model-effort";
 import { plainDeliveryRecord } from "./delivery-record";
-import type {
-  AgentInstanceClientMessage,
-  AgentInstanceConnectMessage,
-  AgentInstanceServerMessage,
+import {
+  AGENT_RUNTIME_LIVE_OUTPUT,
+  type AgentInstanceClientMessage,
+  type AgentInstanceConnectMessage,
+  type AgentInstanceServerMessage,
 } from "@xmatrix/protocol/connections/agent-instance";
 import {
   CLIENT_UPGRADE_REQUIRED_CLOSE_CODE,
@@ -167,6 +168,21 @@ export interface AgentInstanceControlSwitchResult {
 
 export type AgentInstanceControlSwitchOutcome = import("../product-agent-model-effort").ProductAgentControlOutcome;
 
+/** Every frame the Authority port answers: not the handshake, and not what only this cell serves. */
+type AgentInstanceAuthorityMessage = Exclude<AgentInstanceClientMessage,
+  AgentInstanceConnectMessage | Message<"ping"> | Message<"refresh_auth"> | Message<"live_output">>;
+
+/**
+ * Live output of this cell's Instances (live-output-watches.ts). A frame is
+ * handed over as it arrives and never awaited: it reads and writes nothing
+ * durable, and must not hold up the socket's other frames.
+ */
+export interface AgentInstanceLiveOutputHandler {
+  frame(session: Readonly<AgentInstanceRuntimeSession>, message: Message<"live_output">): void;
+  /** How long the Channel is still watched, in milliseconds; zero when it is not. */
+  wantedForMs(channelId: string): number;
+}
+
 export interface AgentInstanceSocketBackend {
   readonly capabilities: ReadonlySet<AgentInstanceAuthorityCapability>;
   /**
@@ -185,7 +201,7 @@ export interface AgentInstanceSocketBackend {
   refresh(token: string, session: Readonly<AgentInstanceRuntimeSession>): Promise<AgentInstanceRunPrincipal>;
   execute(
     session: Readonly<AgentInstanceRuntimeSession>,
-    message: Exclude<AgentInstanceClientMessage, AgentInstanceConnectMessage | Message<"ping"> | Message<"refresh_auth">>,
+    message: AgentInstanceAuthorityMessage,
   ): Promise<AgentInstanceServerMessage | readonly AgentInstanceServerMessage[] | undefined>;
   connected?(
     session: Readonly<AgentInstanceRuntimeSession>,
@@ -248,6 +264,7 @@ export class AgentInstanceRuntimeTransport {
     private readonly allowLegacyProtocol = false,
     /** Whether this cell may hold a socket of the owner an Instance authenticated under. */
     private readonly admit?: RuntimeSocketAdmit,
+    private readonly liveOutput?: AgentInstanceLiveOutputHandler,
   ) {
     this.backend = backend;
     const missing = AGENT_INSTANCE_AUTHORITY_REQUIRED_CAPABILITIES.filter(
@@ -311,6 +328,11 @@ export class AgentInstanceRuntimeTransport {
       reportParameterControl: (ws, message) => this.sockets.ordered.schedule(this.dispatch(ws, message)),
       reportLifecycle: (ws, message) => this.sockets.ordered.schedule(this.dispatch(ws, message)),
       publishEvent: (ws, message) => this.sockets.ordered.schedule(this.dispatch(ws, message)),
+      // Not scheduled: it takes its turn among the socket's frames and holds none of them up.
+      liveOutput: (ws, message) => {
+        const session = this.sockets.get(ws);
+        if (session) this.liveOutput?.frame(session, message);
+      },
       traceHistoryResult: (ws, message) => this.sockets.ordered.schedule(
         Promise.resolve().then(() => this.completeTraceHistory(ws, message)),
       ),
@@ -358,9 +380,11 @@ export class AgentInstanceRuntimeTransport {
   accept(ws: WebSocket): void { this.controller.socket.accept(ws); }
   handleClose(ws: WebSocket, code?: number, reason?: string, wasClean?: boolean): Promise<void> {
     this.failTraceRequestsForSocket(ws);
-    return this.sockets.ordered.run(ws, () => this.controller.socket.handleClose(ws, code, reason, wasClean), false);
+    return this.sockets.ordered.run(ws, "close", () => this.controller.socket.handleClose(ws, code, reason, wasClean), false);
   }
-  handleFrame(ws: WebSocket, frame: string | ArrayBuffer): Promise<void> { return this.sockets.ordered.run(ws, () => this.controller.handleFrame(ws, frame)); }
+  handleFrame(ws: WebSocket, frame: string | ArrayBuffer): Promise<void> {
+    return this.sockets.ordered.run(ws, "frame", () => this.controller.handleFrame(ws, frame));
+  }
   liveSessions(): readonly Readonly<AgentInstanceRuntimeSession>[] {
     return Array.from(this.sockets.entries(), ([, session]) => session);
   }
@@ -373,7 +397,7 @@ export class AgentInstanceRuntimeTransport {
   reprojectMachine(selected: (session: Readonly<AgentInstanceRuntimeSession>) => boolean): void {
     for (const [ws, session] of this.sockets.entries()) {
       if (!selected(session)) continue;
-      void this.sockets.ordered.enqueue(ws, async () => {
+      void this.sockets.ordered.enqueue(ws, "reproject_machine", async () => {
         if (this.sockets.get(ws) !== session) return;
         session.run.presenceSequence = (session.run.presenceSequence ?? 0) + 1;
         await this.backend.reproject?.(session);
@@ -476,6 +500,29 @@ export class AgentInstanceRuntimeTransport {
       }
     }
     return { matched, delivered, interrupted, ...(interruptedInstances.length ? { interruptedInstances } : {}) };
+  }
+
+  /**
+   * The Channel is watched for `forMs` more: tell each Instance of it here
+   * whose runtime reports live output. Returns how many were told.
+   */
+  wantLiveOutput(channelId: string, forMs: number): number {
+    let told = 0;
+    for (const [socket, session] of this.sockets.entries()) {
+      if (session.run.channelId === channelId && this.tellLiveOutputWanted(socket, session, forMs)) told += 1;
+    }
+    return told;
+  }
+
+  private tellLiveOutputWanted(ws: WebSocket, session: Readonly<AgentInstanceRuntimeSession>, forMs: number): boolean {
+    if (forMs <= 0 || !session.clientCapabilities?.includes(AGENT_RUNTIME_LIVE_OUTPUT)) return false;
+    try {
+      this.sockets.send(ws, { type: "live_output_wanted", channelId: session.run.channelId, forMs });
+      return true;
+    } catch {
+      // A socket that is closing reports nothing more; its close settles it.
+      return false;
+    }
   }
 
   /**
@@ -812,6 +859,9 @@ export class AgentInstanceRuntimeTransport {
         await this.bindLiveDelivery(ws, this.sockets.get(ws)!);
         failureStage = "relay.publish_presence";
         await this.onPresenceChange?.({ reason: "connect", session: this.sockets.get(ws)! });
+        // An Instance that joins a Channel someone is already watching reports from its first turn.
+        const joined = this.sockets.get(ws);
+        if (joined && this.liveOutput) this.tellLiveOutputWanted(ws, joined, this.liveOutput.wantedForMs(joined.run.channelId));
         connected = true;
         setupComplete = true;
       }, () => failureStage);
@@ -866,7 +916,7 @@ export class AgentInstanceRuntimeTransport {
 
   private async dispatch(
     ws: WebSocket,
-    message: Exclude<AgentInstanceClientMessage, AgentInstanceConnectMessage | Message<"ping"> | Message<"refresh_auth">>,
+    message: AgentInstanceAuthorityMessage,
   ): Promise<void> {
     const requestId = "requestId" in message ? message.requestId : undefined;
     await this.sockets.authenticatedOperation(ws, requestId, this.authenticationSubject, "Agent session request could not be completed", async (session) => {

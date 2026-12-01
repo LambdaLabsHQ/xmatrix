@@ -2,11 +2,12 @@ import type {
   HumanChannelCatalogChangedMessage,
   HumanClientMessage,
   HumanConnectMessage,
+  HumanInstanceLiveMessage,
   HumanServerMessage,
   HumanTraceAccessServerMessage,
   HumanWorkspaceResourceChangedMessage,
 } from "@xmatrix/protocol/connections/human";
-import { HUMAN_CLIENT_BROWSER_READ, HUMAN_CLIENT_INSTANCE_RECORDS, HUMAN_CLIENT_PRESENCE_COVERAGE, HUMAN_CLIENT_PRESENCE_DIGEST } from "@xmatrix/protocol/connections/human";
+import { HUMAN_CLIENT_BROWSER_READ, HUMAN_CLIENT_INSTANCE_LIVE, HUMAN_CLIENT_INSTANCE_RECORDS, HUMAN_CLIENT_PRESENCE_COVERAGE, HUMAN_CLIENT_PRESENCE_DIGEST } from "@xmatrix/protocol/connections/human";
 import {
   CLIENT_UPGRADE_REQUIRED_CLOSE_CODE,
   HUMAN_AUTH_INVALID_FAILURE_CODE,
@@ -82,6 +83,8 @@ export interface HumanRuntimeSession {
   instanceRecords?: true;
   /** The Chrome extension's side panel: it reads pages for the person's Agents (browser-read.ts). */
   browserRead?: true;
+  /** The client shows what the Agents of the Channel it is showing write, as they write it. */
+  instanceLive?: true;
 }
 
 /**
@@ -127,6 +130,13 @@ export type HumanChannelFocusHandler = (input: {
   send: (message: HumanServerMessage) => void;
 }) => Promise<void>;
 
+/**
+ * A person asks to watch what a Channel's Agents write. Resolves true once the
+ * watch is granted, false when this person may not read the Channel; the
+ * handler decides that against the authority each time it is asked.
+ */
+export type HumanChannelLiveWatchHandler = (input: { userId: string; channelId: string }) => Promise<boolean>;
+
 /** Pure-Authority transport adapter for `/ws/humans`. */
 export class HumanRuntimeTransport {
   readonly controller: HumanConnectionController;
@@ -136,6 +146,7 @@ export class HumanRuntimeTransport {
   private readonly allowLegacyProtocol: boolean;
   private readonly admit?: RuntimeSocketAdmit;
   private readonly onChannelFocus?: HumanChannelFocusHandler;
+  private readonly onChannelLiveWatch?: HumanChannelLiveWatchHandler;
   /** Each socket's latest focus: what a focus started is shown only while it is still the latest. */
   private readonly focuses = new WeakMap<WebSocket, object>();
   private readonly presenceDigests = new HumanPresenceDigests((socket, message) => {
@@ -152,12 +163,14 @@ export class HumanRuntimeTransport {
     /** Whether this cell may hold a socket of the account it authenticated as. */
     admit?: RuntimeSocketAdmit;
     onChannelFocus?: HumanChannelFocusHandler;
+    onChannelLiveWatch?: HumanChannelLiveWatchHandler;
   }) {
     this.backend = backend;
     this.refusedSignInCloseDelayMs = options?.refusedSignInCloseDelayMs ?? REFUSED_SIGN_IN_CLOSE_DELAY_MS;
     this.allowLegacyProtocol = options?.allowLegacyProtocol === true;
     this.admit = options?.admit;
     this.onChannelFocus = options?.onChannelFocus;
+    this.onChannelLiveWatch = options?.onChannelLiveWatch;
     const missing = HUMAN_AUTHORITY_REQUIRED_CAPABILITIES.filter(
       (capability) => !backend.capabilities.has(capability),
     );
@@ -173,6 +186,7 @@ export class HumanRuntimeTransport {
       ...this.sockets.endpointPort(),
       connect: (ws, message) => this.sockets.ordered.schedule(this.connect(ws, message)),
       focusChannel: (ws, message) => this.sockets.ordered.schedule(this.focusChannel(ws, message)),
+      watchChannelLive: (ws, message) => this.sockets.ordered.schedule(this.watchChannelLive(ws, message)),
       ping: (ws, requestId) => this.sockets.send(ws, {
         type: "pong",
         requestId,
@@ -183,8 +197,12 @@ export class HumanRuntimeTransport {
   }
 
   accept(ws: WebSocket): void { this.controller.socket.accept(ws); }
-  handleFrame(ws: WebSocket, frame: string | ArrayBuffer): Promise<void> { return this.sockets.ordered.run(ws, () => this.controller.handleFrame(ws, frame)); }
-  handleClose(ws: WebSocket, code?: number, reason?: string, wasClean?: boolean): Promise<void> { return this.sockets.ordered.run(ws, () => this.controller.socket.handleClose(ws, code, reason, wasClean), false); }
+  handleFrame(ws: WebSocket, frame: string | ArrayBuffer): Promise<void> {
+    return this.sockets.ordered.run(ws, "frame", () => this.controller.handleFrame(ws, frame));
+  }
+  handleClose(ws: WebSocket, code?: number, reason?: string, wasClean?: boolean): Promise<void> {
+    return this.sockets.ordered.run(ws, "close", () => this.controller.socket.handleClose(ws, code, reason, wasClean), false);
+  }
   session(ws: WebSocket): Readonly<HumanRuntimeSession> | undefined { return this.sockets.get(ws); }
   liveSessions(): readonly LiveHumanSessionSnapshot[] {
     return liveHumanSessionSnapshots(Array.from(this.sockets.entries(), ([, session]) => session));
@@ -297,6 +315,28 @@ export class HumanRuntimeTransport {
   }
 
   /**
+   * Live output of Instances, for one person holding a current watch. A frame
+   * goes only to a socket that reads it and shows the frame's Channel now:
+   * the watch says who may see it, the socket's focus says where it is shown.
+   */
+  deliverInstanceLive(userId: string, frames: readonly HumanInstanceLiveMessage[]): number {
+    let delivered = 0;
+    for (const [socket, session] of this.sockets.entries()) {
+      if (session.user.id !== userId || !session.instanceLive || session.focusedChannelId === null) continue;
+      for (const frame of frames) {
+        if (frame.channelId !== session.focusedChannelId) continue;
+        try {
+          this.sockets.send(socket, frame);
+          delivered += 1;
+        } catch {
+          // A closing socket misses what was being written; nothing is owed to it.
+        }
+      }
+    }
+    return delivered;
+  }
+
+  /**
    * CORE_ACTIVE live fanout for committed channel messages. Recipients are the
    * exact user ids Authority authorized for the channel (Room sendToChannelUserSubscribers).
    */
@@ -352,6 +392,7 @@ export class HumanRuntimeTransport {
         device.capabilities.includes(HUMAN_CLIENT_PRESENCE_COVERAGE);
       const instanceRecords = Array.isArray(device.capabilities) && device.capabilities.includes(HUMAN_CLIENT_INSTANCE_RECORDS);
       const browserRead = Array.isArray(device.capabilities) && device.capabilities.includes(HUMAN_CLIENT_BROWSER_READ);
+      const instanceLive = Array.isArray(device.capabilities) && device.capabilities.includes(HUMAN_CLIENT_INSTANCE_LIVE);
       const session: HumanRuntimeSession = {
         user: authentication.user,
         connectedAt: now,
@@ -366,6 +407,7 @@ export class HumanRuntimeTransport {
         ...(presenceCoverage ? { presenceCoverage: true as const } : {}),
         ...(instanceRecords ? { instanceRecords: true as const } : {}),
         ...(browserRead ? { browserRead: true as const } : {}),
+        ...(instanceLive ? { instanceLive: true as const } : {}),
       };
       this.sockets.establish(ws, session, authentication.connected);
       // Pure-Authority does not host live agent_list inventory (that is REST/profile
@@ -436,6 +478,27 @@ export class HumanRuntimeTransport {
       if (nextFocusedChannelId !== null) this.showChannelAgents(ws, focus, session.user.id, nextFocusedChannelId);
     } catch (error) {
       this.sockets.sendFailure(ws, message.requestId, error, "Could not open this Channel");
+    }
+  }
+
+  /**
+   * Grants or renews this person's watch of a Channel's live output. Nothing
+   * is answered when it is granted: the frames are the answer. A person who
+   * may not read the Channel is told what an unknown Channel is told.
+   */
+  private async watchChannelLive(ws: WebSocket, message: Message<"user_watch_channel_live">): Promise<void> {
+    const session = this.sockets.get(ws);
+    if (!session) return this.sockets.sendUnauthenticated(ws, message.requestId, "Human");
+    const refuse = (text: string) => { this.sockets.sendOutput(ws, { type: "error", requestId: message.requestId, message: text }); };
+    const channelId = typeof message.channelId === "string" ? message.channelId.trim() : "";
+    if (!channelId || channelId.length > 180) return refuse("channelId must be a non-empty string");
+    // A watch costs a read and a request to each cell holding the Channel's
+    // Agents; a socket that could not show the frames is not granted one.
+    if (!session.instanceLive || !this.onChannelLiveWatch) return refuse("Live output is not available on this connection");
+    try {
+      if (!(await this.onChannelLiveWatch({ userId: session.user.id, channelId }))) refuse("Channel not found");
+    } catch (error) {
+      this.sockets.sendFailure(ws, message.requestId, error, "Could not watch this Channel");
     }
   }
 

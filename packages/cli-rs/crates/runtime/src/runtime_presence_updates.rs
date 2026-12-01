@@ -83,6 +83,11 @@ pub(crate) async fn send_llm_trace_with_source(
     if !crate::runtime_page_output::observe(relay, channel_id, phase, &payload) {
         crate::runtime_page_stream_write::observe(relay, channel_id, phase, &payload);
     }
+    // What the turn is doing goes to whoever watches the Channel, and a reply
+    // the text marks becomes a message; neither is part of the trace below.
+    let turn_ended = crate::runtime_live_output::observe_trace(
+        relay, agent, channel_id, phase, source, &payload,
+    );
     let trace_payload = protocol::LlmTracePayload {
         schema_version: 1,
         phase: phase.to_string(),
@@ -109,5 +114,9 @@ pub(crate) async fn send_llm_trace_with_source(
         timestamp: None,
     }) {
         eprintln!("{} failed to publish LLM trace: {err}", "⚠".yellow().bold());
+    }
+    if turn_ended {
+        // What follows a turn's end finds the replies it marked in the Channel.
+        crate::runtime_marked_reply::settle().await;
     }
 }

@@ -9,6 +9,7 @@ import {
 const HUMAN_MESSAGE_TYPES = new Set([
   "human_connect",
   "user_focus_channel",
+  "user_watch_channel_live",
   "ping",
 ]);
 
@@ -19,6 +20,10 @@ export interface HumanConnectionPort extends SocketEndpointPort {
   focusChannel(
     ws: WebSocket,
     message: Extract<HumanClientMessage, { type: "user_focus_channel" }>
+  ): void;
+  watchChannelLive(
+    ws: WebSocket,
+    message: Extract<HumanClientMessage, { type: "user_watch_channel_live" }>
   ): void;
   ping(ws: WebSocket, requestId: string | undefined): void;
 }
@@ -40,6 +45,9 @@ export class HumanConnectionController {
         return;
       case "user_focus_channel":
         this.port.focusChannel(ws, message);
+        return;
+      case "user_watch_channel_live":
+        this.port.watchChannelLive(ws, message);
         return;
       case "ping":
         this.port.ping(ws, message.requestId);

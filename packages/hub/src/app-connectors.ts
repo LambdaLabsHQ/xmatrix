@@ -999,6 +999,11 @@ export async function readGitHubWorkflowRun(
   const run = githubObject(await fetchGitHubJson(env,
     `/repos/${encodeURIComponent(repository.owner)}/${encodeURIComponent(repository.repo)}/actions/runs/${runId}`,
     auth.token));
+  return workflowRunState(run);
+}
+
+/** How GitHub describes a run, as a followed run's verdict names it. */
+function workflowRunState(run: Record<string, unknown>): GitHubWorkflowRunState {
   return {
     status: githubString(run.status) ?? "",
     conclusion: githubString(run.conclusion) ?? "",
@@ -1006,6 +1011,31 @@ export async function readGitHubWorkflowRun(
     runNumber: Number(run.run_number) || 0,
     url: githubString(run.html_url) ?? "",
   };
+}
+
+/** A run of one workflow on one branch, as the runs after a cancelled one are read. */
+export interface GitHubWorkflowRunListed extends GitHubWorkflowRunState {
+  id: number;
+}
+
+/**
+ * The runs of a workflow on a branch, newest first: where the run that took a cancelled one's place is
+ * found (github-workflow-run-subscription.ts).
+ */
+export async function listGitHubWorkflowRuns(
+  env: AppConnectorEnv,
+  connection: AppConnectorConnectionView,
+  repository: { owner: string; repo: string },
+  workflow: { workflowId: number; branch: string }
+): Promise<GitHubWorkflowRunListed[]> {
+  const auth = await githubInstallationAuthWithCapability(env, connection, "github.actions.read", repository);
+  const listed = githubObject(await fetchGitHubJson(env,
+    `/repos/${encodeURIComponent(repository.owner)}/${encodeURIComponent(repository.repo)}/actions/workflows/${
+      workflow.workflowId}/runs?branch=${encodeURIComponent(workflow.branch)}&per_page=30`,
+    auth.token));
+  const runs = Array.isArray(listed.workflow_runs) ? listed.workflow_runs : [];
+  return runs.map((value) => githubObject(value)).map((run) => ({ id: Number(run.id) || 0, ...workflowRunState(run) }))
+    .filter((run) => Number.isSafeInteger(run.id) && run.id > 0);
 }
 
 export async function readGitHubPullRequestOpen(

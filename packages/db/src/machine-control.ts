@@ -303,13 +303,22 @@ function replayDigestInput(action: string, input: Record<string, unknown>): Reco
   return canonical;
 }
 
-function parseInlineClaim(input: Record<string, unknown>): { connectionEpoch: number; leaseMs: number } | undefined {
-  if (input.inlineClaim === undefined) return undefined;
+function parseInlineClaim(input: Record<string, unknown>): { connectionEpoch?: number; leaseMs?: number } | undefined {
+  if (input.inlineClaim === undefined || input.inlineClaim === false) return undefined;
+  if (input.inlineClaim === true) return {};
   const claim = record(input.inlineClaim, "inlineClaim");
   return {
-    connectionEpoch: integer(claim.connectionEpoch, "inlineClaim.connectionEpoch", 1),
-    leaseMs: Math.min(integer(claim.leaseMs ?? 30_000, "inlineClaim.leaseMs", 1), 60_000),
+    ...(claim.connectionEpoch !== undefined
+      ? { connectionEpoch: integer(claim.connectionEpoch, "inlineClaim.connectionEpoch", 1) } : {}),
+    ...(claim.leaseMs !== undefined
+      ? { leaseMs: Math.min(integer(claim.leaseMs, "inlineClaim.leaseMs", 1), 60_000) } : {}),
   };
+}
+
+function defaultInlineLeaseMs(capabilities: unknown): number {
+  const list = Array.isArray(capabilities) ? capabilities : [];
+  if (list.includes("machine_spawn_inline_auth_v1")) return 60_000;
+  return list.includes("machine_command_admission_ack_v1") ? 10_000 : 30_000;
 }
 
 async function storeReplay(tx: DatabaseTransaction, input: { ownerUserId: string; commandId: string;
@@ -664,11 +673,23 @@ export class PostgresMachineControlRepository {
       if (action === "renew") return this.renew(tx, input, current!, connectionEpoch!, at);
       const issued = action === "issue"
         ? await this.issue(tx, input, ownerUserId, machineId, hostId, payload, at) : undefined;
-      const inlineLease = action === "issue_batch" && inlineClaim && current &&
-          String(current.status) === "online" &&
-          Number(current.connection_epoch) === inlineClaim.connectionEpoch &&
-          await this.activationMayClaim(tx, daemonId, inlineClaim.connectionEpoch)
-        ? inlineClaim : undefined;
+      const requestedInlineLease = action === "issue_batch" && inlineClaim && current &&
+          String(current.status) === "online"
+        ? (() => {
+          const currentEpoch = Number(current.connection_epoch);
+          const targetEpoch = inlineClaim.connectionEpoch ?? currentEpoch;
+          if (!Number.isSafeInteger(targetEpoch) || targetEpoch < 1 || targetEpoch !== currentEpoch) {
+            return undefined;
+          }
+          return {
+            connectionEpoch: targetEpoch,
+            leaseMs: inlineClaim.leaseMs ?? defaultInlineLeaseMs(current.capabilities_json),
+          };
+        })()
+        : undefined;
+      const inlineLease = requestedInlineLease &&
+          await this.activationMayClaim(tx, daemonId, requestedInlineLease.connectionEpoch)
+        ? requestedInlineLease : undefined;
       const batchUnansweredRunChannelIds = inlineLease && current
         ? await this.failUnansweredCommands(tx, current, inlineLease.connectionEpoch)
         : [];

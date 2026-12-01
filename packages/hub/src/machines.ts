@@ -13,12 +13,13 @@ import {
 } from "./postgres-authority-http";
 import { relayRuntimeCellsForOwners } from "./relay-authority-locator";
 import {
-  issueBatchThroughMachineDaemonRuntime,
+  deliverPreparedMachineDaemonCommands,
   machineDaemonWakeFanOut,
   wakeCommittedPostgresMachineDaemonIssue,
   type MachineDaemonWakeResult,
 } from "./relay-authority-machine-daemon-wake";
 import { machineDaemonReachable } from "./runtime-transport/machine-daemon-deliverable";
+import type { MachineDaemonAuthorityPrincipal } from "./runtime-transport/machine-daemon-port";
 import { wakeRegistrationChannels } from "./registration-authority-wake";
 import { wakeAgentLaunchChannel } from "./agent-launch-coordinator-wake";
 
@@ -189,57 +190,190 @@ async function projectFailedDeliver(
   return value;
 }
 
+async function releaseUnsentInlineCommands(
+  repository: PostgresMachineControlRepository,
+  route: { ownerUserId: string; ownerEmail: string; machineId: string; hostId: string; daemonId: string; connectionEpoch: number },
+  commands: readonly { requestId?: string; relayLease?: unknown }[],
+): Promise<void> {
+  await Promise.all(commands.map(async (command) => {
+    if (!command.requestId || !command.relayLease) return;
+    try {
+      await repository.command({
+        commandId: `machine-release:${command.requestId}:${crypto.randomUUID()}`.slice(0, 200),
+        action: "retry",
+        ownerUserId: route.ownerUserId,
+        ownerEmail: route.ownerEmail,
+        machineId: route.machineId,
+        hostId: route.hostId,
+        daemonId: route.daemonId,
+        connectionEpoch: route.connectionEpoch,
+        controlId: command.requestId,
+        payload: {},
+        relayLease: command.relayLease,
+        backoffMs: 0,
+        principal: {
+          kind: "machine",
+          id: `machine-daemon:${route.ownerUserId}:${route.machineId}:${route.hostId}`,
+          ownerUserId: route.ownerUserId,
+          machineId: route.machineId,
+          hostId: route.hostId,
+        },
+      });
+    } catch {
+      // A newer epoch or completed command fences stale releases cleanly.
+    }
+  }));
+}
+
+export type MachineInlineCommandPreparer = (input: {
+  principal: MachineDaemonAuthorityPrincipal;
+  capabilities: readonly string[];
+  daemonId?: string;
+  connectionEpoch: number;
+  rawCommands: readonly unknown[];
+}) => Promise<readonly { requestId?: string; relayLease?: unknown }[]>;
+
+type EnvInlineCommandPreparer = (
+  env: MachineCommandEnv,
+  input: Parameters<MachineInlineCommandPreparer>[0],
+) => ReturnType<MachineInlineCommandPreparer>;
+
+let defaultInlineCommandPreparer: EnvInlineCommandPreparer | undefined;
+
+/** Registered once by the Hub entrypoint so Worker `issue_batch` enriches inline without a static module cycle. */
+export function registerDefaultInlineCommandPreparer(preparer: EnvInlineCommandPreparer): void {
+  defaultInlineCommandPreparer = preparer;
+}
+
 export async function machineDaemonCommand(
   env: MachineCommandEnv,
   input: Record<string, unknown>,
-  dependencies: { database?: AuthorityDatabase; wake?: MachineIssueWake } = {},
+  dependencies: {
+    database?: AuthorityDatabase;
+    wake?: MachineIssueWake;
+    prepareInlineCommands?: MachineInlineCommandPreparer;
+  } = {},
 ): Promise<Record<string, unknown>> {
   const repository = machineRepository(env, dependencies.database);
   const ownerUserId = commandText(input.ownerUserId, "ownerUserId", 200);
   const machineId = commandText(input.machineId, "machineId", 160);
   const observation = input.hostname ?? input.hostId;
   const hostId = observation === undefined || observation === "" ? "" : commandText(observation, "hostname", 160);
-  if (input.action === "issue_batch" && input.skipWake !== true &&
-      !dependencies.database && !dependencies.wake && env.RELAY_RUNTIME) {
-    const cells = relayRuntimeCellsForOwners({
-      RELAY_RUNTIME: env.RELAY_RUNTIME,
-      XMATRIX_RUNTIME_LOCATION_HINT: env.XMATRIX_RUNTIME_LOCATION_HINT,
-    }, [ownerUserId]);
-    if (cells.length === 1) {
-      const direct = await issueBatchThroughMachineDaemonRuntime(
-        cells[0]!,
-        { ownerUserId, machineId, hostId },
-        input,
-      );
-      if (direct) {
-        const value: Record<string, unknown> = {
-          ...direct.value,
-          delivered: direct.wake.delivered,
-          owners: direct.wake.owners,
-          deliverable: direct.wake.deliverable,
-        };
-        if (direct.wake.unavailable || machineDaemonReachable(direct.wake)) return value;
-        const daemonRecord = direct.value.daemon && typeof direct.value.daemon === "object" &&
-            !Array.isArray(direct.value.daemon)
-          ? direct.value.daemon as Record<string, unknown>
-          : undefined;
-        const directDaemonId = typeof daemonRecord?.id === "string" && daemonRecord.id.trim()
-          ? daemonRecord.id.trim()
-          : stableMachineDaemonId(ownerUserId, machineId, hostId);
-        return projectFailedDeliver(repository, input, directDaemonId, value);
-      }
-    }
-  }
   const current = !hostId && !input.daemonId
     ? await repository.getDaemon({ requestId: crypto.randomUUID(), ownerUserId, machineId, hostId: "" }) : null;
   const daemonId = typeof input.daemonId === "string" && input.daemonId.trim()
     ? input.daemonId.trim() : current?.daemon?.id ?? stableMachineDaemonId(ownerUserId, machineId, hostId);
-  let value = await repository.command({ ...input, requireMachineName: env.MACHINE_NAME_REQUIRED === "true",
-    daemonId });
+  const prepareInlineCommands = dependencies.prepareInlineCommands ??
+    (defaultInlineCommandPreparer ? (args) => defaultInlineCommandPreparer!(env, args) : undefined);
+  const useInlineWorkerDeliver = input.action === "issue_batch" && input.skipWake !== true &&
+    !dependencies.database && !dependencies.wake && Boolean(env.RELAY_RUNTIME) &&
+    typeof prepareInlineCommands === "function";
+  let value = await repository.command({
+    ...input,
+    ...(useInlineWorkerDeliver ? { inlineClaim: true } : {}),
+    requireMachineName: env.MACHINE_NAME_REQUIRED === "true",
+    daemonId,
+  });
+  const rawClaimed = Array.isArray(value.claimedCommands) ? value.claimedCommands : [];
+  if (value.claimedCommands !== undefined) {
+    value = { ...value };
+    delete value.claimedCommands;
+  }
   if (input.action === "claim" || input.action === "issue_batch") {
     await wakeUnansweredRunChannels(env, value.unansweredRunChannelIds);
   }
+  if (value.unansweredRunChannelIds !== undefined && input.action === "issue_batch") {
+    value = { ...value };
+    delete value.unansweredRunChannelIds;
+  }
   if (input.action !== "issue" && input.action !== "issue_batch") return value;
+  if (useInlineWorkerDeliver && rawClaimed.length > 0 && env.RELAY_RUNTIME && prepareInlineCommands) {
+    const daemonRecord = value.daemon && typeof value.daemon === "object" && !Array.isArray(value.daemon)
+      ? value.daemon as Record<string, unknown> : undefined;
+    const connectionEpoch = Number(value.connectionEpoch);
+    const resolvedHostId = typeof daemonRecord?.hostId === "string" ? daemonRecord.hostId : hostId;
+    const resolvedOwnerEmail = typeof daemonRecord?.email === "string"
+      ? daemonRecord.email
+      : typeof input.ownerEmail === "string" ? input.ownerEmail : `${ownerUserId}@unknown.invalid`;
+    const capabilities = Array.isArray(daemonRecord?.capabilities)
+      ? daemonRecord.capabilities.filter((item): item is string => typeof item === "string")
+      : [];
+    const prepared = Number.isSafeInteger(connectionEpoch) && connectionEpoch >= 1
+      ? await prepareInlineCommands({
+        principal: {
+          ownerUserId,
+          ownerEmail: resolvedOwnerEmail,
+          machineId,
+          hostId: resolvedHostId,
+        },
+        capabilities,
+        daemonId: typeof daemonRecord?.id === "string" ? daemonRecord.id : daemonId,
+        connectionEpoch,
+        rawCommands: rawClaimed,
+      }).catch(() => undefined)
+      : undefined;
+    if (prepared && prepared.length > 0) {
+      const cells = relayRuntimeCellsForOwners({
+        RELAY_RUNTIME: env.RELAY_RUNTIME,
+        XMATRIX_RUNTIME_LOCATION_HINT: env.XMATRIX_RUNTIME_LOCATION_HINT,
+      }, [ownerUserId]);
+      const deliveredResult = cells.length === 1
+        ? await deliverPreparedMachineDaemonCommands(
+          cells[0]!,
+          { ownerUserId, machineId, hostId: resolvedHostId },
+          { connectionEpoch, commands: prepared },
+        )
+        : undefined;
+      if (deliveredResult) {
+        const unsent = prepared.slice(deliveredResult.delivered);
+        if (unsent.length > 0) {
+          await releaseUnsentInlineCommands(repository, {
+            ownerUserId, ownerEmail: resolvedOwnerEmail, machineId, hostId: resolvedHostId, daemonId, connectionEpoch,
+          }, unsent);
+        }
+        if (deliveredResult.epochMismatch) {
+          // Daemon already moved to a newer epoch; let standard wake claim the released rows immediately.
+        } else {
+          const issuedCount = Array.isArray(value.commands) ? value.commands.length : rawClaimed.length;
+          if (deliveredResult.delivered === prepared.length && rawClaimed.length < issuedCount) {
+            const wake = runtimeIssueWake(env);
+            const extra = wake ? await wake(input, value) : undefined;
+            const totalDelivered = deliveredResult.delivered + (extra?.delivered ?? 0);
+            return {
+              ...value,
+              delivered: totalDelivered,
+              owners: Math.max(deliveredResult.owners, extra?.owners ?? 0),
+              deliverable: totalDelivered > 0,
+            };
+          }
+          value = {
+            ...value,
+            delivered: deliveredResult.delivered,
+            owners: deliveredResult.owners,
+            deliverable: deliveredResult.deliverable,
+          };
+          if (deliveredResult.unavailable || machineDaemonReachable(deliveredResult)) return value;
+          return projectFailedDeliver(repository, input, daemonId, value);
+        }
+      } else {
+        await releaseUnsentInlineCommands(repository, {
+          ownerUserId, ownerEmail: resolvedOwnerEmail, machineId, hostId: resolvedHostId, daemonId, connectionEpoch,
+        }, prepared);
+      }
+    } else if (Number.isSafeInteger(connectionEpoch) && connectionEpoch >= 1) {
+      const rawLeases = rawClaimed.flatMap((item) => {
+        if (!item || typeof item !== "object" || Array.isArray(item)) return [];
+        const record = item as Record<string, unknown>;
+        const requestId = typeof record.controlId === "string" ? record.controlId : undefined;
+        const payload = record.payload && typeof record.payload === "object" && !Array.isArray(record.payload)
+          ? record.payload as Record<string, unknown> : undefined;
+        return requestId && payload?.relayLease ? [{ requestId, relayLease: payload.relayLease }] : [];
+      });
+      await releaseUnsentInlineCommands(repository, {
+        ownerUserId, ownerEmail: resolvedOwnerEmail, machineId, hostId: resolvedHostId, daemonId, connectionEpoch,
+      }, rawLeases);
+    }
+  }
   const wake = dependencies.wake ?? runtimeIssueWake(env);
   const woken = wake ? await wake(input, value) : undefined;
   if (!woken) return value;

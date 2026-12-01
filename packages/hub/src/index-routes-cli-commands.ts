@@ -5,6 +5,7 @@ import { CliRouteError, commandsListing, runCliCommand, type CliCommand } from "
 import { BROWSE_COMMAND, CONNECTOR_CALL_COMMAND } from "./cli-commands-call";
 import { NORN_REQUEST_COMMANDS } from "./cli-commands-requests";
 import { SETTINGS_COMMANDS, SETTINGS_GROUP } from "./cli-commands-settings";
+import { SUPPORT_COMMANDS, SUPPORT_GROUP } from "./cli-commands-support";
 
 const COMMANDS: CliCommand[] = [
   {
@@ -15,8 +16,9 @@ const COMMANDS: CliCommand[] = [
   BROWSE_COMMAND,
   ...NORN_REQUEST_COMMANDS,
   ...SETTINGS_COMMANDS,
+  ...SUPPORT_COMMANDS,
 ];
-const GROUPS: Record<string, string> = { ...SETTINGS_GROUP };
+const GROUPS: Record<string, string> = { ...SETTINGS_GROUP, ...SUPPORT_GROUP };
 
 const MAX_ARGV = 64;
 const MAX_WORD = 16 * 1024;

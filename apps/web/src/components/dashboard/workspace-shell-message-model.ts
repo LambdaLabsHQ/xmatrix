@@ -292,6 +292,12 @@ export type TimelineItem = {
    * the header shows only those, old → new (conversation-activity-rows.ts).
    */
   retagged?: { keys: string[]; previous: TimelineItem };
+  /**
+   * A reply its Agent is still writing (instance-live-state.ts). The row is
+   * the coming message's own row, by its id; its words are read live and it
+   * cannot be answered, reacted to or copied until the message stands there.
+   */
+  writing?: true;
   /** Client-only outbound status while the POST is in flight or failed. */
   sendStatus?: "pending" | "unconfirmed" | "failed";
   sendError?: string;

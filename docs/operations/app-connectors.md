@@ -89,7 +89,7 @@ scopes include every scope in the manifest, `d1.read` and `registrar-domains.adm
 among them; Cloudflare offers no `workers-scripts.read` OAuth scope, so the
 manifest asks for `workers-scripts.edit`, which also reads Workers) or with an account API token that has Notifications Edit, Workers
 Observability Write, Workers Scripts Read and Edit, D1 Read, Zone Read and
-Write, DNS Read and Write, and Registrar Domains Read and Admin.
+Write, DNS Read and Write, Registrar Domains Read and Admin, and Email Sending Edit.
 
 One connection holds any number of Cloudflare logins, bounded only by the
 256 KiB the platform stores for its `logins` credential. Every Connect adds a login
@@ -154,7 +154,11 @@ are reads. Creating a zone, adding a DNS record, registering a domain and
 attaching a hostname to a Worker are writes, so the Channel's approval policy
 applies. Adding DNS does not replace a different value already at that name.
 Registering charges the account's default payment method and turns auto-renew
-on; a premium name is refused. A login connected before these scopes existed
+on; a premium name is refused. `send_email` sends a plain-text email through
+Cloudflare Email Sending (`email-sending.write`) from an onboarded domain on the
+named (or default) account; under `ask` mode, the approval card freezes and
+shows the Cloudflare account, sender, recipient, optional `reply_to`, subject
+and body. A login connected before these scopes existed
 is told to reconnect. The Cloudflare OAuth client must allow the new scopes
 before that reconnect succeeds. D1 is unchanged and stays read-only.
 
@@ -266,7 +270,7 @@ section, and none is ever shown again.
 | Bitbucket Cloud | `read_pull_request:<workspace/repo!5>` (read), `comment:<workspace/repo!5> <text>` |
 | Jira | `read_issue:<ENG-9>` (read), `comment:<ENG-9>`, `transition:<ENG-9> <status>` |
 | Vercel | `redeploy:<deployment id>` |
-| Cloudflare | `list_accounts:*`, `query_logs:[<account id>/]<worker> [minutes] [error\|warn\|log]`, `list_deployments:[<account id>/]<worker>`, `list_databases:<account id>\|*`, `query_database:[<account id>/]<database> <SELECT …>`, `list_zones:<account id>\|*`, `list_dns:[<account id>/]<zone>`, `list_domains:<account id>\|*`, `check_domain:[<account id>/]<domain>`, `list_workers:<account id>\|*`, `list_worker_secrets:[<account id>/]<worker>` (reads), `rollback:[<account id>/]<worker> [version id] [reason]`, `create_zone:[<account id>/]<domain>`, `put_dns:[<account id>/]<zone> <TYPE> <name> <content> [proxied]`, `register_domain:[<account id>/]<domain>`, `put_worker_secret:[<account id>/]<worker> <NAME> <value>`, `attach_domain:[<account id>/]<hostname> <worker>` |
+| Cloudflare | `list_accounts:*`, `query_logs:[<account id>/]<worker> [minutes] [error\|warn\|log]`, `list_deployments:[<account id>/]<worker>`, `list_databases:<account id>\|*`, `query_database:[<account id>/]<database> <SELECT …>`, `list_zones:<account id>\|*`, `list_dns:[<account id>/]<zone>`, `list_domains:<account id>\|*`, `check_domain:[<account id>/]<domain>`, `list_workers:<account id>\|*`, `list_worker_secrets:[<account id>/]<worker>` (reads), `rollback:[<account id>/]<worker> [version id] [reason]`, `create_zone:[<account id>/]<domain>`, `put_dns:[<account id>/]<zone> <TYPE> <name> <content> [proxied]`, `register_domain:[<account id>/]<domain>`, `put_worker_secret:[<account id>/]<worker> <NAME> <value>`, `attach_domain:[<account id>/]<hostname> <worker>`, `send_email:[<account id>/]<to address> from:<sender address> [reply_to:<address>] <subject>\n<body>` |
 | App Store Connect | `api_operations:* [resource]`, `api_schema:<operation/schema> [field path]`, `api_read:<operation> {json}`, `api_plan:<operation> {json}` (reads), `api_write:<operation> {json}` (write); `list_apps:*`, `status:<bundle id>`, `builds:<bundle id> [version]`, `read_version:<bundle id> <version>`, `reviews:<bundle id> [unanswered]`, `sales:<bundle id>\|* [vendor=<vendor number>, kept after the first time] [by=day\|month] [days=…] [months=…]`, `read_app:<bundle id>`, `review_messages:<bundle id>`, `web_session:*` (reads), `create_version:<bundle id> <version> [release=after_approval\|manual]`, `set_metadata:<bundle id> <version> {json}`, `set_build:<bundle id> <version> <build number>`, `submit:<bundle id> <version>`, `cancel_submission:<bundle id> [platform]`, `subscriptions:<bundle id>`, `in_app_purchases:<bundle id>` (read), `submit_subscriptions:<bundle id> [product id …]`, `submit_in_app_purchases:<bundle id> [<product id> …]`, `release:<bundle id> <version> [phased]`, `pause_phased_release:<bundle id> <version>`, `resume_phased_release:<bundle id> <version>`, `complete_phased_release:<bundle id> <version>`, `reply_review:<review id> <text>`, `set_app_info:<bundle id> {json}`, `set_age_rating:<bundle id> {json}`, `set_price:<bundle id> free\|<amount> [territory]`, `set_availability:<bundle id> all\|<codes> [new=on\|off]`, `set_review_contact:<bundle id> <version> {json}`, `upload_build:<bundle id> <version> <build number> <file> <bytes>`, `upload_screenshot:<bundle id> <file> <bytes>`, `commit_upload:<id> build\|image`, `delete_upload:<id> build\|image`, `set_screenshots:<bundle id> <version> {json}`, `declare_encryption:<bundle id> <version> <build number> exempt\|non_exempt`; more reads: `read_upload:<id> build\|image [from]`, `build_uploads:<bundle id> [build number]`, `screenshot_specs:* [store]`, `screenshots:<bundle id> <version> [locale]`. Signing: `signing:<bundle id>`, `read_certificate:<id>`, `read_profile:<id>` (reads), `register_bundle_id:<bundle id> <name> [platform=…]`, `enable_capability:<bundle id> <CAPABILITY>`, `create_certificate:<type> <signing request>`, `create_profile:<bundle id> <certificate id> [store=…]`. TestFlight: `testflight:<bundle id>`, `feedback:<bundle id> [crashes]`, `crash_log:<feedback id>` (reads), `add_to_group:<bundle id> <version> <build number> <group>`, `submit_beta_review:<bundle id> <version> <build number>`, `set_test_notes:<bundle id> <version> <build number> <locale> <notes>` |
 | Feishu | `send:<chat id>` |
 | Telegram | `send:<chat id>` |

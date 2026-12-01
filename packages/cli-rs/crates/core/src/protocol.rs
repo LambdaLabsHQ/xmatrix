@@ -1218,6 +1218,49 @@ pub(crate) struct AgentInstanceConnectMessage {
     pub join_channel: Option<AgentInstanceInlineJoinChannel>,
 }
 
+/// The runtime capability that says it reports what its Instance writes as it
+/// writes; only then does the Hub send `live_output_wanted`
+/// (`AGENT_RUNTIME_LIVE_OUTPUT` in protocol/connections/agent-instance.ts).
+pub const AGENT_RUNTIME_LIVE_OUTPUT: &str = "live_output_v1";
+/// A frame appends at most this many characters; longer text is split.
+pub const LIVE_OUTPUT_APPEND_MAX_CHARS: usize = 4_000;
+
+/// What an Instance is doing at this moment of its turn.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum LiveOutputState {
+    Thinking,
+    Writing,
+    Tool,
+    Idle,
+}
+
+/// What one Instance is writing now. Never stored and never a trace: it
+/// reaches only the people watching the Channel. The connection numbers each
+/// frame it writes (`seq`), so that is not part of what a runtime fills in.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct LiveOutputFrame {
+    pub channel_id: String,
+    /// One run of text; a new id starts a new text.
+    pub segment_id: String,
+    pub state: LiveOutputState,
+    /// Text added to the segment since the previous frame.
+    #[serde(skip_serializing_if = "Option::is_none", default)]
+    pub append: Option<String>,
+    /// With `tool`: the tool's name only, never its input or output.
+    #[serde(skip_serializing_if = "Option::is_none", default)]
+    pub tool_name: Option<String>,
+    /// The segment is a reply that becomes a Channel message with this id.
+    #[serde(skip_serializing_if = "Option::is_none", default)]
+    pub reply_message_id: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none", default)]
+    pub reply_to_message_id: Option<String>,
+    /// The reply was given up and no message will come.
+    #[serde(skip_serializing_if = "Option::is_none", default)]
+    pub reply_abandoned: Option<bool>,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(
     tag = "type",
@@ -1487,6 +1530,12 @@ pub enum AgentInstanceClientMessage {
         #[serde(default)]
         next_cursor: Option<String>,
     },
+    LiveOutput {
+        /// Increases by one per frame written on a connection.
+        seq: u64,
+        #[serde(flatten)]
+        frame: LiveOutputFrame,
+    },
 }
 
 /// Usage wire types are owned by the independently publishable
@@ -1601,6 +1650,12 @@ pub enum AgentInstanceServerMessage {
     ShutdownRequested {
         #[serde(skip_serializing_if = "Option::is_none", default)]
         reason: Option<String>,
+    },
+    /// Someone watches this Channel for the next `for_ms` milliseconds,
+    /// counted from when this frame arrives.
+    LiveOutputWanted {
+        channel_id: String,
+        for_ms: u64,
     },
     TraceHistoryRequested {
         #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -2656,6 +2711,39 @@ mod tests {
         }))))
         .unwrap();
         assert_eq!(value["goal"]["objective"], "ship it");
+    }
+
+    #[test]
+    fn live_output_frames_match_the_shared_wire_shape() {
+        let frame = AgentInstanceClientMessage::LiveOutput {
+            seq: 7,
+            frame: LiveOutputFrame {
+                channel_id: "channel:1".into(),
+                segment_id: "segment-1".into(),
+                state: LiveOutputState::Tool,
+                append: None,
+                tool_name: Some("Bash".into()),
+                reply_message_id: None,
+                reply_to_message_id: None,
+                reply_abandoned: None,
+            },
+        };
+        assert_eq!(
+            serde_json::to_value(frame).unwrap(),
+            serde_json::json!({
+                "type": "live_output", "seq": 7, "channelId": "channel:1",
+                "segmentId": "segment-1", "state": "tool", "toolName": "Bash",
+            })
+        );
+        let wanted: AgentInstanceServerMessage = serde_json::from_str(
+            r#"{"type":"live_output_wanted","channelId":"channel:1","forMs":60000}"#,
+        )
+        .unwrap();
+        assert!(matches!(
+            wanted,
+            AgentInstanceServerMessage::LiveOutputWanted { channel_id, for_ms }
+                if channel_id == "channel:1" && for_ms == 60_000
+        ));
     }
 
     #[test]

@@ -3,6 +3,7 @@ import { test } from "node:test";
 
 import {
   githubWorkflowRunSourceRef,
+  githubWorkflowRunSuccessor,
   parseGitHubWorkflowRunUrl,
   subscribeRunToWorkflowRun,
   WorkflowRunUrlInvalid,
@@ -31,6 +32,7 @@ function harness(routes) {
     checkVerdict: async () => assert.fail("a workflow run reads no check verdict"),
     wake: async (_env, input) => void h.woken.push(input),
     command: async (_env, kind, input) => void h.commands.push({ kind, input }),
+    successor: async () => assert.fail("only a cancelled run looks for the run that replaced it"),
   };
   return h;
 }
@@ -67,6 +69,57 @@ test("a followed run says nothing until it completes, then its verdict once, and
     [["remove-relation", "run-relation", "user-1"]]);
   await dispatchProductGitHubWebhook({ ...runEvent("completed"), delivery: "d-again" }, h.dependencies);
   assert.equal(h.appended[1].messageId, h.appended[0].messageId, "a redelivered verdict is the same message");
+});
+
+test("each attempt of a re-run run says its own verdict", async () => {
+  const h = harness([runRoute]);
+  await dispatchProductGitHubWebhook(runEvent("completed"), h.dependencies);
+  await dispatchProductGitHubWebhook({ ...runEvent("completed", { run_attempt: 2, conclusion: "success" }), delivery: "d-2" },
+    h.dependencies);
+  assert.notEqual(h.appended[1].messageId, h.appended[0].messageId, "a re-run's verdict is not the first one again");
+  assert.equal(h.appended[1].messageId, "app:github:run:901:channel-1:a2");
+  assert.equal(h.woken[1].sourceMessageId, h.appended[1].messageId, "and it wakes whoever follows the run now");
+});
+
+test("a cancelled run that a later run replaced hands its followers to that run", async () => {
+  const h = harness([runRoute]);
+  const asked = [];
+  h.dependencies.successor = async (_env, input) => (asked.push(input), { id: 905, status: "queued", conclusion: "",
+    name: "Production Release train from 6507b9f25e46e9571f9d6db6d7c395dc9852aa1c", runNumber: 90,
+    url: "https://github.com/acme/app/actions/runs/905" });
+  await dispatchProductGitHubWebhook(runEvent("completed", { conclusion: "cancelled", workflow_id: 7, head_branch: "main" }),
+    h.dependencies);
+  assert.deepEqual(asked.map(({ spaceId, actorUserId, owner, repo }) => [spaceId, actorUserId, owner, repo]),
+    [["space-1", "user-1", "acme", "app"]]);
+  assert.equal(h.appended[0].body, "Workflow run [Release cli #88](https://github.com/acme/app/actions/runs/901) in acme/app " +
+    "was cancelled; [Production Release train from 6507b9f #90](https://github.com/acme/app/actions/runs/905) took its place, " +
+    "and this conversation follows it now.");
+  assert.deepEqual(h.commands.map(({ kind, input }) => [kind, input.sourceRef ?? input.relationId]),
+    [["put-relation", "github:run:acme/app#905"], ["remove-relation", "run-relation"]],
+    "the conversation follows the new run before it stops following the old one");
+  assert.equal(h.woken.length, 1, "the hand-over is said, and wakes whoever waited");
+
+  // A replacement that already finished is said with its verdict, and nothing more is followed.
+  const done = harness([runRoute]);
+  done.dependencies.successor = async () => ({ id: 905, status: "completed", conclusion: "success", name: "Release cli",
+    runNumber: 90, url: "https://github.com/acme/app/actions/runs/905" });
+  await dispatchProductGitHubWebhook(runEvent("completed", { conclusion: "cancelled" }), done.dependencies);
+  assert.match(done.appended[0].body, /took its place and passed\.$/u);
+  assert.deepEqual(done.commands.map(({ kind }) => kind), ["remove-relation"]);
+
+  // No replacement, or none readable: the run says it was cancelled, as before.
+  const alone = harness([runRoute]);
+  alone.dependencies.successor = async () => { throw new Error("github_api_403"); };
+  await dispatchProductGitHubWebhook(runEvent("completed", { conclusion: "cancelled" }), alone.dependencies);
+  assert.equal(alone.appended[0].body,
+    "Workflow run [Release cli #88](https://github.com/acme/app/actions/runs/901) in acme/app cancelled.");
+});
+
+test("the run that replaced a cancelled one is the first later run of its workflow that went on", () => {
+  const run = (id, status, conclusion = "") => ({ id, status, conclusion, name: "", runNumber: id, url: "" });
+  assert.equal(githubWorkflowRunSuccessor([run(905, "in_progress"), run(903, "completed", "cancelled"), run(904, "queued"),
+    run(899, "in_progress")], 901)?.id, 904, "earlier runs and runs cancelled in turn are passed over");
+  assert.equal(githubWorkflowRunSuccessor([run(900, "in_progress")], 901), undefined);
 });
 
 test("a run named by its commit names it by seven characters", async () => {

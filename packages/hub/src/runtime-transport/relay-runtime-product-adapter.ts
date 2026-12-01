@@ -15,8 +15,10 @@ import {
 } from "./human-port";
 import type { RuntimeSocketAdmit } from "./runtime-socket-admission";
 import type { AgentStatus } from "@xmatrix/protocol";
-import type { MachineDaemonCliReleaseNotice } from "@xmatrix/protocol/connections/machine-daemon";
+import type { MachineDaemonCliReleaseNotice, MachineDaemonServerMessage } from "@xmatrix/protocol/connections/machine-daemon";
 import type { ChannelAgentPresenceDelivery } from "./channel-agent-presence-delivery";
+import { ChannelLiveOutput, type ChannelLiveWatch } from "./live-output-watches";
+import type { InstanceLiveDelivery } from "./live-output-delivery";
 import { MachineDaemonRuntimeTransport, sameRouteIdentity, type MachineDaemonSocketBackend,
   type MachineDaemonRouteIdentity } from "./machine-daemon-port";
 import type {
@@ -37,7 +39,7 @@ export const RELAY_RUNTIME_HUMAN_CONNECT_PATH = "/internal/product-connect/human
 export const RELAY_RUNTIME_AGENT_INSTANCE_CONNECT_PATH = "/internal/product-connect/agent-instance";
 export const RELAY_RUNTIME_MACHINE_DAEMON_CONNECT_PATH = "/internal/product-connect/machine-daemon";
 export const RELAY_RUNTIME_MACHINE_DAEMON_CLAIM_PATH = "/internal/product-control/machine-daemon-claim";
-export const RELAY_RUNTIME_MACHINE_DAEMON_ISSUE_BATCH_PATH = "/internal/product-control/machine-daemon-issue-batch";
+export const RELAY_RUNTIME_MACHINE_DAEMON_DELIVER_PATH = "/internal/product-control/machine-daemon-deliver";
 export const RELAY_RUNTIME_MACHINE_DAEMON_WAIT_PATH = "/internal/product-control/machine-daemon-wait";
 /** An Agent's request to read a page through its owner's browser waits here for the answer (browser-read.ts). */
 export const RELAY_RUNTIME_BROWSER_READ_WAIT_PATH = "/internal/product-control/browser-read-wait";
@@ -58,6 +60,8 @@ export interface RelayRuntimeProductPortFactory {
   onChannelCatalogChanged?: (spaceId: string) => void;
   /** A person opened a Channel on one socket (human-port.ts). */
   onChannelFocus?: HumanChannelFocusHandler;
+  /** What live output needs from outside this cell; without it no watch is granted. */
+  liveOutput?: RelayRuntimeLiveOutputPort;
   /** A daemon read its machine's quota again: the owner's Agents show the new reading. */
   onRegistrationQuotaChange?: (input: { ownerUserId: string;
     deliver: (userId: string, message: import("@xmatrix/protocol/connections/human").HumanServerMessage) => boolean;
@@ -92,6 +96,23 @@ export interface RelayRuntimeProductPortFactory {
   }) => void | Promise<void>;
 }
 
+/** The authority and the other cells, as live output uses them (live-output-watches.ts). */
+export interface RelayRuntimeLiveOutputPort {
+  /**
+   * Reads the Channel as this person now. Undefined when they may not read
+   * it; otherwise its Space and the owners of its Instances, whose cells hold
+   * those Instances' sockets.
+   */
+  authorizeWatch(input: { userId: string; channelId: string }):
+    Promise<{ spaceId: string; instanceOwnerUserIds: readonly string[] } | undefined>;
+  /** Tells the other cells holding the Channel's Instances of a watch this cell authorized. */
+  registerWatch(watch: ChannelLiveWatch, instanceOwnerUserIds: readonly string[]): void;
+  /** Whether this person's sockets live in another cell than this one. */
+  inAnotherCell(userId: string): boolean;
+  /** Sends one frame, as its JSON text, to a person's own cell. */
+  deliverFrame(userId: string, encodedFrame: string): void;
+}
+
 export interface RelayRuntimeProductDurableObjectContext {
   acceptWebSocket(socket: WebSocket): void;
   getWebSockets(): WebSocket[];
@@ -117,10 +138,28 @@ export function createRelayRuntimeProductAdapter(
   const restore = { pending: true };
   const machineReachable = (route: LiveAgentMachineRoute) =>
     restore.pending || machineDaemon.isRouteReachable(route);
-  const human = new HumanRuntimeTransport(factory.human(), {
+  const cells = factory.liveOutput;
+  const liveOutput = new ChannelLiveOutput({
+    want: (channelId, forMs) => { agentInstance.wantLiveOutput(channelId, forMs); },
+    deliverLocal: (userId, frames) => { human.deliverInstanceLive(userId, frames); },
+    ...(cells ? { remote: {
+      holds: (userId) => cells.inAnotherCell(userId),
+      deliver: (userId, encodedFrame) => cells.deliverFrame(userId, encodedFrame),
+    } } : {}),
+  });
+  const human: HumanRuntimeTransport = new HumanRuntimeTransport(factory.human(), {
     allowLegacyProtocol: options.allowLegacyProtocol === true,
     ...(options.admit ? { admit: options.admit } : {}),
     ...(factory.onChannelFocus ? { onChannelFocus: factory.onChannelFocus } : {}),
+    ...(cells ? { onChannelLiveWatch: async ({ userId, channelId }) => {
+      const read = await cells.authorizeWatch({ userId, channelId });
+      if (!read) return false;
+      const watch = { channelId, spaceId: read.spaceId, userId };
+      // This cell holds the watcher's own Instances, now or once one starts.
+      liveOutput.grant(watch);
+      cells.registerWatch(watch, read.instanceOwnerUserIds);
+      return true;
+    } } : {}),
   });
   const agentPresenceChange: AgentInstancePresenceChangeHandler | undefined = factory.onAgentPresenceChange
     ? (input) => factory.onAgentPresenceChange!({
@@ -166,6 +205,11 @@ export function createRelayRuntimeProductAdapter(
     },
     options.allowLegacyProtocol === true,
     options.admit,
+    {
+      frame: (session, message) => liveOutput.frame(
+        { instanceId: session.run.instanceId, channelId: session.run.channelId }, message),
+      wantedForMs: (channelId) => liveOutput.wantedForMs(channelId),
+    },
   );
   machineDaemon = new MachineDaemonRuntimeTransport(
     factory.machineDaemon(instanceId => {
@@ -190,7 +234,12 @@ export function createRelayRuntimeProductAdapter(
     human,
     agentInstance,
     machineDaemon,
-    factory.onChannelCatalogChanged,
+    (spaceId) => {
+      // Who may read a Channel of this Space may have changed: its watches end before anything else is done.
+      liveOutput.forgetSpace(spaceId);
+      factory.onChannelCatalogChanged?.(spaceId);
+    },
+    liveOutput,
   );
   restore.pending = false;
   return adapter;
@@ -214,6 +263,7 @@ export class RelayRuntimeProductCallbackAdapter {
     private readonly agentInstance: AgentInstanceRuntimeTransport,
     private readonly machineDaemon: MachineDaemonRuntimeTransport,
     private readonly onChannelCatalogChanged?: (spaceId: string) => void,
+    private readonly liveOutput?: ChannelLiveOutput,
   ) {
     for (const socket of context.getWebSockets()) {
       const attachment = socket.deserializeAttachment();
@@ -360,6 +410,19 @@ export class RelayRuntimeProductCallbackAdapter {
     return delivered;
   }
 
+  /**
+   * A watch another cell authorized: that cell read the Channel as the
+   * watcher. False when this cell cannot hold it.
+   */
+  grantChannelLiveWatch(watch: ChannelLiveWatch): boolean {
+    return this.liveOutput?.grant(watch) ?? false;
+  }
+
+  /** Frames another cell forwarded for one person; each reaches only a socket showing its Channel. */
+  deliverInstanceLive(delivery: InstanceLiveDelivery): number {
+    return this.human.deliverInstanceLive(delivery.userId, delivery.frames);
+  }
+
   terminateAgentTraceSession(instanceId: string, reason?: string): boolean {
     return this.agentInstance.terminateTraceSession(instanceId, reason);
   }
@@ -406,8 +469,11 @@ export class RelayRuntimeProductCallbackAdapter {
     return this.machineDaemon.claimPending(identity);
   }
 
-  issueBatchMachineDaemonCommands(identity: MachineDaemonRouteIdentity, command: Record<string, unknown>) {
-    return this.machineDaemon.issueBatch(identity, command);
+  deliverPreparedMachineDaemonCommands(
+    identity: MachineDaemonRouteIdentity,
+    input: { connectionEpoch: number; commands: readonly MachineDaemonServerMessage[] },
+  ) {
+    return this.machineDaemon.deliverPrepared(identity, input);
   }
 
   noticeCliRelease(notice: MachineDaemonCliReleaseNotice): Promise<number> {

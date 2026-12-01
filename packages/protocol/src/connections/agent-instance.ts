@@ -270,6 +270,64 @@ export interface AgentInstanceTraceHistoryResultMessage {
   nextCursor?: string | null;
 }
 
+/**
+ * The runtime declares it can report what its Instance is writing as it writes.
+ * Only such a runtime is sent `live_output_wanted`.
+ */
+export const AGENT_RUNTIME_LIVE_OUTPUT = "live_output_v1";
+
+/** What an Instance is doing at this moment of its turn. */
+export const LIVE_OUTPUT_STATES = ["thinking", "writing", "tool", "idle"] as const;
+export type LiveOutputState = typeof LIVE_OUTPUT_STATES[number];
+
+/** A frame carries at most this much appended text; a runtime splits what is longer. */
+export const LIVE_OUTPUT_APPEND_MAX_CHARS = 4_000;
+
+/**
+ * What one Instance is writing now, as it writes it. Never stored, never a
+ * Channel message and never a trace: it reaches only the people the Hub
+ * holds a current watch for, and a frame that reaches no one is dropped.
+ */
+export interface LiveOutputFrame {
+  channelId: string;
+  /** Increases by one per frame on a connection; a reader that sees a gap drops the text it holds. */
+  seq: number;
+  /** One run of text; a new id starts a new text and discards the previous one. */
+  segmentId: string;
+  state: LiveOutputState;
+  /** Text added to the segment since the previous frame. Never tool input or output. */
+  append?: string;
+  /** With `tool`: the tool's name only. */
+  toolName?: string;
+  /**
+   * The segment is a reply the Instance is writing: when it finishes, the
+   * runtime sends it as a Channel message with this message id, and a reader
+   * showing the text replaces it with that message. Absent for text that
+   * stays local to the Run.
+   */
+  replyMessageId?: string;
+  /** With `replyMessageId`: the message the reply answers. */
+  replyToMessageId?: string;
+  /** With `replyMessageId`: the reply was given up and no message will come. */
+  replyAbandoned?: boolean;
+}
+
+export interface AgentInstanceLiveOutputMessage extends LiveOutputFrame {
+  type: "live_output";
+}
+
+/**
+ * Someone is watching this Channel for the next `forMs` milliseconds, counted
+ * by the runtime from when it gets this frame (a duration, so the two clocks
+ * need not agree). The runtime reports `live_output` only while a watch
+ * lasts, and nothing when none was ever announced.
+ */
+export interface AgentInstanceLiveOutputWantedMessage {
+  type: "live_output_wanted";
+  channelId: string;
+  forMs: number;
+}
+
 /** Channel-local reports and acknowledgements emitted by one running Instance. */
 export type AgentInstanceClientMessage =
   | AgentInstanceConnectMessage
@@ -292,6 +350,7 @@ export type AgentInstanceClientMessage =
   | AgentInstanceParameterControlResultMessage
   | AgentInstanceNetworkSampleMessage
   | AgentInstanceEventPublishMessage
+  | AgentInstanceLiveOutputMessage
   | AgentInstanceTraceHistoryResultMessage;
 
 /**
@@ -382,6 +441,7 @@ export type AgentInstanceServerMessage =
   | { type: "auth_refreshed"; requestId?: string; ts: string }
   | { type: "unregistered"; requestId?: string }
   | { type: "shutdown_requested"; reason?: string }
+  | AgentInstanceLiveOutputWantedMessage
   | {
       type: "trace_history_requested";
       /** Ask a supporting host to preserve receipt order and return positions. */
