@@ -434,13 +434,12 @@ fn parse_key_and_channel<'a>(
                 return None;
             }
             value = Some(val.to_string());
-        } else if let Some(id) = word.strip_prefix("channel:") {
+        } else {
+            let id = word.strip_prefix("channel:")?;
             if channel.is_some() || !is_identifier(id, MAX_CHANNEL_ID) {
                 return None;
             }
             channel = Some(id.to_string());
-        } else {
-            return None;
         }
     }
     Some((value, channel))
@@ -534,15 +533,14 @@ fn parse_card_control(rest: &str) -> Option<MarkedControl> {
                 }
                 description = Some(val);
                 tail = next;
-            } else if let Some(after) = tail.strip_prefix("env:") {
+            } else {
+                let after = tail.strip_prefix("env:")?;
                 let (val, next) = parse_attach_value(after)?;
                 if env_name.is_some() || val.is_empty() {
                     return None;
                 }
                 env_name = Some(val);
                 tail = next;
-            } else {
-                return None;
             }
         }
         return Some(MarkedControl::CardSecretAdd {
@@ -597,7 +595,8 @@ fn parse_card_control(rest: &str) -> Option<MarkedControl> {
                 }
                 settings.push(val);
                 tail = next;
-            } else if let Some(after) = tail.strip_prefix("propose:") {
+            } else {
+                let after = tail.strip_prefix("propose:")?;
                 let (val, next) = parse_attach_value(after)?;
                 let (addr, proposed) = val.split_once('=')?;
                 if addr.trim().is_empty() || proposed.trim().is_empty() {
@@ -605,8 +604,6 @@ fn parse_card_control(rest: &str) -> Option<MarkedControl> {
                 }
                 proposals.push((addr.trim().to_string(), proposed.trim().to_string()));
                 tail = next;
-            } else {
-                return None;
             }
         }
         if settings.is_empty() {
@@ -649,15 +646,14 @@ fn parse_channel_control(rest: &str) -> Option<MarkedControl> {
                     }
                     channel = Some(id);
                     tail = next;
-                } else if let Some(after) = tail.strip_prefix("name:") {
+                } else {
+                    let after = tail.strip_prefix("name:")?;
                     let (val, next) = parse_attach_value(after)?;
                     if member_name.is_some() || val.is_empty() {
                         return None;
                     }
                     member_name = Some(val);
                     tail = next;
-                } else {
-                    return None;
                 }
             }
             Some(MarkedControl::ChannelJoin {

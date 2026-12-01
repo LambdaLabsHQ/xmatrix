@@ -19,7 +19,7 @@ import { AnimatedIcon } from "@/components/ui/animated-icon";
  */
 
 import { useEffect, useMemo, useState } from "react";
-import { Loader2, PlugZap, X } from "lucide-react";
+import { Bell, Loader2, PlugZap, X } from "lucide-react";
 import {
   GITHUB_REPOSITORY_FEATURES,
   GITHUB_REPOSITORY_FEATURE_LABELS,
@@ -337,7 +337,10 @@ export function ChannelSubscriptionsBlock({
   if (subscribed.length === 0 && !pending) return null;
 
   return (
-    <DetailBlock title="Subscriptions">
+    <DetailBlock
+      title="Subscriptions"
+      icon={<Bell className="size-3.5 shrink-0 text-muted-foreground/80" aria-hidden="true" />}
+    >
       <div className="space-y-2">
         {subscribed.length === 0 ? null : (
           <div>

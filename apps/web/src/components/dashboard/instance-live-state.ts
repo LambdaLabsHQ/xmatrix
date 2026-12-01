@@ -259,7 +259,29 @@ export function commitLiveReply(state: InstanceLiveState, messageId: string): In
   }
   const writer = [...state.instances.values()].find((entry) => entry.replyMessageId === messageId);
   if (!writer) return settling === state.settling ? state : { instances: state.instances, settling };
-  return withInstance(state, writer.instanceId, undefined, settling);
+  if (writer.state === "idle") {
+    return withInstance(state, writer.instanceId, undefined, settling);
+  }
+  // An interim reply landed while the Instance is still active in its turn:
+  // hand the reply row to the committed message and keep a live work row
+  // ("Thinking") until the next tool/text frame or `idle` arrives.
+  const next: { -readonly [K in keyof InstanceLive]: InstanceLive[K] } = {
+    ...writer,
+    state: "thinking",
+    text: "",
+    workSince: Date.now(),
+    actions: 0,
+    steps: [],
+  };
+  delete next.clipped;
+  delete next.replyMessageId;
+  delete next.replyToMessageId;
+  delete next.replySince;
+  delete next.workMessageId;
+  delete next.toolName;
+  delete next.toolDetail;
+  delete next.toolDiff;
+  return withInstance(state, writer.instanceId, next, settling);
 }
 
 /**
@@ -314,6 +336,8 @@ export function liveWork(state: InstanceLiveState): LiveWorkRef[] {
 /** What an Instance's work row says now: the step, then how far the stretch has come. */
 export type InstanceLiveProgress = Readonly<{
   label: string; detail?: string; actions: number; since: number; steps: readonly LiveWorkStep[];
+  /** The Channel work activity message id this live stretch belongs to, when known. */
+  workMessageId?: string;
   /** The reply the Instance is writing now, if it is writing one. */
   reply?: string;
 }>;
@@ -323,6 +347,7 @@ export function instanceLiveProgress(entry: InstanceLive | undefined): InstanceL
   if (!entry || !label) return undefined;
   return { label, actions: entry.actions, since: entry.workSince, steps: entry.steps,
     ...(entry.toolDetail ? { detail: entry.toolDetail } : {}),
+    ...(entry.workMessageId ? { workMessageId: entry.workMessageId } : {}),
     ...(entry.replyMessageId ? { reply: entry.replyMessageId } : {}) };
 }
 

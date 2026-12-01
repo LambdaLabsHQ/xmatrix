@@ -384,13 +384,20 @@ export function startHumanRelay(ctx: HumanRelayContext): (() => void) | undefine
           });
           announceCatalogChange({ kind: "reconnect" });
           break;
-        case "space_channel_catalog_changed":
+        case "space_channel_catalog_changed": {
           announceCatalogChange({
               kind: "revision",
               spaceId: message.spaceId,
               revision: message.revision,
             });
+          // Hub drops this Space's live watches on a catalog change so access is
+          // re-checked; re-ask at once instead of waiting for the 45s renewal timer.
+          const focusedId = selectedChannelIdRef.current;
+          if (focusedId && realtimeChannels.get(focusedId)?.spaceId === message.spaceId) {
+            channelLive.rewatch();
+          }
           break;
+        }
         case "workspace_resource_changed":
           window.dispatchEvent(new CustomEvent("xmatrix:workspace-resource-changed", {
             detail: {
@@ -702,8 +709,12 @@ export function startHumanRelay(ctx: HumanRelayContext): (() => void) | undefine
             }
           }
           const merged = mergeAndRememberChannelHistory(entry.channelId, [entry], undefined, false);
-          // A reply drawn while it was written is this message from now on.
-          channelLive.store.committed(entry.messageId);
+          // A reply or finalized work span drawn live is this message from now on;
+          // an in-progress work checkpoint stays live until its finalized update arrives.
+          const entryActivity = channelActivityOf(entry.metadata);
+          if (!(entryActivity?.kind === "work" && entryActivity.inProgress)) {
+            channelLive.store.committed(entry.messageId);
+          }
           if (message.notification?.attention) {
             viewerReadsOf(userId).answered(entry.channelId);
             setChannels((current) => updateChannelReadState(current, entry.channelId, {
@@ -787,10 +798,14 @@ export function startHumanRelay(ctx: HumanRelayContext): (() => void) | undefine
             announceCatalogChange({ kind: "content", channelId: message.channelId });
             break;
           }
-          // An edit (a person's, or the Hub's to its own note) replaces the text
-          // of the copy this reader holds; a message not held is read with its window.
+          // An edit (a person's, or the Hub's to its own note/work trace) replaces
+          // the copy this reader holds; a message not held is read with its window.
           const edited = editedHistoryMessage(historyBook.messages(message.channelId), message.message);
           if (edited) mergeAndRememberChannelHistory(message.channelId, [edited]);
+          const updatedActivity = channelActivityOf(message.message.metadata);
+          if (updatedActivity?.kind === "work" && !updatedActivity.inProgress) {
+            channelLive.store.committed(message.message.messageId);
+          }
           break;
         }
       }

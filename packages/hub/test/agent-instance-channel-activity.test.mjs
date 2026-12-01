@@ -125,9 +125,55 @@ test("a work activity report keeps its pre-allocated workMessageId and refuses r
   }), (error) => error.failure?.code === "invalid_channel_activity");
 });
 
+test("in-progress work activity updates an existing work entry in place before falling back to append", async () => {
+  const stored = new Map();
+  const { commands, port, session } = harness({
+    updateWorkActivity: async (input) => {
+      if (!stored.has(input.messageId)) return null;
+      stored.set(input.messageId, input.activity);
+      return { sequence: 7, entityVersion: 2 };
+    },
+    respond: (family, input) => {
+      if (family === "append-message") {
+        stored.set(input.messageId, input.residual.appMetadata.xmatrixActivity);
+      }
+      return { sequence: 7 };
+    },
+  });
+  const workId = "660e8400-e29b-41d4-a716-446655440000";
+  const first = await port.execute(session, {
+    type: "channel_activity", requestId: "r-cp-1", channelId: "channel", messageId: workId,
+    activity: {
+      kind: "work", startedAt: "2026-12-01T18:00:00Z", endedAt: "2026-12-01T18:00:02Z", inProgress: true,
+      steps: [{ tool: "Read", detail: "a.ts", at: "2026-12-01T18:00:01Z" }],
+    },
+  });
+  assert.equal(first.type, "channel_message_dispatched");
+  assert.equal(first.messageId, workId);
+  assert.deepEqual(commands.map((c) => c.family), ["update-work-activity", "append-message"]);
+  assert.equal(commands[1].input.residual.appMetadata.xmatrixActivity.inProgress, true);
+
+  const second = await port.execute(session, {
+    type: "channel_activity", requestId: "r-cp-2", channelId: "channel", messageId: workId,
+    activity: {
+      kind: "work", startedAt: "2026-12-01T18:00:00Z", endedAt: "2026-12-01T18:00:09Z",
+      steps: [
+        { tool: "Read", detail: "a.ts", at: "2026-12-01T18:00:01Z" },
+        { tool: "Edit", detail: "a.ts", diff: "-old\n+new", at: "2026-12-01T18:00:06Z" },
+      ],
+    },
+  });
+  assert.equal(second.type, "channel_message_dispatched");
+  assert.equal(second.messageId, workId);
+  assert.deepEqual(commands.map((c) => c.family), ["update-work-activity", "append-message", "update-work-activity"]);
+  assert.equal(stored.get(workId).inProgress, undefined);
+  assert.equal(stored.get(workId).steps[1].diff, "-old\n+new");
+});
+
 test("a Hub that accepts activity says so when an Instance connects", async () => {
   const { AGENT_INSTANCE_HUB_CAPABILITIES } = await import(
     "../src/runtime-transport/postgres-agent-instance-port.ts");
   assert.ok(AGENT_INSTANCE_HUB_CAPABILITIES.includes("channel_activity"));
   assert.ok(AGENT_INSTANCE_HUB_CAPABILITIES.includes("channel_activity_work"));
+  assert.ok(AGENT_INSTANCE_HUB_CAPABILITIES.includes("channel_activity_work_progress"));
 });

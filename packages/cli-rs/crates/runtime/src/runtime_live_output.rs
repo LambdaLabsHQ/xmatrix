@@ -36,9 +36,13 @@ use crate::runtime_page_stream_write::locked;
 use crate::runtime_say_marker::{SayAttrs, SayEvent, SayParser};
 
 /// Frames of one Instance are at least this far apart.
-const FRAME_EVERY: Duration = Duration::from_millis(80);
+const FRAME_EVERY: Duration = Duration::from_millis(120);
 /// How often a working Instance nobody watches checks whether someone does.
 const UNWATCHED_POLL: Duration = Duration::from_millis(250);
+/// Coalesce delay before persisting the first durable checkpoint of a work span.
+const WORK_CHECKPOINT_FIRST_DELAY: Duration = Duration::from_millis(800);
+/// Minimum interval between subsequent durable checkpoints of the same work span.
+const WORK_CHECKPOINT_EVERY: Duration = Duration::from_secs(2);
 const TOOL_NAME_MAX_CHARS: usize = 80;
 /// Claude's text and tool starts are reported from its stream as they come
 /// (`runtime_claude_stream_io`), ahead of the traces that gather them.
@@ -97,9 +101,17 @@ struct WorkSpan {
     started_at: String,
     steps: Vec<WorkActivityStep>,
     total_diff_chars: usize,
+    dirty: bool,
+    dirty_since: Option<std::time::Instant>,
+    last_checkpoint: Option<std::time::Instant>,
 }
 
 impl WorkSpan {
+    fn mark_dirty(&mut self, now: std::time::Instant) {
+        self.dirty = true;
+        self.dirty_since.get_or_insert(now);
+    }
+
     fn fit_diff(&mut self, previous_len: usize, candidate: Option<String>) -> Option<String> {
         let diff = candidate?;
         self.total_diff_chars = self.total_diff_chars.saturating_sub(previous_len);
@@ -236,15 +248,21 @@ impl Reporter {
                 });
             if enrich_last {
                 let fitted_diff = work.fit_last_diff(diff);
+                let mut changed = false;
                 if let Some(last) = work.steps.last_mut() {
                     if last.detail.is_none() && detail.is_some() {
                         last.detail = detail.clone();
+                        changed = true;
                     }
                     if let Some(fitted) = fitted_diff {
                         last.diff = Some(fitted);
+                        changed = true;
                     }
                     live_detail = last.detail.clone();
                     live_diff = last.diff.clone();
+                }
+                if changed {
+                    work.mark_dirty(std::time::Instant::now());
                 }
             } else if work.steps.len() < WORK_ACTIVITY_MAX_STEPS {
                 let fitted_diff = work.fit_diff(0, diff);
@@ -255,6 +273,7 @@ impl Reporter {
                     diff: fitted_diff,
                     at: now_rfc3339(),
                 });
+                work.mark_dirty(std::time::Instant::now());
             }
         }
         self.set_state(LiveOutputState::Tool, name, live_detail, live_diff);
@@ -278,6 +297,7 @@ impl Reporter {
                 self.tool(name, detail.as_deref(), diff.as_deref());
             } else if let Some(work) = self.work.as_mut() {
                 let fitted_diff = work.fit_last_diff(diff);
+                let mut enriched_frame_data = None;
                 if let Some(last) = work.steps.last_mut() {
                     let mut updated = false;
                     if let Some(detail) = detail
@@ -293,14 +313,19 @@ impl Reporter {
                         updated = true;
                     }
                     if updated {
-                        let tool_name = self.tool_name.clone().or_else(|| Some(last.tool.clone()));
-                        let step_detail = last.detail.clone();
-                        let step_diff = last.diff.clone();
-                        self.set_state(LiveOutputState::Tool, tool_name, step_detail, step_diff);
-                        if finish_after && self.synced {
-                            let frame = self.frame(None, None);
-                            self.outbox.push_back(frame);
-                        }
+                        enriched_frame_data = Some((
+                            self.tool_name.clone().or_else(|| Some(last.tool.clone())),
+                            last.detail.clone(),
+                            last.diff.clone(),
+                        ));
+                    }
+                }
+                if let Some((tool_name, step_detail, step_diff)) = enriched_frame_data {
+                    work.mark_dirty(std::time::Instant::now());
+                    self.set_state(LiveOutputState::Tool, tool_name, step_detail, step_diff);
+                    if finish_after && self.synced {
+                        let frame = self.frame(None, None);
+                        self.outbox.push_back(frame);
                     }
                 }
             }
@@ -343,8 +368,42 @@ impl Reporter {
                 started_at: now_rfc3339(),
                 steps: Vec::new(),
                 total_diff_chars: 0,
+                dirty: false,
+                dirty_since: None,
+                last_checkpoint: None,
             });
         }
+    }
+
+    /// Returns a coalesced in-progress checkpoint of the current work span when
+    /// steps or diffs changed and the coalesce delay has elapsed.
+    pub(crate) fn take_due_work_checkpoint(
+        &mut self,
+        now: std::time::Instant,
+    ) -> Option<CommittedWork> {
+        let work = self.work.as_mut()?;
+        if !work.dirty || work.steps.is_empty() {
+            return None;
+        }
+        let due = match work.last_checkpoint {
+            None => work.dirty_since.unwrap_or(now) + WORK_CHECKPOINT_FIRST_DELAY,
+            Some(last) => last + WORK_CHECKPOINT_EVERY,
+        };
+        if now < due {
+            return None;
+        }
+        work.dirty = false;
+        work.dirty_since = None;
+        work.last_checkpoint = Some(now);
+        Some(CommittedWork {
+            message_id: work.message_id.clone(),
+            activity: ChannelActivity::Work {
+                started_at: work.started_at.clone(),
+                ended_at: now_rfc3339(),
+                steps: work.steps.clone(),
+                in_progress: Some(true),
+            },
+        })
     }
 
     /// Commits the current work span when it recorded at least one tool step,
@@ -364,6 +423,7 @@ impl Reporter {
                 started_at: work.started_at,
                 ended_at,
                 steps: work.steps,
+                in_progress: None,
             },
         });
     }
@@ -376,7 +436,13 @@ impl Reporter {
 
     /// Whether a frame is or may become due without anything new reported.
     pub(crate) fn active(&self) -> bool {
-        self.state != LiveOutputState::Idle || self.dirty || !self.outbox.is_empty()
+        self.state != LiveOutputState::Idle
+            || self.dirty
+            || !self.outbox.is_empty()
+            || self
+                .work
+                .as_ref()
+                .is_some_and(|work| work.dirty && !work.steps.is_empty())
     }
 
     /// The frame to write now, if one is due. `wanted`: someone watches.
@@ -567,6 +633,13 @@ impl Reporter {
                 }
             }
             self.end_reply_segment();
+            if !draft.attrs.final_reply && !body.is_empty() {
+                // A non-final reply leaves the turn running: begin the next work
+                // stretch and switch back to Thinking so watchers keep a live work
+                // row even if local text or model thinking follows before any tool.
+                self.ensure_work_span();
+                self.set_state(LiveOutputState::Thinking, None, None, None);
+            }
         }
         if body.is_empty()
             && !draft
@@ -1079,7 +1152,7 @@ async fn drive(
     }
     loop {
         let wanted = relay.live_output_wanted(&channel_id);
-        {
+        let (checkpoint, stop) = {
             let mut all = locked(&LIVE);
             let Some(live) = all.get_mut(&channel_id) else {
                 return;
@@ -1090,20 +1163,34 @@ async fn drive(
                     live.reporter.frame_dropped();
                 }
             }
-            if !live.reporter.active() {
+            let checkpoint = live
+                .reporter
+                .take_due_work_checkpoint(std::time::Instant::now());
+            let stop = !live.reporter.active();
+            if stop {
                 live.driving = false;
-                return;
             }
+            (checkpoint, stop)
+        };
+        if let Some(work) = checkpoint {
+            publish_work_activity(&relay, &channel_id, work.message_id, work.activity);
+        }
+        if stop {
+            return;
         }
         tokio::time::sleep(if wanted { FRAME_EVERY } else { UNWATCHED_POLL }).await;
     }
 }
 
-/// Whether the harness's text in `channel_id` goes to a page: a marker in it
-/// is then the page's business, and no reply.
+/// Whether the harness's text in `channel_id` is answering a Page co-write turn:
+/// all of its output goes to that Page rather than the Channel, so markers in it
+/// are the Page's business and not Channel replies.
+///
+/// Do not gate on `runtime_page_output::enabled(channel_id)`: the Hub advertises
+/// `page_assistant_output_v1` for every Channel so it can scan ordinary turns for
+/// inline `⟦write page:...⟧` blocks, and gating on it swallows every `⟦say⟧` reply.
 fn writes_a_page(channel_id: &str) -> bool {
     crate::runtime_page_co_write::answering(channel_id)
-        || crate::runtime_page_output::enabled(channel_id)
 }
 
 /// The harness wrote `delta` in its turn for `channel_id`.
@@ -1481,23 +1568,68 @@ mod tests {
             Some(LIVE_OUTPUT_APPEND_MAX_CHARS)
         );
         assert!(reporter.active(), "the rest is due on the next tick");
-        // Closed with text still unsent: the rest follows, in order.
+        // Closed with text still unsent: the rest follows, in order, then work resumes.
         let reply = closed(reporter.text("⟦/say⟧"));
         let rest = frames(&mut reporter);
-        let sizes: Vec<usize> = rest
+        let (reply_tail, after_reply): (Vec<_>, Vec<_>) = rest
+            .iter()
+            .partition(|frame| frame.reply_message_id.is_some());
+        let sizes: Vec<usize> = reply_tail
             .iter()
             .map(|frame| frame.append.as_ref().unwrap().chars().count())
             .collect();
         assert_eq!(sizes, [LIVE_OUTPUT_APPEND_MAX_CHARS, 10]);
         let shown: String = std::iter::once(&first)
-            .chain(&rest)
+            .chain(reply_tail.iter().copied())
             .filter_map(|frame| frame.append.clone())
             .collect();
         assert_eq!(shown, reply.body);
         assert!(
-            rest.iter()
+            reply_tail
+                .iter()
                 .all(|frame| frame.segment_id == first.segment_id)
         );
+        assert_eq!(after_reply.len(), 1);
+        assert_eq!(after_reply[0].state, LiveOutputState::Thinking);
+        assert_ne!(after_reply[0].segment_id, first.segment_id);
+        assert!(after_reply[0].work_message_id.is_some());
+    }
+
+    #[test]
+    fn a_non_final_reply_resumes_thinking_so_watchers_never_go_blank_mid_turn() {
+        let mut reporter = reporter();
+        reporter.turn_started();
+        let initial_work = reporter.next_frame(true).unwrap().work_message_id.unwrap();
+
+        assert!(reporter.text("⟦say⟧Ack, checking now.").is_empty());
+        let streamed = reporter.next_frame(true).unwrap();
+        assert_eq!(streamed.append.as_deref(), Some("Ack, checking now."));
+        let reply_id = streamed.reply_message_id.clone().unwrap();
+
+        // Closing a non-final reply with no remaining text still emits a fresh Thinking frame.
+        let closed_reply = closed(reporter.text("⟦/say⟧"));
+        assert_eq!(closed_reply.reply.message_id, reply_id);
+        assert!(!closed_reply.final_reply);
+        let resumed = reporter
+            .next_frame(true)
+            .expect("work row resumes immediately");
+        assert_eq!(resumed.state, LiveOutputState::Thinking);
+        assert_eq!(resumed.reply_message_id, None);
+        assert_ne!(resumed.segment_id, streamed.segment_id);
+        assert_ne!(
+            resumed.work_message_id.as_deref(),
+            Some(initial_work.as_str())
+        );
+        assert!(resumed.work_message_id.is_some());
+
+        // Subsequent local text transitions Thinking -> Writing instead of being silently dropped.
+        assert!(reporter.text("Thinking aloud locally.").is_empty());
+        let writing = reporter
+            .next_frame(true)
+            .expect("local text reports Writing");
+        assert_eq!(writing.state, LiveOutputState::Writing);
+        assert_eq!(writing.append, None);
+        assert_eq!(writing.work_message_id, resumed.work_message_id);
     }
 
     #[test]
@@ -2025,5 +2157,302 @@ mod tests {
         assert_eq!(reply_wp.verb, "writing");
         assert_eq!(reply_wp.block_id, reply_frame.reply_message_id);
         assert_eq!(reply_wp.since, Some(start_since));
+    }
+
+    #[tokio::test]
+    async fn marked_replies_still_parse_when_hub_advertises_page_assistant_output() {
+        use futures_util::{SinkExt as _, StreamExt as _};
+        use xmatrix_cli_core::page_assistant_output::CAPABILITY as PAGE_OUTPUT_CAPABILITY;
+        use xmatrix_cli_core::protocol::AgentInstanceServerMessage;
+
+        const CHANNEL: &str = "c-live-page-output-cap-does-not-swallow-say";
+        let _ = rustls::crypto::ring::default_provider().install_default();
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let address = listener.local_addr().unwrap();
+        let agent: SerializedAgent = serde_json::from_value(serde_json::json!({
+            "id": "agent:1", "userId": "user:1", "name": "antigravity", "type": "antigravity",
+            "email": "", "metadata": {}, "connectedAt": "", "lastSeenAt": "", "status": "online",
+        }))
+        .unwrap();
+        let connected_agent = agent.clone();
+        let (ws_frame_tx, mut ws_frame_rx) = tokio::sync::mpsc::unbounded_channel::<Value>();
+        let server = tokio::spawn(async move {
+            let (ws_stream, _) = listener.accept().await.unwrap();
+            let mut ws = tokio_tungstenite::accept_async(ws_stream).await.unwrap();
+            let _connect = ws.next().await;
+            let connected = serde_json::to_string(&AgentInstanceServerMessage::AgentInstanceConnected {
+                agent: connected_agent,
+                peers: Vec::new(),
+                hub_capabilities: Some(vec![PAGE_OUTPUT_CAPABILITY.into()]),
+            })
+            .unwrap();
+            ws.send(tokio_tungstenite::tungstenite::Message::Text(connected.into()))
+                .await
+                .unwrap();
+            let wanted = serde_json::to_string(&AgentInstanceServerMessage::LiveOutputWanted {
+                channel_id: CHANNEL.into(),
+                for_ms: 60_000,
+            })
+            .unwrap();
+            ws.send(tokio_tungstenite::tungstenite::Message::Text(wanted.into()))
+                .await
+                .unwrap();
+            while let Some(Ok(message)) = ws.next().await {
+                if let Ok(text) = message.into_text()
+                    && let Ok(value) = serde_json::from_str::<Value>(&text)
+                {
+                    let _ = ws_frame_tx.send(value);
+                }
+            }
+        });
+
+        let mut client = AgentInstanceConnectionClient::new(
+            format!("ws://{address}/ws/agent-instances"),
+            "token".into(),
+            "antigravity".into(),
+            "antigravity".into(),
+            None,
+        );
+        let mut heard = client.event_rx.take().unwrap();
+        let relay = Arc::new(client);
+        relay.register().await.unwrap();
+        assert!(relay.hub_accepts(PAGE_OUTPUT_CAPABILITY));
+        // Wait for the watcher signal to land on the relay connection.
+        tokio::time::timeout(Duration::from_secs(2), async {
+            while !relay.live_output_wanted(CHANNEL) {
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+        })
+        .await
+        .expect("live_output_wanted received");
+
+        // Drive the real trace pipeline: turn_started enables runtime_page_output for this Channel.
+        crate::runtime_presence_updates::send_llm_trace_with_source(
+            &relay,
+            CHANNEL,
+            "turn_started",
+            "acp",
+            &agent,
+            None,
+            None,
+            serde_json::json!({}),
+        )
+        .await;
+        assert!(
+            crate::runtime_page_output::enabled(CHANNEL),
+            "precondition: Hub page_assistant_output_v1 enables runtime_page_output on ordinary Channels"
+        );
+        assert!(
+            !writes_a_page(CHANNEL),
+            "an ordinary Channel turn is not a Page co-write turn"
+        );
+
+        // ACP/Codex trace path: marked reply must enter SayParser and stream as live reply text.
+        crate::runtime_presence_updates::send_llm_trace_with_source(
+            &relay,
+            CHANNEL,
+            "assistant_delta",
+            "acp",
+            &agent,
+            None,
+            None,
+            serde_json::json!({ "delta": "⟦say⟧Hello from ACP" }),
+        )
+        .await;
+        let streamed_frame = tokio::time::timeout(Duration::from_secs(2), async {
+            while let Some(frame) = ws_frame_rx.recv().await {
+                if frame["type"] == "live_output"
+                    && frame["append"].as_str() == Some("Hello from ACP")
+                    && frame["replyMessageId"].is_string()
+                {
+                    return frame;
+                }
+            }
+            panic!("websocket closed before marked reply streamed");
+        })
+        .await
+        .expect("marked reply must stream when page_assistant_output_v1 is enabled");
+        assert_eq!(streamed_frame["state"], "writing");
+
+        // Closing the turn with an unclosed ⟦say⟧ proves ends reach runtime_marked_reply::ended.
+        crate::runtime_presence_updates::send_llm_trace_with_source(
+            &relay,
+            CHANNEL,
+            "turn_completed",
+            "acp",
+            &agent,
+            None,
+            None,
+            serde_json::json!({}),
+        )
+        .await;
+        let unclosed_notice = tokio::time::timeout(Duration::from_secs(2), async {
+            while let Some(event) = heard.recv().await {
+                if let xmatrix_cli_core::agent_instance_connection::AgentInstanceConnectionEvent::PageCoWrite(
+                    xmatrix_cli_core::page_co_write::PageCoWriteEvent::Outcome { prompt, .. },
+                ) = event
+                    && prompt.contains("never closed with ⟦/say⟧")
+                {
+                    return prompt;
+                }
+            }
+            panic!("event channel closed before unclosed reply notice");
+        })
+        .await
+        .expect("runtime_marked_reply must receive ReplyEnd from ordinary Channel turns");
+        assert!(unclosed_notice.contains("[Reply]"));
+
+        // Claude direct streaming path must also parse ⟦say⟧ while page_assistant_output_v1 is enabled.
+        text(&relay, &agent, CHANNEL, "⟦say⟧Streaming from Claude");
+        {
+            let all = locked(&LIVE);
+            let draft = all
+                .get(CHANNEL)
+                .and_then(|live| live.reporter.draft.as_ref())
+                .map(|draft| draft.text.as_str());
+            assert_eq!(draft, Some("Streaming from Claude"));
+        }
+        observe_trace(&relay, &agent, CHANNEL, "turn_interrupted", "acp", &serde_json::json!({}));
+
+        // Negative boundary: while a Page co-write turn IS answering, ⟦say⟧ stays page text.
+        crate::runtime_page_co_write::follow(
+            &relay,
+            CHANNEL,
+            &xmatrix_cli_core::protocol::ChannelPageCoWrite {
+                version: 1,
+                space_id: "space-1".into(),
+                page_id: "page-1".into(),
+                active: true,
+            },
+            false,
+        );
+        crate::runtime_page_co_write::turn_queued(CHANNEL, 1);
+        crate::runtime_presence_updates::send_llm_trace_with_source(
+            &relay,
+            CHANNEL,
+            "turn_started",
+            "acp",
+            &agent,
+            None,
+            None,
+            serde_json::json!({}),
+        )
+        .await;
+        assert!(writes_a_page(CHANNEL));
+        crate::runtime_presence_updates::send_llm_trace_with_source(
+            &relay,
+            CHANNEL,
+            "assistant_delta",
+            "acp",
+            &agent,
+            None,
+            None,
+            serde_json::json!({ "delta": "⟦say⟧Not a channel reply" }),
+        )
+        .await;
+        {
+            let all = locked(&LIVE);
+            assert!(
+                all.get(CHANNEL)
+                    .and_then(|live| live.reporter.draft.as_ref())
+                    .is_none(),
+                "Page co-write turns must not open a marked reply draft"
+            );
+        }
+        crate::runtime_presence_updates::send_llm_trace_with_source(
+            &relay,
+            CHANNEL,
+            "turn_completed",
+            "acp",
+            &agent,
+            None,
+            None,
+            serde_json::json!({}),
+        )
+        .await;
+        assert!(!writes_a_page(CHANNEL));
+
+        server.abort();
+    }
+
+    #[test]
+    fn work_span_checkpoints_coalesce_in_progress_steps_and_diffs_then_finalize() {
+        let mut reporter = reporter();
+        reporter.turn_started();
+        let start_frame = reporter.next_frame(true).unwrap();
+        let work_id = start_frame.work_message_id.unwrap();
+        let t0 = std::time::Instant::now();
+        assert!(
+            reporter
+                .take_due_work_checkpoint(t0 + Duration::from_secs(10))
+                .is_none(),
+            "zero-step spans never emit noisy checkpoints"
+        );
+
+        reporter.tool(Some("Read"), Some("src/app.tsx"), None);
+        assert!(
+            reporter.take_due_work_checkpoint(t0).is_none(),
+            "first checkpoint coalesces briefly so fast detail/diff updates fold in"
+        );
+        reporter.enrich_tool(Some("Edit"), Some("src/app.tsx"), Some("-a\n+b"), false);
+
+        let first = reporter
+            .take_due_work_checkpoint(t0 + WORK_CHECKPOINT_FIRST_DELAY + Duration::from_millis(50))
+            .expect("first checkpoint flushes after coalesce delay");
+        assert_eq!(first.message_id, work_id);
+        match &first.activity {
+            ChannelActivity::Work {
+                steps, in_progress, ..
+            } => {
+                assert_eq!(*in_progress, Some(true));
+                assert_eq!(steps.len(), 1);
+                assert_eq!(steps[0].diff.as_deref(), Some("-a\n+b"));
+            }
+            other => panic!("expected work activity, got {other:?}"),
+        }
+        assert!(
+            reporter
+                .take_due_work_checkpoint(t0 + Duration::from_secs(10))
+                .is_none(),
+            "clean span emits no redundant checkpoints"
+        );
+
+        let t1 = t0 + WORK_CHECKPOINT_FIRST_DELAY + Duration::from_millis(50);
+        reporter.tool(Some("Bash"), Some("cargo test"), None);
+        assert!(
+            reporter
+                .take_due_work_checkpoint(t1 + Duration::from_millis(500))
+                .is_none(),
+            "subsequent checkpoints respect WORK_CHECKPOINT_EVERY"
+        );
+        let second = reporter
+            .take_due_work_checkpoint(t1 + WORK_CHECKPOINT_EVERY + Duration::from_millis(50))
+            .expect("second checkpoint flushes with both steps");
+        assert_eq!(second.message_id, work_id);
+        match &second.activity {
+            ChannelActivity::Work {
+                steps, in_progress, ..
+            } => {
+                assert_eq!(*in_progress, Some(true));
+                assert_eq!(steps.len(), 2);
+                assert_eq!(steps[1].tool, "Bash");
+            }
+            other => panic!("expected work activity, got {other:?}"),
+        }
+
+        reporter.turn_ended();
+        let finalized = reporter.take_committed_work();
+        assert_eq!(finalized.len(), 1);
+        assert_eq!(finalized[0].message_id, work_id);
+        match &finalized[0].activity {
+            ChannelActivity::Work {
+                steps, in_progress, ..
+            } => {
+                assert_eq!(*in_progress, None);
+                assert_eq!(steps.len(), 2);
+                assert_eq!(steps[0].diff.as_deref(), Some("-a\n+b"));
+            }
+            other => panic!("expected work activity, got {other:?}"),
+        }
     }
 }

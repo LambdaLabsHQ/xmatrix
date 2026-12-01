@@ -875,6 +875,8 @@ pub enum ChannelActivity {
         started_at: String,
         ended_at: String,
         steps: Vec<WorkActivityStep>,
+        #[serde(skip_serializing_if = "Option::is_none", default)]
+        in_progress: Option<bool>,
     },
 }
 
@@ -952,6 +954,7 @@ pub(crate) fn channel_activity_line(activity: &ChannelActivity) -> String {
             started_at,
             ended_at,
             steps,
+            ..
         } => {
             let duration = format_work_duration(started_at, ended_at);
             match steps.len() {
@@ -2891,6 +2894,7 @@ mod tests {
                     diff: None,
                     at: "2026-12-01T18:00:05Z".into(),
                 }],
+                in_progress: None,
             },
         };
         assert_eq!(
@@ -2905,6 +2909,26 @@ mod tests {
                     "steps": [{ "tool": "Read", "detail": "src/main.rs", "at": "2026-12-01T18:00:05Z" }]
                 }
             })
+        );
+        let in_progress = AgentInstanceClientMessage::ChannelActivity {
+            request_id: Some("work-1:cp1".into()),
+            channel_id: "channel:1".into(),
+            message_id: Some("work-1".into()),
+            activity: ChannelActivity::Work {
+                started_at: "2026-12-01T18:00:00Z".into(),
+                ended_at: "2026-12-01T18:00:05Z".into(),
+                steps: vec![WorkActivityStep {
+                    tool: "Edit".into(),
+                    detail: Some("src/main.rs".into()),
+                    diff: Some("-a\n+b".into()),
+                    at: "2026-12-01T18:00:05Z".into(),
+                }],
+                in_progress: Some(true),
+            },
+        };
+        assert_eq!(
+            serde_json::to_value(in_progress).unwrap()["activity"]["inProgress"],
+            serde_json::json!(true)
         );
         let work_meta = serde_json::json!({
             "xmatrixProvenance": "activity",

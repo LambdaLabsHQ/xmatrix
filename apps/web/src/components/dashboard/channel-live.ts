@@ -39,6 +39,7 @@ export function createChannelLive(options: ChannelLiveWatchOptions & InstanceLiv
       watch.socketDown();
     },
     visible: watch.visible,
+    rewatch: watch.rewatch,
     instances(channelId: string | null, ids: ReadonlySet<string>): void {
       store.instances(channelId, ids);
       presence.instances(channelId, ids);

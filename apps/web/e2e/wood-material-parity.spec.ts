@@ -1,15 +1,44 @@
 import { expect, test } from './fixtures';
-import { E2E_CHANNEL, E2E_SPACE, openGeneralChannelWithHistory, openWorkspaceWithStubs } from './workspace-fixtures';
+import { E2E_CHANNEL, E2E_NOW, E2E_SPACE, openGeneralChannelWithHistory, openWorkspaceWithStubs } from './workspace-fixtures';
 
 for (const mobile of [false, true]) {
   test(`${mobile ? 'mobile' : 'desktop'} chrome keeps one wood and the detail cards are paper`, async ({ page }, testInfo) => {
     await page.setViewportSize(mobile ? { width: 390, height: 844 } : { width: 1440, height: 900 });
-    await openGeneralChannelWithHistory(page, { ...E2E_CHANNEL, summary: 'Paper beside the conversation.' }, []);
+    await openGeneralChannelWithHistory(page, {
+      ...E2E_CHANNEL,
+      summary: 'Paper beside the conversation.',
+      summarySource: {
+        author: { agentName: 'claude', instanceId: 'inst-claude-1' },
+        throughSequence: 12,
+        generatedAt: E2E_NOW,
+      },
+      historyHeadSequence: 15,
+    }, []);
     if (mobile) await page.getByRole('button', { name: 'More', exact: true }).tap();
     // The details rail's blocks are the conversation's paper (Daniel 2026-12-01), not planks.
     const summary = page.locator('.app-detail-sheet').filter({ has: page.getByRole('heading', { name: 'Summary', exact: true }) });
     await expect(summary).toBeVisible();
     expect(await summary.evaluate((node) => getComputedStyle(node).backgroundImage)).not.toContain('/textures/wood.');
+    // Summary prose and provenance keep paper typography rather than inheriting wood's 740 engraving or glass hover.
+    const regenerate = summary.getByRole('button', { name: 'Regenerate Summary' });
+    if (!mobile) await regenerate.hover();
+    await expect(summary.locator('.identity-avatar-face')).toBeVisible();
+    const paperType = await summary.evaluate((node) => {
+      const prose = node.querySelector('p')!;
+      const sequence = Array.from(node.querySelectorAll('span')).find((el) => el.textContent?.trim() === '#12')!;
+      const button = node.querySelector('button')!;
+      return {
+        proseWeight: Number(getComputedStyle(prose).fontWeight),
+        proseColor: getComputedStyle(prose).color,
+        colophonColor: getComputedStyle(sequence).color,
+        buttonRadius: getComputedStyle(button).borderRadius,
+        buttonBackdrop: getComputedStyle(button).backdropFilter,
+      };
+    });
+    expect(paperType.proseWeight).toBeLessThanOrEqual(500);
+    expect(paperType.colophonColor).not.toBe(paperType.proseColor);
+    expect(paperType.buttonRadius).not.toBe('999px');
+    expect(paperType.buttonBackdrop).toBe('none');
     if (mobile) {
       await page.screenshot({ path: testInfo.outputPath('paper-details.png') });
       return;
