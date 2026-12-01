@@ -3,7 +3,7 @@
 import { AnimatedIcon } from "@/components/ui/animated-icon";
 import { useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { LifeBuoy, Loader2, Send, X } from "lucide-react";
+import { Bug, Loader2, Send, X } from "lucide-react";
 import type { ClientDefectAction, SupportHandoffPart } from "@xmatrix/protocol";
 
 import { HandleInSidePanelButton } from "./ask-card";
@@ -26,7 +26,7 @@ const PART_LABEL: Record<SupportHandoffPart, string> = {
   messages: "Read the conversation", diagnostics: "Diagnostics", logs: "Daemon logs",
 };
 
-const STATUS_LABEL = { approved: "Support can read it", revoked: "Withdrawn", expired: "Expired" } as const;
+const STATUS_LABEL = { approved: "Shared with xMatrix", revoked: "Withdrawn", expired: "Expired" } as const;
 
 /**
  * The cards a support handoff posts (docs/cross-space-read-grants.md#support-handoffs):
@@ -76,7 +76,7 @@ export function SupportHandoffCard({ card, body, token, userId, onHandleInSidePa
       {body}
       {handoff && (
         <p className="flex items-start gap-1.5 text-xs font-semibold text-muted-foreground">
-          <LifeBuoy className="mt-[1px] size-3.5 shrink-0" />
+          <Bug className="mt-[1px] size-3.5 shrink-0" />
           <span>
             {STATUS_LABEL[handoff.status]}
             {live && <> · until {new Date(handoff.expiresAt).toLocaleDateString()} · {readCountLabel(handoff.readCount)}</>}
@@ -177,20 +177,29 @@ function SupportHandoffPartView({ read }: { read: { part: SupportHandoffPart; re
   );
 }
 
-/** On xMatrix's own failure notices: hand this conversation to support from where it went wrong. */
-export function SupportHandoffOffer({ channelId, channelName, onHandleInSidePanel }: {
+/** On xMatrix's own failure notices: report this conversation for diagnosis from where it went wrong. */
+export function SupportHandoffOffer({ channelId, channelName, subtle = false, onHandleInSidePanel }: {
   channelId: string;
   channelName?: string;
+  /** Quiet footer link for upstream failures (rate limits, quota, network) instead of a main card button. */
+  subtle?: boolean;
   onHandleInSidePanel?: () => void;
 }) {
   if (onHandleInSidePanel) {
     return <HandleInSidePanelButton onClick={onHandleInSidePanel} />;
   }
   return (
-    <button type="button" data-paper-action="" className={PAPER_SECONDARY_ACTION}
-      onClick={() => openSupportHandoff({ channelId, ...(channelName ? { channelName } : {}) })}>
-      <LifeBuoy className="size-3.5" />
-      Hand to xMatrix support
+    <button
+      type="button"
+      data-paper-action=""
+      className={
+        subtle
+          ? "cursor-pointer border-0 bg-transparent p-0 text-xs font-medium text-muted-foreground underline-offset-2 [box-shadow:none] transition-colors hover:text-foreground hover:underline"
+          : PAPER_SECONDARY_ACTION
+      }
+      onClick={() => openSupportHandoff({ channelId, ...(channelName ? { channelName } : {}) })}
+    >
+      Report to xMatrix
     </button>
   );
 }

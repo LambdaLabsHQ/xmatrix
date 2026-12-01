@@ -54,6 +54,9 @@ test("a turn with no provider status says it stopped and how to continue", async
   await expect(card.getByText("To continue", { exact: true })).toBeVisible();
   await expect(card.getByText("Reply to it to continue.", { exact: true })).toBeVisible();
   await expect(card.getByText("Failure reference:", { exact: false })).toBeHidden();
+  const report = card.getByRole("button", { name: "Report to xMatrix" });
+  await expectBorderlessPaperButton(report);
+  await expect(report.locator("svg")).toHaveCount(0);
 });
 
 test("a later message from the same agent settles the turn-failure card", async ({ page }) => {
@@ -77,8 +80,11 @@ test("a rate-limited turn says so and what to do, with the diagnostics folded aw
   await expect(card).toContainText("Wait a few minutes, then reply to it to continue.", { timeout: 20_000 });
   await expect(card.getByRole("heading", { name: RATE_LIMIT_ERROR, exact: true })).toBeVisible();
   await expect(card.getByText("Failure reference: turn-7f3a", { exact: false })).toBeHidden();
-  // Support handoff uses borderless solid-color rounded paper styling inside the problem card.
-  await expectBorderlessPaperButton(card.getByRole("button", { name: "Hand to xMatrix support" }));
+  // Upstream rate limits keep "Report to xMatrix" as a quiet footer link beside Details with no icon.
+  const report = card.getByRole("button", { name: "Report to xMatrix" });
+  await expect(report).toBeVisible();
+  await expect(report.locator("svg")).toHaveCount(0);
+  await expect(report).toHaveCSS("background-color", "rgba(0, 0, 0, 0)");
   await page.screenshot({ path: test.info().outputPath("turn-failure-after.png") });
   await card.getByText("Details", { exact: true }).click();
   await expect(card.getByText("Failure reference: turn-7f3a", { exact: false })).toBeVisible();
