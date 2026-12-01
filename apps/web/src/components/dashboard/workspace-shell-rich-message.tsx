@@ -4,7 +4,7 @@
  * Shared rich-message presentation (markdown body).
  * Lives below composer/timeline so both views can import without forming an SCC.
  */
-import { memo } from "react";
+import { memo, type ReactNode } from "react";
 import renderMarkdown, { type Components } from "react-markdown";
 import type { ConnectorInvocation } from "@xmatrix/protocol";
 import { markdownRemarkPlugins } from "@/lib/markdown-plugins";
@@ -30,6 +30,8 @@ type RichMessageInput = {
   collapsed?: boolean;
   components?: Components;
   connector?: ConnectorInvocation;
+  /** What the connector command returned, drawn right after its chip. */
+  connectorResult?: ReactNode;
 };
 
 export const RichMessageContent = memo(function RichMessageContent(input: RichMessageInput) {
@@ -44,6 +46,7 @@ export function prepareRichMessageContent({
   collapsed = false,
   components = messageMarkdownComponents,
   connector,
+  connectorResult,
 }: RichMessageInput) {
   const picturedPlaces = new Set<number>();
   if (!body) {
@@ -79,6 +82,7 @@ export function prepareRichMessageContent({
       {command && invocation ? (
         <p className={RICH_MESSAGE_PARAGRAPH_CLASS_NAME}>
           <ConnectorCommandChip invocation={invocation} text={command} />
+          {connectorResult}
         </p>
       ) : null}
       {prose}

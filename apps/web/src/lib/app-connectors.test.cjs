@@ -61,3 +61,13 @@ test("the list groups apps by state, and splits the unconnected ones by category
     ["More", ["stripe"]],
   ]);
 });
+
+test("a connector result previews as the style its connector chose", () => {
+  const { connectorResultPreviewLines } = require("./connector-result.ts");
+  const detail = "## 3 unresolved issues\n\n| Issue | Events |\n|---|---|\n| **TypeError** in [checkout](https://x.test/1) | 12 |\n" +
+    "| ReferenceError | 4 |\n```\ntrace\n``` — https://sentry.io/issues";
+  assert.deepEqual(connectorResultPreviewLines(detail, "title"), ["3 unresolved issues"]);
+  assert.deepEqual(connectorResultPreviewLines(detail, "lines"), ["3 unresolved issues", "Issue · Events", "TypeError in checkout · 12"]);
+  assert.equal(connectorResultPreviewLines(detail, "excerpt").length, 1);
+  assert.deepEqual(connectorResultPreviewLines(detail, "status"), []);
+});
