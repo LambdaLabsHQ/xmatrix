@@ -6,6 +6,7 @@ import { Globe, Lock, Mail, UserPlus, Users, X } from "lucide-react";
 import type { PageSharing, SpaceMember } from "@xmatrix/protocol";
 import { formatRelativeAge } from "@/components/dashboard/time-display";
 import { DialogButton } from "@/components/dashboard/centered-dialog-shell";
+import { actionClass } from "@/components/ui/action-tone";
 import { Input } from "@/components/ui/input";
 import { statusInkClass } from "@/components/ui/status-tone";
 import { pageApi } from "@/lib/pages/page-client";
@@ -133,7 +134,7 @@ function SharePeople({ sharing, members, onChange }: {
         <div key={person.userId} className={LINE}>
           <span className="min-w-0 flex-1 truncate" title={person.email ?? undefined}>{person.name}</span>
           <button type="button" disabled={change.isPending}
-            className="h-7 shrink-0 rounded-full px-2.5 text-[12px] font-medium text-muted-foreground hover:bg-foreground/5 hover:text-foreground disabled:opacity-50"
+            className={actionClass({ variant: "quiet", size: "sm" }, "rounded-full font-medium text-muted-foreground")}
             aria-label={`${person.name} ${person.access === "edit" ? "can edit; make read-only" : "can read; let edit"}`}
             onClick={() => change.mutate(sharing.people.map((item) => item.userId === person.userId
               ? { ...item, access: item.access === "edit" ? "read" : "edit" } : item))}>
