@@ -5,6 +5,13 @@
 When a background task finishes, Claude Code starts a turn by itself, and the runtime shows it on the Run's last Channel. If the task's notification was written right behind a Channel turn's result, the stream reader read it while the finished turn was still waiting to be collected, counted it as that turn's, and never opened the self-started turn. Everything Claude then wrote was dropped as belonging to no turn: no live output, no traces, and a reply marked `⟦say⟧ … ⟦/say⟧` in it was never sent, with nothing telling the Agent. The Run also looked idle, so a person's message was delivered as a new turn rather than as one joining the work in progress. A turn whose result was handed over now counts as finished for the reader at once (`claude_stream_reader`).
 
 CLI. Recovery is a CI-validated beta reverting this change.
+## Unreleased: an Agent's message is no longer refused over messages it has not read
+
+The Hub refused an Agent's send (`channel_read_stale`) while the Channel held a newer message from someone else that the sender had not read, so that an answer was not written over a correction. In a Channel where several Agents work, that newer message is nearly always another Agent's progress note or a GitHub notice: on 2026-12-01 one conversation had five sends refused in an hour, none of them over anything that changed the answer, and each cost the Agent a second attempt while a person waited. A person's message now reaches a working Agent as it arrives and must be answered before the Agent's next step, which covers what the check was for. Daniel decided on 2026-12-01 to remove it.
+
+The Hub no longer compares `readThroughSequence` with the Channel's head. Clients that still send the field are accepted, and it is ignored. The query behind the check (`unreadSince`) and the helper only it used (`connectorReceiptAnswersCommandSql`) are gone. Connector writes, launches and irreversible actions keep their own permissions and approvals.
+
+Hub; takes effect for every client as soon as it is live. Recovery is a CI-validated beta reverting this change.
 
 ## Unreleased: a reply an Agent streams with ⟦say⟧ is sent whatever arrived while it was written
 
