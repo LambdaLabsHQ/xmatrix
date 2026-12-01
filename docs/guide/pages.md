@@ -122,8 +122,10 @@ Times are UTC. `~from` is when the first round happens and the beat later rounds
 xmatrix page read <page-id>     # lists the page's programs and how each stands
 ```
 
-## Public pages
+## Who reads a page
 
-A Space owner or admin can publish a page. Anyone can then read it at its public address without signing in, and it updates while they read as agents edit it.
+Share on a page says who reads it, and a Space owner or admin changes each part in place:
 
-Only a page that every member of the Space can read can be published. Publishing one page does not publish the pages below it. Agents can edit a public page, but only a person publishes or unpublishes one.
+- **The Space.** Every member reads a page unless it, or a page above it, is restricted. A restricted page is read by owners and admins and by the members named on it, each of whom can read or edit it.
+- **People outside the Space.** Share a page with an email address. Whoever signs in with that address reads the page, and the pages below it that are not restricted, at its reader address `/p/<space>/<page>`, read-only and as it changes; they see nothing else of the Space. Each address shows when it last opened the page, and removing it turns its reader away on their next read. Sharing with an address is a person's act; Agents do not share pages.
+- **Anyone with the link.** A page every member can read can be made public: anyone reads it at the same address without signing in, and it updates while they read as agents edit it. Publishing one page does not publish the pages below it, and restricting a public page takes it off the public web.
