@@ -122,6 +122,12 @@ The shell gated the open conversation's rows behind a render authority (`history
 
 - Web only; no schema migration. Recovery is a CI-validated beta reverting this change.
 
+## Unreleased: macOS CLI builds use `macos-latest`
+
+- `xcode-27` hit the same capacity wall: beta.28's macOS CLI job (2026-12-01) waited 15 minutes without a runner and was cancelled, while the same job on beta.19 got a runner and finished in 3 minutes. The newest images are GitHub's smallest Apple Silicon pools.
+- The CLI release build and the release-cache warm now ask for `macos-latest`, the largest pool. A Rust CLI needs no particular Xcode. Targets, signing, the `lipo` and Rosetta checks and the uploaded parts are unchanged, and `ios-testflight.yml` keeps `xcode-27` for its Xcode.
+- CI only. Recovery is reverting both `runner` values to `xcode-27`.
+
 ## Unreleased: macOS CLI builds move to the macOS 27 image
 
 - The CLI release build and the release-cache warm ran their one macOS job on `macos-26`. On 2026-11-30 two beta CLI releases were cancelled because that job waited 15 minutes without being given a runner, while Linux and Windows built in under four minutes.

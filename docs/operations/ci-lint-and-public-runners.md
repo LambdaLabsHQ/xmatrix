@@ -240,8 +240,10 @@ requests are not scanned. Recovery is a CI-validated change that makes the
 train's `gates` need a scan again.
 
 CLI release builds run both macOS architectures sequentially on a single hosted
-`xcode-27` (Apple Silicon, macOS 27) VM; GitHub names that image by its Xcode and
-has no `macos-27` label: `aarch64-apple-darwin` natively and
+`macos-latest` (Apple Silicon) VM, GitHub's largest macOS pool. The newest
+images (`macos-26`, then `xcode-27`) each left a release's macOS job waiting 15
+minutes for a runner and cancelled it; a Rust CLI does not need the newest
+Xcode. `aarch64-apple-darwin` builds natively and
 `x86_64-apple-darwin` cross-compiled, each with its own restored per-target
 `kache` store (`macos-arm64`, then `macos-x64`) and one isolated Developer ID
 signing keychain. Running both on two concurrent macOS VMs hit GitHub's

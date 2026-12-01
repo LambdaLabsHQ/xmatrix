@@ -65,8 +65,8 @@ test("macOS CLI release and cache warm use one Apple Silicon job for both archit
     const macEntries = entries.filter((entry) => String(entry.target).includes("apple-darwin"));
     assert.equal(macEntries.length, 1, `${file} must schedule exactly one macOS job`);
     const [mac] = macEntries;
-    // GitHub's macOS 27 image answers to `xcode-27`; no `macos-27` label exists.
-    assert.match(String(mac.runner), /xcode-27/u);
+    // GitHub's largest Apple Silicon pool; the newest images ran out of runners.
+    assert.match(String(mac.runner), /macos-latest/u);
     assert.equal(mac.primary_target, "aarch64-apple-darwin");
     assert.equal(mac.secondary_target, "x86_64-apple-darwin");
     assert.equal(mac.part, "macos-arm64");
