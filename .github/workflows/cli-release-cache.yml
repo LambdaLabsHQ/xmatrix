@@ -44,14 +44,14 @@ jobs:
             target: x86_64-unknown-linux-gnu
             runner: ubuntu-24.04
           # Warm both macOS per-target kache stores sequentially on one
-          # `xcode-27` (macOS 27) VM so main pushes do not compete for two Apple Silicon
+          # `macos-latest` VM, the image release builds use, so main pushes do not compete for two Apple Silicon
           # runners simultaneously alongside CLI and iOS releases.
           - part: macos-arm64
             target: aarch64-apple-darwin,x86_64-apple-darwin
             primary_target: aarch64-apple-darwin
             secondary_part: macos-x64
             secondary_target: x86_64-apple-darwin
-            runner: xcode-27
+            runner: macos-latest
           - part: windows-x64
             target: x86_64-pc-windows-msvc
             runner: windows-2025
