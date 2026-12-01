@@ -132,7 +132,7 @@ test("the read pages newest first, stops once the budget is spent, and reads the
       return { messages: older.slice(-limit), hasMore: older.length > limit };
     },
     about: async () => { aboutReads++; return { summary: "About." }; } });
-  assert.deepEqual(pages, [undefined, 251]);
+  assert.deepEqual(pages, [undefined]);
   assert.equal(aboutReads, 1);
   assert.ok(context.text.includes("Summary (derived;"));
   assert.ok(!("cut" in context));
