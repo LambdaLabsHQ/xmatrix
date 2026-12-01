@@ -51,8 +51,10 @@ pub(crate) struct ClosedReply {
     pub(crate) reply: ReplyRef,
     pub(crate) final_reply: bool,
     pub(crate) launch: bool,
+    pub(crate) wait: bool,
     pub(crate) channel: Option<String>,
     pub(crate) attachments: Vec<String>,
+    pub(crate) edit: Option<String>,
     pub(crate) body: String,
 }
 
@@ -279,7 +281,10 @@ impl Reporter {
             self.synced = true;
             self.dirty = true;
         }
-        let local_draft = self.draft.as_ref().filter(|draft| self.is_local_draft(draft));
+        let local_draft = self
+            .draft
+            .as_ref()
+            .filter(|draft| self.is_streamed_draft(draft));
         let append = local_draft
             .map(|draft| piece(&draft.text[self.sent..]).to_string())
             .filter(|text| !text.is_empty());
@@ -355,8 +360,8 @@ impl Reporter {
                     }
                 }
                 SayEvent::ReplyOpened(attrs) => {
-                    let local = self.targets_local_channel(attrs.channel.as_deref());
-                    if local {
+                    let streamed = self.is_streamed_attrs(&attrs);
+                    if streamed {
                         // Commit any accumulated tool work before the reply so the
                         // work entry lands in sequence order ahead of the reply it produced.
                         self.finish_work_span();
@@ -370,7 +375,7 @@ impl Reporter {
                         text: String::new(),
                     });
                     self.set_state(LiveOutputState::Writing, None, None);
-                    if local {
+                    if streamed {
                         self.dirty = true;
                     }
                 }
@@ -381,11 +386,12 @@ impl Reporter {
                         } else {
                             &text
                         });
-                        if draft
-                            .attrs
-                            .channel
-                            .as_deref()
-                            .is_none_or(|target| target == self.channel_id)
+                        if draft.attrs.edit.is_none()
+                            && draft
+                                .attrs
+                                .channel
+                                .as_deref()
+                                .is_none_or(|target| target == self.channel_id)
                         {
                             self.dirty = true;
                         }
@@ -398,7 +404,7 @@ impl Reporter {
                 }
                 SayEvent::ReplyUnclosed => {
                     if let Some(draft) = self.draft.take() {
-                        if self.is_local_draft(&draft) {
+                        if self.is_streamed_draft(&draft) {
                             let reply = self.reply_ref(&draft);
                             if self.synced && self.shown {
                                 self.abandon(&reply);
@@ -413,19 +419,23 @@ impl Reporter {
         ends
     }
 
-    fn targets_local_channel(&self, channel: Option<&str>) -> bool {
-        channel.is_none_or(|target| target == self.channel_id)
+    fn is_streamed_attrs(&self, attrs: &SayAttrs) -> bool {
+        attrs.edit.is_none()
+            && attrs
+                .channel
+                .as_deref()
+                .is_none_or(|target| target == self.channel_id)
     }
 
-    fn is_local_draft(&self, draft: &Draft) -> bool {
-        self.targets_local_channel(draft.attrs.channel.as_deref())
+    fn is_streamed_draft(&self, draft: &Draft) -> bool {
+        self.is_streamed_attrs(&draft.attrs)
     }
 
     fn close(&mut self, draft: Draft) -> ReplyEnd {
-        let is_local = self.is_local_draft(&draft);
+        let is_streamed = self.is_streamed_draft(&draft);
         let reply = self.reply_ref(&draft);
         let body = draft.text.trim_end();
-        if is_local {
+        if is_streamed {
             if self.synced {
                 // Watchers get the rest of the reply before anything newer; the
                 // message replaces it when it lands.
@@ -449,8 +459,10 @@ impl Reporter {
             reply,
             final_reply: draft.attrs.final_reply,
             launch: draft.attrs.launch,
+            wait: draft.attrs.wait,
             channel: draft.attrs.channel,
             attachments: draft.attrs.attachments,
+            edit: draft.attrs.edit,
             body: body.to_string(),
         })
     }
@@ -1283,12 +1295,34 @@ mod tests {
         // Naming the current channel explicitly still streams locally as usual.
         reporter.turn_started();
         frames(&mut reporter);
-        reporter.text(&format!("⟦say channel:{CHANNEL}⟧local text"));
+        reporter.text(&format!("⟦say channel:{CHANNEL} wait⟧local text"));
         let local_frame = reporter.next_frame(true).unwrap();
         assert_eq!(local_frame.append.as_deref(), Some("local text"));
         assert!(local_frame.reply_message_id.is_some());
         let local_reply = closed(reporter.text("⟦/say⟧"));
         assert!(local_reply.targets_channel(CHANNEL));
+        assert!(local_reply.wait);
+
+        // An in-place edit never streams as a new reply bubble or abandons locally.
+        reporter.turn_started();
+        frames(&mut reporter);
+        reporter.text("⟦say edit:m-99⟧updated body");
+        assert!(
+            frames(&mut reporter)
+                .iter()
+                .all(|frame| frame.append.is_none() && frame.reply_message_id.is_none())
+        );
+        let edited = closed(reporter.text("⟦/say⟧"));
+        assert_eq!(edited.edit.as_deref(), Some("m-99"));
+        assert_eq!(edited.body, "updated body");
+        reporter.text("⟦say edit:m-99⟧unclosed edit");
+        frames(&mut reporter);
+        assert_eq!(reporter.turn_ended(), [ReplyEnd::Unclosed]);
+        assert!(
+            frames(&mut reporter)
+                .iter()
+                .all(|frame| frame.reply_abandoned.is_none())
+        );
     }
 
     #[test]

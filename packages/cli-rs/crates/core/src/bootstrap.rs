@@ -457,8 +457,10 @@ mod tests {
             "⟦say reply:<messageId>⟧",
             "⟦say final⟧",
             "⟦say launch⟧",
+            "⟦say wait⟧",
             "⟦say channel:<channelId>⟧",
             "⟦say attach:<path>⟧",
+            "⟦say edit:<messageId>⟧",
             "`--launch`",
             "skip context-only messages and others' progress",
         ] {

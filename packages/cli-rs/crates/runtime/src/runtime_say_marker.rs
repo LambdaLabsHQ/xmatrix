@@ -1,8 +1,9 @@
 //! Finds the replies an Agent marks in its ordinary text: `⟦say⟧ … ⟦/say⟧`,
-//! with optional attributes `reply:<messageId>`, `final`, `launch`,
-//! `channel:<channelId>`, and `attach:<path>` (repeatable; quote paths with
-//! spaces). Only what is inside is a Channel reply; everything else stays
-//! local to the Run.
+//! with optional attributes `reply:<messageId>`, `final`, `launch`, `wait`,
+//! `channel:<channelId>`, `attach:<path>` (repeatable; quote paths with
+//! spaces), or `edit:<messageId>` (in-place edit, optionally with
+//! `channel:<channelId>`). Only what is inside is a Channel action; everything
+//! else stays local to the Run.
 //!
 //! A pure state machine, `(state, chunk) -> (state, events)`, with no I/O:
 //! the text arrives in pieces cut anywhere, so the end of a piece that may
@@ -36,10 +37,14 @@ pub(crate) struct SayAttrs {
     pub(crate) final_reply: bool,
     /// `launch`: start mentioned Agents instead of only mentioning them.
     pub(crate) launch: bool,
-    /// `channel:<channelId>`: send this reply to another Channel.
+    /// `wait`: mark that the sender is waiting on whoever the message mentions.
+    pub(crate) wait: bool,
+    /// `channel:<channelId>`: send or edit in another Channel.
     pub(crate) channel: Option<String>,
     /// `attach:<path>`: local files to upload and attach to this reply.
     pub(crate) attachments: Vec<String>,
+    /// `edit:<messageId>`: edit an existing message in place instead of appending.
+    pub(crate) edit: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -276,6 +281,11 @@ fn say_attrs(inner: &str) -> Option<SayAttrs> {
                 return None;
             }
             attrs.reply_to = Some(id.to_string());
+        } else if let Some(id) = word.strip_prefix("edit:") {
+            if attrs.edit.is_some() || !is_identifier(id, MAX_MESSAGE_ID) {
+                return None;
+            }
+            attrs.edit = Some(id.to_string());
         } else if let Some(id) = word.strip_prefix("channel:") {
             if attrs.channel.is_some() || !is_identifier(id, MAX_CHANNEL_ID) {
                 return None;
@@ -285,9 +295,20 @@ fn say_attrs(inner: &str) -> Option<SayAttrs> {
             attrs.final_reply = true;
         } else if word == "launch" && !attrs.launch {
             attrs.launch = true;
+        } else if word == "wait" && !attrs.wait {
+            attrs.wait = true;
         } else {
             return None;
         }
+    }
+    if attrs.edit.is_some()
+        && (attrs.reply_to.is_some()
+            || attrs.final_reply
+            || attrs.launch
+            || attrs.wait
+            || !attrs.attachments.is_empty())
+    {
+        return None;
     }
     Some(attrs)
 }
@@ -445,22 +466,24 @@ mod tests {
     }
 
     #[test]
-    fn the_opening_marker_parses_launch_channel_and_attachments_in_any_order() {
+    fn the_opening_marker_parses_launch_wait_channel_edit_and_attachments() {
         let channel = "d2efd7ec-f81b-21e8-0d96-169886005dad";
         let expected = ReplyOpened(SayAttrs {
             reply_to: Some("m-1".into()),
             final_reply: true,
             launch: true,
+            wait: true,
             channel: Some(channel.into()),
             attachments: vec![
                 "/tmp/report.png".into(),
                 "/tmp/my dir/screen \"1\".png".into(),
                 r"C:\Users\alice\shot.png".into(),
             ],
+            edit: None,
         });
         assert_however_cut(
             &format!(
-                r#"⟦say launch channel:{channel} attach:/tmp/report.png reply:m-1 attach:"/tmp/my dir/screen \"1\".png" final attach:"C:\Users\alice\shot.png"⟧@codex:1 look⟦/say⟧"#
+                r#"⟦say launch wait channel:{channel} attach:/tmp/report.png reply:m-1 attach:"/tmp/my dir/screen \"1\".png" final attach:"C:\Users\alice\shot.png"⟧@codex:1 look⟦/say⟧"#
             ),
             &[expected, reply("@codex:1 look"), ReplyClosed],
         );
@@ -472,6 +495,18 @@ mod tests {
                     ..SayAttrs::default()
                 }),
                 reply("hi"),
+                ReplyClosed,
+            ],
+        );
+        assert_however_cut(
+            &format!("⟦say edit:m-42 channel:{channel}⟧updated status⟦/say⟧"),
+            &[
+                ReplyOpened(SayAttrs {
+                    edit: Some("m-42".into()),
+                    channel: Some(channel.into()),
+                    ..SayAttrs::default()
+                }),
+                reply("updated status"),
                 ReplyClosed,
             ],
         );
@@ -529,6 +564,15 @@ mod tests {
             "⟦say reply:a reply:b⟧ hello",
             "⟦say final final⟧ hello",
             "⟦say launch launch⟧ hello",
+            "⟦say wait wait⟧ hello",
+            "⟦say edit:⟧ hello",
+            "⟦say edit:bad/id⟧ hello",
+            "⟦say edit:a edit:b⟧ hello",
+            "⟦say edit:m-1 launch⟧ hello",
+            "⟦say edit:m-1 wait⟧ hello",
+            "⟦say edit:m-1 final⟧ hello",
+            "⟦say edit:m-1 reply:m-0⟧ hello",
+            "⟦say edit:m-1 attach:/tmp/a.png⟧ hello",
             "⟦say channel:⟧ hello",
             "⟦say channel:bad/id⟧ hello",
             "⟦say channel:a channel:b⟧ hello",
