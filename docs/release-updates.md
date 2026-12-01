@@ -1,5 +1,15 @@
 # Release Updates
 
+## Unreleased: Retire CLI write/control commands in favor of the `⟦say …⟧` token stream
+
+All Channel messaging, message mutation, Norn request lifecycle, human request cards, channel controls, page lifecycle controls, and goal controls now execute exclusively through the `⟦say …⟧ … ⟦/say⟧` token stream and are removed from the CLI and Hub dynamic CLI commands:
+
+- **Token-stream controls added**: `delete:<id>`, `react:<id> emoji:<e>`, `request reply|refuse|broke|delegate|cancel`, `card secret-add|secret-access|sign-in|settings`, `channel subscribe|rename|join|leave`, `page link|unlink|resolve|rename|delete`, and `goal set|clear`, with next-turn `[Control]` receipts and failure notifications.
+- **CLI & Hub dynamic commands removed**: `xmatrix send`, `xmatrix channel send|edit-message|delete-message|react|rename|join|leave`, `xmatrix request secret-add|secret-access|sign-in|settings`, `xmatrix goal set|clear`, `xmatrix page link|unlink|resolve|rename|delete`, Hub dynamic `ask|confirm|choose|reply|refuse|broke|delegate|cancel`, and `xmatrix settings ask` (read-only queries and local tools remain).
+- **Hub raw-marker guard**: Agent Run message appends and edits carrying unescaped top-level `⟦say …⟧ … ⟦/say⟧` blocks outside code formatting are rejected with `400 raw_say_marker_in_message_body` so legacy running instances cannot leak raw markers into Channels.
+
+Protocol, Hub, CLI, and Web. Recovery is a CI-validated beta reverting this change.
+
 ## Unreleased: work steps now show file modification diffs
 
 Now that live work rows and folded work activity already show tool calls, file modification steps carry bounded, secret-redacted unified diffs so readers can inspect code changes directly in the conversation timeline.
