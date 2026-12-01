@@ -287,11 +287,6 @@ struct PageSummaryResponse {
     page: PageSummary,
 }
 
-#[derive(Deserialize)]
-struct RemoveResponse {
-    removed: bool,
-}
-
 /// An edit is merged and committed by the page's live session, which says
 /// what it did besides its text.
 #[derive(Deserialize)]
@@ -369,20 +364,6 @@ fn run_conversation() -> Option<String> {
     xmatrix_cli_core::run_env::var("XMATRIX_AUTO_JOIN_CHANNEL_ID")
         .ok()
         .filter(|value| !value.trim().is_empty())
-}
-
-/// The Space and conversation a link or unlink names: by default this Run's.
-async fn link_target(
-    hub_url: &str,
-    token: &str,
-    space: Option<String>,
-    conversation: Option<String>,
-) -> error::Result<(String, String)> {
-    let space = resolve_space(hub_url, token, space).await?;
-    let conversation = conversation
-        .or_else(run_conversation)
-        .ok_or_else(|| CliError::Launch("pass --conversation <channel-id>".into()))?;
-    Ok((space, conversation))
 }
 
 pub(crate) async fn resolve_space(
@@ -1298,31 +1279,6 @@ pub async fn cmd_page(hub_url: &str, token: &str, command: PageCommand) -> error
             );
             Ok(())
         }
-        PageCommand::Rename { page, title, space } => {
-            let space = resolve_space(hub_url, token, space).await?;
-            let url = with_route(hub_url, &page_route(&space, &page));
-            let renamed: PageSummaryResponse =
-                http::request_json(&url, "PATCH", Some(token), Some(json!({ "title": title })))
-                    .await?;
-            println!(
-                "{} Renamed {page} to {}",
-                "✓".green().bold(),
-                renamed.page.title
-            );
-            Ok(())
-        }
-        PageCommand::Delete { page, space } => {
-            let space = resolve_space(hub_url, token, space).await?;
-            let url = with_route(hub_url, &page_route(&space, &page));
-            let response: RemoveResponse =
-                http::request_json(&url, "DELETE", Some(token), None).await?;
-            if response.removed {
-                println!("{} Deleted {page}", "✓".green().bold());
-                Ok(())
-            } else {
-                Err(CliError::Http(format!("{page} was not deleted")))
-            }
-        }
         PageCommand::History { page, space } => {
             let space = resolve_space(hub_url, token, space).await?;
             let url = with_route(hub_url, &format!("{}/history", page_route(&space, &page)));
@@ -1350,58 +1306,6 @@ pub async fn cmd_page(hub_url: &str, token: &str, command: PageCommand) -> error
             }
             Ok(())
         }
-        PageCommand::Link {
-            page,
-            block,
-            space,
-            conversation,
-        } => {
-            let (space, conversation) = link_target(hub_url, token, space, conversation).await?;
-            let url = with_route(hub_url, &format!("/api/spaces/{}/page-links", enc(&space)));
-            let _: serde_json::Value = http::request_json(
-                &url,
-                "POST",
-                Some(token),
-                Some(json!({
-                    "conversationId": conversation,
-                    "pageId": page,
-                    "blockId": block,
-                    "source": "reference",
-                })),
-            )
-            .await?;
-            println!(
-                "{} Linked {} to this conversation",
-                "✓".green().bold(),
-                page
-            );
-            Ok(())
-        }
-        PageCommand::Unlink {
-            page,
-            space,
-            conversation,
-        } => {
-            let (space, conversation) = link_target(hub_url, token, space, conversation).await?;
-            let url = with_route(
-                hub_url,
-                &format!(
-                    "/api/spaces/{}/page-links?pageId={}&conversationId={}",
-                    enc(&space),
-                    enc(&page),
-                    enc(&conversation)
-                ),
-            );
-            let _: serde_json::Value =
-                http::request_json(&url, "DELETE", Some(token), None).await?;
-            println!(
-                "{} Unlinked {} from conversation {}; reading or editing it there does not link it again",
-                "✓".green().bold(),
-                page,
-                conversation
-            );
-            Ok(())
-        }
         PageCommand::Summary {
             page,
             base,
@@ -1425,35 +1329,6 @@ pub async fn cmd_page(hub_url: &str, token: &str, command: PageCommand) -> error
                 page,
                 base,
                 response["summary"]["text"].as_str().unwrap_or_default()
-            );
-            Ok(())
-        }
-        PageCommand::Resolve {
-            page: _,
-            link,
-            reopen,
-            space,
-        } => {
-            let space = resolve_space(hub_url, token, space).await?;
-            let url = with_route(
-                hub_url,
-                &format!(
-                    "/api/spaces/{}/page-links/{}/resolution",
-                    enc(&space),
-                    enc(&link)
-                ),
-            );
-            let _: serde_json::Value = http::request_json(
-                &url,
-                "PUT",
-                Some(token),
-                Some(json!({ "resolved": !reopen })),
-            )
-            .await?;
-            println!(
-                "{} {} {link}",
-                "✓".green().bold(),
-                if reopen { "Reopened" } else { "Resolved" }
             );
             Ok(())
         }

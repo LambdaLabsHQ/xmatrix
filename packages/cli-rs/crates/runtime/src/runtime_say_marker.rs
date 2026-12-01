@@ -12,7 +12,7 @@
 //! A marker inside inline code or a fenced code block is text, so an Agent can
 //! write about the syntax without replying.
 
-use xmatrix_cli_channel::{MarkedQuestion, QuestionVerb};
+use xmatrix_cli_channel::{MarkedControl, MarkedQuestion, QuestionVerb, RequestOutcome};
 
 const OPEN: &str = "⟦say";
 const CLOSE: &str = "⟦/say⟧";
@@ -48,13 +48,14 @@ pub(crate) struct SayAttrs {
     pub(crate) attachments: Vec<String>,
     /// `edit:<messageId>`: edit an existing message in place instead of appending.
     pub(crate) edit: Option<String>,
-    /// A request card is opened once the entire question has been written.
-    pub(crate) question: Option<Box<MarkedQuestion>>,
+    /// A control action (question card, delete, react, request, card, channel, page, goal)
+    /// executed once the block closes instead of appending a reply.
+    pub(crate) control: Option<Box<MarkedControl>>,
 }
 
 impl SayAttrs {
     pub(crate) fn streams_in(&self, channel_id: &str) -> bool {
-        self.question.is_none()
+        self.control.is_none()
             && self.edit.is_none()
             && self
                 .channel
@@ -273,16 +274,12 @@ fn say_attrs(inner: &str) -> Option<SayAttrs> {
     if !(inner.is_empty() || inner.starts_with([' ', '\t'])) || inner.contains('\n') {
         return None;
     }
-    let mut words = inner.split_ascii_whitespace();
-    let verb = match words.next() {
-        Some("ask") => Some(QuestionVerb::Ask),
-        Some("confirm") => Some(QuestionVerb::Confirm),
-        Some("choose") => Some(QuestionVerb::Choose),
-        _ => None,
-    };
-    if let Some(verb) = verb {
+    let trimmed = inner.trim_start_matches([' ', '\t']);
+    if !trimmed.is_empty()
+        && let Some(control) = try_control_attrs(trimmed)?
+    {
         return Some(SayAttrs {
-            question: Some(Box::new(question_attrs(verb, words)?)),
+            control: Some(Box::new(control)),
             ..SayAttrs::default()
         });
     }
@@ -340,6 +337,412 @@ fn say_attrs(inner: &str) -> Option<SayAttrs> {
         return None;
     }
     Some(attrs)
+}
+
+fn next_word(rest: &str) -> Option<(&str, &str)> {
+    let rest = rest.trim_start_matches([' ', '\t']);
+    if rest.is_empty() {
+        return None;
+    }
+    let end = rest.find([' ', '\t']).unwrap_or(rest.len());
+    Some((&rest[..end], &rest[end..]))
+}
+
+/// Parses a control header if `trimmed` begins with a control verb.
+/// Returns `Ok(None)` (as `Some(None)`) when `trimmed` is a normal reply header,
+/// `Some(Some(control))` on valid control syntax, and `None` on malformed control syntax.
+fn try_control_attrs(trimmed: &str) -> Option<Option<MarkedControl>> {
+    let Some((first, rest)) = next_word(trimmed) else {
+        return Some(None);
+    };
+    let control = match first {
+        "ask" => MarkedControl::Question(question_attrs(
+            QuestionVerb::Ask,
+            rest.split_ascii_whitespace(),
+        )?),
+        "confirm" => MarkedControl::Question(question_attrs(
+            QuestionVerb::Confirm,
+            rest.split_ascii_whitespace(),
+        )?),
+        "choose" => MarkedControl::Question(question_attrs(
+            QuestionVerb::Choose,
+            rest.split_ascii_whitespace(),
+        )?),
+        "request" => parse_request_control(rest)?,
+        "card" => parse_card_control(rest)?,
+        "channel" => parse_channel_control(rest)?,
+        "page" => parse_page_control(rest)?,
+        "goal" => parse_goal_control(rest)?,
+        _ if first.starts_with("delete:") => {
+            parse_delete_control(first.strip_prefix("delete:")?, rest)?
+        }
+        _ if first.starts_with("react:") => {
+            parse_react_control(first.strip_prefix("react:")?, rest)?
+        }
+        _ => return Some(None),
+    };
+    Some(Some(control))
+}
+
+fn parse_delete_control(message_id: &str, rest: &str) -> Option<MarkedControl> {
+    if !is_identifier(message_id, MAX_MESSAGE_ID) {
+        return None;
+    }
+    let mut channel = None;
+    let mut permanent = false;
+    for word in rest.split_ascii_whitespace() {
+        if let Some(id) = word.strip_prefix("channel:") {
+            if channel.is_some() || !is_identifier(id, MAX_CHANNEL_ID) {
+                return None;
+            }
+            channel = Some(id.to_string());
+        } else if word == "permanent" && !permanent {
+            permanent = true;
+        } else {
+            return None;
+        }
+    }
+    Some(MarkedControl::DeleteMessage {
+        message_id: message_id.to_string(),
+        channel,
+        permanent,
+    })
+}
+
+fn parse_optional_channel<'a>(words: impl Iterator<Item = &'a str>) -> Option<Option<String>> {
+    let mut channel = None;
+    for word in words {
+        let id = word.strip_prefix("channel:")?;
+        if channel.is_some() || !is_identifier(id, MAX_CHANNEL_ID) {
+            return None;
+        }
+        channel = Some(id.to_string());
+    }
+    Some(channel)
+}
+
+fn parse_key_and_channel<'a>(
+    words: impl Iterator<Item = &'a str>,
+    key_prefix: &str,
+    valid: impl Fn(&str) -> bool,
+) -> Option<(Option<String>, Option<String>)> {
+    let mut value = None;
+    let mut channel = None;
+    for word in words {
+        if let Some(val) = word.strip_prefix(key_prefix) {
+            if value.is_some() || !valid(val) {
+                return None;
+            }
+            value = Some(val.to_string());
+        } else if let Some(id) = word.strip_prefix("channel:") {
+            if channel.is_some() || !is_identifier(id, MAX_CHANNEL_ID) {
+                return None;
+            }
+            channel = Some(id.to_string());
+        } else {
+            return None;
+        }
+    }
+    Some((value, channel))
+}
+
+fn parse_react_control(message_id: &str, rest: &str) -> Option<MarkedControl> {
+    if !is_identifier(message_id, MAX_MESSAGE_ID) {
+        return None;
+    }
+    let (emoji, channel) = parse_key_and_channel(
+        rest.split_ascii_whitespace(),
+        "emoji:",
+        |val| !val.is_empty() && val.len() <= 64,
+    )?;
+    Some(MarkedControl::ReactMessage {
+        message_id: message_id.to_string(),
+        emoji: emoji?,
+        channel,
+    })
+}
+
+fn parse_request_control(rest: &str) -> Option<MarkedControl> {
+    let mut words = rest.split_ascii_whitespace();
+    let action = words.next()?;
+    if let Some(request_ref) = action.strip_prefix("reply:") {
+        if !is_identifier(request_ref, 64) || words.next().is_some() {
+            return None;
+        }
+        return Some(MarkedControl::RequestAnswer {
+            request_ref: request_ref.to_string(),
+            outcome: RequestOutcome::Answered,
+        });
+    }
+    if let Some(request_ref) = action.strip_prefix("refuse:") {
+        if !is_identifier(request_ref, 64) || words.next().is_some() {
+            return None;
+        }
+        return Some(MarkedControl::RequestAnswer {
+            request_ref: request_ref.to_string(),
+            outcome: RequestOutcome::Refused,
+        });
+    }
+    if let Some(request_ref) = action.strip_prefix("broke:") {
+        if !is_identifier(request_ref, 64) || words.next().is_some() {
+            return None;
+        }
+        return Some(MarkedControl::RequestAnswer {
+            request_ref: request_ref.to_string(),
+            outcome: RequestOutcome::Broke,
+        });
+    }
+    if let Some(request_ref) = action.strip_prefix("cancel:") {
+        if !is_identifier(request_ref, 64) || words.next().is_some() {
+            return None;
+        }
+        return Some(MarkedControl::RequestCancel {
+            request_ref: request_ref.to_string(),
+        });
+    }
+    if let Some(request_ref) = action.strip_prefix("delegate:") {
+        let who = words.next()?;
+        if !is_identifier(request_ref, 64)
+            || !who.starts_with('@')
+            || who.len() == 1
+            || words.next().is_some()
+        {
+            return None;
+        }
+        return Some(MarkedControl::RequestDelegate {
+            request_ref: request_ref.to_string(),
+            to: who.to_string(),
+        });
+    }
+    None
+}
+
+fn parse_card_control(rest: &str) -> Option<MarkedControl> {
+    let (action, mut tail) = next_word(rest)?;
+    if let Some(secret_ref) = action.strip_prefix("secret-add:") {
+        if secret_ref.is_empty() || secret_ref.len() > 120 {
+            return None;
+        }
+        let mut env_name = None;
+        let mut description = None;
+        while !tail.trim_start_matches([' ', '\t']).is_empty() {
+            tail = tail.trim_start_matches([' ', '\t']);
+            if let Some(after) = tail.strip_prefix("description:") {
+                let (val, next) = parse_attach_value(after)?;
+                if description.is_some() || val.is_empty() {
+                    return None;
+                }
+                description = Some(val);
+                tail = next;
+            } else if let Some(after) = tail.strip_prefix("env:") {
+                let (val, next) = parse_attach_value(after)?;
+                if env_name.is_some() || val.is_empty() {
+                    return None;
+                }
+                env_name = Some(val);
+                tail = next;
+            } else {
+                return None;
+            }
+        }
+        return Some(MarkedControl::CardSecretAdd {
+            secret_ref: secret_ref.to_string(),
+            env_name,
+            description,
+        });
+    }
+    if action == "secret-access" {
+        let mut secret_refs = Vec::new();
+        for word in tail.split_ascii_whitespace() {
+            let val = word.strip_prefix("ref:")?;
+            if val.is_empty() || val.len() > 120 {
+                return None;
+            }
+            secret_refs.push(val.to_string());
+        }
+        if secret_refs.is_empty() {
+            return None;
+        }
+        return Some(MarkedControl::CardSecretAccess { secret_refs });
+    }
+    if let Some(harness) = action.strip_prefix("sign-in:") {
+        if harness.is_empty() || harness.len() > 64 {
+            return None;
+        }
+        let mut machine = None;
+        while !tail.trim_start_matches([' ', '\t']).is_empty() {
+            tail = tail.trim_start_matches([' ', '\t']);
+            let after = tail.strip_prefix("machine:")?;
+            let (val, next) = parse_attach_value(after)?;
+            if machine.is_some() || val.is_empty() {
+                return None;
+            }
+            machine = Some(val);
+            tail = next;
+        }
+        return Some(MarkedControl::CardSignIn {
+            harness: harness.to_string(),
+            machine,
+        });
+    }
+    if action == "settings" {
+        let mut settings = Vec::new();
+        let mut proposals = Vec::new();
+        while !tail.trim_start_matches([' ', '\t']).is_empty() {
+            tail = tail.trim_start_matches([' ', '\t']);
+            if let Some(after) = tail.strip_prefix("setting:") {
+                let (val, next) = parse_attach_value(after)?;
+                if val.is_empty() {
+                    return None;
+                }
+                settings.push(val);
+                tail = next;
+            } else if let Some(after) = tail.strip_prefix("propose:") {
+                let (val, next) = parse_attach_value(after)?;
+                let (addr, proposed) = val.split_once('=')?;
+                if addr.trim().is_empty() || proposed.trim().is_empty() {
+                    return None;
+                }
+                proposals.push((addr.trim().to_string(), proposed.trim().to_string()));
+                tail = next;
+            } else {
+                return None;
+            }
+        }
+        if settings.is_empty() {
+            return None;
+        }
+        return Some(MarkedControl::CardSettings {
+            settings,
+            proposals,
+        });
+    }
+    None
+}
+
+fn parse_channel_control(rest: &str) -> Option<MarkedControl> {
+    let (action, mut tail) = next_word(rest)?;
+    match action {
+        "subscribe" => {
+            let (url, channel) = parse_key_and_channel(
+                tail.split_ascii_whitespace(),
+                "url:",
+                |val| val.starts_with("https://"),
+            )?;
+            Some(MarkedControl::ChannelSubscribe {
+                url: url?,
+                channel,
+            })
+        }
+        "rename" => Some(MarkedControl::ChannelRename {
+            channel: parse_optional_channel(tail.split_ascii_whitespace())?,
+        }),
+        "join" => {
+            let mut channel = None;
+            let mut member_name = None;
+            while !tail.trim_start_matches([' ', '\t']).is_empty() {
+                tail = tail.trim_start_matches([' ', '\t']);
+                if let Some(after) = tail.strip_prefix("channel:") {
+                    let (id, next) = parse_attach_value(after)?;
+                    if channel.is_some() || !is_identifier(&id, MAX_CHANNEL_ID) {
+                        return None;
+                    }
+                    channel = Some(id);
+                    tail = next;
+                } else if let Some(after) = tail.strip_prefix("name:") {
+                    let (val, next) = parse_attach_value(after)?;
+                    if member_name.is_some() || val.is_empty() {
+                        return None;
+                    }
+                    member_name = Some(val);
+                    tail = next;
+                } else {
+                    return None;
+                }
+            }
+            Some(MarkedControl::ChannelJoin {
+                channel: channel?,
+                member_name,
+            })
+        }
+        "leave" => Some(MarkedControl::ChannelLeave {
+            channel: parse_optional_channel(tail.split_ascii_whitespace())?,
+        }),
+        _ => None,
+    }
+}
+
+fn parse_page_control(rest: &str) -> Option<MarkedControl> {
+    let mut words = rest.split_ascii_whitespace();
+    let action = words.next()?;
+    if let Some(page_id) = action.strip_prefix("link:") {
+        if !is_identifier(page_id, MAX_CHANNEL_ID) {
+            return None;
+        }
+        let (block_id, channel) =
+            parse_key_and_channel(words, "block:", |val| !val.is_empty())?;
+        return Some(MarkedControl::PageLink {
+            page_id: page_id.to_string(),
+            block_id,
+            channel,
+        });
+    }
+    if let Some(page_id) = action.strip_prefix("unlink:") {
+        if !is_identifier(page_id, MAX_CHANNEL_ID) {
+            return None;
+        }
+        return Some(MarkedControl::PageUnlink {
+            page_id: page_id.to_string(),
+            channel: parse_optional_channel(words)?,
+        });
+    }
+    if let Some(link_id) = action.strip_prefix("resolve:") {
+        if !is_identifier(link_id, MAX_CHANNEL_ID) {
+            return None;
+        }
+        let mut reopen = false;
+        for word in words {
+            if word == "reopen" && !reopen {
+                reopen = true;
+            } else {
+                return None;
+            }
+        }
+        return Some(MarkedControl::PageResolve {
+            link_id: link_id.to_string(),
+            reopen,
+        });
+    }
+    if let Some(page_id) = action.strip_prefix("rename:") {
+        if !is_identifier(page_id, MAX_CHANNEL_ID) || words.next().is_some() {
+            return None;
+        }
+        return Some(MarkedControl::PageRename {
+            page_id: page_id.to_string(),
+        });
+    }
+    if let Some(page_id) = action.strip_prefix("delete:") {
+        if !is_identifier(page_id, MAX_CHANNEL_ID) || words.next().is_some() {
+            return None;
+        }
+        return Some(MarkedControl::PageDelete {
+            page_id: page_id.to_string(),
+        });
+    }
+    None
+}
+
+fn parse_goal_control(rest: &str) -> Option<MarkedControl> {
+    let mut words = rest.split_ascii_whitespace();
+    let action = words.next()?;
+    if words.next().is_some() {
+        return None;
+    }
+    match action {
+        "set" => Some(MarkedControl::GoalSet),
+        "clear" => Some(MarkedControl::GoalClear),
+        _ => None,
+    }
 }
 
 fn question_attrs<'a>(
@@ -579,13 +982,13 @@ mod tests {
             "⟦say ask @Daniel by:4h⟧Which account?⟦/say⟧",
             &[
                 ReplyOpened(SayAttrs {
-                    question: Some(Box::new(MarkedQuestion {
+                    control: Some(Box::new(MarkedControl::Question(MarkedQuestion {
                         verb: QuestionVerb::Ask,
                         who: "@Daniel".into(),
                         options: Vec::new(),
                         by: Some("4h".into()),
                         otherwise: None,
-                    })),
+                    }))),
                     ..SayAttrs::default()
                 }),
                 reply("Which account?"),
@@ -596,13 +999,13 @@ mod tests {
             "⟦say confirm @Daniel by:2026-11-20T09:00Z otherwise:No⟧Deploy now?⟦/say⟧",
             &[
                 ReplyOpened(SayAttrs {
-                    question: Some(Box::new(MarkedQuestion {
+                    control: Some(Box::new(MarkedControl::Question(MarkedQuestion {
                         verb: QuestionVerb::Confirm,
                         who: "@Daniel".into(),
                         options: Vec::new(),
                         by: Some("2026-11-20T09:00Z".into()),
                         otherwise: Some("No".into()),
-                    })),
+                    }))),
                     ..SayAttrs::default()
                 }),
                 reply("Deploy now?"),
@@ -613,16 +1016,128 @@ mod tests {
             "⟦say choose @Daniel option:Approve option:Decline by:2h otherwise:Decline⟧Ship?⟦/say⟧",
             &[
                 ReplyOpened(SayAttrs {
-                    question: Some(Box::new(MarkedQuestion {
+                    control: Some(Box::new(MarkedControl::Question(MarkedQuestion {
                         verb: QuestionVerb::Choose,
                         who: "@Daniel".into(),
                         options: vec!["Approve".into(), "Decline".into()],
                         by: Some("2h".into()),
                         otherwise: Some("Decline".into()),
-                    })),
+                    }))),
                     ..SayAttrs::default()
                 }),
                 reply("Ship?"),
+                ReplyClosed,
+            ],
+        );
+    }
+
+    #[test]
+    fn control_markers_parse_message_request_card_channel_page_and_goal_actions() {
+        assert_however_cut(
+            "⟦say delete:m-1 permanent⟧⟦/say⟧",
+            &[
+                ReplyOpened(SayAttrs {
+                    control: Some(Box::new(MarkedControl::DeleteMessage {
+                        message_id: "m-1".into(),
+                        channel: None,
+                        permanent: true,
+                    })),
+                    ..SayAttrs::default()
+                }),
+                ReplyClosed,
+            ],
+        );
+        assert_however_cut(
+            "⟦say react:m-2 emoji:👍 channel:ch-9⟧⟦/say⟧",
+            &[
+                ReplyOpened(SayAttrs {
+                    control: Some(Box::new(MarkedControl::ReactMessage {
+                        message_id: "m-2".into(),
+                        emoji: "👍".into(),
+                        channel: Some("ch-9".into()),
+                    })),
+                    ..SayAttrs::default()
+                }),
+                ReplyClosed,
+            ],
+        );
+        assert_however_cut(
+            "⟦say request delegate:r1234567 @codex:1⟧Take this one⟦/say⟧",
+            &[
+                ReplyOpened(SayAttrs {
+                    control: Some(Box::new(MarkedControl::RequestDelegate {
+                        request_ref: "r1234567".into(),
+                        to: "@codex:1".into(),
+                    })),
+                    ..SayAttrs::default()
+                }),
+                reply("Take this one"),
+                ReplyClosed,
+            ],
+        );
+        assert_however_cut(
+            r#"⟦say card secret-add:stripe_key env:STRIPE_KEY description:"Billing key"⟧Needed for checkout⟦/say⟧"#,
+            &[
+                ReplyOpened(SayAttrs {
+                    control: Some(Box::new(MarkedControl::CardSecretAdd {
+                        secret_ref: "stripe_key".into(),
+                        env_name: Some("STRIPE_KEY".into()),
+                        description: Some("Billing key".into()),
+                    })),
+                    ..SayAttrs::default()
+                }),
+                reply("Needed for checkout"),
+                ReplyClosed,
+            ],
+        );
+        assert_however_cut(
+            r#"⟦say card settings setting:secret:token propose:connector:a/b=123⟧For release⟦/say⟧"#,
+            &[
+                ReplyOpened(SayAttrs {
+                    control: Some(Box::new(MarkedControl::CardSettings {
+                        settings: vec!["secret:token".into()],
+                        proposals: vec![("connector:a/b".into(), "123".into())],
+                    })),
+                    ..SayAttrs::default()
+                }),
+                reply("For release"),
+                ReplyClosed,
+            ],
+        );
+        assert_however_cut(
+            "⟦say channel subscribe url:https://github.com/LambdaLabsHQ/xmatrix/pull/1⟧⟦/say⟧",
+            &[
+                ReplyOpened(SayAttrs {
+                    control: Some(Box::new(MarkedControl::ChannelSubscribe {
+                        url: "https://github.com/LambdaLabsHQ/xmatrix/pull/1".into(),
+                        channel: None,
+                    })),
+                    ..SayAttrs::default()
+                }),
+                ReplyClosed,
+            ],
+        );
+        assert_however_cut(
+            "⟦say page resolve:link-1 reopen⟧⟦/say⟧",
+            &[
+                ReplyOpened(SayAttrs {
+                    control: Some(Box::new(MarkedControl::PageResolve {
+                        link_id: "link-1".into(),
+                        reopen: true,
+                    })),
+                    ..SayAttrs::default()
+                }),
+                ReplyClosed,
+            ],
+        );
+        assert_however_cut(
+            "⟦say goal set⟧All checks pass⟦/say⟧",
+            &[
+                ReplyOpened(SayAttrs {
+                    control: Some(Box::new(MarkedControl::GoalSet)),
+                    ..SayAttrs::default()
+                }),
+                reply("All checks pass"),
                 ReplyClosed,
             ],
         );
