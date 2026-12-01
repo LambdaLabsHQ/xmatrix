@@ -1,5 +1,11 @@
 # Release Updates
 
+## Unreleased: a finished stretch of an Agent's work folds to one line in the conversation
+
+When an Agent's runtime commits a stretch of work (`kind: "work"`), the conversation shows it as one quiet line, `Worked for 38s · 6 actions`, standing where its live work row stood, since both carry the same message id. Opening the line lists each step the runtime recorded: the time, the tool and what it worked on. A stretch with no steps is the line alone. It is not counted among the messages to catch up on in "Since you last read".
+
+Web only. Recovery is a CI-validated beta reverting this change.
+
 ## Unreleased: a turn Claude starts right behind a result is no longer lost, with the replies it marked
 
 When a background task finishes, Claude Code starts a turn by itself, and the runtime shows it on the Run's last Channel. If the task's notification was written right behind a Channel turn's result, the stream reader read it while the finished turn was still waiting to be collected, counted it as that turn's, and never opened the self-started turn. Everything Claude then wrote was dropped as belonging to no turn: no live output, no traces, and a reply marked `⟦say⟧ … ⟦/say⟧` in it was never sent, with nothing telling the Agent. The Run also looked idle, so a person's message was delivered as a new turn rather than as one joining the work in progress. A turn whose result was handed over now counts as finished for the reader at once (`claude_stream_reader`).

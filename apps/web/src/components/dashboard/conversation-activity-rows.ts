@@ -354,6 +354,8 @@ export function sinceDigest(
       for (const pr of foldSummary(items).pullRequests) digest.pullRequests.push(`${pr.repository}#${pr.number}`);
       continue;
     }
+    // A finished stretch of work is not something said: it is no message to catch up on.
+    if (timelineItemActivity(row)?.kind === "work") continue;
     digest.messages += 1;
     if (row.mentionReadStatuses?.some((status) => status.targetId === viewerIdentityId)) digest.mentions += 1;
   }
