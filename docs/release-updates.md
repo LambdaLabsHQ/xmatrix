@@ -1,8 +1,13 @@
 # Release Updates
 
-## Unreleased: a live row says who and what they are doing, and nothing else until you point at it
+## Unreleased: a work row is who, and under the name what they are doing; the Agents card is paper
 
-Daniel, 2026-12-01: in a work row the one thing that matters is what the Agent is doing, and it was the smallest text on the line. The step now reads at body size in the text colour, after the avatar and the name. How long the work has run and how many tools it used join Stop: shown when the pointer is on the row or focus is in it, and always on a touch screen. They keep their room in the row, so nothing shifts when they appear. A band of light crosses the step's words while the work goes on, as over "Thinking" in ChatGPT and Claude Desktop, in place of the spinner; with reduced motion the words are still.
+Daniel, 2026-12-01: in a work row the one thing that matters is what the Agent is doing, it was the smallest text on the line, and it belongs where a message's words are, not in the header.
+
+- A work row reads like a message: the avatar and the name, and in the body line what the Agent is doing (`Bash · Run the web tests`) at the size of a message's text. A band of light crosses the words while the work goes on, as over "Thinking" in ChatGPT and Claude Desktop; with reduced motion they are still. The light is a mask over the words: the app's surfaces flatten `background-image`, and a clipped gradient left the words invisible, which only a rendered build showed.
+- How long the work has run, how many tools it used, and Stop appear at the end of that line when the pointer is on the row or focus is in it, and always on a touch screen.
+- A reply still on its way as a message no longer repeats what its Instance went on to do: that is the work row's to say.
+- In the details rail, Agents is a sheet of the conversation's paper, not a wood plank (`DetailBlock paper`).
 
 Web only. Recovery is a CI-validated beta reverting this change.
 

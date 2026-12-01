@@ -2179,7 +2179,7 @@ export const ChannelDetails = memo(function ChannelDetails({
           )}
 
           {agentItems.length > 0 && (
-          <DetailBlock title="Agents">
+          <DetailBlock title="Agents" paper>
             <div className="space-y-2">
                   {agentItems.map((item) => {
                     const presence = memberPresence(channel, item.member);
