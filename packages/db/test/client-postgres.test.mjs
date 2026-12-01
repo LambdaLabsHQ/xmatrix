@@ -284,11 +284,13 @@ integration("placement read timeouts retain each attempt's live origin wait with
     await isolated.close();
   }
 });
-// HUB-B0/F1: each read must opt in to origin sampling independently. A
+// HUB-B0/F1/F3/F4: each read must opt in to origin sampling independently. A
 // successful read must still use one connection, and a timeout may retry once.
 for (const [operation, name] of [
   ["channel-catalog.page", "channel_catalog_page_flat_all_v14"],
   ["auth.jwks.read", "auth_jwks_read_v1"],
+  ["transfer.list", "transfer_list_v2"],
+  ["space.get", "space_get_v5"],
 ]) {
   integration(`${operation} timeouts retain each attempt's live source activity without private data`, async () => {
     const isolated = await isolatedPostgres("read_activity", { migrate: false, runtimeRole: false });

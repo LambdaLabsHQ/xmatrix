@@ -1472,12 +1472,50 @@ export class PostgresSpaceControlRepository {
     principal: SpaceControlPrincipal;
   }): Promise<Record<string, unknown>> {
     const { requestId, spaceId, principalId } = principalScope(input);
-    return this.inSpace(requestId, "space.get", spaceId, async (transaction) => {
-      const rows = await transaction.query<SpaceRow>({
-        name: "space_get_v4",
+    const placement = await this.placement(requestId, "space.get", spaceId);
+    return this.database.transaction({
+      requestId,
+      operation: "space.get",
+      statement: "single_read",
+      placement: { spaceId, shardId: placement.shardId, placementEpoch: placement.placementEpoch },
+    }, async (transaction) => {
+      // Keep authorization, members, policies and admin pending-request count in
+      // one snapshot, including on the single read's fresh-connection recovery.
+      const rows = await transaction.query<SpaceRow & {
+        members_json: readonly MemberRow[] | null;
+        agent_creation_policy: string | null;
+        automation_creation_policy: string | null;
+        pending_join_request_count: string | number | null;
+      }>({
+        name: "space_get_v5",
         text: `SELECT s.space_id, s.owner_user_id, s.name, s.metadata_json,
-            s.created_at, s.updated_at
+            s.created_at, s.updated_at,
+            COALESCE((
+              SELECT jsonb_agg(jsonb_build_object(
+                'space_id', m.space_id, 'user_id', m.user_id, 'role', m.role,
+                'email', m.email, 'display_name', m.display_name, 'created_at', m.created_at,
+                'profile_name', u.name, 'profile_handle', u.handle,
+                'profile_avatar_url', u.image, 'profile_bio', u.bio,
+                'profile_time_zone', u.time_zone, 'profile_version', u.profile_version
+              ) ORDER BY m.user_id)
+              FROM (
+                SELECT space_id, user_id, role, email, display_name, created_at
+                FROM data.space_members WHERE space_id = s.space_id
+                ORDER BY user_id LIMIT 10000
+              ) m
+              LEFT JOIN control.auth_users u ON u.id = m.user_id
+            ), '[]'::jsonb) AS members_json,
+            policy.agent_creation_policy, policy.automation_creation_policy,
+            CASE WHEN $3 = 'user' AND EXISTS (
+              SELECT 1 FROM data.space_members admin
+              WHERE admin.space_id = s.space_id AND admin.user_id = $2
+                AND admin.role IN ('owner','admin')
+            ) THEN (
+              SELECT COUNT(*)::bigint FROM data.space_join_requests req
+              WHERE req.space_id = s.space_id AND req.status = 'pending'
+            ) END AS pending_join_request_count
           FROM data.spaces s
+          LEFT JOIN data.space_member_creation_policies policy ON policy.space_id = s.space_id
           WHERE s.space_id = $1 AND (
             ($3 = 'user' AND EXISTS (SELECT 1 FROM data.space_members m
               WHERE m.space_id = s.space_id AND m.user_id = $2))
@@ -1485,10 +1523,17 @@ export class PostgresSpaceControlRepository {
           ) LIMIT 1`,
         values: [spaceId, principalId, input.principal.kind], maxRows: 1,
       });
-      if (!rows[0]) throw new SpaceControlError("space_not_found", 404, "Space not found");
-      return this.hydrateSpaces(transaction, rows,
-        input.principal.kind === "user" ? principalId : undefined,
-      ).then((spaces) => spaces[0]!);
+      const row = rows[0];
+      if (!row) throw new SpaceControlError("space_not_found", 404, "Space not found");
+      return serializeSpace(
+        row,
+        Array.isArray(row.members_json) ? row.members_json : [],
+        row.agent_creation_policy != null || row.automation_creation_policy != null
+          ? { agent_creation_policy: row.agent_creation_policy,
+            automation_creation_policy: row.automation_creation_policy }
+          : undefined,
+        row.pending_join_request_count == null ? undefined : Number(row.pending_join_request_count),
+      );
     });
   }
 

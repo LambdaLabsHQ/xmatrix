@@ -47,9 +47,10 @@ export interface PostgresLockWait {
 export function parsePostgresLockWait(value: unknown): PostgresLockWait | undefined {
   if (!value || typeof value !== "object") return;
   const item = value as PostgresLockWait;
+  const blockers = item.blockers === undefined ? [] : item.blockers;
   if (Object.keys(item).some(key => !["status", "waiter", "blockers"].includes(key)) ||
       !["sampled", "missing", "busy", "unavailable"].includes(item.status) ||
-      !Array.isArray(item.blockers) || item.blockers.length > 4) return;
+      !Array.isArray(blockers) || blockers.length > 4) return;
   const duration = (value: unknown) => Number.isSafeInteger(value) && Number(value) >= 0 && Number(value) <= 120_000;
   const valid = (backend: Backend) => backend &&
     Object.keys(backend).every(key => ["state", "wait", "owner", "ageMs", "queryName", "queryAgeMs", "stateAgeMs"].includes(key)) &&
@@ -58,10 +59,10 @@ export function parsePostgresLockWait(value: unknown): PostgresLockWait | undefi
     (backend.queryName === undefined || CONTENT_LOCK_QUERIES.includes(backend.queryName)) &&
     (backend.queryAgeMs === undefined || duration(backend.queryAgeMs)) &&
     (backend.stateAgeMs === undefined || duration(backend.stateAgeMs));
-  if (item.status === "sampled" ? !valid(item.waiter!) : item.waiter !== undefined || item.blockers.length) return;
-  if (!item.blockers.every(valid)) return;
+  if (item.status === "sampled" ? !valid(item.waiter!) : item.waiter !== undefined || blockers.length) return;
+  if (!blockers.every(valid)) return;
   return Object.freeze({ status: item.status, ...(item.waiter ? { waiter: Object.freeze({ ...item.waiter }) } : {}),
-    blockers: Object.freeze(item.blockers.map(backend => Object.freeze({ ...backend }))) });
+    blockers: Object.freeze(blockers.map(backend => Object.freeze({ ...backend }))) });
 }
 
 interface DiagnosticClient {
@@ -144,7 +145,7 @@ export function watchPostgresLockWait(queryName: string, backendPid: number | un
 export function watchPostgresReadWait(queryName: string, text: string,
   options: { connectionString: string; clientFactory: (config: ClientConfig) => DiagnosticClient },
 ): { text: string; finish: () => Promise<PostgresLockWait | undefined> } | undefined {
-  if (queryName !== "space_placement_resolve_v1" && queryName !== "auth_jwks_read_v1" &&
+  if (!["space_placement_resolve_v1", "auth_jwks_read_v1", "transfer_list_v2", "space_get_v5"].includes(queryName) &&
       !queryName.startsWith("channel_catalog_")) return;
   const prefix = `/* xmatrix-read-${crypto.randomUUID()} */`;
   return { text: `${prefix} ${text}`, finish: watch(prefix, 500, options) };
