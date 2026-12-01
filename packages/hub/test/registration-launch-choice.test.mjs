@@ -567,11 +567,14 @@ test('a conversation co-writing a page is offered only the private managed direc
 
 test('with nothing left to choose Jev is not called, and each choice is recorded as the only option it was', async () => {
   let calls = 0;
+  let contextReads = 0;
   const onlyOne = { ...candidates[0], models: [] };
-  const result = await registrationLaunchChooser(async input => { calls++; return answer(input); })({
-    message: '@codex co-write this page', tags: {}, candidates: [onlyOne],
+  const result = await registrationLaunchChooser(async input => { calls++; return answer(input); },
+    async () => { contextReads++; return { channelId: 'c-1' }; })({
+    message: '@codex co-write this page', sourceSequence: 42, tags: {}, candidates: [onlyOne],
     managedWorkspace: true, managedOnly: true });
   assert.equal(calls, 0, "one harness, one directory, the runtime's own model: no question is left");
+  assert.equal(contextReads, 0, "skip Channel context DB read when no question asks Jev");
   assert.equal(result.workspaceReference, undefined);
   assert.equal(result.useRuntimeDefaultModel, true);
   assert.deepEqual(result.parameterEvidence.choices,

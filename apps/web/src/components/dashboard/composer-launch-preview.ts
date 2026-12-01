@@ -365,6 +365,46 @@ function joinSummonAndBody(mention: string, body: string): string {
   return `${mention} ${body}`;
 }
 
+function resolveSummonSpanInBody(
+  body: string,
+  fallbackSpan?: { start: number; end: number; text: string },
+): { start: number; end: number; text: string } | null {
+  if (fallbackSpan && body.slice(fallbackSpan.start, fallbackSpan.end) === fallbackSpan.text) {
+    return fallbackSpan;
+  }
+  const plan = parseMessageInteraction(body);
+  if (plan.refused || plan.launches.length !== 1) return null;
+  const summon = plan.launches[0]!;
+  if (summon.error) return null;
+  return { start: summon.start, end: summon.end, text: summon.text };
+}
+
+function hasExplicitSummonProse(text: string): boolean {
+  const span = resolveSummonSpanInBody(text);
+  if (!span) return false;
+  const remainder = `${text.slice(0, span.start)}${text.slice(span.end)}`.trim();
+  return remainder.length > 0;
+}
+
+/**
+ * Whether an in-flight preview for an explicit mid-channel summon (`@claude …`,
+ * `@auto …`) can be handed over to the outgoing message instead of aborted:
+ * - Always when the in-flight request already evaluated the exact sent body.
+ * - When tags are unchanged and either the harness is already fixed (e.g.
+ *   `@claude …`) or the in-flight `@auto` request already carried prose.
+ */
+export function canHandOverExplicitPreview(input: {
+  activeBody: string;
+  activeTagsKey: string;
+  body: string;
+  tagsKey: string;
+  hasFixedHarness: boolean;
+}): boolean {
+  if (input.activeBody === input.body) return true;
+  if (input.activeTagsKey !== input.tagsKey) return false;
+  return input.hasFixedHarness || hasExplicitSummonProse(input.activeBody);
+}
+
 /**
  * Materialize the composer's live Jev decision and any user edits into the
  * outgoing message body so the sent message text stays the single source of
@@ -416,7 +456,8 @@ export function applyComposerLaunchToSend(input: {
   }
 
   // Explicit summon in the draft (`@auto ...`, `@claude ...`, `@machine:...`).
-  if (!intent.summonSpan || (!selection && !manual)) {
+  const summonSpan = resolveSummonSpanInBody(body, intent.summonSpan);
+  if (!summonSpan || (!selection && !manual)) {
     return { body, launch: true, rewritten: false };
   }
   const tags: AutoLaunchTags = { ...intent.writtenTags };
@@ -448,7 +489,7 @@ export function applyComposerLaunchToSend(input: {
   }
 
   const replacement = formatAutoLaunchMention(tags, true);
-  if (replacement === intent.summonSpan.text) return { body, launch: true, rewritten: false };
-  const nextBody = body.slice(0, intent.summonSpan.start) + replacement + body.slice(intent.summonSpan.end);
+  if (replacement === summonSpan.text) return { body, launch: true, rewritten: false };
+  const nextBody = body.slice(0, summonSpan.start) + replacement + body.slice(summonSpan.end);
   return { body: nextBody, launch: true, rewritten: true };
 }
