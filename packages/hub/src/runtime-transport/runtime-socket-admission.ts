@@ -1,5 +1,9 @@
-import { CLIENT_UPGRADE_REQUIRED_CLOSE_CODE } from "@xmatrix/protocol";
+import { CLIENT_UPGRADE_REQUIRED_CLOSE_CODE, evaluateClientCompatibility } from "@xmatrix/protocol";
 import { RuntimeClientOperationError } from "./runtime-operation-failure";
+
+export function daemonClientCompatibility(clientVersion: unknown, protocolVersion: unknown) {
+  return evaluateClientCompatibility({ component: "daemon", version: clientVersion, protocolVersion });
+}
 
 /**
  * Whether a socket of this owner may live in this Runtime cell.

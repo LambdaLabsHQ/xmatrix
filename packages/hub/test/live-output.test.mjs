@@ -276,7 +276,7 @@ test("an Instance that connects to a watched Channel is told so, if its runtime 
       run: { runId: "run-1", agentId: "agent-1", instanceId: `instance-${message.requestId}`, executionKey: "execution-1",
         channelId: "channel-1", machineId: "machine-1", hostId: "host-1", status: "running", instanceStatus: "idle" },
       connected: { type: "agent_instance_connected", requestId: message.requestId } }),
-  }, undefined, undefined, undefined, false, undefined, {
+  }, undefined, undefined, undefined, undefined, {
     frame: (session, message) => frames.push([session.run.instanceId, message.seq]),
     wantedForMs: (channelId) => channelId === "channel-1" ? 42_000 : 0,
   });
