@@ -1,6 +1,8 @@
 //! Finds the replies an Agent marks in its ordinary text: `⟦say⟧ … ⟦/say⟧`,
-//! optionally `⟦say reply:<messageId>⟧` and `⟦say final⟧`. Only what is
-//! inside is a Channel reply; everything else stays local to the Run.
+//! with optional attributes `reply:<messageId>`, `final`, `launch`,
+//! `channel:<channelId>`, and `attach:<path>` (repeatable; quote paths with
+//! spaces). Only what is inside is a Channel reply; everything else stays
+//! local to the Run.
 //!
 //! A pure state machine, `(state, chunk) -> (state, events)`, with no I/O:
 //! the text arrives in pieces cut anywhere, so the end of a piece that may
@@ -12,10 +14,16 @@ const OPEN: &str = "⟦say";
 const CLOSE: &str = "⟦/say⟧";
 const MARK_START: char = '⟦';
 const MARK_END: char = '⟧';
-/// Longer than ` reply:<the longest message id> final` between `⟦say` and `⟧`.
-const MAX_OPEN_REST: usize = 200;
+/// Bounded header between `⟦say` and `⟧` (ids, flags, and attachment paths).
+const MAX_OPEN_REST: usize = 2_048;
 /// A message id is this long at most (`validated_message_id` in the channel crate).
 const MAX_MESSAGE_ID: usize = 160;
+/// A channel id is this long at most (`message_channel` in the daemon journal).
+const MAX_CHANNEL_ID: usize = 200;
+/// Maximum number of `attach:<path>` attributes on one opening marker.
+const MAX_ATTACHMENTS: usize = 16;
+/// Maximum byte length of a single `attach:<path>` value.
+const MAX_ATTACHMENT_PATH: usize = 1_024;
 /// A code fence is indented by at most this many spaces.
 const MAX_FENCE_INDENT: usize = 3;
 
@@ -26,6 +34,12 @@ pub(crate) struct SayAttrs {
     pub(crate) reply_to: Option<String>,
     /// `final`: this reply ends the execution.
     pub(crate) final_reply: bool,
+    /// `launch`: start mentioned Agents instead of only mentioning them.
+    pub(crate) launch: bool,
+    /// `channel:<channelId>`: send this reply to another Channel.
+    pub(crate) channel: Option<String>,
+    /// `attach:<path>`: local files to upload and attach to this reply.
+    pub(crate) attachments: Vec<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -217,10 +231,11 @@ fn open_marker(rest: &str) -> OpenMarker {
         return OpenMarker::No;
     };
     match after.find(MARK_END) {
-        Some(end) => match say_attrs(&after[..end]) {
+        Some(end) if end <= MAX_OPEN_REST => match say_attrs(&after[..end]) {
             Some(attrs) => OpenMarker::Whole(attrs, OPEN.len() + end + MARK_END.len_utf8()),
             None => OpenMarker::No,
         },
+        Some(_) => OpenMarker::No,
         None if after.len() <= MAX_OPEN_REST
             && (after.is_empty() || after.starts_with([' ', '\t']))
             && !after.contains(['\n', MARK_START]) =>
@@ -238,24 +253,96 @@ fn say_attrs(inner: &str) -> Option<SayAttrs> {
         return None;
     }
     let mut attrs = SayAttrs::default();
-    for word in inner.split_whitespace() {
-        match word.strip_prefix("reply:") {
-            Some(id) if attrs.reply_to.is_none() && is_message_id(id) => {
-                attrs.reply_to = Some(id.to_string());
+    let mut rest = inner;
+    while !rest.is_empty() {
+        rest = rest.trim_start_matches([' ', '\t']);
+        if rest.is_empty() {
+            break;
+        }
+        if let Some(after_attach) = rest.strip_prefix("attach:") {
+            let (path, remaining) = parse_attach_value(after_attach)?;
+            if attrs.attachments.len() >= MAX_ATTACHMENTS || !is_attachment_path(&path) {
+                return None;
             }
-            None if word == "final" && !attrs.final_reply => attrs.final_reply = true,
-            _ => return None,
+            attrs.attachments.push(path);
+            rest = remaining;
+            continue;
+        }
+        let end = rest.find([' ', '\t']).unwrap_or(rest.len());
+        let word = &rest[..end];
+        rest = &rest[end..];
+        if let Some(id) = word.strip_prefix("reply:") {
+            if attrs.reply_to.is_some() || !is_identifier(id, MAX_MESSAGE_ID) {
+                return None;
+            }
+            attrs.reply_to = Some(id.to_string());
+        } else if let Some(id) = word.strip_prefix("channel:") {
+            if attrs.channel.is_some() || !is_identifier(id, MAX_CHANNEL_ID) {
+                return None;
+            }
+            attrs.channel = Some(id.to_string());
+        } else if word == "final" && !attrs.final_reply {
+            attrs.final_reply = true;
+        } else if word == "launch" && !attrs.launch {
+            attrs.launch = true;
+        } else {
+            return None;
         }
     }
     Some(attrs)
 }
 
-fn is_message_id(id: &str) -> bool {
+/// Parses either a double-quoted path (`"path with spaces"`, supporting `\"`
+/// and `\\` while keeping Windows backslashes like `\Users` literal) or an
+/// unquoted whitespace-delimited path.
+fn parse_attach_value(rest: &str) -> Option<(String, &str)> {
+    if let Some(quoted) = rest.strip_prefix('"') {
+        let mut path = String::new();
+        let mut chars = quoted.char_indices().peekable();
+        while let Some((idx, ch)) = chars.next() {
+            match ch {
+                '"' => {
+                    let after = &quoted[idx + 1..];
+                    if !after.is_empty() && !after.starts_with([' ', '\t']) {
+                        return None;
+                    }
+                    return Some((path, after));
+                }
+                '\\' => match chars.peek().copied() {
+                    Some((_, escaped @ ('"' | '\\'))) => {
+                        chars.next();
+                        path.push(escaped);
+                    }
+                    _ => path.push('\\'),
+                },
+                other => path.push(other),
+            }
+        }
+        None
+    } else {
+        let end = rest.find([' ', '\t']).unwrap_or(rest.len());
+        let value = &rest[..end];
+        if value.contains('"') {
+            return None;
+        }
+        Some((value.to_string(), &rest[end..]))
+    }
+}
+
+fn is_identifier(id: &str, max_len: usize) -> bool {
     !id.is_empty()
-        && id.len() <= MAX_MESSAGE_ID
+        && id.len() <= max_len
         && id
             .bytes()
             .all(|byte| byte.is_ascii_alphanumeric() || b"._:-".contains(&byte))
+}
+
+fn is_attachment_path(path: &str) -> bool {
+    !path.is_empty()
+        && path.len() <= MAX_ATTACHMENT_PATH
+        && !path
+            .chars()
+            .any(|c| c.is_control() || matches!(c, MARK_START | MARK_END))
 }
 
 #[cfg(test)]
@@ -337,6 +424,7 @@ mod tests {
             ReplyOpened(SayAttrs {
                 reply_to: reply_to.map(str::to_string),
                 final_reply,
+                ..SayAttrs::default()
             })
         };
         let id = "0b6f6d0e-2f0c-4e57-9d0a-5b8f3c1d2e4f";
@@ -357,6 +445,39 @@ mod tests {
     }
 
     #[test]
+    fn the_opening_marker_parses_launch_channel_and_attachments_in_any_order() {
+        let channel = "d2efd7ec-f81b-21e8-0d96-169886005dad";
+        let expected = ReplyOpened(SayAttrs {
+            reply_to: Some("m-1".into()),
+            final_reply: true,
+            launch: true,
+            channel: Some(channel.into()),
+            attachments: vec![
+                "/tmp/report.png".into(),
+                "/tmp/my dir/screen \"1\".png".into(),
+                r"C:\Users\alice\shot.png".into(),
+            ],
+        });
+        assert_however_cut(
+            &format!(
+                r#"⟦say launch channel:{channel} attach:/tmp/report.png reply:m-1 attach:"/tmp/my dir/screen \"1\".png" final attach:"C:\Users\alice\shot.png"⟧@codex:1 look⟦/say⟧"#
+            ),
+            &[expected, reply("@codex:1 look"), ReplyClosed],
+        );
+        assert_however_cut(
+            r#"⟦say attach:"/tmp/a\\b.txt"⟧hi⟦/say⟧"#,
+            &[
+                ReplyOpened(SayAttrs {
+                    attachments: vec![r"/tmp/a\b.txt".into()],
+                    ..SayAttrs::default()
+                }),
+                reply("hi"),
+                ReplyClosed,
+            ],
+        );
+    }
+
+    #[test]
     fn several_replies_follow_one_another() {
         assert_however_cut(
             "⟦say⟧one⟦/say⟧ then ⟦say final⟧two⟦/say⟧",
@@ -366,8 +487,8 @@ mod tests {
                 ReplyClosed,
                 local(" then "),
                 ReplyOpened(SayAttrs {
-                    reply_to: None,
                     final_reply: true,
+                    ..SayAttrs::default()
                 }),
                 reply("two"),
                 ReplyClosed,
@@ -407,6 +528,15 @@ mod tests {
             "⟦say reply:bad/id⟧ hello",
             "⟦say reply:a reply:b⟧ hello",
             "⟦say final final⟧ hello",
+            "⟦say launch launch⟧ hello",
+            "⟦say channel:⟧ hello",
+            "⟦say channel:bad/id⟧ hello",
+            "⟦say channel:a channel:b⟧ hello",
+            "⟦say attach:⟧ hello",
+            "⟦say attach:\"\"⟧ hello",
+            "⟦say attach:\"unterminated⟧ hello",
+            "⟦say attach:\"/tmp/a\"extra⟧ hello",
+            "⟦say attach:bad\"quote⟧ hello",
             "⟦say\nfinal⟧ hello",
             "⟦say ⟦say⟧",
             "a closing ⟦/say⟧ with nothing open",
@@ -420,9 +550,23 @@ mod tests {
                 assert_however_cut(text, &[local(text)]);
             }
         }
-        let long = format!("⟦say reply:{}⟧ hello", "a".repeat(MAX_MESSAGE_ID + 1));
-        assert_however_cut(&long, &[local(&long)]);
-        let endless = format!("⟦say {}", "final ".repeat(60));
+        let too_many_attachments = format!(
+            "⟦say {}⟧ hello",
+            (0..=MAX_ATTACHMENTS)
+                .map(|i| format!("attach:/tmp/{i}.png"))
+                .collect::<Vec<_>>()
+                .join(" ")
+        );
+        for over_limit in [
+            format!("⟦say reply:{}⟧ hello", "a".repeat(MAX_MESSAGE_ID + 1)),
+            format!("⟦say channel:{}⟧ hello", "c".repeat(MAX_CHANNEL_ID + 1)),
+            format!("⟦say attach:/{}⟧ hello", "p".repeat(MAX_ATTACHMENT_PATH)),
+            too_many_attachments,
+            format!("⟦say {}⟧ hello", " ".repeat(MAX_OPEN_REST + 1)),
+        ] {
+            assert_however_cut(&over_limit, &[local(&over_limit)]);
+        }
+        let endless = format!("⟦say {}", "final ".repeat(400));
         assert_eq!(
             parse(&[&endless, "more"]),
             [local(&format!("{endless}more"))]

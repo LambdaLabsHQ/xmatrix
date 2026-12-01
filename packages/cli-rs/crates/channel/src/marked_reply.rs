@@ -1,12 +1,16 @@
 //! A reply an Agent marked in its text (`⟦say⟧ … ⟦/say⟧`), sent for it by its
 //! Run's runtime. It is the message `xmatrix send` would have sent from inside
 //! the Run: the same author, the same journaled append through the daemon,
-//! the same wait for the Run's first presentation. It differs in one thing:
-//! it never asks to start anyone, so a marked reply cannot summon an Agent.
+//! the same wait for the Run's first presentation, and the same attachment
+//! upload path. Mentions start no one unless the marker explicitly carries
+//! `launch`.
+
+use std::path::PathBuf;
 
 use super::{
     AgentSenderIdentity, OutgoingMessage, agent_sender_env_value, append_message,
-    command_refusal_message, message_receipt,
+    command_refusal_message, load_channel_file_attachments, message_receipt,
+    resolve_channel_reference, upload_channel_file_attachments, uploaded_attachment_bindings,
 };
 
 /// The Agent a Run's runtime registered as, which is who its replies are from.
@@ -23,6 +27,10 @@ pub struct MarkedReply<'a> {
     pub reply_to: Option<&'a str>,
     /// The execution this reply ends, when it is the final one.
     pub final_for: Option<&'a str>,
+    /// Start mentioned Agents instead of only mentioning them (`⟦say launch⟧`).
+    pub launch: bool,
+    /// Local files to upload and attach (`⟦say attach:<path>⟧`).
+    pub attachments: &'a [PathBuf],
 }
 
 /// Send `reply` to `channel_id`. `Ok` is a published message, with what its
@@ -47,7 +55,26 @@ pub async fn send_marked_reply(
     }
     let message_id = message_receipt::validated_message_id(reply.message_id)
         .map_err(|error| error.to_string())?;
-    let outgoing = outgoing(channel_id, message_id, &reply);
+    let pending_attachments =
+        load_channel_file_attachments(reply.attachments).map_err(|error| error.to_string())?;
+    let resolved_channel_id = resolve_channel_reference(hub_url, token, channel_id)
+        .await
+        .map_err(|error| error.to_string())?;
+    let uploaded = upload_channel_file_attachments(
+        hub_url,
+        token,
+        &resolved_channel_id,
+        message_id,
+        pending_attachments,
+    )
+    .await
+    .map_err(|error| error.to_string())?;
+    let outgoing = outgoing(
+        &resolved_channel_id,
+        message_id,
+        &reply,
+        uploaded_attachment_bindings(&uploaded),
+    );
     match append_message(hub_url, token, sender, outgoing).await {
         Ok(response) if response.command_refusals.is_empty() => Ok(None),
         Ok(response) => Ok(Some(command_refusal_message(&response.command_refusals))),
@@ -55,12 +82,13 @@ pub async fn send_marked_reply(
     }
 }
 
-/// A marked reply as the append route takes it: text only, waiting on no one
-/// and starting no one.
+/// A marked reply as the append route takes it: waiting on no one, and
+/// starting Agents only when `reply.launch` is explicitly set.
 fn outgoing<'a>(
     channel_id: &'a str,
     message_id: &'a str,
     reply: &MarkedReply<'a>,
+    attachments: Vec<serde_json::Value>,
 ) -> OutgoingMessage<'a> {
     OutgoingMessage {
         channel_id,
@@ -69,8 +97,8 @@ fn outgoing<'a>(
         final_for: reply.final_for,
         reply_to: reply.reply_to,
         wait: false,
-        launch: false,
-        attachments: Vec::new(),
+        launch: reply.launch,
+        attachments,
     }
 }
 
@@ -78,24 +106,29 @@ fn outgoing<'a>(
 mod tests {
     use super::*;
 
-    #[test]
-    fn a_marked_reply_is_an_agent_message_that_starts_no_one() {
-        let reply = MarkedReply {
-            message_id: "m-1",
-            body: "@builder:2 please look",
-            reply_to: Some("m-0"),
-            final_for: Some("11111111-1111-4111-8111-111111111111"),
-        };
-        let sender = AgentSenderIdentity {
+    fn test_sender() -> AgentSenderIdentity {
+        AgentSenderIdentity {
             agent_name: Some("claude".into()),
             agent_id: Some("agent:1".into()),
             instance_id: Some("channel:1".into()),
             run_id: Some("channel:1#1".into()),
             execution_key: Some("key".into()),
+        }
+    }
+
+    #[test]
+    fn a_marked_reply_is_an_agent_message_that_starts_no_one_by_default() {
+        let reply = MarkedReply {
+            message_id: "m-1",
+            body: "@builder:2 please look",
+            reply_to: Some("m-0"),
+            final_for: Some("11111111-1111-4111-8111-111111111111"),
+            launch: false,
+            attachments: &[],
         };
         let payload = serde_json::Value::Object(super::super::message_payload(
-            sender,
-            outgoing("channel", "m-1", &reply),
+            test_sender(),
+            outgoing("channel", "m-1", &reply, Vec::new()),
         ));
         assert_eq!(
             payload,
@@ -112,5 +145,58 @@ mod tests {
             }),
             "no `launch`: a mention in a marked reply summons no one"
         );
+    }
+
+    #[test]
+    fn a_marked_reply_with_launch_and_attachments_carries_both_on_the_payload() {
+        let attachment_path = PathBuf::from("/tmp/diagram.png");
+        let reply = MarkedReply {
+            message_id: "m-2",
+            body: "@builder:2 see attached",
+            reply_to: None,
+            final_for: None,
+            launch: true,
+            attachments: std::slice::from_ref(&attachment_path),
+        };
+        let binding = serde_json::json!({
+            "attachmentId": "att-1",
+            "objectKey": "objects/abc",
+            "contentHash": "abc",
+            "encodedBytes": 42,
+            "mimeType": "image/png",
+            "name": "diagram.png",
+        });
+        let payload = serde_json::Value::Object(super::super::message_payload(
+            test_sender(),
+            outgoing("channel-2", "m-2", &reply, vec![binding.clone()]),
+        ));
+        assert_eq!(payload["launch"], serde_json::json!(true));
+        assert_eq!(payload["attachments"], serde_json::json!([binding]));
+    }
+
+    #[tokio::test]
+    async fn send_marked_reply_refuses_missing_attachment_before_network() {
+        let missing = PathBuf::from("/nonexistent/xmatrix-marked-reply-missing.png");
+        let err = send_marked_reply(
+            "http://127.0.0.1:1",
+            "token",
+            "channel-1",
+            ReplyAuthor {
+                agent_name: "claude",
+                agent_id: "agent:1",
+                instance_id: Some("channel:1"),
+            },
+            MarkedReply {
+                message_id: "m-3",
+                body: "attached",
+                reply_to: None,
+                final_for: None,
+                launch: false,
+                attachments: std::slice::from_ref(&missing),
+            },
+        )
+        .await
+        .expect_err("missing attachment must fail locally");
+        assert!(err.contains("Cannot read"), "unexpected error: {err}");
     }
 }
