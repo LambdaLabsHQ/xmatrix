@@ -3,20 +3,40 @@ import { Client } from "pg";
 import * as db from "@xmatrix/db";
 import * as protocol from "@xmatrix/protocol";
 import { retryablePostgresFailure } from "../../src/postgres-error-classification.ts";
+import { rankAutomaticTextTaskCandidates } from "../../src/registration-launch-choice.ts";
 
 import { loadCommonJsSourceModule } from "./commonjs-source-module.mjs";
 
-/** text-task-machines.ts's imports over one test database: the Space's Agents are `targets()`, in
- *  selection order, and every task it issues lands in `commands`. */
+/** text-task-machines.ts's imports over one test database: when `targets` is provided, those
+ *  synthetic candidates stand in for `PostgresRegistrationLaunchRepository.textTaskCandidates`;
+ *  when omitted, the real PostgreSQL routing repository runs. Every issued task lands in `commands`. */
 export function textTaskImports(database, { targets, commands, issue = () => {}, xmatrixDb = db }) {
+  const dbModule = targets ? {
+    ...xmatrixDb,
+    PostgresSpacePlacementDirectory: class {
+      async resolve(_context, spaceId) { return { state: "active", spaceId, shardId: "shard-0", placementEpoch: 1 }; }
+    },
+    PostgresRegistrationLaunchRepository: class {
+      constructor(_database, _directory, placement) { this.spaceId = placement.spaceId; }
+      async textTaskCandidates(harnesses) {
+        return targets()
+          .filter(target => harnesses.includes(target.harness))
+          .map(target => ({
+            key: { spaceId: this.spaceId, ownerUserId: target.ownerUserId, machineId: target.machineId, harness: target.harness },
+            description: "", models: [], workspaceReferences: [], workspaces: [],
+            daemon: { id: "daemon", email: "machine@example.test", hostId: target.hostId ?? "host" },
+          }));
+      }
+    },
+  } : xmatrixDb;
   return name => {
     if (name === "@xmatrix/protocol") return protocol;
-    if (name === "@xmatrix/db") return xmatrixDb;
+    if (name === "@xmatrix/db") return dbModule;
     if (name === "./postgres-authority-fleet") return {
       createPostgresAuthorityDatabase: () => database,
       createPostgresAuthorityFleet: () => ({ directoryDatabase: database, physicalShards: [{ shardId: "shard-0", database }] }),
     };
-    if (name === "./agent-routing-quota-refresh") return { registrationQuotaProbeTargetReader: () => async () => targets() };
+    if (name === "./registration-launch-choice") return { rankAutomaticTextTaskCandidates };
     if (name === "./machines") return { machineDatabase: () => database,
       machineDaemonCommand: async (_env, command) => { commands.push(command); await issue(command); } };
     if (name === "./postgres-error-classification") return { retryablePostgresFailure };
@@ -43,11 +63,8 @@ export async function seedTextTaskSpace(client, { spaceId, owner, member, name }
     VALUES ($1,$2,'owner',1,now(),now()),($1,$3,'member',1,now(),now())`, [spaceId, owner.id, member.id]);
 }
 
-/** A daemon that is online and takes text tasks, whatever Machine is asked for. */
-export const onlineTextTaskDaemons = { ...db, PostgresMachineControlRepository: class {
-  async getDaemon() { return { daemon: { id: "daemon", email: "machine@example.test", status: "online",
-    capabilities: [protocol.MACHINE_TEXT_TASK_CAPABILITY] } }; }
-} };
+/** Backwards-compatible alias for tests passing `xmatrixDb` alongside synthetic `targets`. */
+export const onlineTextTaskDaemons = db;
 
 /** Runs `work` on the test database inside one transaction, undone when it ends. */
 export async function inUndoneTransaction(connectionString, work) {

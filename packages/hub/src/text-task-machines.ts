@@ -1,17 +1,19 @@
-import { PostgresMachineControlRepository } from "@xmatrix/db";
-import { MACHINE_TEXT_TASK_CAPABILITY, postgresJsonText, TEXT_TASK_HARNESSES } from "@xmatrix/protocol";
-import { registrationQuotaProbeTargetReader } from "./agent-routing-quota-refresh";
-import { machineDaemonCommand, machineDatabase } from "./machines";
+import { PostgresRegistrationLaunchRepository, PostgresSpacePlacementDirectory } from "@xmatrix/db";
+import { postgresJsonText, TEXT_TASK_HARNESSES } from "@xmatrix/protocol";
+import { machineDaemonCommand } from "./machines";
 import { createPostgresAuthorityDatabase, createPostgresAuthorityFleet } from "./postgres-authority-fleet";
 import { POSTGRES_AUTHORITY_TIMEOUTS } from "./postgres-authority-http";
 import { POSTGRES_MESSAGE_CONNECT_TIMEOUT_MS } from "./postgres-message-database-policy";
+import { rankAutomaticTextTaskCandidates } from "./registration-launch-choice";
 import type { Env } from "./types";
 
 /**
  * A Machine that can answer one text task now: one of the Space's enabled Agents' harnesses on it,
  * with its daemon online and able to take the task. A task's text is disclosed to that Machine's
  * owner's environment, so whoever issues one reads the text as that owner first. Nobody names a
- * Machine for a text task, so one its owner keeps out of automatic assignment never takes one.
+ * Machine for a text task, so selection reuses automatic launch routing: machines kept out of
+ * automatic assignment, uninstalled/signed-out/quota-exhausted harnesses and recently failing text
+ * tasks are excluded or ranked behind healthy environments.
  */
 export interface TextTaskMachine {
   ownerUserId: string;
@@ -21,22 +23,42 @@ export interface TextTaskMachine {
   daemon: { id: string; email: string };
 }
 
-/** The Space's Machines that can take a text task now, in a stable order, each looked up as it is reached. */
-export async function* textTaskMachines(env: Env, spaceId: string, purpose: string): AsyncGenerator<TextTaskMachine> {
+/** Stable key identifying one `(owner, machine, harness)` text-task target. */
+export function textTaskTargetKey(ownerUserId: string, machineId: string, harness: string): string {
+  return `${ownerUserId}\0${machineId}\0${harness}`;
+}
+
+/** The Space's Machines that can take a text task now, ranked by automatic routing health and headroom. */
+export async function* textTaskMachines(
+  env: Env,
+  spaceId: string,
+  purpose: string,
+  options: { exclude?: ReadonlySet<string> } = {},
+): AsyncGenerator<TextTaskMachine> {
   const applicationName = `xmatrix-${purpose}-targets`;
   const database = createPostgresAuthorityDatabase(env, { applicationName,
     connectTimeoutMs: POSTGRES_MESSAGE_CONNECT_TIMEOUT_MS, statementTimeoutMs: 5_000, transactionTimeoutMs: 10_000,
     lockTimeoutMs: 2_000 });
   const directory = createPostgresAuthorityFleet(env, { applicationName, ...POSTGRES_AUTHORITY_TIMEOUTS }).directoryDatabase;
-  const targets = (await registrationQuotaProbeTargetReader(database, directory)(spaceId))
-    .filter((target) => TEXT_TASK_HARNESSES.includes(target.harness));
-  const machines = new PostgresMachineControlRepository(machineDatabase(env));
-  for (const target of targets) {
-    const route = { ownerUserId: target.ownerUserId, machineId: target.machineId, hostId: target.hostId };
-    const { daemon } = await machines.getDaemon({ requestId: crypto.randomUUID(), ...route });
-    if (!daemon || daemon.status !== "online" || daemon.autoAssign === false ||
-        !daemon.capabilities.includes(MACHINE_TEXT_TASK_CAPABILITY)) continue;
-    yield { ...route, harness: target.harness, daemon: { id: daemon.id, email: daemon.email } };
+  const placement = await new PostgresSpacePlacementDirectory(directory).resolve(
+    { requestId: `${purpose}-placement:${crypto.randomUUID()}`, operation: `${purpose}.placement` }, spaceId);
+  if (placement.state !== "active" || placement.spaceId !== spaceId) return;
+  const repository = new PostgresRegistrationLaunchRepository(database, directory, {
+    spaceId: placement.spaceId, shardId: placement.shardId, placementEpoch: placement.placementEpoch });
+  const candidates = await repository.textTaskCandidates(TEXT_TASK_HARNESSES);
+  for (const candidate of rankAutomaticTextTaskCandidates(candidates)) {
+    const daemon = candidate.daemon;
+    if (!daemon) continue;
+    if (options.exclude?.has(textTaskTargetKey(candidate.key.ownerUserId, candidate.key.machineId, candidate.key.harness))) {
+      continue;
+    }
+    yield {
+      ownerUserId: candidate.key.ownerUserId,
+      machineId: candidate.key.machineId,
+      hostId: daemon.hostId,
+      harness: candidate.key.harness,
+      daemon: { id: daemon.id, email: daemon.email },
+    };
   }
 }
 

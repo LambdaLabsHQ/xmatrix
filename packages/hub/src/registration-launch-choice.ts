@@ -308,9 +308,9 @@ export function jointRanking<T extends RegistrationLaunchCandidate>(candidates: 
       sides, balance, utility: balance + 0.001 * (fit + room) };
   });
   // The breakers: an environment that just failed to start, is unavailable, whose last summons all ended
-  // without a reply, or whose machine left the Hub's last command unanswered.
+  // without a reply, whose machine left the Hub's last command unanswered, or whose last text task failed.
   const tripped = (candidate: T) => candidate.startupFailedAt !== undefined || candidate.unansweredAt !== undefined
-    || candidate.machineUnansweredAt !== undefined
+    || candidate.machineUnansweredAt !== undefined || candidate.textTaskFailedAt !== undefined
     || candidate.uninstalled === true || candidate.signedOut === true || candidate.accountBillingRefusal === true;
   const dominated = (item: typeof weighed[number]) => weighed.some(other =>
     tripped(other.candidate) === tripped(item.candidate) && other.fit >= item.fit &&
@@ -331,6 +331,36 @@ export function jointRanking<T extends RegistrationLaunchCandidate>(candidates: 
       headroom, quotaPace, ...(network ? { network } : {}),
       ...(network || anyMeasured ? { networkQuality } : {}),
       ...(candidate.startupLatencyMs !== undefined ? { startupQuality } : {}), frontier, utility }));
+}
+
+/**
+ * Automatic eligibility and ranking for one-shot background text tasks
+ * (conversation About, page summaries, page briefings), reusing the exact same
+ * exclusions and `jointRanking` as unnamed `@auto` launches. Among untripped
+ * candidates, those with a current provider quota reading (`assumed === false`,
+ * proving live sign-in and headroom) rank ahead of unmeasured ones (which
+ * include harnesses whose expired OAuth cleared their reading).
+ */
+export function rankAutomaticTextTaskCandidates<T extends RegistrationLaunchCandidate>(
+  candidates: readonly T[],
+  now = Date.now(),
+): T[] {
+  const eligible = candidates.filter((candidate) =>
+    !refusedAgentHarness(candidate.key.harness) &&
+    candidate.autoAssign !== false &&
+    candidate.uninstalled !== true &&
+    candidate.signedOut !== true &&
+    candidate.accountBillingRefusal !== true &&
+    !providerQuotaExhausted(candidate, now, undefined, "automatic"),
+  );
+  if (eligible.length <= 1) return eligible;
+  const tripped = (candidate: T) => candidate.startupFailedAt !== undefined || candidate.unansweredAt !== undefined
+    || candidate.machineUnansweredAt !== undefined || candidate.textTaskFailedAt !== undefined;
+  const verified = eligible.filter((candidate) => !tripped(candidate) && candidate.observations?.quota?.assumed === false);
+  const unverified = eligible.filter((candidate) => !tripped(candidate) && candidate.observations?.quota?.assumed !== false);
+  const degraded = eligible.filter(tripped);
+  const rank = (group: readonly T[]) => group.length > 1 ? jointRanking(group, () => 1, now).map((item) => item.candidate) : [...group];
+  return [...rank(verified), ...rank(unverified), ...rank(degraded)];
 }
 
 /** A choice question's answer; the evaluator has already checked each against its question. */
