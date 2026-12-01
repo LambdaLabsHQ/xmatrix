@@ -51,6 +51,7 @@ import { CenteredDialogShell, DialogButton } from "./centered-dialog-shell";
 import { listenForOverlayDismissal } from "./use-overlay-dismiss";
 import { useSystemBackDismiss } from "./use-system-back";
 import { RichMessageContent } from "./workspace-shell-rich-message";
+import { UnifiedDiffView } from "./unified-diff-view";
 import { AGENT_BUSY_TRACE_STALE_MS } from "./workspace-shell-constants";
 import { tagsFromUsage, traceBlockText, traceFieldValue, traceToolPreviewText } from "./workspace-shell-formatters";
 import { formatTime, isOlderThan, relativeTime, shortId, traceUsage } from "./workspace-shell-recovered";
@@ -700,7 +701,7 @@ function AgentTraceToolOutput({ output }: { output: AgentTraceToolOutputText }) 
   return (
     <div className="app-agent-instance-content mt-0.5 overflow-hidden rounded-md border border-border/60 bg-muted/40">
       {output.format === "diff" ? (
-        <AgentTraceDiff text={text} />
+        <UnifiedDiffView text={text} />
       ) : (
         <pre className="max-h-96 overflow-auto whitespace-pre-wrap px-2 py-1.5 font-mono text-xs leading-5 text-muted-foreground [overflow-wrap:anywhere]">
           {text}
@@ -717,31 +718,6 @@ function AgentTraceToolOutput({ output }: { output: AgentTraceToolOutputText }) 
           <ChevronDown className={cn("size-3 transition-transform duration-200", expanded && "rotate-180")} />
         </button>
       ) : null}
-    </div>
-  );
-}
-
-function AgentTraceDiff({ text }: { text: string }) {
-  const lines = text.split("\n");
-  return (
-    <div className="max-h-96 overflow-auto py-1 font-mono text-xs leading-5">
-      {lines.map((line, index) => {
-        const kind = /^\+(?!\+\+)/u.test(line) ? "added" : /^-(?!--)/u.test(line) ? "removed" : line.startsWith("@@") ? "hunk" : "context";
-        return (
-          <div
-            key={index}
-            className={cn(
-              "whitespace-pre-wrap px-2 [overflow-wrap:anywhere]",
-              kind === "added" && "app-diff-line-added text-foreground",
-              kind === "removed" && "app-diff-line-removed text-foreground",
-              kind === "hunk" && "text-muted-foreground/70",
-              kind === "context" && "text-muted-foreground"
-            )}
-          >
-            {line || " "}
-          </div>
-        );
-      })}
     </div>
   );
 }

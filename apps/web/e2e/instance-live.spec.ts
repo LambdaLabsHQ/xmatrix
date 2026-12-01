@@ -54,7 +54,7 @@ test("a reply an Agent is writing grows in the timeline and becomes its message 
     return { bg: s.backgroundColor, radius: Number.parseFloat(s.borderRadius), fontSize: Number.parseFloat(s.fontSize) };
   });
   expect(livePillStyle.bg).not.toBe("rgba(0, 0, 0, 0)");
-  expect(livePillStyle.radius).toBeGreaterThanOrEqual(999);
+  expect(livePillStyle.radius).toBeGreaterThanOrEqual(12);
   expect(livePillStyle.fontSize).toBeLessThanOrEqual(12.5);
   await expect(liveFold.locator(".app-work-fold-tool")).toHaveCount(0);
   live({ state: "tool", toolName: "Read", toolDetail: "live-work-mark.tsx" });

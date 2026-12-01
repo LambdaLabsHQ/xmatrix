@@ -70,7 +70,8 @@ export type {
 export {
   callerMessageMetadata, CHANNEL_ACTIVITY_MESSAGE_KIND, CHANNEL_ACTIVITY_PROVENANCE,
   activityMessageKind, ChannelActivityInvalid, channelActivityLine, channelActivityOf, isAgentContextMessage, isChannelActivity, isRetiredPlanActivity, isReservedAnnotationNamespace, isWorkActivity,
-  isReservedMessageMetadataKey, normalizeChannelActivity, WORK_ACTIVITY_MAX_STEPS,
+  isReservedMessageMetadataKey, isBoundedMultiLineDiff, normalizeChannelActivity,
+  WORK_ACTIVITY_MAX_STEPS, WORK_STEP_DIFF_MAX_CHARS, WORK_ACTIVITY_MAX_TOTAL_DIFF_CHARS,
   SYSTEM_ANNOTATION_AUTHOR, QUESTIONNAIRE_STATE_ANNOTATION_NAMESPACE, questionnaireStateOf,
   COMMAND_RESULT_ANNOTATION_NAMESPACE, commandResultOf, mergeCommandResult, mergeCommandResults,
   AGENT_INSTRUCTION_MESSAGE_KINDS, isAgentInstruction, NORN_ASK_MESSAGE_PREFIX, isNornAskProgramMessage, NORN_DELEGATED_NOTE,
