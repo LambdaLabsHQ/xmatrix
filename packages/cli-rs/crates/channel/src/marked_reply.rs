@@ -1,14 +1,11 @@
 //! A reply an Agent marked in its text (`⟦say⟧ … ⟦/say⟧`), sent for it by its
 //! Run's runtime. It is the message `xmatrix send` would have sent from inside
 //! the Run: the same author, the same journaled append through the daemon,
-//! the same wait for the Run's first presentation. It differs in two things:
-//! it never asks to start anyone, so a marked reply cannot summon an Agent;
-//! and it attests nothing about how far the Run has read, because people
-//! watched it being written and a message that came meanwhile must not take
-//! it back. That message reaches the Agent as any other does.
+//! the same wait for the Run's first presentation. It differs in one thing:
+//! it never asks to start anyone, so a marked reply cannot summon an Agent.
 
 use super::{
-    AgentSenderIdentity, OutgoingMessage, SendFailure, agent_sender_env_value, append_message,
+    AgentSenderIdentity, OutgoingMessage, agent_sender_env_value, append_message,
     command_refusal_message, message_receipt,
 };
 
@@ -54,9 +51,7 @@ pub async fn send_marked_reply(
     match append_message(hub_url, token, sender, outgoing).await {
         Ok(response) if response.command_refusals.is_empty() => Ok(None),
         Ok(response) => Ok(Some(command_refusal_message(&response.command_refusals))),
-        // A marked reply attests no read position, so the Hub has none to refuse it over.
-        Err(SendFailure::Unread { .. }) => Err("the Hub refused it as unread, which a marked reply never is".into()),
-        Err(SendFailure::Other(error)) => Err(error.to_string()),
+        Err(error) => Err(error.to_string()),
     }
 }
 
@@ -75,7 +70,6 @@ fn outgoing<'a>(
         reply_to: reply.reply_to,
         wait: false,
         launch: false,
-        attests_read: false,
         attachments: Vec::new(),
     }
 }
@@ -102,7 +96,6 @@ mod tests {
         let payload = serde_json::Value::Object(super::super::message_payload(
             sender,
             outgoing("channel", "m-1", &reply),
-            None,
         ));
         assert_eq!(
             payload,
@@ -118,10 +111,6 @@ mod tests {
                 "senderExecutionKey": "key",
             }),
             "no `launch`: a mention in a marked reply summons no one"
-        );
-        assert!(
-            !outgoing("channel", "m-1", &reply).attests_read,
-            "a reply people watched being written is not refused over what came meanwhile"
         );
     }
 }
