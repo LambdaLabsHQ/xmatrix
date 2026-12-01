@@ -50,7 +50,19 @@ pub(crate) struct ReplyRef {
 pub(crate) struct ClosedReply {
     pub(crate) reply: ReplyRef,
     pub(crate) final_reply: bool,
+    pub(crate) launch: bool,
+    pub(crate) channel: Option<String>,
+    pub(crate) attachments: Vec<String>,
     pub(crate) body: String,
+}
+
+impl ClosedReply {
+    /// Whether this reply targets the Run's current Channel.
+    pub(crate) fn targets_channel(&self, channel_id: &str) -> bool {
+        self.channel
+            .as_deref()
+            .is_none_or(|channel| channel == channel_id)
+    }
 }
 
 /// How a marked reply stopped being written.
@@ -267,21 +279,19 @@ impl Reporter {
             self.synced = true;
             self.dirty = true;
         }
-        let append = self
-            .draft
-            .as_ref()
+        let local_draft = self.draft.as_ref().filter(|draft| self.is_local_draft(draft));
+        let append = local_draft
             .map(|draft| piece(&draft.text[self.sent..]).to_string())
             .filter(|text| !text.is_empty());
         if append.is_none() && !self.dirty {
             return None;
         }
         self.sent += append.as_ref().map_or(0, String::len);
-        self.dirty = self
-            .draft
-            .as_ref()
-            .is_some_and(|draft| draft.text.len() > self.sent);
-        self.shown = true;
-        let reply = self.draft.as_ref().map(|draft| self.reply_ref(draft));
+        self.dirty = local_draft.is_some_and(|draft| draft.text.len() > self.sent);
+        if local_draft.is_some() {
+            self.shown = true;
+        }
+        let reply = local_draft.map(|draft| self.reply_ref(draft));
         Some(self.frame(reply.as_ref(), append))
     }
 
@@ -345,17 +355,24 @@ impl Reporter {
                     }
                 }
                 SayEvent::ReplyOpened(attrs) => {
-                    // Commit any accumulated tool work before the reply so the
-                    // work entry lands in sequence order ahead of the reply it produced.
-                    self.finish_work_span();
+                    let local = self.targets_local_channel(attrs.channel.as_deref());
+                    if local {
+                        // Commit any accumulated tool work before the reply so the
+                        // work entry lands in sequence order ahead of the reply it produced.
+                        self.finish_work_span();
+                        self.open_segment();
+                    } else {
+                        self.ensure_work_span();
+                    }
                     self.draft = Some(Draft {
                         message_id: new_id(),
                         attrs,
                         text: String::new(),
                     });
-                    self.open_segment();
                     self.set_state(LiveOutputState::Writing, None, None);
-                    self.dirty = true;
+                    if local {
+                        self.dirty = true;
+                    }
                 }
                 SayEvent::ReplyText(text) => {
                     if let Some(draft) = self.draft.as_mut() {
@@ -364,7 +381,14 @@ impl Reporter {
                         } else {
                             &text
                         });
-                        self.dirty = true;
+                        if draft
+                            .attrs
+                            .channel
+                            .as_deref()
+                            .is_none_or(|target| target == self.channel_id)
+                        {
+                            self.dirty = true;
+                        }
                     }
                 }
                 SayEvent::ReplyClosed => {
@@ -374,11 +398,13 @@ impl Reporter {
                 }
                 SayEvent::ReplyUnclosed => {
                     if let Some(draft) = self.draft.take() {
-                        let reply = self.reply_ref(&draft);
-                        if self.synced && self.shown {
-                            self.abandon(&reply);
+                        if self.is_local_draft(&draft) {
+                            let reply = self.reply_ref(&draft);
+                            if self.synced && self.shown {
+                                self.abandon(&reply);
+                            }
+                            self.end_reply_segment();
                         }
-                        self.end_reply_segment();
                         ends.push(ReplyEnd::Unclosed);
                     }
                 }
@@ -387,30 +413,44 @@ impl Reporter {
         ends
     }
 
+    fn targets_local_channel(&self, channel: Option<&str>) -> bool {
+        channel.is_none_or(|target| target == self.channel_id)
+    }
+
+    fn is_local_draft(&self, draft: &Draft) -> bool {
+        self.targets_local_channel(draft.attrs.channel.as_deref())
+    }
+
     fn close(&mut self, draft: Draft) -> ReplyEnd {
+        let is_local = self.is_local_draft(&draft);
         let reply = self.reply_ref(&draft);
         let body = draft.text.trim_end();
-        if self.synced {
-            // Watchers get the rest of the reply before anything newer; the
-            // message replaces it when it lands.
-            let mut rest = &body[self.sent.min(body.len())..];
-            while !rest.is_empty() {
-                let next = piece(rest);
-                let frame = self.frame(Some(&reply), Some(next.to_string()));
-                self.outbox.push_back(frame);
-                rest = &rest[next.len()..];
+        if is_local {
+            if self.synced {
+                // Watchers get the rest of the reply before anything newer; the
+                // message replaces it when it lands.
+                let mut rest = &body[self.sent.min(body.len())..];
+                while !rest.is_empty() {
+                    let next = piece(rest);
+                    let frame = self.frame(Some(&reply), Some(next.to_string()));
+                    self.outbox.push_back(frame);
+                    rest = &rest[next.len()..];
+                }
+                if body.is_empty() && self.shown {
+                    self.abandon(&reply);
+                }
             }
-            if body.is_empty() && self.shown {
-                self.abandon(&reply);
-            }
+            self.end_reply_segment();
         }
-        self.end_reply_segment();
         if body.is_empty() {
             return ReplyEnd::Empty;
         }
         ReplyEnd::Closed(ClosedReply {
             reply,
             final_reply: draft.attrs.final_reply,
+            launch: draft.attrs.launch,
+            channel: draft.attrs.channel,
+            attachments: draft.attrs.attachments,
             body: body.to_string(),
         })
     }
@@ -1186,6 +1226,69 @@ mod tests {
             "next",
             "the new turn's text starts outside any reply"
         );
+    }
+
+    #[test]
+    fn a_cross_channel_reply_never_streams_text_or_abandons_in_the_current_channel() {
+        let mut reporter = reporter();
+        reporter.turn_started();
+        reporter.tool(Some("Read"), Some("README.md"));
+        let before = frames(&mut reporter);
+        let work_id = before.last().and_then(|f| f.work_message_id.clone());
+        assert!(work_id.is_some());
+
+        assert!(
+            reporter
+                .text(
+                    r#"⟦say channel:channel:2 launch attach:"/tmp/my shot.png" final⟧secret for channel 2"#
+                )
+                .is_empty()
+        );
+        let while_writing = frames(&mut reporter);
+        assert!(
+            while_writing
+                .iter()
+                .all(|frame| frame.append.is_none() && frame.reply_message_id.is_none()),
+            "cross-channel words never appear in the current channel's live stream"
+        );
+        assert!(
+            reporter.take_committed_work().is_empty(),
+            "opening a cross-channel reply does not split the current channel's work span"
+        );
+
+        let reply = closed(reporter.text(" only⟦/say⟧"));
+        assert_eq!(reply.body, "secret for channel 2 only");
+        assert_eq!(reply.channel.as_deref(), Some("channel:2"));
+        assert!(!reply.targets_channel(CHANNEL));
+        assert!(reply.targets_channel("channel:2"));
+        assert!(reply.launch);
+        assert!(reply.final_reply);
+        assert_eq!(reply.attachments, vec!["/tmp/my shot.png"]);
+        assert!(frames(&mut reporter).is_empty());
+
+        // An unclosed cross-channel reply emits no reply_abandoned frame locally.
+        reporter.text("⟦say channel:channel:2⟧unfinished secret");
+        assert!(
+            frames(&mut reporter)
+                .iter()
+                .all(|frame| frame.append.is_none() && frame.reply_message_id.is_none())
+        );
+        assert_eq!(reporter.turn_ended(), [ReplyEnd::Unclosed]);
+        assert!(
+            frames(&mut reporter)
+                .iter()
+                .all(|frame| frame.reply_abandoned.is_none())
+        );
+
+        // Naming the current channel explicitly still streams locally as usual.
+        reporter.turn_started();
+        frames(&mut reporter);
+        reporter.text(&format!("⟦say channel:{CHANNEL}⟧local text"));
+        let local_frame = reporter.next_frame(true).unwrap();
+        assert_eq!(local_frame.append.as_deref(), Some("local text"));
+        assert!(local_frame.reply_message_id.is_some());
+        let local_reply = closed(reporter.text("⟦/say⟧"));
+        assert!(local_reply.targets_channel(CHANNEL));
     }
 
     #[test]

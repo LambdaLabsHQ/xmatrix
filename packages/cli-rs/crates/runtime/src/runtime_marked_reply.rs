@@ -2,13 +2,16 @@
 //! Channel messages, once each closes, watched or not.
 //!
 //! The message is the one `xmatrix send` would send from inside the Run
-//! (`xmatrix_cli_channel::send_marked_reply`), without ever asking to start
-//! anyone. Replies go one at a time, in the order they closed, and a turn's
-//! end waits for them ([`settle`]), as it would for a send the Agent ran.
-//! What did not go through is never dropped silently: watchers are told the
-//! reply was given up, and the Agent hears why as its conversation's next
-//! turn, the way it hears what did not reach a page.
+//! (`xmatrix_cli_channel::send_marked_reply`): mentions start no one unless
+//! the marker carries `launch`, `channel:<id>` routes to another Channel, and
+//! `attach:<path>` uploads local files. Replies go one at a time, in the order
+//! they closed, and a turn's end waits for them ([`settle`]), as it would for
+//! a send the Agent ran. What did not go through is never dropped silently:
+//! watchers are told a local reply was given up, and the Agent hears why as
+//! its conversation's next turn, the way it hears what did not reach a page.
 
+use std::collections::HashMap;
+use std::path::PathBuf;
 use std::sync::{Arc, LazyLock, Mutex};
 use std::time::Duration;
 
@@ -56,6 +59,41 @@ fn final_reference(channel_id: &str) -> Option<String> {
         .map(|(_, execution)| execution.clone())
 }
 
+/// Replies that reached each Channel since its Agent was last given input.
+static SENT: LazyLock<Mutex<HashMap<String, Vec<String>>>> = LazyLock::new(Default::default);
+/// A receipt names this many replies; an Agent that wrote more is told how many.
+const RECEIPTS_SHOWN: usize = 10;
+const RECEIPT_WORDS: usize = 60;
+
+/// A reply was published as `message_id`: its Agent hears so with its next input.
+fn sent(channel_id: &str, message_id: &str, body: &str) {
+    let line = body.split_whitespace().collect::<Vec<_>>().join(" ");
+    let words: String = line.chars().take(RECEIPT_WORDS).collect();
+    let more = if line.chars().count() > RECEIPT_WORDS { "…" } else { "" };
+    locked(&SENT)
+        .entry(channel_id.to_string())
+        .or_default()
+        .push(format!("- {message_id}: {words}{more}"));
+}
+
+/// What the Agent's next input in `channel_id` says of the replies it marked
+/// since the last one: each that was published, by the id it has as a message.
+/// An Agent's output is confirmed by its input, so a reply it wrote and does
+/// not find here was not sent, however that came about.
+pub(crate) fn take_receipts(channel_id: &str) -> Option<String> {
+    let lines = locked(&SENT).remove(channel_id).filter(|lines| !lines.is_empty())?;
+    let earlier = lines.len().saturating_sub(RECEIPTS_SHOWN);
+    let shown = lines[earlier..].join("\n");
+    let earlier = if earlier > 0 {
+        format!(" ({earlier} earlier ones too)")
+    } else {
+        String::new()
+    };
+    Some(format!(
+        "[Reply] Sent from your ⟦say⟧ blocks since your last input{earlier}, by message id:\n{shown}\nA block you wrote that is not listed was not sent: write it again."
+    ))
+}
+
 fn enqueue(job: Job) {
     let mut queue = locked(&QUEUE);
     let job = match queue.as_ref() {
@@ -93,11 +131,11 @@ pub(crate) fn ended(
     for end in ends {
         match end {
             ReplyEnd::Closed(reply) => {
-                // A final reply ends the execution the turn's prompt named.
-                // A turn that was given none has nothing to end: its reply
-                // is sent as an ordinary one.
-                let final_for = reply
-                    .final_reply
+                // A final reply ends the execution the turn's prompt named,
+                // only when posting to the current Channel. A turn that was
+                // given none has nothing to end: its reply is sent as an
+                // ordinary one.
+                let final_for = (reply.final_reply && reply.targets_channel(channel_id))
                     .then(|| final_reference(channel_id))
                     .flatten();
                 enqueue(Job::Send(Box::new(Outgoing {
@@ -147,12 +185,15 @@ async fn deliver(send: Outgoing) {
         reply,
         final_for,
     } = send;
+    let local_channel = reply.targets_channel(&channel_id);
+    let target_channel = reply.channel.as_deref().unwrap_or(&channel_id);
+    let attachment_paths: Vec<PathBuf> = reply.attachments.iter().map(PathBuf::from).collect();
     let sent = match relay.hub_http_credential() {
         Some((hub_url, token)) => {
             send_marked_reply(
                 &hub_url,
                 &token,
-                &channel_id,
+                target_channel,
                 ReplyAuthor {
                     agent_name: &agent.name,
                     agent_id: &agent.id,
@@ -163,6 +204,8 @@ async fn deliver(send: Outgoing) {
                     body: &message_body(&reply.body),
                     reply_to: reply.reply.reply_to.as_deref(),
                     final_for: final_for.as_deref(),
+                    launch: reply.launch,
+                    attachments: &attachment_paths,
                 },
             )
             .await
@@ -170,10 +213,16 @@ async fn deliver(send: Outgoing) {
         None => Err("this Run's credential is unavailable".into()),
     };
     match sent {
-        Ok(None) => {}
-        Ok(Some(notice)) => notify(&relay, &channel_id, format!("[Reply] {notice}")),
+        Ok(notice) => {
+            self::sent(&channel_id, &reply.reply.message_id, &reply.body);
+            if let Some(notice) = notice {
+                notify(&relay, &channel_id, format!("[Reply] {notice}"));
+            }
+        }
         Err(reason) => {
-            crate::runtime_live_output::reply_abandoned(&relay, &channel_id, &reply.reply);
+            if local_channel {
+                crate::runtime_live_output::reply_abandoned(&relay, &channel_id, &reply.reply);
+            }
             notify(
                 &relay,
                 &channel_id,
@@ -219,6 +268,25 @@ mod tests {
             message_body("plain ⟦after \"x\"⟧ text"),
             "plain ⟦after \"x\"⟧ text"
         );
+    }
+
+    #[test]
+    fn the_next_input_names_each_reply_that_was_sent_once() {
+        let channel = "receipts-channel";
+        assert_eq!(take_receipts(channel), None, "nothing was sent");
+        sent(channel, "m-1", "On it:\n  reading the dock.");
+        sent(channel, "m-2", &"长".repeat(80));
+        let receipts = take_receipts(channel).expect("two replies were sent");
+        assert!(receipts.contains("- m-1: On it: reading the dock.\n"), "{receipts}");
+        assert!(receipts.contains(&format!("- m-2: {}…", "长".repeat(60))), "{receipts}");
+        assert!(receipts.ends_with("was not sent: write it again."));
+        assert_eq!(take_receipts(channel), None, "a receipt is given once");
+        for index in 0..12 {
+            sent(channel, &format!("m-{index}"), "x");
+        }
+        let receipts = take_receipts(channel).unwrap();
+        assert!(receipts.contains("(2 earlier ones too)") && !receipts.contains("- m-1: x\n"), "{receipts}");
+        assert!(receipts.contains("- m-2: x") && receipts.contains("- m-11: x"), "{receipts}");
     }
 
     #[tokio::test]

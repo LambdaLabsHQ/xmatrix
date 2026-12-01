@@ -118,6 +118,12 @@ impl InboundChannelMessage {
             ),
         };
         let context = agent_instance_connection::take_context_for_next_turn(&self.channel_id);
+        // What became of the replies the Agent marked comes first: its output is
+        // confirmed by its input.
+        let text = match crate::runtime_marked_reply::take_receipts(&self.channel_id) {
+            Some(receipts) => format!("{receipts}\n\n{text}"),
+            None => text,
+        };
         match runtime_channel_history_bootstrap::render_channel_context_block(
             &self.channel_id,
             &context,

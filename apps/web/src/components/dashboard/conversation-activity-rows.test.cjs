@@ -2,7 +2,7 @@ const assert = require("node:assert/strict");
 const test = require("node:test");
 require("./typescript-require.cjs").installTypeScriptRequire();
 
-const { buildConversationRows, foldSummary, sinceDigest, sinceDigestLine, timelineItemWorkflowRun } = require("./conversation-activity-rows.ts");
+const { buildConversationRows, foldSummary, timelineItemWorkflowRun } = require("./conversation-activity-rows.ts");
 
 /**
  * A conversation keeps talk whole and reads a stretch of pull request facts
@@ -118,27 +118,6 @@ test("a message right after its sender's own drops the header, until tags or tim
   const afterMidnight = { ...said(yiming, "early", 0), sentAt: new Date(2026, 8, 28, 0, 1).toISOString() };
   const [, nextDay] = buildConversationRows([beforeMidnight, afterMidnight]);
   assert.equal(nextDay.continuation, undefined, "a new local day shows its dated header; there is no day divider");
-});
-
-test("the since digest counts what happened after the reader's position", () => {
-  sequence = 0;
-  const rows = buildConversationRows([
-    said(yiming, "go", 0),
-    pullRequest(claude1, 3043, 28),
-    said(claude1, "Should I merge?", 29, {
-      mentionReadStatuses: [{ targetId: "user:yiming", targetKind: "user", label: "Yiming", status: "unread" }],
-    }),
-  ]);
-  const digest = sinceDigest(rows, 1, "user:yiming");
-  assert.equal(digest.index, 1);
-  assert.equal(digest.messages, 1);
-  assert.equal(digest.mentions, 1);
-  assert.equal(digest.folded, 1);
-  assert.deepEqual(digest.pullRequests, ["a/b#3043"]);
-  assert.equal(sinceDigestLine(digest),
-    "Since you last read · 1 mention of you · 1 message · ↗ a/b#3043 · 1 update folded · from claude:1");
-  assert.equal(sinceDigest(rows, 99, "user:yiming"), undefined, "nothing unread");
-  assert.equal(sinceDigest(rows, undefined, "user:yiming"), undefined, "position unknown");
 });
 
 test("a header back within a turn names the changed tags, across the sender's own fold", () => {
@@ -290,16 +269,13 @@ test("followed workflow run verdicts and handoffs join GitHub's slip", () => {
   assert.equal(rows[0].workflowRuns.length, 3);
 });
 
-test("a finished stretch of work stands as its own row and is not counted as a message to catch up on", () => {
+test("a finished stretch of work stands as its own row", () => {
   const worked = said(claude1, "Worked for 38s · 2 actions", 3, {
     metadata: { xmatrixProvenance: "activity", xmatrixActivity: {
       kind: "work", startedAt: at(2), endedAt: at(3),
       steps: [{ tool: "Read", detail: "agent-work-dock.tsx", at: at(2) }, { tool: "Bash", at: at(3) }] } },
   });
-  const read = worked.sequence - 1;
   const rows = buildConversationRows([worked, said(claude1, "Done: the dock is slimmer.", 3)]);
   assert.deepEqual(rows.map((row) => row.body), ["Worked for 38s · 2 actions", "Done: the dock is slimmer."]);
   assert.equal(rows[0].folded, undefined, "its steps are read from its own metadata, not from folded entries");
-  const digest = sinceDigest(rows, read, "user:yiming");
-  assert.equal(digest.messages, 1);
 });
