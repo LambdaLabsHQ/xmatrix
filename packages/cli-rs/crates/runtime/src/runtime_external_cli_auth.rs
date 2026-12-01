@@ -190,6 +190,9 @@ async fn cmd_external_inner(
     // Every backend's run loop takes a switch continuation as its own frame
     // (RunLoopEvents::continuation), so the Hub need not post it to the Channel.
     runtime_capabilities.push(crate::SWITCH_CONTINUATION_FRAME.to_string());
+    // What a turn is doing is reported live to whoever watches its Channel
+    // (runtime_live_output), as far as the backend reports it to this runtime.
+    runtime_capabilities.push(protocol::AGENT_RUNTIME_LIVE_OUTPUT.to_string());
     if use_codex_app_backend(tool) {
         runtime_capabilities.extend(["agent_turn_retry".into(), "agent_turn_retry_channel_message".into()]);
     }
@@ -322,6 +325,11 @@ async fn cmd_external_inner(
             None,
             PresencePatch::default().parameters(Vec::new()),
         );
+    }
+    // A PTY shows this runtime no assistant text, so it could send no reply
+    // marked in it; every other backend reports its text as it comes.
+    if backend != ExternalBackend::Headless {
+        bootstrap::teach_marked_replies();
     }
     let token_refresh_handle = spawn_daemon_auth_token_refresh(relay.clone(), backend.label());
     let run = ExternalRun {

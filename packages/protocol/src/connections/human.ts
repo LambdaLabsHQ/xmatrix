@@ -99,9 +99,35 @@ export interface HumanFocusChannelMessage {
 export const HUMAN_HEARTBEAT_PING = '{"type":"ping","requestId":"web-heartbeat"}';
 export const HUMAN_HEARTBEAT_PONG = '{"type":"pong","requestId":"web-heartbeat"}';
 
+/**
+ * The client shows what a Channel's Agents are writing as they write it. Only
+ * such a client is sent `instance_live`.
+ */
+export const HUMAN_CLIENT_INSTANCE_LIVE = "instance_live_v1";
+
+/** A watch lasts this long; a client still showing the Channel asks again before it ends. */
+export const CHANNEL_LIVE_WATCH_MS = 60_000;
+
+/**
+ * "I am looking at this Channel: show me what its Agents write as they write
+ * it." The Hub decides whether this person may read the Channel when it gets
+ * the frame, and the watch it grants ends by itself after
+ * `CHANNEL_LIVE_WATCH_MS`.
+ */
+export interface HumanWatchChannelLiveMessage {
+  type: "user_watch_channel_live";
+  requestId?: string;
+  channelId: string;
+}
+
+/** One Instance's live output, for a person holding a current watch of its Channel. */
+export type HumanInstanceLiveMessage =
+  { type: "instance_live"; instanceId: string } & import("./agent-instance.js").LiveOutputFrame;
+
 export type HumanClientMessage =
   | HumanConnectMessage
   | HumanFocusChannelMessage
+  | HumanWatchChannelLiveMessage
   | { type: "ping"; requestId?: string };
 
 /**
@@ -214,6 +240,7 @@ export type HumanServerMessage =
   | { type: "enhanced_presence"; agent: SerializedAgent }
   | HumanPresenceDigestMessage
   | { type: "instance_activity"; activities: import("../instance-record.js").InstanceActivity[] }
+  | HumanInstanceLiveMessage
   | { type: "instance_records"; records: import("../instance-record.js").InstanceRecord[] }
   | HumanRegistrationQuotaMessage
   | {

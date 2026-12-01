@@ -178,6 +178,8 @@ import {
 import { MESSAGE_SEND_FAILED_FALLBACK, type UnsentMessageAction } from "./message-unsent-notice";
 import { refreshSpaceAllowanceAfterRefusal } from "./space-allowance-notice";
 import { sameValue, shareByKey } from "../../lib/same-value";
+import { liveReplyMessages } from "./live-reply-rows";
+import { useLiveReplies } from "./use-channel-live";
 import { createSenderDirectory, useRealtimeChannelValue } from "./realtime-channels";
 import { useAgentRegistrationCatalog } from "./agent-capability-select";
 import { registrationSpaceCommand } from "./registration-space-command";
@@ -444,14 +446,20 @@ export function useWorkspaceShellActions(s: WorkspaceShellState) {
       !senderDirectory.knows(selectedChannelId, id)).join("\n"), [agentSenderIds, selectedChannelId, senderDirectory]),
     s.realtimeChannels);
   const previousTimelineRef = useRef<readonly TimelineItem[]>([]);
+  // The replies Agents are writing here now. This list changes when one begins or ends, never with its words,
+  // so a reply being written rebuilds the rows twice and each frame in between redraws its own row only.
+  const liveReplies = useLiveReplies(s.channelLive.store);
   const timeline = useMemo(
     () => {
       void lateSenders;
-      const timelineChannel = senderDirectory.read(s.selectedChannel,
-        s.selectedChannel ? s.realtimeChannels.get(s.selectedChannel.id) : undefined);
+      const liveChannel = s.selectedChannel ? s.realtimeChannels.get(s.selectedChannel.id) : undefined;
+      const timelineChannel = senderDirectory.read(s.selectedChannel, liveChannel);
+      const writing = s.historyRenderAuthorized
+        ? liveReplyMessages(liveReplies, s.selectedChannel?.id, s.renderableHistory, liveChannel?.presence?.instances) : [];
+      const writingIds = new Set(writing.map((message) => message.messageId));
       const shared = shareByKey(previousTimelineRef.current, appendOutgoingTimelineItems(
         buildTimeline(
-          s.renderableHistory,
+          writing.length ? [...s.renderableHistory, ...writing] : s.renderableHistory,
           timelineChannel,
           s.channels,
           s.user,
@@ -460,7 +468,7 @@ export function useWorkspaceShellActions(s: WorkspaceShellState) {
           s.outboundClientIdsByMessageIdRef.current,
           s.outboundPreviewByClientIdRef.current,
           s.currentSpace?.members,
-        ),
+        ).map((item) => (item.messageId && writingIds.has(item.messageId) ? { ...item, writing: true as const } : item)),
         renderableOutgoingMessages,
         s.selectedChannel?.id,
         s.user
@@ -469,6 +477,7 @@ export function useWorkspaceShellActions(s: WorkspaceShellState) {
       return shared;
     },
     [
+      liveReplies, s.historyRenderAuthorized,
       s.currentSpace?.members,
       s.channelReadCounts,
       s.channels,
@@ -1397,6 +1406,7 @@ export function useWorkspaceShellActions(s: WorkspaceShellState) {
         selectedChannelIdRef: s.selectedChannelIdRef,
         historyChannelIdRef: s.historyChannelIdRef,
         lastHumanFocusRequestRef: s.lastHumanFocusRequestRef,
+        channelLive: s.channelLive,
       });
     }
     const navigationSpaces = channelInState ? s.spaces : s.spacesRef.current;

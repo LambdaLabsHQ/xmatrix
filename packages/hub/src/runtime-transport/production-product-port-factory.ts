@@ -59,6 +59,7 @@ import {
   runAsRuntimeCell,
   RUNTIME_CHANNEL_AGENT_PRESENCE_URL,
   runtimeJsonRequest,
+  type RuntimeAudience,
 } from "./runtime-principal-delivery";
 import { RuntimeClientOperationError, runtimeFailureOrigin } from "./runtime-operation-failure";
 import {
@@ -68,6 +69,9 @@ import {
   type LiveAgentSessionSnapshot,
 } from "./agent-presence-snapshot";
 import { relayRuntimeOwnerCellName } from "./runtime-cell-locator";
+import {
+  InstanceLiveOutbox, RUNTIME_CHANNEL_LIVE_WATCH_URL, RUNTIME_INSTANCE_LIVE_URL,
+} from "./live-output-delivery";
 import { relayRuntimeCellNamed } from "../relay-authority-locator";
 import {
   PRESENCE_AUDIENCE_TTL_MS, PresenceAudiences, type PresenceAudience, type PresenceStorage,
@@ -209,6 +213,19 @@ export function createProductionRelayRuntimeProductPortFactory(
       return [];
     });
   };
+  const background = (task: Promise<unknown>) => {
+    if (options.scheduleBackground) options.scheduleBackground(task);
+    else void task;
+  };
+  /** A live output request to other cells: this cell served its own sockets in process. */
+  const toOtherCells = (label: string, audience: RuntimeAudience, url: string, body: unknown) => deliverToAudience({
+    env, label, audience,
+    ...(runtimeSelf ? { self: { cellName: runtimeSelf.cellName(), fetch: (request: Request) => runtimeSelf.fetch(request) },
+      skipSelf: true } : {}),
+    request: () => runtimeJsonRequest(url, body),
+  });
+  const liveOutbox = new InstanceLiveOutbox(
+    (userId, body) => toOtherCells("Live output", { humans: [userId] }, RUNTIME_INSTANCE_LIVE_URL, body), background);
   const inCell = <Port extends object>(port: Port): Port => runtimeSelf ? new Proxy(port, {
     get(target, property, receiver) {
       const value: unknown = Reflect.get(target, property, receiver);
@@ -290,6 +307,32 @@ export function createProductionRelayRuntimeProductPortFactory(
           send(liveAgentSnapshotCard(snapshot, channelInstanceQuota(payload.channel, snapshot.instanceId)));
         }
       }));
+    },
+    liveOutput: {
+      authorizeWatch: async ({ userId, channelId }) => {
+        // The read a focus makes: it is this person's authorization, and it names the Channel's Instances.
+        const payload = await readChannel(channelId, userId, "live-output");
+        const spaceId = payload?.channel.spaceId;
+        if (!payload || !spaceId) return undefined;
+        const owners = new Set<string>();
+        for (const instance of decodeChannelSnapshot(payload.channel).presence?.instances.values() ?? []) {
+          if (owners.size < LIVE_WATCH_OWNER_CELLS) owners.add(instance.registration.ownerUserId);
+        }
+        return { spaceId, instanceOwnerUserIds: [...owners] };
+      },
+      registerWatch: (watch, instanceOwnerUserIds) => {
+        if (!env.RELAY_RUNTIME || instanceOwnerUserIds.length === 0) return;
+        background(toOtherCells("Live output watch", { humans: [], instanceOwners: instanceOwnerUserIds },
+          RUNTIME_CHANNEL_LIVE_WATCH_URL, watch).catch((error: unknown) => {
+          // The watch stands in this cell; the others learn of it when it is renewed.
+          console.warn("Live output watch did not reach every cell", {
+            errorCode: error instanceof Error ? error.name : "unknown",
+          });
+        }));
+      },
+      inAnotherCell: (userId) => Boolean(env.RELAY_RUNTIME) && runtimeSelf !== undefined &&
+        runtimeSelf.cellName() !== relayRuntimeOwnerCellName(userId),
+      deliverFrame: (userId, encodedFrame) => { liveOutbox.add(userId, encodedFrame); },
     },
     onChannelCatalogChanged: (spaceId) => {
       // Who may see a Channel of this Space may have changed: read it again.
@@ -490,6 +533,9 @@ export function createProductionRelayRuntimeProductPortFactory(
 }
 
 const PRESENCE_QUOTA_TTL_MS = 60_000;
+
+/** Owners' cells one watch is registered with; a Channel with Instances of more owners shows the first. */
+const LIVE_WATCH_OWNER_CELLS = 32;
 
 /** How long a focused Channel waits on one owner's cell, response body included. */
 const FOCUSED_CHANNEL_AGENTS_READ_TIMEOUT_MS = 1_000;

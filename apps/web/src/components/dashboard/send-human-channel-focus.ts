@@ -1,6 +1,7 @@
 import type { SocketTransport } from "@/lib/connectivity/reconnecting-socket";
 import type { MutableRefObject } from "react";
 
+import type { ChannelLive } from "./channel-live";
 import { INITIAL_HISTORY_LIMIT } from "./workspace-shell-constants";
 
 export type HumanChannelFocusRequest = {
@@ -16,6 +17,7 @@ type SendHumanChannelFocusInput = {
   selectedChannelIdRef: MutableRefObject<string | null>;
   historyChannelIdRef: MutableRefObject<string | null>;
   lastHumanFocusRequestRef: MutableRefObject<HumanChannelFocusRequest | null>;
+  channelLive: Pick<ChannelLive, "focused">;
 };
 
 /**
@@ -42,5 +44,7 @@ export function sendHumanChannelFocus(input: SendHumanChannelFocusInput): boolea
     channelId: input.channelId,
     historyLimit: input.channelId ? INITIAL_HISTORY_LIMIT : undefined,
   }));
+  // The watch of what this Channel's Agents write is asked for on the socket that now focuses it.
+  input.channelLive.focused(socket, input.channelId);
   return true;
 }

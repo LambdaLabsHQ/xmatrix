@@ -33,6 +33,7 @@ import { AttachmentDropZoneProvider } from "./composer-attachment-drop-zone";
 import { FaceSpaceContext } from "./face";
 import { realtimeCollectionAny } from "./realtime-collection";
 import { RealtimeChannelsContext, RealtimeEventsContext, useRealtimeChannelValue } from "./realtime-channels";
+import { InstanceLiveContext } from "./use-channel-live";
 import { PresentedChannelTailContext } from "./presented-channel-tail";
 import { channelReferences, MessageReferenceCatalogProvider, type ChannelReference, type MessageReferenceCatalog } from "./message-reference-catalog";
 import { MachineLinkProvider, type MachineLinks } from "./machine-link";
@@ -1758,6 +1759,7 @@ export function WorkspaceShellView({ model }: { model: WorkspaceShellModel }) {
     <FaceSpaceContext.Provider value={currentSpaceId}>
     <ReaderLocaleContext.Provider value={welcomeLocale}>
     <RealtimeChannelsContext.Provider value={model.realtimeChannels}>
+    <InstanceLiveContext.Provider value={model.channelLive.store}>
     <RealtimeEventsContext.Provider value={model.realtimeEventViews}>
     <PresentedChannelTailContext.Provider value={model.presentedChannelTail}>
     <MessageReferenceCatalogProvider catalog={messageReferenceCatalog}>
@@ -2090,6 +2092,7 @@ export function WorkspaceShellView({ model }: { model: WorkspaceShellModel }) {
     </MessageReferenceCatalogProvider>
     </PresentedChannelTailContext.Provider>
     </RealtimeEventsContext.Provider>
+    </InstanceLiveContext.Provider>
     </RealtimeChannelsContext.Provider>
     </ReaderLocaleContext.Provider>
     </FaceSpaceContext.Provider>
