@@ -71,9 +71,9 @@ export const LiveWorkMark = memo(function LiveWorkMark({
     <span className="app-live-work-mark inline-flex min-w-0 max-w-full items-center gap-1.5 text-[11px] text-muted-foreground"
       data-step={progress?.label}>
       <span role="status" aria-label={step} className="inline-flex min-w-0 items-center gap-1">
-        <AnimatedIcon icon={Loader2} className="size-3 shrink-0 animate-spin" aria-hidden="true" />
-        {/* What the Agent is doing is the one thing this row is for: it reads as words, not as a caption. */}
-        <span className="min-w-0 truncate text-[13px] text-foreground" title={step}>{step}</span>
+        {/* What the Agent is doing is the one thing this row is for: it reads as words, and the light crossing
+            them says the work is going on, so there is no spinner beside them. */}
+        <span className="app-live-doing min-w-0 truncate text-[13px]" title={step}>{step}</span>
       </span>
       {onToggle && progress && progress.steps.length > 0 && (
         <button type="button" aria-expanded={Boolean(open)} aria-label={open ? "Hide steps" : "Show steps"}

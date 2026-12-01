@@ -2,7 +2,7 @@
 
 ## Unreleased: a live row says who and what they are doing, and nothing else until you point at it
 
-Daniel, 2026-12-01: in a work row the one thing that matters is what the Agent is doing, and it was the smallest text on the line. The step now reads at body size in the text colour, after the avatar and the name. How long the work has run and how many tools it used join Stop: shown when the pointer is on the row or focus is in it, and always on a touch screen. They keep their room in the row, so nothing shifts when they appear.
+Daniel, 2026-12-01: in a work row the one thing that matters is what the Agent is doing, and it was the smallest text on the line. The step now reads at body size in the text colour, after the avatar and the name. How long the work has run and how many tools it used join Stop: shown when the pointer is on the row or focus is in it, and always on a touch screen. They keep their room in the row, so nothing shifts when they appear. A band of light crosses the step's words while the work goes on, as over "Thinking" in ChatGPT and Claude Desktop, in place of the spinner; with reduced motion the words are still.
 
 Web only. Recovery is a CI-validated beta reverting this change.
 
