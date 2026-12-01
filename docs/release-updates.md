@@ -1,5 +1,11 @@
 # Release Updates
 
+## Unreleased: a live row says who and what they are doing, and nothing else until you point at it
+
+Daniel, 2026-12-01: in a work row the one thing that matters is what the Agent is doing, and it was the smallest text on the line. The step now reads at body size in the text colour, after the avatar and the name. How long the work has run and how many tools it used join Stop: shown when the pointer is on the row or focus is in it, and always on a touch screen. They keep their room in the row, so nothing shifts when they appear.
+
+Web only. Recovery is a CI-validated beta reverting this change.
+
 ## Unreleased: a row for work in progress is one line: who, and what they are doing now
 
 A work row, and a reply being written, carried the whole header of a message: the time, then the owner, machine, mode, context, model and effort chips, which wrapped onto a second line and buried the step. Such a row is now a presence mark (design page "从流到结晶", section 在场的统一表达):

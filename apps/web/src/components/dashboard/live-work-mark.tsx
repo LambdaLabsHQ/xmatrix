@@ -18,6 +18,14 @@ export type LiveWorkControls = Readonly<{
 
 export const LiveWorkControlsContext = createContext<LiveWorkControls | null>(null);
 
+/**
+ * Shown when the pointer is on a live row or focus is in it, and always where
+ * nothing hovers: how long the work has run, how many tools it used, and Stop.
+ * They keep their room in the row, so it does not shift when they appear.
+ */
+const LIVE_ROW_ON_ATTENTION =
+  "opacity-0 transition-opacity group-hover/live:opacity-100 group-focus-within/live:opacity-100 [@media(hover:none)]:opacity-100";
+
 /** `12s`, `3m 05s`, `1h 02m`: how long a stretch of work has run. */
 export function workElapsed(ms: number): string {
   const seconds = Math.max(0, Math.floor(ms / 1000));
@@ -64,7 +72,8 @@ export const LiveWorkMark = memo(function LiveWorkMark({
       data-step={progress?.label}>
       <span role="status" aria-label={step} className="inline-flex min-w-0 items-center gap-1">
         <AnimatedIcon icon={Loader2} className="size-3 shrink-0 animate-spin" aria-hidden="true" />
-        <span className="min-w-0 truncate" title={step}>{step}</span>
+        {/* What the Agent is doing is the one thing this row is for: it reads as words, not as a caption. */}
+        <span className="min-w-0 truncate text-[13px] text-foreground" title={step}>{step}</span>
       </span>
       {onToggle && progress && progress.steps.length > 0 && (
         <button type="button" aria-expanded={Boolean(open)} aria-label={open ? "Hide steps" : "Show steps"}
@@ -73,7 +82,9 @@ export const LiveWorkMark = memo(function LiveWorkMark({
           <ChevronRight aria-hidden="true" className={open ? "size-3 rotate-90 transition-transform" : "size-3 transition-transform"} />
         </button>
       )}
-      {tally && <span className="shrink-0 tabular-nums">{tally}</span>}
+      {tally && (
+        <span className={`shrink-0 tabular-nums ${LIVE_ROW_ON_ATTENTION}`}>{tally}</span>
+      )}
       {others && others.length > 0 && (
         <span className="shrink-0" title={others.join(", ")}>
           · +{others.length} {others.length === 1 ? "other" : "others"} working
@@ -82,7 +93,7 @@ export const LiveWorkMark = memo(function LiveWorkMark({
       {controls && instanceId && (
         <button type="button" disabled={stopping}
           aria-label={armed ? "Confirm stop" : "Stop"}
-          className="app-agent-work-action shrink-0 opacity-0 transition-opacity focus-visible:opacity-100 group-hover/live:opacity-100 group-focus-within/live:opacity-100 data-[armed]:opacity-100 [@media(hover:none)]:opacity-100"
+          className={`app-agent-work-action shrink-0 focus-visible:opacity-100 data-[armed]:opacity-100 ${LIVE_ROW_ON_ATTENTION}`}
           data-action="stop" data-armed={armed || undefined}
           onBlur={() => setArmed(false)}
           onClick={(event) => {
