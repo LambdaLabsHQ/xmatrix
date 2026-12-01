@@ -79,3 +79,41 @@ test("a returning Machine wakes each Instance a message could not wake while it 
   assert.deepEqual(woken, [{ commandId: "machine-wake:m9:c1:1", channelId: "c1", sourceMessageId: "m9",
     targetInstanceId: "c1:1", prompt: "hello" }], "the newest message wakes it; a Channel with none to answer wakes nobody");
 });
+
+// 2026-12-01: a daemon restarting for an update refused the wakes of five
+// Norn requests sent to interrupted Instances. The requests are xMatrix's own
+// messages, so the reconnect found no message to wake them with, woke nobody,
+// and each request expired unanswered eight hours later.
+test("a returning Machine wakes an Instance with the message its absence refused, whoever wrote it", async () => {
+  const { machineWakePrompt, wakeInstancesAwaitingMachine } = await import("../src/registration-launch-dispatch.ts");
+  const asked = [];
+  await wakeInstancesAwaitingMachine({}, { ownerUserId: "owner", machineId: "machine" }, {
+    shards: [{ database: { transaction: async (_context, work) => work({ query: async () =>
+      [{ channel_id: "c1", instance_id: "c1:1", awaiting_message_id: "norn:req-1" }] }) } }],
+    newest: async (_env, item) => { asked.push(item); return undefined; },
+    wake: async () => ({ woken: [], refused: [] }) });
+  assert.deepEqual(asked, [{ channelId: "c1", instanceId: "c1:1", ownerUserId: "owner", awaitingMessageId: "norn:req-1" }]);
+
+  const { prepareRelayV2MessageRecord } = await import("../src/relay-v2-message-record.ts");
+  const { base64UrlEncodeBytes } = await import("../src/relay-v2-primitives.ts");
+  const row = async (messageId, sequence, senderKind, senderId, body, extra = {}) => {
+    const prepared = await prepareRelayV2MessageRecord({ messageId, channelId: "c1", timelineSequence: sequence,
+      senderKind, senderId, messageKind: "xmatrix.message.text", payloadSchemaVersion: 1, entityVersion: 1,
+      sentAt: "2026-12-01T01:00:00.000Z", body, senderSnapshot: { identityId: `${senderKind}:${senderId}`, label: senderId } });
+    return { messageId, channelId: "c1", sequence, senderKind, senderId, messageKind: "xmatrix.message.text",
+      payloadSchemaVersion: 1, payloadBundleBase64: base64UrlEncodeBytes(prepared.payloadBundleBytes),
+      sentAt: "2026-12-01T01:00:00.000Z", ...extra };
+  };
+  const request = await row("norn:req-1", 3, "system", "xmatrix", "@claude:1 please review the release notes");
+  const ownReply = await row("m2", 2, "agent", "c1:1", "done");
+  const page = [ownReply, request];
+
+  assert.deepEqual(machineWakePrompt(page, { instanceId: "c1:1", awaitingMessageId: "norn:req-1" }),
+    { messageId: "norn:req-1", body: "@claude:1 please review the release notes" });
+  assert.equal(machineWakePrompt(page, { instanceId: "c1:1" }), undefined,
+    "without the refused message, xMatrix's own messages and the Instance's own replies wake nobody");
+
+  const person = await row("m4", 4, "user", "owner", "and the changelog");
+  assert.deepEqual(machineWakePrompt([...page, person], { instanceId: "c1:1", awaitingMessageId: "gone" }),
+    { messageId: "m4", body: "and the changelog" }, "a refused message no longer there falls back to the newest one");
+});

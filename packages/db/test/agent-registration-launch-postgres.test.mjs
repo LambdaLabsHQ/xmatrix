@@ -1436,6 +1436,10 @@ integration("launch survives a hostname change with stale Workspace metadata and
       permanent: false }] });
     assert.deepEqual((await sql(`SELECT rest_state,rest_reason FROM data.instances WHERE instance_id=$1`, [away.instanceId]))
       .rows[0], { rest_state: "interrupted", rest_reason: "machine_offline" });
+    // 2026-12-01: the refused message is what the reconnect wakes it with,
+    // even when xMatrix wrote it (a Norn request) and no person spoke since.
+    assert.equal((await sql(`SELECT metadata_json->>'wakeAwaitingMessageId' AS awaiting FROM data.runs WHERE run_id=$1`,
+      [away.runId])).rows[0].awaiting, "offline-message");
     const awaiting = Object.values((await loadChannelAgentPresence(presenceReader, "space", ["channel"])).get("channel") ?? {})
       .flatMap((member) => member.instances ?? []).find(instance => instance.id === away.instanceId);
     assert.deepEqual({ rest: awaiting.rest, offlineReason: awaiting.offlineReason },
