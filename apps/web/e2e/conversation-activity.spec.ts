@@ -103,6 +103,39 @@ test("retired plan entries are left out, and talk and pull requests stay whole",
   await page.screenshot({ path: test.info().outputPath("conversation-activity.png"), fullPage: false });
 });
 
+test("a finished stretch of work reads apart from the reply above it and opens to its steps", async ({ page }) => {
+  sequence = 0;
+  const messages = [
+    entry(reviewer, 0, "Find the root cause."),
+    entry(claude, 1, "Root cause found; no code changed."),
+    entry(claude, 1, "Worked for 27s · 2 actions", {
+      metadata: { xmatrixProvenance: "activity", xmatrixActivity: { kind: "work", startedAt: at(0),
+        endedAt: new Date(Date.parse(at(0)) + 27_000).toISOString(),
+        steps: [{ tool: "Bash", detail: "List directory", at: at(0) },
+          { tool: "Read", detail: "packages/protocol/src/channel-activity.ts", at: at(0) }] } },
+    }),
+  ];
+  await openGeneralChannelWithHistory(page, {
+    ...E2E_CHANNEL, messageCount: messages.length, lastMessageSequence: messages.length, updatedAt: at(1),
+  }, messages);
+
+  const fold = page.locator(".app-work-fold");
+  await expect(fold).toHaveCount(1);
+  const head = fold.locator(".app-work-fold-head");
+  await expect(head).toHaveText("Worked for 27s · 2 actions");
+  // Not body text: smaller than the reply it follows, on a tinted pill of its own.
+  const reply = page.locator(".app-message-timeline").getByText("Root cause found; no code changed.");
+  const style = (locator: Locator, key: "fontSize" | "backgroundColor") =>
+    locator.evaluate((node, name) => getComputedStyle(node)[name], key);
+  expect(Number.parseFloat(await style(fold, "fontSize"))).toBeLessThan(Number.parseFloat(await style(reply, "fontSize")));
+  expect(await style(head, "backgroundColor")).not.toBe("rgba(0, 0, 0, 0)");
+  await expect(fold.getByText("List directory")).toBeHidden();
+  await head.click();
+  await expect(fold.locator(".app-work-fold-tool").first()).toHaveText("Bash");
+  await expect(fold.getByText("List directory")).toBeVisible();
+  await page.screenshot({ path: test.info().outputPath("work-fold.png"), fullPage: false });
+});
+
 /** A channel whose one claude Instance reports `waiting`. */
 async function openWaitingChannel(page: Page, waiting: Record<string, unknown>, usage?: Record<string, unknown>) {
   const seen = new Date().toISOString();
@@ -519,16 +552,17 @@ test("GitHub's pull request facts are its messages: one slip per stretch, a revi
   await expect(opened.getByRole("link", { name: "LambdaLabsHQ/NomadCafe#121" })).toHaveAttribute("href", pullUrl);
   const later = slips.nth(1).locator("[data-pull-request]");
   await expect(later).toHaveCount(2);
+  // Entries stay ordered oldest-to-newest by their latest event: #122 (18:24) sits above #121 (18:26).
+  await expect(later.nth(0)).toHaveText(/#122.*opened by claude:1/u);
   // The latest title GitHub said names it; a merge says it is done without "stopped following".
-  await expect(later.nth(0)).toHaveText(/#121 Reload on reconnect.*CI failed: web, ios · CI passed · merged$/u);
+  await expect(later.nth(1)).toHaveText(/#121 Reload on reconnect.*CI failed: web, ios · CI passed · merged$/u);
   // A failure a later pass replaced is history: it reads in the line's ink, not the alarm's red.
-  const fixed = later.nth(0).locator("[data-ci='superseded']");
+  const fixed = later.nth(1).locator("[data-ci='superseded']");
   await expect(fixed).toHaveText("CI failed: web, ios");
   expect(await fixed.evaluate((element) => getComputedStyle(element).color))
-    .toBe(await later.nth(0).locator(".app-connector-receipt-detail").evaluate((element) => getComputedStyle(element).color));
-  await expect(later.nth(0).getByRole("link", { name: "web" }))
+    .toBe(await later.nth(1).locator(".app-connector-receipt-detail").evaluate((element) => getComputedStyle(element).color));
+  await expect(later.nth(1).getByRole("link", { name: "web" }))
     .toHaveAttribute("href", "https://github.com/LambdaLabsHQ/NomadCafe/runs/1");
-  await expect(later.nth(1)).toHaveText(/#122.*opened by claude:1/u);
   // A person's review is GitHub's message too, its words whole on the same slip.
   const review = page.locator("[data-github-fact='reviewed']");
   await expect(review).toHaveText(/yiming reviewed #121.*Can the retry back off\?/u);
@@ -561,12 +595,25 @@ test("a followed workflow run's verdict is an entry on GitHub's slip, not a line
         verdict: "passed",
       },
     }),
+    entry(claude, 16, "↗ Opened pull request LambdaLabsHQ/NomadCafe#122", {
+      metadata: { xmatrixProvenance: "activity", xmatrixActivity: { kind: "pull_request",
+        repository: "LambdaLabsHQ/NomadCafe", number: 122, url: "https://github.com/LambdaLabsHQ/NomadCafe/pull/122" } },
+    }),
   ];
   await openGeneralChannelWithHistory(page, { ...E2E_CHANNEL, messageCount: messages.length,
-    lastMessageSequence: messages.length, updatedAt: at(15) }, messages);
+    lastMessageSequence: messages.length, updatedAt: at(16) }, messages);
 
   const slips = page.locator("[data-pull-requests]");
   await expect(slips).toHaveCount(1);
+  // PR entries and workflow runs stay interleaved in chronological order: #121 (11), 4 runs (12-15), #122 (16).
+  const slipEntries = slips.locator(".app-connector-receipt-entry");
+  await expect(slipEntries).toHaveCount(6);
+  await expect(slipEntries.nth(0)).toHaveAttribute("data-pull-request", "#121");
+  await expect(slipEntries.nth(1)).toHaveAttribute("data-workflow-run", "passed");
+  await expect(slipEntries.nth(5)).toHaveAttribute("data-pull-request", "#122");
+  const entryTimes = await slipEntries.locator("time").evaluateAll((nodes) =>
+    nodes.map((node) => node.getAttribute("datetime") ?? ""));
+  expect(entryTimes).toEqual([at(11), at(12), at(13), at(14), at(15), at(16)]);
   const runs = slips.locator("[data-workflow-run]");
   await expect(runs).toHaveCount(4);
   // A commit in a run's name reads by seven characters; the run's number is quiet beside it.

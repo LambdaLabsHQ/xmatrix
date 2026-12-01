@@ -3,7 +3,7 @@
 import { Fragment, type ReactNode } from "react";
 import {
   ChevronRight, CircleCheck, CircleDot, CircleX, Eye, GitMerge, GitPullRequest, GitPullRequestClosed, MessageSquare,
-  type LucideIcon,
+  Timer, type LucideIcon,
 } from "lucide-react";
 
 import { cn } from "@/lib/utils";
@@ -11,7 +11,7 @@ import { statusInkClass, type StatusTone } from "@/components/ui/status-tone";
 import { formatMessageDateTime, formatMessageTimestamp } from "./channel-history";
 import { RichMessageContent } from "./workspace-shell-rich-message";
 import { timelineItemActivity, timelineItemGitHubFact, timelineItemWorkflowRun } from "./conversation-activity-rows";
-import type { TimelineItem } from "./workspace-shell-message-model";
+import type { GitHubSlipEntry, TimelineItem } from "./workspace-shell-message-model";
 import {
   channelActivityLine,
   type ChannelActivity, type GitHubPullRequestFact, type GitHubWorkflowRunFact, type GitHubWorkflowRunRef,
@@ -158,13 +158,18 @@ function SlipHead({ icon: Icon, tone, children, time, passed }: {
  * its steps `opened by claude:1 · CI passed · merged`. A stretch of several
  * messages puts its latest time on its entry when that is not the header's.
  */
-export function PullRequestSlip({ lines, runs = [] }: {
-  lines: NonNullable<TimelineItem["pullRequests"]>; runs?: readonly TimelineItem[];
-}) {
-  const entries = lines.length + runs.length;
+export function PullRequestSlip({ entries }: { entries: readonly GitHubSlipEntry[] }) {
+  const pullRequests = entries
+    .filter((entry): entry is Extract<GitHubSlipEntry, { kind: "pull_request" }> => entry.kind === "pull_request")
+    .map((entry) => `#${entry.ref.number}`)
+    .join(" ");
   return (
-    <div className="app-connector-receipt" data-pull-requests={lines.map((line) => `#${line.ref.number}`).join(" ")}>
-      {lines.map(({ ref, items, title }) => {
+    <div className="app-connector-receipt" data-pull-requests={pullRequests}>
+      {entries.map((entry) => {
+        if (entry.kind === "workflow_run") {
+          return <WorkflowRunEntry key={entry.item.id} item={entry.item} timed={entries.length > 1} />;
+        }
+        const { ref, items, title } = entry;
         const state = pullRequestState(items);
         const steps = items.filter(isPullRequestStep);
         const lastVerdict = steps.reduce((found, item, index) => {
@@ -173,8 +178,8 @@ export function PullRequestSlip({ lines, runs = [] }: {
         }, -1);
         const last = items[items.length - 1]!;
         // The message's header already says when the stretch began; an entry says its time only
-        // when the slip holds several pull requests, or when it moved on to a later minute.
-        const time = entries > 1
+        // when the slip holds several entries, or when it moved on to a later minute.
+        const time = entries.length > 1
           || formatMessageTimestamp(last.sentAt) !== formatMessageTimestamp(items[0]!.sentAt) ? last.sentAt : undefined;
         return (
           <div key={`${ref.repository}#${ref.number}`} className="app-connector-receipt-entry" data-pull-request={`#${ref.number}`}>
@@ -194,11 +199,9 @@ export function PullRequestSlip({ lines, runs = [] }: {
                 ))}
               </p>
             )}
-
           </div>
         );
       })}
-      {runs.map((item) => <WorkflowRunEntry key={item.id} item={item} timed={entries > 1} />)}
     </div>
   );
 }
@@ -311,23 +314,30 @@ export function GitHubWordsSlip({ fact }: { fact: GitHubPullRequestFact }) {
  * and how many tools it used. Opened, it lists each step as the runtime
  * recorded it: the tool and what it worked on, never a tool's input or output.
  */
+/* A pill in small muted type with a timer mark: about the reply, not part of it. */
+const WORK_FOLD = "app-work-fold mt-0.5 text-[12px] leading-snug text-muted-foreground";
+const WORK_FOLD_HEAD = "app-work-fold-head inline-flex select-none items-center gap-[5px] rounded-full bg-foreground/[0.05] py-0.5 pl-[7px] pr-[9px]";
+
 export function WorkActivityFold({ activity }: { activity: Extract<ChannelActivity, { kind: "work" }> }) {
   const line = channelActivityLine(activity);
+  // A pill with a timer mark, in small muted type: it is about the reply, not part of it,
+  // so it must not read as one more line of the reply above it.
+  const head = <><Timer aria-hidden="true" className="size-3 shrink-0 opacity-75" /><span className="tabular-nums">{line}</span></>;
   if (activity.steps.length === 0) {
-    return <p className="app-work-fold text-[12px] text-muted-foreground" data-work-steps="0">{line}</p>;
+    return <p className={WORK_FOLD} data-work-steps="0"><span className={WORK_FOLD_HEAD}>{head}</span></p>;
   }
   return (
-    <details className="app-work-fold group text-[12px] text-muted-foreground" data-work-steps={activity.steps.length}>
-      <summary className="inline-flex cursor-pointer list-none items-center gap-1 hover:text-foreground [&::-webkit-details-marker]:hidden">
-        <ChevronRight aria-hidden="true" className="size-3 shrink-0 transition-transform group-open:rotate-90" />
-        <span className="tabular-nums">{line}</span>
+    <details className={cn(WORK_FOLD, "group")} data-work-steps={activity.steps.length}>
+      <summary className={cn(WORK_FOLD_HEAD, "cursor-pointer list-none hover:text-foreground [&::-webkit-details-marker]:hidden")}>
+        {head}
+        <ChevronRight aria-hidden="true" className="size-3 shrink-0 opacity-75 transition-transform group-open:rotate-90" />
       </summary>
-      <ol className="mt-1 space-y-0.5 pl-4">
+      <ol className="ml-[7px] mt-1.5 flex flex-col gap-0.5 border-l-2 border-foreground/10 pl-3">
         {activity.steps.map((step, index) => (
           <li key={`${index}:${step.at}`} className="flex min-w-0 items-baseline gap-2">
             <Time value={step.at} className="text-[11px]" />
             <span className="min-w-0 truncate" title={step.detail ? `${step.tool} · ${step.detail}` : step.tool}>
-              <span className="text-foreground">{step.tool}</span>{step.detail && <> · {step.detail}</>}
+              <span className="app-work-fold-tool font-mono text-[11.5px] text-foreground/80">{step.tool}</span>{step.detail && <> {step.detail}</>}
             </span>
           </li>
         ))}

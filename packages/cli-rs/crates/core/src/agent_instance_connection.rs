@@ -13,8 +13,8 @@ use tokio_tungstenite::tungstenite::Message;
 
 use crate::agent_instance_delivery::{
     PROMPT_CARRIED_HISTORY, RegisteredAuthor, delivery_is_acknowledged_and_dropped,
-    join_after_sequence, keep_context_for_next_turn, registered_author_from,
-    spawn_initial_message_id,
+    join_after_sequence, keep_context_for_next_turn, keep_updated_block_for_next_turn,
+    registered_author_from, spawn_initial_message_id,
 };
 pub use crate::agent_instance_delivery::{
     PromptCarriedHistory, record_prompt_carried_history, take_context_for_next_turn,
@@ -142,22 +142,90 @@ impl AgentPresenceSnapshot {
         if goal.is_some() {
             self.goal = goal.clone();
         }
+        let previous_model = self.model.clone();
+        let previous_model_label = self
+            .status_chips
+            .as_deref()
+            .and_then(|chips| chips.iter().find(|chip| chip.id.eq_ignore_ascii_case("model")))
+            .and_then(|chip| chip.value.clone());
         merge_present(&mut self.model, model);
+        let model_changed = self.model != previous_model;
         merge_present(&mut self.models, models);
         merge_present(&mut self.effort, effort);
         merge_present(&mut self.commands, commands);
         merge_present(&mut self.parameters, parameters);
         if status_chips.is_some() {
             self.status_chips = status_chips.clone();
-        } else if model.is_some() || effort.is_some() {
-            self.refresh_model_effort_chips();
+            if self.model.is_some() {
+                self.reconcile_model_chip(model_changed, previous_model_label.as_deref());
+            }
+        } else if model.is_some() || models.is_some() || effort.is_some() {
+            self.refresh_model_effort_chips(model_changed, previous_model_label.as_deref());
         }
         if let Some(usage) = usage {
             merge_usage(&mut self.usage, usage);
         }
     }
 
-    fn refresh_model_effort_chips(&mut self) {
+    fn resolved_model_label(
+        &self,
+        model: &str,
+        keep_existing: bool,
+        existing_label: Option<&str>,
+    ) -> String {
+        if let Some(models) = self.models.as_deref() {
+            return models
+                .iter()
+                .find(|item| item.id == model)
+                .and_then(|item| item.display_name.as_deref())
+                .map(str::trim)
+                .filter(|value| !value.is_empty())
+                .unwrap_or(model)
+                .to_string();
+        }
+        if keep_existing
+            && let Some(label) = existing_label.map(str::trim).filter(|value| !value.is_empty())
+        {
+            return label.to_string();
+        }
+        model.to_string()
+    }
+
+    fn reconcile_model_chip(&mut self, model_changed: bool, previous_model_label: Option<&str>) {
+        let Some(model) = self
+            .model
+            .as_deref()
+            .map(str::trim)
+            .filter(|value| !value.is_empty())
+        else {
+            return;
+        };
+        let incoming_label = self
+            .status_chips
+            .as_deref()
+            .and_then(|chips| chips.iter().find(|chip| chip.id.eq_ignore_ascii_case("model")))
+            .and_then(|chip| chip.value.as_deref());
+        let fallback_label = if !model_changed
+            && let Some(prev) = previous_model_label
+            && incoming_label.is_none_or(|label| label == model)
+        {
+            Some(prev)
+        } else {
+            incoming_label
+        };
+        let resolved = self.resolved_model_label(model, true, fallback_label);
+        if let Some(chips) = self.status_chips.as_mut()
+            && let Some(chip) = chips.iter_mut().find(|chip| chip.id.eq_ignore_ascii_case("model"))
+        {
+            chip.value = Some(resolved);
+        }
+    }
+
+    fn refresh_model_effort_chips(
+        &mut self,
+        model_changed: bool,
+        previous_model_label: Option<&str>,
+    ) {
         let explicitly_managed = self.status_chips.is_some();
         let mut chips = self
             .status_chips
@@ -169,12 +237,14 @@ impl AgentPresenceSnapshot {
         if let Some(model) = self
             .model
             .as_deref()
-            .filter(|value| !value.trim().is_empty())
+            .map(str::trim)
+            .filter(|value| !value.is_empty())
         {
+            let value = self.resolved_model_label(model, !model_changed, previous_model_label);
             chips.push(AgentStatusChip {
                 id: "model".into(),
                 label: "Model".into(),
-                value: Some(model.into()),
+                value: Some(value),
                 source: None,
                 percent: None,
                 reset_at: None,

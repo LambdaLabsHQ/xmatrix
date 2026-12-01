@@ -1,0 +1,30 @@
+name: Release Runner Retry
+
+# A stable Production Release that failed only because GitHub never gave its
+# hosted macOS job a runner re-runs its failed jobs once, on another hosted
+# macOS pool (scripts/release-runner-retry.mjs). Betas are left to the train,
+# which reopens a failed beta for the next one.
+on:
+  workflow_run:
+    workflows: ["Production Release"]
+    types: [completed]
+
+permissions:
+  contents: read
+
+jobs:
+  retry:
+    if: github.event.workflow_run.conclusion == 'failure' && github.event.workflow_run.run_attempt == 1
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - name: Re-run a release no macOS runner took
+        env:
+          RELEASE_TOKEN: ${{ secrets.XMATRIX_RELEASE_GITHUB_TOKEN }}
+          RUN_ID: ${{ github.event.workflow_run.id }}
+          RUN_ATTEMPT: ${{ github.event.workflow_run.run_attempt }}
+          RUN_TAG: ${{ github.event.workflow_run.head_branch }}
+          RUN_CONCLUSION: ${{ github.event.workflow_run.conclusion }}
+        run: node scripts/release-runner-retry.mjs

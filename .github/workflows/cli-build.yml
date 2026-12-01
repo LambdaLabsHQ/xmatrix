@@ -141,10 +141,13 @@ jobs:
           # cancelled after 15 minutes with no runner while the first VM passed
           # in ~2 minutes). One VM builds, signs, verifies and uploads both R2
           # parts (`macos-arm64` and `macos-x64`) with isolated per-target kache
-          # stores.
+          # stores. A re-run asks the `macos-26` pool instead: the train re-runs a
+          # stable whose first attempt no `xcode-27` runner took
+          # (release-runner-retry.yml), and waiting on the same pool again would
+          # likely meet the same shortage.
           - target: aarch64-apple-darwin,x86_64-apple-darwin
             primary_target: aarch64-apple-darwin
-            runner: ${{ vars.XMATRIX_RUNNER_FLEET == 'self-hosted' && '["self-hosted","xmatrix-macos-release"]' || '"xcode-27"' }}
+            runner: ${{ vars.XMATRIX_RUNNER_FLEET == 'self-hosted' && '["self-hosted","xmatrix-macos-release"]' || (github.run_attempt > 1 && '"macos-26"' || '"xcode-27"') }}
             asset: xmatrix-macos-arm64
             binary: xmatrix
             part: macos-arm64

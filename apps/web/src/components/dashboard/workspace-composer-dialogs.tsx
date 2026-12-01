@@ -2358,7 +2358,8 @@ const LiveAgentPresentationChips = memo(function LiveAgentPresentationChips({
   const noteTone = usageLimit?.credits ? "yellow" as const : usageLimit?.severity === "limit" ? "red" as const : undefined;
   const verdict = { ...(usageLimit?.note ? { note: usageLimit.note } : {}), ...(noteTone ? { noteTone } : {}) };
   const withVerdict = (tag: Omit<Tag, "title">): Tag => ({ ...tag, title: usageLimit?.title ?? "", ...verdict });
-  const modelLabel = instance.model ? agentModelLabel(instance.model, instance.models) : undefined;
+  const existingModelChip = instance.statusChips?.find((chip) => chip.id?.toLowerCase() === "model")?.value;
+  const modelLabel = instance.model ? agentModelLabel(instance.model, instance.models, existingModelChip) : undefined;
   const statusChips = cleanStatusChips(instance.statusChips, modelLabel, instance.effort)
     ?.map((chip) => chip.id === limitChipId ? { ...chip, ...verdict } : chip);
   const branch = instance.gitBranch?.trim();

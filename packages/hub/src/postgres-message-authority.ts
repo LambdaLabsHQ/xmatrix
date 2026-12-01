@@ -21,8 +21,8 @@ import {
 } from "@xmatrix/db";
 
 import type { AppendMessageCommand, AuthorityPrincipal } from "./product-message-command";
-import { activityMessageKind, agentAvatarUrlFromMetadata, attachmentKind, CHANNEL_ACTIVITY_MESSAGE_KIND, messagePublicationEvidence, normalizeAgentPresetRuntime,
-  questionnaireStateOf, commandResultOf, sha256Hex , utf8ByteLength, type MessageSearchHit, type MessageSearchPage,
+import { activityMessageKind, agentAvatarUrlFromMetadata, agentModelLabel, attachmentKind, CHANNEL_ACTIVITY_MESSAGE_KIND, messagePublicationEvidence, normalizeAgentPresetRuntime,
+  questionnaireStateOf, commandResultOf, sha256Hex, utf8ByteLength, type AgentModelInfo, type MessageSearchHit, type MessageSearchPage,
   type QuestionnaireState } from "@xmatrix/protocol";
 import { REDACTED_CONTENT_HASH } from "./product-message-command";
 import { XMATRIX_SYSTEM_AVATAR_URL, XMATRIX_SYSTEM_LABEL } from "./xmatrix-system-identity";
@@ -175,11 +175,23 @@ function withoutCallerOrigin(snapshot: Record<string, unknown>): Record<string, 
 function agentSenderPresentation(value: unknown): Record<string, unknown> {
   if (!value || typeof value !== "object" || Array.isArray(value)) return {};
   const input = value as Record<string, unknown>;
-  return Object.fromEntries(
+  const picked = Object.fromEntries(
     ["goal", "gitBranch", "model", "effort", "statusChips"]
       .filter((key) => Object.prototype.hasOwnProperty.call(input, key))
       .map((key) => [key, input[key]]),
   );
+  // The Instance row retains its model catalog across compact hibernation.
+  // Resolve the model tag against that catalog so a post-hibernation model
+  // switch without a catalog frame still stamps the display name.
+  if (typeof picked.model === "string" && Array.isArray(input.models)) {
+    const label = agentModelLabel(picked.model, input.models as readonly AgentModelInfo[]).slice(0, 128);
+    const chips = Array.isArray(picked.statusChips) ? [...(picked.statusChips as Record<string, unknown>[])] : [];
+    const index = chips.findIndex((chip) => typeof chip?.id === "string" && chip.id.toLowerCase() === "model");
+    if (index >= 0) chips[index] = { ...chips[index], value: label };
+    else chips.push({ id: "model", label: "Model", value: label });
+    picked.statusChips = chips;
+  }
+  return picked;
 }
 
 function database(env: Env): AuthorityDatabase {
