@@ -1791,6 +1791,31 @@ export class PostgresMachineControlRepository {
     });
   }
 
+  /** Whether this Machine already has a live pending or leased `text_task` whose
+   *  command id starts with `commandIdPrefix`. Uses `machine_daemon_commands_claim_idx`. */
+  async hasInFlightTextTask(input: {
+    requestId: string; ownerUserId: string; machineId: string; commandIdPrefix: string;
+  }): Promise<boolean> {
+    const ownerUserId = text(input.ownerUserId, "ownerUserId", 200);
+    const machineId = text(input.machineId, "machineId", 160);
+    const prefix = text(input.commandIdPrefix, "commandIdPrefix", 160);
+    return this.database.transaction({
+      requestId: text(input.requestId, "requestId", 200),
+      operation: "machine-control.in-flight-text-task", statement: "single_read",
+    }, async (tx) => {
+      const rows = await tx.query<QueryResultRow>({
+        name: "machine_control_in_flight_text_task_v1",
+        text: `SELECT 1 FROM data.machine_daemon_commands
+          WHERE owner_user_id=$1 AND machine_id=$2 AND status IN ('pending','leased')
+            AND command_type='text_task' AND starts_with(command_id,$3)
+            AND (expires_at IS NULL OR expires_at>clock_timestamp())
+          LIMIT 1`,
+        values: [ownerUserId, machineId, prefix], maxRows: 1,
+      });
+      return rows.length > 0;
+    });
+  }
+
   async status(input: { requestId: string; ownerUserId: string; controlId: string;
     commandType: string; expected: Record<string, unknown>; machineId?: string; hostId?: string }) {
     const ownerUserId = text(input.ownerUserId, "ownerUserId", 200);
