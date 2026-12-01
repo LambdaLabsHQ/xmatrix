@@ -4,6 +4,14 @@
 
 Each block of a conversation's details (Summary, Web pages, Agents, Subscriptions) was a small wood plank (`WoodPanel`), and so was the phone's Channel details header. They are now sheets of the conversation's own paper (`app-detail-sheet app-paper-tile`), so the column beside a conversation reads as part of it. `DetailBlock` has no wood variant left, and the styles written only for `.app-detail-plank` now target `.app-detail-sheet` or are gone.
 
+## Unreleased: in-progress work rows share the finished work pill and step list
+
+An Agent's in-progress work row (`liveWork`) still carried a full message header and large body text, and its expanded steps used a separate plain list, while a finished stretch of work (`WorkActivityFold`) rendered as a headerless tinted pill naming its Agent with a small face and a ruled step list with timestamps and monospace tool names.
+
+- `buildConversationRows` now treats in-progress work blocks (`liveWork`) identically to finished work blocks (`kind: "work"`): headerless (`continuation: true`), and the message that follows carries its own header.
+- `LiveWorkFold` shares `WORK_FOLD`, `WORK_FOLD_HEAD`, and `WorkFoldSteps` with `WorkActivityFold`: the same small `xs` face, bold Agent name, tinted pill at `12px`, clickable pill head to toggle steps, elapsed time and action count, hover Stop button, and ruled step list with timestamps and monospace tool names, while keeping the light sweep over the active step.
+- Mobile `.app-work-fold` faces are included in the compact `1.25rem` timeline avatar rule so small pill faces are not inflated to author-avatar size.
+
 Web only. Recovery is a CI-validated beta reverting this change.
 
 ## Unreleased: Marker-capable Agents use `⟦say⟧` exclusively instead of `xmatrix send` in prompts
