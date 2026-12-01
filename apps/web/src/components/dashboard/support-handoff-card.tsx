@@ -7,7 +7,6 @@ import { LifeBuoy, Loader2, Send, X } from "lucide-react";
 import type { ClientDefectAction, SupportHandoffPart } from "@xmatrix/protocol";
 
 import { HandleInSidePanelButton } from "./ask-card";
-import { actionClass } from "@/components/ui/action-tone";
 import { Textarea } from "@/components/ui/textarea";
 import {
   openSupportHandoff, readCountLabel, readSupportHandoff, readSupportHandoffPart, replyToSupportHandoff,
@@ -16,6 +15,12 @@ import {
 import { userErrorMessage } from "@/lib/user-facing-error";
 
 type SupportHandoffCardData = NonNullable<ReturnType<typeof supportHandoffCardOf>>;
+
+/** Borderless solid-tinted paper actions with rounded corners (no outline, shadow, or glass). */
+const PAPER_ACTION_BASE =
+  "inline-flex h-7 shrink-0 cursor-pointer items-center justify-center gap-1.5 rounded-[8px] border-0 px-2.5 text-xs font-bold whitespace-nowrap [box-shadow:none] transition-colors disabled:pointer-events-none disabled:opacity-50";
+const PAPER_SECONDARY_ACTION = `${PAPER_ACTION_BASE} bg-foreground/[0.07] text-foreground hover:bg-foreground/[0.12]`;
+const PAPER_PRIMARY_ACTION = `${PAPER_ACTION_BASE} bg-foreground text-background hover:bg-foreground/85`;
 
 const PART_LABEL: Record<SupportHandoffPart, string> = {
   messages: "Read the conversation", diagnostics: "Diagnostics", logs: "Daemon logs",
@@ -87,7 +92,7 @@ export function SupportHandoffCard({ card, body, token, userId, onHandleInSidePa
       ) : (
         <>
           {canWithdraw && (
-            <button type="button" disabled={busy} className={actionClass({ variant: "secondary", size: "sm" })}
+            <button type="button" data-paper-action="" disabled={busy} className={PAPER_SECONDARY_ACTION}
               onClick={() => void act(async () => {
                 const next = (await revokeSupportHandoff(token!, card.spaceId, card.grantId)).handoff;
                 queryClient.setQueryData(queryKey, { ...handoff, ...next });
@@ -99,7 +104,7 @@ export function SupportHandoffCard({ card, body, token, userId, onHandleInSidePa
           {support && live && card.parts.length > 0 && (
             <div className="flex flex-wrap gap-2">
               {card.parts.map((part) => (
-                <button key={part} type="button" disabled={busy} className={actionClass({ variant: "secondary", size: "sm" })}
+                <button key={part} type="button" data-paper-action="" disabled={busy} className={PAPER_SECONDARY_ACTION}
                   onClick={() => void act(async () => {
                     setRead({ part, result: await readSupportHandoffPart(token!, card.spaceId, card.grantId, part) });
                   }, "Couldn't read this support handoff")}>
@@ -120,8 +125,9 @@ export function SupportHandoffCard({ card, body, token, userId, onHandleInSidePa
               }, "Couldn't send the answer to the person");
             }}>
               <Textarea value={reply} maxLength={4000} disabled={busy} placeholder="Answer them as xMatrix support"
+                className="rounded-[10px] border-0 bg-[var(--app-panel-paper,oklch(0.976_0.005_85))] [box-shadow:none]"
                 onChange={(event) => { setReply(event.target.value); setReplied(false); }} />
-              <button type="submit" disabled={busy || !reply.trim()} className={actionClass({ variant: "primary", size: "sm" })}>
+              <button type="submit" data-paper-action="" disabled={busy || !reply.trim()} className={PAPER_PRIMARY_ACTION}>
                 <Send className="size-3.5" />
                 {replied ? "Sent to their conversation" : "Send to their conversation"}
               </button>
@@ -181,7 +187,7 @@ export function SupportHandoffOffer({ channelId, channelName, onHandleInSidePane
     return <HandleInSidePanelButton onClick={onHandleInSidePanel} />;
   }
   return (
-    <button type="button" className={actionClass({ variant: "secondary", size: "sm" })}
+    <button type="button" data-paper-action="" className={PAPER_SECONDARY_ACTION}
       onClick={() => openSupportHandoff({ channelId, ...(channelName ? { channelName } : {}) })}>
       <LifeBuoy className="size-3.5" />
       Hand to xMatrix support

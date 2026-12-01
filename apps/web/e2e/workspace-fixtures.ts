@@ -1,4 +1,4 @@
-import { expect, type Page } from "@playwright/test";
+import { expect, type Locator, type Page } from "@playwright/test";
 import { agentAccessGrant, agentAccessModes, agentPresetById } from "@xmatrix/protocol";
 
 import {
@@ -491,4 +491,21 @@ export function codexInstanceRecord(channelId: string, extra: Record<string, unk
     label: "codex:1", agentName: "codex", status: "busy", connectedAt: E2E_NOW, lastSeenAt: E2E_NOW,
     registration: { ownerUserId: "e2e-user", machineId: "machine", harness: "codex" },
     revision: { version: 1, sequence: 1 }, ...extra };
+}
+
+/** Asserts that a button renders in the borderless, solid-tinted, rounded paper material. */
+export async function expectBorderlessPaperButton(button: Locator) {
+  await expect(button).toBeVisible();
+  const computed = await button.evaluate((element) => {
+    const style = getComputedStyle(element);
+    return {
+      backgroundColor: style.backgroundColor,
+      backdropFilter: style.backdropFilter,
+      borderRadius: style.borderRadius,
+      borderWidth: style.borderWidth,
+      boxShadow: style.boxShadow,
+    };
+  });
+  expect(computed.backgroundColor).not.toBe("rgba(0, 0, 0, 0)");
+  expect(computed).toMatchObject({ backdropFilter: "none", borderRadius: "8px", borderWidth: "0px", boxShadow: "none" });
 }
