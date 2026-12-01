@@ -27,11 +27,11 @@ import { cn } from "@/lib/utils";
 import { Face } from "./face";
 import { AgentRuntimeNotice, agentRuntimeIssuePhrase, agentRuntimeNoticePhrase } from "./agent-runtime-notice";
 import { AgentWorkIntent, AgentWorkIntentCard, agentWaitingPhrase, useIntentSince, useNow } from "./agent-work-intent";
-import { agentWorkCanReborn, createAgentWorkSelection, type AgentWorkView } from "./agent-work-view";
+import { agentWorkCanReborn, createAgentWorkSelection, dockHoldsWork, type AgentWorkView } from "./agent-work-view";
 import { MESSAGE_SURFACE_METRICS_EVENT, messageSurfaceOf } from "./message-surface-metrics";
 import { RealtimeChannelsContext, RealtimeEventsContext, useRealtimeChannelSelection } from "./realtime-channels";
 import { useChannelAgentLaunches } from "./timeline-view-model";
-import { useInstanceLiveLabel } from "./use-channel-live";
+import { useInstanceLiveLabel, useTimelineLiveInstanceIds } from "./use-channel-live";
 import { listenForOverlayDismissal } from "./use-overlay-dismiss";
 import {
   fixedContainingBlockRect,
@@ -84,8 +84,15 @@ export const AgentWorkDetailsDock = memo(function AgentWorkDetailsDock({
     () => createAgentWorkSelection((ch) => buildAgentWorkItems(ch, events, launches), presentedViews.current),
     [events, launches],
   );
-  const workItems = useRealtimeChannelSelection(catalogChannel, selectWork);
-  useLayoutEffect(() => { presentedViews.current = workItems; }, [workItems]);
+  const allWorkItems = useRealtimeChannelSelection(catalogChannel, selectWork);
+  useLayoutEffect(() => { presentedViews.current = allWorkItems; }, [allWorkItems]);
+  // What the timeline already shows live is not drawn here again (dockHoldsWork).
+  const timelineLiveKey = useTimelineLiveInstanceIds();
+  const workItems = useMemo(() => {
+    const live = new Set(timelineLiveKey ? timelineLiveKey.split("\n") : []);
+    const held = allWorkItems.filter((item) => dockHoldsWork(item, live));
+    return held.length === allWorkItems.length ? allWorkItems : held;
+  }, [allWorkItems, timelineLiveKey]);
 
   const readLatest = useCallback((key: string) => {
     const ch = realtimeChannels?.get(channelId);
