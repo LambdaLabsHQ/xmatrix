@@ -1,5 +1,11 @@
 # Release Updates
 
+## Unreleased: a turn Claude starts right behind a result is no longer lost, with the replies it marked
+
+When a background task finishes, Claude Code starts a turn by itself, and the runtime shows it on the Run's last Channel. If the task's notification was written right behind a Channel turn's result, the stream reader read it while the finished turn was still waiting to be collected, counted it as that turn's, and never opened the self-started turn. Everything Claude then wrote was dropped as belonging to no turn: no live output, no traces, and a reply marked `⟦say⟧ … ⟦/say⟧` in it was never sent, with nothing telling the Agent. The Run also looked idle, so a person's message was delivered as a new turn rather than as one joining the work in progress. A turn whose result was handed over now counts as finished for the reader at once (`claude_stream_reader`).
+
+CLI. Recovery is a CI-validated beta reverting this change.
+
 ## Unreleased: a reply an Agent streams with ⟦say⟧ is sent whatever arrived while it was written
 
 A marked reply (`⟦say⟧ … ⟦/say⟧`) went through the same read check as `xmatrix send`: the Hub refuses a message from a sender that has not read the Channel's newest messages. For a reply people watch being written this is the wrong way round. A message that arrived while the Agent wrote made the finished reply be refused and taken off the screen, and the person saw their question go unanswered. A marked reply now attests no read position (`OutgoingMessage::attests_read`), so the Hub has nothing to refuse it over; the message that arrived reaches the Agent as any other does. `xmatrix send` keeps the check.

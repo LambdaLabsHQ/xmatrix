@@ -488,6 +488,44 @@ sleep 30
     fixture.finish().await;
 }
 
+/// The task's completion is written right behind the turn's result, so the
+/// reader has both before the submitter collects the finished turn.
+const CLAUDE_CLI_TURN_ON_THE_RESULTS_HEELS: &str = r#"read_user || exit 0
+printf '%s\n%s\n%s\n%s\n' \
+  '{"type":"assistant","message":{"id":"m1","role":"assistant","content":[{"type":"text","text":"STARTED"}]},"session_id":"s1"}' \
+  '{"type":"result","subtype":"success","result":"STARTED","session_id":"s1"}' \
+  '{"type":"system","subtype":"task_notification","task_id":"t1","status":"completed","summary":"done","session_id":"s1"}' \
+  '{"type":"assistant","message":{"id":"m2","role":"assistant","content":[{"type":"text","text":"FINISHED"}]},"session_id":"s1"}'
+sleep 1
+printf '%s\n' '{"type":"result","subtype":"success","result":"FINISHED","origin":{"kind":"task-notification"},"session_id":"s1"}'
+sleep 30
+"#;
+
+#[cfg(unix)]
+#[tokio::test]
+async fn claude_self_started_turn_right_behind_a_result_is_not_lost() {
+    let mut fixture = ClaudeCliTurnFixture::start(CLAUDE_CLI_TURN_ON_THE_RESULTS_HEELS).await;
+    let first = fixture.submit("start the suite in the background").await;
+    assert_eq!(first.answer, "STARTED");
+
+    let started = fixture
+        .wait_for_trace(0, |event| claude_cli_turn_trace(event, "turn_started"))
+        .await;
+    let completed = fixture
+        .wait_for_trace(started, |event| {
+            claude_cli_turn_trace(event, "turn_completed")
+        })
+        .await;
+    let events = fixture.traces.lock().unwrap().clone();
+    assert!(
+        events[started..completed]
+            .iter()
+            .any(|event| event.to_string().contains("FINISHED")),
+        "what the self-started turn wrote is traced, not dropped: {events:#?}"
+    );
+    fixture.finish().await;
+}
+
 /// A channel turn whose `gh pr checks --watch` outlasts the threshold, then
 /// ends with a background task still running; the task's completion starts a
 /// turn of its own (docs/design/agent-status.md).
