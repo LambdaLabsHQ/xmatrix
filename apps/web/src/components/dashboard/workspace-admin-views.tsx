@@ -140,9 +140,11 @@ export function DetailBlock({
   children: React.ReactNode;
 }) {
   return (
-    <section className="app-detail-sheet app-paper-tile p-4">
-      <div className="mb-3 flex min-w-0 items-center justify-between gap-2">
-        <h3 className="min-w-0 truncate text-sm font-black">{title}</h3>
+    <section className="app-detail-sheet app-paper-tile px-4 py-3.5">
+      <div className="mb-2.5 flex min-w-0 items-center justify-between gap-2">
+        <h3 className="min-w-0 truncate text-[11px] font-semibold uppercase tracking-[0.07em] text-muted-foreground">
+          {title}
+        </h3>
         {action}
       </div>
       {children}
