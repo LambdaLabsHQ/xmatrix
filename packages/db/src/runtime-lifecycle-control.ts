@@ -1,7 +1,6 @@
 import { AGENT_SIGNED_OUT_LIFECYCLE_REASON, cleanRepositoryBaseline, type RepositoryBaseline } from "@xmatrix/protocol";
-import { storeScopedCommandReplay } from "./command-replay.js";
 import { hostnameMetadata } from "./hostname-metadata.js";
-import { acknowledgeMachineExecution, recordMessageExecutions } from "./runtime-message-executions.js";
+import { acknowledgeMachineExecution, recordMessageExecutions, recordMessageExecutionsBatch } from "./runtime-message-executions.js";
 import type { QueryResultRow } from "pg";
 import {
   automationRunIdentity,
@@ -22,7 +21,7 @@ import {
   type SpacePlacement,
 } from "./placement.js";
 import { invocationProgress, readInvocationProgress } from "./runtime-invocation-progress.js";
-import { commitRuntime, RuntimeControlError, SUMMON_LAUNCH_COMMAND } from "./runtime-control.js";
+import { RuntimeControlError, SUMMON_LAUNCH_COMMAND } from "./runtime-control.js";
 import { resumableChannelRun, runEndRestState, type InstanceRestState } from "./instance-rest-state.js";
 import { releaseDeclaredWaits } from "./channel-stop-fence.js";
 import { commandFields } from "./command-fields.js";
@@ -121,26 +120,25 @@ function snapshotMayRetireRun(body: Record<string, unknown>, updatedAt: unknown,
   return Number.isFinite(updatedMs) && updatedMs <= settleAt - LEGACY_SNAPSHOT_SETTLE_MS;
 }
 
-async function replay(tx: DatabaseTransaction, spaceId: string, commandId: string,
-  requestDigest: string): Promise<Record<string, unknown> | null> {
-  const rows = await tx.query<QueryResultRow>({ name: "machine_lifecycle_replay_read_v1", text: `SELECT
-    request_digest,result_json FROM control.scoped_control_command_replays WHERE scope_kind='space'
-    AND scope_id=$1 AND command_id=$2 AND command_kind='machine_run_lifecycle'
-    AND expires_at>clock_timestamp() LIMIT 1`, values: [spaceId, commandId], maxRows: 1 });
-  if (!rows[0]) return null;
-  if (rows[0].request_digest !== requestDigest) throw new RuntimeControlError(
-    "idempotency_mismatch", 409, "Machine lifecycle command id was reused");
-  return { ...(rows[0].result_json as Record<string, unknown>), reused: true };
-}
-
 async function commit(tx: DatabaseTransaction, input: { spaceId: string; commandId: string;
   requestDigest: string; value: Record<string, unknown>; at: string; ttlMs: number }) {
-  await commitRuntime(tx, input.spaceId, input.value, input.at,
-    { head: "machine_lifecycle_head_advance_v1", outbox: "machine_lifecycle_outbox_v1" });
-  await storeScopedCommandReplay(tx, "machine_lifecycle_replay_write_v1", {
-    scopeKind: "space", scopeId: input.spaceId, commandId: input.commandId,
-    commandKind: "machine_run_lifecycle", requestDigest: input.requestDigest, result: input.value, at: input.at, ttlMs: input.ttlMs,
-  });
+  const heads = await tx.query<QueryResultRow>({ name: "machine_lifecycle_head_advance_v1", text: `UPDATE
+    data.space_control_heads SET commit_sequence=commit_sequence+1,updated_at=$2
+    WHERE space_id=$1 RETURNING commit_sequence`, values: [input.spaceId, input.at], maxRows: 1 });
+  const commitSequence = Number(heads[0]?.commit_sequence);
+  if (!Number.isSafeInteger(commitSequence) || commitSequence < 1) throw new RuntimeControlError(
+    "space_control_head_missing", 500, "Space control head is unavailable");
+  await tx.query({ name: "machine_lifecycle_commit_write_v1", text: `WITH outbox_write AS (
+      INSERT INTO data.outbox
+        (outbox_id,space_id,topic,aggregate_kind,aggregate_id,aggregate_sequence,
+         payload_json,status,attempts,available_at,lease_until,created_at,updated_at)
+      VALUES ($1,$2,'space-control','runtime',$3,$4,$5::jsonb,'pending',0,$6,NULL,$6,$6)
+    ) INSERT INTO control.scoped_control_command_replays
+      (scope_kind,scope_id,command_id,command_kind,request_digest,result_json,created_at,expires_at)
+    VALUES ('space',$2,$7,'machine_run_lifecycle',$8,$5::jsonb,$6,$9)`,
+  values: [`space-control:${input.spaceId}:${commitSequence}`, input.spaceId, String(input.value.entityId),
+    commitSequence, JSON.stringify(input.value), input.at, input.commandId, input.requestDigest,
+    new Date(Date.parse(input.at) + input.ttlMs).toISOString()], maxRows: 0 });
 }
 
 function failureDetail(payload: Record<string, unknown>): string {
@@ -288,21 +286,29 @@ export class PostgresMachineLifecycleRepository {
     const value = await retryTransactionBeforeCommit(this.database, { requestId: commandId,
       operation: `runtime.machine-lifecycle.${eventType}`,
       placement: { spaceId: placement.spaceId, shardId: placement.shardId,
-        placementEpoch: placement.placementEpoch } }, async (tx) => {
+        placementEpoch: placement.placementEpoch } }, async (tx): Promise<Record<string, unknown>> => {
       await tx.query({ name: "machine_lifecycle_channel_lock_v1",
         text: "SELECT pg_advisory_xact_lock(hashtextextended('machine-lifecycle:'||$1,0))",
         values: [channelId], maxRows: 1 });
       // Authenticated Machine reports terminalize or reconcile an existing Run.
       // Archiving freezes new work but must not strand that Run's final evidence.
-      const channels = await tx.query<QueryResultRow>({ name: "machine_lifecycle_channel_v2", text: `SELECT
-        channel_id,space_id FROM data.channels WHERE channel_id=$1 LIMIT 1`,
-      values: [channelId], maxRows: 1 });
+      const channels = await tx.query<QueryResultRow>({ name: "machine_lifecycle_channel_v3", text: `SELECT
+        c.channel_id,c.space_id,r.request_digest AS replay_request_digest,r.result_json AS replay_result_json
+        FROM data.channels c
+        LEFT JOIN control.scoped_control_command_replays r
+          ON r.scope_kind='space' AND r.scope_id=c.space_id AND r.command_id=$2
+          AND r.command_kind='machine_run_lifecycle' AND r.expires_at>clock_timestamp()
+        WHERE c.channel_id=$1 LIMIT 1`,
+      values: [channelId, commandId], maxRows: 1 });
       const channel = channels[0];
       if (!channel) throw new RuntimeControlError("not_found", 404, "Lifecycle Channel not found");
       if (String(channel.space_id) !== placement.spaceId) throw new RuntimeControlError(
         "conflict", 409, "Lifecycle Channel Space placement changed");
-      const prior = await replay(tx, String(channel.space_id), commandId, requestDigest);
-      if (prior) return prior;
+      if (channel.replay_request_digest !== undefined && channel.replay_request_digest !== null) {
+        if (channel.replay_request_digest !== requestDigest) throw new RuntimeControlError(
+          "idempotency_mismatch", 409, "Machine lifecycle command id was reused");
+        return { ...(channel.replay_result_json as Record<string, unknown>), reused: true };
+      }
       const changedRunIds = eventType === "machine_run_snapshot"
         ? await this.reconcileSnapshot(tx, { ownerUserId, machineId, hostId, channelId, payload, at,
           spaceId: placement.spaceId, registryCausal })
@@ -692,21 +698,27 @@ export class PostgresMachineLifecycleRepository {
     values: [input.ownerUserId, input.channelId, input.machineId, input.spaceId], maxRows: 1001 });
     if (rows.length > 1_000) throw new RuntimeControlError(
       "capacity", 409, "Machine snapshot exceeds the bounded live Run capacity");
-    const changed = [];
+    const executionBatches: Array<{ context: { spaceId: string; channelId: string; runId: string;
+      instanceId?: string; agentName?: string; channelInstanceId?: string; at: string }; raw: unknown }> = [];
+    const progressUpdates: Array<{ run_id: string; expected_version: number; progress: Record<string, unknown> }> = [];
+    const exitingRuns: Array<{ run_id: string; expected_version: number }> = [];
+    const instanceUpdates: Array<{ instance_id: string; run_id: string; expected_version: number;
+      rest_state: InstanceRestState | null; terminal_only: boolean }> = [];
+    const releaseWaitInstanceIds: string[] = [];
+    const changedCandidates: Array<{ runId: string; terminalOnly: boolean }> = [];
     for (const row of rows) {
+      const runId = String(row.run_id);
       const body = metadata(row);
-      const reported = runIds.has(String(row.run_id)) || typeof body.executionKey === "string" &&
+      const reported = runIds.has(runId) || typeof body.executionKey === "string" &&
         executionKeys.has(body.executionKey);
       if (!complete && !reported) continue;
       if (isTerminalRunStatus(row.status)) {
         if (!complete) continue;
-        const retired = await tx.query({
-          name: "machine_lifecycle_snapshot_terminal_instance_offline_v1", text: `UPDATE
-          data.instances SET status='offline',version=version+1,updated_at=GREATEST(updated_at,$1)
-          WHERE instance_id=$2 AND run_id=$3 AND version=$4 AND status<>'offline'
-          RETURNING instance_id`, values: [input.at, row.instance_id, row.run_id,
-          row.instance_version], maxRows: 1 });
-        if (retired[0]) changed.push(String(row.run_id));
+        if (row.instance_id) {
+          instanceUpdates.push({ instance_id: String(row.instance_id), run_id: runId,
+            expected_version: Number(row.instance_version), rest_state: null, terminal_only: true });
+          changedCandidates.push({ runId, terminalOnly: true });
+        }
         continue;
       }
       if (reported) {
@@ -717,45 +729,91 @@ export class PostgresMachineLifecycleRepository {
           return candidate.runId === row.run_id && typeof candidate.executionKey === "string" &&
             candidate.executionKey === body.executionKey;
         }) : undefined;
-        if (item && typeof item === "object") await recordMessageExecutions(tx, {
-          spaceId: input.spaceId, channelId: input.channelId, runId: String(row.run_id), instanceId: row.instance_id,
-          agentName: row.agent_name,
-          channelInstanceId: row.channel_instance_id, at: input.at,
-        }, (item as Record<string, unknown>).taskExecution);
+        if (item && typeof item === "object") executionBatches.push({
+          context: {
+            spaceId: input.spaceId, channelId: input.channelId, runId,
+            instanceId: row.instance_id ? String(row.instance_id) : undefined,
+            agentName: row.agent_name ? String(row.agent_name) : undefined,
+            channelInstanceId: row.channel_instance_id !== undefined && row.channel_instance_id !== null
+              ? String(row.channel_instance_id) : undefined,
+            at: input.at,
+          },
+          raw: (item as Record<string, unknown>).taskExecution,
+        });
         const progress = invocationProgress(item, input.at);
-        if (progress) await tx.query({ name: "machine_lifecycle_invocation_progress_v1", text: `UPDATE
-          data.runs SET metadata_json=jsonb_set(metadata_json,'{invocationProgress}',$1::jsonb),
-          version=version+1,updated_at=$2 WHERE run_id=$3 AND owner_user_id=$4 AND version=$5`,
-          values: [JSON.stringify(progress), input.at, row.run_id, input.ownerUserId, row.version], maxRows: 0 });
+        if (progress) progressUpdates.push({ run_id: runId, expected_version: Number(row.version), progress });
         // Progress does not retire a Run or alter the active-run routing cache.
         continue;
       }
       if (input.registryCausal && !snapshotMayRetireRun(
         body, row.updated_at, input.registryCausal, input.at,
       )) continue;
-      await tx.query({ name: "machine_lifecycle_snapshot_run_exit_v1", text: `UPDATE data.runs SET
-        status='exited',version=version+1,updated_at=$1,finished_at=$1
-        WHERE run_id=$2 AND owner_user_id=$3 AND version=$4 RETURNING run_id`,
-      values: [input.at, row.run_id, input.ownerUserId, row.version], maxRows: 1 });
-      if (row.instance_id && row.instance_status !== "offline") await tx.query({
-        name: "machine_lifecycle_snapshot_instance_offline_v1", text: `UPDATE data.instances SET
-          status='offline',version=version+1,updated_at=$1 WHERE instance_id=$2 AND version=$3
-          RETURNING instance_id`, values: [input.at, row.instance_id, row.instance_version], maxRows: 1 });
+      exitingRuns.push({ run_id: runId, expected_version: Number(row.version) });
       // The daemon no longer has the process: it ended without a stop or a
       // sleep report, so the Instance was interrupted (or was stopping).
       const rest = row.instance_id
         ? runEndRestState({ metadata: body, previousRunStatus: String(row.status), nextRunStatus: "exited" })
         : null;
-      if (rest) await tx.query({ name: "machine_lifecycle_snapshot_instance_rest_v1", text: `UPDATE
-        data.instances SET rest_state=$1,version=version+1,updated_at=GREATEST(updated_at,$2)
-        WHERE instance_id=$3 AND run_id=$4 AND status='offline' AND rest_state IS NULL
-        RETURNING instance_id`, values: [rest, input.at, row.instance_id, row.run_id], maxRows: 1 });
+      if (row.instance_id && (row.instance_status !== "offline" || rest !== null)) {
+        instanceUpdates.push({ instance_id: String(row.instance_id), run_id: runId,
+          expected_version: Number(row.instance_version), rest_state: rest, terminal_only: false });
+      }
       // Gone for good rather than resting: nobody is waiting any more.
-      if (row.instance_id && rest !== "sleeping" && rest !== "interrupted") await releaseDeclaredWaits(tx, {
-        spaceId: input.spaceId, channelId: input.channelId, authorKind: "agent",
-        authorIds: [String(row.instance_id)], at: input.at });
-      changed.push(String(row.run_id));
+      if (row.instance_id && rest !== "sleeping" && rest !== "interrupted") {
+        releaseWaitInstanceIds.push(String(row.instance_id));
+      }
+      changedCandidates.push({ runId, terminalOnly: false });
     }
-    return changed;
+    if (executionBatches.length > 0) await recordMessageExecutionsBatch(tx, executionBatches);
+    const retiredTerminalRuns = new Set<string>();
+    if (progressUpdates.length > 0 || exitingRuns.length > 0 || instanceUpdates.length > 0) {
+      const retiredRows = await tx.query<QueryResultRow>({ name: "machine_lifecycle_snapshot_apply_v1", text: `WITH
+          run_progress AS (
+            UPDATE data.runs SET
+              metadata_json=jsonb_set(metadata_json,'{invocationProgress}',entry.progress),
+              version=data.runs.version+1,updated_at=$1::timestamptz
+            FROM jsonb_to_recordset($3::jsonb) AS entry(run_id text,expected_version bigint,progress jsonb)
+            WHERE data.runs.run_id=entry.run_id AND data.runs.owner_user_id=$2
+              AND data.runs.version=entry.expected_version
+            RETURNING data.runs.run_id
+          ),
+          run_exit AS (
+            UPDATE data.runs SET
+              status='exited',version=data.runs.version+1,updated_at=$1::timestamptz,finished_at=$1::timestamptz
+            FROM jsonb_to_recordset($4::jsonb) AS entry(run_id text,expected_version bigint)
+            WHERE data.runs.run_id=entry.run_id AND data.runs.owner_user_id=$2
+              AND data.runs.version=entry.expected_version
+            RETURNING data.runs.run_id
+          ),
+          instance_update AS (
+            UPDATE data.instances SET
+              status=CASE WHEN data.instances.status<>'offline' AND data.instances.version=entry.expected_version
+                THEN 'offline' ELSE data.instances.status END,
+              rest_state=CASE
+                WHEN NOT entry.terminal_only AND entry.rest_state IS NOT NULL AND data.instances.rest_state IS NULL
+                  AND (data.instances.status='offline' OR data.instances.version=entry.expected_version)
+                THEN entry.rest_state ELSE data.instances.rest_state END,
+              version=data.instances.version+1,
+              updated_at=GREATEST(data.instances.updated_at,$1::timestamptz)
+            FROM jsonb_to_recordset($5::jsonb) AS entry(
+              instance_id text,run_id text,expected_version bigint,rest_state text,terminal_only boolean)
+            WHERE data.instances.instance_id=entry.instance_id AND data.instances.run_id=entry.run_id
+              AND ((data.instances.status<>'offline' AND data.instances.version=entry.expected_version)
+                OR (NOT entry.terminal_only AND entry.rest_state IS NOT NULL
+                  AND data.instances.rest_state IS NULL AND data.instances.status='offline'))
+            RETURNING data.instances.run_id,entry.terminal_only
+          )
+        SELECT run_id FROM instance_update WHERE terminal_only`,
+      values: [input.at, input.ownerUserId, JSON.stringify(progressUpdates),
+        JSON.stringify(exitingRuns), JSON.stringify(instanceUpdates)],
+      maxRows: Math.max(1, instanceUpdates.length) });
+      for (const row of retiredRows) retiredTerminalRuns.add(String(row.run_id));
+    }
+    if (releaseWaitInstanceIds.length > 0) await releaseDeclaredWaits(tx, {
+      spaceId: input.spaceId, channelId: input.channelId, authorKind: "agent",
+      authorIds: releaseWaitInstanceIds, at: input.at });
+    return changedCandidates
+      .filter(item => !item.terminalOnly || retiredTerminalRuns.has(item.runId))
+      .map(item => item.runId);
   }
 }
