@@ -10045,3 +10045,10 @@ html[data-overlay-scrollbars] ::-webkit-scrollbar {
   inset: 0;
   z-index: var(--z-toast);
 }
+
+/* The band of light that crosses the words saying what an Agent is doing, in
+   its live row (`LiveWorkMark`, which holds the rest as utility classes). */
+@keyframes app-live-doing-sweep {
+  from { -webkit-mask-position: 100% 0; mask-position: 100% 0; }
+  to { -webkit-mask-position: -66% 0; mask-position: -66% 0; }
+}

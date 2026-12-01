@@ -267,9 +267,32 @@ jobs:
         run: node scripts/ci-ledger.mjs lookup node-checks
       - uses: ./.github/actions/setup-pnpm-node
         if: steps.ledger.outputs.hit != 'true'
+      # The Chrome extension test packages apps/web through Babel's React
+      # Compiler (~500 TSX modules, ~75s cold on hosted runners). Persist the
+      # content-addressed transform cache outside node_modules and trim by LRU
+      # before saving so node-tests stays fast and bounded.
+      - name: Restore the Chrome extension React Compiler cache
+        id: chrome-extension-cache
+        if: steps.ledger.outputs.hit != 'true' && runner.environment == 'github-hosted' && contains(matrix.partitions, 'node-checks')
+        uses: actions/cache/restore@v6
+        with:
+          path: ~/.cache/xmatrix/chrome-extension-build-app
+          key: chrome-extension-build-app-${{ hashFiles('apps/chrome-extension/package.json', 'pnpm-lock.yaml') }}-${{ github.sha }}
+          restore-keys: |
+            chrome-extension-build-app-${{ hashFiles('apps/chrome-extension/package.json', 'pnpm-lock.yaml') }}-
+            chrome-extension-build-app-
       - name: Run shared Node checks
         if: steps.ledger.outputs.hit != 'true'
         run: node scripts/ci.mjs ${{ matrix.partitions }}
+      - name: Trim the Chrome extension React Compiler cache
+        if: steps.ledger.outputs.hit != 'true' && runner.environment == 'github-hosted' && contains(matrix.partitions, 'node-checks') && success() && steps.chrome-extension-cache.outputs.cache-hit != 'true' && (github.ref == 'refs/heads/main' || !startsWith(steps.chrome-extension-cache.outputs.cache-matched-key, format('chrome-extension-build-app-{0}-', hashFiles('apps/chrome-extension/package.json', 'pnpm-lock.yaml'))))
+        run: node apps/chrome-extension/scripts/build-app-cache.mjs prune --max-mb 24
+      - name: Save the Chrome extension React Compiler cache
+        if: steps.ledger.outputs.hit != 'true' && runner.environment == 'github-hosted' && contains(matrix.partitions, 'node-checks') && success() && steps.chrome-extension-cache.outputs.cache-hit != 'true' && (github.ref == 'refs/heads/main' || !startsWith(steps.chrome-extension-cache.outputs.cache-matched-key, format('chrome-extension-build-app-{0}-', hashFiles('apps/chrome-extension/package.json', 'pnpm-lock.yaml'))))
+        uses: actions/cache/save@v6
+        with:
+          path: ~/.cache/xmatrix/chrome-extension-build-app
+          key: chrome-extension-build-app-${{ hashFiles('apps/chrome-extension/package.json', 'pnpm-lock.yaml') }}-${{ github.sha }}
 
   web:
     needs: changes

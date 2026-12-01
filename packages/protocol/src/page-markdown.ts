@@ -36,6 +36,22 @@ export function pageHeadingSlug(text: string): string {
     .slice(0, 180);
 }
 
+function nextFenceState(fence: string | null, line: string): { fence: string | null; isFence: boolean } {
+  const fenceMatch = FENCE.exec(line);
+  if (!fenceMatch) return { fence, isFence: false };
+  const marker = fenceMatch[1]!;
+  if (fence === null) {
+    return {
+      fence: marker[0] !== "`" || !fenceMatch[2]!.includes("`") ? marker : null,
+      isFence: true,
+    };
+  }
+  if (marker[0] === fence[0] && marker.length >= fence.length && !fenceMatch[2]!.trim()) {
+    return { fence: null, isFence: true };
+  }
+  return { fence, isFence: true };
+}
+
 /** Each line with its offsets, and whether it is prose: outside fenced code and not a fence itself. */
 export function* markdownLines(markdown: string): Generator<{ line: string; offset: number; end: number; prose: boolean }> {
   let offset = 0;
@@ -44,14 +60,9 @@ export function* markdownLines(markdown: string): Generator<{ line: string; offs
   for (let index = 0; index < lines.length; index++) {
     const line = lines[index]!;
     const end = offset + line.length + (index < lines.length - 1 ? 1 : 0);
-    const fenceMatch = FENCE.exec(line);
-    if (fenceMatch) {
-      const marker = fenceMatch[1]!;
-      if (fence === null) {
-        if (marker[0] !== "`" || !fenceMatch[2]!.includes("`")) fence = marker;
-      } else if (marker[0] === fence[0] && marker.length >= fence.length && !fenceMatch[2]!.trim()) fence = null;
-    }
-    yield { line, offset, end, prose: fence === null && !fenceMatch };
+    const next = nextFenceState(fence, line);
+    fence = next.fence;
+    yield { line, offset, end, prose: fence === null && !next.isFence };
     offset = end;
   }
 }
@@ -249,6 +260,92 @@ export function mergePageWords(base: string, ours: string, theirs: string, prefe
     }
   }
   return conflicts ? { ok: false, conflicts } : { ok: true, text };
+}
+
+export interface PageConflictMergeResult {
+  text: string;
+  conflicts: number;
+}
+
+/**
+ * Three-way merge that never refuses an overlapping concurrent edit. Clean line
+ * and word merges succeed with `conflicts: 0`. Where both sides rewrote the
+ * same words from `base`, both versions are kept side-by-side (multi-value
+ * preservation) so neither writer's work is lost and the next human or Agent
+ * reading the page can reconcile them into one.
+ */
+export function mergePagePreservingConflicts(
+  base: string,
+  ours: string,
+  theirs: string,
+  incomingAuthor?: string,
+): PageConflictMergeResult {
+  const lineMerge = mergePageText(base, ours, theirs);
+  if (lineMerge.ok) return { text: lineMerge.text, conflicts: 0 };
+  const wordMerge = mergePageWords(base, ours, theirs);
+  if (wordMerge.ok) return { text: wordMerge.text, conflicts: 0 };
+
+  const label = incomingAuthor?.replace(/[\r\n]/gu, " ").trim();
+  const note = label ? `Concurrent edit by ${label}` : "Concurrent edit";
+  let conflicts = 0;
+  let text = "";
+  let fence: string | null = null;
+  const advanceFence = (chunk: string) => {
+    for (const raw of chunk.split("\n")) {
+      fence = nextFenceState(fence, raw).fence;
+    }
+  };
+  const fenceCount = (chunk: string) =>
+    chunk.split("\n").filter((raw) => FENCE.test(raw)).length;
+  const hasTableOrFence = (chunk: string) =>
+    chunk.split("\n").some((raw) => FENCE.test(raw) || /^\s*\|/u.test(raw));
+
+  for (const region of diff3Merge(lines(ours), lines(base), lines(theirs), { excludeFalseConflicts: true })) {
+    if (region.ok) {
+      const okText = region.ok.join("");
+      text += okText;
+      advanceFence(okText);
+      continue;
+    }
+    const { a, o, b } = region.conflict!;
+    const oursPart = a.join("");
+    const basePart = o.join("");
+    const theirsPart = b.join("");
+    const localWords = mergePageWords(basePart, oursPart, theirsPart);
+    if (localWords.ok) {
+      text += localWords.text;
+      advanceFence(localWords.text);
+      continue;
+    }
+    conflicts++;
+    if (fenceCount(oursPart) % 2 !== 0 || fenceCount(theirsPart) % 2 !== 0) {
+      const safe = mergePageWords(basePart, oursPart, theirsPart, "ours").text;
+      text += safe;
+      advanceFence(safe);
+      continue;
+    }
+    if (fence !== null || hasTableOrFence(oursPart) || hasTableOrFence(theirsPart)) {
+      text += oursPart;
+      if (oursPart && !oursPart.endsWith("\n") && theirsPart) text += "\n";
+      text += theirsPart;
+      advanceFence(oursPart);
+      advanceFence(theirsPart);
+      continue;
+    }
+    const keptOurs = oursPart.trimEnd();
+    const keptTheirs = theirsPart.trimEnd();
+    if (keptOurs) text += `${keptOurs}\n\n`;
+    if (keptTheirs) {
+      const quoted = keptTheirs
+        .split("\n")
+        .map((raw) => (raw ? `> ${raw}` : ">"))
+        .join("\n");
+      text += `> [${note}]\n${quoted}\n`;
+    } else {
+      text += `> [${note} removed this block]\n`;
+    }
+  }
+  return { text, conflicts };
 }
 
 /** A revision's change as lines kept, removed and added, for showing it as a diff. */

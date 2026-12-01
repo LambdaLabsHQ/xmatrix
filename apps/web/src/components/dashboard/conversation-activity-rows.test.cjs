@@ -329,6 +329,8 @@ test("a finished stretch of work stands as its own row", () => {
   const rows = buildConversationRows([worked, said(claude1, "Done: the dock is slimmer.", 3)]);
   assert.deepEqual(rows.map((row) => row.body), ["Worked for 38s · 2 actions", "Done: the dock is slimmer."]);
   assert.equal(rows[0].folded, undefined, "its steps are read from its own metadata, not from folded entries");
+  assert.equal(rows[0].continuation, true, "the line names its Agent itself and stands under no header");
+  assert.equal(rows[1].continuation, undefined, "what the Agent says next carries its header: the line had none to continue");
 });
 
 test("a work row shows whose it is even right under that Agent's own message; a reply being written still continues it", () => {

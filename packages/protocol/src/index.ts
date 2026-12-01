@@ -541,7 +541,8 @@ export {
 } from "./restricted-content-scope.js";
 export {
   GITHUB_FILE_REFERENCE_SCHEME, gitHubFileReferenceFrom, gitHubFileReferenceHref,
-  gitHubFileReferences, gitHubFileUrl, mergePageText, mergePageWords,
+  gitHubFileReferences, gitHubFileUrl, mergePagePreservingConflicts, mergePageText, mergePageWords,
+  type PageConflictMergeResult,
   PAGE_MEDIA_OWNER_KIND, PAGE_MEDIA_SCHEME, pageMediaFile, pageMediaReference, pageMediaReferences,
   pageMediaRefId, parsePageMedia,
   pageBlockAt, pageBlocks, pageChangedBlocks, pageChangeGist, pageEditGlimpses, pageHeadingSlug, pageLineDiff,

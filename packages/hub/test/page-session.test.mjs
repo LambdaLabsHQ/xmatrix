@@ -585,12 +585,17 @@ test("an Agent's edit that rewrites another's line just after it ends as the hea
   assert.equal(h.session.markdown(), head(h));
 });
 
-test("two Agents changing the same words of one revision still conflict", async () => {
+test("two Agents changing the same words of one revision both keep their text as a multi-value conflict", async () => {
   const h = harness();
-  await annConnected(h);
+  const ann = await annConnected(h);
   await h.session.submitEdit(as(1, "claude:1"), { baseRevision: 1, body: HEAD.replace("In progress", "Shipped"), conversationIds: [] });
-  await assert.rejects(h.session.submitEdit(as(2, "codex:1"), { baseRevision: 1, body: HEAD.replace("In progress", "Blocked"),
-    conversationIds: [] }), PageSessionConflict);
+  const merged = await h.session.submitEdit(as(2, "codex:1"), { baseRevision: 1, body: HEAD.replace("In progress", "Blocked"),
+    conversationIds: [] });
+  assert.equal(merged.mergedConflicts, 1);
+  assert.match(head(h), /Shipped/u);
+  assert.match(head(h), /Concurrent edit by codex:1/u);
+  assert.match(head(h), /Blocked/u);
+  assert.equal(ann.text.toString(), head(h));
 });
 
 test("committed notices arrive in revision order when Agents edit at once", async () => {
@@ -690,17 +695,17 @@ test("an Agent edit answers which sections it removed, that its schedule lines r
   assert.doesNotMatch(ann.text.toString(), /## Notes/u);
 });
 
-test("an Agent edit that overlaps a newer change is refused with the current text", async () => {
+test("an Agent edit that overlaps a newer change merges both versions without refusing the write", async () => {
   const h = harness();
   const ann = await annConnected(h);
   ann.text.delete(HEAD.indexOf("In progress"), "In progress".length);
   ann.text.insert(HEAD.indexOf("In progress"), "Blocked");
   await h.session.commit();
-  await assert.rejects(
-    h.session.submitEdit(agent, { baseRevision: 1, body: HEAD.replace("In progress", "Shipped"), conversationIds: [] }),
-    (error) => error instanceof PageSessionConflict && /Blocked/u.test(error.body),
-  );
+  const merged = await h.session.submitEdit(agent, { baseRevision: 1, body: HEAD.replace("In progress", "Shipped"), conversationIds: [] });
+  assert.equal(merged.mergedConflicts, 1);
   assert.match(h.session.markdown(), /Blocked/u);
+  assert.match(h.session.markdown(), /Shipped/u);
+  assert.equal(ann.text.toString(), h.session.markdown());
 });
 
 test("on a suggest-only page an Agent's edit becomes a suggestion and the live text is untouched", async () => {
