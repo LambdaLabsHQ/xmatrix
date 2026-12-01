@@ -46,3 +46,33 @@ test("a failed text answer keeps its database evidence and original stack while 
   assert.equal(event.exception.values[0].stacktrace.frames[0].filename, "app:///index.js");
   assert.doesNotMatch(JSON.stringify(event), /private-channel|private-owner|private-machine|private task answer/u);
 });
+
+test("a slow text application reports its task kind even when it cannot return", async (t) => {
+  const envelopes = captureErrorReports(t);
+  t.mock.method(console, "error", () => {});
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  const started = Promise.withResolvers();
+  const work = Promise.withResolvers();
+  const requestId = "page-briefing:private-space:" + "a".repeat(64) + ":123e4567-e89b-12d3-a456-426614174000";
+  const port = authorityPort({ commands: recordingCommands([]), async textTaskAnswered() {
+    started.resolve();
+    await work.promise;
+  } });
+  const reply = port.execute({ principal: { ownerUserId: "private-owner", machineId: "private-machine", hostId: "host" },
+    connectionEpoch: 1, capabilities: ["machine_text_task_v1"] }, { type: "machine_text_task_result", requestId,
+    result: { status: "completed", presetId: "codex", text: "private task answer" } });
+  await started.promise;
+  try {
+    t.mock.timers.tick(30_000);
+    t.mock.timers.reset();
+    await sendErrorReports();
+    const events = exceptionEvents(envelopes);
+    assert.equal(events.length, 1);
+    assert.equal(events[0].tags.operation, "machine.text-task.apply-budget");
+    assert.match(events[0].exception.values[0].value, /page-briefing · 30000 ms/u);
+    assert.doesNotMatch(JSON.stringify(events[0]), /private-space|private-owner|private-machine|private task answer/u);
+  } finally {
+    work.resolve();
+    await reply;
+  }
+});

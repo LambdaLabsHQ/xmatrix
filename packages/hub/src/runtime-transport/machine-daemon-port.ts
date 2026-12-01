@@ -3,6 +3,7 @@ import {
   type MachineDaemonActivationReceipt,
   type MachineDaemonCliReleaseNotice,
   type MachineDaemonClientMessage,
+  type MachineDaemonCommandCompletionAcked,
   type MachineDaemonConnectMessage,
   type MachineDaemonServerMessage,
 } from "@xmatrix/protocol/connections/machine-daemon";
@@ -186,6 +187,7 @@ export interface MachineDaemonSocketBackend {
   execute(
     session: Readonly<MachineDaemonRuntimeSession>,
     message: ExecutableMachineDaemonMessage,
+    sendDeferredCompletion?: (reply: MachineDaemonCommandCompletionAcked) => Promise<void>,
   ): Promise<MachineDaemonServerMessage | readonly MachineDaemonServerMessage[] | undefined>;
   connected?(
     session: Readonly<MachineDaemonRuntimeSession>,
@@ -775,7 +777,13 @@ export class MachineDaemonRuntimeTransport {
       if (!session.activationPhase && activationMessage) {
         throw new RuntimeClientOperationError("machine_activation_context_required");
       }
-      const output = await this.backend.execute(session, message).catch((error: unknown) => {
+      const sendDeferredCompletion = message.type === "machine_text_task_result"
+        ? (reply: MachineDaemonCommandCompletionAcked) => this.sockets.answerOperation(
+          ws, reply.requestId, MACHINE_DAEMON_FAILURE_COPY.report, () => {
+            if (this.sockets.get(ws) === session) this.sockets.sendOutput(ws, reply);
+          })
+        : undefined;
+      const output = await this.backend.execute(session, message, sendDeferredCompletion).catch((error: unknown) => {
         superseded = supersededMachineDaemonConnection(error);
         throw error;
       });
