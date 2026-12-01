@@ -93,11 +93,10 @@ export async function channelMessageCommand(
     const { tombstoneMessage, editedMessage, ...receipt } = result;
     if (family === "edit-message" && editedMessage && typeof editedMessage === "object" &&
         !Array.isArray(editedMessage)) {
-      // Every edit reaches the people reading the Channel as it commits, whoever
-      // made it: a person's own edit or the Hub's (the support access note).
-      // Agent Instances read edits from history; an update never starts a turn.
-      // The edit is committed either way: a reader the update misses sees the
-      // Channel's content revision move and reads its history again.
+      // Every edit reaches both the people reading the Channel and its live
+      // Agent Instances as a non-interrupting block diff; an update never
+      // starts a turn. The edit is committed either way: a reader the update
+      // misses sees the Channel's content revision move and reads history again.
       try {
         const audience = await postgresMessageLiveAudience(env, channelId, scope);
         // What an edit changes and what names the message; what accrues after
@@ -105,7 +104,8 @@ export async function channelMessageCommand(
         const { attachments: _attachments, reactions: _reactions, annotations: _annotations, thread: _thread,
           ...message } = editedMessage as Record<string, unknown>;
         await deliverChannelMessage(env, { ...message, deliveryKind: "update" }, {
-          recipientUserIds: audience.recipientUserIds, recipientNotifications: [], instanceOwnerUserIds: [],
+          recipientUserIds: audience.recipientUserIds, recipientNotifications: [],
+          instanceOwnerUserIds: audience.instanceOwnerUserIds,
         });
       } catch (error) {
         console.warn("Message edit live update failed", { channelId,

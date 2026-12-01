@@ -9,6 +9,14 @@ type ChannelUpdateDelivery = {
 
 const instant = (value: unknown): value is string => typeof value === "string" && Number.isFinite(Date.parse(value));
 
+export function isChannelMessageUpdate(
+  message: { body: string; editedAt?: string; recalledAt?: string; deletedAt?: string },
+): boolean {
+  const tombstone = message.body === "" && Boolean(message.recalledAt || message.deletedAt);
+  const edit = Boolean(message.editedAt) && !message.recalledAt && !message.deletedAt;
+  return tombstone || edit;
+}
+
 export function parseChannelUpdateDelivery(input: Record<string, unknown>): ChannelUpdateDelivery | null {
   if (input.deliveryKind === undefined) return {};
   if (input.deliveryKind !== "update" || input.attachments !== undefined ||
