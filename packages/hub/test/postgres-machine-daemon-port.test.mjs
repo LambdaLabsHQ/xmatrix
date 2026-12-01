@@ -704,12 +704,10 @@ function lifecycleRecordingPort(order, result = {}, options = {}) {
   } }, ...options });
 }
 
-test("inline spawn admission and launch context are capability-gated and fall back cleanly on refusal or error", async () => {
-  const lease = { leaseOwner: "machine-lease", leaseGeneration: 1, entityVersion: 2, daemonEpoch: 7,
-    leaseUntil: "2026-08-06T00:01:00.000Z" };
-  const baseSpawn = {
+function inlineSpawnPayload(requestId) {
+  return {
     type: "machine_spawn_agent",
-    requestId: "spawn-inline-1",
+    requestId,
     spaceId: "space-1",
     channelId: "channel-1",
     runId: "run-1",
@@ -720,10 +718,18 @@ test("inline spawn admission and launch context are capability-gated and fall ba
     runtime: "acp",
     agentName: "antigravity",
     prompt: "hello",
-    workspace: { ownerUserId: "user-1", machineId: "machine-1", hostId: "host-1", canonicalCwd: "/repo",
+    workspace: {
+      ownerUserId: "user-1", machineId: "machine-1", hostId: "host-1", canonicalCwd: "/repo",
       displayName: "Repo", runtimesSeen: [], boundChannelIds: [], visibility: "private",
-      createdAt: "2026-08-06T00:00:00.000Z", updatedAt: "2026-08-06T00:00:00.000Z", lastSeenAt: "2026-08-06T00:00:00.000Z" },
+      createdAt: "2026-08-06T00:00:00.000Z", updatedAt: "2026-08-06T00:00:00.000Z", lastSeenAt: "2026-08-06T00:00:00.000Z",
+    },
   };
+}
+
+test("inline spawn admission and launch context are capability-gated and fall back cleanly on refusal or error", async () => {
+  const lease = { leaseOwner: "machine-lease", leaseGeneration: 1, entityVersion: 2, daemonEpoch: 7,
+    leaseUntil: "2026-08-06T00:01:00.000Z" };
+  const baseSpawn = inlineSpawnPayload("spawn-inline-1");
   const calls = [];
   const admitCalls = [];
   let admitMode = "ok";
@@ -799,4 +805,77 @@ test("inline spawn admission and launch context are capability-gated and fall ba
       assert.equal(fallback.inlineAdmission, undefined);
     }
   } finally { console.warn = warn; }
+});
+
+test("issueBatch commits, enriches inline spawn admission, and delivers without a claim round trip", async () => {
+  const calls = [];
+  const delivered = [];
+  const lease = {
+    leaseOwner: "machine-daemon:user-1:machine-1:epoch:7",
+    leaseGeneration: 1,
+    entityVersion: 2,
+    daemonEpoch: 7,
+    leaseUntil: "2026-08-06T00:01:00.000Z",
+  };
+  const spawnPayload = inlineSpawnPayload("spawn-batch-1");
+  const port = authorityPort({
+    commands: recordingCommands(calls, (_name, input) => {
+      if (input.action === "issue_batch") {
+        return {
+          commandId: input.commandId,
+          action: "issue_batch",
+          daemon: { id: "daemon-1", status: "online" },
+          connectionEpoch: 7,
+          commands: [{ controlId: "spawn-batch-1", status: "leased", createdAt: "2026-08-06T00:00:00.000Z", reused: false }],
+          claimedCommands: [{ ...lease, controlId: "spawn-batch-1", commandType: "spawn", payload: { ...spawnPayload, relayLease: lease } }],
+        };
+      }
+      return {};
+    }),
+    async admitInlineSpawn(input) {
+      return {
+        inlineAdmission: { leaseUntil: input.leaseUntil, token: "run-jwt-batch", expiresIn: 600, principal: {} },
+        inlineLaunchContext: { throughSequence: 12, text: "Context" },
+      };
+    },
+  });
+  const capable = {
+    ...session,
+    capabilities: ["machine_spawn_inline_auth_v1", "machine_spawn_inline_launch_context_v1"],
+  };
+  const batchCommand = {
+    commandId: "batch-1",
+    action: "issue_batch",
+    ownerUserId: "user-1",
+    ownerEmail: "owner@example.test",
+    machineId: "machine-1",
+    hostId: "host-1",
+    payload: {},
+    commands: [{ controlId: "spawn-batch-1", commandType: "spawn", payload: spawnPayload }],
+    principal: { kind: "user", id: "user-1" },
+  };
+
+  const ok = await port.issueBatch(capable, batchCommand, async (message) => {
+    delivered.push(message);
+  });
+  assert.equal(calls.length, 1);
+  assert.equal(calls[0].input.action, "issue_batch");
+  assert.equal(calls[0].input.skipWake, true);
+  assert.deepEqual(calls[0].input.inlineClaim, { connectionEpoch: 7, leaseMs: 60_000 });
+  assert.equal(ok.delivered, 1);
+  assert.equal(ok.deliveryFailed, undefined);
+  assert.equal(ok.value.claimedCommands, undefined);
+  assert.equal(delivered.length, 1);
+  assert.equal(delivered[0].inlineAdmission.token, "run-jwt-batch");
+  assert.equal(delivered[0].inlineLaunchContext.throughSequence, 12);
+
+  // Delivery failure after commit releases the inline lease immediately and marks deliveryFailed.
+  const failed = await port.issueBatch(capable, batchCommand, async () => {
+    throw new Error("socket closed");
+  });
+  assert.equal(failed.deliveryFailed, true);
+  assert.equal(failed.delivered, 0);
+  assert.equal(failed.value.action, "issue_batch");
+  assert.equal(calls.at(-1).input.action, "retry");
+  assert.equal(calls.at(-1).input.controlId, "spawn-batch-1");
 });
