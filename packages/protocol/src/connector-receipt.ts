@@ -8,22 +8,12 @@ export type ConnectorResultVisibility = "public" | "private";
  * An immediate run's execution id is the command message id. An approved run
  * uses `<command message id>:approved`, and a finished X video upload uses
  * `<command message id>:upload-result`, so those executions do not collide
- * with the command message. A denial is named from the approval request, not
- * the command, so it is not a suffix here and still counts as unread.
- * The writers and the unread check share this list: a new execution suffix
- * that is not listed still counts.
+ * with the command message.
  */
-const CONNECTOR_RECEIPT_EXECUTION_SUFFIXES = ["", ":approved", ":upload-result"] as const;
 const CONNECTOR_RECEIPT_ID_LIMIT = 200;
 
 export function connectorReceiptMessageId(executionMessageId: string, appId: string): string {
   return `system:${executionMessageId}:${appId}`.slice(0, CONNECTOR_RECEIPT_ID_LIMIT);
-}
-
-/** SQL boolean: `messageId` is a receipt for `commandId` authored as `appId`. */
-export function connectorReceiptAnswersCommandSql(messageId: string, commandId: string, appId: string): string {
-  return CONNECTOR_RECEIPT_EXECUTION_SUFFIXES.map((suffix) =>
-    `${messageId}=left('system:'||${commandId}||'${suffix}:'||${appId},${CONNECTOR_RECEIPT_ID_LIMIT})`).join(" OR ");
 }
 
 export const PRIVATE_CONNECTOR_RESULT = "Result: [hidden — private call]";
