@@ -496,7 +496,7 @@ export function useWorkspaceShellState({ children }: { children?: React.ReactNod
   const [historyCacheRevision, setHistoryCacheRevision] = useState(0);
 
   /** The live socket's connection, as state: a new one may leave cached windows behind. */
-  const [connectedSocketGeneration, setConnectedSocketGeneration] = useState(0);
+  const [connectedSocket, setConnectedSocket] = useState<object | null>(null);
 
 
   const [loadingWorkspace, setLoadingWorkspace] = useState(!mobileListFixture);
@@ -669,10 +669,10 @@ export function useWorkspaceShellState({ children }: { children?: React.ReactNod
   const clearChannelHistory = useCallback((channelId?: string): void => {
     if (channelId === undefined) {
       historyBook.delete();
-      historyTailBaseGenerationRef.current.clear();
+      tailContiguity.forget();
     } else {
       historyBook.delete(channelId);
-      historyTailBaseGenerationRef.current.delete(channelId);
+      tailContiguity.forget(channelId);
     }
     purgeProductTailCacheChannel(channelId);
     clearChannelContentRevision(channelId);
@@ -735,7 +735,7 @@ export function useWorkspaceShellState({ children }: { children?: React.ReactNod
   const [settledStartupCatalogKey, setSettledStartupCatalogKey] = useState<string | null>(null);
 
   const {
-    relaySocketGenerationRef, historyTailBaseGenerationRef, productTailCacheGapRef,
+    tailContiguity, productTailCacheGapRef,
     productTailCacheHydratedStampsRef, productTailCacheStoreRef,
     relaySocketLive, recordHistoryTailBase, beginHistoryTailRead, historyTailContiguous, productTailCacheHydrationTick,
     scheduleProductTailCachePersist, requestLiveChannelSnapshot,
@@ -1113,7 +1113,7 @@ export function useWorkspaceShellState({ children }: { children?: React.ReactNod
     selectedChannelId,
     selectedChannelIdRef,
     historyBook,
-    socketGeneration: connectedSocketGeneration,
+    socketConnection: connectedSocket,
     socketLive: relaySocketLive,
     historyTailContiguous,
     beginHistoryTailRead,
@@ -1150,7 +1150,7 @@ export function useWorkspaceShellState({ children }: { children?: React.ReactNod
     const spaceId = channelsRef.current.find((channel) => channel.id === channelId)?.spaceId;
     invalidateAgentTraceChannels([channelId], "close");
     historyBook.delete(channelId);
-    historyTailBaseGenerationRef.current.delete(channelId);
+    tailContiguity.forget(channelId);
     purgeProductTailCacheChannel(channelId);
     if (broadcast) broadcastChannelDelete(channelId);
     setOutgoingMessages((current) => current.filter((item) => item.channelId !== channelId));
@@ -1170,7 +1170,7 @@ export function useWorkspaceShellState({ children }: { children?: React.ReactNod
     setHistoryError(null);
     replaceBrowserPath(list);
     setBrowserPath(list);
-  }, [historyBook, broadcastChannelDelete, historyTailBaseGenerationRef, invalidateAgentTraceChannels, purgeProductTailCacheChannel, setChannels]);
+  }, [historyBook, broadcastChannelDelete, tailContiguity, invalidateAgentTraceChannels, purgeProductTailCacheChannel, setChannels]);
 
   applyRemoteDeleteRef.current = (channelId) => forgetDeletedChannel(channelId, { broadcast: false });
 
@@ -1197,8 +1197,8 @@ export function useWorkspaceShellState({ children }: { children?: React.ReactNod
     hasToken, user, relayReconnectAttemptRef, queryClient, realtimeChannels, realtimeAgents,
     invalidateAgentTraceChannels, clearChannelHistory, eventsRef, viewRef, setEventsState, relayPushConnectedRef,
     humanHistoryFallback, setAgentTraceReplicas, agentTraceTargetRef, cancelAgentTraceHistoryBootstrap,
-    setAgentTraceHistoryPanelState, setAgentTraceHistoryBootstrapRevision, setConnectedSocketGeneration,
-    relaySocketGenerationRef, reconcileInstances, reconcileUnconfirmedOnReconnectRef, selectedChannelIdRef,
+    setAgentTraceHistoryPanelState, setAgentTraceHistoryBootstrapRevision, setConnectedSocket,
+    tailContiguity, reconcileInstances, reconcileUnconfirmedOnReconnectRef, selectedChannelIdRef,
     historyChannelIdRef, lastHumanFocusRequestRef, channelReadStateUserIdRef, observeChannelReadSequence,
     viewerReadsOf, setChannels, channelsRef, historyBook, mergeAndRememberChannelHistory,
     reconcileAgentTraceChannelAccess, setSpaces, setAgentTraceTarget, setAgentsError,
@@ -1226,8 +1226,7 @@ export function useWorkspaceShellState({ children }: { children?: React.ReactNod
     recordHistoryTailBase,
     reconcileAgentTraceChannelAccess,
     humanHistoryFallback,
-    relaySocketGenerationRef,
-    historyTailBaseGenerationRef,
+    tailContiguity,
     productTailCacheGapRef,
     productTailCacheHydratedStampsRef,
     queryClient,
@@ -1479,7 +1478,7 @@ export function useWorkspaceShellState({ children }: { children?: React.ReactNod
   const selectedChannelKnown = Boolean(selectedChannel);
   useLayoutEffect(() => startChannelHistoryRead({
     mobileListFixture, selectedChannelId, historyChannelIdRef, historyBook, setHistoryError, setLoadingHistory,
-    token, enteredChannelIdRef, historyTailBaseGenerationRef, selectedChannelKnown, selectedChannelCreating,
+    token, enteredChannelIdRef, tailContiguity, selectedChannelKnown, selectedChannelCreating,
     clearChannelHistory, selectedChannelIdRef, queueChannelTimelineScroll, lastHumanFocusRequestRef,
     lastHumanHistoryResponseRef, relaySocketLive, viewRef, productTailCacheGapRef, historyPreloadRef,
     historyPreloadKey, historyTailContiguous, beginHistoryTailRead, fetchChannelHistoryQuery,
@@ -1508,7 +1507,7 @@ export function useWorkspaceShellState({ children }: { children?: React.ReactNod
     mobileListFixture,
     selectedChannelKnown,
     selectedChannelCreating,
-    historyTailBaseGenerationRef,
+    tailContiguity,
     productTailCacheGapRef,
     productTailCacheHydratedStampsRef,
   ]);
@@ -1544,7 +1543,7 @@ export function useWorkspaceShellState({ children }: { children?: React.ReactNod
       if (!stillOpen()) return { ok: false, found: 0 };
       if (newerPage.hasMore) {
         // More rows than one page are missing: replace the tail with the latest page.
-        historyTailBaseGenerationRef.current.delete(channelId);
+        tailContiguity.forget(channelId);
         const latestPage = await fetchChannelHistoryQuery(accessToken, channelId, {
           limit: INITIAL_HISTORY_LIMIT,
         });

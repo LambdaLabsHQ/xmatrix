@@ -1,4 +1,5 @@
 import type { HistoryBook } from "./channel-history-book";
+import { createTailContiguity } from "./tail-contiguity";
 import type { SocketTransport } from "@/lib/connectivity/reconnecting-socket";
 // Product tail cache engine for the workspace shell (peeled by semantic
 // domain from use-workspace-shell-state.ts). Owns the durable bounded-tail
@@ -6,7 +7,7 @@ import type { SocketTransport } from "@/lib/connectivity/reconnecting-socket";
 // throttled write-through persistence, live same-origin BroadcastChannel
 // request/reply + delta sync across running views, and socket-generation
 // tail-contiguity tracking.
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   buildProductTailCacheEntry,
   decideProductTailCacheAdmission,
@@ -124,16 +125,6 @@ export function useWorkspaceShellTailCache(deps: {
   const hasAuthoritativeCatalogRef = useRef(hasAuthoritativeCatalog);
   hasAuthoritativeCatalogRef.current = hasAuthoritativeCatalog;
 
-  // Tail-contiguity tracking for incremental (afterSequence) refresh. A cached
-  // window's tail is provably gap-free only while the realtime socket has
-  // stayed connected since the window's last full authorized page: deltas are
-  // delivered in order on one connection, so cache + deltas === server tail.
-  // Each socket loss bumps the generation, which invalidates every claim until
-  // the next full page. A page applied while disconnected records -1 (never
-  // contiguous) because messages appended between that fetch and the next
-  // human_connected would be silently missing.
-  const relaySocketGenerationRef = useRef(1);
-  const historyTailBaseGenerationRef = useRef<Map<string, number>>(new Map());
   // Product tail cache (durable bounded-tail history behind the catalog's
   // per-channel content watermark). Candidates are loaded bytes that have
   // proven nothing yet; they render only after decideProductTailCacheAdmission
@@ -178,29 +169,11 @@ export function useWorkspaceShellTailCache(deps: {
     relaySocketRef.current?.readyState === WebSocket.OPEN
   ), [relayPushConnectedRef, relaySocketRef]);
 
-  const recordHistoryTailBase = useCallback((channelId: string): void => {
-    historyTailBaseGenerationRef.current.set(
-      channelId,
-      relaySocketLive() ? relaySocketGenerationRef.current : -1,
-    );
-  }, [relaySocketLive]);
-
-  /* A read taken outside the open path: its window is contiguous only if
-     the socket was up when it started and has not dropped since. */
-  const beginHistoryTailRead = useCallback(() => {
-    const generation = relaySocketLive() ? relaySocketGenerationRef.current : -1;
-    return (channelId: string): void => {
-      historyTailBaseGenerationRef.current.set(
-        channelId,
-        generation === relaySocketGenerationRef.current ? generation : -1,
-      );
-    };
-  }, [relaySocketLive]);
-
-  const historyTailContiguous = useCallback((channelId: string): boolean => (
-    relaySocketLive() &&
-    historyTailBaseGenerationRef.current.get(channelId) === relaySocketGenerationRef.current
-  ), [relaySocketLive]);
+  // Tail contiguity for incremental (afterSequence) refreshes (tail-contiguity.ts).
+  const tailContiguity = useMemo(() => createTailContiguity(relaySocketLive), [relaySocketLive]);
+  const recordHistoryTailBase = tailContiguity.record;
+  const beginHistoryTailRead = tailContiguity.begin;
+  const historyTailContiguous = tailContiguity.contiguous;
 
   const [productTailCacheAdmissionInput, setProductTailCacheAdmissionInput] = useState(0);
   const [productTailCacheHydrationTick, setProductTailCacheHydrationTick] = useState(0);
@@ -589,8 +562,7 @@ export function useWorkspaceShellTailCache(deps: {
   return {
     cachedCatalogChannels,
     setCachedCatalogChannels,
-    relaySocketGenerationRef,
-    historyTailBaseGenerationRef,
+    tailContiguity,
     productTailCacheGapRef,
     productTailCacheHydratedStampsRef,
     productTailCacheStoreRef,

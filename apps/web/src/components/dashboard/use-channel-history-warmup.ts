@@ -32,7 +32,7 @@ export function useChannelHistoryWarmup(input: {
   selectedChannelIdRef: RefObject<string | null>;
   historyBook: HistoryBook;
   /** Changes each time the live socket connects; a new connection may leave windows behind. */
-  socketGeneration: number;
+  socketConnection: object | null;
   /** The live socket is up; while it is down no window can be shown current. */
   socketLive: () => boolean;
   /** The live socket has delivered every message since this Channel's window was read. */
@@ -42,7 +42,7 @@ export function useChannelHistoryWarmup(input: {
 }): void {
   const {
     token, ready, spaceId, channels, selectedChannelId, selectedChannelIdRef, historyBook,
-    socketGeneration,
+    socketConnection,
   } = input;
   const socketLive = useStableCallback(input.socketLive);
   const historyTailContiguous = useStableCallback(input.historyTailContiguous);
@@ -51,10 +51,10 @@ export function useChannelHistoryWarmup(input: {
     token: string;
     controller: AbortController;
     /** Each Channel's last read: when, for which head, and on which socket connection. */
-    attempts: Map<string, { at: number; head: number; socketGeneration: number; read: boolean }>;
+    attempts: Map<string, { at: number; head: number; socketConnection: object | null; read: boolean }>;
     next: () => string | undefined;
     /** What a read started now is for: the Channel's listed head, and the socket connection. */
-    readFor: (channelId: string) => { head: number; socketGeneration: number };
+    readFor: (channelId: string) => { head: number; socketConnection: object | null };
     timer?: ReturnType<typeof setTimeout>;
     lanes: number;
   } | null>(null);
@@ -62,7 +62,7 @@ export function useChannelHistoryWarmup(input: {
     if (!token) return;
     const queue: NonNullable<typeof queueRef.current> = {
       token, controller: new AbortController(), attempts: new Map(), next: () => undefined,
-      readFor: () => ({ head: 0, socketGeneration: 0 }), lanes: 0,
+      readFor: () => ({ head: 0, socketConnection: null }), lanes: 0,
     };
     queueRef.current = queue;
     return () => {
@@ -90,14 +90,14 @@ export function useChannelHistoryWarmup(input: {
         // A head past the one read, or a connection since, is another read. One
         // that succeeded is not repeated: a head the page cannot reach (rows
         // this reader is not shown) must not be read again and again.
-        if (!attempt || attempt.head < head || attempt.socketGeneration !== socketGeneration) return undefined;
+        if (!attempt || attempt.head < head || attempt.socketConnection !== socketConnection) return undefined;
         return attempt.read ? Number.POSITIVE_INFINITY : attempt.at;
       },
       now: Date.now(),
     })[0] : undefined;
     queue.readFor = (id) => {
       const listed = channels.find((channel) => channel.id === id);
-      return { head: listed?.historyHeadSequence ?? listed?.messageCount ?? 0, socketGeneration };
+      return { head: listed?.historyHeadSequence ?? listed?.messageCount ?? 0, socketConnection };
     };
     const { signal } = queue.controller;
     const readLane = async (): Promise<void> => {
@@ -139,5 +139,5 @@ export function useChannelHistoryWarmup(input: {
       }
     }, HISTORY_WARMUP_DELAY_MS);
   }, [beginHistoryTailRead, channels, historyBook, historyTailContiguous, ready, selectedChannelId,
-    selectedChannelIdRef, socketGeneration, socketLive, spaceId, token]);
+    selectedChannelIdRef, socketConnection, socketLive, spaceId, token]);
 }
