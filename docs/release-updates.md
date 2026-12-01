@@ -1,5 +1,11 @@
 # Release Updates
 
+## Unreleased: the workspace shell hook is split by what each part owns
+
+`use-workspace-shell-state.ts` was one 3,300-line hook. Its parts now live in their own modules, each taking exactly what it reads and writes (found with the TypeScript checker, not by hand): the human socket relay (`human-relay.ts`), the open conversation's history read (`channel-history-read.ts`), the reader's place and read state (`use-shell-read-state.ts`), a reader's reads and Instance reconciliation (`use-channel-reconcile.ts`), address-bar and visibility sync (`use-shell-location-sync.ts`) and the working Space (`use-working-space-sync.ts`). The hook is now under 2,000 lines. Two mirrors went with it: `accessTokenRef` duplicated `tokenRef`, and four latest-value refs were set in effects after render instead of as they render. No behaviour change is intended.
+
+- Web only; no schema migration. Recovery is a CI-validated beta reverting this change.
+
 ## Unreleased: a handoff prefers its source's machine and checks its successor before stopping the source
 
 On 2026-11-30 `@grok:9:handoff:@claude` was refused twice with "every @claude that could continue it has used up its provider quota" while another machine's claude still had quota. grok:9 had inherited its source's explicit machine from claude:1's summon through a usage-limit handoff, and since #1370 a source's explicit machine bound every later successor; the claude on that machine was at 0%. grok:9 was stopped anyway, because a handoff stopped its source before choosing a successor.
