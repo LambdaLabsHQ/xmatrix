@@ -60,7 +60,7 @@ function findParts(root: HTMLElement): Parts {
     width: root.clientWidth || window.innerWidth,
     list: root.querySelector<HTMLElement>(".app-mobile-dock-pager"),
     conversation: all(root, ".app-message-surface > :not(.app-composer)"),
-    conversationPaper: all(root, ".app-message-surface > :not(.app-composer, .app-agent-work-dock)"),
+    conversationPaper: all(root, ".app-message-surface > :not(.app-composer, .app-channel-bottom-dock)"),
     band: root.querySelector<HTMLElement>(".app-list-transition-band"),
     sign,
     leavingGlyphs: all(root, ".app-mobile-channel-detail-bar :is(.app-mobile-share-button, .app-mobile-channel-more-button)"),

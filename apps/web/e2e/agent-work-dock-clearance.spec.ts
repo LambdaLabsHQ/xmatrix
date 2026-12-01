@@ -1,4 +1,4 @@
-import { FIXTURE_AGENT_REGISTRATION } from "./workspace-fixtures";
+import { FIXTURE_AGENT_REGISTRATION, E2E_SPACE, fixtureJson, installWorkspaceStubs } from "./workspace-fixtures";
 import { expect, test } from "./fixtures";
 import { type Page } from "@playwright/test";
 import {
@@ -10,14 +10,12 @@ import {
   openGeneralChannelWithHistory,
 } from "./workspace-fixtures";
 
-/* The agent work dock floats over the timeline and its scroller takes pointer
-   events. The timeline pads its tail to clear it, and for a long time that pad
-   was a constant while the dock's real footprint grew with each agent card. The
-   shortfall always landed on the last message, whose hover-revealed controls sit
-   at its bottom edge: pointing at a hover control hit the dock instead, so the
-   button lost :hover, faded back to opacity 0, and could not be clicked. */
+/* With legacy bottom Agent Instance cards retired, the bottom dock renders
+   only for Pending approvals and Space allowance notices. On both desktop and
+   narrow viewports, Agent presence never creates a bottom overlay over the
+   timeline tail; when a pending approval IS docked, the timeline pads to clear
+   it and the approval dock yields cleanly to composer completion popups. */
 
-/* Narrow desktop viewport where the right rail is hidden and the bottom dock floats over the timeline. */
 test.use({ ...E2E_DESKTOP_CONTEXT, viewport: { height: 900, width: 1024 } });
 
 const MESSAGE_COUNT = 30;
@@ -77,24 +75,47 @@ function messages() {
 }
 
 async function openChannelWithAgents(page: Page, agentCount: number, additionalChannels: unknown[] = [],
-  { asRecords = false } = {}) {
-  await openGeneralChannelWithHistory(
-    page,
-    {
-      ...E2E_CHANNEL,
-      messageCount: MESSAGE_COUNT,
-      lastMessageSequence: MESSAGE_COUNT,
-      updatedAt: E2E_NOW,
-      ...(asRecords
-        ? { memberPresence: {}, instanceRecords: agentRecords(agentCount) }
-        : { memberPresence: agentPresence(agentCount) }),
-    },
-    messages(),
-    additionalChannels
-  );
+  { asRecords = false, pendingApproval = false } = {}) {
+  const channel = {
+    ...E2E_CHANNEL,
+    messageCount: MESSAGE_COUNT,
+    lastMessageSequence: MESSAGE_COUNT,
+    updatedAt: E2E_NOW,
+    ...(asRecords
+      ? { memberPresence: {}, instanceRecords: agentRecords(agentCount) }
+      : { memberPresence: agentPresence(agentCount) }),
+  };
+  if (pendingApproval) {
+    const grant = {
+      id: "grant-clearance-1",
+      spaceId: E2E_SPACE.id,
+      ownerUserId: "e2e-user",
+      channelId: E2E_CHANNEL.id,
+      scope: "space",
+      status: "pending",
+      reason: "Inspect release checklist",
+      agentName: "claude",
+      expiresAt: "2026-07-02T00:00:00.000Z",
+      readCount: 0,
+    };
+    await installWorkspaceStubs(page, { spaces: [E2E_SPACE], channels: [channel, ...additionalChannels] });
+    await fixtureJson(page, "dock-clearance-history", "**/api/xmatrix/channels/channel-general/history**",
+      { messages: messages(), hasMore: false });
+    await fixtureJson(page, "dock-clearance-pending", "**/api/xmatrix/channels/channel-general/cross-space-read-grants/pending**",
+      { grants: [grant] });
+    await fixtureJson(page, "dock-clearance-grant", `**/api/xmatrix/spaces/${E2E_SPACE.id}/cross-space-read-grants/${grant.id}`,
+      { grant });
+    await page.goto("/app/personal-sspaceperso/channels/general-cchannelgen", { waitUntil: "domcontentloaded" });
+  } else {
+    await openGeneralChannelWithHistory(page, channel, messages(), additionalChannels);
+  }
   await expect(page.locator(".app-message-row").last()).toBeVisible();
-  const railVisible = (page.viewportSize()?.width ?? 0) >= 1280;
-  await expect(page.locator(railVisible ? ".app-details" : ".app-agent-work-scroller")).toBeVisible();
+  await expect(page.locator(".app-agent-work-item")).toHaveCount(0);
+  if (pendingApproval) {
+    await expect(page.locator(".app-channel-bottom-dock")).toBeVisible();
+  } else {
+    await expect(page.locator(".app-channel-bottom-dock")).toHaveCount(0);
+  }
   // Geometry is read from the conversation's own list, not the rows it opens on.
   await conversationOpened(page);
 }
@@ -104,24 +125,26 @@ async function tailGeometry(page: Page) {
     const rows = Array.from(document.querySelectorAll<HTMLElement>(".app-message-row"));
     const lastRow = rows[rows.length - 1];
     const button = lastRow.querySelector<HTMLElement>('button[title="Add reaction"]');
-    const scroller = document.querySelector<HTMLElement>(".app-agent-work-scroller");
+    const dock = document.querySelector<HTMLElement>(".app-channel-bottom-dock");
+    const composer = document.querySelector<HTMLElement>(".app-composer");
     return {
       lastRowBottom: lastRow.getBoundingClientRect().bottom,
       button: button?.getBoundingClientRect().toJSON() ?? null,
-      dockTop: scroller?.getBoundingClientRect().top ?? null,
+      dockTop: dock?.getBoundingClientRect().top ?? null,
+      composerTop: composer?.getBoundingClientRect().top ?? null,
     };
   });
 }
 
-/** How far the dock starts below the last message; negative when it covers it. */
-async function dockMargin(page: Page) {
+/** How far the bottom obstacle (dock or composer) starts below the last message. */
+async function tailClearance(page: Page) {
   const geometry = await tailGeometry(page);
-  return (geometry.dockTop ?? Number.NEGATIVE_INFINITY) - geometry.lastRowBottom;
+  const obstacleTop = geometry.dockTop ?? geometry.composerTop ?? Number.NEGATIVE_INFINITY;
+  return obstacleTop - geometry.lastRowBottom;
 }
 
-// One agent leaves a narrow strip; several widen it past the whole button.
 for (const agentCount of [1, 3]) {
-  test(`the work dock stays clear of the last message with ${agentCount} online agent(s)`, async ({
+  test(`retired bottom agent capsules leave the last message clear of the composer with ${agentCount} online agent(s)`, async ({
     page,
   }) => {
     await openChannelWithAgents(page, agentCount);
@@ -129,17 +152,13 @@ for (const agentCount of [1, 3]) {
     const rows = page.locator(".app-message-row");
     const lastRow = rows.last();
     await lastRow.hover();
-    // Hover reveals the controls through a CSS transition. Sample their
-    // geometry only after that reveal, rather than racing its first frame.
     await expect(lastRow.getByRole("button", { name: "Add reaction" })).toHaveCSS("opacity", "1");
 
     const geometry = await tailGeometry(page);
     expect(geometry.button).not.toBeNull();
-    // The dock must begin below the message it would otherwise cover.
-    expect(geometry.dockTop).toBeGreaterThan(geometry.lastRowBottom);
+    expect(geometry.dockTop).toBeNull();
+    expect(geometry.composerTop).toBeGreaterThan(geometry.lastRowBottom);
 
-    // Walk the pointer across the button: it must stay revealed the whole way,
-    // which is what the pointer-eating overlay used to break.
     const button = geometry.button!;
     const centerY = button.top + button.height / 2;
     for (let x = button.left + 4; x < button.right - 4; x += 12) {
@@ -155,7 +174,7 @@ for (const agentCount of [1, 3]) {
           ) as HTMLElement | null;
           return {
             opacity: target ? getComputedStyle(target).opacity : null,
-            overDock: Boolean(hit?.closest(".app-agent-work-dock")),
+            overDock: Boolean(hit?.closest(".app-channel-bottom-dock")),
           };
         },
         [x, centerY]
@@ -164,58 +183,36 @@ for (const agentCount of [1, 3]) {
         overDock: false,
       });
     }
-
   });
 }
 
-/* The timeline used to ask the Channel list whether an Agent was in the
-   Channel. That list no longer holds Instances, so it always said no: the tail
-   kept no room and the card covered the last message, which could not be
-   scrolled out from under it. */
-test("the work dock stays clear of the last message when its Instances arrive as records", async ({ page }) => {
-  await openChannelWithAgents(page, 1, [], { asRecords: true });
-  await expect.poll(() => dockMargin(page)).toBeGreaterThan(0);
-});
-
-/* The details rail read its Agents from the same Channel list, so since
-   Instances became records it listed none and its Agents block vanished. */
-test("the details rail lists the Agents whose Instances arrive as records", async ({ page }) => {
+test("instances arriving as records leave zero bottom dock and appear in the details rail", async ({ page }) => {
   await page.setViewportSize({ width: 1440, height: 900 });
   await openChannelWithAgents(page, 2, [], { asRecords: true });
+  await expect.poll(() => tailClearance(page)).toBeGreaterThan(0);
   await expect(page.getByRole("button", { name: "Open @codex:1 instance details" })).toBeVisible();
   await expect(page.getByRole("button", { name: "Open @codex:2 instance details" })).toBeVisible();
 });
 
-test("a composer that grows pushes the dock up and the timeline tail with it", async ({ page }) => {
-  await openChannelWithAgents(page, 3);
+test("a composer that grows pushes the pending approvals dock up and the timeline tail with it", async ({ page }) => {
+  await openChannelWithAgents(page, 2, [], { pendingApproval: true });
 
   const composer = page.locator(".app-composer");
   const before = await composer.boundingBox();
   const beforeGeometry = await tailGeometry(page);
   expect(beforeGeometry.dockTop).toBeGreaterThan(beforeGeometry.lastRowBottom);
 
-  // Grow the composer. The dock is anchored to --app-composer-height in CSS, so
-  // it rides upward without ever changing its own size -- the case where every
-  // ResizeObserver stays silent and a published measurement would go stale.
   const textarea = page.locator(".composer-textarea");
   await textarea.fill(Array.from({ length: 10 }, (_unused, line) => `draft line ${line}`).join("\n"));
   await expect
     .poll(async () => (await composer.boundingBox())?.height ?? 0)
     .toBeGreaterThan((before?.height ?? 0) + 20);
 
-  /* A grown composer is not yet a moved dock. The box grows first; the write to
-     --app-composer-height that actually relocates the dock happens in the
-     composer's own ResizeObserver callback, one delivery later. Sampling
-     geometry here reads the pre-move position. Wait for the move itself. */
   await expect
     .poll(async () => (await tailGeometry(page)).dockTop ?? Number.POSITIVE_INFINITY)
     .toBeLessThan(beforeGeometry.dockTop!);
 
-  /* Only now is the regression guard meaningful: the dock has ridden up, and
-     the tail has to have followed. Poll the margin rather than a single sample
-     so a mid-relayout frame cannot decide the verdict either way. Without the
-     fix this margin sits at -91px and never converges. */
-  await expect.poll(() => dockMargin(page)).toBeGreaterThan(0);
+  await expect.poll(() => tailClearance(page)).toBeGreaterThan(0);
 
   const lastRow = page.locator(".app-message-row").last();
   await lastRow.hover();
@@ -226,32 +223,25 @@ test("a composer that grows pushes the dock up and the timeline tail with it", a
         pointerX as number,
         pointerY as number
       ) as HTMLElement | null;
-      return Boolean(hit?.closest(".app-agent-work-dock"));
+      return Boolean(hit?.closest(".app-channel-bottom-dock"));
     },
     [button.left + button.width / 2, button.top + button.height / 2]
   );
   expect(overDock).toBe(false);
 });
 
-/* A completion panel (@, /, [[, #) grows the composer box upward, over the
-   timeline. It is a popup: if its height reached --app-composer-height, the
-   timeline would pad its tail by it and shove every message up while you pick.
-   They share one box, so a # channel reference stands in for all of them. */
-test("a completion panel covers the timeline instead of pushing it up", async ({ page }) => {
-  await openChannelWithAgents(page, 3, [
+test("a completion panel covers the timeline instead of pushing it up and hides the approvals dock cleanly", async ({ page }) => {
+  await openChannelWithAgents(page, 2, [
     { ...E2E_CHANNEL, id: "5f0c2d4e-8a1b-4c3d-9e2f-1a2b3c4d5e6f", name: "release-train" },
-  ]);
+  ], { pendingApproval: true });
   const beforeGeometry = await tailGeometry(page);
   const composer = page.locator(".app-composer");
   const before = await composer.boundingBox();
 
-  // Sample every animation frame across open and close: whenever the morphing
-  // composer box vertically overlaps the work dock, the dock must already be
-  // invisible (`opacity: 0` + `visibility: hidden`, excluding focus/VoiceOver).
   type OverlapViolation = { phase: string; opacity: string; visibility: string; boxTop: number; dockBottom: number };
   type OverlapWindow = Window & { __dockOverlapViolations?: OverlapViolation[]; __dockOverlapSampling?: boolean };
   const dockVisibility = () => page.evaluate(() => {
-    const dock = document.querySelector<HTMLElement>(".app-agent-work-dock");
+    const dock = document.querySelector<HTMLElement>(".app-channel-bottom-dock");
     if (!dock) return null;
     const style = getComputedStyle(dock);
     return { opacity: style.opacity, visibility: style.visibility };
@@ -263,7 +253,7 @@ test("a completion panel covers the timeline instead of pushing it up", async ({
     win.__dockOverlapSampling = true;
     const sample = () => {
       const box = document.querySelector<HTMLElement>(".app-composer-box:not(.app-agent-work-card)");
-      const dock = document.querySelector<HTMLElement>(".app-agent-work-dock");
+      const dock = document.querySelector<HTMLElement>(".app-channel-bottom-dock");
       if (box && dock) {
         const boxRect = box.getBoundingClientRect();
         const dockRect = dock.getBoundingClientRect();
@@ -298,8 +288,6 @@ test("a completion panel covers the timeline instead of pushing it up", async ({
   expect(open.dockTop).toBeCloseTo(beforeGeometry.dockTop!, 0);
   await expect.poll(dockVisibility).toEqual({ opacity: "0", visibility: "hidden" });
 
-  // Closing the panel re-measures the resting composer, which never changed,
-  // and restores the work dock once the glass has shrunk clear of it.
   await page.locator(".composer-textarea").fill("");
   await expect(page.locator(".app-mention-suggestions")).toHaveCount(0);
   await expect(page.locator(".app-composer-box-morphing")).toHaveCount(0);
@@ -314,38 +302,4 @@ test("a completion panel covers the timeline instead of pushing it up", async ({
     return win.__dockOverlapViolations ?? [];
   });
   expect(overlapViolations).toEqual([]);
-});
-
-/* The work dock scroller reserves transparent vertical space above the agent
-   islands for hover popups. In light/wood mode, a legacy `:root:not(.dark)`
-   rule used to override its `pointer-events: none` back to `auto`, stealing
-   `:hover` from scrolled messages passing behind that transparent band. */
-test("the transparent space above the work dock lets pointer events reach scrolled messages behind it", async ({ page }) => {
-  await openChannelWithAgents(page, 1);
-
-  await page.evaluate(() => {
-    const timeline = document.querySelector<HTMLElement>(".app-message-timeline");
-    if (timeline) timeline.scrollTop = Math.max(0, timeline.scrollTop - 160);
-  });
-
-  await expect.poll(() => page.evaluate(() => {
-    const scroller = document.querySelector<HTMLElement>(".app-agent-work-scroller");
-    const item = scroller?.querySelector<HTMLElement>(".app-agent-work-item");
-    if (!scroller || !item) return null;
-    const scrollerRect = scroller.getBoundingClientRect();
-    const itemRect = item.getBoundingClientRect();
-    const x = itemRect.left + Math.min(24, itemRect.width / 2);
-    const y = scrollerRect.top + 12;
-    if (y >= itemRect.top) return null;
-    const hit = document.elementFromPoint(x, y) as HTMLElement | null;
-    return {
-      scrollerPointerEvents: getComputedStyle(scroller).pointerEvents,
-      overDock: Boolean(hit?.closest(".app-agent-work-dock")),
-      overMessageRow: Boolean(hit?.closest(".app-message-row")),
-    };
-  })).toEqual({
-    scrollerPointerEvents: "none",
-    overDock: false,
-    overMessageRow: true,
-  });
 });

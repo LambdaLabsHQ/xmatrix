@@ -1,7 +1,7 @@
 "use client";
 
 import { createContext, memo, useContext, useState, type ReactNode } from "react";
-import { ChevronRight, Loader2, Square } from "lucide-react";
+import { ChevronRight, Loader2, Square, Terminal } from "lucide-react";
 import type { ChannelActivity } from "@xmatrix/protocol";
 import { AnimatedIcon } from "@/components/ui/animated-icon";
 import { cn } from "@/lib/utils";
@@ -19,6 +19,7 @@ import { mergePersistedAndLiveSteps, summarizeWorkSteps, workTallyLine } from ".
 export type LiveWorkControls = Readonly<{
   stop: (instanceId: string) => void;
   stopping: ReadonlySet<string>;
+  openTrace?: (instanceId: string) => void;
 }>;
 
 export const LiveWorkControlsContext = createContext<LiveWorkControls | null>(null);
@@ -67,6 +68,38 @@ function useLiveWorkStatus(instanceId: string | undefined, fallback: string) {
     ].filter(Boolean).join(" · ")
     : "";
   return { progress, step, tally };
+}
+
+function LiveWorkTraceButton({
+  instanceId,
+  compact = false,
+}: {
+  instanceId: string | undefined;
+  compact?: boolean;
+}) {
+  const controls = useContext(LiveWorkControlsContext);
+  if (!controls?.openTrace || !instanceId) return null;
+  return (
+    <button
+      type="button"
+      aria-label="Open trace"
+      title="Open trace"
+      className={cn(
+        "app-agent-work-action shrink-0 focus-visible:opacity-100",
+        compact && "!h-6",
+        LIVE_ROW_ON_ATTENTION,
+      )}
+      data-action="trace"
+      onClick={(event) => {
+        event.preventDefault();
+        event.stopPropagation();
+        controls.openTrace?.(instanceId);
+      }}
+    >
+      <Terminal className="size-3" aria-hidden="true" />
+      <span>Trace</span>
+    </button>
+  );
 }
 
 function LiveWorkStopButton({
@@ -239,6 +272,7 @@ export const LiveWorkFold = memo(function LiveWorkFold({
             · +{others.length} {others.length === 1 ? "other" : "others"} working
           </span>
         )}
+        <LiveWorkTraceButton instanceId={instanceId} compact />
         <LiveWorkStopButton instanceId={instanceId} compact />
       </div>
       {open && hasSteps && (

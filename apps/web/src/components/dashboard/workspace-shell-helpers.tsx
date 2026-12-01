@@ -1,5 +1,5 @@
 "use client";
-import { attachmentKind, channelPresenceInstances, decodeChannelSnapshot, extensionForMediaType, mediaTypeForName, type LiveChannel } from "@xmatrix/protocol";
+import { attachmentKind, decodeChannelSnapshot, extensionForMediaType, mediaTypeForName } from "@xmatrix/protocol";
 import { isExtensionCompanion } from "@/lib/extension-embed";
 import type { UnsentMessageAction } from "./message-unsent-notice";
 import { loadImage as loadImageForClipboard, canvasToBlob as canvasToBlobForClipboard } from "./image-canvas";
@@ -39,7 +39,6 @@ import {
 } from "./pointer-activation-guard";
 
 import {
-  isChannelResidentPresence,
   isOlderThan,
   latestAgentWorkEvent,
   presenceStatusLabel,
@@ -557,13 +556,6 @@ export function restoreTimelineScrollTop(scrollContainer: HTMLDivElement | null,
   scrollContainer.scrollTop = Math.min(scrollTop, scrollContainer.scrollHeight);
 }
 
-/** Whether the work dock draws an Agent over this Channel's tail: the same
- * resident Instances buildAgentWorkItems lists. Read it from the live Channel
- * (useRealtimeChannelValue): the catalog's copy carries no Instances. */
-export function channelHasAgentMembers(channel: LiveChannel | null): boolean {
-  return channelPresenceInstances(channel?.presence).some(isChannelResidentPresence);
-}
-
 export function isTimelineNearBottom(scrollContainer: HTMLDivElement): boolean {
   return (
     scrollContainer.scrollHeight - scrollContainer.scrollTop - scrollContainer.clientHeight <= 48
@@ -1044,33 +1036,6 @@ export function canvasToPngBlob(canvas: HTMLCanvasElement): Promise<Blob> {
 
 export { copyTextToClipboard, busiestAgentInstance } from "./workspace-shell-formatters";
 
-export function fixedContainingBlockRect(element: HTMLElement): DOMRect | null {
-  const isActiveProperty = (value: string | undefined) => Boolean(value && value !== "none");
-  let ancestor = element.parentElement;
-  while (ancestor && ancestor !== document.documentElement) {
-    const style = window.getComputedStyle(ancestor);
-    const willChange = style.willChange.split(",").map((value) => value.trim());
-    const contain = style.contain.split(/\s+/);
-    if (
-      isActiveProperty(style.transform) ||
-      isActiveProperty(style.translate) ||
-      isActiveProperty(style.rotate) ||
-      isActiveProperty(style.scale) ||
-      isActiveProperty(style.perspective) ||
-      isActiveProperty(style.filter) ||
-      isActiveProperty(style.backdropFilter) ||
-      willChange.some((value) =>
-        ["transform", "perspective", "filter", "backdrop-filter"].includes(value)
-      ) ||
-      contain.some((value) => ["layout", "paint", "strict", "content"].includes(value))
-    ) {
-      return ancestor.getBoundingClientRect();
-    }
-    ancestor = ancestor.parentElement;
-  }
-  return null;
-}
-
 export function agentBusyTraceStaleActivity({
   agentId,
   channelId,
@@ -1120,29 +1085,6 @@ export function centeredToolbarPosition(avatar: Element, toolbarWidth: number) {
   const maxLeft = Math.max(minLeft, boundaryRight - toolbarWidth - gutter);
   const preferredLeft = avatarRect.left + (avatarRect.width - toolbarWidth) / 2;
   return { left: Math.min(Math.max(preferredLeft, minLeft), maxLeft), top: avatarRect.top };
-}
-
-/**
- * A panel that grows up out of a capsule: its bottom edge is the capsule's,
- * its left edge the capsule's unless the main viewport's gutter pushes it in,
- * and it is never narrower than the capsule. Returns where the capsule sits
- * inside the panel, so the panel can start clipped to exactly that shape.
- */
-export function morphPanelPosition(capsule: Element, panelWidth: number) {
-  const capsuleRect = capsule.getBoundingClientRect();
-  const boundaryRect = capsule.closest(".app-main")?.getBoundingClientRect();
-  const gutter = 12;
-  const width = Math.max(panelWidth, capsuleRect.width);
-  const minLeft = (boundaryRect?.left ?? 0) + gutter;
-  const maxLeft = Math.max(minLeft, (boundaryRect?.right ?? window.innerWidth) - width - gutter);
-  const left = Math.min(Math.max(capsuleRect.left, minLeft), maxLeft);
-  return {
-    left,
-    bottom: capsuleRect.bottom,
-    capsuleLeft: capsuleRect.left - left,
-    capsuleWidth: capsuleRect.width,
-    capsuleHeight: capsuleRect.height,
-  };
 }
 
 /** Follow viewport and layout changes with one queued animation frame. */

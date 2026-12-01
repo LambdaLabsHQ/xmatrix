@@ -237,7 +237,7 @@ function OpenConversationCard({ conversation, quietAgents = false, room = null, 
       const viewport = body.querySelector(".app-message-timeline > div > div");
       const found = viewport?.querySelector(":scope > [data-timeline-rise-content]") ?? viewport;
       const foundEmpty = body.querySelector(".app-empty-conversation");
-      const foundFoot = [...body.querySelectorAll<HTMLElement>(".app-agent-work-dock, .app-composer")];
+      const foundFoot = [...body.querySelectorAll<HTMLElement>(".app-channel-bottom-dock, .app-composer")];
       if (found !== list || foundEmpty !== empty || foundFoot.length !== foot.length
         || foundFoot.some((part, index) => part !== foot[index])) {
         list = found;

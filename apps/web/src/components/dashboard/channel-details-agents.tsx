@@ -21,6 +21,7 @@ import { AgentIdentityLabels } from "./agent-identity-labels";
 import { agentWorkAnchorMessageId } from "./agent-rail-helpers";
 import { AgentRuntimeNotice } from "./agent-runtime-notice";
 import {
+  agentWaitingPhrase,
   agentWaitingSubject,
   clockLabel,
   elapsedLabel,
@@ -455,7 +456,7 @@ const RailAgentRow = memo(function RailAgentRow({
                 )}
                 data-waiting={waiting.kind}
                 role="status"
-                aria-label={`Waiting: ${waitingSubject.word} · ${elapsedLabel(waitingElapsed)}`}
+                aria-label={agentWaitingPhrase(waiting, now)}
               >
                 <div className="flex min-w-0 items-center gap-1.5">
                   <waitingSubject.icon className="size-3 shrink-0" aria-hidden="true" />

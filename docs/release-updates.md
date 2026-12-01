@@ -1,5 +1,16 @@
 # Release Updates
 
+## Unreleased: retire legacy bottom Agent Instance work dock across all viewports
+
+The legacy floating bottom Agent Instance dock (`agent-work-dock.tsx` and its 97 associated glass/morph/scroller CSS rules) is completely retired on desktop, narrow, mobile, page-margin, and companion viewports:
+
+- **Approvals-only bottom dock (`ChannelBottomDock`)**: the bottom area above the composer now renders only Pending approvals (`ChannelApprovalsDock`) and Space allowance notices (`SpaceAllowanceNotice`), returning `null` and reserving zero extra timeline clearance when neither is active.
+- **Narrow & mobile attention indicator + sheet dismissal**: when the right rail is collapsed (`< xl` or mobile), the `Channel details` / `More` trigger surfaces a quiet attention dot (`data-agent-attention`) whenever any resident Instance has a waiting state, runtime issue/notice, wake failure, or hard usage limit; tapping `Handoff`, `Trace`, or `Locate` inside the mobile details drawer closes the overlay immediately into the target surface.
+- **Trace header controls & live-row Trace action**: the centered Trace dialog (`AgentInstanceDetailWindow`) exposes live armed `Reborn / Handoff / Stop` controls in its header (keeping full lifecycle control accessible from any surface, including companion side panels), and `LiveWorkFold` adds a quiet hover `Trace` action beside `Stop`.
+- **CSS & dead-code cleanup**: removes `agent-work-dock.tsx`, dead dock-only helpers (`useDesktopDetailsRailVisible`, `dockHoldsWork`, `createAgentWorkSelection`, `AgentWorkIntent`, `TimerRing`, `useDecorationSpin`, `DockTraceSlot`, `fixedContainingBlockRect`, `morphPanelPosition`, `channelHasAgentMembers`, etc.), and lowers `apps/web/css-rule-budget.json` from `2091` to `1994`.
+
+Web only. Recovery is a CI-validated beta reverting this change.
+
 ## Unreleased: right-rail Agent status & controls, desktop removal of bottom capsules, and inline block `+` staging buffer
 
 Desktop Agent status, waiting plaques, and lifecycle controls move out of bottom capsules into the right-side paper `Agents` panel, and blocks gain an on-demand inline staging buffer:

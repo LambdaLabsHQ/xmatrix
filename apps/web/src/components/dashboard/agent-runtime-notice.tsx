@@ -34,7 +34,7 @@ export function AgentRuntimeNotice({ issue, notice, now, onOpenTrace }: {
   return <>{entries.map(entry => (
     <span key={entry.key} data-runtime-issue={entry.kind} data-runtime-notice={entry.severity}
       role={entry.error ? "alert" : "status"}
-      className={cn("ml-1.5 inline-flex shrink-0 items-center gap-1 rounded-md border border-border bg-background/90 px-2 py-0.5 text-[11px] font-medium",
+      className={cn("inline-flex shrink-0 items-center gap-1 rounded-[6px] bg-foreground/[0.06] px-2 py-0.5 text-[11px] font-medium",
         entry.error ? "text-destructive" : entry.attention ? statusInkClass("attention") : "text-muted-foreground")}>
       <button type="button" title={`${entry.phrase}. Open Trace for details.`} onClick={(event) => { event.stopPropagation(); onOpenTrace(); }}>{entry.phrase}</button>
       {entry.dismiss && <button type="button" aria-label="Dismiss Agent notice" className="px-1" onClick={(event) => { event.stopPropagation(); entry.dismiss?.(); }}>×</button>}

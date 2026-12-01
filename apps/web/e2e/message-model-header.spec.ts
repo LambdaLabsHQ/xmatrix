@@ -386,53 +386,27 @@ test("agent usage alerts stop at the provider-reported reset time", async ({ pag
     },
   };
 
-  await page.setViewportSize({ width: 1024, height: 800 });
+  await page.setViewportSize({ width: 1440, height: 800 });
   await openGeneralChannel(page, channel, []);
 
-  const expiredQuota = page.locator('.app-agent-work-avatar[aria-label*="expired quota"]');
-  const currentQuota = page.locator('.app-agent-work-avatar[aria-label*="current quota"]');
-  await expect(expiredQuota).toHaveCount(0);
-  await expect(currentQuota).toHaveAttribute("aria-label", /Usage limit reached/);
+  await expect(page.locator(".app-agent-work-item")).toHaveCount(0);
+  const rail = page.locator(".app-details");
+  const expiredRow = rail.locator('[data-rail-agent]').filter({ hasText: "@Codex:5" });
+  const currentRow = rail.locator('[data-rail-agent]').filter({ hasText: "@Current Codex:6" });
+  await expect(expiredRow).toHaveCount(1);
+  await expect(expiredRow.locator('[title*="Usage limit reached"]')).toHaveCount(0);
+  await expect(currentRow).toHaveCount(1);
+  await expect(currentRow.locator('[title*="Usage limit reached"]').first()).toBeVisible();
 
-  // The word and the presence dot used to share the top corner, so the dot
-  // covered the end of "limit".
-  const limitMark = currentQuota.locator(".app-agent-work-limit");
-  const presence = currentQuota.locator(".identity-avatar-status");
-  await expect(limitMark).toHaveText("limit");
-  const separated = await currentQuota.evaluate((node) => {
-    const mark = node.querySelector(".app-agent-work-limit")?.getBoundingClientRect();
-    const dot = node.querySelector(".identity-avatar-status")?.getBoundingClientRect();
-    if (!mark || !dot) return false;
-    const overlaps = mark.left < dot.right - 1 && mark.right > dot.left + 1
-      && mark.top < dot.bottom - 1 && mark.bottom > dot.top + 1;
-    return !overlaps && mark.top >= dot.bottom;
-  });
-  expect(separated).toBe(true);
-  await expect(presence).toBeVisible();
-
-  // The limit heads the Instance's controls in their one panel, in their fixed
-  // layer: an in-place card is clipped by the dock's horizontal scroller.
-  await currentQuota.hover();
-  const actions = currentQuota.locator("xpath=ancestor::*[contains(@class,'app-agent-work-item')][1]")
-    .locator(".app-agent-work-actions");
-  const toolbar = actions.getByRole("toolbar");
-  const limitTip = toolbar.locator('[role="note"]');
-  await expect(limitTip).toBeVisible();
-  await expect(limitTip).toContainText("Usage limit reached");
-  await expect(actions.locator(".app-agent-work-action-menu")).toHaveCount(1);
-  await expect(actions).toHaveCSS("position", "fixed");
-  const tipBox = await limitTip.boundingBox();
-  const toolbarBox = await toolbar.boundingBox();
-  const stopBox = await toolbar.locator('[data-action="stop"]').boundingBox();
-  // The limit sits above the controls and wraps to their width, not wider.
-  expect(tipBox!.y + tipBox!.height).toBeLessThanOrEqual(stopBox!.y);
-  expect(tipBox!.x + tipBox!.width).toBeLessThanOrEqual(toolbarBox!.x + toolbarBox!.width);
-  const viewport = page.viewportSize();
-  expect(toolbarBox).not.toBeNull();
-  expect(viewport).not.toBeNull();
-  expect(toolbarBox!.x).toBeGreaterThanOrEqual(0);
-  expect(toolbarBox!.x + toolbarBox!.width).toBeLessThanOrEqual(viewport!.width);
-  await actions.screenshot({ path: test.info().outputPath("usage-limit-panel.png") });
+  const toolbar = currentRow.getByRole("toolbar", { name: "Controls for current quota" });
+  await expect(toolbar.getByRole("button", { name: "Stop current quota" })).toBeVisible();
+  const railBox = await rail.boundingBox();
+  const rowBox = await currentRow.boundingBox();
+  expect(railBox).not.toBeNull();
+  expect(rowBox).not.toBeNull();
+  expect(rowBox!.x).toBeGreaterThanOrEqual(railBox!.x - 1);
+  expect(rowBox!.x + rowBox!.width).toBeLessThanOrEqual(railBox!.x + railBox!.width + 1);
+  await rail.screenshot({ path: test.info().outputPath("usage-limit-rail.png") });
 });
 
 test("agent message header does not derive historical context from live instance", async ({ page }) => {
