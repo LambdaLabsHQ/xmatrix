@@ -106,6 +106,7 @@ import { UserFacingProblem, userErrorMessage } from "@/lib/user-facing-error";
 export { DialogPanelFooter, DialogPanelHeader } from "./centered-dialog-shell";
 
 import { AgentInstanceTagChips } from "./agent-instance-tag-chips";
+import { Face } from "./face";
 import { LoadingImage } from "./content-skeleton";
 import { BranchBadge, UsageMeterFill } from "./status-tag";
 
