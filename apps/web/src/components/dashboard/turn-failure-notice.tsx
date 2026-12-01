@@ -10,7 +10,7 @@ import { ProblemCard } from "./problem-card";
 
 /* The original error leads. Recorded evidence supplies next steps, never a
    replacement for the program's own cause. Full diagnostics stay in Details. */
-export function TurnFailureNotice({ evidence, agent, body, continued = false, spaceId, token, userId, actions }: {
+export function TurnFailureNotice({ evidence, agent, body, continued = false, spaceId, token, userId, actions, footerAction }: {
   evidence: AgentFailureEvidence;
   /** The Agent as the Channel names it. */
   agent: string;
@@ -19,6 +19,7 @@ export function TurnFailureNotice({ evidence, agent, body, continued = false, sp
   continued?: boolean;
   spaceId: string | null; token: string | null; userId: string;
   actions?: ReactNode;
+  footerAction?: ReactNode;
 }) {
   const locale = useOnboardingLocale(spaceId, token, userId);
   const copy = PROBLEM_COPY[locale];
@@ -36,6 +37,7 @@ export function TurnFailureNotice({ evidence, agent, body, continued = false, sp
       {...(continued ? { status: { resolved: true, label: copy.turn.continued(agent) } }
         : { stepsLabel: problemKey === "no_status" ? copy.turn.continueLabel : copy.stepsLabel, steps: problem.steps })}
       actions={actions}
+      footerAction={footerAction}
       detailsLabel={copy.detailsLabel}
       details={<pre className="max-h-48 overflow-auto whitespace-pre-wrap break-words font-mono text-xs">{body}</pre>} />
   );

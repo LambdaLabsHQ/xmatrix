@@ -11,7 +11,7 @@ import { Check, Copy } from "lucide-react";
  * a person reporting it, never in the sentence. One failure is one card: the
  * chip on the message that caused it only names the state.
  */
-export function ProblemCard({ icon, title, explanation, stepsLabel, steps, status, actions, detailsLabel, details }: {
+export function ProblemCard({ icon, title, explanation, stepsLabel, steps, status, actions, detailsLabel, details, footerAction }: {
   icon: ReactNode;
   /** What happened, as the reader would say it: "mac-mini is offline". */
   title: ReactNode;
@@ -25,6 +25,8 @@ export function ProblemCard({ icon, title, explanation, stepsLabel, steps, statu
   actions?: ReactNode;
   detailsLabel: string;
   details?: ReactNode;
+  /** Low-emphasis escape hatch aligned on the Details row (e.g. reporting an upstream failure). */
+  footerAction?: ReactNode;
 }) {
   return (
     <section className="app-paper-card app-problem-card mt-1.5 w-full max-w-2xl" data-problem-card={status?.resolved ? "resolved" : "open"}
@@ -46,10 +48,17 @@ export function ProblemCard({ icon, title, explanation, stepsLabel, steps, statu
         {status.label}
       </p> : null}
       {actions ? <div className="mt-3 flex flex-wrap items-center gap-2">{actions}</div> : null}
-      {details ? <details className="mt-3 text-xs text-muted-foreground">
-        <summary className="cursor-pointer select-none font-bold">{detailsLabel}</summary>
-        <div className="mt-1 space-y-0.5 [overflow-wrap:anywhere]">{details}</div>
-      </details> : null}
+      {details || footerAction ? (
+        <div className="mt-3 flex flex-wrap items-start justify-between gap-x-4 gap-y-1 text-xs text-muted-foreground">
+          {details ? (
+            <details className="min-w-0 flex-1">
+              <summary className="cursor-pointer select-none font-bold">{detailsLabel}</summary>
+              <div className="mt-1 space-y-0.5 [overflow-wrap:anywhere]">{details}</div>
+            </details>
+          ) : null}
+          {footerAction ? <div className="shrink-0">{footerAction}</div> : null}
+        </div>
+      ) : null}
     </section>
   );
 }

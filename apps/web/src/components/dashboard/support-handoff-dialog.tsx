@@ -2,7 +2,7 @@
 
 import { useEffect, useRef, useState } from "react";
 import { useMutation } from "@tanstack/react-query";
-import { LifeBuoy } from "lucide-react";
+import { Send } from "lucide-react";
 import { SUPPORT_HANDOFF_DAYS, SUPPORT_HANDOFF_LINE_MAX, type SupportHandoff, type SupportHandoffPart } from "@xmatrix/protocol";
 
 import { Input } from "@/components/ui/input";
@@ -116,14 +116,14 @@ export function SupportHandoffDialog({ token }: { token: string | null | undefin
   return (
     <CenteredDialogShell open busy={busy} labelledBy="support-handoff-title" onCancel={closeSupportHandoff}
       panelClassName="max-w-md">
-      <DialogPanelHeader labelledBy="support-handoff-title" title="Hand to xMatrix support"
+      <DialogPanelHeader labelledBy="support-handoff-title" title="Report to xMatrix"
         {...(target.channelName ? { subtitle: target.channelName } : {})} />
       {sent ? (
         <div className="space-y-2 px-5 py-4 text-sm" data-testid="support-handoff-sent">
-          <p className="font-semibold">Sent. xMatrix support will look into it.</p>
+          <p className="font-semibold">Sent. xMatrix will look into it.</p>
           <p className="text-muted-foreground">
-            Support can read what you selected until {new Date(sent.expiresAt).toLocaleDateString()}. This conversation
-            shows each time they read it, and their answer arrives here. Withdraw it any time from the note in this
+            xMatrix can read what you selected until {new Date(sent.expiresAt).toLocaleDateString()}. This conversation
+            shows each time it is read, and any reply arrives here. Withdraw it any time from the note in this
             conversation.
           </p>
         </div>
@@ -174,12 +174,12 @@ export function SupportHandoffDialog({ token }: { token: string | null | undefin
             <label className="flex cursor-pointer items-start gap-2 font-semibold">
               <input type="checkbox" className="mt-1" checked={draft.consent} disabled={busy} aria-required="true"
                 data-support-consent onChange={(event) => setDraft((current) => ({ ...current, consent: event.target.checked }))} />
-              I agree to let xMatrix support read what I selected
+              I agree to let xMatrix read what I selected
             </label>
             <p className="text-xs text-muted-foreground">
-              Who reads it: xMatrix support, which is the xMatrix team and its support Agents. For how long:{" "}
-              {SUPPORT_HANDOFF_DAYS} days. They can only read it, never change or send anything here. You can
-              withdraw it any time, and this conversation shows each time support reads it.
+              Who reads it: xMatrix&apos;s diagnostic AI agents and team. For how long:{" "}
+              {SUPPORT_HANDOFF_DAYS} days. Read-only — they can never change or send anything here. You can
+              withdraw it any time, and this conversation shows each time it is read.
             </p>
           </DialogInset>
           {error && <p role="alert" className="text-xs font-semibold text-destructive">{error}</p>}
@@ -188,9 +188,9 @@ export function SupportHandoffDialog({ token }: { token: string | null | undefin
       <DialogPanelFooter>
         <DialogButton onClick={closeSupportHandoff} disabled={busy}>{sent ? "Close" : "Cancel"}</DialogButton>
         {!sent && (
-          <DialogButton tone="primary" icon={LifeBuoy} busy={busy} disabled={!request || !token}
+          <DialogButton tone="primary" icon={Send} busy={busy} disabled={!request || !token}
             onClick={() => void send()}>
-            Send to support
+            Send report
           </DialogButton>
         )}
       </DialogPanelFooter>
