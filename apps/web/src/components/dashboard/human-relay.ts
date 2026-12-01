@@ -48,8 +48,8 @@ const UNPLACED_PRESENCE_GRACE_MS = 250;
 
 /** What the human relay reads and writes in the workspace shell. */
 export interface HumanRelayContext {
-  productTailCacheGapRef: RefObject<Map<string, number>>;
-  productTailCacheHydratedStampsRef: RefObject<Map<string, { appliedContentRevision: number }>>;
+  productTailCacheGapRef: React.RefObject<Map<string, number>>;
+  productTailCacheHydratedStampsRef: React.RefObject<Map<string, { appliedContentRevision: number }>>;
   agentTraceTargetRef: React.RefObject<AgentTraceTarget | null>;
   applyChannelHistory: (channelId: string, messages: ChannelMessage[], nextHasOlderMessages: boolean) => void;
   broadcastOutgoingRemove: (channelId: string, clientMessageId: string) => void;
@@ -60,7 +60,7 @@ export interface HumanRelayContext {
   composerDraftAtom: ComposerDraftAtom;
   desktopBridgeRef: React.RefObject<DesktopBridge | null>;
   eventsRef: React.RefObject<ObservabilityEvent[]>;
-  forgetDeletedChannel: (channelId: string, { broadcast }?: { broadcast?: boolean | undefined; }) => void;
+  forgetDeletedChannel: (channelId: string, options?: { broadcast?: boolean }) => void;
   hasToken: boolean;
   historyBook: HistoryBook;
   historyChannelIdRef: React.RefObject<string | null>;

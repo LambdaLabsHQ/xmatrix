@@ -261,7 +261,6 @@ export function useWorkspaceShellState({ children }: { children?: React.ReactNod
 
   const agentTraceHistoryBootstrapRef = useRef<AgentTraceHistorySync | null>(null);
 
-  const accessTokenRef = useRef<string | undefined>(token);
   const channelReadStateUserIdRef = useRef<string | null>(null);
   const desktopBridgeRef = useRef<DesktopBridge | null>(desktopBridge);
   const channelsRef = useRef<LiveChannel[]>([]);
@@ -864,7 +863,7 @@ export function useWorkspaceShellState({ children }: { children?: React.ReactNod
     markChannelReadToSequence, handleTimelineMessageExposed,
   } = useShellReadState({
     user, setChannelReadCounts, setChannelMentionClearedAt, eventsRef, pendingChannelScrollRef,
-    timelinePinnedToBottomRef, timelineScrollTopRef, timelineBottomStickUntilRef, accessTokenRef, channelsRef,
+    timelinePinnedToBottomRef, timelineScrollTopRef, timelineBottomStickUntilRef, accessTokenRef: tokenRef, channelsRef,
     selectedChannelIdRef, timelineActiveRef, viewRef, setChannels, noteReadStateAnswered, presentedHistory,
   });
 
@@ -968,9 +967,7 @@ export function useWorkspaceShellState({ children }: { children?: React.ReactNod
     }
   }, []);
 
-  useEffect(() => {
-    desktopBridgeRef.current = desktopBridge;
-  }, [desktopBridge]);
+  desktopBridgeRef.current = desktopBridge;
 
   useEffect(() => {
     const sync = () => { channelsRef.current = realtimeChannels.getSnapshot(); };
@@ -978,13 +975,9 @@ export function useWorkspaceShellState({ children }: { children?: React.ReactNod
     return realtimeChannels.subscribe(sync);
   }, [realtimeChannels]);
 
-  useEffect(() => {
-    spacesRef.current = spaces;
-  }, [spaces]);
+  spacesRef.current = spaces;
 
-  useEffect(() => {
-    routeSpaceIdRef.current = routeSpaceId;
-  }, [routeSpaceId]);
+  routeSpaceIdRef.current = routeSpaceId;
 
   useEffect(() => {
     if (pendingExplicitSpaceId && routeSpaceId === pendingExplicitSpaceId) {
@@ -1009,9 +1002,7 @@ export function useWorkspaceShellState({ children }: { children?: React.ReactNod
     setView(routeInfo.view);
   }, [routeInfo.view]);
 
-  useEffect(() => {
-    viewRef.current = view;
-  }, [view]);
+  viewRef.current = view;
 
   useEffect(() => {
     selectedChannelIdRef.current = selectedChannelId;
@@ -1025,10 +1016,6 @@ export function useWorkspaceShellState({ children }: { children?: React.ReactNod
       setEventsState(eventsRef.current);
     }
   }, [view, events]);
-
-  useEffect(() => {
-    accessTokenRef.current = token;
-  }, [token]);
 
   useLayoutEffect(() => {
     // The previous channel's landing must not keep watching a container that
@@ -1808,7 +1795,6 @@ export function useWorkspaceShellState({ children }: { children?: React.ReactNod
     token,
     authenticatedUserId,
     mobileListFixture,
-    browserPath,
     setBrowserPath,
     routeInfo,
     desktopBridge,
@@ -1824,7 +1810,7 @@ export function useWorkspaceShellState({ children }: { children?: React.ReactNod
     historyChannelIdRef,
     viewRef,
     agentTraceHistoryBootstrapRef,
-    accessTokenRef,
+    accessTokenRef: tokenRef,
     channelsRef,
     spacesRef,
     historyRefreshInFlightRef,
@@ -1961,7 +1947,6 @@ export function useWorkspaceShellState({ children }: { children?: React.ReactNod
     composingConversation,
     setComposingConversation,
     channelCreationsRef,
-    creatingChannelIds,
     setCreatingChannelIds,
     workspaceSearchOpen,
     workspaceSearchHere,
