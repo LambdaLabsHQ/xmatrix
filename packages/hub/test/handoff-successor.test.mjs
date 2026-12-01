@@ -70,7 +70,7 @@ test("the source stops and pushes its checkout, then a successor of the named ha
   assert.match(dispatch.body, /was asked to push its whole checkout/);
   assert.match(dispatch.body, /uncommitted work of/);
   assert.match(dispatch.body, /finish the review/);
-  assert.match(dispatch.body, /xmatrix send channel/);
+  assert.match(dispatch.body, /explicit reply to Channel channel/);
   assert.deepEqual(result, { agentName: "claude" });
   assert.equal(await handoffBranch(f.input.sourceRunId), branch, "a replay names the same branch");
 });

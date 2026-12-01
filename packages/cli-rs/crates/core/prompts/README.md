@@ -17,8 +17,9 @@ a CLI release once the daemon supports this field.
 | `working-mode-autonomous.md` | Default: finish through release |
 | `working-mode-cautious.md` | Cautious mode, selected by a Space owner/admin |
 | `session-recovery*.md` | Named text: the first input of a resumed session, with its three continuations |
-| `reply-marker.md`, `reply-marker-turn.md` | Named texts: the `⟦say⟧ … ⟦/say⟧` reply marker, appended to the Channel contract and to the per-turn reminder |
-| `question-marker.md` | Named text for the runtime that can open Norn request cards from marked questions |
+| `reply-marker.md`, `reply-marker-turn.md` | Legacy named texts retained for older CLIs that append the `⟦say⟧` addendum to `channel-contract.md` / `channel-turn.md` |
+| `question-marker.md` | Legacy named text retained for older CLIs that append marked question cards to `channel-contract.md` |
+| `channel-contract-marked.md`, `channel-turn-marked.md` | Marker-native Channel contract and per-turn reminder for runtimes that read `⟦say …⟧ … ⟦/say⟧` (no `xmatrix send`, `xmatrix channel edit-message`, or `xmatrix confirm\|choose\|ask`) |
 
 Named texts travel in the bundle's `texts` map, keyed by file name without
 `.md`, and the runtime reads them with `official_text(<name>)`. The Hub sends
@@ -29,14 +30,15 @@ runtime string here is one new file, one entry in
 `packages/hub/src/agent-bootstrap.ts` and one in `COMPILED_TEXTS`, with no
 schema change.
 
-The reply marker is a named text and not part of `channel-contract.md`
-because that file reaches every Run, whatever its CLI release and backend. A
-reply marked in an Agent's text is sent only by a runtime that reads the text
-(`runtime_say_marker`); one that does not would drop it silently. So the
-wrapper appends `reply-marker` and `reply-marker-turn` itself, and only for a
-backend whose text it reads (every backend but the PTY one). `channel-contract.md`
-and `channel-turn.md` therefore keep `xmatrix send` as the way to reply, which
-stays true everywhere.
+The marker-native Channel contract (`channel-contract-marked.md` and
+`channel-turn-marked.md`) is delivered as named texts rather than replacing
+`channel-contract.md` and `channel-turn.md`, because those base fields still
+reach older CLI releases and the PTY backend, which cannot read marked text
+and would drop `⟦say⟧` replies silently. For every runtime that reads text
+(`runtime_say_marker`), the wrapper selects `channel-contract-marked` and
+`channel-turn-marked`, retiring `xmatrix send`, `xmatrix channel edit-message`,
+and `xmatrix confirm|choose|ask` from Agent prompts while keeping those CLI
+commands available for humans, scripts, and non-marked backends.
 
 The daemon validates the version, required nonempty text, NUL exclusion and
 32 KiB serialized envelope limit before starting the child. The wrapper renders
