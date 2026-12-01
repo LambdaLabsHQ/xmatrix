@@ -37,6 +37,7 @@ import {
   type PresentPerson,
 } from "./page-chrome";
 import { PageMargin, PageOffscreenCard } from "./page-margin";
+import { ShareReaders } from "./page-share-readers";
 import type { PageSessionChanges } from "./page-session-changes";
 import { PageSessionChangesList, PageUndoNotice, useSessionChanges } from "./page-session-changes-panel";
 import { PagePhoneDock } from "./page-phone-dock";
@@ -572,7 +573,6 @@ function PagesView({
   });
   const programsByName = useMemo(() => new Map((programs.data ?? []).map((i) => [i.name, i])), [programs.data]);
 
-  const togglePublished = async () => { if (spaceId && page) { await pageApi.publish(spaceId, page.pageId, token, !page.publishedAt); await invalidateTree(); } };
   const toggleRulesPage = async () => { if (spaceId && page) { await pageApi.setGovernance(spaceId, token, { governancePageId: page.governance ? null : page.pageId }); await invalidateTree(); } };
   const toggleSuggestOnly = async () => { if (spaceId && page) { await pageApi.update(spaceId, page.pageId, token, { agentSuggestOnly: !page.agentSuggestOnly }); await invalidateTree(); } };
   const publicUrl = spaceId && page ? `/p/${encodeURIComponent(spaceId)}/${encodeURIComponent(page.pageId)}` : null;
@@ -1121,9 +1121,14 @@ function PagesView({
           )}
           <DeletePageDialog open={dialog === "delete"} title={page.title} hasChildren={hasChildren} onClose={() => setDialog(null)} onDelete={removePage} />
           <ShareDialog open={dialog === "share"} anchor={shareAnchor} onClose={closeShare} canPublish={canMigrate}
-            canEdit={canEdit} published={Boolean(page.publishedAt)} restricted={restricted} members={members.length}
-            pageLink={pageLink()} publicUrl={publicUrl} suggestOnly={page.agentSuggestOnly} rulesPage={page.governance}
-            onTogglePublished={togglePublished} onToggleSuggestOnly={toggleSuggestOnly} onToggleRulesPage={toggleRulesPage} />
+            canEdit={canEdit} suggestOnly={page.agentSuggestOnly} rulesPage={page.governance}
+            onToggleSuggestOnly={toggleSuggestOnly} onToggleRulesPage={toggleRulesPage}
+            readers={spaceId && publicUrl && (
+              <ShareReaders userId={userId ?? "anonymous"} spaceId={spaceId} pageId={page.pageId} token={token}
+                admin={canMigrate} restricted={restricted} members={members} pageLink={pageLink()}
+                publicLink={`${appAddressOrigin()}${publicUrl}`} published={Boolean(page.publishedAt)}
+                onChanged={invalidateTree} />
+            )} />
           <PageDialog open={listSection !== null} onClose={() => setDialog(null)} id="page-conversations-title" title="Conversations about this page" wide>
             <ConversationList conversations={conversations} blocks={blocks} onOpen={openConversation}
               focusBlockId={listSection?.blockId ?? null}

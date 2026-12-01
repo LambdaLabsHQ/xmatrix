@@ -1,0 +1,218 @@
+"use client";
+
+import { useState, type CSSProperties, type FormEvent } from "react";
+import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
+import { Globe, Lock, Mail, UserPlus, Users, X } from "lucide-react";
+import type { PageSharing, SpaceMember } from "@xmatrix/protocol";
+import { formatRelativeAge } from "@/components/dashboard/time-display";
+import { DialogButton } from "@/components/dashboard/centered-dialog-shell";
+import { GlassSelect } from "@/components/ui/glass-select";
+import { Input } from "@/components/ui/input";
+import { statusInkClass } from "@/components/ui/status-tone";
+import { pageApi } from "@/lib/pages/page-client";
+import { xmatrixQueryKeys } from "@/lib/query/query-keys";
+import { userErrorMessage } from "@/lib/user-facing-error";
+import { cn } from "@/lib/utils";
+import { CopyButton, ShareRow, ShareSwitch } from "./page-chrome";
+
+/**
+ * Who reads a page (pages-and-conversations.md §5.5), as Share shows it. Three audiences, each with its own
+ * link beside it: the Space (everyone, or only the members given access), addresses outside the Space it is
+ * shared with, and anyone with the public link. A Space owner or admin changes each in place; everyone else
+ * sees where the page stands.
+ */
+export function ShareReaders({ userId, spaceId, pageId, token, admin, restricted, members, pageLink, publicLink,
+  published, onChanged }: {
+  userId: string; spaceId: string; pageId: string; token: string;
+  /** A Space owner or admin, who decides who reads it. */
+  admin: boolean;
+  /** Whether it or a page above it is restricted. */
+  restricted: boolean;
+  members: readonly SpaceMember[];
+  /** The page in the app, for the people in the Space. */
+  pageLink: string;
+  /** Its reader address: what a guest and the public open. */
+  publicLink: string;
+  published: boolean;
+  /** The page tree has changed (restricted, published): read it again. */
+  onChanged: () => Promise<void>;
+}) {
+  const queryClient = useQueryClient();
+  const key = xmatrixQueryKeys.domain({ userId }, "page-sharing", [spaceId, pageId]);
+  const sharing = useQuery({ queryKey: key, enabled: admin,
+    queryFn: ({ signal }) => pageApi.sharing(spaceId, pageId, token, signal).then((r) => r.sharing) });
+  const settle = async (next?: PageSharing) => {
+    if (next) queryClient.setQueryData(key, next);
+    else await queryClient.invalidateQueries({ queryKey: key });
+    await onChanged();
+  };
+  const people = members.length;
+  const space = (
+    <ShareRow icon={restricted ? Lock : Users} title={restricted ? "Only people given access" : "Everyone in this Space"}
+      detail={restricted ? "Owners and admins, and the members named here."
+        : `${people === 1 ? "1 person" : `${people} people`} and their Agents`}>
+      <CopyButton text={pageLink} label="Copy link" className="h-8 min-w-0 px-3 text-[13px]" />
+    </ShareRow>
+  );
+  if (!admin) return space;
+  const state = sharing.data;
+  const ownRestriction = state?.accessMode === "restricted";
+  const setAccess = (access: PageSharing["people"]) =>
+    pageApi.update(spaceId, pageId, token, { access: access.map(({ userId: id, access: level }) => ({ userId: id, access: level })) })
+      .then(() => settle());
+  return (
+    <>
+      {space}
+      <ShareRow icon={Lock} title="Restrict to people you choose"
+        detail={state?.restrictedBy ? `Restricted by “${state.restrictedBy.title}”, above it.`
+          : published && !ownRestriction ? "Turning this on also takes the public link down."
+            : "Everyone else in the Space stops reading it."}>
+        <ShareSwitch label="Only people given access read this page" checked={ownRestriction}
+          disabled={!state || Boolean(state.restrictedBy)}
+          failure="Couldn't change who can read this page"
+          onChange={() => pageApi.update(spaceId, pageId, token, { accessMode: ownRestriction ? "open" : "restricted" })
+            .then(() => settle())} />
+      </ShareRow>
+      {state && ownRestriction && <SharePeople sharing={state} members={members} onChange={setAccess} />}
+      <ShareGuests spaceId={spaceId} pageId={pageId} token={token} sharing={state} publicLink={publicLink}
+        onChanged={(next) => settle(next)} />
+      <ShareRow icon={Globe} title="Anyone with the link"
+        detail={!published && restricted ? "A restricted page stays in the Space."
+          : "Anyone who gets the link can read it, no account needed."}>
+        <ShareSwitch label="Anyone with the link can read this page" checked={published}
+          disabled={!published && restricted} failure="Couldn't change who can read this page"
+          onChange={() => pageApi.publish(spaceId, pageId, token, !published).then(() => settle())} />
+      </ShareRow>
+      {published && (
+        <>
+          <div className="page-share-link mb-1 flex items-center gap-2 rounded-full py-1 pl-3.5 pr-1">
+            <a href={publicLink} target="_blank" rel="noreferrer" title="Open the public page"
+              className="min-w-0 flex-1 truncate text-[12px] text-muted-foreground hover:text-foreground hover:underline">
+              {publicLink.replace(/^https?:\/\//u, "")}
+            </a>
+            <CopyButton text={publicLink} label="Copy" className="h-7 min-w-0 px-2.5 text-[12px]" />
+          </div>
+          <p role="note" data-testid="page-share-public-warning"
+            className={cn("mb-1 px-1 text-[12px] leading-snug", statusInkClass("attention"))}>
+            This page is public: anyone with the link sees it, and every change Agents make to it as they make it.
+            To show it to a few people only, take the link down and share it with their addresses above.
+          </p>
+        </>
+      )}
+    </>
+  );
+}
+
+/** The members a restricted page is given to, each reading or editing it, and the one to add next. */
+function SharePeople({ sharing, members, onChange }: {
+  sharing: PageSharing; members: readonly SpaceMember[];
+  onChange: (people: PageSharing["people"]) => Promise<void>;
+}) {
+  const change = useMutation({ mutationFn: onChange });
+  const error = change.error ? userErrorMessage(change.error, "Couldn't change who can read this page") : null;
+  const given = new Set(sharing.people.map((person) => person.userId));
+  // Owners and admins read every page already: only the others are given it.
+  const addable = members.filter((member) => !given.has(member.userId) && member.role !== "owner" && member.role !== "admin");
+  return (
+    <div className="mb-1 pl-11" data-testid="page-share-people">
+      {sharing.people.map((person) => (
+        <div key={person.userId} className="flex items-center gap-2 py-1 text-[13px]">
+          <span className="min-w-0 flex-1 truncate" title={person.email ?? undefined}>{person.name}</span>
+          <button type="button" className="rounded-full px-2.5 py-0.5 text-[12px] font-medium text-muted-foreground hover:bg-foreground/5 hover:text-foreground disabled:opacity-50" disabled={change.isPending}
+            aria-label={`${person.name} ${person.access === "edit" ? "can edit; make read-only" : "can read; let edit"}`}
+            onClick={() => change.mutate(sharing.people.map((item) => item.userId === person.userId
+              ? { ...item, access: item.access === "edit" ? "read" : "edit" } : item))}>
+            {person.access === "edit" ? "Can edit" : "Can read"}
+          </button>
+          <button type="button" className="flex size-6 shrink-0 items-center justify-center rounded-full text-muted-foreground hover:bg-foreground/5 hover:text-foreground disabled:opacity-50" disabled={change.isPending} aria-label={`Remove ${person.name}`}
+            onClick={() => change.mutate(sharing.people.filter((item) => item.userId !== person.userId))}>
+            <X className="size-3.5" />
+          </button>
+        </div>
+      ))}
+      {addable.length > 0 && (
+        <GlassSelect value="" placeholder="Add a member…" aria-label="Give a member access" disabled={change.isPending}
+          className="mt-1 h-8 text-[13px]"
+          options={addable.map((member) => ({ value: member.userId, label: member.name || member.email || member.userId,
+            ...(member.email && member.name ? { hint: member.email } : {}) }))}
+          onChange={(id) => {
+            const member = addable.find((item) => item.userId === id);
+            if (member) change.mutate([...sharing.people, { userId: member.userId, name: member.name || member.email || member.userId,
+              email: member.email ?? null, access: "read" }]);
+          }} />
+      )}
+      {error && <p role="alert" className={cn("mt-1 text-[11px]", statusInkClass("alert"))}>{error}</p>}
+    </div>
+  );
+}
+
+/** The glass edge and meniscus every panel field draws, turned off. */
+const FLAT_FIELD = { "--app-glass-edge": "0 0 transparent", "--app-liquid-meniscus-top": "transparent" } as CSSProperties;
+
+/**
+ * Addresses outside the Space a page is shared with: whoever signs in with one reads the page, and the pages
+ * below it that are not restricted, at its reader address, and nothing else of the Space.
+ */
+function ShareGuests({ spaceId, pageId, token, sharing, publicLink, onChanged }: {
+  spaceId: string; pageId: string; token: string; sharing: PageSharing | undefined; publicLink: string;
+  onChanged: (next: PageSharing) => Promise<void>;
+}) {
+  const [draft, setDraft] = useState("");
+  const add = useMutation({
+    mutationFn: (emails: string[]) => pageApi.addGuests(spaceId, pageId, token, emails),
+    onSuccess: async (result) => { setDraft(""); await onChanged(result.sharing); },
+  });
+  const remove = useMutation({
+    mutationFn: (email: string) => pageApi.removeGuest(spaceId, pageId, token, email),
+    onSuccess: (result) => onChanged(result.sharing),
+  });
+  const submit = (event: FormEvent) => {
+    event.preventDefault();
+    const emails = draft.split(/[\s,;]+/u).map((value) => value.trim()).filter(Boolean);
+    if (emails.length) add.mutate(emails);
+  };
+  const failed = add.data?.failed ?? [];
+  const error = add.error ? userErrorMessage(add.error, "Couldn't share this page")
+    : remove.error ? userErrorMessage(remove.error, "Couldn't stop sharing this page") : null;
+  const guests = sharing?.guests ?? [];
+  return (
+    <>
+      <ShareRow icon={Mail} title="People outside the Space"
+        detail="Read-only. They sign in with the address you share with.">
+        {guests.length > 0 && <CopyButton text={publicLink} label="Copy link" className="h-8 min-w-0 px-3 text-[13px]" />}
+      </ShareRow>
+      <div className="mb-1 pl-11" data-testid="page-share-guests">
+        {guests.map((guest) => (
+          <div key={guest.email} className="flex items-center gap-2 py-1 text-[13px]">
+            <span className="min-w-0 flex-1 truncate">{guest.email}</span>
+            <span className="shrink-0 text-[12px] text-muted-foreground">
+              {guest.openedAt ? `Opened ${formatRelativeAge(guest.openedAt)}` : "Not opened yet"}
+            </span>
+            <button type="button" className="flex size-6 shrink-0 items-center justify-center rounded-full text-muted-foreground hover:bg-foreground/5 hover:text-foreground disabled:opacity-50" disabled={remove.isPending || !sharing}
+              aria-label={`Stop sharing with ${guest.email}`} onClick={() => remove.mutate(guest.email)}>
+              <X className="size-3.5" />
+            </button>
+          </div>
+        ))}
+        <form className="mt-1 flex items-center gap-2" onSubmit={submit}>
+          <Input type="text" inputMode="email" autoComplete="off" value={draft} placeholder="name@company.com"
+            aria-label="Share with an email address" className="h-8 rounded-full px-3 text-[13px]"
+            // A field on the panel, flat: no glass edge or shadow under it (Daniel 2026-12-01).
+            style={FLAT_FIELD}
+            disabled={!sharing || add.isPending} onChange={(event) => setDraft(event.target.value)} />
+          <DialogButton type="submit" icon={UserPlus} busy={add.isPending} disabled={!sharing || !draft.trim()}
+            className="h-8 min-w-0 shrink-0 px-3 text-[13px]">Share</DialogButton>
+        </form>
+        {failed.length > 0 && (
+          <p role="status" className={cn("mt-1 text-[11px]", statusInkClass("alert"))}>
+            Shared, but the email to {failed.map((item) => item.email).join(", ")} did not go out: send them the link.
+          </p>
+        )}
+        {error && <p role="alert" className={cn("mt-1 text-[11px]", statusInkClass("alert"))}>{error}</p>}
+        {guests.length > 0 && (
+          <p className="mt-1 text-[11px] text-muted-foreground">Agents&apos; edits reach them as they land.</p>
+        )}
+      </div>
+    </>
+  );
+}

@@ -16,6 +16,7 @@ import { deriveChangedBlocksForWrite, keepSectionChanges, readRevisionBodies, wa
 import { keepBlames, walkBlame, type BlameRevisionRow } from "./page-blame.js";
 import type {
   PageAuthor, PageBlame, PageBlockAwareness, PageDocument, PageLink, PageLinkAnchor, PageMessageEdit, PageOverview, PageRecentChange, PageResult, PageResultKind, PageRevision, PageRevisionMoment, PageSearchHit, PageSummary, PageTreeAgent, PublicPage,
+  PageGuest, PageReaderAudience, PageSharing,
 } from "@xmatrix/protocol";
 
 export type { PageAuthor, PageDocument, PageLink, PageRevision, PageSummary, PublicPage };
@@ -2023,40 +2024,169 @@ export class PostgresPageRepository {
   async publicRead(input: { requestId: string; spaceId: string; pageId: string }): Promise<{ page: PublicPage }> {
     const spaceId = bounded(input.spaceId, "spaceId");
     const pageId = bounded(input.pageId, "pageId");
-    return this.inSpace(bounded(input.requestId, "requestId"), "page.public.read", spaceId, async (tx) => {
-      const rows = await tx.query<PageRow>({
-        name: "page_public_tree_v3",
-        text: `SELECT p.page_id,p.parent_page_id,data.page_title(r.body) AS title,p.position,p.access_mode,
-            p.head_revision,p.agent_suggest_only,p.updated_at,p.version,p.published_at
-          FROM data.pages p ${HEAD_REVISION}
-          WHERE p.space_id=$1 ORDER BY p.position, p.page_id LIMIT ${MAX_PAGES + 1}`,
-        values: [spaceId], maxRows: MAX_PAGES + 1,
+    return this.readInSpace(bounded(input.requestId, "requestId"), "page.public.read", spaceId, async (tx) => {
+      const rows = await readerTree(tx, spaceId);
+      const visible = (id: string) => isPublic(rows, id);
+      if (!visible(pageId)) throw new PageControlError("page_not_found", 404);
+      return { page: await readerPage(tx, spaceId, pageId, rows, visible) };
+    });
+  }
+
+  /**
+   * A page at its reader address, for someone signed in: a public page, a page they read as a member of its
+   * Space, or a page shared with their address (pages-and-conversations.md §5.5). A guest reads the page
+   * shared with them and the pages below it that are not restricted; their read is recorded on the share.
+   * Anything else reads as not found, whatever the reason.
+   */
+  async sharedRead(input: { requestId: string; spaceId: string; pageId: string; userId: string; email: string;
+    /** Whether a guest's read is recorded on the share: the page is, a file it shows is not. */
+    record?: boolean }):
+    Promise<{ page: PublicPage; audience: PageReaderAudience }> {
+    const spaceId = bounded(input.spaceId, "spaceId");
+    const pageId = bounded(input.pageId, "pageId");
+    const userId = bounded(input.userId, "userId");
+    const email = guestEmail(input.email);
+    return this.inSpace(bounded(input.requestId, "requestId"), "page.shared.read", spaceId, async (tx) => {
+      const rows = await readerTree(tx, spaceId);
+      const member = (await tx.query<QueryResultRow & { role: Actor["role"] }>({
+        name: "page_reader_member_v1",
+        text: "SELECT role FROM data.space_members WHERE space_id=$1 AND user_id=$2 LIMIT 1",
+        values: [spaceId, userId], maxRows: 1,
+      }))[0];
+      const memberReads = new Set(member ? (await this.accessibleTree(tx, spaceId,
+        { userId, role: member.role, isAgent: false, author: { kind: "user", id: userId, label: "" } }, [pageId]))
+        .map((row) => row.page_id) : []);
+      const guestOf = email ? new Set((await tx.query<QueryResultRow & { page_id: string }>({
+        name: "page_reader_guest_v1",
+        text: "SELECT page_id FROM data.page_guests WHERE space_id=$1 AND email=$2",
+        values: [spaceId, email], maxRows: MAX_PAGES,
+      })).map((row) => row.page_id)) : new Set<string>();
+      const shared = (id: string) => sharedThrough(rows, id, guestOf);
+      const visible = (id: string) => isPublic(rows, id) || memberReads.has(id) || shared(id) !== null;
+      const audience: PageReaderAudience | null = isPublic(rows, pageId) ? "public"
+        : memberReads.has(pageId) ? "member" : shared(pageId) !== null ? "guest" : null;
+      if (!audience) throw new PageControlError("page_not_found", 404);
+      if (audience === "guest" && input.record !== false) {
+        await tx.query({
+          name: "page_guest_opened_v1",
+          text: "UPDATE data.page_guests SET opened_at=now() WHERE space_id=$1 AND page_id=$2 AND email=$3",
+          values: [spaceId, shared(pageId), email], maxRows: 0,
+        });
+      }
+      return { page: await readerPage(tx, spaceId, pageId, rows, visible), audience };
+    });
+  }
+
+  /** Who reads a page, for its Share panel: a Space owner's or admin's to see and change. */
+  async sharing(input: { requestId: string; spaceId: string; pageId: string; principal: PagePrincipal }):
+    Promise<{ sharing: PageSharing }> {
+    const spaceId = bounded(input.spaceId, "spaceId");
+    const pageId = bounded(input.pageId, "pageId");
+    return this.readInSpace(bounded(input.requestId, "requestId"), "page.sharing", spaceId, async (tx) => {
+      const actor = await pageActor(tx, spaceId, input.principal, false);
+      requireSharer(actor);
+      return { sharing: await this.sharingOf(tx, spaceId, actor, pageId) };
+    });
+  }
+
+  private async sharingOf(tx: DatabaseTransaction, spaceId: string, actor: Actor, pageId: string): Promise<PageSharing> {
+    const tree = await this.accessibleTree(tx, spaceId, actor, "all");
+    const row = tree.find((item) => item.page_id === pageId);
+    if (!row) throw new PageControlError("page_not_found", 404);
+    const byId = new Map(tree.map((item) => [item.page_id, item]));
+    let restrictedBy: PageSharing["restrictedBy"] = null;
+    for (let current = row.parent_page_id ? byId.get(row.parent_page_id) : undefined, depth = 0;
+      current && depth <= MAX_DEPTH; current = current.parent_page_id ? byId.get(current.parent_page_id) : undefined, depth++) {
+      if (current.access_mode === "restricted") {
+        restrictedBy = { pageId: current.page_id, title: current.title ?? UNNAMED_PAGE };
+        break;
+      }
+    }
+    const people = await tx.query<QueryResultRow & { user_id: string; access: "read" | "edit"; display_name: string | null;
+      email: string | null }>({
+      name: "page_sharing_people_v1",
+      text: `SELECT a.subject_id AS user_id, a.access, m.display_name, m.email FROM data.page_access a
+        JOIN data.space_members m ON m.space_id=a.space_id AND m.user_id=a.subject_id
+        WHERE a.space_id=$1 AND a.page_id=$2 AND a.subject_kind='user' ORDER BY a.created_at, a.subject_id`,
+      values: [spaceId, pageId], maxRows: 500,
+    });
+    const guests = await tx.query<QueryResultRow & { email: string; created_at: Date | string; opened_at: Date | string | null }>({
+      name: "page_sharing_guests_v1",
+      text: "SELECT email, created_at, opened_at FROM data.page_guests WHERE space_id=$1 AND page_id=$2 ORDER BY created_at, email",
+      values: [spaceId, pageId], maxRows: MAX_PAGE_GUESTS,
+    });
+    return {
+      accessMode: row.access_mode, restrictedBy,
+      people: people.map((person) => ({ userId: person.user_id, access: person.access,
+        name: person.display_name || person.email || person.user_id, email: person.email })),
+      guests: guests.map((guest): PageGuest => ({ email: guest.email, invitedAt: iso(guest.created_at),
+        openedAt: guest.opened_at === null ? null : iso(guest.opened_at) })),
+      published: row.published_at !== null,
+    };
+  }
+
+  /**
+   * Shares a page with addresses outside its Space, or with members by address: whoever signs in with one
+   * reads the page at its reader address. It is a Space owner's or admin's act. `added` names the addresses
+   * that were not already shared, which are the ones to tell.
+   */
+  async addGuests(input: { requestId: string; spaceId: string; pageId: string; principal: PagePrincipal;
+    emails: readonly string[] }): Promise<{ sharing: PageSharing; added: string[]; title: string; spaceName: string }> {
+    const spaceId = bounded(input.spaceId, "spaceId");
+    const pageId = bounded(input.pageId, "pageId");
+    if (!Array.isArray(input.emails) || input.emails.length === 0 || input.emails.length > MAX_GUEST_EMAILS_PER_REQUEST) {
+      throw new PageControlError("invalid_request", 400, `share with 1 to ${MAX_GUEST_EMAILS_PER_REQUEST} addresses at once`);
+    }
+    const emails = [...new Set(input.emails.map((value) => {
+      const email = guestEmail(value);
+      if (!email) throw new PageControlError("invalid_guest_email", 400, `${String(value).slice(0, 320)} is not an email address`);
+      return email;
+    }))];
+    return this.inSpace(bounded(input.requestId, "requestId"), "page.guests.add", spaceId, async (tx) => {
+      const actor = await pageActor(tx, spaceId, input.principal, true);
+      requireSharer(actor);
+      const row = await this.page(tx, spaceId, actor, pageId, "read");
+      const added = await tx.query<QueryResultRow & { email: string }>({
+        name: "page_guests_add_v1",
+        text: `INSERT INTO data.page_guests (space_id,page_id,email,invited_by_user_id,created_at)
+          SELECT $1,$2,email,$4,now() FROM unnest($3::text[]) AS email
+          ON CONFLICT (space_id,page_id,email) DO NOTHING RETURNING email`,
+        values: [spaceId, pageId, emails, actor.userId], maxRows: emails.length,
       });
-      const isPublic = (row: PageRow | undefined): row is PageRow =>
-        row !== undefined && row.published_at !== null && openToEveryMember(rows, row.page_id);
-      const row = rows.find((item) => item.page_id === pageId);
-      if (!isPublic(row)) throw new PageControlError("page_not_found", 404);
-      const head = await tx.query<RevisionRow>({
-        name: "page_public_revision_v1",
-        text: `SELECT revision,kind,body,authors_json,conversation_ids,based_on_revision,created_at
-          FROM data.page_revisions WHERE space_id=$1 AND page_id=$2 AND revision=$3`,
-        values: [spaceId, pageId, Number(row.head_revision)], maxRows: 1,
+      const count = await tx.query<QueryResultRow & { n: number }>({
+        name: "page_guests_count_v1",
+        text: "SELECT count(*)::int AS n FROM data.page_guests WHERE space_id=$1 AND page_id=$2",
+        values: [spaceId, pageId], maxRows: 1,
       });
-      const space = await tx.query<QueryResultRow & { name: string; open_to_join: boolean | null }>({
-        name: "page_public_space_v2",
-        text: "SELECT name, (metadata_json->>'openParticipation')::boolean AS open_to_join FROM data.spaces WHERE space_id=$1",
+      if (Number(count[0]?.n ?? 0) > MAX_PAGE_GUESTS) {
+        throw new PageControlError("page_guests_too_many", 409, `A page is shared with at most ${MAX_PAGE_GUESTS} addresses`);
+      }
+      const space = await tx.query<QueryResultRow & { name: string }>({
+        name: "page_guests_space_v1", text: "SELECT name FROM data.spaces WHERE space_id=$1",
         values: [spaceId], maxRows: 1,
       });
-      const revision = head[0];
-      if (!revision) throw new PageControlError("page_not_found", 404);
-      return { page: {
-        spaceId, spaceName: space[0]?.name ?? "", pageId, title: row.title ?? UNNAMED_PAGE, body: revision.body ?? "",
-        headRevision: Number(row.head_revision), updatedAt: iso(row.updated_at),
-        authors: revisionOf(revision).authors.map((author) => ({ kind: author.kind, label: author.label })),
-        children: rows.filter((child) => child.parent_page_id === pageId && isPublic(child))
-          .map((child) => ({ pageId: child.page_id, title: child.title ?? UNNAMED_PAGE })),
-        openToJoin: space[0]?.open_to_join === true,
-      } };
+      return { sharing: await this.sharingOf(tx, spaceId, actor, pageId), added: added.map((item) => item.email),
+        title: row.title ?? UNNAMED_PAGE, spaceName: space[0]?.name ?? "" };
+    });
+  }
+
+  /** Stops sharing a page with an address: its reader is turned away on their next read. */
+  async removeGuest(input: { requestId: string; spaceId: string; pageId: string; principal: PagePrincipal;
+    email: string }): Promise<{ sharing: PageSharing }> {
+    const spaceId = bounded(input.spaceId, "spaceId");
+    const pageId = bounded(input.pageId, "pageId");
+    const email = guestEmail(input.email);
+    if (!email) throw new PageControlError("invalid_guest_email", 400, "not an email address");
+    return this.inSpace(bounded(input.requestId, "requestId"), "page.guests.remove", spaceId, async (tx) => {
+      const actor = await pageActor(tx, spaceId, input.principal, true);
+      requireSharer(actor);
+      await this.page(tx, spaceId, actor, pageId, "read");
+      await tx.query({
+        name: "page_guests_remove_v1",
+        text: "DELETE FROM data.page_guests WHERE space_id=$1 AND page_id=$2 AND email=$3",
+        values: [spaceId, pageId, email], maxRows: 0,
+      });
+      return { sharing: await this.sharingOf(tx, spaceId, actor, pageId) };
     });
   }
 
@@ -2072,7 +2202,7 @@ export class PostgresPageRepository {
         text: "SELECT 1 FROM data.pages WHERE space_id=$1 AND parent_page_id=$2 LIMIT 1",
         values: [spaceId, pageId], maxRows: 1 });
       if (child.length) throw new PageControlError("page_has_children", 409, "Move or remove its child pages first");
-      for (const table of ["data.page_links", "data.page_unlinks", "data.page_access", "data.page_reads",
+      for (const table of ["data.page_links", "data.page_unlinks", "data.page_access", "data.page_guests", "data.page_reads",
         "data.page_co_writing", "data.page_result_marks", "data.page_results", "data.page_revisions"]) {
         await tx.query({ name: `page_remove_${table.slice(5)}_v1`,
           text: `DELETE FROM ${table} WHERE space_id=$1 AND page_id=$2`, values: [spaceId, pageId], maxRows: 0 });
@@ -2468,6 +2598,88 @@ function openToEveryMember(rows: ReadonlyArray<Pick<PageRow, "page_id" | "parent
     current = current.parent_page_id ? byId.get(current.parent_page_id) : undefined;
   }
   return byId.has(pageId);
+}
+
+/** At most this many addresses are added to a page in one request (an email is sent to each). */
+const MAX_GUEST_EMAILS_PER_REQUEST = 20;
+/** The addresses one page is shared with: the Share panel lists them all. */
+const MAX_PAGE_GUESTS = 500;
+
+/** Who changes who reads a page: a Space owner or admin, and only as a person. */
+function requireSharer(actor: Actor): void {
+  if (actor.isAgent || (actor.role !== "owner" && actor.role !== "admin")) {
+    throw new PageControlError("page_sharing_admin_only", 403, "Only Space owners and admins change who reads a page");
+  }
+}
+
+/** An email address as a share keeps it, lowercased; null when it is not one. */
+function guestEmail(value: unknown): string | null {
+  if (typeof value !== "string") return null;
+  const email = value.trim().toLowerCase();
+  return email.length >= 3 && email.length <= 320 && /^[^\s@]+@[^\s@]+\.[^\s@]+$/u.test(email) ? email : null;
+}
+
+type ReaderRow = Pick<PageRow, "page_id" | "parent_page_id" | "title" | "access_mode" | "head_revision" | "updated_at" |
+  "published_at">;
+
+/** Every page of a Space as its reader address needs them: where each stands, and whether it is public. */
+async function readerTree(tx: DatabaseTransaction, spaceId: string): Promise<readonly ReaderRow[]> {
+  return tx.query<QueryResultRow & ReaderRow>({
+    name: "page_reader_tree_v1",
+    text: `SELECT p.page_id,p.parent_page_id,data.page_title(r.body) AS title,p.access_mode,
+        p.head_revision,p.updated_at,p.published_at
+      FROM data.pages p ${HEAD_REVISION}
+      WHERE p.space_id=$1 ORDER BY p.position, p.page_id LIMIT ${MAX_PAGES + 1}`,
+    values: [spaceId], maxRows: MAX_PAGES + 1,
+  });
+}
+
+function isPublic(rows: readonly ReaderRow[], pageId: string): boolean {
+  const row = rows.find((item) => item.page_id === pageId);
+  return row !== undefined && row.published_at !== null && openToEveryMember(rows, pageId);
+}
+
+/**
+ * The shared page a guest reads this one through: itself, or the nearest page above it shared with them
+ * with no restricted page in between. A restricted page below a shared one stays with those given access.
+ */
+function sharedThrough(rows: readonly ReaderRow[], pageId: string, sharedWith: ReadonlySet<string>): string | null {
+  if (sharedWith.size === 0) return null;
+  const byId = new Map(rows.map((row) => [row.page_id, row]));
+  for (let current = byId.get(pageId), depth = 0; current && depth <= MAX_DEPTH; depth++) {
+    if (sharedWith.has(current.page_id)) return current.page_id;
+    if (current.access_mode === "restricted") return null;
+    current = current.parent_page_id ? byId.get(current.parent_page_id) : undefined;
+  }
+  return null;
+}
+
+/** A page as its reader address shows it, with the pages directly below it that its reader may also read. */
+async function readerPage(tx: DatabaseTransaction, spaceId: string, pageId: string, rows: readonly ReaderRow[],
+  visible: (pageId: string) => boolean): Promise<PublicPage> {
+  const row = rows.find((item) => item.page_id === pageId);
+  if (!row) throw new PageControlError("page_not_found", 404);
+  const head = await tx.query<RevisionRow>({
+    name: "page_public_revision_v1",
+    text: `SELECT revision,kind,body,authors_json,conversation_ids,based_on_revision,created_at
+      FROM data.page_revisions WHERE space_id=$1 AND page_id=$2 AND revision=$3`,
+    values: [spaceId, pageId, Number(row.head_revision)], maxRows: 1,
+  });
+  const space = await tx.query<QueryResultRow & { name: string; open_to_join: boolean | null }>({
+    name: "page_public_space_v2",
+    text: "SELECT name, (metadata_json->>'openParticipation')::boolean AS open_to_join FROM data.spaces WHERE space_id=$1",
+    values: [spaceId], maxRows: 1,
+  });
+  const revision = head[0];
+  if (!revision) throw new PageControlError("page_not_found", 404);
+  return {
+    spaceId, spaceName: space[0]?.name ?? "", pageId, title: row.title ?? UNNAMED_PAGE, body: revision.body ?? "",
+    headRevision: Number(row.head_revision), updatedAt: iso(row.updated_at),
+    authors: revisionOf(revision).authors.map((author) => ({ kind: author.kind, label: author.label })),
+    children: rows.filter((child) => child.parent_page_id === pageId && visible(child.page_id))
+      .map((child) => ({ pageId: child.page_id, title: child.title ?? UNNAMED_PAGE })),
+    openToJoin: space[0]?.open_to_join === true,
+  };
 }
 
 function validAuthor(value: PageAuthor): PageAuthor {
