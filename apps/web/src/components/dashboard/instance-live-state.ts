@@ -172,13 +172,17 @@ export function applyInstanceLive(state: InstanceLiveState, frame: HumanInstance
   // A runtime that names each stretch's message begins a new stretch with a new name.
   const newStretch = named !== undefined && named !== held?.workMessageId && named !== held?.workEnded;
   const workSince = held && !newStretch ? held.workSince : now;
-  const toolBegins = frame.state === "tool" && (held?.state !== "tool" || !sameSegment || held.toolName !== frame.toolName);
-  const actions = (held && !newStretch ? held.actions : 0) + (toolBegins ? 1 : 0);
   const toolDetail = (frame as { toolDetail?: string }).toolDetail?.trim().slice(0, LIVE_TOOL_DETAIL_MAX_CHARS);
   const workMessageId = newStretch ? named : held?.workMessageId;
   const workEnded = newStretch ? undefined : held?.workEnded;
   const before = held && !newStretch ? held.steps : [];
   const last = before[before.length - 1];
+  // Consecutive calls to the same tool with a new target are distinct steps; learning a target a frame late updates `last`.
+  const targetChanges = frame.state === "tool" && held?.state === "tool" && sameSegment && held.toolName === frame.toolName
+    && Boolean(last?.detail) && Boolean(toolDetail) && last!.detail !== toolDetail;
+  const toolBegins = frame.state === "tool"
+    && (held?.state !== "tool" || !sameSegment || held.toolName !== frame.toolName || targetChanges);
+  const actions = (held && !newStretch ? held.actions : 0) + (toolBegins ? 1 : 0);
   // A runtime may name what a tool works on a frame after it names the tool: the step it began learns it.
   const steps = toolBegins
     ? [...before, { tool: frame.toolName || "tool", ...(toolDetail ? { detail: toolDetail } : {}), at: now }].slice(-LIVE_WORK_STEPS_MAX)

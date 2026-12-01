@@ -38,12 +38,25 @@ test("a reply an Agent is writing grows in the timeline and becomes its message 
   });
   const timeline = page.locator(".app-message-timeline");
 
-  // The work row says what the Instance is doing now.
+  // The work row is a headerless compact pill showing who, cumulative progress, and what the Instance is doing now.
   live({ state: "thinking" });
   await expect(timeline.getByRole("status", { name: "Thinking", exact: true })).toBeVisible();
-  live({ state: "tool", toolName: "Bash" });
-  await expect(timeline.getByRole("status", { name: "Bash", exact: true })).toBeVisible();
+  const workPill = timeline.locator(".app-live-work-mark .app-work-fold-head");
+  await expect(workPill).toBeVisible();
+  live({ state: "tool", toolName: "Bash", toolDetail: "pnpm test" });
+  await expect(timeline.getByRole("status", { name: "Bash · pnpm test", exact: true })).toBeVisible();
   await expect(timeline.getByRole("status", { name: "Thinking", exact: true })).toHaveCount(0);
+  await expect(workPill).toContainText("1 action");
+  live({ state: "tool", toolName: "Read", toolDetail: "live-work-mark.tsx" });
+  await expect(workPill).toContainText("2 actions");
+  live({ state: "thinking" });
+  await expect(workPill).toContainText("2 actions");
+  await workPill.click();
+  await expect(timeline.locator("[data-work-summary]")).toContainText("Bash · Read");
+  await expect(timeline.locator("[data-work-steps='2']")).toContainText("pnpm test");
+  await expect(timeline.locator("[data-work-steps='2']")).toContainText("live-work-mark.tsx");
+  await expect(timeline.locator("[data-work-steps='2']")).toContainText("Thinking…");
+  await workPill.click();
 
   // Text that stays local to the Run is never a row.
   live({ append: "private scratch text" });

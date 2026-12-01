@@ -154,6 +154,7 @@ import { useMessageSenderStatus } from "./realtime-message-avatar";
 import { useLiveReplyText } from "./use-channel-live";
 import { LiveWorkMark, LiveWorkSteps } from "./live-work-mark";
 import { liveWorkOf } from "./live-reply-rows";
+import { WORK_FOLD_CLASS } from "./work-activity-summary";
 import { parsePresentedRoutingDecision, RoutingDecisionBoard } from "./routing-decision-board";
 import {
   MESSAGE_AUTHOR_NAME_CLASS_NAME,
@@ -1636,19 +1637,20 @@ const MessageRow = memo(function MessageRow({
     baseCardBody = <PullRequestSlip entries={message.githubSlip} />;
   } else if (githubFact) {
     baseCardBody = <GitHubWordsSlip fact={githubFact} />;
-  } else if (workActivity) {
-    baseCardBody = (
-      <WorkActivityFold activity={workActivity}
-        who={{ name: message.author, face: <Face of={message.face} size="xs" shape="circle" showKindBadge={false} glass={false} className="shrink-0" /> }} />
-    );
-  } else if (liveWork) {
-    baseCardBody = (
-      <div className="group/live">
+  } else if (workActivity || liveWork) {
+    const workWho = {
+      name: message.author,
+      face: <Face of={message.face} size="xs" shape="circle" showKindBadge={false} glass={false} className="shrink-0" />,
+    };
+    baseCardBody = workActivity ? (
+      <WorkActivityFold activity={workActivity} who={workWho} />
+    ) : (
+      <div className={cn(WORK_FOLD_CLASS, "group/live")}>
         <div className="flex min-w-0 items-center">
-          <LiveWorkMark instanceId={liveWork.instanceId} fallback="Working" others={liveWork.others} inBody
+          <LiveWorkMark instanceId={liveWork!.instanceId} fallback="Working" others={liveWork!.others} who={workWho}
             open={workStepsOpen} onToggle={toggleWorkSteps} />
         </div>
-        {workStepsOpen && <LiveWorkSteps instanceId={liveWork.instanceId} />}
+        {workStepsOpen && <LiveWorkSteps instanceId={liveWork!.instanceId} />}
       </div>
     );
   } else if (connectorReceipt) {
@@ -1776,7 +1778,7 @@ const MessageRow = memo(function MessageRow({
         "[@media(hover:hover)]:hover:bg-foreground/[0.035]",
         actionsOpen && "bg-muted",
       )}>
-      {!recalled && !isOutboundPending && !editing && (
+      {!recalled && !isOutboundPending && !editing && !liveWork && (
         <MessageHoverToolbar copied={copied} onCopy={() => void copyMessage()} onReply={() => onReply(message)}
           onReact={(emoji) => onReact(message, emoji)} onEdit={canEditMessage ? requestEdit : undefined}
           onRecall={canEditMessage ? requestRecall : undefined} compactLayout={compactLayout || foldsDiscussionHead} />

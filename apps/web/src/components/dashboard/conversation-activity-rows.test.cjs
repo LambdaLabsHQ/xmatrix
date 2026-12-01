@@ -333,11 +333,11 @@ test("a finished stretch of work stands as its own row", () => {
   assert.equal(rows[1].continuation, undefined, "what the Agent says next carries its header: the line had none to continue");
 });
 
-test("a work row shows whose it is even right under that Agent's own message; a reply being written still continues it", () => {
+test("a live work row stands under no header like a finished work block; what follows carries its header", () => {
   const spoke = said(claude1, "On it.", 3);
   const working = said(claude1, "", 3, { writing: true, metadata: { liveWork: { instanceId: "i-1" } } });
   const replying = said(claude1, "", 3, { writing: true });
   const rows = buildConversationRows([spoke, working, replying]);
-  assert.equal(rows[1].continuation, undefined, "the work row keeps its avatar and name");
-  assert.equal(rows[2].continuation, true, "the reply reads on under its sender's rows, as its message will");
+  assert.equal(rows[1].continuation, true, "the live work row names its Agent on the pill itself and carries no header");
+  assert.equal(rows[2].continuation, undefined, "the reply carries its header because the work pill had none to continue");
 });
