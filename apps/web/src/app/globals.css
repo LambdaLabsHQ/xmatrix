@@ -7032,7 +7032,7 @@ html[data-app-theme] .xmatrix-app.xmatrix-app .app-composer-send-ready {
   box-shadow: inset 0 0 0 1px var(--border) !important;
 }
 
-.xmatrix-app .app-detail-plank :where(.rounded-md.border, .app-member-row) {
+.xmatrix-app .app-detail-sheet :where(.rounded-md.border, .app-member-row) {
   border-color: color-mix(in oklch, var(--border), transparent 22%) !important;
   background: color-mix(in oklch, var(--card), transparent 8%) !important;
   background-color: color-mix(in oklch, var(--card), transparent 8%) !important;
@@ -7040,8 +7040,8 @@ html[data-app-theme] .xmatrix-app.xmatrix-app .app-composer-send-ready {
   transform: none !important;
 }
 
-.xmatrix-app .app-detail-plank :where(.rounded-md.border, .app-member-row)::before,
-.xmatrix-app .app-detail-plank :where(.rounded-md.border, .app-member-row)::after {
+.xmatrix-app .app-detail-sheet :where(.rounded-md.border, .app-member-row)::before,
+.xmatrix-app .app-detail-sheet :where(.rounded-md.border, .app-member-row)::after {
   content: none !important;
   display: none !important;
   background: none !important;
@@ -7136,22 +7136,22 @@ html .xmatrix-app.xmatrix-app.app-hint-tooltip {
   }
 }
 
-.xmatrix-app .app-detail-plank :where(.app-detail-note) {
+.xmatrix-app .app-detail-sheet :where(.app-detail-note) {
   background: transparent !important;
   background-color: transparent !important;
   @apply app-flat-control-recipe;
   transform: none !important;
 }
 
-.xmatrix-app .app-detail-plank :where(.app-detail-note)::before,
-.xmatrix-app .app-detail-plank :where(.app-detail-note)::after {
+.xmatrix-app .app-detail-sheet :where(.app-detail-note)::before,
+.xmatrix-app .app-detail-sheet :where(.app-detail-note)::after {
   content: none !important;
   display: none !important;
 }
 
 /* The Agent row itself is static. Instance detail navigation belongs to the
    avatar alone, so neither the row nor its metadata competes with selection. */
-.xmatrix-app :is(.app-detail-plank, .app-detail-sheet) button.app-detail-agent-avatar-button {
+.xmatrix-app .app-detail-sheet button.app-detail-agent-avatar-button {
   border: 0 !important;
   border-radius: 9999px !important;
   padding: 0 !important;
@@ -7161,7 +7161,7 @@ html .xmatrix-app.xmatrix-app.app-hint-tooltip {
   transform: none !important;
 }
 
-.xmatrix-app :is(.app-detail-plank, .app-detail-sheet) button.app-detail-agent-avatar-button:focus-visible {
+.xmatrix-app .app-detail-sheet button.app-detail-agent-avatar-button:focus-visible {
   outline: 2px solid color-mix(in oklch, var(--ring) 52%, transparent) !important;
   outline-offset: 2px;
 }
@@ -8030,14 +8030,6 @@ html .xmatrix-app.xmatrix-app.app-hint-tooltip {
   html[data-app-theme="wood"] .xmatrix-app .app-sidebar .app-space-switcher-name {
     color: var(--app-panel-ink) !important;
   }
-}
-
-/* Each details block is a small WoodPanel (DetailBlock), on the desktop
-   column and the phone's channel details sheet alike. The plank is only
-   the background: it sets no glass token, so the glass on it (chips,
-   avatars, Subscribe) is the shared recipe as on the paper. */
-html[data-app-theme="wood"] .xmatrix-app.xmatrix-app .app-details.app-details .app-detail-plank.app-detail-plank {
-  border-radius: 16px !important;
 }
 
 @media (max-width: 767px) {

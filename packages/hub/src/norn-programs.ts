@@ -1,13 +1,13 @@
 import { ControlError, PostgresNornProgramRepository, XMATRIX_SYSTEM_AUTHOR_ID } from "@xmatrix/db";
 import { wakeAgentLaunchCoordinator } from "./agent-launch-coordinator-wake";
-import { canonicalMentionToken, NORN_ASK_MESSAGE_PREFIX, NORN_DELEGATED_NOTE } from "@xmatrix/protocol";
+import { canonicalMentionToken, NORN_ASK_MESSAGE_PREFIX, NORN_DELEGATED_NOTE, nornMessageProgramId, parseNornMessageProgramId } from "@xmatrix/protocol";
 import { markCardAnswered } from "./channel-messages";
 import { recordCommandResult } from "./command-result";
 import { installProgramActionOutcome, type ProgramActionOutcome } from "./connectors/connector-commands";
 import { deliverNornAppRequest, withdrawNornAppRequests } from "./norn-actions";
 import { ensureAndWakeNornBranches } from "./norn-branches";
 import { agentHolder, appRequest, checkNornProgram, instanceHolder, nornActionAnswer, nornAnswerBody, nornAsking, nornDelivery, nornEndBody, nornOutcomeText, nornPageEnd, nornPersonBody,
-  nornPreparedReply, nornProgramIn, nornQuestionSource, nornRequestCard, nornStartLedger, nornStep, personHolder, referencedLibraryNames, selectReferencedLibraries, type NornPassResult, type NornQuestion,
+  nornPreparedReply, nornProgramsIn, nornQuestionSource, nornRequestCard, nornStartLedger, nornStep, personHolder, referencedLibraryNames, selectReferencedLibraries, type NornMessageBlock, type NornPassResult, type NornQuestion,
   type NornRequestCard } from "./norn-host";
 import { loadSpaceLibraryCatalog } from "./norn-page-programs";
 import { nornEventDeliveryAllowed, parseNornEventDeliveryPayload } from "./norn-events";
@@ -25,7 +25,7 @@ import type { Delegation, Ledger, LedgerRequest, Reply } from "./vendor/norn/run
 const NORN_ASK_PREFIX = NORN_ASK_MESSAGE_PREFIX;
 /** What xMatrix says for a program is a reply to the program's message, where a person or an Agent wrote that message. */
 const replyTo = (program: { programId: string; onPage: boolean }): { replyTo?: string } =>
-  program.onPage || program.programId.startsWith(NORN_ASK_PREFIX) ? {} : { replyTo: program.programId };
+  program.onPage || program.programId.startsWith(NORN_ASK_PREFIX) ? {} : { replyTo: parseNornMessageProgramId(program.programId).messageId };
 /** The message that carries a request of a person as a card. */
 const NORN_REQUEST_MESSAGE_KIND = "xmatrix.system.norn-request";
 
@@ -89,23 +89,48 @@ async function say(env: Env, postCommit: PostCommit, input: { channelId: string;
     committedAt: new Date().toISOString() });
 }
 
+function formatStartProblems(
+  total: number,
+  startedCount: number,
+  problems: ReadonlyArray<{ block: NornMessageBlock; text: string; isCheckError: boolean }>,
+): string {
+  if (total === 1) {
+    const only = problems[0]!;
+    return only.isCheckError ? `The program was not started:\n\n\`\`\`text\n${only.text}\n\`\`\`` : `The program was not started: ${only.text}`;
+  }
+  const details = problems.map(({ block, text, isCheckError }) =>
+    isCheckError
+      ? `- Block ${block.index + 1} (\`${block.name}\`):\n\n\`\`\`text\n${text}\n\`\`\``
+      : `- Block ${block.index + 1} (\`${block.name}\`): ${text}`,
+  ).join("\n\n");
+  const header = startedCount > 0
+    ? `Started ${startedCount} of ${total} programs; ${problems.length} ${problems.length === 1 ? "was" : "were"} not started:`
+    : `None of the ${total} programs were started:`;
+  return `${header}\n\n${details}`;
+}
+
 /**
- * A committed message that carries a `norn run` block starts that program,
- * with its author's authority. The message is the program's identity: seen
- * again, it starts nothing. Returns what to tell the author when the program
- * could not start.
+ * A committed message that carries one or more `norn run` blocks starts each
+ * valid program, with its author's authority. `(messageId, blockIndex)` is each
+ * program's identity: seen again, it starts nothing. Returns what to tell the
+ * author when one or more blocks could not start.
  */
 export async function startNornProgram(input: ProductMessagePostCommitInput): Promise<{ refusal?: string } | undefined> {
   if (input.senderKind === "system") return undefined;
-  const program = nornProgramIn(input.body);
-  if (!program) return undefined;
-  if ("refusal" in program) return program;
+  const found = nornProgramsIn(input.body);
+  if (!found) return undefined;
+  if ("refusal" in found) return found;
+  if (found.every(block => Boolean(block.problem))) {
+    return {
+      refusal: formatStartProblems(found.length, 0, found.map(block => ({ block, text: block.problem!, isCheckError: false }))),
+    };
+  }
   const env = input.env as Env;
-  const requestId = await boundedMessageCommandId("norn-start", input.messageId);
-  const repo = await repository(env, input.channelId, requestId);
+  const baseRequestId = await boundedMessageCommandId("norn-start", input.messageId);
+  const repo = await repository(env, input.channelId, baseRequestId);
   let spaceLibs: Record<string, string> | undefined;
   let libraryProblems: Record<string, string> | undefined;
-  if (referencedLibraryNames(program.source).size > 0) {
+  if (found.some(block => !block.problem && referencedLibraryNames(block.source).size > 0)) {
     const catalog = await loadSpaceLibraryCatalog(env, {
       spaceId: repo.spaceId,
       principal: { kind: "user", id: input.actorUserId },
@@ -113,20 +138,42 @@ export async function startNornProgram(input: ProductMessagePostCommitInput): Pr
     if (Object.keys(catalog.libraries).length) spaceLibs = catalog.libraries;
     if (Object.keys(catalog.problems).length) libraryProblems = catalog.problems;
   }
-  const checked = checkNornProgram(program.source, spaceLibs || libraryProblems ? { libraries: spaceLibs, libraryProblems } : undefined);
-  if ("refusal" in checked) return { refusal: `The program was not started:\n\n\`\`\`text\n${checked.refusal}\n\`\`\`` };
-  const pinnedLibs = spaceLibs ? selectReferencedLibraries(program.source, spaceLibs) : undefined;
-  const started = await repo.start({ requestId, channelId: input.channelId,
-    programId: input.messageId, authorKind: input.senderKind, authorityUserId: input.actorUserId,
-    authorId: input.senderKind === "agent" ? input.senderInstanceId ?? input.senderId : input.senderId,
-    source: program.source, ledger: nornStartLedger }, nornStep(undefined, undefined, pinnedLibs && Object.keys(pinnedLibs).length ? { libraries: pinnedLibs } : undefined));
-  // Its first requests wait in the ledger; the Channel's coordinator delivers them. A wake that fails loses
+  const checkOpts = spaceLibs || libraryProblems ? { libraries: spaceLibs, libraryProblems } : undefined;
+  let startedCount = 0;
+  const problems: { block: NornMessageBlock; text: string; isCheckError: boolean }[] = [];
+  for (const block of found) {
+    if (block.problem) {
+      problems.push({ block, text: block.problem, isCheckError: false });
+      continue;
+    }
+    const checked = checkNornProgram(block.source, checkOpts);
+    if ("refusal" in checked) {
+      problems.push({ block, text: checked.refusal, isCheckError: true });
+      continue;
+    }
+    const pinnedLibs = spaceLibs ? selectReferencedLibraries(block.source, spaceLibs) : undefined;
+    const programId = nornMessageProgramId(input.messageId, block.index);
+    const requestId = block.index === 0 ? baseRequestId : await boundedMessageCommandId("norn-start", programId);
+    const started = await repo.start({
+      requestId,
+      channelId: input.channelId,
+      programId,
+      sourceMessageId: input.messageId,
+      authorKind: input.senderKind,
+      authorityUserId: input.actorUserId,
+      authorId: input.senderKind === "agent" ? input.senderInstanceId ?? input.senderId : input.senderId,
+      source: block.source,
+      ledger: nornStartLedger,
+    }, nornStep(undefined, undefined, pinnedLibs && Object.keys(pinnedLibs).length ? { libraries: pinnedLibs } : undefined));
+    if (started) startedCount++;
+  }
+  // Their first requests wait in the ledger; the Channel's coordinator delivers them. A wake that fails loses
   // nothing: they stay due, and the coordinator's next pass for this conversation delivers them.
-  if (started) await wakeAgentLaunchCoordinator(env, input.channelId, ["norn"]).catch((error: unknown) => {
+  if (startedCount > 0) await wakeAgentLaunchCoordinator(env, input.channelId, ["norn"]).catch((error: unknown) => {
     console.warn("Norn program start could not wake its Channel", { channelId: input.channelId, messageId: input.messageId,
       error: error instanceof Error ? error.message : String(error) });
   });
-  return {};
+  return problems.length ? { refusal: formatStartProblems(found.length, startedCount, problems) } : {};
 }
 
 /** Ensures any newly opened branch conversations exist and wakes all affected coordinators. */

@@ -1,4 +1,4 @@
-import { NORN_ASK_MESSAGE_PREFIX } from "@xmatrix/protocol";
+import { MAX_MESSAGE_NORN_PROGRAMS, NORN_ASK_MESSAGE_PREFIX, nornMessageProgramId, parseNornMessageProgramId } from "@xmatrix/protocol";
 import type { QueryResultRow } from "pg";
 import type { AuthorityDatabase, DatabaseTransaction } from "./contracts.js";
 import type { DatabasePlacementContext } from "./context.js";
@@ -345,23 +345,29 @@ export class PostgresNornProgramRepository {
   }
 
   /**
-   * Starts the program a committed message carries, and runs its first pass.
-   * The message is the program's identity, so a repeat starts nothing.
+   * Starts a program a committed message carries, and runs its first pass.
+   * `(spaceId, programId)` is the program's identity, so a repeat starts
+   * nothing. When a message carries multiple `norn run` blocks, `sourceMessageId`
+   * names the committed message while `programId` identifies the block.
    */
-  async start<T>(input: Scope & { authorKind: "user" | "agent"; authorId: string; authorityUserId: string; source: string;
+  async start<T>(input: Scope & {
+    /** Committed Channel message carrying this program; defaults to `programId`. */
+    sourceMessageId?: string;
+    authorKind: "user" | "agent"; authorId: string; authorityUserId: string; source: string;
     /** The Page block the program lives in, when it does. */
     page?: { pageId: string; name: string };
     ledger: (nowMs: number) => unknown }, step: NornStep<T>): Promise<T | undefined> {
     return this.transaction(input.requestId, "start", async tx => {
-      const [created] = await tx.query<QueryResultRow>({ name: "norn_program_start_v2", text: `INSERT INTO data.norn_programs
+      const [created] = await tx.query<QueryResultRow>({ name: "norn_program_start_v3", text: `INSERT INTO data.norn_programs
           (space_id,channel_id,program_id,author_kind,author_id,authority_user_id,source,ledger_json,state,page_id,page_name)
-        SELECT message.space_id,message.channel_id,message.message_id,$4,$5,$6,$7,'{}'::jsonb,'running',$8,$9
-        FROM data.messages message WHERE message.space_id=$1 AND message.channel_id=$2 AND message.message_id=$3
+        SELECT message.space_id,message.channel_id,$3,$4,$5,$6,$7,'{}'::jsonb,'running',$8,$9
+        FROM data.messages message WHERE message.space_id=$1 AND message.channel_id=$2 AND message.message_id=$10
           AND message.deleted_at IS NULL AND message.recalled_at IS NULL
         ON CONFLICT (space_id,program_id) DO NOTHING
         RETURNING *,floor(extract(epoch from clock_timestamp())*1000)::text AS now_millis`,
         values: [this.placement.spaceId, input.channelId, input.programId, input.authorKind, input.authorId,
-          input.authorityUserId, input.source, input.page?.pageId ?? null, input.page?.name ?? null], maxRows: 1 });
+          input.authorityUserId, input.source, input.page?.pageId ?? null, input.page?.name ?? null,
+          input.sourceMessageId ?? input.programId], maxRows: 1 });
       if (!created) return undefined;
       return this.pass(tx, { ...created, ledger_json: input.ledger(Number(created.now_millis)) }, step);
     });
@@ -909,20 +915,35 @@ export async function readNornRequestsOfPerson(database: AuthorityDatabase, inpu
 }
 
 /**
- * A program by its message, as `userId` may see it: only if they can read its
- * conversation. Undefined otherwise, the same for "no such program".
+ * All programs started by a message (or a single addressed block when `programId`
+ * carries `#norn:<index>`), in block order, as `userId` may see them: only if
+ * they can read its conversation. Empty otherwise, the same for "no such program".
  */
-export async function readNornProgram(database: AuthorityDatabase, input: { requestId: string; spaceId: string; programId: string; userId: string }) {
-  return readInActiveSpace(database, { requestId: input.requestId, operation: "norn.program", spaceId: input.spaceId }, NornSpaceError,
-    async tx => {
-      const [row] = await tx.query<QueryResultRow>({ name: "norn_program_view_v1", text: `SELECT p.channel_id,p.page_name,p.source,p.state,p.ledger_json
-        FROM data.norn_programs p JOIN data.channels c ON c.space_id=p.space_id AND c.channel_id=p.channel_id
-        WHERE p.space_id=$1 AND p.program_id=$2 AND ${channelCapabilityPredicate({ capability: "message_content_read",
-          channelAlias: "c", principalKindSql: "'user'", principalIdSql: "$3" })} LIMIT 1`,
-        values: [input.spaceId, input.programId, input.userId], maxRows: 1 });
-      return row ? { channelId: String(row.channel_id), name: row.page_name === null ? null : String(row.page_name),
-        source: String(row.source), state: String(row.state), ledger: row.ledger_json as unknown } : undefined;
-    });
+export async function readMessageNornPrograms(database: AuthorityDatabase, input: { requestId: string; spaceId: string; programId: string; userId: string }) {
+  const parsed = parseNornMessageProgramId(input.programId);
+  const candidateIds = parsed.blockIndex > 0
+    ? [input.programId]
+    : Array.from({ length: MAX_MESSAGE_NORN_PROGRAMS }, (_, index) => nornMessageProgramId(parsed.messageId, index));
+  return readInActiveSpace(database, { requestId: input.requestId, operation: "norn.message-programs", spaceId: input.spaceId }, NornSpaceError,
+    async tx => (await tx.query<QueryResultRow>({ name: "norn_message_programs_view_v1", text: `SELECT p.program_id,p.channel_id,p.page_name,p.source,p.state,p.ledger_json
+      FROM data.norn_programs p JOIN data.channels c ON c.space_id=p.space_id AND c.channel_id=p.channel_id
+      WHERE p.space_id=$1 AND p.program_id=ANY($2::text[]) AND ${channelCapabilityPredicate({ capability: "message_content_read",
+        channelAlias: "c", principalKindSql: "'user'", principalIdSql: "$3" })}
+      LIMIT ${MAX_MESSAGE_NORN_PROGRAMS}`,
+      values: [input.spaceId, candidateIds, input.userId], maxRows: MAX_MESSAGE_NORN_PROGRAMS }))
+      .map(row => {
+        const programId = String(row.program_id);
+        return {
+          programId,
+          blockIndex: parseNornMessageProgramId(programId).blockIndex,
+          channelId: String(row.channel_id),
+          name: row.page_name === null ? null : String(row.page_name),
+          source: String(row.source),
+          state: String(row.state),
+          ledger: row.ledger_json as unknown,
+        };
+      })
+      .sort((a, b) => a.blockIndex - b.blockIndex));
 }
 
 /**

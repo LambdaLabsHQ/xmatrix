@@ -1,4 +1,4 @@
-import { APP_CONNECTOR_PROVIDER_MANIFESTS, isSupportedNornEdition, nornFactsBlock, nornLibBlock, nornRunBlock, parseHarnessCapabilityMentions, parseMarkdown, requestReferenceToken,
+import { APP_CONNECTOR_PROVIDER_MANIFESTS, isSupportedNornEdition, MAX_MESSAGE_NORN_PROGRAMS, nornFactsBlock, nornLibBlock, nornRunBlock, parseHarnessCapabilityMentions, parseMarkdown, requestReferenceToken,
   utf8ByteLength } from "@xmatrix/protocol";
 import { NORN_HANDED_ON_REASON, type NornProgramState, type NornProgramWrite, type NornStep } from "@xmatrix/db";
 import {
@@ -230,6 +230,14 @@ export function selectReferencedLibraries(
   return "refusal" in resolved ? {} : resolved.libraries;
 }
 
+function parseNornRunBlocks(body: string): NornBlock[] {
+  const root = parseMarkdown(body) as { children?: { type?: string; lang?: string | null; meta?: string | null; value?: string }[] };
+  return (root.children ?? []).flatMap(node => {
+    const block = node.type === "code" ? nornRunBlock([node.lang, node.meta].filter(Boolean).join(" ")) : null;
+    return block ? [{ ...block, source: node.value ?? "" }] : [];
+  });
+}
+
 /**
  * The programs a text carries: its top-level fenced blocks tagged `norn run`
  * (`nornRunBlock`), each under its name. A block tagged `norn` alone is only
@@ -238,11 +246,7 @@ export function selectReferencedLibraries(
  * program checks is `checkNornProgram`'s to say.
  */
 export function nornBlocks(body: string): NornBlock[] {
-  const root = parseMarkdown(body) as { children?: { type?: string; lang?: string | null; meta?: string | null; value?: string }[] };
-  const blocks = (root.children ?? []).flatMap(node => {
-    const block = node.type === "code" ? nornRunBlock([node.lang, node.meta].filter(Boolean).join(" ")) : null;
-    return block ? [{ ...block, source: node.value ?? "" }] : [];
-  });
+  const blocks = parseNornRunBlocks(body);
   // A name used twice names nothing: neither block runs until one is renamed.
   return blocks.map(block => block.problem || blocks.filter(other => other.name === block.name).length < 2 ? block
     : { ...block, problem: `Two blocks are named ${block.name}; rename one.` });
@@ -330,12 +334,21 @@ export function guardRunningNornBlocks(
   return violations;
 }
 
-/** The program a message starts: its one `norn run` block. */
-export function nornProgramIn(body: string): { source: string } | { refusal: string } | undefined {
-  const blocks = nornBlocks(body);
+/** A top-level `norn run` block in a Channel message, with its 0-based position among the message's `norn run` blocks. */
+export interface NornMessageBlock extends NornBlock { index: number }
+
+/**
+ * The programs a message starts: each top-level `norn run` (or `norn 1 run`)
+ * block in document order. Unlike a Page, blocks in a message are addressed by
+ * position, so multiple unnamed or same-named blocks each start independently.
+ */
+export function nornProgramsIn(body: string): NornMessageBlock[] | { refusal: string } | undefined {
+  const blocks = parseNornRunBlocks(body);
   if (!blocks.length) return undefined;
-  if (blocks.length > 1) return { refusal: "A message starts one program: it has more than one `norn run` block." };
-  return blocks[0]!.problem ? { refusal: `The program was not started: ${blocks[0]!.problem}` } : { source: blocks[0]!.source };
+  if (blocks.length > MAX_MESSAGE_NORN_PROGRAMS) {
+    return { refusal: `A message can start at most ${MAX_MESSAGE_NORN_PROGRAMS} programs: it has ${blocks.length} \`norn run\` blocks.` };
+  }
+  return blocks.map((block, index) => ({ ...block, index }));
 }
 
 /**

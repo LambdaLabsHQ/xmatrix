@@ -187,7 +187,7 @@ export default function GlassLab() {
               <RailButton active icon={MessagesSquare} label="Conversations" />
             </aside>
             <div className="app-details min-w-0 flex-1" style={woodStyle}>
-              <WoodPanel className="app-detail-plank p-5">
+              <WoodPanel className="p-5">
                 <h2 className="mb-4 text-base font-black">Agents</h2>
                 <AgentRows />
               </WoodPanel>

@@ -12,6 +12,7 @@ import { formatMessageDateTime, formatMessageTimestamp } from "./channel-history
 import { RichMessageContent } from "./workspace-shell-rich-message";
 import { DiffStatSummary, sumStepDiffStats, WorkStepDiffRow } from "./unified-diff-view";
 import { timelineItemActivity, timelineItemGitHubFact, timelineItemWorkflowRun } from "./conversation-activity-rows";
+import { summarizeWorkSteps, WORK_FOLD_SUMMARY_CLASS } from "./work-activity-summary";
 import type { GitHubSlipEntry, TimelineItem } from "./workspace-shell-message-model";
 import {
   channelActivityLine,
@@ -323,35 +324,60 @@ export const WORK_FOLD_HEAD = "app-work-fold-head inline-flex max-w-full select-
 export type WorkFoldStep = Readonly<{ tool: string; detail?: string; diff?: string; at: string }>;
 
 /**
- * The steps of a stretch of work, hanging from a rule beneath its pill: time,
- * monospace tool, detail, and collapsible unified diffs on file-edit steps.
+ * The steps of a stretch of work, hanging from a rule beneath its pill:
+ * grouped summary when multiple tools ran, time, monospace tool, detail, and
+ * collapsible unified diffs on file-edit steps.
  */
-export function WorkFoldSteps({ steps }: { steps: readonly WorkFoldStep[] }) {
+export function WorkFoldSteps({
+  steps,
+  activeStepIndex = -1,
+  liveTail,
+  liveClassName,
+}: {
+  steps: readonly WorkFoldStep[];
+  activeStepIndex?: number;
+  liveTail?: string;
+  liveClassName?: string;
+}) {
   const openDiffsByDefault = sumStepDiffStats(steps).diffCount <= 3;
+  const summary = steps.length >= 2 ? summarizeWorkSteps(steps) : "";
   return (
-    <ol className="ml-[7px] mt-1.5 flex flex-col gap-1 border-l-2 border-foreground/10 pl-3">
-      {steps.map((step, index) => (
-        <li key={`${index}:${step.at}`} className="flex min-w-0 items-baseline gap-2">
-          {step.diff ? (
-            <WorkStepDiffRow
-              tool={step.tool}
-              detail={step.detail}
-              diff={step.diff}
-              defaultOpen={openDiffsByDefault}
-              time={<Time value={step.at} className="text-[11px]" />}
-            />
-          ) : (
-            <>
-              <Time value={step.at} className="text-[11px]" />
-              <span className="min-w-0 truncate" title={step.detail ? `${step.tool} · ${step.detail}` : step.tool}>
-                <span className="app-work-fold-tool font-mono text-[11.5px] text-foreground/80">{step.tool}</span>
-                {step.detail && <> {step.detail}</>}
-              </span>
-            </>
-          )}
-        </li>
-      ))}
-    </ol>
+    <>
+      {summary && <p className={WORK_FOLD_SUMMARY_CLASS} data-work-summary={summary}>{summary}</p>}
+      <ol className="ml-[7px] mt-1.5 flex flex-col gap-1 border-l-2 border-foreground/10 pl-3">
+        {steps.map((step, index) => {
+          const active = index === activeStepIndex;
+          return (
+            <li key={`${index}:${step.at}`} className="flex min-w-0 items-baseline gap-2">
+              {step.diff ? (
+                <WorkStepDiffRow
+                  tool={step.tool}
+                  detail={step.detail}
+                  diff={step.diff}
+                  defaultOpen={openDiffsByDefault}
+                  time={<Time value={step.at} className="text-[11px]" />}
+                />
+              ) : (
+                <>
+                  <Time value={step.at} className="text-[11px]" />
+                  <span className="min-w-0 truncate" title={step.detail ? `${step.tool} · ${step.detail}` : step.tool}>
+                    <span className={cn("app-work-fold-tool font-mono text-[11.5px]", active && liveClassName ? liveClassName : "text-foreground/80")}>
+                      {step.tool}
+                    </span>
+                    {step.detail && <> {step.detail}</>}
+                  </span>
+                </>
+              )}
+            </li>
+          );
+        })}
+        {liveTail && (
+          <li className="flex min-w-0 items-baseline gap-2">
+            <span className={cn("text-[11.5px]", liveClassName)}>{liveTail}…</span>
+          </li>
+        )}
+      </ol>
+    </>
   );
 }
 
