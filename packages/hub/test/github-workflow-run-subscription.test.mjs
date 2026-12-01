@@ -63,6 +63,11 @@ test("a followed run says nothing until it completes, then its verdict once, and
   assert.equal((await dispatchProductGitHubWebhook(runEvent("completed"), h.dependencies)).delivered, 1);
   assert.equal(h.appended[0].body,
     "Workflow run [Release cli #88](https://github.com/acme/app/actions/runs/901) in acme/app failed.");
+  assert.deepEqual(h.appended[0].residual, { appMetadata: { xmatrixGitHubWorkflowRun: {
+    kind: "completed", repository: "acme/app",
+    run: { name: "Release cli", number: 88, url: "https://github.com/acme/app/actions/runs/901" },
+    verdict: "failed",
+  } } });
   assert.equal(h.appended[0].appAuthorId, "github");
   assert.equal(h.woken[0].sourceMessageId, h.appended[0].messageId, "the verdict wakes the waiting Agent");
   assert.deepEqual(h.commands.map(({ kind, input }) => [kind, input.relationId, input.principal.id]),
@@ -94,6 +99,11 @@ test("a cancelled run that a later run replaced hands its followers to that run"
   assert.equal(h.appended[0].body, "Workflow run [Release cli #88](https://github.com/acme/app/actions/runs/901) in acme/app " +
     "was cancelled; [Production Release train from 6507b9f #90](https://github.com/acme/app/actions/runs/905) took its place, " +
     "and this conversation follows it now.");
+  assert.deepEqual(h.appended[0].residual, { appMetadata: { xmatrixGitHubWorkflowRun: {
+    kind: "handed_off", repository: "acme/app",
+    run: { name: "Release cli", number: 88, url: "https://github.com/acme/app/actions/runs/901" },
+    replacedBy: { name: "Production Release train from 6507b9f", number: 90, url: "https://github.com/acme/app/actions/runs/905" },
+  } } });
   assert.deepEqual(h.commands.map(({ kind, input }) => [kind, input.sourceRef ?? input.relationId]),
     [["put-relation", "github:run:acme/app#905"], ["remove-relation", "run-relation"]],
     "the conversation follows the new run before it stops following the old one");
@@ -105,6 +115,12 @@ test("a cancelled run that a later run replaced hands its followers to that run"
     runNumber: 90, url: "https://github.com/acme/app/actions/runs/905" });
   await dispatchProductGitHubWebhook(runEvent("completed", { conclusion: "cancelled" }), done.dependencies);
   assert.match(done.appended[0].body, /took its place and passed\.$/u);
+  assert.deepEqual(done.appended[0].residual, { appMetadata: { xmatrixGitHubWorkflowRun: {
+    kind: "replaced_and_completed", repository: "acme/app",
+    run: { name: "Release cli", number: 88, url: "https://github.com/acme/app/actions/runs/901" },
+    replacedBy: { name: "Release cli", number: 90, url: "https://github.com/acme/app/actions/runs/905" },
+    verdict: "passed",
+  } } });
   assert.deepEqual(done.commands.map(({ kind }) => kind), ["remove-relation"]);
 
   // No replacement, or none readable: the run says it was cancelled, as before.

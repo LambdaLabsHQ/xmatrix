@@ -1,3 +1,7 @@
+import {
+  formatGitHubWorkflowRunFact, normalizeGitHubWorkflowRunName,
+  type GitHubWorkflowRunFact, type GitHubWorkflowRunRef,
+} from "@xmatrix/protocol";
 import { appCommand, findAppConnection } from "./apps";
 import { githubConnectionInstallationFor, listGitHubWorkflowRuns, readGitHubWorkflowRun, type GitHubWorkflowRunListed } from "./app-connectors";
 import { record, text, type GitHubRepositoryFeature } from "./github-subscription-domain";
@@ -49,13 +53,6 @@ export function githubWebhookWorkflowRunAttempt(payload: Record<string, unknown>
   return Number.isSafeInteger(attempt) && attempt > 0 ? attempt : 1;
 }
 
-/** How a message names a run: its title, with a commit in it cut to seven characters, its number and its link. */
-function runLabel(run: { name: string; number: string; url: string }): string {
-  // A run name often carries its commit (`Release train from 5a840e2bf4…`): seven characters name it, as GitHub does.
-  const name = (run.name || "Workflow run").replace(/\b([0-9a-f]{7})[0-9a-f]{33}\b/gu, "$1");
-  return `[${name}${run.number ? ` #${run.number}` : ""}](${run.url})`;
-}
-
 const verdictWord = (conclusion: string) =>
   conclusion === "success" ? "passed" : conclusion === "failure" ? "failed" : conclusion || "completed";
 
@@ -68,15 +65,19 @@ export function githubWorkflowRunEventMessage(input: {
   event: string;
   payload: Record<string, unknown>;
   repository: { owner: string; repo: string; url: string };
-}): { body: string; completed: true; cancelled: boolean; label: string } | undefined {
+}): { body: string; fact: GitHubWorkflowRunFact; completed: true; cancelled: boolean; run: GitHubWorkflowRunRef } | undefined {
   if (input.event !== "workflow_run" || input.payload.action !== "completed") return undefined;
   const run = record(input.payload.workflow_run);
   const conclusion = text(run.conclusion) || "completed";
-  const label = runLabel({ name: text(run.display_title) || text(run.name), number: text(run.run_number),
-    url: text(run.html_url) || `${input.repository.url}/actions/runs/${text(run.id)}` });
-  const ref = `${input.repository.owner}/${input.repository.repo}`;
-  return { body: `Workflow run ${label} in ${ref} ${verdictWord(conclusion)}.`, completed: true,
-    cancelled: conclusion === "cancelled", label };
+  const number = Number(run.run_number);
+  const runRef: GitHubWorkflowRunRef = {
+    name: normalizeGitHubWorkflowRunName(text(run.display_title) || text(run.name)),
+    ...(Number.isSafeInteger(number) && number > 0 ? { number } : {}),
+    url: text(run.html_url) || `${input.repository.url}/actions/runs/${text(run.id)}`,
+  };
+  const repository = `${input.repository.owner}/${input.repository.repo}`;
+  const fact: GitHubWorkflowRunFact = { kind: "completed", repository, run: runRef, verdict: verdictWord(conclusion) };
+  return { body: formatGitHubWorkflowRunFact(fact), fact, completed: true, cancelled: conclusion === "cancelled", run: runRef };
 }
 
 /**
@@ -106,13 +107,18 @@ export async function readGitHubWorkflowRunSuccessor(env: Env, input: { spaceId:
 }
 
 /** What a followed run that was cancelled says when another run took its place, and how that one stands. */
-export function githubWorkflowRunHandoffMessage(input: { label: string; repository: string;
-  successor: GitHubWorkflowRunListed }): string {
-  const next = runLabel({ name: input.successor.name, number: input.successor.runNumber ? String(input.successor.runNumber) : "",
-    url: input.successor.url });
-  return input.successor.status === "completed"
-    ? `Workflow run ${input.label} in ${input.repository} was cancelled; ${next} took its place and ${verdictWord(input.successor.conclusion)}.`
-    : `Workflow run ${input.label} in ${input.repository} was cancelled; ${next} took its place, and this conversation follows it now.`;
+export function githubWorkflowRunHandoffMessage(input: { run: GitHubWorkflowRunRef; repository: string;
+  successor: GitHubWorkflowRunListed }): { body: string; fact: GitHubWorkflowRunFact } {
+  const replacedBy: GitHubWorkflowRunRef = {
+    name: normalizeGitHubWorkflowRunName(input.successor.name),
+    ...(input.successor.runNumber > 0 ? { number: input.successor.runNumber } : {}),
+    url: input.successor.url || `https://github.com/${input.repository}/actions/runs/${input.successor.id}`,
+  };
+  const fact: GitHubWorkflowRunFact = input.successor.status === "completed"
+    ? { kind: "replaced_and_completed", repository: input.repository, run: input.run, replacedBy,
+      verdict: verdictWord(input.successor.conclusion) }
+    : { kind: "handed_off", repository: input.repository, run: input.run, replacedBy };
+  return { body: formatGitHubWorkflowRunFact(fact), fact };
 }
 
 export interface WorkflowRunSubscriptionDependencies {

@@ -1,4 +1,4 @@
-import { GITHUB_PULL_REQUEST_FACT_METADATA_KEY, plainRecord } from "@xmatrix/protocol";
+import { GITHUB_PULL_REQUEST_FACT_METADATA_KEY, GITHUB_WORKFLOW_RUN_FACT_METADATA_KEY, plainRecord } from "@xmatrix/protocol";
 import { githubCommitCheckVerdict, githubRepositoryDelegated, type GitHubCommitCheckVerdict } from "./app-connectors";
 import { ServiceUnavailable } from "./error-contract";
 import { resolveGitHubSubscriptionRoutes } from "./github-subscription-route-directory";
@@ -175,6 +175,7 @@ export async function dispatchProductGitHubWebhook(input: {
           if (!await githubContentAllowedInChannel(exposure, { repositoryPublic, channelId: route.channelId,
             userId: route.authorityRootUserId })) return 0;
           let body = said.body;
+          let fact = said.fact;
           if (said.cancelled) {
             const successor = await successorOf(input.env, { spaceId: route.spaceId, actorUserId: route.authorityRootUserId,
               owner: repository.owner, repo: repository.repo, payload: input.payload }).catch((error: unknown) => {
@@ -182,7 +183,9 @@ export async function dispatchProductGitHubWebhook(input: {
               return undefined;
             });
             if (successor) {
-              body = githubWorkflowRunHandoffMessage({ label: said.label, repository: repositoryName, successor });
+              const handoff = githubWorkflowRunHandoffMessage({ run: said.run, repository: repositoryName, successor });
+              body = handoff.body;
+              fact = handoff.fact;
               if (successor.status !== "completed") {
                 await command(input.env, "put-relation", {
                   commandId: `product:github-workflow-run:successor:${successor.id}:${route.channelId}`.slice(0, 200),
@@ -200,6 +203,7 @@ export async function dispatchProductGitHubWebhook(input: {
           const response = await append(input.env, route.channelId, {
             commandId: `product:github-webhook:run:${key}`.slice(0, 200),
             messageId, channelId: route.channelId, body, principal, appAuthorId: "github",
+            residual: { appMetadata: { [GITHUB_WORKFLOW_RUN_FACT_METADATA_KEY]: fact } },
           });
           if (!response.ok) return 0;
           await wake(input.env, { commandId: `resting-wake:${messageId}`.slice(0, 200), channelId: route.channelId,

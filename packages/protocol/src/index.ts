@@ -84,6 +84,11 @@ export {
 } from "./github-pull-request-fact.js";
 export type { GitHubPullRequestFact, GitHubPullRequestFactCheck } from "./github-pull-request-fact.js";
 export {
+  formatGitHubWorkflowRunFact, GITHUB_WORKFLOW_RUN_FACT_METADATA_KEY, githubWorkflowRunFactOf,
+  normalizeGitHubWorkflowRunName, parseLegacyGitHubWorkflowRunBody,
+} from "./github-workflow-run-fact.js";
+export type { GitHubWorkflowRunFact, GitHubWorkflowRunRef } from "./github-workflow-run-fact.js";
+export {
   channelSummarySource,
 } from "./channel-summary.js";
 export type {
