@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 
-import { channelAboutAnswer, channelAboutInput, channelAboutRequest } from "../src/channel-about.ts";
+import { channelAboutAnswer, channelAboutBehind, channelAboutInput, channelAboutRequest } from "../src/channel-about.ts";
 import { spaceLanguage } from "../src/space-language.ts";
 
 const message = (sequence, body, extra = {}) => ({ sequence, body, sentAt: `2026-10-15T10:0${sequence % 10}:00.000Z`,
@@ -75,4 +75,15 @@ test("a reading drops NUL and unpaired surrogates so PostgreSQL jsonb accepts th
   assert.ok(reading);
   assert.doesNotMatch(JSON.stringify(reading.text), /\\u0000|\\u[dD][89a-fA-F][0-9a-fA-F]{2}/u);
   assert.match(reading.text, /outputwith\uFFFDand 🚀/u);
+});
+
+test("channelAboutBehind flags unnamed channels without a summary and channels five messages past their last About", () => {
+  assert.equal(channelAboutBehind({ autoName: true }, 1), false, "message #1 uses the regular trigger");
+  assert.equal(channelAboutBehind({ autoName: true }, 2), true, "unnamed channel still missing its first About catches up");
+  assert.equal(channelAboutBehind({}, 2), false, "a named channel waits until five messages");
+  assert.equal(channelAboutBehind({ autoName: true, summary: "Ok", summarySource: { throughSequence: 1 } }, 4), false);
+  assert.equal(channelAboutBehind({ summary: "Ok", summarySource: { throughSequence: 5 } }, 9), false);
+  assert.equal(channelAboutBehind({ summary: "Ok", summarySource: { throughSequence: 5 } }, 10), true);
+  assert.equal(channelAboutBehind({ summary: "Ok", summarySource: { throughSequence: 5 } }, 11), true,
+    "a message after a skipped multiple of five catches up");
 });

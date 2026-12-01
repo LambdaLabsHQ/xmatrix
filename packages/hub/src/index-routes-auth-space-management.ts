@@ -74,6 +74,7 @@ const ABOUT_NOT_STARTED: Record<Extract<ChannelAboutStart, { started: false }>["
   named: "This conversation already has a name",
   empty: "This conversation has nothing to summarize yet",
   no_machine: "No Agent's Machine in this Space can write the About now",
+  in_flight: "The About of this conversation is already being written",
 };
 
 

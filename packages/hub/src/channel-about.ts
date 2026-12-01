@@ -1,8 +1,9 @@
-import { ControlError } from "@xmatrix/db";
+import { ControlError, PostgresMachineControlRepository } from "@xmatrix/db";
 import { spaceLanguage, type SpaceLanguage } from "./space-language";
 import { automaticConversationName, postgresJsonText, splitDiscussionHead, utf8ByteLength, withoutDiscussionHeads, type TextTaskResult } from "@xmatrix/protocol";
 import { mangledChannelAboutText } from "./channel-about-text";
 import { channelMessageHistory } from "./channel-messages";
+import { machineDatabase } from "./machines";
 import { channelSpaceId, configureChannel, getChannel, getSpace, type SpacesDependencies } from "./spaces";
 import { issueTextTask, textTaskMachines, textTaskTargetKey } from "./text-task-machines";
 import type { Env } from "./types";
@@ -117,7 +118,24 @@ export function channelAboutAnswer(text: string, named: boolean): { summary: str
 }
 
 export type ChannelAboutStart = { started: true; requestId: string }
-  | { started: false; reason: "named" | "empty" | "no_machine" };
+  | { started: false; reason: "named" | "empty" | "no_machine" | "in_flight" };
+
+/**
+ * Whether a conversation's About missed an earlier trigger and is now behind
+ * `sequence`: either it is still auto-named with no summary yet (e.g. `#1`
+ * failed), or at least five messages arrived since its last recorded About
+ * reading (e.g. when app/GitHub messages landed on multiples of 5).
+ */
+export function channelAboutBehind(metadata: Record<string, unknown> | undefined, sequence: number): boolean {
+  if (!Number.isInteger(sequence) || sequence < 2) return false;
+  const summary = typeof metadata?.summary === "string" ? metadata.summary.trim() : "";
+  const source = metadata?.summarySource && typeof metadata.summarySource === "object"
+    ? metadata.summarySource as Record<string, unknown> : undefined;
+  const through = Number(source?.throughSequence ?? 0);
+  const lastThrough = Number.isSafeInteger(through) && through > 0 ? through : 0;
+  if (metadata?.autoName === true && !summary && lastThrough === 0) return true;
+  return sequence - lastThrough >= 5;
+}
 
 function unreadable(error: unknown): boolean {
   return error instanceof ControlError && error.code === "channel_not_found";
@@ -151,7 +169,8 @@ export async function nameDiscussionByFirstMessage(env: Env, input: {
  * With no such Machine nothing starts, and the About stays as it is until the next reading.
  */
 export async function startChannelAbout(env: Env, input: {
-  channelId: string; spaceId?: string; unnamedOnly?: boolean; retry?: boolean; exclude?: ReadonlySet<string>;
+  channelId: string; spaceId?: string; unnamedOnly?: boolean; retry?: boolean;
+  exclude?: ReadonlySet<string>; dedupeInFlight?: boolean;
 }): Promise<ChannelAboutStart> {
   const spaceId = input.spaceId ?? await channelSpaceId(env, input.channelId);
   for await (const machine of textTaskMachines(env, spaceId, "channel-about",
@@ -172,6 +191,12 @@ export async function startChannelAbout(env: Env, input: {
     const metadata = (channel.metadata ?? {}) as Record<string, unknown>;
     const named = metadata.autoName === true;
     if (input.unnamedOnly && !named) return { started: false, reason: "named" };
+    if (input.dedupeInFlight && await new PostgresMachineControlRepository(machineDatabase(env)).hasInFlightTextTask({
+      requestId: crypto.randomUUID(), ownerUserId: machine.ownerUserId, machineId: machine.machineId,
+      commandIdPrefix: `channel-about:${input.channelId}:`,
+    })) {
+      return { started: false, reason: "in_flight" };
+    }
     const reading = channelAboutInput({ name: String(channel.name ?? ""),
       ...(typeof metadata.summary === "string" ? { summary: metadata.summary } : {}) }, messages);
     if (!reading) return { started: false, reason: "empty" };
@@ -183,6 +208,35 @@ export async function startChannelAbout(env: Env, input: {
     return { started: true, requestId };
   }
   return { started: false, reason: "no_machine" };
+}
+
+/**
+ * Catch-up trigger for normal messages not landing on `#1` or a multiple of 5:
+ * checks the channel's current About metadata and starts a deduplicated About
+ * task only when the channel is still unnamed without a summary or is at least
+ * five messages behind its last About reading.
+ */
+export async function startChannelAboutIfBehind(env: Env, input: {
+  channelId: string; actorUserId: string; sequence: number;
+}): Promise<ChannelAboutStart | { started: false; reason: "current" }> {
+  if (!Number.isInteger(input.sequence) || input.sequence < 2) return { started: false, reason: "current" };
+  let channel: Record<string, unknown>;
+  try {
+    channel = (await getChannel(env, { channelId: input.channelId,
+      principal: { kind: "user", id: input.actorUserId }, purpose: "channel-about-check" })).channel as Record<string, unknown>;
+  } catch (error) {
+    if (unreadable(error)) return { started: false, reason: "empty" };
+    throw error;
+  }
+  const metadata = (channel.metadata ?? {}) as Record<string, unknown>;
+  if (!channelAboutBehind(metadata, input.sequence)) return { started: false, reason: "current" };
+  const spaceId = typeof channel.spaceId === "string" ? channel.spaceId : undefined;
+  return startChannelAbout(env, {
+    channelId: input.channelId,
+    ...(spaceId ? { spaceId } : {}),
+    unnamedOnly: input.sequence < 5,
+    dedupeInFlight: true,
+  });
 }
 
 /**
