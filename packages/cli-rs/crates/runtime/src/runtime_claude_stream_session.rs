@@ -644,6 +644,9 @@ impl SessionPresentation {
 
 pub(crate) struct ClaudeStreamSession {
     pub(crate) runtime_state: crate::AgentRuntimeStateTracker,
+    /// The live process's parameter catalog is already known (a standby
+    /// slot read it), so startup discovery need not ask for it.
+    parameters_known: bool,
     cmd: String,
     cmd_args: Vec<String>,
     cwd: Option<String>,
@@ -691,6 +694,9 @@ pub(crate) struct ClaudeStreamProcess {
     pub(crate) stdin: Arc<AsyncMutex<ChildStdin>>,
     pub(crate) reader: tokio::task::JoinHandle<()>,
     pub(crate) watchdog: tokio::task::JoinHandle<()>,
+    /// The `initialize` response a standby slot read before this Run took
+    /// the process: its parameter catalog, already known.
+    pub(crate) initialized: Option<Value>,
 }
 
 impl ClaudeStreamSession {
@@ -822,6 +828,7 @@ impl ClaudeStreamSession {
             stdin: None,
             interrupt_stdin: Arc::new(Mutex::new(None)),
             reader_handle: None,
+            parameters_known: false,
             watchdog_handle: None,
             watchdog_timings: ClaudeWatchdogTimings::default(),
             active: Arc::new(AsyncMutex::new(None)),
@@ -967,7 +974,21 @@ impl ClaudeStreamSession {
             .lock()
             .unwrap_or_else(|p| p.into_inner())
             .clone();
-        if selected.is_empty() {
+        // A standby slot already asked this process for its catalog.
+        let initialized = proc.initialized.is_some_and(|frame| {
+            let id = frame
+                .pointer("/response/request_id")
+                .and_then(Value::as_str)
+                .map(str::to_string);
+            *self
+                .controls
+                .parameter_request
+                .lock()
+                .unwrap_or_else(|p| p.into_inner()) = id;
+            self.controls.observe_initialize(&frame)
+        });
+        self.parameters_known = initialized;
+        if selected.is_empty() && !initialized {
             // Discovery runs alongside a normal first turn. Only a parameter
             // request waits for discovery before it may submit work.
             let request =
@@ -977,7 +998,7 @@ impl ClaudeStreamSession {
                 &request,
             )
             .await;
-        } else {
+        } else if !selected.is_empty() {
             let restore: Result<(), String> = async {
                 self.refresh_parameters().await?;
                 for (id, value) in &selected {
@@ -1181,6 +1202,9 @@ impl ClaudeStreamSession {
 
     pub(crate) async fn discover_parameters(&mut self) -> Result<(), String> {
         self.ensure_alive().await.map_err(|e| e.to_string())?;
+        if std::mem::take(&mut self.parameters_known) {
+            return Ok(());
+        }
         self.refresh_parameters().await
     }
 

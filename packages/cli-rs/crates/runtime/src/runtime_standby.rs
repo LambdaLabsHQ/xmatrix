@@ -113,7 +113,8 @@ async fn serve_standby_slot(cmd: &str, cmd_args: &[String]) -> error::Result<boo
             model: None,
             effort: None,
         };
-        let child = crate::runtime_claude_stream_io::spawn_claude_stream_child(&launch)?;
+        let mut child = crate::runtime_claude_stream_io::spawn_claude_stream_child(&launch)?;
+        child.initialize_ahead().await;
         *STANDBY_CLAUDE_STREAM
             .lock()
             .unwrap_or_else(|poison| poison.into_inner()) = Some(child);
