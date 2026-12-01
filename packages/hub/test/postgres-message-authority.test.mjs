@@ -9,6 +9,7 @@ import {
   postgresMessageAcknowledge,
   postgresMessageErrorResponse,
   postgresMessageHistory,
+  postgresMessageUpdateWorkActivity,
   postgresProductMessage,
 } from "../src/postgres-message-authority.ts";
 import {
@@ -17,7 +18,7 @@ import {
 import {
   POSTGRES_MESSAGE_CONNECT_TIMEOUT_MS,
 } from "../src/postgres-message-database-policy.ts";
-import { recordingDatabase } from "./support/postgres-database.mjs";
+import { activePlacementRow, recordingDatabase, sessionAuthorityDatabase } from "./support/postgres-database.mjs";
 
 test("PostgreSQL Message checkout wait is bounded below the UI cancellation budget", async () => {
   assert.equal(POSTGRES_MESSAGE_CONNECT_TIMEOUT_MS, 8_000);
@@ -669,4 +670,93 @@ test("an imported message keeps its Slack author and time, and mentions nobody",
     .every((query) => !JSON.stringify(query.values ?? []).includes("@codex")));
   await assert.rejects(append({ appAuthorId: "github" }), error => error.code === "invalid_command");
   await assert.rejects(append({ principal: { kind: "agent", id: "agent-1" } }), error => error.code === "invalid_command");
+});
+
+test("postgresMessageUpdateWorkActivity updates in-progress work monotonically and returns null when absent", async () => {
+  const { prepareRelayV2MessageRecord, RELAY_V2_MESSAGE_PAYLOAD_SCHEMA_VERSION } = await import(
+    "../src/relay-v2-message-record.ts"
+  );
+  const { base64UrlEncodeBytes } = await import("../src/relay-v2-primitives.ts");
+  const { CHANNEL_ACTIVITY_MESSAGE_KIND, CHANNEL_ACTIVITY_PROVENANCE } = await import("@xmatrix/protocol");
+
+  const encodeActivity = async (activity, entityVersion = 1) => {
+    const prepared = await prepareRelayV2MessageRecord({
+      messageId: "work-1", channelId: "channel-1", timelineSequence: 4,
+      senderKind: "agent", senderId: "agent-1", messageKind: CHANNEL_ACTIVITY_MESSAGE_KIND,
+      payloadSchemaVersion: RELAY_V2_MESSAGE_PAYLOAD_SCHEMA_VERSION, entityVersion,
+      sentAt: "2026-12-01T18:00:00.000Z", body: "Worked for 2s · 1 action",
+      senderSnapshot: { identityId: "agent-1", kind: "agent", label: "antigravity", userId: "owner" },
+      residual: { appMetadata: { xmatrixProvenance: CHANNEL_ACTIVITY_PROVENANCE, xmatrixActivity: activity } },
+    });
+    return {
+      message_id: "work-1", channel_id: "channel-1", timeline_sequence: 4, entity_version: entityVersion,
+      author_kind: "agent", author_id: "agent-1", message_kind: CHANNEL_ACTIVITY_MESSAGE_KIND,
+      content_hash: prepared.bodyHash, payload_kind: "inline", payload_ref: "inline:1",
+      reactions_json: [], annotations_json: [], attachments_json: [],
+      sent_at: "2026-12-01T18:00:00.000Z", edited_at: null, recalled_at: null, deleted_at: null,
+      updated_at: "2026-12-01T18:00:00.000Z", search_rank_sequence: 4,
+      codec_id: prepared.codecId, payload_schema_version: prepared.payloadSchemaVersion,
+      field_presence_base64: base64UrlEncodeBytes(prepared.fieldPresenceBytes),
+      payload_bundle_base64: base64UrlEncodeBytes(prepared.payloadBundleBytes),
+      body_hash: prepared.bodyHash, sender_snapshot_digest: prepared.senderSnapshotDigest,
+      record_digest: prepared.recordDigest, record_encoded_bytes: prepared.recordEncodedBytes,
+    };
+  };
+
+  let storedRow = null;
+  let updates = 0;
+  const database = sessionAuthorityDatabase((query) => {
+    if (query.name === "channel_space_directory_resolve_v2") {
+      return [{ channel_id: "channel-1", space_id: "space-1", shard_id: "shard-0", placement_epoch: 1, entity_version: 1 }];
+    }
+    if (query.name === "space_placement_resolve_v1") return [activePlacementRow()];
+    if (query.name?.startsWith("channel_capability_message_")) {
+      return [{ channel_id: "channel-1", space_id: "space-1", mode: "open", metadata_json: {} }];
+    }
+    if (query.name === "message_mutation_candidate_read_v1" || query.name === "message_mutation_candidate_lock_v1") {
+      return storedRow ? [storedRow] : [];
+    }
+    if (query.name === "message_edit_update_v1") {
+      updates += 1;
+      storedRow = {
+        ...storedRow,
+        entity_version: query.values[3],
+        edited_at: query.values[5],
+        payload_bundle_base64: query.values[9],
+      };
+      return [{ message_id: "work-1" }];
+    }
+    return [];
+  });
+
+  const step1 = { tool: "Read", detail: "a.ts", at: "2026-12-01T18:00:01Z" };
+  const step2 = { tool: "Edit", detail: "a.ts", diff: "-old\n+new", at: "2026-12-01T18:00:04Z" };
+  const deps = { database, spaceId: "space-1", placement: { spaceId: "space-1", shardId: "shard-0", placementEpoch: 1 } };
+  const call = (commandId, activity) => postgresMessageUpdateWorkActivity({ RELAY_POSTGRES_SHARD_ID: "shard-0" }, {
+    commandId, channelId: "channel-1", messageId: "work-1",
+    principal: { kind: "agent", id: "agent-1" }, activity,
+  }, deps);
+
+  // Absent message returns null so the caller appends it.
+  assert.equal(await call("c-0", { kind: "work", startedAt: "2026-12-01T18:00:00Z", endedAt: "2026-12-01T18:00:02Z", inProgress: true, steps: [step1] }), null);
+
+  // Existing in-progress row updates in place with step2 + diff, and identical replay is a no-op.
+  storedRow = await encodeActivity({ kind: "work", startedAt: "2026-12-01T18:00:00Z", endedAt: "2026-12-01T18:00:02Z", inProgress: true, steps: [step1] }, 1);
+  const cp2 = await call("c-1", { kind: "work", startedAt: "2026-12-01T18:00:00Z", endedAt: "2026-12-01T18:00:05Z", inProgress: true, steps: [step1, step2] });
+  assert.equal(updates, 1);
+  assert.equal(cp2.editedMessage.metadata.xmatrixActivity.steps[1].diff, "-old\n+new");
+
+  // Shorter stale checkpoint is ignored without writing.
+  const stale = await call("c-2", { kind: "work", startedAt: "2026-12-01T18:00:00Z", endedAt: "2026-12-01T18:00:03Z", inProgress: true, steps: [step1] });
+  assert.equal(stale.unchanged, true);
+  assert.equal(updates, 1);
+
+  // Finalizing removes inProgress; a late inProgress replay afterwards is ignored.
+  const done = await call("c-3", { kind: "work", startedAt: "2026-12-01T18:00:00Z", endedAt: "2026-12-01T18:00:09Z", steps: [step1, step2] });
+  assert.equal(updates, 2);
+  assert.equal(done.editedMessage.metadata.xmatrixActivity.inProgress, undefined);
+
+  const afterDone = await call("c-4", { kind: "work", startedAt: "2026-12-01T18:00:00Z", endedAt: "2026-12-01T18:00:05Z", inProgress: true, steps: [step1, step2] });
+  assert.equal(afterDone.unchanged, true);
+  assert.equal(updates, 2);
 });

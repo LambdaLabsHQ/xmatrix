@@ -104,11 +104,25 @@ test("a work activity report validates timestamps and bounded single-line steps"
   assert.equal(channelActivityLine(withDiff), "Worked for 12s · 3 actions · 2 files");
   assert.equal(withDiff.steps[0].diff, "@@ -1 +1 @@\n-old\n+\tnew");
 
+  const inProgress = normalizeChannelActivity({
+    kind: "work",
+    startedAt: "2026-12-01T18:00:00Z",
+    endedAt: "2026-12-01T18:00:07Z",
+    inProgress: true,
+    steps: [
+      { tool: "Edit", detail: "apps/web/src/a.tsx", diff: "-old\n+new", at: "2026-12-01T18:00:03Z" },
+    ],
+  });
+  assert.equal(inProgress.inProgress, true);
+  assert.equal(channelActivityLine(inProgress), "Worked for 7s · 1 action · 1 file");
+
   const overBudgetCount = Math.floor(WORK_ACTIVITY_MAX_TOTAL_DIFF_CHARS / WORK_STEP_DIFF_MAX_CHARS) + 1;
   assertRefused([
     { kind: "work", startedAt: "2026-12-01T18:00:38Z", endedAt: "2026-12-01T18:00:00Z", steps: [] },
     { kind: "work", startedAt: "not-a-time", endedAt: "2026-12-01T18:00:00Z", steps: [] },
     { kind: "work", startedAt: "2026-12-01T18:00:00Z", endedAt: "2026-12-01T18:00:01Z", steps: [], extra: 1 },
+    { kind: "work", startedAt: "2026-12-01T18:00:00Z", endedAt: "2026-12-01T18:00:01Z", steps: [], inProgress: false },
+    { kind: "work", startedAt: "2026-12-01T18:00:00Z", endedAt: "2026-12-01T18:00:01Z", steps: [], inProgress: "yes" },
     { kind: "work", startedAt: "2026-12-01T18:00:00Z", endedAt: "2026-12-01T18:00:01Z",
       steps: [{ tool: "Read", detail: "line1\nline2", at: "2026-12-01T18:00:00Z" }] },
     { kind: "work", startedAt: "2026-12-01T18:00:00Z", endedAt: "2026-12-01T18:00:01Z",

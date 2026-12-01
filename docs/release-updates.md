@@ -1,5 +1,15 @@
 # Release Updates
 
+## Unreleased: in-progress work traces and file diffs persist across refreshes and interruptions
+
+An Agent's in-progress work pill (`LiveWorkFold`) previously held its elapsed timer, tool steps, and file modification diffs only in memory until the work stretch finished (`finish_work_span`), so refreshing the page mid-turn—or an Agent crash/stop before a streamed reply—wiped out or reset the recorded traces.
+
+- Protocol & Hub: `ChannelActivity` `kind: "work"` adds an optional `inProgress: true` flag gated by Hub capability `channel_activity_work_progress`. `channel_activity` work reports with a pre-allocated `workMessageId` now upsert in place: the first checkpoint appends the activity entry and subsequent checkpoints/finalization update that same entry via `postgresMessageUpdateWorkActivity` (monotonic guard preventing stale replays from regressing steps or overwriting a finalized entry, broadcasting `channel_message_updated` only to human viewers with zero unread/notification/Agent-wake side effects).
+- Runtime (CLI): `runtime_live_output` flushes coalesced in-progress checkpoints (~800ms after the first step, then at most every 2s when steps or file diffs change, regardless of whether anyone is watching live) and immediately commits the finalized entry without `inProgress` when the stretch ends. `unanswered_reports` deduplicates queued `work` reports by `workMessageId` so reconnects replay only the latest snapshot.
+- Web: `human-relay` keeps the live work stretch active across `inProgress: true` checkpoints and commits it when the finalized update arrives. `LiveWorkFold` renders persisted `inProgress: true` work rows while the Instance is busy/waiting—seeding elapsed time, steps, and file diffs immediately on page load and deduplicating subsequent live frames via longest suffix-prefix overlap—and automatically settles them into `WorkActivityFold` when the stretch finishes or the Instance stops.
+
+Protocol, Hub, CLI, and Web. Recovery is a CI-validated beta reverting this change.
+
 ## Unreleased: live work stays visible across interim replies, DO hibernation, and catalog changes with lower Hub overhead
 
 Live output previously disappeared mid-turn after an interim marked reply committed, after Durable Object hibernation cleared in-memory watches, or after any Space catalog change invalidated watches without immediate re-subscription; meanwhile every `live_output` frame unconditionally re-serialized the socket's hibernation attachment.
