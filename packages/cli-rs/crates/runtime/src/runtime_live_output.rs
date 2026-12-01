@@ -993,11 +993,15 @@ async fn drive(
     }
 }
 
-/// Whether the harness's text in `channel_id` goes to a page: a marker in it
-/// is then the page's business, and no reply.
+/// Whether the harness's text in `channel_id` is answering a Page co-write turn:
+/// all of its output goes to that Page rather than the Channel, so markers in it
+/// are the Page's business and not Channel replies.
+///
+/// Do not gate on `runtime_page_output::enabled(channel_id)`: the Hub advertises
+/// `page_assistant_output_v1` for every Channel so it can scan ordinary turns for
+/// inline `⟦write page:...⟧` blocks, and gating on it swallows every `⟦say⟧` reply.
 fn writes_a_page(channel_id: &str) -> bool {
     crate::runtime_page_co_write::answering(channel_id)
-        || crate::runtime_page_output::enabled(channel_id)
 }
 
 /// The harness wrote `delta` in its turn for `channel_id`.
@@ -1908,5 +1912,221 @@ mod tests {
         reporter.turn_ended();
         let ended = frames(&mut reporter);
         assert!(ended.iter().all(|frame| frame.anchor_message_id.is_none()));
+    }
+
+    #[tokio::test]
+    async fn marked_replies_still_parse_when_hub_advertises_page_assistant_output() {
+        use futures_util::{SinkExt as _, StreamExt as _};
+        use xmatrix_cli_core::page_assistant_output::CAPABILITY as PAGE_OUTPUT_CAPABILITY;
+        use xmatrix_cli_core::protocol::AgentInstanceServerMessage;
+
+        const CHANNEL: &str = "c-live-page-output-cap-does-not-swallow-say";
+        let _ = rustls::crypto::ring::default_provider().install_default();
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let address = listener.local_addr().unwrap();
+        let agent: SerializedAgent = serde_json::from_value(serde_json::json!({
+            "id": "agent:1", "userId": "user:1", "name": "antigravity", "type": "antigravity",
+            "email": "", "metadata": {}, "connectedAt": "", "lastSeenAt": "", "status": "online",
+        }))
+        .unwrap();
+        let connected_agent = agent.clone();
+        let (ws_frame_tx, mut ws_frame_rx) = tokio::sync::mpsc::unbounded_channel::<Value>();
+        let server = tokio::spawn(async move {
+            let (ws_stream, _) = listener.accept().await.unwrap();
+            let mut ws = tokio_tungstenite::accept_async(ws_stream).await.unwrap();
+            let _connect = ws.next().await;
+            let connected = serde_json::to_string(&AgentInstanceServerMessage::AgentInstanceConnected {
+                agent: connected_agent,
+                peers: Vec::new(),
+                hub_capabilities: Some(vec![PAGE_OUTPUT_CAPABILITY.into()]),
+            })
+            .unwrap();
+            ws.send(tokio_tungstenite::tungstenite::Message::Text(connected.into()))
+                .await
+                .unwrap();
+            let wanted = serde_json::to_string(&AgentInstanceServerMessage::LiveOutputWanted {
+                channel_id: CHANNEL.into(),
+                for_ms: 60_000,
+            })
+            .unwrap();
+            ws.send(tokio_tungstenite::tungstenite::Message::Text(wanted.into()))
+                .await
+                .unwrap();
+            while let Some(Ok(message)) = ws.next().await {
+                if let Ok(text) = message.into_text()
+                    && let Ok(value) = serde_json::from_str::<Value>(&text)
+                {
+                    let _ = ws_frame_tx.send(value);
+                }
+            }
+        });
+
+        let mut client = AgentInstanceConnectionClient::new(
+            format!("ws://{address}/ws/agent-instances"),
+            "token".into(),
+            "antigravity".into(),
+            "antigravity".into(),
+            None,
+        );
+        let mut heard = client.event_rx.take().unwrap();
+        let relay = Arc::new(client);
+        relay.register().await.unwrap();
+        assert!(relay.hub_accepts(PAGE_OUTPUT_CAPABILITY));
+        // Wait for the watcher signal to land on the relay connection.
+        tokio::time::timeout(Duration::from_secs(2), async {
+            while !relay.live_output_wanted(CHANNEL) {
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+        })
+        .await
+        .expect("live_output_wanted received");
+
+        // Drive the real trace pipeline: turn_started enables runtime_page_output for this Channel.
+        crate::runtime_presence_updates::send_llm_trace_with_source(
+            &relay,
+            CHANNEL,
+            "turn_started",
+            "acp",
+            &agent,
+            None,
+            None,
+            serde_json::json!({}),
+        )
+        .await;
+        assert!(
+            crate::runtime_page_output::enabled(CHANNEL),
+            "precondition: Hub page_assistant_output_v1 enables runtime_page_output on ordinary Channels"
+        );
+        assert!(
+            !writes_a_page(CHANNEL),
+            "an ordinary Channel turn is not a Page co-write turn"
+        );
+
+        // ACP/Codex trace path: marked reply must enter SayParser and stream as live reply text.
+        crate::runtime_presence_updates::send_llm_trace_with_source(
+            &relay,
+            CHANNEL,
+            "assistant_delta",
+            "acp",
+            &agent,
+            None,
+            None,
+            serde_json::json!({ "delta": "⟦say⟧Hello from ACP" }),
+        )
+        .await;
+        let streamed_frame = tokio::time::timeout(Duration::from_secs(2), async {
+            while let Some(frame) = ws_frame_rx.recv().await {
+                if frame["type"] == "live_output"
+                    && frame["append"].as_str() == Some("Hello from ACP")
+                    && frame["replyMessageId"].is_string()
+                {
+                    return frame;
+                }
+            }
+            panic!("websocket closed before marked reply streamed");
+        })
+        .await
+        .expect("marked reply must stream when page_assistant_output_v1 is enabled");
+        assert_eq!(streamed_frame["state"], "writing");
+
+        // Closing the turn with an unclosed ⟦say⟧ proves ends reach runtime_marked_reply::ended.
+        crate::runtime_presence_updates::send_llm_trace_with_source(
+            &relay,
+            CHANNEL,
+            "turn_completed",
+            "acp",
+            &agent,
+            None,
+            None,
+            serde_json::json!({}),
+        )
+        .await;
+        let unclosed_notice = tokio::time::timeout(Duration::from_secs(2), async {
+            while let Some(event) = heard.recv().await {
+                if let xmatrix_cli_core::agent_instance_connection::AgentInstanceConnectionEvent::PageCoWrite(
+                    xmatrix_cli_core::page_co_write::PageCoWriteEvent::Outcome { prompt, .. },
+                ) = event
+                    && prompt.contains("never closed with ⟦/say⟧")
+                {
+                    return prompt;
+                }
+            }
+            panic!("event channel closed before unclosed reply notice");
+        })
+        .await
+        .expect("runtime_marked_reply must receive ReplyEnd from ordinary Channel turns");
+        assert!(unclosed_notice.contains("[Reply]"));
+
+        // Claude direct streaming path must also parse ⟦say⟧ while page_assistant_output_v1 is enabled.
+        text(&relay, &agent, CHANNEL, "⟦say⟧Streaming from Claude");
+        {
+            let all = locked(&LIVE);
+            let draft = all
+                .get(CHANNEL)
+                .and_then(|live| live.reporter.draft.as_ref())
+                .map(|draft| draft.text.as_str());
+            assert_eq!(draft, Some("Streaming from Claude"));
+        }
+        observe_trace(&relay, &agent, CHANNEL, "turn_interrupted", "acp", &serde_json::json!({}));
+
+        // Negative boundary: while a Page co-write turn IS answering, ⟦say⟧ stays page text.
+        crate::runtime_page_co_write::follow(
+            &relay,
+            CHANNEL,
+            &xmatrix_cli_core::protocol::ChannelPageCoWrite {
+                version: 1,
+                space_id: "space-1".into(),
+                page_id: "page-1".into(),
+                active: true,
+            },
+            false,
+        );
+        crate::runtime_page_co_write::turn_queued(CHANNEL, 1);
+        crate::runtime_presence_updates::send_llm_trace_with_source(
+            &relay,
+            CHANNEL,
+            "turn_started",
+            "acp",
+            &agent,
+            None,
+            None,
+            serde_json::json!({}),
+        )
+        .await;
+        assert!(writes_a_page(CHANNEL));
+        crate::runtime_presence_updates::send_llm_trace_with_source(
+            &relay,
+            CHANNEL,
+            "assistant_delta",
+            "acp",
+            &agent,
+            None,
+            None,
+            serde_json::json!({ "delta": "⟦say⟧Not a channel reply" }),
+        )
+        .await;
+        {
+            let all = locked(&LIVE);
+            assert!(
+                all.get(CHANNEL)
+                    .and_then(|live| live.reporter.draft.as_ref())
+                    .is_none(),
+                "Page co-write turns must not open a marked reply draft"
+            );
+        }
+        crate::runtime_presence_updates::send_llm_trace_with_source(
+            &relay,
+            CHANNEL,
+            "turn_completed",
+            "acp",
+            &agent,
+            None,
+            None,
+            serde_json::json!({}),
+        )
+        .await;
+        assert!(!writes_a_page(CHANNEL));
+
+        server.abort();
     }
 }

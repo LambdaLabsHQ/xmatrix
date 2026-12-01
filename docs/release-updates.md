@@ -1,5 +1,11 @@
 # Release Updates
 
+## Unreleased: stop swallowing `⟦say⟧` replies on Channels where the Hub enables `page_assistant_output_v1`
+
+`runtime_live_output::writes_a_page` treated `runtime_page_output::enabled(channel_id)` as a Page co-write turn and bypassed `SayParser`. Because the Hub advertises `page_assistant_output_v1` to every Agent Instance connection (for inline `⟦write page:...⟧` scanning on ordinary Channels), any Run whose WebSocket registration finished before its first `turn_started` trace—including resumed sessions, Claude Code, Codex, and ACP Runs—cached `runtime_page_output::enabled = true` and silently dropped every `⟦say …⟧ … ⟦/say⟧` reply, edit, and control block with no receipt or failure notice. `writes_a_page` now checks only `runtime_page_co_write::answering(channel_id)`, which is true solely during active Page co-write turns (both legacy and Hub-acknowledged).
+
+CLI only. Recovery is a CI-validated beta reverting this change.
+
 ## Unreleased: live work stays visible across interim replies, DO hibernation, and catalog changes with lower Hub overhead
 
 Live output previously disappeared mid-turn after an interim marked reply committed, after Durable Object hibernation cleared in-memory watches, or after any Space catalog change invalidated watches without immediate re-subscription; meanwhile every `live_output` frame unconditionally re-serialized the socket's hibernation attachment.
