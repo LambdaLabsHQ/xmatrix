@@ -14,11 +14,12 @@ import {
   type HumanSocketBackend,
 } from "./human-port";
 import type { RuntimeSocketAdmit } from "./runtime-socket-admission";
-import type { AgentStatus } from "@xmatrix/protocol";
+import type { AgentRuntimeWaiting, AgentStatus } from "@xmatrix/protocol";
 import type { MachineDaemonCliReleaseNotice, MachineDaemonServerMessage } from "@xmatrix/protocol/connections/machine-daemon";
 import type { ChannelAgentPresenceDelivery } from "./channel-agent-presence-delivery";
 import { ChannelLiveOutput, type ChannelLiveWatch, type LiveWatchStorage } from "./live-output-watches";
 import type { InstanceLiveDelivery } from "./live-output-delivery";
+import type { AgentWaitingResolution } from "./working-presence-waiting";
 import { MachineDaemonRuntimeTransport, sameRouteIdentity, type MachineDaemonSocketBackend,
   type MachineDaemonRouteIdentity } from "./machine-daemon-port";
 import type {
@@ -111,6 +112,16 @@ export interface RelayRuntimeLiveOutputPort {
   inAnotherCell(userId: string): boolean;
   /** Sends one frame, as its JSON text, to a person's own cell. */
   deliverFrame(userId: string, encodedFrame: string): void;
+  /** Resolves structured `waitingOn` (pending user card, `⟦say wait⟧`, CI subscription) for a waiting Run. */
+  resolveAgentWaiting?(input: {
+    spaceId: string;
+    channelId: string;
+    runId: string;
+    agentId: string;
+    instanceId: string;
+    waiting: AgentRuntimeWaiting;
+    activeMessageId?: string;
+  }): Promise<AgentWaitingResolution | undefined>;
 }
 
 export interface RelayRuntimeProductDurableObjectContext {
@@ -206,12 +217,37 @@ export function createRelayRuntimeProductAdapter(
     const channelId = session.run.channelId;
     if (reason === "disconnect" || status === "offline" || status === "idle") {
       liveOutput.clearAgent(instanceId, channelId);
-    } else if (reason === "update" && session.presentation?.runtimeState?.waiting) {
-      liveOutput.updateAgentWaiting(
-        { instanceId, channelId, actorName: agentActorName(session) },
-        session.presentation.runtimeState.waiting,
-        session.presentation.runtimeState.activeMessageId,
-      );
+    } else if (session.presentation?.runtimeState?.waiting) {
+      const waiting = session.presentation.runtimeState.waiting;
+      const activeMessageId = session.presentation.runtimeState.activeMessageId;
+      let resolved: AgentWaitingResolution | undefined;
+      try {
+        resolved = await cells?.resolveAgentWaiting?.({
+          spaceId: session.principal.spaceId,
+          channelId,
+          runId: session.run.runId,
+          agentId: session.principal.agentId,
+          instanceId,
+          waiting,
+          ...(activeMessageId ? { activeMessageId } : {}),
+        });
+      } catch (error) {
+        console.warn("Could not resolve structured waitingOn for working presence", {
+          errorCode: error instanceof Error ? error.name : "unknown",
+        });
+      }
+      if (session.presentation?.runtimeState?.waiting === waiting) {
+        const blockId = resolved?.blockId ?? activeMessageId;
+        liveOutput.updateAgentWaiting(
+          { instanceId, channelId, actorName: agentActorName(session) },
+          waiting,
+          {
+            ...(blockId ? { blockId } : {}),
+            ...(resolved?.waitingOn ? { waitingOn: resolved.waitingOn } : {}),
+            ...(resolved?.object ? { object: resolved.object } : {}),
+          },
+        );
+      }
     }
     if (factory.onAgentPresenceChange) {
       await factory.onAgentPresenceChange({
