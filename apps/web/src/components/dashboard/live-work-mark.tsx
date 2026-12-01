@@ -1,9 +1,11 @@
 "use client";
 
-import { createContext, memo, useContext, useState } from "react";
+import { createContext, memo, useContext, useState, type ReactNode } from "react";
 import { ChevronRight, Loader2, Square } from "lucide-react";
 import { AnimatedIcon } from "@/components/ui/animated-icon";
+import { cn } from "@/lib/utils";
 import { useNow } from "./agent-work-intent";
+import { WORK_FOLD, WORK_FOLD_HEAD, WorkFoldSteps } from "./conversation-activity-row";
 import { useInstanceLiveProgress } from "./use-channel-live";
 
 /**
@@ -20,8 +22,7 @@ export const LiveWorkControlsContext = createContext<LiveWorkControls | null>(nu
 
 /**
  * Shown when the pointer is on a live row or focus is in it, and always where
- * nothing hovers: how long the work has run, how many tools it used, and Stop.
- * They keep their room in the row, so it does not shift when they appear.
+ * nothing hovers. Keeps its room in the row, so it does not shift when it appears.
  */
 const LIVE_ROW_ON_ATTENTION =
   "opacity-0 transition-opacity group-hover/live:opacity-100 group-focus-within/live:opacity-100 [@media(hover:none)]:opacity-100";
@@ -51,30 +52,62 @@ export function workElapsed(ms: number): string {
   return `${Math.floor(minutes / 60)}h ${String(minutes % 60).padStart(2, "0")}m`;
 }
 
+function liveWorkTally(progress: { since: number; actions: number } | undefined, now: number): string {
+  if (!progress) return "";
+  return [
+    workElapsed(now - progress.since),
+    progress.actions > 0 ? `${progress.actions} ${progress.actions === 1 ? "action" : "actions"}` : "",
+  ].filter(Boolean).join(" · ");
+}
+
+function LiveWorkStopButton({
+  instanceId,
+  compact = false,
+}: {
+  instanceId: string | undefined;
+  compact?: boolean;
+}) {
+  const controls = useContext(LiveWorkControlsContext);
+  const [armed, setArmed] = useState(false);
+  if (!controls || !instanceId) return null;
+  const stopping = controls.stopping.has(instanceId);
+  return (
+    <button type="button" disabled={stopping}
+      aria-label={armed ? "Confirm stop" : "Stop"}
+      className={cn(
+        "app-agent-work-action shrink-0 focus-visible:opacity-100 data-[armed]:opacity-100",
+        compact && "!h-6",
+        LIVE_ROW_ON_ATTENTION,
+      )}
+      data-action="stop" data-armed={armed || undefined}
+      onBlur={() => setArmed(false)}
+      onClick={(event) => {
+        event.preventDefault();
+        event.stopPropagation();
+        if (!armed) { setArmed(true); return; }
+        setArmed(false);
+        controls.stop(instanceId);
+      }}>
+      {stopping
+        ? <AnimatedIcon icon={Loader2} className="size-3 animate-spin" aria-hidden="true" />
+        : <Square className="size-3" aria-hidden="true" />}
+      <span>{armed ? "Confirm" : "Stop"}</span>
+    </button>
+  );
+}
+
 /**
- * What an Agent's live row says while it works or writes: the step it is on
- * (thinking, writing, or a tool and what the tool works on), how long this
- * stretch has run and how many tools it has used, and a Stop. Who else is at
- * work beyond the rows shown is named here too.
+ * Header mark for a reply still being written: the step it is on, elapsed time
+ * and action count on hover, and Stop.
  */
 export const LiveWorkMark = memo(function LiveWorkMark({
   instanceId,
   fallback = "Writing",
-  others,
-  open,
-  onToggle,
-  inBody = false,
   reply,
 }: {
   instanceId: string | undefined;
   /** Said when the Instance reports no step, as when its runtime does not report live output. */
   fallback?: string;
-  others?: readonly string[];
-  /** Whether the row lists its steps below, and how to change that: a row with a place for them passes both. */
-  open?: boolean;
-  onToggle?: () => void;
-  /** The mark stands where the row's words would: what the Agent is doing reads at the size of a message's text. */
-  inBody?: boolean;
   /**
    * The row is this reply, still being written or on its way as a message. Once its Instance has moved on,
    * what the Instance does next is its work row's to say, so this row says nothing more.
@@ -82,78 +115,93 @@ export const LiveWorkMark = memo(function LiveWorkMark({
   reply?: string;
 }) {
   const progress = useInstanceLiveProgress(instanceId);
-  const controls = useContext(LiveWorkControlsContext);
   const now = useNow(1000, Boolean(progress));
-  const [armed, setArmed] = useState(false);
-  const stopping = Boolean(instanceId && controls?.stopping.has(instanceId));
   const step = progress ? (progress.detail ? `${progress.label} · ${progress.detail}` : progress.label) : fallback;
-  const tally = progress
-    ? [workElapsed(now - progress.since), progress.actions > 0 ? `${progress.actions} ${progress.actions === 1 ? "action" : "actions"}` : ""]
-      .filter(Boolean).join(" · ")
-    : "";
+  const tally = liveWorkTally(progress, now);
 
   if (reply && progress && progress.reply !== reply) return null;
   return (
     <span className="app-live-work-mark inline-flex min-w-0 max-w-full flex-1 items-center gap-1.5 text-[11px] text-muted-foreground"
       data-step={progress?.label}>
       <span role="status" aria-label={step} className="inline-flex min-w-0 items-center gap-1">
-        {/* What the Agent is doing is the one thing this row is for: it reads as words, and the light crossing
-            them says the work is going on, so there is no spinner beside them. */}
-        <span className={`min-w-0 truncate ${inBody ? "text-[15px] leading-6" : "text-[13px]"} ${LIVE_DOING}`} title={step}>{step}</span>
+        <span className={`min-w-0 truncate text-[13px] ${LIVE_DOING}`} title={step}>{step}</span>
       </span>
-      {onToggle && progress && progress.steps.length > 0 && (
-        <button type="button" aria-expanded={Boolean(open)} aria-label={open ? "Hide steps" : "Show steps"}
-          className="inline-flex shrink-0 items-center rounded hover:text-foreground" data-action="steps"
-          onClick={(event) => { event.preventDefault(); event.stopPropagation(); onToggle(); }}>
-          <ChevronRight aria-hidden="true" className={open ? "size-3 rotate-90 transition-transform" : "size-3 transition-transform"} />
-        </button>
-      )}
       {tally && (
         <span className={`ml-auto shrink-0 pl-2 tabular-nums ${LIVE_ROW_ON_ATTENTION}`}>{tally}</span>
       )}
-      {others && others.length > 0 && (
-        <span className="shrink-0" title={others.join(", ")}>
-          · +{others.length} {others.length === 1 ? "other" : "others"} working
-        </span>
-      )}
-      {controls && instanceId && (
-        <button type="button" disabled={stopping}
-          aria-label={armed ? "Confirm stop" : "Stop"}
-          className={`app-agent-work-action shrink-0 focus-visible:opacity-100 data-[armed]:opacity-100 ${LIVE_ROW_ON_ATTENTION}`}
-          data-action="stop" data-armed={armed || undefined}
-          onBlur={() => setArmed(false)}
-          onClick={(event) => {
-            event.preventDefault();
-            event.stopPropagation();
-            if (!armed) { setArmed(true); return; }
-            setArmed(false);
-            controls.stop(instanceId);
-          }}>
-          {stopping
-            ? <AnimatedIcon icon={Loader2} className="size-3 animate-spin" aria-hidden="true" />
-            : <Square className="size-3" aria-hidden="true" />}
-          <span>{armed ? "Confirm" : "Stop"}</span>
-        </button>
-      )}
+      <LiveWorkStopButton instanceId={instanceId} />
     </span>
   );
 });
 
 /**
- * The steps of the stretch of work an Agent is in, oldest first, under its
- * work row: the tool and what it works on, as its runtime names them. The
- * finished stretch lists the same steps from its message (`WorkActivityFold`).
+ * An in-progress stretch of an Agent's work, styled identically to a finished
+ * stretch (`WorkActivityFold`): a headerless tinted pill naming its Agent with
+ * a small face, the step it is on (with a light sweep), elapsed time and
+ * action count, and a chevron that opens the steps recorded so far in the same
+ * ruled list.
  */
-export const LiveWorkSteps = memo(function LiveWorkSteps({ instanceId }: { instanceId: string }) {
-  const steps = useInstanceLiveProgress(instanceId)?.steps ?? [];
-  if (steps.length === 0) return null;
+export const LiveWorkFold = memo(function LiveWorkFold({
+  instanceId,
+  who,
+  fallback = "Working",
+  others,
+  open,
+  onToggle,
+}: {
+  instanceId: string;
+  who: { name: string; face: ReactNode };
+  fallback?: string;
+  others?: readonly string[];
+  open: boolean;
+  onToggle: () => void;
+}) {
+  const progress = useInstanceLiveProgress(instanceId);
+  const now = useNow(1000, Boolean(progress));
+  const step = progress ? (progress.detail ? `${progress.label} · ${progress.detail}` : progress.label) : fallback;
+  const tally = liveWorkTally(progress, now);
+  const steps = progress?.steps ?? [];
+  const hasSteps = steps.length > 0;
+  const head = (
+    <>
+      {who.face}
+      <span className="shrink-0 font-semibold text-foreground/80">{who.name}</span>
+      <span role="status" aria-label={step} className={cn("min-w-0 truncate", LIVE_DOING)} title={step}>{step}</span>
+      {tally && <span className="shrink-0 tabular-nums">· {tally}</span>}
+      {hasSteps && (
+        <ChevronRight aria-hidden="true"
+          className={cn("size-3 shrink-0 opacity-75 transition-transform", open && "rotate-90")} />
+      )}
+    </>
+  );
+
   return (
-    <ol className="app-work-fold space-y-0.5 pl-4 text-[12px] text-muted-foreground" data-work-steps={steps.length}>
-      {steps.map((step, index) => (
-        <li key={`${index}:${step.at}`} className="min-w-0 truncate" title={step.detail ? `${step.tool} · ${step.detail}` : step.tool}>
-          <span className="text-foreground">{step.tool}</span>{step.detail && <> · {step.detail}</>}
-        </li>
-      ))}
-    </ol>
+    <div className={cn(WORK_FOLD, "group/live")} data-work-steps={steps.length} data-step={progress?.label}>
+      <div className="flex min-w-0 items-center gap-1.5">
+        {hasSteps ? (
+          <button type="button" aria-expanded={open}
+            className={cn(WORK_FOLD_HEAD, "min-w-0 cursor-pointer text-left hover:text-foreground")}
+            data-action="steps"
+            onClick={(event) => { event.preventDefault(); event.stopPropagation(); onToggle(); }}>
+            {head}
+          </button>
+        ) : (
+          <span className={cn(WORK_FOLD_HEAD, "min-w-0")}>{head}</span>
+        )}
+        {others && others.length > 0 && (
+          <span className="shrink-0" title={others.join(", ")}>
+            · +{others.length} {others.length === 1 ? "other" : "others"} working
+          </span>
+        )}
+        <LiveWorkStopButton instanceId={instanceId} compact />
+      </div>
+      {open && hasSteps && (
+        <WorkFoldSteps steps={steps.map((entry) => ({
+          tool: entry.tool,
+          ...(entry.detail ? { detail: entry.detail } : {}),
+          at: new Date(entry.at).toISOString(),
+        }))} />
+      )}
+    </div>
   );
 });
