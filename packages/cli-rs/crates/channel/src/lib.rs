@@ -731,6 +731,9 @@ struct OutgoingMessage<'a> {
     reply_to: Option<&'a str>,
     wait: bool,
     launch: bool,
+    /// Whether the Hub refuses the message over newer ones its sender has not
+    /// read. A reply people watched being written is sent whatever came since.
+    attests_read: bool,
     /// The bindings of attachments already uploaded for this message.
     attachments: Vec<serde_json::Value>,
 }
@@ -758,6 +761,7 @@ fn message_payload(
         reply_to,
         wait,
         launch,
+        attests_read: _,
         attachments,
     } = message;
     let mut payload = serde_json::Map::new();
@@ -817,7 +821,7 @@ async fn append_message(
     let (channel_id, client_message_id) = (message.channel_id, message.client_message_id);
     // How far this Run has read the Channel: the Hub sends nothing over a
     // newer message from someone else that it has not read.
-    let read_through = has_agent_sender_identity
+    let read_through = (has_agent_sender_identity && message.attests_read)
         .then(|| xmatrix_cli_core::read_through::current(channel_id))
         .flatten();
     let mut payload = message_payload(sender, message, read_through);
@@ -980,6 +984,7 @@ pub(crate) async fn cmd_send(
         reply_to,
         wait,
         launch,
+        attests_read: true,
         attachments: uploaded_attachment_bindings(&uploaded),
     };
     let response = match append_message(hub_url, token, sender, outgoing).await {
