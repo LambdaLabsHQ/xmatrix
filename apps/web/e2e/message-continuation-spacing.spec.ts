@@ -29,16 +29,14 @@ test("one-line messages from the same sender stay one line apart", async ({ page
   })));
 
   const row = page.locator(".app-message-row").filter({ hasText: "pages 里面提到" });
-  const gutter = row.locator(".app-message-continuation-gutter");
-  await expect(gutter).toHaveCount(1);
+  await expect(row).toHaveAttribute("data-continuation", "true");
   const body = row.locator(".rich-message");
-  const [rowBox, bodyBox, gutterBox] = await Promise.all([row.boundingBox(), body.boundingBox(), gutter.boundingBox()]);
-  expect(gutterBox!.height).toBeLessThanOrEqual(bodyBox!.height);
+  const [rowBox, bodyBox] = await Promise.all([row.boundingBox(), body.boundingBox()]);
   expect(rowBox!.height).toBeLessThanOrEqual(bodyBox!.height + 8);
 
   // On hover the time shows on one line, without the day the header already says.
   await row.hover();
-  const time = gutter.locator("time");
+  const time = row.locator(".app-message-continuation-time");
   await expect(time).toBeVisible();
   await expect(time).not.toContainText("/");
   const timeBox = (await time.boundingBox())!;
@@ -63,11 +61,11 @@ test("one sender's lines sit at one pitch and a new sender opens wider", async (
   })));
   await expect(page.locator(".app-message-row")).toHaveCount(senders.length);
 
-  // Blank between one row's text and the next row's first ink (avatar, header or text).
+  // Blank between one row's text and the next row's first ink (header or text).
   const gaps = await page.evaluate(() => {
     const rows = Array.from(document.querySelectorAll<HTMLElement>(".app-message-row"));
     const spans = rows.map((row) => {
-      const ink = [".app-message-author-avatar", ".app-message-meta", ".rich-message"]
+      const ink = [".app-message-author-trigger", ".app-message-meta", ".rich-message"]
         .map((selector) => row.querySelector<HTMLElement>(selector))
         .filter((element): element is HTMLElement => element !== null)
         .map((element) => element.getBoundingClientRect());
