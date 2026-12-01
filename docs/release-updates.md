@@ -1,5 +1,13 @@
 # Release Updates
 
+## Unreleased: an Agent's message is no longer refused over messages it has not read
+
+The Hub refused an Agent's send (`channel_read_stale`) while the Channel held a newer message from someone else that the sender had not read, so that an answer was not written over a correction. In a Channel where several Agents work, that newer message is nearly always another Agent's progress note or a GitHub notice: on 2026-12-01 one conversation had five sends refused in an hour, none of them over anything that changed the answer, and each cost the Agent a second attempt while a person waited. A person's message now reaches a working Agent as it arrives and must be answered before the Agent's next step, which covers what the check was for. Daniel decided on 2026-12-01 to remove it.
+
+The Hub no longer compares `readThroughSequence` with the Channel's head. Clients that still send the field are accepted, and it is ignored. The query behind the check (`unreadSince`) and the helper only it used (`connectorReceiptAnswersCommandSql`) are gone. Connector writes, launches and irreversible actions keep their own permissions and approvals.
+
+Hub; takes effect for every client as soon as it is live. Recovery is a CI-validated beta reverting this change.
+
 ## Unreleased: a reply an Agent streams with ⟦say⟧ is sent whatever arrived while it was written
 
 A marked reply (`⟦say⟧ … ⟦/say⟧`) went through the same read check as `xmatrix send`: the Hub refuses a message from a sender that has not read the Channel's newest messages. For a reply people watch being written this is the wrong way round. A message that arrived while the Agent wrote made the finished reply be refused and taken off the screen, and the person saw their question go unanswered. A marked reply now attests no read position (`OutgoingMessage::attests_read`), so the Hub has nothing to refuse it over; the message that arrived reaches the Agent as any other does. `xmatrix send` keeps the check.
