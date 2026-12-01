@@ -57,6 +57,7 @@ for (const delivery of ["cards", "digest"] as const) test(`Agents in other conve
 });
 
 test("current-Channel activity leaves Markdown and the work dock alone and opens the latest owned trace", async ({ page }) => {
+  await page.setViewportSize({ width: 1024, height: 900 });
   const current = workingAgentsSpace(1, "current", { intent: "Verify current work" });
   const agent = current.agents[0];
   const messages = channelHistory(40, "current-message", row => `Current row ${row}: **unchanged**.`)

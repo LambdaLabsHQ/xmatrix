@@ -35,6 +35,8 @@ import { realtimeCollectionAny } from "./realtime-collection";
 import { RealtimeChannelsContext, RealtimeEventsContext, useRealtimeChannelValue } from "./realtime-channels";
 import { InstanceLiveContext } from "./use-channel-live";
 import { LiveWorkControlsContext, type LiveWorkControls } from "./live-work-mark";
+import { useDesktopDetailsRailVisible } from "./agent-rail-helpers";
+import { DocumentComposeContext, type DocumentComposeContextValue, type DocumentInlineComposerOptions } from "./document-block-controls";
 import { presenceInstanceId, type SerializedAgentInstance } from "@xmatrix/protocol";
 import { PresentedChannelTailContext } from "./presented-channel-tail";
 import { channelReferences, MessageReferenceCatalogProvider, type ChannelReference, type MessageReferenceCatalog } from "./message-reference-catalog";
@@ -1118,6 +1120,7 @@ export function WorkspaceShellView({ model }: { model: WorkspaceShellModel }) {
   // it from the same store, or the dock covers the last message.
   const channelHasDockedAgents = useRealtimeChannelValue(selectedChannel, channelHasAgentMembers,
     model.realtimeChannels);
+  const desktopRailVisible = useDesktopDetailsRailVisible(!companion, false);
 
   /* The timeline, the work dock and the composer are memoized, and this shell
      renders for every message and read: handlers that stay the same let those
@@ -1142,6 +1145,45 @@ export function WorkspaceShellView({ model }: { model: WorkspaceShellModel }) {
   const sendComposerMessage = useStableCallback((snapshot: Parameters<ComponentProps<typeof Composer>["onSend"]>[0]) =>
     void sendChannelMessage(undefined, snapshot));
   const openComposerApps = useStableCallback((spaceId: string) => openAppsForSpace(spaceId));
+  const renderDocumentInlineComposer = useCallback(({ draftIdentity, replyTarget, placeholder, onClose }: DocumentInlineComposerOptions) => {
+    if (!selectedChannel) return null;
+    return (
+      <Composer
+        compact
+        autoFocusOnMount
+        draftIdentity={draftIdentity}
+        channel={selectedChannel}
+        hasChannelHistory={renderableHistory.length > 0}
+        space={currentSpace}
+        token={token ?? null}
+        workspaces={projects}
+        localContext={localMentionContext}
+        isJoined={canUseSelectedChannel}
+        draftAtom={composerDraftAtom}
+        error={historyError}
+        placeholder={placeholder}
+        onSend={(snapshot) => {
+          void sendChannelMessage(undefined, replyTarget !== undefined ? { ...snapshot, replyTarget } : snapshot);
+          onClose?.();
+        }}
+        onEscape={() => {
+          const checkKey = draftIdentity ? (draftIdentity as ReturnType<typeof channelKey>) : channelKey(selectedChannel.id);
+          if (draftIdentity || composerDraftAtom.read(checkKey).text.trim().length === 0) {
+            onClose?.();
+          }
+        }}
+        onOpenAppsForSpace={openComposerApps}
+        onEditHarnessProfile={openHarnessProfile}
+      />
+    );
+  }, [
+    selectedChannel, renderableHistory.length, currentSpace, token, projects, localMentionContext,
+    canUseSelectedChannel, composerDraftAtom, historyError, sendChannelMessage, openComposerApps, openHarnessProfile,
+  ]);
+  const documentComposeContext = useMemo<DocumentComposeContextValue>(
+    () => ({ renderInlineComposer: renderDocumentInlineComposer }),
+    [renderDocumentInlineComposer],
+  );
   /* The same holds for the header, the details, the rail and the search
      dialog: each is memoized, and a shell render that changes nothing of
      theirs gives them the same handlers, so it passes them by. */
@@ -1480,6 +1522,7 @@ export function WorkspaceShellView({ model }: { model: WorkspaceShellModel }) {
         />
       )}
       {!showSpaceAgentSetup && !showSpaceFirstTask && (
+      <DocumentComposeContext.Provider value={documentComposeContext}>
       <LiveWorkControlsContext.Provider value={liveWorkControls}>
       <MessageTimeline
         channel={selectedChannel}
@@ -1503,7 +1546,7 @@ export function WorkspaceShellView({ model }: { model: WorkspaceShellModel }) {
         )}
         highlightMessageId={highlightedMessageId ?? undefined}
         timeline={timeline}
-        hasWorkDock={channelHasDockedAgents || channelHasPendingApprovals || Boolean(spaceAllowance.notice)}
+        hasWorkDock={((!(!companion && placement === "main" && desktopRailVisible)) && channelHasDockedAgents) || channelHasPendingApprovals || Boolean(spaceAllowance.notice)}
         hasChannels={channels.length > 0 || !channelsLoaded}
         hasOlderMessages={historyRenderAuthorized && hasOlderMessages}
         olderLoading={olderLoading}
@@ -1541,6 +1584,7 @@ export function WorkspaceShellView({ model }: { model: WorkspaceShellModel }) {
         onHandleApprovalInSidePanel={handleInlineApprovalInSidePanel}
       />
       </LiveWorkControlsContext.Provider>
+      </DocumentComposeContext.Provider>
       )}
       <AgentWorkDetailsDock
         approvals={channelHasPendingApprovals || spaceAllowance.notice ? (<>
@@ -1574,6 +1618,7 @@ export function WorkspaceShellView({ model }: { model: WorkspaceShellModel }) {
         traceAnchor={agentTraceTarget ? agentTraceAnchor : null}
         inPageMargin={placement === "page-margin"}
         compactLayout={Boolean(companion)}
+        statusInRail={!companion && placement === "main"}
       />
       {/* The composer sits in the reserved bottom gutter; the work dock stays
           anchored to --app-composer-height. */}
@@ -1624,7 +1669,15 @@ export function WorkspaceShellView({ model }: { model: WorkspaceShellModel }) {
       token={token}
       connectorRevision={latestChannelConnectorStateMessageId(renderableHistory)}
       currentUserMemberId={humanMemberId}
+      timeline={timeline}
+      events={events}
+      stoppingAgentInstanceIds={stoppingAgentInstanceIds}
+      reborningAgentInstanceIds={reborningAgentInstanceIds}
+      onStopAgentInstance={stopDockInstance}
+      onRebornAgentInstance={rebornDockInstance}
+      onHandoffAgentInstance={handoffDockInstance}
       onOpenAgentTrace={openAgentTraceAt}
+      onJumpToMessage={handleTimelineJumpToMessage}
       onRunChannelCommand={canUseSelectedChannel ? runSelectedChannelCommand : undefined}
       onManageApps={manageSelectedApps}
       onDeleteChannel={canDeleteSelectedChannel ? openSelectedChannelDeletion : undefined}

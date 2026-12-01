@@ -386,6 +386,7 @@ test("agent usage alerts stop at the provider-reported reset time", async ({ pag
     },
   };
 
+  await page.setViewportSize({ width: 1024, height: 800 });
   await openGeneralChannel(page, channel, []);
 
   const expiredQuota = page.locator('.app-agent-work-avatar[aria-label*="expired quota"]');

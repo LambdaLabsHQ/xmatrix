@@ -152,7 +152,7 @@ test("a malformed native frame does not discard its valid neighbors or replace t
   await expect(page.locator(".app-message-row", { hasText: incoming.body })).toHaveCount(1);
   await fixtureJson(page, "worker-final-trace", "**/api/xmatrix/trace/instances/instance-human-worker-0/events?**",
     { availability: "available", complete: true, events: [], cursor: null, nextCursor: null });
-  await page.locator(".app-agent-work-dock").getByRole("button", { name: /^Open agent0 -/u }).click();
+  await page.locator(".app-details").getByRole("button", { name: /^Open @agent0\b/u }).click();
   await expect(page.getByRole("dialog").getByText("Step 10", { exact: true })).toBeVisible();
   const traffic = await expectWorkerConnections(page, owner);
   expect(traffic.byType.unknown).toBe(1);
