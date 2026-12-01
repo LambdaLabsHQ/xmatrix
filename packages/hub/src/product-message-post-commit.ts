@@ -5,7 +5,7 @@ import { isXDurableAction, parseMessageInteraction, parseConnectorActionCommand,
   isMentionOnlyRejection, parseHarnessCapabilityMentions, PREPARATION_REJECTION_MESSAGES, RETIRED_AGENT_LAUNCH_NOTICE,
   REGISTRATION_PREPARATION_REJECTION_CODES, MACHINE_OFFLINE_NOTICE_KIND, preparationRejectionMessage,
   AGENT_QUOTA_RETRY_NOTICE_KIND } from "@xmatrix/protocol";
-import { nameDiscussionByFirstMessage, startChannelAbout } from "./channel-about";
+import { nameDiscussionByFirstMessage, startChannelAbout, startChannelAboutIfBehind } from "./channel-about";
 import {
   dispatchProductAgentMentionsAfterAuthorityMessage,
   dispatchProductNewConversationStart,
@@ -488,6 +488,18 @@ export async function dispatchProductMessagePostCommit(
             error: error instanceof Error ? error.message : String(error),
           });
         }),
+    );
+  } else if (Number.isInteger(input.sequence) && input.sequence! >= 2 && input.actorUserId) {
+    sideTasks.push(
+      startChannelAboutIfBehind(input.env, {
+        channelId: input.channelId, actorUserId: input.actorUserId, sequence: input.sequence!,
+      }).catch((error) => {
+        console.error("Channel About catch-up could not start", {
+          channelId: input.channelId,
+          messageId: input.messageId,
+          error: error instanceof Error ? error.message : String(error),
+        });
+      }),
     );
   }
   if (interaction.stop) {

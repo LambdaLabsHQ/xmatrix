@@ -194,6 +194,34 @@ test("a failed About task falls back once to another Machine and trips the faili
     assert.equal(asked.status, 200, await asked.clone().text());
     const next = await nextTask;
     assert.ok(!next.requestId.endsWith(":retry"), "healthy machine is selected directly on the first attempt");
+    await report(secondDaemon, next, { presetId: next.presetId, status: "completed",
+      text: JSON.stringify({ summary: "Refreshed summary", name: "Channel auto-title fix" }) });
+
+    // If an auto-named channel's #1 fails on every Machine, message #2 catches up and #3 dedupes while in flight.
+    const missed = (await json(await worker.fetch("/api/channels", {
+      method: "POST", headers: { ...auth, "content-type": "application/json" },
+      body: JSON.stringify({ spaceId, mode: "closed", name: "machine:raw missed #1",
+        metadata: { createdBy: "web", autoName: true }, access: [] }),
+    }))).channel.id;
+    const waitMissed = (daemon, prefix, label) => daemon.inbox.waitFor((message) => message.type === "machine_text_task" &&
+      message.requestId.startsWith(`channel-about:${missed}:${prefix}`), label);
+    const m1First = waitMissed(secondDaemon, "0:1:name:", "missed #1 attempt 1");
+    const m1Retry = waitMissed(firstDaemon, "0:1:name:", "missed #1 fallback");
+    await postChannelMessage(worker, MOCK_TOKEN, missed, "First message whose About fails everywhere");
+    await report(secondDaemon, await m1First, { presetId: "codex", status: "failed", reason: "transient" });
+    await report(firstDaemon, await m1Retry, { presetId: "codex", status: "failed", reason: "transient" });
+
+    const m2Catchup = waitMissed(firstDaemon, "0:2:name:", "catch-up on #2");
+    await postChannelMessage(worker, MOCK_TOKEN, missed, "Second message triggers About catch-up");
+    const catchup = await m2Catchup;
+    // While #2's catch-up is leased, #3 must not issue a duplicate text task.
+    await postChannelMessage(worker, MOCK_TOKEN, missed, "Third message while #2 is still running");
+    await report(firstDaemon, catchup, { presetId: catchup.presetId, status: "completed",
+      text: JSON.stringify({ summary: "Caught up after missed #1", name: "Recovered auto-title" }) });
+    const missedRevisions = (await json(await worker.fetch(
+      `/api/channels/${encodeURIComponent(missed)}/metadata-history`, { headers: auth }))).revisions;
+    assert.equal(missedRevisions[0].name, "Recovered auto-title");
+    assert.equal(missedRevisions[0].summary, "Caught up after missed #1");
   } finally {
     if (firstDaemon) firstDaemon.ws.close();
     if (secondDaemon) secondDaemon.ws.close();
