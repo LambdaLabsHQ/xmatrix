@@ -195,7 +195,7 @@ import {
   useChannelAgentLaunches,
 } from "./timeline-view-model";
 import { TimelineVirtuosoScroller } from "./timeline-virtuoso-scroller";
-import { turnFailureEvidenceOf, turnFailuresContinuedByLaterSpeech } from "./turn-failure";
+import { isUpstreamTurnProblem, turnFailureEvidenceOf, turnFailuresContinuedByLaterSpeech } from "./turn-failure";
 import { TurnFailureNotice } from "./turn-failure-notice";
 import { useSystemBackHandler } from "./use-system-back";
 import {
@@ -1539,8 +1539,12 @@ const MessageRow = memo(function MessageRow({
   };
 
   const handleThisCardInSidePanel = onHandleApprovalInSidePanel ? () => onHandleApprovalInSidePanel(message.messageId) : undefined;
-  const supportOffer = channel && !contextOnly && (isSupportableFailureNotice(hubMetadata) || turnFailure) ? (
+  const canReportFailure = Boolean(channel && !contextOnly && (isSupportableFailureNotice(hubMetadata) || turnFailure));
+  const supportOffer = canReportFailure && channel ? (
     <SupportHandoffOffer channelId={channel.id} onHandleInSidePanel={handleThisCardInSidePanel} />
+  ) : undefined;
+  const subtleSupportOffer = canReportFailure && channel ? (
+    <SupportHandoffOffer channelId={channel.id} subtle onHandleInSidePanel={handleThisCardInSidePanel} />
   ) : undefined;
   let baseCardBody: ReactNode = null;
   let supportOfferInCard = false;
@@ -1576,7 +1580,7 @@ const MessageRow = memo(function MessageRow({
     baseCardBody = <RoutingDecisionBoard decision={routingDecision} />;
   } else if (quotaRetryId && channel) {
     supportOfferInCard = true;
-    baseCardBody = <QuotaRetryNotice id={quotaRetryId} channelId={channel.id} body={displayBody} spaceId={channel.spaceId ?? null} token={token} userId={viewerUserId} extraActions={supportOffer} />;
+    baseCardBody = <QuotaRetryNotice id={quotaRetryId} channelId={channel.id} body={displayBody} spaceId={channel.spaceId ?? null} token={token} userId={viewerUserId} footerAction={subtleSupportOffer} />;
   } else if (signedOutNotice) {
     baseCardBody = (
       <HarnessSignedOutNotice signedOut={signedOutNotice.signedOut} requestedBy={signedOutNotice.requestedBy}
@@ -1593,9 +1597,11 @@ const MessageRow = memo(function MessageRow({
     );
   } else if (turnFailure) {
     supportOfferInCard = true;
+    const upstreamFailure = isUpstreamTurnProblem(turnFailure);
     baseCardBody = (
       <TurnFailureNotice evidence={turnFailure} agent={message.author} body={displayBody} continued={turnContinued}
-        spaceId={channel?.spaceId ?? null} token={token} userId={viewerUserId} actions={supportOffer} />
+        spaceId={channel?.spaceId ?? null} token={token} userId={viewerUserId}
+        {...(upstreamFailure ? { footerAction: subtleSupportOffer } : { actions: supportOffer })} />
     );
   } else if (eventCard) {
     baseCardBody = <EventCard card={eventCard} spaceId={channel?.spaceId ?? null} token={token} userId={viewerUserId} />;
