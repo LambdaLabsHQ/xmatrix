@@ -4,8 +4,9 @@
 // source the Web builds, with the same React Compiler pass; what differs is
 // what stands in for Next (see the resolver below) and that the Web's proxy
 // routes are bundled to run in the page.
-import { createHash, randomUUID } from "node:crypto";
+import { randomUUID } from "node:crypto";
 import fs from "node:fs";
+import { createRequire } from "node:module";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 
@@ -14,6 +15,8 @@ import tailwind from "@tailwindcss/postcss";
 import reactCompiler from "babel-plugin-react-compiler";
 import * as esbuild from "esbuild";
 import postcss from "postcss";
+
+import { reactCompilerCacheKey, resolveBuildAppCacheDir } from "./build-app-cache.mjs";
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 const repo = path.resolve(root, "../..");
@@ -98,15 +101,33 @@ function workerEntries() {
   return entries;
 }
 
-const cacheDirectory = path.join(root, "node_modules", ".cache", "build-app");
+const require = createRequire(import.meta.url);
+const REACT_COMPILER_FINGERPRINT = [
+  `@babel/core@${require("@babel/core/package.json").version}`,
+  `babel-plugin-react-compiler@${require("babel-plugin-react-compiler/package.json").version}`,
+  "target=19",
+].join("|");
 
 /** The Web's React Compiler pass (next.config.ts `reactCompiler`), for a file that can hold a component or a hook. */
 async function compileReact(file, source) {
   if (!/\buse[A-Z]|<[A-Za-z]|<>/u.test(source)) return source;
-  const key = createHash("sha256").update(file).update("\0").update(source).digest("hex");
+  const cacheDirectory = resolveBuildAppCacheDir({ extensionRoot: root });
+  const key = reactCompilerCacheKey({
+    repoRoot: repo,
+    file,
+    source,
+    compilerFingerprint: REACT_COMPILER_FINGERPRINT,
+  });
   const cached = path.join(cacheDirectory, `${key}.tsx`);
   try {
-    return fs.readFileSync(cached, "utf8");
+    const code = fs.readFileSync(cached, "utf8");
+    try {
+      const now = new Date();
+      fs.utimesSync(cached, now, now);
+    } catch {
+      // Best-effort LRU touch; a read-only cache mount still serves hits.
+    }
+    return code;
   } catch (error) {
     if (error?.code !== "ENOENT") throw error;
   }
