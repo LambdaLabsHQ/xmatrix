@@ -993,11 +993,14 @@ async fn drive(
     }
 }
 
-/// Whether the harness's text in `channel_id` goes to a page: a marker in it
-/// is then the page's business, and no reply.
+/// Whether the harness's text in `channel_id` goes to a page co-write turn:
+/// all of its text belongs to that page, so `⟦say⟧` markers are not Channel replies.
+///
+/// Ordinary Channels also enable `runtime_page_output` whenever the Hub advertises
+/// `page_assistant_output_v1` so inline `⟦write page:<id>⟧` blocks can stream to
+/// Pages; that capability must never suppress `⟦say⟧` reply parsing.
 fn writes_a_page(channel_id: &str) -> bool {
     crate::runtime_page_co_write::answering(channel_id)
-        || crate::runtime_page_output::enabled(channel_id)
 }
 
 /// The harness wrote `delta` in its turn for `channel_id`.
@@ -1908,5 +1911,66 @@ mod tests {
         reporter.turn_ended();
         let ended = frames(&mut reporter);
         assert!(ended.iter().all(|frame| frame.anchor_message_id.is_none()));
+    }
+
+    #[tokio::test]
+    async fn marked_replies_still_parse_when_page_assistant_output_is_enabled_on_ordinary_channel() {
+        const CHANNEL_ID: &str = "c-cold-start-page-output-enabled";
+        let client = AgentInstanceConnectionClient::new(
+            "ws://127.0.0.1:1/ws/agent-instances".into(),
+            "token".into(),
+            "antigravity".into(),
+            "acp".into(),
+            None,
+        );
+        let relay = Arc::new(client);
+        let agent: SerializedAgent = serde_json::from_value(serde_json::json!({
+            "id": "agent:1", "userId": "user:1", "name": "antigravity", "type": "acp",
+            "email": "", "metadata": {}, "connectedAt": "", "lastSeenAt": "", "status": "online",
+        }))
+        .unwrap();
+
+        // Simulate a cold-start run where `relay_registered` advertised
+        // `page_assistant_output_v1` before `turn_started`, enabling
+        // `runtime_page_output` on this ordinary Channel.
+        crate::runtime_page_output::set_enabled_for_test(CHANNEL_ID, true);
+        assert!(crate::runtime_page_output::enabled(CHANNEL_ID));
+        assert!(
+            !writes_a_page(CHANNEL_ID),
+            "ordinary Channels with Hub page_assistant_output_v1 must not suppress ⟦say⟧ parsing"
+        );
+
+        observe_trace(
+            &relay,
+            &agent,
+            CHANNEL_ID,
+            "turn_started",
+            "antigravity_acp",
+            &serde_json::json!({}),
+        );
+        observe_trace(
+            &relay,
+            &agent,
+            CHANNEL_ID,
+            "assistant_delta",
+            "antigravity_acp",
+            &serde_json::json!({ "delta": "⟦say⟧Cold-start reply" }),
+        );
+        let draft_text = {
+            let all = locked(&LIVE);
+            all.get(CHANNEL_ID)
+                .and_then(|live| live.reporter.draft.as_ref())
+                .map(|draft| draft.text.clone())
+        };
+        assert_eq!(draft_text.as_deref(), Some("Cold-start reply"));
+
+        observe_trace(
+            &relay,
+            &agent,
+            CHANNEL_ID,
+            "turn_interrupted",
+            "antigravity_acp",
+            &serde_json::json!({}),
+        );
     }
 }

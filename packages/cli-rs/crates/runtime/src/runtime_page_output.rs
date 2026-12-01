@@ -21,6 +21,8 @@ const QUEUE_FRAMES: usize = 4096;
 const QUEUE_BYTES: usize = 1024 * 1024;
 const REQUEST_TIMEOUT: Duration = Duration::from_secs(15);
 const RETRY_WITHIN: Duration = Duration::from_secs(120);
+const AUTH_REFRESH_WAIT: Duration = Duration::from_secs(5);
+const AUTH_REFRESH_POLL: Duration = Duration::from_millis(50);
 
 struct Stream {
     id: String,
@@ -104,6 +106,24 @@ pub(crate) fn enabled(channel: &str) -> bool {
         .is_some_and(|f| f.enabled)
 }
 
+#[cfg(test)]
+pub(crate) fn set_enabled_for_test(channel: &str, enabled: bool) {
+    let (sender, _receiver) = mpsc::channel(1);
+    FORWARDERS
+        .lock()
+        .unwrap_or_else(|p| p.into_inner())
+        .insert(
+            channel.to_owned(),
+            Forwarder {
+                enabled,
+                active: None,
+                sender,
+                media: PageReferences::default(),
+                bytes: Arc::new(AtomicUsize::new(0)),
+            },
+        );
+}
+
 /// Returns true when this Run selected Hub interpretation. Never switch a live
 /// Run back to the legacy parser after an output or transport error.
 pub(crate) fn observe(
@@ -128,6 +148,7 @@ pub(crate) fn observe(
                 receiver,
                 relay.local_event_sender(),
                 bytes.clone(),
+                Some(relay.auth_refresh_handle()),
             ));
         }
         Forwarder {
@@ -206,6 +227,7 @@ async fn forward(
     mut queue: mpsc::Receiver<Piece>,
     events: mpsc::UnboundedSender<AgentInstanceConnectionEvent>,
     bytes: Arc<AtomicUsize>,
+    auth_refresh: Option<Arc<tokio::sync::Notify>>,
 ) {
     let mut current = String::new();
     let mut seq = 0;
@@ -264,12 +286,14 @@ async fn forward(
         let mut confirmed = 0;
         let began = Instant::now();
         let mut problems = BTreeSet::new();
+        let mut retried_auth = false;
         loop {
             if piece.stream.cancelled.load(Ordering::Relaxed) {
                 input.kind = "cancel".into();
                 input.text = None;
                 confirmed = 0;
             }
+            let token_before = connector.current_token();
             let result = tokio::time::timeout(
                 REQUEST_TIMEOUT,
                 connector.assistant_output(&channel, &input),
@@ -303,6 +327,33 @@ async fn forward(
                 }
                 Ok(Ok(_)) => {
                     problems.insert("Assistant output delivery stopped: the Hub returned an invalid acknowledgement.".into());
+                    stopped = true;
+                    break;
+                }
+                Ok(Err(CliError::HttpStatus(error)))
+                    if error.status == 401
+                        && !retried_auth
+                        && began.elapsed() < RETRY_WITHIN
+                        && let Some(notify) = auth_refresh.as_ref() =>
+                {
+                    retried_auth = true;
+                    notify.notify_one();
+                    let wait_until = Instant::now() + AUTH_REFRESH_WAIT;
+                    let mut refreshed = false;
+                    while Instant::now() < wait_until {
+                        if connector.current_token().as_deref() != token_before.as_deref() {
+                            refreshed = true;
+                            break;
+                        }
+                        tokio::time::sleep(AUTH_REFRESH_POLL).await;
+                    }
+                    if refreshed {
+                        continue;
+                    }
+                    problems.insert(format!(
+                        "Assistant output delivery was refused: {}",
+                        error.message
+                    ));
                     stopped = true;
                     break;
                 }
@@ -428,6 +479,7 @@ mod tests {
                 receiver,
                 events,
                 Arc::new(AtomicUsize::new(5)),
+                None,
             ),
         )
         .await
@@ -440,6 +492,144 @@ mod tests {
         assert_eq!(
             received[3]["target"],
             serde_json::json!({ "page": "page", "session": "socket-one", "turn": 42 })
+        );
+        assert!(notices.try_recv().is_err());
+    }
+
+    #[tokio::test]
+    async fn unauthorized_output_wakes_auth_refresh_and_retries_with_new_token() {
+        let _ = rustls::crypto::ring::default_provider().install_default();
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let address = listener.local_addr().unwrap();
+        let hub = tokio::spawn(async move {
+            let mut auth_headers = Vec::new();
+            for attempt in 0..3 {
+                let (mut socket, _) = listener.accept().await.unwrap();
+                let mut bytes = Vec::new();
+                let (headers, body) = loop {
+                    let mut buffer = [0; 8192];
+                    let size = socket.read(&mut buffer).await.unwrap();
+                    assert!(size > 0);
+                    bytes.extend_from_slice(&buffer[..size]);
+                    if let Some(split) = bytes.windows(4).position(|part| part == b"\r\n\r\n") {
+                        let headers = String::from_utf8_lossy(&bytes[..split]).to_string();
+                        let length: usize = headers
+                            .lines()
+                            .find_map(|line| {
+                                let (name, value) = line.split_once(':')?;
+                                name.eq_ignore_ascii_case("content-length")
+                                    .then(|| value.trim().parse().unwrap())
+                            })
+                            .unwrap();
+                        if bytes.len() >= split + 4 + length {
+                            break (
+                                headers,
+                                serde_json::from_slice::<serde_json::Value>(
+                                    &bytes[split + 4..split + 4 + length],
+                                )
+                                .unwrap(),
+                            );
+                        }
+                    }
+                };
+                let auth = headers
+                    .lines()
+                    .find_map(|line| {
+                        let (name, value) = line.split_once(':')?;
+                        name.eq_ignore_ascii_case("authorization")
+                            .then(|| value.trim().to_string())
+                    })
+                    .unwrap_or_default();
+                auth_headers.push(auth);
+                if attempt == 0 {
+                    let err = r#"{"error":"Invalid or expired auth token"}"#;
+                    socket
+                        .write_all(
+                            format!(
+                                "HTTP/1.1 401 Unauthorized\r\nContent-Type: application/json\r\nConnection: close\r\nContent-Length: {}\r\n\r\n{}",
+                                err.len(),
+                                err
+                            )
+                            .as_bytes(),
+                        )
+                        .await
+                        .unwrap();
+                    continue;
+                }
+                let reply = serde_json::json!({
+                    "stream": body["stream"],
+                    "seq": body["seq"],
+                    "status": "accepted",
+                    "at": if body["type"] == "text" { 5 } else { 0 },
+                    "retryAfterMs": 0,
+                    "problems": []
+                })
+                .to_string();
+                socket
+                    .write_all(
+                        format!(
+                            "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nConnection: close\r\nContent-Length: {}\r\n\r\n{}",
+                            reply.len(),
+                            reply
+                        )
+                        .as_bytes(),
+                    )
+                    .await
+                    .unwrap();
+            }
+            auth_headers
+        });
+
+        let token = Arc::new(RwLock::new("expired-token".into()));
+        let auth_refresh = Arc::new(tokio::sync::Notify::new());
+        let refresher_token = token.clone();
+        let refresher_notify = auth_refresh.clone();
+        let refresher = tokio::spawn(async move {
+            refresher_notify.notified().await;
+            *refresher_token.write().unwrap() = "fresh-token".into();
+        });
+
+        let connector = PageCoWriteConnector::new(format!("ws://{address}"), token);
+        let (sender, receiver) = mpsc::channel(QUEUE_FRAMES);
+        let (events, mut notices) = mpsc::unbounded_channel();
+        let stream = Arc::new(Stream {
+            id: "auth-refresh-stream".into(),
+            started_at: 1,
+            target: None,
+            cancelled: AtomicBool::new(false),
+        });
+        sender
+            .send(Piece {
+                stream: stream.clone(),
+                text: Some("hello".into()),
+            })
+            .await
+            .unwrap();
+        sender.send(Piece { stream, text: None }).await.unwrap();
+        drop(sender);
+
+        tokio::time::timeout(
+            Duration::from_secs(10),
+            forward(
+                connector,
+                "channel".into(),
+                receiver,
+                events,
+                Arc::new(AtomicUsize::new(5)),
+                Some(auth_refresh),
+            ),
+        )
+        .await
+        .unwrap();
+        refresher.await.unwrap();
+        let auth_headers = hub.await.unwrap();
+        assert_eq!(
+            auth_headers,
+            vec![
+                "Bearer expired-token",
+                "Bearer fresh-token",
+                "Bearer fresh-token",
+            ]
         );
         assert!(notices.try_recv().is_err());
     }
