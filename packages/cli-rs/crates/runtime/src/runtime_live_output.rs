@@ -18,7 +18,7 @@ use std::sync::{Arc, LazyLock, Mutex};
 use std::time::Duration;
 
 use serde_json::Value;
-use xmatrix_cli_channel::MarkedQuestion;
+use xmatrix_cli_channel::MarkedControl;
 use xmatrix_cli_core::agent_instance_connection::AgentInstanceConnectionClient;
 use xmatrix_cli_core::protocol::{
     ChannelActivity, LIVE_OUTPUT_APPEND_MAX_CHARS, LIVE_OUTPUT_TOOL_DETAIL_MAX_CHARS,
@@ -61,7 +61,7 @@ pub(crate) struct ClosedReply {
     pub(crate) channel: Option<String>,
     pub(crate) attachments: Vec<String>,
     pub(crate) edit: Option<String>,
-    pub(crate) question: Option<Box<MarkedQuestion>>,
+    pub(crate) control: Option<Box<MarkedControl>>,
     pub(crate) body: String,
 }
 
@@ -549,7 +549,13 @@ impl Reporter {
             }
             self.end_reply_segment();
         }
-        if body.is_empty() {
+        if body.is_empty()
+            && !draft
+                .attrs
+                .control
+                .as_deref()
+                .is_some_and(MarkedControl::allows_empty_body)
+        {
             return ReplyEnd::Empty;
         }
         ReplyEnd::Closed(ClosedReply {
@@ -560,7 +566,7 @@ impl Reporter {
             channel: draft.attrs.channel,
             attachments: draft.attrs.attachments,
             edit: draft.attrs.edit,
-            question: draft.attrs.question,
+            control: draft.attrs.control,
             body: body.to_string(),
         })
     }
@@ -1536,13 +1542,27 @@ mod tests {
                 .all(|frame| frame.append.is_none() && frame.reply_message_id.is_none())
         );
         let card = closed(reporter.text("?⟦/say⟧"));
-        let question = card.question.unwrap();
+        let Some(MarkedControl::Question(question)) = card.control.as_deref() else {
+            panic!("expected question control");
+        };
         assert_eq!(question.verb, xmatrix_cli_channel::QuestionVerb::Choose);
         assert_eq!(question.who, "@Daniel");
         assert_eq!(question.options, ["Approve", "Decline"]);
         assert_eq!(question.by.as_deref(), Some("2h"));
         assert_eq!(question.otherwise.as_deref(), Some("Decline"));
         assert_eq!(card.body, "Proceed?");
+
+        // Bodyless control actions close cleanly without being rejected as empty replies.
+        let deleted = closed(reporter.text("⟦say delete:m-1⟧⟦/say⟧"));
+        assert!(deleted.body.is_empty());
+        assert_eq!(
+            deleted.control.as_deref(),
+            Some(&MarkedControl::DeleteMessage {
+                message_id: "m-1".into(),
+                channel: None,
+                permanent: false,
+            })
+        );
 
         assert!(
             reporter

@@ -357,7 +357,7 @@ const JEV_FAILURES_ZH: Record<string, string> = {
   jev_customer_verification_required: "需要先完成服务商账号验证", jev_auth_failed: "服务商认证失败",
   jev_permission_denied: "被服务商拒绝了", jev_rate_limited: "被服务商限流了", jev_evaluation_failed: "在服务商那边失败了",
 };
-const MENTION_ONLY_ZH = "这条消息只是提到了这个 Agent，没有让它开始干活。Agent 要用 xmatrix send --launch 才会启动一个。";
+const MENTION_ONLY_ZH = "这条消息只是提到了这个 Agent，没有让它开始干活。Agent 要用 `⟦say launch⟧` 才会启动一个。";
 
 export const LAUNCH_REJECTION_CAUSES_ZH: Readonly<Record<string, string>> = {
   registration_parameter_unavailable: "没有哪个可用的运行程序支持你指定的参数和取值。",

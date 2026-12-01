@@ -4,6 +4,8 @@ mod cross_space_access;
 pub use cross_space_access::cmd_access;
 mod invocation_diagnostics;
 pub use invocation_diagnostics::{cmd_decision_evidence, cmd_diagnose};
+mod marked_control;
+pub use marked_control::{MarkedControl, RequestOutcome, execute_marked_control};
 mod marked_question;
 pub use marked_question::{MarkedQuestion, QuestionVerb, send_marked_question};
 mod marked_reply;
@@ -608,43 +610,6 @@ pub async fn cmd_space(hub_url: &str, token: &str, command: SpaceCommand) -> err
             Ok(())
         }
     }
-}
-
-pub(crate) async fn cmd_recover_send(
-    hub_url: &str,
-    token: &str,
-    channel: &str,
-    message_id: &str,
-) -> error::Result<()> {
-    message_receipt::validated_message_id(message_id)?;
-    let channel = resolve_channel_reference(hub_url, token, channel).await?;
-    #[derive(Deserialize)]
-    #[serde(rename_all = "camelCase")]
-    struct Recovered {
-        schema_version: u32,
-        status: String,
-        channel_id: String,
-        message_id: String,
-        retried: bool,
-    }
-    let result: Recovered = http::recover_message_send(hub_url, &channel, message_id).await?;
-    if result.schema_version != 1
-        || result.status != "committed"
-        || result.channel_id != channel
-        || result.message_id != message_id
-    {
-        return Err(CliError::Relay(
-            "Recovery did not confirm the requested message".into(),
-        ));
-    }
-    println!(
-        "{} Message {message_id} publication confirmed",
-        "✓".green().bold()
-    );
-    if !result.retried {
-        println!("The existing receipt was recovered.");
-    }
-    Ok(())
 }
 
 /// What an Agent's message writes into pages (`⟦write page:<id>⟧ … ⟦/write⟧`) goes into those pages now,
@@ -1538,34 +1503,6 @@ pub async fn cmd_channel(hub_url: &str, token: &str, command: ChannelCommand) ->
             )?;
             cmd_channel_create(hub_url, token, space, mode, summary, channel_name).await
         }
-        ChannelCommand::EditMessage {
-            channel_id,
-            message_id,
-            stdin,
-            message,
-        } => {
-            let body = if stdin {
-                text_input::read_stdin_text()?
-            } else {
-                message.join(" ")
-            };
-            let source = if stdin {
-                TextSource::Stdin
-            } else {
-                TextSource::Argument
-            };
-            text_input::ensure_text_intact("message body", &body, source, MESSAGE_TEXT_ROUTES)?;
-            let channel_id = resolve_channel_reference(hub_url, token, &channel_id).await?;
-            cmd_channel_edit_message(hub_url, token, &channel_id, &message_id, &body).await
-        }
-        ChannelCommand::React {
-            channel_id,
-            message_id,
-            emoji,
-        } => {
-            let channel_id = resolve_channel_reference(hub_url, token, &channel_id).await?;
-            cmd_channel_react(hub_url, token, &channel_id, &message_id, &emoji).await
-        }
         ChannelCommand::Subscribe {
             channel_id,
             pull_request,
@@ -1587,32 +1524,6 @@ pub async fn cmd_channel(hub_url: &str, token: &str, command: ChannelCommand) ->
                 std::time::Duration::from_secs(timeout.max(1) * 60),
             )
             .await
-        }
-        ChannelCommand::DeleteMessage {
-            channel_id,
-            message_id,
-            permanent,
-        } => {
-            let channel_id = resolve_channel_reference(hub_url, token, &channel_id).await?;
-            cmd_channel_delete_message(hub_url, token, &channel_id, &message_id, permanent).await
-        }
-        ChannelCommand::Join { channel_id, name } => {
-            let channel_id = resolve_channel_reference(hub_url, token, &channel_id).await?;
-            cmd_channel_join(hub_url, token, &channel_id, name).await
-        }
-        ChannelCommand::Leave { channel_id } => {
-            let channel_id = resolve_channel_reference(hub_url, token, &channel_id).await?;
-            cmd_channel_leave(hub_url, token, &channel_id).await
-        }
-        ChannelCommand::Rename { channel_id, name } => {
-            text_input::ensure_text_intact(
-                "channel name",
-                &name.join(" "),
-                TextSource::Argument,
-                TextRoutes::default(),
-            )?;
-            let channel_id = resolve_channel_reference(hub_url, token, &channel_id).await?;
-            cmd_channel_rename(hub_url, token, &channel_id, name).await
         }
         ChannelCommand::MetadataHistory {
             channel_id,
@@ -1722,7 +1633,6 @@ pub async fn cmd_channel(hub_url: &str, token: &str, command: ChannelCommand) ->
             let channel_id = resolve_channel_reference(hub_url, token, &channel_id).await?;
             cmd_channel_worktree(hub_url, token, &channel_id, state).await
         }
-        ChannelCommand::Send(args) => cmd_send_args(hub_url, token, args).await,
         ChannelCommand::History { channel_id, limit } => {
             let channel_id = resolve_channel_reference(hub_url, token, &channel_id).await?;
             cmd_channel_history(hub_url, token, &channel_id, limit.map(|n| n as usize)).await
@@ -1733,55 +1643,6 @@ pub async fn cmd_channel(hub_url: &str, token: &str, command: ChannelCommand) ->
         }
     }
 }
-
-pub async fn cmd_send_args(
-    hub_url: &str,
-    token: &str,
-    args: xmatrix_cli_args::SendArgs,
-) -> error::Result<()> {
-    let xmatrix_cli_args::SendArgs {
-        channel_id,
-        message_id,
-        final_for,
-        reply_to,
-        wait,
-        launch,
-        recover,
-        attachments,
-        stdin,
-        file,
-        escape_newlines,
-        message,
-    } = args;
-
-    if let Some(message_id) = recover {
-        return cmd_recover_send(hub_url, token, &channel_id, &message_id).await;
-    }
-    cmd_send(
-        hub_url,
-        token,
-        &channel_id,
-        SendOptions {
-            message_parts: &message,
-            attachment_paths: &attachments,
-            read_stdin: stdin,
-            body_file: file.as_deref(),
-            escape_newlines,
-            message_id: message_id.as_deref(),
-            final_for: final_for.as_deref(),
-            reply_to: reply_to.as_deref(),
-            wait,
-            launch,
-        },
-    )
-    .await
-}
-
-/// An edited message body can be resent on `--stdin`.
-const MESSAGE_TEXT_ROUTES: TextRoutes<'static> = TextRoutes {
-    stdin: true,
-    file_flag: None,
-};
 
 /// A send's body can also be resent from a file.
 const SEND_TEXT_ROUTES: TextRoutes<'static> = TextRoutes {
@@ -1987,56 +1848,6 @@ pub(crate) async fn edit_channel_message(
     Ok(())
 }
 
-async fn cmd_channel_edit_message(
-    hub_url: &str,
-    token: &str,
-    channel_id: &str,
-    message_id: &str,
-    body: &str,
-) -> error::Result<()> {
-    edit_channel_message(hub_url, token, channel_id, message_id, body).await?;
-    println!(
-        "{} Edited message {}",
-        "✓".green().bold(),
-        message_id.dimmed()
-    );
-    Ok(())
-}
-
-async fn cmd_channel_react(
-    hub_url: &str,
-    token: &str,
-    channel_id: &str,
-    message_id: &str,
-    emoji: &str,
-) -> error::Result<()> {
-    let emoji = emoji.trim();
-    if emoji.is_empty() {
-        return Err(CliError::Launch("an emoji is required".into()));
-    }
-    http::request_json::<serde_json::Value>(
-        &with_route(
-            hub_url,
-            &format!(
-                "/api/channels/{}/messages/{}/reactions",
-                urlencoding::encode(channel_id),
-                urlencoding::encode(message_id.trim())
-            ),
-        ),
-        "POST",
-        Some(token),
-        Some(serde_json::json!({ "emoji": emoji })),
-    )
-    .await?;
-    println!(
-        "{} Toggled {} on message {}",
-        "✓".green().bold(),
-        emoji,
-        message_id.dimmed()
-    );
-    Ok(())
-}
-
 /// The Hub answers once it is decided, so the caller knows whether the pull
 /// request will report to the conversation before it stops watching it.
 fn is_workflow_run_url(url: &str) -> bool {
@@ -2148,133 +1959,6 @@ async fn cmd_channel_subscribe_workflow_run(
             "This Space's GitHub connection does not reach {name}, so its verdict will not arrive in this conversation."
         ))),
     }
-}
-
-async fn cmd_channel_delete_message(
-    hub_url: &str,
-    token: &str,
-    channel_id: &str,
-    message_id: &str,
-    permanent: bool,
-) -> error::Result<()> {
-    let mut route = format!(
-        "/api/channels/{}/messages/{}",
-        urlencoding::encode(channel_id),
-        urlencoding::encode(message_id.trim())
-    );
-    if permanent {
-        route.push_str("?permanent=true");
-    }
-    http::request_json::<serde_json::Value>(
-        &with_route(hub_url, &route),
-        "DELETE",
-        Some(token),
-        None,
-    )
-    .await?;
-    println!(
-        "{} {} message {}",
-        "✓".green().bold(),
-        if permanent { "Deleted" } else { "Recalled" },
-        message_id.dimmed()
-    );
-    Ok(())
-}
-
-async fn cmd_channel_join(
-    hub_url: &str,
-    token: &str,
-    channel_id: &str,
-    member_name: String,
-) -> error::Result<()> {
-    let sender = AgentSenderIdentity::from_env();
-
-    http::request_json::<serde_json::Value>(
-        &with_route(
-            hub_url,
-            &format!("/api/channels/{}/join", urlencoding::encode(channel_id)),
-        ),
-        "POST",
-        Some(token),
-        Some(serde_json::json!({
-            "memberName": member_name,
-            "senderAgentId": sender.agent_id,
-            "senderAgentName": sender.agent_name,
-            "senderAgentInstanceId": sender.instance_id,
-            "senderRunId": sender.run_id,
-            "senderExecutionKey": sender.execution_key,
-        })),
-    )
-    .await?;
-
-    println!("{} Joined channel {}", "✓".green().bold(), channel_id);
-    Ok(())
-}
-
-async fn cmd_channel_leave(hub_url: &str, token: &str, channel_id: &str) -> error::Result<()> {
-    let response = http::request_json::<serde_json::Value>(
-        &with_route(
-            hub_url,
-            &format!("/api/channels/{}/leave", urlencoding::encode(channel_id)),
-        ),
-        "POST",
-        Some(token),
-        None,
-    )
-    .await?;
-
-    // An Agent run lives in one Channel, so the Hub answers its leave by
-    // stopping the run.
-    if response
-        .get("stopping")
-        .and_then(serde_json::Value::as_bool)
-        == Some(true)
-    {
-        println!(
-            "{} Left channel {}; this Agent run is stopping",
-            "✓".green().bold(),
-            channel_id
-        );
-    } else {
-        println!("{} Left channel {}", "✓".green().bold(), channel_id);
-    }
-    Ok(())
-}
-
-async fn cmd_channel_rename(
-    hub_url: &str,
-    token: &str,
-    channel_id: &str,
-    name: Vec<String>,
-) -> error::Result<()> {
-    #[derive(Deserialize)]
-    struct RenameResponse {
-        channel: protocol::SerializedChannel,
-    }
-
-    let name = name.join(" ").trim().trim_start_matches('#').to_string();
-    if name.is_empty() {
-        return Err(CliError::Launch("channel name is required".into()));
-    }
-
-    let response: RenameResponse = http::request_json(
-        &with_route(
-            hub_url,
-            &format!("/api/channels/{}", urlencoding::encode(channel_id)),
-        ),
-        "PATCH",
-        Some(token),
-        Some(serde_json::json!({ "name": name })),
-    )
-    .await?;
-
-    println!(
-        "{} Renamed channel {} to {}",
-        "✓".green().bold(),
-        response.channel.id.dimmed(),
-        channel_label(&response.channel)
-    );
-    Ok(())
 }
 
 async fn cmd_channel_visibility(

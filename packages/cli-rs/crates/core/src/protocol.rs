@@ -8,6 +8,9 @@ pub(crate) const DEFAULT_WEB_URL: &str = "https://xmatrix.sh";
 pub struct HubRoutes;
 impl HubRoutes {
     pub const NORN_REQUEST_ASK: &str = "/api/norn/requests/ask";
+    pub const NORN_REQUEST_ANSWER: &str = "/api/norn/requests/answer";
+    pub const NORN_REQUEST_DELEGATE: &str = "/api/norn/requests/delegate";
+    pub const NORN_REQUEST_CALL_OFF: &str = "/api/norn/requests/call-off";
     pub(crate) const LOGIN: &str = "/api/auth/cli/login";
     pub(crate) const DEVICE_START: &str = "/api/auth/cli/device/start";
     pub const SETUP_INTENTS: &str = "/api/setup-intents";
