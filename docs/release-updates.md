@@ -1,5 +1,11 @@
 # Release Updates
 
+## Unreleased: GitHub slips order pull requests and workflow runs chronologically
+
+A GitHub activity slip (`PullRequestSlip`) used to keep pull request entries in a separate list ahead of workflow run verdicts, keep each pull request at the position where it first appeared even after later updates, and stamp the message header with GitHub's newest item rather than the start of the stretch. When a workflow run finished between two pull requests, or when an earlier pull request received a later verdict, entries appeared with timestamps out of order (for example `3:15 AM`, `3:19 AM`, `3:18 AM` under a `3:19 AM` header). Pull requests and workflow runs in one stretch now share a single ordered `githubSlip` list sorted oldest-to-newest by each entry's latest event, and the slip header carries the timestamp of the stretch's first item.
+
+Web only. Recovery is a CI-validated beta reverting this change.
+
 ## Unreleased: the "Since you last read" line is gone from conversations
 
 A conversation opened with unread entries drew a line above the first one: "Since you last read · 1 message · from claude:3". The end of a conversation now says where it stands by itself (live work rows, folded work, the newest message), so the sentence repeated what the reader was already looking at, most often for a single message. The divider, the digest behind it (`sinceDigest`) and its styles are removed; the sidebar's unread marks are unchanged.
