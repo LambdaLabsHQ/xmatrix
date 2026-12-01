@@ -141,7 +141,7 @@ async fn run_loop_inputs(
     let agent = test_serialized_agent("claude-test");
     let (_tx, rx) = tokio::sync::mpsc::unbounded_channel();
     let mut events =
-        crate::RunLoopEvents::new(rx, relay, Some("channel"), &agent).without_termination();
+        crate::RunLoopEvents::with_termination(rx, relay, Some("channel"), &agent, false);
     events.pending.extend(queued);
     events.turn_ended("channel", turn_interrupted);
     let mut inputs = [None, None];
@@ -368,7 +368,7 @@ async fn the_hubs_continuation_reaches_the_run_loop_over_the_socket() {
     let rx = relay.event_rx.take().expect("event receiver");
     let agent = test_serialized_agent("claude-test");
     let mut events =
-        crate::RunLoopEvents::new(rx, &relay, Some("channel"), &agent).without_termination();
+        crate::RunLoopEvents::with_termination(rx, &relay, Some("channel"), &agent, false);
     events.pending.push_back(model_switch_event("sonnet"));
     events.turn_ended("channel", true);
     let input = tokio::time::timeout(
