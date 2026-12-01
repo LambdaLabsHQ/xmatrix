@@ -1,5 +1,14 @@
 # Release Updates
 
+## Unreleased: right-rail Agent status & controls, desktop removal of bottom capsules, and inline block `+` staging buffer
+
+Desktop Agent status, waiting plaques, and lifecycle controls move out of bottom capsules into the right-side paper `Agents` panel, and blocks gain an on-demand inline staging buffer:
+
+- **Right-rail `Agents` runtime inspector & controls on desktop**: on `xl+` viewports where the right rail is visible, bottom Agent instance capsules are removed; each Agent row in the right rail displays live doing steps (with `Locate` to jump to the active `anchorMessageId` / work cursor block in the document, or click to open Trace), waiting subject/elapsed/details, runtime issues and dismissible notices, wake failures, launching/failed launches, and inline `Locate`, `Handoff`, armed `Reborn`, and armed `Stop` controls alongside editable `Model` / `Effort` chips.
+- **Inline block staging buffer (`+ Write at block`)**: hovering any block offers `+` (`Write at block`) to open an inline REPL staging buffer (`Edit ≠ Eval`, full `@` / `/` completion, `Enter` to evaluate, `Esc` to close) directly beneath that block.
+
+Web only. Recovery is a CI-validated beta reverting this change.
+
 ## Unreleased: live work stays visible across interim replies, DO hibernation, and catalog changes with lower Hub overhead
 
 Live output previously disappeared mid-turn after an interim marked reply committed, after Durable Object hibernation cleared in-memory watches, or after any Space catalog change invalidated watches without immediate re-subscription; meanwhile every `live_output` frame unconditionally re-serialized the socket's hibernation attachment.

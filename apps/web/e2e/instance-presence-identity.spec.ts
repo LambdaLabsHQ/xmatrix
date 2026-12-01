@@ -40,7 +40,7 @@ for (const { memberId, retainedAlias } of [
       rejections: [], continuations: [], executions: [], nextCursor: null,
     });
     await page.goto("/app/personal-sspaceperso/channels/general-cchannelgen", { waitUntil: "domcontentloaded" });
-    const avatars = page.locator(".app-agent-work-avatar");
+    const avatars = page.locator(".app-details .app-detail-agent-avatar-button");
     await expect(avatars).toHaveCount(1);
     await expect(avatars.locator("img")).toHaveAttribute("src", avatarUrl);
     await expect.poll(() => Boolean(send)).toBe(true);
@@ -101,9 +101,9 @@ test("two successive unknown Instance reports both obtain authoritative cards", 
       registration: { ownerUserId: "owner", machineId: "machine", harness: "claude" } };
     await fixtureChannelCatalog(page, `rapid-authority-${slot}`, [{ ...initial, memberPresence: { ...members } }]);
     send(report);
-    await expect(page.locator(".app-agent-work-avatar")).toHaveCount(slot);
+    await expect(page.locator(".app-details .app-detail-agent-avatar-button")).toHaveCount(slot);
   }
-  await expect(page.locator(".app-agent-work-avatar img")).toHaveCount(2);
+  await expect(page.locator(".app-details .app-detail-agent-avatar-button img")).toHaveCount(2);
 });
 
 /* An Instance joining a Channel is reported twice, together: the Hub sends the
@@ -126,10 +126,10 @@ test("an Instance that joins with its card and its Channel together is placed wi
     status: "busy", connectedAt: E2E_NOW, lastSeenAt: E2E_NOW, instances: [instance] } });
   send({ type: "channel_updated", channel: { ...initial, memberPresence: { [instance.id]: { kind: "agent",
     label: "Claude", instances: [instance], registration: { ownerUserId: "owner", machineId: "machine", harness: "claude" } } } } });
-  await expect(page.locator(".app-agent-work-avatar")).toHaveCount(1);
-  // Past the batch and a catalog read's round trip: the dock stays and nothing was read again.
+  await expect(page.locator(".app-details .app-detail-agent-avatar-button")).toHaveCount(1);
+  // Past the batch and a catalog read's round trip: the rail stays and nothing was read again.
   await page.waitForTimeout(600);
-  await expect(page.locator(".app-agent-work-avatar")).toHaveCount(1);
+  await expect(page.locator(".app-details .app-detail-agent-avatar-button")).toHaveCount(1);
   expect(await fixtureRequests(page, "join-reread")).toEqual([]);
   expect(warnings).toEqual([]);
 });
@@ -162,12 +162,12 @@ test("versioned Instance reports alone drive dock, sender badge and Reborn throu
   await expect.poll(() => Boolean(send)).toBe(true);
   // The connect snapshot never arrived: the report must introduce itself.
   send!({ type: "instance_records", records: [instance] });
-  const dock = page.locator(".app-agent-work-dock");
-  await expect(dock.getByRole("button", { name: /Open codex/ })).toBeVisible();
+  const rail = page.locator(".app-details");
+  await expect(rail.getByRole("button", { name: /Open @codex:1 instance details/i })).toBeVisible();
   await expect(row.getByRole("button", { name: "codex:1 Agent busy", exact: true })).toHaveCount(1);
   // The late/empty directory is a query window, never a roster removal.
   send!({ type: "channel_updated", channel });
-  await expect(dock.getByRole("button", { name: /Open codex/ })).toBeVisible();
+  await expect(rail.getByRole("button", { name: /Open @codex:1 instance details/i })).toBeVisible();
   await page.waitForLoadState("networkidle");
   await page.evaluate(() => { (window as unknown as { __renderCounts: { counting: boolean } }).__renderCounts.counting = true; });
   for (let sequence = 2; sequence <= 20; sequence++) send!({ type: "instance_activity", activities: [
@@ -180,12 +180,12 @@ test("versioned Instance reports alone drive dock, sender badge and Reborn throu
   send!({ type: "instance_records", records: [{ ...instance, lastSeenAt: "2099-01-01T00:00:00Z", revision: { version: 2, sequence: 999 } }] });
   await expect(row.getByText("instance offline", { exact: true })).toBeVisible();
   await expect(row.getByRole("button", { name: "codex:1 Agent offline", exact: true })).toHaveCount(1);
-  await expect(dock.getByRole("button", { name: /Open codex/ })).toHaveCount(0);
+  await expect(rail.getByRole("button", { name: /Open @codex:1 instance details/i })).toHaveCount(0);
   await row.locator(".identity-avatar").hover();
   await expect(row.getByRole("button", { name: /Reborn/ })).toBeVisible();
   send!({ type: "instance_records", records: [{ ...instance, status: "idle", revision: { version: 4, sequence: 1 } }] });
   await expect(row.getByText("instance offline", { exact: true })).toHaveCount(0);
-  await expect(dock.getByRole("button", { name: /Open codex/ })).toBeVisible();
+  await expect(rail.getByRole("button", { name: /Open @codex:1 instance details/i })).toBeVisible();
   await expect(row.getByRole("button", { name: /Reborn/ })).toHaveCount(0);
   // A stop missed while backgrounded is answered by exact ID, including ended
   // rows; the ordinary live/resting catalog window deliberately omits it.

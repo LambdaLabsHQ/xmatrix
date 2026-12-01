@@ -81,7 +81,7 @@ export function agentWaitingSubject(waiting: AgentRuntimeWaiting): { word: strin
   return { word: tasks || waiting.label || (background ? "tasks" : "a tool call"), icon: background ? Layers : SquareTerminal };
 }
 
-function elapsedLabel(ms: number): string {
+export function elapsedLabel(ms: number): string {
   const minutes = Math.floor(Math.max(0, ms) / 60_000);
   if (minutes < 1) return "<1m";
   if (minutes < 60) return `${minutes}m`;
@@ -228,7 +228,7 @@ export function AgentWorkIntentCard({ intent, since, now, busy, waiting }: {
   );
 }
 
-function clockLabel(millis: number): string {
+export function clockLabel(millis: number): string {
   return new Date(millis).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });
 }
 
