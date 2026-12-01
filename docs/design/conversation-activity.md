@@ -105,14 +105,13 @@ field). No runtime derives it from a plan any more (§3.6). The work dock shows
 it beside the Instance's state. Pages already use the same line for heading avatars
 (`pages-live-document.md` §3).
 
-### 3.5 Since
+### 3.5 Since (retired)
 
-When a reader opens a conversation with unread entries, a divider above the
-first unread entry summarizes what happened after it, computed from the
-typed entries rather than written by a model: messages that mention the
-reader, pull requests opened, how many steps were folded, and who posted. Jev only answers choice, score and boolean
-questions, and the Hub has no text-generation dependency; this digest needs
-none.
+A divider above the first unread entry used to summarize what happened after
+the reader's position ("Since you last read · 1 message · from claude:1").
+It was removed on 2026-12-01 (Daniel): the end of a conversation is where it
+stands now, with live work rows and folded work there, so the sentence said
+what the reader was already looking at.
 
 ### 3.6 A pull request reports back
 
