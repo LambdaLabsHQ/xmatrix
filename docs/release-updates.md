@@ -172,6 +172,16 @@ The shell gated the open conversation's rows behind a render authority (`history
 
 - Web only; no schema migration. Recovery is a CI-validated beta reverting this change.
 
+## Unreleased: a stable that no macOS runner took re-runs on another pool
+
+Twice a release's one hosted macOS CLI job waited 15 minutes without being given a runner and was cancelled (`macos-26` on 2026-11-30, `xcode-27` on beta.28, 2026-12-01). A failed beta already recovers on its own, because the train reopens its intents and the next train ships them (beta.30 shipped beta.28's CLI eight minutes later). A failed stable waits for someone to re-run its failed jobs.
+
+- `release-runner-retry.yml` follows every finished Production Release. It re-runs the failed jobs once (`rerun-failed-jobs`, with the token the train dispatches releases with) under three conditions: the release is a stable `xmatrix-vX.Y.Z`, it is the first attempt, and every job that neither succeeded nor was skipped is a hosted macOS job GitHub cancelled before any runner took it, with no runner name and no step run (`scripts/release-runner-retry.mjs`). Any other failure is left as before.
+- On a re-run, `cli-build.yml` asks for the `macos-26` pool instead of `xcode-27`, so the retry does not wait on the same shortage. A first attempt is unchanged.
+- Betas are never re-run here. Re-running one would race the next train that ships its reopened intents, and the channel refuses to move back to the older one.
+
+Migration evidence: the decision run over beta.28's real jobs re-runs it when read as a stable and leaves it as a beta. A first attempt asks for the same runner as before. The re-run is the recovery this document already names for a failed release ("re-running its failed jobs"), on the same run and authorization, with no new deployment path. Recovery: delete `release-runner-retry.yml` and drop the `run_attempt` branch from the macOS runner expression. A stable left failed is then re-run by hand as before.
+
 ## Unreleased: macOS CLI builds move to the macOS 27 image
 
 - The CLI release build and the release-cache warm ran their one macOS job on `macos-26`. On 2026-11-30 two beta CLI releases were cancelled because that job waited 15 minutes without being given a runner, while Linux and Windows built in under four minutes.
