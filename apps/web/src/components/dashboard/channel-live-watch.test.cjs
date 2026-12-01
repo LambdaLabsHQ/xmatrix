@@ -184,3 +184,19 @@ test("the shell's live output follows focus and the socket as one: watch and hel
   clock.advance(CHANNEL_LIVE_WATCH_MS * 2);
   assert.equal(ws.sent.length, 1);
 });
+
+test("rewatch re-asks immediately when standing and resets the renewal timer, and is a no-op otherwise", () => {
+  const { clock, watch, ws } = watching();
+  clock.advance(10_000);
+  assert.equal(ws.sent.length, 1);
+  watch.rewatch();
+  assert.equal(ws.sent.length, 2);
+  assert.deepEqual(ws.sent[1], watchOf("channel-1"));
+  clock.advance(44_999);
+  assert.equal(ws.sent.length, 2);
+  clock.advance(1);
+  assert.equal(ws.sent.length, 3);
+  watch.visible(false);
+  watch.rewatch();
+  assert.equal(ws.sent.length, 3, "hidden page does not rewatch");
+});

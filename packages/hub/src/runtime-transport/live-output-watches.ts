@@ -10,12 +10,11 @@ import { CHANNEL_LIVE_WATCH_MS, type HumanInstanceLiveMessage } from "@xmatrix/p
 
 /**
  * Live output: what an Instance writes, as it writes it, shown to the people
- * looking at its Channel now. Its owner's cell holds the Instance's socket and,
- * in memory only, who is watching each Channel. Nothing here is stored and
- * nothing here reads PostgreSQL: a watch is granted by the watcher's cell,
- * which read the Channel as that person, and lasts `CHANNEL_LIVE_WATCH_MS`. A
- * cell that hibernates forgets its watches, and its frames reach no one until
- * the watcher asks again.
+ * looking at its Channel now. Its owner's cell holds the Instance's socket and
+ * who is watching each Channel. Frames themselves are never stored and never
+ * read PostgreSQL; active watches are mirrored to the cell's own storage on
+ * grant/invalidation so a cell that hibernates between frames does not drop
+ * live output until the next client renewal.
  */
 
 /** One person's watch of one Channel, as the cell that authorized it names it. */
@@ -26,21 +25,85 @@ export interface ChannelLiveWatch {
   userId: string;
 }
 
+/** The slice of Durable Object storage watches use to survive hibernation. */
+export type LiveWatchStorage = Pick<DurableObjectStorage, "get" | "put" | "delete">;
+
 /** People one Channel's frames are forwarded to; a watch past this is not held. */
 export const LIVE_WATCHERS_PER_CHANNEL = 64;
 /** Channels one cell holds watches for. */
 const LIVE_WATCHED_CHANNELS = 256;
+/** How long a same-cell watch may renew without re-reading PostgreSQL (a Space catalog change still ends it at once). */
+export const SAME_CELL_WATCH_AUTH_MS = 5 * 60_000;
+const LIVE_WATCHES_STORAGE_KEY = "live-output-watches";
 const ID_MAX_CHARS = 200;
 const CHANNEL_ID_MAX_CHARS = 180;
 /** How often a cell says what it dropped. */
 const DROP_REPORT_INTERVAL_MS = 60_000;
 
-/** Who watches each Channel until when. Memory only: losing it ends every watch. */
+interface HeldWatcher {
+  expiresAt: number;
+  /** When the authority last confirmed this person may read the Channel, for same-cell renewals. */
+  authAt?: number;
+  /** Every known Instance of the Channel lived in this cell when authorized. */
+  localOnly?: boolean;
+}
+
+type StoredWatchEntry = [
+  channelId: string,
+  spaceId: string,
+  watchers: Array<[userId: string, expiresAt: number, authAt?: number, localOnly?: 1]>,
+];
+
+export interface ChannelLiveWatchGrantOptions {
+  authAt?: number;
+  localOnly?: boolean;
+}
+
+/** Who watches each Channel until when. Mirrored to cell storage on changes so hibernation keeps active watches. */
 export class ChannelLiveWatches {
-  private readonly channels = new Map<string, { spaceId: string; watchers: Map<string, number> }>();
+  private readonly channels = new Map<string, { spaceId: string; watchers: Map<string, HeldWatcher> }>();
+
+  constructor(
+    private readonly storage?: LiveWatchStorage,
+    private readonly keepAlive?: (task: Promise<unknown>) => void,
+  ) {}
+
+  /** Restores unexpired watches written before this cell hibernated. */
+  async hydrate(now = Date.now()): Promise<void> {
+    if (!this.storage) return;
+    let stored: unknown;
+    try {
+      stored = await this.storage.get(LIVE_WATCHES_STORAGE_KEY);
+    } catch (error: unknown) {
+      console.warn("Live output watches could not be restored from storage", {
+        errorCode: error instanceof Error ? error.name : "unknown",
+      });
+      return;
+    }
+    if (!Array.isArray(stored)) return;
+    for (const entry of stored) {
+      if (!Array.isArray(entry) || entry.length < 3) continue;
+      const [channelId, spaceId, rawWatchers] = entry;
+      if (!boundedText(channelId, CHANNEL_ID_MAX_CHARS) || !boundedText(spaceId, ID_MAX_CHARS) || !Array.isArray(rawWatchers)) continue;
+      if (!this.channels.has(channelId) && this.channels.size >= LIVE_WATCHED_CHANNELS) break;
+      const watchers = new Map<string, HeldWatcher>();
+      for (const raw of rawWatchers) {
+        if (!Array.isArray(raw) || raw.length < 2) continue;
+        const [userId, expiresAt, authAt, localOnly] = raw;
+        if (!boundedText(userId, ID_MAX_CHARS) || typeof expiresAt !== "number" || !Number.isFinite(expiresAt) || expiresAt <= now) continue;
+        if (watchers.size >= LIVE_WATCHERS_PER_CHANNEL) break;
+        watchers.set(userId, {
+          expiresAt,
+          ...(typeof authAt === "number" && Number.isFinite(authAt) ? { authAt } : {}),
+          ...(localOnly === 1 ? { localOnly: true } : {}),
+        });
+      }
+      if (watchers.size > 0) this.channels.set(channelId, { spaceId, watchers });
+    }
+  }
 
   /** Holds the watch until `now + CHANNEL_LIVE_WATCH_MS`; false when the cell holds too many to take it. */
-  grant(watch: ChannelLiveWatch, now: number): boolean {
+  grant(watch: ChannelLiveWatch, now: number, options?: ChannelLiveWatchGrantOptions): boolean {
     let held = this.channels.get(watch.channelId);
     // A Channel that moved was authorized again in its new Space; watches read in the old one end.
     if (held && held.spaceId !== watch.spaceId) held = undefined;
@@ -57,16 +120,37 @@ export class ChannelLiveWatches {
       // Dropping the last expired watcher forgot the Channel.
       this.channels.set(watch.channelId, held);
     }
-    held.watchers.set(watch.userId, now + CHANNEL_LIVE_WATCH_MS);
+    const previous = held.watchers.get(watch.userId);
+    const authAt = options?.authAt ?? previous?.authAt;
+    const localOnly = options?.localOnly ?? previous?.localOnly;
+    held.watchers.set(watch.userId, {
+      expiresAt: now + CHANNEL_LIVE_WATCH_MS,
+      ...(authAt !== undefined ? { authAt } : {}),
+      ...(localOnly !== undefined ? { localOnly } : {}),
+    });
+    this.persist(now);
     return true;
+  }
+
+  /**
+   * When this person already holds an active, locally-owned watch whose
+   * authority read is within the backstop (and was not ended by a Space catalog
+   * change), returns its Space and auth timestamp so renewal skips PostgreSQL.
+   */
+  canRenewLocally(channelId: string, userId: string, now: number): { spaceId: string; authAt: number } | undefined {
+    const held = this.channels.get(channelId);
+    const watcher = held?.watchers.get(userId);
+    if (!held || !watcher || watcher.expiresAt <= now || watcher.localOnly !== true || watcher.authAt === undefined) return undefined;
+    if (now - watcher.authAt >= SAME_CELL_WATCH_AUTH_MS) return undefined;
+    return { spaceId: held.spaceId, authAt: watcher.authAt };
   }
 
   /** The people whose watch of the Channel is current. */
   watchers(channelId: string, now: number): string[] {
     const held = this.channels.get(channelId);
     if (!held) return [];
-    for (const [userId, expiresAt] of held.watchers) {
-      if (expiresAt <= now) held.watchers.delete(userId);
+    for (const [userId, watcher] of held.watchers) {
+      if (watcher.expiresAt <= now) held.watchers.delete(userId);
     }
     if (held.watchers.size === 0) this.channels.delete(channelId);
     return [...held.watchers.keys()];
@@ -75,19 +159,53 @@ export class ChannelLiveWatches {
   /** How long the Channel's longest current watch still lasts; zero when none does. */
   remainingMs(channelId: string, now: number): number {
     let latest = 0;
-    for (const expiresAt of this.channels.get(channelId)?.watchers.values() ?? []) latest = Math.max(latest, expiresAt);
+    for (const watcher of this.channels.get(channelId)?.watchers.values() ?? []) latest = Math.max(latest, watcher.expiresAt);
     return Math.max(0, latest - now);
   }
 
   /** Who may read this Space's Channels may have changed: every watch read there ends now. */
-  forgetSpace(spaceId: string): void {
+  forgetSpace(spaceId: string, now = Date.now()): void {
+    let changed = false;
     for (const [channelId, held] of this.channels) {
-      if (held.spaceId === spaceId) this.channels.delete(channelId);
+      if (held.spaceId === spaceId) {
+        this.channels.delete(channelId);
+        changed = true;
+      }
     }
+    if (changed) this.persist(now);
   }
 
   private forgetExpired(now: number): void {
     for (const channelId of this.channels.keys()) this.watchers(channelId, now);
+  }
+
+  private persist(now: number): void {
+    if (!this.storage) return;
+    this.forgetExpired(now);
+    const entries: StoredWatchEntry[] = [];
+    for (const [channelId, held] of this.channels) {
+      const watchers: StoredWatchEntry[2] = [];
+      for (const [userId, watcher] of held.watchers) {
+        if (watcher.expiresAt <= now) continue;
+        watchers.push(
+          watcher.localOnly
+            ? [userId, watcher.expiresAt, watcher.authAt, 1]
+            : watcher.authAt !== undefined
+              ? [userId, watcher.expiresAt, watcher.authAt]
+              : [userId, watcher.expiresAt],
+        );
+      }
+      if (watchers.length > 0) entries.push([channelId, held.spaceId, watchers]);
+    }
+    const task = (entries.length > 0
+      ? this.storage.put(LIVE_WATCHES_STORAGE_KEY, entries)
+      : this.storage.delete(LIVE_WATCHES_STORAGE_KEY))
+      .catch((error: unknown) => {
+        console.warn("Live output watches could not be persisted", {
+          errorCode: error instanceof Error ? error.name : "unknown",
+        });
+      });
+    this.keepAlive?.(task);
   }
 }
 
@@ -97,6 +215,10 @@ export interface ChannelLiveOutputPorts {
   want(channelId: string, forMs: number): void;
   /** Hands frames to this cell's sockets of one person that show the frames' Channel. */
   deliverLocal(userId: string, frames: readonly HumanInstanceLiveMessage[]): void;
+  /** Optional cell storage so watches survive Durable Object hibernation. */
+  storage?: LiveWatchStorage;
+  /** Keeps the cell alive until a storage write finishes (Durable Object waitUntil). */
+  keepAlive?: (task: Promise<unknown>) => void;
   /** People whose sockets live in another cell; absent when this cell reaches no other. */
   remote?: {
     holds(userId: string): boolean;
@@ -107,21 +229,31 @@ export interface ChannelLiveOutputPorts {
 
 /** One cell's live output: the watches it holds and the frames it forwards to them. */
 export class ChannelLiveOutput {
-  private readonly watches = new ChannelLiveWatches();
+  private readonly watches: ChannelLiveWatches;
   private dropped = { wrongChannel: 0, invalid: 0 };
   private dropsReportedAt = 0;
 
-  constructor(private readonly ports: ChannelLiveOutputPorts) {}
+  constructor(private readonly ports: ChannelLiveOutputPorts) {
+    this.watches = new ChannelLiveWatches(ports.storage, ports.keepAlive);
+  }
+
+  hydrate(now = Date.now()): Promise<void> {
+    return this.watches.hydrate(now);
+  }
 
   /**
    * A watch another part of the Hub authorized. This cell's Instances of the
    * Channel are told at once, on a renewal too: each counts the time from the
    * frame it gets.
    */
-  grant(watch: ChannelLiveWatch, now = Date.now()): boolean {
-    if (!this.watches.grant(watch, now)) return false;
+  grant(watch: ChannelLiveWatch, now = Date.now(), options?: ChannelLiveWatchGrantOptions): boolean {
+    if (!this.watches.grant(watch, now, options)) return false;
     this.ports.want(watch.channelId, CHANNEL_LIVE_WATCH_MS);
     return true;
+  }
+
+  canRenewLocally(channelId: string, userId: string, now = Date.now()): { spaceId: string; authAt: number } | undefined {
+    return this.watches.canRenewLocally(channelId, userId, now);
   }
 
   /** What an Instance joining the Channel now is told: how long it is still watched. */
@@ -129,8 +261,8 @@ export class ChannelLiveOutput {
     return this.watches.remainingMs(channelId, now);
   }
 
-  forgetSpace(spaceId: string): void {
-    this.watches.forgetSpace(spaceId);
+  forgetSpace(spaceId: string, now = Date.now()): void {
+    this.watches.forgetSpace(spaceId, now);
   }
 
   /**
