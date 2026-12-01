@@ -285,7 +285,7 @@ test("a handshake refused for another owner's cell claims nothing, so the owner'
   const healthy = f.session(await f.port.authenticate(f.message));
   const claimed = f.state.instanceVersion;
   const commands = f.commands.length;
-  const misrouted = new AgentInstanceRuntimeTransport(f.port, 1000, undefined, undefined, false, () => "foreign_cell");
+  const misrouted = new AgentInstanceRuntimeTransport(f.port, 1000, undefined, undefined, () => "foreign_cell");
   const socket = new Socket();
   misrouted.accept(socket);
   await misrouted.handleFrame(socket, JSON.stringify({ ...f.message, requestId: "misrouted" }));
@@ -295,7 +295,7 @@ test("a handshake refused for another owner's cell claims nothing, so the owner'
   assert.equal(f.commands.length, commands, "no connect was claimed for the refused socket");
   assert.equal((await f.port.refresh("test-token", healthy)).ownerUserId, "owner", "the live connection is not fenced");
   // A socket that named no owner is told to upgrade, and claims nothing either.
-  const ownerless = new AgentInstanceRuntimeTransport(f.port, 1000, undefined, undefined, false, () => "upgrade_required");
+  const ownerless = new AgentInstanceRuntimeTransport(f.port, 1000, undefined, undefined, () => "upgrade_required");
   const legacy = new Socket();
   ownerless.accept(legacy);
   await ownerless.handleFrame(legacy, JSON.stringify({ ...f.message, requestId: "ownerless" }));
@@ -462,7 +462,7 @@ test("inline joinChannel fails closed on foreign channels, malformed payloads, a
   const f3 = fixture();
   const t3 = new AgentInstanceRuntimeTransport(
     Object.assign(f3.port, {}),
-    undefined, undefined, undefined, false,
+    undefined, undefined, undefined,
     () => ({ allowed: false, code: "wrong_cell", retryAfterMs: 100 }),
   );
   const origExecute = f3.port.execute.bind(f3.port);

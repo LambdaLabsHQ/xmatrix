@@ -397,184 +397,102 @@ export function appendMachinePrincipal(url: URL, principal: MachineDaemonPrincip
   if (principal.hostName) url.searchParams.set("hostName", principal.hostName);
 }
 
+type AgentRunRouteRule = readonly [methods: readonly string[] | null, match: string | RegExp];
+
+const AGENT_RUN_EXACT_ROUTES: readonly AgentRunRouteRule[] = [
+  [["GET"], HUB_ROUTES.me_diagnostics],
+  [["GET"], HUB_ROUTES.settings_request_status],
+  [["GET"], HUB_ROUTES.connector_usage],
+  [["GET"], HUB_ROUTES.norn_requests],
+  [["GET"], "/api/admin/billing-grants/candidate"],
+  [["GET"], HUB_ROUTES.spaces],
+  [["GET"], HUB_ROUTES.machine_daemons],
+  [["GET"], HUB_ROUTES.agent_instances],
+  [["GET"], "/api/channels"],
+  [["GET", "POST"], HUB_ROUTES.workspaces],
+  [["GET", "POST"], HUB_ROUTES.automations],
+  [["GET", "POST", "DELETE"], "/api/admin/internal-email-addresses"],
+  [["POST"], "/api/invocations/diagnostics"],
+  [["POST"], HUB_ROUTES.agent_run_turn_timing],
+  [["POST"], HUB_ROUTES.browser_read],
+  [["POST"], HUB_ROUTES.secrets],
+  [["POST"], HUB_ROUTES.run_secrets],
+  [["POST"], HUB_ROUTES.secret_requests],
+  [["POST"], HUB_ROUTES.harness_sign_in_requests],
+  [["POST"], HUB_ROUTES.settings_requests],
+  [["POST"], HUB_ROUTES.machine_harness_actions],
+  [["POST"], HUB_ROUTES.connector_call],
+  [["POST"], HUB_ROUTES.norn_request_answer],
+  [["POST"], HUB_ROUTES.norn_request_delegate],
+  [["POST"], HUB_ROUTES.norn_request_call_off],
+  [["POST"], HUB_ROUTES.norn_request_ask],
+  [["POST"], "/api/ai/jev/evaluate"],
+  [["POST"], "/api/admin/billing-grants"],
+  [["POST"], HUB_ROUTES.cross_space_read_requests],
+  [["POST"], HUB_ROUTES.channels],
+  [["POST"], "/api/cli/commands/run"],
+  [["POST"], RELAY_V2_MESSAGE_ATTACHMENT_PRODUCT_MEDIA_PATH],
+];
+
+const AGENT_RUN_PATTERN_ROUTES: readonly AgentRunRouteRule[] = [
+  [["GET"], /^\/api\/channels\/[^/]+\/(?:metadata-history|memory|page-space|pages|history|launch-context)$/u],
+  [["GET"], /^\/api\/channels\/[^/]+\/messages\/[^/]+\/decision-evidence$/u],
+  [["GET"], /^\/api\/spaces\/[^/]+\/pages(?:\/[^/]+(?:\/history|\/awareness|\/changes|\/programs|\/github-file|\/media\/[^/]+)?)?$/u],
+  [["GET"], /^\/api\/spaces\/[^/]+\/(?:page-migration|launch-targets|agent-registrations)$/u],
+  [["GET"], /^\/api\/spaces\/[^/]+\/cross-space-read-grants\/[^/]+$/u],
+  [["GET"], /^\/api\/spaces\/[^/]+\/support-handoffs\/[^/]+(?:\/(?:messages|diagnostics|logs))?$/u],
+  [["GET"], /^\/api\/machine-daemons\/harness-actions\/[^/]+$/u],
+  [["POST"], /^\/api\/channels\/[^/]+\/(?:metadata-restore|join|leave|messages|messages\/receipt|page-output|pre-review|page-writeback|pull-requests|workflow-runs)$/u],
+  [["POST"], /^\/api\/channels\/[^/]+\/messages\/[^/]+\/reactions$/u],
+  [["POST"], /^\/api\/admin\/email-campaigns\/[^/]+\/send$/u],
+  [["POST"], /^\/api\/spaces\/[^/]+\/(?:pages|page-migration\/apply|agent-registrations\/(?:commands|query|profiles))$/u],
+  [["POST"], /^\/api\/spaces\/[^/]+\/pages\/[^/]+\/(?:live|revisions\/[^/]+\/promote|purge)$/u],
+  [["POST"], /^\/api\/spaces\/[^/]+\/support-handoffs\/[^/]+\/replies$/u],
+  [["POST"], /^\/api\/automations\/[^/]+\/(?:pause|resume)$/u],
+  [["PUT"], /^\/api\/spaces\/[^/]+\/(?:pages\/[^/]+\/(?:publication|summary)|page-links\/[^/]+\/resolution|page-migration\/draft)$/u],
+  [["PATCH"], /^\/api\/channels\/[^/]+$/u],
+  [["DELETE"], /^\/api\/spaces\/[^/]+\/pages\/[^/]+\/claims\/[^/]+$/u],
+  [["GET", "POST"], /^\/api\/spaces\/[^/]+\/pages\/[^/]+\/claims$/u],
+  [["PUT", "DELETE"], /^\/api\/channels\/[^/]+\/memory\/[^/]+$/u],
+  [["PATCH", "DELETE"], /^\/api\/channels\/[^/]+\/messages\/[^/]+$/u],
+  [["PUT", "PATCH", "DELETE"], /^\/api\/spaces\/[^/]+\/pages\/[^/]+$/u],
+  [["GET", "POST", "DELETE"], /^\/api\/spaces\/[^/]+\/page-links$/u],
+  [["GET", "PATCH", "DELETE"], /^\/api\/automations\/[^/]+$/u],
+  // Retired schedule routes answer every method identically (index-routes-automation.ts).
+  [null, /^\/api\/spaces\/[^/]+\/pages\/[^/]+\/automations(?:\/[^/]+(?:\/(?:pause|resume|run|reference))?)?$/u],
+];
+
+const AGENT_RUN_ATTACHMENT_WRITE_ROUTES: readonly AgentRunRouteRule[] = [
+  [["PUT"], /^\/api\/relay-v2\/private-r2\/uploads\/[^/]+(?:\/staging|\/multipart\/parts\/[1-9][0-9]*)?(?:\/scope\/[^/]+)?$/u],
+  [["POST"], RELAY_R2_UPLOAD_INTENT_PATH],
+  [["POST"], RELAY_R2_BLOB_REF_PATH],
+  [["POST"], RELAY_R2_BLOB_REF_RELEASE_PATH],
+  [["POST"], /^\/api\/relay-v2\/private-r2\/uploads\/[^/]+\/(?:verify|multipart|multipart\/complete)(?:\/scope\/[^/]+)?$/u],
+  [["POST"], /^\/api\/channels\/[^/]+\/messages\/[^/]+\/attachments$/u],
+];
+
+function matchesAgentRunRule(method: string, path: string, [methods, match]: AgentRunRouteRule): boolean {
+  if (methods && !methods.includes(method)) return false;
+  return typeof match === "string" ? path === match : match.test(path);
+}
+
 export function agentRunHttpRouteAllowed(
   request: Request,
   principal: AgentRunPrincipal,
 ): boolean {
   if (agentBillingReadRoute(request, principal)) return true;
+  const { method } = request;
   const path = new URL(request.url).pathname;
-  if (request.method === "GET" && /^\/api\/channels\/[^/]+\/metadata-history$/.test(path)) return true;
-  if (request.method === "POST" && /^\/api\/channels\/[^/]+\/metadata-restore$/.test(path)) return true;
-  if (request.method === "GET" && /^\/api\/channels\/[^/]+\/messages\/[^/]+\/decision-evidence$/.test(path)) return true;
-  if (request.method === "POST" && /^\/api\/channels\/[^/]+\/join$/.test(path)) return true;
-  // The route stops the run itself, and refuses any Channel but its own.
-  if (request.method === "POST" && /^\/api\/channels\/[^/]+\/leave$/.test(path)) return true;
-  if (request.method === "POST" && path === "/api/invocations/diagnostics") return true;
-  // A Run reads its owner's diagnostics consent before sending a turn timing.
-  // The choice itself stays the person's: PUT is not admitted here.
-  if (request.method === "GET" && path === HUB_ROUTES.me_diagnostics) return true;
-  // A Run reports one finished turn's durations. The route files them under
-  // the Run's own registration, never under anything the body claims.
-  if (request.method === "POST" && path === HUB_ROUTES.agent_run_turn_timing) return true;
-  // Reads a page through its owner's browser; the route refuses any Channel the Run is not delegated.
-  if (request.method === "POST" && path === HUB_ROUTES.browser_read) return true;
-  // Saves a credential the Run already holds into its Space: the route proves
-  // the live Run and refuses an alias the Space already has.
-  if (request.method === "POST" && path === HUB_ROUTES.secrets) return true;
-  // Its Space's secrets the Run may read now: every `auto` one, and each
-  // `ask` one a Space admin approved for it.
-  if (request.method === "POST" && path === HUB_ROUTES.run_secrets) return true;
-  // Ask a Space admin, on a card in its Channel, for a secret it may not read yet.
-  if (request.method === "POST" && path === HUB_ROUTES.secret_requests) return true;
-  // Ask its owner, on a card in its Channel, to sign a harness in on one of their Machines.
-  if (request.method === "POST" && path === HUB_ROUTES.harness_sign_in_requests) return true;
-  // Ask a Space admin, on a card in its Channel, for connector settings, and read where they stand.
-  if (request.method === "POST" && path === HUB_ROUTES.settings_requests) return true;
-  if (request.method === "GET" && path === HUB_ROUTES.settings_request_status) return true;
-  // Ask its own Machine to look at its harnesses again; the route refuses any other action.
-  if (request.method === "POST" && path === HUB_ROUTES.machine_harness_actions) return true;
-  // Its Channel's connected apps and their commands.
-  if (request.method === "GET" && path === HUB_ROUTES.connector_usage) return true;
-  // Private connector reads are scoped to the live requesting Run's own Channel.
-  if (request.method === "POST" && path === HUB_ROUTES.connector_call) return true;
-  // Norn requests in its own Channel: the route proves the Run holds the one it answers.
-  if (request.method === "GET" && path === HUB_ROUTES.norn_requests) return true;
-  if (request.method === "POST" && path === HUB_ROUTES.norn_request_answer) return true;
-  if (request.method === "POST" && path === HUB_ROUTES.norn_request_delegate) return true;
-  if (request.method === "POST" && path === HUB_ROUTES.norn_request_call_off) return true;
-  if (request.method === "POST" && path === HUB_ROUTES.norn_request_ask) return true;
-  if (request.method === "POST" && path === "/api/ai/jev/evaluate") return true;
-  // Complimentary Pro: the routes admit only a live Run whose owner is a platform admin.
-  if (request.method === "GET" && path === "/api/admin/billing-grants/candidate") return true;
-  if (request.method === "POST" && path === "/api/admin/billing-grants") return true;
-  // Campaign email batches: the same live-Run-of-a-platform-admin rule as grants.
-  if (request.method === "POST" && /^\/api\/admin\/email-campaigns\/[^/]+\/send$/u.test(path)) return true;
-  if (["GET", "POST", "DELETE"].includes(request.method) && path === "/api/admin/internal-email-addresses") return true;
-  if (request.method === "POST" && /^\/api\/channels\/[^/]+\/messages\/receipt$/u.test(path)) return true;
-  if (request.method === "POST" && /^\/api\/channels\/[^/]+\/page-output$/u.test(path)) return true;
-  // Channel memory authorizes the exact Run in the repository: read where both
-  // it and its owner may, propose where it may write, curate only as the creator.
-  if ((request.method === "GET" && /^\/api\/channels\/[^/]+\/memory$/u.test(path)) ||
-      (["PUT", "DELETE"].includes(request.method) && /^\/api\/channels\/[^/]+\/memory\/[^/]+$/u.test(path))) {
-    return true;
-  }
-  // Cross-Space read grants: ask the owner and poll the answer. Deciding is
-  // the owner's alone, so the decision route never admits a Run.
-  // Pages authorize the exact Run in the repository, with its owner's page
-  // access: Agents read, edit, arrange, restore and publish pages as the owner may.
-  if (request.method === "GET" && /^\/api\/spaces\/[^/]+\/pages(?:\/[^/]+(?:\/history|\/awareness|\/changes|\/programs|\/github-file|\/media\/[^/]+)?)?$/u.test(path)) return true;
-  if (request.method === "POST" && /^\/api\/spaces\/[^/]+\/pages$/u.test(path)) return true;
-  // The page route authorizes the live Run and edit access before issuing a
-  // co-writer ticket; Runs cannot join as raw document-sync clients.
-  if (request.method === "POST" && /^\/api\/spaces\/[^/]+\/pages\/[^/]+\/live$/u.test(path)) return true;
-  if (["PUT", "PATCH", "DELETE"].includes(request.method) && /^\/api\/spaces\/[^/]+\/pages\/[^/]+$/u.test(path)) return true;
-  if (request.method === "POST" && /^\/api\/spaces\/[^/]+\/pages\/[^/]+\/(?:revisions\/[^/]+\/promote|purge)$/u.test(path)) return true;
-  if (request.method === "PUT" && /^\/api\/spaces\/[^/]+\/pages\/[^/]+\/(?:publication|summary)$/u.test(path)) return true;
-  // The Agent reviewing a pull request in its review conversation records the verdict.
-  if (request.method === "POST" && /^\/api\/channels\/[^/]+\/pre-review$/u.test(path)) return true;
-  // A CLI released before page claims were removed is told they are gone (index-routes-pages.ts).
-  if (["GET", "POST"].includes(request.method) && /^\/api\/spaces\/[^/]+\/pages\/[^/]+\/claims$/u.test(path)) return true;
-  if (request.method === "DELETE" && /^\/api\/spaces\/[^/]+\/pages\/[^/]+\/claims\/[^/]+$/u.test(path)) return true;
-  if (request.method === "POST" && /^\/api\/channels\/[^/]+\/page-writeback$/u.test(path)) return true;
-  // A CLI released while schedule lines ran still calls a page's schedule routes; its Run is told they are retired
-  // (index-routes-automation.ts).
-  if (/^\/api\/spaces\/[^/]+\/pages\/[^/]+\/automations(?:\/[^/]+(?:\/(?:pause|resume|run|reference))?)?$/u.test(path)) return true;
-  if (["GET", "POST", "DELETE"].includes(request.method) && /^\/api\/spaces\/[^/]+\/page-links$/u.test(path)) return true;
-  if (request.method === "PUT" && /^\/api\/spaces\/[^/]+\/page-links\/[^/]+\/resolution$/u.test(path)) return true;
-  if (request.method === "GET" && /^\/api\/channels\/[^/]+\/(?:page-space|pages)$/u.test(path)) return true;
-  // An owner's or admin's Run reads, drafts and applies the move to pages.
-  if (request.method === "GET" && /^\/api\/spaces\/[^/]+\/page-migration$/u.test(path)) return true;
-  if (request.method === "PUT" && /^\/api\/spaces\/[^/]+\/page-migration\/draft$/u.test(path)) return true;
-  if (request.method === "POST" && /^\/api\/spaces\/[^/]+\/page-migration\/apply$/u.test(path)) return true;
-  if (request.method === "POST" && path === HUB_ROUTES.cross_space_read_requests) return true;
-  if (request.method === "GET" && /^\/api\/spaces\/[^/]+\/cross-space-read-grants\/[^/]+$/u.test(path)) return true;
-  // A Run working in a support conversation reads and answers its handoff; the
-  // routes prove the exact Run and that conversation (support-handoff.ts).
-  if (request.method === "GET" &&
-      /^\/api\/spaces\/[^/]+\/support-handoffs\/[^/]+(?:\/(?:messages|diagnostics|logs))?$/u.test(path)) return true;
-  if (request.method === "POST" && /^\/api\/spaces\/[^/]+\/support-handoffs\/[^/]+\/replies$/u.test(path)) return true;
-  // Human collaboration parity: open threads, create and reorganize Channels,
-  // edit and delete its own messages, react, read the launch catalog. Each route
-  // proves the exact Run and its owner through requireAgentRunChannelDelegation.
-  if (request.method === "POST" && path === HUB_ROUTES.channels) return true;
-  if (request.method === "PATCH" && /^\/api\/channels\/[^/]+$/u.test(path)) return true;
-  if (["PATCH", "DELETE"].includes(request.method) &&
-      /^\/api\/channels\/[^/]+\/messages\/[^/]+$/u.test(path)) return true;
-  if (request.method === "POST" && /^\/api\/channels\/[^/]+\/messages\/[^/]+\/reactions$/u.test(path)) return true;
-  // A Run reports a pull request it opened; the route proves the exact Run.
-  if (request.method === "POST" && /^\/api\/channels\/[^/]+\/pull-requests$/u.test(path)) return true;
-  // A Run follows a workflow run it started; the route proves the exact Run.
-  if (request.method === "POST" && /^\/api\/channels\/[^/]+\/workflow-runs$/u.test(path)) return true;
-  if (request.method === "GET" && /^\/api\/spaces\/[^/]+\/launch-targets$/u.test(path)) return true;
-
-  if (request.method === "POST") {
-    const transfer = /^\/api\/channels\/([^/]+)\/transfer-proposals$/.exec(path);
+  if (AGENT_RUN_EXACT_ROUTES.some((rule) => matchesAgentRunRule(method, path, rule))) return true;
+  if (AGENT_RUN_PATTERN_ROUTES.some((rule) => matchesAgentRunRule(method, path, rule))) return true;
+  if (method === "POST") {
+    const transfer = /^\/api\/channels\/([^/]+)\/transfer-proposals$/u.exec(path);
     if (transfer) {
       try { return decodeURIComponent(transfer[1]) === principal.channelId; } catch { return false; }
     }
   }
-  if (request.method === "GET" && path === HUB_ROUTES.spaces) return true;
-  // The owner's Machines and their harness actions, read as the owner.
-  if (request.method === "GET" && path === HUB_ROUTES.machine_daemons) return true;
-  if (request.method === "GET" && /^\/api\/machine-daemons\/harness-actions\/[^/]+$/u.test(path)) return true;
-  // Its owner's Workspaces and Agents: read them, register a directory on its
-  // own Machine, and add an Agent there (the routes bound each to the Run).
-  if (["GET", "POST"].includes(request.method) && path === HUB_ROUTES.workspaces) return true;
-  if (request.method === "GET" && /^\/api\/spaces\/[^/]+\/agent-registrations$/u.test(path)) return true;
-  if (request.method === "POST" && /^\/api\/spaces\/[^/]+\/agent-registrations\/commands$/u.test(path)) return true;
-  // It reads its owner's Agents' settings to change their model (the route
-  // bounds it to its owner's Agents in its own Space).
-  if (request.method === "POST" && /^\/api\/spaces\/[^/]+\/agent-registrations\/query$/u.test(path)) return true;
-  // It describes what a harness is for in its own Space, as its owner may (the route bounds it to that Space).
-  if (request.method === "POST" && /^\/api\/spaces\/[^/]+\/agent-registrations\/profiles$/u.test(path)) return true;
-  if (request.method === "GET" && path === HUB_ROUTES.agent_instances) return true;
-  if (request.method === "GET" && path === "/api/channels") return true;
-  if (request.method === "GET" && /^\/api\/channels\/[^/]+\/(?:history|launch-context)$/.test(path)) {
-    return true;
-  }
-  const canWriteAttachments = principal.permissions.includes(
-    AGENT_RUN_PERMISSION_CHANNEL_ATTACHMENTS_WRITE,
-  );
-  if (
-    canWriteAttachments &&
-    request.method === "PUT" &&
-    /^\/api\/relay-v2\/private-r2\/uploads\/[^/]+(?:\/staging|\/multipart\/parts\/[1-9][0-9]*)?(?:\/scope\/[^/]+)?$/.test(path)
-  ) {
-    return true;
-  }
-  if (
-    canWriteAttachments &&
-    request.method === "POST" &&
-    (
-      path === RELAY_R2_UPLOAD_INTENT_PATH ||
-      path === RELAY_R2_BLOB_REF_PATH ||
-      path === RELAY_R2_BLOB_REF_RELEASE_PATH ||
-      /^\/api\/relay-v2\/private-r2\/uploads\/[^/]+\/(?:verify|multipart|multipart\/complete)(?:\/scope\/[^/]+)?$/.test(path) ||
-      /^\/api\/channels\/[^/]+\/messages\/[^/]+\/attachments$/.test(path)
-    )
-  ) {
-    return true;
-  }
-  // Hub-defined CLI commands; each acts only through routes this check admits on its own.
-  if (request.method === "POST" && path === "/api/cli/commands/run") return true;
-  // Likewise the Space-wide Automation routes, which answer every caller the same (index-routes-automation.ts).
-  if (
-    (request.method === "GET" || request.method === "POST") &&
-    path === HUB_ROUTES.automations
-  ) return true;
-  if (
-    (request.method === "GET" || request.method === "PATCH" || request.method === "DELETE") &&
-    /^\/api\/automations\/[^/]+$/.test(path)
-  ) return true;
-  if (
-    request.method === "POST" &&
-    /^\/api\/automations\/[^/]+\/(pause|resume)$/.test(path)
-  ) return true;
-  if (request.method !== "POST") return false;
-  return (
-    /^\/api\/channels\/[^/]+\/messages$/.test(path) ||
-    path === RELAY_V2_MESSAGE_ATTACHMENT_PRODUCT_MEDIA_PATH
-  );
+  return principal.permissions.includes(AGENT_RUN_PERMISSION_CHANNEL_ATTACHMENTS_WRITE) &&
+    AGENT_RUN_ATTACHMENT_WRITE_ROUTES.some((rule) => matchesAgentRunRule(method, path, rule));
 }
 
 export function requireHumanAuth(user: AuthUser): AuthUser {
@@ -700,27 +618,7 @@ export function requireAdmin(request: Request, env: Env) {
 
 const ADMIN_TOKEN_MIN_LENGTH = 32;
 
-export class RelayV2MigrationDisabled extends Error {
-  readonly name = "RelayV2MigrationDisabled";
-}
-
-export class RelayV2ProductAuthorityUnavailable extends Error {
-  readonly name = "RelayV2ProductAuthorityUnavailable";
-}
-
 export function relayR2PrivateErrorResponse(error: unknown, context?: () => ErrorReportContext): Response {
-  if (error instanceof RelayV2MigrationDisabled) {
-    return privateJsonResponse(
-      { error: "Relay V2 migration routes are disabled", code: "relay_v2_migration_disabled" },
-      404,
-    );
-  }
-  if (error instanceof RelayV2ProductAuthorityUnavailable) {
-    return privateJsonResponse(
-      { error: error.message, code: "relay_authority_authority_required", retryable: false },
-      409,
-    );
-  }
   const failure = requestFailure(error, context);
   // A domain rejection keeps its own status and code; only an outage is the storage being unavailable.
   if (error instanceof ControlError) return failureResponse(failure, PRIVATE_JSON_HEADERS);
@@ -1002,13 +900,3 @@ export function getDeviceAuthBroker(env: Env) {
   const id = env.DEVICE_AUTH.idFromName("default");
   return env.DEVICE_AUTH.get(id);
 }
-
-// Product UX media read-through companion to Authority channel-history: stream one
-// attachment after Authority rechecks channel ACL without requiring Local Replica
-// readiness. Replica capability path above remains the verified primary path.
-// Relay V2 migration dual-path control plane is permanently retired.
-// All /api/admin/relay-v2/migration/* methods refuse; Room remains for PITR only.
-
-// memory-fabric v0 — generic channel annotations
-// The durable authority phase is the only transport switch. Once Authority is
-// active, Runtime failures propagate without a fallback path.
