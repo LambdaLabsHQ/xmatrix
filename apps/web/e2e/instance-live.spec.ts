@@ -38,12 +38,30 @@ test("a reply an Agent is writing grows in the timeline and becomes its message 
   });
   const timeline = page.locator(".app-message-timeline");
 
-  // The work row says what the Instance is doing now.
+  // The work row says what the Instance is doing now, styled on the same headerless pill and ruled steps as finished work.
   live({ state: "thinking" });
   await expect(timeline.getByRole("status", { name: "Thinking", exact: true })).toBeVisible();
-  live({ state: "tool", toolName: "Bash" });
-  await expect(timeline.getByRole("status", { name: "Bash", exact: true })).toBeVisible();
+  live({ state: "tool", toolName: "Bash", toolDetail: "pnpm test" });
+  const liveFold = timeline.locator(".app-work-fold");
+  await expect(liveFold).toHaveCount(1);
+  const liveHead = liveFold.locator(".app-work-fold-head");
+  await expect(liveHead).toContainText(space.agents[0]!.instances[0]!.label);
+  await expect(timeline.getByRole("status", { name: "Bash · pnpm test", exact: true })).toBeVisible();
   await expect(timeline.getByRole("status", { name: "Thinking", exact: true })).toHaveCount(0);
+  const livePillStyle = await liveHead.evaluate((node) => {
+    const s = getComputedStyle(node);
+    return { bg: s.backgroundColor, radius: Number.parseFloat(s.borderRadius), fontSize: Number.parseFloat(s.fontSize) };
+  });
+  expect(livePillStyle.bg).not.toBe("rgba(0, 0, 0, 0)");
+  expect(livePillStyle.radius).toBeGreaterThanOrEqual(999);
+  expect(livePillStyle.fontSize).toBeLessThanOrEqual(12.5);
+  await expect(liveFold.locator(".app-work-fold-tool")).toHaveCount(0);
+  await liveHead.click();
+  await expect(liveFold.locator(".app-work-fold-tool").first()).toHaveText("Bash");
+  await expect(liveFold.getByText("pnpm test")).toHaveCount(2);
+  await page.screenshot({ path: test.info().outputPath("live-work-fold.png"), fullPage: false });
+  await liveHead.click();
+  await expect(liveFold.locator(".app-work-fold-tool")).toHaveCount(0);
 
   // Text that stays local to the Run is never a row.
   live({ append: "private scratch text" });
