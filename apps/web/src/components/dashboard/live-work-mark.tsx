@@ -52,12 +52,17 @@ export function workElapsed(ms: number): string {
   return `${Math.floor(minutes / 60)}h ${String(minutes % 60).padStart(2, "0")}m`;
 }
 
-function liveWorkTally(progress: { since: number; actions: number } | undefined, now: number): string {
-  if (!progress) return "";
-  return [
-    workElapsed(now - progress.since),
-    progress.actions > 0 ? `${progress.actions} ${progress.actions === 1 ? "action" : "actions"}` : "",
-  ].filter(Boolean).join(" · ");
+function useLiveWorkStatus(instanceId: string | undefined, fallback: string) {
+  const progress = useInstanceLiveProgress(instanceId);
+  const now = useNow(1000, Boolean(progress));
+  const step = progress ? (progress.detail ? `${progress.label} · ${progress.detail}` : progress.label) : fallback;
+  const tally = progress
+    ? [
+      workElapsed(now - progress.since),
+      progress.actions > 0 ? `${progress.actions} ${progress.actions === 1 ? "action" : "actions"}` : "",
+    ].filter(Boolean).join(" · ")
+    : "";
+  return { progress, step, tally };
 }
 
 function LiveWorkStopButton({
@@ -114,10 +119,7 @@ export const LiveWorkMark = memo(function LiveWorkMark({
    */
   reply?: string;
 }) {
-  const progress = useInstanceLiveProgress(instanceId);
-  const now = useNow(1000, Boolean(progress));
-  const step = progress ? (progress.detail ? `${progress.label} · ${progress.detail}` : progress.label) : fallback;
-  const tally = liveWorkTally(progress, now);
+  const { progress, step, tally } = useLiveWorkStatus(instanceId, fallback);
 
   if (reply && progress && progress.reply !== reply) return null;
   return (
@@ -156,10 +158,7 @@ export const LiveWorkFold = memo(function LiveWorkFold({
   open: boolean;
   onToggle: () => void;
 }) {
-  const progress = useInstanceLiveProgress(instanceId);
-  const now = useNow(1000, Boolean(progress));
-  const step = progress ? (progress.detail ? `${progress.label} · ${progress.detail}` : progress.label) : fallback;
-  const tally = liveWorkTally(progress, now);
+  const { progress, step, tally } = useLiveWorkStatus(instanceId, fallback);
   const steps = progress?.steps ?? [];
   const hasSteps = steps.length > 0;
   const head = (
