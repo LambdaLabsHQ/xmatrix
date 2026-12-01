@@ -125,7 +125,7 @@ test("Human WebSocket reconnect keeps the Agent Instance and historical avatar s
 
   await page.goto("/app/personal-sspaceperso/channels/general-cchannelgen", { waitUntil: "domcontentloaded" });
 
-  const workAvatar = page.locator(".app-agent-work-avatar").filter({ has: page.locator("img") });
+  const workAvatar = page.locator(".app-details .app-detail-agent-avatar-button").filter({ has: page.locator("img") });
   const messageRow = page.locator(".app-message-row", { hasText: messageBody });
   const messageAvatar = messageRow.locator(".message-author-avatar img");
   await expect(workAvatar).toHaveCount(1);

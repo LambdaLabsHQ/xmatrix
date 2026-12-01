@@ -1,7 +1,7 @@
 "use client";
 
 import { memo, useEffect, useRef, useState } from "react";
-import { Check, Copy, MoreHorizontal, Pencil, Reply, SmilePlus, Trash2 } from "lucide-react";
+import { Check, Copy, MoreHorizontal, Pencil, Plus, Reply, SmilePlus, Trash2 } from "lucide-react";
 
 import { PaperPopover } from "@/components/ui/material-surfaces";
 import { cn } from "@/lib/utils";
@@ -46,6 +46,7 @@ export const MessageHoverToolbar = memo(function MessageHoverToolbar({
   copied,
   onCopy,
   onReply,
+  onWriteAtBlock,
   onReact,
   onEdit,
   onRecall,
@@ -54,6 +55,7 @@ export const MessageHoverToolbar = memo(function MessageHoverToolbar({
   copied: boolean;
   onCopy: () => void;
   onReply: () => void;
+  onWriteAtBlock?: () => void;
   onReact: (emoji: string) => void;
   onEdit?: () => void;
   onRecall?: () => void;
@@ -175,6 +177,18 @@ export const MessageHoverToolbar = memo(function MessageHoverToolbar({
           <SmilePlus className="size-3.5" />
         </button>
         <span aria-hidden="true" className="mx-1 h-4 w-px shrink-0 bg-foreground/15" />
+        {onWriteAtBlock && (
+          <button
+            type="button"
+            title="Write at block"
+            aria-label="Write at block"
+            data-action="write-at-block"
+            className={BUTTON_CLASS_NAME}
+            onClick={onWriteAtBlock}
+          >
+            <Plus className="size-3.5" />
+          </button>
+        )}
         <button type="button" title="Reply (R)" aria-label="Reply" className={BUTTON_CLASS_NAME} onClick={onReply}>
           <Reply className="size-3.5" />
         </button>

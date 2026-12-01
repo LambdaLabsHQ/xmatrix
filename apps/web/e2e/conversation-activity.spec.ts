@@ -97,8 +97,8 @@ test("retired plan entries are left out, and talk and pull requests stay whole",
   // and its pull request after its finding.
   await expect(page.locator(".app-message-continuation-gutter")).toHaveCount(3);
 
-  // The work dock still says what the Instance is on now, as its presence says.
-  await expect(page.locator(".app-agent-work-intent")).toContainText("Writing the Web part");
+  // The right-side Agents rail still says what the Instance is on now, as its presence says.
+  await expect(page.locator(".app-details")).toContainText("Writing the Web part");
 
   await page.screenshot({ path: test.info().outputPath("conversation-activity.png"), fullPage: false });
 });
@@ -304,6 +304,34 @@ test("avatar status stays still while live work and rest states change", async (
   await expect(avatar).toBeVisible();
   await expect(dot).toHaveCount(0);
 });
+
+test("desktop moves waiting plaques and controls into the right-side Agents rail and drops bottom capsules", async ({ page }, testInfo) => {
+  await openWaitingChannel(page, {
+    kind: "background",
+    label: "2 tasks",
+    details: ["Subscribe to beta.41 release workflow", "Add the release notes"],
+    sinceMillis: Date.now() - 2 * 60_000 - 5_000,
+  });
+
+  await expect(page.locator(".app-agent-work-item")).toHaveCount(0);
+  const rail = page.locator(".app-details");
+  const waiting = rail.locator('[data-waiting="background"]');
+  await expect(waiting).toBeVisible();
+  await expect(waiting).toContainText("2 tasks");
+  await expect(waiting).toContainText("2m");
+  await expect(waiting).toContainText("Subscribe to beta.41 release workflow");
+  await expect(waiting).toContainText("Add the release notes");
+
+  const toolbar = rail.getByRole("toolbar", { name: "Controls for claude:1" });
+  await expect(toolbar.getByRole("button", { name: "Hand off claude:1" })).toBeVisible();
+  await expect(toolbar.getByRole("button", { name: "Reborn claude:1" })).toBeVisible();
+  await expect(toolbar.getByRole("button", { name: "Stop claude:1" })).toBeVisible();
+
+  await page.screenshot({ path: testInfo.outputPath("desktop-rail-waiting-controls.png") });
+});
+
+test.describe("narrow viewport work dock", () => {
+test.use({ viewport: { width: 1024, height: 900 } });
 
 test("a waiting Instance grows into an island that says what it waits on and for how long", async ({ page }) => {
   await openWaitingChannel(page, { kind: "tool", label: "Wait for CI on PR #3781", details: ["gh pr checks 3781 --watch"],
@@ -556,6 +584,8 @@ test("the island's words and the face each show their own card above the item, i
   const toolbarChrome = await chrome('[role="toolbar"]');
   await item.locator(".app-agent-work-intent").hover();
   expect(await chrome('[data-mode="card"]')).toEqual(toolbarChrome);
+});
+
 });
 
 const github = { kind: "app", identityId: "app:github", label: "GitHub", name: "GitHub", userId: "", email: "" };

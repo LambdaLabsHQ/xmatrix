@@ -8,7 +8,7 @@ import { spaceLaunchTargetsQuery } from "./space-launch-targets-query";
 import { applyComposerLaunchToSend } from "./composer-launch-preview";
 import { useComposerLaunchPreview } from "./use-composer-launch-preview";
 import { ComposerLaunchBar } from "./composer-launch-bar";
-import { registrationMachineBusy, registrationMachineName } from "./machine-name-presentation";
+import { ChannelDetailsAgents, type ChannelDetailsAgentControlsProps } from "./channel-details-agents";
 import { ImageGalleryLightbox } from "./attachment-lightbox";
 import { useSystemBackHandler } from "./use-system-back";
 import { useMessageReferenceCatalog } from "./message-reference-catalog";
@@ -33,8 +33,6 @@ import {
   type AgentInvocationSelection,
 } from "@xmatrix/protocol";
 
-import { AgentIdentityLabels } from "./agent-identity-labels";
-
 import { MESSAGE_SURFACE_METRICS_EVENT, messageSurfaceOf } from "./message-surface-metrics";
 import { DetailBlock } from "./workspace-admin-views";
 
@@ -47,8 +45,6 @@ import {
 } from "./workspace-shell-constants";
 
 import {
-  agentInstanceUsageLimit,
-  channelAgentInstanceWorkspaceTag,
   formatPercent,
   Tag,
   tagsFromUsage,
@@ -75,17 +71,13 @@ import {
   AttachmentOriginalOption,
   attachVideoMetadata,
   channelAttachmentKindForFile,
-  channelOnlineAgentAvatarItems,
   cleanStatusChips,
   clipboardHasTextPayload,
   defaultAttachmentName,
   formatFileSize,
-  formatMember,
   latestEventTimestampMs,
-  memberPresence,
   pastedImageFiles,
   prepareImageAttachmentFile,
-  agentInstancePresenceLabel,
   presenceStatusLabel,
   relativeTime,
   shortId,
@@ -131,8 +123,6 @@ import {
 } from "lucide-react";
 import { isExtensionInlinePopover, leaveOutEmbedBrowserPage, openWebPageLink } from "@/lib/extension-embed";
 import { useEmbedBrowserPage } from "./use-extension-companion";
-
-import { Face } from "@/components/dashboard/face";
 
 import {
   type MentionInstanceTargetScope,
@@ -2021,7 +2011,15 @@ export const ChannelDetails = memo(function ChannelDetails({
   token,
   connectorRevision,
   currentUserMemberId,
+  timeline,
+  events,
+  stoppingAgentInstanceIds,
+  reborningAgentInstanceIds,
+  onStopAgentInstance,
+  onRebornAgentInstance,
+  onHandoffAgentInstance,
   onOpenAgentTrace,
+  onJumpToMessage,
   onRunChannelCommand,
   onManageApps,
   onDeleteChannel,
@@ -2029,7 +2027,7 @@ export const ChannelDetails = memo(function ChannelDetails({
   mobileOverlayOpen = false,
   onCloseMobileOverlay,
   webPages = [],
-}: {
+}: ChannelDetailsAgentControlsProps & {
   /**
    * The web pages this reader was on when they wrote here (the Chrome side panel's browserPage), latest first:
    * a way back to the page the conversation is about. The reader's own only (Daniel 2026-11-24): someone else's
@@ -2043,7 +2041,6 @@ export const ChannelDetails = memo(function ChannelDetails({
   token?: string;
   connectorRevision?: string;
   currentUserMemberId: string;
-  onOpenAgentTrace: (target: AgentTraceTarget) => void;
   /**
    * Post a command (`@github:subscribe:…`, `@agent:1 /model …`) as a message in
    * this channel. One decision is one message; a command that needs several
@@ -2068,9 +2065,20 @@ export const ChannelDetails = memo(function ChannelDetails({
     setAboutSummaryError(null);
   }, [channelId]);
 
-  const agentItems = useMemo(
-    () => channelOnlineAgentAvatarItems(channel),
-    [channel]
+  const renderAgentChips = useCallback(
+    ({ instance, usageLimit, mention }: {
+      instance: SerializedAgentInstance;
+      usageLimit?: UsageLimitSummary;
+      mention?: string;
+    }) => (
+      <LiveAgentPresentationChips
+        instance={instance}
+        usageLimit={usageLimit}
+        mention={mention}
+        onRunCommand={onRunChannelCommand}
+      />
+    ),
+    [onRunChannelCommand],
   );
   const connectorsQuery = useQuery({
     queryKey: xmatrixQueryKeys.domain(
@@ -2177,95 +2185,23 @@ export const ChannelDetails = memo(function ChannelDetails({
           </DetailBlock>
           )}
 
-          {agentItems.length > 0 && (
-          <DetailBlock title="Agents">
-            <div className="space-y-2">
-                  {agentItems.map((item) => {
-                    const presence = memberPresence(channel, item.member);
-                    if (presence.kind !== "agent") return null;
-                    // The member's registration names its owner and machine.
-                    const registration = presence.registration;
-                    const label = formatMember(channel, item.member);
-                    const instance = item.instance;
-                    const owner = space?.members.find(member => member.userId === registration?.ownerUserId);
-                    const ownerLabel = owner?.name || owner?.email || registration?.ownerUserId;
-                    const machineId = instance.machineId ?? registration?.machineId;
-                    const machineTarget = machineId ? { machineId, ownerUserId: registration?.ownerUserId } : undefined;
-                    const machineLabel = registrationMachineName(machineCatalog.data?.registrations ?? [],
-                      instance.machineId ?? registration?.machineId, registration?.ownerUserId) || "Unnamed machine";
-                    const machineBusy = registrationMachineBusy(machineCatalog.data?.registrations ?? [],
-                      instance.machineId ?? registration?.machineId, registration?.ownerUserId);
-                    const displayLabel = instance.channelInstanceId
-                      ? `@${label}:${instance.channelInstanceId}`
-                      : `@${label}`;
-                    const workspaceTag = channelAgentInstanceWorkspaceTag(instance, workspaces);
-                    // The limit warning reads the reported numbers; the tags come
-                    // from what the runtime declared about itself.
-                    const usageLimit = agentInstanceUsageLimit(presence, instance);
-                    return (
-                      <div
-                        key={item.key}
-                        className="w-full border-t border-border/60 first:border-t-0"
-                      >
-                        <div className="flex w-full items-start gap-2">
-                          <div className="flex min-w-0 flex-1 items-start gap-2.5 px-2 py-2.5 text-left text-sm">
-                            <button
-                              type="button"
-                              title={`Open ${displayLabel} instance details`}
-                              aria-label={`Open ${displayLabel} instance details`}
-                              onClick={() => onOpenAgentTrace(
-                                agentTraceTargetFromInstance(item.member, instance, channel.id)
-                              )}
-                              className="app-detail-agent-avatar-button shrink-0 rounded-full"
-                            >
-                              <Face
-                                of={{ kind: "agent", name: label, harness: registration?.harness ?? null, id: instance.id }}
-                                status={instance.status}
-                                size="sm"
-                              />
-                            </button>
-                            <div className="min-w-0 flex-1">
-                              <div className="flex items-start justify-between gap-2">
-                                <p className="min-w-0 shrink-0 whitespace-nowrap leading-5">{displayLabel}</p>
-                                <span
-                                  className={cn(
-                                    "w-16 shrink-0 pt-0.5 text-left text-[11px] leading-4",
-                                    usageLimit?.severity === "limit"
-                                      ? "text-destructive"
-                                      : "capitalize text-muted-foreground",
-                                  )}
-                                  title={usageLimit?.severity === "limit"
-                                    ? usageLimit.title
-                                    : agentInstancePresenceLabel(instance, usageLimit)}
-                                >
-                                  {agentInstancePresenceLabel(instance, usageLimit)}
-                                </span>
-                              </div>
-                              <AgentIdentityLabels
-                                owner={ownerLabel}
-                                machine={machineLabel}
-                                machineBusy={machineBusy}
-                                machineTarget={machineTarget}
-                                workspace={workspaceTag}
-                                wrap
-                              />
-                              <div className="mt-0.5 flex min-w-0 overflow-hidden">
-                              <LiveAgentPresentationChips
-                                instance={instance}
-                                usageLimit={usageLimit}
-                                mention={`@${label}:${instance.channelInstanceId}`}
-                                onRunCommand={onRunChannelCommand}
-                              />
-                              </div>
-                            </div>
-                          </div>
-                        </div>
-                      </div>
-                    );
-                  })}
-            </div>
-          </DetailBlock>
-          )}
+          <ChannelDetailsAgents
+            channel={channel}
+            space={space}
+            workspaces={workspaces}
+            registrations={machineCatalog.data?.registrations ?? []}
+            token={token}
+            timeline={timeline}
+            events={events}
+            stoppingAgentInstanceIds={stoppingAgentInstanceIds}
+            reborningAgentInstanceIds={reborningAgentInstanceIds}
+            onStopAgentInstance={onStopAgentInstance}
+            onRebornAgentInstance={onRebornAgentInstance}
+            onHandoffAgentInstance={onHandoffAgentInstance}
+            onOpenAgentTrace={onOpenAgentTrace}
+            onJumpToMessage={onJumpToMessage}
+            renderChips={renderAgentChips}
+          />
 
           <ChannelSubscriptionsBlock
             connections={connectorConnections}

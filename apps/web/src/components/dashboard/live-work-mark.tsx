@@ -37,7 +37,7 @@ const LIVE_ROW_ON_ATTENTION =
  * flatten `background-image` on what they hold, and the words went invisible.
  * Still and undimmed for anyone who asked for less motion.
  */
-const LIVE_DOING = [
+export const LIVE_DOING = [
   "app-live-doing text-foreground [mask-size:250%_100%] [-webkit-mask-size:250%_100%]",
   "[mask-image:linear-gradient(100deg,rgb(0_0_0/0.62)_0%,rgb(0_0_0/0.62)_38%,#000_50%,rgb(0_0_0/0.62)_62%,rgb(0_0_0/0.62)_100%)]",
   "[-webkit-mask-image:linear-gradient(100deg,rgb(0_0_0/0.62)_0%,rgb(0_0_0/0.62)_38%,#000_50%,rgb(0_0_0/0.62)_62%,rgb(0_0_0/0.62)_100%)]",
