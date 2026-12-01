@@ -77,7 +77,16 @@ function searchResultsMaxHeight(viewport: { width: number; height: number }): nu
   return Math.max(180, Math.min(380, Math.round(viewport.height * 0.44)));
 }
 
-const CLOSE_DURATION_MS = 320;
+/*
+ * The search drawer moves in two beats so the space and its contents never arrive together:
+ * opening first folds out an empty space, then fades the field and the options into it;
+ * closing first fades the contents out, then folds the empty space away.
+ */
+const FOLD_OPEN = "duration-[320ms] delay-0";
+const FOLD_CLOSE = "duration-[280ms] delay-[160ms]";
+const FADE_IN_LATE = "duration-[260ms] delay-[380ms]";
+const FADE_OUT = "duration-[160ms] delay-0";
+const CLOSE_DURATION_MS = 160 + 280;
 const SEARCH_EASE = "ease-[cubic-bezier(0.22,1,0.36,1)]";
 
 function prefersReducedMotion(): boolean {
@@ -211,7 +220,8 @@ export function SearchPanel({
         // instead (its bar space is zeroed while search shows), so only the shelf below folds there.
         "md:grid md:transition-[grid-template-rows] md:motion-reduce:transition-none",
         SEARCH_EASE,
-        expanded ? "md:grid-rows-[1fr] md:duration-[360ms]" : "md:grid-rows-[0fr] md:duration-[320ms]",
+        // Same beats as FOLD_OPEN / FOLD_CLOSE, spelled out so Tailwind sees the md: classes.
+        expanded ? "md:grid-rows-[1fr] md:duration-[320ms] md:delay-0" : "md:grid-rows-[0fr] md:duration-[280ms] md:delay-[160ms]",
         !open && "pointer-events-none",
       )}
     >
@@ -226,7 +236,9 @@ export function SearchPanel({
           className={cn(
             "app-search-panel-field flex h-[var(--mobile-topbar-height,60px)] shrink-0 items-center gap-2.5 pl-[calc(var(--mobile-horizontal-padding,1rem)+3.25rem+0.75rem)] pr-[calc(var(--mobile-content-inset,20px)-0.25rem)] transition-[opacity,transform] motion-reduce:transition-none md:h-[var(--app-band,52px)] md:gap-3 md:pl-4 md:pr-[var(--app-global-search-inset,1rem)]",
             SEARCH_EASE,
-            expanded ? "translate-x-0 opacity-100 duration-[360ms]" : "translate-x-2 opacity-0 duration-[240ms]",
+            // A phone's field row stands in for the top bar, so it arrives at once there; on desktop it
+            // waits for its space to open like the options below it.
+            expanded ? "translate-x-0 opacity-100 duration-[240ms] md:delay-[300ms]" : `translate-x-2 opacity-0 ${FADE_OUT}`,
           )}
         >
           <SearchGlyph className="size-4 shrink-0 text-muted-foreground" />
@@ -272,12 +284,18 @@ export function SearchPanel({
         <div
           ref={shelfRef}
           className={cn(
-            "grid transition-[grid-template-rows,opacity] motion-reduce:transition-none",
+            "grid transition-[grid-template-rows] motion-reduce:transition-none",
             SEARCH_EASE,
-            expanded ? "grid-rows-[1fr] opacity-100 duration-[360ms]" : "grid-rows-[0fr] opacity-0 duration-[320ms]",
+            expanded ? `grid-rows-[1fr] ${FOLD_OPEN}` : `grid-rows-[0fr] ${FOLD_CLOSE}`,
           )}
         >
-          <div className="min-h-0 overflow-hidden">
+          <div
+            className={cn(
+              "min-h-0 overflow-hidden transition-opacity motion-reduce:transition-none",
+              SEARCH_EASE,
+              expanded ? `opacity-100 ${FADE_IN_LATE}` : `opacity-0 ${FADE_OUT}`,
+            )}
+          >
             {scopeBar && (
               <div className="flex flex-wrap items-center gap-1.5 pb-1 pt-2.5 pl-[var(--mobile-content-inset,20px)] pr-[var(--mobile-content-inset,20px)] md:pl-4 md:pr-4 md:pt-0.5">
                 {scopeBar}
@@ -301,7 +319,7 @@ export function SearchPanel({
         className={cn(
           "grid transition-[grid-template-rows] motion-reduce:transition-none",
           SEARCH_EASE,
-          expanded ? "grid-rows-[1fr] duration-[360ms]" : "grid-rows-[0fr] duration-[320ms]",
+          expanded ? `grid-rows-[1fr] ${FOLD_OPEN}` : `grid-rows-[0fr] ${FOLD_CLOSE}`,
         )}
       >
         <div className="min-h-0 overflow-hidden">
