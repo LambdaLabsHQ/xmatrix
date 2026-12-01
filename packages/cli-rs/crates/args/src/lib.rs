@@ -324,14 +324,12 @@ pub enum Commands {
         #[command(subcommand)]
         command: RepoCliCommand,
     },
-    /// Set, clear, or inspect the goal this agent run keeps working toward
+    /// Inspect the goal this agent run keeps working toward
     Goal {
         #[command(subcommand)]
         command: GoalCliCommand,
     },
-    /// Send a message to a channel
-    Send(SendArgs),
-    /// Create, join, leave, or send channel messages
+    /// Create, inspect, or subscribe to channels
     Channel {
         #[command(subcommand)]
         command: ChannelCommand,
@@ -717,177 +715,6 @@ mod tests {
     }
 
     #[test]
-    fn request_secret_add_parses_metadata_without_command() {
-        let cli = Cli::try_parse_from([
-            "xmatrix",
-            "request",
-            "secret-add",
-            "api-dev-key",
-            "--env",
-            "PROVIDER_API_KEY",
-            "--reason",
-            "call the model API",
-            "--description",
-            "Local model API experiments",
-        ])
-        .expect("request secret-add should parse");
-        let Some(Commands::Request {
-            command:
-                RequestCommand::SecretAdd {
-                    secret_ref,
-                    env,
-                    reason,
-                    description,
-                    command,
-                    ..
-                },
-        }) = cli.command
-        else {
-            panic!("expected request secret-add command");
-        };
-        assert_eq!(secret_ref, "api-dev-key");
-        assert_eq!(env.as_deref(), Some("PROVIDER_API_KEY"));
-        assert_eq!(reason.as_deref(), Some("call the model API"));
-        assert_eq!(description.as_deref(), Some("Local model API experiments"));
-        assert!(command.is_empty());
-    }
-
-    #[test]
-    fn request_secret_add_parses_trailing_command_without_env() {
-        let cli = Cli::try_parse_from([
-            "xmatrix",
-            "request",
-            "secret-add",
-            "github-token",
-            "--",
-            "gh",
-            "pr",
-            "view",
-            "--json",
-            "url",
-        ])
-        .expect("request secret-add should parse a trailing command");
-        let Some(Commands::Request {
-            command:
-                RequestCommand::SecretAdd {
-                    env, json, command, ..
-                },
-        }) = cli.command
-        else {
-            panic!("expected request secret-add command");
-        };
-        assert_eq!(env, None, "a saved secret keeps its own environment name");
-        assert!(!json, "--json after -- belongs to the requested command");
-        assert_eq!(command, vec!["gh", "pr", "view", "--json", "url"]);
-    }
-
-    #[test]
-    fn request_secret_access_takes_several_aliases() {
-        let cli = Cli::try_parse_from([
-            "xmatrix",
-            "request",
-            "secret-access",
-            "metrics-readonly",
-            "billing-readonly",
-            "--reason",
-            "daily reports read them",
-        ])
-        .expect("request secret-access should parse");
-        let Some(Commands::Request {
-            command:
-                RequestCommand::SecretAccess {
-                    secret_refs,
-                    reason,
-                    json,
-                },
-        }) = cli.command
-        else {
-            panic!("expected request secret-access command");
-        };
-        assert_eq!(secret_refs, ["metrics-readonly", "billing-readonly"]);
-        assert_eq!(reason.as_deref(), Some("daily reports read them"));
-        assert!(!json);
-        assert!(Cli::try_parse_from(["xmatrix", "request", "secret-access"]).is_err());
-    }
-
-    #[test]
-    fn request_sign_in_names_a_harness_and_optionally_a_machine() {
-        let cli = Cli::try_parse_from([
-            "xmatrix",
-            "request",
-            "sign-in",
-            "agy",
-            "--machine",
-            "build-box",
-            "--reason",
-            "nightly report",
-        ])
-        .expect("request sign-in should parse");
-        let Some(Commands::Request {
-            command:
-                RequestCommand::SignIn {
-                    harness,
-                    machine,
-                    reason,
-                    json,
-                },
-        }) = cli.command
-        else {
-            panic!("expected request sign-in command");
-        };
-        assert_eq!(harness, "agy");
-        assert_eq!(machine.as_deref(), Some("build-box"));
-        assert_eq!(reason.as_deref(), Some("nightly report"));
-        assert!(!json);
-        assert!(Cli::try_parse_from(["xmatrix", "request", "sign-in"]).is_err());
-    }
-
-    #[test]
-    fn request_settings_names_addresses_and_may_wait() {
-        let cli = Cli::try_parse_from([
-            "xmatrix",
-            "request",
-            "settings",
-            "connector:appstoreconnect/webSession",
-            "connector:appstoreconnect/vendorNumber",
-            "--reason",
-            "sales report",
-            "--propose",
-            "connector:appstoreconnect/vendorNumber=87654321",
-            "--wait",
-        ])
-        .expect("request settings should parse");
-        let Some(Commands::Request {
-            command:
-                RequestCommand::Settings {
-                    settings,
-                    reason,
-                    propose,
-                    wait,
-                    json,
-                },
-        }) = cli.command
-        else {
-            panic!("expected request settings command");
-        };
-        assert_eq!(
-            settings,
-            vec![
-                "connector:appstoreconnect/webSession".to_string(),
-                "connector:appstoreconnect/vendorNumber".to_string()
-            ]
-        );
-        assert_eq!(reason.as_deref(), Some("sales report"));
-        assert_eq!(
-            propose,
-            vec!["connector:appstoreconnect/vendorNumber=87654321".to_string()]
-        );
-        assert!(wait);
-        assert!(!json);
-        assert!(Cli::try_parse_from(["xmatrix", "request", "settings"]).is_err());
-    }
-
-    #[test]
     fn request_secrets_parses_json_flag() {
         let cli = Cli::try_parse_from(["xmatrix", "request", "secrets", "--json"])
             .expect("request secrets should parse");
@@ -1224,68 +1051,6 @@ mod tests {
     }
 
     #[test]
-    fn send_accepts_working_directory_in_agent_new_mention() {
-        let cli = Cli::try_parse_from([
-            "xmatrix",
-            "send",
-            "channel-1",
-            "@codex:new:C:\\Users\\dev\\Projects\\xmatrix",
-            "inspect",
-        ])
-        .expect("send should parse workspace");
-        let Some(Commands::Send(SendArgs {
-            channel_id,
-            stdin,
-            escape_newlines,
-            message,
-            ..
-        })) = cli.command
-        else {
-            panic!("expected send command");
-        };
-        assert_eq!(channel_id, "channel-1");
-        assert!(!stdin);
-        assert!(!escape_newlines);
-        assert_eq!(
-            message,
-            vec!["@codex:new:C:\\Users\\dev\\Projects\\xmatrix", "inspect"]
-        );
-    }
-
-    #[test]
-    fn channel_send_accepts_working_directory_in_agent_new_mention() {
-        let cli = Cli::try_parse_from([
-            "xmatrix",
-            "channel",
-            "send",
-            "channel-1",
-            "@claude:new:C:\\Users\\dev\\Projects\\xmatrix",
-            "review",
-        ])
-        .expect("channel send should parse workspace");
-        let Some(Commands::Channel {
-            command:
-                ChannelCommand::Send(SendArgs {
-                    channel_id,
-                    stdin,
-                    escape_newlines,
-                    message,
-                    ..
-                }),
-        }) = cli.command
-        else {
-            panic!("expected channel send command");
-        };
-        assert_eq!(channel_id, "channel-1");
-        assert!(!stdin);
-        assert!(!escape_newlines);
-        assert_eq!(
-            message,
-            vec!["@claude:new:C:\\Users\\dev\\Projects\\xmatrix", "review"]
-        );
-    }
-
-    #[test]
     fn attachment_fetch_parses_signed_url() {
         let cli = Cli::try_parse_from([
             "xmatrix",
@@ -1305,31 +1070,6 @@ mod tests {
             "https://xmatrix.sh/api/xmatrix/channels/ch-1/attachments/att-1?token=abc"
         );
         assert_eq!(output, None);
-    }
-
-    #[test]
-    fn send_parses_multiline_input_flags() {
-        let cli = Cli::try_parse_from([
-            "xmatrix",
-            "send",
-            "channel-1",
-            "--stdin",
-            "--escape-newlines",
-            "Heading\\n\\nbody",
-        ])
-        .expect("send should parse multiline flags");
-        let Some(Commands::Send(SendArgs {
-            stdin,
-            escape_newlines,
-            message,
-            ..
-        })) = cli.command
-        else {
-            panic!("expected send command");
-        };
-        assert!(stdin);
-        assert!(escape_newlines);
-        assert_eq!(message, vec!["Heading\\n\\nbody"]);
     }
 
     #[test]
@@ -1561,96 +1301,6 @@ pub enum RequestCommand {
         #[arg(long)]
         json: bool,
     },
-    /// Ask a Space admin, on a card in this Channel, for a secret this Agent may not read yet
-    ///
-    /// For a secret the Space already holds, an admin lets this Agent use it
-    /// with one click; for a new one, the admin types the value on the card. It
-    /// is stored in the Space, never shown in chat. Append `-- <cmd> [args...]`
-    /// to run one command with it as soon as it is answered.
-    SecretAdd {
-        /// Secret alias, for example `api-dev-key`.
-        secret_ref: String,
-        /// Environment variable name for a secret the Space does not hold yet.
-        #[arg(long)]
-        env: Option<String>,
-        /// Why this agent needs the secret.
-        #[arg(long)]
-        reason: Option<String>,
-        /// Description shown with the alias.
-        #[arg(long)]
-        description: Option<String>,
-        /// Working directory for the optional follow-up command. Defaults to the current directory.
-        #[arg(long)]
-        cwd: Option<PathBuf>,
-        /// Print machine-readable JSON instead of replaying command output.
-        #[arg(long)]
-        json: bool,
-        /// Optional command to run with the secret once answered; must follow `--`.
-        #[arg(last = true, allow_hyphen_values = true)]
-        command: Vec<String>,
-    },
-    /// Ask a Machine's owner, on a card in this Channel, to sign a harness in there
-    ///
-    /// For a harness xMatrix can sign in remotely, the owner signs in on the
-    /// card itself; for any other, the card says what to set up on that
-    /// Machine. Only the owner signs in, never this Agent. The command returns
-    /// as soon as the card is posted.
-    SignIn {
-        /// The harness: its id (`antigravity`) or its launcher (`agy`).
-        harness: String,
-        /// Machine ID or Machine name (`xmatrix agent list`); defaults to this Agent's own Machine.
-        #[arg(long)]
-        machine: Option<String>,
-        /// Why this Agent needs it, shown on the card.
-        #[arg(long)]
-        reason: Option<String>,
-        /// Print machine-readable JSON.
-        #[arg(long)]
-        json: bool,
-    },
-    /// Ask, on a card in this Channel, for settings only a person can make
-    ///
-    /// Name each setting by address: `connector:<app>/<field>` for a sign-in or
-    /// credential (`connector:appstoreconnect/webSession`),
-    /// `connector:<app>/connect` to connect the App again, `secret:<alias>`,
-    /// `secret-access:<alias>`, or `harness:<machine>/<harness>/sign-in`. The
-    /// person who may make it does so on the card; a value goes where the
-    /// setting lives, never into chat. xMatrix answers the card, which wakes
-    /// this Agent, once every setting is in; `--wait` also returns then. The
-    /// Hub's `xmatrix settings ask` does the same without waiting.
-    Settings {
-        /// Setting addresses, for example `connector:appstoreconnect/webSession`.
-        #[arg(required = true, num_args = 1..)]
-        settings: Vec<String>,
-        /// Why this Agent needs them, shown on the card.
-        #[arg(long)]
-        reason: Option<String>,
-        /// Suggest a value for a plain setting (not a secret), which a person confirms: `<address>=<value>`.
-        #[arg(long = "propose", value_name = "ADDRESS=VALUE")]
-        propose: Vec<String>,
-        /// Wait until every setting is in (up to 30 minutes).
-        #[arg(long)]
-        wait: bool,
-        /// Print machine-readable JSON.
-        #[arg(long)]
-        json: bool,
-    },
-    /// Ask a Space admin, on a card in this Channel, to let Agents read secrets without asking
-    ///
-    /// The card lists the named secrets that still ask first; a Space admin
-    /// ticks the ones to open up and answers once. This Agent changes nothing
-    /// itself, and the command returns as soon as the card is posted.
-    SecretAccess {
-        /// Aliases of secrets the Space holds (from `xmatrix request secrets`).
-        #[arg(required = true, num_args = 1..)]
-        secret_refs: Vec<String>,
-        /// Why Agents should read them without asking.
-        #[arg(long)]
-        reason: Option<String>,
-        /// Print machine-readable JSON.
-        #[arg(long)]
-        json: bool,
-    },
 }
 
 #[derive(Subcommand)]
@@ -1713,7 +1363,7 @@ pub enum SecretCommand {
 #[derive(Subcommand)]
 pub enum ConnectorCliCommand {
     /// The apps connected to this Run's Channel and each action's command;
-    /// act by sending one with `xmatrix send`
+    /// act by writing one inside `⟦say⟧ … ⟦/say⟧`
     List,
 }
 
@@ -1735,15 +1385,6 @@ pub enum RepoCliCommand {
 
 #[derive(Subcommand)]
 pub enum GoalCliCommand {
-    /// Set the completion condition this run keeps working toward
-    Set {
-        /// The condition, e.g. "every call site compiles and `npm test` exits 0".
-        /// Accepted as one quoted argument or as trailing words.
-        #[arg(required = true, num_args = 1..)]
-        condition: Vec<String>,
-    },
-    /// Clear the active goal without waiting for its condition
-    Clear,
     /// Show the goal this run is currently working toward
     Status {
         /// Print machine-readable JSON.
@@ -1924,27 +1565,6 @@ pub enum ChannelCommand {
         /// its first message, and that message may start an Agent.
         channel_name: Vec<String>,
     },
-    /// Edit a message you sent
-    EditMessage {
-        /// Channel ID or xmatrix.sh channel URL
-        channel_id: String,
-        /// Message ID to edit
-        message_id: String,
-        /// Read the full new body from stdin. Use this for multi-line Markdown.
-        #[arg(long)]
-        stdin: bool,
-        /// New message body
-        message: Vec<String>,
-    },
-    /// Add your reaction to a message, or remove it if you already reacted with that emoji
-    React {
-        /// Channel ID or xmatrix.sh channel URL
-        channel_id: String,
-        /// Message ID to react to
-        message_id: String,
-        /// Emoji to toggle, for example 👍
-        emoji: String,
-    },
     /// Subscribe a conversation to a pull request (its CI verdict, reviews,
     /// comments and merge) or to a GitHub Actions workflow run (its verdict
     /// when it completes): they arrive there as messages, so nothing polls
@@ -1967,37 +1587,6 @@ pub enum ChannelCommand {
         /// How long --wait stays, in minutes
         #[arg(long, value_name = "MINUTES", default_value_t = 60, requires = "wait")]
         timeout: u64,
-    },
-    /// Delete (recall) a message you sent
-    DeleteMessage {
-        /// Channel ID or xmatrix.sh channel URL
-        channel_id: String,
-        /// Message ID to delete
-        message_id: String,
-        /// Remove the message permanently instead of leaving a recalled placeholder
-        #[arg(long)]
-        permanent: bool,
-    },
-    /// Join an existing channel under your user name
-    Join {
-        /// Channel ID or xmatrix.sh channel URL
-        channel_id: String,
-        /// Your display name for this channel
-        #[arg(long, required = true)]
-        name: String,
-    },
-    /// Leave a channel
-    Leave {
-        /// Channel ID or xmatrix.sh channel URL
-        channel_id: String,
-    },
-    /// Rename a channel
-    Rename {
-        /// Channel ID or xmatrix.sh channel URL
-        channel_id: String,
-        /// New channel name
-        #[arg(required = true)]
-        name: Vec<String>,
     },
     /// Read immutable title / About revisions
     MetadataHistory {
@@ -2048,8 +1637,6 @@ pub enum ChannelCommand {
         /// Desired worktree isolation state
         state: WorktreeState,
     },
-    /// Send a message to a channel
-    Send(SendArgs),
     /// Show message history for a channel (pass --limit/--tail for only the newest N messages)
     #[command(alias = "messages")]
     History {
@@ -2416,66 +2003,10 @@ pub enum PageCommand {
         #[arg(long)]
         space: Option<String>,
     },
-    /// Change a page's title
-    Rename {
-        /// Page ID
-        page: String,
-        /// New title
-        title: String,
-        /// Space ID (defaults to this Run's conversation's Space)
-        #[arg(long)]
-        space: Option<String>,
-    },
-    /// Delete a page (move or delete its child pages first)
-    Delete {
-        /// Page ID
-        page: String,
-        /// Space ID (defaults to this Run's conversation's Space)
-        #[arg(long)]
-        space: Option<String>,
-    },
     /// List a page's revisions
     History {
         /// Page ID
         page: String,
-        /// Space ID (defaults to this Run's conversation's Space)
-        #[arg(long)]
-        space: Option<String>,
-    },
-    /// Link a page (or one of its sections) to a conversation
-    Link {
-        /// Page ID
-        page: String,
-        /// Heading slug
-        #[arg(long)]
-        block: Option<String>,
-        /// Space ID (defaults to this Run's conversation's Space)
-        #[arg(long)]
-        space: Option<String>,
-        /// Conversation (defaults to this Run's conversation)
-        #[arg(long)]
-        conversation: Option<String>,
-    },
-    /// Unlink a page from a conversation; its changes stop reaching it until it is linked again
-    Unlink {
-        /// Page ID
-        page: String,
-        /// Space ID (defaults to this Run's conversation's Space)
-        #[arg(long)]
-        space: Option<String>,
-        /// Conversation (defaults to this Run's conversation)
-        #[arg(long)]
-        conversation: Option<String>,
-    },
-    /// Resolve a discussion once its outcome is written into the page (or reopen it)
-    Resolve {
-        /// Page ID
-        page: String,
-        /// Discussion link ID (from the `blocks:` of `xmatrix page read`)
-        link: String,
-        /// Reopen the discussion instead
-        #[arg(long)]
-        reopen: bool,
         /// Space ID (defaults to this Run's conversation's Space)
         #[arg(long)]
         space: Option<String>,
@@ -2614,96 +2145,6 @@ mod invocation_diagnostic_args_tests {
             }
             assert!(Cli::try_parse_from(args).is_err());
         }
-        let cli = Cli::try_parse_from([
-            "xmatrix",
-            "send",
-            "channel",
-            "--message-id",
-            "message:1",
-            "reply",
-        ])
-        .unwrap();
-        assert!(
-            matches!(cli.command, Some(Commands::Send(SendArgs { message_id: Some(id), .. })) if id == "message:1")
-        );
-        let cli = Cli::try_parse_from([
-            "xmatrix",
-            "channel",
-            "send",
-            "channel",
-            "--message-id",
-            "message:1",
-            "reply",
-        ])
-        .unwrap();
-        assert!(
-            matches!(cli.command, Some(Commands::Channel { command: ChannelCommand::Send(SendArgs { message_id: Some(id), .. }) }) if id == "message:1")
-        );
-    }
-    #[test]
-    fn send_reads_its_body_from_a_file_and_attaches_with_attachment() {
-        let cli = Cli::try_parse_from([
-            "xmatrix",
-            "send",
-            "channel",
-            "--file",
-            "reply.md",
-            "--attachment",
-            "a.png",
-            "--attachment",
-            "b.pdf",
-        ])
-        .expect("send should parse a body file and attachments");
-        let Some(Commands::Send(SendArgs {
-            file, attachments, ..
-        })) = cli.command
-        else {
-            panic!("expected send command");
-        };
-        assert_eq!(file, Some(PathBuf::from("reply.md")));
-        assert_eq!(
-            attachments,
-            [PathBuf::from("a.png"), PathBuf::from("b.pdf")]
-        );
-    }
-
-    #[test]
-    fn send_recovery_cannot_change_the_saved_operation() {
-        for prefix in [
-            vec!["xmatrix", "send", "channel"],
-            vec!["xmatrix", "channel", "send", "channel"],
-        ] {
-            let mut args = prefix.clone();
-            args.extend(["--recover", "message:1"]);
-            let cli = Cli::try_parse_from(args.clone()).unwrap();
-            let selected = match cli.command {
-                Some(Commands::Send(SendArgs { recover, .. })) => recover,
-                Some(Commands::Channel {
-                    command: ChannelCommand::Send(SendArgs { recover, .. }),
-                }) => recover,
-                _ => panic!("wrong command"),
-            };
-            assert_eq!(selected.as_deref(), Some("message:1"));
-            for extra in [
-                vec!["new body"],
-                vec!["--file", "new.txt"],
-                vec!["--attachment", "new.png"],
-                vec!["--stdin"],
-                vec!["--escape-newlines"],
-                vec!["--message-id", "different"],
-                vec!["--final-for", "11111111-1111-4111-8111-111111111111"],
-            ] {
-                let mut conflicting = args.clone();
-                conflicting.extend(extra);
-                assert_eq!(
-                    Cli::try_parse_from(conflicting)
-                        .err()
-                        .expect("conflicting recovery input")
-                        .kind(),
-                    clap::error::ErrorKind::ArgumentConflict
-                );
-            }
-        }
     }
 }
 
@@ -2725,6 +2166,38 @@ mod registration_argument_tests {
             Cli::try_parse_from(["xmatrix", "channel", "management-read", "channel-1", "off"])
                 .is_err()
         );
+    }
+
+    #[test]
+    fn retired_token_stream_commands_do_not_parse_as_builtins() {
+        assert!(matches!(
+            Cli::try_parse_from(["xmatrix", "send", "channel-1", "hi"])
+                .expect("unknown top-level command falls through to external")
+                .command,
+            Some(Commands::External(_))
+        ));
+        for args in [
+            vec!["xmatrix", "channel", "send", "ch-1", "hi"],
+            vec!["xmatrix", "channel", "edit-message", "ch-1", "m-1", "hi"],
+            vec!["xmatrix", "channel", "delete-message", "ch-1", "m-1"],
+            vec!["xmatrix", "channel", "react", "ch-1", "m-1", "👍"],
+            vec!["xmatrix", "channel", "rename", "ch-1", "new"],
+            vec!["xmatrix", "channel", "join", "ch-1", "--name", "bot"],
+            vec!["xmatrix", "channel", "leave", "ch-1"],
+            vec!["xmatrix", "request", "secret-add", "k"],
+            vec!["xmatrix", "request", "secret-access", "k"],
+            vec!["xmatrix", "request", "sign-in", "claude"],
+            vec!["xmatrix", "request", "settings", "secret:k"],
+            vec!["xmatrix", "goal", "set", "done"],
+            vec!["xmatrix", "goal", "clear"],
+            vec!["xmatrix", "page", "link", "p-1"],
+            vec!["xmatrix", "page", "unlink", "p-1"],
+            vec!["xmatrix", "page", "resolve", "p-1", "l-1"],
+            vec!["xmatrix", "page", "rename", "p-1", "title"],
+            vec!["xmatrix", "page", "delete", "p-1"],
+        ] {
+            assert!(Cli::try_parse_from(args.clone()).is_err(), "{args:?}");
+        }
     }
 
     #[test]
@@ -2803,44 +2276,4 @@ mod registration_argument_tests {
         };
         assert_eq!((harness.as_str(), space.as_str()), ("claude", "space-1"));
     }
-}
-
-/// Arguments shared by `send` and `channel send`.
-#[derive(clap::Args)]
-#[command(after_long_help = include_str!("../help/send.txt"))]
-pub struct SendArgs {
-    /// Channel ID or xmatrix.sh channel URL
-    pub channel_id: String,
-    /// Reuse this stable message ID for the same send operation
-    #[arg(long)]
-    pub message_id: Option<String>,
-    /// Declare this message as the final reply for an explicit runtime execution UUID
-    #[arg(long)]
-    pub final_for: Option<String>,
-    /// Reply to this message ID. A reply to a cross-Channel link message is relayed back to the Channel the link came from.
-    #[arg(long, value_name = "MESSAGE_ID")]
-    pub reply_to: Option<String>,
-    /// Declare that you are waiting on the people and Agents this message mentions. It stays with them until they answer.
-    #[arg(long)]
-    pub wait: bool,
-    /// Start the Agents this message summons (`@<agent>`, `@auto`, `@repo:…`). Without it an Agent address requires an Instance number.
-    #[arg(long)]
-    pub launch: bool,
-    /// Recover a saved send by checking its receipt before retrying the same message
-    #[arg(long, conflicts_with_all = ["message_id", "final_for", "reply_to", "wait", "launch", "attachments", "stdin", "file", "escape_newlines", "message"])]
-    pub recover: Option<String>,
-    /// Attach this file to the message, beside its body. Repeat for multiple files.
-    #[arg(long = "attachment", value_name = "PATH")]
-    pub attachments: Vec<PathBuf>,
-    /// Read the full message body from stdin. Use this for multi-line Markdown.
-    #[arg(long)]
-    pub stdin: bool,
-    /// Read the full message body from this UTF-8 file, as `xmatrix page edit --file` reads a page. It does not attach the file.
-    #[arg(long, short = 'f', value_name = "PATH")]
-    pub file: Option<PathBuf>,
-    /// Decode literal \n and \r\n sequences in the message arguments into real newlines.
-    #[arg(long)]
-    pub escape_newlines: bool,
-    /// Message body
-    pub message: Vec<String>,
 }

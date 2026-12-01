@@ -261,7 +261,7 @@ test("caller scope is server-owned; human, spoofed identity, malformed and overs
 
 test("a command that runs only as a Channel message says to send it; nothing is recorded or called", async () => {
   for (const [command, error] of [
-    ["@github:subscribe:LambdaLabsHQ/xmatrix", /^@github:subscribe runs only as a Channel message; send it with xmatrix send /u],
+    ["@github:subscribe:LambdaLabsHQ/xmatrix", /^@github:subscribe runs only as a Channel message; write it inside ⟦say⟧ … ⟦\/say⟧ instead of xmatrix call$/u],
     ["@github:not_an_action:LambdaLabsHQ/xmatrix", /^Unknown connector action$/u],
     ["@nothing:read:1", /^Unknown connector action$/u]]) {
     const f = fixture();
