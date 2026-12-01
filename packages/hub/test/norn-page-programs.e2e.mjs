@@ -1,4 +1,4 @@
-import { inTestTransaction, isSpawnOf, runHubCommand as run } from "./agent-launch-postgres.fixture.mjs";
+import { answerNornRequest, inTestTransaction, isSpawnOf, runHubCommand as run } from "./agent-launch-postgres.fixture.mjs";
 import { assert, channelHistory, mintAgentRunToken, MOCK_TOKEN, test } from "./agent-mention-spawn.fixture.mjs";
 import { block, pageScene, REVIEW } from "./norn-page-programs.fixture.mjs";
 
@@ -37,7 +37,7 @@ test("a program block on a page runs in a conversation of its own, and the page 
     // An edit that leaves the program's text alone changes nothing; the same request stands.
     await edit(`# Design\n\nA note.\n\n${block(REVIEW)}\n`);
     const runToken = await mintAgentRunToken(worker, daemon, spawn, running.channelId);
-    assert.equal((await run(worker, runToken, ["reply", requestRef, "Flawed(\"no owner\")"])).exitCode, 0);
+    assert.equal((await answerNornRequest(worker, runToken, requestRef, "Flawed(\"no owner\")")).status, 200);
     const ended = await until(async () => (await programs()).find(program => program.state === "completed"), "the program's end");
     assert.deepEqual([ended.result, ended.requests.map(request => request.reply)], ["no owner", ["Flawed(no owner)"]]);
 
@@ -77,7 +77,7 @@ ask(@codex, "Now shorten it", ~about=draft)->wait`, "norn run") });
     await inTestTransaction(tx => tx.query({ text: "UPDATE data.instances SET status='idle' WHERE run_id=$1", values: [spawn.runId] }));
     const [first] = await deliveries();
     assert.match(first.body, /You stay in this conversation afterwards/u);
-    assert.equal((await run(worker, runToken, ["reply", /`request:(r[a-z0-9]+)`/u.exec(first.body)[1], "A long draft"])).exitCode, 0);
+    assert.equal((await answerNornRequest(worker, runToken, /`request:(r[a-z0-9]+)`/u.exec(first.body)[1], "A long draft")).status, 200);
 
     // The second request goes to that Instance by its address: no new Run starts, and the same Run answers it.
     const second = await until(async () => (await deliveries())[1], "the second delivery");
@@ -87,7 +87,7 @@ ask(@codex, "Now shorten it", ~about=draft)->wait`, "norn run") });
     const held = await run(worker, runToken, ["requests"]);
     const requestRef = /`request:(r[a-z0-9]+)`/u.exec(second.body)[1];
     assert.match(held.stdout, new RegExp(`You hold:\\n  ${requestRef}\\t`, "u"));
-    assert.equal((await run(worker, runToken, ["reply", requestRef, "Short"])).exitCode, 0);
+    assert.equal((await answerNornRequest(worker, runToken, requestRef, "Short")).status, 200);
     assert.equal((await until(async () => { const now = await program(); return now.state === "completed" ? now : null; }, "the end")).result, "Short");
     // What it answered stands in the conversation under its own name, and the end does not say it again.
     const { messages } = await channelHistory(worker, MOCK_TOKEN, running.channelId, 30);
