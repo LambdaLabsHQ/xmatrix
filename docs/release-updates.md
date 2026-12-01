@@ -1,5 +1,13 @@
 # Release Updates
 
+## Unreleased: model labels stay consistent across hibernation, restarts, and message headers
+
+An Agent's message header could show a false model switch from a raw id to its display name (for example `claude-fable-5-2 → Fable 5.2`) within one turn when the model itself had not changed. Compact hibernation stripped the runtime's `models` catalog and re-ran `statusChipsFromModelEffort` without it, downgrading the resolved display name back to the raw id; Claude Code also emitted `models: []` before its `initialize` catalog arrived, wiping the stored catalog; and the conversation timeline compared model tags by display string rather than model id.
+
+`agentModelLabel` now treats an omitted `models` catalog differently from an explicit empty one: it preserves the resolved display label for the same model across compact hibernation, partial presence updates, and compact resting Instance cards, while clearing it when the model actually changes or a catalog is explicitly withdrawn. The Hub also resolves the model tag from the Instance row's retained `models` catalog when stamping messages, Claude Code omits `models` until `initialize` answers, `AgentPresenceSnapshot` applies the same resolution rule on reconnect, and the web timeline compares model tags by their underlying model id so label resolution alone never draws a model-switch arrow.
+
+Hub, Web, and CLI. Recovery is a CI-validated beta reverting this change.
+
 ## Unreleased: GitHub slips order pull requests and workflow runs chronologically
 
 A GitHub activity slip (`PullRequestSlip`) used to keep pull request entries in a separate list ahead of workflow run verdicts, keep each pull request at the position where it first appeared even after later updates, and stamp the message header with GitHub's newest item rather than the start of the stretch. When a workflow run finished between two pull requests, or when an earlier pull request received a later verdict, entries appeared with timestamps out of order (for example `3:15 AM`, `3:19 AM`, `3:18 AM` under a `3:19 AM` header). Pull requests and workflow runs in one stretch now share a single ordered `githubSlip` list sorted oldest-to-newest by each entry's latest event, and the slip header carries the timestamp of the stretch's first item.
@@ -19,6 +27,7 @@ A work row, and a reply being written, carried the whole header of a message: th
 Committed messages are unchanged.
 
 Web only. Recovery is a CI-validated beta reverting this change.
+>>>>>>> origin/main
 
 ## Unreleased: an Agent's live work row opens to list its steps so far
 

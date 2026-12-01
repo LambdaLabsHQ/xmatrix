@@ -155,25 +155,26 @@ pub(crate) fn model_catalog_presentation(
     });
     let runtime_hint = runtime_presentation_hint();
     let commands = agent_commands_for_runtime(&runtime_hint, has_models, has_efforts, true);
-    model_catalog_presentation_with_commands(model, models, effort, commands, usage)
+    model_catalog_presentation_with_commands(model, Some(models), effort, commands, usage)
 }
 
 /// A presentation that reports an explicit, live command catalog.
 pub(crate) fn model_catalog_presentation_with_commands(
     model: Option<String>,
-    models: Vec<protocol::AgentModelInfo>,
+    models: Option<Vec<protocol::AgentModelInfo>>,
     effort: Option<String>,
     commands: Option<Vec<protocol::AgentInstanceCommand>>,
     usage: Option<protocol::LlmUsage>,
 ) -> AgentPresentationSnapshot {
     let runtime_hint = runtime_presentation_hint();
+    let models_reported = models.is_some();
     agent_presentation_adapter_for_runtime(&runtime_hint).present(
         &AgentPresentationFacts {
             model,
             starting_model: None,
             session_resumed: false,
-            models,
-            models_reported: true,
+            models: models.unwrap_or_default(),
+            models_reported,
             effort,
             effort_config_id: None,
             parameters: None,

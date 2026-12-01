@@ -7,6 +7,7 @@ import { test } from "node:test";
 import {
   agentMessagePresentation,
   agentRuntimePresentation,
+  compactAgentInstancePresentationForHibernation,
   mergeAgentInstancePresentation,
 } from "../src/runtime-transport/agent-instance-presentation.ts";
 
@@ -749,6 +750,54 @@ test("the model tag names the selected model from the runtime catalog, in presen
   assert.equal(switched?.statusChips?.find((chip) => chip.id === "model")?.value, "DeepSeek-V4-Pro");
   const uncatalogued = mergeAgentInstancePresentation(undefined, { type: "presence_update", model: "gpt-5.5" });
   assert.equal(uncatalogued?.statusChips?.find((chip) => chip.id === "model")?.value, "gpt-5.5");
+});
+
+test("compact hibernation and catalog-omitting updates preserve the model display name without leaking across switches", () => {
+  const models = [
+    { id: "claude-fable-5-2", model: "claude-fable-5-2", displayName: "Fable 5.2" },
+    { id: "claude-sonnet-5-5", model: "claude-sonnet-5-5", displayName: "Sonnet 5.5" },
+  ];
+  const dynamicChips = Array.from({ length: 8 }, (_, index) => ({
+    id: `custom-${index}`, label: `Custom ${index}`, value: `v${index}`,
+  }));
+  const full = mergeAgentInstancePresentation(undefined, {
+    type: "presence_update",
+    model: "claude-fable-5-2",
+    effort: "high",
+    models,
+    statusChips: [...dynamicChips, { id: "model", label: "Model", value: "claude-fable-5-2" }],
+  });
+  assert.equal(full?.statusChips?.find((chip) => chip.id === "model")?.value, "Fable 5.2");
+
+  // Compact hibernation drops models and bounds chips to 8, yet must retain
+  // the resolved model label and built-in chips through sanitize/restore.
+  const compacted = compactAgentInstancePresentationForHibernation(full);
+  assert.equal(compacted?.models, undefined);
+  assert.equal(compacted?.statusChips?.length, 8);
+  assert.equal(compacted?.statusChips?.find((chip) => chip.id === "model")?.value, "Fable 5.2");
+  assert.equal(agentMessagePresentation(compacted)?.statusChips?.find((chip) => chip.id === "model")?.value, "Fable 5.2");
+
+  // Partial updates after hibernation (status, effort, or a raw-id model chip
+  // without a catalog) keep the resolved name for the same model.
+  const afterBusy = mergeAgentInstancePresentation(compacted, { type: "presence_update", status: "busy", effort: "medium" });
+  assert.equal(afterBusy?.statusChips?.find((chip) => chip.id === "model")?.value, "Fable 5.2");
+  const afterRawChip = mergeAgentInstancePresentation(afterBusy, {
+    type: "presence_update",
+    model: "claude-fable-5-2",
+    statusChips: [{ id: "model", label: "Model", value: "claude-fable-5-2" }],
+  });
+  assert.equal(afterRawChip?.statusChips?.find((chip) => chip.id === "model")?.value, "Fable 5.2");
+
+  // Switching models without a catalog must never leak the old model's display name.
+  const switchedWithoutCatalog = mergeAgentInstancePresentation(afterRawChip, {
+    type: "presence_update",
+    model: "claude-sonnet-5-5",
+  });
+  assert.equal(switchedWithoutCatalog?.statusChips?.find((chip) => chip.id === "model")?.value, "claude-sonnet-5-5");
+
+  // Explicit empty catalog is an authoritative withdrawal back to the raw id.
+  const withdrawn = mergeAgentInstancePresentation(afterRawChip, { type: "presence_update", models: [] });
+  assert.equal(withdrawn?.statusChips?.find((chip) => chip.id === "model")?.value, "claude-fable-5-2");
 });
 
 test("non-default Cursor mode chips survive presence presentation", () => {
