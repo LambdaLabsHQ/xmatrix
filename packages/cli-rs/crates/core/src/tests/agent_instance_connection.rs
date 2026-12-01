@@ -1339,6 +1339,73 @@ fn reconnect_replays_merged_presence_and_preserves_quota_windows() {
 }
 
 #[test]
+fn reconnect_snapshot_resolves_and_retains_model_display_name_from_catalog() {
+    let mut snapshot = super::AgentPresenceSnapshot::default();
+    let presence = |model: Option<&str>,
+                    models: Option<Vec<crate::protocol::AgentModelInfo>>,
+                    status_chips: Option<Vec<crate::protocol::AgentStatusChip>>| {
+        AgentInstanceClientMessage::PresenceUpdate {
+            request_id: None,
+            status: Some("busy".into()),
+            activity: None,
+            files: None,
+            intent: None,
+            git_branch: None,
+            capabilities: None,
+            runtime_state: None,
+            goal: None,
+            model: model.map(str::to_string),
+            models,
+            effort: None,
+            commands: None,
+            parameters: None,
+            status_chips,
+            usage: None,
+        }
+    };
+    let catalog = vec![crate::protocol::AgentModelInfo {
+        id: "claude-fable-5-2".into(),
+        model: "claude-fable-5-2".into(),
+        display_name: Some("Fable 5.2".into()),
+        hidden: None,
+        is_default: Some(true),
+        default_reasoning_effort: None,
+        input_modalities: None,
+        supports_personality: None,
+        upgrade: None,
+        description: None,
+        supported_reasoning_efforts: None,
+        quota_scopes: None,
+    }];
+    snapshot.merge(&presence(Some("claude-fable-5-2"), Some(catalog), None));
+    // A later raw-id model chip frame without `models` keeps the resolved name.
+    snapshot.merge(&presence(
+        Some("claude-fable-5-2"),
+        None,
+        Some(vec![crate::protocol::AgentStatusChip {
+            id: "model".into(),
+            label: "Model".into(),
+            value: Some("claude-fable-5-2".into()),
+            source: None,
+            percent: None,
+            reset_at: None,
+        }]),
+    ));
+    let AgentInstanceClientMessage::PresenceUpdate {
+        model,
+        status_chips,
+        ..
+    } = snapshot.message()
+    else {
+        panic!("expected presence update");
+    };
+    assert_eq!(model.as_deref(), Some("claude-fable-5-2"));
+    let chips = status_chips.expect("expected model chip");
+    assert_eq!(chips[0].id, "model");
+    assert_eq!(chips[0].value.as_deref(), Some("Fable 5.2"));
+}
+
+#[test]
 fn reconnect_snapshot_applies_explicit_goal_clear_and_idle_runtime_clear() {
     let client = AgentInstanceConnectionClient::new(
         "ws://localhost/ws/agent-instances".into(),

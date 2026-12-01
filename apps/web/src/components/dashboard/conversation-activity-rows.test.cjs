@@ -160,6 +160,34 @@ test("a header back within a turn names the changed tags, across the sender's ow
   assert.equal(afterOther.retagged, undefined, "someone else in between starts a fresh header");
 });
 
+test("resolving the same model from its raw id to its display name does not retag the header", () => {
+  const [, resolved] = buildConversationRows([
+    said(claude1, "first", 0, {
+      senderModelId: "claude-fable-5-2",
+      senderStatusChips: [{ id: "model", value: "claude-fable-5-2" }],
+    }),
+    said(claude1, "second", 1, {
+      senderModelId: "claude-fable-5-2",
+      senderStatusChips: [{ id: "model", value: "Fable 5.2" }],
+    }),
+  ]);
+  assert.equal(resolved.continuation, true);
+  assert.equal(resolved.retagged, undefined);
+
+  const [, switched] = buildConversationRows([
+    said(claude1, "first", 0, {
+      senderModelId: "claude-fable-5-2",
+      senderStatusChips: [{ id: "model", value: "Fable 5.2" }],
+    }),
+    said(claude1, "second", 1, {
+      senderModelId: "claude-sonnet-5-5",
+      senderStatusChips: [{ id: "model", value: "Sonnet 5.5" }],
+    }),
+  ]);
+  assert.equal(switched.continuation, undefined);
+  assert.deepEqual(switched.retagged.keys, ["model"]);
+});
+
 test("a message on its way is grouped the way it will be once the server confirms it", () => {
   const first = said(yiming, "first", 0);
   // What the composer adds the moment the reader sends: no id from the server yet.

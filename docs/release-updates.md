@@ -1,5 +1,13 @@
 # Release Updates
 
+## Unreleased: model labels stay consistent across hibernation, restarts, and message headers
+
+An Agent's message header could show a false model switch from a raw id to its display name (for example `claude-fable-5-2 → Fable 5.2`) within one turn when the model itself had not changed. Compact hibernation stripped the runtime's `models` catalog and re-ran `statusChipsFromModelEffort` without it, downgrading the resolved display name back to the raw id; Claude Code also emitted `models: []` before its `initialize` catalog arrived, wiping the stored catalog; and the conversation timeline compared model tags by display string rather than model id.
+
+`agentModelLabel` now treats an omitted `models` catalog differently from an explicit empty one: it preserves the resolved display label for the same model across compact hibernation, partial presence updates, and compact resting Instance cards, while clearing it when the model actually changes or a catalog is explicitly withdrawn. The Hub also resolves the model tag from the Instance row's retained `models` catalog when stamping messages, Claude Code omits `models` until `initialize` answers, `AgentPresenceSnapshot` applies the same resolution rule on reconnect, and the web timeline compares model tags by their underlying model id so label resolution alone never draws a model-switch arrow.
+
+Hub, Web, and CLI. Recovery is a CI-validated beta reverting this change.
+
 ## Unreleased: a finished stretch of an Agent's work folds to one line in the conversation
 
 When an Agent's runtime commits a stretch of work (`kind: "work"`), the conversation shows it as one quiet line, `Worked for 38s · 6 actions`, standing where its live work row stood, since both carry the same message id. Opening the line lists each step the runtime recorded: the time, the tool and what it worked on. A stretch with no steps is the line alone. It is not counted among the messages to catch up on in "Since you last read".

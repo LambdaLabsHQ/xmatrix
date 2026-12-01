@@ -927,6 +927,10 @@ export function buildTimeline(
         : undefined;
     // The Hub labels a header's model tag from that Instance's catalog when the
     // message is sent (a selector id can be opaque JSON), so it outranks the id.
+    const senderModelId =
+      message.from.kind === "agent"
+        ? cleanModelLabel(message.from.model)
+        : undefined;
     const senderModel =
       message.from.kind === "agent"
         ? cleanModelLabel(
@@ -1047,6 +1051,7 @@ export function buildTimeline(
       ...(linkOrigin ? { linkOrigin } : {}),
       senderGoal: reservedSystemAgent ? undefined : senderGoal,
       senderGitBranch: reservedSystemAgent ? undefined : senderGitBranch,
+      ...(reservedSystemAgent || !senderModelId ? {} : { senderModelId }),
       senderStatusChips: reservedSystemAgent ? undefined : senderStatusChips,
       provenance: messageProvenance(messageRichMetadata(message)),
       reservedSystemAgent,

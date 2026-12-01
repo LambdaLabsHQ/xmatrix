@@ -268,7 +268,12 @@ for (const presentation of [null, {
   model: "gpt-6-astra", effort: "high",
   statusChips: [{ id: "repo", label: "Repository", value: "runtime/guess" },
     { id: "model", label: "Model", value: "gpt-6-astra" }],
-}]) test(`a committed Agent message names its Run repository ${presentation ? "over stale Instance tags" : "before presentation arrives"}`, async () => {
+}, {
+  model: "claude-fable-5-2", effort: "high",
+  models: [{ id: "claude-fable-5-2", model: "claude-fable-5-2", displayName: "Fable 5.2" }],
+  statusChips: [{ id: "repo", label: "Repository", value: "runtime/guess" },
+    { id: "model", label: "Model", value: "claude-fable-5-2" }],
+}]) test(`a committed Agent message names its Run repository ${presentation?.models ? "and resolves its model label from retained catalog" : presentation ? "over stale Instance tags" : "before presentation arrives"}`, async () => {
   /* The header's tags died on this exact path and nothing caught it: the only
      guard quoted the route's source text, and the one end-to-end test runs on
      the Durable Object authority, where the read was never gated off. So assert
@@ -298,11 +303,13 @@ for (const presentation of [null, {
     placement: { spaceId: "space-1", shardId: "shard-0", placementEpoch: 1 },
   });
 
-  assert.equal(result.senderSnapshot.model, presentation ? "gpt-6-astra" : "gpt-5");
+  const expectedModel = presentation ? presentation.model : "gpt-5";
+  const expectedModelChip = presentation?.models ? "Fable 5.2" : presentation?.model;
+  assert.equal(result.senderSnapshot.model, expectedModel);
   assert.equal(result.senderSnapshot.effort, presentation ? "high" : undefined);
   assert.deepEqual(result.senderSnapshot.statusChips,
     [{ id: "repo", label: "Repository", value: "LambdaLabsHQ/xmatrix" },
-      ...(presentation ? [{ id: "model", label: "Model", value: "gpt-6-astra" }] : [])]);
+      ...(expectedModelChip ? [{ id: "model", label: "Model", value: expectedModelChip }] : [])]);
   assert.equal(result.senderSnapshot.gitBranch, "feat/hub-instance-presentation-row");
 });
 

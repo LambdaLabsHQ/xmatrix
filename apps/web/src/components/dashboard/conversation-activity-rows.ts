@@ -108,7 +108,10 @@ function headerTags(item: TimelineItem): Map<string, string> {
     ["goal", `${item.senderGoal?.objective ?? ""}|${item.senderGoal?.status ?? ""}`],
   ]);
   for (const chip of item.senderStatusChips ?? []) {
-    tags.set(chip.id.toLowerCase(), chip.value ?? "");
+    const key = chip.id.toLowerCase();
+    // Compare models by their runtime id when known so resolving a raw id to
+    // its catalog display name mid-turn is never shown as a model switch.
+    tags.set(key, key === "model" && item.senderModelId ? item.senderModelId : (chip.value ?? ""));
   }
   return tags;
 }
