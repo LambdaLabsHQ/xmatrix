@@ -43,6 +43,13 @@ export function turnProblem(evidence: AgentFailureEvidence): TurnProblem {
   return "unknown";
 }
 
+/** Failure categories caused by an upstream provider or network rather than xMatrix itself. */
+const UPSTREAM_TURN_PROBLEMS = new Set<TurnProblem>(["usage_limited", "rate_limited", "provider_refused", "unreachable"]);
+
+export function isUpstreamTurnProblem(evidence: AgentFailureEvidence): boolean {
+  return UPSTREAM_TURN_PROBLEMS.has(turnProblem(evidence));
+}
+
 /** A later message from this Agent, enough to tell that a failed turn was followed. */
 export type TurnFailureSpeaker = {
   id: string;

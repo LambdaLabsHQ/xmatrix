@@ -125,6 +125,7 @@ import { Virtuoso, type VirtuosoHandle } from "react-virtuoso";
 
 import {
   Bell,
+  Bug,
   Building,
   Check,
   CheckCheck,
@@ -132,7 +133,6 @@ import {
   Copy,
   ExternalLink,
   Inbox,
-  LifeBuoy,
   Loader2,
   Pencil,
   Pin,
@@ -531,8 +531,8 @@ export const ChannelSidebar = memo(function ChannelSidebar({
               setChannelContextMenu(null);
             }}
           >
-            <LifeBuoy className="size-4" />
-            <span>Hand to xMatrix support…</span>
+            <Bug className="size-4" />
+            <span>Report to xMatrix…</span>
           </button>
         </div>,
         document.body

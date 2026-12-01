@@ -17,7 +17,7 @@ export function QuotaRetryNotice({
   spaceId,
   token,
   userId,
-  extraActions,
+  footerAction,
 }: {
   id: string;
   channelId: string;
@@ -25,7 +25,7 @@ export function QuotaRetryNotice({
   spaceId: string | null;
   token: string | null;
   userId: string;
-  extraActions?: ReactNode;
+  footerAction?: ReactNode;
 }) {
   const zh = useOnboardingLocale(spaceId, token, userId) === "zh";
   const [retry, setRetry] = useState<AgentQuotaRetry | null>(null);
@@ -120,7 +120,7 @@ export function QuotaRetryNotice({
           : undefined
       }
       actions={
-        (retry?.canChoose && (state === "offered" || waiting)) || failed || extraActions ? (
+        (retry?.canChoose && (state === "offered" || waiting)) || failed ? (
           <>
             {retry?.canChoose && state === "offered" && (
               <>
@@ -152,7 +152,6 @@ export function QuotaRetryNotice({
                 {zh ? "取消等待" : "Cancel waiting"}
               </button>
             )}
-            {extraActions}
             {failed && (
               <span role="status" className="text-sm text-destructive">
                 {zh ? "无法确认当前状态，请刷新后重试。" : "Couldn't confirm the current state. Refresh and try again."}
@@ -161,6 +160,7 @@ export function QuotaRetryNotice({
           </>
         ) : undefined
       }
+      footerAction={footerAction}
       detailsLabel={zh ? "详情" : "Details"}
       details={<pre className="whitespace-pre-wrap break-words text-xs">{[body,retry?.failureMessage].filter(Boolean).join("\n\n")}</pre>}
     />
