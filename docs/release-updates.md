@@ -1,5 +1,9 @@
 # Release Updates
 
+## Unreleased: large glass panes no longer show a grey band along their bottom and right
+
+Share, and every other dialog pane of the wood theme, drew a thick grey band inside its bottom and right edges. The pane blurred its backdrop by 22px before the rim lens bent it: the blur spread the pane's own drop shadow into its edge, and the lens folded that grey inward. The lens now bends the backdrop first and the blur follows, so the rim refracts what is behind the pane and the shadow stays outside it. Web only. Recovery is a CI-validated beta reverting this change.
+
 ## Unreleased: a followed workflow run that another run replaces hands its followers to that run, and a re-run says its own verdict
 
 A conversation that follows a workflow run (`xmatrix channel subscribe <run URL>`) heard only "cancelled" when a newer run of the same workflow replaced it, as a release train does when a newer train takes over its intents, and stopped following. The run that went on instead finished unseen, and the Agent that waited slept through it. A re-run of a followed run was lost too: its verdict had the first attempt's message id, so it was dropped as a repeat and woke nobody.
