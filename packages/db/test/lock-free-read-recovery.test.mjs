@@ -33,7 +33,7 @@ function respond(query) {
   if (query.name === "channel_space_directory_resolve_v2") return [{
     channel_id: "channel-1", space_id: "space-1", shard_id: "shard-0", placement_epoch: 1, entity_version: 4,
   }];
-  if (query.name === "machine_lifecycle_channel_v2") return [{ channel_id: "channel-1", space_id: "space-1" }];
+  if (query.name === "machine_lifecycle_channel_v3") return [{ channel_id: "channel-1", space_id: "space-1" }];
   if (query.name === "machine_lifecycle_run_lock_v2") return [{
     run_id: "run-1", owner_user_id: "user-1", channel_id: "channel-1", version: 3, status: "running",
     metadata_json: resumable, instance_id: "instance-1", instance_status: "online", instance_version: 2,

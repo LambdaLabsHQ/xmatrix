@@ -409,9 +409,13 @@ export class PostgresRegistrationLaunchRepository extends RegistrationPreparatio
     // A `machine:` condition is checked against the Machine's name inside the
     // Space transactions below; read it now, outside them. Programmatic
     // launches (handoffs, Norn routines) pass `launchConditions.machine`
-    // without spelling `machine:` in `body`.
+    // without spelling `machine:` in `body`, and `parseLaunchConditions`
+    // normalizes bare or uppercase UUIDs to `machine:<lowercase-uuid>`.
+    const programmaticMachine = input.sourceMessageId === undefined && input.launchConditions
+      ? parseLaunchConditions(formatAutoLaunchMention(input.launchConditions), "@auto".length).tags.machine
+      : undefined;
     if (/\bmachine:/u.test(input.body) ||
-        (input.launchConditions?.machine !== undefined && input.launchConditions.machine !== key.machineId)) {
+        (programmaticMachine !== undefined && programmaticMachine !== key.machineId)) {
       await this.machineName(key.ownerUserId, key.machineId);
     }
     const intent = await this.database.transaction({ requestId: input.commandId, operation: "registration.launch.stage",

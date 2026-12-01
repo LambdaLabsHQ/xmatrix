@@ -67,25 +67,61 @@ export async function queryMessageExecutions(tx: DatabaseTransaction, input: {
   })), next: rows.length > input.limit && last ? [String(last.cursor_at), String(last.binding_id)] : null };
 }
 
+export interface MessageExecutionRecordContext {
+  spaceId: string;
+  channelId: string;
+  runId: string;
+  instanceId?: string;
+  agentName?: string;
+  channelInstanceId?: string;
+  at: string;
+}
+
 /** Call only inside an already authenticated, Run-fenced Machine transaction. */
-export async function recordMessageExecutions(tx: DatabaseTransaction, context: {
-  spaceId: string; channelId: string; runId: string; instanceId?: string;
-  agentName?: string; channelInstanceId?: string; at: string;
-}, raw: unknown): Promise<void> {
-  if (!context.instanceId || !raw || typeof raw !== "object" || Array.isArray(raw)) return;
-  const snapshot = cleanAgentRuntimeExecutions(raw as Record<string, unknown>);
-  const reports = [...(snapshot.recentExecutions ?? []), ...(snapshot.execution ? [snapshot.execution] : [])];
-  for (const report of reports) {
-    if (!report.sources.length || report.sources.some(source => source.channelId !== context.channelId)) continue;
+export async function recordMessageExecutions(tx: DatabaseTransaction, context: MessageExecutionRecordContext,
+  raw: unknown): Promise<void> {
+  await recordMessageExecutionsBatch(tx, [{ context, raw }]);
+}
+
+/** Batches prior reads and upserts across multiple Runs/executions into at most two SQL round trips. */
+export async function recordMessageExecutionsBatch(tx: DatabaseTransaction,
+  batches: readonly { context: MessageExecutionRecordContext; raw: unknown }[]): Promise<void> {
+  const candidatesByKey = new Map<string, { context: MessageExecutionRecordContext;
+    report: NonNullable<ReturnType<typeof cleanAgentRuntimeExecution>> }>();
+  for (const { context, raw } of batches) {
+    if (!context.instanceId || !raw || typeof raw !== "object" || Array.isArray(raw)) continue;
+    const snapshot = cleanAgentRuntimeExecutions(raw as Record<string, unknown>);
+    const reports = [...(snapshot.recentExecutions ?? []), ...(snapshot.execution ? [snapshot.execution] : [])];
+    for (const report of reports) {
+      if (!report.sources.length || report.sources.some(source => source.channelId !== context.channelId)) continue;
+      candidatesByKey.set(`${context.runId}\0${report.executionId}`, { context, report });
+    }
+  }
+  const candidates = [...candidatesByKey.values()];
+  if (!candidates.length) return;
+  const priorRowsAll = await tx.query<QueryResultRow>({ name: "runtime_message_execution_prior_v3", text: `SELECT
+      e.run_id,e.execution_id,e.binding_id,e.instance_id,e.binding_digest,e.report_digest,e.revision,e.state,
+      e.source_message_id,e.source_entity_version,e.source_body_hash,e.source_sequence,e.source_count,e.started_at_millis
+    FROM data.agent_message_executions e
+    JOIN unnest($1::text[],$2::text[]) AS target(run_id,execution_id)
+      ON e.run_id=target.run_id AND e.execution_id=target.execution_id`,
+  values: [candidates.map(item => item.context.runId), candidates.map(item => item.report.executionId)],
+  maxRows: Math.min(10_000, candidates.length * 100) });
+  const priorByKey = new Map<string, QueryResultRow[]>();
+  for (const row of priorRowsAll) {
+    const key = `${row.run_id}\0${row.execution_id}`;
+    const list = priorByKey.get(key);
+    if (list) list.push(row);
+    else priorByKey.set(key, [row]);
+  }
+  const entries: Array<Record<string, unknown>> = [];
+  for (const { context, report } of candidates) {
+    const instanceId = context.instanceId!;
     // A Run's actor is its Instance; the digest keeps its original field layout.
-    const bindingDigest = await hash([context.runId, context.instanceId, context.instanceId,
+    const bindingDigest = await hash([context.runId, instanceId, instanceId,
       report.executionId, report.sourceCount, report.sources, report.startedAtMillis]);
     const reportDigest = await hash(report);
-    const priorRows = await tx.query<QueryResultRow>({ name: "runtime_message_execution_prior_v2", text: `SELECT
-      binding_id,instance_id,binding_digest,report_digest,revision,state,
-      source_message_id,source_entity_version,source_body_hash,source_sequence,source_count,started_at_millis
-      FROM data.agent_message_executions
-      WHERE run_id=$1 AND execution_id=$2`, values: [context.runId, report.executionId], maxRows: 100 });
+    const priorRows = priorByKey.get(`${context.runId}\0${report.executionId}`) ?? [];
     const prior = priorRows[0];
     // Invalid/conflicting observation data cannot prevent the owning Run from
     // terminalizing. It also cannot replace an earlier execution's identity or
@@ -103,7 +139,7 @@ export async function recordMessageExecutions(tx: DatabaseTransaction, context: 
           && match.sequence === Number(row.source_sequence);
       });
       const sameSourceSet = report.sources.length === priorRows.length && report.sourceCount === priorSourceCount;
-      if (String(prior.instance_id) !== context.instanceId
+      if (String(prior.instance_id) !== instanceId
           || Number(prior.started_at_millis) !== report.startedAtMillis
           || priorRevision > report.revision
           || priorSourceCount > report.sourceCount
@@ -115,56 +151,74 @@ export async function recordMessageExecutions(tx: DatabaseTransaction, context: 
     }
     if (!prior && TERMINAL.has(report.state) && report.updatedAtMillis < Date.parse(context.at) - RETENTION_MS) continue;
     const priorIds = new Set(priorRows.map(row => String(row.binding_id)));
-    const entries = await Promise.all(report.sources.map(async source => {
+    const expiresAt = new Date(Date.parse(context.at) + RETENTION_MS).toISOString();
+    const agentName = context.agentName?.slice(0, 160) ?? null;
+    const channelInstanceId = context.channelInstanceId !== undefined && context.channelInstanceId !== null
+      ? String(context.channelInstanceId) : null;
+    for (const source of report.sources) {
       const id = await hash([context.runId, report.executionId, source.messageId]);
-      return {
-        id,
-        message_id: source.messageId, entity_version: source.entityVersion, body_hash: source.bodyHash,
-        sequence: source.sequence, is_new: !priorIds.has(id),
-      };
-    }));
-    await tx.query({ name: "runtime_message_execution_upsert_v3", text: `WITH incoming AS (
-        SELECT * FROM jsonb_to_recordset($1::jsonb) AS entry(id text,message_id text,
-          entity_version bigint,body_hash text,sequence bigint,is_new boolean)
-      ), eligible AS (
-        SELECT incoming.id,incoming.message_id,incoming.entity_version,incoming.body_hash,incoming.sequence
-          FROM incoming JOIN data.messages message
-          ON message.space_id=$2 AND message.channel_id=$3 AND message.message_id=incoming.message_id
-          AND incoming.entity_version BETWEEN COALESCE(message.invocation_input_version,message.entity_version) AND message.entity_version
-          AND message.body_hash=incoming.body_hash
-          AND message.timeline_sequence=incoming.sequence AND message.deleted_at IS NULL AND message.recalled_at IS NULL
-          AND incoming.is_new
-        UNION
-        SELECT incoming.id,incoming.message_id,incoming.entity_version,incoming.body_hash,incoming.sequence
-          FROM incoming JOIN data.agent_message_executions prior ON prior.binding_id=incoming.id
-          AND prior.run_id=$4 AND prior.instance_id=$5 AND prior.execution_id=$8
-          AND prior.started_at_millis=$15
-      ) INSERT INTO data.agent_message_executions
-        (binding_id,space_id,channel_id,run_id,instance_id,agent_name,channel_instance_id,
-         execution_id,binding_digest,report_digest,revision,source_message_id,source_entity_version,
-         source_body_hash,source_sequence,source_count,state,input_disposition,started_at_millis,
-         updated_at_millis,finished_at_millis,created_at,observed_at,expires_at)
-      SELECT id,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,message_id,entity_version,body_hash,sequence,
-        $12,$13,$14,$15,$16,$17,$18,$18,$19 FROM eligible
-      ON CONFLICT (binding_id) DO UPDATE SET binding_digest=EXCLUDED.binding_digest,
-        source_count=EXCLUDED.source_count,revision=EXCLUDED.revision,report_digest=EXCLUDED.report_digest,
-        state=EXCLUDED.state,input_disposition=EXCLUDED.input_disposition,
-        updated_at_millis=EXCLUDED.updated_at_millis,finished_at_millis=EXCLUDED.finished_at_millis,
-        observed_at=GREATEST(agent_message_executions.observed_at,EXCLUDED.observed_at),
-        expires_at=GREATEST(agent_message_executions.expires_at,EXCLUDED.expires_at)
-      WHERE agent_message_executions.run_id=EXCLUDED.run_id
-        AND agent_message_executions.instance_id=EXCLUDED.instance_id
-        AND agent_message_executions.execution_id=EXCLUDED.execution_id
-        AND agent_message_executions.started_at_millis=EXCLUDED.started_at_millis
-        AND agent_message_executions.source_count<=EXCLUDED.source_count
-        AND agent_message_executions.revision<=EXCLUDED.revision
-        AND agent_message_executions.state IN ('accepted','running')`,
-      values: [JSON.stringify(entries), context.spaceId, context.channelId, context.runId, context.instanceId,
-        context.agentName?.slice(0, 160) ?? null, context.channelInstanceId ?? null,
-        report.executionId, bindingDigest, reportDigest, report.revision, report.sourceCount,
-        report.state, report.inputDisposition ?? null, report.startedAtMillis, report.updatedAtMillis,
-        report.finishedAtMillis ?? null, context.at, new Date(Date.parse(context.at) + RETENTION_MS).toISOString()], maxRows: 0 });
+      entries.push({
+        id, space_id: context.spaceId, channel_id: context.channelId, run_id: context.runId,
+        instance_id: instanceId, agent_name: agentName, channel_instance_id: channelInstanceId,
+        execution_id: report.executionId, binding_digest: bindingDigest, report_digest: reportDigest,
+        revision: report.revision, message_id: source.messageId, entity_version: source.entityVersion,
+        body_hash: source.bodyHash, sequence: source.sequence, source_count: report.sourceCount,
+        state: report.state, input_disposition: report.inputDisposition ?? null,
+        started_at_millis: report.startedAtMillis, updated_at_millis: report.updatedAtMillis,
+        finished_at_millis: report.finishedAtMillis ?? null, at: context.at, expires_at: expiresAt,
+        is_new: !priorIds.has(id),
+      });
+    }
   }
+  if (!entries.length) return;
+  await tx.query({ name: "runtime_message_execution_upsert_v4", text: `WITH incoming AS (
+      SELECT * FROM jsonb_to_recordset($1::jsonb) AS entry(
+        id text,space_id text,channel_id text,run_id text,instance_id text,
+        agent_name text,channel_instance_id text,execution_id text,
+        binding_digest text,report_digest text,revision bigint,
+        message_id text,entity_version bigint,body_hash text,sequence bigint,
+        source_count integer,state text,input_disposition text,
+        started_at_millis bigint,updated_at_millis bigint,finished_at_millis bigint,
+        at timestamptz,expires_at timestamptz,is_new boolean
+      )
+    ), eligible AS (
+      SELECT incoming.*
+        FROM incoming JOIN data.messages message
+        ON message.space_id=incoming.space_id AND message.channel_id=incoming.channel_id
+        AND message.message_id=incoming.message_id
+        AND incoming.entity_version BETWEEN COALESCE(message.invocation_input_version,message.entity_version) AND message.entity_version
+        AND message.body_hash=incoming.body_hash
+        AND message.timeline_sequence=incoming.sequence AND message.deleted_at IS NULL AND message.recalled_at IS NULL
+        AND incoming.is_new
+      UNION
+      SELECT incoming.*
+        FROM incoming JOIN data.agent_message_executions prior ON prior.binding_id=incoming.id
+        AND prior.run_id=incoming.run_id AND prior.instance_id=incoming.instance_id
+        AND prior.execution_id=incoming.execution_id
+        AND prior.started_at_millis=incoming.started_at_millis
+    ) INSERT INTO data.agent_message_executions
+      (binding_id,space_id,channel_id,run_id,instance_id,agent_name,channel_instance_id,
+       execution_id,binding_digest,report_digest,revision,source_message_id,source_entity_version,
+       source_body_hash,source_sequence,source_count,state,input_disposition,started_at_millis,
+       updated_at_millis,finished_at_millis,created_at,observed_at,expires_at)
+    SELECT id,space_id,channel_id,run_id,instance_id,agent_name,channel_instance_id,
+      execution_id,binding_digest,report_digest,revision,message_id,entity_version,
+      body_hash,sequence,source_count,state,input_disposition,started_at_millis,
+      updated_at_millis,finished_at_millis,at,at,expires_at FROM eligible
+    ON CONFLICT (binding_id) DO UPDATE SET binding_digest=EXCLUDED.binding_digest,
+      source_count=EXCLUDED.source_count,revision=EXCLUDED.revision,report_digest=EXCLUDED.report_digest,
+      state=EXCLUDED.state,input_disposition=EXCLUDED.input_disposition,
+      updated_at_millis=EXCLUDED.updated_at_millis,finished_at_millis=EXCLUDED.finished_at_millis,
+      observed_at=GREATEST(agent_message_executions.observed_at,EXCLUDED.observed_at),
+      expires_at=GREATEST(agent_message_executions.expires_at,EXCLUDED.expires_at)
+    WHERE agent_message_executions.run_id=EXCLUDED.run_id
+      AND agent_message_executions.instance_id=EXCLUDED.instance_id
+      AND agent_message_executions.execution_id=EXCLUDED.execution_id
+      AND agent_message_executions.started_at_millis=EXCLUDED.started_at_millis
+      AND agent_message_executions.source_count<=EXCLUDED.source_count
+      AND agent_message_executions.revision<=EXCLUDED.revision
+      AND agent_message_executions.state IN ('accepted','running')`,
+    values: [JSON.stringify(entries)], maxRows: 0 });
 }
 
 
