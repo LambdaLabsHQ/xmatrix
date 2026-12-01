@@ -9771,6 +9771,32 @@ html[data-overlay-scrollbars] ::-webkit-scrollbar {
 .xmatrix-app .app-connector-receipt-status { font-size: 12.5px; font-weight: 600; }
 .xmatrix-app .app-connector-receipt-entry[data-status="completed"] .app-connector-receipt-status { color: var(--muted-foreground); }
 .xmatrix-app .app-connector-receipt-detail { margin-top: 3px; padding-left: 22px; overflow-wrap: anywhere; }
+
+/*
+ * A finished stretch of an Agent's work (conversation-activity-row.tsx WorkActivityFold): about the reply, not
+ * part of it. A tinted pill in small muted type with a timer mark, so it never reads as a line of body text;
+ * opened, its steps hang from a rule, each tool in mono.
+ */
+.xmatrix-app .app-work-fold { margin: 2px 0 0; font-size: 12px; line-height: 1.4; color: var(--muted-foreground); }
+.xmatrix-app .app-work-fold-head {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  border-radius: 999px;
+  padding: 2px 9px 2px 7px;
+  background: color-mix(in oklab, var(--foreground) 5%, transparent);
+  user-select: none;
+}
+.xmatrix-app .app-work-fold-mark { width: 12px; height: 12px; flex: none; opacity: .75; }
+.xmatrix-app .app-work-fold-steps {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  margin: 6px 0 0 7px;
+  padding-left: 12px;
+  border-left: 2px solid color-mix(in oklab, var(--foreground) 10%, transparent);
+}
+.xmatrix-app .app-work-fold-tool { font-family: var(--font-mono, ui-monospace, monospace); font-size: 11.5px; color: var(--foreground); opacity: .8; }
 .xmatrix-app .app-connector-receipt-private {
   display: flex;
   align-items: center;

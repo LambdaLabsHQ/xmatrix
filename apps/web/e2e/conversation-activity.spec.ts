@@ -103,6 +103,39 @@ test("retired plan entries are left out, and talk and pull requests stay whole",
   await page.screenshot({ path: test.info().outputPath("conversation-activity.png"), fullPage: false });
 });
 
+test("a finished stretch of work reads apart from the reply above it and opens to its steps", async ({ page }) => {
+  sequence = 0;
+  const messages = [
+    entry(reviewer, 0, "Find the root cause."),
+    entry(claude, 1, "Root cause found; no code changed."),
+    entry(claude, 1, "Worked for 27s · 2 actions", {
+      metadata: { xmatrixProvenance: "activity", xmatrixActivity: { kind: "work", startedAt: at(0),
+        endedAt: new Date(Date.parse(at(0)) + 27_000).toISOString(),
+        steps: [{ tool: "Bash", detail: "List directory", at: at(0) },
+          { tool: "Read", detail: "packages/protocol/src/channel-activity.ts", at: at(0) }] } },
+    }),
+  ];
+  await openGeneralChannelWithHistory(page, {
+    ...E2E_CHANNEL, messageCount: messages.length, lastMessageSequence: messages.length, updatedAt: at(1),
+  }, messages);
+
+  const fold = page.locator(".app-work-fold");
+  await expect(fold).toHaveCount(1);
+  const head = fold.locator(".app-work-fold-head");
+  await expect(head).toHaveText("Worked for 27s · 2 actions");
+  // Not body text: smaller than the reply it follows, on a tinted pill of its own.
+  const reply = page.locator(".app-message-timeline").getByText("Root cause found; no code changed.");
+  const style = (locator: Locator, key: "fontSize" | "backgroundColor") =>
+    locator.evaluate((node, name) => getComputedStyle(node)[name], key);
+  expect(Number.parseFloat(await style(fold, "fontSize"))).toBeLessThan(Number.parseFloat(await style(reply, "fontSize")));
+  expect(await style(head, "backgroundColor")).not.toBe("rgba(0, 0, 0, 0)");
+  await expect(fold.getByText("List directory")).toBeHidden();
+  await head.click();
+  await expect(fold.locator(".app-work-fold-tool").first()).toHaveText("Bash");
+  await expect(fold.getByText("List directory")).toBeVisible();
+  await page.screenshot({ path: test.info().outputPath("work-fold.png"), fullPage: false });
+});
+
 /** A channel whose one claude Instance reports `waiting`. */
 async function openWaitingChannel(page: Page, waiting: Record<string, unknown>, usage?: Record<string, unknown>) {
   const seen = new Date().toISOString();

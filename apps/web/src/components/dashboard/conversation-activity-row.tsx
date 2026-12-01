@@ -3,7 +3,7 @@
 import { Fragment, type ReactNode } from "react";
 import {
   ChevronRight, CircleCheck, CircleDot, CircleX, Eye, GitMerge, GitPullRequest, GitPullRequestClosed, MessageSquare,
-  type LucideIcon,
+  Timer, type LucideIcon,
 } from "lucide-react";
 
 import { cn } from "@/lib/utils";
@@ -313,21 +313,24 @@ export function GitHubWordsSlip({ fact }: { fact: GitHubPullRequestFact }) {
  */
 export function WorkActivityFold({ activity }: { activity: Extract<ChannelActivity, { kind: "work" }> }) {
   const line = channelActivityLine(activity);
+  // A pill with a timer mark, in small muted type: it is about the reply, not part of it,
+  // so it must not read as one more line of the reply above it.
+  const head = <><Timer aria-hidden="true" className="app-work-fold-mark" /><span className="tabular-nums">{line}</span></>;
   if (activity.steps.length === 0) {
-    return <p className="app-work-fold text-[12px] text-muted-foreground" data-work-steps="0">{line}</p>;
+    return <p className="app-work-fold" data-work-steps="0"><span className="app-work-fold-head">{head}</span></p>;
   }
   return (
-    <details className="app-work-fold group text-[12px] text-muted-foreground" data-work-steps={activity.steps.length}>
-      <summary className="inline-flex cursor-pointer list-none items-center gap-1 hover:text-foreground [&::-webkit-details-marker]:hidden">
-        <ChevronRight aria-hidden="true" className="size-3 shrink-0 transition-transform group-open:rotate-90" />
-        <span className="tabular-nums">{line}</span>
+    <details className="app-work-fold group" data-work-steps={activity.steps.length}>
+      <summary className="app-work-fold-head cursor-pointer list-none hover:text-foreground [&::-webkit-details-marker]:hidden">
+        {head}
+        <ChevronRight aria-hidden="true" className="app-work-fold-mark transition-transform group-open:rotate-90" />
       </summary>
-      <ol className="mt-1 space-y-0.5 pl-4">
+      <ol className="app-work-fold-steps">
         {activity.steps.map((step, index) => (
           <li key={`${index}:${step.at}`} className="flex min-w-0 items-baseline gap-2">
             <Time value={step.at} className="text-[11px]" />
             <span className="min-w-0 truncate" title={step.detail ? `${step.tool} · ${step.detail}` : step.tool}>
-              <span className="text-foreground">{step.tool}</span>{step.detail && <> · {step.detail}</>}
+              <span className="app-work-fold-tool">{step.tool}</span>{step.detail && <> {step.detail}</>}
             </span>
           </li>
         ))}

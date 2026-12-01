@@ -1,5 +1,11 @@
 # Release Updates
 
+## Unreleased: a finished stretch of work reads apart from the reply
+
+`Worked for 27s · 2 actions` was small muted text with nothing around it, still easy to read as the last line of the reply above. It is now a tinted pill with a timer mark; opened, its steps hang from a rule beneath it, each tool in monospace.
+
+Web only. Recovery is a CI-validated beta reverting this change.
+
 ## Unreleased: the "Since you last read" line is gone from conversations
 
 A conversation opened with unread entries drew a line above the first one: "Since you last read · 1 message · from claude:3". The end of a conversation now says where it stands by itself (live work rows, folded work, the newest message), so the sentence repeated what the reader was already looking at, most often for a single message. The divider, the digest behind it (`sinceDigest`) and its styles are removed; the sidebar's unread marks are unchanged.
