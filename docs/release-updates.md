@@ -7,6 +7,7 @@ With the Hub's read-before-send check gone, what served it in the CLI goes too: 
 Also here: `runtime_handoff_p2p` used its own hex encoder, which failed core's `no_crate_on_core_writes_its_own_hex_encoder` on main; it uses `xmatrix_cli_core::hex` now.
 
 CLI. Recovery is a CI-validated beta reverting this change.
+
 ## Unreleased: an Agent's message is no longer refused over messages it has not read
 
 The Hub refused an Agent's send (`channel_read_stale`) while the Channel held a newer message from someone else that the sender had not read, so that an answer was not written over a correction. In a Channel where several Agents work, that newer message is nearly always another Agent's progress note or a GitHub notice: on 2026-12-01 one conversation had five sends refused in an hour, none of them over anything that changed the answer, and each cost the Agent a second attempt while a person waited. A person's message now reaches a working Agent as it arrives and must be answered before the Agent's next step, which covers what the check was for. Daniel decided on 2026-12-01 to remove it.
@@ -30,6 +31,7 @@ CLI. Recovery is a CI-validated beta reverting this change.
 ## Unreleased: large glass panes no longer show a grey band along their bottom and right
 
 Share, and every other dialog pane of the wood theme, drew a thick grey band inside its bottom and right edges. The pane blurred its backdrop by 22px before the rim lens bent it: the blur spread the pane's own drop shadow into its edge, and the lens folded that grey inward. The lens now bends the backdrop first and the blur follows, so the rim refracts what is behind the pane and the shadow stays outside it. Web only. Recovery is a CI-validated beta reverting this change.
+
 ## Unreleased: handoff transfers unpushed commits and working edits peer-to-peer with end-to-end encryption
 
 When an Agent handed off work (including cross-machine and nested `A → B → C` handoffs), the successor received only the conversation summary (`HANDOFF.md`) and lost unpushed commits and uncommitted/untracked working edits—especially for dynamic `xmatrix repo checkout` slots or ruleset-protected repositories where pushing a temporary handoff branch to GitHub fails or leaks work in progress.
