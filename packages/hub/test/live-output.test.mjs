@@ -1,0 +1,299 @@
+import assert from "node:assert/strict";
+import { test } from "node:test";
+
+import { RelayRuntimeLive } from "../src/relay-runtime.ts";
+import { createRelayRuntimeProductAdapter } from "../src/runtime-transport/relay-runtime-product-adapter.ts";
+import { HumanRuntimeTransport, HUMAN_AUTHORITY_REQUIRED_CAPABILITIES } from "../src/runtime-transport/human-port.ts";
+import {
+  AgentInstanceRuntimeTransport,
+  AGENT_INSTANCE_AUTHORITY_REQUIRED_CAPABILITIES,
+} from "../src/runtime-transport/agent-instance-port.ts";
+import { MACHINE_DAEMON_AUTHORITY_REQUIRED_CAPABILITIES } from "../src/runtime-transport/machine-daemon-port.ts";
+import { createProductionRelayRuntimeProductPortFactory } from "../src/runtime-transport/production-product-port-factory.ts";
+import { RUNTIME_COMMITTED_EVENT_URL, runtimeJsonRequest } from "../src/runtime-transport/runtime-principal-delivery.ts";
+import { ChannelLiveOutput, LIVE_WATCHERS_PER_CHANNEL } from "../src/runtime-transport/live-output-watches.ts";
+import {
+  INSTANCE_LIVE_BATCH_FRAMES,
+  InstanceLiveOutbox,
+  RELAY_RUNTIME_CHANNEL_LIVE_WATCH_PATH,
+  RELAY_RUNTIME_INSTANCE_LIVE_PATH,
+} from "../src/runtime-transport/live-output-delivery.ts";
+import { agentInstanceAttachment, AttachedSocket } from "./support/runtime-transport.mjs";
+import { recordingRuntimeNamespace } from "./support/runtime-namespace.mjs";
+
+const LIVE = "live_output_v1";
+const SHOWS_LIVE = "instance_live_v1";
+const WATCH_MS = 60_000;
+
+const authority = (capabilities) => ({ capabilities: new Set(capabilities),
+  async authenticate() { throw new Error("unexpected authenticate"); },
+  async execute() { throw new Error("unexpected execute"); },
+  async disconnected() {} });
+
+/** A person's socket back from hibernation, showing `focusedChannelId`. */
+function personSocket(userId, { focusedChannelId = "channel-1", capable = true } = {}) {
+  const at = new Date().toISOString();
+  return new AttachedSocket({ version: 1, domain: "human", expiresAt: new Date(Date.now() + 60_000).toISOString(),
+    session: { user: { id: userId, email: `${userId}@example.test` }, connectedAt: at, lastSeenAt: at, focusedChannelId,
+      deviceClient: "web", clientVersion: "1.8.0", clientProtocolVersion: 2, ...(capable ? { instanceLive: true } : {}) } });
+}
+
+/** An Instance socket of `ownerUserId` running in channel-1, back from hibernation. */
+function instanceSocket(ownerUserId, instanceId, { capable = true } = {}) {
+  return new AttachedSocket(agentInstanceAttachment({ principal: { ownerUserId, runId: `run-${instanceId}` },
+    run: { instanceId }, session: capable ? { clientCapabilities: [LIVE] } : {} }));
+}
+
+/**
+ * Runtime cells over the real product adapter and the production live output
+ * port. channel-1 is in space-1, its Instances belong to `owners`, and only the
+ * people in `readers` may read it.
+ */
+function runtime({ owners = ["owner-1"], readers = ["viewer-1", "owner-1"] } = {}) {
+  const cells = new Map();
+  const calls = [];
+  const reads = [];
+  const background = [];
+  const env = { RELAY_RUNTIME: recordingRuntimeNamespace(calls,
+    (name, request) => cells.get(name)?.fetch(request) ?? Response.json({ granted: false })) };
+  return {
+    reads,
+    /** The cell of `ownerUserId`, holding `sockets`. */
+    cell(ownerUserId, sockets) {
+      const cell = Object.create(RelayRuntimeLive.prototype);
+      const production = createProductionRelayRuntimeProductPortFactory(env, {
+        readChannel: async (channelId, userId, purpose) => {
+          reads.push([channelId, userId, purpose]);
+          if (channelId !== "channel-1" || !readers.includes(userId)) return undefined;
+          return { openChannelHumanMemberIdsBySpace: {}, channel: { id: channelId, spaceId: "space-1", name: "c", mode: "open",
+            memberPresence: Object.fromEntries(owners.map((owner) => [`agent-of-${owner}`, { kind: "agent", label: "Agent",
+              registration: { ownerUserId: owner, machineId: "machine-1", harness: "codex" },
+              instances: [{ id: `instance-of-${owner}`, channelId, status: "idle" }] }])) } };
+        },
+        readHistory: async () => { throw new Error("unexpected history"); },
+        analytics: { writeDataPoint() {} },
+        scheduleBackground: (task) => background.push(task),
+        runtimeSelf: { cellName: () => `user-${ownerUserId}`, fetch: () => { throw new Error("unexpected self request"); } },
+      });
+      cell.productAdapter = createRelayRuntimeProductAdapter({ getWebSockets: () => sockets, acceptWebSocket() {} }, {
+        ...production,
+        human: () => authority(HUMAN_AUTHORITY_REQUIRED_CAPABILITIES),
+        agentInstance: () => authority(AGENT_INSTANCE_AUTHORITY_REQUIRED_CAPABILITIES),
+        machineDaemon: () => authority(MACHINE_DAEMON_AUTHORITY_REQUIRED_CAPABILITIES),
+      });
+      cells.set(`user-${ownerUserId}`, cell);
+      return {
+        cell,
+        send: (socket, type, fields) => cell.productAdapter.webSocketMessage(socket, JSON.stringify({ type, ...fields })),
+        watch(socket, channelId = "channel-1") { return this.send(socket, "user_watch_channel_live", { requestId: "watch", channelId }); },
+        write(socket, fields) {
+          return this.send(socket, "live_output", { channelId: "channel-1", seq: 1, segmentId: "segment-1", state: "writing", ...fields });
+        },
+      };
+    },
+    /** Waits for everything a cell left to its background, batches in flight included. */
+    async settled() { while (background.length) await background.shift(); },
+    requests: (path) => calls.filter((call) => new URL(call.request.url).pathname === path),
+    cellsAsked: () => calls.map((call) => call.cell),
+  };
+}
+
+const of = (socket, type) => socket.sent.filter((frame) => frame.type === type);
+
+test("a watch granted in the watcher's cell reaches the owner's cell, and the Instance's frames come back as its own", async () => {
+  const hub = runtime();
+  const reporting = instanceSocket("owner-1", "instance-1");
+  const silent = instanceSocket("owner-1", "instance-2", { capable: false });
+  const owner = hub.cell("owner-1", [reporting, silent]);
+  const screen = personSocket("viewer-1");
+  const viewer = hub.cell("viewer-1", [screen]);
+
+  await viewer.watch(screen);
+  await hub.settled();
+  assert.deepEqual(hub.reads, [["channel-1", "viewer-1", "live-output"]], "the watcher's cell read the Channel as the watcher, once");
+  assert.deepEqual(hub.cellsAsked(), ["user-owner-1"], "only the cell holding the Channel's Instances is told");
+  assert.equal(hub.requests(RELAY_RUNTIME_CHANNEL_LIVE_WATCH_PATH).length, 1);
+  assert.deepEqual(screen.sent, [], "a granted watch is answered by the frames, not by a frame of its own");
+  assert.deepEqual(of(reporting, "live_output_wanted"), [{ type: "live_output_wanted", channelId: "channel-1", forMs: WATCH_MS }]);
+  assert.deepEqual(silent.sent, [], "a runtime that did not declare live output is told nothing");
+
+  await owner.write(reporting, { seq: 1, append: "Hel", instanceId: "instance-forged", toolInput: { secret: true } });
+  await owner.write(reporting, { seq: 2, append: "lo" });
+  await hub.settled();
+  assert.deepEqual(of(screen, "instance_live"), [
+    { type: "instance_live", channelId: "channel-1", seq: 1, segmentId: "segment-1", state: "writing", append: "Hel", instanceId: "instance-1" },
+    { type: "instance_live", channelId: "channel-1", seq: 2, segmentId: "segment-1", state: "writing", append: "lo", instanceId: "instance-1" },
+  ], "the Instance is the session's, and a field the protocol does not name goes no further");
+  assert.equal(hub.requests(RELAY_RUNTIME_INSTANCE_LIVE_PATH).length, 1, "frames of one moment travel in one request");
+  assert.equal(hub.reads.length, 1, "a frame reads nothing");
+});
+
+test("a person who may not read the Channel is refused and granted nothing", async () => {
+  const hub = runtime({ readers: ["owner-1"] });
+  const reporting = instanceSocket("owner-1", "instance-1");
+  const owner = hub.cell("owner-1", [reporting]);
+  const screen = personSocket("viewer-1");
+  const viewer = hub.cell("viewer-1", [screen]);
+
+  await viewer.watch(screen);
+  await owner.write(reporting, { append: "private" });
+  await hub.settled();
+  assert.deepEqual(screen.sent, [{ type: "error", requestId: "watch", message: "Channel not found" }]);
+  assert.deepEqual(hub.cellsAsked(), [], "no cell is told of a watch that was not granted");
+  assert.deepEqual(reporting.sent, []);
+});
+
+test("frames reach only a socket that reads them and shows their Channel", async () => {
+  const hub = runtime();
+  const reporting = instanceSocket("owner-1", "instance-1");
+  const showing = personSocket("owner-1");
+  const elsewhere = personSocket("owner-1", { focusedChannelId: "channel-2" });
+  const old = personSocket("owner-1", { capable: false });
+  const owner = hub.cell("owner-1", [reporting, showing, elsewhere, old]);
+
+  await owner.write(reporting, { append: "unwatched" });
+  assert.deepEqual([showing.sent, elsewhere.sent, old.sent], [[], [], []], "without a watch a frame reaches no one");
+
+  await owner.watch(old);
+  assert.deepEqual(old.sent, [{ type: "error", requestId: "watch", message: "Live output is not available on this connection" }]);
+  assert.deepEqual(hub.reads, [], "a socket that cannot show frames costs no read");
+  await owner.write(reporting, { append: "still unwatched" });
+  assert.deepEqual(showing.sent, []);
+
+  await owner.watch(showing);
+  await owner.write(reporting, { seq: 3, append: "watched" });
+  await owner.write(reporting, { seq: 4, channelId: "channel-2", append: "another Channel" });
+  await owner.write(reporting, { seq: 5, append: "x".repeat(4_001) });
+  await owner.write(reporting, { seq: 6, state: "dreaming" });
+  await owner.write(reporting, { seq: 2 ** 53 });
+  await hub.settled();
+  assert.deepEqual(of(showing, "instance_live").map((frame) => frame.seq), [3],
+    "a frame for another Channel than the Run's, and a frame past the protocol's bounds, are dropped");
+  assert.deepEqual([elsewhere.sent, of(old, "instance_live")], [[], []]);
+  assert.deepEqual(hub.cellsAsked(), [], "a person's own Instances are served in their own cell, with no request");
+});
+
+test("a catalog change in the Channel's Space ends its watches at once", async () => {
+  const hub = runtime();
+  const reporting = instanceSocket("owner-1", "instance-1");
+  const showing = personSocket("owner-1");
+  const owner = hub.cell("owner-1", [reporting, showing]);
+  const catalogChanged = (spaceId) => owner.cell.fetch(runtimeJsonRequest(RUNTIME_COMMITTED_EVENT_URL, {
+    channelId: "space-channel-catalog", changeSeq: 7, recipientPrincipalIds: ["owner-1"],
+    event: { type: "space_channel_catalog_changed", spaceId, revision: 7 } }));
+
+  await owner.watch(showing);
+  assert.equal((await catalogChanged("space-2")).status, 200);
+  await owner.write(reporting, { seq: 1 });
+  assert.equal(of(showing, "instance_live").length, 1, "another Space's change ends nothing here");
+
+  assert.equal((await catalogChanged("space-1")).status, 200);
+  await owner.write(reporting, { seq: 2 });
+  assert.equal(of(showing, "instance_live").length, 1, "who may read the Channel may have changed: the frame reaches no one");
+
+  await owner.watch(showing);
+  await owner.write(reporting, { seq: 3 });
+  assert.deepEqual(of(showing, "instance_live").map((frame) => frame.seq), [1, 3], "asking again reads again and grants again");
+  assert.equal(hub.reads.length, 2);
+});
+
+test("a watch ends by itself, and a Channel holds a bounded number of them", () => {
+  const delivered = [];
+  const wants = [];
+  const live = new ChannelLiveOutput({
+    want: (channelId, forMs) => wants.push([channelId, forMs]),
+    deliverLocal: (userId, frames) => delivered.push(...frames.map((frame) => [userId, frame.seq])),
+  });
+  const source = { instanceId: "instance-1", channelId: "channel-1" };
+  const frame = (seq) => ({ channelId: "channel-1", seq, segmentId: "segment-1", state: "thinking" });
+  const watch = (userId) => ({ channelId: "channel-1", spaceId: "space-1", userId });
+
+  assert.equal(live.grant(watch("viewer-1"), 1_000), true);
+  assert.equal(live.wantedForMs("channel-1", 21_000), WATCH_MS - 20_000, "an Instance that joins later is told what is left");
+  live.frame(source, frame(1), 1_000 + WATCH_MS - 1);
+  live.frame(source, frame(2), 1_000 + WATCH_MS);
+  assert.deepEqual(delivered, [["viewer-1", 1]], "a frame after the watch ended reaches no one");
+  assert.equal(live.wantedForMs("channel-1", 1_000 + WATCH_MS), 0);
+
+  for (let index = 0; index < LIVE_WATCHERS_PER_CHANNEL; index += 1) assert.equal(live.grant(watch(`crowd-${index}`), 100_000), true);
+  assert.equal(live.grant(watch("one-more"), 100_001), false, "a watch past the bound is not held");
+  assert.equal(live.grant(watch("crowd-0"), 100_002), true, "a held watch is still renewed");
+  assert.equal(live.grant(watch("one-more"), 100_000 + WATCH_MS), true, "an ended watch leaves its place");
+  assert.deepEqual(wants.at(-1), ["channel-1", WATCH_MS]);
+});
+
+test("a person's frames cross cells in order, one request at a time, and a full batch drops what follows", async () => {
+  const bodies = [];
+  let release;
+  const held = new Promise((resolve) => { release = resolve; });
+  const tasks = [];
+  const outbox = new InstanceLiveOutbox(async (userId, body) => {
+    bodies.push(JSON.parse(body).frames);
+    if (bodies.length === 1) await held;
+  }, (task) => tasks.push(task), 1);
+  assert.equal(outbox.add("viewer-1", "1"), true);
+  await new Promise((resolve) => setTimeout(resolve, 20));
+  assert.deepEqual(bodies, [[1]], "the first batch is in flight");
+
+  const taken = [];
+  for (let seq = 2; seq <= INSTANCE_LIVE_BATCH_FRAMES + 3; seq += 1) taken.push(outbox.add("viewer-1", String(seq)));
+  await new Promise((resolve) => setTimeout(resolve, 20));
+  assert.equal(bodies.length, 1, "the next batch waits for the request in flight");
+  assert.deepEqual(taken.filter((accepted) => !accepted).length, 2, "frames past a full batch are dropped, never queued without bound");
+  release();
+  await Promise.all(tasks);
+  assert.deepEqual(bodies[1], Array.from({ length: INSTANCE_LIVE_BATCH_FRAMES }, (_, index) => index + 2));
+});
+
+test("an Instance that connects to a watched Channel is told so, if its runtime reports live output", async () => {
+  const principal = { ownerUserId: "owner-1", agentId: "agent-1", agentName: "Agent", spaceId: "space-1", runId: "run-1",
+    executionKey: "execution-1", channelId: "channel-1", machineId: "machine-1", hostId: "host-1" };
+  const frames = [];
+  const transport = new AgentInstanceRuntimeTransport({
+    ...authority(AGENT_INSTANCE_AUTHORITY_REQUIRED_CAPABILITIES),
+    authenticate: async (message) => ({ principal,
+      run: { runId: "run-1", agentId: "agent-1", instanceId: `instance-${message.requestId}`, executionKey: "execution-1",
+        channelId: "channel-1", machineId: "machine-1", hostId: "host-1", status: "running", instanceStatus: "idle" },
+      connected: { type: "agent_instance_connected", requestId: message.requestId } }),
+  }, undefined, undefined, undefined, false, undefined, {
+    frame: (session, message) => frames.push([session.run.instanceId, message.seq]),
+    wantedForMs: (channelId) => channelId === "channel-1" ? 42_000 : 0,
+  });
+  const connect = async (requestId, capabilities) => {
+    const socket = new AttachedSocket();
+    transport.accept(socket);
+    await transport.handleFrame(socket, JSON.stringify({ type: "agent_instance_connect", requestId, token: "test-token",
+      identityId: "agent-1", name: "Agent", runtime: { kind: "codex", clientVersion: "0.16.698", protocolVersion: 2, capabilities },
+      runContext: { runId: "run-1", executionKey: "execution-1", autoJoinChannelId: "channel-1", machineId: "machine-1" } }));
+    return socket;
+  };
+  const reporting = await connect("a", [LIVE]);
+  const silent = await connect("b", []);
+  assert.deepEqual(of(reporting, "live_output_wanted"), [{ type: "live_output_wanted", channelId: "channel-1", forMs: 42_000 }]);
+  assert.deepEqual(of(silent, "live_output_wanted"), []);
+  assert.equal(transport.wantLiveOutput("channel-1", WATCH_MS), 1);
+  assert.equal(transport.wantLiveOutput("channel-2", WATCH_MS), 0);
+
+  await transport.handleFrame(reporting, JSON.stringify({ type: "live_output", channelId: "channel-1", seq: 9, segmentId: "s", state: "idle" }));
+  assert.deepEqual(frames, [["instance-a", 9]], "a frame is handed over with its authenticated session");
+});
+
+test("a client that declares it shows live output keeps reading it across hibernation", async () => {
+  const user = { id: "viewer-1", email: "viewer-1@example.test" };
+  const backend = { ...authority(HUMAN_AUTHORITY_REQUIRED_CAPABILITIES),
+    authenticate: async (message) => ({ user, connected: { type: "human_connected", requestId: message.requestId, user } }),
+    focusChannel: async () => undefined };
+  const awake = new HumanRuntimeTransport(backend);
+  const socket = new AttachedSocket();
+  awake.accept(socket);
+  await awake.handleFrame(socket, JSON.stringify({ type: "human_connect", requestId: "connect", token: "test-token",
+    device: { client: "web", version: "1.8.0", protocolVersion: 2, capabilities: [SHOWS_LIVE] } }));
+  await awake.handleFrame(socket, JSON.stringify({ type: "user_focus_channel", requestId: "focus", channelId: "channel-1" }));
+
+  const woken = new HumanRuntimeTransport(backend);
+  assert.equal(woken.rehydrate(socket, awake.hibernationAttachment(socket)), true);
+  const frame = { type: "instance_live", instanceId: "instance-1", channelId: "channel-1", seq: 1, segmentId: "s",
+    state: "tool", toolName: "Read" };
+  assert.equal(woken.deliverInstanceLive("viewer-1", [frame, { ...frame, channelId: "channel-2" }]), 1);
+  assert.deepEqual(of(socket, "instance_live"), [frame]);
+});

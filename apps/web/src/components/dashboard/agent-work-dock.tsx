@@ -31,6 +31,7 @@ import { agentWorkCanReborn, createAgentWorkSelection, type AgentWorkView } from
 import { MESSAGE_SURFACE_METRICS_EVENT, messageSurfaceOf } from "./message-surface-metrics";
 import { RealtimeChannelsContext, RealtimeEventsContext, useRealtimeChannelSelection } from "./realtime-channels";
 import { useChannelAgentLaunches } from "./timeline-view-model";
+import { useInstanceLiveLabel } from "./use-channel-live";
 import { listenForOverlayDismissal } from "./use-overlay-dismiss";
 import {
   fixedContainingBlockRect,
@@ -255,8 +256,10 @@ const AgentWorkAvatar = memo(function AgentWorkAvatar({
   const stopArmed = armedAction === "stop";
   const { displayStatus, waiting, issue, notice, usageLimit, canReborn } = item;
   const canHandoff = canReborn && Boolean(onHandoff);
+  // What the Instance reports doing this moment: thinking, writing, or a tool's name. Only while it is watched.
+  const liveLabel = useInstanceLiveLabel(item.instanceId);
   const title = [
-    item.agentLabel, item.label, item.branchLabel,
+    item.agentLabel, item.label, item.branchLabel, liveLabel,
     waiting ? agentWaitingPhrase(waiting, now ?? Date.now()) : item.statusLabel,
     usageLimit?.title, item.wakeFailureReason,
     issue ? agentRuntimeIssuePhrase(issue, now ?? Date.now()) : undefined,
@@ -335,7 +338,7 @@ const AgentWorkAvatar = memo(function AgentWorkAvatar({
     });
   }, []);
 
-  const island = Boolean(item.intent || waiting || issue || notice);
+  const island = Boolean(item.intent || waiting || issue || notice || liveLabel);
   const intentCard = Boolean(island && (item.intent || waiting)) && (
     <div className="app-agent-work-action-menu" data-mode="card" role="note">
       <AgentWorkIntentCard intent={item.intent} since={intentSince} now={now ?? Date.now()} busy={displayStatus === "busy"} waiting={waiting} />
@@ -487,6 +490,7 @@ const AgentWorkAvatar = memo(function AgentWorkAvatar({
           {avatarButton}
           <AgentRuntimeNotice issue={issue} notice={notice} now={now ?? Date.now()} onOpenTrace={openTraceHere} />
           {(item.intent || waiting) && <AgentWorkIntent intent={item.intent} since={intentSince} now={now ?? Date.now()} busy={displayStatus === "busy"} waiting={waiting} />}
+          {liveLabel && <span className="app-agent-work-intent-caption max-w-40 shrink-0 truncate">{liveLabel}</span>}
         </LiquidGlassPill>
       ) : avatarButton}
       {(hoverCards || traceOpen) && (

@@ -3,6 +3,7 @@
 import {
   memo,
   useCallback,
+  useDeferredValue,
   useEffect,
   useLayoutEffect,
   useMemo,
@@ -149,6 +150,7 @@ import { AnsweredQuestionnairesProvider, QuestionnaireMessage, questionnaireMeta
 import { QuotaRetryNotice } from "./quota-retry-notice";
 import { useChannelWithInstanceIdentities } from "./realtime-channels";
 import { useMessageSenderStatus } from "./realtime-message-avatar";
+import { useLiveReplyText } from "./use-channel-live";
 import { parsePresentedRoutingDecision, RoutingDecisionBoard } from "./routing-decision-board";
 import {
   MESSAGE_AUTHOR_NAME_CLASS_NAME,
@@ -762,7 +764,7 @@ export const MessageTimeline = memo(function MessageTimeline({
       setVisibleInvocationScope((prev) => heldScope(prev, channel.id, items.flatMap(({ data }) =>
         data && timelineIdSet.has(data.messageId || data.id) && isInvocationSource(data) ? [data.messageId || data.id] : [])));
       setVisibleAgentScope((prev) => heldScope(prev, channel.id, items.flatMap(({ data }) =>
-        data && data.senderKind === "agent" && data.messageId && timelineIdSet.has(data.messageId) ? [data.messageId] : [])));
+        data && data.senderKind === "agent" && data.messageId && !data.writing && timelineIdSet.has(data.messageId) ? [data.messageId] : [])));
     }
     for (const [cid, seq] of computeExposedHighWater(items, channel?.id)) stableOnMessageExposed(cid, seq);
   });
@@ -1061,7 +1063,8 @@ const MessageRow = memo(function MessageRow({
   const rowScopeRef = useMountScope("visit", "message-row");
   const viewerUserId = currentUserIdentityId.replace(/^user:/, "");
 
-  const [expanded, setExpanded] = useState(initiallyExpanded);
+  // A reply watched while it was written stays open once its message stands here, so it does not fold under its reader.
+  const [expanded, setExpanded] = useState(initiallyExpanded || Boolean(message.writing));
   const [copied, setCopied] = useState(false);
   const [copiedAttachmentId, setCopiedAttachmentId] = useState<string | null>(null);
   const [failedAttachmentCopyId, setFailedAttachmentCopyId] = useState<string | null>(null);
@@ -1106,10 +1109,15 @@ const MessageRow = memo(function MessageRow({
   const canRebornSender = canRebornMessageSender(message, senderStatus);
   const humanSenderUserId = message.senderKind === "user" && message.senderId ? message.senderId.replace(/^user:/, "") : null;
 
+  // A reply still being written has no words of its own: this row alone reads them as they come, and lets a
+  // frame that arrives while it is busy drawing the last one wait.
+  const writing = Boolean(message.writing);
+  const writingBody = useDeferredValue(useLiveReplyText(writing ? message.messageId : undefined));
+  const messageBody = writing ? writingBody ?? "" : message.body;
   const answerFrom = message.senderKind === "system" ? message.metadata?.nornAnswerFrom : undefined;
   const displayBody = normalizeMessageBodyForDisplay(
-    foldsDiscussionHead ? foldedDiscussionBody(message.body)
-      : typeof answerFrom === "number" && answerFrom > 0 ? message.body.slice(0, answerFrom) : message.body,
+    foldsDiscussionHead ? foldedDiscussionBody(messageBody)
+      : typeof answerFrom === "number" && answerFrom > 0 ? messageBody.slice(0, answerFrom) : messageBody,
     message.senderKind,
   );
   const nonOperationalRanges = useMemo(() => (/[@＠]/u.test(displayBody) ? nonOperationalMentionRanges(displayBody) : []), [displayBody]);
@@ -1173,10 +1181,10 @@ const MessageRow = memo(function MessageRow({
   const secretAccessRequest = crossSpaceRead ? null : secretAccessRequestMetadata(hubMetadata);
   const settingsRequest = settingsCardOf(hubMetadata);
   const routingDecision = parsePresentedRoutingDecision(message.metadata?.routingDecision);
-  const collapsible = !routingDecision && isLongMessageBody(displayBody);
+  const collapsible = !routingDecision && !writing && isLongMessageBody(displayBody);
   const threadChip = threadChipState(message);
   const recalled = Boolean(message.recalledAt);
-  const isOutboundPending = contextOnly || message.sendStatus === "pending" || message.sendStatus === "unconfirmed" || message.sendStatus === "failed";
+  const isOutboundPending = contextOnly || writing || message.sendStatus === "pending" || message.sendStatus === "unconfirmed" || message.sendStatus === "failed";
   const unsentStatus = message.sendStatus === "unconfirmed" || message.sendStatus === "failed" ? message.sendStatus : undefined;
   const canEditMessage = message.own && !recalled && !isOutboundPending && Boolean(message.messageId);
   const sourceApplication = messageExternalAppSource(message.metadata);
@@ -1730,11 +1738,13 @@ const MessageRow = memo(function MessageRow({
       {!compactLayout && (message.continuation ? (
         <div className="app-message-continuation-gutter mt-0.5 flex h-5 w-(--app-message-avatar-size) shrink-0 items-center justify-end self-start">
           {message.sendStatus === "pending" ? <MessageSendingMark />
+            : writing ? <MessageSendingMark word="Writing" />
             : <MessageTimestamp value={message.sentAt} clock className="invisible whitespace-nowrap text-[10px] text-muted-foreground [.app-message-row:hover>.app-message-continuation-gutter>&]:visible" />}
         </div>
       ) : avatarNode)}
       <div className={MESSAGE_COLUMN_CLASS_NAME}>
         {compactLayout && message.continuation && message.sendStatus === "pending" && <div className="mb-0.5"><MessageSendingMark label /></div>}
+        {compactLayout && message.continuation && writing && <div className="mb-0.5"><MessageSendingMark label word="Writing" /></div>}
         {!message.continuation && (
           <div className={cn(MESSAGE_HEAD_CLASS_NAME, compactLayout && "mb-1 items-center gap-2")}>
             {compactLayout && avatarNode}
@@ -1745,6 +1755,7 @@ const MessageRow = memo(function MessageRow({
               )}
               <MessageTimestamp value={message.sentAt} className={MESSAGE_HEADER_TIMESTAMP_CLASS_NAME} />
               {message.sendStatus === "pending" && <MessageSendingMark label />}
+              {writing && <MessageSendingMark label word="Writing" />}
               <span className="contents">
                 {message.senderKind === "agent" && !message.reservedSystemAgent
                   && (!message.retagged || message.retagged.keys.some((k) => k === "owner" || k === "machine")) && (

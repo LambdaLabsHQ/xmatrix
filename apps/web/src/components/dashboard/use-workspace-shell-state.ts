@@ -36,6 +36,8 @@ import {
   INITIAL_HISTORY_LIMIT,
   } from "./workspace-shell-constants";
 import { sendHumanChannelFocus } from "./send-human-channel-focus";
+import { createChannelLive } from "./channel-live";
+import { useChannelLiveWatch } from "./use-channel-live";
 import { useChannelHistoryWarmup } from "./use-channel-history-warmup";
 import { ReconnectingSocket, type SocketTransport } from "@/lib/connectivity/reconnecting-socket";
 import {
@@ -1192,8 +1194,12 @@ export function useWorkspaceShellState({ children }: { children?: React.ReactNod
     setLoadingHistory,
   });
 
+  // What the open Channel's Agents are writing now: held for this shell only, and gone with its socket.
+  const [channelLive] = useState(createChannelLive);
+  useChannelLiveWatch(channelLive, selectedChannel, realtimeChannels);
+
   useEffect(() => startHumanRelay({
-    productTailCacheGapRef, productTailCacheHydratedStampsRef,
+    productTailCacheGapRef, productTailCacheHydratedStampsRef, channelLive,
     hasToken, user, relayReconnectAttemptRef, queryClient, realtimeChannels, realtimeAgents,
     invalidateAgentTraceChannels, clearChannelHistory, eventsRef, viewRef, setEventsState, relayPushConnectedRef,
     humanHistoryFallback, setAgentTraceReplicas, agentTraceTargetRef, cancelAgentTraceHistoryBootstrap,
@@ -1234,7 +1240,7 @@ export function useWorkspaceShellState({ children }: { children?: React.ReactNod
     realtimeChannels,
     setChannels,
     hasToken,
-    user, markNativeMessageNotified,
+    user, markNativeMessageNotified, channelLive,
   ]);
 
   // A token renewed while the socket is down (the Hub refused the old one)
@@ -1281,10 +1287,11 @@ export function useWorkspaceShellState({ children }: { children?: React.ReactNod
         selectedChannelIdRef,
         historyChannelIdRef,
         lastHumanFocusRequestRef,
+        channelLive,
       });
     }, HUMAN_FOCUS_STABILITY_MS);
     return () => window.clearTimeout(timer);
-  }, [selectedChannelCreating, selectedChannelId, view]);
+  }, [channelLive, selectedChannelCreating, selectedChannelId, view]);
 
   const workspaceQueriesEnabled = Boolean(token && authenticatedUserId && !mobileListFixture);
   useQuery(spaceLaunchTargetsQuery(authenticatedUserId, token, resolvedSpaceId, workspaceQueriesEnabled));
@@ -1782,6 +1789,7 @@ export function useWorkspaceShellState({ children }: { children?: React.ReactNod
 
   return {
     children,
+    channelLive,
     fetchChannelHistoryQuery,
     user,
     loading,

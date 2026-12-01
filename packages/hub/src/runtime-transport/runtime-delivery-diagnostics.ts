@@ -2,7 +2,7 @@ import { AsyncLocalStorage } from "node:async_hooks";
 import { isRelayRuntimeOwnerCell } from "./runtime-cell-locator";
 
 type RuntimeDeliveryIngress = "socket_message" | "socket_close" | "socket_error" | "alarm" |
-  "fetch_presence" | "fetch_message" | "fetch_observable" | "fetch_committed" | "fetch_other";
+  "fetch_presence" | "fetch_message" | "fetch_observable" | "fetch_committed" | "fetch_live" | "fetch_other";
 const ingress = new AsyncLocalStorage<RuntimeDeliveryIngress>();
 
 /** Invocation-local provenance; concurrent sockets and RPCs must never share it. */
@@ -15,6 +15,8 @@ const FETCH_INGRESS: Readonly<Record<string, RuntimeDeliveryIngress>> = {
   "/internal/product/channel-message": "fetch_message",
   "/internal/product/channel-observable-event": "fetch_observable",
   "/internal/committed-event": "fetch_committed",
+  "/internal/product/channel-live-watch": "fetch_live",
+  "/internal/product/instance-live": "fetch_live",
 };
 
 export function runtimeDeliveryFetchIngress(request: Request): RuntimeDeliveryIngress {

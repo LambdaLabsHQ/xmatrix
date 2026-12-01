@@ -135,7 +135,7 @@ export function channelCatalogJsonResponse(input: {
 }
 
 /** Which live fanout reads a Channel; it names the read in database observation. */
-export type HumanFanoutPurpose = "agent-presence";
+export type HumanFanoutPurpose = "agent-presence" | "live-output";
 
 /**
  * A Channel as one Human reads it, with the hint naming an open Channel's

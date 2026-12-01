@@ -1,0 +1,108 @@
+import { isPlainRecord, utf8ByteLength } from "@xmatrix/protocol";
+import type { HumanInstanceLiveMessage } from "@xmatrix/protocol/connections/human";
+import { readBoundedRequestBody } from "../request-body";
+import { boundedText, parseLiveOutputFrame } from "./live-output-watches";
+
+/**
+ * Live output between cells. An Instance's socket lives in its owner's cell
+ * and a watcher's sockets in the watcher's own, so a watch travels from the
+ * watcher's cell to the owner's, and frames travel back. Every request here
+ * is billed, so a person's frames of one moment travel together.
+ */
+
+/** The watcher's cell tells an owner's cell of a watch it authorized. */
+export const RELAY_RUNTIME_CHANNEL_LIVE_WATCH_PATH = "/internal/product/channel-live-watch";
+/** An owner's cell hands a watcher's cell that person's frames. */
+export const RELAY_RUNTIME_INSTANCE_LIVE_PATH = "/internal/product/instance-live";
+export const RUNTIME_CHANNEL_LIVE_WATCH_URL = `https://relay-runtime${RELAY_RUNTIME_CHANNEL_LIVE_WATCH_PATH}`;
+export const RUNTIME_INSTANCE_LIVE_URL = `https://relay-runtime${RELAY_RUNTIME_INSTANCE_LIVE_PATH}`;
+
+/** How long a person's frames are gathered before one request carries them. */
+export const INSTANCE_LIVE_BATCH_MS = 100;
+/** Frames one request carries; with a request in flight, later frames past this are dropped. */
+export const INSTANCE_LIVE_BATCH_FRAMES = 64;
+const INSTANCE_LIVE_BODY_BYTES = 256_000;
+/** What the frames of one request may weigh, leaving room for the envelope around them. */
+const INSTANCE_LIVE_FRAME_BYTES = INSTANCE_LIVE_BODY_BYTES - 1_000;
+
+/** One person's frames, as their own cell receives them. */
+export interface InstanceLiveDelivery {
+  userId: string;
+  frames: HumanInstanceLiveMessage[];
+}
+
+/**
+ * Gathers each person's frames for `INSTANCE_LIVE_BATCH_MS` and sends them as
+ * one request. A person has one request in flight at a time, so their frames
+ * arrive in the order they were written; frames that come while it is in
+ * flight wait in the next one. A batch that is full drops what comes after
+ * it: the reader sees the gap in `seq` and discards the text it holds.
+ */
+export class InstanceLiveOutbox {
+  private readonly gathering = new Map<string, { frames: string[]; bytes: number }>();
+  private readonly inFlight = new Map<string, Promise<void>>();
+  private droppedFull = 0;
+
+  constructor(
+    /** Sends one body to the person's cell; a failure is this batch's loss and no other's. */
+    private readonly send: (userId: string, body: string) => Promise<unknown>,
+    /** Keeps the cell alive until the batch is sent (the Durable Object's waitUntil). */
+    private readonly keepAlive: (task: Promise<unknown>) => void,
+    private readonly batchMs = INSTANCE_LIVE_BATCH_MS,
+  ) {}
+
+  /** Takes one frame as its JSON text. False when the person's batch is full and the frame is dropped. */
+  add(userId: string, encodedFrame: string): boolean {
+    const bytes = utf8ByteLength(encodedFrame) + 1;
+    const batch = this.gathering.get(userId);
+    if (!batch) {
+      const opened = { frames: [encodedFrame], bytes };
+      this.gathering.set(userId, opened);
+      this.keepAlive(this.sendAfterWindow(userId, opened));
+      return true;
+    }
+    if (batch.frames.length >= INSTANCE_LIVE_BATCH_FRAMES || batch.bytes + bytes > INSTANCE_LIVE_FRAME_BYTES) {
+      this.droppedFull += 1;
+      return false;
+    }
+    batch.frames.push(encodedFrame);
+    batch.bytes += bytes;
+    return true;
+  }
+
+  private async sendAfterWindow(userId: string, batch: { frames: string[] }): Promise<void> {
+    await new Promise((resolve) => setTimeout(resolve, this.batchMs));
+    await this.inFlight.get(userId);
+    // From here a new frame opens the next batch, which waits for this one.
+    this.gathering.delete(userId);
+    if (this.droppedFull > 0) {
+      // A full batch means a watcher's cell answers slower than frames arrive.
+      console.warn("Live output frames dropped: a watcher's cell is behind", { frames: this.droppedFull });
+      this.droppedFull = 0;
+    }
+    const sent = this.send(userId, `{"userId":${JSON.stringify(userId)},"frames":[${batch.frames.join(",")}]}`)
+      .then(() => undefined, (error: unknown) => {
+        console.warn("Live output cross-cell delivery failed", { errorCode: error instanceof Error ? error.name : "unknown" });
+      });
+    this.inFlight.set(userId, sent);
+    await sent;
+    if (this.inFlight.get(userId) === sent) this.inFlight.delete(userId);
+  }
+}
+
+/** Bounds the bytes before parsing, then every frame as the Instance's own cell bounded it. */
+export async function readInstanceLiveDelivery(request: Request): Promise<InstanceLiveDelivery | undefined> {
+  const body = await readBoundedRequestBody(request, INSTANCE_LIVE_BODY_BYTES);
+  if (!body) return undefined;
+  let value: unknown;
+  try { value = JSON.parse(new TextDecoder().decode(body)); } catch { return undefined; }
+  if (!isPlainRecord(value) || !boundedText(value.userId, 200) || !Array.isArray(value.frames) ||
+      value.frames.length === 0 || value.frames.length > INSTANCE_LIVE_BATCH_FRAMES) return undefined;
+  const frames: HumanInstanceLiveMessage[] = [];
+  for (const entry of value.frames) {
+    const frame = parseLiveOutputFrame(entry);
+    if (!frame || !boundedText((entry as { instanceId?: unknown }).instanceId, 200)) return undefined;
+    frames.push({ type: "instance_live", ...frame, instanceId: (entry as { instanceId: string }).instanceId });
+  }
+  return { userId: value.userId, frames };
+}

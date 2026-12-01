@@ -4,6 +4,8 @@ mod cross_space_access;
 pub use cross_space_access::cmd_access;
 mod invocation_diagnostics;
 pub use invocation_diagnostics::{cmd_decision_evidence, cmd_diagnose};
+mod marked_reply;
+pub use marked_reply::{MarkedReply, ReplyAuthor, send_marked_reply};
 mod message_receipt;
 pub use message_receipt::cmd_message_receipt;
 #[cfg(test)]
@@ -317,7 +319,10 @@ mod channel_route_token_tests {
 
     #[test]
     fn a_channel_id_is_not_a_route_token_even_when_its_last_group_starts_with_c() {
-        for id in ["d7143690-1c45-3638-12ab-c85ecbf13e77", "D7143690-1C45-3638-12AB-C85ECBF13E77"] {
+        for id in [
+            "d7143690-1c45-3638-12ab-c85ecbf13e77",
+            "D7143690-1C45-3638-12AB-C85ECBF13E77",
+        ] {
             assert_eq!(channel_route_token(id), None, "{id}");
             assert_eq!(
                 channel_route_token(&format!("https://xmatrix.sh/app/space/channels/{id}")),
@@ -693,6 +698,176 @@ async fn write_message_into_pages(
     sent
 }
 
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct PublishedMessage {
+    message_id: String,
+    channel_id: String,
+}
+#[derive(Deserialize)]
+struct SendOperation {
+    #[serde(default, rename = "recoveredFromReceipt")]
+    recovered_from_receipt: bool,
+}
+#[derive(Deserialize)]
+struct SendResponse {
+    message: PublishedMessage,
+    #[serde(default, rename = "sendOperation")]
+    send_operation: Option<SendOperation>,
+    /// Summons this send did not ask to start: they stay mentions.
+    #[serde(default, rename = "mentionsNotLaunched")]
+    mentions_not_launched: Vec<String>,
+    /// Lifecycle commands in the message (stop, reborn, handoff) that did nothing.
+    #[serde(default, rename = "commandRefusals")]
+    command_refusals: Vec<String>,
+}
+
+/// One message as the Channel's append route takes it.
+struct OutgoingMessage<'a> {
+    channel_id: &'a str,
+    client_message_id: &'a str,
+    body: String,
+    final_for: Option<&'a str>,
+    reply_to: Option<&'a str>,
+    wait: bool,
+    launch: bool,
+    /// The bindings of attachments already uploaded for this message.
+    attachments: Vec<serde_json::Value>,
+}
+
+enum SendFailure {
+    /// The Hub refused the message over newer ones its sender has not read,
+    /// the last it read being `after`.
+    Unread {
+        after: u64,
+    },
+    Other(CliError),
+}
+
+/// The body of the append request for `message` from `sender`.
+fn message_payload(
+    sender: AgentSenderIdentity,
+    message: OutgoingMessage<'_>,
+    read_through: Option<u64>,
+) -> serde_json::Map<String, serde_json::Value> {
+    let OutgoingMessage {
+        channel_id: _,
+        client_message_id,
+        body,
+        final_for,
+        reply_to,
+        wait,
+        launch,
+        attachments,
+    } = message;
+    let mut payload = serde_json::Map::new();
+    payload.insert("body".into(), serde_json::Value::String(body));
+    if let Some(id) = final_for {
+        payload.insert(
+            "finalReplyExecutionId".into(),
+            serde_json::Value::String(id.to_string()),
+        );
+    }
+    if let Some(id) = reply_to {
+        payload.insert(
+            "replyToMessageId".into(),
+            serde_json::Value::String(id.to_string()),
+        );
+    }
+    if wait {
+        payload.insert("awaitsResponse".into(), serde_json::Value::Bool(true));
+    }
+    if launch {
+        payload.insert("launch".into(), serde_json::Value::Bool(true));
+    }
+    payload.insert(
+        "clientMessageId".into(),
+        serde_json::Value::String(client_message_id.to_string()),
+    );
+    if let Some(sequence) = read_through {
+        payload.insert("readThroughSequence".into(), sequence.into());
+    }
+    for (key, value) in [
+        ("senderAgentId", sender.agent_id),
+        ("senderAgentName", sender.agent_name),
+        ("senderAgentInstanceId", sender.instance_id),
+        ("senderRunId", sender.run_id),
+        ("senderExecutionKey", sender.execution_key),
+    ] {
+        if let Some(value) = value {
+            payload.insert(key.into(), serde_json::Value::String(value));
+        }
+    }
+    if !attachments.is_empty() {
+        payload.insert("attachments".into(), serde_json::Value::Array(attachments));
+    }
+    payload
+}
+
+/// Append `message` to its Channel as `sender`: an Agent's goes through its
+/// daemon's send journal and attests how far its Run has read. `xmatrix send`
+/// and a reply the runtime sends for its Agent (`marked_reply`) both end here.
+async fn append_message(
+    hub_url: &str,
+    token: &str,
+    sender: AgentSenderIdentity,
+    message: OutgoingMessage<'_>,
+) -> std::result::Result<SendResponse, SendFailure> {
+    let has_agent_sender_identity = sender.has_identity();
+    let (channel_id, client_message_id) = (message.channel_id, message.client_message_id);
+    // How far this Run has read the Channel: the Hub sends nothing over a
+    // newer message from someone else that it has not read.
+    let read_through = has_agent_sender_identity
+        .then(|| xmatrix_cli_core::read_through::current(channel_id))
+        .flatten();
+    let mut payload = message_payload(sender, message, read_through);
+
+    if has_agent_sender_identity {
+        xmatrix_cli_core::presentation_barrier::wait_for_current_presentation().await;
+    }
+    let append_url = with_route(
+        hub_url,
+        &format!("/api/channels/{}/messages", urlencoding::encode(channel_id)),
+    );
+    let mut sent = http::request_journaled_message::<SendResponse>(
+        &append_url,
+        token,
+        serde_json::Value::Object(payload.clone()),
+        has_agent_sender_identity,
+    )
+    .await;
+    // A daemon or Hub from before the read check refuses the field before
+    // anything is journaled or appended; the same send goes without it.
+    if read_through.is_some()
+        && sent
+            .as_ref()
+            .is_err_and(|error| read_through_field_unsupported(&error.to_string()))
+    {
+        payload.remove("readThroughSequence");
+        sent = http::request_journaled_message::<SendResponse>(
+            &append_url,
+            token,
+            serde_json::Value::Object(payload),
+            has_agent_sender_identity,
+        )
+        .await;
+    }
+    let response = match (sent, read_through) {
+        (Ok(response), _) => response,
+        (Err(error), Some(after)) if error.to_string().contains(UNREAD_REFUSAL_CODE) => {
+            return Err(SendFailure::Unread { after });
+        }
+        (Err(error), _) => return Err(SendFailure::Other(error)),
+    };
+    if response.message.message_id != client_message_id || response.message.channel_id != channel_id
+    {
+        return Err(SendFailure::Other(CliError::Relay(format!(
+            "The send response did not confirm message {client_message_id} in the requested Channel"
+        ))));
+    }
+    Ok(response)
+}
+
 pub(crate) struct SendOptions<'a> {
     pub message_parts: &'a [String],
     pub attachment_paths: &'a [PathBuf],
@@ -740,30 +915,6 @@ pub(crate) async fn cmd_send(
         Some(id) => message_receipt::validated_message_id(id)?.to_string(),
         None => uuid::Uuid::new_v4().to_string(),
     };
-    #[derive(Deserialize)]
-    #[serde(rename_all = "camelCase")]
-    struct PublishedMessage {
-        message_id: String,
-        channel_id: String,
-    }
-    #[derive(Deserialize)]
-    struct SendOperation {
-        #[serde(default, rename = "recoveredFromReceipt")]
-        recovered_from_receipt: bool,
-    }
-    #[derive(Deserialize)]
-    struct SendResponse {
-        message: PublishedMessage,
-        #[serde(default, rename = "sendOperation")]
-        send_operation: Option<SendOperation>,
-        /// Summons this send did not ask to start: they stay mentions.
-        #[serde(default, rename = "mentionsNotLaunched")]
-        mentions_not_launched: Vec<String>,
-        /// Lifecycle commands in the message (stop, reborn, handoff) that did nothing.
-        #[serde(default, rename = "commandRefusals")]
-        command_refusals: Vec<String>,
-    }
-
     let message =
         build_send_message_body(message_parts, read_stdin, body_file, escape_newlines).await?;
     if message.is_empty() {
@@ -797,11 +948,7 @@ pub(crate) async fn cmd_send(
     }
     // Expose the operation identity before any message/attachment network write,
     // including when the later response is lost. Reuse it for receipt lookup.
-    if final_for.is_some()
-        && (sender.run_id.is_none()
-            || sender.execution_key.is_none()
-            || sender.instance_id.is_none())
-    {
+    if final_for.is_some() && !sender.is_run_session() {
         return Err(CliError::Launch(
             "--final-for requires the authenticated Agent Run session".into(),
         ));
@@ -824,90 +971,20 @@ pub(crate) async fn cmd_send(
     )
     .await?;
 
-    let mut payload = serde_json::Map::new();
-    payload.insert("body".into(), serde_json::Value::String(message));
-    if let Some(id) = final_for {
-        payload.insert(
-            "finalReplyExecutionId".into(),
-            serde_json::Value::String(id.to_string()),
-        );
-    }
-    if let Some(id) = reply_to {
-        payload.insert(
-            "replyToMessageId".into(),
-            serde_json::Value::String(id.to_string()),
-        );
-    }
-    if wait {
-        payload.insert("awaitsResponse".into(), serde_json::Value::Bool(true));
-    }
-    if launch {
-        payload.insert("launch".into(), serde_json::Value::Bool(true));
-    }
-    payload.insert(
-        "clientMessageId".into(),
-        serde_json::Value::String(client_message_id.clone()),
-    );
-    // How far this Run has read the Channel: the Hub sends nothing over a
-    // newer message from someone else that it has not read.
-    let read_through = has_agent_sender_identity
-        .then(|| xmatrix_cli_core::read_through::current(channel_id))
-        .flatten();
-    if let Some(sequence) = read_through {
-        payload.insert("readThroughSequence".into(), sequence.into());
-    }
     let own_instance_id = sender.instance_id.clone();
-    for (key, value) in [
-        ("senderAgentId", sender.agent_id),
-        ("senderAgentName", sender.agent_name),
-        ("senderAgentInstanceId", sender.instance_id),
-        ("senderRunId", sender.run_id),
-        ("senderExecutionKey", sender.execution_key),
-    ] {
-        if let Some(value) = value {
-            payload.insert(key.into(), serde_json::Value::String(value));
-        }
-    }
-    if !uploaded.is_empty() {
-        payload.insert(
-            "attachments".into(),
-            serde_json::Value::Array(uploaded_attachment_bindings(&uploaded)),
-        );
-    }
-
-    if has_agent_sender_identity {
-        xmatrix_cli_core::presentation_barrier::wait_for_current_presentation().await;
-    }
-    let append_url = with_route(
-        hub_url,
-        &format!("/api/channels/{}/messages", urlencoding::encode(channel_id)),
-    );
-    let mut sent = http::request_journaled_message::<SendResponse>(
-        &append_url,
-        token,
-        serde_json::Value::Object(payload.clone()),
-        has_agent_sender_identity,
-    )
-    .await;
-    // A daemon or Hub from before the read check refuses the field before
-    // anything is journaled or appended; the same send goes without it.
-    if read_through.is_some()
-        && sent
-            .as_ref()
-            .is_err_and(|error| read_through_field_unsupported(&error.to_string()))
-    {
-        payload.remove("readThroughSequence");
-        sent = http::request_journaled_message::<SendResponse>(
-            &append_url,
-            token,
-            serde_json::Value::Object(payload),
-            has_agent_sender_identity,
-        )
-        .await;
-    }
-    let response = match (sent, read_through) {
-        (Ok(response), _) => response,
-        (Err(error), Some(after)) if error.to_string().contains(UNREAD_REFUSAL_CODE) => {
+    let outgoing = OutgoingMessage {
+        channel_id,
+        client_message_id: &client_message_id,
+        body: message,
+        final_for,
+        reply_to,
+        wait,
+        launch,
+        attachments: uploaded_attachment_bindings(&uploaded),
+    };
+    let response = match append_message(hub_url, token, sender, outgoing).await {
+        Ok(response) => response,
+        Err(SendFailure::Unread { after }) => {
             return Err(show_unread_messages(
                 hub_url,
                 token,
@@ -920,7 +997,7 @@ pub(crate) async fn cmd_send(
         }
         // A daemon from before --launch refuses the field before anything is
         // sent; dropping it would send the summons as mere mentions.
-        (Err(error), _)
+        Err(SendFailure::Other(error))
             if launch
                 && error
                     .to_string()
@@ -930,16 +1007,8 @@ pub(crate) async fn cmd_send(
                 "{error}. This machine's xMatrix daemon is too old for --launch: run `xmatrix update`, then send again."
             )));
         }
-        (Err(error), _) => return Err(error),
+        Err(SendFailure::Other(error)) => return Err(error),
     };
-
-    if response.message.message_id != client_message_id
-        || response.message.channel_id != *channel_id
-    {
-        return Err(CliError::Relay(format!(
-            "The send response did not confirm message {client_message_id} in the requested Channel"
-        )));
-    }
 
     println!(
         "{} Sent to channel {} ({})",
@@ -1277,6 +1346,12 @@ impl AgentSenderIdentity {
             run_id: agent_sender_env_value(&["XMATRIX_RUN_ID"]),
             execution_key: xmatrix_cli_core::access::run_execution_key(),
         }
+    }
+
+    /// Whether this is an authenticated Agent Run: only one names the
+    /// execution a final reply ends.
+    fn is_run_session(&self) -> bool {
+        self.run_id.is_some() && self.execution_key.is_some() && self.instance_id.is_some()
     }
 
     fn has_identity(&self) -> bool {

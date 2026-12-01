@@ -35,6 +35,8 @@ test("messages, digests and malformed frames are immediate ordered barriers", (t
   t.mock.timers.tick(16);
   assert.equal(received[3][0].value.sequence, 5, "bad input never poisons later state");
   assert.equal(isDeferredHumanFrame({ type: "observable_event" }), true);
+  // An Instance's live output comes many times a second: it rides the same short window.
+  assert.equal(isDeferredHumanFrame({ type: "instance_live" }), true);
   assert.equal(isDeferredHumanFrame({ type: "future_authority_change" }), false);
 });
 

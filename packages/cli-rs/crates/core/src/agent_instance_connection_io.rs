@@ -267,6 +267,7 @@ struct ReaderContext {
     /// Set for daemon-spawned runs; see `spawn_initial_message_id`.
     spawn_initial_message_id: Option<String>,
     channel_deliveries: Arc<Mutex<ChannelDeliveryDeduper>>,
+    live_output: Arc<Mutex<LiveOutputLink>>,
 }
 
 impl ReaderContext {
@@ -460,6 +461,11 @@ fn spawn_reader(mut read: WsRead, ctx: ReaderContext) -> tokio::task::JoinHandle
                             .await;
                     }
                 }
+                continue;
+            }
+            if let AgentInstanceServerMessage::LiveOutputWanted { channel_id, for_ms } = server_msg
+            {
+                note_live_output_wanted(&ctx.live_output, ctx.generation_id, channel_id, for_ms);
                 continue;
             }
             if matches!(

@@ -53,6 +53,12 @@ import {
   readChannelAgentPresenceDelivery,
   RELAY_RUNTIME_CHANNEL_AGENT_PRESENCE_PATH,
 } from "./runtime-transport/channel-agent-presence-delivery";
+import { parseChannelLiveWatch } from "./runtime-transport/live-output-watches";
+import {
+  readInstanceLiveDelivery,
+  RELAY_RUNTIME_CHANNEL_LIVE_WATCH_PATH,
+  RELAY_RUNTIME_INSTANCE_LIVE_PATH,
+} from "./runtime-transport/live-output-delivery";
 import { createProductionRelayRuntimeProductPortFactory } from "./runtime-transport/production-product-port-factory";
 import {
   AGENT_HOST_TRACE_MAX_EVENTS,
@@ -450,6 +456,17 @@ export class RelayRuntimeLive extends DurableObject<Env> {
         });
       }
       return observableDeliveryResponse(this.productAdapter.deliverChannelAgentPresence(delivery));
+    }
+    if (request.method === "POST" && url.pathname === RELAY_RUNTIME_CHANNEL_LIVE_WATCH_PATH) {
+      // The caller is the watcher's own cell, which read the Channel as that person.
+      const watch = parseChannelLiveWatch(await request.json().catch(() => undefined));
+      if (!watch) return Response.json({ error: "Invalid Channel live watch" }, { status: 400 });
+      return Response.json({ granted: this.productAdapter?.grantChannelLiveWatch(watch) ?? false });
+    }
+    if (request.method === "POST" && url.pathname === RELAY_RUNTIME_INSTANCE_LIVE_PATH) {
+      const delivery = await readInstanceLiveDelivery(request).catch(() => undefined);
+      if (!delivery) return Response.json({ error: "Invalid Instance live delivery" }, { status: 400 });
+      return observableDeliveryResponse(this.productAdapter?.deliverInstanceLive(delivery) ?? 0);
     }
     if (request.method === "POST" && url.pathname === RELAY_RUNTIME_HUMAN_OBSERVABLE_EVENT_PATH) {
       if (!this.productAdapter) return runtimeTransportUnavailable("product");

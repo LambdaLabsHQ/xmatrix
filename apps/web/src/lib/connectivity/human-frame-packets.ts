@@ -5,6 +5,7 @@ export function isDeferredHumanFrame(value: unknown): boolean {
   if (!value || typeof value !== "object") return false;
   switch ((value as { type?: unknown }).type) {
     case "instance_activity":
+    case "instance_live":
     case "instance_records":
     case "presence":
     case "enhanced_presence":

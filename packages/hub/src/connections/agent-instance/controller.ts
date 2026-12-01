@@ -27,6 +27,7 @@ const AGENT_INSTANCE_MESSAGE_TYPES = new Set([
   "harness_question_closed",
   "agent_parameter_control_result",
   "event_publish",
+  "live_output",
   "trace_history_result",
 ]);
 
@@ -50,6 +51,7 @@ export type AgentInstanceAuthorityMutation = Exclude<
   | AgentInstanceMessage<"refresh_auth">
   | AgentInstanceMessage<"replay_channel_history">
   | AgentInstanceMessage<"get_channel_history">
+  | AgentInstanceMessage<"live_output">
   | AgentInstanceMessage<"trace_history_result">
 >;
 
@@ -82,6 +84,8 @@ export interface AgentInstanceConnectionPort extends SocketEndpointPort {
   reportParameterControl(ws: WebSocket, message: AgentInstanceMessage<"agent_parameter_control_result">): void;
   reportLifecycle(ws: WebSocket, message: AgentInstanceMessage<"agent_lifecycle">): void;
   publishEvent(ws: WebSocket, message: AgentInstanceMessage<"event_publish">): void;
+  /** What the Instance writes now. It changes no authority and is never queued behind what does. */
+  liveOutput(ws: WebSocket, message: AgentInstanceMessage<"live_output">): void;
   traceHistoryResult(ws: WebSocket, message: AgentInstanceMessage<"trace_history_result">): void;
 }
 
@@ -171,6 +175,7 @@ export class AgentInstanceConnectionController {
         message,
         () => this.port.publishEvent(ws, message),
       ); return;
+      case "live_output": this.port.liveOutput(ws, message); return;
       case "trace_history_result": this.port.traceHistoryResult(ws, message); return;
     }
   }
