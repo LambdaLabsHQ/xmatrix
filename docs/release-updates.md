@@ -1,5 +1,15 @@
 # Release Updates
 
+## Unreleased: Retire CLI write/control commands in favor of the `⟦say …⟧` token stream
+
+All Channel messaging, message mutation, Norn request lifecycle, human request cards, channel controls, page lifecycle controls, and goal controls now execute exclusively through the `⟦say …⟧ … ⟦/say⟧` token stream and are removed from the CLI and Hub dynamic CLI commands:
+
+- **Token-stream controls added**: `delete:<id>`, `react:<id> emoji:<e>`, `request reply|refuse|broke|delegate|cancel`, `card secret-add|secret-access|sign-in|settings`, `channel subscribe|rename|join|leave`, `page link|unlink|resolve|rename|delete`, and `goal set|clear`, with next-turn `[Control]` receipts and failure notifications.
+- **CLI & Hub dynamic commands removed**: `xmatrix send`, `xmatrix channel send|edit-message|delete-message|react|rename|join|leave`, `xmatrix request secret-add|secret-access|sign-in|settings`, `xmatrix goal set|clear`, `xmatrix page link|unlink|resolve|rename|delete`, Hub dynamic `ask|confirm|choose|reply|refuse|broke|delegate|cancel`, and `xmatrix settings ask` (read-only queries and local tools remain).
+- **Hub raw-marker guard**: Agent Run message appends and edits carrying unescaped top-level `⟦say …⟧ … ⟦/say⟧` blocks outside code formatting are rejected with `400 raw_say_marker_in_message_body` so legacy running instances cannot leak raw markers into Channels.
+
+Protocol, Hub, CLI, and Web. Recovery is a CI-validated beta reverting this change.
+
 ## Unreleased: work step diffs and timeline notices render as flat paper without shadows
 
 `WorkStepDiffRow`, `AgentTraceToolOutput`, and `MachineRunFailureNotice` combined `.rounded-md` and `.border`, which matched the app's legacy liquid-glass card selectors in `globals.css` and painted a translucent white surface with drop shadows and caustic highlights on the paper timeline. They now use flat borderless tinted paper (`rounded-[8px]` / `rounded-[10px]` with `bg-foreground/[0.045]`), matching message code blocks and connector receipts, with no box-shadow or glass pseudo-elements. The compact Agent avatar inside `.app-work-fold` also uses the flat paper avatar rule instead of liquid glass.

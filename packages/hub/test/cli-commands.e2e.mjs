@@ -102,9 +102,11 @@ test("Hub commands answer a person and a Run through the Hub's own routes", asyn
       await database.query("UPDATE data.blob_upload_intents SET created_at=now()-interval '34 days', expires_at=now()-interval '33 days' WHERE intent_id=$1", [orphanId]);
       assert.equal(await content.retireDecisionUploads({ requestId: randomUUID(), spaceId }), 1);
     } finally { await session.close(); await database.end(); }
-    const refused = await run(worker, runToken, ["reply", "missing", "Sound"]);
+    const refused = await run(worker, MOCK_TOKEN, ["requests"]);
     assert.equal(refused.exitCode, 1);
     assert.match(refused.stderr, /^error: .*\(HTTP 4\d\d\)\n$/);
+    const retired = await run(worker, runToken, ["reply", "missing", "Sound"]);
+    assert.equal(retired.unknownCommand, true);
   } finally {
     daemon?.ws.close();
     await worker.stop();
