@@ -749,7 +749,7 @@ fn rediscovered_daemon_auth_binding(
 
 async fn request_local_daemon_auth_token(url: &str, capability: &str) -> error::Result<String> {
     tokio::time::timeout(
-        Duration::from_secs(10),
+        Duration::from_secs(20),
         request_local_daemon_auth_token_inner(url, capability),
     )
     .await
@@ -1085,17 +1085,18 @@ impl DaemonAuthRefreshOutcomes {
         if self.authority_loss.observe(err) {
             announce_local_authority_loss(relay);
         }
-        // A refusal is rechecked soon while it may still be a restore in
-        // flight; once announced, the normal cadence.
-        Some(
-            if is_local_daemon_auth_unavailable(err)
-                || is_local_daemon_auth_rejected(err) && !self.authority_loss.announced
-            {
-                DAEMON_AUTH_REFRESH_RETRY_SECS
-            } else {
-                AGENT_RUN_TOKEN_REFRESH_INTERVAL_SECS
-            },
-        )
+        // Wait a full refresh interval only while confirming a first "Run not
+        // found" or after local authority loss has already been announced. Any
+        // other failure (broker timeout, I/O error, transient Hub mint error,
+        // or an unannounced refusal) retries soon so the 10-minute Run token
+        // does not expire before the next attempt.
+        let slow_cadence = self.run_gone.consecutive > 0
+            || (is_local_daemon_auth_rejected(err) && self.authority_loss.announced);
+        Some(if slow_cadence {
+            AGENT_RUN_TOKEN_REFRESH_INTERVAL_SECS
+        } else {
+            DAEMON_AUTH_REFRESH_RETRY_SECS
+        })
     }
 }
 
@@ -3641,3 +3642,68 @@ struct AcpRequestError {
 }
 
 const ACP_AUTH_REQUIRED_CODE: i64 = -32000;
+
+#[cfg(test)]
+mod daemon_auth_refresh_outcome_tests {
+    use super::*;
+
+    fn test_relay() -> Arc<agent_instance_connection::AgentInstanceConnectionClient> {
+        Arc::new(
+            agent_instance_connection::AgentInstanceConnectionClient::new(
+                "ws://127.0.0.1:1/ws/agent-instances".into(),
+                "token".into(),
+                "antigravity".into(),
+                "acp".into(),
+                None,
+            ),
+        )
+    }
+
+    #[test]
+    fn transient_auth_refresh_failures_retry_quickly_before_token_expires() {
+        let relay = test_relay();
+        let mut outcomes = DaemonAuthRefreshOutcomes::default();
+        for err in [
+            CliError::Auth("Local daemon auth request timed out".into()),
+            CliError::Auth("Local daemon auth broker unavailable: connection refused".into()),
+            CliError::Auth("Local daemon auth request failed: broken pipe".into()),
+            CliError::Auth("HTTP 502 Bad Gateway".into()),
+        ] {
+            assert_eq!(
+                outcomes.failed(&relay, &err),
+                Some(DAEMON_AUTH_REFRESH_RETRY_SECS),
+                "transient failure `{err}` should retry in {DAEMON_AUTH_REFRESH_RETRY_SECS}s"
+            );
+        }
+    }
+
+    #[test]
+    fn run_gone_and_announced_authority_loss_keep_slow_cadence() {
+        let relay = test_relay();
+        let mut outcomes = DaemonAuthRefreshOutcomes::default();
+
+        let unauthorized = CliError::Auth("unauthorized".into());
+        assert_eq!(
+            outcomes.failed(&relay, &unauthorized),
+            Some(DAEMON_AUTH_REFRESH_RETRY_SECS),
+            "first refusal retries quickly during a daemon restore"
+        );
+        assert_eq!(
+            outcomes.failed(&relay, &unauthorized),
+            Some(AGENT_RUN_TOKEN_REFRESH_INTERVAL_SECS),
+            "second refusal announces loss and backs off to the normal cadence"
+        );
+
+        let run_gone = CliError::Auth("Run not found".into());
+        assert_eq!(
+            outcomes.failed(&relay, &run_gone),
+            Some(AGENT_RUN_TOKEN_REFRESH_INTERVAL_SECS),
+            "first Run not found waits a full refresh interval"
+        );
+        assert_eq!(
+            outcomes.failed(&relay, &run_gone),
+            None,
+            "second consecutive Run not found shuts down the orphaned wrapper"
+        );
+    }
+}

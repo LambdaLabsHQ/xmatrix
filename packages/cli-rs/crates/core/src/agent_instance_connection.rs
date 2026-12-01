@@ -1650,6 +1650,18 @@ impl AgentInstanceConnectionClient {
         self.auth_refresh_notify.notified().await;
     }
 
+    /// Ask this connection's credential refresh owner to mint a fresh token now
+    /// (for example, after a Hub HTTP call using the cached Run token gets 401).
+    pub fn request_auth_refresh(&self) {
+        self.auth_refresh_notify.notify_one();
+    }
+
+    /// Handle to wake this connection's credential refresh owner from detached
+    /// background tasks that share the Run's token store.
+    pub fn auth_refresh_handle(&self) -> Arc<Notify> {
+        self.auth_refresh_notify.clone()
+    }
+
     /// Expand the client-side product-media allowlist for a channel this Agent
     /// run is already expected to touch (birth / auto-join channel, or channel
     /// coordinates on Hub-issued initial-message attachments).

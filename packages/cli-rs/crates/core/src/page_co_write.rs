@@ -512,6 +512,11 @@ impl PageCoWriteConnector {
             .clone())
     }
 
+    /// Snapshot of the Run's current auth token, if readable.
+    pub fn current_token(&self) -> Option<String> {
+        self.token.read().ok().map(|guard| guard.clone())
+    }
+
     /// Independent from the control socket; only normalized assistant output
     /// is delivered here. The caller retains the exact frame until acknowledged.
     pub async fn assistant_output(
