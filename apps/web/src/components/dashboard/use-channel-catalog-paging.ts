@@ -45,6 +45,7 @@ import {
   rowsFromData,
   shareCatalogRows,
   type ChannelCatalogChangeDetail,
+  announceCatalogChange,
 } from "./channel-catalog-refresh";
 import { routeChannelTarget } from "./channel-links";
 import { readAskedNow } from "./channel-message-summary";
@@ -476,9 +477,7 @@ export function useChannelCatalogPaging(input: {
   useEffect(() => {
     if (!userId || !token) return;
     return listenForForegroundRefresh(() => {
-      window.dispatchEvent(new CustomEvent("xmatrix:channel-catalog-change", {
-        detail: { kind: "resume" },
-      }));
+      announceCatalogChange({ kind: "resume" });
     });
   }, [userId, token]);
 

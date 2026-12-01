@@ -345,6 +345,11 @@ export function refreshSpaceCatalogForEvent(input: {
 
 export const CATALOG_REFRESH_WINDOW_MS = 500;
 
+/** Tells the Channel lists their catalog changed; they re-read what the change touches, coalesced. */
+export function announceCatalogChange(detail: ChannelCatalogChangeDetail): void {
+  window.dispatchEvent(new CustomEvent("xmatrix:channel-catalog-change", { detail }));
+}
+
 /**
  * The refreshes a burst of catalog changes needs, merged: a structural change
  * re-reads everything once, so it absorbs the per-Channel ones; otherwise each
