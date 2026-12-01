@@ -1,5 +1,6 @@
 "use client";
 
+import type { ReactNode } from "react";
 import { AlertTriangle } from "lucide-react";
 import type { AgentFailureEvidence } from "@xmatrix/protocol";
 import { turnFailureSummary, turnProblem } from "./turn-failure";
@@ -9,7 +10,7 @@ import { ProblemCard } from "./problem-card";
 
 /* The original error leads. Recorded evidence supplies next steps, never a
    replacement for the program's own cause. Full diagnostics stay in Details. */
-export function TurnFailureNotice({ evidence, agent, body, continued = false, spaceId, token, userId }: {
+export function TurnFailureNotice({ evidence, agent, body, continued = false, spaceId, token, userId, actions }: {
   evidence: AgentFailureEvidence;
   /** The Agent as the Channel names it. */
   agent: string;
@@ -17,6 +18,7 @@ export function TurnFailureNotice({ evidence, agent, body, continued = false, sp
   /** That Agent posted its own later message, so this turn is no longer waiting on a reply. */
   continued?: boolean;
   spaceId: string | null; token: string | null; userId: string;
+  actions?: ReactNode;
 }) {
   const locale = useOnboardingLocale(spaceId, token, userId);
   const copy = PROBLEM_COPY[locale];
@@ -33,6 +35,7 @@ export function TurnFailureNotice({ evidence, agent, body, continued = false, sp
       explanation={reset ? copy.quotaResets(reset) : !summary ? problem.explanation || copy.noProviderDetail : undefined}
       {...(continued ? { status: { resolved: true, label: copy.turn.continued(agent) } }
         : { stepsLabel: problemKey === "no_status" ? copy.turn.continueLabel : copy.stepsLabel, steps: problem.steps })}
+      actions={actions}
       detailsLabel={copy.detailsLabel}
       details={<pre className="max-h-48 overflow-auto whitespace-pre-wrap break-words font-mono text-xs">{body}</pre>} />
   );
