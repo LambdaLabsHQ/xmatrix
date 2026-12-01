@@ -6,6 +6,14 @@ When an Agent's runtime commits a stretch of work (`kind: "work"`), the conversa
 
 Web only. Recovery is a CI-validated beta reverting this change.
 
+## Unreleased: an Agent's next input lists the replies it marked that were sent
+
+A reply marked `⟦say⟧ … ⟦/say⟧` was confirmed to its Agent only by silence: it heard when one was refused, and nothing when one went out, so a reply lost before any send (as on 2026-12-01) looked the same as one that landed. The runtime now keeps the message id of each marked reply the Hub published and puts them at the head of the Agent's next input in that Channel, each with its first words: `[Reply] Sent from your ⟦say⟧ blocks since your last input, by message id: …`. A block the Agent wrote that is not listed was not sent, and the Agent is told to write it again. The list also gives the Agent the id of a message it sent with a marker, one of the reasons it still had to use `xmatrix send`. The launch contract (`reply-marker.md`) says so.
+
+This is the first step toward Agents no longer needing `xmatrix send`: what an Agent writes is confirmed by what it reads.
+
+CLI. Recovery is a CI-validated beta reverting this change.
+
 ## Unreleased: a turn Claude starts right behind a result is no longer lost, with the replies it marked
 
 When a background task finishes, Claude Code starts a turn by itself, and the runtime shows it on the Run's last Channel. If the task's notification was written right behind a Channel turn's result, the stream reader read it while the finished turn was still waiting to be collected, counted it as that turn's, and never opened the self-started turn. Everything Claude then wrote was dropped as belonging to no turn: no live output, no traces, and a reply marked `⟦say⟧ … ⟦/say⟧` in it was never sent, with nothing telling the Agent. The Run also looked idle, so a person's message was delivered as a new turn rather than as one joining the work in progress. A turn whose result was handed over now counts as finished for the reader at once (`claude_stream_reader`).
