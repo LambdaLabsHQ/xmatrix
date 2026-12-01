@@ -384,13 +384,20 @@ export function startHumanRelay(ctx: HumanRelayContext): (() => void) | undefine
           });
           announceCatalogChange({ kind: "reconnect" });
           break;
-        case "space_channel_catalog_changed":
+        case "space_channel_catalog_changed": {
           announceCatalogChange({
               kind: "revision",
               spaceId: message.spaceId,
               revision: message.revision,
             });
+          // Hub drops this Space's live watches on a catalog change so access is
+          // re-checked; re-ask at once instead of waiting for the 45s renewal timer.
+          const focusedId = selectedChannelIdRef.current;
+          if (focusedId && realtimeChannels.get(focusedId)?.spaceId === message.spaceId) {
+            channelLive.rewatch();
+          }
           break;
+        }
         case "workspace_resource_changed":
           window.dispatchEvent(new CustomEvent("xmatrix:workspace-resource-changed", {
             detail: {

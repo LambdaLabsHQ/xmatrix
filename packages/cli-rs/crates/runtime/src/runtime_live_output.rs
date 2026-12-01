@@ -35,7 +35,7 @@ use crate::runtime_page_stream_write::locked;
 use crate::runtime_say_marker::{SayAttrs, SayEvent, SayParser};
 
 /// Frames of one Instance are at least this far apart.
-const FRAME_EVERY: Duration = Duration::from_millis(80);
+const FRAME_EVERY: Duration = Duration::from_millis(120);
 /// How often a working Instance nobody watches checks whether someone does.
 const UNWATCHED_POLL: Duration = Duration::from_millis(250);
 /// Coalesce delay before persisting the first durable checkpoint of a work span.
@@ -614,6 +614,13 @@ impl Reporter {
                 }
             }
             self.end_reply_segment();
+            if !draft.attrs.final_reply && !body.is_empty() {
+                // A non-final reply leaves the turn running: begin the next work
+                // stretch and switch back to Thinking so watchers keep a live work
+                // row even if local text or model thinking follows before any tool.
+                self.ensure_work_span();
+                self.set_state(LiveOutputState::Thinking, None, None, None);
+            }
         }
         if body.is_empty()
             && !draft
@@ -1444,23 +1451,68 @@ mod tests {
             Some(LIVE_OUTPUT_APPEND_MAX_CHARS)
         );
         assert!(reporter.active(), "the rest is due on the next tick");
-        // Closed with text still unsent: the rest follows, in order.
+        // Closed with text still unsent: the rest follows, in order, then work resumes.
         let reply = closed(reporter.text("⟦/say⟧"));
         let rest = frames(&mut reporter);
-        let sizes: Vec<usize> = rest
+        let (reply_tail, after_reply): (Vec<_>, Vec<_>) = rest
+            .iter()
+            .partition(|frame| frame.reply_message_id.is_some());
+        let sizes: Vec<usize> = reply_tail
             .iter()
             .map(|frame| frame.append.as_ref().unwrap().chars().count())
             .collect();
         assert_eq!(sizes, [LIVE_OUTPUT_APPEND_MAX_CHARS, 10]);
         let shown: String = std::iter::once(&first)
-            .chain(&rest)
+            .chain(reply_tail.iter().copied())
             .filter_map(|frame| frame.append.clone())
             .collect();
         assert_eq!(shown, reply.body);
         assert!(
-            rest.iter()
+            reply_tail
+                .iter()
                 .all(|frame| frame.segment_id == first.segment_id)
         );
+        assert_eq!(after_reply.len(), 1);
+        assert_eq!(after_reply[0].state, LiveOutputState::Thinking);
+        assert_ne!(after_reply[0].segment_id, first.segment_id);
+        assert!(after_reply[0].work_message_id.is_some());
+    }
+
+    #[test]
+    fn a_non_final_reply_resumes_thinking_so_watchers_never_go_blank_mid_turn() {
+        let mut reporter = reporter();
+        reporter.turn_started();
+        let initial_work = reporter.next_frame(true).unwrap().work_message_id.unwrap();
+
+        assert!(reporter.text("⟦say⟧Ack, checking now.").is_empty());
+        let streamed = reporter.next_frame(true).unwrap();
+        assert_eq!(streamed.append.as_deref(), Some("Ack, checking now."));
+        let reply_id = streamed.reply_message_id.clone().unwrap();
+
+        // Closing a non-final reply with no remaining text still emits a fresh Thinking frame.
+        let closed_reply = closed(reporter.text("⟦/say⟧"));
+        assert_eq!(closed_reply.reply.message_id, reply_id);
+        assert!(!closed_reply.final_reply);
+        let resumed = reporter
+            .next_frame(true)
+            .expect("work row resumes immediately");
+        assert_eq!(resumed.state, LiveOutputState::Thinking);
+        assert_eq!(resumed.reply_message_id, None);
+        assert_ne!(resumed.segment_id, streamed.segment_id);
+        assert_ne!(
+            resumed.work_message_id.as_deref(),
+            Some(initial_work.as_str())
+        );
+        assert!(resumed.work_message_id.is_some());
+
+        // Subsequent local text transitions Thinking -> Writing instead of being silently dropped.
+        assert!(reporter.text("Thinking aloud locally.").is_empty());
+        let writing = reporter
+            .next_frame(true)
+            .expect("local text reports Writing");
+        assert_eq!(writing.state, LiveOutputState::Writing);
+        assert_eq!(writing.append, None);
+        assert_eq!(writing.work_message_id, resumed.work_message_id);
     }
 
     #[test]
