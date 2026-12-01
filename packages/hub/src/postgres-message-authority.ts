@@ -583,6 +583,8 @@ export async function postgresMessageAppend(
         : undefined,
       replyToMessageId: typeof command.residual?.replyToMessageId === "string"
         ? command.residual.replyToMessageId : undefined,
+      ...(typeof command.afterMessageId === "string" ? { afterMessageId: command.afterMessageId } : {}),
+      ...(typeof command.underMessageId === "string" ? { underMessageId: command.underMessageId } : {}),
       // The operator's own admin Space is not charged Agent credits.
       creditsWaived: spaceId === platformAdminSpaceId(env),
       ...(dependencies.placement ? { placement: dependencies.placement } : {}),
@@ -679,6 +681,11 @@ type PostgresMessageHistoryInput = {
   before?: string;
   beforeSequence?: number;
   afterSequence?: number;
+  order?: "sequence" | "position";
+  beforePosition?: string;
+  beforeMessageId?: string;
+  afterPosition?: string;
+  afterMessageId?: string;
   limit?: number;
   senderKind?: "user" | "agent" | "app";
   principal: AuthorityPrincipal;
@@ -706,11 +713,16 @@ export async function postgresMessageHistory(
     before: input.before,
     beforeSequence: input.beforeSequence,
     afterSequence: input.afterSequence,
+    order: input.order,
+    beforePosition: input.beforePosition,
+    beforeMessageId: input.beforeMessageId,
+    afterPosition: input.afterPosition,
+    afterMessageId: input.afterMessageId,
     limit: input.limit,
     authorKind: input.senderKind,
   });
   const candidates = result.messages.map(postgresProductMessage);
-  const forward = input.afterSequence !== undefined;
+  const forward = input.afterSequence !== undefined || input.afterPosition !== undefined;
   const ordered = forward ? candidates : candidates.slice().reverse();
   const selected: typeof candidates = [];
   let pageBytes = 0;
@@ -779,6 +791,11 @@ export function postgresProductMessage(message: Record<string, unknown>): Record
       messageId: message.messageId,
       channelId: message.channelId,
       sequence: message.sequence,
+      ...(typeof message.position === "string" && message.position.length > 0
+        ? { position: message.position } : {}),
+      ...(typeof message.parentMessageId === "string" && message.parentMessageId.length > 0
+        ? { parentMessageId: message.parentMessageId } : {}),
+      ...(rich.afterMessageId ? { afterMessageId: rich.afterMessageId } : {}),
       ...(payload ? messagePublicationEvidence(message) : {}),
       from: payload
         ? productMessageSenderPresentation(payload.senderSnapshot, senderKind, senderId)
@@ -893,6 +910,10 @@ export async function postgresMessageMutation(
       ...result,
       tombstoneMessage: {
         messageId, channelId, sequence: result.sequence, entityVersion: result.entityVersion,
+        ...(typeof candidate.position === "string" && candidate.position.length > 0
+          ? { position: candidate.position } : {}),
+        ...(typeof candidate.parentMessageId === "string" && candidate.parentMessageId.length > 0
+          ? { parentMessageId: candidate.parentMessageId } : {}),
         from: postgresProductMessage(candidate).from, body: "", sentAt: candidate.sentAt,
         ...(family === "delete-message"
           ? { deletedAt: result.deletedAt } : { recalledAt: result.recalledAt }),

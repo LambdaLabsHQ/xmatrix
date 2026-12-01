@@ -1,5 +1,15 @@
 # Release Updates
 
+## Unreleased: fractional block positions, document-order history (`order=position`), and `⟦say after:|under:⟧`
+
+Channel message blocks gain fractional document-order positioning so blocks can be inserted after or attached under any existing block without changing default chronological reads for legacy clients:
+
+- **Schema & expand-only migrations (`0286`, `0287`)**: adds nullable `position TEXT COLLATE "C"` and `parent_message_id TEXT` columns to `data.messages` plus online `CREATE INDEX CONCURRENTLY` expression indexes (`COALESCE(position, lpad(timeline_sequence::text, 19, '0')) COLLATE "C"`). Tail appends and legacy messages leave `position` NULL with zero table rewrite or backfill writes; nesting is capped at one level (`under:<child>` attaches to the same parent); Base-62 keys step near `lo` (~61 consecutive inserts per character) and fall back to sharing `lo` with a warning at the 512-byte ceiling so writes are never rejected. Concurrent inserts after the same block both commit and sort deterministically by `(position COLLATE "C", message_id COLLATE "C")`.
+- **Protocol & Hub**: `ChannelMessage` carries `position`, `parentMessageId` (structural parent, independent of `replyToMessageId`), and `afterMessageId` (write-time anchor, immutable after commit) across history, live delivery, and edits/tombstones. `/history`, `get_channel_history`, and `user_focus_channel` preserve default `timeline_sequence` order and support explicit `order=position` with `beforePosition`/`beforeMessageId` and `afterPosition`/`afterMessageId` cursors. `POST /api/channels/:id/messages` accepts `afterMessageId` or `underMessageId`.
+- **CLI output & input streams**: `⟦say after:<messageId>⟧` and `⟦say under:<messageId>⟧` place newly written blocks in the output token stream; `xmatrix channel history --order position` reads in document order; Hub turn prompts and CLI input diff context blocks label mid-channel insertions with `afterMessageId=` / `parentMessageId=` and `[after=<id>]` / `[under=<id>]`.
+
+Protocol, DB, Hub, and CLI. Recovery is a CI-validated beta reverting this change (the two nullable expand columns remain backward-compatible).
+
 ## Unreleased: retry daemon auth refresh timeouts promptly and recover from expired Run tokens on marked replies and page output
 
 A transient `Local daemon auth request timed out` during an Agent Run's 8-minute token refresh previously fell back to sleeping another full 8-minute interval (`AGENT_RUN_TOKEN_REFRESH_INTERVAL_SECS`), allowing the 10-minute Run token to expire and causing subsequent wrapper HTTP deliveries to fail with `Invalid or expired auth token`. Transient daemon auth refresh failures now retry in 30 seconds (`DAEMON_AUTH_REFRESH_RETRY_SECS`), the local broker request timeout increases from 10s to 20s, and HTTP 401 responses in `runtime_marked_reply` and `runtime_page_output` wake the credential refresh loop and retry once with the rotated token.

@@ -174,6 +174,9 @@ export type ChannelMessageFrameInput = {
   channelId?: unknown;
   messageId?: unknown;
   sequence?: unknown;
+  position?: unknown;
+  parentMessageId?: unknown;
+  afterMessageId?: unknown;
   entityVersion?: unknown;
   bodyHash?: unknown;
   from?: unknown;
@@ -251,6 +254,9 @@ export function channelMessage(
       !plainRecord(input.from)) {
     return undefined;
   }
+  const position = boundedId(input.position);
+  const parentMessageId = boundedId(input.parentMessageId);
+  const afterMessageId = boundedId(input.afterMessageId);
   const replyToMessageId = boundedId(input.replyToMessageId);
   const editedAt = boundedId(input.editedAt);
   const recalledAt = boundedId(input.recalledAt);
@@ -263,6 +269,9 @@ export function channelMessage(
     messageId,
     channelId,
     sequence,
+    ...(position ? { position } : {}),
+    ...(parentMessageId ? { parentMessageId } : {}),
+    ...(afterMessageId ? { afterMessageId } : {}),
     ...messagePublicationEvidence(input),
     ...((recalledAt || deletedAt || editedAt) && Number.isSafeInteger(input.entityVersion) && Number(input.entityVersion) > 0
       ? { entityVersion: Number(input.entityVersion) } : {}),

@@ -43,8 +43,12 @@ export function renderAgentTurnMessage(message: ChannelMessage, reader: AgentTur
     if (body) body += "\n\n";
     body += pageLine;
   }
-  const ids = message.replyToMessageId
-    ? ` messageId=${message.messageId} replyToMessageId=${message.replyToMessageId}` : ` messageId=${message.messageId}`;
+  const ids = [
+    `messageId=${message.messageId}`,
+    ...(message.replyToMessageId ? [`replyToMessageId=${message.replyToMessageId}`] : []),
+    ...(message.afterMessageId ? [`afterMessageId=${message.afterMessageId}`] : []),
+    ...(message.parentMessageId ? [`parentMessageId=${message.parentMessageId}`] : []),
+  ].join(" ");
   const relayed = crossChannelReplyRelay(message.metadata);
   const where = relayed
     ? ` replying in Channel ${relayed.sourceChannelId} to a cross-Channel request from this Channel` +
@@ -59,6 +63,6 @@ export function renderAgentTurnMessage(message: ChannelMessage, reader: AgentTur
     ? `\nReply context: ${message.from.label} ${toReader ? "replied to your message" : "replied to"} ` +
       `[${reply.from.label}] messageId=${reply.messageId} preview="${redactDataUrls(reply.bodyPreview.trim())}"\n`
     : "";
-  return `xMatrix channel ${message.channelId}${ids} deliveredAt=${deliveredAt} from ${message.from.label} ` +
+  return `xMatrix channel ${message.channelId} ${ids} deliveredAt=${deliveredAt} from ${message.from.label} ` +
     `[${relayed?.replierKind ?? message.from.kind}]${where}:${replyContext}${body.trim()}`;
 }

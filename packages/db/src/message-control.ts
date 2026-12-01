@@ -12,7 +12,7 @@ import { registrationResourcesWithinOwnerScope } from "./registration-repository
 import { authorizeMessageInvocationSelections, bodyWithoutInvocationSelections, messageSummons } from "./message-invocation-selections.js";
 import { ONBOARDING_MESSAGE_KIND, parseRegistrationResourceLimits, validateRegistrationAdmission, type AgentRegistrationKey, type ChannelMemberPresence, type MessageCommitReceipt } from "@xmatrix/protocol";
 import { readChannelInstances, type AgentInstanceRecord } from "./channel-agent-presence.js";
-import { ACTIVE_RUN_STATUS_SQL, parseAgentRegistrationKey, repoSummonReference, channelVisibilityScope, isReservedAnnotationNamespace, QUESTIONNAIRE_STATE_ANNOTATION_NAMESPACE, questionnaireStateOf,
+import { ACTIVE_RUN_STATUS_SQL, defaultMessagePosition, isValidMessagePosition, messagePositionBetween, parseAgentRegistrationKey, repoSummonReference, channelVisibilityScope, isReservedAnnotationNamespace, QUESTIONNAIRE_STATE_ANNOTATION_NAMESPACE, questionnaireStateOf,
   SYSTEM_ANNOTATION_AUTHOR , utf8ByteLength, type QuestionnaireState } from "@xmatrix/protocol";
 import { atomicAttentionTargets, MAX_ATTENTION_TARGETS } from "./message-attention-targets.js";
 
@@ -148,6 +148,10 @@ export interface AppendPostgresMessage {
   attachments?: Record<string, unknown>[];
   attachmentOwnerUserId?: string;
   replyToMessageId?: string;
+  /** Insert immediately after this block (inheriting its parent; after its children if top-level). */
+  afterMessageId?: string;
+  /** Attach under this block as a child (capped at one nesting level; independent of replyToMessageId). */
+  underMessageId?: string;
   /** Reuse the authoritative Channel directory route already read by this HTTP request. */
   placement?: PostgresMessagePlacement;
 }
@@ -1110,6 +1114,12 @@ export interface MessageHistoryInput {
   before?: string;
   beforeSequence?: number;
   afterSequence?: number;
+  /** Read order: `"sequence"` (default, chronological) or `"position"` (document order). */
+  order?: "sequence" | "position";
+  beforePosition?: string;
+  beforeMessageId?: string;
+  afterPosition?: string;
+  afterMessageId?: string;
   limit?: number;
   /** Only messages this kind of sender wrote: the last thing a person said, above a run of Agent replies. */
   authorKind?: "user" | "agent" | "app";
@@ -1595,6 +1605,13 @@ export class PostgresMessageRepository {
     if (initialTargets.size > MAX_ATTENTION_TARGETS) {
       throw new MessageAuthorityError("attention_target_limit_exceeded", 400, "Attention targets exceed 1000");
     }
+    const afterMessageId = input.afterMessageId === undefined
+      ? undefined : bounded(input.afterMessageId, "afterMessageId");
+    const underMessageId = input.underMessageId === undefined
+      ? undefined : bounded(input.underMessageId, "underMessageId");
+    if (afterMessageId !== undefined && underMessageId !== undefined) {
+      throw new MessageAuthorityError("invalid_command", 400, "afterMessageId and underMessageId cannot both be set");
+    }
     const placement = await this.placement(
       requestId, "message.append", spaceId, input.placement,
     );
@@ -2003,6 +2020,82 @@ export class PostgresMessageRepository {
       const attentionEntries = [...targets].map(([subjectId, kind]) => ({
         subject_id: subjectId, kind, ...(waitsOn.has(subjectId) ? { waits: true } : {}),
       }));
+      let storedPosition: string | null = null;
+      let storedParentMessageId: string | null = null;
+      if (afterMessageId !== undefined || underMessageId !== undefined) {
+        const mode = underMessageId !== undefined ? "under" : "after";
+        const targetId = (underMessageId ?? afterMessageId)!;
+        const anchor = (await transaction.query<QueryResultRow & {
+          target_message_id: string;
+          resolved_parent_id: string | null;
+          lo: string;
+          hi: string | null;
+        }>({
+          name: "message_append_position_anchor_v1",
+          text: `WITH target AS (
+              SELECT message_id, parent_message_id,
+                COALESCE(position, lpad(timeline_sequence::text, 19, '0')) COLLATE "C" AS eff_pos
+              FROM data.messages
+              WHERE space_id = $1 AND channel_id = $2 AND message_id = $3
+              LIMIT 1
+            ), subtree_parent AS (
+              SELECT CASE
+                WHEN $4::text = 'under' THEN COALESCE(target.parent_message_id, target.message_id)
+                WHEN target.parent_message_id IS NULL THEN target.message_id
+                ELSE NULL
+              END AS parent_id
+              FROM target
+            ), last_child AS (
+              SELECT COALESCE(m.position, lpad(m.timeline_sequence::text, 19, '0')) COLLATE "C" AS eff_pos
+              FROM data.messages m
+              JOIN subtree_parent sp ON sp.parent_id IS NOT NULL AND m.parent_message_id = sp.parent_id
+              WHERE m.space_id = $1 AND m.channel_id = $2 AND m.deleted_at IS NULL
+              ORDER BY (COALESCE(m.position, lpad(m.timeline_sequence::text, 19, '0')) COLLATE "C") DESC,
+                       (m.message_id COLLATE "C") DESC
+              LIMIT 1
+            ), anchor AS (
+              SELECT target.message_id AS target_message_id,
+                CASE
+                  WHEN $4::text = 'under' THEN COALESCE(target.parent_message_id, target.message_id)
+                  ELSE target.parent_message_id
+                END AS resolved_parent_id,
+                CASE
+                  WHEN (SELECT eff_pos FROM last_child) IS NOT NULL
+                    AND (SELECT eff_pos FROM last_child) > target.eff_pos
+                    THEN (SELECT eff_pos FROM last_child)
+                  ELSE target.eff_pos
+                END COLLATE "C" AS lo
+              FROM target
+            )
+            SELECT anchor.target_message_id,
+              anchor.resolved_parent_id,
+              anchor.lo,
+              (SELECT COALESCE(next_m.position, lpad(next_m.timeline_sequence::text, 19, '0')) COLLATE "C"
+               FROM data.messages next_m
+               WHERE next_m.space_id = $1 AND next_m.channel_id = $2 AND next_m.deleted_at IS NULL
+                 AND (COALESCE(next_m.position, lpad(next_m.timeline_sequence::text, 19, '0')) COLLATE "C") > anchor.lo
+               ORDER BY (COALESCE(next_m.position, lpad(next_m.timeline_sequence::text, 19, '0')) COLLATE "C") ASC,
+                        (next_m.message_id COLLATE "C") ASC
+               LIMIT 1) AS hi
+            FROM anchor`,
+          values: [spaceId, channelId, targetId, mode], maxRows: 1,
+        }))[0];
+        if (!anchor) {
+          throw new MessageAuthorityError("invalid_position_target", 400, "Position target is unavailable");
+        }
+        storedParentMessageId = anchor.resolved_parent_id;
+        // Leave `position` NULL when inserting at the channel tail so COALESCE(position, lpad(seq, 19, '0'))
+        // remains the single canonical representation for tail-appended blocks.
+        if (anchor.hi !== null) {
+          const computed = messagePositionBetween(anchor.lo, anchor.hi);
+          if (computed.saturated) {
+            console.warn("Message position key saturated at max length; sharing anchor position", {
+              spaceId, channelId, messageId, targetId, mode, positionLength: computed.position.length,
+            });
+          }
+          storedPosition = computed.position;
+        }
+      }
       // timeline_sequence is scoped to one Channel, while search_rank_sequence is
       // unique across every message in a Space. Deriving the latter from the
       // former makes the first (or second) message in every new Channel collide.
@@ -2024,10 +2117,10 @@ export class PostgresMessageRepository {
                sender_snapshot_digest,record_digest,record_encoded_bytes,source_family_sequence,
                created_at,invocation_input_version,agent_final_reply_json,
                origin_channel_id,origin_message_id,origin_run_id,preview_json,
-               agent_invocation_targets_json)
+               agent_invocation_targets_json,position,parent_message_id)
             SELECT $1,$2,$3,$4,1,$5,$6,$7,$8,'hot-inline',$3,NULL,'[]','[]',$9::jsonb,
               $10,NULL,NULL,NULL,$10,search_rank.value,$11,$12,$13,$14,NULL,$8,$15,$16,$17,
-              NULL,$10,1,$21::jsonb,$22,$23,$24,$25::jsonb,$26::jsonb FROM search_rank
+              NULL,$10,1,$21::jsonb,$22,$23,$24,$25::jsonb,$26::jsonb,$33::text,$34::text FROM search_rank
             ON CONFLICT (space_id,message_id) DO NOTHING
             RETURNING message_id,channel_id
           ), mutation_row AS (
@@ -2101,7 +2194,8 @@ export class PostgresMessageRepository {
           origin?.channelId ?? null, origin?.messageId ?? null, origin?.runId ?? null,
           storedMessagePreview(input.prepared.preview), agentInvocationTargetsJson,
           attachmentOwnerUserId, JSON.stringify(attachmentRows), JSON.stringify(attentionEntries),
-          input.awaitsResponse === true, spoke, `${senderKind}:${senderId}`],
+          input.awaitsResponse === true, spoke, `${senderKind}:${senderId}`,
+          storedPosition, storedParentMessageId],
         maxRows: 1,
       }))[0];
       if (!committedFacts?.channel_id) throw new MessageAuthorityError(
@@ -2117,7 +2211,10 @@ export class PostgresMessageRepository {
         await recordMessageAskAtAppend(transaction, { spaceId, channelId, messageId, actorUserId: senderId, body: input.attentionBody });
       }
       const result = {
-        messageId, channelId, spaceId, sequence, entityVersion: 1,
+        messageId, channelId, spaceId, sequence,
+        position: storedPosition ?? defaultMessagePosition(sequence),
+        ...(storedParentMessageId ? { parentMessageId: storedParentMessageId } : {}),
+        entityVersion: 1,
         ...(agentSendFingerprint ? { agentSendFingerprint } : {}),
         contentHash: bodyHash, bodyHash, recordDigest, senderSnapshotDigest,
         senderSnapshot: input.senderSnapshot, codecId: input.prepared.codecId,
@@ -3443,10 +3540,27 @@ export class PostgresMessageRepository {
   private async historyInSession(input: MessageHistoryInput): Promise<MessageHistoryPage> {
     const { requestId, spaceId, channelId, principal } = messageScope(input);
     const limit = Math.min(input.limit ?? 50, MAX_HISTORY_PAGE);
-    const selectedBounds = [input.before, input.beforeSequence, input.afterSequence]
-      .filter((value) => value !== undefined).length;
+    const order = input.order ?? "sequence";
+    if (order !== "sequence" && order !== "position") {
+      throw new MessageAuthorityError("invalid_request", 400, "History order is invalid");
+    }
+    const selectedBounds = [
+      input.before, input.beforeSequence, input.afterSequence,
+      input.beforePosition, input.afterPosition,
+    ].filter((value) => value !== undefined).length;
     if (!Number.isSafeInteger(limit) || limit < 1 || selectedBounds > 1) {
       throw new MessageAuthorityError("invalid_request", 400, "History bounds are invalid");
+    }
+    if (order === "position" && (input.before !== undefined || input.beforeSequence !== undefined || input.afterSequence !== undefined)) {
+      throw new MessageAuthorityError("invalid_request", 400, "Position order requires position cursors");
+    }
+    if (order === "sequence" && (input.beforePosition !== undefined || input.afterPosition !== undefined ||
+        input.beforeMessageId !== undefined || input.afterMessageId !== undefined)) {
+      throw new MessageAuthorityError("invalid_request", 400, "Position cursors require order=position");
+    }
+    if ((input.beforeMessageId !== undefined && input.beforePosition === undefined) ||
+        (input.afterMessageId !== undefined && input.afterPosition === undefined)) {
+      throw new MessageAuthorityError("invalid_request", 400, "Position tie-breaker requires matching position cursor");
     }
     if (input.authorKind !== undefined && !["user", "agent", "app"].includes(input.authorKind)) {
       throw new MessageAuthorityError("invalid_request", 400, "History author is invalid");
@@ -3459,6 +3573,16 @@ export class PostgresMessageRepository {
     const after = input.afterSequence === undefined
       ? null
       : nonnegative(input.afterSequence, "afterSequence");
+    const beforePosition = input.beforePosition === undefined ? null : input.beforePosition;
+    const afterPosition = input.afterPosition === undefined ? null : input.afterPosition;
+    if ((beforePosition !== null && !isValidMessagePosition(beforePosition)) ||
+        (afterPosition !== null && !isValidMessagePosition(afterPosition))) {
+      throw new MessageAuthorityError("invalid_request", 400, "History position cursor is invalid");
+    }
+    const beforeMessageId = input.beforeMessageId === undefined
+      ? null : bounded(input.beforeMessageId, "beforeMessageId");
+    const afterMessageId = input.afterMessageId === undefined
+      ? null : bounded(input.afterMessageId, "afterMessageId");
     const placement = input.resolvedPlacement
       ? activeMessagePlacement(spaceId, input.resolvedPlacement)
       : await this.placement(requestId, "message.history", spaceId);
@@ -3467,28 +3591,28 @@ export class PostgresMessageRepository {
         requestId, operation: "message.history", statement: "single_read",
         placement: { spaceId, shardId: placement.shardId, placementEpoch: placement.placementEpoch },
       }, callback);
-    const direction = after === null ? "DESC" : "ASC";
-    const rows = await read((transaction) => transaction.query<HistoryPageRow>({
-      name: "message_history_page_v5",
-      text: `WITH history_input AS (
+    const forward = order === "position" ? afterPosition !== null : after !== null;
+    const direction = forward ? "ASC" : "DESC";
+    const selectColumns = `message_id, channel_id, timeline_sequence, position, parent_message_id,
+      entity_version, author_kind, author_id, message_kind, content_hash, payload_kind, payload_ref,
+      reactions_json, annotations_json, attachments_json, sent_at, edited_at, recalled_at, deleted_at,
+      updated_at, search_rank_sequence, codec_id, payload_schema_version, field_presence_base64,
+      payload_bundle_base64, body_hash, sender_snapshot_digest, record_digest, record_encoded_bytes`;
+    const effectivePositionSql = `(COALESCE(position, lpad(timeline_sequence::text, 19, '0')) COLLATE "C")`;
+    const buildHistoryQuery = (params: {
+      principalKindParam: string;
+      principalIdParam: string;
+      limitParam: string;
+      subjectParam: string;
+      historyPageSql: string;
+      shownOrderSql: string;
+      outerOrderSql: string;
+    }) => `WITH history_input AS (
           SELECT $1::text AS space_id,$2::text AS channel_id,
-            $7::text AS principal_kind,$8::text AS principal_id
+            ${params.principalKindParam}::text AS principal_kind,${params.principalIdParam}::text AS principal_id
         ), ${channelCapabilityCte({ capability: "message_content_read", inputCte: "history_input" })},
         history_page AS MATERIALIZED (
-          SELECT message_id, channel_id, timeline_sequence, entity_version, author_kind,
-            author_id, message_kind, content_hash, payload_kind, payload_ref, reactions_json,
-            annotations_json, attachments_json, sent_at, edited_at, recalled_at, deleted_at,
-            updated_at, search_rank_sequence, codec_id, payload_schema_version,
-            field_presence_base64, payload_bundle_base64, body_hash, sender_snapshot_digest,
-            record_digest, record_encoded_bytes
-          FROM data.messages
-          WHERE EXISTS (SELECT 1 FROM authorized_channel)
-            AND space_id = $1 AND channel_id = $2 AND deleted_at IS NULL
-            AND ($3::bigint IS NULL OR timeline_sequence < $3)
-            AND ($4::bigint IS NULL OR timeline_sequence > $4)
-            AND ($5::timestamptz IS NULL OR sent_at < $5)
-            AND ($11::text IS NULL OR author_kind = $11)
-          ORDER BY timeline_sequence ${direction} LIMIT $6
+          ${params.historyPageSql}
         ), thread_candidates AS MATERIALIZED (
           SELECT DISTINCT ON (c.metadata_json->>'threadRootMessageId')
             c.metadata_json->>'threadRootMessageId' AS root_message_id,
@@ -3500,9 +3624,9 @@ export class PostgresMessageRepository {
             AND c.metadata_json->>'kind'='thread'
             AND c.metadata_json->>'threadRootMessageId' IN (
               SELECT shown.message_id FROM history_page shown
-              ORDER BY shown.timeline_sequence ${direction} LIMIT $9)
+              ORDER BY ${params.shownOrderSql} LIMIT ${params.limitParam})
             AND ${channelCapabilityPredicate({ capability: "message_content_read", channelAlias: "c",
-              principalKindSql: "$7::text", principalIdSql: "$8::text" })}
+              principalKindSql: `${params.principalKindParam}::text`, principalIdSql: `${params.principalIdParam}::text` })}
           ORDER BY c.metadata_json->>'threadRootMessageId',
             c.updated_at DESC,c.channel_id
         ), thread_summaries AS MATERIALIZED (
@@ -3529,7 +3653,7 @@ export class PostgresMessageRepository {
           SELECT COALESCE(granted.authorized, FALSE) AS history_authorized,
             CASE WHEN granted.authorized THEN COALESCE((SELECT acknowledged_sequence
               FROM data.delivery_cursors
-              WHERE space_id=$1 AND channel_id=$2 AND subject_id=$10 LIMIT 1), 0) END
+              WHERE space_id=$1 AND channel_id=$2 AND subject_id=${params.subjectParam} LIMIT 1), 0) END
               AS acknowledged_sequence,
             CASE WHEN granted.authorized THEN COALESCE((SELECT content_revision
               FROM data.channel_content_counters
@@ -3546,16 +3670,65 @@ export class PostgresMessageRepository {
         FROM history_metadata meta
         LEFT JOIN history_page page ON meta.history_authorized
         LEFT JOIN thread_summaries thread ON thread.root_message_id=page.message_id
-        ORDER BY page.timeline_sequence ${direction}`,
-      values: [spaceId, channelId, before, after, beforeTime?.toISOString() ?? null, limit + 1,
-        principal.kind, principal.id, limit, `${principal.kind}:${principal.id}`, input.authorKind ?? null],
-      maxRows: limit + 1,
-    }));
+        ORDER BY ${params.outerOrderSql}`;
+    const rows = order === "position"
+      ? await read((transaction) => transaction.query<HistoryPageRow>({
+          name: "message_history_position_page_v1",
+          text: buildHistoryQuery({
+            principalKindParam: "$8",
+            principalIdParam: "$9",
+            limitParam: "$10",
+            subjectParam: "$11",
+            historyPageSql: `SELECT ${selectColumns}
+              FROM data.messages
+              WHERE EXISTS (SELECT 1 FROM authorized_channel)
+                AND space_id = $1 AND channel_id = $2 AND deleted_at IS NULL
+                AND ($3::text IS NULL OR (
+                  ($4::text IS NULL AND ${effectivePositionSql} < ($3::text COLLATE "C"))
+                  OR ($4::text IS NOT NULL AND (${effectivePositionSql}, message_id COLLATE "C") < ($3::text COLLATE "C", $4::text COLLATE "C"))
+                ))
+                AND ($5::text IS NULL OR (
+                  ($6::text IS NULL AND ${effectivePositionSql} > ($5::text COLLATE "C"))
+                  OR ($6::text IS NOT NULL AND (${effectivePositionSql}, message_id COLLATE "C") > ($5::text COLLATE "C", $6::text COLLATE "C"))
+                ))
+                AND ($12::text IS NULL OR author_kind = $12)
+              ORDER BY ${effectivePositionSql} ${direction}, (message_id COLLATE "C") ${direction} LIMIT $7`,
+            shownOrderSql: `(COALESCE(shown.position, lpad(shown.timeline_sequence::text, 19, '0')) COLLATE "C") ${direction}, (shown.message_id COLLATE "C") ${direction}`,
+            outerOrderSql: `(COALESCE(page.position, lpad(page.timeline_sequence::text, 19, '0')) COLLATE "C") ${direction}, (page.message_id COLLATE "C") ${direction}`,
+          }),
+          values: [spaceId, channelId, beforePosition, beforeMessageId, afterPosition, afterMessageId,
+            limit + 1, principal.kind, principal.id, limit, `${principal.kind}:${principal.id}`,
+            input.authorKind ?? null],
+          maxRows: limit + 1,
+        }))
+      : await read((transaction) => transaction.query<HistoryPageRow>({
+          name: "message_history_page_v5",
+          text: buildHistoryQuery({
+            principalKindParam: "$7",
+            principalIdParam: "$8",
+            limitParam: "$9",
+            subjectParam: "$10",
+            historyPageSql: `SELECT ${selectColumns}
+              FROM data.messages
+              WHERE EXISTS (SELECT 1 FROM authorized_channel)
+                AND space_id = $1 AND channel_id = $2 AND deleted_at IS NULL
+                AND ($3::bigint IS NULL OR timeline_sequence < $3)
+                AND ($4::bigint IS NULL OR timeline_sequence > $4)
+                AND ($5::timestamptz IS NULL OR sent_at < $5)
+                AND ($11::text IS NULL OR author_kind = $11)
+              ORDER BY timeline_sequence ${direction} LIMIT $6`,
+            shownOrderSql: `shown.timeline_sequence ${direction}`,
+            outerOrderSql: `page.timeline_sequence ${direction}`,
+          }),
+          values: [spaceId, channelId, before, after, beforeTime?.toISOString() ?? null, limit + 1,
+            principal.kind, principal.id, limit, `${principal.kind}:${principal.id}`, input.authorKind ?? null],
+          maxRows: limit + 1,
+        }));
     const head = rows[0];
     requireAuthorizedChannel(head?.history_authorized, messageCapabilityError);
     const pageRows = rows.filter((row): row is HistoryPageRow & MessageRow => row.message_id !== null);
     const page = pageRows.slice(0, limit);
-    if (after === null) page.reverse();
+    if (!forward) page.reverse();
     const threadRows: ThreadSummaryRow[] = page.flatMap((row) => row.thread_channel_id === null ? [] : [{
       root_message_id: row.message_id,
       thread_channel_id: row.thread_channel_id,

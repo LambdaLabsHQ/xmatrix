@@ -3,7 +3,15 @@ import type {
   AgentInstanceServerMessage,
 } from "@xmatrix/protocol/connections/agent-instance";
 import { renderAgentTurnMessage } from "../agent-turn-message";
-import { crossChannelReplyRelay, type ChannelMessage, type SerializedAgent, utf8ByteLength } from "@xmatrix/protocol";
+import {
+  compareMessagePosition,
+  crossChannelReplyRelay,
+  defaultMessagePosition,
+  isValidMessagePosition,
+  type ChannelMessage,
+  type SerializedAgent,
+  utf8ByteLength,
+} from "@xmatrix/protocol";
 import {
   agentChannelMessageDeliveryIntent,
   agentChannelMessageMaySteer,
@@ -50,6 +58,11 @@ export interface AgentChannelHistoryRead {
   afterSequence?: number;
   beforeSequence?: number;
   before?: string;
+  order?: "sequence" | "position";
+  beforePosition?: string;
+  beforeMessageId?: string;
+  afterPosition?: string;
+  afterMessageId?: string;
 }
 
 export interface AgentChannelHistoryPage {
@@ -265,11 +278,22 @@ export class AgentChannelHistory implements AgentChannelHistoryPort {
     const page = await this.dependencies.read({ ...query, limit, channelId, agentId: session.principal.agentId });
     if (page.messages.length > limit) throw new Error("Channel history limit exceeded");
     let prior = -1;
+    let priorPosition: { position: string; messageId: string } | undefined;
     for (const entry of page.messages) {
       if (entry?.channelId !== channelId) throw new Error("Channel history message is outside the channel");
       const current = sequence(entry.sequence, "message.sequence");
-      if (current <= prior) throw new Error("Channel history message ordering is invalid");
-      prior = current;
+      if (query.order === "position") {
+        const position = typeof entry.position === "string" && entry.position.length > 0
+          ? entry.position : defaultMessagePosition(current);
+        const key = { position, messageId: entry.messageId };
+        if (priorPosition && compareMessagePosition(key, priorPosition) <= 0) {
+          throw new Error("Channel history message ordering is invalid");
+        }
+        priorPosition = key;
+      } else {
+        if (current <= prior) throw new Error("Channel history message ordering is invalid");
+        prior = current;
+      }
     }
     if (utf8ByteLength(JSON.stringify(page.messages)) > MAX_HISTORY_WINDOW_BYTES) {
       throw new Error("Channel history window exceeds its byte bound");
@@ -395,9 +419,56 @@ function assertRunChannelBinding(session: Readonly<AgentInstanceRuntimeSession>,
 
 function historyQuery(message: Message<"get_channel_history">): Omit<AgentChannelHistoryRead, "channelId" | "agentId"> {
   const limit = historyLimit(message.limit ?? 50, false);
-  const selected = [message.before !== undefined, message.beforeSequence !== undefined,
-    message.afterSequence !== undefined].filter(Boolean).length;
+  const order = message.order ?? "sequence";
+  if (order !== "sequence" && order !== "position") {
+    throw new Error("order must be sequence or position");
+  }
+  const selected = [
+    message.before !== undefined,
+    message.beforeSequence !== undefined,
+    message.afterSequence !== undefined,
+    message.beforePosition !== undefined,
+    message.afterPosition !== undefined,
+  ].filter(Boolean).length;
   if (selected > 1) throw new Error("Channel history accepts only one cursor bound");
+  if (order === "position") {
+    if (message.before !== undefined || message.beforeSequence !== undefined || message.afterSequence !== undefined) {
+      throw new Error("Position order requires position cursors");
+    }
+    if ((message.beforeMessageId !== undefined && message.beforePosition === undefined) ||
+        (message.afterMessageId !== undefined && message.afterPosition === undefined)) {
+      throw new Error("Position tie-breaker requires matching position cursor");
+    }
+    if (message.beforePosition !== undefined) {
+      if (!isValidMessagePosition(message.beforePosition)) throw new Error("beforePosition is invalid");
+      if (message.beforeMessageId !== undefined && (typeof message.beforeMessageId !== "string" || !message.beforeMessageId.trim())) {
+        throw new Error("beforeMessageId is invalid");
+      }
+      return {
+        limit,
+        order,
+        beforePosition: message.beforePosition,
+        ...(message.beforeMessageId ? { beforeMessageId: message.beforeMessageId.trim() } : {}),
+      };
+    }
+    if (message.afterPosition !== undefined) {
+      if (!isValidMessagePosition(message.afterPosition)) throw new Error("afterPosition is invalid");
+      if (message.afterMessageId !== undefined && (typeof message.afterMessageId !== "string" || !message.afterMessageId.trim())) {
+        throw new Error("afterMessageId is invalid");
+      }
+      return {
+        limit,
+        order,
+        afterPosition: message.afterPosition,
+        ...(message.afterMessageId ? { afterMessageId: message.afterMessageId.trim() } : {}),
+      };
+    }
+    return { limit, order };
+  }
+  if (message.beforePosition !== undefined || message.afterPosition !== undefined ||
+      message.beforeMessageId !== undefined || message.afterMessageId !== undefined) {
+    throw new Error("Position cursors require order=position");
+  }
   if (message.afterSequence !== undefined) {
     return { limit, afterSequence: sequence(message.afterSequence, "afterSequence") };
   }

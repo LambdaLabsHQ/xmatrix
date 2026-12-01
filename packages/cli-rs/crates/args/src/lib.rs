@@ -1645,6 +1645,9 @@ pub enum ChannelCommand {
         /// Show only the N most recent messages instead of paging the full channel
         #[arg(long, alias = "tail", value_parser = clap::value_parser!(u32).range(1..))]
         limit: Option<u32>,
+        /// Sort order: chronological sequence (default) or document position
+        #[arg(long, value_enum)]
+        order: Option<ChannelHistoryOrder>,
     },
     /// Open a simple line-based channel chat with manual refresh
     Chat {
@@ -1654,6 +1657,12 @@ pub enum ChannelCommand {
         #[arg(long, default_value_t = 50)]
         limit: u32,
     },
+}
+
+#[derive(Copy, Clone, Debug, Eq, PartialEq, ValueEnum)]
+pub enum ChannelHistoryOrder {
+    Sequence,
+    Position,
 }
 
 #[derive(Copy, Clone, Debug, Eq, PartialEq, ValueEnum)]

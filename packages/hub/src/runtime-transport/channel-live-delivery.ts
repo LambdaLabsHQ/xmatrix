@@ -1,6 +1,6 @@
 import { plainDeliveryRecord as plainObject } from "./delivery-record";
 import { parseChannelUpdateDelivery } from "./channel-update-delivery";
-import { messagePublicationEvidence, utf8ByteLength, type ChannelAttentionSummary, type ChannelMessageNotification } from "@xmatrix/protocol";
+import { isValidMessagePosition, messagePublicationEvidence, utf8ByteLength, type ChannelAttentionSummary, type ChannelMessageNotification } from "@xmatrix/protocol";
 import type { AgentChannelLiveDeliveryInput } from "./agent-instance-port";
 import type { HumanChannelLiveDeliveryInput } from "./human-port";
 
@@ -25,6 +25,13 @@ function parseChannelLiveDeliveryCore(input: Record<string, unknown>): AgentChan
     channelId,
     messageId,
     sequence,
+    ...(isValidMessagePosition(input.position) ? { position: input.position } : {}),
+    ...(typeof input.parentMessageId === "string" && input.parentMessageId.trim()
+      ? { parentMessageId: input.parentMessageId.trim().slice(0, 300) }
+      : {}),
+    ...(typeof input.afterMessageId === "string" && input.afterMessageId.trim()
+      ? { afterMessageId: input.afterMessageId.trim().slice(0, 300) }
+      : {}),
     // What an Agent's runtime binds its execution to: without it the Hub cannot say the Agent took the message.
     ...messagePublicationEvidence(input),
     body,

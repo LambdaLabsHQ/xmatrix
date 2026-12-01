@@ -341,6 +341,11 @@ export async function channelMessageHistory(
     before?: string;
     beforeSequence?: number;
     afterSequence?: number;
+    order?: "sequence" | "position";
+    beforePosition?: string;
+    beforeMessageId?: string;
+    afterPosition?: string;
+    afterMessageId?: string;
     limit?: number;
     senderKind?: "user" | "agent" | "app";
     principal: AuthorityPrincipal;
