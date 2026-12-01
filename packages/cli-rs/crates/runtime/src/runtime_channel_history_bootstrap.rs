@@ -113,8 +113,6 @@ fn apply_launch_context(channel_id: &str, context: xmatrix_cli_channel::LaunchCo
         xmatrix_cli_core::agent_instance_connection::record_prompt_carried_history(
             channel_id, through,
         );
-        // The first prompt shows this history: the run has read it.
-        xmatrix_cli_core::read_through::record(channel_id, through);
     }
     if let Some(started_for) = context.started_for {
         let _ = STARTED_FOR.set(started_for);
