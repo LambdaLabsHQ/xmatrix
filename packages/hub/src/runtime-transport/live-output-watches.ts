@@ -10,6 +10,7 @@ import {
   type AgentRuntimeWaiting,
   type WorkingPresenceInput,
   type WorkingPresenceRecord,
+  type WorkingPresenceWaitingOn,
 } from "@xmatrix/protocol";
 import {
   LIVE_OUTPUT_APPEND_MAX_CHARS,
@@ -378,19 +379,16 @@ export class ChannelLiveOutput {
   updateAgentWaiting(
     source: { instanceId: string; channelId: string; actorName?: string },
     waiting: AgentRuntimeWaiting,
-    blockId?: string,
+    options?: { blockId?: string; waitingOn?: WorkingPresenceWaitingOn; object?: string },
     now = Date.now(),
-  ): void {
+  ): WorkingPresenceRecord {
     const actor = {
       kind: "agent" as const,
       id: source.instanceId,
       ...(source.actorName ? { name: source.actorName } : {}),
     };
-    const record = workingPresenceFromRuntimeWaiting(actor, waiting, { blockId });
-    this.storeRecord(source.channelId, record, undefined);
-    const watchers = this.watches.watchers(source.channelId, now);
-    if (watchers.length === 0) return;
-    this.broadcastToWatchers(watchers, { type: "working_presence", channelId: source.channelId, record });
+    const record = workingPresenceFromRuntimeWaiting(actor, waiting, options);
+    return this.publishRecord(source.channelId, record, undefined, now);
   }
 
   /** Clears an Agent's active working presence on idle, stop, or disconnect and notifies watchers. */
@@ -444,10 +442,19 @@ export class ChannelLiveOutput {
       ...(active && input.object ? { object: input.object } : {}),
       ...(active && input.verb === "waiting" && input.waitingOn ? { waitingOn: input.waitingOn } : {}),
     };
-    this.storeRecord(source.channelId, record, active ? now + HUMAN_WORKING_PRESENCE_TTL_MS : undefined);
-    const watchers = this.watches.watchers(source.channelId, now);
+    return this.publishRecord(source.channelId, record, active ? now + HUMAN_WORKING_PRESENCE_TTL_MS : undefined, now);
+  }
+
+  private publishRecord(
+    channelId: string,
+    record: WorkingPresenceRecord,
+    expiresAt: number | undefined,
+    now: number,
+  ): WorkingPresenceRecord {
+    this.storeRecord(channelId, record, expiresAt);
+    const watchers = this.watches.watchers(channelId, now);
     if (watchers.length > 0) {
-      this.broadcastToWatchers(watchers, { type: "working_presence", channelId: source.channelId, record });
+      this.broadcastToWatchers(watchers, { type: "working_presence", channelId, record });
     }
     return record;
   }

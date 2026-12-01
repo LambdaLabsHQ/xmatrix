@@ -13,6 +13,10 @@ import { createProductionRelayRuntimeProductPortFactory } from "../src/runtime-t
 import { RUNTIME_COMMITTED_EVENT_URL, runtimeJsonRequest } from "../src/runtime-transport/runtime-principal-delivery.ts";
 import { ChannelLiveOutput, LIVE_WATCHERS_PER_CHANNEL, parseLiveOutputFrame } from "../src/runtime-transport/live-output-watches.ts";
 import {
+  extractWaitingAgentTarget,
+  resolveAgentWaitingPresence,
+} from "../src/runtime-transport/working-presence-waiting.ts";
+import {
   INSTANCE_LIVE_BATCH_FRAMES,
   InstanceLiveOutbox,
   RELAY_RUNTIME_CHANNEL_LIVE_WATCH_PATH,
@@ -52,7 +56,7 @@ function instanceSocket(ownerUserId, instanceId, { capable = true } = {}) {
  * port. channel-1 is in space-1, its Instances belong to `owners`, and only the
  * people in `readers` may read it.
  */
-function runtime({ owners = ["owner-1"], readers = ["viewer-1", "owner-1"] } = {}) {
+function runtime({ owners = ["owner-1"], readers = ["viewer-1", "owner-1"], resolveAgentWaiting } = {}) {
   const cells = new Map();
   const calls = [];
   const reads = [];
@@ -77,11 +81,17 @@ function runtime({ owners = ["owner-1"], readers = ["viewer-1", "owner-1"] } = {
         analytics: { writeDataPoint() {} },
         scheduleBackground: (task) => background.push(task),
         runtimeSelf: { cellName: () => `user-${ownerUserId}`, fetch: () => { throw new Error("unexpected self request"); } },
+        ...(resolveAgentWaiting ? { resolveAgentWaiting } : {}),
       });
       cell.productAdapter = createRelayRuntimeProductAdapter({ getWebSockets: () => sockets, acceptWebSocket() {} }, {
         ...production,
         human: () => authority(HUMAN_AUTHORITY_REQUIRED_CAPABILITIES),
-        agentInstance: () => authority(AGENT_INSTANCE_AUTHORITY_REQUIRED_CAPABILITIES),
+        agentInstance: () => ({
+          ...authority(AGENT_INSTANCE_AUTHORITY_REQUIRED_CAPABILITIES),
+          async execute(_session, message) {
+            return message.type === "presence_update" ? { frames: [] } : { frames: [] };
+          },
+        }),
         machineDaemon: () => authority(MACHINE_DAEMON_AUTHORITY_REQUIRED_CAPABILITIES),
       });
       cells.set(`user-${ownerUserId}`, cell);
@@ -551,4 +561,107 @@ test("working_presence_v1 capability survives human socket hibernation", async (
   };
   assert.equal(woken.deliverInstanceLive("viewer-1", [frame]), 1);
   assert.deepEqual(of(socket, "working_presence"), [frame]);
+});
+
+test("resolveAgentWaitingPresence prioritizes user card > admin card > agent wait > user wait > GitHub CI", () => {
+  assert.deepEqual(
+    resolveAgentWaitingPresence({
+      pendingCards: [{ blockId: "card-1", userId: "user-A", object: "Approve beta deploy" }],
+      pendingWaits: [{ blockId: "wait-1", agentId: "inst-2", object: "@claude:7" }],
+      ciSubscriptions: [{ sourceKind: "workflow_run", sourceRef: "github:run:LambdaLabsHQ/xmatrix#99" }],
+    }, "fallback-msg"),
+    { waitingOn: { kind: "user", id: "user-A" }, blockId: "card-1", object: "Approve beta deploy" },
+  );
+
+  assert.deepEqual(
+    resolveAgentWaitingPresence({
+      pendingCards: [{ object: "github · merge_pr" }],
+    }, "active-msg"),
+    { waitingOn: { kind: "user" }, blockId: "active-msg", object: "github · merge_pr" },
+  );
+
+  assert.deepEqual(
+    resolveAgentWaitingPresence({
+      pendingWaits: [{ blockId: "wait-2", agentId: "inst-claude-7", object: "@claude:7" }],
+      ciSubscriptions: [{ sourceKind: "issue", sourceRef: "github:issue:LambdaLabsHQ/xmatrix#2402" }],
+    }),
+    { waitingOn: { kind: "agent", id: "inst-claude-7" }, blockId: "wait-2", object: "@claude:7" },
+  );
+
+  assert.deepEqual(
+    resolveAgentWaitingPresence({
+      pendingWaits: [{ blockId: "wait-3", userId: "user-B" }],
+    }),
+    { waitingOn: { kind: "user", id: "user-B" }, blockId: "wait-3" },
+  );
+
+  assert.deepEqual(
+    resolveAgentWaitingPresence({
+      ciSubscriptions: [{ sourceKind: "issue", sourceRef: "github:issue:LambdaLabsHQ/xmatrix#2402" }],
+    }, "pr-msg"),
+    { waitingOn: { kind: "ci", id: "LambdaLabsHQ/xmatrix#2402" }, blockId: "pr-msg", object: "PR #2402" },
+  );
+
+  assert.equal(resolveAgentWaitingPresence({}), undefined);
+  assert.deepEqual(
+    extractWaitingAgentTarget({ targets: [{ instanceId: "inst-9", agentName: "claude", channelInstanceId: "7" }] }),
+    { id: "inst-9", label: "@claude:7" },
+  );
+});
+
+test("waiting Agent with pending card to user A sends waitingOn { kind: user, id: A } in BOTH incremental and late-joiner snapshot", async () => {
+  const hub = runtime({
+    owners: ["owner-1"],
+    readers: ["user-A", "user-B", "owner-1"],
+    resolveAgentWaiting: async ({ activeMessageId }) => resolveAgentWaitingPresence({
+      pendingCards: [{ blockId: "card-msg-42", userId: "user-A", object: "Confirm production release" }],
+    }, activeMessageId),
+  });
+  const reporting = instanceSocket("owner-1", "instance-1");
+  const owner = hub.cell("owner-1", [reporting]);
+
+  // Live watcher user-A is already watching BEFORE the Agent enters waiting state.
+  const screenA = personSocket("user-A", { workingPresence: true });
+  const cellA = hub.cell("user-A", [screenA]);
+  await cellA.watch(screenA);
+  await hub.settled();
+
+  // Agent enters waiting state via presence_update.
+  await owner.send(reporting, "presence_update", {
+    status: "busy",
+    runtimeState: {
+      status: "running",
+      activeMessageId: "trigger-msg-1",
+      waiting: { kind: "tool", label: "awaiting confirmation", sinceMillis: 55_000 },
+    },
+  });
+  await new Promise((resolve) => setTimeout(resolve, 25));
+  await hub.settled();
+
+  const expectedRecord = {
+    actor: { kind: "agent", id: "instance-1", name: "Agent:1" },
+    blockId: "card-msg-42",
+    verb: "waiting",
+    object: "Confirm production release",
+    waitingOn: { kind: "user", id: "user-A" },
+    since: 55_000,
+  };
+
+  assert.deepEqual(
+    of(screenA, "working_presence"),
+    [{ type: "working_presence", channelId: "channel-1", record: expectedRecord }],
+    "live watcher receives incremental working_presence with structured waitingOn { kind: user, id: user-A }",
+  );
+
+  // Late-joining watcher user-B opens the Channel AFTER the Agent is already waiting.
+  const screenB = personSocket("user-B", { workingPresence: true });
+  const cellB = hub.cell("user-B", [screenB]);
+  await cellB.watch(screenB);
+  await hub.settled();
+
+  assert.deepEqual(
+    of(screenB, "working_presence"),
+    [{ type: "working_presence", channelId: "channel-1", record: expectedRecord }],
+    "late-joining watcher receives snapshot working_presence with structured waitingOn { kind: user, id: user-A }",
+  );
 });
