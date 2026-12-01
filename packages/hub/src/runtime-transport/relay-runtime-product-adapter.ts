@@ -37,6 +37,7 @@ export const RELAY_RUNTIME_HUMAN_CONNECT_PATH = "/internal/product-connect/human
 export const RELAY_RUNTIME_AGENT_INSTANCE_CONNECT_PATH = "/internal/product-connect/agent-instance";
 export const RELAY_RUNTIME_MACHINE_DAEMON_CONNECT_PATH = "/internal/product-connect/machine-daemon";
 export const RELAY_RUNTIME_MACHINE_DAEMON_CLAIM_PATH = "/internal/product-control/machine-daemon-claim";
+export const RELAY_RUNTIME_MACHINE_DAEMON_ISSUE_BATCH_PATH = "/internal/product-control/machine-daemon-issue-batch";
 export const RELAY_RUNTIME_MACHINE_DAEMON_WAIT_PATH = "/internal/product-control/machine-daemon-wait";
 /** An Agent's request to read a page through its owner's browser waits here for the answer (browser-read.ts). */
 export const RELAY_RUNTIME_BROWSER_READ_WAIT_PATH = "/internal/product-control/browser-read-wait";
@@ -403,6 +404,10 @@ export class RelayRuntimeProductCallbackAdapter {
 
   claimPendingMachineDaemonCommands(identity: MachineDaemonRouteIdentity) {
     return this.machineDaemon.claimPending(identity);
+  }
+
+  issueBatchMachineDaemonCommands(identity: MachineDaemonRouteIdentity, command: Record<string, unknown>) {
+    return this.machineDaemon.issueBatch(identity, command);
   }
 
   noticeCliRelease(notice: MachineDaemonCliReleaseNotice): Promise<number> {

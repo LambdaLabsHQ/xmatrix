@@ -13,6 +13,7 @@ import {
 } from "./postgres-authority-http";
 import { relayRuntimeCellsForOwners } from "./relay-authority-locator";
 import {
+  issueBatchThroughMachineDaemonRuntime,
   machineDaemonWakeFanOut,
   wakeCommittedPostgresMachineDaemonIssue,
   type MachineDaemonWakeResult,
@@ -158,31 +159,12 @@ async function wakeUnansweredRunChannels(env: MachineCommandEnv, channelIds: unk
         error: error instanceof Error ? error.message : String(error) }))));
 }
 
-export async function machineDaemonCommand(
-  env: MachineCommandEnv,
+async function projectFailedDeliver(
+  repository: PostgresMachineControlRepository,
   input: Record<string, unknown>,
-  dependencies: { database?: AuthorityDatabase; wake?: MachineIssueWake } = {},
+  daemonId: string,
+  value: Record<string, unknown>,
 ): Promise<Record<string, unknown>> {
-  const repository = machineRepository(env, dependencies.database);
-  const ownerUserId = commandText(input.ownerUserId, "ownerUserId", 200);
-  const machineId = commandText(input.machineId, "machineId", 160);
-  const observation = input.hostname ?? input.hostId;
-  const hostId = observation === undefined || observation === "" ? "" : commandText(observation, "hostname", 160);
-  const current = !hostId && !input.daemonId
-    ? await repository.getDaemon({ requestId: crypto.randomUUID(), ownerUserId, machineId, hostId: "" }) : null;
-  const daemonId = typeof input.daemonId === "string" && input.daemonId.trim()
-    ? input.daemonId.trim() : current?.daemon?.id ?? stableMachineDaemonId(ownerUserId, machineId, hostId);
-  let value = await repository.command({ ...input, requireMachineName: env.MACHINE_NAME_REQUIRED === "true",
-    daemonId });
-  if (input.action === "claim") await wakeUnansweredRunChannels(env, value.unansweredRunChannelIds);
-  if (input.action !== "issue" && input.action !== "issue_batch") return value;
-  const wake = dependencies.wake ?? runtimeIssueWake(env);
-  const woken = wake ? await wake(input, value) : undefined;
-  if (!woken) return value;
-  value = { ...value, delivered: woken.delivered, owners: woken.owners, deliverable: woken.deliverable };
-  // A Runtime that did not answer is not a dead daemon. A daemon that
-  // reconnected while this wake was in flight is fenced by connectionEpoch.
-  if (woken.unavailable || machineDaemonReachable(woken)) return value;
   try {
     const observedEpoch = value.connectionEpoch;
     const failed = await repository.command({
@@ -205,4 +187,63 @@ export async function machineDaemonCommand(
     });
   }
   return value;
+}
+
+export async function machineDaemonCommand(
+  env: MachineCommandEnv,
+  input: Record<string, unknown>,
+  dependencies: { database?: AuthorityDatabase; wake?: MachineIssueWake } = {},
+): Promise<Record<string, unknown>> {
+  const repository = machineRepository(env, dependencies.database);
+  const ownerUserId = commandText(input.ownerUserId, "ownerUserId", 200);
+  const machineId = commandText(input.machineId, "machineId", 160);
+  const observation = input.hostname ?? input.hostId;
+  const hostId = observation === undefined || observation === "" ? "" : commandText(observation, "hostname", 160);
+  if (input.action === "issue_batch" && input.skipWake !== true &&
+      !dependencies.database && !dependencies.wake && env.RELAY_RUNTIME) {
+    const cells = relayRuntimeCellsForOwners({
+      RELAY_RUNTIME: env.RELAY_RUNTIME,
+      XMATRIX_RUNTIME_LOCATION_HINT: env.XMATRIX_RUNTIME_LOCATION_HINT,
+    }, [ownerUserId]);
+    if (cells.length === 1) {
+      const direct = await issueBatchThroughMachineDaemonRuntime(
+        cells[0]!,
+        { ownerUserId, machineId, hostId },
+        input,
+      );
+      if (direct) {
+        const value: Record<string, unknown> = {
+          ...direct.value,
+          delivered: direct.wake.delivered,
+          owners: direct.wake.owners,
+          deliverable: direct.wake.deliverable,
+        };
+        if (direct.wake.unavailable || machineDaemonReachable(direct.wake)) return value;
+        const daemonRecord = direct.value.daemon && typeof direct.value.daemon === "object" &&
+            !Array.isArray(direct.value.daemon)
+          ? direct.value.daemon as Record<string, unknown>
+          : undefined;
+        const directDaemonId = typeof daemonRecord?.id === "string" && daemonRecord.id.trim()
+          ? daemonRecord.id.trim()
+          : stableMachineDaemonId(ownerUserId, machineId, hostId);
+        return projectFailedDeliver(repository, input, directDaemonId, value);
+      }
+    }
+  }
+  const current = !hostId && !input.daemonId
+    ? await repository.getDaemon({ requestId: crypto.randomUUID(), ownerUserId, machineId, hostId: "" }) : null;
+  const daemonId = typeof input.daemonId === "string" && input.daemonId.trim()
+    ? input.daemonId.trim() : current?.daemon?.id ?? stableMachineDaemonId(ownerUserId, machineId, hostId);
+  let value = await repository.command({ ...input, requireMachineName: env.MACHINE_NAME_REQUIRED === "true",
+    daemonId });
+  if (input.action === "claim") await wakeUnansweredRunChannels(env, value.unansweredRunChannelIds);
+  if (input.action !== "issue" && input.action !== "issue_batch") return value;
+  const wake = dependencies.wake ?? runtimeIssueWake(env);
+  const woken = wake ? await wake(input, value) : undefined;
+  if (!woken) return value;
+  value = { ...value, delivered: woken.delivered, owners: woken.owners, deliverable: woken.deliverable };
+  // A Runtime that did not answer is not a dead daemon. A daemon that
+  // reconnected while this wake was in flight is fenced by connectionEpoch.
+  if (woken.unavailable || machineDaemonReachable(woken)) return value;
+  return projectFailedDeliver(repository, input, daemonId, value);
 }
