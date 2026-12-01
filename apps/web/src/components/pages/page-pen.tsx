@@ -1,9 +1,29 @@
 "use client";
 
 import type { CSSProperties } from "react";
+import type { WorkingPresenceRecord } from "@xmatrix/protocol";
 import { Face } from "@/components/dashboard/face";
+import { formatWorkingCursorAction } from "@/components/dashboard/working-cursor-state";
 import { cn } from "@/lib/utils";
 import type { PresentPerson } from "./page-chrome";
+
+/** Adapts a Page `PresentPerson` to the unified `WorkingPresenceRecord` shared with Channels. */
+function presentPersonToWorkingPresence(person: PresentPerson, now = Date.now()): WorkingPresenceRecord {
+  const verb = person.idle
+    ? "idle"
+    : person.thinking
+      ? "thinking"
+      : person.editing
+        ? "editing"
+        : "reading";
+  return {
+    actor: { kind: person.agent ? "agent" : "user", id: person.key, name: person.name },
+    blockId: person.blockId,
+    verb,
+    ...(person.doing && person.doing !== "writing" ? { object: person.doing } : {}),
+    since: now,
+  };
+}
 
 /** An Agent's name as its face says it: "claude:2" is Claude. */
 function penName(name: string): string {
@@ -25,15 +45,20 @@ function penStatus(person: PresentPerson): string {
  * short tag under it while it thinks or went quiet. While it writes, its dots run, as a chat shows typing.
  */
 export function PenContent({ person, named, from = true }: { person: PresentPerson; named: boolean; from?: boolean }) {
+  const unifiedAction = person.doing && person.doing !== "writing"
+    ? person.doing
+    : person.editing && !person.idle
+      ? formatWorkingCursorAction(presentPersonToWorkingPresence(person))
+      : undefined;
   return (
     <>
       <Face of={person.face} size="sm" shape="circle" className="page-pen-face pointer-events-none rounded-full" />
       {named && (
         <span className="page-pen-label" aria-hidden="true">
           {penName(person.name)}
-          {person.doing && person.doing !== "writing" && (
+          {unifiedAction && (
             <span className={cn("page-pen-doing", person.thinking && "is-thinking",
-              person.stalled && "is-stalled")}> {person.doing}</span>
+              person.stalled && "is-stalled")}> {unifiedAction}</span>
           )}
           {from && person.from && <span className="page-pen-doing"> · {person.from}</span>}
         </span>
