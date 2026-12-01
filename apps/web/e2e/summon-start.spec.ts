@@ -20,7 +20,7 @@ test("a summon its send did not launch settles into prose and the author can sta
   await install(page, "Done: the flaky test is fixed; @claude reviewed the first draft.", {
     rejections: [{ invocationId: "registration-launch:message-intent:0", channelId: E2E_CHANNEL.id, sourceMessageId: messageId,
       sourceMention: "@claude", targetRef: "claude", code: "launch_not_requested",
-      message: "This message mentions the Agent without asking one to start. An Agent starts one with xmatrix send --launch. No launch was allocated.",
+      message: "This message mentions the Agent without asking one to start. An Agent starts one with `⟦say launch⟧`. No launch was allocated.",
       rejectedAt: E2E_NOW, evidenceExpiresAt: "2099-01-01T00:00:00Z" }],
   });
   await fixtureJson(page, "intent-launch-anyway", `**/api/xmatrix/channels/channel-general/messages/${messageId}/launch-anyway`,
@@ -34,7 +34,7 @@ test("a summon its send did not launch settles into prose and the author can sta
   const card = page.getByRole("dialog");
   await expect(card).toContainText("Mentioned");
   await expect(card).toContainText("without asking it to start");
-  await expect(card).toContainText("xmatrix send --launch");
+  await expect(card).toContainText("⟦say launch⟧");
   await page.screenshot({ path: "test-results/summon-mention-only.png", clip: { x: 0, y: 0, width: 1280, height: 900 } });
   await card.getByRole("button", { name: "Start", exact: true }).click();
   await expect(card.getByRole("button", { name: "Start requested" })).toBeDisabled();

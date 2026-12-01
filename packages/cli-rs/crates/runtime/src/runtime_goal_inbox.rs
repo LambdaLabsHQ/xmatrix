@@ -25,7 +25,6 @@ use std::path::{Path, PathBuf};
 use std::sync::OnceLock;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
-use colored::Colorize;
 use serde::{Deserialize, Serialize};
 use tokio::sync::mpsc;
 use xmatrix_cli_args::GoalCliCommand;
@@ -354,39 +353,32 @@ fn require_goal_inbox() -> Result<PathBuf> {
 /// inside the very turn that runs this command, and only drains the inbox once
 /// that turn ends. Say so in the output so the caller does not read the
 /// immediate return as "the goal is already active".
+pub(crate) fn enqueue_marked_goal_set(condition: &str) -> std::result::Result<String, String> {
+    let condition = condition.trim();
+    if condition.is_empty() {
+        return Err("a goal needs a completion condition".into());
+    }
+    if condition.chars().count() > GOAL_CONDITION_MAX_CHARS {
+        return Err(format!(
+            "goal condition is limited to {GOAL_CONDITION_MAX_CHARS} characters (got {})",
+            condition.chars().count()
+        ));
+    }
+    let path = require_goal_inbox().map_err(|err| err.to_string())?;
+    append_goal_command(&path, &GoalInboxRecord::set(condition, unix_millis_now()))
+        .map_err(|err| err.to_string())?;
+    Ok(format!("queued goal: {condition}"))
+}
+
+pub(crate) fn enqueue_marked_goal_clear() -> std::result::Result<String, String> {
+    let path = require_goal_inbox().map_err(|err| err.to_string())?;
+    append_goal_command(&path, &GoalInboxRecord::clear(unix_millis_now()))
+        .map_err(|err| err.to_string())?;
+    Ok("queued goal clear".into())
+}
+
 pub(crate) fn cmd_goal(command: GoalCliCommand) -> Result<()> {
     match command {
-        GoalCliCommand::Set { condition } => {
-            let condition = condition.join(" ").trim().to_string();
-            if condition.is_empty() {
-                return Err(CliError::Launch(
-                    "A goal needs a completion condition, e.g. \
-                     `xmatrix goal set \"every call site compiles and npm test exits 0\"`."
-                        .to_string(),
-                ));
-            }
-            if condition.chars().count() > GOAL_CONDITION_MAX_CHARS {
-                return Err(CliError::Launch(format!(
-                    "Goal condition is limited to {GOAL_CONDITION_MAX_CHARS} characters (got {}).",
-                    condition.chars().count()
-                )));
-            }
-            let path = require_goal_inbox()?;
-            append_goal_command(&path, &GoalInboxRecord::set(&condition, unix_millis_now()))?;
-            println!("{} Goal queued: {condition}", "✓".green().bold());
-            println!(
-                "  It becomes this run's active goal at the end of the current turn, and the \
-                 runtime then keeps working until the condition holds."
-            );
-            Ok(())
-        }
-        GoalCliCommand::Clear => {
-            let path = require_goal_inbox()?;
-            append_goal_command(&path, &GoalInboxRecord::clear(unix_millis_now()))?;
-            println!("{} Goal clear queued", "✓".green().bold());
-            println!("  It takes effect at the end of the current turn.");
-            Ok(())
-        }
         GoalCliCommand::Status { json } => {
             let path = require_goal_inbox()?;
             let state = read_goal_state(&goal_state_path(&path)).unwrap_or_default();
