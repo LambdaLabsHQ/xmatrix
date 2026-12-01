@@ -23,7 +23,8 @@ const waiting = { ...E2E_CHANNEL, id: "channel-waiting", name: "design", message
   attention: { channelId: "channel-waiting", unreadAttentionCount: 1, lastMessageId: "waiting-mention", lastMessageSequence: 3,
     primaryTriggerKind: "mention", triggerKinds: ["mention"], updatedAt: E2E_CHANNEL.updatedAt,
     lastMessage: { messageId: "waiting-mention", from: { kind: "agent", label: "claude:3" },
-      bodyPreview: "Which headline ships?", sentAt: ago(30) } } };
+      // Earlier today, whatever the hour: the row reads it as a time, not "Yesterday".
+      bodyPreview: "Which headline ships?", sentAt: ago(Math.min(30, (Date.now() - new Date().setHours(0, 0, 0, 0)) / 60_000)) } } };
 
 const OVERVIEW = {
   seenAt: ago(600),
