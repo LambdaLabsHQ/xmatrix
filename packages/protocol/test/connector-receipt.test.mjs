@@ -132,3 +132,18 @@ test("receipts stored with the earlier retention wordings still parse without th
   }
   assert.match(appResultRetentionNotice("gmail"), /^The original result is deleted after 29 days, and at once when the connection is disconnected\. Whether records you keep from it comply with the provider's terms is your responsibility\.$/u);
 });
+
+test("a result that is itself a list stays one statement, as written now and as stored before", () => {
+  const issues = "Sentry issues in nomadcafe matching `is:unresolved`:\n" +
+    "- NOMADCAFE-K: Slow Pages Function response · warning · unresolved · 1179 events\n" +
+    "- NOMADCAFE-12: TypeError: Cannot read properties of undefined (reading 'indexOf') · error · 7 events";
+  const expected = [
+    { subject: "List issues", status: "completed", detail: issues, private: false },
+    { subject: "Sentry search_issues", status: "failed", detail: "Sentry answered 403", private: false },
+  ];
+  const statements = [`Sentry list_issues: completed; ${issues}`, "Sentry search_issues: failed; Sentry answered 403"];
+  assert.deepEqual(parseConnectorReceipt(connectorReceiptBody(statements)), expected);
+  // Before continuation lines were indented, the list's items stood flush with the statements.
+  const stored = `App connector command status:\n${statements.map((line) => `- ${line}`).join("\n")}`;
+  assert.deepEqual(parseConnectorReceipt(stored), expected);
+});
