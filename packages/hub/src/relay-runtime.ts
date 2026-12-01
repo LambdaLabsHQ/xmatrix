@@ -45,7 +45,6 @@ import {
 } from "./runtime-transport/runtime-cell-locator";
 import type { RuntimeSocketAdmission } from "./runtime-transport/runtime-socket-admission";
 import { runAsRuntimeCell, type RuntimeLiveDeliverySelf } from "./runtime-transport/runtime-principal-delivery";
-import { legacyClientCompatibilityAdmissionEnabled } from "./client-compatibility-gate";
 import { RELAY_RUNTIME_HUMAN_PRESENCE_PATH } from "./runtime-transport/human-presence-fanout";
 import { RELAY_RUNTIME_AGENT_CONTROL_SWITCH_PATH, RELAY_RUNTIME_AGENT_SWITCH_CONTINUATION_PATH } from "./product-agent-model-effort";
 import { RELAY_RUNTIME_AGENT_PRESENCE_PATH } from "./runtime-transport/agent-presence-snapshot";
@@ -226,7 +225,6 @@ export class RelayRuntimeLive extends DurableObject<Env> {
       );
       this.productAdapter = productFactory
         ? createRelayRuntimeProductAdapter(ctx, productFactory, {
-            allowLegacyProtocol: legacyClientCompatibilityAdmissionEnabled(env),
             admit: (ownerUserId) => this.admit(ownerUserId),
           })
         : undefined;

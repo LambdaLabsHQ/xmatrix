@@ -1,4 +1,3 @@
-import { daemonClientCompatibility as machineDaemonCompatibility } from "../legacy-client-compatibility";
 import {
   type MachineDaemonActivationReceipt,
   type MachineDaemonCliReleaseNotice,
@@ -23,7 +22,14 @@ import {
 } from "../connections/machine-daemon/controller";
 import { RuntimeClientOperationError, supersededMachineDaemonConnection } from "./runtime-operation-failure";
 import { isWebSocketOpen, RuntimeSocketState } from "./ordered-socket-dispatch";
-import { admissionGate, closedIfRefused, refuseConnect, RuntimeSocketRefused, type RuntimeSocketAdmit } from "./runtime-socket-admission";
+import {
+  admissionGate,
+  closedIfRefused,
+  daemonClientCompatibility as machineDaemonCompatibility,
+  refuseConnect,
+  RuntimeSocketRefused,
+  type RuntimeSocketAdmit,
+} from "./runtime-socket-admission";
 import {
   MACHINE_DAEMON_CATALOG_HEAL_INTERVAL_MS,
   parseMachineDaemonHibernationAttachment,
@@ -253,7 +259,6 @@ export class MachineDaemonRuntimeTransport {
 
   constructor(
     backend: MachineDaemonSocketBackend,
-    private readonly allowLegacyProtocol = false,
     private readonly onConfirmedInstanceStop?: (instanceId: string) => void,
     /**
      * A route may have changed between reachable and unreachable. Presence
@@ -288,27 +293,7 @@ export class MachineDaemonRuntimeTransport {
         type: "pong", requestId, ts: new Date().toISOString(),
       }),
       refreshAuth: (ws, message) => this.sockets.ordered.schedule(this.refresh(ws, message)),
-      unregister: (ws, requestId) => this.sockets.ordered.schedule(this.dispatch(ws, { type: "unregister", requestId })),
-      reportSpawnAuthRequired: (ws, message) => this.sockets.ordered.schedule(this.dispatch(ws, message)),
-      reportSpawnResult: (ws, message) => this.sockets.ordered.schedule(this.dispatch(ws, message)),
-      reportRunExited: (ws, message) => this.sockets.ordered.schedule(this.dispatch(ws, message)),
-      reportRunSnapshot: (ws, message) => this.sockets.ordered.schedule(this.dispatch(ws, message)),
-      reportStopResult: (ws, message) => this.sockets.ordered.schedule(this.dispatch(ws, message)),
-      reportRequestResolution: (ws, message) => this.sockets.ordered.schedule(this.dispatch(ws, message)),
-      reportRequestNotice: (ws, message) => this.sockets.ordered.schedule(this.dispatch(ws, message)),
-      reportReplyRecovery: (ws, message) => this.sockets.ordered.schedule(this.dispatch(ws, message)),
-      reportQuotaProbe: (ws, message) => this.sockets.ordered.schedule(this.dispatch(ws, message)),
-      reportHarnessAction: (ws, message) => this.sockets.ordered.schedule(this.dispatch(ws, message)),
-      reportWorktreeAction: (ws, message) => this.sockets.ordered.schedule(this.dispatch(ws, message)),
-      reportTextTask: (ws, message) => this.sockets.ordered.schedule(this.dispatch(ws, message)),
-      reportSleep: (ws, message) => this.sockets.ordered.schedule(this.dispatch(ws, message)),
-      reportLogExcerpt: (ws, message) => this.sockets.ordered.schedule(this.dispatch(ws, message)),
-      reportWorktreeCleanup: (ws, message) => this.sockets.ordered.schedule(this.dispatch(ws, message)),
-      renewCommandLease: (ws, message) => this.sockets.ordered.schedule(this.dispatch(ws, message)),
-      admitCommand: (ws, message) => this.sockets.ordered.schedule(this.dispatch(ws, message)),
-      beginActivation: (ws, message) => this.sockets.ordered.schedule(this.dispatch(ws, message)),
-      prepareActivation: (ws, message) => this.sockets.ordered.schedule(this.dispatch(ws, message)),
-      advanceActivation: (ws, message) => this.sockets.ordered.schedule(this.dispatch(ws, message)),
+      dispatch: (ws, message) => this.sockets.ordered.schedule(this.dispatch(ws, message)),
     };
     this.controller = new MachineDaemonConnectionController(port);
   }
@@ -468,7 +453,6 @@ export class MachineDaemonRuntimeTransport {
     if (!machineDaemonCompatibility(
       attachment.session.clientVersion,
       attachment.session.clientProtocolVersion,
-      this.allowLegacyProtocol,
     ).compatible) {
       ws.close(CLIENT_UPGRADE_REQUIRED_CLOSE_CODE, "Client upgrade required");
       return true;
@@ -716,7 +700,6 @@ export class MachineDaemonRuntimeTransport {
     const compatibility = machineDaemonCompatibility(
       message.clientVersion,
       message.protocolVersion,
-      this.allowLegacyProtocol,
     );
     if (!compatibility.compatible) {
       const upgradeMessage = compatibility.error ?? "Client upgrade required";

@@ -474,7 +474,7 @@ test("a Machine Daemon of another account is refused in this cell", async () => 
     async refresh() { return principal; },
     async execute() {},
     async disconnected() {},
-  }, false, undefined, undefined, (ownerUserId) => ownerUserId === "owner" ? "admitted" : "foreign_cell");
+  }, undefined, undefined, (ownerUserId) => ownerUserId === "owner" ? "admitted" : "foreign_cell");
   const socket = new FakeSocket();
   transport.accept(socket);
   await transport.handleFrame(socket, machineDaemonConnectFrame(principal));
@@ -489,7 +489,7 @@ test("an Agent Instance of another owner is refused before it binds", async () =
     async authenticate() {
       return { principal: session.principal, run: session.run, connected: { type: "agent_instance_connected" } };
     },
-  }, undefined, undefined, undefined, false, (ownerUserId) => ownerUserId === "owner" ? "admitted" : "foreign_cell");
+  }, undefined, undefined, undefined, (ownerUserId) => ownerUserId === "owner" ? "admitted" : "foreign_cell");
   const socket = new FakeSocket();
   transport.accept(socket);
   await transport.handleFrame(socket, JSON.stringify({ type: "agent_instance_connect", requestId: "connect", token: "token",
@@ -527,7 +527,7 @@ test("an Agent Instance back from hibernation in a cell not its owner's is close
   const bound = [];
   const transport = new AgentInstanceRuntimeTransport({ capabilities: new Set(AGENT_INSTANCE_AUTHORITY_REQUIRED_CAPABILITIES),
     connected(session) { bound.push(session.run.instanceId); } },
-  undefined, undefined, undefined, false, ownerOnly);
+  undefined, undefined, undefined, ownerOnly);
   const foreign = new FakeSocket();
   const own = new FakeSocket();
   assert.equal(transport.rehydrate(foreign, agentInstanceAttachment({ principal: { ownerUserId: "stranger" },
@@ -542,7 +542,7 @@ test("an Agent Instance back from hibernation in a cell not its owner's is close
 test("a Machine Daemon back from hibernation in a cell not its owner's takes no route", () => {
   const transport = new MachineDaemonRuntimeTransport({ capabilities: new Set(MACHINE_DAEMON_AUTHORITY_REQUIRED_CAPABILITIES),
     async authenticate() { throw new Error("not used"); }, async refresh() { throw new Error("not used"); },
-    async execute() {}, async disconnected() {} }, false, undefined, undefined, ownerOnly);
+    async execute() {}, async disconnected() {} }, undefined, undefined, ownerOnly);
   const socket = new FakeSocket();
   assert.equal(transport.rehydrate(socket, { version: 1, domain: "machine_daemon", expiresAt: new Date(Date.now() + 60_000).toISOString(),
     session: { principal: { ownerUserId: "stranger", ownerEmail: "stranger@example.test", machineId: "machine-1", hostId: "host-1" },
@@ -707,7 +707,7 @@ test("a daemon connect refused for another owner's cell advances no epoch and wa
     machineConnected: async (route) => { woken.push(route.machineId); },
   });
   const connect = async (admission) => {
-    const transport = new MachineDaemonRuntimeTransport(port, false, undefined, undefined, () => admission);
+    const transport = new MachineDaemonRuntimeTransport(port, undefined, undefined, () => admission);
     const socket = new FakeSocket();
     transport.accept(socket);
     await transport.handleFrame(socket, machineDaemonConnectFrame(principal));

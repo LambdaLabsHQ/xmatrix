@@ -171,7 +171,7 @@ test("a reconnected daemon makes its route reachable again, and says so", async 
         },
       };
     },
-  }, false, undefined, (identity) => edges.push(transport.isRouteReachable(identity)));
+  }, undefined, (identity) => edges.push(transport.isRouteReachable(identity)));
 
   assert.equal(transport.isRouteReachable(route), false);
 
@@ -235,7 +235,7 @@ test("a failed command send evicts the route and publishes offline without a tim
       return 1;
     },
     async disconnected(_session, details) { disconnects.push(details.code); },
-  }, false, undefined, (identity) => edges.push(transport.isRouteReachable(identity)));
+  }, undefined, (identity) => edges.push(transport.isRouteReachable(identity)));
   const socket = new AttachedSocket();
   transport.rehydrate(socket, daemonAttachment());
   socket.send = () => { throw new Error("transport send failed"); };
