@@ -372,7 +372,7 @@ test("an answered reader failure does not replay Agent Launch history", async ()
  */
 function lifecycleDatabase(run, rows = {}) {
   return database((query) => placedChannel(query, { dedicated: true })
-    ?? (query.name === "machine_lifecycle_channel_v2" ? [{ channel_id: "channel-1", space_id: "space-1" }]
+    ?? (query.name === "machine_lifecycle_channel_v3" ? [{ channel_id: "channel-1", space_id: "space-1" }]
       : query.name === "machine_lifecycle_run_lock_v2" && run
         ? [{ run_id: "run-1", owner_user_id: "user-1", channel_id: "channel-1", ...run }]
         : rows[query.name] ?? []));
@@ -400,9 +400,9 @@ test("a pre-spawn failure still owes a notice when launch update already failed 
   assert.deepEqual(value.changedRunIds, [], "an already failed Run requires no new status transition");
   assert.equal(value.startupFailureNoticeContext?.runId, "run-1");
   assert.equal(value.startupFailureNoticeContext?.harness, "codex", "the notice carries its Agent's face");
-  const replay = db.calls.find(q => q.name === "machine_lifecycle_replay_write_v1");
-  assert.ok(JSON.stringify(replay.values).includes("startupFailureNoticeContext"), "notice delivery survives report replay");
-  assert.equal(Date.parse(replay.values[7]) - Date.parse(replay.values[6]), 30 * 24 * 60 * 60 * 1_000,
+  const commitWrite = db.calls.find(q => q.name === "machine_lifecycle_commit_write_v1");
+  assert.ok(JSON.stringify(commitWrite.values).includes("startupFailureNoticeContext"), "notice delivery survives report replay");
+  assert.equal(Date.parse(commitWrite.values[8]) - Date.parse(commitWrite.values[5]), 30 * 24 * 60 * 60 * 1_000,
     "a terminal lifecycle event keeps its month-long replay");
 });
 
@@ -514,10 +514,10 @@ test("authenticated Machine lifecycle advances the PostgreSQL Run and control le
     machineReport("command-3", "machine_spawn_result", spawnedPayload));
 
   assert.deepEqual(value.changedRunIds, ["run-1"]);
-  assert.doesNotMatch(db.calls.find((call) => call.name === "machine_lifecycle_channel_v2").text,
+  assert.doesNotMatch(db.calls.find((call) => call.name === "machine_lifecycle_channel_v3").text,
     /archived_at/u, "archiving must not strand authenticated terminal Machine evidence");
-  for (const name of ["machine_lifecycle_run_update_v1", "machine_lifecycle_outbox_v1",
-    "machine_lifecycle_replay_write_v1", "entity_space_route_publish_v1"]) {
+  for (const name of ["machine_lifecycle_run_update_v1", "machine_lifecycle_commit_write_v1",
+    "entity_space_route_publish_v1"]) {
     assert.equal(db.calls.some((call) => call.name === name), true, name);
   }
   assert.deepEqual(db.calls.find((call) =>
@@ -675,9 +675,10 @@ test("a registered Run's exit report records its message execution under its Ins
     state: "completed", startedAtMillis: now - 1000, updatedAtMillis: now, finishedAtMillis: now } };
   await new PostgresMachineLifecycleRepository(db).apply(machineReport("exit-1", "machine_run_exited",
     { runId: "run-1", executionKey: "execution-1", taskExecution }));
-  const upsert = db.calls.find(q => q.name === "runtime_message_execution_upsert_v3");
+  const upsert = db.calls.find(q => q.name === "runtime_message_execution_upsert_v4");
   assert.ok(upsert, "the execution is recorded");
-  assert.deepEqual(upsert.values.slice(4, 6), ["instance-1", "Codex"]);
+  const [entry] = JSON.parse(upsert.values[0]);
+  assert.deepEqual([entry.instance_id, entry.agent_name], ["instance-1", "Codex"]);
 });
 
 for (const ok of [true, false]) test(`an applied ${ok ? "successful" : "recoverable failed"} spawn result marks its Run with the exact spawn command`, async () => {
@@ -772,28 +773,131 @@ for (const snapshotComplete of [false, true]) {
         metadata_json: { machineId: "machine-1", hostId: "host-1", executionKey: `execution-${index + 1}` } })),
       machine_lifecycle_head_advance_v1: [{ commit_sequence: 15 }],
     });
-    // Each retired Run's exit reports that Run.
-    const exit = db.transaction;
-    db.transaction = (context, callback) => exit(context, (tx) => callback({ async query(query) {
-      const rows = await tx.query(query);
-      return query.name === "machine_lifecycle_snapshot_run_exit_v1" ? [{ run_id: query.values[1] }] : rows;
-    } }));
     const value = await new PostgresMachineLifecycleRepository(db).apply(machineReport(
       `snapshot-${snapshotComplete}`, "machine_run_snapshot", { type: "machine_run_snapshot", snapshotComplete,
         registryConnectionEpoch: 4, registrySequence: 9, capturedAt: new Date().toISOString(),
         runs: [{ runId: "run-1", executionKey: "execution-1", statusPhase: "turn_running" }] },
       { connectionEpoch: 4 }));
-    const exits = db.calls.filter(q => q.name === "machine_lifecycle_snapshot_run_exit_v1");
-    assert.deepEqual(exits.map(q => q.values[1]), snapshotComplete ? ["run-2"] : []);
+    const apply = db.calls.find(q => q.name === "machine_lifecycle_snapshot_apply_v1");
+    assert.ok(apply);
+    const progressUpdates = JSON.parse(apply.values[2]);
+    const exitingRuns = JSON.parse(apply.values[3]);
+    assert.deepEqual(exitingRuns.map(entry => entry.run_id), snapshotComplete ? ["run-2"] : []);
     assert.deepEqual(value.changedRunIds, snapshotComplete ? ["run-2"] : []);
     assert.equal(db.calls.some(q => q.name === "machine_lifecycle_snapshot_head_v2"), snapshotComplete);
-    const progress = db.calls.filter(q => q.name === "machine_lifecycle_invocation_progress_v1");
-    assert.deepEqual(progress.map(q => q.values[2]), ["run-1"]);
-    const replay = db.calls.find(q => q.name === "machine_lifecycle_replay_write_v1");
-    assert.equal(Date.parse(replay.values[7]) - Date.parse(replay.values[6]), 24 * 60 * 60 * 1_000,
+    assert.deepEqual(progressUpdates.map(entry => entry.run_id), ["run-1"]);
+    const commitWrite = db.calls.find(q => q.name === "machine_lifecycle_commit_write_v1");
+    assert.equal(Date.parse(commitWrite.values[8]) - Date.parse(commitWrite.values[5]), 24 * 60 * 60 * 1_000,
       "a snapshot's replay keeps a day");
   });
 }
+
+test("machine_run_snapshot batches recent executions and multi-Run updates within the 12-round-trip budget", async () => {
+  const old = "2026-09-01T00:00:00.000Z";
+  const now = Date.now();
+  const makeReport = (executionId, state, revision = 1) => ({
+    executionId, revision, sourceCount: 1,
+    sources: [{ channelId: "channel-1", messageId: `msg-${executionId}`, sequence: 1, entityVersion: 1, bodyHash: "a".repeat(64) }],
+    state, startedAtMillis: now - 5_000, updatedAtMillis: now - 1_000,
+    ...(state === "running" ? {} : { finishedAtMillis: now - 1_000 }),
+  });
+  const recent = (prefix) => Array.from({ length: 6 }, (_, index) => makeReport(`${prefix}-done-${index}`, "completed", 2));
+  const priorTerminal = ["run-1", "run-2"].flatMap((runId, runIndex) =>
+    recent(`r${runIndex + 1}`).map(report => ({
+      run_id: runId, execution_id: report.executionId, binding_id: `bind-${runId}-${report.executionId}`,
+      instance_id: `instance-${runIndex + 1}`, binding_digest: "b".repeat(64), report_digest: "c".repeat(64),
+      revision: 2, state: "completed", source_message_id: report.sources[0].messageId,
+      source_entity_version: 1, source_body_hash: "a".repeat(64), source_sequence: 1,
+      source_count: 1, started_at_millis: report.startedAtMillis,
+    })));
+  const db = lifecycleDatabase(undefined, {
+    machine_lifecycle_snapshot_head_v2: [{ registry_sequence: 12 }],
+    machine_lifecycle_snapshot_runs_v4: [
+      { run_id: "run-1", status: "running", version: 3, updated_at: old, instance_id: "instance-1",
+        instance_version: 2, instance_status: "online", channel_instance_id: "channel-1:1", agent_name: "Codex",
+        metadata_json: { machineId: "machine-1", hostId: "host-1", executionKey: "execution-1" } },
+      { run_id: "run-2", status: "running", version: 4, updated_at: old, instance_id: "instance-2",
+        instance_version: 2, instance_status: "online", channel_instance_id: "channel-1:2", agent_name: "Claude",
+        metadata_json: { machineId: "machine-1", hostId: "host-1", executionKey: "execution-2" } },
+      // Unreported resumable Run (interrupted -> keeps waits) and non-resumable Run (releases waits).
+      { run_id: "run-3", status: "running", version: 5, updated_at: old, instance_id: "instance-3",
+        instance_version: 2, instance_status: "online", channel_instance_id: "channel-1:3",
+        metadata_json: { machineId: "machine-1", hostId: "host-1", executionKey: "execution-3", resumeSessionKey: "resume:1" } },
+      { run_id: "run-4", status: "running", version: 6, updated_at: old, instance_id: "instance-4",
+        instance_version: 2, instance_status: "online", channel_instance_id: "channel-1:4",
+        metadata_json: { machineId: "machine-1", hostId: "host-1", executionKey: "execution-4" } },
+      // Already terminal Run with stale online Instance.
+      { run_id: "run-5", status: "completed", version: 7, updated_at: old, instance_id: "instance-5",
+        instance_version: 2, instance_status: "online", channel_instance_id: "channel-1:5",
+        metadata_json: { machineId: "machine-1", hostId: "host-1", executionKey: "execution-5" } },
+    ],
+    runtime_message_execution_prior_v3: priorTerminal,
+    machine_lifecycle_snapshot_apply_v1: [{ run_id: "run-5" }],
+    machine_lifecycle_head_advance_v1: [{ commit_sequence: 20 }],
+  });
+  let snapshotTxQueries = 0;
+  const origTransaction = db.transaction;
+  db.transaction = (context, callback) => origTransaction(context, (tx) => callback({
+    async query(query) {
+      if (context.operation === "runtime.machine-lifecycle.machine_run_snapshot") snapshotTxQueries += 1;
+      return tx.query(query);
+    },
+  }));
+  const value = await new PostgresMachineLifecycleRepository(db).apply(machineReport(
+    "snapshot-batched", "machine_run_snapshot", {
+      type: "machine_run_snapshot", snapshotComplete: true,
+      registryConnectionEpoch: 4, registrySequence: 12, capturedAt: new Date(now).toISOString(),
+      runs: [
+        { runId: "run-1", executionKey: "execution-1", statusPhase: "turn_running",
+          taskExecution: { recentExecutions: recent("r1"), execution: makeReport("r1-live", "running") } },
+        { runId: "run-2", executionKey: "execution-2", statusPhase: "turn_running",
+          taskExecution: { recentExecutions: recent("r2"), execution: makeReport("r2-live", "running") } },
+      ],
+    }, { connectionEpoch: 4 }));
+  assert.deepEqual(value.changedRunIds, ["run-3", "run-4", "run-5"]);
+  // One batched prior read for all 14 executions across both Runs, and one batched upsert for only the 2 active ones.
+  const priorCalls = db.calls.filter(q => q.name === "runtime_message_execution_prior_v3");
+  assert.equal(priorCalls.length, 1);
+  assert.equal(priorCalls[0].values[0].length, 14);
+  const upsertCalls = db.calls.filter(q => q.name === "runtime_message_execution_upsert_v4");
+  assert.equal(upsertCalls.length, 1);
+  assert.deepEqual(JSON.parse(upsertCalls[0].values[0]).map(entry => entry.execution_id), ["r1-live", "r2-live"]);
+  // One batched Run/Instance update and one batched wait release.
+  assert.equal(db.calls.filter(q => q.name === "machine_lifecycle_snapshot_apply_v1").length, 1);
+  const waitCalls = db.calls.filter(q => q.name === "message_attention_release_waits_v2");
+  assert.equal(waitCalls.length, 1);
+  assert.deepEqual(waitCalls[0].values[3], ["instance-4"]);
+  // BEGIN + SQL queries + COMMIT for the entire machine_run_snapshot transaction must stay within 12 round trips.
+  assert.ok(snapshotTxQueries + 2 <= 12,
+    `runtime.machine-lifecycle.machine_run_snapshot used ${snapshotTxQueries + 2} round trips (budget 12)`);
+
+  // Replaying the same commandId returns the stored result via the combined channel+replay read without re-applying;
+  // reusing the commandId for a different payload fails with idempotency_mismatch.
+  const commitWrite = db.calls.find(q => q.name === "machine_lifecycle_commit_write_v1");
+  const replayDb = database(query => placedChannel(query, { dedicated: true })
+    ?? (query.name === "machine_lifecycle_channel_v3" ? [{
+      channel_id: "channel-1", space_id: "space-1",
+      replay_request_digest: commitWrite.values[7],
+      replay_result_json: JSON.parse(commitWrite.values[4]),
+    }] : []));
+  const replayed = await new PostgresMachineLifecycleRepository(replayDb).apply(machineReport(
+    "snapshot-batched", "machine_run_snapshot", {
+      type: "machine_run_snapshot", snapshotComplete: true,
+      registryConnectionEpoch: 4, registrySequence: 12, capturedAt: new Date(now).toISOString(),
+      runs: [
+        { runId: "run-1", executionKey: "execution-1", statusPhase: "turn_running",
+          taskExecution: { recentExecutions: recent("r1"), execution: makeReport("r1-live", "running") } },
+        { runId: "run-2", executionKey: "execution-2", statusPhase: "turn_running",
+          taskExecution: { recentExecutions: recent("r2"), execution: makeReport("r2-live", "running") } },
+      ],
+    }, { connectionEpoch: 4 }));
+  assert.equal(replayed.reused, true);
+  assert.deepEqual(replayed.changedRunIds, ["run-3", "run-4", "run-5"]);
+  assert.equal(replayDb.calls.some(q => q.name === "machine_lifecycle_snapshot_runs_v4"), false);
+  await assert.rejects(() => new PostgresMachineLifecycleRepository(replayDb).apply(machineReport(
+    "snapshot-batched", "machine_run_snapshot", { type: "machine_run_snapshot", snapshotComplete: false, runs: [] },
+    { connectionEpoch: 4 })), error => error.code === "idempotency_mismatch");
+});
 
 test("Instance quota persistence uses its Run binding and leaves no per-Instance quota copy", async () => {
   const db = database(query => {

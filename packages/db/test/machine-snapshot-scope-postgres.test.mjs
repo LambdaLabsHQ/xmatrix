@@ -33,7 +33,7 @@ integration("snapshot migration preserves the highest causal head; hostname chan
           if(query.name === "channel_space_directory_resolve_v2") return [{channel_id:"channel",space_id:"space",shard_id:"shard-0",placement_epoch:1,entity_version:1}];
           if(query.name === "space_placement_resolve_v1") return [activePlacementRow("space")];
           if(query.name === "machine_lifecycle_head_advance_v1") return [{commit_sequence:1}];
-          if(query.name === "machine_lifecycle_channel_v2") return [{channel_id:"channel",space_id:"space"}];
+          if(query.name === "machine_lifecycle_channel_v3") return [{channel_id:"channel",space_id:"space"}];
           if(query.name === "machine_lifecycle_snapshot_head_v2" || query.name === "machine_lifecycle_channel_lock_v1") {
             const {rows}=await connection.query(query.text,query.values);
             assert.ok(rows.length<=query.maxRows,query.name);
