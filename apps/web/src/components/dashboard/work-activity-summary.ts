@@ -1,15 +1,9 @@
 /**
- * Shared presentation tokens and summaries for an Agent's work stretch — both
- * while it runs (`LiveWorkMark` / `LiveWorkSteps`) and once folded into history
- * (`WorkActivityFold`). Keeping both on the same pill anatomy lets a live row
- * settle into its finished line in place without jumping height.
+ * Cumulative summaries for an Agent's work stretch — shared between the live
+ * pill (`LiveWorkFold`) and the finished fold (`WorkActivityFold`).
  */
 
-export const WORK_FOLD_CLASS = "app-work-fold mt-0.5 text-[12px] leading-snug text-muted-foreground";
-export const WORK_FOLD_HEAD_CLASS =
-  "app-work-fold-head inline-flex max-w-full select-none items-center gap-[5px] rounded-full bg-foreground/[0.05] py-0.5 pl-[7px] pr-[9px]";
 export const WORK_FOLD_SUMMARY_CLASS = "ml-[7px] mt-1.5 text-[11px] text-muted-foreground/85";
-export const WORK_FOLD_LIST_CLASS = "ml-[7px] mt-1.5 flex flex-col gap-0.5 border-l-2 border-foreground/10 pl-3";
 
 /**
  * Steady cumulative progress prefix shown on a live work pill, matching the

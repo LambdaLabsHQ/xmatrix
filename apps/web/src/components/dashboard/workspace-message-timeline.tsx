@@ -152,9 +152,8 @@ import { QuotaRetryNotice } from "./quota-retry-notice";
 import { useChannelWithInstanceIdentities } from "./realtime-channels";
 import { useMessageSenderStatus } from "./realtime-message-avatar";
 import { useLiveReplyText } from "./use-channel-live";
-import { LiveWorkMark, LiveWorkSteps } from "./live-work-mark";
+import { LiveWorkFold, LiveWorkMark } from "./live-work-mark";
 import { liveWorkOf } from "./live-reply-rows";
-import { WORK_FOLD_CLASS } from "./work-activity-summary";
 import { parsePresentedRoutingDecision, RoutingDecisionBoard } from "./routing-decision-board";
 import {
   MESSAGE_AUTHOR_NAME_CLASS_NAME,
@@ -1638,20 +1637,15 @@ const MessageRow = memo(function MessageRow({
   } else if (githubFact) {
     baseCardBody = <GitHubWordsSlip fact={githubFact} />;
   } else if (workActivity || liveWork) {
-    const workWho = {
+    const who = {
       name: message.author,
       face: <Face of={message.face} size="xs" shape="circle" showKindBadge={false} glass={false} className="shrink-0" />,
     };
     baseCardBody = workActivity ? (
-      <WorkActivityFold activity={workActivity} who={workWho} />
+      <WorkActivityFold activity={workActivity} who={who} />
     ) : (
-      <div className={cn(WORK_FOLD_CLASS, "group/live")}>
-        <div className="flex min-w-0 items-center">
-          <LiveWorkMark instanceId={liveWork!.instanceId} fallback="Working" others={liveWork!.others} who={workWho}
-            open={workStepsOpen} onToggle={toggleWorkSteps} />
-        </div>
-        {workStepsOpen && <LiveWorkSteps instanceId={liveWork!.instanceId} />}
-      </div>
+      <LiveWorkFold instanceId={liveWork!.instanceId} who={who} fallback="Working" others={liveWork!.others}
+        open={workStepsOpen} onToggle={toggleWorkSteps} />
     );
   } else if (connectorReceipt) {
     baseCardBody = (
@@ -1786,7 +1780,7 @@ const MessageRow = memo(function MessageRow({
       {!compactLayout && (message.continuation ? (
         <div className="app-message-continuation-gutter mt-0.5 flex h-5 w-(--app-message-avatar-size) shrink-0 items-center justify-end self-start">
           {message.sendStatus === "pending" ? <MessageSendingMark />
-            : <MessageTimestamp value={message.sentAt} clock className="invisible whitespace-nowrap text-[10px] text-muted-foreground [.app-message-row:hover>.app-message-continuation-gutter>&]:visible" />}
+            : !writing && <MessageTimestamp value={message.sentAt} clock className="invisible whitespace-nowrap text-[10px] text-muted-foreground [.app-message-row:hover>.app-message-continuation-gutter>&]:visible" />}
         </div>
       ) : avatarNode)}
       <div className={MESSAGE_COLUMN_CLASS_NAME}>

@@ -38,25 +38,38 @@ test("a reply an Agent is writing grows in the timeline and becomes its message 
   });
   const timeline = page.locator(".app-message-timeline");
 
-  // The work row is a headerless compact pill showing who, cumulative progress, and what the Instance is doing now.
+  // The work row says what the Instance is doing now, styled on the same headerless pill and ruled steps as finished work.
   live({ state: "thinking" });
   await expect(timeline.getByRole("status", { name: "Thinking", exact: true })).toBeVisible();
-  const workPill = timeline.locator(".app-live-work-mark .app-work-fold-head");
-  await expect(workPill).toBeVisible();
   live({ state: "tool", toolName: "Bash", toolDetail: "pnpm test" });
+  const liveFold = timeline.locator(".app-work-fold");
+  await expect(liveFold).toHaveCount(1);
+  const liveHead = liveFold.locator(".app-work-fold-head");
+  await expect(liveHead).toContainText(space.agents[0]!.instances[0]!.label);
+  await expect(liveHead).toContainText(/working \d+s · 1 action/u);
   await expect(timeline.getByRole("status", { name: "Bash · pnpm test", exact: true })).toBeVisible();
   await expect(timeline.getByRole("status", { name: "Thinking", exact: true })).toHaveCount(0);
-  await expect(workPill).toContainText("1 action");
+  const livePillStyle = await liveHead.evaluate((node) => {
+    const s = getComputedStyle(node);
+    return { bg: s.backgroundColor, radius: Number.parseFloat(s.borderRadius), fontSize: Number.parseFloat(s.fontSize) };
+  });
+  expect(livePillStyle.bg).not.toBe("rgba(0, 0, 0, 0)");
+  expect(livePillStyle.radius).toBeGreaterThanOrEqual(999);
+  expect(livePillStyle.fontSize).toBeLessThanOrEqual(12.5);
+  await expect(liveFold.locator(".app-work-fold-tool")).toHaveCount(0);
   live({ state: "tool", toolName: "Read", toolDetail: "live-work-mark.tsx" });
-  await expect(workPill).toContainText("2 actions");
+  await expect(liveHead).toContainText(/working \d+s · 2 actions/u);
   live({ state: "thinking" });
-  await expect(workPill).toContainText("2 actions");
-  await workPill.click();
-  await expect(timeline.locator("[data-work-summary]")).toContainText("Bash · Read");
-  await expect(timeline.locator("[data-work-steps='2']")).toContainText("pnpm test");
-  await expect(timeline.locator("[data-work-steps='2']")).toContainText("live-work-mark.tsx");
-  await expect(timeline.locator("[data-work-steps='2']")).toContainText("Thinking…");
-  await workPill.click();
+  await expect(liveHead).toContainText(/working \d+s · 2 actions/u);
+  await liveHead.click();
+  await expect(liveFold.locator("[data-work-summary]")).toHaveText("Bash · Read");
+  await expect(liveFold.locator(".app-work-fold-tool").first()).toHaveText("Bash");
+  await expect(liveFold.getByText("pnpm test")).toHaveCount(1);
+  await expect(liveFold.getByText("live-work-mark.tsx")).toHaveCount(1);
+  await expect(liveFold.getByText("Thinking…")).toBeVisible();
+  await page.screenshot({ path: test.info().outputPath("live-work-fold.png"), fullPage: false });
+  await liveHead.click();
+  await expect(liveFold.locator(".app-work-fold-tool")).toHaveCount(0);
 
   // Text that stays local to the Run is never a row.
   live({ append: "private scratch text" });

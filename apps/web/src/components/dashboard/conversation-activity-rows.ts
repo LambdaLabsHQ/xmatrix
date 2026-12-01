@@ -225,23 +225,25 @@ export function connectorResultsByCommand(timeline: readonly TimelineItem[]): Ma
   return results;
 }
 
+function isWorkBlock(item: TimelineItem): boolean {
+  return (timelineItemActivity(item)?.kind === "work" && !item.recalledAt) || Boolean(liveWorkOf(item.metadata));
+}
+
 /**
  * Rows for the timeline, in order. `timeline` is ordered oldest first; the
  * rows keep that order, a fold standing where its first entry stood.
  */
 export function buildConversationRows(timeline: readonly TimelineItem[]): TimelineItem[] {
   const rows: TimelineItem[] = [];
-  const isHeaderlessWorkRow = (entry: TimelineItem | undefined): boolean =>
-    Boolean(entry && !entry.recalledAt && (timelineItemActivity(entry)?.kind === "work" || liveWorkOf(entry.metadata)));
   const pushMessage = (item: TimelineItem) => {
     const previous = rows[rows.length - 1];
-    // A stretch of work (running or finished) is a compact block, not a message: one line that names its Agent itself, under no header.
-    if (isHeaderlessWorkRow(item)) {
+    // A stretch of work (in progress or finished) is a block, not a message: one line that names its Agent itself, under no header.
+    if (isWorkBlock(item)) {
       rows.push({ ...item, continuation: true });
       return;
     }
-    // What follows a work block says who speaks: that compact line carried no header to continue.
-    if (!isHeaderlessWorkRow(previous) && continuesPrevious(previous, item)) {
+    // What follows a stretch of work says who speaks: that line carried no header to continue.
+    if (!(previous && isWorkBlock(previous)) && continuesPrevious(previous, item)) {
       rows.push({ ...item, continuation: true });
       return;
     }
