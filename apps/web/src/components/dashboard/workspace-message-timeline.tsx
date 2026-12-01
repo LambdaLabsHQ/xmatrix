@@ -121,7 +121,7 @@ import {
   noteMessageAttachmentMediaProgress,
 } from "./message-attachment-media-store";
 import { MessageHoverToolbar } from "./message-hover-toolbar";
-import { carriesNornBlock, MessageProgramFlow, MessageProgramProvider } from "./message-program-flow";
+import { carriesNornBlock, MessageProgramFlowProvider } from "./message-program-flow";
 import {
   AttachmentMediaUnavailable,
   EmptyConversation,
@@ -1677,10 +1677,10 @@ const MessageRow = memo(function MessageRow({
   const hasCardBody = cardBody !== null || Boolean(message.isEvent);
 
   const programSpaceId = !contextOnly && !recalled && carriesNornBlock(displayBody) ? channel?.spaceId : undefined;
-  const programFlow = useMemo(() => (programSpaceId && token && message.messageId ? (
-    <MessageProgramFlow spaceId={programSpaceId} programId={message.messageId} token={token} userId={viewerUserId}
-      render={(text) => <RichMessageContent body={text} components={markdownComponents} />} />
-  ) : null), [programSpaceId, token, message.messageId, viewerUserId, markdownComponents]);
+  const renderProgramText = useCallback(
+    (text: string) => <RichMessageContent body={text} components={markdownComponents} />,
+    [markdownComponents],
+  );
   const connectorResults = message.connectorResults;
   const connectorChip = useMemo(() => connectorResults?.length ? (invocation: ConnectorInvocation, text: string) => (
     <ConnectorResultChip invocation={invocation} text={text} results={connectorResults} components={markdownComponents}
@@ -1699,7 +1699,18 @@ const MessageRow = memo(function MessageRow({
     <MentionReadMessageScopeProvider scope={mentionReadMessageScope}>
       <div {...(message.messageId && !recalled ? { [MESSAGE_BODY_ATTRIBUTE]: message.messageId } : {})}>
         <MessagePicturesContext.Provider value={drawPicture}>
-          <MessageProgramProvider value={programFlow}>{richMessage.content}</MessageProgramProvider>
+          {programSpaceId && token && message.messageId ? (
+            <MessageProgramFlowProvider
+              spaceId={programSpaceId}
+              programId={message.messageId}
+              token={token}
+              userId={viewerUserId}
+              hasRunBlocks={richMessage.nornRunBlockCount > 0}
+              render={renderProgramText}
+            >
+              {richMessage.content}
+            </MessageProgramFlowProvider>
+          ) : richMessage.content}
         </MessagePicturesContext.Provider>
       </div>
     </MentionReadMessageScopeProvider>

@@ -26,7 +26,7 @@ async function sync(program) {
         async link() {}
       },
       readDeletedConversations: async () => new Set(),
-      readNornProgram: async () => undefined,
+      readMessageNornPrograms: async () => [],
       readNornRequest: async () => undefined,
       readPageNornPrograms: async () => program ? [program] : [],
     },

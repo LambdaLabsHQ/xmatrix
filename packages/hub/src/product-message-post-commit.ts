@@ -466,8 +466,8 @@ export async function dispatchProductMessagePostCommit(
       }),
     );
   }
-  // A message that carries a `norn run` block starts that program; its author reads why when it could not.
-  if (input.body.includes("norn run")) tasks.push(startNornProgram(input).catch((error): { refusal: string } => {
+  // A message that carries `norn run` (or `norn 1 run`) blocks starts each program; its author reads why when one could not.
+  if (/\bnorn\b[^\n]*\brun\b/u.test(input.body)) tasks.push(startNornProgram(input).catch((error): { refusal: string } => {
     logPostCommitFailure("post_commit.norn_start", input, error);
     return { refusal: "The program could not be started. Send it again." };
   }).then(started => started?.refusal ? dispatchProductAgentSystemNotice({ ...input, sourceMessageId: input.messageId,

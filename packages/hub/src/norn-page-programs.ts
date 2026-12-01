@@ -1,4 +1,4 @@
-import { NORN_REMOVED_FROM_PAGE, PostgresNornProgramRepository, PostgresPageRepository, readDeletedConversations, readNornProgram, readNornRequest, readNornRequestsOfPerson, readPageNornPrograms, type PagePrincipal } from "@xmatrix/db";
+import { NORN_REMOVED_FROM_PAGE, PostgresNornProgramRepository, PostgresPageRepository, readDeletedConversations, readMessageNornPrograms, readNornRequest, readNornRequestsOfPerson, readPageNornPrograms, type PagePrincipal } from "@xmatrix/db";
 import { NORN_ASK_MESSAGE_PREFIX, type NornRequestView, type PageProgramBranchStatus, type PageProgramRequest, type PageProgramStatus, type PageScheduleProblem } from "@xmatrix/protocol";
 import { wakeAgentLaunchCoordinator } from "./agent-launch-coordinator-wake";
 import { effectivelyRestricted } from "./page-restriction";
@@ -540,12 +540,15 @@ export async function pageProgramPreview(
 }
 
 /**
- * How the program a message carries stands, for whoever can read its
- * conversation: the message is the program's identity, whether a person or an
- * Agent wrote it or xMatrix wrote it for a Page's block. Undefined for anyone
- * else, and for a message that is no program.
+ * How the programs a message carries stand, in block order, for whoever can
+ * read its conversation: each block is identified by `(messageId, blockIndex)`,
+ * whether a person or an Agent wrote it or xMatrix wrote it for a Page's block.
+ * Empty for anyone else, and for a message that carries no started program.
  */
-export async function messageProgramStatus(env: Env, input: { spaceId: string; programId: string; userId: string }): Promise<PageProgramStatus | undefined> {
-  const program = await readNornProgram(database(env), { requestId: crypto.randomUUID(), ...input });
-  return program && programStatus(program.name ?? "main", program.source, undefined, program);
+export async function messageProgramStatuses(env: Env, input: { spaceId: string; programId: string; userId: string }): Promise<PageProgramStatus[]> {
+  const programs = await readMessageNornPrograms(database(env), { requestId: crypto.randomUUID(), ...input });
+  return programs.map(program => ({
+    ...programStatus(program.name ?? (program.blockIndex === 0 ? "main" : `block-${program.blockIndex + 1}`), program.source, undefined, program),
+    ...(program.blockIndex > 0 ? { blockIndex: program.blockIndex } : {}),
+  }));
 }

@@ -172,7 +172,7 @@ test("P1 #2: pageProgramPreview redacts raw ledger data and runs real forward-ad
       PostgresNornProgramRepository: class {},
       PostgresPageRepository: class {},
       readDeletedConversations: async () => new Set(),
-      readNornProgram: async () => undefined,
+      readMessageNornPrograms: async () => [],
       readNornRequest: async () => undefined,
       readPageNornPrograms: async () => [{
         name: "main",
