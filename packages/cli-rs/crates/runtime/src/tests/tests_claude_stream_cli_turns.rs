@@ -939,3 +939,241 @@ sleep 30
     );
     fixture.finish().await;
 }
+
+#[cfg(unix)]
+async fn run_isolated_claude_test(test_name: &str, child_env: &str) {
+    let output = tokio::time::timeout(
+        Duration::from_secs(20),
+        tokio::process::Command::new(std::env::current_exe().unwrap())
+            .args(["--exact", test_name, "--nocapture", "--test-threads=1"])
+            .env(child_env, "1")
+            .env_remove("XMATRIX_RUN_ID")
+            .env_remove("XMATRIX_RUN_STATUS_FILE")
+            .kill_on_drop(true)
+            .output(),
+    )
+    .await
+    .expect("isolated Claude test must finish in time")
+    .expect("start isolated Claude test");
+    assert!(
+        output.status.success(),
+        "isolated Claude test `{test_name}` failed:\n{}\n{}",
+        String::from_utf8_lossy(&output.stdout),
+        String::from_utf8_lossy(&output.stderr),
+    );
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn claude_self_started_turn_marks_run_status_busy_before_clearing_background_tasks() {
+    const CHILD: &str = "XMATRIX_TEST_CLAUDE_CLI_TURN_STATUS_CHILD";
+    if xmatrix_cli_core::run_env::var_os(CHILD).is_none() {
+        run_isolated_claude_test(
+            "tests::claude_self_started_turn_marks_run_status_busy_before_clearing_background_tasks",
+            CHILD,
+        )
+        .await;
+        return;
+    }
+
+    let mut fixture = ClaudeCliTurnFixture::start(
+        r#"root="$1"
+emit() { printf '%s\n' "$1"; }
+read_user || exit 0
+emit '{"type":"system","subtype":"init","session_id":"s1","model":"claude-test"}'
+emit '{"type":"system","subtype":"task_started","task_id":"bg1","description":"watch deploy","session_id":"s1"}'
+emit '{"type":"result","subtype":"success","result":"STARTED","session_id":"s1"}'
+while [ ! -f "$root/trigger-notify" ]; do sleep 0.05; done
+emit '{"type":"system","subtype":"task_notification","task_id":"bg1","status":"completed","summary":"deploy done","session_id":"s1"}'
+while [ ! -f "$root/finish-turn" ]; do sleep 0.05; done
+emit '{"type":"result","subtype":"success","result":"FINISHED","origin":{"kind":"task-notification"},"session_id":"s1"}'
+sleep 30
+"#,
+    )
+    .await;
+    let marker = fixture.root.join("run.status.json");
+    crate::write_daemon_run_status_marker_to_path(&marker, "turn_completed", false, None);
+    unsafe { std::env::set_var("XMATRIX_RUN_STATUS_FILE", &marker) };
+
+    let first = fixture.submit("start watch").await;
+    assert!(matches!(first.status, ClaudeTurnStatus::Completed));
+    crate::write_daemon_run_status_marker_to_path(&marker, "turn_completed", false, None);
+
+    let before = crate::read_daemon_run_status_marker(Some(&marker)).unwrap();
+    assert_eq!(before.phase, "turn_completed");
+    assert_eq!(before.background_tasks, Some(1));
+
+    // Trigger `system/task_notification`: `background_tasks` drops to 0, but
+    // the Run must already be marked `turn_running` so daemon handoff never
+    // mistakes an active self-started turn for an idle Run.
+    std::fs::write(fixture.root.join("trigger-notify"), "1").unwrap();
+    let started = fixture
+        .wait_for_trace(0, |event| claude_cli_turn_trace(event, "turn_started"))
+        .await;
+    let during = crate::read_daemon_run_status_marker(Some(&marker)).unwrap();
+    assert_eq!(during.phase, "turn_running");
+    assert_eq!(during.background_tasks, Some(0));
+
+    // Once the self-started turn finishes, the status returns to idle.
+    std::fs::write(fixture.root.join("finish-turn"), "1").unwrap();
+    fixture
+        .wait_for_trace(started, |event| {
+            claude_cli_turn_trace(event, "turn_completed")
+        })
+        .await;
+    let after = crate::read_daemon_run_status_marker(Some(&marker)).unwrap();
+    assert_eq!(after.phase, "turn_completed");
+    assert_eq!(after.background_tasks, Some(0));
+
+    unsafe { std::env::remove_var("XMATRIX_RUN_STATUS_FILE") };
+    fixture.finish().await;
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn claude_print_external_terminates_child_tree_on_sigterm() {
+    const CHILD: &str = "XMATRIX_TEST_CLAUDE_SIGTERM_WRAPPER_CHILD";
+    const ROOT_ENV: &str = "XMATRIX_TEST_CLAUDE_SIGTERM_ROOT";
+    if xmatrix_cli_core::run_env::var_os(CHILD).is_some() {
+        let root = std::path::PathBuf::from(xmatrix_cli_core::run_env::var_os(ROOT_ENV).unwrap());
+        let script_path = root.join("fake-claude.sh");
+        let pid_path = root.join("claude.pid");
+        let ready_path = root.join("wrapper.ready");
+        let mut agent = test_serialized_agent("claude-sigterm");
+        agent.agent_type = "claude_code".into();
+        let (url, frames, _traces, _commit_gate) = trace_fixture_hub(agent.clone()).await;
+        let mut relay = AgentInstanceConnectionClient::new(
+            url.clone(),
+            "token".into(),
+            "claude-sigterm".into(),
+            "claude_code".into(),
+            None,
+        );
+        let event_rx = relay.event_rx.take().expect("event receiver");
+        relay.register().await.expect("fake hub registration");
+        let relay = Arc::new(relay);
+        let args = vec![
+            script_path.to_string_lossy().into_owned(),
+            pid_path.to_string_lossy().into_owned(),
+        ];
+        let ready_frames = frames.clone();
+        let ready_watcher = tokio::spawn(async move {
+            loop {
+                if ready_frames
+                    .lock()
+                    .unwrap()
+                    .iter()
+                    .any(|f| claude_cli_turn_presence(f, "idle"))
+                {
+                    let _ = std::fs::write(&ready_path, "1");
+                    break;
+                }
+                tokio::time::sleep(Duration::from_millis(15)).await;
+            }
+        });
+        let result = crate::runtime_headless_runs::run_claude_print_external(crate::ExternalRun {
+            tool: "claude",
+            cmd: "sh",
+            cmd_args: &args,
+            hub_url: &url,
+            cwd: root.to_str(),
+            relay,
+            event_rx,
+            agent,
+        })
+        .await;
+        ready_watcher.abort();
+        result.expect("run_claude_print_external exits cleanly on SIGTERM");
+        return;
+    }
+
+    let root =
+        std::env::temp_dir().join(format!("xmatrix-claude-sigterm-{}", uuid::Uuid::new_v4()));
+    std::fs::create_dir_all(&root).unwrap();
+    let script_path = root.join("fake-claude.sh");
+    // Answers `initialize`, writes its own PID, and survives stdin EOF (like
+    // Claude Code keeping a background task alive) so only explicit shutdown()
+    // terminates this child.
+    std::fs::write(
+        &script_path,
+        r#"pid_file="$1"
+echo $$ > "$pid_file"
+while IFS= read -r line; do
+  case "$line" in
+    *'"subtype":"initialize"'*)
+      rid=$(printf '%s' "$line" | sed 's/.*"request_id":"\([^"]*\)".*/\1/')
+      printf '{"type":"control_response","response":{"subtype":"success","request_id":"%s","response":{"models":[]}}}\n' "$rid"
+      ;;
+  esac
+done
+sleep 60
+"#,
+    )
+    .unwrap();
+
+    let mut wrapper_cmd = tokio::process::Command::new(std::env::current_exe().unwrap());
+    for (key, _) in std::env::vars_os() {
+        if key.to_str().is_some_and(|k| k.starts_with("XMATRIX_")) {
+            wrapper_cmd.env_remove(key);
+        }
+    }
+    let wrapper = wrapper_cmd
+        .args([
+            "--exact",
+            "tests::claude_print_external_terminates_child_tree_on_sigterm",
+            "--nocapture",
+            "--test-threads=1",
+        ])
+        .env(CHILD, "1")
+        .env(ROOT_ENV, &root)
+        .env("XMATRIX_DISABLE_QUOTA_PROBES", "1")
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::piped())
+        .kill_on_drop(true)
+        .spawn()
+        .expect("spawn isolated claude wrapper");
+    let wrapper_pid = wrapper.id().expect("wrapper pid");
+    let pid_path = root.join("claude.pid");
+    let ready_path = root.join("wrapper.ready");
+
+    let deadline = std::time::Instant::now() + Duration::from_secs(15);
+    let child_pid = loop {
+        if ready_path.exists()
+            && let Ok(raw) = std::fs::read_to_string(&pid_path)
+            && let Ok(pid) = raw.trim().parse::<u32>()
+            && pid > 0
+        {
+            break pid;
+        }
+        assert!(
+            std::time::Instant::now() < deadline,
+            "isolated claude wrapper never reached idle"
+        );
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    };
+    assert!(crate::process_tree::process_alive(child_pid));
+
+    // Exact signal `xmatrix update-self` sends to retire the old wrapper.
+    crate::process_tree::terminate_single_process(wrapper_pid).expect("send SIGTERM to wrapper");
+    let output = tokio::time::timeout(Duration::from_secs(10), wrapper.wait_with_output())
+        .await
+        .expect("wrapper exits promptly after SIGTERM")
+        .expect("wait on wrapper");
+    assert!(
+        output.status.success(),
+        "wrapper must handle SIGTERM and shut down cleanly (status={:?}):\n{}\n{}",
+        output.status,
+        String::from_utf8_lossy(&output.stdout),
+        String::from_utf8_lossy(&output.stderr),
+    );
+
+    let child_deadline = std::time::Instant::now() + Duration::from_secs(5);
+    while crate::process_tree::process_alive(child_pid) {
+        if std::time::Instant::now() >= child_deadline {
+            let _ = crate::process_tree::terminate_process_tree(child_pid);
+            panic!("claude child pid {child_pid} survived wrapper SIGTERM as an orphan");
+        }
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    let _ = std::fs::remove_dir_all(&root);
+}
