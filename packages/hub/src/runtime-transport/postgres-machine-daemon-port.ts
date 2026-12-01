@@ -30,7 +30,6 @@ import { isAgentStatus, MACHINE_HARNESS_ACTION_CAPABILITY, MACHINE_LOG_EXCERPT_C
   MACHINE_WORKTREE_ACTION_CAPABILITY,
   parseHarnessActionRequest, parseRoutingQuotaProbeRequest, parseTextTaskRequest, parseWorktreeActionRequest,
   type TextTaskResult,
-  stableMachineDaemonId,
   withMachineSpawnHarness, sha256Hex } from "@xmatrix/protocol";
 
 import {
@@ -602,39 +601,21 @@ export class PostgresMachineDaemonPort implements MachineDaemonSocketBackend {
     return this.deliverPendingOnce(session, deliver);
   }
 
-  async issueBatch(
+  recordDeliveredCommands(
     session: Readonly<MachineDaemonRuntimeSession>,
-    command: Record<string, unknown>,
-    deliver: (message: MachineDaemonServerMessage) => Promise<void>,
-  ): Promise<{ value: Record<string, unknown>; delivered: number; deliveryFailed?: boolean }> {
-    const rawResult = await this.dependencies.daemonCommand({
-      ...command,
-      ...(command.daemonId === undefined && !command.hostId
-        ? { daemonId: stableMachineDaemonId(session.principal.ownerUserId, session.principal.machineId, session.principal.hostId) }
-        : {}),
-      skipWake: true,
-      inlineClaim: {
-        connectionEpoch: session.connectionEpoch,
-        leaseMs: claimLeaseMs(session.capabilities),
-      },
-    });
-    const rawClaimed = Array.isArray(rawResult.claimedCommands) ? rawResult.claimedCommands : [];
-    const value = { ...rawResult };
-    delete value.claimedCommands;
-    delete value.unansweredRunChannelIds;
-    try {
-      if (rawClaimed.length === 0) {
-        return { value, delivered: await this.deliverPendingOnce(session, deliver) };
+    commands: readonly MachineDaemonServerMessage[],
+  ): void {
+    for (const command of commands) {
+      const requestId = "requestId" in command && typeof command.requestId === "string"
+        ? command.requestId : undefined;
+      if (requestId) {
+        const relayLease = messageRelayLease(command);
+        if (relayLease) this.activeLeases.set(machineLeaseKey(session, requestId), relayLease);
       }
-      const commands = await this.enrichClaimedCommands(session, value, rawClaimed);
-      let delivered = await this.deliverClaimedCommands(session, commands, deliver);
-      const issuedCount = Array.isArray(value.commands) ? value.commands.length : rawClaimed.length;
-      if (rawClaimed.length < issuedCount) {
-        delivered += await this.deliverPendingOnce(session, deliver);
+      if ("runId" in command && typeof command.runId === "string" &&
+          "channelId" in command && typeof command.channelId === "string") {
+        this.activeRunChannels.set(command.runId, command.channelId);
       }
-      return { value, delivered };
-    } catch {
-      return { value, delivered: 0, deliveryFailed: true };
     }
   }
 
@@ -686,81 +667,22 @@ export class PostgresMachineDaemonPort implements MachineDaemonSocketBackend {
     if (!Array.isArray(result.commands)) {
       throw new Error("PostgreSQL response is missing commands");
     }
-    return this.enrichClaimedCommands(session, result, result.commands);
-  }
-
-  private enrichClaimedCommands(
-    session: Readonly<MachineDaemonRuntimeSession>,
-    result: Record<string, unknown>,
-    rawCommands: readonly unknown[],
-  ): Promise<readonly MachineDaemonServerMessage[]> {
-    const inlineAuthEnabled = session.capabilities.includes(MACHINE_SPAWN_INLINE_AUTH_CAPABILITY) &&
-      typeof this.dependencies.admitInlineSpawn === "function";
-    const inlineLaunchContextEnabled = session.capabilities.includes(MACHINE_SPAWN_INLINE_LAUNCH_CONTEXT_CAPABILITY);
-    const daemonRecord = recordOrUndefined(result.daemon);
-    const daemonId = optionalString(daemonRecord?.id);
-    const claimedEpoch = Number.isSafeInteger(Number(result.connectionEpoch)) && Number(result.connectionEpoch) >= 1
-      ? Number(result.connectionEpoch)
-      : session.connectionEpoch;
-    return Promise.all(rawCommands.map(async (item) => {
-      const wrapper = recordValue(item, "commands[]");
-      const command = claimedCommand(wrapper.payload, session.capabilities);
-      if (command.type === "machine_quota_probe" &&
-          (!session.capabilities.includes("machine_quota_probe_v2") || command.probe.connectionEpoch !== session.connectionEpoch)) {
-        throw new Error("Quota probe command does not match the capable active connection");
-      }
-      if (command.type === "machine_harness_action" && !session.capabilities.includes(MACHINE_HARNESS_ACTION_CAPABILITY)) {
-        throw new Error("Harness action command does not match a capable connection");
-      }
-      if (command.type === "machine_text_task" && !session.capabilities.includes(MACHINE_TEXT_TASK_CAPABILITY)) {
-        throw new Error("Text task command does not match a capable connection");
-      }
-      if (command.type === "machine_log_excerpt" && !session.capabilities.includes(MACHINE_LOG_EXCERPT_CAPABILITY)) {
-        throw new Error("Log excerpt command does not match a capable connection");
-      }
-      if (command.type === "machine_sleep_agent" && !session.capabilities.includes(MACHINE_SLEEP_CAPABILITY)) {
-        throw new Error("Sleep command does not match a capable connection");
-      }
-      if (command.type === "machine_worktree_action" && !session.capabilities.includes(MACHINE_WORKTREE_ACTION_CAPABILITY)) {
-        throw new Error("Worktree action command does not match a capable connection");
-      }
-      const requestId = requiredString(
-        command.requestId,
-        "commands[].payload.requestId",
-      );
-      const relayLease = machineCommandLease(wrapper);
-      this.activeLeases.set(machineLeaseKey(session, requestId), relayLease);
-      let leasedCommand: MachineDaemonLeasedCommand = { ...command, relayLease };
-      if ("runId" in command && typeof command.runId === "string" &&
-          "channelId" in command && typeof command.channelId === "string") {
-        this.activeRunChannels.set(command.runId, command.channelId);
-      }
-      if (inlineAuthEnabled && command.type === "machine_spawn_agent") {
-        try {
-          const inline = await this.dependencies.admitInlineSpawn!({
-            session,
-            command,
-            daemonId,
-            connectionEpoch: claimedEpoch,
-            leaseUntil: optionalString(wrapper.leaseUntil),
-            includeLaunchContext: inlineLaunchContextEnabled && command.resume !== true,
-          });
-          if (inline) {
-            leasedCommand = {
-              ...leasedCommand,
-              inlineAdmission: inline.inlineAdmission,
-              ...(inline.inlineLaunchContext ? { inlineLaunchContext: inline.inlineLaunchContext } : {}),
-            } as MachineDaemonSpawnCommand;
-          }
-        } catch (error) {
-          console.warn("Inline spawn admission fell back to HTTP preflight", {
-            requestId,
-            errorCode: error instanceof Error ? error.name : "unknown",
-          });
+    return enrichRawClaimedCommands({
+      session,
+      daemonId: optionalString(recordOrUndefined(result.daemon)?.id),
+      claimedEpoch: Number.isSafeInteger(Number(result.connectionEpoch)) && Number(result.connectionEpoch) >= 1
+        ? Number(result.connectionEpoch)
+        : session.connectionEpoch,
+      rawCommands: result.commands,
+      admitInlineSpawn: this.dependencies.admitInlineSpawn,
+      onLeased: (requestId, relayLease, command) => {
+        this.activeLeases.set(machineLeaseKey(session, requestId), relayLease);
+        if ("runId" in command && typeof command.runId === "string" &&
+            "channelId" in command && typeof command.channelId === "string") {
+          this.activeRunChannels.set(command.runId, command.channelId);
         }
-      }
-      return leasedCommand;
-    }));
+      },
+    });
   }
 
   private async releaseClaimedCommand(
@@ -841,6 +763,106 @@ function claimLeaseMs(capabilities: readonly string[]): number {
   return capabilities.includes(MACHINE_SPAWN_INLINE_AUTH_CAPABILITY)
     ? 60_000
     : capabilities.includes("machine_command_admission_ack_v1") ? 10_000 : 30_000;
+}
+
+async function enrichRawClaimedCommands(input: {
+  session: Readonly<MachineDaemonRuntimeSession>;
+  daemonId?: string;
+  claimedEpoch: number;
+  rawCommands: readonly unknown[];
+  admitInlineSpawn?: PostgresMachineDaemonPortDependencies["admitInlineSpawn"];
+  onLeased?: (requestId: string, relayLease: MachineCommandLease, command: MachineDaemonLeasedCommand) => void;
+}): Promise<readonly MachineDaemonLeasedCommand[]> {
+  const { session, daemonId, claimedEpoch, rawCommands, admitInlineSpawn, onLeased } = input;
+  const inlineAuthEnabled = session.capabilities.includes(MACHINE_SPAWN_INLINE_AUTH_CAPABILITY) &&
+    typeof admitInlineSpawn === "function";
+  const inlineLaunchContextEnabled = session.capabilities.includes(MACHINE_SPAWN_INLINE_LAUNCH_CONTEXT_CAPABILITY);
+  return Promise.all(rawCommands.map(async (item) => {
+    const wrapper = recordValue(item, "commands[]");
+    const command = claimedCommand(wrapper.payload, session.capabilities);
+    if (command.type === "machine_quota_probe" &&
+        (!session.capabilities.includes("machine_quota_probe_v2") || command.probe.connectionEpoch !== session.connectionEpoch)) {
+      throw new Error("Quota probe command does not match the capable active connection");
+    }
+    if (command.type === "machine_harness_action" && !session.capabilities.includes(MACHINE_HARNESS_ACTION_CAPABILITY)) {
+      throw new Error("Harness action command does not match a capable connection");
+    }
+    if (command.type === "machine_text_task" && !session.capabilities.includes(MACHINE_TEXT_TASK_CAPABILITY)) {
+      throw new Error("Text task command does not match a capable connection");
+    }
+    if (command.type === "machine_log_excerpt" && !session.capabilities.includes(MACHINE_LOG_EXCERPT_CAPABILITY)) {
+      throw new Error("Log excerpt command does not match a capable connection");
+    }
+    if (command.type === "machine_sleep_agent" && !session.capabilities.includes(MACHINE_SLEEP_CAPABILITY)) {
+      throw new Error("Sleep command does not match a capable connection");
+    }
+    if (command.type === "machine_worktree_action" && !session.capabilities.includes(MACHINE_WORKTREE_ACTION_CAPABILITY)) {
+      throw new Error("Worktree action command does not match a capable connection");
+    }
+    const requestId = requiredString(command.requestId, "commands[].payload.requestId");
+    const relayLease = machineCommandLease(wrapper);
+    let leasedCommand: MachineDaemonLeasedCommand = { ...command, relayLease };
+    onLeased?.(requestId, relayLease, leasedCommand);
+    if (inlineAuthEnabled && command.type === "machine_spawn_agent") {
+      try {
+        const inline = await admitInlineSpawn({
+          session,
+          command,
+          daemonId,
+          connectionEpoch: claimedEpoch,
+          leaseUntil: optionalString(wrapper.leaseUntil),
+          includeLaunchContext: inlineLaunchContextEnabled && command.resume !== true,
+        });
+        if (inline) {
+          leasedCommand = {
+            ...leasedCommand,
+            inlineAdmission: inline.inlineAdmission,
+            ...(inline.inlineLaunchContext ? { inlineLaunchContext: inline.inlineLaunchContext } : {}),
+          } as MachineDaemonSpawnCommand;
+        }
+      } catch (error) {
+        console.warn("Inline spawn admission fell back to HTTP preflight", {
+          requestId,
+          errorCode: error instanceof Error ? error.name : "unknown",
+        });
+      }
+    }
+    return leasedCommand;
+  }));
+}
+
+/**
+ * Enrich inline-leased spawn commands directly on the Worker beside PostgreSQL
+ * (admission + launch context in parallel) so the owner's Runtime Durable
+ * Object only validates the live socket epoch and writes the frame in memory.
+ */
+export function prepareInlineClaimedCommandsForEnv(
+  env: Env,
+  input: {
+    principal: MachineDaemonAuthorityPrincipal;
+    capabilities: readonly string[];
+    daemonId?: string;
+    connectionEpoch: number;
+    rawCommands: readonly unknown[];
+  },
+): Promise<readonly MachineDaemonLeasedCommand[]> {
+  const now = new Date().toISOString();
+  const session: MachineDaemonRuntimeSession = {
+    principal: input.principal,
+    connectionEpoch: input.connectionEpoch,
+    displayName: input.principal.hostId || input.principal.machineId,
+    capabilities: input.capabilities,
+    machineMetadata: {},
+    connectedAt: now,
+    lastSeenAt: now,
+  };
+  return enrichRawClaimedCommands({
+    session,
+    daemonId: input.daemonId,
+    claimedEpoch: input.connectionEpoch,
+    rawCommands: input.rawCommands,
+    admitInlineSpawn: (admitInput) => admitInlineSpawnForEnv(env, admitInput),
+  });
 }
 
 function machineLeaseKey(session: Readonly<MachineDaemonRuntimeSession>, requestId: string): string {
