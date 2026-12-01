@@ -660,7 +660,7 @@ impl CrossChannelReplySource {
     pub fn header_context(&self) -> String {
         match &self.message_id {
             Some(message_id) => format!(
-                " replying in Channel {channel} to a cross-Channel request from this Channel (answer there with `xmatrix send {channel} --reply-to {message_id}`)",
+                " replying in Channel {channel} to a cross-Channel request from this Channel (answer there in Channel {channel}, replying to messageId={message_id})",
                 channel = self.channel_id
             ),
             None => format!(
