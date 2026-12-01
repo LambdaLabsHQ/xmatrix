@@ -106,24 +106,6 @@ pub(crate) fn enabled(channel: &str) -> bool {
         .is_some_and(|f| f.enabled)
 }
 
-#[cfg(test)]
-pub(crate) fn set_enabled_for_test(channel: &str, enabled: bool) {
-    let (sender, _receiver) = mpsc::channel(1);
-    FORWARDERS
-        .lock()
-        .unwrap_or_else(|p| p.into_inner())
-        .insert(
-            channel.to_owned(),
-            Forwarder {
-                enabled,
-                active: None,
-                sender,
-                media: PageReferences::default(),
-                bytes: Arc::new(AtomicUsize::new(0)),
-            },
-        );
-}
-
 /// Returns true when this Run selected Hub interpretation. Never switch a live
 /// Run back to the legacy parser after an output or transport error.
 pub(crate) fn observe(

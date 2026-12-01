@@ -132,19 +132,24 @@ export function EmptyToolState({
 /** A block of the details rail: a sheet of the conversation's own paper, not a wood plank (Daniel 2026-12-01). */
 export function DetailBlock({
   title,
+  icon,
   action,
   children,
 }: {
   title: string;
+  icon?: React.ReactNode;
   action?: React.ReactNode;
   children: React.ReactNode;
 }) {
   return (
     <section className="app-detail-sheet app-paper-tile px-4 py-3.5">
       <div className="mb-2.5 flex min-w-0 items-center justify-between gap-2">
-        <h3 className="min-w-0 truncate text-[11px] font-semibold uppercase tracking-[0.07em] text-muted-foreground">
-          {title}
-        </h3>
+        <div className="flex min-w-0 items-center gap-1.5 text-muted-foreground">
+          {icon}
+          <h3 className="min-w-0 truncate text-[11px] font-semibold uppercase tracking-[0.07em]">
+            {title}
+          </h3>
+        </div>
         {action}
       </div>
       {children}

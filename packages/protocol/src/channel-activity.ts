@@ -126,6 +126,8 @@ export type ChannelActivity =
       startedAt: string;
       endedAt: string;
       steps: WorkActivityStep[];
+      /** Present while the Agent is still running this work stretch; omitted once finished. */
+      inProgress?: true;
     };
 
 const PULL_REQUEST_URL =
@@ -215,7 +217,10 @@ export function normalizeChannelActivity(value: unknown): ChannelActivity {
     return { kind: "pull_request", repository, number, url: input.url as string };
   }
   if (input.kind === "work") {
-    onlyKeys(input, ["kind", "startedAt", "endedAt", "steps"], "work_fields");
+    onlyKeys(input, ["kind", "startedAt", "endedAt", "steps", "inProgress"], "work_fields");
+    if (input.inProgress !== undefined && input.inProgress !== true) {
+      throw new ChannelActivityInvalid("work_in_progress");
+    }
     const startedNs = rfc3339TimestampEpochNanoseconds(input.startedAt);
     const endedNs = rfc3339TimestampEpochNanoseconds(input.endedAt);
     if (startedNs === undefined || endedNs === undefined || endedNs < startedNs) {
@@ -234,7 +239,13 @@ export function normalizeChannelActivity(value: unknown): ChannelActivity {
         }
       }
     }
-    return { kind: "work", startedAt: input.startedAt as string, endedAt: input.endedAt as string, steps };
+    return {
+      kind: "work",
+      startedAt: input.startedAt as string,
+      endedAt: input.endedAt as string,
+      steps,
+      ...(input.inProgress === true ? { inProgress: true as const } : {}),
+    };
   }
   throw new ChannelActivityInvalid("kind");
 }

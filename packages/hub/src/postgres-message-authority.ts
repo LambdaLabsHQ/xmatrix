@@ -21,8 +21,8 @@ import {
 } from "@xmatrix/db";
 
 import type { AppendMessageCommand, AuthorityPrincipal } from "./product-message-command";
-import { activityMessageKind, agentAvatarUrlFromMetadata, agentModelLabel, attachmentKind, CHANNEL_ACTIVITY_MESSAGE_KIND, messagePublicationEvidence, normalizeAgentPresetRuntime,
-  questionnaireStateOf, commandResultOf, sha256Hex, utf8ByteLength, type AgentModelInfo, type MessageSearchHit, type MessageSearchPage,
+import { activityMessageKind, agentAvatarUrlFromMetadata, agentModelLabel, attachmentKind, CHANNEL_ACTIVITY_MESSAGE_KIND, CHANNEL_ACTIVITY_PROVENANCE, channelActivityLine, channelActivityOf, messagePublicationEvidence, normalizeAgentPresetRuntime,
+  questionnaireStateOf, commandResultOf, sha256Hex, utf8ByteLength, type AgentModelInfo, type ChannelActivity, type MessageSearchHit, type MessageSearchPage,
   type QuestionnaireState } from "@xmatrix/protocol";
 import { REDACTED_CONTENT_HASH } from "./product-message-command";
 import { XMATRIX_SYSTEM_AVATAR_URL, XMATRIX_SYSTEM_LABEL } from "./xmatrix-system-identity";
@@ -989,6 +989,101 @@ export async function postgresMessageMutation(
             "attachmentOwnerUserId",
           ) }),
   });
+}
+
+/**
+ * Update an already-persisted `work` activity entry in place as the Run records
+ * new steps/diffs or finishes the work stretch. Returns `null` when the entry
+ * does not exist yet so the caller appends it instead; returns `{ unchanged: true }`
+ * when the stored entry is already finalized or ahead of a replayed checkpoint.
+ */
+export async function postgresMessageUpdateWorkActivity(
+  env: Env,
+  input: {
+    commandId?: string;
+    channelId: string;
+    messageId: string;
+    principal: AuthorityPrincipal;
+    activity: Extract<ChannelActivity, { kind: "work" }>;
+  },
+  dependencies: PostgresMessageDependencies = {},
+): Promise<Record<string, unknown> | null> {
+  const { commandId, actor, requestId, channelId, spaceId, messages } =
+    await postgresMessageCommandContextFromInput(env, input, "work-activity-update", dependencies);
+  const messageId = bounded(input.messageId, "messageId");
+  let candidate: Record<string, unknown>;
+  try {
+    candidate = await messages.mutationCandidate({
+      requestId, spaceId, channelId, messageId, principal: actor, access: "author",
+    });
+  } catch (error) {
+    if (error instanceof MessageAuthorityError && error.code === "message_not_found") {
+      return null;
+    }
+    throw error;
+  }
+  if (candidate.messageKind !== CHANNEL_ACTIVITY_MESSAGE_KIND || candidate.recalledAt) {
+    throw new MessageAuthorityError("message_not_editable", 409, "Message is not an editable work activity");
+  }
+  if (typeof candidate.payloadBundleBase64 !== "string") {
+    throw new MessageAuthorityError(
+      "message_payload_not_local", 409, "Archived message payload must be restored before mutation",
+    );
+  }
+  const bundle = decodeRelayV2MessagePayloadBundle(
+    base64UrlDecodeBytes(candidate.payloadBundleBase64),
+  );
+  const existing = channelActivityOf(bundle.residual?.appMetadata);
+  if (existing?.kind !== "work") {
+    throw new MessageAuthorityError("message_not_editable", 409, "Message is not a work activity");
+  }
+  const sequence = Number(candidate.sequence);
+  const expectedEntityVersion = Number(candidate.entityVersion);
+  const nextActivity = input.activity;
+  if (!existing.inProgress ||
+      (nextActivity.inProgress && nextActivity.steps.length < existing.steps.length) ||
+      canonicalJson(existing) === canonicalJson(nextActivity)) {
+    return { messageId, channelId, sequence, entityVersion: expectedEntityVersion, unchanged: true };
+  }
+  const body = channelActivityLine(nextActivity);
+  const residual = {
+    ...(Object.prototype.hasOwnProperty.call(bundle, "residual") ? bundle.residual : {}),
+    appMetadata: { xmatrixProvenance: CHANNEL_ACTIVITY_PROVENANCE, xmatrixActivity: nextActivity },
+  };
+  const editedAt = new Date().toISOString();
+  const prepared = await prepareRelayV2MessageRecord({
+    messageId, channelId,
+    timelineSequence: sequence,
+    senderKind: String(candidate.senderKind),
+    senderId: String(candidate.senderId),
+    messageKind: String(candidate.messageKind),
+    payloadSchemaVersion: RELAY_V2_MESSAGE_PAYLOAD_SCHEMA_VERSION,
+    entityVersion: expectedEntityVersion + 1,
+    sentAt: String(candidate.sentAt),
+    editedAt,
+    body,
+    senderSnapshot: bundle.senderSnapshot,
+    residual,
+  });
+  const stored = postgresPreparedMessage(prepared);
+  const requestDigest = await sha256Hex(canonicalJson(JSON.parse(JSON.stringify({
+    family: "work-activity-update", messageId, activity: nextActivity,
+  }))));
+  const result = await messages.updatePrepared({
+    requestId, commandId, requestDigest, spaceId, channelId, messageId,
+    expectedEntityVersion, principal: actor, editedAt, prepared: stored,
+  });
+  return {
+    ...result,
+    editedMessage: {
+      ...postgresProductMessage({
+        ...candidate, payloadBundleBase64: stored.payloadBundleBase64, bodyHash: stored.bodyHash,
+        senderSnapshotDigest: stored.senderSnapshotDigest, recordDigest: stored.recordDigest,
+        editedAt: result.editedAt,
+      }),
+      entityVersion: result.entityVersion,
+    },
+  };
 }
 
 /**
