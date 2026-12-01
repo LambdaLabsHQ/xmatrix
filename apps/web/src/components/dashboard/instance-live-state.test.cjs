@@ -229,7 +229,14 @@ test("a stretch keeps its steps in order, learns a step's target a frame late, a
   // A frame that changes nothing about the steps keeps the same list, so a row listing them does not redraw.
   state = applyInstanceLive(state, frame({ seq: 5, state: "tool", toolName: "Bash", toolDetail: "pnpm test", workMessageId: "work-1" }), 1_050);
   assert.equal(state.instances.get("instance-1").steps, steps);
-  state = applyInstanceLive(commitLiveReply(state, "work-1"), frame({ seq: 6, state: "tool", toolName: "Edit", workMessageId: "work-2" }), 2_000);
+  // Consecutive calls to the same tool with a new target keep the previous step instead of overwriting it.
+  state = applyInstanceLive(state, frame({ seq: 6, state: "tool", toolName: "Bash", toolDetail: "pnpm typecheck", workMessageId: "work-1" }), 1_060);
+  assert.deepEqual(
+    state.instances.get("instance-1").steps.map(({ tool, detail }) => [tool, detail]),
+    [["Read", "dock.tsx"], ["Bash", "pnpm test"], ["Bash", "pnpm typecheck"]],
+  );
+  assert.equal(state.instances.get("instance-1").actions, 3);
+  state = applyInstanceLive(commitLiveReply(state, "work-1"), frame({ seq: 7, state: "tool", toolName: "Edit", workMessageId: "work-2" }), 2_000);
   assert.deepEqual(state.instances.get("instance-1").steps, [{ tool: "Edit", at: 2_000 }]);
 });
 
