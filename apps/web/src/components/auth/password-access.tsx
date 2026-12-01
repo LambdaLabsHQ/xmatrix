@@ -1,6 +1,7 @@
 "use client";
 
 import Link from "next/link";
+import { useMutation } from "@tanstack/react-query";
 import { Suspense, useState, type FormEvent } from "react";
 import { useRouter, useSearchParams } from "next/navigation";
 import { useAuth } from "@/lib/auth-context";
@@ -21,35 +22,40 @@ function PasswordForm({ reset }: { reset: boolean }) {
   const [email, setEmail] = useState("");
   const [password, setPassword] = useState("");
   const [confirmation, setConfirmation] = useState("");
-  const [busy, setBusy] = useState(false);
-  const [message, setMessage] = useState("");
+  const [mismatch, setMismatch] = useState(false);
   const [complete, setComplete] = useState(false);
-
-  async function submit(event: FormEvent) {
-    event.preventDefault();
-    if (busy || (handoff && !handoffConfirmed)) return;
-    if (token && password !== confirmation) { setMessage("Passwords do not match."); return; }
-    setBusy(true); setMessage("");
-    try {
+  // One submission at a time: whether it is on its way, what it answered and how it failed are read from it.
+  const submission = useMutation({
+    mutationFn: async (): Promise<string> => {
       if (token) {
         await resetAccountPassword(token, password);
         setPassword(""); setConfirmation(""); setComplete(true);
-        setMessage("Password saved. Sign in with your new password.");
-      } else if (reset) {
-        await requestAccountPassword(email.trim());
-        setMessage("If this account exists, check its email for a password link.");
-      } else {
-        const step = await signInWithPassword(email.trim(), password);
-        setPassword("");
-        // The existing login screen owns native/device handoff, the authenticator
-        // code step, and validates its return path.
-        const query = new URLSearchParams(params);
-        if (step === "two_factor") query.set("two_factor", "1");
-        router.replace(`/login${query.toString() ? `?${query}` : ""}`);
+        return "Password saved. Sign in with your new password.";
       }
-    } catch (error) {
-      setMessage(userErrorMessage(error, "That didn't work") ?? "");
-    } finally { setBusy(false); }
+      if (reset) {
+        await requestAccountPassword(email.trim());
+        return "If this account exists, check its email for a password link.";
+      }
+      const step = await signInWithPassword(email.trim(), password);
+      setPassword("");
+      // The existing login screen owns native/device handoff, the authenticator
+      // code step, and validates its return path.
+      const query = new URLSearchParams(params);
+      if (step === "two_factor") query.set("two_factor", "1");
+      router.replace(`/login${query.toString() ? `?${query}` : ""}`);
+      return "";
+    },
+  });
+  const busy = submission.isPending;
+  const message = mismatch ? "Passwords do not match."
+    : submission.error ? userErrorMessage(submission.error, "That didn't work") ?? "" : submission.data ?? "";
+
+  function submit(event: FormEvent) {
+    event.preventDefault();
+    if (busy || (handoff && !handoffConfirmed)) return;
+    setMismatch(Boolean(token && password !== confirmation));
+    if (token && password !== confirmation) return;
+    submission.mutate();
   }
 
   return <AuthShell>
