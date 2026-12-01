@@ -118,14 +118,6 @@ impl InboundChannelMessage {
             ),
         };
         let context = agent_instance_connection::take_context_for_next_turn(&self.channel_id);
-        if let Some(through) = context
-            .iter()
-            .filter_map(|message| message.sequence)
-            .chain(self.sequence)
-            .max()
-        {
-            xmatrix_cli_core::read_through::record(&self.channel_id, through);
-        }
         match runtime_channel_history_bootstrap::render_channel_context_block(
             &self.channel_id,
             &context,
