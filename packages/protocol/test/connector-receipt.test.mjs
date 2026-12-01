@@ -136,7 +136,8 @@ test("receipts stored with the earlier retention wordings still parse without th
 test("a result that is itself a list stays one statement, as written now and as stored before", () => {
   const issues = "Sentry issues in nomadcafe matching `is:unresolved`:\n" +
     "- NOMADCAFE-K: Slow Pages Function response · warning · unresolved · 1179 events\n" +
-    "- NOMADCAFE-12: TypeError: Cannot read properties of undefined (reading 'indexOf') · error · 7 events";
+    "- NOMADCAFE-12: TypeError: Cannot read properties of undefined (reading 'indexOf') · error · 7 events\n" +
+    "- NOMADCAFE-2: TypeError: Importing a module script failed. · error · unresolved · 2 events";
   const expected = [
     { subject: "List issues", status: "completed", detail: issues, private: false },
     { subject: "Sentry search_issues", status: "failed", detail: "Sentry answered 403", private: false },
