@@ -1,5 +1,11 @@
 # Release Updates
 
+## Unreleased: one way to announce a Channel catalog change
+
+Twelve places built the same `xmatrix:channel-catalog-change` `CustomEvent` by hand; `announceCatalogChange(detail)` (beside the listeners' coalescing in `channel-catalog-refresh.ts`) now does it with a typed detail. The tail cache's hydration no longer bumps the shell's history revision itself: the history book already reports every window it writes, and the shell re-renders only for windows on screen.
+
+- Web only; no schema migration. Recovery is a CI-validated beta reverting this change.
+
 ## Unreleased: the workspace shell hook is split by what each part owns
 
 `use-workspace-shell-state.ts` was one 3,300-line hook. Its parts now live in their own modules, each taking exactly what it reads and writes (found with the TypeScript checker, not by hand): the human socket relay (`human-relay.ts`), the open conversation's history read (`channel-history-read.ts`), the reader's place and read state (`use-shell-read-state.ts`), a reader's reads and Instance reconciliation (`use-channel-reconcile.ts`), address-bar and visibility sync (`use-shell-location-sync.ts`) and the working Space (`use-working-space-sync.ts`). The hook is now under 2,000 lines. Two mirrors went with it: `accessTokenRef` duplicated `tokenRef`, and four latest-value refs were set in effects after render instead of as they render. No behaviour change is intended.
