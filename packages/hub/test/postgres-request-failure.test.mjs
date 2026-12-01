@@ -137,6 +137,43 @@ test("exhausted search recovery reports both attempts and only bounded search sh
   assert.equal(exceptionEvents(envelopes).length, 2, "one event per failed search");
 });
 
+test("single-read timeout wait evidence with no blockers survives serverErrorReport and reaches read_issue (HUB-F5)", async (t) => {
+  const envelopes = captureErrorReports(t);
+  t.mock.method(console, "warn", () => {});
+  let attempts = 0;
+  const database = createAuthorityDatabase({ connectionString: "postgres://fixture", shardId: "shard-0",
+    clientFactory: (config) => {
+      if (config.application_name === "xmatrix-lock-diagnostic") {
+        return { connect: async () => {}, end: async () => {},
+          async query() { return { rows: [] }; } };
+      }
+      return { connect: async () => {}, end: async () => {}, async query() {
+        attempts += 1;
+        await new Promise((resolve) => setTimeout(resolve, 550));
+        const timeout = new Error("Query read timeout");
+        timeout.stack = "Error: Query read timeout\n    at catalogCounts (index.js:425:22)";
+        throw timeout;
+      } };
+    } });
+  let failure;
+  await assert.rejects(database.transaction({ requestId: "private-request", operation: "channel-catalog.page",
+    statement: "single_read" }, tx => tx.query({ name: "channel_catalog_counts_v15",
+    text: "SELECT 1", maxRows: 1 })), error => { failure = error; return true; });
+  assert.equal(attempts, 2);
+  transientFailure(failure);
+  await sendErrorReports();
+  const event = exceptionEvents(envelopes).at(-1);
+  const parsed = JSON.parse(event.extra.database_failure_attempts);
+  assert.equal(parsed.length, 2);
+  assert.deepEqual(parsed.map((item) => item.queryWait), [
+    { status: "missing", blockers: [] },
+    { status: "missing", blockers: [] },
+  ]);
+  const metadata = sentryEventMetadata({ context: event.extra });
+  assert.equal(metadata.filter((line) => line.startsWith("Database failure ")).length, 2);
+  assert.equal(metadata.filter((line) => line.startsWith("Database read wait ")).length, 2);
+});
+
 test("the issue reader rejects arbitrary search diagnostics", () => {
   const valid = { channelFiltered: false, authorFilter: "none", resumed: false,
     cursorPresent: false, scanned: 0, requested: 1000 };

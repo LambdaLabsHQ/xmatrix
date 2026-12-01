@@ -90,7 +90,7 @@ type ExtraShape =
   | { kind: "identifier" }
   | { kind: "pattern"; pattern: RegExp }
   | { kind: "either"; of: readonly ExtraShape[] }
-  | { kind: "list"; max: number; item: ExtraShape }
+  | { kind: "list"; max: number; item: ExtraShape; allowEmpty?: true }
   | { kind: "record"; fields: Readonly<Record<string, ExtraShape>> };
 
 const identifier: ExtraShape = { kind: "identifier" };
@@ -99,13 +99,14 @@ const flag: ExtraShape = { kind: "boolean" };
 const durationMs: ExtraShape = { kind: "number", min: 0, max: 120_000, integer: true };
 const httpStatus: ExtraShape = { kind: "number", min: 0, max: 599, integer: true };
 const record = (fields: Record<string, ExtraShape>): ExtraShape => ({ kind: "record", fields });
-const list = (max: number, item: ExtraShape): ExtraShape => ({ kind: "list", max, item });
+const list = (max: number, item: ExtraShape, allowEmpty?: true): ExtraShape =>
+  ({ kind: "list", max, item, ...(allowEmpty ? { allowEmpty } : {}) });
 
 const backend = record({
   state: { kind: "enum", values: ["active", "idle in transaction", "idle in transaction (aborted)", "idle", "unknown"] },
   wait: identifier, owner: identifier, ageMs: durationMs, queryName: code, queryAgeMs: durationMs, stateAgeMs: durationMs,
 });
-const lockWait = record({ status: code, waiter: backend, blockers: list(4, backend) });
+const lockWait = record({ status: code, waiter: backend, blockers: list(4, backend, true) });
 const ROUTE_TEMPLATE = /^(?:GET|POST|PUT|PATCH|DELETE|OPTIONS|HEAD) (?:\*|(?:\/(?:[a-z][a-z0-9-]*|:[A-Za-z]+|\*))+)$/u;
 const DEADLOCK_EDGE =String.raw`[1-8]>[1-8]:[A-Za-z]+:(?:transaction|relation|tuple|object)`;
 
@@ -162,6 +163,7 @@ function projectExtra(shape: ExtraShape, value: unknown): unknown {
     }
     case "list": {
       if (!Array.isArray(value)) return undefined;
+      if (value.length === 0) return shape.allowEmpty ? [] : undefined;
       const items = value.slice(0, shape.max).map((item) => projectExtra(shape.item, item))
         .filter((item) => item !== undefined);
       return items.length ? items : undefined;
