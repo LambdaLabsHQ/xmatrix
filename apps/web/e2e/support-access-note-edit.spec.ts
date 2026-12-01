@@ -1,5 +1,5 @@
 import { expect, test } from "./fixtures";
-import { E2E_CHANNEL, E2E_DESKTOP_CONTEXT, E2E_NOW, E2E_SPACE, fixtureJson } from "./workspace-fixtures";
+import { E2E_CHANNEL, E2E_DESKTOP_CONTEXT, E2E_NOW, E2E_SPACE, expectBorderlessPaperButton, fixtureJson } from "./workspace-fixtures";
 import { channelHistory, openWorkingAgentsSpace, workingAgentsSpace } from "./working-agents-fixtures";
 
 test.use(E2E_DESKTOP_CONTEXT);
@@ -33,20 +33,7 @@ test("an edited support access note updates the conversation and its handoff car
   const timeline = page.locator(".app-message-timeline");
   const card = page.getByTestId("support-handoff-card");
   await expect(card).toContainText("1 read");
-  const withdraw = card.getByRole("button", { name: "Withdraw now" });
-  await expect(withdraw).toBeVisible();
-  const withdrawStyle = await withdraw.evaluate((element) => {
-    const style = getComputedStyle(element);
-    return {
-      backgroundColor: style.backgroundColor,
-      backdropFilter: style.backdropFilter,
-      borderRadius: style.borderRadius,
-      borderWidth: style.borderWidth,
-      boxShadow: style.boxShadow,
-    };
-  });
-  expect(withdrawStyle.backgroundColor).not.toBe("rgba(0, 0, 0, 0)");
-  expect(withdrawStyle).toMatchObject({ backdropFilter: "none", borderRadius: "8px", borderWidth: "0px", boxShadow: "none" });
+  await expectBorderlessPaperButton(card.getByRole("button", { name: "Withdraw now" }));
 
   // Two more reads: the Hub counts them and edits the note to say so; its
   // history (the socket's page and the HTTP read alike) reads the edit too.

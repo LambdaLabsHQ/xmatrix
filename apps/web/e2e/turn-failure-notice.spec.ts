@@ -1,5 +1,5 @@
 import { expect, test } from "./fixtures";
-import { E2E_CHANNEL, E2E_DESKTOP_CONTEXT, E2E_NOW, E2E_SPACE, E2E_USER_SENDER, fixtureJson, openWorkspaceWithStubs } from "./workspace-fixtures";
+import { E2E_CHANNEL, E2E_DESKTOP_CONTEXT, E2E_NOW, E2E_SPACE, E2E_USER_SENDER, expectBorderlessPaperButton, fixtureJson, openWorkspaceWithStubs } from "./workspace-fixtures";
 
 test.use(E2E_DESKTOP_CONTEXT);
 const CHANNEL = { ...E2E_CHANNEL, messageCount: 2, lastMessageSequence: 2, updatedAt: E2E_NOW };
@@ -78,20 +78,7 @@ test("a rate-limited turn says so and what to do, with the diagnostics folded aw
   await expect(card.getByRole("heading", { name: RATE_LIMIT_ERROR, exact: true })).toBeVisible();
   await expect(card.getByText("Failure reference: turn-7f3a", { exact: false })).toBeHidden();
   // Support handoff uses borderless solid-color rounded paper styling inside the problem card.
-  const handoff = card.getByRole("button", { name: "Hand to xMatrix support" });
-  await expect(handoff).toBeVisible();
-  const handoffStyle = await handoff.evaluate((element) => {
-    const style = getComputedStyle(element);
-    return {
-      backgroundColor: style.backgroundColor,
-      backdropFilter: style.backdropFilter,
-      borderRadius: style.borderRadius,
-      borderWidth: style.borderWidth,
-      boxShadow: style.boxShadow,
-    };
-  });
-  expect(handoffStyle.backgroundColor).not.toBe("rgba(0, 0, 0, 0)");
-  expect(handoffStyle).toMatchObject({ backdropFilter: "none", borderRadius: "8px", borderWidth: "0px", boxShadow: "none" });
+  await expectBorderlessPaperButton(card.getByRole("button", { name: "Hand to xMatrix support" }));
   await page.screenshot({ path: test.info().outputPath("turn-failure-after.png") });
   await card.getByText("Details", { exact: true }).click();
   await expect(card.getByText("Failure reference: turn-7f3a", { exact: false })).toBeVisible();
