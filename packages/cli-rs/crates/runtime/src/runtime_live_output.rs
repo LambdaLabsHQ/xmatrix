@@ -15,7 +15,7 @@
 
 use std::collections::{HashMap, VecDeque};
 use std::sync::{Arc, LazyLock, Mutex};
-use std::time::Duration;
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use serde_json::Value;
 use xmatrix_cli_channel::MarkedControl;
@@ -24,6 +24,7 @@ use xmatrix_cli_core::protocol::{
     ChannelActivity, LIVE_OUTPUT_APPEND_MAX_CHARS, LIVE_OUTPUT_TOOL_DETAIL_MAX_CHARS,
     LIVE_OUTPUT_TOOL_DIFF_MAX_CHARS, LiveOutputFrame, LiveOutputState, SerializedAgent,
     WORK_ACTIVITY_MAX_STEPS, WORK_ACTIVITY_MAX_TOTAL_DIFF_CHARS, WorkActivityStep,
+    WorkingPresenceInput,
 };
 
 use crate::runtime_channel_activity::publish_work_activity;
@@ -158,6 +159,9 @@ pub(crate) struct Reporter {
     tool_detail: Option<String>,
     tool_diff: Option<String>,
     anchor_message_id: Option<String>,
+    trigger_message_id: Option<String>,
+    /// Epoch ms when the current continuous active work stretch began (preserved across tool switches).
+    stretch_since_ms: Option<u64>,
     work: Option<WorkSpan>,
     committed_work: Vec<CommittedWork>,
     draft: Option<Draft>,
@@ -184,6 +188,8 @@ impl Reporter {
             tool_detail: None,
             tool_diff: None,
             anchor_message_id: None,
+            trigger_message_id: trigger_message_for_channel(channel_id),
+            stretch_since_ms: None,
             work: None,
             committed_work: Vec::new(),
             draft: None,
@@ -331,10 +337,18 @@ impl Reporter {
         }
     }
 
+    /// Updates the triggering Channel message id used as the final `blockId` fallback.
+    pub(crate) fn set_trigger_message_id(&mut self, message_id: Option<String>) {
+        self.trigger_message_id = message_id;
+    }
+
     /// A turn begins: whatever the last one left open is over.
     pub(crate) fn turn_started(&mut self) -> Vec<ReplyEnd> {
         let ends = self.finish_text();
         self.finish_work_span();
+        if let Some(trigger) = trigger_message_for_channel(&self.channel_id) {
+            self.trigger_message_id = Some(trigger);
+        }
         self.ensure_work_span();
         self.set_state(LiveOutputState::Thinking, None, None, None);
         ends
@@ -514,6 +528,11 @@ impl Reporter {
             || self.tool_detail != tool_detail
             || self.tool_diff != tool_diff
         {
+            if state == LiveOutputState::Idle {
+                self.stretch_since_ms = None;
+            } else if self.state == LiveOutputState::Idle || self.stretch_since_ms.is_none() {
+                self.stretch_since_ms = Some(now_unix_ms());
+            }
             self.state = state;
             self.tool_name = tool_name;
             self.tool_detail = tool_detail;
@@ -658,6 +677,63 @@ impl Reporter {
 
     fn frame(&self, reply: Option<&ReplyRef>, append: Option<String>) -> LiveOutputFrame {
         let is_tool = self.state == LiveOutputState::Tool;
+        let is_idle = self.state == LiveOutputState::Idle;
+        let work_message_id = if is_idle || reply.is_some() {
+            None
+        } else {
+            self.work.as_ref().map(|work| work.message_id.clone())
+        };
+        let anchor_message_id = if is_idle {
+            None
+        } else {
+            self.draft
+                .as_ref()
+                .and_then(|draft| draft.attrs.edit.clone())
+                .or_else(|| self.anchor_message_id.clone())
+        };
+        let reply_message_id = reply.map(|reply| reply.message_id.clone());
+        let reply_to_message_id = reply.and_then(|reply| reply.reply_to.clone());
+        let verb = match self.state {
+            LiveOutputState::Idle => "idle",
+            LiveOutputState::Tool => "tool",
+            LiveOutputState::Thinking => "thinking",
+            LiveOutputState::Writing => {
+                if anchor_message_id.is_some() && reply_message_id.is_none() {
+                    "editing"
+                } else {
+                    "writing"
+                }
+            }
+        };
+        let block_id = if is_idle {
+            None
+        } else {
+            anchor_message_id
+                .clone()
+                .or_else(|| reply_message_id.clone())
+                .or_else(|| work_message_id.clone())
+                .or_else(|| reply_to_message_id.clone())
+                .or_else(|| self.trigger_message_id.clone())
+        };
+        let object = if is_tool {
+            match (self.tool_name.as_deref(), self.tool_detail.as_deref()) {
+                (Some(name), Some(detail)) => {
+                    Some(truncate_working_object(&format!("{name} · {detail}")))
+                }
+                (Some(name), None) => Some(truncate_working_object(name)),
+                (None, Some(detail)) => Some(truncate_working_object(detail)),
+                (None, None) => None,
+            }
+        } else {
+            None
+        };
+        let working_presence = Some(WorkingPresenceInput {
+            block_id,
+            verb: verb.to_string(),
+            object,
+            waiting_on: None,
+            since: if is_idle { None } else { self.stretch_since_ms },
+        });
         LiveOutputFrame {
             channel_id: self.channel_id.clone(),
             segment_id: reply.map_or_else(|| self.segment_id.clone(), |r| r.segment_id.clone()),
@@ -674,21 +750,11 @@ impl Reporter {
             } else {
                 None
             },
-            work_message_id: if self.state == LiveOutputState::Idle || reply.is_some() {
-                None
-            } else {
-                self.work.as_ref().map(|work| work.message_id.clone())
-            },
-            anchor_message_id: if self.state == LiveOutputState::Idle {
-                None
-            } else {
-                self.draft
-                    .as_ref()
-                    .and_then(|draft| draft.attrs.edit.clone())
-                    .or_else(|| self.anchor_message_id.clone())
-            },
-            reply_message_id: reply.map(|reply| reply.message_id.clone()),
-            reply_to_message_id: reply.and_then(|reply| reply.reply_to.clone()),
+            work_message_id,
+            anchor_message_id,
+            working_presence,
+            reply_message_id,
+            reply_to_message_id,
             reply_abandoned: None,
         }
     }
@@ -708,6 +774,25 @@ fn new_id() -> String {
 fn now_rfc3339() -> String {
     xmatrix_cli_core::instant::now_utc_rfc3339()
         .unwrap_or_else(|| "1970-01-01T00:00:00Z".to_string())
+}
+
+fn now_unix_ms() -> u64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| u64::try_from(d.as_millis()).unwrap_or(u64::MAX))
+        .unwrap_or(0)
+}
+
+fn truncate_working_object(text: &str) -> String {
+    let trimmed = text.trim();
+    if trimmed.chars().count() <= LIVE_OUTPUT_TOOL_DETAIL_MAX_CHARS {
+        return trimmed.to_string();
+    }
+    let prefix: String = trimmed
+        .chars()
+        .take(LIVE_OUTPUT_TOOL_DETAIL_MAX_CHARS.saturating_sub(1))
+        .collect();
+    format!("{prefix}…")
 }
 
 /// The start of `text` one frame carries.
@@ -997,6 +1082,34 @@ struct Live {
 }
 
 static LIVE: LazyLock<Mutex<HashMap<String, Live>>> = LazyLock::new(Default::default);
+static TRIGGER_MESSAGES: LazyLock<Mutex<HashMap<String, String>>> = LazyLock::new(Default::default);
+
+fn trigger_message_for_channel(channel_id: &str) -> Option<String> {
+    locked(&TRIGGER_MESSAGES).get(channel_id).cloned()
+}
+
+/// Records or clears the triggering Channel message id for `channel_id` so live
+/// working-presence frames can anchor to it as the final `blockId` fallback.
+pub(crate) fn set_trigger_message(channel_id: Option<&str>, message_id: Option<&str>) {
+    let Some(channel_id) = channel_id.map(str::trim).filter(|id| !id.is_empty()) else {
+        return;
+    };
+    let next = message_id
+        .map(str::trim)
+        .filter(|id| !id.is_empty())
+        .map(str::to_string);
+    {
+        let mut triggers = locked(&TRIGGER_MESSAGES);
+        if let Some(id) = next.clone() {
+            triggers.insert(channel_id.to_string(), id);
+        } else {
+            triggers.remove(channel_id);
+        }
+    }
+    if let Some(live) = locked(&LIVE).get_mut(channel_id) {
+        live.reporter.set_trigger_message_id(next);
+    }
+}
 
 /// Change what `channel_id` reports, see that its frames go out, and publish
 /// any finished work spans to the Channel activity timeline.
@@ -1988,10 +2101,66 @@ mod tests {
                 .any(|frame| frame.anchor_message_id.as_deref() == Some("block-42")),
             "expected live frame to carry anchor_message_id=block-42: {queued:?}"
         );
+        let editing_presence = queued
+            .iter()
+            .find_map(|frame| frame.working_presence.as_ref())
+            .expect("expected working_presence on editing frame");
+        assert_eq!(editing_presence.verb, "editing");
+        assert_eq!(editing_presence.block_id.as_deref(), Some("block-42"));
+        assert!(editing_presence.since.is_some());
+
         let _ = reporter.text("⟦/say⟧");
         reporter.turn_ended();
         let ended = frames(&mut reporter);
         assert!(ended.iter().all(|frame| frame.anchor_message_id.is_none()));
+        let idle_presence = ended
+            .last()
+            .and_then(|frame| frame.working_presence.as_ref())
+            .expect("expected idle working_presence on turn_ended");
+        assert_eq!(idle_presence.verb, "idle");
+        assert_eq!(idle_presence.block_id, None);
+    }
+
+    #[test]
+    fn working_presence_tracks_block_priority_sanitized_object_and_continuous_since() {
+        let mut reporter = reporter();
+        reporter.set_trigger_message_id(Some("trigger-1".into()));
+        reporter.turn_started();
+        let thinking = frames(&mut reporter);
+        let think_wp = thinking
+            .last()
+            .and_then(|f| f.working_presence.as_ref())
+            .expect("thinking working_presence");
+        assert_eq!(think_wp.verb, "thinking");
+        // WorkSpan is active during turn_started, so work_message_id takes priority over trigger_message_id.
+        assert_eq!(
+            think_wp.block_id.as_deref(),
+            thinking.last().and_then(|f| f.work_message_id.as_deref())
+        );
+        let start_since = think_wp.since.expect("continuous stretch since");
+
+        reporter.tool(Some("Bash"), Some("pnpm test"), None);
+        let tool_frames = frames(&mut reporter);
+        let tool_wp = tool_frames
+            .last()
+            .and_then(|f| f.working_presence.as_ref())
+            .expect("tool working_presence");
+        assert_eq!(tool_wp.verb, "tool");
+        assert_eq!(tool_wp.object.as_deref(), Some("Bash · pnpm test"));
+        // Switching tools preserves the continuous stretch start timestamp.
+        assert_eq!(tool_wp.since, Some(start_since));
+
+        // Streaming a new reply switches blockId to reply_message_id and verb to writing.
+        assert!(reporter.text("⟦say⟧Hello world").is_empty());
+        let reply_frames = frames(&mut reporter);
+        let reply_frame = reply_frames.last().expect("reply frame");
+        let reply_wp = reply_frame
+            .working_presence
+            .as_ref()
+            .expect("reply working_presence");
+        assert_eq!(reply_wp.verb, "writing");
+        assert_eq!(reply_wp.block_id, reply_frame.reply_message_id);
+        assert_eq!(reply_wp.since, Some(start_since));
     }
 
     #[tokio::test]

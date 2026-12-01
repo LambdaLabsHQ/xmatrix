@@ -16,6 +16,7 @@ import type {
 } from "../authority.js";
 import type { ChannelActivity } from "../channel-activity.js";
 import type { LlmUsage } from "../authority-runtime.js";
+import type { WorkingPresenceInput } from "../working-presence.js";
 
 /**
  * Advertised in `agent_instance_connected.hubCapabilities` when the Hub honors
@@ -321,6 +322,8 @@ export interface LiveOutputFrame {
   workMessageId?: string;
   /** Channel block/message id this live work anchors to (e.g. a block being edited in place or trigger message), for right-rail jump-to-block navigation. */
   anchorMessageId?: string;
+  /** Unified working-cursor presence for this Run (`{ blockId, verb, object, since }`); Hub/Web bind `actor` from `instanceId`. */
+  workingPresence?: WorkingPresenceInput;
   /**
    * The segment is a reply the Instance is writing: when it finishes, the
    * runtime sends it as a Channel message with this message id, and a reader
