@@ -45,6 +45,13 @@ export function normalizeSentryPublicIntegrationScopes(value: unknown): string |
   return undefined;
 }
 
+/**
+ * What a Channel shows of a connector result right after the command that asked for it, before a
+ * reader hovers it for the whole result: its title (first meaningful line), its first few lines, a
+ * one-line excerpt, or only how it ended.
+ */
+export type ConnectorResultPreview = "title" | "lines" | "excerpt" | "status";
+
 export interface AppConnectorProviderManifest {
   id: AppConnectorProviderId;
   name: string;
@@ -60,6 +67,8 @@ export interface AppConnectorProviderManifest {
    * deleted at that age, and at once when the connection is disconnected.
    */
   resultRetentionDays?: number;
+  /** How a Channel previews this provider's results beside the command; an action may override it. */
+  resultPreview?: ConnectorResultPreview;
   auth: {
     type: "oauth" | "api-token";
     scopes: string[];
@@ -181,6 +190,8 @@ export interface AppConnectorProviderManifest {
      * Missing means `allow`. Overrides are set by a Space admin.
      */
 
+    /** How a Channel previews this action's result beside the command (`connectorResultPreviewOf`). */
+    resultPreview?: ConnectorResultPreview;
     /** How to write the command after `@<provider>:<action>`, shown in completion and help. */
     usage?: string;
     completion?: {
@@ -514,3 +525,13 @@ export const APP_CONNECTOR_PROVIDER_MANIFESTS: AppConnectorProviderManifest[] = 
   },
   ...EVENT_CONNECTOR_MANIFESTS,
 ];
+
+/**
+ * The preview a result of `providerId`'s `actionId` gets: the action's own, else its provider's,
+ * else the first lines of what a read returned and the title of what a write did.
+ */
+export function connectorResultPreviewOf(providerId: string, actionId: string): ConnectorResultPreview {
+  const manifest = APP_CONNECTOR_PROVIDER_MANIFESTS.find((candidate) => candidate.id === providerId);
+  const action = manifest?.actions.find((candidate) => candidate.id === actionId);
+  return action?.resultPreview ?? manifest?.resultPreview ?? (action?.effect === "write" ? "title" : "lines");
+}

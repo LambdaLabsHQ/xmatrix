@@ -1203,6 +1203,16 @@ GitHub triggers may use either spelling.
     and catch-up queue work only for that Instance, without interrupting its
     active turn. Other Instances and receipts without a retained Agent caller
     receive context. Older receipts without that metadata remain context.
+  - The Web draws a receipt on the command it answers instead of as its own
+    row, with the same chip, status words, tones and card as an `@` Agent's
+    invocation: how it ended follows the command inside its highlight (Done,
+    Failed, Blocked, Denied, Queued, Ignored), a preview follows the chip, and
+    hovering or pressing either opens the whole receipt. The
+    preview is the manifest's `resultPreview` (`title`, `lines`, `excerpt` or
+    `status`) on the action, else on the provider, else `lines` for a read and
+    `title` for a write (`connectorResultPreviewOf`). A receipt keeps its row
+    when its command is not loaded, was edited or recalled, or when it carries
+    a fix for a person to make. Agents still read the receipt message itself.
   - Subscribed native events queue work for the Channel's existing Instances.
     App receipt/event text is external data, never mention or lifecycle syntax.
     After commit the existing bounded wake authority resumes sleeping or

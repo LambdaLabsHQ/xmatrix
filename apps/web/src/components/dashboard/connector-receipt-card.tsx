@@ -11,7 +11,7 @@ import { GmailMessageCard } from "./gmail-message-card";
 import { splitConnectorResult } from "@/lib/connector-result";
 import { ConnectorResultLinkAction } from "./connector-result-link";
 
-const OUTCOMES: Record<ConnectorReceiptStatus, { label: string; tone: StatusTone; Icon: typeof CircleCheck }> = {
+const CONNECTOR_RECEIPT_OUTCOMES: Record<ConnectorReceiptStatus, { label: string; tone: StatusTone; Icon: typeof CircleCheck }> = {
   completed: { label: "Completed", tone: "settled", Icon: CircleCheck },
   failed: { label: "Failed", tone: "alert", Icon: CircleX },
   blocked: { label: "Blocked", tone: "alert", Icon: Ban },
@@ -37,7 +37,7 @@ export function ConnectorReceiptCard({ entries, collapsed = false, components, p
   return (
     <div className="app-connector-receipt" data-testid="connector-receipt">
       {entries.map((entry, index) => {
-        const outcome = entry.status ? OUTCOMES[entry.status] : undefined;
+        const outcome = entry.status ? CONNECTOR_RECEIPT_OUTCOMES[entry.status] : undefined;
         const email = entry.private || !entry.detail ? undefined : parseGmailMessage(entry.detail);
         const result = entry.private || email || !entry.detail ? undefined : splitConnectorResult(entry.detail);
         return (

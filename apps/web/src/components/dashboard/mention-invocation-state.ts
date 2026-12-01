@@ -14,7 +14,7 @@ export type InvocationTone = "active" | "waiting" | "error" | "success" | "neutr
  *  the call to its end — Sent, Queued behind what the Instance is doing,
  *  Working, then Replied or Done. */
 export type InvocationChip = "Starting" | "Started" | "Sent" | "Queued" | "Working" | "Replied" | "Done" | "Failed" | "Stopped" | "Stopping" | "Unconfirmed" |
-  "Switching" | "Switched" | "Options" | "Not found" | "Not stopped";
+  "Switching" | "Switched" | "Options" | "Not found" | "Not stopped" | "Blocked" | "Denied" | "Ignored";
 export type InvocationStep = { label: string; at?: string; state: "done" | "current" | "unknown" | "failed";
   /** A short fact about how the step resolved, shown beside its label. */
   note?: string;
@@ -30,6 +30,7 @@ const CHIP_TONE: Record<InvocationChip, InvocationTone> = {
   Done: "success", Failed: "error", Stopped: "neutral",
   Stopping: "active", Unconfirmed: "waiting",
   Switching: "active", Switched: "success", Options: "neutral", "Not found": "error", "Not stopped": "neutral",
+  Blocked: "error", Denied: "error", Ignored: "neutral",
 };
 /** Only a startup, a stop, a switch or a page call's turn still in progress may spin. */
 export function invocationChipStatus(label: InvocationChip, detail: string, animate = false) {

@@ -40,6 +40,7 @@ import {
   type AgentInvocationQueryPage,
   type ChannelAttachment,
   type ChannelSnapshot,
+  type ConnectorInvocation,
   type InteractionDecisionWindow,
   type InteractionLaunchOption,
   type PageMessageEdit,
@@ -84,6 +85,7 @@ import { CitingConversationContext, clearOpenedPassage, PASSAGE_HIGHLIGHT, passa
 import { scheduleTextareaSelection } from "./composer-caret";
 import { PendingLaunchDecisionLine } from "./composer-launch-bar";
 import { ConnectorReceiptCard } from "./connector-receipt-card";
+import { ConnectorResultChip } from "./connector-inline-result";
 import { LoadingImage, MediaSkeleton } from "./content-skeleton";
 import { GitHubWordsSlip, PullRequestSlip } from "./conversation-activity-row";
 import { buildConversationRows, sinceDigest, timelineItemGitHubFact } from "./conversation-activity-rows";
@@ -685,7 +687,8 @@ export const MessageTimeline = memo(function MessageTimeline({
     if (jumpStartRef.current?.messageId !== messageId) {
       jumpStartRef.current = { messageId, wasInView: timelineRowIsInFullView(resolveTimelineAnchor(anchorHash, container), container) };
     }
-    const index = rows.findIndex((i) => i.messageId === messageId || i.folded?.some((e) => e.messageId === messageId));
+    const index = rows.findIndex((i) => i.messageId === messageId || i.folded?.some((e) => e.messageId === messageId)
+      || i.connectorResults?.some((e) => e.messageId === messageId));
     if (index < 0) return "unavailable";
     readingAnchor.release();
     if (opening) {
@@ -841,8 +844,16 @@ export const MessageTimeline = memo(function MessageTimeline({
         data-timeline-rise-row={Date.now() - (arrivedAt.get(message.id) ?? 0) < TIMELINE_ARRIVAL_FRESH_MS ? "sent" : ""}
         data-exposure-channel={message.channelId ?? channel?.id}
         data-exposure-sequence={typeof message.sequence === "number" && Number.isFinite(message.sequence) && message.sequence > 0 ? message.sequence : undefined}
-        className={cn(message.messageId && message.messageId === highlightMessageId && "scroll-mt-20 message-jump-highlight")}
+        className={cn(
+          highlightMessageId && (message.messageId === highlightMessageId || message.connectorResults?.some((r) => r.messageId === highlightMessageId))
+            && "scroll-mt-20 message-jump-highlight",
+          message.connectorResults?.length && "relative",
+        )}
       >
+        {/* A receipt drawn on its command is reached at the command's row. */}
+        {message.connectorResults?.map((receipt) => (
+          <span key={receipt.id} id={messageAnchorId(receipt)} aria-hidden="true" className="pointer-events-none absolute inset-0" />
+        ))}
         {since && message.id === sinceRowId && <SinceDivider digest={since} />}
         <MessageRow
           message={message}
@@ -1647,9 +1658,15 @@ const MessageRow = memo(function MessageRow({
     <MessageProgramFlow spaceId={programSpaceId} programId={message.messageId} token={token} userId={viewerUserId}
       render={(text) => <RichMessageContent body={text} components={markdownComponents} />} />
   ) : null), [programSpaceId, token, message.messageId, viewerUserId, markdownComponents]);
+  const connectorResults = message.connectorResults;
+  const connectorChip = useMemo(() => connectorResults?.length ? (invocation: ConnectorInvocation, text: string) => (
+    <ConnectorResultChip invocation={invocation} text={text} results={connectorResults} components={markdownComponents}
+      {...(channel ? { channelId: channel.id } : {})} token={token} />
+  ) : undefined, [connectorResults, markdownComponents, channel, token]);
   const richMessage = useMemo(
-    () => prepareRichMessageContent({ body: hasCardBody ? "" : displayBody, collapsed: collapsible && !expanded, components: markdownComponents, connector: connectorInvocation }),
-    [hasCardBody, displayBody, collapsible, expanded, markdownComponents, connectorInvocation],
+    () => prepareRichMessageContent({ body: hasCardBody ? "" : displayBody, collapsed: collapsible && !expanded, components: markdownComponents,
+      connector: connectorInvocation, connectorChip }),
+    [hasCardBody, displayBody, collapsible, expanded, markdownComponents, connectorInvocation, connectorChip],
   );
   const drawPicture = (place: number) => {
     const attachment = message.attachments?.[place - 1];
