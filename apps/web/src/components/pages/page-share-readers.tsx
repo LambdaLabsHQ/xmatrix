@@ -1,6 +1,6 @@
 "use client";
 
-import { useState, type FormEvent } from "react";
+import { useState, type CSSProperties, type FormEvent } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { Globe, Lock, Mail, UserPlus, Users, X } from "lucide-react";
 import type { PageSharing, SpaceMember } from "@xmatrix/protocol";
@@ -146,6 +146,9 @@ function SharePeople({ sharing, members, onChange }: {
   );
 }
 
+/** The glass edge and meniscus every panel field draws, turned off. */
+const FLAT_FIELD = { "--app-glass-edge": "0 0 transparent", "--app-liquid-meniscus-top": "transparent" } as CSSProperties;
+
 /**
  * Addresses outside the Space a page is shared with: whoever signs in with one reads the page, and the pages
  * below it that are not restricted, at its reader address, and nothing else of the Space.
@@ -194,6 +197,8 @@ function ShareGuests({ spaceId, pageId, token, sharing, publicLink, onChanged }:
         <form className="mt-1 flex items-center gap-2" onSubmit={submit}>
           <Input type="text" inputMode="email" autoComplete="off" value={draft} placeholder="name@company.com"
             aria-label="Share with an email address" className="h-8 rounded-full px-3 text-[13px]"
+            // A field on the panel, flat: no glass edge or shadow under it (Daniel 2026-12-01).
+            style={FLAT_FIELD}
             disabled={!sharing || add.isPending} onChange={(event) => setDraft(event.target.value)} />
           <DialogButton type="submit" icon={UserPlus} busy={add.isPending} disabled={!sharing || !draft.trim()}
             className="h-8 min-w-0 shrink-0 px-3 text-[13px]">Share</DialogButton>
