@@ -372,16 +372,26 @@ fn render_history_entry(message: &ChannelMessage, read_at: Option<&str>) -> Stri
 /// kept addressing an Instance that was gone. Each body is cut short: the run
 /// needs to know it happened, and `xmatrix channel history` has the rest. The
 /// messages say what each one was, so the block adds no reading of its own.
+#[cfg(test)]
 pub(crate) fn render_channel_context_block(
     channel_id: &str,
     messages: &[ChannelMessage],
     read_at: Option<&str>,
 ) -> Option<String> {
+    render_channel_context_block_with_evictions(channel_id, messages, read_at, 0)
+}
+
+pub(crate) fn render_channel_context_block_with_evictions(
+    channel_id: &str,
+    messages: &[ChannelMessage],
+    read_at: Option<&str>,
+    evicted_count: usize,
+) -> Option<String> {
     let shown: Vec<&ChannelMessage> = messages
         .iter()
         .filter(|message| !xmatrix_cli_core::protocol::is_work_activity(message.metadata.as_ref()))
         .collect();
-    if shown.is_empty() {
+    if shown.is_empty() && evicted_count == 0 {
         return None;
     }
     let entries: String = shown
@@ -390,15 +400,33 @@ pub(crate) fn render_channel_context_block(
             let mut brief = (*message).clone();
             if brief.body.chars().count() > CONTEXT_ENTRY_MAX_CHARS {
                 brief.body = brief.body.chars().take(CONTEXT_ENTRY_MAX_CHARS).collect();
-                brief.body.push('…');
+                if brief.edited_at.is_some()
+                    && brief.recalled_at.is_none()
+                    && brief.deleted_at.is_none()
+                {
+                    brief.body.push_str(&format!(
+                        "… [truncated — run `xmatrix channel history {channel_id}` for full block]"
+                    ));
+                } else {
+                    brief.body.push('…');
+                }
             }
             render_history_entry(&brief, read_at)
         })
         .collect();
+    let resync_note = if evicted_count > 0 {
+        format!(
+            "Note: {evicted_count} earlier update(s) in channel {channel_id} were evicted before \
+             this turn; run `xmatrix channel history {channel_id}` if you need a fresh full snapshot.\n\n"
+        )
+    } else {
+        String::new()
+    };
     Some(format!(
         "Also in channel {channel_id} since your last turn — {} message(s). `xmatrix list` \
          shows who is live now; `xmatrix agent list` shows which harnesses each machine runs.\n\
          \n\
+         {resync_note}\
          {entries}\
          End of channel context.",
         shown.len()
@@ -680,5 +708,23 @@ mod tests {
         assert!(block.contains("[messageId=m-edit] [edited v3]:"), "{block}");
         assert!(block.contains("  updated requirement"), "{block}");
         assert!(block.contains("[messageId=m-del]:\n  (deleted)"), "{block}");
+    }
+
+    #[test]
+    fn render_channel_context_block_adds_resync_hints_for_truncated_edits_and_evictions() {
+        let mut big_edit = message("m-big-edit", 4, "Daniel", &"a".repeat(700));
+        big_edit.entity_version = Some(5);
+        big_edit.edited_at = Some("2026-08-10T17:04:00.000Z".into());
+
+        let block = render_channel_context_block_with_evictions("channel-1", &[big_edit], None, 3)
+            .expect("context block with resync hints");
+        assert!(
+            block.contains("Note: 3 earlier update(s) in channel channel-1 were evicted"),
+            "{block}"
+        );
+        assert!(
+            block.contains("[truncated — run `xmatrix channel history channel-1` for full block]"),
+            "{block}"
+        );
     }
 }
