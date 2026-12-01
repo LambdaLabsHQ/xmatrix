@@ -50,7 +50,6 @@ pub mod private_upload;
 pub mod profile;
 pub mod protocol;
 pub mod quota_access;
-pub mod read_through;
 pub mod route_key;
 pub mod run_env;
 pub mod space_ref;

@@ -1,5 +1,13 @@
 # Release Updates
 
+## Unreleased: the CLI no longer tracks or attests how far a Run has read its Channel
+
+With the Hub's read-before-send check gone, what served it in the CLI goes too: the per-Run `.read-through` file and the `read_through` module, the `readThroughSequence` field on a send, the resend without it for an older Hub, and the branch that fetched and printed unread messages after a refusal. `append_message` returns a plain `CliError`; a marked reply and `xmatrix send` are the same send again, so `attests_read` (added a few hours earlier) is removed. The daemon still accepts the field from an older CLI on the same machine.
+
+Also here: `runtime_handoff_p2p` used its own hex encoder, which failed core's `no_crate_on_core_writes_its_own_hex_encoder` on main; it uses `xmatrix_cli_core::hex` now.
+
+CLI. Recovery is a CI-validated beta reverting this change.
+
 ## Unreleased: a reply an Agent streams with ⟦say⟧ is sent whatever arrived while it was written
 
 A marked reply (`⟦say⟧ … ⟦/say⟧`) went through the same read check as `xmatrix send`: the Hub refuses a message from a sender that has not read the Channel's newest messages. For a reply people watch being written this is the wrong way round. A message that arrived while the Agent wrote made the finished reply be refused and taken off the screen, and the person saw their question go unanswered. A marked reply now attests no read position (`OutgoingMessage::attests_read`), so the Hub has nothing to refuse it over; the message that arrived reaches the Agent as any other does. `xmatrix send` keeps the check.
