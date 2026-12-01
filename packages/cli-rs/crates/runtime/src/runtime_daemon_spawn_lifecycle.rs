@@ -31,9 +31,19 @@ fn resolve_registration_spawn(
         ));
     }
     let workspace_reference = binding.resources.workspaces.first();
-    // Only a launch with no registered workspace runs in a managed
-    // directory, which the Hub places by its management Space key.
-    if intent.management_space_id.is_some() && workspace_reference.is_some() {
+    // A launch with no registered workspace runs in a managed directory,
+    // which the Hub places by its management Space key; so does one admitted
+    // for a repository its Run checks out itself (`managed_repo_launch_v1`).
+    let checks_out_admitted_repo = intent.checkout_repo.as_deref().is_some_and(|repo| {
+        workspace_reference.and_then(|reference| reference.strip_prefix("repo:")) == Some(repo)
+            && intent.remote_repo.is_none()
+            && !intent.run_worktree
+            && intent.management_space_id.is_some()
+    });
+    if intent.management_space_id.is_some()
+        && workspace_reference.is_some()
+        && !checks_out_admitted_repo
+    {
         return Err(CliError::Launch(
             "Registered launch contains unadmitted workspace or execution overrides".into(),
         ));
@@ -57,6 +67,7 @@ fn resolve_registration_spawn(
                 ));
             }
         }
+        Some(Some(_)) if checks_out_admitted_repo => {}
         Some(Some(repo)) if !repo.is_empty() => {
             if intent.remote_repo.as_deref() != Some(repo)
                 || !intent.run_worktree
