@@ -61,15 +61,12 @@ test("one sender's lines sit at one pitch and a new sender opens wider", async (
   })));
   await expect(page.locator(".app-message-row")).toHaveCount(senders.length);
 
-  // Blank between one row's text and the next row's first ink (header or text).
+  // Blank between one row's text and the next row's text (headers float on hover so rest is pure document prose).
   const gaps = await page.evaluate(() => {
     const rows = Array.from(document.querySelectorAll<HTMLElement>(".app-message-row"));
     const spans = rows.map((row) => {
-      const ink = [".app-message-author-trigger", ".app-message-meta", ".rich-message"]
-        .map((selector) => row.querySelector<HTMLElement>(selector))
-        .filter((element): element is HTMLElement => element !== null)
-        .map((element) => element.getBoundingClientRect());
-      return { top: Math.min(...ink.map((box) => box.top)), bottom: row.querySelector<HTMLElement>(".rich-message")!.getBoundingClientRect().bottom };
+      const box = row.querySelector<HTMLElement>(".rich-message")!.getBoundingClientRect();
+      return { top: box.top, bottom: box.bottom };
     });
     return spans.slice(1).map((span, index) => Math.round(span.top - spans[index].bottom));
   });

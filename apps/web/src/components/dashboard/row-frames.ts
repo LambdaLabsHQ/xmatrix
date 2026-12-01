@@ -4,15 +4,17 @@
 
 export const MESSAGE_ROW_CLASS_NAME =
   "app-message-row group/row relative block px-5";
-/** A row that opens with its sender's header; a continuation is `py-0.5`. */
+/** A row that starts a new speaker's stretch gets subtle section breathing room; a continuation is `py-0.5`. */
 export const MESSAGE_ROW_HEADED_CLASS_NAME = "pt-3 pb-0.5";
 export const MESSAGE_COLUMN_CLASS_NAME = "min-w-0 flex-1";
-export const MESSAGE_HEAD_CLASS_NAME = "app-message-head flex min-w-0 items-start gap-2";
+/** Floating hover-only provenance bar riding the top-left edge so the document stays headerless at rest. */
+export const MESSAGE_HEAD_CLASS_NAME =
+  "app-message-head pointer-events-none absolute -top-6 left-5 z-10 flex max-w-[calc(100%-11rem)] items-center opacity-0 transition-opacity group-hover/row:pointer-events-auto group-hover/row:opacity-100 group-focus-within/row:pointer-events-auto group-focus-within/row:opacity-100";
 export const MESSAGE_META_CLASS_NAME =
-  "app-message-meta flex min-h-6 min-w-0 flex-1 flex-wrap items-center gap-x-2 gap-y-1";
-export const MESSAGE_AUTHOR_NAME_CLASS_NAME = "app-message-author-name shrink-0 whitespace-nowrap text-[15px] font-black";
+  "app-message-meta inline-flex min-w-0 flex-wrap items-center gap-x-1.5 gap-y-0.5 rounded-full bg-background/95 px-2.5 py-0.5 shadow-xs ring-1 ring-border/60 backdrop-blur-xs";
+export const MESSAGE_AUTHOR_NAME_CLASS_NAME = "app-message-author-name shrink-0 whitespace-nowrap text-[12px] font-semibold text-foreground/85";
 export const MESSAGE_TIMESTAMP_CLASS_NAME = "app-message-timestamp shrink-0 tabular-nums";
-export const MESSAGE_HEADER_TIMESTAMP_CLASS_NAME = "shrink-0 text-xs text-muted-foreground";
+export const MESSAGE_HEADER_TIMESTAMP_CLASS_NAME = "shrink-0 text-[11px] text-muted-foreground";
 /** Reading rhythm for channel prose: line-height 1.75, 16px between paragraphs. */
 export const RICH_MESSAGE_CLASS_NAME =
   "rich-message mt-0.5 min-w-0 max-w-full break-words [overflow-wrap:anywhere] text-[15px] leading-[1.75] text-foreground";

@@ -1790,18 +1790,16 @@ const MessageRow = memo(function MessageRow({
           className="app-message-continuation-time pointer-events-none invisible absolute right-5 bottom-0.5 whitespace-nowrap text-[10px] text-muted-foreground group-hover/row:visible" />
       )}
       <div className={MESSAGE_COLUMN_CLASS_NAME}>
-        {message.continuation && message.sendStatus === "pending" && <div className="mb-0.5"><MessageSendingMark label /></div>}
-        {message.continuation && liveMark && <div className="group/live mb-0.5 flex min-w-0">{liveMark}</div>}
-        {!message.continuation && (
-          <div className={cn(MESSAGE_HEAD_CLASS_NAME, compactLayout && "mb-1 items-center gap-2")}>
-            <div className={cn(MESSAGE_META_CLASS_NAME, compactLayout && "gap-x-1.5", writing && !liveIdentityOpen && "flex-nowrap", writing && "group/live")}>
+        {message.sendStatus === "pending" && <div className="mb-0.5"><MessageSendingMark label /></div>}
+        {liveMark && <div className="group/live mb-0.5 flex min-w-0">{liveMark}</div>}
+        {!message.continuation && !workActivity && !liveWork && (
+          <div className={cn(MESSAGE_HEAD_CLASS_NAME, compactLayout && "left-4", actionsOpen && "pointer-events-auto opacity-100")}>
+            <div className={cn(MESSAGE_META_CLASS_NAME, writing && !liveIdentityOpen && "flex-nowrap", writing && "group/live")}>
               {authorTriggerNode}
               {sourceApplication && (
-                <span className="text-xs text-muted-foreground" title="OAuth application name supplied by its registration">via {sourceApplication.name}</span>
+                <span className="text-[11px] text-muted-foreground" title="OAuth application name supplied by its registration">via {sourceApplication.name}</span>
               )}
               {!writing && <MessageTimestamp value={message.sentAt} className={MESSAGE_HEADER_TIMESTAMP_CLASS_NAME} />}
-              {message.sendStatus === "pending" && <MessageSendingMark label />}
-              {liveMark}
               <span className={identityShown ? "contents" : "hidden"} data-live-identity={writing ? (liveIdentityOpen ? "open" : "closed") : undefined}>
                 {message.senderKind === "agent" && !message.reservedSystemAgent
                   && (!message.retagged || message.retagged.keys.some((k) => k === "owner" || k === "machine")) && (
