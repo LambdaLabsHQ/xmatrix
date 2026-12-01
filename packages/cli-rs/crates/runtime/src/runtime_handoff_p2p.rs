@@ -1174,29 +1174,23 @@ async fn race_direct_tcp(
         candidates.sort_by_key(|addr| if addr.ip().is_loopback() { 0 } else { 1 });
     }
 
-    let mut set = tokio::task::JoinSet::new();
-    for addr in candidates {
-        set.spawn(async move {
-            let stream = tokio::time::timeout(DIRECT_TCP_CONNECT_TIMEOUT, TcpStream::connect(addr))
-                .await
-                .map_err(|_| format!("connect to {addr} timed out"))?
-                .map_err(|error| format!("connect to {addr} failed: {error}"))?;
-            let _ = stream.set_nodelay(true);
-            Ok::<TcpStream, String>(stream)
-        });
-    }
-    let mut last_error = "no direct TCP endpoint reachable".to_string();
-    while let Some(joined) = set.join_next().await {
-        match joined {
-            Ok(Ok(stream)) => {
-                set.abort_all();
-                return Ok(stream);
-            }
-            Ok(Err(error)) => last_error = error,
-            Err(error) => last_error = error.to_string(),
-        }
-    }
-    Err(last_error)
+    let attempts: Vec<_> = candidates
+        .into_iter()
+        .map(|addr| {
+            Box::pin(async move {
+                let stream =
+                    tokio::time::timeout(DIRECT_TCP_CONNECT_TIMEOUT, TcpStream::connect(addr))
+                        .await
+                        .map_err(|_| format!("connect to {addr} timed out"))?
+                        .map_err(|error| format!("connect to {addr} failed: {error}"))?;
+                let _ = stream.set_nodelay(true);
+                Ok::<TcpStream, String>(stream)
+            })
+        })
+        .collect();
+    futures_util::future::select_ok(attempts)
+        .await
+        .map(|(stream, _remaining)| stream)
 }
 
 async fn connect_handoff_pipe(
