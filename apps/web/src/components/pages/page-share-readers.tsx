@@ -146,8 +146,9 @@ function SharePeople({ sharing, members, onChange }: {
   );
 }
 
-/** The glass edge and meniscus every panel field draws, turned off. */
-const FLAT_FIELD = { "--app-glass-edge": "0 0 transparent", "--app-liquid-meniscus-top": "transparent" } as CSSProperties;
+/** A flat field: the panel's link tint instead of the glass edge, meniscus and shadow every panel field draws. */
+const FLAT_FIELD = { "--app-glass-edge": "0 0 transparent", "--app-liquid-meniscus-top": "transparent",
+  "--app-liquid-control-bg": "color-mix(in oklab, var(--foreground) 6%, transparent)" } as CSSProperties;
 
 /**
  * Addresses outside the Space a page is shared with: whoever signs in with one reads the page, and the pages
