@@ -208,6 +208,32 @@ pub struct MachineHandoffContext {
     pub error: Option<String>,
 }
 
+/// Opaque offer returned on a handoff stop and forwarded to the successor's
+/// spawn. Carries zero source code, diffs, filenames, or branch names: only
+/// what the successor needs to pull the E2EE-encrypted package peer-to-peer.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct MachineHandoffPackageOffer {
+    pub transfer_id: String,
+    pub source_machine_id: String,
+    /// Source machine's ephemeral X25519 public key (base64, 32 bytes).
+    pub sender_public_key: String,
+    /// Single-use peer authentication token (base64, 32 bytes).
+    pub access_token: String,
+    /// Direct TCP candidate addresses (`ip:port`) offered by the source machine.
+    #[serde(default)]
+    pub direct_endpoints: Vec<String>,
+    /// Plaintext archive SHA-256 hex verified end-to-end after decryption.
+    pub package_sha256: String,
+    /// Plaintext archive size in bytes.
+    pub package_bytes: u64,
+    /// Number of repositories packaged.
+    #[serde(default)]
+    pub workspace_count: usize,
+    /// ISO-8601 expiry timestamp after which the source discards the package.
+    pub expires_at: String,
+}
+
 impl MachineWorktreeDisposition {
     pub fn as_str(self) -> &'static str {
         match self {
@@ -389,6 +415,9 @@ pub enum MachineDaemonCommand {
         /// stopped for this handoff.
         #[serde(default)]
         handoff_context: Option<MachineHandoffContext>,
+        /// Opaque P2P E2EE workspace package offer from the source machine.
+        #[serde(default)]
+        handoff_package: Option<MachineHandoffPackageOffer>,
         #[serde(default)]
         context: Option<MachineSpawnContext>,
         #[serde(default)]
@@ -863,6 +892,8 @@ pub enum MachineDaemonReport {
         #[serde(skip_serializing_if = "Option::is_none", default)]
         handoff_context: Option<MachineHandoffContext>,
         #[serde(skip_serializing_if = "Option::is_none", default)]
+        handoff_package: Option<MachineHandoffPackageOffer>,
+        #[serde(skip_serializing_if = "Option::is_none", default)]
         relay_lease: Option<MachineDaemonCommandLease>,
     },
     MachineRequestResolve {
@@ -1109,6 +1140,13 @@ pub enum MachineDaemonConnectionEvent {
     CliRelease {
         channel: String,
         version: String,
+    },
+    /// Hub woke this source daemon to join a zero-storage E2EE rendezvous pipe
+    /// because the successor could not connect directly via TCP.
+    HandoffRelay {
+        transfer_id: String,
+        pipe_path: String,
+        pipe_token: String,
     },
 }
 

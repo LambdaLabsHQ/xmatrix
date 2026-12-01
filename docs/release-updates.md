@@ -1,5 +1,14 @@
 # Release Updates
 
+## Unreleased: handoff transfers unpushed commits and working edits peer-to-peer with end-to-end encryption
+
+When an Agent handed off work (including cross-machine and nested `A → B → C` handoffs), the successor received only the conversation summary (`HANDOFF.md`) and lost unpushed commits and uncommitted/untracked working edits—especially for dynamic `xmatrix repo checkout` slots or ruleset-protected repositories where pushing a temporary handoff branch to GitHub fails or leaks work in progress.
+
+- **Peer-to-peer E2EE workspace packaging (CLI + repo-pool)**: When stopping for a handoff, the source Machine daemon scans active, retained, and evicted checkouts (and inherits any unconsumed bundles from an earlier handoff), captures each modified repository as an incremental `git bundle` (skipping clean default-branch checkouts), writes an owner-only `XMHP\x01` archive on local disk (capped at 128 MiB), and sends only an opaque offer (`transferId`, `keyId`, `sha256`, `byteLength`, optional LAN/loopback endpoint hints) to the Hub—never source code, diffs, filenames, branch names, or commit messages.
+- **Direct TCP first, zero-storage Hub blind pipe fallback**: The successor Machine races direct TCP connections (loopback on same machine, LAN/Tailscale/public endpoint across machines) against a transient Hub WebSocket binary pipe (`/ws/handoff-pipe`, `/api/machine-daemon/handoff-relay`) backed strictly by volatile DO RAM with zero Postgres/R2/DO-storage writes. Both transports run the same mutual HMAC-SHA256 peer authentication, ephemeral X25519 + HKDF-SHA256 + ChaCha20-Poly1305 chunked stream encryption, whole-archive SHA-256 verification, and encrypted ACK that immediately evicts and deletes the source archive.
+- **Automatic workspace restore & `checkoutRepo` fix**: Restoring a bundle checks out the predecessor's branch/HEAD and runs `git reset --mixed HEAD~1` when dirty so uncommitted and untracked edits land directly in the successor's working tree with no synthetic commit; `xmatrix repo checkout` automatically restores matching bundles and `product-agent-mention.ts` now falls back from `remoteRepo` to `checkoutRepo`.
+- Protocol, DB, Hub, CLI, and docs (`docs/same-machine-instance-handoff.md`); no schema migration. Recovery is a CI-validated beta reverting this change.
+
 ## Unreleased: a followed workflow run that another run replaces hands its followers to that run, and a re-run says its own verdict
 
 A conversation that follows a workflow run (`xmatrix channel subscribe <run URL>`) heard only "cancelled" when a newer run of the same workflow replaced it, as a release train does when a newer train takes over its intents, and stopped following. The run that went on instead finished unseen, and the Agent that waited slept through it. A re-run of a followed run was lost too: its verdict had the first attempt's message id, so it was dropped as a repeat and woke nobody.

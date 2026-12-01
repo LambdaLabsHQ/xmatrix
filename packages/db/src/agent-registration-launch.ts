@@ -115,6 +115,9 @@ interface LaunchRequest {
    * not persisted, so a retry staged before the export arrived still matches,
    * and a recovered launch starts without it. */
   handoffContext?: Record<string, unknown>;
+  /** Opaque P2P E2EE workspace package offer from the source machine (zero code
+   * or diffs). Handed to the spawn outside request identity, like `handoffContext`. */
+  handoffPackage?: Record<string, unknown>;
 }
 
 export interface RegistrationLaunchCandidate {
@@ -408,7 +411,7 @@ export class PostgresRegistrationLaunchRepository extends RegistrationPreparatio
     // adds nothing to the request identity; a launch staged before it was
     // recorded still replays. Where the launch is drawn is the same kind of
     // fact: a handoff staged before that link existed still recovers.
-    const { runMetadata: callerMetadata, presentationMessageId: _shownOn, handoffContext: _carried, ...identity } = input;
+    const { runMetadata: callerMetadata, presentationMessageId: _shownOn, handoffContext: _carried, handoffPackage: _package, ...identity } = input;
     const { sourceMention: _summon, handoffSourceInstanceId: _handoffSource, ...runMetadata } = callerMetadata ?? {};
     const requestDigest = await digestCanonicalCloneCborV1({ ...identity, body: bodyHash,
       ...(Object.keys(runMetadata).length ? { runMetadata } : {}) });
@@ -468,7 +471,7 @@ export class PostgresRegistrationLaunchRepository extends RegistrationPreparatio
         identities[0] = text(input.runId, 200);
         if (input.instanceId !== undefined) identities[1] = text(input.instanceId, 200);
       }
-      const { body: _body, handoffContext: _context, ...persistedRequest } = input;
+      const { body: _body, handoffContext: _context, handoffPackage: _package, ...persistedRequest } = input;
       const created = await tx.query({ name: "registration_launch_stage_v2", text: `INSERT INTO data.registration_launch_intents
         (actor_user_id,command_id,request_digest,space_id,owner_user_id,machine_id,harness,channel_id,source_message_id,
          selection_index,source_body_hash,source_revision,run_id,instance_id,launch_id,execution_key,control_id,
@@ -796,6 +799,7 @@ export class PostgresRegistrationLaunchRepository extends RegistrationPreparatio
         channelId: input.channelId, runId: row.run_id, instanceId: row.instance_id, launchId: row.launch_id,
         executionKey: row.execution_key, registration: registrationLaunchBindingForDaemon(binding), identityId: row.instance_id, resumeSessionKey,
         ...(input.handoffContext ? { handoffContext: input.handoffContext } : {}),
+        ...(input.handoffPackage ? { handoffPackage: input.handoffPackage } : {}),
         ...registrationLaunchSpawnFields(launch, input.key.harness),
         agentName: row.display_name, prompt: input.body,
         // The daemon places a non-repository managed directory by this key.
@@ -1061,6 +1065,8 @@ export class PostgresRegistrationLaunchRepository extends RegistrationPreparatio
     requiredCapabilities?: readonly string[];
     /** A handoff predecessor's conversation for the successor's spawn. */
     handoffContext?: Record<string, unknown>;
+    /** Opaque P2P E2EE workspace package offer for the successor's spawn. */
+    handoffPackage?: Record<string, unknown>;
   }, choose: RegistrationLaunchChooser) {
     if (Object.hasOwn(input, "oneshot") || Object.keys(input.tags ?? {}).some(key =>
         !AUTO_LAUNCH_FIELDS.includes(key as typeof AUTO_LAUNCH_FIELDS[number]))) {
@@ -1105,6 +1111,7 @@ export class PostgresRegistrationLaunchRepository extends RegistrationPreparatio
       ...(input.presentationMessageId !== undefined ? { presentationMessageId: text(input.presentationMessageId) } : {}),
       ...(candidate.machineName ? { machineName: candidate.machineName } : {}),
       ...(input.handoffContext ? { handoffContext: input.handoffContext } : {}),
+      ...(input.handoffPackage ? { handoffPackage: input.handoffPackage } : {}),
       ...selectedParameters(selected, candidate.key.harness) };
     return this.withHost(commandId, await this.prepare(request));
   }
@@ -1261,12 +1268,14 @@ export class PostgresRegistrationLaunchRepository extends RegistrationPreparatio
    */
   async handoffFallbackOrigin(input: { commandId: string; channelId: string; runId: string }): Promise<{
     actorUserId: string; body: string; tags: AutoLaunchTags; sourceInstanceId: string; presentationMessageId?: string;
-    sourceMention?: string; handoffContext?: Record<string, unknown>; failed: SpaceAgentRegistrationKey[] } | undefined> {
+    sourceMention?: string; handoffContext?: Record<string, unknown>; handoffPackage?: Record<string, unknown>;
+    failed: SpaceAgentRegistrationKey[] } | undefined> {
     const commandId = text(input.commandId, 200), channelId = text(input.channelId), runId = text(input.runId);
     const row = (await this.database.transaction({ requestId: commandId, operation: "registration.launch.handoff-fallback-origin",
-      placement: this.placement, statement: "single_read" }, tx => tx.query({ name: "registration_launch_handoff_fallback_origin_v1", text: `SELECT
+      placement: this.placement, statement: "single_read" }, tx => tx.query({ name: "registration_launch_handoff_fallback_origin_v2", text: `SELECT
         intent.actor_user_id,intent.owner_user_id,intent.machine_id,intent.harness,intent.launch_request_json,
-        launch.spawn_payload_json->>'prompt' AS prompt,launch.spawn_payload_json->'handoffContext' AS handoff_context
+        launch.spawn_payload_json->>'prompt' AS prompt,launch.spawn_payload_json->'handoffContext' AS handoff_context,
+        launch.spawn_payload_json->'handoffPackage' AS handoff_package
         FROM data.registration_launch_intents intent JOIN data.agent_launches launch ON launch.run_id=intent.run_id
         WHERE intent.run_id=$1 AND intent.channel_id=$2 AND intent.space_id=$3 AND intent.state='committed'
           AND intent.launch_request_json->'runMetadata'->>'handoffSourceInstanceId' IS NOT NULL`,
@@ -1283,11 +1292,13 @@ export class PostgresRegistrationLaunchRepository extends RegistrationPreparatio
     // A successor its author named is not replaced, as a named summon is not.
     if (tags.harness || failed.length > HANDOFF_FALLBACK_ATTEMPTS) return undefined;
     const context = row.handoff_context;
+    const pkg = row.handoff_package;
     return { actorUserId: String(row.actor_user_id), body: row.prompt, tags, failed,
       sourceInstanceId: String(metadata.handoffSourceInstanceId),
       ...(typeof request.presentationMessageId === "string" ? { presentationMessageId: request.presentationMessageId } : {}),
       ...(typeof metadata.sourceMention === "string" ? { sourceMention: metadata.sourceMention } : {}),
-      ...(context && typeof context === "object" && !Array.isArray(context) ? { handoffContext: context as Record<string, unknown> } : {}) };
+      ...(context && typeof context === "object" && !Array.isArray(context) ? { handoffContext: context as Record<string, unknown> } : {}),
+      ...(pkg && typeof pkg === "object" && !Array.isArray(pkg) ? { handoffPackage: pkg as Record<string, unknown> } : {}) };
   }
 
   /** A message that summons nobody: the harness Jev reads its author wants

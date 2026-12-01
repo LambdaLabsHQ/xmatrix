@@ -1,4 +1,7 @@
-import type { MachineHandoffContext, MachineHandoffContextRequest, MachineHandoffExport, MachineHandoffExportResult } from "../handoff-export.js";
+import type {
+  MachineHandoffContext, MachineHandoffContextRequest, MachineHandoffExport, MachineHandoffExportResult,
+  MachineHandoffPackageOffer,
+} from "../handoff-export.js";
 import type { AgentWorkingMode } from "../agent-registration-configuration.js";
 import type { AgentHarnessSpec, AgentRuntimeExecutionEvidence } from "../authority-foundation.js";
 import type { RoutingQuotaProbeRequest, RoutingQuotaProbeResponse } from "../agent-routing-quota-probe.js";
@@ -243,6 +246,8 @@ export interface MachineDaemonSpawnCommand {
   handoffSourceResumeSessionKey?: string;
   /** A handoff predecessor's conversation; the daemon writes it out for the successor. */
   handoffContext?: MachineHandoffContext;
+  /** Opaque P2P E2EE workspace package offer; the successor daemon pulls the encrypted archive directly. */
+  handoffPackage?: MachineHandoffPackageOffer;
   context?: MachineDaemonSpawnContext;
   /** @deprecated use context.goal. */
   goal?: AgentGoalStatus;
@@ -413,6 +418,8 @@ export interface MachineDaemonStopResultReport {
   handoffExport?: MachineHandoffExportResult;
   /** The conversation a stop's `handoffContext` asked for; omitted by daemons that predate it. */
   handoffContext?: MachineHandoffContext;
+  /** Opaque P2P E2EE workspace package offer created by a daemon declaring `machine_handoff_p2p_v1`. */
+  handoffPackage?: MachineHandoffPackageOffer;
   relayLease?: MachineDaemonCommandLease;
 }
 
@@ -778,6 +785,18 @@ type MachineDaemonAuthRefreshed = { ts: string; requestId?: string } & {
 type MachineDaemonUnregistered = { requestId?: string } & { type: "unregistered" };
 type MachineDaemonShutdown = { reason?: string } & { type: "shutdown_requested" };
 
+/**
+ * Transient wake telling the source daemon to attach to an ephemeral
+ * zero-storage E2EE rendezvous WebSocket pipe because direct P2P TCP could not
+ * reach it through NAT/firewall. Not persisted; never carries plaintext.
+ */
+export interface MachineDaemonHandoffRelayCommand {
+  type: "machine_handoff_relay";
+  transferId: string;
+  pipePath: string;
+  pipeToken: string;
+}
+
 export type MachineDaemonServerMessage =
   | MachineDaemonSleepCommand
   | MachineDaemonLogExcerptCommand
@@ -792,6 +811,7 @@ export type MachineDaemonServerMessage =
   | MachineDaemonShutdown
   | MachineDaemonCliReleaseNotice
   | MachineDaemonCliUpdateCheck
+  | MachineDaemonHandoffRelayCommand
   | { type: "machine_daemon_connected"; daemon: SerializedMachineDaemon; connectionEpoch: number; activation?: MachineDaemonActivationReceipt;
       /** The Hub's harness registry (`agent-presets.json` text), for a daemon declaring `hub_harness_registry_v1`. */
       harnessRegistry?: string }

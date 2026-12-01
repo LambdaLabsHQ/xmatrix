@@ -97,18 +97,85 @@ async fn serve_repo_checkout(
             .map_err(|error| CliError::Launch(format!("{repository} could not be checked out ({error})")))
     })
     .await?;
+    let mut handoff_restored: Option<serde_json::Value> = None;
+    let mut handoff_restore_error: Option<String> = None;
+    if matches!(
+        checkout.outcome,
+        repo_pool::CheckoutOutcome::Created | repo_pool::CheckoutOutcome::Reused
+    ) {
+        match restore_inherited_handoff_into_worktree(
+            &request.session_key,
+            canonical.as_str(),
+            &checkout.worktree_path,
+        )
+        .await
+        {
+            Ok(Some(restored)) => handoff_restored = Some(restored),
+            Ok(None) => {}
+            Err(error) => handoff_restore_error = Some(error),
+        }
+    }
     append_daemon_registry_audit(&format!(
-        "repo_checkout run={run_id} repo={} slot={} outcome={}",
+        "repo_checkout run={run_id} repo={} slot={} outcome={} handoff_restored={}",
         canonical.as_str(),
         checkout.slot_id.as_str(),
-        checkout.outcome.label()
+        checkout.outcome.label(),
+        handoff_restored.is_some()
     ));
     Ok(serde_json::json!({
         "repository": repository,
         "path": checkout.worktree_path.display().to_string(),
         "outcome": checkout.outcome.label(),
+        "handoffRestored": handoff_restored,
+        "handoffRestoreError": handoff_restore_error,
     })
     .to_string())
+}
+
+/// If this session inherited an unapplied P2P handoff bundle for `canonical_repo`,
+/// restore it cleanly into `worktree_path` and mark it applied so neither a
+/// second checkout nor a later nested handoff reapplies stale state.
+async fn restore_inherited_handoff_into_worktree(
+    session_key: &str,
+    canonical_repo: &str,
+    worktree_path: &Path,
+) -> Result<Option<serde_json::Value>, String> {
+    let Some((store_dir, mut state)) =
+        runtime_handoff_p2p::load_inherited_handoff_state(session_key)
+    else {
+        return Ok(None);
+    };
+    let Some(idx) = state.workspaces.iter().position(|ws| {
+        !ws.applied
+            && ws
+                .meta
+                .canonical_repo_identity
+                .eq_ignore_ascii_case(canonical_repo)
+    }) else {
+        return Ok(None);
+    };
+    let ws = state.workspaces[idx].clone();
+    let bundle_path = store_dir.join(&ws.bundle_file);
+    if !bundle_path.is_file() {
+        return Err("inherited handoff bundle file is missing on disk".into());
+    }
+    let restored = run_worktree::restore_handoff_bundle(
+        worktree_path,
+        &bundle_path,
+        ws.meta.branch.as_deref(),
+        ws.meta.dirty,
+    )
+    .await?;
+    state.workspaces[idx].applied = true;
+    let _ = runtime_handoff_p2p::save_inherited_handoff_state(session_key, &state);
+    let _ = std::fs::remove_file(&bundle_path);
+    Ok(Some(serde_json::json!({
+        "branch": restored.branch,
+        "headCommit": restored.head_commit,
+        "dirtyRestored": restored.dirty_restored,
+        "unpushedCommits": ws.meta.unpushed_commits.len(),
+        "changedFiles": ws.meta.changed_files.len(),
+    })))
 }
 
 /// What happens to the checkouts a Run asked for when it ends.

@@ -2218,14 +2218,9 @@ impl DaemonStopRequest {
         self,
         result: error::Result<DaemonStopOutcome>,
         handoff_export: Option<MachineHandoffExportResult>,
+        handoff_context: Option<MachineHandoffContext>,
+        handoff_package: Option<MachineHandoffPackageOffer>,
     ) -> MachineDaemonReport {
-        // The conversation is read once the process is gone, so it is whole.
-        let handoff_context = self.handoff_context.as_ref().filter(|_| result.is_ok()).map(|request| {
-            runtime_handoff_context::export_handoff_context(
-                self.resume_session_key.as_deref(),
-                request.max_chars,
-            )
-        });
         let (ok, stopped_pid, cleanup_reason, error) = match result {
             Ok((pid, reason)) => (true, pid, Some(reason.to_string()), None),
             Err(error) => (false, self.pid, None, Some(error.to_string())),
@@ -2247,6 +2242,7 @@ impl DaemonStopRequest {
             error,
             handoff_export,
             handoff_context,
+            handoff_package,
             relay_lease: self.relay_lease,
         }
     }
@@ -2289,6 +2285,9 @@ async fn stop_daemon_child(
                 slot_id,
             })
             .await?;
+            if let Some(session_key) = resume_session_key {
+                runtime_handoff_p2p::remove_inherited_handoff_state(session_key);
+            }
             append_daemon_registry_audit(&format!(
                 "abandon_without_live_registry key={key} reason={}",
                 reason.unwrap_or("unspecified")
@@ -2442,6 +2441,11 @@ async fn stop_daemon_child(
         Ok(())
     };
     // The checkouts the Run asked for follow the same disposition.
+    if disposition == MachineWorktreeDisposition::Abandon
+        && let Some(session_key) = checkout_session.as_deref()
+    {
+        runtime_handoff_p2p::remove_inherited_handoff_state(session_key);
+    }
     let pool_transition = match pool_transition {
         Ok(()) => settle_run_checkouts(
             checkout_run.as_deref(),
@@ -2668,6 +2672,261 @@ async fn export_handoff_after_stop(
         },
         Err(error) => handoff_export_failure(branch, error.chars().take(600).collect::<String>()),
     }
+}
+
+async fn pack_checkout_workspace(
+    cwd: &Path,
+    captured: Option<run_worktree::HandoffWork>,
+    label: &str,
+    display_repo: String,
+    canonical_repo_identity: String,
+    temp_dir: &Path,
+    seen_repos: &mut HashSet<String>,
+    workspaces: &mut Vec<runtime_handoff_p2p::PackageWorkspaceInput>,
+) {
+    let key = canonical_repo_identity.to_ascii_lowercase();
+    if seen_repos.contains(&key) {
+        return;
+    }
+    let work = match captured {
+        Some(existing) => Ok(existing),
+        None => run_worktree::capture_handoff_work(cwd, label).await,
+    };
+    let Ok(work) = work else {
+        return;
+    };
+    let bundle_path = temp_dir.join(format!("ws-{}.bundle", workspaces.len()));
+    let Ok(Some(bundle)) = run_worktree::capture_handoff_bundle(cwd, &work, &bundle_path).await
+    else {
+        return;
+    };
+    let Ok((bundle_sha256, bundle_size)) = runtime_handoff_p2p::sha256_file(&bundle_path) else {
+        return;
+    };
+    seen_repos.insert(key);
+    workspaces.push(runtime_handoff_p2p::PackageWorkspaceInput {
+        meta: runtime_handoff_p2p::HandoffPackageWorkspaceMeta {
+            repository: display_repo,
+            canonical_repo_identity,
+            branch: bundle.branch,
+            base_commit: bundle.base_commit,
+            head_commit: bundle.head_commit,
+            dirty: bundle.dirty,
+            unpushed_commits: bundle.unpushed_commits,
+            changed_files: bundle.changed_files,
+            bundle_size,
+            bundle_sha256,
+        },
+        bundle_path,
+    });
+}
+
+/// Package the stopped Run's checkouts (launch slot + all `xmatrix repo checkout`
+/// slots + evicted snapshots + any unconsumed inherited workspaces from nested
+/// handoffs) into a local owner-only P2P E2EE archive. Never sends code or diffs
+/// to Hub PostgreSQL or pushes uncommitted WIP to GitHub.
+async fn handoff_package_for_stop(
+    request: &DaemonStopRequest,
+    export_source: Option<&HandoffExportSource>,
+    handoff_context: Option<&MachineHandoffContext>,
+    handoff_p2p: &runtime_handoff_p2p::HandoffTransferServer,
+    source_machine_id: &str,
+) -> Option<MachineHandoffPackageOffer> {
+    let transfer_id = format!("xfer-{}", uuid::Uuid::new_v4());
+    let temp_dir = std::env::temp_dir().join(format!("xmatrix-handoff-pack-{transfer_id}"));
+    if std::fs::create_dir_all(&temp_dir).is_err() {
+        return None;
+    }
+
+    let mut seen_repos: HashSet<String> = HashSet::new();
+    let mut workspaces: Vec<runtime_handoff_p2p::PackageWorkspaceInput> = Vec::new();
+    let label = export_source
+        .map(|source| source.label.as_str())
+        .or(request.instance_id.as_deref())
+        .unwrap_or("an xMatrix Run");
+
+    // 1. Collect live/retained launch worktree (if any).
+    if let Some(source) = export_source
+        && let Some(repo) = source.repository.as_deref()
+        && let Ok(canonical) = repo_pool::canonical_repo_identity(repo)
+    {
+        let captured = source
+            .retained
+            .as_ref()
+            .and_then(|retained| retained.captured.clone());
+        pack_checkout_workspace(
+            &source.cwd,
+            captured,
+            label,
+            repo.to_string(),
+            canonical.as_str().to_string(),
+            &temp_dir,
+            &mut seen_repos,
+            &mut workspaces,
+        )
+        .await;
+    }
+
+    // 2. Collect every `xmatrix repo checkout` worktree (and evicted snapshot)
+    // held by this Run or session across all repo pools on this machine.
+    if let Ok(pools_root) = repo_pool::default_repo_pools_root() {
+        let session_sources = repo_pool::retained_handoff_sources_for_session_at(
+            &pools_root,
+            request.run_id.as_deref(),
+            request.resume_session_key.as_deref(),
+        )
+        .await;
+        for source in session_sources {
+            let display_repo = github_repository_of_pool_identity(&source.canonical_repo_identity)
+                .unwrap_or_else(|| source.canonical_repo_identity.clone());
+            pack_checkout_workspace(
+                &source.cwd,
+                source.captured,
+                label,
+                display_repo,
+                source.canonical_repo_identity,
+                &temp_dir,
+                &mut seen_repos,
+                &mut workspaces,
+            )
+            .await;
+        }
+    }
+
+    // 3. Nested handoff preservation (A -> B -> C): carry forward any unapplied
+    // workspaces that this Run inherited and never checked out/modified.
+    let mut had_inherited_conversation = false;
+    if let Some(session_key) = request.resume_session_key.as_deref()
+        && let Some((inherited_dir, inherited)) =
+            runtime_handoff_p2p::load_inherited_handoff_state(session_key)
+    {
+        had_inherited_conversation = inherited
+            .conversation
+            .as_ref()
+            .is_some_and(|conv| !conv.entries.is_empty());
+        for ws in inherited.workspaces {
+            if ws.applied {
+                continue;
+            }
+            let key = ws.meta.canonical_repo_identity.to_ascii_lowercase();
+            if seen_repos.contains(&key) {
+                continue;
+            }
+            let bundle_path = inherited_dir.join(&ws.bundle_file);
+            if !bundle_path.is_file() {
+                continue;
+            }
+            if let Ok((sha, size)) = runtime_handoff_p2p::sha256_file(&bundle_path) {
+                let mut meta = ws.meta;
+                meta.bundle_sha256 = sha;
+                meta.bundle_size = size;
+                seen_repos.insert(key);
+                workspaces.push(runtime_handoff_p2p::PackageWorkspaceInput { meta, bundle_path });
+            }
+        }
+    }
+
+    if workspaces.is_empty() && !had_inherited_conversation {
+        let _ = std::fs::remove_dir_all(&temp_dir);
+        return None;
+    }
+
+    let pkg_path = match runtime_handoff_p2p::new_outgoing_package_path(&transfer_id) {
+        Ok(path) => path,
+        Err(error) => {
+            eprintln!("⚠ Could not allocate local handoff P2P package path: {error}");
+            let _ = std::fs::remove_dir_all(&temp_dir);
+            return None;
+        }
+    };
+    let packed = runtime_handoff_p2p::write_handoff_package_file(
+        &pkg_path,
+        &transfer_id,
+        handoff_context.cloned(),
+        &workspaces,
+    );
+    let _ = std::fs::remove_dir_all(&temp_dir);
+    let (pkg_sha256, pkg_bytes) = match packed {
+        Ok(result) => result,
+        Err(error) => {
+            let _ = std::fs::remove_file(&pkg_path);
+            eprintln!("⚠ Could not pack local handoff P2P archive: {error}");
+            return None;
+        }
+    };
+    match handoff_p2p
+        .publish(
+            transfer_id,
+            source_machine_id.to_string(),
+            pkg_path.clone(),
+            pkg_sha256,
+            pkg_bytes,
+            workspaces.len(),
+        )
+        .await
+    {
+        Ok(offer) => Some(offer),
+        Err(error) => {
+            let _ = std::fs::remove_file(&pkg_path);
+            eprintln!("⚠ Could not publish local handoff P2P offer: {error}");
+            None
+        }
+    }
+}
+
+/// Build the final `MachineStopResult` after a stop completes: exports merged
+/// conversation context, packages all checkouts locally for P2P E2EE transfer,
+/// and suppresses legacy GitHub WIP branch pushes whenever P2P succeeds.
+async fn finalize_daemon_stop_report(
+    request: DaemonStopRequest,
+    result: error::Result<DaemonStopOutcome>,
+    export_source: Option<HandoffExportSource>,
+    auth_broker: Option<&DaemonAuthBroker>,
+    handoff_p2p: &runtime_handoff_p2p::HandoffTransferServer,
+    own_machine_id: &str,
+) -> MachineDaemonReport {
+    let export_source = if export_source.is_none() && result.is_ok() {
+        request.retained_export_source().await
+    } else {
+        export_source
+    };
+    let handoff_context = request
+        .handoff_context
+        .as_ref()
+        .filter(|_| result.is_ok())
+        .map(|ctx_req| {
+            runtime_handoff_context::export_handoff_context_with_inherited(
+                request.resume_session_key.as_deref(),
+                ctx_req.max_chars,
+            )
+        });
+    let handoff_package = if result.is_ok()
+        && (request.handoff_context.is_some() || request.handoff_export.is_some())
+    {
+        handoff_package_for_stop(
+            &request,
+            export_source.as_ref(),
+            handoff_context.as_ref(),
+            handoff_p2p,
+            own_machine_id,
+        )
+        .await
+    } else {
+        None
+    };
+    // Privacy: when P2P E2EE packaging succeeded, never push uncommitted WIP onto GitHub.
+    let handoff_export = if handoff_package.is_some() {
+        None
+    } else {
+        handoff_export_for_stop(
+            request.handoff_export.as_ref(),
+            &result,
+            export_source,
+            auth_broker,
+        )
+        .await
+    };
+    request.into_report(result, handoff_export, handoff_context, handoff_package)
 }
 
 /// The export a stop reports: none unless one was asked for, and a failure
