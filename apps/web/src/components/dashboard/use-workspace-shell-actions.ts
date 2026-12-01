@@ -1,4 +1,5 @@
 "use client";
+import { announceCatalogChange } from "./channel-catalog-refresh";
 
 import { useQueryClient } from "@tanstack/react-query";
 import { appViewSelectionQuery, browserPageMetadata, decodeChannelSnapshot, discussionHead, isAppSelectionView, presenceInstanceId, type SerializedChannel } from "@xmatrix/protocol";
@@ -1498,9 +1499,7 @@ export function useWorkspaceShellActions(s: WorkspaceShellState) {
       s.broadcastChannelUpsert(committed);
       settled();
       // The Hub's answer says it exists: the lists take it now, whatever the socket hears.
-      window.dispatchEvent(new CustomEvent("xmatrix:channel-catalog-change", {
-        detail: { kind: "structure", spaceId: committed.spaceId },
-      }));
+      announceCatalogChange({ kind: "structure", spaceId: committed.spaceId });
       return committed;
     }, (error: unknown) => {
       show((current) => current.filter((item) => item.id !== channel.id));
