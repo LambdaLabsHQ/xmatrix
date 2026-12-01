@@ -915,7 +915,7 @@
     border: 0;
   }
 
-  .xmatrix-app :is(.app-rail button, .app-sidebar button, .app-panel-header button, .app-composer button, .app-details button) {
+  .xmatrix-app :is(.app-rail button, .app-sidebar button, .app-panel-header button, .app-composer button) {
     border-radius: 999px;
   }
 
@@ -2003,7 +2003,7 @@ html[data-app-theme="wood"] .xmatrix-app :is(.app-sidebar, .app-mobile-chat-pane
   mask-image: none !important;
 }
 
-.xmatrix-app :is(.app-rail button, .app-sidebar button, .app-panel-header button, .app-composer button, .app-details button):hover,
+.xmatrix-app :is(.app-rail button, .app-sidebar button, .app-panel-header button, .app-composer button):hover,
 .xmatrix-app .app-sidebar .app-channel-row:hover,
 .xmatrix-app .app-sidebar .app-channel-row.app-channel-row-active,
 .xmatrix-app .app-sidebar .app-channel-row:focus-within {
@@ -4175,7 +4175,7 @@ html[data-app-theme] .xmatrix-app .app-mobile-channel-details-surface .app-mater
 }
 
 /* High-contrast chrome text without engraved/hollow shadows. */
-.xmatrix-app :is(.app-rail, .app-sidebar, .app-details, .app-mobile-chat-pane) {
+.xmatrix-app :is(.app-rail, .app-sidebar, .app-mobile-chat-pane) {
   --muted-foreground: oklch(0.16 0 0 / 0.92);
   --sidebar-foreground: oklch(0.075 0 0);
   --sidebar-accent-foreground: oklch(0.035 0 0);
@@ -4203,21 +4203,21 @@ html[data-app-theme] .xmatrix-app .app-mobile-channel-details-surface .app-mater
 /* Engraved ink must be OPAQUE: translucent glyph bodies (text-.../75) let
    the white bevel bleed through the glyph itself — reads as glow/散光.
    Hierarchy comes from solid tone steps, not alpha. */
-.xmatrix-app :is(.app-rail, .app-sidebar, .app-details, .app-mobile-chat-pane) :is(a, button) {
+.xmatrix-app :is(.app-rail, .app-sidebar, .app-mobile-chat-pane) :is(a, button) {
   color: oklch(0.32 0.04 60) !important;
 }
 
-.xmatrix-app :is(.app-rail, .app-sidebar, .app-details, .app-mobile-chat-pane) :is(a, button) :is(span, p, div) {
+.xmatrix-app :is(.app-rail, .app-sidebar, .app-mobile-chat-pane) :is(a, button) :is(span, p, div) {
   color: inherit !important;
 }
 
 .xmatrix-app .app-sidebar a[aria-current],
 .xmatrix-app .app-sidebar [data-active="true"],
-.xmatrix-app :is(.app-rail, .app-sidebar, .app-details, .app-mobile-chat-pane) .app-liquid-glass-fill {
+.xmatrix-app :is(.app-rail, .app-sidebar, .app-mobile-chat-pane) .app-liquid-glass-fill {
   color: oklch(0.18 0.05 55) !important;
 }
 
-.xmatrix-app :is(.app-rail, .app-sidebar, .app-details) :is(h1, h2, h3, h4, span, a, button, p):not(.app-count-pill-value) {
+.xmatrix-app :is(.app-rail, .app-sidebar) :is(h1, h2, h3, h4, span, a, button, p):not(.app-count-pill-value) {
   font-weight: 740 !important;
   letter-spacing: 0 !important;
   text-rendering: geometricPrecision;
@@ -8026,7 +8026,7 @@ html .xmatrix-app.xmatrix-app.app-hint-tooltip {
     display: none !important;
   }
 
-  html[data-app-theme="wood"] .xmatrix-app :is(.app-sidebar, .app-details) :is(a, button),
+  html[data-app-theme="wood"] .xmatrix-app .app-sidebar :is(a, button),
   html[data-app-theme="wood"] .xmatrix-app .app-sidebar .app-space-switcher-name {
     color: var(--app-panel-ink) !important;
   }
