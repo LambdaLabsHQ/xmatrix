@@ -4,6 +4,7 @@ import {
   parseLegacyGitHubWorkflowRunBody,
   type ChannelActivity, type GitHubPullRequestFact, type GitHubWorkflowRunFact,
 } from "@xmatrix/protocol";
+import { liveWorkOf } from "./live-reply-rows";
 import type { TimelineItem } from "./workspace-shell-message-model";
 
 function exhaustive(value: never): never {
@@ -229,7 +230,8 @@ export function buildConversationRows(timeline: readonly TimelineItem[]): Timeli
   const rows: TimelineItem[] = [];
   const pushMessage = (item: TimelineItem) => {
     const previous = rows[rows.length - 1];
-    if (continuesPrevious(previous, item)) {
+    // A work row is where its Agent is now: it always shows whose it is, even right under that Agent's own message.
+    if (!liveWorkOf(item.metadata) && continuesPrevious(previous, item)) {
       rows.push({ ...item, continuation: true });
       return;
     }
