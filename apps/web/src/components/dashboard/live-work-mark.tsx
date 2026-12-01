@@ -82,7 +82,8 @@ export const LiveWorkMark = memo(function LiveWorkMark({
       {controls && instanceId && (
         <button type="button" disabled={stopping}
           aria-label={armed ? "Confirm stop" : "Stop"}
-          className="app-agent-work-action shrink-0" data-action="stop" data-armed={armed || undefined}
+          className="app-agent-work-action shrink-0 opacity-0 transition-opacity focus-visible:opacity-100 group-hover/live:opacity-100 group-focus-within/live:opacity-100 data-[armed]:opacity-100 [@media(hover:none)]:opacity-100"
+          data-action="stop" data-armed={armed || undefined}
           onBlur={() => setArmed(false)}
           onClick={(event) => {
             event.preventDefault();
