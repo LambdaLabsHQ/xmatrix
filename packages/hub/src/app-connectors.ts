@@ -999,6 +999,11 @@ export async function readGitHubWorkflowRun(
   const run = githubObject(await fetchGitHubJson(env,
     `/repos/${encodeURIComponent(repository.owner)}/${encodeURIComponent(repository.repo)}/actions/runs/${runId}`,
     auth.token));
+  return workflowRunState(run);
+}
+
+/** How GitHub describes a run, as a followed run's verdict names it. */
+function workflowRunState(run: Record<string, unknown>): GitHubWorkflowRunState {
   return {
     status: githubString(run.status) ?? "",
     conclusion: githubString(run.conclusion) ?? "",
@@ -1029,14 +1034,8 @@ export async function listGitHubWorkflowRuns(
       workflow.workflowId}/runs?branch=${encodeURIComponent(workflow.branch)}&per_page=30`,
     auth.token));
   const runs = Array.isArray(listed.workflow_runs) ? listed.workflow_runs : [];
-  return runs.map((value) => githubObject(value)).map((run) => ({
-    id: Number(run.id) || 0,
-    status: githubString(run.status) ?? "",
-    conclusion: githubString(run.conclusion) ?? "",
-    name: githubString(run.display_title) || githubString(run.name) || "",
-    runNumber: Number(run.run_number) || 0,
-    url: githubString(run.html_url) ?? "",
-  })).filter((run) => Number.isSafeInteger(run.id) && run.id > 0);
+  return runs.map((value) => githubObject(value)).map((run) => ({ id: Number(run.id) || 0, ...workflowRunState(run) }))
+    .filter((run) => Number.isSafeInteger(run.id) && run.id > 0);
 }
 
 export async function readGitHubPullRequestOpen(
