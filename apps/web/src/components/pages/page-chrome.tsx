@@ -6,7 +6,7 @@ import { createPortal } from "react-dom";
 import type { ClientDefectAction, FaceOf } from "@xmatrix/protocol";
 import type { PageDocBlock } from "@xmatrix/protocol/page-document";
 import {
-  Bot, Check, ChevronDown, ChevronUp, Globe, Link2, Lock, ShieldCheck, Users, type LucideIcon,
+  Bot, Check, ChevronDown, ChevronUp, Link2, ShieldCheck, type LucideIcon,
 } from "lucide-react";
 import {
   CenteredDialogShell, DialogButton, DialogPanelFooter, DialogPanelHeader,
@@ -23,7 +23,6 @@ import { agentState } from "./page-margin";
 import { PenContent } from "./page-pen";
 import type { MarginConversation } from "./page-margin-model";
 import { userErrorMessage } from "@/lib/user-facing-error";
-import { appAddressOrigin } from "@/lib/app-address";
 
 /**
  * Around a page (pages-live-document.md §3.2, §7): who is on it, its menu,
@@ -162,11 +161,11 @@ export function PageScrollMarks({ marks, viewport, onJump }: { marks: PageScroll
 }
 
 /** One setting in Share: what it does, said plainly, and the control that does it at the row's end. */
-function ShareRow({ icon: Icon, title, detail, children }: {
+export function ShareRow({ icon: Icon, title, detail, children }: {
   icon: LucideIcon; title: string; detail: ReactNode; children?: ReactNode;
 }) {
   return (
-    <div className="flex items-center gap-3 py-2">
+    <div className="flex items-center gap-3 py-2.5">
       <span aria-hidden="true" className="page-share-icon flex size-8 shrink-0 items-center justify-center rounded-full">
         <Icon className="size-4" />
       </span>
@@ -180,7 +179,7 @@ function ShareRow({ icon: Icon, title, detail, children }: {
 }
 
 /** A setting's switch, held off while its change is on its way. */
-function ShareSwitch({ label, checked, disabled, failure, onChange }: {
+export function ShareSwitch({ label, checked, disabled, failure, onChange }: {
   label: string; checked: boolean; disabled?: boolean;
   /** What the reader is told when the change does not go through. */
   failure: ClientDefectAction; onChange: () => Promise<void>;
@@ -199,7 +198,7 @@ function ShareSwitch({ label, checked, disabled, failure, onChange }: {
 }
 
 /** Copies a link and says so on the button itself, where the reader is looking. */
-function CopyButton({ text, label, className }: { text: string; label: string; className?: string }) {
+export function CopyButton({ text, label, className }: { text: string; label: string; className?: string }) {
   const [copied, setCopied] = useState(false);
   useEffect(() => {
     if (!copied) return;
@@ -222,31 +221,28 @@ function sharePanelPlace(anchor: HTMLElement | null): CSSProperties | null {
   const left = Math.max(SHARE_PANEL_EDGE, Math.min(box.right - width, window.innerWidth - width - SHARE_PANEL_EDGE));
   return { top: box.bottom + 8, left, width };
 }
-const SHARE_PANEL_WIDTH = 400;
+const SHARE_PANEL_WIDTH = 420;
 const SHARE_PANEL_EDGE = 12;
 
 /**
  * Share (pages-live-document.md §7) answers two questions: who reads the page, and how it is changed. Each
- * link stands beside the people it opens for: the page's own link for the Space, the public one for anyone.
- * It drops from its button as one glass pane, as search does, and every change takes effect as it is switched.
+ * link stands beside the people it opens for: the page's own link for the Space, its reader address for the
+ * addresses it is shared with and for anyone once it is public (ShareReaders). It drops from its button as
+ * one glass pane, as search does, and every change takes effect as it is switched.
  */
-export function ShareDialog({ open, anchor, onClose, canPublish, canEdit, published, restricted, members, pageLink,
-  publicUrl, suggestOnly, rulesPage, onTogglePublished, onToggleSuggestOnly, onToggleRulesPage }: {
+export function ShareDialog({ open, anchor, onClose, readers, canPublish, canEdit, suggestOnly, rulesPage,
+  onToggleSuggestOnly, onToggleRulesPage }: {
   open: boolean;
   /** The Share button the panel drops from. */
   anchor: HTMLElement | null;
   onClose: () => void;
-  canPublish: boolean; canEdit: boolean; published: boolean; restricted: boolean;
-  /** How many people are in the Space, who all read an open page. */
-  members: number;
-  /** The page in the app, for the people in the Space. */
-  pageLink: string;
-  /** The page anyone can read, once it is published. */
-  publicUrl: string | null;
+  /** Who reads it: drawn while the panel is open, so its sharing is read only then. */
+  readers: ReactNode;
+  canPublish: boolean; canEdit: boolean;
   suggestOnly: boolean | undefined;
   /** Whether this page states the project's rules (open-project-governance.md §4); known to owners and admins. */
   rulesPage: boolean | undefined;
-  onTogglePublished: () => Promise<void>; onToggleSuggestOnly: () => Promise<void>; onToggleRulesPage: () => Promise<void>;
+  onToggleSuggestOnly: () => Promise<void>; onToggleRulesPage: () => Promise<void>;
 }) {
   const panel = useRef<HTMLDivElement>(null);
   const [place, setPlace] = useState<CSSProperties | null>(null);
@@ -264,38 +260,16 @@ export function ShareDialog({ open, anchor, onClose, canPublish, canEdit, publis
     onClose();
   }, onClose) : undefined, [anchor, onClose, open]);
   if (!open || typeof document === "undefined") return null;
-  const publicLink = publicUrl && typeof window !== "undefined" ? `${appAddressOrigin()}${publicUrl}` : null;
   const editing = (canEdit && suggestOnly !== undefined) || (canPublish && rulesPage !== undefined);
   return createPortal(
     <div ref={panel} className={cn("xmatrix-app fixed z-[var(--z-popover)]", !place && "invisible")}
       style={place ?? undefined}>
       <LiquidGlassCard role="dialog" aria-labelledby="page-share-title" data-testid="page-share"
-        className="app-dialog-panel page-share-panel px-4 pb-3 pt-3 text-foreground">
+        className="app-dialog-panel page-share-panel max-h-[calc(100dvh-6rem)] overflow-y-auto px-5 pb-4 pt-4 text-foreground">
         <h2 id="page-share-title" className="sr-only">Share this page</h2>
         <p className="page-share-heading">Who can read</p>
-        <ShareRow icon={restricted ? Lock : Users} title={restricted ? "Only people given access" : "Everyone in this Space"}
-          detail={restricted ? "This page or one above it is restricted."
-            : `${members === 1 ? "1 person" : `${members} people`} and their Agents`}>
-          <CopyButton text={pageLink} label="Copy link" className="h-8 min-w-0 px-3 text-[13px]" />
-        </ShareRow>
-        {canPublish && (
-          <ShareRow icon={Globe} title="Anyone with the link"
-            detail={!published && restricted ? "A restricted page stays in the Space." : "Read-only, no account needed"}>
-            <ShareSwitch label="Anyone with the link can read this page" checked={published}
-              disabled={!published && restricted} failure="Couldn't change who can read this page"
-              onChange={onTogglePublished} />
-          </ShareRow>
-        )}
-        {published && publicLink && (
-          <div className="page-share-link mb-1 flex items-center gap-2 rounded-full py-1 pl-3.5 pr-1">
-            <a href={publicLink} target="_blank" rel="noreferrer" title="Open the public page"
-              className="min-w-0 flex-1 truncate text-[12px] text-muted-foreground hover:text-foreground hover:underline">
-              {publicLink.replace(/^https?:\/\//u, "")}
-            </a>
-            <CopyButton text={publicLink} label="Copy" className="h-7 min-w-0 px-2.5 text-[12px]" />
-          </div>
-        )}
-        {editing && <p className="page-share-heading mt-2">Who changes it</p>}
+        {readers}
+        {editing && <p className="page-share-heading mt-3">Who changes it</p>}
         {canEdit && suggestOnly !== undefined && (
           <ShareRow icon={Bot} title="Agents only suggest" detail="A person accepts each change in History.">
             <ShareSwitch label="Agents suggest; a person accepts" checked={suggestOnly}

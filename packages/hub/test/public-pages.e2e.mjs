@@ -52,3 +52,44 @@ test("an owner publishes a page, anyone reads it, and a page that is not public 
     await worker.stop();
   }
 });
+
+// Who reads a page is the Share panel's to show and change: an address it is shared with, and the page at its
+// reader address for someone signed in.
+test("an owner shares a page with an address and reads it at its reader address", async () => {
+  const userId = `page-sharing-${randomUUID()}`;
+  const worker = await startMockUserHubWorker({ id: userId, email: "page-sharing@example.com", name: "Page Sharing" });
+  try {
+    const auth = { Authorization: `Bearer ${MOCK_TOKEN}`, "content-type": "application/json" };
+    const space = await createSpace(worker, `Sharing ${randomUUID()}`);
+    const pages = `/api/spaces/${encodeURIComponent(space.id)}/pages`;
+    const page = (await json(await worker.fetch(pages, { method: "POST", headers: auth,
+      body: JSON.stringify({ title: "Acme", body: "# Acme\n\nWhere it stands.\n" }) }))).page;
+    const at = (path = "") => `${pages}/${encodeURIComponent(page.pageId)}${path}`;
+
+    const added = await worker.fetch(at("/guests"), { method: "POST", headers: auth,
+      body: JSON.stringify({ emails: ["Maya@Acme.example"], origin: "https://evil.example" }) });
+    assert.equal(added.status, 200, await added.clone().text());
+    const sharing = (await added.json());
+    assert.deepEqual(sharing.sharing.guests.map((guest) => guest.email), ["maya@acme.example"]);
+    // The test Hub has no mail binding: the share stands, and the address it could not tell is named.
+    assert.deepEqual([...sharing.sent, ...sharing.failed.map((item) => item.email)], ["maya@acme.example"]);
+
+    const read = await json(await worker.fetch(at("/sharing"), { headers: auth }));
+    assert.equal(read.sharing.accessMode, "open");
+    assert.equal(read.sharing.published, false);
+    assert.equal(read.sharing.guests[0].openedAt, null);
+
+    const reader = await worker.fetch(at("/reader"), { headers: auth });
+    assert.equal(reader.status, 200, await reader.clone().text());
+    const readerBody = await reader.json();
+    assert.equal(readerBody.audience, "member", "a member reads their page at its reader address");
+    assert.equal(readerBody.page.title, "Acme");
+    assert.equal((await worker.fetch(at("/reader"))).status, 401, "the reader address needs someone signed in");
+
+    const removed = await worker.fetch(at(`/guests/${encodeURIComponent("maya@acme.example")}`), { method: "DELETE", headers: auth });
+    assert.equal(removed.status, 200, await removed.clone().text());
+    assert.deepEqual((await removed.json()).sharing.guests, []);
+  } finally {
+    await worker.stop();
+  }
+});
