@@ -74,6 +74,7 @@ test("post-commit returns every lifecycle command that did nothing, for its send
       dispatchRegistrationLaunchesAfterMessage: async () => false };
     if (name === "./postgres-observability") return { recordAgentLaunchStage: () => {} };
     if (name === "./connectors/registry") return { connectorForCommand: () => undefined };
+    if (name === "./server-error-diagnostic") return { captureServerErrorDiagnostic: () => ({ diagnosticId: "diag_test", causes: [] }) };
     return {};
   });
   const send = body => postCommit.dispatchProductMessagePostCommit({ env: {}, channelId: "channel",

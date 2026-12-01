@@ -12,6 +12,8 @@ import { RegistrationAccessError } from "@xmatrix/db";
 import { dispatchRegistrationLaunchesAfterMessage } from "../src/registration-launch-dispatch.ts";
 import { AgentLaunchHandoverUnavailable } from "../src/agent-launch-coordinator-wake.ts";
 import { capturingConsole } from "./support/capturing-console.mjs";
+import { captureErrorReports, exceptionEvents } from "./support/error-reports.mjs";
+import { sendErrorReports } from "@xmatrix/protocol/error-reporting";
 
 test("quota-exhausted dispatch publishes a source-bound failure receipt without a launch or wake", async () => {
   const input = { env: {}, channelId: "channel", messageId: "summon",
@@ -399,4 +401,48 @@ test("a person's message in their welcome conversation, after xMatrix's own step
   await dispatchProductMessageLaunches({ ...input, senderKind: "agent" }, dispatch);
   await dispatchProductMessageLaunches({ ...input, body: "@gmail:search invoices" }, dispatch);
   assert.equal(guided.length, 1);
+});
+
+// XMATRIX-HUB-F6: Hub system notices (stalled-turn, parameter-control,
+// questionnaire-withdrawn, etc.) are facts, not speech, and non-direct-mention
+// post-commit failures must report the real exception rather than a synthetic
+// console.error frame.
+test("post-commit skips Hub system-fact message kinds and reports real causes on launch dispatch failure", async (t) => {
+  for (const messageKind of [
+    "xmatrix.system.runtime-failure",
+    "xmatrix.system.parameter-control",
+    "xmatrix.questionnaire-withdrawn",
+    "xmatrix.activity",
+  ]) {
+    const scheduled = [];
+    const result = await dispatchProductMessagePostCommit({
+      env: {}, channelId: "channel", messageId: "turn-stalled:1",
+      body: "@codex:65 has shown no progress. Stop it with @codex:65:stop, or ask another Agent.",
+      messageKind, actorUserId: "owner", senderKind: "user", senderId: "owner",
+      sequence: 1, scheduleBackground: task => scheduled.push(task),
+    });
+    assert.deepEqual(result, { refusals: [] });
+    assert.equal(scheduled.length, 0, `${messageKind} must not schedule About or side work`);
+  }
+
+  const root = Object.assign(new Error("requestId is invalid"), { code: "invalid_database_context" });
+  const envelopes = captureErrorReports(t);
+  const errors = [];
+  const original = console.error;
+  console.error = (...args) => errors.push(args);
+  try {
+    const ok = await dispatchProductMessageLaunches({
+      env: {}, channelId: "channel", messageId: "m1",
+      body: "plain message", actorUserId: "owner", senderKind: "user", senderId: "owner",
+    }, { registration: async () => { throw root; } });
+    assert.equal(ok, false);
+    assert.equal(errors.length, 0, "post-commit failures must not emit blind console.error");
+    await sendErrorReports();
+  } finally {
+    console.error = original;
+  }
+  const reported = exceptionEvents(envelopes);
+  assert.equal(reported.length, 1);
+  assert.equal(reported[0].exception.values[0].value, "requestId is invalid");
+  assert.equal(reported[0].tags.operation, "post_commit.launch_dispatch");
 });

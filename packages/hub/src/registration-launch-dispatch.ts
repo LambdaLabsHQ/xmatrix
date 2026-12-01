@@ -4,7 +4,7 @@ import type { AppConnectorEnv } from "./app-connectors";
 import { registrationRepositoryCatalog } from "./registration-repository-catalog";
 import { registrationLaunchContextReader, registrationLaunchPreviewContextReader } from "./registration-launch-context";
 import { START_INTENT_DECLINED, registrationLaunchChooser } from "./registration-launch-choice";
-import { REGISTRATION_PREPARATION_REJECTION_CODES, digestCanonicalCloneCborV1 } from "@xmatrix/protocol";
+import { REGISTRATION_PREPARATION_REJECTION_CODES, digestCanonicalCloneCborV1, utf8ByteLength } from "@xmatrix/protocol";
 import type { RoutingEvaluator } from "./agent-routing-evaluation";
 import type { AutoLaunchTags, HarnessTooOld, MachineAgents, OfflineMachine, QuotaExhausted, QuotaRetryRegistration, SpaceAgentRegistrationKey, SpaceLaunchPreviewResponse } from "@xmatrix/protocol";
 import {
@@ -743,12 +743,24 @@ async function dispatchFromMessage(input: MessageLaunch, dependencies: MessageLa
     rejected: Array.isArray(result.rejected) ? result.rejected : [] };
 }
 
+/**
+ * Deterministic <=200-byte command/request id for one message: keeps
+ * `${prefix}:${messageId}` unchanged while it fits `databaseRequestContext`'s
+ * 200-byte bound, and falls back to `${prefix}:sha256:<digest>` for longer
+ * message ids so prefix matching (e.g. `registration-launch:%`) and
+ * per-message idempotency both hold (XMATRIX-HUB-F6).
+ */
+export async function boundedMessageCommandId(prefix: string, messageId: string): Promise<string> {
+  const direct = `${prefix}:${messageId}`;
+  return utf8ByteLength(direct) <= 200 ? direct : `${prefix}:sha256:${await digestCanonicalCloneCborV1(messageId)}`;
+}
+
 export async function dispatchRegistrationLaunchesAfterMessage(input: {
   env: Env; channelId: string; messageId: string; body: string; actorUserId: string;
   scheduleBackground?: (task: Promise<unknown>) => void;
 }, dependencies: MessageLaunchDependencies = {},
 ): Promise<{ selectionCount: number; prepared: Array<{ launchId: string }>; rejected?: MessageLaunchRejection[] }> {
-  const result = await dispatchFromMessage({ ...input, commandId: `registration-launch:${input.messageId}` }, dependencies);
+  const result = await dispatchFromMessage({ ...input, commandId: await boundedMessageCommandId("registration-launch", input.messageId) }, dependencies);
   if (result.selectionCount > 0) {
     // Jev chose from persisted quota facts; refresh them (including the
     // Space's registrations) after this launch was dispatched, never before

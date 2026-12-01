@@ -4,6 +4,7 @@ import { automaticConversationName, postgresJsonText, splitDiscussionHead, utf8B
 import { mangledChannelAboutText } from "./channel-about-text";
 import { channelMessageHistory } from "./channel-messages";
 import { machineDatabase } from "./machines";
+import { boundedMessageCommandId } from "./registration-launch-dispatch";
 import { channelSpaceId, configureChannel, getChannel, getSpace, type SpacesDependencies } from "./spaces";
 import { issueTextTask, textTaskMachines, textTaskTargetKey } from "./text-task-machines";
 import type { Env } from "./types";
@@ -154,7 +155,7 @@ export async function nameDiscussionByFirstMessage(env: Env, input: {
     principal: { kind: "user", id: input.actorUserId }, purpose: "discussion-name" }, dependencies);
   if ((channel as { metadata?: Record<string, unknown> }).metadata?.autoName !== true) return;
   try {
-    await configureChannel(env, { commandId: `discussion-name:${input.messageId}`, actorUserId: input.actorUserId,
+    await configureChannel(env, { commandId: await boundedMessageCommandId("discussion-name", input.messageId), actorUserId: input.actorUserId,
       at: new Date().toISOString(), channelId: input.channelId, name: automaticConversationName(input.body),
       automaticName: true }, dependencies);
   } catch (error) {
