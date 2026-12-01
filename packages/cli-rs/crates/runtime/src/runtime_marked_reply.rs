@@ -405,6 +405,8 @@ async fn deliver(send: Outgoing) {
                         message_id: &reply.reply.message_id,
                         body: rendered_body,
                         reply_to: reply.reply.reply_to.as_deref(),
+                        after: reply.after.as_deref(),
+                        under: reply.under.as_deref(),
                         final_for,
                         launch: reply.launch,
                         wait: reply.wait,

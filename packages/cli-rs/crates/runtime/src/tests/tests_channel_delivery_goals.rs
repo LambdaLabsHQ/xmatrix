@@ -1289,6 +1289,8 @@ fn single_message_slash_passthrough_only_for_lone_attachment_free_command() {
         from: test_sender("Yiming Hu"),
         body: body.to_string(),
         reply_to_message_id: None,
+        after_message_id: None,
+        parent_message_id: None,
         reply_to: None,
         attachments: None,
         metadata: None,
@@ -2265,6 +2267,8 @@ fn parameter_controls_require_one_explicit_instance_and_never_consume_attachment
         body_hash: None,
         from: test_sender("Yiming Hu"),
         reply_to_message_id: None,
+        after_message_id: None,
+        parent_message_id: None,
         metadata: None,
     };
     let explicit = || message("@codex:1 /config future-speed turbo");

@@ -304,10 +304,11 @@ fn render_history_entry(message: &ChannelMessage, read_at: Option<&str>) -> Stri
         .as_deref()
         .map(|parent| format!(" [replyToMessageId={parent}]"))
         .unwrap_or_default();
+    let placement = xmatrix_cli_core::protocol::block_placement_tags(message);
     // Activity folds to one line, as it does on the web.
     if let Some(folded) = xmatrix_cli_core::protocol::folded_history_line(message) {
         return format!(
-            "{}{age}{sequence} {} [{}] [messageId={}]{reply}: {folded}\n",
+            "{}{age}{sequence} {} [{}] [messageId={}]{reply}{placement}: {folded}\n",
             message.sent_at, message.from.label, message.from.kind, message.message_id
         );
     }
@@ -323,7 +324,7 @@ fn render_history_entry(message: &ChannelMessage, read_at: Option<&str>) -> Stri
         String::new()
     };
     let mut entry = format!(
-        "{}{age}{sequence} {} [{}] [messageId={}]{reply}{edited}:\n",
+        "{}{age}{sequence} {} [{}] [messageId={}]{reply}{placement}{edited}:\n",
         message.sent_at, message.from.label, message.from.kind, message.message_id
     );
     if message.recalled_at.is_some() {
@@ -726,5 +727,19 @@ mod tests {
             block.contains("[truncated — run `xmatrix channel history channel-1` for full block]"),
             "{block}"
         );
+    }
+
+    #[test]
+    fn render_channel_context_block_marks_mid_channel_inserted_blocks() {
+        let mut after_block = message("m-after", 5, "Alice", "inserted between blocks");
+        after_block.after_message_id = Some("m-1".into());
+
+        let mut under_block = message("m-under", 6, "Bob", "nested under parent");
+        under_block.parent_message_id = Some("m-1".into());
+
+        let block = render_channel_context_block("channel-1", &[after_block, under_block], None)
+            .expect("context block");
+        assert!(block.contains("[messageId=m-after] [after=m-1]:"), "{block}");
+        assert!(block.contains("[messageId=m-under] [under=m-1]:"), "{block}");
     }
 }

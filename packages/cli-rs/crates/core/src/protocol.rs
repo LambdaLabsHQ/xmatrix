@@ -793,6 +793,20 @@ pub struct ChannelMessage {
     pub channel_id: String,
     #[serde(skip_serializing_if = "Option::is_none", default)]
     pub sequence: Option<u64>,
+    /// Effective Base-62 fractional sort key for document-order reads (`order=position`),
+    /// compared bytewise (`COLLATE "C"`), with `message_id` breaking ties.
+    #[serde(skip_serializing_if = "Option::is_none", default)]
+    pub position: Option<String>,
+    /// Structural parent block id set by `under:<messageId>` (or inherited by `after:<childId>`).
+    /// Capped at one nesting level; independent of `reply_to_message_id`, which records
+    /// conversational provenance rather than document hierarchy.
+    #[serde(skip_serializing_if = "Option::is_none", default)]
+    pub parent_message_id: Option<String>,
+    /// Write-time anchor block id specified when this block was inserted via `after:<messageId>`.
+    /// Recorded once at write time and never updated if later blocks are inserted between the
+    /// anchor and this block — do not treat it as the live immediate predecessor.
+    #[serde(skip_serializing_if = "Option::is_none", default)]
+    pub after_message_id: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none", default)]
     pub entity_version: Option<u64>,
     #[serde(skip_serializing_if = "Option::is_none", default)]
@@ -829,6 +843,18 @@ pub struct ChannelMessage {
     #[serde(skip_serializing_if = "Option::is_none", default)]
     pub command_result: Option<serde_json::Value>,
     pub sent_at: String,
+}
+
+/// Inline `[after=<id>]` / `[under=<id>]` tags shown on mid-channel inserted blocks.
+pub fn block_placement_tags(message: &ChannelMessage) -> String {
+    let mut tags = String::new();
+    if let Some(id) = message.after_message_id.as_deref() {
+        tags.push_str(&format!(" [after={id}]"));
+    }
+    if let Some(id) = message.parent_message_id.as_deref() {
+        tags.push_str(&format!(" [under={id}]"));
+    }
+    tags
 }
 
 /// Metadata provenance of an activity entry (docs/design/conversation-activity.md).
