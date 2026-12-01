@@ -63,13 +63,19 @@ export function SupportHandoffCard({ card, body, token, userId, onHandleInSidePa
   const support = handoff?.viewerRole === "support";
   const canWithdraw = live && (handoff.viewerRole === "owner" || handoff.viewerRole === "admin");
   return (
-    <div className="space-y-2" data-testid="support-handoff-card">
+    <section
+      className="app-paper-card app-ask-card mt-1.5 w-full max-w-2xl space-y-2"
+      data-ask-card="settled"
+      data-testid="support-handoff-card"
+    >
       {body}
       {handoff && (
-        <p className="flex items-center gap-1.5 text-xs font-semibold text-muted-foreground">
-          <LifeBuoy className="size-3.5" />
-          {STATUS_LABEL[handoff.status]}
-          {live && <> · until {new Date(handoff.expiresAt).toLocaleDateString()} · {readCountLabel(handoff.readCount)}</>}
+        <p className="flex items-start gap-1.5 text-xs font-semibold text-muted-foreground">
+          <LifeBuoy className="mt-[1px] size-3.5 shrink-0" />
+          <span>
+            {STATUS_LABEL[handoff.status]}
+            {live && <> · until {new Date(handoff.expiresAt).toLocaleDateString()} · {readCountLabel(handoff.readCount)}</>}
+          </span>
         </p>
       )}
       {onHandleInSidePanel ? (
@@ -124,7 +130,7 @@ export function SupportHandoffCard({ card, body, token, userId, onHandleInSidePa
         </>
       )}
       {error && <p role="alert" className="text-xs font-semibold text-destructive">{error}</p>}
-    </div>
+    </section>
   );
 }
 

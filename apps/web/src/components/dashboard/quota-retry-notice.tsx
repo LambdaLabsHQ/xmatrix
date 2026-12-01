@@ -1,5 +1,5 @@
 "use client";
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useRef, useState, type ReactNode } from "react";
 import { useMutation } from "@tanstack/react-query";
 import { Clock } from "lucide-react";
 import { WEB_PROXY_ROUTES, type AgentQuotaRetry } from "@xmatrix/protocol";
@@ -17,6 +17,7 @@ export function QuotaRetryNotice({
   spaceId,
   token,
   userId,
+  extraActions,
 }: {
   id: string;
   channelId: string;
@@ -24,6 +25,7 @@ export function QuotaRetryNotice({
   spaceId: string | null;
   token: string | null;
   userId: string;
+  extraActions?: ReactNode;
 }) {
   const zh = useOnboardingLocale(spaceId, token, userId) === "zh";
   const [retry, setRetry] = useState<AgentQuotaRetry | null>(null);
@@ -118,43 +120,46 @@ export function QuotaRetryNotice({
           : undefined
       }
       actions={
-        <>
-          {retry?.canChoose && state === "offered" && (
-            <>
-              <button
-                type="button"
-                className={actionClass({ variant: "primary", size: "sm" })}
-                disabled={pending}
-                onClick={() => choose("wait")}
-              >
-                {zh ? "额度恢复后自动重试" : "Retry when quota recovers"}
-              </button>
+        (retry?.canChoose && (state === "offered" || waiting)) || failed || extraActions ? (
+          <>
+            {retry?.canChoose && state === "offered" && (
+              <>
+                <button
+                  type="button"
+                  className={actionClass({ variant: "primary", size: "sm" })}
+                  disabled={pending}
+                  onClick={() => choose("wait")}
+                >
+                  {zh ? "额度恢复后自动重试" : "Retry when quota recovers"}
+                </button>
+                <button
+                  type="button"
+                  className={actionClass({ variant: "secondary", size: "sm" })}
+                  disabled={pending}
+                  onClick={() => choose("cancel")}
+                >
+                  {zh ? "暂不重试" : "Not now"}
+                </button>
+              </>
+            )}
+            {retry?.canChoose && waiting && (
               <button
                 type="button"
                 className={actionClass({ variant: "secondary", size: "sm" })}
                 disabled={pending}
                 onClick={() => choose("cancel")}
               >
-                {zh ? "暂不重试" : "Not now"}
+                {zh ? "取消等待" : "Cancel waiting"}
               </button>
-            </>
-          )}
-          {retry?.canChoose && waiting && (
-            <button
-              type="button"
-              className={actionClass({ variant: "secondary", size: "sm" })}
-              disabled={pending}
-              onClick={() => choose("cancel")}
-            >
-              {zh ? "取消等待" : "Cancel waiting"}
-            </button>
-          )}
-          {failed && (
-            <span role="status" className="text-sm text-destructive">
-              {zh ? "无法确认当前状态，请刷新后重试。" : "Couldn't confirm the current state. Refresh and try again."}
-            </span>
-          )}
-        </>
+            )}
+            {extraActions}
+            {failed && (
+              <span role="status" className="text-sm text-destructive">
+                {zh ? "无法确认当前状态，请刷新后重试。" : "Couldn't confirm the current state. Refresh and try again."}
+              </span>
+            )}
+          </>
+        ) : undefined
       }
       detailsLabel={zh ? "详情" : "Details"}
       details={<pre className="whitespace-pre-wrap break-words text-xs">{[body,retry?.failureMessage].filter(Boolean).join("\n\n")}</pre>}

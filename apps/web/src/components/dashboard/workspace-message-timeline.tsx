@@ -1539,69 +1539,91 @@ const MessageRow = memo(function MessageRow({
   };
 
   const handleThisCardInSidePanel = onHandleApprovalInSidePanel ? () => onHandleApprovalInSidePanel(message.messageId) : undefined;
-  const baseCardBody = onboardingStage ? (
-    <OnboardingMessage stage={onboardingStage} spaceId={channel?.spaceId ?? null} token={token} userId={viewerUserId} />
-  ) : supportHandoff ? (
-    <SupportHandoffCard card={supportHandoff} token={token} userId={viewerUserId} onHandleInSidePanel={handleThisCardInSidePanel}
-      body={<RichMessageContent body={displayBody} components={markdownComponents} />} />
-  ) : crossSpaceRead ? (
-    <CrossSpaceReadCard request={crossSpaceRead} token={token} userId={viewerUserId} onHandleInSidePanel={handleThisCardInSidePanel} />
-  ) : nornRequest && channel ? (
-    <NornRequestCard request={nornRequest} channelId={channel.id} token={token} userId={viewerUserId}
-      render={(text) => <RichMessageContent body={text} components={markdownComponents} />}
-      onHandleInSidePanel={handleThisCardInSidePanel}
-      {...(message.commandNotices?.[0]?.body ? { outcome: message.commandNotices[0].body } : {})} />
-  ) : settingsRequest && channel && token && message.messageId && message.sequence ? (
-    <SettingsCard channelId={channel.id} messageId={message.messageId} sequence={message.sequence} token={token}
-      userId={viewerUserId} agentName={settingsRequest.agentName} onHandleInSidePanel={handleThisCardInSidePanel}
-      {...(settingsRequest.reason ? { reason: settingsRequest.reason } : {})} />
-  ) : secretRequest ? (
-    <SecretRequestCardView request={secretRequest} messageId={message.messageId} token={token} userId={viewerUserId} onHandleInSidePanel={handleThisCardInSidePanel} />
-  ) : secretAccessRequest ? (
-    <SecretAccessRequestCardView request={secretAccessRequest} messageId={message.messageId} token={token} userId={viewerUserId} onHandleInSidePanel={handleThisCardInSidePanel} />
-  ) : questionnaire ? (
-    <QuestionnaireMessage questionnaire={questionnaire} message={message} onAnswer={onQuestionnaireAnswer} onHandleInSidePanel={handleThisCardInSidePanel} />
-  ) : routingDecision ? (
-    <RoutingDecisionBoard decision={routingDecision} />
-  ) : quotaRetryId && channel ? (
-    <QuotaRetryNotice id={quotaRetryId} channelId={channel.id} body={displayBody} spaceId={channel.spaceId ?? null} token={token} userId={viewerUserId} />
-  ) : signedOutNotice ? (
-    <HarnessSignedOutNotice signedOut={signedOutNotice.signedOut} requestedBy={signedOutNotice.requestedBy}
-      spaceId={channel?.spaceId ?? null} token={token} userId={viewerUserId} onHandleInSidePanel={handleThisCardInSidePanel}
-      onSignedIn={signedOutNotice.summon && onResendRefusedSummon && (() => onResendRefusedSummon(signedOutNotice.summon!.sourceMessageId, signedOutNotice.summon!.sourceMention))}
-      notice={<RichMessageContent body={displayBody} components={markdownComponents} />} />
-  ) : offlineNotice ? (
-    <MachineOfflineNotice offline={offlineNotice.offline} sourceMention={offlineNotice.summon?.sourceMention}
-      spaceId={channel?.spaceId ?? null} token={token} userId={viewerUserId}
-      onResend={offlineNotice.summon && onResendRefusedSummon && ownsRefusedSummon?.(offlineNotice.summon.sourceMessageId)
-        ? () => onResendRefusedSummon(offlineNotice.summon!.sourceMessageId, offlineNotice.summon!.sourceMention) : undefined} />
-  ) : turnFailure ? (
-    <TurnFailureNotice evidence={turnFailure} agent={message.author} body={displayBody} continued={turnContinued}
-      spaceId={channel?.spaceId ?? null} token={token} userId={viewerUserId} />
-  ) : eventCard ? (
-    <EventCard card={eventCard} spaceId={channel?.spaceId ?? null} token={token} userId={viewerUserId} />
-  ) : message.pullRequests ? (
-    <PullRequestSlip lines={message.pullRequests} runs={message.workflowRuns} />
-  ) : githubFact ? (
-    <GitHubWordsSlip fact={githubFact} />
-  ) : connectorReceipt ? (
-    <div {...(message.messageId && !connectorReceipt.some((e) => e.private) ? { [MESSAGE_BODY_ATTRIBUTE]: message.messageId } : {})}>
-      <ConnectorReceiptCard entries={connectorReceipt} collapsed={collapsible && !expanded} components={markdownComponents}
-        {...(channel && message.messageId && typeof message.metadata?.xmatrixPrivateConnectorResultOwner === "string"
-          ? { privateResult: { channelId: channel.id, messageId: message.messageId, ownerUserId: message.metadata.xmatrixPrivateConnectorResultOwner, token } } : {})} />
-      {channel && token && !contextOnly && message.messageId && message.sequence && connectorReceiptFixesOf(message.metadata).length ? (
-        <SettingsCard channelId={channel.id} messageId={message.messageId} sequence={message.sequence} token={token}
-          userId={viewerUserId} onHandleInSidePanel={handleThisCardInSidePanel} />
-      ) : null}
-    </div>
-  ) : isMachineRunFailureNotice(message) ? (
-    <NamedMachineRunFailureNotice body={displayBody} metadata={message.metadata} spaceId={channel?.spaceId} token={token} />
-  ) : null;
+  const supportOffer = channel && !contextOnly && (isSupportableFailureNotice(hubMetadata) || turnFailure) ? (
+    <SupportHandoffOffer channelId={channel.id} onHandleInSidePanel={handleThisCardInSidePanel} />
+  ) : undefined;
+  let baseCardBody: ReactNode = null;
+  let supportOfferInCard = false;
+  if (onboardingStage) {
+    baseCardBody = <OnboardingMessage stage={onboardingStage} spaceId={channel?.spaceId ?? null} token={token} userId={viewerUserId} />;
+  } else if (supportHandoff) {
+    baseCardBody = (
+      <SupportHandoffCard card={supportHandoff} token={token} userId={viewerUserId} onHandleInSidePanel={handleThisCardInSidePanel}
+        body={<RichMessageContent body={displayBody} components={markdownComponents} />} />
+    );
+  } else if (crossSpaceRead) {
+    baseCardBody = <CrossSpaceReadCard request={crossSpaceRead} token={token} userId={viewerUserId} onHandleInSidePanel={handleThisCardInSidePanel} />;
+  } else if (nornRequest && channel) {
+    baseCardBody = (
+      <NornRequestCard request={nornRequest} channelId={channel.id} token={token} userId={viewerUserId}
+        render={(text) => <RichMessageContent body={text} components={markdownComponents} />}
+        onHandleInSidePanel={handleThisCardInSidePanel}
+        {...(message.commandNotices?.[0]?.body ? { outcome: message.commandNotices[0].body } : {})} />
+    );
+  } else if (settingsRequest && channel && token && message.messageId && message.sequence) {
+    baseCardBody = (
+      <SettingsCard channelId={channel.id} messageId={message.messageId} sequence={message.sequence} token={token}
+        userId={viewerUserId} agentName={settingsRequest.agentName} onHandleInSidePanel={handleThisCardInSidePanel}
+        {...(settingsRequest.reason ? { reason: settingsRequest.reason } : {})} />
+    );
+  } else if (secretRequest) {
+    baseCardBody = <SecretRequestCardView request={secretRequest} messageId={message.messageId} token={token} userId={viewerUserId} onHandleInSidePanel={handleThisCardInSidePanel} />;
+  } else if (secretAccessRequest) {
+    baseCardBody = <SecretAccessRequestCardView request={secretAccessRequest} messageId={message.messageId} token={token} userId={viewerUserId} onHandleInSidePanel={handleThisCardInSidePanel} />;
+  } else if (questionnaire) {
+    baseCardBody = <QuestionnaireMessage questionnaire={questionnaire} message={message} onAnswer={onQuestionnaireAnswer} onHandleInSidePanel={handleThisCardInSidePanel} />;
+  } else if (routingDecision) {
+    baseCardBody = <RoutingDecisionBoard decision={routingDecision} />;
+  } else if (quotaRetryId && channel) {
+    supportOfferInCard = true;
+    baseCardBody = <QuotaRetryNotice id={quotaRetryId} channelId={channel.id} body={displayBody} spaceId={channel.spaceId ?? null} token={token} userId={viewerUserId} extraActions={supportOffer} />;
+  } else if (signedOutNotice) {
+    baseCardBody = (
+      <HarnessSignedOutNotice signedOut={signedOutNotice.signedOut} requestedBy={signedOutNotice.requestedBy}
+        spaceId={channel?.spaceId ?? null} token={token} userId={viewerUserId} onHandleInSidePanel={handleThisCardInSidePanel}
+        onSignedIn={signedOutNotice.summon && onResendRefusedSummon && (() => onResendRefusedSummon(signedOutNotice.summon!.sourceMessageId, signedOutNotice.summon!.sourceMention))}
+        notice={<RichMessageContent body={displayBody} components={markdownComponents} />} />
+    );
+  } else if (offlineNotice) {
+    baseCardBody = (
+      <MachineOfflineNotice offline={offlineNotice.offline} sourceMention={offlineNotice.summon?.sourceMention}
+        spaceId={channel?.spaceId ?? null} token={token} userId={viewerUserId}
+        onResend={offlineNotice.summon && onResendRefusedSummon && ownsRefusedSummon?.(offlineNotice.summon.sourceMessageId)
+          ? () => onResendRefusedSummon(offlineNotice.summon!.sourceMessageId, offlineNotice.summon!.sourceMention) : undefined} />
+    );
+  } else if (turnFailure) {
+    supportOfferInCard = true;
+    baseCardBody = (
+      <TurnFailureNotice evidence={turnFailure} agent={message.author} body={displayBody} continued={turnContinued}
+        spaceId={channel?.spaceId ?? null} token={token} userId={viewerUserId} actions={supportOffer} />
+    );
+  } else if (eventCard) {
+    baseCardBody = <EventCard card={eventCard} spaceId={channel?.spaceId ?? null} token={token} userId={viewerUserId} />;
+  } else if (message.pullRequests) {
+    baseCardBody = <PullRequestSlip lines={message.pullRequests} runs={message.workflowRuns} />;
+  } else if (githubFact) {
+    baseCardBody = <GitHubWordsSlip fact={githubFact} />;
+  } else if (connectorReceipt) {
+    baseCardBody = (
+      <div {...(message.messageId && !connectorReceipt.some((e) => e.private) ? { [MESSAGE_BODY_ATTRIBUTE]: message.messageId } : {})}>
+        <ConnectorReceiptCard entries={connectorReceipt} collapsed={collapsible && !expanded} components={markdownComponents}
+          {...(channel && message.messageId && typeof message.metadata?.xmatrixPrivateConnectorResultOwner === "string"
+            ? { privateResult: { channelId: channel.id, messageId: message.messageId, ownerUserId: message.metadata.xmatrixPrivateConnectorResultOwner, token } } : {})} />
+        {channel && token && !contextOnly && message.messageId && message.sequence && connectorReceiptFixesOf(message.metadata).length ? (
+          <SettingsCard channelId={channel.id} messageId={message.messageId} sequence={message.sequence} token={token}
+            userId={viewerUserId} onHandleInSidePanel={handleThisCardInSidePanel} />
+        ) : null}
+      </div>
+    );
+  } else if (isMachineRunFailureNotice(message)) {
+    supportOfferInCard = true;
+    baseCardBody = <NamedMachineRunFailureNotice body={displayBody} metadata={message.metadata} spaceId={channel?.spaceId} token={token} actions={supportOffer} />;
+  }
 
-  const cardBody = channel && !contextOnly && (isSupportableFailureNotice(hubMetadata) || turnFailure) ? (
-    <div className="space-y-2">
+  const cardBody = supportOffer && !supportOfferInCard ? (
+    <div className="app-paper-card space-y-2">
       {baseCardBody ?? <RichMessageContent body={displayBody} components={markdownComponents} />}
-      <SupportHandoffOffer channelId={channel.id} onHandleInSidePanel={handleThisCardInSidePanel} />
+      {supportOffer}
     </div>
   ) : baseCardBody;
   const hasCardBody = cardBody !== null || Boolean(message.isEvent);
