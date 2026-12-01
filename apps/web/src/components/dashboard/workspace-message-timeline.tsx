@@ -157,8 +157,6 @@ import { liveWorkOf } from "./live-reply-rows";
 import { parsePresentedRoutingDecision, RoutingDecisionBoard } from "./routing-decision-board";
 import {
   MESSAGE_AUTHOR_NAME_CLASS_NAME,
-  MESSAGE_AVATAR_CLASS_NAME,
-  MESSAGE_AVATAR_SLOT_CLASS_NAME,
   MESSAGE_COLUMN_CLASS_NAME,
   MESSAGE_HEAD_CLASS_NAME,
   MESSAGE_HEADER_TIMESTAMP_CLASS_NAME,
@@ -1726,11 +1724,23 @@ const MessageRow = memo(function MessageRow({
     );
   }
 
-  const avatarNode = (
+  const onAuthorClick = writing
+    ? () => setLiveIdentityOpen((open) => !open)
+    : message.senderKind === "agent" && !message.reservedSystemAgent
+      ? () => onOpenAgentTrace({
+        id: message.senderId, instanceId: message.senderInstanceId,
+        instanceIds: message.senderInstanceId ? [message.senderInstanceId] : undefined,
+        exactInstanceIds: message.senderInstanceId ? [message.senderInstanceId] : undefined,
+        instanceScoped: Boolean(message.senderInstanceId), channelId: channel?.id,
+        name: message.author, status: senderStatus, goal: message.senderGoal, face: message.face,
+      })
+      : humanSenderUserId ? () => onOpenHumanProfile(humanSenderUserId) : undefined;
+
+  const authorTriggerNode = (
     <div
       ref={messageAvatarRef}
       className={cn(
-        compactLayout ? "app-message-author-avatar relative inline-flex shrink-0 items-center" : MESSAGE_AVATAR_SLOT_CLASS_NAME,
+        "app-message-author-trigger relative inline-flex shrink-0 items-center",
         canRebornSender && (rebornControlVisible || reborningSender) && "app-message-author-reborn-open",
       )}
       onPointerDown={handleAvatarPointerDown} onPointerMove={handleAvatarPointerMove} onPointerUp={handleAvatarPointerEnd}
@@ -1740,21 +1750,18 @@ const MessageRow = memo(function MessageRow({
       onClickCapture={(e) => { if (!avatarLongPressTriggeredRef.current) return; avatarLongPressTriggeredRef.current = false; e.preventDefault(); e.stopPropagation(); }}
       onContextMenu={(e) => { if (!compactLayout && canMentionMessageSender(message) && window.innerWidth < 768) { e.preventDefault(); e.stopPropagation(); } }}
     >
-      <Face
-        of={message.face} status={senderStatus} size={compactLayout ? "sm" : "md"} showKindBadge={false} glass={false}
-        className={compactLayout ? "message-author-avatar size-8 min-h-8 min-w-8 max-h-8 max-w-8 p-0" : MESSAGE_AVATAR_CLASS_NAME}
-        onClick={
-          message.senderKind === "agent" && !message.reservedSystemAgent
-            ? () => onOpenAgentTrace({
-              id: message.senderId, instanceId: message.senderInstanceId,
-              instanceIds: message.senderInstanceId ? [message.senderInstanceId] : undefined,
-              exactInstanceIds: message.senderInstanceId ? [message.senderInstanceId] : undefined,
-              instanceScoped: Boolean(message.senderInstanceId), channelId: channel?.id,
-              name: message.author, status: senderStatus, goal: message.senderGoal, face: message.face,
-            })
-            : humanSenderUserId ? () => onOpenHumanProfile(humanSenderUserId) : undefined
-        }
-      />
+      {onAuthorClick ? (
+        <button
+          type="button"
+          {...(writing ? { "aria-expanded": liveIdentityOpen, title: liveIdentityOpen ? "Hide details" : "Show details" } : {})}
+          className={cn(MESSAGE_AUTHOR_NAME_CLASS_NAME, compactLayout && "text-[13.5px] font-bold", "cursor-pointer text-left hover:underline")}
+          onClick={(e) => { e.stopPropagation(); onAuthorClick(); }}
+        >
+          {message.author}
+        </button>
+      ) : (
+        <span className={cn(MESSAGE_AUTHOR_NAME_CLASS_NAME, compactLayout && "text-[13.5px] font-bold")}>{message.author}</span>
+      )}
       {canRebornSender && (
         <div className="app-agent-work-actions app-message-author-reborn-actions" style={rebornToolbarPosition}>
           <div ref={rebornToolbarRef} className="app-agent-work-action-menu" role="toolbar" aria-label={`Reborn controls for ${message.author}`}
@@ -1777,8 +1784,9 @@ const MessageRow = memo(function MessageRow({
 
   return (
     <div ref={actionsRef} onClick={handleRowClick} data-actions-open={actionsOpen || undefined}
+      data-continuation={message.continuation ? "true" : undefined}
       className={cn(
-        compactLayout ? "app-message-row relative block px-4" : MESSAGE_ROW_CLASS_NAME,
+        compactLayout ? "app-message-row group/row relative block px-4" : MESSAGE_ROW_CLASS_NAME,
         message.continuation ? "py-0.5" : MESSAGE_ROW_HEADED_CLASS_NAME,
         "[@media(hover:hover)]:hover:bg-foreground/[0.035]",
         actionsOpen && "bg-muted",
@@ -1788,34 +1796,21 @@ const MessageRow = memo(function MessageRow({
           onReact={(emoji) => onReact(message, emoji)} onEdit={canEditMessage ? requestEdit : undefined}
           onRecall={canEditMessage ? requestRecall : undefined} compactLayout={compactLayout || foldsDiscussionHead} />
       )}
-      {!compactLayout && (message.continuation ? (
-        <div className="app-message-continuation-gutter mt-0.5 flex h-5 w-(--app-message-avatar-size) shrink-0 items-center justify-end self-start">
-          {message.sendStatus === "pending" ? <MessageSendingMark />
-            : !writing && <MessageTimestamp value={message.sentAt} clock className="invisible whitespace-nowrap text-[10px] text-muted-foreground [.app-message-row:hover>.app-message-continuation-gutter>&]:visible" />}
-        </div>
-      ) : avatarNode)}
+      {message.continuation && !writing && !workActivity && message.sendStatus !== "pending" && (
+        <MessageTimestamp value={message.sentAt} clock
+          className="app-message-continuation-time pointer-events-none invisible absolute right-5 bottom-0.5 whitespace-nowrap text-[10px] text-muted-foreground group-hover/row:visible" />
+      )}
       <div className={MESSAGE_COLUMN_CLASS_NAME}>
-        {compactLayout && message.continuation && message.sendStatus === "pending" && <div className="mb-0.5"><MessageSendingMark label /></div>}
-        {message.continuation && liveMark && <div className="group/live mb-0.5 flex min-w-0">{liveMark}</div>}
-        {!message.continuation && (
-          <div className={cn(MESSAGE_HEAD_CLASS_NAME, compactLayout && "mb-1 items-center gap-2")}>
-            {compactLayout && avatarNode}
-            <div className={cn(MESSAGE_META_CLASS_NAME, compactLayout && "gap-x-1.5", writing && !liveIdentityOpen && "flex-nowrap", writing && "group/live")}>
-              {writing ? (
-                <button type="button" aria-expanded={liveIdentityOpen} title={liveIdentityOpen ? "Hide details" : "Show details"}
-                  className={cn(MESSAGE_AUTHOR_NAME_CLASS_NAME, compactLayout && "text-[13.5px] font-bold", "text-left hover:underline")}
-                  onClick={() => setLiveIdentityOpen((open) => !open)}>
-                  {message.author}
-                </button>
-              ) : (
-                <span className={cn(MESSAGE_AUTHOR_NAME_CLASS_NAME, compactLayout && "text-[13.5px] font-bold")}>{message.author}</span>
-              )}
+        {message.sendStatus === "pending" && <div className="mb-0.5"><MessageSendingMark label /></div>}
+        {liveMark && <div className="group/live mb-0.5 flex min-w-0">{liveMark}</div>}
+        {!message.continuation && !workActivity && !liveWork && (
+          <div className={cn(MESSAGE_HEAD_CLASS_NAME, compactLayout && "left-4", actionsOpen && "pointer-events-auto opacity-100")}>
+            <div className={cn(MESSAGE_META_CLASS_NAME, writing && !liveIdentityOpen && "flex-nowrap", writing && "group/live")}>
+              {authorTriggerNode}
               {sourceApplication && (
-                <span className="text-xs text-muted-foreground" title="OAuth application name supplied by its registration">via {sourceApplication.name}</span>
+                <span className="text-[11px] text-muted-foreground" title="OAuth application name supplied by its registration">via {sourceApplication.name}</span>
               )}
               {!writing && <MessageTimestamp value={message.sentAt} className={MESSAGE_HEADER_TIMESTAMP_CLASS_NAME} />}
-              {message.sendStatus === "pending" && <MessageSendingMark label />}
-              {liveMark}
               <span className={identityShown ? "contents" : "hidden"} data-live-identity={writing ? (liveIdentityOpen ? "open" : "closed") : undefined}>
                 {message.senderKind === "agent" && !message.reservedSystemAgent
                   && (!message.retagged || message.retagged.keys.some((k) => k === "owner" || k === "machine")) && (
