@@ -1,8 +1,14 @@
 import {
-  channelActivityOf, connectorReceiptFixesOf, githubPullRequestFactOf, isRetiredPlanActivity, messageExternalAppSource,
-  parseConnectorInvocation, parseConnectorReceipt, type ChannelActivity, type GitHubPullRequestFact,
+  channelActivityOf, connectorReceiptFixesOf, githubPullRequestFactOf, githubWorkflowRunFactOf,
+  isRetiredPlanActivity, messageExternalAppSource, parseConnectorInvocation, parseConnectorReceipt,
+  parseLegacyGitHubWorkflowRunBody,
+  type ChannelActivity, type GitHubPullRequestFact, type GitHubWorkflowRunFact,
 } from "@xmatrix/protocol";
 import type { TimelineItem } from "./workspace-shell-message-model";
+
+function exhaustive(value: never): never {
+  throw new Error(`Unhandled GitHub fact: ${JSON.stringify(value)}`);
+}
 
 /**
  * How a conversation reads (docs/design/conversation-activity.md §4.1).
@@ -43,33 +49,34 @@ export function timelineItemPullRequest(item: TimelineItem): PullRequestRef | un
     return { repository: activity.repository, number: activity.number, url: activity.url };
   }
   const fact = timelineItemGitHubFact(item);
-  if (!fact || fact.event === "reviewed" || fact.event === "commented") return undefined;
-  return { repository: fact.repository, number: fact.number, url: fact.url };
+  if (!fact) return undefined;
+  switch (fact.event) {
+    case "subscribed":
+    case "ci_passed":
+    case "ci_failed":
+    case "merged":
+    case "closed":
+      return { repository: fact.repository, number: fact.number, url: fact.url };
+    case "reviewed":
+    case "commented":
+      return undefined;
+    default:
+      return exhaustive(fact);
+  }
 }
 
-/** A followed workflow run's verdict, as GitHub's message said it (packages/hub github-workflow-run-subscription.ts). */
-export type WorkflowRunVerdict = {
-  name: string; number?: number; url: string; repository: string;
-  /** "passed", "failed", or GitHub's other conclusion ("cancelled", "skipped", …). */
-  verdict: string;
-};
-
-const WORKFLOW_RUN_BODY = /^Workflow run \[(.+?)(?: #(\d+))?\]\((https:\/\/github\.com\/[^)\s]+)\) in (\S+) ([\w-]+)\.$/u;
-/** A commit in a run's name: seven characters name it, as GitHub does. */
-const FULL_SHA = /\b([0-9a-f]{7})[0-9a-f]{33}\b/gu;
-
 /**
- * The verdict of a workflow run the conversation followed: GitHub's bare
- * fact, drawn on the same slip as its pull request facts, not as talk.
+ * The verdict or handoff of a workflow run the conversation followed: GitHub's
+ * bare fact, drawn on the same slip as its pull request facts, not as talk.
+ * Reads typed Hub metadata first and falls back to the legacy prose parser for
+ * historical `app:github:run:` messages stored before metadata was added.
  */
-export function timelineItemWorkflowRun(item: TimelineItem): WorkflowRunVerdict | undefined {
+export function timelineItemWorkflowRun(item: TimelineItem): GitHubWorkflowRunFact | undefined {
   if (item.senderKind !== "app" || item.recalledAt || item.sendStatus || item.isEvent) return undefined;
+  const fact = githubWorkflowRunFactOf(item.metadata);
+  if (fact) return fact;
   if (!item.messageId?.startsWith("app:github:run:")) return undefined;
-  const match = WORKFLOW_RUN_BODY.exec(item.body.trim());
-  if (!match) return undefined;
-  const number = match[2] ? Number(match[2]) : undefined;
-  return { name: match[1]!.replace(FULL_SHA, "$1"), ...(number ? { number } : {}), url: match[3]!,
-    repository: match[4]!, verdict: match[5]! };
+  return parseLegacyGitHubWorkflowRunBody(item.body);
 }
 
 function pullRequestKey(ref: PullRequestRef): string {

@@ -543,26 +543,51 @@ test("GitHub's pull request facts are its messages: one slip per stretch, a revi
 test("a followed workflow run's verdict is an entry on GitHub's slip, not a line of talk", async ({ page }) => {
   sequence = 0;
   const runUrl = (id: number) => `https://github.com/LambdaLabsHQ/NomadCafe/actions/runs/${id}`;
-  const run = (minute: number, id: number, body: string) => entry(github, minute, body, { messageId: `app:github:run:${id}:channel-general` });
+  const run = (minute: number, id: number, body: string, metadata?: Record<string, unknown>) =>
+    entry(github, minute, body, { messageId: `app:github:run:${id}:channel-general`, ...(metadata ? { metadata } : {}) });
   const messages = [
     entry(reviewer, 10, "Ship it when the train is green."),
     entry(github, 11, `CI passed on [LambdaLabsHQ/NomadCafe#121](${pullUrl}) at 3ffa10b.`, {
       metadata: { xmatrixGitHubPullRequest: { ...pullFact, event: "ci_passed", sha: "3ffa10b" } } }),
     run(12, 41, `Workflow run [Production Release train from 5a840e2bf410162ca7f91cf8a833af805960effe #4111](${runUrl(41)}) in LambdaLabsHQ/NomadCafe passed.`),
     run(13, 42, `Workflow run [Production Release beta.30 hub #1825](${runUrl(42)}) in LambdaLabsHQ/NomadCafe failed.`),
+    run(14, 43, `Workflow run [Restore loadCityLabel for single-cafe SSR after #377 (#379) #1544](${runUrl(43)}) in LambdaLabsHQ/NomadCafe was cancelled; [fix(seo): use loadCityMeta after #377 replaced loadCityLabel (#380) #1545](${runUrl(44)}) took its place, and this conversation follows it now.`),
+    run(15, 45, `Workflow run [Deploy 5a840e2 #1546](${runUrl(45)}) in LambdaLabsHQ/NomadCafe was cancelled; [Deploy 6507b9f #1547](${runUrl(46)}) took its place and passed.`, {
+      xmatrixGitHubWorkflowRun: {
+        kind: "replaced_and_completed",
+        repository: "LambdaLabsHQ/NomadCafe",
+        run: { name: "Deploy 5a840e2bf410162ca7f91cf8a833af805960effe", number: 1546, url: runUrl(45) },
+        replacedBy: { name: "Deploy 6507b9f25e46e9571f9d6db6d7c395dc9852aa1c", number: 1547, url: runUrl(46) },
+        verdict: "passed",
+      },
+    }),
   ];
   await openGeneralChannelWithHistory(page, { ...E2E_CHANNEL, messageCount: messages.length,
-    lastMessageSequence: messages.length, updatedAt: at(13) }, messages);
+    lastMessageSequence: messages.length, updatedAt: at(15) }, messages);
 
   const slips = page.locator("[data-pull-requests]");
   await expect(slips).toHaveCount(1);
   const runs = slips.locator("[data-workflow-run]");
-  await expect(runs).toHaveCount(2);
+  await expect(runs).toHaveCount(4);
   // A commit in a run's name reads by seven characters; the run's number is quiet beside it.
   await expect(runs.nth(0)).toHaveText(/^Production Release train from 5a840e2 #4111/u);
   await expect(runs.nth(0).getByRole("link")).toHaveAttribute("href", runUrl(41));
   await expect(runs.nth(0).locator("svg[data-ci='passed']")).toHaveCount(1);
   await expect(runs.nth(1)).toHaveAttribute("data-workflow-run", "failed");
   await expect(runs.nth(1)).toContainText("failed");
+  // A cancelled run handed off to a running replacement stays on the slip and links both runs.
+  await expect(runs.nth(2)).toHaveAttribute("data-workflow-run", "cancelled");
+  await expect(runs.nth(2)).toContainText("Restore loadCityLabel for single-cafe SSR after #377 (#379) #1544 cancelled");
+  await expect(runs.nth(2).locator(".app-connector-receipt-detail"))
+    .toHaveText("replaced by fix(seo): use loadCityMeta after #377 replaced loadCityLabel (#380) #1545 · following");
+  await expect(runs.nth(2).getByRole("link").nth(0)).toHaveAttribute("href", runUrl(43));
+  await expect(runs.nth(2).getByRole("link").nth(1)).toHaveAttribute("href", runUrl(44));
+  // When the replacement already finished, its verdict heads the entry and notes the cancelled run beneath.
+  await expect(runs.nth(3)).toHaveAttribute("data-workflow-run", "passed");
+  await expect(runs.nth(3).locator("svg[data-ci='passed']")).toHaveCount(1);
+  await expect(runs.nth(3).locator(".app-connector-receipt-head")).toContainText("Deploy 6507b9f #1547");
+  await expect(runs.nth(3).locator(".app-connector-receipt-detail")).toHaveText("replaced Deploy 5a840e2 #1546 · cancelled");
+  await expect(runs.nth(3).getByRole("link").nth(0)).toHaveAttribute("href", runUrl(46));
+  await expect(runs.nth(3).getByRole("link").nth(1)).toHaveAttribute("href", runUrl(45));
   await expect(page.locator(".app-message-timeline").getByText(/^Workflow run /u)).toHaveCount(0);
 });

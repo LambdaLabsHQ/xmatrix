@@ -12,7 +12,11 @@ import { formatMessageDateTime, formatMessageTimestamp } from "./channel-history
 import { RichMessageContent } from "./workspace-shell-rich-message";
 import { timelineItemActivity, timelineItemGitHubFact, timelineItemWorkflowRun } from "./conversation-activity-rows";
 import type { TimelineItem } from "./workspace-shell-message-model";
-import type { GitHubPullRequestFact } from "@xmatrix/protocol";
+import type { GitHubPullRequestFact, GitHubWorkflowRunFact, GitHubWorkflowRunRef } from "@xmatrix/protocol";
+
+function exhaustive(value: never): never {
+  throw new Error(`Unhandled GitHub fact: ${JSON.stringify(value)}`);
+}
 
 /*
  * What is not talk (docs/design/conversation-activity.md §4.1): GitHub's pull
@@ -65,27 +69,34 @@ function PullRequestStep({ item, superseded }: {
   if (timelineItemActivity(item)?.kind === "pull_request") return <>opened by {item.author}</>;
   const fact = timelineItemGitHubFact(item);
   if (!fact) return null;
-  if (fact.event === "ci_passed") return <>CI passed</>;
-  if (fact.event === "ci_failed") {
-    return (
-      <span className={superseded ? "[&_a]:text-inherit" : statusInkClass("alert", "[&_a]:text-inherit")}
-        {...(superseded ? { "data-ci": "superseded" } : {})}>
-        CI failed
-        {fact.failed.length > 0 && ": "}
-        {fact.failed.map((check, index) => (
-          <Fragment key={`${index}:${check.name}`}>
-            {index > 0 && ", "}
-            {check.url ? <ExternalLink url={check.url}>{check.name}</ExternalLink> : check.name}
-          </Fragment>
-        ))}
-        {fact.more > 0 && `, and ${fact.more} more`}
-      </span>
-    );
+  switch (fact.event) {
+    case "ci_passed":
+      return <>CI passed</>;
+    case "ci_failed":
+      return (
+        <span className={superseded ? "[&_a]:text-inherit" : statusInkClass("alert", "[&_a]:text-inherit")}
+          {...(superseded ? { "data-ci": "superseded" } : {})}>
+          CI failed
+          {fact.failed.length > 0 && ": "}
+          {fact.failed.map((check, index) => (
+            <Fragment key={`${index}:${check.name}`}>
+              {index > 0 && ", "}
+              {check.url ? <ExternalLink url={check.url}>{check.name}</ExternalLink> : check.name}
+            </Fragment>
+          ))}
+          {fact.more > 0 && `, and ${fact.more} more`}
+        </span>
+      );
+    case "merged":
+    case "closed":
+      return <>{fact.event}{fact.actor && ` by ${fact.actor}`}</>;
+    case "subscribed":
+    case "reviewed":
+    case "commented":
+      return null;
+    default:
+      return exhaustive(fact);
   }
-  if (fact.event === "merged" || fact.event === "closed") {
-    return <>{fact.event}{fact.actor && ` by ${fact.actor}`}</>;
-  }
-  return null;
 }
 
 type PullRequestState = { icon: LucideIcon; tone: StatusTone; title?: string; ended?: boolean };
@@ -98,12 +109,27 @@ function pullRequestState(items: readonly TimelineItem[]): PullRequestState {
   let state: PullRequestState = { icon: GitPullRequest, tone: "settled" };
   for (const item of items) {
     const fact = timelineItemGitHubFact(item);
-    if (fact?.event === "merged") state = { icon: GitMerge, tone: "settled", title: fact.title, ended: true };
-    else if (fact?.event === "closed") {
-      state = { icon: GitPullRequestClosed, tone: "secondary", title: fact.title, ended: true };
+    if (!fact) continue;
+    switch (fact.event) {
+      case "merged":
+        state = { icon: GitMerge, tone: "settled", title: fact.title, ended: true };
+        break;
+      case "closed":
+        state = { icon: GitPullRequestClosed, tone: "secondary", title: fact.title, ended: true };
+        break;
+      case "ci_failed":
+        state = { ...state, icon: CircleX, tone: "alert" };
+        break;
+      case "ci_passed":
+        state = { ...state, icon: CircleCheck, tone: "settled" };
+        break;
+      case "subscribed":
+      case "reviewed":
+      case "commented":
+        break;
+      default:
+        exhaustive(fact);
     }
-    else if (fact?.event === "ci_failed") state = { ...state, icon: CircleX, tone: "alert" };
-    else if (fact?.event === "ci_passed") state = { ...state, icon: CircleCheck, tone: "settled" };
   }
   return state;
 }
@@ -174,25 +200,66 @@ export function PullRequestSlip({ lines, runs = [] }: {
   );
 }
 
+function WorkflowRunLink({ repository, run }: { repository: string; run: GitHubWorkflowRunRef }) {
+  return (
+    <>
+      <ExternalLink url={run.url} label={`${repository}: ${run.name}${run.number ? ` #${run.number}` : ""}`}>
+        {run.name}
+      </ExternalLink>
+      {run.number && <> <span className="font-normal text-muted-foreground">#{run.number}</span></>}
+    </>
+  );
+}
+
+function workflowRunPresentation(fact: GitHubWorkflowRunFact): {
+  head: GitHubWorkflowRunRef;
+  verdict: string;
+  detail?: { label: "replaced by" | "replaced"; run: GitHubWorkflowRunRef; suffix: "following" | "cancelled" };
+} {
+  switch (fact.kind) {
+    case "completed":
+      return { head: fact.run, verdict: fact.verdict };
+    case "handed_off":
+      return {
+        head: fact.run,
+        verdict: "cancelled",
+        detail: { label: "replaced by", run: fact.replacedBy, suffix: "following" },
+      };
+    case "replaced_and_completed":
+      return {
+        head: fact.replacedBy,
+        verdict: fact.verdict,
+        detail: { label: "replaced", run: fact.run, suffix: "cancelled" },
+      };
+    default:
+      return exhaustive(fact);
+  }
+}
+
 /**
  * A followed workflow run's verdict as one entry of GitHub's slip: its mark,
  * then its name linked to the run. The repository is in the link's tooltip.
+ * A cancelled run handed off to a replacement notes the other run beneath it;
+ * when that replacement already finished, its own verdict heads the entry.
  */
 function WorkflowRunEntry({ item, timed }: { item: TimelineItem; timed: boolean }) {
-  const run = timelineItemWorkflowRun(item);
-  if (!run) return null;
-  const passed = run.verdict === "passed";
-  const failed = run.verdict === "failed";
+  const fact = timelineItemWorkflowRun(item);
+  if (!fact) return null;
+  const { head, verdict, detail } = workflowRunPresentation(fact);
+  const passed = verdict === "passed";
+  const failed = verdict === "failed";
   return (
-    <div id={entryAnchorId(item)} className="app-connector-receipt-entry" data-workflow-run={run.verdict}>
+    <div id={entryAnchorId(item)} className="app-connector-receipt-entry" data-workflow-run={verdict}>
       <SlipHead icon={passed ? CircleCheck : failed ? CircleX : CircleDot} tone={failed ? "alert" : passed ? "settled" : "secondary"}
         passed={passed} {...(timed ? { time: item.sentAt } : {})}>
-        <ExternalLink url={run.url} label={`${run.repository}: ${run.name}${run.number ? ` #${run.number}` : ""}`}>
-          {run.name}
-        </ExternalLink>
-        {run.number && <> <span className="font-normal text-muted-foreground">#{run.number}</span></>}
-        {!passed && <> <span className={cn("font-normal", failed ? statusInkClass("alert") : "text-muted-foreground")}>{run.verdict}</span></>}
+        <WorkflowRunLink repository={fact.repository} run={head} />
+        {!passed && <> <span className={cn("font-normal", failed ? statusInkClass("alert") : "text-muted-foreground")}>{verdict}</span></>}
       </SlipHead>
+      {detail && (
+        <p className="app-connector-receipt-detail text-[13px] text-muted-foreground">
+          {detail.label} <WorkflowRunLink repository={fact.repository} run={detail.run} /> · {detail.suffix}
+        </p>
+      )}
     </div>
   );
 }
@@ -202,7 +269,19 @@ function WorkflowRunEntry({ item, timed }: { item: TimelineItem; timed: boolean 
  * headed `yiming requested changes on #121`, their words whole beneath it.
  */
 export function GitHubWordsSlip({ fact }: { fact: GitHubPullRequestFact }) {
-  if (fact.event !== "reviewed" && fact.event !== "commented") return null;
+  switch (fact.event) {
+    case "subscribed":
+    case "ci_passed":
+    case "ci_failed":
+    case "merged":
+    case "closed":
+      return null;
+    case "reviewed":
+    case "commented":
+      break;
+    default:
+      return exhaustive(fact);
+  }
   const pull = <PullRef repository={fact.repository} number={fact.number} url={fact.url} />;
   const changes = fact.event === "reviewed" && fact.verdict === "changes requested";
   return (
