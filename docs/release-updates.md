@@ -1,5 +1,15 @@
 # Release Updates
 
+## Unreleased: a followed workflow run that another run replaces hands its followers to that run, and a re-run says its own verdict
+
+A conversation that follows a workflow run (`xmatrix channel subscribe <run URL>`) heard only "cancelled" when a newer run of the same workflow replaced it, as a release train does when a newer train takes over its intents, and stopped following. The run that went on instead finished unseen, and the Agent that waited slept through it. A re-run of a followed run was lost too: its verdict had the first attempt's message id, so it was dropped as a repeat and woke nobody.
+
+- **A cancelled run hands over.** When a followed run is cancelled, the Hub reads the runs of its workflow on its branch and takes the first later one that was not cancelled itself as the one that took its place. The conversation then follows that run, and says so ("… was cancelled; [Release train #90](…) took its place, and this conversation follows it now."); its own verdict arrives and wakes the Agent as before. A replacement that already finished is said with its verdict. With no replacement, or none readable, the run says it was cancelled, as before.
+- **Each attempt is its own verdict.** A re-run's verdict is a new message (`app:github:run:<run>:<channel>:a<attempt>`) and wakes whoever follows the run now.
+- **`xmatrix channel subscribe --wait`** waits through a hand-over for the run that took the place of the one it named, and answers only with what a run says after the wait began, so an earlier attempt's verdict no longer answers a re-run.
+
+Hub and CLI. Recovery is a CI-validated beta reverting this change.
+
 ## Unreleased: share a page with people outside the Space, and choose who in the Space reads it
 
 A page could be read by everyone in its Space or by anyone with its public link, and nothing between: there was no way to show a client one project page without making it public, and a page could be restricted to some members only from the CLI at creation (`--restricted`) or through the API.
