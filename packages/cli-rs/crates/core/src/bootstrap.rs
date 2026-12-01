@@ -269,6 +269,7 @@ mod tests {
         fn clean() -> Self {
             let keys = [
                 crate::bootstrap_prompts::ENV,
+                CHECKOUT_REPO_ENV,
                 CONNECTED_APPS_ENV,
                 SPACE_RULES_PAGE_ENV,
                 WorkingMode::ENV,
