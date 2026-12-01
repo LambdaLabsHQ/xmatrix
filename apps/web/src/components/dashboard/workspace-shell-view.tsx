@@ -34,6 +34,7 @@ import { FaceSpaceContext } from "./face";
 import { realtimeCollectionAny } from "./realtime-collection";
 import { RealtimeChannelsContext, RealtimeEventsContext } from "./realtime-channels";
 import { InstanceLiveContext } from "./use-channel-live";
+import { WorkingCursorContext } from "./use-working-cursor";
 import { LiveWorkControlsContext, type LiveWorkControls } from "./live-work-mark";
 import { DocumentComposeContext, type DocumentComposeContextValue, type DocumentInlineComposerOptions } from "./document-block-controls";
 import { presenceInstanceId, type SerializedAgentInstance } from "@xmatrix/protocol";
@@ -347,6 +348,13 @@ export function WorkspaceShellView({ model }: { model: WorkspaceShellModel }) {
     desktopFrameClass,
     cachedCatalogChannels,
   } = model;
+  const workingCursorContextValue = useMemo(
+    () => ({
+      store: model.channelLive.presence,
+      reportHumanPresence: model.channelLive.reportHumanPresence,
+    }),
+    [model.channelLive],
+  );
   const openAgentTraceStable = useStableCallback((target: AgentTraceTarget) => {
     openAgentTrace(target);
   });
@@ -1658,6 +1666,7 @@ export function WorkspaceShellView({ model }: { model: WorkspaceShellModel }) {
       token={token}
       connectorRevision={latestChannelConnectorStateMessageId(renderableHistory)}
       currentUserMemberId={humanMemberId}
+      currentUserId={user.id}
       timeline={timeline}
       events={events}
       stoppingAgentInstanceIds={stoppingAgentInstanceIds}
@@ -1816,6 +1825,7 @@ export function WorkspaceShellView({ model }: { model: WorkspaceShellModel }) {
     <ReaderLocaleContext.Provider value={welcomeLocale}>
     <RealtimeChannelsContext.Provider value={model.realtimeChannels}>
     <InstanceLiveContext.Provider value={model.channelLive.store}>
+    <WorkingCursorContext.Provider value={workingCursorContextValue}>
     <RealtimeEventsContext.Provider value={model.realtimeEventViews}>
     <PresentedChannelTailContext.Provider value={model.presentedChannelTail}>
     <MessageReferenceCatalogProvider catalog={messageReferenceCatalog}>
@@ -2153,6 +2163,7 @@ export function WorkspaceShellView({ model }: { model: WorkspaceShellModel }) {
     </MessageReferenceCatalogProvider>
     </PresentedChannelTailContext.Provider>
     </RealtimeEventsContext.Provider>
+    </WorkingCursorContext.Provider>
     </InstanceLiveContext.Provider>
     </RealtimeChannelsContext.Provider>
     </ReaderLocaleContext.Provider>

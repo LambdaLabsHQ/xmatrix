@@ -490,6 +490,16 @@ export function registerIndexRoutesChannelAgent(app: Hono<{ Bindings: Env }>): v
     if (queryBeforeSequence) input.beforeSequence = Number(queryBeforeSequence);
     const queryAfterSequence = c.req.query("afterSequence");
     if (queryAfterSequence) input.afterSequence = Number(queryAfterSequence);
+    const queryOrder = c.req.query("order");
+    if (queryOrder) input.order = queryOrder;
+    const queryBeforePosition = c.req.query("beforePosition");
+    if (queryBeforePosition) input.beforePosition = queryBeforePosition;
+    const queryBeforeMessageId = c.req.query("beforeMessageId");
+    if (queryBeforeMessageId) input.beforeMessageId = queryBeforeMessageId;
+    const queryAfterPosition = c.req.query("afterPosition");
+    if (queryAfterPosition) input.afterPosition = queryAfterPosition;
+    const queryAfterMessageId = c.req.query("afterMessageId");
+    if (queryAfterMessageId) input.afterMessageId = queryAfterMessageId;
     // Only what one kind of sender wrote, e.g. the last thing a person said above a run of Agent replies.
     const querySenderKind = c.req.query("senderKind");
     if (querySenderKind) input.senderKind = querySenderKind;
@@ -498,6 +508,11 @@ export function registerIndexRoutesChannelAgent(app: Hono<{ Bindings: Env }>): v
       before?: string;
       beforeSequence?: number;
       afterSequence?: number;
+      order?: "sequence" | "position";
+      beforePosition?: string;
+      beforeMessageId?: string;
+      afterPosition?: string;
+      afterMessageId?: string;
       limit?: number;
       senderKind?: "user" | "agent" | "app";
       principal: { kind: "user" | "agent"; id: string };

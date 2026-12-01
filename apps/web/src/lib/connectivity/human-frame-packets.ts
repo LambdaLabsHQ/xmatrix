@@ -6,6 +6,7 @@ export function isDeferredHumanFrame(value: unknown): boolean {
   switch ((value as { type?: unknown }).type) {
     case "instance_activity":
     case "instance_live":
+    case "working_presence":
     case "instance_records":
     case "presence":
     case "enhanced_presence":

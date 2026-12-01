@@ -47,3 +47,11 @@ test("a message written in the Chrome side panel names the page and how to read 
   const unsafe = { ...base, metadata: { browserPage: { title: "x", href: "file:///etc/passwd" } } };
   assert.ok(!renderAgentTurnMessage(unsafe, {}, AT).includes("Viewing in Chrome"));
 });
+
+test("a mid-channel block names its write-time anchor and structural parent in the turn header", () => {
+  const inserted = { ...base, afterMessageId: "m0", parentMessageId: "p0" };
+  assert.equal(
+    renderAgentTurnMessage(inserted, {}, AT),
+    "xMatrix channel c1 messageId=m1 afterMessageId=m0 parentMessageId=p0 deliveredAt=2026-10-25T22:00:00.000Z from Ann [user]:hello",
+  );
+});

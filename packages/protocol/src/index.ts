@@ -573,6 +573,17 @@ export {
   isSupportedNornEdition, MAX_MESSAGE_NORN_PROGRAMS, nornFactsBlock, nornLibBlock, nornMessageProgramId, nornRunBlock, parseNornMessageProgramId, PAGE_BRIEFING_MAX_DAYS, PAGE_BRIEFING_TONES, PAGE_BRIEFING_WINDOWS, pageBriefingWindow, PAGE_DOCUMENT_FRAGMENT, PAGE_RESULT_KINDS, pageAuthorColor, pageAuthorLabel,
 } from "./pages.js";
 export { pagePositionBetween, PagePositionError } from "./page-position.js";
+export {
+  compareBytewise,
+  compareMessagePosition,
+  DEFAULT_MESSAGE_POSITION_WIDTH,
+  defaultMessagePosition,
+  isValidMessagePosition,
+  MAX_MESSAGE_POSITION_LENGTH,
+  MESSAGE_POSITION_DIGITS,
+  messagePositionBetween,
+} from "./message-position.js";
+export type { MessagePositionBetweenResult } from "./message-position.js";
 
 export {
   APP_VIEW_SELECTION_FIELDS, appViewAddress, appViewSelectionField, appViewSelectionQuery, isAppSelectionView,
@@ -749,3 +760,14 @@ export {
 } from "./agent-instance-presentation.js";
 export { agentModelEntry } from "./agent-instance-catalogs.js";
 export * from "./support-handoff.js";
+export {
+  WORKING_PRESENCE_OBJECT_MAX_CHARS, HUMAN_WORKING_PRESENCE_TTL_MS, WORKING_PRESENCE_VERBS,
+  WORKING_PRESENCE_WAITING_KINDS,
+  workingPresenceActorKey, isActiveWorkingPresenceVerb,
+  parseWorkingPresenceInput, parseWorkingPresenceRecord,
+  workingPresenceFromRuntimeWaiting, workingPresenceFromLiveFrame,
+} from "./working-presence.js";
+export type {
+  KnownWorkingPresenceVerb, WorkingPresenceVerb, WorkingPresenceWaitingKind,
+  WorkingPresenceWaitingOn, WorkingPresenceActor, WorkingPresenceInput, WorkingPresenceRecord,
+} from "./working-presence.js";

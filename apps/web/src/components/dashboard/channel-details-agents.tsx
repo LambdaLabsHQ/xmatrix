@@ -36,7 +36,9 @@ import { LIVE_DOING, workElapsed } from "./live-work-mark";
 import { registrationMachineBusy, registrationMachineName } from "./machine-name-presentation";
 import { useChannelAgentLaunches } from "./timeline-view-model";
 import { useInstanceLiveProgress } from "./use-channel-live";
+import { useWorkingCursorForAgent } from "./use-working-cursor";
 import { listenForOverlayDismissal } from "./use-overlay-dismiss";
+import { WorkingCursorRow } from "./working-cursor-row";
 import { DetailBlock } from "./workspace-admin-views";
 import {
   agentInstanceUsageLimit,
@@ -62,6 +64,7 @@ const RAIL_CONTROL_BUTTON_CLASS =
   "inline-flex h-6 items-center gap-1 rounded-[6px] bg-foreground/[0.05] px-2 text-[11px] font-medium text-muted-foreground transition-colors hover:bg-foreground/[0.09] hover:text-foreground focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-ring disabled:pointer-events-none disabled:opacity-50 data-[armed]:bg-destructive/12 data-[armed]:text-destructive";
 
 export type ChannelDetailsAgentControlsProps = {
+  currentUserId?: string;
   timeline?: TimelineItem[];
   events?: ObservabilityEvent[];
   stoppingAgentInstanceIds?: ReadonlySet<string>;
@@ -79,6 +82,7 @@ export const ChannelDetailsAgents = memo(function ChannelDetailsAgents({
   workspaces,
   registrations,
   token,
+  currentUserId,
   timeline = NO_TIMELINE,
   events = NO_EVENTS,
   stoppingAgentInstanceIds = NO_BUSY_INSTANCES,
@@ -211,6 +215,7 @@ export const ChannelDetailsAgents = memo(function ChannelDetailsAgents({
               workspaceTag={workspaceTag}
               chips={renderChips({ instance, usageLimit, mention })}
               anchorMessageId={anchorMessageId}
+              currentUserId={currentUserId}
               canStop={workItem ? workItem.canStop !== false : true}
               canReborn={canReborn}
               stopping={stopping}
@@ -297,6 +302,7 @@ const RailAgentRow = memo(function RailAgentRow({
   workspaceTag,
   chips,
   anchorMessageId,
+  currentUserId,
   canStop,
   canReborn,
   stopping,
@@ -329,6 +335,7 @@ const RailAgentRow = memo(function RailAgentRow({
   workspaceTag?: ReturnType<typeof channelAgentInstanceWorkspaceTag>;
   chips: ReactNode;
   anchorMessageId?: string;
+  currentUserId?: string;
   canStop: boolean;
   canReborn: boolean;
   stopping: boolean;
@@ -342,7 +349,8 @@ const RailAgentRow = memo(function RailAgentRow({
   const rowRef = useRef<HTMLDivElement | null>(null);
   const [armedAction, setArmedAction] = useState<"reborn" | "stop" | null>(null);
   const liveProgress = useInstanceLiveProgress(instance.id);
-  const liveNow = useNow(1000, Boolean(liveProgress));
+  const workingCursor = useWorkingCursorForAgent(instance.id);
+  const liveNow = useNow(1000, Boolean(liveProgress || workingCursor));
 
   useEffect(() => {
     if (!armedAction) return;
@@ -385,7 +393,7 @@ const RailAgentRow = memo(function RailAgentRow({
   const quietFor = intentSince === undefined ? 0 : Math.max(0, now - intentSince);
   const intentStale = displayStatus === "busy" && Boolean(intent) && quietFor >= INTENT_STALE_MS;
 
-  const effectiveAnchorMessageId = liveProgress?.anchorMessageId ?? anchorMessageId;
+  const effectiveAnchorMessageId = workingCursor?.blockId ?? liveProgress?.anchorMessageId ?? anchorMessageId;
   const canLocate = Boolean(effectiveAnchorMessageId && onJumpToMessage);
   const handleLocateOrTrace = () => {
     if (effectiveAnchorMessageId && onJumpToMessage) {
@@ -428,7 +436,21 @@ const RailAgentRow = memo(function RailAgentRow({
               </span>
             </div>
 
-            {liveStep && (
+            {workingCursor ? (
+              <div className="mt-1" data-rail-live-step>
+                <WorkingCursorRow
+                  record={effectiveAnchorMessageId && !workingCursor.blockId
+                    ? { ...workingCursor, blockId: effectiveAnchorMessageId }
+                    : workingCursor}
+                  label={controlLabel}
+                  showName={false}
+                  now={liveNow}
+                  currentUserId={currentUserId}
+                  onJump={onJumpToMessage}
+                  className="px-1.5 py-1"
+                />
+              </div>
+            ) : liveStep ? (
               <button
                 type="button"
                 onClick={handleLocateOrTrace}
@@ -446,7 +468,7 @@ const RailAgentRow = memo(function RailAgentRow({
                   <ArrowUpRight className="size-3 shrink-0 text-muted-foreground" aria-hidden="true" />
                 )}
               </button>
-            )}
+            ) : null}
 
             {waiting && waitingSubject && (
               <div

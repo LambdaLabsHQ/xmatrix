@@ -793,6 +793,20 @@ pub struct ChannelMessage {
     pub channel_id: String,
     #[serde(skip_serializing_if = "Option::is_none", default)]
     pub sequence: Option<u64>,
+    /// Effective Base-62 fractional sort key for document-order reads (`order=position`),
+    /// compared bytewise (`COLLATE "C"`), with `message_id` breaking ties.
+    #[serde(skip_serializing_if = "Option::is_none", default)]
+    pub position: Option<String>,
+    /// Structural parent block id set by `under:<messageId>` (or inherited by `after:<childId>`).
+    /// Capped at one nesting level; independent of `reply_to_message_id`, which records
+    /// conversational provenance rather than document hierarchy.
+    #[serde(skip_serializing_if = "Option::is_none", default)]
+    pub parent_message_id: Option<String>,
+    /// Write-time anchor block id specified when this block was inserted via `after:<messageId>`.
+    /// Recorded once at write time and never updated if later blocks are inserted between the
+    /// anchor and this block — do not treat it as the live immediate predecessor.
+    #[serde(skip_serializing_if = "Option::is_none", default)]
+    pub after_message_id: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none", default)]
     pub entity_version: Option<u64>,
     #[serde(skip_serializing_if = "Option::is_none", default)]
@@ -829,6 +843,18 @@ pub struct ChannelMessage {
     #[serde(skip_serializing_if = "Option::is_none", default)]
     pub command_result: Option<serde_json::Value>,
     pub sent_at: String,
+}
+
+/// Inline `[after=<id>]` / `[under=<id>]` tags shown on mid-channel inserted blocks.
+pub fn block_placement_tags(message: &ChannelMessage) -> String {
+    let mut tags = String::new();
+    if let Some(id) = message.after_message_id.as_deref() {
+        tags.push_str(&format!(" [after={id}]"));
+    }
+    if let Some(id) = message.parent_message_id.as_deref() {
+        tags.push_str(&format!(" [under={id}]"));
+    }
+    tags
 }
 
 /// Metadata provenance of an activity entry (docs/design/conversation-activity.md).
@@ -1309,6 +1335,41 @@ pub enum LiveOutputState {
     Idle,
 }
 
+/// Structured wait target carried by `WorkingPresenceInput` when `verb == "waiting"`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum WorkingPresenceWaitingKind {
+    User,
+    Agent,
+    Ci,
+    External,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct WorkingPresenceWaitingOn {
+    pub kind: WorkingPresenceWaitingKind,
+    #[serde(skip_serializing_if = "Option::is_none", default)]
+    pub id: Option<String>,
+}
+
+/// Unified working-cursor presence payload attached to `LiveOutputFrame`.
+/// Hub binds `actor` from the authenticated Instance session.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct WorkingPresenceInput {
+    #[serde(skip_serializing_if = "Option::is_none", default)]
+    pub block_id: Option<String>,
+    pub verb: String,
+    /// Already-sanitized single-line target/context (never raw command lines or unredacted paths).
+    #[serde(skip_serializing_if = "Option::is_none", default)]
+    pub object: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none", default)]
+    pub waiting_on: Option<WorkingPresenceWaitingOn>,
+    #[serde(skip_serializing_if = "Option::is_none", default)]
+    pub since: Option<u64>,
+}
+
 /// What one Instance is writing now. Never stored and never a trace: it
 /// reaches only the people watching the Channel. The connection numbers each
 /// frame it writes (`seq`), so that is not part of what a runtime fills in.
@@ -1337,6 +1398,9 @@ pub struct LiveOutputFrame {
     /// Channel block/message id this live work anchors to (e.g. a block being edited in place).
     #[serde(skip_serializing_if = "Option::is_none", default)]
     pub anchor_message_id: Option<String>,
+    /// Unified working-cursor presence (`{ blockId, verb, object, waitingOn, since }`).
+    #[serde(skip_serializing_if = "Option::is_none", default)]
+    pub working_presence: Option<WorkingPresenceInput>,
     /// The segment is a reply that becomes a Channel message with this id.
     #[serde(skip_serializing_if = "Option::is_none", default)]
     pub reply_message_id: Option<String>,
@@ -2816,6 +2880,13 @@ mod tests {
                 tool_diff: Some("-old\n+new".into()),
                 work_message_id: Some("work-1".into()),
                 anchor_message_id: Some("block-9".into()),
+                working_presence: Some(WorkingPresenceInput {
+                    block_id: Some("block-9".into()),
+                    verb: "tool".into(),
+                    object: Some("Edit · src/main.rs".into()),
+                    waiting_on: None,
+                    since: Some(1_700_000_000_000),
+                }),
                 reply_message_id: None,
                 reply_to_message_id: None,
                 reply_abandoned: None,
@@ -2828,6 +2899,12 @@ mod tests {
                 "segmentId": "segment-1", "state": "tool", "toolName": "Edit",
                 "toolDetail": "src/main.rs", "toolDiff": "-old\n+new", "workMessageId": "work-1",
                 "anchorMessageId": "block-9",
+                "workingPresence": {
+                    "blockId": "block-9",
+                    "verb": "tool",
+                    "object": "Edit · src/main.rs",
+                    "since": 1_700_000_000_000_u64,
+                },
             })
         );
         let work = AgentInstanceClientMessage::ChannelActivity {

@@ -153,6 +153,13 @@ import { QuotaRetryNotice } from "./quota-retry-notice";
 import { useChannelWithInstanceIdentities } from "./realtime-channels";
 import { useMessageSenderStatus } from "./realtime-message-avatar";
 import { useLiveReplyText } from "./use-channel-live";
+import {
+  useReportHumanWorkingCursor,
+  useWorkingCursors,
+  useWorkingCursorViewportPartition,
+} from "./use-working-cursor";
+import { WorkingCursorEdgeCounter } from "./working-cursor-row";
+import { activeAgentCursorsByBlock } from "./working-cursor-state";
 import { LiveWorkFold, LiveWorkMark } from "./live-work-mark";
 import { liveWorkOf } from "./live-reply-rows";
 import { parsePresentedRoutingDecision, RoutingDecisionBoard } from "./routing-decision-board";
@@ -835,22 +842,36 @@ export const MessageTimeline = memo(function MessageTimeline({
     stableOnQuestionnaireAnswer, stableOnOpenAgentTrace, stableOnOpenHumanProfile, stableOnOpenInternalAppLink, stableOnJumpToMessage,
   ]);
 
+  const workingCursors = useWorkingCursors();
+  const activeCursorsByBlock = useMemo(() => activeAgentCursorsByBlock(workingCursors), [workingCursors]);
+  const cursorPartition = useWorkingCursorViewportPartition(timelineScrollRoot, rows, workingCursors);
+
   const renderTimelineRow = (_index: number, message: TimelineItem) => {
     const messageKey = message.messageId || message.id;
     const launchWindow = launchWindowsByMessage.get(messageKey);
+    const hasWorkingCursor = activeCursorsByBlock.has(messageKey) || activeCursorsByBlock.has(message.id);
     return (
       <div
         key={message.id} id={messageAnchorId(message)} {...{ [TIMELINE_ROW_ID_ATTRIBUTE]: message.id }}
         ref={handleTimelineRowMount}
+        data-working-cursor-active={hasWorkingCursor ? "true" : undefined}
         data-timeline-rise-row={Date.now() - (arrivedAt.get(message.id) ?? 0) < TIMELINE_ARRIVAL_FRESH_MS ? "sent" : ""}
         data-exposure-channel={message.channelId ?? channel?.id}
         data-exposure-sequence={typeof message.sequence === "number" && Number.isFinite(message.sequence) && message.sequence > 0 ? message.sequence : undefined}
         className={cn(
           highlightMessageId && (message.messageId === highlightMessageId || message.connectorResults?.some((r) => r.messageId === highlightMessageId))
             && "scroll-mt-20 message-jump-highlight",
-          message.connectorResults?.length && "relative",
+          (Boolean(message.connectorResults?.length) || hasWorkingCursor) && "relative",
         )}
       >
+        {/* Active Agent working cursor: only a thin side accent line on the block (no avatar, no name). */}
+        {hasWorkingCursor && (
+          <span
+            aria-hidden="true"
+            data-working-cursor-line
+            className="pointer-events-none absolute inset-y-1 left-0 z-10 w-[2px] rounded-full bg-primary/80"
+          />
+        )}
         {/* A receipt drawn on its command is reached at the command's row. */}
         {message.connectorResults?.map((receipt) => (
           <span key={receipt.id} id={messageAnchorId(receipt)} aria-hidden="true" className="pointer-events-none absolute inset-0" />
@@ -940,6 +961,16 @@ export const MessageTimeline = memo(function MessageTimeline({
                 <HumanAboveViewJump scrollRoot={timelineScrollRoot} rows={rows} channelId={channel?.id}
                   token={token} hasOlderMessages={hasOlderMessages} hidden={!channel || opening || settling} onJump={stableOnJumpToMessage} />
               )}
+              {!inPageMargin && cursorPartition.aboveBlockIds.length > 0 && (
+                <div className="pointer-events-none sticky top-2 z-20 flex justify-end px-4">
+                  <WorkingCursorEdgeCounter
+                    direction="above"
+                    blockIds={cursorPartition.aboveBlockIds}
+                    onJump={stableOnJumpToMessage}
+                    className="pointer-events-auto"
+                  />
+                </div>
+              )}
               {loading && !hasTimelineContent && <MessageTimelineSkeleton messageCount={channel?.messageCount} compactLayout={compactLayout} />}
               {!loading && !hasChannels && (
                 <EmptyConversation title="No conversations yet" body="Start one with New conversation, then mention an agent in it." />
@@ -984,6 +1015,16 @@ export const MessageTimeline = memo(function MessageTimeline({
                     const message = timeline.find((i) => i.messageId === messageId);
                     if (message) (action === "quote" ? onQuotePassage : onDiscussPassage)?.(message, quote);
                   }} />
+              )}
+              {!inPageMargin && cursorPartition.belowBlockIds.length > 0 && (
+                <div className="pointer-events-none sticky bottom-3 z-20 flex justify-end px-4">
+                  <WorkingCursorEdgeCounter
+                    direction="below"
+                    blockIds={cursorPartition.belowBlockIds}
+                    onJump={stableOnJumpToMessage}
+                    className="pointer-events-auto"
+                  />
+                </div>
               )}
             </div>
           </CitingConversationContext.Provider>
@@ -1440,7 +1481,16 @@ const MessageRow = memo(function MessageRow({
   const requestReply = () => { setActionsOpen(false); onReply(message); };
   const openThread = () => { setActionsOpen(false); onOpenThread(message); };
 
+  const reportHumanCursor = useReportHumanWorkingCursor();
+  useEffect(() => {
+    if (!message.messageId || (!editing && !inlineComposerOpen)) return;
+    reportHumanCursor({ blockId: message.messageId, verb: "editing" });
+  }, [editing, inlineComposerOpen, message.messageId, reportHumanCursor]);
+
   function handleRowClick(event: ReactMouseEvent<HTMLDivElement>) {
+    if (message.messageId && !recalled && !isOutboundPending) {
+      reportHumanCursor({ blockId: message.messageId, verb: editing || inlineComposerOpen ? "editing" : "reading" });
+    }
     const hasHover = typeof window.matchMedia === "function" && window.matchMedia("(hover: hover)").matches;
     if (compactLayout || recalled || isOutboundPending || editing || hasHover || isMessageActionBypassTarget(event.target)) return;
     if (event.target instanceof Element && event.target.closest("[data-mobile-inline-actions='true'], summary, label, img, video")) return;
