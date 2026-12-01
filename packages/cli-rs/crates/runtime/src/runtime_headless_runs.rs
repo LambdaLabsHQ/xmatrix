@@ -413,6 +413,10 @@ pub(crate) async fn run_claude_print_external(run: ExternalRun<'_>) -> error::Re
     session.runtime_state = crate::AgentRuntimeStateTracker::for_current_run("claude_code");
     let requested_effort =
         read_initial_spawn_context_from_env().and_then(|context| context.requested_effort);
+    // Install termination signal handlers before spawning Claude so a SIGTERM
+    // from `update-self` or a host stop always routes through `session.shutdown()`
+    // instead of killing the wrapper and orphaning the child process group.
+    let mut events = RunLoopEvents::new(event_rx, &relay, auto_join_channel_id.as_deref(), &agent);
     // Claude starts (or a standby slot's prestarted Claude is taken) and
     // reports its parameters here, as an ACP runtime starts: the same
     // startup steps, so a launch's runtime start is measured the same way.
@@ -481,9 +485,6 @@ pub(crate) async fn run_claude_print_external(run: ExternalRun<'_>) -> error::Re
             send_presence(&quota_relay, None, PresencePatch::usage(Some(usage)));
         }
     });
-
-    let mut events = RunLoopEvents::new(event_rx, &relay, auto_join_channel_id.as_deref(), &agent)
-        .without_termination();
 
     if let (Some(channel_id), Some(prompt)) = (auto_join_channel_id.clone(), first_prompt) {
         let initial_source = has_initial_message

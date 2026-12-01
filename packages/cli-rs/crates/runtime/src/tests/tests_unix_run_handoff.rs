@@ -398,3 +398,156 @@ async fn unix_handoff_commit_leaves_session_isolated_replacement_alive() {
         let _ = tree.terminate();
     }
 }
+
+/// Spawns a session leader that launches a detached-input sleeper in its own
+/// session and writes the sleeper's pid to `pid_file`. Killing only the leader
+/// leaves the sleeper running as an orphan inside `leader_pid`'s session.
+fn spawn_session_leader_with_child(pid_file: &std::path::Path) -> (std::process::Child, u32) {
+    let mut command = std::process::Command::new("sh");
+    command
+        .args([
+            "-c",
+            "sleep 120 </dev/null >/dev/null 2>&1 & echo $! > \"$1\"; wait",
+            "handoff-session",
+            pid_file.to_str().unwrap(),
+        ])
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null());
+    detach_daemon_child_process(&mut command);
+    let leader = command.spawn().unwrap();
+    let deadline = std::time::Instant::now() + Duration::from_secs(5);
+    let child_pid = loop {
+        if let Ok(raw) = std::fs::read_to_string(pid_file)
+            && let Ok(pid) = raw.trim().parse::<u32>()
+            && pid > 0
+        {
+            break pid;
+        }
+        assert!(
+            std::time::Instant::now() < deadline,
+            "session child never wrote pid to {}",
+            pid_file.display()
+        );
+        std::thread::sleep(Duration::from_millis(10));
+    };
+    (leader, child_pid)
+}
+
+async fn assert_pid_exits(pid: u32, context: &str) {
+    tokio::time::timeout(Duration::from_secs(5), async {
+        while crate::process_tree::process_alive(pid) {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await
+    .unwrap_or_else(|_| panic!("{context}: pid {pid} remained alive"));
+}
+
+#[tokio::test]
+async fn unix_handoff_commit_sweeps_orphaned_descendants_after_rehydrated_wrapper_exits() {
+    let fixture = UnixHandoffFixture::new();
+    let child_pid_file = fixture.root.join("orphan-prev-child.pid");
+    let (mut old_leader, orphan_child_pid) = spawn_session_leader_with_child(&child_pid_file);
+    let old_pid = old_leader.id();
+    let mut candidate_proc = spawn_sleep_process();
+    let candidate_pid = candidate_proc.id();
+    let mut cleanup = vec![
+        process_tree::track_detached_std_child(&old_leader),
+        process_tree::track_detached_std_child(&candidate_proc),
+    ];
+
+    config::scope_profile_context(fixture.profile.clone(), async {
+        let status_path = fixture.root.join("rehydrated-commit.status.json");
+        // Rehydrated row after a daemon restart: no Child or ProcessTreeGuard handle.
+        let managed = daemon_run_child_from_persisted(
+            PersistedDaemonRun {
+                pid: old_pid,
+                run_id: Some("run:rehydrated-commit".into()),
+                execution_key: Some("exec:rehydrated-commit".into()),
+                status_file_path: Some(status_path.clone()),
+                ..crate::tests::test_empty_persisted_daemon_run()
+            },
+            None,
+            None,
+        );
+        assert!(managed.process_tree.is_none());
+        let registry: DaemonRunRegistry = Arc::new(AsyncMutex::new(HashMap::from([(
+            "run:rehydrated-commit".into(),
+            managed,
+        )])));
+        {
+            let mut guard = registry.lock().await;
+            rebind_managed_daemon_run_pid(
+                &mut guard,
+                "run:rehydrated-commit",
+                "exec:rehydrated-commit",
+                candidate_pid,
+            )
+            .unwrap();
+        }
+        // Simulate the old wrapper dying on SIGTERM before `handoff_committed`,
+        // leaving its child process alive inside the dead leader's session.
+        assert_eq!(unsafe { libc::kill(old_pid as libc::pid_t, libc::SIGKILL) }, 0);
+        let _ = old_leader.wait();
+        assert!(!crate::process_tree::process_alive(old_pid));
+        assert!(crate::process_tree::process_alive(orphan_child_pid));
+
+        persist_daemon_run_status_marker_unlocked(
+            &status_path,
+            &status_marker(candidate_pid, "runtime_ready", Some(unix_millis_now() + 1)),
+        );
+        assert!(collect_finished_daemon_children(&registry).await.is_empty());
+        assert_pid_exits(
+            orphan_child_pid,
+            "committed handoff must sweep orphaned descendants of an exited rehydrated wrapper",
+        )
+        .await;
+        assert!(crate::process_tree::process_alive(candidate_pid));
+    })
+    .await;
+
+    let _ = candidate_proc.kill();
+    let _ = candidate_proc.wait();
+    for tree in &mut cleanup {
+        let _ = tree.terminate();
+    }
+}
+
+#[tokio::test]
+async fn unix_handoff_rollback_sweeps_orphaned_descendants_after_candidate_exits() {
+    let fixture = UnixHandoffFixture::new();
+    let old_pid = fixture.old_pid;
+    let child_pid_file = fixture.root.join("orphan-cand-child.pid");
+    let (mut candidate_leader, orphan_child_pid) = spawn_session_leader_with_child(&child_pid_file);
+    let candidate_pid = candidate_leader.id();
+    let mut candidate_cleanup = process_tree::track_detached_std_child(&candidate_leader);
+
+    config::scope_profile_context(fixture.profile.clone(), async {
+        fixture.rebind_to(candidate_pid).await;
+        // Candidate dies after spawning a child in its session.
+        assert_eq!(
+            unsafe { libc::kill(candidate_pid as libc::pid_t, libc::SIGKILL) },
+            0
+        );
+        let _ = candidate_leader.wait();
+        assert!(!crate::process_tree::process_alive(candidate_pid));
+        assert!(crate::process_tree::process_alive(orphan_child_pid));
+
+        assert!(
+            collect_finished_daemon_children(&fixture.registry)
+                .await
+                .is_empty()
+        );
+        fixture.assert_restored_original().await;
+        assert_eq!(fixture.registry.lock().await[TEST_RUN_ID].pid, old_pid);
+        assert_pid_exits(
+            orphan_child_pid,
+            "rolled-back handoff must sweep orphaned descendants of an exited candidate",
+        )
+        .await;
+    })
+    .await;
+
+    let _ = candidate_cleanup.terminate();
+}

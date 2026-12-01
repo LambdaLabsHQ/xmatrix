@@ -84,6 +84,10 @@ async fn trace_fixture_hub(
                             if socket.send(tokio_tungstenite::tungstenite::Message::Text(pong.to_string().into())).await.is_err() {
                                 break;
                             }
+                        } else if value["type"] == "unregister" {
+                            let reply = serde_json::json!({"type":"unregistered", "requestId":value["requestId"]});
+                            let _ = socket.send(tokio_tungstenite::tungstenite::Message::Text(reply.to_string().into())).await;
+                            break;
                         }
                     }
                 }

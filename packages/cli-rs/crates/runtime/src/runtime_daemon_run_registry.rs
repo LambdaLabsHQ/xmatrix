@@ -410,21 +410,51 @@ fn unix_process_start_time(pid: u32) -> Option<u64> {
 }
 
 #[cfg(not(windows))]
+fn unix_process_start_time_matches(
+    start_time: u64,
+    expected_start_time: Option<u64>,
+    alive_at_millis: u64,
+) -> bool {
+    const PROCESS_START_SLACK_MILLIS: u64 = 2_000;
+    match expected_start_time {
+        Some(expected) => start_time == expected,
+        None => {
+            start_time.saturating_mul(1_000)
+                <= alive_at_millis.saturating_add(PROCESS_START_SLACK_MILLIS)
+        }
+    }
+}
+
+#[cfg(not(windows))]
 fn unix_process_matches_identity(
     pid: u32,
     expected_start_time: Option<u64>,
     alive_at_millis: u64,
 ) -> bool {
-    const PROCESS_START_SLACK_MILLIS: u64 = 2_000;
     unix_process_info(pid).is_some_and(|(start_time, live)| {
-        live && match expected_start_time {
-            Some(expected) => start_time == expected,
-            None => {
-                start_time.saturating_mul(1_000)
-                    <= alive_at_millis.saturating_add(PROCESS_START_SLACK_MILLIS)
-            }
-        }
+        live && unix_process_start_time_matches(start_time, expected_start_time, alive_at_millis)
     })
+}
+
+/// Whether `terminate_daemon_pid(pid)` is safe to sweep `pid`'s session tree.
+///
+/// If a live process owns `pid`, its start time must match so a recycled PID
+/// is never signalled. If `pid` is already gone or a zombie, no unrelated live
+/// process owns `pid`, and `terminate_process_tree(pid)` sweeps only leftover
+/// descendants still in `pid`'s session or process group (for example a
+/// provider child orphaned when a rehydrated wrapper exited during handoff).
+#[cfg(not(windows))]
+fn unix_process_tree_can_be_swept(
+    pid: u32,
+    expected_start_time: Option<u64>,
+    alive_at_millis: u64,
+) -> bool {
+    match unix_process_info(pid) {
+        Some((start_time, true)) => {
+            unix_process_start_time_matches(start_time, expected_start_time, alive_at_millis)
+        }
+        Some((_, false)) | None => true,
+    }
 }
 
 /// Owned by the exact Run row, so exit monitoring, stop and rollback share
@@ -475,7 +505,11 @@ impl UnixRunHandoff {
     fn stop_previous(&mut self) -> error::Result<()> {
         if let Some(tree) = self.previous_tree.as_mut() {
             tree.terminate()?;
-        } else if self.previous_is_alive() {
+        } else if unix_process_tree_can_be_swept(
+            self.previous_pid,
+            self.previous_start_time,
+            self.started_millis,
+        ) {
             terminate_daemon_pid(self.previous_pid)?;
         }
         Ok(())
@@ -509,7 +543,14 @@ fn recover_unix_run_handoff(managed: &mut DaemonRunChild, receipt: PersistedUnix
         )
     {
         // Never resurrect a dead predecessor or act on a reused pid. If the
-        // original has already retired, the candidate is the only Run wrapper.
+        // original wrapper has already retired (dead or zombie, not recycled),
+        // sweep any descendants left in its session before keeping the
+        // candidate as the sole Run wrapper.
+        if receipt.previous_pid != managed.pid
+            && matches!(unix_process_info(receipt.previous_pid), Some((_, false)) | None)
+        {
+            let _ = terminate_daemon_pid(receipt.previous_pid);
+        }
         return;
     }
     managed.handoff = Some(UnixRunHandoff {
@@ -623,16 +664,17 @@ fn rollback_unix_run_handoff(managed: &mut DaemonRunChild) -> error::Result<()> 
     let Some(handoff) = managed.handoff.as_mut() else {
         return Ok(());
     };
-    if crate::process_tree::process_alive(managed.pid) {
-        let same_candidate = match handoff.candidate_start_time {
-            Some(expected) => unix_process_start_time(managed.pid) == Some(expected),
+    let sweep_candidate = match unix_process_info(managed.pid) {
+        Some((start_time, true)) => match handoff.candidate_start_time {
+            Some(expected) => start_time == expected,
             None => read_daemon_run_status_marker(managed.status_file_path.as_deref())
                 .is_some_and(|marker| marker.pid == managed.pid),
-        };
-        if same_candidate {
-            terminate_daemon_pid(managed.pid)
-                .inspect_err(|error| eprintln!("handoff candidate cleanup failed: {error}"))?;
-        }
+        },
+        Some((_, false)) | None => true,
+    };
+    if sweep_candidate {
+        terminate_daemon_pid(managed.pid)
+            .inspect_err(|error| eprintln!("handoff candidate cleanup failed: {error}"))?;
     }
     if !handoff.previous_is_alive() {
         managed.handoff = None;

@@ -610,6 +610,22 @@ pub(crate) async fn claude_stream_reader(
                 task_channels.entry(task_id.to_string()).or_insert(channel);
             }
         }
+        // A task_notification that opens a self-started turn when no channel
+        // turn is in flight must mark the Run `turn_running` before
+        // `background_tasks` drops to 0, so a daemon handoff or idle-sleep
+        // scan never sees an idle `(turn_completed, background_tasks=0)` window.
+        let starts_cli_turn = cli_turn.is_none()
+            && last_channel_id.is_some()
+            && value.get("type").and_then(Value::as_str) == Some("system")
+            && value.get("subtype").and_then(Value::as_str) == Some("task_notification")
+            && active
+                .lock()
+                .await
+                .as_ref()
+                .is_none_or(|turn| turn.done.is_none());
+        if starts_cli_turn {
+            crate::write_current_run_status("turn_running", false, None);
+        }
         // Before any filter: a subagent's background task keeps the Run busy too.
         if let Some(count) = background_tasks.observe(&value) {
             publish_background_tasks(generation, Some(count));
@@ -872,6 +888,9 @@ pub(crate) async fn claude_stream_reader(
                 && value.get("subtype").and_then(Value::as_str) == Some("task_notification")
                 && let Some(channel_id) = last_channel_id.clone()
             {
+                if !starts_cli_turn {
+                    crate::write_current_run_status("turn_running", false, None);
+                }
                 send_presence(&relay, Some("busy"), PresencePatch::default());
                 send_llm_trace_with_source(
                     &relay,
@@ -916,9 +935,19 @@ pub(crate) async fn claude_stream_reader(
                 observe_claude_tool_waits(&value, &mut tool_waits, received);
             }
             if value_type == Some("result") {
+                let failed = value.get("is_error").and_then(Value::as_bool) == Some(true);
                 publish_cli_turn_finished(&relay, &agent, channel_id, &value, cli_trace).await;
                 turn_running = false;
                 tool_waits.clear();
+                crate::write_current_run_status(
+                    if failed {
+                        "turn_failed"
+                    } else {
+                        "turn_completed"
+                    },
+                    false,
+                    None,
+                );
                 runtime_state
                     .set_waiting(between_turns_wait(&background_tasks, &mut background_since));
                 send_presence(
@@ -1077,8 +1106,22 @@ pub(crate) async fn claude_stream_reader(
     // stdout closed: the transport is gone. Dropping `active`'s `done` sender
     // (it is still parked in the current turn, if any) wakes the submitter with
     // a recv error so it can recover.
-    if let Some(turn) = active.lock().await.as_mut() {
-        let _ = turn.done.take();
+    let had_active_turn = {
+        let mut guard = active.lock().await;
+        if let Some(turn) = guard.as_mut() {
+            let _ = turn.done.take();
+            true
+        } else {
+            false
+        }
+    };
+    if !had_active_turn && cli_turn.take().is_some() {
+        set_cli_turn_channel(&cli_turn_channel, None);
+        crate::write_current_run_status(
+            "turn_failed",
+            false,
+            Some("Claude stream ended during a background-task turn."),
+        );
     }
     // Nothing this process ran is waited on any more.
     report_waiting(&relay, &runtime_state, None);
@@ -1213,6 +1256,7 @@ pub(crate) async fn claude_stream_watchdog(
             )
             .await;
             crate::report_turn_failure(&relay, Some(channel_id.as_str()), &agent, error, true);
+            crate::write_current_run_status("turn_failed", false, Some(error));
             send_presence(&relay, Some("idle"), PresencePatch::default());
             alive.store(false, Ordering::SeqCst);
             break;
