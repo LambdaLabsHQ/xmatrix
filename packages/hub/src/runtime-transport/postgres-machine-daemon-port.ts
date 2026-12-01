@@ -30,6 +30,7 @@ import { isAgentStatus, MACHINE_HARNESS_ACTION_CAPABILITY, MACHINE_LOG_EXCERPT_C
   MACHINE_WORKTREE_ACTION_CAPABILITY,
   parseHarnessActionRequest, parseRoutingQuotaProbeRequest, parseTextTaskRequest, parseWorktreeActionRequest,
   type TextTaskResult,
+  stableMachineDaemonId,
   withMachineSpawnHarness, sha256Hex } from "@xmatrix/protocol";
 
 import {
@@ -564,6 +565,14 @@ export class PostgresMachineDaemonPort implements MachineDaemonSocketBackend {
     deliver: (message: MachineDaemonServerMessage) => Promise<void>,
   ): Promise<number> {
     const commands = await this.claimCommands(session);
+    return this.deliverClaimedCommands(session, commands, deliver);
+  }
+
+  private async deliverClaimedCommands(
+    session: Readonly<MachineDaemonRuntimeSession>,
+    commands: readonly MachineDaemonServerMessage[],
+    deliver: (message: MachineDaemonServerMessage) => Promise<void>,
+  ): Promise<number> {
     if (commands.length > 5) throw new Error("PostgreSQL returned an oversized Machine Daemon claim");
     let delivered = 0;
     for (const command of commands) {
@@ -591,6 +600,41 @@ export class PostgresMachineDaemonPort implements MachineDaemonSocketBackend {
     deliver: (message: MachineDaemonServerMessage) => Promise<void>,
   ): Promise<number> {
     return this.deliverPendingOnce(session, deliver);
+  }
+
+  async issueBatch(
+    session: Readonly<MachineDaemonRuntimeSession>,
+    command: Record<string, unknown>,
+    deliver: (message: MachineDaemonServerMessage) => Promise<void>,
+  ): Promise<{ value: Record<string, unknown>; delivered: number; deliveryFailed?: boolean }> {
+    const rawResult = await this.dependencies.daemonCommand({
+      ...command,
+      ...(command.daemonId === undefined && !command.hostId
+        ? { daemonId: stableMachineDaemonId(session.principal.ownerUserId, session.principal.machineId, session.principal.hostId) }
+        : {}),
+      skipWake: true,
+      inlineClaim: {
+        connectionEpoch: session.connectionEpoch,
+        leaseMs: claimLeaseMs(session.capabilities),
+      },
+    });
+    const rawClaimed = Array.isArray(rawResult.claimedCommands) ? rawResult.claimedCommands : [];
+    const value = { ...rawResult };
+    delete value.claimedCommands;
+    try {
+      if (rawClaimed.length === 0) {
+        return { value, delivered: await this.deliverPendingOnce(session, deliver) };
+      }
+      const commands = await this.enrichClaimedCommands(session, value, rawClaimed);
+      let delivered = await this.deliverClaimedCommands(session, commands, deliver);
+      const issuedCount = Array.isArray(value.commands) ? value.commands.length : rawClaimed.length;
+      if (rawClaimed.length < issuedCount) {
+        delivered += await this.deliverPendingOnce(session, deliver);
+      }
+      return { value, delivered };
+    } catch {
+      return { value, delivered: 0, deliveryFailed: true };
+    }
   }
 
   async claimCommands(
@@ -629,9 +673,7 @@ export class PostgresMachineDaemonPort implements MachineDaemonSocketBackend {
         // Reverse push is primary; lease covers in-flight host execution until
         // complete. Daemons using inline spawn admission skip the immediate
         // HTTP renew preflight, so they claim the full 60 s spawn window upfront.
-        leaseMs: session.capabilities.includes(MACHINE_SPAWN_INLINE_AUTH_CAPABILITY)
-          ? 60_000
-          : session.capabilities.includes("machine_command_admission_ack_v1") ? 10_000 : 30_000,
+        leaseMs: claimLeaseMs(session.capabilities),
         payload: {},
       });
       this.dependencies.observeAgentLaunchStage?.("daemon_claim", "ok", performance.now() - claimStarted);
@@ -643,6 +685,14 @@ export class PostgresMachineDaemonPort implements MachineDaemonSocketBackend {
     if (!Array.isArray(result.commands)) {
       throw new Error("PostgreSQL response is missing commands");
     }
+    return this.enrichClaimedCommands(session, result, result.commands);
+  }
+
+  private enrichClaimedCommands(
+    session: Readonly<MachineDaemonRuntimeSession>,
+    result: Record<string, unknown>,
+    rawCommands: readonly unknown[],
+  ): Promise<readonly MachineDaemonServerMessage[]> {
     const inlineAuthEnabled = session.capabilities.includes(MACHINE_SPAWN_INLINE_AUTH_CAPABILITY) &&
       typeof this.dependencies.admitInlineSpawn === "function";
     const inlineLaunchContextEnabled = session.capabilities.includes(MACHINE_SPAWN_INLINE_LAUNCH_CONTEXT_CAPABILITY);
@@ -651,7 +701,7 @@ export class PostgresMachineDaemonPort implements MachineDaemonSocketBackend {
     const claimedEpoch = Number.isSafeInteger(Number(result.connectionEpoch)) && Number(result.connectionEpoch) >= 1
       ? Number(result.connectionEpoch)
       : session.connectionEpoch;
-    return Promise.all(result.commands.map(async (item) => {
+    return Promise.all(rawCommands.map(async (item) => {
       const wrapper = recordValue(item, "commands[]");
       const command = claimedCommand(wrapper.payload, session.capabilities);
       if (command.type === "machine_quota_probe" &&
@@ -785,6 +835,12 @@ type MachineDaemonLeasedCommand =
   | MachineDaemonStopCommand
   | MachineDaemonRequestResolveCommand
   | MachineDaemonWorktreeCleanupCommand;
+
+function claimLeaseMs(capabilities: readonly string[]): number {
+  return capabilities.includes(MACHINE_SPAWN_INLINE_AUTH_CAPABILITY)
+    ? 60_000
+    : capabilities.includes("machine_command_admission_ack_v1") ? 10_000 : 30_000;
+}
 
 function machineLeaseKey(session: Readonly<MachineDaemonRuntimeSession>, requestId: string): string {
   return `${routeIdentityKey(session)}\0${requestId}`;
