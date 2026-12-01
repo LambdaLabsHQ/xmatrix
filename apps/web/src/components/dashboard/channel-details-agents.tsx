@@ -58,7 +58,7 @@ const NO_TIMELINE: TimelineItem[] = [];
 type MachineRegistrations = Parameters<typeof registrationMachineName>[0];
 
 const RAIL_CONTROL_BUTTON_CLASS =
-  "inline-flex h-6 items-center gap-1 rounded-md border border-border/60 bg-background/70 px-1.5 text-[11px] font-medium text-muted-foreground transition-colors hover:border-border hover:bg-muted/70 hover:text-foreground focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-ring disabled:pointer-events-none disabled:opacity-50 data-[armed]:border-destructive/50 data-[armed]:bg-destructive/10 data-[armed]:text-destructive";
+  "inline-flex h-6 items-center gap-1 rounded-[6px] bg-foreground/[0.05] px-2 text-[11px] font-medium text-muted-foreground transition-colors hover:bg-foreground/[0.09] hover:text-foreground focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-ring disabled:pointer-events-none disabled:opacity-50 data-[armed]:bg-destructive/12 data-[armed]:text-destructive";
 
 export type ChannelDetailsAgentControlsProps = {
   timeline?: TimelineItem[];
@@ -381,10 +381,11 @@ const RailAgentRow = memo(function RailAgentRow({
   const quietFor = intentSince === undefined ? 0 : Math.max(0, now - intentSince);
   const intentStale = displayStatus === "busy" && Boolean(intent) && quietFor >= INTENT_STALE_MS;
 
-  const canLocate = Boolean(anchorMessageId && onJumpToMessage);
+  const effectiveAnchorMessageId = liveProgress?.anchorMessageId ?? anchorMessageId;
+  const canLocate = Boolean(effectiveAnchorMessageId && onJumpToMessage);
   const handleLocateOrTrace = () => {
-    if (anchorMessageId && onJumpToMessage) {
-      onJumpToMessage(anchorMessageId);
+    if (effectiveAnchorMessageId && onJumpToMessage) {
+      onJumpToMessage(effectiveAnchorMessageId);
       return;
     }
     onOpenTrace();
@@ -446,7 +447,7 @@ const RailAgentRow = memo(function RailAgentRow({
             {waiting && waitingSubject && (
               <div
                 className={cn(
-                  "mt-1 rounded-md border border-border/60 bg-muted/40 px-2 py-1 text-[11px] leading-4",
+                  "mt-1 rounded-[8px] bg-foreground/[0.045] px-2 py-1 text-[11px] leading-4",
                   waitingStale && statusInkClass("attention"),
                 )}
                 data-waiting={waiting.kind}
@@ -526,7 +527,7 @@ const RailAgentRow = memo(function RailAgentRow({
                     aria-label={`Locate ${controlLabel}`}
                     data-action="locate"
                     className={RAIL_CONTROL_BUTTON_CLASS}
-                    onClick={() => onJumpToMessage?.(anchorMessageId!)}
+                    onClick={() => onJumpToMessage?.(effectiveAnchorMessageId!)}
                   >
                     <ArrowUpRight className="size-3" aria-hidden="true" />
                     <span>Locate</span>

@@ -42,7 +42,7 @@ test("a header back within one turn shows only the changed tag, old → new", as
   await expect(retag.locator(".app-message-retag-from .app-message-branch-badge")).toHaveText("paper-label-tags");
   await expect(retag.locator("> .app-message-branch-badge")).toHaveText("split-effort-tag");
   await expect(second.locator("[data-status-chip]")).toHaveCount(0);
-  await expect(third.locator(".app-message-continuation-gutter")).toHaveCount(1);
+  await expect(third).toHaveAttribute("data-continuation", "true");
   if (process.env.RETAG_SHOT) {
     const top = (await first.boundingBox())!;
     const bottom = (await third.boundingBox())!;

@@ -79,7 +79,7 @@ export const DocumentInlineComposerSlot = memo(function DocumentInlineComposerSl
 
   return (
     <div
-      className="mt-2 rounded-lg border-l-2 border-primary/50 bg-muted/25 py-1.5 pl-3 pr-2"
+      className="relative z-10 mt-2 rounded-[10px] border-l-2 border-primary/50 bg-card py-1.5 pl-3 pr-2"
       data-document-inline-composer={message.messageId}
     >
       <div className="mb-1 flex items-center justify-between gap-2 text-[11px] text-muted-foreground">

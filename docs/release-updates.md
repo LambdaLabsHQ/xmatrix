@@ -6,7 +6,13 @@ Conversations and document blocks now work as one unified surface without any mo
 
 - **In-place results & foldable provenance (`↳`)**: Agent replies (`replyToMessageId`) and their paired work pill anchor directly at the block they answer; concise human prompts retire into a single-line expandable provenance header (`↳ prompt`, without chat-style author headers) above the resulting block, while Norn programs and multi-section prose stay visible in place.
 - **Inline block REPL staging buffer (`+ Write at block`)**: hovering any block offers `+` (`Write at block`) to open an inline REPL staging buffer (`Edit ≠ Eval`, full `@` / `/` completion, `Enter` to evaluate, `Esc` to close) directly beneath that block so results grow in place.
-- **Right-rail `Agents` runtime inspector & controls on desktop**: on `xl+` viewports where the right rail is visible, bottom Agent instance capsules are removed; each Agent row in the right rail displays live doing steps (with `Locate` to jump to the active work cursor block in the document, or click to open Trace), waiting subject/elapsed/details, runtime issues and dismissible notices, wake failures, launching/failed launches, and inline `Locate`, `Handoff`, armed `Reborn`, and armed `Stop` controls alongside editable `Model` / `Effort` chips.
+- **Right-rail `Agents` runtime inspector & controls on desktop**: on `xl+` viewports where the right rail is visible, bottom Agent instance capsules are removed; each Agent row in the right rail displays live doing steps (with `Locate` to jump to the active `anchorMessageId` / work cursor block in the document, or click to open Trace), waiting subject/elapsed/details, runtime issues and dismissible notices, wake failures, launching/failed launches, and inline `Locate`, `Handoff`, armed `Reborn`, and armed `Stop` controls alongside editable `Model` / `Effort` chips.
+
+Web only. Recovery is a CI-validated beta reverting this change.
+
+## Unreleased: work step diffs and timeline notices render as flat paper without shadows
+
+`WorkStepDiffRow`, `AgentTraceToolOutput`, and `MachineRunFailureNotice` combined `.rounded-md` and `.border`, which matched the app's legacy liquid-glass card selectors in `globals.css` and painted a translucent white surface with drop shadows and caustic highlights on the paper timeline. They now use flat borderless tinted paper (`rounded-[8px]` / `rounded-[10px]` with `bg-foreground/[0.045]`), matching message code blocks and connector receipts, with no box-shadow or glass pseudo-elements. The compact Agent avatar inside `.app-work-fold` also uses the flat paper avatar rule instead of liquid glass.
 
 Web only. Recovery is a CI-validated beta reverting this change.
 

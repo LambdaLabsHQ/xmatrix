@@ -139,14 +139,10 @@ async function openSlowHistory(page: Page, device: string, messageCount: number)
   await waitForSettledAnimations(page.locator(".app-message-timeline-skeleton"));
 }
 
-/** What a message row places: itself, its avatar, its sender's line and its first line of text. */
+/** What a headerless document row places: itself and its first line of text. */
 async function messageRowBoxes(row: Locator, skeleton: boolean) {
   return {
     row: await box(row),
-    avatar: await box(row.locator(".message-author-avatar")),
-    name: skeleton
-      ? await lineOf(row.locator(".app-message-author-name .app-skeleton-bar"))
-      : await box(row.locator(".app-message-author-name")),
     text: skeleton
       ? await lineOf(row.locator(".rich-message p .app-skeleton-bar").first())
       : await box(row.locator(".rich-message p").first()),
@@ -169,9 +165,6 @@ for (const [device, context] of [["desktop", E2E_DESKTOP_CONTEXT], ["mobile", E2
 
       const message = await messageRowBoxes(last, false);
       expectSameBox(skeleton.row, message.row, 1);
-      expectSameBox(skeleton.avatar, message.avatar, 1);
-      expect(Math.abs(skeleton.name.left - message.name.left)).toBeLessThanOrEqual(0.5);
-      expect(Math.abs(skeleton.name.top - message.name.top)).toBeLessThanOrEqual(1);
       expectSameBox(skeleton.text, message.text, 1);
     });
 
@@ -189,7 +182,6 @@ for (const [device, context] of [["desktop", E2E_DESKTOP_CONTEXT], ["mobile", E2
       for (const index of [0, 1]) {
         const message = await messageRowBoxes(rows.nth(index), false);
         expectSameBox(skeleton[index].row, message.row);
-        expectSameBox(skeleton[index].avatar, message.avatar);
         expectSameBox(skeleton[index].text, message.text);
       }
     });

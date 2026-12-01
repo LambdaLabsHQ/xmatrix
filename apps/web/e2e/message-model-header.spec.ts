@@ -391,7 +391,7 @@ test("agent usage alerts stop at the provider-reported reset time", async ({ pag
 
   const expiredQuota = page.locator('.app-agent-work-avatar[aria-label*="expired quota"]');
   const currentQuota = page.locator('.app-agent-work-avatar[aria-label*="current quota"]');
-  await expect(expiredQuota).not.toHaveAttribute("aria-label", /Usage limit reached/);
+  await expect(expiredQuota).toHaveCount(0);
   await expect(currentQuota).toHaveAttribute("aria-label", /Usage limit reached/);
 
   // The word and the presence dot used to share the top corner, so the dot
@@ -528,10 +528,7 @@ test("hub system notices keep the xMatrix identity instead of the owning user's 
     hasText: "The Machine confirmed the process tree is terminated.",
   });
   await expect(row).toBeVisible();
-  await expect(row.locator(".message-author-avatar img")).toHaveAttribute(
-    "src",
-    "/brand/xmatrix-management-icon.png"
-  );
+  await expect(row.locator(".app-message-author-name")).toHaveText("xMatrix");
   await expect(row.locator(".app-sender-kind-badge")).toHaveCount(0);
   await expect(row.locator(".identity-avatar-status")).toHaveCount(0);
 });

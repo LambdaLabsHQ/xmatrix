@@ -2153,7 +2153,7 @@ html[data-app-theme="wood"] .xmatrix-app :is(.app-sidebar, .app-mobile-chat-pane
   color: color-mix(in oklch, var(--muted-foreground) 50%, transparent);
 }
 
-.xmatrix-app :is(.message-author-avatar, .app-usage-face) .identity-avatar-face.identity-avatar-face {
+.xmatrix-app :is(.message-author-avatar, .app-usage-face, .app-work-fold) .identity-avatar-face.identity-avatar-face {
   background: color-mix(in oklch, var(--foreground) 5%, transparent) !important;
   -webkit-backdrop-filter: none !important;
   backdrop-filter: none !important;
@@ -3808,7 +3808,7 @@ html[data-app-theme] .xmatrix-app.xmatrix-app.xmatrix-app .app-agent-work-item[d
 
 /* Message-history offline Reborn uses the same popup chrome as agent work cards,
    but opens only after the 300ms hover delay (class toggled in React). */
-.xmatrix-app .app-message-author-avatar.app-message-author-reborn-open > .app-message-author-reborn-actions {
+.xmatrix-app .app-message-author-trigger.app-message-author-reborn-open > .app-message-author-reborn-actions {
   opacity: 1;
   pointer-events: auto;
   transform: translateY(-100%);

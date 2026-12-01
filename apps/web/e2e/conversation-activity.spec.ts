@@ -95,7 +95,7 @@ test("retired plan entries are left out, and talk and pull requests stay whole",
   // A message moments later from the same sender drops the header: the
   // reviewer's second request, claude:1's finding (the plan between is gone),
   // and its pull request after its finding.
-  await expect(page.locator(".app-message-continuation-gutter")).toHaveCount(3);
+  await expect(page.locator('.app-message-row[data-continuation="true"]')).toHaveCount(3);
 
   // The right-side Agents rail still says what the Instance is on now, as its presence says.
   await expect(page.locator(".app-details")).toContainText("Writing the Web part");
@@ -182,6 +182,28 @@ test("a finished stretch of work shows file modification diffs and stats", async
   await expect(diffs.first().locator(".app-diff-line-added")).toContainText('return "hello";');
   await expect(diffs.nth(1).locator(".app-diff-line-added")).toHaveCount(2);
 
+  // Paper style: diff surfaces sit flat on the timeline with no drop shadow, border, or glass caustics.
+  const surfaces = fold.locator("[data-work-step-diff-surface]");
+  await expect(surfaces).toHaveCount(2);
+  const surfaceStyles = await surfaces.evaluateAll((nodes) =>
+    nodes.map((node) => {
+      const style = getComputedStyle(node);
+      const before = getComputedStyle(node, "::before");
+      return {
+        boxShadow: style.boxShadow,
+        borderTopWidth: style.borderTopWidth,
+        beforeContent: before.content,
+      };
+    }),
+  );
+  for (const surface of surfaceStyles) {
+    expect(surface.boxShadow).toBe("none");
+    expect(surface.borderTopWidth).toBe("0px");
+    expect(surface.beforeContent).toBe("none");
+  }
+  expect(await fold.locator(".identity-avatar-face").evaluate((node) => getComputedStyle(node).boxShadow)).toBe("none");
+
+  await page.mouse.move(0, 0);
   await page.screenshot({ path: test.info().outputPath("work-fold-diff-desktop.png"), fullPage: false });
 
   // Verify individual file diff toggles cleanly.
@@ -254,7 +276,7 @@ test("avatar status stays still while live work and rest states change", async (
       instanceId: agent.instances[0]!.id, instanceLabel: agent.instances[0]!.label, channelInstanceId: "1" },
   }));
   const send = await openWorkingAgentsSpace(page, space, messages, "Working now");
-  const avatar = page.locator(".app-message-timeline .message-author-avatar");
+  const avatar = page.locator(".identity-avatar:has(.identity-avatar-status)").first();
   const dot = avatar.locator(".identity-avatar-status");
   const face = avatar.locator(".identity-avatar-face");
   const still = async () => {
@@ -285,7 +307,7 @@ test("avatar status stays still while live work and rest states change", async (
   await expect(avatar).toHaveAttribute("data-rest", "waking");
   await expect(face).toHaveCSS("opacity", "0.55");
   expect(await dot.evaluate(node => getComputedStyle(node).boxShadow)).not.toBe("none");
-  expect(await face.evaluate(node => getComputedStyle(node).filter)).toContain("grayscale(1)");
+  await expect(face).toHaveClass(/\bgrayscale\b/);
   await still();
   await page.emulateMedia({ reducedMotion: "reduce" });
   await still();
