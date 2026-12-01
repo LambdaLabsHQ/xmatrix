@@ -13,6 +13,7 @@ import sessionRecoveryReborn from "../../cli-rs/crates/core/prompts/session-reco
 import sessionRecoveryQuiet from "../../cli-rs/crates/core/prompts/session-recovery-quiet.md";
 import replyMarker from "../../cli-rs/crates/core/prompts/reply-marker.md";
 import replyMarkerTurn from "../../cli-rs/crates/core/prompts/reply-marker-turn.md";
+import questionMarker from "../../cli-rs/crates/core/prompts/question-marker.md";
 
 /** Filled at the trusted daemon delivery boundary, never from a message,
  * registration instructions or caller-supplied command metadata. */
@@ -35,5 +36,6 @@ export const AGENT_BOOTSTRAP_PROMPTS_WITH_TEXTS: Readonly<AgentBootstrapPrompts>
     "session-recovery-quiet": sessionRecoveryQuiet,
     "reply-marker": replyMarker,
     "reply-marker-turn": replyMarkerTurn,
+    "question-marker": questionMarker,
   }),
 });

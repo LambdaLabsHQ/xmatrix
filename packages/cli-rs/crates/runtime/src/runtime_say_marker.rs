@@ -2,14 +2,17 @@
 //! with optional attributes `reply:<messageId>`, `final`, `launch`, `wait`,
 //! `channel:<channelId>`, `attach:<path>` (repeatable; quote paths with
 //! spaces), or `edit:<messageId>` (in-place edit, optionally with
-//! `channel:<channelId>`). Only what is inside is a Channel action; everything
-//! else stays local to the Run.
+//! `channel:<channelId>`). A header starting with `ask`, `confirm`, or
+//! `choose` opens a question card instead. Everything outside a block stays
+//! local to the Run.
 //!
 //! A pure state machine, `(state, chunk) -> (state, events)`, with no I/O:
 //! the text arrives in pieces cut anywhere, so the end of a piece that may
 //! still become a marker or a code fence is held until the next one decides.
 //! A marker inside inline code or a fenced code block is text, so an Agent can
 //! write about the syntax without replying.
+
+use xmatrix_cli_channel::{MarkedQuestion, QuestionVerb};
 
 const OPEN: &str = "⟦say";
 const CLOSE: &str = "⟦/say⟧";
@@ -45,6 +48,19 @@ pub(crate) struct SayAttrs {
     pub(crate) attachments: Vec<String>,
     /// `edit:<messageId>`: edit an existing message in place instead of appending.
     pub(crate) edit: Option<String>,
+    /// A request card is opened once the entire question has been written.
+    pub(crate) question: Option<Box<MarkedQuestion>>,
+}
+
+impl SayAttrs {
+    pub(crate) fn streams_in(&self, channel_id: &str) -> bool {
+        self.question.is_none()
+            && self.edit.is_none()
+            && self
+                .channel
+                .as_deref()
+                .is_none_or(|target| target == channel_id)
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -257,6 +273,19 @@ fn say_attrs(inner: &str) -> Option<SayAttrs> {
     if !(inner.is_empty() || inner.starts_with([' ', '\t'])) || inner.contains('\n') {
         return None;
     }
+    let mut words = inner.split_ascii_whitespace();
+    let verb = match words.next() {
+        Some("ask") => Some(QuestionVerb::Ask),
+        Some("confirm") => Some(QuestionVerb::Confirm),
+        Some("choose") => Some(QuestionVerb::Choose),
+        _ => None,
+    };
+    if let Some(verb) = verb {
+        return Some(SayAttrs {
+            question: Some(Box::new(question_attrs(verb, words)?)),
+            ..SayAttrs::default()
+        });
+    }
     let mut attrs = SayAttrs::default();
     let mut rest = inner;
     while !rest.is_empty() {
@@ -309,6 +338,38 @@ fn say_attrs(inner: &str) -> Option<SayAttrs> {
             || !attrs.attachments.is_empty())
     {
         return None;
+    }
+    Some(attrs)
+}
+
+fn question_attrs<'a>(
+    verb: QuestionVerb,
+    mut words: impl Iterator<Item = &'a str>,
+) -> Option<MarkedQuestion> {
+    let who = words.next()?;
+    if !who.starts_with('@') || who.len() == 1 {
+        return None;
+    }
+    let mut attrs = MarkedQuestion {
+        verb,
+        who: who.to_string(),
+        options: Vec::new(),
+        by: None,
+        otherwise: None,
+    };
+    for word in words {
+        let (name, value) = word.split_once(':')?;
+        if value.is_empty() {
+            return None;
+        }
+        match name {
+            "option" if verb == QuestionVerb::Choose => attrs.options.push(value.to_string()),
+            "by" if attrs.by.is_none() => attrs.by = Some(value.to_string()),
+            "otherwise" if verb != QuestionVerb::Ask && attrs.otherwise.is_none() => {
+                attrs.otherwise = Some(value.to_string());
+            }
+            _ => return None,
+        }
     }
     Some(attrs)
 }
@@ -479,7 +540,7 @@ mod tests {
                 "/tmp/my dir/screen \"1\".png".into(),
                 r"C:\Users\alice\shot.png".into(),
             ],
-            edit: None,
+            ..SayAttrs::default()
         });
         assert_however_cut(
             &format!(
@@ -507,6 +568,61 @@ mod tests {
                     ..SayAttrs::default()
                 }),
                 reply("updated status"),
+                ReplyClosed,
+            ],
+        );
+    }
+
+    #[test]
+    fn question_markers_parse_ask_confirm_and_choose_headers() {
+        assert_however_cut(
+            "⟦say ask @Daniel by:4h⟧Which account?⟦/say⟧",
+            &[
+                ReplyOpened(SayAttrs {
+                    question: Some(Box::new(MarkedQuestion {
+                        verb: QuestionVerb::Ask,
+                        who: "@Daniel".into(),
+                        options: Vec::new(),
+                        by: Some("4h".into()),
+                        otherwise: None,
+                    })),
+                    ..SayAttrs::default()
+                }),
+                reply("Which account?"),
+                ReplyClosed,
+            ],
+        );
+        assert_however_cut(
+            "⟦say confirm @Daniel by:2026-11-20T09:00Z otherwise:No⟧Deploy now?⟦/say⟧",
+            &[
+                ReplyOpened(SayAttrs {
+                    question: Some(Box::new(MarkedQuestion {
+                        verb: QuestionVerb::Confirm,
+                        who: "@Daniel".into(),
+                        options: Vec::new(),
+                        by: Some("2026-11-20T09:00Z".into()),
+                        otherwise: Some("No".into()),
+                    })),
+                    ..SayAttrs::default()
+                }),
+                reply("Deploy now?"),
+                ReplyClosed,
+            ],
+        );
+        assert_however_cut(
+            "⟦say choose @Daniel option:Approve option:Decline by:2h otherwise:Decline⟧Ship?⟦/say⟧",
+            &[
+                ReplyOpened(SayAttrs {
+                    question: Some(Box::new(MarkedQuestion {
+                        verb: QuestionVerb::Choose,
+                        who: "@Daniel".into(),
+                        options: vec!["Approve".into(), "Decline".into()],
+                        by: Some("2h".into()),
+                        otherwise: Some("Decline".into()),
+                    })),
+                    ..SayAttrs::default()
+                }),
+                reply("Ship?"),
                 ReplyClosed,
             ],
         );
@@ -572,6 +688,15 @@ mod tests {
             "⟦say edit:m-1 wait⟧ hello",
             "⟦say edit:m-1 final⟧ hello",
             "⟦say edit:m-1 reply:m-0⟧ hello",
+            "⟦say ask⟧ hello",
+            "⟦say ask Daniel⟧ hello",
+            "⟦say ask @⟧ hello",
+            "⟦say ask @Daniel option:Yes⟧ hello",
+            "⟦say ask @Daniel otherwise:Yes⟧ hello",
+            "⟦say confirm @Daniel option:Yes⟧ hello",
+            "⟦say choose @Daniel option:⟧ hello",
+            "⟦say choose @Daniel by:1h by:2h⟧ hello",
+            "⟦say choose @Daniel otherwise:Yes otherwise:No⟧ hello",
             "⟦say edit:m-1 attach:/tmp/a.png⟧ hello",
             "⟦say channel:⟧ hello",
             "⟦say channel:bad/id⟧ hello",

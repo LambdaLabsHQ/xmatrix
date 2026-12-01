@@ -1,5 +1,18 @@
 # Release Updates
 
+## Unreleased: Agents can open a question card in their output
+
+Marker-capable Runs can ask, confirm, or offer choices with a closed
+`⟦say ask @person⟧ … ⟦/say⟧`, `⟦say confirm @person⟧ … ⟦/say⟧` or
+`⟦say choose @person option:Approve option:Decline⟧ … ⟦/say⟧` block.
+The runtime opens the existing Norn request with the Run's credential. The
+recipient gets the usual card and the answer comes back into the Channel.
+Deadlines and default answers use `by:` and `otherwise:`. The Agent's next
+input acknowledges cards the Hub accepted. If a response is lost, check open
+requests before retrying so the recipient gets only one card.
+
+CLI and Hub prompts. Recovery is a CI-validated beta reverting this change.
+
 ## Unreleased: a work row is who, and under the name what they are doing; the Agents card is paper
 
 Daniel, 2026-12-01: in a work row the one thing that matters is what the Agent is doing, it was the smallest text on the line, and it belongs where a message's words are, not in the header.
