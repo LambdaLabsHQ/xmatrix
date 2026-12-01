@@ -1,7 +1,6 @@
-import { isPlainRecord, utf8ByteLength } from "@xmatrix/protocol";
-import type { HumanInstanceLiveMessage } from "@xmatrix/protocol/connections/human";
+import { isPlainRecord, parseWorkingPresenceRecord, utf8ByteLength } from "@xmatrix/protocol";
 import { readBoundedRequestBody } from "../request-body";
-import { boundedText, parseLiveOutputFrame } from "./live-output-watches";
+import { boundedText, parseLiveOutputFrame, type ChannelLiveOutputFrame } from "./live-output-watches";
 
 /**
  * Live output between cells. An Instance's socket lives in its owner's cell
@@ -28,7 +27,7 @@ const INSTANCE_LIVE_FRAME_BYTES = INSTANCE_LIVE_BODY_BYTES - 1_000;
 /** One person's frames, as their own cell receives them. */
 export interface InstanceLiveDelivery {
   userId: string;
-  frames: HumanInstanceLiveMessage[];
+  frames: ChannelLiveOutputFrame[];
 }
 
 /**
@@ -98,8 +97,14 @@ export async function readInstanceLiveDelivery(request: Request): Promise<Instan
   try { value = JSON.parse(new TextDecoder().decode(body)); } catch { return undefined; }
   if (!isPlainRecord(value) || !boundedText(value.userId, 200) || !Array.isArray(value.frames) ||
       value.frames.length === 0 || value.frames.length > INSTANCE_LIVE_BATCH_FRAMES) return undefined;
-  const frames: HumanInstanceLiveMessage[] = [];
+  const frames: ChannelLiveOutputFrame[] = [];
   for (const entry of value.frames) {
+    if (isPlainRecord(entry) && entry.type === "working_presence") {
+      const record = parseWorkingPresenceRecord(entry.record);
+      if (!record || !boundedText(entry.channelId, 180)) return undefined;
+      frames.push({ type: "working_presence", channelId: entry.channelId, record });
+      continue;
+    }
     const frame = parseLiveOutputFrame(entry);
     if (!frame || !boundedText((entry as { instanceId?: unknown }).instanceId, 200)) return undefined;
     frames.push({ type: "instance_live", ...frame, instanceId: (entry as { instanceId: string }).instanceId });

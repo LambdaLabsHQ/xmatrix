@@ -749,3 +749,14 @@ export {
 } from "./agent-instance-presentation.js";
 export { agentModelEntry } from "./agent-instance-catalogs.js";
 export * from "./support-handoff.js";
+export {
+  WORKING_PRESENCE_OBJECT_MAX_CHARS, HUMAN_WORKING_PRESENCE_TTL_MS, WORKING_PRESENCE_VERBS,
+  WORKING_PRESENCE_WAITING_KINDS,
+  workingPresenceActorKey, isKnownWorkingPresenceVerb, isActiveWorkingPresenceVerb,
+  parseWorkingPresenceInput, parseWorkingPresenceRecord,
+  workingPresenceFromRuntimeWaiting, workingPresenceFromLiveFrame,
+} from "./working-presence.js";
+export type {
+  KnownWorkingPresenceVerb, WorkingPresenceVerb, WorkingPresenceWaitingKind,
+  WorkingPresenceWaitingOn, WorkingPresenceActor, WorkingPresenceInput, WorkingPresenceRecord,
+} from "./working-presence.js";

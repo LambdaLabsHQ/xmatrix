@@ -2,6 +2,7 @@ import { isPlainRecord as isRecord } from "../plain-record.js";
 import { utf8ByteLength } from "../hex.js";
 import { BROWSER_PAGE_METADATA_KEY, browserPageOf, type BrowserPage } from "../browser-page.js";
 import type { AgentRegistrationKey } from "../agent-registration.js";
+import type { WorkingPresenceInput, WorkingPresenceRecord } from "../working-presence.js";
 import type {
   AgentLifecycleLayer,
   AgentLifecycleReason,
@@ -105,6 +106,12 @@ export const HUMAN_HEARTBEAT_PONG = '{"type":"pong","requestId":"web-heartbeat"}
  */
 export const HUMAN_CLIENT_INSTANCE_LIVE = "instance_live_v1";
 
+/**
+ * The client consumes unified `working_presence` frames (Agents and Humans)
+ * on Channels it watches.
+ */
+export const HUMAN_CLIENT_WORKING_PRESENCE = "working_presence_v1";
+
 /** A watch lasts this long; a client still showing the Channel asks again before it ends. */
 export const CHANNEL_LIVE_WATCH_MS = 60_000;
 
@@ -120,6 +127,25 @@ export interface HumanWatchChannelLiveMessage {
   channelId: string;
 }
 
+/**
+ * A Human's live working cursor in a Channel (focused/editing/speaking block).
+ * Hub stamps `actor` from the authenticated Human session and relays a
+ * `HumanWorkingPresenceMessage` to watchers holding `HUMAN_CLIENT_WORKING_PRESENCE`.
+ */
+export interface HumanUpdateWorkingPresenceMessage {
+  type: "user_working_presence";
+  requestId?: string;
+  channelId: string;
+  presence: WorkingPresenceInput;
+}
+
+/** Unified live working-cursor record for one Agent or Human in a watched Channel. */
+export interface HumanWorkingPresenceMessage {
+  type: "working_presence";
+  channelId: string;
+  record: WorkingPresenceRecord;
+}
+
 /** One Instance's live output, for a person holding a current watch of its Channel. */
 export type HumanInstanceLiveMessage =
   { type: "instance_live"; instanceId: string } & import("./agent-instance.js").LiveOutputFrame;
@@ -128,6 +154,7 @@ export type HumanClientMessage =
   | HumanConnectMessage
   | HumanFocusChannelMessage
   | HumanWatchChannelLiveMessage
+  | HumanUpdateWorkingPresenceMessage
   | { type: "ping"; requestId?: string };
 
 /**
@@ -241,6 +268,7 @@ export type HumanServerMessage =
   | HumanPresenceDigestMessage
   | { type: "instance_activity"; activities: import("../instance-record.js").InstanceActivity[] }
   | HumanInstanceLiveMessage
+  | HumanWorkingPresenceMessage
   | { type: "instance_records"; records: import("../instance-record.js").InstanceRecord[] }
   | HumanRegistrationQuotaMessage
   | {

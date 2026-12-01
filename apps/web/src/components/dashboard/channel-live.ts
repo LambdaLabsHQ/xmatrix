@@ -1,31 +1,59 @@
+import type { WorkingPresenceInput } from "@xmatrix/protocol";
+import type { HumanUpdateWorkingPresenceMessage } from "@xmatrix/protocol/connections/human";
 import { createChannelLiveWatch, type ChannelLiveWatchOptions } from "./channel-live-watch";
 import { createInstanceLiveStore, type InstanceLiveStoreOptions } from "./instance-live-store";
+import { createWorkingCursorStore } from "./working-cursor-state";
+
+const SOCKET_OPEN = 1;
 
 /**
- * Live output of the Channel on screen, for one workspace shell: the watch
- * that asks the Hub for it and the store that holds what comes. Both follow
- * the same three facts (the socket's focus, the page's visibility, the
- * Channel's live Instances), so they are told together.
+ * Live output and unified working-cursor presence of the Channel on screen,
+ * for one workspace shell: the watch that asks the Hub for it, the live-text
+ * store, and the working-cursor presence store. All follow the same three facts
+ * (the socket's focus, the page's visibility, the Channel's live Instances).
  */
 export function createChannelLive(options: ChannelLiveWatchOptions & InstanceLiveStoreOptions = {}) {
   const store = createInstanceLiveStore(options);
+  const presence = createWorkingCursorStore({ now: options.now });
   const watch = createChannelLiveWatch(options);
+  let activeSocket: Parameters<typeof watch.focused>[0] | null = null;
+  let activeChannelId: string | null = null;
+
   return {
     store,
+    presence,
     /** `user_focus_channel` was just sent on this socket. */
     focused(socket: Parameters<typeof watch.focused>[0], channelId: string | null): void {
+      activeSocket = socket;
+      activeChannelId = channelId;
       store.focus(channelId);
+      presence.focus(channelId);
       watch.focused(socket, channelId);
     },
     /** The socket closed, or its reader signed out. */
     socketDown(): void {
+      activeSocket = null;
+      activeChannelId = null;
       store.clear();
+      presence.clear();
       watch.socketDown();
     },
     visible: watch.visible,
     instances(channelId: string | null, ids: ReadonlySet<string>): void {
       store.instances(channelId, ids);
+      presence.instances(channelId, ids);
       watch.instances(channelId, ids);
+    },
+    /** Reports this person's working cursor on the focused Channel (Hub stamps `actor`). */
+    reportHumanPresence(input: WorkingPresenceInput, channelId = activeChannelId): boolean {
+      if (!activeSocket || activeSocket.readyState !== SOCKET_OPEN || !channelId) return false;
+      const message: HumanUpdateWorkingPresenceMessage = {
+        type: "user_working_presence",
+        channelId,
+        presence: input,
+      };
+      activeSocket.send(JSON.stringify(message));
+      return true;
     },
   };
 }

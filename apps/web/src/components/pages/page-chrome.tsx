@@ -14,6 +14,7 @@ import {
 import { listenForOverlayDismissal } from "@/components/dashboard/use-overlay-dismiss";
 import { formatRelativeAge } from "@/components/dashboard/time-display";
 import { InlineRowPreview } from "@/components/dashboard/inline-row-preview";
+import { WorkingCursorEdgeCounter } from "@/components/dashboard/working-cursor-row";
 import { Button } from "@/components/ui/button";
 import { LiquidGlassCard, LiquidGlassPill } from "@/components/ui/material-surfaces";
 import { Switch } from "@/components/ui/switch";
@@ -84,9 +85,26 @@ export function PagePens({ pens, room = 0, onJump, onOpen }: {
 }) {
   if (pens.length === 0) return null;
   const named = room >= NAMED_PEN_ROOM;
+  const abovePens = pens.filter((pen) => pen.away === "above" && !pen.person.idle);
+  const belowPens = pens.filter((pen) => pen.away === "below" && !pen.person.idle);
+  const aboveBlockIds = [...new Set(abovePens.map((pen) => pen.person.blockId).filter(Boolean))];
+  const belowBlockIds = [...new Set(belowPens.map((pen) => pen.person.blockId).filter(Boolean))];
+  const jumpByBlock = (list: readonly PagePen[], blockId: string) => {
+    const target = list.find((pen) => pen.person.blockId === blockId);
+    if (target) onJump(target.person);
+  };
   return (
     <div className={cn("page-pens pointer-events-none absolute inset-y-0", named ? "is-named left-full ml-2.5" : "-right-6 w-8")}
       style={named ? { width: room - 18 } : undefined} data-testid="page-pens">
+      {named && aboveBlockIds.length > 0 && (
+        <div className="pointer-events-auto sticky top-2 z-20 mb-1 flex justify-start">
+          <WorkingCursorEdgeCounter
+            direction="above"
+            blockIds={aboveBlockIds}
+            onJump={(blockId) => jumpByBlock(abovePens, blockId)}
+          />
+        </div>
+      )}
       {pens.map(({ person, top, away }) => {
         const Chevron = away === "above" ? ChevronUp : ChevronDown;
         return (
@@ -105,6 +123,15 @@ export function PagePens({ pens, room = 0, onJump, onOpen }: {
           </div>
         );
       })}
+      {named && belowBlockIds.length > 0 && (
+        <div className="pointer-events-auto sticky bottom-2 z-20 mt-1 flex justify-start">
+          <WorkingCursorEdgeCounter
+            direction="below"
+            blockIds={belowBlockIds}
+            onJump={(blockId) => jumpByBlock(belowPens, blockId)}
+          />
+        </div>
+      )}
     </div>
   );
 }
