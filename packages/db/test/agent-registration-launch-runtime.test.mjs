@@ -110,46 +110,62 @@ test('a launch adds exactly the access grant of its confirmed mode', () => {
   assert.deepEqual(fields('deepseek').access.env, { DSH_PERMISSION_MODE: 'danger-full-access' });
 });
 
-test('prepare reads launchConditions.machine name before opening registration.launch.stage', async () => {
+test('prepare reads normalized launchConditions.machine name before opening registration.launch.stage', async () => {
   const { PostgresRegistrationLaunchRepository } = await import('../dist/agent-registration-launch.js');
-  const events = [];
-  let openSpaceTransactions = 0;
-  const stopped = new Error('stage reached');
-  const database = {
-    cacheMode: 'disabled',
-    transaction: async (context, work) => {
-      events.push(`space:${context.operation}`);
-      openSpaceTransactions += 1;
-      try {
-        return await work({
-          query: async (query) => {
-            if (query.name === 'registration_launch_command_lock_v1') throw stopped;
-            return [];
-          },
-        });
-      } finally {
-        openSpaceTransactions -= 1;
-      }
-    },
-  };
-  const directory = {
-    cacheMode: 'disabled',
-    transaction: async (context, work) => {
-      assert.equal(openSpaceTransactions, 0, `${context.operation} must never open inside an active Space transaction`);
-      events.push(`directory:${context.operation}`);
-      return work({ query: async () => [{ name: 'build-box' }] });
-    },
-  };
-  const launches = new PostgresRegistrationLaunchRepository(database, directory, { spaceId: 'space-1', shardId: 'shard-0', placementEpoch: 1 });
-  await assert.rejects(() => launches.prepare({
-    commandId: 'handoff-cmd-1',
-    actorUserId: 'user-1',
-    channelId: 'channel-1',
-    selectionIndex: 0,
-    body: 'Continue the task without mentioning any machine tag.',
-    launchConditions: { machine: 'build-box' },
-    key: { spaceId: 'space-1', ownerUserId: 'user-1', machineId: 'machine-1', harness: 'claude' },
-    requirements: { harness: 'claude', model: 'claude-sonnet-5', unattended: false, requiredCapabilities: [] },
-  }), error => error === stopped);
-  assert.deepEqual(events, ['directory:registration.launch.machine-name', 'space:registration.launch.stage']);
+  for (const [label, machineId, condition, expectPrefetch] of [
+    ['display name', 'machine-1', 'build-box', true],
+    ['bare UUID matching key.machineId', '11111111-1111-4111-8111-111111111111', '11111111-1111-4111-8111-111111111111', true],
+    ['uppercase UUID matching key.machineId', 'machine:11111111-1111-4111-8111-11111111AAAA', 'machine:11111111-1111-4111-8111-11111111AAAA', true],
+    ['canonical machine:<lowercase-uuid>', 'machine:11111111-1111-4111-8111-111111111111', 'machine:11111111-1111-4111-8111-111111111111', false],
+  ]) {
+    const events = [];
+    let openSpaceTransactions = 0;
+    const stopped = new Error('stage reached');
+    const database = {
+      cacheMode: 'disabled',
+      transaction: async (context, work) => {
+        events.push(`space:${context.operation}`);
+        openSpaceTransactions += 1;
+        try {
+          return await work({
+            query: async (query) => {
+              if (query.name === 'registration_launch_command_lock_v1') throw stopped;
+              return [];
+            },
+          });
+        } finally {
+          openSpaceTransactions -= 1;
+        }
+      },
+    };
+    const directory = {
+      cacheMode: 'disabled',
+      transaction: async (context, work) => {
+        assert.equal(openSpaceTransactions, 0, `${label}: ${context.operation} must never open inside an active Space transaction`);
+        events.push(`directory:${context.operation}`);
+        return work({ query: async () => [{ name: 'build-box' }] });
+      },
+    };
+    const launches = new PostgresRegistrationLaunchRepository(database, directory, { spaceId: 'space-1', shardId: 'shard-0', placementEpoch: 1 });
+    const run = launches.prepare({
+      commandId: 'handoff-cmd-1',
+      actorUserId: 'user-1',
+      channelId: 'channel-1',
+      selectionIndex: 0,
+      body: 'Continue the task without mentioning any machine tag.',
+      launchConditions: { machine: condition },
+      key: { spaceId: 'space-1', ownerUserId: 'user-1', machineId, harness: 'claude' },
+      requirements: { harness: 'claude', model: 'claude-sonnet-5', unattended: false, requiredCapabilities: [] },
+    });
+    if (label === 'display name' || label === 'canonical machine:<lowercase-uuid>') {
+      await assert.rejects(() => run, error => error === stopped);
+    } else {
+      // Bare/uppercase UUID normalizes to machine:<lowercase-uuid> and mismatches key.machineId,
+      // which must still prefetch outside the transaction before validateConditions rejects it.
+      await assert.rejects(() => run, error => error.code === 'invalid_registration_launch');
+    }
+    assert.deepEqual(events, expectPrefetch
+      ? ['directory:registration.launch.machine-name', 'space:registration.launch.stage']
+      : ['space:registration.launch.stage'], label);
+  }
 });

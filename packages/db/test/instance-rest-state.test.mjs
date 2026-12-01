@@ -46,7 +46,7 @@ function lifecycleDatabase(run) {
       if (query.name === "channel_space_directory_resolve_v2") return [{ channel_id: "channel-1",
         space_id: "space-1", shard_id: "shard-1", placement_epoch: 7, entity_version: 4 }];
       if (query.name === "space_placement_resolve_v1") return [dedicatedPlacementRow()];
-      if (query.name === "machine_lifecycle_channel_v2") return [{ channel_id: "channel-1", space_id: "space-1" }];
+      if (query.name === "machine_lifecycle_channel_v3") return [{ channel_id: "channel-1", space_id: "space-1" }];
       if (query.name === "machine_lifecycle_run_lock_v2") return [{ run_id: "run-1", owner_user_id: "user-1",
         channel_id: "channel-1", version: 3, metadata_json: resumable, instance_id: "instance-1",
         instance_status: "online", instance_version: 2, channel_instance_id: 4, agent_name: "Codex", ...run }];
