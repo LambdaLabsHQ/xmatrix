@@ -6,9 +6,25 @@ Now that live work rows and folded work activity already show tool calls, file m
 
 - Protocol & Hub: `WorkActivityStep` adds an optional bounded `diff` (4,000 chars per step, 24,000 chars total per work entry) gated by Hub capability `channel_activity_work_diff`, and `LiveOutputFrame` adds an optional bounded `toolDiff` (4,000 chars) while in `tool` state. `channelActivityLine` appends the modified file count (`· N files`) when diffs are present.
 - Runtime (CLI): extracts, computes minimal unified hunks, and secret-redacts file diffs across Claude Code (`Edit`, `MultiEdit`, `Write`, `NotebookEdit`), ACP harnesses (Antigravity, Cursor, OpenCode, Grok via `content` diff blocks and `rawInput`/`tool_call_update`), and Codex (`fileChange` `changes[].diff` on start/delta/completion). Strips step diffs when talking to an older Hub that does not advertise `channel_activity_work_diff`.
-- Web: folded work pills display the modified file count and `+N −M` summary; opening a finished work fold or live work steps renders each file edit's unified diff using a shared `UnifiedDiffView` component (reusing the existing inset-rail diff styles shared with the host trace window).
+- Web: folded work pills (`WorkActivityFold` and `LiveWorkFold`) display the modified file count and `+N −M` summary; opening a finished or live work fold renders each file edit's unified diff using a shared `UnifiedDiffView` component (reusing the existing inset-rail diff styles shared with the host trace window).
 
 Protocol, Hub, CLI, and Web. Recovery is a CI-validated beta reverting this change.
+
+## Unreleased: in-progress work rows share the finished work pill and step list
+
+An Agent's in-progress work row (`liveWork`) still carried a full message header and large body text, and its expanded steps used a separate plain list, while a finished stretch of work (`WorkActivityFold`) rendered as a headerless tinted pill naming its Agent with a small face and a ruled step list with timestamps and monospace tool names.
+
+- `buildConversationRows` now treats in-progress work blocks (`liveWork`) identically to finished work blocks (`kind: "work"`): headerless (`continuation: true`), and the message that follows carries its own header.
+- `LiveWorkFold` shares `WORK_FOLD`, `WORK_FOLD_HEAD`, and `WorkFoldSteps` with `WorkActivityFold`: the same small `xs` face, bold Agent name, tinted pill at `12px`, clickable pill head to toggle steps, elapsed time and action count, hover Stop button, and ruled step list with timestamps and monospace tool names, while keeping the light sweep over the active step.
+- Mobile `.app-work-fold` faces are included in the compact `1.25rem` timeline avatar rule so small pill faces are not inflated to author-avatar size.
+
+Web only. Recovery is a CI-validated beta reverting this change.
+
+## Unreleased: Marker-capable Agents use `⟦say⟧` exclusively instead of `xmatrix send` in prompts
+
+Marker-capable Agent Runs now receive a dedicated marker-native Channel contract (`channel-contract-marked.md`) and per-turn reminder (`channel-turn-marked.md`), plus marker-native execution-reference and Antigravity reporting instructions, removing `xmatrix send`, `xmatrix channel edit-message`, and `xmatrix confirm|choose|ask` from their prompts. Cross-Channel reply headers and handoff successor prompts also stay transport-neutral instead of naming `xmatrix send`. The `xmatrix send` and `xmatrix channel edit-message` CLI commands remain available for humans, scripts, and legacy/PTY runtimes, which continue to receive the base `channel-contract.md` and `channel-turn.md`.
+
+CLI and Hub prompts. Recovery is a CI-validated beta reverting this change.
 
 ## Unreleased: Agents can open a question card in their output
 

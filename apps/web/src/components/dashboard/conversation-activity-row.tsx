@@ -316,9 +316,44 @@ export function GitHubWordsSlip({ fact }: { fact: GitHubPullRequestFact }) {
  * each step as the runtime recorded it, with collapsible unified diffs on file
  * modification steps.
  */
-/* A pill in small muted type with a timer mark: about the reply, not part of it. */
-const WORK_FOLD = "app-work-fold mt-0.5 text-[12px] leading-snug text-muted-foreground";
-const WORK_FOLD_HEAD = "app-work-fold-head inline-flex max-w-full select-none items-center gap-[5px] rounded-2xl bg-foreground/[0.05] py-0.5 pl-[7px] pr-[9px]";
+/* A pill in small muted type: about the reply, not part of it. Shared by live and finished work blocks. */
+export const WORK_FOLD = "app-work-fold mt-0.5 text-[12px] leading-snug text-muted-foreground";
+export const WORK_FOLD_HEAD = "app-work-fold-head inline-flex max-w-full select-none items-center gap-[5px] rounded-2xl bg-foreground/[0.05] py-0.5 pl-[7px] pr-[9px]";
+
+export type WorkFoldStep = Readonly<{ tool: string; detail?: string; diff?: string; at: string }>;
+
+/**
+ * The steps of a stretch of work, hanging from a rule beneath its pill: time,
+ * monospace tool, detail, and collapsible unified diffs on file-edit steps.
+ */
+export function WorkFoldSteps({ steps }: { steps: readonly WorkFoldStep[] }) {
+  const openDiffsByDefault = sumStepDiffStats(steps).diffCount <= 3;
+  return (
+    <ol className="ml-[7px] mt-1.5 flex flex-col gap-1 border-l-2 border-foreground/10 pl-3">
+      {steps.map((step, index) => (
+        <li key={`${index}:${step.at}`} className="flex min-w-0 items-baseline gap-2">
+          {step.diff ? (
+            <WorkStepDiffRow
+              tool={step.tool}
+              detail={step.detail}
+              diff={step.diff}
+              defaultOpen={openDiffsByDefault}
+              time={<Time value={step.at} className="text-[11px]" />}
+            />
+          ) : (
+            <>
+              <Time value={step.at} className="text-[11px]" />
+              <span className="min-w-0 truncate" title={step.detail ? `${step.tool} · ${step.detail}` : step.tool}>
+                <span className="app-work-fold-tool font-mono text-[11.5px] text-foreground/80">{step.tool}</span>
+                {step.detail && <> {step.detail}</>}
+              </span>
+            </>
+          )}
+        </li>
+      ))}
+    </ol>
+  );
+}
 
 export function WorkActivityFold({ activity, who }: {
   activity: Extract<ChannelActivity, { kind: "work" }>;
@@ -330,40 +365,18 @@ export function WorkActivityFold({ activity, who }: {
   // A pill in small muted type: it is about the reply, not part of it, so it must not read as one more line
   // of the reply. It names its Agent itself (`claude:1 worked for 11s · 3 actions`); a block needs no header.
   const head = who
-    ? <>{who.face}<span className="font-semibold text-foreground/80">{who.name}</span><span className="tabular-nums">{line.charAt(0).toLowerCase()}{line.slice(1)}</span><DiffStatSummary added={diffSummary.added} removed={diffSummary.removed} /></>
+    ? <>{who.face}<span className="shrink-0 font-semibold text-foreground/80">{who.name}</span><span className="tabular-nums">{line.charAt(0).toLowerCase()}{line.slice(1)}</span><DiffStatSummary added={diffSummary.added} removed={diffSummary.removed} /></>
     : <><Timer aria-hidden="true" className="size-3 shrink-0 opacity-75" /><span className="tabular-nums">{line}</span><DiffStatSummary added={diffSummary.added} removed={diffSummary.removed} /></>;
   if (activity.steps.length === 0) {
     return <p className={WORK_FOLD} data-work-steps="0"><span className={WORK_FOLD_HEAD}>{head}</span></p>;
   }
-  const openDiffsByDefault = diffSummary.diffCount <= 3;
   return (
     <details className={cn(WORK_FOLD, "group")} data-work-steps={activity.steps.length}>
       <summary className={cn(WORK_FOLD_HEAD, "cursor-pointer list-none hover:text-foreground [&::-webkit-details-marker]:hidden")}>
         {head}
         <ChevronRight aria-hidden="true" className="size-3 shrink-0 opacity-75 transition-transform group-open:rotate-90" />
       </summary>
-      <ol className="ml-[7px] mt-1.5 flex flex-col gap-1 border-l-2 border-foreground/10 pl-3">
-        {activity.steps.map((step, index) => (
-          <li key={`${index}:${step.at}`} className="flex min-w-0 items-baseline gap-2">
-            {step.diff ? (
-              <WorkStepDiffRow
-                tool={step.tool}
-                detail={step.detail}
-                diff={step.diff}
-                defaultOpen={openDiffsByDefault}
-                time={<Time value={step.at} className="text-[11px]" />}
-              />
-            ) : (
-              <>
-                <Time value={step.at} className="text-[11px]" />
-                <span className="min-w-0 truncate" title={step.detail ? `${step.tool} · ${step.detail}` : step.tool}>
-                  <span className="app-work-fold-tool font-mono text-[11.5px] text-foreground/80">{step.tool}</span>{step.detail && <> {step.detail}</>}
-                </span>
-              </>
-            )}
-          </li>
-        ))}
-      </ol>
+      <WorkFoldSteps steps={activity.steps} />
     </details>
   );
 }

@@ -17,30 +17,29 @@ fn marked_replies() -> bool {
     MARKED_REPLIES.load(std::sync::atomic::Ordering::Acquire)
 }
 
-/// `text` with the official text `name` after it, set off by `separator`.
-fn with_official_text(text: &str, separator: &str, name: &str, channel_id: &str) -> String {
-    format!(
-        "{}{separator}{}",
-        text.trim_end(),
-        official_text(name, &[("channel_id", channel_id)]).trim_end()
-    )
+/// Whether this Run's runtime reads `⟦say …⟧ … ⟦/say⟧` markers from the Agent's output.
+pub fn marked_replies_enabled() -> bool {
+    marked_replies()
 }
 
 fn channel_contract(prompts: &BootstrapPrompts, channel_id: &str, marked_replies: bool) -> String {
-    let contract = render_prompt(&prompts.channel_contract, &[("channel_id", channel_id)]);
-    if !marked_replies {
-        return contract;
+    if marked_replies {
+        return render_prompt(
+            &prompts.named_text("channel-contract-marked"),
+            &[("channel_id", channel_id)],
+        );
     }
-    let contract = with_official_text(&contract, "\n", "reply-marker", channel_id);
-    with_official_text(&contract, "\n", "question-marker", channel_id)
+    render_prompt(&prompts.channel_contract, &[("channel_id", channel_id)])
 }
 
 fn channel_turn(prompts: &BootstrapPrompts, channel_id: &str, marked_replies: bool) -> String {
-    let reminder = render_prompt(&prompts.channel_turn, &[("channel_id", channel_id)]);
-    if !marked_replies {
-        return reminder;
+    if marked_replies {
+        return render_prompt(
+            &prompts.named_text("channel-turn-marked"),
+            &[("channel_id", channel_id)],
+        );
     }
-    with_official_text(&reminder, " ", "reply-marker-turn", channel_id)
+    render_prompt(&prompts.channel_turn, &[("channel_id", channel_id)])
 }
 
 /// The shared xMatrix channel contract for every runtime.
@@ -449,12 +448,10 @@ mod tests {
         assert!(!plain.contains('⟦') && !channel_turn(&prompts, "channel-1", false).contains('⟦'));
 
         let taught = channel_contract(&prompts, "channel-1", true);
-        let marker = taught
-            .strip_prefix(plain.trim_end())
-            .expect("the contract, then the marker");
-        assert!(marker.starts_with("\n- Reply marker: text you write between ⟦say⟧ and ⟦/say⟧"));
+        assert!(taught.starts_with("xMatrix channel contract:\n"));
         for kept in [
-            "instead of `xmatrix send channel-1`",
+            "⟦say⟧",
+            "⟦/say⟧",
             "⟦say reply:<messageId>⟧",
             "⟦say final⟧",
             "⟦say launch⟧",
@@ -465,26 +462,53 @@ mod tests {
             "⟦say ask @person⟧",
             "⟦say confirm @person⟧",
             "⟦say choose @person option:Approve option:Decline⟧",
-            "`--launch`",
+            "xmatrix channel subscribe channel-1",
             "skip context-only messages and others' progress",
         ] {
-            assert!(marker.contains(kept), "{kept}");
+            assert!(
+                taught
+                    .to_ascii_lowercase()
+                    .contains(&kept.to_ascii_lowercase()),
+                "{kept}"
+            );
+        }
+        for retired in [
+            "xmatrix send",
+            "xmatrix channel edit-message",
+            "xmatrix confirm|choose|ask",
+            "--final-for",
+        ] {
+            assert!(
+                !taught.contains(retired),
+                "marker-native contract must not teach retired CLI command `{retired}`"
+            );
         }
         let reminder = channel_turn(&prompts, "channel-1", true);
-        assert!(reminder.contains("xmatrix send channel-1") && reminder.contains("⟦say final⟧"));
-        assert!(reminder.len() < 600);
+        assert!(reminder.contains("⟦say⟧") && reminder.contains("⟦say final⟧"));
+        assert!(!reminder.contains("xmatrix send"));
+        assert!(reminder.len() < 400);
 
-        // The Hub can reword it for the Runs that are taught it.
+        // The Hub can reword the marker-native contract and turn reminder.
         let mut templates = BootstrapPrompts::default();
-        templates
-            .texts
-            .insert("reply-marker".into(), "- Hub marker {channel_id}".into());
+        templates.texts.insert(
+            "channel-contract-marked".into(),
+            "Hub marked contract {channel_id}".into(),
+        );
+        templates.texts.insert(
+            "channel-turn-marked".into(),
+            "Hub marked turn {channel_id}".into(),
+        );
         env.set(
             crate::bootstrap_prompts::ENV,
             &serde_json::to_string(&templates).unwrap(),
         );
-        assert!(
-            channel_contract(&templates, "channel-1", true).contains("\n- Hub marker channel-1\n")
+        assert_eq!(
+            channel_contract(&templates, "channel-1", true),
+            "Hub marked contract channel-1"
+        );
+        assert_eq!(
+            channel_turn(&templates, "channel-1", true),
+            "Hub marked turn channel-1"
         );
     }
 

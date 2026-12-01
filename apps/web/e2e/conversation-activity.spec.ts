@@ -125,7 +125,7 @@ test("a finished stretch of work reads apart from the reply above it and opens t
     }),
   ];
   const { fold, head } = await openWorkFold(page, messages);
-  await expect(head).toContainText("worked for 27s · 2 actions");
+  await expect(head).toHaveText(/claude:1\s*worked for 27s · 2 actions/u);
   // Not body text: smaller than the reply it follows, on a tinted pill of its own.
   const reply = page.locator(".app-message-timeline").getByText("Root cause found; no code changed.");
   const style = (locator: Locator, key: "fontSize" | "backgroundColor") =>
