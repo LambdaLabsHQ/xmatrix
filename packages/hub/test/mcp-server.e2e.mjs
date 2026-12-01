@@ -127,8 +127,11 @@ test("an outside app connects over OAuth and reads the member's pages through MC
       "the live session preserves the MCP application's attribution on an edit");
     const stale = await write("edit_page", { spaceId: space.id, pageId: created.pageId, baseRevision: created.revision,
       body: "# Launch notes\n\nSomething else entirely.\n" });
-    assert.equal(stale.isError, true, "an edit on an old revision that overlaps is refused with the current text");
-    assert.match(stale.content[0].text, /Shipped\./u);
+    assert.notEqual(stale.isError, true, "an overlapping edit on an old revision merges both versions instead of refusing");
+    assert.equal(stale.structuredContent.mergedConflicts, 1);
+    const afterStale = await json(await worker.fetch(`${pages}/${encodeURIComponent(created.pageId)}`, { headers: auth }));
+    assert.match(afterStale.page.body, /Shipped\./u);
+    assert.match(afterStale.page.body, /Something else entirely\./u);
     const channel = (await json(await worker.fetch("/api/channels", { method: "POST", headers: auth,
       body: JSON.stringify({ name: `mcp-${randomUUID().slice(0, 8)}`, spaceId: space.id, mode: "open" }) }))).channel;
     const sent = (await write("send_message", { channelId: channel.id, body: "Posted from ChatGPT" })).structuredContent;
