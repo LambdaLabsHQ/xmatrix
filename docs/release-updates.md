@@ -1,5 +1,11 @@
 # Release Updates
 
+## Unreleased: a finished stretch of work reads apart from the reply
+
+`Worked for 27s · 2 actions` was small muted text with nothing around it, still easy to read as the last line of the reply above. It is now a tinted pill with a timer mark; opened, its steps hang from a rule beneath it, each tool in monospace.
+
+Web only. Recovery is a CI-validated beta reverting this change.
+
 ## Unreleased: a row for work in progress is one line: who, and what they are doing now
 
 A work row, and a reply being written, carried the whole header of a message: the time, then the owner, machine, mode, context, model and effort chips, which wrapped onto a second line and buried the step. Such a row is now a presence mark (design page "从流到结晶", section 在场的统一表达):
