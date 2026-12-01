@@ -672,3 +672,73 @@ test("list_worker_secrets and put_worker_secret manage Worker secrets without ec
   }
 });
 
+test("send_email validates addresses, freezes account in prepare, sends via Email Sending, and retries missing scope", async () => {
+  const parse = (body) => {
+    const parsed = parseActionCommand("cloudflare", body);
+    assert.ok(parsed, body);
+    return CLOUDFLARE_ACTIONS.send_email.parse(parsed.statement);
+  };
+  assert.deepEqual(parse(`@cloudflare:send_email:${OTHER}/alice@example.com from:hello@madebyrobot.net reply_to:support@madebyrobot.net Quarterly update\nHello Alice,\nLine 2.`), {
+    account: OTHER,
+    to: "alice@example.com",
+    from: "hello@madebyrobot.net",
+    replyTo: "support@madebyrobot.net",
+    subject: "Quarterly update",
+    body: "Hello Alice,\nLine 2.",
+  });
+  assert.deepEqual(parse("@cloudflare:send_email:alice@example.com reply_to:reply@madebyrobot.net from:hello@madebyrobot.net Hi\nBody"), {
+    to: "alice@example.com",
+    from: "hello@madebyrobot.net",
+    replyTo: "reply@madebyrobot.net",
+    subject: "Hi",
+    body: "Body",
+  });
+  for (const invalid of [
+    "@cloudflare:send_email:not-an-email from:hello@madebyrobot.net Hi\nBody",
+    "@cloudflare:send_email:alice@example.com Missing sender\nBody",
+    "@cloudflare:send_email:alice@example.com from:bad-sender Hi\nBody",
+    "@cloudflare:send_email:alice@example.com from:hello@madebyrobot.net reply_to:bad Hi\nBody",
+    "@cloudflare:send_email:alice@example.com from:a@b.co from:c@d.co Hi\nBody",
+    "@cloudflare:send_email:alice@example.com from:hello@madebyrobot.net Subject only",
+  ]) {
+    assert.equal(typeof parse(invalid), "string", invalid);
+  }
+  assert.equal(CLOUDFLARE_ACTIONS.send_email.effect, "write");
+
+  const prepared = await withApi(perToken, () =>
+    CLOUDFLARE_ACTIONS.send_email.prepare({ credentials: twoLogins }, {
+      account: OTHER, to: "alice@example.com", from: "hello@madebyrobot.net", subject: "Hi", body: "Body",
+    }));
+  assert.deepEqual(prepared.value, {
+    account: OTHER, accountName: "Side project", to: "alice@example.com", from: "hello@madebyrobot.net", subject: "Hi", body: "Body",
+  });
+
+  let authorized = 0;
+  const sent = await withApi({
+    ...perToken,
+    [`POST accounts/${OTHER}/email/sending/send`]: { delivered: ["alice@example.com"], queued: [], permanent_bounces: [], message_id: "msg-123" },
+  }, () => CLOUDFLARE_ACTIONS.send_email.execute({
+    credentials: twoLogins,
+    authorizeWrite: async () => { authorized += 1; },
+  }, {
+    account: OTHER, to: "alice@example.com", from: "hello@madebyrobot.net", replyTo: "reply@madebyrobot.net", subject: "Hi", body: "Body",
+  }));
+  assert.equal(authorized, 1);
+  assert.match(sent.value.summary, /Sent email via Cloudflare \(delivered, message msg-123\) from hello@madebyrobot\.net to alice@example\.com\./u);
+  assert.equal(sent.value.url, `https://dash.cloudflare.com/${OTHER}/email/sending`);
+  const post = sent.calls.find((call) => call.method === "POST");
+  assert.equal(post.authorization, "Bearer token-b");
+  assert.deepEqual(post.body, {
+    from: "hello@madebyrobot.net", to: "alice@example.com", reply_to: "reply@madebyrobot.net", subject: "Hi", text: "Body",
+  });
+
+  await assert.rejects(act("@cloudflare:send_email:alice@example.com from:hello@madebyrobot.net Hi\nBody", {
+    [`POST accounts/${ACCOUNT}/email/sending/send`]: { delivered: [], queued: [], permanent_bounces: ["alice@example.com"] },
+  }), /Cloudflare did not accept email to alice@example\.com: permanently bounced/u);
+
+  await expectReconnect(() => CLOUDFLARE_ACTIONS.send_email.execute({ credentials: { oauthToken: "old-grant" } }, {
+    to: "alice@example.com", from: "hello@madebyrobot.net", subject: "Hi", body: "Body",
+  }), /Reconnect Cloudflare in Apps to grant Email Sending write access/u);
+});
+
+

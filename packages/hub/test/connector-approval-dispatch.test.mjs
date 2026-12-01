@@ -206,3 +206,36 @@ test("an action's saveCredentials renews the credentials at the version it read"
   assert.match(result, /read/u);
   assert.deepEqual(renewals, [{ version: 1, fields: { vendorNumber: "87654321" } }]);
 });
+
+test("Cloudflare send_email stages a structured email preview under ask without sending", async () => {
+  let writes = 0, staged = null;
+  const commands = await dispatcher({ providerId: "cloudflare", spaceId: "s", mode: async () => "ask",
+    repository: {
+      find: async () => null,
+      create: async input => { staged = input; return { requestId: input.requestId, status: "pending" }; },
+    },
+    imports: {
+      "../workspace-resource-notification": { notifyWorkspaceResource: async () => {} },
+      "./connection-credentials": connectionCredentialsDouble(async () => ({ apiToken: "cf-token" })),
+    } });
+  const action = {
+    effect: "write",
+    requires: ["logins|oauthToken|apiToken"],
+    parse: () => ({ to: "alice@example.com", from: "hello@madebyrobot.net", replyTo: "support@madebyrobot.net", subject: "Hi", body: "Body" }),
+    prepare: async (_ctx, parsed) => ({ ...parsed, account: "251f691c353251a8faef79f8fd6ae96a", accountName: "Personal" }),
+    execute: async () => { writes++; return { summary: "sent" }; },
+  };
+  const result = await commands.runConnectorAction("cloudflare", {
+    env: {}, channelId: "c", messageId: "m-cf", actorUserId: "human", senderKind: "agent", senderId: "a1",
+  }, "send_email", action, { target: "alice@example.com", text: "from:hello@madebyrobot.net reply_to:support@madebyrobot.net Hi\nBody" });
+  assert.match(result, /awaiting approval/u);
+  assert.equal(writes, 0);
+  assert.deepEqual(staged.payload.preview, {
+    account: "Personal (251f691c353251a8faef79f8fd6ae96a)",
+    from: "hello@madebyrobot.net",
+    to: "alice@example.com",
+    replyTo: "support@madebyrobot.net",
+    subject: "Hi",
+    body: "Body",
+  });
+});
