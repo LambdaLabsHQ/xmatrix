@@ -4,7 +4,9 @@ import { ServiceUnavailable } from "./error-contract";
 import { relayResponse } from "./private-response";
 import type { Context, Hono } from "hono";
 import { authorityFailure, requestPrincipal, runPrincipalOf } from "./run-principal";
-import { requireAuth } from "./index-shared";
+import { requireAuth, requireHumanAuth } from "./index-shared";
+import { appOrigin, appOrigins } from "./deployment-origins";
+import { sendPageShareEmails } from "./page-share-email";
 import { publishPreReviewVerdict } from "./github-pre-review";
 import { gitHubFileReferenceHref, gitHubFileReferences, immutableContentObjectKey, pageLineDiff, pageMediaFile,
   pageMediaReferences, pageOutline, pageSection, parseGitHubFileReference, replacePageSection, SettledCache, spaceVisibilityScope, utf8ByteLength, type PageAwareness,
@@ -477,6 +479,60 @@ export function registerPageRoutes(app: Hono<{ Bindings: Env }>): void {
     return repository(c.env).publish({ requestId: crypto.randomUUID(), spaceId: c.req.param("spaceId"),
       pageId: c.req.param("pageId"), principal: await principal(c), published: body.published === true });
   }));
+
+  // Who reads a page (pages-and-conversations.md §5.5): its Share panel, a Space owner's or admin's.
+  app.get(`${base}/:pageId/sharing`, async (c) => run(c, async () => repository(c.env).sharing({
+    requestId: crypto.randomUUID(), spaceId: c.req.param("spaceId"), pageId: c.req.param("pageId"),
+    principal: await principal(c) })));
+
+  // Shares a page with addresses, and tells each new one where to read it and which address to sign in with.
+  app.post(`${base}/:pageId/guests`, async (c) => run(c, async () => {
+    const authUser = requireHumanAuth(await requireAuth(c.req.raw, c.env));
+    const body = await json(c);
+    const spaceId = c.req.param("spaceId");
+    const pageId = c.req.param("pageId");
+    const shared = await repository(c.env).addGuests({ requestId: crypto.randomUUID(), spaceId, pageId,
+      principal: await principal(c), emails: stringList(body.emails) });
+    // The link goes to the Web the sharer is using, beta or stable, so it opens where sharing exists.
+    const origin = typeof body.origin === "string" && appOrigins(c.env).includes(body.origin) ? body.origin : appOrigin(c.env);
+    const url = `${origin}/p/${encodeURIComponent(spaceId)}/${encodeURIComponent(pageId)}`;
+    const told = shared.added.length ? await sendPageShareEmails(c.env, shared.added, {
+      sharedBy: authUser.name?.trim() || authUser.email, spaceName: shared.spaceName, title: shared.title, url,
+    }) : { sent: [], failed: [] };
+    return { sharing: shared.sharing, sent: told.sent, failed: told.failed };
+  }));
+
+  app.delete(`${base}/:pageId/guests/:email`, async (c) => run(c, async () => repository(c.env).removeGuest({
+    requestId: crypto.randomUUID(), spaceId: c.req.param("spaceId"), pageId: c.req.param("pageId"),
+    principal: await principal(c), email: decodeURIComponent(c.req.param("email")) })));
+
+  // A page at its reader address for someone signed in: public, theirs as a member, or shared with their address.
+  // Anything else is not found, whatever the reason.
+  app.get(`${base}/:pageId/reader`, async (c) => run(c, async () => {
+    const authUser = requireHumanAuth(await requireAuth(c.req.raw, c.env));
+    const spaceId = c.req.param("spaceId");
+    const pageId = c.req.param("pageId");
+    const read = await repository(c.env).sharedRead({ requestId: crypto.randomUUID(), spaceId, pageId,
+      userId: authUser.id, email: authUser.email });
+    const present = (await sessionPresent(c.env, spaceId, pageId))
+      .map(({ name, color, kind, activity }) => ({ name, color, kind, activity }));
+    return { ...read, present };
+  }));
+
+  // A file the page shows, for whoever reads it at its reader address: only what its saved text shows.
+  app.get(`${base}/:pageId/reader/media/:file`, async (c) => {
+    try {
+      const authUser = requireHumanAuth(await requireAuth(c.req.raw, c.env));
+      const spaceId = c.req.param("spaceId")!;
+      const pageId = c.req.param("pageId")!;
+      const { page } = await repository(c.env).sharedRead({ requestId: crypto.randomUUID(), spaceId, pageId,
+        userId: authUser.id, email: authUser.email, record: false });
+      return await pageMediaResponse(c, { spaceId, pageId, body: page.body, unsaved: false,
+        cacheControl: "private, max-age=300" });
+    } catch (error) {
+      return failure(c, error);
+    }
+  });
 
   // What a reader of each section should know besides its text
   // (pages-live-document.md §3): when and where it last changed, and who is
