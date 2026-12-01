@@ -256,6 +256,8 @@ export class AgentInstanceRuntimeTransport {
   private readonly traceRequestBudget = new AgentHostTraceRequestBudget();
   private readonly terminalTraceInstances = new Set<string>();
   private readonly terminalTraceInstanceOrder: string[] = [];
+  /** Sockets whose persisted hibernation attachment changed on the last frame. */
+  private readonly dirtyAttachments = new WeakSet<WebSocket>();
 
   constructor(
     backend: AgentInstanceSocketBackend,
@@ -342,6 +344,7 @@ export class AgentInstanceRuntimeTransport {
   }
 
   session(ws: WebSocket): Readonly<AgentInstanceRuntimeSession> | undefined { return this.sockets.get(ws); }
+  consumeAttachmentDirty(ws: WebSocket): boolean { return this.dirtyAttachments.delete(ws); }
   hibernationAttachment(ws: WebSocket): AgentInstanceHibernationAttachment | undefined {
     const session = this.sockets.get(ws);
     return session ? serializeAgentInstanceHibernationAttachment(session) : undefined;
@@ -855,6 +858,7 @@ export class AgentInstanceRuntimeTransport {
           clientCapabilities: message.runtime.capabilities,
           ...(authentication.presentation ? { presentation: authentication.presentation } : {}),
         }, authentication.connected);
+        this.dirtyAttachments.add(ws);
         failureStage = "relay.bind_delivery";
         await this.bindLiveDelivery(ws, this.sockets.get(ws)!);
         failureStage = "relay.publish_presence";
@@ -903,6 +907,7 @@ export class AgentInstanceRuntimeTransport {
       assertSamePrincipal(session.principal, principal);
       this.sockets.authenticationRefreshed(ws, session,
         (ts) => ({ type: "auth_refreshed", requestId: message.requestId, ts }));
+      this.dirtyAttachments.add(ws);
     });
   }
 
@@ -936,6 +941,7 @@ export class AgentInstanceRuntimeTransport {
           session.run.instanceStatus = message.status;
         }
         session.lastSeenAt = new Date().toISOString();
+        this.dirtyAttachments.add(ws);
         await this.onPresenceChange?.({
           reason: "update",
           session,
@@ -944,6 +950,9 @@ export class AgentInstanceRuntimeTransport {
             ? { activity: session.presentation.activity }
             : {}),
         });
+      }
+      if (message.type === "join_channel" || message.type === "leave_channel") {
+        this.dirtyAttachments.add(ws);
       }
       if (message.type === "client_network_sample") {
         await this.onClientNetworkSample?.({ session, message });
