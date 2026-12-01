@@ -49,6 +49,15 @@ const REGISTER_RESPONSE_TIMEOUT_SECS: u64 = 20;
 const WS_SEND_TIMEOUT_MS: u64 = 10_000;
 const REQUEST_TIMEOUT_MS: u64 = 30_000;
 const WRITE_CHANNEL_CAPACITY: usize = 256;
+/// A live output frame is written only while the writer has this much room,
+/// so what people watch can never crowd out a channel message, an ack or a
+/// control frame; a frame that finds less is dropped.
+const LIVE_OUTPUT_WRITER_HEADROOM: usize = WRITE_CHANNEL_CAPACITY / 2;
+/// The longest one `live_output_wanted` lasts, whatever it asks for: a watch
+/// that is not renewed ends, so a wrong duration cannot keep frames flowing.
+const LIVE_OUTPUT_WANT_MAX_MS: u64 = 5 * 60_000;
+/// More Channels than one Instance writes in; past it a new want is not kept.
+const LIVE_OUTPUT_WANT_MAX_CHANNELS: usize = 16;
 
 // Reconnection constants
 const RECONNECT_BASE: std::time::Duration = std::time::Duration::from_secs(1);
@@ -420,6 +429,60 @@ impl TurnTimingReporter {
     }
 }
 
+/// Who watches what this Instance writes, as its socket session knows it, and
+/// the numbering of the frames written for them. Both belong to one socket
+/// session: the Hub announces a current watch again when the Instance
+/// reconnects, so a new session starts with neither.
+#[derive(Default)]
+struct LiveOutputLink {
+    /// The socket session the rest was learned on.
+    generation: u64,
+    /// Per Channel, when the last announced watch ends on this host's clock.
+    wanted_until: HashMap<String, std::time::Instant>,
+    /// The number of the last frame written.
+    seq: u64,
+}
+
+impl LiveOutputLink {
+    fn on_generation(&mut self, generation: u64) -> &mut Self {
+        if self.generation != generation {
+            *self = Self {
+                generation,
+                ..Self::default()
+            };
+        }
+        self
+    }
+
+    fn wanted(&self, channel_id: &str, now: std::time::Instant) -> bool {
+        self.wanted_until
+            .get(channel_id)
+            .is_some_and(|until| now < *until)
+    }
+}
+
+/// The Hub said someone watches `channel_id` for `for_ms` from now.
+fn note_live_output_wanted(
+    link: &Mutex<LiveOutputLink>,
+    generation: u64,
+    channel_id: String,
+    for_ms: u64,
+) {
+    let Ok(mut link) = link.lock() else {
+        return;
+    };
+    let now = std::time::Instant::now();
+    let link = link.on_generation(generation);
+    link.wanted_until.retain(|_, until| now < *until);
+    if link.wanted_until.len() >= LIVE_OUTPUT_WANT_MAX_CHANNELS
+        && !link.wanted_until.contains_key(&channel_id)
+    {
+        return;
+    }
+    let lasts = std::time::Duration::from_millis(for_ms.min(LIVE_OUTPUT_WANT_MAX_MS));
+    link.wanted_until.insert(channel_id, now + lasts);
+}
+
 struct PendingInlineJoin {
     channel_id: String,
     request_id: String,
@@ -508,6 +571,7 @@ pub struct AgentInstanceConnectionClient {
     last_channel_acks: Arc<Mutex<HashMap<String, AgentInstanceClientMessage>>>,
     /// The channel messages this process handed to its runtime, across reconnects.
     channel_deliveries: Arc<Mutex<ChannelDeliveryDeduper>>,
+    live_output: Arc<Mutex<LiveOutputLink>>,
 }
 
 impl AgentInstanceConnectionClient {
@@ -568,6 +632,7 @@ impl AgentInstanceConnectionClient {
             unanswered_reports: Arc::default(),
             last_channel_acks: Arc::new(Mutex::new(HashMap::new())),
             channel_deliveries: Arc::default(),
+            live_output: Arc::default(),
         }
     }
 
@@ -693,9 +758,7 @@ impl AgentInstanceConnectionClient {
     ///
     /// On connection loss, the reader or ping task fires `disconnect_notify`
     /// which the reconnect supervisor awaits.
-    async fn connect_and_register_inner(
-        &self,
-    ) -> Result<(SerializedAgent, Vec<SerializedAgent>)> {
+    async fn connect_and_register_inner(&self) -> Result<(SerializedAgent, Vec<SerializedAgent>)> {
         // Bump generation — any lingering tasks from a previous session will
         // see the mismatch and exit.
         let generation_id = self
@@ -864,6 +927,7 @@ impl AgentInstanceConnectionClient {
                     registered_author: self.registered_author.clone(),
                     spawn_initial_message_id: spawn_initial_message_id(),
                     channel_deliveries: self.channel_deliveries.clone(),
+                    live_output: self.live_output.clone(),
                 },
             ),
         );
@@ -961,6 +1025,7 @@ impl AgentInstanceConnectionClient {
         let pending_acks = self.pending_acks.clone();
         let last_channel_acks = self.last_channel_acks.clone();
         let channel_deliveries = self.channel_deliveries.clone();
+        let live_output = self.live_output.clone();
         let unanswered_reports = self.unanswered_reports.clone();
         let latest_presence = self.latest_presence.clone();
         let instance_resume_key = self.instance_resume_key.clone();
@@ -1326,6 +1391,7 @@ impl AgentInstanceConnectionClient {
                                 registered_author: registered_author.clone(),
                                 spawn_initial_message_id: spawn_initial_message_id(),
                                 channel_deliveries: channel_deliveries.clone(),
+                                live_output: live_output.clone(),
                             },
                         ),
                     );
@@ -1782,6 +1848,52 @@ impl AgentInstanceConnectionClient {
             hub_base_url: derive_http_base_url(&self.relay_url),
             token: self.token.clone(),
         }
+    }
+
+    /// Whether someone is watching `channel_id` now, as the Hub last said on
+    /// this socket session. Nothing is reported for a Channel without it.
+    pub fn live_output_wanted(&self, channel_id: &str) -> bool {
+        let generation = self.generation.load(std::sync::atomic::Ordering::Acquire);
+        self.live_output.lock().is_ok_and(|mut link| {
+            link.on_generation(generation)
+                .wanted(channel_id, std::time::Instant::now())
+        })
+    }
+
+    /// Write one live output frame, numbered after the last one written on
+    /// this socket session. Whether it was written: with no current watch of
+    /// its Channel, no socket, or a writer without room to spare, the frame is
+    /// dropped and takes no number. It never waits, and what it could not
+    /// write is not kept, so it delays nothing else on the socket.
+    pub fn send_live_output(&self, frame: crate::protocol::LiveOutputFrame) -> bool {
+        let generation = self.generation.load(std::sync::atomic::Ordering::Acquire);
+        let Ok(mut link) = self.live_output.lock() else {
+            return false;
+        };
+        let link = link.on_generation(generation);
+        if !link.wanted(&frame.channel_id, std::time::Instant::now()) {
+            return false;
+        }
+        let Some(writer) = self.write_tx_clone() else {
+            return false;
+        };
+        if writer.capacity() < LIVE_OUTPUT_WRITER_HEADROOM {
+            return false;
+        }
+        let seq = link.seq + 1;
+        let written = serde_json::to_string(&AgentInstanceClientMessage::LiveOutput { seq, frame })
+            .is_ok_and(|json| writer.try_send(json).is_ok());
+        if written {
+            link.seq = seq;
+        }
+        written
+    }
+
+    /// The Hub's HTTP origin and this Run's current credential, for a Channel
+    /// message the runtime sends for its Agent.
+    pub fn hub_http_credential(&self) -> Option<(String, String)> {
+        let token = self.token.read().ok()?.clone();
+        Some((derive_http_base_url(&self.relay_url), token))
     }
 
     /// Whether the connected Hub accepts this client frame type. A Hub closes

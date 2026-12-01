@@ -164,7 +164,7 @@ static WRITERS: LazyLock<Mutex<HashMap<(String, String), mpsc::UnboundedSender<P
 /// The Space each conversation writes pages in.
 static SPACES: LazyLock<Mutex<HashMap<String, String>>> = LazyLock::new(Default::default);
 
-fn locked<T>(mutex: &'static Mutex<T>) -> std::sync::MutexGuard<'static, T> {
+pub(crate) fn locked<T>(mutex: &'static Mutex<T>) -> std::sync::MutexGuard<'static, T> {
     mutex
         .lock()
         .unwrap_or_else(|poisoned| poisoned.into_inner())
@@ -284,7 +284,7 @@ async fn space_of(
 }
 
 /// The conversation's next turn tells the Agent what became of its words.
-fn tell(
+pub(crate) fn tell(
     events: &mpsc::UnboundedSender<AgentInstanceConnectionEvent>,
     channel_id: &str,
     prompt: String,

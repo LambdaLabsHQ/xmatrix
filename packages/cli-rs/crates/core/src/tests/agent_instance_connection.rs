@@ -29,14 +29,14 @@ use crate::agent_instance_delivery::tests::{replay_frame, test_channel_message};
 
 use super::{
     AgentInstanceConnectionClient, AgentInstanceConnectionEvent, ChannelDeliveryDeduper,
-    TRACE_REAP_INTERVAL_MS, advance_channel_waterline, authority_compatible_channel_message,
-    flush_pending_acks, install_connected_writer, instance_resume_key_with_headless,
-    is_remote_shutdown_close_reason, metadata_with_previous_instance_id_value, now_ms,
-    queue_pending_ack, reconnect_channel_catchup_message, remember_channel_waterline,
-    remember_last_channel_ack, replay_last_channel_acks, replay_unanswered_reports,
-    send_trace_history_response, server_message_request_id, settle_unanswered_report,
-    should_log_client_network_sample_failure, signal_disconnect, spawn_trace_reaper,
-    terminal_reconnect_rejection,
+    LIVE_OUTPUT_WRITER_HEADROOM, TRACE_REAP_INTERVAL_MS, WRITE_CHANNEL_CAPACITY,
+    advance_channel_waterline, authority_compatible_channel_message, flush_pending_acks,
+    install_connected_writer, instance_resume_key_with_headless, is_remote_shutdown_close_reason,
+    metadata_with_previous_instance_id_value, note_live_output_wanted, now_ms, queue_pending_ack,
+    reconnect_channel_catchup_message, remember_channel_waterline, remember_last_channel_ack,
+    replay_last_channel_acks, replay_unanswered_reports, send_trace_history_response,
+    server_message_request_id, settle_unanswered_report, should_log_client_network_sample_failure,
+    signal_disconnect, spawn_trace_reaper, terminal_reconnect_rejection,
 };
 use std::time::Duration;
 
@@ -1556,6 +1556,101 @@ fn local_trace_stays_off_the_writer_and_process_lifecycle_keeps_the_trace_sessio
         crate::agent_trace_store::AgentHostTraceAvailability::Available
     );
     assert_eq!(history.events.len(), 1);
+}
+
+fn live_frame(channel_id: &str) -> crate::protocol::LiveOutputFrame {
+    crate::protocol::LiveOutputFrame {
+        channel_id: channel_id.into(),
+        segment_id: "segment-1".into(),
+        state: crate::protocol::LiveOutputState::Writing,
+        append: Some("words".into()),
+        tool_name: None,
+        reply_message_id: None,
+        reply_to_message_id: None,
+        reply_abandoned: None,
+    }
+}
+
+fn written_seq(frames: &mut mpsc::Receiver<String>) -> Option<u64> {
+    let frame: serde_json::Value = serde_json::from_str(&frames.try_recv().ok()?).unwrap();
+    assert_eq!(frame["type"], "live_output");
+    frame["seq"].as_u64()
+}
+
+#[test]
+fn live_output_is_written_only_for_a_channel_someone_watches_now() {
+    let client = presence_test_client();
+    let (writer, mut frames) = mpsc::channel(WRITE_CHANNEL_CAPACITY);
+    *client.write_tx.lock().unwrap() = Some(writer);
+
+    // No watch was ever announced.
+    assert!(!client.live_output_wanted("channel:1"));
+    assert!(!client.send_live_output(live_frame("channel:1")));
+
+    note_live_output_wanted(&client.live_output, 0, "channel:1".into(), 60_000);
+    assert!(client.live_output_wanted("channel:1"));
+    assert!(
+        !client.send_live_output(live_frame("channel:2")),
+        "a watch of one Channel reports nothing of another"
+    );
+    assert!(client.send_live_output(live_frame("channel:1")));
+    assert!(client.send_live_output(live_frame("channel:1")));
+    assert_eq!(written_seq(&mut frames), Some(1));
+    assert_eq!(written_seq(&mut frames), Some(2));
+
+    // A watch that ended: nothing more is written until it is renewed.
+    note_live_output_wanted(&client.live_output, 0, "channel:1".into(), 0);
+    assert!(!client.live_output_wanted("channel:1"));
+    assert!(!client.send_live_output(live_frame("channel:1")));
+    assert!(frames.try_recv().is_err());
+}
+
+#[test]
+fn a_live_frame_is_dropped_unnumbered_rather_than_crowd_the_writer() {
+    let client = presence_test_client();
+    let (writer, mut frames) = mpsc::channel(WRITE_CHANNEL_CAPACITY);
+    *client.write_tx.lock().unwrap() = Some(writer.clone());
+    note_live_output_wanted(&client.live_output, 0, "channel:1".into(), 60_000);
+    assert!(client.send_live_output(live_frame("channel:1")));
+    assert_eq!(written_seq(&mut frames), Some(1));
+
+    // Other frames wait in the writer: live output leaves them their room.
+    for _ in 0..=WRITE_CHANNEL_CAPACITY - LIVE_OUTPUT_WRITER_HEADROOM {
+        writer.try_send("queued".into()).unwrap();
+    }
+    assert!(!client.send_live_output(live_frame("channel:1")));
+    client
+        .send(AgentInstanceClientMessage::Ping { request_id: None })
+        .expect("a control frame is still written");
+    while frames.try_recv().is_ok() {}
+
+    // The dropped frame took no number.
+    assert!(client.send_live_output(live_frame("channel:1")));
+    assert_eq!(written_seq(&mut frames), Some(2));
+}
+
+#[test]
+fn a_new_socket_session_starts_without_watches_and_numbers_from_one() {
+    let client = presence_test_client();
+    let (writer, mut frames) = mpsc::channel(WRITE_CHANNEL_CAPACITY);
+    *client.write_tx.lock().unwrap() = Some(writer);
+    note_live_output_wanted(&client.live_output, 0, "channel:1".into(), 60_000);
+    assert!(client.send_live_output(live_frame("channel:1")));
+    assert_eq!(written_seq(&mut frames), Some(1));
+
+    client
+        .generation
+        .store(1, std::sync::atomic::Ordering::Release);
+    assert!(
+        !client.send_live_output(live_frame("channel:1")),
+        "the previous session's watch does not carry over"
+    );
+    // A want that was still in flight from the old session is not this one's.
+    note_live_output_wanted(&client.live_output, 0, "channel:1".into(), 60_000);
+    assert!(!client.live_output_wanted("channel:1"));
+    note_live_output_wanted(&client.live_output, 1, "channel:1".into(), 60_000);
+    assert!(client.send_live_output(live_frame("channel:1")));
+    assert_eq!(written_seq(&mut frames), Some(1));
 }
 
 #[test]

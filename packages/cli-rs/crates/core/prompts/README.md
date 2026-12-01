@@ -17,6 +17,7 @@ a CLI release once the daemon supports this field.
 | `working-mode-autonomous.md` | Default: finish through release |
 | `working-mode-cautious.md` | Cautious mode, selected by a Space owner/admin |
 | `session-recovery*.md` | Named text: the first input of a resumed session, with its three continuations |
+| `reply-marker.md`, `reply-marker-turn.md` | Named texts: the `⟦say⟧ … ⟦/say⟧` reply marker, appended to the Channel contract and to the per-turn reminder |
 
 Named texts travel in the bundle's `texts` map, keyed by file name without
 `.md`, and the runtime reads them with `official_text(<name>)`. The Hub sends
@@ -26,6 +27,15 @@ name the Hub does not send falls back to the compiled copy, so moving another
 runtime string here is one new file, one entry in
 `packages/hub/src/agent-bootstrap.ts` and one in `COMPILED_TEXTS`, with no
 schema change.
+
+The reply marker is a named text and not part of `channel-contract.md`
+because that file reaches every Run, whatever its CLI release and backend. A
+reply marked in an Agent's text is sent only by a runtime that reads the text
+(`runtime_say_marker`); one that does not would drop it silently. So the
+wrapper appends `reply-marker` and `reply-marker-turn` itself, and only for a
+backend whose text it reads (every backend but the PTY one). `channel-contract.md`
+and `channel-turn.md` therefore keep `xmatrix send` as the way to reply, which
+stays true everywhere.
 
 The daemon validates the version, required nonempty text, NUL exclusion and
 32 KiB serialized envelope limit before starting the child. The wrapper renders

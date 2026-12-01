@@ -25,6 +25,7 @@ use crate::runtime_claude_messages::claude_assistant_delta_for_message;
 use crate::runtime_claude_messages::claude_assistant_text;
 use crate::runtime_claude_messages::claude_frame_is_subagent;
 use crate::runtime_claude_messages::claude_init_details;
+use crate::runtime_claude_messages::claude_is_tool_use_block;
 use crate::runtime_claude_messages::claude_message_id;
 use crate::runtime_claude_messages::claude_partial_assistant_delta;
 use crate::runtime_claude_messages::claude_replay_text;
@@ -1532,6 +1533,31 @@ fn observe_claude_activity(
     }
 }
 
+/// What the content block a partial message begins says the model started:
+/// thinking, or a tool, of which only the name is reported live.
+fn observe_claude_block_start(
+    relay: &Arc<agent_instance_connection::AgentInstanceConnectionClient>,
+    channel_id: &str,
+    value: &Value,
+) {
+    let Some(block) = value
+        .get("event")
+        .filter(|event| event.get("type").and_then(Value::as_str) == Some("content_block_start"))
+        .and_then(|event| event.get("content_block"))
+    else {
+        return;
+    };
+    match block.get("type").and_then(Value::as_str) {
+        Some("thinking" | "redacted_thinking") => {
+            crate::runtime_live_output::thinking(relay, channel_id)
+        }
+        _ if claude_is_tool_use_block(block) => {
+            crate::runtime_live_output::tool(relay, channel_id, claude_tool_name(block).as_deref())
+        }
+        _ => {}
+    }
+}
+
 pub(crate) async fn publish_claude_stream_trace(
     relay: &Arc<agent_instance_connection::AgentInstanceConnectionClient>,
     channel_id: &str,
@@ -1558,6 +1584,10 @@ pub(crate) async fn publish_claude_stream_trace(
     let partial = value.get("type").and_then(Value::as_str) == Some("stream_event");
     if partial {
         let delta = claude_partial_assistant_delta(state, value);
+        // Whoever watches the Channel sees the turn as it comes, ahead of the
+        // trace's gathered pieces.
+        crate::runtime_live_output::text(relay, agent, channel_id, &delta);
+        observe_claude_block_start(relay, channel_id, value);
         state.partial_buffer.push_str(&delta);
     }
     // A reply writing into a page goes out as it comes, for the page to show it so: a `⟦write⟧`
@@ -1593,6 +1623,7 @@ pub(crate) async fn publish_claude_stream_trace(
             let message_id = claude_message_id(value);
             let text = claude_assistant_text(value);
             let delta = claude_assistant_delta_for_message(state, message_id.as_deref(), &text);
+            crate::runtime_live_output::text(relay, agent, channel_id, &delta);
             if !delta.is_empty() {
                 send_llm_trace_with_source(
                     relay,

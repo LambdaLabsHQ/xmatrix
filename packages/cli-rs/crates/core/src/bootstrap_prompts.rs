@@ -44,6 +44,11 @@ const COMPILED_TEXTS: &[(&str, &str)] = &[
         "session-recovery-quiet",
         include_str!("../prompts/session-recovery-quiet.md"),
     ),
+    ("reply-marker", include_str!("../prompts/reply-marker.md")),
+    (
+        "reply-marker-turn",
+        include_str!("../prompts/reply-marker-turn.md"),
+    ),
 ];
 
 /// The official text `name`, as the Hub delivered it for this Run, else its

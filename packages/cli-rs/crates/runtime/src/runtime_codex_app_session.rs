@@ -680,6 +680,8 @@ impl AgentRuntimeStateTracker {
     }
 
     fn persist(&self) {
+        // A reply the Agent marks as final ends the execution its prompt named.
+        runtime_marked_reply::set_final_reference(self.final_reference());
         if let Some(path) = &self.marker_path {
             // Keep state ordering through the write: an older captured snapshot
             // must not overwrite a newer turn while callbacks run concurrently.
@@ -765,22 +767,26 @@ impl AgentRuntimeStateTracker {
         Some(turn)
     }
 
-    /// Capture the current task identity in its prompt; never infer it at send time.
-    fn final_reply_instruction(&self, channel_id: Option<&str>) -> Option<String> {
+    /// The Channel the running execution answers and its id: what a final
+    /// reply there ends. `None` unless every source is of one Channel.
+    fn final_reference(&self) -> Option<(String, String)> {
         let inner = self.inner.lock().ok()?;
         let execution = inner.execution.as_ref()?;
-        let channel_id = channel_id?;
-        if execution.sources.is_empty()
-            || execution
-                .sources
-                .iter()
-                .any(|source| source.channel_id != channel_id)
-        {
-            return None;
-        }
+        let channel_id = &execution.sources.first()?.channel_id;
+        execution
+            .sources
+            .iter()
+            .all(|source| source.channel_id == *channel_id)
+            .then(|| (channel_id.clone(), execution.execution_id.clone()))
+    }
+
+    /// Capture the current task identity in its prompt; never infer it at send time.
+    fn final_reply_instruction(&self, channel_id: Option<&str>) -> Option<String> {
+        let (_, execution_id) = self
+            .final_reference()
+            .filter(|(channel, _)| Some(channel.as_str()) == channel_id)?;
         Some(format!(
-            "xMatrix execution reference: {}. When sending this input's final channel reply with xmatrix send, include --final-for {}. Omit that option for progress updates. Reuse the original message ID or --recover for an uncertain send; do not execute the task again to resend its reply.",
-            execution.execution_id, execution.execution_id
+            "xMatrix execution reference: {execution_id}. When sending this input's final channel reply with xmatrix send, include --final-for {execution_id}; a reply marked ⟦say final⟧ carries it itself. Omit both for progress updates. Reuse the original message ID or --recover for an uncertain send; do not execute the task again to resend its reply."
         ))
     }
 
