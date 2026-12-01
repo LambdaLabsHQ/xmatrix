@@ -374,11 +374,11 @@ mod tests {
         assert!(prompt.contains("xMatrix channel contract:"));
         assert!(prompt.contains("xmatrix send <channel-id>"));
         assert!(prompt.contains("Working mode: autonomous"));
-        assert!(prompt.contains("xmatrix goal --help"));
+        assert!(prompt.contains("⟦say goal set⟧"));
         assert!(
             !bootstrap_prompt("node", "demo", "", false)
                 .unwrap()
-                .contains("xmatrix goal --help")
+                .contains("⟦say goal set⟧")
         );
         // Launch token budget: keep the full command reference out of context.
         assert!(
@@ -452,13 +452,20 @@ mod tests {
         for kept in [
             "⟦say⟧",
             "⟦/say⟧",
-            "⟦say reply:<messageId>⟧",
+            "reply:<messageId>",
             "⟦say final⟧",
-            "⟦say launch⟧",
-            "⟦say wait⟧",
-            "⟦say channel:<channelId>⟧",
-            "⟦say attach:<path>⟧",
-            "⟦say edit:<messageId>⟧",
+            "launch",
+            "wait",
+            "channel:<channelId>",
+            "attach:<path>",
+            "⟦say edit:<messageId>",
+            "⟦say delete:<messageId>",
+            "⟦say react:<messageId>",
+            "⟦say request reply:<ref>⟧",
+            "⟦say card secret-add:<alias>",
+            "⟦say channel subscribe url:<URL>",
+            "⟦say page link:<pageId>",
+            "⟦say goal set⟧",
             "⟦say ask @person⟧",
             "⟦say confirm @person⟧",
             "⟦say choose @person option:Approve option:Decline⟧",

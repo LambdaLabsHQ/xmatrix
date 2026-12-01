@@ -1002,10 +1002,6 @@ pub async fn run(mut cli: Cli) -> error::Result<()> {
             let token = resolve_auth_token(cli.token.as_deref(), &hub_url).await?;
             crate::runtime_connector::cmd_connector_list(&hub_url, &token).await
         }
-        Some(Commands::Send(args)) => {
-            let token = resolve_auth_token(cli.token.as_deref(), &hub_url).await?;
-            xmatrix_cli_channel::cmd_send_args(&hub_url, &token, args).await
-        }
         // A wait outlasts an Agent Run's short-lived token, so it asks for a
         // fresh one whenever the Hub refuses the one in hand.
         Some(Commands::Channel {
