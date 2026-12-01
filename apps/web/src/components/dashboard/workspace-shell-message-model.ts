@@ -266,6 +266,8 @@ export type TimelineItem = {
   linkOrigin?: MessageLinkOrigin;
   senderGoal?: AgentGoalStatus;
   senderGitBranch?: string;
+  /** Raw runtime model id when stamped, distinct from the model chip's display label. */
+  senderModelId?: string;
   senderStatusChips?: MessageStatusChip[];
   provenance?: "system_fact" | "management_judgment" | "approved_action_result";
   reservedSystemAgent?: boolean;

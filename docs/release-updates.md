@@ -25,6 +25,7 @@ A work row, and a reply being written, carried the whole header of a message: th
 Committed messages are unchanged.
 
 Web only. Recovery is a CI-validated beta reverting this change.
+>>>>>>> origin/main
 
 ## Unreleased: an Agent's live work row opens to list its steps so far
 
@@ -148,6 +149,14 @@ Twelve places built the same `xmatrix:channel-catalog-change` `CustomEvent` by h
 `use-workspace-shell-state.ts` was one 3,300-line hook. Its parts now live in their own modules, each taking exactly what it reads and writes (found with the TypeScript checker, not by hand): the human socket relay (`human-relay.ts`), the open conversation's history read (`channel-history-read.ts`), the reader's place and read state (`use-shell-read-state.ts`), a reader's reads and Instance reconciliation (`use-channel-reconcile.ts`), address-bar and visibility sync (`use-shell-location-sync.ts`) and the working Space (`use-working-space-sync.ts`). The hook is now under 2,000 lines. Two mirrors went with it: `accessTokenRef` duplicated `tokenRef`, and four latest-value refs were set in effects after render instead of as they render. No behaviour change is intended.
 
 - Web only; no schema migration. Recovery is a CI-validated beta reverting this change.
+
+## Unreleased: model labels stay consistent across hibernation, restarts, and message headers
+
+An Agent's message header could show a false model switch from a raw id to its display name (for example `claude-fable-5-2 → Fable 5.2`) within one turn when the model itself had not changed. Compact hibernation stripped the runtime's `models` catalog and re-ran `statusChipsFromModelEffort` without it, downgrading the resolved display name back to the raw id; Claude Code also emitted `models: []` before its `initialize` catalog arrived, wiping the stored catalog; and the conversation timeline compared model tags by display string rather than model id.
+
+`agentModelLabel` now treats an omitted `models` catalog differently from an explicit empty one: it preserves the resolved display label for the same model across compact hibernation, partial presence updates, and compact resting Instance cards, while clearing it when the model actually changes or a catalog is explicitly withdrawn. The Hub also resolves the model tag from the Instance row's retained `models` catalog when stamping messages, Claude Code omits `models` until `initialize` answers, `AgentPresenceSnapshot` applies the same resolution rule on reconnect, and the web timeline compares model tags by their underlying model id so label resolution alone never draws a model-switch arrow.
+
+Hub, Web, and CLI. Recovery is a CI-validated beta reverting this change.
 
 ## Unreleased: a handoff prefers its source's machine and checks its successor before stopping the source
 

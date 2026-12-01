@@ -97,9 +97,13 @@ export function mergeAgentInstancePresentation(
   // Claude Code names the messages it writes itself (a used-up limit, an API
   // error) `<synthetic>`. No model produced them: a runtime that reports that
   // name has not changed what the Instance runs.
+  const previousModel = next.model;
+  const previousModelLabel = modelChipLabel(next.statusChips);
+  let modelChanged = false;
   if (hasOwn(update, "model") && update.model !== SYNTHETIC_MODEL_NAME) {
     const model = cleanModelId(update.model);
-    if (model !== next.model && !hasOwn(update, "parameters") && next.parameters !== undefined) {
+    modelChanged = model !== previousModel;
+    if (modelChanged && !hasOwn(update, "parameters") && next.parameters !== undefined) {
       set("parameters", []);
       set("parametersObservedAt", new Date().toISOString());
     }
@@ -119,17 +123,24 @@ export function mergeAgentInstancePresentation(
   }
   if (hasOwn(update, "commands")) set("commands", cleanCommands(update.commands));
   if (hasOwn(update, "statusChips")) {
+    const incomingChips = cleanStatusChips(update.statusChips);
+    const incomingModelLabel = modelChipLabel(incomingChips);
+    // Without a catalog, keep a previously resolved display name for the same
+    // model if the incoming frame omitted it or carried only the raw id.
+    const fallbackModelLabel = !modelChanged && previousModelLabel &&
+      (!incomingModelLabel || incomingModelLabel === next.model)
+      ? previousModelLabel : incomingModelLabel;
     set(
       "statusChips",
-      statusChipsFromModelEffort(
-        next.model,
-        next.effort,
-        cleanStatusChips(update.statusChips),
-        next.models,
-      ),
+      statusChipsFromModelEffort(next.model, next.effort, incomingChips, next.models, { fallbackModelLabel }),
     );
   } else if (hasOwn(update, "model") || hasOwn(update, "models") || hasOwn(update, "effort")) {
-    set("statusChips", statusChipsFromModelEffort(next.model, next.effort, next.statusChips, next.models));
+    set(
+      "statusChips",
+      statusChipsFromModelEffort(next.model, next.effort, next.statusChips, next.models, {
+        keepExistingModelLabel: !modelChanged,
+      }),
+    );
   }
   if (["parameters", "statusChips", "model", "models", "effort"].some(key => hasOwn(update, key))) {
     set("statusChips", withParameterChips(next.parameters, next.statusChips, current?.statusChips));
@@ -241,6 +252,13 @@ export function compactAgentInstancePresentationForHibernation(
   presentation: Readonly<AgentInstancePresentation> | undefined,
 ): AgentInstancePresentation | undefined {
   if (!presentation) return undefined;
+  const compactChips = statusChipsFromModelEffort(
+    cleanModelId(presentation.model),
+    cleanText(presentation.effort, 64),
+    cleanStatusChips(presentation.statusChips),
+    cleanModelCatalog(presentation.models),
+    { maxChips: 8 },
+  );
   return sanitizeAgentInstancePresentation({
     // Runtime catalogs (models, parameters, commands, capabilities) live on
     // the Instance row, which keeps them when a report omits them, so a long
@@ -258,7 +276,7 @@ export function compactAgentInstancePresentationForHibernation(
     goal: presentation.goal,
     model: presentation.model,
     effort: presentation.effort,
-    statusChips: presentation.statusChips?.slice(0, 8),
+    statusChips: compactChips,
     usage: presentation.usage
       ? {
           ...presentation.usage,
@@ -308,12 +326,25 @@ function withParameterChips(
 /** The name a person reads for a model: the runtime catalog's display name
  * when it lists one. A model id can be an opaque selector — DeepSeek Harness
  * selects `["deepseek-official","deepseek-flash"]` and names it
- * `DeepSeek-V4.1-Flash` — so the id is shown only when the catalog has no name. */
-export function agentModelLabel(model: string, models?: readonly AgentModelInfo[]): string {
+ * `DeepSeek-V4.1-Flash` — so the id is shown only when the catalog has no name.
+ * When the catalog itself is omitted (compact hibernation, partial presence,
+ * or a message snapshot), keep the label already derived for this model. */
+export function agentModelLabel(
+  model: string,
+  models?: readonly AgentModelInfo[],
+  existingLabel?: string,
+): string {
   // Only the exact selector: a resolved model or alias can stand for several
   // entries (Claude's `default` resolves to the model `opus` also names).
-  const entry = models?.find((item) => item.id === model);
-  return entry?.displayName?.trim() || model;
+  if (models !== undefined) {
+    const entry = models.find((item) => item.id === model);
+    return entry?.displayName?.trim() || model;
+  }
+  return existingLabel?.trim() || model;
+}
+
+function modelChipLabel(chips: readonly AgentStatusChip[] | undefined): string | undefined {
+  return chips?.find((chip) => chip.id.toLowerCase() === "model")?.value;
 }
 
 function statusChipsFromModelEffort(
@@ -321,16 +352,19 @@ function statusChipsFromModelEffort(
   effort?: string,
   existing?: AgentStatusChip[],
   models?: readonly AgentModelInfo[],
+  options?: { keepExistingModelLabel?: boolean; fallbackModelLabel?: string; maxChips?: number },
 ): AgentStatusChip[] | undefined {
   const existingModel = existing?.find((chip) => chip.id.toLowerCase() === "model");
   const existingEffort = existing?.find((chip) => chip.id.toLowerCase() === "effort");
+  const keepLabel = options?.keepExistingModelLabel ?? true;
+  const retainedLabel = keepLabel ? (options?.fallbackModelLabel ?? existingModel?.value) : undefined;
   const builtIns: AgentStatusChip[] = [];
   if (model) {
     builtIns.push({
       ...existingModel,
       id: "model",
       label: existingModel?.label || "Model",
-      value: agentModelLabel(model, models).slice(0, 128),
+      value: agentModelLabel(model, models, retainedLabel).slice(0, 128),
     });
   }
   if (effort) {
@@ -341,7 +375,7 @@ function statusChipsFromModelEffort(
       value: effort,
     });
   }
-  const dynamicLimit = Math.max(0, 16 - builtIns.length);
+  const dynamicLimit = Math.max(0, (options?.maxChips ?? 16) - builtIns.length);
   const dynamic = (existing || [])
     .filter((chip) => !["model", "effort"].includes(chip.id.toLowerCase()))
     .slice(0, dynamicLimit);
