@@ -215,8 +215,71 @@ pub(crate) struct ClaudeStreamChild {
     process_tree: process_tree::ProcessTreeGuard,
     child: tokio::process::Child,
     stdin: ChildStdin,
-    stdout: tokio::process::ChildStdout,
+    stdout: ClaudeStdout,
     stderr: tokio::process::ChildStderr,
+    /// The `initialize` response a standby slot already read from it.
+    initialized: Option<serde_json::Value>,
+}
+
+/// A Claude process's stdout, as its reader takes it: what a standby slot
+/// read ahead while initializing it comes first.
+pub(crate) type ClaudeStdout = Box<dyn tokio::io::AsyncRead + Send + Unpin>;
+
+/// How long a standby slot waits for its Claude to answer `initialize`.
+const STANDBY_INITIALIZE_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(60);
+
+impl ClaudeStreamChild {
+    /// Ask a prestarted Claude for its parameter catalog (`initialize`) while
+    /// it waits for a Run, and keep the answer, so the Run that takes it need
+    /// not ask again. Everything it printed meanwhile stays ahead of its
+    /// stdout for the Run's reader. Unanswered, the Run asks as usual.
+    pub(crate) async fn initialize_ahead(&mut self) {
+        let id = format!("xmatrix-parameters-init-{}", uuid::Uuid::new_v4());
+        let mut line = match serde_json::to_vec(&crate::claude_parameters::initialize_request(&id))
+        {
+            Ok(line) => line,
+            Err(_) => return,
+        };
+        line.push(b'\n');
+        if self.stdin.write_all(&line).await.is_err() || self.stdin.flush().await.is_err() {
+            return;
+        }
+        let stdout = std::mem::replace(&mut self.stdout, Box::new(tokio::io::empty()));
+        let mut reader = BufReader::new(stdout);
+        let mut read_ahead = Vec::new();
+        let answered = tokio::time::timeout(STANDBY_INITIALIZE_TIMEOUT, async {
+            let mut next = String::new();
+            loop {
+                next.clear();
+                if reader.read_line(&mut next).await.ok()? == 0 {
+                    return None;
+                }
+                let frame = serde_json::from_str::<serde_json::Value>(next.trim()).ok();
+                let answers = frame.as_ref().is_some_and(|frame| {
+                    frame.get("type").and_then(serde_json::Value::as_str)
+                        == Some("control_response")
+                        && frame
+                            .pointer("/response/request_id")
+                            .and_then(serde_json::Value::as_str)
+                            == Some(id.as_str())
+                });
+                if answers {
+                    return frame;
+                }
+                read_ahead.extend_from_slice(next.as_bytes());
+            }
+        })
+        .await
+        .ok()
+        .flatten();
+        read_ahead.extend_from_slice(reader.buffer());
+        let rest = reader.into_inner();
+        self.stdout = Box::new(tokio::io::AsyncReadExt::chain(
+            std::io::Cursor::new(read_ahead),
+            rest,
+        ));
+        self.initialized = answered;
+    }
 }
 
 /// The command line `launch` starts Claude with.
@@ -296,8 +359,9 @@ pub(crate) fn spawn_claude_stream_child(
         process_tree,
         child,
         stdin,
-        stdout,
+        stdout: Box::new(stdout),
         stderr,
+        initialized: None,
     })
 }
 
@@ -317,6 +381,7 @@ pub(crate) fn start_claude_stream_process(
         stdin,
         stdout,
         stderr,
+        initialized,
         ..
     } = match prestarted {
         Some(prestarted) => prestarted,
@@ -389,6 +454,7 @@ pub(crate) fn start_claude_stream_process(
         stdin: Arc::new(AsyncMutex::new(stdin)),
         reader,
         watchdog,
+        initialized,
     })
 }
 
@@ -447,7 +513,7 @@ pub(crate) struct ClaudeStreamReadContext {
 /// streaming trace events to the active turn's channel, tracks side-effect
 /// progress, and signals turn completion on each `result` event.
 pub(crate) async fn claude_stream_reader(
-    stdout: tokio::process::ChildStdout,
+    stdout: ClaudeStdout,
     relay: Arc<agent_instance_connection::AgentInstanceConnectionClient>,
     agent: protocol::SerializedAgent,
     active: Arc<AsyncMutex<Option<ActiveStreamTurn>>>,

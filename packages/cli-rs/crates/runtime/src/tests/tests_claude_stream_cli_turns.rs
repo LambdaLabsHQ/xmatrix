@@ -652,7 +652,7 @@ sleep 1"#,
             ..Default::default()
         })));
         let reader = tokio::spawn(crate::runtime_claude_stream_io::claude_stream_reader(
-            child.stdout.take().unwrap(),
+            Box::new(child.stdout.take().unwrap()),
             fixture.relay.clone(),
             fixture.agent.clone(),
             active,
@@ -798,7 +798,7 @@ sleep 1"#,
     ]).stdout(std::process::Stdio::piped()).kill_on_drop(true).spawn().unwrap();
     let controls = Arc::new(ClaudeSessionControls::new(None, None));
     let reader = tokio::spawn(crate::runtime_claude_stream_io::claude_stream_reader(
-        child.stdout.take().unwrap(),
+        Box::new(child.stdout.take().unwrap()),
         fixture.relay.clone(),
         fixture.agent.clone(),
         Arc::new(tokio::sync::Mutex::new(Some(ActiveStreamTurn {
