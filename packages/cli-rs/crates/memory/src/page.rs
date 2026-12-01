@@ -305,6 +305,8 @@ struct EditResponse {
     schedule_problems: Vec<PageProgramProblem>,
     #[serde(default)]
     removed_sections: Vec<String>,
+    #[serde(default)]
+    merged_conflicts: u64,
 }
 
 /// A `norn run` block that does not run as written; the wire field keeps its
@@ -319,6 +321,13 @@ struct PageProgramProblem {
 /// dropped sections or left a program block that cannot run sees it at once.
 fn render_edit_effects(page: &str, base: u64, edited: &EditResponse) -> String {
     let mut out = String::new();
+    if edited.merged_conflicts > 0 {
+        out.push_str(&format!(
+            "⚠ Merged with {} concurrent conflict(s); both versions were kept on the page — \
+             read with `xmatrix page read {page}` and combine them.\n",
+            edited.merged_conflicts
+        ));
+    }
     for section in &edited.removed_sections {
         out.push_str(&format!(
             "⚠ Removed section \"{section}\" and everything under it. If that was not meant, \
@@ -1652,6 +1661,17 @@ mod page_tests {
             serde_json::from_value(json!({ "revision": 2, "kind": "edit", "headRevision": 2 }))
                 .unwrap();
         assert_eq!(render_edit_effects("p", 1, &edited), "");
+    }
+
+    #[test]
+    fn edit_reports_preserved_concurrent_conflicts() {
+        let edited: EditResponse = serde_json::from_value(json!({
+            "revision": 4, "kind": "edit", "headRevision": 4, "mergedConflicts": 2
+        }))
+        .unwrap();
+        let notice = render_edit_effects("roadmap", 2, &edited);
+        assert!(notice.contains("2 concurrent conflict(s)"), "{notice}");
+        assert!(notice.contains("xmatrix page read roadmap"), "{notice}");
     }
 
     fn page(id: &str, parent: Option<&str>, position: &str) -> PageSummary {
