@@ -4,8 +4,6 @@ import {
   parseWorkingPresenceRecord,
   workingPresenceActorKey,
   workingPresenceFromLiveFrame,
-  workingPresenceFromRuntimeWaiting,
-  type AgentRuntimeWaiting,
   type WorkingPresenceRecord,
 } from "@xmatrix/protocol";
 import type { HumanWorkingPresenceMessage } from "@xmatrix/protocol/connections/human";
@@ -18,13 +16,13 @@ import { isInstanceLiveFrame } from "./instance-live-state";
  */
 export const AUTO_FOLLOW_WORKING_CURSOR = false;
 
-export interface WorkingCursorState {
+interface WorkingCursorState {
   readonly records: ReadonlyMap<string, WorkingPresenceRecord>;
 }
 
 export const NO_WORKING_CURSORS: WorkingCursorState = { records: new Map() };
 
-export function isWorkingPresenceFrame(value: unknown): value is HumanWorkingPresenceMessage {
+function isWorkingPresenceFrame(value: unknown): value is HumanWorkingPresenceMessage {
   if (!value || typeof value !== "object") return false;
   const frame = value as Partial<HumanWorkingPresenceMessage>;
   if (frame.type !== "working_presence" || typeof frame.channelId !== "string" || frame.channelId.length === 0) {
@@ -85,7 +83,7 @@ export function pruneExpiredHumanWorkingPresence(
 }
 
 /** Drops Agent presence records whose Instance is no longer live in the focused Channel. */
-export function keepLiveWorkingCursorAgents(
+function keepLiveWorkingCursorAgents(
   state: WorkingCursorState,
   liveInstanceIds: ReadonlySet<string>,
 ): WorkingCursorState {
@@ -220,40 +218,6 @@ export function partitionWorkingCursorsByViewport(
   };
 }
 
-/**
- * Merges live working-presence records with fallback `AgentRuntimeWaiting` states
- * from channel presence so Agents waiting on CI / background tasks always appear
- * even before any `live_output` frame arrives.
- */
-export function mergeWorkingPresenceWithRuntimeWaiting(
-  liveRecords: readonly WorkingPresenceRecord[],
-  waitingAgents: readonly {
-    instanceId: string;
-    name?: string;
-    waiting: AgentRuntimeWaiting;
-    blockId?: string;
-  }[],
-): readonly WorkingPresenceRecord[] {
-  const byKey = new Map<string, WorkingPresenceRecord>();
-  for (const record of liveRecords) {
-    if (!isActiveWorkingPresenceVerb(record.verb)) continue;
-    byKey.set(workingPresenceActorKey(record.actor), record);
-  }
-  for (const item of waitingAgents) {
-    const key = workingPresenceActorKey({ kind: "agent", id: item.instanceId });
-    if (byKey.has(key)) continue;
-    byKey.set(
-      key,
-      workingPresenceFromRuntimeWaiting(
-        { kind: "agent", id: item.instanceId, ...(item.name ? { name: item.name } : {}) },
-        item.waiting,
-        { blockId: item.blockId },
-      ),
-    );
-  }
-  return [...byKey.values()];
-}
-
 /** Maps active Agent working cursors by target `blockId` for document-body thin accent side lines. */
 export function activeAgentCursorsByBlock(
   records: readonly WorkingPresenceRecord[],
@@ -268,7 +232,7 @@ export function activeAgentCursorsByBlock(
   return grouped;
 }
 
-export interface WorkingCursorStoreOptions {
+interface WorkingCursorStoreOptions {
   now?: () => number;
 }
 

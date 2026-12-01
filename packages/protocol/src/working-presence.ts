@@ -97,10 +97,6 @@ export function workingPresenceActorKey(actor: Pick<WorkingPresenceActor, "kind"
   return `${actor.kind}:${actor.id}`;
 }
 
-export function isKnownWorkingPresenceVerb(verb: string): verb is KnownWorkingPresenceVerb {
-  return (WORKING_PRESENCE_VERBS as readonly string[]).includes(verb);
-}
-
 /** True when the verb represents active presence (including unknown future verbs). */
 export function isActiveWorkingPresenceVerb(verb: string): boolean {
   return verb !== "idle";

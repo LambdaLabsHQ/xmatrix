@@ -2,8 +2,8 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import {
   HUMAN_WORKING_PRESENCE_TTL_MS,
+  WORKING_PRESENCE_VERBS,
   isActiveWorkingPresenceVerb,
-  isKnownWorkingPresenceVerb,
   parseWorkingPresenceInput,
   parseWorkingPresenceRecord,
   workingPresenceActorKey,
@@ -41,7 +41,7 @@ test("parseWorkingPresenceInput accepts valid payloads, unknown future verbs, an
   // Forward-compatibility: unknown future verbs must parse cleanly and count as active working.
   const futureVerb = parseWorkingPresenceInput({ verb: "speaking", blockId: "msg-99", since: 1_700_000_002_000 });
   assert.deepEqual(futureVerb, { verb: "speaking", blockId: "msg-99", since: 1_700_000_002_000 });
-  assert.equal(isKnownWorkingPresenceVerb("speaking"), false);
+  assert.equal(WORKING_PRESENCE_VERBS.includes("speaking"), false);
   assert.equal(isActiveWorkingPresenceVerb("speaking"), true);
   assert.equal(isActiveWorkingPresenceVerb("idle"), false);
 

@@ -1,9 +1,10 @@
 "use client";
 
-import { useEffect, useState, type ReactNode } from "react";
+import type { ReactNode } from "react";
 import type { FaceOf, WorkingPresenceRecord } from "@xmatrix/protocol";
 import { ChevronDown, ChevronUp } from "lucide-react";
 import { Face } from "./face";
+import { noticeClass, statusInkClass } from "@/components/ui/status-tone";
 import { cn } from "@/lib/utils";
 import {
   formatWorkingCursorAction,
@@ -11,25 +12,14 @@ import {
   isWorkingCursorWaitingOnViewer,
 } from "./working-cursor-state";
 
-/** Live 1-second clock used only while at least one working cursor is active. */
-export function useWorkingCursorClock(active: boolean): number {
-  const [now, setNow] = useState(() => Date.now());
-  useEffect(() => {
-    if (!active) return;
-    setNow(Date.now());
-    const timer = setInterval(() => setNow(Date.now()), 1_000);
-    return () => clearInterval(timer);
-  }, [active]);
-  return now;
-}
-
 /**
  * Shared inline summary (`name · verb+object · elapsed`) used by BOTH Channel
  * right-margin Agent rows and Page `PenContent` pills so documents and channels
  * speak one unified presence vocabulary.
  */
-export function WorkingCursorInlineText({
+function WorkingCursorInlineText({
   name,
+  showName = true,
   record,
   now,
   currentUserId,
@@ -37,6 +27,7 @@ export function WorkingCursorInlineText({
   className,
 }: {
   name: string;
+  showName?: boolean;
   record: WorkingPresenceRecord;
   now: number;
   currentUserId?: string | null;
@@ -48,12 +39,12 @@ export function WorkingCursorInlineText({
   const waitingOnMe = isWorkingCursorWaitingOnViewer(record, currentUserId);
   return (
     <span className={cn("inline-flex min-w-0 items-center gap-1.5 text-[12px] leading-tight", className)}>
-      <span className="truncate font-medium text-foreground">{name}</span>
+      {showName && <span className="truncate font-medium text-foreground">{name}</span>}
       <span
         className={cn(
-          "truncate",
+          "min-w-0 flex-1 truncate",
           waitingOnMe
-            ? "font-medium text-amber-600 dark:text-amber-400"
+            ? cn("font-medium", statusInkClass("attention"))
             : "text-muted-foreground",
         )}
         data-waiting-on-viewer={waitingOnMe ? "true" : undefined}
@@ -77,6 +68,7 @@ export function WorkingCursorInlineText({
 export function WorkingCursorRow({
   record,
   label,
+  showName = true,
   face,
   now,
   currentUserId,
@@ -87,6 +79,7 @@ export function WorkingCursorRow({
 }: {
   record: WorkingPresenceRecord;
   label?: string;
+  showName?: boolean;
   face?: FaceOf;
   now: number;
   currentUserId?: string | null;
@@ -108,9 +101,9 @@ export function WorkingCursorRow({
       data-block-id={record.blockId ?? undefined}
       data-waiting-on-viewer={waitingOnMe ? "true" : undefined}
       className={cn(
-        "group flex min-w-0 items-center gap-1.5 rounded-lg px-2 py-1.5 transition-colors",
+        "group flex w-full max-w-full min-w-0 items-center gap-1.5 overflow-hidden rounded-lg px-2 py-1 transition-colors",
         waitingOnMe
-          ? "bg-amber-500/10 ring-1 ring-amber-500/30"
+          ? noticeClass("attention")
           : "hover:bg-foreground/[0.04]",
         className,
       )}
@@ -134,12 +127,13 @@ export function WorkingCursorRow({
             aria-hidden="true"
             className={cn(
               "size-2 shrink-0 rounded-full",
-              waitingOnMe ? "bg-amber-500" : "bg-primary animate-pulse",
+              waitingOnMe ? "bg-current" : "bg-primary animate-pulse",
             )}
           />
         )}
         <WorkingCursorInlineText
           name={displayName}
+          showName={showName}
           record={record}
           now={now}
           currentUserId={currentUserId}

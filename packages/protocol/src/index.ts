@@ -752,7 +752,7 @@ export * from "./support-handoff.js";
 export {
   WORKING_PRESENCE_OBJECT_MAX_CHARS, HUMAN_WORKING_PRESENCE_TTL_MS, WORKING_PRESENCE_VERBS,
   WORKING_PRESENCE_WAITING_KINDS,
-  workingPresenceActorKey, isKnownWorkingPresenceVerb, isActiveWorkingPresenceVerb,
+  workingPresenceActorKey, isActiveWorkingPresenceVerb,
   parseWorkingPresenceInput, parseWorkingPresenceRecord,
   workingPresenceFromRuntimeWaiting, workingPresenceFromLiveFrame,
 } from "./working-presence.js";

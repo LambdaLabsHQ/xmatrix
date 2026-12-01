@@ -8,7 +8,7 @@ import { cn } from "@/lib/utils";
 import type { PresentPerson } from "./page-chrome";
 
 /** Adapts a Page `PresentPerson` to the unified `WorkingPresenceRecord` shared with Channels. */
-export function presentPersonToWorkingPresence(person: PresentPerson, now = Date.now()): WorkingPresenceRecord {
+function presentPersonToWorkingPresence(person: PresentPerson, now = Date.now()): WorkingPresenceRecord {
   const verb = person.idle
     ? "idle"
     : person.thinking
