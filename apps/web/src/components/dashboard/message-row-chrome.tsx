@@ -217,8 +217,8 @@ export function RetaggedHeaderTags({ message, previous, keys }: { message: Timel
   );
 }
 
-export function NamedMachineRunFailureNotice({ body, metadata, spaceId, token }: {
-  body: string; metadata?: Record<string, unknown>; spaceId?: string; token: string | null;
+export function NamedMachineRunFailureNotice({ body, metadata, spaceId, token, actions }: {
+  body: string; metadata?: Record<string, unknown>; spaceId?: string; token: string | null; actions?: ReactNode;
 }) {
   const registrations = useAgentRegistrationCatalog(spaceId ?? "", token ?? "", Boolean(spaceId && token)).data?.registrations ?? [];
   const machineId = typeof metadata?.machineId === "string" ? metadata.machineId : undefined;
@@ -229,9 +229,10 @@ export function NamedMachineRunFailureNotice({ body, metadata, spaceId, token }:
   const code = text("failureCode");
   const agent = text("agentName") ?? body.match(/^Couldn't start (@\S+?)(?: on |\.| during )/u)?.[1];
   if (code && agent) {
-    return <StartupFailureProblem code={code} agent={agent.startsWith("@") ? agent : `@${agent}`} machine={machineName} cause={text("failureDetail")} phase={text("statusPhase")} />;
+    return <StartupFailureProblem code={code} agent={agent.startsWith("@") ? agent : `@${agent}`} machine={machineName} cause={text("failureDetail")} phase={text("statusPhase")} actions={actions} />;
   }
-  return <MachineRunFailureNotice body={body} machineName={machineName} {...(typeof metadata?.harness === "string" && metadata.harness ? { harness: metadata.harness } : {})} />;
+  const notice = <MachineRunFailureNotice body={body} machineName={machineName} {...(typeof metadata?.harness === "string" && metadata.harness ? { harness: metadata.harness } : {})} />;
+  return actions ? <div className="app-paper-card space-y-2">{notice}{actions}</div> : notice;
 }
 
 export function AttachmentMediaUnavailable({ className }: { className?: string } = {}) {

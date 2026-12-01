@@ -33,6 +33,12 @@ test("an edited support access note updates the conversation and its handoff car
   const timeline = page.locator(".app-message-timeline");
   const card = page.getByTestId("support-handoff-card");
   await expect(card).toContainText("1 read");
+  const withdraw = card.getByRole("button", { name: "Withdraw now" });
+  await expect(withdraw).toBeVisible();
+  expect(await withdraw.evaluate((element) => {
+    const style = getComputedStyle(element);
+    return { backgroundColor: style.backgroundColor, backdropFilter: style.backdropFilter, borderRadius: style.borderRadius };
+  })).toEqual({ backgroundColor: "rgba(0, 0, 0, 0)", backdropFilter: "none", borderRadius: "8px" });
 
   // Two more reads: the Hub counts them and edits the note to say so; its
   // history (the socket's page and the HTTP read alike) reads the edit too.
