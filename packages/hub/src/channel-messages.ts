@@ -32,6 +32,7 @@ import {
   postgresMessageMutation,
   postgresMessageRepairSenderSnapshots,
   postgresMessageRoute,
+  postgresMessageUpdateWorkActivity,
   postgresQuestionnaireState,
   postgresSettleQuestionnaire,
   withPostgresMessageRequestScope,
@@ -121,6 +122,38 @@ export async function channelMessageCommand(
         recipientUserIds: audience.recipientUserIds, recipientNotifications: [],
         instanceOwnerUserIds: audience.instanceOwnerUserIds,
       });
+    }
+    return receipt;
+  });
+}
+
+export async function updateChannelWorkActivity(
+  env: Env,
+  channelId: string,
+  input: Omit<Parameters<typeof postgresMessageUpdateWorkActivity>[1], "channelId">,
+  scheduleBackground?: (task: Promise<unknown>) => void,
+): Promise<Record<string, unknown> | null> {
+  return withPostgresMessageRequestScope(env, async (scope) => {
+    const result = await postgresMessageUpdateWorkActivity(env, { ...input, channelId }, scope);
+    if (!result) return null;
+    const { editedMessage, ...receipt } = result;
+    if (editedMessage && typeof editedMessage === "object" && !Array.isArray(editedMessage)) {
+      try {
+        const recipientUserIds = await postgresMessageLiveRecipientUserIds(env, channelId, scope);
+        const { attachments: _attachments, reactions: _reactions, annotations: _annotations, thread: _thread,
+          ...message } = editedMessage as Record<string, unknown>;
+        const broadcast = deliverChannelMessage(env, { ...message, deliveryKind: "update" }, {
+          recipientUserIds, recipientNotifications: [], instanceOwnerUserIds: [],
+        }).catch((error: unknown) => {
+          console.warn("Work activity live update failed", { channelId,
+            error: error instanceof Error ? error.message : String(error) });
+        });
+        if (scheduleBackground) scheduleBackground(broadcast);
+        else await broadcast;
+      } catch (error) {
+        console.warn("Work activity live audience lookup failed", { channelId,
+          error: error instanceof Error ? error.message : String(error) });
+      }
     }
     return receipt;
   });

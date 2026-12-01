@@ -98,10 +98,11 @@ pub(crate) fn publish_channel_activity(
     relay.send_report(request_id, report);
 }
 
-/// Commit a completed work span under its pre-allocated `work_message_id` so
-/// watchers replace the live work row in place and refresh/history preserve it.
-/// Only sent when the Hub advertises `channel_activity_work`; step diffs are
-/// stripped unless the Hub also advertises `channel_activity_work_diff`.
+/// Commit an in-progress checkpoint or completed work span under its pre-allocated
+/// `work_message_id` so watchers and refreshes preserve steps and file diffs.
+/// Only sent when the Hub advertises `channel_activity_work`; in-progress
+/// checkpoints additionally require `channel_activity_work_progress`, and step
+/// diffs are stripped unless the Hub advertises `channel_activity_work_diff`.
 pub(crate) fn publish_work_activity(
     relay: &AgentInstanceConnectionClient,
     channel_id: &str,
@@ -111,6 +112,17 @@ pub(crate) fn publish_work_activity(
     if !relay.hub_accepts("channel_activity_work") {
         return;
     }
+    let supports_progress = relay.hub_accepts("channel_activity_work_progress");
+    let is_in_progress = matches!(
+        activity,
+        ChannelActivity::Work {
+            in_progress: Some(true),
+            ..
+        }
+    );
+    if is_in_progress && !supports_progress {
+        return;
+    }
     if !relay.hub_accepts("channel_activity_work_diff")
         && let ChannelActivity::Work { ref mut steps, .. } = activity
     {
@@ -118,13 +130,18 @@ pub(crate) fn publish_work_activity(
             step.diff = None;
         }
     }
+    let request_id = if supports_progress {
+        uuid::Uuid::new_v4().to_string()
+    } else {
+        work_message_id.clone()
+    };
     let report = AgentInstanceClientMessage::ChannelActivity {
-        request_id: Some(work_message_id.clone()),
+        request_id: Some(request_id.clone()),
         channel_id: channel_id.to_string(),
-        message_id: Some(work_message_id.clone()),
+        message_id: Some(work_message_id),
         activity,
     };
-    relay.send_report(work_message_id, report);
+    relay.send_report(request_id, report);
 }
 
 /// The command line of a Codex `commandExecution` item, which the app-server
