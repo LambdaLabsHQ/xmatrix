@@ -1,3 +1,4 @@
+import { announceCatalogChange } from "./channel-catalog-refresh";
 import type { QueryClient } from "@tanstack/react-query";
 import type { ChannelAttachment, ChannelMessage, SerializedSpace } from "@xmatrix/protocol";
 import type { AuthUser } from "@/lib/auth-context";
@@ -177,9 +178,7 @@ export function startHumanRelay(ctx: HumanRelayContext): (() => void) | undefine
     const repairPresenceConflict = createChannelPresenceRepair(channelId => {
       const channel = realtimeChannels.get(channelId);
       if (!channel) return;
-      window.dispatchEvent(new CustomEvent("xmatrix:channel-catalog-change", {
-        detail: { kind: "presence", spaceId: channel.spaceId, channelId: channel.id },
-      }));
+      announceCatalogChange({ kind: "presence", spaceId: channel.spaceId, channelId: channel.id });
     });
 
     /* A busy page can take the Channel that places a joining Instance in the
@@ -290,9 +289,7 @@ export function startHumanRelay(ctx: HumanRelayContext): (() => void) | undefine
               if (previous && !presenceOnly) flushState("catalog");
               if (previous && (previous.spaceId !== updated.spaceId || previous.name !== updated.name ||
                   previous.mode !== updated.mode || previous.metadata?.kind !== updated.metadata?.kind)) {
-                window.dispatchEvent(new CustomEvent("xmatrix:channel-catalog-change", {
-                  detail: { kind: "structure", spaceId: updated.spaceId },
-                }));
+                announceCatalogChange({ kind: "structure", spaceId: updated.spaceId });
               }
             } else if (frame.type === "observable_event") {
               flushState();
@@ -380,18 +377,14 @@ export function startHumanRelay(ctx: HumanRelayContext): (() => void) | undefine
             historyChannelIdRef,
             lastHumanFocusRequestRef,
           });
-          window.dispatchEvent(new CustomEvent("xmatrix:channel-catalog-change", {
-            detail: { kind: "reconnect" },
-          }));
+          announceCatalogChange({ kind: "reconnect" });
           break;
         case "space_channel_catalog_changed":
-          window.dispatchEvent(new CustomEvent("xmatrix:channel-catalog-change", {
-            detail: {
+          announceCatalogChange({
               kind: "revision",
               spaceId: message.spaceId,
               revision: message.revision,
-            },
-          }));
+            });
           break;
         case "workspace_resource_changed":
           window.dispatchEvent(new CustomEvent("xmatrix:workspace-resource-changed", {
@@ -463,9 +456,7 @@ export function startHumanRelay(ctx: HumanRelayContext): (() => void) | undefine
               refreshEndedWaits(held, agents);
             } else {
               const spaceId = channelsRef.current.find((channel) => channel.id === channelId)?.spaceId;
-              if (spaceId) window.dispatchEvent(new CustomEvent("xmatrix:channel-catalog-change", {
-                detail: { kind: "presence", spaceId, channelId },
-              }));
+              if (spaceId) announceCatalogChange({ kind: "presence", spaceId, channelId });
             }
           }
           // The Hub recorded what a message's command came to: its chip answers now.
@@ -565,9 +556,7 @@ export function startHumanRelay(ctx: HumanRelayContext): (() => void) | undefine
           break;
         case "channel_created":
           setChannels((current) => replaceChannel(current, message.channel));
-          window.dispatchEvent(new CustomEvent("xmatrix:channel-catalog-change", {
-            detail: { kind: "structure", spaceId: message.channel.spaceId },
-          }));
+          announceCatalogChange({ kind: "structure", spaceId: message.channel.spaceId });
           break;
         case "app_connector_result_channels": {
           setChannels((current) =>
@@ -607,12 +596,10 @@ export function startHumanRelay(ctx: HumanRelayContext): (() => void) | undefine
               )
             )
           );
-          window.dispatchEvent(new CustomEvent("xmatrix:channel-catalog-change", {
-            detail: {
+          announceCatalogChange({
               kind: "structure",
               spaceId: channelsRef.current.find((channel) => channel.id === message.channelId)?.spaceId,
-            },
-          }));
+            });
           break;
         case "channel_history": {
           const requestedFocus = lastHumanFocusRequestRef.current;
@@ -765,14 +752,12 @@ export function startHumanRelay(ctx: HumanRelayContext): (() => void) | undefine
             const next = alreadyCached ? summarized : patchChannelAgentPresenceFromMessage(summarized, entry);
             return next === current[index] ? current : placeChannel(current, index, next);
           }, selected ? "catalog" : "live");
-          window.dispatchEvent(new CustomEvent("xmatrix:channel-catalog-change", {
-            detail: {
+          announceCatalogChange({
               kind: "message",
               channelId: entry.channelId,
               spaceId: realtimeChannels.get(entry.channelId)?.spaceId,
               at: entry.sentAt,
-            },
-          }));
+            });
           break;
         }
         case "channel_message_updated": {
@@ -792,9 +777,7 @@ export function startHumanRelay(ctx: HumanRelayContext): (() => void) | undefine
                 mergeAndRememberChannelHistory(message.channelId, [recalled]);
               }
             } else clearChannelHistory(message.channelId);
-            window.dispatchEvent(new CustomEvent("xmatrix:channel-catalog-change", {
-              detail: { kind: "content", channelId: message.channelId },
-            }));
+            announceCatalogChange({ kind: "content", channelId: message.channelId });
             break;
           }
           // An edit (a person's, or the Hub's to its own note) replaces the text

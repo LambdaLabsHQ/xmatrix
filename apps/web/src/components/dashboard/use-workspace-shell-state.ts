@@ -1,4 +1,5 @@
 "use client";
+import { announceCatalogChange } from "./channel-catalog-refresh";
 import { createHistoryBook } from "./channel-history-book";
 import { startHumanRelay } from "./human-relay";
 import { useShellReadState } from "./use-shell-read-state";
@@ -724,10 +725,6 @@ export function useWorkspaceShellState({ children }: { children?: React.ReactNod
     });
   }, [setChannels]);
 
-  const bumpHistoryCacheRevision = useCallback(() => {
-    setHistoryCacheRevision((current) => current + 1);
-  }, []);
-
   const applyRemoteHistoryRef = useRef<((
     channelId: string,
     messages: ChannelMessage[],
@@ -755,7 +752,7 @@ export function useWorkspaceShellState({ children }: { children?: React.ReactNod
     selectedChannelIdRef,
     historyChannelIdRef,
     relayPushConnectedRef, relaySocketRef, setLoadingHistory,
-    bumpHistoryCacheRevision, clearChannelHistory, syncChannelSummaryFromHistory,
+    clearChannelHistory, syncChannelSummaryFromHistory,
     onRemoteHistoryMessages: (channelId, messages, hasOlderMessages, clientMessageId) =>
       applyRemoteHistoryRef.current?.(channelId, messages, hasOlderMessages, clientMessageId),
     onRemoteChannelDeleted: (channelId) => applyRemoteDeleteRef.current?.(channelId),
@@ -801,8 +798,8 @@ export function useWorkspaceShellState({ children }: { children?: React.ReactNod
   /* What is on screen reads the book for the open conversation, its threads and,
      in a thread, its parent; a window nothing shows does not re-render the shell. */
   useEffect(() => historyBook.subscribe((channelId) => {
-    if (channelId === null || historyCacheIsShown(channelId)) bumpHistoryCacheRevision();
-  }), [bumpHistoryCacheRevision, historyBook, historyCacheIsShown]);
+    if (channelId === null || historyCacheIsShown(channelId)) setHistoryCacheRevision((current) => current + 1);
+  }), [historyBook, historyCacheIsShown]);
 
   const commitChannelHistory = useCallback((
     channelId: string,
@@ -1158,9 +1155,7 @@ export function useWorkspaceShellState({ children }: { children?: React.ReactNod
     if (broadcast) broadcastChannelDelete(channelId);
     setOutgoingMessages((current) => current.filter((item) => item.channelId !== channelId));
     setChannels((current) => current.filter((channel) => channel.id !== channelId));
-    window.dispatchEvent(new CustomEvent("xmatrix:channel-catalog-change", {
-      detail: { kind: "structure" },
-    }));
+    announceCatalogChange({ kind: "structure" });
     if (selectedChannelIdRef.current === channelId) {
       historyChannelIdRef.current = null;
       setSelectedChannelId(null);
@@ -1495,7 +1490,6 @@ export function useWorkspaceShellState({ children }: { children?: React.ReactNod
     adoptIncrementalHistory,
     applyChannelHistory,
     beginHistoryTailRead,
-    bumpHistoryCacheRevision,
     queueChannelTimelineScroll,
     clearChannelHistory,
     historyTailContiguous,
