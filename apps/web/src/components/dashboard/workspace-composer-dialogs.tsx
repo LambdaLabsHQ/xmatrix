@@ -1992,16 +1992,10 @@ export function ComposerIcon({
   );
 }
 
-/** Who wrote a summary, how far it reads, and how far the conversation has moved on since. */
-function summarySourceLine(source: ChannelSummarySource, historyHeadSequence: number | undefined): string {
-  const parts = [`By ${source.author.agentName}`];
-  if (source.throughSequence) {
-    parts.push(`through #${source.throughSequence}`);
-    const behind = (historyHeadSequence ?? 0) - source.throughSequence;
-    if (behind > 0) parts.push(`${behind} newer`);
-  }
-  parts.push(relativeTime(source.generatedAt));
-  return parts.join(" · ");
+/** Messages landed since a summary was written; 0 when up to date or sequence is unknown. */
+function summaryBehindCount(source: ChannelSummarySource | undefined, historyHeadSequence: number | undefined): number {
+  if (!source?.throughSequence) return 0;
+  return Math.max(0, (historyHeadSequence ?? 0) - source.throughSequence);
 }
 
 export const ChannelDetails = memo(function ChannelDetails({
@@ -2132,10 +2126,15 @@ export const ChannelDetails = memo(function ChannelDetails({
 
   if (!channel) return null;
 
+  const summaryParagraphs = channel.summary?.trim()
+    ? channel.summary.trim().split(/\n{2,}/u)
+    : [];
+  const summaryBehind = summaryBehindCount(channel.summarySource, channel.historyHeadSequence);
+
   const detailsBody = (
       <div className="app-material-scroll-viewport min-h-0 flex-1 overflow-y-auto">
         <div className="app-material-scroll-content min-h-full space-y-4 p-4">
-          {(channel.summary || aboutSummaryBusy || aboutSummaryError) && (
+          {(summaryParagraphs.length > 0 || aboutSummaryBusy || aboutSummaryError) && (
           <DetailBlock
             title="Summary"
             action={
@@ -2145,20 +2144,65 @@ export const ChannelDetails = memo(function ChannelDetails({
                 aria-label="Regenerate Summary"
                 disabled={aboutSummaryBusy}
                 onClick={() => void requestAboutSummary()}
-                className="flex size-7 items-center justify-center rounded text-muted-foreground hover:bg-muted hover:text-foreground disabled:pointer-events-none disabled:opacity-50"
+                className="-mr-1 flex size-6 items-center justify-center rounded-md text-muted-foreground/75 transition-colors hover:bg-foreground/[0.06] hover:text-foreground disabled:pointer-events-none disabled:opacity-40"
               >
                 <AnimatedIcon icon={RefreshCw} className={aboutSummaryBusy ? "size-3.5 animate-spin" : "size-3.5"} />
               </button>
             }
           >
-            {channel.summary && <p className="text-sm text-foreground">{channel.summary}</p>}
-            {channel.summary && channel.summarySource && (
-              <p className="mt-1 text-xs text-muted-foreground" title={channel.summarySource.generatedAt}>
-                {summarySourceLine(channel.summarySource, channel.historyHeadSequence)}
-              </p>
+            {summaryParagraphs.length > 0 ? (
+              <div
+                className={cn(
+                  "space-y-2 text-[13.5px] font-normal leading-[1.7] text-foreground [overflow-wrap:anywhere] transition-opacity",
+                  aboutSummaryBusy && "opacity-55",
+                )}
+              >
+                {summaryParagraphs.map((paragraph, index) => (
+                  <p key={index} className="whitespace-pre-line">{paragraph}</p>
+                ))}
+              </div>
+            ) : aboutSummaryBusy ? (
+              <div className="space-y-2 py-0.5" aria-busy="true" aria-label="Updating summary">
+                <span className="app-skeleton-bar block h-3.5 w-full rounded-sm" />
+                <span className="app-skeleton-bar block h-3.5 w-[92%] rounded-sm" />
+                <span className="app-skeleton-bar block h-3.5 w-3/4 rounded-sm" />
+              </div>
+            ) : null}
+            {summaryParagraphs.length > 0 && (channel.summarySource || aboutSummaryBusy) && (
+              <div
+                className="mt-3 flex flex-wrap items-center justify-between gap-x-3 gap-y-1 text-[11.5px] font-normal leading-4 text-muted-foreground tabular-nums"
+                title={channel.summarySource?.generatedAt}
+              >
+                {aboutSummaryBusy ? (
+                  <span>Updating summary…</span>
+                ) : channel.summarySource ? (
+                  <>
+                    <span className="flex min-w-0 flex-wrap items-center gap-x-1.5 gap-y-0.5">
+                      <span>
+                        By <span className="font-medium text-foreground/80">{channel.summarySource.author.agentName}</span>
+                      </span>
+                      {channel.summarySource.throughSequence ? (
+                        <>
+                          <span aria-hidden="true" className="text-muted-foreground/45">·</span>
+                          <span>through #{channel.summarySource.throughSequence}</span>
+                        </>
+                      ) : null}
+                      {summaryBehind > 0 ? (
+                        <>
+                          <span aria-hidden="true" className="text-muted-foreground/45">·</span>
+                          <span className="font-medium text-[oklch(0.5_0.11_65)]">{summaryBehind} newer</span>
+                        </>
+                      ) : null}
+                    </span>
+                    <span className="shrink-0 text-muted-foreground/75">
+                      {relativeTime(channel.summarySource.generatedAt)}
+                    </span>
+                  </>
+                ) : null}
+              </div>
             )}
             {aboutSummaryError && (
-              <p role="alert" className="mt-1 text-xs text-destructive">{aboutSummaryError}</p>
+              <p role="alert" className="mt-2.5 text-xs leading-relaxed text-destructive">{aboutSummaryError}</p>
             )}
           </DetailBlock>
           )}

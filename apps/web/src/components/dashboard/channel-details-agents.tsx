@@ -253,9 +253,9 @@ const PendingLaunchRow = memo(function PendingLaunchRow({
         </button>
         <div className="min-w-0 flex-1">
           <div className="flex items-start justify-between gap-2">
-            <p className="min-w-0 truncate leading-5">@{item.agentLabel}</p>
+            <p className="min-w-0 truncate text-sm font-semibold leading-5 text-foreground">@{item.agentLabel}</p>
             <span className={cn(
-              "shrink-0 pt-0.5 text-[11px] leading-4",
+              "shrink-0 pt-0.5 text-[11px] font-medium leading-4",
               displayStatus === "offline" ? "text-destructive" : "text-muted-foreground",
             )}>
               {item.activity || displayStatus}
@@ -408,10 +408,10 @@ const RailAgentRow = memo(function RailAgentRow({
           </button>
           <div className="min-w-0 flex-1">
             <div className="flex items-start justify-between gap-2">
-              <p className="min-w-0 shrink-0 whitespace-nowrap leading-5">{displayLabel}</p>
+              <p className="min-w-0 shrink-0 whitespace-nowrap text-sm font-semibold leading-5 text-foreground">{displayLabel}</p>
               <span
                 className={cn(
-                  "w-16 shrink-0 pt-0.5 text-left text-[11px] leading-4",
+                  "w-16 shrink-0 pt-0.5 text-left text-[11px] font-medium leading-4",
                   usageLimit?.severity === "limit"
                     ? "text-destructive"
                     : waitingStale
