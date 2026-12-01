@@ -1,5 +1,11 @@
 # Release Updates
 
+## Unreleased: the details rail is paper, not wood
+
+Each block of a conversation's details (Summary, Web pages, Agents, Subscriptions) was a small wood plank (`WoodPanel`), and so was the phone's Channel details header. They are now sheets of the conversation's own paper (`app-detail-sheet app-paper-tile`), so the column beside a conversation reads as part of it. `DetailBlock` has no wood variant left, and the styles written only for `.app-detail-plank` now target `.app-detail-sheet` or are gone.
+
+Web only. Recovery is a CI-validated beta reverting this change.
+
 ## Unreleased: a finished stretch of work reads apart from the reply
 
 `Worked for 27s · 2 actions` was small muted text with nothing around it, still easy to read as the last line of the reply above. It is now a tinted pill with a timer mark; opened, its steps hang from a rule beneath it, each tool in monospace.
@@ -25,7 +31,6 @@ A work row, and a reply being written, carried the whole header of a message: th
 Committed messages are unchanged.
 
 Web only. Recovery is a CI-validated beta reverting this change.
->>>>>>> origin/main
 
 ## Unreleased: an Agent's live work row opens to list its steps so far
 

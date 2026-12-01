@@ -32,12 +32,12 @@ async function openAsWindowsDesktop(page: Page, width: number) {
   await expect(page.locator(".xmatrix-app.xmatrix-desktop-windows .app-workspace-panel")).toBeVisible();
 }
 
-/** Visible controls and planks whose box reaches under the caption buttons. */
+/** Visible controls and detail blocks whose box reaches under the caption buttons. */
 async function underCaption(page: Page) {
   return page.evaluate((caption) => {
     const left = window.innerWidth - caption.width;
     const hits: string[] = [];
-    const selector = "button, a, input, textarea, select, [role='button'], [contenteditable='true'], .app-detail-plank, .app-tool-surface";
+    const selector = "button, a, input, textarea, select, [role='button'], [contenteditable='true'], .app-detail-sheet, .app-tool-surface";
     for (const element of Array.from(document.querySelectorAll<HTMLElement>(selector))) {
       if (!element.closest(".xmatrix-app")) continue;
       const box = element.getBoundingClientRect();
