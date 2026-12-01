@@ -34,7 +34,6 @@ import { firstMessageSummonId, PostgresPageRepository, XMATRIX_SYSTEM_AUTHOR_ID 
 import { createPostgresAuthorityDatabase } from "./postgres-authority-fleet";
 import { guideAgentlessMessage, isOwnWelcomeConversation } from "./index-routes-welcome";
 import { attachConversationToPage } from "./product-page-attachment";
-import { CHANNEL_ACTIVITY_MESSAGE_KIND } from "@xmatrix/protocol";
 
 /** Product control and durable video admission finish before the HTTP response.
  * The upload itself runs independently in its durable executor. */
@@ -117,11 +116,10 @@ function postCommitTaskInput(input: ProductMessagePostCommitInput) {
   };
 }
 
-function logPostCommitFailure(label: string, input: ProductMessagePostCommitInput, error: unknown) {
-  console.error(label, {
+function logPostCommitFailure(operation: string, input: ProductMessagePostCommitInput, error: unknown) {
+  captureServerErrorDiagnostic(operation, error, {
     channelId: input.channelId,
     messageId: input.messageId,
-    error: error instanceof Error ? error.message : String(error),
   });
 }
 
@@ -313,7 +311,7 @@ export async function dispatchProductMessageLaunches(input: ProductMessagePostCo
         ...(input.senderKind !== "system" ? { replyToMessageId: input.messageId } : {}),
         ...(metadata ? { metadata } : {}),
       }).catch(error => {
-        logPostCommitFailure("Launch rejection notice failed", input, error);
+        logPostCommitFailure("post_commit.launch_rejection_notice", input, error);
         throw new AgentLaunchHandoverUnavailable();
       });
     }
@@ -361,7 +359,7 @@ export async function dispatchProductMessageLaunches(input: ProductMessagePostCo
     // request instead, so its idempotent retry prepares nothing new and tells it.
     if (error instanceof AgentLaunchHandoverUnavailable) throw error;
     if (!directMention) {
-      logPostCommitFailure("Registration launch dispatch failed", input, error);
+      logPostCommitFailure("post_commit.launch_dispatch", input, error);
       return false;
     }
     // An exception can occur after allocation commits or a wake is delivered.
@@ -374,7 +372,7 @@ export async function dispatchProductMessageLaunches(input: ProductMessagePostCo
       definite: interaction.launches.length <= 1 && remainingInstanceMentions.length === 0 } : undefined;
     await notice({ ...input, sourceMessageId: input.messageId,
       body: unconfirmedLaunchNoticeBody(error, diagnostic.diagnosticId, database),
-    }).catch(failure => logPostCommitFailure("Launch failure notice failed", input, failure));
+    }).catch(failure => logPostCommitFailure("post_commit.launch_failure_notice", input, failure));
     return true;
   }
 }
@@ -395,9 +393,12 @@ export async function dispatchProductMessagePostCommit(
   input: ProductMessagePostCommitInput,
 ): Promise<ProductMessagePostCommitResult> {
   const refusals: string[] = [];
-  // An activity entry is a fact the runtime recorded, not something anyone
-  // said: nothing in its body is a mention, command, page link or launch.
-  if (input.messageKind === CHANNEL_ACTIVITY_MESSAGE_KIND) return { refusals };
+  // Ordinary text speech has no messageKind or `xmatrix.message.text`.
+  // Activity entries and Hub system notices (`xmatrix.system.*`, withdrawn
+  // cards, etc.) are facts xMatrix recorded, never someone's speech: nothing
+  // in their body is a mention, command, page link, wake or launch
+  // (XMATRIX-HUB-F6).
+  if (input.messageKind && input.messageKind !== "xmatrix.message.text") return { refusals };
   const tasks: Promise<unknown>[] = [];
   // Interpretation nobody waits on (page links, the About) never
   // holds a launch's HTTP response: given a background scheduler, it runs there.
@@ -421,7 +422,7 @@ export async function dispatchProductMessagePostCommit(
     }).catch((error) => {
       recordAgentLaunchStage({ env: input.env, stage: "first_reply_append", outcome: "error",
         durationMs: performance.now() - started });
-      logPostCommitFailure("Agent Launch first reply observation failed", input, error);
+      logPostCommitFailure("post_commit.first_reply", input, error);
     }));
   }
   const pageReferences = pageReferencesIn(input.body);
@@ -433,7 +434,7 @@ export async function dispatchProductMessagePostCommit(
     })).linkReferences({ requestId: crypto.randomUUID(), conversationId: input.channelId,
       principal: { kind: "user", id: input.actorUserId }, pageIds: pageReferences,
     }).catch((error) => {
-      logPostCommitFailure("Page reference linking failed", input, error);
+      logPostCommitFailure("post_commit.page_references", input, error);
     }));
   }
   // Jev attaches a new conversation to the page it is about, from its first human messages.
@@ -442,7 +443,7 @@ export async function dispatchProductMessagePostCommit(
     sideTasks.push(attachConversationToPage({ env: input.env, conversationId: input.channelId,
       body: input.body, actorUserId: input.actorUserId,
     }).catch((error) => {
-      logPostCommitFailure("Page attachment failed", input, error);
+      logPostCommitFailure("post_commit.page_attachment", input, error);
     }));
   }
   if (input.replyOrigin) {
@@ -453,7 +454,7 @@ export async function dispatchProductMessagePostCommit(
       messageId: input.messageId,
       body: input.body,
     }).catch((error) => {
-      logPostCommitFailure("Cross-Channel reply relay failed", input, error);
+      logPostCommitFailure("post_commit.cross_channel_reply", input, error);
     }));
   }
   const connector = input.senderKind === "system" ? undefined : connectorForCommand(input.body);
@@ -461,32 +462,28 @@ export async function dispatchProductMessagePostCommit(
     tasks.push(
       connector.commands.run({ ...input, senderKind: input.senderKind === "agent" ? "agent" : "user",
         senderId: input.senderKind === "agent" ? input.senderInstanceId : input.senderId }).catch((error) => {
-        logPostCommitFailure(`Product ${connector.id} connector orchestration failed`, input, error);
+        logPostCommitFailure(`post_commit.connector.${connector.id}`, input, error);
       }),
     );
   }
   // A message that carries a `norn run` block starts that program; its author reads why when it could not.
   if (input.body.includes("norn run")) tasks.push(startNornProgram(input).catch((error): { refusal: string } => {
-    logPostCommitFailure("Norn program start failed", input, error);
+    logPostCommitFailure("post_commit.norn_start", input, error);
     return { refusal: "The program could not be started. Send it again." };
   }).then(started => started?.refusal ? dispatchProductAgentSystemNotice({ ...input, sourceMessageId: input.messageId,
     body: started.refusal, replyToMessageId: input.messageId }) : undefined).catch((error) => {
-    logPostCommitFailure("Norn program refusal notice failed", input, error);
+    logPostCommitFailure("post_commit.norn_refusal_notice", input, error);
   }));
   const about = channelAboutDue(input.sequence);
   if (about) {
     // A discussion's first message names it before the About reads it.
     const named = input.sequence === 1 ? nameDiscussionByFirstMessage(input.env, input).catch((error) => {
-      logPostCommitFailure("Discussion naming failed", input, error);
+      logPostCommitFailure("post_commit.discussion_name", input, error);
     }) : Promise.resolve();
     sideTasks.push(
       named.then(() => startChannelAbout(input.env, { channelId: input.channelId, unnamedOnly: about.unnamedOnly }))
         .catch((error) => {
-          console.error("Channel About could not start", {
-            channelId: input.channelId,
-            messageId: input.messageId,
-            error: error instanceof Error ? error.message : String(error),
-          });
+          logPostCommitFailure("post_commit.channel_about", input, error);
         }),
     );
   } else if (Number.isInteger(input.sequence) && input.sequence! >= 2 && input.actorUserId) {
@@ -494,11 +491,7 @@ export async function dispatchProductMessagePostCommit(
       startChannelAboutIfBehind(input.env, {
         channelId: input.channelId, actorUserId: input.actorUserId, sequence: input.sequence!,
       }).catch((error) => {
-        console.error("Channel About catch-up could not start", {
-          channelId: input.channelId,
-          messageId: input.messageId,
-          error: error instanceof Error ? error.message : String(error),
-        });
+        logPostCommitFailure("post_commit.channel_about_catchup", input, error);
       }),
     );
   }
@@ -507,20 +500,20 @@ export async function dispatchProductMessagePostCommit(
       refusals.push(...result?.refusals ?? []);
       // Stopped/fenced Runs immediately abandon any open Norn requests they held; reconcile now.
       await wakeAgentLaunchCoordinator(input.env, input.channelId, ["norn"]).catch((error) => {
-        logPostCommitFailure("Norn wake after agent stop failed", input, error);
+        logPostCommitFailure("post_commit.norn_stop_wake", input, error);
       });
     }).catch((error) => {
-      logPostCommitFailure("Product agent intervention orchestration failed", input, error);
+      logPostCommitFailure("post_commit.agent_intervention", input, error);
     }));
   }
   if (interaction.controls.length) {
     tasks.push(dispatchProductAgentControlAfterAuthorityMessage(input).catch((error) => {
-      logPostCommitFailure("Product agent model/effort switch failed", input, error);
+      logPostCommitFailure("post_commit.agent_control", input, error);
     }));
   }
   if (productMessageWakesRestingInstances(input.body)) {
     tasks.push(dispatchRestingInstanceWake(input).catch((error) => {
-      logPostCommitFailure("Resting Instance wake failed", input, error);
+      logPostCommitFailure("post_commit.resting_wake", input, error);
     }));
   }
   const skipCreateInstanceMentions = await dispatchProductMessageLaunches(input);
@@ -532,7 +525,7 @@ export async function dispatchProductMessagePostCommit(
       }).then((result) => {
         refusals.push(...result.notices);
       }).catch((error) => {
-        logPostCommitFailure("Product agent mention orchestration failed", input, error);
+        logPostCommitFailure("post_commit.agent_mention", input, error);
       }),
     );
   }

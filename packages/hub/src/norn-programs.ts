@@ -15,7 +15,7 @@ import { createProductAgentInterventionAuthorityPort } from "./product-agent-int
 import { createPostgresAuthorityDatabase } from "./postgres-authority-fleet";
 import { postgresMessageRoute } from "./postgres-message-authority";
 import { dispatchProductMessageAppend } from "./product-message-append";
-import { wakeRestingInstances } from "./registration-launch-dispatch";
+import { boundedMessageCommandId, wakeRestingInstances } from "./registration-launch-dispatch";
 import { runtimeRepository } from "./runtime";
 import type { ProductMessagePostCommitInput } from "./product-message-post-commit";
 import type { Env } from "./types";
@@ -101,7 +101,7 @@ export async function startNornProgram(input: ProductMessagePostCommitInput): Pr
   if (!program) return undefined;
   if ("refusal" in program) return program;
   const env = input.env as Env;
-  const requestId = `norn-start:${input.messageId}`;
+  const requestId = await boundedMessageCommandId("norn-start", input.messageId);
   const repo = await repository(env, input.channelId, requestId);
   let spaceLibs: Record<string, string> | undefined;
   let libraryProblems: Record<string, string> | undefined;

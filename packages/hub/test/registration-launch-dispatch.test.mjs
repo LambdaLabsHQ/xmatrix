@@ -3,10 +3,12 @@ import test from "node:test";
 
 import {
   decideFirstMessageLaunch,
+  dispatchRegistrationLaunchesAfterMessage,
   executeRegistrationLaunchDispatch,
   executeFirstMessageDecision,
   executeSpaceLaunchPreview,
 } from "../src/registration-launch-dispatch.ts";
+import { databaseRequestContext } from "@xmatrix/db";
 
 /** A directory that places the Channel in an active Space and answers nothing else. */
 const placedChannelDirectory = () => ({ cacheMode: 'disabled', transaction: async (_context, callback) => callback({ query: async query => {
@@ -217,4 +219,29 @@ test('composer launch preview maps summon, conversation, unavailable, and cross-
   } }) };
   await assert.rejects(executeSpaceLaunchPreview({ ...base, directory: otherSpaceDir, evaluator, channelId: 'other-ch' }),
     error => error.code === 'registration_not_found' && error.status === 404);
+});
+
+// XMATRIX-HUB-F6: long message ids (up to 200 bytes) prefixed with
+// `registration-launch:` exceeded databaseRequestContext's 200-byte requestId limit.
+test('message launch dispatch bounds long command ids within databaseRequestContext while keeping short ids exact', async () => {
+  const seen = [];
+  const run = messageId => dispatchRegistrationLaunchesAfterMessage({
+    env: {}, channelId: 'channel', messageId, body: 'hello', actorUserId: 'caller',
+  }, {
+    launch: async input => {
+      seen.push(input.commandId);
+      databaseRequestContext({ requestId: input.commandId, operation: 'registration.launch.channel' });
+      return { selectionCount: 0, prepared: [], rejected: [] };
+    },
+  });
+  await run('msg-short-1');
+  const longA = `turn-stalled:${'a'.repeat(185)}1`;
+  const longB = `turn-stalled:${'a'.repeat(185)}2`;
+  await run(longA);
+  await run(longA);
+  await run(longB);
+  assert.equal(seen[0], 'registration-launch:msg-short-1');
+  assert.match(seen[1], /^registration-launch:sha256:[0-9a-f]{64}$/u);
+  assert.equal(seen[1], seen[2], 'idempotent for the same long messageId');
+  assert.notEqual(seen[1], seen[3], 'distinct long messageIds with shared prefix do not collide');
 });
