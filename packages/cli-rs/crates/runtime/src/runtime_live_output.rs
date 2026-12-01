@@ -18,6 +18,7 @@ use std::sync::{Arc, LazyLock, Mutex};
 use std::time::Duration;
 
 use serde_json::Value;
+use xmatrix_cli_channel::MarkedQuestion;
 use xmatrix_cli_core::agent_instance_connection::AgentInstanceConnectionClient;
 use xmatrix_cli_core::protocol::{
     ChannelActivity, LIVE_OUTPUT_APPEND_MAX_CHARS, LIVE_OUTPUT_TOOL_DETAIL_MAX_CHARS,
@@ -55,6 +56,7 @@ pub(crate) struct ClosedReply {
     pub(crate) channel: Option<String>,
     pub(crate) attachments: Vec<String>,
     pub(crate) edit: Option<String>,
+    pub(crate) question: Option<Box<MarkedQuestion>>,
     pub(crate) body: String,
 }
 
@@ -360,7 +362,7 @@ impl Reporter {
                     }
                 }
                 SayEvent::ReplyOpened(attrs) => {
-                    let streamed = self.is_streamed_attrs(&attrs);
+                    let streamed = attrs.streams_in(&self.channel_id);
                     if streamed {
                         // Commit any accumulated tool work before the reply so the
                         // work entry lands in sequence order ahead of the reply it produced.
@@ -386,13 +388,7 @@ impl Reporter {
                         } else {
                             &text
                         });
-                        if draft.attrs.edit.is_none()
-                            && draft
-                                .attrs
-                                .channel
-                                .as_deref()
-                                .is_none_or(|target| target == self.channel_id)
-                        {
+                        if draft.attrs.streams_in(&self.channel_id) {
                             self.dirty = true;
                         }
                     }
@@ -419,16 +415,8 @@ impl Reporter {
         ends
     }
 
-    fn is_streamed_attrs(&self, attrs: &SayAttrs) -> bool {
-        attrs.edit.is_none()
-            && attrs
-                .channel
-                .as_deref()
-                .is_none_or(|target| target == self.channel_id)
-    }
-
     fn is_streamed_draft(&self, draft: &Draft) -> bool {
-        self.is_streamed_attrs(&draft.attrs)
+        draft.attrs.streams_in(&self.channel_id)
     }
 
     fn close(&mut self, draft: Draft) -> ReplyEnd {
@@ -463,6 +451,7 @@ impl Reporter {
             channel: draft.attrs.channel,
             attachments: draft.attrs.attachments,
             edit: draft.attrs.edit,
+            question: draft.attrs.question,
             body: body.to_string(),
         })
     }
@@ -530,7 +519,13 @@ pub(crate) fn sanitize_tool_detail(raw: &str) -> Option<String> {
     let first_line = raw.lines().find(|line| !line.trim().is_empty())?;
     let collapsed: String = first_line
         .chars()
-        .map(|c| if c.is_control() || c.is_whitespace() { ' ' } else { c })
+        .map(|c| {
+            if c.is_control() || c.is_whitespace() {
+                ' '
+            } else {
+                c
+            }
+        })
         .collect();
     let redacted = redact_tool_detail_tokens(&collapsed);
     let trimmed = redacted.trim();
@@ -598,7 +593,9 @@ fn is_secret_token(word: &str) -> bool {
 fn redact_url_secrets(word: &str) -> Option<String> {
     let scheme_end = word.find("://")?;
     let after_scheme = &word[scheme_end + 3..];
-    let authority_end = after_scheme.find(['/', '?', '#']).unwrap_or(after_scheme.len());
+    let authority_end = after_scheme
+        .find(['/', '?', '#'])
+        .unwrap_or(after_scheme.len());
     let authority = &after_scheme[..authority_end];
     let mut result = String::with_capacity(word.len());
     result.push_str(&word[..scheme_end + 3]);
@@ -1326,6 +1323,39 @@ mod tests {
     }
 
     #[test]
+    fn a_question_opens_only_as_a_closed_card_and_never_streams_as_a_reply() {
+        let mut reporter = reporter();
+        reporter.turn_started();
+        assert!(reporter.text("⟦say cho").is_empty());
+        assert!(
+            reporter
+                .text("ose @Daniel option:Approve option:Decline by:2h otherwise:Decline⟧Proceed")
+                .is_empty()
+        );
+        assert!(
+            frames(&mut reporter)
+                .iter()
+                .all(|frame| frame.append.is_none() && frame.reply_message_id.is_none())
+        );
+        let card = closed(reporter.text("?⟦/say⟧"));
+        let question = card.question.unwrap();
+        assert_eq!(question.verb, xmatrix_cli_channel::QuestionVerb::Choose);
+        assert_eq!(question.who, "@Daniel");
+        assert_eq!(question.options, ["Approve", "Decline"]);
+        assert_eq!(question.by.as_deref(), Some("2h"));
+        assert_eq!(question.otherwise.as_deref(), Some("Decline"));
+        assert_eq!(card.body, "Proceed?");
+
+        assert!(
+            reporter
+                .text("⟦say confirm @Daniel launch⟧Wrong action⟦/say⟧")
+                .is_empty()
+        );
+        reporter.text("⟦say ask @Daniel⟧What changed?");
+        assert_eq!(reporter.turn_ended(), [ReplyEnd::Unclosed]);
+    }
+
+    #[test]
     fn a_marker_talked_about_in_code_is_not_a_reply() {
         let mut reporter = reporter();
         reporter.turn_started();
@@ -1437,7 +1467,8 @@ mod tests {
             Some("curl -H 'Authorization: Bearer [redacted]' https://[redacted]@example.com/api?token=[redacted]&q=1")
         );
         assert_eq!(
-            sanitize_tool_detail("OPENAI_API_KEY=sk-1234567890abcdef --password supersecret").as_deref(),
+            sanitize_tool_detail("OPENAI_API_KEY=sk-1234567890abcdef --password supersecret")
+                .as_deref(),
             Some("OPENAI_API_KEY=[redacted] --password [redacted]")
         );
         let long = sanitize_tool_detail(&"a".repeat(250)).unwrap();
@@ -1484,7 +1515,10 @@ mod tests {
             ChannelActivity::Work { steps, .. } => {
                 assert_eq!(steps.len(), 1);
                 assert_eq!(steps[0].tool, "Read");
-                assert_eq!(steps[0].detail.as_deref(), Some("packages/hub/src/index.ts"));
+                assert_eq!(
+                    steps[0].detail.as_deref(),
+                    Some("packages/hub/src/index.ts")
+                );
             }
             other => panic!("expected work activity, got {other:?}"),
         }

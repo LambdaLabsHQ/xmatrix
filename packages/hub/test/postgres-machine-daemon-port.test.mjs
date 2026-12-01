@@ -588,6 +588,7 @@ test("every claimed spawn carries official Hub prompts and its harness preset", 
   assert.match(withTexts.bootstrapPrompts.texts["session-recovery-input"], /\{message\}/);
   assert.match(withTexts.bootstrapPrompts.texts["reply-marker"], /⟦say⟧/);
   assert.match(withTexts.bootstrapPrompts.texts["reply-marker-turn"], /⟦say final⟧/);
+  assert.match(withTexts.bootstrapPrompts.texts["question-marker"], /⟦say ask @person⟧/);
   assert.ok(Buffer.byteLength(JSON.stringify(withTexts.bootstrapPrompts)) < 32 * 1024);
 });
 
