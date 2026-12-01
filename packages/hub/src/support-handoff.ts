@@ -14,7 +14,8 @@ import { crossSpaceReadDatabase, runProof } from "./cross-space-read";
 import { boundedDeploymentSpaceId } from "./deployment-space-access";
 import { jsonErrors, requireAuth } from "./index-shared";
 import { appendHubCard } from "./settings-card";
-import { openConversation } from "./system-conversation";
+import { launchSupportTriage } from "./support-handoff-triage";
+import { launchConversationAgent, openConversation } from "./system-conversation";
 import { XMATRIX_SYSTEM_AVATAR_URL } from "./xmatrix-system-identity";
 import type { Env } from "./types";
 
@@ -68,18 +69,22 @@ const day = (iso: string) => iso.slice(0, 10);
 /** The card that opens the support conversation, for support's eyes only. */
 async function postSupportCard(env: Env, handoff: SupportHandoff, supportOwnerUserId: string,
   from: { name?: string; email: string }): Promise<void> {
+  const ref = `${handoff.spaceId}/${handoff.id}`;
   const included = handoff.parts.length ? handoff.parts.map((part) => `- ${partLabel[part]}`).join("\n")
     : "- nothing but this line";
+  const agentCommands = handoff.parts.map((part) => `\`xmatrix support read ${ref} ${part}\``);
   await appendHubCard(env, handoff.supportChannelId, {
     commandId: `support-handoff-open:${handoff.id}`, messageId: `support-handoff:${handoff.id}`,
     channelId: handoff.supportChannelId, messageKind: SUPPORT_HANDOFF_MESSAGE_KIND,
     ...supportAuthor(supportOwnerUserId, "Support handoff"),
-    body: [`**${from.name || from.email}** (${from.email}) handed a conversation to xMatrix support:`, "",
+    body: [`**${from.name || from.email}** (${from.email}) reported a problem to xMatrix:`, "",
       quoted(handoff.line), "", "They included:", included, "",
       `Readable until ${day(handoff.expiresAt)} unless they withdraw it. Each read is shown to them.`,
-      ...(handoff.parts.includes("messages") ? ["",
-        `Agents in this conversation read it with \`xmatrix channel history ${handoff.channelId}\`.`] : []),
-      "Answer them on this card (it lands in their conversation as xMatrix support) or by email."].join("\n"),
+      ...(agentCommands.length ? ["",
+        `Agents in this conversation read what was shared with ${agentCommands.join(", ")}${
+          handoff.parts.includes("messages") ? ` (or \`xmatrix channel history ${handoff.channelId}\`)` : ""}.`] : []),
+      `Handoff ref: \`${ref}\`. Answer them on this card (it lands in their conversation as xMatrix support), ` +
+        `with \`xmatrix support reply ${ref} "<reply>"\` after human confirmation, or by email.`].join("\n"),
     residual: { appMetadata: { xmatrixProvenance: "system_fact", xmatrixSystemNotice: true,
       supportHandoff: { grantId: handoff.id, spaceId: handoff.spaceId, channelId: handoff.channelId,
         parts: handoff.parts, expiresAt: handoff.expiresAt, from: { email: from.email,
@@ -154,16 +159,16 @@ export function registerSupportHandoffRoutes(app: Hono<{ Bindings: Env }>): void
     if (!supportSpace) return c.json({ error: "xMatrix support is not set up on this deployment",
       code: "support_unavailable" }, 503);
     const handoffs = repository(c.env);
-    const { handoff, supportOwnerUserId } = await handoffs.handOff({ requestId: crypto.randomUUID(),
+    const { handoff, supportOwnerUserId, supportOwnerMention } = await handoffs.handOff({ requestId: crypto.randomUUID(),
       userId: user.id, channelId: c.req.param("channelId"), supportSpaceId: supportSpace,
       line: request.line, parts: request.parts,
       ...(request.logExcerpt !== undefined ? { logExcerpt: request.logExcerpt } : {}) });
+    const reporter = { email: user.email, ...(user.name ? { name: user.name } : {}) };
     try {
       await openConversation(c.env, { spaceId: supportSpace, channelId: handoff.supportChannelId,
         name: `Support: ${handoff.line.replace(/\s+/gu, " ")}`, mode: "open", userId: supportOwnerUserId,
         metadata: { supportHandoff: { grantId: handoff.id, spaceId: handoff.spaceId } } });
-      await postSupportCard(c.env, handoff, supportOwnerUserId, { email: user.email,
-        ...(user.name ? { name: user.name } : {}) });
+      await postSupportCard(c.env, handoff, supportOwnerUserId, reporter);
     } catch (error) {
       // Support never got it: nothing stays readable.
       await handoffs.revokeHandoff({ requestId: crypto.randomUUID(), spaceId: handoff.spaceId,
@@ -172,6 +177,11 @@ export function registerSupportHandoffRoutes(app: Hono<{ Bindings: Env }>): void
     }
     await postHandoffReceipt(c.env, handoff).catch((error: unknown) => console.error("Support handoff receipt failed",
       { grantId: handoff.id, error: error instanceof Error ? error.message : String(error) }));
+    const triage = launchSupportTriage({
+      handoff, supportOwnerUserId, from: reporter,
+      ...(supportOwnerMention ? { supportOwnerMention } : {}),
+    }, (actorUserId, launch) => launchConversationAgent(c.env, actorUserId, launch));
+    try { c.executionCtx.waitUntil(triage); } catch { await triage; }
     return c.json({ handoff }, 201, NO_STORE);
   }));
 

@@ -28,6 +28,7 @@ import { commandFields } from "./command-fields.js";
 const SUPPORT_TTL_MS = SUPPORT_HANDOFF_DAYS * 24 * 60 * 60_000;
 const DIAGNOSTIC_LIMIT = 50;
 const EXPIRED_EXCERPT_LIMIT = 64;
+const MENTION_TOKEN = /^[^\s@:()]{1,80}$/u;
 
 /** Who reads a handoff on support's side. */
 export type SupportReader = { kind: "user"; id: string } | { kind: "run"; proof: CrossSpaceRunProof };
@@ -74,17 +75,23 @@ async function conversationDiagnostics(tx: DatabaseTransaction, spaceId: string,
 
 export class PostgresSupportHandoffRepository extends PostgresCrossSpaceReadRepository {
   /** The support Space's owner, who opens its conversations; unavailable when it does not exist. */
-  private async supportOwner(requestId: string, supportSpaceId: string): Promise<string> {
-    const owner = await this.inSpace(requestId, "support-handoff.space", supportSpaceId, async (tx) =>
-      (await tx.query<QueryResultRow>({ name: "support_handoff_space_owner_v1", text: `SELECT owner_user_id
-        FROM data.spaces WHERE space_id=$1 LIMIT 1`, values: [supportSpaceId], maxRows: 1 }))[0]?.owner_user_id)
+  private async supportOwner(requestId: string, supportSpaceId: string): Promise<{ userId: string; mention?: string }> {
+    const row = await this.inSpace(requestId, "support-handoff.space", supportSpaceId, async (tx) =>
+      (await tx.query<QueryResultRow>({ name: "support_handoff_space_owner_v2", text: `SELECT s.owner_user_id,
+          h.handle AS owner_handle,h.name AS owner_name,m.display_name AS member_name
+        FROM data.spaces s
+        LEFT JOIN data.space_members m ON m.space_id=s.space_id AND m.user_id=s.owner_user_id
+        LEFT JOIN control.auth_users h ON h.id=s.owner_user_id
+        WHERE s.space_id=$1 LIMIT 1`, values: [supportSpaceId], maxRows: 1 }))[0])
       .catch((error: unknown) => {
         if (error instanceof CrossSpaceReadError && error.status === 404) return undefined;
         throw error;
       });
-    if (typeof owner !== "string") throw new CrossSpaceReadError("support_unavailable", 503,
+    if (typeof row?.owner_user_id !== "string") throw new CrossSpaceReadError("support_unavailable", 503,
       "xMatrix support is not set up on this deployment");
-    return owner;
+    const name = [row.owner_handle, row.owner_name, row.member_name]
+      .find((value): value is string => typeof value === "string" && MENTION_TOKEN.test(value.trim()));
+    return { userId: row.owner_user_id, ...(name ? { mention: `@${name.trim()}` } : {}) };
   }
 
   /** An owner or admin of the person's Space. */
@@ -129,7 +136,7 @@ export class PostgresSupportHandoffRepository extends PostgresCrossSpaceReadRepo
    */
   async handOff(input: { requestId: string; userId: string; channelId: string; supportSpaceId: string;
     line: string; parts: readonly SupportHandoffPart[]; logExcerpt?: string }):
-    Promise<{ handoff: SupportHandoff; supportOwnerUserId: string }> {
+    Promise<{ handoff: SupportHandoff; supportOwnerUserId: string; supportOwnerMention?: string }> {
     const requestId = text(input.requestId, "requestId", 200);
     const userId = text(input.userId, "userId");
     const channelId = text(input.channelId, "channelId");
@@ -145,7 +152,7 @@ export class PostgresSupportHandoffRepository extends PostgresCrossSpaceReadRepo
     const spaceId = await this.channelSpace(requestId, channelId);
     if (spaceId === supportSpaceId) throw new CrossSpaceReadError("same_space", 409,
       "This conversation is already in the support Space");
-    const supportOwnerUserId = await this.supportOwner(requestId, supportSpaceId);
+    const supportOwner = await this.supportOwner(requestId, supportSpaceId);
     const handoff = await this.inSpace(requestId, "support-handoff.create", spaceId, async (tx) => {
       await requireChannelCapability(tx, { capability: "message_content_read", channelId, spaceId,
         principal: { kind: "user", id: userId },
@@ -172,7 +179,8 @@ export class PostgresSupportHandoffRepository extends PostgresCrossSpaceReadRepo
         at.toISOString(), new Date(at.getTime() + SUPPORT_TTL_MS).toISOString(), parts, logExcerpt], maxRows: 1 });
       return supportHandoff(rows[0]!);
     });
-    return { handoff, supportOwnerUserId };
+    return { handoff, supportOwnerUserId: supportOwner.userId,
+      ...(supportOwner.mention ? { supportOwnerMention: supportOwner.mention } : {}) };
   }
 
   /**

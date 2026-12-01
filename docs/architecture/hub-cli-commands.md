@@ -66,6 +66,12 @@ commands keep working.
   a time, and `--otherwise` names the answer taken then ([Norn host](norn-host.md)).
   `cancel <request>` calls such a question off while it is open: only the Instance that asked it can.
 
+- `support read <spaceId>/<grantId> <messages|diagnostics|logs> [--limit] [--before] [--json]` and
+  `support reply <spaceId>/<grantId> <message>… [--json]` (`cli-commands-support.ts`) are Hub-defined
+  commands for Agents triaging a support handoff. They call the Hub's support-handoff routes with the
+  caller's credential so grant authorization, read counting, and revocation apply unchanged
+  ([cross-space read grants](../cross-space-read-grants.md#support-handoffs)).
+
 Moving another command: add it to the Hub table with the same options and
 output, delete its clap definition and handler from the CLI. Older CLIs keep
 their compiled copy.
