@@ -2,7 +2,7 @@ const assert = require("node:assert/strict");
 const test = require("node:test");
 require("./typescript-require.cjs").installTypeScriptRequire();
 
-const { buildConversationRows, foldSummary, sinceDigest, sinceDigestLine } = require("./conversation-activity-rows.ts");
+const { buildConversationRows, foldSummary, sinceDigest, sinceDigestLine, timelineItemWorkflowRun } = require("./conversation-activity-rows.ts");
 
 /**
  * A conversation keeps talk whole and reads a stretch of pull request facts
@@ -208,4 +208,56 @@ test("a connector receipt is drawn on the command it answers, not as a row of it
 
   const edited = buildConversationRows([{ ...command, editedAt: at(2) }, answer]);
   assert.equal(edited.length, 2, "an edited command no longer draws what its original statement returned");
+});
+
+test("followed workflow run verdicts and handoffs join GitHub's slip", () => {
+  sequence = 0;
+  const runUrl = (id) => `https://github.com/LambdaLabsHQ/NomadCafe/actions/runs/${id}`;
+  const run = (id, minute, body, extra = {}) => said(github, body, minute, { messageId: `app:github:run:${id}:c-1`, ...extra });
+  const handedOff = run(1544, 1,
+    `Workflow run [Restore loadCityLabel for single-cafe SSR after #377 (#379) #1544](${runUrl(1544)}) in LambdaLabsHQ/NomadCafe ` +
+    `was cancelled; [fix(seo): use loadCityMeta after #377 replaced loadCityLabel (#380) #1545](${runUrl(1545)}) ` +
+    "took its place, and this conversation follows it now.");
+  const finished = run(1546, 2,
+    `Workflow run [Deploy 5a840e2bf410162ca7f91cf8a833af805960effe #1546](${runUrl(1546)}) in LambdaLabsHQ/NomadCafe ` +
+    `was cancelled; [Deploy 6507b9f25e46e9571f9d6db6d7c395dc9852aa1c #1547](${runUrl(1547)}) took its place and passed.`);
+  const typed = run(1548, 3, "any text", {
+    metadata: {
+      xmatrixGitHubWorkflowRun: {
+        kind: "handed_off",
+        repository: "LambdaLabsHQ/NomadCafe",
+        run: { name: "Release", number: 1548, url: runUrl(1548) },
+        replacedBy: { name: "Release", number: 1549, url: runUrl(1549) },
+      },
+    },
+  });
+
+  assert.deepEqual(timelineItemWorkflowRun(handedOff), {
+    kind: "handed_off",
+    repository: "LambdaLabsHQ/NomadCafe",
+    run: { name: "Restore loadCityLabel for single-cafe SSR after #377 (#379)", number: 1544, url: runUrl(1544) },
+    replacedBy: { name: "fix(seo): use loadCityMeta after #377 replaced loadCityLabel (#380)", number: 1545, url: runUrl(1545) },
+  });
+  assert.deepEqual(timelineItemWorkflowRun(finished), {
+    kind: "replaced_and_completed",
+    repository: "LambdaLabsHQ/NomadCafe",
+    run: { name: "Deploy 5a840e2", number: 1546, url: runUrl(1546) },
+    replacedBy: { name: "Deploy 6507b9f", number: 1547, url: runUrl(1547) },
+    verdict: "passed",
+  });
+  assert.deepEqual(timelineItemWorkflowRun(typed), {
+    kind: "handed_off",
+    repository: "LambdaLabsHQ/NomadCafe",
+    run: { name: "Release", number: 1548, url: runUrl(1548) },
+    replacedBy: { name: "Release", number: 1549, url: runUrl(1549) },
+  });
+
+  const rows = buildConversationRows([
+    githubFact(379, 0, { event: "ci_passed", sha: "3ffa10b" }),
+    handedOff,
+    finished,
+    typed,
+  ]);
+  assert.equal(rows.length, 1, "handoffs fold into the same GitHub slip as PR facts");
+  assert.equal(rows[0].workflowRuns.length, 3);
 });
