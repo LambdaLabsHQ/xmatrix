@@ -1,4 +1,4 @@
-import { channelActivityOf, channelActivityLine, isAddressableAgentInstance, isRetiredPlanActivity, type ChannelMessage,
+import { channelActivityOf, channelActivityLine, isAddressableAgentInstance, isRetiredPlanActivity, isWorkActivity, type ChannelMessage,
   type ChannelSummarySource, type InstanceRecord, type PageDocument } from "@xmatrix/protocol";
 import { browserPageLine, renderAgentTurnMessage, type AgentTurnReader } from "./agent-turn-message";
 
@@ -198,7 +198,10 @@ export function renderLaunchContext(input: {
     const coWrite = launchCoWrite(message);
     if (coWrite) result.coWrite = coWrite;
   }
-  const shown = all.filter((message) => message.messageId !== input.startedForId);
+  // Work activity entries record a Run's own tool steps for humans; Agents skip
+  // them in launch history so peers do not narrate or react to each other's steps.
+  const shown = all.filter((message) =>
+    message.messageId !== input.startedForId && !isWorkActivity(message.metadata));
   // A new conversation's only message is the one the Run was started for: nothing goes in front of it.
   if (!shown.length) return result;
   const kept: string[] = [];

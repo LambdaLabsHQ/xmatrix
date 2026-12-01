@@ -92,9 +92,31 @@ pub(crate) fn publish_channel_activity(
     let report = AgentInstanceClientMessage::ChannelActivity {
         request_id: Some(request_id.clone()),
         channel_id: channel_id.to_string(),
+        message_id: None,
         activity,
     };
     relay.send_report(request_id, report);
+}
+
+/// Commit a completed work span under its pre-allocated `work_message_id` so
+/// watchers replace the live work row in place and refresh/history preserve it.
+/// Only sent when the Hub advertises `channel_activity_work`.
+pub(crate) fn publish_work_activity(
+    relay: &AgentInstanceConnectionClient,
+    channel_id: &str,
+    work_message_id: String,
+    activity: ChannelActivity,
+) {
+    if !relay.hub_accepts("channel_activity_work") {
+        return;
+    }
+    let report = AgentInstanceClientMessage::ChannelActivity {
+        request_id: Some(work_message_id.clone()),
+        channel_id: channel_id.to_string(),
+        message_id: Some(work_message_id.clone()),
+        activity,
+    };
+    relay.send_report(work_message_id, report);
 }
 
 /// The command line of a Codex `commandExecution` item, which the app-server

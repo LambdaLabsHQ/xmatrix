@@ -161,14 +161,20 @@ test("frames reach only a socket that reads them and shows their Channel", async
   assert.deepEqual(showing.sent, []);
 
   await owner.watch(showing);
-  await owner.write(reporting, { seq: 3, append: "watched" });
-  await owner.write(reporting, { seq: 4, channelId: "channel-2", append: "another Channel" });
-  await owner.write(reporting, { seq: 5, append: "x".repeat(4_001) });
-  await owner.write(reporting, { seq: 6, state: "dreaming" });
+  await owner.write(reporting, { seq: 3, append: "watched", workMessageId: "work-1" });
+  await owner.write(reporting, { seq: 4, state: "tool", toolName: "Read", toolDetail: "packages/hub/src/index.ts", workMessageId: "work-1" });
+  await owner.write(reporting, { seq: 5, state: "thinking", toolDetail: "must not appear outside tool state" });
+  await owner.write(reporting, { seq: 6, state: "tool", toolName: "Read", toolDetail: "x".repeat(161) });
+  await owner.write(reporting, { seq: 7, state: "tool", toolName: "Read", toolDetail: "line1\nline2" });
+  await owner.write(reporting, { seq: 8, channelId: "channel-2", append: "another Channel" });
+  await owner.write(reporting, { seq: 9, append: "x".repeat(4_001) });
+  await owner.write(reporting, { seq: 10, state: "dreaming" });
   await owner.write(reporting, { seq: 2 ** 53 });
   await hub.settled();
-  assert.deepEqual(of(showing, "instance_live").map((frame) => frame.seq), [3],
-    "a frame for another Channel than the Run's, and a frame past the protocol's bounds, are dropped");
+  assert.deepEqual(of(showing, "instance_live").map((frame) => [frame.seq, frame.toolDetail, frame.workMessageId]), [
+    [3, undefined, "work-1"],
+    [4, "packages/hub/src/index.ts", "work-1"],
+  ], "a frame for another Channel than the Run's, and a frame past the protocol's bounds, are dropped");
   assert.deepEqual([elsewhere.sent, of(old, "instance_live")], [[], []]);
   assert.deepEqual(hub.cellsAsked(), [], "a person's own Instances are served in their own cell, with no request");
 });
