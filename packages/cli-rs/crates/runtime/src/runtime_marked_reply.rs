@@ -29,6 +29,9 @@ use crate::runtime_page_stream_write::{locked, tell};
 
 /// Longer than a send waits for the Run's first presentation and its append.
 const SETTLE_WITHIN: Duration = Duration::from_secs(45);
+/// Bounded wait for the daemon auth refresh loop to rotate an expired Run token.
+const AUTH_REFRESH_WAIT: Duration = Duration::from_secs(5);
+const AUTH_REFRESH_POLL: Duration = Duration::from_millis(50);
 
 struct Outgoing {
     relay: Arc<AgentInstanceConnectionClient>,
@@ -242,6 +245,60 @@ fn notify(relay: &AgentInstanceConnectionClient, channel_id: &str, prompt: Strin
     tell(&relay.local_event_sender(), channel_id, prompt);
 }
 
+fn is_auth_token_refusal(reason: &str) -> bool {
+    let lower = reason.to_ascii_lowercase();
+    lower.contains("invalid or expired auth token")
+        || lower.contains("expired auth token")
+        || lower.contains("401 unauthorized")
+        || lower.contains("http 401")
+}
+
+async fn wait_for_refreshed_token(
+    relay: &AgentInstanceConnectionClient,
+    previous_token: &str,
+    within: Duration,
+) -> Option<(String, String)> {
+    relay.request_auth_refresh();
+    let deadline = tokio::time::Instant::now() + within;
+    loop {
+        if let Some((hub_url, token)) = relay.hub_http_credential()
+            && token != previous_token
+        {
+            return Some((hub_url, token));
+        }
+        if tokio::time::Instant::now() >= deadline {
+            return None;
+        }
+        tokio::time::sleep(AUTH_REFRESH_POLL).await;
+    }
+}
+
+async fn with_auth_refresh_retry<T, F, Fut>(
+    relay: &AgentInstanceConnectionClient,
+    within: Duration,
+    mut action: F,
+) -> Result<T, String>
+where
+    F: FnMut(String, String) -> Fut,
+    Fut: std::future::Future<Output = Result<T, String>>,
+{
+    let Some((hub_url, token)) = relay.hub_http_credential() else {
+        return Err("this Run's credential is unavailable".into());
+    };
+    match action(hub_url, token.clone()).await {
+        Err(reason) if is_auth_token_refusal(&reason) => {
+            if let Some((fresh_hub_url, fresh_token)) =
+                wait_for_refreshed_token(relay, &token, within).await
+            {
+                action(fresh_hub_url, fresh_token).await
+            } else {
+                Err(reason)
+            }
+        }
+        other => other,
+    }
+}
+
 async fn deliver(send: Outgoing) {
     let Outgoing {
         relay,
@@ -253,12 +310,11 @@ async fn deliver(send: Outgoing) {
     if let Some(control) = reply.control.as_deref() {
         match control {
             MarkedControl::Question(question) => {
-                let result = match relay.hub_http_credential() {
-                    Some((hub_url, token)) => {
-                        send_marked_question(&hub_url, &token, question, &reply.body).await
-                    }
-                    None => Err("this Run's credential is unavailable".into()),
-                };
+                let result = with_auth_refresh_retry(&relay, AUTH_REFRESH_WAIT, |hub_url, token| {
+                    let body = reply.body.clone();
+                    async move { send_marked_question(&hub_url, &token, question, &body).await }
+                })
+                .await;
                 match result {
                     Ok(()) => asked(&channel_id, &question.who, &reply.body),
                     Err(reason) => notify(
@@ -292,25 +348,20 @@ async fn deliver(send: Outgoing) {
                 }
             }
             other => {
-                let author = ReplyAuthor {
-                    agent_name: &agent.name,
-                    agent_id: &agent.id,
-                    instance_id: agent.instance_id.as_deref(),
-                };
-                let result = match relay.hub_http_credential() {
-                    Some((hub_url, token)) => {
-                        execute_marked_control(
-                            &hub_url,
-                            &token,
-                            &channel_id,
-                            author,
-                            other,
-                            &reply.body,
-                        )
-                        .await
+                let result = with_auth_refresh_retry(&relay, AUTH_REFRESH_WAIT, |hub_url, token| {
+                    let author = ReplyAuthor {
+                        agent_name: &agent.name,
+                        agent_id: &agent.id,
+                        instance_id: agent.instance_id.as_deref(),
+                    };
+                    let channel_id = &channel_id;
+                    let body = &reply.body;
+                    async move {
+                        execute_marked_control(&hub_url, &token, channel_id, author, other, body)
+                            .await
                     }
-                    None => Err("this Run's credential is unavailable".into()),
-                };
+                })
+                .await;
                 match result {
                     Ok(summary) => controlled(&channel_id, &summary),
                     Err(reason) => notify(
@@ -327,15 +378,20 @@ async fn deliver(send: Outgoing) {
     let target_channel = reply.channel.as_deref().unwrap_or(&channel_id);
     let rendered_body = message_body(&reply.body);
     let delivered_id = reply.edit.as_deref().unwrap_or(&reply.reply.message_id);
-    let sent = match relay.hub_http_credential() {
-        Some((hub_url, token)) => {
-            if let Some(edit_id) = reply.edit.as_deref() {
-                edit_marked_reply(&hub_url, &token, target_channel, edit_id, &rendered_body)
+    let attachment_paths: Vec<PathBuf> = reply.attachments.iter().map(PathBuf::from).collect();
+    let sent = with_auth_refresh_retry(&relay, AUTH_REFRESH_WAIT, |hub_url, token| {
+        let edit_id = reply.edit.as_deref();
+        let rendered_body = &rendered_body;
+        let attachment_paths = &attachment_paths;
+        let reply = &reply;
+        let agent = &agent;
+        let final_for = final_for.as_deref();
+        async move {
+            if let Some(edit_id) = edit_id {
+                edit_marked_reply(&hub_url, &token, target_channel, edit_id, rendered_body)
                     .await
                     .map(|()| None)
             } else {
-                let attachment_paths: Vec<PathBuf> =
-                    reply.attachments.iter().map(PathBuf::from).collect();
                 send_marked_reply(
                     &hub_url,
                     &token,
@@ -347,19 +403,19 @@ async fn deliver(send: Outgoing) {
                     },
                     MarkedReply {
                         message_id: &reply.reply.message_id,
-                        body: &rendered_body,
+                        body: rendered_body,
                         reply_to: reply.reply.reply_to.as_deref(),
-                        final_for: final_for.as_deref(),
+                        final_for,
                         launch: reply.launch,
                         wait: reply.wait,
-                        attachments: &attachment_paths,
+                        attachments: attachment_paths,
                     },
                 )
                 .await
             }
         }
-        None => Err("this Run's credential is unavailable".into()),
-    };
+    })
+    .await;
     match sent {
         Ok(notice) => {
             self::sent(&channel_id, delivered_id, &reply.body);
@@ -483,5 +539,44 @@ mod tests {
         tokio::time::timeout(Duration::from_secs(5), settle())
             .await
             .expect("settles once the queue is through");
+    }
+
+    #[tokio::test]
+    async fn auth_refusal_triggers_refresh_and_retries_once_with_rotated_token() {
+        let relay = Arc::new(AgentInstanceConnectionClient::new(
+            "ws://127.0.0.1:1/ws/agent-instances".into(),
+            "expired-token".into(),
+            "antigravity".into(),
+            "acp".into(),
+            None,
+        ));
+        let refresher_relay = relay.clone();
+        let refresher = tokio::spawn(async move {
+            refresher_relay.auth_refresh_requested().await;
+            refresher_relay
+                .update_auth_token("fresh-token".into())
+                .unwrap();
+        });
+
+        let seen = Arc::new(Mutex::new(Vec::new()));
+        let seen_attempts = seen.clone();
+        let outcome = with_auth_refresh_retry(&relay, Duration::from_secs(2), move |_, token| {
+            let seen_attempts = seen_attempts.clone();
+            async move {
+                seen_attempts.lock().unwrap().push(token.clone());
+                if token == "expired-token" {
+                    Err("Invalid or expired auth token".into())
+                } else {
+                    Ok("delivered")
+                }
+            }
+        })
+        .await;
+        refresher.await.unwrap();
+        assert_eq!(outcome.as_deref(), Ok("delivered"));
+        assert_eq!(
+            *seen.lock().unwrap(),
+            vec!["expired-token".to_string(), "fresh-token".to_string()]
+        );
     }
 }
