@@ -213,16 +213,7 @@ pub(crate) fn sha256_file(path: &Path) -> Result<(String, u64), String> {
         hasher.update(&buf[..n]);
         total += n as u64;
     }
-    Ok((hex_lower(&hasher.finalize()), total))
-}
-
-fn hex_lower(bytes: &[u8]) -> String {
-    let mut out = String::with_capacity(bytes.len() * 2);
-    for byte in bytes {
-        use std::fmt::Write as _;
-        let _ = write!(&mut out, "{byte:02x}");
-    }
-    out
+    Ok((xmatrix_cli_core::hex::lowercase_hex(&hasher.finalize()), total))
 }
 
 /// Pack `manifest` + git bundles into an owner-only local archive file (`XMHP\x01`).
@@ -298,7 +289,7 @@ pub(crate) fn write_handoff_package_file(
     private(&tmp_path, false)?;
     std::fs::rename(&tmp_path, out_path)
         .map_err(|error| format!("could not finalize handoff package: {error}"))?;
-    Ok((hex_lower(&hasher.finalize()), written))
+    Ok((xmatrix_cli_core::hex::lowercase_hex(&hasher.finalize()), written))
 }
 
 /// Unpack a verified local archive file into `dest_dir` (owner-only), writing
@@ -357,7 +348,7 @@ pub(crate) fn unpack_handoff_package_file(
             .map_err(|error| format!("could not flush workspace bundle {idx}: {error}"))?;
         drop(out);
         private(&target_path, false)?;
-        let actual_sha = hex_lower(&hasher.finalize());
+        let actual_sha = xmatrix_cli_core::hex::lowercase_hex(&hasher.finalize());
         if actual_sha != meta.bundle_sha256 {
             return Err(format!("workspace bundle {idx} SHA-256 verification failed"));
         }
@@ -1128,7 +1119,7 @@ async fn receive_over_transport(
                 offer.package_bytes
             ));
         }
-        let actual_sha = hex_lower(&hasher.finalize());
+        let actual_sha = xmatrix_cli_core::hex::lowercase_hex(&hasher.finalize());
         if actual_sha != offer.package_sha256 {
             return Err("handoff package SHA-256 mismatch".into());
         }
