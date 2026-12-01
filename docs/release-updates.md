@@ -1,5 +1,15 @@
 # Release Updates
 
+## Unreleased: live work stays visible across interim replies, DO hibernation, and catalog changes with lower Hub overhead
+
+Live output previously disappeared mid-turn after an interim marked reply committed, after Durable Object hibernation cleared in-memory watches, or after any Space catalog change invalidated watches without immediate re-subscription; meanwhile every `live_output` frame unconditionally re-serialized the socket's hibernation attachment.
+
+- CLI (`runtime_live_output.rs`): non-final marked replies transition back into `Thinking` under a fresh work span upon closing so watchers keep a live work row before the next tool starts; widens the live frame interval from 80 ms to 120 ms to reduce frame traffic by one third.
+- Hub (`relay-runtime-product-adapter.ts`, `live-output-watches.ts`, `agent-instance-port.ts`, `human-port.ts`, `production-product-port-factory.ts`): skips `socket.serializeAttachment()` on frames that do not mutate persisted session state (`live_output`, `user_watch_channel_live`, `ping`); persists active live watches in Durable Object storage across hibernation; grants watches directly from the `user_focus_channel` authorization read; and reuses active same-cell watch authorization within a 5-minute backstop while Space catalog changes still revoke immediately.
+- Web (`instance-live-state.ts`, `channel-live-watch.ts`, `human-relay.ts`): `commitLiveReply` transitions active non-idle writers back to `thinking` instead of removing their work row; `space_channel_catalog_changed` for the focused Space immediately re-requests the live watch instead of waiting for the 45-second renewal timer.
+
+Hub, CLI, and Web. Recovery is a CI-validated beta reverting this change.
+
 ## Unreleased: work step diffs and timeline notices render as flat paper without shadows
 
 `WorkStepDiffRow`, `AgentTraceToolOutput`, and `MachineRunFailureNotice` combined `.rounded-md` and `.border`, which matched the app's legacy liquid-glass card selectors in `globals.css` and painted a translucent white surface with drop shadows and caustic highlights on the paper timeline. They now use flat borderless tinted paper (`rounded-[8px]` / `rounded-[10px]` with `bg-foreground/[0.045]`), matching message code blocks and connector receipts, with no box-shadow or glass pseudo-elements. The compact Agent avatar inside `.app-work-fold` also uses the flat paper avatar rule instead of liquid glass.
