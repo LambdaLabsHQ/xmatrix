@@ -1639,11 +1639,23 @@ const MessageRow = memo(function MessageRow({
       name: message.author,
       face: <Face of={message.face} size="xs" shape="circle" showKindBadge={false} glass={false} className="shrink-0" />,
     };
-    baseCardBody = workActivity ? (
+    const persistedLive = Boolean(
+      workActivity?.inProgress &&
+      message.senderInstanceId &&
+      (senderStatus === "busy" || senderStatus === "waiting"),
+    );
+    baseCardBody = workActivity && !persistedLive ? (
       <WorkActivityFold activity={workActivity} who={who} />
     ) : (
-      <LiveWorkFold instanceId={liveWork!.instanceId} who={who} fallback="Working" others={liveWork!.others}
-        open={workStepsOpen} onToggle={toggleWorkSteps} />
+      <LiveWorkFold
+        instanceId={liveWork?.instanceId ?? message.senderInstanceId!}
+        who={who}
+        fallback="Working"
+        others={liveWork?.others}
+        {...(workActivity ? { persisted: workActivity, workMessageId: message.messageId } : {})}
+        open={workStepsOpen}
+        onToggle={toggleWorkSteps}
+      />
     );
   } else if (connectorReceipt) {
     baseCardBody = (

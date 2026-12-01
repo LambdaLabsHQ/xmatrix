@@ -1,4 +1,4 @@
-import { plainRecord } from "@xmatrix/protocol";
+import { plainRecord, type ChannelActivity } from "@xmatrix/protocol";
 import { crossChannelReplyOrigin } from "../product-cross-channel-reply";
 import { RuntimeAuthorityOperationError } from "./runtime-operation-failure";
 import type { Env } from "../types";
@@ -8,6 +8,7 @@ import {
   channelMessageHistory,
   committedLiveRouting,
   publishChannelLiveDelivery,
+  updateChannelWorkActivity,
 } from "../channel-messages";
 import { productMessageSenderPresentation } from "../message-sender-presentation";
 import { dispatchProductMessagePostCommit, productMessageControlFinishesBeforeResponse } from "../product-message-post-commit";
@@ -23,6 +24,14 @@ export interface RuntimeMessages {
     context?: Readonly<{ actorUserId?: string; senderRunId?: string }>,
   ): Promise<Record<string, unknown>>;
   acknowledge(input: Record<string, unknown>): Promise<Record<string, unknown>>;
+  /** Update an existing `work` activity entry in place, or return `null` if it does not exist yet. */
+  updateWorkActivity?(input: {
+    commandId?: string;
+    channelId: string;
+    messageId: string;
+    principal: { kind: "agent"; id: string };
+    activity: Extract<ChannelActivity, { kind: "work" }>;
+  }): Promise<Record<string, unknown> | null>;
 }
 
 /** A runtime socket's message commands, against PostgreSQL; failures carry their classification. */
@@ -35,6 +44,19 @@ export function runtimeMessages(
     async acknowledge(input) {
       const channelId = requiredChannelId("acknowledge-message", input);
       return messageCall("acknowledge-message", () => acknowledgeChannelMessage(env, channelId, input));
+    },
+    async updateWorkActivity(input) {
+      const channelId = requiredChannelId("update-work-activity", input);
+      try {
+        return await updateChannelWorkActivity(env, channelId, input, scheduleBackground);
+      } catch (error) {
+        const failure = postgresMessageFailure(error);
+        throw new RuntimeAuthorityOperationError("update-work-activity", failure.status, {
+          ...failure.body,
+          ...(failure.diagnosticId ? { diagnosticId: failure.diagnosticId } : {}),
+          ...(failure.reason ? { reason: failure.reason } : {}),
+        }, failure.reported);
+      }
     },
     async append(input, context) {
       const channelId = requiredChannelId("append-message", input);
