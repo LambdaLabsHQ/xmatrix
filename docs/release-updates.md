@@ -1,5 +1,11 @@
 # Release Updates
 
+## Unreleased: a person's message that joins a running turn is answered before the Agent's next step
+
+A plain message sent while an Agent was working joins its running turn without interrupting it. The note the Agent read with it asked only for an acknowledgment "if continuing will take more than one quick step", so an Agent that judged its next step quick kept working and the person saw no answer until the turn ended; with live output showing the Agent busy, it read as the message being ignored, and people took to @-mentioning the Agent, which cancels its running turn and whatever command it was in. The note (`steered_turn_input`) now says that a person's message is answered in the Channel before the next step, even in one sentence, and that the work then continues or adjusts. Which messages join, interrupt or wait is unchanged.
+
+CLI. Recovery is a CI-validated beta reverting this change.
+
 ## Unreleased: large glass panes no longer show a grey band along their bottom and right
 
 Share, and every other dialog pane of the wood theme, drew a thick grey band inside its bottom and right edges. The pane blurred its backdrop by 22px before the rim lens bent it: the blur spread the pane's own drop shadow into its edge, and the lens folded that grey inward. The lens now bends the backdrop first and the blur follows, so the rim refracts what is behind the pane and the shadow stays outside it. Web only. Recovery is a CI-validated beta reverting this change.
