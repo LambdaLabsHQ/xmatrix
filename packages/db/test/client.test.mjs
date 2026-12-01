@@ -12,12 +12,14 @@ import {
   DatabaseContractError,
   DatabasePlacementStaleError,
   DatabaseRowLimitError,
+  lostBeforeCommit,
   SpacePlacementHints,
   PostgresAccountDeletionRepository,
   readRegistrationQuotaState,
   readOwnerRegistrationQuotaState,
   registrationQuotaKey,
 } from "../dist/index.js";
+import { openingReplayExhausted } from "../dist/client.js";
 
 function fakeFactory(options = {}) {
   const calls = [];
@@ -470,11 +472,12 @@ test("lost wire responses discard the checkout without queuing rollback or anoth
 });
 
 
-// Hyperdrive drops the origin connection while the transaction's opening
-// round trip is in flight (XMATRIX-HUB-AP/CJ/DG/DR/E9/EE): nothing ran yet.
+// Hyperdrive drops the origin connection or hits 53300 on one shard while the
+// transaction's opening round trip is in flight (XMATRIX-HUB-AP/C9/CJ/DG/DR/E9/EE).
 for (const failure of [
   () => new Error("Connection terminated unexpectedly"),
   () => Object.assign(new Error("Connection to the origin database was lost."), { code: "08006" }),
+  () => Object.assign(new Error("remaining connection slots are reserved for roles with the SUPERUSER attribute"), { code: "53300" }),
 ]) test(`a transaction whose opening lost "${failure().message}" opens once more on a fresh checkout`, async () => {
   for (const placement of [undefined, context.placement]) {
     // A placed opening reads its fence row; every statement answers it here.
@@ -1007,6 +1010,53 @@ test("account-deletion admission surfaces a second lost read and destroys both c
   await assert.rejects(repository.pending(), error => error === second);
   assert.equal(fake.clients.length, 2, "one retry, with no third checkout");
   assert.deepEqual(fake.clients.map(client => client.releases), [[true], [true]]);
+});
+
+// XMATRIX-HUB-C9/F7: Hyperdrive lazily acquires an origin slot on the first
+// statement, so one pool shard can answer 53300 while another holds idle slots.
+test("53300 at single-read or opening start retries once via the breaker, never mid-transaction or on COMMIT", async () => {
+  const slotError = () => Object.assign(new Error("remaining connection slots are reserved"), { code: "53300" });
+  assert.equal(lostBeforeCommit(slotError()), false, "53300 is answered, never an unknown lost wire");
+
+  for (const placement of [undefined, context.placement]) {
+    const fake = retryPool(/single_read/u, [slotError()]);
+    const db = createAuthorityDatabase({ connectionString: "postgres://fixture", shardId: "shard-0",
+      poolFactory: fake.factory, connectivityBreaker: new ConnectivityBreaker("shard-0") });
+    assert.deepEqual(await db.transaction({ ...singleRead, ...(placement ? { placement } : {}) }, readOne), [{ id: 1 }]);
+    assert.equal(fake.clients.length, 2);
+    assert.deepEqual(fake.clients.map(client => client.releases), [[true], [false]]);
+  }
+
+  const secondOpen = slotError();
+  const exhausted = retryPool(/^BEGIN;/u, [slotError(), secondOpen, slotError()]);
+  await assert.rejects(createAuthorityDatabase({ connectionString: "postgres://fixture", shardId: "shard-0",
+    poolFactory: exhausted.factory, connectivityBreaker: new ConnectivityBreaker("shard-0") })
+    .transaction(context, async () => assert.fail("callback must not run")), error => error === secondOpen);
+  assert.equal(openingReplayExhausted(secondOpen), true);
+  assert.deepEqual(databaseFailureEvidence(secondOpen).map(item => [item.phase, item.code]),
+    [["begin", "53300"], ["begin", "53300"]]);
+  assert.equal(exhausted.clients.length, 2);
+  assert.equal(exhausted.clients.some(client => client.queries.includes("ROLLBACK")), false);
+
+  const breaker = new ConnectivityBreaker("shard-0");
+  for (let i = 0; i < 4; i++) breaker.failure();
+  const blocked = slotError();
+  const gated = retryPool(/single_read/u, [blocked]);
+  await assert.rejects(createAuthorityDatabase({ connectionString: "postgres://fixture", shardId: "shard-0",
+    poolFactory: gated.factory, connectivityBreaker: breaker }).transaction(singleRead, readOne),
+  error => error === blocked);
+  assert.equal(gated.clients.length, 1, "open breaker stops the retry storm");
+  assert.deepEqual(databaseFailureEvidence(blocked).map(item => item.code), ["53300", "DATABASE_CIRCUIT_OPEN"]);
+
+  for (const stage of [/^SELECT one$/u, /^COMMIT$/u]) {
+    const mid = slotError();
+    const fake = retryPool(stage, [mid]);
+    await assert.rejects(createAuthorityDatabase({ connectionString: "postgres://fixture", shardId: "shard-0",
+      poolFactory: fake.factory, connectivityBreaker: new ConnectivityBreaker("shard-0") })
+      .transaction({ requestId: "mid-53300", operation: "write" }, readOne),
+    error => error === mid && !(error instanceof DatabaseCommitUnknownError));
+    assert.equal(fake.clients.length, 1, `53300 on ${stage} must not retry`);
+  }
 });
 
 // HUB-9P/9R: retries already exist, but the thrown error lost the first
