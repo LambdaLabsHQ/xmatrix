@@ -407,8 +407,13 @@ export class PostgresRegistrationLaunchRepository extends RegistrationPreparatio
     const requestDigest = await digestCanonicalCloneCborV1({ ...identity, body: bodyHash,
       ...(Object.keys(runMetadata).length ? { runMetadata } : {}) });
     // A `machine:` condition is checked against the Machine's name inside the
-    // Space transactions below; read it now, outside them.
-    if (/\bmachine:/u.test(input.body)) await this.machineName(key.ownerUserId, key.machineId);
+    // Space transactions below; read it now, outside them. Programmatic
+    // launches (handoffs, Norn routines) pass `launchConditions.machine`
+    // without spelling `machine:` in `body`.
+    if (/\bmachine:/u.test(input.body) ||
+        (input.launchConditions?.machine !== undefined && input.launchConditions.machine !== key.machineId)) {
+      await this.machineName(key.ownerUserId, key.machineId);
+    }
     const intent = await this.database.transaction({ requestId: input.commandId, operation: "registration.launch.stage",
       placement: this.placement }, async tx => {
       const source = await this.source(tx, input);

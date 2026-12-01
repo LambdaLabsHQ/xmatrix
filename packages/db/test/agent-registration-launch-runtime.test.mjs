@@ -109,3 +109,47 @@ test('a launch adds exactly the access grant of its confirmed mode', () => {
   assert.deepEqual(fields('codex').access.session, { sandbox: 'danger-full-access', approvalPolicy: 'never' });
   assert.deepEqual(fields('deepseek').access.env, { DSH_PERMISSION_MODE: 'danger-full-access' });
 });
+
+test('prepare reads launchConditions.machine name before opening registration.launch.stage', async () => {
+  const { PostgresRegistrationLaunchRepository } = await import('../dist/agent-registration-launch.js');
+  const events = [];
+  let openSpaceTransactions = 0;
+  const stopped = new Error('stage reached');
+  const database = {
+    cacheMode: 'disabled',
+    transaction: async (context, work) => {
+      events.push(`space:${context.operation}`);
+      openSpaceTransactions += 1;
+      try {
+        return await work({
+          query: async (query) => {
+            if (query.name === 'registration_launch_command_lock_v1') throw stopped;
+            return [];
+          },
+        });
+      } finally {
+        openSpaceTransactions -= 1;
+      }
+    },
+  };
+  const directory = {
+    cacheMode: 'disabled',
+    transaction: async (context, work) => {
+      assert.equal(openSpaceTransactions, 0, `${context.operation} must never open inside an active Space transaction`);
+      events.push(`directory:${context.operation}`);
+      return work({ query: async () => [{ name: 'build-box' }] });
+    },
+  };
+  const launches = new PostgresRegistrationLaunchRepository(database, directory, { spaceId: 'space-1', shardId: 'shard-0', placementEpoch: 1 });
+  await assert.rejects(() => launches.prepare({
+    commandId: 'handoff-cmd-1',
+    actorUserId: 'user-1',
+    channelId: 'channel-1',
+    selectionIndex: 0,
+    body: 'Continue the task without mentioning any machine tag.',
+    launchConditions: { machine: 'build-box' },
+    key: { spaceId: 'space-1', ownerUserId: 'user-1', machineId: 'machine-1', harness: 'claude' },
+    requirements: { harness: 'claude', model: 'claude-sonnet-5', unattended: false, requiredCapabilities: [] },
+  }), error => error === stopped);
+  assert.deepEqual(events, ['directory:registration.launch.machine-name', 'space:registration.launch.stage']);
+});
