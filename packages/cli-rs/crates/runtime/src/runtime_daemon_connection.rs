@@ -2073,6 +2073,9 @@ pub(crate) const DAEMON_CAPABILITIES: &[&str] = &[
     "machine_harness_quota_access_v1",
     // A stop may push the Run's whole checkout to a handoff branch.
     "machine_handoff_export_v1",
+    // Handoff workspaces are packed locally and transferred peer-to-peer with
+    // ephemeral E2EE (X25519 + ChaCha20-Poly1305), never stored in Hub DB/GitHub.
+    "machine_handoff_p2p_v1",
     // The owner lists and reclaims this machine's git worktrees.
     "machine_worktree_action_v1",
     // The owner previews a redacted tail of this daemon's log for a support handoff.
@@ -2202,6 +2205,7 @@ async fn run_daemon_connection(
     }
     crate::runtime_machine_network::configure(hub_url.to_string());
     let run_registry: DaemonRunRegistry = Arc::new(AsyncMutex::new(HashMap::new()));
+    let handoff_p2p = runtime_handoff_p2p::HandoffTransferServer::new();
     let auth_broker =
         spawn_daemon_auth_broker(hub_url.to_string(), daemon_session.clone(), relay.clone())
             .await?;
@@ -2284,6 +2288,7 @@ async fn run_daemon_connection(
         spawn_inflight: spawn_inflight.clone(),
         relay: relay.clone(),
         command_results: command_results.clone(),
+        handoff_p2p: handoff_p2p.clone(),
     };
     let _spawn_intent_poll_handle = spawn_daemon_spawn_intent_poll_task(spawn_runtime.clone());
     if let Err(err) = persist_daemon_ready_state(profile_manager) {
@@ -2479,6 +2484,8 @@ async fn run_daemon_connection(
                         let run_registry = run_registry.clone();
                         let command_results = command_results.clone();
                         let auth_broker = auth_broker.clone();
+                        let handoff_p2p = handoff_p2p.clone();
+                        let own_machine_id = machine_id.clone();
                         let (control_id, _) = command_dispatch.expect("command has a control ID");
                         config::spawn_profile_task(async move {
                             let Some(request) = DaemonStopRequest::from_command(command.clone()) else {
@@ -2531,17 +2538,15 @@ async fn run_daemon_connection(
                             };
                             // Resolve retained disk authority only after the stop:
                             // never hold the pool lock while awaiting registry work.
-                            let export_source = if export_source.is_none() && result.is_ok() {
-                                request.retained_export_source().await
-                            } else { export_source };
-                            let handoff_export = handoff_export_for_stop(
-                                request.handoff_export.as_ref(),
-                                &result,
+                            let report = finalize_daemon_stop_report(
+                                request,
+                                result,
                                 export_source,
                                 auth_broker.as_ref(),
+                                &handoff_p2p,
+                                &own_machine_id,
                             )
                             .await;
-                            let report = request.into_report(result, handoff_export);
                             if let Err(err) = send_command_result(
                                 &command_results,
                                 &control_id,
@@ -2851,6 +2856,25 @@ async fn run_daemon_connection(
                             );
                             cli_update_gate.request(&cli_release_notices, &relay);
                         }
+                    }
+                    MachineDaemonConnectionEvent::HandoffRelay {
+                        transfer_id,
+                        pipe_path,
+                        pipe_token,
+                    } => {
+                        let handoff_p2p = handoff_p2p.clone();
+                        let hub_url = hub_url.to_string();
+                        config::spawn_profile_task(async move {
+                            if let Err(error) = handoff_p2p
+                                .serve_via_relay(&hub_url, &transfer_id, &pipe_path, &pipe_token)
+                                .await
+                            {
+                                eprintln!(
+                                    "{} E2EE handoff relay transfer {transfer_id} failed: {error}",
+                                    "⚠".yellow().bold()
+                                );
+                            }
+                        });
                     }
                     MachineDaemonConnectionEvent::CliRelease { channel, version } => {
                         if update_authority

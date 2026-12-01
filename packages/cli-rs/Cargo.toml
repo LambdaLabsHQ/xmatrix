@@ -72,6 +72,7 @@ open = "5"
 portable-pty = "0.9"
 regex = "1"
 reqwest = { version = "0.13", default-features = false }
+ring = "0.17"
 rustls = { version = "0.23", default-features = false }
 serde = "1"
 serde_json = "1"

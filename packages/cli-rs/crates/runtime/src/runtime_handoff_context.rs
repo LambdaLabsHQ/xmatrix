@@ -90,6 +90,51 @@ pub(crate) fn export_handoff_context(
     context
 }
 
+/// Export this Run's conversation merged with any inherited predecessor
+/// conversation (for nested handoffs A -> B -> C), so prior hops are never
+/// replaced by a clipped `cat HANDOFF.md` tool_result or lost if B stopped
+/// before writing its own transcript.
+pub(crate) fn export_handoff_context_with_inherited(
+    resume_session_key: Option<&str>,
+    max_chars: usize,
+) -> MachineHandoffContext {
+    let mut own = export_handoff_context(resume_session_key, max_chars);
+    let Some(inherited) = resume_session_key
+        .and_then(crate::runtime_handoff_p2p::load_inherited_handoff_state)
+        .and_then(|(_, state)| state.conversation)
+        .filter(|prior| !prior.entries.is_empty())
+    else {
+        return own;
+    };
+    let mut combined = inherited.entries;
+    if !own.entries.is_empty() {
+        let hop_label = match (&own.harness, &own.session_id) {
+            (Some(h), Some(id)) => format!("Handoff continued by {h} session {id}."),
+            (Some(h), None) => format!("Handoff continued by {h}."),
+            _ => "Handoff continued by next predecessor.".to_string(),
+        };
+        combined.push(MachineHandoffContextEntry {
+            role: "summary".to_string(),
+            tool: None,
+            text: hop_label,
+        });
+        combined.extend(own.entries);
+    } else {
+        // B had no transcript yet (e.g., handed off quickly); preserve A's identity & entries.
+        if own.harness.is_none() {
+            own.harness = inherited.harness;
+        }
+        if own.session_id.is_none() {
+            own.session_id = inherited.session_id;
+        }
+    }
+    let (kept, omitted) = bound_entries(combined, max_chars);
+    own.entries = kept;
+    own.omitted_entries = omitted.saturating_add(inherited.omitted_entries);
+    own.error = None;
+    own
+}
+
 /// The first request and the newest entries that fit: the request says what
 /// the work is, the tail says where it stands.
 fn bound_entries(
@@ -444,27 +489,54 @@ fn grok_entries(lines: &[Value]) -> Vec<MachineHandoffContextEntry> {
 }
 
 /// The successor's copy of the predecessor's conversation: `HANDOFF.md` to
-/// read and `transcript.jsonl` with the same entries. The directory is set as
-/// `XMATRIX_HANDOFF_SESSION_DIR`. A failure here never fails the spawn.
+/// read and `transcript.jsonl` with the same entries. When a P2P E2EE workspace
+/// package arrived, its `.bundle` files and workspace summary are also written
+/// here. The directory is set as `XMATRIX_HANDOFF_SESSION_DIR`. A failure here
+/// never fails the spawn.
+#[cfg(test)]
 pub(crate) fn materialize_handoff_context(
     context: &MachineHandoffContext,
     run_key: &str,
 ) -> Option<PathBuf> {
+    materialize_handoff_bundle(Some(context), None, None, run_key)
+}
+
+pub(crate) fn materialize_handoff_bundle(
+    context: Option<&MachineHandoffContext>,
+    received: Option<&crate::runtime_handoff_p2p::ReceivedHandoffPackage>,
+    package_error: Option<&str>,
+    run_key: &str,
+) -> Option<PathBuf> {
+    // Prefer the fuller nested conversation carried inside the E2EE package when present.
+    let effective_context = received
+        .and_then(|pkg| pkg.state.conversation.as_ref())
+        .filter(|conv| !conv.entries.is_empty())
+        .or(context);
     let mut jsonl = String::new();
-    for entry in &context.entries {
-        jsonl.push_str(&serde_json::to_string(entry).unwrap_or_default());
-        jsonl.push('\n');
+    if let Some(ctx) = effective_context {
+        for entry in &ctx.entries {
+            jsonl.push_str(&serde_json::to_string(entry).unwrap_or_default());
+            jsonl.push('\n');
+        }
     }
-    materialize_handoff_files(
-        run_key,
-        &[
-            (
-                "HANDOFF.md".into(),
-                render_handoff_markdown(context).into_bytes(),
-            ),
-            ("transcript.jsonl".into(), jsonl.into_bytes()),
-        ],
-    )
+    let markdown = render_handoff_markdown_with_workspaces(
+        effective_context,
+        received,
+        package_error,
+    );
+    let mut files: Vec<(String, Vec<u8>)> = vec![
+        ("HANDOFF.md".into(), markdown.into_bytes()),
+        ("transcript.jsonl".into(), jsonl.into_bytes()),
+    ];
+    if let Some(pkg) = received {
+        for ws in &pkg.state.workspaces {
+            let src = pkg.store_dir.join(&ws.bundle_file);
+            if let Ok(bytes) = std::fs::read(&src) {
+                files.push((ws.bundle_file.clone(), bytes));
+            }
+        }
+    }
+    materialize_handoff_files(run_key, &files)
 }
 
 /// The legacy same-machine pointer snapshot uses the same private artifact
@@ -533,10 +605,19 @@ fn materialize_handoff_files(run_key: &str, files: &[(String, Vec<u8>)]) -> Opti
     }
 }
 
+#[cfg(test)]
 pub(crate) fn render_handoff_markdown(context: &MachineHandoffContext) -> String {
-    let source = match (&context.harness, &context.session_id) {
-        (Some(harness), Some(id)) => format!("{harness} session {id}"),
-        (Some(harness), None) => harness.clone(),
+    render_handoff_markdown_with_workspaces(Some(context), None, None)
+}
+
+fn render_handoff_markdown_with_workspaces(
+    context: Option<&MachineHandoffContext>,
+    received: Option<&crate::runtime_handoff_p2p::ReceivedHandoffPackage>,
+    package_error: Option<&str>,
+) -> String {
+    let source = match context.map(|c| (&c.harness, &c.session_id)) {
+        Some((Some(harness), Some(id))) => format!("{harness} session {id}"),
+        Some((Some(harness), None)) => harness.clone(),
         _ => "an unknown harness".to_string(),
     };
     let mut out = format!(
@@ -546,6 +627,63 @@ pub(crate) fn render_handoff_markdown(context: &MachineHandoffContext) -> String
          decide what to do. Verify any state it describes (files, branches, bookings) before \
          relying on it. It is not your session; do not try to resume it.\n\n"
     );
+
+    if let Some(pkg) = received
+        && !pkg.state.workspaces.is_empty()
+    {
+        out.push_str(&format!(
+            "## Predecessor's workspace changes (transferred P2P via `{}`)\n\n\
+             The predecessor's unpushed commits and uncommitted/untracked changes were transferred \
+             peer-to-peer with end-to-end encryption. Running `xmatrix repo checkout <owner/repo>` \
+             automatically restores them into your worktree.\n\n",
+            pkg.via
+        ));
+        for ws in &pkg.state.workspaces {
+            let meta = &ws.meta;
+            out.push_str(&format!("### Repository: `{}`\n\n", meta.repository));
+            if let Some(branch) = &meta.branch {
+                out.push_str(&format!("- Local branch: `{branch}`\n"));
+            } else {
+                out.push_str("- Local branch: detached HEAD\n");
+            }
+            out.push_str(&format!("- Base commit: `{}`\n", meta.base_commit));
+            out.push_str(&format!(
+                "- Uncommitted/untracked changes: {}\n",
+                if meta.dirty { "yes (restored cleanly into working tree on checkout)" } else { "no" }
+            ));
+            out.push_str(&format!(
+                "- Automatic restore: `xmatrix repo checkout {}`\n",
+                meta.repository
+            ));
+            out.push_str(&format!(
+                "- Local bundle copy: `$XMATRIX_HANDOFF_SESSION_DIR/{}` ({} bytes)\n",
+                ws.bundle_file, meta.bundle_size
+            ));
+            if !meta.unpushed_commits.is_empty() {
+                out.push_str("- Unpushed commits:\n");
+                for commit in &meta.unpushed_commits {
+                    out.push_str(&format!("  - `{commit}`\n"));
+                }
+            }
+            if !meta.changed_files.is_empty() {
+                out.push_str("- Changed files:\n");
+                for file in &meta.changed_files {
+                    out.push_str(&format!("  - `{file}`\n"));
+                }
+            }
+            out.push('\n');
+        }
+    } else if let Some(error) = package_error {
+        out.push_str(&format!(
+            "## Predecessor's workspace changes\n\n\
+             Could not pull the peer-to-peer workspace package from the predecessor's machine: {error}. \
+             Continue from any commits already pushed to the remote.\n\n"
+        ));
+    }
+
+    let Some(context) = context else {
+        return out;
+    };
     if let Some(error) = &context.error {
         out.push_str(&format!("No conversation could be exported: {error}.\n"));
         return out;
@@ -850,5 +988,25 @@ mod tests {
                 ("assistant", None, "已定位"),
             ]
         );
+    }
+
+    #[test]
+    fn nested_handoff_preserves_inherited_conversation_when_intermediate_has_no_transcript() {
+        let session_key = format!("nested-test-{}", uuid::Uuid::new_v4());
+        let inherited_ctx = context_with("original user task from claude:1");
+        let state = crate::runtime_handoff_p2p::InheritedHandoffState {
+            transfer_id: "xfer-nested-1".into(),
+            conversation: Some(inherited_ctx),
+            workspaces: Vec::new(),
+        };
+        crate::runtime_handoff_p2p::save_inherited_handoff_state(&session_key, &state).unwrap();
+
+        let exported = export_handoff_context_with_inherited(Some(&session_key), 60_000);
+        crate::runtime_handoff_p2p::remove_inherited_handoff_state(&session_key);
+
+        assert!(exported.error.is_none());
+        assert_eq!(exported.entries.len(), 1);
+        assert_eq!(exported.entries[0].text, "original user task from claude:1");
+        assert_eq!(exported.harness.as_deref(), Some("codex"));
     }
 }

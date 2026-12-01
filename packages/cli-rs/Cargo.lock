@@ -3385,6 +3385,7 @@ dependencies = [
  "portable-pty",
  "regex",
  "reqwest",
+ "ring",
  "rustls",
  "serde",
  "serde_json",

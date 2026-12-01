@@ -2486,7 +2486,7 @@ fn daemon_stop_results_preserve_exact_command_identity_and_failure_pid() {
         } else {
             Err(super::CliError::Launch("stop failed".into()))
         };
-        let report = serde_json::to_value(request.into_report(result, None)).unwrap();
+        let report = serde_json::to_value(request.into_report(result, None, None, None)).unwrap();
         for key in [
             "requestId",
             "runId",

@@ -789,6 +789,70 @@ async fn handle_daemon_spawn_request(
         }
     }
 
+    let mut received_handoff_package: Option<runtime_handoff_p2p::ReceivedHandoffPackage> = None;
+    let mut handoff_package_error: Option<String> = None;
+    if let (Some(offer), Some(session_key)) = (
+        intent.handoff_package.as_ref(),
+        intent.resume_session_key.as_deref(),
+    ) {
+        match runtime_handoff_p2p::pull_handoff_package(
+            hub_url,
+            Some(machine_credential.as_str()),
+            machine_id,
+            offer,
+            session_key,
+        )
+        .await
+        {
+            Ok(received) => {
+                eprintln!(
+                    "{} received P2P handoff package via {} ({} workspace(s))",
+                    "✓".green().bold(),
+                    received.via,
+                    received.state.workspaces.len()
+                );
+                // If this legacy spawn already leased a fresh repo-pool slot,
+                // auto-restore the matching workspace bundle directly into it.
+                if !intent.resume
+                    && !intent.handoff_transfer
+                    && let Some(binding) = repo_pool_binding.as_ref()
+                    && let Err(error) = restore_inherited_handoff_into_worktree(
+                        session_key,
+                        &binding.canonical_repo_identity,
+                        Path::new(&spawn_workspace.canonical_cwd),
+                    )
+                    .await
+                {
+                    eprintln!(
+                        "{} could not auto-restore P2P handoff into leased worktree: {error}",
+                        "⚠".yellow().bold()
+                    );
+                }
+                received_handoff_package = Some(received);
+            }
+            Err(error) => {
+                eprintln!(
+                    "{} could not pull P2P handoff package: {error}",
+                    "⚠".yellow().bold()
+                );
+                handoff_package_error = Some(error);
+            }
+        }
+    } else if let (Some(context), Some(session_key)) = (
+        intent.handoff_context.as_ref(),
+        intent.resume_session_key.as_deref(),
+    ) {
+        // Persist conversation-only handoff context for nested handoffs (A -> B -> C).
+        let _ = runtime_handoff_p2p::save_inherited_handoff_state(
+            session_key,
+            &runtime_handoff_p2p::InheritedHandoffState {
+                transfer_id: String::new(),
+                conversation: Some(context.clone()),
+                workspaces: Vec::new(),
+            },
+        );
+    }
+
     let baseline_warning_prompt = repo_pool_binding.as_ref().and_then(|binding| binding.baseline.as_ref())
         .filter(|baseline| baseline.warn_agent).map(|baseline| format!(
             "Repository continuity warning: this continued task's recorded base {} @ {} is no longer an ancestor of the confirmed remote default branch. Your checkout and uncommitted work have been preserved. Before publishing, check the current remote history and avoid reintroducing removed commits.\n\n{}",
@@ -829,6 +893,8 @@ async fn handle_daemon_spawn_request(
             resume_session_key: intent.resume_session_key.as_deref(),
             handoff_source_resume_session_key: intent.handoff_source_resume_session_key.as_deref(),
             handoff_context: intent.handoff_context.as_ref(),
+            received_handoff_package: received_handoff_package.as_ref(),
+            handoff_package_error: handoff_package_error.as_deref(),
             goal: intent.goal.as_ref(),
             initial_message_source: intent.initial_message_source.as_ref(),
             requested_model: intent.requested_model.as_deref(),
@@ -2189,6 +2255,8 @@ struct HeadlessAgentSpawn<'a> {
     resume_session_key: Option<&'a str>,
     handoff_source_resume_session_key: Option<&'a str>,
     handoff_context: Option<&'a MachineHandoffContext>,
+    received_handoff_package: Option<&'a runtime_handoff_p2p::ReceivedHandoffPackage>,
+    handoff_package_error: Option<&'a str>,
     goal: Option<&'a protocol::AgentGoalStatus>,
     initial_message_source: Option<&'a protocol::AgentRuntimeMessageSource>,
     requested_model: Option<&'a str>,
@@ -2305,6 +2373,8 @@ async fn spawn_headless_agent(
         resume_session_key,
         handoff_source_resume_session_key,
         handoff_context,
+        received_handoff_package,
+        handoff_package_error,
         goal,
         initial_message_source,
         requested_model,
@@ -2569,13 +2639,27 @@ async fn spawn_headless_agent(
     if let Some(repo) = checkout_repo {
         command.env(xmatrix_cli_core::bootstrap::CHECKOUT_REPO_ENV, repo);
     }
-    // A cross-machine handoff carries the predecessor's conversation; the
-    // same-machine path still points at its session files.
-    if let Some(dir) = handoff_context
-        .and_then(|context| runtime_handoff_context::materialize_handoff_context(
-            context, run_id.or(execution_key).unwrap_or(agent_name)))
-        .or_else(|| handoff_source_resume_session_key.and_then(runtime_handoff_context::materialize_handoff_session_snapshot))
+    // A cross-machine handoff carries the predecessor's conversation and any
+    // P2P E2EE workspace package; the same-machine path still points at its
+    // session files.
+    let handoff_dir = if handoff_context.is_some()
+        || received_handoff_package.is_some()
+        || handoff_package_error.is_some()
     {
+        runtime_handoff_context::materialize_handoff_bundle(
+            handoff_context,
+            received_handoff_package,
+            handoff_package_error,
+            run_id.or(execution_key).unwrap_or(agent_name),
+        )
+    } else {
+        None
+    }
+    .or_else(|| {
+        handoff_source_resume_session_key
+            .and_then(runtime_handoff_context::materialize_handoff_session_snapshot)
+    });
+    if let Some(dir) = handoff_dir {
         command.env("XMATRIX_HANDOFF_SESSION_DIR", dir.display().to_string());
     }
     if goal.is_some()

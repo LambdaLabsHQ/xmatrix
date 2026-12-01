@@ -1137,6 +1137,7 @@ fn machine_stop_result_echoes_exact_abandon_authority() {
         error: None,
         handoff_export: None,
         handoff_context: None,
+        handoff_package: None,
         relay_lease: None,
     };
     let value = serde_json::to_value(report).expect("serialize stop result");
@@ -1190,6 +1191,7 @@ fn machine_stop_carries_a_handoff_export_both_ways() {
             error: None,
         }),
         handoff_context: None,
+        handoff_package: None,
         relay_lease: None,
     };
     let value = serde_json::to_value(report).expect("serialize stop result");

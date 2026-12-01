@@ -382,6 +382,7 @@ struct DaemonSpawnRequest {
     handoff_source_instance_id: Option<String>,
     handoff_source_resume_session_key: Option<String>,
     handoff_context: Option<MachineHandoffContext>,
+    handoff_package: Option<MachineHandoffPackageOffer>,
     goal: Option<protocol::AgentGoalStatus>,
     run_worktree: bool,
     remote_repo: Option<String>,
@@ -440,6 +441,7 @@ impl DaemonSpawnRequest {
             handoff_source_instance_id,
             handoff_source_resume_session_key,
             handoff_context,
+            handoff_package,
             context,
             goal,
             run_worktree,
@@ -493,6 +495,7 @@ impl DaemonSpawnRequest {
             handoff_source_instance_id,
             handoff_source_resume_session_key,
             handoff_context,
+            handoff_package,
             initial_message_source: context
                 .as_ref()
                 .and_then(|value| value.initial_message_source.clone()),
@@ -2656,6 +2659,7 @@ struct DaemonSpawnRuntime {
     spawn_inflight: DaemonSpawnInflight,
     relay: SharedMachineDaemonConnection,
     command_results: DaemonCommandResults,
+    handoff_p2p: runtime_handoff_p2p::HandoffTransferServer,
 }
 
 impl DaemonSpawnRuntime {
@@ -2719,6 +2723,7 @@ fn spawn_daemon_spawn_intent_poll_task(runtime: DaemonSpawnRuntime) -> tokio::ta
             command_results,
             request_broker,
             auth_broker,
+            handoff_p2p,
             ..
         } = runtime.clone();
         let mut retry_delay_ms = DAEMON_CONTROL_POLL_RETRY_BASE_MS;
@@ -2829,14 +2834,15 @@ fn spawn_daemon_spawn_intent_poll_task(runtime: DaemonSpawnRuntime) -> tokio::ta
                             .expect("matched MachineStopAgent");
                         let export_source = request.export_source(&run_registry).await;
                         let result = request.stop(&run_registry).await;
-                        let handoff_export = handoff_export_for_stop(
-                            request.handoff_export.as_ref(),
-                            &result,
+                        let message = finalize_daemon_stop_report(
+                            request,
+                            result,
                             export_source,
                             auth_broker.as_ref(),
+                            &handoff_p2p,
+                            &machine_id,
                         )
                         .await;
-                        let message = request.into_report(result, handoff_export);
                         if let Err(err) = report_polled_command_result_http(
                             &hub_url,
                             &token,

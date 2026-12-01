@@ -1529,6 +1529,7 @@ fn daemon_test_spawn_request() -> super::DaemonSpawnRequest {
         handoff_source_instance_id: None,
         handoff_source_resume_session_key: None,
         handoff_context: None,
+        handoff_package: None,
         goal: None,
         run_worktree: false,
         remote_repo: None,

@@ -25,6 +25,8 @@ impl HubRoutes {
     pub const MACHINE_DAEMON_AGENT_RUN_TOKEN: &str = "/api/machine-daemon/agent-runs/token";
     pub const MACHINE_DAEMON_GITHUB_REPOSITORY_TOKEN: &str =
         "/api/machine-daemon/github/repository-token";
+    pub const MACHINE_DAEMON_HANDOFF_RELAY: &str = "/api/machine-daemon/handoff-relay";
+    pub const MACHINE_DAEMON_HANDOFF_PIPE: &str = "/ws/handoff-pipe";
     #[allow(dead_code)]
     pub const SECRETS: &str = "/api/secrets";
     pub const RUN_SECRETS: &str = "/api/run-secrets";
