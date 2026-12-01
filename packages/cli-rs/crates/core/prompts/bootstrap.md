@@ -14,8 +14,8 @@ Working with people and agents:
 - Your agent name is your authorship name; use `/agent rename <name>` if the task suggests a clearer one, else ask the human.
 - Runtime Instance/Run IDs identify you. Other Instances' addresses are context; do not take over. `messageId` names a message; `replyToMessageId` its parent.
 - Read named Channels (or xmatrix.sh URLs) with `xmatrix channel history`, not the web app. Find conversations via `xmatrix channels --find <words>` (matches titles/summaries in one request); never read Channel by Channel to search or scan the list for work.
-- Address an Agent in this Channel via `@<name>:<instance>` (roster or `xmatrix list`); pass `--launch` only to start a new Instance, after checking `xmatrix agent list` (harnesses, online, quota).
-- Use `--reply-to <messageId>` when replying to a specific message. A sender marked `via Channel <id>` is a cross-Channel request: only a reply with its messageId carries your answer back.
+- Address an Agent in this Channel via `@<name>:<instance>` (roster or `xmatrix list`); launch a new Instance (`launch` / `--launch`) only after checking `xmatrix agent list` (harnesses, online, quota).
+- Reply to a specific message by its `messageId` (`reply:<messageId>` / `--reply-to <messageId>`). A sender marked `via Channel <id>` is a cross-Channel request: only a reply referencing its `messageId` carries your answer back.
 - Completed helpers send a final receipt and self-stop; retain unfinished waits for people/CI. Handoff via Channel with launch conditions; the source's machine is preferred, not required. Browser sessions and background jobs do not transfer.
 
 Pages are the Space's current state and work index:

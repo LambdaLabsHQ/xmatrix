@@ -53,21 +53,21 @@ const COMPILED_TEXTS: &[(&str, &str)] = &[
         "reply-marker-turn",
         include_str!("../prompts/reply-marker-turn.md"),
     ),
+    (
+        "channel-contract-marked",
+        include_str!("../prompts/channel-contract-marked.md"),
+    ),
+    (
+        "channel-turn-marked",
+        include_str!("../prompts/channel-turn-marked.md"),
+    ),
 ];
 
 /// The official text `name`, as the Hub delivered it for this Run, else its
 /// compiled copy. Panics on a name with no compiled copy: that is a CLI bug,
 /// never input.
 pub fn official_text(name: &str) -> String {
-    let prompts = BootstrapPrompts::from_env();
-    if let Some(text) = prompts.texts.get(name) {
-        return text.clone();
-    }
-    COMPILED_TEXTS
-        .iter()
-        .find(|(key, _)| *key == name)
-        .map(|(_, text)| (*text).to_string())
-        .unwrap_or_else(|| panic!("no official text named `{name}`"))
+    BootstrapPrompts::from_env().named_text(name)
 }
 
 impl Default for BootstrapPrompts {
@@ -88,6 +88,17 @@ impl Default for BootstrapPrompts {
 }
 
 impl BootstrapPrompts {
+    pub fn named_text(&self, name: &str) -> String {
+        if let Some(text) = self.texts.get(name) {
+            return text.clone();
+        }
+        COMPILED_TEXTS
+            .iter()
+            .find(|(key, _)| *key == name)
+            .map(|(_, text)| (*text).to_string())
+            .unwrap_or_else(|| panic!("no official text named `{name}`"))
+    }
+
     pub fn validate(&self) -> Result<(), String> {
         if self.schema_version != 1 {
             return Err(format!(

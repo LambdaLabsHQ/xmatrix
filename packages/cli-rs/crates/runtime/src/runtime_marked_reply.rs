@@ -305,7 +305,7 @@ async fn deliver(send: Outgoing) {
 
 fn refusal_prompt(message_id: &str, reason: &str) -> String {
     format!(
-        "[Reply] Your ⟦say⟧ reply (message {message_id}) did not go through: {reason}. It is not shown as sent. If it still applies, reply again, or send it with `xmatrix send`."
+        "[Reply] Your ⟦say⟧ reply (message {message_id}) did not go through: {reason}. It is not shown as sent. If it still applies, write the ⟦say⟧ block again."
     )
 }
 

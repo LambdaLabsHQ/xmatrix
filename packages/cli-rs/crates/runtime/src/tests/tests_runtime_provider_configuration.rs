@@ -268,7 +268,10 @@ fn codex_app_spawn_args_default_to_websocket_listen() {
     let _process_env = test_process_env_lock();
     let ws = codex_app_spawn_args(CodexTransportKind::WebSocket, Some("ws://127.0.0.1:9876"));
     // The request_user_input feature is a global override, before the subcommand.
-    let subcommand = ws.iter().position(|arg| arg == "app-server").expect("subcommand");
+    let subcommand = ws
+        .iter()
+        .position(|arg| arg == "app-server")
+        .expect("subcommand");
     assert!(
         ws[..subcommand]
             .windows(2)
@@ -297,23 +300,34 @@ fn grok_runtime_detection_and_spawn_args() {
     // Grok speaks ACP over stdio: no serve port, bind address or server key.
     // Its approval flag is the launch's access grant, never a default of the
     // bridge: an `ask` launch starts without it.
-    let full = xmatrix_cli_agent::agent_preset_by_id("grok").unwrap().full_access_grant();
+    let full = xmatrix_cli_agent::agent_preset_by_id("grok")
+        .unwrap()
+        .full_access_grant();
     let ask = xmatrix_cli_core::machine_daemon_connection::AgentAccessGrant {
         mode: "ask".into(),
         ..Default::default()
     };
-    assert_eq!(grok_acp_spawn_args(&[], &full), vec!["agent", "--always-approve", "stdio"]);
+    assert_eq!(
+        grok_acp_spawn_args(&[], &full),
+        vec!["agent", "--always-approve", "stdio"]
+    );
     assert_eq!(grok_acp_spawn_args(&[], &ask), vec!["agent", "stdio"]);
 
     let flags = grok_acp_spawn_args(&["--effort".to_string(), "high".to_string()], &full);
-    assert_eq!(flags, vec!["agent", "--effort", "high", "--always-approve", "stdio"]);
+    assert_eq!(
+        flags,
+        vec!["agent", "--effort", "high", "--always-approve", "stdio"]
+    );
     // The daemon already joined the grant's args to the argv it passes.
     let joined = grok_acp_spawn_args(&["--always-approve".to_string()], &full);
     assert_eq!(joined, vec!["agent", "--always-approve", "stdio"]);
 
     let custom = grok_acp_spawn_args(&["stdio".to_string()], &ask);
     assert_eq!(custom, vec!["agent", "stdio"]);
-    let declared = grok_acp_spawn_args(&["stdio".to_string(), "--always-approve".to_string()], &full);
+    let declared = grok_acp_spawn_args(
+        &["stdio".to_string(), "--always-approve".to_string()],
+        &full,
+    );
     assert_eq!(declared, vec!["agent", "--always-approve", "stdio"]);
 
     let tail = StderrTail::default();
@@ -356,7 +370,8 @@ fn grok_runtime_detection_and_spawn_args() {
 #[test]
 fn grok_trusted_rules_use_native_session_metadata_not_user_input() {
     let _process_env = test_process_env_lock();
-    let previous_hub_prompts = xmatrix_cli_core::run_env::var_os(xmatrix_cli_core::bootstrap_prompts::ENV);
+    let previous_hub_prompts =
+        xmatrix_cli_core::run_env::var_os(xmatrix_cli_core::bootstrap_prompts::ENV);
     unsafe {
         std::env::remove_var(xmatrix_cli_core::bootstrap_prompts::ENV);
         std::env::set_var(
@@ -392,6 +407,14 @@ fn grok_trusted_rules_use_native_session_metadata_not_user_input() {
     assert!(antigravity_rules.contains("very first step"));
     assert!(antigravity_rules.contains("xmatrix channel edit-message channel-1"));
     assert!(antigravity_rules.contains("--final-for"));
+    let marked_antigravity_note =
+        crate::runtime_trusted_role_prompt::antigravity_acp_reporting_note("channel-1", true);
+    assert!(marked_antigravity_note.contains("⟦say⟧"));
+    assert!(marked_antigravity_note.contains("⟦say edit:<messageId>⟧"));
+    assert!(marked_antigravity_note.contains("⟦say final⟧"));
+    assert!(!marked_antigravity_note.contains("xmatrix send"));
+    assert!(!marked_antigravity_note.contains("xmatrix channel edit-message"));
+    assert!(!marked_antigravity_note.contains("--final-for"));
     assert!(
         !shared_contract.contains("Antigravity note:"),
         "Antigravity batching note must not enter the shared Channel contract"
@@ -441,7 +464,8 @@ fn grok_trusted_rules_use_native_session_metadata_not_user_input() {
     .expect("inlined ACP blocks");
     assert_eq!(inlined.len(), 2);
     assert_eq!(inlined[1]["type"], "image");
-    let params = acp_session_new_params("/workspace", Some(&rules), Some(AcpTrustedRules::MetaRules));
+    let params =
+        acp_session_new_params("/workspace", Some(&rules), Some(AcpTrustedRules::MetaRules));
     assert_eq!(params["cwd"], "/workspace");
     assert_eq!(params["mcpServers"], serde_json::json!([]));
     let native_rules = params["_meta"]["rules"].as_str().expect("native ACP rules");
@@ -480,7 +504,10 @@ fn grok_trusted_rules_use_native_session_metadata_not_user_input() {
     let base = acp_session_new_params("/workspace", None, Some(AcpTrustedRules::MetaRules));
     assert!(base.get("_meta").is_none());
     let no_channel = acp_session_new_params("/workspace", Some(&rules), None);
-    assert!(no_channel.get("_meta").is_none(), "a vendor without a system channel gets none");
+    assert!(
+        no_channel.get("_meta").is_none(),
+        "a vendor without a system channel gets none"
+    );
 }
 
 #[test]
@@ -769,7 +796,11 @@ fn acp_generic_vendor_config_is_hook_free_and_tool_scoped() {
             "{tool}"
         );
         assert_eq!(
-            generic_acp_spawn_args(&[], config.preset_acp_args.as_deref(), &xmatrix_cli_core::machine_daemon_connection::AgentAccessGrant::default()),
+            generic_acp_spawn_args(
+                &[],
+                config.preset_acp_args.as_deref(),
+                &xmatrix_cli_core::machine_daemon_connection::AgentAccessGrant::default()
+            ),
             expected_args,
             "{tool}"
         );
@@ -838,10 +869,15 @@ fn claude_presence_frame_carries_the_effort_chip_and_command() {
     let presentation = agent_presentation_adapter_for_runtime("claude").present(
         &AgentPresentationFacts {
             model: Some("claude-opus-5".to_string()),
-            models: crate::claude_parameters::initialize_facts(&serde_json::json!({
-                "models": [{"value":"default", "resolvedModel":"claude-opus-5",
-                    "supportedEffortLevels":["high"]}]
-            }), None).models.unwrap(),
+            models: crate::claude_parameters::initialize_facts(
+                &serde_json::json!({
+                    "models": [{"value":"default", "resolvedModel":"claude-opus-5",
+                        "supportedEffortLevels":["high"]}]
+                }),
+                None,
+            )
+            .models
+            .unwrap(),
             models_reported: true,
             effort: Some("auto".to_string()),
             ..AgentPresentationFacts::default()
@@ -1208,8 +1244,16 @@ fn cursor_reasoning_control_is_effort_and_boolean_thinking_is_not() {
         .and_then(|models| models.iter().find(|model| model.id == "gpt-5.6-sol"))
         .and_then(|model| model.supported_reasoning_efforts.as_ref())
         .expect("leveled reasoning");
-    assert!(efforts.iter().any(|effort| effort.reasoning_effort == "high"));
-    assert!(!efforts.iter().any(|effort| effort.reasoning_effort == "true"));
+    assert!(
+        efforts
+            .iter()
+            .any(|effort| effort.reasoning_effort == "high")
+    );
+    assert!(
+        !efforts
+            .iter()
+            .any(|effort| effort.reasoning_effort == "true")
+    );
 
     // Claude lists a boolean thinking toggle before the leveled effort select.
     // The toggle must not become the control `effort:high` writes.
@@ -1255,24 +1299,54 @@ fn cursor_reasoning_control_is_effort_and_boolean_thinking_is_not() {
         .and_then(|models| models.first())
         .and_then(|model| model.supported_reasoning_efforts.as_ref())
         .expect("claude effort levels");
-    assert!(claude_efforts.iter().any(|effort| effort.reasoning_effort == "max"));
-    assert!(!claude_efforts.iter().any(|effort| effort.reasoning_effort == "true"));
+    assert!(
+        claude_efforts
+            .iter()
+            .any(|effort| effort.reasoning_effort == "max")
+    );
+    assert!(
+        !claude_efforts
+            .iter()
+            .any(|effort| effort.reasoning_effort == "true")
+    );
 }
 
 #[test]
 fn generic_acp_spawn_args_default_to_acp_subcommand() {
     // Explicit CLI args always win and never touch the env.
-    let explicit = generic_acp_spawn_args(&["acp".to_string(), "--verbose".to_string()], None, &xmatrix_cli_core::machine_daemon_connection::AgentAccessGrant::default());
+    let explicit = generic_acp_spawn_args(
+        &["acp".to_string(), "--verbose".to_string()],
+        None,
+        &xmatrix_cli_core::machine_daemon_connection::AgentAccessGrant::default(),
+    );
     assert_eq!(explicit, vec!["acp".to_string(), "--verbose".to_string()]);
     // Community convention: bare `acp` subcommand (e.g. `kimi acp`).
-    assert_eq!(generic_acp_spawn_args(&[], None, &xmatrix_cli_core::machine_daemon_connection::AgentAccessGrant::default()), vec!["acp".to_string()]);
+    assert_eq!(
+        generic_acp_spawn_args(
+            &[],
+            None,
+            &xmatrix_cli_core::machine_daemon_connection::AgentAccessGrant::default()
+        ),
+        vec!["acp".to_string()]
+    );
     // The preset's acpArgs decide the subcommand: `[]` is a launcher that
     // already speaks ACP (pi-acp), so nothing is appended.
     assert_eq!(
-        generic_acp_spawn_args(&[], Some(&["acp".to_string()]), &xmatrix_cli_core::machine_daemon_connection::AgentAccessGrant::default()),
+        generic_acp_spawn_args(
+            &[],
+            Some(&["acp".to_string()]),
+            &xmatrix_cli_core::machine_daemon_connection::AgentAccessGrant::default()
+        ),
         vec!["acp".to_string()]
     );
-    assert_eq!(generic_acp_spawn_args(&[], Some(&[]), &xmatrix_cli_core::machine_daemon_connection::AgentAccessGrant::default()), Vec::<String>::new());
+    assert_eq!(
+        generic_acp_spawn_args(
+            &[],
+            Some(&[]),
+            &xmatrix_cli_core::machine_daemon_connection::AgentAccessGrant::default()
+        ),
+        Vec::<String>::new()
+    );
     assert_eq!(
         acp_args_from_json("[\"acp\", \"--verbose\"]"),
         Some(vec!["acp".to_string(), "--verbose".to_string()])
@@ -1519,12 +1593,17 @@ fn an_expired_claude_sign_in_reads_as_signed_out_without_a_success_prefix() {
         "",
     );
     assert!(failed);
-    assert_eq!(answer, "Failed to authenticate: OAuth session expired and could not be refreshed");
+    assert_eq!(
+        answer,
+        "Failed to authenticate: OAuth session expired and could not be refreshed"
+    );
     assert!(crate::harness_signed_out_error(&answer));
     assert!(crate::harness_signed_out_error(
         "codex app-server exited (exit status: 1) before WebSocket became ready; stderr: Error: Not logged in"
     ));
-    assert!(!crate::harness_signed_out_error("error_during_execution: API Error: 529 overloaded"));
+    assert!(!crate::harness_signed_out_error(
+        "error_during_execution: API Error: 529 overloaded"
+    ));
     assert!(!crate::harness_signed_out_error(
         "codex app-server exited (exit status: 1) before WebSocket became ready"
     ));
@@ -1555,7 +1634,9 @@ fn a_machine_that_cannot_reach_its_vendor_is_not_signed_out() {
         Some("https://oauth2.googleapis.com/"),
         "Authentication required | code=-32000",
     );
-    assert!(unreachable.starts_with("Antigravity could not reach its service (oauth2.googleapis.com)"));
+    assert!(
+        unreachable.starts_with("Antigravity could not reach its service (oauth2.googleapis.com)")
+    );
     assert!(!crate::harness_signed_out_error(&unreachable));
     assert!(!crate::harness_signed_out_error(
         "antigravity agent session/new failed: authentication required: \
@@ -1592,7 +1673,9 @@ fn a_client_the_provider_no_longer_serves_is_not_a_sign_out() {
     assert!(detail.contains("no longer supported"));
     assert!(!crate::harness_signed_out_error(&detail));
     // Wrapped the old way, the same words still do not read as signed out.
-    assert!(!crate::harness_signed_out_error(&format!("Gemini CLI authentication required: {refusal}")));
+    assert!(!crate::harness_signed_out_error(&format!(
+        "Gemini CLI authentication required: {refusal}"
+    )));
     // An ordinary refused authenticate keeps its sign-in meaning.
     let signed_out = crate::acp_authenticate_refusal(
         "Cursor",
@@ -1691,13 +1774,18 @@ fn signed_out_start_failure_is_one_hub_keeps() {
     assert_eq!(failure.code, "harness_signed_out");
     assert_eq!(failure.stage, "wrapper_startup_failed");
     // cleanRuntimeOperationFailure: ^diag_<uuid>$, or Hub drops the failure.
-    let uuid = failure.diagnostic_id.strip_prefix("diag_").expect("diag_ prefix");
+    let uuid = failure
+        .diagnostic_id
+        .strip_prefix("diag_")
+        .expect("diag_ prefix");
     assert!(uuid::Uuid::parse_str(uuid).is_ok());
-    assert!(crate::signed_out_start_failure(
-        "wrapper_startup_failed",
-        "error_during_execution: API Error: 529 overloaded"
-    )
-    .is_none());
+    assert!(
+        crate::signed_out_start_failure(
+            "wrapper_startup_failed",
+            "error_during_execution: API Error: 529 overloaded"
+        )
+        .is_none()
+    );
 }
 
 #[test]

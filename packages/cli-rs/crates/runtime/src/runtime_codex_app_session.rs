@@ -674,7 +674,8 @@ impl AgentRuntimeStateTracker {
 
     fn for_current_run(source: impl Into<String>) -> Self {
         let mut tracker = Self::new(source);
-        tracker.marker_path = xmatrix_cli_core::run_env::var_os("XMATRIX_RUN_STATUS_FILE").map(PathBuf::from);
+        tracker.marker_path =
+            xmatrix_cli_core::run_env::var_os("XMATRIX_RUN_STATUS_FILE").map(PathBuf::from);
         tracker.execution_outbox = runtime_execution_outbox::ExecutionOutbox::from_environment();
         tracker
     }
@@ -782,11 +783,27 @@ impl AgentRuntimeStateTracker {
 
     /// Capture the current task identity in its prompt; never infer it at send time.
     fn final_reply_instruction(&self, channel_id: Option<&str>) -> Option<String> {
+        self.final_reply_instruction_for(
+            channel_id,
+            xmatrix_cli_core::bootstrap::marked_replies_enabled(),
+        )
+    }
+
+    fn final_reply_instruction_for(
+        &self,
+        channel_id: Option<&str>,
+        marked_replies: bool,
+    ) -> Option<String> {
         let (_, execution_id) = self
             .final_reference()
             .filter(|(channel, _)| Some(channel.as_str()) == channel_id)?;
+        if marked_replies {
+            return Some(format!(
+                "xMatrix execution reference: {execution_id}. Mark this input's final Channel reply with `⟦say final⟧ … ⟦/say⟧`; omit `final` for progress updates. Check your next input's receipt list before resending; do not execute the task again to resend its reply."
+            ));
+        }
         Some(format!(
-            "xMatrix execution reference: {execution_id}. When sending this input's final channel reply with xmatrix send, include --final-for {execution_id}; a reply marked ⟦say final⟧ carries it itself. Omit both for progress updates. Reuse the original message ID or --recover for an uncertain send; do not execute the task again to resend its reply."
+            "xMatrix execution reference: {execution_id}. When sending this input's final channel reply with xmatrix send, include --final-for {execution_id}. Omit it for progress updates. Reuse the original message ID or --recover for an uncertain send; do not execute the task again to resend its reply."
         ))
     }
 
@@ -1061,7 +1078,11 @@ impl CodexPendingSteers {
         let Some(request_id) = message.get("id").and_then(Value::as_str) else {
             return false;
         };
-        let Some(accepted) = self.0.lock().ok().and_then(|mut pending| pending.remove(request_id))
+        let Some(accepted) = self
+            .0
+            .lock()
+            .ok()
+            .and_then(|mut pending| pending.remove(request_id))
         else {
             return false;
         };
@@ -2162,11 +2183,7 @@ impl CodexAppSession {
     }
 
     fn pending_parameter_value(&self, id: &str, model: Option<&str>) -> Option<String> {
-        let binding = if id == "fast" {
-            "serviceTier"
-        } else {
-            id
-        };
+        let binding = if id == "fast" { "serviceTier" } else { id };
         self.selected_parameters
             .get(binding)
             .filter(|value| !self.native_setting_confirmed(binding, value))
@@ -2304,11 +2321,10 @@ impl CodexAppSession {
                 Ok(result) => result,
                 Err(err) if codex_resume_refused_for_active_writer(&err) => {
                     let writer = load_codex_thread_writer(resume_session_key);
-                    let processes = tokio::task::spawn_blocking(
-                        runtime_daemon_idle_sleep::process_snapshot,
-                    )
-                    .await
-                    .unwrap_or_default();
+                    let processes =
+                        tokio::task::spawn_blocking(runtime_daemon_idle_sleep::process_snapshot)
+                            .await
+                            .unwrap_or_default();
                     return Err(codex_thread_in_use_error(
                         thread_id,
                         writer.as_ref(),
@@ -2930,7 +2946,9 @@ impl CodexAppSession {
                     // Unknown raw deltas are diagnostic events, not verified
                     // assistant output. Only a typed assistant message may
                     // reach the acknowledged Page transport from this path.
-                    if let Some((delta, _)) = params.get("item").and_then(codex_raw_response_message_text) {
+                    if let Some((delta, _)) =
+                        params.get("item").and_then(codex_raw_response_message_text)
+                    {
                         if let Some(item_id) = codex_response_item_id(params) {
                             raw_response_streamed_items.insert(item_id);
                         }

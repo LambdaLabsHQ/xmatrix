@@ -103,7 +103,11 @@ fn the_hubs_rendering_is_the_turn_and_this_machine_adds_where_its_files_are() {
         "{with_files}"
     );
     // From an older Hub the runtime still writes the message itself.
-    assert!(message(None).prompt_text(&agent, None).starts_with("xMatrix channel chan-hub-prompt messageId=m-hub deliveredAt="));
+    assert!(
+        message(None)
+            .prompt_text(&agent, None)
+            .starts_with("xMatrix channel chan-hub-prompt messageId=m-hub deliveredAt=")
+    );
 }
 
 #[test]
@@ -717,9 +721,14 @@ fn codex_app_error_message_prefers_human_readable_fields() {
         }
     });
 
-    assert_eq!(codex_app_error_message(&direct),
-        "Network failed | code=network_error | httpStatusCode=403 | requestId=req-safe");
-    assert_eq!(codex_app_error_message(&nested), "Connection reset by peer | type=api_error");
+    assert_eq!(
+        codex_app_error_message(&direct),
+        "Network failed | code=network_error | httpStatusCode=403 | requestId=req-safe"
+    );
+    assert_eq!(
+        codex_app_error_message(&nested),
+        "Connection reset by peer | type=api_error"
+    );
 }
 
 #[test]
@@ -842,7 +851,10 @@ fn codex_runtime_trace_payload_classifies_transient_reconnect_errors() {
         payload["summary"],
         "connection retrying: Reconnecting... 2/5 | request timed out"
     );
-    assert_eq!(payload["message"], "Reconnecting... 2/5 | request timed out");
+    assert_eq!(
+        payload["message"],
+        "Reconnecting... 2/5 | request timed out"
+    );
 }
 
 #[test]
@@ -889,13 +901,23 @@ fn codex_raw_response_message_extracts_output_text() {
         phase.as_deref(),
         Some(codex_primary_output_phase().as_str())
     );
-    for (field, value) in [("type", "reasoning"), ("type", "function_call_output"),
-        ("role", "tool"), ("channel", "analysis"), ("phase", "reasoning")] {
+    for (field, value) in [
+        ("type", "reasoning"),
+        ("type", "function_call_output"),
+        ("role", "tool"),
+        ("channel", "analysis"),
+        ("phase", "reasoning"),
+    ] {
         let mut hidden = item.clone();
         hidden[field] = serde_json::json!(value);
-        assert!(codex_raw_response_message_text(&hidden).is_none(), "{field}={value} is not assistant output");
+        assert!(
+            codex_raw_response_message_text(&hidden).is_none(),
+            "{field}={value} is not assistant output"
+        );
     }
-    assert!(codex_raw_response_message_text(&serde_json::json!({ "delta": "unclassified" })).is_none());
+    assert!(
+        codex_raw_response_message_text(&serde_json::json!({ "delta": "unclassified" })).is_none()
+    );
 }
 
 #[test]
@@ -1170,7 +1192,10 @@ fn the_name_the_hub_bound_the_run_to_is_sent_verbatim() {
         assert_eq!(super::build_agent_name_from(Some(name), "codex"), name);
     }
     // The Hub trims the display name it stores and the name it compares.
-    assert_eq!(super::build_agent_name_from(Some(" 测试助手 "), "codex"), "测试助手");
+    assert_eq!(
+        super::build_agent_name_from(Some(" 测试助手 "), "codex"),
+        "测试助手"
+    );
 }
 
 #[test]
@@ -1244,11 +1269,11 @@ fn a_relayed_reply_header_names_who_answered_and_where_to_answer_back() {
     assert!(
         prompt.contains(
             "from claude:2 [agent] replying in Channel chan-away to a cross-Channel request from this Channel \
-             (answer there with `xmatrix send chan-away --reply-to reply-9`):"
+             (answer there in Channel chan-away, replying to messageId=reply-9):"
         ),
         "{prompt}"
     );
-    assert!(prompt.contains("reply-9`):confirmed"), "{prompt}");
+    assert!(prompt.contains("messageId=reply-9):confirmed"), "{prompt}");
 }
 
 fn seeded_inbound_messages() -> Vec<InboundChannelMessage> {
@@ -1271,15 +1296,34 @@ fn a_message_from_the_chrome_side_panel_names_the_page_beside_it() {
     };
     let metadata = serde_json::json!({ "browserPage": { "title": "Pool  sizing", "href": "https://docs.example.test/pool" } });
     let prompt = format_incoming_channel_message_with_context(
-        "chan-a", Some("m1"), None, None, false, &person, Some(&metadata), "what does this say?", None, None,
+        "chan-a",
+        Some("m1"),
+        None,
+        None,
+        false,
+        &person,
+        Some(&metadata),
+        "what does this say?",
+        None,
+        None,
     );
     assert!(prompt.contains(
         "what does this say?\n\nViewing in Chrome: Pool sizing <https://docs.example.test/pool> (`xmatrix browse` reads this page from their browser)"
     ));
     // Only a web address is named.
-    let unsafe_page = serde_json::json!({ "browserPage": { "title": "x", "href": "file:///etc/passwd" } });
+    let unsafe_page =
+        serde_json::json!({ "browserPage": { "title": "x", "href": "file:///etc/passwd" } });
     let prompt = format_incoming_channel_message_with_context(
-        "chan-a", Some("m2"), None, None, false, &person, Some(&unsafe_page), "hi", None, None,
+        "chan-a",
+        Some("m2"),
+        None,
+        None,
+        false,
+        &person,
+        Some(&unsafe_page),
+        "hi",
+        None,
+        None,
     );
     assert!(!prompt.contains("Viewing in Chrome"));
 }
