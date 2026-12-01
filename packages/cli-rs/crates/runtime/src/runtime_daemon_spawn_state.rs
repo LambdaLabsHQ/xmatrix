@@ -183,6 +183,46 @@ fn write_initial_message_attachments_file(
     Ok(Some(path))
 }
 
+/// Private temporary file created by the daemon for a child Run; removed on
+/// drop if spawning fails before the child owns it.
+struct PendingLaunchTempFile(Option<PathBuf>);
+
+impl PendingLaunchTempFile {
+    fn path(&self) -> Option<&Path> {
+        self.0.as_deref()
+    }
+
+    fn hand_off_to_child(&mut self) {
+        self.0 = None;
+    }
+}
+
+impl Drop for PendingLaunchTempFile {
+    fn drop(&mut self) {
+        if let Some(path) = self.0.take() {
+            let _ = std::fs::remove_file(path);
+        }
+    }
+}
+
+fn write_inline_launch_context_file(inline_launch_context: Option<&str>) -> PendingLaunchTempFile {
+    let Some(json) = inline_launch_context
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+    else {
+        return PendingLaunchTempFile(None);
+    };
+    let path = std::env::temp_dir().join(format!(
+        "xmatrix-inline-launch-context-{}.json",
+        uuid::Uuid::new_v4()
+    ));
+    if write_daemon_private_file(&path, json.as_bytes()).is_err() {
+        let _ = std::fs::remove_file(&path);
+        return PendingLaunchTempFile(None);
+    }
+    PendingLaunchTempFile(Some(path))
+}
+
 fn daemon_run_registry_path() -> PathBuf {
     daemon_run_state_root().join("daemon-run-registry.json")
 }

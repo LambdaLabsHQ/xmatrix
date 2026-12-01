@@ -80,6 +80,7 @@ fn channel_history_bootstrap_target(
         .map(str::to_string)
 }
 
+const INITIAL_LAUNCH_CONTEXT_FILE_ENV: &str = "XMATRIX_INITIAL_LAUNCH_CONTEXT_FILE";
 const INITIAL_LAUNCH_CONTEXT_ENV: &str = "XMATRIX_INITIAL_LAUNCH_CONTEXT_JSON";
 
 fn resolve_channel_history_bootstrap_target(
@@ -126,21 +127,36 @@ fn apply_launch_context(channel_id: &str, context: xmatrix_cli_channel::LaunchCo
     }
 }
 
+fn read_and_unlink_inline_launch_context_file(path: &std::path::Path) -> Option<String> {
+    let raw = std::fs::read_to_string(path).ok();
+    let _ = std::fs::remove_file(path);
+    raw
+}
+
 /// Prime the channel history bootstrap synchronously when either no bootstrap
 /// read is needed (e.g. resume) or the Hub already delivered `launch-context`
-/// inline via `XMATRIX_INITIAL_LAUNCH_CONTEXT_JSON`. Returns `true` when the
-/// HTTP bootstrap read can be skipped and `afterSequence` is already ready for
-/// an inline `agent_instance_connect.joinChannel`.
+/// inline via `XMATRIX_INITIAL_LAUNCH_CONTEXT_FILE` (or the legacy JSON env).
+/// Returns `true` when the HTTP bootstrap read can be skipped and
+/// `afterSequence` is already ready for an inline `agent_instance_connect.joinChannel`.
 pub(crate) fn try_prime_channel_history_bootstrap_inline(
     auto_join_channel_id: &str,
     join_history_limit: u32,
 ) -> bool {
+    let file_path = xmatrix_cli_core::run_env::var(INITIAL_LAUNCH_CONTEXT_FILE_ENV)
+        .ok()
+        .filter(|value| !value.trim().is_empty());
     let Some(channel_id) =
         resolve_channel_history_bootstrap_target(auto_join_channel_id, join_history_limit)
     else {
+        if let Some(path) = file_path {
+            let _ = std::fs::remove_file(path);
+        }
         return true;
     };
-    let raw = xmatrix_cli_core::run_env::var(INITIAL_LAUNCH_CONTEXT_ENV).ok();
+    let raw = file_path
+        .as_deref()
+        .and_then(|path| read_and_unlink_inline_launch_context_file(std::path::Path::new(path)))
+        .or_else(|| xmatrix_cli_core::run_env::var(INITIAL_LAUNCH_CONTEXT_ENV).ok());
     let Some(context) = parse_inline_launch_context(raw.as_deref()) else {
         return false;
     };
@@ -608,5 +624,28 @@ mod tests {
         assert!(parse_inline_launch_context(None).is_none());
         assert!(parse_inline_launch_context(Some("   ")).is_none());
         assert!(parse_inline_launch_context(Some("{not json")).is_none());
+    }
+
+    #[test]
+    fn read_and_unlink_inline_launch_context_file_reads_large_payload_and_removes_file() {
+        let path = std::env::temp_dir().join(format!(
+            "xmatrix-inline-launch-context-test-{}.json",
+            uuid::Uuid::new_v4()
+        ));
+        let large_text = "h".repeat(260 * 1024);
+        let body = serde_json::json!({
+            "text": large_text,
+            "throughSequence": 401,
+            "startedForPrompt": "Latest prompt"
+        })
+        .to_string();
+        std::fs::write(&path, body).expect("write test context file");
+
+        let raw = read_and_unlink_inline_launch_context_file(&path).expect("read context file");
+        assert!(!path.exists(), "context file should be unlinked after read");
+        let parsed = parse_inline_launch_context(Some(&raw)).expect("parse context");
+        assert_eq!(parsed.through_sequence, Some(401));
+        assert_eq!(parsed.text.as_deref().map(str::len), Some(260 * 1024));
+        assert!(read_and_unlink_inline_launch_context_file(&path).is_none());
     }
 }

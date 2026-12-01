@@ -491,11 +491,13 @@ impl HandoffReplacement {
 
 /// The run's original assignment, which a handoff replacement must not run a
 /// second time.
-const HANDOFF_REPLACEMENT_REMOVED_ENV: [&str; 4] = [
+const HANDOFF_REPLACEMENT_REMOVED_ENV: [&str; 6] = [
     "XMATRIX_INITIAL_MESSAGE",
     "XMATRIX_INITIAL_MESSAGE_ID",
     "XMATRIX_INITIAL_MESSAGE_ATTACHMENTS_FILE",
     "XMATRIX_INITIAL_MESSAGE_ATTACHMENTS_JSON",
+    "XMATRIX_INITIAL_LAUNCH_CONTEXT_FILE",
+    "XMATRIX_INITIAL_LAUNCH_CONTEXT_JSON",
 ];
 
 /// Starts the replacement wrapper from this CLI. It resumes the provider

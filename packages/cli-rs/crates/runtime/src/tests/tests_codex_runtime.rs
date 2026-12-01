@@ -1620,8 +1620,31 @@ fn step2_inline_spawn_protocols_extract_admission_bound_context_and_advertise_ca
     assert!(super::inline_spawn_admission_token(&missing).is_none());
 
     let oversized = serde_json::json!({ "text": "x".repeat(512) });
-    assert!(super::serialize_inline_launch_context_for_env(Some(oversized.clone()), 128).is_none());
-    assert!(super::serialize_inline_launch_context_for_env(Some(oversized), 1024).is_some());
+    assert!(super::serialize_inline_launch_context(Some(oversized.clone()), 128).is_none());
+    assert!(super::serialize_inline_launch_context(Some(oversized), 1024).is_some());
+
+    let large_channel = serde_json::json!({
+        "text": "c".repeat(300 * 1024),
+        "throughSequence": 392
+    });
+    let large_json = super::serialize_inline_launch_context(
+        Some(large_channel),
+        super::INLINE_LAUNCH_CONTEXT_MAX_BYTES,
+    )
+    .expect("large launch context should not be dropped at env var limits");
+
+    let aborted = super::write_inline_launch_context_file(Some(&large_json));
+    let aborted_path = aborted.path().expect("temp file created").to_path_buf();
+    assert!(aborted_path.exists());
+    drop(aborted);
+    assert!(!aborted_path.exists());
+
+    let mut handed_off = super::write_inline_launch_context_file(Some(&large_json));
+    let handed_off_path = handed_off.path().expect("temp file created").to_path_buf();
+    handed_off.hand_off_to_child();
+    drop(handed_off);
+    assert!(handed_off_path.exists());
+    let _ = std::fs::remove_file(&handed_off_path);
 }
 
 #[test]

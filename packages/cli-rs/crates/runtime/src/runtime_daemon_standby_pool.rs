@@ -63,6 +63,7 @@ const STANDBY_PER_RUN_ENV: &[&str] = &[
     "XMATRIX_INITIAL_CONTEXT_JSON",
     "XMATRIX_INITIAL_GOAL_JSON",
     // A launch context the Hub sent inline with the launch (step 2).
+    "XMATRIX_INITIAL_LAUNCH_CONTEXT_FILE",
     "XMATRIX_INITIAL_LAUNCH_CONTEXT_JSON",
     INITIAL_SPAWN_CONTEXT_ENV,
     "XMATRIX_LAUNCHER_ID",
