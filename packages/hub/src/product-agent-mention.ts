@@ -339,8 +339,7 @@ async function orchestrateProductAgentHandoffMentions(
       notices.push(refuse(address, successorLabel, "registration_handoff_failed"));
       continue;
     }
-    // Placement is inherited only when it was an explicit launch condition.
-    // A manual override is reauthorized through ordinary launch admission.
+    // A manual placement is reauthorized through ordinary launch admission.
     const repository = metadataString(target.metadata, "remoteRepo");
     const directory = !repository && !metadataString(target.metadata, "managedWorkspaceKey")
       ? target.workspace?.canonicalCwd : undefined;
@@ -350,8 +349,10 @@ async function orchestrateProductAgentHandoffMentions(
         actorUserId: input.actorUserId, channelId: input.channelId, sourceMessageId: input.messageId,
         sourceRunId: target.runId, sourceInstanceId: target.instanceId, sourceAddress: address,
         ...(repository ? { repository } : directory ? { directory } : {}), ...(harness ? { harness } : {}),
-        ...((target.launchMachineId || Object.keys(mention.tags).length) ? { tags: {
-          ...(target.launchMachineId ? { machine: target.launchMachineId } : {}), ...mention.tags } } : {}),
+        ...(Object.keys(mention.tags).length ? { tags: { ...mention.tags } } : {}),
+        // The source's explicit machine is where the successor starts when it
+        // can; the work travels, so another machine takes it otherwise.
+        ...(target.launchMachineId ? { preferredMachine: target.launchMachineId } : {}),
         request: promptWithoutProductHandoffMentions(input.body, mentions),
         sourceMention: input.body.slice(mention.start, mention.end),
       });

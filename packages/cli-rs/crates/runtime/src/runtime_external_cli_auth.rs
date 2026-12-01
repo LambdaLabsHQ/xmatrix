@@ -198,16 +198,29 @@ async fn cmd_external_inner(
     // Every backend receives the channel through its own delivery, so the join
     // replays no history as channel turns.
     let history_limit = 0;
+    let history_primed_inline = auto_join_channel_id.as_deref().is_some_and(|channel_id| {
+        runtime_channel_history_bootstrap::try_prime_channel_history_bootstrap_inline(
+            channel_id,
+            history_limit,
+        )
+    });
+    if history_primed_inline
+        && let Some(channel_id) = auto_join_channel_id.as_deref()
+    {
+        relay.set_initial_join_channel(channel_id.to_string(), history_limit);
+    }
     write_current_run_status("relay_registering", false, None);
     // A newly woken instance joins with limit 0 and would otherwise start blind
     // to everything the channel has already decided. Read the channel once,
     // before the backend builds its first prompt. A positive limit already
     // replays the recent messages as channel turns, so the bootstrap stands
-    // down for that launch. The read runs while the Hub registers this
-    // instance: both are seconds long and independent, and only the join has
-    // to wait for the read.
+    // down for that launch. When the daemon already passed the Hub's inline
+    // launch-context (or resume skips bootstrap), afterSequence is already in
+    // hand so connect+join rides a single round trip without an HTTP read.
     let prime_history = async {
-        if let Some(channel_id) = auto_join_channel_id.as_deref() {
+        if !history_primed_inline
+            && let Some(channel_id) = auto_join_channel_id.as_deref()
+        {
             runtime_channel_history_bootstrap::prime_channel_history_bootstrap(
                 hub_url,
                 &token,
@@ -217,46 +230,79 @@ async fn cmd_external_inner(
             .await;
         }
     };
-    let register = async {
-        let registered = register_long_lived_relay(&mut relay, "agent", true).await?;
-        write_current_run_status("relay_registered", false, Some(&registered.0.name));
-        runtime_turn_timing::set_reporter(relay.turn_timing_reporter());
-        eprintln!(
-            "{} Registered as {} ({})",
-            "✓".green().bold(),
-            registered.0.name,
-            registered.0.id.dimmed()
-        );
-        Ok::<_, CliError>(registered)
-    };
-    let (agent, _initial_agents) =
-        runtime_channel_history_bootstrap::register_while_priming(register, prime_history).await?;
     let _sleep_guard = MacosSleepGuard::acquire("xMatrix agent");
     let event_rx = relay.event_rx.take().unwrap();
+    let relay = Arc::new(relay);
+    let parallel_launch = auto_join_channel_id.as_deref().and_then(|_| {
+        let provisional =
+            provisional_agent_for_parallel_launch(&agent_name, &agent_type, &metadata)?;
+        let backend = select_external_backend(&provisional, tool, cmd, cmd_args);
+        (backend != ExternalBackend::Headless).then_some((provisional, backend))
+    });
 
-    if let Some(channel_id) = auto_join_channel_id {
-        join_long_lived_initial_channel(&relay, channel_id.clone(), history_limit).await?;
-        runtime_channel_history_bootstrap::follow_bootstrap_co_write(&relay, &channel_id);
-    }
-    // Registered with the Hub and in the channel: this wrapper is serving. A
-    // live-update handoff waits for this stamp before retiring the wrapper
-    // being replaced, so a replacement that dies on the way here leaves the
-    // working wrapper in place instead of muting the run.
-    mark_daemon_run_wrapper_ready();
+    let mut parallel_register_handle = None;
+    let parallel_register_error: Arc<std::sync::Mutex<Option<CliError>>> =
+        Arc::new(std::sync::Mutex::new(None));
 
-    let backend = if use_codex_app_backend(tool) {
-        ExternalBackend::CodexApp
-    } else if use_grok_app_backend(tool) {
-        ExternalBackend::GrokAcp
-    } else if use_acp_backend() {
-        // Generic ACP backend (e.g. Kimi Code via `kimi acp`), driven by
-        // XMATRIX_AGENT_BACKEND=acp / *-acp. PTY remains the last-resort
-        // fallback for tools without an ACP or app-server adapter.
-        ExternalBackend::Acp
-    } else if use_claude_print_backend(&agent, tool, cmd, cmd_args) {
-        ExternalBackend::ClaudePrint
+    let (agent, backend) = if let Some((provisional, backend)) = parallel_launch {
+        relay.prebind_trace_session(&provisional);
+        runtime_turn_timing::set_reporter(relay.turn_timing_reporter());
+        let (history_done_tx, history_done_rx) = if history_primed_inline {
+            (None, None)
+        } else {
+            let (tx, rx) = tokio::sync::oneshot::channel();
+            (Some(tx), Some(rx))
+        };
+        let bg_relay = relay.clone();
+        let bg_channel_id = auto_join_channel_id.clone();
+        let bg_error = parallel_register_error.clone();
+        parallel_register_handle = Some(config::spawn_profile_task(async move {
+            if let Err(err) = complete_relay_registration_and_join(
+                &bg_relay,
+                bg_channel_id.as_deref(),
+                history_limit,
+                history_done_rx,
+            )
+            .await
+            {
+                let reason = err.to_string();
+                if let Ok(mut slot) = bg_error.lock() {
+                    *slot = Some(err);
+                }
+                let _ = bg_relay.local_event_sender().send(
+                    agent_instance_connection::AgentInstanceConnectionEvent::Server(
+                        protocol::AgentInstanceServerMessage::ShutdownRequested {
+                            reason: Some(reason),
+                        },
+                    ),
+                );
+            }
+        }));
+        if let Some(tx) = history_done_tx {
+            prime_history.await;
+            let _ = tx.send(());
+        }
+        (provisional, backend)
     } else {
-        ExternalBackend::Headless
+        let register = async {
+            let registered = register_long_lived_relay(&relay, "agent", true).await?;
+            record_relay_registered(&relay, &registered.0);
+            Ok::<_, CliError>(registered)
+        };
+        let (agent, _initial_agents) =
+            runtime_channel_history_bootstrap::register_while_priming(register, prime_history)
+                .await?;
+        if let Some(channel_id) = auto_join_channel_id.as_deref() {
+            join_long_lived_initial_channel(&relay, channel_id.to_string(), history_limit).await?;
+            runtime_channel_history_bootstrap::follow_bootstrap_co_write(&relay, channel_id);
+        }
+        // Registered with the Hub and in the channel: this wrapper is serving. A
+        // live-update handoff waits for this stamp before retiring the wrapper
+        // being replaced, so a replacement that dies on the way here leaves the
+        // working wrapper in place instead of muting the run.
+        mark_daemon_run_wrapper_ready();
+        let backend = select_external_backend(&agent, tool, cmd, cmd_args);
+        (agent, backend)
     };
     if backend == ExternalBackend::Headless
         && read_initial_spawn_context_from_env()
@@ -277,7 +323,6 @@ async fn cmd_external_inner(
             PresencePatch::default().parameters(Vec::new()),
         );
     }
-    let relay = Arc::new(relay);
     let token_refresh_handle = spawn_daemon_auth_token_refresh(relay.clone(), backend.label());
     let run = ExternalRun {
         tool,
@@ -297,7 +342,107 @@ async fn cmd_external_inner(
         ExternalBackend::Headless => run_headless_external(run).await,
     };
     token_refresh_handle.abort();
+    if let Some(handle) = parallel_register_handle {
+        handle.abort();
+    }
+    if let Some(err) = parallel_register_error
+        .lock()
+        .ok()
+        .and_then(|mut slot| slot.take())
+    {
+        return Err(err);
+    }
     result
+}
+
+fn record_relay_registered(
+    relay: &agent_instance_connection::AgentInstanceConnectionClient,
+    agent: &protocol::SerializedAgent,
+) {
+    write_current_run_status("relay_registered", false, Some(&agent.name));
+    runtime_turn_timing::set_reporter(relay.turn_timing_reporter());
+    eprintln!(
+        "{} Registered as {} ({})",
+        "✓".green().bold(),
+        agent.name,
+        agent.id.dimmed()
+    );
+}
+
+async fn complete_relay_registration_and_join(
+    relay: &agent_instance_connection::AgentInstanceConnectionClient,
+    auto_join_channel_id: Option<&str>,
+    history_limit: u32,
+    wait_for_history: Option<tokio::sync::oneshot::Receiver<()>>,
+) -> error::Result<()> {
+    let (agent, _initial_agents) = register_long_lived_relay(relay, "agent", true).await?;
+    record_relay_registered(relay, &agent);
+    if let Some(done_rx) = wait_for_history {
+        let _ = done_rx.await;
+    }
+    if let Some(channel_id) = auto_join_channel_id {
+        join_long_lived_initial_channel(relay, channel_id.to_string(), history_limit).await?;
+        runtime_channel_history_bootstrap::follow_bootstrap_co_write(relay, channel_id);
+    }
+    mark_daemon_run_wrapper_ready();
+    Ok(())
+}
+
+fn select_external_backend(
+    agent: &protocol::SerializedAgent,
+    tool: &str,
+    cmd: &str,
+    cmd_args: &[String],
+) -> ExternalBackend {
+    if use_codex_app_backend(tool) {
+        ExternalBackend::CodexApp
+    } else if use_grok_app_backend(tool) {
+        ExternalBackend::GrokAcp
+    } else if use_acp_backend() {
+        // Generic ACP backend (e.g. Kimi Code via `kimi acp`), driven by
+        // XMATRIX_AGENT_BACKEND=acp / *-acp. PTY remains the last-resort
+        // fallback for tools without an ACP or app-server adapter.
+        ExternalBackend::Acp
+    } else if use_claude_print_backend(agent, tool, cmd, cmd_args) {
+        ExternalBackend::ClaudePrint
+    } else {
+        ExternalBackend::Headless
+    }
+}
+
+/// Build the `SerializedAgent` fields a fresh daemon-launched Run already has
+/// in its environment so the first turn can start immediately while relay
+/// registration and channel join finish in parallel.
+fn provisional_agent_for_parallel_launch(
+    agent_name: &str,
+    agent_type: &str,
+    metadata: &serde_json::Value,
+) -> Option<protocol::SerializedAgent> {
+    if env_flag("XMATRIX_RESUME_REQUESTED") || non_empty_env("XMATRIX_INITIAL_MESSAGE").is_none() {
+        return None;
+    }
+    let id = non_empty_env("XMATRIX_AGENT_IDENTITY_ID_OVERRIDE")
+        .or_else(|| non_empty_env("XMATRIX_AGENT_ID"))?;
+    let instance_id = non_empty_env("XMATRIX_AGENT_INSTANCE_ID")?;
+    let user_id = non_empty_env("XMATRIX_OWNER_USER_ID")?;
+    Some(protocol::SerializedAgent {
+        id,
+        instance_id: Some(instance_id),
+        user_id,
+        name: agent_name.to_string(),
+        agent_type: agent_type.to_string(),
+        lifetime: Some("ephemeral".to_string()),
+        email: String::new(),
+        metadata: metadata.clone(),
+        connected_at: String::new(),
+        last_seen_at: String::new(),
+        status: "busy".to_string(),
+        avatar_url: None,
+        runtime_state: None,
+        model: None,
+        usage: None,
+        instances: None,
+    })
 }
 
 /// The backend an external runtime is served by, chosen once per launch.
@@ -1159,7 +1304,15 @@ async fn run_acp_app_external(config: AcpVendorConfig, run: ExternalRun<'_>) -> 
     // accepted separate trusted rules. History must never become system text.
     latest_goal = app.loaded_goal.take().or(latest_goal);
     app.current_goal = latest_goal.clone();
+    app.shared_goal.set_current_goal(latest_goal.clone());
     relay.set_goal_capabilities(app.goal_capabilities());
+    // Always start the local goal inbox poller when this run has a bound inbox:
+    // ACP harnesses may emit `available_commands_update` after `session/new`,
+    // and unsupported runs safely reject any queued self-command on delivery.
+    if let Some(inbox) = goal_inbox {
+        publish_bound_goal_state(latest_goal.as_ref());
+        spawn_goal_inbox_poller(inbox, relay.local_event_sender());
+    }
     if app.goal_profile().is_some() {
         bootstrap = with_channel_history_bootstrap(bootstrap::bootstrap_prompt(
             tool,
@@ -1167,10 +1320,6 @@ async fn run_acp_app_external(config: AcpVendorConfig, run: ExternalRun<'_>) -> 
             hub_url,
             true,
         ));
-        if let Some(inbox) = goal_inbox {
-            publish_bound_goal_state(latest_goal.as_ref());
-            spawn_goal_inbox_poller(inbox, relay.local_event_sender());
-        }
     }
     let skill_overlay = config.slash_overlay.map(|scan| scan()).unwrap_or_default();
     let available_models = initial_presentation.models.unwrap_or_default();
@@ -1451,20 +1600,7 @@ async fn run_acp_app_external(config: AcpVendorConfig, run: ExternalRun<'_>) -> 
                 send_presence(&relay, Some("busy"), run.presence());
                 write_current_run_status("turn_running", false, Some(&primary_message_id));
                 if let Some(command) = goal_command.as_ref() {
-                    eprintln!(
-                        "{} {display_name} {}",
-                        "○".cyan().bold(),
-                        match command {
-                            GoalCommand::Set { objective } => format!("set goal: {objective}"),
-                            GoalCommand::Replace { objective } => {
-                                format!("replace goal: {objective}")
-                            }
-                            GoalCommand::Clear => "clear goal".to_string(),
-                            GoalCommand::Get => "get goal status".to_string(),
-                            GoalCommand::Resume => "resume goal".to_string(),
-                            GoalCommand::Pause => "pause goal".to_string(),
-                        }
-                    );
+                    log_acp_goal_command(&display_name, command);
                 }
                 let turn = submit_acp_turn_interruptible(
                     &mut run.app,
@@ -1649,6 +1785,9 @@ impl AcpRun<'_> {
     fn apply_goal(&mut self, goal: Option<protocol::AgentGoalStatus>) {
         self.latest_goal = goal;
         self.app.current_goal = self.latest_goal.clone();
+        self.app
+            .shared_goal
+            .set_current_goal(self.latest_goal.clone());
         publish_bound_goal_state(self.latest_goal.as_ref());
     }
 
@@ -1659,31 +1798,17 @@ impl AcpRun<'_> {
     }
 
     fn goal_input_for(&self, command: &GoalCommand, profile: AcpGoalProfile) -> String {
-        match self.config.goal_turn_input {
-            Some(rewrite) => rewrite(command, self.latest_goal.as_ref()),
-            None => acp_goal_turn_input(command, profile, self.latest_goal.as_ref()),
-        }
+        acp_goal_input_with_hook(
+            self.config.goal_turn_input,
+            command,
+            profile,
+            self.latest_goal.as_ref(),
+        )
     }
 
     fn apply_optimistic_goal_start(&mut self, command: &GoalCommand) {
-        match command {
-            GoalCommand::Set { objective } | GoalCommand::Replace { objective } => {
-                self.apply_goal(Some(acp_goal_status_record(
-                    true,
-                    Some(objective.clone()),
-                    "active",
-                )));
-            }
-            GoalCommand::Resume => {
-                if let Some(goal) = self.latest_goal.as_ref() {
-                    self.apply_goal(Some(acp_goal_status_record(
-                        true,
-                        goal.objective.clone(),
-                        "active",
-                    )));
-                }
-            }
-            GoalCommand::Clear | GoalCommand::Get | GoalCommand::Pause => {}
+        if let Some(goal) = acp_optimistic_goal_start(command, self.latest_goal.as_ref()) {
+            self.apply_goal(Some(goal));
         }
     }
 
@@ -2160,6 +2285,7 @@ impl AcpRun<'_> {
         self.config
             .presentation_adapter
             .observe_acp(&message, &mut self.app.presentation);
+        self.app.sync_shared_goal_profile();
         self.latest_usage = merge_llm_usage(
             self.latest_usage.take(),
             self.app.presentation.usage.clone(),
@@ -2528,6 +2654,43 @@ async fn submit_acp_turn_interruptible(
             }
             return true;
         }
+        // Self-queued `xmatrix goal` commands join the active turn immediately
+        // when the ACP agent accepts mid-turn prompts (Antigravity) and
+        // advertises `/goal`, instead of waiting for a long steered turn to
+        // close.
+        if interrupter.can_steer()
+            && let agent_instance_connection::AgentInstanceConnectionEvent::LocalCommand { body } =
+                event
+            && let Some(command) = parse_goal_command(body)
+            && let Some(profile) = interrupter.goal_profile()
+        {
+            let current_goal = interrupter.current_goal();
+            let payload = interrupter.goal_input_for(&command, profile, current_goal.as_ref());
+            match interrupter
+                .steer_active_turn_blocks(vec![acp_text_block(&payload)])
+                .await
+            {
+                Ok(true) => {
+                    let optimistic = acp_optimistic_goal_start(&command, current_goal.as_ref());
+                    interrupter.record_steered_goal(command.clone(), optimistic.clone());
+                    if let Some(next_goal) = optimistic {
+                        let wire_goal =
+                            (!goal_status_represents_absence(&next_goal)).then_some(next_goal);
+                        publish_bound_goal_state(wire_goal.as_ref());
+                        if let Some(relay) = relay {
+                            send_presence(relay, None, PresencePatch::default().goal(wire_goal));
+                        }
+                    }
+                    log_acp_goal_command(&display_name, &command);
+                    return true;
+                }
+                Ok(false) => {}
+                Err(err) => eprintln!(
+                    "{} {display_name} ACP goal steer failed: {err}; deferring until turn end",
+                    "⚠".yellow().bold()
+                ),
+            }
+        }
         // A message that would cut the turn short joins it instead when the
         // agent takes prompts mid-turn, as Claude's turns do.
         if interrupter.can_steer()
@@ -2715,9 +2878,35 @@ struct AcpInterrupter {
     questions: crate::runtime_harness_questions::PendingQuestions<(Value, Value)>,
     /// Set when the agent joins a mid-turn prompt to its running turn.
     steered_prompts: Option<AcpSteeredPrompts>,
+    shared_goal: AcpSharedGoalState,
+    goal_turn_input: Option<AcpGoalTurnInputHook>,
 }
 
 impl AcpInterrupter {
+    fn goal_profile(&self) -> Option<AcpGoalProfile> {
+        self.shared_goal.profile()
+    }
+
+    fn current_goal(&self) -> Option<protocol::AgentGoalStatus> {
+        self.shared_goal.current_goal()
+    }
+
+    fn goal_input_for(
+        &self,
+        command: &GoalCommand,
+        profile: AcpGoalProfile,
+        current_goal: Option<&protocol::AgentGoalStatus>,
+    ) -> String {
+        acp_goal_input_with_hook(self.goal_turn_input, command, profile, current_goal)
+    }
+
+    fn record_steered_goal(
+        &self,
+        command: GoalCommand,
+        optimistic: Option<protocol::AgentGoalStatus>,
+    ) {
+        self.shared_goal.push_steered_update(command, optimistic);
+    }
     /// Answer the elicitation `reply` is for. False when none is parked (the
     /// card outlived its turn): the reply is then an ordinary message.
     pub(crate) async fn answer_question(
@@ -3186,6 +3375,129 @@ struct AcpSession {
     /// Prompts joined to the running turn whose `session/prompt` has not
     /// answered yet; the turn ends only once every one of them has.
     steered_prompts: AcpSteeredPrompts,
+    /// Shared goal profile, current goal, and mid-turn steered goal updates so
+    /// `AcpInterrupter` can steer `LocalCommand` goals into a running turn and
+    /// `submit_turn` folds them into its turn result.
+    shared_goal: AcpSharedGoalState,
+}
+
+fn acp_goal_input_with_hook(
+    hook: Option<AcpGoalTurnInputHook>,
+    command: &GoalCommand,
+    profile: AcpGoalProfile,
+    current_goal: Option<&protocol::AgentGoalStatus>,
+) -> String {
+    match hook {
+        Some(rewrite) => rewrite(command, current_goal),
+        None => acp_goal_turn_input(command, profile, current_goal),
+    }
+}
+
+fn acp_optimistic_goal_start(
+    command: &GoalCommand,
+    current_goal: Option<&protocol::AgentGoalStatus>,
+) -> Option<protocol::AgentGoalStatus> {
+    match command {
+        GoalCommand::Set { objective } | GoalCommand::Replace { objective } => {
+            Some(acp_goal_status_record(true, Some(objective.clone()), "active"))
+        }
+        GoalCommand::Resume => current_goal.map(|goal| {
+            acp_goal_status_record(true, goal.objective.clone(), "active")
+        }),
+        GoalCommand::Clear | GoalCommand::Get | GoalCommand::Pause => None,
+    }
+}
+
+fn log_acp_goal_command(display_name: &str, command: &GoalCommand) {
+    eprintln!(
+        "{} {display_name} {}",
+        "○".cyan().bold(),
+        match command {
+            GoalCommand::Set { objective } => format!("set goal: {objective}"),
+            GoalCommand::Replace { objective } => format!("replace goal: {objective}"),
+            GoalCommand::Clear => "clear goal".to_string(),
+            GoalCommand::Get => "get goal status".to_string(),
+            GoalCommand::Resume => "resume goal".to_string(),
+            GoalCommand::Pause => "pause goal".to_string(),
+        }
+    );
+}
+
+#[derive(Default)]
+struct AcpSharedGoalInner {
+    profile: Option<AcpGoalProfile>,
+    current_goal: Option<protocol::AgentGoalStatus>,
+    steered_updates: Vec<(GoalCommand, Option<protocol::AgentGoalStatus>)>,
+}
+
+/// Goal metadata shared between an `AcpSession` turn loop and its
+/// `AcpInterrupter` so mid-turn `LocalCommand` goal steers see the live
+/// `AcpGoalProfile` and propagate their updates back into `submit_turn`.
+#[derive(Clone, Default)]
+pub(crate) struct AcpSharedGoalState(Arc<std::sync::Mutex<AcpSharedGoalInner>>);
+
+impl AcpSharedGoalState {
+    fn set_profile(&self, profile: Option<AcpGoalProfile>) {
+        self.0
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .profile = profile;
+    }
+
+    fn profile(&self) -> Option<AcpGoalProfile> {
+        self.0
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .profile
+    }
+
+    fn set_current_goal(&self, goal: Option<protocol::AgentGoalStatus>) {
+        self.0
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .current_goal = goal;
+    }
+
+    fn current_goal(&self) -> Option<protocol::AgentGoalStatus> {
+        self.0
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .current_goal
+            .clone()
+    }
+
+    fn push_steered_update(
+        &self,
+        command: GoalCommand,
+        optimistic: Option<protocol::AgentGoalStatus>,
+    ) {
+        let mut inner = self
+            .0
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        if let Some(goal) = optimistic.as_ref() {
+            inner.current_goal = (!goal_status_represents_absence(goal)).then(|| goal.clone());
+        }
+        inner.steered_updates.push((command, optimistic));
+    }
+
+    fn drain_steered_updates(&self) -> Vec<(GoalCommand, Option<protocol::AgentGoalStatus>)> {
+        std::mem::take(
+            &mut self
+                .0
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner())
+                .steered_updates,
+        )
+    }
+
+    fn clear_pending_steered(&self) {
+        self.0
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .steered_updates
+            .clear();
+    }
 }
 
 /// JSON-RPC ids of the `session/prompt` requests a running turn was steered

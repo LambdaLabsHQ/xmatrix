@@ -1726,7 +1726,7 @@ async fn wait_for_saved_daemon_session_change(
 }
 
 async fn register_long_lived_relay(
-    relay: &mut agent_instance_connection::AgentInstanceConnectionClient,
+    relay: &agent_instance_connection::AgentInstanceConnectionClient,
     label: &str,
     refresh_daemon_auth: bool,
 ) -> error::Result<(protocol::SerializedAgent, Vec<protocol::SerializedAgent>)> {
@@ -2020,6 +2020,8 @@ pub(crate) const DAEMON_CAPABILITIES: &[&str] = &[
     "agent:spawn_in_workspace",
     "pty:headless",
     "machine_command_admission_ack_v1",
+    xmatrix_cli_core::machine_daemon_connection::MACHINE_SPAWN_INLINE_AUTH_CAPABILITY,
+    xmatrix_cli_core::machine_daemon_connection::MACHINE_SPAWN_INLINE_LAUNCH_CONTEXT_CAPABILITY,
     // The Hub reads this daemon's liveness from its edge heartbeat.
     xmatrix_cli_core::machine_daemon_connection::MACHINE_DAEMON_EDGE_HEARTBEAT_CAPABILITY,
     "machine_run_snapshot_causal_v1",
@@ -2044,6 +2046,10 @@ pub(crate) const DAEMON_CAPABILITIES: &[&str] = &[
     // A Run checks out a repository worktree itself (`xmatrix repo checkout`),
     // so a summon that names no repository starts in its managed directory.
     "run_repo_checkout_v1",
+    // A summon naming a repository starts in a managed directory too, and
+    // its Run checks the repository out first (`XMATRIX_CHECKOUT_REPO`), so
+    // it can take a standby slot.
+    "managed_repo_launch_v1",
     "reply_recovery_v1",
     "machine_quota_probe_v2",
     "machine_harness_inventory_v1",
@@ -2360,7 +2366,11 @@ async fn run_daemon_connection(
                         config::spawn_profile_task(async move {
                             let _in_flight = in_flight;
                             let DaemonSpawnRuntime { hub_url, relay, command_results, .. } = &runtime;
-                            let admission = if daemon_spawn_has_combined_admission_authority(&command) {
+                            let admission = if let Some(token) =
+                                inline_spawn_admission_token(&command)
+                            {
+                                Ok(DaemonSpawnAdmission::Authorized(token))
+                            } else if daemon_spawn_has_combined_admission_authority(&command) {
                                 match relay.machine_credential() {
                                     Ok(credential) => admit_and_authorize_daemon_spawn_http(
                                         hub_url,
@@ -3747,6 +3757,7 @@ mod daemon_capability_tests {
             "registration_access_ask_v1",
             "registration_managed_v1",
             "run_repo_checkout_v1",
+            "managed_repo_launch_v1",
         ] {
             assert!(DAEMON_CAPABILITIES.contains(&capability), "{capability}");
         }

@@ -15,6 +15,7 @@ import { requireHumanAuth, requestErrorStatus } from "./index-shared";
 import { readStoredProfile, updateStoredProfile } from "./human-profile-store";
 import { syncHumanProfile } from "./human-profile-sync";
 import {
+  diagnosticsAccountId,
   parseDiagnosticsChoice,
   readDiagnosticsConsent,
   recordDiagnosticsChoice,
@@ -104,9 +105,10 @@ export function registerIndexRoutesHumanProfile(app: Hono<{ Bindings: Env }>): v
   app.get(HUB_ROUTES.me_diagnostics, async (c) => {
     try {
       const authUser = await requireAuth(c.req.raw, c.env);
-      const state = await readDiagnosticsConsent(c.env, authUser.id, requestDiagnosticsRegime(c.req.raw), {
-        // Recorded only from the person's own connection, never a relayed one.
-        recordMissingRegime: c.req.query("build") === "beta" && requestFromPersonsConnection(c.req.raw),
+      const state = await readDiagnosticsConsent(c.env, diagnosticsAccountId(authUser), requestDiagnosticsRegime(c.req.raw), {
+        // Recorded only from the person's own connection, never a relayed one
+        // and never a Run: a Run's edge country is the Machine's, not the signup.
+        recordMissingRegime: !authUser.agentRun && c.req.query("build") === "beta" && requestFromPersonsConnection(c.req.raw),
       });
       if (!state) return c.json({ code: "account_not_found", message: "Account not found" }, 404);
       return c.json(state, 200, { "cache-control": "private, no-store" });

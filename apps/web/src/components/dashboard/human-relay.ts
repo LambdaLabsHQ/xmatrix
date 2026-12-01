@@ -48,6 +48,8 @@ const UNPLACED_PRESENCE_GRACE_MS = 250;
 
 /** What the human relay reads and writes in the workspace shell. */
 export interface HumanRelayContext {
+  productTailCacheGapRef: RefObject<Map<string, number>>;
+  productTailCacheHydratedStampsRef: RefObject<Map<string, { appliedContentRevision: number }>>;
   agentTraceTargetRef: React.RefObject<AgentTraceTarget | null>;
   applyChannelHistory: (channelId: string, messages: ChannelMessage[], nextHasOlderMessages: boolean) => void;
   broadcastOutgoingRemove: (channelId: string, clientMessageId: string) => void;
@@ -118,6 +120,7 @@ export interface HumanRelayContext {
  */
 export function startHumanRelay(ctx: HumanRelayContext): (() => void) | undefined {
   const {
+    productTailCacheGapRef, productTailCacheHydratedStampsRef,
     agentTraceTargetRef, applyChannelHistory, broadcastOutgoingRemove, cancelAgentTraceHistoryBootstrap,
     channelReadStateUserIdRef, channelsRef, clearChannelHistory, composerDraftAtom, desktopBridgeRef, eventsRef,
     forgetDeletedChannel, hasToken, historyBook, historyChannelIdRef, humanConnectionRef, humanHistoryFallback,
@@ -640,6 +643,10 @@ export function startHumanRelay(ctx: HumanRelayContext): (() => void) | undefine
             onlineMessages,
             message.hasMore,
           );
+          productTailCacheGapRef.current.delete(message.channelId);
+          // This window is now network-authoritative; the hydration stamp
+          // barrier only guards windows still made of disk bytes.
+          productTailCacheHydratedStampsRef.current.delete(message.channelId);
           recordHistoryTailBase(message.channelId);
           setHistoryError(null);
           setLoadingHistory(false);

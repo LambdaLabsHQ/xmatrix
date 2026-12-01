@@ -259,6 +259,9 @@ export type RegistrationLaunchChooser = (input: {
   askToStart?: true;
   /** Told the harness as soon as Jev has read it, before the rest is chosen. */
   onHarness?: (harness: string) => Promise<void>;
+  /** Only the deterministic eligibility checks run: a refusal throws as for a
+   * launch, and otherwise the answer is any eligible registration, not a choice. */
+  eligibilityOnly?: true;
 }) => Promise<{ key: SpaceAgentRegistrationKey; model: string; modelResource?: string; effort?: string; parameters?: Record<string, string>; useRuntimeDefaultModel?: true;
   /** With the runtime default: a model from the runtime's own catalog it switches to as it starts. */
   preferredModel?: string;
@@ -687,7 +690,8 @@ export class PostgresRegistrationLaunchRepository extends RegistrationPreparatio
         // A daemon runs a registered launch with no workspace reference only
         // once it declares the managed-directory capability.
         const repoRoutes = (capabilities: readonly string[]) => tx.query({ name: "registration_launch_repo_route_v8",
-          text: `SELECT hostname,${RECONNECT_WAIT_UNTIL_SQL("daemon.")} AS reconnect_wait_until FROM data.machine_daemons daemon
+          text: `SELECT hostname,${RECONNECT_WAIT_UNTIL_SQL("daemon.")} AS reconnect_wait_until,
+            capabilities_json ? 'managed_repo_launch_v1' AS managed_repo FROM data.machine_daemons daemon
           WHERE owner_user_id=$1 AND machine_id=$2 AND (status='online' OR ${RECONNECTING_DAEMON_SQL("daemon.")})
             AND capabilities_json ? 'registration_launch_v3'
             AND ($3::text IS NULL OR capabilities_json ? $3)
@@ -705,11 +709,15 @@ export class PostgresRegistrationLaunchRepository extends RegistrationPreparatio
         if (!routes.length) throw await refuse(unrouted, () => repoRoutes([]), input.key);
         if (routes.length !== 1) throw new RegistrationAccessError(unrouted, 409);
         const managedKey = `registration-${(await digestCanonicalCloneCborV1([input.key,input.commandId])).slice(0,48)}`;
+        // A daemon that starts repository summons in a managed directory has
+        // the Run check the repository out itself, so the launch can take a
+        // standby slot and no checkout stands before its first turn.
+        const checkoutRepo = repo && routes[0]!.managed_repo === true ? repo : undefined;
         // The flag marks an unregistered cwd.
         return { hostname: routes[0]!.hostname, reconnect_wait_until: routes[0]!.reconnect_wait_until,
           canonical_cwd: `.xmatrix-management/${managedKey}`, managed_key: managedKey,
-          ...(repo ? { remote_repo: repo } : {}), metadata_json: { displayName: repo ?? "xMatrix", managedWorkspaceKey: managedKey,
-            syntheticManagedWorkspace: true, ...(repo ? { remoteRepo: repo } : {}) } };
+          ...(checkoutRepo ? { checkout_repo: checkoutRepo } : repo ? { remote_repo: repo } : {}), metadata_json: { displayName: repo ?? "xMatrix", managedWorkspaceKey: managedKey,
+            syntheticManagedWorkspace: true, ...(checkoutRepo ? { checkoutRepo } : repo ? { remoteRepo: repo } : {}) } };
       }
       const workspaceRoutes = (capabilities: readonly string[]) => tx.query({ name: "registration_launch_workspace_v7",
         text: `SELECT w.canonical_cwd,w.metadata_json,d.hostname,${RECONNECT_WAIT_UNTIL_SQL("d.")} AS reconnect_wait_until
@@ -781,7 +789,8 @@ export class PostgresRegistrationLaunchRepository extends RegistrationPreparatio
         context: { ...(!input.useRuntimeDefaultModel ? { requestedModel: allocation.runtimeModel } : {}),
           ...(input.useRuntimeDefaultModel && input.preferredModel ? { preferredModel: input.preferredModel } : {}),
           ...(input.requirements.effort ? { requestedEffort: input.requirements.effort } : {}),
-          ...(input.requirements.parameters ? { requestedParameters: input.requirements.parameters } : {}) },
+          ...(input.requirements.parameters ? { requestedParameters: input.requirements.parameters } : {}),
+          ...("checkout_repo" in workspace && workspace.checkout_repo ? { checkoutRepo: workspace.checkout_repo } : {}) },
         ...registrationInstructionsSpawnFields(configuration), ...spaceRules, ...connectedApps,
         ...(workspace.remote_repo ? { remoteRepo: workspace.remote_repo, runWorktree: true } : {}),
         workspace: { ...(workspace.managed_key ? { managedKey: workspace.managed_key, metadata: workspace.metadata_json } : {}), ownerUserId: input.key.ownerUserId, machineId: input.key.machineId, hostId: workspace.hostname ?? "", hostname: workspace.hostname ?? undefined,
@@ -1041,36 +1050,11 @@ export class PostgresRegistrationLaunchRepository extends RegistrationPreparatio
     }
     const actorUserId = text(input.actorUserId), channelId = text(input.channelId), commandId = text(input.commandId, 200);
     if (typeof input.body !== "string" || !input.body.trim()) throw new RegistrationAccessError("invalid_registration_launch", 400);
-    const excludeSourceInstanceId = input.excludeSourceInstanceId;
-    const sourceKey = excludeSourceInstanceId === undefined ? undefined
-      : await this.database.transaction({ requestId: commandId, operation: "registration.launch.exclude-source",
-        placement: this.placement }, async tx => {
-        const row = (await tx.query({ name: "registration_launch_excluded_source_v1", text: `SELECT
-          b.space_id,b.owner_user_id,b.machine_id,b.harness
-          FROM data.instances i JOIN data.run_agent_registrations b ON b.run_id=i.run_id
-          WHERE i.instance_id=$1 AND i.channel_id=$2 AND b.space_id=$3 AND b.owner_user_id=$4`,
-        values: [text(excludeSourceInstanceId), channelId, this.placement.spaceId, actorUserId], maxRows: 1 }))[0];
-        if (!row) throw new RegistrationAccessError("instance_not_found", 404);
-        return parseSpaceAgentRegistrationKey({ spaceId: row.space_id, ownerUserId: row.owner_user_id,
-          machineId: row.machine_id, harness: row.harness });
-      });
-    // Explicit model, effort or harness-parameter constraints may start a fresh
-    // Run on the source's own registration (e.g. single-machine model switch via
-    // handoff). Without them — including automatic usage-limit handoffs — the
-    // source registration itself stays excluded.
-    const excluded = input.tags?.model || input.tags?.effort || input.tags?.parameters ? undefined : sourceKey;
-    const prior = await this.database.transaction({ requestId: commandId, operation: "registration.launch.input-read",
-      placement: this.placement }, async tx => {
-      return tx.query({ name: "registration_launch_input_existing_v1", text: `SELECT launch_request_json,state
-        FROM data.registration_launch_intents WHERE actor_user_id=$1 AND command_id=$2`,
-      values: [actorUserId,commandId], maxRows: 1 });
-    });
-    if (prior[0]) {
-      if (prior[0].state === "aborted") throw new RegistrationAccessError("registration_launch_aborted", 409);
-      const request = prior[0].launch_request_json;
-      if (!request || typeof request !== "object" || Array.isArray(request) || request.sourceMessageId !== undefined) {
-        throw new RegistrationAccessError("registration_launch_recovery_unavailable", 409);
-      }
+    const excluded = await this.inputExcludedSource(input, commandId, channelId, actorUserId);
+    const prior = await this.inputPrior(commandId, actorUserId);
+    if (prior) {
+      if (prior.state === "aborted") throw new RegistrationAccessError("registration_launch_aborted", 409);
+      const request = prior.request;
       if (excluded && sameAgentRegistration(parseSpaceAgentRegistrationKey(request.key), excluded)) {
         throw new RegistrationAccessError("handoff_same_agent", 409);
       }
@@ -1080,25 +1064,7 @@ export class PostgresRegistrationLaunchRepository extends RegistrationPreparatio
       }
       return this.withHost(commandId, await this.prepare({ ...request, body: input.body }));
     }
-    // The repository list comes from GitHub, so it is read only when the choice can offer it.
-    const repositoryCatalog = repositoryCatalogRead(() =>
-      summonRepositoryCatalog(this.repositoryReader, actorUserId, input.tags?.repo));
-    const requiredHostCapabilities = hostObservedRequirements(input.requiredCapabilities ?? []);
-    const checkoutAtRun = !input.tags?.repo && !input.tags?.pwd;
-    const listed = await this.candidatesFor({ managedWorkspace: true, checkoutAtRun, requiredHostCapabilities },
-      repositoryCatalog);
-    const candidates = listed.offered
-      .filter(candidate => !excluded || !sameAgentRegistration(candidate.key, excluded))
-      .filter(candidate => !input.excludeRegistrations?.some(failed => sameAgentRegistration(candidate.key, failed)));
-    if (!candidates.length) {
-      // Say which requirement left nothing, rather than that nothing exists.
-      if (requiredHostCapabilities.length && (await this.candidatesFor({ managedWorkspace: true, checkoutAtRun }, repositoryCatalog)).offered.length) {
-        throw new RegistrationAccessError("registration_capability_unavailable", 409);
-      }
-      const refusal = listed.offlineOnly ? daemonOfflineRefusal(listed.blocked)
-        : launchRefusal("registration_not_found", input.tags?.machine, listed.blocked);
-      throw RegistrationAccessError.refusal(refusal, refusal.code === "registration_daemon_offline" ? 409 : 404);
-    }
+    const { candidates, listed, requiredHostCapabilities } = await this.inputCandidates(input, actorUserId, excluded);
     // A caller may constrain the directory or repository it states.
     const tags: AutoLaunchTags = { ...input.tags };
     const selected = await choose({ message: input.body, tags, candidates, blocked: listed.blocked, managedWorkspace: true,
@@ -1123,6 +1089,100 @@ export class PostgresRegistrationLaunchRepository extends RegistrationPreparatio
       ...(input.handoffContext ? { handoffContext: input.handoffContext } : {}),
       ...selectedParameters(selected, candidate.key.harness) };
     return this.withHost(commandId, await this.prepare(request));
+  }
+
+  /**
+   * Whether `dispatchInput` would find a registration for this input, without
+   * allocating anything: the same candidates and every deterministic
+   * eligibility check the chooser makes before it asks Jev. A handoff asks this
+   * before it stops its source, so a successor nobody can run leaves the source
+   * running. An input whose command already prepared a launch answers with that
+   * launch's conditions, which its replay must repeat.
+   */
+  async precheckInput(input: {
+    excludeSourceInstanceId?: string;
+    excludeRegistrations?: readonly SpaceAgentRegistrationKey[];
+    commandId: string; actorUserId: string; channelId: string; body: string;
+    tags?: AutoLaunchTags; requiredCapabilities?: readonly string[];
+  }, choose: RegistrationLaunchChooser): Promise<{ preparedConditions?: AutoLaunchTags }> {
+    if (Object.keys(input.tags ?? {}).some(key => !AUTO_LAUNCH_FIELDS.includes(key as typeof AUTO_LAUNCH_FIELDS[number]))) {
+      throw new RegistrationAccessError("invalid_registration_launch", 400);
+    }
+    const actorUserId = text(input.actorUserId), channelId = text(input.channelId), commandId = text(input.commandId, 200);
+    const prior = await this.inputPrior(commandId, actorUserId);
+    if (prior?.state === "aborted") throw new RegistrationAccessError("registration_launch_aborted", 409);
+    if (prior) return { preparedConditions: (prior.request.launchConditions ?? {}) as AutoLaunchTags };
+    const excluded = await this.inputExcludedSource(input, commandId, channelId, actorUserId);
+    const { candidates, listed } = await this.inputCandidates(input, actorUserId, excluded);
+    const tags: AutoLaunchTags = { ...input.tags };
+    await choose({ message: input.body, tags, candidates, blocked: listed.blocked, managedWorkspace: true,
+      automaticHarness: !tags.harness, eligibilityOnly: true });
+    return {};
+  }
+
+  /** The source registration an input excludes. Explicit model, effort or
+   * harness-parameter constraints may start a fresh Run on the source's own
+   * registration (e.g. single-machine model switch via handoff). Without them,
+   * including automatic usage-limit handoffs, it stays excluded. */
+  private async inputExcludedSource(input: { excludeSourceInstanceId?: string; tags?: AutoLaunchTags },
+    commandId: string, channelId: string, actorUserId: string): Promise<SpaceAgentRegistrationKey | undefined> {
+    const excludeSourceInstanceId = input.excludeSourceInstanceId;
+    if (excludeSourceInstanceId === undefined) return undefined;
+    const sourceKey = await this.database.transaction({ requestId: commandId, operation: "registration.launch.exclude-source",
+      placement: this.placement }, async tx => {
+      const row = (await tx.query({ name: "registration_launch_excluded_source_v1", text: `SELECT
+        b.space_id,b.owner_user_id,b.machine_id,b.harness
+        FROM data.instances i JOIN data.run_agent_registrations b ON b.run_id=i.run_id
+        WHERE i.instance_id=$1 AND i.channel_id=$2 AND b.space_id=$3 AND b.owner_user_id=$4`,
+      values: [text(excludeSourceInstanceId), channelId, this.placement.spaceId, actorUserId], maxRows: 1 }))[0];
+      if (!row) throw new RegistrationAccessError("instance_not_found", 404);
+      return parseSpaceAgentRegistrationKey({ spaceId: row.space_id, ownerUserId: row.owner_user_id,
+        machineId: row.machine_id, harness: row.harness });
+    });
+    return input.tags?.model || input.tags?.effort || input.tags?.parameters ? undefined : sourceKey;
+  }
+
+  /** The launch this input's command already prepared, if any. */
+  private async inputPrior(commandId: string, actorUserId: string) {
+    const prior = await this.database.transaction({ requestId: commandId, operation: "registration.launch.input-read",
+      placement: this.placement }, async tx => {
+      return tx.query({ name: "registration_launch_input_existing_v1", text: `SELECT launch_request_json,state
+        FROM data.registration_launch_intents WHERE actor_user_id=$1 AND command_id=$2`,
+      values: [actorUserId,commandId], maxRows: 1 });
+    });
+    if (!prior[0]) return undefined;
+    const request = prior[0].launch_request_json;
+    if (prior[0].state === "aborted") return { state: "aborted" as const, request };
+    if (!request || typeof request !== "object" || Array.isArray(request) || request.sourceMessageId !== undefined) {
+      throw new RegistrationAccessError("registration_launch_recovery_unavailable", 409);
+    }
+    return { state: String(prior[0].state), request };
+  }
+
+  /** Every authorized registration this input may run on, or the refusal that says which requirement left none. */
+  private async inputCandidates(input: { excludeRegistrations?: readonly SpaceAgentRegistrationKey[];
+    tags?: AutoLaunchTags; requiredCapabilities?: readonly string[] }, actorUserId: string,
+    excluded: SpaceAgentRegistrationKey | undefined) {
+    // The repository list comes from GitHub, so it is read only when the choice can offer it.
+    const repositoryCatalog = repositoryCatalogRead(() =>
+      summonRepositoryCatalog(this.repositoryReader, actorUserId, input.tags?.repo));
+    const requiredHostCapabilities = hostObservedRequirements(input.requiredCapabilities ?? []);
+    const checkoutAtRun = !input.tags?.repo && !input.tags?.pwd;
+    const listed = await this.candidatesFor({ managedWorkspace: true, checkoutAtRun, requiredHostCapabilities },
+      repositoryCatalog);
+    const candidates = listed.offered
+      .filter(candidate => !excluded || !sameAgentRegistration(candidate.key, excluded))
+      .filter(candidate => !input.excludeRegistrations?.some(failed => sameAgentRegistration(candidate.key, failed)));
+    if (!candidates.length) {
+      // Say which requirement left nothing, rather than that nothing exists.
+      if (requiredHostCapabilities.length && (await this.candidatesFor({ managedWorkspace: true, checkoutAtRun }, repositoryCatalog)).offered.length) {
+        throw new RegistrationAccessError("registration_capability_unavailable", 409);
+      }
+      const refusal = listed.offlineOnly ? daemonOfflineRefusal(listed.blocked)
+        : launchRefusal("registration_not_found", input.tags?.machine, listed.blocked);
+      throw RegistrationAccessError.refusal(refusal, refusal.code === "registration_daemon_offline" ? 409 : 404);
+    }
+    return { candidates, listed, requiredHostCapabilities };
   }
 
   /**

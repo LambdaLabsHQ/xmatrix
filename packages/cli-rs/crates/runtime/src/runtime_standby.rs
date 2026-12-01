@@ -13,6 +13,8 @@ static STANDBY_RUN_ENV_ENDPOINT: std::sync::OnceLock<(String, String)> = std::sy
 /// Point a harness this wrapper starts at the wrapper's Run endpoint, so its
 /// `xmatrix` commands learn the Run the slot is claimed for.
 fn apply_standby_run_env_endpoint(command: &mut tokio::process::Command) {
+    #[cfg(windows)]
+    runtime_windows_run_adoption::remove_bootstrap_env(command);
     if let Some((url, capability)) = STANDBY_RUN_ENV_ENDPOINT.get() {
         command
             .env(xmatrix_cli_core::run_env::RUN_ENV_URL_ENV, url)
@@ -27,6 +29,26 @@ static STANDBY_ACP_SESSION: std::sync::Mutex<Option<AcpSession>> = std::sync::Mu
 static STANDBY_CLAUDE_STREAM: std::sync::Mutex<
     Option<crate::runtime_claude_stream_io::ClaudeStreamChild>,
 > = std::sync::Mutex::new(None);
+
+/// A prestarted Codex app-server and its cached catalogs, for the Run that
+/// claims the slot.
+struct StandbyCodexSession {
+    app: CodexAppSession,
+    parameter_schemas: crate::harness_parameters::CodexParameterSchemas,
+    available_models: Vec<protocol::AgentModelInfo>,
+    initial_usage: Option<protocol::LlmUsage>,
+}
+
+static STANDBY_CODEX_SESSION: std::sync::Mutex<Option<StandbyCodexSession>> =
+    std::sync::Mutex::new(None);
+
+/// The prestarted Codex app-server, once: the Run that claimed the slot takes it.
+fn take_standby_codex_session() -> Option<StandbyCodexSession> {
+    STANDBY_CODEX_SESSION
+        .lock()
+        .unwrap_or_else(|poison| poison.into_inner())
+        .take()
+}
 
 /// The prestarted Claude process, once.
 pub(crate) fn take_standby_claude_stream()
@@ -70,10 +92,10 @@ async fn serve_standby_slot(cmd: &str, cmd_args: &[String]) -> error::Result<boo
     let capability = uuid::Uuid::new_v4().to_string();
     let url = xmatrix_cli_core::run_env::serve(capability.clone(), xmatrix_cli_core::run_env::bound)?;
     let _ = STANDBY_RUN_ENV_ENDPOINT.set((url, capability));
+    let prepared = prepare_headless_spawn_cwd()?;
+    let cwd = external_registration_cwd(prepared.as_deref())
+        .map(|path| path.to_string_lossy().to_string());
     if let Some(config) = standby_acp_config(tool) {
-        let prepared = prepare_headless_spawn_cwd()?;
-        let cwd = external_registration_cwd(prepared.as_deref())
-            .map(|path| path.to_string_lossy().to_string());
         let mut app = AcpSession::spawn(cmd, cmd_args, cwd.as_deref(), config).await?;
         app.handshake().await?;
         app.warm_up_session(cwd.as_deref()).await;
@@ -83,9 +105,6 @@ async fn serve_standby_slot(cmd: &str, cmd_args: &[String]) -> error::Result<boo
     } else if env_flag("XMATRIX_CLAUDE_PRINT") {
         // Started as a launch without a model of its own would start it; a
         // launch that asks for anything else starts its own.
-        let prepared = prepare_headless_spawn_cwd()?;
-        let cwd = external_registration_cwd(prepared.as_deref())
-            .map(|path| path.to_string_lossy().to_string());
         let launch = crate::runtime_claude_stream_io::ClaudeStreamLaunch {
             cmd,
             cmd_args,
@@ -98,6 +117,19 @@ async fn serve_standby_slot(cmd: &str, cmd_args: &[String]) -> error::Result<boo
         *STANDBY_CLAUDE_STREAM
             .lock()
             .unwrap_or_else(|poison| poison.into_inner()) = Some(child);
+    } else if use_codex_app_backend(tool) {
+        let mut app = CodexAppSession::spawn(cmd, cwd.as_deref(), None).await?;
+        app.handshake().await?;
+        let (parameter_schemas, initial_usage) = read_codex_startup_catalogs(&mut app, cmd).await;
+        let available_models = read_codex_model_catalog(&mut app).await;
+        *STANDBY_CODEX_SESSION
+            .lock()
+            .unwrap_or_else(|poison| poison.into_inner()) = Some(StandbyCodexSession {
+            app,
+            parameter_schemas,
+            available_models,
+            initial_usage,
+        });
     }
     write_current_run_status(STANDBY_READY_PHASE, false, None);
 
@@ -107,6 +139,9 @@ async fn serve_standby_slot(cmd: &str, cmd_args: &[String]) -> error::Result<boo
     if read == 0 {
         if let Some(mut app) = take_standby_acp_session() {
             app.shutdown().await;
+        }
+        if let Some(mut codex) = take_standby_codex_session() {
+            codex.app.shutdown().await;
         }
         drop(take_standby_claude_stream());
         return Ok(false);

@@ -16,7 +16,7 @@ Working with people and agents:
 - Read named Channels (or xmatrix.sh URLs) with `xmatrix channel history`, not the web app. To find a conversation, `xmatrix channels --find <words>` matches titles and summaries in one request; never read Channel after Channel to search, and never scan the list for work.
 - Address an Agent in this Channel via `@<name>:<instance>` (roster or `xmatrix list`); pass `--launch` only to start a new Instance, after checking `xmatrix agent list` (harnesses, online, quota).
 - Use `--reply-to <messageId>` when replying to a specific message. A sender marked `via Channel <id>` is a cross-Channel request: only a reply with its messageId carries your answer back.
-- Completed helpers send a final receipt and self-stop; retain unfinished waits for people/CI. Handoff via Channel with launch conditions; explicit machine constraints persist. Browser sessions and background jobs do not transfer.
+- Completed helpers send a final receipt and self-stop; retain unfinished waits for people/CI. Handoff via Channel with launch conditions; the source's machine is preferred, not required. Browser sessions and background jobs do not transfer.
 
 
 Pages are the Space's current state and work index:

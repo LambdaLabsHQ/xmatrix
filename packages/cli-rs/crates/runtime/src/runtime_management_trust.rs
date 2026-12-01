@@ -322,6 +322,23 @@ struct DaemonSpawnLog<'a> {
     agent_name: &'a str,
 }
 
+#[cfg(windows)]
+const INLINE_LAUNCH_CONTEXT_ENV_MAX_BYTES: usize = 24 * 1024;
+#[cfg(not(windows))]
+const INLINE_LAUNCH_CONTEXT_ENV_MAX_BYTES: usize = 128 * 1024;
+
+fn serialize_inline_launch_context_for_env(
+    inline_launch_context: Option<serde_json::Value>,
+    max_bytes: usize,
+) -> Option<String> {
+    let value = inline_launch_context?;
+    if value.is_null() {
+        return None;
+    }
+    let serialized = serde_json::to_string(&value).ok()?;
+    (serialized.len() <= max_bytes).then_some(serialized)
+}
+
 #[derive(Clone)]
 struct DaemonSpawnRequest {
     registration: Option<xmatrix_cli_core::agent_registration::RegistrationLaunchBinding>,
@@ -374,12 +391,14 @@ struct DaemonSpawnRequest {
     source_message_id: Option<String>,
     initial_message_source: Option<protocol::AgentRuntimeMessageSource>,
     requested_model: Option<String>,
+    checkout_repo: Option<String>,
     preferred_model: Option<String>,
     requested_effort: Option<String>,
     requested_parameters: Option<BTreeMap<String, String>>,
     prompt: String,
     attachments: Option<Vec<protocol::ChannelAttachment>>,
     relay_lease: Option<MachineDaemonCommandLease>,
+    inline_launch_context: Option<String>,
 }
 
 impl DaemonSpawnRequest {
@@ -430,6 +449,8 @@ impl DaemonSpawnRequest {
             prompt,
             attachments,
             relay_lease,
+            inline_admission: _,
+            inline_launch_context,
         } = command
         else {
             return None;
@@ -479,6 +500,9 @@ impl DaemonSpawnRequest {
             requested_model: context
                 .as_ref()
                 .and_then(|value| value.requested_model.clone()),
+            checkout_repo: context
+                .as_ref()
+                .and_then(|value| value.checkout_repo.clone()),
             preferred_model: context
                 .as_ref()
                 .and_then(|value| value.preferred_model.clone()),
@@ -495,6 +519,10 @@ impl DaemonSpawnRequest {
             prompt,
             attachments,
             relay_lease,
+            inline_launch_context: serialize_inline_launch_context_for_env(
+                inline_launch_context,
+                INLINE_LAUNCH_CONTEXT_ENV_MAX_BYTES,
+            ),
         })
     }
 
@@ -1367,6 +1395,41 @@ fn write_daemon_run_status_marker_to_path(
     write_daemon_run_status_marker_with_failure(path, phase, completed, detail, None);
 }
 
+fn is_parallel_transport_registration_phase(phase: &str) -> bool {
+    matches!(
+        phase,
+        "relay_registering"
+            | "relay_registered"
+            | "relay_register_retrying"
+            | "relay_auth_refresh_retrying"
+            | "channel_joined"
+            | "channel_join_retrying"
+    )
+}
+
+fn is_advanced_runtime_phase(phase: &str) -> bool {
+    matches!(
+        phase,
+        "runtime_starting"
+            | "runtime_ready"
+            | "turn_running"
+            | "turn_completed"
+            | "turn_failed"
+            | "turn_interrupted"
+            | "model_selected"
+            | "effort_selected"
+            | "sleeping"
+    ) || phase.ends_with("_app_starting")
+        || phase.ends_with("_app_ready")
+}
+
+/// When the first turn runs in parallel with relay registration and channel
+/// join, a late transport milestone still records its `startup_steps` timestamp
+/// without pulling `marker.phase` backwards from an active or finished turn.
+fn should_preserve_advanced_runtime_phase(existing_phase: &str, next_phase: &str) -> bool {
+    is_parallel_transport_registration_phase(next_phase) && is_advanced_runtime_phase(existing_phase)
+}
+
 fn write_daemon_run_status_marker_with_failure(
     path: &Path,
     phase: &str,
@@ -1387,41 +1450,48 @@ fn write_daemon_run_status_marker_with_failure(
     let existing = std::fs::read_to_string(path)
         .ok()
         .and_then(|raw| serde_json::from_str::<DaemonRunStatusMarker>(&raw).ok());
-    let mut startup_steps = existing
-        .as_ref()
-        .filter(|marker| marker.pid == pid)
+    let same_pid_existing = existing.as_ref().filter(|marker| marker.pid == pid);
+    let mut startup_steps = same_pid_existing
         .map(|marker| marker.startup_steps.clone())
         .unwrap_or_default();
     record_startup_step(&mut startup_steps, phase, unix_millis_now());
+    let preserve_runtime_phase = same_pid_existing
+        .is_some_and(|marker| should_preserve_advanced_runtime_phase(&marker.phase, phase));
+    let (next_phase, next_completed, next_detail) = if preserve_runtime_phase {
+        let existing = same_pid_existing.expect("checked above");
+        (
+            existing.phase.clone(),
+            existing.completed,
+            existing.detail.clone(),
+        )
+    } else {
+        (phase.to_string(), completed, detail.map(str::to_string))
+    };
     let marker = DaemonRunStatusMarker {
-        task_execution: existing
-            .as_ref()
-            .filter(|marker| marker.pid == pid)
-            .and_then(|marker| marker.task_execution.clone()),
-        operation_failure: failure
-            .filter(|failure| failure.is_valid_observation())
-            .cloned(),
+        task_execution: same_pid_existing.and_then(|marker| marker.task_execution.clone()),
+        operation_failure: if preserve_runtime_phase {
+            same_pid_existing.and_then(|marker| marker.operation_failure.clone())
+        } else {
+            failure
+                .filter(|failure| failure.is_valid_observation())
+                .cloned()
+        },
         startup_steps,
-        connection_retry: existing
-            .as_ref()
-            .filter(|marker| marker.pid == pid)
+        connection_retry: same_pid_existing
             .and_then(|marker| marker.connection_retry.clone())
             .map(|mut retry| {
                 retry.next_attempt_at_millis = None;
                 retry
             }),
-        phase: phase.to_string(),
-        completed,
+        phase: next_phase,
+        completed: next_completed,
         // Execution phases have no Channel commit receipt. Keep this legacy
         // field false; reply delivery is a separate authority-owned fact.
         delivered: false,
-        detail: detail.map(str::to_string),
+        detail: next_detail,
         model: existing.as_ref().and_then(|marker| marker.model.clone()),
         effort: existing.as_ref().and_then(|marker| marker.effort.clone()),
-        presentation_pending: existing
-            .as_ref()
-            .filter(|marker| marker.pid == pid)
-            .is_some_and(|marker| marker.presentation_pending),
+        presentation_pending: same_pid_existing.is_some_and(|marker| marker.presentation_pending),
         pid,
         updated_at_millis: unix_millis_now(),
         wrapper_exe: existing
@@ -2827,7 +2897,9 @@ async fn prepare_polled_daemon_command(
 ) -> error::Result<Option<(String, Option<String>)>> {
     match dispatch_daemon_command(command_results, command)? {
         CommandResultDispatch::Execute(control_id) => {
-            let initial_agent_token = if daemon_spawn_has_combined_admission_authority(command) {
+            let initial_agent_token = if let Some(token) = inline_spawn_admission_token(command) {
+                Some(token)
+            } else if daemon_spawn_has_combined_admission_authority(command) {
                 match admit_and_authorize_daemon_spawn_http(hub_url, token, command).await? {
                     DaemonSpawnAdmission::Authorized(token) => Some(token),
                     DaemonSpawnAdmission::Rejected(error) => {

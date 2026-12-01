@@ -797,6 +797,7 @@ async fn handle_daemon_spawn_request(
             auth_grant,
             request_broker: request_broker.clone(),
             workspace: &spawn_workspace,
+            managed_workspace_key: intent.management_space_id.as_deref(),
             space_id: &intent.space_id,
             channel_id: &intent.channel_id,
             runtime: &intent.runtime,
@@ -820,6 +821,7 @@ async fn handle_daemon_spawn_request(
             goal: intent.goal.as_ref(),
             initial_message_source: intent.initial_message_source.as_ref(),
             requested_model: intent.requested_model.as_deref(),
+            checkout_repo: intent.checkout_repo.as_deref(),
             requested_effort: intent.requested_effort.as_deref(),
             requested_parameters: intent.requested_parameters.as_ref(),
             run_id: intent.run_id.as_deref(),
@@ -830,6 +832,7 @@ async fn handle_daemon_spawn_request(
             prompt: baseline_warning_prompt.as_deref().unwrap_or(&intent.prompt),
             source_message_id: intent.source_message_id(),
             attachments: intent.attachments(),
+            inline_launch_context: intent.inline_launch_context.as_deref(),
             // Direct daemon routing workspace (registered cwd or management
             // managed dir): hand the child Hub workspace id + display name so
             // cmd_external skips upsert_workspace git probing but still reports
@@ -945,7 +948,7 @@ async fn remove_idle_management_workspaces(registry: &DaemonRunRegistry) {
     };
     // Compare leaf names: a Run's recorded cwd may be spelled differently
     // above the management root.
-    let in_use: HashSet<std::ffi::OsString> = registry
+    let mut in_use: HashSet<std::ffi::OsString> = registry
         .lock()
         .await
         .values()
@@ -956,6 +959,8 @@ async fn remove_idle_management_workspaces(registry: &DaemonRunRegistry) {
                 .map(ToOwned::to_owned)
         })
         .collect();
+    // A waiting standby slot works in its directory before any Run does.
+    in_use.extend(standby_slot_dir_names());
     let idle = entries
         .filter_map(Result::ok)
         .filter(|entry| entry.file_type().is_ok_and(|kind| kind.is_dir()))
@@ -984,8 +989,50 @@ pub(crate) fn daemon_managed_workspace_cwd(key: &str) -> error::Result<PathBuf> 
     // historical message:profile keys, which Windows rejects in a path segment
     // (ERROR_INVALID_NAME). 128 bits leave ample headroom while making a
     // collision negligible as machines accumulate workspace keys.
+    if let Some(assigned) = managed_workspace_assignments().get(normalized) {
+        return Ok(PathBuf::from(assigned));
+    }
     let dir_name = lowercase_hex(&Sha256::digest(normalized.as_bytes())[..16]);
     Ok(daemon_management_root().join(dir_name))
+}
+
+/// Managed directories handed to a key other than its digest: a standby
+/// slot's directory, once the slot is claimed for that key's Run. A later
+/// launch of the same key (a reborn) works in it again, so a harness that
+/// keys its sessions by directory finds them.
+fn managed_workspace_assignments_path() -> PathBuf {
+    config::config_dir().join("managed-workspace-assignments.json")
+}
+
+fn managed_workspace_assignments() -> BTreeMap<String, String> {
+    std::fs::read(managed_workspace_assignments_path())
+        .ok()
+        .and_then(|bytes| serde_json::from_slice(&bytes).ok())
+        .unwrap_or_default()
+}
+
+/// Record that `key`'s managed directory is `dir`.
+fn assign_managed_workspace_dir(key: &str, dir: &Path) {
+    let Some(normalized) = xmatrix_cli_core::config::normalized_management_workspace_key(key)
+    else {
+        return;
+    };
+    let mut assignments = managed_workspace_assignments();
+    assignments.insert(normalized.to_string(), dir.display().to_string());
+    let path = managed_workspace_assignments_path();
+    let written = serde_json::to_vec_pretty(&assignments)
+        .map_err(std::io::Error::other)
+        .and_then(|bytes| {
+            let staged = path.with_extension("json.tmp");
+            std::fs::write(&staged, bytes)?;
+            std::fs::rename(&staged, &path)
+        });
+    if let Err(err) = written {
+        eprintln!(
+            "{} managed directory of a claimed standby slot not recorded: {err}",
+            "⚠".yellow().bold()
+        );
+    }
 }
 
 fn push_unique_workspace_cwd(cwds: &mut Vec<PathBuf>, cwd: &str) {
@@ -1485,6 +1532,23 @@ async fn with_daemon_command_admission_timeout<T>(
     tokio::time::timeout(timeout, request)
         .await
         .map_err(|_| CliError::RelayTransient(format!("{label} timed out after {timeout:?}")))?
+}
+
+/// A Hub that supports `machine_spawn_inline_auth_v1` attaches the preflighted
+/// lease and Run token directly on the pushed spawn command. Fall back to the
+/// HTTP combined-admission endpoint whenever absent or incomplete.
+fn inline_spawn_admission_token(command: &MachineDaemonCommand) -> Option<String> {
+    let MachineDaemonCommand::MachineSpawnAgent {
+        inline_admission: Some(admission),
+        ..
+    } = command
+    else {
+        return None;
+    };
+    if admission.lease_until.trim().is_empty() || admission.token.trim().is_empty() {
+        return None;
+    }
+    Some(admission.token.clone())
 }
 
 /// A Run is admitted only by this lease-proving preflight of its registration
@@ -2092,6 +2156,8 @@ struct HeadlessAgentSpawn<'a> {
     auth_grant: Option<DaemonAuthGrant>,
     request_broker: Option<DaemonRequestBroker>,
     workspace: &'a protocol::DaemonSpawnWorkspace,
+    /// The key of the xMatrix-managed directory `workspace` is, when it is one.
+    managed_workspace_key: Option<&'a str>,
     space_id: &'a str,
     channel_id: &'a str,
     runtime: &'a str,
@@ -2115,6 +2181,8 @@ struct HeadlessAgentSpawn<'a> {
     goal: Option<&'a protocol::AgentGoalStatus>,
     initial_message_source: Option<&'a protocol::AgentRuntimeMessageSource>,
     requested_model: Option<&'a str>,
+    /// The repository a managed-directory Run checks out first.
+    checkout_repo: Option<&'a str>,
     requested_effort: Option<&'a str>,
     requested_parameters: Option<&'a BTreeMap<String, String>>,
     run_id: Option<&'a str>,
@@ -2125,6 +2193,7 @@ struct HeadlessAgentSpawn<'a> {
     prompt: &'a str,
     source_message_id: Option<&'a str>,
     attachments: Option<&'a [protocol::ChannelAttachment]>,
+    inline_launch_context: Option<&'a str>,
     routing_workspace: Option<DaemonRoutingWorkspace<'a>>,
     run_worktree_env: Option<&'a run_worktree::RunWorktreeSpawnEnv>,
     repo_pool_binding: Option<&'a DaemonRepoPoolBinding>,
@@ -2204,6 +2273,7 @@ async fn spawn_headless_agent(
         auth_grant,
         request_broker,
         workspace,
+        managed_workspace_key,
         space_id,
         channel_id,
         runtime,
@@ -2227,6 +2297,7 @@ async fn spawn_headless_agent(
         goal,
         initial_message_source,
         requested_model,
+        checkout_repo,
         requested_effort,
         requested_parameters,
         run_id,
@@ -2237,6 +2308,7 @@ async fn spawn_headless_agent(
         prompt,
         source_message_id,
         attachments,
+        inline_launch_context,
         routing_workspace,
         run_worktree_env,
         repo_pool_binding,
@@ -2397,8 +2469,10 @@ async fn spawn_headless_agent(
         "XMATRIX_RESUME_INSTANCE_ID",
         "XMATRIX_RESUME_SESSION_KEY",
         "XMATRIX_HANDOFF_SESSION_DIR",
+        xmatrix_cli_core::bootstrap::CHECKOUT_REPO_ENV,
         "XMATRIX_INITIAL_CONTEXT_JSON",
         "XMATRIX_INITIAL_GOAL_JSON",
+        "XMATRIX_INITIAL_LAUNCH_CONTEXT_JSON",
         "XMATRIX_RUN_ID",
         "XMATRIX_PROFILE",
         "XMATRIX_RUN_PROFILE_ID",
@@ -2456,6 +2530,11 @@ async fn spawn_headless_agent(
     if let Some(path) = attachment_file.as_ref() {
         command.env("XMATRIX_INITIAL_MESSAGE_ATTACHMENTS_FILE", path);
     }
+    if !resume
+        && let Some(json) = inline_launch_context
+    {
+        command.env("XMATRIX_INITIAL_LAUNCH_CONTEXT_JSON", json);
+    }
     if let Some(identity_id) = identity_id {
         command.env("XMATRIX_AGENT_IDENTITY_ID_OVERRIDE", identity_id);
         command.env("XMATRIX_AGENT_ID", identity_id);
@@ -2471,6 +2550,9 @@ async fn spawn_headless_agent(
     }
     if let Some(resume_session_key) = resume_session_key {
         command.env("XMATRIX_RESUME_SESSION_KEY", resume_session_key);
+    }
+    if let Some(repo) = checkout_repo {
+        command.env(xmatrix_cli_core::bootstrap::CHECKOUT_REPO_ENV, repo);
     }
     // A cross-machine handoff carries the predecessor's conversation; the
     // same-machine path still points at its session files.
@@ -2651,16 +2733,22 @@ async fn spawn_headless_agent(
         runtime_wake_metrics::RUN_SPAWNED_AT_ENV,
         unix_millis_now().to_string(),
     );
-    // An ACP launch starting fresh work may take a standby slot already
-    // waiting with its harness up, instead of spawning one.
-    let standby_shape = (standby_pool_enabled() && provisional_sidecar.is_none())
-        .then(|| StandbyShape::of(&command))
-        .flatten();
+    // A launch starting fresh work in an xMatrix-managed directory may take
+    // a standby slot already waiting with its harness up, instead of
+    // spawning one. The slot's own managed directory becomes the Run's.
+    let standby_shape = managed_workspace_key
+        .filter(|_| standby_pool_enabled() && provisional_sidecar.is_none())
+        .and_then(|_| StandbyShape::of(&command));
     let claimed = standby_shape
         .as_ref()
         .and_then(|shape| claim_standby_slot(shape, &command, run_files.as_ref()));
-    if claimed.is_some() {
+    let mut run_cwd = PathBuf::from(&workspace.canonical_cwd);
+    if let (Some(claimed), Some(key)) = (claimed.as_ref(), managed_workspace_key) {
         eprintln!("{} {agent_name} took a standby slot", "✓".green().bold());
+        assign_managed_workspace_dir(key, &claimed.cwd);
+        // The directory made for this launch was never used.
+        let _ = std::fs::remove_dir(&run_cwd);
+        run_cwd = claimed.cwd.clone();
     }
     if let Some(shape) = standby_shape {
         refill_standby_slot_later(shape);
@@ -2786,7 +2874,7 @@ async fn spawn_headless_agent(
     Ok(SpawnedHeadlessAgent {
         child,
         process_tree,
-        cwd: PathBuf::from(&workspace.canonical_cwd),
+        cwd: run_cwd,
         run_id: run_id.map(str::to_string),
         execution_key: execution_key.map(str::to_string),
         instance_id: instance_id.map(str::to_string),

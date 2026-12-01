@@ -180,6 +180,18 @@ export async function executeRegistrationInputDispatch(input: RegistrationInputR
   return { ...prepared, shardId: placement.shardId, channelId: input.channelId };
 }
 
+/** Whether an any-input launch would find a registration, without allocating
+ * anything or asking Jev. A replay of a command that already prepared its
+ * launch answers with that launch's conditions. */
+export async function precheckRegistrationInput(env: Env, input: Omit<RegistrationInputRequest, "runMetadata" | "handoffContext">):
+    Promise<{ preparedConditions?: AutoLaunchTags }> {
+  const { repository } = await channelLaunchRepository({ ...runtimePlacement(env), commandId: input.commandId,
+    channelId: input.channelId });
+  return repository.precheckInput(input, registrationLaunchChooser(async () => {
+    throw new Error("A launch eligibility precheck never asks Jev");
+  }));
+}
+
 /** Its author now sees the choice on their new conversation's first message:
  * the window restarts from now, within the hold limit. */
 export async function showFirstMessageLaunch(input: { database: AuthorityDatabase; directory: AuthorityDatabase;

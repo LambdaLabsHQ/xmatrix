@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 
+import { RegistrationAccessError } from "@xmatrix/db";
 import { handoffBranch, launchHandoffSuccessor } from "../src/handoff-successor.ts";
 
 /**
@@ -11,12 +12,16 @@ import { handoffBranch, launchHandoffSuccessor } from "../src/handoff-successor.
 
 const commit = "a".repeat(40);
 
-function fixture({ targets, stop, dispatch, harness, site = { repository: "acme/app" } } = {}) {
+function fixture({ targets, stop, dispatch, precheck, harness, site = { repository: "acme/app" } } = {}) {
   const calls = [];
   const input = { commandId: "handoff-elsewhere:n1", actorUserId: "owner", channelId: "channel",
     sourceMessageId: "message-1", sourceRunId: "run-1", sourceInstanceId: "instance-1", sourceAddress: "@claude:3",
     ...site, request: "finish the review", ...(harness ? { harness } : {}) };
   const dependencies = {
+    precheck: async (_env, request) => {
+      calls.push(["precheck", request]);
+      return precheck ? precheck(request) : {};
+    },
     dispatch: async request => {
       calls.push(["dispatch", request]);
       return dispatch ? dispatch(request) : { agentName: "claude", runId: "run-2", instanceId: "instance-2",
@@ -45,7 +50,7 @@ test("the source stops and pushes its checkout, then a successor of the named ha
   const branch = await handoffBranch(f.input.sourceRunId);
   assert.match(branch, /^xmatrix\/handoff\/[0-9a-f]{16}$/u);
   const result = await launchHandoffSuccessor({}, f.input, f.dependencies);
-  assert.deepEqual(f.calls.map(call => call[0]), ["intervention", "list", "stop", "dispatch"]);
+  assert.deepEqual(f.calls.map(call => call[0]), ["precheck", "intervention", "list", "stop", "dispatch"]);
   const stop = f.calls.find(call => call[0] === "stop");
   assert.equal(stop[1].runId, "run-1");
   assert.equal(stop[2], "handoff-stop:run-1");
@@ -228,4 +233,59 @@ test("a different work site is refused before stopping or exporting source work"
     await assert.rejects(launchHandoffSuccessor({}, f.input, f.dependencies), { code: "handoff_location_conflict" });
     assert.deepEqual(f.calls, []);
   }
+});
+
+const refused = code => Object.assign(new RegistrationAccessError(code, 409));
+
+test("the source's machine is preferred, and another machine takes over when nobody there can", async () => {
+  const preferred = fixture({ site: {}, harness: "claude" });
+  preferred.input.preferredMachine = "machine:laptop";
+  await launchHandoffSuccessor({}, preferred.input, preferred.dependencies);
+  assert.deepEqual(preferred.calls.find(call => call[0] === "dispatch")[1].tags, { harness: "claude", machine: "machine:laptop" });
+
+  // The preferred machine's claude is out of quota; another machine's claude takes over.
+  const elsewhere = fixture({ site: {}, harness: "claude",
+    precheck: async request => { if (request.tags.machine) throw refused("registration_quota_exhausted"); return {}; } });
+  elsewhere.input.preferredMachine = "machine:laptop";
+  await launchHandoffSuccessor({}, elsewhere.input, elsewhere.dependencies);
+  assert.deepEqual(elsewhere.calls.filter(call => call[0] === "precheck").map(call => call[1].tags),
+    [{ harness: "claude", machine: "machine:laptop" }, { harness: "claude" }]);
+  assert.deepEqual(elsewhere.calls.find(call => call[0] === "dispatch")[1].tags, { harness: "claude" });
+
+  // A registered directory stays on its machine: no preference applies to it.
+  const directory = fixture({ site: { directory: "/srv/notes" } });
+  directory.input.preferredMachine = "machine:laptop";
+  await launchHandoffSuccessor({}, directory.input, directory.dependencies);
+  assert.deepEqual(directory.calls.find(call => call[0] === "dispatch")[1].tags, { pwd: "/srv/notes" });
+});
+
+test("a successor nobody can start refuses the handoff before the source stops, saying what held it", async () => {
+  for (const [tags, site, code, expected] of [
+    [{}, {}, "registration_quota_exhausted", "handoff_kept_quota_exhausted"],
+    [{ machine: "Server" }, {}, "registration_quota_exhausted", "handoff_kept_placement"],
+    [{}, { directory: "/srv/notes" }, "registration_machine_unavailable", "handoff_kept_placement"],
+    [{}, {}, "registration_harness_unavailable", "handoff_kept_unavailable"],
+  ]) {
+    const f = fixture({ site, harness: "claude", precheck: async () => { throw refused(code); } });
+    f.input.tags = tags;
+    await assert.rejects(launchHandoffSuccessor({}, f.input, f.dependencies), error => error.code === expected);
+    assert.deepEqual(f.calls.map(call => call[0]), ["precheck"], "the source keeps running");
+  }
+});
+
+test("a replay repeats the conditions its first attempt prepared", async () => {
+  const f = fixture({ site: {}, harness: "claude",
+    precheck: async () => ({ preparedConditions: { harness: "claude", machine: "machine:laptop" } }) });
+  f.input.preferredMachine = "machine:laptop";
+  await launchHandoffSuccessor({}, f.input, f.dependencies);
+  assert.deepEqual(f.calls.filter(call => call[0] === "precheck").length, 1);
+  assert.deepEqual(f.calls.find(call => call[0] === "dispatch")[1].tags, { harness: "claude", machine: "machine:laptop" });
+});
+
+test("xMatrix's own usage-limit handoff still stops its source when nobody can take over", async () => {
+  const f = fixture({ site: {}, precheck: async () => { throw refused("registration_quota_exhausted"); },
+    dispatch: async () => { throw refused("registration_quota_exhausted"); } });
+  f.input.sourceMessageId = "system:usage-limit-handoff:abc";
+  await assert.rejects(launchHandoffSuccessor({}, f.input, { ...f.dependencies, recover: async () => {} }));
+  assert.ok(f.calls.some(call => call[0] === "stop"));
 });
