@@ -2,29 +2,25 @@ import { expect, test } from './fixtures';
 import { E2E_CHANNEL, E2E_SPACE, openGeneralChannelWithHistory, openWorkspaceWithStubs } from './workspace-fixtures';
 
 for (const mobile of [false, true]) {
-  test(`${mobile ? 'mobile' : 'desktop'} chrome and detail cards share Summary wood`, async ({ page }, testInfo) => {
+  test(`${mobile ? 'mobile' : 'desktop'} chrome keeps one wood and the detail cards are paper`, async ({ page }, testInfo) => {
     await page.setViewportSize(mobile ? { width: 390, height: 844 } : { width: 1440, height: 900 });
-    await openGeneralChannelWithHistory(page, { ...E2E_CHANNEL, summary: 'Shared original wood material.' }, []);
+    await openGeneralChannelWithHistory(page, { ...E2E_CHANNEL, summary: 'Paper beside the conversation.' }, []);
     if (mobile) await page.getByRole('button', { name: 'More', exact: true }).tap();
-    const summary = page.locator('.app-detail-plank').filter({ has: page.getByRole('heading', { name: 'Summary', exact: true }) });
+    // The details rail's blocks are the conversation's paper (Daniel 2026-12-01), not planks.
+    const summary = page.locator('.app-detail-sheet').filter({ has: page.getByRole('heading', { name: 'Summary', exact: true }) });
     await expect(summary).toBeVisible();
-    const paint = await summary.evaluate((element) => {
+    expect(await summary.evaluate((node) => getComputedStyle(node).backgroundImage)).not.toContain('/textures/wood.');
+    if (mobile) {
+      await page.screenshot({ path: testInfo.outputPath('paper-details.png') });
+      return;
+    }
+    const rail = page.locator('.app-rail');
+    const paint = await rail.evaluate((element) => {
       const style = getComputedStyle(element);
       return [style.backgroundColor, style.backgroundImage, style.backgroundSize, style.backgroundPosition, style.backgroundBlendMode];
     });
     expect(paint[1]).toMatch(/\/textures\/wood\.[0-9a-f]{10}\.webp/);
-    const selectors = mobile ? ['.app-topbar .app-mobile-back-sign', '.app-detail-plank'] : ['.app-rail', '.app-detail-plank'];
-    for (const selector of selectors) {
-      for (const element of await page.locator(selector).all()) {
-        expect(await element.evaluate((node) => {
-          const style = getComputedStyle(node);
-          return [style.backgroundColor, style.backgroundImage, style.backgroundSize, style.backgroundPosition, style.backgroundBlendMode];
-        })).toEqual(paint);
-      }
-    }
-    if (!mobile) {
-      expect(await page.locator('.app-rail').evaluate((node) => ['::before', '::after'].map((pseudo) => getComputedStyle(node, pseudo).display))).toEqual(['none', 'none']);
-    }
+    expect(await rail.evaluate((node) => ['::before', '::after'].map((pseudo) => getComputedStyle(node, pseudo).display))).toEqual(['none', 'none']);
     await page.screenshot({ path: testInfo.outputPath('wood-material.png') });
   });
 }
@@ -54,18 +50,18 @@ for (const view of ['profile', 'activity', 'more']) {
   });
 }
 
-test('mobile channel details puts its navigation and content planks on paper', async ({ page }) => {
+test('mobile channel details is paper from its navigation to its content', async ({ page }) => {
   await page.setViewportSize({ width: 390, height: 844 });
   await openGeneralChannelWithHistory(page, { ...E2E_CHANNEL, summary: 'Planks on paper.' }, []);
   await page.getByRole('button', { name: 'More', exact: true }).tap();
   const sheet = page.locator('.app-mobile-channel-details-surface');
-  await expect(sheet.locator('.app-detail-plank').first()).toBeVisible();
-  const woodBehind = await sheet.evaluate((node) => [node, ...Array.from(node.querySelectorAll('.app-material-scroll-content'))]
+  await expect(sheet.locator('.app-detail-sheet').first()).toBeVisible();
+  const woodBehind = await sheet.evaluate((node) => [node, ...Array.from(node.querySelectorAll('.app-material-scroll-content, .app-detail-sheet'))]
     .flatMap((element) => [null, '::before', '::after'].map((pseudo) => {
       const style = getComputedStyle(element, pseudo);
       return style.content === 'none' && pseudo ? 'none' : style.backgroundImage;
     }))
     .filter((image) => image.includes('/textures/wood.')));
   expect(woodBehind).toEqual([]);
-  expect(await sheet.locator('.app-mobile-channel-details-header').evaluate((node) => getComputedStyle(node).backgroundImage)).toContain('/textures/wood.');
+  
 });

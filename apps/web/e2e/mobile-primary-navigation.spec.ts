@@ -694,16 +694,17 @@ test("channel details keeps web back navigation above the material sheet", async
 });
 
 test("channel details navigation matches the content cards on a phone", async ({ page }, testInfo) => {
-  // Empty planks are not drawn, so the channel carries a Summary to measure.
+  // Empty blocks are not drawn, so the channel carries a Summary to measure.
   await openGeneralChannel(page, { ...E2E_CHANNEL, summary: "Planning the paper composer." });
   const { details } = await openChannelDetailsFrom(page, "More");
   const header = details.locator(".app-mobile-channel-details-header");
-  const plank = details.locator(".app-mobile-channel-details-sheet .app-detail-plank").first();
-  await expect(header).toHaveAttribute("data-material", "wood-panel");
+  const plank = details.locator(".app-mobile-channel-details-sheet .app-detail-sheet").first();
+  await expect(header).toHaveClass(/\bapp-paper-tile\b/);
   await expect(plank).toBeVisible();
   for (const card of [header, plank]) {
-    await expect(card).toHaveCSS("border-top-left-radius", "16px");
-    await expect(card).toHaveCSS("border-bottom-right-radius", "16px");
+    await expect(card).toHaveCSS("border-top-left-radius", "10px");
+    await expect(card).toHaveCSS("border-bottom-right-radius", "10px");
+    await expect(card).not.toHaveCSS("background-image", /textures\/wood\./);
   }
   const headerBox = await header.boundingBox();
   const plankBox = await plank.boundingBox();
