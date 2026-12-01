@@ -378,72 +378,54 @@ mod tests {
     use super::*;
     use std::sync::RwLock;
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
-    use tokio::net::TcpListener;
+    use tokio::net::{TcpListener, TcpStream};
 
-    #[tokio::test]
-    async fn lost_and_partial_receipts_resend_the_same_frame_before_advancing() {
-        let _ = rustls::crypto::ring::default_provider().install_default();
-        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
-        let address = listener.local_addr().unwrap();
-        let hub = tokio::spawn(async move {
-            let mut received = Vec::new();
-            for attempt in 0..4 {
-                let (mut socket, _) = listener.accept().await.unwrap();
-                let mut bytes = Vec::new();
-                let body = loop {
-                    let mut buffer = [0; 8192];
-                    let size = socket.read(&mut buffer).await.unwrap();
-                    assert!(size > 0);
-                    bytes.extend_from_slice(&buffer[..size]);
-                    if let Some(split) = bytes.windows(4).position(|part| part == b"\r\n\r\n") {
-                        let headers = String::from_utf8_lossy(&bytes[..split]);
-                        assert!(headers.starts_with("POST /api/channels/channel/page-output "));
-                        let length: usize = headers
-                            .lines()
-                            .find_map(|line| {
-                                let (name, value) = line.split_once(':')?;
-                                name.eq_ignore_ascii_case("content-length")
-                                    .then(|| value.trim().parse().unwrap())
-                            })
-                            .unwrap();
-                        if bytes.len() >= split + 4 + length {
-                            break serde_json::from_slice::<serde_json::Value>(
-                                &bytes[split + 4..split + 4 + length],
-                            )
-                            .unwrap();
-                        }
-                    }
-                };
-                received.push(body.clone());
-                // The Page could have committed, but this response never arrives.
-                if attempt == 1 {
-                    continue;
+    async fn read_page_output_post(socket: &mut TcpStream) -> (String, serde_json::Value) {
+        let mut bytes = Vec::new();
+        loop {
+            let mut buffer = [0; 8192];
+            let size = socket.read(&mut buffer).await.unwrap();
+            assert!(size > 0);
+            bytes.extend_from_slice(&buffer[..size]);
+            if let Some(split) = bytes.windows(4).position(|part| part == b"\r\n\r\n") {
+                let headers = String::from_utf8_lossy(&bytes[..split]).to_string();
+                assert!(headers.starts_with("POST /api/channels/channel/page-output "));
+                let length: usize = headers
+                    .lines()
+                    .find_map(|line| {
+                        let (name, value) = line.split_once(':')?;
+                        name.eq_ignore_ascii_case("content-length")
+                            .then(|| value.trim().parse().unwrap())
+                    })
+                    .unwrap();
+                if bytes.len() >= split + 4 + length {
+                    let body = serde_json::from_slice::<serde_json::Value>(
+                        &bytes[split + 4..split + 4 + length],
+                    )
+                    .unwrap();
+                    return (headers, body);
                 }
-                let reply = serde_json::json!({ "stream": body["stream"], "seq": body["seq"],
-                    "status": if attempt == 0 { "limited" } else { "accepted" },
-                    "at": if attempt == 0 { 2 } else if body["type"] == "text" { 5 } else { 0 },
-                    "retryAfterMs": 0, "problems": [] })
-                .to_string();
-                socket.write_all(format!("HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nConnection: close\r\nContent-Length: {}\r\n\r\n{}", reply.len(), reply).as_bytes()).await.unwrap();
             }
-            received
-        });
-        let connector = PageCoWriteConnector::new(
-            format!("ws://{address}"),
-            Arc::new(RwLock::new("test-token".into())),
+        }
+    }
+
+    async fn write_json_response(socket: &mut TcpStream, status: &str, body: &str) {
+        let response = format!(
+            "HTTP/1.1 {status}\r\nContent-Type: application/json\r\nConnection: close\r\nContent-Length: {}\r\n\r\n{body}",
+            body.len()
         );
+        socket.write_all(response.as_bytes()).await.unwrap();
+    }
+
+    async fn forward_hello_stream(
+        address: std::net::SocketAddr,
+        token: Arc<RwLock<String>>,
+        stream: Arc<Stream>,
+        auth_refresh: Option<Arc<tokio::sync::Notify>>,
+    ) -> mpsc::UnboundedReceiver<AgentInstanceConnectionEvent> {
+        let connector = PageCoWriteConnector::new(format!("ws://{address}"), token);
         let (sender, receiver) = mpsc::channel(QUEUE_FRAMES);
-        let (events, mut notices) = mpsc::unbounded_channel();
-        let stream = Arc::new(Stream {
-            id: "native-turn".into(),
-            started_at: 1,
-            target: Some(OutputTarget {
-                page: "page".into(),
-                session: "socket-one".into(),
-                turn: 42,
-            }),
-            cancelled: AtomicBool::new(false),
-        });
+        let (events, notices) = mpsc::unbounded_channel();
         sender
             .send(Piece {
                 stream: stream.clone(),
@@ -461,11 +443,75 @@ mod tests {
                 receiver,
                 events,
                 Arc::new(AtomicUsize::new(5)),
-                None,
+                auth_refresh,
             ),
         )
         .await
         .unwrap();
+        notices
+    }
+
+    async fn bind_test_listener() -> (TcpListener, std::net::SocketAddr) {
+        let _ = rustls::crypto::ring::default_provider().install_default();
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let address = listener.local_addr().unwrap();
+        (listener, address)
+    }
+
+    fn ack_reply(body: &serde_json::Value, status: &str, at: usize) -> String {
+        serde_json::json!({
+            "stream": body["stream"],
+            "seq": body["seq"],
+            "status": status,
+            "at": at,
+            "retryAfterMs": 0,
+            "problems": []
+        })
+        .to_string()
+    }
+
+    #[tokio::test]
+    async fn lost_and_partial_receipts_resend_the_same_frame_before_advancing() {
+        let (listener, address) = bind_test_listener().await;
+        let hub = tokio::spawn(async move {
+            let mut received = Vec::new();
+            for attempt in 0..4 {
+                let (mut socket, _) = listener.accept().await.unwrap();
+                let (_, body) = read_page_output_post(&mut socket).await;
+                received.push(body.clone());
+                // The Page could have committed, but this response never arrives.
+                if attempt == 1 {
+                    continue;
+                }
+                let status = if attempt == 0 { "limited" } else { "accepted" };
+                let at = if attempt == 0 {
+                    2
+                } else if body["type"] == "text" {
+                    5
+                } else {
+                    0
+                };
+                write_json_response(&mut socket, "200 OK", &ack_reply(&body, status, at)).await;
+            }
+            received
+        });
+        let stream = Arc::new(Stream {
+            id: "native-turn".into(),
+            started_at: 1,
+            target: Some(OutputTarget {
+                page: "page".into(),
+                session: "socket-one".into(),
+                turn: 42,
+            }),
+            cancelled: AtomicBool::new(false),
+        });
+        let mut notices = forward_hello_stream(
+            address,
+            Arc::new(RwLock::new("test-token".into())),
+            stream,
+            None,
+        )
+        .await;
         let received = hub.await.unwrap();
         assert_eq!(received[0], received[1]);
         assert_eq!(received[1], received[2]);
@@ -480,40 +526,12 @@ mod tests {
 
     #[tokio::test]
     async fn unauthorized_output_wakes_auth_refresh_and_retries_with_new_token() {
-        let _ = rustls::crypto::ring::default_provider().install_default();
-        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
-        let address = listener.local_addr().unwrap();
+        let (listener, address) = bind_test_listener().await;
         let hub = tokio::spawn(async move {
             let mut auth_headers = Vec::new();
             for attempt in 0..3 {
                 let (mut socket, _) = listener.accept().await.unwrap();
-                let mut bytes = Vec::new();
-                let (headers, body) = loop {
-                    let mut buffer = [0; 8192];
-                    let size = socket.read(&mut buffer).await.unwrap();
-                    assert!(size > 0);
-                    bytes.extend_from_slice(&buffer[..size]);
-                    if let Some(split) = bytes.windows(4).position(|part| part == b"\r\n\r\n") {
-                        let headers = String::from_utf8_lossy(&bytes[..split]).to_string();
-                        let length: usize = headers
-                            .lines()
-                            .find_map(|line| {
-                                let (name, value) = line.split_once(':')?;
-                                name.eq_ignore_ascii_case("content-length")
-                                    .then(|| value.trim().parse().unwrap())
-                            })
-                            .unwrap();
-                        if bytes.len() >= split + 4 + length {
-                            break (
-                                headers,
-                                serde_json::from_slice::<serde_json::Value>(
-                                    &bytes[split + 4..split + 4 + length],
-                                )
-                                .unwrap(),
-                            );
-                        }
-                    }
-                };
+                let (headers, body) = read_page_output_post(&mut socket).await;
                 let auth = headers
                     .lines()
                     .find_map(|line| {
@@ -524,40 +542,16 @@ mod tests {
                     .unwrap_or_default();
                 auth_headers.push(auth);
                 if attempt == 0 {
-                    let err = r#"{"error":"Invalid or expired auth token"}"#;
-                    socket
-                        .write_all(
-                            format!(
-                                "HTTP/1.1 401 Unauthorized\r\nContent-Type: application/json\r\nConnection: close\r\nContent-Length: {}\r\n\r\n{}",
-                                err.len(),
-                                err
-                            )
-                            .as_bytes(),
-                        )
-                        .await
-                        .unwrap();
+                    write_json_response(
+                        &mut socket,
+                        "401 Unauthorized",
+                        r#"{"error":"Invalid or expired auth token"}"#,
+                    )
+                    .await;
                     continue;
                 }
-                let reply = serde_json::json!({
-                    "stream": body["stream"],
-                    "seq": body["seq"],
-                    "status": "accepted",
-                    "at": if body["type"] == "text" { 5 } else { 0 },
-                    "retryAfterMs": 0,
-                    "problems": []
-                })
-                .to_string();
-                socket
-                    .write_all(
-                        format!(
-                            "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nConnection: close\r\nContent-Length: {}\r\n\r\n{}",
-                            reply.len(),
-                            reply
-                        )
-                        .as_bytes(),
-                    )
-                    .await
-                    .unwrap();
+                let at = if body["type"] == "text" { 5 } else { 0 };
+                write_json_response(&mut socket, "200 OK", &ack_reply(&body, "accepted", at)).await;
             }
             auth_headers
         });
@@ -571,38 +565,13 @@ mod tests {
             *refresher_token.write().unwrap() = "fresh-token".into();
         });
 
-        let connector = PageCoWriteConnector::new(format!("ws://{address}"), token);
-        let (sender, receiver) = mpsc::channel(QUEUE_FRAMES);
-        let (events, mut notices) = mpsc::unbounded_channel();
         let stream = Arc::new(Stream {
             id: "auth-refresh-stream".into(),
             started_at: 1,
             target: None,
             cancelled: AtomicBool::new(false),
         });
-        sender
-            .send(Piece {
-                stream: stream.clone(),
-                text: Some("hello".into()),
-            })
-            .await
-            .unwrap();
-        sender.send(Piece { stream, text: None }).await.unwrap();
-        drop(sender);
-
-        tokio::time::timeout(
-            Duration::from_secs(10),
-            forward(
-                connector,
-                "channel".into(),
-                receiver,
-                events,
-                Arc::new(AtomicUsize::new(5)),
-                Some(auth_refresh),
-            ),
-        )
-        .await
-        .unwrap();
+        let mut notices = forward_hello_stream(address, token, stream, Some(auth_refresh)).await;
         refresher.await.unwrap();
         let auth_headers = hub.await.unwrap();
         assert_eq!(
