@@ -21,13 +21,7 @@ import { InlineRowPreview } from "./inline-row-preview";
 import { messageMachineIdentity, registrationMachineBusy, registrationMachineName } from "./machine-name-presentation";
 import { messageLinkOriginLabel, messageLinkOriginTitle, type MessageLinkOrigin } from "./message-link-origin";
 import {
-  MESSAGE_AUTHOR_NAME_CLASS_NAME,
-  MESSAGE_AVATAR_CLASS_NAME,
-  MESSAGE_AVATAR_SLOT_CLASS_NAME,
   MESSAGE_COLUMN_CLASS_NAME,
-  MESSAGE_HEADER_TIMESTAMP_CLASS_NAME,
-  MESSAGE_HEAD_CLASS_NAME,
-  MESSAGE_META_CLASS_NAME,
   MESSAGE_ROW_CLASS_NAME,
   MESSAGE_ROW_HEADED_CLASS_NAME,
   MESSAGE_TIMESTAMP_CLASS_NAME,
@@ -138,15 +132,7 @@ export function MessageTimelineSkeleton({ messageCount, compactLayout = false }:
       aria-label={known ? `Loading history for ${known.toLocaleString()} messages` : "Loading messages"}>
       {rows.map((lines, index) => (
         <div key={index} className={cn(compactLayout ? "app-message-row group relative block px-4" : MESSAGE_ROW_CLASS_NAME, MESSAGE_ROW_HEADED_CLASS_NAME, "app-message-skeleton-row")} aria-hidden="true">
-          {!compactLayout && <div className={MESSAGE_AVATAR_SLOT_CLASS_NAME}><span className={cn(MESSAGE_AVATAR_CLASS_NAME, "app-message-skeleton-avatar")} /></div>}
           <div className={MESSAGE_COLUMN_CLASS_NAME}>
-            <div className={cn(MESSAGE_HEAD_CLASS_NAME, compactLayout && "mb-1 items-center gap-2")}>
-              {compactLayout && <span className="app-message-skeleton-avatar inline-block size-8 shrink-0 rounded-lg" />}
-              <div className={MESSAGE_META_CLASS_NAME}>
-                <span className={MESSAGE_AUTHOR_NAME_CLASS_NAME}><span className="app-skeleton-bar app-message-skeleton-line" style={{ width: "5rem" }} /></span>
-                <span className={cn(MESSAGE_TIMESTAMP_CLASS_NAME, MESSAGE_HEADER_TIMESTAMP_CLASS_NAME)}><span className="app-skeleton-bar app-message-skeleton-line" style={{ width: "4rem" }} /></span>
-              </div>
-            </div>
             <div className={RICH_MESSAGE_CLASS_NAME}>
               <p className={RICH_MESSAGE_PARAGRAPH_CLASS_NAME}>
                 {lines.map((width, line) => (

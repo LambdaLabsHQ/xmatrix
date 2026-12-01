@@ -1331,6 +1331,9 @@ pub struct LiveOutputFrame {
     /// Pre-allocated message id for the current work span; committed as a `work` activity entry when the span finishes.
     #[serde(skip_serializing_if = "Option::is_none", default)]
     pub work_message_id: Option<String>,
+    /// Channel block/message id this live work anchors to (e.g. a block being edited in place).
+    #[serde(skip_serializing_if = "Option::is_none", default)]
+    pub anchor_message_id: Option<String>,
     /// The segment is a reply that becomes a Channel message with this id.
     #[serde(skip_serializing_if = "Option::is_none", default)]
     pub reply_message_id: Option<String>,
@@ -2809,6 +2812,7 @@ mod tests {
                 tool_detail: Some("src/main.rs".into()),
                 tool_diff: Some("-old\n+new".into()),
                 work_message_id: Some("work-1".into()),
+                anchor_message_id: Some("block-9".into()),
                 reply_message_id: None,
                 reply_to_message_id: None,
                 reply_abandoned: None,
@@ -2820,6 +2824,7 @@ mod tests {
                 "type": "live_output", "seq": 7, "channelId": "channel:1",
                 "segmentId": "segment-1", "state": "tool", "toolName": "Edit",
                 "toolDetail": "src/main.rs", "toolDiff": "-old\n+new", "workMessageId": "work-1",
+                "anchorMessageId": "block-9",
             })
         );
         let work = AgentInstanceClientMessage::ChannelActivity {

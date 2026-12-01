@@ -313,6 +313,8 @@ export interface LiveOutputFrame {
   toolDiff?: string;
   /** Pre-allocated message id for the current work span; committed as a `work` activity entry under this id when the span finishes. */
   workMessageId?: string;
+  /** Channel block/message id this live work anchors to (e.g. a block being edited in place or trigger message), for right-rail jump-to-block navigation. */
+  anchorMessageId?: string;
   /**
    * The segment is a reply the Instance is writing: when it finishes, the
    * runtime sends it as a Channel message with this message id, and a reader

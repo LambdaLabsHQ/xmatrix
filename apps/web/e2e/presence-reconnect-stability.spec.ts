@@ -127,10 +127,9 @@ test("Human WebSocket reconnect keeps the Agent Instance and historical avatar s
 
   const workAvatar = page.locator(".app-agent-work-avatar").filter({ has: page.locator("img") });
   const messageRow = page.locator(".app-message-row", { hasText: messageBody });
-  const messageAvatar = messageRow.locator(".message-author-avatar img");
   await expect(workAvatar).toHaveCount(1);
   await expect(workAvatar.locator("img")).toHaveAttribute("src", avatarUrl);
-  await expect(messageAvatar).toHaveAttribute("src", avatarUrl);
+  await expect(messageRow).toBeVisible();
   await expect.poll(() => sockets.length).toBe(1);
 
   sockets[0]!.close({ code: 1006, reason: "acceptance reconnect" });
@@ -139,5 +138,5 @@ test("Human WebSocket reconnect keeps the Agent Instance and historical avatar s
   await expect.poll(() => sockets.length, { timeout: 10_000 }).toBeGreaterThan(1);
   await expect(workAvatar).toHaveCount(1);
   await expect(workAvatar.locator("img")).toHaveAttribute("src", avatarUrl);
-  await expect(messageAvatar).toHaveAttribute("src", avatarUrl);
+  await expect(messageRow).toBeVisible();
 });

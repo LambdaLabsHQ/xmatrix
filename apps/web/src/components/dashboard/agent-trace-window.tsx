@@ -199,7 +199,7 @@ export const AgentInstanceDetailWindow = memo(function AgentInstanceDetailWindow
       ) : null}
     >
       {showTraceHistoryNotice ? (
-        <div className="mx-3 mt-3 rounded-md border border-border bg-muted/40 px-3 py-2 text-sm">
+        <div className="mx-3 mt-3 rounded-[8px] bg-foreground/[0.045] px-3 py-2 text-sm">
           <div className="flex items-start gap-2">
             <Clock className="mt-0.5 size-4 shrink-0 text-muted-foreground" />
             <div className="min-w-0 flex-1">
@@ -699,7 +699,7 @@ function AgentTraceToolOutput({ output }: { output: AgentTraceToolOutputText }) 
   const canExpand = output.preview.endsWith("\n...");
   const text = expanded ? output.full : canExpand ? output.preview.slice(0, -4) : output.preview;
   return (
-    <div className="app-agent-instance-content mt-0.5 overflow-hidden rounded-md border border-border/60 bg-muted/40">
+    <div className="app-agent-instance-content mt-0.5 overflow-hidden rounded-[8px] bg-foreground/[0.045]">
       {output.format === "diff" ? (
         <UnifiedDiffView text={text} />
       ) : (

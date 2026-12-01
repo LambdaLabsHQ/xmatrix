@@ -10,6 +10,12 @@ All Channel messaging, message mutation, Norn request lifecycle, human request c
 
 Protocol, Hub, CLI, and Web. Recovery is a CI-validated beta reverting this change.
 
+## Unreleased: work step diffs and timeline notices render as flat paper without shadows
+
+`WorkStepDiffRow`, `AgentTraceToolOutput`, and `MachineRunFailureNotice` combined `.rounded-md` and `.border`, which matched the app's legacy liquid-glass card selectors in `globals.css` and painted a translucent white surface with drop shadows and caustic highlights on the paper timeline. They now use flat borderless tinted paper (`rounded-[8px]` / `rounded-[10px]` with `bg-foreground/[0.045]`), matching message code blocks and connector receipts, with no box-shadow or glass pseudo-elements. The compact Agent avatar inside `.app-work-fold` also uses the flat paper avatar rule instead of liquid glass.
+
+Web only. Recovery is a CI-validated beta reverting this change.
+
 ## Unreleased: the details rail is paper, not wood
 
 Each block of a conversation's details (Summary, Web pages, Agents, Subscriptions) was a small wood plank (`WoodPanel`), and so was the phone's Channel details header. They are now sheets of the conversation's own paper (`app-detail-sheet app-paper-tile`), so the column beside a conversation reads as part of it. `DetailBlock` has no wood variant left, and the styles written only for `.app-detail-plank` now target `.app-detail-sheet` or are gone.
