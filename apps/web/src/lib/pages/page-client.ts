@@ -4,8 +4,11 @@ import {
   type PageAwareness, type PageBlame, type PageBriefingRead, type PageConversation, type PageDocument,
   type PageGitHubFile, type PageLinkAnchor,
   type PageLink, type PageOverview, type PageResult, type PageRevision, type PageRevisionMoment, type PageSummary, type PageTreeActivity, type PageTreeAgent,
-  type NornRequestView, type PageProgramStatus,
+  type NornRequestView, type PageProgramStatus, type PageSharing, type SharedPageRead,
 } from "@xmatrix/protocol";
+
+/** Who is on a page now, as its reader address shows them: names and what they do, never where. */
+export type PublicPagePresentRow = { name: string; color: string; kind: "user" | "agent"; activity: string | null };
 
 export type {
   PageAwareness, PageBlame, PageConversation, PageDocument, PageLinkAnchor, PageLink, PageOverview, PageResult, PageRevision,
@@ -85,12 +88,29 @@ export const pageApi = {
     xmatrixApiRequest<{ page: PageSummary; seeded?: boolean }>({ url: WEB_PROXY_ROUTES.space_pages(spaceId), token,
       method: "POST", body: input }),
   update: (spaceId: string, pageId: string, token: string, input: { title?: string; parentPageId?: string | null;
-    afterPageId?: string | null; beforePageId?: string; accessMode?: "open" | "restricted"; agentSuggestOnly?: boolean }) =>
+    afterPageId?: string | null; beforePageId?: string; accessMode?: "open" | "restricted"; agentSuggestOnly?: boolean;
+    access?: Array<{ userId: string; access: "read" | "edit" }> }) =>
     xmatrixApiRequest<{ page: PageSummary }>({ url: WEB_PROXY_ROUTES.space_page(spaceId, pageId), token,
       method: "PATCH", body: input }),
   publish: (spaceId: string, pageId: string, token: string, published: boolean) =>
     xmatrixApiRequest<{ page: PageSummary }>({ url: `${WEB_PROXY_ROUTES.space_page(spaceId, pageId)}/publication`,
       token, method: "PUT", body: { published } }),
+  /** Who reads the page, for a Space owner's or admin's Share panel (pages-and-conversations.md §5.5). */
+  sharing: (spaceId: string, pageId: string, token: string, signal?: AbortSignal) =>
+    xmatrixApiRequest<{ sharing: PageSharing }>({ url: `${WEB_PROXY_ROUTES.space_page(spaceId, pageId)}/sharing`,
+      token, signal }),
+  /** Shares the page with addresses; each new one is emailed a link to this Web's reader address. */
+  addGuests: (spaceId: string, pageId: string, token: string, emails: string[]) =>
+    xmatrixApiRequest<{ sharing: PageSharing; sent: string[]; failed: Array<{ email: string; error: string }> }>({
+      url: `${WEB_PROXY_ROUTES.space_page(spaceId, pageId)}/guests`, token, method: "POST",
+      body: { emails, origin: window.location.origin } }),
+  removeGuest: (spaceId: string, pageId: string, token: string, email: string) =>
+    xmatrixApiRequest<{ sharing: PageSharing }>({
+      url: `${WEB_PROXY_ROUTES.space_page(spaceId, pageId)}/guests/${encodeURIComponent(email)}`, token, method: "DELETE" }),
+  /** The page at its reader address, for someone signed in: public, theirs as a member, or shared with them. */
+  reader: (spaceId: string, pageId: string, token: string, signal?: AbortSignal) =>
+    xmatrixApiRequest<SharedPageRead & { present: PublicPagePresentRow[] }>({
+      url: `${WEB_PROXY_ROUTES.space_page(spaceId, pageId)}/reader`, token, signal }),
   /** How far this person has read the page: the newest version they have had open; null before their first visit. */
   readState: (spaceId: string, pageId: string, token: string, signal?: AbortSignal) =>
     xmatrixHubRead<{ revision: number | null }>({ hubPath: hubPage(spaceId, pageId, "read"),

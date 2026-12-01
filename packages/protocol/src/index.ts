@@ -576,7 +576,7 @@ export type {
   PageAuthor, PageAwareness, PageBlame, PageBlockAwareness, PageChanges, PageEditResult, PageConversation, PageProgramBranchStatus, PageProgramRequest, PageProgramStatus, PageProgramStep, PageScheduleProblem,
   PageDocument, PageGitHubFile, PageLink, PageMessageEdit, PageLinkAnchor, PageMigration, PageMigrationApplied, PageMigrationDraft,
   PageMigrationDraftPage, PageMigrationReport, PageMigrationSource, PagePresent,
-  PageBriefing, PageBriefingCall, PageBriefingItem, PageBriefingNote, PageBriefingPage, PageBriefingRead, PageBriefingTone, PageBriefingWindowKey, PageOverview, PageRecentChange, PageResult, PageResultKind, PageRevision, PageRevisionMoment, PageSearchHit, PageSummary, PageTreeActivity, PageTreeAgent, PageWorkingAgent, PublicPage,
+  PageBriefing, PageBriefingCall, PageBriefingItem, PageBriefingNote, PageBriefingPage, PageBriefingRead, PageBriefingTone, PageBriefingWindowKey, PageOverview, PageRecentChange, PageResult, PageResultKind, PageRevision, PageRevisionMoment, PageSearchHit, PageSummary, PageTreeActivity, PageTreeAgent, PageWorkingAgent, PublicPage, PageGuest, PageReaderAudience, PageSharing, SharedPageRead,
 } from "./pages.js";
 
 export {

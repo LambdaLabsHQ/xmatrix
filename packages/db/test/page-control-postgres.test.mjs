@@ -92,7 +92,7 @@ async function addSleepingInstance(client, ids) {
 }
 
 async function cleanup(client, ids) {
-  for (const table of ["page_briefing_readers", "page_briefings", "page_overview_reads", "page_result_marks", "page_results", "page_reads", "page_co_writing",
+  for (const table of ["page_briefing_readers", "page_briefings", "page_overview_reads", "page_result_marks", "page_results", "page_reads", "page_co_writing", "page_guests",
     "page_links", "page_unlinks", "page_access", "page_revisions", "pages"]) {
     await client.query(`DELETE FROM data.${table} WHERE space_id=$1`, [ids.space]).catch(() => {});
   }
@@ -833,12 +833,15 @@ integration("pages: members co-edit with a freshness gate, structure is human, a
   }
 });
 
+/** Makes pages as an owner, each saying how it stands. */
+const pageMaker = (pages, ids, owner) => (title, extra = {}) => pages.create({ requestId: crypto.randomUUID(),
+  spaceId: ids.space, principal: owner, title, body: `# ${title}\n\nHow it stands.\n`, ...extra });
+
 integration("public pages: an owner publishes a page every member reads, and anyone reads it until it is taken down", async () => {
   const { client, ids, pages, owner, member } = await pageTest("public");
   try {
     const r = () => crypto.randomUUID();
-    const create = (title, extra = {}) => pages.create({ requestId: r(), spaceId: ids.space, principal: owner,
-      title, body: `# ${title}\n\nHow it stands.\n`, ...extra });
+    const create = pageMaker(pages, ids, owner);
     const roadmap = (await create("Roadmap")).page;
     const q4 = (await create("Q4", { parentPageId: roadmap.pageId })).page;
     const draft = (await create("Draft", { parentPageId: roadmap.pageId })).page;
@@ -877,6 +880,66 @@ integration("public pages: an owner publishes a page every member reads, and any
     await publish(owner, roadmap.pageId, false);
     await assert.rejects(read(roadmap.pageId), code("page_not_found"), "taken down, it is gone");
     assert.equal((await read(q4.pageId)).page.title, "Q4", "each page is published on its own");
+  } finally {
+    await cleanup(client, ids);
+    await client.end();
+  }
+});
+
+integration("shared pages: an owner shares a page with an address, whose reader reads it and what is below it, until removed", async () => {
+  const { client, ids, pages, owner, member, agent } = await pageTest("guests");
+  try {
+    const r = () => crypto.randomUUID();
+    const create = pageMaker(pages, ids, owner);
+    const client_ = (await create("Acme")).page;
+    const status = (await create("Status", { parentPageId: client_.pageId })).page;
+    const internal = (await create("Internal", { parentPageId: client_.pageId, accessMode: "restricted" })).page;
+    const other = (await create("Other client")).page;
+    const read = (pageId, email = "Maya@Acme.example", userId = "guest-user") => pages.sharedRead({ requestId: r(),
+      spaceId: ids.space, pageId, userId, email });
+    const add = (principal, emails) => pages.addGuests({ requestId: r(), spaceId: ids.space, pageId: client_.pageId,
+      principal, emails });
+
+    await assert.rejects(read(client_.pageId), code("page_not_found"), "nothing is shared yet");
+    await assert.rejects(add(member, ["maya@acme.example"]), code("page_sharing_admin_only"));
+    await assert.rejects(add(agent, ["maya@acme.example"]), code("page_sharing_admin_only"), "an Agent never shares");
+    await assert.rejects(add(owner, ["not an address"]), code("invalid_guest_email"));
+
+    const shared = await add(owner, ["maya@acme.example", " MAYA@acme.example "]);
+    assert.deepEqual(shared.added, ["maya@acme.example"], "an address is kept once, lowercased");
+    assert.equal(shared.title, "Acme");
+    assert.equal(shared.spaceName, "Pages test");
+    assert.deepEqual(shared.sharing.guests.map((guest) => [guest.email, guest.openedAt]), [["maya@acme.example", null]]);
+    assert.deepEqual((await add(owner, ["maya@acme.example"])).added, [], "sharing again tells nobody again");
+
+    const seen = await read(client_.pageId);
+    assert.equal(seen.audience, "guest");
+    assert.equal(seen.page.title, "Acme");
+    assert.deepEqual(seen.page.children, [{ pageId: status.pageId, title: "Status" }],
+      "the pages below it are listed, a restricted one is not");
+    assert.equal((await read(status.pageId)).audience, "guest", "a page below the shared one is read through it");
+    await assert.rejects(read(internal.pageId), code("page_not_found"), "a restricted page below stays restricted");
+    await assert.rejects(read(other.pageId), code("page_not_found"), "nothing else of the Space");
+    await assert.rejects(read(client_.pageId, "someone@else.example"), code("page_not_found"));
+    const { sharing } = await pages.sharing({ requestId: r(), spaceId: ids.space, pageId: client_.pageId, principal: owner });
+    assert.equal(typeof sharing.guests[0].openedAt, "string", "the share records when its reader read it");
+    assert.equal(sharing.published, false);
+
+    // A member reads what they read in the Space; a public page reads as public.
+    assert.equal((await read(other.pageId, "member@example.com", ids.member)).audience, "member");
+    await pages.publish({ requestId: r(), spaceId: ids.space, pageId: other.pageId, principal: owner, published: true });
+    assert.equal((await read(other.pageId, "nobody@example.com", "nobody")).audience, "public");
+
+    // Restricting the shared page keeps it shared: the share is its own grant.
+    await pages.update({ requestId: r(), spaceId: ids.space, pageId: client_.pageId, principal: owner, accessMode: "restricted" });
+    assert.equal((await read(client_.pageId)).audience, "guest");
+    const restricted = await pages.sharing({ requestId: r(), spaceId: ids.space, pageId: status.pageId, principal: owner });
+    assert.deepEqual(restricted.sharing.restrictedBy, { pageId: client_.pageId, title: "Acme" });
+
+    await pages.removeGuest({ requestId: r(), spaceId: ids.space, pageId: client_.pageId, principal: owner,
+      email: "MAYA@acme.example" });
+    await assert.rejects(read(client_.pageId), code("page_not_found"), "removed, the next read is turned away");
+    await assert.rejects(read(status.pageId), code("page_not_found"));
   } finally {
     await cleanup(client, ids);
     await client.end();
