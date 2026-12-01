@@ -65,8 +65,15 @@ pub(crate) fn is_report(
     message: &protocol::ChannelMessage,
 ) -> bool {
     match target {
+        // Each attempt of a re-run run has its own verdict: `…:<channel>:a<N>` after the first.
         WaitTarget::Run { run_id } => {
-            message.message_id == format!("app:github:run:{run_id}:{channel_id}")
+            let first = format!("app:github:run:{run_id}:{channel_id}");
+            message.message_id == first
+                || message
+                    .message_id
+                    .strip_prefix(&first)
+                    .and_then(|rest| rest.strip_prefix(":a"))
+                    .is_some_and(is_number)
         }
         WaitTarget::PullRequest { link } => {
             message.message_id.starts_with("app:github:")
@@ -75,6 +82,24 @@ pub(crate) fn is_report(
                 && message.body.to_lowercase().contains(&format!("{link})"))
         }
     }
+}
+
+/// The run a cancelled run's report hands its followers to: the Hub follows the
+/// run that took its place (`…took its place, and this conversation follows it
+/// now.`), whose own verdict is the answer.
+pub(crate) fn handed_to(target: &WaitTarget, body: &str) -> Option<String> {
+    let WaitTarget::Run { .. } = target else {
+        return None;
+    };
+    if !body
+        .trim_end()
+        .ends_with("this conversation follows it now.")
+    {
+        return None;
+    }
+    let link = body.rsplit("/actions/runs/").next()?;
+    let run_id: String = link.chars().take_while(char::is_ascii_digit).collect();
+    (!run_id.is_empty()).then_some(run_id)
 }
 
 /// A report that says something failed: a run's verdict other than passed,
@@ -134,14 +159,9 @@ where
             ))),
         };
     }
-    // A run's verdict has one fixed id, so one already here is the answer.
-    if let WaitTarget::Run { .. } = target
-        && let Some(report) = recent
-            .iter()
-            .find(|message| is_report(&target, channel_id, message))
-    {
-        return reported(&target, report);
-    }
+    // The run is still going, so a verdict of it already here is an earlier
+    // attempt's: only what is said from now on answers.
+    let mut target = target;
     println!(
         "Waiting up to {} min for it to report in this conversation…",
         timeout.as_secs() / 60
@@ -176,10 +196,21 @@ where
             }
         };
         messages.sort_by(protocol::compare_channel_messages);
-        if let Some(report) = messages
-            .iter()
-            .find(|message| is_report(&target, channel_id, message))
-        {
+        let mut answer = None;
+        for message in &messages {
+            if !is_report(&target, channel_id, message) {
+                continue;
+            }
+            if let Some(next) = handed_to(&target, &message.body) {
+                // Replaced: wait for the run that went on instead, said later in the same read or after.
+                println!("{} {}", "Followed:".bold(), message.body.trim());
+                target = WaitTarget::Run { run_id: next };
+                continue;
+            }
+            answer = Some(message);
+            break;
+        }
+        if let Some(report) = answer {
             return reported(&target, report);
         }
         if let Some(through) = messages.iter().filter_map(|message| message.sequence).max() {
@@ -222,6 +253,42 @@ mod tests {
             "sentAt": "2026-11-25T00:00:00Z",
         }))
         .expect("message")
+    }
+
+    #[test]
+    fn a_rerun_attempt_and_a_replacement_are_followed() {
+        let target = WaitTarget::Run {
+            run_id: "123".into(),
+        };
+        assert!(is_report(
+            &target,
+            "c1",
+            &message("app:github:run:123:c1:a2", "x passed.")
+        ));
+        assert!(!is_report(
+            &target,
+            "c1",
+            &message("app:github:run:123:c1:ax", "x passed.")
+        ));
+        assert!(!is_report(
+            &target,
+            "c1",
+            &message("app:github:run:1234:c1:a2", "x passed.")
+        ));
+        assert_eq!(
+            handed_to(
+                &target,
+                "Workflow run [A #1](https://github.com/o/r/actions/runs/123) in o/r was cancelled; [B #2](https://github.com/o/r/actions/runs/456) took its place, and this conversation follows it now."
+            ),
+            Some("456".into())
+        );
+        assert_eq!(
+            handed_to(
+                &target,
+                "Workflow run [A #1](https://github.com/o/r/actions/runs/123) in o/r cancelled."
+            ),
+            None
+        );
     }
 
     #[test]
