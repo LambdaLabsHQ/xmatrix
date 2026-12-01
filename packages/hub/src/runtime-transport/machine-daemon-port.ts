@@ -12,6 +12,7 @@ import {
   cliReleaseSupersedes,
   MACHINE_CLI_RELEASE_CAPABILITY,
   MACHINE_CLI_UPDATE_CHECK_CAPABILITY,
+  MACHINE_HANDOFF_P2P_CAPABILITY,
 } from "@xmatrix/protocol";
 
 import {
@@ -536,6 +537,16 @@ export class MachineDaemonRuntimeTransport {
     const route = this.resolveSoleRoute(identity);
     if (!route.owner || !route.owner[1].capabilities.includes(MACHINE_CLI_UPDATE_CHECK_CAPABILITY)) return false;
     return await this.deliver(identity, { type: "machine_cli_update_check", requestId }) > 0;
+  }
+
+  /** Transient wake telling the source daemon to join a zero-storage E2EE handoff pipe. */
+  async notifyHandoffRelay(
+    identity: MachineDaemonRouteIdentity,
+    signal: { transferId: string; pipePath: string; pipeToken: string },
+  ): Promise<boolean> {
+    const route = this.resolveSoleRoute(identity);
+    if (!route.owner || !route.owner[1].capabilities.includes(MACHINE_HANDOFF_P2P_CAPABILITY)) return false;
+    return await this.deliver(identity, { type: "machine_handoff_relay", ...signal }) > 0;
   }
 
   /**

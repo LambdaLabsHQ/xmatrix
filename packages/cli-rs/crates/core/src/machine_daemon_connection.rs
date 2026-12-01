@@ -2243,6 +2243,35 @@ fn parse_machine_daemon_server_event(text: &str) -> Option<MachineDaemonConnecti
                 },
             },
         ),
+        "machine_handoff_relay" => {
+            let field = |name: &str, max: usize| {
+                value
+                    .get(name)
+                    .and_then(serde_json::Value::as_str)
+                    .filter(|text| !text.is_empty() && text.len() <= max)
+                    .map(str::to_string)
+            };
+            Some(
+                match (
+                    field("transferId", 128),
+                    field("pipePath", 512),
+                    field("pipeToken", 256),
+                ) {
+                    (Some(transfer_id), Some(pipe_path), Some(pipe_token)) => {
+                        MachineDaemonConnectionEvent::HandoffRelay {
+                            transfer_id,
+                            pipe_path,
+                            pipe_token,
+                        }
+                    }
+                    _ => MachineDaemonConnectionEvent::Error {
+                        message: "Invalid handoff relay signal".into(),
+                        correlation: None,
+                        terminal_request_id: None,
+                    },
+                },
+            )
+        }
         "machine_cli_release" => {
             let field = |name: &str| {
                 value

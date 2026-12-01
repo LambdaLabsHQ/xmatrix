@@ -168,6 +168,8 @@ interface RegistrationInputRequest {
   requiredCapabilities?: readonly string[];
   /** A handoff predecessor's conversation, handed to the successor's spawn. */
   handoffContext?: Record<string, unknown>;
+  /** Opaque P2P E2EE workspace package offer, handed to the successor's spawn. */
+  handoffPackage?: Record<string, unknown>;
 }
 
 /** Launch from any input. Jev chooses among every authorized registration in
@@ -183,7 +185,7 @@ export async function executeRegistrationInputDispatch(input: RegistrationInputR
 /** Whether an any-input launch would find a registration, without allocating
  * anything or asking Jev. A replay of a command that already prepared its
  * launch answers with that launch's conditions. */
-export async function precheckRegistrationInput(env: Env, input: Omit<RegistrationInputRequest, "runMetadata" | "handoffContext">):
+export async function precheckRegistrationInput(env: Env, input: Omit<RegistrationInputRequest, "runMetadata" | "handoffContext" | "handoffPackage">):
     Promise<{ preparedConditions?: AutoLaunchTags }> {
   const { repository } = await channelLaunchRepository({ ...runtimePlacement(env), commandId: input.commandId,
     channelId: input.channelId });
@@ -640,6 +642,7 @@ async function handoffFallback(env: Env, input: { channelId: string; runId: stri
       body: origin.body, tags: origin.tags, excludeRegistrations: origin.failed,
       excludeSourceInstanceId: origin.sourceInstanceId,
       ...(origin.handoffContext ? { handoffContext: origin.handoffContext } : {}),
+      ...(origin.handoffPackage ? { handoffPackage: origin.handoffPackage } : {}),
       ...(origin.presentationMessageId ? { presentationMessageId: origin.presentationMessageId } : {}),
       runMetadata: { handoffSourceInstanceId: origin.sourceInstanceId, handoffFallbackFailed: origin.failed,
         ...(origin.sourceMention ? { sourceMention: origin.sourceMention } : {}) } });

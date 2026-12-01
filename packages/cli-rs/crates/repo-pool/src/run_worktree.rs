@@ -1410,6 +1410,328 @@ pub async fn push_handoff_work(cwd: &Path, commit: &str, branch: &str) -> Result
     .map(|_| ())
 }
 
+/// Metadata describing a captured handoff git bundle for one repository checkout.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CapturedHandoffBundle {
+    /// Local branch checked out on the source (absent when detached).
+    pub branch: Option<String>,
+    /// Source `HEAD` commit SHA before uncommitted edits.
+    pub base_commit: String,
+    /// Captured tip commit SHA (equals `base_commit` when clean, or synthetic snapshot when dirty).
+    pub head_commit: String,
+    /// Whether uncommitted/staged/untracked edits were captured on top of `base_commit`.
+    pub dirty: bool,
+    /// Bounded one-line summaries of commits ahead of the remote baseline.
+    pub unpushed_commits: Vec<String>,
+    /// Bounded `git diff --name-status` summary of uncommitted/untracked edits.
+    pub changed_files: Vec<String>,
+}
+
+/// Outcome of restoring a handoff git bundle into a fresh worktree.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RestoredHandoffWork {
+    /// Branch checked out (or `None` when detached).
+    pub branch: Option<String>,
+    /// `HEAD` commit SHA after restoration (`base_commit`).
+    pub head_commit: String,
+    /// Whether uncommitted/untracked changes were restored into the working tree.
+    pub dirty_restored: bool,
+}
+
+async fn resolve_origin_default_ref(cwd: &Path) -> Option<(String, String, Option<String>)> {
+    if let Ok(sym) = git(
+        cwd,
+        &["symbolic-ref", "--quiet", "refs/remotes/origin/HEAD"],
+        GIT_LOCAL_TIMEOUT,
+    )
+    .await
+    {
+        let full = sym.trim().to_string();
+        if let Ok(oid) = git(cwd, &["rev-parse", "--verify", &full], GIT_LOCAL_TIMEOUT).await {
+            let short = full.strip_prefix("refs/remotes/origin/").map(str::to_string);
+            return Some((full, oid.trim().to_string(), short));
+        }
+    }
+    for candidate in ["refs/remotes/origin/main", "refs/remotes/origin/master"] {
+        if let Ok(oid) = git(cwd, &["rev-parse", "--verify", candidate], GIT_LOCAL_TIMEOUT).await {
+            let short = candidate
+                .strip_prefix("refs/remotes/origin/")
+                .map(str::to_string);
+            return Some((candidate.to_string(), oid.trim().to_string(), short));
+        }
+    }
+    None
+}
+
+/// Pack `work` (unpushed commits + captured uncommitted/untracked snapshot) into
+/// a self-contained incremental `git bundle` at `bundle_out`, without touching
+/// the repository's working tree, index, or user branches.
+///
+/// Returns `Ok(None)` when the checkout is completely clean on the remote
+/// default branch with no local commits or edits to carry.
+pub async fn capture_handoff_bundle(
+    cwd: &Path,
+    work: &HandoffWork,
+    bundle_out: &Path,
+) -> Result<Option<CapturedHandoffBundle>, String> {
+    let branch = git(
+        cwd,
+        &["symbolic-ref", "--quiet", "--short", "HEAD"],
+        GIT_LOCAL_TIMEOUT,
+    )
+    .await
+    .ok()
+    .map(|value| value.trim().to_string())
+    .filter(|value| !value.is_empty());
+
+    let origin_default = resolve_origin_default_ref(cwd).await;
+    let default_ref = origin_default.as_ref().map(|(r, _, _)| r.as_str());
+    let default_oid = origin_default.as_ref().map(|(_, oid, _)| oid.as_str());
+    let default_short = origin_default
+        .as_ref()
+        .and_then(|(_, _, short)| short.as_deref());
+
+    // Skip clean checkouts sitting unmodified on the remote default branch.
+    if !work.dirty
+        && default_oid == Some(work.commit.as_str())
+        && (branch.is_none() || branch.as_deref() == default_short)
+    {
+        return Ok(None);
+    }
+
+    let mut unpushed_commits = git(
+        cwd,
+        &[
+            "log",
+            "--oneline",
+            "-n",
+            "30",
+            work.base.as_str(),
+            "--not",
+            "--remotes=origin",
+        ],
+        GIT_LOCAL_TIMEOUT,
+    )
+    .await
+    .ok()
+    .map(|raw| {
+        raw.lines()
+            .map(str::trim)
+            .filter(|line| !line.is_empty())
+            .map(str::to_string)
+            .collect::<Vec<_>>()
+    })
+    .unwrap_or_default();
+
+    if unpushed_commits.is_empty()
+        && let Some(origin_ref) = default_ref
+    {
+        let range = format!("{origin_ref}..{}", work.base);
+        if let Ok(raw) = git(
+            cwd,
+            &["log", "--oneline", "-n", "30", range.as_str()],
+            GIT_LOCAL_TIMEOUT,
+        )
+        .await
+        {
+            unpushed_commits = raw
+                .lines()
+                .map(str::trim)
+                .filter(|line| !line.is_empty())
+                .map(str::to_string)
+                .collect();
+        }
+    }
+
+    let changed_files = if work.dirty {
+        git(
+            cwd,
+            &[
+                "diff",
+                "--name-status",
+                work.base.as_str(),
+                work.commit.as_str(),
+            ],
+            GIT_LOCAL_TIMEOUT,
+        )
+        .await
+        .ok()
+        .map(|raw| {
+            raw.lines()
+                .map(str::trim)
+                .filter(|line| !line.is_empty())
+                .take(200)
+                .map(str::to_string)
+                .collect::<Vec<_>>()
+        })
+        .unwrap_or_default()
+    } else {
+        Vec::new()
+    };
+
+    // `git bundle create` requires a ref name so the receiver can fetch it cleanly.
+    let temp_ref = format!("refs/xmatrix/handoff-pack-{}", uuid::Uuid::new_v4());
+    git(
+        cwd,
+        &["update-ref", temp_ref.as_str(), work.commit.as_str()],
+        GIT_LOCAL_TIMEOUT,
+    )
+    .await?;
+
+    let bundle_arg = bundle_out.to_string_lossy().to_string();
+    let pack_result = async {
+        // Prefer excluding only the default origin ref so the bundle stays
+        // self-contained against any fresh clone of origin's default branch.
+        if let Some(origin_ref) = default_ref {
+            let exclude = format!("^{origin_ref}");
+            if git(
+                cwd,
+                &[
+                    "bundle",
+                    "create",
+                    bundle_arg.as_str(),
+                    temp_ref.as_str(),
+                    exclude.as_str(),
+                ],
+                GIT_HANDOFF_TIMEOUT,
+            )
+            .await
+            .is_ok()
+                && bundle_out.is_file()
+            {
+                return Ok(());
+            }
+            let _ = std::fs::remove_file(bundle_out);
+        }
+        // Fallback: exclude all origin tracking refs, then full bundle if needed.
+        if git(
+            cwd,
+            &[
+                "bundle",
+                "create",
+                bundle_arg.as_str(),
+                temp_ref.as_str(),
+                "--not",
+                "--remotes=origin",
+            ],
+            GIT_HANDOFF_TIMEOUT,
+        )
+        .await
+        .is_ok()
+            && bundle_out.is_file()
+        {
+            return Ok(());
+        }
+        let _ = std::fs::remove_file(bundle_out);
+        git(
+            cwd,
+            &["bundle", "create", bundle_arg.as_str(), temp_ref.as_str()],
+            GIT_HANDOFF_TIMEOUT,
+        )
+        .await
+        .map(|_| ())
+    }
+    .await;
+
+    let _ = git(cwd, &["update-ref", "-d", temp_ref.as_str()], GIT_LOCAL_TIMEOUT).await;
+    pack_result?;
+
+    Ok(Some(CapturedHandoffBundle {
+        branch,
+        base_commit: work.base.clone(),
+        head_commit: work.commit.clone(),
+        dirty: work.dirty,
+        unpushed_commits,
+        changed_files,
+    }))
+}
+
+/// Restore a handoff git bundle into a fresh worktree: fetches the bundled tip,
+/// checks out the predecessor's local branch (falling back to detached HEAD if
+/// the branch is already checked out in another worktree or is the default
+/// branch), and when `dirty` is true resets `--mixed HEAD~1` so uncommitted and
+/// untracked edits land cleanly in the working tree with no synthetic commit.
+pub async fn restore_handoff_bundle(
+    cwd: &Path,
+    bundle_path: &Path,
+    target_branch: Option<&str>,
+    dirty: bool,
+) -> Result<RestoredHandoffWork, String> {
+    let bundle_arg = bundle_path.to_string_lossy().to_string();
+    let heads = git(
+        cwd,
+        &["bundle", "list-heads", bundle_arg.as_str()],
+        GIT_LOCAL_TIMEOUT,
+    )
+    .await?;
+    let source_ref = heads
+        .lines()
+        .find_map(|line| line.split_whitespace().nth(1))
+        .ok_or_else(|| "handoff git bundle contained no refs".to_string())?
+        .to_string();
+
+    let import_ref = format!("refs/xmatrix/handoff-import-{}", uuid::Uuid::new_v4());
+    let refspec = format!("{source_ref}:{import_ref}");
+    git(
+        cwd,
+        &["fetch", "--no-tags", bundle_arg.as_str(), refspec.as_str()],
+        GIT_HANDOFF_TIMEOUT,
+    )
+    .await?;
+
+    let restore = async {
+        let mut checked_out_branch = None;
+        if let Some(branch) = target_branch
+            .map(str::trim)
+            .filter(|name| !name.is_empty() && !matches!(*name, "main" | "master"))
+            && git(
+                cwd,
+                &["check-ref-format", "--branch", branch],
+                GIT_LOCAL_TIMEOUT,
+            )
+            .await
+            .is_ok()
+            && git(
+                cwd,
+                &["checkout", "-B", branch, import_ref.as_str()],
+                GIT_LOCAL_TIMEOUT,
+            )
+            .await
+            .is_ok()
+        {
+            checked_out_branch = Some(branch.to_string());
+        }
+        if checked_out_branch.is_none() {
+            git(
+                cwd,
+                &["checkout", "--detach", import_ref.as_str()],
+                GIT_LOCAL_TIMEOUT,
+            )
+            .await?;
+        }
+        if dirty {
+            git(cwd, &["reset", "--mixed", "HEAD~1"], GIT_LOCAL_TIMEOUT).await?;
+        }
+        let head_commit = git(
+            cwd,
+            &["rev-parse", "--verify", "HEAD^{commit}"],
+            GIT_LOCAL_TIMEOUT,
+        )
+        .await?
+        .trim()
+        .to_string();
+        Ok::<_, String>(RestoredHandoffWork {
+            branch: checked_out_branch,
+            head_commit,
+            dirty_restored: dirty,
+        })
+    }
+    .await;
+
+    let _ = git(cwd, &["update-ref", "-d", import_ref.as_str()], GIT_LOCAL_TIMEOUT).await;
+    restore
+}
+
 /// Stream a git fetch with progress so callers can tell "downloading" from
 /// "stuck". Stall timeout applies only when no progress is observed; a slow
 /// but active download is allowed up to [`GIT_FETCH_MAX_TIMEOUT`].
@@ -2661,5 +2983,98 @@ mod tests {
                 .is_err()
         );
         assert_ne!(git_output(&remote, &["rev-parse", "refs/heads/main"]), head);
+    }
+
+    #[tokio::test]
+    async fn handoff_bundle_roundtrips_unpushed_commits_and_uncommitted_files_without_synthetic_commit() {
+        if !git_available() {
+            return;
+        }
+        let (remote, source) = handoff_fixture("handoff-bundle");
+        // Untouched clean checkout on default branch produces no bundle.
+        let clean_work = capture_handoff_work(&source, "@claude:1")
+            .await
+            .expect("capture clean");
+        let scratch = std::env::temp_dir().join(format!("bundle-test-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&scratch).unwrap();
+        let clean_bundle = scratch.join("clean.bundle");
+        assert!(
+            capture_handoff_bundle(&source, &clean_work, &clean_bundle)
+                .await
+                .expect("capture clean bundle")
+                .is_none()
+        );
+
+        // Create a feature branch with 1 unpushed commit + modified + untracked + ignored file.
+        run_git(&source, &["checkout", "-b", "fix/search-panel"]);
+        std::fs::write(source.join(".gitignore"), "secret.local\n").unwrap();
+        std::fs::write(source.join("committed.txt"), "unpushed commit content\n").unwrap();
+        run_git(&source, &["add", ".gitignore", "committed.txt"]);
+        run_git(&source, &["commit", "--quiet", "-m", "feat: unpushed local work"]);
+        let base_sha = git_output(&source, &["rev-parse", "HEAD"]);
+
+        std::fs::write(source.join("committed.txt"), "uncommitted edit on top\n").unwrap();
+        std::fs::write(source.join("new_untracked.txt"), "brand new file\n").unwrap();
+        std::fs::write(source.join("secret.local"), "ignored secret must not travel\n").unwrap();
+
+        let dirty_work = capture_handoff_work(&source, "@claude:1")
+            .await
+            .expect("capture dirty");
+        assert!(dirty_work.dirty);
+        let bundle_path = scratch.join("handoff.bundle");
+        let captured = capture_handoff_bundle(&source, &dirty_work, &bundle_path)
+            .await
+            .expect("capture bundle")
+            .expect("bundle created");
+        assert_eq!(captured.branch.as_deref(), Some("fix/search-panel"));
+        assert_eq!(captured.base_commit, base_sha);
+        assert!(captured.dirty);
+        assert!(
+            captured
+                .unpushed_commits
+                .iter()
+                .any(|line| line.contains("feat: unpushed local work"))
+        );
+        assert!(
+            captured
+                .changed_files
+                .iter()
+                .any(|line| line.contains("new_untracked.txt"))
+        );
+        assert!(
+            !captured
+                .changed_files
+                .iter()
+                .any(|line| line.contains("secret.local"))
+        );
+
+        // Clone fresh receiver repo (simulating a second machine) and restore the bundle.
+        let receiver = scratch.join("receiver");
+        clone_remote(&remote.display().to_string(), &receiver);
+        let restored = restore_handoff_bundle(
+            &receiver,
+            &bundle_path,
+            captured.branch.as_deref(),
+            captured.dirty,
+        )
+        .await
+        .expect("restore bundle");
+
+        assert_eq!(restored.branch.as_deref(), Some("fix/search-panel"));
+        assert_eq!(restored.head_commit, base_sha);
+        assert!(restored.dirty_restored);
+        assert_eq!(
+            std::fs::read_to_string(receiver.join("committed.txt")).unwrap(),
+            "uncommitted edit on top\n"
+        );
+        assert_eq!(
+            std::fs::read_to_string(receiver.join("new_untracked.txt")).unwrap(),
+            "brand new file\n"
+        );
+        assert!(!receiver.join("secret.local").exists());
+        let top_subject = git_output(&receiver, &["log", "-1", "--pretty=%s"]);
+        assert_eq!(top_subject, "feat: unpushed local work");
+
+        let _ = std::fs::remove_dir_all(&scratch);
     }
 }

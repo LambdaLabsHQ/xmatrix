@@ -230,6 +230,10 @@ export const HUB_ROUTES = {
   machine_daemon_workspaces: "/api/machine-daemon/workspaces",
   machine_daemon_agent_run_token: "/api/machine-daemon/agent-runs/token",
   machine_daemon_github_repository_token: "/api/machine-daemon/github/repository-token",
+  /** Successor daemon requests a zero-storage E2EE rendezvous pipe when direct P2P TCP cannot connect. */
+  machine_daemon_handoff_relay: "/api/machine-daemon/handoff-relay",
+  /** Ephemeral zero-storage binary WebSocket pipe pairing sender and receiver daemons. */
+  machine_daemon_handoff_pipe: "/ws/handoff-pipe",
   agent_instances: "/api/agent-instances",
   /** An Agent Run saves a credential it holds into its Space. */
   secrets: "/api/secrets",

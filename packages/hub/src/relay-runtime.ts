@@ -66,6 +66,13 @@ import { parseCliReleaseNotice } from "./cli-release-notice";
 import { analyticsWorkerVersion } from "./analytics-sampling";
 import { PageAssistantOutputReceiver, PAGE_ASSISTANT_OUTPUT_PATH } from "./page-assistant-output";
 import { receivePageAssistantOutput } from "./page-assistant-output-runtime";
+import {
+  HandoffPipeBroker,
+  RELAY_RUNTIME_HANDOFF_PIPE_CONNECT_PATH,
+  RELAY_RUNTIME_HANDOFF_PIPE_REGISTER_PATH,
+  RELAY_RUNTIME_HANDOFF_PIPE_REQUEST_PATH,
+  RELAY_RUNTIME_HANDOFF_RELAY_PATH,
+} from "./handoff-p2p-pipe";
 
 const MAX_COMMITTED_EVENT_BYTES = 64 * 1024;
 const MAX_EVENT_RECIPIENTS = 1_000;
@@ -186,6 +193,7 @@ export class RelayRuntimeLive extends DurableObject<Env> {
   private readonly machineDaemonWakeSignals = new MachineDaemonWakeSignals();
   private readonly browserReads = new BrowserReadWaits();
   private readonly pageAssistantOutput = new PageAssistantOutputReceiver();
+  private readonly handoffPipes = new HandoffPipeBroker();
   /** Events of this cell still running, and when the last one ended (do-wake-observation.ts). */
   private eventsInFlight = 0;
   private lastEventEndedAt = Date.now();
@@ -578,6 +586,40 @@ export class RelayRuntimeLive extends DurableObject<Env> {
         "Invalid CLI update check scope",
         async (adapter, { requestId: id, ...route }) => ({ asked: await adapter.checkCliUpdate(route, id) }));
     }
+    if (request.method === "POST" && url.pathname === RELAY_RUNTIME_HANDOFF_RELAY_PATH) {
+      const body = await request.json<Record<string, unknown>>().catch(() => ({} as Record<string, unknown>));
+      const ownerUserId = boundedId(body.ownerUserId);
+      const machineId = boundedId(body.machineId);
+      const hostId = boundedId(body.hostId) || "";
+      const transferId = boundedId(body.transferId, 128);
+      const pipePath = boundedId(body.pipePath, 512);
+      const pipeToken = boundedId(body.pipeToken, 256);
+      return answerMachineControl(this.productAdapter,
+        ownerUserId && machineId && transferId && pipePath && pipeToken
+          ? { ownerUserId, machineId, hostId, transferId, pipePath, pipeToken }
+          : undefined,
+        "Invalid handoff relay signal scope",
+        async (adapter, { transferId: id, pipePath: path, pipeToken: token, ...route }) => ({
+          delivered: await adapter.notifyHandoffRelay(route, { transferId: id, pipePath: path, pipeToken: token }),
+        }));
+    }
+    if (request.method === "POST" && url.pathname === RELAY_RUNTIME_HANDOFF_PIPE_REGISTER_PATH) {
+      const body = await request.json<Record<string, unknown>>().catch(() => ({} as Record<string, unknown>));
+      return this.handoffPipes.register(body);
+    }
+    if (request.method === "GET" && url.pathname === RELAY_RUNTIME_HANDOFF_PIPE_REQUEST_PATH && url.searchParams.get("peek") === "1") {
+      const transferId = boundedId(url.searchParams.get("transferId"), 128);
+      const ticket = transferId ? this.handoffPipes.peekTicket(transferId) : undefined;
+      if (!ticket) return Response.json({ error: "Handoff transfer not found" }, { status: 404 });
+      return Response.json(ticket, { headers: { "cache-control": "no-store" } });
+    }
+    if (request.method === "POST" && url.pathname === RELAY_RUNTIME_HANDOFF_PIPE_REQUEST_PATH) {
+      const body = await request.json<Record<string, unknown>>().catch(() => ({} as Record<string, unknown>));
+      return this.handoffPipes.mintTokens(body);
+    }
+    if (request.method === "GET" && url.pathname === RELAY_RUNTIME_HANDOFF_PIPE_CONNECT_PATH) {
+      return this.handoffPipes.connect(request, (ws) => this.ctx.acceptWebSocket(ws));
+    }
     if (request.method === "POST" && url.pathname === RELAY_RUNTIME_CLI_RELEASE_NOTICE_PATH) {
       return answerMachineControl(this.productAdapter, parseCliReleaseNotice(await request.json().catch(() => null)),
         "Invalid CLI release notice", async (adapter, notice) => ({ told: await adapter.noticeCliRelease(notice) }));
@@ -603,6 +645,7 @@ export class RelayRuntimeLive extends DurableObject<Env> {
   }
 
   async webSocketMessage(socket: WebSocket, message: string | ArrayBuffer): Promise<void> {
+    if (this.handoffPipes.handleMessage(socket, message)) return;
     return this.asCell("socket_message", async () => {
       this.settleSilentMachineDaemons(socket);
       if (!this.productAdapter?.owns(socket)) {
@@ -614,6 +657,7 @@ export class RelayRuntimeLive extends DurableObject<Env> {
   }
 
   async webSocketClose(socket: WebSocket, code?: number, reason?: string, wasClean?: boolean): Promise<void> {
+    if (this.handoffPipes.handleClose(socket)) return;
     return this.asCell("socket_close", async () => {
       if (!this.productAdapter?.owns(socket)) return;
       observeSocketClose(this.env, { cell: this.cellLabel(), socketKind: this.productAdapter.socketKind?.(socket) ?? "other",
@@ -624,6 +668,7 @@ export class RelayRuntimeLive extends DurableObject<Env> {
   }
 
   async webSocketError(socket: WebSocket): Promise<void> {
+    if (this.handoffPipes.handleClose(socket)) return;
     return this.asCell("socket_error", async () => {
       if (this.productAdapter?.owns(socket)) {
         await this.productAdapter.webSocketError(socket);

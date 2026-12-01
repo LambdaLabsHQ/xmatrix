@@ -12,6 +12,7 @@ import { registerSettingsRequestRoutes } from "./index-routes-settings-requests"
 import { registerWorktreeActionRoutes } from "./index-routes-worktree-actions";
 import { registerLogExcerptRoutes } from "./index-routes-log-excerpts";
 import { registerCliUpdateCheckRoutes } from "./index-routes-cli-update-check";
+import { registerHandoffP2pRoutes } from "./handoff-p2p-pipe";
 import { registerMachineResourceRoutes } from "./index-routes-machine-resources";
 import { registerSetupIntentRoutes } from "./index-routes-setup-intents";
 import { registerWelcomeRoutes } from "./index-routes-welcome";
@@ -160,6 +161,7 @@ registerSettingsRequestRoutes(app);
 registerWorktreeActionRoutes(app);
 registerLogExcerptRoutes(app);
 registerCliUpdateCheckRoutes(app);
+registerHandoffP2pRoutes(app);
 registerSetupIntentRoutes(app);
 registerWelcomeRoutes(app);
 registerOnboardingFunnelRoutes(app);
