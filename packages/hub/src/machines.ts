@@ -19,8 +19,7 @@ import {
   type MachineDaemonWakeResult,
 } from "./relay-authority-machine-daemon-wake";
 import { machineDaemonReachable } from "./runtime-transport/machine-daemon-deliverable";
-import { prepareInlineClaimedCommandsForEnv } from "./runtime-transport/postgres-machine-daemon-port";
-import type { Env } from "./types";
+import type { MachineDaemonAuthorityPrincipal } from "./runtime-transport/machine-daemon-port";
 import { wakeRegistrationChannels } from "./registration-authority-wake";
 import { wakeAgentLaunchChannel } from "./agent-launch-coordinator-wake";
 
@@ -226,10 +225,22 @@ async function releaseUnsentInlineCommands(
   }));
 }
 
+export type MachineInlineCommandPreparer = (input: {
+  principal: MachineDaemonAuthorityPrincipal;
+  capabilities: readonly string[];
+  daemonId?: string;
+  connectionEpoch: number;
+  rawCommands: readonly unknown[];
+}) => Promise<readonly { requestId?: string; relayLease?: unknown }[]>;
+
 export async function machineDaemonCommand(
   env: MachineCommandEnv,
   input: Record<string, unknown>,
-  dependencies: { database?: AuthorityDatabase; wake?: MachineIssueWake } = {},
+  dependencies: {
+    database?: AuthorityDatabase;
+    wake?: MachineIssueWake;
+    prepareInlineCommands?: MachineInlineCommandPreparer;
+  } = {},
 ): Promise<Record<string, unknown>> {
   const repository = machineRepository(env, dependencies.database);
   const ownerUserId = commandText(input.ownerUserId, "ownerUserId", 200);
@@ -241,7 +252,8 @@ export async function machineDaemonCommand(
   const daemonId = typeof input.daemonId === "string" && input.daemonId.trim()
     ? input.daemonId.trim() : current?.daemon?.id ?? stableMachineDaemonId(ownerUserId, machineId, hostId);
   const useInlineWorkerDeliver = input.action === "issue_batch" && input.skipWake !== true &&
-    !dependencies.database && !dependencies.wake && Boolean(env.RELAY_RUNTIME);
+    !dependencies.database && !dependencies.wake && Boolean(env.RELAY_RUNTIME) &&
+    typeof dependencies.prepareInlineCommands === "function";
   let value = await repository.command({
     ...input,
     ...(useInlineWorkerDeliver ? { inlineClaim: true } : {}),
@@ -261,7 +273,7 @@ export async function machineDaemonCommand(
     delete value.unansweredRunChannelIds;
   }
   if (input.action !== "issue" && input.action !== "issue_batch") return value;
-  if (useInlineWorkerDeliver && rawClaimed.length > 0 && env.RELAY_RUNTIME) {
+  if (useInlineWorkerDeliver && rawClaimed.length > 0 && env.RELAY_RUNTIME && dependencies.prepareInlineCommands) {
     const daemonRecord = value.daemon && typeof value.daemon === "object" && !Array.isArray(value.daemon)
       ? value.daemon as Record<string, unknown> : undefined;
     const connectionEpoch = Number(value.connectionEpoch);
@@ -273,7 +285,7 @@ export async function machineDaemonCommand(
       ? daemonRecord.capabilities.filter((item): item is string => typeof item === "string")
       : [];
     const prepared = Number.isSafeInteger(connectionEpoch) && connectionEpoch >= 1
-      ? await prepareInlineClaimedCommandsForEnv(env as unknown as Env, {
+      ? await dependencies.prepareInlineCommands({
         principal: {
           ownerUserId,
           ownerEmail: resolvedOwnerEmail,
