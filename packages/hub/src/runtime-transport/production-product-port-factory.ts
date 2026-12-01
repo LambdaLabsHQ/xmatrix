@@ -275,11 +275,19 @@ export function createProductionRelayRuntimeProductPortFactory(
         publishQuota(ownerUserId, registration, usage, deliver);
       }
     },
-    onChannelFocus: async ({ userId, channelId, send }) => {
+    onChannelFocus: async ({ userId, channelId, send, grantLiveWatch }) => {
       // The read is this person's authorization, and it names the Channel's Instances.
       const payload = await readChannel(channelId, userId, "agent-presence");
       const instances = payload ? decodeChannelSnapshot(payload.channel).presence?.instances : undefined;
       if (!payload || !instances?.size) return;
+      const owners = new Set([...instances.values()].map((instance) => instance.registration.ownerUserId));
+      // Reuse this authorized read to start live output immediately without a second PG roundtrip.
+      if (grantLiveWatch && payload.channel.spaceId) {
+        grantLiveWatch({
+          spaceId: payload.channel.spaceId,
+          instanceOwnerUserIds: [...owners].slice(0, LIVE_WATCH_OWNER_CELLS),
+        });
+      }
       // A reading lasts fifteen minutes and an idle Agent reads none, so its
       // card would show no 5h/1w usage. The person looking is the event that
       // needs one: ask its machine now, and the reading reaches the card when
@@ -296,7 +304,6 @@ export function createProductionRelayRuntimeProductPortFactory(
       // The Channel's Instances as the database answers them, ahead of what their connections say.
       const records = (payload.channel.instanceRecords ?? []).map(parseInstanceRecord);
       if (records.length > 0) send({ type: "instance_records", records });
-      const owners = new Set([...instances.values()].map((instance) => instance.registration.ownerUserId));
       // Each owner's cell is shown as it answers: one that is slow holds back no other's Agents.
       await Promise.all([...owners].map(async (owner) => {
         for (const snapshot of await liveChannelAgents(owner, channelId)) {

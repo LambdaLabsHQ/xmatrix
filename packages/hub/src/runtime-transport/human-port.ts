@@ -129,6 +129,8 @@ export type HumanChannelFocusHandler = (input: {
   userId: string;
   channelId: string;
   send: (message: HumanServerMessage) => void;
+  /** Present when the focused socket shows live output: reuses the focus read to start the watch at once. */
+  grantLiveWatch?: (input: { spaceId: string; instanceOwnerUserIds: readonly string[] }) => void;
 }) => Promise<void>;
 
 /**
@@ -148,8 +150,16 @@ export class HumanRuntimeTransport {
   private readonly admit?: RuntimeSocketAdmit;
   private readonly onChannelFocus?: HumanChannelFocusHandler;
   private readonly onChannelLiveWatch?: HumanChannelLiveWatchHandler;
+  private readonly onFocusLiveWatch?: (input: {
+    userId: string;
+    channelId: string;
+    spaceId: string;
+    instanceOwnerUserIds: readonly string[];
+  }) => void;
   /** Each socket's latest focus: what a focus started is shown only while it is still the latest. */
   private readonly focuses = new WeakMap<WebSocket, object>();
+  /** Sockets whose persisted hibernation attachment changed on the last frame. */
+  private readonly dirtyAttachments = new WeakSet<WebSocket>();
   private readonly presenceDigests = new HumanPresenceDigests((socket, message) => {
     if (this.sockets.get(socket)) this.sockets.send(socket, message);
   });
@@ -165,6 +175,12 @@ export class HumanRuntimeTransport {
     admit?: RuntimeSocketAdmit;
     onChannelFocus?: HumanChannelFocusHandler;
     onChannelLiveWatch?: HumanChannelLiveWatchHandler;
+    onFocusLiveWatch?: (input: {
+      userId: string;
+      channelId: string;
+      spaceId: string;
+      instanceOwnerUserIds: readonly string[];
+    }) => void;
   }) {
     this.backend = backend;
     this.refusedSignInCloseDelayMs = options?.refusedSignInCloseDelayMs ?? REFUSED_SIGN_IN_CLOSE_DELAY_MS;
@@ -172,6 +188,7 @@ export class HumanRuntimeTransport {
     this.admit = options?.admit;
     this.onChannelFocus = options?.onChannelFocus;
     this.onChannelLiveWatch = options?.onChannelLiveWatch;
+    this.onFocusLiveWatch = options?.onFocusLiveWatch;
     const missing = HUMAN_AUTHORITY_REQUIRED_CAPABILITIES.filter(
       (capability) => !backend.capabilities.has(capability),
     );
@@ -205,6 +222,7 @@ export class HumanRuntimeTransport {
     return this.sockets.ordered.run(ws, "close", () => this.controller.socket.handleClose(ws, code, reason, wasClean), false);
   }
   session(ws: WebSocket): Readonly<HumanRuntimeSession> | undefined { return this.sockets.get(ws); }
+  consumeAttachmentDirty(ws: WebSocket): boolean { return this.dirtyAttachments.delete(ws); }
   liveSessions(): readonly LiveHumanSessionSnapshot[] {
     return liveHumanSessionSnapshots(Array.from(this.sockets.entries(), ([, session]) => session));
   }
@@ -411,6 +429,7 @@ export class HumanRuntimeTransport {
         ...(instanceLive ? { instanceLive: true as const } : {}),
       };
       this.sockets.establish(ws, session, authentication.connected);
+      this.dirtyAttachments.add(ws);
       // Pure-Authority does not host live agent_list inventory (that is REST/profile
       // authority). Still emit an empty agent_list so clients finish handshake
       // the same way they did on RelayRoom and do not wait forever for peers.
@@ -473,10 +492,11 @@ export class HumanRuntimeTransport {
       }
       const output = await this.backend.focusChannel(session, message);
       session.focusedChannelId = nextFocusedChannelId;
+      this.dirtyAttachments.add(ws);
       this.sockets.sendOutput(ws, output);
       const focus = {};
       this.focuses.set(ws, focus);
-      if (nextFocusedChannelId !== null) this.showChannelAgents(ws, focus, session.user.id, nextFocusedChannelId);
+      if (nextFocusedChannelId !== null) this.showChannelAgents(ws, focus, session.user.id, nextFocusedChannelId, Boolean(session.instanceLive));
     } catch (error) {
       this.sockets.sendFailure(ws, message.requestId, error, "Could not open this Channel");
     }
@@ -507,13 +527,22 @@ export class HumanRuntimeTransport {
    * The Channel just opened on `ws`, its Agents as they are now. A card that
    * arrives once the socket has moved on (another focus, or closed) is dropped.
    */
-  private showChannelAgents(ws: WebSocket, focus: object, userId: string, channelId: string): void {
+  private showChannelAgents(ws: WebSocket, focus: object, userId: string, channelId: string, instanceLive: boolean): void {
     if (!this.onChannelFocus) return;
     const current = () => this.focuses.get(ws) === focus && this.sockets.get(ws) !== undefined;
-    void this.onChannelFocus({ userId, channelId, send: (message) => {
-      const session = this.sockets.get(ws);
-      if (current() && session && humanSessionAcceptsFrame(session, message)) this.sockets.send(ws, message);
-    } })
+    void this.onChannelFocus({
+      userId,
+      channelId,
+      send: (message) => {
+        const session = this.sockets.get(ws);
+        if (current() && session && humanSessionAcceptsFrame(session, message)) this.sockets.send(ws, message);
+      },
+      ...(instanceLive && this.onFocusLiveWatch ? {
+        grantLiveWatch: ({ spaceId, instanceOwnerUserIds }) => {
+          if (current()) this.onFocusLiveWatch!({ userId, channelId, spaceId, instanceOwnerUserIds });
+        },
+      } : {}),
+    })
       .catch((error: unknown) => {
         console.warn("Agents of a focused Channel could not be shown", {
           errorCode: error instanceof Error ? error.name : "unknown",

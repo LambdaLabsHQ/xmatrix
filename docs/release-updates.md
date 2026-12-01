@@ -1,5 +1,15 @@
 # Release Updates
 
+## Unreleased: live work stays visible across interim replies, DO hibernation, and catalog changes with lower Hub overhead
+
+Live output previously disappeared mid-turn after an interim marked reply committed, after Durable Object hibernation cleared in-memory watches, or after any Space catalog change invalidated watches without immediate re-subscription; meanwhile every `live_output` frame unconditionally re-serialized the socket's hibernation attachment.
+
+- CLI (`runtime_live_output.rs`): non-final marked replies transition back into `Thinking` under a fresh work span upon closing so watchers keep a live work row before the next tool starts; widens the live frame interval from 80 ms to 120 ms to reduce frame traffic by one third.
+- Hub (`relay-runtime-product-adapter.ts`, `live-output-watches.ts`, `agent-instance-port.ts`, `human-port.ts`, `production-product-port-factory.ts`): skips `socket.serializeAttachment()` on frames that do not mutate persisted session state (`live_output`, `user_watch_channel_live`, `ping`); persists active live watches in Durable Object storage across hibernation; grants watches directly from the `user_focus_channel` authorization read; and reuses active same-cell watch authorization within a 5-minute backstop while Space catalog changes still revoke immediately.
+- Web (`instance-live-state.ts`, `channel-live-watch.ts`, `human-relay.ts`): `commitLiveReply` transitions active non-idle writers back to `thinking` instead of removing their work row; `space_channel_catalog_changed` for the focused Space immediately re-requests the live watch instead of waiting for the 45-second renewal timer.
+
+Hub, CLI, and Web. Recovery is a CI-validated beta reverting this change.
+
 ## Unreleased: the details rail is paper, not wood
 
 Each block of a conversation's details (Summary, Web pages, Agents, Subscriptions) was a small wood plank (`WoodPanel`), and so was the phone's Channel details header. They are now sheets of the conversation's own paper (`app-detail-sheet app-paper-tile`), so the column beside a conversation reads as part of it. `DetailBlock` has no wood variant left, and the styles written only for `.app-detail-plank` now target `.app-detail-sheet` or are gone.

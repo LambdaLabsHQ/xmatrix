@@ -230,6 +230,7 @@ export class RelayRuntimeLive extends DurableObject<Env> {
             admit: (ownerUserId) => this.admit(ownerUserId),
           })
         : undefined;
+      await this.productAdapter?.hydrateLiveWatches();
       for (const socket of this.ctx.getWebSockets()) {
         if (this.productAdapter?.owns(socket)) continue;
         // Product-domain sockets are restored (or closed) by the product adapter.
