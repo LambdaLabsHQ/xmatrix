@@ -42,7 +42,7 @@ export type {
   PageCoWriteAction, PageCoWriteEvent, PageCoWriteReply, PageCoWriteRequest,
 } from "./page-co-writing.js";
 export {
-  APP_CONNECTOR_PROVIDER_MANIFESTS, GITHUB_DEFAULT_REPOSITORY_FEATURES,
+  APP_CONNECTOR_PROVIDER_MANIFESTS, connectorResultPreviewOf, GITHUB_DEFAULT_REPOSITORY_FEATURES,
   GITHUB_REPOSITORY_FEATURE_LABELS, GITHUB_REPOSITORY_FEATURES, githubRequiredCapabilities,
   SENTRY_PUBLIC_INTEGRATION_ALLOWED_SCOPE_SETS,
   SENTRY_PUBLIC_INTEGRATION_PROJECT_ADMIN_SCOPES,
@@ -51,7 +51,7 @@ export {
   normalizeSentryPublicIntegrationScopes,
 } from "./app-connector-manifests.js";
 export type {
-  AppConnectorProviderManifest, GitHubRepositoryFeature,
+  AppConnectorProviderManifest, ConnectorResultPreview, GitHubRepositoryFeature,
 } from "./app-connector-manifests.js";
 export { GOOGLE_IDENTITY_SCOPES } from "./app-connector-event-manifests.js";
 export {
