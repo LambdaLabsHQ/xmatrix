@@ -143,6 +143,7 @@ pub(crate) struct Reporter {
     tool_name: Option<String>,
     tool_detail: Option<String>,
     tool_diff: Option<String>,
+    anchor_message_id: Option<String>,
     work: Option<WorkSpan>,
     committed_work: Vec<CommittedWork>,
     draft: Option<Draft>,
@@ -168,6 +169,7 @@ impl Reporter {
             tool_name: None,
             tool_detail: None,
             tool_diff: None,
+            anchor_message_id: None,
             work: None,
             committed_work: Vec::new(),
             draft: None,
@@ -315,6 +317,7 @@ impl Reporter {
     pub(crate) fn turn_ended(&mut self) -> Vec<ReplyEnd> {
         let ends = self.finish_text();
         self.finish_work_span();
+        self.anchor_message_id = None;
         self.set_state(LiveOutputState::Idle, None, None, None);
         ends
     }
@@ -592,6 +595,14 @@ impl Reporter {
                 None
             } else {
                 self.work.as_ref().map(|work| work.message_id.clone())
+            },
+            anchor_message_id: if self.state == LiveOutputState::Idle {
+                None
+            } else {
+                self.draft
+                    .as_ref()
+                    .and_then(|draft| draft.attrs.edit.clone())
+                    .or_else(|| self.anchor_message_id.clone())
             },
             reply_message_id: reply.map(|reply| reply.message_id.clone()),
             reply_to_message_id: reply.and_then(|reply| reply.reply_to.clone()),
@@ -1803,5 +1814,27 @@ mod tests {
             }
             other => panic!("expected work activity, got {other:?}"),
         }
+    }
+
+    #[test]
+    fn in_place_edit_draft_sets_anchor_message_id_on_live_frames() {
+        let mut reporter = reporter();
+        reporter.turn_started();
+        assert!(
+            reporter
+                .text("⟦say edit:block-42⟧Rewriting block")
+                .is_empty()
+        );
+        let queued = frames(&mut reporter);
+        assert!(
+            queued
+                .iter()
+                .any(|frame| frame.anchor_message_id.as_deref() == Some("block-42")),
+            "expected live frame to carry anchor_message_id=block-42: {queued:?}"
+        );
+        let _ = reporter.text("⟦/say⟧");
+        reporter.turn_ended();
+        let ended = frames(&mut reporter);
+        assert!(ended.iter().all(|frame| frame.anchor_message_id.is_none()));
     }
 }
