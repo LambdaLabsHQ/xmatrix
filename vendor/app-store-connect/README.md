@@ -18,12 +18,10 @@ the connector's boundary tests. `pnpm asc:check` is also a CI gate. No remote
 schema is fetched or executed by the generator or the Hub. A new upstream
 version does not silently replace the pinned runtime authority.
 
-The generator emits zero-runtime TypeScript declarations and a compact
-operation/request-schema catalog under `packages/hub/src/connectors/generated`.
-The generated declarations are excluded from dead-export and duplicate-code
-scanners: they preserve the whole provider schema, including structurally
-repeated types, and are verified from this one source instead. Handwritten
-connector code remains subject to those gates. The Hub adds no runtime SDK.
+The generator emits the zero-runtime operation-id declaration (`AppleOperationId`)
+and a compact operation/request-schema catalog under
+`packages/hub/src/connectors/generated`, matching `vendor/google-play`. Both are
+verified from this one pinned source (`pnpm asc:check`). The Hub adds no runtime SDK.
 
 The read-only **App Store Connect specification audit** workflow compares Apple's
 current official archive on relevant pull requests or manual dispatch. It reports
