@@ -2,13 +2,14 @@
 
 import { createContext, memo, useContext, useState, type ReactNode } from "react";
 import { ChevronRight, Loader2, Square } from "lucide-react";
+import type { ChannelActivity } from "@xmatrix/protocol";
 import { AnimatedIcon } from "@/components/ui/animated-icon";
 import { cn } from "@/lib/utils";
 import { useNow } from "./agent-work-intent";
-import { WORK_FOLD, WORK_FOLD_HEAD, WorkFoldSteps } from "./conversation-activity-row";
+import { WORK_FOLD, WORK_FOLD_HEAD, WorkActivityFold, WorkFoldSteps } from "./conversation-activity-row";
 import { DiffStatSummary, sumStepDiffStats } from "./unified-diff-view";
 import { useInstanceLiveProgress } from "./use-channel-live";
-import { summarizeWorkSteps, workTallyLine } from "./work-activity-summary";
+import { mergePersistedAndLiveSteps, summarizeWorkSteps, workTallyLine } from "./work-activity-summary";
 
 /**
  * Stops an Instance from the row that shows its work. Provided by the
@@ -65,8 +66,7 @@ function useLiveWorkStatus(instanceId: string | undefined, fallback: string) {
       progress.actions > 0 ? `${progress.actions} ${progress.actions === 1 ? "action" : "actions"}` : "",
     ].filter(Boolean).join(" · ")
     : "";
-  const runningTally = progress ? workTallyLine(elapsed, progress.actions) : "";
-  return { progress, step, tally, runningTally };
+  return { progress, step, tally };
 }
 
 function LiveWorkStopButton({
@@ -152,6 +152,8 @@ export const LiveWorkFold = memo(function LiveWorkFold({
   who,
   fallback = "Working",
   others,
+  persisted,
+  workMessageId,
   open,
   onToggle,
 }: {
@@ -159,14 +161,45 @@ export const LiveWorkFold = memo(function LiveWorkFold({
   who: { name: string; face: ReactNode };
   fallback?: string;
   others?: readonly string[];
+  /** Durably persisted in-progress work checkpoint, when already stored in history. */
+  persisted?: Extract<ChannelActivity, { kind: "work" }>;
+  /** Channel message id of `persisted`, used to match live frames for the same stretch. */
+  workMessageId?: string;
   open: boolean;
   onToggle: () => void;
 }) {
-  const { progress, step, runningTally } = useLiveWorkStatus(instanceId, fallback);
-  const steps = progress?.steps ?? [];
+  const rawProgress = useInstanceLiveProgress(instanceId);
+  const movedOn = Boolean(
+    persisted && workMessageId && rawProgress?.workMessageId && rawProgress.workMessageId !== workMessageId,
+  );
+  const progress = movedOn ? undefined : rawProgress;
+  const persistedSince = persisted ? Date.parse(persisted.startedAt) : Number.NaN;
+  const since = Number.isFinite(persistedSince) ? persistedSince : progress?.since;
+  const now = useNow(1000, since !== undefined && !movedOn);
+
+  if (movedOn && persisted) {
+    return <WorkActivityFold activity={persisted} who={who} />;
+  }
+
+  const liveSteps = (progress?.steps ?? []).map((entry) => ({
+    tool: entry.tool,
+    ...(entry.detail ? { detail: entry.detail } : {}),
+    ...(entry.diff ? { diff: entry.diff } : {}),
+    at: new Date(entry.at).toISOString(),
+  }));
+  const persistedSteps = persisted?.steps ?? [];
+  const steps = persisted ? mergePersistedAndLiveSteps(persistedSteps, liveSteps) : liveSteps;
   const hasSteps = steps.length > 0;
+  const actions = Math.max(steps.length, progress?.actions ?? 0);
+  const elapsed = since !== undefined ? workElapsed(now - since) : "";
+  const runningTally = elapsed ? workTallyLine(elapsed, actions) : "";
+  const lastPersisted = persistedSteps[persistedSteps.length - 1];
+  const fallbackStep = lastPersisted
+    ? (lastPersisted.detail ? `${lastPersisted.tool} · ${lastPersisted.detail}` : lastPersisted.tool)
+    : fallback;
+  const step = progress ? (progress.detail ? `${progress.label} · ${progress.detail}` : progress.label) : fallbackStep;
   const stepSummary = summarizeWorkSteps(steps);
-  const isPhase = progress?.label === "Thinking" || progress?.label === "Writing";
+  const isPhase = progress ? (progress.label === "Thinking" || progress.label === "Writing") : false;
   const diffSummary = sumStepDiffStats(steps);
   const head = (
     <>
@@ -188,7 +221,7 @@ export const LiveWorkFold = memo(function LiveWorkFold({
   );
 
   return (
-    <div className={cn(WORK_FOLD, "group/live")} data-work-steps={steps.length} data-step={progress?.label}>
+    <div className={cn(WORK_FOLD, "group/live")} data-work-steps={steps.length} data-step={progress?.label ?? lastPersisted?.tool}>
       <div className="flex min-w-0 items-center gap-1.5">
         {hasSteps ? (
           <button type="button" aria-expanded={open}
@@ -210,12 +243,7 @@ export const LiveWorkFold = memo(function LiveWorkFold({
       </div>
       {open && hasSteps && (
         <WorkFoldSteps
-          steps={steps.map((entry) => ({
-            tool: entry.tool,
-            ...(entry.detail ? { detail: entry.detail } : {}),
-            ...(entry.diff ? { diff: entry.diff } : {}),
-            at: new Date(entry.at).toISOString(),
-          }))}
+          steps={steps}
           activeStepIndex={isPhase ? -1 : steps.length - 1}
           {...(isPhase && progress ? { liveTail: progress.label } : {})}
           liveClassName={LIVE_DOING}

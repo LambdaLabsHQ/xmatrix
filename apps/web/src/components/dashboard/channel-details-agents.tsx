@@ -1,7 +1,7 @@
 "use client";
 
 import { memo, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
-import { ArrowRightLeft, ArrowUpRight, Loader2, RefreshCw, Trash2 } from "lucide-react";
+import { Activity, ArrowRightLeft, ArrowUpRight, Loader2, RefreshCw, Trash2 } from "lucide-react";
 import type {
   AgentRuntimeIssue,
   AgentRuntimeNotice as RuntimeNotice,
@@ -124,7 +124,10 @@ export const ChannelDetailsAgents = memo(function ChannelDetailsAgents({
   if (agentItems.length === 0 && pendingLaunches.length === 0) return null;
 
   return (
-    <DetailBlock title="Agents">
+    <DetailBlock
+      title="Agents"
+      icon={<Activity className="size-3.5 shrink-0 text-muted-foreground/80" aria-hidden="true" />}
+    >
       <div className="space-y-2">
         {agentItems.map((item) => {
           const presence = memberPresence(channel, item.member);

@@ -113,8 +113,11 @@ import { ChannelSubscriptionsBlock } from "./channel-subscriptions-block";
 
 import {
   ChevronLeft,
+  Clock,
   FileText,
   Globe,
+  MessageSquarePlus,
+  MessageSquareText,
   Paperclip,
   RefreshCw,
   Video,
@@ -2135,6 +2138,7 @@ export const ChannelDetails = memo(function ChannelDetails({
           {(summaryParagraphs.length > 0 || aboutSummaryBusy || aboutSummaryError) && (
           <DetailBlock
             title="Summary"
+            icon={<FileText className="size-3.5 shrink-0 text-muted-foreground/80" aria-hidden="true" />}
             action={
               <button
                 type="button"
@@ -2168,32 +2172,59 @@ export const ChannelDetails = memo(function ChannelDetails({
             ) : null}
             {summaryParagraphs.length > 0 && (channel.summarySource || aboutSummaryBusy) && (
               <div
-                className="mt-3 flex flex-wrap items-center justify-between gap-x-3 gap-y-1 text-[11.5px] font-normal leading-4 text-muted-foreground tabular-nums"
+                className="mt-3 flex flex-wrap items-center justify-between gap-x-3 gap-y-1.5 text-[11.5px] font-normal leading-4 text-muted-foreground tabular-nums"
                 title={channel.summarySource?.generatedAt}
               >
                 {aboutSummaryBusy ? (
-                  <span>Updating summary…</span>
+                  <span className="inline-flex items-center gap-1.5">
+                    <AnimatedIcon icon={RefreshCw} className="size-3 shrink-0 animate-spin text-muted-foreground/70" />
+                    <span>Updating summary…</span>
+                  </span>
                 ) : channel.summarySource ? (
                   <>
-                    <span className="flex min-w-0 flex-wrap items-center gap-x-1.5 gap-y-0.5">
-                      <span>
-                        By <span className="font-medium text-foreground/80">{channel.summarySource.author.agentName}</span>
+                    <span className="flex min-w-0 flex-wrap items-center gap-x-2.5 gap-y-1">
+                      <span
+                        className="inline-flex min-w-0 items-center gap-1.5 font-medium text-foreground/85"
+                        title={`Summarized by ${channel.summarySource.author.agentName}`}
+                      >
+                        <Face
+                          of={{
+                            kind: "agent",
+                            name: channel.summarySource.author.agentName,
+                            harness: channel.summarySource.author.agentName,
+                          }}
+                          size="xs"
+                          shape="circle"
+                          glass={false}
+                          className="shrink-0 [&_.identity-avatar-face]:!size-4 [&_.identity-avatar-face]:!text-[9px]"
+                        />
+                        <span className="truncate">{channel.summarySource.author.agentName}</span>
                       </span>
                       {channel.summarySource.throughSequence ? (
-                        <>
-                          <span aria-hidden="true" className="text-muted-foreground/45">·</span>
-                          <span>through #{channel.summarySource.throughSequence}</span>
-                        </>
+                        <span
+                          className="inline-flex items-center gap-1 text-muted-foreground"
+                          title={`Summarized through message #${channel.summarySource.throughSequence}`}
+                        >
+                          <MessageSquareText className="size-3 shrink-0 text-muted-foreground/70" aria-hidden="true" />
+                          <span>#{channel.summarySource.throughSequence}</span>
+                        </span>
                       ) : null}
                       {summaryBehind > 0 ? (
-                        <>
-                          <span aria-hidden="true" className="text-muted-foreground/45">·</span>
-                          <span className="font-medium text-[oklch(0.5_0.11_65)]">{summaryBehind} newer</span>
-                        </>
+                        <span
+                          className="inline-flex items-center gap-1 font-medium text-[oklch(0.5_0.11_65)]"
+                          title={`${summaryBehind} newer ${summaryBehind === 1 ? "message" : "messages"} since this summary`}
+                        >
+                          <MessageSquarePlus className="size-3 shrink-0" aria-hidden="true" />
+                          <span>{summaryBehind} newer</span>
+                        </span>
                       ) : null}
                     </span>
-                    <span className="shrink-0 text-muted-foreground/75">
-                      {relativeTime(channel.summarySource.generatedAt)}
+                    <span
+                      className="inline-flex shrink-0 items-center gap-1 text-muted-foreground/75"
+                      title={channel.summarySource.generatedAt}
+                    >
+                      <Clock className="size-3 shrink-0 text-muted-foreground/65" aria-hidden="true" />
+                      <span>{relativeTime(channel.summarySource.generatedAt)}</span>
                     </span>
                   </>
                 ) : null}
@@ -2206,7 +2237,10 @@ export const ChannelDetails = memo(function ChannelDetails({
           )}
 
           {webPages.length > 0 && (
-          <DetailBlock title={webPages.length > 1 ? "Web pages" : "Web page"}>
+          <DetailBlock
+            title={webPages.length > 1 ? "Web pages" : "Web page"}
+            icon={<Globe className="size-3.5 shrink-0 text-muted-foreground/80" aria-hidden="true" />}
+          >
             <div className="space-y-1">
               {webPages.map((page) => (
                 <a key={page.href} href={page.href} target="_blank" rel="noreferrer" title={page.href}
