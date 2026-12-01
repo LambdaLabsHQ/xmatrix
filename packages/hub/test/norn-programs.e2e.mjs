@@ -77,7 +77,9 @@ switch run(@codex, "Review the design")->wait {
     const answered = await answerNornRequest(worker, runToken, requestRef, "Flawed(\"no owner on failure\")");
     assert.equal(answered.status, 200);
     assert.equal(answered.body.status, "completed");
-    assert.match((await answerNornRequest(worker, runToken, requestRef, "Sound")).body.refusal, /already ended/u);
+    const alreadyEnded = await answerNornRequest(worker, runToken, requestRef, "Sound");
+    assert.equal(alreadyEnded.status, 409);
+    assert.match(alreadyEnded.body.error, /already ended/u);
 
     const ended = await until(async () => (await messages()).find(message =>
       message.replyToMessageId === sent.messageId && message.body.startsWith("The program finished")), "the program's end");
