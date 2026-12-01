@@ -1208,7 +1208,7 @@ export function MachineRunFailureNotice({ body, machineName, harness }: {
 
   return (
     <div
-      className="mt-1 w-full max-w-2xl rounded-md border border-border bg-muted/35 px-3 py-2.5"
+      className="mt-1 w-full max-w-2xl rounded-[10px] bg-foreground/[0.045] px-3 py-2.5"
       role="alert"
       data-system-notice="machine_run_failure"
     >
