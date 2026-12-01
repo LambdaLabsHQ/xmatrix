@@ -258,6 +258,27 @@ test("a tombstone reaches its author without acknowledgement, interruption, or a
   assert.equal("interruptRequested" in frame, false);
 });
 
+test("an edited message reaches live Agent Instances as a non-interrupting block diff", () => {
+  const at = new Date().toISOString();
+  const { delivery, frame } = deliverToOne(attachment("busy", "running"), {
+    deliveryKind: "update", messageId: "message-edit-1", sequence: 2, entityVersion: 2,
+    body: "revised block body", editedAt: at, sentAt: at, from: HUMAN_SENDER,
+  });
+  assert.deepEqual(delivery, { matched: 1, delivered: 1, interrupted: 0 });
+  assert.equal(frame.type, "channel_message_updated");
+  assert.equal(frame.message.body, "revised block body");
+  assert.equal(frame.message.editedAt, at);
+  assert.equal(frame.message.entityVersion, 2);
+  assert.equal("ackRequired" in frame, false);
+  assert.equal("interruptRequested" in frame, false);
+
+  const malformed = deliverToOne(attachment("idle", "idle"), {
+    deliveryKind: "update", messageId: "message-bad", sequence: 3,
+    body: "not edited and not deleted", sentAt: at, from: HUMAN_SENDER,
+  });
+  assert.deepEqual(malformed.delivery, { matched: 0, delivered: 0, interrupted: 0 });
+});
+
 // The recipient's immutable Instance id has to cross the live socket boundary;
 // classification alone cannot catch using its name, ordinal or stable Agent id.
 test("Connector receipts queue only for their exact live caller without cancelling its turn", () => {

@@ -8,7 +8,7 @@ use std::sync::{Mutex, OnceLock};
 
 use crate::protocol::{
     AgentInstanceServerMessage, CHANNEL_ACTIVITY_PROVENANCE, ChannelMessage, SerializedAgent,
-    channel_page_co_write, cross_channel_reply_source,
+    channel_page_co_write, cross_channel_reply_source, is_work_activity,
 };
 
 /// Who this connection is as a channel author.
@@ -290,14 +290,59 @@ pub(crate) fn keep_context_for_next_turn(
     ) else {
         return;
     };
+    push_context_entry(&message.channel_id, message, false);
+}
+
+/// Keep a live block mutation (`channel_message_updated`: edit, recall, or
+/// delete) for the run's next turn so the Agent's input diff stream reflects
+/// in-place changes by stable `message_id` without starting a spurious turn.
+pub(crate) fn keep_updated_block_for_next_turn(
+    channel_id: &str,
+    message: &ChannelMessage,
+    registered_author: Option<&RegisteredAuthor>,
+) {
+    if message.message_id.starts_with("thread-root:")
+        || is_work_activity(message.metadata.as_ref())
+    {
+        return;
+    }
+    let is_tombstone = message.recalled_at.is_some() || message.deleted_at.is_some();
+    if !is_tombstone && message.edited_at.is_none() {
+        return;
+    }
+    // Own in-place edits are already confirmed via the marked-reply receipt list.
+    if !is_tombstone
+        && registered_author.is_some_and(|author| {
+            let editor = message.edited_by.as_ref().unwrap_or(&message.from);
+            editor.instance_id.as_deref() == Some(author.instance_id.as_str())
+        })
+    {
+        return;
+    }
+    push_context_entry(channel_id, message, true);
+}
+
+fn push_context_entry(channel_id: &str, message: &ChannelMessage, replace_existing: bool) {
     let Ok(mut kept) = CONTEXT_FOR_NEXT_TURN.get_or_init(Default::default).lock() else {
         return;
     };
-    let channel = kept.entry(message.channel_id.clone()).or_default();
-    if channel
-        .iter()
-        .any(|held| held.message_id == message.message_id)
+    let channel = kept.entry(channel_id.to_string()).or_default();
+    if let Some(existing) = channel
+        .iter_mut()
+        .find(|held| held.message_id == message.message_id)
     {
+        if replace_existing {
+            let incoming_tombstone = message.recalled_at.is_some() || message.deleted_at.is_some();
+            let existing_tombstone =
+                existing.recalled_at.is_some() || existing.deleted_at.is_some();
+            let newer_version = match (existing.entity_version, message.entity_version) {
+                (Some(old), Some(new)) => new >= old,
+                _ => true,
+            };
+            if newer_version || (incoming_tombstone && !existing_tombstone) {
+                *existing = message.clone();
+            }
+        }
         return;
     }
     if channel.len() == CONTEXT_FOR_NEXT_TURN_MAX {
@@ -1010,5 +1055,70 @@ pub(crate) mod tests {
             &replay,
             Some(&registered_author("agent:1", "instance-1"))
         ));
+    }
+
+    #[test]
+    fn block_updates_coalesce_by_message_id_and_skip_own_edits() {
+        let channel = "channel-block-diffs";
+        let _ = super::take_context_for_next_turn(channel);
+        let me = registered_author("agent:1", "instance-1");
+
+        let mut v2 = test_channel_message(
+            "block-1",
+            Some(10),
+            "user",
+            Some("user:1"),
+            "second revision",
+            "2026-08-17T00:00:10Z",
+        );
+        v2.channel_id = channel.into();
+        v2.entity_version = Some(2);
+        v2.edited_at = Some("2026-08-17T00:01:00Z".into());
+        super::keep_updated_block_for_next_turn(channel, &v2, Some(&me));
+
+        // A stale older version must not overwrite v2.
+        let mut stale = v2.clone();
+        stale.entity_version = Some(1);
+        stale.body = "older revision".into();
+        super::keep_updated_block_for_next_turn(channel, &stale, Some(&me));
+
+        // A newer edit to the same block id replaces v2 in place.
+        let mut v3 = v2.clone();
+        v3.entity_version = Some(3);
+        v3.body = "third revision".into();
+        super::keep_updated_block_for_next_turn(channel, &v3, Some(&me));
+
+        // Own in-place edit is skipped (already confirmed via marked-reply receipt).
+        let mut own_edit = sent_by_instance(
+            test_channel_message(
+                "block-own",
+                Some(11),
+                "agent",
+                Some("agent:1"),
+                "my edited status",
+                "2026-08-17T00:02:00Z",
+            ),
+            Some("instance-1"),
+        );
+        own_edit.channel_id = channel.into();
+        own_edit.entity_version = Some(2);
+        own_edit.edited_at = Some("2026-08-17T00:02:10Z".into());
+        super::keep_updated_block_for_next_turn(channel, &own_edit, Some(&me));
+
+        // A tombstone for a block is kept even if it was originally ours.
+        let mut deleted = own_edit.clone();
+        deleted.message_id = "block-del".into();
+        deleted.body = String::new();
+        deleted.edited_at = None;
+        deleted.deleted_at = Some("2026-08-17T00:03:00Z".into());
+        super::keep_updated_block_for_next_turn(channel, &deleted, Some(&me));
+
+        let kept = super::take_context_for_next_turn(channel);
+        assert_eq!(kept.len(), 2);
+        assert_eq!(kept[0].message_id, "block-1");
+        assert_eq!(kept[0].body, "third revision");
+        assert_eq!(kept[0].entity_version, Some(3));
+        assert_eq!(kept[1].message_id, "block-del");
+        assert!(kept[1].deleted_at.is_some());
     }
 }

@@ -51,6 +51,7 @@ import {
   agentChannelMessageMaySteer,
   channelMessage,
 } from "./channel-message-frame";
+import { isChannelMessageUpdate } from "./channel-update-delivery";
 import {
   mergeAgentInstancePresentation,
   type AgentInstancePresentation,
@@ -423,8 +424,7 @@ export class AgentInstanceRuntimeTransport {
       ...input,
       from: messageSenderFromDelivery(input.from),
     });
-    if (!message || (input.deliveryKind === "update" &&
-        (message.body !== "" || (!message.recalledAt && !message.deletedAt)))) {
+    if (!message || (input.deliveryKind === "update" && !isChannelMessageUpdate(message))) {
       return { matched: 0, delivered: 0, interrupted: 0 };
     }
     const channelId = message.channelId;
@@ -1115,6 +1115,8 @@ function assertSamePrincipal(expected: AgentInstanceRunPrincipal, actual: AgentI
 
 export type AgentChannelLiveDeliveryInput = {
   deliveryKind?: "update";
+  editedAt?: string;
+  editedBy?: Record<string, unknown>;
   recalledAt?: string;
   deletedAt?: string;
   channelId: string;
