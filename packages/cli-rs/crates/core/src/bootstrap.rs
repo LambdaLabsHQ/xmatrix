@@ -2,25 +2,59 @@ use crate::bootstrap_prompts::BootstrapPrompts;
 use crate::config::non_empty_env as trimmed_env;
 use crate::protocol::DEFAULT_HUB_URL;
 
+/// Whether this Run's runtime sends the replies its Agent marks in its text.
+static MARKED_REPLIES: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// This Run's runtime reads its harness's text and sends the replies marked
+/// in it (`⟦say⟧ … ⟦/say⟧`). Only such a Run is taught the marker: the Hub
+/// delivers the contract to every CLI release and backend, and a marker
+/// nobody reads would be a reply nobody gets.
+pub fn teach_marked_replies() {
+    MARKED_REPLIES.store(true, std::sync::atomic::Ordering::Release);
+}
+
+fn marked_replies() -> bool {
+    MARKED_REPLIES.load(std::sync::atomic::Ordering::Acquire)
+}
+
+/// `text` with the official text `name` after it, set off by `separator`.
+fn with_official_text(text: &str, separator: &str, name: &str, channel_id: &str) -> String {
+    format!(
+        "{}{separator}{}",
+        text.trim_end(),
+        official_text(name, &[("channel_id", channel_id)]).trim_end()
+    )
+}
+
+fn channel_contract(prompts: &BootstrapPrompts, channel_id: &str, marked_replies: bool) -> String {
+    let contract = render_prompt(&prompts.channel_contract, &[("channel_id", channel_id)]);
+    if !marked_replies {
+        return contract;
+    }
+    with_official_text(&contract, "\n", "reply-marker", channel_id)
+}
+
+fn channel_turn(prompts: &BootstrapPrompts, channel_id: &str, marked_replies: bool) -> String {
+    let reminder = render_prompt(&prompts.channel_turn, &[("channel_id", channel_id)]);
+    if !marked_replies {
+        return reminder;
+    }
+    with_official_text(&reminder, " ", "reply-marker-turn", channel_id)
+}
+
 /// The shared xMatrix channel contract for every runtime.
 ///
 /// Keep this as the sole source for rules that affect what an agent reports
 /// through a channel. Runtime adapters may deliver it through different native
 /// mechanisms, but must not add, remove, or weaken behavioral instructions.
 pub fn channel_collaboration_policy(channel_id: &str) -> String {
-    render_prompt(
-        &BootstrapPrompts::from_env().channel_contract,
-        &[("channel_id", channel_id)],
-    )
+    channel_contract(&BootstrapPrompts::from_env(), channel_id, marked_replies())
 }
 
 /// A short trusted reminder for runtimes that need an explicit native reply
 /// instruction on each turn. The complete contract is delivered at launch.
 pub fn channel_turn_policy(channel_id: &str) -> String {
-    render_prompt(
-        &BootstrapPrompts::from_env().channel_turn,
-        &[("channel_id", channel_id)],
-    )
+    channel_turn(&BootstrapPrompts::from_env(), channel_id, marked_replies())
 }
 
 /// The official text `name` with its `{slot}`s filled once, as the Hub
@@ -136,7 +170,7 @@ pub fn bootstrap_prompt(
     let identity_context = agent_identity_context();
     let channel_id =
         trimmed_env("XMATRIX_AUTO_JOIN_CHANNEL_ID").unwrap_or_else(|| "<channel-id>".into());
-    let channel_policy = render_prompt(&prompts.channel_contract, &[("channel_id", &channel_id)]);
+    let channel_policy = channel_contract(&prompts, &channel_id, marked_replies());
 
     let prompt = render_prompt(
         &prompts.bootstrap,
@@ -402,6 +436,48 @@ mod tests {
         );
         assert!(channel_turn_policy("channel-1").contains("xmatrix send channel-1"));
         assert!(channel_turn_policy("channel-1").len() < 400);
+    }
+
+    #[test]
+    fn the_reply_marker_is_taught_only_to_a_run_whose_runtime_sends_marked_replies() {
+        let _lock = LAUNCH_ENV.lock().unwrap();
+        let env = LaunchEnv::clean();
+        let prompts = BootstrapPrompts::default();
+        // What an older CLI release or a backend that reads no text is given.
+        let plain = channel_contract(&prompts, "channel-1", false);
+        assert!(!plain.contains('⟦') && !channel_turn(&prompts, "channel-1", false).contains('⟦'));
+
+        let taught = channel_contract(&prompts, "channel-1", true);
+        let marker = taught
+            .strip_prefix(plain.trim_end())
+            .expect("the contract, then the marker");
+        assert!(marker.starts_with("\n- Reply marker: text you write between ⟦say⟧ and ⟦/say⟧"));
+        for kept in [
+            "instead of `xmatrix send channel-1`",
+            "⟦say reply:<messageId>⟧",
+            "⟦say final⟧",
+            "attachments",
+            "`--launch`",
+            "skip context-only messages and others' progress",
+        ] {
+            assert!(marker.contains(kept), "{kept}");
+        }
+        let reminder = channel_turn(&prompts, "channel-1", true);
+        assert!(reminder.contains("xmatrix send channel-1") && reminder.contains("⟦say final⟧"));
+        assert!(reminder.len() < 600);
+
+        // The Hub can reword it for the Runs that are taught it.
+        let mut templates = BootstrapPrompts::default();
+        templates
+            .texts
+            .insert("reply-marker".into(), "- Hub marker {channel_id}".into());
+        env.set(
+            crate::bootstrap_prompts::ENV,
+            &serde_json::to_string(&templates).unwrap(),
+        );
+        assert!(
+            channel_contract(&templates, "channel-1", true).ends_with("\n- Hub marker channel-1")
+        );
     }
 
     #[test]

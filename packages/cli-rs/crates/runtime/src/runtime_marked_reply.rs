@@ -1,0 +1,237 @@
+//! Sends the replies an Agent marks in its text (`⟦say⟧ … ⟦/say⟧`) as
+//! Channel messages, once each closes, watched or not.
+//!
+//! The message is the one `xmatrix send` would send from inside the Run
+//! (`xmatrix_cli_channel::send_marked_reply`), without ever asking to start
+//! anyone. Replies go one at a time, in the order they closed, and a turn's
+//! end waits for them ([`settle`]), as it would for a send the Agent ran.
+//! What did not go through is never dropped silently: watchers are told the
+//! reply was given up, and the Agent hears why as its conversation's next
+//! turn, the way it hears what did not reach a page.
+
+use std::sync::{Arc, LazyLock, Mutex};
+use std::time::Duration;
+
+use tokio::sync::{mpsc, oneshot};
+use xmatrix_cli_channel::{MarkedReply, ReplyAuthor, send_marked_reply};
+use xmatrix_cli_core::agent_instance_connection::AgentInstanceConnectionClient;
+use xmatrix_cli_core::page_co_write::{PageWritePart, page_write_parts};
+use xmatrix_cli_core::protocol::SerializedAgent;
+
+use crate::runtime_live_output::{ClosedReply, ReplyEnd};
+use crate::runtime_page_stream_write::{locked, tell};
+
+/// Longer than a send waits for the Run's first presentation and its append.
+const SETTLE_WITHIN: Duration = Duration::from_secs(45);
+
+struct Outgoing {
+    relay: Arc<AgentInstanceConnectionClient>,
+    agent: SerializedAgent,
+    channel_id: String,
+    reply: ClosedReply,
+    /// The execution the reply ends, as it stood when the reply closed.
+    final_for: Option<String>,
+}
+
+enum Job {
+    Send(Box<Outgoing>),
+    /// Answered once every reply queued before it was sent or refused.
+    Settled(oneshot::Sender<()>),
+}
+
+static QUEUE: LazyLock<Mutex<Option<mpsc::UnboundedSender<Job>>>> = LazyLock::new(Default::default);
+/// The Channel whose turn is running, and the execution a final reply in it
+/// ends: what the turn's prompt names as its execution reference.
+static FINAL_REFERENCE: LazyLock<Mutex<Option<(String, String)>>> = LazyLock::new(Default::default);
+
+/// The Run's execution changed. `reference`: the Channel it answers, and its id.
+pub(crate) fn set_final_reference(reference: Option<(String, String)>) {
+    *locked(&FINAL_REFERENCE) = reference;
+}
+
+fn final_reference(channel_id: &str) -> Option<String> {
+    locked(&FINAL_REFERENCE)
+        .as_ref()
+        .filter(|(channel, _)| channel == channel_id)
+        .map(|(_, execution)| execution.clone())
+}
+
+fn enqueue(job: Job) {
+    let mut queue = locked(&QUEUE);
+    let job = match queue.as_ref() {
+        Some(jobs) => match jobs.send(job) {
+            Ok(()) => return,
+            // The task that took the jobs is gone with its runtime.
+            Err(unsent) => unsent.0,
+        },
+        None => job,
+    };
+    let (jobs, mut waiting) = mpsc::unbounded_channel();
+    let _ = jobs.send(job);
+    *queue = Some(jobs);
+    tokio::spawn(async move {
+        while let Some(job) = waiting.recv().await {
+            match job {
+                Job::Send(send) => deliver(*send).await,
+                Job::Settled(done) => {
+                    let _ = done.send(());
+                }
+            }
+        }
+    });
+}
+
+/// Marked replies in `channel_id` stopped being written. `tell_unclosed`:
+/// whether the Agent hears of one its turn left open.
+pub(crate) fn ended(
+    relay: &Arc<AgentInstanceConnectionClient>,
+    agent: &SerializedAgent,
+    channel_id: &str,
+    ends: Vec<ReplyEnd>,
+    tell_unclosed: bool,
+) {
+    for end in ends {
+        match end {
+            ReplyEnd::Closed(reply) => {
+                // A final reply ends the execution the turn's prompt named.
+                // A turn that was given none has nothing to end: its reply
+                // is sent as an ordinary one.
+                let final_for = reply
+                    .final_reply
+                    .then(|| final_reference(channel_id))
+                    .flatten();
+                enqueue(Job::Send(Box::new(Outgoing {
+                    relay: relay.clone(),
+                    agent: agent.clone(),
+                    channel_id: channel_id.to_string(),
+                    reply,
+                    final_for,
+                })));
+            }
+            ReplyEnd::Empty => notify(
+                relay,
+                channel_id,
+                "[Reply] Your ⟦say⟧ block was empty, so nothing was sent.".into(),
+            ),
+            ReplyEnd::Unclosed if tell_unclosed => notify(
+                relay,
+                channel_id,
+                "[Reply] Your turn ended inside a ⟦say⟧ block that was never closed with ⟦/say⟧, so that reply was not sent. Write it again and close it.".into(),
+            ),
+            ReplyEnd::Unclosed => {}
+        }
+    }
+}
+
+/// Wait until the replies marked so far were sent or refused, so that what
+/// follows a turn's end finds them in the Channel. Bounded: a send that
+/// hangs does not hold the Run.
+pub(crate) async fn settle() {
+    if locked(&QUEUE).as_ref().is_none_or(|jobs| jobs.is_closed()) {
+        return;
+    }
+    let (done, settled) = oneshot::channel();
+    enqueue(Job::Settled(done));
+    let _ = tokio::time::timeout(SETTLE_WITHIN, settled).await;
+}
+
+fn notify(relay: &AgentInstanceConnectionClient, channel_id: &str, prompt: String) {
+    tell(&relay.local_event_sender(), channel_id, prompt);
+}
+
+async fn deliver(send: Outgoing) {
+    let Outgoing {
+        relay,
+        agent,
+        channel_id,
+        reply,
+        final_for,
+    } = send;
+    let sent = match relay.hub_http_credential() {
+        Some((hub_url, token)) => {
+            send_marked_reply(
+                &hub_url,
+                &token,
+                &channel_id,
+                ReplyAuthor {
+                    agent_name: &agent.name,
+                    agent_id: &agent.id,
+                    instance_id: agent.instance_id.as_deref(),
+                },
+                MarkedReply {
+                    message_id: &reply.reply.message_id,
+                    body: &message_body(&reply.body),
+                    reply_to: reply.reply.reply_to.as_deref(),
+                    final_for: final_for.as_deref(),
+                },
+            )
+            .await
+        }
+        None => Err("this Run's credential is unavailable".into()),
+    };
+    match sent {
+        Ok(None) => {}
+        Ok(Some(notice)) => notify(&relay, &channel_id, format!("[Reply] {notice}")),
+        Err(reason) => {
+            crate::runtime_live_output::reply_abandoned(&relay, &channel_id, &reply.reply);
+            notify(
+                &relay,
+                &channel_id,
+                refusal_prompt(&reply.reply.message_id, &reason),
+            );
+        }
+    }
+}
+
+fn refusal_prompt(message_id: &str, reason: &str) -> String {
+    format!(
+        "[Reply] Your ⟦say⟧ reply (message {message_id}) did not go through: {reason}. It is not shown as sent. If it still applies, reply again, or send it with `xmatrix send`."
+    )
+}
+
+/// The reply as the message says it. What it wrote into a page went there as
+/// it was written (`runtime_page_stream_write`), so the message notes where
+/// instead of repeating the words, as a sent message does.
+fn message_body(reply: &str) -> String {
+    page_write_parts(reply)
+        .into_iter()
+        .map(|part| match part {
+            PageWritePart::Text(text) => text,
+            PageWritePart::Write { page, .. } => format!("(written into page:{page})"),
+        })
+        .collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_reply_notes_what_it_wrote_into_a_page_instead_of_repeating_it() {
+        let page = "3f2a9c1e-5b7d-4e8f-9a0b-1c2d3e4f5a6b";
+        assert_eq!(
+            message_body(&format!(
+                "Added the risks. ⟦write page:{page}⟧⟦after \"## Risks\"⟧\n- one vendor⟦/write⟧ Done."
+            )),
+            format!("Added the risks. (written into page:{page}) Done.")
+        );
+        assert_eq!(
+            message_body("plain ⟦after \"x\"⟧ text"),
+            "plain ⟦after \"x\"⟧ text"
+        );
+    }
+
+    #[tokio::test]
+    async fn a_turn_end_waits_for_replies_queued_before_it_and_not_forever() {
+        // Nothing was ever queued: there is nothing to wait for.
+        tokio::time::timeout(Duration::from_secs(1), settle())
+            .await
+            .expect("settles at once");
+        let (done, first) = oneshot::channel();
+        enqueue(Job::Settled(done));
+        first.await.expect("the queue answers in order");
+        tokio::time::timeout(Duration::from_secs(5), settle())
+            .await
+            .expect("settles once the queue is through");
+    }
+}

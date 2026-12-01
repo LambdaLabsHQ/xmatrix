@@ -43,6 +43,8 @@ import { createHumanSocketOpener, isSharedHumanSocketEnabled } from "@/lib/conne
 import { ReconnectingSocket } from "@/lib/connectivity/reconnecting-socket";
 import type { HumanSocketTransport } from "@/lib/connectivity/human-socket-transport";
 import { decodeChannelFrame } from "./channel-frame-codec";
+import { HUMAN_CLIENT_INSTANCE_LIVE } from "@xmatrix/protocol/connections/human";
+import type { ChannelLive } from "./channel-live";
 
 /* How long a report of an Instance its Channel does not hold yet waits for
    the Channel the Hub sends right behind it before the Channel is read again. */
@@ -56,6 +58,7 @@ export interface HumanRelayContext {
   applyChannelHistory: (channelId: string, messages: ChannelMessage[], nextHasOlderMessages: boolean) => void;
   broadcastOutgoingRemove: (channelId: string, clientMessageId: string) => void;
   cancelAgentTraceHistoryBootstrap: () => void;
+  channelLive: ChannelLive;
   channelReadStateUserIdRef: React.RefObject<string | null>;
   channelsRef: React.RefObject<LiveChannel[]>;
   clearChannelHistory: (channelId?: string | undefined) => void;
@@ -124,7 +127,7 @@ export function startHumanRelay(ctx: HumanRelayContext): (() => void) | undefine
   const {
     productTailCacheGapRef, productTailCacheHydratedStampsRef,
     agentTraceTargetRef, applyChannelHistory, broadcastOutgoingRemove, cancelAgentTraceHistoryBootstrap,
-    channelReadStateUserIdRef, channelsRef, clearChannelHistory, composerDraftAtom, desktopBridgeRef, eventsRef,
+    channelLive, channelReadStateUserIdRef, channelsRef, clearChannelHistory, composerDraftAtom, desktopBridgeRef, eventsRef,
     forgetDeletedChannel, hasToken, historyBook, historyChannelIdRef, humanConnectionRef, humanHistoryFallback,
     invalidateAgentTraceChannels, lastHumanFocusRequestRef, lastHumanHistoryResponseRef, markNativeMessageNotified,
     mergeAndRememberChannelHistory, nativeNotifiedMessageIdsRef, observeChannelReadSequence,
@@ -377,6 +380,7 @@ export function startHumanRelay(ctx: HumanRelayContext): (() => void) | undefine
             selectedChannelIdRef,
             historyChannelIdRef,
             lastHumanFocusRequestRef,
+            channelLive,
           });
           announceCatalogChange({ kind: "reconnect" });
           break;
@@ -698,6 +702,8 @@ export function startHumanRelay(ctx: HumanRelayContext): (() => void) | undefine
             }
           }
           const merged = mergeAndRememberChannelHistory(entry.channelId, [entry], undefined, false);
+          // A reply drawn while it was written is this message from now on.
+          channelLive.store.committed(entry.messageId);
           if (message.notification?.attention) {
             viewerReadsOf(userId).answered(entry.channelId);
             setChannels((current) => updateChannelReadState(current, entry.channelId, {
@@ -817,6 +823,7 @@ export function startHumanRelay(ctx: HumanRelayContext): (() => void) | undefine
           // digest, and a Channel snapshot may speak for its Agents alone.
           device: { ...browserDevicePresence(desktopBridgeRef.current),
             capabilities: [HUMAN_CLIENT_INSTANCE_RECORDS, HUMAN_CLIENT_PRESENCE_DIGEST, HUMAN_CLIENT_PRESENCE_COVERAGE,
+              HUMAN_CLIENT_INSTANCE_LIVE,
               // Only the extension's side panel reads pages for the person's Agents (`xmatrix browse`).
               ...(isExtensionCompanion() ? [HUMAN_CLIENT_BROWSER_READ] : [])] },
         }));
@@ -831,6 +838,12 @@ export function startHumanRelay(ctx: HumanRelayContext): (() => void) | undefine
               ? (decoded as { type?: unknown }).type : undefined;
             if ((claimedType === "space_channel_catalog_changed" && !catalogChanged) ||
                 (claimedType === "workspace_resource_changed" && !workspaceChanged)) continue;
+            // What an Instance is writing changes no stored state and comes many times a second: it goes
+            // straight to its own store, which checks it, and never flushes the batch of reports below.
+            if (claimedType === "instance_live") {
+              channelLive.store.receive(decoded);
+              continue;
+            }
             relayFrames.push(decodeChannelFrame(workspaceChanged ?? catalogChanged ?? decoded as HumanServerMessage));
           } catch (error) {
             repairPresenceConflict(error);
@@ -842,6 +855,7 @@ export function startHumanRelay(ctx: HumanRelayContext): (() => void) | undefine
         relayFrames.flush();
       },
       onDown: () => {
+        channelLive.socketDown();
         relaySocketRef.current = null;
         relayPushConnectedRef.current = false;
         setHumanPushConnected(false);
@@ -867,6 +881,7 @@ export function startHumanRelay(ctx: HumanRelayContext): (() => void) | undefine
       connection.stop();
       if (humanConnectionRef.current === connection) humanConnectionRef.current = null;
       relayFrames.dispose();
+      channelLive.socketDown();
       relayPushConnectedRef.current = false;
       tailContiguity.drop();
       setHumanPushConnected(false);
