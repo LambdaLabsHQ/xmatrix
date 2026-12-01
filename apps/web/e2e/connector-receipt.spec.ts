@@ -12,15 +12,17 @@ const receipt = (sequence: number, line: string) => ({
   metadata: { xmatrixProvenance: "system_fact" },
 });
 
+const TESTER = { identityId: "user:e2e-user", kind: "user", label: "E2E Tester", name: "E2E Tester", userId: "e2e-user", email: "e2e@xmatrix.test" };
+
 // A connector's answer reads as a tool call's result: what ran and how it ended, then what it returned.
+// These answer a command that is not loaded, so each keeps a row of its own.
 test("a connector receipt is drawn as its action, outcome and result", async ({ page }) => {
-  await openGeneralChannelWithHistory(page, { ...E2E_CHANNEL, messageCount: 4, lastMessageSequence: 4,
+  await openGeneralChannelWithHistory(page, { ...E2E_CHANNEL, messageCount: 3, lastMessageSequence: 4,
     historyHeadSequence: 4, updatedAt: E2E_NOW }, [
-    { messageId: "command", channelId: E2E_CHANNEL.id, sequence: 1, body: COMMAND, sentAt: E2E_NOW,
-      from: { identityId: "user:e2e-user", kind: "user", label: "E2E Tester", name: "E2E Tester", userId: "e2e-user", email: "e2e@xmatrix.test" } },
-    receipt(2, "Google Search Console inspect_url: completed; Result: [hidden — private call]."),
-    receipt(3, "Google Search Console inspect_url: completed; https://example.com/pricing is **indexed**; last crawled 2026-10-25."),
-    receipt(4, "Google Search Console query: failed; Search Console refused the request (403)."),
+    { ...receipt(2, "Google Search Console inspect_url: completed; Result: [hidden — private call]."), replyToMessageId: "earlier" },
+    { ...receipt(3, "Google Search Console inspect_url: completed; https://example.com/pricing is **indexed**; last crawled 2026-10-25."),
+      replyToMessageId: "earlier" },
+    { ...receipt(4, "Google Search Console query: failed; Search Console refused the request (403)."), replyToMessageId: "earlier" },
   ]);
   const cards = page.getByTestId("connector-receipt");
   await expect(cards).toHaveCount(3, { timeout: 20_000 });
@@ -36,6 +38,26 @@ test("a connector receipt is drawn as its action, outcome and result", async ({ 
   await expect(page.locator('[id="message:receipt-2"]')).not.toContainText("system fact");
   await expect(page.getByText("Google Search Console: Query search performance · Failed")).toBeVisible();
   await page.screenshot({ path: test.info().outputPath("connector-receipts.png") });
+});
+
+// A receipt for a loaded command is drawn on that command, as an `@` Agent's invocation is: its outcome
+// inside the command's highlight, a preview after it, and the whole receipt on hover.
+test("a connector result is drawn on the command it answers", async ({ page }) => {
+  await openGeneralChannelWithHistory(page, { ...E2E_CHANNEL, messageCount: 2, lastMessageSequence: 2,
+    historyHeadSequence: 2, updatedAt: E2E_NOW }, [
+    { messageId: "command", channelId: E2E_CHANNEL.id, sequence: 1, body: COMMAND, sentAt: E2E_NOW, from: TESTER },
+    receipt(2, "Google Search Console inspect_url: completed; https://example.com/pricing is **indexed**\nlast crawled 2026-10-25."),
+  ]);
+  const chip = page.locator(".app-mention-invocation").filter({ hasText: "inspect_url" });
+  await expect(chip).toContainText("Done", { timeout: 20_000 });
+  const preview = page.getByRole("button", { name: /^Result: https:\/\/example\.com\/pricing is indexed/u });
+  await expect(preview).toContainText("last crawled 2026-10-25");
+  await expect(page.getByTestId("connector-receipt")).toHaveCount(0);
+  await preview.hover();
+  const card = page.getByTestId("connector-receipt");
+  await expect(card).toBeVisible();
+  await expect(card.locator("strong")).toHaveText("indexed");
+  await page.screenshot({ path: test.info().outputPath("connector-result-on-command.png") });
 });
 
 // A long result folds like a long message: its text fades out above "Show more" instead of running under it.
