@@ -288,6 +288,9 @@ export const LIVE_OUTPUT_APPEND_MAX_CHARS = 4_000;
 /** A tool detail carries at most this many sanitized single-line characters. */
 export const LIVE_OUTPUT_TOOL_DETAIL_MAX_CHARS = 160;
 
+/** A tool file diff carries at most this many sanitized characters. */
+export const LIVE_OUTPUT_TOOL_DIFF_MAX_CHARS = 4_000;
+
 /**
  * What one Instance is writing now, as it writes it. Never stored, never a
  * Channel message and never a trace: it reaches only the people the Hub
@@ -306,6 +309,8 @@ export interface LiveOutputFrame {
   toolName?: string;
   /** With `tool`: sanitized short target (file path, command summary, search query), at most `LIVE_OUTPUT_TOOL_DETAIL_MAX_CHARS` chars. Never raw tool output or secrets. */
   toolDetail?: string;
+  /** With `tool`: sanitized unified diff for a file modification, at most `LIVE_OUTPUT_TOOL_DIFF_MAX_CHARS` chars. Never raw secrets. */
+  toolDiff?: string;
   /** Pre-allocated message id for the current work span; committed as a `work` activity entry under this id when the span finishes. */
   workMessageId?: string;
   /**

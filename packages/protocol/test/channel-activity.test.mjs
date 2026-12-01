@@ -8,6 +8,8 @@ import {
   isWorkActivity,
   normalizeChannelActivity,
   WORK_ACTIVITY_MAX_STEPS,
+  WORK_ACTIVITY_MAX_TOTAL_DIFF_CHARS,
+  WORK_STEP_DIFF_MAX_CHARS,
 } from "../dist/channel-activity.js";
 
 const plan = {
@@ -89,6 +91,20 @@ test("a work activity report validates timestamps and bounded single-line steps"
   });
   assert.equal(channelActivityLine(single), "Worked for 2m 5s · 1 action");
 
+  const withDiff = normalizeChannelActivity({
+    kind: "work",
+    startedAt: "2026-12-01T18:00:00Z",
+    endedAt: "2026-12-01T18:00:12Z",
+    steps: [
+      { tool: "Edit", detail: "apps/web/src/a.tsx", diff: "@@ -1 +1 @@\n-old\n+\tnew", at: "2026-12-01T18:00:03Z" },
+      { tool: "Edit", detail: "apps/web/src/a.tsx", diff: "-x\n+y", at: "2026-12-01T18:00:06Z" },
+      { tool: "Write", detail: "apps/web/src/b.tsx", diff: "+hello", at: "2026-12-01T18:00:09Z" },
+    ],
+  });
+  assert.equal(channelActivityLine(withDiff), "Worked for 12s · 3 actions · 2 files");
+  assert.equal(withDiff.steps[0].diff, "@@ -1 +1 @@\n-old\n+\tnew");
+
+  const overBudgetCount = Math.floor(WORK_ACTIVITY_MAX_TOTAL_DIFF_CHARS / WORK_STEP_DIFF_MAX_CHARS) + 1;
   assertRefused([
     { kind: "work", startedAt: "2026-12-01T18:00:38Z", endedAt: "2026-12-01T18:00:00Z", steps: [] },
     { kind: "work", startedAt: "not-a-time", endedAt: "2026-12-01T18:00:00Z", steps: [] },
@@ -97,6 +113,16 @@ test("a work activity report validates timestamps and bounded single-line steps"
       steps: [{ tool: "Read", detail: "line1\nline2", at: "2026-12-01T18:00:00Z" }] },
     { kind: "work", startedAt: "2026-12-01T18:00:00Z", endedAt: "2026-12-01T18:00:01Z",
       steps: [{ tool: "Read", detail: "x".repeat(161), at: "2026-12-01T18:00:00Z" }] },
+    { kind: "work", startedAt: "2026-12-01T18:00:00Z", endedAt: "2026-12-01T18:00:01Z",
+      steps: [{ tool: "Edit", detail: "a.ts", diff: "   \n\t ", at: "2026-12-01T18:00:00Z" }] },
+    { kind: "work", startedAt: "2026-12-01T18:00:00Z", endedAt: "2026-12-01T18:00:01Z",
+      steps: [{ tool: "Edit", detail: "a.ts", diff: "+a\r\n+b", at: "2026-12-01T18:00:00Z" }] },
+    { kind: "work", startedAt: "2026-12-01T18:00:00Z", endedAt: "2026-12-01T18:00:01Z",
+      steps: [{ tool: "Edit", detail: "a.ts", diff: "+".repeat(WORK_STEP_DIFF_MAX_CHARS + 1), at: "2026-12-01T18:00:00Z" }] },
+    { kind: "work", startedAt: "2026-12-01T18:00:00Z", endedAt: "2026-12-01T18:00:01Z",
+      steps: Array.from({ length: overBudgetCount }, () => ({
+        tool: "Edit", detail: "a.ts", diff: "+".repeat(WORK_STEP_DIFF_MAX_CHARS), at: "2026-12-01T18:00:00Z",
+      })) },
     { kind: "work", startedAt: "2026-12-01T18:00:00Z", endedAt: "2026-12-01T18:00:01Z",
       steps: Array.from({ length: WORK_ACTIVITY_MAX_STEPS + 1 }, () => ({ tool: "Read", at: "2026-12-01T18:00:00Z" })) },
   ]);

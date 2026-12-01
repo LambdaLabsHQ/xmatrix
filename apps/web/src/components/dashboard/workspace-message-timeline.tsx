@@ -1772,7 +1772,7 @@ const MessageRow = memo(function MessageRow({
         "[@media(hover:hover)]:hover:bg-foreground/[0.035]",
         actionsOpen && "bg-muted",
       )}>
-      {!recalled && !isOutboundPending && !editing && (
+      {!recalled && !isOutboundPending && !editing && !liveWork && (
         <MessageHoverToolbar copied={copied} onCopy={() => void copyMessage()} onReply={() => onReply(message)}
           onReact={(emoji) => onReact(message, emoji)} onEdit={canEditMessage ? requestEdit : undefined}
           onRecall={canEditMessage ? requestRecall : undefined} compactLayout={compactLayout || foldsDiscussionHead} />

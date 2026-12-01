@@ -94,11 +94,16 @@ export function isReservedAnnotationNamespace(namespace: string): boolean {
 export const WORK_ACTIVITY_MAX_STEPS = 50;
 const WORK_STEP_TOOL_MAX_CHARS = 80;
 const WORK_STEP_DETAIL_MAX_CHARS = 160;
+/** Maximum sanitized diff characters stored on one committed work step. */
+export const WORK_STEP_DIFF_MAX_CHARS = 4_000;
+/** Maximum total sanitized diff characters across all steps in one committed work entry. */
+export const WORK_ACTIVITY_MAX_TOTAL_DIFF_CHARS = 24_000;
 
 /** One sanitized tool step recorded in a committed work activity entry. */
 export interface WorkActivityStep {
   tool: string;
   detail?: string;
+  diff?: string;
   at: string;
 }
 
@@ -127,6 +132,9 @@ const PULL_REQUEST_URL =
   /^https:\/\/github\.com\/([A-Za-z0-9](?:[A-Za-z0-9-]{0,38}))\/([A-Za-z0-9._-]{1,100})\/pull\/([1-9][0-9]{0,8})$/u;
 // Disallows ASCII/Unicode control characters in single-line activity fields.
 const CONTROL_CHAR = /\p{Cc}/u;
+// Allows LF (\n) and TAB (\t) inside multi-line diffs while refusing CR, NUL and other controls.
+// eslint-disable-next-line no-control-regex -- explicitly guards against disallowed control chars in wire diffs.
+const DISALLOWED_DIFF_CONTROL_CHAR = /[\u0000-\u0008\u000B-\u001F\u007F-\u009F]/u;
 
 export class ChannelActivityInvalid extends Error {
   constructor(readonly reason: string) {
@@ -152,17 +160,38 @@ function singleLineText(value: unknown, maxChars: number, reason: string): strin
   return value;
 }
 
+/** Whether `value` is a non-empty bounded multi-line diff without disallowed control characters. */
+export function isBoundedMultiLineDiff(value: unknown, maxChars: number): value is string {
+  return typeof value === "string" && value.trim().length > 0 &&
+    [...value].length <= maxChars && !DISALLOWED_DIFF_CONTROL_CHAR.test(value);
+}
+
+function multiLineDiffText(value: unknown, maxChars: number, reason: string): string {
+  if (!isBoundedMultiLineDiff(value, maxChars)) {
+    throw new ChannelActivityInvalid(reason);
+  }
+  return value;
+}
+
 function workStep(value: unknown): WorkActivityStep {
   const step = record(value, "work_step");
-  onlyKeys(step, ["tool", "detail", "at"], "work_step_fields");
+  onlyKeys(step, ["tool", "detail", "diff", "at"], "work_step_fields");
   const tool = singleLineText(step.tool, WORK_STEP_TOOL_MAX_CHARS, "work_step_tool");
   const detail = step.detail === undefined
     ? undefined
     : singleLineText(step.detail, WORK_STEP_DETAIL_MAX_CHARS, "work_step_detail");
+  const diff = step.diff === undefined
+    ? undefined
+    : multiLineDiffText(step.diff, WORK_STEP_DIFF_MAX_CHARS, "work_step_diff");
   if (rfc3339TimestampEpochNanoseconds(step.at) === undefined) {
     throw new ChannelActivityInvalid("work_step_at");
   }
-  return { tool, ...(detail !== undefined ? { detail } : {}), at: step.at as string };
+  return {
+    tool,
+    ...(detail !== undefined ? { detail } : {}),
+    ...(diff !== undefined ? { diff } : {}),
+    at: step.at as string,
+  };
 }
 
 /**
@@ -196,6 +225,15 @@ export function normalizeChannelActivity(value: unknown): ChannelActivity {
       throw new ChannelActivityInvalid("work_steps");
     }
     const steps = input.steps.map(workStep);
+    let totalDiffChars = 0;
+    for (const step of steps) {
+      if (step.diff !== undefined) {
+        totalDiffChars += [...step.diff].length;
+        if (totalDiffChars > WORK_ACTIVITY_MAX_TOTAL_DIFF_CHARS) {
+          throw new ChannelActivityInvalid("work_diff_budget");
+        }
+      }
+    }
     return { kind: "work", startedAt: input.startedAt as string, endedAt: input.endedAt as string, steps };
   }
   throw new ChannelActivityInvalid("kind");
@@ -212,6 +250,17 @@ function formatWorkDuration(startedAt: string, endedAt: string): string {
   return seconds === 0 ? `${minutes}m` : `${minutes}m ${seconds}s`;
 }
 
+function workModifiedFileCount(steps: readonly WorkActivityStep[]): number {
+  const paths = new Set<string>();
+  let unnamed = 0;
+  for (const step of steps) {
+    if (!step.diff) continue;
+    if (step.detail) paths.add(step.detail);
+    else unnamed += 1;
+  }
+  return paths.size + unnamed;
+}
+
 /**
  * The plain-text line stored as the entry's body, for clients that do not
  * render activity. It never carries an address: an activity entry must not
@@ -224,7 +273,9 @@ export function channelActivityLine(activity: ChannelActivity): string {
         const duration = formatWorkDuration(activity.startedAt, activity.endedAt);
         const count = activity.steps.length;
         if (count === 0) return `Worked for ${duration}`;
-        return `Worked for ${duration} · ${count} ${count === 1 ? "action" : "actions"}`;
+        const files = workModifiedFileCount(activity.steps);
+        const filePart = files > 0 ? ` · ${files} ${files === 1 ? "file" : "files"}` : "";
+        return `Worked for ${duration} · ${count} ${count === 1 ? "action" : "actions"}${filePart}`;
       })();
   return line.replace(/[@＠]/gu, "");
 }

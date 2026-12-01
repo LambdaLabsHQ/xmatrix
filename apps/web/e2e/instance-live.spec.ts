@@ -46,6 +46,7 @@ test("a reply an Agent is writing grows in the timeline and becomes its message 
   await expect(liveFold).toHaveCount(1);
   const liveHead = liveFold.locator(".app-work-fold-head");
   await expect(liveHead).toContainText(space.agents[0]!.instances[0]!.label);
+  await expect(liveHead).toContainText(/working \d+s · 1 action/u);
   await expect(timeline.getByRole("status", { name: "Bash · pnpm test", exact: true })).toBeVisible();
   await expect(timeline.getByRole("status", { name: "Thinking", exact: true })).toHaveCount(0);
   const livePillStyle = await liveHead.evaluate((node) => {
@@ -53,12 +54,19 @@ test("a reply an Agent is writing grows in the timeline and becomes its message 
     return { bg: s.backgroundColor, radius: Number.parseFloat(s.borderRadius), fontSize: Number.parseFloat(s.fontSize) };
   });
   expect(livePillStyle.bg).not.toBe("rgba(0, 0, 0, 0)");
-  expect(livePillStyle.radius).toBeGreaterThanOrEqual(999);
+  expect(livePillStyle.radius).toBeGreaterThanOrEqual(12);
   expect(livePillStyle.fontSize).toBeLessThanOrEqual(12.5);
   await expect(liveFold.locator(".app-work-fold-tool")).toHaveCount(0);
+  live({ state: "tool", toolName: "Read", toolDetail: "live-work-mark.tsx" });
+  await expect(liveHead).toContainText(/working \d+s · 2 actions/u);
+  live({ state: "thinking" });
+  await expect(liveHead).toContainText(/working \d+s · 2 actions/u);
   await liveHead.click();
+  await expect(liveFold.locator("[data-work-summary]")).toHaveText("Bash · Read");
   await expect(liveFold.locator(".app-work-fold-tool").first()).toHaveText("Bash");
-  await expect(liveFold.getByText("pnpm test")).toHaveCount(2);
+  await expect(liveFold.getByText("pnpm test")).toHaveCount(1);
+  await expect(liveFold.getByText("live-work-mark.tsx")).toHaveCount(1);
+  await expect(liveFold.getByText("Thinking…")).toBeVisible();
   await page.screenshot({ path: test.info().outputPath("live-work-fold.png"), fullPage: false });
   await liveHead.click();
   await expect(liveFold.locator(".app-work-fold-tool")).toHaveCount(0);

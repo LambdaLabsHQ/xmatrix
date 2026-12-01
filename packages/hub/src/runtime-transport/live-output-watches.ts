@@ -1,8 +1,9 @@
-import { isPlainRecord } from "@xmatrix/protocol";
+import { isBoundedMultiLineDiff, isPlainRecord } from "@xmatrix/protocol";
 import {
   LIVE_OUTPUT_APPEND_MAX_CHARS,
   LIVE_OUTPUT_STATES,
   LIVE_OUTPUT_TOOL_DETAIL_MAX_CHARS,
+  LIVE_OUTPUT_TOOL_DIFF_MAX_CHARS,
   type LiveOutputFrame,
 } from "@xmatrix/protocol/connections/agent-instance";
 import { CHANNEL_LIVE_WATCH_MS, type HumanInstanceLiveMessage } from "@xmatrix/protocol/connections/human";
@@ -172,8 +173,8 @@ export function parseLiveOutputFrame(value: unknown): LiveOutputFrame | undefine
   if (!isPlainRecord(value)) return undefined;
   const { channelId, seq, segmentId, state } = value;
   // A runtime may write an absent field as null.
-  const [append, toolName, toolDetail, workMessageId, replyMessageId, replyToMessageId, replyAbandoned] = [
-    value.append, value.toolName, value.toolDetail, value.workMessageId,
+  const [append, toolName, toolDetail, toolDiff, workMessageId, replyMessageId, replyToMessageId, replyAbandoned] = [
+    value.append, value.toolName, value.toolDetail, value.toolDiff, value.workMessageId,
     value.replyMessageId, value.replyToMessageId, value.replyAbandoned,
   ].map((field) => field ?? undefined);
   if (!boundedText(channelId, CHANNEL_ID_MAX_CHARS) || !boundedText(segmentId, ID_MAX_CHARS) ||
@@ -182,6 +183,7 @@ export function parseLiveOutputFrame(value: unknown): LiveOutputFrame | undefine
       !(append === undefined || (typeof append === "string" && append.length <= LIVE_OUTPUT_APPEND_MAX_CHARS)) ||
       ![toolName, workMessageId, replyMessageId, replyToMessageId].every((text) => text === undefined || boundedText(text, ID_MAX_CHARS)) ||
       !(toolDetail === undefined || (state === "tool" && boundedSingleLine(toolDetail, LIVE_OUTPUT_TOOL_DETAIL_MAX_CHARS))) ||
+      !(toolDiff === undefined || (state === "tool" && isBoundedMultiLineDiff(toolDiff, LIVE_OUTPUT_TOOL_DIFF_MAX_CHARS))) ||
       !(replyAbandoned === undefined || typeof replyAbandoned === "boolean")) return undefined;
   return {
     channelId: channelId as string,
@@ -191,6 +193,7 @@ export function parseLiveOutputFrame(value: unknown): LiveOutputFrame | undefine
     ...(append ? { append: append as string } : {}),
     ...(toolName !== undefined ? { toolName: toolName as string } : {}),
     ...(toolDetail !== undefined ? { toolDetail: toolDetail as string } : {}),
+    ...(toolDiff !== undefined ? { toolDiff: toolDiff as string } : {}),
     ...(workMessageId !== undefined ? { workMessageId: workMessageId as string } : {}),
     ...(replyMessageId !== undefined ? { replyMessageId: replyMessageId as string } : {}),
     ...(replyToMessageId !== undefined ? { replyToMessageId: replyToMessageId as string } : {}),
