@@ -44,7 +44,8 @@ test("the package is an extension Chrome loads, with the app built into it", asy
   const scripts = shipped.filter((file) => /^app\/[^/]+\.js$/u.test(file)).map((file) => fs.readFileSync(path.join(out, file), "utf8"));
   assert.ok(scripts.some((script) => script.includes("9.8.7-beta.1")));
   assert.ok(shipped.includes("app/human-socket.worker.js"));
-  assert.ok(built.app.routes > 100, "the Web's proxy routes answer in the page");
+  assert.ok(built.app.routes >= 1, "the Web's proxy routes answer in the page");
+  assert.ok(scripts.some((script) => script.includes("xmatrix/[...path]")), "the catch-all Hub proxy route is bundled");
   // The styles name fonts and the wood by the Web's public paths, which the package carries at its root.
   const styles = fs.readFileSync(path.join(out, "app/app.css"), "utf8");
   for (const [, file] of styles.matchAll(/url\(["']?\/([^"')]+)["']?\)/gu)) assert.ok(shipped.includes(file), `the styles load /${file}`);
