@@ -94,5 +94,9 @@ export function createChannelLiveWatch(options: ChannelLiveWatchOptions = {}) {
       if (joined && watching && wanted()) ask();
       else settle();
     },
+    /** Re-asks now when a watch is standing (e.g. a Space catalog change cleared Hub-side watches). */
+    rewatch(): void {
+      if (watching && wanted()) ask();
+    },
   };
 }
