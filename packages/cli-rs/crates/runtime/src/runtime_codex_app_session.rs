@@ -683,6 +683,12 @@ impl AgentRuntimeStateTracker {
     fn persist(&self) {
         // A reply the Agent marks as final ends the execution its prompt named.
         runtime_marked_reply::set_final_reference(self.final_reference());
+        if let Ok(inner) = self.inner.lock() {
+            crate::runtime_live_output::set_trigger_message(
+                inner.active_channel_id.as_deref(),
+                inner.active_message_id.as_deref(),
+            );
+        }
         if let Some(path) = &self.marker_path {
             // Keep state ordering through the write: an older captured snapshot
             // must not overwrite a newer turn while callbacks run concurrently.

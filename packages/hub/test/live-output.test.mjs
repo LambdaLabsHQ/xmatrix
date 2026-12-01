@@ -23,6 +23,7 @@ import { recordingRuntimeNamespace } from "./support/runtime-namespace.mjs";
 
 const LIVE = "live_output_v1";
 const SHOWS_LIVE = "instance_live_v1";
+const SHOWS_WORKING_PRESENCE = "working_presence_v1";
 const WATCH_MS = 60_000;
 
 const authority = (capabilities) => ({ capabilities: new Set(capabilities),
@@ -31,11 +32,13 @@ const authority = (capabilities) => ({ capabilities: new Set(capabilities),
   async disconnected() {} });
 
 /** A person's socket back from hibernation, showing `focusedChannelId`. */
-function personSocket(userId, { focusedChannelId = "channel-1", capable = true } = {}) {
+function personSocket(userId, { focusedChannelId = "channel-1", capable = true, workingPresence = false } = {}) {
   const at = new Date().toISOString();
   return new AttachedSocket({ version: 1, domain: "human", expiresAt: new Date(Date.now() + 60_000).toISOString(),
     session: { user: { id: userId, email: `${userId}@example.test` }, connectedAt: at, lastSeenAt: at, focusedChannelId,
-      deviceClient: "web", clientVersion: "1.8.0", clientProtocolVersion: 2, ...(capable ? { instanceLive: true } : {}) } });
+      deviceClient: "web", clientVersion: "1.8.0", clientProtocolVersion: 2,
+      ...(capable ? { instanceLive: true } : {}),
+      ...(workingPresence ? { workingPresence: true } : {}) } });
 }
 
 /** An Instance socket of `ownerUserId` running in channel-1, back from hibernation. */
@@ -296,7 +299,7 @@ test("an Instance that connects to a watched Channel is told so, if its runtime 
   assert.deepEqual(frames, [["instance-a", 9]], "a frame is handed over with its authenticated session");
 });
 
-test("a client that declares it shows live output keeps reading it across hibernation", async () => {
+async function connectAndRehydrateHuman(capabilities) {
   const user = { id: "viewer-1", email: "viewer-1@example.test" };
   const backend = { ...authority(HUMAN_AUTHORITY_REQUIRED_CAPABILITIES),
     authenticate: async (message) => ({ user, connected: { type: "human_connected", requestId: message.requestId, user } }),
@@ -305,11 +308,15 @@ test("a client that declares it shows live output keeps reading it across hibern
   const socket = new AttachedSocket();
   awake.accept(socket);
   await awake.handleFrame(socket, JSON.stringify({ type: "human_connect", requestId: "connect", token: "test-token",
-    device: { client: "web", version: "1.8.0", protocolVersion: 2, capabilities: [SHOWS_LIVE] } }));
+    device: { client: "web", version: "1.8.0", protocolVersion: 2, capabilities } }));
   await awake.handleFrame(socket, JSON.stringify({ type: "user_focus_channel", requestId: "focus", channelId: "channel-1" }));
-
   const woken = new HumanRuntimeTransport(backend);
   assert.equal(woken.rehydrate(socket, awake.hibernationAttachment(socket)), true);
+  return { socket, woken };
+}
+
+test("a client that declares it shows live output keeps reading it across hibernation", async () => {
+  const { socket, woken } = await connectAndRehydrateHuman([SHOWS_LIVE]);
   const frame = { type: "instance_live", instanceId: "instance-1", channelId: "channel-1", seq: 1, segmentId: "s",
     state: "tool", toolName: "Read", anchorMessageId: "block-42" };
   assert.equal(woken.deliverInstanceLive("viewer-1", [frame, { ...frame, channelId: "channel-2" }]), 1);
@@ -393,13 +400,155 @@ test("persisted live watches survive Durable Object hibernation without dropping
   assert.equal(expired.wantedForMs("channel-1", now + WATCH_MS + 1), 0);
 });
 
-test("parseLiveOutputFrame accepts a bounded anchorMessageId and rejects malformed ones", () => {
+test("parseLiveOutputFrame accepts a bounded anchorMessageId and workingPresence, rejecting malformed ones", () => {
   const base = { channelId: "channel-1", seq: 1, segmentId: "s-1", state: "thinking" };
-  assert.deepEqual(
-    parseLiveOutputFrame({ ...base, anchorMessageId: "msg-99" }),
-    { ...base, anchorMessageId: "msg-99" },
+  const workingPresence = {
+    blockId: "msg-99",
+    verb: "waiting",
+    object: "CI",
+    waitingOn: { kind: "ci", id: "run-7" },
+    since: 12_345,
+  };
+  assert.deepEqual(parseLiveOutputFrame({ ...base, anchorMessageId: "msg-99" }), { ...base, anchorMessageId: "msg-99" });
+  assert.deepEqual(parseLiveOutputFrame({ ...base, workingPresence }), { ...base, workingPresence });
+  // Forward-compatible unknown verb is preserved without dropping the frame.
+  assert.equal(
+    parseLiveOutputFrame({ ...base, workingPresence: { verb: "speaking", blockId: "msg-99" } })?.workingPresence?.verb,
+    "speaking",
   );
+  assert.equal(parseLiveOutputFrame({ ...base, workingPresence: { verb: "BAD VERB" } }), undefined);
   assert.equal(parseLiveOutputFrame({ ...base, anchorMessageId: "" }), undefined);
   assert.equal(parseLiveOutputFrame({ ...base, anchorMessageId: 42 }), undefined);
   assert.equal(parseLiveOutputFrame({ ...base, anchorMessageId: " bad " }), undefined);
+});
+
+test("ChannelLiveOutput replays active working-presence snapshot to late joiners and applies TTL only to humans", () => {
+  const delivered = [];
+  const live = new ChannelLiveOutput({
+    want: () => {},
+    deliverLocal: (userId, frames) => delivered.push([userId, frames]),
+  });
+  const watch = (userId) => ({ channelId: "channel-1", spaceId: "space-1", userId });
+
+  // Agent starts working at t=1_000 and switches tools at t=5_000 (since stays 1_000).
+  live.frame({ instanceId: "inst-1", channelId: "channel-1", actorName: "claude:7" }, {
+    channelId: "channel-1", seq: 1, segmentId: "seg-1", state: "tool", toolName: "Read", toolDetail: "foo.ts", workMessageId: "work-1",
+  }, 1_000);
+  live.frame({ instanceId: "inst-1", channelId: "channel-1", actorName: "claude:7" }, {
+    channelId: "channel-1", seq: 2, segmentId: "seg-1", state: "tool", toolName: "Bash", toolDetail: "pnpm test", workMessageId: "work-1",
+  }, 5_000);
+
+  // Human publishes presence at t=2_000 (60s TTL expires at t=62_000).
+  live.updateHumanPresence({ userId: "daniel", userName: "Daniel", channelId: "channel-1" }, {
+    blockId: "msg-10", verb: "reading",
+  }, 2_000);
+
+  const expectedAgentFrame = {
+    type: "working_presence",
+    channelId: "channel-1",
+    record: {
+      actor: { kind: "agent", id: "inst-1", name: "claude:7" },
+      blockId: "work-1",
+      verb: "tool",
+      object: "Bash · pnpm test",
+      since: 1_000,
+    },
+  };
+
+  // Late-joiner 1 opens channel at t=30_000: receives BOTH Agent (since 1_000) and Human (since 2_000).
+  live.grant(watch("viewer-early"), 30_000);
+  assert.equal(delivered.length, 1);
+  assert.equal(delivered[0][0], "viewer-early");
+  assert.deepEqual(delivered[0][1], [
+    expectedAgentFrame,
+    {
+      type: "working_presence",
+      channelId: "channel-1",
+      record: {
+        actor: { kind: "user", id: "daniel", name: "Daniel" },
+        blockId: "msg-10",
+        verb: "reading",
+        since: 2_000,
+      },
+    },
+  ]);
+
+  // Late-joiner 2 opens channel 20 minutes later (t=1_201_000): Human expired, Agent STILL alive!
+  delivered.length = 0;
+  live.grant(watch("viewer-late"), 1_201_000);
+  assert.equal(delivered.length, 1);
+  assert.deepEqual(delivered[0][1], [expectedAgentFrame]);
+
+  // Agent stops/disconnects: cleared and idle frame broadcast to current watcher.
+  delivered.length = 0;
+  live.clearAgent("inst-1", "channel-1", 1_202_000);
+  assert.deepEqual(delivered, [[
+    "viewer-late",
+    [{
+      type: "working_presence",
+      channelId: "channel-1",
+      record: { actor: { kind: "agent", id: "inst-1", name: "claude:7" }, verb: "idle", since: 1_202_000 },
+    }],
+  ]]);
+  assert.deepEqual(live.activeWorkingPresence("channel-1", 1_202_000), []);
+});
+
+test("late-joining cross-cell watcher receives active Agent working_presence snapshot, and human updates bind authenticated actor", async () => {
+  const hub = runtime({ owners: ["owner-1"], readers: ["viewer-1", "owner-1"] });
+  const reporting = instanceSocket("owner-1", "instance-1");
+  const ownerScreen = personSocket("owner-1", { workingPresence: true });
+  const owner = hub.cell("owner-1", [reporting, ownerScreen]);
+
+  // Agent works before viewer-1 opens the channel.
+  await owner.write(reporting, {
+    seq: 1,
+    state: "writing",
+    anchorMessageId: "old-block-7",
+    workingPresence: { blockId: "old-block-7", verb: "editing", since: 10_000 },
+  });
+
+  // Late-joining viewer-1 in another cell opens the channel with working_presence_v1 capability.
+  const viewerScreen = personSocket("viewer-1", { workingPresence: true });
+  const viewerLegacy = personSocket("viewer-1", { workingPresence: false });
+  const viewer = hub.cell("viewer-1", [viewerScreen, viewerLegacy]);
+  await viewer.watch(viewerScreen);
+  await hub.settled();
+
+  assert.deepEqual(of(viewerScreen, "working_presence"), [
+    {
+      type: "working_presence",
+      channelId: "channel-1",
+      record: {
+        actor: { kind: "agent", id: "instance-1", name: "Agent:1" },
+        blockId: "old-block-7",
+        verb: "editing",
+        since: 10_000,
+      },
+    },
+  ], "late-joining viewer gets the active working_presence snapshot from the Agent's cell");
+  assert.deepEqual(of(viewerLegacy, "working_presence"), [], "sockets without working_presence_v1 receive no working_presence frames");
+
+  // Human sends user_working_presence with a spoofed actor field; Hub ignores spoofed actor and stamps owner-1.
+  await owner.watch(ownerScreen);
+  await owner.send(ownerScreen, "user_working_presence", {
+    channelId: "channel-1",
+    presence: { blockId: "old-block-7", verb: "reading", actor: { kind: "user", id: "spoofed" } },
+  });
+  await hub.settled();
+  const ownerPresenceFrames = of(ownerScreen, "working_presence").filter((f) => f.record.actor.kind === "user");
+  assert.equal(ownerPresenceFrames.length, 1);
+  assert.equal(ownerPresenceFrames[0].record.actor.id, "owner-1");
+  assert.equal(ownerPresenceFrames[0].record.blockId, "old-block-7");
+  assert.equal(ownerPresenceFrames[0].record.verb, "reading");
+});
+
+test("working_presence_v1 capability survives human socket hibernation", async () => {
+  const { socket, woken } = await connectAndRehydrateHuman([SHOWS_LIVE, SHOWS_WORKING_PRESENCE]);
+  const frame = {
+    type: "working_presence",
+    channelId: "channel-1",
+    record: { actor: { kind: "agent", id: "inst-1" }, blockId: "msg-1", verb: "editing", since: 123 },
+  };
+  assert.equal(woken.deliverInstanceLive("viewer-1", [frame]), 1);
+  assert.deepEqual(of(socket, "working_presence"), [frame]);
 });

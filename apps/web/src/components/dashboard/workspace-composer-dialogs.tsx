@@ -2007,6 +2007,7 @@ export const ChannelDetails = memo(function ChannelDetails({
   token,
   connectorRevision,
   currentUserMemberId,
+  currentUserId,
   timeline,
   events,
   stoppingAgentInstanceIds,
@@ -2037,6 +2038,7 @@ export const ChannelDetails = memo(function ChannelDetails({
   token?: string;
   connectorRevision?: string;
   currentUserMemberId: string;
+  currentUserId?: string;
   /**
    * Post a command (`@github:subscribe:…`, `@agent:1 /model …`) as a message in
    * this channel. One decision is one message; a command that needs several
@@ -2268,6 +2270,7 @@ export const ChannelDetails = memo(function ChannelDetails({
             workspaces={workspaces}
             registrations={machineCatalog.data?.registrations ?? []}
             token={token}
+            currentUserId={currentUserId}
             timeline={timeline}
             events={events}
             stoppingAgentInstanceIds={stoppingAgentInstanceIds}
