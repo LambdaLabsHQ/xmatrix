@@ -1636,8 +1636,8 @@ const MessageRow = memo(function MessageRow({
     );
   } else if (eventCard) {
     baseCardBody = <EventCard card={eventCard} spaceId={channel?.spaceId ?? null} token={token} userId={viewerUserId} />;
-  } else if (message.pullRequests) {
-    baseCardBody = <PullRequestSlip lines={message.pullRequests} runs={message.workflowRuns} />;
+  } else if (message.githubSlip) {
+    baseCardBody = <PullRequestSlip entries={message.githubSlip} />;
   } else if (githubFact) {
     baseCardBody = <GitHubWordsSlip fact={githubFact} />;
   } else if (workActivity) {
