@@ -1,4 +1,9 @@
-import { LIVE_OUTPUT_APPEND_MAX_CHARS, LIVE_OUTPUT_STATES, type LiveOutputState } from "@xmatrix/protocol/connections/agent-instance";
+import {
+  LIVE_OUTPUT_APPEND_MAX_CHARS,
+  LIVE_OUTPUT_STATES,
+  LIVE_OUTPUT_TOOL_DIFF_MAX_CHARS,
+  type LiveOutputState,
+} from "@xmatrix/protocol/connections/agent-instance";
 import type { HumanInstanceLiveMessage } from "@xmatrix/protocol/connections/human";
 
 /**
@@ -14,7 +19,7 @@ export const LIVE_REPLY_SETTLE_MS = 10_000;
 export const LIVE_TEXT_MAX_CHARS = 100_000;
 
 /** A tool an Instance began in its stretch of work, as this reader saw it begin. */
-export type LiveWorkStep = Readonly<{ tool: string; detail?: string; at: number }>;
+export type LiveWorkStep = Readonly<{ tool: string; detail?: string; diff?: string; at: number }>;
 /** A work row lists at most this many steps, the newest: as many as a committed stretch stores. */
 export const LIVE_WORK_STEPS_MAX = 50;
 
@@ -32,6 +37,8 @@ export type InstanceLive = Readonly<{
   toolName?: string;
   /** With `tool`: what the tool works on (a file, a command, a query), as the runtime summarises it. */
   toolDetail?: string;
+  /** With `tool`: sanitized unified diff for a file modification. */
+  toolDiff?: string;
   /** When this reader saw the Instance begin the stretch of work it is in, in ms: what its work row counts from. */
   workSince: number;
   /** Tools begun in that stretch. */
@@ -109,6 +116,7 @@ export function isInstanceLiveFrame(value: unknown): value is HumanInstanceLiveM
     typeof frame.state === "string" && (LIVE_OUTPUT_STATES as readonly string[]).includes(frame.state) &&
     optionalString(frame.append) && (frame.append?.length ?? 0) <= LIVE_OUTPUT_APPEND_MAX_CHARS &&
     optionalString(frame.toolName) && optionalString((frame as { toolDetail?: unknown }).toolDetail) &&
+    optionalString((frame as { toolDiff?: unknown }).toolDiff) &&
     optionalString((frame as { workMessageId?: unknown }).workMessageId) &&
     optionalString(frame.replyMessageId) && optionalString(frame.replyToMessageId) &&
     (frame.replyAbandoned === undefined || typeof frame.replyAbandoned === "boolean");
@@ -175,15 +183,28 @@ export function applyInstanceLive(state: InstanceLiveState, frame: HumanInstance
   const toolBegins = frame.state === "tool" && (held?.state !== "tool" || !sameSegment || held.toolName !== frame.toolName);
   const actions = (held && !newStretch ? held.actions : 0) + (toolBegins ? 1 : 0);
   const toolDetail = (frame as { toolDetail?: string }).toolDetail?.trim().slice(0, LIVE_TOOL_DETAIL_MAX_CHARS);
+  const rawToolDiff = (frame as { toolDiff?: string }).toolDiff;
+  const toolDiff = frame.state === "tool" && rawToolDiff && rawToolDiff.trim().length > 0
+    ? rawToolDiff.slice(0, LIVE_OUTPUT_TOOL_DIFF_MAX_CHARS)
+    : undefined;
   const workMessageId = newStretch ? named : held?.workMessageId;
   const workEnded = newStretch ? undefined : held?.workEnded;
   const before = held && !newStretch ? held.steps : [];
   const last = before[before.length - 1];
-  // A runtime may name what a tool works on a frame after it names the tool: the step it began learns it.
+  // A runtime may name what a tool works on or emit its diff a frame after it names the tool: the step it began learns both.
+  const enrichedLast = frame.state === "tool" && last
+    && ((toolDetail && last.detail !== toolDetail) || (toolDiff && last.diff !== toolDiff))
+    ? { ...last, ...(toolDetail ? { detail: toolDetail } : {}), ...(toolDiff ? { diff: toolDiff } : {}) }
+    : undefined;
   const steps = toolBegins
-    ? [...before, { tool: frame.toolName || "tool", ...(toolDetail ? { detail: toolDetail } : {}), at: now }].slice(-LIVE_WORK_STEPS_MAX)
-    : frame.state === "tool" && last && toolDetail && last.detail !== toolDetail
-      ? [...before.slice(0, -1), { ...last, detail: toolDetail }]
+    ? [...before, {
+        tool: frame.toolName || "tool",
+        ...(toolDetail ? { detail: toolDetail } : {}),
+        ...(toolDiff ? { diff: toolDiff } : {}),
+        at: now,
+      }].slice(-LIVE_WORK_STEPS_MAX)
+    : enrichedLast
+      ? [...before.slice(0, -1), enrichedLast]
       : before;
   return withInstance(state, frame.instanceId, {
     instanceId: frame.instanceId, channelId: frame.channelId, seq: frame.seq, segmentId: frame.segmentId,
@@ -192,6 +213,7 @@ export function applyInstanceLive(state: InstanceLiveState, frame: HumanInstance
     ...(clipped ? { clipped: true as const } : {}),
     ...(frame.state === "tool" && frame.toolName ? { toolName: frame.toolName } : {}),
     ...(frame.state === "tool" && toolDetail ? { toolDetail } : {}),
+    ...(toolDiff ? { toolDiff } : {}),
     ...(frame.replyMessageId ? {
       replyMessageId: frame.replyMessageId,
       replySince: sameReply ? held.replySince ?? now : now,
@@ -221,6 +243,7 @@ export function commitLiveReply(state: InstanceLiveState, messageId: string): In
     const next: { -readonly [K in keyof InstanceLive]: InstanceLive[K] } = { ...worker, workSince: Date.now(), actions: 0, steps: [], workEnded: messageId };
     delete next.workMessageId;
     delete next.toolDetail;
+    delete next.toolDiff;
     return withInstance(state, worker.instanceId, next, settling);
   }
   const writer = [...state.instances.values()].find((entry) => entry.replyMessageId === messageId);

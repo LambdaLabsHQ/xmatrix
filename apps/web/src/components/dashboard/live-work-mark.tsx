@@ -6,6 +6,7 @@ import { AnimatedIcon } from "@/components/ui/animated-icon";
 import { cn } from "@/lib/utils";
 import { useNow } from "./agent-work-intent";
 import { WORK_FOLD, WORK_FOLD_HEAD, WorkFoldSteps } from "./conversation-activity-row";
+import { DiffStatSummary, sumStepDiffStats } from "./unified-diff-view";
 import { useInstanceLiveProgress } from "./use-channel-live";
 
 /**
@@ -161,12 +162,14 @@ export const LiveWorkFold = memo(function LiveWorkFold({
   const { progress, step, tally } = useLiveWorkStatus(instanceId, fallback);
   const steps = progress?.steps ?? [];
   const hasSteps = steps.length > 0;
+  const diffSummary = sumStepDiffStats(steps);
   const head = (
     <>
       {who.face}
       <span className="shrink-0 font-semibold text-foreground/80">{who.name}</span>
       <span role="status" aria-label={step} className={cn("min-w-0 truncate", LIVE_DOING)} title={step}>{step}</span>
       {tally && <span className="shrink-0 tabular-nums">· {tally}</span>}
+      <DiffStatSummary added={diffSummary.added} removed={diffSummary.removed} />
       {hasSteps && (
         <ChevronRight aria-hidden="true"
           className={cn("size-3 shrink-0 opacity-75 transition-transform", open && "rotate-90")} />
@@ -198,6 +201,7 @@ export const LiveWorkFold = memo(function LiveWorkFold({
         <WorkFoldSteps steps={steps.map((entry) => ({
           tool: entry.tool,
           ...(entry.detail ? { detail: entry.detail } : {}),
+          ...(entry.diff ? { diff: entry.diff } : {}),
           at: new Date(entry.at).toISOString(),
         }))} />
       )}
