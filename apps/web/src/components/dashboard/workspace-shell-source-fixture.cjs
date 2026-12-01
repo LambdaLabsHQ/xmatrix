@@ -49,6 +49,7 @@ const REQUIRED_SHELL_MODULES = Object.freeze([
   "channel-read-sync.ts",
   "use-channel-read-sync.ts",
   "use-workspace-shell-state.ts",
+  "human-relay.ts",
   "use-machine-daemon-load.ts",
   "use-workspace-shell-tail-cache.ts",
   "use-workspace-shell-actions.ts",
