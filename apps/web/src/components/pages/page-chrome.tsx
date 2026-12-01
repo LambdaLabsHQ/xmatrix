@@ -165,7 +165,7 @@ export function ShareRow({ icon: Icon, title, detail, children }: {
   icon: LucideIcon; title: string; detail: ReactNode; children?: ReactNode;
 }) {
   return (
-    <div className="flex items-center gap-3 py-2">
+    <div className="flex items-center gap-3 py-2.5">
       <span aria-hidden="true" className="page-share-icon flex size-8 shrink-0 items-center justify-center rounded-full">
         <Icon className="size-4" />
       </span>
@@ -221,7 +221,7 @@ function sharePanelPlace(anchor: HTMLElement | null): CSSProperties | null {
   const left = Math.max(SHARE_PANEL_EDGE, Math.min(box.right - width, window.innerWidth - width - SHARE_PANEL_EDGE));
   return { top: box.bottom + 8, left, width };
 }
-const SHARE_PANEL_WIDTH = 400;
+const SHARE_PANEL_WIDTH = 420;
 const SHARE_PANEL_EDGE = 12;
 
 /**
@@ -265,11 +265,11 @@ export function ShareDialog({ open, anchor, onClose, readers, canPublish, canEdi
     <div ref={panel} className={cn("xmatrix-app fixed z-[var(--z-popover)]", !place && "invisible")}
       style={place ?? undefined}>
       <LiquidGlassCard role="dialog" aria-labelledby="page-share-title" data-testid="page-share"
-        className="app-dialog-panel page-share-panel max-h-[calc(100dvh-6rem)] overflow-y-auto px-4 pb-3 pt-3 text-foreground">
+        className="app-dialog-panel page-share-panel max-h-[calc(100dvh-6rem)] overflow-y-auto px-5 pb-4 pt-4 text-foreground">
         <h2 id="page-share-title" className="sr-only">Share this page</h2>
         <p className="page-share-heading">Who can read</p>
         {readers}
-        {editing && <p className="page-share-heading mt-2">Who changes it</p>}
+        {editing && <p className="page-share-heading mt-3">Who changes it</p>}
         {canEdit && suggestOnly !== undefined && (
           <ShareRow icon={Bot} title="Agents only suggest" detail="A person accepts each change in History.">
             <ShareSwitch label="Agents suggest; a person accepts" checked={suggestOnly}

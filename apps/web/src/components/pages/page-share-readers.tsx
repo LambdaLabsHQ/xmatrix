@@ -100,11 +100,11 @@ export function ShareReaders({ userId, spaceId, pageId, token, admin, restricted
 
 /*
  * One layout for everything Share lists under a row: it hangs from the row's title (the 32px icon well and its
- * 12px gap), sits close under its row and keeps a row's height of air before the next one. Its lines are as
+ * 12px gap), right under its row, with a little more air before the next row than between its own lines. Its lines are as
  * tall as its fields, so a person, an address, the field to add one and the public link line up and space alike.
  */
 function ShareBody({ children, testId }: { children: ReactNode; testId?: string }) {
-  return <div className="-mt-1 mb-2 flex flex-col gap-1 pl-11" data-testid={testId}>{children}</div>;
+  return <div className="mb-3 flex flex-col gap-2 pl-11" data-testid={testId}>{children}</div>;
 }
 /** A line under a row: a name or an address, what it stands for, and its action at the end. */
 const LINE = "flex h-8 items-center gap-2 text-[13px]";
