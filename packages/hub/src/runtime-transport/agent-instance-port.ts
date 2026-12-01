@@ -380,9 +380,11 @@ export class AgentInstanceRuntimeTransport {
   accept(ws: WebSocket): void { this.controller.socket.accept(ws); }
   handleClose(ws: WebSocket, code?: number, reason?: string, wasClean?: boolean): Promise<void> {
     this.failTraceRequestsForSocket(ws);
-    return this.sockets.ordered.run(ws, () => this.controller.socket.handleClose(ws, code, reason, wasClean), false);
+    return this.sockets.ordered.run(ws, "close", () => this.controller.socket.handleClose(ws, code, reason, wasClean), false);
   }
-  handleFrame(ws: WebSocket, frame: string | ArrayBuffer): Promise<void> { return this.sockets.ordered.run(ws, () => this.controller.handleFrame(ws, frame)); }
+  handleFrame(ws: WebSocket, frame: string | ArrayBuffer): Promise<void> {
+    return this.sockets.ordered.run(ws, "frame", () => this.controller.handleFrame(ws, frame));
+  }
   liveSessions(): readonly Readonly<AgentInstanceRuntimeSession>[] {
     return Array.from(this.sockets.entries(), ([, session]) => session);
   }
@@ -395,7 +397,7 @@ export class AgentInstanceRuntimeTransport {
   reprojectMachine(selected: (session: Readonly<AgentInstanceRuntimeSession>) => boolean): void {
     for (const [ws, session] of this.sockets.entries()) {
       if (!selected(session)) continue;
-      void this.sockets.ordered.enqueue(ws, async () => {
+      void this.sockets.ordered.enqueue(ws, "reproject_machine", async () => {
         if (this.sockets.get(ws) !== session) return;
         session.run.presenceSequence = (session.run.presenceSequence ?? 0) + 1;
         await this.backend.reproject?.(session);

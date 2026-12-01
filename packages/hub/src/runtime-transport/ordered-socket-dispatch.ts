@@ -1,3 +1,6 @@
+import { reportError } from "@xmatrix/protocol/error-reporting";
+import type { MachineDaemonClientMessage } from "@xmatrix/protocol/connections/machine-daemon";
+
 export { RuntimeAuthorityOperationError } from "./runtime-operation-failure";
 import { RuntimeClientOperationError, runtimeFailureReported, runtimeOperationFailure, runtimeOperationMessage, type RuntimeFailureStage, type RuntimeOperationFailure } from "./runtime-operation-failure";
 
@@ -6,6 +9,9 @@ import { RuntimeClientOperationError, runtimeFailureReported, runtimeOperationFa
  * The slow operation keeps running; only the queue stops waiting for it.
  */
 export const ORDERED_SOCKET_OPERATION_BUDGET_MS = 30_000;
+
+type OrderedSocketKind = MachineDaemonClientMessage["type"] | "frame" | "close" |
+  "cli_release_notice" | "deliver" | "claim_pending" | "deliver_preleased" | "reproject_machine";
 
 export class OrderedSocketDispatch {
   private readonly tails = new WeakMap<WebSocket, Promise<void>>();
@@ -16,8 +22,8 @@ export class OrderedSocketDispatch {
     private readonly operationBudgetMs = ORDERED_SOCKET_OPERATION_BUDGET_MS,
   ) {}
 
-  run(ws: WebSocket, operation: () => void, clear = true): Promise<void> {
-    return this.enqueue(ws, async () => {
+  run(ws: WebSocket, kind: OrderedSocketKind, operation: () => void, clear = true): Promise<void> {
+    return this.enqueue(ws, kind, async () => {
       let completion = Promise.resolve();
       this.activeCompletion = (scheduled) => { completion = scheduled; };
       try {
@@ -29,9 +35,9 @@ export class OrderedSocketDispatch {
     }, clear);
   }
 
-  enqueue(ws: WebSocket, operation: () => Promise<void>, clear = true): Promise<void> {
+  enqueue(ws: WebSocket, kind: OrderedSocketKind, operation: () => Promise<void>, clear = true): Promise<void> {
     const prior = this.tails.get(ws) ?? Promise.resolve();
-    const current = prior.catch(() => undefined).then(() => this.bounded(operation));
+    const current = prior.catch(() => undefined).then(() => this.bounded(kind, operation));
     this.tails.set(ws, current);
     return current.finally(() => {
       if (clear && this.tails.get(ws) === current) this.tails.delete(ws);
@@ -44,14 +50,17 @@ export class OrderedSocketDispatch {
    * never reach the logs. After the budget, the next frame proceeds and the
    * stall is logged; the operation itself is neither cancelled nor repeated.
    */
-  private bounded(operation: () => Promise<void>): Promise<void> {
+  private bounded(kind: OrderedSocketKind, operation: () => Promise<void>): Promise<void> {
     let timer: ReturnType<typeof setTimeout> | undefined;
     const budget = new Promise<void>((resolve) => {
       timer = setTimeout(() => {
-        console.error("xMatrix ordered socket operation exceeded its budget", {
-          domain: this.domain,
-          budgetMs: this.operationBudgetMs,
+        const message = "xMatrix ordered socket operation exceeded its budget";
+        // Only code-defined domains and operation kinds leave the timer. In
+        // particular, a frame contributes its validated type, never its body.
+        reportError(new Error(`${message}: ${this.domain} · ${kind} · ${this.operationBudgetMs} ms`), {
+          operation: "runtime.ordered_socket_budget",
         });
+        console.warn(message, { domain: this.domain, operation: kind, budgetMs: this.operationBudgetMs });
         resolve();
       }, this.operationBudgetMs);
     });
