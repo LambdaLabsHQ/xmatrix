@@ -79,6 +79,19 @@ export function createAgentWorkSelection(build: (channel: LiveChannel | null) =>
   };
 }
 
+/**
+ * Whether the dock still holds an Instance once the timeline draws its work.
+ * The dock keeps only what asks for a person: an Instance waiting, in trouble,
+ * near its limit, starting or gone. One at work whose step the timeline shows
+ * (`timelineLive`) is left to its row there, and one at rest to its messages.
+ */
+export function dockHoldsWork(item: AgentWorkView, timelineLive: ReadonlySet<string>): boolean {
+  if (item.waiting || item.issue || item.notice || item.usageLimit || item.wakeFailureReason) return true;
+  if (item.displayStatus === "idle") return false;
+  if (item.displayStatus === "busy") return !timelineLive.has(item.instanceId);
+  return true;
+}
+
 /** No Instance has a lifecycle request (stop, reborn, handoff) being sent. */
 export const NO_BUSY_INSTANCES: ReadonlySet<string> = new Set();
 

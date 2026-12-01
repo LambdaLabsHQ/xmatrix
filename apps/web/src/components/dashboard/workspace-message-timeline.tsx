@@ -153,6 +153,8 @@ import { QuotaRetryNotice } from "./quota-retry-notice";
 import { useChannelWithInstanceIdentities } from "./realtime-channels";
 import { useMessageSenderStatus } from "./realtime-message-avatar";
 import { useLiveReplyText } from "./use-channel-live";
+import { LiveWorkMark } from "./live-work-mark";
+import { liveWorkOf } from "./live-reply-rows";
 import { parsePresentedRoutingDecision, RoutingDecisionBoard } from "./routing-decision-board";
 import {
   MESSAGE_AUTHOR_NAME_CLASS_NAME,
@@ -1123,6 +1125,12 @@ const MessageRow = memo(function MessageRow({
   // A reply still being written has no words of its own: this row alone reads them as they come, and lets a
   // frame that arrives while it is busy drawing the last one wait.
   const writing = Boolean(message.writing);
+  // A work row: an Agent at work that is not writing a reply. It has no words, only its step.
+  const liveWork = writing ? liveWorkOf(message.metadata) : undefined;
+  const liveMark = writing && (
+    <LiveWorkMark instanceId={liveWork?.instanceId ?? message.senderInstanceId} fallback={liveWork ? "Working" : "Writing"}
+      others={liveWork?.others} />
+  );
   const writingBody = useDeferredValue(useLiveReplyText(writing ? message.messageId : undefined));
   const messageBody = writing ? writingBody ?? "" : message.body;
   const answerFrom = message.senderKind === "system" ? message.metadata?.nornAnswerFrom : undefined;
@@ -1761,13 +1769,12 @@ const MessageRow = memo(function MessageRow({
       {!compactLayout && (message.continuation ? (
         <div className="app-message-continuation-gutter mt-0.5 flex h-5 w-(--app-message-avatar-size) shrink-0 items-center justify-end self-start">
           {message.sendStatus === "pending" ? <MessageSendingMark />
-            : writing ? <MessageSendingMark word="Writing" />
             : <MessageTimestamp value={message.sentAt} clock className="invisible whitespace-nowrap text-[10px] text-muted-foreground [.app-message-row:hover>.app-message-continuation-gutter>&]:visible" />}
         </div>
       ) : avatarNode)}
       <div className={MESSAGE_COLUMN_CLASS_NAME}>
         {compactLayout && message.continuation && message.sendStatus === "pending" && <div className="mb-0.5"><MessageSendingMark label /></div>}
-        {compactLayout && message.continuation && writing && <div className="mb-0.5"><MessageSendingMark label word="Writing" /></div>}
+        {message.continuation && liveMark && <div className="mb-0.5 flex min-w-0">{liveMark}</div>}
         {!message.continuation && (
           <div className={cn(MESSAGE_HEAD_CLASS_NAME, compactLayout && "mb-1 items-center gap-2")}>
             {compactLayout && avatarNode}
@@ -1778,7 +1785,7 @@ const MessageRow = memo(function MessageRow({
               )}
               <MessageTimestamp value={message.sentAt} className={MESSAGE_HEADER_TIMESTAMP_CLASS_NAME} />
               {message.sendStatus === "pending" && <MessageSendingMark label />}
-              {writing && <MessageSendingMark label word="Writing" />}
+              {liveMark}
               <span className="contents">
                 {message.senderKind === "agent" && !message.reservedSystemAgent
                   && (!message.retagged || message.retagged.keys.some((k) => k === "owner" || k === "machine")) && (
