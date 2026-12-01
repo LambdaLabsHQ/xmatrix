@@ -1,4 +1,4 @@
-import { isSpawnOf, runHubCommand as run } from "./agent-launch-postgres.fixture.mjs";
+import { answerNornRequest, isSpawnOf } from "./agent-launch-postgres.fixture.mjs";
 import { assert, channelHistory, mintAgentRunToken, MOCK_TOKEN, test } from "./agent-mention-spawn.fixture.mjs";
 import { block, pageScene, REVIEW } from "./norn-page-programs.fixture.mjs";
 
@@ -32,7 +32,7 @@ test("moving a page block between norn run, norn 1 run and an unsupported editio
   // Roll back header to `norn run review` and settle using the original request reference.
   await edit(`# Edition\n\n${block(REVIEW, "norn run review")}\n`);
   const runToken = await mintAgentRunToken(worker, daemon, spawn, running.channelId);
-  assert.equal((await run(worker, runToken, ["reply", requestRef, "Sound"])).exitCode, 0);
+  assert.equal((await answerNornRequest(worker, runToken, requestRef, "Sound")).status, 200);
   const ended = await until(async () => (await programs()).find(program => program.state === "completed"), "the program's end");
   assert.equal(ended.channelId, running.channelId);
 
@@ -128,7 +128,7 @@ test("keyed branches of a page program run in isolated conversations with separa
 
   // Answering alpha completes only alpha while beta stays running.
   const alphaToken = await mintAgentRunToken(worker, daemon, spawnAlpha, alpha.channelId);
-  assert.equal((await run(worker, alphaToken, ["reply", refAlpha, "Alpha OK"])).exitCode, 0);
+  assert.equal((await answerNornRequest(worker, alphaToken, refAlpha, "Alpha OK")).status, 200);
   const mid = await until(
     async () => {
       const p = (await programs())[0];
@@ -141,7 +141,7 @@ test("keyed branches of a page program run in isolated conversations with separa
 
   // Answering beta completes both beta and the parent program.
   const betaToken = await mintAgentRunToken(worker, daemon, spawnBeta, beta.channelId);
-  assert.equal((await run(worker, betaToken, ["reply", refBeta, "Beta OK"])).exitCode, 0);
+  assert.equal((await answerNornRequest(worker, betaToken, refBeta, "Beta OK")).status, 200);
   const done = await until(async () => (await programs()).find(p => p.state === "completed"), "parent program completed");
   assert.deepEqual(done.branches.map(b => [b.label, b.state]), [["alpha", "completed"], ["beta", "completed"]]);
 }));

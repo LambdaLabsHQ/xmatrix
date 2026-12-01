@@ -193,6 +193,24 @@ export async function runHubCommand(worker, token, argv) {
   return response.json();
 }
 
+export async function answerNornRequest(worker, token, requestRef, text, outcome = "answered") {
+  const response = await worker.fetch("/api/norn/requests/answer", {
+    method: "POST",
+    headers: { Authorization: `Bearer ${token}`, "content-type": "application/json" },
+    body: JSON.stringify({ requestRef, outcome, text }),
+  });
+  return { status: response.status, body: await response.json() };
+}
+
+export async function askNornQuestion(worker, token, payload) {
+  const response = await worker.fetch("/api/norn/requests/ask", {
+    method: "POST",
+    headers: { Authorization: `Bearer ${token}`, "content-type": "application/json" },
+    body: JSON.stringify(payload),
+  });
+  return { status: response.status, body: await response.json() };
+}
+
 /** Post a tagged `@auto` launch of a harness in a registered directory. */
 export function postAutoLaunch(worker, { channelId, harness = "codex", machineId, canonicalCwd }, prompt, token = MOCK_TOKEN) {
   return postChannelMessage(worker, token, channelId,

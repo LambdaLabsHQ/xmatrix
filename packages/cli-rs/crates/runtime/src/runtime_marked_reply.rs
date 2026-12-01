@@ -17,7 +17,8 @@ use std::time::Duration;
 
 use tokio::sync::{mpsc, oneshot};
 use xmatrix_cli_channel::{
-    MarkedReply, ReplyAuthor, edit_marked_reply, send_marked_question, send_marked_reply,
+    MarkedControl, MarkedReply, ReplyAuthor, edit_marked_reply, execute_marked_control,
+    send_marked_question, send_marked_reply,
 };
 use xmatrix_cli_core::agent_instance_connection::AgentInstanceConnectionClient;
 use xmatrix_cli_core::page_co_write::{PageWritePart, page_write_parts};
@@ -65,6 +66,7 @@ fn final_reference(channel_id: &str) -> Option<String> {
 struct Sent {
     replies: Vec<String>,
     questions: Vec<String>,
+    controls: Vec<String>,
 }
 
 /// Actions that reached each Channel since its Agent was last given input.
@@ -101,12 +103,24 @@ fn asked(channel_id: &str, who: &str, body: &str) {
         .push(format!("- {who}: {}", excerpt(body)));
 }
 
+fn controlled(channel_id: &str, summary: &str) {
+    locked(&SENT)
+        .entry(channel_id.to_string())
+        .or_default()
+        .controls
+        .push(format!("- {}", excerpt(summary)));
+}
+
 /// What the Agent's next input in `channel_id` says of the replies it marked
 /// since the last one: each that was published, by the id it has as a message.
 /// An Agent's output is confirmed by its input, so a reply it wrote and does
 /// not find here was not sent, however that came about.
 pub(crate) fn take_receipts(channel_id: &str) -> Option<String> {
-    let Sent { replies, questions } = locked(&SENT).remove(channel_id)?;
+    let Sent {
+        replies,
+        questions,
+        controls,
+    } = locked(&SENT).remove(channel_id)?;
     let mut receipt = Vec::new();
     if !replies.is_empty() {
         let (earlier, shown) = receipt_lines(&replies);
@@ -118,6 +132,12 @@ pub(crate) fn take_receipts(channel_id: &str) -> Option<String> {
         let (earlier, shown) = receipt_lines(&questions);
         receipt.push(format!(
             "[Question] Opened request cards from your marked questions since your last input{earlier}:\n{shown}\nThe answers come back in this Channel."
+        ));
+    }
+    if !controls.is_empty() {
+        let (earlier, shown) = receipt_lines(&controls);
+        receipt.push(format!(
+            "[Control] Executed marked control actions since your last input{earlier}:\n{shown}"
         ));
     }
     if receipt.is_empty() {
@@ -230,23 +250,76 @@ async fn deliver(send: Outgoing) {
         reply,
         final_for,
     } = send;
-    if let Some(question) = reply.question.as_deref() {
-        let result = match relay.hub_http_credential() {
-            Some((hub_url, token)) => {
-                send_marked_question(&hub_url, &token, question, &reply.body).await
+    if let Some(control) = reply.control.as_deref() {
+        match control {
+            MarkedControl::Question(question) => {
+                let result = match relay.hub_http_credential() {
+                    Some((hub_url, token)) => {
+                        send_marked_question(&hub_url, &token, question, &reply.body).await
+                    }
+                    None => Err("this Run's credential is unavailable".into()),
+                };
+                match result {
+                    Ok(()) => asked(&channel_id, &question.who, &reply.body),
+                    Err(reason) => notify(
+                        &relay,
+                        &channel_id,
+                        format!(
+                            "[Question] Your card for {} was not confirmed: {reason}. Check `xmatrix requests` for an open request before asking again.",
+                            question.who
+                        ),
+                    ),
+                }
             }
-            None => Err("this Run's credential is unavailable".into()),
-        };
-        match result {
-            Ok(()) => asked(&channel_id, &question.who, &reply.body),
-            Err(reason) => notify(
-                &relay,
-                &channel_id,
-                format!(
-                    "[Question] Your card for {} was not confirmed: {reason}. Check `xmatrix requests` for an open request before asking again.",
-                    question.who
-                ),
-            ),
+            MarkedControl::GoalSet => {
+                match crate::runtime_goal_inbox::enqueue_marked_goal_set(&reply.body) {
+                    Ok(summary) => controlled(&channel_id, &summary),
+                    Err(reason) => notify(
+                        &relay,
+                        &channel_id,
+                        format!("[Control] Your goal set failed: {reason}."),
+                    ),
+                }
+            }
+            MarkedControl::GoalClear => {
+                match crate::runtime_goal_inbox::enqueue_marked_goal_clear() {
+                    Ok(summary) => controlled(&channel_id, &summary),
+                    Err(reason) => notify(
+                        &relay,
+                        &channel_id,
+                        format!("[Control] Your goal clear failed: {reason}."),
+                    ),
+                }
+            }
+            other => {
+                let author = ReplyAuthor {
+                    agent_name: &agent.name,
+                    agent_id: &agent.id,
+                    instance_id: agent.instance_id.as_deref(),
+                };
+                let result = match relay.hub_http_credential() {
+                    Some((hub_url, token)) => {
+                        execute_marked_control(
+                            &hub_url,
+                            &token,
+                            &channel_id,
+                            author,
+                            other,
+                            &reply.body,
+                        )
+                        .await
+                    }
+                    None => Err("this Run's credential is unavailable".into()),
+                };
+                match result {
+                    Ok(summary) => controlled(&channel_id, &summary),
+                    Err(reason) => notify(
+                        &relay,
+                        &channel_id,
+                        format!("[Control] Your {} action failed: {reason}.", other.label()),
+                    ),
+                }
+            }
         }
         return;
     }
@@ -391,9 +464,11 @@ mod tests {
 
         sent(channel, "m-9", "Queued the card.");
         asked(channel, "@Daniel", "Ship beta?");
-        let receipts = take_receipts(channel).expect("reply and question");
+        controlled(channel, "deleted message m-1");
+        let receipts = take_receipts(channel).expect("reply, question, and control");
         assert!(receipts.contains("[Reply]") && receipts.contains("- m-9: Queued the card."));
         assert!(receipts.contains("[Question]") && receipts.contains("- @Daniel: Ship beta?"));
+        assert!(receipts.contains("[Control]") && receipts.contains("- deleted message m-1"));
     }
 
     #[tokio::test]

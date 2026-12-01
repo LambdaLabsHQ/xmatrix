@@ -19,6 +19,7 @@ import { readStoredProfile } from "./human-profile-store";
 import { crossChannelReplyOrigin } from "./product-cross-channel-reply";
 import { messageMutationActor } from "./agent-run-channel-delegation";
 import { questionnaireAnswerTarget, settledQuestionnaireRefusal } from "./questionnaire-answer";
+import { containsRawSayMarker } from "./raw-say-marker";
 import {
   requireAuth,
   requireAgentRunPermission,
@@ -273,6 +274,15 @@ export function registerChannelMessageRoutes(app: Hono<{ Bindings: Env }>): void
           return c.json(
             { error: "Agent message requires its exact live Instance identity" },
             403,
+          );
+        }
+        if ((principal || attributedAgent) && containsRawSayMarker(message.body)) {
+          return c.json(
+            {
+              error: "Refusing raw ⟦say⟧ reply markers in message body: write ⟦say⟧ … ⟦/say⟧ directly in your output instead of passing markers to a send command.",
+              code: "raw_say_marker_in_message_body",
+            },
+            400,
           );
         }
         /* The signed Run principal fixes immutable identity; PostgreSQL
@@ -599,6 +609,15 @@ export function registerChannelMessageRoutes(app: Hono<{ Bindings: Env }>): void
     if (mutation instanceof Response) return mutation;
     const { channelId, messageId, principal } = mutation;
     const body = (await c.req.json().catch(() => ({}))) as { body?: string };
+    if (principal.kind === "agent" && containsRawSayMarker(body.body)) {
+      return c.json(
+        {
+          error: "Refusing raw ⟦say⟧ reply markers in message body: write ⟦say edit:<messageId>⟧ … ⟦/say⟧ directly in your output.",
+          code: "raw_say_marker_in_message_body",
+        },
+        400,
+      );
+    }
     const command = {
         commandId: productCommandId(c.req.raw, "edit-message"),
         messageId,

@@ -1,4 +1,4 @@
-import { channelSpaceId, createPgSpawnableScenario, inTestTransaction, isSpawnOf, runHubCommand as run, startPgHubWorker } from "./agent-launch-postgres.fixture.mjs";
+import { answerNornRequest, askNornQuestion, channelSpaceId, createPgSpawnableScenario, inTestTransaction, isSpawnOf, runHubCommand as run, startPgHubWorker } from "./agent-launch-postgres.fixture.mjs";
 import { assert, channelHistory, mintAgentRunToken, MOCK_TOKEN, postChannelMessage, randomUUID, test } from "./agent-mention-spawn.fixture.mjs";
 
 const program = source => `Run this review.\n\n\`\`\`norn run\n${source}\n\`\`\``;
@@ -55,14 +55,18 @@ switch run(@codex, "Review the design")->wait {
     // The Run the delivery started holds the request; nobody else answers it.
     const listed = await run(worker, runToken, ["requests"]);
     assert.match(listed.stdout, new RegExp(`You hold:\\n  ${requestRef}\\t`, "u"));
-    assert.match((await run(worker, MOCK_TOKEN, ["reply", requestRef, "Sound"])).stderr, /Agent Run/u);
-    const outside = await run(worker, runToken, ["reply", requestRef, "Fine"]);
-    assert.equal(outside.exitCode, 1);
-    assert.match(outside.stderr, /The report must be verdict/u);
-    // The Run asks a person with a command instead of a program of its own: the question is a card for them,
-    // silence has the meaning the Run gave it, and the answer comes back to the Run by its address.
-    assert.match((await run(worker, runToken, ["choose", "@Norn", "Which path?", "fast"])).stderr, /two or more different options/u);
-    assert.match((await run(worker, runToken, ["confirm", "@Norn", "Use", "the", "fast", "path?", "--by", "1d", "--otherwise", "No"])).stdout, /^Asked\./u);
+    const humanRefused = await answerNornRequest(worker, MOCK_TOKEN, requestRef, "Sound");
+    assert.equal(humanRefused.status, 403);
+    assert.match(humanRefused.body.error, /Agent Run/u);
+    const outside = await answerNornRequest(worker, runToken, requestRef, "Fine");
+    assert.match(outside.body.refusal, /The report must be verdict/u);
+    // The Run asks a person via the Run-scoped request API (called by `⟦say confirm|choose|ask …⟧`):
+    // the question is a card for them, silence has the meaning the Run gave it, and the answer comes back to the Run.
+    const badChoice = await askNornQuestion(worker, runToken, { verb: "choose", who: "@Norn", question: "Which path?", options: ["fast"] });
+    assert.equal(badChoice.status, 400);
+    assert.match(badChoice.body.refusal, /two or more different options/u);
+    const goodConfirm = await askNornQuestion(worker, runToken, { verb: "confirm", who: "@Norn", question: "Use the fast path?", by: "1d", otherwise: "No" });
+    assert.equal(goodConfirm.status, 200);
     const question = await until(async () => (await messages()).find(message =>
       message.messageResidual?.appMetadata?.nornRequest?.text === "Use the fast path?"), "the Run's question");
     assert.equal((await (await answer(question.messageResidual.appMetadata.nornRequest.ref, { outcome: "answered", text: "Yes" })).json()).status, "completed");
@@ -70,9 +74,12 @@ switch run(@codex, "Review the design")->wait {
       "the answer coming back to the Run");
     assert.ok((await messages()).some(message => message.body.startsWith("codex asks Norn:\n\n```norn run\nswitch confirm")), back.body);
 
-    const answered = await run(worker, runToken, ["reply", requestRef, "Flawed(\"no owner on failure\")"]);
-    assert.deepEqual([answered.exitCode, answered.stdout], [0, "Recorded. The request is closed, and its program has ended.\n"]);
-    assert.match((await run(worker, runToken, ["reply", requestRef, "Sound"])).stderr, /already ended/u);
+    const answered = await answerNornRequest(worker, runToken, requestRef, "Flawed(\"no owner on failure\")");
+    assert.equal(answered.status, 200);
+    assert.equal(answered.body.status, "completed");
+    const alreadyEnded = await answerNornRequest(worker, runToken, requestRef, "Sound");
+    assert.equal(alreadyEnded.status, 409);
+    assert.match(alreadyEnded.body.error, /already ended/u);
 
     const ended = await until(async () => (await messages()).find(message =>
       message.replyToMessageId === sent.messageId && message.body.startsWith("The program finished")), "the program's end");

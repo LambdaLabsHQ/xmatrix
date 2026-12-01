@@ -229,7 +229,7 @@ test("connector usage lists each connected provider's Channel commands, and noth
     .find(action => action.command.startsWith("@github:subscribe:"));
   assert.ok(!subscribe.description.includes("Run xmatrix call"), "subscription setup cannot be advertised as a private read");
   assert.equal(subscribe.via, "send", "a read the Hub cannot answer its caller is sent");
-  assert.match(subscribe.description, /send it with xmatrix send; xmatrix call cannot run it/u);
+  assert.match(subscribe.description, /runs only as a Channel message \(write it inside `⟦say⟧ … ⟦\/say⟧`\); xmatrix call cannot run it/u);
   assert.equal(subscribe.effect, "read", "its approval class is unchanged");
   const comment = privateReads.find(provider => provider.provider === "github").actions
     .find(action => action.command.startsWith("@github:comment:"));
