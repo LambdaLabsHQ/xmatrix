@@ -1,7 +1,7 @@
 "use client";
 
 import { createContext, memo, useContext, useState } from "react";
-import { Loader2, Square } from "lucide-react";
+import { ChevronRight, Loader2, Square } from "lucide-react";
 import { AnimatedIcon } from "@/components/ui/animated-icon";
 import { useNow } from "./agent-work-intent";
 import { useInstanceLiveProgress } from "./use-channel-live";
@@ -37,11 +37,16 @@ export const LiveWorkMark = memo(function LiveWorkMark({
   instanceId,
   fallback = "Writing",
   others,
+  open,
+  onToggle,
 }: {
   instanceId: string | undefined;
   /** Said when the Instance reports no step, as when its runtime does not report live output. */
   fallback?: string;
   others?: readonly string[];
+  /** Whether the row lists its steps below, and how to change that: a row with a place for them passes both. */
+  open?: boolean;
+  onToggle?: () => void;
 }) {
   const progress = useInstanceLiveProgress(instanceId);
   const controls = useContext(LiveWorkControlsContext);
@@ -61,6 +66,13 @@ export const LiveWorkMark = memo(function LiveWorkMark({
         <AnimatedIcon icon={Loader2} className="size-3 shrink-0 animate-spin" aria-hidden="true" />
         <span className="min-w-0 truncate" title={step}>{step}</span>
       </span>
+      {onToggle && progress && progress.steps.length > 0 && (
+        <button type="button" aria-expanded={Boolean(open)} aria-label={open ? "Hide steps" : "Show steps"}
+          className="inline-flex shrink-0 items-center rounded hover:text-foreground" data-action="steps"
+          onClick={(event) => { event.preventDefault(); event.stopPropagation(); onToggle(); }}>
+          <ChevronRight aria-hidden="true" className={open ? "size-3 rotate-90 transition-transform" : "size-3 transition-transform"} />
+        </button>
+      )}
       {tally && <span className="shrink-0 tabular-nums">{tally}</span>}
       {others && others.length > 0 && (
         <span className="shrink-0" title={others.join(", ")}>
@@ -86,5 +98,24 @@ export const LiveWorkMark = memo(function LiveWorkMark({
         </button>
       )}
     </span>
+  );
+});
+
+/**
+ * The steps of the stretch of work an Agent is in, oldest first, under its
+ * work row: the tool and what it works on, as its runtime names them. The
+ * finished stretch lists the same steps from its message (`WorkActivityFold`).
+ */
+export const LiveWorkSteps = memo(function LiveWorkSteps({ instanceId }: { instanceId: string }) {
+  const steps = useInstanceLiveProgress(instanceId)?.steps ?? [];
+  if (steps.length === 0) return null;
+  return (
+    <ol className="app-work-fold space-y-0.5 pl-4 text-[12px] text-muted-foreground" data-work-steps={steps.length}>
+      {steps.map((step, index) => (
+        <li key={`${index}:${step.at}`} className="min-w-0 truncate" title={step.detail ? `${step.tool} · ${step.detail}` : step.tool}>
+          <span className="text-foreground">{step.tool}</span>{step.detail && <> · {step.detail}</>}
+        </li>
+      ))}
+    </ol>
   );
 });
