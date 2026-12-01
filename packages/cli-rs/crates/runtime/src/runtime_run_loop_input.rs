@@ -122,13 +122,12 @@ pub(crate) struct RunLoopEvents<'a> {
 }
 
 impl<'a> RunLoopEvents<'a> {
-    /// Events for a loop that also ends on SIGTERM, SIGHUP or Ctrl-C. The
-    /// signals are taken over only once the loop first waits for input.
-    pub fn new(
+    pub(crate) fn with_termination(
         rx: mpsc::UnboundedReceiver<ConnectionEvent>,
         relay: &'a agent_instance_connection::AgentInstanceConnectionClient,
         auto_join_channel_id: Option<&'a str>,
         agent: &'a protocol::SerializedAgent,
+        watch_termination: bool,
     ) -> Self {
         Self {
             rx,
@@ -136,20 +135,26 @@ impl<'a> RunLoopEvents<'a> {
             relay,
             auto_join_channel_id,
             agent,
-            watch_termination: true,
-            termination_signals: None,
+            watch_termination,
+            termination_signals: watch_termination.then(TerminationSignals::new),
             interrupted_turn: None,
             owed_resume: None,
             awaiting_continuation: None,
         }
     }
 
-    /// Events for a loop that leaves process signals to their default handling.
-    pub(crate) fn without_termination(self) -> Self {
-        Self {
-            watch_termination: false,
-            ..self
-        }
+    /// Events for a loop that also ends on SIGTERM, SIGHUP or Ctrl-C.
+    ///
+    /// Signal handlers are installed eagerly so a SIGTERM sent before the loop
+    /// first waits for input (for example during startup or an initial turn)
+    /// cannot kill the wrapper before `shutdown()` tears down its child tree.
+    pub fn new(
+        rx: mpsc::UnboundedReceiver<ConnectionEvent>,
+        relay: &'a agent_instance_connection::AgentInstanceConnectionClient,
+        auto_join_channel_id: Option<&'a str>,
+        agent: &'a protocol::SerializedAgent,
+    ) -> Self {
+        Self::with_termination(rx, relay, auto_join_channel_id, agent, true)
     }
 
     /// Record how the loop's last turn in `channel_id` ended. Only a cancelled

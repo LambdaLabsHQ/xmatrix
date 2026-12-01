@@ -13,6 +13,16 @@ requests before retrying so the recipient gets only one card.
 
 CLI and Hub prompts. Recovery is a CI-validated beta reverting this change.
 
+## Unreleased: live-update handoffs no longer leave orphaned Claude Code sessions running in parallel
+
+When a Claude Code background task completed (`system/task_notification`), the self-started turn cleared `background_tasks` to `0` without marking the Run status `turn_running`, so the daemon could start a live-update handoff (`update-self`) mid-turn. On Unix, `run_claude_print_external` also opted out of `SIGTERM`/`SIGHUP` handling (`without_termination`), so `update-self`'s `SIGTERM` killed the retiring wrapper before `session.shutdown()` could terminate its child process group; after a daemon restart, `UnixRunHandoff::stop_previous()` had no `ProcessTreeGuard` and skipped `terminate_daemon_pid` once the wrapper PID had already exited, leaving the old `claude` process alive in its dead session to run turns and send duplicate messages alongside the replacement wrapper.
+
+- `run_claude_print_external` now installs termination signal handlers eagerly via `RunLoopEvents::new` (before spawning Claude) so `SIGTERM`/`SIGHUP` always runs `session.shutdown()` and tears down the child process tree; `RunLoopEvents::without_termination` is now test-only.
+- `claude_stream_reader` marks the Run status `turn_running` before dropping `background_tasks` when a `task_notification` opens a self-started turn, and settles it back to `turn_completed`/`turn_failed` when the turn ends, times out, or hits EOF.
+- `UnixRunHandoff::stop_previous()`, `rollback_unix_run_handoff()`, and `recover_unix_run_handoff()` now sweep leftover descendants in an exited/zombie wrapper's session while still guarding live PIDs against PID reuse.
+
+CLI. Recovery is a CI-validated beta reverting this change.
+
 ## Unreleased: a work row is who, and under the name what they are doing; the Agents card is paper
 
 Daniel, 2026-12-01: in a work row the one thing that matters is what the Agent is doing, it was the smallest text on the line, and it belongs where a message's words are, not in the header.
