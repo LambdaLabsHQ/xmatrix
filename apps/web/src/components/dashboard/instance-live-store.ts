@@ -1,7 +1,8 @@
 import { shareByKey } from "../../lib/same-value";
 import {
-  applyInstanceLive, commitLiveReply, expireLiveReplies, instanceLiveLabel, isInstanceLiveFrame, keepLiveInstances,
-  liveReplies, liveReplyText, nextLiveReplyExpiry, NO_INSTANCE_LIVE, type InstanceLiveState, type LiveReplyRef,
+  applyInstanceLive, commitLiveReply, expireLiveReplies, instanceLiveLabel, instanceLiveProgress, isInstanceLiveFrame,
+  keepLiveInstances, liveReplies, liveReplyText, liveWork, nextLiveReplyExpiry, NO_INSTANCE_LIVE,
+  type InstanceLiveProgress, type InstanceLiveState, type LiveReplyRef, type LiveWorkRef,
 } from "./instance-live-state";
 
 type Cancel = () => void;
@@ -33,6 +34,7 @@ function timeout(callback: () => void, ms: number): Cancel {
 }
 
 const NO_REPLIES: readonly LiveReplyRef[] = [];
+const NO_WORK: readonly LiveWorkRef[] = [];
 
 /**
  * Holds what the focused Channel's Instances are writing (instance-live-state.ts)
@@ -49,6 +51,9 @@ export function createInstanceLiveStore(options: InstanceLiveStoreOptions = {}) 
   const noInstances: ReadonlySet<string> = new Set();
   let state = NO_INSTANCE_LIVE;
   let replies = NO_REPLIES;
+  let work = NO_WORK;
+  // Read on every frame by each work row: one object per step, so a row redraws only when its own step moves.
+  const progressHeld = new Map<string, InstanceLiveProgress>();
   let focusedChannelId: string | null = null;
   let live: { channelId: string | null; ids: ReadonlySet<string> } = { channelId: null, ids: noInstances };
   let pending: unknown[] = [];
@@ -61,6 +66,7 @@ export function createInstanceLiveStore(options: InstanceLiveStoreOptions = {}) 
     if (next === state) return;
     state = next;
     replies = shareByKey(replies, liveReplies(state), (reply) => reply.replyMessageId);
+    work = shareByKey(work, liveWork(state), (entry) => entry.instanceId);
     cancelExpiry?.();
     const expiry = nextLiveReplyExpiry(state);
     cancelExpiry = expiry === undefined ? null : setTimer(flush, Math.max(0, expiry - now()));
@@ -127,6 +133,17 @@ export function createInstanceLiveStore(options: InstanceLiveStoreOptions = {}) 
     replies: (): readonly LiveReplyRef[] => replies,
     replyText: (replyMessageId: string): string | undefined => liveReplyText(state, replyMessageId),
     label: (instanceId: string): string | undefined => instanceLiveLabel(state.instances.get(instanceId)),
+    /** The Instances at work and not writing a reply. The same array until one begins, ends or starts a reply. */
+    work: (): readonly LiveWorkRef[] => work,
+    /** What an Instance's work row says now; the same object while it says the same. */
+    progress(instanceId: string): InstanceLiveProgress | undefined {
+      const next = instanceLiveProgress(state.instances.get(instanceId));
+      const held = progressHeld.get(instanceId);
+      if (!next) { progressHeld.delete(instanceId); return undefined; }
+      if (held && held.label === next.label && held.detail === next.detail && held.actions === next.actions && held.since === next.since) return held;
+      progressHeld.set(instanceId, next);
+      return next;
+    },
   };
 }
 

@@ -194,3 +194,60 @@ test("a frame that is not what the protocol says is refused", () => {
     frame({ replyAbandoned: "yes" }),
   ]) assert.equal(isInstanceLiveFrame(bad), false, JSON.stringify(bad)?.slice(0, 80));
 });
+
+const { liveWork, instanceLiveProgress } = require("./instance-live-state.ts");
+
+test("an Instance thinking or using tools has a work row; one writing a reply has its reply's row instead", () => {
+  const working = after([{ seq: 1, state: "thinking" }, { seq: 2, state: "tool", toolName: "Bash", toolDetail: "pnpm test" }]);
+  assert.deepEqual(liveWork(working), [{ instanceId: "instance-1", channelId: "channel-1", since: 1_000 }]);
+  const progress = instanceLiveProgress(working.instances.get("instance-1"));
+  assert.deepEqual(progress, { label: "Bash", detail: "pnpm test", actions: 1, since: 1_000 });
+  const replying = applyInstanceLive(working, frame({ seq: 3, replyMessageId: "reply-1", append: "Hi" }), 1_010);
+  assert.deepEqual(liveWork(replying), []);
+});
+
+test("each tool begun counts once, however many frames it reports, and the count runs on through a reply", () => {
+  const state = after([
+    { seq: 1, state: "tool", toolName: "Read" }, { seq: 2, state: "tool", toolName: "Read" },
+    { seq: 3, state: "thinking" }, { seq: 4, state: "tool", toolName: "Read" },
+    { seq: 5, state: "tool", toolName: "Edit" },
+    { seq: 6, replyMessageId: "reply-1", append: "done" },
+  ]);
+  assert.equal(state.instances.get("instance-1").actions, 3);
+});
+
+test("a tool summary is kept to one bounded line and only while a tool runs", () => {
+  const long = "x".repeat(400);
+  const state = after([{ seq: 1, state: "tool", toolName: "Grep", toolDetail: `  ${long}  ` }]);
+  assert.equal(state.instances.get("instance-1").toolDetail.length, 160);
+  const next = applyInstanceLive(state, frame({ seq: 2, state: "thinking", toolDetail: "ignored" }), 1_010);
+  assert.equal(next.instances.get("instance-1").toolDetail, undefined);
+});
+
+test("a stretch's message ends the stretch, keeps a reply being written, and the next name starts afresh", () => {
+  let state = after([
+    { seq: 1, state: "tool", toolName: "Read", workMessageId: "work-1" },
+    { seq: 2, state: "tool", toolName: "Edit", workMessageId: "work-1" },
+  ]);
+  assert.equal(liveWork(state)[0].workMessageId, "work-1");
+  state = applyInstanceLive(state, frame({ seq: 3, replyMessageId: "reply-1", append: "Hi", workMessageId: "work-1" }), 1_100);
+  state = commitLiveReply(state, "work-1");
+  const entry = state.instances.get("instance-1");
+  assert.equal(entry.replyMessageId, "reply-1");
+  assert.equal(entry.text, "Hi");
+  assert.equal(entry.actions, 0);
+  assert.equal(entry.workMessageId, undefined);
+  // A late frame still naming the ended stretch does not begin it again.
+  state = applyInstanceLive(state, frame({ seq: 4, replyMessageId: "reply-1", append: "!", workMessageId: "work-1" }), 1_200);
+  assert.equal(state.instances.get("instance-1").workMessageId, undefined);
+  state = commitLiveReply(state, "reply-1");
+  state = applyInstanceLive(state, frame({ seq: 5, state: "tool", toolName: "Bash", workMessageId: "work-2" }), 2_000);
+  assert.deepEqual(liveWork(state), [{ instanceId: "instance-1", channelId: "channel-1", since: 2_000, workMessageId: "work-2" }]);
+  assert.equal(state.instances.get("instance-1").actions, 1);
+});
+
+test("a frame whose tool summary or stretch name is not text is refused", () => {
+  assert.equal(isInstanceLiveFrame(frame({ state: "tool", toolDetail: 3 })), false);
+  assert.equal(isInstanceLiveFrame(frame({ workMessageId: {} })), false);
+  assert.equal(isInstanceLiveFrame(frame({ state: "tool", toolName: "Read", toolDetail: "a.ts", workMessageId: "w" })), true);
+});

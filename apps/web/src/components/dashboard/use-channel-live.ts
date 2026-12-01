@@ -3,7 +3,7 @@
 import { createContext, useCallback, useContext, useEffect, useSyncExternalStore } from "react";
 import { isLiveAgentStatus, type ChannelSnapshot, type LiveChannel } from "@xmatrix/protocol";
 import type { ChannelLive } from "./channel-live";
-import type { LiveReplyRef } from "./instance-live-state";
+import type { InstanceLiveProgress, LiveReplyRef, LiveWorkRef } from "./instance-live-state";
 import type { InstanceLiveStore } from "./instance-live-store";
 import { useRealtimeChannelValue, type LiveChannelSource } from "./realtime-channels";
 
@@ -39,6 +39,32 @@ export function useChannelLiveWatch(live: ChannelLive, channel: ChannelSnapshot 
 /** The replies being written in the open Channel. The same array until one begins or ends. */
 export function useLiveReplies(store: InstanceLiveStore): readonly LiveReplyRef[] {
   return useSyncExternalStore(store.subscribe, store.replies, store.replies);
+}
+
+/** The Instances at work in the open Channel that are not writing a reply. The same array until that changes. */
+export function useLiveWork(store: InstanceLiveStore): readonly LiveWorkRef[] {
+  return useSyncExternalStore(store.subscribe, store.work, store.work);
+}
+
+/** What an Instance's work row says now: its step and how far the stretch has come. */
+export function useInstanceLiveProgress(instanceId: string | undefined): InstanceLiveProgress | undefined {
+  const store = useContext(InstanceLiveContext);
+  const subscribe = useCallback((notify: () => void) => store?.subscribe(notify) ?? noSubscription(), [store]);
+  const snapshot = useCallback(() => (store && instanceId ? store.progress(instanceId) : undefined), [store, instanceId]);
+  return useSyncExternalStore(subscribe, snapshot, snapshot);
+}
+
+/**
+ * The Instances whose work the timeline draws now, one id per line: those at
+ * work and those writing a reply. The dock leaves these to the timeline.
+ */
+export function useTimelineLiveInstanceIds(): string {
+  const store = useContext(InstanceLiveContext);
+  const subscribe = useCallback((notify: () => void) => store?.subscribe(notify) ?? noSubscription(), [store]);
+  const snapshot = useCallback(() => (store
+    ? [...new Set([...store.work().map((entry) => entry.instanceId), ...store.replies().map((reply) => reply.instanceId)])].sort().join("\n")
+    : ""), [store]);
+  return useSyncExternalStore(subscribe, snapshot, snapshot);
 }
 
 function useInstanceLiveValue(read: (store: InstanceLiveStore) => string | undefined): string | undefined {
