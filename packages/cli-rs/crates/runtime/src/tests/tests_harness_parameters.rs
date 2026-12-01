@@ -652,11 +652,24 @@ async fn claude_parameters_with_process_recovery() {
                 None,
             );
             assert!(session.presentation().models.is_empty());
+            assert!(
+                session.presentation().snapshot(None).models.is_none(),
+                "unobserved Claude catalog must be omitted rather than sent as an empty withdrawal"
+            );
             let startup = session.presentation().commands.unwrap_or_default();
             assert!(startup.iter().all(|command| command.mode.as_deref() != Some("passthrough")),
                 "startup must not manufacture native commands: {startup:?}");
             assert!(session.select_effort("ultracode").await.is_err());
             session.discover_parameters().await.unwrap();
+            assert!(
+                session
+                    .presentation()
+                    .snapshot(None)
+                    .models
+                    .as_ref()
+                    .is_some_and(|models| !models.is_empty()),
+                "observed Claude catalog must be published once initialize answers"
+            );
             session.select_effort("future-effort").await.unwrap();
             assert!(session.presentation().parameters.iter().any(|p| p.id == "effort"
                 && p.options.contains(&"ultracode".into())

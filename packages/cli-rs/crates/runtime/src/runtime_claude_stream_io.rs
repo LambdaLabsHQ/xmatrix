@@ -480,6 +480,7 @@ fn claude_observed_presentation(
     overlay: &[String],
 ) -> crate::AgentPresentationSnapshot {
     let facts = controls.parameter_facts();
+    let models_reported = facts.models.is_some();
     let models = facts.models.unwrap_or_default();
     let model = controls.current();
     let effort = controls.current_effort();
@@ -491,7 +492,7 @@ fn claude_observed_presentation(
             model,
             effort,
             models,
-            models_reported: true,
+            models_reported,
             parameters: Some(parameters),
             ..Default::default()
         },
