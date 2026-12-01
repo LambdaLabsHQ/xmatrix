@@ -1,4 +1,4 @@
-import { createPgSpawnableScenario, inTestTransaction, isSpawnOf, runHubCommand as run, startPgHubWorker } from "./agent-launch-postgres.fixture.mjs";
+import { channelSpaceId, createPgSpawnableScenario, inTestTransaction, isSpawnOf, runHubCommand as run, startPgHubWorker } from "./agent-launch-postgres.fixture.mjs";
 import { assert, channelHistory, mintAgentRunToken, MOCK_TOKEN, postChannelMessage, randomUUID, test } from "./agent-mention-spawn.fixture.mjs";
 
 const program = source => `Run this review.\n\n\`\`\`norn run\n${source}\n\`\`\``;
@@ -112,6 +112,70 @@ switch run(@codex, "Review the design")->wait {
     const unreached = await until(async () => (await messages()).find(message =>
       message.replyToMessageId === nobody.messageId && message.body.startsWith("The program finished")), "the unreachable request's end");
     assert.equal(unreached.body, "The program finished: Nobody named @Nemo can read this conversation");
+
+    // A single message can carry multiple `norn run` (and `norn 1 run`) blocks: each runs independently and replies to that message.
+    const multi = (await postChannelMessage(worker, MOCK_TOKEN, channelId, [
+      "Run two confirmations in one message.",
+      "",
+      "```norn run first",
+      `switch confirm(@Norn, "Approve batch A?")->wait { | Answered(Yes) => "batch-a-ok" | other => fail(other) }`,
+      "```",
+      "",
+      "```norn",
+      `ask(@Norn, "shown only, not started")->wait`,
+      "```",
+      "",
+      "```norn 1 run second",
+      `switch confirm(@Norn, "Approve batch B?")->wait { | Answered(Yes) => "batch-b-ok" | other => fail(other) }`,
+      "```",
+    ].join("\n"))).message;
+    const multiCards = await until(async () => {
+      const found = (await messages()).filter(message =>
+        message.replyToMessageId === multi.messageId && message.messageResidual?.appMetadata?.nornRequest);
+      return found.length === 2 ? found : null;
+    }, "both cards from the multi-program message");
+    const spaceId = await channelSpaceId(channelId);
+    const statusBefore = await (await worker.fetch(
+      `/api/spaces/${encodeURIComponent(spaceId)}/norn-programs/${encodeURIComponent(multi.messageId)}`,
+      { headers: { Authorization: `Bearer ${MOCK_TOKEN}` } },
+    )).json();
+    assert.equal(statusBefore.programs.length, 2);
+    assert.deepEqual(statusBefore.programs.map(entry => [entry.blockIndex ?? 0, entry.state]), [[0, "running"], [1, "running"]]);
+    assert.equal(statusBefore.program.blockIndex ?? 0, 0);
+    for (const multiCard of multiCards) {
+      assert.equal((await (await answer(multiCard.messageResidual.appMetadata.nornRequest.ref, { outcome: "answered", text: "Yes" })).json()).status, "completed");
+    }
+    const multiEnds = await until(async () => {
+      const found = (await messages()).filter(message =>
+        message.replyToMessageId === multi.messageId && message.body.startsWith("The program finished:"));
+      return found.length === 2 ? found : null;
+    }, "both end reports from the multi-program message");
+    assert.deepEqual(multiEnds.map(entry => entry.body).sort(), [
+      "The program finished: batch-a-ok",
+      "The program finished: batch-b-ok",
+    ]);
+
+    // When one block in a multi-block message fails to check, valid siblings still start and the failure is reported.
+    const partial = (await postChannelMessage(worker, MOCK_TOKEN, channelId, [
+      "```norn run broken",
+      `ask(@Norn, "missing wait")`,
+      "```",
+      "",
+      "```norn run valid",
+      `switch ask(@Nemo, "Who?")->wait { | Broke(why) => why | other => fail(other) }`,
+      "```",
+    ].join("\n"))).message;
+    const partialNotice = await until(async () => (await messages()).find(message =>
+      message.replyToMessageId === partial.messageId && message.body.startsWith("Started 1 of 2 programs")), "the partial-start notice");
+    assert.match(partialNotice.body, /Block 1 \(`broken`\)/u);
+    const partialEnd = await until(async () => (await messages()).find(message =>
+      message.replyToMessageId === partial.messageId && message.body.startsWith("The program finished:")), "the valid sibling's end");
+    assert.equal(partialEnd.body, "The program finished: Nobody named @Nemo can read this conversation");
+    const partialStatus = await (await worker.fetch(
+      `/api/spaces/${encodeURIComponent(spaceId)}/norn-programs/${encodeURIComponent(partial.messageId)}`,
+      { headers: { Authorization: `Bearer ${MOCK_TOKEN}` } },
+    )).json();
+    assert.deepEqual(partialStatus.programs.map(entry => [entry.blockIndex, entry.state]), [[1, "completed"]]);
   } finally {
     daemon?.ws.close();
     await worker.stop();

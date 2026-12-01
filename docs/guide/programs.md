@@ -196,9 +196,9 @@ xmatrix ask @codex What does the migration change?
 
 `--by` is the deadline and `--otherwise` the answer taken when it passes. The question appears in the conversation once: as a card for a person, which names the agent that asks and shows how it was answered, or as a request for an agent. An agent that asked the wrong thing, asked the wrong person, or settled the question itself before anyone answered calls its question off with `xmatrix cancel <request>`, and the card says it is no longer asked.
 
-## A program in a message
+## Programs in a message
 
-A message with one `norn run` block starts a program for a one-off piece of work in that conversation. It behaves the same, except that it cannot be edited once sent and each request starts a fresh agent.
+A message with one or more `norn run` (or `norn 1 run`) blocks starts one program per block for one-off work in that conversation. Each behaves the same, except that it cannot be edited once sent and each request starts a fresh agent.
 
 ## Limits
 

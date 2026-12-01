@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import { nornFlow } from "../src/norn-plan.ts";
-import { appStream, checkNornProgram, githubStream, guardRunningNornBlocks, nornActionAnswer, nornAnswerBody, nornAsking, nornBlocks, nornOutcomeText, nornPageEnd, nornPersonBody, nornQuestionSource, nornRequestCard, personHolder, nornDelivery, nornProgramIn, nornProgramProblems, nornStartLedger, nornStep, readNornAnswer } from "../src/norn-host.ts";
+import { appStream, checkNornProgram, githubStream, guardRunningNornBlocks, nornActionAnswer, nornAnswerBody, nornAsking, nornBlocks, nornOutcomeText, nornPageEnd, nornPersonBody, nornQuestionSource, nornRequestCard, personHolder, nornDelivery, nornProgramsIn, nornProgramProblems, nornStartLedger, nornStep, readNornAnswer } from "../src/norn-host.ts";
 
 const review = `type verdict = Sound | Flawed(string)
 let rec settle = draft =>
@@ -28,10 +28,16 @@ function program(source) {
 }
 
 test("only a top-level block tagged norn run is a program", () => {
-  assert.deepEqual(nornProgramIn(fenced(review)), { source: review });
-  assert.equal(nornProgramIn(fenced(review, "norn")), undefined);
-  assert.equal(nornProgramIn(`> \`\`\`norn run\n> ${review.split("\n")[0]}\n> \`\`\``), undefined);
-  assert.match(nornProgramIn(fenced(review) + fenced(review)).refusal, /one program/u);
+  assert.deepEqual(nornProgramsIn(fenced(review)), [{ name: "main", source: review, index: 0 }]);
+  assert.equal(nornProgramsIn(fenced(review, "norn")), undefined);
+  assert.equal(nornProgramsIn(`> \`\`\`norn run\n> ${review.split("\n")[0]}\n> \`\`\``), undefined);
+  // A message may carry multiple `norn run` blocks (named, unnamed, or sharing a name), indexed in order.
+  assert.deepEqual(nornProgramsIn(`${fenced("1", "norn run")}\n${fenced("2", "norn run")}`),
+    [{ name: "main", source: "1", index: 0 }, { name: "main", source: "2", index: 1 }]);
+  assert.deepEqual(nornProgramsIn(`${fenced("1", "norn run first")}\n${fenced("shown", "norn")}\n${fenced("2", "norn 1 run second")}`),
+    [{ name: "first", source: "1", index: 0 }, { name: "second", edition: "1", source: "2", index: 1 }]);
+  // Exceeding the per-message bound is refused cleanly.
+  assert.match(nornProgramsIn(Array.from({ length: 21 }, (_, i) => fenced(`${i}`, `norn run p${i}`)).join("\n")).refusal, /at most 20 programs/u);
   assert.match(checkNornProgram(`run(@codex, "x")`).refusal, /^1:1 /u);
   // On a page a block may carry a name; without one it is `main`.
   assert.deepEqual(nornBlocks(`${fenced(review, "norn run review")}\n${fenced("1")}`),
@@ -51,11 +57,11 @@ test("a block tagged norn run that runs nothing says why, wherever it is read", 
     ["```norn run 2nd", "```norn run two words", "```norn run twice", "```norn run twice"]);
   assert.match(nornProgramProblems(page)[0].problem, /names no program/u);
   assert.match(nornProgramProblems(page)[2].problem, /Two blocks are named twice/u);
-  // A message's block is refused with the same words, not ignored.
-  assert.match(nornProgramIn(fenced(review, "norn run 2nd")).refusal, /^The program was not started: `norn run 2nd` names no program/u);
+  // A message's block carries the same problem, not ignored.
+  assert.match(nornProgramsIn(fenced(review, "norn run 2nd"))[0].problem, /^`norn run 2nd` names no program/u);
   // Dual-header compatibility: `norn run review` and `norn 1 run review` share one identity,
   // and an unsupported edition keeps its name with a clear problem under its own opening line.
-  assert.deepEqual(nornProgramIn(fenced(review, "norn 1 run")), { source: review });
+  assert.deepEqual(nornProgramsIn(fenced(review, "norn 1 run")), [{ name: "main", edition: "1", source: review, index: 0 }]);
   const mixed = [fenced(review, "norn run review"), fenced(review, "norn 1 run review")].join("\n");
   assert.deepEqual(nornProgramProblems(mixed).map(problem => problem.source), ["```norn run review", "```norn 1 run review"]);
   assert.match(nornProgramProblems(mixed)[0].problem, /Two blocks are named review/u);

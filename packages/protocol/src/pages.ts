@@ -681,6 +681,32 @@ export function nornRunBlock(info: unknown): { name: string; edition?: string; p
   });
 }
 
+/** Maximum number of top-level `norn run` blocks a single Channel message can start. */
+export const MAX_MESSAGE_NORN_PROGRAMS = 20;
+
+const NORN_MESSAGE_BLOCK_DELIMITER = "#norn:";
+
+/**
+ * The program identity for the `blockIndex`-th (0-based) top-level `norn run`
+ * block in a Channel message. Block 0 keeps the bare `messageId` so single-program
+ * messages, Page run messages, and command-asked questions stay unchanged.
+ */
+export function nornMessageProgramId(messageId: string, blockIndex: number): string {
+  return blockIndex === 0 ? messageId : `${messageId}${NORN_MESSAGE_BLOCK_DELIMITER}${blockIndex}`;
+}
+
+/** Inverse of `nornMessageProgramId`: recovers the source message ID and 0-based block index. */
+export function parseNornMessageProgramId(programId: string): { messageId: string; blockIndex: number } {
+  const at = programId.lastIndexOf(NORN_MESSAGE_BLOCK_DELIMITER);
+  if (at > 0) {
+    const suffix = programId.slice(at + NORN_MESSAGE_BLOCK_DELIMITER.length);
+    if (/^[1-9]\d*$/u.test(suffix)) {
+      return { messageId: programId.slice(0, at), blockIndex: Number(suffix) };
+    }
+  }
+  return { messageId: programId, blockIndex: 0 };
+}
+
 /** A single branch (`Std.each` / `forEach(~per=...)` or `spawn(~key=...)`) of a Page program. */
 export interface PageProgramBranchStatus {
   /** Stable branch key (e.g. `each:<id>` or `spawn:<key>`). */
@@ -714,4 +740,6 @@ export interface PageProgramStatus {
   next: PageProgramStep[];
   /** Per-branch isolated conversations and status for programs that fan out via `each` / `forEach(~per)` / `spawn(~key)`. */
   branches?: PageProgramBranchStatus[];
+  /** 0-based position among the `norn run` blocks of the Channel message that started this program. */
+  blockIndex?: number;
 }

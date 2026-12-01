@@ -6,7 +6,7 @@
  */
 import { memo, type ReactNode } from "react";
 import renderMarkdown, { type Components } from "react-markdown";
-import type { ConnectorInvocation } from "@xmatrix/protocol";
+import { nornRunBlock, type ConnectorInvocation } from "@xmatrix/protocol";
 import { markdownRemarkPlugins } from "@/lib/markdown-plugins";
 
 import { PLAIN_TEXT_MESSAGE_LENGTH } from "./workspace-shell-constants";
@@ -38,6 +38,19 @@ export const RichMessageContent = memo(function RichMessageContent(input: RichMe
   return prepareRichMessageContent(input).content;
 });
 
+/** Marks each top-level `norn run` fenced block with its 0-based index, matching the Hub's `nornProgramsIn`. */
+function remarkNornRunBlocks(counter: { count: number }) {
+  return (tree: { children?: Array<{ type?: string; lang?: string | null; meta?: string | null; data?: { hProperties?: Record<string, unknown> } }> }) => {
+    for (const node of tree.children ?? []) {
+      if (node.type !== "code") continue;
+      const info = [node.lang, node.meta].filter(Boolean).join(" ");
+      if (!nornRunBlock(info)) continue;
+      node.data ??= {};
+      node.data.hProperties = { ...node.data.hProperties, "data-norn-run-index": String(counter.count++) };
+    }
+  };
+}
+
 /** Prepare the displayed body and the attachments it actually draws together.
  * react-markdown's synchronous API runs its plugins now and returns React nodes;
  * only those image nodes consume attachments from the message's fallback grid. */
@@ -49,8 +62,9 @@ export function prepareRichMessageContent({
   connectorChip,
 }: RichMessageInput) {
   const picturedPlaces = new Set<number>();
+  const nornRunBlocks = { count: 0 };
   if (!body) {
-    return { content: null, picturedPlaces };
+    return { content: null, picturedPlaces, nornRunBlockCount: 0 };
   }
 
   const renderedBody = collapsed ? collapsedMessagePreview(body) : body;
@@ -68,7 +82,7 @@ export function prepareRichMessageContent({
     <pre className="message-plain-text whitespace-pre-wrap font-sans [overflow-wrap:anywhere]">
       <MentionRichText text={markdownBody} rawMarkdown />
     </pre>
-  ) : renderMarkdown({ children: markdownBody, remarkPlugins: MESSAGE_REMARK_PLUGINS,
+  ) : renderMarkdown({ children: markdownBody, remarkPlugins: [...MESSAGE_REMARK_PLUGINS, [remarkNornRunBlocks, nornRunBlocks]],
     rehypePlugins: [[recordMessagePictures, picturedPlaces]], urlTransform: messageUrlTransform,
     components: citingComponents(picturingComponents(components)) });
 
@@ -87,5 +101,5 @@ export function prepareRichMessageContent({
       {prose}
     </div>
   );
-  return { content, picturedPlaces };
+  return { content, picturedPlaces, nornRunBlockCount: nornRunBlocks.count };
 }

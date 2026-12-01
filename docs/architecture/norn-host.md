@@ -10,15 +10,19 @@ checker, evaluator and ledger.
 
 ## What a program is
 
-A message whose Markdown has one top-level fenced block tagged `norn run` is
-a program. A block tagged `norn` is only shown, and so is one inside a quote.
-The message is the program's identity: seen again, it starts nothing. People
-and Agents start a program the same way, by sending the message.
+A message whose Markdown has one or more top-level fenced blocks tagged `norn run`
+(or `norn 1 run`) starts one program per block (up to 20 blocks per message).
+A block tagged `norn` is only shown, and so is one inside a quote. Each block's
+identity is `(message, blockIndex)`: block 0 keeps the bare `messageId`, and
+subsequent blocks use `<messageId>#norn:<index>`. Seen again, a message starts
+nothing twice. People and Agents start programs the same way, by sending the
+message.
 
-The Hub checks the program when the message is committed. A program that does
-not check starts nothing, and a reply under the message names the line and
-column of each error. One that checks runs with its author's authority: the
-person who wrote it, or the owner of the Agent Run that did.
+The Hub checks each program when the message is committed. A block that does not
+check starts nothing without keeping valid sibling blocks from starting, and a
+reply under the message names each error with line and column. Each block that
+checks runs independently with its author's authority: the person who wrote it,
+or the owner of the Agent Run that did, and replies to the source message.
 
 ## Programs on a Page
 
@@ -139,13 +143,13 @@ the ledger, so the reading is given a number of evaluations that shrinks as
 the ledger grows, follows the main line first, and says where it stopped.
 
 The flow comes with a program's status (`next`), for a Page's blocks and for
-the program a message carries: `GET /api/spaces/:space/norn-programs/:message`
-answers how that program stands, for whoever can read its conversation, and
-`null` for a message that is no program. The Web draws one flow
-(`program-flow.ts`): under the block on a Page, and over the program's text
-in its conversation, where what a request asks is read in full. A block that
-has not started is drawn from an empty ledger, so its flow is there before
-its first pass.
+the programs a message carries: `GET /api/spaces/:space/norn-programs/:message`
+answers how each started program stands (`programs`, in block order, plus
+`program` as the first or `null`), for whoever can read its conversation. The
+Web draws one flow (`program-flow.ts`) under each block on a Page, and over
+each `norn run` block in its conversation, where what a request asks is read in
+full. A block that has not started is drawn from an empty ledger, so its flow
+is there before its first pass.
 
 ## State
 

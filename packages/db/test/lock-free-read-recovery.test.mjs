@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 
-import { getMachineName, PostgresPageRepository, PostgresWorkspaceRepository, readDeletedConversations, readNornProgram, readNornRequest,
+import { getMachineName, PostgresPageRepository, PostgresWorkspaceRepository, readDeletedConversations, readMessageNornPrograms, readNornRequest,
   readPageNornPrograms, readWaitingNornPrograms } from "../dist/index.js";
 import { PostgresMachineLifecycleRepository } from "../dist/runtime-lifecycle-control.js";
 import { activePlacementRow, recordingDatabase } from "./recording-database.fixture.mjs";
@@ -20,8 +20,8 @@ function respond(query) {
     actor_access: null, is_governance: false,
   }];
   if (query.name === "page_tree_reads_v1") return [{ page_id: "page-1", revision: "2" }];
-  if (query.name === "norn_program_view_v1") return [{
-    channel_id: "channel-1", page_name: "stability", source: "source", state: "running", ledger_json: {},
+  if (query.name === "norn_message_programs_view_v1") return [{
+    program_id: "program-1", channel_id: "channel-1", page_name: "stability", source: "source", state: "running", ledger_json: {},
   }];
   if (query.name === "norn_request_view_v2") return [{ channel_id: "channel-1", holder: "grok", delegated_by_reader: false, request_json: {} }];
   if (query.name === "norn_deleted_conversations_v1") return [{ channel_id: "gone" }];
@@ -63,7 +63,7 @@ test("lock-free name, tree, norn and terminal-instance reads do not open BEGIN (
   assert.equal(tree.pages[0].pageId, "page-1");
   assert.equal(tree.pages[0].readRevision, 2);
 
-  const program = await readNornProgram(database, {
+  const [program] = await readMessageNornPrograms(database, {
     requestId: "program", spaceId: "space-1", programId: "program-1", userId: "user-1",
   });
   assert.equal(program.channelId, "channel-1");
@@ -103,7 +103,7 @@ test("lock-free name, tree, norn and terminal-instance reads do not open BEGIN (
   };
   requireSingleRead(database, "machine.get-name");
   requireSingleRead(unnamed, "machine.get-name");
-  for (const operation of ["page.tree", "norn.program", "norn.request", "norn.deleted-conversations",
+  for (const operation of ["page.tree", "norn.message-programs", "norn.request", "norn.deleted-conversations",
     "norn.page-programs", "norn.waiting-programs", "machine-lifecycle.terminal-instances",
     "workspace.list", "workspace.get_exact"]) {
     requireSingleRead(database, operation);
