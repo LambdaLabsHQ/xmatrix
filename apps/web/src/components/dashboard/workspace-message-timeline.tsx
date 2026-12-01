@@ -153,7 +153,7 @@ import { QuotaRetryNotice } from "./quota-retry-notice";
 import { useChannelWithInstanceIdentities } from "./realtime-channels";
 import { useMessageSenderStatus } from "./realtime-message-avatar";
 import { useLiveReplyText } from "./use-channel-live";
-import { LiveWorkMark } from "./live-work-mark";
+import { LiveWorkMark, LiveWorkSteps } from "./live-work-mark";
 import { liveWorkOf } from "./live-reply-rows";
 import { parsePresentedRoutingDecision, RoutingDecisionBoard } from "./routing-decision-board";
 import {
@@ -1127,9 +1127,12 @@ const MessageRow = memo(function MessageRow({
   const writing = Boolean(message.writing);
   // A work row: an Agent at work that is not writing a reply. It has no words, only its step.
   const liveWork = writing ? liveWorkOf(message.metadata) : undefined;
+  // A work row has no words, so its steps have its body to open into; a reply being written keeps its body for its words.
+  const [workStepsOpen, setWorkStepsOpen] = useState(false);
+  const toggleWorkSteps = useCallback(() => setWorkStepsOpen((open) => !open), []);
   const liveMark = writing && (
     <LiveWorkMark instanceId={liveWork?.instanceId ?? message.senderInstanceId} fallback={liveWork ? "Working" : "Writing"}
-      others={liveWork?.others} />
+      others={liveWork?.others} {...(liveWork ? { open: workStepsOpen, onToggle: toggleWorkSteps } : {})} />
   );
   const writingBody = useDeferredValue(useLiveReplyText(writing ? message.messageId : undefined));
   const messageBody = writing ? writingBody ?? "" : message.body;
@@ -1642,6 +1645,8 @@ const MessageRow = memo(function MessageRow({
     baseCardBody = <GitHubWordsSlip fact={githubFact} />;
   } else if (workActivity) {
     baseCardBody = <WorkActivityFold activity={workActivity} />;
+  } else if (liveWork && workStepsOpen) {
+    baseCardBody = <LiveWorkSteps instanceId={liveWork.instanceId} />;
   } else if (connectorReceipt) {
     baseCardBody = (
       <div {...(message.messageId && !connectorReceipt.some((e) => e.private) ? { [MESSAGE_BODY_ATTRIBUTE]: message.messageId } : {})}>

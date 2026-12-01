@@ -140,7 +140,7 @@ export function createInstanceLiveStore(options: InstanceLiveStoreOptions = {}) 
       const next = instanceLiveProgress(state.instances.get(instanceId));
       const held = progressHeld.get(instanceId);
       if (!next) { progressHeld.delete(instanceId); return undefined; }
-      if (held && held.label === next.label && held.detail === next.detail && held.actions === next.actions && held.since === next.since) return held;
+      if (held && held.label === next.label && held.detail === next.detail && held.actions === next.actions && held.since === next.since && held.steps === next.steps) return held;
       progressHeld.set(instanceId, next);
       return next;
     },

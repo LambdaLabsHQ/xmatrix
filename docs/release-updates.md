@@ -1,5 +1,11 @@
 # Release Updates
 
+## Unreleased: an Agent's live work row opens to list its steps so far
+
+A work row showed only the step an Agent was on. It now has a small arrow once the stretch has a step: opened, the row lists the tools begun in this stretch, oldest first, each with what it works on, as the runtime names them (the newest 50). When the stretch ends, its folded line (`Worked for …`) lists the same steps from the committed message. A reply being written keeps its body for its words and has no arrow.
+
+Web only. Recovery is a CI-validated beta reverting this change.
+
 ## Unreleased: a finished stretch of an Agent's work folds to one line in the conversation
 
 When an Agent's runtime commits a stretch of work (`kind: "work"`), the conversation shows it as one quiet line, `Worked for 38s · 6 actions`, standing where its live work row stood, since both carry the same message id. Opening the line lists each step the runtime recorded: the time, the tool and what it worked on. A stretch with no steps is the line alone. It is not counted among the messages to catch up on in "Since you last read".
