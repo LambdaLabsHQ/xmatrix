@@ -364,13 +364,17 @@ pub(crate) fn render_channel_context_block(
     messages: &[ChannelMessage],
     read_at: Option<&str>,
 ) -> Option<String> {
-    if messages.is_empty() {
+    let shown: Vec<&ChannelMessage> = messages
+        .iter()
+        .filter(|message| !xmatrix_cli_core::protocol::is_work_activity(message.metadata.as_ref()))
+        .collect();
+    if shown.is_empty() {
         return None;
     }
-    let entries: String = messages
+    let entries: String = shown
         .iter()
         .map(|message| {
-            let mut brief = message.clone();
+            let mut brief = (*message).clone();
             if brief.body.chars().count() > CONTEXT_ENTRY_MAX_CHARS {
                 brief.body = brief.body.chars().take(CONTEXT_ENTRY_MAX_CHARS).collect();
                 brief.body.push('…');
@@ -384,7 +388,7 @@ pub(crate) fn render_channel_context_block(
          \n\
          {entries}\
          End of channel context.",
-        messages.len()
+        shown.len()
     ))
 }
 

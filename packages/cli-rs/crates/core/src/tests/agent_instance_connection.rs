@@ -767,6 +767,7 @@ fn a_report_is_sent_again_on_every_new_writer_until_the_hub_answers_it() {
     let report = |request_id: &str| AgentInstanceClientMessage::ChannelActivity {
         request_id: Some(request_id.into()),
         channel_id: "ch-1".into(),
+        message_id: None,
         activity: ChannelActivity::PullRequest {
             url: "https://github.com/acme/app/pull/7".into(),
             repository: None,
@@ -1565,6 +1566,8 @@ fn live_frame(channel_id: &str) -> crate::protocol::LiveOutputFrame {
         state: crate::protocol::LiveOutputState::Writing,
         append: Some("words".into()),
         tool_name: None,
+        tool_detail: None,
+        work_message_id: None,
         reply_message_id: None,
         reply_to_message_id: None,
         reply_abandoned: None,

@@ -830,6 +830,19 @@ pub struct ChannelMessage {
 /// Metadata provenance of an activity entry (docs/design/conversation-activity.md).
 pub(crate) const CHANNEL_ACTIVITY_PROVENANCE: &str = "activity";
 
+/// Maximum steps stored in one committed work activity entry.
+pub const WORK_ACTIVITY_MAX_STEPS: usize = 50;
+
+/// One sanitized tool step recorded in a committed work activity entry.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct WorkActivityStep {
+    pub tool: String,
+    #[serde(skip_serializing_if = "Option::is_none", default)]
+    pub detail: Option<String>,
+    pub at: String,
+}
+
 /// A fact a Run's runtime observed about its own work, reported with
 /// `channel_activity` and kept in the timeline as a compact entry.
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
@@ -845,6 +858,11 @@ pub enum ChannelActivity {
         repository: Option<String>,
         #[serde(skip_serializing_if = "Option::is_none", default)]
         number: Option<u64>,
+    },
+    Work {
+        started_at: String,
+        ended_at: String,
+        steps: Vec<WorkActivityStep>,
     },
 }
 
@@ -864,14 +882,24 @@ fn is_channel_activity(metadata: Option<&serde_json::Value>) -> bool {
         == Some(CHANNEL_ACTIVITY_PROVENANCE)
 }
 
+fn activity_kind(metadata: Option<&serde_json::Value>) -> Option<&str> {
+    if !is_channel_activity(metadata) {
+        return None;
+    }
+    metadata?
+        .get("xmatrixActivity")?
+        .get("kind")?
+        .as_str()
+}
+
+/// Whether a message is a committed runtime work summary (`kind: "work"`).
+pub fn is_work_activity(metadata: Option<&serde_json::Value>) -> bool {
+    activity_kind(metadata) == Some("work")
+}
+
 /// A runtime plan entry stored before plans were retired.
 fn is_retired_plan(metadata: Option<&serde_json::Value>) -> bool {
-    is_channel_activity(metadata)
-        && metadata
-            .and_then(|metadata| metadata.get("xmatrixActivity"))
-            .and_then(|activity| activity.get("kind"))
-            .and_then(serde_json::Value::as_str)
-            == Some("plan")
+    activity_kind(metadata) == Some("plan")
 }
 
 /// How history prints an entry nobody needs to read in full
@@ -911,6 +939,37 @@ pub(crate) fn channel_activity_line(activity: &ChannelActivity) -> String {
             }
             _ => format!("↗ Opened pull request {url}"),
         },
+        ChannelActivity::Work {
+            started_at,
+            ended_at,
+            steps,
+        } => {
+            let duration = format_work_duration(started_at, ended_at);
+            match steps.len() {
+                0 => format!("Worked for {duration}"),
+                1 => format!("Worked for {duration} · 1 action"),
+                count => format!("Worked for {duration} · {count} actions"),
+            }
+        }
+    }
+}
+
+fn format_work_duration(started_at: &str, ended_at: &str) -> String {
+    let format = &time::format_description::well_known::Rfc3339;
+    let elapsed_secs = time::OffsetDateTime::parse(started_at, format)
+        .ok()
+        .zip(time::OffsetDateTime::parse(ended_at, format).ok())
+        .map(|(start, end)| (end - start).whole_milliseconds().max(0))
+        .map_or(1, |ms| ((ms + 500) / 1000).max(1));
+    if elapsed_secs < 60 {
+        return format!("{elapsed_secs}s");
+    }
+    let minutes = elapsed_secs / 60;
+    let seconds = elapsed_secs % 60;
+    if seconds == 0 {
+        format!("{minutes}m")
+    } else {
+        format!("{minutes}m {seconds}s")
     }
 }
 
@@ -1224,6 +1283,8 @@ pub(crate) struct AgentInstanceConnectMessage {
 pub const AGENT_RUNTIME_LIVE_OUTPUT: &str = "live_output_v1";
 /// A frame appends at most this many characters; longer text is split.
 pub const LIVE_OUTPUT_APPEND_MAX_CHARS: usize = 4_000;
+/// A tool detail carries at most this many sanitized single-line characters.
+pub const LIVE_OUTPUT_TOOL_DETAIL_MAX_CHARS: usize = 160;
 
 /// What an Instance is doing at this moment of its turn.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -1251,6 +1312,12 @@ pub struct LiveOutputFrame {
     /// With `tool`: the tool's name only, never its input or output.
     #[serde(skip_serializing_if = "Option::is_none", default)]
     pub tool_name: Option<String>,
+    /// With `tool`: sanitized short target (file path, command summary, search query).
+    #[serde(skip_serializing_if = "Option::is_none", default)]
+    pub tool_detail: Option<String>,
+    /// Pre-allocated message id for the current work span; committed as a `work` activity entry when the span finishes.
+    #[serde(skip_serializing_if = "Option::is_none", default)]
+    pub work_message_id: Option<String>,
     /// The segment is a reply that becomes a Channel message with this id.
     #[serde(skip_serializing_if = "Option::is_none", default)]
     pub reply_message_id: Option<String>,
@@ -1331,6 +1398,8 @@ pub enum AgentInstanceClientMessage {
         #[serde(skip_serializing_if = "Option::is_none", default)]
         request_id: Option<String>,
         channel_id: String,
+        #[serde(skip_serializing_if = "Option::is_none", default)]
+        message_id: Option<String>,
         activity: ChannelActivity,
     },
     ChannelMessageAck {
@@ -2011,6 +2080,7 @@ mod tests {
         let message = AgentInstanceClientMessage::ChannelActivity {
             request_id: Some("r-1".into()),
             channel_id: "c-1".into(),
+            message_id: None,
             activity: ChannelActivity::PullRequest {
                 url: "https://github.com/a/b/pull/1".into(),
                 repository: None,
@@ -2723,6 +2793,8 @@ mod tests {
                 state: LiveOutputState::Tool,
                 append: None,
                 tool_name: Some("Bash".into()),
+                tool_detail: Some("cargo test".into()),
+                work_message_id: Some("work-1".into()),
                 reply_message_id: None,
                 reply_to_message_id: None,
                 reply_abandoned: None,
@@ -2733,7 +2805,50 @@ mod tests {
             serde_json::json!({
                 "type": "live_output", "seq": 7, "channelId": "channel:1",
                 "segmentId": "segment-1", "state": "tool", "toolName": "Bash",
+                "toolDetail": "cargo test", "workMessageId": "work-1",
             })
+        );
+        let work = AgentInstanceClientMessage::ChannelActivity {
+            request_id: Some("work-1".into()),
+            channel_id: "channel:1".into(),
+            message_id: Some("work-1".into()),
+            activity: ChannelActivity::Work {
+                started_at: "2026-12-01T18:00:00Z".into(),
+                ended_at: "2026-12-01T18:00:38Z".into(),
+                steps: vec![WorkActivityStep {
+                    tool: "Read".into(),
+                    detail: Some("src/main.rs".into()),
+                    at: "2026-12-01T18:00:05Z".into(),
+                }],
+            },
+        };
+        assert_eq!(
+            serde_json::to_value(work).unwrap(),
+            serde_json::json!({
+                "type": "channel_activity", "requestId": "work-1", "channelId": "channel:1",
+                "messageId": "work-1",
+                "activity": {
+                    "kind": "work",
+                    "startedAt": "2026-12-01T18:00:00Z",
+                    "endedAt": "2026-12-01T18:00:38Z",
+                    "steps": [{ "tool": "Read", "detail": "src/main.rs", "at": "2026-12-01T18:00:05Z" }]
+                }
+            })
+        );
+        let work_meta = serde_json::json!({
+            "xmatrixProvenance": "activity",
+            "xmatrixActivity": {
+                "kind": "work",
+                "startedAt": "2026-12-01T18:00:00Z",
+                "endedAt": "2026-12-01T18:00:38Z",
+                "steps": [{ "tool": "Read", "at": "2026-12-01T18:00:05Z" }]
+            }
+        });
+        assert!(is_work_activity(Some(&work_meta)));
+        assert_eq!(
+            folded_history_line(&history_entry(serde_json::json!({ "metadata": work_meta })))
+                .as_deref(),
+            Some("▸ Worked for 38s · 1 action")
         );
         let wanted: AgentInstanceServerMessage = serde_json::from_str(
             r#"{"type":"live_output_wanted","channelId":"channel:1","forMs":60000}"#,
