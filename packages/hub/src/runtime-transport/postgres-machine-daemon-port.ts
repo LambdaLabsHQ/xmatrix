@@ -1154,23 +1154,49 @@ async function admitInlineSpawnForEnv(
   const managedKey = optionalString(command.workspace.managedKey);
   const managementSpaceId = optionalString(command.managementSpaceId);
   const remoteRepo = optionalString(command.remoteRepo);
-  const authorized = await admitMachineDaemonSpawn(env, daemonPrincipal, {
-    requestId: command.requestId,
-    spaceId: command.spaceId,
-    channelId: command.channelId,
-    runId,
-    instanceId,
-    executionKey,
-    agentId,
-    registration,
-    canonicalCwd,
-    ...(managedKey ? { managedKey } : {}),
-    ...(managementSpaceId ? { managementSpaceId } : {}),
-    ...(remoteRepo ? { remoteRepo } : {}),
-  }, {
-    ...(daemonId ? { daemonId } : {}),
-    connectionEpoch,
-  });
+  const startedForId = optionalString((command as unknown as { sourceMessageId?: unknown }).sourceMessageId) ??
+    optionalString(command.context?.initialMessageSource?.messageId);
+  const candidateAuthUser = {
+    id: session.principal.ownerUserId,
+    email: session.principal.ownerEmail,
+    name: session.principal.ownerEmail,
+    agentRun: {
+      agentId: instanceId,
+      agentName: optionalString(command.agentName) ?? "Agent",
+      runId,
+      instanceId,
+      executionKey,
+      spaceId: command.spaceId,
+      channelId: command.channelId,
+      ownerUserId: session.principal.ownerUserId,
+    },
+  } as unknown as AuthUser;
+  const [authorized, prefetchedContext] = await Promise.all([
+    admitMachineDaemonSpawn(env, daemonPrincipal, {
+      requestId: command.requestId,
+      spaceId: command.spaceId,
+      channelId: command.channelId,
+      runId,
+      instanceId,
+      executionKey,
+      agentId,
+      registration,
+      canonicalCwd,
+      ...(managedKey ? { managedKey } : {}),
+      ...(managementSpaceId ? { managementSpaceId } : {}),
+      ...(remoteRepo ? { remoteRepo } : {}),
+    }, {
+      ...(daemonId ? { daemonId } : {}),
+      connectionEpoch,
+    }),
+    includeLaunchContext
+      ? readChannelLaunchContextForCaller(env, candidateAuthUser, {
+          channelId: command.channelId,
+          spaceId: command.spaceId,
+          startedForId,
+        }).catch(() => undefined)
+      : Promise.resolve(undefined),
+  ]);
   if (authorized instanceof Response) return undefined;
   const inlineAdmission: MachineDaemonInlineSpawnAdmission = {
     leaseUntil,
@@ -1179,21 +1205,17 @@ async function admitInlineSpawnForEnv(
     principal: authorized.principal,
   };
   if (!includeLaunchContext) return { inlineAdmission };
-  const agentAuthUser = {
-    id: session.principal.ownerUserId,
-    email: session.principal.ownerEmail,
-    name: session.principal.ownerEmail,
-    agentRun: {
-      ...authorized.principal,
-      ownerUserId: session.principal.ownerUserId,
-    },
-  } as unknown as AuthUser;
-  const startedForId = optionalString((command as unknown as { sourceMessageId?: unknown }).sourceMessageId) ??
-    optionalString(command.context?.initialMessageSource?.messageId);
-  const contextResult = await readChannelLaunchContextForCaller(env, agentAuthUser, {
-    channelId: command.channelId,
-    startedForId,
-  }).catch(() => undefined);
+  const admittedAgentId = optionalString(authorized.principal.agentId);
+  const contextResult = admittedAgentId && admittedAgentId !== instanceId
+    ? await readChannelLaunchContextForCaller(env, {
+        ...candidateAuthUser,
+        agentRun: { ...authorized.principal, ownerUserId: session.principal.ownerUserId },
+      } as unknown as AuthUser, {
+        channelId: command.channelId,
+        spaceId: command.spaceId,
+        startedForId,
+      }).catch(() => undefined)
+    : prefetchedContext;
   const inlineLaunchContext = contextResult?.ok ? boundedInlineLaunchContext(contextResult.context) : undefined;
   return {
     inlineAdmission,

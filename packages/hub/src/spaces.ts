@@ -297,6 +297,8 @@ export async function getChannel(env: SpacesEnv, input: {
   channelId: string; principal: Principal; spaceId?: string; purpose?: string;
   /** Instance ids the reader holds for this Channel: each is answered exactly, ended ones included. */
   knownInstanceIds?: readonly string[];
+  /** Skip registration quota projection when the caller does not read Agent quota (e.g. launch-context). */
+  includeQuota?: boolean;
 }, dependencies: SpacesDependencies = {}) {
   const { repository, requestId } = spaces(env, dependencies);
   const suffix = input.purpose ? `.${input.purpose}` : "";
@@ -305,7 +307,9 @@ export async function getChannel(env: SpacesEnv, input: {
   const result = await repository.getChannel({ requestId, spaceId, channelId: input.channelId,
     principal: input.principal, operation: `channel.get${suffix}`,
     ...(input.knownInstanceIds ? { knownInstanceIds: input.knownInstanceIds } : {}) });
-  await projectQuota(env, dependencies, requestId, [result.channel as Record<string, unknown>]);
+  if (input.includeQuota !== false) {
+    await projectQuota(env, dependencies, requestId, [result.channel as Record<string, unknown>]);
+  }
   return result;
 }
 
