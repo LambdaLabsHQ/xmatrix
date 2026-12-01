@@ -340,6 +340,8 @@ export type InstanceLiveProgress = Readonly<{
   workMessageId?: string;
   /** The reply the Instance is writing now, if it is writing one. */
   reply?: string;
+  /** Channel block/message id this live work anchors to, for right-rail jump-to-block navigation. */
+  anchorMessageId?: string;
 }>;
 
 export function instanceLiveProgress(entry: InstanceLive | undefined): InstanceLiveProgress | undefined {
@@ -348,7 +350,8 @@ export function instanceLiveProgress(entry: InstanceLive | undefined): InstanceL
   return { label, actions: entry.actions, since: entry.workSince, steps: entry.steps,
     ...(entry.toolDetail ? { detail: entry.toolDetail } : {}),
     ...(entry.workMessageId ? { workMessageId: entry.workMessageId } : {}),
-    ...(entry.replyMessageId ? { reply: entry.replyMessageId } : {}) };
+    ...(entry.replyMessageId ? { reply: entry.replyMessageId } : {}),
+    ...(entry.anchorMessageId ? { anchorMessageId: entry.anchorMessageId } : {}) };
 }
 
 /** A reply's words so far. A reply whose start was missed says so with a leading ellipsis. */

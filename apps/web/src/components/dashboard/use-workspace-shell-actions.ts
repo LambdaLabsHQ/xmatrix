@@ -2759,7 +2759,7 @@ export function useWorkspaceShellActions(s: WorkspaceShellState) {
     const uploads = fromComposer ? composerSnapshot?.uploads : undefined;
     const pendingLaunch = fromComposer ? composerSnapshot?.pendingLaunch : undefined;
     const replySnapshot = fromComposer && s.historyRenderAuthorized
-      ? currentDraft.replyTarget
+      ? (composerSnapshot?.replyTarget !== undefined ? composerSnapshot.replyTarget : currentDraft.replyTarget)
       : null;
     if (!body.trim() && attachments.length === 0 && !uploads?.length) {
       return;

@@ -8,7 +8,7 @@ const DESKTOP_HOVER_CONTEXT = {
   deviceScaleFactor: 2,
   hasTouch: false,
   isMobile: false,
-  viewport: { height: 800, width: 1280 },
+  viewport: { height: 800, width: 1024 },
 };
 
 test.use(DESKTOP_HOVER_CONTEXT);
@@ -90,23 +90,34 @@ for (const mobile of [false, true]) {
       if (mobile) {
         await page.locator(".app-mobile-channel-list-pane")
           .getByText(ACTIVE_AGENT_CHANNEL.name || "general", { exact: true }).first().tap();
+        const avatar = page.getByRole("button", { name: /Open Codex.*codex:1/ });
+        const issue = page.locator(".app-agent-work-dock [data-runtime-issue='failed']");
+        const controls = page.locator(".app-agent-work-actions");
+        const toolbar = page.getByRole("toolbar", { name: "Controls for codex:1" });
+        await expect(avatar.locator(".app-agent-work-limit")).toHaveText("limit");
+        await issue.getByRole("button").focus();
+        await expect(controls).toHaveCSS("visibility", "visible");
+        await expectToolbarAttached(avatar, toolbar);
+        await expect(toolbar.getByRole("note")).toHaveText("Usage limit reached: provider refuses requests");
+        await toolbar.hover();
+        await expect(controls).toHaveCSS("visibility", "visible");
+        await page.screenshot({ path: testInfo.outputPath("failed-turn-hover.png") });
+        await expect(toolbar.getByRole("button", { name: "Reborn codex:1" })).toBeEnabled();
+        await toolbar.getByRole("button", { name: "Stop codex:1" }).click();
+        await expect(toolbar.getByRole("button", { name: "Confirm stop codex:1" })).toBeVisible();
+      } else {
+        await expect(page.locator(".app-agent-work-item")).toHaveCount(0);
+        const rail = page.locator(".app-details");
+        const issue = rail.locator("[data-runtime-issue='failed']");
+        const toolbar = rail.getByRole("toolbar", { name: "Controls for codex:1" });
+        await expect(issue).toContainText("Turn failed");
+        await expect(rail.locator('[title*="Usage limit reached: provider refuses requests"]').first()).toBeVisible();
+        await expect(toolbar.getByRole("button", { name: "Hand off codex:1" })).toBeEnabled();
+        await expect(toolbar.getByRole("button", { name: "Reborn codex:1" })).toBeEnabled();
+        await toolbar.getByRole("button", { name: "Stop codex:1" }).click();
+        await expect(toolbar.getByRole("button", { name: "Confirm stop codex:1" })).toBeVisible();
+        await page.screenshot({ path: testInfo.outputPath("failed-turn-rail.png") });
       }
-      const avatar = page.getByRole("button", { name: /Open Codex.*codex:1/ });
-      const issue = page.locator(".app-agent-work-dock [data-runtime-issue='failed']");
-      const controls = page.locator(".app-agent-work-actions");
-      const toolbar = page.getByRole("toolbar", { name: "Controls for codex:1" });
-      await expect(avatar.locator(".app-agent-work-limit")).toHaveText("limit");
-      if (mobile) await issue.getByRole("button").focus();
-      else await issue.hover();
-      await expect(controls).toHaveCSS("visibility", "visible");
-      await expectToolbarAttached(avatar, toolbar);
-      await expect(toolbar.getByRole("note")).toHaveText("Usage limit reached: provider refuses requests");
-      await toolbar.hover();
-      await expect(controls).toHaveCSS("visibility", "visible");
-      await page.screenshot({ path: testInfo.outputPath("failed-turn-hover.png") });
-      await expect(toolbar.getByRole("button", { name: "Reborn codex:1" })).toBeEnabled();
-      await toolbar.getByRole("button", { name: "Stop codex:1" }).click();
-      await expect(toolbar.getByRole("button", { name: "Confirm stop codex:1" })).toBeVisible();
     });
   });
 }
@@ -346,11 +357,20 @@ test("Handoff supports condition-first selection directly from the composer menu
     .toEqual(["@Codex:1:handoff:@machine:Laptop model:claude-opus-4-6"]);
 });
 
-test("right-side Agent navigation is limited to a flat avatar button", async ({ page }) => {
-  await openActiveAgentWorkspace(page);
+test("right-side Agent navigation is limited to a flat avatar button and hosts direct lifecycle controls", async ({ page }) => {
+  await page.setViewportSize({ width: 1280, height: 800 });
+  await openWorkspaceWithStubs(page, {
+    spaces: [E2E_SPACE],
+    channels: [ACTIVE_AGENT_CHANNEL],
+    registrations: HANDOFF_TEST_REGISTRATIONS,
+  });
+  await fixtureJson(page, "rail-lifecycle-send", new RegExp(`/api/xmatrix/channels/${ACTIVE_AGENT_CHANNEL.id}/messages$`, "u"),
+    { message: { messageId: "m-rail-lifecycle" } }, { method: "POST" });
 
-  const avatar = page.getByRole("button", { name: "Open @Codex:1 instance details" });
-  await expect(page.locator(".app-details button.app-detail-agent-row")).toHaveCount(0);
+  await expect(page.locator(".app-agent-work-item")).toHaveCount(0);
+  const rail = page.locator(".app-details");
+  const avatar = rail.getByRole("button", { name: "Open @Codex:1 instance details" });
+  await expect(rail.locator("button.app-detail-agent-row")).toHaveCount(0);
   await expect(avatar).toBeVisible();
 
   await avatar.hover();
@@ -363,6 +383,18 @@ test("right-side Agent navigation is limited to a flat avatar button", async ({ 
   await expect(avatar).toBeFocused();
   await expect(avatar).toHaveCSS("outline-style", "solid");
   await expect(avatar).toHaveCSS("outline-width", "2px");
+
+  const toolbar = rail.getByRole("toolbar", { name: "Controls for codex:1" });
+  await toolbar.getByRole("button", { name: "Stop codex:1" }).click();
+  await expect(toolbar.getByRole("button", { name: "Confirm stop codex:1" })).toBeVisible();
+  await toolbar.getByRole("button", { name: "Reborn codex:1" }).click();
+  await expect(toolbar.getByRole("button", { name: "Stop codex:1" })).toBeVisible();
+  await toolbar.getByRole("button", { name: "Confirm reborn codex:1" }).click();
+  await expect.poll(async () => (await fixtureRequestBodies(page, "rail-lifecycle-send")).map((body) => body.body))
+    .toEqual([expect.stringMatching(/^@codex:1:reborn$/iu)]);
+
+  await toolbar.getByRole("button", { name: "Hand off codex:1" }).click();
+  await expect(page.locator(".composer-textarea").first()).toHaveText("@Codex:1:handoff:@");
 });
 
 test.describe("mobile agent controls", () => {
