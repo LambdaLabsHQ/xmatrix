@@ -108,7 +108,8 @@ export function WorkStepDiffRow({ tool, detail, diff, defaultOpen, time }: {
         <DiffStatSummary added={stats.added} removed={stats.removed} className="ml-auto" />
         <ChevronRight aria-hidden="true" className="size-3 shrink-0 self-center opacity-60 transition-transform group-open/diff:rotate-90" />
       </summary>
-      <div className="mt-1 overflow-hidden rounded-md border border-border/60 bg-foreground/[0.03]">
+      {/* Flat tinted paper matching message code blocks and receipts; avoid .rounded-md.border which triggers glass-card shadows. */}
+      <div className="mt-1 overflow-hidden rounded-[8px] bg-foreground/[0.045]" data-work-step-diff-surface="">
         <UnifiedDiffView text={diff} className="max-h-64 text-[11.5px] leading-[1.45]" />
       </div>
     </details>

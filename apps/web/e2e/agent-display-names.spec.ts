@@ -214,6 +214,7 @@ test("a historical failure notice displays the current Machine name rather than 
   const notice = page.locator('[data-system-notice="machine_run_failure"]');
   await expect(notice).toContainText("@grok · Grok Bot Machine");
   await expect(notice).not.toContainText("cursor");
+  expect(await notice.evaluate((node) => getComputedStyle(node).boxShadow)).toBe("none");
 });
 
 test("a Machine tag and its hover card open that Machine's page, only for a Machine the reader can open", async ({ page }) => {
