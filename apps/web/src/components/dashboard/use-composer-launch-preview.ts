@@ -10,6 +10,7 @@ import {
 } from "@xmatrix/protocol";
 import { xmatrixApiRequest } from "@/lib/query/api-client";
 import {
+  canHandOverExplicitPreview,
   composerLaunchOptions,
   effectivePreviewTags,
   hasManualLaunchOverride,
@@ -97,6 +98,7 @@ export function useComposerLaunchPreview(input: {
   const inFlightRef = useRef<{
     key: string;
     body: string;
+    tagsKey: string;
     controller: AbortController;
     promise: Promise<SpaceLaunchPreviewResponse | null>;
   } | null>(null);
@@ -208,7 +210,13 @@ export function useComposerLaunchPreview(input: {
     if (!mountedRef.current) return;
     const controller = new AbortController();
     const promise = requestLaunchPreview(req.spaceId, req.token, req.payload, controller.signal);
-    const entry = { key: req.key, body: req.payload.body, controller, promise };
+    const entry = {
+      key: req.key,
+      body: req.payload.body,
+      tagsKey: JSON.stringify(req.payload.tags ?? {}),
+      controller,
+      promise,
+    };
     inFlightRef.current = entry;
     setInFlight(true);
     void promise.then((response) => {
@@ -294,13 +302,21 @@ export function useComposerLaunchPreview(input: {
     if (!enabled || !spaceId || !token || !intent || routableCount === 0) return null;
     if (overrides.disabled || hasManualLaunchOverride(overrides)) return null;
     const active = inFlightRef.current;
+    const currentTagsKey = JSON.stringify(tags);
     if (intent.mode === "new-conversation") {
       const settledForSend = preview !== null && !(preview.decision === "conversation" && loading);
       if (settledForSend) return null;
     } else {
-      // Explicit summon (`@auto ...`): only continue a request already in flight
-      // for the exact sent text; otherwise Hub routes it directly with zero wait.
-      if (preview !== null || !active || active.body !== body) return null;
+      // Explicit summon (`@claude …`, `@auto …`): continue an in-flight preview
+      // when tags still match and either harness is pinned or `@auto` already
+      // had prose; otherwise Hub routes directly with zero wait.
+      if (preview !== null || !active || !canHandOverExplicitPreview({
+        activeBody: active.body,
+        activeTagsKey: active.tagsKey,
+        body,
+        tagsKey: currentTagsKey,
+        hasFixedHarness: Boolean(tags.harness),
+      })) return null;
     }
 
     if (timerRef.current !== null) {
@@ -312,8 +328,8 @@ export function useComposerLaunchPreview(input: {
 
     let request: Promise<SpaceLaunchPreviewResponse | null>;
     let abort: () => void;
-    if (active && active.body === body) {
-      // Detach the exact in-flight preview so unmount/reset never aborts it.
+    if (active && (active.body === body || intent.mode === "explicit-summon")) {
+      // Detach the matching in-flight preview so unmount/reset never aborts it.
       inFlightRef.current = null;
       request = active.promise;
       abort = () => active.controller.abort();

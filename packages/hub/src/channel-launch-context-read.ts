@@ -32,13 +32,16 @@ export type ChannelLaunchContextResult =
 export async function readChannelLaunchContextForCaller(
   env: Env,
   authUser: AuthUser,
-  input: { channelId: string; startedForId?: string },
+  input: { channelId: string; startedForId?: string; spaceId?: string },
 ): Promise<ChannelLaunchContextResult> {
-  const { channelId, startedForId } = input;
+  const { channelId, startedForId, spaceId } = input;
   const run = authUser.agentRun;
   const read = async (principal: { kind: "user" | "agent"; id: string; agentSpaceId?: string }): Promise<ChannelLaunchContextResult> => {
     let channelRead: Promise<Awaited<ReturnType<typeof getChannel>>> | undefined;
-    const loadChannel = () => (channelRead ??= getChannel(env, { channelId, principal, purpose: "launch-context" }));
+    const loadChannel = () => (channelRead ??= getChannel(env, {
+      channelId, principal, purpose: "launch-context", includeQuota: false,
+      ...(spaceId ? { spaceId } : {}),
+    }));
     const result = await channelMessageResult(async () => ({ ...await readLaunchContext({
       channelId, startedForId, readAt: new Date().toISOString().replace(/\.\d{3}Z$/u, "Z"),
       reader: run ? { agentId: run.agentId, instanceId: run.instanceId ?? undefined } : undefined,

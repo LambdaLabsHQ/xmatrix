@@ -438,18 +438,30 @@ export function registrationLaunchChooser(evaluate: RoutingEvaluator, readContex
     narrow("registration_quota_exhausted", candidate => !usedUp(candidate));
     if (eligibilityOnly) return { key: eligible[0]!.key, model: "" };
     if (eligible.length > 100) throw new RegistrationAccessError("registration_candidates_limit", 409);
-    let context: Record<string, unknown> | undefined;
-    try { context = readContext && sourceSequence !== undefined ? await readContext(sourceSequence) : undefined; }
-    catch {
-      console.error("Registration launch context read failed", { code: "registration_context_unavailable" });
-      throw new RegistrationAccessError("registration_context_unavailable", 503);
-    }
     // A summon's send already asked for it to start. A message that summons
     // nobody has no such request; Jev reads whether its author wants work started at all.
     const judgeStart = summon === undefined && askToStart === true;
-    const state: Parameters<RoutingEvaluator>[0]["state"] = JSON.parse(JSON.stringify({
-      message, ...(context ? { channelContext: context } : {}),
-    }));
+    const baseState: Parameters<RoutingEvaluator>[0]["state"] = JSON.parse(JSON.stringify({ message }));
+    let evaluatedState: Parameters<RoutingEvaluator>[0]["state"] | undefined;
+    let contextPromise: Promise<Record<string, unknown> | undefined> | undefined;
+    // Read Channel context only when at least one question actually asks Jev;
+    // deterministic summons (including composer-previewed ones) skip the DB read.
+    const ensureState = async (): Promise<Parameters<RoutingEvaluator>[0]["state"]> => {
+      if (evaluatedState) return evaluatedState;
+      let context: Record<string, unknown> | undefined;
+      if (readContext && sourceSequence !== undefined) {
+        try { context = await (contextPromise ??= readContext(sourceSequence)); }
+        catch {
+          console.error("Registration launch context read failed", { code: "registration_context_unavailable" });
+          throw new RegistrationAccessError("registration_context_unavailable", 503);
+        }
+      }
+      const next: Parameters<RoutingEvaluator>[0]["state"] = JSON.parse(JSON.stringify({
+        message, ...(context ? { channelContext: context } : {}),
+      }));
+      evaluatedState = next;
+      return next;
+    };
     // Registered references are opaque and cannot be converted to arbitrary paths.
     // Additional parameter domains require actual adapter/workspace observations.
     const located = (candidate: RegistrationLaunchCandidate) => candidate.workspaces.filter(workspace =>
@@ -532,16 +544,19 @@ export function registrationLaunchChooser(evaluate: RoutingEvaluator, readContex
     // share the first parallel wave so they never wait on a second round-trip.
     const waveQuestions = [...fitQuestions, ...extraModelQuestions];
     const room = 8 - Object.keys(leading).length;
-    const inputs = [{ state, questions: { ...leading, ...Object.fromEntries(waveQuestions.slice(0, room)) } },
+    const inputs = [{ state: baseState, questions: { ...leading, ...Object.fromEntries(waveQuestions.slice(0, room)) } },
       ...Array.from({ length: Math.ceil(Math.max(0, waveQuestions.length - room) / 8) }, (_, index) =>
-        ({ state, questions: Object.fromEntries(waveQuestions.slice(room + index * 8, room + (index + 1) * 8)) }))];
+        ({ state: baseState, questions: Object.fromEntries(waveQuestions.slice(room + index * 8, room + (index + 1) * 8)) }))];
     // A question with one option is answered by it. A call whose every question is one is not made:
     // there is nothing for Jev to read, and its answers are recorded as the only options they were.
     const unasked = new Set<string>();
     const settle = async (input: Parameters<typeof evaluateRoutingChoices>[0]): Promise<Record<string, RoutingAnswer>> => {
       const options = Object.entries(input.questions).map(([key, question]) =>
         [key, question.type === "choice" ? Object.keys(question.criteria) : []] as const);
-      if (!options.every(([, choices]) => choices.length === 1)) return evaluateRoutingChoices(input, evaluate);
+      if (!options.every(([, choices]) => choices.length === 1)) {
+        input.state = await ensureState();
+        return evaluateRoutingChoices(input, evaluate);
+      }
       return Object.fromEntries(options.map(([key, [choice]]) => {
         unasked.add(key);
         return [key, { choice: choice!, probabilities: { [choice!]: 1 } }];
@@ -549,7 +564,10 @@ export function registrationLaunchChooser(evaluate: RoutingEvaluator, readContex
     };
     let identity: Record<string, RoutingAnswer>;
     try { identity = Object.assign({}, ...await Promise.all(inputs.map(settle))); }
-    catch (error) { throw selectionFailure("environment", error); }
+    catch (error) {
+      if (error instanceof RegistrationAccessError) throw error;
+      throw selectionFailure("environment", error);
+    }
     const intent = judgeStart ? choiceAnswer(identity.intent) : undefined;
     if (judgeStart && intent!.choice !== "summon") throw new RegistrationAccessError(START_INTENT_DECLINED, 409);
     const workspaceAnswer = choiceAnswer(identity.workspace);
@@ -583,9 +601,12 @@ export function registrationLaunchChooser(evaluate: RoutingEvaluator, readContex
       modelAnswer = { choice: "model_0", probabilities: { model_0: 1 } };
     } else if (models.length) {
       modelAnswerKey = "modelEffort";
-      request = { state, questions: { modelEffort: modelQuestion(models) } };
+      request = { state: evaluatedState ?? baseState, questions: { modelEffort: modelQuestion(models) } };
       try { modelAnswer = choiceAnswer((await settle(request)).modelEffort); }
-      catch (error) { throw selectionFailure("parameter", error); }
+      catch (error) {
+        if (error instanceof RegistrationAccessError) throw error;
+        throw selectionFailure("parameter", error);
+      }
     }
     const answered = modelAnswer ? models[Number(modelAnswer.choice.slice("model_".length))]! : undefined;
     // Keeping the runtime's default is no model selection.

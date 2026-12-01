@@ -3,6 +3,7 @@ const test = require("node:test");
 require("./typescript-require.cjs").installTypeScriptRequire();
 const {
   applyComposerLaunchToSend,
+  canHandOverExplicitPreview,
   composerLaunchOptions,
   effectivePreviewTags,
   reconcileComposerOverrides,
@@ -201,6 +202,49 @@ test("applyComposerLaunchToSend materializes canonical summon for instant launch
   });
   assert.equal(explicitWithParams.rewritten, true);
   assert.equal(explicitWithParams.body, "@claude machine:MacBook param.thinking:high fix login");
+
+  // Quoted reply shifts offsets in draftedBody relative to localDraft; summon still rewrites cleanly.
+  const quotedIntent = resolveComposerLaunchIntent({ draft: "@claude fix login", startsConversation: false });
+  const quotedApplied = applyComposerLaunchToSend({
+    body: "> Prior message\n\n@claude fix login",
+    intent: quotedIntent,
+    preview: summonPreview({ model: "claude-sonnet-4-6" }),
+    overrides: {},
+    registrations: regs,
+  });
+  assert.equal(quotedApplied.rewritten, true);
+  assert.equal(quotedApplied.body, "> Prior message\n\n@claude machine:MacBook model:claude-sonnet-4-6 fix login");
+
+  // Explicit summon in-flight handover reuses matching harness or prose previews instead of aborting.
+  const claudeTags = JSON.stringify({ harness: "claude" });
+  assert.equal(canHandOverExplicitPreview({
+    activeBody: "@claude ",
+    activeTagsKey: claudeTags,
+    body: "@claude check CI logs",
+    tagsKey: claudeTags,
+    hasFixedHarness: true,
+  }), true);
+  assert.equal(canHandOverExplicitPreview({
+    activeBody: "@auto fix login",
+    activeTagsKey: "{}",
+    body: "@auto fix login redirect",
+    tagsKey: "{}",
+    hasFixedHarness: false,
+  }), true);
+  assert.equal(canHandOverExplicitPreview({
+    activeBody: "@auto ",
+    activeTagsKey: "{}",
+    body: "@auto fix ios build",
+    tagsKey: "{}",
+    hasFixedHarness: false,
+  }), false);
+  assert.equal(canHandOverExplicitPreview({
+    activeBody: "@claude check CI",
+    activeTagsKey: claudeTags,
+    body: "@claude machine:MacBook check CI",
+    tagsKey: JSON.stringify({ harness: "claude", machine: "MacBook" }),
+    hasFixedHarness: true,
+  }), false);
 
   // Options derive strictly from authoritative registrations.
   const opts = composerLaunchOptions(regs, undefined, { harness: "claude" });
