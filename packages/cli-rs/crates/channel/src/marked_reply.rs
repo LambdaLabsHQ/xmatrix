@@ -9,7 +9,7 @@ use std::path::PathBuf;
 
 use super::{
     AgentSenderIdentity, OutgoingMessage, agent_sender_env_value, append_message,
-    command_refusal_message, load_channel_file_attachments, message_receipt,
+    command_refusal_message, edit_channel_message, load_channel_file_attachments, message_receipt,
     resolve_channel_reference, upload_channel_file_attachments, uploaded_attachment_bindings,
 };
 
@@ -29,6 +29,8 @@ pub struct MarkedReply<'a> {
     pub final_for: Option<&'a str>,
     /// Start mentioned Agents instead of only mentioning them (`⟦say launch⟧`).
     pub launch: bool,
+    /// Mark that the sender is waiting on whoever the message mentions (`⟦say wait⟧`).
+    pub wait: bool,
     /// Local files to upload and attach (`⟦say attach:<path>⟧`).
     pub attachments: &'a [PathBuf],
 }
@@ -82,8 +84,27 @@ pub async fn send_marked_reply(
     }
 }
 
-/// A marked reply as the append route takes it: waiting on no one, and
-/// starting Agents only when `reply.launch` is explicitly set.
+/// Edit an existing Channel message in place (`⟦say edit:<messageId>⟧`).
+pub async fn edit_marked_reply(
+    hub_url: &str,
+    token: &str,
+    channel_id: &str,
+    message_id: &str,
+    body: &str,
+) -> std::result::Result<(), String> {
+    if body.trim().is_empty() {
+        return Err("a new message body is required".into());
+    }
+    let message_id =
+        message_receipt::validated_message_id(message_id.trim()).map_err(|err| err.to_string())?;
+    xmatrix_cli_core::presentation_barrier::wait_for_current_presentation().await;
+    edit_channel_message(hub_url, token, channel_id, message_id, body)
+        .await
+        .map_err(|error| error.to_string())
+}
+
+/// A marked reply as the append route takes it: starting Agents only when
+/// `reply.launch` is set and marking `awaitsResponse` only when `reply.wait` is set.
 fn outgoing<'a>(
     channel_id: &'a str,
     message_id: &'a str,
@@ -96,7 +117,7 @@ fn outgoing<'a>(
         body: reply.body.to_string(),
         final_for: reply.final_for,
         reply_to: reply.reply_to,
-        wait: false,
+        wait: reply.wait,
         launch: reply.launch,
         attachments,
     }
@@ -124,6 +145,7 @@ mod tests {
             reply_to: Some("m-0"),
             final_for: Some("11111111-1111-4111-8111-111111111111"),
             launch: false,
+            wait: false,
             attachments: &[],
         };
         let payload = serde_json::Value::Object(super::super::message_payload(
@@ -143,12 +165,12 @@ mod tests {
                 "senderRunId": "channel:1#1",
                 "senderExecutionKey": "key",
             }),
-            "no `launch`: a mention in a marked reply summons no one"
+            "no `launch` or `awaitsResponse` unless explicitly marked"
         );
     }
 
     #[test]
-    fn a_marked_reply_with_launch_and_attachments_carries_both_on_the_payload() {
+    fn a_marked_reply_with_launch_wait_and_attachments_carries_them_on_the_payload() {
         let attachment_path = PathBuf::from("/tmp/diagram.png");
         let reply = MarkedReply {
             message_id: "m-2",
@@ -156,6 +178,7 @@ mod tests {
             reply_to: None,
             final_for: None,
             launch: true,
+            wait: true,
             attachments: std::slice::from_ref(&attachment_path),
         };
         let binding = serde_json::json!({
@@ -171,11 +194,12 @@ mod tests {
             outgoing("channel-2", "m-2", &reply, vec![binding.clone()]),
         ));
         assert_eq!(payload["launch"], serde_json::json!(true));
+        assert_eq!(payload["awaitsResponse"], serde_json::json!(true));
         assert_eq!(payload["attachments"], serde_json::json!([binding]));
     }
 
     #[tokio::test]
-    async fn send_marked_reply_refuses_missing_attachment_before_network() {
+    async fn send_and_edit_marked_reply_validate_locally_before_network() {
         let missing = PathBuf::from("/nonexistent/xmatrix-marked-reply-missing.png");
         let err = send_marked_reply(
             "http://127.0.0.1:1",
@@ -192,11 +216,17 @@ mod tests {
                 reply_to: None,
                 final_for: None,
                 launch: false,
+                wait: false,
                 attachments: std::slice::from_ref(&missing),
             },
         )
         .await
         .expect_err("missing attachment must fail locally");
         assert!(err.contains("Cannot read"), "unexpected error: {err}");
+
+        let empty_edit = edit_marked_reply("http://127.0.0.1:1", "token", "channel-1", "m-1", "  ")
+            .await
+            .expect_err("empty edit must fail locally");
+        assert!(empty_edit.contains("body is required"), "{empty_edit}");
     }
 }
