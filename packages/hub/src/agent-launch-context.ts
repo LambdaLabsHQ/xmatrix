@@ -13,9 +13,13 @@ import { browserPageLine, renderAgentTurnMessage, type AgentTurnReader } from ".
  * would turn every old message into a turn of its own.
  */
 
-/** Ceiling on the transcript. A 400-message channel renders to about 80k characters, so ordinary
- * conversations are read whole and never cut. */
-const LAUNCH_HISTORY_MAX_CHARS = 200_000;
+/** Ceiling on the transcript: the newest part of the conversation, about its last few dozen
+ * messages. What came before is carried by the linked pages (the conversation's state) and the
+ * Channel's About summary, which a cut transcript brings along; the Run reads older messages with
+ * `xmatrix channel history` when it needs them. Read whole, a long conversation put 150k+ tokens in
+ * front of every new Run's first turn (about 2s more to its first output on Claude) and wrote them
+ * to the prompt cache again on every summon. */
+const LAUNCH_HISTORY_MAX_CHARS = 24_000;
 
 /** Ceiling on the linked pages put in front of the transcript. A page that does not fit whole is
  * named with the read that gets it, never cut: a part of a page would be edited as if it were all. */
@@ -365,4 +369,4 @@ export async function readLaunchContext(input: {
   return context;
 }
 
-const LAUNCH_HISTORY_PAGE = 200;
+const LAUNCH_HISTORY_PAGE = 60;
