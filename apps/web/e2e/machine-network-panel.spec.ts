@@ -11,7 +11,7 @@ const network = { observedAt: E2E_NOW, target: "cloudflare-speed", protocol: "ht
   packetLoss: { protocol: "icmp", target: "1.1.1.1", sent: 100, received: 100 },
   download: { observedAt: E2E_NOW, bytes: 1_000_000, durationMs: 100, mbps: 80, shortSample: true, loadedLatencyMs: 150 },
   upload: { observedAt: E2E_NOW, bytes: 1_000_000, durationMs: 1000, mbps: 8, shortSample: false, loadedLatencyMs: 200 } };
-const states = ["measured", "fast", "partial", "slow", "failed", "expired"] as const;
+const states = ["measured", "fast", "partial", "slow", "failed", "stale", "expired"] as const;
 
 for (const mobile of [false, true]) for (const state of states) {
   test(`network ${state} stays clear on ${mobile ? "mobile" : "desktop"}`, async ({ page }, testInfo) => {
@@ -27,7 +27,9 @@ for (const mobile of [false, true]) for (const state of states) {
       ...(state === "slow" ? { latencyMedianMs: 100, packetLoss: { ...network.packetLoss, received: 95 },
         download: { ...network.download, bytes: 112_500, durationMs: 1000, mbps: 0.9, shortSample: false },
         upload: { ...network.upload, bytes: 112_500, mbps: 0.9 } } : {}),
-      ...(state === "expired" ? { observedAt: new Date(Date.parse(E2E_NOW) - 16 * 60_000).toISOString() } : {}) };
+      // Older than 15 minutes a reading is stale and still shown; past two hours it is gone (#2290).
+      ...(state === "stale" ? { observedAt: new Date(Date.parse(E2E_NOW) - 16 * 60_000).toISOString() } : {}),
+      ...(state === "expired" ? { observedAt: new Date(Date.parse(E2E_NOW) - 3 * 60 * 60_000).toISOString() } : {}) };
     await openWorkspaceWithStubs(page, { spaces: [E2E_SPACE], machineDaemons: [{
       id: "network-daemon", userId: "e2e-user", email: "e2e@xmatrix.test", name: "network-daemon", status: "online",
       machineId: "machine:network", machineName: "Laptop", hostId: "network-host", hostName: "network-host",
@@ -47,7 +49,8 @@ for (const mobile of [false, true]) for (const state of states) {
       for (const label of ["Latency", "Packet loss", "Download", "Upload"]) await expect(row(label)).toHaveText("—");
     } else {
       await expect(panel.getByRole("img", { name: state === "failed" ? "HTTPS probe failed" :
-        state === "partial" ? "Some HTTPS requests failed" : "HTTPS reachable", exact: true })).toBeVisible();
+        state === "partial" ? "Some HTTPS requests failed" : state === "stale" ? "Measurement stale" : "HTTPS reachable",
+        exact: true })).toBeVisible();
       await expect(row("Packet loss")).toContainText(state === "partial" ? "1.0%" : state === "slow" ? "5.0%" : "0.0%");
       if (state === "failed") {
         for (const label of ["Latency", "Download", "Upload"]) await expect(row(label)).toHaveText("—");
