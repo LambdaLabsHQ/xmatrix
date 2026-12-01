@@ -78,6 +78,8 @@ export interface PageEditResult {
   scheduleProblems: PageScheduleProblem[];
   /** Titles of the depth 1 and 2 headings the edit removed or renamed. */
   removedSections: string[];
+  /** Overlapping concurrent edit blocks preserved side-by-side instead of refused. */
+  mergedConflicts?: number;
 }
 
 /**
