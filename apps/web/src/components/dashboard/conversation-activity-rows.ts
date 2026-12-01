@@ -225,6 +225,10 @@ export function connectorResultsByCommand(timeline: readonly TimelineItem[]): Ma
   return results;
 }
 
+function isWorkBlock(item: TimelineItem): boolean {
+  return (timelineItemActivity(item)?.kind === "work" && !item.recalledAt) || Boolean(liveWorkOf(item.metadata));
+}
+
 /**
  * Rows for the timeline, in order. `timeline` is ordered oldest first; the
  * rows keep that order, a fold standing where its first entry stood.
@@ -233,15 +237,13 @@ export function buildConversationRows(timeline: readonly TimelineItem[]): Timeli
   const rows: TimelineItem[] = [];
   const pushMessage = (item: TimelineItem) => {
     const previous = rows[rows.length - 1];
-    // A finished stretch of work is a block, not a message: one line that names its Agent itself, under no header.
-    if (timelineItemActivity(item)?.kind === "work" && !item.recalledAt) {
+    // A stretch of work (in progress or finished) is a block, not a message: one line that names its Agent itself, under no header.
+    if (isWorkBlock(item)) {
       rows.push({ ...item, continuation: true });
       return;
     }
-    // A work row is where its Agent is now: it always shows whose it is, even right under that Agent's own message.
-    // And what follows a finished stretch of work says who speaks: that line carried no header to continue.
-    if (!liveWorkOf(item.metadata) && !(previous && timelineItemActivity(previous)?.kind === "work")
-      && continuesPrevious(previous, item)) {
+    // What follows a stretch of work says who speaks: that line carried no header to continue.
+    if (!(previous && isWorkBlock(previous)) && continuesPrevious(previous, item)) {
       rows.push({ ...item, continuation: true });
       return;
     }
