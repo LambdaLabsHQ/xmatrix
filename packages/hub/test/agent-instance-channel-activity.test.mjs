@@ -105,14 +105,18 @@ test("a work activity report keeps its pre-allocated workMessageId and refuses r
       kind: "work",
       startedAt: "2026-12-01T18:00:00Z",
       endedAt: "2026-12-01T18:00:24Z",
-      steps: [{ tool: "Read", detail: "packages/hub/src/index.ts", at: "2026-12-01T18:00:02Z" }],
+      steps: [
+        { tool: "Read", detail: "packages/hub/src/index.ts", at: "2026-12-01T18:00:02Z" },
+        { tool: "Edit", detail: "packages/hub/src/index.ts", diff: "-old\n+new", at: "2026-12-01T18:00:10Z" },
+      ],
     },
   });
   assert.equal(reply.type, "channel_message_dispatched");
   assert.equal(reply.messageId, "550e8400-e29b-41d4-a716-446655440000");
   assert.equal(commands[0].input.messageKind, "xmatrix.activity");
-  assert.equal(commands[0].input.body, "Worked for 24s · 1 action");
+  assert.equal(commands[0].input.body, "Worked for 24s · 2 actions · 1 file");
   assert.equal(commands[0].input.residual.appMetadata.xmatrixActivity.kind, "work");
+  assert.equal(commands[0].input.residual.appMetadata.xmatrixActivity.steps[1].diff, "-old\n+new");
 
   await assert.rejects(port.execute(session, {
     type: "channel_activity", requestId: "r-bad-id", channelId: "channel",

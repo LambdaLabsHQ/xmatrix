@@ -265,6 +265,20 @@ test("a stretch's message ends the stretch, keeps a reply being written, and the
 
 test("a frame whose tool summary or stretch name is not text is refused", () => {
   assert.equal(isInstanceLiveFrame(frame({ state: "tool", toolDetail: 3 })), false);
+  assert.equal(isInstanceLiveFrame(frame({ state: "tool", toolDiff: 42 })), false);
   assert.equal(isInstanceLiveFrame(frame({ workMessageId: {} })), false);
-  assert.equal(isInstanceLiveFrame(frame({ state: "tool", toolName: "Read", toolDetail: "a.ts", workMessageId: "w" })), true);
+  assert.equal(isInstanceLiveFrame(frame({ state: "tool", toolName: "Edit", toolDetail: "a.ts", toolDiff: "-a\n+b", workMessageId: "w" })), true);
+});
+
+test("a tool step learns its file diff live and clears toolDiff outside tool state", () => {
+  let state = after([
+    { seq: 1, state: "tool", toolName: "Edit", workMessageId: "work-1" },
+    { seq: 2, state: "tool", toolName: "Edit", toolDetail: "src/app.tsx", toolDiff: "@@ -1 +1 @@\n-old\n+new", workMessageId: "work-1" },
+  ]);
+  const active = state.instances.get("instance-1");
+  assert.equal(active.toolDiff, "@@ -1 +1 @@\n-old\n+new");
+  assert.deepEqual(active.steps, [{ tool: "Edit", detail: "src/app.tsx", diff: "@@ -1 +1 @@\n-old\n+new", at: 1_000 }]);
+  state = applyInstanceLive(state, frame({ seq: 3, state: "thinking", toolDiff: "+ignored", workMessageId: "work-1" }), 1_020);
+  assert.equal(state.instances.get("instance-1").toolDiff, undefined);
+  assert.equal(state.instances.get("instance-1").steps[0].diff, "@@ -1 +1 @@\n-old\n+new");
 });

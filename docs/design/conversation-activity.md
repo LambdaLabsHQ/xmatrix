@@ -296,9 +296,11 @@ adapter automatically publishes the execution transcript as speech.
   system notice and was delivered as context only.
 - **Reserved annotations.** Public annotation writes may not use a namespace
   beginning with `xmatrix.`; only the Hub writes there.
-- **Minimal content.** An activity entry carries step titles the Agent wrote
-  in its plan and pull request coordinates; never tool output, command lines
-  or file contents. Those stay in the host trace under its existing
+- **Minimal content.** An activity entry carries pull request coordinates and
+  bounded work-step summaries (tool name, sanitized single-line target, and
+  bounded, secret-redacted unified diffs for file modifications, capped per
+  step and per work entry). Raw tool stdout/stderr and unredacted secrets stay
+  out of Channel entries and remain in the host trace under its existing
   visibility rules (`docs/architecture/agent-trace-visibility.md`).
 - **Untrusted text.** Step titles and bodies are untrusted input: bounded,
   rendered as text, and never interpreted as instructions or mentions.
