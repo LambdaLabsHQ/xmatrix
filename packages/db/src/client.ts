@@ -264,6 +264,18 @@ function droppedAtOpening(error: unknown): boolean {
 }
 
 /**
+ * PostgreSQL refused the origin connection slot (`53300`) before any statement
+ * ran (XMATRIX-HUB-C9/F7). Hyperdrive lazily acquires an origin connection on
+ * the session's first statement, so another pool shard can already hold an idle
+ * slot when one shard hits `53300`. Strictly bounded to one fresh checkout at
+ * statement/transaction start and gated by the shard connectivity breaker
+ * (which counts `53300`), never on COMMIT or mid-transaction SQL.
+ */
+function capacityRejectedAtStart(error: unknown): boolean {
+  return errorCode(error).toUpperCase() === "53300";
+}
+
+/**
  * The transaction already opened twice, losing both openings: the client's own
  * replay is spent, so a caller's replay would only stack a third and fourth.
  */
@@ -561,9 +573,10 @@ class PgSingleReadTransaction extends PgDatabaseTransaction {
     try {
       return await attempt();
     } catch (error) {
-      // Only a lost response is retried; any answered failure, including a
-      // refused placement fence, is final.
-      if (!commitResultMayBeUnknown(error)) throw error;
+      // Only a lost response or an opening 53300 slot rejection (before any
+      // SQL ran) is retried; any other answered failure, including a refused
+      // placement fence, is final.
+      if (!commitResultMayBeUnknown(error) && !capacityRejectedAtStart(error)) throw error;
       return this.retry(this.client, error, (client) => {
         this.client = client;
         return attempt();
@@ -878,7 +891,7 @@ class PgAuthorityDatabaseSession implements AuthorityDatabaseSession {
       let client = await this.connection(context).catch(error => {
         // No callback or SQL has run. Checkout and query recovery share one
         // attempt so a stalled connection followed by a stalled read is bounded.
-        if (context.statement !== "single_read" || !commitResultMayBeUnknown(error)) throw error;
+        if (context.statement !== "single_read" || (!commitResultMayBeUnknown(error) && !capacityRejectedAtStart(error))) throw error;
         return retry(undefined, error, async connected => connected);
       });
       let began = false;
@@ -892,12 +905,14 @@ class PgAuthorityDatabaseSession implements AuthorityDatabaseSession {
         began = true;
         await this.open(client, context).catch(async (error: unknown) => {
           // The opening round trip lost its connection (XMATRIX-HUB-AP/CJ/DG/
-          // DR/E9/EE). No callback has run and COMMIT was never sent, so the
-          // transaction cannot have committed and has no effect anywhere:
-          // every transaction, not only database-only work, opens once more
-          // on a fresh checkout, through the shard breaker. A second loss, or
-          // any other failure of that opening, surfaces with both attempts.
-          if (!droppedAtOpening(error)) throw error;
+          // DR/E9/EE) or PostgreSQL rejected its origin slot with 53300 before
+          // BEGIN ran (XMATRIX-HUB-C9). No callback has run and COMMIT was
+          // never sent, so the transaction cannot have committed and has no
+          // effect anywhere: every transaction, not only database-only work,
+          // opens once more on a fresh checkout, through the shard breaker. A
+          // second loss, or any other failure of that opening, surfaces with
+          // both attempts.
+          if (!droppedAtOpening(error) && !capacityRejectedAtStart(error)) throw error;
           client = await retry(client, error, async (fresh) => {
             if (preparation) await this.dingtalkPreparedIdentity(fresh, preparation);
             await this.open(fresh, context);
