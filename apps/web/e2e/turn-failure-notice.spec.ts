@@ -77,13 +77,21 @@ test("a rate-limited turn says so and what to do, with the diagnostics folded aw
   await expect(card).toContainText("Wait a few minutes, then reply to it to continue.", { timeout: 20_000 });
   await expect(card.getByRole("heading", { name: RATE_LIMIT_ERROR, exact: true })).toBeVisible();
   await expect(card.getByText("Failure reference: turn-7f3a", { exact: false })).toBeHidden();
-  // Support handoff lives inside the problem card and inherits its square paper button material.
+  // Support handoff uses borderless solid-color rounded paper styling inside the problem card.
   const handoff = card.getByRole("button", { name: "Hand to xMatrix support" });
   await expect(handoff).toBeVisible();
-  expect(await handoff.evaluate((element) => {
+  const handoffStyle = await handoff.evaluate((element) => {
     const style = getComputedStyle(element);
-    return { backgroundColor: style.backgroundColor, backdropFilter: style.backdropFilter, borderRadius: style.borderRadius };
-  })).toEqual({ backgroundColor: "rgba(0, 0, 0, 0)", backdropFilter: "none", borderRadius: "0px" });
+    return {
+      backgroundColor: style.backgroundColor,
+      backdropFilter: style.backdropFilter,
+      borderRadius: style.borderRadius,
+      borderWidth: style.borderWidth,
+      boxShadow: style.boxShadow,
+    };
+  });
+  expect(handoffStyle.backgroundColor).not.toBe("rgba(0, 0, 0, 0)");
+  expect(handoffStyle).toMatchObject({ backdropFilter: "none", borderRadius: "8px", borderWidth: "0px", boxShadow: "none" });
   await page.screenshot({ path: test.info().outputPath("turn-failure-after.png") });
   await card.getByText("Details", { exact: true }).click();
   await expect(card.getByText("Failure reference: turn-7f3a", { exact: false })).toBeVisible();

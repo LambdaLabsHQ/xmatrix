@@ -35,10 +35,18 @@ test("an edited support access note updates the conversation and its handoff car
   await expect(card).toContainText("1 read");
   const withdraw = card.getByRole("button", { name: "Withdraw now" });
   await expect(withdraw).toBeVisible();
-  expect(await withdraw.evaluate((element) => {
+  const withdrawStyle = await withdraw.evaluate((element) => {
     const style = getComputedStyle(element);
-    return { backgroundColor: style.backgroundColor, backdropFilter: style.backdropFilter, borderRadius: style.borderRadius };
-  })).toEqual({ backgroundColor: "rgba(0, 0, 0, 0)", backdropFilter: "none", borderRadius: "8px" });
+    return {
+      backgroundColor: style.backgroundColor,
+      backdropFilter: style.backdropFilter,
+      borderRadius: style.borderRadius,
+      borderWidth: style.borderWidth,
+      boxShadow: style.boxShadow,
+    };
+  });
+  expect(withdrawStyle.backgroundColor).not.toBe("rgba(0, 0, 0, 0)");
+  expect(withdrawStyle).toMatchObject({ backdropFilter: "none", borderRadius: "8px", borderWidth: "0px", boxShadow: "none" });
 
   // Two more reads: the Hub counts them and edits the note to say so; its
   // history (the socket's page and the HTTP read alike) reads the edit too.

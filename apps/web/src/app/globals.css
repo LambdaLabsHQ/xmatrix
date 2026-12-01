@@ -8767,7 +8767,7 @@ html[data-app-theme] .xmatrix-app.xmatrix-app.xmatrix-app .app-settings-card:is(
 
 /* Outranks the paper card's own button and field radius, whose selectors
    stack up to eight classes. */
-html[data-app-theme] .xmatrix-app.xmatrix-app.xmatrix-app .app-problem-card.app-problem-card.app-problem-card.app-problem-card.app-problem-card.app-problem-card :is(button, code) {
+html[data-app-theme] .xmatrix-app.xmatrix-app.xmatrix-app .app-problem-card.app-problem-card.app-problem-card.app-problem-card.app-problem-card.app-problem-card :is(button:not([data-paper-action]), code) {
   border-radius: 0 !important;
 }
 
