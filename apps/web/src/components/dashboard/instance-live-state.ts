@@ -13,6 +13,11 @@ export const LIVE_REPLY_SETTLE_MS = 10_000;
 /** A segment is never held longer than this: the committed message carries the whole text. */
 export const LIVE_TEXT_MAX_CHARS = 100_000;
 
+/** A tool an Instance began in its stretch of work, as this reader saw it begin. */
+export type LiveWorkStep = Readonly<{ tool: string; detail?: string; at: number }>;
+/** A work row lists at most this many steps, the newest: as many as a committed stretch stores. */
+export const LIVE_WORK_STEPS_MAX = 50;
+
 /** One Instance's current segment. */
 export type InstanceLive = Readonly<{
   instanceId: string;
@@ -31,6 +36,8 @@ export type InstanceLive = Readonly<{
   workSince: number;
   /** Tools begun in that stretch. */
   actions: number;
+  /** The newest of those tools, oldest first: what the work row lists when opened. */
+  steps: readonly LiveWorkStep[];
   /** The stretch becomes the Channel message with this id when it ends, as its runtime said when it began. */
   workMessageId?: string;
   /** The last stretch's message, already here: a frame still naming it does not begin that stretch again. */
@@ -170,9 +177,17 @@ export function applyInstanceLive(state: InstanceLiveState, frame: HumanInstance
   const toolDetail = (frame as { toolDetail?: string }).toolDetail?.trim().slice(0, LIVE_TOOL_DETAIL_MAX_CHARS);
   const workMessageId = newStretch ? named : held?.workMessageId;
   const workEnded = newStretch ? undefined : held?.workEnded;
+  const before = held && !newStretch ? held.steps : [];
+  const last = before[before.length - 1];
+  // A runtime may name what a tool works on a frame after it names the tool: the step it began learns it.
+  const steps = toolBegins
+    ? [...before, { tool: frame.toolName || "tool", ...(toolDetail ? { detail: toolDetail } : {}), at: now }].slice(-LIVE_WORK_STEPS_MAX)
+    : frame.state === "tool" && last && toolDetail && last.detail !== toolDetail
+      ? [...before.slice(0, -1), { ...last, detail: toolDetail }]
+      : before;
   return withInstance(state, frame.instanceId, {
     instanceId: frame.instanceId, channelId: frame.channelId, seq: frame.seq, segmentId: frame.segmentId,
-    state: frame.state, text, workSince, actions, ...(workMessageId ? { workMessageId } : {}),
+    state: frame.state, text, workSince, actions, steps, ...(workMessageId ? { workMessageId } : {}),
     ...(workEnded ? { workEnded } : {}),
     ...(clipped ? { clipped: true as const } : {}),
     ...(frame.state === "tool" && frame.toolName ? { toolName: frame.toolName } : {}),
@@ -203,7 +218,7 @@ export function commitLiveReply(state: InstanceLiveState, messageId: string): In
   // next frame begins the next stretch (which names its own message).
   const worker = [...state.instances.values()].find((entry) => entry.workMessageId === messageId);
   if (worker) {
-    const next: { -readonly [K in keyof InstanceLive]: InstanceLive[K] } = { ...worker, workSince: Date.now(), actions: 0, workEnded: messageId };
+    const next: { -readonly [K in keyof InstanceLive]: InstanceLive[K] } = { ...worker, workSince: Date.now(), actions: 0, steps: [], workEnded: messageId };
     delete next.workMessageId;
     delete next.toolDetail;
     return withInstance(state, worker.instanceId, next, settling);
@@ -262,12 +277,15 @@ export function liveWork(state: InstanceLiveState): LiveWorkRef[] {
 }
 
 /** What an Instance's work row says now: the step, then how far the stretch has come. */
-export type InstanceLiveProgress = Readonly<{ label: string; detail?: string; actions: number; since: number }>;
+export type InstanceLiveProgress = Readonly<{
+  label: string; detail?: string; actions: number; since: number; steps: readonly LiveWorkStep[];
+}>;
 
 export function instanceLiveProgress(entry: InstanceLive | undefined): InstanceLiveProgress | undefined {
   const label = instanceLiveLabel(entry);
   if (!entry || !label) return undefined;
-  return { label, actions: entry.actions, since: entry.workSince, ...(entry.toolDetail ? { detail: entry.toolDetail } : {}) };
+  return { label, actions: entry.actions, since: entry.workSince, steps: entry.steps,
+    ...(entry.toolDetail ? { detail: entry.toolDetail } : {}) };
 }
 
 /** A reply's words so far. A reply whose start was missed says so with a leading ellipsis. */
