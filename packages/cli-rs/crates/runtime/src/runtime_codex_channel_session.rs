@@ -233,7 +233,7 @@ async fn run_codex_app_external(run: ExternalRun<'_>) -> error::Result<()> {
             initial_message.as_ref().map(|_| "busy").or(Some("idle")),
             PresencePatch::presentation(model_catalog_presentation_with_commands(
                 run.latest_model.clone(),
-                run.available_models.clone(),
+                Some(run.available_models.clone()),
                 run.latest_effort.clone(),
                 commands,
                 run.latest_usage.clone(),

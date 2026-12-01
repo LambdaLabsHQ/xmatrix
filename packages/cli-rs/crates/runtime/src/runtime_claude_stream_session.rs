@@ -620,6 +620,7 @@ pub(crate) struct SessionPresentation {
     pub(crate) current_model: Option<String>,
     pub(crate) current_effort: Option<String>,
     pub models: Vec<protocol::AgentModelInfo>,
+    pub(crate) models_reported: bool,
     pub commands: Option<Vec<protocol::AgentInstanceCommand>>,
     pub parameters: Vec<protocol::HarnessParameter>,
     pub goal: Option<protocol::AgentGoalStatus>,
@@ -632,7 +633,7 @@ impl SessionPresentation {
     pub(crate) fn snapshot(self, usage: Option<protocol::LlmUsage>) -> AgentPresentationSnapshot {
         let mut snapshot = model_catalog_presentation_with_commands(
             self.current_model,
-            self.models,
+            self.models_reported.then_some(self.models),
             self.current_effort,
             self.commands,
             usage,
@@ -710,6 +711,7 @@ impl ClaudeStreamSession {
     /// enumerated in `system/init` (skills, custom commands) are part of it.
     pub(crate) fn presentation(&self) -> SessionPresentation {
         let facts = self.controls.parameter_facts();
+        let models_reported = facts.models.is_some();
         let models = facts.models.unwrap_or_default();
         let has_models = !models.is_empty();
         let mut parameters = crate::harness_parameters::model_parameters(
@@ -727,6 +729,7 @@ impl ClaudeStreamSession {
             current_model: self.controls.current(),
             current_effort: self.controls.current_effort(),
             models: models.clone(),
+            models_reported,
             parameters,
             commands: agent_commands_for_runtime_with_overlay(
                 "claude",
