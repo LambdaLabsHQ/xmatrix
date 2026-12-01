@@ -289,3 +289,45 @@ test("xMatrix's own usage-limit handoff still stops its source when nobody can t
   await assert.rejects(launchHandoffSuccessor({}, f.input, { ...f.dependencies, recover: async () => {} }));
   assert.ok(f.calls.some(call => call[0] === "stop"));
 });
+
+test("the source's opaque P2P handoffPackage offer goes to the successor outside request identity", async () => {
+  const handoffPackage = {
+    transferId: "xfer-12345678",
+    sourceMachineId: "machine:source",
+    senderPublicKey: "A".repeat(44),
+    accessToken: "B".repeat(44),
+    directEndpoints: ["127.0.0.1:45123"],
+    packageSha256: "c".repeat(64),
+    packageBytes: 2048,
+    workspaceCount: 1,
+    expiresAt: new Date(Date.now() + 60_000).toISOString(),
+  };
+  let registered;
+  const fakeEnv = {
+    RELAY_RUNTIME: {
+      idFromName: (name) => name,
+      get: () => ({
+        async fetch(request) {
+          registered = await request.json();
+          return Response.json({ ok: true });
+        },
+      }),
+    },
+  };
+  const f = fixture({
+    site: {},
+    harness: "claude",
+    targets: [{
+      runId: "run-1", instanceId: "instance-1", mentionTarget: "grok:2",
+      machineOwnerUserId: "owner", machineId: "machine:source", hostId: "host-a",
+    }],
+    stop: async () => ({ stopped: true, handoffPackage }),
+  });
+  await launchHandoffSuccessor(fakeEnv, f.input, f.dependencies);
+  const dispatch = f.calls.find(call => call[0] === "dispatch")[1];
+  assert.deepEqual(dispatch.handoffPackage, handoffPackage);
+  assert.equal(registered.transferId, handoffPackage.transferId);
+  assert.equal(registered.sourceOwnerUserId, "owner");
+  assert.equal(registered.sourceMachineId, "machine:source");
+  assert.equal(registered.channelId, "channel");
+});

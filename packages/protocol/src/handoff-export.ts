@@ -56,3 +56,36 @@ export interface MachineHandoffContext {
   /** Why there is no conversation, when there is none. */
   error?: string;
 }
+
+/**
+ * Capability a daemon advertises when it packages and transfers handoff
+ * workspaces peer-to-peer with ephemeral end-to-end encryption (X25519 +
+ * ChaCha20-Poly1305), never storing code or diffs in Hub DB/R2 or pushing
+ * uncommitted WIP to GitHub.
+ */
+export const MACHINE_HANDOFF_P2P_CAPABILITY = "machine_handoff_p2p_v1";
+
+/**
+ * Opaque offer returned on a handoff stop and forwarded to the successor's
+ * spawn. Carries zero source code, diffs, filenames, or branch names: only
+ * what the successor needs to pull the encrypted package directly from the
+ * source machine (or through an ephemeral zero-storage E2EE rendezvous pipe).
+ */
+export interface MachineHandoffPackageOffer {
+  transferId: string;
+  sourceMachineId: string;
+  /** Source machine's ephemeral X25519 public key (base64, 32 bytes). */
+  senderPublicKey: string;
+  /** Single-use peer authentication token (base64, 32 bytes) for direct TCP / pipe handshake. */
+  accessToken: string;
+  /** Direct TCP candidate addresses (`ip:port`) offered by the source machine. */
+  directEndpoints: string[];
+  /** Plaintext archive SHA-256 hex verified end-to-end after decryption. */
+  packageSha256: string;
+  /** Plaintext archive size in bytes. */
+  packageBytes: number;
+  /** Number of repositories packaged (0 when carrying nested conversation only). */
+  workspaceCount: number;
+  /** ISO-8601 expiry timestamp after which the source discards the package. */
+  expiresAt: string;
+}

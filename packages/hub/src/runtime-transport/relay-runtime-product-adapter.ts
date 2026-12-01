@@ -484,6 +484,13 @@ export class RelayRuntimeProductCallbackAdapter {
     return this.machineDaemon.checkCliUpdate(identity, requestId);
   }
 
+  notifyHandoffRelay(
+    identity: MachineDaemonRouteIdentity,
+    signal: { transferId: string; pipePath: string; pipeToken: string },
+  ): Promise<boolean> {
+    return this.machineDaemon.notifyHandoffRelay(identity, signal);
+  }
+
   fetch(request: Request): Response {
     const path = new URL(request.url).pathname;
     if (request.method !== "GET" || !isRelayRuntimeProductConnectPath(path)) {
