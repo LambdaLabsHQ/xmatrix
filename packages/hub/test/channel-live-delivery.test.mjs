@@ -49,3 +49,19 @@ test("a live message keeps what an Agent's execution binds to, so the Hub can sa
   assert.equal(delivery.bodyHash, bodyHash);
   assert.equal(parseAgentChannelLiveDelivery({ ...envelope, entityVersion: 1, bodyHash: "short" }).bodyHash, undefined);
 });
+
+test("live delivery preserves block position, structural parent, and write-time anchor for both audiences", () => {
+  const positioned = {
+    ...envelope,
+    position: "00000000000000000011",
+    parentMessageId: "m-parent",
+    afterMessageId: "m-anchor",
+  };
+  for (const parse of [parseAgentChannelLiveDelivery, parseHumanChannelLiveDelivery]) {
+    const delivery = parse(positioned);
+    assert.equal(delivery.position, "00000000000000000011");
+    assert.equal(delivery.parentMessageId, "m-parent");
+    assert.equal(delivery.afterMessageId, "m-anchor");
+  }
+  assert.equal(parseAgentChannelLiveDelivery({ ...envelope, position: "bad key!" }).position, undefined);
+});

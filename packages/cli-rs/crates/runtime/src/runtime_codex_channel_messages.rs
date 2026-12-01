@@ -68,6 +68,8 @@ fn format_incoming_channel_message(
             channel_label,
             message_id: None,
             reply_to_message_id: None,
+            after_message_id: None,
+            parent_message_id: None,
             reply_to: None,
             reply_to_current_agent: false,
             from,
@@ -99,6 +101,8 @@ fn format_incoming_channel_message_with_local_paths(
             channel_label,
             message_id: None,
             reply_to_message_id: None,
+            after_message_id: None,
+            parent_message_id: None,
             reply_to: None,
             reply_to_current_agent: false,
             from,
@@ -128,6 +132,8 @@ fn format_incoming_channel_message_with_context(
             channel_label,
             message_id,
             reply_to_message_id,
+            after_message_id: None,
+            parent_message_id: None,
             reply_to,
             reply_to_current_agent,
             from,
@@ -143,6 +149,8 @@ struct IncomingChannelMessage<'a> {
     channel_label: &'a str,
     message_id: Option<&'a str>,
     reply_to_message_id: Option<&'a str>,
+    after_message_id: Option<&'a str>,
+    parent_message_id: Option<&'a str>,
     reply_to: Option<&'a protocol::ChannelReplyContext>,
     reply_to_current_agent: bool,
     from: &'a protocol::MessageSender,
@@ -160,6 +168,8 @@ fn format_incoming_channel_message_delivered_at(
         channel_label,
         message_id,
         reply_to_message_id,
+        after_message_id,
+        parent_message_id,
         reply_to,
         reply_to_current_agent,
         from,
@@ -194,14 +204,19 @@ fn format_incoming_channel_message_delivered_at(
         ));
     }
 
-    let message_context = match (message_id, reply_to_message_id) {
-        (Some(message_id), Some(reply_to_message_id)) => {
-            format!(" messageId={message_id} replyToMessageId={reply_to_message_id}")
-        }
-        (Some(message_id), None) => format!(" messageId={message_id}"),
-        (None, Some(reply_to_message_id)) => format!(" replyToMessageId={reply_to_message_id}"),
-        (None, None) => String::new(),
-    };
+    let mut message_context = String::new();
+    if let Some(message_id) = message_id {
+        message_context.push_str(&format!(" messageId={message_id}"));
+    }
+    if let Some(reply_to_message_id) = reply_to_message_id {
+        message_context.push_str(&format!(" replyToMessageId={reply_to_message_id}"));
+    }
+    if let Some(after_message_id) = after_message_id {
+        message_context.push_str(&format!(" afterMessageId={after_message_id}"));
+    }
+    if let Some(parent_message_id) = parent_message_id {
+        message_context.push_str(&format!(" parentMessageId={parent_message_id}"));
+    }
     let delivery_context = delivered_at
         .map(|value| format!(" deliveredAt={value}"))
         .unwrap_or_default();

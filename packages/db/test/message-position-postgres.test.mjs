@@ -1,0 +1,226 @@
+import { isolatedPostgres, integration } from "./postgres-database.fixture.mjs";
+import assert from "node:assert/strict";
+import { randomUUID } from "node:crypto";
+
+import { createAuthorityDatabase } from "../dist/client.js";
+import { PostgresMessageRepository } from "../dist/message-control.js";
+import { defaultMessagePosition, MAX_MESSAGE_POSITION_LENGTH } from "@xmatrix/protocol";
+
+const HASH = "a".repeat(64);
+
+function preparedMessage(body = "hello") {
+  const bundle = Buffer.from(JSON.stringify({ body, senderSnapshot: { kind: "user", label: "Ada" } })).toString("base64url");
+  return {
+    codecId: "relay-v2-cbor-v1",
+    payloadSchemaVersion: 1,
+    fieldPresenceBase64: "AQ==",
+    payloadBundleBase64: bundle,
+    bodyHash: HASH,
+    senderSnapshotDigest: HASH,
+    recordDigest: HASH,
+    recordEncodedBytes: 64,
+    preview: { bodyPreview: body, senderSnapshot: { kind: "user", label: "Ada" } },
+  };
+}
+
+async function seedChannel(client, id) {
+  const space = `space-pos-${id}`;
+  const channel = `channel-pos-${id}`;
+  const otherChannel = `channel-other-${id}`;
+  const user = `user-pos-${id}`;
+  await client.query(`INSERT INTO control.postgres_shards VALUES ('shard-0','active','shard-0',now(),now()) ON CONFLICT DO NOTHING`);
+  await client.query(
+    `INSERT INTO control.space_placement (space_id,shard_id,placement_epoch,state,plan_class,created_at,updated_at)
+     VALUES ($1,'shard-0',1,'active','standard',now(),now())`,
+    [space],
+  );
+  await client.query(
+    `INSERT INTO data.spaces (space_id,owner_user_id,name,search_rank_sequence,version,metadata_json,created_at,updated_at)
+     VALUES ($1,$2,'Positions',$1,1,'{}',now(),now())`,
+    [space, user],
+  );
+  await client.query(
+    `INSERT INTO data.space_members (space_id,user_id,role,display_name,email,version,created_at,updated_at)
+     VALUES ($1,$2,'owner','Ada','ada@example.com',1,now(),now())`,
+    [space, user],
+  );
+  for (const ch of [channel, otherChannel]) {
+    await client.query(
+      `INSERT INTO data.channels (channel_id,space_id,name,name_key,mode,search_rank_sequence,version,metadata_json,created_at,updated_at)
+       VALUES ($1,$2,$1,$1,'open',$1,1,'{}',now(),now())`,
+      [ch, space],
+    );
+  }
+  return { space, channel, otherChannel, user };
+}
+
+async function appendBlock(repo, { space, channel, user, messageId, body = "text", afterMessageId, underMessageId }) {
+  const commandId = `cmd:${messageId}`;
+  const prepared = await repo.prepareAppend({
+    requestId: `prep:${messageId}`,
+    spaceId: space,
+    channelId: channel,
+    principal: { kind: "user", id: user },
+    senderPrincipal: { kind: "user", id: user },
+  });
+  const reservation = await repo.reserveAppendSequence({
+    requestId: `res:${messageId}`,
+    commandId,
+    spaceId: space,
+    channelId: channel,
+    observedPostgresHead: prepared.sequence,
+  });
+  return repo.append({
+    requestId: `app:${messageId}`,
+    commandId,
+    spaceId: space,
+    channelId: channel,
+    messageId,
+    sequence: reservation.sequence,
+    principal: { kind: "user", id: user },
+    senderKind: "user",
+    senderId: user,
+    messageKind: "xmatrix.message.text",
+    sentAt: new Date(Date.UTC(2026, 11, 1, 0, 0, reservation.sequence)).toISOString(),
+    requestDigest: HASH,
+    prepared: preparedMessage(body),
+    senderSnapshot: { kind: "user", userId: user, label: "Ada" },
+    ...(afterMessageId ? { afterMessageId } : {}),
+    ...(underMessageId ? { underMessageId } : {}),
+  });
+}
+
+integration("message block positions: NULL tail invariant, after/under 1-level hierarchy, document order, concurrency, and 512 saturation", async () => {
+  const isolated = await isolatedPostgres("message_position");
+  const { client, url } = isolated;
+  const database = createAuthorityDatabase({
+    connectionString: url.toString(),
+    shardId: "shard-0",
+    applicationName: "message-position-test",
+    statementTimeoutMs: 10_000,
+    transactionTimeoutMs: 15_000,
+    lockTimeoutMs: 5_000,
+  });
+  try {
+    const repo = new PostgresMessageRepository(database);
+    const ctx = await seedChannel(client, randomUUID().slice(0, 8));
+    const principal = { kind: "user", id: ctx.user };
+
+    // 1. Tail appends leave stored `position` NULL and expose effective defaultMessagePosition(seq).
+    const m1 = await appendBlock(repo, { ...ctx, messageId: "m-1", body: "one" });
+    const m2 = await appendBlock(repo, { ...ctx, messageId: "m-2", body: "two" });
+    assert.equal(m1.position, defaultMessagePosition(1));
+    assert.equal(m2.position, defaultMessagePosition(2));
+    assert.equal(m1.parentMessageId, undefined);
+    const rawTail = await client.query(
+      "SELECT message_id, position, parent_message_id FROM data.messages WHERE space_id=$1 AND channel_id=$2 ORDER BY timeline_sequence",
+      [ctx.space, ctx.channel],
+    );
+    assert.deepEqual(rawTail.rows, [
+      { message_id: "m-1", position: null, parent_message_id: null },
+      { message_id: "m-2", position: null, parent_message_id: null },
+    ]);
+
+    // 2. after:<last block> also leaves stored `position` NULL (tail append invariant).
+    const m3 = await appendBlock(repo, { ...ctx, messageId: "m-3", body: "three", afterMessageId: "m-2" });
+    assert.equal(m3.position, defaultMessagePosition(3));
+    const rawM3 = await client.query(
+      "SELECT position, parent_message_id FROM data.messages WHERE space_id=$1 AND message_id='m-3'",
+      [ctx.space],
+    );
+    assert.deepEqual(rawM3.rows[0], { position: null, parent_message_id: null });
+
+    // 3. after:m-1 inserts between m-1 and m-2 without changing default sequence order.
+    const mMid = await appendBlock(repo, { ...ctx, messageId: "m-mid", body: "between 1 and 2", afterMessageId: "m-1" });
+    assert.ok(mMid.position > defaultMessagePosition(1) && mMid.position < defaultMessagePosition(2));
+    assert.equal(mMid.parentMessageId, undefined);
+
+    const bySeq = await repo.history({
+      requestId: "h-seq", spaceId: ctx.space, channelId: ctx.channel, principal, limit: 20,
+    });
+    assert.deepEqual(bySeq.messages.map((m) => m.messageId), ["m-1", "m-2", "m-3", "m-mid"]);
+
+    const byPos = await repo.history({
+      requestId: "h-pos", spaceId: ctx.space, channelId: ctx.channel, principal, limit: 20, order: "position",
+    });
+    assert.deepEqual(byPos.messages.map((m) => m.messageId), ["m-1", "m-mid", "m-2", "m-3"]);
+
+    // 4. under:m-1 attaches children; under:<child> caps at one level (same parent m-1);
+    //    after:m-1 lands after m-1's children; after:<child> inherits parent m-1.
+    const c1 = await appendBlock(repo, { ...ctx, messageId: "c-1", body: "child 1", underMessageId: "m-1" });
+    const c2 = await appendBlock(repo, { ...ctx, messageId: "c-2", body: "child 2", underMessageId: "m-1" });
+    const c3 = await appendBlock(repo, { ...ctx, messageId: "c-3", body: "child via child", underMessageId: "c-1" });
+    assert.equal(c1.parentMessageId, "m-1");
+    assert.equal(c2.parentMessageId, "m-1");
+    assert.equal(c3.parentMessageId, "m-1", "nesting is capped at one level");
+
+    const c1b = await appendBlock(repo, { ...ctx, messageId: "c-1b", body: "after c1", afterMessageId: "c-1" });
+    assert.equal(c1b.parentMessageId, "m-1", "after:<child> inherits parent");
+
+    const sibAfterM1 = await appendBlock(repo, { ...ctx, messageId: "sib-1", body: "sibling after m1 subtree", afterMessageId: "m-1" });
+    assert.equal(sibAfterM1.parentMessageId, undefined);
+
+    const fullDoc = await repo.history({
+      requestId: "h-doc", spaceId: ctx.space, channelId: ctx.channel, principal, limit: 20, order: "position",
+    });
+    assert.deepEqual(
+      fullDoc.messages.map((m) => m.messageId),
+      ["m-1", "c-1", "c-1b", "c-2", "c-3", "sib-1", "m-mid", "m-2", "m-3"],
+    );
+
+    // 5. Document-order pagination (`beforePosition`/`beforeMessageId` and `afterPosition`/`afterMessageId`).
+    const tailPage = await repo.history({
+      requestId: "h-p1", spaceId: ctx.space, channelId: ctx.channel, principal, limit: 4, order: "position",
+    });
+    assert.equal(tailPage.hasMore, true);
+    assert.deepEqual(tailPage.messages.map((m) => m.messageId), ["sib-1", "m-mid", "m-2", "m-3"]);
+    const prevPage = await repo.history({
+      requestId: "h-p2", spaceId: ctx.space, channelId: ctx.channel, principal, limit: 4, order: "position",
+      beforePosition: tailPage.messages[0].position, beforeMessageId: tailPage.messages[0].messageId,
+    });
+    assert.equal(prevPage.hasMore, true);
+    assert.deepEqual(prevPage.messages.map((m) => m.messageId), ["c-1", "c-1b", "c-2", "c-3"]);
+    const forwardPage = await repo.history({
+      requestId: "h-p3", spaceId: ctx.space, channelId: ctx.channel, principal, limit: 3, order: "position",
+      afterPosition: prevPage.messages[0].position, afterMessageId: prevPage.messages[0].messageId,
+    });
+    assert.deepEqual(forwardPage.messages.map((m) => m.messageId), ["c-1b", "c-2", "c-3"]);
+
+    // 6. Concurrency: two concurrent `after:m-2` appends both commit and sort deterministically.
+    const [concA, concB] = await Promise.all([
+      appendBlock(repo, { ...ctx, messageId: "conc-a", body: "concurrent A", afterMessageId: "m-2" }),
+      appendBlock(repo, { ...ctx, messageId: "conc-b", body: "concurrent B", afterMessageId: "m-2" }),
+    ]);
+    assert.ok(concA.position > defaultMessagePosition(2) && concA.position < defaultMessagePosition(3));
+    assert.ok(concB.position > defaultMessagePosition(2) && concB.position < defaultMessagePosition(3));
+
+    // 7. 512-byte ceiling saturation: writing after a maxed-out 512-char key still succeeds and shares `lo`.
+    const maxKey = `${defaultMessagePosition(2)}${"z".repeat(MAX_MESSAGE_POSITION_LENGTH - 19)}`;
+    await client.query(
+      "UPDATE data.messages SET position = $3 WHERE space_id=$1 AND message_id=$2",
+      [ctx.space, "conc-b", maxKey],
+    );
+    const sat = await appendBlock(repo, { ...ctx, messageId: "sat-1", body: "after saturated", afterMessageId: "conc-b" });
+    assert.equal(sat.position, maxKey, "saturated insert falls back to lo without rejecting");
+
+    // 7b. Soft-deleted target still resolves its position so concurrent deletes never reject inserts.
+    await client.query(
+      "UPDATE data.messages SET deleted_at = now() WHERE space_id=$1 AND message_id='m-mid'",
+      [ctx.space],
+    );
+    const afterDeleted = await appendBlock(repo, { ...ctx, messageId: "after-del", body: "after deleted", afterMessageId: "m-mid" });
+    assert.ok(afterDeleted.position > mMid.position && afterDeleted.position < defaultMessagePosition(2));
+
+    // 8. Negative checks: missing/cross-channel target rejected with 400; both after+under rejected with 400.
+    await assert.rejects(
+      appendBlock(repo, { ...ctx, messageId: "bad-target", afterMessageId: "does-not-exist" }),
+      (error) => error?.code === "invalid_position_target" && error?.status === 400,
+    );
+    await assert.rejects(
+      appendBlock(repo, { ...ctx, messageId: "bad-both", afterMessageId: "m-1", underMessageId: "m-1" }),
+      (error) => error?.code === "invalid_command" && error?.status === 400,
+    );
+  } finally {
+    await isolated.close();
+  }
+});

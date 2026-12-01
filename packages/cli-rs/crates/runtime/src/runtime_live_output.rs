@@ -60,6 +60,8 @@ pub(crate) struct ReplyRef {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct ClosedReply {
     pub(crate) reply: ReplyRef,
+    pub(crate) after: Option<String>,
+    pub(crate) under: Option<String>,
     pub(crate) final_reply: bool,
     pub(crate) launch: bool,
     pub(crate) wait: bool,
@@ -652,6 +654,8 @@ impl Reporter {
         }
         ReplyEnd::Closed(ClosedReply {
             reply,
+            after: draft.attrs.after,
+            under: draft.attrs.under,
             final_reply: draft.attrs.final_reply,
             launch: draft.attrs.launch,
             wait: draft.attrs.wait,

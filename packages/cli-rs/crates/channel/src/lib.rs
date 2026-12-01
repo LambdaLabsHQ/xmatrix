@@ -26,7 +26,9 @@ use futures_util::future::join;
 use futures_util::stream::{self, StreamExt};
 use serde::Deserialize;
 use tokio::io::{AsyncBufReadExt, AsyncReadExt, BufReader};
-use xmatrix_cli_args::{ChannelCommand, ChannelVisibilityState, SpaceCommand, WorktreeState};
+use xmatrix_cli_args::{
+    ChannelCommand, ChannelHistoryOrder, ChannelVisibilityState, SpaceCommand, WorktreeState,
+};
 use xmatrix_cli_core::channel_read_context::{OpenedChannelThread, thread_root_marker};
 use xmatrix_cli_core::error::{self, CliError};
 use xmatrix_cli_core::human_connection::{HumanConnectionClient, HumanConnectionEvent};
@@ -696,6 +698,8 @@ struct OutgoingMessage<'a> {
     body: String,
     final_for: Option<&'a str>,
     reply_to: Option<&'a str>,
+    after: Option<&'a str>,
+    under: Option<&'a str>,
     wait: bool,
     launch: bool,
     /// The bindings of attachments already uploaded for this message.
@@ -713,6 +717,8 @@ fn message_payload(
         body,
         final_for,
         reply_to,
+        after,
+        under,
         wait,
         launch,
         attachments,
@@ -728,6 +734,18 @@ fn message_payload(
     if let Some(id) = reply_to {
         payload.insert(
             "replyToMessageId".into(),
+            serde_json::Value::String(id.to_string()),
+        );
+    }
+    if let Some(id) = after {
+        payload.insert(
+            "afterMessageId".into(),
+            serde_json::Value::String(id.to_string()),
+        );
+    }
+    if let Some(id) = under {
+        payload.insert(
+            "underMessageId".into(),
             serde_json::Value::String(id.to_string()),
         );
     }
@@ -922,6 +940,8 @@ pub(crate) async fn cmd_send(
         body: message,
         final_for,
         reply_to,
+        after: None,
+        under: None,
         wait,
         launch,
         attachments: uploaded_attachment_bindings(&uploaded),
@@ -1633,9 +1653,14 @@ pub async fn cmd_channel(hub_url: &str, token: &str, command: ChannelCommand) ->
             let channel_id = resolve_channel_reference(hub_url, token, &channel_id).await?;
             cmd_channel_worktree(hub_url, token, &channel_id, state).await
         }
-        ChannelCommand::History { channel_id, limit } => {
+        ChannelCommand::History {
+            channel_id,
+            limit,
+            order,
+        } => {
             let channel_id = resolve_channel_reference(hub_url, token, &channel_id).await?;
-            cmd_channel_history(hub_url, token, &channel_id, limit.map(|n| n as usize)).await
+            cmd_channel_history(hub_url, token, &channel_id, limit.map(|n| n as usize), order)
+                .await
         }
         ChannelCommand::Chat { channel_id, limit } => {
             let channel_id = resolve_channel_reference(hub_url, token, &channel_id).await?;
@@ -2166,6 +2191,85 @@ async fn load_hub_channel_history_bounded(
     Ok(messages)
 }
 
+/// Document-order channel history (`order=position`), paginated via `beforePosition` + `beforeMessageId`.
+async fn load_hub_channel_history_by_position(
+    hub_url: &str,
+    token: &str,
+    channel_id: &str,
+    limit: Option<usize>,
+) -> error::Result<Vec<protocol::ChannelMessage>> {
+    let mut cursor: Option<(String, String)> = None;
+    let mut pages: Vec<Vec<protocol::ChannelMessage>> = Vec::new();
+    let mut seen_message_ids = HashSet::new();
+    let mut collected = 0usize;
+    let mut page_repairs: Vec<wire_compat::WireRepair> = Vec::new();
+    let mut unreadable_rows = 0usize;
+
+    loop {
+        let page_limit = match limit {
+            Some(max_total) => max_total
+                .saturating_sub(collected)
+                .clamp(1, CHANNEL_HISTORY_PAGE_SIZE),
+            None => CHANNEL_HISTORY_PAGE_SIZE,
+        };
+        let mut route = format!(
+            "/api/channels/{}/history?order=position&limit={}",
+            urlencoding::encode(channel_id),
+            page_limit
+        );
+        if let Some((ref before_pos, ref before_id)) = cursor {
+            route.push_str("&beforePosition=");
+            route.push_str(&urlencoding::encode(before_pos));
+            route.push_str("&beforeMessageId=");
+            route.push_str(&urlencoding::encode(before_id));
+        }
+        let response: ChannelHistoryResponse =
+            http::request_json(&with_route(hub_url, &route), "GET", Some(token), None).await?;
+        if response.messages.is_empty() {
+            break;
+        }
+        let (page, repairs, unreadable) =
+            wire_compat::decode_rows_tolerant::<protocol::ChannelMessage>(&response.messages);
+        page_repairs.extend(repairs);
+        unreadable_rows += unreadable.len();
+        if page.is_empty() {
+            break;
+        }
+        let next_cursor = if response.has_more {
+            page.first()
+                .and_then(|msg| msg.position.clone().map(|pos| (pos, msg.message_id.clone())))
+        } else {
+            None
+        };
+        let deduped: Vec<protocol::ChannelMessage> = page
+            .into_iter()
+            .filter(|msg| seen_message_ids.insert(msg.message_id.clone()))
+            .collect();
+        collected += deduped.len();
+        pages.push(deduped);
+        if limit.is_some_and(|max_total| collected >= max_total) {
+            break;
+        }
+        let Some(next_cursor) = next_cursor else {
+            break;
+        };
+        if cursor.as_ref() == Some(&next_cursor) {
+            break;
+        }
+        cursor = Some(next_cursor);
+    }
+
+    report_repaired_history(hub_url, &page_repairs, unreadable_rows).await;
+    pages.reverse();
+    let mut messages: Vec<protocol::ChannelMessage> = pages.into_iter().flatten().collect();
+    if let Some(max_total) = limit
+        && messages.len() > max_total
+    {
+        messages.drain(..messages.len() - max_total);
+    }
+    Ok(messages)
+}
+
 /// Never silent: a read that only worked because this CLI repaired the payload
 /// has to say so, and say what to do about it. The Hub's policy is read only
 /// when there is something to report, so a clean read costs no extra request.
@@ -2281,9 +2385,17 @@ async fn cmd_channel_history(
     token: &str,
     channel_id: &str,
     limit: Option<usize>,
+    order: Option<ChannelHistoryOrder>,
 ) -> error::Result<()> {
+    let history_future = async {
+        if order == Some(ChannelHistoryOrder::Position) {
+            load_hub_channel_history_by_position(hub_url, token, channel_id, limit).await
+        } else {
+            load_channel_history_bounded(hub_url, token, channel_id, limit).await
+        }
+    };
     let (messages_result, context_result) = join(
-        load_channel_history_bounded(hub_url, token, channel_id, limit),
+        history_future,
         load_channel_read_context(hub_url, token, channel_id),
     )
     .await;
@@ -2614,11 +2726,12 @@ pub(crate) fn format_history_message_with_local_images(
         .as_deref()
         .map(|id| format!(" [replyToMessageId={id}]"))
         .unwrap_or_default();
+    let placement = protocol::block_placement_tags(message);
     // Activity folds to one line, as it does on the web
     // (docs/design/conversation-activity.md §4.3).
     if let Some(folded) = protocol::folded_history_line(message) {
         return format!(
-            "{} {}{}{}{origin} [messageId={}]{reply}{thread_marker} {}\n\n",
+            "{} {}{}{}{origin} [messageId={}]{reply}{placement}{thread_marker} {}\n\n",
             message.sent_at.dimmed(),
             age.dimmed(),
             sequence.dimmed(),
@@ -2628,7 +2741,7 @@ pub(crate) fn format_history_message_with_local_images(
         );
     }
     let mut output = format!(
-        "{} {}{}{}{origin} [messageId={}]{reply}{thread_marker}\n",
+        "{} {}{}{}{origin} [messageId={}]{reply}{placement}{thread_marker}\n",
         message.sent_at.dimmed(),
         age.dimmed(),
         sequence.dimmed(),
@@ -3736,6 +3849,9 @@ mod tests {
             message_id: message_id.to_string(),
             channel_id: channel_id.to_string(),
             sequence: Some(sequence),
+            position: None,
+            parent_message_id: None,
+            after_message_id: None,
             from: MessageSender {
                 identity_id: Some("user:yiming".to_string()),
                 kind: "user".to_string(),

@@ -62,6 +62,10 @@ export interface AppendMessageCommand {
   };
   /** Only message-owned fields which have no canonical column/aggregate. */
   residual?: Record<string, unknown>;
+  /** Insert immediately after this block (inheriting its parent; after its children if top-level). */
+  afterMessageId?: string;
+  /** Attach under this block as a child (one nesting level; independent of replyToMessageId). */
+  underMessageId?: string;
   /**
    * Human-uploaded refs that Authority binds before the initial live delivery.
    * Binary bodies are never accepted here.

@@ -36,6 +36,10 @@ const MAX_FENCE_INDENT: usize = 3;
 pub(crate) struct SayAttrs {
     /// `reply:<messageId>`: the message this reply answers.
     pub(crate) reply_to: Option<String>,
+    /// `after:<messageId>`: insert this new block immediately after that block.
+    pub(crate) after: Option<String>,
+    /// `under:<messageId>`: attach this new block under that block (one nesting level).
+    pub(crate) under: Option<String>,
     /// `final`: this reply ends the execution.
     pub(crate) final_reply: bool,
     /// `launch`: start mentioned Agents instead of only mentioning them.
@@ -307,6 +311,16 @@ fn say_attrs(inner: &str) -> Option<SayAttrs> {
                 return None;
             }
             attrs.reply_to = Some(id.to_string());
+        } else if let Some(id) = word.strip_prefix("after:") {
+            if attrs.after.is_some() || !is_identifier(id, MAX_MESSAGE_ID) {
+                return None;
+            }
+            attrs.after = Some(id.to_string());
+        } else if let Some(id) = word.strip_prefix("under:") {
+            if attrs.under.is_some() || !is_identifier(id, MAX_MESSAGE_ID) {
+                return None;
+            }
+            attrs.under = Some(id.to_string());
         } else if let Some(id) = word.strip_prefix("edit:") {
             if attrs.edit.is_some() || !is_identifier(id, MAX_MESSAGE_ID) {
                 return None;
@@ -327,8 +341,13 @@ fn say_attrs(inner: &str) -> Option<SayAttrs> {
             return None;
         }
     }
+    if attrs.after.is_some() && attrs.under.is_some() {
+        return None;
+    }
     if attrs.edit.is_some()
         && (attrs.reply_to.is_some()
+            || attrs.after.is_some()
+            || attrs.under.is_some()
             || attrs.final_reply
             || attrs.launch
             || attrs.wait
@@ -1319,6 +1338,42 @@ mod tests {
                 local(" bye"),
             ],
         );
+    }
+
+    #[test]
+    fn after_and_under_placement_attributes_parse_and_reject_conflicts() {
+        assert_however_cut(
+            "⟦say after:msg-1 final⟧inserted⟦/say⟧",
+            &[
+                ReplyOpened(SayAttrs {
+                    after: Some("msg-1".into()),
+                    final_reply: true,
+                    ..SayAttrs::default()
+                }),
+                reply("inserted"),
+                ReplyClosed,
+            ],
+        );
+        assert_however_cut(
+            "⟦say under:msg-1 channel:chan-2⟧child⟦/say⟧",
+            &[
+                ReplyOpened(SayAttrs {
+                    under: Some("msg-1".into()),
+                    channel: Some("chan-2".into()),
+                    ..SayAttrs::default()
+                }),
+                reply("child"),
+                ReplyClosed,
+            ],
+        );
+        // Combining after+under or pairing either with edit is not a valid marker.
+        for invalid in [
+            "⟦say after:m1 under:m2⟧nope⟦/say⟧",
+            "⟦say edit:m1 after:m2⟧nope⟦/say⟧",
+            "⟦say edit:m1 under:m2⟧nope⟦/say⟧",
+        ] {
+            assert_however_cut(invalid, &[local(invalid)]);
+        }
     }
 
     #[test]

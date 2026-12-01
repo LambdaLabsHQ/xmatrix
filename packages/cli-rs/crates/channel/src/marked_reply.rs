@@ -25,6 +25,10 @@ pub struct MarkedReply<'a> {
     pub message_id: &'a str,
     pub body: &'a str,
     pub reply_to: Option<&'a str>,
+    /// Insert immediately after this block (`⟦say after:<messageId>⟧`).
+    pub after: Option<&'a str>,
+    /// Attach under this block as a child (`⟦say under:<messageId>⟧`).
+    pub under: Option<&'a str>,
     /// The execution this reply ends, when it is the final one.
     pub final_for: Option<&'a str>,
     /// Start mentioned Agents instead of only mentioning them (`⟦say launch⟧`).
@@ -117,6 +121,8 @@ fn outgoing<'a>(
         body: reply.body.to_string(),
         final_for: reply.final_for,
         reply_to: reply.reply_to,
+        after: reply.after,
+        under: reply.under,
         wait: reply.wait,
         launch: reply.launch,
         attachments,
@@ -143,6 +149,8 @@ mod tests {
             message_id: "m-1",
             body: "@builder:2 please look",
             reply_to: Some("m-0"),
+            after: None,
+            under: None,
             final_for: Some("11111111-1111-4111-8111-111111111111"),
             launch: false,
             wait: false,
@@ -176,6 +184,8 @@ mod tests {
             message_id: "m-2",
             body: "@builder:2 see attached",
             reply_to: None,
+            after: Some("m-1"),
+            under: None,
             final_for: None,
             launch: true,
             wait: true,
@@ -195,7 +205,27 @@ mod tests {
         ));
         assert_eq!(payload["launch"], serde_json::json!(true));
         assert_eq!(payload["awaitsResponse"], serde_json::json!(true));
+        assert_eq!(payload["afterMessageId"], serde_json::json!("m-1"));
+        assert!(payload.get("underMessageId").is_none());
         assert_eq!(payload["attachments"], serde_json::json!([binding]));
+
+        let under_reply = MarkedReply {
+            message_id: "m-2b",
+            body: "child block",
+            reply_to: None,
+            after: None,
+            under: Some("m-1"),
+            final_for: None,
+            launch: false,
+            wait: false,
+            attachments: &[],
+        };
+        let under_payload = serde_json::Value::Object(super::super::message_payload(
+            test_sender(),
+            outgoing("channel-2", "m-2b", &under_reply, Vec::new()),
+        ));
+        assert_eq!(under_payload["underMessageId"], serde_json::json!("m-1"));
+        assert!(under_payload.get("afterMessageId").is_none());
     }
 
     #[tokio::test]
@@ -214,6 +244,8 @@ mod tests {
                 message_id: "m-3",
                 body: "attached",
                 reply_to: None,
+                after: None,
+                under: None,
                 final_for: None,
                 launch: false,
                 wait: false,

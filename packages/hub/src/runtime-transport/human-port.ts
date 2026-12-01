@@ -510,6 +510,13 @@ export class HumanRuntimeTransport {
         message: "historyLimit must be an integer between 1 and 50",
       });
     }
+    if (message.order !== undefined && message.order !== "sequence" && message.order !== "position") {
+      return this.sockets.send(ws, {
+        type: "error",
+        requestId: message.requestId,
+        message: "order must be sequence or position",
+      });
+    }
     try {
       const nextFocusedChannelId = message.channelId;
       if (session.focusedChannelId === nextFocusedChannelId) {
