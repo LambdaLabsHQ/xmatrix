@@ -88,7 +88,7 @@ import { ConnectorReceiptCard } from "./connector-receipt-card";
 import { ConnectorResultChip } from "./connector-inline-result";
 import { LoadingImage, MediaSkeleton } from "./content-skeleton";
 import { GitHubWordsSlip, PullRequestSlip, WorkActivityFold } from "./conversation-activity-row";
-import { buildConversationRows, sinceDigest, timelineItemActivity, timelineItemGitHubFact } from "./conversation-activity-rows";
+import { buildConversationRows, timelineItemActivity, timelineItemGitHubFact } from "./conversation-activity-rows";
 import { CrossSpaceReadCard, crossSpaceReadMetadata } from "./cross-space-read-card";
 import { EventCard } from "./event-card";
 import { Face } from "./face";
@@ -138,7 +138,6 @@ import {
   QuickReactionPicker,
   ReplyPreview,
   RetaggedHeaderTags,
-  SinceDivider,
   TimelineHeightProbe,
 } from "./message-row-chrome";
 import { normalizeMessageBodyForDisplay } from "./message-text";
@@ -579,16 +578,6 @@ export const MessageTimeline = memo(function MessageTimeline({
   )), [timeline, asksByMessage]);
   const continuedTurnFailures = useMemo(() => turnFailuresContinuedByLaterSpeech(timeline), [timeline]);
 
-  const [sincePosition, setSincePosition] = useState<{ channelId?: string; sequence?: number }>({});
-  useEffect(() => {
-    if (!channel?.id || (sincePosition.channelId === channel.id && sincePosition.sequence !== undefined)) return;
-    setSincePosition({ channelId: channel.id, sequence: channel.readSequence });
-  }, [channel?.id, channel?.readSequence, sincePosition.channelId, sincePosition.sequence]);
-  const since = useMemo(
-    () => (sincePosition.channelId === channel?.id ? sinceDigest(rows, sincePosition.sequence, currentUserIdentityId) : undefined),
-    [channel?.id, currentUserIdentityId, rows, sincePosition.channelId, sincePosition.sequence],
-  );
-  const sinceRowId = since ? rows[since.index]?.id : undefined;
   const isThread = Boolean(channel && isThreadChannel(channel));
   const readingAnchor = useTimelineReadingAnchor(timelineScrollRoot);
 
@@ -856,7 +845,6 @@ export const MessageTimeline = memo(function MessageTimeline({
         {message.connectorResults?.map((receipt) => (
           <span key={receipt.id} id={messageAnchorId(receipt)} aria-hidden="true" className="pointer-events-none absolute inset-0" />
         ))}
-        {since && message.id === sinceRowId && <SinceDivider digest={since} />}
         <MessageRow
           message={message}
           agentLaunches={agentLaunchesByMessage.get(messageKey) ?? NO_LAUNCHES}
