@@ -318,11 +318,17 @@ export function GitHubWordsSlip({ fact }: { fact: GitHubPullRequestFact }) {
 const WORK_FOLD = "app-work-fold mt-0.5 text-[12px] leading-snug text-muted-foreground";
 const WORK_FOLD_HEAD = "app-work-fold-head inline-flex select-none items-center gap-[5px] rounded-full bg-foreground/[0.05] py-0.5 pl-[7px] pr-[9px]";
 
-export function WorkActivityFold({ activity }: { activity: Extract<ChannelActivity, { kind: "work" }> }) {
+export function WorkActivityFold({ activity, who }: {
+  activity: Extract<ChannelActivity, { kind: "work" }>;
+  /** Whose work it was, drawn on the line itself: the row carries no message header. */
+  who?: { name: string; face: ReactNode };
+}) {
   const line = channelActivityLine(activity);
-  // A pill with a timer mark, in small muted type: it is about the reply, not part of it,
-  // so it must not read as one more line of the reply above it.
-  const head = <><Timer aria-hidden="true" className="size-3 shrink-0 opacity-75" /><span className="tabular-nums">{line}</span></>;
+  // A pill in small muted type: it is about the reply, not part of it, so it must not read as one more line
+  // of the reply. It names its Agent itself (`claude:1 worked for 11s · 3 actions`); a block needs no header.
+  const head = who
+    ? <>{who.face}<span className="font-semibold text-foreground/80">{who.name}</span><span className="tabular-nums">{line.charAt(0).toLowerCase()}{line.slice(1)}</span></>
+    : <><Timer aria-hidden="true" className="size-3 shrink-0 opacity-75" /><span className="tabular-nums">{line}</span></>;
   if (activity.steps.length === 0) {
     return <p className={WORK_FOLD} data-work-steps="0"><span className={WORK_FOLD_HEAD}>{head}</span></p>;
   }

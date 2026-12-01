@@ -279,13 +279,16 @@ export function liveWork(state: InstanceLiveState): LiveWorkRef[] {
 /** What an Instance's work row says now: the step, then how far the stretch has come. */
 export type InstanceLiveProgress = Readonly<{
   label: string; detail?: string; actions: number; since: number; steps: readonly LiveWorkStep[];
+  /** The reply the Instance is writing now, if it is writing one. */
+  reply?: string;
 }>;
 
 export function instanceLiveProgress(entry: InstanceLive | undefined): InstanceLiveProgress | undefined {
   const label = instanceLiveLabel(entry);
   if (!entry || !label) return undefined;
   return { label, actions: entry.actions, since: entry.workSince, steps: entry.steps,
-    ...(entry.toolDetail ? { detail: entry.toolDetail } : {}) };
+    ...(entry.toolDetail ? { detail: entry.toolDetail } : {}),
+    ...(entry.replyMessageId ? { reply: entry.replyMessageId } : {}) };
 }
 
 /** A reply's words so far. A reply whose start was missed says so with a leading ellipsis. */
