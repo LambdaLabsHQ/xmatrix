@@ -1,9 +1,12 @@
 import { harnessRegistryForConnect } from "../harness-registry-delivery";
 import { plainRecord } from "@xmatrix/protocol";
+import { reportError } from "@xmatrix/protocol/error-reporting";
 import { machineHostnameObservation } from "../machine-hostname-observation";
 import {
   MACHINE_SPAWN_INLINE_AUTH_CAPABILITY,
   type MachineDaemonClientMessage,
+  type MachineDaemonCommandCompletionAcked,
+  type MachineDaemonTextTaskResultReport,
   type MachineDaemonConnectMessage,
   type MachineDaemonServerMessage,
 } from "@xmatrix/protocol/connections/machine-daemon";
@@ -47,6 +50,7 @@ import { updateAgentLaunch } from "../runtime";
 import { RuntimeClientOperationError, supersededMachineDaemonConnection } from "./runtime-operation-failure";
 import { assertMachineRegistryCausality } from "./machine-registry-causality";
 import { captureServerErrorDiagnostic } from "../server-error-diagnostic";
+import { ORDERED_SOCKET_OPERATION_BUDGET_MS } from "./ordered-socket-dispatch";
 import {
   admitInlineSpawnForEnv,
   enrichRawClaimedCommands,
@@ -126,6 +130,7 @@ export interface PostgresMachineDaemonPortDependencies {
 export class PostgresMachineDaemonPort implements MachineDaemonSocketBackend {
   readonly capabilities = new Set(MACHINE_DAEMON_AUTHORITY_REQUIRED_CAPABILITIES);
   private readonly activeLeases = new Map<string, MachineCommandLease>();
+  private readonly applyingTextTasks = new Map<string, Promise<void>>();
   private readonly activeRunChannels = new Map<string, string>();
   /** Per machine route: the snapshot fan-out waiting behind the one running. */
   private readonly snapshotFanouts = new Map<string, { next?: () => Promise<void> }>();
@@ -209,6 +214,7 @@ export class PostgresMachineDaemonPort implements MachineDaemonSocketBackend {
   async execute(
     session: Readonly<MachineDaemonRuntimeSession>,
     message: ExecutableMessage,
+    sendDeferredCompletion?: (reply: MachineDaemonCommandCompletionAcked) => Promise<void>,
   ): Promise<MachineDaemonServerMessage | undefined> {
     if (message.type === "machine_activation_begin" || message.type === "machine_activation_prepare" ||
         message.type === "machine_activation_advance") {
@@ -330,12 +336,21 @@ export class PostgresMachineDaemonPort implements MachineDaemonSocketBackend {
       await this.dependencies.quotaChanged?.({ ownerUserId: session.principal.ownerUserId, machineId: session.principal.machineId });
     }
     if (message.type === "machine_text_task_result") {
-      // The command is complete either way; what the answer is for must not fail the Machine's report.
-      await this.dependencies.textTaskAnswered?.({ requestId: message.requestId, result: message.result,
-        ownerUserId: session.principal.ownerUserId, machineId: session.principal.machineId })
-        .catch((error: unknown) => captureServerErrorDiagnostic("machine.text-task.apply", error, {
-          taskKind: channelAboutRequest(message.requestId) ? "channel-about" : "page-summary",
-        }));
+      const key = machineLeaseKey(session, message.requestId);
+      this.activeLeases.delete(key);
+      const reply: MachineDaemonCommandCompletionAcked = {
+        type: "machine_command_completion_acked", requestId: message.requestId, controlId: message.requestId,
+      };
+      const applied = this.applyTextTask(session, message, key);
+      if (sendDeferredCompletion && this.dependencies.keepAlive) {
+        // A fallback may issue another command to this very socket. Once the
+        // completion commits, let its claim run while the application waits.
+        // Keep the ACK after application so a lost invocation remains replayable.
+        this.dependencies.keepAlive(applied.then(() => sendDeferredCompletion(reply)));
+        return;
+      }
+      await applied;
+      return reply;
     }
     if (message.type === "machine_spawn_result" && message.launchId && message.channelId) {
       const spawnStarted = performance.now();
@@ -443,6 +458,34 @@ export class PostgresMachineDaemonPort implements MachineDaemonSocketBackend {
     return message.type === "unregister"
       ? { type: "unregistered", requestId: message.requestId }
       : undefined;
+  }
+
+  private applyTextTask(
+    session: Readonly<MachineDaemonRuntimeSession>, message: MachineDaemonTextTaskResultReport, key: string,
+  ): Promise<void> {
+    const apply = this.dependencies.textTaskAnswered;
+    if (!apply) return Promise.resolve();
+    const running = this.applyingTextTasks.get(key);
+    if (running) return running;
+    const taskKind = channelAboutRequest(message.requestId) ? "channel-about"
+      : pageBriefingRequest(message.requestId) ? "page-briefing" : "page-summary";
+    const timer = setTimeout(() => reportError(
+      new Error(`xMatrix text task result application exceeded its budget: ${taskKind} · ${ORDERED_SOCKET_OPERATION_BUDGET_MS} ms`),
+      { operation: "machine.text-task.apply-budget" },
+    ), ORDERED_SOCKET_OPERATION_BUDGET_MS);
+    const applied = Promise.resolve().then(() => apply({
+      requestId: message.requestId, result: message.result,
+      ownerUserId: session.principal.ownerUserId, machineId: session.principal.machineId,
+    })).catch((error: unknown) => {
+      // The Machine completion already committed. Report application errors
+      // with their original evidence while still acknowledging that completion.
+      captureServerErrorDiagnostic("machine.text-task.apply", error, { taskKind });
+    }).finally(() => {
+      clearTimeout(timer);
+      this.applyingTextTasks.delete(key);
+    });
+    this.applyingTextTasks.set(key, applied);
+    return applied;
   }
 
   private closeCommittedTerminalInstances(result: Record<string, unknown>): void {
