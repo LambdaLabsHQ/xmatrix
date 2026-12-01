@@ -55,7 +55,7 @@ import {
   type LaunchParameterEvidence,
   type SpaceLaunchPreviewSelection,
   type AgentRegistrationLaunch, utf8ByteLength, hasControlCharacter,
-  currentRoutingQuotaWindows, RUN_PHASES_BEFORE_READY,
+  currentRoutingQuotaWindows, RUN_PHASES_BEFORE_READY, MACHINE_TEXT_TASK_CAPABILITY,
 } from "@xmatrix/protocol";
 import type { QueryResultRow } from "pg";
 import type { AuthorityDatabase, DatabaseTransaction } from "./contracts.js";
@@ -75,7 +75,7 @@ import { MessageAuthorityError } from "./message-authority-error.js";
 import { lockChannelLifecycle } from "./channel-capability-policy.js";
 import { instanceOrdinalFor, reserveNaturalKey } from "./natural-keys.js";
 import { commitRuntime } from "./runtime-control.js";
-import { machineUnansweredAtSql } from "./machine-control.js";
+import { machineUnansweredAtSql, textTaskFailedAtSql } from "./machine-control.js";
 
 interface LaunchRequest {
   quotaRetry?: AgentQuotaRetryAdmission;
@@ -179,6 +179,12 @@ export interface RegistrationLaunchCandidate {
    * on this registration. Ranking only: whether a model is used up is
    * `routingQuotaVerdict` on `observations.quota.usage` (`billingHolds`). */
   accountBillingRefusal?: boolean;
+  /** Latest one-shot text task that failed on this registration within the
+   * breaker window with no newer completed text task; routing ranks it last. */
+  textTaskFailedAt?: string;
+  /** The online daemon route resolved for this candidate, present when
+   * `textTaskCandidates` evaluates one-shot text-task eligibility. */
+  daemon?: { id: string; email: string; hostId: string };
 }
 
 /** The declared models a registration's grant and policy both allow; empty
@@ -1370,12 +1376,24 @@ export class PostgresRegistrationLaunchRepository extends RegistrationPreparatio
     return { ...launch, hostId: String(rows[0]?.hostname ?? "") };
   }
 
+  /**
+   * Online Space registrations that can take a one-shot text task (`harnesses`),
+   * evaluated through the same authority, daemon, inventory, quota and breaker
+   * pipeline as automatic launch routing.
+   */
+  async textTaskCandidates(harnesses: readonly string[]): Promise<RegistrationLaunchCandidate[]> {
+    if (!harnesses.length) return [];
+    const { offered } = await this.candidatesFor({ harnesses, managedWorkspace: true, textTask: true });
+    return offered;
+  }
+
   /** `checkoutAtRun`: the summon names no repository or directory, so every
    * environment whose daemon checks out repositories itself starts in its
    * managed directory and the chooser offers no repository. The GitHub list is
    * then read only when some environment still needs one chosen at launch. */
-  private async candidatesFor(target: { harness?: string; ownerUserId?: string; machineId?: string; managedWorkspace?: boolean;
-    checkoutAtRun?: boolean; requiredHostCapabilities?: readonly string[] }, catalog?: RepositoryCatalogRead): Promise<{
+  private async candidatesFor(target: { harness?: string; harnesses?: readonly string[]; ownerUserId?: string;
+    machineId?: string; managedWorkspace?: boolean; checkoutAtRun?: boolean; textTask?: boolean;
+    requiredHostCapabilities?: readonly string[] }, catalog?: RepositoryCatalogRead): Promise<{
       offered: RegistrationLaunchCandidate[]; blocked: LaunchMachineBlock[];
       /** Nothing was offered, and every registration that was seen was offline. */
       offlineOnly: boolean }> {
@@ -1384,7 +1402,7 @@ export class PostgresRegistrationLaunchRepository extends RegistrationPreparatio
     const eager = deferred ? undefined : catalog?.();
     const rows = await this.database.transaction({ requestId: `registration-candidates:${target.harness ?? "auto"}`,
       operation: "registration.launch.candidates", placement: this.placement, statement: "single_read" }, tx => tx.query({
-      name: "registration_launch_candidates_v3", text: `SELECT r.owner_user_id,r.machine_id,r.harness,r.configuration_json,
+      name: "registration_launch_candidates_v4", text: `SELECT r.owner_user_id,r.machine_id,r.harness,r.configuration_json,
         a.grant_limits,a.policy_limits,p.description AS profile_description FROM data.space_agent_registrations r
         JOIN data.space_members m ON m.space_id=r.space_id AND m.user_id=r.owner_user_id
         JOIN data.space_agent_registration_access a ON a.space_id=r.space_id AND a.owner_user_id=r.owner_user_id
@@ -1392,8 +1410,10 @@ export class PostgresRegistrationLaunchRepository extends RegistrationPreparatio
         LEFT JOIN data.space_harness_profiles p ON p.space_id=r.space_id AND p.harness=r.harness
         WHERE r.space_id=$1 AND ($2::text IS NULL OR r.harness=$2) AND a.grant_state='active' AND a.policy_state='enabled'
           AND ($3::text IS NULL OR r.owner_user_id=$3) AND ($4::text IS NULL OR r.machine_id=$4)
+          AND ($5::text[] IS NULL OR r.harness=ANY($5::text[]))
         ORDER BY r.owner_user_id,r.machine_id,r.harness LIMIT 101`,
-      values: [this.placement.spaceId, target.harness ?? null, target.ownerUserId ?? null, target.machineId ?? null], maxRows: 101 }));
+      values: [this.placement.spaceId, target.harness ?? null, target.ownerUserId ?? null, target.machineId ?? null,
+        target.harnesses ? [...target.harnesses] : null], maxRows: 101 }));
     if (rows.length > 100) throw new RegistrationAccessError("registration_candidates_limit", 409);
     if (deferred && catalog) {
       const listed = await this.candidatesFromRows(target, rows, undefined);
@@ -1404,7 +1424,7 @@ export class PostgresRegistrationLaunchRepository extends RegistrationPreparatio
   }
 
   private async candidatesFromRows(target: { harness?: string; machineId?: string; managedWorkspace?: boolean;
-    requiredHostCapabilities?: readonly string[] }, rows: readonly QueryResultRow[],
+    textTask?: boolean; requiredHostCapabilities?: readonly string[] }, rows: readonly QueryResultRow[],
     repositoryCatalog: RegistrationRepositoryCatalog | undefined): Promise<{
       offered: RegistrationLaunchCandidate[]; blocked: LaunchMachineBlock[]; offlineOnly: boolean;
       /** An environment no daemon route served: with the repository list it might have been offered. */
@@ -1414,7 +1434,7 @@ export class PostgresRegistrationLaunchRepository extends RegistrationPreparatio
       if (configuration.routing?.enabled === false) return [];
       const grant = parseRegistrationResourceLimits(row.grant_limits), policy = parseRegistrationResourceLimits(row.policy_limits);
       const models = registrationAllowedModels(configuration, grant, policy);
-      if (!models) return [];
+      if (!models && !target.textTask) return [];
       const directories = configuration.workspaceReferences.filter(value =>
         (!this.repositoryReader || !value.startsWith("repo:")) && grant.workspaces.includes(value) && policy.workspaces.includes(value));
       const workspaceReferences = [...new Set([...directories,
@@ -1424,7 +1444,7 @@ export class PostgresRegistrationLaunchRepository extends RegistrationPreparatio
         machineId: row.machine_id, harness: row.harness }),
         // The Space's profile of the harness is the one description routing reads.
         description: typeof row.profile_description === "string" ? row.profile_description : "",
-        models, workspaceReferences }];
+        models: models ?? [], workspaceReferences }];
     });
     if (!candidates.length) return { offered: [], blocked: [], routeDropped: false, offlineOnly: false };
     const modelReads = singleReadStatements(this.database, { requestId: `registration-models:${target.harness ?? "auto"}`,
@@ -1571,24 +1591,26 @@ export class PostgresRegistrationLaunchRepository extends RegistrationPreparatio
             ORDER BY workspace_id LIMIT 101) w ON TRUE`,
         values: [JSON.stringify(workspaceRequests)], maxRows: Math.max(101, workspaceRequests.length * 101) }) : Promise.resolve([]),
       directoryReads.query({
-        name: "registration_launch_daemon_facts_batch_v1",
-        text: `SELECT req.owner,req.machine,d.hostname,d.capabilities_json,d.metadata_json,d.connection_epoch,d.status,
+        name: target.textTask ? "registration_text_task_daemon_facts_batch_v1" : "registration_launch_daemon_facts_batch_v1",
+        text: `SELECT req.owner,req.machine,${target.textTask ? "d.daemon_id,d.owner_email," : ""}d.hostname,d.capabilities_json,d.metadata_json,
+          d.connection_epoch,d.status,
           d.status='offline' AND d.updated_at>=statement_timestamp()-interval '${MACHINE_RECONNECT_GRACE_SECONDS} seconds' AS reconnecting,
           ${machineUnansweredAtSql("req.owner", "req.machine")} AS machine_unanswered_at,
           m.name AS machine_name,m.auto_assign
           FROM jsonb_to_recordset($1::jsonb) AS req(owner text,machine text)
           LEFT JOIN data.machines m ON m.owner_user_id=req.owner AND m.machine_id=req.machine
-          JOIN LATERAL (SELECT hostname,capabilities_json,metadata_json,connection_epoch,status,updated_at
+          JOIN LATERAL (SELECT ${target.textTask ? "daemon_id,owner_email," : ""}hostname,capabilities_json,metadata_json,connection_epoch,status,updated_at
             FROM data.machine_daemons WHERE owner_user_id=req.owner AND machine_id=req.machine
             ORDER BY (status='online') DESC, hostname LIMIT 8) d ON TRUE`,
         values: [JSON.stringify(uniqueMachines)], maxRows: Math.max(8, uniqueMachines.length * 8) }),
       directoryReads.query({
-        name: "registration_launch_observations_batch_v1",
+        name: target.textTask ? "registration_text_task_observations_batch_v1" : "registration_launch_observations_batch_v1",
         text: `SELECT req.owner,req.machine,req.harness,e.declaration_json,statement_timestamp() AS evaluated_at,
           (SELECT count(*)::int FROM control.registration_execution_allocations a
             WHERE a.owner_user_id=req.owner AND a.machine_id=req.machine AND a.state<>'released') AS machine_allocations,
           (SELECT count(*)::int FROM control.registration_execution_allocations a
             WHERE a.owner_user_id=req.owner AND a.machine_id=req.machine AND a.harness=req.harness AND a.state<>'released') AS registration_allocations,
+          ${target.textTask ? `${textTaskFailedAtSql("req.owner", "req.machine", "req.harness")} AS text_task_failed_at,` : ""}
           ${registrationQuotaColumns("q")}
           FROM jsonb_to_recordset($1::jsonb) AS req(owner text,machine text,harness text)
           JOIN control.agent_registration_environments e
@@ -1628,7 +1650,7 @@ export class PostgresRegistrationLaunchRepository extends RegistrationPreparatio
       if (workspaces.length > 100) throw new RegistrationAccessError("registration_workspaces_limit", 409);
       const daemons = daemonsByMachine.get(machineKey) ?? [];
       const online = daemons.filter(row => row.status === "online");
-      const reconnecting = online.length ? [] : daemons.filter(row => row.reconnecting === true);
+      const reconnecting = online.length || target.textTask ? [] : daemons.filter(row => row.reconnecting === true);
       const offline = () => {
         const machineName = typeof daemons[0]?.machine_name === "string" ? daemons[0].machine_name : "";
         blocked.push({ machineId: candidate.key.machineId, ...(machineName ? { machineName } : {}), reason: "daemon_offline" });
@@ -1645,14 +1667,17 @@ export class PostgresRegistrationLaunchRepository extends RegistrationPreparatio
       }
       const catalogModels = !environment.models.length && candidate.models.length ? candidate.models : undefined;
       const models = candidate.models.filter(model => environment.models.includes(model));
-      if (candidate.models.length && !models.length && !catalogModels) { drop(); continue; }
-      const route = routableRegistrationLaunch((online.length ? online : reconnecting)
-        .filter(row => daemonCapable(row, "registration_launch_v3")), { runtimeDefaultOnly: !models.length,
-        workspaceReferences: candidate.workspaceReferences, managedWorkspace: target.managedWorkspace === true,
-        registeredWorkspaceIds: new Set(workspaces.map(row => String(row.workspace_id))) });
+      if (!target.textTask && candidate.models.length && !models.length && !catalogModels) { drop(); continue; }
+      const route = target.textTask
+        ? (online.length === 1 && daemonCapable(online[0]!, MACHINE_TEXT_TASK_CAPABILITY)
+          ? { daemon: online[0]!, workspaceReferences: [] as string[] } : undefined)
+        : routableRegistrationLaunch((online.length ? online : reconnecting)
+          .filter(row => daemonCapable(row, "registration_launch_v3")), { runtimeDefaultOnly: !models.length,
+          workspaceReferences: candidate.workspaceReferences, managedWorkspace: target.managedWorkspace === true,
+          registeredWorkspaceIds: new Set(workspaces.map(row => String(row.workspace_id))) });
       if (!route) { routeDropped = true; drop(); continue; }
       const { daemon, workspaceReferences } = route;
-      if (catalogModels && !daemonCapable(daemon, "registration_native_model_v1")) { drop(); continue; }
+      if (!target.textTask && catalogModels && !daemonCapable(daemon, "registration_native_model_v1")) { drop(); continue; }
       const tooOld = harnessTooOldOn(daemon, candidate.key.harness);
       if (tooOld) {
         blocked.push({ machineId: candidate.key.machineId, ...(tooOld.machineName ? { machineName: tooOld.machineName } : {}),
@@ -1691,10 +1716,15 @@ export class PostgresRegistrationLaunchRepository extends RegistrationPreparatio
       const factObservedMs = fact?.observed_at ? Date.parse(String(fact.observed_at)) : Number.NaN;
       const accountBillingRefusal = isRegistrationBillingRefusalRow(fact, Date.now()) &&
         !(Number.isFinite(repliedAtMs) && Number.isFinite(factObservedMs) && repliedAtMs > factObservedMs);
+      const textTaskFailedAt = fact?.text_task_failed_at
+        ? new Date(fact.text_task_failed_at as string | Date).toISOString() : undefined;
       offered.push({ ...candidate, workspaceReferences, models, modelCatalog, ...parameterObservation,
         ...(catalogModels ? { catalogModels } : {}),
         ...(startupFailedAt ? { startupFailedAt } : {}), ...(unansweredAt ? { unansweredAt } : {}),
         ...(machineUnansweredAt ? { machineUnansweredAt } : {}),
+        ...(textTaskFailedAt ? { textTaskFailedAt } : {}),
+        ...(target.textTask ? { daemon: { id: String(daemon.daemon_id), email: String(daemon.owner_email),
+          hostId: String(daemon.hostname ?? "") } } : {}),
         ...(uninstalled ? { uninstalled: true } : {}),
         ...(signedOut ? { signedOut: true } : {}),
         ...(accountBillingRefusal ? { accountBillingRefusal: true } : {}),

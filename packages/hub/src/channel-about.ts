@@ -4,7 +4,7 @@ import { automaticConversationName, postgresJsonText, splitDiscussionHead, utf8B
 import { mangledChannelAboutText } from "./channel-about-text";
 import { channelMessageHistory } from "./channel-messages";
 import { channelSpaceId, configureChannel, getChannel, getSpace, type SpacesDependencies } from "./spaces";
-import { issueTextTask, textTaskMachines } from "./text-task-machines";
+import { issueTextTask, textTaskMachines, textTaskTargetKey } from "./text-task-machines";
 import type { Env } from "./types";
 
 /**
@@ -23,14 +23,14 @@ const INPUT_MAX_BYTES = 64 * 1024;
 const MESSAGE_MAX_CHARACTERS = 2_000;
 const HISTORY_LIMIT = 100;
 
-const REQUEST = /^channel-about:(.{1,100}):(\d{1,12}):(\d{1,12}):(name|summary):[0-9a-f-]{36}$/u;
+const REQUEST = /^channel-about:(.{1,100}):(\d{1,12}):(\d{1,12}):(name|summary):[0-9a-f-]{36}(:retry)?$/u;
 
 /** The task's id names the reading it answers, so its answer needs no other record. */
 export function channelAboutRequest(requestId: string):
-  { channelId: string; readRevision: number; throughSequence: number; named: boolean } | null {
+  { channelId: string; readRevision: number; throughSequence: number; named: boolean; retried?: true } | null {
   const match = REQUEST.exec(requestId);
   return match ? { channelId: match[1]!, readRevision: Number(match[2]), throughSequence: Number(match[3]),
-    named: match[4] === "name" } : null;
+    named: match[4] === "name", ...(match[5] ? { retried: true as const } : {}) } : null;
 }
 
 function instruction(language: SpaceLanguage, name: boolean): string {
@@ -150,10 +150,12 @@ export async function nameDiscussionByFirstMessage(env: Env, input: {
  * task and whose owner may read the conversation. `unnamedOnly`: only while nobody has named it.
  * With no such Machine nothing starts, and the About stays as it is until the next reading.
  */
-export async function startChannelAbout(env: Env, input: { channelId: string; spaceId?: string; unnamedOnly?: boolean }):
-  Promise<ChannelAboutStart> {
+export async function startChannelAbout(env: Env, input: {
+  channelId: string; spaceId?: string; unnamedOnly?: boolean; retry?: boolean; exclude?: ReadonlySet<string>;
+}): Promise<ChannelAboutStart> {
   const spaceId = input.spaceId ?? await channelSpaceId(env, input.channelId);
-  for await (const machine of textTaskMachines(env, spaceId, "channel-about")) {
+  for await (const machine of textTaskMachines(env, spaceId, "channel-about",
+    input.exclude ? { exclude: input.exclude } : {})) {
     // A Machine is its owner's environment: the conversation is read as that owner before any of it
     // reaches the Machine's harness.
     const owner = { kind: "user" as const, id: machine.ownerUserId };
@@ -175,7 +177,7 @@ export async function startChannelAbout(env: Env, input: { channelId: string; sp
     if (!reading) return { started: false, reason: "empty" };
     const space = await getSpace(env, { spaceId, principal: owner }) as { metadata?: unknown } | undefined;
     const revision = Number(metadata.metadataRevision ?? 0);
-    const requestId = `channel-about:${input.channelId}:${revision}:${reading.throughSequence}:${named ? "name" : "summary"}:${crypto.randomUUID()}`;
+    const requestId = `channel-about:${input.channelId}:${revision}:${reading.throughSequence}:${named ? "name" : "summary"}:${crypto.randomUUID()}${input.retry ? ":retry" : ""}`;
     await issueTextTask(env, machine, { requestId, instruction: instruction(spaceLanguage(space?.metadata), named),
       input: reading.text });
     return { started: true, requestId };
@@ -186,15 +188,25 @@ export async function startChannelAbout(env: Env, input: { channelId: string; sp
 /**
  * A conversation's About task answered, from the Machine of `ownerUserId`. xMatrix writes it as
  * the About of the reading it answers; a person's change, or an About that read further, made
- * since that reading stands, and the next reading writes the About again.
+ * since that reading stands, and the next reading writes the About again. When the first attempt
+ * fails or produces an unusable answer, xMatrix falls back once to another eligible Machine.
  */
-export async function channelAboutAnswered(env: Env, task: { requestId: string; result: TextTaskResult; ownerUserId: string },
-  dependencies: Pick<SpacesDependencies, "runtimeSelf"> = {}):
-  Promise<void> {
+export async function channelAboutAnswered(env: Env, task: {
+  requestId: string; result: TextTaskResult; ownerUserId: string; machineId?: string;
+}, dependencies: Pick<SpacesDependencies, "runtimeSelf"> = {}): Promise<void> {
   const request = channelAboutRequest(task.requestId);
-  if (!request || task.result.status !== "completed" || !task.result.text) return;
-  const about = channelAboutAnswer(task.result.text, request.named);
-  if (!about) return;
+  if (!request) return;
+  const about = task.result.status === "completed" && task.result.text
+    ? channelAboutAnswer(task.result.text, request.named) : null;
+  if (!about) {
+    if (!request.retried && task.machineId) {
+      await startChannelAbout(env, {
+        channelId: request.channelId, unnamedOnly: request.named && request.throughSequence === 1, retry: true,
+        exclude: new Set([textTaskTargetKey(task.ownerUserId, task.machineId, task.result.presetId)]),
+      });
+    }
+    return;
+  }
   try {
     await configureChannel(env, {
       commandId: task.requestId, actorUserId: task.ownerUserId, at: new Date().toISOString(),

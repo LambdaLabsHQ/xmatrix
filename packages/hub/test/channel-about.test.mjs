@@ -41,6 +41,8 @@ test("a long conversation is read from its newest messages, each cut to a length
 test("the task's id names the reading it answers", () => {
   assert.deepEqual(channelAboutRequest("channel-about:c-1:3:15:name:123e4567-e89b-12d3-a456-426614174000"),
     { channelId: "c-1", readRevision: 3, throughSequence: 15, named: true });
+  assert.deepEqual(channelAboutRequest("channel-about:c-1:3:15:name:123e4567-e89b-12d3-a456-426614174000:retry"),
+    { channelId: "c-1", readRevision: 3, throughSequence: 15, named: true, retried: true });
   assert.equal(channelAboutRequest("page-summary:s:p:1:123e4567-e89b-12d3-a456-426614174000"), null);
   assert.equal(channelAboutRequest("channel-about:c-1:3:15:other:123e4567-e89b-12d3-a456-426614174000"), null);
 });

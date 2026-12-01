@@ -110,6 +110,29 @@ export function machineUnansweredAtSql(owner: string, machine: string): string {
           AND answered.completed_at>silent.completed_at
           AND answered.result_json->>'unanswered' IS DISTINCT FROM 'true'))`;
 }
+const TEXT_TASK_FAILURE_WINDOW_MINUTES = 30;
+/**
+ * When `(owner, machine, harness)` last failed a one-shot text task within the
+ * breaker window, unless a newer text task for that harness succeeded since.
+ * Bounds `created_at` so PostgreSQL scans `machine_daemon_commands_claim_idx`.
+ */
+export function textTaskFailedAtSql(owner: string, machine: string, harness: string): string {
+  return `(SELECT max(failed.completed_at) FROM data.machine_daemon_commands failed
+    WHERE failed.owner_user_id=${owner} AND failed.machine_id=${machine}
+      AND failed.status IN ('failed','completed')
+      AND failed.created_at>=statement_timestamp()-interval '${TEXT_TASK_FAILURE_WINDOW_MINUTES + 5} minutes'
+      AND failed.command_type='text_task'
+      AND failed.payload_json->>'presetId'=${harness}
+      AND (failed.status='failed' OR failed.result_json->'result'->>'status' IS DISTINCT FROM 'completed')
+      AND failed.completed_at>=statement_timestamp()-interval '${TEXT_TASK_FAILURE_WINDOW_MINUTES} minutes'
+      AND NOT EXISTS (SELECT 1 FROM data.machine_daemon_commands ok
+        WHERE ok.owner_user_id=failed.owner_user_id AND ok.machine_id=failed.machine_id
+          AND ok.status='completed' AND ok.created_at>=failed.created_at
+          AND ok.command_type='text_task'
+          AND ok.payload_json->>'presetId'=failed.payload_json->>'presetId'
+          AND ok.result_json->'result'->>'status'='completed'
+          AND ok.completed_at>failed.completed_at))`;
+}
 const MACHINE_ACTIVATION_RUN_LIMIT = 1_000;
 const SNAPSHOT_ROUTE_WINDOW_MS = 15 * 60 * 1_000;
 const ACTIVATION_TERMINAL_PHASES = new Set(["stable_granted", "aborted"]);

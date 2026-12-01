@@ -121,7 +121,7 @@ export interface PostgresMachineDaemonPortDependencies {
   keepAlive?(task: Promise<unknown>): void;
   quotaChanged?(route: { ownerUserId: string; machineId: string }): Promise<void>;
   /** A Machine of `ownerUserId` answered a text task; whoever issued it decides what the answer is for. */
-  textTaskAnswered?(task: { requestId: string; result: TextTaskResult; ownerUserId: string }): Promise<void>;
+  textTaskAnswered?(task: { requestId: string; result: TextTaskResult; ownerUserId: string; machineId?: string }): Promise<void>;
   /** The daemon connected: wake the Channels whose work waits on this Machine. */
   machineConnected?(route: { ownerUserId: string; machineId: string }): Promise<unknown>;
   /**
@@ -350,7 +350,7 @@ export class PostgresMachineDaemonPort implements MachineDaemonSocketBackend {
     if (message.type === "machine_text_task_result") {
       // The command is complete either way; what the answer is for must not fail the Machine's report.
       await this.dependencies.textTaskAnswered?.({ requestId: message.requestId, result: message.result,
-        ownerUserId: session.principal.ownerUserId })
+        ownerUserId: session.principal.ownerUserId, machineId: session.principal.machineId })
         .catch((error: unknown) => captureServerErrorDiagnostic("machine.text-task.apply", error, {
           taskKind: channelAboutRequest(message.requestId) ? "channel-about" : "page-summary",
         }));
