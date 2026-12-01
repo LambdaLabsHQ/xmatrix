@@ -105,6 +105,13 @@ const sendCatalogChanged = (target, spaceId, revision = 7) => target.cell.fetch(
   event: { type: "space_channel_catalog_changed", spaceId, revision },
 }));
 
+function ownerCell() {
+  const hub = runtime();
+  const reporting = instanceSocket("owner-1", "instance-1");
+  const showing = personSocket("owner-1");
+  return { hub, reporting, showing, owner: hub.cell("owner-1", [reporting, showing]) };
+}
+
 test("a watch granted in the watcher's cell reaches the owner's cell, and the Instance's frames come back as its own", async () => {
   const hub = runtime();
   const reporting = instanceSocket("owner-1", "instance-1");
@@ -191,10 +198,7 @@ test("frames reach only a socket that reads them and shows their Channel", async
 });
 
 test("a catalog change in the Channel's Space ends its watches at once", async () => {
-  const hub = runtime();
-  const reporting = instanceSocket("owner-1", "instance-1");
-  const showing = personSocket("owner-1");
-  const owner = hub.cell("owner-1", [reporting, showing]);
+  const { hub, reporting, showing, owner } = ownerCell();
 
   await owner.watch(showing);
   assert.equal((await sendCatalogChanged(owner, "space-2")).status, 200);
@@ -335,10 +339,7 @@ test("live_output and user_watch_channel_live frames do not rewrite WebSocket hi
 });
 
 test("same-cell watch renewals reuse active authorization without re-reading PostgreSQL until catalog changes", async () => {
-  const hub = runtime();
-  const reporting = instanceSocket("owner-1", "instance-1");
-  const showing = personSocket("owner-1");
-  const owner = hub.cell("owner-1", [reporting, showing]);
+  const { hub, reporting, showing, owner } = ownerCell();
 
   await owner.watch(showing);
   assert.equal(hub.reads.length, 1);
