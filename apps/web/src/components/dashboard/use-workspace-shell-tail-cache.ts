@@ -151,17 +151,15 @@ export function useWorkspaceShellTailCache(deps: {
     if (user?.id || mobileListFixture) return;
     const cachedUserId = ProductTailCacheStore.lastCatalogUserId();
     if (!cachedUserId) return;
-    let cancelled = false;
+    const life = new AbortController();
     void (async () => {
       const store = await ProductTailCacheStore.open(browserTailCacheNamespace(cachedUserId));
       if (!store) return;
       const catalog = await store.readCatalog();
       store.close();
-      if (!cancelled && catalog.length > 0) setCachedCatalogChannels(sortChannels(catalog));
+      if (!life.signal.aborted && catalog.length > 0) setCachedCatalogChannels(sortChannels(catalog));
     })();
-    return () => {
-      cancelled = true;
-    };
+    return () => life.abort();
   }, [mobileListFixture, user?.id]);
 
   const relaySocketLive = useCallback((): boolean => (
@@ -420,17 +418,17 @@ export function useWorkspaceShellTailCache(deps: {
     };
     broadcastRef.current = openSharedWorkspaceBroadcast(namespace, handleBroadcastEvent);
 
-    let cancelled = false;
+    const life = new AbortController();
     void (async () => {
       const store = await ProductTailCacheStore.open(namespace);
       if (!store) return;
-      if (cancelled) {
+      if (life.signal.aborted) {
         store.close();
         return;
       }
       productTailCacheStoreRef.current = store;
       const [entries, cachedCatalog] = await Promise.all([store.readAll(), store.readCatalog()]);
-      if (cancelled) return;
+      if (life.signal.aborted) return;
       if (channelsRef.current.length > 0 && hasAuthoritativeCatalogRef.current) {
         void store.putCatalog(channelsRef.current);
       } else {
@@ -442,7 +440,7 @@ export function useWorkspaceShellTailCache(deps: {
       if (entries.length > 0) setProductTailCacheAdmissionInput((current) => current + 1);
     })();
     return () => {
-      cancelled = true;
+      life.abort();
       for (const timer of productTailCachePersistTimersRef.current.values()) {
         window.clearTimeout(timer);
       }
