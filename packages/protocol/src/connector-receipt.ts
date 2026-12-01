@@ -70,8 +70,12 @@ function stripTrailingRetentionNotice(line: string): string {
   return RETENTION_NOTICE.test(tail) || LEGACY_RETENTION_NOTICE.test(tail) ? line.slice(0, split) : line;
 }
 
+/** What a statement's further lines start with, so a result that is itself a `- ` list stays one statement. */
+const CONTINUATION_INDENT = "  ";
+
 export function connectorReceiptBody(lines: readonly string[]): string {
-  return `${CONNECTOR_RECEIPT_HEADING}\n${lines.map((line) => `- ${line}`).join("\n")}`;
+  return `${CONNECTOR_RECEIPT_HEADING}\n${lines.map((line) =>
+    `- ${line.split("\n").join(`\n${CONTINUATION_INDENT}`)}`).join("\n")}`;
 }
 
 const RECEIPT_LINE = new RegExp(`^(.+?):? (${RECEIPT_STATUSES.join("|")})(?:[;.] ?([\\s\\S]*))?$`, "u");
@@ -82,9 +86,16 @@ export function parseConnectorReceipt(body: string): ConnectorReceiptEntry[] | u
   const [heading, ...rest] = body.trim().split(/\r?\n/u);
   if (heading?.trim() !== CONNECTOR_RECEIPT_HEADING || !rest[0]?.startsWith("- ")) return undefined;
   const lines: string[] = [];
+  // A receipt written before statements indented their further lines has a result's own `- ` list
+  // flush with the statements. A list a statement opens (its line ends in `:`) is that statement's,
+  // item after item, until a line reads as a statement itself.
+  let inList = false;
   for (const line of rest) {
-    if (line.startsWith("- ")) lines.push(line.slice(2));
-    else lines[lines.length - 1] += `\n${line}`;
+    const item = line.startsWith("- ") ? line.slice(2) : undefined;
+    const opensList: boolean = lines.length > 0 && (inList || /:\s*$/u.test(lines[lines.length - 1]!));
+    inList = item !== undefined && opensList && !RECEIPT_LINE.test(item.trim());
+    if (item !== undefined && !inList) lines.push(item);
+    else lines[lines.length - 1] += `\n${line.startsWith(CONTINUATION_INDENT) ? line.slice(CONTINUATION_INDENT.length) : line}`;
   }
   if (lines.length > 0) lines[lines.length - 1] = stripTrailingRetentionNotice(lines[lines.length - 1]!);
   return lines.map((line) => {
