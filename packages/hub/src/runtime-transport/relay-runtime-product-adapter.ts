@@ -17,7 +17,7 @@ import type { RuntimeSocketAdmit } from "./runtime-socket-admission";
 import type { AgentStatus } from "@xmatrix/protocol";
 import type { MachineDaemonCliReleaseNotice, MachineDaemonServerMessage } from "@xmatrix/protocol/connections/machine-daemon";
 import type { ChannelAgentPresenceDelivery } from "./channel-agent-presence-delivery";
-import { ChannelLiveOutput, type ChannelLiveWatch } from "./live-output-watches";
+import { ChannelLiveOutput, type ChannelLiveWatch, type LiveWatchStorage } from "./live-output-watches";
 import type { InstanceLiveDelivery } from "./live-output-delivery";
 import { MachineDaemonRuntimeTransport, sameRouteIdentity, type MachineDaemonSocketBackend,
   type MachineDaemonRouteIdentity } from "./machine-daemon-port";
@@ -118,6 +118,10 @@ export interface RelayRuntimeProductDurableObjectContext {
   getWebSockets(): WebSocket[];
   /** When the platform last auto-answered this socket's heartbeat (Durable Object state). */
   getWebSocketAutoResponseTimestamp?(socket: WebSocket): Date | null;
+  /** Optional cell storage so active live watches survive Durable Object hibernation. */
+  storage?: LiveWatchStorage;
+  /** Keeps the cell alive for background persistence (Durable Object waitUntil). */
+  waitUntil?(task: Promise<unknown>): void;
 }
 
 /** Explicit dependency-injection factory; production route selection remains outside this module. */
@@ -142,24 +146,47 @@ export function createRelayRuntimeProductAdapter(
   const liveOutput = new ChannelLiveOutput({
     want: (channelId, forMs) => { agentInstance.wantLiveOutput(channelId, forMs); },
     deliverLocal: (userId, frames) => { human.deliverInstanceLive(userId, frames); },
+    ...(context.storage ? { storage: context.storage } : {}),
+    ...(context.waitUntil ? { keepAlive: (task) => context.waitUntil!(task) } : {}),
     ...(cells ? { remote: {
       holds: (userId) => cells.inAnotherCell(userId),
       deliver: (userId, encodedFrame) => cells.deliverFrame(userId, encodedFrame),
     } } : {}),
   });
+  const grantAuthorizedWatch = (
+    watch: ChannelLiveWatch,
+    instanceOwnerUserIds: readonly string[],
+    now: number,
+  ): void => {
+    const localOnly = !cells || instanceOwnerUserIds.every((owner) => !cells.inAnotherCell(owner));
+    // This cell holds the watcher's own Instances, now or once one starts.
+    liveOutput.grant(watch, now, { authAt: now, localOnly });
+    cells?.registerWatch(watch, instanceOwnerUserIds);
+  };
   const human: HumanRuntimeTransport = new HumanRuntimeTransport(factory.human(), {
     allowLegacyProtocol: options.allowLegacyProtocol === true,
     ...(options.admit ? { admit: options.admit } : {}),
     ...(factory.onChannelFocus ? { onChannelFocus: factory.onChannelFocus } : {}),
-    ...(cells ? { onChannelLiveWatch: async ({ userId, channelId }) => {
-      const read = await cells.authorizeWatch({ userId, channelId });
-      if (!read) return false;
-      const watch = { channelId, spaceId: read.spaceId, userId };
-      // This cell holds the watcher's own Instances, now or once one starts.
-      liveOutput.grant(watch);
-      cells.registerWatch(watch, read.instanceOwnerUserIds);
-      return true;
-    } } : {}),
+    ...(cells ? {
+      onFocusLiveWatch: ({ userId, channelId, spaceId, instanceOwnerUserIds }) => {
+        grantAuthorizedWatch({ channelId, spaceId, userId }, instanceOwnerUserIds, Date.now());
+      },
+      onChannelLiveWatch: async ({ userId, channelId }) => {
+        const now = Date.now();
+        const localRenewal = liveOutput.canRenewLocally(channelId, userId, now);
+        if (localRenewal) {
+          liveOutput.grant({ channelId, spaceId: localRenewal.spaceId, userId }, now, {
+            authAt: localRenewal.authAt,
+            localOnly: true,
+          });
+          return true;
+        }
+        const read = await cells.authorizeWatch({ userId, channelId });
+        if (!read) return false;
+        grantAuthorizedWatch({ channelId, spaceId: read.spaceId, userId }, read.instanceOwnerUserIds, now);
+        return true;
+      },
+    } : {}),
   });
   const agentPresenceChange: AgentInstancePresenceChangeHandler | undefined = factory.onAgentPresenceChange
     ? (input) => factory.onAgentPresenceChange!({
@@ -410,6 +437,11 @@ export class RelayRuntimeProductCallbackAdapter {
     return delivered;
   }
 
+  /** Restores active live watches saved before this cell hibernated. */
+  hydrateLiveWatches(now = Date.now()): Promise<void> {
+    return this.liveOutput?.hydrate(now) ?? Promise.resolve();
+  }
+
   /**
    * A watch another cell authorized: that cell read the Channel as the
    * watcher. False when this cell cannot hold it.
@@ -517,10 +549,18 @@ export class RelayRuntimeProductCallbackAdapter {
   }
 
   async webSocketMessage(socket: WebSocket, message: string | ArrayBuffer): Promise<boolean> {
-    if (this.humanSockets.has(socket)) await this.human.handleFrame(socket, message);
-    else if (this.agentInstanceSockets.has(socket)) await this.agentInstance.handleFrame(socket, message);
-    else if (this.machineDaemonSockets.has(socket)) await this.machineDaemon.handleFrame(socket, message);
-    else return false;
+    let persist = false;
+    if (this.humanSockets.has(socket)) {
+      await this.human.handleFrame(socket, message);
+      persist = this.human.consumeAttachmentDirty(socket);
+    } else if (this.agentInstanceSockets.has(socket)) {
+      await this.agentInstance.handleFrame(socket, message);
+      persist = this.agentInstance.consumeAttachmentDirty(socket);
+    } else if (this.machineDaemonSockets.has(socket)) {
+      await this.machineDaemon.handleFrame(socket, message);
+      persist = true;
+    } else return false;
+    if (!persist) return true;
     // The frame may have closed the socket; only a still-owned one persists state.
     const attachment = this.humanSockets.has(socket) ? this.human.hibernationAttachment(socket)
       : this.agentInstanceSockets.has(socket) ? this.agentInstance.hibernationAttachment(socket)

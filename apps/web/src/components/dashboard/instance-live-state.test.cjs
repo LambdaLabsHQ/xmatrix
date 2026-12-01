@@ -289,3 +289,22 @@ test("a tool step learns its file diff live and clears toolDiff outside tool sta
   assert.equal(state.instances.get("instance-1").toolDiff, undefined);
   assert.equal(state.instances.get("instance-1").steps[0].diff, "@@ -1 +1 @@\n-old\n+new");
 });
+
+test("committing an interim reply while still active transitions back to thinking instead of dropping the work row", () => {
+  const writing = after([
+    { seq: 1, replyMessageId: "reply-ack", state: "writing", append: "On it." },
+  ]);
+  const committed = commitLiveReply(writing, "reply-ack");
+  assert.deepEqual(liveReplies(committed), []);
+  const active = committed.instances.get("instance-1");
+  assert.ok(active, "active Instance stays tracked after an interim reply commits");
+  assert.equal(active.state, "thinking");
+  assert.equal(active.replyMessageId, undefined);
+  assert.equal(active.text, "");
+  assert.equal(liveWork(committed).length, 1);
+  assert.equal(liveWork(committed)[0].instanceId, "instance-1");
+  // Once the turn actually ends, idle clears it cleanly.
+  const ended = applyInstanceLive(committed, frame({ seq: 2, state: "idle" }), 2_000);
+  assert.equal(ended.instances.size, 0);
+  assert.deepEqual(liveWork(ended), []);
+});
