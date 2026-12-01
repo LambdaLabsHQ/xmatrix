@@ -80,6 +80,13 @@ export function connectorReceiptBody(lines: readonly string[]): string {
 
 const RECEIPT_LINE = new RegExp(`^(.+?):? (${RECEIPT_STATUSES.join("|")})(?:[;.] ?([\\s\\S]*))?$`, "u");
 
+/** An item that ends a result's list: a statement naming a connector, not an item that merely ends in a status word. */
+function namesStatement(line: string): boolean {
+  const subject = RECEIPT_LINE.exec(line)?.[1];
+  return subject !== undefined && APP_CONNECTOR_PROVIDER_MANIFESTS.some((manifest) =>
+    subject === manifest.name || subject.startsWith(`${manifest.name} `));
+}
+
 /** The entries of a receipt `connectorReceiptBody` wrote. Only the Hub writes
  * one, so callers read it only on an App's system fact. */
 export function parseConnectorReceipt(body: string): ConnectorReceiptEntry[] | undefined {
@@ -93,7 +100,7 @@ export function parseConnectorReceipt(body: string): ConnectorReceiptEntry[] | u
   for (const line of rest) {
     const item = line.startsWith("- ") ? line.slice(2) : undefined;
     const opensList: boolean = lines.length > 0 && (inList || /:\s*$/u.test(lines[lines.length - 1]!));
-    inList = item !== undefined && opensList && !RECEIPT_LINE.test(item.trim());
+    inList = item !== undefined && opensList && !namesStatement(item.trim());
     if (item !== undefined && !inList) lines.push(item);
     else lines[lines.length - 1] += `\n${line.startsWith(CONTINUATION_INDENT) ? line.slice(CONTINUATION_INDENT.length) : line}`;
   }
