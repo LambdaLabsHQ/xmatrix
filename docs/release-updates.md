@@ -1,5 +1,11 @@
 # Release Updates
 
+## Unreleased: stop swallowing `⟦say⟧` replies on Channels where the Hub enables `page_assistant_output_v1`
+
+`runtime_live_output::writes_a_page` treated `runtime_page_output::enabled(channel_id)` as a Page co-write turn and bypassed `SayParser`. Because the Hub advertises `page_assistant_output_v1` to every Agent Instance connection (for inline `⟦write page:...⟧` scanning on ordinary Channels), any Run whose WebSocket registration finished before its first `turn_started` trace—including resumed sessions, Claude Code, Codex, and ACP Runs—cached `runtime_page_output::enabled = true` and silently dropped every `⟦say …⟧ … ⟦/say⟧` reply, edit, and control block with no receipt or failure notice. `writes_a_page` now checks only `runtime_page_co_write::answering(channel_id)`, which is true solely during active Page co-write turns (both legacy and Hub-acknowledged).
+
+CLI only. Recovery is a CI-validated beta reverting this change.
+
 ## Unreleased: in-progress work traces and file diffs persist across refreshes and interruptions
 
 An Agent's in-progress work pill (`LiveWorkFold`) previously held its elapsed timer, tool steps, and file modification diffs only in memory until the work stretch finished (`finish_work_span`), so refreshing the page mid-turn—or an Agent crash/stop before a streamed reply—wiped out or reset the recorded traces.
