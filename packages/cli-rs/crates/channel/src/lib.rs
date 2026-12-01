@@ -5,7 +5,7 @@ pub use cross_space_access::cmd_access;
 mod invocation_diagnostics;
 pub use invocation_diagnostics::{cmd_decision_evidence, cmd_diagnose};
 mod marked_reply;
-pub use marked_reply::{MarkedReply, ReplyAuthor, send_marked_reply};
+pub use marked_reply::{MarkedReply, ReplyAuthor, edit_marked_reply, send_marked_reply};
 mod message_receipt;
 pub use message_receipt::cmd_message_receipt;
 #[cfg(test)]
@@ -1952,7 +1952,7 @@ fn channel_create_body(
     body
 }
 
-async fn cmd_channel_edit_message(
+pub(crate) async fn edit_channel_message(
     hub_url: &str,
     token: &str,
     channel_id: &str,
@@ -1963,13 +1963,15 @@ async fn cmd_channel_edit_message(
     if body.is_empty() {
         return Err(CliError::Launch("a new message body is required".into()));
     }
+    let message_id = message_receipt::validated_message_id(message_id.trim())?;
+    let resolved_channel_id = resolve_channel_reference(hub_url, token, channel_id).await?;
     http::request_json::<serde_json::Value>(
         &with_route(
             hub_url,
             &format!(
                 "/api/channels/{}/messages/{}",
-                urlencoding::encode(channel_id),
-                urlencoding::encode(message_id.trim())
+                urlencoding::encode(&resolved_channel_id),
+                urlencoding::encode(message_id)
             ),
         ),
         "PATCH",
@@ -1977,6 +1979,17 @@ async fn cmd_channel_edit_message(
         Some(serde_json::json!({ "body": body })),
     )
     .await?;
+    Ok(())
+}
+
+async fn cmd_channel_edit_message(
+    hub_url: &str,
+    token: &str,
+    channel_id: &str,
+    message_id: &str,
+    body: &str,
+) -> error::Result<()> {
+    edit_channel_message(hub_url, token, channel_id, message_id, body).await?;
     println!(
         "{} Edited message {}",
         "✓".green().bold(),

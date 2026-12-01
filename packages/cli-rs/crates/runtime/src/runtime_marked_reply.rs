@@ -16,7 +16,7 @@ use std::sync::{Arc, LazyLock, Mutex};
 use std::time::Duration;
 
 use tokio::sync::{mpsc, oneshot};
-use xmatrix_cli_channel::{MarkedReply, ReplyAuthor, send_marked_reply};
+use xmatrix_cli_channel::{MarkedReply, ReplyAuthor, edit_marked_reply, send_marked_reply};
 use xmatrix_cli_core::agent_instance_connection::AgentInstanceConnectionClient;
 use xmatrix_cli_core::page_co_write::{PageWritePart, page_write_parts};
 use xmatrix_cli_core::protocol::SerializedAgent;
@@ -69,7 +69,11 @@ const RECEIPT_WORDS: usize = 60;
 fn sent(channel_id: &str, message_id: &str, body: &str) {
     let line = body.split_whitespace().collect::<Vec<_>>().join(" ");
     let words: String = line.chars().take(RECEIPT_WORDS).collect();
-    let more = if line.chars().count() > RECEIPT_WORDS { "…" } else { "" };
+    let more = if line.chars().count() > RECEIPT_WORDS {
+        "…"
+    } else {
+        ""
+    };
     locked(&SENT)
         .entry(channel_id.to_string())
         .or_default()
@@ -81,7 +85,9 @@ fn sent(channel_id: &str, message_id: &str, body: &str) {
 /// An Agent's output is confirmed by its input, so a reply it wrote and does
 /// not find here was not sent, however that came about.
 pub(crate) fn take_receipts(channel_id: &str) -> Option<String> {
-    let lines = locked(&SENT).remove(channel_id).filter(|lines| !lines.is_empty())?;
+    let lines = locked(&SENT)
+        .remove(channel_id)
+        .filter(|lines| !lines.is_empty())?;
     let earlier = lines.len().saturating_sub(RECEIPTS_SHOWN);
     let shown = lines[earlier..].join("\n");
     let earlier = if earlier > 0 {
@@ -132,12 +138,14 @@ pub(crate) fn ended(
         match end {
             ReplyEnd::Closed(reply) => {
                 // A final reply ends the execution the turn's prompt named,
-                // only when posting to the current Channel. A turn that was
+                // only when appending to the current Channel. A turn that was
                 // given none has nothing to end: its reply is sent as an
                 // ordinary one.
-                let final_for = (reply.final_reply && reply.targets_channel(channel_id))
-                    .then(|| final_reference(channel_id))
-                    .flatten();
+                let final_for = (reply.final_reply
+                    && reply.edit.is_none()
+                    && reply.targets_channel(channel_id))
+                .then(|| final_reference(channel_id))
+                .flatten();
                 enqueue(Job::Send(Box::new(Outgoing {
                     relay: relay.clone(),
                     agent: agent.clone(),
@@ -185,49 +193,55 @@ async fn deliver(send: Outgoing) {
         reply,
         final_for,
     } = send;
-    let local_channel = reply.targets_channel(&channel_id);
+    let local_streamed = reply.edit.is_none() && reply.targets_channel(&channel_id);
     let target_channel = reply.channel.as_deref().unwrap_or(&channel_id);
-    let attachment_paths: Vec<PathBuf> = reply.attachments.iter().map(PathBuf::from).collect();
+    let rendered_body = message_body(&reply.body);
+    let delivered_id = reply.edit.as_deref().unwrap_or(&reply.reply.message_id);
     let sent = match relay.hub_http_credential() {
         Some((hub_url, token)) => {
-            send_marked_reply(
-                &hub_url,
-                &token,
-                target_channel,
-                ReplyAuthor {
-                    agent_name: &agent.name,
-                    agent_id: &agent.id,
-                    instance_id: agent.instance_id.as_deref(),
-                },
-                MarkedReply {
-                    message_id: &reply.reply.message_id,
-                    body: &message_body(&reply.body),
-                    reply_to: reply.reply.reply_to.as_deref(),
-                    final_for: final_for.as_deref(),
-                    launch: reply.launch,
-                    attachments: &attachment_paths,
-                },
-            )
-            .await
+            if let Some(edit_id) = reply.edit.as_deref() {
+                edit_marked_reply(&hub_url, &token, target_channel, edit_id, &rendered_body)
+                    .await
+                    .map(|()| None)
+            } else {
+                let attachment_paths: Vec<PathBuf> =
+                    reply.attachments.iter().map(PathBuf::from).collect();
+                send_marked_reply(
+                    &hub_url,
+                    &token,
+                    target_channel,
+                    ReplyAuthor {
+                        agent_name: &agent.name,
+                        agent_id: &agent.id,
+                        instance_id: agent.instance_id.as_deref(),
+                    },
+                    MarkedReply {
+                        message_id: &reply.reply.message_id,
+                        body: &rendered_body,
+                        reply_to: reply.reply.reply_to.as_deref(),
+                        final_for: final_for.as_deref(),
+                        launch: reply.launch,
+                        wait: reply.wait,
+                        attachments: &attachment_paths,
+                    },
+                )
+                .await
+            }
         }
         None => Err("this Run's credential is unavailable".into()),
     };
     match sent {
         Ok(notice) => {
-            self::sent(&channel_id, &reply.reply.message_id, &reply.body);
+            self::sent(&channel_id, delivered_id, &reply.body);
             if let Some(notice) = notice {
                 notify(&relay, &channel_id, format!("[Reply] {notice}"));
             }
         }
         Err(reason) => {
-            if local_channel {
+            if local_streamed {
                 crate::runtime_live_output::reply_abandoned(&relay, &channel_id, &reply.reply);
             }
-            notify(
-                &relay,
-                &channel_id,
-                refusal_prompt(&reply.reply.message_id, &reason),
-            );
+            notify(&relay, &channel_id, refusal_prompt(delivered_id, &reason));
         }
     }
 }
@@ -277,16 +291,28 @@ mod tests {
         sent(channel, "m-1", "On it:\n  reading the dock.");
         sent(channel, "m-2", &"长".repeat(80));
         let receipts = take_receipts(channel).expect("two replies were sent");
-        assert!(receipts.contains("- m-1: On it: reading the dock.\n"), "{receipts}");
-        assert!(receipts.contains(&format!("- m-2: {}…", "长".repeat(60))), "{receipts}");
+        assert!(
+            receipts.contains("- m-1: On it: reading the dock.\n"),
+            "{receipts}"
+        );
+        assert!(
+            receipts.contains(&format!("- m-2: {}…", "长".repeat(60))),
+            "{receipts}"
+        );
         assert!(receipts.ends_with("was not sent: write it again."));
         assert_eq!(take_receipts(channel), None, "a receipt is given once");
         for index in 0..12 {
             sent(channel, &format!("m-{index}"), "x");
         }
         let receipts = take_receipts(channel).unwrap();
-        assert!(receipts.contains("(2 earlier ones too)") && !receipts.contains("- m-1: x\n"), "{receipts}");
-        assert!(receipts.contains("- m-2: x") && receipts.contains("- m-11: x"), "{receipts}");
+        assert!(
+            receipts.contains("(2 earlier ones too)") && !receipts.contains("- m-1: x\n"),
+            "{receipts}"
+        );
+        assert!(
+            receipts.contains("- m-2: x") && receipts.contains("- m-11: x"),
+            "{receipts}"
+        );
     }
 
     #[tokio::test]
