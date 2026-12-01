@@ -91,14 +91,14 @@ export function startChannelHistoryRead(ctx: ChannelHistoryReadContext): (() => 
       return;
     }
 
-    let cancelled = false;
     const accessToken = token;
     const channelId = selectedChannelId;
     // A read belongs to the window it was started for: removing the window (a
-    // deleted message) ends the read under way and starts another.
+    // deleted message) ends the read under way and starts another; leaving the
+    // Channel ends it for good.
     let windowRead = new AbortController();
     const readStillCurrent = (read = windowRead.signal): boolean =>
-      !cancelled && !read.aborted && selectedChannelIdRef.current === channelId;
+      !read.aborted && selectedChannelIdRef.current === channelId;
     const cachedHistory = historyBook.get(channelId);
     // sendHumanChannelFocus stamps historyChannelIdRef before the socket
     // send, so it cannot say whether this read enters the Channel; the first
@@ -281,8 +281,8 @@ export function startChannelHistoryRead(ctx: ChannelHistoryReadContext): (() => 
     // read from channelsRef; the 30s interval refreshes without canceling painted
     // history on each outbound/inbound message.
     return () => {
-      cancelled = true;
       stopWindowWatch();
+      windowRead.abort();
       stopForegroundRefresh();
       window.clearInterval(interval);
     };
