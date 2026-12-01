@@ -5,7 +5,7 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import type { ClientDefectAction } from "@xmatrix/protocol";
 import { userErrorMessage } from "@/lib/user-facing-error";
 import { actionClass } from "@/components/ui/action-tone";
-import { useQueryClient } from "@tanstack/react-query";
+import { useMutation, useQueryClient } from "@tanstack/react-query";
 import { getDesktopBridge } from "@/lib/desktop/bridge";
 import { xmatrixQueryKeys } from "@/lib/query/query-keys";
 import { useSpaceBilling } from "./space-billing";
@@ -17,15 +17,19 @@ import { storeLegalLinks, storePlanLabel } from "./store-legal";
  * time, and what it reports (or why it failed) is the section's message.
  */
 export function useStoreAction() {
-  const [busy, setBusy] = useState(false);
-  const [message, setMessage] = useState("");
-  const run = useCallback(async (action: () => Promise<string>, failure: ClientDefectAction) => {
-    setBusy(true); setMessage("");
-    try { setMessage(await action()); }
-    catch (error) { setMessage(userErrorMessage(error, failure) ?? ""); }
-    finally { setBusy(false); }
-  }, []);
-  return { busy, message, setMessage, run };
+  // The action is one request: whether it is on its way and what it reported or why it failed are read from it.
+  // A note set from elsewhere (a failed product read) replaces it, as the latest word.
+  const action = useMutation({ mutationFn: (asked: { work: () => Promise<string>; failure: ClientDefectAction }) => asked.work() });
+  const [note, setNote] = useState("");
+  const { reset, mutateAsync } = action;
+  const setMessage = useCallback((text: string) => { reset(); setNote(text); }, [reset]);
+  const run = useCallback(async (work: () => Promise<string>, failure: ClientDefectAction) => {
+    setNote("");
+    await mutateAsync({ work, failure }).catch(() => undefined);
+  }, [mutateAsync]);
+  const message = action.isError ? userErrorMessage(action.error, action.variables.failure) ?? ""
+    : action.isSuccess ? action.data : action.isPending ? "" : note;
+  return { busy: action.isPending, message, setMessage, run };
 }
 
 /** What a store's Billing section reads: the app bridge, the Space's plan and its store routes. */

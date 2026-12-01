@@ -1069,10 +1069,19 @@ export function AppsView({
   const [setupNotice, setSetupNotice] = useState<{ tone: "success" | "warning"; message: string } | null>(null);
   const [autoSyncPlayBucket, setAutoSyncPlayBucket] = useState(false);
   const [executionActionError, setExecutionsError] = useState<string | null>(null);
-  const [updatingProviderId, setUpdatingProviderId] = useState<string | null>(null);
-  const [disconnectingProviderId, setDisconnectingProviderId] = useState<string | null>(null);
-  const [removingProviderId, setRemovingProviderId] = useState<string | null>(null);
-  const [checkingProviderId, setCheckingProviderId] = useState<string | null>(null);
+  // Connecting, disconnecting or removing an app is one flow at a time, and a check another (connecting may check):
+  // which app each is for and whether it is on its way are read from it.
+  const connectorFlow = useMutation({
+    mutationFn: (flow: { kind: "connect" | "disconnect" | "remove"; providerId: string; work: () => Promise<void> }) => flow.work(),
+  });
+  const connectorCheck = useMutation({
+    mutationFn: (check: { providerId: string; work: () => Promise<void> }) => check.work(),
+  });
+  const flowing = connectorFlow.isPending ? connectorFlow.variables : undefined;
+  const updatingProviderId = flowing?.providerId ?? null;
+  const disconnectingProviderId = flowing?.kind === "disconnect" ? flowing.providerId : null;
+  const removingProviderId = flowing?.kind === "remove" ? flowing.providerId : null;
+  const checkingProviderId = connectorCheck.isPending ? connectorCheck.variables.providerId : null;
   const connectionKey = xmatrixQueryKeys.domain(
     { userId: user?.id ?? "anonymous" }, "app-connections", [currentSpace?.id ?? null],
   );
@@ -1229,9 +1238,8 @@ export function AppsView({
   ) {
     if (!token || !currentSpace) return;
     const existingConnection = connectionsByProvider.get(connector.id);
-    setUpdatingProviderId(connector.id);
     setConnectionsError(null);
-    try {
+    await connectorFlow.mutateAsync({ kind: "connect", providerId: connector.id, work: async () => { try {
       if (connector.id === "github") {
         const retainedInstallationIds = githubConnectionInstallationIdsFromMetadata(existingConnection?.metadata);
         const installationId = options?.installationId?.trim()
@@ -1306,9 +1314,7 @@ export function AppsView({
       // Closing the sign-in sheet is not a failure.
       if (error instanceof Error && error.name === "AbortError") return;
       setConnectionsError(userErrorMessage(error, "Couldn't connect the app", `Couldn't connect ${connector.name}`));
-    } finally {
-      setUpdatingProviderId(null);
-    }
+    } } });
   }
 
   /* A token app is Connected only once the Hub has tried its credentials
@@ -1347,44 +1353,35 @@ export function AppsView({
 
   async function disconnectConnector(connector: AppConnectorManifest) {
     if (!token || !currentSpace) return;
-    setUpdatingProviderId(connector.id);
-    setDisconnectingProviderId(connector.id);
     setConnectionsError(null);
-    try {
+    await connectorFlow.mutateAsync({ kind: "disconnect", providerId: connector.id, work: async () => { try {
       await patchConnectorConnection(connector.id, { providerId: connector.id, status: "disconnected" });
     } catch (error) {
       setConnectionsError(userErrorMessage(error, "Couldn't disconnect the app", `Couldn't disconnect ${connector.name}`));
-    } finally {
-      setUpdatingProviderId(null);
-      setDisconnectingProviderId(null);
-    }
+    } } });
   }
 
   async function removeConnector(connector: AppConnectorManifest) {
     if (!token || !currentSpace) return;
-    setUpdatingProviderId(connector.id);
-    setRemovingProviderId(connector.id);
+    const spaceId = currentSpace.id;
     setConnectionsError(null);
-    try {
+    await connectorFlow.mutateAsync({ kind: "remove", providerId: connector.id, work: async () => { try {
       await connectionMutation.mutateAsync({
-        url: WEB_PROXY_ROUTES.space_app_connection(currentSpace.id, connector.id), method: "DELETE",
+        url: WEB_PROXY_ROUTES.space_app_connection(spaceId, connector.id), method: "DELETE",
       });
       setConnections(current => current.filter(connection => connection.providerId !== connector.id));
     } catch (error) {
       setConnectionsError(userErrorMessage(error, "Couldn't remove the app", `Couldn't remove ${connector.name}`));
-    } finally {
-      setUpdatingProviderId(null);
-      setRemovingProviderId(null);
-    }
+    } } });
   }
 
   async function checkConnector(connector: AppConnectorManifest) {
     if (!token || !currentSpace) return;
-    setCheckingProviderId(connector.id);
+    const spaceId = currentSpace.id;
     setConnectionsError(null);
-    try {
+    await connectorCheck.mutateAsync({ providerId: connector.id, work: async () => { try {
       const payload = await connectionMutation.mutateAsync({
-        url: WEB_PROXY_ROUTES.space_app_connection_check(currentSpace.id, connector.id),
+        url: WEB_PROXY_ROUTES.space_app_connection_check(spaceId, connector.id),
         method: "POST",
       });
       if (!payload.connection) throw unexpectedResponse("The connection");
@@ -1400,9 +1397,7 @@ export function AppsView({
       }
     } catch (error) {
       setConnectionsError(userErrorMessage(error, "Couldn't check the app", `Couldn't check ${connector.name}`));
-    } finally {
-      setCheckingProviderId(null);
-    }
+    } } });
   }
 
   async function saveConnectorMetadata(connector: AppConnectorManifest, metadata: Record<string, unknown>) {
