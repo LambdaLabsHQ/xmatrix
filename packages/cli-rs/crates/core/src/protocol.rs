@@ -834,6 +834,12 @@ pub(crate) const CHANNEL_ACTIVITY_PROVENANCE: &str = "activity";
 /// Maximum steps stored in one committed work activity entry.
 pub const WORK_ACTIVITY_MAX_STEPS: usize = 50;
 
+/// Maximum sanitized diff characters stored on one committed work step.
+pub const WORK_STEP_DIFF_MAX_CHARS: usize = 4_000;
+
+/// Maximum total sanitized diff characters across all steps in one work entry.
+pub const WORK_ACTIVITY_MAX_TOTAL_DIFF_CHARS: usize = 24_000;
+
 /// One sanitized tool step recorded in a committed work activity entry.
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
@@ -841,6 +847,8 @@ pub struct WorkActivityStep {
     pub tool: String,
     #[serde(skip_serializing_if = "Option::is_none", default)]
     pub detail: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none", default)]
+    pub diff: Option<String>,
     pub at: String,
 }
 
@@ -1283,6 +1291,7 @@ pub const AGENT_RUNTIME_LIVE_OUTPUT: &str = "live_output_v1";
 pub const LIVE_OUTPUT_APPEND_MAX_CHARS: usize = 4_000;
 /// A tool detail carries at most this many sanitized single-line characters.
 pub const LIVE_OUTPUT_TOOL_DETAIL_MAX_CHARS: usize = 160;
+pub const LIVE_OUTPUT_TOOL_DIFF_MAX_CHARS: usize = 4_000;
 
 /// What an Instance is doing at this moment of its turn.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -1313,6 +1322,9 @@ pub struct LiveOutputFrame {
     /// With `tool`: sanitized short target (file path, command summary, search query).
     #[serde(skip_serializing_if = "Option::is_none", default)]
     pub tool_detail: Option<String>,
+    /// With `tool`: sanitized unified diff for a file modification.
+    #[serde(skip_serializing_if = "Option::is_none", default)]
+    pub tool_diff: Option<String>,
     /// Pre-allocated message id for the current work span; committed as a `work` activity entry when the span finishes.
     #[serde(skip_serializing_if = "Option::is_none", default)]
     pub work_message_id: Option<String>,
@@ -2790,8 +2802,9 @@ mod tests {
                 segment_id: "segment-1".into(),
                 state: LiveOutputState::Tool,
                 append: None,
-                tool_name: Some("Bash".into()),
-                tool_detail: Some("cargo test".into()),
+                tool_name: Some("Edit".into()),
+                tool_detail: Some("src/main.rs".into()),
+                tool_diff: Some("-old\n+new".into()),
                 work_message_id: Some("work-1".into()),
                 reply_message_id: None,
                 reply_to_message_id: None,
@@ -2802,8 +2815,8 @@ mod tests {
             serde_json::to_value(frame).unwrap(),
             serde_json::json!({
                 "type": "live_output", "seq": 7, "channelId": "channel:1",
-                "segmentId": "segment-1", "state": "tool", "toolName": "Bash",
-                "toolDetail": "cargo test", "workMessageId": "work-1",
+                "segmentId": "segment-1", "state": "tool", "toolName": "Edit",
+                "toolDetail": "src/main.rs", "toolDiff": "-old\n+new", "workMessageId": "work-1",
             })
         );
         let work = AgentInstanceClientMessage::ChannelActivity {
@@ -2816,6 +2829,7 @@ mod tests {
                 steps: vec![WorkActivityStep {
                     tool: "Read".into(),
                     detail: Some("src/main.rs".into()),
+                    diff: None,
                     at: "2026-12-01T18:00:05Z".into(),
                 }],
             },

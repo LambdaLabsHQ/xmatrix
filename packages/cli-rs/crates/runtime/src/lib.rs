@@ -124,6 +124,7 @@ mod runtime_handoff_p2p;
 mod runtime_harness_questions;
 mod runtime_headless_runs;
 mod runtime_live_output;
+mod runtime_live_output_diff;
 mod runtime_marked_reply;
 mod runtime_page_co_write;
 mod runtime_page_output;

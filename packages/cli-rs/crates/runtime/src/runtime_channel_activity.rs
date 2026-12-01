@@ -100,15 +100,23 @@ pub(crate) fn publish_channel_activity(
 
 /// Commit a completed work span under its pre-allocated `work_message_id` so
 /// watchers replace the live work row in place and refresh/history preserve it.
-/// Only sent when the Hub advertises `channel_activity_work`.
+/// Only sent when the Hub advertises `channel_activity_work`; step diffs are
+/// stripped unless the Hub also advertises `channel_activity_work_diff`.
 pub(crate) fn publish_work_activity(
     relay: &AgentInstanceConnectionClient,
     channel_id: &str,
     work_message_id: String,
-    activity: ChannelActivity,
+    mut activity: ChannelActivity,
 ) {
     if !relay.hub_accepts("channel_activity_work") {
         return;
+    }
+    if !relay.hub_accepts("channel_activity_work_diff")
+        && let ChannelActivity::Work { ref mut steps, .. } = activity
+    {
+        for step in steps {
+            step.diff = None;
+        }
     }
     let report = AgentInstanceClientMessage::ChannelActivity {
         request_id: Some(work_message_id.clone()),

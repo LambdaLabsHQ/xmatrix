@@ -1605,6 +1605,7 @@ fn observe_claude_block_start(
             channel_id,
             claude_tool_name(block).as_deref(),
             None,
+            None,
         ),
         _ => {}
     }

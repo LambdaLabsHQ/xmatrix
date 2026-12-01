@@ -33,9 +33,10 @@ fn codex_response_item_id(value: &Value) -> Option<String> {
 fn codex_raw_response_delta_text(value: &Value) -> Option<String> {
     for key in ["delta", "text", "content", "message", "value"] {
         if let Some(text) = value.get(key).and_then(codex_response_text_value)
-            && !text.trim().is_empty() {
-                return Some(text);
-            }
+            && !text.trim().is_empty()
+        {
+            return Some(text);
+        }
     }
 
     if let Some(item) = value.get("item") {
@@ -43,9 +44,10 @@ fn codex_raw_response_delta_text(value: &Value) -> Option<String> {
             return Some(text);
         }
         if let Some(text) = codex_response_text_value(item)
-            && !text.trim().is_empty() {
-                return Some(text);
-            }
+            && !text.trim().is_empty()
+        {
+            return Some(text);
+        }
     }
 
     None
@@ -64,9 +66,10 @@ fn codex_response_text_value(value: &Value) -> Option<String> {
         Value::Object(map) => {
             for key in ["text", "delta", "content", "message", "value"] {
                 if let Some(text) = map.get(key).and_then(codex_response_text_value)
-                    && !text.trim().is_empty() {
-                        return Some(text);
-                    }
+                    && !text.trim().is_empty()
+                {
+                    return Some(text);
+                }
             }
             None
         }
@@ -82,7 +85,9 @@ fn codex_raw_response_message_text(item: &Value) -> Option<(String, Option<Strin
         return None;
     }
     if ["channel", "phase"].iter().any(|key| {
-        item.get(*key).and_then(Value::as_str).is_some_and(|value| matches!(value, "analysis" | "reasoning"))
+        item.get(*key)
+            .and_then(Value::as_str)
+            .is_some_and(|value| matches!(value, "analysis" | "reasoning"))
     }) {
         return None;
     }
@@ -90,9 +95,10 @@ fn codex_raw_response_message_text(item: &Value) -> Option<(String, Option<Strin
     let mut text = String::new();
     for content in item.get("content").and_then(Value::as_array)? {
         if content.get("type").and_then(Value::as_str) == Some("output_text")
-            && let Some(part) = content.get("text").and_then(Value::as_str) {
-                text.push_str(part);
-            }
+            && let Some(part) = content.get("text").and_then(Value::as_str)
+        {
+            text.push_str(part);
+        }
     }
 
     if text.trim().is_empty() {
@@ -443,6 +449,8 @@ fn codex_runtime_details(method: &str, params: &Value, item: &Value) -> Option<V
         "processId",
         "source",
         "changes",
+        "diff",
+        "patch",
         "server_label",
         "serverLabel",
         "server",
