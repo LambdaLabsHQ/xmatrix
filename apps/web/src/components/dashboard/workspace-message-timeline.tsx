@@ -1122,9 +1122,10 @@ const MessageRow = memo(function MessageRow({
   // its machine, model and effort do not change while it works, so they wait behind its name.
   const [liveIdentityOpen, setLiveIdentityOpen] = useState(false);
   const identityShown = !writing || liveIdentityOpen;
-  const liveMark = writing && (
-    <LiveWorkMark instanceId={liveWork?.instanceId ?? message.senderInstanceId} fallback={liveWork ? "Working" : "Writing"}
-      others={liveWork?.others} {...(liveWork ? { open: workStepsOpen, onToggle: toggleWorkSteps } : {})} />
+  // A reply being written keeps its mark in the header, over its words. A work row has no words: what the
+  // Agent is doing stands where they would be, as the row's body.
+  const liveMark = writing && !liveWork && (
+    <LiveWorkMark instanceId={message.senderInstanceId} fallback="Writing" reply={message.messageId} />
   );
   const writingBody = useDeferredValue(useLiveReplyText(writing ? message.messageId : undefined));
   const messageBody = writing ? writingBody ?? "" : message.body;
@@ -1636,9 +1637,20 @@ const MessageRow = memo(function MessageRow({
   } else if (githubFact) {
     baseCardBody = <GitHubWordsSlip fact={githubFact} />;
   } else if (workActivity) {
-    baseCardBody = <WorkActivityFold activity={workActivity} />;
-  } else if (liveWork && workStepsOpen) {
-    baseCardBody = <LiveWorkSteps instanceId={liveWork.instanceId} />;
+    baseCardBody = (
+      <WorkActivityFold activity={workActivity}
+        who={{ name: message.author, face: <Face of={message.face} size="xs" shape="circle" showKindBadge={false} glass={false} className="shrink-0" /> }} />
+    );
+  } else if (liveWork) {
+    baseCardBody = (
+      <div className="group/live">
+        <div className="flex min-w-0 items-center">
+          <LiveWorkMark instanceId={liveWork.instanceId} fallback="Working" others={liveWork.others} inBody
+            open={workStepsOpen} onToggle={toggleWorkSteps} />
+        </div>
+        {workStepsOpen && <LiveWorkSteps instanceId={liveWork.instanceId} />}
+      </div>
+    );
   } else if (connectorReceipt) {
     baseCardBody = (
       <div {...(message.messageId && !connectorReceipt.some((e) => e.private) ? { [MESSAGE_BODY_ATTRIBUTE]: message.messageId } : {})}>
@@ -1781,7 +1793,7 @@ const MessageRow = memo(function MessageRow({
         {!message.continuation && (
           <div className={cn(MESSAGE_HEAD_CLASS_NAME, compactLayout && "mb-1 items-center gap-2")}>
             {compactLayout && avatarNode}
-            <div className={cn(MESSAGE_META_CLASS_NAME, compactLayout && "gap-x-1.5", writing && "group/live")}>
+            <div className={cn(MESSAGE_META_CLASS_NAME, compactLayout && "gap-x-1.5", writing && !liveIdentityOpen && "flex-nowrap", writing && "group/live")}>
               {writing ? (
                 <button type="button" aria-expanded={liveIdentityOpen} title={liveIdentityOpen ? "Hide details" : "Show details"}
                   className={cn(MESSAGE_AUTHOR_NAME_CLASS_NAME, compactLayout && "text-[13.5px] font-bold", "text-left hover:underline")}

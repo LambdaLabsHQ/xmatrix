@@ -7151,7 +7151,7 @@ html .xmatrix-app.xmatrix-app.app-hint-tooltip {
 
 /* The Agent row itself is static. Instance detail navigation belongs to the
    avatar alone, so neither the row nor its metadata competes with selection. */
-.xmatrix-app .app-detail-plank button.app-detail-agent-avatar-button {
+.xmatrix-app :is(.app-detail-plank, .app-detail-sheet) button.app-detail-agent-avatar-button {
   border: 0 !important;
   border-radius: 9999px !important;
   padding: 0 !important;
@@ -7161,7 +7161,7 @@ html .xmatrix-app.xmatrix-app.app-hint-tooltip {
   transform: none !important;
 }
 
-.xmatrix-app .app-detail-plank button.app-detail-agent-avatar-button:focus-visible {
+.xmatrix-app :is(.app-detail-plank, .app-detail-sheet) button.app-detail-agent-avatar-button:focus-visible {
   outline: 2px solid color-mix(in oklch, var(--ring) 52%, transparent) !important;
   outline-offset: 2px;
 }
@@ -10052,4 +10052,11 @@ html[data-overlay-scrollbars] ::-webkit-scrollbar {
   position: fixed;
   inset: 0;
   z-index: var(--z-toast);
+}
+
+/* The band of light that crosses the words saying what an Agent is doing, in
+   its live row (`LiveWorkMark`, which holds the rest as utility classes). */
+@keyframes app-live-doing-sweep {
+  from { -webkit-mask-position: 100% 0; mask-position: 100% 0; }
+  to { -webkit-mask-position: -66% 0; mask-position: -66% 0; }
 }
