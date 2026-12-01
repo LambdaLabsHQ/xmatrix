@@ -142,7 +142,7 @@ test(`${AGENTS} Agents across ${CHANNELS} Channels stay below ten percent with b
   // Exercise the real trace UI only after every measured value is captured.
   await fixtureJson(page, "load-final-trace", "**/api/xmatrix/trace/instances/instance-k-9/events?**",
     { availability: "available", complete: true, events: [], cursor: null, nextCursor: null });
-  await page.locator(".app-agent-work-dock").getByRole("button", { name: /^Open agent9 -/u }).click();
+  await page.locator(".app-details").getByRole("button", { name: /^Open @agent9\b/u }).click();
   await expect(page.getByRole("dialog").getByText(`Step ${sent - 10}`, { exact: true })).toBeVisible();
   expect(busy).toBeLessThan(0.1);
   for (const windowBusy of windows) expect(windowBusy).toBeLessThan(0.1);

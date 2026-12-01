@@ -186,18 +186,44 @@ export function createRelayRuntimeProductAdapter(
         grantAuthorizedWatch({ channelId, spaceId: read.spaceId, userId }, read.instanceOwnerUserIds, now);
         return true;
       },
+      onHumanWorkingPresence: async ({ userId, userName, channelId, presence }) => {
+        const now = Date.now();
+        if (!liveOutput.hasWatch(channelId, userId, now)) {
+          const read = await cells.authorizeWatch({ userId, channelId });
+          if (!read) return false;
+          grantAuthorizedWatch({ channelId, spaceId: read.spaceId, userId }, read.instanceOwnerUserIds, now);
+        }
+        liveOutput.updateHumanPresence({ userId, ...(userName ? { userName } : {}), channelId }, presence, now);
+        return true;
+      },
     } : {}),
   });
-  const agentPresenceChange: AgentInstancePresenceChangeHandler | undefined = factory.onAgentPresenceChange
-    ? (input) => factory.onAgentPresenceChange!({
+  const agentActorName = (session: Readonly<{ principal: { agentName: string }; run: { channelInstanceId?: string } }>) =>
+    session.principal.agentName ? `${session.principal.agentName}:${session.run.channelInstanceId || "1"}` : undefined;
+  const agentPresenceChange: AgentInstancePresenceChangeHandler = async (input) => {
+    const { reason, session, status } = input;
+    const instanceId = session.run.instanceId;
+    const channelId = session.run.channelId;
+    if (reason === "disconnect" || status === "offline" || status === "idle") {
+      liveOutput.clearAgent(instanceId, channelId);
+    } else if (reason === "update" && session.presentation?.runtimeState?.waiting) {
+      liveOutput.updateAgentWaiting(
+        { instanceId, channelId, actorName: agentActorName(session) },
+        session.presentation.runtimeState.waiting,
+        session.presentation.runtimeState.activeMessageId,
+      );
+    }
+    if (factory.onAgentPresenceChange) {
+      await factory.onAgentPresenceChange({
         ...input,
         deliver: (userId, message) => human.deliverToUser(userId, message),
-        deliverAgentPresence: (userId, channelId, card, channel) =>
-          human.deliverAgentPresence(userId, channelId, card, channel),
+        deliverAgentPresence: (userId, chId, card, channel) =>
+          human.deliverAgentPresence(userId, chId, card, channel),
         deliverPresenceChannel: (userId, channel) => human.deliverPresenceChannel(userId, channel),
-        machineReachable: (session) => machineReachable(liveAgentMachineRoute(session)),
-      })
-    : undefined;
+        machineReachable: (live) => machineReachable(liveAgentMachineRoute(live)),
+      });
+    }
+  };
   const agentBackend = factory.agentInstance();
   agentBackend.observeMachineReachability?.((session) => machineReachable(liveAgentMachineRoute(session)));
   agentInstance = new AgentInstanceRuntimeTransport(
@@ -234,12 +260,15 @@ export function createRelayRuntimeProductAdapter(
     options.admit,
     {
       frame: (session, message) => liveOutput.frame(
-        { instanceId: session.run.instanceId, channelId: session.run.channelId }, message),
+        { instanceId: session.run.instanceId, channelId: session.run.channelId, actorName: agentActorName(session) },
+        message,
+      ),
       wantedForMs: (channelId) => liveOutput.wantedForMs(channelId),
     },
   );
   machineDaemon = new MachineDaemonRuntimeTransport(
     factory.machineDaemon(instanceId => {
+      liveOutput.clearAgentByInstanceId(instanceId);
       agentInstance.terminateTraceSession(instanceId, "Agent run ended on its authenticated host");
     }, async route => {
       await factory.onRegistrationQuotaChange?.({ ownerUserId: route.ownerUserId,
@@ -247,6 +276,7 @@ export function createRelayRuntimeProductAdapter(
     }),
     options.allowLegacyProtocol === true,
     (instanceId) => {
+      liveOutput.clearAgentByInstanceId(instanceId);
       agentInstance.terminateTraceSession(instanceId, "Stopped by Machine Daemon");
     },
     (route) => {

@@ -43,7 +43,7 @@ import { createHumanSocketOpener, isSharedHumanSocketEnabled } from "@/lib/conne
 import { ReconnectingSocket } from "@/lib/connectivity/reconnecting-socket";
 import type { HumanSocketTransport } from "@/lib/connectivity/human-socket-transport";
 import { decodeChannelFrame } from "./channel-frame-codec";
-import { HUMAN_CLIENT_INSTANCE_LIVE } from "@xmatrix/protocol/connections/human";
+import { HUMAN_CLIENT_INSTANCE_LIVE, HUMAN_CLIENT_WORKING_PRESENCE } from "@xmatrix/protocol/connections/human";
 import type { ChannelLive } from "./channel-live";
 
 /* How long a report of an Instance its Channel does not hold yet waits for
@@ -838,7 +838,7 @@ export function startHumanRelay(ctx: HumanRelayContext): (() => void) | undefine
           // digest, and a Channel snapshot may speak for its Agents alone.
           device: { ...browserDevicePresence(desktopBridgeRef.current),
             capabilities: [HUMAN_CLIENT_INSTANCE_RECORDS, HUMAN_CLIENT_PRESENCE_DIGEST, HUMAN_CLIENT_PRESENCE_COVERAGE,
-              HUMAN_CLIENT_INSTANCE_LIVE,
+              HUMAN_CLIENT_INSTANCE_LIVE, HUMAN_CLIENT_WORKING_PRESENCE,
               // Only the extension's side panel reads pages for the person's Agents (`xmatrix browse`).
               ...(isExtensionCompanion() ? [HUMAN_CLIENT_BROWSER_READ] : [])] },
         }));
@@ -857,6 +857,11 @@ export function startHumanRelay(ctx: HumanRelayContext): (() => void) | undefine
             // straight to its own store, which checks it, and never flushes the batch of reports below.
             if (claimedType === "instance_live") {
               channelLive.store.receive(decoded);
+              channelLive.presence.receiveLive(decoded);
+              continue;
+            }
+            if (claimedType === "working_presence") {
+              channelLive.presence.receive(decoded);
               continue;
             }
             relayFrames.push(decodeChannelFrame(workspaceChanged ?? catalogChanged ?? decoded as HumanServerMessage));

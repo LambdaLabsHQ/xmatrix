@@ -5,7 +5,7 @@ import { channelHistory, openWorkingAgentsSpace, workingAgentsSpace } from "./wo
 import { rendererBudget } from "./renderer-budget";
 import { routeNativeHumanSocket } from "./native-human-socket-fixture";
 
-test.use({ ...E2E_DESKTOP_CONTEXT, trace: "off", humanSocketWorker: true });
+test.use({ ...E2E_DESKTOP_CONTEXT, viewport: { height: 900, width: 1024 }, trace: "off", humanSocketWorker: true });
 
 /** The loaded-work budget cannot detect clocks waking an otherwise idle
  * renderer: their iterations can coincide with work already in progress.

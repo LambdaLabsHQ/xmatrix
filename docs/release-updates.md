@@ -6,6 +6,15 @@ A transient `Local daemon auth request timed out` during an Agent Run's 8-minute
 
 CLI only. Recovery is a CI-validated beta reverting this change.
 
+## Unreleased: right-rail Agent status & controls, desktop removal of bottom capsules, and inline block `+` staging buffer
+
+Desktop Agent status, waiting plaques, and lifecycle controls move out of bottom capsules into the right-side paper `Agents` panel, and blocks gain an on-demand inline staging buffer:
+
+- **Right-rail `Agents` runtime inspector & controls on desktop**: on `xl+` viewports where the right rail is visible, bottom Agent instance capsules are removed; each Agent row in the right rail displays live doing steps (with `Locate` to jump to the active `anchorMessageId` / work cursor block in the document, or click to open Trace), waiting subject/elapsed/details, runtime issues and dismissible notices, wake failures, launching/failed launches, and inline `Locate`, `Handoff`, armed `Reborn`, and armed `Stop` controls alongside editable `Model` / `Effort` chips.
+- **Inline block staging buffer (`+ Write at block`)**: hovering any block offers `+` (`Write at block`) to open an inline REPL staging buffer (`Edit ≠ Eval`, full `@` / `/` completion, `Enter` to evaluate, `Esc` to close) directly beneath that block.
+
+Web only. Recovery is a CI-validated beta reverting this change.
+
 ## Unreleased: stop swallowing `⟦say⟧` replies on Channels where the Hub enables `page_assistant_output_v1`
 
 `runtime_live_output::writes_a_page` treated `runtime_page_output::enabled(channel_id)` as a Page co-write turn and bypassed `SayParser`. Because the Hub advertises `page_assistant_output_v1` to every Agent Instance connection (for inline `⟦write page:...⟧` scanning on ordinary Channels), any Run whose WebSocket registration finished before its first `turn_started` trace—including resumed sessions, Claude Code, Codex, and ACP Runs—cached `runtime_page_output::enabled = true` and silently dropped every `⟦say …⟧ … ⟦/say⟧` reply, edit, and control block with no receipt or failure notice. `writes_a_page` now checks only `runtime_page_co_write::answering(channel_id)`, which is true solely during active Page co-write turns (both legacy and Hub-acknowledged).

@@ -46,6 +46,8 @@ export type ComposerSendSnapshot = {
   attachments: ChannelAttachment[];
   /** Files still uploading when Send was pressed; the message is appended once they land. */
   uploads?: SentUpload[];
+  /** Explicit block target when sent from an inline document block REPL buffer. */
+  replyTarget?: TimelineItem | null;
 };
 
 /** Channel attachment with optional in-flight Relay V2 upload binding. */
