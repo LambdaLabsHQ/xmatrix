@@ -113,6 +113,21 @@ for (const [key, evidence] of Object.entries(serverExtras)) {
   });
 }
 
+test("a server report keeps empty wait blockers and drops a list whose items all fail validation", () => {
+  const emptyWait = { status: "sampled", waiter: backend, blockers: [] };
+  const missingWait = { status: "missing", blockers: [] };
+  const attempts = [
+    { ...serverExtras.database_failure_attempts[0], lockWait: emptyWait, queryWait: missingWait },
+  ];
+  assert.deepEqual(
+    JSON.parse(serverExtra({ database_failure_attempts: JSON.stringify(attempts) }).database_failure_attempts),
+    attempts,
+  );
+  const smuggled = [{ ...attempts[0], queryWait: { status: "sampled", waiter: backend, blockers: [{ state: SENTINEL }] } }];
+  const projected = JSON.parse(serverExtra({ database_failure_attempts: JSON.stringify(smuggled) }).database_failure_attempts);
+  assert.equal(projected[0].queryWait.blockers, undefined, "rejected blocker elements never become an empty list");
+});
+
 test("a server report keeps a deadlock wait graph and drops other text and undeclared structured extras", () => {
   const locks = "1>2:ShareLock:transaction;2>1:ShareLock:transaction";
   assert.deepEqual(serverExtra({ postgres_conflict_locks: locks, postgres_conflict_relation: "runs" }),

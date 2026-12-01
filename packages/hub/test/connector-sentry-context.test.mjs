@@ -423,11 +423,12 @@ test("origin wait snapshots reach read_issue with strict content-free validation
       [{ ...lockWait, blockers: [{ ...backend, queryName: "private-query" }] }, false],
       [{ ...lockWait, blockers: [{ ...backend, queryAgeMs: 120001 }] }, false],
       [{ ...lockWait, blockers: [{ ...backend, stateAgeMs: -1 }] }, false],
-      [{ status: "busy", blockers: [] }, true], [{ status: "missing", blockers: [backend] }, false]]) {
+      [{ status: "busy", blockers: [] }, true], [{ status: "missing" }, true],
+      [{ status: "missing", blockers: null }, false], [{ status: "missing", blockers: [backend] }, false]]) {
       const { result } = await run([{ body: issue }, { body: { ...event, context: {
         database_failure_attempts: JSON.stringify([{ ...failure, [field]: snapshot }]), sql: "private-sql",
       } } }], undefined, "123");
-      if (valid) assert.match(result.summary, new RegExp(`Database ${label} 1: (sampled|busy)`));
+      if (valid) assert.match(result.summary, new RegExp(`Database ${label} 1: (sampled|busy|missing)`));
       else assert.doesNotMatch(result.summary, /Database failure|Database (?:lock|read) wait/);
       if (snapshot === lockWait) assert.match(result.summary,
         /blockers=execution-report\/idle in transaction\/Client\/age=5500 ms\/query=content_ref_intent_lock_v1\/query_age=4200 ms\/state_age=4100 ms/);

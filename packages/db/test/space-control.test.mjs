@@ -428,7 +428,7 @@ test("Agent Space metadata rechecks the registered Instance and does not inherit
   let present = true;
   const db = database((query) => {
     if (query.name === "space_placement_resolve_v1") return [activePlacementRow(query.values[0], { shardId: "shard-1", placementEpoch: 4 })];
-    if (query.name === "space_get_v4") {
+    if (query.name === "space_get_v5") {
       assert.doesNotMatch(query.text, /agent_profile/u);
       // A registered Run is authorized as its Instance.
       assert.match(query.text, /binding\.space_id = s\.space_id AND instance\.instance_id = \$2/u);
@@ -436,7 +436,9 @@ test("Agent Space metadata rechecks the registered Instance and does not inherit
       return present && query.values[0] === "space-1" ? [{
         space_id: "space-1", owner_user_id: "owner", name: "One",
         metadata_json: {}, created_at: "2026-08-30T00:00:00.000Z",
-        updated_at: "2026-08-30T00:00:00.000Z",
+        updated_at: "2026-08-30T00:00:00.000Z", members_json: [],
+        agent_creation_policy: null, automation_creation_policy: null,
+        pending_join_request_count: null,
       }] : [];
     }
     return [];
@@ -444,8 +446,10 @@ test("Agent Space metadata rechecks the registered Instance and does not inherit
   const repository = new PostgresSpaceControlRepository(db, "shard-0");
   const input = { requestId: "agent-space-read", spaceId: "space-1",
     principal: { kind: "agent", id: "agent-1" } };
-  assert.equal((await repository.getSpace(input)).id, "space-1");
-  assert.equal(db.calls.some((call) => call.name === "space_join_request_counts_hydrate_v1"), false);
+  const space = await repository.getSpace(input);
+  assert.equal(space.id, "space-1");
+  assert.equal("pendingJoinRequestCount" in space, false);
+  assert.equal(db.calls.find((call) => call.context?.operation === "space.get")?.context.statement, "single_read");
   await assert.rejects(repository.getSpace({ ...input, spaceId: "private:owner" }),
     (error) => error.code === "space_not_found");
   present = false;
