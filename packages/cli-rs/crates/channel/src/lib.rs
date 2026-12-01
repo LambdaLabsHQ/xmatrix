@@ -801,7 +801,8 @@ async fn append_message(
     message: OutgoingMessage<'_>,
 ) -> std::result::Result<SendResponse, CliError> {
     let has_agent_sender_identity = sender.has_identity();
-    let (channel_id, client_message_id) = (message.channel_id, message.client_message_id);
+    let (channel_id, client_message_id, launch) =
+        (message.channel_id, message.client_message_id, message.launch);
     let payload = message_payload(sender, message);
 
     if has_agent_sender_identity {
@@ -811,13 +812,29 @@ async fn append_message(
         hub_url,
         &format!("/api/channels/{}/messages", urlencoding::encode(channel_id)),
     );
-    let response = http::request_journaled_message::<SendResponse>(
+    let response = match http::request_journaled_message::<SendResponse>(
         &append_url,
         token,
         serde_json::Value::Object(payload),
         has_agent_sender_identity,
     )
-    .await?;
+    .await
+    {
+        Ok(response) => response,
+        // A daemon from before --launch refuses the field before anything is
+        // sent; dropping it would send the summons as mere mentions.
+        Err(error)
+            if launch
+                && error
+                    .to_string()
+                    .contains("Journaled send contains unsupported fields") =>
+        {
+            return Err(CliError::Launch(format!(
+                "{error}. This machine's xMatrix daemon is too old for --launch: run `xmatrix update`, then send again."
+            )));
+        }
+        Err(error) => return Err(error),
+    };
     if response.message.message_id != client_message_id || response.message.channel_id != channel_id
     {
         return Err(CliError::Relay(format!(
@@ -939,22 +956,7 @@ pub(crate) async fn cmd_send(
         launch,
         attachments: uploaded_attachment_bindings(&uploaded),
     };
-    let response = match append_message(hub_url, token, sender, outgoing).await {
-        Ok(response) => response,
-        // A daemon from before --launch refuses the field before anything is
-        // sent; dropping it would send the summons as mere mentions.
-        Err(error)
-            if launch
-                && error
-                    .to_string()
-                    .contains("Journaled send contains unsupported fields") =>
-        {
-            return Err(CliError::Launch(format!(
-                "{error}. This machine's xMatrix daemon is too old for --launch: run `xmatrix update`, then send again."
-            )));
-        }
-        Err(error) => return Err(error),
-    };
+    let response = append_message(hub_url, token, sender, outgoing).await?;
 
     println!(
         "{} Sent to channel {} ({})",

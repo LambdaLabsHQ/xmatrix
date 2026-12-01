@@ -2,14 +2,16 @@
 //! Channel messages, once each closes, watched or not.
 //!
 //! The message is the one `xmatrix send` would send from inside the Run
-//! (`xmatrix_cli_channel::send_marked_reply`), without ever asking to start
-//! anyone. Replies go one at a time, in the order they closed, and a turn's
-//! end waits for them ([`settle`]), as it would for a send the Agent ran.
-//! What did not go through is never dropped silently: watchers are told the
-//! reply was given up, and the Agent hears why as its conversation's next
-//! turn, the way it hears what did not reach a page.
+//! (`xmatrix_cli_channel::send_marked_reply`): mentions start no one unless
+//! the marker carries `launch`, `channel:<id>` routes to another Channel, and
+//! `attach:<path>` uploads local files. Replies go one at a time, in the order
+//! they closed, and a turn's end waits for them ([`settle`]), as it would for
+//! a send the Agent ran. What did not go through is never dropped silently:
+//! watchers are told a local reply was given up, and the Agent hears why as
+//! its conversation's next turn, the way it hears what did not reach a page.
 
 use std::collections::HashMap;
+use std::path::PathBuf;
 use std::sync::{Arc, LazyLock, Mutex};
 use std::time::Duration;
 
@@ -129,11 +131,11 @@ pub(crate) fn ended(
     for end in ends {
         match end {
             ReplyEnd::Closed(reply) => {
-                // A final reply ends the execution the turn's prompt named.
-                // A turn that was given none has nothing to end: its reply
-                // is sent as an ordinary one.
-                let final_for = reply
-                    .final_reply
+                // A final reply ends the execution the turn's prompt named,
+                // only when posting to the current Channel. A turn that was
+                // given none has nothing to end: its reply is sent as an
+                // ordinary one.
+                let final_for = (reply.final_reply && reply.targets_channel(channel_id))
                     .then(|| final_reference(channel_id))
                     .flatten();
                 enqueue(Job::Send(Box::new(Outgoing {
@@ -183,12 +185,15 @@ async fn deliver(send: Outgoing) {
         reply,
         final_for,
     } = send;
+    let local_channel = reply.targets_channel(&channel_id);
+    let target_channel = reply.channel.as_deref().unwrap_or(&channel_id);
+    let attachment_paths: Vec<PathBuf> = reply.attachments.iter().map(PathBuf::from).collect();
     let sent = match relay.hub_http_credential() {
         Some((hub_url, token)) => {
             send_marked_reply(
                 &hub_url,
                 &token,
-                &channel_id,
+                target_channel,
                 ReplyAuthor {
                     agent_name: &agent.name,
                     agent_id: &agent.id,
@@ -199,6 +204,8 @@ async fn deliver(send: Outgoing) {
                     body: &message_body(&reply.body),
                     reply_to: reply.reply.reply_to.as_deref(),
                     final_for: final_for.as_deref(),
+                    launch: reply.launch,
+                    attachments: &attachment_paths,
                 },
             )
             .await
@@ -213,7 +220,9 @@ async fn deliver(send: Outgoing) {
             }
         }
         Err(reason) => {
-            crate::runtime_live_output::reply_abandoned(&relay, &channel_id, &reply.reply);
+            if local_channel {
+                crate::runtime_live_output::reply_abandoned(&relay, &channel_id, &reply.reply);
+            }
             notify(
                 &relay,
                 &channel_id,

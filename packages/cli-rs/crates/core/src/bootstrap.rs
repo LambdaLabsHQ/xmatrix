@@ -456,7 +456,9 @@ mod tests {
             "instead of `xmatrix send channel-1`",
             "⟦say reply:<messageId>⟧",
             "⟦say final⟧",
-            "attachments",
+            "⟦say launch⟧",
+            "⟦say channel:<channelId>⟧",
+            "⟦say attach:<path>⟧",
             "`--launch`",
             "skip context-only messages and others' progress",
         ] {
