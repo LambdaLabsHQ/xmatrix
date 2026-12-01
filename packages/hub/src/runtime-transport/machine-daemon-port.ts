@@ -322,7 +322,8 @@ export class MachineDaemonRuntimeTransport {
       return Promise.resolve();
     }
     this.scheduleCatalogHeal(ws);
-    return this.sockets.ordered.run(ws, () => this.controller.handleFrame(ws, frame));
+    return this.sockets.ordered.run(ws, input.ok ? input.message.type : "frame",
+      () => this.controller.handleFrame(ws, frame));
   }
 
   /**
@@ -499,6 +500,7 @@ export class MachineDaemonRuntimeTransport {
   ): Promise<void> {
     return this.sockets.ordered.run(
       ws,
+      "close",
       () => this.controller.socket.handleClose(ws, code, reason, wasClean),
       false,
     );
@@ -517,7 +519,7 @@ export class MachineDaemonRuntimeTransport {
         cliReleaseSupersedes(notice.version, running);
     });
     let told = 0;
-    await Promise.all(behind.map(([ws, session]) => this.sockets.ordered.enqueue(ws, async () => {
+    await Promise.all(behind.map(([ws, session]) => this.sockets.ordered.enqueue(ws, "cli_release_notice", async () => {
       if (this.sockets.get(ws) !== session) return;
       this.sockets.send(ws, notice);
       told += 1;
@@ -548,7 +550,7 @@ export class MachineDaemonRuntimeTransport {
     const route = this.resolveSoleRoute(identity);
     if (!route.owner) return 0;
     const [ws, session] = route.owner;
-    await this.sockets.ordered.enqueue(ws, async () => {
+    await this.sockets.ordered.enqueue(ws, "deliver", async () => {
       if (this.sockets.get(ws) !== session) return;
       this.sockets.send(ws, message);
     }, true);
@@ -592,7 +594,7 @@ export class MachineDaemonRuntimeTransport {
     }
     let delivered = 0;
     try {
-      await this.sockets.ordered.enqueue(ws, async () => {
+      await this.sockets.ordered.enqueue(ws, "claim_pending", async () => {
         if (this.sockets.get(ws) !== session || !this.backend.claimPending) return;
         if (!isWebSocketOpen(ws)) {
           this.evictRouteSocket(ws, MACHINE_DAEMON_ROUTE_CLOSE.failedDeliver);
@@ -662,7 +664,7 @@ export class MachineDaemonRuntimeTransport {
     let delivered = 0;
     let healed = route.healed;
     let epochMismatch = false;
-    await this.sockets.ordered.enqueue(ws, async () => {
+    await this.sockets.ordered.enqueue(ws, "deliver_preleased", async () => {
       if (this.sockets.get(ws) !== session) return;
       if (!isWebSocketOpen(ws)) {
         this.evictRouteSocket(ws, MACHINE_DAEMON_ROUTE_CLOSE.failedDeliver);

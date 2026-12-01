@@ -197,8 +197,12 @@ export class HumanRuntimeTransport {
   }
 
   accept(ws: WebSocket): void { this.controller.socket.accept(ws); }
-  handleFrame(ws: WebSocket, frame: string | ArrayBuffer): Promise<void> { return this.sockets.ordered.run(ws, () => this.controller.handleFrame(ws, frame)); }
-  handleClose(ws: WebSocket, code?: number, reason?: string, wasClean?: boolean): Promise<void> { return this.sockets.ordered.run(ws, () => this.controller.socket.handleClose(ws, code, reason, wasClean), false); }
+  handleFrame(ws: WebSocket, frame: string | ArrayBuffer): Promise<void> {
+    return this.sockets.ordered.run(ws, "frame", () => this.controller.handleFrame(ws, frame));
+  }
+  handleClose(ws: WebSocket, code?: number, reason?: string, wasClean?: boolean): Promise<void> {
+    return this.sockets.ordered.run(ws, "close", () => this.controller.socket.handleClose(ws, code, reason, wasClean), false);
+  }
   session(ws: WebSocket): Readonly<HumanRuntimeSession> | undefined { return this.sockets.get(ws); }
   liveSessions(): readonly LiveHumanSessionSnapshot[] {
     return liveHumanSessionSnapshots(Array.from(this.sockets.entries(), ([, session]) => session));

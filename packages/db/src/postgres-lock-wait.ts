@@ -144,7 +144,8 @@ export function watchPostgresLockWait(queryName: string, backendPid: number | un
 export function watchPostgresReadWait(queryName: string, text: string,
   options: { connectionString: string; clientFactory: (config: ClientConfig) => DiagnosticClient },
 ): { text: string; finish: () => Promise<PostgresLockWait | undefined> } | undefined {
-  if (queryName !== "space_placement_resolve_v1" && !queryName.startsWith("channel_catalog_")) return;
+  if (queryName !== "space_placement_resolve_v1" && queryName !== "auth_jwks_read_v1" &&
+      !queryName.startsWith("channel_catalog_")) return;
   const prefix = `/* xmatrix-read-${crypto.randomUUID()} */`;
   return { text: `${prefix} ${text}`, finish: watch(prefix, 500, options) };
 }
