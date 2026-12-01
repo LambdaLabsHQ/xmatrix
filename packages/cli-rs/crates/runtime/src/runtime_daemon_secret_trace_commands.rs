@@ -582,70 +582,6 @@ async fn cmd_request(
     let token = resolve_auth_token(cli_token, hub_url).await?;
     match command {
         RequestCommand::Secrets { json } => cmd_request_secrets(hub_url, &token, json).await,
-        RequestCommand::SignIn {
-            harness,
-            machine,
-            reason,
-            json,
-        } => cmd_request_sign_in(hub_url, &token, &harness, machine.as_deref(), reason, json).await,
-        RequestCommand::SecretAccess {
-            secret_refs,
-            reason,
-            json,
-        } => cmd_request_secret_access(hub_url, &token, secret_refs, reason, json).await,
-        RequestCommand::Settings {
-            settings,
-            reason,
-            propose,
-            wait,
-            json,
-        } => cmd_request_settings(hub_url, &token, settings, reason, propose, wait, json).await,
-        RequestCommand::SecretAdd {
-            secret_ref,
-            env,
-            reason,
-            description,
-            cwd,
-            json,
-            command,
-        } => {
-            let request = SecretAddRequest {
-                secret_ref: secret_ref.trim().to_string(),
-                env_name: env.map(|env| env.trim().to_string()),
-                reason,
-                description,
-            };
-            let auth = HubAuth { hub_url, cli_token };
-            let env_name = request_secret_and_wait(&auth, &request, json).await?;
-            let Some(env_name) = env_name else {
-                return Ok(());
-            };
-            let secret_ref = request.secret_ref;
-            if !command.is_empty() {
-                if let Some(cwd) = cwd {
-                    std::env::set_current_dir(&cwd).map_err(|error| {
-                        CliError::Launch(format!("failed to enter {}: {error}", cwd.display()))
-                    })?;
-                }
-                return cmd_secret_exec(
-                    &auth,
-                    vec![format!("{secret_ref}={env_name}")],
-                    command,
-                )
-                .await;
-            }
-            if json {
-                println!(
-                    "{}",
-                    serde_json::json!({ "status": "readable", "secretRef": secret_ref, "envName": env_name })
-                );
-            } else {
-                eprintln!(
-                    "Secret '{secret_ref}' is yours to use: xmatrix secret exec --secret {secret_ref} -- <cmd> [args...]"
-                );
-            }
-            Ok(())
-        }
     }
 }
 
@@ -676,7 +612,7 @@ async fn cmd_request_secrets(hub_url: &str, token: &str, json: bool) -> error::R
     }
     if response.secrets.is_empty() {
         println!(
-            "This Space has no secrets yet. Ask a Space admin for one with `xmatrix request secret-add <alias> --env <ENV_NAME>`."
+            "This Space has no secrets yet. Ask a Space admin for one with `⟦say card secret-add:<alias> env:<ENV_NAME>⟧<reason>⟦/say⟧`."
         );
         return Ok(());
     }
@@ -758,48 +694,6 @@ async fn request_secret_and_wait(
         }
         tokio::time::sleep(std::time::Duration::from_secs(3)).await;
     }
-}
-
-/// Posts the card on which a Space admin chooses which of these secrets
-/// Agents read without asking. Only that answer changes a secret.
-async fn cmd_request_secret_access(
-    hub_url: &str,
-    token: &str,
-    secret_refs: Vec<String>,
-    reason: Option<String>,
-    json: bool,
-) -> error::Result<()> {
-    let secret_refs: Vec<String> = secret_refs
-        .iter()
-        .map(|secret_ref| secret_ref.trim().to_string())
-        .collect();
-    for secret_ref in &secret_refs {
-        validate_secret_catalog_args(secret_ref, None)?;
-    }
-    let posted: serde_json::Value = http::request_json(
-        &with_route(hub_url, HubRoutes::SECRET_REQUESTS),
-        "POST",
-        Some(token),
-        Some(serde_json::json!({
-            "access": "auto",
-            "secretRefs": secret_refs,
-            "reason": reason,
-        })),
-    )
-    .await?;
-    if json {
-        println!("{posted}");
-    } else if posted["automatic"].as_bool() == Some(true) {
-        eprintln!("Agents already read these without asking; no card was posted.");
-    } else {
-        let asked = posted["request"]["secretRefs"]
-            .as_array()
-            .map_or(0, Vec::len);
-        eprintln!(
-            "Asked a Space admin, on a card in this Channel, to let Agents read {asked} secret(s) without asking. Nothing changes until it is answered."
-        );
-    }
-    Ok(())
 }
 
 const SECRET_REQUEST_WAIT: std::time::Duration = std::time::Duration::from_secs(600);

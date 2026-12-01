@@ -113,7 +113,7 @@ export const PREPARATION_REJECTION_MESSAGES: Readonly<Record<string, string>> = 
       `xMatrix ${description} while choosing ${phase === "environment" ? "a registered environment" : "launch parameters"}. No launch was allocated.`,
     ]))),
   ...Object.fromEntries(MENTION_ONLY_REJECTION_CODES.map(code => [code,
-    "This message mentions the Agent without asking one to start. An Agent starts one with xmatrix send --launch. No launch was allocated."])),
+    "This message mentions the Agent without asking one to start. An Agent starts one with `⟦say launch⟧`. No launch was allocated."])),
   registration_runtime_unknown: "The registration declares no launch command and its harness has no Hub preset runtime. No launch was allocated.",
   registration_launch_rejected: "The registered summon could not satisfy its current configuration or authorization. No launch was allocated.",
   registration_workspace_or_daemon_unavailable: "The selected machine's daemon or registered workspace is unavailable for this launch. No launch was allocated.",
