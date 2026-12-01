@@ -369,6 +369,10 @@ function actionPreview(providerId: string, actionId: string, prepared: Record<st
         sha256: prepared.sourceHash!, attachment: `${prepared.messageId}/${prepared.attachmentId}` } : {}) }
     : providerId === "cloudflare" && actionId === "put_worker_secret"
     ? { worker: prepared.script ?? statement.target, secret: prepared.name ?? "", value: `<redacted, ${(prepared.value ?? "").length} chars>` }
+    : providerId === "cloudflare" && actionId === "send_email"
+    ? { account: prepared.accountName ? `${prepared.accountName} (${prepared.account})` : prepared.account ?? "",
+      from: prepared.from ?? "", to: prepared.to ?? "", ...(prepared.replyTo ? { replyTo: prepared.replyTo } : {}),
+      subject: prepared.subject ?? "", body: prepared.body ?? "" }
     : { target: statement.target, text: statement.text };
 }
 
