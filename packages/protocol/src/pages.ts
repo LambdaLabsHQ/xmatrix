@@ -412,6 +412,34 @@ export interface PublicPage {
   openToJoin: boolean;
 }
 
+/** Who a page's reader address is showing it to (pages-and-conversations.md §5.5). */
+export type PageReaderAudience = "public" | "member" | "guest";
+
+/** A page as its reader address shows it to someone signed in: a public page, a member's, or a guest's. */
+export interface SharedPageRead {
+  page: PublicPage;
+  audience: PageReaderAudience;
+}
+
+/** An address a page was shared with outside its Space, and when its reader last read it. */
+export interface PageGuest {
+  email: string;
+  invitedAt: string;
+  /** When they last read it; null until they first do. */
+  openedAt: string | null;
+}
+
+/** Who reads a page, as its Share panel shows it to a Space owner or admin. */
+export interface PageSharing {
+  accessMode: "open" | "restricted";
+  /** The page above it whose restriction governs it; null when its own setting does. */
+  restrictedBy: { pageId: string; title: string } | null;
+  /** On a restricted page, the members given access to it. */
+  people: Array<{ userId: string; name: string; email: string | null; access: "read" | "edit" }>;
+  guests: PageGuest[];
+  published: boolean;
+}
+
 export interface PageLink {
   linkId: string;
   conversationId: string;
