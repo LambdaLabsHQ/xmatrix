@@ -89,8 +89,7 @@ import { ConnectorResultChip } from "./connector-inline-result";
 import { LoadingImage, MediaSkeleton } from "./content-skeleton";
 import { GitHubWordsSlip, PullRequestSlip, WorkActivityFold } from "./conversation-activity-row";
 import { buildConversationRows, timelineItemActivity, timelineItemGitHubFact } from "./conversation-activity-rows";
-import { DocumentInlineComposerSlot, DocumentProvenanceBar } from "./document-block-controls";
-import { buildDocumentRows } from "./document-view";
+import { DocumentInlineComposerSlot } from "./document-block-controls";
 import { CrossSpaceReadCard, crossSpaceReadMetadata } from "./cross-space-read-card";
 import { EventCard } from "./event-card";
 import { Face } from "./face";
@@ -582,16 +581,11 @@ export const MessageTimeline = memo(function MessageTimeline({
   const hasTimelineContent = timeline.length > 0 || Boolean(threadRootMessage);
 
   const heldRowsRef = useRef<TimelineItem[]>([]);
-  const rows = useMemo(() => {
-    const conversationRows = buildConversationRows(
-      timeline.filter((m) => !(onboardingStageOf(m.metadata) === "connect-agents" && m.replyTo && asksByMessage.has(m.replyTo.messageId))),
-    );
-    return (heldRowsRef.current = shareByKey(
-      heldRowsRef.current,
-      unifiedDocumentFlow ? buildDocumentRows(conversationRows) : conversationRows,
-      (row) => row.id,
-    ));
-  }, [timeline, asksByMessage, unifiedDocumentFlow]);
+  const rows = useMemo(() => (heldRowsRef.current = shareByKey(
+    heldRowsRef.current,
+    buildConversationRows(timeline.filter((m) => !(onboardingStageOf(m.metadata) === "connect-agents" && m.replyTo && asksByMessage.has(m.replyTo.messageId)))),
+    (row) => row.id,
+  )), [timeline, asksByMessage]);
   const continuedTurnFailures = useMemo(() => turnFailuresContinuedByLaterSpeech(timeline), [timeline]);
 
   const isThread = Boolean(channel && isThreadChannel(channel));
@@ -1892,10 +1886,7 @@ const MessageRow = memo(function MessageRow({
           </form>
         ) : (
           <div className={cn("relative", unsentStatus && "app-message-unsent-body")}>
-            {message.documentProvenance && !recalled && (
-              <DocumentProvenanceBar provenance={message.documentProvenance} />
-            )}
-            {!message.documentColocated && message.replyTo && <ReplyPreview reply={message.replyTo} onJump={onJumpToMessage} />}
+            {message.replyTo && <ReplyPreview reply={message.replyTo} onJump={onJumpToMessage} />}
             {presentedBody}
             {!recalled && collapsible && !expanded && (
               <div className="pointer-events-none absolute inset-x-0 bottom-0 flex justify-start">

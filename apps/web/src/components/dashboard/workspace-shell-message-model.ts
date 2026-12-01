@@ -298,12 +298,6 @@ export type TimelineItem = {
   githubSlip?: GitHubSlipEntry[];
   /** Same sender as the row above, moments later, with the same tags: no header. */
   continuation?: boolean;
-  /** True in Document View: omits chat headers and the left avatar gutter so blocks read flush as a page. */
-  documentMode?: boolean;
-  /** Prompt block retired into this resulting block's expandable provenance line in Document View. */
-  documentProvenance?: TimelineItem;
-  /** True when a reply was co-located directly beneath its target block, so the duplicate quote box is omitted. */
-  documentColocated?: boolean;
   /**
    * Same sender moments later, but these header tags changed since `previous`:
    * the header shows only those, old → new (conversation-activity-rows.ts).

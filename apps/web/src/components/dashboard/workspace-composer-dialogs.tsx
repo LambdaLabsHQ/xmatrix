@@ -78,7 +78,6 @@ import {
   latestEventTimestampMs,
   pastedImageFiles,
   prepareImageAttachmentFile,
-  presenceStatusLabel,
   relativeTime,
   shortId,
   GoalStatusBadge,
@@ -163,7 +162,6 @@ import {
 
 import {
   agentTraceExactInstanceIds,
-  agentTraceInstanceIds,
   agentTraceScopeMatchesTarget,
 } from "@/components/dashboard/agent-trace-target";
 
@@ -2541,9 +2539,6 @@ export function MeterTag({
   );
 }
 
-import {
-  agentInstanceDisplayName,
-} from "./workspace-shell-message-model";
 export {
   agentInstanceBranchLabel,
   agentInstanceDisplayName,
@@ -2555,28 +2550,6 @@ export function agentTraceTargetRequestKey(target: AgentTraceTarget): string {
     target.channelId || "",
     ...agentTraceExactInstanceIds(target).sort(),
   ].join(":");
-}
-
-export function agentTraceTargetFromInstance(
-  agentId: string,
-  instance: SerializedAgentInstance,
-  channelId?: string
-): AgentTraceTarget {
-  return {
-    id: agentId,
-    instanceId: instance.id,
-    instanceIds: agentTraceInstanceIds(instance),
-    exactInstanceIds: [instance.id],
-    instanceScoped: true,
-    channelId,
-    connectedAt: instance.connectedAt,
-    name: agentInstanceDisplayName(instance),
-    status: instance.status,
-    activity: presenceStatusLabel(instance),
-    gitBranch: instance.gitBranch,
-    runtimeState: instance.runtimeState,
-    usage: instance.usage,
-  };
 }
 
 export function agentTraceGroupsForTarget(

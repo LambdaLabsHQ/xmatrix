@@ -27,7 +27,7 @@ const agentSender = {
   email: "",
 };
 
-test("unified live-document flow has no mode toggle, drops left avatars and desktop bottom capsules, folds prompt provenance in place, and supports inline block REPL", async ({ page }, testInfo) => {
+test("right-rail Agents panel hosts Waiting and controls, desktop drops bottom capsules, and blocks support + Write at block inline REPL", async ({ page }, testInfo) => {
   const waitingSince = Date.now() - 2 * 60_000 - 10_000;
   const channel = {
     ...E2E_CHANNEL,
@@ -142,25 +142,17 @@ test("unified live-document flow has no mode toggle, drops left avatars and desk
   );
   await page.goto("/app/personal-sspaceperso/channels/general-cchannelgen");
 
-  // 1. Unified surface: NO document/conversation mode toggle button, no left-column message avatars, no desktop bottom capsules.
+  // 1. Unified surface: no mode toggle, no left-column message avatars, no desktop bottom capsules.
   await expect(page.locator('[data-action="document-view"]')).toHaveCount(0);
   await expect(page.locator(".app-message-timeline .message-author-avatar")).toHaveCount(0);
   await expect(page.locator(".app-agent-work-item")).toHaveCount(0);
 
-  // 2. Result m-result-4 moved above m-norn-2 (co-located at m-prompt-1), and m-prompt-1 retired into expandable provenance without author prefix.
   const resultRow = page.locator('[id="message:m-result-4"]');
   const nornRow = page.locator('[id="message:m-norn-2"]');
   await expect(resultRow).toBeVisible();
   await expect(nornRow).toBeVisible();
-  const [resultBox, nornBox] = await Promise.all([resultRow.boundingBox(), nornRow.boundingBox()]);
-  expect(resultBox!.y).toBeLessThan(nornBox!.y);
 
-  const provenance = resultRow.locator('[data-document-provenance="m-prompt-1"]');
-  await expect(provenance).toContainText("把底部 Waiting 胶囊干掉");
-  await expect(provenance).not.toContainText(E2E_USER_SENDER.label);
-  await expect(resultRow.getByRole("region", { name: "Original prompt" })).toHaveCount(0);
-
-  // 3. Right rail hosts Waiting details + Locate / Handoff / Reborn / Stop controls.
+  // 2. Right rail hosts Waiting details + Locate / Handoff / Reborn / Stop controls.
   const rail = page.locator(".app-details");
   await expect(rail.locator('[data-waiting="background"]')).toContainText("2 tasks");
   await expect(rail.locator('[data-waiting="background"]')).toContainText("pnpm check:duplicates");
@@ -170,14 +162,7 @@ test("unified live-document flow has no mode toggle, drops left avatars and desk
   await expect(railToolbar.getByRole("button", { name: "Reborn antigravity:6" })).toBeVisible();
   await expect(railToolbar.getByRole("button", { name: "Stop antigravity:6" })).toBeVisible();
 
-  // Capture clean resting unified document screenshot!
-  await page.screenshot({ path: "/tmp/shot-unified-document-clean.png" });
-  await page.screenshot({ path: testInfo.outputPath("unified-document-clean.png") });
-
-  // Expand provenance and open an inline REPL buffer directly under the result block via Write at block (+).
-  await provenance.getByRole("button").click();
-  await expect(resultRow.getByRole("region", { name: "Original prompt" })).toBeVisible();
-
+  // 3. Hovering a block offers + (Write at block) to open an inline REPL staging buffer (Edit != Eval).
   await resultRow.hover();
   await resultRow.getByRole("button", { name: "Write at block" }).click();
   const inlineSlot = resultRow.locator('[data-document-inline-composer="m-result-4"]');
@@ -185,9 +170,7 @@ test("unified live-document flow has no mode toggle, drops left avatars and desk
   const inlineEditor = inlineSlot.locator(".composer-textarea").first();
   await inlineEditor.fill("@claude 精简第二节措辞");
 
-  // Capture expanded provenance + inline block REPL buffer screenshot!
-  await page.screenshot({ path: "/tmp/shot-unified-document-inline-repl.png" });
-  await page.screenshot({ path: testInfo.outputPath("unified-document-inline-repl.png") });
+  await page.screenshot({ path: testInfo.outputPath("rail-agents-and-inline-repl.png") });
 
   await inlineEditor.press("Enter");
   await expect.poll(async () => (await fixtureRequestBodies(page, "doc-inline-send")).map((b) => ({
@@ -199,7 +182,7 @@ test("unified live-document flow has no mode toggle, drops left avatars and desk
   }]);
   await expect(inlineSlot).toHaveCount(0);
 
-  // Clicking Handoff in the right rail populates the tail composer!
+  // 4. Clicking Handoff in the right rail populates the composer!
   await railToolbar.getByRole("button", { name: "Hand off antigravity:6" }).click();
   const tailComposer = page.locator(".app-composer .composer-textarea").first();
   await expect(tailComposer).toHaveText("@antigravity:6:handoff:@");

@@ -1,12 +1,11 @@
 # Release Updates
 
-## Unreleased: unified live-document blocks (in-place provenance, inline block REPL) and right-rail Agent status & controls
+## Unreleased: right-rail Agent status & controls, desktop removal of bottom capsules, and inline block `+` staging buffer
 
-Conversations and document blocks now work as one unified surface without any mode toggle, while desktop Agent status, waiting plaques, and lifecycle controls move out of bottom capsules into the right-side paper `Agents` panel:
+Desktop Agent status, waiting plaques, and lifecycle controls move out of bottom capsules into the right-side paper `Agents` panel, and blocks gain an on-demand inline staging buffer:
 
-- **In-place results & foldable provenance (`↳`)**: Agent replies (`replyToMessageId`) and their paired work pill anchor directly at the block they answer; concise human prompts retire into a single-line expandable provenance header (`↳ prompt`, without chat-style author headers) above the resulting block, while Norn programs and multi-section prose stay visible in place.
-- **Inline block REPL staging buffer (`+ Write at block`)**: hovering any block offers `+` (`Write at block`) to open an inline REPL staging buffer (`Edit ≠ Eval`, full `@` / `/` completion, `Enter` to evaluate, `Esc` to close) directly beneath that block so results grow in place.
 - **Right-rail `Agents` runtime inspector & controls on desktop**: on `xl+` viewports where the right rail is visible, bottom Agent instance capsules are removed; each Agent row in the right rail displays live doing steps (with `Locate` to jump to the active `anchorMessageId` / work cursor block in the document, or click to open Trace), waiting subject/elapsed/details, runtime issues and dismissible notices, wake failures, launching/failed launches, and inline `Locate`, `Handoff`, armed `Reborn`, and armed `Stop` controls alongside editable `Model` / `Effort` chips.
+- **Inline block staging buffer (`+ Write at block`)**: hovering any block offers `+` (`Write at block`) to open an inline REPL staging buffer (`Edit ≠ Eval`, full `@` / `/` completion, `Enter` to evaluate, `Esc` to close) directly beneath that block.
 
 Web only. Recovery is a CI-validated beta reverting this change.
 
