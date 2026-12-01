@@ -718,3 +718,66 @@ test("a followed workflow run's verdict is an entry on GitHub's slip, not a line
   await expect(runs.nth(3).getByRole("link").nth(1)).toHaveAttribute("href", runUrl(45));
   await expect(page.locator(".app-message-timeline").getByText(/^Workflow run /u)).toHaveCount(0);
 });
+
+test("an in-progress persisted work activity survives reload as a live pill with steps and file diffs", async ({ page }) => {
+  sequence = 0;
+  const startedAt = new Date(Date.now() - 8_000).toISOString();
+  const step1At = new Date(Date.now() - 6_000).toISOString();
+  const step2At = new Date(Date.now() - 2_000).toISOString();
+  const messages = [
+    entry(reviewer, 0, "Persist the live work steps and file edits."),
+    entry(claude, 1, "Worked for 8s · 2 actions · 1 file", {
+      messageId: "work-persisted-1",
+      metadata: {
+        xmatrixProvenance: "activity",
+        xmatrixActivity: {
+          kind: "work",
+          startedAt,
+          endedAt: step2At,
+          inProgress: true,
+          steps: [
+            { tool: "Read", detail: "apps/web/src/components/dashboard/live-work-mark.tsx", at: step1At },
+            { tool: "Edit", detail: "apps/web/src/components/dashboard/live-work-mark.tsx", diff: "-const old = 1;\n+const next = 2;", at: step2At },
+          ],
+        },
+      },
+    }),
+  ];
+
+  // Instance is still busy when the page loads (simulating a mid-turn browser refresh).
+  await openGeneralChannelWithHistory(page, {
+    ...E2E_CHANNEL,
+    messageCount: messages.length,
+    lastMessageSequence: messages.length,
+    updatedAt: step2At,
+    memberPresence: {
+      "agent:claude": {
+        registration: FIXTURE_AGENT_REGISTRATION,
+        kind: "agent",
+        status: "busy",
+        label: "claude",
+        instances: [{
+          id: "instance-claude-1",
+          channelInstanceId: "1",
+          label: "claude:1",
+          connectedAt: startedAt,
+          lastSeenAt: step2At,
+          status: "busy",
+        }],
+      },
+    },
+  }, messages);
+
+  const livePill = page.locator(".app-work-fold[data-work-steps='2']");
+  await expect(livePill).toBeVisible();
+  await expect(livePill).toContainText("claude:1");
+  await expect(livePill).toContainText("2 actions");
+  await expect(livePill).toContainText("Edit");
+  await expect(livePill).toContainText("+1");
+  await expect(livePill).toContainText("−1");
+
+  // Expanding the live pill reveals both persisted steps and the file diff without waiting for any WS frame.
+  await livePill.locator("button[data-action='steps']").click();
+  await expect(livePill).toContainText("Read");
+  await expect(livePill).toContainText("+const next = 2;");
+});

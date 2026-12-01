@@ -38,6 +38,10 @@ use crate::runtime_say_marker::{SayAttrs, SayEvent, SayParser};
 const FRAME_EVERY: Duration = Duration::from_millis(80);
 /// How often a working Instance nobody watches checks whether someone does.
 const UNWATCHED_POLL: Duration = Duration::from_millis(250);
+/// Coalesce delay before persisting the first durable checkpoint of a work span.
+const WORK_CHECKPOINT_FIRST_DELAY: Duration = Duration::from_millis(800);
+/// Minimum interval between subsequent durable checkpoints of the same work span.
+const WORK_CHECKPOINT_EVERY: Duration = Duration::from_secs(2);
 const TOOL_NAME_MAX_CHARS: usize = 80;
 /// Claude's text and tool starts are reported from its stream as they come
 /// (`runtime_claude_stream_io`), ahead of the traces that gather them.
@@ -96,9 +100,17 @@ struct WorkSpan {
     started_at: String,
     steps: Vec<WorkActivityStep>,
     total_diff_chars: usize,
+    dirty: bool,
+    dirty_since: Option<std::time::Instant>,
+    last_checkpoint: Option<std::time::Instant>,
 }
 
 impl WorkSpan {
+    fn mark_dirty(&mut self, now: std::time::Instant) {
+        self.dirty = true;
+        self.dirty_since.get_or_insert(now);
+    }
+
     fn fit_diff(&mut self, previous_len: usize, candidate: Option<String>) -> Option<String> {
         let diff = candidate?;
         self.total_diff_chars = self.total_diff_chars.saturating_sub(previous_len);
@@ -230,15 +242,21 @@ impl Reporter {
                 });
             if enrich_last {
                 let fitted_diff = work.fit_last_diff(diff);
+                let mut changed = false;
                 if let Some(last) = work.steps.last_mut() {
                     if last.detail.is_none() && detail.is_some() {
                         last.detail = detail.clone();
+                        changed = true;
                     }
                     if let Some(fitted) = fitted_diff {
                         last.diff = Some(fitted);
+                        changed = true;
                     }
                     live_detail = last.detail.clone();
                     live_diff = last.diff.clone();
+                }
+                if changed {
+                    work.mark_dirty(std::time::Instant::now());
                 }
             } else if work.steps.len() < WORK_ACTIVITY_MAX_STEPS {
                 let fitted_diff = work.fit_diff(0, diff);
@@ -249,6 +267,7 @@ impl Reporter {
                     diff: fitted_diff,
                     at: now_rfc3339(),
                 });
+                work.mark_dirty(std::time::Instant::now());
             }
         }
         self.set_state(LiveOutputState::Tool, name, live_detail, live_diff);
@@ -272,6 +291,7 @@ impl Reporter {
                 self.tool(name, detail.as_deref(), diff.as_deref());
             } else if let Some(work) = self.work.as_mut() {
                 let fitted_diff = work.fit_last_diff(diff);
+                let mut enriched_frame_data = None;
                 if let Some(last) = work.steps.last_mut() {
                     let mut updated = false;
                     if let Some(detail) = detail
@@ -287,14 +307,19 @@ impl Reporter {
                         updated = true;
                     }
                     if updated {
-                        let tool_name = self.tool_name.clone().or_else(|| Some(last.tool.clone()));
-                        let step_detail = last.detail.clone();
-                        let step_diff = last.diff.clone();
-                        self.set_state(LiveOutputState::Tool, tool_name, step_detail, step_diff);
-                        if finish_after && self.synced {
-                            let frame = self.frame(None, None);
-                            self.outbox.push_back(frame);
-                        }
+                        enriched_frame_data = Some((
+                            self.tool_name.clone().or_else(|| Some(last.tool.clone())),
+                            last.detail.clone(),
+                            last.diff.clone(),
+                        ));
+                    }
+                }
+                if let Some((tool_name, step_detail, step_diff)) = enriched_frame_data {
+                    work.mark_dirty(std::time::Instant::now());
+                    self.set_state(LiveOutputState::Tool, tool_name, step_detail, step_diff);
+                    if finish_after && self.synced {
+                        let frame = self.frame(None, None);
+                        self.outbox.push_back(frame);
                     }
                 }
             }
@@ -329,8 +354,42 @@ impl Reporter {
                 started_at: now_rfc3339(),
                 steps: Vec::new(),
                 total_diff_chars: 0,
+                dirty: false,
+                dirty_since: None,
+                last_checkpoint: None,
             });
         }
+    }
+
+    /// Returns a coalesced in-progress checkpoint of the current work span when
+    /// steps or diffs changed and the coalesce delay has elapsed.
+    pub(crate) fn take_due_work_checkpoint(
+        &mut self,
+        now: std::time::Instant,
+    ) -> Option<CommittedWork> {
+        let work = self.work.as_mut()?;
+        if !work.dirty || work.steps.is_empty() {
+            return None;
+        }
+        let due = match work.last_checkpoint {
+            None => work.dirty_since.unwrap_or(now) + WORK_CHECKPOINT_FIRST_DELAY,
+            Some(last) => last + WORK_CHECKPOINT_EVERY,
+        };
+        if now < due {
+            return None;
+        }
+        work.dirty = false;
+        work.dirty_since = None;
+        work.last_checkpoint = Some(now);
+        Some(CommittedWork {
+            message_id: work.message_id.clone(),
+            activity: ChannelActivity::Work {
+                started_at: work.started_at.clone(),
+                ended_at: now_rfc3339(),
+                steps: work.steps.clone(),
+                in_progress: Some(true),
+            },
+        })
     }
 
     /// Commits the current work span when it recorded at least one tool step,
@@ -350,6 +409,7 @@ impl Reporter {
                 started_at: work.started_at,
                 ended_at,
                 steps: work.steps,
+                in_progress: None,
             },
         });
     }
@@ -362,7 +422,13 @@ impl Reporter {
 
     /// Whether a frame is or may become due without anything new reported.
     pub(crate) fn active(&self) -> bool {
-        self.state != LiveOutputState::Idle || self.dirty || !self.outbox.is_empty()
+        self.state != LiveOutputState::Idle
+            || self.dirty
+            || !self.outbox.is_empty()
+            || self
+                .work
+                .as_ref()
+                .is_some_and(|work| work.dirty && !work.steps.is_empty())
     }
 
     /// The frame to write now, if one is due. `wanted`: someone watches.
@@ -966,7 +1032,7 @@ async fn drive(
     }
     loop {
         let wanted = relay.live_output_wanted(&channel_id);
-        {
+        let (checkpoint, stop) = {
             let mut all = locked(&LIVE);
             let Some(live) = all.get_mut(&channel_id) else {
                 return;
@@ -977,10 +1043,20 @@ async fn drive(
                     live.reporter.frame_dropped();
                 }
             }
-            if !live.reporter.active() {
+            let checkpoint = live
+                .reporter
+                .take_due_work_checkpoint(std::time::Instant::now());
+            let stop = !live.reporter.active();
+            if stop {
                 live.driving = false;
-                return;
             }
+            (checkpoint, stop)
+        };
+        if let Some(work) = checkpoint {
+            publish_work_activity(&relay, &channel_id, work.message_id, work.activity);
+        }
+        if stop {
+            return;
         }
         tokio::time::sleep(if wanted { FRAME_EVERY } else { UNWATCHED_POLL }).await;
     }
@@ -1856,5 +1932,86 @@ mod tests {
         reporter.turn_ended();
         let ended = frames(&mut reporter);
         assert!(ended.iter().all(|frame| frame.anchor_message_id.is_none()));
+    }
+
+    #[test]
+    fn work_span_checkpoints_coalesce_in_progress_steps_and_diffs_then_finalize() {
+        let mut reporter = reporter();
+        reporter.turn_started();
+        let start_frame = reporter.next_frame(true).unwrap();
+        let work_id = start_frame.work_message_id.unwrap();
+        let t0 = std::time::Instant::now();
+        assert!(
+            reporter
+                .take_due_work_checkpoint(t0 + Duration::from_secs(10))
+                .is_none(),
+            "zero-step spans never emit noisy checkpoints"
+        );
+
+        reporter.tool(Some("Read"), Some("src/app.tsx"), None);
+        assert!(
+            reporter.take_due_work_checkpoint(t0).is_none(),
+            "first checkpoint coalesces briefly so fast detail/diff updates fold in"
+        );
+        reporter.enrich_tool(Some("Edit"), Some("src/app.tsx"), Some("-a\n+b"), false);
+
+        let first = reporter
+            .take_due_work_checkpoint(t0 + WORK_CHECKPOINT_FIRST_DELAY + Duration::from_millis(50))
+            .expect("first checkpoint flushes after coalesce delay");
+        assert_eq!(first.message_id, work_id);
+        match &first.activity {
+            ChannelActivity::Work {
+                steps, in_progress, ..
+            } => {
+                assert_eq!(*in_progress, Some(true));
+                assert_eq!(steps.len(), 1);
+                assert_eq!(steps[0].diff.as_deref(), Some("-a\n+b"));
+            }
+            other => panic!("expected work activity, got {other:?}"),
+        }
+        assert!(
+            reporter
+                .take_due_work_checkpoint(t0 + Duration::from_secs(10))
+                .is_none(),
+            "clean span emits no redundant checkpoints"
+        );
+
+        let t1 = t0 + WORK_CHECKPOINT_FIRST_DELAY + Duration::from_millis(50);
+        reporter.tool(Some("Bash"), Some("cargo test"), None);
+        assert!(
+            reporter
+                .take_due_work_checkpoint(t1 + Duration::from_millis(500))
+                .is_none(),
+            "subsequent checkpoints respect WORK_CHECKPOINT_EVERY"
+        );
+        let second = reporter
+            .take_due_work_checkpoint(t1 + WORK_CHECKPOINT_EVERY + Duration::from_millis(50))
+            .expect("second checkpoint flushes with both steps");
+        assert_eq!(second.message_id, work_id);
+        match &second.activity {
+            ChannelActivity::Work {
+                steps, in_progress, ..
+            } => {
+                assert_eq!(*in_progress, Some(true));
+                assert_eq!(steps.len(), 2);
+                assert_eq!(steps[1].tool, "Bash");
+            }
+            other => panic!("expected work activity, got {other:?}"),
+        }
+
+        reporter.turn_ended();
+        let finalized = reporter.take_committed_work();
+        assert_eq!(finalized.len(), 1);
+        assert_eq!(finalized[0].message_id, work_id);
+        match &finalized[0].activity {
+            ChannelActivity::Work {
+                steps, in_progress, ..
+            } => {
+                assert_eq!(*in_progress, None);
+                assert_eq!(steps.len(), 2);
+                assert_eq!(steps[0].diff.as_deref(), Some("-a\n+b"));
+            }
+            other => panic!("expected work activity, got {other:?}"),
+        }
     }
 }

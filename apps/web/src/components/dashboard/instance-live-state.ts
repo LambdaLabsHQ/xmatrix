@@ -314,6 +314,8 @@ export function liveWork(state: InstanceLiveState): LiveWorkRef[] {
 /** What an Instance's work row says now: the step, then how far the stretch has come. */
 export type InstanceLiveProgress = Readonly<{
   label: string; detail?: string; actions: number; since: number; steps: readonly LiveWorkStep[];
+  /** The Channel work activity message id this live stretch belongs to, when known. */
+  workMessageId?: string;
   /** The reply the Instance is writing now, if it is writing one. */
   reply?: string;
 }>;
@@ -323,6 +325,7 @@ export function instanceLiveProgress(entry: InstanceLive | undefined): InstanceL
   if (!entry || !label) return undefined;
   return { label, actions: entry.actions, since: entry.workSince, steps: entry.steps,
     ...(entry.toolDetail ? { detail: entry.toolDetail } : {}),
+    ...(entry.workMessageId ? { workMessageId: entry.workMessageId } : {}),
     ...(entry.replyMessageId ? { reply: entry.replyMessageId } : {}) };
 }
 

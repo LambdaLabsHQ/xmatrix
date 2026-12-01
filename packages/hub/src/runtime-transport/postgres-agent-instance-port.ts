@@ -121,7 +121,7 @@ type AuthorityOutput = AgentInstanceServerMessage | readonly AgentInstanceServer
  * connect: a Hub closes the socket on an unknown type, so a newer runtime
  * sends one only when its Hub lists it.
  */
-export const AGENT_INSTANCE_HUB_CAPABILITIES = ["channel_activity", "channel_activity_work", "channel_activity_work_diff", "agent_turn_retry", "agent_turn_retry_channel_message",
+export const AGENT_INSTANCE_HUB_CAPABILITIES = ["channel_activity", "channel_activity_work", "channel_activity_work_diff", "channel_activity_work_progress", "agent_turn_retry", "agent_turn_retry_channel_message",
   "harness_question_closed", "agent_parameter_control_result", "agent_parameter_control_pending_v1", "switch_continuation",
   AGENT_CONNECT_JOIN_CHANNEL_CAPABILITY,
   PAGE_ASSISTANT_OUTPUT_CAPABILITY, PAGE_COWRITE_OUTPUT_CAPABILITY, PAGE_COWRITE_INPUT_CAPABILITY] as const;
@@ -1043,6 +1043,25 @@ export class PostgresAgentInstancePort implements AgentInstanceSocketBackend {
     }
     const clientMessageId = validatedActivityMessageId(message.messageId);
     const messageId = clientMessageId ?? runtimeCommandId("activity", message.requestId);
+    if (activity.kind === "work" && clientMessageId && this.dependencies.messages.updateWorkActivity) {
+      const updated = await this.dependencies.messages.updateWorkActivity({
+        commandId: runtimeCommandId("agent-activity-update", message.requestId),
+        channelId: message.channelId,
+        messageId: clientMessageId,
+        principal: { kind: "agent", id: session.principal.agentId },
+        activity,
+      });
+      if (updated !== null) {
+        requiredNonnegativeInteger(updated.sequence, "update-work-activity.sequence");
+        return {
+          type: "channel_message_dispatched",
+          requestId: message.requestId,
+          messageId: clientMessageId,
+          channelId: message.channelId,
+          recipients: [],
+        };
+      }
+    }
     const appended = await this.appendAsRun(session, message.requestId, {
       messageId,
       commandPrefix: "agent-activity",
