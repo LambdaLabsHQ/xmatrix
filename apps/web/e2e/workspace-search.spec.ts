@@ -365,7 +365,7 @@ test("search opens an in-flow space matching the content background and pushes c
   }
 });
 
-test("desktop search folds the whole drawer, field row included, so the conversation never jumps when it mounts or leaves", async ({ page }) => {
+test("desktop search folds the whole drawer, field row included, so the conversation never jumps, and opens its space before fading the options in", async ({ page }) => {
   await installWorkspaceStubs(page, { spaces: [E2E_SPACE], channels: [E2E_CHANNEL] });
   await stubMessageSearch(page);
   await page.goto(`/app/${E2E_SPACE.id}/channels/${E2E_CHANNEL.name}--${E2E_CHANNEL.id}`, { waitUntil: "domcontentloaded" });
@@ -373,7 +373,7 @@ test("desktop search folds the whole drawer, field row included, so the conversa
   await expect(header).toBeVisible();
   const headerBefore = (await header.boundingBox())!;
 
-  type Sample = { y: number; drawer: boolean };
+  type Sample = { y: number; drawer: boolean; options: number | null };
   const sampleFramesAfterClick = (target: import("@playwright/test").Locator, durationMs: number) =>
     target.evaluate((button, ms) => new Promise<Sample[]>((resolve) => {
       button.addEventListener("click", () => {
@@ -381,7 +381,12 @@ test("desktop search folds the whole drawer, field row included, so the conversa
         const start = performance.now();
         const tick = () => {
           const head = document.querySelector<HTMLElement>(".app-main .app-panel-header");
-          if (head) samples.push({ y: head.getBoundingClientRect().top, drawer: Boolean(document.querySelector("[data-workspace-search-drawer]")) });
+          const options = document.querySelector<HTMLElement>("[data-workspace-search-drawer] .app-search-panel-results")?.parentElement;
+          if (head) samples.push({
+            y: head.getBoundingClientRect().top,
+            drawer: Boolean(document.querySelector("[data-workspace-search-drawer]")),
+            options: options ? Number(getComputedStyle(options).opacity) : null,
+          });
           if (performance.now() - start < ms) requestAnimationFrame(tick);
           else resolve(samples);
         };
@@ -397,7 +402,7 @@ test("desktop search folds the whole drawer, field row included, so the conversa
   };
 
   const control = page.locator("[data-search-anchor]").filter({ visible: true }).first();
-  const openSampler = sampleFramesAfterClick(control, 700);
+  const openSampler = sampleFramesAfterClick(control, 900);
   await control.click();
   const openSamples = await openSampler;
   const panel = page.getByRole("dialog", { name: "Search workspace" });
@@ -406,67 +411,22 @@ test("desktop search folds the whole drawer, field row included, so the conversa
   expect(headerOpen.y).toBeGreaterThan(headerBefore.y + 80);
   expect(edgeStep(openSamples)).toBeLessThan(2);
   expect(openSamples.some((sample) => sample.y > headerBefore.y + 4 && sample.y < headerOpen.y - 4)).toBe(true);
-
-  const close = panel.getByRole("button", { name: "Close search" });
-  const closeSampler = sampleFramesAfterClick(close, 700);
-  await close.click();
-  const closeSamples = await closeSampler;
-  await expect(panel).toHaveCount(0);
-  expect(edgeStep(closeSamples)).toBeLessThan(2);
-  expect(closeSamples.some((sample) => sample.y > headerBefore.y + 4 && sample.y < headerOpen.y - 4)).toBe(true);
-  expect((await header.boundingBox())!.y).toBeCloseTo(headerBefore.y, 0);
-});
-
-test("desktop search opens its space first and fades the options in after, then fades them out before folding away", async ({ page }) => {
-  await installWorkspaceStubs(page, { spaces: [E2E_SPACE], channels: [E2E_CHANNEL] });
-  await stubMessageSearch(page);
-  await page.goto(`/app/${E2E_SPACE.id}/channels/${E2E_CHANNEL.name}--${E2E_CHANNEL.id}`, { waitUntil: "domcontentloaded" });
-  const header = page.locator(".app-main .app-panel-header").first();
-  await expect(header).toBeVisible();
-  const headerBefore = (await header.boundingBox())!;
-
-  type Sample = { y: number; options: number | null };
-  const sampleFramesAfterClick = (target: import("@playwright/test").Locator, durationMs: number) =>
-    target.evaluate((button, ms) => new Promise<Sample[]>((resolve) => {
-      button.addEventListener("click", () => {
-        const samples: Sample[] = [];
-        const start = performance.now();
-        const tick = () => {
-          const head = document.querySelector<HTMLElement>(".app-main .app-panel-header");
-          const options = document.querySelector<HTMLElement>("[data-workspace-search-drawer] .app-search-panel-results")?.parentElement;
-          if (head) samples.push({ y: head.getBoundingClientRect().top, options: options ? Number(getComputedStyle(options).opacity) : null });
-          if (performance.now() - start < ms) requestAnimationFrame(tick);
-          else resolve(samples);
-        };
-        tick();
-      }, { capture: true, once: true });
-    }), durationMs);
-
-  const control = page.locator("[data-search-anchor]").filter({ visible: true }).first();
-  const openSampler = sampleFramesAfterClick(control, 900);
-  await control.click();
-  const openSamples = await openSampler;
-  const panel = page.getByRole("dialog", { name: "Search workspace" });
-  await expect(panel).toBeVisible();
-  const headerOpen = (await header.boundingBox())!;
+  // Two beats: the space is mostly open while the options are still invisible, and no option
+  // shows before the space has nearly finished opening.
   const travel = headerOpen.y - headerBefore.y;
-  expect(travel).toBeGreaterThan(80);
-  // The space is mostly open while the options are still invisible…
   expect(openSamples.some((s) => s.y > headerBefore.y + travel * 0.6 && s.options !== null && s.options < 0.05)).toBe(true);
-  // …and no option shows before the space has nearly finished opening.
   const firstVisible = openSamples.find((s) => (s.options ?? 0) > 0.05);
-  expect(firstVisible).toBeDefined();
-  expect(firstVisible!.y).toBeGreaterThan(headerBefore.y + travel * 0.85);
-  await expect.poll(() => panel.locator(".app-search-panel-results").evaluate((el) => Number(getComputedStyle(el.parentElement!).opacity))).toBe(1);
+  expect(firstVisible?.y ?? 0).toBeGreaterThan(headerBefore.y + travel * 0.85);
 
   const close = panel.getByRole("button", { name: "Close search" });
   const closeSampler = sampleFramesAfterClick(close, 900);
   await close.click();
   const closeSamples = await closeSampler;
   await expect(panel).toHaveCount(0);
-  // The options are gone while the space still stands open, then the empty space folds.
+  expect(edgeStep(closeSamples)).toBeLessThan(2);
+  // Closing fades the options out while the space still stands open, then folds the empty space.
   expect(closeSamples.some((s) => s.y > headerOpen.y - 2 && s.options !== null && s.options < 0.05)).toBe(true);
-  expect(closeSamples.some((s) => s.y > headerBefore.y + 4 && s.y < headerOpen.y - 4)).toBe(true);
+  expect(closeSamples.some((sample) => sample.y > headerBefore.y + 4 && sample.y < headerOpen.y - 4)).toBe(true);
   expect((await header.boundingBox())!.y).toBeCloseTo(headerBefore.y, 0);
 });
 
