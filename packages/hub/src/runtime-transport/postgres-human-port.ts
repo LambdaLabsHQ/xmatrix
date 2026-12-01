@@ -55,16 +55,20 @@ export class PostgresHumanPort implements HumanSocketBackend {
 
   async focusChannel(
     session: Readonly<HumanRuntimeSession>,
-    message: { channelId: string | null; historyLimit?: number; requestId?: string },
+    message: { channelId: string | null; historyLimit?: number; order?: "sequence" | "position"; requestId?: string },
   ): Promise<HumanServerMessage | undefined> {
     if (message.channelId === null || message.historyLimit === undefined) return undefined;
     if (!Number.isSafeInteger(message.historyLimit) ||
         message.historyLimit < 1 || message.historyLimit > 50) {
       throw new Error("historyLimit must be an integer between 1 and 50");
     }
+    if (message.order !== undefined && message.order !== "sequence" && message.order !== "position") {
+      throw new Error("order must be sequence or position");
+    }
     const rawResult = await this.dependencies.readHistory({
       channelId: message.channelId,
       limit: message.historyLimit,
+      ...(message.order ? { order: message.order } : {}),
       principal: { kind: "user", id: session.user.id },
     });
     const result = rawResult;

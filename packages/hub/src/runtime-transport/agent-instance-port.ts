@@ -1131,6 +1131,9 @@ export type AgentChannelLiveDeliveryInput = {
   channelId: string;
   messageId: string;
   sequence: number;
+  position?: string;
+  parentMessageId?: string;
+  afterMessageId?: string;
   entityVersion?: number;
   bodyHash?: string;
   body: string;

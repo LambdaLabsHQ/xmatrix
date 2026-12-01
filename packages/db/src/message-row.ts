@@ -1,3 +1,4 @@
+import { defaultMessagePosition } from "@xmatrix/protocol";
 import type { QueryResultRow } from "pg";
 
 /** A stored message's columns, as the message authority reads them. */
@@ -5,6 +6,8 @@ export interface MessageRow extends QueryResultRow {
   message_id: string;
   channel_id: string;
   timeline_sequence: string | number;
+  position?: string | null;
+  parent_message_id?: string | null;
   entity_version: string | number;
   author_kind: string;
   author_id: string;
@@ -37,10 +40,19 @@ export interface MessageRow extends QueryResultRow {
  */
 export function serializeMessageRow(row: MessageRow,
   iso: (value: Date | string | null) => string | null): Record<string, unknown> {
+  const sequence = Number(row.timeline_sequence);
+  const position = typeof row.position === "string" && row.position.length > 0
+    ? row.position
+    : Number.isSafeInteger(sequence) && sequence >= 1
+      ? defaultMessagePosition(sequence)
+      : undefined;
   return {
     messageId: row.message_id,
     channelId: row.channel_id,
-    sequence: Number(row.timeline_sequence),
+    sequence,
+    ...(position ? { position } : {}),
+    ...(typeof row.parent_message_id === "string" && row.parent_message_id.length > 0
+      ? { parentMessageId: row.parent_message_id } : {}),
     entityVersion: Number(row.entity_version),
     senderKind: row.author_kind,
     senderId: row.author_id,
