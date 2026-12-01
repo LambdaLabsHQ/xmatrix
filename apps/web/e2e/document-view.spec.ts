@@ -121,8 +121,8 @@ test("unified live-document flow has no mode toggle, drops left avatars and desk
     channels: [channel],
     registrations: [
       {
-        key: { spaceId: E2E_SPACE.id, ownerUserId: "e2e-user", machineId: "srv2006562", harness: "claude" },
-        machineName: "srv2006562",
+        key: { spaceId: E2E_SPACE.id, ownerUserId: "e2e-user", machineId: "fixture-machine", harness: "claude" },
+        machineName: "Fixture Machine",
         models: ["claude-fable-5-2"],
         modelCatalog: [{ model: "claude-fable-5-2", efforts: [{ value: "high" }] }],
       },
