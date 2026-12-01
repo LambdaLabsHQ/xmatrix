@@ -1,5 +1,11 @@
 # Release Updates
 
+## Unreleased: four more actions read their progress from the request; two cancellation flags become signals
+
+The password sign-in/reset page, the agent registration command (turn on/off, configure), the Channel deletion dialog (with its stop-then-delete retry loop and 30-second deadline) and the Google Doc/Sheet picker each kept a hand-advanced busy flag, error and result beside the work they described. Each is now a `useMutation` (and the picker's setup a `useQuery`): whether it is on its way, what it answered and how it failed are read from it; the picker no longer needs its own mounted/request refs. The history read and the tail cache end their in-flight work with an `AbortController` instead of a `cancelled` flag.
+
+- Web only; no schema migration. Recovery is a CI-validated beta reverting this change.
+
 ## Unreleased: tail contiguity is a connection identity, not two counters
 
 Whether a held window reaches the live tail without a gap (so a refresh can read only what follows it) was tracked with an integer socket generation and a per-Channel map of generations, bumped and compared in four modules. `tail-contiguity.ts` now holds it: each socket connection is an identity replaced on every drop, a full read claims its Channel for the connection it ran under, and a read during which the socket dropped claims nothing. Four law tests pin these. The warm-up re-reads after a reconnect by comparing that identity instead of a number.

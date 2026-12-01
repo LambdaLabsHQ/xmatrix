@@ -1,7 +1,8 @@
 "use client";
 
 import { AnimatedIcon } from "@/components/ui/animated-icon";
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useRef } from "react";
+import { useMutation, useQuery } from "@tanstack/react-query";
 import { FileText, Loader2 } from "lucide-react";
 import { WEB_PROXY_ROUTES } from "@xmatrix/protocol";
 import { actionClass } from "@/components/ui/action-tone";
@@ -9,55 +10,42 @@ import { ConnectorCopyLine, ConnectorRow, ConnectorRows } from "./connector-page
 import { xmatrixApiRequest, XMatrixApiError } from "@/lib/query/api-client";
 import { loadGoogleDocPicker, openGoogleDocPicker, type GooglePickerConfiguration } from "@/lib/google-doc-picker";
 
+type PickedFile = { id: string; name: string; url: string; kind?: "doc" | "sheet" };
+
 export function GoogleDocFileSelection({ spaceId, token }: { spaceId: string; token: string }) {
-  const [ready, setReady] = useState<{
-    config: GooglePickerConfiguration; sdk: Awaited<ReturnType<typeof loadGoogleDocPicker>>;
-  } | null>(null);
-  const [busy, setBusy] = useState(false);
-  const [error, setError] = useState<string | null>(null);
-  const [file, setFile] = useState<{ id: string; name: string; url: string; kind?: "doc" | "sheet" } | null>(null);
+  // The picker's configuration and script are one read per Space; choosing a file is one request. Whether each
+  // is ready, on its way or failed is read from it; leaving closes an open picker.
+  const setup = useQuery({
+    queryKey: ["google-doc-picker", spaceId],
+    queryFn: async ({ signal }) => ({
+      config: await xmatrixApiRequest<GooglePickerConfiguration>({
+        url: WEB_PROXY_ROUTES.space_app_connection_google_picker(spaceId), token, signal }),
+      sdk: await loadGoogleDocPicker(),
+    }),
+    enabled: Boolean(token), retry: false, staleTime: Infinity,
+  });
   const cancel = useRef<(() => void) | null>(null);
-  const mounted = useRef(false);
-  const request = useRef<AbortController | null>(null);
-
-  useEffect(() => {
-    let active = true;
-    const controller = new AbortController();
-    mounted.current = true;
-    setReady(null); setFile(null); setError(null); setBusy(false);
-    void xmatrixApiRequest<GooglePickerConfiguration>({ url: WEB_PROXY_ROUTES.space_app_connection_google_picker(spaceId),
-      token, signal: controller.signal }).then(async config => {
-      const sdk = await loadGoogleDocPicker();
-      if (active) setReady({ config, sdk });
-    }).catch(error => { if (active) setError(error instanceof XMatrixApiError && error.status === 503
-      ? "Google file selection is not configured yet. Documents created through xMatrix can still be used."
-      : "File selection requires a Space admin and a configured Google connection."); });
-    return () => {
-      active = false; mounted.current = false;
-      controller.abort(); request.current?.abort(); cancel.current?.(); cancel.current = null;
-    };
-  }, [spaceId, token]);
-
-  const select = () => {
-    if (!ready || busy) return;
-    setBusy(true); setError(null); setFile(null);
-    cancel.current = openGoogleDocPicker(ready.sdk, ready.config, {
-      origin: window.location.origin,
-      onCancel: () => { if (mounted.current) setBusy(false); },
-      onError: message => { if (mounted.current) { setError(message); setBusy(false); } },
-      onSelect: id => {
-        const controller = new AbortController();
-        request.current = controller;
-        void xmatrixApiRequest<{ file: { id: string; name: string; url: string; kind?: "doc" | "sheet" } }>({
-          url: WEB_PROXY_ROUTES.space_app_connection_google_picker(spaceId), method: "POST", token,
-          body: { fileId: id }, signal: controller.signal,
-        }).then(result => { if (mounted.current && !controller.signal.aborted) setFile(result.file); })
-          .catch(() => { if (mounted.current && !controller.signal.aborted) {
-            setError("This Space could not access that file. Choose the connected Google account, or reconnect Google.");
-          } }).finally(() => { if (mounted.current && !controller.signal.aborted) setBusy(false); });
-      },
-    });
-  };
+  useEffect(() => () => cancel.current?.(), []);
+  const choosing = useMutation({
+    mutationFn: ({ config, sdk }: NonNullable<typeof setup.data>) => new Promise<PickedFile | null>((resolve, reject) => {
+      cancel.current = openGoogleDocPicker(sdk, config, {
+        origin: window.location.origin,
+        onCancel: () => resolve(null),
+        onError: message => reject(new Error(message)),
+        onSelect: id => void xmatrixApiRequest<{ file: PickedFile }>({
+          url: WEB_PROXY_ROUTES.space_app_connection_google_picker(spaceId), method: "POST", token, body: { fileId: id },
+        }).then(result => resolve(result.file), () => reject(new Error(
+          "This Space could not access that file. Choose the connected Google account, or reconnect Google."))),
+      });
+    }),
+  });
+  const ready = setup.data;
+  const busy = choosing.isPending;
+  const file = choosing.data ?? null;
+  const error = setup.error ? setup.error instanceof XMatrixApiError && setup.error.status === 503
+    ? "Google file selection is not configured yet. Documents created through xMatrix can still be used."
+    : "File selection requires a Space admin and a configured Google connection." : choosing.error?.message ?? null;
+  const select = () => { if (ready && !busy) choosing.mutate(ready); };
 
   const readCommand = file ? file.kind === "sheet" ? `@google:read_sheet:${file.id} A1:T20` : `@google:read_doc:${file.id}` : "";
   return <div>
