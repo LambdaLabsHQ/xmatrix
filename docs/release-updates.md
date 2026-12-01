@@ -1,5 +1,11 @@
 # Release Updates
 
+## Unreleased: retry daemon auth refresh timeouts promptly and recover from expired Run tokens on marked replies and page output
+
+A transient `Local daemon auth request timed out` during an Agent Run's 8-minute token refresh previously fell back to sleeping another full 8-minute interval (`AGENT_RUN_TOKEN_REFRESH_INTERVAL_SECS`), allowing the 10-minute Run token to expire and causing subsequent wrapper HTTP deliveries to fail with `Invalid or expired auth token`. Transient daemon auth refresh failures now retry in 30 seconds (`DAEMON_AUTH_REFRESH_RETRY_SECS`), the local broker request timeout increases from 10s to 20s, and HTTP 401 responses in `runtime_marked_reply` and `runtime_page_output` wake the credential refresh loop and retry once with the rotated token.
+
+CLI only. Recovery is a CI-validated beta reverting this change.
+
 ## Unreleased: right-rail Agent status & controls, desktop removal of bottom capsules, and inline block `+` staging buffer
 
 Desktop Agent status, waiting plaques, and lifecycle controls move out of bottom capsules into the right-side paper `Agents` panel, and blocks gain an on-demand inline staging buffer:
