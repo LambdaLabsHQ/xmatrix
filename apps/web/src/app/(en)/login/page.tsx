@@ -2,7 +2,7 @@
 
 import { AnimatedIcon } from "@/components/ui/animated-icon";
 import { Suspense, useEffect, useMemo, useRef, useState, type FormEvent } from "react";
-import { useQuery, useQueryClient } from "@tanstack/react-query";
+import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { renderSVG } from "uqr";
 import { useRouter, useSearchParams } from "next/navigation";
 import Link from "next/link";
@@ -131,6 +131,10 @@ export default function LoginPage() {
   );
 }
 
+/** How a sign-in step ended: done here, or the page was handed over and is leaving (it stays busy until it goes). */
+type StepEnd = "done" | "leaving";
+type ProviderStep = SocialSignInProvider | "apple" | "passkey";
+
 function LoginContent() {
   const router = useRouter();
   const searchParams = useSearchParams();
@@ -159,8 +163,15 @@ function LoginContent() {
   const [trustDevice, setTrustDevice] = useState(true);
   const [error, setError] = useState("");
   const [notice, setNotice] = useState("");
-  const [loading, setLoading] = useState(false);
-  const [socialLoading, setSocialLoading] = useState<SocialSignInProvider | "apple" | "passkey" | null>(null);
+  // A step (email, code, device, account) and a provider sign-in each run as one request at a time: whether one is
+  // on its way, or has handed the page over and is leaving, is read from it.
+  const emailStep = useMutation({ mutationFn: (work: () => Promise<StepEnd>) => work() });
+  const loading = emailStep.isPending || emailStep.data === "leaving";
+  const runStep = emailStep.mutateAsync;
+  const providerStep = useMutation({ mutationFn: (asked: { provider: ProviderStep; work: () => Promise<StepEnd> }) => asked.work() });
+  const socialLoading = providerStep.isPending || providerStep.data === "leaving" ? providerStep.variables?.provider ?? null : null;
+  const runProvider = (provider: ProviderStep, work: () => Promise<StepEnd>) =>
+    providerStep.mutateAsync({ provider, work });
   /* The last code check got no answer: the code is unspent and can be sent again. */
   const [codeUnanswered, setCodeUnanswered] = useState(false);
   const [resendAt, setResendAt] = useState(0);
@@ -514,26 +525,25 @@ function LoginContent() {
       }
 
       deviceApprovalSubmittedRef.current = true;
-      setLoading(true);
       setError("");
-
-      try {
-        await approveDeviceLoginWithRetry(session.access_token, deviceCode, userCode);
-
-        setError("");
-        setCliComplete(true);
-      } catch (nextError) {
-        if (isDeviceLoginAlreadyCompletedError(nextError)) {
+      const accessToken = session.access_token;
+      await runStep(async () => {
+        try {
+          await approveDeviceLoginWithRetry(accessToken, deviceCode, userCode);
           setError("");
           setCliComplete(true);
-          return;
+        } catch (nextError) {
+          if (isDeviceLoginAlreadyCompletedError(nextError)) {
+            setError("");
+            setCliComplete(true);
+            return "done";
+          }
+          deviceApprovalSubmittedRef.current = false;
+          setDeviceApprovalConfirmed(false);
+          setError(userErrorMessage(nextError, "Couldn't approve the terminal sign-in") ?? "");
         }
-        deviceApprovalSubmittedRef.current = false;
-        setDeviceApprovalConfirmed(false);
-        setError(userErrorMessage(nextError, "Couldn't approve the terminal sign-in") ?? "");
-      } finally {
-        setLoading(false);
-      }
+        return "done";
+      });
     }
 
     async function completeLegacyCliLogin() {
@@ -547,16 +557,17 @@ function LoginContent() {
       }
 
       legacyCliSubmittedRef.current = true;
-      setLoading(true);
       setError("");
-
+      const accessToken = session.access_token;
+      const callbackContext = cliCallbackContext;
+      await runStep(async () => {
       try {
-        const cliSession = await requestCliSessionExchange(session.access_token);
+        const cliSession = await requestCliSessionExchange(accessToken);
         if (!cliSession.token || !cliSession.user || !cliSession.hubUrl || !cliSession.relayUrl) {
           throw unexpectedResponse("The terminal session");
         }
 
-        const callbackUrl = new URL(cliCallbackContext.callbackUrl);
+        const callbackUrl = new URL(callbackContext.callbackUrl);
         const response = await xmatrixRawResponse(callbackUrl.toString(), {
           method: "POST",
           headers: {
@@ -565,7 +576,7 @@ function LoginContent() {
           body: JSON.stringify({
             token: cliSession.token,
             refresh_token: cliSession.refreshToken,
-            state: cliCallbackContext.state,
+            state: callbackContext.state,
           }),
         });
 
@@ -576,9 +587,9 @@ function LoginContent() {
         legacyCliSubmittedRef.current = false;
         setLegacyApprovalConfirmed(false);
         setError(userErrorMessage(nextError, "Couldn't hand the session to your terminal") ?? "");
-      } finally {
-        setLoading(false);
       }
+      return "done";
+      });
     }
 
     if (deviceCode) {
@@ -597,6 +608,7 @@ function LoginContent() {
       else router.replace(signedInPath ?? (nextPath || "/app"));
     }
   }, [
+    runStep,
     cliCallbackContext,
     continueAfterSecondFactor,
     legacyApprovalConfirmed,
@@ -666,15 +678,17 @@ function LoginContent() {
 
   async function handleSocialLogin(provider: SocialSignInProvider) {
     setError("");
-    setSocialLoading(provider);
     // The browser leaves for the provider here; a sign-in that comes back is how it was used.
     rememberSignInMethod(provider);
-    try {
-      await signInWithSocial(provider, cliMode ? window.location.href : nextPath || undefined);
-    } catch (nextError) {
-      setError(formatLoginError(nextError));
-      setSocialLoading(null);
-    }
+    await runProvider(provider, async () => {
+      try {
+        await signInWithSocial(provider, cliMode ? window.location.href : nextPath || undefined);
+        return "leaving";
+      } catch (nextError) {
+        setError(formatLoginError(nextError));
+        return "done";
+      }
+    });
   }
 
   // A browser that can offer a saved passkey in the email field does so; choosing it signs in.
@@ -693,60 +707,67 @@ function LoginContent() {
 
   async function handlePasskeySignIn() {
     setError("");
-    setSocialLoading("passkey");
-    try {
-      await signInWithPasskey();
-      rememberSignInMethod("passkey");
-    } catch (nextError) {
-      if (!isAbort(nextError)) setError(formatLoginError(nextError));
-      setSocialLoading(null);
-    }
+    await runProvider("passkey", async () => {
+      try {
+        await signInWithPasskey();
+        rememberSignInMethod("passkey");
+        return "leaving";
+      } catch (nextError) {
+        if (!isAbort(nextError)) setError(formatLoginError(nextError));
+        return "done";
+      }
+    });
   }
 
   /** Google or GitHub, opened in place by the app; the app redeems what comes back. */
   async function handleAppProviderSignIn(provider: SocialSignInProvider) {
     if (!desktopBridge) return;
     const attempt = ++appSignInAttemptRef.current;
+    const bridge = desktopBridge;
     setError("");
-    setSocialLoading(provider);
-    try {
-      const signedIn = await signInAppWithProvider(desktopBridge, provider);
-      if (attempt !== appSignInAttemptRef.current) return;
-      setSignedInPath(signedIn.newAccount && !nextPath ? `/app?${NEW_ACCOUNT_FLAG}=1` : nextPath || "/app");
-      await setSessionFromAuthResponse(signedIn.session);
-      rememberSignInMethod(provider);
-    } catch (nextError) {
-      if (attempt !== appSignInAttemptRef.current) return;
-      setSignedInPath(null);
-      if (!isAbort(nextError)) {
-        setError(nextError instanceof AppSignInRefused ? socialSignInFailure(nextError.code) : formatLoginError(nextError));
+    await runProvider(provider, async () => {
+      try {
+        const signedIn = await signInAppWithProvider(bridge, provider);
+        if (attempt !== appSignInAttemptRef.current) return "done";
+        setSignedInPath(signedIn.newAccount && !nextPath ? `/app?${NEW_ACCOUNT_FLAG}=1` : nextPath || "/app");
+        await setSessionFromAuthResponse(signedIn.session);
+        rememberSignInMethod(provider);
+        return "leaving";
+      } catch (nextError) {
+        if (attempt !== appSignInAttemptRef.current) return "done";
+        setSignedInPath(null);
+        if (!isAbort(nextError)) {
+          setError(nextError instanceof AppSignInRefused ? socialSignInFailure(nextError.code) : formatLoginError(nextError));
+        }
+        return "done";
       }
-      setSocialLoading(null);
-    }
+    });
   }
 
   /* The browser tab may simply be closed; the app stops waiting for it here. */
   function stopWaitingForBrowser() {
     appSignInAttemptRef.current += 1;
-    setSocialLoading(null);
+    providerStep.reset();
   }
 
   async function handleAppleSignIn() {
     if (!desktopBridge?.signInWithApple) return;
+    const bridge = desktopBridge;
     setError("");
-    setSocialLoading("apple");
-    try {
-      const apple = await authorizeAppWithApple(desktopBridge);
-      rememberSignInMethod("apple");
-      if (await signInWithApple(apple) === "two_factor") {
-        setStep("two_factor");
-        setSocialLoading(null);
-        return;
+    await runProvider("apple", async () => {
+      try {
+        const apple = await authorizeAppWithApple(bridge);
+        rememberSignInMethod("apple");
+        if (await signInWithApple(apple) === "two_factor") {
+          setStep("two_factor");
+          return "done";
+        }
+        return "leaving";
+      } catch (nextError) {
+        if (!isAbort(nextError)) setError(formatLoginError(nextError));
+        return "done";
       }
-    } catch (nextError) {
-      if (!isAbort(nextError)) setError(formatLoginError(nextError));
-      setSocialLoading(null);
-    }
+    });
   }
 
   function signInWithProvider(provider: SocialSignInProvider) {
@@ -756,17 +777,16 @@ function LoginContent() {
   async function handleSendEmail(event: FormEvent) {
     event.preventDefault();
     setError("");
-    setLoading(true);
-
-    try {
-      await signInWithOtp(email.trim());
-      setStep("otp");
-      startResendWait();
-    } catch (nextError) {
-      setError(formatLoginError(nextError));
-    } finally {
-      setLoading(false);
-    }
+    await runStep(async () => {
+      try {
+        await signInWithOtp(email.trim());
+        setStep("otp");
+        startResendWait();
+      } catch (nextError) {
+        setError(formatLoginError(nextError));
+      }
+      return "done";
+    });
   }
 
   async function handleVerifyOtp(event: FormEvent) {
@@ -778,22 +798,18 @@ function LoginContent() {
     otpVerificationStartedRef.current = true;
     setError("");
     setCodeUnanswered(false);
-    setLoading(true);
-
-    try {
-      rememberSignInMethod("email");
-      if (await verifyOtp(email.trim(), otp.trim()) === "two_factor") {
-        setStep("two_factor");
-        return;
+    await runStep(async () => {
+      try {
+        rememberSignInMethod("email");
+        if (await verifyOtp(email.trim(), otp.trim()) === "two_factor") setStep("two_factor");
+      } catch (nextError) {
+        const unanswered = isTransientAuthSessionError(nextError);
+        setCodeUnanswered(unanswered);
+        setError(unanswered ? "Couldn't reach xMatrix. Your code still works, so try again." : formatLoginError(nextError));
+        otpVerificationStartedRef.current = false;
       }
-    } catch (nextError) {
-      const unanswered = isTransientAuthSessionError(nextError);
-      setCodeUnanswered(unanswered);
-      setError(unanswered ? "Couldn't reach xMatrix. Your code still works, so try again." : formatLoginError(nextError));
-      otpVerificationStartedRef.current = false;
-    } finally {
-      setLoading(false);
-    }
+      return "done";
+    });
   }
 
   async function handleVerifySecondFactor(event: FormEvent) {
@@ -801,37 +817,37 @@ function LoginContent() {
     const code = secondCode.trim();
     if (loading || !code) return;
     setError("");
-    setLoading(true);
-    try {
-      // Signed in now: the page's signed-in exit takes it from here, so no second navigation races it.
-      await verifySecondFactor(code, { backup: useBackupCode, trustDevice });
-      setStep("complete");
-    } catch (nextError) {
-      setSecondCode("");
-      setError(formatLoginError(nextError));
-    } finally {
-      setLoading(false);
-    }
+    await runStep(async () => {
+      try {
+        // Signed in now: the page's signed-in exit takes it from here, so no second navigation races it.
+        await verifySecondFactor(code, { backup: useBackupCode, trustDevice });
+        setStep("complete");
+      } catch (nextError) {
+        setSecondCode("");
+        setError(formatLoginError(nextError));
+      }
+      return "done";
+    });
   }
 
   async function handleDeclineDevice() {
     if (!deviceCode || !userCode) return;
-    setLoading(true);
     setError("");
-    try {
-      await declineDeviceRequest(deviceCode, userCode);
-      setDeviceDeclined(true);
-    } catch (nextError) {
-      if (isDeviceLoginAlreadyCompletedError(nextError)) queryClient.setQueryData(deviceDescriptionKey, "unknown");
-      else setError(userErrorMessage(nextError, "Couldn't decline the sign-in") ?? "");
-    } finally {
-      setLoading(false);
-    }
+    await runStep(async () => {
+      try {
+        await declineDeviceRequest(deviceCode, userCode);
+        setDeviceDeclined(true);
+      } catch (nextError) {
+        if (isDeviceLoginAlreadyCompletedError(nextError)) queryClient.setQueryData(deviceDescriptionKey, "unknown");
+        else setError(userErrorMessage(nextError, "Couldn't decline the sign-in") ?? "");
+      }
+      return "done";
+    });
   }
 
   /* Signs this browser out and comes back to the same request, to answer it as someone else. */
   async function switchAccount() {
-    setLoading(true);
+    await runStep(async () => {
     const query = new URLSearchParams(searchParams);
     for (const name of ["error", "error_description", "auth_error", "two_factor"]) query.delete(name);
     // Starting over abandons this app handoff, even if sign-out gets no answer.
@@ -841,11 +857,12 @@ function LoginContent() {
       // Do not expose another sign-in while Next is still committing the URL
       // change: this component would still carry the abandoned app handoff.
       window.location.replace(`/login?${query}`);
-      return;
+      return "leaving";
     }
     changeEmail();
     setSecondCode("");
-    setLoading(false);
+    return "done";
+    });
   }
 
   const productName = deviceProductName(deviceClient);
