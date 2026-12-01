@@ -1,5 +1,11 @@
 # Release Updates
 
+## Unreleased: the details rail is paper, not wood
+
+Each block of a conversation's details (Summary, Web pages, Agents, Subscriptions) was a small wood plank (`WoodPanel`), and so was the phone's Channel details header. They are now sheets of the conversation's own paper (`app-detail-sheet app-paper-tile`), so the column beside a conversation reads as part of it. `DetailBlock` has no wood variant left, and the styles written only for `.app-detail-plank` now target `.app-detail-sheet` or are gone.
+
+Web only. Recovery is a CI-validated beta reverting this change.
+
 ## Unreleased: Agents can open a question card in their output
 
 Marker-capable Runs can ask, confirm, or offer choices with a closed
@@ -30,7 +36,7 @@ Daniel, 2026-12-01: in a work row the one thing that matters is what the Agent i
 - A work row reads like a message: the avatar and the name, and in the body line what the Agent is doing (`Bash · Run the web tests`) at the size of a message's text. A band of light crosses the words while the work goes on, as over "Thinking" in ChatGPT and Claude Desktop; with reduced motion they are still. The light is a mask over the words: the app's surfaces flatten `background-image`, and a clipped gradient left the words invisible, which only a rendered build showed.
 - How long the work has run, how many tools it used, and Stop appear at the end of that line when the pointer is on the row or focus is in it, and always on a touch screen.
 - A reply still on its way as a message no longer repeats what its Instance went on to do: that is the work row's to say.
-- In the details rail, Agents is a sheet of the conversation's paper, not a wood plank (`DetailBlock paper`).
+- In the details rail, Agents is a sheet of the conversation's paper, not a wood plank; every block followed (see above).
 - A finished stretch of work is one line under no message header, naming its Agent itself: a small face, `claude:1 worked for 11s · 3 actions`. What the Agent says next carries its own header. Dropping the header from what is a block, not a message, is part of the channel becoming a document.
 
 Web only. Recovery is a CI-validated beta reverting this change.
