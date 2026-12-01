@@ -1,3 +1,4 @@
+import type { TailContiguity } from "./tail-contiguity";
 import type { ChannelMessage } from "@xmatrix/protocol";
 import type { SocketTransport } from "@/lib/connectivity/reconnecting-socket";
 import type { HistoryBook } from "./channel-history-book";
@@ -23,7 +24,7 @@ export interface ChannelHistoryReadContext {
   historyPreloadKey: (accessToken: string, channelId: string) => string;
   historyPreloadRef: React.RefObject<ChannelHistoryPreload<ChannelHistoryPage>>;
   historyRefreshInFlightRef: React.RefObject<boolean>;
-  historyTailBaseGenerationRef: React.RefObject<Map<string, number>>;
+  tailContiguity: TailContiguity;
   historyTailContiguous: (channelId: string) => boolean;
   lastHumanFocusRequestRef: React.RefObject<{ socket: SocketTransport; channelId: string | null; sentAt: number; } | null>;
   lastHumanHistoryResponseRef: React.RefObject<{ channelId: string; receivedAt: number; } | null>;
@@ -52,7 +53,7 @@ export function startChannelHistoryRead(ctx: ChannelHistoryReadContext): (() => 
   const {
     adoptIncrementalHistory, applyChannelHistory, beginHistoryTailRead, clearChannelHistory, enteredChannelIdRef,
     fetchChannelHistoryQuery, historyBook, historyChannelIdRef, historyPreloadKey, historyPreloadRef,
-    historyRefreshInFlightRef, historyTailBaseGenerationRef, historyTailContiguous, lastHumanFocusRequestRef,
+    historyRefreshInFlightRef, tailContiguity, historyTailContiguous, lastHumanFocusRequestRef,
     lastHumanHistoryResponseRef, mobileListFixture, preloadChannelHistory, productTailCacheGapRef,
     productTailCacheHydratedStampsRef, queueChannelTimelineScroll, relaySocketLive, selectedChannelCreating,
     selectedChannelId, selectedChannelIdRef, selectedChannelKnown, setHistoryError, setLoadingHistory, token,
@@ -74,7 +75,7 @@ export function startChannelHistoryRead(ctx: ChannelHistoryReadContext): (() => 
       enteredChannelIdRef.current = null;
       if (!token) {
         historyBook.delete();
-        historyTailBaseGenerationRef.current.clear();
+        tailContiguity.forget();
         // The durable per-user store is NOT purged here: a transient token
         // refresh dip must not destroy restart bytes. Real sign-out clears it
         // in logout; user switches clear it on boot.
@@ -206,7 +207,7 @@ export function startChannelHistoryRead(ctx: ChannelHistoryReadContext): (() => 
           // A full incremental page can hide more rows beyond it, and a moved
           // content revision means a held row was edited or withdrawn; either
           // way resync with a full latest page.
-          historyTailBaseGenerationRef.current.delete(channelId);
+          tailContiguity.forget(channelId);
         }
         const markFullTailRead = beginHistoryTailRead();
         const onlinePage = await fetchChannelHistoryQuery(accessToken, channelId, {
