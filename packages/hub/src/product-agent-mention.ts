@@ -340,7 +340,7 @@ async function orchestrateProductAgentHandoffMentions(
       continue;
     }
     // A manual placement is reauthorized through ordinary launch admission.
-    const repository = metadataString(target.metadata, "remoteRepo");
+    const repository = metadataString(target.metadata, "remoteRepo") ?? metadataString(target.metadata, "checkoutRepo");
     const directory = !repository && !metadataString(target.metadata, "managedWorkspaceKey")
       ? target.workspace?.canonicalCwd : undefined;
     try {

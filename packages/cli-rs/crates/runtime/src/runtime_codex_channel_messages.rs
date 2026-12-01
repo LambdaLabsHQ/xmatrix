@@ -408,9 +408,23 @@ async fn cmd_repo_checkout(repository: &str) -> error::Result<()> {
         )
     })?;
     #[derive(Deserialize)]
+    #[serde(rename_all = "camelCase")]
+    struct HandoffRestoredSummary {
+        branch: Option<String>,
+        head_commit: String,
+        dirty_restored: bool,
+        unpushed_commits: usize,
+        changed_files: usize,
+    }
+    #[derive(Deserialize)]
+    #[serde(rename_all = "camelCase")]
     struct Checkout {
         path: String,
         outcome: String,
+        #[serde(default)]
+        handoff_restored: Option<HandoffRestoredSummary>,
+        #[serde(default)]
+        handoff_restore_error: Option<String>,
     }
     let checkout: Checkout = request_local_daemon_request_json_with_rediscovery(
         &url,
@@ -428,6 +442,26 @@ async fn cmd_repo_checkout(repository: &str) -> error::Result<()> {
         other => other,
     })?;
     eprintln!("{} {repository} ({})", "✓".green().bold(), checkout.outcome);
+    if let Some(restored) = checkout.handoff_restored {
+        let short_sha: String = restored.head_commit.chars().take(10).collect();
+        let ref_label = restored
+            .branch
+            .as_deref()
+            .map(|branch| format!("branch {branch} @ {short_sha}"))
+            .unwrap_or_else(|| format!("detached @ {short_sha}"));
+        eprintln!(
+            "{} restored P2P handoff state ({ref_label}, {} unpushed commit(s), {} changed file(s), uncommitted={})",
+            "✓".green().bold(),
+            restored.unpushed_commits,
+            restored.changed_files,
+            restored.dirty_restored
+        );
+    } else if let Some(error) = checkout.handoff_restore_error {
+        eprintln!(
+            "{} could not auto-restore P2P handoff state ({error}); inspect $XMATRIX_HANDOFF_SESSION_DIR",
+            "⚠".yellow().bold()
+        );
+    }
     println!("{}", checkout.path);
     Ok(())
 }

@@ -285,7 +285,8 @@ export function createProductAgentInterventionAuthorityPort(input: {
       const result = await awaitDaemonStopResult(target, controlId, timeoutMs, true);
       if (!result) return { stopped: false };
       return { stopped: true, ...(record(result.handoffExport) ? { handoffExport: record(result.handoffExport)! } : {}),
-        ...(record(result.handoffContext) ? { handoffContext: record(result.handoffContext)! } : {}) };
+        ...(record(result.handoffContext) ? { handoffContext: record(result.handoffContext)! } : {}),
+        ...(record(result.handoffPackage) ? { handoffPackage: record(result.handoffPackage)! } : {}) };
     },
 
     async stopResting(channelId, target) {
