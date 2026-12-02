@@ -926,3 +926,102 @@ test("single-turn completed channel stays expanded, and earlier folded turns str
   expect(alignment).not.toBeNull();
   expect(Math.abs(alignment!.toggleLeft - alignment!.proseLeft)).toBeLessThanOrEqual(8);
 });
+
+test("PR fact block renders structured pending review items underneath and settles them in place on live update", async ({ page }) => {
+  const prBlockId = "app:github:pr:lambdalabshq/xmatrix#2500:channel-general";
+  const initialFact = {
+    repository: "LambdaLabsHQ/xmatrix",
+    number: 2500,
+    url: "https://github.com/LambdaLabsHQ/xmatrix/pull/2500",
+    event: "status",
+    state: "ci_passed",
+    title: "feat(github): reviews as pending items",
+    reviewState: "changes_requested",
+    latestCi: { sha: "abc1234", state: "passed" },
+    pendingReviews: [
+      {
+        id: "review:alice",
+        kind: "changes_requested",
+        actor: "alice",
+        summary: "请补全 dismissed 收口逻辑",
+        url: "https://github.com/LambdaLabsHQ/xmatrix/pull/2500#pullrequestreview-101",
+        reviewId: 101,
+      },
+      {
+        id: "thread:PRRT_1",
+        kind: "review_comment",
+        actor: "bob",
+        summary: "处理空数组边界",
+        path: "packages/hub/src/github-fact-block-state.ts",
+        line: 142,
+        url: "https://github.com/LambdaLabsHQ/xmatrix/pull/2500#discussion_r202",
+        reviewId: 102,
+        commentId: 202,
+        threadId: "PRRT_1",
+      },
+    ],
+  };
+
+  await installWorkspaceStubs(page, {
+    spaces: [E2E_SPACE],
+    channels: [{ ...E2E_CHANNEL, messageCount: 1, lastMessageSequence: 1, readSequence: 1, updatedAt: at(10) }],
+  });
+  await fixtureJson(page, "pr-pending-reviews-history", "**/api/xmatrix/channels/channel-general/history**", {
+    messages: [
+      {
+        messageId: prBlockId,
+        channelId: "channel-general",
+        sequence: 1,
+        from: githubApp,
+        body: "[LambdaLabsHQ/xmatrix#2500](https://github.com/LambdaLabsHQ/xmatrix/pull/2500) feat(github): reviews as pending items · CI 通过 · 待修改 (2 项待定)\nCI (abc1234): 通过",
+        sentAt: at(10),
+        metadata: { xmatrixGitHubPullRequest: initialFact },
+      },
+    ],
+    hasMore: false,
+  });
+  const humanSocket = await routeHumanSocket(page, () => {});
+  await page.goto("/app/personal-sspaceperso/channels/general-cchannelgen", { waitUntil: "domcontentloaded" });
+
+  const prEntry = page.locator('[data-pull-request="#2500"]');
+  await expect(prEntry).toBeVisible();
+  await expect(prEntry).toHaveAttribute("data-pr-review-state", "changes_requested");
+  await expect(prEntry).toHaveAttribute("data-pr-unfinished", "true");
+  await expect(prEntry.getByTestId("pr-pending-review-badge")).toHaveText("待修改 · 2 项待定");
+  await expect(prEntry.getByTestId("pr-pending-reviews")).toBeVisible();
+  await expect(prEntry.getByTestId("pr-pending-review-item")).toHaveCount(2);
+  await expect(prEntry.getByTestId("pr-pending-reviews")).toContainText("alice");
+  await expect(prEntry.getByTestId("pr-pending-reviews")).toContainText("请补全 dismissed 收口逻辑");
+  await expect(prEntry.getByTestId("pr-pending-reviews")).toContainText("github-fact-block-state.ts:142");
+  await expect(
+    prEntry.locator('[data-testid="pr-pending-reviews"] code[title="packages/hub/src/github-fact-block-state.ts:142"]'),
+  ).toHaveCount(1);
+
+  // Live in-place update once reviews are resolved and approved: pending list disappears cleanly.
+  const settledFact = {
+    ...initialFact,
+    reviewState: "approved",
+    pendingReviews: undefined,
+    resolvedReviewCount: 2,
+  };
+  humanSocket.send({
+    type: "channel_message_updated",
+    channelId: "channel-general",
+    message: {
+      messageId: prBlockId,
+      channelId: "channel-general",
+      sequence: 1,
+      entityVersion: 2,
+      from: githubApp,
+      body: "[LambdaLabsHQ/xmatrix#2500](https://github.com/LambdaLabsHQ/xmatrix/pull/2500) feat(github): reviews as pending items · CI 通过 · 已批准\nCI (abc1234): 通过",
+      sentAt: at(10),
+      editedAt: at(12),
+      metadata: { xmatrixGitHubPullRequest: settledFact },
+    },
+  });
+
+  await expect(prEntry.getByTestId("pr-pending-reviews")).toHaveCount(0);
+  await expect(prEntry.getByTestId("pr-pending-review-badge")).toHaveText("已批准");
+  await expect(prEntry.getByTestId("pr-resolved-reviews-note")).toContainText("已解决 2 条审查");
+  await expect(prEntry).not.toHaveAttribute("data-pr-unfinished", "true");
+});

@@ -1,7 +1,7 @@
 import { appCommand, findAppConnection } from "./apps";
 import {
   CHANNEL_ACTIVITY_PROVENANCE, ChannelActivityInvalid, GITHUB_PULL_REQUEST_FACT_METADATA_KEY, isDiagnosticId,
-  normalizeChannelActivity, type GitHubPullRequestFact, type GitHubPullRequestReviewState,
+  normalizeChannelActivity, type GitHubPullRequestFact,
 } from "@xmatrix/protocol";
 import { reportError } from "@xmatrix/protocol/error-reporting";
 import { upsertChannelGitHubFact } from "./channel-messages";
@@ -13,6 +13,7 @@ import {
   mergeGitHubPullRequestStatusFact,
   pullRequestStatusBlockKey,
   pullRequestStatusBlockMetadata,
+  type PullRequestPendingReviewEvent,
 } from "./github-fact-block-state";
 import {
   record, text, withGitHubSubscriptionSubscribers, type GitHubRepositoryFeature,
@@ -90,13 +91,138 @@ export function githubPullRequestRunningCiSha(event: string, payload: Record<str
   return undefined;
 }
 
-/** Structured review state when a submitted pull request review changes approval state. */
-export function githubPullRequestReviewStateUpdate(event: string, payload: Record<string, unknown>):
-  GitHubPullRequestReviewState | undefined {
-  if (event !== "pull_request_review" || payload.action !== "submitted") return undefined;
-  const state = text(record(payload.review).state).toLowerCase();
-  if (state === "approved") return "approved";
-  if (state === "changes_requested") return "changes_requested";
+function positiveSafeInt(value: unknown): number | undefined {
+  const num = typeof value === "number" ? value : typeof value === "string" && /^\d+$/u.test(value.trim()) ? Number(value.trim()) : NaN;
+  return Number.isSafeInteger(num) && num > 0 ? num : undefined;
+}
+
+function summarizeReviewText(raw: string, fallback: string): string {
+  const firstLine = raw
+    .split(/\r?\n/u)
+    .map((line) => line.replace(/^(?:#{1,6}\s+|>\s*|[-*+]\s+)/u, "").replace(/[`*_~]+/gu, "").trim())
+    .find((line) => line.length > 0);
+  if (!firstLine) return fallback;
+  const chars = [...firstLine];
+  if (chars.length <= 120) return firstLine;
+  return `${chars.slice(0, 119).join("").trimEnd()}…`;
+}
+
+function commentLineNumber(comment: Record<string, unknown>): number | undefined {
+  return positiveSafeInt(comment.line) ?? positiveSafeInt(comment.original_line) ?? positiveSafeInt(comment.position);
+}
+
+function inlineCommentMetadata(comment: Record<string, unknown>, threadId?: string) {
+  const reviewId = positiveSafeInt(comment.pull_request_review_id);
+  const path = text(comment.path) || undefined;
+  const line = commentLineNumber(comment);
+  const commentUrl = text(comment.html_url) || undefined;
+  const createdAt = text(comment.created_at) || undefined;
+  return {
+    summary: summarizeReviewText(text(comment.body), "行内审查意见"),
+    ...(reviewId !== undefined ? { reviewId } : {}),
+    ...(threadId ? { threadId } : {}),
+    ...(path ? { path } : {}),
+    ...(line !== undefined ? { line } : {}),
+    ...(commentUrl ? { commentUrl } : {}),
+    ...(createdAt ? { createdAt } : {}),
+  };
+}
+
+/**
+ * Extracts structured review / inline-thread lifecycle updates for a PR fact block:
+ * - `pull_request_review` (`submitted`: `changes_requested` / `approved`, and `dismissed`)
+ * - `pull_request_review_comment` (`created` root inline comment by non-author, `edited`, `deleted`)
+ * - `pull_request_review_thread` (`resolved` / `unresolved`)
+ */
+export function githubPullRequestPendingReviewUpdate(
+  event: string,
+  payload: Record<string, unknown>,
+): PullRequestPendingReviewEvent | undefined {
+  const subject = record(payload.pull_request);
+  const author = login(subject.user);
+  if (event === "pull_request_review") {
+    const review = record(payload.review);
+    const actor = text(record(review.user).login) || text(record(payload.sender).login);
+    if (!actor) return undefined;
+    const reviewId = positiveSafeInt(review.id);
+    if (payload.action === "submitted") {
+      const state = text(review.state).toLowerCase();
+      if (state === "changes_requested") {
+        const reviewUrl = text(review.html_url) || undefined;
+        const createdAt = text(review.submitted_at) || undefined;
+        return {
+          kind: "review_changes_requested",
+          actor,
+          summary: summarizeReviewText(text(review.body), "请求修改"),
+          ...(reviewId !== undefined ? { reviewId } : {}),
+          ...(reviewUrl ? { reviewUrl } : {}),
+          ...(createdAt ? { createdAt } : {}),
+        };
+      }
+      if (state === "approved") {
+        return { kind: "review_approved", actor, ...(reviewId !== undefined ? { reviewId } : {}) };
+      }
+      return undefined;
+    }
+    if (payload.action === "dismissed") {
+      return { kind: "review_dismissed", actor, ...(reviewId !== undefined ? { reviewId } : {}) };
+    }
+    return undefined;
+  }
+
+  if (event === "pull_request_review_comment") {
+    const comment = record(payload.comment);
+    const commentId = positiveSafeInt(comment.id);
+    if (commentId === undefined) return undefined;
+    const isReply = positiveSafeInt(comment.in_reply_to_id) !== undefined;
+    if (payload.action === "deleted") {
+      return isReply ? undefined : { kind: "review_comment_deleted", commentId };
+    }
+    const actor = text(record(comment.user).login) || text(record(payload.sender).login);
+    if (!actor || isReply || (author !== "" && actor.toLowerCase() === author)) return undefined;
+    if (payload.action === "created") {
+      const threadId = text(record(payload.thread).node_id) || undefined;
+      return {
+        kind: "review_comment_opened",
+        actor,
+        commentId,
+        ...inlineCommentMetadata(comment, threadId),
+      };
+    }
+    if (payload.action === "edited") {
+      return {
+        kind: "review_comment_edited",
+        commentId,
+        summary: summarizeReviewText(text(comment.body), "行内审查意见"),
+      };
+    }
+    return undefined;
+  }
+
+  if (event === "pull_request_review_thread") {
+    const thread = record(payload.thread);
+    const threadId = text(thread.node_id) || undefined;
+    const comments = Array.isArray(thread.comments) ? thread.comments : [];
+    const rootComment = record(comments[0]);
+    const rootCommentId = positiveSafeInt(rootComment.id);
+    if (!threadId && rootCommentId === undefined) return undefined;
+    if (payload.action === "resolved") {
+      return {
+        kind: "review_thread_resolved",
+        ...(threadId ? { threadId } : {}),
+        ...(rootCommentId !== undefined ? { rootCommentId } : {}),
+      };
+    }
+    if (payload.action === "unresolved") {
+      const actor = text(record(rootComment.user).login) || text(record(payload.sender).login) || "GitHub";
+      return {
+        kind: "review_thread_unresolved",
+        actor,
+        ...(rootCommentId !== undefined ? { rootCommentId } : {}),
+        ...inlineCommentMetadata(rootComment, threadId),
+      };
+    }
+  }
   return undefined;
 }
 
