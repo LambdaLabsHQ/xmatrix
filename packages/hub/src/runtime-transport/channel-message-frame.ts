@@ -192,6 +192,8 @@ export type ChannelMessageFrameInput = {
   thread?: unknown;
   editedAt?: unknown;
   editedBy?: unknown;
+  movedAt?: unknown;
+  movedBy?: unknown;
   recalledAt?: unknown;
   deletedAt?: unknown;
   recalledBy?: unknown;
@@ -259,6 +261,7 @@ export function channelMessage(
   const afterMessageId = boundedId(input.afterMessageId);
   const replyToMessageId = boundedId(input.replyToMessageId);
   const editedAt = boundedId(input.editedAt);
+  const movedAt = boundedId(input.movedAt);
   const recalledAt = boundedId(input.recalledAt);
   const deletedAt = boundedId(input.deletedAt);
   const thread = normalizedThreadSummary(input.thread);
@@ -273,7 +276,7 @@ export function channelMessage(
     ...(parentMessageId ? { parentMessageId } : {}),
     ...(afterMessageId ? { afterMessageId } : {}),
     ...messagePublicationEvidence(input),
-    ...((recalledAt || deletedAt || editedAt) && Number.isSafeInteger(input.entityVersion) && Number(input.entityVersion) > 0
+    ...((recalledAt || deletedAt || editedAt || movedAt) && Number.isSafeInteger(input.entityVersion) && Number(input.entityVersion) > 0
       ? { entityVersion: Number(input.entityVersion) } : {}),
     from: input.from as ChannelMessage["from"],
     body,
@@ -306,6 +309,10 @@ export function channelMessage(
     ...(editedAt ? { editedAt } : {}),
     ...(editedAt && plainRecord(input.editedBy)
       ? { editedBy: input.editedBy as ChannelMessage["editedBy"] }
+      : {}),
+    ...(movedAt ? { movedAt } : {}),
+    ...(movedAt && plainRecord(input.movedBy)
+      ? { movedBy: input.movedBy as ChannelMessage["movedBy"] }
       : {}),
     ...(recalledAt ? { recalledAt } : {}),
     ...(deletedAt ? { deletedAt } : {}),

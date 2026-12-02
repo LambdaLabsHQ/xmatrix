@@ -112,6 +112,8 @@ test("the hub frame builder ships exactly the shared message fields", () => {
     },
     editedAt: "2026-08-04T12:05:00.000Z",
     editedBy: { kind: "user", label: "Yiming", userId: "user-1", email: "yiming@example.com" },
+    movedAt: "2026-08-04T12:05:30.000Z",
+    movedBy: { kind: "user", label: "Yiming", userId: "user-1", email: "yiming@example.com" },
     recalledAt: "2026-08-04T12:06:00.000Z",
     recalledBy: { kind: "user", label: "Yiming", userId: "user-1", email: "yiming@example.com" },
   });

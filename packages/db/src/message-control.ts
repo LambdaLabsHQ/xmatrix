@@ -12,7 +12,7 @@ import { registrationResourcesWithinOwnerScope } from "./registration-repository
 import { authorizeMessageInvocationSelections, bodyWithoutInvocationSelections, messageSummons } from "./message-invocation-selections.js";
 import { ONBOARDING_MESSAGE_KIND, parseRegistrationResourceLimits, validateRegistrationAdmission, type AgentRegistrationKey, type ChannelMemberPresence, type MessageCommitReceipt } from "@xmatrix/protocol";
 import { readChannelInstances, type AgentInstanceRecord } from "./channel-agent-presence.js";
-import { ACTIVE_RUN_STATUS_SQL, defaultMessagePosition, isValidMessagePosition, messagePositionBetween, parseAgentRegistrationKey, repoSummonReference, channelVisibilityScope, isReservedAnnotationNamespace, QUESTIONNAIRE_STATE_ANNOTATION_NAMESPACE, questionnaireStateOf,
+import { ACTIVE_RUN_STATUS_SQL, defaultMessagePosition, isValidMessagePosition, parseAgentRegistrationKey, repoSummonReference, channelVisibilityScope, isReservedAnnotationNamespace, QUESTIONNAIRE_STATE_ANNOTATION_NAMESPACE, questionnaireStateOf,
   SYSTEM_ANNOTATION_AUTHOR, type QuestionnaireState } from "@xmatrix/protocol";
 import { atomicAttentionTargets, MAX_ATTENTION_TARGETS } from "./message-attention-targets.js";
 
@@ -35,6 +35,17 @@ import { PostgresSpacePlacementDirectory, type SpacePlacement } from "./placemen
 import { hydrateHistoryAttachmentVersions } from "./message-history-attachments.js";
 import { hydrateTombstoneSenders } from "./message-history-tombstone-senders.js";
 import { serializeMessageRow, type MessageRow as StoredMessageRow } from "./message-row.js";
+import {
+  allocateBlockPosition,
+  effectiveMessagePosition,
+  finalizeMoveCommit,
+  lockChannelMoves,
+  resolveBlockPlacement,
+  serializeMoveProvenance,
+  type MessageMoveProvenanceRow,
+  type MessageMoveRecord,
+  type MovedChildTransition,
+} from "./message-move.js";
 
 const messageCapabilityError = (failure: {
   code: "channel_not_found"; status: 404; message: string;
@@ -355,6 +366,37 @@ function channelRequest(input: {
     spaceId: bounded(input.spaceId, "spaceId"),
     channelId: bounded(input.channelId, "channelId"),
   };
+}
+
+interface MessageMoveCommandBase {
+  requestId: string;
+  commandId: string;
+  requestDigest: string;
+  spaceId: string;
+  channelId: string;
+  messageId: string;
+  principal: MessagePrincipal;
+  actorSnapshot?: Record<string, unknown>;
+  movedAt?: string;
+}
+
+function parsePlacementTargetIds(
+  input: { afterMessageId?: string; underMessageId?: string },
+  requireOne: boolean,
+): { afterMessageId?: string; underMessageId?: string } {
+  const afterMessageId = input.afterMessageId === undefined
+    ? undefined : bounded(input.afterMessageId, "afterMessageId");
+  const underMessageId = input.underMessageId === undefined
+    ? undefined : bounded(input.underMessageId, "underMessageId");
+  if (afterMessageId !== undefined && underMessageId !== undefined) {
+    throw new MessageAuthorityError("invalid_command", 400, "afterMessageId and underMessageId cannot both be set");
+  }
+  if (requireOne && afterMessageId === undefined && underMessageId === undefined) {
+    throw new MessageAuthorityError(
+      "invalid_command", 400, "Exactly one of afterMessageId or underMessageId is required",
+    );
+  }
+  return { afterMessageId, underMessageId };
 }
 
 function messageScope(input: {
@@ -1568,13 +1610,7 @@ export class PostgresMessageRepository {
     if (initialTargets.size > MAX_ATTENTION_TARGETS) {
       throw new MessageAuthorityError("attention_target_limit_exceeded", 400, "Attention targets exceed 1000");
     }
-    const afterMessageId = input.afterMessageId === undefined
-      ? undefined : bounded(input.afterMessageId, "afterMessageId");
-    const underMessageId = input.underMessageId === undefined
-      ? undefined : bounded(input.underMessageId, "underMessageId");
-    if (afterMessageId !== undefined && underMessageId !== undefined) {
-      throw new MessageAuthorityError("invalid_command", 400, "afterMessageId and underMessageId cannot both be set");
-    }
+    const { afterMessageId, underMessageId } = parsePlacementTargetIds(input, false);
     const placement = await this.placement(
       requestId, "message.append", spaceId, input.placement,
     );
@@ -1988,75 +2024,16 @@ export class PostgresMessageRepository {
       if (afterMessageId !== undefined || underMessageId !== undefined) {
         const mode = underMessageId !== undefined ? "under" : "after";
         const targetId = (underMessageId ?? afterMessageId)!;
-        const anchor = (await transaction.query<QueryResultRow & {
-          target_message_id: string;
-          resolved_parent_id: string | null;
-          lo: string;
-          hi: string | null;
-        }>({
-          name: "message_append_position_anchor_v1",
-          text: `WITH target AS (
-              SELECT message_id, parent_message_id,
-                COALESCE(position, lpad(timeline_sequence::text, 19, '0')) COLLATE "C" AS eff_pos
-              FROM data.messages
-              WHERE space_id = $1 AND channel_id = $2 AND message_id = $3
-              LIMIT 1
-            ), subtree_parent AS (
-              SELECT CASE
-                WHEN $4::text = 'under' THEN COALESCE(target.parent_message_id, target.message_id)
-                WHEN target.parent_message_id IS NULL THEN target.message_id
-                ELSE NULL
-              END AS parent_id
-              FROM target
-            ), last_child AS (
-              SELECT COALESCE(m.position, lpad(m.timeline_sequence::text, 19, '0')) COLLATE "C" AS eff_pos
-              FROM data.messages m
-              JOIN subtree_parent sp ON sp.parent_id IS NOT NULL AND m.parent_message_id = sp.parent_id
-              WHERE m.space_id = $1 AND m.channel_id = $2 AND m.deleted_at IS NULL
-              ORDER BY (COALESCE(m.position, lpad(m.timeline_sequence::text, 19, '0')) COLLATE "C") DESC,
-                       (m.message_id COLLATE "C") DESC
-              LIMIT 1
-            ), anchor AS (
-              SELECT target.message_id AS target_message_id,
-                CASE
-                  WHEN $4::text = 'under' THEN COALESCE(target.parent_message_id, target.message_id)
-                  ELSE target.parent_message_id
-                END AS resolved_parent_id,
-                CASE
-                  WHEN (SELECT eff_pos FROM last_child) IS NOT NULL
-                    AND (SELECT eff_pos FROM last_child) > target.eff_pos
-                    THEN (SELECT eff_pos FROM last_child)
-                  ELSE target.eff_pos
-                END COLLATE "C" AS lo
-              FROM target
-            )
-            SELECT anchor.target_message_id,
-              anchor.resolved_parent_id,
-              anchor.lo,
-              (SELECT COALESCE(next_m.position, lpad(next_m.timeline_sequence::text, 19, '0')) COLLATE "C"
-               FROM data.messages next_m
-               WHERE next_m.space_id = $1 AND next_m.channel_id = $2 AND next_m.deleted_at IS NULL
-                 AND (COALESCE(next_m.position, lpad(next_m.timeline_sequence::text, 19, '0')) COLLATE "C") > anchor.lo
-               ORDER BY (COALESCE(next_m.position, lpad(next_m.timeline_sequence::text, 19, '0')) COLLATE "C") ASC,
-                        (next_m.message_id COLLATE "C") ASC
-               LIMIT 1) AS hi
-            FROM anchor`,
-          values: [spaceId, channelId, targetId, mode], maxRows: 1,
-        }))[0];
-        if (!anchor) {
-          throw new MessageAuthorityError("invalid_position_target", 400, "Position target is unavailable");
-        }
-        storedParentMessageId = anchor.resolved_parent_id;
+        const anchor = await resolveBlockPlacement(transaction, {
+          spaceId, channelId, mode, targetId,
+        });
+        storedParentMessageId = anchor.resolvedParentId;
         // Leave `position` NULL when inserting at the channel tail so COALESCE(position, lpad(seq, 19, '0'))
         // remains the single canonical representation for tail-appended blocks.
         if (anchor.hi !== null) {
-          const computed = messagePositionBetween(anchor.lo, anchor.hi);
-          if (computed.saturated) {
-            console.warn("Message position key saturated at max length; sharing anchor position", {
-              spaceId, channelId, messageId, targetId, mode, positionLength: computed.position.length,
-            });
-          }
-          storedPosition = computed.position;
+          storedPosition = allocateBlockPosition(anchor.lo, anchor.hi, {
+            spaceId, channelId, messageId, targetId, mode,
+          });
         }
       }
       // timeline_sequence is scoped to one Channel, while search_rank_sequence is
@@ -2559,6 +2536,285 @@ export class PostgresMessageRepository {
         entityVersion, mutationKind: "edit", mutation: { recordDigest }, principal, result, now,
       });
       return result;
+    });
+  }
+
+  private async runChannelMoveCommand(
+    input: MessageMoveCommandBase,
+    operation: "message.move" | "message.move-revert",
+    commandKind: "message-move" | "message-move-revert",
+    work: (ctx: {
+      transaction: DatabaseTransaction;
+      candidate: MutableMessageRow;
+      spaceId: string;
+      channelId: string;
+      messageId: string;
+      commandId: string;
+      requestDigest: string;
+      principal: MessagePrincipal;
+      now: string;
+    }) => Promise<Record<string, unknown>>,
+  ): Promise<Record<string, unknown>> {
+    const { requestId, spaceId, channelId, principal } = messageScope(input);
+    const commandId = bounded(input.commandId, "commandId");
+    const requestDigest = digest(input.requestDigest, "requestDigest");
+    const messageId = bounded(input.messageId, "messageId");
+    const now = input.movedAt === undefined ? new Date().toISOString() : timestamp(input.movedAt, "movedAt");
+    return this.inSpace(requestId, operation, spaceId, async (transaction) => {
+      await lockChannelMoves(transaction, spaceId, channelId);
+      const replay = await mutationReplay(transaction, {
+        spaceId, commandId, commandKind, requestDigest,
+      });
+      if (replay) return replay;
+      const candidate = await mutableMessage(
+        transaction, { spaceId, channelId, messageId, principal }, true, "participant",
+      );
+      if (candidate.recalled_at !== null) {
+        throw new MessageAuthorityError("message_not_movable", 409, "Recalled message cannot be moved");
+      }
+      return work({
+        transaction, candidate, spaceId, channelId, messageId, commandId, requestDigest, principal, now,
+      });
+    });
+  }
+
+  async moveMessage(input: MessageMoveCommandBase & {
+    afterMessageId?: string;
+    underMessageId?: string;
+  }): Promise<Record<string, unknown>> {
+    const { afterMessageId, underMessageId } = parsePlacementTargetIds(input, true);
+    const mode: "after" | "under" = underMessageId !== undefined ? "under" : "after";
+    const targetId = (underMessageId ?? afterMessageId)!;
+    if (targetId === bounded(input.messageId, "messageId")) {
+      throw new MessageAuthorityError(
+        "invalid_position_target", 400, "Cannot move a block relative to itself",
+      );
+    }
+    return this.runChannelMoveCommand(input, "message.move", "message-move", async (ctx) => {
+      const { transaction, candidate, spaceId, channelId, messageId, commandId, requestDigest, principal, now } = ctx;
+      const children = await transaction.query<StoredMessageRow>({
+        name: "message_move_children_lock_v1",
+        text: `SELECT * FROM data.messages
+          WHERE space_id = $1 AND channel_id = $2 AND parent_message_id = $3 AND deleted_at IS NULL
+          ORDER BY (COALESCE(position, lpad(timeline_sequence::text, 19, '0')) COLLATE "C") ASC,
+                   (message_id COLLATE "C") ASC
+          FOR UPDATE`,
+        values: [spaceId, channelId, messageId],
+        maxRows: 10_000,
+      });
+      if (children.some((child) => child.message_id === targetId)) {
+        throw new MessageAuthorityError(
+          "invalid_position_target", 400, "Cannot move a block relative to one of its own child blocks",
+        );
+      }
+      if (mode === "under" && children.length > 0) {
+        throw new MessageAuthorityError(
+          "cannot_nest_parent_block", 400,
+          "Cannot move a block that has child blocks under another block (nesting is capped at one level); move it with after:<targetId> instead",
+        );
+      }
+      const placement = await resolveBlockPlacement(transaction, {
+        spaceId, channelId, mode, targetId,
+        excludeMessageIds: [messageId, ...children.map((child) => child.message_id)],
+        allowDeletedTarget: false,
+      });
+      if (children.length > 0 && placement.resolvedParentId !== null) {
+        throw new MessageAuthorityError(
+          "cannot_nest_parent_block", 400,
+          "Cannot move a block that has child blocks inside another block's children (nesting is capped at one level); move it with after:<topLevelBlockId> instead",
+        );
+      }
+      // Preserve eff_pos < defaultMessagePosition(max_seq + 1) when moving to the tail so
+      // future tail appends with position = NULL always sort strictly after moved blocks.
+      const upperBound = placement.hi ?? defaultMessagePosition(BigInt(Math.max(1, placement.maxSequence)) + 1n);
+      const newPosition = allocateBlockPosition(placement.lo, upperBound, {
+        spaceId, channelId, messageId, targetId, mode,
+      });
+      const updatedRow = (await transaction.query<StoredMessageRow>({
+        name: "message_move_update_v1",
+        text: `UPDATE data.messages
+          SET position = $4, parent_message_id = $5, moved_at = $6, updated_at = $6,
+              entity_version = entity_version + 1, invocation_input_version = entity_version + 1
+          WHERE space_id = $1 AND channel_id = $2 AND message_id = $3
+          RETURNING *`,
+        values: [spaceId, channelId, messageId, newPosition, placement.resolvedParentId, now],
+        maxRows: 1,
+      }))[0]!;
+      let cursorLo = newPosition;
+      const updatedChildRows: StoredMessageRow[] = [];
+      const movedChildren: MovedChildTransition[] = [];
+      for (const child of children) {
+        const nextChildPos = allocateBlockPosition(cursorLo, upperBound, {
+          spaceId, channelId, messageId: child.message_id, parentMessageId: messageId, targetId, mode,
+        });
+        const updatedChild = (await transaction.query<StoredMessageRow>({
+          name: "message_move_child_update_v1",
+          text: `UPDATE data.messages
+            SET position = $4, moved_at = $5, updated_at = $5,
+                entity_version = entity_version + 1, invocation_input_version = entity_version + 1
+            WHERE space_id = $1 AND channel_id = $2 AND message_id = $3
+            RETURNING *`,
+          values: [spaceId, channelId, child.message_id, nextChildPos, now],
+          maxRows: 1,
+        }))[0]!;
+        updatedChildRows.push(updatedChild);
+        movedChildren.push({
+          messageId: child.message_id,
+          fromPosition: child.position ?? null,
+          toPosition: nextChildPos,
+          entityVersion: Number(updatedChild.entity_version),
+        });
+        cursorLo = nextChildPos;
+      }
+      return finalizeMoveCommit(transaction, {
+        spaceId, channelId, messageId, commandId, commandKind: "message-move", requestDigest,
+        principal, actorSnapshot: input.actorSnapshot,
+        fromPosition: candidate.position ?? null,
+        fromParentMessageId: candidate.parent_message_id ?? null,
+        toPosition: newPosition,
+        toParentMessageId: placement.resolvedParentId,
+        targetKind: mode, targetMessageId: targetId, revertedMoveId: null,
+        updatedRow, updatedChildRows, movedChildren,
+        afterMessageId: mode === "after" ? targetId : undefined,
+        now, iso,
+        normalizeCreate: (id) => normalizeMessageCreateEvent(transaction, { spaceId, channelId, messageId: id }),
+      });
+    });
+  }
+
+  async revertMessageMove(input: MessageMoveCommandBase): Promise<Record<string, unknown>> {
+    return this.runChannelMoveCommand(input, "message.move-revert", "message-move-revert", async (ctx) => {
+      const { transaction, candidate, spaceId, channelId, messageId, commandId, requestDigest, principal, now } = ctx;
+      const latest = (await transaction.query<MessageMoveProvenanceRow>({
+        name: "message_move_latest_v1",
+        text: `SELECT * FROM data.message_moves
+          WHERE space_id = $1 AND channel_id = $2 AND message_id = $3
+          ORDER BY entity_version DESC, moved_at DESC
+          LIMIT 1`,
+        values: [spaceId, channelId, messageId],
+        maxRows: 1,
+      }))[0];
+      if (!latest) {
+        throw new MessageAuthorityError("move_not_found", 404, "Message has no move history to revert");
+      }
+      if (latest.target_kind === "revert") {
+        throw new MessageAuthorityError("move_already_reverted", 409, "Latest move was already reverted");
+      }
+      let restoredParentId: string | null = latest.from_parent_message_id;
+      if (restoredParentId !== null) {
+        const parentExists = await transaction.query({
+          name: "message_move_revert_parent_check_v1",
+          text: `SELECT 1 FROM data.messages
+            WHERE space_id = $1 AND channel_id = $2 AND message_id = $3 AND deleted_at IS NULL LIMIT 1`,
+          values: [spaceId, channelId, restoredParentId],
+          maxRows: 1,
+        });
+        if (!parentExists[0]) restoredParentId = null;
+      }
+      const updatedRow = (await transaction.query<StoredMessageRow>({
+        name: "message_move_revert_update_v1",
+        text: `UPDATE data.messages
+          SET position = $4, parent_message_id = $5, moved_at = $6, updated_at = $6,
+              entity_version = entity_version + 1, invocation_input_version = entity_version + 1
+          WHERE space_id = $1 AND channel_id = $2 AND message_id = $3
+          RETURNING *`,
+        values: [spaceId, channelId, messageId, latest.from_position, restoredParentId, now],
+        maxRows: 1,
+      }))[0]!;
+      const updatedChildRows: StoredMessageRow[] = [];
+      const revertedChildren: MovedChildTransition[] = [];
+      const recordedChildren = Array.isArray(latest.moved_children_json) ? latest.moved_children_json : [];
+      for (const childEntry of recordedChildren) {
+        if (!childEntry || typeof childEntry.messageId !== "string") continue;
+        const currentChild = (await transaction.query<StoredMessageRow>({
+          name: "message_move_revert_child_lock_v1",
+          text: `SELECT * FROM data.messages
+            WHERE space_id = $1 AND channel_id = $2 AND message_id = $3
+              AND parent_message_id = $4 AND deleted_at IS NULL
+            LIMIT 1 FOR UPDATE`,
+          values: [spaceId, channelId, childEntry.messageId, messageId],
+          maxRows: 1,
+        }))[0];
+        if (!currentChild) continue;
+        const restoredChild = (await transaction.query<StoredMessageRow>({
+          name: "message_move_revert_child_update_v1",
+          text: `UPDATE data.messages
+            SET position = $4, moved_at = $5, updated_at = $5,
+                entity_version = entity_version + 1, invocation_input_version = entity_version + 1
+            WHERE space_id = $1 AND channel_id = $2 AND message_id = $3
+            RETURNING *`,
+          values: [spaceId, channelId, childEntry.messageId, childEntry.fromPosition ?? null, now],
+          maxRows: 1,
+        }))[0]!;
+        updatedChildRows.push(restoredChild);
+        revertedChildren.push({
+          messageId: childEntry.messageId,
+          fromPosition: currentChild.position ?? null,
+          toPosition: childEntry.fromPosition ?? null,
+          entityVersion: Number(restoredChild.entity_version),
+        });
+      }
+      let afterMessageId: string | undefined;
+      if (restoredParentId === null) {
+        const restoredEffPos = effectiveMessagePosition(updatedRow);
+        const predecessor = (await transaction.query<QueryResultRow & { message_id: string }>({
+          name: "message_move_revert_predecessor_v1",
+          text: `SELECT message_id FROM data.messages
+            WHERE space_id = $1 AND channel_id = $2 AND deleted_at IS NULL AND message_id <> $3
+              AND (
+                (COALESCE(position, lpad(timeline_sequence::text, 19, '0')) COLLATE "C") < ($4::text COLLATE "C")
+                OR (
+                  (COALESCE(position, lpad(timeline_sequence::text, 19, '0')) COLLATE "C") = ($4::text COLLATE "C")
+                  AND (message_id COLLATE "C") < ($3::text COLLATE "C")
+                )
+              )
+            ORDER BY (COALESCE(position, lpad(timeline_sequence::text, 19, '0')) COLLATE "C") DESC,
+                     (message_id COLLATE "C") DESC
+            LIMIT 1`,
+          values: [spaceId, channelId, messageId, restoredEffPos],
+          maxRows: 1,
+        }))[0];
+        if (predecessor) afterMessageId = predecessor.message_id;
+      }
+      return finalizeMoveCommit(transaction, {
+        spaceId, channelId, messageId, commandId, commandKind: "message-move-revert", requestDigest,
+        principal, actorSnapshot: input.actorSnapshot,
+        fromPosition: candidate.position ?? null,
+        fromParentMessageId: candidate.parent_message_id ?? null,
+        toPosition: latest.from_position,
+        toParentMessageId: restoredParentId,
+        targetKind: "revert", targetMessageId: latest.target_message_id, revertedMoveId: latest.move_id,
+        updatedRow, updatedChildRows, movedChildren: revertedChildren,
+        afterMessageId, now, iso,
+        normalizeCreate: (id) => normalizeMessageCreateEvent(transaction, { spaceId, channelId, messageId: id }),
+      });
+    });
+  }
+
+  async listMessageMoves(input: {
+    requestId: string;
+    spaceId: string;
+    channelId: string;
+    messageId: string;
+    principal: MessagePrincipal;
+    limit?: number;
+  }): Promise<MessageMoveRecord[]> {
+    const { requestId, spaceId, channelId, principal } = messageScope(input);
+    const messageId = bounded(input.messageId, "messageId");
+    const limit = Math.min(Math.max(1, Math.trunc(input.limit ?? 50)), 200);
+    return this.inSpace(requestId, "message.move-list", spaceId, async (transaction) => {
+      await messageChannelCapability(transaction, { spaceId, channelId, principal }, "message_content_read");
+      const rows = await transaction.query<MessageMoveProvenanceRow>({
+        name: "message_move_list_v1",
+        text: `SELECT * FROM data.message_moves
+          WHERE space_id = $1 AND channel_id = $2 AND message_id = $3
+          ORDER BY entity_version DESC, moved_at DESC
+          LIMIT $4`,
+        values: [spaceId, channelId, messageId, limit],
+        maxRows: limit,
+      });
+      const requiredIso = (value: Date | string) => iso(value) ?? new Date(0).toISOString();
+      return rows.map((row) => serializeMoveProvenance(row, requiredIso));
     });
   }
 

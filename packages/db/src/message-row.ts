@@ -20,6 +20,7 @@ export interface MessageRow extends QueryResultRow {
   attachments_json: unknown[];
   sent_at: Date | string;
   edited_at: Date | string | null;
+  moved_at?: Date | string | null;
   recalled_at: Date | string | null;
   deleted_at: Date | string | null;
   updated_at: Date | string;
@@ -65,6 +66,7 @@ export function serializeMessageRow(row: MessageRow,
     attachments: row.attachments_json,
     sentAt: iso(row.sent_at),
     editedAt: iso(row.edited_at),
+    ...(row.moved_at ? { movedAt: iso(row.moved_at) } : {}),
     recalledAt: iso(row.recalled_at),
     deletedAt: iso(row.deleted_at),
     updatedAt: iso(row.updated_at),

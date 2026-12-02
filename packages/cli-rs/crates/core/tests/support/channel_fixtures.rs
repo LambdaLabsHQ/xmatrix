@@ -53,6 +53,8 @@ pub(crate) fn message(
         reactions: None,
         edited_at: None,
         edited_by: None,
+        moved_at: None,
+        moved_by: None,
         recalled_at: None,
         deleted_at: None,
         recalled_by: None,

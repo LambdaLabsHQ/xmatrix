@@ -18,8 +18,19 @@ pub enum RequestOutcome {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
+pub enum MoveTarget {
+    After(String),
+    Under(String),
+    Revert,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub enum MarkedControl {
     Question(MarkedQuestion),
+    MoveMessage {
+        message_id: String,
+        target: MoveTarget,
+    },
     DeleteMessage {
         message_id: String,
         channel: Option<String>,
@@ -111,6 +122,7 @@ impl MarkedControl {
     pub fn label(&self) -> &'static str {
         match self {
             Self::Question(_) => "question",
+            Self::MoveMessage { .. } => "move",
             Self::DeleteMessage { .. } => "delete",
             Self::ReactMessage { .. } => "react",
             Self::RequestAnswer { .. } => "request answer",
@@ -238,6 +250,38 @@ pub async fn execute_marked_control(
         MarkedControl::Question(question) => {
             send_marked_question(hub_url, token, question, body).await?;
             Ok(format!("question card for {}", question.who))
+        }
+        MarkedControl::MoveMessage { message_id, target } => {
+            let base = format!(
+                "/api/channels/{}/messages/{}/move",
+                enc(current_channel_id),
+                enc(message_id)
+            );
+            let (route, payload, summary) = match target {
+                MoveTarget::After(anchor) => (
+                    base,
+                    json!({ "afterMessageId": anchor }),
+                    format!("moved message {message_id} after {anchor}"),
+                ),
+                MoveTarget::Under(anchor) => (
+                    base,
+                    json!({ "underMessageId": anchor }),
+                    format!("moved message {message_id} under {anchor}"),
+                ),
+                MoveTarget::Revert => (
+                    format!("{base}/revert"),
+                    json!({}),
+                    format!("reverted move of message {message_id}"),
+                ),
+            };
+            send_hub_json(
+                reqwest::Method::POST,
+                &with_route(hub_url, &route),
+                token,
+                Some(payload),
+            )
+            .await?;
+            Ok(summary)
         }
         MarkedControl::DeleteMessage {
             message_id,
