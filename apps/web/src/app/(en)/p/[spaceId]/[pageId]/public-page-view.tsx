@@ -99,6 +99,15 @@ const PAGE_UPDATED = new Intl.DateTimeFormat("en", {
   year: "numeric", month: "short", day: "numeric", hour: "2-digit", minute: "2-digit", hour12: false, timeZone: "UTC",
 });
 
+export const PUBLIC_PAGE_SHELL_CLASS = "site-page public-page bg-[var(--app-panel-paper)]! text-foreground!";
+export const PUBLIC_PAGE_BAR_CLASS =
+  "public-page-bar sticky top-0 z-10 flex h-[52px] items-center justify-between gap-4 bg-[linear-gradient(var(--app-panel-paper)_70%,transparent)] pr-[14px] pl-4";
+export const PUBLIC_PAGE_BRAND_CLASS = "public-page-brand shrink-0 gap-[6px]";
+export const PUBLIC_PAGE_SHEET_CLASS =
+  "public-page-sheet mx-auto max-w-[calc(900px+96px)] px-12 pt-[72px] pb-[120px] max-md:px-6 max-md:pt-7 max-md:pb-20";
+export const PUBLIC_PAGE_TITLE_CLASS =
+  "public-page-title text-[40px] leading-[1.2] font-extrabold tracking-[-0.01em] text-balance max-md:text-[30px]";
+
 /**
  * A page at its reader address, as everyone who may read it sees it: drawn on the server for a public page,
  * and in the browser for a page shared with its signed-in reader. `live` keeps it current.
@@ -121,23 +130,24 @@ export function PublicPageDocument({ page, present, live, signedIn = false }: {
     .map((writer) => ({ ...writer, working: writer.activity === "editing" }));
   const names = (list: { name: string }[]) => list.map((writer) => writer.name).join(", ");
   const updated = new Date(page.updatedAt);
+  const documentClass = "page-document public-page-document pb-0! text-[16px]! whitespace-normal!";
   return (
-    <div className="site-page public-page" data-testid="public-page">
+    <div className={PUBLIC_PAGE_SHELL_CLASS} data-testid="public-page">
       {live}
-      <header className="public-page-bar">
-        <nav className="public-page-crumbs" aria-label="Breadcrumb">
-          <span className="public-page-crumb">{page.spaceName}</span>
-          <span aria-hidden className="public-page-crumb-gap">/</span>
-          <span className="public-page-crumb" aria-current="page">{page.title}</span>
+      <header className={PUBLIC_PAGE_BAR_CLASS}>
+        <nav className="public-page-crumbs flex min-w-0 items-center gap-2 text-[14px] text-muted-foreground" aria-label="Breadcrumb">
+          <span className="public-page-crumb truncate max-md:hidden">{page.spaceName}</span>
+          <span aria-hidden className="public-page-crumb-gap opacity-50 max-md:hidden">/</span>
+          <span className="public-page-crumb truncate font-[550] text-foreground" aria-current="page">{page.title}</span>
         </nav>
-        <BrandMark href="https://xmatrix.sh" className="public-page-brand" iconClassName="size-6"
+        <BrandMark href="https://xmatrix.sh" className={PUBLIC_PAGE_BRAND_CLASS} iconClassName="size-6"
           iconSrc="/brand/xmatrix-icon-transparent-128.png" wordmarkClassName="text-[15px]" />
       </header>
-      <main className="public-page-sheet">
-        {above.trim() && <div className="page-document public-page-document">{text(above)}</div>}
-        <h1 className="public-page-title">{title}</h1>
+      <main className={PUBLIC_PAGE_SHEET_CLASS}>
+        {above.trim() && <div className={documentClass}>{text(above)}</div>}
+        <h1 className={PUBLIC_PAGE_TITLE_CLASS}>{title}</h1>
         {writers.length > 0 && (
-          <p className="public-page-byline" data-testid="public-page-byline">
+          <p className="public-page-byline mt-[14px] mb-8 flex flex-wrap items-center gap-x-2 gap-y-[6px] text-[14px] text-muted-foreground max-md:mb-6 max-md:text-[13px]" data-testid="public-page-byline">
             <PublicPageFaces writers={writers} />
             <span>{working.length > 0 ? words.editing(names(working)) : words.kept(names(writers))}</span>
             <span aria-hidden>·</span>
@@ -146,9 +156,9 @@ export function PublicPageDocument({ page, present, live, signedIn = false }: {
             </time>
           </p>
         )}
-        <article className="page-document public-page-document">{text(rest)}</article>
+        <article className={documentClass}>{text(rest)}</article>
         {page.children.length > 0 && (
-          <nav className="public-page-children" aria-label="Pages below">
+          <nav className="public-page-children mt-10 flex flex-col gap-[6px] text-[15px] [&_a]:text-foreground [&_a]:underline [&_a]:underline-offset-[2px]" aria-label="Pages below">
             {page.children.map((child) => (
               <Link key={child.pageId} href={`/p/${encodeURIComponent(spaceId)}/${encodeURIComponent(child.pageId)}`}>
                 {child.title}
@@ -157,7 +167,7 @@ export function PublicPageDocument({ page, present, live, signedIn = false }: {
           </nav>
         )}
         {page.openToJoin && (
-          <Link className="public-page-join" href={`/spaces/join/${encodeURIComponent(spaceId)}`}>
+          <Link className="public-page-join mt-8 inline-block font-semibold text-foreground underline underline-offset-[2px]" href={`/spaces/join/${encodeURIComponent(spaceId)}`}>
             Take part in this project
           </Link>
         )}

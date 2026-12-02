@@ -4,6 +4,7 @@ import { Plus } from "lucide-react";
 import type { FaceOf } from "@xmatrix/protocol";
 import { Face } from "@/components/dashboard/face";
 import { LiquidGlassPill } from "@/components/ui/material-surfaces";
+import { PAGE_WRITER_DOTS_CLASS } from "./page-pen";
 
 /** An Agent as the page's button shows it: its face and name. */
 export interface DockAgent { name: string; face: FaceOf }
@@ -27,16 +28,16 @@ export function PagePhoneDock({ caller, starting, onCall }: {
           {starting && (
             <LiquidGlassPill as="span" role="status"
               className="pointer-events-auto absolute bottom-full right-0 mb-2.5 flex h-9 items-center gap-2 whitespace-nowrap rounded-full px-3 text-[13px] font-medium">
-              <span className="page-writer-dots" aria-hidden="true"><i /><i /><i /></span>
+              <span className={PAGE_WRITER_DOTS_CLASS} aria-hidden="true"><i /><i /><i /></span>
               {caller.name} is starting
             </LiquidGlassPill>
           )}
-          <button type="button" onClick={onCall} className="page-agent-button pointer-events-auto relative rounded-full"
+          <button type="button" onClick={onCall} className="page-agent-button pointer-events-auto relative rounded-full [-webkit-tap-highlight-color:transparent] transition-transform duration-160 ease-[cubic-bezier(0.22,1,0.36,1)] active:scale-[0.94] [&_.identity-avatar-face]:shadow-[0_10px_24px_-10px_oklch(0_0_0/0.45)]"
             aria-label={starting ? `${caller.name} is starting` : `Write with ${caller.name}`}>
             <Face of={caller.face} title={`Write with ${caller.name}`} size="lg" shape="circle"
               className="pointer-events-none rounded-full" />
             {!starting && (
-              <span className="page-agent-button-add" aria-hidden="true"><Plus className="size-3" strokeWidth={3} /></span>
+              <span className="page-agent-button-add absolute right-0 bottom-0 grid size-5 place-items-center rounded-full bg-foreground text-background shadow-[0_0_0_2px_var(--background)]" aria-hidden="true"><Plus className="size-3" strokeWidth={3} /></span>
             )}
           </button>
         </div>

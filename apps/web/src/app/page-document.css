@@ -381,8 +381,6 @@ html[data-app-theme] .xmatrix-app.xmatrix-app .page-document.page-document li.pa
 .page-discussion-focus { background: color-mix(in oklab, #f2b632 50%, transparent); }
 /* A section whose conversation's card is being read: its text, in the discussions' colour, without a passage's rule. */
 .page-section-focus { background: color-mix(in oklab, #f2b632 26%, transparent); border-radius: 2px; }
-/* Marks along the page's scrollbar (§3.2), in the colors the page uses for them. */
-.page-scroll-mark-discussion { background: color-mix(in oklab, #f2b632 85%, transparent); }
 .page-discussion-bubble {
   display: inline-flex;
   margin-left: 3px;
@@ -397,67 +395,9 @@ html[data-app-theme] .xmatrix-app.xmatrix-app .page-document.page-document li.pa
 .pages-margin-on .page-section-talk,
 .pages-margin-on .page-section-agents { display: none; }
 /*
- * The margin reads as comments do in Google Docs (§4.4). A card at rest is flat
- * and tinted a step off the page; the one being read lifts. The open one is
- * the selected thread: white, raised, nudged toward the text, sized to what it
- * says, with comment-sized messages and a one-line reply box. Its selectors
- * outweigh the themes' reading-island and composer geometry, which are for a
- * whole column.
+ * The open conversation overrides the themes' reading-island and composer
+ * geometry, which are for a whole column.
  */
-.page-margin-card { background: color-mix(in oklab, var(--foreground) 5%, transparent); }
-.page-margin-card:hover { background: color-mix(in oklab, var(--foreground) 8%, transparent); }
-.page-margin-card-focused,
-.page-margin-card-focused:hover {
-  background: var(--card);
-  box-shadow: 0 1px 2px oklch(0.3 0.02 60 / 0.18), 0 1px 3px 1px oklch(0.3 0.02 60 / 0.1);
-}
-/* A conversation about the page is a comment: its card, and the line under an Agent at work, start with its icon. */
-.page-comment-icon { flex: none; fill: #f2b632; }
-/* Edge navigation is one quiet line on the page; the cards are clipped clear of it. */
-.page-margin-edge { background: transparent; }
-.page-scroll-viewport {
-  border: 1px solid color-mix(in oklab, var(--foreground) 22%, transparent);
-  background: color-mix(in oklab, var(--foreground) 3%, transparent);
-}
-.page-margin-open {
-  background: var(--card);
-  box-shadow: 0 1px 3px oklch(0.3 0.02 60 / 0.22), 0 4px 10px 3px oklch(0.3 0.02 60 / 0.12);
-}
-/* One avatar size and one text indent in every card, open or at rest. */
-.page-margin-card .identity-avatar-face {
-  width: 1.5rem;
-  height: 1.5rem;
-  font-size: 0.625rem;
-}
-
-/* Who is in a conversation, on its card: each Agent's Instance card from the conversation at a comment's size, a
-   capsule of the card's own paper, a shade deeper: its vendor's face, whose status dot says whether it works, its
-   name, and its dots while it works. */
-.page-margin-instance {
-  display: inline-flex;
-  align-items: center;
-  gap: 5px;
-  min-width: 0;
-  max-width: 100%;
-  height: 22px;
-  padding: 0 8px 0 2px;
-  border-radius: 999px;
-  background: color-mix(in oklab, var(--foreground) 6%, transparent);
-  font-size: 12px;
-  font-weight: 600;
-  line-height: 1;
-  white-space: nowrap;
-  color: var(--foreground);
-}
-.page-margin-card .page-margin-instance .identity-avatar-face,
-.page-margin-instance .identity-avatar-face {
-  width: 18px;
-  height: 18px;
-  background: var(--card);
-}
-.page-margin-instance-name { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
-.page-margin-instance .page-writer-dots { color: var(--primary); }
-.page-margin-instance .page-writer-dots i { width: 3px; height: 3px; }
 
 html .xmatrix-app.xmatrix-app.xmatrix-app.xmatrix-app .page-margin-open .app-message-surface {
   margin: 0 !important;
@@ -906,16 +846,6 @@ html[data-app-theme] .xmatrix-app.xmatrix-app.xmatrix-app.xmatrix-app .page-comm
 .program-flow-step[data-kind="ended"]:is([data-state="starting"], [data-state="running"]) .program-flow-title { font-weight: 400; }
 
 /* In a conversation the flow stands over the program's text, the two one tinted surface. */
-.message-program-flow {
-  display: block;
-  margin-top: 1rem;
-  padding: 0.55em 1em 0.6em;
-  border-radius: 10px 10px 0 0;
-  border-bottom: 1px solid color-mix(in oklch, var(--foreground) 7%, transparent);
-  background: color-mix(in oklch, var(--foreground) 4.5%, transparent);
-  font-size: 0.9em;
-}
-.message-program-flow:empty { display: none; }
 .xmatrix-app .rich-message .message-program-flow:not(:empty) + .message-code-block {
   margin-top: 0;
   border-top-left-radius: 0 !important;
@@ -1030,12 +960,6 @@ html[data-app-theme] .xmatrix-app.xmatrix-app.xmatrix-app.xmatrix-app .page-comm
  * taken out struck through in faint ink where they stood. A block taken out whole is struck through; one
  * that is all new is only barred. Brass is the app's one accent, kept for what a person has yet to read.
  */
-.page-version-bar {
-  position: absolute;
-  width: 3px;
-  border-radius: 3px;
-  background: var(--m-ink-attention, var(--accent));
-}
 .page-document ins {
   text-decoration-line: underline;
   text-decoration-color: color-mix(in oklab, var(--m-ink-attention, var(--accent)) 85%, transparent);
@@ -1052,26 +976,6 @@ html[data-app-theme] .xmatrix-app.xmatrix-app.xmatrix-app.xmatrix-app .page-comm
 /* A cell rewritten past recognition holds its old words over its new ones, each whole. */
 .page-document [data-change="replaced"] > del { display: block; }
 .page-document [data-change="replaced"] > ins { text-decoration: none; }
-/* New to this reader since their last visit: on History's button, and on what is new in History's list. */
-.page-new-dot {
-  flex: none;
-  width: 6px;
-  height: 6px;
-  border-radius: 999px;
-  background: var(--m-ink-attention, var(--accent));
-}
-/* The sections a version changed, under its row in History's list: each the change's own bar, in small. */
-.page-version-section { position: relative; }
-.page-version-section::before {
-  content: "";
-  position: absolute;
-  top: 0.3em;
-  bottom: 0.3em;
-  left: 0;
-  width: 2px;
-  border-radius: 2px;
-  background: var(--m-ink-attention, var(--accent));
-}
 
 /* A suggested block is barred once in the left margin, in brass: the app's one accent, kept for what a
    person has yet to do. */
@@ -1089,187 +993,15 @@ html[data-app-theme] .xmatrix-app.xmatrix-app.xmatrix-app.xmatrix-app .page-comm
   background: var(--m-ink-attention, var(--accent));
   pointer-events: none;
 }
-/* The Agent a page is written with, on a phone: its own face on its glass disc, floating at the right
-   edge where Agents on the page show; the small ink "+" says a tap calls it. */
-.page-agent-button {
-  -webkit-tap-highlight-color: transparent;
-  transition: transform 160ms cubic-bezier(0.22, 1, 0.36, 1);
-}
-.page-agent-button:active { transform: scale(0.94); }
-.page-agent-button .identity-avatar-face { box-shadow: 0 10px 24px -10px oklch(0 0 0 / 0.45); }
-.page-agent-button-add {
-  position: absolute;
-  right: 0;
-  bottom: 0;
-  display: grid;
-  place-items: center;
-  width: 1.25rem;
-  height: 1.25rem;
-  border-radius: 999px;
-  background: var(--foreground);
-  color: var(--background);
-  box-shadow: 0 0 0 2px var(--background);
-}
 
-/* An Agent just called, while its Run starts: the dots run until it is on the page. */
-.page-writer-dots { display: inline-flex; gap: 2px; }
-.page-writer-dots i {
-  width: 4px;
-  height: 4px;
-  border-radius: 999px;
-  background: currentColor;
-  animation: page-writer-dot 1.2s ease-in-out infinite;
-}
-.page-writer-dots i:nth-child(2) { animation-delay: 0.15s; }
-.page-writer-dots i:nth-child(3) { animation-delay: 0.3s; }
 @keyframes page-writer-dot {
   0%, 60%, 100% { opacity: 0.3; transform: translateY(0); }
   30% { opacity: 1; transform: translateY(-1.5px); }
 }
-@media (prefers-reduced-motion: reduce) {
-  .page-writer-dots i { animation: none; opacity: 0.7; }
-}
 
-/* An Agent's face at the right edge beside the line its pen is at, on a phone and a desktop alike. Sticky both ways, so the
-   page's own scroll is all that moves it: it rides with its line, and waits at the top or bottom of the
-   edge, clear of the capsule there, while the line is out of view, a chevron pointing to it. */
-.page-pen {
-  position: sticky;
-  top: 12px;
-  /* Above the article's own bottom padding, which already clears the home indicator. */
-  bottom: 52px;
-  display: grid;
-  place-items: center;
-  width: 32px;
-  height: 28px;
-  margin-top: -3px;
-  -webkit-tap-highlight-color: transparent;
-}
-/* A desktop has no capsule at the bottom: a face waits just above the edge. */
-.app-page-article .page-pen { bottom: 16px; }
-/* An Agent moving on to another paragraph: its face glides there rather than jumping. */
-.page-pen-spacer { transition: height 520ms cubic-bezier(0.22, 1, 0.36, 1); }
-@media (prefers-reduced-motion: reduce) {
-  .page-pen-spacer { transition: none; }
-}
-.page-pen .page-pen-face .identity-avatar-face {
-  width: 28px;
-  height: 28px;
-  box-shadow: 0 4px 12px -4px oklch(0 0 0 / 0.35);
-}
-/* An idle Agent's face is drawn whole: it says nothing is happening by saying no "writing", not by fading. */
-/* While it writes, its dots run under its face in its colour. */
-.page-pen .page-pen-dots {
-  position: absolute;
-  bottom: -7px;
-  left: 50%;
-  transform: translateX(-50%);
-  padding: 2px 3px;
-  border-radius: 999px;
-  background: var(--background);
-  color: var(--page-pen-color);
-}
-/* Where there is no room for its name, a face that thinks says for how long, and one that went quiet says so,
-   in a small tag of its colour centred under the face and no wider than it, so the text beside stays clear. */
-.page-pen .page-pen-status {
-  position: absolute;
-  /* Below the dots that run under the face while it works. */
-  top: calc(100% + 10px);
-  right: 50%;
-  transform: translateX(50%);
-  padding: 2px 5px;
-  border-radius: 999px;
-  background: var(--page-pen-color);
-  color: #fff;
-  font-size: 11px;
-  font-weight: 600;
-  line-height: 1.25;
-  white-space: nowrap;
-}
-.page-pen .page-pen-status.is-stalled {
-  background: var(--background);
-  color: var(--page-pen-color);
-  box-shadow: 0 0 0 1px var(--page-pen-color);
-}
-/* On a wide window the face carries its name and what it is doing, filled in its colour, so whoever looks
-   up from the page sees at once which Agent writes the highlighted line, and that it is writing now. */
-.page-pens.is-named .page-pen {
-  display: flex;
-  align-items: center;
-  gap: 6px;
-  width: max-content;
-  max-width: 100%;
-  height: 32px;
-  margin-top: -5px;
-  padding: 0 12px 0 3px;
-  border-radius: 999px;
-  background: var(--page-pen-color);
-  color: #fff;
-  font-size: 14px;
-  font-weight: 600;
-  line-height: 1;
-  white-space: nowrap;
-  box-shadow: 0 6px 16px -8px color-mix(in oklab, var(--page-pen-color) 80%, black);
-}
-.page-pens.is-named .page-pen .page-pen-face .identity-avatar-face {
-  width: 26px;
-  height: 26px;
-  background: #fff;
-  box-shadow: none;
-}
-.page-pens.is-named .page-pen-label { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
-.page-pens.is-named .page-pen-doing { font-weight: 500; opacity: 0.85; }
-/* Thinking: compositor-only opacity pulse across the word while an Agent works. */
 @keyframes page-pen-thinking {
   0%, 100% { opacity: 0.58; }
   50% { opacity: 1; }
-}
-.xmatrix-app .page-pens.is-named .page-pen-doing.is-thinking.is-thinking.is-thinking {
-  color: #fff;
-  animation: page-pen-thinking 1.6s ease-in-out infinite;
-}
-@media (prefers-reduced-motion: reduce) {
-  .xmatrix-app .page-pens.is-named .page-pen-doing.is-thinking.is-thinking.is-thinking { animation: none; }
-}
-.page-pens.is-named .page-pen .page-pen-dots {
-  position: static;
-  transform: none;
-  padding: 0;
-  background: none;
-  color: #fff;
-}
-.page-pens.is-named .page-pen-way { left: 15px; }
-/* In the margin (§4.4) an Agent at work is the same pill, standing in the column with the cards on their left
-   edge, level with its line, rather than sticky at the right edge. */
-.page-pens.page-margin-pen .page-pen { position: static; margin-top: 0; }
-/* Under it, the channel it works for, on the pill's own columns: the comment icon under its face (centre 16),
-   the words under its name (3 + 26 + 6 = 35). */
-.page-margin-writer-channel {
-  display: grid;
-  grid-template-columns: 32px minmax(0, 1fr);
-  column-gap: 3px;
-  align-items: center;
-  width: 100%;
-  margin-top: 6px;
-  font-size: 12.5px;
-  line-height: 18px;
-  text-align: left;
-}
-.page-margin-writer-channel .page-comment-icon { justify-self: center; }
-.page-pen-way {
-  position: absolute;
-  left: 50%;
-  width: 12px;
-  height: 12px;
-  margin-left: -6px;
-  color: var(--foreground);
-}
-.page-pen[data-away="above"] .page-pen-way { top: -13px; }
-.page-pen[data-away="below"] .page-pen-way { bottom: -13px; }
-
-.xmatrix-app .page-write-with .identity-avatar-face {
-  -webkit-backdrop-filter: none !important;
-  backdrop-filter: none !important;
 }
 
 /*
@@ -1299,36 +1031,6 @@ html[data-app-theme] .xmatrix-app.xmatrix-app.xmatrix-app.xmatrix-app .page-comm
 .page-document .page-suggest-in.is-block.is-current { opacity: 0.85; }
 .page-document .page-suggest-in.is-current:not(.is-block) { text-decoration-thickness: 2px; }
 .page-document :is(.page-suggest-in, .page-suggest-out).is-block.is-current::after { width: 4px; }
-
-/*
- * The change in front of the reader, held at the right edge beside its line (a phone's margin; the
- * document's padding on a wide screen): one glass stack with whose change it is and what to do with it.
- * Sticky both ways, so the page's own scroll moves it: it rides with the line and waits at the top or
- * bottom of the edge, a chevron pointing to the line, while the line is out of view.
- */
-.page-change-lane { right: -1.5rem; width: 2.5rem; }
-@media (min-width: 1024px) { .page-change-lane { right: -3rem; } }
-.page-change-mark {
-  position: sticky;
-  top: 12px;
-  bottom: 52px;
-  display: flex;
-  flex-direction: column;
-  align-items: center;
-  gap: 2px;
-}
-.page-change-way { width: 12px; height: 12px; color: var(--foreground); }
-.page-change-face { display: grid; place-items: center; width: 2rem; height: 2rem; border-radius: 999px; }
-.page-change-button {
-  display: grid;
-  place-items: center;
-  width: 2rem;
-  height: 2rem;
-  border-radius: 999px;
-  color: var(--muted-foreground);
-  -webkit-tap-highlight-color: transparent;
-}
-.page-change-button:active { background: color-mix(in oklab, var(--foreground) 8%, transparent); }
 .xmatrix-app .page-change-button.is-primary { background: var(--foreground); color: var(--background); }
 
 /* The words an Agent is writing, marked in its colour (its caret's and History's) as a highlighter marks
@@ -1384,49 +1086,7 @@ html[data-app-theme] .xmatrix-app.xmatrix-app.xmatrix-app.xmatrix-app .page-comm
   background: var(--page-suggest-color);
 }
 
-/* The page's byline (pages-live-document.md §3.2): its authors under its title, face and name, a hairline between.
-   The title (the first top-level h1, wherever it stands) keeps the byline's room in the preview as in the editor,
-   so nothing moves when the authors arrive. */
-.page-byline-room .page-document > h1:first-of-type { margin-bottom: 46px; }
-.page-byline-rule {
-  width: 1px;
-  height: 14px;
-  margin: 0 14px;
-  background: color-mix(in oklab, var(--foreground) 18%, transparent);
-}
-.page-byline-writing::after {
-  content: "";
-  position: absolute;
-  inset: -3px;
-  border-radius: inherit;
-  border: 3px solid color-mix(in oklab, var(--primary) 24%, transparent);
-  pointer-events: none;
-  animation: page-byline-breathe 1.8s ease-in-out infinite;
-}
 @keyframes page-byline-breathe {
   0%, 100% { opacity: 0; transform: scale(0.92); }
   50% { opacity: 1; transform: scale(1); }
-}
-@media (prefers-reduced-motion: reduce) {
-  .page-byline-writing::after { animation: none; opacity: 1; transform: none; }
-}
-
-/* Share drops from its button as search drops from its magnifier: one glass pane, its rows on the pane
-   itself; the icon wells and the public link are the pane one step deeper, not a second glass. */
-.xmatrix-app .page-share-panel {
-  transform-origin: top right;
-  animation: app-search-panel-in 260ms cubic-bezier(0.32, 0.72, 0, 1) both;
-}
-.xmatrix-app .page-share-heading {
-  padding: 0.25rem 0 0.125rem;
-  font-size: 12px;
-  font-weight: 600;
-  color: var(--muted-foreground);
-}
-.xmatrix-app .page-share-icon,
-.xmatrix-app .page-share-link {
-  background: color-mix(in oklab, var(--foreground) 6%, transparent);
-}
-@media (prefers-reduced-motion: reduce) {
-  .xmatrix-app .page-share-panel { animation: none; }
 }

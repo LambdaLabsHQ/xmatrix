@@ -44,6 +44,12 @@ function penStatus(person: PresentPerson): string {
  * what it is doing, and the channel its words come from when `from` is on. Without, the face alone, with a
  * short tag under it while it thinks or went quiet. While it writes, its dots run, as a chat shows typing.
  */
+export const PAGE_WRITER_DOTS_CLASS =
+  "page-writer-dots inline-flex gap-[2px] [&>i]:size-1 [&>i]:rounded-full [&>i]:bg-current [&>i]:animate-[page-writer-dot_1.2s_ease-in-out_infinite] [&>i:nth-child(2)]:[animation-delay:0.15s] [&>i:nth-child(3)]:[animation-delay:0.3s] motion-reduce:[&>i]:animate-none motion-reduce:[&>i]:opacity-70";
+
+export const NAMED_PAGE_PEN_CLASS =
+  "flex items-center gap-[6px] w-max max-w-full h-[32px] -mt-[5px] pl-[3px] pr-[12px] rounded-full bg-[var(--page-pen-color)] text-white text-[14px] font-semibold leading-none whitespace-nowrap shadow-[0_6px_16px_-8px_color-mix(in_oklab,var(--page-pen-color)_80%,black)]";
+
 export function PenContent({ person, named, from = true }: { person: PresentPerson; named: boolean; from?: boolean }) {
   const unifiedAction = person.doing && person.doing !== "writing"
     ? person.doing
@@ -52,24 +58,38 @@ export function PenContent({ person, named, from = true }: { person: PresentPers
       : undefined;
   return (
     <>
-      <Face of={person.face} size="sm" shape="circle" className="page-pen-face pointer-events-none rounded-full" />
+      <Face of={person.face} size="sm" shape="circle" className={cn(
+        "page-pen-face pointer-events-none rounded-full",
+        named
+          ? "[&_.identity-avatar-face]:size-[26px] [&_.identity-avatar-face]:bg-white [&_.identity-avatar-face]:shadow-none"
+          : "[&_.identity-avatar-face]:size-[28px] [&_.identity-avatar-face]:shadow-[0_4px_12px_-4px_oklch(0_0_0/0.35)]",
+      )} />
       {named && (
-        <span className="page-pen-label" aria-hidden="true">
+        <span className="page-pen-label min-w-0 truncate" aria-hidden="true">
           {penName(person.name)}
           {unifiedAction && (
-            <span className={cn("page-pen-doing", person.thinking && "is-thinking",
+            <span className={cn("page-pen-doing font-medium opacity-85", person.thinking && "is-thinking text-white! animate-[page-pen-thinking_1.6s_ease-in-out_infinite] motion-reduce:animate-none",
               person.stalled && "is-stalled")}> {unifiedAction}</span>
           )}
-          {from && person.from && <span className="page-pen-doing"> · {person.from}</span>}
+          {from && person.from && <span className="page-pen-doing font-medium opacity-85"> · {person.from}</span>}
         </span>
       )}
       {!named && (person.thinking || person.stalled) && person.doing && (
-        <span className={cn("page-pen-status", person.stalled && "is-stalled")} aria-hidden="true">
+        <span className={cn(
+          "page-pen-status absolute top-[calc(100%+10px)] right-1/2 translate-x-1/2 rounded-full bg-[var(--page-pen-color)] px-[5px] py-[2px] text-[11px] leading-[1.25] font-semibold whitespace-nowrap text-white",
+          person.stalled && "is-stalled bg-background text-[var(--page-pen-color)] shadow-[0_0_0_1px_var(--page-pen-color)]",
+        )} aria-hidden="true">
           {penStatus(person)}
         </span>
       )}
       {person.editing && !person.idle && (
-        <span className="page-writer-dots page-pen-dots" aria-hidden="true"><i /><i /><i /></span>
+        <span className={cn(
+          PAGE_WRITER_DOTS_CLASS,
+          "page-pen-dots",
+          named
+            ? "static transform-none bg-none p-0 text-white"
+            : "absolute -bottom-[7px] left-1/2 -translate-x-1/2 rounded-full bg-background px-[3px] py-[2px] text-[var(--page-pen-color)]",
+        )} aria-hidden="true"><i /><i /><i /></span>
       )}
     </>
   );
@@ -83,7 +103,7 @@ export function PenContent({ person, named, from = true }: { person: PresentPers
 export function CardPen({ person }: { person: PresentPerson }) {
   return (
     <span className="page-pens is-named page-margin-pen page-card-pen">
-      <span className={cn("page-pen", person.editing && "is-writing")}
+      <span className={cn("page-pen static mt-0 [-webkit-tap-highlight-color:transparent]", NAMED_PAGE_PEN_CLASS, person.editing && "is-writing")}
         style={{ "--page-pen-color": person.color } as CSSProperties} title={`${person.name} · ${person.detail}`}>
         <PenContent person={person} named from={false} />
       </span>
@@ -95,7 +115,7 @@ export function MarginPen({ person, open, onPress }: { person: PresentPerson; op
   return (
     <div className="page-pens is-named page-margin-pen">
       <button type="button" onClick={onPress} aria-expanded={open}
-        className={cn("page-pen", person.editing && "is-writing")}
+        className={cn("page-pen static mt-0 [-webkit-tap-highlight-color:transparent]", NAMED_PAGE_PEN_CLASS, person.editing && "is-writing")}
         style={{ "--page-pen-color": person.color } as CSSProperties}
         aria-label={`${person.name} is ${person.editing ? "writing" : "here"}`} title={`${person.name} · ${person.detail}`}>
         <PenContent person={person} named from={false} />

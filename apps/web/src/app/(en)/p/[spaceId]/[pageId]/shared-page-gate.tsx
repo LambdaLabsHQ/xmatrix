@@ -9,7 +9,14 @@ import { pageApi } from "@/lib/pages/page-client";
 import { XMatrixApiError } from "@/lib/query/api-client";
 import { xmatrixQueryKeys } from "@/lib/query/query-keys";
 import { userErrorMessage } from "@/lib/user-facing-error";
-import { PublicPageDocument } from "./public-page-view";
+import {
+  PUBLIC_PAGE_BAR_CLASS,
+  PUBLIC_PAGE_BRAND_CLASS,
+  PUBLIC_PAGE_SHEET_CLASS,
+  PUBLIC_PAGE_SHELL_CLASS,
+  PUBLIC_PAGE_TITLE_CLASS,
+  PublicPageDocument,
+} from "./public-page-view";
 
 /** How often a page shared with its reader is read again while it stays open, as a public page is. */
 const REFRESH_MS = 15_000;
@@ -38,16 +45,16 @@ export function SharedPageGate({ spaceId, pageId }: { spaceId: string; pageId: s
   const notShared = read.error instanceof XMatrixApiError && read.error.status === 404;
   const waiting = loading || (Boolean(token) && read.isPending);
   return (
-    <div className="site-page public-page" data-testid="shared-page-gate">
-      <header className="public-page-bar">
+    <div className={PUBLIC_PAGE_SHELL_CLASS} data-testid="shared-page-gate">
+      <header className={PUBLIC_PAGE_BAR_CLASS}>
         <span />
-        <BrandMark href="https://xmatrix.sh" className="public-page-brand" iconClassName="size-6"
+        <BrandMark href="https://xmatrix.sh" className={PUBLIC_PAGE_BRAND_CLASS} iconClassName="size-6"
           iconSrc="/brand/xmatrix-icon-transparent-128.png" wordmarkClassName="text-[15px]" />
       </header>
-      <main className="public-page-sheet" aria-busy={waiting || undefined}>
+      <main className={PUBLIC_PAGE_SHEET_CLASS} aria-busy={waiting || undefined}>
         {waiting ? null : !token ? (
           <section className="max-w-md py-16">
-            <h1 className="public-page-title">This page is shared with specific people</h1>
+            <h1 className={PUBLIC_PAGE_TITLE_CLASS}>This page is shared with specific people</h1>
             <p className="mt-3 text-[15px] leading-relaxed text-muted-foreground">
               Sign in with the email address it was shared with to read it.
             </p>
@@ -57,7 +64,7 @@ export function SharedPageGate({ spaceId, pageId }: { spaceId: string; pageId: s
           </section>
         ) : notShared ? (
           <section className="max-w-md py-16">
-            <h1 className="public-page-title">This page isn&apos;t shared with you</h1>
+            <h1 className={PUBLIC_PAGE_TITLE_CLASS}>This page isn&apos;t shared with you</h1>
             <p className="mt-3 text-[15px] leading-relaxed text-muted-foreground">
               You are signed in as <strong className="text-foreground">{user?.email}</strong>. Ask whoever sent the
               link to share it with this address, or sign in with the one they shared it with.
@@ -69,7 +76,7 @@ export function SharedPageGate({ spaceId, pageId }: { spaceId: string; pageId: s
           </section>
         ) : (
           <section className="max-w-md py-16">
-            <h1 className="public-page-title">This page didn&apos;t open</h1>
+            <h1 className={PUBLIC_PAGE_TITLE_CLASS}>This page didn&apos;t open</h1>
             <p role="alert" className="mt-3 text-[15px] leading-relaxed text-muted-foreground">
               {userErrorMessage(read.error, "That didn't work")}
             </p>

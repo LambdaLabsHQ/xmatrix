@@ -21,7 +21,7 @@ import { Switch } from "@/components/ui/switch";
 import { noticeClass, statusInkClass } from "@/components/ui/status-tone";
 import { cn } from "@/lib/utils";
 import { agentState } from "./page-margin";
-import { PenContent } from "./page-pen";
+import { NAMED_PAGE_PEN_CLASS, PenContent } from "./page-pen";
 import type { MarginConversation } from "./page-margin-model";
 import { userErrorMessage } from "@/lib/user-facing-error";
 
@@ -111,14 +111,19 @@ export function PagePens({ pens, room = 0, onJump, onOpen }: {
           // A spacer, not a margin, sets the line: a sticky face may not leave its own margin box.
           <div key={person.key} className="absolute inset-0">
             {/* Its height eases, so the face glides to the line the Agent moves on to. */}
-            <div className="page-pen-spacer" style={{ height: Math.max(0, top) }} />
+            <div className="page-pen-spacer transition-[height] duration-[520ms] ease-[cubic-bezier(0.22,1,0.36,1)] motion-reduce:transition-none" style={{ height: Math.max(0, top) }} />
             <button type="button" onClick={() => (away ? onJump(person) : onOpen(person))} data-away={away ?? undefined}
-              className={cn("page-pen pointer-events-auto", person.idle && "is-idle", person.editing && "is-writing")}
+              className={cn(
+                "page-pen group/pen pointer-events-auto sticky top-3 bottom-[52px] [.app-page-article_&]:bottom-4 [-webkit-tap-highlight-color:transparent]",
+                named ? NAMED_PAGE_PEN_CLASS : "grid place-items-center w-[32px] h-[28px] -mt-[3px]",
+                person.idle && "is-idle",
+                person.editing && "is-writing",
+              )}
               style={{ "--page-pen-color": person.color } as CSSProperties}
               aria-label={`${person.name} is ${person.editing ? "writing" : "here"}${away ? `, ${away}` : ""}`}
               title={`${person.name} · ${person.detail}`}>
               <PenContent person={person} named={named} />
-              {away && <Chevron className="page-pen-way" aria-hidden="true" strokeWidth={2.5} />}
+              {away && <Chevron className={cn("page-pen-way absolute size-3 -ml-1.5 text-foreground group-data-[away=above]/pen:-top-[13px] group-data-[away=below]/pen:-bottom-[13px]", named ? "left-[15px]" : "left-1/2")} aria-hidden="true" strokeWidth={2.5} />}
             </button>
           </div>
         );
@@ -146,16 +151,16 @@ export function PageChangeMark({ top, away, label, testId, children }: {
 }) {
   const Chevron = away === "above" ? ChevronUp : ChevronDown;
   return (
-    <div className="page-change-lane pointer-events-none absolute inset-y-0" data-testid={testId}>
+    <div className="page-change-lane pointer-events-none absolute inset-y-0 -right-6 w-10 lg:-right-12" data-testid={testId}>
       {/* A spacer, not a margin, sets the line: a sticky mark may not leave its own margin box. */}
       <div style={{ height: Math.max(0, top) }} />
-      <div className="page-change-mark" data-away={away ?? undefined}>
-        {away === "above" && <Chevron className="page-change-way" aria-hidden="true" strokeWidth={2.5} />}
+      <div className="page-change-mark sticky top-3 bottom-[52px] flex flex-col items-center gap-[2px]" data-away={away ?? undefined}>
+        {away === "above" && <Chevron className="page-change-way size-3 text-foreground" aria-hidden="true" strokeWidth={2.5} />}
         <LiquidGlassPill role="toolbar" aria-label={label}
           className="pointer-events-auto flex w-10 flex-col items-center gap-1 rounded-full p-1">
           {children}
         </LiquidGlassPill>
-        {away === "below" && <Chevron className="page-change-way" aria-hidden="true" strokeWidth={2.5} />}
+        {away === "below" && <Chevron className="page-change-way size-3 text-foreground" aria-hidden="true" strokeWidth={2.5} />}
       </div>
     </div>
   );
@@ -172,14 +177,14 @@ export function PageScrollMarks({ marks, viewport, onJump }: { marks: PageScroll
   return (
     <nav className="pointer-events-none absolute inset-y-8 right-0 z-10 w-4" aria-label="Page positions" data-testid="page-scroll-marks">
       <span aria-hidden="true" className="absolute inset-y-0 right-1.5 w-px bg-foreground/10" />
-      <span aria-hidden="true" data-testid="page-scroll-viewport" className="page-scroll-viewport pointer-events-none absolute inset-x-0 rounded-sm"
+      <span aria-hidden="true" data-testid="page-scroll-viewport" className="page-scroll-viewport pointer-events-none absolute inset-x-0 rounded-sm border border-[color-mix(in_oklab,var(--foreground)_22%,transparent)] bg-[color-mix(in_oklab,var(--foreground)_3%,transparent)]"
         style={{ top: `${Math.max(0, Math.min(1, viewport.start)) * 100}%`, height: `${Math.min(1, viewport.size) * 100}%` }} />
       {marks.map((mark) => (
         <button type="button" key={mark.key} title={mark.title} aria-label={mark.title} onClick={() => onJump(mark.top)}
           className="pointer-events-auto absolute right-0 flex h-4 w-4 -translate-y-1/2 items-center justify-end rounded-sm hover:bg-foreground/10 focus-visible:outline-2 focus-visible:outline-primary"
           style={{ top: `clamp(8px, ${Math.min(1, Math.max(0, mark.fraction)) * 100}%, calc(100% - 8px))` }}>
           <span className={cn("h-0.5 w-2 rounded-l-sm", mark.unread ? "bg-destructive"
-            : mark.kind === "discussion" && "page-scroll-mark-discussion")}
+            : mark.kind === "discussion" && "page-scroll-mark-discussion bg-[color-mix(in_oklab,#f2b632_85%,transparent)]")}
             style={mark.kind === "person" && mark.color ? { backgroundColor: mark.color } : undefined} />
         </button>
       ))}
@@ -193,7 +198,7 @@ export function ShareRow({ icon: Icon, title, detail, children }: {
 }) {
   return (
     <div className="flex items-center gap-3 py-2.5">
-      <span aria-hidden="true" className="page-share-icon flex size-8 shrink-0 items-center justify-center rounded-full">
+      <span aria-hidden="true" className="page-share-icon flex size-8 shrink-0 items-center justify-center rounded-full bg-[color-mix(in_oklab,var(--foreground)_6%,transparent)]">
         <Icon className="size-4" />
       </span>
       <span className="min-w-0 flex-1 leading-tight">
@@ -292,11 +297,11 @@ export function ShareDialog({ open, anchor, onClose, readers, canPublish, canEdi
     <div ref={panel} className={cn("xmatrix-app fixed z-[var(--z-popover)]", !place && "invisible")}
       style={place ?? undefined}>
       <LiquidGlassCard role="dialog" aria-labelledby="page-share-title" data-testid="page-share"
-        className="app-dialog-panel page-share-panel max-h-[calc(100dvh-6rem)] overflow-y-auto px-5 pb-4 pt-4 text-foreground">
+        className="app-dialog-panel page-share-panel origin-top-right animate-[app-search-panel-in_260ms_cubic-bezier(0.32,0.72,0,1)_both] motion-reduce:animate-none max-h-[calc(100dvh-6rem)] overflow-y-auto px-5 pb-4 pt-4 text-foreground">
         <h2 id="page-share-title" className="sr-only">Share this page</h2>
-        <p className="page-share-heading">Who can read</p>
+        <p className="page-share-heading pt-1 pb-0.5 text-xs font-semibold text-muted-foreground">Who can read</p>
         {readers}
-        {editing && <p className="page-share-heading mt-3">Who changes it</p>}
+        {editing && <p className="page-share-heading pt-1 pb-0.5 text-xs font-semibold text-muted-foreground mt-3">Who changes it</p>}
         {canEdit && suggestOnly !== undefined && (
           <ShareRow icon={Bot} title="Agents only suggest" detail="A person accepts each change in History.">
             <ShareSwitch label="Agents suggest; a person accepts" checked={suggestOnly}
