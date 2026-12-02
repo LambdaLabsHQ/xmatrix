@@ -40,6 +40,7 @@ import {
   channelMessageResult,
   scheduleChannelLiveDelivery,
   committedLiveRouting,
+  committedWorkTarget,
 } from "./channel-messages";
 
 type MessageRouteContext = Context<{ Bindings: Env }, "/api/channels/:channelId/messages/:messageId/*">;
@@ -534,6 +535,8 @@ export function registerChannelMessageRoutes(app: Hono<{ Bindings: Env }>): void
             ...(committedAttachments?.length ? { attachments: committedAttachments } : {}),
             ...(crossChannelReplyOrigin(committed.replyOrigin)
               ? { replyOrigin: crossChannelReplyOrigin(committed.replyOrigin) } : {}),
+            ...(committedWorkTarget(committed)
+              ? { workTarget: committedWorkTarget(committed) } : {}),
           });
           // waitUntil is cancelled after the response and the summon then vanishes.
           if (productMessageControlFinishesBeforeResponse(message.body)) {

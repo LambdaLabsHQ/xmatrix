@@ -81,23 +81,35 @@ test("a visible stop command reaches live Agents only as non-interrupting contex
   assert.equal(frame.interruptRequested, undefined);
 });
 
-test("an ordinary Agent peer reply joins the active turn without cancelling it, as a person's does", () => {
-  const { delivery, frame } = deliverToOne(attachment("online", "running"), {
+test("an unmentioned Agent peer message stays context, while a reply targeting this Instance joins its active turn", () => {
+  const peerSender = {
+    kind: "agent",
+    identityId: "agent-peer",
+    userId: "user-1",
+    label: "Peer",
+    email: "peer@example.test",
+  };
+  const unmentioned = deliverToOne(attachment("online", "running"), {
     messageId: "peer-message-1",
     sequence: 2,
     body: "my independent answer",
-    from: {
-      kind: "agent",
-      identityId: "agent-peer",
-      userId: "user-1",
-      label: "Peer",
-      email: "peer@example.test",
-    },
+    from: peerSender,
   });
-  assert.deepEqual(delivery, { matched: 1, delivered: 1, interrupted: 1 });
-  assert.equal(frame.deliveryIntent, undefined);
-  assert.equal(frame.interruptRequested, true);
-  assert.equal(frame.steerAllowed, true);
+  assert.deepEqual(unmentioned.delivery, { matched: 1, delivered: 1, interrupted: 0 });
+  assert.equal(unmentioned.frame.deliveryIntent, "context");
+  assert.equal(unmentioned.frame.interruptRequested, undefined);
+
+  const targetedReply = deliverToOne(attachment("online", "running"), {
+    messageId: "peer-message-2",
+    sequence: 3,
+    body: "following up on your block",
+    from: peerSender,
+    metadata: { xmatrixWorkTargetInstanceId: "instance-1" },
+  });
+  assert.deepEqual(targetedReply.delivery, { matched: 1, delivered: 1, interrupted: 1 });
+  assert.equal(targetedReply.frame.deliveryIntent, undefined);
+  assert.equal(targetedReply.frame.interruptRequested, true);
+  assert.equal(targetedReply.frame.steerAllowed, true);
 });
 
 test("scheduled Automation interrupts only its exact live instance target", () => {
@@ -157,10 +169,11 @@ test("the authoring Instance never receives its own message back, its siblings s
         },
         sentAt: new Date().toISOString(),
       }),
-      { matched: 1, delivered: 1, interrupted: 1 },
+      { matched: 1, delivered: 1, interrupted: 0 },
     );
     assert.equal(author.sent.length, 0);
     assert.equal(sibling.sent.at(-1).message.messageId, `own-${identityId}`);
+    assert.equal(sibling.sent.at(-1).deliveryIntent, "context");
   }
 });
 

@@ -1,5 +1,10 @@
-import { MessageAuthorityError, type MessageLiveRouting } from "@xmatrix/db";
+import { MessageAuthorityError, type MessageLiveRouting, type ResolvedMessageWorkTarget } from "@xmatrix/db";
 import type { CommandResultInterrupt } from "@xmatrix/protocol";
+import {
+  stripCallerWorkTargetMetadata,
+  WORK_TARGET_INSTANCE_KEY,
+  WORK_TARGET_NONE,
+} from "./runtime-transport/channel-message-frame";
 import { armAppResultRetention } from "./connectors/result-retention";
 import { recordCommandResult } from "./command-result";
 import type { AuthorityPrincipal } from "./product-message-command";
@@ -257,11 +262,15 @@ export async function appendChannelMessage(
     const routedCommand = Array.isArray(command.attachments) && command.attachments.length > 0
       ? { ...command, sealedAttachments: await sealAttachments(env, channelId, command) }
       : command;
-    const { liveRouting, billingNotice, ...committed } = await postgresMessageAppend(
+    const { liveRouting, workTarget, billingNotice, ...committed } = await postgresMessageAppend(
       env, channelId, routedCommand, { ...scope, spaceId, placement,
         agentSendFingerprint: httpEvidence?.agentSendFingerprint },
     );
-    if (isLiveRouting(liveRouting)) committedRouting.set(committed, liveRouting);
+    const committedWork = isCommittedWorkTarget(workTarget) ? workTarget : undefined;
+    if (isLiveRouting(liveRouting)) {
+      committedRouting.set(committed, committedWork ? { ...liveRouting, workTarget: committedWork } : liveRouting);
+    }
+    if (committedWork) committedWorkTargets.set(committed, committedWork);
     return { committed, billingNotice, spaceId };
   });
   await postBillingNotice(env, channelId, billingNotice);
@@ -273,12 +282,30 @@ export async function appendChannelMessage(
   return committed;
 }
 
-type LiveRouting = MessageLiveRouting;
+export type CommittedMessageWorkTarget = Exclude<ResolvedMessageWorkTarget, { mode: "bypass" }>;
+
+type LiveRouting = MessageLiveRouting & {
+  workTarget?: CommittedMessageWorkTarget;
+};
 
 /* Who a just-committed message reaches, as its append read it in the same
    transaction. Kept beside the receipt, never in it: the receipt goes back to
    the sender, the recipients do not. */
 const committedRouting = new WeakMap<object, LiveRouting>();
+const committedWorkTargets = new WeakMap<object, CommittedMessageWorkTarget>();
+
+function isCommittedWorkTarget(value: unknown): value is CommittedMessageWorkTarget {
+  if (!value || typeof value !== "object" || Array.isArray(value)) return false;
+  const record = value as Record<string, unknown>;
+  if (record.mode === "none") return record.targetInstanceId === null;
+  return (record.mode === "live" || record.mode === "resting") &&
+    typeof record.targetInstanceId === "string" && record.targetInstanceId.length > 0;
+}
+
+/** The single-Agent work target decided when `committed` was appended, when applicable. */
+export function committedWorkTarget(committed: Record<string, unknown>): CommittedMessageWorkTarget | undefined {
+  return committedWorkTargets.get(committed);
+}
 
 function isLiveRouting(value: unknown): value is LiveRouting {
   return Boolean(value && typeof value === "object" &&
@@ -306,6 +333,23 @@ async function deliverChannelMessage(
     humans: routing.recipientUserIds,
     instanceOwners: routing.instanceOwnerUserIds,
   };
+  const rawMetadata = payload.metadata && typeof payload.metadata === "object" && !Array.isArray(payload.metadata)
+    ? payload.metadata as Record<string, unknown>
+    : undefined;
+  const sanitizedMetadata = stripCallerWorkTargetMetadata(rawMetadata);
+  const stampedMetadata = routing.workTarget
+    ? {
+        ...(sanitizedMetadata ?? {}),
+        [WORK_TARGET_INSTANCE_KEY]: routing.workTarget.targetInstanceId ?? WORK_TARGET_NONE,
+      }
+    : sanitizedMetadata;
+  const deliveredPayload = (() => {
+    if (!routing.workTarget && sanitizedMetadata === rawMetadata) return payload;
+    const next: Record<string, unknown> = { ...payload };
+    if (stampedMetadata && Object.keys(stampedMetadata).length > 0) next.metadata = stampedMetadata;
+    else delete next.metadata;
+    return next;
+  })();
   const interrupted = new Map<string, Omit<CommandResultInterrupt, "at">>();
   await deliverToAudience({
     env, audience, label: "Channel", ...(self ? { self } : {}),
@@ -313,7 +357,7 @@ async function deliverChannelMessage(
       // A notification is named only for a reader it is for: a tombstone carries none.
       const notification = share.human ? notifications.get(share.owner) : undefined;
       return runtimeJsonRequest(RUNTIME_CHANNEL_MESSAGE_URL, {
-        ...payload,
+        ...deliveredPayload,
         recipientUserIds: share.human ? [share.owner] : [],
         ...(notification ? { recipientNotifications: [notification] } : {}),
         instances: share.instances,

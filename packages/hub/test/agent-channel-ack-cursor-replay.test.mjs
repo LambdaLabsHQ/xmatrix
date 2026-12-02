@@ -138,17 +138,19 @@ test("a newcomer's join window is context, and a catch-up backlog is work", asyn
     .every((frame) => !("interruptRequested" in frame)));
 });
 
-test("catch-up steers like live delivery: an exact address interrupts, other replies join the turn", async () => {
-  const agent = (sequence, body) => ({ ...CORPUS[sequence - 1], body,
+test("catch-up steers like live delivery: an exact address interrupts, a targeted reply joins the turn, unmentioned Agent posts stay context", async () => {
+  const agent = (sequence, body, metadata) => ({ ...CORPUS[sequence - 1], body,
+    ...(metadata ? { metadata } : {}),
     from: { kind: "agent", label: "codex", identityId: "agent-peer", agentName: "codex", userId: "user-2" } });
-  const corpus = CORPUS.map((message) => message.sequence === 19 ? agent(19, "@builder:3 stop that")
-    : message.sequence === 20 ? agent(20, "done on my side") : message);
+  const corpus = CORPUS.map((message) => message.sequence === 18 ? agent(18, "@builder:3 stop that")
+    : message.sequence === 19 ? agent(19, "replying to your block", { xmatrixWorkTargetInstanceId: "instance-steer" })
+      : message.sequence === 20 ? agent(20, "done on my side") : message);
   const runtime = { ...session("instance-steer"), principal: { ...session("instance-steer").principal, agentName: "builder" },
     run: { ...session("instance-steer").run, channelInstanceId: "3" } };
-  const batch = await port(18, corpus).join(runtime, { type: "join_channel", channelId: CHANNEL_ID, historyLimit: 50 });
+  const batch = await port(17, corpus).join(runtime, { type: "join_channel", channelId: CHANNEL_ID, historyLimit: 50 });
   assert.deepEqual(batch.filter((frame) => frame.type === "channel_history_replay")
-    .map((frame) => [frame.message.sequence, frame.interruptRequested, frame.steerAllowed]),
-  [[19, true, undefined], [20, true, true]]);
+    .map((frame) => [frame.message.sequence, frame.deliveryIntent ?? "work", frame.interruptRequested, frame.steerAllowed]),
+  [[18, "work", true, undefined], [19, "work", true, true], [20, "context", false, undefined]]);
 });
 
 test("a reconnect that offers its own waterline is work, never orientation", async () => {
