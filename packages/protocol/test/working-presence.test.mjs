@@ -141,15 +141,26 @@ test("workingPresenceFromLiveFrame follows explicit → anchor → reply → wor
     since: 4_000,
   });
 
-  const idle = workingPresenceFromLiveFrame({
+  const idleResting = workingPresenceFromLiveFrame({
     instanceId: "inst-1",
     state: "idle",
     anchorMessageId: "old-msg-1",
   }, 7_000);
-  assert.deepEqual(idle, {
+  assert.deepEqual(idleResting, {
     actor: { kind: "agent", id: "inst-1" },
+    blockId: "old-msg-1",
     verb: "idle",
     since: 7_000,
+  });
+
+  const idleUnanchored = workingPresenceFromLiveFrame({
+    instanceId: "inst-1",
+    state: "idle",
+  }, 7_500);
+  assert.deepEqual(idleUnanchored, {
+    actor: { kind: "agent", id: "inst-1" },
+    verb: "idle",
+    since: 7_500,
   });
 });
 

@@ -715,6 +715,26 @@ jobs:
             echo "::notice::No verified prebuilt Web bundle for $XMATRIX_DEPLOY_SHA; building it here"
           fi
 
+      # Production Web builds enable browser source maps (`XMATRIX_WEB_SOURCE_MAPS=1`),
+      # which changes Next.js's webpack cache version relative to PR `web-build`.
+      # Keep an isolated `next-cache-prod-*` family restored by both `web-prebuild`
+      # and fallback `web-build`, written only by trusted `main` prebuild runs.
+      - name: Point the production Next.js build cache at the Actions cache
+        if: steps.prebuilt.outputs.hit != 'true' && runner.environment == 'github-hosted'
+        shell: bash
+        run: echo "XMATRIX_NEXT_CACHE_DIR=$HOME/.cache/xmatrix/next-cache/prod" >> "$GITHUB_ENV"
+
+      - name: Restore the production Next.js build cache
+        id: next-cache
+        if: steps.prebuilt.outputs.hit != 'true' && runner.environment == 'github-hosted'
+        uses: actions/cache/restore@v6
+        with:
+          path: ~/.cache/xmatrix/next-cache/prod
+          key: next-cache-prod-${{ hashFiles('pnpm-lock.yaml') }}-${{ inputs.deploy_sha }}
+          restore-keys: |
+            next-cache-prod-${{ hashFiles('pnpm-lock.yaml') }}-
+            next-cache-prod-
+
       # `build:cloudflare` builds `@xmatrix/protocol` and runs `next build` with
       # its own lint and typecheck (including generated `.next/types`) on the
       # native SWC binding CI and e2e test; neither a preceding `tsc --noEmit`
@@ -723,7 +743,7 @@ jobs:
         if: steps.prebuilt.outputs.hit != 'true'
         env:
           XMATRIX_WEB_SOURCE_MAPS: ${{ secrets.SENTRY_AUTH_TOKEN != '' && '1' || '' }}
-        run: pnpm --filter @xmatrix/web build:cloudflare
+        run: node scripts/next-build-cache.mjs -- pnpm --filter @xmatrix/web build:cloudflare
 
       # Browser stack traces resolve against maps held by error reporting; the
       # deployed assets never serve them.
@@ -767,6 +787,13 @@ jobs:
           --bucket xmatrix-release-assets
           --prefix ${{ inputs.target == 'web-prebuild' && format('handoffs/web-prebuilt/{0}', inputs.deploy_sha) || format('handoffs/web/{0}', github.run_id) }}/${{ github.run_attempt }}/bundle
           --directory "${{ runner.temp }}/xmatrix-web-handoff"
+
+      - name: Save the production Next.js build cache
+        if: github.ref == 'refs/heads/main' && inputs.target == 'web-prebuild' && steps.prebuilt.outputs.hit != 'true' && runner.environment == 'github-hosted' && success() && steps.next-cache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v6
+        with:
+          path: ~/.cache/xmatrix/next-cache/prod
+          key: next-cache-prod-${{ hashFiles('pnpm-lock.yaml') }}-${{ inputs.deploy_sha }}
 
   web:
     name: ${{ inputs.target == 'web' && 'deploy' || 'inactive-web' }}

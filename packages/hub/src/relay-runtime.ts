@@ -62,6 +62,10 @@ import {
   readChannelAgentPresenceDelivery,
   RELAY_RUNTIME_CHANNEL_AGENT_PRESENCE_PATH,
 } from "./runtime-transport/channel-agent-presence-delivery";
+import {
+  parseAgentAttentionDelivery,
+  RELAY_RUNTIME_AGENT_ATTENTION_PATH,
+} from "./runtime-transport/agent-attention";
 import { parseChannelLiveWatch } from "./runtime-transport/live-output-watches";
 import {
   readInstanceLiveDelivery,
@@ -532,6 +536,14 @@ export class RelayRuntimeLive extends DurableObject<Env> {
       const delivery = await readInstanceLiveDelivery(request).catch(() => undefined);
       if (!delivery) return Response.json({ error: "Invalid Instance live delivery" }, { status: 400 });
       return observableDeliveryResponse(this.productAdapter?.deliverInstanceLive(delivery) ?? 0);
+    }
+    if (request.method === "POST" && url.pathname === RELAY_RUNTIME_AGENT_ATTENTION_PATH) {
+      if (!this.productAdapter) return runtimeTransportUnavailable("product");
+      const delivery = parseAgentAttentionDelivery(await request.json().catch(() => undefined));
+      if (!delivery) return Response.json({ error: "Invalid Agent attention delivery" }, { status: 400 });
+      return Response.json({ ok: true, updated: this.productAdapter.recordAgentAttention(delivery) }, {
+        headers: { "cache-control": "no-store" },
+      });
     }
     if (request.method === "POST" && url.pathname === RELAY_RUNTIME_HUMAN_OBSERVABLE_EVENT_PATH) {
       if (!this.productAdapter) return runtimeTransportUnavailable("product");
