@@ -508,11 +508,13 @@ pub(crate) async fn run_claude_print_external(run: ExternalRun<'_>) -> error::Re
         let initial_source = has_initial_message
             .then(|| crate::env_initial_message_source(Some(&channel_id)))
             .flatten();
+        let initial_image_paths = (!initial_message_attachment_files.image_paths().is_empty())
+            .then(|| initial_message_attachment_files.image_paths().to_vec());
         run_claude_stream_turn(
             &mut session,
             prompt,
             initial_message_attachments,
-            None,
+            initial_image_paths,
             channel_id.clone(),
             None,
             initial_source.as_ref(),
