@@ -1,4 +1,5 @@
 import handler from "./.open-next/worker.js";
+import { serveReleaseAssetFromWorker } from "./release-download.mjs";
 import { siteOriginRedirect } from "./site-host.mjs";
 export * from "./.open-next/worker.js";
 
@@ -14,6 +15,8 @@ export default {
     }
     const toApp = siteOriginRedirect(url, env);
     if (toApp) return toApp;
+    const releaseAsset = await serveReleaseAssetFromWorker(request, url, env, ctx);
+    if (releaseAsset) return releaseAsset;
     if (request.method === "GET" || request.method === "HEAD") {
       const asset = await env.ASSETS.fetch(request);
       if (asset.status !== 404) {
