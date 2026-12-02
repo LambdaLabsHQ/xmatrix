@@ -573,7 +573,7 @@ struct RepoPoolManifest {
 }
 
 /// Exact binding authority for rebind expected side (includes slotId).
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct BindingAuthority {
     pub session_key: String,
     pub instance_id: String,
@@ -4601,17 +4601,26 @@ pub(crate) fn git_command(cwd: &Path, args: &[&str]) -> tokio::process::Command 
     command
 }
 
-async fn git_output(cwd: &Path, args: &[&str], timeout: Duration) -> Result<std::process::Output, GitCommandError> {
-    let mut command = git_command(cwd, args);
+pub(crate) fn spawn_guarded_command(
+    mut command: tokio::process::Command,
+) -> Result<(tokio::process::Child, xmatrix_process_tree::ProcessTreeGuard), String> {
     command
         .stdout(std::process::Stdio::piped())
         .stderr(std::process::Stdio::piped())
         .kill_on_drop(true);
     xmatrix_process_tree::configure_tokio_process_tree(&mut command);
-    let mut child = command.spawn().map_err(|error| GitCommandError::new(GitRunError::Failed, &error.to_string()))?;
+    let mut child = command
+        .spawn()
+        .map_err(|error| format!("failed to start: {error}"))?;
+    let tree = xmatrix_process_tree::guard_tokio_child(&mut child)
+        .map_err(|error| format!("process-tree setup failed: {error}"))?;
+    Ok((child, tree))
+}
+
+async fn git_output(cwd: &Path, args: &[&str], timeout: Duration) -> Result<std::process::Output, GitCommandError> {
+    let (child, mut tree) = spawn_guarded_command(git_command(cwd, args))
+        .map_err(|error| GitCommandError::new(GitRunError::Failed, &error))?;
     // A timed-out fetch also stops the helpers it started (ssh, credentials).
-    let mut tree =
-        xmatrix_process_tree::guard_tokio_child(&mut child).map_err(|error| GitCommandError::new(GitRunError::Failed, &error.to_string()))?;
     let output = match tokio::time::timeout(timeout, child.wait_with_output()).await {
         Err(_) => {
             let _ = tree.terminate();

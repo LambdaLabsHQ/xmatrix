@@ -1784,23 +1784,10 @@ async fn gh(args: &[&str], timeout: Duration) -> Result<String, String> {
 fn spawn_guarded_command(
     program: &str,
     args: &[&str],
-    mut command: tokio::process::Command,
+    command: tokio::process::Command,
 ) -> Result<(tokio::process::Child, process_tree::ProcessTreeGuard), String> {
-    command
-        .stdout(std::process::Stdio::piped())
-        .stderr(std::process::Stdio::piped())
-        .kill_on_drop(true);
-    process_tree::configure_tokio_process_tree(&mut command);
-    let mut child = command
-        .spawn()
-        .map_err(|err| format!("{program} {} failed to start: {err}", args.join(" ")))?;
-    let process_tree = process_tree::guard_tokio_child(&mut child).map_err(|err| {
-        format!(
-            "{program} {} process-tree setup failed: {err}",
-            args.join(" ")
-        )
-    })?;
-    Ok((child, process_tree))
+    repo_pool::spawn_guarded_command(command)
+        .map_err(|err| format!("{program} {} {err}", args.join(" ")))
 }
 
 async fn command_output(
