@@ -1300,7 +1300,7 @@ test("cursor FLIP glide animates smoothly across blocks and settles with zero re
   const inst = agent.instances[0]!;
   const history = channelHistory(2, "glide", (row) => (
     row === 1
-      ? "请 @agent0:1 看一下这段光标防抖与丝滑滑移方案，阅读时先用柔和的思考框选标出关注句，再自然淡出。"
+      ? "请 @agent0:1 看一下这段光标防抖与丝滑滑移方案。第二句用于验证思考框选持续约 6 秒后自然淡出，且光标稳稳停在关注句句尾绝不跳变。"
       : "第二段：切换到写入态时，光标立刻以 260ms 缓出曲线丝滑滑落至此，且正常写作严格保持零背景高亮。"
   ));
   const firstId = history[0]!.messageId;
@@ -1353,9 +1353,32 @@ test("cursor FLIP glide animates smoothly across blocks and settles with zero re
     await page.screenshot({ path: `${process.env.READING_SELECTION_SCREENSHOT_DIR}/reading-selection-1280.png` });
   }
 
-  // Wait > 2.4s dwell window -> transient reading highlight fades out and disappears automatically while cursor stays parked.
-  await expect(readingHighlight1).toHaveCount(0, { timeout: 4_000 });
+  const readCaretGeometry = () => caret1.evaluate((el) => {
+    const rect = el.getBoundingClientRect();
+    return {
+      left: rect.left,
+      top: rect.top,
+      beforeSecondSentence: Boolean(el.nextSibling?.textContent?.includes("第二句")),
+      animCount: ((window as unknown as { __cursorAnimLog?: unknown[] }).__cursorAnimLog ?? []).length,
+    };
+  });
+
+  // Capture exact caret geometry and animation count while the reading highlight is visible.
+  const beforeExpiry = await readCaretGeometry();
+  expect(beforeExpiry.beforeSecondSentence).toBe(true);
+
+  // Confirm the 6s dwell holds well past the old 2.4s window before fading out cleanly.
+  await page.waitForTimeout(3_000);
+  await expect(readingHighlight1.first()).toBeVisible();
+
+  // Wait for the ~6.0s dwell window to complete -> reading highlight clears while the mid-block caret stays rock-solid (<= 1px delta, 0 spurious FLIP).
+  await expect(readingHighlight1).toHaveCount(0, { timeout: 6_000 });
   await expect(caret1).toBeVisible();
+  const afterExpiry = await readCaretGeometry();
+  expect(afterExpiry.beforeSecondSentence).toBe(true);
+  expect(Math.abs(afterExpiry.left - beforeExpiry.left)).toBeLessThanOrEqual(1);
+  expect(Math.abs(afterExpiry.top - beforeExpiry.top)).toBeLessThanOrEqual(1);
+  expect(afterExpiry.animCount).toBe(beforeExpiry.animCount);
 
   // Move to Block 2 (writing -> 0ms immediate cross-block move) -> must fire 260ms FLIP glide animation and emit ZERO reading highlight.
   sendPresence(secondId, "writing");

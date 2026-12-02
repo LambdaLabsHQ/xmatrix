@@ -2698,7 +2698,7 @@ interface ReadingFocusDescriptor {
 
 function useTransientReadingSelection(
   focus: ReadingFocusDescriptor | undefined,
-  body: string,
+  span: { readonly start: number; readonly end: number } | undefined,
 ): CollaborativeSelectionRange | undefined {
   const triggerKey = focus ? `${focus.actorId}:${focus.since}` : null;
   const [dwellState, setDwellState] = useState<{
@@ -2734,14 +2734,9 @@ function useTransientReadingSelection(
   }, [triggerKey]);
 
   return useMemo<CollaborativeSelectionRange | undefined>(() => {
-    if (!focus || !triggerKey) return undefined;
+    if (!focus || !triggerKey || !span) return undefined;
     const phase = dwellState?.key === triggerKey ? dwellState.phase : "visible";
     if (phase === "expired") return undefined;
-    const explicit = typeof focus.selectionStart === "number" && typeof focus.selectionEnd === "number"
-      ? { start: focus.selectionStart, end: focus.selectionEnd }
-      : null;
-    const span = extractReadingFocusRange(body, { actorName: focus.actorName, explicit });
-    if (!span) return undefined;
     return {
       start: span.start,
       end: span.end,
@@ -2752,7 +2747,7 @@ function useTransientReadingSelection(
       kind: "reading",
       ...(phase === "fading" ? { fading: true } : {}),
     };
-  }, [body, dwellState, focus, triggerKey]);
+  }, [dwellState, focus, span, triggerKey]);
 }
 
 const MessageRow = memo(function MessageRow({
@@ -3690,10 +3685,19 @@ const MessageRow = memo(function MessageRow({
   const activeEditRange = activeInlineCursor && !writing
     ? collaborativeInkRange(baselineBodyRef.current, displayBody)
     : undefined;
-  const activeReadingSelection = useTransientReadingSelection(
-    recalled || editing || hasCardBody || writing ? undefined : readingFocus,
-    displayBody,
-  );
+  const stableReadingFocus = recalled || editing || hasCardBody || writing ? undefined : readingFocus;
+  const readingFocusSpan = useMemo(() => {
+    if (!stableReadingFocus) return undefined;
+    const explicit = typeof stableReadingFocus.selectionStart === "number"
+      && typeof stableReadingFocus.selectionEnd === "number"
+      ? { start: stableReadingFocus.selectionStart, end: stableReadingFocus.selectionEnd }
+      : null;
+    return extractReadingFocusRange(displayBody, {
+      actorName: stableReadingFocus.actorName,
+      explicit,
+    }) ?? undefined;
+  }, [displayBody, stableReadingFocus]);
+  const activeReadingSelection = useTransientReadingSelection(stableReadingFocus, readingFocusSpan);
   const mergedCollaborativeSelections = useMemo<readonly CollaborativeSelectionRange[] | undefined>(() => {
     if (!activeReadingSelection) return collaborativeSelections;
     if (!collaborativeSelections || collaborativeSelections.length === 0) return [activeReadingSelection];
@@ -3816,9 +3820,12 @@ const MessageRow = memo(function MessageRow({
     }
     if (restingAgentWorkingCursor) {
       const rest = (parkedCursors ?? []).filter((item) => item.actorId !== restingAgentWorkingCursor.actorId);
-      const readingAnchor = activeReadingSelection && activeReadingSelection.actorId === restingAgentWorkingCursor.actorId
-        ? { editStartOffset: activeReadingSelection.start, editEndOffset: activeReadingSelection.end }
-        : {};
+      const readingAnchor =
+        stableReadingFocus
+        && readingFocusSpan
+        && stableReadingFocus.actorId === restingAgentWorkingCursor.actorId
+          ? { editStartOffset: readingFocusSpan.start, editEndOffset: readingFocusSpan.end }
+          : {};
       return {
         ...toParkedNode(restingAgentWorkingCursor),
         ...readingAnchor,
@@ -3834,7 +3841,7 @@ const MessageRow = memo(function MessageRow({
       };
     }
     return undefined;
-  }, [activeEditRange, activeInlineCursor, activeReadingSelection, displayBody.length, editing, extraActiveCursors, hasCardBody, liveStream.advancing, message.id, message.messageId, onCursorFlagClick, parkedCursors, recalled, workingCursor, writing]);
+  }, [activeEditRange, activeInlineCursor, displayBody.length, editing, extraActiveCursors, hasCardBody, liveStream.advancing, message.id, message.messageId, onCursorFlagClick, parkedCursors, readingFocusSpan, recalled, stableReadingFocus, workingCursor, writing]);
 
   const richMessage = useMemo(
     () => prepareRichMessageContent({
