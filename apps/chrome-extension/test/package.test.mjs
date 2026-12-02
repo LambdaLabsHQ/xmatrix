@@ -34,6 +34,8 @@ test("the package is an extension Chrome loads, with the app built into it", asy
   }
 
   // The panel frames this page; everything it loads is in the package.
+  const sidepanelHtml = fs.readFileSync(path.join(out, manifest.side_panel.default_path), "utf8");
+  assert.match(sidepanelHtml, /<iframe[^>]*\bid="app"[^>]*\ballow="[^"]*\bmicrophone\b/u);
   const page = fs.readFileSync(path.join(out, "app/index.html"), "utf8");
   for (const [, file] of page.matchAll(/(?:src|href)="([^"]+)"/gu)) assert.ok(shipped.includes(`app/${file}`), `the page loads ${file}`);
   // An extension page may run no inline script, and Chrome refuses a package with a `_` name in it.

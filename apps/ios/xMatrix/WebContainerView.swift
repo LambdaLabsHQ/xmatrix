@@ -182,6 +182,8 @@ struct WebContainerView: UIViewRepresentable {
 
             let configuration = WKWebViewConfiguration()
             configuration.defaultWebpagePreferences.allowsContentJavaScript = true
+            configuration.allowsInlineMediaPlayback = true
+            configuration.mediaTypesRequiringUserActionForPlayback = []
             configuration.userContentController = userContentController
             configuration.websiteDataStore = .default()
 
@@ -763,6 +765,46 @@ struct WebContainerView: UIViewRepresentable {
             webView.evaluateJavaScript(NativeAttachmentPicker.readArmedSourceScript) { result, _ in
                 presentWithSource(NativeAttachmentPicker.parseArmedSource(result))
             }
+        }
+
+        static func mediaCaptureDecision(
+            protocol scheme: String,
+            host: String,
+            port: Int,
+            type: WKMediaCaptureType
+        ) -> WKPermissionDecision {
+            var components = URLComponents()
+            components.scheme = scheme
+            components.host = host
+            if port > 0 {
+                components.port = port
+            }
+            guard let originURL = components.url, AppConfiguration.isTrustedNavigation(originURL) else {
+                return .deny
+            }
+            switch type {
+            case .microphone:
+                return .grant
+            case .camera, .cameraAndMicrophone:
+                return .prompt
+            @unknown default:
+                return .deny
+            }
+        }
+
+        func webView(
+            _ webView: WKWebView,
+            requestMediaCapturePermissionFor origin: WKSecurityOrigin,
+            initiatedByFrame frame: WKFrameInfo,
+            type: WKMediaCaptureType,
+            decisionHandler: @escaping (WKPermissionDecision) -> Void
+        ) {
+            decisionHandler(Self.mediaCaptureDecision(
+                protocol: origin.protocol,
+                host: origin.host,
+                port: origin.port,
+                type: type
+            ))
         }
 
         // The page's window.alert, confirm and prompt. Without these a web view
