@@ -502,9 +502,7 @@ test("Space members and their Agent Runs can discover and launch each other's Ag
 });
 
 test("tagged rejection is persisted and queryable through the real Hub without a Run", async () => {
-  const worker = await startPgHubWorker({ vars: { XMATRIX_MOCK_AUTH_TOKEN: MOCK_TOKEN,
-    XMATRIX_MOCK_AUTH_USER_ID: `preflight-${randomUUID()}`, XMATRIX_MOCK_AUTH_EMAIL: 'preflight@example.test',
-    XMATRIX_MOCK_AUTH_NAME: 'Preflight E2E' } });
+  const worker = await startMockUserHubWorker({ id: `preflight-${randomUUID()}`, email: 'preflight@example.test', name: 'Preflight E2E' });
   try {
     const headers = { Authorization: `Bearer ${MOCK_TOKEN}`, 'content-type': 'application/json' };
     const channel = await json(await worker.fetch('/api/channels', { method: 'POST', headers,

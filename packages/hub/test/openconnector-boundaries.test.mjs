@@ -1,17 +1,16 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { OPENCONNECTOR_ACTIONS, verifyOpenConnector } from "../src/connectors/actions/openconnector.ts";
+import { withFetch } from "./support/fetch-responses.mjs";
 
 const credentials = { runtimeUrl: "https://runtime.example/connector", runtimeToken: "runtime-token" };
-async function reply(body, operation, status = 200, invalidTokenStatus = 401) {
+function reply(body, operation, status = 200, invalidTokenStatus = 401) {
   const calls = [];
-  const original = globalThis.fetch;
-  globalThis.fetch = async (url, init) => {
+  return withFetch(async (url, init) => {
     const isProbe = new Headers(init.headers).get("authorization")?.startsWith("Bearer xmatrix-invalid-");
     calls.push({ init, url: String(url) });
     return new Response(JSON.stringify(body), { status: isProbe ? invalidTokenStatus : status });
-  };
-  try { await operation(calls); } finally { globalThis.fetch = original; }
+  }, () => operation(calls));
 }
 const search = () => OPENCONNECTOR_ACTIONS.search.execute({ credentials }, { service: "gmail" });
 const execute = () => OPENCONNECTOR_ACTIONS.run.execute({ credentials }, { action: "gmail.send_email", input: "{}" });

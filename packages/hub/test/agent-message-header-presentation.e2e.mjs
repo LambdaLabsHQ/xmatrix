@@ -9,7 +9,7 @@ import {
   openWebSocket,
   prepareFreshCodexRun,
 } from "./e2e-utils.mjs";
-import { startPgHubWorker } from "./agent-launch-postgres.fixture.mjs";
+import { startMockUserHubWorker } from "./agent-launch-postgres.fixture.mjs";
 
 /* The tags on an Agent message header -- model, effort, status chips -- are an
    immutable send-time snapshot, so a message committed without one is bare
@@ -34,14 +34,7 @@ const MOCK_TOKEN = "agent-message-header-presentation-token";
 
 test("an Agent message commits the presentation its runtime reported", async () => {
   const userId = `agent-header-presentation-${randomUUID()}`;
-  const worker = await startPgHubWorker({
-    vars: {
-      XMATRIX_MOCK_AUTH_TOKEN: MOCK_TOKEN,
-      XMATRIX_MOCK_AUTH_USER_ID: userId,
-      XMATRIX_MOCK_AUTH_EMAIL: "agent-header-presentation@example.com",
-      XMATRIX_MOCK_AUTH_NAME: "Agent Header Presentation",
-    },
-  });
+  const worker = await startMockUserHubWorker({ id: userId, email: "agent-header-presentation@example.com", name: "Agent Header Presentation", token: MOCK_TOKEN });
   let runtime;
   let human;
   try {

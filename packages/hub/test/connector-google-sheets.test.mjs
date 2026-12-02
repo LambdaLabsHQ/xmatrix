@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
+import { withProviderResponses } from "./support/fetch-responses.mjs";
 import { GOOGLE_SHEETS_ACTIONS as actions, googleCellRange, googleSpreadsheetTarget } from "../src/connectors/actions/google-sheets.ts";
 import { getAppConnectorProvider } from "../src/app-connectors.ts";
 import { actionRefusal } from "../src/connectors/connector-commands.ts";
@@ -9,14 +10,12 @@ const credentials = { oauthToken: "fixture-google-token" };
 async function run(actionId, text, responses, target = spreadsheet, captureCalls = () => {}) {
   const action = actions[actionId], input = action.parse({ target, text });
   assert.equal(typeof input, "object", typeof input === "string" ? input : "");
-  const original = globalThis.fetch, calls = [];
-  globalThis.fetch = async (url, init = {}) => {
-    calls.push({ url: new URL(url), method: init.method ?? "GET", headers: new Headers(init.headers), body: init.body ? JSON.parse(init.body) : undefined });
-    const next = responses.shift(); assert.ok(next, `unexpected provider call: ${url}`);
-    if (next.error) throw next.error;
-    return new Response(JSON.stringify(next.body ?? next), { status: next.status ?? 200 });
-  };
-  try { return { result: await action.execute({ credentials }, input), calls }; } finally { globalThis.fetch = original; captureCalls(calls); }
+  const normalized = responses.map(r => r.error || "body" in r || "status" in r ? r : { body: r });
+  let captured = [];
+  try {
+    const { result, calls } = await withProviderResponses(normalized, (seen) => { captured = seen; return action.execute({ credentials }, input); });
+    return { result, calls: calls.map(call => ({ ...call, url: new URL(call.url) })) };
+  } finally { captureCalls(captured.map(call => ({ ...call, url: new URL(call.url) }))); }
 }
 const update = (range, values) => JSON.stringify({ range, values });
 const receipt = (range, rows, columns) => ({ spreadsheetId: spreadsheet, updatedRange: range, updatedRows: rows, updatedColumns: columns, updatedCells: rows * columns });

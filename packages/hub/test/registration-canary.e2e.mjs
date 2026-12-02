@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import {
   admitRegisteredSpawn, connectAgent, inTestTransaction, launchMentionedCodexRun, MOCK_TOKEN, randomUUID,
-  sendStopResult, startPgHubWorker,
+  sendStopResult, startMockUserHubWorker,
 } from "./agent-launch-postgres.fixture.mjs";
 import { runAgentConnection, waitForChannelHistoryMessage } from "./agent-mention-spawn.fixture.mjs";
 
@@ -11,10 +11,7 @@ import { runAgentConnection, waitForChannelHistoryMessage } from "./agent-mentio
 // run credential, Agent connection, Channel join and an Agent-authored reply.
 test("a registered Agent launches, authorizes and is heard end to end", async () => {
   const userId = `registration-canary-${randomUUID()}`;
-  const worker = await startPgHubWorker({ vars: {
-    XMATRIX_MOCK_AUTH_TOKEN: MOCK_TOKEN, XMATRIX_MOCK_AUTH_USER_ID: userId,
-    XMATRIX_MOCK_AUTH_EMAIL: "registration-canary@example.com", XMATRIX_MOCK_AUTH_NAME: "Registration Canary",
-  } });
+  const worker = await startMockUserHubWorker({ id: userId, email: "registration-canary@example.com", name: "Registration Canary" });
   let daemon;
   let agent;
   try {

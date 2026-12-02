@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
+import { withProviderResponses } from "./support/fetch-responses.mjs";
 import { connectorProvider } from "../src/connectors/registry.ts";
 import { parseActionCommand } from "../src/connectors/action-parse.ts";
 
@@ -13,15 +14,7 @@ const page = { startAt: 0, total: 1, maxResults: 21,
 const sites = [{ id: "cloud-A", url: "https://company.atlassian.net", scopes: ["read:jira-work"] }];
 const oauth = { oauthToken: "fixture-token", cloudId: "cloud-A", siteUrl: "https://stale.atlassian.net", apiToken: "stale-api-token" };
 async function run(responses, credentials = oauth, calls = []) {
-  const before = globalThis.fetch;
-  globalThis.fetch = async (url, init) => {
-    calls.push({ url: String(url), headers: new Headers(init.headers), method: init.method ?? "GET" });
-    assert.ok(responses.length, "no extra request or automatically followed content");
-    const response = responses.shift();
-    return Response.json(response.body, { status: response.status ?? 200 });
-  };
-  try { return await action.execute({ credentials }, { issue: "ENG-9" }); }
-  finally { globalThis.fetch = before; }
+  return (await withProviderResponses(responses, () => action.execute({ credentials }, { issue: "ENG-9" }), { calls })).result;
 }
 const success = () => [{ body: sites }, { body: issue }, { body: page }];
 

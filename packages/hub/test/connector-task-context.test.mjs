@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
+import { withProviderResponses } from "./support/fetch-responses.mjs";
 
 import { APP_CONNECTOR_PROVIDER_MANIFESTS } from "../../protocol/src/app-connector-manifests.ts";
 import { parseActionCommand } from "../src/connectors/action-parse.ts";
@@ -17,17 +18,13 @@ async function run(providerId, command, responses, calls = [], credentials = {})
   const action = connectorProvider(providerId).actions[parsed.actionId];
   const input = action.parse(parsed.statement);
   assert.equal(typeof input, "object", String(input));
-  const previous = globalThis.fetch;
-  globalThis.fetch = async (url, init = {}) => {
-    calls.push({ url: String(url), method: init.method ?? "GET", headers: new Headers(init.headers),
-      json: init.body ? JSON.parse(init.body) : undefined });
-    assert.ok(responses.length, "no unbounded extra provider request");
-    const response = responses.shift();
-    return new Response(JSON.stringify(response.body), { status: response.status ?? 200 });
-  };
+  const seen = [];
   try {
-    return await action.execute({ credentials: { oauthToken: "opaque-test-token", ...credentials } }, input);
-  } finally { globalThis.fetch = previous; }
+    return (await withProviderResponses(responses, () =>
+      action.execute({ credentials: { oauthToken: "opaque-test-token", ...credentials } }, input), { calls: seen })).result;
+  } finally {
+    calls.push(...seen.map(call => ({ ...call, json: call.body })));
+  }
 }
 
 test("task read actions use the current Channel read policy and their writes run by default", () => {

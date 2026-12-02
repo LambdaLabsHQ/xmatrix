@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { createHash, randomBytes } from "node:crypto";
 import test from "node:test";
 import pg from "pg";
-import { json, MOCK_TOKEN, randomUUID, startPgHubWorker } from "./agent-launch-postgres.fixture.mjs";
+import { json, MOCK_TOKEN, randomUUID, startMockUserHubWorker } from "./agent-launch-postgres.fixture.mjs";
 
 const REDIRECT = "https://chat.example.test/connector/callback";
 const APP = "https://xmatrix.test";
@@ -11,10 +11,7 @@ const APP = "https://xmatrix.test";
 // and reads their Space's pages with the member's own access.
 test("an outside app connects over OAuth and reads the member's pages through MCP", async () => {
   const userId = `mcp-${randomUUID()}`;
-  const worker = await startPgHubWorker({ vars: {
-    XMATRIX_MOCK_AUTH_TOKEN: MOCK_TOKEN, XMATRIX_MOCK_AUTH_USER_ID: userId,
-    XMATRIX_MOCK_AUTH_EMAIL: "mcp@example.com", XMATRIX_MOCK_AUTH_NAME: "Mcp Member",
-  } });
+  const worker = await startMockUserHubWorker({ id: userId, email: "mcp@example.com", name: "Mcp Member" });
   const db = new pg.Client({ connectionString: worker.postgresUrl });
   await db.connect();
   try {
