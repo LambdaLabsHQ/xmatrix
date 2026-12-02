@@ -51,7 +51,7 @@ test("a used-up Free Space asks above the composer, clear of the conversation, a
   await page.locator(".app-message-timeline [data-testid='document-tail-trigger']").click();
   await expect.poll(async () => {
     const [composerBox, noticeBox] = await Promise.all([
-      page.locator(".app-message-timeline [data-testid='document-tail-slot'] .app-composer-box").first().boundingBox(),
+      page.locator(".app-message-timeline [data-testid='document-tail-slot'] [data-live-block-editor='insert']").first().boundingBox(),
       notice.boundingBox(),
     ]);
     return composerBox && noticeBox ? composerBox.y + composerBox.height - noticeBox.y : Number.POSITIVE_INFINITY;

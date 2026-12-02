@@ -16,9 +16,14 @@ import { EditorView } from "prosemirror-view";
 import { yCursorPluginKey } from "y-prosemirror";
 import {
   channelReferenceToken, faceKey, gitHubFileReferenceFrom, gitHubFileReferenceHref, pageBlocks, pageReferenceToken,
-  staticFace, type FaceOf, type PageAuthor, type PageProgramStatus, type PageSummary,
+  staticFace, type FaceOf, type PageAuthor, type PageProgramStatus, type PageSummary, type SerializedSpace, type SerializedWorkspace,
 } from "@xmatrix/protocol";
+import { PlugZap } from "lucide-react";
+import { useComposerCompletion } from "@/components/dashboard/composer-completion";
+import { keyEvent, type ComposerField } from "@/components/dashboard/composer-editor";
 import { Face, FaceSpaceContext } from "@/components/dashboard/face";
+import { minimalTextPatch } from "@/components/dashboard/live-block-editor-helpers";
+import { APP_CONNECTORS } from "@/lib/app-connectors";
 import { useAuthToken } from "@/lib/auth-context";
 import { faceDirectory } from "@/lib/faces/face-directory";
 import type { ChannelReference } from "@/components/dashboard/message-reference-catalog";
@@ -198,7 +203,8 @@ function referenceItem(trigger: PageTrigger, candidate: ReferenceCandidate): Men
 }
 
 function triggerItems(trigger: PageTrigger, completion: PageCompletion | undefined,
-  sections: ReadonlyMap<string, PageSections>, fragment: PageLiveSession["fragment"]): MenuItem[] {
+  sections: ReadonlyMap<string, PageSections>, fragment: PageLiveSession["fragment"],
+  space: SerializedSpace | null = null): MenuItem[] {
   if (trigger.kind === "insert") {
     return matchingItems(trigger.query).map((item) => ({ key: item.label, label: item.label, hint: item.hint, icon: item.icon,
       run: (view) => {
@@ -240,7 +246,7 @@ function triggerItems(trigger: PageTrigger, completion: PageCompletion | undefin
       completion.summonInstance(instance, blockId, sharedPosition(view.state, fragment, trigger.from));
     },
   }));
-  return [...instances, ...matching(completion.agents, (agent) => agent.harness)
+  const agentRows: MenuItem[] = [...instances, ...matching(completion.agents, (agent) => agent.harness)
     .map((agent): MenuItem => ({
       key: agent.harness, label: agent.harness, hint: completion.instances.length ? "New Instance" : "Agent",
       icon: <Face of={{ kind: "agent", name: agent.harness, harness: agent.harness }} size="xs" shape="circle" glass={false}
@@ -252,6 +258,41 @@ function triggerItems(trigger: PageTrigger, completion: PageCompletion | undefin
         completion.summonAgent(agent.harness, blockId, sharedPosition(view.state, fragment, trigger.from));
       },
     }))];
+  const seenKeys = new Set(agentRows.map((item) => item.label.toLowerCase()));
+  if (completion.agents.length > 0 && "auto".includes(wanted) && !seenKeys.has("auto")) {
+    agentRows.push({
+      key: "agent:auto", label: "auto", hint: "Auto route",
+      icon: <Face of={{ kind: "agent", name: "auto" }} size="xs" shape="circle" glass={false}
+        className="pointer-events-none rounded-full" />,
+      run: (view) => { insertReference(trigger, "@auto")(view.state, view.dispatch, view); },
+    });
+  }
+  const humanRows: MenuItem[] = matching(space?.members ?? [], (m) => m.name || m.handle || m.userId)
+    .filter((m) => {
+      const handle = (m.handle || m.name || m.userId).trim();
+      return Boolean(handle) && !seenKeys.has(handle.toLowerCase());
+    })
+    .slice(0, 6)
+    .map((member): MenuItem => {
+      const label = (member.name || member.handle || member.userId).trim();
+      const handle = (member.handle || label).replace(/\s+/gu, "");
+      return {
+        key: `user:${member.userId}`, label, hint: "Member",
+        icon: <Face of={{ kind: "user", id: member.userId, name: label }} size="xs" shape="circle" glass={false}
+          className="pointer-events-none rounded-full" />,
+        run: (view) => { insertReference(trigger, `@${handle}`)(view.state, view.dispatch, view); },
+      };
+    });
+  const appRows: MenuItem[] = wanted.length > 0
+    ? matching(APP_CONNECTORS, (app) => `${app.id} ${app.name}`)
+        .slice(0, 4)
+        .map((app): MenuItem => ({
+          key: `app:${app.id}`, label: app.id, hint: app.name,
+          icon: <PlugZap className="size-4 text-muted-foreground" />,
+          run: (view) => { insertReference(trigger, `@${app.id}`)(view.state, view.dispatch, view); },
+        }))
+    : [];
+  return [...agentRows, ...humanRows, ...appRows];
 }
 
 /** The page `[[page#` names: the best match for what was typed before the `#`. */
@@ -288,6 +329,25 @@ function ToolButton({ label, active = false, disabled = false, onRun, children }
       {children}
     </button>
   );
+}
+
+const NO_PAGE_WORKSPACES: SerializedWorkspace[] = [];
+
+function activeTextblockSnapshot(state: EditorState): {
+  readonly blockStart: number;
+  readonly text: string;
+  readonly start: number;
+  readonly end: number;
+} | null {
+  const { $from, $to } = state.selection;
+  if (!$from.parent.isTextblock || $from.parent.type.spec.code) return null;
+  if (state.storedMarks?.some((mark) => mark.type === pageSchema.marks.code)
+    || $from.marks().some((mark) => mark.type === pageSchema.marks.code)) return null;
+  const blockStart = $from.start();
+  const text = $from.parent.textBetween(0, $from.parent.content.size, undefined, "\uFFFC");
+  const start = $from.parentOffset;
+  const end = $to.parent === $from.parent ? $to.parentOffset : start;
+  return { blockStart, text, start, end };
 }
 
 export function PageEditor({ session, canEdit, onBlockChange, onBlocks, actions, sections, follow, writeOn,
@@ -538,6 +598,57 @@ export function PageEditor({ session, canEdit, onBlockChange, onBlocks, actions,
   // The sections of pages `[[page#` named, as they are read.
   const [sectionsRead, setSectionsRead] = useState<ReadonlyMap<string, PageSections>>(() => new Map());
 
+  // Full `@` / launch-condition (`machine:` / `model:` / `effort:` / `repo:` / `workspace:`) & App completion
+  // ported directly onto the active Yjs textblock of the Page editor.
+  const activeBlockRef = useRef<{ blockStart: number; text: string; start: number; end: number } | null>(null);
+  const [blockDraftText, setBlockDraftText] = useState("");
+  const pageFieldRef = useRef<ComposerField | null>(null);
+  const applyPageBlockDraft = useCallback((nextText: string) => {
+    const current = view.current;
+    const snap = activeBlockRef.current;
+    if (!current || current.isDestroyed || !snap) return;
+    const latest = activeTextblockSnapshot(current.state);
+    if (!latest) return;
+    const patch = minimalTextPatch(latest.text, nextText);
+    const from = latest.blockStart + patch.start;
+    const to = latest.blockStart + patch.oldEnd;
+    const tr = current.state.tr.insertText(patch.insert, from, to);
+    current.dispatch(tr);
+    current.focus();
+  }, []);
+  const pageComposerContext = actions?.commentComposer;
+  const pageComposerCompletion = useComposerCompletion({
+    draft: blockDraftText,
+    onDraftChange: (next) => {
+      setBlockDraftText(next);
+      applyPageBlockDraft(next);
+    },
+    onInvocationSelect: (next) => {
+      setBlockDraftText(next);
+      applyPageBlockDraft(next);
+    },
+    onReferenceSelect: (next) => {
+      setBlockDraftText(next);
+      applyPageBlockDraft(next);
+    },
+    channel: null,
+    space: pageComposerContext?.space ?? null,
+    token: pageComposerContext?.token ?? null,
+    workspaces: pageComposerContext?.workspaces ?? NO_PAGE_WORKSPACES,
+    localContext: pageComposerContext?.localContext ?? null,
+    enabled: Boolean(canEdit && pageComposerContext?.space),
+    instanceTargetScope: "none",
+    onConfigureAppConnector: () => {
+      const spaceId = pageComposerContext?.space?.id;
+      if (spaceId) pageComposerContext?.onOpenAppsForSpace?.(spaceId);
+    },
+    onEditHarnessProfile: pageComposerContext?.onEditHarnessProfile,
+    fieldRef: pageFieldRef,
+    panelPlacement: "below",
+  });
+  const pageComposerCompletionRef = useRef(pageComposerCompletion);
+  pageComposerCompletionRef.current = pageComposerCompletion;
+
   const run = useCallback((command: Command) => {
     const current = view.current;
     if (!current) return;
@@ -601,6 +712,9 @@ export function PageEditor({ session, canEdit, onBlockChange, onBlocks, actions,
       // As in Google Docs: ⌘⌥M comments on the selection, or on the caret's paragraph.
       if (event.code === "KeyM" && event.altKey && (event.metaKey || event.ctrlKey) && openComment(_view, true)) return true;
       const trigger = menu.current.trigger;
+      if (!trigger && pageComposerCompletionRef.current.isCompletionOpen) {
+        if (pageComposerCompletionRef.current.handleCompletionKeyDown(keyEvent(event))) return true;
+      }
       // As in Cursor: Tab takes the suggested change in front of the reader, Escape leaves it.
       if (!trigger && !event.shiftKey && !event.metaKey && !event.ctrlKey && !event.altKey
         && suggestionsKey.getState(_view.state)?.hunks.length) {
@@ -671,6 +785,13 @@ export function PageEditor({ session, canEdit, onBlockChange, onBlocks, actions,
           setMenuIndex(0);
         }
         menu.current.trigger = next.trigger;
+        const blockSnap = activeTextblockSnapshot(this.state);
+        activeBlockRef.current = blockSnap;
+        const nextBlockText = blockSnap?.text ?? "";
+        setBlockDraftText((prev) => (prev === nextBlockText ? prev : nextBlockText));
+        if (pageFieldRef.current && blockSnap) {
+          pageComposerCompletionRef.current.syncCursor(pageFieldRef.current);
+        }
         // Metadata-only transactions do not move the selection menu. Document and selection changes
         // still render it, even when its controls match, to update its position.
         if (tr.docChanged || tr.selectionSet || tr.storedMarksSet || !sameValue(shownToolbar.current, next)) showToolbar(next);
@@ -697,6 +818,43 @@ export function PageEditor({ session, canEdit, onBlockChange, onBlocks, actions,
       },
     });
     view.current = editor;
+    const adapter: ComposerField = {
+      element: editor.dom,
+      get value() {
+        return activeBlockRef.current?.text ?? "";
+      },
+      set value(next: string) {
+        applyPageBlockDraft(next);
+      },
+      get selectionStart() {
+        return activeBlockRef.current?.start ?? 0;
+      },
+      get selectionEnd() {
+        return activeBlockRef.current?.end ?? 0;
+      },
+      get disabled() {
+        return !editable.current;
+      },
+      setSelectionRange(start: number, end: number) {
+        if (editor.isDestroyed) return;
+        const latest = activeTextblockSnapshot(editor.state);
+        if (!latest) return;
+        const maxOffset = latest.text.length;
+        const from = latest.blockStart + Math.max(0, Math.min(start, maxOffset));
+        const to = latest.blockStart + Math.max(0, Math.min(end, maxOffset));
+        editor.dispatch(editor.state.tr.setSelection(TextSelection.create(editor.state.doc, from, to)));
+        pageComposerCompletionRef.current.syncCursor(adapter);
+      },
+      focus(options?: FocusOptions) {
+        if (editor.isDestroyed) return;
+        editor.dom.focus(options);
+        editor.focus();
+      },
+      blur() {
+        if (!editor.isDestroyed) editor.dom.blur();
+      },
+    };
+    pageFieldRef.current = adapter;
     setDrawn({ view: editor, doc: editor.state.doc });
     showToolbar(readToolbar(editor));
     readBlocks(editor);
@@ -712,6 +870,7 @@ export function PageEditor({ session, canEdit, onBlockChange, onBlocks, actions,
       cancelAnimationFrame(measureFrame.current);
       measureFrame.current = 0;
       editor.destroy();
+      pageFieldRef.current = null;
       view.current = null;
       setDrawn(null);
     };
@@ -830,9 +989,13 @@ export function PageEditor({ session, canEdit, onBlockChange, onBlocks, actions,
   const fileAtPos = fileDraft !== null && current ? place(current.state.selection.from) : null;
   const trigger = canEdit && toolbar?.trigger && toolbar.focused ? toolbar.trigger : null;
   const menuItems = trigger && current
-    ? triggerItems(trigger, completion, sectionsRead, session.fragment) : [];
+    ? triggerItems(trigger, completion, sectionsRead, session.fragment, pageComposerContext?.space ?? null) : [];
   menu.current.items = menuItems;
   const menuAt = trigger && menuItems.length ? place(trigger.from) : null;
+  const composerCompletionOpen = Boolean(
+    canEdit && toolbar?.focused && !trigger && !commentDraft && pageComposerCompletion.isCompletionOpen,
+  );
+  const composerMenuAt = composerCompletionOpen && current ? place(current.state.selection.from) : null;
   const namedPage = trigger?.kind === "page" && trigger.section !== null && completion ? sectionPage(trigger, completion) : null;
   const readPage = completion?.readPage;
   useEffect(() => {
@@ -985,6 +1148,18 @@ export function PageEditor({ session, canEdit, onBlockChange, onBlocks, actions,
       {blame && drawn && <PageAuthorGutterLayer view={drawn.view} doc={drawn.doc} frame={frame} source={blame} />}
       {blame && drawn && <PageByline view={drawn.view} doc={drawn.doc} frame={frame} source={blame}
         writing={writing ?? (() => false)} />}
+      {composerCompletionOpen && composerMenuAt && (
+        <div
+          className="absolute z-30 w-[min(28rem,calc(100vw-2rem))]"
+          style={{ left: Math.max(0, composerMenuAt.left), top: composerMenuAt.bottom + 6 }}
+          data-testid="page-composer-completion"
+          onMouseDown={(event) => event.preventDefault()}
+        >
+          <PaperPopover className="overflow-hidden">
+            {pageComposerCompletion.renderOverlays()}
+          </PaperPopover>
+        </div>
+      )}
       {trigger && menuAt && (
         <div className="absolute z-20 w-64" style={{ left: menuAt.left, top: menuAt.bottom + 4 }}>
         <PaperPopover role="listbox" aria-label={MENU_LABELS[trigger.kind]} data-testid={`page-${trigger.kind}-menu`}

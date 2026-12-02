@@ -18,7 +18,10 @@ for (const mobile of [false, true]) test.describe(mobile ? "phone" : "desktop", 
       { ...E2E_CHANNEL, memberPresence: {}, instanceRecords: [instance] },
     ] });
     await page.goto("/app/personal-sspaceperso/channels/general-cchannelgen", { waitUntil: "domcontentloaded" });
-    const input = page.locator(".composer-textarea").first();
+    if (mobile) {
+      await page.getByTestId("document-tail-trigger").tap();
+    }
+    const input = page.locator('[data-live-block-editor="insert"]').first();
     const suggestions = page.locator(".app-mention-suggestions");
     const compact = suggestions.getByRole("option").filter({ hasText: "Compact context" });
     await input.fill("/");

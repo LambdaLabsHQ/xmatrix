@@ -33,7 +33,7 @@ test("# and [[ pick channels, pages and sections by name, and the message carrie
   await fixtureJson(browser, "send", "**/api/xmatrix/channels/channel-general/messages",
     { message: { id: "sent-id" } }, { method: "POST" });
   await browser.goto("/app/personal-sspaceperso/channels/channel-general", { waitUntil: "domcontentloaded" });
-  const draft = browser.locator(".composer-textarea").first();
+  const draft = browser.locator('[data-live-block-editor="insert"]').first();
   const suggestions = browser.getByTestId("composer-reference-suggestions");
 
   await draft.fill("ship in #rel");
@@ -58,7 +58,7 @@ test("# and [[ pick channels, pages and sections by name, and the message carrie
   await draft.pressSequentially("#3484");
   await expect(suggestions).toHaveCount(0);
 
-  await draft.press("Enter");
+  await draft.press("ControlOrMeta+Enter");
   await expect.poll(async () => (await fixtureRequestBodies(browser, "send")).length).toBe(1);
   const [sent] = await fixtureRequestBodies(browser, "send") as Array<{ body: string }>;
   expect(sent!.body).toBe(`ship in channel:${RELEASE.id} per page:${PAGE_ID} 和page:${PAGE_ID}#status #3484`);

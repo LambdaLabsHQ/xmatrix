@@ -141,22 +141,20 @@ test("mobile document channel: idle hides run bar, generous margins, working cur
   await expect(provenance.locator(".identity-avatar, img, svg")).toHaveCount(0);
   await page.screenshot({ path: testInfo.outputPath("mobile-04-inline-provenance.png") });
 
-  // 5. Tapping "Write here" anchors the bottom composer to that block with compact drop banner,
-  //    sends `underMessageId`, and auto-resets back to tail draft after send.
+  // 5. Tapping "Write here" opens borderless WYSIWYG LiveBlockEditor directly under that block (ZERO bottom composer or banner),
+  //    and committing sends `underMessageId` and returns to pure reading paper.
+  await expect(page.locator(".app-composer")).toHaveCount(0);
   await inlineToolbar.getByRole("button", { name: "Write here" }).tap();
-  const targetBanner = page.getByTestId("composer-write-under-banner");
-  await expect(targetBanner).toBeVisible();
-  await expect(targetBanner).toHaveAttribute("data-target-message-id", topOldId);
-  expectNoShadow(await targetBanner.evaluate((el) => getComputedStyle(el).boxShadow));
-  await expect(topOldRow).toHaveAttribute("data-mobile-write-target", "true");
-  expectNoShadow(await topOldRow.evaluate((el) => getComputedStyle(el).boxShadow));
-  await expect(topOldRow.locator("[data-working-cursor-line]")).toHaveCount(0);
-  await expect(topOldRow.locator("[data-write-target-line]")).toHaveCount(1);
+  const inlineInsertSlot = topOldRow.locator(`[data-live-insert-slot="${topOldId}"]`);
+  await expect(inlineInsertSlot).toBeVisible();
+  await expect(page.getByTestId("composer-write-under-banner")).toHaveCount(0);
+  const inlineEditor = inlineInsertSlot.locator('[data-live-block-editor="insert"]');
+  await expect(inlineEditor).toBeVisible();
   await page.screenshot({ path: testInfo.outputPath("mobile-05-write-here-anchored.png") });
 
-  const composer = page.getByRole("textbox", { name: "Message composer" });
-  await composer.fill("Follow-up placed directly under section 3");
-  await page.getByRole("button", { name: "Send" }).tap();
+  await inlineEditor.click();
+  await page.keyboard.type("Follow-up placed directly under section 3");
+  await page.keyboard.press("ControlOrMeta+Enter");
 
   await expect.poll(async () => (await fixtureRequestBodies(page, "send-under")).length).toBe(1);
   const [sentPayload] = await fixtureRequestBodies(page, "send-under") as Array<{
@@ -169,9 +167,7 @@ test("mobile document channel: idle hides run bar, generous margins, working cur
     underMessageId: topOldId,
   });
   expect(sentPayload.replyToMessageId).toBeUndefined();
-  // Decision #3: automatically returns to tail draft after sending.
-  await expect(targetBanner).toHaveCount(0);
-  await expect(page.locator("[data-mobile-write-target='true']")).toHaveCount(0);
+  await expect(inlineInsertSlot).toHaveCount(0);
 });
 
 test("mobile 390x844 with 1 pending approval card keeps >=60% readable prose, scrolls summary out of fixed chrome, opens approval sheet, and stays aligned at tail", async ({ page }, testInfo) => {

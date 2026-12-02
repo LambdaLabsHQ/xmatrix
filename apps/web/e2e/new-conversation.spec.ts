@@ -21,19 +21,16 @@ test("a new conversation completes the Space's repos after a summon", async ({ p
   await expectDraft(input, "@codex repo:owner/xmatrix ");
 });
 
-test("the empty composer takes turns teaching what typing @, [[ and # opens, caret or not", async ({ page }) => {
-  await page.clock.install();
+test("a new conversation opens as borderless WYSIWYG paper with zero bottom input box", async ({ page }) => {
   await installWorkspaceStubs(page, { spaces: [E2E_SPACE], channels: [E2E_CHANNEL] });
   const composer = await startNewConversation(page);
-  await expect(composer.getByLabel("What should happen")).toBeFocused();
-  const hint = composer.getByTestId("composer-hint");
-  await expect(hint).toHaveText("@ to summon an agent");
-  await page.clock.runFor(4000);
-  await expect(hint).toHaveText("[[ for pages");
-  await page.clock.runFor(4000);
-  await expect(hint).toHaveText("# for channels");
-  await composer.getByLabel("What should happen").fill("hello");
-  await expect(hint).toHaveCount(0);
+  await expect(composer.locator(".app-composer")).toHaveCount(0);
+  await expect(composer.getByRole("button", { name: "Start conversation" })).toHaveCount(0);
+  const editor = composer.getByLabel("What should happen");
+  await expect(editor).toBeFocused();
+  await expect(composer).toContainText("Write to start, or @agent…");
+  await page.keyboard.type("hello");
+  await expect(composer).not.toContainText("Write to start, or @agent…");
 });
 
 test("+ and Ctrl+N open an empty conversation, and its first message creates it, named from what it asks", async ({ page }) => {
@@ -62,9 +59,12 @@ test("+ and Ctrl+N open an empty conversation, and its first message creates it,
   await expect(composer).toBeVisible();
   await composer.getByTitle("Open: everyone in the Space can see it").click();
   await expect(composer.getByTitle("Closed: only people you add can see it")).toBeVisible();
-  await composer.getByLabel("What should happen").fill("@auto fix the flaky login test\nand open a PR");
+  await composer.getByLabel("What should happen").click();
+  await page.keyboard.type("@auto fix the flaky login test");
+  await page.keyboard.press("Enter");
+  await page.keyboard.type("and open a PR");
   await page.screenshot({ path: test.info().outputPath("new-conversation.png") });
-  await composer.getByLabel("What should happen").press("Enter");
+  await page.keyboard.press("ControlOrMeta+Enter");
 
   await expect(composer).toBeHidden();
   await expect.poll(() => fixtureRequestBodies(page, "conversation-create")).toEqual([expect.objectContaining({
@@ -72,7 +72,7 @@ test("+ and Ctrl+N open an empty conversation, and its first message creates it,
     metadata: { createdBy: "web", autoName: true },
   })]);
   await expect.poll(() => fixtureRequestBodies(page, "conversation-first-message"))
-    .toEqual([expect.objectContaining({ body: "@auto fix the flaky login test\nand open a PR" })]);
+    .toEqual([expect.objectContaining({ body: "@auto fix the flaky login test\n\nand open a PR" })]);
   await expect(page).toHaveURL(new RegExp(`fix-the-flaky-login-test--${CREATED_CHANNEL_ID}`, "u"));
 });
 
@@ -84,8 +84,9 @@ test("a new conversation opens at once, its first message pending while the Hub 
     { message: { messageId: "m-1" } }, { method: "POST", delayMs: 5_000 });
 
   const composer = await startNewConversation(page);
-  await composer.getByLabel("What should happen").fill("@auto check the deploy");
-  await composer.getByLabel("What should happen").press("Enter");
+  await composer.getByLabel("What should happen").click();
+  await page.keyboard.type("@auto check the deploy");
+  await page.keyboard.press("ControlOrMeta+Enter");
 
   await expect(composer).toBeHidden({ timeout: 2_000 });
   await expect(page).toHaveURL(new RegExp(`check-the-deploy--${CREATED_CHANNEL_ID}`, "u"), { timeout: 2_000 });
@@ -132,9 +133,11 @@ test.describe("on a phone", () => {
     await page.getByRole("button", { name: "Back to channels" }).tap();
     await expect(composer).toBeHidden();
     await page.getByRole("button", { name: "New conversation" }).tap();
-    await composer.getByLabel("What should happen").fill("check the release");
+    const editor = composer.getByLabel("What should happen");
+    await editor.tap();
+    await page.keyboard.type("check the release");
     await page.screenshot({ path: test.info().outputPath("new-conversation-phone.png") });
-    await composer.getByRole("button", { name: "Start conversation" }).tap();
+    await page.keyboard.press("ControlOrMeta+Enter");
     await expect(composer).toBeHidden();
     await expect.poll(() => fixtureRequestBodies(page, "conversation-create")).toEqual([expect.objectContaining({
       name: "check the release", metadata: { createdBy: "web", autoName: true } })]);

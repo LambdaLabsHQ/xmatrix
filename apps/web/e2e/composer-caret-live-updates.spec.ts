@@ -18,7 +18,7 @@ function agentMessage(space: ReturnType<typeof workingAgentsSpace>, index: numbe
   } };
 }
 
-const composerOf = (page: Page) => page.locator(".composer-textarea").first();
+const composerOf = (page: Page) => page.locator('[data-live-block-editor="insert"]').first();
 
 async function caretInComposer(composer: Locator) {
   return composer.evaluate((node) => {
@@ -39,6 +39,7 @@ test.describe("phone", () => {
     await page.getByRole("button", { name: "Back to channels" }).tap();
     await page.locator(".app-mobile-chat-row").filter({ hasText: "general" }).first().tap();
     await expect(page.locator(".app-message-timeline").getByText("history row 3")).toBeVisible();
+    await page.getByTestId("document-tail-trigger").tap();
     const composer = composerOf(page);
     await composer.tap();
     await page.keyboard.type("abc");

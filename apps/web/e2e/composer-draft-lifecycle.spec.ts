@@ -24,7 +24,7 @@ async function openGeneral(page: Page) {
   await expect(page.locator("[data-message-body='m-passage']")).toBeVisible();
 }
 
-const composerOf = (page: Page) => page.locator(".composer-textarea").first();
+const composerOf = (page: Page) => page.locator('[data-live-block-editor="insert"]').first();
 
 /** Selects a message's text from `start` to its end, until the selection menu shows. */
 async function selectFrom(text: Locator, start: string) {
@@ -79,9 +79,7 @@ test("a quoted passage does not take in a quoted line written above it", async (
   await selectFrom(page.locator("[data-message-body='m-passage']"), "The relay");
   await page.getByTestId("message-selection-menu").getByRole("button", { name: "Quote", exact: true }).click();
 
-  const slips = page.getByTestId("composer-quote");
-  await expect(slips).toHaveCount(1);
-  await expect(slips.first().locator(".composer-quote-block-text")).toHaveText("The relay stalls when the queue fills.");
+  await expect(composerOf(page).locator("blockquote")).toHaveCount(2);
   expect(await draftValue(composerOf(page))).toMatch(/^> my own note\n\n> The relay stalls when the queue fills\.\n/u);
 });
 
@@ -90,14 +88,14 @@ test("a quoted passage does not take in a quoted line written above it", async (
 test("a reply being written stays when a message is recalled in another conversation", async ({ page }) => {
   const messages = channelHistory(2, "reply-kept", (row) => `reply kept row ${row}`);
   const send = await openWorkingAgentsSpace(page, workingAgentsSpace(1, "reply-kept"), messages, "reply kept row 2");
-  await page.locator("[data-message-body='reply-kept-1']").hover();
-  await page.getByRole("button", { name: "Reply", exact: true }).first().click();
-  const reply = page.getByTestId("composer-reply");
-  await expect(reply).toContainText("reply kept row 1");
+  await page.locator("[data-message-body='reply-kept-1']").click({ button: "right" });
+  await page.getByTestId("block-context-menu").getByRole("menuitem", { name: "Reply" }).click();
+  const reply = page.locator('[data-live-insert-slot="reply-kept-1"]');
+  await expect(reply).toContainText("Replying to E2E Tester");
 
   send({ type: "channel_message_updated", channelId: "channel-elsewhere", message: {
     messageId: "elsewhere-1", channelId: "channel-elsewhere", sequence: 1, body: "", sentAt: E2E_NOW,
     from: E2E_USER_SENDER, reactions: [], annotations: [], attachments: [], recalledAt: E2E_NOW } });
   await page.waitForTimeout(1500);
-  await expect(reply).toContainText("reply kept row 1");
+  await expect(reply).toContainText("Replying to E2E Tester");
 });
