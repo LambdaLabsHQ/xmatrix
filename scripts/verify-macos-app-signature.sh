@@ -32,7 +32,9 @@ fi
 
 entitlements="$(mktemp)"
 trap 'rm -f "$entitlements"' EXIT
-codesign --display --entitlements - "$app_bundle" > "$entitlements"
+# Newer codesign defaults to a human-readable dump.
+codesign --display --entitlements - --xml "$app_bundle" \
+  | plutil -convert xml1 -o "$entitlements" -
 if [ "$(/usr/libexec/PlistBuddy -c 'Print :com.apple.security.device.audio-input' "$entitlements")" != "true" ]; then
   echo "$label lacks the audio input entitlement." >&2
   exit 1
