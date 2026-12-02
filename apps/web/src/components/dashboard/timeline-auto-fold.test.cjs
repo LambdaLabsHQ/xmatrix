@@ -4,10 +4,13 @@ const { test } = require("node:test");
 require("./typescript-require.cjs").installTypeScriptRequire();
 const {
   applyAutoFoldToTimelineRows,
+  collectPrReviewStates,
   extractLeadSentence,
   foldCompletedTimeline,
   formatAutoFoldDuration,
   isBareReceiptItem,
+  prFactKey,
+  prReviewBadgeCopy,
   summarizeChangesSince,
 } = require("./timeline-auto-fold.ts");
 
@@ -403,4 +406,221 @@ test("Dual-role message (conclusion of Task A AND root of Task B) belongs to Tas
   assert.equal(withoutPrior.length, 3);
   assert.deepEqual([withoutPrior[0].kind, withoutPrior[0].item.messageId, withoutPrior[1].kind, withoutPrior[1].item.messageId], ["item", "c-req", "item", "c-ack"]);
   assert.deepEqual([withoutPrior[2].kind, withoutPrior[2].id, withoutPrior[2].conclusion.messageId], ["completed_task", "fold-task:dual-only", "d-final"]);
+});
+
+function makePrReviewItem(number, verdict, overrides = {}) {
+  return makeItem({
+    messageId: `app:github:pr:${number}:review:${verdict}`,
+    senderKind: "app",
+    senderId: "github",
+    author: "GitHub",
+    body: `Daniel ${verdict} #${number}`,
+    metadata: {
+      xmatrixGitHubPullRequest: {
+        event: "reviewed",
+        repository: "LambdaLabsHQ/xmatrix",
+        number,
+        url: `https://github.com/LambdaLabsHQ/xmatrix/pull/${number}`,
+        actor: "Daniel",
+        verdict,
+        words: `Review note (${verdict})`,
+      },
+    },
+    ...overrides,
+  });
+}
+
+test("PR fact block marks open / CI-passed PRs as pending review (unfinished) until approved or merged", () => {
+  const key = prFactKey({ repository: "LambdaLabsHQ/xmatrix", number: 2440 });
+
+  // 1. Opened + CI passed with NO review -> pending_review / pendingReview=true, badge "待评审" (attention).
+  const pendingEntry = foldSinglePr([
+    makePrOpenedItem(2440, { sequence: 1 }),
+    makePrFactItem(2440, "ci_passed", { sequence: 2 }),
+  ]);
+  assert.equal(pendingEntry.status, "ci_passed");
+  assert.equal(pendingEntry.reviewState, "pending_review");
+  assert.equal(pendingEntry.pendingReview, true);
+  assert.deepEqual(prReviewBadgeCopy(pendingEntry.reviewState), { label: "待评审", tone: "attention" });
+
+  // 2. Changes requested -> changes_requested / pendingReview=true, badge "待修改" (attention); review words stay visible!
+  const changesEntries = foldCompletedTimeline([
+    makePrOpenedItem(2440, { sequence: 1 }),
+    makePrFactItem(2440, "ci_passed", { sequence: 2 }),
+    makePrReviewItem(2440, "changes requested", { sequence: 3 }),
+  ], { lastReadSequence: 10 });
+  assert.equal(changesEntries.length, 2);
+  assert.equal(changesEntries[0].kind, "pr_lifecycle");
+  assert.equal(changesEntries[0].reviewState, "changes_requested");
+  assert.equal(changesEntries[0].pendingReview, true);
+  assert.deepEqual(prReviewBadgeCopy(changesEntries[0].reviewState), { label: "待修改", tone: "attention" });
+  assert.equal(changesEntries[1].kind, "item");
+  assert.equal(changesEntries[1].item.messageId, "app:github:pr:2440:review:changes requested");
+
+  // 3. Approved after changes requested -> approved / pendingReview=false, badge "已批准" (settled).
+  const approvedItems = [
+    makePrOpenedItem(2440, { sequence: 1 }),
+    makePrFactItem(2440, "ci_passed", { sequence: 2 }),
+    makePrReviewItem(2440, "changes requested", { sequence: 3 }),
+    makePrReviewItem(2440, "reviewed", { sequence: 4, messageId: "rev-comment" }),
+    makePrReviewItem(2440, "approved", { sequence: 5 }),
+  ];
+  assert.equal(collectPrReviewStates(approvedItems).get(key), "approved");
+  const approvedEntries = foldCompletedTimeline(approvedItems, { lastReadSequence: 10 });
+  const approvedPr = approvedEntries.find((e) => e.kind === "pr_lifecycle");
+  assert.equal(approvedPr.reviewState, "approved");
+  assert.equal(approvedPr.pendingReview, false);
+  assert.deepEqual(prReviewBadgeCopy(approvedPr.reviewState), { label: "已批准", tone: "settled" });
+
+  // 4. Merged or closed -> settled / pendingReview=false, no review badge.
+  const mergedEntry = foldSinglePr([
+    makePrOpenedItem(2440, { sequence: 1 }),
+    makePrFactItem(2440, "ci_passed", { sequence: 2 }),
+    makePrFactItem(2440, "merged", { sequence: 3 }),
+  ]);
+  assert.equal(mergedEntry.reviewState, "settled");
+  assert.equal(mergedEntry.pendingReview, false);
+  assert.equal(prReviewBadgeCopy(mergedEntry.reviewState), null);
+});
+
+test("Tier 3 keeps a task unfolded while its CI-passed PR is still pending review, and folds once approved", () => {
+  const baseTask = [
+    makeItem({ messageId: "req-rev", sequence: 1, body: "开 PR 显示待评审状态" }),
+    makePrOpenedItem(2441, { sequence: 2 }),
+    makePrFactItem(2441, "ci_passed", { sequence: 3 }),
+    makeItem({
+      messageId: "fin-rev",
+      sequence: 4,
+      senderKind: "agent",
+      senderInstanceId: "inst-1",
+      author: "antigravity:8",
+      replyToMessageId: "req-rev",
+      body: "已开 PR LambdaLabsHQ/xmatrix#2441，CI 已绿，等你审。",
+    }),
+  ];
+  const ctx = {
+    executions: [makeExecution({
+      sourceMessageId: "req-rev",
+      finalReply: { messageId: "fin-rev", committedAt: "2026-12-01T23:02:15.000Z" },
+    })],
+    lastReadSequence: 20,
+    prCollapseMode: "multi_event",
+  };
+
+  // Still pending review -> task stays unfolded (never folded into completed_task).
+  const whilePending = foldCompletedTimeline(baseTask, ctx);
+  assert.equal(whilePending.some((e) => e.kind === "completed_task"), false);
+
+  // Changes requested -> still unfolded.
+  const whileChangesRequested = foldCompletedTimeline([
+    ...baseTask,
+    makePrReviewItem(2441, "changes requested", { sequence: 5 }),
+  ], ctx);
+  assert.equal(whileChangesRequested.some((e) => e.kind === "completed_task"), false);
+
+  // Once approved -> task folds cleanly into completed_task!
+  const afterApproved = foldCompletedTimeline([
+    ...baseTask,
+    makePrReviewItem(2441, "approved", { sequence: 5 }),
+  ], ctx);
+  assert.equal(afterApproved.some((e) => e.kind === "completed_task"), true);
+});
+
+test("collectPrReviewStates matches exact normalized GitHub verdicts (dismissed resets, commented preserves, non-exact phrases rejected)", () => {
+  const key = prFactKey({ repository: "LambdaLabsHQ/xmatrix", number: 2445 });
+
+  // 1. approved -> commented keeps approved; dismissed resets to pending_review!
+  const dismissedSeq = [
+    makePrReviewItem(2445, "APPROVED", { sequence: 1, messageId: "rev-1" }),
+    makePrReviewItem(2445, "commented", { sequence: 2, messageId: "rev-2" }),
+    makePrReviewItem(2445, "reviewed", { sequence: 3, messageId: "rev-3" }),
+  ];
+  assert.equal(collectPrReviewStates(dismissedSeq).get(key), "approved");
+
+  const afterDismissed = [
+    ...dismissedSeq,
+    makePrReviewItem(2445, "dismissed", { sequence: 4, messageId: "rev-4" }),
+  ];
+  assert.equal(collectPrReviewStates(afterDismissed).get(key), "pending_review");
+
+  // 2. changes_requested -> commented preserves changes_requested; dismissed resets to pending_review!
+  const crCommented = [
+    makePrReviewItem(2445, "CHANGES_REQUESTED", { sequence: 1, messageId: "rev-cr-1" }),
+    makePrReviewItem(2445, "commented", { sequence: 2, messageId: "rev-cr-2" }),
+  ];
+  assert.equal(collectPrReviewStates(crCommented).get(key), "changes_requested");
+  assert.equal(
+    collectPrReviewStates([
+      ...crCommented,
+      makePrReviewItem(2445, "DISMISSED", { sequence: 3, messageId: "rev-cr-3" }),
+    ]).get(key),
+    "pending_review",
+  );
+
+  // 3. Negated or compound phrases must NEVER be misclassified as approved!
+  const misleading = [
+    makePrReviewItem(2445, "not approved", { sequence: 1, messageId: "rev-neg-1" }),
+    makePrReviewItem(2445, "dismissed approval", { sequence: 2, messageId: "rev-neg-2" }),
+  ];
+  assert.equal(collectPrReviewStates(misleading).get(key), undefined);
+  const foldedMisleading = foldCompletedTimeline([
+    makePrOpenedItem(2445, { sequence: 1 }),
+    makePrFactItem(2445, "ci_passed", { sequence: 2 }),
+    ...misleading.map((item, i) => ({ ...item, sequence: 3 + i })),
+  ], { lastReadSequence: 10 });
+  const prRow = foldedMisleading.find((e) => e.kind === "pr_lifecycle");
+  assert.equal(prRow.reviewState, "pending_review");
+  assert.equal(prRow.pendingReview, true);
+});
+
+test("Abandoned open PR referenced by 5 completed tasks only holds the LATEST task unfolded; earlier 4 fold normally", () => {
+  const items = [
+    makePrOpenedItem(2450, { sequence: 1 }),
+    makePrFactItem(2450, "ci_passed", { sequence: 2 }),
+  ];
+  const executions = [];
+  let seq = 3;
+  for (let i = 1; i <= 5; i += 1) {
+    const reqId = `ab-req-${i}`;
+    const ackId = `ab-ack-${i}`;
+    const finId = `ab-fin-${i}`;
+    const start = new Date(Date.UTC(2026, 11, 1, 21, i * 2, 0)).toISOString();
+    const end = new Date(Date.UTC(2026, 11, 1, 21, i * 2 + 1, 0)).toISOString();
+    items.push(
+      makeItem({ messageId: reqId, sequence: seq++, body: `第 ${i} 次跟进 LambdaLabsHQ/xmatrix#2450。`, sentAt: start }),
+      makeItem({ messageId: ackId, sequence: seq++, senderKind: "agent", senderInstanceId: "inst-1", author: "antigravity:8", replyToMessageId: reqId, body: "收到", sentAt: start }),
+      makeItem({ messageId: finId, sequence: seq++, senderKind: "agent", senderInstanceId: "inst-1", author: "antigravity:8", replyToMessageId: reqId, body: `LambdaLabsHQ/xmatrix#2450 第 ${i} 轮检查完成。`, sentAt: end }),
+    );
+    executions.push(makeExecution({
+      id: `ab-exec-${i}`,
+      sourceMessageId: reqId,
+      startedAt: start,
+      finishedAt: end,
+      updatedAt: end,
+      finalReply: { messageId: finId, committedAt: end },
+    }));
+  }
+
+  // Raw: 2 PR events + 5*3 task blocks = 17 blocks.
+  assert.equal(items.length, 17);
+  const folded = foldCompletedTimeline(items, { executions, lastReadSequence: 100 });
+  const completedTasks = folded.filter((e) => e.kind === "completed_task");
+  const prRows = folded.filter((e) => e.kind === "pr_lifecycle");
+  const rawItems = folded.filter((e) => e.kind === "item");
+
+  // Earlier 4 tasks fold; ONLY the 5th (latest) task stays unfolded (3 raw blocks); PR row carries pending_review!
+  assert.equal(prRows.length, 1);
+  assert.equal(prRows[0].reviewState, "pending_review");
+  assert.equal(prRows[0].pendingReview, true);
+  assert.deepEqual(completedTasks.map((e) => e.id), ["fold-task:ab-req-1", "fold-task:ab-req-2", "fold-task:ab-req-3", "fold-task:ab-req-4"]);
+  assert.deepEqual(rawItems.map((e) => e.item.messageId), ["ab-req-5", "ab-ack-5", "ab-fin-5"]);
+  assert.equal(folded.length, 8);
+
+  // Once approved, the 5th task folds too (1 PR + 5 folded tasks + 1 review message = 7 rows).
+  const afterApproved = foldCompletedTimeline([
+    ...items,
+    makePrReviewItem(2450, "approved", { sequence: seq++ }),
+  ], { executions, lastReadSequence: 100 });
+  assert.equal(afterApproved.filter((e) => e.kind === "completed_task").length, 5);
+  assert.equal(afterApproved.length, 7);
 });

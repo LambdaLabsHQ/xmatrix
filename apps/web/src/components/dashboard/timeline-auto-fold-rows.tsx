@@ -5,7 +5,7 @@ import { ChevronDown, ChevronRight, FileText, GitPullRequest, History, X } from 
 import { statusChipClass, statusInkClass } from "@/components/ui/status-tone";
 import { cn } from "@/lib/utils";
 import { usePageReferenceScope } from "./page-reference-chip";
-import type { AutoFoldEntry, ChangesSinceSummary } from "./timeline-auto-fold";
+import { prReviewBadgeCopy, type AutoFoldEntry, type ChangesSinceSummary } from "./timeline-auto-fold";
 import type { TimelineItem } from "./workspace-shell-message-model";
 
 type CompletedTaskEntry = Extract<AutoFoldEntry, { kind: "completed_task" }>;
@@ -218,14 +218,19 @@ export const PrLifecycleFoldRow = memo(function PrLifecycleFoldRow({
   entry: PrLifecycleEntry;
   onToggle: (groupId: string) => void;
 }) {
-  const { ref, status, statusLabel, collapsed, items, needsAttention } = entry;
-  const tone = status === "ci_failed" ? "alert" : needsAttention ? "attention" : "settled";
+  const { ref, status, statusLabel, collapsed, items, needsAttention, reviewState, pendingReview } = entry;
+  const reviewBadge = prReviewBadgeCopy(reviewState);
+  const unfinished = pendingReview || status === "ci_failed";
+  const iconTone = status === "ci_failed" ? "alert" : (needsAttention || pendingReview) ? "attention" : "settled";
+  const statusTone = status === "ci_failed" ? "alert" : needsAttention ? "attention" : "settled";
 
   return (
     <div
       data-testid="pr-lifecycle-fold"
       data-auto-fold-id={entry.id}
       data-pr-status={status}
+      data-pr-review-state={reviewState}
+      data-pr-unfinished={unfinished ? "true" : undefined}
       data-auto-fold-collapsed={collapsed ? "true" : "false"}
       className="mx-auto w-full max-w-[760px] px-5 py-1"
     >
@@ -242,16 +247,24 @@ export const PrLifecycleFoldRow = memo(function PrLifecycleFoldRow({
           ) : (
             <ChevronDown className="size-3.5 shrink-0 text-muted-foreground/80" aria-hidden />
           )}
-          <GitPullRequest className={cn("size-3.5 shrink-0", statusInkClass(tone))} aria-hidden />
-          <span className="shrink-0 font-mono text-[12px] text-foreground/85">
+          <GitPullRequest className={cn("size-3.5 shrink-0", statusInkClass(iconTone))} aria-hidden />
+          <span className={cn("shrink-0 font-mono text-[12px]", unfinished ? "text-foreground" : "text-foreground/85")}>
             #{ref.number}
           </span>
           {ref.title ? (
-            <span className="min-w-0 flex-1 truncate text-foreground/80">{ref.title}</span>
+            <span className={cn("min-w-0 flex-1 truncate", unfinished ? "text-foreground" : "text-foreground/80")}>{ref.title}</span>
           ) : (
             <span className="min-w-0 flex-1 truncate text-muted-foreground">{ref.repository}</span>
           )}
-          <span className={statusChipClass(tone, "shrink-0")}>{statusLabel}</span>
+          <span className={statusChipClass(statusTone, "shrink-0")}>{statusLabel}</span>
+          {reviewBadge ? (
+            <span
+              data-testid="pr-pending-review-badge"
+              className={statusChipClass(reviewBadge.tone, "shrink-0")}
+            >
+              {reviewBadge.label}
+            </span>
+          ) : null}
           {items.length > 1 ? (
             <span className="shrink-0 text-[11px] text-muted-foreground/65">
               {items.length} 条事件
