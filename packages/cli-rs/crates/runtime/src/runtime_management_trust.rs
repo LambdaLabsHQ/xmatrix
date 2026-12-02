@@ -975,18 +975,43 @@ struct DaemonRunRebindPayload {
     new_pid: u32,
 }
 
+fn insert_new_daemon_capability<T>(
+    table: &Arc<Mutex<HashMap<String, T>>>,
+    value: T,
+) -> (String, String) {
+    let capability = uuid::Uuid::new_v4().to_string();
+    let capability_key = daemon_capability_key(&capability);
+    if let Ok(mut capabilities) = table.lock() {
+        capabilities.insert(capability_key.clone(), value);
+    }
+    (capability, capability_key)
+}
+
+fn insert_restored_daemon_capability<T>(
+    table: &Arc<Mutex<HashMap<String, T>>>,
+    raw_key: &str,
+    value: T,
+) -> Option<String> {
+    let capability_key = restorable_daemon_capability_key(raw_key)?;
+    if let Ok(mut capabilities) = table.lock() {
+        capabilities.insert(capability_key.clone(), value);
+    }
+    Some(capability_key)
+}
+
 impl DaemonAuthBroker {
     fn issue_grant(
         &self,
         context: DaemonAgentAuthContext,
         initial_token: String,
     ) -> DaemonAuthGrant {
-        let capability = uuid::Uuid::new_v4().to_string();
-        let capability_key = daemon_capability_key(&capability);
-        self.allow_capability_key(
-            &capability_key,
-            context,
-            Some(HeldAgentRunToken::now(initial_token)),
+        let (capability, capability_key) = insert_new_daemon_capability(
+            &self.capabilities,
+            DaemonAgentAuthGrantState {
+                context,
+                held_token: Some(HeldAgentRunToken::now(initial_token)),
+                run_env: None,
+            },
         );
         DaemonAuthGrant {
             url: self.url.clone(),
@@ -1002,8 +1027,15 @@ impl DaemonAuthBroker {
         capability_key: String,
         context: DaemonAgentAuthContext,
     ) -> Option<DaemonAuthGrant> {
-        let capability_key = restorable_daemon_capability_key(&capability_key)?;
-        self.allow_capability_key(&capability_key, context, None);
+        let capability_key = insert_restored_daemon_capability(
+            &self.capabilities,
+            &capability_key,
+            DaemonAgentAuthGrantState {
+                context,
+                held_token: None,
+                run_env: None,
+            },
+        )?;
         Some(DaemonAuthGrant {
             url: self.url.clone(),
             capability: String::new(),
@@ -1012,31 +1044,12 @@ impl DaemonAuthBroker {
             git_credentials: self.git_credentials.clone(),
         })
     }
-
-    fn allow_capability_key(
-        &self,
-        capability_key: &str,
-        context: DaemonAgentAuthContext,
-        held_token: Option<HeldAgentRunToken>,
-    ) {
-        if let Ok(mut capabilities) = self.capabilities.lock() {
-            capabilities.insert(
-                capability_key.to_string(),
-                DaemonAgentAuthGrantState {
-                    context,
-                    held_token,
-                    run_env: None,
-                },
-            );
-        }
-    }
 }
 
 impl DaemonRequestBroker {
     fn issue_agent_grant(&self, context: DaemonRequestAgentContext) -> DaemonRequestGrant {
-        let capability = uuid::Uuid::new_v4().to_string();
-        let capability_key = daemon_capability_key(&capability);
-        self.allow_agent_capability_key(&capability_key, context.clone());
+        let (capability, capability_key) =
+            insert_new_daemon_capability(&self.agent_capabilities, context.clone());
         DaemonRequestGrant {
             capability,
             capability_key,
@@ -1050,20 +1063,17 @@ impl DaemonRequestBroker {
         capability_key: String,
         context: DaemonRequestAgentContext,
     ) -> Option<DaemonRequestGrant> {
-        let capability_key = restorable_daemon_capability_key(&capability_key)?;
-        self.allow_agent_capability_key(&capability_key, context.clone());
+        let capability_key = insert_restored_daemon_capability(
+            &self.agent_capabilities,
+            &capability_key,
+            context.clone(),
+        )?;
         Some(DaemonRequestGrant {
             capability: String::new(),
             capability_key,
             context,
             capabilities: self.agent_capabilities.clone(),
         })
-    }
-
-    fn allow_agent_capability_key(&self, capability_key: &str, context: DaemonRequestAgentContext) {
-        if let Ok(mut capabilities) = self.agent_capabilities.lock() {
-            capabilities.insert(capability_key.to_string(), context);
-        }
     }
 }
 
@@ -2894,49 +2904,34 @@ async fn prepare_polled_daemon_command(
 ) -> error::Result<Option<(String, Option<String>)>> {
     match dispatch_daemon_command(command_results, command)? {
         CommandResultDispatch::Execute(control_id) => {
-            let initial_agent_token = if let Some(token) = inline_spawn_admission_token(command) {
-                Some(token)
-            } else if daemon_spawn_has_combined_admission_authority(command) {
-                match admit_and_authorize_daemon_spawn_http(hub_url, token, command).await? {
-                    DaemonSpawnAdmission::Authorized(token) => Some(token),
-                    DaemonSpawnAdmission::Rejected(error) => {
-                        let intent =
-                            DaemonSpawnRequest::from_command(command.clone()).ok_or_else(|| {
-                                CliError::Launch(
-                                    "Rejected spawn admission has no spawn intent".into(),
-                                )
-                            })?;
-                        let report = daemon_spawn_result_message(
-                            false,
-                            None,
-                            None,
-                            Some(error),
-                            None,
-                            &intent,
-                        );
-                        report_polled_command_result_http(
-                            hub_url,
-                            token,
-                            relay,
-                            command_results,
-                            &control_id,
-                            report,
-                        )
-                        .await?;
-                        return Ok(None);
-                    }
+            match admit_daemon_spawn_command(hub_url, relay, Some(token), command).await? {
+                DaemonSpawnAdmission::Authorized(initial_token) => {
+                    Ok(Some((control_id, (!initial_token.is_empty()).then_some(initial_token))))
                 }
-            } else {
-                admit_daemon_command_http(hub_url, token, command).await?;
-                None
-            };
-            Ok(Some((control_id, initial_agent_token)))
+                DaemonSpawnAdmission::Rejected(error) => {
+                    let intent =
+                        DaemonSpawnRequest::from_command(command.clone()).ok_or_else(|| {
+                            CliError::Launch("Rejected spawn admission has no spawn intent".into())
+                        })?;
+                    let report = daemon_spawn_result_message(
+                        false, None, None, Some(error), None, &intent,
+                    );
+                    report_polled_command_result_http(
+                        hub_url,
+                        token,
+                        relay,
+                        command_results,
+                        &control_id,
+                        report,
+                    )
+                    .await?;
+                    Ok(None)
+                }
+            }
         }
         CommandResultDispatch::Replay { control_id, report } => {
-            let report = relay.bind_claimed_command_registry_causality(report)?;
-            keep_command_result(command_results, &control_id, &report);
-            report_daemon_control_result_http(hub_url, token, report).await?;
-            command_results.confirmed(&control_id);
+            report_polled_command_result_http(hub_url, token, relay, command_results, &control_id, report)
+                .await?;
             Ok(None)
         }
     }
