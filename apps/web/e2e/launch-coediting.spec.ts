@@ -127,9 +127,9 @@ function danielRegressionFixture(idPrefix: string, stepCount: number) {
   return { space, history, replyId, workId };
 }
 
-test.use({
-  ...(process.env.LAUNCH_VIDEO_DIR ? { video: { mode: "on", size: { width: 1280, height: 720 } } } : {}),
-});
+test.use(
+  process.env.LAUNCH_VIDEO_DIR ? { video: { mode: "on", size: { width: 1280, height: 720 } } } : {},
+);
 
 test.describe("Launch live docs 5-Agent co-editing", () => {
   test.use({
