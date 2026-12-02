@@ -69,16 +69,11 @@ fn save_rehydrate_records(
     layout: &RepoPoolLayout,
     records: &[RehydrateRecord],
 ) -> Result<(), PoolError> {
-    let pool_root = layout.pool_root();
-    if !pool_root.is_dir() {
+    if !layout.pool_root().is_dir() {
         return Err(PoolError::new(
             PoolErrorCode::PathEscape,
             "pool root missing at rehydrate save",
         ));
-    }
-    let final_path = rehydrate_path(layout);
-    if let Ok(meta) = std::fs::symlink_metadata(&final_path) {
-        ensure_regular_file_no_reparse(&final_path, &meta)?;
     }
     let json = serde_json::to_vec_pretty(&RehydrateFile {
         version: REHYDRATE_VERSION,
@@ -90,15 +85,17 @@ fn save_rehydrate_records(
             "serialize rehydrate records failed",
         )
     })?;
-    let temp_path = xmatrix_cli_core::config::unique_temporary_path(&final_path);
-    write_private_pool_record(&temp_path, &final_path, &json, "rehydrate")
+    save_private_pool_record(&rehydrate_path(layout), &json, "rehydrate")
 }
 
 fn validate_rehydrate_record(record: &RehydrateRecord) -> Result<(), PoolError> {
-    validate_binding_field("sessionKey", &record.session_key)?;
-    validate_binding_field("instanceId", &record.instance_id)?;
-    validate_binding_field("runId", &record.run_id)?;
-    validate_binding_field("executionKey", &record.execution_key)?;
+    validate_binding_quad(
+        "",
+        &record.session_key,
+        &record.instance_id,
+        &record.run_id,
+        &record.execution_key,
+    )?;
     SlotId::parse(&record.slot_id)?;
     validate_oid(&record.head_oid)?;
     validate_oid(&record.last_base_oid)?;
@@ -115,6 +112,33 @@ fn validate_rehydrate_record(record: &RehydrateRecord) -> Result<(), PoolError> 
             ));
         }
     validate_updated_at(&record.evicted_at)
+}
+
+impl RehydrateRecord {
+    fn from_binding(
+        binding: &BindingRecord,
+        head_oid: String,
+        branch: Option<String>,
+        dirty_snapshot: bool,
+        last_base_ref: String,
+        last_base_oid: String,
+    ) -> Result<Self, PoolError> {
+        let record = Self {
+            session_key: binding.session_key.clone(),
+            instance_id: binding.instance_id.clone(),
+            run_id: binding.run_id.clone(),
+            execution_key: binding.execution_key.clone(),
+            slot_id: binding.slot_id.clone(),
+            head_oid,
+            branch,
+            dirty_snapshot,
+            last_base_ref,
+            last_base_oid,
+            evicted_at: now_rfc3339(),
+        };
+        validate_rehydrate_record(&record)?;
+        Ok(record)
+    }
 }
 
 /// Keep the newest record per session, and no more than the bound.
@@ -184,21 +208,14 @@ async fn capture_rehydrate_record(
                 ));
             }
         };
-    let record = RehydrateRecord {
-        session_key: binding.session_key.clone(),
-        instance_id: binding.instance_id.clone(),
-        run_id: binding.run_id.clone(),
-        execution_key: binding.execution_key.clone(),
-        slot_id: binding.slot_id.clone(),
+    RehydrateRecord::from_binding(
+        binding,
         head_oid,
         branch,
-        dirty_snapshot: snapshot.dirty_commit,
+        snapshot.dirty_commit,
         last_base_ref,
         last_base_oid,
-        evicted_at: now_rfc3339(),
-    };
-    validate_rehydrate_record(&record)?;
-    Ok(record)
+    )
 }
 
 /// The rehydrate record for a session this machine no longer holds a slot
@@ -244,8 +261,7 @@ pub async fn rehydrate_retained_lease_at(
     }
     let _guard = acquire_pool_guard(layout).await?;
     let pool_root = layout.pool_root();
-    let mut manifest = load_for_update(layout)?
-        .ok_or_else(|| PoolError::new(PoolErrorCode::ManifestCorrupt, "pool manifest missing"))?;
+    let mut manifest = load_manifest_required(layout, "pool manifest missing")?;
     let mut records = load_rehydrate_records(layout)?;
     if !records.iter().any(|existing| existing == record) {
         return Err(PoolError::new(
@@ -548,20 +564,14 @@ async fn record_lost_checkout(
                 head_oid: last_base_oid.clone(),
                 branch: None,
             });
-        let record = RehydrateRecord {
-            session_key: binding.session_key.clone(),
-            instance_id: binding.instance_id.clone(),
-            run_id: binding.run_id.clone(),
-            execution_key: binding.execution_key.clone(),
-            slot_id: slot_id.to_string(),
-            head_oid: head.head_oid,
-            branch: head.branch,
-            dirty_snapshot: false,
+        let record = RehydrateRecord::from_binding(
+            binding,
+            head.head_oid,
+            head.branch,
+            false,
             last_base_ref,
             last_base_oid,
-            evicted_at: now_rfc3339(),
-        };
-        validate_rehydrate_record(&record)?;
+        )?;
         remember_shared_rehydrate_records(&mut records, manifest, record)?;
         save_rehydrate_records(layout, &records)?;
     }

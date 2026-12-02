@@ -111,18 +111,17 @@ fn save_baseline_receipts(
             "baseline receipt bound exceeded",
         ));
     }
-    let path = layout.pool_root().join(BASELINE_RECEIPTS_FILE);
-    if let Ok(meta) = std::fs::symlink_metadata(&path) {
-        ensure_regular_file_no_reparse(&path, &meta)?;
-    }
     let bytes = serde_json::to_vec(records).map_err(|_| {
         PoolError::new(
             PoolErrorCode::Internal,
             "cannot serialize baseline evidence",
         )
     })?;
-    let temporary = xmatrix_cli_core::config::unique_temporary_path(&path);
-    write_private_pool_record(&temporary, &path, &bytes, "baseline evidence")
+    save_private_pool_record(
+        &layout.pool_root().join(BASELINE_RECEIPTS_FILE),
+        &bytes,
+        "baseline evidence",
+    )
 }
 
 /// Evidence is read only after exact binding validation. Remote access happens
@@ -174,8 +173,7 @@ pub async fn observe_lease_baseline_at(
         ));
     }
     let mut records = load_baseline_receipts(layout)?;
-    let manifest = load_for_update(layout)?
-        .ok_or_else(|| PoolError::new(PoolErrorCode::ManifestCorrupt, "pool missing"))?;
+    let manifest = load_manifest_required(layout, "pool missing")?;
     let evicted = load_rehydrate_records(layout)?;
     records.retain(|record| {
         manifest.slots.contains_key(&record.slot_id)
@@ -251,8 +249,7 @@ fn recorded_lease_base(
     request: &LeaseRequest,
     expected_slot: Option<&str>,
 ) -> Result<(String, String), PoolError> {
-    let manifest = load_for_update(layout)?
-        .ok_or_else(|| PoolError::new(PoolErrorCode::ManifestCorrupt, "pool missing"))?;
+    let manifest = load_manifest_required(layout, "pool missing")?;
     let binding = find_exact_binding(&manifest, request)?;
     if expected_slot.is_some_and(|slot| slot != binding.slot_id) {
         return Err(PoolError::new(
@@ -319,8 +316,7 @@ pub async fn acknowledge_baseline_warning_at(
 ) -> Result<(), PoolError> {
     let _guard = acquire_pool_guard(layout).await?;
     let recorded = recorded_lease_base(layout, request, None)?;
-    let manifest = load_for_update(layout)?
-        .ok_or_else(|| PoolError::new(PoolErrorCode::ManifestCorrupt, "pool missing"))?;
+    let manifest = load_manifest_required(layout, "pool missing")?;
     let binding = find_exact_binding(&manifest, request)?;
     let mut records = load_baseline_receipts(layout)?;
     if let Some(record) = records
