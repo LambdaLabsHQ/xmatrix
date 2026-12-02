@@ -510,23 +510,32 @@ export async function expectBorderlessPaperButton(button: Locator) {
   expect(computed).toMatchObject({ backdropFilter: "none", borderRadius: "8px", borderWidth: "0px", boxShadow: "none" });
 }
 
-/** Opens the on-demand Channel details drawer (desktop & mobile) and returns its `.app-details` container. */
+/** Opens the Channel details drawer (docked on wide desktop, overlay when narrow/mobile) and returns its `.app-details` container. */
 export async function openChannelDetails(page: Page): Promise<Locator> {
   const details = page.locator(".app-details");
-  if ((await details.count()) === 0) {
-    const trigger = page.locator('button[aria-label="Channel details"]:visible, button.app-mobile-channel-more-button:visible').first();
-    await expect(trigger).toBeVisible();
+  const trigger = page.locator('button[aria-label="Channel details"]:visible, button.app-mobile-channel-more-button:visible').first();
+  await expect(trigger).toBeVisible();
+  const expanded = await trigger.getAttribute("aria-expanded");
+  if (expanded !== "true" && !(await details.isVisible())) {
     await trigger.click();
   }
   await expect(details).toBeVisible();
   return details;
 }
 
-/** Closes the on-demand Channel details drawer when open. */
+/** Closes the Channel details drawer (docked or overlay) when open. */
 export async function closeChannelDetails(page: Page): Promise<void> {
   const back = page.getByRole("button", { name: "Back to channel" });
   if (await back.isVisible()) {
     await back.click();
-    await expect(page.locator(".app-details")).toHaveCount(0);
+    await expect(page.locator(".app-details")).not.toBeVisible();
+    return;
+  }
+  const details = page.locator(".app-details");
+  if (await details.isVisible()) {
+    const trigger = page.locator('button[aria-label="Channel details"]:visible').first();
+    await expect(trigger).toBeVisible();
+    await trigger.click();
+    await expect(details).toHaveCount(0);
   }
 }

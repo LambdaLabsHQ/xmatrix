@@ -613,6 +613,59 @@ test("desktop keeps the in-flow tail draft and Jump to end when a pending approv
   await expect(tailEditor).toBeFocused();
 });
 
+test("desktop right details drawer stays docked by default, toggles collapse with persistence, and switches to overlay when narrow", async ({ page }) => {
+  await page.setViewportSize({ width: 1440, height: 900 });
+  const { channel, messages } = buildNumberedDocumentFixture(3, (seq) => `Drawer persistence check block ${seq}`);
+  await installWorkspaceStubs(page, {
+    spaces: [E2E_SPACE],
+    channels: [{ ...channel, summary: "Persistent right drawer summary for regression check." }],
+  });
+  await fixtureJson(page, "drawer-persist-history", "**/api/xmatrix/channels/channel-general/history**", {
+    messages,
+    hasMore: false,
+  });
+
+  await page.goto("/app/personal-sspaceperso/channels/general-cchannelgen");
+  await conversationOpened(page);
+
+  const toggle = page.getByRole("button", { name: "Channel details" });
+  const dockedDrawer = page.locator('[data-details-drawer="docked"]');
+  await expect(toggle).toHaveAttribute("aria-expanded", "true");
+  await expect(dockedDrawer).toBeVisible();
+  await expect(dockedDrawer).toContainText("Persistent right drawer summary for regression check.");
+
+  // Collapse the desktop drawer and confirm the choice persists across reload.
+  await toggle.click();
+  await expect(dockedDrawer).toHaveCount(0);
+  await expect(toggle).toHaveAttribute("aria-expanded", "false");
+
+  await page.reload();
+  await conversationOpened(page);
+  await expect(page.locator('[data-details-drawer="docked"]')).toHaveCount(0);
+  await expect(toggle).toHaveAttribute("aria-expanded", "false");
+
+  // Reopen the desktop drawer and confirm it stays docked across reload.
+  await toggle.click();
+  await expect(dockedDrawer).toBeVisible();
+  await expect(toggle).toHaveAttribute("aria-expanded", "true");
+
+  await page.reload();
+  await conversationOpened(page);
+  await expect(dockedDrawer).toBeVisible();
+  await expect(toggle).toHaveAttribute("aria-expanded", "true");
+
+  // Below xl (1024px), the docked rail hides and the toggle opens a slide-over overlay drawer.
+  await page.setViewportSize({ width: 1024, height: 900 });
+  await expect(dockedDrawer).not.toBeVisible();
+  await expect(toggle).toHaveAttribute("aria-expanded", "false");
+  await toggle.click();
+  const overlayDrawer = page.locator('[data-details-drawer="overlay"]');
+  await expect(overlayDrawer).toBeVisible();
+  await expect(overlayDrawer).toContainText("Persistent right drawer summary for regression check.");
+  await page.keyboard.press("Escape");
+  await expect(overlayDrawer).toHaveCount(0);
+});
+
 test("desktop on-demand tail draft does not mount prematurely while channel history skeleton is loading", async ({ page }) => {
   const { channel, messages } = buildNumberedDocumentFixture(
     2,
