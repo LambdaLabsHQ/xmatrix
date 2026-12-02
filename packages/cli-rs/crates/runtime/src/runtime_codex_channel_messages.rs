@@ -837,19 +837,19 @@ fn append_local_attachment_prompt_lines(
     }
     let mut extra = String::new();
     for attachment in attachments {
-        if local_files.path_for(&attachment.id).is_none() {
+        let Some(path) = local_files.path_for(&attachment.id) else {
+            continue;
+        };
+        if text.contains(&path.display().to_string()) {
             continue;
         }
-        extra.push_str(&format_attachment_prompt_line(
-            attachment,
-            local_files.path_for(&attachment.id),
-        ));
+        extra.push_str(&format_attachment_prompt_line(attachment, Some(path)));
     }
     if extra.is_empty() {
         return text.to_string();
     }
     if text.contains("Attachments:") {
-        return text.to_string();
+        return format!("{text}\n\nLocal copies:\n{}", extra.trim_end());
     }
     format!("{text}\n\nAttachments:\n{extra}")
 }

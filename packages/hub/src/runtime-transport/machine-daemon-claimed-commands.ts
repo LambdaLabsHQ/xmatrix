@@ -1,5 +1,5 @@
 import { AGENT_BOOTSTRAP_PROMPTS, AGENT_BOOTSTRAP_PROMPTS_WITH_TEXTS, BOOTSTRAP_PROMPT_TEXTS_CAPABILITY } from "../agent-bootstrap";
-import { plainRecord } from "@xmatrix/protocol";
+import { plainRecord, type ChannelAttachment } from "@xmatrix/protocol";
 import {
   MACHINE_SPAWN_INLINE_AUTH_CAPABILITY,
   MACHINE_SPAWN_INLINE_LAUNCH_CONTEXT_CAPABILITY,
@@ -60,7 +60,27 @@ export type InlineSpawnAdmitter = (input: {
   connectionEpoch: number;
   leaseUntil?: string;
   includeLaunchContext: boolean;
-}) => Promise<{ inlineAdmission: MachineDaemonInlineSpawnAdmission; inlineLaunchContext?: MachineDaemonInlineLaunchContext } | undefined>;
+}) => Promise<{
+  inlineAdmission: MachineDaemonInlineSpawnAdmission;
+  inlineLaunchContext?: MachineDaemonInlineLaunchContext;
+  attachments?: ChannelAttachment[];
+} | undefined>;
+
+function startedForAttachments(
+  command: MachineDaemonSpawnCommand,
+  context?: { startedFor?: { channelId?: string; messageId?: string; attachments?: ChannelAttachment[] } },
+): ChannelAttachment[] | undefined {
+  if (command.attachments?.length) return undefined;
+  const startedFor = context?.startedFor;
+  if (!startedFor?.attachments?.length) return undefined;
+  const fallbackChannelId = startedFor.channelId || command.channelId;
+  const fallbackMessageId = startedFor.messageId;
+  return startedFor.attachments.map((attachment) => ({
+    ...attachment,
+    ...(attachment.channelId ? {} : fallbackChannelId ? { channelId: fallbackChannelId } : {}),
+    ...(attachment.messageId ? {} : fallbackMessageId ? { messageId: fallbackMessageId } : {}),
+  }));
+}
 
 export function optionalString(value: unknown): string | undefined {
   return typeof value === "string" && value.trim() ? value.trim() : undefined;
@@ -235,7 +255,11 @@ export async function admitInlineSpawnForEnv(
     leaseUntil?: string;
     includeLaunchContext: boolean;
   },
-): Promise<{ inlineAdmission: MachineDaemonInlineSpawnAdmission; inlineLaunchContext?: MachineDaemonInlineLaunchContext } | undefined> {
+): Promise<{
+  inlineAdmission: MachineDaemonInlineSpawnAdmission;
+  inlineLaunchContext?: MachineDaemonInlineLaunchContext;
+  attachments?: ChannelAttachment[];
+} | undefined> {
   const { session, command, daemonId, connectionEpoch, leaseUntil, includeLaunchContext } = input;
   const runId = optionalString(command.runId);
   const instanceId = optionalString(command.instanceId);
@@ -323,9 +347,11 @@ export async function admitInlineSpawnForEnv(
       }).catch(() => undefined)
     : prefetchedContext;
   const inlineLaunchContext = contextResult?.ok ? boundedInlineLaunchContext(contextResult.context) : undefined;
+  const attachments = startedForAttachments(command, contextResult?.ok ? contextResult.context : undefined);
   return {
     inlineAdmission,
     ...(inlineLaunchContext ? { inlineLaunchContext } : {}),
+    ...(attachments ? { attachments } : {}),
   };
 }
 
@@ -378,10 +404,14 @@ export async function enrichRawClaimedCommands(input: {
           includeLaunchContext: inlineLaunchContextEnabled && command.resume !== true,
         });
         if (inline) {
+          const attachments = !command.attachments?.length
+            ? (inline.attachments ?? startedForAttachments(command, inline.inlineLaunchContext))
+            : undefined;
           leasedCommand = {
             ...leasedCommand,
             inlineAdmission: inline.inlineAdmission,
             ...(inline.inlineLaunchContext ? { inlineLaunchContext: inline.inlineLaunchContext } : {}),
+            ...(attachments?.length ? { attachments } : {}),
           } as MachineDaemonSpawnCommand;
         }
       } catch (error) {
