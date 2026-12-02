@@ -1,37 +1,21 @@
 const assert = require("node:assert/strict");
-const path = require("node:path");
 const test = require("node:test");
-const fs = require("node:fs");
-const ts = require("typescript");
+const { evalTypeScriptModule, installTypeScriptRequire } = require("./typescript-require.cjs");
 const { extractFunctionFromShellModules, loadWorkspaceShellModuleMap } = require("./workspace-shell-source-fixture.cjs");
 
-function loadTsModule(file) {
-  const compiled = ts.transpileModule(fs.readFileSync(file, "utf8"), {
-    compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022 },
-  });
-  const loaded = { exports: {} };
-  new Function("module", "exports", compiled.outputText)(loaded, loaded.exports);
-  return loaded.exports;
-}
+installTypeScriptRequire();
+const { buildProductTailCacheEntry } = require("../../lib/relay-v2/product-tail-cache.ts");
 
 function loadMediaIdentity() {
   const { source: fn } = extractFunctionFromShellModules(
     loadWorkspaceShellModuleMap(__dirname),
     "relayV2AttachmentMediaIdentity",
   );
-  const compiled = ts.transpileModule(fn, {
-    compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022 },
-  });
-  const exported = {};
-  new Function("exports", compiled.outputText)(exported);
-  return exported.relayV2AttachmentMediaIdentity;
+  return evalTypeScriptModule(fn, { bindings: {} }).relayV2AttachmentMediaIdentity;
 }
 
 test("attachments restored from the durable tail cache after a restart still load their media", () => {
   const identity = loadMediaIdentity();
-  const { buildProductTailCacheEntry } = loadTsModule(
-    path.join(__dirname, "../../lib/relay-v2/product-tail-cache.ts"),
-  );
   const hash = "a".repeat(64);
   const live = {
     id: "att-1", kind: "image", name: "zz-channel.png", mimeType: "image/png",
