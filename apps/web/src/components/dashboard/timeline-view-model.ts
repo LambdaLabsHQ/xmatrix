@@ -9,7 +9,6 @@ import {
   type AgentInvocationQueryPage,
   type ChannelReaction,
   type ChannelSnapshot,
-  type SerializedAgentMessageExecution,
 } from "@xmatrix/protocol";
 import { InvocationAccessError, invocationSourceMessages, isInvocationSource } from "./mention-invocation-query";
 import { readChannelInvocations } from "./channel-invocations";
@@ -153,16 +152,14 @@ export function expandInvocationScope(
  * Expands rendered Virtuoso rows into the real timeline message IDs that need
  * invocation/execution queries (`invocationIds`) and page-edit lookups (`agentIds`).
  *
- * Folded rows (`autoFold.items`) and `#2418`-wrapped rows (`documentProvenance`)
- * carry synthetic top-level IDs outside `timelineById`, so expanding them keeps
- * folded Agent->Agent task roots, dual-role delegation messages, and Agent page
- * edits inside the active query scope instead of dropping them on re-render or scroll.
- * Visible replies also include their in-timeline parent invocation source so a task
- * root just above the viewport still loads its execution state.
+ * Folded rows (`autoFold.items`) carry synthetic top-level IDs outside
+ * `timelineById`, so expanding them keeps underlying message scopes intact.
+ * Visible replies also include their in-timeline parent invocation source so a
+ * parent just above the viewport still loads its execution state.
  *
  * `invocationIds` is bounded by `maxInvocationIds` (default 1,000, matching
- * `loadInvocationPages`), prioritizing unfolded rows and each folded task's root
- * ahead of secondary folded children so dense screens never trip the client limit.
+ * `loadInvocationPages`), prioritizing unfolded rows and each folded group's first
+ * item ahead of secondary folded children so dense screens never trip the client limit.
  */
 export function collectVisibleRowScopes(
   renderedItems: ReadonlyArray<{ data?: TimelineItem }>,
@@ -193,10 +190,6 @@ export function collectVisibleRowScopes(
   const visitItem = (item: TimelineItem) => {
     addInvocation(item);
     addAgent(item);
-    if (item.documentProvenance) {
-      addInvocation(item.documentProvenance);
-      addAgent(item.documentProvenance);
-    }
     const parentId = item.replyToMessageId ?? item.replyTo?.messageId;
     if (parentId) {
       addInvocation(timelineById.get(parentId));
@@ -208,7 +201,6 @@ export function collectVisibleRowScopes(
     if (!data) continue;
     const foldItems = data.autoFold?.items;
     if (foldItems && foldItems.length > 0) {
-      // Priority 1: keep every folded group's root inside the invocation cap.
       visitItem(foldItems[0]!);
       for (let i = 1; i < foldItems.length; i += 1) {
         secondaryFoldChildren.push(foldItems[i]!);
@@ -217,82 +209,11 @@ export function collectVisibleRowScopes(
       visitItem(data);
     }
   }
-  // Priority 2: expand secondary folded children (e.g. dual-role/agent items) while capacity remains.
   for (const child of secondaryFoldChildren) {
     visitItem(child);
   }
 
   return { invocationIds, agentIds };
-}
-
-export interface RetainedExecutionsState {
-  channelId?: string;
-  bySourceId: Map<string, SerializedAgentMessageExecution[]>;
-  executions: SerializedAgentMessageExecution[];
-}
-
-export const EMPTY_RETAINED_EXECUTIONS: RetainedExecutionsState = {
-  bySourceId: new Map(),
-  executions: [],
-};
-
-/**
- * Channel-scoped execution retention for auto-fold stability across Virtuoso
- * opening measurement frames and scrolling:
- * - Resets on channel switch or access revocation (`reset: true`).
- * - Prunes entries whose `sourceMessageId` is no longer in `timelineIdSet`.
- * - Replaces every `sourceMessageId` answered by a settled non-placeholder query
- *   (`settledSourceIds`) so `running` -> `completed` / `failed` transitions land immediately.
- * - Retains previously fetched executions for off-screen or folded sources in the
- *   same channel so transient viewport shifts never swallow dual-role messages or
- *   oscillate completed Agent->Agent folds.
- */
-export function mergeRetainedExecutions(
-  previous: RetainedExecutionsState,
-  input: {
-    channelId?: string;
-    reset?: boolean;
-    timelineIdSet: Pick<ReadonlySet<string>, "has">;
-    freshExecutions?: readonly SerializedAgentMessageExecution[];
-    settledSourceIds?: readonly string[];
-  },
-): RetainedExecutionsState {
-  if (!input.channelId || input.reset) {
-    return previous.executions.length === 0 && previous.channelId === undefined
-      ? previous
-      : EMPTY_RETAINED_EXECUTIONS;
-  }
-
-  const sameChannel = previous.channelId === input.channelId;
-  const next = new Map<string, SerializedAgentMessageExecution[]>();
-  if (sameChannel) {
-    for (const [sourceId, list] of previous.bySourceId.entries()) {
-      if (input.timelineIdSet.has(sourceId)) next.set(sourceId, list);
-    }
-  }
-
-  if (input.freshExecutions !== undefined) {
-    const freshBySource = groupBySourceMessageId(input.freshExecutions);
-    if (input.settledSourceIds) {
-      for (const sourceId of input.settledSourceIds) {
-        if (!input.timelineIdSet.has(sourceId)) continue;
-        const freshList = freshBySource.get(sourceId);
-        if (freshList && freshList.length > 0) next.set(sourceId, freshList);
-        else next.delete(sourceId);
-      }
-    }
-    for (const [sourceId, freshList] of freshBySource.entries()) {
-      if (input.timelineIdSet.has(sourceId)) next.set(sourceId, freshList);
-    }
-  }
-
-  const shared = shareMapValues(sameChannel ? previous.bySourceId : EMPTY_RETAINED_EXECUTIONS.bySourceId, next);
-  if (sameChannel && shared === previous.bySourceId) return previous;
-  const executions: SerializedAgentMessageExecution[] = [];
-  for (const list of shared.values()) {
-    for (const exec of list) executions.push(exec);
-  }
-  return { channelId: input.channelId, bySourceId: shared, executions };
 }
 
 /**

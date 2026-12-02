@@ -11,6 +11,7 @@ import {
   chunkVoiceContextUtf8,
   parseVoiceServerEvent,
 } from "./codex-voice-protocol";
+import { observeMicrophoneLevel } from "./microphone-level";
 
 const POLL_INTERVAL_MS = 250;
 const POLL_TIMEOUT_MS = 25_000;
@@ -36,6 +37,7 @@ export interface VoiceTranscriptEntry {
 
 export interface VoiceClientCallbacks {
   onStateChange(state: "connecting" | "live" | "muted" | "closed" | "error", detail?: string): void;
+  onMicrophoneLevel(level: number | null): void;
   onTranscript(entry: VoiceTranscriptEntry): void;
   onAssistantText(text: string): void;
   onDelegation(itemId: string, transcript: string): void;
@@ -183,6 +185,7 @@ export class CodexVoiceSession {
   private dc: RTCDataChannel | null = null;
   private localStream: MediaStream | null = null;
   private remoteAudio: HTMLAudioElement | null = null;
+  private stopMicrophoneMeter?: () => void;
   private playbackUnlockCleanup: (() => void) | null = null;
   private playbackBlockedNotified = false;
   private pendingUserText = "";
@@ -227,6 +230,7 @@ export class CodexVoiceSession {
         return;
       }
       this.localStream = stream;
+      this.stopMicrophoneMeter = observeMicrophoneLevel(stream, this.callbacks.onMicrophoneLevel);
 
       const pc = new RTCPeerConnection({ iceServers: WEBRTC_ICE_SERVERS });
       this.pc = pc;
@@ -493,6 +497,9 @@ export class CodexVoiceSession {
 
   private async cleanupLocal(): Promise<void> {
     this.abortController.abort();
+    this.stopMicrophoneMeter?.();
+    this.stopMicrophoneMeter = undefined;
+    this.callbacks.onMicrophoneLevel(null);
     this.clearPlaybackUnlock();
     this.pendingUserText = "";
     this.pendingAssistantText = "";
