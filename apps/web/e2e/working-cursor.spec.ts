@@ -424,12 +424,14 @@ test.describe("mobile narrow live work row", () => {
     const space = workingAgentsSpace(1, "narrowwork", { focusedInstances: 1 });
     const inst = space.agents[0]!.instances[0]!;
     const agent = space.agents[0]!;
-    const startedAt = new Date(Date.now() - 62_000).toISOString();
-    const editedAt = new Date(Date.now() - 5_000).toISOString();
+    const now = Date.now();
+    await page.clock.setFixedTime(now);
+    const startedAt = new Date(now - 62_000).toISOString();
+    const editedAt = new Date(now - 5_000).toISOString();
     const steps = Array.from({ length: 10 }, (_, idx) => ({
       tool: idx === 9 ? "Edit" : "Read",
       detail: `apps/web/src/components/dashboard/file-${idx + 1}.tsx`,
-      at: new Date(Date.now() - (60 - idx * 5) * 1000).toISOString(),
+      at: new Date(now - (60 - idx * 5) * 1000).toISOString(),
       ...(idx === 9 ? { diff: "@@ -1,2 +1,14 @@\n context\n+line 1\n+line 2\n+line 3\n+line 4\n+line 5\n+line 6\n+line 7\n+line 8\n+line 9\n+line 10\n+line 11\n+line 12" } : {}),
     }));
 
@@ -477,7 +479,7 @@ test.describe("mobile narrow live work row", () => {
         actor: { kind: "agent", id: inst.id, name: inst.label },
         blockId: workMessageId,
         verb: "thinking",
-        since: Date.now() - 62_000,
+        since: now - 62_000,
       },
     });
 
@@ -489,7 +491,7 @@ test.describe("mobile narrow live work row", () => {
     await expect(flag).toBeVisible();
     await expect(flag.locator(".identity-avatar")).toHaveCount(1);
     await expect(flag).toContainText(inst.label);
-    await expect(flag).toContainText(/1m 0\ds/);
+    await expect(flag).toContainText("1m 02s");
     await expect(workRow).not.toContainText(/edited\s+\d/i);
     await expect(workRow.locator(".app-message-hover-toolbar")).toHaveCount(0);
 
@@ -511,7 +513,7 @@ test.describe("mobile narrow live work row", () => {
       state: "thinking",
       workMessageId,
     });
-    await expect(flag).toContainText(/Thinking 1m 0\ds/);
+    await expect(flag).toContainText("Thinking 1m 02s");
     await flag.tap();
     const popover = page.getByTestId("cursor-instance-popover");
     await expect(popover).toBeVisible();
