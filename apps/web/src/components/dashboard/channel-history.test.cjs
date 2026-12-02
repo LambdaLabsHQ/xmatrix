@@ -230,12 +230,19 @@ test("sortChannelHistory unifies sequence stream and fractional block positions 
   assert.deepEqual(merged.map((m) => m.messageId), ["m1", "m3-under-1", "m2"]);
   assert.equal(merged[1].parentMessageId, "m1");
 
+  const liveAnchored = {
+    messageId: "live-anchored-1",
+    position: "00000000000000000012",
+    sentAt: "2026-12-01T20:35:00.000Z",
+    body: "anchored live work row under m1",
+    writing: true,
+  };
   const liveTail = {
     messageId: "live-1",
     sentAt: "2026-12-01T10:15:00.000Z",
     body: "streaming tail row",
     writing: true,
   };
-  const withLive = [...merged, liveTail].sort(compareHistoryOrder);
-  assert.deepEqual(withLive.map((m) => m.messageId), ["m1", "m3-under-1", "m2", "live-1"]);
+  const withLive = [...merged, liveAnchored, liveTail].sort(compareHistoryOrder);
+  assert.deepEqual(withLive.map((m) => m.messageId), ["m1", "m3-under-1", "live-anchored-1", "m2", "live-1"]);
 });

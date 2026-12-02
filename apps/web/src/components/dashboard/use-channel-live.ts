@@ -12,9 +12,17 @@ export const InstanceLiveContext = createContext<InstanceLiveStore | null>(null)
 
 const noSubscription = () => () => {};
 
-function liveInstanceIds(channel: LiveChannel | null): string {
+function liveInstanceDirectoryKey(channel: LiveChannel | null): string {
   return [...(channel?.presence?.instances.values() ?? [])]
-    .filter((instance) => isLiveAgentStatus(instance.status)).map((instance) => instance.id).sort().join("\n");
+    .filter((instance) => isLiveAgentStatus(instance.status))
+    .map((instance) => {
+      const displayName = instance.channelInstanceId
+        ? `${instance.agentName}:${instance.channelInstanceId}`
+        : (instance.label || instance.agentName || "");
+      return `${instance.id}\t${displayName}`;
+    })
+    .sort()
+    .join("\n");
 }
 
 /**
@@ -24,10 +32,22 @@ function liveInstanceIds(channel: LiveChannel | null): string {
  */
 export function useChannelLiveWatch(live: ChannelLive, channel: ChannelSnapshot | null, source: LiveChannelSource): void {
   const channelId = channel?.id ?? null;
-  const ids = useRealtimeChannelValue(channel, liveInstanceIds, source);
+  const directoryKey = useRealtimeChannelValue(channel, liveInstanceDirectoryKey, source);
   useEffect(() => {
-    live.instances(channelId, new Set(ids ? ids.split("\n") : []));
-  }, [live, channelId, ids]);
+    const ids = new Set<string>();
+    const names = new Map<string, string>();
+    if (directoryKey) {
+      for (const line of directoryKey.split("\n")) {
+        const sep = line.indexOf("\t");
+        const id = sep >= 0 ? line.slice(0, sep) : line;
+        const name = sep >= 0 ? line.slice(sep + 1) : "";
+        if (!id) continue;
+        ids.add(id);
+        if (name) names.set(id, name);
+      }
+    }
+    live.instances(channelId, ids, names);
+  }, [live, channelId, directoryKey]);
   useEffect(() => {
     const sync = () => live.visible(document.visibilityState === "visible");
     sync();

@@ -346,3 +346,50 @@ test("buildOffscreenActivityItems merges live presence and recent updates for AI
   assert.equal(items[2].action, "刚改了内容");
   assert.equal(items[2].face.kind, "user");
 });
+
+test("working cursor never leaks raw channel:instance UUIDs and backfills names from live frames or instance directory", () => {
+  const rawInstanceId = "d2efd7ec-f81b-21e8-0d96-169886005dad:8";
+  const rawRecord = { actor: { kind: "agent", id: rawInstanceId }, blockId: "b-1", verb: "thinking", since: 1_000 };
+  const unnamedPres = workingCursorBlockPresentation([rawRecord], "user-me");
+  assert.equal(unnamedPres?.actorName, "Agent");
+  assert.equal(unnamedPres?.actorName.includes("d2efd7ec"), false);
+
+  const resolvedPres = workingCursorBlockPresentation([rawRecord], "user-me", {
+    resolveActorName: () => "antigravity:8",
+  });
+  assert.equal(resolvedPres?.actorName, "antigravity:8");
+
+  let clock = 10_000;
+  const store = createWorkingCursorStore({ now: () => clock });
+  store.focus("ch-1");
+  store.instances("ch-1", new Set([rawInstanceId]));
+  // Live frame arrives without actorName first, then instance directory supplies real display name.
+  store.receiveLive({
+    type: "instance_live",
+    instanceId: rawInstanceId,
+    channelId: "ch-1",
+    seq: 1,
+    segmentId: "seg-1",
+    state: "thinking",
+    anchorMessageId: "b-1",
+  });
+  assert.equal(store.records()[0]?.actor.name, undefined);
+  store.instances("ch-1", new Set([rawInstanceId]), new Map([[rawInstanceId, "antigravity:8"]]));
+  assert.equal(store.records()[0]?.actor.name, "antigravity:8");
+
+  // Live frame carrying Hub-stamped actorName populates display name immediately.
+  const rawId2 = "d2efd7ec-f81b-21e8-0d96-169886005dad:9";
+  store.instances("ch-1", new Set([rawInstanceId, rawId2]));
+  store.receiveLive({
+    type: "instance_live",
+    instanceId: rawId2,
+    actorName: "antigravity:9",
+    channelId: "ch-1",
+    seq: 1,
+    segmentId: "seg-2",
+    state: "writing",
+    replyMessageId: "r-2",
+  });
+  const rec2 = store.recordFor({ kind: "agent", id: rawId2 });
+  assert.equal(rec2?.actor.name, "antigravity:9");
+});

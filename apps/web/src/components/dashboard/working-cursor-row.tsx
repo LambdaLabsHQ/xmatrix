@@ -10,6 +10,7 @@ import {
   formatWorkingCursorAction,
   formatWorkingCursorElapsed,
   isWorkingCursorWaitingOnViewer,
+  resolveWorkingActorDisplayName,
   type OffscreenActivityItem,
 } from "./working-cursor-state";
 
@@ -93,7 +94,7 @@ export function WorkingCursorRow({
   trailing?: ReactNode;
   className?: string;
 }) {
-  const displayName = label ?? record.actor.name ?? record.actor.id;
+  const displayName = label ?? resolveWorkingActorDisplayName(record);
   const waitingOnMe = isWorkingCursorWaitingOnViewer(record, currentUserId);
   const canJump = Boolean(record.blockId && onJump);
   const clickable = canJump || Boolean(onFallbackClick);

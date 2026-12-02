@@ -100,6 +100,10 @@ export interface AgentInstanceChannelActivityMessage {
   channelId: string;
   /** Pre-allocated message id (e.g. `workMessageId` from live frames) so the stored entry replaces the live row in place. */
   messageId?: string;
+  /** Optional anchor block to place this activity entry immediately after in document order. */
+  afterMessageId?: string;
+  /** Optional parent block to place this activity entry directly under in document order. */
+  underMessageId?: string;
   activity: ChannelActivity;
 }
 
