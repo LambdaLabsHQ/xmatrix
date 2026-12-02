@@ -183,20 +183,39 @@ jobs:
             // The jobs and runs lists keep serving one cached response for the
             // same URL. A new query on every read is what makes the next poll
             // see a job that completed after that snapshot.
+            // Do NOT pass `branch`, `event`, or `head_sha` query filters to
+            // `listWorkflowRuns`: GitHub's secondary filter index can lag
+            // 20-30+ minutes behind newly dispatched tag runs while the
+            // unfiltered workflow runs list returns them immediately.
             let runEvidenceReads = 0;
-            const productionRuns = await readEvidence(() => github.paginate(github.rest.actions.listWorkflowRuns, {
-              owner: context.repo.owner,
-              repo: context.repo.repo,
-              workflow_id: "production-release.yml",
-              branch: context.ref.replace("refs/tags/", ""),
-              event: "workflow_dispatch",
-              per_page: 100,
-              cachebust: `runs-${process.env.GITHUB_RUN_ATTEMPT ?? 0}-${runEvidenceReads += 1}`,
-              headers: { "Cache-Control": "no-cache" },
-              request: { timeout: 10_000 },
-            }), (runs) => runs.some((run) => run.head_sha === process.env.DEPLOY_SHA && run.id <= context.runId));
+            const listProductionRuns = async () => {
+              const runs = [];
+              const readNumber = (runEvidenceReads += 1);
+              for (let page = 1; page <= 10; page += 1) {
+                const { data } = await github.rest.actions.listWorkflowRuns({
+                  owner: context.repo.owner,
+                  repo: context.repo.repo,
+                  workflow_id: "production-release.yml",
+                  per_page: 100,
+                  page,
+                  cachebust: `runs-${process.env.GITHUB_RUN_ATTEMPT ?? 0}-${readNumber}-${page}`,
+                  headers: { "Cache-Control": "no-cache" },
+                  request: { timeout: 10_000 },
+                });
+                const batch = data.workflow_runs ?? [];
+                runs.push(...batch);
+                const oldestId = batch.reduce((min, run) => Math.min(min, run.id), Infinity);
+                if (batch.length < 100 || oldestId < context.runId) break;
+              }
+              return runs;
+            };
+            const productionRuns = await readEvidence(
+              listProductionRuns,
+              (runs) => runs.some((run) =>
+                run.event === "workflow_dispatch" && run.head_sha === process.env.DEPLOY_SHA && run.id <= context.runId),
+            );
             const authoritative = productionRuns
-              .filter((run) => run.head_sha === process.env.DEPLOY_SHA)
+              .filter((run) => run.event === "workflow_dispatch" && run.head_sha === process.env.DEPLOY_SHA)
               .sort((left, right) => left.id - right.id)[0];
             if (!authoritative || authoritative.id > context.runId) {
               core.setFailed("Current Production Release run is not visible within the evidence window; retry its failed jobs");

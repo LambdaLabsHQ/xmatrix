@@ -1,7 +1,7 @@
 import { defaultMessagePosition, messagePositionBetween } from "@xmatrix/protocol";
 import { expectDraft } from "./composer-draft";
 import { expect, test } from "./fixtures";
-import { fixtureJson, fixtureRequestBodies, fixtureRule } from "./in-page-api-fixtures";
+import { fixtureJson, fixtureRequestBodies, fixtureRule, releaseFixture } from "./in-page-api-fixtures";
 import { channelHistory, openWorkingAgentsSpace, workingAgentsSpace } from "./working-agents-fixtures";
 import {
   E2E_CHANNEL,
@@ -664,4 +664,60 @@ test("desktop right details drawer stays docked by default, toggles collapse wit
   await expect(overlayDrawer).toContainText("Persistent right drawer summary for regression check.");
   await page.keyboard.press("Escape");
   await expect(overlayDrawer).toHaveCount(0);
+});
+
+test("desktop on-demand tail draft does not mount prematurely while channel history skeleton is loading", async ({ page }) => {
+  const { channel, messages } = buildNumberedDocumentFixture(
+    2,
+    (seq) => `Existing block #${seq} before live walkthrough.`,
+    { name: "loading-tail-guard" },
+  );
+
+  await installWorkspaceStubs(page, { spaces: [E2E_SPACE], channels: [channel] });
+  await fixtureRule(page, {
+    id: "held-loading-tail-history",
+    pattern: `**/api/xmatrix/channels/${channel.id}/history**`,
+    responder: { kind: "deferred", json: { hasMore: false, messages } },
+  });
+
+  await page.goto("/app/personal-sspaceperso/channels/general-cchannelgen");
+  const skeleton = page.locator(".app-message-timeline-skeleton");
+  const tailSlot = page.locator(".app-message-timeline [data-testid='document-tail-slot']");
+  const tailTrigger = page.locator(".app-message-timeline [data-testid='document-tail-trigger']");
+
+  await expect(skeleton).toBeVisible();
+  await expect(tailSlot).toHaveCount(0);
+
+  await releaseFixture(page, "held-loading-tail-history");
+  await expect(skeleton).toBeHidden();
+  await expect(page.locator('[id="message:m-2"]')).toBeVisible();
+  await expect(tailSlot).toHaveCount(0);
+  await expect(tailTrigger).toBeVisible();
+});
+
+test("desktop empty channel keeps tail draft closed during skeleton and opens it once empty history resolves", async ({ page }) => {
+  const channel = {
+    ...E2E_CHANNEL,
+    name: "empty-tail-guard",
+    messageCount: 0,
+    lastMessageSequence: 0,
+  };
+
+  await installWorkspaceStubs(page, { spaces: [E2E_SPACE], channels: [channel] });
+  await fixtureRule(page, {
+    id: "held-empty-tail-history",
+    pattern: `**/api/xmatrix/channels/${channel.id}/history**`,
+    responder: { kind: "deferred", json: { hasMore: false, messages: [] } },
+  });
+
+  await page.goto("/app/personal-sspaceperso/channels/general-cchannelgen");
+  const skeleton = page.locator(".app-message-timeline-skeleton");
+  const tailSlot = page.locator(".app-message-timeline [data-testid='document-tail-slot']");
+
+  await expect(skeleton).toBeVisible();
+  await expect(tailSlot).toHaveCount(0);
+
+  await releaseFixture(page, "held-empty-tail-history");
+  await expect(skeleton).toBeHidden();
+  await expect(tailSlot).toBeVisible();
 });

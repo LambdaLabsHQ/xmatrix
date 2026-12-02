@@ -34,7 +34,7 @@ import type { LocalMedia, PageMediaUrl, UploadPageMedia } from "./page-media";
 import { referencesKey, type PageReferenceTargets } from "./page-reference-chips";
 import { PageCommentBox, type PageCommentComposerContext, type PageCommentText } from "./page-comment-box";
 import type { MarginAgent } from "./page-margin-model";
-import { PageBlameLayer, PageByline, type PageBlameSource } from "./page-blame";
+import { PageAuthorGutterLayer, PageBlameLayer, PageByline, type PageBlameSource } from "./page-blame";
 import { SectionAgentsInPage } from "./page-section-agents";
 import { mountSummonChip, PageMentionSummons, type PageSummons } from "./page-mention-summons";
 import type { PageSessionChanges } from "./page-session-changes";
@@ -935,6 +935,7 @@ export function PageEditor({ session, canEdit, onBlockChange, onBlocks, actions,
         </div>
       )}
       {blame && <PageBlameLayer view={view} frame={frame} source={blame} inMargin={commentInMargin} />}
+      {blame && drawn && <PageAuthorGutterLayer view={drawn.view} doc={drawn.doc} frame={frame} source={blame} />}
       {blame && drawn && <PageByline view={drawn.view} doc={drawn.doc} frame={frame} source={blame}
         writing={writing ?? (() => false)} />}
       {trigger && menuAt && (

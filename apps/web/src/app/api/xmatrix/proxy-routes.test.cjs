@@ -109,3 +109,25 @@ test("catch-all proxy fails closed on unknown routes and disallowed methods, pre
   assert.equal(calls.at(-1).route, "/api/channels/ch-1/messages/msg-1");
   assert.equal(calls.at(-1).body, "{}");
 });
+
+test("block revision history and undo proxy routes forward safely with query allowlist", async () => {
+  const calls = [];
+  const route = loadRoute((input) => {
+    calls.push(input);
+    return new Response("{}", { status: 200 });
+  });
+  await call(route, "GET", "/api/xmatrix/channels/ch-1/messages/m-1/revisions?limit=10&extra=drop", {
+    headers: { authorization: "Bearer test-token" },
+  });
+  await call(route, "POST", "/api/xmatrix/channels/ch-1/messages/m-1/undo", {
+    headers: { authorization: "Bearer test-token", "content-type": "application/json" },
+    body: JSON.stringify({ targetRevision: 1, expectedEntityVersion: 2 }),
+  });
+  assert.equal(calls.length, 2);
+  const revUrl = new URL(calls[0].route, "https://hub.test");
+  assert.equal(revUrl.pathname, protocol.HUB_ROUTES.channel_message_revisions("ch-1", "m-1"));
+  assert.equal(revUrl.searchParams.get("limit"), "10");
+  assert.equal(revUrl.searchParams.get("extra"), null);
+  assert.equal(calls[1].method, "POST");
+  assert.equal(calls[1].route, protocol.HUB_ROUTES.channel_message_undo("ch-1", "m-1"));
+});

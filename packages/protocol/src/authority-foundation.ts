@@ -349,6 +349,10 @@ function sharedApiRoutes<Api extends "/api" | "/api/xmatrix">(api: Api) {
     `${api}/channels/${encodeURIComponent(channelId)}/messages/${encodeURIComponent(messageId)}/reactions`,
     channel_message_attachments: (channelId: string, messageId: string) =>
     `${api}/channels/${encodeURIComponent(channelId)}/messages/${encodeURIComponent(messageId)}/attachments`,
+    channel_message_revisions: (channelId: string, messageId: string) =>
+    `${api}/channels/${encodeURIComponent(channelId)}/messages/${encodeURIComponent(messageId)}/revisions`,
+    channel_message_undo: (channelId: string, messageId: string) =>
+    `${api}/channels/${encodeURIComponent(channelId)}/messages/${encodeURIComponent(messageId)}/undo`,
     migrations_slack: `${api}/migrations/slack` as const,
     slack_oauth_start: `${api}/migrations/slack/oauth/start` as const,
     slack_oauth_approve: `${api}/migrations/slack/oauth/approve` as const,

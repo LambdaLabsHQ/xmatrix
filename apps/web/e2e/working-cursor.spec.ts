@@ -1071,3 +1071,109 @@ test("P0 five-in-one solid cursor unification: desktop 1280, mobile 390, merged 
     await page.screenshot({ path: `${process.env.CURSOR_AUDIT_SCREENSHOT_DIR}/solid-cursor-mobile-390.png` });
   }
 });
+
+test("off-viewport folded live work pill reuses in-document LiveAgentCursorStatus (real tool/stage + elapsed, never '在干活')", async ({ page }) => {
+  await page.setViewportSize({ width: 1280, height: 800 });
+  const space = workingAgentsSpace(1, "offscreenlive", { focusedInstances: 1 });
+  const agent = space.agents[0]!;
+  const inst = agent.instances[0]!;
+  const now = Date.now();
+  const startedAt = new Date(now - 24_000).toISOString();
+  const editedAt = new Date(now - 3_000).toISOString();
+  const hostMessageId = "offscreen-live-host-1";
+  const workMessageId = "offscreen-live-work-1";
+
+  // Host prose block + its folded live work row sit far above the viewport; filler rows push viewport to the bottom.
+  const history = [
+    buildAgentSocketMessage(agent, inst, {
+      messageId: hostMessageId,
+      sequence: 1,
+      body: "这是上面被卷出视口的段落，Agent 正在这条块上继续跑工具。",
+      sentAt: new Date(now - 120_000).toISOString(),
+    }),
+    {
+      messageId: workMessageId,
+      channelId: E2E_CHANNEL.id,
+      sequence: 2,
+      body: "Working for 24s",
+      sentAt: startedAt,
+      editedAt,
+      reactions: [],
+      annotations: [],
+      attachments: [],
+      from: {
+        kind: "agent" as const,
+        identityId: agent.id,
+        agentId: agent.id,
+        agentName: agent.name,
+        label: inst.label,
+        instanceId: inst.id,
+        channelInstanceId: "1",
+        userId: "e2e-user",
+        email: agent.email,
+      },
+      metadata: {
+        xmatrixProvenance: "activity",
+        xmatrixActivity: {
+          kind: "work",
+          startedAt,
+          endedAt: editedAt,
+          inProgress: true,
+          steps: [
+            { tool: "Read", detail: "working-cursor-row.tsx", at: new Date(now - 10_000).toISOString() },
+          ],
+        },
+      },
+    },
+    ...channelHistory(24, "offscreen-fill", (row) => (
+      `Filler paragraph ${row}: pushes the active agent's folded live work block well above the viewport.`
+    )).map((msg, idx) => ({ ...msg, sequence: idx + 3 })),
+  ];
+
+  const send = await openWorkingAgentsSpace(page, space, history, "Filler paragraph 24:");
+
+  // 1. Before any live socket frame arrives, the off-viewport pill shows the concrete persisted step + elapsed, never "在干活".
+  const aboveEdge = page.getByTestId("working-cursor-edge-above");
+  const agentPill = aboveEdge.locator(`[data-offscreen-actor="agent:${inst.id}"]`);
+  await expect(agentPill).toBeVisible();
+  await expect(agentPill).toContainText(inst.label);
+  await expect(agentPill).toContainText(/Read · working-cursor-row\.tsx \d+s/u);
+  await expect(agentPill).not.toContainText("在干活");
+
+  // 2. Live instance_live tool updates flow straight into the off-viewport pill via LiveAgentCursorStatus (same as in-document cursor).
+  send({
+    type: "instance_live",
+    instanceId: inst.id,
+    channelId: E2E_CHANNEL.id,
+    seq: 1,
+    segmentId: "seg-offscreen-live",
+    state: "tool",
+    toolName: "Bash",
+    toolDetail: "pnpm test",
+    workMessageId,
+  });
+  await expect(agentPill).toContainText(/Bash · pnpm test \d+s/u);
+  await expect(agentPill).not.toContainText("在干活");
+
+  // 3. Switching to thinking updates the off-viewport pill in real time too.
+  send({
+    type: "instance_live",
+    instanceId: inst.id,
+    channelId: E2E_CHANNEL.id,
+    seq: 2,
+    segmentId: "seg-offscreen-live",
+    state: "thinking",
+    workMessageId,
+  });
+  await expect(agentPill).toContainText(/Thinking \d+s/u);
+  await expect(agentPill).not.toContainText("在干活");
+
+  // 4. Clicking the off-viewport pill jumps to the host prose block, whose in-document cursor displays the exact same live status.
+  await agentPill.click();
+  const hostRow = page.locator(`[id="message:${hostMessageId}"]`);
+  await expect(hostRow).toBeVisible();
+  const inlineFlag = hostRow.locator('[data-working-cursor-flag="true"]');
+  await expect(inlineFlag).toBeVisible();
+  await expect(inlineFlag).toContainText(inst.label);
+  await expect(inlineFlag).toContainText(/Thinking \d+s/u);
+});

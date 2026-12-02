@@ -4,9 +4,15 @@ import { useCallback, useEffect, useMemo, useRef, useState, type RefObject } fro
 import type { EditorView } from "prosemirror-view";
 import { carryPageDocKnown } from "@xmatrix/protocol/page-document";
 import { faceOfPageAuthor, pageAuthorLabel, type PageAuthor, type PageBlame } from "@xmatrix/protocol";
+import { BlockAuthorGutter } from "@/components/dashboard/block-author-gutter";
+import {
+  shouldShowBlockGutter,
+  type BlockAuthorEntry,
+} from "@/components/dashboard/block-author-gutter-model";
 import { Face } from "@/components/dashboard/face";
 import type { Node as DocNode } from "prosemirror-model";
 import { formatRelativeAge } from "@/components/dashboard/time-display";
+import { cn } from "@/lib/utils";
 import { MARGIN_ITEM } from "./page-margin";
 import { blameDoc, blameOf, pageAuthorKey, pageWriters, type BlameDoc, type BlameSummary, type BlameWriter } from "./page-blame-model";
 
@@ -211,6 +217,26 @@ function domRange(view: EditorView, from: number, to: number): Range | null {
   }
 }
 
+/** Shared blame reader: fetches immediately on first head, then settles briefly during rapid co-writing bursts. */
+function useSettledPageBlame(source: PageBlameSource, view: EditorView): PageBlame | null {
+  const [blame, setBlame] = useState<PageBlame | null>(null);
+  const reader = useRef(source);
+  reader.current = source;
+  const head = source.head;
+  const shownOnce = useRef(false);
+  useEffect(() => {
+    let live = true;
+    const read = () => void reader.current.read().then((next) => {
+      if (!live || typeof next?.body !== "string") return;
+      shownOnce.current = true;
+      setBlame(next);
+    }).catch(() => undefined);
+    const timer = window.setTimeout(read, shownOnce.current ? HEAD_SETTLE_MS : 0);
+    return () => { live = false; window.clearTimeout(timer); };
+  }, [head, view]);
+  return blame;
+}
+
 /**
  * The page's byline (pages-live-document.md §3.2): under its title, each author whose words stand in the page,
  * by face and name, most words first. Pointing at one marks their words in the text; an author writing now breathes.
@@ -224,7 +250,7 @@ export function PageByline({ view, doc, frame, source, writing }: {
   /** Whether an author is changing the page now. */
   writing: (author: PageAuthor) => boolean;
 }) {
-  const [blame, setBlame] = useState<PageBlame | null>(null);
+  const blame = useSettledPageBlame(source, view);
   const [pointedAt, setPointedAt] = useState<PageAuthor | null>(null);
   const [top, setTop] = useState<number | null>(null);
   const writers = useMemo(() => {
@@ -232,22 +258,6 @@ export function PageByline({ view, doc, frame, source, writing }: {
     const { base, carried } = carriedBlame(blame, doc);
     return pageWriters(base, carried, doc);
   }, [blame, doc]);
-
-  const reader = useRef(source);
-  reader.current = source;
-  // The authors, read again once the head revision has settled: a co-writing Agent commits in bursts.
-  const head = source.head;
-  const shownOnce = useRef(false);
-  useEffect(() => {
-    let live = true;
-    const read = () => void reader.current.read().then((blame) => {
-      if (!live || typeof blame?.body !== "string") return;
-      shownOnce.current = true;
-      setBlame(blame);
-    }).catch(() => undefined);
-    const timer = window.setTimeout(read, shownOnce.current ? HEAD_SETTLE_MS : 0);
-    return () => { live = false; window.clearTimeout(timer); };
-  }, [head, view]);
 
   // It stands under the title, wherever the title's lines end: the document's first top-level h1, or the
   // "Untitled" drawn above a document without one.
@@ -303,6 +313,174 @@ export function PageByline({ view, doc, frame, source, writing }: {
           <span className="ml-1.5 text-[13px] font-medium text-foreground">{pageAuthorLabel(writer.author)}</span>
         </span>
       ))}
+    </div>
+  );
+}
+
+interface PageGutterBlock {
+  readonly pos: number;
+  readonly authors: readonly BlockAuthorEntry[];
+  readonly visible: boolean;
+  readonly timestamp: string | null;
+  readonly compactTimeLabel: string | null;
+  readonly meta: string | null;
+  readonly isHeading: boolean;
+}
+
+/**
+ * Unified left-margin author & time gutter for Pages (matching Channels' Option B no-rail layout):
+ * renders quiet overlapping 20px author avatars + compact time whenever a top-level block's author
+ * set changes, leaving consecutive same-author paragraphs pure blank paper until hovered.
+ */
+export function PageAuthorGutterLayer({ view, doc, frame, source }: {
+  view: EditorView;
+  doc: DocNode;
+  frame: RefObject<HTMLElement | null>;
+  source: PageBlameSource;
+}) {
+  const blame = useSettledPageBlame(source, view);
+  const [layout, setLayout] = useState<{ readonly availableLeftPx: number; readonly tops: ReadonlyMap<number, number> }>({
+    availableLeftPx: 0,
+    tops: new Map(),
+  });
+  const [hoveredPos, setHoveredPos] = useState<number | null>(null);
+
+  const blocks = useMemo<PageGutterBlock[]>(() => {
+    if (!blame) return [];
+    const { base, carried } = carriedBlame(blame, doc);
+    const entries: PageGutterBlock[] = [];
+    let skippedTitle = false;
+    let previousAuthors: readonly BlockAuthorEntry[] | null = null;
+    doc.forEach((node, offset) => {
+      const isLeadingTitle = !skippedTitle && node.type.name === "heading" && node.attrs.level === 1;
+      if (isLeadingTitle) {
+        skippedTitle = true;
+        return;
+      }
+      if (!node.textContent.trim()) return;
+      const summary = blameOf(base, carried, doc, offset, offset + node.nodeSize);
+      if (summary.writers.length === 0) return;
+      const authors: BlockAuthorEntry[] = summary.writers.map((writer) => ({
+        key: pageAuthorKey(writer.author),
+        name: pageAuthorLabel(writer.author),
+        face: faceOfPageAuthor(writer.author),
+        timestamp: writer.at,
+      }));
+      const visible = shouldShowBlockGutter(authors, previousAuthors);
+      previousAuthors = authors;
+      const newest = summary.writers[0]!;
+      entries.push({
+        pos: offset,
+        authors,
+        visible,
+        timestamp: newest.at,
+        compactTimeLabel: formatRelativeAge(newest.at),
+        meta: summary.writing ? "being written" : null,
+        isHeading: node.type.name === "heading",
+      });
+    });
+    return entries;
+  }, [blame, doc]);
+
+  useEffect(() => {
+    const box = frame.current;
+    if (!box || blocks.length === 0) return;
+    let raf = 0;
+    const measure = () => {
+      raf = 0;
+      const frameRect = box.getBoundingClientRect();
+      const article = box.closest("article");
+      const containerLeft = article ? article.getBoundingClientRect().left : 0;
+      const availableLeftPx = Math.max(0, Math.floor(frameRect.left - containerLeft));
+      const nextTops = new Map<number, number>();
+      for (const item of blocks) {
+        const dom = view.nodeDOM(item.pos);
+        if (!(dom instanceof HTMLElement)) continue;
+        const rect = dom.getBoundingClientRect();
+        if (rect.height <= 0) continue;
+        // Align 20px avatar cleanly with the first line of prose or heading.
+        const firstLineOffset = item.isHeading ? 5 : 2;
+        nextTops.set(item.pos, Math.round(rect.top - frameRect.top + firstLineOffset));
+      }
+      setLayout({ availableLeftPx, tops: nextTops });
+    };
+    const schedule = () => {
+      if (!raf) raf = window.requestAnimationFrame(measure);
+    };
+    const sizes = new ResizeObserver(schedule);
+    sizes.observe(view.dom);
+    sizes.observe(box);
+    const article = box.closest("article");
+    if (article) sizes.observe(article);
+    const mutations = new MutationObserver(schedule);
+    mutations.observe(view.dom, { childList: true, subtree: true });
+    measure();
+    return () => {
+      if (raf) window.cancelAnimationFrame(raf);
+      sizes.disconnect();
+      mutations.disconnect();
+    };
+  }, [blocks, frame, view]);
+
+  useEffect(() => {
+    const box = frame.current;
+    if (!box || blocks.length === 0) return;
+    const onMove = (event: MouseEvent) => {
+      if (!(event.target instanceof Node) || !view.dom.contains(event.target)) {
+        setHoveredPos((prev) => (prev === null ? null : null));
+        return;
+      }
+      const at = view.posAtCoords({ left: event.clientX, top: event.clientY });
+      if (!at) return;
+      const $pos = view.state.doc.resolve(at.pos);
+      const topLevelPos = $pos.depth >= 1 ? $pos.before(1) : null;
+      setHoveredPos((prev) => (prev === topLevelPos ? prev : topLevelPos));
+    };
+    const onLeave = () => setHoveredPos(null);
+    box.addEventListener("mousemove", onMove);
+    box.addEventListener("mouseleave", onLeave);
+    return () => {
+      box.removeEventListener("mousemove", onMove);
+      box.removeEventListener("mouseleave", onLeave);
+    };
+  }, [blocks.length, frame, view]);
+
+  if (blocks.length === 0 || layout.availableLeftPx < 36) return null;
+  const gutterLayout = layout.availableLeftPx >= 104 ? "inline" : "stacked";
+  const allowTime = layout.availableLeftPx >= 44;
+  const gapPx = gutterLayout === "inline" ? 14 : 10;
+  const visibleTops = blocks
+    .filter((item) => item.visible)
+    .map((item) => layout.tops.get(item.pos))
+    .filter((top): top is number => top !== undefined);
+
+  return (
+    <div data-testid="page-author-gutter-layer" className="pointer-events-none absolute inset-0 z-10">
+      {blocks.map((item) => {
+        const top = layout.tops.get(item.pos);
+        if (top === undefined) return null;
+        const revealedByHover = !item.visible && hoveredPos === item.pos;
+        const nextVisibleTop = visibleTops.find((candidate) => candidate > top);
+        const stackedHasRoom = nextVisibleTop === undefined || nextVisibleTop - top >= 38;
+        const showTime = allowTime && (gutterLayout === "inline" || stackedHasRoom);
+        return (
+          <BlockAuthorGutter
+            key={item.pos}
+            authors={item.authors}
+            visible={item.visible}
+            timestamp={item.timestamp}
+            compactTimeLabel={item.compactTimeLabel}
+            meta={item.meta}
+            showTime={showTime}
+            layout={gutterLayout}
+            style={{ top, right: `calc(100% + ${gapPx}px)` }}
+            className={cn(
+              "pointer-events-auto inline-flex absolute",
+              revealedByHover && "opacity-75!",
+            )}
+          />
+        );
+      })}
     </div>
   );
 }

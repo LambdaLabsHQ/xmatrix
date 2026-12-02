@@ -58,7 +58,6 @@
     "embedded-postgres": "17.10.0-beta.17",
     "jscpd": "4.1.0",
     "knip": "6.12.2",
-    "openapi-typescript": "7.10.1",
     "oxlint": "1.64.0",
     "smol-toml": "1.9.0",
     "turbo": "2.9.18",
