@@ -174,71 +174,23 @@ test("right rail fits 4 single-line <=56px Agents above the fold, opens popover 
   await page.keyboard.press("Escape");
   await expect(popover).toHaveCount(0);
 
-  // Hovering a continuation block reveals author + timestamp AND the compact hover toolbar
-  // inside its own 24px top margin rail — strictly zero intersection with ANY text line rect
-  // of ANY visible block (including full-width lines above and below).
+  // Hovering a block reveals nothing (no header strip, no toolbar, no rail); its author and time
+  // open from a right-click, floating at the pointer without moving any text.
   const contRow = page.locator('.app-message-row[data-continuation="true"]').last();
   await expect(contRow).toBeVisible();
+  const contBox = await contRow.boundingBox();
   await contRow.hover();
-  const contHead = contRow.locator(".app-message-head");
-  const hoverToolbar = contRow.locator(".app-message-hover-toolbar");
-  await expect(contHead).toHaveCSS("opacity", "1");
-  await expect(hoverToolbar).toHaveCSS("opacity", "1");
-  await expect(contHead).toContainText("E2E Tester");
+  await expect(page.locator(".app-message-timeline .app-message-head")).toHaveCount(0);
+  await expect(page.locator(".app-message-hover-toolbar")).toHaveCount(0);
   await expect(contRow.locator(".app-message-continuation-time")).toHaveCount(0);
-
-  const assertZeroTextLineOverlap = async () => {
-    const overlaps = await page.evaluate(() => {
-      const toolbar = document.querySelector<HTMLElement>(".app-message-row:hover .app-message-hover-toolbar [role='toolbar']");
-      const head = document.querySelector<HTMLElement>(".app-message-row:hover .app-message-head");
-      const legacyTime = document.querySelector<HTMLElement>(".app-message-row:hover .app-message-continuation-time");
-      const targets = [
-        toolbar ? { name: "toolbar", rect: toolbar.getBoundingClientRect() } : null,
-        head ? { name: "head", rect: head.getBoundingClientRect() } : null,
-        legacyTime ? { name: "continuation-time", rect: legacyTime.getBoundingClientRect() } : null,
-      ].filter((item): item is { name: string; rect: DOMRect } => Boolean(item && item.rect.width > 0 && item.rect.height > 0));
-      const hits: Array<{ name: string; text: string; target: { top: number; bottom: number }; line: { top: number; bottom: number } }> = [];
-      for (const body of document.querySelectorAll<HTMLElement>(".app-message-timeline .rich-message")) {
-        const walker = document.createTreeWalker(body, NodeFilter.SHOW_TEXT);
-        let node: Node | null;
-        while ((node = walker.nextNode())) {
-          if (!node.textContent?.trim()) continue;
-          const range = document.createRange();
-          range.selectNodeContents(node);
-          for (const line of Array.from(range.getClientRects())) {
-            if (line.width === 0 || line.height === 0) continue;
-            for (const target of targets) {
-              const xOverlap = target.rect.left < line.right - 0.5 && target.rect.right > line.left + 0.5;
-              const yOverlap = target.rect.top < line.bottom - 0.5 && target.rect.bottom > line.top + 0.5;
-              if (xOverlap && yOverlap) {
-                hits.push({
-                  name: target.name,
-                  text: node.textContent.slice(0, 40),
-                  target: { top: Math.round(target.rect.top), bottom: Math.round(target.rect.bottom) },
-                  line: { top: Math.round(line.top), bottom: Math.round(line.bottom) },
-                });
-              }
-            }
-          }
-        }
-      }
-      return { targetCount: targets.length, hits };
-    });
-    expect(overlaps.targetCount).toBe(2);
-    expect(overlaps.hits).toEqual([]);
-  };
-
-  await assertZeroTextLineOverlap();
-
+  expect(await contRow.boundingBox()).toEqual(contBox);
+  await contRow.locator(".rich-message").click({ button: "right" });
+  const contextMenu = page.getByTestId("block-context-menu");
+  await expect(contextMenu.getByTestId("block-provenance")).toContainText("E2E Tester");
+  expect(await contRow.boundingBox()).toEqual(contBox);
   await page.screenshot({ path: testInfo.outputPath("compact-rail-and-continuation-provenance.png") });
-
-  // Also verify hovering the topmost row at the top of the timeline never intersects its first line.
-  const firstRow = page.locator('[id="message:cont-1"] .app-message-row');
-  await page.locator('[data-rail-agent]').first().locator("button").nth(1).click();
-  await expect(firstRow).toBeVisible();
-  await firstRow.hover();
-  await expect(firstRow.locator(".app-message-hover-toolbar")).toHaveCSS("opacity", "1");
-  await assertZeroTextLineOverlap();
+  await page.keyboard.press("Escape");
+  await expect(contextMenu).toHaveCount(0);
 
   // On desktop tail-draft flow (no floating bottom composer, no active bottom dock),
   // `.app-message-timeline-frame` reserves 0px bottom padding so the tail draft sits cleanly in flow.
@@ -266,10 +218,8 @@ test.describe("mobile continuation provenance", () => {
     const contRow = page.locator('.app-message-row[data-continuation="true"]').last();
     await expect(contRow).toBeVisible();
     await contRow.tap();
-    // Desktop hover provenance head must stay invisible & non-interactive on touch screens so provenance appears only once.
-    const desktopHead = contRow.locator(".app-message-head");
-    await expect(desktopHead).toHaveCSS("opacity", "0");
-    await expect(desktopHead).toHaveCSS("pointer-events", "none");
+    // No desktop header exists to hide, so provenance appears only once.
+    await expect(contRow.locator(".app-message-head")).toHaveCount(0);
     const provenance = contRow.getByTestId("mobile-block-provenance");
     await expect(provenance).toBeVisible();
     await expect(provenance).toContainText("E2E Tester");

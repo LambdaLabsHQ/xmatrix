@@ -4,7 +4,7 @@ import { Fragment, useCallback, useRef, useState, type ReactNode, type RefObject
 import { createPortal } from "react-dom";
 import { useQuery } from "@tanstack/react-query";
 import ReactMarkdown from "react-markdown";
-import { AlertTriangle, ArrowRight, Check, Copy, FileText, Hash, Loader2, MessageSquare, Quote } from "lucide-react";
+import { AlertTriangle, ArrowRight, FileText, Hash, Loader2, MessageSquare, Quote } from "lucide-react";
 import type { ChannelAttachment, ChannelReaction } from "@xmatrix/protocol";
 import { AnimatedIcon } from "@/components/ui/animated-icon";
 import { PaperPopover } from "@/components/ui/material-surfaces";
@@ -253,15 +253,6 @@ export function MarkdownAttachmentViewer({ attachment }: { attachment: ChannelAt
         )}
       </div>
     </div>
-  );
-}
-
-export function MessageCopyButton({ copied, onCopy }: { copied: boolean; onCopy: () => void }) {
-  return (
-    <button type="button" title={copied ? "Copied" : "Copy message"} aria-label={copied ? "Copied" : "Copy message"} onClick={onCopy}
-      className="ml-auto flex size-7 shrink-0 items-center justify-center rounded-full text-muted-foreground opacity-0 transition hover:bg-muted hover:text-foreground focus-visible:opacity-100 group-hover:opacity-100">
-      {copied ? <Check className="size-3.5" /> : <Copy className="size-3.5" />}
-    </button>
   );
 }
 
