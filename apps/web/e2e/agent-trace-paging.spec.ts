@@ -2,7 +2,7 @@ import { FIXTURE_AGENT_REGISTRATION } from "./workspace-fixtures";
 import { type Page } from "@playwright/test";
 import { expect, test } from "./fixtures";
 import { fixtureJson, fixtureRequests, fixtureRule } from "./in-page-api-fixtures";
-import { E2E_CHANNEL, E2E_DESKTOP_CONTEXT, E2E_NOW, E2E_SPACE, installWorkspaceStubs } from "./workspace-fixtures";
+import { E2E_CHANNEL, E2E_DESKTOP_CONTEXT, E2E_NOW, E2E_SPACE, installWorkspaceStubs, openChannelDetails } from "./workspace-fixtures";
 
 test.use(E2E_DESKTOP_CONTEXT);
 
@@ -66,7 +66,8 @@ function page_(steps: number[], nextCursor: string | null) {
 const range = (from: number, to: number) => Array.from({ length: to - from + 1 }, (_, i) => from + i);
 
 async function openTrace(page: Page) {
-  const avatar = page.locator(".app-details").getByRole("button", { name: "Open @Codex:1 instance details" });
+  const details = await openChannelDetails(page);
+  const avatar = details.getByRole("button", { name: "Open @Codex:1 instance details" });
   await expect(avatar).toBeVisible();
   await avatar.click();
 }

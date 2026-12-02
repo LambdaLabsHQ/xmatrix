@@ -35,7 +35,7 @@ const MENTION_OPEN_BOUNDARY = /[\s([{"'“”‘’（）【】《》「」『�
  */
 import { agentInvocationTailLength } from "./agent-mention.js";
 
-const MENTION_CONTROL_TAIL = /^(?::[^\s\]}),.;!?]+)+/u;
+const MENTION_CONTROL_TAIL = /^(?::[A-Za-z0-9_/@-]+)+/u;
 
 /** Names that address every member of a Channel rather than one. */
 export const MENTION_BROADCAST_NAMES: readonly string[] = ["everyone", "channel", "all", "here"];

@@ -3,7 +3,7 @@ import { expect, test } from "./fixtures";
 import { refreshCatalogChannel } from "./channel-catalog-refresh";
 import {
   E2E_CHANNEL, E2E_SPACE, E2E_NOW, E2E_DESKTOP_CONTEXT,
-  E2E_MOBILE_CONTEXT, installWorkspaceStubs, fixtureRequests, fixtureJson,
+  E2E_MOBILE_CONTEXT, installWorkspaceStubs, fixtureRequests, fixtureJson, openChannelDetails,
 } from "./workspace-fixtures";
 
 test.use(E2E_DESKTOP_CONTEXT);
@@ -23,7 +23,7 @@ test("catalog refresh preserves live Agent tags and busy, then accepts idle", as
   };
   await installWorkspaceStubs(page, { spaces: [E2E_SPACE], channels: [channel(live)] });
   await page.goto("/app/personal-sspaceperso/channels/channel-general");
-  const details = page.locator(".app-details");
+  const details = await openChannelDetails(page);
   await details.locator('[data-rail-agent-details-trigger="instance-codex"]').click();
   const popover = details.locator('[data-rail-agent-popover="instance-codex"]');
   const chips = popover.locator("[data-live-agent-header-chips]");
@@ -77,6 +77,8 @@ for (const [device, context] of [["desktop", E2E_DESKTOP_CONTEXT], ["mobile", E2
         const moreButton = page.locator(".app-mobile-channel-more-button");
         await expect(moreButton).toHaveAttribute("data-agent-attention", "3");
         await moreButton.tap();
+      } else {
+        await openChannelDetails(page);
       }
       const surface = page.locator(".app-details");
       const retry = surface.locator("[data-runtime-issue='retrying']");

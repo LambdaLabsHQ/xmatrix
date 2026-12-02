@@ -14,13 +14,10 @@ import type { AgentControlInvocation, AgentControlOutcomeRecord, AgentInterruptI
 import { summonView, instanceCallView, invocationChipStatus, addressedAgentFace, continuationFaces, launchFace, operationFailureStageLabel, continuationView, handoffView, stopView, STOP_RECEIPT_PENDING_MS, turnInterruptView, TURN_INTERRUPT_RECEIPT_PENDING_MS, controlView, controlNextStep, CONTROL_RECEIPT_PENDING_MS, lifecycleRefusalView, type InvocationView, type InvocationStep } from "./mention-invocation-state";
 import type { CommandNotice } from "./command-notices";
 import {
-  MENTION_CHIP_AVATAR_CLASS,
-  MENTION_CHIP_AVATAR_FACE_CLASS,
   MENTION_CHIP_LABEL_CLASS,
   MENTION_INVOCATION_CLASS,
   MENTION_INVOCATION_STATUS_CLASS,
   MENTION_INVOCATION_STEP_CLASS,
-  MentionChipFace,
   SUMMON_CONDITION_CLASS,
 } from "./mention-chip-face";
 import { formatZonedDateTime } from "./time-display";
@@ -534,7 +531,7 @@ export function MentionInstanceCallChip({ name, harness, conversation, busy, sen
     subtitle={conversation !== null ? `Live Instance in # ${conversation}` : "Live Instance"} view={view} context={open} />;
 }
 
-export function InvocationChip({ label, labelContent, announcement, name, instanceOrdinal, destinationName, face, sourceAddress, subtitle, invocationId, errorCode,
+export function InvocationChip({ label, labelContent, announcement, name, instanceOrdinal, destinationName, face: _face, sourceAddress, subtitle, invocationId, errorCode,
   diagnosticId, view, lead, context, details, onRetry, action: offered, variant, jev, trailing }: {
   /** A handoff draws both Agents in its label, so it has no leading avatar. */
   variant?: "handoff";
@@ -586,9 +583,6 @@ export function InvocationChip({ label, labelContent, announcement, name, instan
       data-tone={view.tone}
       aria-label={`@${label}: ${statusText}. ${announcement ? `${announcement}. ` : ""}Show invocation details`}
       onPointerDown={(event) => event.stopPropagation()} onClick={(event) => event.stopPropagation()}>
-      {variant !== "handoff" && <span className={MENTION_CHIP_AVATAR_CLASS} aria-hidden="true">
-        <span className={MENTION_CHIP_AVATAR_FACE_CLASS}><MentionChipFace of={face} /></span>
-      </span>}
       {/* The chip shows the whole `@` expression as written; the name and
           instance ordinal alone would omit the lifecycle and workspace the
           author typed. A handoff names its destination inside that expression

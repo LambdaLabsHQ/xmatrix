@@ -7,6 +7,7 @@ import {
   fixtureJson,
   fixtureRule,
   installWorkspaceStubs,
+  openChannelDetails,
 } from "./workspace-fixtures";
 
 test.use({
@@ -124,6 +125,7 @@ test("Human WebSocket reconnect keeps the Agent Instance and historical avatar s
   );
 
   await page.goto("/app/personal-sspaceperso/channels/general-cchannelgen", { waitUntil: "domcontentloaded" });
+  await openChannelDetails(page);
 
   const workAvatar = page.locator(".app-details .app-detail-agent-avatar-button").filter({ has: page.locator("img") });
   const messageRow = page.locator(".app-message-row", { hasText: messageBody });

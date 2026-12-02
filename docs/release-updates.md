@@ -2,7 +2,7 @@
 
 ## Unreleased: desktop document Channels get a reading margin
 
-On desktop Web a Channel's blocks now sit 32px (at 768px, growing to 40px at 1024px and wider) from the reading column's edges instead of 20px, matching the breathing room phones got in #2414. Working-cursor rails and tags, block change badges, top/bottom viewport slots, auto-fold rows, event rows, the older-history loader, the approvals dock, the desktop composer and tail draft block, and the md–xl Run status bar all keep to the same line (`--app-doc-inset`). Phones are unchanged.
+On desktop Web a Channel's blocks now sit 32px (at 768px, growing to 40px at 1024px and wider) from the reading column's edges instead of 20px, matching the breathing room phones got in #2414. Write-target rails, block change badges, top/bottom viewport slots, auto-fold rows, event rows, the older-history loader, the approvals dock, the desktop composer and tail draft block, and the md–xl Run status bar all keep to the same line (`--app-doc-inset`). Phones are unchanged.
 
 Web only. Recovery is a CI-validated beta reverting this change.
 

@@ -21,6 +21,7 @@ import {
 } from "y-prosemirror";
 import type { Awareness } from "y-protocols/awareness";
 import * as Y from "yjs";
+import { buildPageCursorElement } from "./collaborative-cursor";
 import { programChips } from "./page-program-chips";
 import { PageSessionChanges, type PageChangeItems, type PageChangeWriter } from "./page-session-changes";
 import { referenceChips, type PageReferenceTargets } from "./page-reference-chips";
@@ -903,17 +904,7 @@ export type CursorPresence = (state: object) => "active" | "idle" | null;
  */
 function namedCursor(user: { name?: string; color?: string; kind?: string },
   clientId: number, idle: boolean): HTMLElement {
-  const cursor = document.createElement("span");
-  cursor.className = `ProseMirror-yjs-cursor is-active${idle ? " is-idle" : ""}`;
-  cursor.dataset.client = String(clientId);
-  cursor.style.borderColor = user.color ?? "#888";
-  cursor.style.color = user.color ?? "#888";
-  const label = document.createElement("div");
-  label.style.backgroundColor = user.color ?? "#888";
-  label.textContent = user.name ?? "Someone";
-  if (user.kind === "agent") cursor.dataset.agent = "";
-  cursor.append("\u2060", label, "\u2060");
-  return cursor;
+  return buildPageCursorElement(user, clientId, idle);
 }
 
 /**

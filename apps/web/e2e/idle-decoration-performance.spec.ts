@@ -1,6 +1,6 @@
 import { setTimeout as delay } from "node:timers/promises";
 import { expect, test } from "./fixtures";
-import { E2E_DESKTOP_CONTEXT, conversationOpened } from "./workspace-fixtures";
+import { E2E_DESKTOP_CONTEXT, conversationOpened, openChannelDetails } from "./workspace-fixtures";
 import { channelHistory, openWorkingAgentsSpace, workingAgentsSpace } from "./working-agents-fixtures";
 import { rendererBudget } from "./renderer-budget";
 import { routeNativeHumanSocket } from "./native-human-socket-fixture";
@@ -17,7 +17,8 @@ test("working decorations keep an idle renderer below ten percent without repeat
   await openWorkingAgentsSpace(page, space, channelHistory(40, "k-message", row => `Row ${row}: **status**`), "Row 40:",
     { routeSocket: routeNativeHumanSocket });
   await conversationOpened(page);
-  await expect(page.locator(".app-details [data-rail-agent]")).toHaveCount(10);
+  const details = await openChannelDetails(page);
+  await expect(details.locator("[data-rail-agent]")).toHaveCount(10);
   await page.waitForLoadState("networkidle");
   await delay(2000);
   const budget = await rendererBudget(page);
