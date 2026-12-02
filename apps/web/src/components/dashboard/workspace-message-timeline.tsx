@@ -84,6 +84,9 @@ import { sameValue, shareByKey } from "../../lib/same-value";
 import { useAgentRegistrationCatalog } from "./agent-capability-select";
 import { AGENT_WORK_ACTION_CLASS } from "./agent-work-intent";
 import { AttachmentLightbox, ImageGalleryLightbox, LIGHTBOX_BUTTON_CLASS, type GalleryImage } from "./attachment-lightbox";
+import { BlockAuthorGutter } from "./block-author-gutter";
+import { blockAuthorsOfItems, shouldShowBlockGutter } from "./block-author-gutter-model";
+import { formatMessageTimestamp } from "./channel-history";
 import { channelTitle } from "./channel-links";
 import { CitingConversationContext, clearOpenedPassage, PASSAGE_HIGHLIGHT, passageRange, takeOpenedPassage } from "./cited-passage";
 import { scheduleTextareaSelection } from "./composer-caret";
@@ -92,7 +95,7 @@ import { ConnectorReceiptCard } from "./connector-receipt-card";
 import { ConnectorResultChip } from "./connector-inline-result";
 import { LoadingImage, MediaSkeleton } from "./content-skeleton";
 import { GitHubWordsSlip, PullRequestSlip, WorkActivityFold } from "./conversation-activity-row";
-import { buildConversationRows, timelineItemActivity, timelineItemGitHubFact } from "./conversation-activity-rows";
+import { buildConversationRows, CONTINUATION_WINDOW_MS, timelineItemActivity, timelineItemGitHubFact } from "./conversation-activity-rows";
 import {
   DocumentInlineComposerSlot,
   DocumentJumpToTail,
@@ -1559,7 +1562,11 @@ export const MessageTimeline = memo(function MessageTimeline({
     );
     return filtered.length > 0 ? filtered : undefined;
   }, [activeCursorsByBlock]);
-  const renderLeafTimelineRow = (_index: number, message: TimelineItem) => {
+  const renderLeafTimelineRow = (
+    _index: number,
+    message: TimelineItem,
+    options?: { readonly insideFold?: boolean },
+  ) => {
     const messageKey = message.messageId || message.id;
     const launchWindow = launchWindowsByMessage.get(messageKey);
     const activeBlockCursors = visibleCursorsForRow(message);
@@ -1606,7 +1613,33 @@ export const MessageTimeline = memo(function MessageTimeline({
     const rowActivity = message.recalledAt ? undefined : timelineItemActivity(message);
     const isWorkRow = Boolean(liveWorkOf(message.metadata) || rowActivity?.kind === "work");
     const listIndex = _index - nextTimelineFirstItemIndex;
-    const prevRow = listIndex > 0 ? rows[listIndex - 1] : undefined;
+    const prevRow = !options?.insideFold && listIndex > 0 ? rows[listIndex - 1] : undefined;
+    const prevRowActivity = prevRow && !prevRow.recalledAt ? timelineItemActivity(prevRow) : undefined;
+    const prevRowIsWork = Boolean(prevRow && (liveWorkOf(prevRow.metadata) || prevRowActivity?.kind === "work"));
+    const prevRowHasGutter = Boolean(
+      prevRow
+      && !prevRow.autoFold
+      && !prevRow.recalledAt
+      && !prevRow.isEvent
+      && !prevRowIsWork
+      && prevRow.author,
+    );
+    const prevSentMs = prevRow ? Date.parse(prevRow.sentAt) : Number.NaN;
+    const currSentMs = Date.parse(message.sentAt);
+    const gutterTimeBoundary = Boolean(
+      prevRow
+      && Number.isFinite(prevSentMs)
+      && Number.isFinite(currSentMs)
+      && (
+        Math.abs(currSentMs - prevSentMs) > CONTINUATION_WINDOW_MS
+        || new Date(currSentMs).toDateString() !== new Date(prevSentMs).toDateString()
+      ),
+    );
+    const authorGutterVisible = shouldShowBlockGutter(
+      blockAuthorsOfItems([message]),
+      prevRowHasGutter && prevRow ? blockAuthorsOfItems([prevRow]) : null,
+      { forceVisible: gutterTimeBoundary },
+    );
     const attachedWorkRow = Boolean(
       isWorkRow
       && prevRow
@@ -1686,6 +1719,8 @@ export const MessageTimeline = memo(function MessageTimeline({
           isWriteTarget={isWriteTarget}
           isJumpHighlighted={isJumpHighlighted}
           attachedWorkRow={attachedWorkRow}
+          authorGutterVisible={authorGutterVisible}
+          hideAuthorGutter={Boolean(options?.insideFold)}
           workingCursor={primaryWorkingCursor}
           extraActiveCursors={extraActiveCursors && extraActiveCursors.length > 0 ? extraActiveCursors : undefined}
           parkedCursors={parkedCursors}
@@ -1722,7 +1757,7 @@ export const MessageTimeline = memo(function MessageTimeline({
             channelId={channel?.id}
             compactLayout={compactLayout || inPageMargin}
             onToggle={toggleAutoFoldGroup}
-            renderItem={(child) => renderLeafTimelineRow(_index, child)}
+            renderItem={(child) => renderLeafTimelineRow(_index, child, { insideFold: true })}
           />
         ) : (
           <PrLifecycleFoldRow
@@ -1915,7 +1950,7 @@ export const MessageTimeline = memo(function MessageTimeline({
               data-timeline-frame
               data-desktop-tail-flow={hasDesktopTailDraftFlow ? "true" : undefined}
               style={bottomDockReserveStyle}
-              className="app-message-timeline-frame relative flex min-h-0 flex-1 flex-col bg-card"
+              className="app-message-timeline-frame @container/doc-surface relative flex min-h-0 flex-1 flex-col bg-card"
             >
               {!inPageMargin && !changesSinceDismissed && changesSince.totalCount > 0 && (
                 <div className="shrink-0 border-b border-border/50 bg-card">
@@ -2114,6 +2149,8 @@ const MessageRow = memo(function MessageRow({
   isWriteTarget = false,
   isJumpHighlighted = false,
   attachedWorkRow = false,
+  authorGutterVisible = true,
+  hideAuthorGutter = false,
   workingCursor,
   extraActiveCursors,
   parkedCursors,
@@ -2181,6 +2218,8 @@ const MessageRow = memo(function MessageRow({
   isWriteTarget?: boolean;
   isJumpHighlighted?: boolean;
   attachedWorkRow?: boolean;
+  authorGutterVisible?: boolean;
+  hideAuthorGutter?: boolean;
   workingCursor?: InlineRowCursorDescriptor;
   extraActiveCursors?: readonly InlineRowCursorDescriptor[];
   parkedCursors?: readonly InlineRowCursorDescriptor[];
@@ -3195,6 +3234,18 @@ const MessageRow = memo(function MessageRow({
           onRerunCommand={onRerunCommand ? () => onRerunCommand(message) : undefined}
           onReact={(emoji) => onReact(message, emoji)} onEdit={canEditMessage ? requestEdit : undefined}
           onRecall={canEditMessage ? () => onRecall(message) : undefined} />
+      )}
+      {!compactLayout && !foldsDiscussionHead && !hideAuthorGutter && !recalled && !workActivity && !liveWork && !message.isEvent && Boolean(message.author) && (
+        <BlockAuthorGutter
+          authors={blockAuthorsOfItems([message])}
+          visible={authorGutterVisible}
+          timestamp={message.sentAt}
+          meta={message.editedAt ? `Edited ${formatMessageTimestamp(message.editedAt)}` : undefined}
+          className={cn(
+            "hidden @[850px]/doc-surface:inline-flex absolute right-[calc(100%-var(--app-doc-inset,1.25rem)+0.625rem)] @[960px]/doc-surface:right-[calc(100%-var(--app-doc-inset,1.25rem)+0.875rem)]",
+            message.continuation ? "top-[6px]" : "top-[16px]",
+          )}
+        />
       )}
       <div className={MESSAGE_COLUMN_CLASS_NAME}>
         {message.sendStatus === "pending" && <div className="mb-0.5"><MessageSendingMark label /></div>}

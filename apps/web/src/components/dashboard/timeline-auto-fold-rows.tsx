@@ -4,6 +4,8 @@ import { memo, useState, type ReactNode } from "react";
 import { ChevronDown, ChevronRight, FileText, GitPullRequest, History, X } from "lucide-react";
 import { statusChipClass, statusInkClass } from "@/components/ui/status-tone";
 import { cn } from "@/lib/utils";
+import { BlockAuthorGutter } from "./block-author-gutter";
+import { blockAuthorsOfItems } from "./block-author-gutter-model";
 import { PendingReviewsList } from "./conversation-activity-row";
 import { usePageReferenceScope } from "./page-reference-chip";
 import { DOCUMENT_COLUMN_CLASS_NAME } from "./row-frames";
@@ -139,14 +141,24 @@ export const CompletedTaskFoldRow = memo(function CompletedTaskFoldRow({
   const pageScope = usePageReferenceScope();
   const { summary, collapsed } = entry;
   const pageLink = summary.pageLink;
+  const foldAuthors = blockAuthorsOfItems(entry.items);
 
   return (
     <div
       data-testid="completed-task-fold"
       data-auto-fold-id={entry.id}
       data-auto-fold-collapsed={collapsed ? "true" : "false"}
-      className={cn(!compactLayout && DOCUMENT_COLUMN_CLASS_NAME, "py-1")}
+      className={cn(!compactLayout && DOCUMENT_COLUMN_CLASS_NAME, "group/row relative py-1")}
     >
+      {!compactLayout && foldAuthors.length > 0 && (
+        <BlockAuthorGutter
+          authors={foldAuthors}
+          visible
+          timestamp={entry.conclusion.sentAt}
+          meta={summary.durationLabel ? `${entry.items.length} blocks · ${summary.durationLabel}` : `${entry.items.length} blocks`}
+          className="hidden @[850px]/doc-surface:inline-flex absolute right-[calc(100%-var(--app-doc-inset,1.25rem)+0.625rem)] @[960px]/doc-surface:right-[calc(100%-var(--app-doc-inset,1.25rem)+0.875rem)] top-[9px]"
+        />
+      )}
       <div className={compactLayout ? "px-4" : "px-[var(--mobile-content-inset,1.75rem)] md:px-[var(--app-doc-inset,1.25rem)]"}>
       <div className="-mx-2 flex items-center gap-1.5 rounded-md px-2 py-1 text-[12.5px] text-muted-foreground hover:bg-muted/35">
         <button
@@ -240,6 +252,8 @@ export const PrLifecycleFoldRow = memo(function PrLifecycleFoldRow({
   const unfinished = pendingReview || status === "ci_failed";
   const iconTone = status === "ci_failed" ? "alert" : (needsAttention || pendingReview) ? "attention" : "settled";
   const statusTone = status === "ci_failed" ? "alert" : needsAttention ? "attention" : "settled";
+  const prAuthors = blockAuthorsOfItems(items);
+  const latestTimestamp = items[items.length - 1]?.sentAt;
 
   return (
     <div
@@ -253,9 +267,18 @@ export const PrLifecycleFoldRow = memo(function PrLifecycleFoldRow({
       className={cn(
         !compactLayout && DOCUMENT_COLUMN_CLASS_NAME,
         compactLayout ? "px-4" : "px-[var(--mobile-content-inset,1.75rem)] md:px-[var(--app-doc-inset,1.25rem)]",
-        "py-1",
+        "group/row relative py-1",
       )}
     >
+      {!compactLayout && prAuthors.length > 0 && (
+        <BlockAuthorGutter
+          authors={prAuthors}
+          visible
+          timestamp={latestTimestamp}
+          meta={items.length > 1 ? `PR #${ref.number} · ${items.length} events` : `PR #${ref.number}`}
+          className="hidden @[850px]/doc-surface:inline-flex absolute right-[calc(100%-var(--app-doc-inset,1.25rem)+0.625rem)] @[960px]/doc-surface:right-[calc(100%-var(--app-doc-inset,1.25rem)+0.875rem)] top-[9px]"
+        />
+      )}
       <div className="-mx-2 flex items-center gap-2 rounded-md px-2 py-1 text-[12.5px] text-muted-foreground hover:bg-muted/35">
         <button
           type="button"
