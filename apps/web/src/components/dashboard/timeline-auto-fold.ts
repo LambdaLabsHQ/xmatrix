@@ -150,6 +150,12 @@ const CONCLUSION_LEAD_MAX_CHARS = 72;
 const PROCESS_ACK_PATTERN =
   /^(?:收到|好的|明白|了解|知道了|正在处理|处理中|开始做|马上处理|ok|okay|got it|on it|ack|acknowledged|working on it)[！!。.,，…\s]*$/iu;
 
+/** Short standby receipts (e.g. `收到，工作区已同步到干净 origin/main（0f0291372）待命。`) that must not swallow a substantive Agent summary. */
+const STANDBY_ACK_PREFIX_PATTERN =
+  /^(?:收到|好的|明白|了解|知道了|ok|okay|got it|ack|acknowledged)(?:[！!。.,，、：\s]|$)/iu;
+const STANDBY_ACK_HINT_PATTERN =
+  /(?:待命|就位|已同步|保持待命|standby|standing by|ready|synced)/iu;
+
 const PR_STATUS_LABELS: Record<PrLifecycleStatus, string> = {
   opened: "已开启",
   ci_passed: "CI 通过",
@@ -265,6 +271,13 @@ function isProcessAckBody(body: string): boolean {
   if (!cleaned) return true;
   if (BARE_RESULT_RECEIPT_LINE.test(cleaned)) return true;
   return PROCESS_ACK_PATTERN.test(cleaned);
+}
+
+function isStandbyAckBody(body: string): boolean {
+  if (isProcessAckBody(body)) return true;
+  const cleaned = stripFormatting(body);
+  if (!cleaned || [...cleaned].length > 80) return false;
+  return STANDBY_ACK_PREFIX_PATTERN.test(cleaned) && STANDBY_ACK_HINT_PATTERN.test(cleaned);
 }
 
 function stripFormatting(raw: string): string {
@@ -623,7 +636,14 @@ function buildTaskSummary(
   executions: readonly SerializedAgentMessageExecution[],
   context: AutoFoldContext,
 ): CompletedTaskFoldSummary {
-  const rawRequestLead = extractLeadSentence(request.body, REQUEST_LEAD_MAX_CHARS) || "请求";
+  const hasEmbeddedImage = request.body.includes("![") && stripMarkdownImages(request.body) !== request.body;
+  const hasImageAttachment = Boolean(request.attachments?.some((att) => att.kind === "image"));
+  const fallbackRequestLead = hasImageAttachment || hasEmbeddedImage
+    ? "图片"
+    : request.attachments && request.attachments.length > 0
+      ? "附件"
+      : "请求";
+  const rawRequestLead = extractLeadSentence(request.body, REQUEST_LEAD_MAX_CHARS) || fallbackRequestLead;
   const requesterPrefix = request.senderKind === "agent" && request.author.trim()
     ? `${request.author.trim()}: `
     : "";
@@ -698,7 +718,16 @@ export function foldCompletedTimeline(
     let remaining = context.keepRecentTailCount;
     for (let i = items.length - 1; i >= 0; i -= 1) {
       const item = items[i]!;
-      if (item.isEvent || item.recalledAt) continue;
+      if (
+        item.isEvent ||
+        item.recalledAt ||
+        isWorkItem(item) ||
+        isBareReceiptItem(item) ||
+        item.senderKind === "app" ||
+        isProcessAckBody(item.body)
+      ) {
+        continue;
+      }
       tailCutoffIndex = i;
       remaining -= 1;
       if (remaining === 0) break;
@@ -1024,10 +1053,15 @@ export function foldCompletedTimeline(
         }
       }
 
-      if (finalIndices.length > 0) {
-        conclusionIndex = Math.max(...finalIndices);
+      const substantiveFinals = finalIndices.filter((idx) => {
+        const item = items[idx]!;
+        return !isWorkItem(item) && !isProcessAckBody(item.body);
+      });
+      if (substantiveFinals.length > 0) {
+        conclusionIndex = Math.max(...substantiveFinals);
       } else {
-        // Every finalReply was reserved as a subsequent task's root: fall back to the last substantive reply before it.
+        // Every finalReply was reserved as a subsequent task's root or was only a bare ack:
+        // fall back to the last substantive reply before it.
         const priorSubstantive = [...memberIndices]
           .filter((idx) => isProvenanceWrapped || idx !== rootIndex)
           .filter((idx) => {
@@ -1088,6 +1122,9 @@ export function foldCompletedTimeline(
       ? [request, ...sortedIndices.map((idx) => items[idx]!)]
       : sortedIndices.map((idx) => items[idx]!);
     const conclusion = items[conclusionIndex]!;
+
+    // Never hide a substantive Agent summary behind a standby receipt (e.g. `AgentA: 漂亮，全线收官！ → 收到，…待命。`).
+    if (request.senderKind === "agent" && isStandbyAckBody(conclusion.body)) continue;
 
     // Track the latest task referencing each unfinished PR so only that latest task is held expanded.
     const touchedUnfinishedPrKeys = collectPrRefsTouchedByItems(taskItems).filter(isUnfinishedPrKey);
