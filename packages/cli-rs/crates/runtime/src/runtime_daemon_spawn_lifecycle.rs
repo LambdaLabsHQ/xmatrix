@@ -869,47 +869,13 @@ async fn handle_daemon_spawn_request(
         spawn_headless_agent(HeadlessAgentSpawn {
             hub_url,
             registration,
+            intent,
             auth_grant,
             request_broker: request_broker.clone(),
             workspace: &spawn_workspace,
-            managed_workspace_key: intent.management_space_id.as_deref(),
-            space_id: &intent.space_id,
-            channel_id: &intent.channel_id,
-            runtime: &intent.runtime,
-            runtime_args: &intent.runtime_args,
-            agent_backend: intent.agent_backend.as_deref(),
-            agent_preset_id: intent.agent_preset_id.as_deref(),
-            agent_acp_args: &intent.agent_acp_args,
-            access: intent.access.as_ref(),
-            agent_name: &intent.agent_name,
-            identity_id: intent.identity_id.as_deref(),
-            role_initial_prompt: intent.role_initial_prompt.as_deref(),
-            bootstrap_prompts: intent.bootstrap_prompts.as_ref(),
-            working_mode: intent.working_mode.as_deref(),
-            space_rules_page_id: intent.space_rules_page_id.as_deref(),
-            connected_apps: &intent.connected_apps,
-            resume: intent.resume,
-            resume_instance_id: intent.resume_instance_id.as_deref(),
-            resume_session_key: intent.resume_session_key.as_deref(),
-            handoff_source_resume_session_key: intent.handoff_source_resume_session_key.as_deref(),
-            handoff_context: intent.handoff_context.as_ref(),
             received_handoff_package: received_handoff_package.as_ref(),
             handoff_package_error: handoff_package_error.as_deref(),
-            goal: intent.goal.as_ref(),
-            initial_message_source: intent.initial_message_source.as_ref(),
-            requested_model: intent.requested_model.as_deref(),
-            checkout_repo: intent.checkout_repo.as_deref(),
-            requested_effort: intent.requested_effort.as_deref(),
-            requested_parameters: intent.requested_parameters.as_ref(),
-            run_id: intent.run_id.as_deref(),
-            launcher_id: intent.launcher_id.as_deref(),
-            materializer_id: intent.materializer_id.as_deref(),
-            execution_key: intent.execution_key.as_deref(),
-            instance_id: intent.instance_id.as_deref(),
             prompt: baseline_warning_prompt.as_deref().unwrap_or(&intent.prompt),
-            source_message_id: intent.source_message_id(),
-            attachments: intent.attachments(),
-            inline_launch_context: intent.inline_launch_context.as_deref(),
             // Direct daemon routing workspace (registered cwd or management
             // managed dir): hand the child Hub workspace id + display name so
             // cmd_external skips upsert_workspace git probing but still reports
@@ -1428,15 +1394,7 @@ async fn renew_daemon_command_lease_http(
     let status = response.status();
     let body = response.text().await.unwrap_or_default();
     if !status.is_success() {
-        let message = serde_json::from_str::<serde_json::Value>(&body)
-            .ok()
-            .and_then(|value| {
-                value
-                    .get("error")
-                    .and_then(Value::as_str)
-                    .map(str::to_string)
-            })
-            .unwrap_or_else(|| format!("Hub returned HTTP {status}"));
+        let message = extract_hub_http_error_message(status, &body);
         if status == reqwest::StatusCode::UPGRADE_REQUIRED {
             return Err(DaemonCommandLeaseRenewalError::FenceLost(message));
         }
@@ -1695,6 +1653,36 @@ fn daemon_command_http_admission_payload(report: MachineDaemonReport) -> error::
     Ok(payload)
 }
 
+fn extract_hub_http_error_message(status: reqwest::StatusCode, body: &str) -> String {
+    serde_json::from_str::<Value>(body)
+        .ok()
+        .and_then(|value| value.get("error").and_then(Value::as_str).map(str::to_string))
+        .unwrap_or_else(|| format!("Hub returned HTTP {status}"))
+}
+
+async fn admit_daemon_spawn_command(
+    hub_url: &str,
+    relay: &SharedMachineDaemonConnection,
+    polled_token: Option<&str>,
+    command: &MachineDaemonCommand,
+) -> error::Result<DaemonSpawnAdmission> {
+    if let Some(token) = inline_spawn_admission_token(command) {
+        return Ok(DaemonSpawnAdmission::Authorized(token));
+    }
+    if daemon_spawn_has_combined_admission_authority(command) {
+        let token = match polled_token {
+            Some(token) => token.to_string(),
+            None => relay.machine_credential()?,
+        };
+        return admit_and_authorize_daemon_spawn_http(hub_url, &token, command).await;
+    }
+    match polled_token {
+        Some(token) => admit_daemon_command_http(hub_url, token, command).await?,
+        None => admit_pushed_daemon_command(hub_url, relay, command).await?,
+    }
+    Ok(DaemonSpawnAdmission::Authorized(String::new()))
+}
+
 async fn report_daemon_control_result_http(
     hub_url: &str,
     token: &str,
@@ -1702,84 +1690,58 @@ async fn report_daemon_control_result_http(
 ) -> error::Result<()> {
     let url = with_route(hub_url, HubRoutes::DAEMON_CONTROL_RESULT);
     let body = serde_json::to_value(message)?;
-    let mut retry = 0;
-    loop {
+    for retry in 0u32.. {
         let client = http::client()?;
         let request = client.post(&url).bearer_auth(token).json(&body);
-        let response = match tokio::time::timeout(
+        let attempt_error = match tokio::time::timeout(
             Duration::from_secs(DAEMON_CONTROL_RESULT_REQUEST_TIMEOUT_SECS),
             request.send(),
         )
         .await
         {
-            Ok(Ok(response)) => response,
+            Ok(Ok(response)) => {
+                let status = response.status();
+                let text = response.text().await.unwrap_or_default();
+                if status.is_success() {
+                    let _: Value = serde_json::from_str(&text)?;
+                    return Ok(());
+                }
+                let message = extract_hub_http_error_message(status, &text);
+                let error = if status == reqwest::StatusCode::UPGRADE_REQUIRED {
+                    CliError::UpgradeRequired(message)
+                } else {
+                    CliError::Http(message)
+                };
+                if !control_result_status_is_retryable(status) {
+                    return Err(error);
+                }
+                (error, format!("received {status}"))
+            }
             Ok(Err(error)) => {
                 let error = CliError::Request(error);
-                let Some(delay) = control_result_retry_delay(retry) else {
-                    return Err(error);
-                };
-                eprintln!(
-                    "{} daemon HTTP completion transport failed; retrying in {}ms: {}",
-                    "⚠".yellow().bold(),
-                    delay.as_millis(),
-                    describe_error_chain(&error),
-                );
-                retry += 1;
-                tokio::time::sleep(delay).await;
-                continue;
+                let detail = format!("transport failed: {}", describe_error_chain(&error));
+                (error, detail)
             }
-            Err(_) => {
-                let error = CliError::RelayTransient(format!(
+            Err(_) => (
+                CliError::RelayTransient(format!(
                     "daemon HTTP completion timed out after {}s",
                     DAEMON_CONTROL_RESULT_REQUEST_TIMEOUT_SECS,
-                ));
-                let Some(delay) = control_result_retry_delay(retry) else {
-                    return Err(error);
-                };
-                eprintln!(
-                    "{} daemon HTTP completion timed out; retrying in {}ms",
-                    "⚠".yellow().bold(),
-                    delay.as_millis(),
-                );
-                retry += 1;
-                tokio::time::sleep(delay).await;
-                continue;
-            }
+                )),
+                "timed out".to_string(),
+            ),
         };
-        let status = response.status();
-        let text = response.text().await.unwrap_or_default();
-        if status.is_success() {
-            let _: Value = serde_json::from_str(&text)?;
-            return Ok(());
-        }
-        let message = serde_json::from_str::<Value>(&text)
-            .ok()
-            .and_then(|value| {
-                value
-                    .get("error")
-                    .and_then(Value::as_str)
-                    .map(str::to_string)
-            })
-            .unwrap_or_else(|| format!("Hub returned HTTP {status}"));
-        let error = if status == reqwest::StatusCode::UPGRADE_REQUIRED {
-            CliError::UpgradeRequired(message)
-        } else {
-            CliError::Http(message)
-        };
-        if !control_result_status_is_retryable(status) {
-            return Err(error);
-        }
+        let (error, detail) = attempt_error;
         let Some(delay) = control_result_retry_delay(retry) else {
             return Err(error);
         };
         eprintln!(
-            "{} daemon HTTP completion received {status}; retrying in {}ms: {error}",
+            "{} daemon HTTP completion {detail}; retrying in {}ms",
             "⚠".yellow().bold(),
             delay.as_millis(),
         );
-        retry += 1;
         tokio::time::sleep(delay).await;
     }
+    unreachable!("unbounded retry loop exits via Ok or Err")
 }
 
 async fn report_polled_command_result_http(
@@ -2206,49 +2168,13 @@ fn apply_spawn_access(
 struct HeadlessAgentSpawn<'a> {
     hub_url: &'a str,
     registration: &'a xmatrix_cli_core::agent_registration::RegistrationLaunchBinding,
+    intent: &'a DaemonSpawnRequest,
     auth_grant: Option<DaemonAuthGrant>,
     request_broker: Option<DaemonRequestBroker>,
     workspace: &'a protocol::DaemonSpawnWorkspace,
-    /// The key of the xMatrix-managed directory `workspace` is, when it is one.
-    managed_workspace_key: Option<&'a str>,
-    space_id: &'a str,
-    channel_id: &'a str,
-    runtime: &'a str,
-    runtime_args: &'a [String],
-    agent_backend: Option<&'a str>,
-    agent_preset_id: Option<&'a str>,
-    agent_acp_args: &'a [String],
-    access: Option<&'a xmatrix_cli_core::machine_daemon_connection::AgentAccessGrant>,
-    agent_name: &'a str,
-    identity_id: Option<&'a str>,
-    role_initial_prompt: Option<&'a str>,
-    bootstrap_prompts: Option<&'a xmatrix_cli_core::bootstrap_prompts::BootstrapPrompts>,
-    working_mode: Option<&'a str>,
-    space_rules_page_id: Option<&'a str>,
-    connected_apps: &'a [String],
-    resume: bool,
-    resume_instance_id: Option<&'a str>,
-    resume_session_key: Option<&'a str>,
-    handoff_source_resume_session_key: Option<&'a str>,
-    handoff_context: Option<&'a MachineHandoffContext>,
     received_handoff_package: Option<&'a runtime_handoff_p2p::ReceivedHandoffPackage>,
     handoff_package_error: Option<&'a str>,
-    goal: Option<&'a protocol::AgentGoalStatus>,
-    initial_message_source: Option<&'a protocol::AgentRuntimeMessageSource>,
-    requested_model: Option<&'a str>,
-    /// The repository a managed-directory Run checks out first.
-    checkout_repo: Option<&'a str>,
-    requested_effort: Option<&'a str>,
-    requested_parameters: Option<&'a BTreeMap<String, String>>,
-    run_id: Option<&'a str>,
-    launcher_id: Option<&'a str>,
-    materializer_id: Option<&'a str>,
-    execution_key: Option<&'a str>,
-    instance_id: Option<&'a str>,
     prompt: &'a str,
-    source_message_id: Option<&'a str>,
-    attachments: Option<&'a [protocol::ChannelAttachment]>,
-    inline_launch_context: Option<&'a str>,
     routing_workspace: Option<DaemonRoutingWorkspace<'a>>,
     run_worktree_env: Option<&'a run_worktree::RunWorktreeSpawnEnv>,
     repo_pool_binding: Option<&'a DaemonRepoPoolBinding>,
@@ -2325,47 +2251,13 @@ async fn spawn_headless_agent(
     let HeadlessAgentSpawn {
         hub_url,
         registration,
+        intent,
         auth_grant,
         request_broker,
         workspace,
-        managed_workspace_key,
-        space_id,
-        channel_id,
-        runtime,
-        runtime_args,
-        agent_backend,
-        agent_preset_id,
-        agent_acp_args,
-        access,
-        agent_name,
-        identity_id,
-        role_initial_prompt,
-        bootstrap_prompts,
-        working_mode,
-        space_rules_page_id,
-        connected_apps,
-        resume,
-        resume_instance_id,
-        resume_session_key,
-        handoff_source_resume_session_key,
-        handoff_context,
         received_handoff_package,
         handoff_package_error,
-        goal,
-        initial_message_source,
-        requested_model,
-        checkout_repo,
-        requested_effort,
-        requested_parameters,
-        run_id,
-        launcher_id,
-        materializer_id,
-        execution_key,
-        instance_id,
         prompt,
-        source_message_id,
-        attachments,
-        inline_launch_context,
         routing_workspace,
         run_worktree_env,
         repo_pool_binding,
@@ -2373,32 +2265,43 @@ async fn spawn_headless_agent(
         daemon_relay,
         daemon_epoch,
     } = spawn;
+    let managed_workspace_key = intent.management_space_id.as_deref();
+    let runtime = intent.runtime.as_str();
+    let agent_backend = intent.agent_backend.as_deref();
+    let agent_preset_id = intent.agent_preset_id.as_deref();
+    let agent_name = intent.agent_name.as_str();
+    let identity_id = intent.identity_id.as_deref();
+    let run_id = intent.run_id.as_deref();
+    let execution_key = intent.execution_key.as_deref();
+    let instance_id = intent.instance_id.as_deref();
+    let resume_session_key = intent.resume_session_key.as_deref();
+    let source_message_id = intent.source_message_id();
     // Registry-defined update controls apply only to this preset's xMatrix launches.
     let auto_update = runtime_daemon_harness_policy::spawn_auto_update_overrides(
         agent_preset_id,
         agent_backend,
-        &daemon_isolated_runtime_args(runtime, runtime_args)?,
-        agent_acp_args,
+        &daemon_isolated_runtime_args(runtime, &intent.runtime_args)?,
+        &intent.agent_acp_args,
     );
     let runtime_args = auto_update.runtime_args;
     let mut local_env = apply_authoritative_agent_execution_env(
         apply_spawn_connected_apps(
             apply_spawn_space_rules(
                 apply_spawn_working_mode(
-                    apply_spawn_initial_prompt(BTreeMap::new(), role_initial_prompt),
-                    working_mode,
+                    apply_spawn_initial_prompt(BTreeMap::new(), intent.role_initial_prompt.as_deref()),
+                    intent.working_mode.as_deref(),
                 )?,
-                space_rules_page_id,
+                intent.space_rules_page_id.as_deref(),
             )?,
-            connected_apps,
+            &intent.connected_apps,
         )?,
         agent_backend,
         agent_preset_id,
         &auto_update.acp_args,
     )?;
-    local_env = apply_spawn_bootstrap_prompts(local_env, bootstrap_prompts)?;
+    local_env = apply_spawn_bootstrap_prompts(local_env, intent.bootstrap_prompts.as_ref())?;
     local_env.extend(auto_update.env);
-    if let Some(access) = access {
+    if let Some(access) = intent.access.as_ref() {
         local_env = apply_spawn_access(local_env, access)?;
     }
     local_env.insert(
@@ -2409,9 +2312,9 @@ async fn spawn_headless_agent(
         broker.issue_agent_grant(DaemonRequestAgentContext {
             agent_id: identity_id.map(str::to_string),
             agent_name: agent_name.to_string(),
-            space_id: space_id.to_string(),
-            approval_channel_id: Some(channel_id.to_string()),
-            channel_id: channel_id.to_string(),
+            space_id: intent.space_id.clone(),
+            approval_channel_id: Some(intent.channel_id.clone()),
+            channel_id: intent.channel_id.clone(),
             run_id: run_id.map(str::to_string),
             execution_key: execution_key.map(str::to_string),
             workspace_cwd: workspace.canonical_cwd.clone(),
@@ -2436,11 +2339,11 @@ async fn spawn_headless_agent(
     // executable through /proc/self/exe even when current_exe points at the
     // now-unlinked inode, so launches remain exact and never search PATH.
     let exe = headless_wrapper_executable()?;
-    let attachment_file = write_initial_message_attachments_file(attachments)?;
-    let mut inline_launch_context_file = if resume {
+    let attachment_file = write_initial_message_attachments_file(intent.attachments())?;
+    let mut inline_launch_context_file = if intent.resume {
         PendingLaunchTempFile(None)
     } else {
-        write_inline_launch_context_file(inline_launch_context)
+        write_inline_launch_context_file(intent.inline_launch_context.as_deref())
     };
     let run_files = prepare_daemon_run_files(run_id, execution_key, agent_name);
     if repo_pool_binding.is_some() && (repo_pool_spawn_claim.is_none() || run_files.is_none()) {
@@ -2565,7 +2468,7 @@ async fn spawn_headless_agent(
         .env("XMATRIX_HEADLESS", "1")
         .env("XMATRIX_AGENT_NAME_OVERRIDE", agent_name)
         .env("XMATRIX_AGENT_NAME", agent_name)
-        .env("XMATRIX_AUTO_JOIN_CHANNEL_ID", channel_id)
+        .env("XMATRIX_AUTO_JOIN_CHANNEL_ID", &intent.channel_id)
         .env("XMATRIX_INITIAL_MESSAGE", prompt)
         .env(
             "XMATRIX_INITIAL_MESSAGE_ID",
@@ -2584,46 +2487,45 @@ async fn spawn_headless_agent(
                 .as_ref()
                 .map(|files| files.stderr_log_path.as_path()),
         ));
-    if let Some(profile) = config::active_profile_context() {
-        command.env("XMATRIX_RUN_PROFILE_ID", profile.id.as_str());
-    }
     if let Some(files) = run_files.as_ref() {
         apply_daemon_run_files_env(&mut command, files);
     }
-    if let Some(path) = attachment_file.as_ref() {
-        command.env("XMATRIX_INITIAL_MESSAGE_ATTACHMENTS_FILE", path);
+    for (key, path) in [
+        ("XMATRIX_INITIAL_MESSAGE_ATTACHMENTS_FILE", attachment_file.as_deref()),
+        ("XMATRIX_INITIAL_LAUNCH_CONTEXT_FILE", inline_launch_context_file.path()),
+    ] {
+        if let Some(path) = path {
+            command.env(key, path);
+        }
     }
-    if let Some(path) = inline_launch_context_file.path() {
-        command.env("XMATRIX_INITIAL_LAUNCH_CONTEXT_FILE", path);
-    }
-    if let Some(identity_id) = identity_id {
-        command.env("XMATRIX_AGENT_IDENTITY_ID_OVERRIDE", identity_id);
-        command.env("XMATRIX_AGENT_ID", identity_id);
-    }
-    if let Some(instance_id) = instance_id {
-        command.env("XMATRIX_AGENT_INSTANCE_ID", instance_id);
-    }
-    if resume {
-        command.env("XMATRIX_RESUME_REQUESTED", "1");
-    }
-    if let Some(resume_instance_id) = resume_instance_id {
-        command.env("XMATRIX_RESUME_INSTANCE_ID", resume_instance_id);
-    }
-    if let Some(resume_session_key) = resume_session_key {
-        command.env("XMATRIX_RESUME_SESSION_KEY", resume_session_key);
-    }
-    if let Some(repo) = checkout_repo {
-        command.env(xmatrix_cli_core::bootstrap::CHECKOUT_REPO_ENV, repo);
+    let active_profile_id = config::active_profile_context().map(|profile| profile.id);
+    for (key, value) in [
+        ("XMATRIX_RUN_PROFILE_ID", active_profile_id.as_ref().map(|id| id.as_str())),
+        ("XMATRIX_AGENT_IDENTITY_ID_OVERRIDE", identity_id),
+        ("XMATRIX_AGENT_ID", identity_id),
+        ("XMATRIX_AGENT_INSTANCE_ID", instance_id),
+        ("XMATRIX_RESUME_REQUESTED", intent.resume.then_some("1")),
+        ("XMATRIX_RESUME_INSTANCE_ID", intent.resume_instance_id.as_deref()),
+        ("XMATRIX_RESUME_SESSION_KEY", resume_session_key),
+        (xmatrix_cli_core::bootstrap::CHECKOUT_REPO_ENV, intent.checkout_repo.as_deref()),
+        ("XMATRIX_RUN_ID", run_id),
+        ("XMATRIX_LAUNCHER_ID", intent.launcher_id.as_deref()),
+        ("XMATRIX_MATERIALIZER_ID", intent.materializer_id.as_deref()),
+        ("XMATRIX_EXECUTION_KEY", execution_key),
+    ] {
+        if let Some(value) = value {
+            command.env(key, value);
+        }
     }
     // A cross-machine handoff carries the predecessor's conversation and any
     // P2P E2EE workspace package; the same-machine path still points at its
     // session files.
-    let handoff_dir = if handoff_context.is_some()
+    let handoff_dir = if intent.handoff_context.is_some()
         || received_handoff_package.is_some()
         || handoff_package_error.is_some()
     {
         runtime_handoff_context::materialize_handoff_bundle(
-            handoff_context,
+            intent.handoff_context.as_ref(),
             received_handoff_package,
             handoff_package_error,
             run_id.or(execution_key).unwrap_or(agent_name),
@@ -2632,26 +2534,30 @@ async fn spawn_headless_agent(
         None
     }
     .or_else(|| {
-        handoff_source_resume_session_key
+        intent
+            .handoff_source_resume_session_key
+            .as_deref()
             .and_then(runtime_handoff_context::materialize_handoff_session_snapshot)
     });
     if let Some(dir) = handoff_dir {
         command.env("XMATRIX_HANDOFF_SESSION_DIR", dir.display().to_string());
     }
-    if goal.is_some()
-        || initial_message_source.is_some()
-        || requested_model.is_some()
-        || requested_effort.is_some()
-        || requested_parameters.is_some()
+    if intent.goal.is_some()
+        || intent.initial_message_source.is_some()
+        || intent.requested_model.is_some()
+        || intent.requested_effort.is_some()
+        || intent.requested_parameters.is_some()
     {
         let context = InitialSpawnContext {
-            requested_model: requested_model.map(str::to_owned),
-            requested_effort: requested_effort.map(str::to_owned),
-            requested_parameters: requested_parameters.cloned(),
-            goal: goal.cloned(),
-            initial_message_source: initial_message_source
+            requested_model: intent.requested_model.clone(),
+            requested_effort: intent.requested_effort.clone(),
+            requested_parameters: intent.requested_parameters.clone(),
+            goal: intent.goal.clone(),
+            initial_message_source: intent
+                .initial_message_source
+                .as_ref()
                 .filter(|source| {
-                    source.channel_id == channel_id
+                    source.channel_id == intent.channel_id
                         && Some(source.message_id.as_str()) == source_message_id
                 })
                 .cloned(),
@@ -2660,19 +2566,7 @@ async fn spawn_headless_agent(
             command.env(INITIAL_SPAWN_CONTEXT_ENV, encoded);
         }
     }
-    if let Some(run_id) = run_id {
-        command.env("XMATRIX_RUN_ID", run_id);
-    }
-    if let Some(launcher_id) = launcher_id {
-        command.env("XMATRIX_LAUNCHER_ID", launcher_id);
-    }
-    if let Some(materializer_id) = materializer_id {
-        command.env("XMATRIX_MATERIALIZER_ID", materializer_id);
-    }
     apply_spawn_workspace_env(&mut command, routing_workspace, run_worktree_env);
-    if let Some(execution_key) = execution_key {
-        command.env("XMATRIX_EXECUTION_KEY", execution_key);
-    }
     for key in &auto_update.remove_env {
         command.env_remove(key);
     }
@@ -2700,7 +2594,7 @@ async fn spawn_headless_agent(
     match git_credential_grant_for_spawn(
         auth_grant.as_ref(),
         repo_pool_binding,
-        channel_id,
+        &intent.channel_id,
         run_id,
         execution_key,
     ) {

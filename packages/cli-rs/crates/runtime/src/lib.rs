@@ -46,10 +46,8 @@ use runtime_ws_json_reader::{
 };
 mod runtime_agent_connection_lifecycle;
 use runtime_agent_connection_lifecycle::{
-    emit_agent_connection_error_lifecycle, emit_agent_connection_lost_lifecycle,
-    emit_agent_connection_reconnected_lifecycle, emit_agent_shutdown_requested_lifecycle,
-    next_agent_event_or_termination, send_agent_reconnected_lifecycle,
-    try_handle_vendor_connection_lifecycle,
+    emit_agent_connection_reconnected_lifecycle, next_agent_event_or_termination,
+    send_agent_reconnected_lifecycle, try_handle_vendor_connection_lifecycle,
 };
 mod runtime_run_loop_input;
 use runtime_run_loop_input::{
