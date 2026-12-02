@@ -173,7 +173,7 @@ test("commit-bound runs share one block by 7-char commit SHA without workflow na
   const fact = h.upserted[1].outcome.appMetadata.xmatrixGitHubWorkflowRun;
   assert.equal(fact.commitSha, "5a840e2");
   assert.equal(fact.runs.length, 2);
-  assert.match(h.upserted[1].outcome.body, /提交 `5a840e2`/u);
+  assert.match(h.upserted[1].outcome.body, /Commit `5a840e2`/u);
 });
 
 test("another run of the repository reaches no run subscription", async () => {
