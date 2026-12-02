@@ -187,8 +187,11 @@ test.describe("desktop document channel layout", () => {
   test("centers a 48rem reading column with document margin and moves edited timestamp into right-click provenance", async ({ page }) => {
     const { timeline, row } = await openEditedDocumentChannel(page, "message-centered-edited");
     const prose = row.locator(".rich-message").first();
-    const tailSlot = page.getByTestId("document-tail-slot");
     await expect(prose).toBeVisible();
+    const tailTrigger = page.getByTestId("document-tail-trigger");
+    await expect(tailTrigger).toBeVisible();
+    await tailTrigger.click();
+    const tailSlot = page.getByTestId("document-tail-slot");
     await expect(tailSlot).toBeVisible();
 
     // No inline "edited" noise line below prose; edited time opens from right-click provenance.

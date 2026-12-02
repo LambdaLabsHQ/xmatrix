@@ -1019,12 +1019,13 @@ test("P0 five-in-one solid cursor unification: desktop 1280, mobile 390, merged 
   await expect(cjkFlag).toContainText(i2.label);
   await expect(cjkFlag.locator(".identity-avatar")).toHaveCount(1);
 
-  // 3. Sub-pixel vertical centerline check on mixed CJK/Latin line (`Hello world。` + caret + solid pill).
+  // 3. Sub-pixel vertical centerline & concentric left-arc avatar symmetry check on BOTH inline & off-viewport solid pills.
   const align = await cjkRow.evaluate((row) => {
     const p = row.querySelector<HTMLElement>(".rich-message p")!;
     const caretWrap = p.querySelector<HTMLElement>('[data-working-cursor-caret="true"]')!;
     const bar = caretWrap.querySelector<HTMLElement>(".ProseMirror-yjs-cursor")!;
     const flag = caretWrap.querySelector<HTMLElement>('[data-working-cursor-flag="true"]')!;
+    const avatar = flag.querySelector<HTMLElement>(".identity-avatar")!;
     const textNode = caretWrap.previousSibling as Text;
     const range = document.createRange();
     range.setStart(textNode, Math.max(0, textNode.textContent!.length - 8));
@@ -1032,11 +1033,16 @@ test("P0 five-in-one solid cursor unification: desktop 1280, mobile 390, merged 
     const textRect = range.getBoundingClientRect();
     const barRect = bar.getBoundingClientRect();
     const flagRect = flag.getBoundingClientRect();
+    const avatarRect = avatar.getBoundingClientRect();
     return {
       textMidY: textRect.top + textRect.height / 2,
       barMidY: barRect.top + barRect.height / 2,
       flagMidY: flagRect.top + flagRect.height / 2,
       flagHeight: flagRect.height,
+      avatarWidth: avatarRect.width,
+      avatarHeight: avatarRect.height,
+      avatarCenterDx: Math.abs((avatarRect.left + avatarRect.width / 2) - (flagRect.left + flagRect.height / 2)),
+      avatarCenterDy: Math.abs((avatarRect.top + avatarRect.height / 2) - (flagRect.top + flagRect.height / 2)),
       clip: {
         x: Math.max(0, Math.floor(textRect.left - 180)),
         y: Math.max(0, Math.floor(Math.min(textRect.top, flagRect.top) - 24)),
@@ -1047,13 +1053,58 @@ test("P0 five-in-one solid cursor unification: desktop 1280, mobile 390, merged 
   });
   expect(Math.abs(align.barMidY - align.textMidY)).toBeLessThanOrEqual(2.5);
   expect(Math.abs(align.flagMidY - align.textMidY)).toBeLessThanOrEqual(2.5);
-  expect(align.flagHeight).toBeGreaterThanOrEqual(22);
+  expect(align.flagHeight).toBeGreaterThanOrEqual(23.5);
+  expect(align.avatarWidth).toBeCloseTo(20, 0);
+  expect(align.avatarHeight).toBeCloseTo(20, 0);
+  expect(align.avatarCenterDx).toBeLessThanOrEqual(0.75);
+  expect(align.avatarCenterDy).toBeLessThanOrEqual(0.75);
+
+  const edgeAlign = await aboveEdge.evaluate((edge) => {
+    const pills = Array.from(edge.querySelectorAll<HTMLElement>(".app-offscreen-edge-pill"));
+    const rects = pills.map((pill) => {
+      const p = pill.getBoundingClientRect();
+      const a = pill.querySelector<HTMLElement>(".identity-avatar")!.getBoundingClientRect();
+      return {
+        height: p.height,
+        avatarWidth: a.width,
+        dx: Math.abs((a.left + a.width / 2) - (p.left + p.height / 2)),
+        dy: Math.abs((a.top + a.height / 2) - (p.top + p.height / 2)),
+        left: p.left,
+        top: p.top,
+        right: p.right,
+        bottom: p.bottom,
+      };
+    });
+    const minLeft = Math.min(...rects.map((r) => r.left));
+    const minTop = Math.min(...rects.map((r) => r.top));
+    const maxRight = Math.max(...rects.map((r) => r.right));
+    const maxBottom = Math.max(...rects.map((r) => r.bottom));
+    return {
+      rects,
+      clip: {
+        x: Math.max(0, Math.floor(minLeft - 24)),
+        y: Math.max(0, Math.floor(minTop - 16)),
+        width: Math.ceil(maxRight - Math.max(0, minLeft - 24) + 24),
+        height: Math.ceil(maxBottom - Math.max(0, minTop - 16) + 16),
+      },
+    };
+  });
+  for (const r of edgeAlign.rects) {
+    expect(r.height).toBeGreaterThanOrEqual(23.5);
+    expect(r.avatarWidth).toBeCloseTo(20, 0);
+    expect(r.dx).toBeLessThanOrEqual(0.75);
+    expect(r.dy).toBeLessThanOrEqual(0.75);
+  }
 
   if (process.env.CURSOR_AUDIT_SCREENSHOT_DIR) {
     await page.screenshot({ path: `${process.env.CURSOR_AUDIT_SCREENSHOT_DIR}/solid-cursor-desktop-1280.png` });
     await page.screenshot({
       path: `${process.env.CURSOR_AUDIT_SCREENSHOT_DIR}/solid-cursor-closeup-cjk.png`,
       clip: align.clip,
+    });
+    await page.screenshot({
+      path: `${process.env.CURSOR_AUDIT_SCREENSHOT_DIR}/solid-cursor-closeup-edge.png`,
+      clip: edgeAlign.clip,
     });
   }
 

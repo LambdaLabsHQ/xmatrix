@@ -38,11 +38,13 @@ export const BlockChangeBadge = memo(function BlockChangeBadge({
 export const CompletedTaskFoldRow = memo(function CompletedTaskFoldRow({
   entry,
   channelId,
+  compactLayout = false,
   onToggle,
   renderItem,
 }: {
   entry: CompletedTaskEntry;
   channelId?: string;
+  compactLayout?: boolean;
   onToggle: (groupId: string) => void;
   renderItem: (item: TimelineItem) => ReactNode;
 }) {
@@ -55,9 +57,9 @@ export const CompletedTaskFoldRow = memo(function CompletedTaskFoldRow({
       data-testid="completed-task-fold"
       data-auto-fold-id={entry.id}
       data-auto-fold-collapsed={collapsed ? "true" : "false"}
-      className={cn(DOCUMENT_COLUMN_CLASS_NAME, "py-1")}
+      className={cn(!compactLayout && DOCUMENT_COLUMN_CLASS_NAME, "py-1")}
     >
-      <div className="px-[var(--mobile-content-inset,1.75rem)] md:px-[var(--app-doc-inset,1.25rem)]">
+      <div className={compactLayout ? "px-4" : "px-[var(--mobile-content-inset,1.75rem)] md:px-[var(--app-doc-inset,1.25rem)]"}>
       <div className="-mx-2 flex items-center gap-1.5 rounded-md px-2 py-1 text-[12.5px] text-muted-foreground hover:bg-muted/35">
         <button
           type="button"
@@ -71,7 +73,7 @@ export const CompletedTaskFoldRow = memo(function CompletedTaskFoldRow({
           ) : (
             <ChevronDown className="size-3.5 shrink-0 text-muted-foreground/80" aria-hidden />
           )}
-          <span className="truncate text-foreground/80">{summary.requestLead}</span>
+          <span className="min-w-0 max-w-[45%] truncate text-foreground/80">{summary.requestLead}</span>
           <span className="shrink-0 text-muted-foreground/60" aria-hidden>→</span>
           <span className="min-w-0 flex-1 truncate text-muted-foreground">{summary.conclusionLead}</span>
           {summary.actors.length > 0 ? (
@@ -118,7 +120,10 @@ export const CompletedTaskFoldRow = memo(function CompletedTaskFoldRow({
       {!collapsed ? (
         <div
           data-testid="completed-task-fold-body"
-          className="mt-1 ml-[var(--mobile-content-inset,1.75rem)] border-l border-border/50 md:ml-[var(--app-doc-inset,1.25rem)] [&_.app-message-row]:pl-3"
+          className={cn(
+            "mt-1 border-l border-border/50 [&_.app-message-row]:pl-3",
+            compactLayout ? "ml-4" : "ml-[var(--mobile-content-inset,1.75rem)] md:ml-[var(--app-doc-inset,1.25rem)]",
+          )}
         >
           {entry.items.map((item) => (
             <div key={item.id}>{renderItem(item)}</div>
@@ -135,9 +140,11 @@ export const CompletedTaskFoldRow = memo(function CompletedTaskFoldRow({
  */
 export const PrLifecycleFoldRow = memo(function PrLifecycleFoldRow({
   entry,
+  compactLayout = false,
   onToggle,
 }: {
   entry: PrLifecycleEntry;
+  compactLayout?: boolean;
   onToggle: (groupId: string) => void;
 }) {
   const { ref, status, statusLabel, collapsed, items, needsAttention, reviewState, pendingReview, pendingReviews } = entry;
@@ -155,7 +162,11 @@ export const PrLifecycleFoldRow = memo(function PrLifecycleFoldRow({
       data-pr-pending-count={pendingReviews && pendingReviews.length > 0 ? String(pendingReviews.length) : undefined}
       data-pr-unfinished={unfinished ? "true" : undefined}
       data-auto-fold-collapsed={collapsed ? "true" : "false"}
-      className={cn(DOCUMENT_COLUMN_CLASS_NAME, "px-[var(--mobile-content-inset,1.75rem)] py-1 md:px-[var(--app-doc-inset,1.25rem)]")}
+      className={cn(
+        !compactLayout && DOCUMENT_COLUMN_CLASS_NAME,
+        compactLayout ? "px-4" : "px-[var(--mobile-content-inset,1.75rem)] md:px-[var(--app-doc-inset,1.25rem)]",
+        "py-1",
+      )}
     >
       <div className="-mx-2 flex items-center gap-2 rounded-md px-2 py-1 text-[12.5px] text-muted-foreground hover:bg-muted/35">
         <button

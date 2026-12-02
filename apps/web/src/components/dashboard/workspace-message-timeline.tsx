@@ -1717,11 +1717,16 @@ export const MessageTimeline = memo(function MessageTimeline({
           <CompletedTaskFoldRow
             entry={fold}
             channelId={channel?.id}
+            compactLayout={compactLayout || inPageMargin}
             onToggle={toggleAutoFoldGroup}
             renderItem={(child) => renderLeafTimelineRow(_index, child)}
           />
         ) : (
-          <PrLifecycleFoldRow entry={fold} onToggle={toggleAutoFoldGroup} />
+          <PrLifecycleFoldRow
+            entry={fold}
+            compactLayout={compactLayout || inPageMargin}
+            onToggle={toggleAutoFoldGroup}
+          />
         )}
       </div>
     );

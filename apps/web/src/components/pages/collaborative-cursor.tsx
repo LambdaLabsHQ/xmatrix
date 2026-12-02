@@ -42,7 +42,7 @@ function caretMotionClasses(live: boolean, typing: boolean): readonly string[] {
 const CURSOR_FLAG_BASE_CLASS = [
   "ProseMirror-yjs-cursor-label",
   "inline-flex",
-  "h-[23px]",
+  "h-[24px]",
   "items-center",
   "ml-1",
   "max-w-[19rem]",
@@ -141,7 +141,7 @@ export function PageCollaborativeCursor({
   className,
 }: CollaborativeCursorNodeOptions & { className?: string }) {
   const showFlag = Boolean(label) && (live || parked);
-  const flagPaddingClass = face ? "gap-1.5 pl-[3px] pr-2.5" : "gap-1 px-2.5";
+  const flagPaddingClass = face ? "gap-1.5 pl-[2px] pr-2.5" : "gap-1 px-2.5";
   const flagContent = (
     <>
       {face && (
@@ -151,7 +151,7 @@ export function PageCollaborativeCursor({
           shape="circle"
           showKindBadge={false}
           glass={false}
-          className="size-4! shrink-0 rounded-full bg-white ring-1 ring-white/55 [&_.identity-avatar-face]:!size-4"
+          className="size-5! shrink-0 rounded-full bg-white [&_.identity-avatar-face]:!size-5"
         />
       )}
       <span className="truncate">{label}</span>
