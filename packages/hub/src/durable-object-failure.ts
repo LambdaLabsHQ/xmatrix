@@ -1,3 +1,5 @@
+import { isTransientSocketFetchInternalFailure } from "./durable-object-request-failure";
+
 /**
  * A Durable Object call that failed because the object was moving, not
  * because the request was wrong: the Hub deployed and reset it, its
@@ -23,6 +25,7 @@ export function transientDurableObjectFailure(error: unknown): boolean {
   const flags = error as { retryable?: unknown; overloaded?: unknown; message?: unknown };
   if (flags.retryable === true || flags.overloaded === true) return true;
   return durableObjectResetForCodeUpdate(error) ||
+    isTransientSocketFetchInternalFailure(error) ||
     (typeof flags.message === "string" && TRANSIENT_DURABLE_OBJECT_MESSAGE.test(flags.message));
 }
 
