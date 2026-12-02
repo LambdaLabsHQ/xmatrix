@@ -3,7 +3,6 @@
 import {
   memo,
   useCallback,
-  useDeferredValue,
   useEffect,
   useLayoutEffect,
   useMemo,
@@ -170,7 +169,7 @@ import { QuotaRetryNotice } from "./quota-retry-notice";
 import { useChannelWithInstanceIdentities } from "./realtime-channels";
 import { useMessageSenderStatus } from "./realtime-message-avatar";
 import { useLiveReplyText } from "./use-channel-live";
-import { useSmoothStreamText } from "./smooth-stream-text";
+import { useSmoothStreamState } from "./smooth-stream-text";
 import {
   useReportHumanWorkingCursor,
   useWorkingCursors,
@@ -180,6 +179,7 @@ import { WorkingCursorEdgeCounter } from "./working-cursor-row";
 import {
   activeWorkingCursorsByBlock,
   assignWorkingCursorColors,
+  collaborativeInkRange,
   isCursorOnOwnWorkRow,
   isOpaqueWorkingActorId,
   resolveWorkingCursorColor,
@@ -1314,6 +1314,7 @@ export const MessageTimeline = memo(function MessageTimeline({
         || (message.author && prevRow.author === message.author)
       ),
     );
+    const arrivedFresh = !message.writing && Date.now() - (arrivedAt.get(message.id) ?? 0) < TIMELINE_ARRIVAL_FRESH_MS;
     return (
       <div key={message.id} className="flow-root">
       <div
@@ -1322,10 +1323,11 @@ export const MessageTimeline = memo(function MessageTimeline({
         data-working-cursor-active={hasWorkingCursor ? "true" : undefined}
         data-mobile-write-target={isWriteTarget ? "true" : undefined}
         data-block-change-kind={changeKind}
-        data-timeline-rise-row={Date.now() - (arrivedAt.get(message.id) ?? 0) < TIMELINE_ARRIVAL_FRESH_MS ? "sent" : ""}
+        data-timeline-rise-row={arrivedFresh ? "sent" : ""}
         data-exposure-channel={message.channelId ?? channel?.id}
         data-exposure-sequence={typeof message.sequence === "number" && Number.isFinite(message.sequence) && message.sequence > 0 ? message.sequence : undefined}
         className={cn(
+          arrivedFresh && "animate-[app-block-arrive_160ms_cubic-bezier(0.22,1,0.36,1)_both] motion-reduce:animate-none",
           isJumpHighlighted && (
             hasInsetLine || hasWorkingCursor
               ? "scroll-mt-20 message-jump-highlight rounded-none bg-[color-mix(in_oklab,var(--primary)_5.5%,transparent)] pb-2.5 -mb-2.5 shadow-none"
@@ -1928,7 +1930,8 @@ const MessageRow = memo(function MessageRow({
   // A reply being written is announced inline by its collaborative caret + ink wash (no duplicate "Writing" header line).
   const liveMark = null;
   // Its words come out at an even pace rather than in the bursts they arrive in (smooth-stream-text.ts).
-  const writingBody = useDeferredValue(useSmoothStreamText(useLiveReplyText(writing ? message.messageId : undefined)));
+  const liveStream = useSmoothStreamState(useLiveReplyText(writing ? message.messageId : undefined));
+  const writingBody = liveStream.text;
   const messageBody = writing ? writingBody ?? "" : message.body;
   const answerFrom = message.senderKind === "system" ? message.metadata?.nornAnswerFrom : undefined;
   const displayBody = normalizeMessageBodyForDisplay(
@@ -2553,6 +2556,23 @@ const MessageRow = memo(function MessageRow({
     return undefined;
   }, [recalled, editing, hasCardBody, workingCursor, writing, liveWork, message.senderKind, message.senderInstanceId, message.senderId, message.author, message.face]);
 
+  const baselineBodyRef = useRef<string | undefined>(undefined);
+  const lastIdleBodyRef = useRef<string>(writing ? "" : displayBody);
+  const prevActiveCursorRef = useRef<typeof activeInlineCursor>(undefined);
+
+  if (activeInlineCursor && !prevActiveCursorRef.current) {
+    baselineBodyRef.current = writing ? "" : lastIdleBodyRef.current;
+  }
+  if (!activeInlineCursor) {
+    lastIdleBodyRef.current = displayBody;
+    baselineBodyRef.current = undefined;
+  }
+  prevActiveCursorRef.current = activeInlineCursor;
+
+  const activeEditRange = activeInlineCursor && !writing
+    ? collaborativeInkRange(baselineBodyRef.current, displayBody)
+    : undefined;
+
   const collaborativeCursor = useMemo<RichMessageCollaborativeCursor | undefined>(() => {
     if (recalled || editing || hasCardBody) return undefined;
     const toParkedNode = (cursor: InlineRowCursorDescriptor) => ({
@@ -2581,6 +2601,10 @@ const MessageRow = memo(function MessageRow({
         statusText: activeInlineCursor.statusText,
         face: activeInlineCursor.face,
         live: true,
+        typing: writing && liveStream.advancing,
+        ...(activeEditRange && activeEditRange.end < displayBody.length
+          ? { editStartOffset: activeEditRange.start, editEndOffset: activeEditRange.end }
+          : {}),
         ...(writing ? { statusAriaLabel: "Writing" } : {}),
         onFlagClick: onCursorFlagClick
           ? (event) =>
@@ -2607,12 +2631,19 @@ const MessageRow = memo(function MessageRow({
       };
     }
     return undefined;
-  }, [activeInlineCursor, editing, hasCardBody, onCursorFlagClick, parkedCursors, recalled, writing]);
+  }, [activeEditRange, activeInlineCursor, displayBody.length, editing, hasCardBody, liveStream.advancing, onCursorFlagClick, parkedCursors, recalled, writing]);
 
   const richMessage = useMemo(
-    () => prepareRichMessageContent({ body: hasCardBody ? "" : displayBody, collapsed: collapsible && !expanded, components: markdownComponents,
-      connector: connectorInvocation, connectorChip, ...(collaborativeCursor ? { collaborativeCursor } : {}) }),
-    [hasCardBody, displayBody, collapsible, expanded, markdownComponents, connectorInvocation, connectorChip, collaborativeCursor],
+    () => prepareRichMessageContent({
+      body: hasCardBody ? "" : displayBody,
+      collapsed: collapsible && !expanded,
+      streaming: writing,
+      components: markdownComponents,
+      connector: connectorInvocation,
+      connectorChip,
+      ...(collaborativeCursor ? { collaborativeCursor } : {}),
+    }),
+    [hasCardBody, displayBody, collapsible, expanded, writing, markdownComponents, connectorInvocation, connectorChip, collaborativeCursor],
   );
   const drawPicture = (place: number) => {
     const attachment = message.attachments?.[place - 1];

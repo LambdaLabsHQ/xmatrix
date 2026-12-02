@@ -17,8 +17,19 @@ export interface CollaborativeCursorNodeOptions {
   readonly live?: boolean;
   /** True when the cursor represents a resting/parked collaborator at their last block. */
   readonly parked?: boolean;
+  /** True while characters are actively emerging so the caret stays steady instead of blinking. */
+  readonly typing?: boolean;
   readonly statusAriaLabel?: string;
   readonly onFlagClick?: (event: ReactMouseEvent<HTMLButtonElement>) => void;
+}
+
+function caretMotionClasses(live: boolean, typing: boolean): readonly string[] {
+  if (!live) return [];
+  // While actively gliding across characters, hold the caret rock-solid; when paused between
+  // bursts or waiting on a tool, breathe softly (`1 -> 0.35`, never invisible).
+  return typing
+    ? ["animate-none!"]
+    : ["animate-[app-caret-breathe_1.05s_ease-in-out_infinite]!", "motion-reduce:animate-none!"];
 }
 
 const CURSOR_FLAG_BASE_CLASS = [
@@ -81,6 +92,7 @@ export function PageCollaborativeCursor({
   face,
   live = true,
   parked = false,
+  typing = false,
   statusAriaLabel,
   onFlagClick,
   className,
@@ -127,6 +139,7 @@ export function PageCollaborativeCursor({
       data-inline-caret-flag="true"
       data-cursor-state={live ? "active" : parked ? "idle" : "settling"}
       data-working-cursor-actor-kind={actorKind}
+      data-working-cursor-typing={typing ? "true" : undefined}
       className={cn("group/caret relative ml-[2px] inline-flex min-w-[2px] items-center align-baseline select-none", className)}
     >
       <span
@@ -135,9 +148,11 @@ export function PageCollaborativeCursor({
           "ProseMirror-yjs-cursor inline-block h-[1.15em] w-[2px] shrink-0 align-text-bottom",
           showFlag && "before:hidden",
           !live && "opacity-75",
+          ...caretMotionClasses(live, typing),
         )}
         data-agent={actorKind === "agent" ? "" : undefined}
         data-live={live ? "" : undefined}
+        data-typing={typing ? "" : undefined}
         style={{ borderColor: color, color }}
       >
         {"\u2060"}

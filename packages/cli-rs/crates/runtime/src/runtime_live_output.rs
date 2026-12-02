@@ -35,8 +35,8 @@ use crate::runtime_live_output_diff::{
 use crate::runtime_page_stream_write::locked;
 use crate::runtime_say_marker::{SayAttrs, SayEvent, SayParser};
 
-/// Frames of one Instance are at least this far apart.
-const FRAME_EVERY: Duration = Duration::from_millis(120);
+/// Frames of one Instance are at least this far apart (matches Pages live co-writing cadence).
+const FRAME_EVERY: Duration = Duration::from_millis(80);
 /// How often a working Instance nobody watches checks whether someone does.
 const UNWATCHED_POLL: Duration = Duration::from_millis(250);
 /// Coalesce delay before persisting the first durable checkpoint of a work span.
