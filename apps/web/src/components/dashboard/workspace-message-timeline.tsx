@@ -238,6 +238,7 @@ import {
   type TimelineOpeningMeasure,
 } from "./timeline-opening-tail";
 import { useTimelineReadingAnchor } from "./timeline-reading-anchor";
+import { AgentBlockEditDiff } from "./agent-block-edit-diff";
 import { beginTimelineSendRise, isJustSentRow, playSentRowEntrance } from "./timeline-send-rise";
 import {
   attachmentCopyLabel,
@@ -413,6 +414,7 @@ export const MessageTimeline = memo(function MessageTimeline({
   onReact,
   onEdit,
   onRecall,
+  onUndoBlock,
   onUnsentAction,
   onReply,
   onWriteHere,
@@ -485,7 +487,7 @@ export const MessageTimeline = memo(function MessageTimeline({
   onFocusTailComposer?: () => void;
   onHandleApprovalInSidePanel?: (messageId?: string) => void;
 } & Pick<MessageRowProps,
-  "onReact" | "onEdit" | "onRecall" | "onUnsentAction" | "onReply" | "onOpenThread" | "onMentionSender" |
+  "onReact" | "onEdit" | "onRecall" | "onUndoBlock" | "onUnsentAction" | "onReply" | "onOpenThread" | "onMentionSender" |
   "onRebornSender" | "onQuestionnaireAnswer" | "onOpenInternalAppLink" | "onJumpToMessage"
 >) {
   const channel = useChannelForComposer(catalogChannel);
@@ -729,6 +731,12 @@ export const MessageTimeline = memo(function MessageTimeline({
   const stableOnReact = useStableCallback(onReact);
   const stableOnEdit = useStableCallback(onEdit);
   const stableOnRecall = useStableCallback(onRecall);
+  const stableOnUndoBlock = useStableCallback(async (
+    message: TimelineItem,
+    options?: { targetRevision?: number; expectedEntityVersion?: number },
+  ) => {
+    if (onUndoBlock) await onUndoBlock(message, options);
+  });
   const stableOnUnsentAction = useStableCallback(onUnsentAction);
   const stableOnReply = useStableCallback(onReply);
   const stableOnOpenThread = useStableCallback(onOpenThread);
@@ -1171,8 +1179,13 @@ export const MessageTimeline = memo(function MessageTimeline({
     jumpStartRef.current = null;
     arrivalsRef.current = { at: new Map() };
     clearOpenedPassage();
+    readingAnchor.setReadingMode(false);
     readingAnchor.release();
   }, [channel?.id, readingAnchor]);
+
+  useLayoutEffect(() => {
+    readingAnchor.setReadingMode(!opening && !settling && !wasNearBottomRef.current);
+  }, [opening, readingAnchor, settling]);
 
   // When the bottom dock appears or changes height (e.g. a Pending approval bar
   // opens or closes), the scrollport clientHeight shrinks/grows. If the reader was
@@ -1270,6 +1283,7 @@ export const MessageTimeline = memo(function MessageTimeline({
   useLayoutEffect(() => {
     previousTimelineRef.current = { channelId: channel?.id, itemIds: rows.map((m) => m.id) };
     readingAnchor.apply(rows);
+    readingAnchor.reconcile();
     if (nextTimelineFirstItemIndex !== timelineFirstItemIndex) setTimelineFirstItemIndex(nextTimelineFirstItemIndex);
   }, [channel?.id, nextTimelineFirstItemIndex, readingAnchor, rows, timelineFirstItemIndex]);
 
@@ -1326,6 +1340,7 @@ export const MessageTimeline = memo(function MessageTimeline({
     onRetryAgentLaunch: retryAgentLaunch, compactLayout, onHandleApprovalInSidePanel,
     currentUserIdentityId, token, mediaStore, isJoined,
     onReact: stableOnReact, onEdit: stableOnEdit, onRecall: stableOnRecall,
+    onUndoBlock: onUndoBlock ? stableOnUndoBlock : undefined,
     onUnsentAction: stableOnUnsentAction, onReply: stableOnReply, onOpenThread: stableOnOpenThread,
     onMentionSender: stableOnMentionSender, onRebornSender: stableOnRebornSender,
     onQuestionnaireAnswer: stableOnQuestionnaireAnswer, onOpenAgentTrace: stableOnOpenAgentTrace,
@@ -1333,7 +1348,7 @@ export const MessageTimeline = memo(function MessageTimeline({
     onJumpToMessage: stableOnJumpToMessage,
   }), [
     retryAgentLaunch, compactLayout, onHandleApprovalInSidePanel, currentUserIdentityId, token, mediaStore, isJoined,
-    stableOnReact, stableOnEdit, stableOnRecall, stableOnUnsentAction, stableOnReply, stableOnOpenThread,
+    stableOnReact, stableOnEdit, stableOnRecall, onUndoBlock, stableOnUndoBlock, stableOnUnsentAction, stableOnReply, stableOnOpenThread,
     stableOnMentionSender, stableOnRebornSender, stableOnQuestionnaireAnswer, stableOnOpenAgentTrace,
     stableOnOpenHumanProfile, stableOnOpenInternalAppLink, stableOnJumpToMessage,
   ]);
@@ -1955,15 +1970,17 @@ export const MessageTimeline = memo(function MessageTimeline({
                 onTouchMove={handleTimelineScrollStart}
                 onWheel={() => { handleTimelineScrollGesture(); handleTimelineScrollStart(); }}
                 onScroll={(event) => {
+                  readingAnchor.reconcile();
                   const scrollTop = event.currentTarget.scrollTop;
                   const nearBottom = isTimelineNearBottom(event.currentTarget);
                   wasNearBottomRef.current = nearBottom;
+                  readingAnchor.setReadingMode(!opening && !settling && !nearBottom);
                   stableOnScrollPositionChange(nearBottom, scrollTop);
                   if (scrollTop <= 240) requestOlderHistoryIfEligible();
                 }}
                 style={compactLayout ? ({ "--app-message-avatar-size": "2rem" } as CSSProperties) : undefined}
                 className={cn(
-                  "app-message-timeline min-h-0 flex-1 overflow-y-auto bg-card",
+                  "app-message-timeline min-h-0 flex-1 overflow-y-auto bg-card [overflow-anchor:none]",
                   hasWorkDock && "app-message-timeline-work-dock-offset",
                   compactLayout && "pt-2 [&_.rich-message]:text-[14px] [&_.rich-message]:leading-[1.68] [&_.app-message-meta_.app-shared-chip]:!bg-transparent [&_.app-message-meta_.app-shared-chip]:!px-1 [&_.app-message-meta_.app-shared-chip]:!text-[11px] [&_.app-message-meta_.app-shared-chip]:!shadow-none",
                   settling && "[&_[data-testid=virtuoso-item-list]]:invisible",
@@ -2129,6 +2146,7 @@ const MessageRow = memo(function MessageRow({
   onReact,
   onEdit,
   onRecall,
+  onUndoBlock,
   onUnsentAction,
   onReply,
   onOpenThread,
@@ -3252,6 +3270,17 @@ const MessageRow = memo(function MessageRow({
           </div>
         )}
         {pageEdits?.length && !recalled && message.messageId && channel ? <PageEditCards edits={pageEdits} channelId={channel.id} messageId={message.messageId} /> : null}
+        {!recalled && !editing && !writing && !isOutboundPending && message.senderKind === "user" && message.editedAt && message.editedBy?.kind === "agent" && message.messageId && channel && (
+          <AgentBlockEditDiff
+            channelId={channel.id}
+            messageId={message.messageId}
+            currentBody={message.body}
+            editedBy={message.editedBy}
+            token={token}
+            canUndo={Boolean(isJoined)}
+            onUndo={onUndoBlock ? (options) => onUndoBlock(message, options) : undefined}
+          />
+        )}
         {!recalled && collapsible && expanded && (
           <button type="button" onClick={() => setExpanded((c) => !c)} aria-expanded={true}
             className="message-collapse-button mt-1.5 inline-flex h-11 select-none items-center gap-1 px-4 text-xs font-bold text-muted-foreground transition hover:text-foreground md:h-8">
