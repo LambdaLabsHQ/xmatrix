@@ -24,8 +24,15 @@ const {
   pruneExpiredHumanWorkingPresence,
   resolveFoldedLiveWorkPresence,
   resolveWorkingActorDisplayName,
+  WORKING_CURSOR_MOVE_DEBOUNCE_MS,
   workingCursorBlockPresentation,
 } = require("./working-cursor-state.ts");
+const {
+  CURSOR_GLIDE_CROSS_BLOCK_MS,
+  CURSOR_GLIDE_FAR_CLAMP_PX,
+  CURSOR_GLIDE_SAME_LINE_MS,
+  computeCursorGlide,
+} = require("../pages/cursor-motion.ts");
 
 test("AUTO_FOLLOW_WORKING_CURSOR defaults to false so viewport never jumps unrequested", () => {
   assert.equal(AUTO_FOLLOW_WORKING_CURSOR, false);
@@ -567,4 +574,171 @@ test("Agent reading and resting idle trace cursors park quietly on lastAttendedB
   // Unanchored idle (disconnect or atomic migration to another channel/page) removes the resting cursor.
   emitAgent("idle", 51_000, undefined);
   assert.equal(store.records().length, 0);
+});
+
+function createVirtualScheduler() {
+  let nowMs = 0;
+  let nextId = 1;
+  const timers = new Map();
+  return {
+    now: () => nowMs,
+    scheduler: {
+      setTimeout: (fn, ms) => {
+        const id = nextId++;
+        timers.set(id, { runAt: nowMs + ms, fn });
+        return id;
+      },
+      clearTimeout: (handle) => {
+        timers.delete(handle);
+      },
+    },
+    pendingCount: () => timers.size,
+    advance(deltaMs) {
+      nowMs += deltaMs;
+      while (true) {
+        let nextDue = null;
+        for (const [id, entry] of timers) {
+          if (entry.runAt <= nowMs && (!nextDue || entry.runAt < nextDue.runAt)) {
+            nextDue = { id, ...entry };
+          }
+        }
+        if (!nextDue) break;
+        timers.delete(nextDue.id);
+        nextDue.fn();
+      }
+    },
+  };
+}
+
+test("working cursor store debounces rapid cross-block hops (A -> B -> C), passes writing/editing/same-block at 0ms, prevents live fallback snap-back, and cancels timers on clear/focus/disconnect", () => {
+  const clock = createVirtualScheduler();
+  const store = createWorkingCursorStore({
+    now: clock.now,
+    moveDebounceMs: WORKING_CURSOR_MOVE_DEBOUNCE_MS,
+    scheduler: clock.scheduler,
+  });
+  store.focus("ch-1");
+  const emit = (blockId, verb, extra = {}) => store.receive({
+    type: "working_presence",
+    channelId: "ch-1",
+    record: {
+      actor: { kind: "agent", id: "inst-1", name: "claude:1" },
+      ...(blockId ? { blockId } : {}),
+      verb,
+      since: clock.now(),
+      ...extra,
+    },
+  });
+
+  // First appearance lands at 0ms immediately.
+  emit("block-A", "reading");
+  assert.equal(store.recordFor({ kind: "agent", id: "inst-1" })?.blockId, "block-A");
+  assert.equal(clock.pendingCount(), 0);
+
+  // Same-block verb transition lands at 0ms immediately.
+  clock.advance(40);
+  emit("block-A", "thinking");
+  assert.equal(store.recordFor({ kind: "agent", id: "inst-1" })?.verb, "thinking");
+  assert.equal(clock.pendingCount(), 0);
+
+  // Rapid cross-block hops A -> B -> C within 260ms absorb transient B and settle on C.
+  clock.advance(40);
+  emit("block-B", "reading");
+  assert.equal(store.recordFor({ kind: "agent", id: "inst-1" })?.blockId, "block-A", "B stays pending during debounce");
+  assert.equal(clock.pendingCount(), 1);
+
+  clock.advance(100);
+  emit("block-C", "reading");
+  assert.equal(store.recordFor({ kind: "agent", id: "inst-1" })?.blockId, "block-A", "B replaced by C");
+  assert.equal(clock.pendingCount(), 1);
+
+  clock.advance(259);
+  assert.equal(store.recordFor({ kind: "agent", id: "inst-1" })?.blockId, "block-A");
+  clock.advance(1);
+  assert.equal(store.recordFor({ kind: "agent", id: "inst-1" })?.blockId, "block-C");
+  assert.equal(clock.pendingCount(), 0);
+
+  // Fallback-only instance_live frame (carrying only stale replyToMessageId) must NOT drag cursor back from block-C.
+  clock.advance(20);
+  store.receiveLive({
+    type: "instance_live",
+    instanceId: "inst-1",
+    channelId: "ch-1",
+    seq: 2,
+    segmentId: "seg-1",
+    state: "thinking",
+    replyToMessageId: "block-OLD",
+  });
+  assert.equal(store.recordFor({ kind: "agent", id: "inst-1" })?.blockId, "block-C");
+  assert.equal(store.recordFor({ kind: "agent", id: "inst-1" })?.verb, "thinking");
+
+  // Active writing/editing lands at 0ms immediately and cancels any pending cross-block hop.
+  emit("block-D", "reading");
+  assert.equal(clock.pendingCount(), 1);
+  emit("block-E", "writing");
+  assert.equal(store.recordFor({ kind: "agent", id: "inst-1" })?.blockId, "block-E");
+  assert.equal(store.recordFor({ kind: "agent", id: "inst-1" })?.verb, "writing");
+  assert.equal(clock.pendingCount(), 0);
+
+  emit("block-F", "editing");
+  assert.equal(store.recordFor({ kind: "agent", id: "inst-1" })?.blockId, "block-F");
+  assert.equal(clock.pendingCount(), 0);
+
+  // Offline removal (no blockId) clears immediately and cancels pending move timer.
+  emit("block-G", "reading");
+  assert.equal(clock.pendingCount(), 1);
+  emit(undefined, "idle");
+  assert.equal(store.records().length, 0);
+  assert.equal(clock.pendingCount(), 0);
+  clock.advance(500);
+  assert.equal(store.records().length, 0, "canceled timer must never fire ghost bounce");
+
+  // focus() and clear() cancel pending timers cleanly.
+  emit("block-H", "reading");
+  emit("block-I", "reading");
+  assert.equal(clock.pendingCount(), 1);
+  store.focus("ch-2");
+  assert.equal(clock.pendingCount(), 0);
+  clock.advance(500);
+  assert.equal(store.records().length, 0);
+
+  store.receive({
+    type: "working_presence",
+    channelId: "ch-2",
+    record: { actor: { kind: "agent", id: "inst-1", name: "claude:1" }, blockId: "block-1", verb: "reading", since: clock.now() },
+  });
+  store.receive({
+    type: "working_presence",
+    channelId: "ch-2",
+    record: { actor: { kind: "agent", id: "inst-1", name: "claude:1" }, blockId: "block-2", verb: "reading", since: clock.now() },
+  });
+  assert.equal(clock.pendingCount(), 1);
+  store.clear();
+  assert.equal(clock.pendingCount(), 0);
+  clock.advance(500);
+  assert.equal(store.records().length, 0);
+});
+
+test("computeCursorGlide chooses 95ms same-line, 260ms cross-block, 140px clamped fade for far hops, and skips reduced motion / micro-deltas / stale anchors", () => {
+  assert.equal(computeCursorGlide({ dx: 40, dy: 80, ageMs: 100, reducedMotion: true }), null);
+  assert.equal(computeCursorGlide({ dx: 1, dy: 1, ageMs: 100, reducedMotion: false }), null);
+  assert.equal(computeCursorGlide({ dx: 40, dy: 80, ageMs: 2_500, reducedMotion: false }), null);
+
+  const sameLine = computeCursorGlide({ dx: -36, dy: 2, ageMs: 50, reducedMotion: false });
+  assert.equal(sameLine?.durationMs, CURSOR_GLIDE_SAME_LINE_MS);
+  assert.equal(sameLine?.dx, -36);
+  assert.equal(sameLine?.dy, 2);
+  assert.equal(sameLine?.fromOpacity, 1);
+
+  const crossBlock = computeCursorGlide({ dx: 20, dy: -120, ageMs: 100, reducedMotion: false });
+  assert.equal(crossBlock?.durationMs, CURSOR_GLIDE_CROSS_BLOCK_MS);
+  assert.equal(crossBlock?.dx, 20);
+  assert.equal(crossBlock?.dy, -120);
+  assert.equal(crossBlock?.fromOpacity, 1);
+
+  const farHop = computeCursorGlide({ dx: 300, dy: -400, ageMs: 100, reducedMotion: false });
+  assert.equal(farHop?.durationMs, CURSOR_GLIDE_CROSS_BLOCK_MS);
+  assert.equal(farHop?.fromOpacity, 0.35);
+  assert.ok(Math.abs(Math.hypot(farHop.dx, farHop.dy) - CURSOR_GLIDE_FAR_CLAMP_PX) < 0.01);
+  assert.ok(farHop.dx > 0 && farHop.dy < 0, "preserves entry direction vector");
 });
