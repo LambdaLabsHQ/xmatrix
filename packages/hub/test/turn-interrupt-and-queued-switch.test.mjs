@@ -180,6 +180,7 @@ test("queued switch receipt updates in place to applied or refusal text without 
       target: "claude:1",
       status: "switched",
       selected: "claude-opus-4-6",
+      settlement: "applied",
       summary: "已切到 claude-opus-4-6",
     },
   ]);
@@ -196,6 +197,7 @@ test("queued switch receipt updates in place to applied or refusal text without 
       kind: "model",
       target: "claude:1",
       status: "error",
+      settlement: "refused",
       message: "没切成，仍是 claude-sonnet-4-6（provider overloaded）",
       summary: "没切成，仍是 claude-sonnet-4-6（provider overloaded）",
     },
@@ -208,6 +210,7 @@ test("queued switch receipt updates in place to applied or refusal text without 
     current: "claude-sonnet-4-6",
     error: "superseded",
   });
+  assert.equal(superseded[0].settlement, "superseded");
   assert.equal(superseded[0].summary, "已取消，仍是 claude-sonnet-4-6（被后一条切换取代）");
 
   const cancelled = applyQueuedSwitchSettlementToOutcomes(initial, {
@@ -217,6 +220,7 @@ test("queued switch receipt updates in place to applied or refusal text without 
     current: "claude-sonnet-4-6",
     error: "cancelled",
   });
+  assert.equal(cancelled[0].settlement, "cancelled");
   assert.equal(cancelled[0].summary, "已取消，仍是 claude-sonnet-4-6");
 });
 
@@ -615,4 +619,7 @@ test("two owners in one channel: /interrupt all only interrupts instances author
   assert.equal(result.outcomes[0].status, "interrupted");
   assert.equal(receipts.length, 1);
   assert.match(receipts[0].text, /已中断 @claude:1/u);
+  assert.deepEqual(receipts[0].outcomes, [
+    { status: "interrupted", instanceId: "inst-a", mentionTarget: "claude:1" },
+  ]);
 });

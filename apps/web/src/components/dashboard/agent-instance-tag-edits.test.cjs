@@ -2,9 +2,10 @@ const assert = require("node:assert/strict");
 const test = require("node:test");
 require("./typescript-require.cjs").installTypeScriptRequire();
 const {
-  agentInstanceTagChanges,
-  agentInstanceTagCommandBody,
+  agentInstancePendingModelSummary,
+  agentInstancePendingTagValue,
   agentInstanceTagEdits,
+  agentInstanceTagPrefillCommand,
 } = require("./agent-instance-tag-edits.ts");
 
 const OPUS = {
@@ -57,28 +58,38 @@ test("a tag with no catalog reports but does not offer an editor", () => {
   assert.deepEqual(agentInstanceTagEdits(instance({ commands: [] })), []);
 });
 
-test("only a staged value that differs from the live one is a change", () => {
-  const edits = agentInstanceTagEdits(instance());
-  assert.deepEqual(agentInstanceTagChanges(edits, {}), []);
-  // Re-picking what is already live is not an edit, so it sends nothing.
-  assert.deepEqual(agentInstanceTagChanges(edits, { effort: "medium" }), []);
-  assert.deepEqual(
-    agentInstanceTagChanges(edits, { effort: "high" }).map((edit) => edit.chipId),
-    ["effort"],
-  );
+test("clicking an editable tag produces the visible command prefix for composer completion", () => {
+  const edits = agentInstanceTagEdits(instance({ model: "claude-sonnet-5" }));
+  assert.equal(agentInstanceTagPrefillCommand("@claude:2", edits[0]), "@claude:2 /model ");
+  assert.equal(agentInstanceTagPrefillCommand("claude:2", edits[1]), "@claude:2 /effort ");
+  assert.equal(agentInstanceTagPrefillCommand("", edits[0]), undefined);
 });
 
-test("the whole tag edit is one message with a statement per changed tag", () => {
-  const edits = agentInstanceTagEdits(instance({ model: "claude-sonnet-5" }));
-  assert.equal(
-    agentInstanceTagCommandBody("@claude:2", edits, { model: "claude-opus-5", effort: "high" }),
-    "@claude:2 /model claude-opus-5\n@claude:2 /effort high",
-  );
-  // The address is written once, however the caller spelled it.
-  assert.equal(
-    agentInstanceTagCommandBody("claude:2", edits, { effort: "high" }),
-    "@claude:2 /effort high",
-  );
-  assert.equal(agentInstanceTagCommandBody("@claude:2", edits, {}), undefined);
-  assert.equal(agentInstanceTagCommandBody("", edits, { effort: "high" }), undefined);
+test("queued pendingModel and pendingEffort project as current → next until settled", () => {
+  const sonnet = { id: "claude-sonnet-5", model: "claude-sonnet-5", displayName: "Sonnet 5" };
+  const opus = { ...OPUS, id: "claude-opus-5" };
+  const queued = instance({
+    model: "claude-sonnet-5",
+    pendingModel: "claude-opus-5",
+    effort: "medium",
+    pendingEffort: "high",
+    models: [sonnet, opus],
+  });
+  assert.deepEqual(agentInstancePendingTagValue(queued, "model"), {
+    raw: "claude-opus-5",
+    label: "Opus 5",
+  });
+  assert.deepEqual(agentInstancePendingTagValue(queued, "effort"), {
+    raw: "high",
+    label: "high",
+  });
+  assert.deepEqual(agentInstancePendingModelSummary(queued), {
+    current: "Sonnet 5",
+    pending: "Opus 5",
+    label: "Sonnet 5 → Opus 5",
+  });
+
+  // Cleared or matching live value -> no pending transition shown.
+  assert.equal(agentInstancePendingTagValue(instance({ pendingModel: "claude-opus-5" }), "model"), undefined);
+  assert.equal(agentInstancePendingModelSummary(instance()), undefined);
 });

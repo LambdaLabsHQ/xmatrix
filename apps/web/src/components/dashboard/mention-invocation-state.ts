@@ -1,5 +1,5 @@
 import { agentPresetForLauncher, cleanRuntimeOperationFailure, MENTION_BROADCAST_NAMES, mentionAddressTokens, parseHandoffInstanceTarget, parseAutoLaunchMentions, rebornFailureReason, scanMentionAddresses, summarizeStopReceipts, type CommandResultInterrupt, type SerializedAgentLaunch, type SerializedAgentStop,
-  type SerializedAgentMessageExecution, type SerializedAgentInvocationRejection, type SerializedAgentContinuation, type AgentLaunchActivity, type AgentStopInvocation,
+  type SerializedAgentMessageExecution, type SerializedAgentInvocationRejection, type SerializedAgentContinuation, type AgentLaunchActivity, type AgentStopInvocation, type AgentInterruptInvocation,
   type AutoLaunchCondition, type AutoLaunchMention, type AutoLaunchTags, type AgentControlInvocation, type AgentControlOutcomeRecord,
   agentControlHandoffStatement, parseRebornInstanceMentions, parseHandoffInstanceMentions, type FaceOf } from "@xmatrix/protocol";
 import { noticesNaming, type CommandNotice } from "./command-notices";
@@ -14,7 +14,8 @@ export type InvocationTone = "active" | "waiting" | "error" | "success" | "neutr
  *  the call to its end — Sent, Queued behind what the Instance is doing,
  *  Working, then Replied or Done. */
 export type InvocationChip = "Starting" | "Started" | "Sent" | "Queued" | "Working" | "Replied" | "Done" | "Failed" | "Stopped" | "Stopping" | "Unconfirmed" |
-  "Switching" | "Switched" | "Options" | "Not found" | "Not stopped" | "Blocked" | "Denied" | "Ignored";
+  "Switching" | "Switched" | "Cancelled" | "Options" | "Not found" | "Not stopped" | "Blocked" | "Denied" | "Ignored" |
+  "Interrupting" | "Interrupted" | "Idle" | "Unsupported";
 export type InvocationStep = { label: string; at?: string; state: "done" | "current" | "unknown" | "failed";
   /** A short fact about how the step resolved, shown beside its label. */
   note?: string;
@@ -29,13 +30,14 @@ const CHIP_TONE: Record<InvocationChip, InvocationTone> = {
   Starting: "active", Started: "success", Sent: "waiting", Queued: "waiting", Working: "active", Replied: "success",
   Done: "success", Failed: "error", Stopped: "neutral",
   Stopping: "active", Unconfirmed: "waiting",
-  Switching: "active", Switched: "success", Options: "neutral", "Not found": "error", "Not stopped": "neutral",
+  Switching: "active", Switched: "success", Cancelled: "neutral", Options: "neutral", "Not found": "error", "Not stopped": "neutral",
   Blocked: "error", Denied: "error", Ignored: "neutral",
+  Interrupting: "active", Interrupted: "success", Idle: "neutral", Unsupported: "waiting",
 };
-/** Only a startup, a stop, a switch or a page call's turn still in progress may spin. */
+/** Only a startup, a stop, an interrupt, a switch or a page call's turn still in progress may spin. */
 export function invocationChipStatus(label: InvocationChip, detail: string, animate = false) {
   return { label, tone: CHIP_TONE[label], detail,
-    animate: animate && (label === "Starting" || label === "Stopping" || label === "Switching" || label === "Working") };
+    animate: animate && (label === "Starting" || label === "Stopping" || label === "Interrupting" || label === "Switching" || label === "Working") };
 }
 
 /** How long a turn has run, as a page's Agent says it has been thinking. */
@@ -360,13 +362,83 @@ export function stopView(receipts: readonly SerializedAgentStop[], input: { fres
   return { ...status, tone: phase === "confirmed" ? "success" : status.tone, steps, terminal: true };
 }
 
+/** How long a just-sent turn interrupt shows "Interrupting" before an empty receipt is "Unconfirmed". */
+export const TURN_INTERRUPT_RECEIPT_PENDING_MS = 15_000;
+
+/**
+ * A `:interrupt` / `/interrupt` command's answer, keyed strictly on the Hub's
+ * structured `outcomes` (falling back to neutral display for legacy notes
+ * without `outcomes`) while preserving the receipt text verbatim.
+ */
+export function turnInterruptView(
+  notices: readonly CommandNotice[] | undefined,
+  input: { fresh: boolean },
+): InvocationView {
+  const receipt = notices?.find((notice) => notice.turnInterruptOutcomes?.length)
+    ?? notices?.find((notice) => notice.body);
+  if (receipt) {
+    const outcomes = receipt.turnInterruptOutcomes;
+    if (outcomes?.length) {
+      const hasInterrupted = outcomes.some((entry) => entry.status === "interrupted");
+      const hasIdle = outcomes.some((entry) => entry.status === "idle");
+      const hasUnsupported = outcomes.some((entry) => entry.status === "unsupported");
+      const hasError = outcomes.some((entry) => entry.status === "error" || entry.status === "no_instance");
+      const label: InvocationChip = hasError && !hasInterrupted
+        ? "Failed"
+        : hasUnsupported && !hasInterrupted
+          ? "Unsupported"
+          : hasInterrupted
+            ? "Interrupted"
+            : hasIdle
+              ? "Idle"
+              : "Failed";
+      const stepState: InvocationStep["state"] = label === "Failed" || label === "Unsupported" ? "failed" : "done";
+      return {
+        ...invocationChipStatus(label, receipt.body),
+        terminal: true,
+        steps: [
+          { label: "Interrupt requested", state: "done" },
+          { label: "Instance answered", at: receipt.sentAt, state: stepState },
+        ],
+      };
+    }
+    return {
+      ...invocationChipStatus("Interrupted", receipt.body),
+      tone: "neutral",
+      terminal: true,
+      steps: [
+        { label: "Interrupt requested", state: "done" },
+        { label: "Instance answered", at: receipt.sentAt, state: "done" },
+      ],
+    };
+  }
+  if (input.fresh) {
+    return {
+      ...invocationChipStatus("Interrupting", "Interrupting the current turn without stopping the Instance.", true),
+      terminal: false,
+      steps: [
+        { label: "Interrupt requested", state: "done" },
+        { label: "Waiting for Instance", status: "Interrupting", state: "current" },
+      ],
+    };
+  }
+  return {
+    ...invocationChipStatus("Unconfirmed", "The Instance has not answered this interrupt."),
+    terminal: true,
+    steps: [
+      { label: "Interrupt requested", state: "done" },
+      { label: "Instance answered", state: "unknown" },
+    ],
+  };
+}
+
 /** How long a model or effort switch reads as in progress before its receipt is overdue. */
 export const CONTROL_RECEIPT_PENDING_MS = 15_000;
 
 /**
  * A `/model` or `/effort` statement's answer, drawn on the statement. The
- * Hub's receipt records what each statement came to; a receipt from before it
- * did is shown as the text it was.
+ * Hub's receipt records what each statement came to; structured `nextTurn` and
+ * `settlement` fields drive status and tone while `summary` supplies display text.
  */
 export function controlView(invocation: AgentControlInvocation, outcome: AgentControlOutcomeRecord | undefined,
   notice: CommandNotice | undefined, input: { fresh: boolean }): InvocationView {
@@ -374,16 +446,25 @@ export function controlView(invocation: AgentControlInvocation, outcome: AgentCo
   // Who answered: a model the Hub's quota reading already shows used up, or
   // an Instance with no connection, was never asked.
   const answeredBy = outcome?.status === "switched" && outcome.onWake ? "Recorded for its next wake"
+    : outcome?.status === "switched" && outcome.nextTurn ? "Queued for next turn"
     : outcome?.status !== "error" ? "Instance answered"
     : outcome.starting ? "Instance not connected"
       : outcome.quotaExhausted?.resetsAt ? "Refused by xMatrix on the provider's quota reading" : "Instance answered";
-  const result = (label: InvocationChip, detail: string, animate = false): InvocationView => {
-    const status = invocationChipStatus(label, detail, animate);
-    const answered = label !== "Switching" && label !== "Unconfirmed";
+  const result = (
+    label: InvocationChip,
+    detail: string,
+    options: { animate?: boolean; pending?: boolean } = {},
+  ): InvocationView => {
+    const status = invocationChipStatus(label, detail, options.animate ?? false);
+    const pending = Boolean(options.pending);
+    const answered = label !== "Switching" && label !== "Unconfirmed" && !pending;
     return { ...status, terminal: answered, steps: [
       { label: invocation.value ? `Switch to ${invocation.value} requested` : `${noun === "model" ? "Models" : "Efforts"} requested`, state: "done" },
       { label: answeredBy, at: answered ? notice?.sentAt : undefined,
-        state: label === "Not found" || label === "Failed" ? "failed" : answered ? "done" : label === "Switching" ? "current" : "unknown" },
+        ...(pending ? { status: label } : {}),
+        state: label === "Not found" || label === "Failed" ? "failed"
+          : answered ? "done"
+          : label === "Switching" || pending ? "current" : "unknown" },
     ] };
   };
   if (outcome) {
@@ -393,7 +474,11 @@ export function controlView(invocation: AgentControlInvocation, outcome: AgentCo
         if (outcome.onWake) {
           return result("Queued", `@${outcome.target} is asleep. It starts ${noun === "model" ? "on" : "at effort"} ${outcome.selected} when it wakes.`);
         }
-        return result("Switched", `Now on ${outcome.selected}. A turn that was running was interrupted and continues on it.`);
+        // A busy Instance queues the switch for its next turn boundary.
+        if (outcome.nextTurn) {
+          return result("Queued", outcome.summary || `下一轮起用 ${outcome.selected}`, { pending: true });
+        }
+        return result("Switched", outcome.summary || `Now on ${outcome.selected}. A turn that was running was interrupted and continues on it.`);
       case "catalog":
         return result("Options", outcome.options.length
           ? `${outcome.options.length} ${noun === "model" ? "models" : "effort levels"} available${outcome.current ? `; current: ${outcome.current}` : ""}${outcome.usedUp?.length ? `; ${outcome.usedUp.length} used up` : ""}.`
@@ -401,11 +486,14 @@ export function controlView(invocation: AgentControlInvocation, outcome: AgentCo
       case "no_instance":
         return result("Not found", `No live Instance answers to @${outcome.target}. Address one as @<agent>:<number>.`);
       case "error":
-        return result("Failed", `Could not switch the ${noun}: ${outcome.message}`);
+        if (outcome.settlement === "cancelled" || outcome.settlement === "superseded") {
+          return result("Cancelled", outcome.summary || outcome.message);
+        }
+        return result("Failed", outcome.summary || `Could not switch the ${noun}: ${outcome.message}`);
     }
   }
   if (notice) return result(/^(?:Could not|xMatrix could not find)/iu.test(notice.body) ? "Failed" : "Switched", notice.body);
-  return input.fresh ? result("Switching", `Waiting for the Instance to answer.`, true)
+  return input.fresh ? result("Switching", `Waiting for the Instance to answer.`, { animate: true })
     : result("Unconfirmed", "The Instance has not answered this switch.");
 }
 
@@ -555,6 +643,7 @@ export type InteractionSegment<Target = unknown> =
   | { presentationRef: "launch.v1"; text: string; mention?: AutoLaunchMention;
     launch?: SerializedAgentLaunch; rejection?: SerializedAgentInvocationRejection }
   | { presentationRef: "stop.v1"; text: string; invocation: AgentStopInvocation; receipts: readonly SerializedAgentStop[] }
+  | { presentationRef: "turn-interrupt.v1"; text: string; invocation: AgentInterruptInvocation }
   | { presentationRef: "runtime-control.v1"; text: string; invocation: AgentControlInvocation;
     outcome?: AgentControlOutcomeRecord; notice?: CommandNotice }
   | { presentationRef: "handoff.v1" | "reborn.v1"; text: string; refused: readonly CommandNotice[];
@@ -568,6 +657,8 @@ export interface InteractionRecords<Target> {
   launches?: readonly SerializedAgentLaunch[];
   /** The message's own stop command, when this run is that command's text. */
   stop?: { invocation: AgentStopInvocation; receipts: readonly SerializedAgentStop[] };
+  /** The message's own non-destructive turn interrupt command (`@target:interrupt`). */
+  turnInterrupt?: AgentInterruptInvocation;
   /** The message's own model and effort statements, when it is one. */
   controls?: readonly AgentControlInvocation[];
   /** Hub receipts for this message's command (command-notices.ts). */
@@ -617,7 +708,7 @@ export function segmentMessageInteraction<Target>(text: string, records: Interac
       return out;
     });
   };
-  const { stop, controls, notices } = records;
+  const { stop, turnInterrupt, controls, notices } = records;
   if (controls?.length) {
     const receipt = notices?.find(notice => notice.controlOutcomes) ?? notices?.[0];
     controls.forEach((invocation, index) => claim(invocation.text, { presentationRef: "runtime-control.v1",
@@ -627,6 +718,8 @@ export function segmentMessageInteraction<Target>(text: string, records: Interac
   }
   if (stop) claim(stop.invocation.text, { presentationRef: "stop.v1", text: stop.invocation.text,
     invocation: stop.invocation, receipts: stop.receipts });
+  if (turnInterrupt) claim(turnInterrupt.text, { presentationRef: "turn-interrupt.v1", text: turnInterrupt.text,
+    invocation: turnInterrupt });
   segments = refine(segments, (run, offset) => splitMentionContinuations(run, records.continuations ?? [],
     start => allowed(start + offset)).map(part => part.kind === "continuation"
     ? { presentationRef: part.record.kind === "reborn" ? "reborn.v1" : "handoff.v1", text: part.text, record: part.record }
