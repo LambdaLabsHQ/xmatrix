@@ -34,7 +34,7 @@ const WORKSPACE_TAIL = `(?::(?:"(?:[^"]|"")*"|[^${MENTION_TERMINATOR}]+))?`;
 /** A mention closes at end of message or before whitespace, a bracket, or sentence punctuation. */
 const MENTION_CLOSE = `(?=[${MENTION_TERMINATOR}]|$)`;
 const REBORN_TAIL = ":[1-9]\\d*:reborn";
-const HANDOFF_TAIL = ":[1-9]\\d*:handoff:[@＠][^\\s\\]})]+";
+const HANDOFF_TAIL = `:[1-9]\\d*:handoff:[@＠][^${MENTION_TERMINATOR}]+`;
 const INVOCATION_TAIL_PATTERNS = [`${CREATE_ACTION}${WORKSPACE_TAIL}`, REBORN_TAIL, HANDOFF_TAIL]
   .map(source => new RegExp(`^${source}${MENTION_CLOSE}`, "iu"));
 
@@ -90,7 +90,7 @@ export function rebornInstanceMentionScanner(): RegExp {
 
 /** Existing-instance addresses; selecting them for status reads performs no action. */
 export function existingInstanceMentionScanner(): RegExp {
-  return new RegExp(`${MENTION_OPEN}[@＠](${AGENT_NAME_SOURCE}:[1-9]\\d*)(?=[\\s\\]}).,!?;，。！？；]|$)`, "giu");
+  return new RegExp(`${MENTION_OPEN}[@＠](${AGENT_NAME_SOURCE}:[1-9]\\d*)(?![\\w-])`, "giu");
 }
 
 /** Bare `@codex` is an abstract capability shout. Instance ordinals and

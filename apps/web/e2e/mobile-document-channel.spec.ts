@@ -108,10 +108,9 @@ test("mobile document channel: idle hides run bar, generous margins, working cur
   expect(runBarStyle.backdropFilter).toBe("none");
   expect(runBarStyle.borderRadius).toBe("0px");
 
-  // Thin working cursor line on bottom block is inset from the left screen edge (never hugging x=0).
-  const cursorLineBox = await bottomRow.locator("[data-working-cursor-line]").boundingBox();
-  expect(cursorLineBox).not.toBeNull();
-  expect(cursorLineBox!.x).toBeGreaterThanOrEqual(14);
+  // Waiting state lives in the mobile top Run bar (no left vertical bar and no fake typing caret on waiting blocks).
+  await expect(bottomRow.locator("[data-working-cursor-line]")).toHaveCount(0);
+  await expect(bottomRow.locator('[data-working-cursor-caret="true"]')).toHaveCount(0);
 
   // Off-viewport counter appears above without auto-jumping the reader.
   const aboveCounter = page.getByTestId("working-cursor-edge-above");
@@ -141,6 +140,7 @@ test("mobile document channel: idle hides run bar, generous margins, working cur
   const topOldRow = page.locator(`[id="message:${topOldId}"]`);
   await expect(topOldRow).toBeVisible();
   await expect(topOldRow).toHaveAttribute("data-working-cursor-active", "true");
+  await expect(topOldRow.locator('[data-working-cursor-caret="true"]')).toBeVisible();
   await expect(page.getByTestId("working-cursor-edge-below")).toContainText("下面 1 块在变");
   // Jumping onto a block that already has an inset working-cursor line must not stack
   // a second outer inset bar (no nested-quote double vertical bars).

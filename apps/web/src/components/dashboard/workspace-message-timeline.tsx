@@ -173,14 +173,16 @@ import {
   useWorkingCursors,
   useWorkingCursorViewportPartition,
 } from "./use-working-cursor";
-import { statusInkClass } from "@/components/ui/status-tone";
 import { WorkingCursorEdgeCounter } from "./working-cursor-row";
 import {
-  activeAgentCursorsByBlock,
-  formatWorkingCursorBlockTag,
-  isWorkingCursorWaitingOnViewer,
+  activeWorkingCursorsByBlock,
+  assignWorkingCursorColors,
+  collaborativeInkStartOffset,
+  isCursorOnOwnWorkRow,
+  resolveWorkingCursorColor,
+  workingCursorBlockPresentation,
 } from "./working-cursor-state";
-import { LiveWorkFold, LiveWorkMark } from "./live-work-mark";
+import { LiveWorkFold } from "./live-work-mark";
 import { liveWorkOf } from "./live-reply-rows";
 import { parsePresentedRoutingDecision, RoutingDecisionBoard } from "./routing-decision-board";
 import {
@@ -284,7 +286,6 @@ import { isThreadChannel } from "./workspace-shell-helpers-extra";
 import type { AgentTraceTarget, TimelineItem } from "./workspace-shell-message-model";
 import {
   formatFileSize,
-  formatTime,
   GoalStatusBadge,
   isMachineRunFailureNotice,
   provenanceBadgeClass,
@@ -293,7 +294,11 @@ import {
   shouldShowProvenanceBadge,
   StatusChipBadge,
 } from "./workspace-shell-recovered";
-import { prepareRichMessageContent, RichMessageContent } from "./workspace-shell-rich-message";
+import {
+  prepareRichMessageContent,
+  RichMessageContent,
+  type RichMessageCollaborativeCursor,
+} from "./workspace-shell-rich-message";
 
 export type { TimelineItem } from "./workspace-shell-message-model";
 export { timelineBelongsToChannel } from "./timeline-view-model";
@@ -1064,7 +1069,7 @@ export const MessageTimeline = memo(function MessageTimeline({
   const timelineHeader = useMemo(() => (
     <div data-timeline-rise-row="">
       {mobileHeaderSlot && <div className="md:hidden">{mobileHeaderSlot}</div>}
-      <div className="pt-4">
+      <div className="pt-6">
       {error && <div className="mx-5 mb-3 rounded-md bg-destructive/10 px-3 py-2 text-sm text-destructive">{error}</div>}
       {hasOlderMessages && (
         <div data-testid="older-history-loader" className="mb-3 flex h-8 items-center px-5"
@@ -1087,32 +1092,39 @@ export const MessageTimeline = memo(function MessageTimeline({
     </div>
   ), [mobileHeaderSlot, error, hasOlderMessages, olderLoading, threadRootMessage, threadRootChannel, sharedRowProps]);
 
-  const activeCursorsByBlock = useMemo(() => activeAgentCursorsByBlock(workingCursors), [workingCursors]);
-  const cursorPartition = useWorkingCursorViewportPartition(timelineScrollRoot, rows, workingCursors);
   const viewerUserId = currentUserIdentityId.replace(/^user:/, "");
-  const topClippedBlockIdSet = useMemo(
-    () => new Set(cursorPartition.topClippedBlockIds),
-    [cursorPartition.topClippedBlockIds],
+  const workingCursorColors = useMemo(
+    () => assignWorkingCursorColors(workingCursors),
+    [workingCursors],
   );
-  const topClippedCursorTags = useMemo(() => {
-    if (inPageMargin || cursorPartition.topClippedBlockIds.length === 0) return [];
-    const items: Array<{ blockId: string; tag: { text: string; waitingOnViewer: boolean } }> = [];
-    for (const blockId of cursorPartition.topClippedBlockIds) {
-      const blockCursors = activeCursorsByBlock.get(blockId);
-      const tag = blockCursors ? formatWorkingCursorBlockTag(blockCursors, viewerUserId) : null;
-      if (tag) items.push({ blockId, tag });
-    }
-    return items;
-  }, [activeCursorsByBlock, cursorPartition.topClippedBlockIds, inPageMargin, viewerUserId]);
+  const activeCursorsByBlock = useMemo(
+    () => activeWorkingCursorsByBlock(workingCursors, { excludeUserId: viewerUserId }),
+    [workingCursors, viewerUserId],
+  );
+  const cursorPartition = useWorkingCursorViewportPartition(timelineScrollRoot, rows, workingCursors);
+  const visibleCursorsForRow = useCallback((row: TimelineItem) => {
+    const key = row.messageId || row.id;
+    const raw = activeCursorsByBlock.get(key) ?? activeCursorsByBlock.get(row.id);
+    if (!raw || raw.length === 0) return undefined;
+    const rowActivity = row.recalledAt ? undefined : timelineItemActivity(row);
+    const isLiveWork = Boolean(liveWorkOf(row.metadata) || (rowActivity?.kind === "work" && rowActivity.inProgress));
+    if (!isLiveWork) return raw;
+    const filtered = raw.filter(
+      (record) => !isCursorOnOwnWorkRow({ recalledAt: row.recalledAt, isLiveWork, senderInstanceId: row.senderInstanceId, author: row.author }, record),
+    );
+    return filtered.length > 0 ? filtered : undefined;
+  }, [activeCursorsByBlock]);
   const renderLeafTimelineRow = (_index: number, message: TimelineItem) => {
     const messageKey = message.messageId || message.id;
     const launchWindow = launchWindowsByMessage.get(messageKey);
-    const activeBlockCursors = activeCursorsByBlock.get(messageKey) ?? activeCursorsByBlock.get(message.id);
+    const activeBlockCursors = visibleCursorsForRow(message);
     const hasWorkingCursor = Boolean(activeBlockCursors?.length);
-    const workingCursorAttention = Boolean(
-      activeBlockCursors?.some((record) => isWorkingCursorWaitingOnViewer(record, viewerUserId)),
-    );
-    const cursorBlockTag = activeBlockCursors ? formatWorkingCursorBlockTag(activeBlockCursors, viewerUserId) : null;
+    const cursorPresentation = activeBlockCursors
+      ? workingCursorBlockPresentation(activeBlockCursors, viewerUserId, {
+          actorColors: workingCursorColors,
+          resolveActorName: (record) => (record.actor.kind === "agent" && message.senderInstanceId === record.actor.id ? message.author : undefined),
+        })
+      : null;
     const isWriteTarget = Boolean(
       writeTargetMessageId && (message.messageId === writeTargetMessageId || message.id === writeTargetMessageId),
     );
@@ -1120,10 +1132,20 @@ export const MessageTimeline = memo(function MessageTimeline({
       highlightMessageId
         && (message.messageId === highlightMessageId || message.connectorResults?.some((r) => r.messageId === highlightMessageId)),
     );
-    const hasInsetLine = hasWorkingCursor || isWriteTarget;
+    const hasInsetLine = isWriteTarget;
     const changeKind = !changesSinceDismissed ? changesSince.blockChangeKindById.get(messageKey) : undefined;
-    const cursorTagInTopSlot = Boolean(
-      cursorBlockTag && !inPageMargin && (topClippedBlockIdSet.has(messageKey) || topClippedBlockIdSet.has(message.id)),
+    const rowActivity = message.recalledAt ? undefined : timelineItemActivity(message);
+    const isWorkRow = Boolean(liveWorkOf(message.metadata) || rowActivity?.kind === "work");
+    const listIndex = _index - nextTimelineFirstItemIndex;
+    const prevRow = listIndex > 0 ? rows[listIndex - 1] : undefined;
+    const attachedWorkRow = Boolean(
+      isWorkRow
+      && prevRow
+      && !prevRow.autoFold
+      && (
+        (message.senderInstanceId && prevRow.senderInstanceId === message.senderInstanceId)
+        || (message.author && prevRow.author === message.author)
+      ),
     );
     return (
       <div key={message.id} className="flow-root">
@@ -1138,44 +1160,23 @@ export const MessageTimeline = memo(function MessageTimeline({
         data-exposure-sequence={typeof message.sequence === "number" && Number.isFinite(message.sequence) && message.sequence > 0 ? message.sequence : undefined}
         className={cn(
           isJumpHighlighted && (
-            hasInsetLine
+            hasInsetLine || hasWorkingCursor
               ? "scroll-mt-20 message-jump-highlight rounded-none bg-[color-mix(in_oklab,var(--primary)_5.5%,transparent)] pb-2.5 -mb-2.5 shadow-none"
               : "scroll-mt-20 message-jump-highlight rounded-none bg-[color-mix(in_oklab,var(--primary)_8%,transparent)] pb-2.5 -mb-2.5 shadow-[inset_3px_0_0_var(--primary)]"
           ),
-          (Boolean(message.connectorResults?.length) || hasInsetLine || Boolean(changeKind)) && "relative",
+          (Boolean(message.connectorResults?.length) || hasInsetLine || hasWorkingCursor || Boolean(changeKind)) && "relative",
           hasWorkingCursor && "group/cursor",
-          (cursorBlockTag || changeKind) && "pt-6",
+          changeKind && "pt-6",
         )}
       >
-        {/* Active Agent working cursor or Write-Here target: thin left inset side accent line + text-only top-right margin tag (moves to top slot outside scrollport if block top scrolls above view). */}
-        {(hasWorkingCursor || isWriteTarget) && (
+        {isWriteTarget && !hasWorkingCursor && (
           <span
             aria-hidden="true"
-            data-working-cursor-line={hasWorkingCursor ? "" : undefined}
-            data-write-target-line={isWriteTarget ? "" : undefined}
-            className={cn(
-              "pointer-events-none absolute inset-y-1.5 left-[calc(var(--mobile-content-inset,1.75rem)-0.75rem)] z-10 w-[2.5px] rounded-full md:left-1",
-              workingCursorAttention || isWriteTarget
-                ? "bg-[oklch(0.48_0.11_66)]"
-                : "bg-foreground/75",
-            )}
+            data-write-target-line=""
+            className="pointer-events-none absolute inset-y-1.5 left-[calc(var(--mobile-content-inset,1.75rem)-0.75rem)] z-10 w-[2.5px] rounded-full bg-[oklch(0.48_0.11_66)] md:left-2"
           />
         )}
-        {cursorBlockTag && !cursorTagInTopSlot && (
-          <span
-            data-working-cursor-label
-            data-waiting-on-viewer={cursorBlockTag.waitingOnViewer ? "true" : undefined}
-            className={cn(
-              "pointer-events-none absolute top-0.5 right-[var(--mobile-content-inset,1.75rem)] z-10 max-w-[14rem] truncate rounded-full bg-background/95 px-2 py-0 text-[11px] font-medium leading-[20px] ring-1 ring-border/50 transition-opacity md:right-5",
-              cursorBlockTag.waitingOnViewer
-                ? statusInkClass("attention")
-                : "text-primary/85",
-            )}
-          >
-            {cursorBlockTag.text}
-          </span>
-        )}
-        {changeKind && !cursorBlockTag && (
+        {changeKind && (
           <div className="pointer-events-none absolute top-0.5 right-[var(--mobile-content-inset,1.75rem)] z-10 md:right-5">
             <BlockChangeBadge kind={changeKind} />
           </div>
@@ -1212,7 +1213,13 @@ export const MessageTimeline = memo(function MessageTimeline({
           onWriteHere={onWriteHere && message.messageId ? stableOnWriteHere : undefined}
           isWriteTarget={isWriteTarget}
           isJumpHighlighted={isJumpHighlighted}
-          changeKind={changeKind}
+          attachedWorkRow={attachedWorkRow}
+          workingCursor={cursorPresentation ? {
+            color: cursorPresentation.color,
+            actorKind: cursorPresentation.actorKind,
+            label: cursorPresentation.actorName,
+            showCaret: cursorPresentation.showCaret,
+          } : undefined}
           turnContinued={continuedTurnFailures.has(message.id)}
           prReviewStates={prReviewStates}
           reborningSender={reborningSenderKeys.size > 0
@@ -1434,32 +1441,11 @@ export const MessageTimeline = memo(function MessageTimeline({
                     hidden={!channel || opening || settling}
                     onJump={stableOnJumpToMessage}
                   />
-                  {topClippedCursorTags.length > 0 && (
-                    <div className="ml-auto flex min-w-0 flex-wrap items-center justify-end gap-1.5">
-                      {topClippedCursorTags.map(({ blockId, tag }) => (
-                        <button
-                          key={blockId}
-                          type="button"
-                          data-working-cursor-label
-                          data-working-cursor-top-slot="true"
-                          data-working-cursor-block-id={blockId}
-                          data-waiting-on-viewer={tag.waitingOnViewer ? "true" : undefined}
-                          onClick={() => stableOnJumpToMessage(blockId)}
-                          className={cn(
-                            "max-w-[14rem] truncate rounded-full bg-background/95 px-2 py-0 text-[11px] font-medium leading-[20px] ring-1 ring-border/50 transition-colors hover:bg-foreground/[0.04]",
-                            tag.waitingOnViewer ? statusInkClass("attention") : "text-primary/85",
-                          )}
-                        >
-                          {tag.text}
-                        </button>
-                      ))}
-                    </div>
-                  )}
                   <WorkingCursorEdgeCounter
                     direction="above"
                     blockIds={cursorPartition.aboveBlockIds}
                     onJump={stableOnJumpToMessage}
-                    className={topClippedCursorTags.length > 0 ? undefined : "ml-auto"}
+                    className="ml-auto"
                   />
                 </div>
               )}
@@ -1598,7 +1584,8 @@ const MessageRow = memo(function MessageRow({
   onWriteHere,
   isWriteTarget = false,
   isJumpHighlighted = false,
-  changeKind,
+  attachedWorkRow = false,
+  workingCursor,
   onHandleApprovalInSidePanel,
   turnContinued = false,
   prReviewStates,
@@ -1661,7 +1648,13 @@ const MessageRow = memo(function MessageRow({
   onWriteHere?: (message: TimelineItem) => void;
   isWriteTarget?: boolean;
   isJumpHighlighted?: boolean;
-  changeKind?: "added" | "edited";
+  attachedWorkRow?: boolean;
+  workingCursor?: {
+    color: string;
+    actorKind: "agent" | "user";
+    label: string;
+    showCaret: boolean;
+  };
   onHandleApprovalInSidePanel?: (messageId?: string) => void;
   turnContinued?: boolean;
   prReviewStates?: ReadonlyMap<string, PrReviewState>;
@@ -1730,11 +1723,8 @@ const MessageRow = memo(function MessageRow({
   // its machine, model and effort do not change while it works, so they wait behind its name.
   const [liveIdentityOpen, setLiveIdentityOpen] = useState(false);
   const identityShown = !writing || liveIdentityOpen;
-  // A reply being written keeps its mark in the header, over its words. A work row has no words: what the
-  // Agent is doing stands where they would be, as the row's body.
-  const liveMark = writing && !liveWork && (
-    <LiveWorkMark instanceId={message.senderInstanceId} fallback="Writing" reply={message.messageId} />
-  );
+  // A reply being written is announced inline by its collaborative caret + ink wash (no duplicate "Writing" header line).
+  const liveMark = null;
   // Its words come out at an even pace rather than in the bursts they arrive in (smooth-stream-text.ts).
   const writingBody = useDeferredValue(useSmoothStreamText(useLiveReplyText(writing ? message.messageId : undefined)));
   const messageBody = writing ? writingBody ?? "" : message.body;
@@ -2323,10 +2313,117 @@ const MessageRow = memo(function MessageRow({
     <ConnectorResultChip invocation={invocation} text={text} results={connectorResults} components={markdownComponents}
       {...(channel ? { channelId: channel.id } : {})} token={token} />
   ) : undefined, [connectorResults, markdownComponents, channel, token]);
+  const activeInlineCursor = useMemo(() => {
+    if (recalled || editing || hasCardBody) return undefined;
+    if (workingCursor?.showCaret) {
+      return {
+        color: workingCursor.color,
+        actorKind: workingCursor.actorKind,
+        label: workingCursor.label,
+      };
+    }
+    if (writing && !liveWork) {
+      const actorKind: "agent" | "user" = message.senderKind === "agent" ? "agent" : "user";
+      return {
+        color: resolveWorkingCursorColor({
+          kind: actorKind,
+          id: message.senderInstanceId ?? message.senderId ?? message.author,
+          name: message.author,
+        }),
+        actorKind,
+        label: message.author,
+      };
+    }
+    return undefined;
+  }, [recalled, editing, hasCardBody, workingCursor, writing, liveWork, message.senderKind, message.senderInstanceId, message.senderId, message.author]);
+
+  const baselineBodyRef = useRef<string | undefined>(undefined);
+  const lastIdleBodyRef = useRef<string>(writing ? "" : displayBody);
+  const prevActiveCursorRef = useRef<typeof activeInlineCursor>(undefined);
+  const [settlingCursor, setSettlingCursor] = useState<{
+    color: string;
+    actorKind: "agent" | "user";
+    label: string;
+    inkStartOffset: number;
+  } | null>(null);
+  const [flashCursorName, setFlashCursorName] = useState(false);
+  const cancelSettlingTimerRef = useRef<(() => void) | null>(null);
+  const cancelNameFlashTimerRef = useRef<(() => void) | null>(null);
+
+  if (activeInlineCursor && !prevActiveCursorRef.current) {
+    baselineBodyRef.current = writing ? "" : lastIdleBodyRef.current;
+  }
+  if (!activeInlineCursor) {
+    lastIdleBodyRef.current = displayBody;
+  }
+
+  const activeInkStartOffset = activeInlineCursor
+    ? collaborativeInkStartOffset(baselineBodyRef.current, displayBody)
+    : 0;
+
+  useEffect(() => {
+    const prev = prevActiveCursorRef.current;
+    prevActiveCursorRef.current = activeInlineCursor;
+    if (activeInlineCursor) {
+      cancelSettlingTimerRef.current?.();
+      cancelSettlingTimerRef.current = null;
+      setSettlingCursor(null);
+      if (!prev || prev.label !== activeInlineCursor.label) {
+        setFlashCursorName(true);
+        cancelNameFlashTimerRef.current?.();
+        cancelNameFlashTimerRef.current = rowScopeRef.current?.timeout(() => {
+          cancelNameFlashTimerRef.current = null;
+          setFlashCursorName(false);
+        }, 1_500) ?? null;
+      }
+      return;
+    }
+    if (prev) {
+      cancelNameFlashTimerRef.current?.();
+      cancelNameFlashTimerRef.current = null;
+      setFlashCursorName(false);
+      const offset = collaborativeInkStartOffset(baselineBodyRef.current, displayBody);
+      setSettlingCursor({ ...prev, inkStartOffset: offset });
+      cancelSettlingTimerRef.current?.();
+      cancelSettlingTimerRef.current = rowScopeRef.current?.timeout(() => {
+        cancelSettlingTimerRef.current = null;
+        setSettlingCursor(null);
+        baselineBodyRef.current = undefined;
+      }, 2_000) ?? null;
+    }
+  }, [activeInlineCursor, displayBody, rowScopeRef]);
+
+  const collaborativeCursor = useMemo<RichMessageCollaborativeCursor | undefined>(() => {
+    if (activeInlineCursor) {
+      return {
+        color: activeInlineCursor.color,
+        actorKind: activeInlineCursor.actorKind,
+        label: activeInlineCursor.label,
+        flashLabel: flashCursorName,
+        live: true,
+        inkActive: true,
+        inkStartOffset: activeInkStartOffset,
+        ...(writing ? { statusAriaLabel: "Writing" } : {}),
+      };
+    }
+    if (settlingCursor) {
+      return {
+        color: settlingCursor.color,
+        actorKind: settlingCursor.actorKind,
+        label: settlingCursor.label,
+        flashLabel: false,
+        live: false,
+        inkActive: false,
+        inkStartOffset: settlingCursor.inkStartOffset,
+      };
+    }
+    return undefined;
+  }, [activeInlineCursor, activeInkStartOffset, flashCursorName, settlingCursor, writing]);
+
   const richMessage = useMemo(
     () => prepareRichMessageContent({ body: hasCardBody ? "" : displayBody, collapsed: collapsible && !expanded, components: markdownComponents,
-      connector: connectorInvocation, connectorChip }),
-    [hasCardBody, displayBody, collapsible, expanded, markdownComponents, connectorInvocation, connectorChip],
+      connector: connectorInvocation, connectorChip, ...(collaborativeCursor ? { collaborativeCursor } : {}) }),
+    [hasCardBody, displayBody, collapsible, expanded, markdownComponents, connectorInvocation, connectorChip, collaborativeCursor],
   );
   const drawPicture = (place: number) => {
     const attachment = message.attachments?.[place - 1];
@@ -2478,11 +2575,13 @@ const MessageRow = memo(function MessageRow({
       data-continuation={message.continuation ? "true" : undefined}
       className={cn(
         compactLayout ? "app-message-row group/row relative block px-4" : MESSAGE_ROW_CLASS_NAME,
-        message.continuation ? MESSAGE_ROW_CONTINUATION_CLASS_NAME : MESSAGE_ROW_HEADED_CLASS_NAME,
+        workActivity || liveWork
+          ? (attachedWorkRow ? "pt-0 pb-1 -mt-1" : "py-0.5")
+          : (message.continuation ? MESSAGE_ROW_CONTINUATION_CLASS_NAME : MESSAGE_ROW_HEADED_CLASS_NAME),
         !isJumpHighlighted && (actionsOpen || contextMenu) && "bg-foreground/[0.045]",
         !isJumpHighlighted && isWriteTarget && !actionsOpen && "bg-foreground/[0.035]",
       )}>
-      {contextMenu && !recalled && !isOutboundPending && !editing && !liveWork && (
+      {contextMenu && !recalled && !isOutboundPending && !editing && !liveWork && !workActivity && (
         <BlockContextMenu point={contextMenu} copied={copied} onClose={closeContextMenu}
           provenance={blockMeta}
           onCopy={() => void copyMessage()} onReply={() => onReply(message)}
@@ -2545,9 +2644,6 @@ const MessageRow = memo(function MessageRow({
               </div>
             )}
           </div>
-        )}
-        {!recalled && message.editedAt && changeKind !== "edited" && (
-          <div className="mt-1 text-xs text-muted-foreground">edited {formatTime(message.editedAt)}</div>
         )}
         {pageEdits?.length && !recalled && message.messageId && channel ? <PageEditCards edits={pageEdits} channelId={channel.id} messageId={message.messageId} /> : null}
         {!recalled && collapsible && expanded && (

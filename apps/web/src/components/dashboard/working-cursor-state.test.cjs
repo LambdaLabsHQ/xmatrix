@@ -3,16 +3,19 @@ const { test } = require("node:test");
 require("./typescript-require.cjs").installTypeScriptRequire();
 const {
   AUTO_FOLLOW_WORKING_CURSOR,
-  activeAgentCursorsByBlock,
+  activeWorkingCursorsByBlock,
   applyWorkingPresenceRecord,
+  assignWorkingCursorColors,
+  collaborativeInkStartOffset,
   createWorkingCursorStore,
   formatWorkingCursorAction,
-  formatWorkingCursorBlockTag,
   formatWorkingCursorElapsed,
+  isCursorOnOwnWorkRow,
   isWorkingCursorWaitingOnViewer,
   NO_WORKING_CURSORS,
   partitionWorkingCursorsByViewport,
   pruneExpiredHumanWorkingPresence,
+  workingCursorBlockPresentation,
 } = require("./working-cursor-state.ts");
 
 test("AUTO_FOLLOW_WORKING_CURSOR defaults to false so viewport never jumps unrequested", () => {
@@ -99,7 +102,7 @@ test("partitionWorkingCursorsByViewport counts distinct off-viewport blocks abov
   assert.deepEqual(part.belowBlockIds, ["b-bot"]);
   assert.deepEqual(part.topClippedBlockIds, ["b-tall"]);
 
-  const byBlock = activeAgentCursorsByBlock(records);
+  const byBlock = activeWorkingCursorsByBlock(records);
   assert.equal(byBlock.get("b-top-1")?.length, 2);
 });
 
@@ -152,39 +155,114 @@ test("working cursor store ingests working_presence snapshots and instance_live 
   assert.equal(store.records().length, 0);
 });
 
-test("formatWorkingCursorBlockTag formats text-only top-right margin tags with viewer-waiting priority", () => {
-  assert.equal(formatWorkingCursorBlockTag([], "user-a"), null);
+test("workingCursorBlockPresentation formats actor-colored top-left cursor flags with viewer-waiting priority", () => {
+  assert.equal(workingCursorBlockPresentation([], "user-a"), null);
 
-  assert.deepEqual(
-    formatWorkingCursorBlockTag([
-      {
-        actor: { kind: "agent", id: "inst-1", name: "@claude:7" },
-        blockId: "b-1",
-        verb: "editing",
-        object: "Section 3",
-        since: 1_000,
-      },
-    ], "user-a"),
-    { text: "claude:7 正在改", waitingOnViewer: false },
-  );
+  const single = workingCursorBlockPresentation([
+    {
+      actor: { kind: "agent", id: "inst-1", name: "@claude:7" },
+      blockId: "b-1",
+      verb: "editing",
+      object: "Section 3",
+      since: 1_000,
+    },
+  ], "user-a");
+  assert.equal(single?.text, "claude:7 正在改");
+  assert.equal(single?.waitingOnViewer, false);
+  assert.equal(single?.actorKind, "agent");
+  assert.equal(single?.showCaret, true);
+  assert.ok(single?.color && single.color.length > 0);
 
   // Waiting specifically on viewer takes priority over another agent editing the same block.
-  assert.deepEqual(
-    formatWorkingCursorBlockTag([
-      {
-        actor: { kind: "agent", id: "inst-1", name: "claude:7" },
-        blockId: "b-1",
-        verb: "editing",
-        since: 2_000,
-      },
-      {
-        actor: { kind: "agent", id: "inst-2", name: "antigravity:1" },
-        blockId: "b-1",
-        verb: "waiting",
-        waitingOn: { kind: "user", id: "user-a" },
-        since: 1_000,
-      },
-    ], "user-a"),
-    { text: "antigravity:1 在等你 +1", waitingOnViewer: true },
+  const waiting = workingCursorBlockPresentation([
+    {
+      actor: { kind: "agent", id: "inst-1", name: "claude:7" },
+      blockId: "b-1",
+      verb: "editing",
+      since: 2_000,
+    },
+    {
+      actor: { kind: "agent", id: "inst-2", name: "antigravity:1" },
+      blockId: "b-1",
+      verb: "waiting",
+      waitingOn: { kind: "user", id: "user-a" },
+      since: 1_000,
+    },
+  ], "user-a");
+  assert.equal(waiting?.text, "antigravity:1 在等你 +1");
+  assert.equal(waiting?.waitingOnViewer, true);
+  assert.equal(waiting?.showCaret, false);
+});
+
+test("activeWorkingCursorsByBlock includes Agent and remote Human cursors while excluding local viewer", () => {
+  const agentRec = { actor: { kind: "agent", id: "inst-1", name: "antigravity:6" }, blockId: "b-1", verb: "editing", since: 1_000 };
+  const remoteHuman = { actor: { kind: "user", id: "user-bob", name: "Bob" }, blockId: "b-2", verb: "editing", since: 2_000 };
+  const selfHuman = { actor: { kind: "user", id: "user-me", name: "Me" }, blockId: "b-3", verb: "reading", since: 3_000 };
+
+  const grouped = activeWorkingCursorsByBlock([agentRec, remoteHuman, selfHuman], { excludeUserId: "user-me" });
+  assert.deepEqual(grouped.get("b-1"), [agentRec]);
+  assert.deepEqual(grouped.get("b-2"), [remoteHuman]);
+  assert.equal(grouped.has("b-3"), false);
+
+  const agentPres = workingCursorBlockPresentation([agentRec], "user-me");
+  assert.equal(agentPres?.text, "antigravity:6 正在改");
+  assert.equal(agentPres?.showCaret, true);
+  assert.ok(agentPres?.color);
+
+  const humanPres = workingCursorBlockPresentation([remoteHuman], "user-me");
+  assert.equal(humanPres?.text, "Bob 正在改");
+  assert.equal(humanPres?.actorKind, "user");
+  assert.equal(humanPres?.showCaret, true);
+  assert.ok(humanPres?.color);
+
+  // Fallback actor name resolver covers live frames arriving before a display name snapshot.
+  const unnamed = workingCursorBlockPresentation(
+    [{ actor: { kind: "agent", id: "inst-9" }, blockId: "b-9", verb: "writing", since: 4_000 }],
+    "user-me",
+    { resolveActorName: () => "agent0:1" },
   );
+  assert.equal(unnamed?.text, "agent0:1 正在写");
+
+  const readingPres = workingCursorBlockPresentation([{ ...remoteHuman, verb: "reading" }], "user-me");
+  assert.equal(readingPres?.showCaret, false);
+});
+
+test("assignWorkingCursorColors gives every simultaneous active actor a distinct color and keeps earlier actors stable", () => {
+  const records = Array.from({ length: 8 }, (_, idx) => ({
+    actor: { kind: idx % 2 === 0 ? "agent" : "user", id: `actor-${idx}`, name: `Actor ${idx}` },
+    blockId: `b-${idx}`,
+    verb: "editing",
+    since: 1_000 + idx * 1_000,
+  }));
+  const colors = assignWorkingCursorColors(records);
+  assert.equal(colors.size, 8);
+  assert.equal(new Set(colors.values()).size, 8);
+
+  // Earlier actors keep their exact color when a newer actor joins.
+  const firstTwo = assignWorkingCursorColors(records.slice(0, 2));
+  assert.equal(colors.get("agent:actor-0"), firstTwo.get("agent:actor-0"));
+  assert.equal(colors.get("user:actor-1"), firstTwo.get("user:actor-1"));
+
+  const p0 = workingCursorBlockPresentation([records[0]], "user-me", { actorColors: colors });
+  const p1 = workingCursorBlockPresentation([records[1]], "user-me", { actorColors: colors });
+  assert.notEqual(p0?.color, p1?.color);
+});
+
+test("collaborativeInkStartOffset isolates appended suffixes while highlighting full rewrites", () => {
+  assert.equal(
+    collaborativeInkStartOffset("Mobile · Codex — merged, TestFlight ", "Mobile · Codex — merged, TestFlight 2.4 ✓"),
+    "Mobile · Codex — merged, TestFlight ".length,
+  );
+  assert.equal(collaborativeInkStartOffset("None yet.", "iOS Safari drops the socket on resume."), 0);
+  assert.equal(collaborativeInkStartOffset(undefined, "Fresh line"), 0);
+});
+
+test("isCursorOnOwnWorkRow suppresses duplicate tag only on the Agent's own live work row", () => {
+  const rec = { actor: { kind: "agent", id: "inst-6", name: "antigravity:6" }, blockId: "work-1", verb: "thinking", since: 1_000 };
+  assert.equal(isCursorOnOwnWorkRow({ isLiveWork: true, senderInstanceId: "inst-6", author: "antigravity:6" }, rec), true);
+  assert.equal(isCursorOnOwnWorkRow({ isLiveWork: true, author: "antigravity:6" }, rec), true);
+  // Different agent on the same live work row or non-work prose row keeps its cursor.
+  assert.equal(isCursorOnOwnWorkRow({ isLiveWork: true, senderInstanceId: "inst-2", author: "claude:7" }, rec), false);
+  assert.equal(isCursorOnOwnWorkRow({ isLiveWork: false, senderInstanceId: "inst-6", author: "antigravity:6" }, rec), false);
+  assert.equal(isCursorOnOwnWorkRow({ isLiveWork: true, senderInstanceId: "inst-6", author: "antigravity:6" }, { ...rec, actor: { kind: "user", id: "user-bob", name: "Bob" } }), false);
 });

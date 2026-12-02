@@ -833,7 +833,7 @@ export function TopWorkspaceBar({
               event.stopPropagation();
               onOpenChannelDetails();
             }}
-            className="app-mobile-channel-more-button relative z-10 flex size-8 shrink-0 items-center justify-center rounded-md text-muted-foreground hover:bg-card/10 hover:text-foreground md:hidden"
+            className="app-mobile-channel-more-button relative z-10 flex size-8 shrink-0 items-center justify-center rounded-md text-muted-foreground hover:bg-card/10 hover:text-foreground"
           >
             <MoreHorizontal className="size-5" />
             {mobileAgentAttention > 0 && (
@@ -1396,7 +1396,7 @@ export const ChannelHeader = memo(function ChannelHeader({
           aria-label="Channel details"
           data-agent-attention={agentAttentionCount > 0 ? agentAttentionCount : undefined}
           onClick={onToggleMembers}
-          className="relative flex h-8 items-center gap-1 rounded px-2 text-sm text-muted-foreground hover:bg-muted xl:hidden"
+          className="relative flex h-8 items-center gap-1 rounded px-2 text-sm text-muted-foreground hover:bg-muted"
         >
           <MoreHorizontal className="size-4" />
           {presenceLabel !== null

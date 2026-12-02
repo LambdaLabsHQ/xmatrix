@@ -391,8 +391,7 @@ test.describe.serial("PR visual review dual-width walkthrough", () => {
     await runViewportWithVideo(browser, testInfo.project.use.baseURL, MOBILE_VIEWPORT);
   });
 
-  // Enable alongside #2461 once inline flagged carets replace side/block-top status capsules.
-  test.fixme("inline-caret-multi-agent: multiple Agents write inline with flagged carets at 1280 & 390", async ({ page }) => {
+  test("inline-caret-multi-agent: multiple Agents write inline with flagged carets at 1280 & 390", async ({ page }) => {
     const space = workingAgentsSpace(3, "ic", { focusedInstances: 3 });
     const history = buildVisualReviewHistory();
     const send = await openWorkingAgentsSpace(page, space, history, "Movable release note block:");
@@ -412,8 +411,7 @@ test.describe.serial("PR visual review dual-width walkthrough", () => {
     await expect(page.locator("[data-inline-caret-flag]")).toHaveCount(3);
   });
 
-  // Enable alongside #2461 once side/block-top status capsules are removed from the document canvas.
-  test.fixme("no-side-status: no status capsules appear on the right margin or above blocks at 1280 & 390", async ({ page }) => {
+  test("no-side-status: no status capsules appear on the right margin or above blocks at 1280 & 390", async ({ page }) => {
     const space = workingAgentsSpace(2, "nss", { focusedInstances: 2 });
     const history = buildVisualReviewHistory();
     const inst = space.agents[0]!.instances[0]!;

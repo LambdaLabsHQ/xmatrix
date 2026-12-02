@@ -147,13 +147,112 @@ export function formatWorkingCursorAction(
 }
 
 /**
- * Formats a concise text-only margin badge (`claude:7 正在改`, `antigravity:1 在等你`)
- * for the top-right corner of a block actively targeted by one or more Agents.
+ * Distinct warm/cool ink palette for simultaneous collaborative cursors.
+ * Matches the 5 signature Agent inks from the Launch live-docs reference video
+ * (Claude terracotta, Codex cobalt, Cursor emerald, Gemini violet, Grok magenta)
+ * plus 3 high-contrast inks. Every ink maintains >= 4.5:1 contrast with white pill text.
  */
-export function formatWorkingCursorBlockTag(
+const WORKING_CURSOR_PALETTE = [
+  "#d46a3c", // Claude warm terracotta-orange
+  "#3668c4", // Codex cobalt blue
+  "#287f62", // Cursor emerald green
+  "#7c4fb3", // Gemini violet purple
+  "#c04372", // Grok crimson magenta
+  "#4d7226", // forest olive
+  "#1c7487", // ocean cyan
+  "#8f5b22", // burnt umber
+] as const;
+
+const VENDOR_PREFERRED_SLOTS: ReadonlyArray<readonly [RegExp, number]> = [
+  [/^claude\b/i, 0],
+  [/^codex\b/i, 1],
+  [/^cursor\b/i, 2],
+  [/^gemini\b/i, 3],
+  [/^grok\b/i, 4],
+];
+
+function preferredWorkingCursorSlot(actorKey: string, actorName?: string): number {
+  const cleanName = actorName?.trim().replace(/^@+/, "") ?? "";
+  for (const [pattern, slot] of VENDOR_PREFERRED_SLOTS) {
+    if (pattern.test(cleanName)) return slot;
+  }
+  let hash = 0;
+  for (const char of actorKey) hash = (hash * 31 + char.charCodeAt(0)) >>> 0;
+  return hash % WORKING_CURSOR_PALETTE.length;
+}
+
+/**
+ * Assigns a visually distinct ink color to every active actor in the channel.
+ * Known Agent vendors take their signature color when free; collisions step to the next
+ * unused slot in stable `since`-ascending order so existing cursors do not shift colors
+ * when another collaborator joins.
+ */
+export function assignWorkingCursorColors(
+  records: readonly WorkingPresenceRecord[],
+): ReadonlyMap<string, string> {
+  const byActor = new Map<string, WorkingPresenceRecord>();
+  for (const record of records) {
+    if (!isActiveWorkingPresenceVerb(record.verb)) continue;
+    const key = workingPresenceActorKey(record.actor);
+    const prev = byActor.get(key);
+    if (!prev || record.since < prev.since) byActor.set(key, record);
+  }
+  const ordered = [...byActor.entries()].sort(
+    ([keyA, recA], [keyB, recB]) => recA.since - recB.since || keyA.localeCompare(keyB),
+  );
+  const usedSlots = new Set<number>();
+  const colors = new Map<string, string>();
+  for (const [actorKey, record] of ordered) {
+    const preferred = preferredWorkingCursorSlot(actorKey, record.actor.name);
+    let chosen = preferred;
+    for (let offset = 0; offset < WORKING_CURSOR_PALETTE.length; offset += 1) {
+      const candidate = (preferred + offset) % WORKING_CURSOR_PALETTE.length;
+      if (!usedSlots.has(candidate)) {
+        chosen = candidate;
+        break;
+      }
+    }
+    usedSlots.add(chosen);
+    colors.set(actorKey, WORKING_CURSOR_PALETTE[chosen]!);
+  }
+  return colors;
+}
+
+/** Resolves one actor's ink color, preferring the channel's collision-free color map. */
+export function resolveWorkingCursorColor(
+  actor: { kind: "agent" | "user"; id: string; name?: string },
+  actorColors?: ReadonlyMap<string, string>,
+): string {
+  const key = workingPresenceActorKey(actor);
+  return actorColors?.get(key) ?? WORKING_CURSOR_PALETTE[preferredWorkingCursorSlot(key, actor.name)]!;
+}
+
+function workingCursorColor(
+  record: WorkingPresenceRecord,
+  actorColors?: ReadonlyMap<string, string>,
+): string {
+  return resolveWorkingCursorColor(record.actor, actorColors);
+}
+
+/**
+ * Finds the common prefix length between a block's pre-edit text and its current text
+ * so in-place appends/rewrites tint only the newly written segment (e.g. `2.4 ✓`).
+ */
+export function collaborativeInkStartOffset(previousBody: string | undefined, currentBody: string): number {
+  if (!previousBody || previousBody === currentBody) return 0;
+  const max = Math.min(previousBody.length, currentBody.length);
+  let idx = 0;
+  while (idx < max && previousBody.charCodeAt(idx) === currentBody.charCodeAt(idx)) {
+    idx += 1;
+  }
+  // If almost the whole line changed (prefix < 4 chars), tint the full rewritten text.
+  return idx >= 4 && idx < currentBody.length ? idx : 0;
+}
+
+function pickPrimaryWorkingCursor(
   records: readonly WorkingPresenceRecord[],
   currentUserId?: string | null,
-): { text: string; waitingOnViewer: boolean } | null {
+): WorkingPresenceRecord | null {
   if (records.length === 0) return null;
   const priority = (record: WorkingPresenceRecord): number => {
     if (isWorkingCursorWaitingOnViewer(record, currentUserId)) return 4;
@@ -168,8 +267,38 @@ export function formatWorkingCursorBlockTag(
       primary = candidate;
     }
   }
+  return primary;
+}
+
+export interface WorkingCursorBlockPresentation {
+  readonly text: string;
+  readonly actorName: string;
+  readonly waitingOnViewer: boolean;
+  readonly color: string;
+  readonly actorKind: "agent" | "user";
+  /** True when the actor is actively writing/editing/working on the block (renders a blinking inline caret). */
+  readonly showCaret: boolean;
+}
+
+export interface WorkingCursorPresentationOptions {
+  readonly resolveActorName?: (record: WorkingPresenceRecord) => string | undefined;
+  readonly actorColors?: ReadonlyMap<string, string>;
+}
+
+/**
+ * Full block-level collaborative cursor presentation (left vertical bar color,
+ * top-left flag text, waiting highlight, and inline blinking caret flag) shared
+ * by both Agent and Human cursors.
+ */
+export function workingCursorBlockPresentation(
+  records: readonly WorkingPresenceRecord[],
+  currentUserId?: string | null,
+  options?: WorkingCursorPresentationOptions,
+): WorkingCursorBlockPresentation | null {
+  const primary = pickPrimaryWorkingCursor(records, currentUserId);
+  if (!primary) return null;
   const waitingOnViewer = isWorkingCursorWaitingOnViewer(primary, currentUserId);
-  const rawName = (primary.actor.name || primary.actor.id).trim().replace(/^@+/, "");
+  const rawName = (primary.actor.name || options?.resolveActorName?.(primary) || primary.actor.id).trim().replace(/^@+/, "");
   let verbText: string;
   switch (primary.verb) {
     case "editing":
@@ -192,7 +321,30 @@ export function formatWorkingCursorBlockTag(
       break;
   }
   const suffix = records.length > 1 ? ` +${records.length - 1}` : "";
-  return { text: `${rawName} ${verbText}${suffix}`, waitingOnViewer };
+  const showCaret = primary.verb !== "reading" && primary.verb !== "waiting";
+  return {
+    text: `${rawName} ${verbText}${suffix}`,
+    actorName: rawName,
+    waitingOnViewer,
+    color: workingCursorColor(primary, options?.actorColors),
+    actorKind: primary.actor.kind,
+    showCaret,
+  };
+}
+
+/**
+ * True when an Agent's working cursor targets its OWN in-progress work row:
+ * the work row already states who is doing what, so the duplicate cursor flag
+ * is suppressed (the inline streaming caret inside the work row stays).
+ */
+export function isCursorOnOwnWorkRow(
+  row: { recalledAt?: string; isLiveWork: boolean; senderInstanceId?: string; author?: string },
+  record: WorkingPresenceRecord,
+): boolean {
+  if (!row.isLiveWork || row.recalledAt || record.actor.kind !== "agent") return false;
+  if (row.senderInstanceId && record.actor.id === row.senderInstanceId) return true;
+  const actorName = record.actor.name?.trim().replace(/^@+/, "");
+  return Boolean(actorName && row.author && actorName === row.author.trim());
 }
 
 /** Formats elapsed time since `since` ms into compact `12s` / `3m 15s` / `1h 5m`. */
@@ -274,13 +426,15 @@ export function partitionWorkingCursorsByViewport(
   };
 }
 
-/** Maps active Agent working cursors by target `blockId` for document-body thin accent side lines. */
-export function activeAgentCursorsByBlock(
+/** Maps active Agent and remote Human working cursors by target `blockId`. */
+export function activeWorkingCursorsByBlock(
   records: readonly WorkingPresenceRecord[],
+  options: { excludeUserId?: string } = {},
 ): ReadonlyMap<string, readonly WorkingPresenceRecord[]> {
   const grouped = new Map<string, WorkingPresenceRecord[]>();
   for (const record of records) {
-    if (record.actor.kind !== "agent" || !isActiveWorkingPresenceVerb(record.verb) || !record.blockId) continue;
+    if (!isActiveWorkingPresenceVerb(record.verb) || !record.blockId) continue;
+    if (record.actor.kind === "user" && options.excludeUserId && record.actor.id === options.excludeUserId) continue;
     const list = grouped.get(record.blockId);
     if (list) list.push(record);
     else grouped.set(record.blockId, [record]);

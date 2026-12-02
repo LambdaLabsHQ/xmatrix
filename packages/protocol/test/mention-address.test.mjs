@@ -44,6 +44,17 @@ test("a mention against CJK text is still a mention", () => {
   assert.deepEqual(matches("@yiming-hu你看下"), [{ token: "yiming-hu", text: "@yiming-hu" }]);
 });
 
+test("instance-ordinal mentions stop at CJK punctuation, CJK prose, and closing brackets", () => {
+  assert.deepEqual(matches("@claude:7，你好"), [{ token: "claude", text: "@claude:7" }]);
+  assert.deepEqual(matches("@claude:7你好"), [{ token: "claude", text: "@claude:7" }]);
+  assert.deepEqual(matches("(@claude:7)"), [{ token: "claude", text: "@claude:7" }]);
+  assert.deepEqual(matches("（@claude:7）"), [{ token: "claude", text: "@claude:7" }]);
+  assert.deepEqual(matches("收到 @claude:7，现在按两点意见修改 #2462："), [
+    { token: "claude", text: "@claude:7" },
+  ]);
+  assert.deepEqual(matches("@claude:7."), [{ token: "claude", text: "@claude:7" }]);
+});
+
 test("a mention opens inside CJK brackets", () => {
   assert.deepEqual(matches("麻烦（@claude）看一下"), [{ token: "claude", text: "@claude" }]);
 });
