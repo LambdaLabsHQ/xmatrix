@@ -7,6 +7,7 @@ const {
   applyWorkingPresenceRecord,
   createWorkingCursorStore,
   formatWorkingCursorAction,
+  formatWorkingCursorBlockTag,
   formatWorkingCursorElapsed,
   isWorkingCursorWaitingOnViewer,
   NO_WORKING_CURSORS,
@@ -146,4 +147,41 @@ test("working cursor store ingests working_presence snapshots and instance_live 
     state: "idle",
   });
   assert.equal(store.records().length, 0);
+});
+
+test("formatWorkingCursorBlockTag formats text-only top-right margin tags with viewer-waiting priority", () => {
+  assert.equal(formatWorkingCursorBlockTag([], "user-a"), null);
+
+  assert.deepEqual(
+    formatWorkingCursorBlockTag([
+      {
+        actor: { kind: "agent", id: "inst-1", name: "@claude:7" },
+        blockId: "b-1",
+        verb: "editing",
+        object: "Section 3",
+        since: 1_000,
+      },
+    ], "user-a"),
+    { text: "claude:7 正在改", waitingOnViewer: false },
+  );
+
+  // Waiting specifically on viewer takes priority over another agent editing the same block.
+  assert.deepEqual(
+    formatWorkingCursorBlockTag([
+      {
+        actor: { kind: "agent", id: "inst-1", name: "claude:7" },
+        blockId: "b-1",
+        verb: "editing",
+        since: 2_000,
+      },
+      {
+        actor: { kind: "agent", id: "inst-2", name: "antigravity:1" },
+        blockId: "b-1",
+        verb: "waiting",
+        waitingOn: { kind: "user", id: "user-a" },
+        since: 1_000,
+      },
+    ], "user-a"),
+    { text: "antigravity:1 在等你 +1", waitingOnViewer: true },
+  );
 });

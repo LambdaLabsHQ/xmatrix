@@ -2792,10 +2792,10 @@ export function useWorkspaceShellActions(s: WorkspaceShellState) {
       }
     }
     const appMentions = parseAppMentions(body, APP_CONNECTORS);
-    const replyToMessageId = replySnapshot?.messageId;
     const underMessageId = composerSnapshot?.underMessageId
       ?? (fromComposer && currentDraft.writeTargetMode === "under" ? replySnapshot?.messageId : undefined);
-    const replyTo = replySnapshot?.messageId
+    const replyToMessageId = underMessageId ? undefined : replySnapshot?.messageId;
+    const replyTo = !underMessageId && replySnapshot?.messageId
       ? {
           messageId: replySnapshot.messageId,
           author: replySnapshot.author,
