@@ -2,10 +2,14 @@ import { DurableObject } from "cloudflare:workers";
 
 import { RelayPostgresAgentLaunchCoordinatorService, type CoordinatorPassPlan } from "./postgres-agent-launch-coordinator";
 import {
-  MIN_RECHECK_MS, alarmAt, effectiveDue, isScheduledStep, mergeWake, nextStalls, stallBackoff, stepsToRun, storedWake,
+  alarmAt, effectiveDue, isScheduledStep, mergeWake, nextStalls, stallBackoff, stepsToRun, storedWake,
   type PendingWake, type ScheduledStep, type StepDue, type StepStalls,
 } from "./postgres-agent-launch-schedule";
 import { AgentLaunchCoordinatorLanes } from "./postgres-agent-launch-coordinator-lanes";
+import {
+  admissionRetryDelayMs,
+  BACKGROUND_ADMISSION_MIN_RETRY_MS,
+} from "./postgres-background-admission";
 import { backgroundAdmissionFor } from "./postgres-background-admission-do";
 import { recordAgentLaunchCoordinator } from "./postgres-coordination-observability";
 import type { Env } from "./types";
@@ -41,11 +45,17 @@ export class RelayPostgresAgentLaunchChannel extends DurableObject<Env> {
   private readFailures = 0;
   /** Set when the shard refused this Channel a pass permit: retry then. */
   private admissionRetryAt: number | undefined;
+  /** Consecutive permit refusals since the last granted pass or fresh wake. */
+  private admissionRefusals = 0;
 
   constructor(private readonly state: DurableObjectState, env: Env) {
     super(state, env);
     this.service = new RelayPostgresAgentLaunchCoordinatorService(env);
-    this.lanes = new AgentLaunchCoordinatorLanes({
+    this.lanes = this.buildLanes();
+  }
+
+  private buildLanes(): AgentLaunchCoordinatorLanes {
+    return new AgentLaunchCoordinatorLanes({
       claim: async () => {
         const route = await this.routeKey();
         if (!route) return 0;
@@ -64,10 +74,11 @@ export class RelayPostgresAgentLaunchChannel extends DurableObject<Env> {
           if (!decision.granted) {
             if (wake) await this.state.storage.put("wake", mergeWake(await this.state.storage.get<PendingWake>("wake"),
               wake.all ? undefined : wake.named));
-            this.admissionRetryAt = Date.now() + decision.retryAfterMs +
-              Math.floor(Math.random() * decision.retryAfterMs);
+            this.admissionRefusals += 1;
+            this.admissionRetryAt = Date.now() + admissionRetryDelayMs(decision.retryAfterMs, this.admissionRefusals);
             return 0;
           }
+          this.admissionRefusals = 0;
         }
         const startedAt = performance.now();
         try {
@@ -135,7 +146,7 @@ export class RelayPostgresAgentLaunchChannel extends DurableObject<Env> {
     if (admissionRetryAt !== undefined) {
       // The pass never ran, so nothing moved: come back when a permit frees,
       // without a PostgreSQL read or a stall count.
-      await this.state.storage.setAlarm(Math.max(admissionRetryAt, now + MIN_RECHECK_MS));
+      await this.state.storage.setAlarm(Math.max(admissionRetryAt, now + BACKGROUND_ADMISSION_MIN_RETRY_MS));
       return;
     }
     const last = this.lastPass;
@@ -202,6 +213,7 @@ export class RelayPostgresAgentLaunchChannel extends DurableObject<Env> {
     // The kinds of work this event may have moved; a caller that names none
     // (or an unknown kind) wakes every kind.
     const work = Array.isArray(body.work) && body.work.every(isScheduledStep) ? body.work as ScheduledStep[] : undefined;
+    this.admissionRefusals = 0;
     await this.remember({ channelId, ...(shardId ? { shardId } : {}) });
     // The wake is durable before it is answered: a pass lost with this isolate
     // still takes it on the fallback alarm, which the pass replaces.

@@ -35,9 +35,34 @@ export type BackgroundAdmissionBudget = {
 
 /** A permit outlives a pass's 25 s deadline, and lapses if its holder is lost. */
 export const BACKGROUND_PERMIT_LEASE_MS = 30_000;
-const MIN_RETRY_MS = 500;
+/** Shortest pause before a refused Channel asks its stripe again. */
+export const BACKGROUND_ADMISSION_MIN_RETRY_MS = 500;
+/** Upper bound on a stripe's initial retry hint: holders normally finish and
+ *  release in milliseconds rather than at their 30 s crash-recovery lease, so
+ *  a refused pass (for example a third branch landing on the same stripe)
+ *  retries promptly instead of sleeping out the full lease. */
+export const BACKGROUND_ADMISSION_INTERACTIVE_RETRY_MS = 500;
+export const BACKGROUND_ADMISSION_MAINTENANCE_RETRY_MS = 2_000;
 const DEFAULT_SHARD_PASS_LIMIT = 8;
 const DEFAULT_STRIPES = 4;
+
+/**
+ * Jittered delay before a refused Channel asks its stripe again. A brief burst
+ * retries promptly (holders normally release in milliseconds), while sustained
+ * contention backs off exponentially up to the permit lease so a saturated
+ * stripe is not hammered.
+ */
+export function admissionRetryDelayMs(
+  retryAfterMs: number,
+  consecutiveRefusals: number,
+  random = Math.random(),
+): number {
+  const base = Math.max(BACKGROUND_ADMISSION_MIN_RETRY_MS, retryAfterMs);
+  const factor = 2 ** Math.min(Math.max(consecutiveRefusals, 1) - 1, 6);
+  const bounded = Math.min(BACKGROUND_PERMIT_LEASE_MS, base * factor);
+  const jitter = Math.min(1, Math.max(0, random));
+  return bounded + Math.floor(jitter * bounded);
+}
 
 /**
  * The shard budget: `POSTGRES_BACKGROUND_PASS_LIMIT` concurrent passes (each
@@ -89,7 +114,13 @@ export class BackgroundAdmission {
     const soonest = Math.min(...[...this.holders.values()]
       .filter(permit => lane === "interactive" || this.holders.size < this.limit || permit.lane === "maintenance")
       .map(permit => permit.expiresAt));
-    return { granted: false, retryAfterMs: Math.max(MIN_RETRY_MS, soonest - now) };
+    const maxRetryMs = lane === "interactive"
+      ? BACKGROUND_ADMISSION_INTERACTIVE_RETRY_MS
+      : BACKGROUND_ADMISSION_MAINTENANCE_RETRY_MS;
+    return {
+      granted: false,
+      retryAfterMs: Math.max(BACKGROUND_ADMISSION_MIN_RETRY_MS, Math.min(maxRetryMs, soonest - now)),
+    };
   }
 
   release(holder: string): void {
