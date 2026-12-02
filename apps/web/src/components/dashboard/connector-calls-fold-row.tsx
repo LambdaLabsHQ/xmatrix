@@ -28,7 +28,6 @@ export const ConnectorCallsFoldRow = memo(function ConnectorCallsFoldRow({
   compactLayout = false,
   inPageMargin = false,
   insideFold = false,
-  authorGutterVisible = false,
   changeKind,
   isJumpHighlighted = false,
   onToggle,
@@ -40,7 +39,6 @@ export const ConnectorCallsFoldRow = memo(function ConnectorCallsFoldRow({
   compactLayout?: boolean;
   inPageMargin?: boolean;
   insideFold?: boolean;
-  authorGutterVisible?: boolean;
   changeKind?: "added" | "edited";
   isJumpHighlighted?: boolean;
   onToggle: (groupId: string) => void;
@@ -77,11 +75,10 @@ export const ConnectorCallsFoldRow = memo(function ConnectorCallsFoldRow({
       {!compactLayout && !inPageMargin && !insideFold && authors.length > 0 && (
         <BlockAuthorGutter
           authors={authors}
-          visible={authorGutterVisible}
           timestamp={message.sentAt}
           meta={`${calls.length} connector calls`}
           className={cn(
-            "hidden @[850px]/doc-surface:inline-flex absolute right-[calc(100%-var(--app-doc-inset,1.25rem)+0.625rem)] @[960px]/doc-surface:right-[calc(100%-var(--app-doc-inset,1.25rem)+0.875rem)]",
+            "hidden @[540px]/doc-surface:inline-flex absolute right-[calc(100%-var(--app-doc-inset,1.25rem)+0.375rem)] @[850px]/doc-surface:right-[calc(100%-var(--app-doc-inset,1.25rem)+0.625rem)] @[1020px]/doc-surface:right-[calc(100%-var(--app-doc-inset,1.25rem)+0.875rem)]",
             message.continuation ? "top-[6px]" : "top-[16px]",
           )}
         />

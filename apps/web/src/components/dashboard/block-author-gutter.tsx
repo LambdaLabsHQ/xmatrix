@@ -39,10 +39,10 @@ export interface BlockAuthorGutterProps {
   /** Ordered unique authors of this block (1 for single author, 2+ for co-authored / crystallized blocks). */
   readonly authors: readonly BlockAuthorEntry[];
   /**
-   * True when the author set or turn boundary changed from the preceding block.
-   * False on same-author continuation blocks: blank paper at rest, softly revealed on row hover.
+   * True when the host surface explicitly reveals this gutter (e.g. PageEditor hovering this block).
+   * At rest all gutters stay pure blank paper (`opacity-0`) and reveal on row/block hover or focus.
    */
-  readonly visible: boolean;
+  readonly revealed?: boolean;
   /** Primary ISO timestamp for the block (used for compact left-gutter clock + full zoned popover time). */
   readonly timestamp?: string | null;
   /** Optional pre-formatted compact time label (e.g. relative age on Pages). Falls back to `formatGutterTime`. */
@@ -72,7 +72,7 @@ export interface BlockAuthorGutterProps {
  */
 export const BlockAuthorGutter = memo(function BlockAuthorGutter({
   authors,
-  visible,
+  revealed = false,
   timestamp,
   compactTimeLabel,
   meta,
@@ -103,16 +103,16 @@ export const BlockAuthorGutter = memo(function BlockAuthorGutter({
 
   const layoutClass =
     layout === "inline"
-      ? "flex-row items-center justify-end gap-1.5"
+      ? "w-[100px] flex-row items-center justify-start gap-1.5"
       : layout === "stacked"
-        ? "flex-col-reverse items-end justify-start gap-0.5"
-        : "flex-col-reverse items-end justify-start gap-0.5 @[960px]/doc-surface:flex-row @[960px]/doc-surface:items-center @[960px]/doc-surface:justify-end @[960px]/doc-surface:gap-1.5";
+        ? "w-[34px] flex-col-reverse items-start justify-start gap-0.5"
+        : "w-[32px] flex-col-reverse items-start justify-start gap-0.5 @[850px]/doc-surface:w-[48px] @[1020px]/doc-surface:w-[100px] @[1020px]/doc-surface:flex-row @[1020px]/doc-surface:items-center @[1020px]/doc-surface:justify-start @[1020px]/doc-surface:gap-1.5";
 
   return (
     <div
       ref={triggerRef}
       data-testid="block-author-gutter"
-      data-gutter-visible={visible ? "true" : "continuation"}
+      data-gutter-revealed={revealed ? "true" : "hover"}
       data-gutter-authors={String(authors.length)}
       style={style}
       onMouseEnter={openPopover}
@@ -125,9 +125,9 @@ export const BlockAuthorGutter = memo(function BlockAuthorGutter({
       className={cn(
         "app-block-author-gutter select-none outline-none transition-opacity duration-150 focus-visible:ring-1 focus-visible:ring-ring rounded-md",
         layoutClass,
-        visible
-          ? "opacity-75 group-hover/row:opacity-100 hover:opacity-100 focus-visible:opacity-100"
-          : "opacity-0 group-hover/row:opacity-65 hover:opacity-100 focus-visible:opacity-100",
+        revealed
+          ? "pointer-events-auto opacity-100"
+          : "pointer-events-none opacity-0 group-hover/row:pointer-events-auto group-hover/row:opacity-100 hover:pointer-events-auto hover:opacity-100 focus-visible:pointer-events-auto focus-visible:opacity-100",
         className,
       )}
     >
@@ -139,16 +139,16 @@ export const BlockAuthorGutter = memo(function BlockAuthorGutter({
           className={cn(
             "app-block-author-time shrink-0 whitespace-nowrap leading-none tabular-nums text-muted-foreground/75",
             layout === "stacked"
-              ? "text-[9.5px]"
+              ? "text-[9px] text-left"
               : layout === "inline"
-                ? "text-[10.5px]"
-                : "text-[9.5px] @[960px]/doc-surface:text-[10.5px]",
+                ? "w-[46px] text-right text-[10.5px]"
+                : "text-[9px] text-left @[850px]/doc-surface:text-[9.5px] @[1020px]/doc-surface:w-[46px] @[1020px]/doc-surface:text-right @[1020px]/doc-surface:text-[10.5px]",
           )}
         >
           {timeText}
         </time>
       )}
-      <span className="inline-flex shrink-0 items-center -space-x-1.5">
+      <span className="inline-flex shrink-0 items-center justify-start -space-x-1.5">
         {shownAuthors.map((author) => (
           <Face
             key={author.key}
