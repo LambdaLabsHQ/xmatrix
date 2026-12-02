@@ -21,6 +21,7 @@ import { InlineRowPreview } from "./inline-row-preview";
 import { messageMachineIdentity, registrationMachineBusy, registrationMachineName } from "./machine-name-presentation";
 import { messageLinkOriginLabel, messageLinkOriginTitle, type MessageLinkOrigin } from "./message-link-origin";
 import {
+  DOCUMENT_COLUMN_CLASS_NAME,
   MESSAGE_COLUMN_CLASS_NAME,
   MESSAGE_ROW_CLASS_NAME,
   MESSAGE_ROW_HEADED_CLASS_NAME,
@@ -131,7 +132,7 @@ export function MessageTimelineSkeleton({ messageCount, compactLayout = false }:
     <div className={cn("app-message-timeline-skeleton pointer-events-none flex h-full flex-col justify-end overflow-hidden pt-0! [&>.app-message-skeleton-row]:flex-none", short && "app-message-timeline-skeleton-short justify-start pt-4!")} role="status"
       aria-label={known ? `Loading history for ${known.toLocaleString()} messages` : "Loading messages"}>
       {rows.map((lines, index) => (
-        <div key={index} className={cn(compactLayout ? "app-message-row group relative block px-4" : MESSAGE_ROW_CLASS_NAME, MESSAGE_ROW_HEADED_CLASS_NAME, "app-message-skeleton-row")} aria-hidden="true">
+        <div key={index} className={cn(compactLayout ? "app-message-row group relative block px-4" : cn(DOCUMENT_COLUMN_CLASS_NAME, MESSAGE_ROW_CLASS_NAME), MESSAGE_ROW_HEADED_CLASS_NAME, "app-message-skeleton-row")} aria-hidden="true">
           <div className={MESSAGE_COLUMN_CLASS_NAME}>
             <div className={RICH_MESSAGE_CLASS_NAME}>
               <p className={RICH_MESSAGE_PARAGRAPH_CLASS_NAME}>
@@ -152,6 +153,14 @@ export function MessageTimestamp({ value, clock = false, className }: { value: s
     <time dateTime={value} title={formatMessageDateTime(value)} className={cn(MESSAGE_TIMESTAMP_CLASS_NAME, className)}>
       {clock ? formatMessageClockTime(value) : formatMessageTimestamp(value)}
     </time>
+  );
+}
+
+export function BlockEditedTimestamp({ value, className }: { value: string; className?: string }) {
+  return (
+    <span data-testid="block-edited-time" className={cn("shrink-0 tabular-nums", className)}>
+      · edited <time dateTime={value} title={formatMessageDateTime(value)}>{formatMessageTimestamp(value)}</time>
+    </span>
   );
 }
 

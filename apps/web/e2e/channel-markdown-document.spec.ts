@@ -1,7 +1,9 @@
+import type { Page } from "@playwright/test";
 import { expect, test } from "./fixtures";
 import {
   codexInstanceRecord,
   E2E_CHANNEL,
+  E2E_DESKTOP_CONTEXT,
   E2E_NOW,
   E2E_SPACE,
   E2E_USER_SENDER,
@@ -157,4 +159,83 @@ test("interrupted @mention keeps prose quiet and exposes interrupt status in hov
   await expect(sentChip).toHaveAttribute("title", /Interrupted/u);
   await sentChip.getByRole("button", { name: "codex:1: Unread", exact: true }).click();
   await expect(page.getByTestId("mention-read-receipt")).toContainText("Interrupted current turn");
+});
+
+async function openEditedDocumentChannel(page: Page, messageId: string) {
+  const editedAt = new Date(Date.parse(E2E_NOW) + 5 * 60_000).toISOString();
+  await openGeneralChannelWithHistory(
+    page,
+    { ...E2E_CHANNEL, messageCount: 1, lastMessageSequence: 1, updatedAt: editedAt },
+    [{
+      messageId,
+      channelId: E2E_CHANNEL.id,
+      sequence: 1,
+      body: DOCUMENT_SAMPLE_BODY,
+      sentAt: E2E_NOW,
+      editedAt,
+      from: E2E_USER_SENDER,
+    }],
+  );
+  const timeline = page.locator(".app-message-timeline");
+  const row = timeline.locator(".app-message-row").first();
+  return { timeline, row };
+}
+
+test.describe("desktop document channel layout", () => {
+  test.use({ ...E2E_DESKTOP_CONTEXT, viewport: { width: 1440, height: 860 } });
+
+  test("centers a 48rem reading column with document margin and moves edited timestamp into right-click provenance", async ({ page }) => {
+    const { timeline, row } = await openEditedDocumentChannel(page, "message-centered-edited");
+    const prose = row.locator(".rich-message").first();
+    const tailSlot = page.getByTestId("document-tail-slot");
+    await expect(prose).toBeVisible();
+    await expect(tailSlot).toBeVisible();
+
+    // No inline "edited" noise line below prose; edited time opens from right-click provenance.
+    await expect(row).not.toContainText(/edited/iu);
+
+    const [timelineBox, rowBox, proseBox, tailBox, rowPadding] = await Promise.all([
+      timeline.boundingBox(),
+      row.boundingBox(),
+      prose.boundingBox(),
+      tailSlot.boundingBox(),
+      row.evaluate((el) => {
+        const style = getComputedStyle(el);
+        return { pl: Number.parseFloat(style.paddingLeft), pr: Number.parseFloat(style.paddingRight) };
+      }),
+    ]);
+    expect(rowPadding.pl).toBe(40);
+    expect(rowPadding.pr).toBe(40);
+    expect(proseBox!.width).toBeLessThanOrEqual(769);
+    expect(proseBox!.width).toBeGreaterThanOrEqual(760);
+
+    const leftGap = rowBox!.x - timelineBox!.x;
+    const rightGap = (timelineBox!.x + timelineBox!.width) - (rowBox!.x + rowBox!.width);
+    expect(leftGap).toBeGreaterThan(20);
+    expect(Math.abs(leftGap - rightGap)).toBeLessThanOrEqual(2);
+    expect(Math.abs(tailBox!.x - rowBox!.x)).toBeLessThanOrEqual(1);
+    expect(Math.abs(tailBox!.width - rowBox!.width)).toBeLessThanOrEqual(1);
+
+    await prose.getByText("Paragraph with inline").click({ button: "right", position: { x: 24, y: 8 } });
+    const provenance = page.getByTestId("block-context-menu").getByTestId("block-provenance");
+    await expect(provenance).toBeVisible();
+    await expect(provenance.getByTestId("block-edited-time")).toContainText(/edited/iu);
+  });
+});
+
+test.describe("mobile 390 document channel", () => {
+  test.use({ viewport: { width: 390, height: 844 }, hasTouch: true, isMobile: true });
+
+  test("preserves mobile inset without horizontal overflow and keeps edited prose clean", async ({ page }) => {
+    const { timeline, row } = await openEditedDocumentChannel(page, "message-mobile-edited");
+    await expect(row).toBeVisible();
+    await expect(row).not.toContainText(/edited/iu);
+
+    const overflow = await timeline.evaluate((el) => el.scrollWidth - el.clientWidth);
+    expect(overflow).toBeLessThanOrEqual(0);
+
+    await row.getByText("Paragraph with inline").tap();
+    const provenance = row.getByTestId("mobile-block-provenance");
+    await expect(provenance).toBeVisible();
+  });
 });
