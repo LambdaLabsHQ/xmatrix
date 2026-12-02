@@ -42,6 +42,12 @@ export function WorkingCursorCaret({ color, className }: { color: string; classN
 }
 
 export interface RichMessageCollaborativeCursor {
+  /** Stable per-actor key (`"${actorKind}:${actorId}"`) for cross-block FLIP glide tracking. */
+  readonly actorKey?: string;
+  /** Host block id for intra-block streaming vs cross-block glide distinction. */
+  readonly blockId?: string;
+  /** True while this host block is actively streaming tokens. */
+  readonly streaming?: boolean;
   readonly color: string;
   readonly actorKind: "agent" | "user";
   /** Actor name carried on the caret's persistent solid flag. */
@@ -262,6 +268,9 @@ function renderCollaborativeCursorCluster(cursor: RichMessageCollaborativeCursor
   return (
     <>
       <PageCollaborativeCursor
+        actorKey={cursor.actorKey}
+        blockId={cursor.blockId}
+        streaming={cursor.streaming}
         color={cursor.color}
         actorKind={cursor.actorKind}
         label={cursor.label}
@@ -277,7 +286,10 @@ function renderCollaborativeCursorCluster(cursor: RichMessageCollaborativeCursor
       />
       {cursor.extraCursors?.map((extra, index) => (
         <PageCollaborativeCursor
-          key={`${extra.actorKind}:${extra.liveInstanceId ?? extra.label ?? index}`}
+          key={extra.actorKey ?? `${extra.actorKind}:${extra.liveInstanceId ?? extra.label ?? index}`}
+          actorKey={extra.actorKey}
+          blockId={extra.blockId ?? cursor.blockId}
+          streaming={extra.streaming}
           color={extra.color}
           actorKind={extra.actorKind}
           label={extra.label}
