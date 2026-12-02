@@ -97,7 +97,7 @@ test.describe("mention read state", () => {
     await expect(receipt).not.toHaveAttribute("data-machine-offline");
   });
 
-  test("mentioning a busy Instance hints Interrupt in @ completion and draft, and shows Interrupted after send", async ({ page }) => {
+  test("mentioning a busy Instance hints Interrupt in @ completion and draft, and records Interrupted on hover after send", async ({ page }) => {
     const busy = { ...codexInstanceRecord(CHANNEL.id), status: "busy" as const };
     const socket = await openInstanceChannel(page, busy, {
       ...HISTORY[0],
@@ -138,7 +138,9 @@ test.describe("mention read state", () => {
       },
     });
     await expect(sentChip).toHaveAttribute("data-interrupted", "true");
-    await expect(sentChip).toContainText("Interrupted");
+    // The interrupt is provenance on hover, not text painted into the prose.
+    await expect(sentChip).not.toContainText("Interrupted");
+    await expect(sentChip).toHaveAttribute("title", /Interrupted/);
     await sentChip.getByRole("button", { name: "codex:1: Unread", exact: true }).click();
     await expect(page.getByTestId("mention-read-receipt")).toContainText("Interrupted current turn");
   });
