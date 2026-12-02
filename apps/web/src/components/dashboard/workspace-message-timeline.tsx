@@ -234,7 +234,6 @@ import {
 } from "./timeline-auto-fold";
 import {
   BlockChangeBadge,
-  ChangesSinceBanner,
   CompletedTaskFoldRow,
   PrLifecycleFoldRow,
 } from "./timeline-auto-fold-rows";
@@ -847,8 +846,6 @@ export const MessageTimeline = memo(function MessageTimeline({
   const arrivalReadSequence = arrivalWatermarkRef.current.readSequence;
   const arrivalFoldReadSequence = arrivalWatermarkRef.current.foldReadSequence;
   const arrivalReadAt = arrivalWatermarkRef.current.readAt;
-  const [dismissedChangesChannelId, setDismissedChangesChannelId] = useState<string | null>(null);
-  const changesSinceDismissed = Boolean(channel?.id && dismissedChangesChannelId === channel.id);
   const changesSince = useMemo<ChangesSinceSummary>(() => {
     if (inPageMargin || arrivalReadSequence <= 0) {
       return {
@@ -1682,7 +1679,7 @@ export const MessageTimeline = memo(function MessageTimeline({
         && (message.messageId === highlightMessageId || message.connectorResults?.some((r) => r.messageId === highlightMessageId)),
     );
     const hasInsetLine = isWriteTarget;
-    const changeKind = !changesSinceDismissed ? changesSince.blockChangeKindById.get(messageKey) : undefined;
+    const changeKind = changesSince.blockChangeKindById.get(messageKey);
     const rowActivity = message.recalledAt ? undefined : timelineItemActivity(message);
     const isWorkRow = Boolean(liveWorkOf(message.metadata) || rowActivity?.kind === "work");
     const listIndex = _index - nextTimelineFirstItemIndex;
@@ -2025,16 +2022,6 @@ export const MessageTimeline = memo(function MessageTimeline({
               style={bottomDockReserveStyle}
               className="app-message-timeline-frame @container/doc-surface relative flex min-h-0 flex-1 flex-col bg-card"
             >
-              {!inPageMargin && !changesSinceDismissed && changesSince.totalCount > 0 && (
-                <div className="shrink-0 border-b border-border/50 bg-card">
-                  <ChangesSinceBanner
-                    summary={changesSince}
-                    compactLayout={compactLayout}
-                    onJumpToBlock={stableOnJumpToMessage}
-                    onDismiss={() => setDismissedChangesChannelId(channel?.id ?? null)}
-                  />
-                </div>
-              )}
               {!inPageMargin && (
                 <div
                   data-timeline-top-slot
@@ -2938,6 +2925,7 @@ const MessageRow = memo(function MessageRow({
           actorKind="agent"
           label={message.author}
           statusText={liveWorkStepStatus}
+          face={message.face}
           liveInstanceId={liveWorkInstanceId}
           persistedWorkStartedAt={workActivity?.startedAt}
           live
@@ -3053,6 +3041,7 @@ const MessageRow = memo(function MessageRow({
       actorKind: cursor.actorKind,
       label: cursor.label,
       statusText: cursor.verbText,
+      face: cursor.face,
       liveInstanceId: cursor.liveInstanceId,
       persistedWorkStartedAt: cursor.persistedWorkStartedAt,
       live: true,
@@ -3075,6 +3064,7 @@ const MessageRow = memo(function MessageRow({
       color: cursor.color,
       actorKind: cursor.actorKind,
       label: cursor.label,
+      face: cursor.face,
       live: false,
       parked: true,
       onFlagClick: onCursorFlagClick
@@ -3103,6 +3093,7 @@ const MessageRow = memo(function MessageRow({
         actorKind: activeInlineCursor.actorKind,
         label: activeInlineCursor.label,
         statusText: activeInlineCursor.statusText,
+        face: activeInlineCursor.face,
         liveInstanceId: activeInlineCursor.liveInstanceId,
         persistedWorkStartedAt: activeInlineCursor.persistedWorkStartedAt,
         live: true,

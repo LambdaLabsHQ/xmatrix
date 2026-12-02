@@ -1,7 +1,7 @@
 "use client";
 
-import { memo, useState, type ReactNode } from "react";
-import { ChevronDown, ChevronRight, FileText, GitPullRequest, History, X } from "lucide-react";
+import { memo, type ReactNode } from "react";
+import { ChevronDown, ChevronRight, FileText, GitPullRequest } from "lucide-react";
 import { statusChipClass, statusInkClass } from "@/components/ui/status-tone";
 import { cn } from "@/lib/utils";
 import { BlockAuthorGutter } from "./block-author-gutter";
@@ -9,99 +9,11 @@ import { blockAuthorsOfItems } from "./block-author-gutter-model";
 import { PendingReviewsList } from "./conversation-activity-row";
 import { usePageReferenceScope } from "./page-reference-chip";
 import { DOCUMENT_COLUMN_CLASS_NAME } from "./row-frames";
-import { prReviewBadgeCopy, type AutoFoldEntry, type ChangesSinceSummary } from "./timeline-auto-fold";
+import { prReviewBadgeCopy, type AutoFoldEntry } from "./timeline-auto-fold";
 import type { TimelineItem } from "./workspace-shell-message-model";
 
 type CompletedTaskEntry = Extract<AutoFoldEntry, { kind: "completed_task" }>;
 type PrLifecycleEntry = Extract<AutoFoldEntry, { kind: "pr_lifecycle" }>;
-
-/**
- * Top non-overlapping banner summarizing blocks added or edited while the
- * reader was away (`P0-3`). Clicking opens a jumpable list of changes.
- */
-export const ChangesSinceBanner = memo(function ChangesSinceBanner({
-  summary,
-  compactLayout = false,
-  onJumpToBlock,
-  onDismiss,
-}: {
-  summary: ChangesSinceSummary;
-  compactLayout?: boolean;
-  onJumpToBlock: (blockId: string) => void;
-  onDismiss?: () => void;
-}) {
-  const [open, setOpen] = useState(false);
-  if (!summary.summaryLine || summary.totalCount === 0) return null;
-
-  return (
-    <div
-      data-testid="changes-since-banner"
-      className={cn(
-        !compactLayout && DOCUMENT_COLUMN_CLASS_NAME,
-        compactLayout ? "px-4" : "px-[var(--mobile-content-inset,1.75rem)] md:px-[var(--app-doc-inset,1.25rem)]",
-        "py-1.5 text-xs",
-      )}
-    >
-      <div className="flex items-center justify-between gap-2 rounded-md border border-border/60 bg-card/95 px-2.5 py-1.5">
-        <button
-          type="button"
-          data-testid="changes-since-toggle"
-          onClick={() => setOpen((current) => !current)}
-          className="flex min-w-0 flex-1 items-center gap-1.5 text-left text-foreground/90 hover:text-foreground focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring"
-          aria-expanded={open}
-        >
-          <History className="size-3.5 shrink-0 text-muted-foreground" aria-hidden />
-          <span className="truncate font-medium">{summary.summaryLine}</span>
-          {open ? (
-            <ChevronDown className="size-3.5 shrink-0 text-muted-foreground" aria-hidden />
-          ) : (
-            <ChevronRight className="size-3.5 shrink-0 text-muted-foreground" aria-hidden />
-          )}
-        </button>
-        {onDismiss ? (
-          <button
-            type="button"
-            data-testid="changes-since-dismiss"
-            onClick={onDismiss}
-            aria-label="Dismiss changes since last visit"
-            className="inline-flex size-5 shrink-0 items-center justify-center rounded text-muted-foreground hover:text-foreground focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring"
-          >
-            <X className="size-3.5" aria-hidden />
-          </button>
-        ) : null}
-      </div>
-
-      {open ? (
-        <ul
-          data-testid="changes-since-list"
-          className="mt-1 max-h-56 divide-y divide-border/40 overflow-y-auto rounded-md border border-border/60 bg-card shadow-sm"
-        >
-          {summary.jumpList.map((entry) => (
-            <li key={`${entry.kind}:${entry.blockId}`}>
-              <button
-                type="button"
-                data-testid={`changes-since-jump-${entry.blockId}`}
-                onClick={() => {
-                  onJumpToBlock(entry.blockId);
-                  setOpen(false);
-                }}
-                className="flex w-full items-center gap-2 px-2.5 py-1.5 text-left text-xs hover:bg-muted/40 focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring"
-              >
-                <span
-                  className={statusChipClass(entry.kind === "edited" ? "attention" : "secondary", "shrink-0")}
-                >
-                  {entry.kind === "edited" ? "Edited" : "New"}
-                </span>
-                <span className="shrink-0 font-medium text-foreground/85">{entry.author}</span>
-                <span className="min-w-0 flex-1 truncate text-muted-foreground">{entry.lead}</span>
-              </button>
-            </li>
-          ))}
-        </ul>
-      ) : null}
-    </div>
-  );
-});
 
 /** Quiet inline pill marking an added or edited block since the reader's last visit. */
 export const BlockChangeBadge = memo(function BlockChangeBadge({
