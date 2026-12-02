@@ -7,6 +7,7 @@ import { keymap } from "prosemirror-keymap";
 import { EditorState, Selection, TextSelection, type Transaction } from "prosemirror-state";
 import { Decoration, DecorationSet, EditorView } from "prosemirror-view";
 import type { FaceOf } from "@xmatrix/protocol";
+import { recommitFocusedSelection } from "@/lib/recommit-focused-selection";
 import { composerHintParts, useComposerHint } from "./composer-hints";
 import {
   composerDocFromText,
@@ -214,6 +215,7 @@ export function ComposerEditor(props: ComposerEditorProps) {
           return false;
         },
         focus: () => {
+          recommitFocusedSelection(view.dom);
           propsRef.current.onFocus?.(field);
           return false;
         },
