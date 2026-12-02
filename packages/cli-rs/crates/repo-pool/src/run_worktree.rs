@@ -462,25 +462,7 @@ fn remote_repo_checkout_candidates(
     paths
 }
 
-fn push_unique_path(paths: &mut Vec<PathBuf>, path: PathBuf) {
-    let key = path_key(&path);
-    if paths.iter().any(|existing| path_key(existing) == key) {
-        return;
-    }
-    paths.push(path);
-}
-
-fn path_key(path: &Path) -> String {
-    let value = path.to_string_lossy().replace('\\', "/");
-    #[cfg(windows)]
-    {
-        value.to_ascii_lowercase()
-    }
-    #[cfg(not(windows))]
-    {
-        value
-    }
-}
+use xmatrix_cli_core::fs::push_unique_path;
 
 async fn find_existing_repo_checkout(
     candidate_base_cwds: &[PathBuf],

@@ -1343,7 +1343,7 @@ pub fn persisted_daemon_agent_run_ancestor_pid() -> Option<u32> {
         // kill-on-close Job survives both, so it decides when the chain
         // cannot; otherwise such a command fell back to the Owner's session
         // and posted as the human (#2051).
-        process_parent_ids()
+        xmatrix_process_tree::parent_process_ids()
             .and_then(|parents| {
                 tracked_ancestor_pid(std::process::id(), &tracked_pids, |pid| {
                     parents.get(&pid).copied()
@@ -1452,36 +1452,6 @@ fn tracked_ancestor_pid(
         pid = parent;
     }
     None
-}
-
-#[cfg(windows)]
-fn process_parent_ids() -> Option<HashMap<u32, u32>> {
-    use std::mem::size_of;
-    use std::os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle, RawHandle};
-    use windows_sys::Win32::Foundation::{HANDLE, INVALID_HANDLE_VALUE};
-    use windows_sys::Win32::System::Diagnostics::ToolHelp::{
-        CreateToolhelp32Snapshot, PROCESSENTRY32W, Process32FirstW, Process32NextW,
-        TH32CS_SNAPPROCESS,
-    };
-
-    let raw_snapshot = unsafe { CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0) };
-    if raw_snapshot == INVALID_HANDLE_VALUE {
-        return None;
-    }
-    let snapshot = unsafe { OwnedHandle::from_raw_handle(raw_snapshot as RawHandle) };
-    let mut entry: PROCESSENTRY32W = unsafe { std::mem::zeroed() };
-    entry.dwSize = size_of::<PROCESSENTRY32W>() as u32;
-    if unsafe { Process32FirstW(snapshot.as_raw_handle() as HANDLE, &mut entry) } == 0 {
-        return None;
-    }
-    let mut parents = HashMap::new();
-    loop {
-        parents.insert(entry.th32ProcessID, entry.th32ParentProcessID);
-        if unsafe { Process32NextW(snapshot.as_raw_handle() as HANDLE, &mut entry) } == 0 {
-            break;
-        }
-    }
-    Some(parents)
 }
 
 #[cfg(unix)]
@@ -2109,9 +2079,36 @@ async fn load_hub_channel_history_bounded(
     channel_id: &str,
     limit: Option<usize>,
 ) -> error::Result<Vec<protocol::ChannelMessage>> {
-    let mut before_sequence: Option<u64> = None;
-    let mut messages = Vec::new();
+    load_hub_channel_history_pages(hub_url, token, channel_id, limit, false).await
+}
+
+/// Document-order channel history (`order=position`), paginated via `beforePosition` + `beforeMessageId`.
+async fn load_hub_channel_history_by_position(
+    hub_url: &str,
+    token: &str,
+    channel_id: &str,
+    limit: Option<usize>,
+) -> error::Result<Vec<protocol::ChannelMessage>> {
+    load_hub_channel_history_pages(hub_url, token, channel_id, limit, true).await
+}
+
+#[derive(PartialEq, Eq)]
+enum ChannelHistoryCursor {
+    Sequence(u64),
+    Position(String, String),
+}
+
+async fn load_hub_channel_history_pages(
+    hub_url: &str,
+    token: &str,
+    channel_id: &str,
+    limit: Option<usize>,
+    by_position: bool,
+) -> error::Result<Vec<protocol::ChannelMessage>> {
+    let mut cursor: Option<ChannelHistoryCursor> = None;
+    let mut pages: Vec<Vec<protocol::ChannelMessage>> = Vec::new();
     let mut seen_message_ids = HashSet::new();
+    let mut collected = 0usize;
     let mut page_repairs: Vec<wire_compat::WireRepair> = Vec::new();
     let mut unreadable_rows = 0usize;
     let mut first_unreadable: Option<String> = None;
@@ -2119,24 +2116,34 @@ async fn load_hub_channel_history_bounded(
     loop {
         let page_limit = match limit {
             Some(max_total) => max_total
-                .saturating_sub(messages.len())
+                .saturating_sub(collected)
                 .clamp(1, CHANNEL_HISTORY_PAGE_SIZE),
             None => CHANNEL_HISTORY_PAGE_SIZE,
         };
         let mut route = format!(
-            "/api/channels/{}/history?limit={}",
+            "/api/channels/{}/history?{}limit={}",
             urlencoding::encode(channel_id),
+            if by_position { "order=position&" } else { "" },
             page_limit
         );
-        if let Some(cursor) = before_sequence {
-            route.push_str("&beforeSequence=");
-            route.push_str(&cursor.to_string());
+        match &cursor {
+            Some(ChannelHistoryCursor::Sequence(before_seq)) => {
+                route.push_str("&beforeSequence=");
+                route.push_str(&before_seq.to_string());
+            }
+            Some(ChannelHistoryCursor::Position(before_pos, before_id)) => {
+                route.push_str("&beforePosition=");
+                route.push_str(&urlencoding::encode(before_pos));
+                route.push_str("&beforeMessageId=");
+                route.push_str(&urlencoding::encode(before_id));
+            }
+            None => {}
         }
 
         let response: ChannelHistoryResponse =
             http::request_json(&with_route(hub_url, &route), "GET", Some(token), None).await?;
         if response.messages.is_empty() {
-            if response.has_more {
+            if !by_position && response.has_more {
                 return Err(CliError::Relay(
                     "Channel history reported another page without messages".to_string(),
                 ));
@@ -2154,97 +2161,30 @@ async fn load_hub_channel_history_bounded(
             first_unreadable = Some(first.clone());
         }
         if page.is_empty() {
-            // Every row on this page was unreadable, so pagination has nothing
-            // to advance on. Fail rather than silently truncate the history.
-            return Err(CliError::Relay(format!(
-                "Channel history page could not be read by this xMatrix CLI: {}",
-                first_unreadable.unwrap_or_else(|| "unknown payload shape".to_string()),
-            )));
-        }
-
-        let next_before_sequence = next_history_before_sequence(&page, response.has_more)?;
-        messages.extend(
-            page.into_iter()
-                .filter(|message| seen_message_ids.insert(message.message_id.clone())),
-        );
-        if let Some(max_total) = limit
-            && messages.len() >= max_total
-        {
+            if !by_position {
+                // Every row on this page was unreadable, so pagination has nothing
+                // to advance on. Fail rather than silently truncate the history.
+                return Err(CliError::Relay(format!(
+                    "Channel history page could not be read by this xMatrix CLI: {}",
+                    first_unreadable.unwrap_or_else(|| "unknown payload shape".to_string()),
+                )));
+            }
             break;
         }
 
-        let Some(next_before_sequence) = next_before_sequence else {
-            break;
-        };
-        if before_sequence == Some(next_before_sequence) {
-            return Err(CliError::Relay(
-                "Channel history pagination did not advance its sequence cursor".to_string(),
-            ));
-        }
-        before_sequence = Some(next_before_sequence);
-    }
-
-    report_repaired_history(hub_url, &page_repairs, unreadable_rows).await;
-
-    sort_channel_history(&mut messages);
-    if let Some(max_total) = limit
-        && messages.len() > max_total
-    {
-        messages.drain(..messages.len() - max_total);
-    }
-
-    Ok(messages)
-}
-
-/// Document-order channel history (`order=position`), paginated via `beforePosition` + `beforeMessageId`.
-async fn load_hub_channel_history_by_position(
-    hub_url: &str,
-    token: &str,
-    channel_id: &str,
-    limit: Option<usize>,
-) -> error::Result<Vec<protocol::ChannelMessage>> {
-    let mut cursor: Option<(String, String)> = None;
-    let mut pages: Vec<Vec<protocol::ChannelMessage>> = Vec::new();
-    let mut seen_message_ids = HashSet::new();
-    let mut collected = 0usize;
-    let mut page_repairs: Vec<wire_compat::WireRepair> = Vec::new();
-    let mut unreadable_rows = 0usize;
-
-    loop {
-        let page_limit = match limit {
-            Some(max_total) => max_total
-                .saturating_sub(collected)
-                .clamp(1, CHANNEL_HISTORY_PAGE_SIZE),
-            None => CHANNEL_HISTORY_PAGE_SIZE,
-        };
-        let mut route = format!(
-            "/api/channels/{}/history?order=position&limit={}",
-            urlencoding::encode(channel_id),
-            page_limit
-        );
-        if let Some((ref before_pos, ref before_id)) = cursor {
-            route.push_str("&beforePosition=");
-            route.push_str(&urlencoding::encode(before_pos));
-            route.push_str("&beforeMessageId=");
-            route.push_str(&urlencoding::encode(before_id));
-        }
-        let response: ChannelHistoryResponse =
-            http::request_json(&with_route(hub_url, &route), "GET", Some(token), None).await?;
-        if response.messages.is_empty() {
-            break;
-        }
-        let (page, repairs, unreadable) =
-            wire_compat::decode_rows_tolerant::<protocol::ChannelMessage>(&response.messages);
-        page_repairs.extend(repairs);
-        unreadable_rows += unreadable.len();
-        if page.is_empty() {
-            break;
-        }
-        let next_cursor = if response.has_more {
-            page.first()
-                .and_then(|msg| msg.position.clone().map(|pos| (pos, msg.message_id.clone())))
+        let next_cursor = if by_position {
+            if response.has_more {
+                page.first().and_then(|msg| {
+                    msg.position
+                        .clone()
+                        .map(|pos| ChannelHistoryCursor::Position(pos, msg.message_id.clone()))
+                })
+            } else {
+                None
+            }
         } else {
-            None
+            next_history_before_sequence(&page, response.has_more)?
+                .map(ChannelHistoryCursor::Sequence)
         };
         let deduped: Vec<protocol::ChannelMessage> = page
             .into_iter()
@@ -2255,18 +2195,29 @@ async fn load_hub_channel_history_by_position(
         if limit.is_some_and(|max_total| collected >= max_total) {
             break;
         }
+
         let Some(next_cursor) = next_cursor else {
             break;
         };
         if cursor.as_ref() == Some(&next_cursor) {
+            if !by_position {
+                return Err(CliError::Relay(
+                    "Channel history pagination did not advance its sequence cursor".to_string(),
+                ));
+            }
             break;
         }
         cursor = Some(next_cursor);
     }
 
     report_repaired_history(hub_url, &page_repairs, unreadable_rows).await;
-    pages.reverse();
+    if by_position {
+        pages.reverse();
+    }
     let mut messages: Vec<protocol::ChannelMessage> = pages.into_iter().flatten().collect();
+    if !by_position {
+        sort_channel_history(&mut messages);
+    }
     if let Some(max_total) = limit
         && messages.len() > max_total
     {

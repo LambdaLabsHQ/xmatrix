@@ -570,7 +570,7 @@ pub(crate) async fn claude_stream_reader(
         } else {
             between_turns_wait(&background_tasks, &mut background_since)
         };
-        report_waiting(&relay, &runtime_state, waiting);
+        crate::report_runtime_waiting(Some(&relay), Some(&runtime_state), waiting);
         let next = match tool_waits.deadline(now) {
             // Wake when the oldest open call turns into a wait, unless a frame
             // arrives first. `next_line` is cancellation safe.
@@ -1103,7 +1103,7 @@ pub(crate) async fn claude_stream_reader(
         );
     }
     // Nothing this process ran is waited on any more.
-    report_waiting(&relay, &runtime_state, None);
+    crate::report_runtime_waiting(Some(&relay), Some(&runtime_state), None);
     // The stream ended. Keep a known zero so idle sleep can proceed; keep a
     // positive count so a watch / Monitor still holds the Run awake. Only drop
     // to unknown when we somehow have no tracker (should not happen).
@@ -1236,22 +1236,6 @@ pub(crate) async fn claude_stream_watchdog(
             alive.store(false, Ordering::SeqCst);
             break;
         }
-    }
-}
-
-/// Report a changed wait. The runtime state goes out whole, as every runtime
-/// state report does; an unchanged wait sends nothing.
-fn report_waiting(
-    relay: &agent_instance_connection::AgentInstanceConnectionClient,
-    runtime_state: &crate::AgentRuntimeStateTracker,
-    waiting: Option<protocol::AgentRuntimeWaiting>,
-) {
-    if runtime_state.set_waiting(waiting) {
-        send_presence(
-            relay,
-            None,
-            PresencePatch::default().runtime_state(Some(runtime_state.snapshot())),
-        );
     }
 }
 

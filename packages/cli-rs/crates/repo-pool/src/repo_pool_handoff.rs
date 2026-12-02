@@ -1,3 +1,46 @@
+async fn resolve_evicted_handoff_work(
+    cwd: &Path,
+    record: &RehydrateRecord,
+) -> Result<crate::run_worktree::HandoffWork, PoolError> {
+    let commit = git(
+        cwd,
+        &[
+            "rev-parse",
+            "--verify",
+            &format!("{}^{{commit}}", record.head_oid),
+        ],
+        GIT_LOCAL_TIMEOUT,
+    )
+    .await
+    .map_err(|_| {
+        PoolError::new(
+            PoolErrorCode::SnapshotCommitFailed,
+            "retained snapshot unavailable",
+        )
+    })?;
+    let base = if record.dirty_snapshot {
+        git(
+            cwd,
+            &["rev-parse", "--verify", &format!("{}~1", record.head_oid)],
+            GIT_LOCAL_TIMEOUT,
+        )
+        .await
+        .map_err(|_| {
+            PoolError::new(
+                PoolErrorCode::SnapshotCommitFailed,
+                "retained snapshot parent unavailable",
+            )
+        })?
+    } else {
+        commit.clone()
+    };
+    Ok(crate::run_worktree::HandoffWork {
+        commit,
+        base,
+        dirty: record.dirty_snapshot,
+    })
+}
+
 /// Exact sleeping checkout or its eviction snapshot. The guard prevents a
 /// concurrent reclaim, return or rebind until the handoff export finishes.
 pub struct RetainedHandoffSource {
@@ -60,45 +103,10 @@ pub async fn retained_handoff_source_at(
         .map(PathBuf::from)
         .ok_or_else(|| PoolError::new(PoolErrorCode::InvalidBinding, "pool parent missing"))?;
     verify_base_matches_identity(&cwd, &identity).await?;
-    let commit = git(
-        &cwd,
-        &[
-            "rev-parse",
-            "--verify",
-            &format!("{}^{{commit}}", record.head_oid),
-        ],
-        GIT_LOCAL_TIMEOUT,
-    )
-    .await
-    .map_err(|_| {
-        PoolError::new(
-            PoolErrorCode::SnapshotCommitFailed,
-            "retained snapshot unavailable",
-        )
-    })?;
-    let base = if record.dirty_snapshot {
-        git(
-            &cwd,
-            &["rev-parse", "--verify", &format!("{}~1", record.head_oid)],
-            GIT_LOCAL_TIMEOUT,
-        )
-        .await
-        .map_err(|_| {
-            PoolError::new(
-                PoolErrorCode::SnapshotCommitFailed,
-                "retained snapshot parent unavailable",
-            )
-        })?
-    } else {
-        commit.clone()
-    };
+    let work = resolve_evicted_handoff_work(&cwd, &record).await?;
     Ok(RetainedHandoffSource {
         cwd,
-        captured: Some(crate::run_worktree::HandoffWork {
-            commit,
-            base,
-            dirty: record.dirty_snapshot,
-        }),
+        captured: Some(work),
         _guard: guard,
     })
 }
@@ -185,37 +193,13 @@ pub async fn retained_handoff_sources_for_session_at(
         let Some(cwd) = manifest.base_repo_path.as_deref().map(PathBuf::from) else {
             continue;
         };
-        let Ok(commit) = git(
-            &cwd,
-            &["rev-parse", "--verify", &format!("{}^{{commit}}", record.head_oid)],
-            GIT_LOCAL_TIMEOUT,
-        )
-        .await
-        else {
+        let Ok(work) = resolve_evicted_handoff_work(&cwd, &record).await else {
             continue;
-        };
-        let base = if record.dirty_snapshot {
-            let Ok(parent) = git(
-                &cwd,
-                &["rev-parse", "--verify", &format!("{}~1", record.head_oid)],
-                GIT_LOCAL_TIMEOUT,
-            )
-            .await
-            else {
-                continue;
-            };
-            parent
-        } else {
-            commit.clone()
         };
         found.push(RetainedSessionHandoffSource {
             canonical_repo_identity: identity.as_str().to_string(),
             cwd,
-            captured: Some(crate::run_worktree::HandoffWork {
-                commit,
-                base,
-                dirty: record.dirty_snapshot,
-            }),
+            captured: Some(work),
             _guard: guard,
         });
     }

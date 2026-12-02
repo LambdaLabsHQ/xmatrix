@@ -218,8 +218,6 @@ async fn admit_deferred_daemon_command(
 struct DeferredDaemonCommandContext {
     hub_url: String,
     relay: SharedMachineDaemonConnection,
-    command_results: DaemonCommandResults,
-    control_id: String,
 }
 
 fn spawn_admitted_daemon_command<F, Fut>(
@@ -228,18 +226,19 @@ fn spawn_admitted_daemon_command<F, Fut>(
     command_results: &DaemonCommandResults,
     control_id: String,
     command: MachineDaemonCommand,
+    failure_label: &'static str,
     execute: F,
 ) -> tokio::task::JoinHandle<()>
 where
     F: FnOnce(DeferredDaemonCommandContext, MachineDaemonCommand) -> Fut + Send + 'static,
-    Fut: std::future::Future<Output = ()> + Send + 'static,
+    Fut: std::future::Future<Output = Option<MachineDaemonReport>> + Send + 'static,
 {
     let context = DeferredDaemonCommandContext {
         hub_url: hub_url.to_string(),
         relay: relay.clone(),
-        command_results: command_results.clone(),
-        control_id,
     };
+    let relay = relay.clone();
+    let command_results = command_results.clone();
     config::spawn_profile_task(async move {
         if admit_deferred_daemon_command(&context.hub_url, &context.relay, &command)
             .await
@@ -247,7 +246,11 @@ where
         {
             return;
         }
-        execute(context, command).await;
+        if let Some(report) = execute(context, command).await
+            && let Err(error) = send_command_result(&command_results, &control_id, &relay, report)
+        {
+            eprintln!("{} failed to {failure_label}: {error}", "⚠".yellow().bold());
+        }
     })
 }
 
@@ -2419,60 +2422,23 @@ async fn run_daemon_connection(
                                     return;
                                 }
                             };
-                            let claim_key = match runtime.claim(&intent).await
+                            if let Some((label, report)) = execute_claimed_or_deduped_daemon_spawn(
+                                &runtime,
+                                &intent,
+                                initial_agent_token,
+                                DaemonSpawnDelivery::Socket,
+                                true,
+                            )
+                            .await
+                                && let Err(err) = send_command_result(
+                                    command_results,
+                                    &control_id,
+                                    relay,
+                                    report,
+                                )
                             {
-                                DaemonSpawnClaim::Existing(existing) => {
-                                    let message = existing.into_report(&intent);
-                                    let relay = relay.clone();
-                                    if let Err(err) = send_command_result(
-                                        command_results,
-                                        &control_id,
-                                        &relay,
-                                        message,
-                                    ) {
-                                        eprintln!(
-                                            "{} failed to ack duplicate daemon spawn result; keeping daemon online: {err}",
-                                            "⚠".yellow().bold()
-                                        );
-                                    }
-                                    return;
-                                }
-                                DaemonSpawnClaim::Conflict => {
-                                    let message = conflicting_daemon_spawn_result(&intent);
-                                    let relay = relay.clone();
-                                    if let Err(err) = send_command_result(
-                                        command_results,
-                                        &control_id,
-                                        &relay,
-                                        message,
-                                    ) {
-                                        eprintln!(
-                                            "{} failed to report conflicting daemon spawn result; keeping daemon online: {err}",
-                                            "⚠".yellow().bold()
-                                        );
-                                    }
-                                    return;
-                                }
-                                DaemonSpawnClaim::Inflight => return,
-                                DaemonSpawnClaim::Claimed(claim_key) => claim_key,
-                            };
-                            let log = DaemonSpawnLog {
-                                runtime: &intent.runtime,
-                                workspace_name: &intent.workspace.display_name,
-                                agent_name: &intent.agent_name,
-                            };
-                            let message = runtime.execute_claimed(
-                                &intent, initial_agent_token, DaemonSpawnDelivery::Socket, claim_key, Some(log),
-                            ).await;
-                            let relay = relay.clone();
-                            if let Err(err) = send_command_result(
-                                command_results,
-                                &control_id,
-                                &relay,
-                                message,
-                            ) {
                                 eprintln!(
-                                    "{} failed to send daemon spawn result; keeping daemon online: {err}",
+                                    "{} failed to {label}; keeping daemon online: {err}",
                                     "⚠".yellow().bold()
                                 );
                             }
@@ -2562,88 +2528,52 @@ async fn run_daemon_connection(
                     }
                     MachineDaemonConnectionEvent::Command(command @ MachineDaemonCommand::MachineRecoverReply { .. }) => {
                         let Some((control_id, _)) = command_dispatch else { continue; };
-                        let hub_url = hub_url.to_string();
-                        let broker = request_broker.clone(); let relay = relay.clone(); let journal = command_results.clone();
-                        config::spawn_profile_task(async move {
-                            if admit_deferred_daemon_command(&hub_url, &relay, &command).await.is_err() {
-                                return;
-                            }
-                            if let Ok(report) = runtime_reply_recovery::execute(broker.as_ref(), command).await
-                                && let Err(error) = send_command_result(&journal, &control_id, &relay, report) {
-                                    eprintln!("Reply recovery result remains pending: {error}");
-                                }
+                        let broker = request_broker.clone();
+                        spawn_admitted_daemon_command(hub_url, &relay, &command_results, control_id, command, "send reply recovery result", move |_context, command| async move {
+                            runtime_reply_recovery::execute(broker.as_ref(), command).await.ok()
                         });
                     }
                     MachineDaemonConnectionEvent::Command(command @ MachineDaemonCommand::MachineRequestResolve { .. }) => {
-                        let Some(broker) = request_broker.clone() else {
-                            continue;
-                        };
+                        let Some(broker) = request_broker.clone() else { continue; };
                         let (control_id, _) = command_dispatch.expect("command has a control ID");
-                        spawn_admitted_daemon_command(hub_url, &relay, &command_results, control_id, command, move |context, command| async move {
-                            let DeferredDaemonCommandContext { relay, command_results, control_id, .. } = context;
+                        spawn_admitted_daemon_command(hub_url, &relay, &command_results, control_id, command, "send daemon request resolve result", move |_context, command| async move {
                             let MachineDaemonCommand::MachineRequestResolve {
                                 request_id,
                                 daemon_request_id,
-                                decision,
-                                remember,
-                                secret_grant_id,
-                                resolved_by,
-                                resolved_by_label,
                                 relay_lease,
+                                ..
                             } = command
                             else {
-                                return;
+                                return None;
                             };
                             // Host-command approvals are gone: an older Hub's card
                             // learns that nothing will run.
-                            let _ = (decision, remember, secret_grant_id, resolved_by, resolved_by_label);
-                            let daemon_request_id_for_result = daemon_request_id;
-                            let (ok, status, error): (bool, Option<String>, Option<String>) = (
-                                false,
-                                None,
-                                Some("This xMatrix daemon no longer runs approved host commands".to_string()),
-                            );
-                            let relay = relay.clone();
-                            let report = MachineDaemonReport::MachineRequestResolveResult {
+                            Some(MachineDaemonReport::MachineRequestResolveResult {
                                 request_id,
-                                daemon_request_id: daemon_request_id_for_result,
+                                daemon_request_id,
                                 machine_id: broker.machine_id.clone(),
                                 host_id: None,
-                                ok,
-                                status,
-                                error,
+                                ok: false,
+                                status: None,
+                                error: Some("This xMatrix daemon no longer runs approved host commands".to_string()),
                                 relay_lease,
-                            };
-                            if let Err(err) = send_command_result(
-                                &command_results,
-                                &control_id,
-                                &relay,
-                                report,
-                            ) {
-                                eprintln!(
-                                    "{} failed to send daemon request resolve result: {err}",
-                                    "⚠".yellow().bold()
-                                );
-                            }
+                            })
                         });
                     }
                     MachineDaemonConnectionEvent::Command(command @ MachineDaemonCommand::MachineWorktreeCleanup { .. }) => {
                         let (control_id, _) = command_dispatch.expect("command has a control ID");
-                        spawn_admitted_daemon_command(hub_url, &relay, &command_results, control_id, command, move |context, command| async move {
-                            let DeferredDaemonCommandContext { relay, command_results, control_id, .. } = context;
+                        spawn_admitted_daemon_command(hub_url, &relay, &command_results, control_id, command, "report worktree cleanup", move |_context, command| async move {
                             let MachineDaemonCommand::MachineWorktreeCleanup {
                                 request_id,
                                 workspace,
                                 channel_id,
                                 scope_channel_id,
                                 worktree_path,
-                                branch: _,
-                                base_ref: _,
-                                reason: _,
                                 relay_lease,
+                                ..
                             } = command
                             else {
-                                return;
+                                return None;
                             };
                             let result = match (
                                 std::fs::canonicalize(&worktree_path),
@@ -2658,7 +2588,7 @@ async fn run_daemon_connection(
                                 Ok(needs_snapshot) => (true, Some(true), Some(needs_snapshot), None),
                                 Err(error) => (false, Some(false), Some(true), Some(error)),
                             };
-                            let report = MachineDaemonReport::MachineWorktreeCleanupResult {
+                            Some(MachineDaemonReport::MachineWorktreeCleanupResult {
                                 request_id,
                                 workspace,
                                 channel_id,
@@ -2668,85 +2598,46 @@ async fn run_daemon_connection(
                                 needs_cleanup,
                                 error,
                                 relay_lease,
-                            };
-                            if let Err(error) = send_command_result(
-                                &command_results,
-                                &control_id,
-                                &relay,
-                                report,
-                            ) {
-                                eprintln!("{} failed to report worktree cleanup: {error}", "⚠".yellow().bold());
-                            }
+                            })
                         });
                     }
                     MachineDaemonConnectionEvent::Command(command @ MachineDaemonCommand::MachineQuotaProbe { .. }) => {
                         let (control_id, _) = command_dispatch.expect("command has a control ID");
-                        spawn_admitted_daemon_command(hub_url, &relay, &command_results, control_id, command, move |context, command| async move {
-                            let DeferredDaemonCommandContext { relay, command_results, control_id, .. } = context;
+                        spawn_admitted_daemon_command(hub_url, &relay, &command_results, control_id, command, "report quota probe result", move |_context, command| async move {
                             let MachineDaemonCommand::MachineQuotaProbe { request_id, probe, relay_lease } = command else {
-                                return;
+                                return None;
                             };
-                            let report = runtime_daemon_quota_probe::execute_machine_quota_probe(
-                                request_id,
-                                probe,
-                                relay_lease,
-                            )
-                            .await;
-                            if let Err(error) = send_command_result(&command_results, &control_id, &relay, report) {
-                                eprintln!("{} failed to report quota probe result: {error}", "⚠".yellow().bold());
-                            }
+                            Some(runtime_daemon_quota_probe::execute_machine_quota_probe(request_id, probe, relay_lease).await)
                         });
                     }
                     MachineDaemonConnectionEvent::Command(command @ MachineDaemonCommand::MachineHarnessAction { .. }) => {
                         let (control_id, _) = command_dispatch.expect("command has a control ID");
                         let run_registry = run_registry.clone();
-                        spawn_admitted_daemon_command(hub_url, &relay, &command_results, control_id, command, move |context, command| async move {
-                            let DeferredDaemonCommandContext { hub_url, relay, command_results, control_id } = context;
-                            let Some(report) = execute_leased_harness_action(&hub_url, &relay, &run_registry, command).await else {
-                                return;
-                            };
-                            if let Err(error) = send_command_result(&command_results, &control_id, &relay, report) {
-                                eprintln!("{} failed to report harness action result: {error}", "⚠".yellow().bold());
-                            }
+                        spawn_admitted_daemon_command(hub_url, &relay, &command_results, control_id, command, "report harness action result", move |context, command| async move {
+                            execute_leased_harness_action(&context.hub_url, &context.relay, &run_registry, command).await
                         });
                     }
                     MachineDaemonConnectionEvent::Command(command @ MachineDaemonCommand::MachineTextTask { .. }) => {
                         let (control_id, _) = command_dispatch.expect("command has a control ID");
-                        spawn_admitted_daemon_command(hub_url, &relay, &command_results, control_id, command, move |context, command| async move {
-                            let DeferredDaemonCommandContext { hub_url, relay, command_results, control_id } = context;
-                            let Some(report) = execute_leased_text_task(&hub_url, &relay, command).await else {
-                                return;
-                            };
-                            if let Err(error) = send_command_result(&command_results, &control_id, &relay, report) {
-                                eprintln!("{} failed to report text task result: {error}", "⚠".yellow().bold());
-                            }
+                        spawn_admitted_daemon_command(hub_url, &relay, &command_results, control_id, command, "report text task result", move |context, command| async move {
+                            execute_leased_text_task(&context.hub_url, &context.relay, command).await
                         });
                     }
                     MachineDaemonConnectionEvent::Command(command @ MachineDaemonCommand::MachineSleepAgent { .. }) => {
                         let (control_id, _) = command_dispatch.expect("command has a control ID");
                         let registry = run_registry.clone();
-                        spawn_admitted_daemon_command(hub_url, &relay, &command_results, control_id, command, move |context, command| async move {
-                            let DeferredDaemonCommandContext { relay, command_results, control_id, .. } = context;
-                            let Some(report) = execute_sleep_on_hub_word(&registry, command).await else {
-                                return;
-                            };
-                            if let Err(error) = send_command_result(&command_results, &control_id, &relay, report) {
-                                eprintln!("{} failed to report sleep result: {error}", "⚠".yellow().bold());
-                            }
+                        spawn_admitted_daemon_command(hub_url, &relay, &command_results, control_id, command, "report sleep result", move |_context, command| async move {
+                            execute_sleep_on_hub_word(&registry, command).await
                         });
                     }
                     MachineDaemonConnectionEvent::Command(command @ MachineDaemonCommand::MachineLogExcerpt { .. }) => {
                         let (control_id, _) = command_dispatch.expect("command has a control ID");
-                        spawn_admitted_daemon_command(hub_url, &relay, &command_results, control_id, command, move |context, command| async move {
-                            let DeferredDaemonCommandContext { relay, command_results, control_id, .. } = context;
+                        spawn_admitted_daemon_command(hub_url, &relay, &command_results, control_id, command, "report log excerpt", move |_context, command| async move {
                             let MachineDaemonCommand::MachineLogExcerpt { request_id, relay_lease } = command else {
-                                return;
+                                return None;
                             };
                             let result = crate::runtime_daemon_log_excerpt::read_redacted_daemon_log().await;
-                            let report = MachineDaemonReport::MachineLogExcerptResult { request_id, result, relay_lease };
-                            if let Err(error) = send_command_result(&command_results, &control_id, &relay, report) {
-                                eprintln!("{} failed to report log excerpt: {error}", "⚠".yellow().bold());
-                            }
+                            Some(MachineDaemonReport::MachineLogExcerptResult { request_id, result, relay_lease })
                         });
                     }
                     MachineDaemonConnectionEvent::Command(command @ MachineDaemonCommand::MachineWorktreeAction { .. }) => {
@@ -2757,14 +2648,8 @@ async fn run_daemon_connection(
                             .values()
                             .filter_map(|child| child.cwd.clone())
                             .collect();
-                        spawn_admitted_daemon_command(hub_url, &relay, &command_results, control_id, command, move |context, command| async move {
-                            let DeferredDaemonCommandContext { hub_url, relay, command_results, control_id } = context;
-                            let Some(report) = execute_leased_worktree_action(&hub_url, &relay, live_cwds, command).await else {
-                                return;
-                            };
-                            if let Err(error) = send_command_result(&command_results, &control_id, &relay, report) {
-                                eprintln!("{} failed to report worktree action result: {error}", "⚠".yellow().bold());
-                            }
+                        spawn_admitted_daemon_command(hub_url, &relay, &command_results, control_id, command, "report worktree action result", move |context, command| async move {
+                            execute_leased_worktree_action(&context.hub_url, &context.relay, live_cwds, command).await
                         });
                     }
                     MachineDaemonConnectionEvent::Disconnected { reason } => {
