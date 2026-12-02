@@ -32,6 +32,7 @@ Set under `hub.vars` (or derived from the origins) in `deploy/profiles/<name>.js
 | `SUPPORT_SPACE_ID` | var | Space that receives support handoffs; defaults to PLATFORM_ADMIN_SPACE_ID. Unset with it: handing a conversation to support answers 503. |
 | `XMATRIX_EMAIL_FROM` | var | Sender address for sign-in mail; defaults to `noreply@` the Web origin's host. |
 | `XMATRIX_INVITE_EMAIL_FROM` | var | Sender address for invites; defaults to XMATRIX_EMAIL_FROM. |
+| `XMATRIX_RELEASE_CHANNEL` | var | Release channel derived from `version.json` at Hub render time (`beta` for `-beta.*` releases, `stable` otherwise). Used for beta-default feature gates. |
 | `XMATRIX_RUNTIME_LOCATION_HINT` | var | Durable Object location hint (e.g. `apac`) for Runtime cells, which must sit next to PostgreSQL. Unset: cells are created near their first caller. |
 
 ## Optional features
@@ -41,6 +42,7 @@ Leave unset to keep the feature off.
 | Name | Kind | What it does |
 | --- | --- | --- |
 | `APPLE_SUBSCRIPTIONS_CONFIG` | secret | Private App Store Server key, app identity, allowed products and sandbox Space allowlist. Unset disables Apple subscription purchases. |
+| `BLOCK_REVISIONS_ENABLED` | var | Controls Phase 2 `data.block_revisions` writes and `@x:history`/`@x:undo` REPL commands (`"true"` forces on, `"false"` turns off immediately with zero impact on the main message path). Unset: on for `XMATRIX_RELEASE_CHANNEL="beta"`, off for stable/production. |
 | `CONNECTOR_DINGTALK_COMPANY_CONFIG` | secret | Verified company-console JSON: suite-ticket protocol, sync-http delivery, numeric suiteId, developerCorpId, appId and approved templateId/templateField. Requires complete native suite keys; unset keeps company routes and actions unavailable. |
 | `CONNECTOR_GOOGLEPLAY_STORAGE_SCOPE` | var | Set to `1` once Google OAuth verification approves `devstorage.read_only` for Google Play Console bulk reports (`store_reports`). Unset keeps Google Play OAuth on its two verified scopes. |
 | `DIAGNOSTICS_AE` | binding | Analytics Engine dataset for client diagnostics. Unset: diagnostics are dropped. |

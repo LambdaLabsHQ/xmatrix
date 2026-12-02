@@ -13,6 +13,7 @@ import {
   type AuthorityDatabaseSession,
   type AppendPostgresMessage,
   type MessagePrincipal,
+  type BlockRevisionRecord,
   type PostgresMessageSenderIdentity,
   type PostgresMessageAgentRunIdentity,
   type PostgresMessagePlacement,
@@ -50,6 +51,7 @@ import {
   type MessageCoordinationDurations,
 } from "./postgres-coordination-observability";
 import { POSTGRES_MESSAGE_CONNECT_TIMEOUT_MS } from "./postgres-message-database-policy";
+import { isBlockRevisionsEnabled } from "./block-revision-flag";
 import type { Env } from "./types";
 import { platformAdminSpaceId } from "./admin-platform-access";
 import {
@@ -952,10 +954,23 @@ export async function postgresMessageMutation(
     expectedEntityVersion, principal: actor,
   };
   if (family === "recall-message" || family === "delete-message") {
+    const recordBlockRevision = isBlockRevisionsEnabled(env);
+    let previousBody: string | null = null;
+    if (recordBlockRevision && typeof candidate.payloadBundleBase64 === "string") {
+      try {
+        previousBody = decodeRelayV2MessagePayloadBundle(
+          base64UrlDecodeBytes(candidate.payloadBundleBase64),
+        ).body;
+      } catch {
+        previousBody = null;
+      }
+    }
     const result = await messages.tombstone({
       ...base,
       kind: family === "recall-message" ? "recall" : "delete",
       redactedContentHash: REDACTED_CONTENT_HASH,
+      recordBlockRevision,
+      ...(recordBlockRevision ? { previousBody } : {}),
     });
     return {
       ...result,
@@ -1018,7 +1033,21 @@ export async function postgresMessageMutation(
       ...(residual === undefined ? {} : { residual }),
     });
     const stored = postgresPreparedMessage(prepared);
-    const result = await messages.updatePrepared({ ...base, editedAt, prepared: stored });
+    const recordBlockRevision = family === "edit-message" && isBlockRevisionsEnabled(env);
+    const sourceExecutionId = typeof input.sourceExecutionId === "string" && input.sourceExecutionId.trim()
+      ? input.sourceExecutionId.trim().slice(0, 300)
+      : undefined;
+    const result = await messages.updatePrepared({
+      ...base,
+      editedAt,
+      prepared: stored,
+      recordBlockRevision,
+      ...(recordBlockRevision ? {
+        previousBody: bundle.body,
+        nextBody: body,
+        ...(sourceExecutionId ? { sourceExecutionId } : {}),
+      } : {}),
+    });
     if (family !== "edit-message") return result;
     // The edited message as every reader of the Channel now sees it, for the
     // live update the commit path delivers (channel-messages.ts).
@@ -1245,6 +1274,8 @@ async function updateEditableRelayMessage<TPlan extends {
   const receipt = await messages.updatePrepared({
     requestId, commandId, requestDigest, spaceId, channelId, messageId,
     expectedEntityVersion, principal: actor, editedAt, prepared: stored, access: input.access,
+    // Activity/live-status blocks are status counters, never block revision history (design §2.5).
+    recordBlockRevision: false,
   });
   return {
     plan,
@@ -1791,4 +1822,168 @@ export async function postgresMessageSearch(
     }
   }
   return { results, execution: "budget_exhausted", ...(beforeRank ? { resumeToken: beforeRank } : {}) };
+}
+
+/**
+ * Read per-block revision history (`data.block_revisions`) for one block in an
+ * authorized Channel (enforcing read access on both viewing Channel and
+ * `home_container_id`).
+ */
+export async function postgresBlockHistory(
+  env: Env,
+  input: {
+    channelId: string;
+    blockId: string;
+    principal: AuthorityPrincipal;
+    limit?: number;
+  },
+  dependencies: PostgresMessageDependencies = {},
+): Promise<{
+  blockId: string;
+  channelId: string;
+  homeContainerId: string;
+  currentVersion: number;
+  recalledAt: string | null;
+  revisions: BlockRevisionRecord[];
+}> {
+  const { actor, requestId, channelId, spaceId, messages } =
+    await postgresMessageQueryContextFromDependencies(env, input, "block-history", dependencies);
+  return messages.listBlockRevisions({
+    requestId,
+    spaceId,
+    channelId,
+    blockId: bounded(input.blockId, "blockId"),
+    principal: actor,
+    ...(input.limit !== undefined ? { limit: input.limit } : {}),
+  });
+}
+
+/**
+ * Revert one block's content by one step (or to an explicit prior revision)
+ * under `home_container_id` write permission and optimistic version fencing
+ * (`block_undo_conflict` on concurrent edit).
+ */
+export async function postgresBlockUndo(
+  env: Env,
+  input: {
+    commandId: string;
+    channelId: string;
+    blockId: string;
+    principal: AuthorityPrincipal;
+    targetRevision?: number;
+    expectedEntityVersion?: number;
+  },
+  dependencies: PostgresMessageDependencies = {},
+): Promise<Record<string, unknown>> {
+  const { commandId, actor, requestId, channelId, spaceId, messages } =
+    await postgresMessageCommandContextFromInput(env, input, "block-undo", dependencies);
+  const blockId = bounded(input.blockId, "blockId");
+  const preflight = await messages.readBlockUndoTarget({
+    requestId,
+    spaceId,
+    channelId,
+    blockId,
+    principal: actor,
+    ...(input.targetRevision !== undefined ? { targetRevision: input.targetRevision } : {}),
+  });
+  if (input.expectedEntityVersion !== undefined &&
+      preflight.currentVersion !== Number(input.expectedEntityVersion)) {
+    throw new MessageAuthorityError(
+      "block_undo_conflict",
+      409,
+      `Block ${blockId} was concurrently modified (current v${preflight.currentVersion}, expected v${input.expectedEntityVersion})`,
+    );
+  }
+  const target = preflight.targetRevision;
+  if (!target) {
+    throw new MessageAuthorityError(
+      "block_undo_unavailable",
+      409,
+      input.targetRevision !== undefined
+        ? `Revision v${input.targetRevision} is not available for block ${blockId}`
+        : `Block ${blockId} has no earlier revision to undo to`,
+    );
+  }
+  if (preflight.currentRevision && target.revision === preflight.currentRevision.revision) {
+    throw new MessageAuthorityError(
+      "block_undo_unavailable",
+      409,
+      `Block ${blockId} is already at revision v${target.revision}`,
+    );
+  }
+  if (typeof target.payloadBundleBase64 !== "string" || !target.payloadBundleBase64) {
+    throw new MessageAuthorityError(
+      "block_revision_unrestorable",
+      409,
+      `Revision v${target.revision} of block ${blockId} is a redacted tombstone and cannot be restored`,
+    );
+  }
+  const candidate = preflight.candidate;
+  const targetBundle = decodeRelayV2MessagePayloadBundle(
+    base64UrlDecodeBytes(target.payloadBundleBase64),
+  );
+  let previousBody: string | null = null;
+  if (typeof candidate.payloadBundleBase64 === "string" && candidate.payloadBundleBase64) {
+    try {
+      previousBody = decodeRelayV2MessagePayloadBundle(
+        base64UrlDecodeBytes(candidate.payloadBundleBase64),
+      ).body;
+    } catch {
+      previousBody = null;
+    }
+  }
+  const restoredAt = new Date().toISOString();
+  const prepared = await prepareRelayV2MessageRecord({
+    messageId: blockId,
+    channelId,
+    timelineSequence: Number(candidate.sequence),
+    senderKind: String(candidate.senderKind),
+    senderId: String(candidate.senderId),
+    messageKind: String(candidate.messageKind),
+    payloadSchemaVersion: RELAY_V2_MESSAGE_PAYLOAD_SCHEMA_VERSION,
+    entityVersion: preflight.currentVersion + 1,
+    sentAt: String(candidate.sentAt),
+    editedAt: restoredAt,
+    body: targetBundle.body,
+    senderSnapshot: targetBundle.senderSnapshot,
+    ...(targetBundle.residual === undefined ? {} : { residual: targetBundle.residual }),
+  });
+  const stored = postgresPreparedMessage(prepared);
+  const requestDigest = await sha256Hex(canonicalJson({
+    family: "block-undo",
+    channelId,
+    blockId,
+    targetRevision: target.revision,
+    expectedEntityVersion: preflight.currentVersion,
+  }));
+  const result = await messages.undoBlockRevision({
+    requestId,
+    commandId,
+    requestDigest,
+    spaceId,
+    channelId,
+    messageId: blockId,
+    expectedEntityVersion: preflight.currentVersion,
+    principal: actor,
+    prepared: stored,
+    restoredAt,
+    targetRevisionNumber: target.revision,
+    previousBody,
+    restoredBody: targetBundle.body,
+  });
+  return {
+    ...result,
+    restoredMessage: {
+      ...postgresProductMessage({
+        ...candidate,
+        payloadBundleBase64: stored.payloadBundleBase64,
+        bodyHash: stored.bodyHash,
+        senderSnapshotDigest: stored.senderSnapshotDigest,
+        recordDigest: stored.recordDigest,
+        editedAt: result.editedAt,
+        recalledAt: null,
+      }),
+      entityVersion: result.entityVersion,
+    },
+  };
 }

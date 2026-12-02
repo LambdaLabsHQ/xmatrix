@@ -8,6 +8,9 @@ export interface MessageRow extends QueryResultRow {
   timeline_sequence: string | number;
   position?: string | null;
   parent_message_id?: string | null;
+  container_kind?: string | null;
+  block_kind?: string | null;
+  home_container_id?: string | null;
   entity_version: string | number;
   author_kind: string;
   author_id: string;
