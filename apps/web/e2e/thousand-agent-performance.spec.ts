@@ -53,7 +53,7 @@ test(`${AGENTS} Agents across ${CHANNELS} Channels stay below ten percent with b
   const send = await openWorkingAgentsSpace(page, space, messages, "Row 40:",
     { routeSocket: nativeSocket ? routeNativeHumanSocket : undefined, initialAgentList: [] });
   await conversationOpened(page);
-  await expect(page.locator(".app-agent-work-intent:not(.app-agent-work-intent-stale)")).toHaveCount(FOCUSED_INSTANCES);
+  await expect(page.locator(".app-details [data-rail-agent]")).toHaveCount(FOCUSED_INSTANCES);
   await page.waitForLoadState("networkidle");
   await delay(2_000);
   const cdp = await page.context().newCDPSession(page);
@@ -121,7 +121,7 @@ test(`${AGENTS} Agents across ${CHANNELS} Channels stay below ten percent with b
     workerPackets: nativeTraffic?.workerPackets,
   })}`);
   console.log(`[thousand-agent-renders] ${JSON.stringify(renders)}`);
-  await expect(page.locator(".app-agent-work-intent:not(.app-agent-work-intent-stale)")).toHaveCount(FOCUSED_INSTANCES);
+  await expect(page.locator(".app-details [data-rail-agent]")).toHaveCount(FOCUSED_INSTANCES);
   expect(traffic.reports).toBe(REPORTS_PER_SECOND * SECONDS);
   expect(traffic.snapshots).toBe(traffic.reports);
   expect(traffic.last).toBe(sent - 1);

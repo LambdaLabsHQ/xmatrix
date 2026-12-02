@@ -2277,9 +2277,22 @@ export const ChannelDetails = memo(function ChannelDetails({
             reborningAgentInstanceIds={reborningAgentInstanceIds}
             onStopAgentInstance={onStopAgentInstance}
             onRebornAgentInstance={onRebornAgentInstance}
-            onHandoffAgentInstance={onHandoffAgentInstance}
-            onOpenAgentTrace={onOpenAgentTrace}
-            onJumpToMessage={onJumpToMessage}
+            onHandoffAgentInstance={onHandoffAgentInstance
+              ? (instanceId, instance, agentName) => {
+                if (mobileOverlayOpen) onCloseMobileOverlay?.();
+                onHandoffAgentInstance(instanceId, instance, agentName);
+              }
+              : undefined}
+            onOpenAgentTrace={(target) => {
+              if (mobileOverlayOpen) onCloseMobileOverlay?.();
+              onOpenAgentTrace(target);
+            }}
+            onJumpToMessage={onJumpToMessage
+              ? (messageId) => {
+                if (mobileOverlayOpen) onCloseMobileOverlay?.();
+                onJumpToMessage(messageId);
+              }
+              : undefined}
             renderChips={renderAgentChips}
           />
 
@@ -2578,7 +2591,6 @@ export function MeterTag({
 }
 
 export {
-  agentInstanceBranchLabel,
   agentInstanceDisplayName,
 } from "./workspace-shell-message-model";
 

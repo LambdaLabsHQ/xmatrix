@@ -61,15 +61,6 @@ export function useRealtimeChannelValue<T extends string | number | boolean | nu
   return useRealtimeChannelSnapshot(channel, channel?.id ?? "", source, select);
 }
 
-/** select must return the same reference for unchanged presentation, including
- * repeated snapshot reads. Keep its cache scoped to this Channel and inputs. */
-export function useRealtimeChannelSelection<T>(
-  channel: ChannelSnapshot | null, select: (channel: LiveChannel | null) => T,
-  source?: LiveChannelSource,
-) {
-  return useRealtimeChannelSnapshot(channel, channel?.id ?? "", source, select);
-}
-
 /** Who an Instance is and where it runs, without what it is doing now. Only
  * leaving or going offline changes its status here; busy and idle read as
  * online. Rest and offlineReason stay, so residency reads as before. */

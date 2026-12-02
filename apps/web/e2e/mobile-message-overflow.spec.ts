@@ -135,9 +135,11 @@ test("mobile messages can scroll completely above the floating instance control"
 
   await openGeneralChannelWithHistory(page, channel, history);
   const timeline = page.locator(".app-message-timeline");
-  const instanceControl = page.getByRole("button", { name: /Open Codex.*codex:1/ });
+  const composer = page.locator(".app-composer");
   const lastMessage = page.locator(".app-message-row").last();
-  await expect(instanceControl).toBeVisible();
+  await expect(page.locator(".app-agent-work-item")).toHaveCount(0);
+  await expect(page.locator(".app-channel-bottom-dock")).toHaveCount(0);
+  await expect(composer).toBeVisible();
   await expect(lastMessage).toBeVisible();
 
   await timeline.evaluate((element) => {
@@ -145,11 +147,14 @@ test("mobile messages can scroll completely above the floating instance control"
   });
 
   await expect.poll(async () => {
-    const [lastMessageBox, instanceBox] = await Promise.all([
+    const [lastMessageBox, composerBox] = await Promise.all([
       lastMessage.boundingBox(),
-      instanceControl.boundingBox(),
+      composer.boundingBox(),
     ]);
-    if (!lastMessageBox || !instanceBox) return Number.NEGATIVE_INFINITY;
-    return instanceBox.y - (lastMessageBox.y + lastMessageBox.height);
+    if (!lastMessageBox || !composerBox) return Number.NEGATIVE_INFINITY;
+    return composerBox.y - (lastMessageBox.y + lastMessageBox.height);
   }).toBeGreaterThanOrEqual(12);
+
+  await page.locator(".app-mobile-channel-more-button").tap();
+  await expect(page.locator(".app-details").getByRole("button", { name: "Open @Codex:1 instance details" })).toBeVisible();
 });

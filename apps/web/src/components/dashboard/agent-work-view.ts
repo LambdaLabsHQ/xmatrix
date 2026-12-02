@@ -1,30 +1,13 @@
-import type { AgentRuntimeIssue, AgentRuntimeNotice, AgentRuntimeWaiting, LiveChannel, FaceOf } from "@xmatrix/protocol";
-import { agentInstanceBranchLabel, type AgentWorkItem } from "./workspace-shell-message-model";
-import { agentInstanceDisplayStatus, presenceStatusLabel } from "./workspace-shell-presence";
-import type { UsageLimitSummary } from "./workspace-shell-domain-types";
-import { shareByKey } from "../../lib/same-value";
-
-/** Display data only. Actions must resolve the full current item by key. */
-export type AgentWorkView = Readonly<{
-  key: string;
-  agentId: string;
-  instanceId: string;
-  label: string;
-  instanceLabel?: string;
-  agentLabel: string;
-  face: FaceOf;
-  displayStatus: string;
-  intent?: string;
-  waiting?: AgentRuntimeWaiting;
-  issue?: AgentRuntimeIssue;
-  notice?: AgentRuntimeNotice;
-  usageLimit?: Pick<UsageLimitSummary, "label" | "severity" | "title">;
-  branchLabel: string;
-  statusLabel?: string;
-  wakeFailureReason?: string;
-  canStop: boolean;
-  canReborn: boolean;
-}>;
+import {
+  channelPresenceInstances,
+  type FaceOf,
+  type LiveChannel,
+  type SerializedAgentInstance,
+} from "@xmatrix/protocol";
+import type { AgentWorkItem } from "./workspace-shell-message-model";
+import { agentInstanceUsageLimit } from "./workspace-shell-formatters";
+import { agentInstanceDisplayStatus, isChannelResidentPresence } from "./workspace-shell-presence";
+import { memberPresence } from "./workspace-shell-recovered";
 
 export function agentWorkDisplayStatus(item: AgentWorkItem): string {
   return agentInstanceDisplayStatus({
@@ -37,59 +20,42 @@ export function agentWorkDisplayStatus(item: AgentWorkItem): string {
   });
 }
 
-export function agentWorkCanReborn(item: AgentWorkItem): boolean {
+export function agentWorkCanReborn(item: {
+  canStop?: boolean;
+  face: FaceOf;
+  instance: SerializedAgentInstance;
+}): boolean {
   if (item.canStop === false || item.face.kind === "system") return false;
   const channelInstanceId = item.instance.channelInstanceId?.trim();
   return Boolean(channelInstanceId && /^[1-9]\d*$/.test(channelInstanceId));
 }
 
-function project(item: AgentWorkItem): AgentWorkView {
-  const displayStatus = agentWorkDisplayStatus(item);
-  const waiting = displayStatus === "waiting" ? item.instance.runtimeState?.waiting : undefined;
-  // Only what the dock shows: a view is kept while it says the same, so a
-  // field nothing draws would redraw it each time the field moved.
-  const limit = item.usageLimit;
-  return {
-    key: item.key, agentId: item.agentId, instanceId: item.instance.id,
-    label: item.label, instanceLabel: item.instance.label, agentLabel: item.agentLabel,
-    face: item.face,
-    displayStatus, intent: item.intent, waiting,
-    issue: item.instance.runtimeState?.issue, notice: item.instance.runtimeState?.notice,
-    usageLimit: limit && { label: limit.label, severity: limit.severity, title: limit.title },
-    branchLabel: agentInstanceBranchLabel(item.instance),
-    statusLabel: waiting ? undefined : presenceStatusLabel({
-      status: displayStatus, activity: displayStatus === "busy" ? undefined : item.activity,
-    }),
-    wakeFailureReason: item.instance.rest === "wake_failed" ? item.instance.restReason : undefined,
-    canStop: item.canStop !== false, canReborn: agentWorkCanReborn(item),
-  };
-}
-
-/** A cache of presentation, never an authority for live interactions. Derive
- * full work first so trace phases, quota resets and launch expiry still apply. */
-export function createAgentWorkSelection(build: (channel: LiveChannel | null) => AgentWorkItem[],
-  initialViews: readonly AgentWorkView[] = []) {
-  let source: LiveChannel | null | undefined;
-  let views = initialViews;
-  return (channel: LiveChannel | null): readonly AgentWorkView[] => {
-    if (source === channel) return views;
-    source = channel;
-    views = shareByKey(views, build(channel).map(project), view => view.key);
-    return views;
-  };
-}
-
 /**
- * Whether the dock still holds an Instance once the timeline draws its work.
- * The dock keeps only what asks for a person: an Instance waiting, in trouble,
- * near its limit, starting or gone. One at work whose step the timeline shows
- * (`timelineLive`) is left to its row there, and one at rest to its messages.
+ * Number of resident Instances in a Channel currently surfacing a symptom that
+ * asks for a person's attention (waiting, runtime issue/notice, wake failure,
+ * or hard usage limit). Drives the compact indicator on narrow viewports where
+ * Channel details lives behind the header drawer.
  */
-export function dockHoldsWork(item: AgentWorkView, timelineLive: ReadonlySet<string>): boolean {
-  if (item.waiting || item.issue || item.notice || item.usageLimit || item.wakeFailureReason) return true;
-  if (item.displayStatus === "idle") return false;
-  if (item.displayStatus === "busy") return !timelineLive.has(item.instanceId);
-  return true;
+export function channelAgentAttentionCount(channel: LiveChannel | null): number {
+  if (!channel) return 0;
+  let count = 0;
+  for (const instance of channelPresenceInstances(channel.presence)) {
+    if (!isChannelResidentPresence(instance)) continue;
+    const presence = memberPresence(channel, instance.id);
+    if (presence.kind !== "agent") continue;
+    const usageLimit = agentInstanceUsageLimit(presence, instance);
+    const state = instance.runtimeState;
+    if (
+      state?.issue ||
+      state?.notice ||
+      state?.waiting ||
+      instance.rest === "wake_failed" ||
+      usageLimit?.severity === "limit"
+    ) {
+      count += 1;
+    }
+  }
+  return count;
 }
 
 /** No Instance has a lifecycle request (stop, reborn, handoff) being sent. */

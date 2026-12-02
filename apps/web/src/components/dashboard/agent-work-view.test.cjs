@@ -2,30 +2,56 @@ const assert = require("node:assert/strict");
 const test = require("node:test");
 require("./typescript-require.cjs").installTypeScriptRequire();
 
-const { createAgentWorkSelection, NO_BUSY_INSTANCES, withBusyInstance } = require("./agent-work-view.ts");
+const { channelAgentAttentionCount, NO_BUSY_INSTANCES, withBusyInstance } = require("./agent-work-view.ts");
 
-/** claude:1 at work, waiting on `count` background tasks it started. */
-function waitingOnTasks(count) {
+function channelWithInstances(instances) {
   return {
-    key: "instance-claude-1", agentId: "agent:claude", label: "claude:1", agentLabel: "claude",
-    face: { kind: "agent", name: "claude", harness: "claude", id: "instance-claude-1" },
-    status: "busy", canStop: true,
-    instance: {
-      id: "instance-claude-1", channelInstanceId: "1", label: "claude:1", status: "busy",
-      runtimeState: { status: "running", waiting: { kind: "background", count, sinceMillis: 1_000 } },
+    id: "channel-1",
+    presence: {
+      humans: new Map(),
+      instances: new Map(instances.map((instance) => [instance.id, instance])),
     },
+    members: instances.map((instance) => ({
+      memberId: instance.id,
+      kind: "agent",
+      registration: { harness: "claude", name: instance.agentName },
+    })),
   };
 }
 
-test("the dock follows the number of background tasks still running", () => {
-  let items = [waitingOnTasks(2)];
-  const select = createAgentWorkSelection(() => items);
-  const first = select({ id: "channel-1" });
-  assert.equal(first[0].waiting?.count, 2);
-  // The same report again keeps the views the dock already drew.
-  assert.equal(select({ id: "channel-2" }), first);
-  items = [waitingOnTasks(3)];
-  assert.equal(select({ id: "channel-3" })[0].waiting?.count, 3);
+test("channelAgentAttentionCount counts only resident instances asking for attention", () => {
+  const quiet = {
+    id: "instance-quiet",
+    channelInstanceId: "1",
+    agentName: "claude",
+    status: "online",
+  };
+  const waiting = {
+    id: "instance-waiting",
+    channelInstanceId: "2",
+    agentName: "codex",
+    status: "busy",
+    runtimeState: { status: "running", waiting: { kind: "background", count: 2, sinceMillis: 1_000 } },
+  };
+  const failedWake = {
+    id: "instance-failed",
+    channelInstanceId: "3",
+    agentName: "gemini",
+    status: "offline",
+    rest: "wake_failed",
+    restReason: "Machine offline",
+  };
+  const stopped = {
+    id: "instance-stopped",
+    channelInstanceId: "4",
+    agentName: "claude",
+    status: "offline",
+    offlineReason: "stopped",
+  };
+
+  assert.equal(channelAgentAttentionCount(null), 0);
+  assert.equal(channelAgentAttentionCount(channelWithInstances([quiet, stopped])), 0);
+  assert.equal(channelAgentAttentionCount(channelWithInstances([quiet, waiting, failedWake, stopped])), 2);
 });
 
 test("a second Instance can be stopped while the first stop is still being sent", () => {
@@ -40,18 +66,4 @@ test("a second Instance can be stopped while the first stop is still being sent"
   assert.deepEqual([...second], ["instance-codex-1"]);
   assert.equal(withBusyInstance(second, "instance-codex-1", true), second);
   assert.equal(withBusyInstance(second, "instance-codex-1", false), NO_BUSY_INSTANCES);
-});
-
-const { dockHoldsWork } = require("./agent-work-view.ts");
-
-test("the dock keeps what asks for a person and leaves live work and rest to the timeline", () => {
-  const view = (fields) => ({ instanceId: "i-1", displayStatus: "busy", ...fields });
-  const live = new Set(["i-1"]);
-  assert.equal(dockHoldsWork(view({}), live), false, "at work and drawn in the timeline");
-  assert.equal(dockHoldsWork(view({}), new Set()), true, "at work with no live output to draw");
-  assert.equal(dockHoldsWork(view({ displayStatus: "idle" }), new Set()), false, "at rest");
-  assert.equal(dockHoldsWork(view({ displayStatus: "waiting", waiting: { kind: "background" } }), live), true);
-  assert.equal(dockHoldsWork(view({ issue: { kind: "retrying" } }), live), true);
-  assert.equal(dockHoldsWork(view({ usageLimit: { label: "90%", severity: "warning", title: "" } }), live), true);
-  assert.equal(dockHoldsWork(view({ displayStatus: "offline" }), new Set()), true);
 });

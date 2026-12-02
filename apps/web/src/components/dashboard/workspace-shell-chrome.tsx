@@ -2,6 +2,7 @@
 
 import { AnimatedIcon } from "@/components/ui/animated-icon";
 import { useDecorationAnimationGroup } from "@/components/ui/decoration-animation";
+import { channelAgentAttentionCount } from "./agent-work-view";
 import { useRealtimeChannelValue } from "./realtime-channels";
 
 import { normalizeChannelSearchText } from "./workspace-shell-search-model";
@@ -11,6 +12,7 @@ import type { CreateAction } from "./list-create";
 import { useGlobalSearchClearance } from "./global-search-clearance";
 import { StarAsk, openRepositoryToStar, useStarPrompt } from "./star-prompt";
 import { BetaTag } from "./status-tag";
+import { statusInkClass } from "@/components/ui/status-tone";
 
 import {
   agentInstanceDisplayName,
@@ -606,6 +608,7 @@ export function TopWorkspaceBar({
     channel: Boolean(channel), page: Boolean(page), composing, conversationOverPage: Boolean(onClosePageConversation),
   });
   const showMoreBack = view !== "messages" && view !== "more" && MORE_TAB_VIEWS.includes(view);
+  const mobileAgentAttention = useRealtimeChannelValue(channel, channelAgentAttentionCount);
   const currentSpace = currentSpaceId
     ? spaces.find((space) => space.id === currentSpaceId) || null
     : null;
@@ -818,8 +821,9 @@ export function TopWorkspaceBar({
         {conversationOpen && channel && onOpenChannelDetails && !companion && (
           <button
             type="button"
-            title="More"
+            title={mobileAgentAttention > 0 ? `More (${mobileAgentAttention} agent needs attention)` : "More"}
             aria-label="More"
+            data-agent-attention={mobileAgentAttention > 0 ? mobileAgentAttention : undefined}
             onClick={(event) => {
               event.preventDefault();
               event.stopPropagation();
@@ -828,6 +832,12 @@ export function TopWorkspaceBar({
             className="app-mobile-channel-more-button relative z-10 flex size-8 shrink-0 items-center justify-center rounded-md text-muted-foreground hover:bg-card/10 hover:text-foreground md:hidden"
           >
             <MoreHorizontal className="size-5" />
+            {mobileAgentAttention > 0 && (
+              <span
+                aria-hidden="true"
+                className={statusInkClass("attention", "pointer-events-none absolute top-1.5 right-1.5 size-2 rounded-full bg-current")}
+              />
+            )}
           </button>
         )}
       </div>
@@ -1262,6 +1272,7 @@ export const ChannelHeader = memo(function ChannelHeader({
     return `${summary.online}/${summary.total}`;
   }, [channelSpace]);
   const presenceLabel = useRealtimeChannelValue(channel, humanPresenceLabel);
+  const agentAttentionCount = useRealtimeChannelValue(channel, channelAgentAttentionCount);
   const channelHeading = channel ? channelTitle(channel) : "channels";
   const editableName = channel ? channelHeading : null;
   const currentUserRole = channelSpace ? spaceRoleFor(channelSpace, currentUserId) : "viewer";
@@ -1376,10 +1387,11 @@ export const ChannelHeader = memo(function ChannelHeader({
       <div className="app-channel-header-actions ml-auto flex shrink-0 items-center justify-end gap-1">
         <button
           type="button"
-          title="Channel details"
+          title={agentAttentionCount > 0 ? `Channel details (${agentAttentionCount} agent needs attention)` : "Channel details"}
           aria-label="Channel details"
+          data-agent-attention={agentAttentionCount > 0 ? agentAttentionCount : undefined}
           onClick={onToggleMembers}
-          className="flex h-8 items-center gap-1 rounded px-2 text-sm text-muted-foreground hover:bg-muted xl:hidden"
+          className="relative flex h-8 items-center gap-1 rounded px-2 text-sm text-muted-foreground hover:bg-muted xl:hidden"
         >
           <MoreHorizontal className="size-4" />
           {presenceLabel !== null
@@ -1387,6 +1399,12 @@ export const ChannelHeader = memo(function ChannelHeader({
             : channel
               ? visibleHumanChannelMembers(channel, channelSpace).length
               : 0}
+          {agentAttentionCount > 0 && (
+            <span
+              aria-hidden="true"
+              className={statusInkClass("attention", "size-2 shrink-0 rounded-full bg-current")}
+            />
+          )}
         </button>
         {actions}
         {channel && (
