@@ -112,10 +112,11 @@ test("mobile document channel: idle hides run bar, generous margins, working cur
   await expect(bottomRow.locator("[data-working-cursor-line]")).toHaveCount(0);
   await expect(bottomRow.locator('[data-working-cursor-caret="true"]')).toHaveCount(0);
 
-  // Off-viewport counter appears above without auto-jumping the reader.
+  // Off-viewport sliding avatar indicator appears above without auto-jumping the reader.
   const aboveCounter = page.getByTestId("working-cursor-edge-above");
   await expect(aboveCounter).toBeVisible();
-  await expect(aboveCounter).toContainText("上面 1 块在变");
+  await expect(aboveCounter.locator(".identity-avatar-face")).toHaveCount(1);
+  await expect(aboveCounter).toContainText("正在改 · 工作光标");
   await page.screenshot({ path: testInfo.outputPath("mobile-02-active-waiting.png") });
 
   // 3. Tapping the top Run status bar opens the full-screen Runs view with shared WorkingCursorRow + controls.
@@ -141,7 +142,10 @@ test("mobile document channel: idle hides run bar, generous margins, working cur
   await expect(topOldRow).toBeVisible();
   await expect(topOldRow).toHaveAttribute("data-working-cursor-active", "true");
   await expect(topOldRow.locator('[data-working-cursor-caret="true"]')).toBeVisible();
-  await expect(page.getByTestId("working-cursor-edge-below")).toContainText("下面 1 块在变");
+  const belowEdge = page.getByTestId("working-cursor-edge-below");
+  await expect(belowEdge).toBeVisible();
+  await expect(belowEdge.locator(".identity-avatar-face")).toHaveCount(1);
+  await expect(belowEdge).toContainText("在等你 · 批准发布");
   // Jumping onto a block that already has an active collaborative caret must not stack
   // an outer inset bar or legacy working-cursor side line.
   expectNoShadow(await topOldRow.evaluate((el) => getComputedStyle(el).boxShadow));
