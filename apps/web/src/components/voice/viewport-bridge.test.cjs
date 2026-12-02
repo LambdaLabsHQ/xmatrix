@@ -4,6 +4,8 @@ require("../dashboard/typescript-require.cjs").installTypeScriptRequire();
 
 const {
   formatViewportContext,
+  parseDelegatedVoiceDirectives,
+  parseUserViewportCommand,
   parseVoiceDirectives,
   stripVoiceDirectives,
 } = require("./viewport-bridge.ts");
@@ -17,6 +19,30 @@ test("parses viewport and channel-send voice directives and strips them from sub
     { kind: "send", text: "@antigravity 请核对第二段数据" },
   ]);
   assert.equal(stripVoiceDirectives(raw), "好的，我帮你往上翻一点并定位到第二段");
+});
+
+test("parses natural-language delegation and short user viewport commands without false triggers", () => {
+  assert.deepEqual(parseDelegatedVoiceDirectives("请帮用户往下滑一点"), [
+    { kind: "scroll", direction: "down", amount: "small" },
+  ]);
+  assert.deepEqual(parseDelegatedVoiceDirectives("scroll up a full page"), [
+    { kind: "scroll", direction: "up", amount: "page" },
+  ]);
+  assert.deepEqual(parseDelegatedVoiceDirectives("回到刚才的位置"), [{ kind: "back" }]);
+  assert.deepEqual(parseDelegatedVoiceDirectives("highlight #3"), [{ kind: "focus", target: "#3" }]);
+
+  assert.deepEqual(parseUserViewportCommand("往下滑一点"), {
+    kind: "scroll",
+    direction: "down",
+    amount: "small",
+  });
+  assert.deepEqual(parseUserViewportCommand("scroll up"), {
+    kind: "scroll",
+    direction: "up",
+    amount: "half",
+  });
+  assert.equal(parseUserViewportCommand("他也没有办法替我滑动感觉"), null);
+  assert.equal(parseUserViewportCommand("你能不能帮我往下滑？"), null);
 });
 
 test("formats compact viewport context with outline, visible blocks, and pending asks", () => {

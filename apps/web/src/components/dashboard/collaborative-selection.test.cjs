@@ -4,10 +4,15 @@ require("./typescript-require.cjs").installTypeScriptRequire();
 
 const {
   COLLABORATIVE_SELECTION_ALPHA,
+  READING_SELECTION_ALPHA,
+  READING_SELECTION_DURATION_MS,
+  READING_SELECTION_FADE_MS,
   applyCollaborativeSelectionsToHast,
   collaborativeSelectionBackground,
+  extractReadingFocusRange,
   extractWorkingPresenceSelection,
   normalizeSelectionRange,
+  resolveReadingSelectionPhase,
 } = require("./collaborative-selection.ts");
 const {
   collaborativeSelectionsForBlock,
@@ -161,4 +166,65 @@ test("working cursor store preserves optional selectionStart/selectionEnd for Ch
   assert.equal(selections[0].actorId, "user-bob");
   assert.equal(selections[0].start, 6);
   assert.equal(selections[0].end, 18);
+});
+
+test("extractReadingFocusRange selects explicit range, mention clause, or restrained opening phrase without plastering whole blocks", () => {
+  const longBlock = [
+    "## 光标体验优化记录",
+    "今天实测反馈光标跳动偏生硬，而且阅读状态缺乏自然的视线落点。请 @claude:1 看一下这段防抖和丝滑滑移方案，确认没问题后直接合入并推进下一阶段验证。",
+  ].join("\n");
+
+  // 1. Explicit range always wins.
+  assert.deepEqual(
+    extractReadingFocusRange(longBlock, { actorName: "claude:1", explicit: { start: 3, end: 11 } }),
+    { start: 3, end: 11 },
+  );
+
+  // 2. Prioritizes the sentence/clause containing @actorName, bounded <= 72 chars.
+  const mentionSpan = extractReadingFocusRange(longBlock, { actorName: "claude:1" });
+  assert.ok(mentionSpan);
+  const mentionSlice = longBlock.slice(mentionSpan.start, mentionSpan.end);
+  assert.ok(mentionSlice.includes("@claude:1"), `expected mention in "${mentionSlice}"`);
+  assert.ok(mentionSlice.length <= 72, `expected restrained clause <= 72 chars, got ${mentionSlice.length}`);
+
+  // 3. Without mention, skips Markdown heading markers (`## `) and takes the opening phrase.
+  const proseSpan = extractReadingFocusRange(longBlock, { actorName: "codex:2" });
+  assert.ok(proseSpan);
+  assert.equal(longBlock.slice(proseSpan.start, proseSpan.end), "光标体验优化记录");
+
+  // 4. Phase lifecycle transitions visible -> fading -> expired over 2.4s, skipping fade on reduced motion.
+  assert.equal(READING_SELECTION_ALPHA, 0.15);
+  assert.equal(READING_SELECTION_DURATION_MS, 2_400);
+  assert.equal(resolveReadingSelectionPhase(0), "visible");
+  assert.equal(resolveReadingSelectionPhase(READING_SELECTION_DURATION_MS - READING_SELECTION_FADE_MS - 1), "visible");
+  assert.equal(resolveReadingSelectionPhase(READING_SELECTION_DURATION_MS - READING_SELECTION_FADE_MS), "fading");
+  assert.equal(resolveReadingSelectionPhase(READING_SELECTION_DURATION_MS), "expired");
+  assert.equal(resolveReadingSelectionPhase(READING_SELECTION_DURATION_MS - 10, { reducedMotion: true }), "visible");
+  assert.equal(resolveReadingSelectionPhase(READING_SELECTION_DURATION_MS, { reducedMotion: true }), "expired");
+
+  // 5. Reading selection HAST spans carry data-reading-selection="true" with gentler 15% alpha and fade-to-transparent.
+  const tree = paragraphTree("Review @claude:1 proposal carefully.");
+  applyCollaborativeSelectionsToHast(tree, [{
+    start: 0,
+    end: 25,
+    color: "#2563eb",
+    actorId: "inst-1",
+    actorKind: "agent",
+    label: "claude:1",
+    kind: "reading",
+  }]);
+  const readingSpans = findSelectionSpans(tree);
+  assert.equal(readingSpans.length, 1);
+  assert.equal(readingSpans[0].properties.dataReadingSelection, "true");
+  assert.match(String(readingSpans[0].properties.style), /rgba\(37, 99, 235, 0\.15\)/);
+
+  const fadingTree = paragraphTree("Review @claude:1 proposal carefully.");
+  applyCollaborativeSelectionsToHast(fadingTree, [{
+    start: 0,
+    end: 25,
+    color: "#2563eb",
+    kind: "reading",
+    fading: true,
+  }]);
+  assert.match(String(findSelectionSpans(fadingTree)[0].properties.style), /background-color: transparent/);
 });

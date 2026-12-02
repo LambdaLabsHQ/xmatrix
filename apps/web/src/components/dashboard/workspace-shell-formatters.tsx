@@ -176,6 +176,10 @@ export function createMessageMarkdownComponents(
   th: ({ children, node }) => <th scope="col" className="border-x-0 border-t-0 border-b border-border py-[7px] pr-[1.2em] pl-0 text-left text-[0.9em] font-semibold text-muted-foreground align-top">{renderMentionChildren(children, node)}</th>,
   td: ({ children, node }) => <td className="border-x-0 border-t-0 border-b border-border/70 py-[7px] pr-[1.2em] pl-0 align-top">{renderMentionChildren(children, node)}</td>,
   del: ({ children }) => <del className="text-muted-foreground"><NonOperationalMentions>{children}</NonOperationalMentions></del>,
+  span: ({ children, node: _node, ...props }) => {
+    const isSelection = "data-collaborative-selection" in props;
+    return <span {...props}>{isSelection ? renderMentionChildren(children) : children}</span>;
+  },
   section: ({ children, node: _node, ...props }) => <section {...props}><NonOperationalMentions>{children}</NonOperationalMentions></section>,
   input: ({ checked, type }) =>
     type === "checkbox" ? (

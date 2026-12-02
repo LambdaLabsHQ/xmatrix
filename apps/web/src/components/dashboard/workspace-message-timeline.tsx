@@ -211,8 +211,16 @@ import {
   collaborativeSelectionsForBlock,
   type OffscreenActivityItem,
 } from "./working-cursor-state";
-import type { CollaborativeSelectionRange } from "./collaborative-selection";
+import {
+  extractReadingFocusRange,
+  extractWorkingPresenceSelection,
+  READING_SELECTION_DURATION_MS,
+  READING_SELECTION_FADE_MS,
+  resolveReadingSelectionPhase,
+  type CollaborativeSelectionRange,
+} from "./collaborative-selection";
 import { PageCollaborativeCursor } from "../pages/collaborative-cursor";
+import { CursorMotionScopeProvider } from "../pages/cursor-motion";
 import { liveWorkOf } from "./live-reply-rows";
 import { parsePresentedRoutingDecision, RoutingDecisionBoard } from "./routing-decision-board";
 import {
@@ -1763,6 +1771,28 @@ export const MessageTimeline = memo(function MessageTimeline({
             ?? (record.actor.kind === "agent" && message.senderInstanceId === record.actor.id ? message.author : undefined),
         })
       : undefined;
+    const readingAgentRecord = activeBlockCursors?.find(
+      (record) => record.actor.kind === "agent" && record.verb === "reading",
+    );
+    const readingFocus: ReadingFocusDescriptor | undefined = readingAgentRecord
+      ? (() => {
+          const explicitSelection = extractWorkingPresenceSelection(readingAgentRecord);
+          const actorName = resolveCursorActorName(readingAgentRecord)
+            ?? (message.senderInstanceId === readingAgentRecord.actor.id ? message.author : undefined)
+            ?? readingAgentRecord.actor.name
+            ?? readingAgentRecord.actor.id;
+          return {
+            actorId: readingAgentRecord.actor.id,
+            actorName,
+            color: resolveWorkingCursorColor(
+              { kind: "agent", id: readingAgentRecord.actor.id, name: actorName },
+              workingCursorColors,
+            ),
+            since: readingAgentRecord.since,
+            ...explicitSelection,
+          };
+        })()
+      : undefined;
     const extraActiveCursors = attachedLive
       ?.filter((item) => item.actorId !== primaryWorkingCursor?.actorId);
     const parkedCursors = parkedCursorsByBlock.get(messageKey);
@@ -1945,6 +1975,7 @@ export const MessageTimeline = memo(function MessageTimeline({
           workingCursor={primaryWorkingCursor}
           extraActiveCursors={extraActiveCursors && extraActiveCursors.length > 0 ? extraActiveCursors : undefined}
           collaborativeSelections={blockSelections && blockSelections.length > 0 ? blockSelections : undefined}
+          readingFocus={readingFocus}
           parkedCursors={parkedCursors}
           onCursorFlagClick={handleCursorFlagClick}
           turnContinued={continuedTurnFailures.has(message.id)}
@@ -2470,6 +2501,7 @@ export const MessageTimeline = memo(function MessageTimeline({
       <AnsweredQuestionnairesProvider timeline={timeline}>
         <MentionReadChannelScopeProvider scope={mentionReadScope}>
           <CitingConversationContext.Provider value={citingConversation}>
+            <CursorMotionScopeProvider scopeKey={channel?.id ?? null}>
             <div
               data-timeline-frame
               data-desktop-tail-flow={hasDesktopTailDraftFlow ? "true" : undefined}
@@ -2647,12 +2679,81 @@ export const MessageTimeline = memo(function MessageTimeline({
                 />
               )}
             </div>
+            </CursorMotionScopeProvider>
           </CitingConversationContext.Provider>
         </MentionReadChannelScopeProvider>
       </AnsweredQuestionnairesProvider>
     </PageReferenceScopeProvider>
   );
 });
+
+interface ReadingFocusDescriptor {
+  readonly actorId: string;
+  readonly actorName: string;
+  readonly color: string;
+  readonly since: number;
+  readonly selectionStart?: number;
+  readonly selectionEnd?: number;
+}
+
+function useTransientReadingSelection(
+  focus: ReadingFocusDescriptor | undefined,
+  body: string,
+): CollaborativeSelectionRange | undefined {
+  const triggerKey = focus ? `${focus.actorId}:${focus.since}` : null;
+  const [dwellState, setDwellState] = useState<{
+    readonly key: string;
+    readonly phase: "visible" | "fading" | "expired";
+  } | null>(null);
+
+  useEffect(() => {
+    if (!triggerKey) return;
+    const reducedMotion = typeof window !== "undefined"
+      && typeof window.matchMedia === "function"
+      && window.matchMedia("(prefers-reduced-motion: reduce)").matches;
+    const startedAt = Date.now();
+    const fadeDelay = Math.max(0, READING_SELECTION_DURATION_MS - READING_SELECTION_FADE_MS);
+    const fadeTimer = reducedMotion
+      ? null
+      : window.setTimeout(() => {
+          setDwellState({
+            key: triggerKey,
+            phase: resolveReadingSelectionPhase(Math.max(fadeDelay, Date.now() - startedAt), { reducedMotion }),
+          });
+        }, fadeDelay);
+    const expireTimer = window.setTimeout(() => {
+      setDwellState({
+        key: triggerKey,
+        phase: resolveReadingSelectionPhase(READING_SELECTION_DURATION_MS, { reducedMotion }),
+      });
+    }, READING_SELECTION_DURATION_MS);
+    return () => {
+      if (fadeTimer !== null) window.clearTimeout(fadeTimer);
+      window.clearTimeout(expireTimer);
+    };
+  }, [triggerKey]);
+
+  return useMemo<CollaborativeSelectionRange | undefined>(() => {
+    if (!focus || !triggerKey) return undefined;
+    const phase = dwellState?.key === triggerKey ? dwellState.phase : "visible";
+    if (phase === "expired") return undefined;
+    const explicit = typeof focus.selectionStart === "number" && typeof focus.selectionEnd === "number"
+      ? { start: focus.selectionStart, end: focus.selectionEnd }
+      : null;
+    const span = extractReadingFocusRange(body, { actorName: focus.actorName, explicit });
+    if (!span) return undefined;
+    return {
+      start: span.start,
+      end: span.end,
+      color: focus.color,
+      actorId: focus.actorId,
+      actorKind: "agent",
+      label: focus.actorName,
+      kind: "reading",
+      ...(phase === "fading" ? { fading: true } : {}),
+    };
+  }, [body, dwellState, focus, triggerKey]);
+}
 
 const MessageRow = memo(function MessageRow({
   message,
@@ -2693,6 +2794,7 @@ const MessageRow = memo(function MessageRow({
   workingCursor,
   extraActiveCursors,
   collaborativeSelections,
+  readingFocus,
   parkedCursors,
   onCursorFlagClick,
   onHandleApprovalInSidePanel,
@@ -2767,6 +2869,7 @@ const MessageRow = memo(function MessageRow({
   workingCursor?: InlineRowCursorDescriptor;
   extraActiveCursors?: readonly InlineRowCursorDescriptor[];
   collaborativeSelections?: readonly CollaborativeSelectionRange[];
+  readingFocus?: ReadingFocusDescriptor;
   parkedCursors?: readonly InlineRowCursorDescriptor[];
   onCursorFlagClick?: (
     actor: CursorFlagClickActor,
@@ -3411,6 +3514,8 @@ const MessageRow = memo(function MessageRow({
     ) : (
       <div className="flex flex-wrap items-center gap-1.5 py-0.5">
         <PageCollaborativeCursor
+          actorKey={`agent:${liveWorkInstanceId}`}
+          blockId={message.messageId ?? message.id}
           color={liveWorkColor}
           actorKind="agent"
           label={message.author}
@@ -3585,10 +3690,22 @@ const MessageRow = memo(function MessageRow({
   const activeEditRange = activeInlineCursor && !writing
     ? collaborativeInkRange(baselineBodyRef.current, displayBody)
     : undefined;
+  const activeReadingSelection = useTransientReadingSelection(
+    recalled || editing || hasCardBody || writing ? undefined : readingFocus,
+    displayBody,
+  );
+  const mergedCollaborativeSelections = useMemo<readonly CollaborativeSelectionRange[] | undefined>(() => {
+    if (!activeReadingSelection) return collaborativeSelections;
+    if (!collaborativeSelections || collaborativeSelections.length === 0) return [activeReadingSelection];
+    return [activeReadingSelection, ...collaborativeSelections];
+  }, [activeReadingSelection, collaborativeSelections]);
 
   const collaborativeCursor = useMemo<RichMessageCollaborativeCursor | undefined>(() => {
     if (recalled || editing || hasCardBody) return undefined;
+    const cursorBlockId = message.messageId ?? message.id;
     const toActiveNode = (cursor: InlineRowCursorDescriptor) => ({
+      actorKey: `${cursor.actorKind}:${cursor.actorId}`,
+      blockId: cursorBlockId,
       color: cursor.color,
       actorKind: cursor.actorKind,
       label: cursor.label,
@@ -3613,6 +3730,8 @@ const MessageRow = memo(function MessageRow({
         : undefined,
     });
     const toParkedNode = (cursor: InlineRowCursorDescriptor) => ({
+      actorKey: `${cursor.actorKind}:${cursor.actorId}`,
+      blockId: cursorBlockId,
       color: cursor.color,
       actorKind: cursor.actorKind,
       label: cursor.label,
@@ -3657,6 +3776,9 @@ const MessageRow = memo(function MessageRow({
         extras.push(toParkedNode(item));
       }
       return {
+        actorKey: `${activeInlineCursor.actorKind}:${activeInlineCursor.actorId}`,
+        blockId: cursorBlockId,
+        streaming: writing,
         color: activeInlineCursor.color,
         actorKind: activeInlineCursor.actorKind,
         label: activeInlineCursor.label,
@@ -3694,8 +3816,12 @@ const MessageRow = memo(function MessageRow({
     }
     if (restingAgentWorkingCursor) {
       const rest = (parkedCursors ?? []).filter((item) => item.actorId !== restingAgentWorkingCursor.actorId);
+      const readingAnchor = activeReadingSelection && activeReadingSelection.actorId === restingAgentWorkingCursor.actorId
+        ? { editStartOffset: activeReadingSelection.start, editEndOffset: activeReadingSelection.end }
+        : {};
       return {
         ...toParkedNode(restingAgentWorkingCursor),
+        ...readingAnchor,
         ...(rest.length > 0 ? { extraCursors: rest.map(toParkedNode) } : {}),
       };
     }
@@ -3708,7 +3834,7 @@ const MessageRow = memo(function MessageRow({
       };
     }
     return undefined;
-  }, [activeEditRange, activeInlineCursor, displayBody.length, editing, extraActiveCursors, hasCardBody, liveStream.advancing, onCursorFlagClick, parkedCursors, recalled, workingCursor, writing]);
+  }, [activeEditRange, activeInlineCursor, activeReadingSelection, displayBody.length, editing, extraActiveCursors, hasCardBody, liveStream.advancing, message.id, message.messageId, onCursorFlagClick, parkedCursors, recalled, workingCursor, writing]);
 
   const richMessage = useMemo(
     () => prepareRichMessageContent({
@@ -3719,9 +3845,9 @@ const MessageRow = memo(function MessageRow({
       connector: connectorInvocation,
       connectorChip,
       ...(collaborativeCursor ? { collaborativeCursor } : {}),
-      ...(collaborativeSelections && collaborativeSelections.length > 0 ? { collaborativeSelections } : {}),
+      ...(mergedCollaborativeSelections && mergedCollaborativeSelections.length > 0 ? { collaborativeSelections: mergedCollaborativeSelections } : {}),
     }),
-    [hasCardBody, displayBody, collapsible, expanded, writing, markdownComponents, connectorInvocation, connectorChip, collaborativeCursor, collaborativeSelections],
+    [hasCardBody, displayBody, collapsible, expanded, writing, markdownComponents, connectorInvocation, connectorChip, collaborativeCursor, mergedCollaborativeSelections],
   );
   const drawPicture = (place: number) => {
     const attachment = message.attachments?.[place - 1];

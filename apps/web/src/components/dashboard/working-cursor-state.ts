@@ -921,11 +921,49 @@ export function activeWorkingCursorsByBlock(
   return grouped;
 }
 
-interface WorkingCursorStoreOptions {
-  now?: () => number;
+/** Trailing debounce (ms) absorbing transient cross-block non-writing cursor hops. */
+export const WORKING_CURSOR_MOVE_DEBOUNCE_MS = 260;
+
+export interface WorkingCursorTimerScheduler {
+  readonly setTimeout: (fn: () => void, ms: number) => unknown;
+  readonly clearTimeout: (handle: unknown) => void;
 }
 
+interface WorkingCursorStoreOptions {
+  now?: () => number;
+  /** Cross-block non-writing move trailing debounce in ms (defaults to 260ms; `0` disables). */
+  moveDebounceMs?: number;
+  /** Optional custom timer scheduler for deterministic virtual-clock tests. */
+  scheduler?: WorkingCursorTimerScheduler;
+}
+
+const DEFAULT_TIMER_SCHEDULER: WorkingCursorTimerScheduler = {
+  setTimeout: (fn, ms) => globalThis.setTimeout(fn, ms),
+  clearTimeout: (handle) => globalThis.clearTimeout(handle as ReturnType<typeof globalThis.setTimeout>),
+};
+
 const NO_RECORDS: readonly WorkingPresenceRecord[] = [];
+
+type WorkingPresenceSource = "working_presence" | "instance_live";
+
+interface PendingCursorMove {
+  readonly handle: unknown;
+  readonly record: WorkingPresenceRecord;
+  readonly source: WorkingPresenceSource;
+}
+
+function shouldApplyCursorMoveImmediately(
+  prev: WorkingPresenceRecord | undefined,
+  next: WorkingPresenceRecord,
+  moveDebounceMs: number,
+): boolean {
+  if (moveDebounceMs <= 0) return true;
+  if (!prev || !prev.blockId) return true;
+  if (!next.blockId) return true;
+  if (prev.blockId === next.blockId) return true;
+  if (next.verb === "writing" || next.verb === "editing") return true;
+  return false;
+}
 
 /**
  * Lightweight store holding unified `WorkingPresenceRecord`s for the focused Channel,
@@ -933,12 +971,30 @@ const NO_RECORDS: readonly WorkingPresenceRecord[] = [];
  */
 export function createWorkingCursorStore(options: WorkingCursorStoreOptions = {}) {
   const now = options.now ?? Date.now;
+  const moveDebounceMs = Math.max(0, options.moveDebounceMs ?? WORKING_CURSOR_MOVE_DEBOUNCE_MS);
+  const scheduler = options.scheduler ?? DEFAULT_TIMER_SCHEDULER;
   const listeners = new Set<() => void>();
   let state: WorkingCursorState = NO_WORKING_CURSORS;
   let snapshot: readonly WorkingPresenceRecord[] = NO_RECORDS;
   let focusedChannelId: string | null = null;
   let live: { channelId: string | null; ids: ReadonlySet<string> } = { channelId: null, ids: new Set() };
   let knownNames = new Map<string, string>();
+  const pendingMoves = new Map<string, PendingCursorMove>();
+  const actorSources = new Map<string, WorkingPresenceSource>();
+
+  function cancelPendingMove(key: string): void {
+    const existing = pendingMoves.get(key);
+    if (!existing) return;
+    scheduler.clearTimeout(existing.handle);
+    pendingMoves.delete(key);
+  }
+
+  function cancelAllPendingMoves(): void {
+    for (const existing of pendingMoves.values()) {
+      scheduler.clearTimeout(existing.handle);
+    }
+    pendingMoves.clear();
+  }
 
   function enrichActorName(record: WorkingPresenceRecord): WorkingPresenceRecord {
     if (record.actor.kind !== "agent" || cleanActorNameCandidate(record.actor.name)) return record;
@@ -951,8 +1007,41 @@ export function createWorkingCursorStore(options: WorkingCursorStoreOptions = {}
     const pruned = pruneExpiredHumanWorkingPresence(next, now());
     if (pruned === state) return;
     state = pruned;
+    for (const key of actorSources.keys()) {
+      if (!pruned.records.has(key)) actorSources.delete(key);
+    }
     snapshot = pruned.records.size === 0 ? NO_RECORDS : [...pruned.records.values()];
     for (const notify of listeners) notify();
+  }
+
+  function applyRecord(record: WorkingPresenceRecord, source: WorkingPresenceSource): void {
+    const key = workingPresenceActorKey(record.actor);
+    const prev = state.records.get(key);
+    if (shouldApplyCursorMoveImmediately(prev, record, moveDebounceMs)) {
+      cancelPendingMove(key);
+      const nextState = applyWorkingPresenceRecord(state, record);
+      if (nextState.records.has(key)) actorSources.set(key, source);
+      else actorSources.delete(key);
+      commit(nextState);
+      return;
+    }
+
+    // Trailing debounce: absorb intermediate cross-block hops (A -> B -> C within 260ms)
+    // and settle smoothly onto the stable destination block.
+    cancelPendingMove(key);
+    const expectedChannelId = focusedChannelId;
+    const handle = scheduler.setTimeout(() => {
+      const pending = pendingMoves.get(key);
+      if (!pending || pending.handle !== handle) return;
+      pendingMoves.delete(key);
+      if (focusedChannelId !== expectedChannelId) return;
+      const hydrated = enrichActorName(pending.record);
+      const nextState = applyWorkingPresenceRecord(state, hydrated);
+      if (nextState.records.has(key)) actorSources.set(key, pending.source);
+      else actorSources.delete(key);
+      commit(nextState);
+    }, moveDebounceMs);
+    pendingMoves.set(key, { handle, record, source });
   }
 
   return {
@@ -966,7 +1055,7 @@ export function createWorkingCursorStore(options: WorkingCursorStoreOptions = {}
         ...enrichActorName(record),
         ...selection,
       };
-      commit(applyWorkingPresenceRecord(state, enriched));
+      applyRecord(enriched, "working_presence");
     },
     /** Derives an Agent's working-presence record from an `instance_live` frame. */
     receiveLive(frame: unknown): void {
@@ -974,19 +1063,39 @@ export function createWorkingCursorStore(options: WorkingCursorStoreOptions = {}
       const at = now();
       const key = workingPresenceActorKey({ kind: "agent", id: frame.instanceId });
       const prev = state.records.get(key);
+      const pending = pendingMoves.get(key);
+      const effectivePrev = pending?.record ?? prev;
+      const effectiveSource = pending?.source ?? actorSources.get(key);
       const actorName = cleanActorNameCandidate((frame as { actorName?: string }).actorName)
         ?? cleanActorNameCandidate(knownNames.get(frame.instanceId))
-        ?? cleanActorNameCandidate(prev?.actor.name);
-      const derived = workingPresenceFromLiveFrame(frame, prev?.since ?? at, actorName);
+        ?? cleanActorNameCandidate(effectivePrev?.actor.name);
+      const derived = workingPresenceFromLiveFrame(frame, effectivePrev?.since ?? at, actorName);
+      const hasExplicitLiveTarget = Boolean(
+        frame.workingPresence?.blockId || frame.anchorMessageId || frame.replyMessageId,
+      );
+      // Do not let a fallback-only `instance_live` frame (carrying only an older `replyToMessageId`)
+      // snap the cursor backward from a newer block established by `working_presence`.
+      const preservePresenceBlock = !hasExplicitLiveTarget
+        && Boolean(derived.blockId)
+        && effectiveSource === "working_presence"
+        && Boolean(effectivePrev?.blockId)
+        && derived.blockId !== effectivePrev?.blockId;
       const nextSince = frame.workingPresence?.since
-        ?? (prev && isActiveWorkingPresenceVerb(prev.verb) && isActiveWorkingPresenceVerb(derived.verb)
-          && (prev.verb === "waiting") === (derived.verb === "waiting")
-          ? prev.since
+        ?? (effectivePrev && isActiveWorkingPresenceVerb(effectivePrev.verb) && isActiveWorkingPresenceVerb(derived.verb)
+          && (effectivePrev.verb === "waiting") === (derived.verb === "waiting")
+          ? effectivePrev.since
           : at);
-      commit(applyWorkingPresenceRecord(state, { ...derived, since: nextSince }));
+      const nextRecord: WorkingPresenceRecord = {
+        ...derived,
+        ...(preservePresenceBlock && effectivePrev?.blockId ? { blockId: effectivePrev.blockId } : {}),
+        since: nextSince,
+      };
+      applyRecord(nextRecord, preservePresenceBlock ? "working_presence" : "instance_live");
     },
     focus(channelId: string | null): void {
       if (channelId === focusedChannelId) return;
+      cancelAllPendingMoves();
+      actorSources.clear();
       focusedChannelId = channelId;
       knownNames = new Map();
       commit(NO_WORKING_CURSORS);
@@ -999,6 +1108,11 @@ export function createWorkingCursorStore(options: WorkingCursorStoreOptions = {}
           for (const [id, name] of names) {
             const clean = cleanActorNameCandidate(name);
             if (clean) knownNames.set(id, clean);
+          }
+        }
+        for (const [key, pending] of pendingMoves.entries()) {
+          if (pending.record.actor.kind === "agent" && !ids.has(pending.record.actor.id)) {
+            cancelPendingMove(key);
           }
         }
         let nextState = keepLiveWorkingCursorAgents(state, ids);
@@ -1021,6 +1135,8 @@ export function createWorkingCursorStore(options: WorkingCursorStoreOptions = {}
       return () => void listeners.delete(listener);
     },
     clear: () => {
+      cancelAllPendingMoves();
+      actorSources.clear();
       focusedChannelId = null;
       live = { channelId: null, ids: new Set() };
       knownNames = new Map();

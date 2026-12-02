@@ -27,6 +27,7 @@ function harness() {
     // oxlint-disable-next-line unicorn/no-thenable
     app: { whenReady: () => ({ then: callback => { completion = callback(); } }), on() {} },
     applyDesktopNativeTheme() {},
+    installDesktopPermissionHandlers() {},
     loadDesktopProfileSelection: () => { calls.push("profile-start"); return profile; },
     registerIpcHandlers: () => calls.push("bridge-registered"),
     createWindow: () => calls.push("window-load"),

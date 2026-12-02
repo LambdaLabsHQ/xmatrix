@@ -9,6 +9,12 @@
  */
 
 export const COLLABORATIVE_SELECTION_ALPHA = 0.22;
+/** Softer translucent tint for transient Agent reading ("思考框选") highlights. */
+export const READING_SELECTION_ALPHA = 0.15;
+/** Total dwell window (ms) before a transient reading highlight fades out cleanly. */
+export const READING_SELECTION_DURATION_MS = 2_400;
+/** Smooth fade-out tail (ms) at the end of the reading dwell window. */
+export const READING_SELECTION_FADE_MS = 380;
 
 export interface CollaborativeSelectionRange {
   readonly start: number;
@@ -17,6 +23,10 @@ export interface CollaborativeSelectionRange {
   readonly actorId?: string;
   readonly actorKind?: "agent" | "user";
   readonly label?: string;
+  /** `"reading"` uses the gentler 15% tint, `data-reading-selection="true"`, and smooth fade-out. */
+  readonly kind?: "selection" | "reading";
+  /** True during the fade-out tail of a transient reading selection. */
+  readonly fading?: boolean;
 }
 
 export interface NormalizedSelectionOffsets {
@@ -80,6 +90,178 @@ export function normalizeSelectionRange(
     return { start: clampedStart, end: clampedEnd };
   }
   return { start: floorStart, end: floorEnd };
+}
+
+/**
+ * Resolves the lifecycle phase of a transient reading selection (`visible` -> `fading` -> `expired`)
+ * over its `~2.4s` dwell window. Under reduced motion, skips the fade tail and clears cleanly at expiry.
+ */
+export function resolveReadingSelectionPhase(
+  elapsedMs: number,
+  options?: {
+    readonly durationMs?: number;
+    readonly fadeMs?: number;
+    readonly reducedMotion?: boolean;
+  },
+): "visible" | "fading" | "expired" {
+  const durationMs = options?.durationMs ?? READING_SELECTION_DURATION_MS;
+  const fadeMs = options?.fadeMs ?? READING_SELECTION_FADE_MS;
+  if (elapsedMs < 0 || elapsedMs >= durationMs) return "expired";
+  if (!options?.reducedMotion && fadeMs > 0 && elapsedMs >= Math.max(0, durationMs - fadeMs)) {
+    return "fading";
+  }
+  return "visible";
+}
+
+const READING_MIN_CLAUSE_CHARS = 18;
+const READING_MAX_CLAUSE_CHARS = 72;
+const READING_SOFT_BREAK_PATTERN = /[。！？.!?;；\n]/u;
+const READING_CLAUSE_BREAK_PATTERN = /[，,：:、—–-]/u;
+
+function trimReadingSpan(text: string, rawStart: number, rawEnd: number): { readonly start: number; readonly end: number } | null {
+  let start = Math.max(0, rawStart);
+  let end = Math.min(text.length, rawEnd);
+  while (start < end && /[\s*`_~#>]/u.test(text[start]!)) start += 1;
+  while (end > start && /[\s*`_~]/u.test(text[end - 1]!)) end -= 1;
+  return start < end ? { start, end } : null;
+}
+
+function findNonCodeProseSpan(body: string): { readonly start: number; readonly end: number } | null {
+  let offset = 0;
+  let inFence = false;
+  for (const line of body.split("\n")) {
+    const lineStart = offset;
+    const lineEnd = lineStart + line.length;
+    offset = lineEnd + 1;
+    const trimmed = line.trim();
+    if (trimmed.startsWith("```") || trimmed.startsWith("~~~")) {
+      inFence = !inFence;
+      continue;
+    }
+    if (inFence || !trimmed || /^\|?[-:\s|]+\|?$/u.test(trimmed)) continue;
+    const prefixMatch = /^\s*(?:#{1,6}\s+|>\s*|[-*+]\s+(?:\[[ xX]\]\s+)?|\d+\.\s+)/u.exec(line);
+    const contentStart = lineStart + (prefixMatch ? prefixMatch[0].length : 0);
+    const span = trimReadingSpan(body, contentStart, lineEnd);
+    if (span) return span;
+  }
+  return null;
+}
+
+function clampReadingClause(
+  body: string,
+  clauseStart: number,
+  clauseEnd: number,
+  anchorStart?: number,
+  anchorEnd?: number,
+): { readonly start: number; readonly end: number } | null {
+  const trimmed = trimReadingSpan(body, clauseStart, clauseEnd);
+  if (!trimmed) return null;
+  let { start, end } = trimmed;
+
+  if (end - start <= READING_MAX_CLAUSE_CHARS) {
+    // Even within 72 chars, stop at the first complete sentence boundary past 18 chars.
+    for (let i = start + READING_MIN_CLAUSE_CHARS; i < end; i += 1) {
+      if (READING_SOFT_BREAK_PATTERN.test(body[i]!)) {
+        const candidateEnd = i + 1;
+        if (anchorEnd === undefined || candidateEnd >= anchorEnd) {
+          end = candidateEnd;
+          break;
+        }
+      }
+    }
+    return trimReadingSpan(body, start, end);
+  }
+
+  // If anchored on a mention later in the line, center a crisp <=72 char window around it.
+  if (anchorStart !== undefined && anchorEnd !== undefined && anchorEnd - start > READING_MAX_CLAUSE_CHARS) {
+    start = Math.max(start, anchorStart - 24);
+    while (start > trimmed.start && start < anchorStart && !/[\s，,。！？.!?;；]/u.test(body[start - 1]!)) {
+      start += 1;
+    }
+  }
+
+  const limit = Math.min(end, start + READING_MAX_CLAUSE_CHARS);
+  let cut = limit;
+  // Prefer a sentence or clause punctuation break between [start + 20, limit].
+  let bestPunct = -1;
+  for (let i = start + READING_MIN_CLAUSE_CHARS; i < limit; i += 1) {
+    const ch = body[i]!;
+    if (READING_SOFT_BREAK_PATTERN.test(ch)) {
+      if (anchorEnd === undefined || i + 1 >= anchorEnd) {
+        bestPunct = i + 1;
+        break;
+      }
+    } else if (READING_CLAUSE_BREAK_PATTERN.test(ch) && (anchorEnd === undefined || i >= anchorEnd)) {
+      bestPunct = i;
+    }
+  }
+  if (bestPunct > start) {
+    cut = bestPunct;
+  } else if (cut < end && /[A-Za-z0-9]/u.test(body[cut - 1]!) && /[A-Za-z0-9]/u.test(body[cut]!)) {
+    // Avoid slicing an ASCII word mid-token.
+    const prevSpace = body.lastIndexOf(" ", cut);
+    if (prevSpace >= start + READING_MIN_CLAUSE_CHARS && (anchorEnd === undefined || prevSpace >= anchorEnd)) {
+      cut = prevSpace;
+    }
+  }
+  return trimReadingSpan(body, start, cut);
+}
+
+/**
+ * Extracts a restrained, human-like reading focus clause (~18–72 chars) from a block's
+ * Markdown body for transient Agent `verb: "reading"` highlighting:
+ * 1. Uses explicit `selectionStart < selectionEnd` when provided by the protocol.
+ * 2. Otherwise prioritizes the sentence/clause containing `@actorName` (or base `@name`).
+ * 3. Otherwise highlights the opening natural sentence/phrase (never plastering the whole block).
+ */
+export function extractReadingFocusRange(
+  body: string,
+  options?: {
+    readonly actorName?: string;
+    readonly explicit?: { readonly start: number; readonly end: number } | null;
+  },
+): { readonly start: number; readonly end: number } | null {
+  if (!body || !body.trim()) return null;
+  if (options?.explicit) {
+    const valid = normalizeSelectionRange(options.explicit.start, options.explicit.end, body.length);
+    if (valid) return valid;
+  }
+
+  const cleanActor = options?.actorName?.trim().replace(/^@+/, "");
+  if (cleanActor) {
+    const baseName = cleanActor.split(":")[0];
+    const needles = baseName && baseName !== cleanActor
+      ? [`@${cleanActor}`, `@${baseName}`]
+      : [`@${cleanActor}`];
+    const lowerBody = body.toLowerCase();
+    for (const needle of needles) {
+      const idx = lowerBody.indexOf(needle.toLowerCase());
+      if (idx < 0) continue;
+      const mentionEnd = idx + needle.length;
+      let lineStart = body.lastIndexOf("\n", idx) + 1;
+      let lineEnd = body.indexOf("\n", mentionEnd);
+      if (lineEnd < 0) lineEnd = body.length;
+      // Narrow to the sentence containing the mention inside that line.
+      for (let i = idx - 1; i >= lineStart; i -= 1) {
+        if (READING_SOFT_BREAK_PATTERN.test(body[i]!)) {
+          lineStart = i + 1;
+          break;
+        }
+      }
+      for (let i = mentionEnd; i < lineEnd; i += 1) {
+        if (READING_SOFT_BREAK_PATTERN.test(body[i]!)) {
+          lineEnd = i + 1;
+          break;
+        }
+      }
+      const mentionSpan = clampReadingClause(body, lineStart, lineEnd, idx, mentionEnd);
+      if (mentionSpan) return mentionSpan;
+    }
+  }
+
+  const prose = findNonCodeProseSpan(body);
+  if (!prose) return null;
+  return clampReadingClause(body, prose.start, prose.end);
 }
 
 /**
@@ -191,17 +373,25 @@ export function applyCollaborativeSelectionsToHast(
           // Layer translucent spans cleanly when multiple collaborators overlap; top-most wins metadata.
           let wrapped: SelectionHastNode = { type: "text", value: slice };
           for (const range of covering) {
+            const isReading = range.kind === "reading";
+            const bg = isReading
+              ? (range.fading ? "transparent" : collaborativeSelectionBackground(range.color, READING_SELECTION_ALPHA))
+              : collaborativeSelectionBackground(range.color);
+            const style = isReading
+              ? `background-color: ${bg}; border-radius: 2px; transition: background-color ${READING_SELECTION_FADE_MS}ms ease-out;`
+              : `background-color: ${bg}; border-radius: 2px;`;
             wrapped = {
               type: "element",
               tagName: "span",
               properties: {
                 className: ["app-collaborative-selection"],
                 dataCollaborativeSelection: "true",
+                ...(isReading ? { dataReadingSelection: "true" } : {}),
                 dataSelectionColor: range.color,
                 ...(range.actorId ? { dataSelectionActorId: range.actorId } : {}),
                 ...(range.actorKind ? { dataSelectionActorKind: range.actorKind } : {}),
                 ...(range.label ? { dataSelectionLabel: range.label } : {}),
-                style: `background-color: ${collaborativeSelectionBackground(range.color)}; border-radius: 2px;`,
+                style,
               },
               children: [wrapped],
             };

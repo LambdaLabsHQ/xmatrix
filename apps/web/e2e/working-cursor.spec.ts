@@ -1293,3 +1293,111 @@ test("Trace = Attention renders non-blinking reading cursor with 在看, keeps r
   sendPresence({ verb: "idle" });
   await expect(caret).toHaveCount(0);
 });
+
+test("cursor FLIP glide animates smoothly across blocks and settles with zero residual transform, while reduced-motion skips animation", async ({ page }) => {
+  const space = workingAgentsSpace(1, "glide", { focusedInstances: 1 });
+  const agent = space.agents[0]!;
+  const inst = agent.instances[0]!;
+  const history = channelHistory(2, "glide", (row) => (
+    row === 1
+      ? "请 @agent0:1 看一下这段光标防抖与丝滑滑移方案，阅读时先用柔和的思考框选标出关注句，再自然淡出。"
+      : "第二段：切换到写入态时，光标立刻以 260ms 缓出曲线丝滑滑落至此，且正常写作严格保持零背景高亮。"
+  ));
+  const firstId = history[0]!.messageId;
+  const secondId = history[1]!.messageId;
+
+  const send = await openWorkingAgentsSpace(page, space, history, "第二段：切换到写入态时");
+  const row1 = page.locator(`[data-timeline-row-id="message:${firstId}"]`);
+  const row2 = page.locator(`[data-timeline-row-id="message:${secondId}"]`);
+  await expect(row1).toBeVisible();
+  await expect(row2).toBeVisible();
+
+  // Spy on Element.prototype.animate for collaborative cursors so we assert exact Web Animations FLIP invocations.
+  await page.evaluate(() => {
+    const log: Array<{ actorKey: string | null; duration: number | null; keyframes: unknown }> = [];
+    (window as unknown as { __cursorAnimLog?: typeof log }).__cursorAnimLog = log;
+    const origAnimate = Element.prototype.animate;
+    Element.prototype.animate = function patchedAnimate(keyframes, options) {
+      if (this.getAttribute("data-working-cursor-caret") === "true") {
+        const duration = typeof options === "number"
+          ? options
+          : typeof options === "object" && options && "duration" in options && typeof options.duration === "number"
+            ? options.duration
+            : null;
+        log.push({ actorKey: this.getAttribute("data-cursor-actor-key"), duration, keyframes });
+      }
+      return origAnimate.call(this, keyframes, options);
+    };
+  });
+
+  const sendPresence = (blockId: string, verb: string) =>
+    send({
+      type: "working_presence",
+      channelId: E2E_CHANNEL.id,
+      record: {
+        actor: { kind: "agent", id: inst.id, name: inst.label },
+        blockId,
+        verb,
+        since: Date.now(),
+      },
+    });
+
+  // Anchor on Block 1 first (0ms immediate) -> transient reading focus selection ("思考框选") appears softly and clears cleanly on switch/expiry.
+  sendPresence(firstId, "reading");
+  const caret1 = row1.locator('[data-working-cursor-caret="true"]');
+  const readingHighlight1 = row1.locator('[data-reading-selection="true"]');
+  await expect(caret1).toBeVisible();
+  await expect(caret1).toHaveAttribute("data-cursor-actor-key", `agent:${inst.id}`);
+  await expect(readingHighlight1.first()).toBeVisible();
+  if (process.env.READING_SELECTION_SCREENSHOT_DIR) {
+    await page.screenshot({ path: `${process.env.READING_SELECTION_SCREENSHOT_DIR}/reading-selection-1280.png` });
+  }
+
+  // Wait > 2.4s dwell window -> transient reading highlight fades out and disappears automatically while cursor stays parked.
+  await expect(readingHighlight1).toHaveCount(0, { timeout: 4_000 });
+  await expect(caret1).toBeVisible();
+
+  // Move to Block 2 (writing -> 0ms immediate cross-block move) -> must fire 260ms FLIP glide animation and emit ZERO reading highlight.
+  sendPresence(secondId, "writing");
+  const caret2 = row2.locator('[data-working-cursor-caret="true"]');
+  await expect(caret2).toBeVisible();
+  await expect(caret1).toHaveCount(0);
+  await expect(row2.locator('[data-reading-selection="true"]')).toHaveCount(0);
+
+  const normalLog = await page.evaluate(() => (
+    (window as unknown as { __cursorAnimLog?: Array<{ actorKey: string | null; duration: number | null; keyframes: Array<{ transform?: string }> }> }).__cursorAnimLog ?? []
+  ));
+  expect(normalLog.length).toBeGreaterThanOrEqual(1);
+  const crossBlockAnim = normalLog[normalLog.length - 1]!;
+  expect(crossBlockAnim.actorKey).toBe(`agent:${inst.id}`);
+  expect(crossBlockAnim.duration).toBe(260);
+  expect(String(crossBlockAnim.keyframes[0]?.transform ?? "")).toContain("translate3d(");
+  expect(crossBlockAnim.keyframes[1]?.transform).toBe("translate3d(0, 0, 0)");
+
+  // After the 260ms glide completes, the cursor settles cleanly with zero residual transform inside row 2.
+  await page.waitForTimeout(350);
+  const settled = await caret2.evaluate((el) => {
+    const rect = el.getBoundingClientRect();
+    const rowRect = el.closest('[data-timeline-row-id]')!.getBoundingClientRect();
+    return {
+      transform: getComputedStyle(el).transform,
+      insideRow: rect.top >= rowRect.top - 4 && rect.bottom <= rowRect.bottom + 4,
+    };
+  });
+  expect(settled.transform).toBe("none");
+  expect(settled.insideRow).toBe(true);
+
+  // Under prefers-reduced-motion: reduce, hopping back to Block 1 triggers zero FLIP animation and leaves transform = none.
+  await page.emulateMedia({ reducedMotion: "reduce" });
+  const beforeReducedCount = normalLog.length;
+  sendPresence(firstId, "editing");
+  await expect(caret1).toBeVisible();
+  await expect(caret2).toHaveCount(0);
+
+  const reducedState = await caret1.evaluate((el) => ({
+    logCount: ((window as unknown as { __cursorAnimLog?: unknown[] }).__cursorAnimLog ?? []).length,
+    transform: getComputedStyle(el).transform,
+  }));
+  expect(reducedState.logCount).toBe(beforeReducedCount);
+  expect(reducedState.transform).toBe("none");
+});

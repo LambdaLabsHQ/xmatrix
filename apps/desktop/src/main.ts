@@ -17,12 +17,18 @@ import {
   powerMonitor,
   pushNotifications,
   screen,
+  session,
+  systemPreferences,
   type IpcMainInvokeEvent,
   type MessageBoxOptions,
   type MenuItemConstructorOptions,
   net,
   shell,
 } from "electron";
+import {
+  desktopPermissionCheckDecision,
+  desktopPermissionDecision,
+} from "./media-permissions";
 import { autoUpdater } from "electron-updater";
 import {
   commandLooksLikeXmatrixDaemon,
@@ -3038,8 +3044,50 @@ function dropStaleRendererConnections() {
   }
 }
 
+function installDesktopPermissionHandlers(): void {
+  const defaultSession = session.defaultSession;
+  defaultSession.setPermissionCheckHandler((webContents, permission, requestingOrigin, details) => {
+    const origin = requestingOrigin || (webContents && !webContents.isDestroyed() ? webContents.getURL() : "");
+    const macosMicrophoneStatus =
+      process.platform === "darwin" && permission === "media"
+        ? systemPreferences.getMediaAccessStatus("microphone")
+        : undefined;
+    return desktopPermissionCheckDecision({
+      permission,
+      requestingOrigin: origin,
+      mediaType: details.mediaType,
+      isTrustedOrigin: isTrustedAppUrl,
+      macosMicrophoneStatus,
+    });
+  });
+
+  defaultSession.setPermissionRequestHandler((webContents, permission, callback, details) => {
+    const requestingUrl =
+      details.requestingUrl || (!webContents.isDestroyed() ? webContents.getURL() : "");
+    const mediaTypes = "mediaTypes" in details ? details.mediaTypes : undefined;
+    const decision = desktopPermissionDecision({
+      permission,
+      requestingUrl,
+      mediaTypes,
+      isTrustedUrl: isTrustedAppUrl,
+    });
+    if (decision === "deny") {
+      callback(false);
+      return;
+    }
+    if (decision === "ask-macos-microphone" && process.platform === "darwin") {
+      void systemPreferences
+        .askForMediaAccess("microphone")
+        .then((granted) => callback(granted), () => callback(false));
+      return;
+    }
+    callback(true);
+  });
+}
+
 app.whenReady().then(async () => {
   applyDesktopNativeTheme();
+  installDesktopPermissionHandlers();
   desktopProfileReady = loadDesktopProfileSelection();
   registerIpcHandlers();
   createWindow();

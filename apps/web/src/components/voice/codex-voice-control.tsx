@@ -18,11 +18,15 @@ import {
   buildVoiceSystemInstructions,
   captureViewportSnapshot,
   createViewportController,
+  findActiveScrollRoot,
   formatViewportContext,
+  parseDelegatedVoiceDirectives,
+  parseUserViewportCommand,
   parseVoiceDirectives,
   stripVoiceDirectives,
   type ViewportController,
   type VoiceContainerKind,
+  type VoiceDirective,
 } from "./viewport-bridge";
 
 type VoiceUiState = "idle" | "connecting" | "live" | "muted" | "error";
@@ -54,6 +58,7 @@ export const CodexVoiceControl = memo(function CodexVoiceControl({
   const viewportRef = useRef<ViewportController | null>(null);
   const focusedBlockIdRef = useRef<string | undefined>(undefined);
   const lastContextDigestRef = useRef<string>("");
+  const lastViewportActionAtRef = useRef<number>(0);
   const containerRef = useRef({ containerKind, containerId, containerTitle });
   containerRef.current = { containerKind, containerId, containerTitle };
 
@@ -92,6 +97,7 @@ export const CodexVoiceControl = memo(function CodexVoiceControl({
     viewportRef.current?.dispose();
     viewportRef.current = createViewportController(containerKind);
 
+    let scrollDebounce: ReturnType<typeof setTimeout> | null = null;
     const pushViewportContext = () => {
       const activeSession = sessionRef.current;
       if (!activeSession) return;
@@ -103,9 +109,18 @@ export const CodexVoiceControl = memo(function CodexVoiceControl({
       void activeSession.appendContext("developer", formatted);
     };
 
+    const scheduleScrollSync = () => {
+      if (scrollDebounce) clearTimeout(scrollDebounce);
+      scrollDebounce = setTimeout(pushViewportContext, 400);
+    };
+
+    const scrollRoot = findActiveScrollRoot(containerKind);
+    scrollRoot?.addEventListener("scroll", scheduleScrollSync, { passive: true });
     pushViewportContext();
     const timer = setInterval(pushViewportContext, 2_500);
     return () => {
+      scrollRoot?.removeEventListener("scroll", scheduleScrollSync);
+      if (scrollDebounce) clearTimeout(scrollDebounce);
       clearInterval(timer);
     };
   }, [containerId, containerKind, containerTitle, uiState]);
@@ -114,8 +129,8 @@ export const CodexVoiceControl = memo(function CodexVoiceControl({
     setTranscripts((prev) => [...prev.slice(-19), entry]);
   }, []);
 
-  const handleDirectives = useCallback(async (rawText: string) => {
-    const directives = parseVoiceDirectives(rawText);
+  const executeDirectives = useCallback(async (directives: VoiceDirective[]) => {
+    let executed = false;
     for (const directive of directives) {
       if (directive.kind === "send") {
         if (containerRef.current.containerKind === "channel" && token) {
@@ -127,6 +142,7 @@ export const CodexVoiceControl = memo(function CodexVoiceControl({
               underMessageId: focusedBlockIdRef.current,
             });
             setLastAction("Sent to channel");
+            executed = true;
           } catch {
             setLastAction("Failed to send message");
           }
@@ -137,9 +153,21 @@ export const CodexVoiceControl = memo(function CodexVoiceControl({
       if (outcome) {
         if (outcome.focusedBlockId) focusedBlockIdRef.current = outcome.focusedBlockId;
         setLastAction(outcome.label);
+        if (outcome.ok) {
+          lastViewportActionAtRef.current = Date.now();
+          executed = true;
+        }
       }
     }
+    return executed;
   }, [token]);
+
+  const handleDirectives = useCallback(async (rawText: string, delegated = false) => {
+    const directives = delegated
+      ? parseDelegatedVoiceDirectives(rawText)
+      : parseVoiceDirectives(rawText);
+    return executeDirectives(directives);
+  }, [executeDirectives]);
 
   const stopVoice = useCallback(async () => {
     const active = sessionRef.current;
@@ -189,31 +217,54 @@ export const CodexVoiceControl = memo(function CodexVoiceControl({
         onMicrophoneLevel: setMicrophoneLevel,
         onTranscript(entry) {
           appendTranscript(entry);
+          if (entry.role === "user" && Date.now() - lastViewportActionAtRef.current > 1_500) {
+            const spokenCommand = parseUserViewportCommand(entry.text);
+            if (spokenCommand) {
+              void executeDirectives([spokenCommand]).then((ran) => {
+                if (!ran) return;
+                setTimeout(() => {
+                  const snap = captureViewportSnapshot(
+                    containerRef.current.containerKind,
+                    containerRef.current.containerId,
+                    containerRef.current.containerTitle,
+                  );
+                  if (!snap) return;
+                  const formatted = formatViewportContext(snap);
+                  lastContextDigestRef.current = formatted;
+                  void session.appendContext("developer", formatted);
+                }, 450);
+              });
+            }
+          }
         },
         onAssistantText(text) {
-          void handleDirectives(text);
+          void handleDirectives(text, false);
           const clean = stripVoiceDirectives(text);
           if (clean) {
             appendTranscript({ id: crypto.randomUUID(), role: "assistant", text: clean, at: Date.now() });
           }
         },
         onDelegation(itemId, text) {
-          const snap = captureViewportSnapshot(
-            containerRef.current.containerKind,
-            containerRef.current.containerId,
-            containerRef.current.containerTitle,
-          );
-          void handleDirectives(text);
-          const reply = snap
-            ? `Viewport updated.\n${formatViewportContext(snap)}`
-            : "Handled in current xMatrix view.";
-          session.sendDelegationResult(itemId, reply);
+          void handleDirectives(text, true).then(() => {
+            setTimeout(() => {
+              const snap = captureViewportSnapshot(
+                containerRef.current.containerKind,
+                containerRef.current.containerId,
+                containerRef.current.containerTitle,
+              );
+              const reply = snap
+                ? `Viewport updated.\n${formatViewportContext(snap)}`
+                : "Handled in current xMatrix view.";
+              if (snap) lastContextDigestRef.current = formatViewportContext(snap);
+              session.sendDelegationResult(itemId, reply);
+            }, 250);
+          });
         },
       },
     });
     sessionRef.current = session;
     await session.start({ instructions });
-  }, [appendTranscript, availability, containerId, containerKind, containerTitle, handleDirectives, refreshAvailability, spaceId, stopVoice, token]);
+  }, [appendTranscript, availability, containerId, containerKind, containerTitle, executeDirectives, handleDirectives, refreshAvailability, spaceId, stopVoice, token]);
 
   if (!token || !spaceId) return null;
 
