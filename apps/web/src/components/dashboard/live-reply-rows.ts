@@ -1,6 +1,7 @@
 import {
   presenceInstanceId,
   resolveBlockPlacementInMemory,
+  resolveReplyPlacementIntent,
   type AgentInstancePresence,
   type BlockInsertMode,
   type ChannelMessage,
@@ -117,12 +118,12 @@ export function liveReplyMessages(
     const from = lastSender.get(reply.instanceId) ?? (instance && senderOf(instance));
     if (!from) continue;
 
-    const explicitMode: BlockInsertMode | undefined = reply.replyUnderMessageId
-      ? "under"
-      : reply.replyAfterMessageId
-        ? "after"
-        : undefined;
-    const explicitTargetId = reply.replyUnderMessageId ?? reply.replyAfterMessageId;
+    const intent = resolveReplyPlacementIntent({
+      ...(reply.replyAfterMessageId ? { afterMessageId: reply.replyAfterMessageId } : {}),
+      ...(reply.replyUnderMessageId ? { underMessageId: reply.replyUnderMessageId } : {}),
+    });
+    const explicitMode = intent.kind === "insert" ? intent.mode : undefined;
+    const explicitTargetId = intent.kind === "insert" ? intent.targetId : undefined;
     const placed = explicitMode ? placeAt(explicitMode, explicitTargetId) : undefined;
     if (placed) {
       messages.push({

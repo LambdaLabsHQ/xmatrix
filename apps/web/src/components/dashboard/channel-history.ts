@@ -1,6 +1,5 @@
 import {
   compareBlockOrder,
-  effectiveBlockPosition,
   mergeCommandResult,
   mergeCommandResults,
   type CommandResult,
@@ -122,13 +121,6 @@ export function filterHistoryForChannel<T extends ChannelHistoryLike>(
   messages: T[]
 ): T[] {
   return messages.filter((message) => message.channelId === channelId);
-}
-
-export function effectiveHistoryPosition(entry: {
-  position?: string;
-  sequence?: number;
-}): string | undefined {
-  return effectiveBlockPosition(entry);
 }
 
 export function compareHistoryOrder(

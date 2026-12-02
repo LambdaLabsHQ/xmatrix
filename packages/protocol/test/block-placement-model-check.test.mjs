@@ -182,7 +182,7 @@ test("Formal Model Check (I1-I6): exhaustive BFS across all reachable 6-block do
         const visualIdx = visualAnchorId === undefined
           ? ordered.length
           : ordered.findIndex((b) => b.messageId === visualAnchorId) + 1;
-        const visualOrder = [...ordered.map((b) => b.messageId)];
+        const visualOrder = ordered.map((b) => b.messageId);
         visualOrder.splice(visualIdx, 0, newId);
         assert.deepEqual(visualOrder, liveOrder, `visual inline insert order != live stream order on ${trace}`);
       }
