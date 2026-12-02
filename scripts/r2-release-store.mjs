@@ -7,6 +7,7 @@ import path from "node:path";
 import process from "node:process";
 import { pipeline } from "node:stream/promises";
 import { fileURLToPath } from "node:url";
+import { isReleaseObjectKey } from "../apps/web/release-download.mjs";
 
 import { GetObjectCommand, S3Client } from "@aws-sdk/client-s3";
 import { Upload } from "@aws-sdk/lib-storage";
@@ -509,8 +510,6 @@ export async function buildManifest({ bucket, prefix, directory }) {
 // so a rerun that re-signs a binary cannot overwrite an earlier attempt's
 // bytes. Nothing reads a part until seal-release names it in the release
 // manifest, and the channel pointer only ever names a sealed release.
-const RELEASE_PART_PATTERN = /^parts\/[a-z0-9][a-z0-9-]*\/\d+-\d+$/u;
-
 export function releasePartPrefix(prefix, part, runId, attempt) {
   part = required(part, "--part");
   if (!/^[a-z0-9][a-z0-9-]*$/u.test(part)) fail(`Invalid release part: ${part}`);
@@ -518,12 +517,6 @@ export function releasePartPrefix(prefix, part, runId, attempt) {
     fail("Release parts require GITHUB_RUN_ID and GITHUB_RUN_ATTEMPT");
   }
   return `${normalizePrefix(prefix)}/parts/${part}/${runId}-${attempt}`;
-}
-
-function isReleaseObjectKey(key, prefix, name) {
-  if (key === `${prefix}/${name}`) return true;
-  if (typeof key !== "string" || !key.startsWith(`${prefix}/`) || !key.endsWith(`/${name}`)) return false;
-  return RELEASE_PART_PATTERN.test(key.slice(prefix.length + 1, key.length - name.length - 1));
 }
 
 function validateManifest(manifest, bucket, prefix) {
