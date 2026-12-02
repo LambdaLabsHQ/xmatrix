@@ -48,6 +48,8 @@ export type ComposerSendSnapshot = {
   uploads?: SentUpload[];
   /** Explicit block target when sent from an inline document block REPL buffer. */
   replyTarget?: TimelineItem | null;
+  /** Structural parent block id when written under a specific block (`under:<id>`). */
+  underMessageId?: string;
 };
 
 /** Channel attachment with optional in-flight Relay V2 upload binding. */

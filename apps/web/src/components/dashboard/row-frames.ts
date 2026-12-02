@@ -3,13 +3,13 @@
    while it loads both read these, so a skeleton cannot drift from its row. */
 
 export const MESSAGE_ROW_CLASS_NAME =
-  "app-message-row group/row relative block px-5";
+  "app-message-row group/row relative block px-[var(--mobile-content-inset,1.75rem)] md:px-5";
 /** A row that starts a new speaker's stretch gets subtle section breathing room; a continuation is `py-0.5`. */
-export const MESSAGE_ROW_HEADED_CLASS_NAME = "pt-3 pb-0.5";
+export const MESSAGE_ROW_HEADED_CLASS_NAME = "pt-3.5 pb-1 md:pt-3 md:pb-0.5";
 export const MESSAGE_COLUMN_CLASS_NAME = "min-w-0 flex-1";
 /** Floating hover-only provenance bar riding the top-left edge so the document stays headerless at rest. */
 export const MESSAGE_HEAD_CLASS_NAME =
-  "app-message-head pointer-events-none absolute -top-6 left-5 z-10 flex max-w-[calc(100%-11rem)] items-center opacity-0 transition-opacity group-hover/row:pointer-events-auto group-hover/row:opacity-100 group-focus-within/row:pointer-events-auto group-focus-within/row:opacity-100";
+  "app-message-head pointer-events-none absolute bottom-[calc(100%-0.75rem)] left-[var(--mobile-content-inset,1.75rem)] z-10 flex max-w-[calc(100%-3.5rem)] items-center opacity-0 transition-opacity md:left-5 md:max-w-[calc(100%-11rem)] group-hover/row:pointer-events-auto group-hover/row:opacity-100 group-focus-within/row:pointer-events-auto group-focus-within/row:opacity-100";
 export const MESSAGE_META_CLASS_NAME =
   "app-message-meta inline-flex min-w-0 flex-wrap items-center gap-x-1.5 gap-y-0.5 rounded-full bg-background/95 px-2.5 py-0.5 shadow-xs ring-1 ring-border/60 backdrop-blur-xs";
 export const MESSAGE_AUTHOR_NAME_CLASS_NAME = "app-message-author-name shrink-0 whitespace-nowrap text-[12px] font-semibold text-foreground/85";

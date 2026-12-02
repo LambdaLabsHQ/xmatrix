@@ -32,6 +32,7 @@ export type ComposerDraft = {
   readonly attachments: readonly ChannelAttachment[];
   readonly pictureAliases: Readonly<Record<string, string>>;
   readonly replyTarget: TimelineItem | null;
+  readonly writeTargetMode: "reply" | "under" | null;
   readonly discussionQuote: Readonly<DiscussionQuote> | null;
   readonly implicitWebQuote: Readonly<DiscussionQuote> | null;
 };
@@ -43,13 +44,13 @@ const EMPTY_ATTACHMENTS: readonly ChannelAttachment[] = Object.freeze([]);
 const EMPTY_ALIASES: Readonly<Record<string, string>> = Object.freeze({});
 const EMPTY_DRAFT: ComposerDraft = Object.freeze({
   text: "", cursor: 0, workspaceTarget: null, attachments: EMPTY_ATTACHMENTS,
-  pictureAliases: EMPTY_ALIASES, replyTarget: null, discussionQuote: null, implicitWebQuote: null,
+  pictureAliases: EMPTY_ALIASES, replyTarget: null, writeTargetMode: null, discussionQuote: null, implicitWebQuote: null,
 });
 
 export const emptyDraft = (): ComposerDraft => EMPTY_DRAFT;
 export const isDraftEmpty = (d: ComposerDraft): boolean =>
   !d.text.length && d.workspaceTarget === null && !d.attachments.length && !Object.keys(d.pictureAliases).length &&
-  d.replyTarget === null && d.discussionQuote === null && d.implicitWebQuote === null;
+  d.replyTarget === null && d.writeTargetMode === null && d.discussionQuote === null && d.implicitWebQuote === null;
 
 const copyObj = <T>(v: T): T => (v && typeof v === "object" ? ({ ...(v as Record<string, unknown>) } as T) : v);
 const freezeObj = <T>(v: T): T => (v && typeof v === "object" && !Object.isFrozen(v) ? Object.freeze(copyObj(v)) : v);
@@ -70,6 +71,7 @@ export function normalizeDraft(draft: ComposerDraft): ComposerDraft {
     attachments: draft.attachments.length ? Object.freeze(draft.attachments.map(freezeObj)) : EMPTY_ATTACHMENTS,
     pictureAliases: Object.keys(draft.pictureAliases).length ? Object.freeze({ ...draft.pictureAliases }) : EMPTY_ALIASES,
     replyTarget: draft.replyTarget ? freezeObj(draft.replyTarget) : null,
+    writeTargetMode: draft.replyTarget ? (draft.writeTargetMode ?? null) : null,
     discussionQuote: draft.discussionQuote ? freezeObj(draft.discussionQuote) : null,
     implicitWebQuote: draft.implicitWebQuote ? freezeObj(draft.implicitWebQuote) : null,
   });
@@ -79,6 +81,7 @@ const detachDraft = (d: ComposerDraft): ComposerDraft => ({
   text: d.text, cursor: d.cursor, ...(d.invocationDraft ? { invocationDraft: cloneInv(d.invocationDraft) } : {}),
   workspaceTarget: d.workspaceTarget, attachments: d.attachments.map(copyObj), pictureAliases: { ...d.pictureAliases },
   replyTarget: d.replyTarget ? copyObj(d.replyTarget) : null,
+  writeTargetMode: d.replyTarget ? (d.writeTargetMode ?? null) : null,
   discussionQuote: d.discussionQuote ? { ...d.discussionQuote } : null,
   implicitWebQuote: d.implicitWebQuote ? { ...d.implicitWebQuote } : null,
 });
@@ -154,7 +157,7 @@ export function resolvePictureRef(draft: ComposerDraft, ref: string): string {
 
 /** Clears `replyTarget` if and only if the recalled/deleted message is the reply target itself. */
 export const reconcileRecalled = (draft: ComposerDraft, messageId: string): ComposerDraft =>
-  draft.replyTarget?.messageId === messageId ? normalizeDraft({ ...draft, replyTarget: null }) : draft;
+  draft.replyTarget?.messageId === messageId ? normalizeDraft({ ...draft, replyTarget: null, writeTargetMode: null }) : draft;
 
 export function clearAllImplicitWebQuotes(book: DraftBook): DraftBook {
   let next = book;

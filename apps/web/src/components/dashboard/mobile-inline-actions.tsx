@@ -8,6 +8,7 @@ export type MobileInlineAction = {
   key: string;
   icon: ComponentType<{ className?: string }>;
   label: string;
+  primary?: boolean;
   destructive?: boolean;
   pressed?: boolean;
   /** Ask in place: the first tap turns the option into "Confirm", the second selects it. */
@@ -43,7 +44,7 @@ export function MobileInlineActions({
     >
       {children}
       <div className="app-mobile-inline-actions-row">
-        {actions.map(({ key, icon: Icon, label: actionLabel, destructive, pressed, confirm, onSelect }) => {
+        {actions.map(({ key, icon: Icon, label: actionLabel, primary, destructive, pressed, confirm, onSelect }) => {
           const armed = armedKey === key;
           return (
             <button
@@ -51,9 +52,13 @@ export function MobileInlineActions({
               type="button"
               aria-label={armed ? `Confirm ${actionLabel.toLowerCase()}` : undefined}
               aria-pressed={pressed}
+              data-primary={primary || undefined}
               data-destructive={destructive || undefined}
               data-armed={armed || undefined}
-              className="app-mobile-inline-action"
+              className={cn(
+                "app-mobile-inline-action",
+                primary && "!bg-[color-mix(in_oklch,oklch(0.42_0.11_66)_7%,transparent)] !font-bold !text-[oklch(0.42_0.11_66)]",
+              )}
               onClick={() => {
                 if (confirm && !armed) {
                   setArmedKey(key);
