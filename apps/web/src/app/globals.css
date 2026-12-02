@@ -4579,3 +4579,11 @@ html[data-overlay-scrollbars] ::-webkit-scrollbar {
   0%, 100% { background-position: 0% 0; }
   50% { background-position: 100% 0; }
 }
+
+[data-voice-focus="true"] {
+  outline: 2px solid var(--primary);
+  outline-offset: 4px;
+  border-radius: 6px;
+  background-color: color-mix(in oklab, var(--primary) 7%, transparent);
+  transition: background-color 220ms ease, outline-color 220ms ease;
+}

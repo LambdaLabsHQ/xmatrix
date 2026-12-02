@@ -303,6 +303,7 @@ export { readCliReleaseOwners, requestMachineCliUpdateCheck, recordMachineCliUpd
 export { HARNESS_RELEASE_TARGETS_SQL, readHarnessActionStatus, readHarnessReleaseTargets, readRecentHarnessActions, type HarnessRelease, type HarnessReleaseTarget } from "./machine-harness-actions.js";
 export { readLatestWorktreeListing, readWorktreeActionStatus } from "./machine-worktree-actions.js";
 export { readLogExcerptStatus } from "./machine-log-excerpts.js";
+export { readCodexVoiceActionStatus } from "./machine-codex-voice.js";
 export { GovernanceError, PostgresGovernanceRepository, type SpaceGovernance } from "./governance.js";
 
 export { observeRegistrationQuota, readOwnerRegistrationQuotaState, readRegistrationQuotaUsages,
