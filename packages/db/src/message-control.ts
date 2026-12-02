@@ -18,6 +18,7 @@ import { atomicAttentionTargets, MAX_ATTENTION_TARGETS } from "./message-attenti
 
 import type { AuthorityDatabase, DatabaseTransaction } from "./contracts.js";
 import { commandFields } from "./command-fields.js";
+import { readSpaceCommandReplay, storeSpaceCommandReplay } from "./command-replay.js";
 import { checkedStoredIso } from "./stored-values.js";
 import { writeOutbox } from "./outbox.js";
 import {
@@ -517,6 +518,20 @@ async function agentRunOrigin(
   return { channelId, runId, ...(source ? { messageId: source.source_message_id } : {}) };
 }
 
+function parseAgentRunProof(
+  principal: MessagePrincipal,
+  runProof: NonNullable<AppendPostgresMessage["runProof"]>,
+): { runId: string; executionKey: string; instanceId: string } {
+  if (principal.kind !== "agent") throw new MessageAuthorityError(
+    "invalid_run_proof", 403, "Only an Agent may present an Agent Run proof",
+  );
+  return {
+    runId: bounded(runProof.runId, "runProof.runId"),
+    executionKey: bounded(runProof.executionKey, "runProof.executionKey"),
+    instanceId: bounded(runProof.instanceId, "runProof.instanceId"),
+  };
+}
+
 async function effectiveAppendPrincipal(
   transaction: DatabaseTransaction,
   input: {
@@ -534,14 +549,7 @@ async function effectiveAppendPrincipal(
   runOwnerUserId?: string;
 }> {
   if (!input.runProof) return { principal: input.principal };
-  if (input.principal.kind !== "agent") throw new MessageAuthorityError(
-    "invalid_run_proof", 403, "Only an Agent may present an Agent Run proof",
-  );
-  const proof = {
-    runId: bounded(input.runProof.runId, "runProof.runId"),
-    executionKey: bounded(input.runProof.executionKey, "runProof.executionKey"),
-    instanceId: bounded(input.runProof.instanceId, "runProof.instanceId"),
-  };
+  const proof = parseAgentRunProof(input.principal, input.runProof);
   const hold = capability !== "message_active_command_preflight";
   const readRun = (lock = false) => transaction.query<AppendRunRow>({
     name: "message_append_run_proof_v3",
@@ -654,20 +662,15 @@ async function mutableMessage(
 async function mutationReplay(
   transaction: DatabaseTransaction,
   input: { spaceId: string; commandId: string; commandKind: string; requestDigest: string },
+  name = "message_mutation_idempotency_read_v1",
 ): Promise<Record<string, unknown> | null> {
-  const rows = await transaction.query<QueryResultRow & {
-    command_kind: string; request_digest: string; result_json: Record<string, unknown>;
-  }>({
-    name: "message_mutation_idempotency_read_v1",
-    text: `SELECT command_kind, request_digest, result_json FROM data.idempotency_keys
-      WHERE space_id = $1 AND idempotency_key = $2 LIMIT 1`,
-    values: [input.spaceId, input.commandId], maxRows: 1,
-  });
-  if (!rows[0]) return null;
-  if (rows[0].command_kind !== input.commandKind || rows[0].request_digest !== input.requestDigest) {
-    throw new MessageAuthorityError("idempotency_conflict", 409, "Command id was reused");
-  }
-  return rows[0].result_json;
+  return readSpaceCommandReplay(
+    transaction,
+    name,
+    input,
+    () => new MessageAuthorityError("idempotency_conflict", 409, "Command id was reused"),
+    { ignoreExpiry: true },
+  );
 }
 
 // Old append writers used the Channel timeline position as the message event
@@ -743,14 +746,15 @@ async function finalizeMutation(
     payload: input.result,
     at: input.now,
   });
-  await transaction.query({
-    name: "message_mutation_idempotency_write_v1",
-    text: `INSERT INTO data.idempotency_keys
-      (space_id, idempotency_key, command_kind, request_digest, result_json,
-       commit_sequence, created_at, expires_at) VALUES ($1,$2,$3,$4,$5::jsonb,NULL,$6,$7)`,
-    values: [input.spaceId, input.commandId, input.commandKind, input.requestDigest,
-      JSON.stringify(input.result), input.now,
-      new Date(Date.parse(input.now) + IDEMPOTENCY_TTL_MS).toISOString()], maxRows: 0,
+  await storeSpaceCommandReplay(transaction, "message_mutation_idempotency_write_v1", {
+    spaceId: input.spaceId,
+    commandId: input.commandId,
+    commandKind: input.commandKind,
+    requestDigest: input.requestDigest,
+    result: input.result,
+    commitSequence: null,
+    at: input.now,
+    ttlMs: IDEMPOTENCY_TTL_MS,
   });
 }
 
@@ -1702,14 +1706,7 @@ export class PostgresMessageRepository {
         };
         authorizedPrincipal = principal;
       } else {
-        if (principal.kind !== "agent") throw new MessageAuthorityError(
-          "invalid_run_proof", 403, "Only an Agent may present an Agent Run proof",
-        );
-        const proof = {
-          runId: bounded(input.runProof.runId, "runProof.runId"),
-          executionKey: bounded(input.runProof.executionKey, "runProof.executionKey"),
-          instanceId: bounded(input.runProof.instanceId, "runProof.instanceId"),
-        };
+        const proof = parseAgentRunProof(principal, input.runProof);
         // Unlocked discovery precedes the Channel lock so a waiting append never
         // holds a Run share lock ahead of a concurrent Channel stop (HUB-77).
         const probe = (await transaction.query<AppendAgentProbeRow>({
@@ -2267,20 +2264,11 @@ export class PostgresMessageRepository {
         kind: "channel",id: dingtalkEffect.authority.destination.id,channelId: dingtalkEffect.authority.destination.channelId,
         spaceId,shardId: placement.shardId,effectId: commandId,
         authorityRootUserId: dingtalkEffect.authority.destination.authorityRootUserId,bodyHash: dingtalkEffect.bodyHash });
-      const row = (await transaction.query<QueryResultRow & {
-        command_kind: string; request_digest: string; result_json: Record<string, unknown>;
-      }>({
-        name: "message_append_reconcile_v1",
-        text: `SELECT command_kind,request_digest,result_json FROM data.idempotency_keys
-          WHERE space_id=$1 AND idempotency_key=$2 LIMIT 1`,
-        values: [spaceId, commandId], maxRows: 1,
-      }))[0];
+      const replay = await mutationReplay(transaction, {
+        spaceId, commandId, commandKind: "message-append", requestDigest,
+      }, "message_append_reconcile_v1");
       if (dingtalkEffect) await finishDingTalkEffect(transaction,dingtalkEffect.authority);
-      if (!row) return null;
-      if (row.command_kind !== "message-append" || row.request_digest !== requestDigest) {
-        throw new MessageAuthorityError("idempotency_conflict", 409, "Command id was reused");
-      }
-      return row.result_json;
+      return replay;
     });
   }
 
@@ -3363,14 +3351,9 @@ export class PostgresMessageRepository {
         values: [spaceId, channelId, repairs.length, repairedAt], maxRows: 0,
       });
       const result = { channelId, repaired, repairedAt };
-      await transaction.query({
-        name: "message_sender_repair_idempotency_write_v1",
-        text: `INSERT INTO data.idempotency_keys
-          (space_id, idempotency_key, command_kind, request_digest, result_json,
-           commit_sequence, created_at, expires_at)
-          VALUES ($1,$2,'message-sender-repair',$3,$4::jsonb,NULL,$5,$6)`,
-        values: [spaceId, commandId, requestDigest, JSON.stringify(result), repairedAt,
-          new Date(Date.parse(repairedAt) + IDEMPOTENCY_TTL_MS).toISOString()], maxRows: 0,
+      await storeSpaceCommandReplay(transaction, "message_sender_repair_idempotency_write_v1", {
+        spaceId, commandId, commandKind: "message-sender-repair", requestDigest,
+        result, commitSequence: null, at: repairedAt, ttlMs: IDEMPOTENCY_TTL_MS,
       });
       return result;
     });
@@ -3410,22 +3393,13 @@ export class PostgresMessageRepository {
           hashtextextended('message-ack:' || $1::text || ':' || $2::text, 0))`,
         values: [spaceId, commandId], maxRows: 1,
       });
-      const replay = await transaction.query<QueryResultRow & {
-        command_kind: string; request_digest: string; result_json: Record<string, unknown>;
-      }>({
-        name: "message_ack_idempotency_read_v1",
-        text: `SELECT command_kind, request_digest, result_json FROM data.idempotency_keys
-          WHERE space_id = $1 AND idempotency_key = $2 LIMIT 1`,
-        values: [spaceId, commandId], maxRows: 1,
-      });
-      if (replay[0]) {
-        if (replay[0].command_kind !== "message-acknowledge" ||
-            replay[0].request_digest !== requestDigest) {
-          throw new MessageAuthorityError("idempotency_conflict", 409, "Command id was reused");
-        }
+      const replay = await mutationReplay(transaction, {
+        spaceId, commandId, commandKind: "message-acknowledge", requestDigest,
+      }, "message_ack_idempotency_read_v1");
+      if (replay) {
         const attention = principal.kind !== "user" ? undefined : await remainingAttention(transaction, spaceId,
-          channelId, `user:${principal.id}`, Number(replay[0].result_json.ackedSequence) || 0);
-        return { ...replay[0].result_json, ...(attention ? { attention } : {}) };
+          channelId, `user:${principal.id}`, Number(replay.ackedSequence) || 0);
+        return { ...replay, ...(attention ? { attention } : {}) };
       }
       const heads = await transaction.query<QueryResultRow & { sequence: string | number }>({
         name: "message_ack_head_v1",

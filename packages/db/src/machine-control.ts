@@ -1,4 +1,4 @@
-import { storeScopedCommandReplay } from "./command-replay.js";
+import { readScopedCommandReplay, storeScopedCommandReplay } from "./command-replay.js";
 import { hostnameMetadata } from "./hostname-metadata.js";
 import type { QueryResultRow } from "pg";
 import { retryTransactionBeforeCommit } from "./transaction-recovery.js";
@@ -261,16 +261,13 @@ function daemon(row: QueryResultRow) {
 
 async function replay(tx: DatabaseTransaction, ownerUserId: string, commandId: string,
   requestDigest: string, tolerateDigestMismatch = false): Promise<Record<string, unknown> | null> {
-  const rows = await tx.query<QueryResultRow>({ name: "machine_control_replay_read_v1", text: `SELECT
-    request_digest,result_json FROM control.scoped_control_command_replays WHERE scope_kind='user'
-    AND scope_id=$1 AND command_id=$2 AND command_kind='machine-daemon-control'
-    AND expires_at>clock_timestamp() LIMIT 1`, values: [ownerUserId, commandId], maxRows: 1 });
-  if (!rows[0]) return null;
-  if (rows[0].request_digest !== requestDigest) {
-    if (tolerateDigestMismatch) return null;
-    throw new MachineControlError("idempotency_mismatch", 409, "Machine command id was reused");
-  }
-  return { ...(rows[0].result_json as Record<string, unknown>), reused: true };
+  const stored = await readScopedCommandReplay(tx, "machine_control_replay_read_v1", {
+    scopeKind: "user", scopeId: ownerUserId, commandId, commandKind: "machine-daemon-control", requestDigest,
+  }, () => new MachineControlError("idempotency_mismatch", 409, "Machine command id was reused"), {
+    tolerateDigestMismatch,
+    filterCommandKind: true,
+  });
+  return stored ? { ...stored, reused: true } : null;
 }
 
 /**

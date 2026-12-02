@@ -1,3 +1,4 @@
+import { openChannelHumanMemberIdsBySpace } from "./channel-catalog.js";
 import { appendMetadataRevision, metadataRevision, type AboutTaskAuthor } from "./channel-metadata-revisions.js";
 import { DetailedControlError } from "./control-error.js";
 import { retireChannel } from "./channel-deletion.js";
@@ -578,6 +579,22 @@ function recordSummarySource(
   if (input.summary === null || input.summary === undefined || !author) return;
   metadata.summarySource = { author: { kind: "task", agentName: author.agentName }, generatedAt: at,
     ...(author.throughSequence > 0 ? { throughSequence: author.throughSequence } : {}) };
+}
+
+function applyChannelTopicSummaryPatch(
+  metadata: Record<string, unknown>,
+  input: Pick<Extract<PostgresChannelMutation, { kind: "channel_configure" }>, "topic" | "summary" | "summaryAuthor">,
+  at: string,
+): void {
+  if (input.topic !== undefined) {
+    if (input.topic === null) delete metadata.topic;
+    else metadata.topic = input.topic.trim();
+  }
+  if (input.summary !== undefined) {
+    if (input.summary === null) delete metadata.summary;
+    else metadata.summary = input.summary.trim();
+    recordSummarySource(metadata, input, at);
+  }
 }
 
 /**
@@ -1769,14 +1786,12 @@ export class PostgresSpaceControlRepository {
       const channel = withChannelInstanceRecords(serializeChannel(row,
         row.mode === "closed" ? await this.visibleHumanIds(transaction, row) : [],
         instances.memberPresence.get(channelId)), instances, channelId);
-      const members = row.mode === "open" ? await transaction.query<QueryResultRow & { user_id: string }>({
-        name: "open_channel_space_members_v1",
-        text: `SELECT user_id FROM data.space_members
-          WHERE space_id = $1 ORDER BY user_id LIMIT 10000`,
-        values: [spaceId], maxRows: 10_000,
-      }) : [];
-      return { channel, openChannelHumanMemberIdsBySpace: members.length
-        ? { [spaceId]: members.map((member) => `user:${member.user_id}`) } : {} };
+      return {
+        channel,
+        openChannelHumanMemberIdsBySpace: await openChannelHumanMemberIdsBySpace(
+          transaction, spaceId, [row], "open_channel_space_members_v1",
+        ),
+      };
     } finally {
       await session.close();
     }
@@ -2679,13 +2694,9 @@ export class PostgresSpaceControlRepository {
           singleChannelRead ? withChannelInstanceRecords(channel, instances, row.channel_id) : channel,
         );
       }
-      const openMemberRows = page.some((row) => row.mode === "open")
-        ? await transaction.query<QueryResultRow & { user_id: string }>({
-            name: "open_channel_space_members_v1",
-            text: `SELECT user_id FROM data.space_members
-              WHERE space_id = $1 ORDER BY user_id LIMIT 10000`,
-            values: [spaceId], maxRows: 10_000,
-          }) : [];
+      const openChannelHumanMembers = await openChannelHumanMemberIdsBySpace(
+        transaction, spaceId, page, "open_channel_space_members_v1",
+      );
       const heads = await transaction.query<QueryResultRow & { commit_sequence: string | number }>({
         name: "space_control_head_read_v1",
         text: "SELECT commit_sequence FROM data.space_control_heads WHERE space_id = $1 LIMIT 1",
@@ -2697,8 +2708,7 @@ export class PostgresSpaceControlRepository {
       return {
         catalogRevision: Number(heads[0].commit_sequence),
         channels: serialized,
-        openChannelHumanMemberIdsBySpace: openMemberRows.length > 0
-          ? { [spaceId]: openMemberRows.map((row) => `user:${row.user_id}`) } : {},
+        openChannelHumanMemberIdsBySpace: openChannelHumanMembers,
         cursor: rows.length > limit ? page.at(-1)?.channel_id ?? null : null,
       };
     });
@@ -3136,16 +3146,8 @@ export class PostgresSpaceControlRepository {
                 (a.subject_kind = 'agent' AND NOT ${agentInSpacePredicate("$2", "a.subject_id")}))`,
             values: [ids, targetSpaceId], maxRows: 0,
           });
-          const rootMetadata = { ...root.metadata_json };
-          if (input.topic !== undefined) {
-            if (input.topic === null) delete rootMetadata.topic;
-            else rootMetadata.topic = input.topic.trim();
-          }
-          if (input.summary !== undefined) {
-            if (input.summary === null) delete rootMetadata.summary;
-            else rootMetadata.summary = input.summary.trim();
-            recordSummarySource(rootMetadata, input, at);
-          }
+        const rootMetadata = { ...root.metadata_json };
+        applyChannelTopicSummaryPatch(rootMetadata, input, at);
           explicitProjectionMutations = [];
           for (const row of moveRows) {
             const isRoot = row.channel_id === channelId;
@@ -3230,15 +3232,7 @@ export class PostgresSpaceControlRepository {
           }
           if (!input.automaticName) delete nextMetadata.autoName;
         }
-        if (input.topic !== undefined) {
-          if (input.topic === null) delete nextMetadata.topic;
-          else nextMetadata.topic = input.topic.trim();
-        }
-        if (input.summary !== undefined) {
-          if (input.summary === null) delete nextMetadata.summary;
-          else nextMetadata.summary = input.summary.trim();
-          recordSummarySource(nextMetadata, input, at);
-        }
+        applyChannelTopicSummaryPatch(nextMetadata, input, at);
         if (input.name !== undefined || input.summary !== undefined || input.restoreRevision !== undefined) {
           await appendMetadataRevision(transaction, root,
             { ...root, name: nextName, metadata_json: nextMetadata }, input);
