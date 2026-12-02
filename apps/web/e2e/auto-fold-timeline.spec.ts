@@ -770,3 +770,159 @@ test("long channel with tall completed tasks folds in one batch without cascadin
   expect(afterWheel.scrollTop).toBeLessThan(beforeWheel.scrollTop - 100);
   expect(afterWheel.queryCount).toBe(queryCount);
 });
+
+test("single-turn completed channel stays expanded, and earlier folded turns strip summon conditions and align with document inset", async ({ page }) => {
+  await page.setViewportSize({ width: 1280, height: 800 });
+  const ag1 = {
+    kind: "agent" as const,
+    identityId: "agent:antigravity",
+    agentId: "agent:antigravity",
+    agentName: "antigravity",
+    channelInstanceId: "1",
+    label: "antigravity:1",
+    instanceId: "inst-ag-1",
+    userId: "e2e-user",
+    email: "",
+  };
+  const turn1Messages = [
+    {
+      messageId: "only-req-1",
+      channelId: "channel-general",
+      sequence: 1,
+      from: E2E_USER_SENDER,
+      body: "@antigravity machine:build01 model:gemini-4-neon\n![image.png](attachment:1)\n\n这个草稿我还是觉得奇怪，还是在默认往下追加。",
+      sentAt: at(0),
+    },
+    {
+      messageId: "only-work-1",
+      channelId: "channel-general",
+      sequence: 2,
+      from: ag1,
+      body: "Worked for 6m 48s",
+      sentAt: at(6),
+      metadata: {
+        xmatrixProvenance: "activity",
+        xmatrixActivity: { kind: "work", startedAt: at(0), endedAt: at(6), steps: [{ tool: "Read", detail: "composer.tsx", at: at(1) }] },
+      },
+    },
+    {
+      messageId: "only-fin-1",
+      channelId: "channel-general",
+      sequence: 3,
+      from: ag1,
+      replyToMessageId: "only-req-1",
+      body: "你感觉奇怪是对的——而且我觉得根因不在视觉样式。",
+      sentAt: at(7),
+    },
+  ];
+  const turn1Exec = {
+    id: "exec-only-1",
+    channelId: "channel-general",
+    sourceMessageId: "only-req-1",
+    sourceEntityVersion: 1,
+    sourceBodyHash: "hash-only-req-1",
+    runId: "run-only-1",
+    instanceId: ag1.instanceId,
+    agentName: ag1.agentName,
+    channelInstanceId: ag1.channelInstanceId,
+    executionId: "exec-only-1",
+    revision: 1,
+    state: "completed",
+    startedAt: at(0),
+    updatedAt: at(7),
+    finishedAt: at(7),
+    observedAt: at(7),
+    runStatus: "idle",
+    finalReply: { messageId: "only-fin-1", committedAt: at(7) },
+  };
+
+  // 1. Single completed turn (even when read): must stay expanded so the channel never collapses into an empty screen.
+  const turn2Exec = {
+    ...turn1Exec,
+    id: "exec-only-2",
+    sourceMessageId: "only-req-2",
+    sourceBodyHash: "hash-only-req-2",
+    runId: "run-only-2",
+    executionId: "exec-only-2",
+    startedAt: at(10),
+    updatedAt: at(13),
+    finishedAt: at(13),
+    observedAt: at(13),
+    finalReply: { messageId: "only-fin-2", committedAt: at(13) },
+  };
+  await installWorkspaceStubs(page, {
+    spaces: [E2E_SPACE],
+    channels: [{ ...E2E_CHANNEL, messageCount: 3, lastMessageSequence: 3, readSequence: 3, updatedAt: at(7) }],
+  });
+  await fixtureJson(page, "single-turn-history", "**/api/xmatrix/channels/channel-general/history**", {
+    messages: turn1Messages,
+    hasMore: false,
+  });
+  await installHubFaithfulExecutionQuery(page, [turn1Exec, turn2Exec]);
+  await page.goto("/app/personal-sspaceperso/channels/general-cchannelgen", { waitUntil: "domcontentloaded" });
+  const timeline = page.locator(".app-message-timeline");
+  await expect(timeline.getByText("你感觉奇怪是对的——而且我觉得根因不在视觉样式。")).toBeVisible();
+  await expect(page.getByTestId("completed-task-fold")).toHaveCount(0);
+
+  // 2. Two completed turns: Turn 1 folds with the real human question (no `machine:`/`model:` leak) aligned flush with prose; Turn 2 stays expanded.
+  const turn2Messages = [
+    ...turn1Messages,
+    {
+      messageId: "only-req-2",
+      channelId: "channel-general",
+      sequence: 4,
+      from: E2E_USER_SENDER,
+      body: "那我们直接按方案 A 落地。",
+      sentAt: at(10),
+    },
+    {
+      messageId: "only-work-2",
+      channelId: "channel-general",
+      sequence: 5,
+      from: ag1,
+      body: "Worked for 2m",
+      sentAt: at(12),
+      metadata: {
+        xmatrixProvenance: "activity",
+        xmatrixActivity: { kind: "work", startedAt: at(10), endedAt: at(12), steps: [{ tool: "Edit", detail: "timeline.tsx", at: at(11) }] },
+      },
+    },
+    {
+      messageId: "only-fin-2",
+      channelId: "channel-general",
+      sequence: 6,
+      from: ag1,
+      replyToMessageId: "only-req-2",
+      body: "方案 A 已落地并验证通过。",
+      sentAt: at(13),
+    },
+  ];
+  await installWorkspaceStubs(page, {
+    spaces: [E2E_SPACE],
+    channels: [{ ...E2E_CHANNEL, messageCount: 6, lastMessageSequence: 6, readSequence: 6, updatedAt: at(13) }],
+  });
+  await fixtureJson(page, "two-turn-history", "**/api/xmatrix/channels/channel-general/history**", {
+    messages: turn2Messages,
+    hasMore: false,
+  });
+  await page.reload({ waitUntil: "domcontentloaded" });
+
+  const foldRow = page.getByTestId("completed-task-fold");
+  await expect(foldRow).toHaveCount(1);
+  await expect(foldRow).toContainText("这个草稿我还是觉得奇怪，还是在默认往下追加。");
+  await expect(foldRow).not.toContainText("machine:build01");
+  await expect(timeline.getByText("方案 A 已落地并验证通过。")).toBeVisible();
+
+  // Fold toggle aligns with normal document prose instead of centering inside a narrow 760px column.
+  const alignment = await page.evaluate(() => {
+    const toggle = document.querySelector('[data-testid="completed-task-fold-toggle"]');
+    const proseRow = document.querySelector(".app-message-row");
+    if (!toggle || !proseRow) return null;
+    return {
+      toggleLeft: toggle.getBoundingClientRect().left,
+      proseLeft: proseRow.getBoundingClientRect().left + parseFloat(getComputedStyle(proseRow).paddingLeft),
+    };
+  });
+  expect(alignment).not.toBeNull();
+  expect(Math.abs(alignment!.toggleLeft - alignment!.proseLeft)).toBeLessThanOrEqual(8);
+});
