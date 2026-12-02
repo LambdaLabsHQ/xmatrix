@@ -2,6 +2,7 @@ use std::collections::BTreeMap;
 use std::sync::{Arc, RwLock};
 
 use serde::{Deserialize, Serialize};
+#[cfg(test)]
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
 use xmatrix_cli_core::config;
@@ -323,16 +324,22 @@ async fn handle_control_request(
     capability: String,
     command_tx: tokio::sync::mpsc::Sender<DaemonHostProfileCommand>,
 ) {
-    let request = match read_bounded_request(&mut stream).await {
+    let request = match xmatrix_cli_core::local_http_response::read_local_http_request(
+        &mut stream,
+        HOST_REQUEST_MAX_BYTES,
+        HOST_REQUEST_MAX_BYTES,
+        std::time::Duration::from_secs(HOST_REQUEST_TIMEOUT_SECS),
+        true,
+    )
+    .await
+    {
         Ok(request) => request,
         Err(error) => {
             write_response(&mut stream, "400 Bad Request", &error_body(&error)).await;
             return;
         }
     };
-    if header_value(&request.headers, HOST_CONTROL_CAPABILITY_HEADER).as_deref()
-        != Some(capability.as_str())
-    {
+    if request.header(HOST_CONTROL_CAPABILITY_HEADER) != Some(capability.as_str()) {
         write_response(
             &mut stream,
             "401 Unauthorized",
@@ -449,93 +456,11 @@ fn parse_profile_control_request(body: &[u8]) -> Result<ProfileControlRequest> {
         .map_err(|error| CliError::Launch(format!("Invalid profile control request: {error}")))
 }
 
-struct BoundedHttpRequest {
-    method: String,
-    path: String,
-    headers: String,
-    body: Vec<u8>,
-}
-
-async fn read_bounded_request(stream: &mut tokio::net::TcpStream) -> Result<BoundedHttpRequest> {
-    tokio::time::timeout(
-        std::time::Duration::from_secs(HOST_REQUEST_TIMEOUT_SECS),
-        async {
-            let mut bytes = Vec::new();
-            let mut buffer = [0_u8; 4096];
-            let (header_end, content_length) = loop {
-                let read = stream.read(&mut buffer).await?;
-                if read == 0 {
-                    return Err(CliError::Launch("Incomplete daemon host request".into()));
-                }
-                bytes.extend_from_slice(&buffer[..read]);
-                if bytes.len() > HOST_REQUEST_MAX_BYTES {
-                    return Err(CliError::Launch("Daemon host request is too large".into()));
-                }
-                if let Some(header_end) = bytes.windows(4).position(|part| part == b"\r\n\r\n") {
-                    let headers = String::from_utf8_lossy(&bytes[..header_end]);
-                    let content_length = header_value(&headers, "content-length")
-                        .map(|value| value.parse::<usize>())
-                        .transpose()
-                        .map_err(|_| CliError::Launch("Invalid content-length".into()))?
-                        .unwrap_or(0);
-                    if header_end + 4 + content_length > HOST_REQUEST_MAX_BYTES {
-                        return Err(CliError::Launch("Daemon host request is too large".into()));
-                    }
-                    break (header_end, content_length);
-                }
-            };
-            while bytes.len() < header_end + 4 + content_length {
-                let read = stream.read(&mut buffer).await?;
-                if read == 0 {
-                    return Err(CliError::Launch(
-                        "Incomplete daemon host request body".into(),
-                    ));
-                }
-                bytes.extend_from_slice(&buffer[..read]);
-                if bytes.len() > HOST_REQUEST_MAX_BYTES {
-                    return Err(CliError::Launch("Daemon host request is too large".into()));
-                }
-            }
-            let headers = String::from_utf8(bytes[..header_end].to_vec()).map_err(|_| {
-                CliError::Launch("Daemon host request headers are not UTF-8".into())
-            })?;
-            let mut request_line = headers
-                .lines()
-                .next()
-                .unwrap_or_default()
-                .split_whitespace();
-            let method = request_line.next().unwrap_or_default().to_string();
-            let path = request_line.next().unwrap_or_default().to_string();
-            if request_line.next() != Some("HTTP/1.1") || request_line.next().is_some() {
-                return Err(CliError::Launch("Invalid daemon host request line".into()));
-            }
-            Ok(BoundedHttpRequest {
-                method,
-                path,
-                headers,
-                body: bytes[header_end + 4..header_end + 4 + content_length].to_vec(),
-            })
-        },
-    )
-    .await
-    .map_err(|_| CliError::Launch("Daemon host request timed out".into()))?
-}
-
-fn header_value(headers: &str, name: &str) -> Option<String> {
-    headers.lines().skip(1).find_map(|line| {
-        let (key, value) = line.split_once(':')?;
-        key.eq_ignore_ascii_case(name)
-            .then(|| value.trim().to_string())
-    })
-}
-
 async fn write_response(stream: &mut tokio::net::TcpStream, status: &str, body: &str) {
-    let response = format!(
-        "HTTP/1.1 {status}\r\ncontent-type: application/json\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{body}",
-        body.len()
-    );
-    let _ = stream.write_all(response.as_bytes()).await;
-    let _ = stream.shutdown().await;
+    xmatrix_cli_core::local_http_response::write_local_http_json_response(
+        stream, status, body, false, true,
+    )
+    .await;
 }
 
 fn error_body(error: &impl std::fmt::Display) -> String {

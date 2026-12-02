@@ -5,16 +5,7 @@ async fn spawn_daemon_request_broker(
     run_registry: DaemonRunRegistry,
     relay: SharedMachineDaemonConnection,
 ) -> error::Result<Option<DaemonRequestBroker>> {
-    let std_listener = std::net::TcpListener::bind("127.0.0.1:0")
-        .map_err(|err| CliError::Launch(format!("Failed to bind daemon request broker: {err}")))?;
-    std_listener.set_nonblocking(true).map_err(|err| {
-        CliError::Launch(format!("Failed to configure daemon request broker: {err}"))
-    })?;
-    let addr = std_listener.local_addr().map_err(|err| {
-        CliError::Launch(format!("Failed to read daemon request broker addr: {err}"))
-    })?;
-    let listener = tokio::net::TcpListener::from_std(std_listener)
-        .map_err(|err| CliError::Launch(format!("Failed to start daemon request broker: {err}")))?;
+    let (listener, addr) = bind_daemon_broker_tcp("daemon request broker")?;
     let broker = DaemonRequestBroker {
         url: format!("http://{addr}"),
         owner_capability: uuid::Uuid::new_v4().to_string(),
@@ -29,85 +20,26 @@ async fn spawn_daemon_request_broker(
     persist_daemon_request_broker_state(&broker.url, &broker.owner_capability);
     let broker_for_task = broker.clone();
 
-    // The same broker over a Unix socket: a name that survives restarts, guarded
-    // by file mode and the peer's uid rather than by being merely unrouted. TCP
-    // stays until the socket is proven — a daemon that cannot open one must
-    // still serve, because every live Run depends on it.
     #[cfg(unix)]
     {
-        match crate::runtime_daemon_socket::bind_daemon_socket("request-broker").await {
-            Ok(bound) => {
-                let path = bound.path.clone();
-                if let Err(error) = xmatrix_cli_core::daemon_record::update_record(|record| {
-                    record.request_broker_socket = Some(path.display().to_string());
-                }) {
-                    eprintln!("⚠ daemon record could not record the request socket: {error}");
-                }
-                let socket_broker = broker.clone();
-                config::spawn_profile_task(async move {
-                    let bound = bound;
-                    loop {
-                        let stream = match bound.listener.accept().await {
-                            Ok((stream, _)) => stream,
-                            Err(error) => {
-                                survive_accept_error("request broker socket", error).await;
-                                continue;
-                            }
-                        };
-                        if !crate::runtime_daemon_socket::peer_is_owner(&stream) {
-                            continue;
-                        }
-                        let broker = socket_broker.clone();
-                        config::spawn_profile_task(async move {
-                            handle_daemon_request_broker_request(stream, broker).await;
-                        });
-                    }
-                });
-            }
-            Err(error) => {
-                eprintln!("⚠ daemon request socket unavailable, TCP only: {error}");
-                // Never advertise a socket this runtime does not answer on.
-                if let Err(error) = xmatrix_cli_core::daemon_record::update_record(|record| {
-                    record.request_broker_socket = None;
-                }) {
-                    eprintln!("⚠ daemon record could not drop the request socket: {error}");
-                }
-            }
-        }
+        let socket_broker = broker.clone();
+        spawn_daemon_broker_unix_socket(
+            "request-broker",
+            "request broker socket",
+            |record, path| record.request_broker_socket = path,
+            move |stream| handle_daemon_request_broker_request(stream, socket_broker.clone()),
+        )
+        .await;
     }
 
-    config::spawn_profile_task(async move {
-        loop {
-            let stream = match listener.accept().await {
-                Ok((stream, _)) => stream,
-                Err(error) => {
-                    survive_accept_error("request broker", error).await;
-                    continue;
-                }
-            };
-            let broker = broker_for_task.clone();
-            config::spawn_profile_task(async move {
-                handle_daemon_request_broker_request(stream, broker).await;
-            });
-        }
+    spawn_daemon_broker_tcp_loop(listener, "request broker", move |stream| {
+        handle_daemon_request_broker_request(stream, broker_for_task.clone())
     });
 
     Ok(Some(broker))
 }
 
-#[derive(Debug)]
-struct DaemonLocalHttpRequest {
-    method: String,
-    path: String,
-    headers: HashMap<String, String>,
-    body: Vec<u8>,
-}
-
-impl DaemonLocalHttpRequest {
-    fn body_text(&self) -> Result<&str, String> {
-        std::str::from_utf8(&self.body).map_err(|_| "request body must be UTF-8".to_string())
-    }
-}
+type DaemonLocalHttpRequest = xmatrix_cli_core::local_http_response::LocalHttpRequest;
 
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -163,81 +95,19 @@ fn validate_daemon_hub_json_request(
 async fn read_daemon_local_http_request<S: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin>(
     stream: &mut S,
 ) -> Option<DaemonLocalHttpRequest> {
-    let mut buffer = Vec::new();
-    let mut temp = [0_u8; 4096];
-    let mut content_len = None;
-    let input_limit = DAEMON_REQUEST_OUTPUT_LIMIT;
-    loop {
-        let read = tokio::time::timeout(Duration::from_secs(5), stream.read(&mut temp))
-            .await
-            .ok()?
-            .ok()?;
-        if read == 0 {
-            break;
-        }
-        buffer.extend_from_slice(&temp[..read]);
-        if content_len.is_none()
-            && let Some(header_end) = find_http_header_end(&buffer) {
-                let headers = String::from_utf8_lossy(&buffer[..header_end]).to_string();
-                let declared = http_content_length(&headers).unwrap_or(0);
-                if declared > input_limit {
-                    return None;
-                }
-                content_len = Some(declared);
-            }
-        if buffer.len() > input_limit.saturating_add(64 * 1024) {
-            return None;
-        }
-        if let (Some(header_end), Some(len)) = (find_http_header_end(&buffer), content_len)
-            && buffer.len() >= header_end + 4 + len {
-                break;
-            }
-    }
-    let header_end = find_http_header_end(&buffer)?;
-    let header_text = String::from_utf8_lossy(&buffer[..header_end]).to_string();
-    let body_bytes = &buffer[header_end + 4..];
-    let mut lines = header_text.lines();
-    let request_line = lines.next()?;
-    let mut parts = request_line.split_whitespace();
-    let method = parts.next()?.to_string();
-    let raw_path = parts.next()?.to_string();
-    let path = raw_path.split_once('?').map_or(raw_path.as_str(), |(path, _)| path).to_string();
-    let mut headers = HashMap::new();
-    for line in lines {
-        let Some((key, value)) = line.split_once(':') else {
-            continue;
-        };
-        headers.insert(key.trim().to_ascii_lowercase(), value.trim().to_string());
-    }
-    Some(DaemonLocalHttpRequest {
-        method,
-        path,
-        headers,
-        body: body_bytes.to_vec(),
-    })
+    xmatrix_cli_core::local_http_response::read_local_http_request(
+        stream,
+        64 * 1024,
+        DAEMON_REQUEST_OUTPUT_LIMIT,
+        Duration::from_secs(5),
+        false,
+    )
+    .await
+    .ok()
 }
-
-fn find_http_header_end(buffer: &[u8]) -> Option<usize> {
-    buffer.windows(4).position(|window| window == b"\r\n\r\n")
-}
-
-fn http_content_length(headers: &str) -> Option<usize> {
-    headers.lines().skip(1).find_map(|line| {
-        let (key, value) = line.split_once(':')?;
-        if key.trim().eq_ignore_ascii_case("content-length") {
-            value.trim().parse::<usize>().ok()
-        } else {
-            None
-        }
-    })
-}
-
 
 fn daemon_request_header<'a>(request: &'a DaemonLocalHttpRequest, name: &str) -> Option<&'a str> {
-    request
-        .headers
-        .get(&name.to_ascii_lowercase())
-        .map(String::as_str)
+    request.header(name)
 }
 
 fn daemon_request_capability(request: &DaemonLocalHttpRequest) -> Option<&str> {
