@@ -51,6 +51,8 @@ const ENDED_AGENT_RUN_REASONS = new Set([
   "run_not_live", "instance_deleted", "instance_handed_off", "execution_cancelled",
 ]);
 const AUTHORITY_CODE = /^[a-z][a-z0-9_.]{0,79}$/u;
+/** A release the connect handshake named (`4.16.1`, `4.16.1-beta.66`). Same shape as a diagnostic version. */
+const CLIENT_RELEASE_VERSION = /^\d{1,6}(\.\d{1,6}){0,3}(-[0-9A-Za-z.]{1,32})?$/u;
 
 /** Keeps safe classification across an authority rejection without copying its body. */
 export class RuntimeAuthorityOperationError extends Error {
@@ -294,7 +296,7 @@ export class RuntimeClientOperationError extends Error {
   readonly ordinary: boolean;
   constructor(
     code: keyof typeof CLIENT_FAILURES,
-    evidence?: AgentBindingFailure | { readonly reason?: string },
+    evidence?: AgentBindingFailure | { readonly reason?: string; readonly clientVersion?: string },
   ) {
     const [message, stage] = CLIENT_FAILURES[code];
     super(message);
@@ -304,11 +306,19 @@ export class RuntimeClientOperationError extends Error {
     const binding = evidence && "source" in evidence ? evidence : undefined;
     const reason = evidence && "reason" in evidence && typeof evidence.reason === "string" &&
       AUTHORITY_CODE.test(evidence.reason) ? evidence.reason : undefined;
+    // HUB-F9: a release-shaped handshake version rides the rejection title, so the
+    // next event shows whether the sender is a pre-fix CLI or a build that already clamps.
+    const clientVersion = evidence && "clientVersion" in evidence &&
+      typeof evidence.clientVersion === "string" && CLIENT_RELEASE_VERSION.test(evidence.clientVersion)
+      ? evidence.clientVersion : undefined;
     const bindingReported = code === "agent_run_binding_mismatch" && binding !== undefined;
     if (bindingReported) reportAgentBindingFailure(this, this.failure.diagnosticId, binding);
+    const logged = reason || clientVersion
+      ? { ...this.failure, ...(reason ? { reason } : {}), ...(clientVersion ? { clientVersion } : {}) }
+      : this.failure;
     (this.ordinary || bindingReported ? console.warn : console.error)(
       "xMatrix runtime product rejection",
-      reason ? { ...this.failure, reason } : this.failure,
+      logged,
     );
   }
 }
