@@ -18,8 +18,14 @@ function OptionMark({ option }: { option: InteractionLaunchOption }) {
     : <span aria-hidden="true" className="launch-line-mark launch-line-mark-blank size-[18px] shrink-0 rounded-full bg-[color-mix(in_oklab,var(--foreground)_14%,transparent)]" />;
 }
 
-const MENU_ROW_CLASS =
+export const LAUNCH_AGENT_MENU_ROW_CLASS =
   "launch-agent-menu-row flex min-h-9 w-full shrink-0 items-center gap-2.5 px-3 text-left text-[14px] font-[520] text-foreground pointer-coarse:min-h-11 pointer-coarse:text-[15px]";
+export const LAUNCH_AGENT_MENU_NAME_CLASS =
+  "launch-agent-menu-name min-w-0 flex-1 truncate";
+export const LAUNCH_AGENT_MENU_NOTE_CLASS =
+  "launch-agent-menu-note shrink-0 text-[12px] font-[450] text-muted-foreground";
+export const LAUNCH_AGENT_MENU_RULE_CLASS =
+  "launch-agent-menu-rule h-px shrink-0 bg-[color-mix(in_oklch,var(--foreground)_12%,transparent)]";
 
 /** A row's height: a pointer's target on a desktop, a thumb's on a phone. */
 const rowHeight = () => (typeof window !== "undefined" && window.matchMedia("(pointer: coarse)").matches ? 44 : 36);
@@ -60,19 +66,19 @@ export function LaunchAgentMenu({ anchor, label, options, recommended, onPick, o
       style={{ ...(below ? { top: place.bottom + 6 } : { bottom: window.innerHeight - place.top + 6 }),
         left: Math.max(12, Math.min(place.left - 12, window.innerWidth - 268)), maxHeight: room }}>
       {options.map(option => (
-        <button key={option.optionId} type="button" role="menuitem" className={MENU_ROW_CLASS}
+        <button key={option.optionId} type="button" role="menuitem" className={LAUNCH_AGENT_MENU_ROW_CLASS}
           onClick={() => { onClose(); onPick(option); }}>
           <OptionMark option={option} />
-          <span className="launch-agent-menu-name min-w-0 flex-1 truncate">{option.displayName}</span>
-          {recommended === option.optionId && <span className="launch-agent-menu-note shrink-0 text-[12px] font-[450] text-muted-foreground">xMatrix&apos;s pick</span>}
+          <span className={LAUNCH_AGENT_MENU_NAME_CLASS}>{option.displayName}</span>
+          {recommended === option.optionId && <span className={LAUNCH_AGENT_MENU_NOTE_CLASS}>xMatrix&apos;s pick</span>}
         </button>
       ))}
       {onCompose && (
         <>
-          {options.length > 0 && <span aria-hidden="true" className="launch-agent-menu-rule h-px shrink-0 bg-[color-mix(in_oklch,var(--foreground)_12%,transparent)]" />}
-          <button type="button" role="menuitem" className={MENU_ROW_CLASS} onClick={() => { onClose(); onCompose(); }}>
+          {options.length > 0 && <span aria-hidden="true" className={LAUNCH_AGENT_MENU_RULE_CLASS} />}
+          <button type="button" role="menuitem" className={LAUNCH_AGENT_MENU_ROW_CLASS} onClick={() => { onClose(); onCompose(); }}>
             <SlidersHorizontal aria-hidden="true" className="launch-agent-menu-icon size-[18px] shrink-0 p-[1px] text-muted-foreground" />
-            <span className="launch-agent-menu-name min-w-0 flex-1 truncate">Model, effort, machine…</span>
+            <span className={LAUNCH_AGENT_MENU_NAME_CLASS}>Model, effort, machine…</span>
           </button>
         </>
       )}

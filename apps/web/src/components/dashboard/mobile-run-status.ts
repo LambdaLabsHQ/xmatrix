@@ -127,3 +127,32 @@ export function formatMobileProvenanceTime(isoTimestamp: string, locale = "en-US
   const tz = mins === 0 ? `UTC${sign}${hours}` : `UTC${sign}${hours}:${String(mins).padStart(2, "0")}`;
   return `${formatted} ${tz}`;
 }
+
+const MOBILE_RUN_VERB_LABEL: Record<string, string> = {
+  editing: "Editing",
+  writing: "Writing",
+  reading: "Reading",
+  thinking: "Thinking",
+  idle: "Idle",
+};
+
+/**
+ * Formats a concise English action phrase (`verb + object`) for the mobile top
+ * Run status bar, keeping copy aligned with the English workspace chrome.
+ */
+export function formatMobileRunAction(
+  record: WorkingPresenceRecord,
+  currentUserId?: string | null,
+): string {
+  const detail = record.object?.trim() ?? "";
+  const withDetail = (label: string) => (detail ? `${label} · ${detail}` : label);
+  if (record.verb === "tool") return detail || "Running tool";
+  if (record.verb === "thinking" || record.verb === "idle") return MOBILE_RUN_VERB_LABEL[record.verb]!;
+  if (record.verb === "waiting") {
+    if (isWorkingCursorWaitingOnViewer(record, currentUserId)) return withDetail("Waiting on you");
+    if (record.waitingOn?.kind === "ci") return detail ? `Waiting on ${detail}` : "Waiting on CI";
+    if (record.waitingOn?.kind === "agent") return detail ? `Waiting on ${detail}` : "Waiting on agent";
+    return withDetail("Waiting");
+  }
+  return withDetail(MOBILE_RUN_VERB_LABEL[record.verb] ?? "Working");
+}

@@ -479,7 +479,13 @@ fact is about.
     pieces as Codex's are), streams back with the turn's end; a new turn or the
     session's interrupt stops a turn still answering the page. Any other turn of
     the conversation is not the page's to stop: the page's request waits for it
-    to end, so people typing never cut short the Agent's other work.
+    to end, so people typing never cut short the Agent's other work. A runtime
+    that declares `reportsStart: true` on its live ticket sends
+    `{ type: "started", turn }` on its co-writing socket when its harness
+    actually begins answering that turn; the session allows up to ten minutes
+    while the turn is queued behind other work, then applies the two-minute
+    quiet-turn timeout from `started` (or first output). Older runtimes without
+    `reportsStart` keep the two-minute timeout from request delivery.
     Live write permission follows the connection's current edit access and the
     page's current suggestion policy throughout its lifetime, including resumed
     sockets. Losing either interrupts its turn and pauses new turns; late replies

@@ -54,20 +54,16 @@ const channelScopedMessageAuthorities = [
 ];
 
 /**
- * Cross-channel or lifecycle queries on `data.messages` that do not filter via
- * `data.channels` on every query path and therefore MUST add explicit
- * `container_kind` filtering/branching before Phase 3 writes page blocks:
- *   - account-message-profile-erasure.ts (erasure scan + channel_content_counters)
- *   - content-control.ts (connector retention oldest app-message watermark)
- *   - message-agent-targets.ts (cross-channel invocation target recovery)
- *   - channel-deletion.ts (channel purge must not delete cross-container shared blocks)
- *   - space-control.ts (channel move across Spaces must scope to channel home blocks)
+ * Cross-channel or lifecycle authorities on `data.messages` that explicitly
+ * filter or branch on `container_kind` (and `home_container_id` on Channel
+ * delete/move so shared or page blocks are never purged or transferred).
  */
-const crossChannelPendingPhase3Authorities = [
+const containerKindFilteredAuthorities = [
   "account-message-profile-erasure.ts",
   "channel-deletion.ts",
   "content-control.ts",
   "message-agent-targets.ts",
+  "page-block-storage.ts",
   "space-control.ts",
 ];
 
@@ -76,14 +72,22 @@ const spaceLifecycleAuthorities = [
   "space-deletion.ts",
 ];
 
-const phase2BlockRevisionAuthorities = new Set([
+const blockRevisionAuthorities = new Set([
   "block-revision-control.ts",
   "message-control.ts",
+  "page-block-storage.ts",
 ]);
 
-const phase3DormantTables = [
+const pageBlockStorageAuthorities = new Set([
+  "page-block-storage.ts",
+]);
+
+const phase3ActiveContainerTables = [
   "data.container_blocks",
   "data.container_revisions",
+];
+
+const phase4DormantTables = [
   "data.container_block_events",
 ];
 
@@ -97,13 +101,13 @@ test("every PostgreSQL data.messages reader is audited for container_kind isolat
 
   const classified = new Set([
     ...channelScopedMessageAuthorities,
-    ...crossChannelPendingPhase3Authorities,
+    ...containerKindFilteredAuthorities,
     ...spaceLifecycleAuthorities,
   ]);
   assert.equal(
     classified.size,
     channelScopedMessageAuthorities.length +
-      crossChannelPendingPhase3Authorities.length +
+      containerKindFilteredAuthorities.length +
       spaceLifecycleAuthorities.length,
     "a file must not appear in multiple container_kind isolation lists",
   );
@@ -112,6 +116,14 @@ test("every PostgreSQL data.messages reader is audited for container_kind isolat
     assert.ok(
       readers.includes(file),
       `${file} is listed in container_kind isolation audit but does not reference data.messages`,
+    );
+  }
+
+  for (const file of containerKindFilteredAuthorities) {
+    assert.match(
+      stripComments(source(file)),
+      /\bcontainer_kind\b/u,
+      `${file} must explicitly filter or branch on container_kind`,
     );
   }
 
@@ -127,24 +139,33 @@ test("every PostgreSQL data.messages reader is audited for container_kind isolat
   );
 });
 
-test("Phase 2 block_revisions isolation and Phase 3 dormant tables", () => {
+test("Phase 2/3 block storage table isolation and Phase 4 dormant tables", () => {
   for (const file of sourceTsFiles()) {
     // Space purge classification registers every space_id-keyed table, and
     // block-store.ts holds only JSDoc/type boundary interfaces.
     if (file === "space-deletion.ts" || file === "block-store.ts") continue;
     const text = source(file);
-    if (!phase2BlockRevisionAuthorities.has(file)) {
+    if (!blockRevisionAuthorities.has(file)) {
       assert.equal(
         text.includes("data.block_revisions"),
         false,
-        `Phase 2 table data.block_revisions must only be queried by audited block revision authorities, not ${file}`,
+        `data.block_revisions must only be queried by audited block revision authorities, not ${file}`,
       );
     }
-    for (const table of phase3DormantTables) {
+    for (const table of phase3ActiveContainerTables) {
+      if (!pageBlockStorageAuthorities.has(file)) {
+        assert.equal(
+          text.includes(table),
+          false,
+          `Phase 3 table ${table} must only be queried by audited page block storage authorities, not ${file}`,
+        );
+      }
+    }
+    for (const table of phase4DormantTables) {
       assert.equal(
         text.includes(table),
         false,
-        `Phase 3 table ${table} must not be queried by ${file} before Phase 3`,
+        `Phase 4 table ${table} must not be queried by ${file} before Phase 4`,
       );
     }
   }

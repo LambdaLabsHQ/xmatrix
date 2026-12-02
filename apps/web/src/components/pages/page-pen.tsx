@@ -103,7 +103,7 @@ export function PenContent({ person, named, from = true }: { person: PresentPers
 export function CardPen({ person }: { person: PresentPerson }) {
   return (
     <span className="page-pens is-named page-margin-pen page-card-pen">
-      <span className={cn("page-pen static mt-0 [-webkit-tap-highlight-color:transparent]", NAMED_PAGE_PEN_CLASS, person.editing && "is-writing")}
+      <span className={cn(NAMED_PAGE_PEN_CLASS, "page-pen static mt-0 [-webkit-tap-highlight-color:transparent]", person.editing && "is-writing")}
         style={{ "--page-pen-color": person.color } as CSSProperties} title={`${person.name} · ${person.detail}`}>
         <PenContent person={person} named from={false} />
       </span>
@@ -115,7 +115,7 @@ export function MarginPen({ person, open, onPress }: { person: PresentPerson; op
   return (
     <div className="page-pens is-named page-margin-pen">
       <button type="button" onClick={onPress} aria-expanded={open}
-        className={cn("page-pen static mt-0 [-webkit-tap-highlight-color:transparent]", NAMED_PAGE_PEN_CLASS, person.editing && "is-writing")}
+        className={cn(NAMED_PAGE_PEN_CLASS, "page-pen static mt-0 [-webkit-tap-highlight-color:transparent]", person.editing && "is-writing")}
         style={{ "--page-pen-color": person.color } as CSSProperties}
         aria-label={`${person.name} is ${person.editing ? "writing" : "here"}`} title={`${person.name} · ${person.detail}`}>
         <PenContent person={person} named from={false} />

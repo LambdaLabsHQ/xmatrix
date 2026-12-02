@@ -14,6 +14,12 @@ import { cn } from "@/lib/utils";
 import { IntentInk } from "./agent-work-intent";
 import { useFace } from "./face";
 import { avatarImageSrc } from "./identity-avatar";
+import {
+  LAUNCH_AGENT_MENU_NAME_CLASS,
+  LAUNCH_AGENT_MENU_NOTE_CLASS,
+  LAUNCH_AGENT_MENU_ROW_CLASS,
+  LAUNCH_AGENT_MENU_RULE_CLASS,
+} from "./launch-agent-menu";
 import { useAnchoredMenuDismiss } from "./use-overlay-dismiss";
 import {
   composerLaunchOptions,
@@ -121,11 +127,11 @@ export function MenuRow({
       disabled={disabled}
       onMouseDown={(event) => event.preventDefault()}
       onClick={onSelect}
-      className={cn("launch-agent-menu-row", disabled && "opacity-50")}
+      className={cn(LAUNCH_AGENT_MENU_ROW_CLASS, disabled && "opacity-50")}
     >
       {leading}
-      <span className="launch-agent-menu-name">{label}</span>
-      {note && <span className="launch-agent-menu-note">{note}</span>}
+      <span className={LAUNCH_AGENT_MENU_NAME_CLASS}>{label}</span>
+      {note && <span className={LAUNCH_AGENT_MENU_NOTE_CLASS}>{note}</span>}
       {active && <Check aria-hidden="true" className="size-3.5 shrink-0 text-foreground" />}
     </button>
   );
@@ -413,7 +419,7 @@ export function ComposerLaunchBar({
                 leading={<Sparkles aria-hidden="true" className="size-4 shrink-0 text-muted-foreground" />}
                 onSelect={() => applyAndClose({ harness: undefined })}
               />
-              <span aria-hidden="true" className="launch-agent-menu-rule" />
+              <span aria-hidden="true" className={LAUNCH_AGENT_MENU_RULE_CLASS} />
             </>
           )}
           {options.harnesses.map(item => (
@@ -430,7 +436,7 @@ export function ComposerLaunchBar({
           ))}
           {isNewConv && !isNoStart && (
             <>
-              <span aria-hidden="true" className="launch-agent-menu-rule" />
+              <span aria-hidden="true" className={LAUNCH_AGENT_MENU_RULE_CLASS} />
               <MenuRow
                 label={zh ? "不启动 Agent" : "Don't start an Agent"}
                 leading={<X aria-hidden="true" className="size-4 shrink-0 text-muted-foreground" />}
@@ -457,7 +463,7 @@ export function ComposerLaunchBar({
               onSelect={() => applyAndClose({ model: "" })}
             />
           )}
-          {options.models.length > 0 && <span aria-hidden="true" className="launch-agent-menu-rule" />}
+          {options.models.length > 0 && <span aria-hidden="true" className={LAUNCH_AGENT_MENU_RULE_CLASS} />}
           {options.models.map(item => (
             <MenuRow
               key={item.value}
@@ -477,7 +483,7 @@ export function ComposerLaunchBar({
             active={overrides.effort === undefined && !activeEffort}
             onSelect={() => applyAndClose({ effort: undefined })}
           />
-          {options.efforts.length > 0 && <span aria-hidden="true" className="launch-agent-menu-rule" />}
+          {options.efforts.length > 0 && <span aria-hidden="true" className={LAUNCH_AGENT_MENU_RULE_CLASS} />}
           {options.efforts.map(item => (
             <MenuRow
               key={item.value}
@@ -497,7 +503,7 @@ export function ComposerLaunchBar({
             active={overrides.machine === undefined}
             onSelect={() => applyAndClose({ machine: undefined })}
           />
-          {options.machines.length > 0 && <span aria-hidden="true" className="launch-agent-menu-rule" />}
+          {options.machines.length > 0 && <span aria-hidden="true" className={LAUNCH_AGENT_MENU_RULE_CLASS} />}
           {options.machines.map(item => (
             <MenuRow
               key={item.machineId}
@@ -519,7 +525,7 @@ export function ComposerLaunchBar({
             active={overrides.repo === undefined && overrides.pwd === undefined}
             onSelect={() => applyAndClose({ repo: undefined, pwd: undefined })}
           />
-          {options.workspaces.length > 0 && <span aria-hidden="true" className="launch-agent-menu-rule" />}
+          {options.workspaces.length > 0 && <span aria-hidden="true" className={LAUNCH_AGENT_MENU_RULE_CLASS} />}
           {options.workspaces.map(item => (
             <MenuRow
               key={`${item.kind}:${item.value}:${item.machine ?? ""}`}
@@ -637,7 +643,7 @@ export function PendingLaunchDecisionLine({ decision }: { decision: SentLaunchDe
           ))}
           {isNewConv && (
             <>
-              <span aria-hidden="true" className="launch-agent-menu-rule" />
+              <span aria-hidden="true" className={LAUNCH_AGENT_MENU_RULE_CLASS} />
               <MenuRow
                 label={zh ? "不启动 Agent" : "Don't start an Agent"}
                 leading={<X aria-hidden="true" className="size-4 shrink-0 text-muted-foreground" />}

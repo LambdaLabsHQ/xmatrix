@@ -1,8 +1,9 @@
 import { appCommand, findAppConnection } from "./apps";
 import {
-  CHANNEL_ACTIVITY_PROVENANCE, ChannelActivityInvalid, GITHUB_PULL_REQUEST_FACT_METADATA_KEY, normalizeChannelActivity,
-  type GitHubPullRequestFact, type GitHubPullRequestReviewState,
+  CHANNEL_ACTIVITY_PROVENANCE, ChannelActivityInvalid, GITHUB_PULL_REQUEST_FACT_METADATA_KEY, isDiagnosticId,
+  normalizeChannelActivity, type GitHubPullRequestFact, type GitHubPullRequestReviewState,
 } from "@xmatrix/protocol";
+import { reportError } from "@xmatrix/protocol/error-reporting";
 import { upsertChannelGitHubFact } from "./channel-messages";
 import { dispatchProductMessageAppend } from "./product-message-append";
 import {
@@ -199,6 +200,52 @@ interface PullRequestSubscriber {
   ownerUserId: string;
   commandId: string;
   subscriberInstanceId?: string;
+}
+
+type SubscriptionFailureEvent = "subscribe" | "pull_end" | "workflow_end";
+
+/**
+ * Facts a subscription failure may carry into Sentry. `console.error` keeps
+ * only diagnostic ids (`consoleLine`), so a prose `error.message` disappears
+ * and the report is just a scrubbed channel id. The class, stable code and
+ * HTTP status are the ids; the message stays on the cause.
+ */
+function subscriptionFailureFacts(error: unknown, event: SubscriptionFailureEvent): {
+  message: string; errorClass: string; code?: string;
+} {
+  const named = error instanceof Error ? error.name : typeof error;
+  const errorClass = isDiagnosticId(named) ? named : "Error";
+  const rawCode = error && typeof error === "object" && "code" in error
+    ? (error as { code?: unknown }).code : undefined;
+  const code = typeof rawCode === "string" && isDiagnosticId(rawCode) ? rawCode
+    : typeof rawCode === "number" && Number.isSafeInteger(rawCode) && rawCode >= 0 && rawCode <= 999_999
+      && isDiagnosticId(String(rawCode)) ? String(rawCode) : undefined;
+  const rawStatus = error && typeof error === "object" && "status" in error
+    ? (error as { status?: unknown }).status : undefined;
+  const status = typeof rawStatus === "number" && Number.isSafeInteger(rawStatus) && rawStatus >= 0 && rawStatus <= 599
+    ? rawStatus : undefined;
+  const facts = [`event=${event}`, `errorClass=${errorClass}`,
+    ...(code ? [`code=${code}`] : []), ...(status !== undefined ? [`status=${status}`] : [])];
+  return { message: `Pull request subscription failed ${facts.join(" ")}`, errorClass, ...(code ? { code } : {}) };
+}
+
+export function pullRequestSubscriptionFailure(error: unknown, event: SubscriptionFailureEvent): Error {
+  const reported = new Error(subscriptionFailureFacts(error, event).message,
+    error instanceof Error ? { cause: error } : undefined);
+  reported.name = "PullRequestSubscriptionFailure";
+  return reported;
+}
+
+/** Report a subscription that could not be made. The activity or delivery still stands. */
+export function reportPullRequestSubscriptionFailure(event: SubscriptionFailureEvent, error: unknown): void {
+  const facts = subscriptionFailureFacts(error, event);
+  const reported = pullRequestSubscriptionFailure(error, event);
+  reportError(reported, {
+    operation: "github.pull_request.subscription",
+    fingerprint: ["github.pull_request.subscription", event, facts.code ?? facts.errorClass],
+    ids: { event, errorClass: facts.errorClass, ...(facts.code ? { code: facts.code } : {}) },
+  });
+  console.warn(facts.message);
 }
 
 /** The Space's GitHub connection, when it reaches the repository. */

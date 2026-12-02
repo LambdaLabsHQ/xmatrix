@@ -642,7 +642,7 @@ function uniqueViolation(error: unknown): boolean {
 }
 
 const CHANNEL_MOVE_FACT_STEPS: ReadonlyArray<readonly [name: string, table: string, kind: "update" | "delete"]> = [
-  ["channel_move_messages_v1", "messages", "update"],
+  ["channel_move_messages_v2", "messages", "update"],
   ["channel_move_message_reactions_v1", "message_reactions", "update"],
   ["channel_move_message_annotations_v1", "message_annotations", "update"],
   ["channel_move_message_mutations_v1", "message_mutations", "update"],
@@ -683,8 +683,11 @@ async function moveChannelSpaceFacts(
   });
   try {
     for (const [name, table, kind] of CHANNEL_MOVE_FACT_STEPS) {
+      const updateScope = table === "messages"
+        ? `${CHANNEL_MOVE_FACT_SQL} AND container_kind = 'channel' AND (home_container_id IS NULL OR home_container_id = channel_id)`
+        : CHANNEL_MOVE_FACT_SQL;
       await transaction.query(kind === "update"
-        ? { name, text: `UPDATE data.${table} ${CHANNEL_MOVE_FACT_SQL}`, values, maxRows: 0 }
+        ? { name, text: `UPDATE data.${table} ${updateScope}`, values, maxRows: 0 }
         : { name, text: `DELETE FROM data.${table} WHERE space_id=$1 AND channel_id=ANY($2::text[])`,
           values: [sourceSpaceId, channelIds], maxRows: 0 });
     }
@@ -2626,7 +2629,7 @@ export class PostgresSpaceControlRepository {
       const role = await requireSpacePrincipal(transaction, "channel_list", spaceId, input.principal.kind,
         principalId);
       const rows = await transaction.query<ChannelRow>({
-        name: "channel_list_v10",
+        name: "channel_list_v11",
         text: `SELECT c.channel_id, c.space_id, c.name, c.mode,
             c.metadata_json, c.version, c.created_at, c.updated_at,
             $3::text AS creator_role, s.owner_user_id AS created_by_fallback,
@@ -2650,6 +2653,7 @@ export class PostgresSpaceControlRepository {
           LEFT JOIN LATERAL (
             SELECT message.timeline_sequence, message.sent_at FROM data.messages message
             WHERE message.space_id = c.space_id AND message.channel_id = c.channel_id
+              AND message.container_kind = 'channel'
               AND message.deleted_at IS NULL
             ORDER BY message.timeline_sequence DESC LIMIT 1
           ) head ON TRUE

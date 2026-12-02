@@ -50,7 +50,7 @@ const ADMIN_MESSAGE_ACTIVITY_FACTS = `SELECT message.space_id,
 export function adminActivityGroups(sent: string): string {
   return `SELECT space_id, day, author_kind, user_id, count(*)::int AS messages,
     (count(*) FILTER (WHERE own))::int AS own_messages, max(sent_at) AS last_sent_at
-  FROM (${ADMIN_MESSAGE_ACTIVITY_FACTS} WHERE message.deleted_at IS NULL AND ${sent}) facts
+  FROM (${ADMIN_MESSAGE_ACTIVITY_FACTS} WHERE message.container_kind = 'channel' AND message.deleted_at IS NULL AND ${sent}) facts
   GROUP BY space_id, day, author_kind, user_id`;
 }
 
@@ -122,7 +122,7 @@ export async function rollUpAdminActivity(
     const values = from === null ? [through] : [from, through];
     await transaction.query({ name: `admin_activity_rollup_clear_${from === null ? "first" : "next"}_v1`,
       text: remove, values, maxRows: 0 });
-    await transaction.query({ name: `admin_activity_rollup_settle_${from === null ? "first" : "next"}_v1`,
+    await transaction.query({ name: `admin_activity_rollup_settle_${from === null ? "first" : "next"}_v2`,
       text: insert, values, maxRows: 0 });
     await transaction.query({
       name: "admin_activity_rollup_advance_v1",

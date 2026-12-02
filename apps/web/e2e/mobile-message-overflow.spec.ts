@@ -38,12 +38,17 @@ test("mobile chat timeline stays fixed while wide content scrolls independently"
   const messageRow = page.locator(".app-message-row", {
     hasText: "Long message content stays inside the mobile timeline.",
   });
-  const messageTimestamp = messageRow.locator(".app-message-timestamp");
-  await expect(messageTimestamp).not.toContainText("2026");
-  await expect(messageTimestamp).toHaveAttribute("title", /2026/);
-  // Document-style timeline stays avatar-free at rest; wide code/tables still stay inside the viewport.
+  // Document-style timeline stays header-free and avatar-free at rest; tapping reveals provenance without year.
+  await expect(messageRow.locator(".app-message-timestamp")).toHaveCount(0);
   await expect(messageRow.locator(".identity-avatar")).toHaveCount(0);
-  // No day divider: the header timestamp carries the day.
+  await messageRow.locator(".rich-message").tap();
+  const provenance = messageRow.getByTestId("mobile-block-provenance");
+  await expect(provenance).toBeVisible();
+  await expect(provenance).toContainText("UTC");
+  await expect(provenance).not.toContainText("2026");
+  await messageRow.locator(".rich-message").tap();
+  await expect(provenance).toHaveCount(0);
+  // No day divider: provenance carries the date when inspected.
   await expect(page.getByRole("separator", { name: /2026/ })).toHaveCount(0);
 
   const timeline = page.locator(".app-message-timeline");

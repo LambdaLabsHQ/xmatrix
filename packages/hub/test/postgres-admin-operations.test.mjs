@@ -112,12 +112,12 @@ test("admin operations merge shards, read Machines once, and count per-Machine w
 function spaceResults(overrides = {}) {
   return {
     postgres_admin_space_v1: [],
-    postgres_admin_space_totals_v1: [{
+    postgres_admin_space_totals_v2: [{
       members: 2, channels: 3, agents: 1, pages: 4, storage_logical_bytes: 1024, active_invites: 1,
       pending_join_requests: 0, free_messages: 7, messages: 10, messages_last_7d: 4, messages_last_30d: 8,
       human_messages: 6, agent_messages: 4, last_message_at: "2026-09-30T10:00:00.000Z",
     }],
-    postgres_admin_space_members_v1: [
+    postgres_admin_space_members_v2: [
       { user_id: "user-1", email: "one@example.com", role: "owner", created_at: "2026-08-01T00:00:00.000Z", messages: 5 },
       { user_id: "user-2", email: null, role: "member", created_at: "2026-08-02T00:00:00.000Z", messages: 1 },
     ],
@@ -128,7 +128,7 @@ function spaceResults(overrides = {}) {
     postgres_admin_space_webhooks_v1: [],
     postgres_admin_space_paid_calls_v1: [],
     postgres_admin_space_storage_v1: [],
-    postgres_admin_space_activity_v1: [{ day: "2026-09-30", messages: 3, human_messages: 2, agent_messages: 1 }],
+    postgres_admin_space_activity_v2: [{ day: "2026-09-30", messages: 3, human_messages: 2, agent_messages: 1 }],
     ...overrides,
   };
 }

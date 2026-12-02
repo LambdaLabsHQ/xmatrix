@@ -45,11 +45,17 @@ export default defineConfig({
       testIgnore: [
         "**/*-performance.spec.ts",
         "**/composer-glass.spec.ts",
+        "**/visual-review.spec.ts",
       ],
     },
     {
       name: "mock-app",
       testMatch: "**/composer-glass.spec.ts",
+    },
+    {
+      name: "visual-review",
+      workers: 1,
+      testMatch: "**/visual-review.spec.ts",
     },
     {
       // Run the wall-clock product budget after the functional matrix. Mixing

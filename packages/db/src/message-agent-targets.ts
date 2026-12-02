@@ -57,7 +57,7 @@ export async function queryMessageAgentTargets(tx: DatabaseTransaction, input: {
   position?: [string, string] | null; runId?: string;
 }): Promise<{ records: SerializedAgentMessageTarget[]; next: [string, string] | null }> {
   if (input.position === null) return { records: [], next: null };
-  const rows = await tx.query<QueryResultRow>({ name: "message_agent_target_query_v4", text: `SELECT
+  const rows = await tx.query<QueryResultRow>({ name: "message_agent_target_query_v5", text: `SELECT
       source.message_id,source.agent_invocation_targets_json->>'entityVersion' AS entity_version,source.body_hash,source.sent_at,target.*,run.status AS run_status,
       COALESCE(source.invocation_input_version,source.entity_version) AS source_input_version,
       to_char(source.sent_at AT TIME ZONE 'UTC','YYYY-MM-DD"T"HH24:MI:SS.US"Z"') AS cursor_at
@@ -66,6 +66,7 @@ export async function queryMessageAgentTargets(tx: DatabaseTransaction, input: {
         "instanceId" text,"runId" text)
     LEFT JOIN data.runs run ON run.run_id=target."runId" AND run.channel_id=source.channel_id
     WHERE source.space_id=$1 AND source.channel_id=$2 AND source.message_id=ANY($3::text[])
+      AND source.container_kind='channel'
       AND source.deleted_at IS NULL AND source.recalled_at IS NULL
       AND (source.agent_invocation_targets_json->>'entityVersion')::bigint
         BETWEEN COALESCE(source.invocation_input_version,source.entity_version) AND source.entity_version

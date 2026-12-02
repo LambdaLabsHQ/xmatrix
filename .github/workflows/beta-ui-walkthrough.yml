@@ -1,0 +1,120 @@
+name: Beta UI Walkthrough
+
+on:
+  workflow_run:
+    workflows: ["Production Release"]
+    types: [completed]
+  workflow_dispatch:
+    inputs:
+      release_label:
+        description: Optional release tag or note for the walkthrough summary
+        required: false
+        type: string
+
+permissions:
+  contents: read
+  actions: read
+
+concurrency:
+  group: beta-ui-walkthrough
+  cancel-in-progress: false
+
+jobs:
+  walkthrough:
+    name: Real Browser Walkthrough (beta.xmatrix.sh)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    if: >-
+      github.event_name == 'workflow_dispatch' ||
+      (github.event.workflow_run.conclusion == 'success' &&
+       contains(github.event.workflow_run.display_title, '-beta.') &&
+       contains(github.event.workflow_run.display_title, 'web'))
+    steps:
+      - uses: actions/checkout@v6
+
+      - uses: ./.github/actions/clear-linux-proxy
+
+      - name: Check trigger scope and QA secret readiness
+        id: gate
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          WORKFLOW_RUN_TITLE: ${{ github.event.workflow_run.display_title || '' }}
+          WORKFLOW_RUN_CONCLUSION: ${{ github.event.workflow_run.conclusion || 'success' }}
+          BETA_QA_EMAIL: ${{ secrets.BETA_QA_EMAIL }}
+          BETA_QA_PASSWORD: ${{ secrets.BETA_QA_PASSWORD }}
+          BETA_QA_CHANNEL_ID: ${{ secrets.BETA_QA_CHANNEL_ID }}
+          RELEASE_LABEL: ${{ inputs.release_label || github.event.workflow_run.display_title || 'manual' }}
+        run: |
+          set -euo pipefail
+          if [[ "$EVENT_NAME" == "workflow_run" ]]; then
+            trigger_line="$(node scripts/beta-ui-walkthrough.mjs check-trigger)"
+            if [[ "$trigger_line" != "should_run=true" ]]; then
+              echo "should_run=false" >> "$GITHUB_OUTPUT"
+              echo "Release run does not ship web beta; skipping walkthrough."
+              exit 0
+            fi
+          fi
+          if [[ -z "$BETA_QA_EMAIL" || -z "$BETA_QA_PASSWORD" || -z "$BETA_QA_CHANNEL_ID" ]]; then
+            echo "should_run=false" >> "$GITHUB_OUTPUT"
+            SKIPPED_REASON="BETA_QA_EMAIL / BETA_QA_PASSWORD / BETA_QA_CHANNEL_ID not all configured" \
+              node scripts/beta-ui-walkthrough.mjs summary
+            echo "QA secrets not configured; skipping walkthrough cleanly."
+            exit 0
+          fi
+          echo "should_run=true" >> "$GITHUB_OUTPUT"
+
+      - uses: ./.github/actions/setup-pnpm-node
+        if: steps.gate.outputs.should_run == 'true'
+
+      - name: Restore Playwright browsers and Linux libraries
+        if: steps.gate.outputs.should_run == 'true'
+        uses: actions/cache@v6
+        with:
+          path: |
+            ~/.cache/ms-playwright
+            ~/.cache/xmatrix/playwright-linux-deps
+          key: playwright-${{ runner.os }}-${{ hashFiles('pnpm-lock.yaml', 'scripts/playwright-linux-deps.mjs') }}
+
+      - name: Ensure Playwright Chromium, Linux libraries, and CJK fonts are ready
+        if: steps.gate.outputs.should_run == 'true'
+        run: |
+          set -euo pipefail
+          bash scripts/ensure-cjk-fonts.sh
+          pnpm --filter @xmatrix/web exec playwright install chromium
+          node scripts/playwright-linux-deps.mjs "$HOME/.cache/xmatrix/playwright-linux-deps"
+
+      - name: Run real browser walkthrough against beta.xmatrix.sh
+        id: walk
+        if: steps.gate.outputs.should_run == 'true'
+        env:
+          BETA_QA_EMAIL: ${{ secrets.BETA_QA_EMAIL }}
+          BETA_QA_PASSWORD: ${{ secrets.BETA_QA_PASSWORD }}
+          BETA_QA_CHANNEL_ID: ${{ secrets.BETA_QA_CHANNEL_ID }}
+          BETA_WEB_ORIGIN: https://beta.xmatrix.sh
+          BETA_WALKTHROUGH_OUTPUT_DIR: ${{ github.workspace }}/beta-walkthrough-artifacts
+          RELEASE_LABEL: ${{ inputs.release_label || github.event.workflow_run.display_title || 'manual' }}
+        run: |
+          set -euo pipefail
+          LD_PATH="$(node --input-type=module -e 'import { playwrightLinuxLibraryPath } from "./scripts/playwright-linux-deps.mjs"; console.log(playwrightLinuxLibraryPath(process.argv[1], process.env.LD_LIBRARY_PATH || ""));' "$HOME/.cache/xmatrix/playwright-linux-deps")"
+          export LD_LIBRARY_PATH="$LD_PATH"
+          node scripts/beta-ui-walkthrough.mjs run
+          echo "artifact_name=beta-ui-walkthrough-${GITHUB_RUN_ID}" >> "$GITHUB_OUTPUT"
+
+      - name: Upload beta walkthrough screenshots and recordings
+        id: upload
+        if: steps.gate.outputs.should_run == 'true' && always() && hashFiles('beta-walkthrough-artifacts/**') != ''
+        uses: actions/upload-artifact@v7
+        with:
+          name: ${{ steps.walk.outputs.artifact_name || format('beta-ui-walkthrough-{0}', github.run_id) }}
+          path: beta-walkthrough-artifacts/
+          retention-days: 14
+
+      - name: Publish beta walkthrough summary
+        if: steps.gate.outputs.should_run == 'true' && always()
+        env:
+          BETA_WALKTHROUGH_OUTPUT_DIR: ${{ github.workspace }}/beta-walkthrough-artifacts
+          ARTIFACT_NAME: ${{ steps.walk.outputs.artifact_name || '' }}
+          ARTIFACT_ID: ${{ steps.upload.outputs.artifact-id || '' }}
+          ARTIFACT_URL: ${{ steps.upload.outputs.artifact-url || '' }}
+          RELEASE_LABEL: ${{ inputs.release_label || github.event.workflow_run.display_title || 'manual' }}
+        run: node scripts/beta-ui-walkthrough.mjs summary

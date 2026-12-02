@@ -32,22 +32,12 @@ test("one-line messages from the same sender stay one line apart", async ({ page
   await expect(row).toHaveAttribute("data-continuation", "true");
   const body = row.locator(".rich-message");
   const [rowBox, bodyBox] = await Promise.all([row.boundingBox(), body.boundingBox()]);
-  // Continuation rows reserve a single 24px top margin rail for hover provenance + toolbar
-  // (plus 4px bottom breathing room), never inflating vertically for wrapped gutter timestamps.
-  expect(rowBox!.height).toBeLessThanOrEqual(bodyBox!.height + 32);
-
-  // Hover reveals author + single-line timestamp in the row's top rail; the old bottom-right
-  // `.app-message-continuation-time` overlay (which could collide with the last line) is gone.
+  // A continuation is one line of the block: no rail for a hover header, no gutter time.
+  expect(rowBox!.height).toBeLessThanOrEqual(bodyBox!.height + 8);
   await row.hover();
   await expect(row.locator(".app-message-continuation-time")).toHaveCount(0);
-  const head = row.locator(".app-message-head");
-  const time = head.locator(".app-message-timestamp");
-  await expect(head).toHaveCSS("opacity", "1");
-  await expect(time).toBeVisible();
-  const [headBox, timeBox] = await Promise.all([head.boundingBox(), time.boundingBox()]);
-  expect(headBox!.y + headBox!.height).toBeLessThanOrEqual(bodyBox!.y + 0.5);
-  expect(timeBox!.height).toBeLessThanOrEqual(bodyBox!.height);
-  expect(timeBox!.x).toBeGreaterThanOrEqual(rowBox!.x);
+  await expect(row.locator(".app-message-head")).toHaveCount(0);
+  expect(await row.boundingBox()).toEqual(rowBox);
 });
 
 /* Every gap inside one sender's run is the same, and a new sender opens with a
@@ -67,7 +57,7 @@ test("one sender's lines sit at one pitch and a new sender opens wider", async (
   })));
   await expect(page.locator(".app-message-row")).toHaveCount(senders.length);
 
-  // Blank between one row's text and the next row's text (headers float on hover so rest is pure document prose).
+  // Blank between one row's text and the next row's text (nothing is shown on hover; provenance is a right-click away).
   const gaps = await page.evaluate(() => {
     const rows = Array.from(document.querySelectorAll<HTMLElement>(".app-message-row"));
     const spans = rows.map((row) => {

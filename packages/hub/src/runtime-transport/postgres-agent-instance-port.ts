@@ -6,7 +6,7 @@ import { signedOutTurn, type SignedOutRefusal } from "../agent-signed-out-turn";
 import { postgresSettleQuestionnaire } from "../postgres-message-authority";
 import { INSTANCE_IDLE_SLEEP_MS, presenceRests } from "../instance-idle-sleep";
 import { wakeAgentLaunchCoordinator } from "../agent-launch-coordinator-wake";
-import { subscribeConversationToPullRequest } from "../github-pull-request-subscription";
+import { reportPullRequestSubscriptionFailure, subscribeConversationToPullRequest } from "../github-pull-request-subscription";
 import { RuntimeAuthorityOperationError, RuntimeClientOperationError } from "./runtime-operation-failure";
 import type { InstanceRecordCache } from "./instance-record-cache";
 import {
@@ -1135,8 +1135,7 @@ export class PostgresAgentInstancePort implements AgentInstanceSocketBackend {
         repository: activity.repository, number: activity.number, commandId: messageId,
         subscriberInstanceId: session.run.instanceId,
       }).catch((error: unknown) => {
-        console.error("Pull request subscription failed", { channelId: message.channelId,
-          error: error instanceof Error ? error.message : String(error) });
+        reportPullRequestSubscriptionFailure("subscribe", error);
       });
       if (this.dependencies.runInBackground) this.dependencies.runInBackground(subscribed);
       else await subscribed;

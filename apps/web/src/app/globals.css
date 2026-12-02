@@ -1953,8 +1953,9 @@ html[data-app-theme="wood"] .xmatrix-app .app-rail button.bg-primary {
     --app-band: 52px;
     --app-rail-width: 64px;
     /* The channel-as-document reading column's side margin: every block's text,
-       its hover provenance and toolbar, a working cursor's rail and tag, and the
-       approvals dock keep to it. Phones use --mobile-content-inset instead. */
+       working-cursor rails and tags, block change badges, top/bottom viewport
+       slots, fold rows, the approvals dock and composer keep to it. Phones use
+       --mobile-content-inset instead. */
     /* 32px at 768px, growing to 40px at 1024px and wider. */
     --app-doc-inset: clamp(2rem, calc(2rem + (100vw - 768px) / 32), 2.5rem);
     /* The rail's 44px avatar is centred in the band. */
@@ -4402,9 +4403,7 @@ html[data-app-theme] .xmatrix-app.xmatrix-app .app-tool-detail .app-notice {
   -webkit-backdrop-filter: none !important;
   backdrop-filter: none !important;
   border-radius: 10px !important;
-  box-shadow:
-    inset var(--m-notice-rail, 3px) 0 0 var(--app-notice-ink, transparent),
-    0 1px 2px oklch(0.35 0.07 60 / 0.1) !important;
+  box-shadow: inset var(--m-notice-rail, 3px) 0 0 var(--app-notice-ink, transparent) !important;
 }
 
 html[data-app-theme] .xmatrix-app.xmatrix-app .app-tool-detail .app-notice::before,

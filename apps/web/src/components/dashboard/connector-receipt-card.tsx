@@ -22,6 +22,16 @@ const CONNECTOR_RECEIPT_OUTCOMES: Record<ConnectorReceiptStatus, { label: string
 
 const PRIVATE_NOTICE = "Private result: only its owner and the Agent that ran it can see it. The owner can open it for 30 days.";
 
+export const CONNECTOR_RECEIPT_CLASS =
+  "app-connector-receipt mt-0.5 flex max-w-[34rem] flex-col gap-2.5 rounded-[10px] bg-[color-mix(in_oklab,var(--foreground)_4.5%,transparent)] px-3.5 py-[9px]";
+export const CONNECTOR_RECEIPT_HEAD_CLASS =
+  "app-connector-receipt-head flex items-center gap-[7px] text-[14px] leading-[1.4]";
+export const CONNECTOR_RECEIPT_ICON_CLASS = "size-[15px] flex-none";
+export const CONNECTOR_RECEIPT_SUBJECT_CLASS =
+  "app-connector-receipt-subject font-[650] [overflow-wrap:anywhere]";
+export const CONNECTOR_RECEIPT_DETAIL_CLASS =
+  "app-connector-receipt-detail mt-[3px] pl-[22px] [overflow-wrap:anywhere]";
+
 /**
  * What an App answered a connector command with, drawn as a tool call's result rather than as prose: per
  * statement, what ran and how it ended, then what it returned. Private results have a separate owner view;
@@ -35,7 +45,7 @@ export function ConnectorReceiptCard({ entries, collapsed = false, components, p
   components: Components;
 }) {
   return (
-    <div className="app-connector-receipt mt-0.5 flex max-w-[34rem] flex-col gap-2.5 rounded-[10px] bg-[color-mix(in_oklab,var(--foreground)_4.5%,transparent)] px-3.5 py-[9px]" data-testid="connector-receipt">
+    <div className={CONNECTOR_RECEIPT_CLASS} data-testid="connector-receipt">
       {entries.map((entry, index) => {
         const outcome = entry.status ? CONNECTOR_RECEIPT_OUTCOMES[entry.status] : undefined;
         const completed = entry.status === "completed";
@@ -44,9 +54,9 @@ export function ConnectorReceiptCard({ entries, collapsed = false, components, p
         return (
           <div key={index} className="app-connector-receipt-entry" data-status={entry.status ?? "unknown"}>
             {(entry.subject || outcome) && (
-              <p className="app-connector-receipt-head flex items-center gap-[7px] text-[14px] leading-[1.4]">
-                {outcome && <outcome.Icon aria-hidden="true" className={statusInkClass(outcome.tone, `size-[15px] flex-none${completed ? " opacity-70" : ""}`)} />}
-                {entry.subject && <span className="app-connector-receipt-subject font-[650] [overflow-wrap:anywhere]">{entry.subject}</span>}
+              <p className={CONNECTOR_RECEIPT_HEAD_CLASS}>
+                {outcome && <outcome.Icon aria-hidden="true" className={statusInkClass(outcome.tone, `${CONNECTOR_RECEIPT_ICON_CLASS}${completed ? " opacity-70" : ""}`)} />}
+                {entry.subject && <span className={CONNECTOR_RECEIPT_SUBJECT_CLASS}>{entry.subject}</span>}
                 {outcome && <span className={statusInkClass(outcome.tone, `app-connector-receipt-status text-[12.5px] font-semibold${completed ? " text-muted-foreground" : ""}`)}>{outcome.label}</span>}
                 {entry.private && <span className="app-connector-receipt-lock inline-flex cursor-help text-muted-foreground opacity-55 hover:opacity-100" role="img" aria-label={PRIVATE_NOTICE} title={PRIVATE_NOTICE}>
                   <Lock aria-hidden="true" className="size-3 flex-none opacity-100" /></span>}
@@ -58,9 +68,9 @@ export function ConnectorReceiptCard({ entries, collapsed = false, components, p
                 Private result: only the caller received it
               </p>
             ) : email ? (
-              <div className="app-connector-receipt-detail mt-[3px] pl-[22px] [overflow-wrap:anywhere]"><GmailMessageCard message={email} /></div>
+              <div className={CONNECTOR_RECEIPT_DETAIL_CLASS}><GmailMessageCard message={email} /></div>
             ) : result ? (
-              <div className="app-connector-receipt-detail mt-[3px] pl-[22px] [overflow-wrap:anywhere]">
+              <div className={CONNECTOR_RECEIPT_DETAIL_CLASS}>
                 <RichMessageContent body={result.body} collapsed={collapsed} components={components} />
                 {result.link && <ConnectorResultLinkAction link={result.link} />}
               </div>

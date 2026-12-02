@@ -9,6 +9,13 @@ import {
 import { cn } from "@/lib/utils";
 import { statusChipClass, statusInkClass, type StatusTone } from "@/components/ui/status-tone";
 import { formatMessageDateTime, formatMessageTimestamp } from "./channel-history";
+import {
+  CONNECTOR_RECEIPT_CLASS,
+  CONNECTOR_RECEIPT_DETAIL_CLASS,
+  CONNECTOR_RECEIPT_HEAD_CLASS,
+  CONNECTOR_RECEIPT_ICON_CLASS,
+  CONNECTOR_RECEIPT_SUBJECT_CLASS,
+} from "./connector-receipt-card";
 import { RichMessageContent } from "./workspace-shell-rich-message";
 import { DiffStatSummary, sumStepDiffStats, WorkStepDiffRow } from "./unified-diff-view";
 import { timelineItemActivity, timelineItemGitHubFact, timelineItemWorkflowRun } from "./conversation-activity-rows";
@@ -17,6 +24,8 @@ import { summarizeWorkSteps, WORK_FOLD_SUMMARY_CLASS } from "./work-activity-sum
 import type { GitHubSlipEntry, TimelineItem } from "./workspace-shell-message-model";
 import {
   channelActivityLine,
+  githubWorkflowRunEntryStatusLabel,
+  githubWorkflowRunGroupStateLabel,
   type ChannelActivity, type GitHubPullRequestFact, type GitHubWorkflowRunFact, type GitHubWorkflowRunRef,
 } from "@xmatrix/protocol";
 
@@ -71,11 +80,13 @@ function FailedChecksSummary({
   checks,
   more,
   superseded,
+  zh,
 }: {
   label: string;
   checks: ReadonlyArray<{ name: string; url?: string }>;
   more: number;
   superseded?: boolean;
+  zh?: boolean;
 }) {
   return (
     <span
@@ -90,7 +101,7 @@ function FailedChecksSummary({
           {check.url ? <ExternalLink url={check.url}>{check.name}</ExternalLink> : check.name}
         </Fragment>
       ))}
-      {more > 0 && `, and ${more} more`}
+      {more > 0 && (zh ? `，另有 ${more} 项` : `, and ${more} more`)}
     </span>
   );
 }
@@ -118,7 +129,7 @@ function PullRequestStep({ item, superseded }: {
       if (ci) {
         const sha = ci.sha.slice(0, 7);
         if (ci.state === "running") {
-          parts.push(<span key="ci">CI ({sha}) 跑着</span>);
+          parts.push(<span key="ci">CI ({sha}) 运行中</span>);
         } else if (ci.state === "passed") {
           parts.push(<span key="ci">CI ({sha}) 通过</span>);
         } else {
@@ -129,6 +140,7 @@ function PullRequestStep({ item, superseded }: {
               checks={ci.failed ?? []}
               more={ci.more ?? 0}
               superseded={superseded}
+              zh
             />,
           );
         }
@@ -136,7 +148,7 @@ function PullRequestStep({ item, superseded }: {
       if (fact.state === "merged") parts.push(<span key="end">已合并{fact.actor ? ` (${fact.actor})` : ""}</span>);
       else if (fact.state === "closed") parts.push(<span key="end">已关闭{fact.actor ? ` (${fact.actor})` : ""}</span>);
       else if (fact.state === "released") {
-        parts.push(<span key="end">{fact.releaseLabel ? `已发布到 ${fact.releaseLabel}` : "已发布"}</span>);
+        parts.push(<span key="end">{fact.releaseLabel ? `已发布 ${fact.releaseLabel}` : "已发布"}</span>);
       }
       if (parts.length === 0) return null;
       return (
@@ -227,10 +239,18 @@ function SlipHead({ icon: Icon, tone, children, time, passed }: {
   passed?: boolean;
 }) {
   return (
-    <p className="app-connector-receipt-head">
-      <Icon aria-hidden="true" className={passed ? "text-[oklch(0.696_0.17_162.48)]" : statusInkClass(tone)} {...(passed ? { "data-ci": "passed" } : {})} />
-      <span className="app-connector-receipt-subject">{children}</span>
-      {time && <Time value={time} className="ml-auto pl-3 text-xs text-muted-foreground" />}
+    <p className={cn(CONNECTOR_RECEIPT_HEAD_CLASS, "items-start")}>
+      <Icon
+        aria-hidden="true"
+        className={cn(
+          CONNECTOR_RECEIPT_ICON_CLASS,
+          "mt-[2.5px]",
+          passed ? "text-[oklch(0.696_0.17_162.48)]" : statusInkClass(tone),
+        )}
+        {...(passed ? { "data-ci": "passed" } : {})}
+      />
+      <span className={cn(CONNECTOR_RECEIPT_SUBJECT_CLASS, "min-w-0")}>{children}</span>
+      {time && <Time value={time} className="ml-auto pl-3 text-xs leading-[19.6px] text-muted-foreground" />}
     </p>
   );
 }
@@ -254,7 +274,7 @@ export function PullRequestSlip({
     .map((entry) => `#${entry.ref.number}`)
     .join(" ");
   return (
-    <div className="app-connector-receipt" data-pull-requests={pullRequests}>
+    <div className={CONNECTOR_RECEIPT_CLASS} data-pull-requests={pullRequests}>
       {entries.map((entry) => {
         if (entry.kind === "workflow_run") {
           return <WorkflowRunEntry key={entry.item.id} item={entry.item} timed={entries.length > 1} />;
@@ -307,7 +327,7 @@ export function PullRequestSlip({
               <span key={item.id} id={entryAnchorId(item)} aria-hidden="true" />
             ))}
             {steps.length > 0 && (
-              <p className="app-connector-receipt-detail text-[13px] text-muted-foreground">
+              <p className={cn(CONNECTOR_RECEIPT_DETAIL_CLASS, "text-[13px] text-muted-foreground")}>
                 {steps.map((item, index) => (
                   <span key={item.id} id={entryAnchorId(item)} title={formatMessageDateTime(item.sentAt)}>
                     {index > 0 && " · "}<PullRequestStep item={item} superseded={index < lastVerdict} />
@@ -373,39 +393,31 @@ function WorkflowRunEntry({ item, timed }: { item: TimelineItem; timed: boolean 
     const running = fact.state === "running";
     const icon = passed ? CircleCheck : failed ? CircleX : CircleDot;
     const tone: StatusTone = failed ? "alert" : passed ? "settled" : running ? "attention" : "secondary";
-    const stateText = passed ? "已通过" : failed ? "失败" : running ? "跑着" : "已取消";
+    const stateText = githubWorkflowRunGroupStateLabel(fact.state);
     const primary = fact.runs[fact.runs.length - 1];
     return (
       <div id={entryAnchorId(item)} className="app-connector-receipt-entry" data-workflow-run={fact.state}>
         <SlipHead icon={icon} tone={tone} passed={passed} {...(timed ? { time: item.sentAt } : {})}>
           {fact.commitSha ? (
-            <>提交 <code className="font-mono text-[12px]">{fact.commitSha}</code></>
+            <>Commit <code className="font-mono text-[12px]">{fact.commitSha}</code></>
           ) : primary ? (
             <WorkflowRunLink repository={fact.repository} run={primary} />
           ) : (
-            <span>Workflow run</span>
+            <span>工作流</span>
           )}
-          {" "}
+          {" · "}
           <span className={cn("font-normal", failed ? statusInkClass("alert") : "text-muted-foreground")}>
             {stateText}
           </span>
         </SlipHead>
         {(fact.commitSha || fact.runs.length > 1) && fact.runs.length > 0 && (
-          <div className="app-connector-receipt-detail space-y-0.5 text-[13px] text-muted-foreground">
+          <div className={cn(CONNECTOR_RECEIPT_DETAIL_CLASS, "space-y-0.5 text-[13px] text-muted-foreground")}>
             {fact.runs.map((entry) => (
               <p key={entry.runId}>
                 <WorkflowRunLink repository={fact.repository} run={entry} />
                 {" · "}
                 <span className={entry.status === "failed" ? statusInkClass("alert") : undefined}>
-                  {entry.status === "passed"
-                    ? "通过"
-                    : entry.status === "failed"
-                      ? (entry.verdict && entry.verdict !== "failed" ? `失败 (${entry.verdict})` : "失败")
-                      : entry.status === "running"
-                        ? "跑着"
-                        : entry.status === "handed_off"
-                          ? (entry.replacedByRunId ? `已取消（由 #${entry.replacedByRunId} 接替）` : "已取消（已接替）")
-                          : "已取消"}
+                  {githubWorkflowRunEntryStatusLabel(entry)}
                 </span>
               </p>
             ))}
@@ -425,7 +437,7 @@ function WorkflowRunEntry({ item, timed }: { item: TimelineItem; timed: boolean 
         {!passed && <> <span className={cn("font-normal", failed ? statusInkClass("alert") : "text-muted-foreground")}>{verdict}</span></>}
       </SlipHead>
       {detail && (
-        <p className="app-connector-receipt-detail text-[13px] text-muted-foreground">
+        <p className={cn(CONNECTOR_RECEIPT_DETAIL_CLASS, "text-[13px] text-muted-foreground")}>
           {detail.label} <WorkflowRunLink repository={fact.repository} run={detail.run} /> · {detail.suffix}
         </p>
       )}
@@ -455,7 +467,7 @@ export function GitHubWordsSlip({ fact }: { fact: GitHubPullRequestFact }) {
   const pull = <PullRef repository={fact.repository} number={fact.number} url={fact.url} />;
   const changes = fact.event === "reviewed" && fact.verdict === "changes requested";
   return (
-    <div className="app-connector-receipt" data-github-fact={fact.event}>
+    <div className={CONNECTOR_RECEIPT_CLASS} data-github-fact={fact.event}>
       <div className="app-connector-receipt-entry">
         <SlipHead icon={fact.event === "reviewed" ? Eye : MessageSquare} tone={changes ? "attention" : "settled"}>
           {fact.event === "reviewed" ? (
@@ -467,7 +479,7 @@ export function GitHubWordsSlip({ fact }: { fact: GitHubPullRequestFact }) {
             </>
           )}
         </SlipHead>
-        {fact.words && <div className="app-connector-receipt-detail"><RichMessageContent body={fact.words} /></div>}
+        {fact.words && <div className={CONNECTOR_RECEIPT_DETAIL_CLASS}><RichMessageContent body={fact.words} /></div>}
       </div>
     </div>
   );

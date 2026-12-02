@@ -190,7 +190,7 @@ test('Agent decision evidence derives Human root after exact Run and both Channe
       space_id: 'space', mode: 'open', metadata_json: {}, version: 1 }] : [];
     const admission = registeredRunRows(query, { runId: 'run', spaceId: 'space', channelId: 'birth', ownerUserId: runOwner });
     if (admission) return admission;
-    if (query.name === 'content_decision_source_owner_v3') return [{ owner_user_id: sourceOwner }];
+    if (query.name === 'content_decision_source_owner_v4') return [{ owner_user_id: sourceOwner }];
     if (query.name === 'runtime_initial_message_source_v6') {
       assert.equal(query.values[3], sourceOwner);
       return [{ entity_version: 1, body_hash: 'a'.repeat(64), timeline_sequence: 1 }];
@@ -291,7 +291,7 @@ test('app result and decision expiry batch messages, refs and directory routes w
     if (query.name === 'storage_usage_meter_v1') return [{ logical_bytes: 0 }];
     if (query.name === 'content_commit_batch_v1') return [{ commit_sequence: 9, updated_at: new Date('2026-11-26T00:00:00.000Z') }];
     if (query.name === 'entity_space_route_batch_placement_fence_v1') return [{ space_id: 'space-1', shard_id: 'shard-0', placement_epoch: 1 }];
-    if (query.name === 'content_app_results_next_v3') return [{ cutoff: new Date('2026-10-28T00:00:00.000Z'), oldest: new Date('2026-11-20T00:00:00.000Z') }];
+    if (query.name === 'content_app_results_next_v4') return [{ cutoff: new Date('2026-10-28T00:00:00.000Z'), oldest: new Date('2026-11-20T00:00:00.000Z') }];
     return [];
   });
   const repository = new PostgresContentRepository(db, 'shard-0');
@@ -323,7 +323,7 @@ test('app result and decision expiry batch messages, refs and directory routes w
   const nextDue = await repository.nextAppResultsExpiry({ requestId: 'next-due', spaceId: 'space-1', appId: 'gmail', retentionDays: 29 });
   assert.ok(Number.isFinite(nextDue));
   assert.deepEqual(db.calls.filter((call) => call.name && call.name !== 'space_placement_resolve_v1').map((call) => call.name),
-    ['content_app_results_next_v3']);
+    ['content_app_results_next_v4']);
 });
 
 function decisionRef(ref_id, root_set_id) {

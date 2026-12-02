@@ -10,7 +10,7 @@ import {
 } from "./page-session";
 import { startPageSummary } from "./page-summary";
 import type { Env } from "./types";
-import { platformAdminSpaceId } from "./admin-platform-access";
+import { pageRepositoryOptions } from "./page-blocks-flag";
 import { base64UrlDecodeBytes } from "./relay-v2-primitives";
 import { pageCoWriteDataPoint } from "./page-co-write-diagnostics";
 import { tellPageCoWriter } from "./page-co-write-instruction";
@@ -59,6 +59,7 @@ interface Attachment {
   /** A co-writer streaming what its Agent writes from a conversation; the session asks it nothing. */
   streams?: boolean;
   acknowledged?: boolean;
+  reportsStart?: boolean;
 }
 
 interface Ticket extends Omit<Attachment, "connectionId"> {
@@ -82,7 +83,7 @@ function pages(env: Env): PostgresPageRepository {
     applicationName: "xmatrix-page-session", connectTimeoutMs: POSTGRES_MESSAGE_CONNECT_TIMEOUT_MS,
     statementTimeoutMs: 5_000,
     transactionTimeoutMs: 10_000, lockTimeoutMs: 2_000,
-  }), { creditsWaivedSpaceId: platformAdminSpaceId(env) });
+  }), pageRepositoryOptions(env));
 }
 
 /**
@@ -219,7 +220,7 @@ export class RelayPageSession extends DurableObject<Env> {
           const attachment = socket.deserializeAttachment() as Attachment | null;
           if (attachment) this.session.connect({ id: attachment.connectionId, principal: attachment.principal,
             canEdit: attachment.canEdit, coWriter: attachment.coWriter === true, streams: attachment.streams === true,
-            acknowledged: attachment.acknowledged === true },
+            acknowledged: attachment.acknowledged === true, reportsStart: attachment.reportsStart === true },
           { resumed: true });
         }
       })();
@@ -280,7 +281,9 @@ export class RelayPageSession extends DurableObject<Env> {
         }
         this.tickets.set(body.ticket, { spaceId: body.spaceId, pageId: body.pageId, principal: body.principal,
           canEdit: body.canEdit, ...(body.coWriter === true ? { coWriter: true } : {}),
-          ...(body.coWriter === true && body.streams === true ? { streams: true } : {}), ...(body.coWriter === true && !body.streams && body.acknowledged === true ? { acknowledged: true } : {}),
+          ...(body.coWriter === true && body.streams === true ? { streams: true } : {}),
+          ...(body.coWriter === true && !body.streams && body.acknowledged === true ? { acknowledged: true } : {}),
+          ...(body.coWriter === true && !body.streams && body.reportsStart === true ? { reportsStart: true } : {}),
           ...(body.acknowledged === true && typeof body.initialInput === "string" ? { initialInput: body.initialInput } : {}),
           expiresAt: Date.now() + TICKET_TTL_MS });
         return Response.json({ ok: true });
@@ -409,13 +412,15 @@ export class RelayPageSession extends DurableObject<Env> {
     const attachment: Attachment = { connectionId: crypto.randomUUID(), spaceId: ticket.spaceId,
       pageId: ticket.pageId, principal: ticket.principal, canEdit: ticket.canEdit,
       ...(ticket.coWriter ? { coWriter: true } : {}), ...(ticket.streams ? { streams: true } : {}),
-      ...(ticket.acknowledged ? { acknowledged: true } : {}) };
+      ...(ticket.acknowledged ? { acknowledged: true } : {}),
+      ...(ticket.reportsStart ? { reportsStart: true } : {}) };
     server.serializeAttachment(attachment);
     this.ctx.acceptWebSocket(server);
     if (attachment.coWriter && attachment.principal.conversationId) this.waking.delete(attachment.principal.conversationId);
     this.session.connect({ id: attachment.connectionId, principal: attachment.principal, canEdit: attachment.canEdit,
       coWriter: attachment.coWriter === true, streams: attachment.streams === true,
-      acknowledged: attachment.acknowledged === true, initialInput: ticket.initialInput });
+      acknowledged: attachment.acknowledged === true, reportsStart: attachment.reportsStart === true,
+      initialInput: ticket.initialInput });
     await this.scheduleAlarm(REVALIDATE_MS);
     const protocol = request.headers.get("sec-websocket-protocol")?.split(",")[0]?.trim();
     return new Response(null, { status: 101, webSocket: client,

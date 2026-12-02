@@ -98,7 +98,7 @@ test("reply without @ targets the replied-to Agent when live or resting, and fal
 
   // 1. Replied Agent A is live (even if busy) -> live target A.
   const txLive = mockTx({
-    message_work_target_reply_author_v1: () => replyRow,
+    message_work_target_reply_author_v2: () => replyRow,
     message_work_target_reply_eligibility_v1: () => [{ instance_id: "inst-a", is_live_eligible: true, is_resting_eligible: false }],
   });
   assert.deepEqual(
@@ -110,7 +110,7 @@ test("reply without @ targets the replied-to Agent when live or resting, and fal
 
   // 2. Replied Agent A is resting -> targeted resting wake of A (never diverted to live peers).
   const txResting = mockTx({
-    message_work_target_reply_author_v1: () => replyRow,
+    message_work_target_reply_author_v2: () => replyRow,
     message_work_target_reply_eligibility_v1: () => [{ instance_id: "inst-a", is_live_eligible: false, is_resting_eligible: true }],
   });
   assert.deepEqual(
@@ -122,7 +122,7 @@ test("reply without @ targets the replied-to Agent when live or resting, and fal
 
   // 3a. Replied Agent A is terminal, Human sender -> falls back to Priority 2-4.
   const txTerminalHuman = mockTx({
-    message_work_target_reply_author_v1: () => replyRow,
+    message_work_target_reply_author_v2: () => replyRow,
     message_work_target_reply_eligibility_v1: () => [{ instance_id: "inst-a", is_live_eligible: false, is_resting_eligible: false }],
     message_work_target_live_candidate_v2: () => [{ instance_id: "inst-b" }],
   });
@@ -135,7 +135,7 @@ test("reply without @ targets the replied-to Agent when live or resting, and fal
 
   // 3b. Replied Agent A is terminal, Agent sender -> zero wake (no fallback).
   const txTerminalAgent = mockTx({
-    message_work_target_reply_author_v1: () => replyRow,
+    message_work_target_reply_author_v2: () => replyRow,
     message_work_target_reply_eligibility_v1: () => [{ instance_id: "inst-a", is_live_eligible: false, is_resting_eligible: false }],
   });
   assert.deepEqual(
@@ -159,7 +159,7 @@ test("unmentioned Agent messages wake zero peers unless replying to another live
 
   // Replying to own block wakes no one.
   const txSelfReply = mockTx({
-    message_work_target_reply_author_v1: () => [{ author_kind: "agent", author_instance_id: "inst-self", origin_channel_id: null }],
+    message_work_target_reply_author_v2: () => [{ author_kind: "agent", author_instance_id: "inst-self", origin_channel_id: null }],
   });
   assert.deepEqual(
     await resolveMessageWorkTarget(txSelfReply, {
@@ -171,7 +171,7 @@ test("unmentioned Agent messages wake zero peers unless replying to another live
 
   // Replying to another Agent wakes only that Agent.
   const txPeerReply = mockTx({
-    message_work_target_reply_author_v1: () => [{ author_kind: "agent", author_instance_id: "inst-peer", origin_channel_id: null }],
+    message_work_target_reply_author_v2: () => [{ author_kind: "agent", author_instance_id: "inst-peer", origin_channel_id: null }],
     message_work_target_reply_eligibility_v1: () => [{ instance_id: "inst-peer", is_live_eligible: true, is_resting_eligible: false }],
   });
   assert.deepEqual(

@@ -33,11 +33,13 @@ export function DiagnosticsConsentPrompt({
   token,
   onOpenSettings,
   mobileDockVisible = false,
+  mobileComposerVisible = false,
   mobileFabVisible = false,
 }: {
   token: string | null | undefined;
   onOpenSettings: () => void;
   mobileDockVisible?: boolean;
+  mobileComposerVisible?: boolean;
   mobileFabVisible?: boolean;
 }) {
   useEffect(() => {
@@ -88,11 +90,13 @@ export function DiagnosticsConsentPrompt({
   if (prompt === "none" || diagnosticsPromptDismissed(prompt)) return null;
 
   const barClass = cn(
-    "flex w-full shrink-0 flex-wrap items-center justify-between gap-x-3 gap-y-1.5 border-t border-border/60 bg-background/95 px-4 py-2 text-xs text-muted-foreground",
-    mobileDockVisible
-      ? "mb-[var(--app-mobile-dock-band,0px)] md:mb-0"
-      : "pb-[max(0.5rem,env(safe-area-inset-bottom,0px))] md:pb-2",
-    mobileFabVisible && "pr-[calc(var(--mobile-horizontal-padding,1rem)+4.75rem)] md:pr-4",
+    "relative z-10 flex w-full shrink-0 flex-wrap items-center justify-between gap-x-3 gap-y-1.5 border-t border-border/60 bg-background/95 px-4 py-2 text-xs text-muted-foreground",
+    mobileComposerVisible
+      ? "mb-[calc(4.75rem+env(safe-area-inset-bottom,0px))] md:mb-0"
+      : mobileDockVisible
+        ? "mb-[var(--app-mobile-dock-band,0px)] md:mb-0"
+        : "pb-[max(0.5rem,env(safe-area-inset-bottom,0px))] md:pb-2",
+    mobileFabVisible && !mobileComposerVisible && "pr-[calc(var(--mobile-horizontal-padding,1rem)+4.75rem)] md:pr-4",
   );
 
   if (prompt === "notice") {

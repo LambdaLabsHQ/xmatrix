@@ -580,7 +580,7 @@ test("Cross-Space Channel moves reassign Space-scoped message facts", async () =
     spaceId: "target",
   }), transferTestRef);
   for (const name of [
-    "channel_move_messages_v1", "channel_move_message_reactions_v1",
+    "channel_move_messages_v2", "channel_move_message_reactions_v1",
     "channel_move_message_annotations_v1", "channel_move_message_mutations_v1",
     "channel_move_message_moves_v1",
     "channel_move_message_attachments_v1", "channel_move_message_attachment_refs_v1",

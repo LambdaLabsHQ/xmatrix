@@ -4,19 +4,13 @@
 
 export const MESSAGE_ROW_CLASS_NAME =
   "app-message-row group/row relative block px-[var(--mobile-content-inset,1.75rem)] md:px-[var(--app-doc-inset,1.25rem)]";
-/** Touch screens keep #2414's compact prose rhythm (`pt-3.5 pb-1` for a new speaker,
-    `py-0.5` for continuations) because hover provenance and toolbars stay hidden.
-    Hover-capable pointers reserve a quiet 24px top rail (`pt-6`, or `pt-8` on speaker
-    changes) so provenance (left) and the compact hover toolbar (right) ride inside the
-    row's own top edge without covering any prose line. */
-export const MESSAGE_ROW_HEADED_CLASS_NAME =
-  "pt-3.5 pb-1 [@media(hover:hover)]:pt-8 [@media(hover:hover)]:pb-1";
-export const MESSAGE_ROW_CONTINUATION_CLASS_NAME =
-  "py-0.5 [@media(hover:hover)]:pt-6 [@media(hover:hover)]:pb-1";
+/** One reading rhythm for every pointer, as on a page: every block ends with 4px, a new speaker
+    opens with 14px and a continuation with 2px, so one speaker's lines sit at one pitch. A block shows nothing on hover, so it reserves no rail for a header
+    or a toolbar: provenance and actions open from a right-click (touch: a tap). */
+export const MESSAGE_ROW_HEADED_CLASS_NAME = "pt-3.5 pb-1";
+export const MESSAGE_ROW_CONTINUATION_CLASS_NAME = "pt-0.5 pb-1";
 export const MESSAGE_COLUMN_CLASS_NAME = "min-w-0 flex-1";
-/** Desktop hover/focus provenance bar riding inside the row's own 24px top rail.
-    Stays invisible (`opacity-0 pointer-events-none`) on touch devices (`hover: none`)
-    where MobileInlineActions carries provenance once. */
+/** The head a page's margin thread shows over each comment (see page-document.css). */
 export const MESSAGE_HEAD_CLASS_NAME =
   "app-message-head pointer-events-none absolute bottom-[calc(100%-0.75rem)] left-[var(--mobile-content-inset,1.75rem)] z-10 flex max-w-[calc(100%-3.5rem)] items-center opacity-0 transition-opacity md:left-[var(--app-doc-inset,1.25rem)] md:max-w-[calc(100%-16rem)] [@media(hover:hover)]:top-0.5 [@media(hover:hover)]:bottom-auto [@media(hover:hover)]:group-hover/row:pointer-events-auto [@media(hover:hover)]:group-hover/row:opacity-100 [@media(hover:hover)]:group-focus-within/row:pointer-events-auto [@media(hover:hover)]:group-focus-within/row:opacity-100";
 export const MESSAGE_META_CLASS_NAME =

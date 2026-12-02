@@ -2,7 +2,25 @@
 
 ## Unreleased: desktop document Channels get a reading margin
 
-On desktop Web a Channel's blocks now sit 32px (at 768px, growing to 40px at 1024px and wider) from the reading column's edges instead of 20px, matching the breathing room phones got in #2414. The hover provenance and toolbar, a working cursor's rail and tag, the change badge, event rows, the older-history loader, the approvals dock and the tail draft block all keep to the same line (`--app-doc-inset`). Phones are unchanged.
+On desktop Web a Channel's blocks now sit 32px (at 768px, growing to 40px at 1024px and wider) from the reading column's edges instead of 20px, matching the breathing room phones got in #2414. Working-cursor rails and tags, block change badges, top/bottom viewport slots, auto-fold rows, event rows, the older-history loader, the approvals dock, the desktop composer and tail draft block, and the md–xl Run status bar all keep to the same line (`--app-doc-inset`). Phones are unchanged.
+
+Web only. Recovery is a CI-validated beta reverting this change.
+
+## Unreleased: prevent Unix live-update handoff from killing its own replacement wrapper
+
+During an idle CLI live-update handoff on Unix, the retiring wrapper spawns `xmatrix update-self` as a child, which spawns the new wrapper via `setsid()` and polls for readiness every 250ms. Previously, if the daemon's sweep observed `wrapperReadyAtMillis` and called `UnixRunHandoff::stop_previous()` before `update-self` exited, `process_tree::terminate_process_tree(old_pid)` walked `parent_pid` unconditionally across `old_wrapper → update-self → new_wrapper`, ignoring the `setsid()` session boundary and sending `SIGKILL` to the brand-new replacement mid-`acp_app_starting` (causing a spurious `"Couldn't start … The agent process was gone before it was ready"` channel failure).
+
+- `process_tree_records` now stops `parent_pid` traversal at `setsid()` session boundaries (`record.session != root_session`) while preserving same-session process-group and orphan sweeps (keeping `#2385` Claude Code orphan prevention intact).
+- `UnixRunHandoff::stop_previous()` and `recover_unix_run_handoff()` additionally pass the replacement wrapper PID to `terminate_process_tree_excluding` / `ProcessTreeGuard::terminate_excluding` as defense-in-depth so retiring-tree cleanup can never signal the replacement or its subtree.
+
+CLI only. Recovery is a CI-validated beta reverting this change.
+
+## Unreleased: pure flat paper for waiting-on-you presence & single-rail jumped document blocks
+
+Polishes paper-surface fidelity across Channel mobile and desktop document views:
+
+- **Zero drop shadow or glass on "在等你" (waiting on viewer) surfaces**: removes `border border-transparent` from `noticeClass(...)` (and the residual `0 1px 2px` shadow on `.app-tool-detail .app-notice`) so block notices never inherit legacy `.rounded-md.border` liquid-glass shadows; renders `MobileRunStatusBar`, `WorkingCursorRow`, and the mobile `Writing under "…"` anchor banner as flat warm-brass paper surfaces with zero `box-shadow` and zero `backdrop-filter`.
+- **No stacked vertical bars ("nested quote") on jumped active blocks**: when jumping to a block that already carries an inset working-cursor or `Write here` side line (`data-working-cursor-line` / `data-write-target-line`), `message-jump-highlight` omits its duplicate outer `inset 3px 0 0` bar and `MessageRow` suppresses redundant nested tint layers so every highlighted block renders at most one clean vertical bar and one uniform wash.
 
 Web only. Recovery is a CI-validated beta reverting this change.
 

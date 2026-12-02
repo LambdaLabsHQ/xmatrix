@@ -28,6 +28,14 @@ function emitMobileCursor(
   });
 }
 
+function expectNoShadow(boxShadow: string) {
+  if (boxShadow === "none") return;
+  const layers = boxShadow.split(/,(?![^(]*\))/).map((layer) => layer.trim());
+  for (const layer of layers) {
+    expect(layer).toMatch(/^rgba\(0,\s*0,\s*0,\s*0\)\s+0px\s+0px\s+0px\s+0px$/);
+  }
+}
+
 test("mobile document channel: idle hides run bar, generous margins, working cursor bar/sheet, off-viewport counters, inline provenance & Write Here", async ({ page }, testInfo) => {
   const space = workingAgentsSpace(2, "live", { focusedInstances: 2 });
   // Start both instances idle ("online") so Step 1 verifies the idle zero-pixel Run status bar rule.
@@ -90,7 +98,15 @@ test("mobile document channel: idle hides run bar, generous margins, working cur
   await expect(runBar).toBeVisible();
   await expect(runBar).toHaveAttribute("data-attention", "true");
   await expect(runBar).toContainText("1 waiting · +1");
-  await expect(runBar).toContainText("在等你 · 批准发布");
+  await expect(runBar).toContainText("Waiting on you · 批准发布");
+  // Pure flat warm-paper style: zero drop shadow and zero glass blur on the attention bar.
+  const runBarStyle = await runBar.evaluate((el) => {
+    const cs = getComputedStyle(el);
+    return { boxShadow: cs.boxShadow, backdropFilter: cs.backdropFilter, borderRadius: cs.borderRadius };
+  });
+  expectNoShadow(runBarStyle.boxShadow);
+  expect(runBarStyle.backdropFilter).toBe("none");
+  expect(runBarStyle.borderRadius).toBe("0px");
 
   // Thin working cursor line on bottom block is inset from the left screen edge (never hugging x=0).
   const cursorLineBox = await bottomRow.locator("[data-working-cursor-line]").boundingBox();
@@ -108,7 +124,15 @@ test("mobile document channel: idle hides run bar, generous margins, working cur
   const runsDialog = page.getByRole("dialog", { name: "Runs" });
   await expect(runsDialog).toBeVisible();
   await expect(runsDialog.locator(`[data-testid="working-cursor-row"][data-actor-key="agent:${editorInstanceId}"]`)).toBeVisible();
-  await expect(runsDialog.locator(`[data-testid="working-cursor-row"][data-actor-key="agent:${waiterInstanceId}"]`)).toHaveAttribute("data-waiting-on-viewer", "true");
+  const waiterRunsRow = runsDialog.locator(`[data-testid="working-cursor-row"][data-actor-key="agent:${waiterInstanceId}"]`);
+  await expect(waiterRunsRow).toHaveAttribute("data-waiting-on-viewer", "true");
+  // Pure flat paper row inside Runs: zero drop shadow and zero glass blur.
+  const waiterRowStyle = await waiterRunsRow.evaluate((el) => {
+    const cs = getComputedStyle(el);
+    return { boxShadow: cs.boxShadow, backdropFilter: cs.backdropFilter };
+  });
+  expectNoShadow(waiterRowStyle.boxShadow);
+  expect(waiterRowStyle.backdropFilter).toBe("none");
   await page.screenshot({ path: testInfo.outputPath("mobile-03-runs-fullscreen.png") });
 
   // Tapping an agent's WorkingCursorRow inside Runs jumps to that block and automatically dismisses the sheet.
@@ -118,6 +142,10 @@ test("mobile document channel: idle hides run bar, generous margins, working cur
   await expect(topOldRow).toBeVisible();
   await expect(topOldRow).toHaveAttribute("data-working-cursor-active", "true");
   await expect(page.getByTestId("working-cursor-edge-below")).toContainText("下面 1 块在变");
+  // Jumping onto a block that already has an inset working-cursor line must not stack
+  // a second outer inset bar (no nested-quote double vertical bars).
+  expectNoShadow(await topOldRow.evaluate((el) => getComputedStyle(el).boxShadow));
+  await expect(topOldRow.locator("[data-working-cursor-line], [data-write-target-line]")).toHaveCount(1);
 
   // 4. Tapping a block opens inline provenance (author + UTC offset timestamp) and primary "Write here" action.
   await topOldRow.locator(".rich-message").tap();
@@ -135,7 +163,10 @@ test("mobile document channel: idle hides run bar, generous margins, working cur
   const targetBanner = page.getByTestId("composer-write-under-banner");
   await expect(targetBanner).toBeVisible();
   await expect(targetBanner).toHaveAttribute("data-target-message-id", topOldId);
+  expectNoShadow(await targetBanner.evaluate((el) => getComputedStyle(el).boxShadow));
   await expect(topOldRow).toHaveAttribute("data-mobile-write-target", "true");
+  expectNoShadow(await topOldRow.evaluate((el) => getComputedStyle(el).boxShadow));
+  await expect(topOldRow.locator("[data-working-cursor-line], [data-write-target-line]")).toHaveCount(1);
   await page.screenshot({ path: testInfo.outputPath("mobile-05-write-here-anchored.png") });
 
   const composer = page.getByRole("textbox", { name: "Message composer" });
@@ -352,4 +383,105 @@ test("mobile long jump keeps row height stable (0px shift) and adjacent block ta
   await expect(inlineToolbar).toBeVisible({ timeout: 2_000 });
   const tapElapsedMs = Date.now() - tapStart;
   expect(tapElapsedMs).toBeLessThan(1_000);
+});
+
+test("mobile 390x844 fits all 6 block actions without clipping, uses English away copy, and deduplicates edited indicators", async ({ page }, testInfo) => {
+  await page.setViewportSize({ width: 390, height: 844 });
+  const space = workingAgentsSpace(1, "mobfix", { focusedInstances: 1 });
+  const baseMs = Date.parse("2026-12-02T10:40:00.000Z");
+  space.channels[0]!.readSequence = 2;
+  space.channels[0]!.lastMessageSequence = 2;
+  space.channels[0]!.messageCount = 2;
+  space.channels[0]!.updatedAt = new Date(baseMs + 5 * 60_000).toISOString();
+
+  const history = [
+    {
+      ...channelHistory(1, "mf", () => "Anchor block for 390 mobile verification.")[0]!,
+      messageId: "mf-1",
+      sequence: 1,
+      sentAt: new Date(baseMs).toISOString(),
+    },
+    {
+      ...channelHistory(1, "mf", () => "Editable own block (edited in place) verifying 6 actions fit 390px and single edited badge.")[0]!,
+      messageId: "mf-2",
+      sequence: 2,
+      sentAt: new Date(baseMs + 60_000).toISOString(),
+      editedAt: new Date(baseMs + 4 * 60_000).toISOString(),
+    },
+  ];
+
+  await openWorkingAgentsSpace(page, space, history, "Editable own block (edited in place)", {
+    fixtures: async () => {
+      await fixtureJson(page, "mobile-390-diagnostics", "**/api/xmatrix/me/diagnostics**", {
+        accountRegime: "default-ok",
+        requestRegime: "default-ok",
+        choice: "unset",
+      });
+    },
+  });
+
+  if (process.env.NEXT_PUBLIC_XMATRIX_WEB_CHANNEL === "beta") {
+    const notice = page.getByTestId("diagnostics-notice");
+    await expect(notice).toBeVisible();
+    const [noticeBox, composerBox] = await Promise.all([
+      notice.boundingBox(),
+      page.locator(".app-composer").first().boundingBox(),
+    ]);
+    expect(noticeBox).not.toBeNull();
+    expect(composerBox).not.toBeNull();
+    expect(noticeBox!.y + noticeBox!.height).toBeLessThanOrEqual(composerBox!.y + 1);
+    await page.screenshot({ path: testInfo.outputPath("mobile-390-after-diagnostics.png") });
+    await notice.getByRole("button", { name: "Got it" }).tap();
+    await expect(notice).toHaveCount(0);
+  }
+
+  // 1. Changes-since banner uses English copy matching the app UI (no hardcoded Chinese).
+  const banner = page.getByTestId("changes-since-banner");
+  await expect(banner).toBeVisible();
+  await expect(banner).toContainText("While you were away: 1 edited block");
+
+  // 2. Edited block carries ONLY ONE edited indicator (the top-right `Edited` badge, no duplicate footer line or provenance duplicate).
+  const editedRow = page.locator('[id="message:mf-2"]');
+  await expect(editedRow.getByTestId("block-change-badge")).toHaveText("Edited");
+  await expect(editedRow.getByText(/^edited \d/iu)).toHaveCount(0);
+
+  // 3. Tapping own edited block reveals provenance + all 6 buttons (`Write here`, `Reply`, `React`, `Copy`, `Edit`, `Recall`)
+  //    completely visible inside 390px with zero horizontal clipping.
+  await editedRow.locator(".rich-message").tap();
+  const toolbar = editedRow.getByRole("toolbar", { name: "Message actions" });
+  await expect(toolbar).toBeVisible();
+  const provenance = toolbar.getByTestId("mobile-block-provenance");
+  await expect(provenance).toBeVisible();
+  await expect(provenance).not.toContainText("edited");
+
+  const actionMetrics = await toolbar.evaluate((bar) => {
+    const barRect = bar.getBoundingClientRect();
+    const buttons = Array.from(bar.querySelectorAll<HTMLButtonElement>(".app-mobile-inline-action"));
+    return {
+      barRight: barRect.right,
+      viewportWidth: window.innerWidth,
+      buttons: buttons.map((btn) => {
+        const rect = btn.getBoundingClientRect();
+        const label = btn.querySelector("span");
+        const labelRect = label?.getBoundingClientRect();
+        return {
+          text: label?.textContent?.trim() ?? "",
+          height: rect.height,
+          right: rect.right,
+          clippedRight: rect.right > barRect.right + 0.5 || rect.right > window.innerWidth + 0.5,
+          labelOverflow: label ? label.scrollWidth > label.clientWidth + 1 : false,
+          labelClipped: labelRect ? labelRect.right > rect.right + 0.5 : false,
+        };
+      }),
+    };
+  });
+
+  expect(actionMetrics.buttons.map((b) => b.text)).toEqual(["Write here", "Reply", "React", "Copy", "Edit", "Recall"]);
+  for (const btn of actionMetrics.buttons) {
+    expect(btn.height, `${btn.text} touch target height`).toBeGreaterThanOrEqual(44);
+    expect(btn.clippedRight, `${btn.text} clipped on right`).toBe(false);
+    expect(btn.labelOverflow, `${btn.text} label overflow`).toBe(false);
+    expect(btn.labelClipped, `${btn.text} label clipped`).toBe(false);
+  }
+  await page.screenshot({ path: testInfo.outputPath("mobile-390-after-actions-and-single-edited.png") });
 });

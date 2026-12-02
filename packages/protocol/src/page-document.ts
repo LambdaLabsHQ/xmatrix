@@ -199,6 +199,15 @@ function blocksFrom(markdown: string, nodes: readonly MdNode[], definitions: Map
   return out;
 }
 
+function addMark(marks: readonly MarkSpec[], next: MarkSpec): MarkSpec[] {
+  if (marks.some((mark) => mark.type === next.type)) {
+    return next.type === "link"
+      ? [...marks.filter((mark) => mark.type !== "link"), next]
+      : [...marks];
+  }
+  return [...marks, next];
+}
+
 function inlinesFrom(markdown: string, nodes: readonly MdNode[], marks: MarkSpec[],
   definitions: Map<string, MdNode>): JsonNode[] {
   const out: JsonNode[] = [];
@@ -206,15 +215,15 @@ function inlinesFrom(markdown: string, nodes: readonly MdNode[], marks: MarkSpec
   for (const node of nodes) {
     switch (node.type) {
       case "text": if (node.value) { sourceText(markdown, node, node.value); out.push(withMarks({ type: "text", text: node.value })); } break;
-      case "strong": out.push(...inlinesFrom(markdown, node.children ?? [], [...marks, { type: "strong" }], definitions)); break;
-      case "emphasis": out.push(...inlinesFrom(markdown, node.children ?? [], [...marks, { type: "em" }], definitions)); break;
-      case "delete": out.push(...inlinesFrom(markdown, node.children ?? [], [...marks, { type: "strike" }], definitions)); break;
+      case "strong": out.push(...inlinesFrom(markdown, node.children ?? [], addMark(marks, { type: "strong" }), definitions)); break;
+      case "emphasis": out.push(...inlinesFrom(markdown, node.children ?? [], addMark(marks, { type: "em" }), definitions)); break;
+      case "delete": out.push(...inlinesFrom(markdown, node.children ?? [], addMark(marks, { type: "strike" }), definitions)); break;
       // A code span's line endings are spaces (CommonMark 6.1).
       case "inlineCode": if (node.value) { sourceText(markdown, node, node.value);
-        out.push({ type: "text", text: node.value.replace(/\n/gu, " "), marks: [...marks, { type: "code" }] }); } break;
+        out.push({ type: "text", text: node.value.replace(/\n/gu, " "), marks: addMark(marks, { type: "code" }) }); } break;
       case "break": sourceAtom(node); out.push({ type: "hard_break" }); break;
       case "link": out.push(...inlinesFrom(markdown, node.children ?? [],
-        [...marks, { type: "link", attrs: { href: node.url ?? "", title: node.title ?? null } }], definitions)); break;
+        addMark(marks, { type: "link", attrs: { href: node.url ?? "", title: node.title ?? null } }), definitions)); break;
       case "image": sourceAtom(node); out.push(withMarks({ type: "image",
         attrs: { src: node.url ?? "", alt: node.alt ?? "", title: node.title ?? null } })); break;
       case "linkReference":
@@ -229,7 +238,7 @@ function inlinesFrom(markdown: string, nodes: readonly MdNode[], marks: MarkSpec
             attrs: { src: definition.url ?? "", alt: node.alt ?? "", title: definition.title ?? null } }));
         } else {
           out.push(...inlinesFrom(markdown, node.children ?? [],
-            [...marks, { type: "link", attrs: { href: definition.url ?? "", title: definition.title ?? null } }], definitions));
+            addMark(marks, { type: "link", attrs: { href: definition.url ?? "", title: definition.title ?? null } }), definitions));
         }
         break;
       }
@@ -310,7 +319,12 @@ function inlineChildren(node: DocNode): MdNode[] {
   const stack: Array<{ mark: Mark; node: MdNode }> = [];
   const append = (child: MdNode) => (stack.length ? stack[stack.length - 1]!.node.children! : out).push(child);
   node.forEach((child) => {
-    const marks = child.marks.filter((mark) => mark.type.name !== "code");
+    const seenMarkTypes = new Set<string>();
+    const marks = child.marks.filter((mark) => {
+      if (mark.type.name === "code" || seenMarkTypes.has(mark.type.name)) return false;
+      seenMarkTypes.add(mark.type.name);
+      return true;
+    });
     let keep = 0;
     while (keep < stack.length && keep < marks.length && stack[keep]!.mark.eq(marks[keep]!)) keep++;
     stack.length = keep;

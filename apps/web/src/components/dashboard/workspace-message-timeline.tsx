@@ -135,14 +135,13 @@ import {
   messageAttachmentMediaStoreFor,
   noteMessageAttachmentMediaProgress,
 } from "./message-attachment-media-store";
-import { MessageHoverToolbar } from "./message-hover-toolbar";
+import { BlockContextMenu, type BlockContextMenuPoint } from "./block-context-menu";
 import { carriesNornBlock, MessageProgramFlowProvider } from "./message-program-flow";
 import {
   AttachmentMediaUnavailable,
   EmptyConversation,
   LinkOriginTag,
   MarkdownAttachmentViewer,
-  MessageCopyButton,
   MessagePassageActions,
   MessageReactions,
   MessageSendingMark,
@@ -168,6 +167,7 @@ import { QuotaRetryNotice } from "./quota-retry-notice";
 import { useChannelWithInstanceIdentities } from "./realtime-channels";
 import { useMessageSenderStatus } from "./realtime-message-avatar";
 import { useLiveReplyText } from "./use-channel-live";
+import { useSmoothStreamText } from "./smooth-stream-text";
 import {
   useReportHumanWorkingCursor,
   useWorkingCursors,
@@ -1065,7 +1065,7 @@ export const MessageTimeline = memo(function MessageTimeline({
     <div data-timeline-rise-row="">
       {mobileHeaderSlot && <div className="md:hidden">{mobileHeaderSlot}</div>}
       <div className="pt-4">
-      {error && <div className="mx-5 mb-3 rounded-md bg-destructive/10 px-3 py-2 text-sm text-destructive">{error}</div>}
+      {error && <div className="mx-[var(--app-doc-inset,1.25rem)] mb-3 rounded-md bg-destructive/10 px-3 py-2 text-sm text-destructive">{error}</div>}
       {hasOlderMessages && (
         <div data-testid="older-history-loader" className="mb-3 flex h-8 items-center px-[var(--app-doc-inset,1.25rem)]"
           role={olderLoading ? "status" : undefined} aria-label={olderLoading ? "Loading older messages" : undefined}>
@@ -1116,6 +1116,11 @@ export const MessageTimeline = memo(function MessageTimeline({
     const isWriteTarget = Boolean(
       writeTargetMessageId && (message.messageId === writeTargetMessageId || message.id === writeTargetMessageId),
     );
+    const isJumpHighlighted = Boolean(
+      highlightMessageId
+        && (message.messageId === highlightMessageId || message.connectorResults?.some((r) => r.messageId === highlightMessageId)),
+    );
+    const hasInsetLine = hasWorkingCursor || isWriteTarget;
     const changeKind = !changesSinceDismissed ? changesSince.blockChangeKindById.get(messageKey) : undefined;
     const cursorTagInTopSlot = Boolean(
       cursorBlockTag && !inPageMargin && (topClippedBlockIdSet.has(messageKey) || topClippedBlockIdSet.has(message.id)),
@@ -1132,11 +1137,14 @@ export const MessageTimeline = memo(function MessageTimeline({
         data-exposure-channel={message.channelId ?? channel?.id}
         data-exposure-sequence={typeof message.sequence === "number" && Number.isFinite(message.sequence) && message.sequence > 0 ? message.sequence : undefined}
         className={cn(
-          highlightMessageId && (message.messageId === highlightMessageId || message.connectorResults?.some((r) => r.messageId === highlightMessageId))
-            && "scroll-mt-20 message-jump-highlight rounded-none bg-[color-mix(in_oklab,var(--primary)_10%,transparent)] pb-2.5 -mb-2.5 shadow-[inset_3px_0_0_var(--primary)]",
-          (Boolean(message.connectorResults?.length) || hasWorkingCursor || isWriteTarget || Boolean(changeKind)) && "relative",
+          isJumpHighlighted && (
+            hasInsetLine
+              ? "scroll-mt-20 message-jump-highlight rounded-none bg-[color-mix(in_oklab,var(--primary)_5.5%,transparent)] pb-2.5 -mb-2.5 shadow-none"
+              : "scroll-mt-20 message-jump-highlight rounded-none bg-[color-mix(in_oklab,var(--primary)_8%,transparent)] pb-2.5 -mb-2.5 shadow-[inset_3px_0_0_var(--primary)]"
+          ),
+          (Boolean(message.connectorResults?.length) || hasInsetLine || Boolean(changeKind)) && "relative",
           hasWorkingCursor && "group/cursor",
-          (cursorBlockTag || changeKind) && "pt-6 [@media(hover:hover)]:pt-0",
+          (cursorBlockTag || changeKind) && "pt-6",
         )}
       >
         {/* Active Agent working cursor or Write-Here target: thin left inset side accent line + text-only top-right margin tag (moves to top slot outside scrollport if block top scrolls above view). */}
@@ -1158,7 +1166,7 @@ export const MessageTimeline = memo(function MessageTimeline({
             data-working-cursor-label
             data-waiting-on-viewer={cursorBlockTag.waitingOnViewer ? "true" : undefined}
             className={cn(
-              "pointer-events-none absolute top-0.5 right-[var(--mobile-content-inset,1.75rem)] z-10 max-w-[14rem] truncate rounded-full bg-background/95 px-2 py-0 text-[11px] font-medium leading-[20px] ring-1 ring-border/50 transition-opacity md:right-[var(--app-doc-inset,1.25rem)] [@media(hover:hover)]:group-hover/cursor:opacity-0",
+              "pointer-events-none absolute top-0.5 right-[var(--mobile-content-inset,1.75rem)] z-10 max-w-[14rem] truncate rounded-full bg-background/95 px-2 py-0 text-[11px] font-medium leading-[20px] ring-1 ring-border/50 transition-opacity md:right-[var(--app-doc-inset,1.25rem)]",
               cursorBlockTag.waitingOnViewer
                 ? statusInkClass("attention")
                 : "text-primary/85",
@@ -1203,6 +1211,8 @@ export const MessageTimeline = memo(function MessageTimeline({
           onRerunCommand={unifiedDocumentFlow && message.messageId && isReplCommandBlock(message.body) ? stableOnRerunCommand : undefined}
           onWriteHere={onWriteHere && message.messageId ? stableOnWriteHere : undefined}
           isWriteTarget={isWriteTarget}
+          isJumpHighlighted={isJumpHighlighted}
+          changeKind={changeKind}
           turnContinued={continuedTurnFailures.has(message.id)}
           prReviewStates={prReviewStates}
           reborningSender={reborningSenderKeys.size > 0
@@ -1413,7 +1423,7 @@ export const MessageTimeline = memo(function MessageTimeline({
               {!inPageMargin && (
                 <div
                   data-timeline-top-slot
-                  className="z-20 flex shrink-0 items-center justify-between gap-2 bg-card px-4 py-1.5 empty:hidden"
+                  className="z-20 flex shrink-0 items-center justify-between gap-2 bg-card px-4 py-1.5 empty:hidden md:px-[var(--app-doc-inset,1.25rem)]"
                 >
                   <HumanAboveViewJump
                     scrollRoot={timelineScrollRoot}
@@ -1533,7 +1543,7 @@ export const MessageTimeline = memo(function MessageTimeline({
                 <nav
                   aria-label="Below view"
                   data-timeline-bottom-slot
-                  className="z-20 flex shrink-0 items-center justify-end gap-2 bg-card px-4 py-1"
+                  className="z-20 flex shrink-0 items-center justify-end gap-2 bg-card px-4 py-1 md:px-[var(--app-doc-inset,1.25rem)]"
                 >
                   {cursorPartition.belowBlockIds.length > 0 && (
                     <WorkingCursorEdgeCounter
@@ -1587,6 +1597,8 @@ const MessageRow = memo(function MessageRow({
   onRerunCommand,
   onWriteHere,
   isWriteTarget = false,
+  isJumpHighlighted = false,
+  changeKind,
   onHandleApprovalInSidePanel,
   turnContinued = false,
   prReviewStates,
@@ -1648,6 +1660,8 @@ const MessageRow = memo(function MessageRow({
   onRerunCommand?: (message: TimelineItem) => void;
   onWriteHere?: (message: TimelineItem) => void;
   isWriteTarget?: boolean;
+  isJumpHighlighted?: boolean;
+  changeKind?: "added" | "edited";
   onHandleApprovalInSidePanel?: (messageId?: string) => void;
   turnContinued?: boolean;
   prReviewStates?: ReadonlyMap<string, PrReviewState>;
@@ -1662,6 +1676,8 @@ const MessageRow = memo(function MessageRow({
   const [copiedAttachmentId, setCopiedAttachmentId] = useState<string | null>(null);
   const [failedAttachmentCopyId, setFailedAttachmentCopyId] = useState<string | null>(null);
   const [actionsOpen, setActionsOpen] = useState(false);
+  const [contextMenu, setContextMenu] = useState<BlockContextMenuPoint | null>(null);
+  const closeContextMenu = useCallback(() => setContextMenu(null), []);
   const [inlineReactionsOpen, setInlineReactionsOpen] = useState(false);
   const [editing, setEditing] = useState(false);
   const [editingBody, setEditingBody] = useState(message.body);
@@ -1719,7 +1735,8 @@ const MessageRow = memo(function MessageRow({
   const liveMark = writing && !liveWork && (
     <LiveWorkMark instanceId={message.senderInstanceId} fallback="Writing" reply={message.messageId} />
   );
-  const writingBody = useDeferredValue(useLiveReplyText(writing ? message.messageId : undefined));
+  // Its words come out at an even pace rather than in the bursts they arrive in (smooth-stream-text.ts).
+  const writingBody = useDeferredValue(useSmoothStreamText(useLiveReplyText(writing ? message.messageId : undefined)));
   const messageBody = writing ? writingBody ?? "" : message.body;
   const answerFrom = message.senderKind === "system" ? message.metadata?.nornAnswerFrom : undefined;
   const displayBody = normalizeMessageBodyForDisplay(
@@ -2009,7 +2026,6 @@ const MessageRow = memo(function MessageRow({
     onEdit(message, trimmed);
     setEditing(false);
   };
-  const requestRecall = () => { setActionsOpen(false); if (window.confirm("Recall this message?")) onRecall(message); };
   const requestReply = () => { setActionsOpen(false); onReply(message); };
   const openThread = () => { setActionsOpen(false); onOpenThread(message); };
 
@@ -2030,6 +2046,19 @@ const MessageRow = memo(function MessageRow({
     if (event.target instanceof Element && event.target.closest("[data-mobile-inline-actions='true'], summary, label, img, video")) return;
     if (window.getSelection()?.isCollapsed === false) return;
     setActionsOpen((o) => !o);
+  }
+
+  /* A fine pointer reaches a block's provenance and actions by right-click, never by hover. A selection, a
+     link, media or a field keeps the browser's own menu, and so does a second right-click on an open menu. */
+  function handleRowContextMenu(event: ReactMouseEvent<HTMLDivElement>) {
+    const hasHover = typeof window.matchMedia === "function" && window.matchMedia("(hover: hover)").matches;
+    if (!hasHover || recalled || isOutboundPending || editing || liveWork || contextMenu) return;
+    if (event.target instanceof Element && event.target.closest("a, img, video, audio, input, textarea, select, [contenteditable='true']")) return;
+    if (window.getSelection()?.isCollapsed === false) return;
+    event.preventDefault();
+    const fromKeyboard = event.clientX === 0 && event.clientY === 0;
+    const rect = event.currentTarget.getBoundingClientRect();
+    setContextMenu(fromKeyboard ? { x: rect.left + 20, y: rect.top + 8 } : { x: event.clientX, y: event.clientY });
   }
 
   const clearAvatarLongPress = () => {
@@ -2329,10 +2358,9 @@ const MessageRow = memo(function MessageRow({
   if (message.isEvent) {
     const Icon = message.eventType ? EVENT_ICONS[message.eventType] || Hash : Hash;
     return (
-      <div className={cn("app-message-row group flex items-center gap-2 py-1.5 text-xs text-muted-foreground hover:bg-muted/30", compactLayout ? "px-4" : "px-[var(--app-doc-inset,1.25rem)]")}>
+      <div className={cn("app-message-row group flex items-center gap-2 py-1.5 text-xs text-muted-foreground", compactLayout ? "px-4" : "px-[var(--app-doc-inset,1.25rem)]")}>
         <div className="flex size-6 shrink-0 items-center justify-center rounded-md bg-muted"><Icon className="size-3.5" /></div>
         <span className="message-event-text min-w-0 flex-1 truncate">{message.author !== "xMatrix" ? `${message.author} - ${displayBody}` : displayBody}</span>
-        <MessageCopyButton copied={copied} onCopy={() => void copyMessage()} />
         <MessageTimestamp value={message.sentAt} />
       </div>
     );
@@ -2404,62 +2432,71 @@ const MessageRow = memo(function MessageRow({
     </div>
   );
 
+  /* Who wrote the block, when, and the Agent's identity tags. On a phone they open with the tapped block's
+     inline actions; with a fine pointer, in the block's right-click menu. A page's margin thread still shows
+     them as each comment's head. */
+  const blockMeta = (
+      <div className={cn(MESSAGE_META_CLASS_NAME, writing && !liveIdentityOpen && "flex-nowrap", writing && "group/live")}>
+        {authorTriggerNode}
+        {sourceApplication && (
+          <span className="text-[11px] text-muted-foreground" title="OAuth application name supplied by its registration">via {sourceApplication.name}</span>
+        )}
+        {!writing && <MessageTimestamp value={message.sentAt} className={MESSAGE_HEADER_TIMESTAMP_CLASS_NAME} />}
+        <span className={identityShown ? "contents" : "hidden"} data-live-identity={writing ? (liveIdentityOpen ? "open" : "closed") : undefined}>
+          {message.senderKind === "agent" && !message.reservedSystemAgent
+            && (!message.retagged || message.retagged.keys.some((k) => k === "owner" || k === "machine")) && (
+            <NamedAgentIdentityLabels message={message} spaceId={channel?.spaceId} token={token} />
+          )}
+          {message.linkOrigin && <LinkOriginTag origin={message.linkOrigin} onOpenInternalAppLink={onOpenInternalAppLink} />}
+          {message.senderKind === "app" && !message.reservedSystemAgent && <span className={tagClass("app-sender-kind-badge")}>App</span>}
+          {shouldShowProvenanceBadge(message.provenance) && !onboardingStage && !connectorReceipt && !nornRequest && (
+            <span className={provenanceBadgeClass(message.provenance, message.body)} title={provenanceTitle(message.provenance, message.body)}>
+              {provenanceLabel(message.provenance, message.body)}
+            </span>
+          )}
+          {message.senderKind === "agent" && !message.reservedSystemAgent && senderStatus === "offline" && (
+            <span className={tagClass("app-sender-instance-stale-badge")} title="This message came from an agent instance that is no longer live in this channel.">
+              instance offline
+            </span>
+          )}
+          {message.retagged ? (
+            <RetaggedHeaderTags message={message} previous={message.retagged.previous} keys={message.retagged.keys} />
+          ) : (
+            <>
+              {message.senderKind === "agent" && <GoalStatusBadge goal={message.senderGoal} />}
+              {message.senderKind === "agent" && message.senderGitBranch && <BranchBadge branch={message.senderGitBranch} />}
+              {message.senderKind === "agent" && message.senderStatusChips?.map((c) => <StatusChipBadge key={c.id} chip={c} />)}
+            </>
+          )}
+        </span>
+      </div>
+  );
+
   return (
-    <div ref={actionsRef} onClick={handleRowClick} data-actions-open={actionsOpen || undefined}
+    <div ref={actionsRef} onClick={handleRowClick} onContextMenu={handleRowContextMenu}
+      data-actions-open={actionsOpen || contextMenu ? true : undefined}
       data-continuation={message.continuation ? "true" : undefined}
       className={cn(
         compactLayout ? "app-message-row group/row relative block px-4" : MESSAGE_ROW_CLASS_NAME,
         message.continuation ? MESSAGE_ROW_CONTINUATION_CLASS_NAME : MESSAGE_ROW_HEADED_CLASS_NAME,
-        "[@media(hover:hover)]:hover:bg-foreground/[0.035]",
-        actionsOpen && "bg-foreground/[0.045]",
-        isWriteTarget && !actionsOpen && "bg-foreground/[0.035]",
+        !isJumpHighlighted && (actionsOpen || contextMenu) && "bg-foreground/[0.045]",
+        !isJumpHighlighted && isWriteTarget && !actionsOpen && "bg-foreground/[0.035]",
       )}>
-      {!recalled && !isOutboundPending && !editing && !liveWork && (
-        <MessageHoverToolbar copied={copied} onCopy={() => void copyMessage()} onReply={() => onReply(message)}
+      {contextMenu && !recalled && !isOutboundPending && !editing && !liveWork && (
+        <BlockContextMenu point={contextMenu} copied={copied} onClose={closeContextMenu}
+          provenance={blockMeta}
+          onCopy={() => void copyMessage()} onReply={() => onReply(message)}
           onWriteAtBlock={onWriteAtBlock ? () => onWriteAtBlock(message) : undefined}
           onRerunCommand={onRerunCommand ? () => onRerunCommand(message) : undefined}
           onReact={(emoji) => onReact(message, emoji)} onEdit={canEditMessage ? requestEdit : undefined}
-          onRecall={canEditMessage ? requestRecall : undefined} compactLayout={compactLayout || foldsDiscussionHead} />
+          onRecall={canEditMessage ? () => onRecall(message) : undefined} />
       )}
       <div className={MESSAGE_COLUMN_CLASS_NAME}>
         {message.sendStatus === "pending" && <div className="mb-0.5"><MessageSendingMark label /></div>}
         {liveMark && <div className="group/live mb-0.5 flex min-w-0">{liveMark}</div>}
-        {!workActivity && !liveWork && (
+        {foldsDiscussionHead && !workActivity && !liveWork && (
           <div className={cn(MESSAGE_HEAD_CLASS_NAME, compactLayout && "left-4")}>
-            <div className={cn(MESSAGE_META_CLASS_NAME, writing && !liveIdentityOpen && "flex-nowrap", writing && "group/live")}>
-              {authorTriggerNode}
-              {sourceApplication && (
-                <span className="text-[11px] text-muted-foreground" title="OAuth application name supplied by its registration">via {sourceApplication.name}</span>
-              )}
-              {!writing && <MessageTimestamp value={message.sentAt} className={MESSAGE_HEADER_TIMESTAMP_CLASS_NAME} />}
-              <span className={identityShown ? "contents" : "hidden"} data-live-identity={writing ? (liveIdentityOpen ? "open" : "closed") : undefined}>
-                {message.senderKind === "agent" && !message.reservedSystemAgent
-                  && (!message.retagged || message.retagged.keys.some((k) => k === "owner" || k === "machine")) && (
-                  <NamedAgentIdentityLabels message={message} spaceId={channel?.spaceId} token={token} />
-                )}
-                {message.linkOrigin && <LinkOriginTag origin={message.linkOrigin} onOpenInternalAppLink={onOpenInternalAppLink} />}
-                {message.senderKind === "app" && !message.reservedSystemAgent && <span className={tagClass("app-sender-kind-badge")}>App</span>}
-                {shouldShowProvenanceBadge(message.provenance) && !onboardingStage && !connectorReceipt && !nornRequest && (
-                  <span className={provenanceBadgeClass(message.provenance, message.body)} title={provenanceTitle(message.provenance, message.body)}>
-                    {provenanceLabel(message.provenance, message.body)}
-                  </span>
-                )}
-                {message.senderKind === "agent" && !message.reservedSystemAgent && senderStatus === "offline" && (
-                  <span className={tagClass("app-sender-instance-stale-badge")} title="This message came from an agent instance that is no longer live in this channel.">
-                    instance offline
-                  </span>
-                )}
-                {message.retagged ? (
-                  <RetaggedHeaderTags message={message} previous={message.retagged.previous} keys={message.retagged.keys} />
-                ) : (
-                  <>
-                    {message.senderKind === "agent" && <GoalStatusBadge goal={message.senderGoal} />}
-                    {message.senderKind === "agent" && message.senderGitBranch && <BranchBadge branch={message.senderGitBranch} />}
-                    {message.senderKind === "agent" && message.senderStatusChips?.map((c) => <StatusChipBadge key={c.id} chip={c} />)}
-                  </>
-                )}
-              </span>
-            </div>
+            {blockMeta}
           </div>
         )}
         {recalled ? (
@@ -2509,7 +2546,9 @@ const MessageRow = memo(function MessageRow({
             )}
           </div>
         )}
-        {!recalled && message.editedAt && <div className="mt-1 text-xs text-muted-foreground">edited {formatTime(message.editedAt)}</div>}
+        {!recalled && message.editedAt && changeKind !== "edited" && (
+          <div className="mt-1 text-xs text-muted-foreground">edited {formatTime(message.editedAt)}</div>
+        )}
         {pageEdits?.length && !recalled && message.messageId && channel ? <PageEditCards edits={pageEdits} channelId={channel.id} messageId={message.messageId} /> : null}
         {!recalled && collapsible && expanded && (
           <button type="button" onClick={() => setExpanded((c) => !c)} aria-expanded={true}
@@ -2601,9 +2640,6 @@ const MessageRow = memo(function MessageRow({
               <span className="truncate font-semibold text-foreground">{message.author}</span>
               <span aria-hidden="true">·</span>
               <span className="shrink-0 tabular-nums">{formatMobileProvenanceTime(message.sentAt)}</span>
-              {message.editedAt && (
-                <span className="ml-auto shrink-0 text-[11px] text-muted-foreground/80">edited</span>
-              )}
             </div>
             {inlineReactionsOpen && (
               <QuickReactionPicker className="app-mobile-inline-reactions max-md:justify-around max-md:border-b max-md:border-border max-md:px-2 max-md:py-1" itemClassName="size-10 text-xl"

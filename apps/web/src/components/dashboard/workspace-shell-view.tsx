@@ -2111,6 +2111,9 @@ export function WorkspaceShellView({ model }: { model: WorkspaceShellModel }) {
             token={token}
             onOpenSettings={openDiagnosticsSettings}
             mobileDockVisible={!companion && nativeMobileTabVisible}
+            mobileComposerVisible={
+              !companion && isMobileViewport && view === "messages" && (Boolean(selectedChannel) || composingConversation)
+            }
             mobileFabVisible={!companion && Boolean(mobileCreate)}
           />
         </main>

@@ -33,8 +33,8 @@ test("a phone stacks messages without reserved rows and wraps every header tag w
   const rows = page.locator(".app-message-row");
   await expect(rows).toHaveCount(2);
   const first = rows.first();
-  // The owner's Machine name, never the hostname the instance reported.
-  await expect(first.locator("[data-status-chip=machine]")).toHaveText("Build box");
+  // No header stands over a block; who wrote it opens with the tapped block's actions.
+  await expect(first.locator(".app-message-head")).toHaveCount(0);
   await expect(first.getByRole("button", { name: "Add reaction" })).toBeHidden();
 
   // The row ends where its body ends.
@@ -44,8 +44,8 @@ test("a phone stacks messages without reserved rows and wraps every header tag w
   });
   expect(gap).toBeLessThanOrEqual(8);
 
-  // Touch screens never reserve desktop hover-rail padding: headed rows keep #2414's
-  // `pt-3.5 pb-1` (14px / 4px) and continuations keep `py-0.5` (2px / 2px).
+  // One rhythm on every pointer: a new speaker opens with 14px, a continuation with 2px, and
+  // every block ends with 4px, so one speaker's lines sit at one pitch.
   const second = rows.nth(1);
   await expect(second).toHaveAttribute("data-continuation", "true");
   const mobileRhythm = await Promise.all([first, second].map((row) =>
@@ -55,21 +55,7 @@ test("a phone stacks messages without reserved rows and wraps every header tag w
     }),
   ));
   expect(mobileRhythm[0]).toEqual({ pt: 14, pb: 4 });
-  expect(mobileRhythm[1]).toEqual({ pt: 2, pb: 2 });
-
-  // Every tag is on screen in full, above the body: tags wrap, none is hidden or cut.
-  const tags = await first.evaluate((row) => {
-    const body = row.querySelector(".rich-message")!.getBoundingClientRect();
-    return Array.from(row.querySelectorAll(
-      "[data-status-chip], .app-goal-status-badge, .app-message-branch-badge",
-    )).map((tag) => {
-      const r = tag.getBoundingClientRect();
-      const whole = r.width > 0 && r.left >= 0 && r.right <= window.innerWidth && r.bottom <= body.top + 0.5;
-      return `${tag.textContent}: ${whole ? "whole" : `cut ${JSON.stringify(r)}`}`;
-    });
-  });
-  expect(tags.length).toBeGreaterThanOrEqual(5);
-  for (const tag of tags) expect(tag).toMatch(/: whole$/u);
+  expect(mobileRhythm[1]).toEqual({ pt: 2, pb: 4 });
 
   await page.screenshot({ path: test.info().outputPath("mobile-message-rhythm.png") });
 

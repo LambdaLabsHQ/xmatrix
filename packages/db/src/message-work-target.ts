@@ -266,12 +266,13 @@ export async function resolveMessageWorkTarget(
   // Human and Agent senders, except when replying to oneself.
   if (input.replyToMessageId) {
     const replied = (await transaction.query<ReplyTargetRow>({
-      name: "message_work_target_reply_author_v1",
+      name: "message_work_target_reply_author_v2",
       text: `SELECT m.author_kind,
           COALESCE(NULLIF(m.preview_json->'senderSnapshot'->>'instanceId', ''), m.author_id) AS author_instance_id,
           m.origin_channel_id
         FROM data.messages m
        WHERE m.space_id = $1 AND m.channel_id = $2 AND m.message_id = $3
+         AND m.container_kind = 'channel'
          AND m.deleted_at IS NULL
        LIMIT 1`,
       values: [input.spaceId, input.channelId, input.replyToMessageId],

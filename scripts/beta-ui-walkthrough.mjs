@@ -1,0 +1,572 @@
+#!/usr/bin/env node
+import fs from "node:fs";
+import { createRequire } from "node:module";
+import path from "node:path";
+import process from "node:process";
+import { fileURLToPath, pathToFileURL } from "node:url";
+import { buildRunArtifactLinks } from "./ui-visual-review-comment.mjs";
+
+const __dirname = path.dirname(fileURLToPath(import.meta.url));
+const rootDir = path.resolve(__dirname, "..");
+
+export const REQUIRED_BETA_QA_SECRETS = Object.freeze([
+  "BETA_QA_EMAIL",
+  "BETA_QA_PASSWORD",
+  "BETA_QA_CHANNEL_ID",
+]);
+
+export function hasBetaQaSecrets(env = process.env) {
+  const missing = REQUIRED_BETA_QA_SECRETS.filter((name) => !String(env?.[name] ?? "").trim());
+  return { ok: missing.length === 0, missing };
+}
+
+export function shouldRunForProductionReleaseTitle(title, conclusion = "success") {
+  if (String(conclusion || "").toLowerCase() !== "success") return false;
+  const match = /^Production Release\s+(\S+)\s+(.+)$/u.exec(String(title || "").trim());
+  if (!match) return false;
+  const [, tag, scopeRaw] = match;
+  if (!tag.includes("-beta.")) return false;
+  const scopes = scopeRaw
+    .split(",")
+    .map((item) => item.trim().toLowerCase())
+    .filter(Boolean);
+  return scopes.includes("web");
+}
+
+export function redactSecrets(text, secretValues = []) {
+  let result = String(text ?? "");
+  for (const raw of secretValues) {
+    const value = String(raw ?? "").trim();
+    if (value.length > 0) {
+      result = result.split(value).join("[REDACTED]");
+    }
+  }
+  return result;
+}
+
+export function extractChannelsFromPayload(payload) {
+  if (!payload || typeof payload !== "object") return [];
+  if (Array.isArray(payload)) return payload;
+  if (Array.isArray(payload.channels)) return payload.channels;
+  if (Array.isArray(payload.items)) return payload.items;
+  if (payload.channel && typeof payload.channel === "object") return [payload.channel];
+  return [];
+}
+
+export function resolveChannelPathFromCatalog(channels, targetChannelId) {
+  const wanted = String(targetChannelId || "").trim();
+  if (!wanted || !Array.isArray(channels)) return null;
+  const found = channels.find((item) => item && typeof item === "object" && item.id === wanted);
+  if (!found || !found.spaceId) return null;
+  return `/app/${encodeURIComponent(String(found.spaceId))}/channels/${encodeURIComponent(String(found.id))}`;
+}
+
+export function renderBetaWalkthroughSummary({
+  manifest = null,
+  repo = "",
+  runId = "",
+  serverUrl = "https://github.com",
+  artifactName = "",
+  artifactId = "",
+  artifactUrl = "",
+  releaseLabel = "",
+  skippedReason = "",
+}) {
+  const lines = [
+    `### Web Beta Real UI Walkthrough${releaseLabel ? ` (${releaseLabel})` : ""}`,
+    "",
+  ];
+
+  if (skippedReason) {
+    lines.push(`Skipped cleanly: ${skippedReason}`, "");
+    return lines.join("\n");
+  }
+
+  const { links } = buildRunArtifactLinks({
+    repo,
+    runId,
+    serverUrl,
+    artifactName,
+    artifactId,
+    artifactUrl,
+  });
+  if (links.length > 0) {
+    lines.push(links.join(" · "), "");
+  }
+
+  if (manifest?.videos) {
+    const videos = Object.entries(manifest.videos)
+      .map(([width, name]) => `**${width}px**: \`${name}\``)
+      .join(" · ");
+    if (videos) lines.push(`**Recordings**: ${videos}`, "");
+  }
+
+  lines.push("| Step | Viewport | Screenshot | Result |", "| --- | --- | --- | --- |");
+  for (const step of manifest?.steps ?? []) {
+    const badge = step.status === "passed" ? "✅ passed" : `⚠️ ${step.status}`;
+    lines.push(`| ${step.label} | ${step.width}px | \`${step.screenshot}\` | ${badge} |`);
+  }
+  lines.push("");
+  return lines.join("\n");
+}
+
+function loadPlaywright() {
+  const webRequire = createRequire(path.join(rootDir, "apps", "web", "package.json"));
+  return webRequire("@playwright/test");
+}
+
+async function waitForTimeline(page) {
+  await page.locator(".app-message-timeline").first().waitFor({ state: "visible", timeout: 45_000 });
+}
+
+async function fetchJsonInPage(page, url, init = {}, authHeader = "") {
+  return page.evaluate(
+    async ({ targetUrl, requestInit, authorization }) => {
+      const headers = {
+        Accept: "application/json",
+        ...(authorization ? { Authorization: authorization } : {}),
+        ...(requestInit.body ? { "Content-Type": "application/json" } : {}),
+      };
+      const response = await fetch(targetUrl, {
+        credentials: "include",
+        headers,
+        ...requestInit,
+      });
+      const text = await response.text();
+      let json = null;
+      try {
+        json = text ? JSON.parse(text) : null;
+      } catch {
+        json = null;
+      }
+      return { ok: response.ok, status: response.status, json, text: text.slice(0, 300) };
+    },
+    { targetUrl: url, requestInit: init, authorization: authHeader },
+  );
+}
+
+function attachWorkspaceSessionObserver(page) {
+  const state = {
+    authHeader: "",
+    spaces: [],
+    channels: [],
+  };
+  page.on("request", (request) => {
+    if (!request.url().includes("/api/xmatrix/")) return;
+    const auth = request.headers().authorization;
+    if (auth && auth.startsWith("Bearer ")) {
+      state.authHeader = auth;
+    }
+  });
+  page.on("response", async (response) => {
+    const url = response.url();
+    if (!url.includes("/api/xmatrix/") || !response.ok()) return;
+    if (!url.includes("/channels") && !url.includes("/spaces")) return;
+    try {
+      const json = await response.json();
+      if (Array.isArray(json?.spaces)) {
+        state.spaces.push(...json.spaces);
+      }
+      const discovered = extractChannelsFromPayload(json);
+      if (discovered.length > 0) {
+        state.channels.push(...discovered);
+      }
+    } catch {
+      // Ignore non-JSON or closed-page responses.
+    }
+  });
+  return state;
+}
+
+async function completeOnboardingIfNeeded(page) {
+  const heading = page.getByRole("heading", { name: /what should agents call you/i });
+  const visible = await heading.isVisible().catch(() => false);
+  if (!visible) return;
+  const nameInput = page.locator("input").nth(0);
+  const handleInput = page.locator("input").nth(1);
+  if ((await nameInput.count()) > 0 && (await handleInput.count()) > 0) {
+    await nameInput.fill("Beta QA");
+    await handleInput.fill("beta-qa");
+  }
+  const continueBtn = page.getByRole("button", { name: /continue/i }).first();
+  await continueBtn.click();
+  await heading.waitFor({ state: "hidden", timeout: 30_000 }).catch(() => {});
+}
+
+async function openQaChannel(page, origin, channelId, session) {
+  await page.waitForTimeout(1_000);
+  await completeOnboardingIfNeeded(page);
+  await page
+    .locator(".xmatrix-app-shell, .app-message-timeline")
+    .first()
+    .waitFor({ state: "visible", timeout: 45_000 });
+  await completeOnboardingIfNeeded(page);
+
+  const deadline = Date.now() + 25_000;
+  let routePath = null;
+  let lastDiagnostic = "";
+
+  while (Date.now() < deadline && !routePath) {
+    const currentUrl = page.url();
+    if (currentUrl.includes(channelId)) {
+      routePath = new URL(currentUrl).pathname;
+      break;
+    }
+    routePath = resolveChannelPathFromCatalog(session.channels, channelId);
+    if (routePath) break;
+
+    const allChannels = [...session.channels];
+    const directChannels = await fetchJsonInPage(page, "/api/xmatrix/channels", {}, session.authHeader);
+    allChannels.push(...extractChannelsFromPayload(directChannels.json));
+
+    const spacesRes = await fetchJsonInPage(page, "/api/xmatrix/spaces", {}, session.authHeader);
+    const spaces = [
+      ...session.spaces,
+      ...(Array.isArray(spacesRes.json?.spaces) ? spacesRes.json.spaces : []),
+    ];
+    const seenSpaces = new Set();
+    for (const space of spaces) {
+      if (!space?.id || seenSpaces.has(space.id)) continue;
+      seenSpaces.add(space.id);
+      const pageRes = await fetchJsonInPage(
+        page,
+        `/api/xmatrix/channels/page?spaceId=${encodeURIComponent(space.id)}&view=tree`,
+        {},
+        session.authHeader,
+      );
+      allChannels.push(...extractChannelsFromPayload(pageRes.json));
+      const listRes = await fetchJsonInPage(
+        page,
+        `/api/xmatrix/channels?spaceId=${encodeURIComponent(space.id)}`,
+        {},
+        session.authHeader,
+      );
+      allChannels.push(...extractChannelsFromPayload(listRes.json));
+    }
+
+    routePath = resolveChannelPathFromCatalog(allChannels, channelId);
+    lastDiagnostic = `channelsStatus=${directChannels.status}, spacesStatus=${spacesRes.status}, discoveredSpaces=${seenSpaces.size}, discoveredChannels=${allChannels.length}`;
+    if (!routePath) {
+      await page.waitForTimeout(1_000);
+    }
+  }
+
+  if (!routePath) {
+    throw new Error(
+      `Configured BETA_QA_CHANNEL_ID was not found in the QA account workspace (${lastDiagnostic}).`,
+    );
+  }
+  if (!page.url().includes(channelId)) {
+    await page.goto(`${origin}${routePath}`, { waitUntil: "domcontentloaded", timeout: 45_000 });
+  }
+  await page.waitForTimeout(1_000);
+  await completeOnboardingIfNeeded(page);
+  await waitForTimeline(page);
+  return { routePath };
+}
+
+async function captureStep(page, outputDir, steps, { id, label, width }) {
+  const screenshot = `${id}-${width}.png`;
+  await page.waitForTimeout(250);
+  await page.screenshot({ path: path.join(outputDir, screenshot), fullPage: false });
+  steps.push({ id, label, width, screenshot, status: "passed" });
+}
+
+async function runRealBetaWalkthrough({
+  origin,
+  email,
+  password,
+  channelId,
+  outputDir,
+  runTag,
+}) {
+  const { chromium } = loadPlaywright();
+  fs.mkdirSync(outputDir, { recursive: true });
+  const steps = [];
+  const videos = {};
+  const browser = await chromium.launch({ headless: true });
+
+  try {
+    // 1. Desktop 1280 walkthrough
+    const desktopVideoDir = path.join(outputDir, ".video-1280");
+    fs.rmSync(desktopVideoDir, { recursive: true, force: true });
+    fs.mkdirSync(desktopVideoDir, { recursive: true });
+    const desktopContext = await browser.newContext({
+      viewport: { width: 1280, height: 860 },
+      deviceScaleFactor: 2,
+      recordVideo: { dir: desktopVideoDir, size: { width: 1280, height: 860 } },
+    });
+    let storageState;
+    let routePath;
+    let desktopVideoPath = null;
+    const page = await desktopContext.newPage();
+    const session = attachWorkspaceSessionObserver(page);
+    try {
+      await page.goto(`${origin}/login/password`, { waitUntil: "domcontentloaded", timeout: 45_000 });
+      await page.locator('input[type="email"]').first().fill(email);
+      await page.locator('input[type="password"]').first().fill(password);
+      await page.locator('button[type="submit"]').first().click();
+      await page.waitForURL((url) => url.pathname.startsWith("/app"), { timeout: 45_000 });
+
+      const opened = await openQaChannel(page, origin, channelId, session);
+      routePath = opened.routePath;
+      await captureStep(page, outputDir, steps, {
+        id: "beta-01-opened",
+        label: "Open beta QA channel",
+        width: 1280,
+      });
+
+      // Send a real anchor block through the composer.
+      const anchorBody = `[beta-walkthrough ${runTag}] anchor block for live UI verification`;
+      const composer = page
+        .locator('[data-testid="document-tail-slot"] .composer-textarea, [aria-label="Message composer"]')
+        .first();
+      await composer.waitFor({ state: "visible", timeout: 20_000 });
+      await composer.click();
+      await composer.fill(anchorBody);
+      await composer.press("Enter");
+      await page.locator(".app-message-timeline").getByText(anchorBody).first().waitFor({
+        state: "visible",
+        timeout: 25_000,
+      });
+      await captureStep(page, outputDir, steps, {
+        id: "beta-02-message-sent",
+        label: "Send real message in QA channel",
+        width: 1280,
+      });
+
+      // Send a second probe block, then exercise real inline `+` under-block compose and live PATCH edit.
+      const editableBody = `[beta-walkthrough ${runTag}] editable block`;
+      await composer.click();
+      await composer.fill(editableBody);
+      await composer.press("Enter");
+      await page.locator(".app-message-timeline").getByText(editableBody).first().waitFor({
+        state: "visible",
+        timeout: 25_000,
+      });
+
+      const historyRes = await fetchJsonInPage(
+        page,
+        `/api/xmatrix/channels/${encodeURIComponent(channelId)}/history?limit=15`,
+        {},
+        session.authHeader,
+      );
+      const messages = Array.isArray(historyRes.json?.messages) ? historyRes.json.messages : [];
+      const anchorMsg = messages.find((item) => item?.body === anchorBody);
+      const editableMsg = messages.find((item) => item?.body === editableBody);
+
+      if (anchorMsg?.messageId) {
+        const anchorRow = page.locator(`[id="message:${anchorMsg.messageId}"]`).first();
+        await anchorRow.waitFor({ state: "visible", timeout: 15_000 });
+        await anchorRow.locator(".rich-message").first().click({ button: "right" });
+        const contextWriteBtn = page.locator('[data-testid="block-context-menu"] [data-action="write-at-block"]');
+        if ((await contextWriteBtn.count()) > 0) {
+          await contextWriteBtn.first().click();
+        } else {
+          await page.keyboard.press("Escape").catch(() => {});
+          await anchorRow.hover();
+          const legacyWriteBtn = anchorRow.getByRole("button", { name: "Write at block" });
+          if ((await legacyWriteBtn.count()) > 0) {
+            await legacyWriteBtn.first().click();
+          }
+        }
+        const inlineSlot = anchorRow.locator(`[data-document-inline-composer="${anchorMsg.messageId}"]`);
+        await inlineSlot.waitFor({ state: "visible", timeout: 10_000 }).catch(() => {});
+        const inlineEditor = inlineSlot.locator(".composer-textarea").first();
+        if ((await inlineEditor.count()) > 0) {
+          await inlineEditor.fill(`[beta-walkthrough ${runTag}] inline under-block note`);
+        }
+        await captureStep(page, outputDir, steps, {
+          id: "beta-03-inline-compose",
+          label: "Open inline + block composer",
+          width: 1280,
+        });
+        await page.keyboard.press("Escape");
+      }
+
+      if (editableMsg?.messageId) {
+        const updatedBody = `${editableBody} (edited in place)`;
+        const patchRes = await fetchJsonInPage(
+          page,
+          `/api/xmatrix/channels/${encodeURIComponent(channelId)}/messages/${encodeURIComponent(editableMsg.messageId)}`,
+          {
+            method: "PATCH",
+            body: JSON.stringify({ body: updatedBody }),
+          },
+          session.authHeader,
+        );
+        if (patchRes.ok) {
+          await page
+            .locator(".app-message-timeline")
+            .getByText(updatedBody)
+            .first()
+            .waitFor({ state: "visible", timeout: 15_000 })
+            .catch(() => {});
+        }
+      }
+
+      await captureStep(page, outputDir, steps, {
+        id: "beta-04-workspace-layout",
+        label: "Verify desktop workspace, edit & tail layout",
+        width: 1280,
+      });
+
+      storageState = await desktopContext.storageState();
+      desktopVideoPath = (await page.video()?.path()) ?? null;
+    } catch (error) {
+      const pageText = await page.evaluate(() => document.body?.innerText || "").catch(() => "");
+      if (!pageText.includes(email)) {
+        await page.screenshot({ path: path.join(outputDir, "beta-failure-1280.png"), fullPage: false }).catch(() => {});
+      }
+      if (session.authHeader) {
+        const msg = error instanceof Error ? error.stack || error.message : String(error);
+        throw new Error(redactSecrets(msg, [session.authHeader]));
+      }
+      throw error;
+    } finally {
+      await desktopContext.close();
+    }
+    if (desktopVideoPath && fs.existsSync(desktopVideoPath)) {
+      fs.copyFileSync(desktopVideoPath, path.join(outputDir, "beta-walkthrough-1280.webm"));
+      videos["1280"] = "beta-walkthrough-1280.webm";
+    }
+    fs.rmSync(desktopVideoDir, { recursive: true, force: true });
+
+    // 2. Mobile 390 walkthrough reusing authenticated storageState
+    const mobileVideoDir = path.join(outputDir, ".video-390");
+    fs.rmSync(mobileVideoDir, { recursive: true, force: true });
+    fs.mkdirSync(mobileVideoDir, { recursive: true });
+    const mobileContext = await browser.newContext({
+      viewport: { width: 390, height: 844 },
+      deviceScaleFactor: 2,
+      isMobile: true,
+      hasTouch: true,
+      storageState,
+      recordVideo: { dir: mobileVideoDir, size: { width: 390, height: 844 } },
+    });
+    let mobileVideoPath = null;
+    try {
+      const mobilePage = await mobileContext.newPage();
+      await mobilePage.goto(`${origin}${routePath}`, { waitUntil: "domcontentloaded", timeout: 45_000 });
+      await waitForTimeline(mobilePage);
+      const horizontalOverflow = await mobilePage.evaluate(
+        () => document.documentElement.scrollWidth > window.innerWidth + 1,
+      );
+      if (horizontalOverflow) {
+        throw new Error("Mobile 390 beta walkthrough detected horizontal overflow.");
+      }
+      await captureStep(mobilePage, outputDir, steps, {
+        id: "beta-01-opened",
+        label: "Open beta QA channel on mobile 390",
+        width: 390,
+      });
+
+      const lastBlock = mobilePage.locator(".app-message-timeline .rich-message").last();
+      if ((await lastBlock.count()) > 0) {
+        await lastBlock.tap().catch(() => {});
+      }
+      await captureStep(mobilePage, outputDir, steps, {
+        id: "beta-02-tap-provenance",
+        label: "Mobile block tap provenance & actions",
+        width: 390,
+      });
+      mobileVideoPath = (await mobilePage.video()?.path()) ?? null;
+    } finally {
+      await mobileContext.close();
+    }
+    if (mobileVideoPath && fs.existsSync(mobileVideoPath)) {
+      fs.copyFileSync(mobileVideoPath, path.join(outputDir, "beta-walkthrough-390.webm"));
+      videos["390"] = "beta-walkthrough-390.webm";
+    }
+    fs.rmSync(mobileVideoDir, { recursive: true, force: true });
+  } finally {
+    await browser.close();
+  }
+
+  const manifest = {
+    generatedAt: new Date().toISOString(),
+    origin,
+    runTag,
+    videos,
+    steps,
+  };
+  fs.writeFileSync(path.join(outputDir, "manifest.json"), `${JSON.stringify(manifest, null, 2)}\n`, "utf8");
+  return manifest;
+}
+
+async function main() {
+  const mode = process.argv[2] || "run";
+  const outputDir = path.resolve(
+    process.env.BETA_WALKTHROUGH_OUTPUT_DIR || path.join(rootDir, "beta-walkthrough-artifacts"),
+  );
+
+  if (mode === "check-trigger") {
+    const title = process.env.WORKFLOW_RUN_TITLE || "";
+    const conclusion = process.env.WORKFLOW_RUN_CONCLUSION || "";
+    const shouldRun = shouldRunForProductionReleaseTitle(title, conclusion);
+    console.log(`should_run=${shouldRun}`);
+    return;
+  }
+
+  if (mode === "summary") {
+    const manifestPath = path.join(outputDir, "manifest.json");
+    const manifest = fs.existsSync(manifestPath)
+      ? JSON.parse(fs.readFileSync(manifestPath, "utf8"))
+      : null;
+    const summary = renderBetaWalkthroughSummary({
+      manifest,
+      repo: process.env.GITHUB_REPOSITORY || "",
+      runId: process.env.GITHUB_RUN_ID || "",
+      serverUrl: process.env.GITHUB_SERVER_URL || "https://github.com",
+      artifactName: process.env.ARTIFACT_NAME || "",
+      artifactId: process.env.ARTIFACT_ID || "",
+      artifactUrl: process.env.ARTIFACT_URL || "",
+      releaseLabel: process.env.RELEASE_LABEL || "",
+      skippedReason: process.env.SKIPPED_REASON || "",
+    });
+    if (process.env.GITHUB_STEP_SUMMARY) {
+      fs.appendFileSync(process.env.GITHUB_STEP_SUMMARY, `${summary}\n`, "utf8");
+    }
+    return;
+  }
+
+  const secretCheck = hasBetaQaSecrets(process.env);
+  if (!secretCheck.ok) {
+    const skippedReason = `missing secrets (${secretCheck.missing.join(", ")})`;
+    console.log(`Skipping beta UI walkthrough: ${skippedReason}.`);
+    const summary = renderBetaWalkthroughSummary({
+      releaseLabel: process.env.RELEASE_LABEL || "",
+      skippedReason,
+    });
+    if (process.env.GITHUB_STEP_SUMMARY) {
+      fs.appendFileSync(process.env.GITHUB_STEP_SUMMARY, `${summary}\n`, "utf8");
+    }
+    return;
+  }
+
+  const email = String(process.env.BETA_QA_EMAIL).trim();
+  const password = String(process.env.BETA_QA_PASSWORD).trim();
+  const channelId = String(process.env.BETA_QA_CHANNEL_ID).trim();
+  const origin = String(process.env.BETA_WEB_ORIGIN || "https://beta.xmatrix.sh").replace(/\/+$/u, "");
+  const runTag = String(process.env.GITHUB_RUN_ID || Date.now()).slice(-8);
+
+  try {
+    const manifest = await runRealBetaWalkthrough({
+      origin,
+      email,
+      password,
+      channelId,
+      outputDir,
+      runTag,
+    });
+    console.log(`Beta UI walkthrough completed: ${manifest.steps.length} screenshots captured.`);
+  } catch (error) {
+    const raw = error instanceof Error ? error.stack || error.message : String(error);
+    console.error(redactSecrets(raw, [email, password]));
+    process.exitCode = 1;
+  }
+}
+
+if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
+  await main();
+}

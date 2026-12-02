@@ -780,6 +780,39 @@ test("inline spawn admission and launch context are capability-gated and fall ba
     principal: { runId: "run-1", instanceId: "channel-1:1" },
   });
   assert.deepEqual(capable.inlineLaunchContext, { throughSequence: 42, text: "Channel history" });
+  assert.equal(capable.attachments, undefined);
+
+  // 2b. Fresh spawn inherits startedFor.attachments onto command.attachments with backfilled coordinates.
+  const attachmentPort = authorityPort({
+    commands: recordingCommands([], () => ({
+      daemon: { id: "daemon-1" }, connectionEpoch: 7,
+      commands: [{ ...lease, payload: baseSpawn }],
+    })),
+    async admitInlineSpawn(input) {
+      return {
+        inlineAdmission: { leaseUntil: input.leaseUntil, token: "run-jwt-att", expiresIn: 600, principal: {} },
+        inlineLaunchContext: {
+          throughSequence: 1,
+          startedFor: {
+            messageId: "msg-1",
+            channelId: "channel-1",
+            from: { kind: "user", label: "Daniel" },
+            body: "look at this screenshot",
+            sentAt: "2026-12-02T09:56:33.140Z",
+            attachments: [{ id: "att-1", kind: "image", name: "shot.png", mimeType: "image/png", size: 4200 }],
+          },
+        },
+      };
+    },
+  });
+  const [withAttachments] = await attachmentPort.claimCommands({
+    ...session,
+    capabilities: ["machine_spawn_inline_auth_v1", "machine_spawn_inline_launch_context_v1"],
+  });
+  assert.deepEqual(withAttachments.attachments, [{
+    id: "att-1", kind: "image", name: "shot.png", mimeType: "image/png", size: 4200,
+    channelId: "channel-1", messageId: "msg-1",
+  }]);
 
   // 3. Resume spawn skips launch context even when capability is advertised.
   const resumePort = authorityPort({
