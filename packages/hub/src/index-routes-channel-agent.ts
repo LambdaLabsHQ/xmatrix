@@ -29,6 +29,7 @@ import {
 import { serializedAgentsFromPresence } from "./live-agent-instance-read";
 import { PUBLIC_DOMAIN_SOCKET_PATHS, routeDomainSocket } from "./runtime-transport/domain-socket-route";
 import { stopAgentRunLeavingChannel } from "./product-agent-intervention-authority-adapter";
+import { scheduleAgentRunAttention } from "./runtime-transport/agent-attention";
 import { requireAuth, requireMachineDaemonAuth, actorUserId, getRelayRuntime, productCommandId, privateResponse, hasMeaningfulProductField, jsonErrors, requestErrorResponse } from "./index-shared";
 import { spaceInviteAuthorityScope } from "./space-invite-token";
 import {
@@ -529,6 +530,26 @@ export function registerIndexRoutesChannelAgent(app: Hono<{ Bindings: Env }>): v
         error: "Channel family history pages by sequence; use beforeSequence",
         code: "invalid_request",
       }, 400);
+    }
+    if (principal && familyHistory.ok) {
+      // Empty polls (no messages returned) never emit cursor trace to avoid idle flicker.
+      const parsed = await familyHistory.clone().json().catch(() => null) as {
+        messages?: Array<{ messageId?: unknown }>;
+      } | null;
+      const list = Array.isArray(parsed?.messages) ? parsed.messages : [];
+      if (list.length > 0) {
+        const explicitAnchor = queryBeforeMessageId?.trim() || queryAfterMessageId?.trim() || "";
+        const tail = list[list.length - 1];
+        const readBlockId = explicitAnchor || (typeof tail?.messageId === "string" ? tail.messageId.trim() : "");
+        if (readBlockId) {
+          scheduleAgentRunAttention(c, principal, {
+            channelId,
+            blockId: readBlockId,
+            verb: "reading",
+            source: "explicit_read",
+          });
+        }
+      }
     }
     return privateResponse(familyHistory);
   }));

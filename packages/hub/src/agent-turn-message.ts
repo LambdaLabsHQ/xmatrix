@@ -63,6 +63,9 @@ export function renderAgentTurnMessage(message: ChannelMessage, reader: AgentTur
     ? `\nReply context: ${message.from.label} ${toReader ? "replied to your message" : "replied to"} ` +
       `[${reply.from.label}] messageId=${reply.messageId} preview="${redactDataUrls(reply.bodyPreview.trim())}"\n`
     : "";
+  const editedByTag = message.editedAt && message.editedBy
+    ? ` editedBy=${message.editedBy.label} [${message.editedBy.kind}]`
+    : "";
   return `xMatrix channel ${message.channelId} ${ids} deliveredAt=${deliveredAt} from ${message.from.label} ` +
-    `[${relayed?.replierKind ?? message.from.kind}]${where}:${replyContext}${body.trim()}`;
+    `[${relayed?.replierKind ?? message.from.kind}]${editedByTag}${where}:${replyContext}${body.trim()}`;
 }

@@ -174,7 +174,7 @@ export function PageCollaborativeCursor({
           fallback={statusText}
           persistedStartedAt={persistedWorkStartedAt}
         />
-      ) : live && statusText ? (
+      ) : (live || parked) && statusText ? (
         <span className="truncate font-medium text-white/95">
           · {statusText}
         </span>
