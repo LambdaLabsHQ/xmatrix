@@ -1258,9 +1258,9 @@ export function summarizeChangesSince(
   }
 
   const parts: string[] = [];
-  if (added.length > 0) parts.push(`新增 ${added.length} 块`);
-  if (edited.length > 0) parts.push(`改动 ${edited.length} 块`);
-  const summaryLine = parts.length > 0 ? `你离开后：${parts.join("，")}` : undefined;
+  if (added.length > 0) parts.push(added.length === 1 ? "1 new block" : `${added.length} new blocks`);
+  if (edited.length > 0) parts.push(edited.length === 1 ? "1 edited block" : `${edited.length} edited blocks`);
+  const summaryLine = parts.length > 0 ? `While you were away: ${parts.join(", ")}` : undefined;
 
   return {
     added,

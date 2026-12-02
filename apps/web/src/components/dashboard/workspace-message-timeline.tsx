@@ -1212,6 +1212,7 @@ export const MessageTimeline = memo(function MessageTimeline({
           onWriteHere={onWriteHere && message.messageId ? stableOnWriteHere : undefined}
           isWriteTarget={isWriteTarget}
           isJumpHighlighted={isJumpHighlighted}
+          changeKind={changeKind}
           turnContinued={continuedTurnFailures.has(message.id)}
           prReviewStates={prReviewStates}
           reborningSender={reborningSenderKeys.size > 0
@@ -1597,6 +1598,7 @@ const MessageRow = memo(function MessageRow({
   onWriteHere,
   isWriteTarget = false,
   isJumpHighlighted = false,
+  changeKind,
   onHandleApprovalInSidePanel,
   turnContinued = false,
   prReviewStates,
@@ -1659,6 +1661,7 @@ const MessageRow = memo(function MessageRow({
   onWriteHere?: (message: TimelineItem) => void;
   isWriteTarget?: boolean;
   isJumpHighlighted?: boolean;
+  changeKind?: "added" | "edited";
   onHandleApprovalInSidePanel?: (messageId?: string) => void;
   turnContinued?: boolean;
   prReviewStates?: ReadonlyMap<string, PrReviewState>;
@@ -2543,7 +2546,9 @@ const MessageRow = memo(function MessageRow({
             )}
           </div>
         )}
-        {!recalled && message.editedAt && <div className="mt-1 text-xs text-muted-foreground">edited {formatTime(message.editedAt)}</div>}
+        {!recalled && message.editedAt && changeKind !== "edited" && (
+          <div className="mt-1 text-xs text-muted-foreground">edited {formatTime(message.editedAt)}</div>
+        )}
         {pageEdits?.length && !recalled && message.messageId && channel ? <PageEditCards edits={pageEdits} channelId={channel.id} messageId={message.messageId} /> : null}
         {!recalled && collapsible && expanded && (
           <button type="button" onClick={() => setExpanded((c) => !c)} aria-expanded={true}
@@ -2635,9 +2640,6 @@ const MessageRow = memo(function MessageRow({
               <span className="truncate font-semibold text-foreground">{message.author}</span>
               <span aria-hidden="true">·</span>
               <span className="shrink-0 tabular-nums">{formatMobileProvenanceTime(message.sentAt)}</span>
-              {message.editedAt && (
-                <span className="ml-auto shrink-0 text-[11px] text-muted-foreground/80">edited</span>
-              )}
             </div>
             {inlineReactionsOpen && (
               <QuickReactionPicker className="app-mobile-inline-reactions max-md:justify-around max-md:border-b max-md:border-border max-md:px-2 max-md:py-1" itemClassName="size-10 text-xl"

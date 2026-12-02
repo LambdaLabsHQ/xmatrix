@@ -325,8 +325,10 @@ async function runVisualWalkthrough(page: Page, viewport: ViewportSpec): Promise
 
   // 6. `+` menu / Write-at-block inline placement (`plus-menu`)
   if (!viewport.isMobile) {
-    await oldRow.hover();
-    await oldRow.getByRole("button", { name: "Write at block" }).click();
+    await oldRow.locator(".rich-message").click({ button: "right" });
+    const contextMenu = page.getByTestId("block-context-menu");
+    await expect(contextMenu).toBeVisible();
+    await contextMenu.locator('[data-action="write-at-block"]').click();
     const inlineSlot = oldRow.locator(`[data-document-inline-composer="${oldBlockId}"]`);
     await expect(inlineSlot).toBeVisible();
     await inlineSlot.locator(".composer-textarea").first().fill("在 Section 3 下原地补充审查意见");
