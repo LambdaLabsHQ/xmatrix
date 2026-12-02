@@ -94,6 +94,7 @@ jobs:
 
       - name: Publish PR visual review summary comment
         if: success() && steps.upload.outcome == 'success'
+        continue-on-error: true
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           VISUAL_REVIEW_OUTPUT_DIR: ${{ github.workspace }}/visual-review-artifacts

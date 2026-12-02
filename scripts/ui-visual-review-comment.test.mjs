@@ -16,8 +16,8 @@ const sampleManifest = {
   scenarios: [
     { id: "streaming-caret", title: "流式插入符", width: 1280, screenshot: "streaming-caret-1280.png", status: "passed" },
     { id: "streaming-caret", title: "流式插入符", width: 390, screenshot: "streaming-caret-390.png", status: "passed" },
-    { id: "right-rail", title: "右页边", width: 1280, screenshot: "right-rail-1280.png", status: "passed" },
-    { id: "right-rail", title: "右页边", width: 390, screenshot: "right-rail-390.png", status: "passed" },
+    { id: "plus-menu", title: "+ 菜单", width: 1280, screenshot: "plus-menu-1280.png", status: "passed" },
+    { id: "plus-menu", title: "+ 菜单", width: 390, screenshot: "plus-menu-390.png", status: "passed" },
   ],
 };
 

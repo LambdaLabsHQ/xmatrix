@@ -122,7 +122,7 @@ function buildVisualReviewHistory() {
       position: underPromptPos,
       parentMessageId: "vr-prompt-19",
       replyToMessageId: "vr-prompt-19",
-      body: "### 双宽视觉走查就绪\n\n- **1280 + 390**：覆盖流式插入符、改旧块、多 Agent 页边胶囊、工作行、草稿、`+` 菜单、块移动与右页边。",
+      body: "### 双宽视觉走查就绪\n\n- **1280 + 390**：覆盖流式插入符、改旧块、工作行、草稿、`+` 菜单、块移动，以及待 `#2461` 启用的行内多 Agent 与无侧边状态断言。",
       sentAt: new Date(Date.parse(E2E_NOW) + 20_000).toISOString(),
       from: agentFrom,
       reactions: [],
@@ -166,12 +166,10 @@ async function runVisualWalkthrough(page: Page, viewport: ViewportSpec): Promise
     records.push({ id, title, width: viewport.width, screenshot: filename, status: "passed" });
   };
 
-  const space = workingAgentsSpace(3, "vr", { focusedInstances: 3 });
+  const space = workingAgentsSpace(2, "vr", { focusedInstances: 2 });
   const history = buildVisualReviewHistory();
-  const [agent0, agent1, agent2] = space.agents;
+  const [agent0] = space.agents;
   const inst0 = agent0!.instances[0]!;
-  const inst1 = agent1!.instances[0]!;
-  const inst2 = agent2!.instances[0]!;
   const send = await openWorkingAgentsSpace(page, space, history, "Movable release note block:");
 
   const emitPresence = (inst: { id: string; label: string }, fields: Record<string, unknown>) =>
@@ -301,25 +299,7 @@ async function runVisualWalkthrough(page: Page, viewport: ViewportSpec): Promise
   await expect(oldRow).toContainText("updated in place");
   await capture("agent-editing-old-block", "Agent 改旧块");
 
-  // 5. Multi-Agent margin capsules (`multi-agent-margin`)
-  emitPresence(inst1, {
-    blockId: "vr-4",
-    verb: "writing",
-    object: "Section 4",
-    since: Date.now() - 9_000,
-  });
-  emitPresence(inst2, {
-    blockId: "vr-5",
-    verb: "waiting",
-    object: "批准发布",
-    waitingOn: { kind: "user", id: "e2e-user" },
-    since: Date.now() - 32_000,
-  });
-  await expect(page.locator('[id="message:vr-4"]')).toBeVisible();
-  await expect(page.locator('[id="message:vr-5"]')).toBeVisible();
-  await capture("multi-agent-margin", "多 Agent 页边胶囊");
-
-  // 6. Block move (`block-move`) — reposition block #22 between block #3 and block #4 (`after:vr-3`).
+  // 5. Block move (`block-move`) — reposition block #22 between block #3 and block #4 (`after:vr-3`).
   const movedPosition = messagePositionBetween(defaultMessagePosition(3), defaultMessagePosition(4)).position;
   send({
     type: "channel_message_updated",
@@ -343,7 +323,7 @@ async function runVisualWalkthrough(page: Page, viewport: ViewportSpec): Promise
   expect(movedBox!.y).toBeLessThan(row4Box!.y);
   await capture("block-move", "块移动");
 
-  // 7. `+` menu / Write-at-block inline placement (`plus-menu`)
+  // 6. `+` menu / Write-at-block inline placement (`plus-menu`)
   if (!viewport.isMobile) {
     await oldRow.hover();
     await oldRow.getByRole("button", { name: "Write at block" }).click();
@@ -359,22 +339,6 @@ async function runVisualWalkthrough(page: Page, viewport: ViewportSpec): Promise
     await inlineToolbar.getByRole("button", { name: "Write here" }).tap();
     await expect(page.getByTestId("composer-write-under-banner")).toBeVisible();
     await capture("plus-menu", "+ 菜单");
-  }
-
-  // 8. Right rail (`right-rail`) — desktop right rail popover / mobile Runs fullscreen sheet.
-  if (!viewport.isMobile) {
-    const rail = page.locator(".app-details");
-    await expect(rail.locator("[data-rail-agent]")).toHaveCount(3);
-    await rail.locator(`[data-rail-agent-details-trigger="${inst0.id}"]`).click();
-    await expect(rail.locator(`[data-rail-agent-popover="${inst0.id}"]`)).toBeVisible();
-    await capture("right-rail", "右页边");
-    await page.keyboard.press("Escape");
-  } else {
-    const runBar = page.getByTestId("mobile-run-status-bar");
-    await expect(runBar).toBeVisible();
-    await runBar.tap();
-    await expect(page.getByRole("dialog", { name: "Runs" })).toBeVisible();
-    await capture("right-rail", "右页边");
   }
 
   return records;
@@ -417,11 +381,53 @@ async function runViewportWithVideo(
 }
 
 test.describe.serial("PR visual review dual-width walkthrough", () => {
-  test("desktop 1280 captures all 8 scenarios and video", async ({ browser }, testInfo) => {
+  test("desktop 1280 captures core scenarios and video", async ({ browser }, testInfo) => {
     await runViewportWithVideo(browser, testInfo.project.use.baseURL, DESKTOP_VIEWPORT);
   });
 
-  test("mobile 390 captures all 8 scenarios and video", async ({ browser }, testInfo) => {
+  test("mobile 390 captures core scenarios and video", async ({ browser }, testInfo) => {
     await runViewportWithVideo(browser, testInfo.project.use.baseURL, MOBILE_VIEWPORT);
+  });
+
+  // Enable alongside #2461 once inline flagged carets replace side/block-top status capsules.
+  test.fixme("inline-caret-multi-agent: multiple Agents write inline with flagged carets at 1280 & 390", async ({ page }) => {
+    const space = workingAgentsSpace(3, "ic", { focusedInstances: 3 });
+    const history = buildVisualReviewHistory();
+    const send = await openWorkingAgentsSpace(page, space, history, "Movable release note block:");
+    for (const [idx, agent] of space.agents.entries()) {
+      const inst = agent.instances[0]!;
+      send({
+        type: "instance_live",
+        instanceId: inst.id,
+        channelId: E2E_CHANNEL.id,
+        seq: idx + 1,
+        segmentId: `inline-caret-${idx}`,
+        replyMessageId: `inline-caret-reply-${idx}`,
+        state: "writing",
+        append: `Concurrent inline stream from ${inst.label}`,
+      });
+    }
+    await expect(page.locator("[data-inline-caret-flag]")).toHaveCount(3);
+  });
+
+  // Enable alongside #2461 once side/block-top status capsules are removed from the document canvas.
+  test.fixme("no-side-status: no status capsules appear on the right margin or above blocks at 1280 & 390", async ({ page }) => {
+    const space = workingAgentsSpace(2, "nss", { focusedInstances: 2 });
+    const history = buildVisualReviewHistory();
+    const inst = space.agents[0]!.instances[0]!;
+    const send = await openWorkingAgentsSpace(page, space, history, "Movable release note block:");
+    send({
+      type: "working_presence",
+      channelId: E2E_CHANNEL.id,
+      record: {
+        actor: { kind: "agent", id: inst.id, name: inst.label },
+        blockId: "vr-3",
+        verb: "editing",
+        object: "Section 3",
+        since: Date.now() - 5_000,
+      },
+    });
+    await expect(page.locator("[data-working-cursor-label]")).toHaveCount(0);
+    await expect(page.locator(".app-details [data-testid='working-cursor-row']")).toHaveCount(0);
   });
 });

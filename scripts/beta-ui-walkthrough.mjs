@@ -165,17 +165,6 @@ async function captureStep(page, outputDir, steps, { id, label, width }) {
   steps.push({ id, label, width, screenshot, status: "passed" });
 }
 
-async function postChannelReport(summary, env) {
-  const webhookUrl = String(env.BETA_QA_REPORT_WEBHOOK_URL || "").trim();
-  if (!webhookUrl) return { posted: false, reason: "no_report_webhook" };
-  const response = await fetch(webhookUrl, {
-    method: "POST",
-    headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ text: summary }),
-  });
-  return { posted: response.ok, status: response.status };
-}
-
 async function runRealBetaWalkthrough({
   origin,
   email,
@@ -285,8 +274,8 @@ async function runRealBetaWalkthrough({
       }
 
       await captureStep(page, outputDir, steps, {
-        id: "beta-04-right-rail",
-        label: "Verify desktop right rail & layout",
+        id: "beta-04-workspace-layout",
+        label: "Verify desktop workspace & tail layout",
         width: 1280,
       });
 
@@ -396,7 +385,6 @@ async function main() {
     if (process.env.GITHUB_STEP_SUMMARY) {
       fs.appendFileSync(process.env.GITHUB_STEP_SUMMARY, `${summary}\n`, "utf8");
     }
-    await postChannelReport(summary, process.env);
     return;
   }
 

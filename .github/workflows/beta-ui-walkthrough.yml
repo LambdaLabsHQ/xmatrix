@@ -116,5 +116,4 @@ jobs:
           ARTIFACT_ID: ${{ steps.upload.outputs.artifact-id || '' }}
           ARTIFACT_URL: ${{ steps.upload.outputs.artifact-url || '' }}
           RELEASE_LABEL: ${{ inputs.release_label || github.event.workflow_run.display_title || 'manual' }}
-          BETA_QA_REPORT_WEBHOOK_URL: ${{ secrets.BETA_QA_REPORT_WEBHOOK_URL }}
         run: node scripts/beta-ui-walkthrough.mjs summary
