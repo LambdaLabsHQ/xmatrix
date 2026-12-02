@@ -52,6 +52,12 @@ import {
 import { POSTGRES_MESSAGE_CONNECT_TIMEOUT_MS } from "./postgres-message-database-policy";
 import type { Env } from "./types";
 import { platformAdminSpaceId } from "./admin-platform-access";
+import {
+  shouldResolveDefaultWorkTarget,
+  stripCallerWorkTargetMetadata,
+  WORK_TARGET_INSTANCE_KEY,
+  WORK_TARGET_NONE,
+} from "./runtime-transport/channel-message-frame";
 
 import { postgresPrincipalKind } from "./postgres-authority-http";
 
@@ -477,6 +483,22 @@ export async function postgresMessageAppend(
       authorityDatabase,
       dependencies.requestScoped === true,
     );
+    const rawResidual = command.residual;
+    const rawAppMetadata = rawResidual && typeof rawResidual === "object" && !Array.isArray(rawResidual) &&
+      rawResidual.appMetadata && typeof rawResidual.appMetadata === "object" && !Array.isArray(rawResidual.appMetadata)
+      ? rawResidual.appMetadata as Record<string, unknown>
+      : undefined;
+    const sanitizedAppMetadata = stripCallerWorkTargetMetadata(rawAppMetadata);
+    const replyToMessageId = typeof rawResidual?.replyToMessageId === "string"
+      ? rawResidual.replyToMessageId : undefined;
+    const resolveWorkTarget = !presentedAuthor && !command.threadRootCopyAuthorKind &&
+      shouldResolveDefaultWorkTarget({
+        body: command.body,
+        messageId,
+        messageKind,
+        senderKind,
+        metadata: sanitizedAppMetadata,
+      });
     phaseStartedAt = performance.now();
     const preparedContext = await messages.prepareAppend({
       requestId: `message-prepare:${commandId}`.slice(0, 200),
@@ -490,8 +512,36 @@ export async function postgresMessageAppend(
         },
       }),
       runProof,
+      ...(resolveWorkTarget ? {
+        workTarget: {
+          body: command.body,
+          senderKind: senderKind as "user" | "agent",
+          ...(runProof?.instanceId
+            ? { senderInstanceId: runProof.instanceId }
+            : senderKind === "agent" ? { senderInstanceId: senderId } : {}),
+          ...(replyToMessageId ? { replyToMessageId } : {}),
+        },
+      } : {}),
       ...(dependencies.placement ? { placement: dependencies.placement } : {}),
     });
+    const resolvedWorkTarget = preparedContext.workTarget && preparedContext.workTarget.mode !== "bypass"
+      ? preparedContext.workTarget : undefined;
+    const effectiveAppMetadata = resolvedWorkTarget
+      ? {
+          ...sanitizedAppMetadata,
+          [WORK_TARGET_INSTANCE_KEY]: resolvedWorkTarget.targetInstanceId ?? WORK_TARGET_NONE,
+        }
+      : sanitizedAppMetadata;
+    const effectiveResidual = (() => {
+      if (rawResidual === undefined && !resolvedWorkTarget) return undefined;
+      const base = rawResidual ? { ...rawResidual } : {};
+      if (effectiveAppMetadata && Object.keys(effectiveAppMetadata).length > 0) {
+        base.appMetadata = effectiveAppMetadata;
+      } else {
+        delete base.appMetadata;
+      }
+      return Object.keys(base).length > 0 ? base : undefined;
+    })();
     durations.prepareMs = performance.now() - phaseStartedAt;
     phaseStartedAt = performance.now();
     const canonicalSenderSnapshot = presentedAuthor
@@ -531,8 +581,8 @@ export async function postgresMessageAppend(
       sentAt,
       body: command.body,
       senderSnapshot,
-      ...(Object.prototype.hasOwnProperty.call(command, "residual")
-        ? { residual: command.residual! }
+      ...(effectiveResidual !== undefined
+        ? { residual: effectiveResidual }
         : {}),
     });
     // How far the sender had read is a precondition, not the message: a
@@ -622,7 +672,7 @@ export async function postgresMessageAppend(
     logSlowMessageCoordination({
       outcome: "ok", commandId, spaceId, channelId, durations,
     });
-    return result;
+    return resolvedWorkTarget ? { ...result, workTarget: resolvedWorkTarget } : result;
   } catch (error) {
     durations.totalMs = performance.now() - startedAt;
     const errorCode = error instanceof MessageAuthorityError
@@ -934,11 +984,22 @@ export async function postgresMessageMutation(
     if (typeof body !== "string" || utf8ByteLength(body) > 64 * 1024) {
       throw new MessageAuthorityError("invalid_command", 400, "body is invalid");
     }
+    const existingWorkTarget = bundle.residual?.appMetadata &&
+      typeof bundle.residual.appMetadata === "object" && !Array.isArray(bundle.residual.appMetadata)
+      ? (bundle.residual.appMetadata as Record<string, unknown>)[WORK_TARGET_INSTANCE_KEY]
+      : undefined;
+    const nextAppMetadata = input.appMetadata !== undefined &&
+      input.appMetadata && typeof input.appMetadata === "object" && !Array.isArray(input.appMetadata)
+      ? {
+          ...stripCallerWorkTargetMetadata(input.appMetadata as Record<string, unknown>),
+          ...(typeof existingWorkTarget === "string" ? { [WORK_TARGET_INSTANCE_KEY]: existingWorkTarget } : {}),
+        }
+      : input.appMetadata;
     const residual = family === "message-rich-reply-app-metadata"
       ? {
           ...(Object.prototype.hasOwnProperty.call(bundle, "residual") ? bundle.residual : {}),
           ...(input.replyToMessageId === undefined ? {} : { replyToMessageId: input.replyToMessageId }),
-          ...(input.appMetadata === undefined ? {} : { appMetadata: input.appMetadata }),
+          ...(nextAppMetadata === undefined ? {} : { appMetadata: nextAppMetadata }),
         }
       : bundle.residual;
     const editedAt = new Date().toISOString();

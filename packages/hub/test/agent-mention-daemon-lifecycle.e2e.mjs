@@ -190,7 +190,25 @@ test("a complete daemon snapshot ends the absent Run and keeps its Instance reco
       (message) => message.type === "machine_spawn_agent" && message.channelId === channelId &&
         message.identityId === first.identityId && message.resume === true,
       "wake of the interrupted Instance",
-    );
+    ).catch(async (error) => {
+      const diag = await inTestTransaction(async (tx) => ({
+        instances: await tx.query({
+          text: "SELECT instance_id,run_id,status,rest_state,rest_reason,presentation_json FROM data.instances WHERE channel_id=$1",
+          values: [channelId],
+        }),
+        runs: await tx.query({
+          text: "SELECT run_id,status,metadata_json FROM data.runs WHERE channel_id=$1",
+          values: [channelId],
+        }),
+        reborn: await tx.query({
+          text: "SELECT intent_id,source_instance_id,state,last_error_code FROM data.agent_reborn_intents WHERE channel_id=$1",
+          values: [channelId],
+        }),
+      })).catch((diagError) => ({ diagError: String(diagError) }));
+      const history = await json(await worker.fetch(`/api/channels/${encodeURIComponent(channelId)}/history?limit=5`, { headers: auth }))
+        .catch(() => undefined);
+      throw new Error(`${error.message}; diag=${JSON.stringify({ diag, lastMessages: history?.messages?.slice(-3) })}`);
+    });
     assert.equal(wake.resumeInstanceId, first.identityId);
     assert.equal(typeof wake.sourceMessageId, "string", "the waking message is the woken Instance's first prompt");
     assert.match(wake.prompt, /Continue the interrupted work/u);
