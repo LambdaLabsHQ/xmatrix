@@ -8,7 +8,20 @@ import {
   type WorkingPresenceRecord,
 } from "@xmatrix/protocol";
 import type { HumanWorkingPresenceMessage } from "@xmatrix/protocol/connections/human";
+import {
+  extractWorkingPresenceSelection,
+  type CollaborativeSelectionRange,
+} from "./collaborative-selection";
 import { isInstanceLiveFrame } from "./instance-live-state";
+
+/**
+ * Web-extended `WorkingPresenceRecord` carrying optional remote text-selection
+ * offsets (`selectionStart < selectionEnd`) when broadcast by live co-editing.
+ */
+export type WorkingPresenceRecordWithSelection = WorkingPresenceRecord & {
+  readonly selectionStart?: number;
+  readonly selectionEnd?: number;
+};
 
 /**
  * Single toggleable switch for auto-following active working cursors.
@@ -400,6 +413,10 @@ export interface WorkingCursorBlockPresentation {
   readonly actorKind: "agent" | "user";
   /** True when the actor is actively writing/editing/working on the block (renders a blinking inline caret). */
   readonly showCaret: boolean;
+  /** Optional active selection start offset when `selectionStart < selectionEnd`. */
+  readonly selectionStart?: number;
+  /** Optional active selection end offset when `selectionStart < selectionEnd`. */
+  readonly selectionEnd?: number;
 }
 
 export interface WorkingCursorPresentationOptions {
@@ -447,6 +464,7 @@ export function workingCursorBlockPresentation(
   }
   const suffix = records.length > 1 ? ` +${records.length - 1}` : "";
   const showCaret = primary.verb !== "reading" && primary.verb !== "waiting";
+  const primarySelection = extractWorkingPresenceSelection(primary);
   return {
     text: `${rawName} ${verbText}${suffix}`,
     actorName: rawName,
@@ -456,7 +474,34 @@ export function workingCursorBlockPresentation(
     color: workingCursorColor(primary, options?.actorColors),
     actorKind: primary.actor.kind,
     showCaret,
+    ...primarySelection,
   };
+}
+
+/**
+ * Extracts every non-empty remote text selection (`selectionStart < selectionEnd`)
+ * active on a block so Channel prose can highlight each collaborator's selected span
+ * in their ~22% translucent cursor color (leaving normal typing 100% unhighlighted).
+ */
+export function collaborativeSelectionsForBlock(
+  records: readonly WorkingPresenceRecord[],
+  options?: WorkingCursorPresentationOptions,
+): readonly CollaborativeSelectionRange[] {
+  const ranges: CollaborativeSelectionRange[] = [];
+  for (const record of records) {
+    if (!isActiveWorkingPresenceVerb(record.verb)) continue;
+    const selection = extractWorkingPresenceSelection(record);
+    if (!selection) continue;
+    ranges.push({
+      start: selection.selectionStart,
+      end: selection.selectionEnd,
+      color: workingCursorColor(record, options?.actorColors),
+      actorId: record.actor.id,
+      actorKind: record.actor.kind,
+      label: resolveWorkingActorDisplayName(record, options?.resolveActorName),
+    });
+  }
+  return ranges;
 }
 
 /**
@@ -770,7 +815,12 @@ export function createWorkingCursorStore(options: WorkingCursorStoreOptions = {}
       if (focusedChannelId === null || !isWorkingPresenceFrame(frame) || frame.channelId !== focusedChannelId) return;
       const record = parseWorkingPresenceRecord(frame.record);
       if (!record) return;
-      commit(applyWorkingPresenceRecord(state, enrichActorName(record)));
+      const selection = extractWorkingPresenceSelection(frame.record);
+      const enriched: WorkingPresenceRecordWithSelection = {
+        ...enrichActorName(record),
+        ...selection,
+      };
+      commit(applyWorkingPresenceRecord(state, enriched));
     },
     /** Derives an Agent's working-presence record from an `instance_live` frame. */
     receiveLive(frame: unknown): void {

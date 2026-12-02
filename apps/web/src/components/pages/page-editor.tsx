@@ -1,6 +1,6 @@
 "use client";
 
-import { useCallback, useEffect, useLayoutEffect, useRef, useState, type MutableRefObject, type ReactNode } from "react";
+import { useCallback, useContext, useEffect, useLayoutEffect, useRef, useState, type MutableRefObject, type ReactNode } from "react";
 import {
   pageDocBlockAt, pageDocBlocks, pageSchema, type PageDocBlock,
 } from "@xmatrix/protocol/page-document";
@@ -15,10 +15,12 @@ import { EditorState, Selection, TextSelection, type Command } from "prosemirror
 import { EditorView } from "prosemirror-view";
 import { yCursorPluginKey } from "y-prosemirror";
 import {
-  channelReferenceToken, gitHubFileReferenceFrom, gitHubFileReferenceHref, pageBlocks, pageReferenceToken,
-  type PageAuthor, type PageProgramStatus, type PageSummary,
+  channelReferenceToken, faceKey, gitHubFileReferenceFrom, gitHubFileReferenceHref, pageBlocks, pageReferenceToken,
+  staticFace, type FaceOf, type PageAuthor, type PageProgramStatus, type PageSummary,
 } from "@xmatrix/protocol";
-import { Face } from "@/components/dashboard/face";
+import { Face, FaceSpaceContext } from "@/components/dashboard/face";
+import { useAuthToken } from "@/lib/auth-context";
+import { faceDirectory } from "@/lib/faces/face-directory";
 import type { ChannelReference } from "@/components/dashboard/message-reference-catalog";
 import {
   channelReferenceCandidates, pageReferenceCandidates, sectionReferenceCandidates, type ReferenceCandidate,
@@ -41,7 +43,7 @@ import type { PageSessionChanges } from "./page-session-changes";
 import {
   addColumnAfter, addRowAfter, anchorOffsets, anchorPosition, blockKind, caretBlockAnchor, deleteColumn, deleteRow, deleteTable, discussionsKey,
   editorPlugins, isInTable, insertRule, insertTable, linkAt, nodeViews, scrollToSection,
-  sectionsKey, selectionAnchor, setBlockKind, setLink, sharedPosition, type BlockKind, type CursorPresence, type Discussion,
+  sectionsKey, selectionAnchor, setBlockKind, setLink, sharedPosition, type BlockKind, type CursorAppearanceResolver, type CursorPresence, type Discussion,
   type HeadingActions, type ReadCard, type SectionNote,
 } from "./page-editor-setup";
 import { insertReference, triggersKey, type PageTrigger } from "./page-triggers";
@@ -291,7 +293,7 @@ function ToolButton({ label, active = false, disabled = false, onRun, children }
 export function PageEditor({ session, canEdit, onBlockChange, onBlocks, actions, sections, follow, writeOn,
   onOpenConversation, discussions, programs, onProgramsPresent, headingActions, focusedConversationId = null, readCard = null,
   onFocusConversation,
-  onAnchorOffsets, cursorPresence, onReady, commentInMargin = false, onCommentBox,
+  onAnchorOffsets, cursorPresence, cursorFace, onReady, commentInMargin = false, onCommentBox,
   suggestions = null, onSuggestions, suggestionControl, readGitHubFile, references, completion, placeholder, mediaUrl,
   uploadMedia, onChanges, blame, writing, summons }: {
   session: PageLiveSession;
@@ -339,6 +341,8 @@ export function PageEditor({ session, canEdit, onBlockChange, onBlocks, actions,
   onAnchorOffsets?: (offsets: Map<string, number>) => void;
   /** Which others' carets show, and which of them are idle; carets are drawn again when it changes. */
   cursorPresence?: CursorPresence;
+  /** Resolves the collaborator Face for a Pages awareness state so cursors draw the 20px concentric avatar. */
+  cursorFace?: (state: object) => FaceOf | null;
   /** The editor is drawn and may take the place of the page's preview. */
   onReady?: () => void;
   /** Suggestions waiting on the page, laid over it change by change until the reader takes or leaves each. */
@@ -365,6 +369,48 @@ export function PageEditor({ session, canEdit, onBlockChange, onBlocks, actions,
   const frame = useRef<HTMLDivElement | null>(null);
   const host = useRef<HTMLDivElement | null>(null);
   const view = useRef<EditorView | null>(null);
+  const spaceId = useContext(FaceSpaceContext);
+  const authToken = useAuthToken();
+  const faceContextRef = useRef({ spaceId, token: authToken });
+  faceContextRef.current = { spaceId, token: authToken };
+  const cursorFaceRef = useRef(cursorFace);
+  cursorFaceRef.current = cursorFace;
+  const cursorFaceUnsubsRef = useRef<Map<string, () => void>>(new Map());
+  useEffect(() => () => {
+    for (const unsub of cursorFaceUnsubsRef.current.values()) unsub();
+    cursorFaceUnsubsRef.current.clear();
+  }, []);
+  const cursorAppearanceRef = useRef<CursorAppearanceResolver>((state) => {
+    const rawUser = (state as { user?: { id?: string; name?: string; kind?: string; harness?: string | null } }).user;
+    const face = cursorFaceRef.current?.(state)
+      ?? (rawUser?.kind === "agent"
+        ? { kind: "agent" as const, name: rawUser.name ?? "Agent", harness: rawUser.harness ?? null, id: rawUser.id ?? null }
+        : rawUser?.id
+          ? { kind: "user" as const, id: rawUser.id, name: rawUser.name ?? "Someone" }
+          : null);
+    if (!face) return undefined;
+    const fixed = staticFace(face);
+    if (fixed) return { face, imageUrl: fixed.imageUrl ?? null };
+    if (face.kind === "user" || face.kind === "agent") {
+      const key = faceKey(face);
+      const entry = faceDirectory.get(key);
+      const { spaceId: currentSpaceId, token } = faceContextRef.current;
+      if (currentSpaceId && token) {
+        faceDirectory.want(key, currentSpaceId, token);
+        if (!cursorFaceUnsubsRef.current.has(key)) {
+          const unsubscribe = faceDirectory.subscribeKey(key, () => {
+            const current = view.current;
+            if (current && !current.isDestroyed) {
+              current.dispatch(current.state.tr.setMeta(yCursorPluginKey, { awarenessUpdated: true }));
+            }
+          });
+          cursorFaceUnsubsRef.current.set(key, unsubscribe);
+        }
+      }
+      return { face, imageUrl: entry?.imageUrl ?? null };
+    }
+    return { face, imageUrl: null };
+  });
   // Publish immutable document changes to overlays; the view itself keeps the same identity.
   const [drawn, setDrawn] = useState<{ view: EditorView; doc: DocNode } | null>(null);
   const placeholderText = useRef(placeholder);
@@ -599,6 +645,7 @@ export function PageEditor({ session, canEdit, onBlockChange, onBlocks, actions,
         focusConversation: (conversationId) => focusConversation.current?.(conversationId),
         headingActions: () => heading.current,
         cursorPresence: () => presenceOf.current,
+        cursorAppearance: () => cursorAppearanceRef.current,
         readGitHubFile: () => readFile.current,
         references: () => referenceTargets.current,
         uploadMedia: () => media.current.upload,
@@ -707,7 +754,7 @@ export function PageEditor({ session, canEdit, onBlockChange, onBlocks, actions,
     // An Agent's Run going to sleep or waking changes whose carets show, with no awareness change.
     const current = view.current;
     if (current) current.dispatch(current.state.tr.setMeta(yCursorPluginKey, { awarenessUpdated: true }));
-  }, [cursorPresence]);
+  }, [cursorPresence, cursorFace]);
 
   useEffect(() => {
     const current = view.current;
