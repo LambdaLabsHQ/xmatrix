@@ -1,7 +1,7 @@
 const assert = require("node:assert/strict");
-const fs = require("node:fs");
-const path = require("node:path");
 const test = require("node:test");
+const { readFileSync } = require("node:fs");
+const { join } = require("node:path");
 require("../components/dashboard/typescript-require.cjs").installTypeScriptRequire();
 
 const { classifyProxyFailure, ProxySessionRefreshError } = require("./xmatrix-proxy-failure.ts");
@@ -51,7 +51,7 @@ test("only a genuine transport failure keeps the unavailable-Hub wording", () =>
 
 test("every proxy catch classifies instead of hard-coding one message", () => {
   for (const relativePath of ["xmatrix-proxy.ts", "relay-v2/message-attachment-upload-proxy.ts"]) {
-    const source = fs.readFileSync(path.join(__dirname, relativePath), "utf8");
+    const source = readFileSync(join(__dirname, relativePath), "utf8");
     assert.match(source, /classifyProxyFailure\(\{ cause, timedOut: controller\.signal\.aborted \}\)/, relativePath);
     assert.match(source, /logProxyFailure\(/, relativePath);
     assert.doesNotMatch(source, /"xMatrix hub is unavailable right now\."/, relativePath);
