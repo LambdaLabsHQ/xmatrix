@@ -42,6 +42,10 @@ const TEST_HUB_REQUIRED = [
   "XMATRIX_MOCK_AUTH_TOKEN",
 ];
 
+const PRODUCTION_HUB_OPTIONAL_ALLOWED = [
+  "BLOCK_REVISIONS_SPACE_IDS",
+];
+
 export const SECRET_POLICIES = {
   "test-hub-email-only": {
     required: TEST_HUB_REQUIRED,
@@ -57,6 +61,7 @@ export const SECRET_POLICIES = {
   web: { required: ["GITHUB_TOKEN"] },
   "production-hub": {
     required: ["XMATRIX_SECRET_CATALOG_KEY"],
+    optionalAllowed: PRODUCTION_HUB_OPTIONAL_ALLOWED,
     forbiddenPrefixes: ["XMATRIX_MOCK_AUTH"],
   },
   "production-hub-billing": {
@@ -65,6 +70,7 @@ export const SECRET_POLICIES = {
       "STRIPE_SECRET_KEY", "STRIPE_WEBHOOK_SECRET",
       "STRIPE_PRO_MONTHLY_PRICE_ID", "STRIPE_PRO_ANNUAL_PRICE_ID",
     ],
+    optionalAllowed: PRODUCTION_HUB_OPTIONAL_ALLOWED,
     forbiddenPrefixes: ["XMATRIX_MOCK_AUTH"],
   },
 };
