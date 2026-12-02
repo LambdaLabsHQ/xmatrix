@@ -64,9 +64,9 @@ pub(crate) fn pull_request_urls(output: &str) -> Vec<String> {
         // https: / "" / github.com / owner / repo / pull / number
         if parts.len() == 7
             && parts[5] == "pull"
-            && !parts[3].is_empty()
-            && !parts[4].is_empty()
-            && parts[6].parse::<u64>().is_ok_and(|number| number > 0)
+            && is_github_owner(parts[3])
+            && is_github_repo(parts[4])
+            && is_github_pr_number(parts[6])
         {
             let url = parts.join("/");
             if !urls.contains(&url) {
@@ -75,6 +75,30 @@ pub(crate) fn pull_request_urls(output: &str) -> Vec<String> {
         }
     }
     urls
+}
+
+fn is_github_owner(owner: &str) -> bool {
+    let bytes = owner.as_bytes();
+    (1..=39).contains(&bytes.len())
+        && bytes[0].is_ascii_alphanumeric()
+        && bytes[1..]
+            .iter()
+            .all(|byte| byte.is_ascii_alphanumeric() || *byte == b'-')
+}
+
+fn is_github_repo(repo: &str) -> bool {
+    let bytes = repo.as_bytes();
+    (1..=100).contains(&bytes.len())
+        && bytes
+            .iter()
+            .all(|byte| byte.is_ascii_alphanumeric() || matches!(*byte, b'.' | b'_' | b'-'))
+}
+
+fn is_github_pr_number(number: &str) -> bool {
+    let bytes = number.as_bytes();
+    (1..=9).contains(&bytes.len())
+        && (b'1'..=b'9').contains(&bytes[0])
+        && bytes[1..].iter().all(u8::is_ascii_digit)
 }
 
 /// Report one activity entry, kept until the Hub answers it: the report is
@@ -348,6 +372,13 @@ mod tests {
                 "see https://github.com/a/b/pull/7. and https://github.com/a/b/issues/8"
             ),
             vec!["https://github.com/a/b/pull/7"]
+        );
+        assert!(
+            pull_request_urls(
+                "https://github.com/_bad/repo/pull/1 https://github.com/-bad/repo/pull/2 \
+                 https://github.com/a/b/pull/007 https://github.com/a/b/pull/1234567890"
+            )
+            .is_empty()
         );
     }
 
