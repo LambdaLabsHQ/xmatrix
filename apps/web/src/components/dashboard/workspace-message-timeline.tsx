@@ -168,6 +168,7 @@ import { QuotaRetryNotice } from "./quota-retry-notice";
 import { useChannelWithInstanceIdentities } from "./realtime-channels";
 import { useMessageSenderStatus } from "./realtime-message-avatar";
 import { useLiveReplyText } from "./use-channel-live";
+import { useSmoothStreamText } from "./smooth-stream-text";
 import {
   useReportHumanWorkingCursor,
   useWorkingCursors,
@@ -1730,7 +1731,8 @@ const MessageRow = memo(function MessageRow({
   const liveMark = writing && !liveWork && (
     <LiveWorkMark instanceId={message.senderInstanceId} fallback="Writing" reply={message.messageId} />
   );
-  const writingBody = useDeferredValue(useLiveReplyText(writing ? message.messageId : undefined));
+  // Its words come out at an even pace rather than in the bursts they arrive in (smooth-stream-text.ts).
+  const writingBody = useDeferredValue(useSmoothStreamText(useLiveReplyText(writing ? message.messageId : undefined)));
   const messageBody = writing ? writingBody ?? "" : message.body;
   const answerFrom = message.senderKind === "system" ? message.metadata?.nornAnswerFrom : undefined;
   const displayBody = normalizeMessageBodyForDisplay(
