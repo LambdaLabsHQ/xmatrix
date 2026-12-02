@@ -1092,10 +1092,10 @@ integration("catalog page pushes search filters before authorization, defers wid
       view: "flat", filter: "all", limit: 5, includeCounts: false,
     });
     assert.equal(flat.rows.length, 5);
-    const searchStmt = recording.statements.find((query) => query.name === "channel_catalog_page_search_all_v18");
-    const flatStmt = recording.statements.find((query) => query.name === "channel_catalog_page_flat_all_v18");
-    assert.ok(searchStmt, "expected channel_catalog_page_search_all_v18");
-    assert.ok(flatStmt, "expected channel_catalog_page_flat_all_v18");
+    const searchStmt = recording.statements.find((query) => query.name === "channel_catalog_page_search_all_v19");
+    const flatStmt = recording.statements.find((query) => query.name === "channel_catalog_page_flat_all_v19");
+    assert.ok(searchStmt, "expected channel_catalog_page_search_all_v19");
+    assert.ok(flatStmt, "expected channel_catalog_page_flat_all_v19");
     const searchPlan = (await client.query(`EXPLAIN (ANALYZE, FORMAT JSON) ${searchStmt.text}`, searchStmt.values))
       .rows[0]["QUERY PLAN"][0].Plan;
     const flatPlan = (await client.query(`EXPLAIN (ANALYZE, FORMAT JSON) ${flatStmt.text}`, flatStmt.values))
@@ -1238,6 +1238,81 @@ integration("catalog counts push space and subject parameters into delivery_curs
       for (const table of ["delivery_cursors", "message_attention", "channels"]) {
         const seqScans = nodes.filter((node) => node["Node Type"] === "Seq Scan" && node["Relation Name"] === table);
         assert.equal(seqScans.length, 0, `${mode}: unexpected Seq Scan on data.${table}`);
+      }
+    }
+  });
+});
+
+// Channels accumulate non-reading tail rows (`xmatrix.activity`, instructions,
+// norn-ask) past a reader's cursor. `messages_channel_readable_timeline_idx`
+// lets PostgreSQL answer unread and effective-read-sequence probes with an
+// Index-Only Scan instead of heap-fetching every activity row (XMATRIX-HUB-F5/F8),
+// and pushing the preview guard inside `PREVIEW_FALLBACK_JOIN` skips the
+// fallback scan whenever `head` is already previewable.
+integration("catalog counts, page, and resolve use messages_channel_readable_timeline_idx and short-circuit preview_fallback", async () => {
+  await withRecordedCatalog(async ({ client, recording, repository }) => {
+    await client.query(`INSERT INTO data.messages
+      (space_id,channel_id,message_id,timeline_sequence,entity_version,author_kind,author_id,
+       message_kind,content_hash,payload_kind,payload_ref,sent_at,deleted_at,updated_at,
+       search_rank_sequence,legacy_body,created_at)
+      SELECT 'space-catalog','root-'||LPAD(c::text,2,'0'),
+        'hist-'||c||'-'||s,s,1,'user','owner',
+        CASE WHEN s > 10 THEN 'xmatrix.activity' ELSE 'xmatrix.message.text' END,
+        'hash-'||c||'-'||s,'inline','inline',$1::timestamptz + (s||' seconds')::interval,
+        NULL,$1::timestamptz + (s||' seconds')::interval,
+        'hist-rank-'||LPAD(c::text,2,'0')||'-'||LPAD(s::text,4,'0'),'body',$1
+      FROM generate_series(0,54) c, generate_series(1,90) s`, [now]);
+    await client.query(`INSERT INTO data.delivery_cursors
+      (space_id,subject_id,channel_id,acknowledged_sequence,version,updated_at)
+      SELECT 'space-catalog','user:user-1','root-'||LPAD(c::text,2,'0'),10,1,$1
+      FROM generate_series(0,54) c
+      ON CONFLICT (space_id,subject_id,channel_id) DO UPDATE SET acknowledged_sequence = EXCLUDED.acknowledged_sequence`, [now]);
+    await client.query("VACUUM ANALYZE data.messages, data.delivery_cursors, data.channels");
+
+    const countsPage = await repository.page({
+      requestId: "counts-readable-timeline", spaceId: "space-catalog",
+      principal: { kind: "user", id: "user-1" },
+      view: "flat", filter: "all", countsOnly: true,
+    });
+    assert.deepEqual(countsPage.counts, { active: 60, unread: 1, mentions: 1 });
+    await repository.page({
+      requestId: "page-readable-timeline", spaceId: "space-catalog",
+      principal: { kind: "user", id: "user-1" },
+      view: "flat", filter: "all", limit: 10, includeCounts: false,
+    });
+    await repository.resolve({
+      requestId: "resolve-readable-timeline", spaceId: "space-catalog",
+      principal: { kind: "user", id: "user-1" },
+      channelIds: ["root-00", "root-10", "root-20", "root-40", "child"],
+    });
+
+    const countsStmt = recording.statements.find((query) => query.name === "channel_catalog_counts_v15");
+    const pageStmt = recording.statements.find((query) => query.name === "channel_catalog_page_flat_all_v19");
+    const resolveStmt = recording.statements.find((query) => query.name === "channel_catalog_resolve_v19");
+    for (const stmt of [countsStmt, pageStmt, resolveStmt]) {
+      assert.ok(stmt, "expected recorded catalog statement");
+      for (const mode of ["RESET ALL", "RESET ALL; SET plan_cache_mode = force_generic_plan"]) {
+        await client.query(mode);
+        const plan = (await client.query(`EXPLAIN (ANALYZE, FORMAT JSON) ${stmt.text}`, stmt.values))
+          .rows[0]["QUERY PLAN"][0].Plan;
+        const nodes = [...planNodes(plan)];
+        const readableScans = nodes.filter((node) => node["Index Name"] === "messages_channel_readable_timeline_idx");
+        assert.ok(readableScans.length > 0, `${stmt.name} (${mode}): expected Index-Only Scan on messages_channel_readable_timeline_idx`);
+        for (const node of readableScans) {
+          assert.equal(node["Node Type"], "Index Only Scan", `${stmt.name} (${mode}): expected Index Only Scan on readable timeline index`);
+          const removed = (node["Rows Removed by Filter"] ?? 0) * (node["Actual Loops"] ?? 1);
+          assert.equal(removed, 0, `${stmt.name} (${mode}): filtered ${removed} activity rows`);
+        }
+        if (stmt.name !== "channel_catalog_counts_v15") {
+          // Every sampled Channel has a previewable head (text or activity),
+          // so preview_fallback must never scan data.messages.
+          const previewFallbackScans = nodes.filter((node) =>
+            node["Relation Name"] === "messages" && node["Alias"] === "message_1");
+          for (const node of previewFallbackScans) {
+            assert.equal(node["Actual Loops"] ?? 0, 0,
+              `${stmt.name} (${mode}): preview_fallback ran ${node["Actual Loops"]} times for previewable heads`);
+          }
+        }
       }
     }
   });
