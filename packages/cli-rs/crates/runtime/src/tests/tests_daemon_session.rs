@@ -1,8 +1,3 @@
-use super::daemon_control_idle_wait_ms;
-use super::daemon_report_terminal_rejection;
-use super::run_worktree;
-use super::select_headless_wrapper_executable;
-use super::{CodexTurnRequest, ImageBlockShape, MachineWorktreeDisposition, prompt_content_blocks};
 use xmatrix_test_support::{EnvGuard, TempDir};
 
 fn daemon_test_session(token: &str) -> super::config::CliSession {
@@ -211,9 +206,8 @@ async fn daemon_stop_checks_supplied_execution_before_touching_the_process() {
         (Some("execution:new"), Some("execution:new"), true),
         (Some("execution:new"), None, true),
     ] {
-        let root =
-            std::env::temp_dir().join(format!("xmatrix-stop-fence-{}", uuid::Uuid::new_v4()));
-        let store = ProfileStore::new(InstallationRoot::new(root.clone()));
+        let root = TempDir::new("xmatrix-stop-fence");
+        let store = ProfileStore::new(InstallationRoot::new(root.to_path_buf()));
         let profiles = store.load_or_bootstrap().unwrap();
         let context = store.context_for_default(&profiles).unwrap();
         #[cfg(unix)]
@@ -260,7 +254,7 @@ async fn daemon_stop_checks_supplied_execution_before_touching_the_process() {
         // Always clean up our owned fixture, including on the pre-fix failure.
         let _ = child.kill();
         let _ = child.wait();
-        let _ = std::fs::remove_dir_all(&root);
+        drop(root);
         if should_stop {
             assert!(
                 !alive,
@@ -370,127 +364,32 @@ fn spawn_env_scrubs_retired_role_values_from_older_state() {
     assert!(env.is_empty(), "stale Role env survived: {env:?}");
 }
 
-// Only the macOS-gated temp-grant tests use these; keep the imports gated
-// too so Linux (which compiles neither) sees no unused imports.
-use super::agent_instance_connection::AgentInstanceConnectionClient;
-use super::agent_instance_connection::AgentInstanceConnectionEvent;
-// The auth-grant rehydration tests spawn `sh`, so they are unix-only.
-#[cfg(unix)]
-use super::config;
-use super::config::CliSession;
-use super::error::CliError;
-use super::protocol::{
-    AgentInstanceServerMessage, AuthUser, ChannelAttachment, ChannelMessage, ChannelReplyContext,
-    MessageSender, SerializedAgent,
+use crate::runtime_agent_goal_status::{
+    ClaudeTranscriptWatcher, claude_goal_status_from_result_text,
+    claude_goal_status_from_transcript_line, goal_status_represents_absence,
 };
-use super::{
-    AcpSession, AcpTrustedRules, AcpVendorConfig, AgentPresentationAdapter,
-    AgentPresentationFacts, AgentRuntimeStateTracker, CodexAppSession, CodexThreadActivity,
-    CodexThreadActivityEvent, CodexTransportKind, CodexTransportRecoveryState,
-    DAEMON_COMMAND_ADMISSION_REQUEST_TIMEOUT_SECS, DAEMON_COMMAND_LEASE_RENEW_FAILURE_WINDOW_SECS,
-    DAEMON_COMMAND_LEASE_RENEW_INTERVAL_SECS, DAEMON_COMMAND_LEASE_RENEW_REQUEST_TIMEOUT_SECS,
-    DAEMON_COMMAND_LEASE_RENEWED_TTL_SECS, DAEMON_CONTROL_LONG_POLL_WAIT_MS,
-    DAEMON_CONTROL_POLL_RETRY_MAX_MS, DAEMON_CONTROL_REQUEST_TIMEOUT_MS, DaemonRequestAgentContext,
-    DaemonRoutingWorkspace, DaemonRunChild, DaemonRunRegistry, DaemonRunStatusMarker,
-    DaemonSpawnClaim, DaemonSpawnInflight, DaemonSpawnResultParts, GoalCommand,
-    HeadlessRuntimeBoundary, InboundChannelMessage, LONG_LIVED_REGISTER_RETRY_MAX,
-    PersistedDaemonRun, acp_args_from_json, acp_backend_matches,
-    acp_cancel_notification, acp_initialize_params, acp_message_id_matches,
-    acp_model_catalog_from_value, acp_select_permission_option_id, acp_session_new_params,
-    agent_presentation_adapter_for_acp_runtime, agent_presentation_adapter_for_runtime,
-    agent_type_for_preset_or_runtime, append_windows_utf8_env, WINDOWS_UTF8_CHILD_ENV, apply_spawn_workspace_env,
-    cached_attachment_fetch_path, claim_daemon_spawn, claude_stream_boundaries_from_line,
-    codex_app_agent_env, codex_app_error_is_transient_transport, codex_app_error_message,
-    codex_app_spawn_args, codex_auth_failure_requires_exit, codex_config_model_from_str,
-    codex_failure_local_output, codex_goal_dynamic_tools,
-    codex_goal_set_patch_from_tool_arguments, codex_goal_status_from_app_event,
-    codex_goal_status_from_get_response, codex_goal_status_from_response, codex_goal_turn_payload,
-    codex_is_primary_output_phase, codex_model_catalog_from_response,
-    codex_primary_output_phase, codex_raw_response_delta_text, codex_raw_response_message_text,
-    codex_reconnect_attempts, codex_reconnect_wait_timeout, codex_reconnect_wait_timeout_error,
-    codex_response_item_id, codex_resume_goal_objective, codex_resume_session_path,
-    codex_thread_in_use_error, load_codex_thread_writer,
-    codex_runtime_trace_payload, codex_runtime_trace_value, codex_turn_error_message,
-    codex_turn_error_requires_restart, codex_turn_error_retryable_before_start,
-    codex_turn_input_items, codex_turn_start_params, codex_turn_text_with_unavailable_images,
-    codex_visible_output, collect_finished_daemon_children, combined_inbound_channel_attachments,
-    combined_inbound_channel_prompt, daemon_access_token_from_saved_session,
-    daemon_broker_binding_from_values, daemon_managed_workspace_cwd,
-    daemon_restart_waits_for_lock_from_env, daemon_run_exit_detail,
-    cli_release_notice_applies, cli_update_status, daemon_run_exit_from_status_file, daemon_self_update_attempt,
-    daemon_self_update_timeout, DaemonCliUpdateGate, DaemonSelfUpdateAttempt,
-    daemon_spawn_claim_key,
-    daemon_spawn_cwd_from_values, daemon_spawn_uses_claude_print,
-    decode_channel_image_attachment_data_url, default_downstream_kkp_flags,
-    drain_pending_inbound_channel_messages, drain_ready_inbound_channel_messages,
-    encode_submission_enter, event_requests_active_turn_interrupt, external_registration_cwd,
-    extract_llm_usage, finish_agent_disconnect, format_incoming_channel_message,
-    format_incoming_channel_message_with_context, format_incoming_channel_message_with_local_paths,
-    generic_acp_spawn_args, goal_resume_turn_payload, grok_acp_spawn_args,
-    grok_resume_session_path, StderrTail, with_stderr_tail,
-    headless_identity_runtime_mismatch_from_values, image_extension_for_mime_type,
-    inbound_channel_message_from_event, inbound_delivery_batch_max_messages_from_env,
-    is_bounded_retryable_session_register_error, is_claude_code_agent, is_claude_launcher_token,
-    is_grok_tool, is_retryable_initial_register_error, is_retryable_relay_operation_error,
-    load_codex_resume_session_id, next_daemon_control_poll_retry_delay_ms,
-    parse_goal_command, parse_initial_spawn_context,
-    persist_daemon_run_status_marker, protocol, read_daemon_run_status_marker, redact_data_urls,
-    refresh_daemon_run_status_heartbeat, rehydrate_daemon_run_registry_from_persisted_runs,
-    release_daemon_spawn_claim, remove_daemon_run_child, render_initial_message_attachment_lines,
-    runtime_accepts_channel_delivery, save_codex_resume_session_id, session_needs_refresh,
-    should_publish_codex_runtime_trace, single_message_slash_passthrough,
-    slash_command_passthrough, use_claude_print_backend_for, uses_claude_code_runtime,
-    validate_codex_app_cwd, write_daemon_run_status_marker_to_path, write_local_image_files,
+use crate::runtime_claude_messages::{
+    claude_assistant_delta_for_message, claude_assistant_text, claude_init_details,
+    claude_message_id, claude_runtime_notice_payload, claude_tool_item_key,
+    claude_tool_result_blocks, claude_tool_use_blocks,
 };
-#[cfg(unix)]
-use super::{daemon_capability_key, take_daemon_agent_auth_grant};
-#[cfg(unix)]
-use super::{
-    daemon_run_sidecar_path, persist_daemon_run_sidecar,
-    recover_daemon_run_registry_from_sidecars_in_dir,
+use crate::runtime_claude_stream_session::{ClaudeSessionControls, ClaudeStreamSession, ClaudeTurnStatus};
+use crate::runtime_claude_turn::{
+    claude_apply_effort_control_request, claude_control_response_outcome,
+    claude_inbound_control_response, claude_initial_effort_from_args,
+    claude_initial_model_from_args, claude_interrupt_control_request,
+    claude_liveness_probe_control_request, claude_result_is_cli_originated,
+    claude_set_model_control_request, claude_transcript_cwd, normalize_cwd_for_compare,
 };
-use crate::runtime_agent_goal_status::ClaudeTranscriptWatcher;
-use crate::runtime_agent_goal_status::claude_goal_status_from_result_text;
-use crate::runtime_agent_goal_status::claude_goal_status_from_transcript_line;
-use crate::runtime_agent_goal_status::goal_status_represents_absence;
-use crate::runtime_claude_messages::claude_assistant_delta_for_message;
-use crate::runtime_claude_messages::claude_assistant_text;
-use crate::runtime_claude_messages::claude_init_details;
-use crate::runtime_claude_messages::claude_message_id;
-use crate::runtime_claude_messages::claude_runtime_notice_payload;
-use crate::runtime_claude_messages::claude_tool_item_key;
-use crate::runtime_claude_messages::claude_tool_result_blocks;
-use crate::runtime_claude_messages::claude_tool_use_blocks;
-use crate::runtime_claude_stream_session::ClaudeSessionControls;
-use crate::runtime_claude_stream_session::ClaudeStreamSession;
-use crate::runtime_claude_stream_session::ClaudeTurnStatus;
-use crate::runtime_claude_turn::claude_apply_effort_control_request;
-use crate::runtime_claude_turn::claude_control_response_outcome;
-use crate::runtime_claude_turn::claude_inbound_control_response;
-use crate::runtime_claude_turn::claude_initial_effort_from_args;
-use crate::runtime_claude_turn::claude_initial_model_from_args;
-use crate::runtime_claude_turn::claude_interrupt_control_request;
-use crate::runtime_claude_turn::claude_liveness_probe_control_request;
-use crate::runtime_claude_turn::claude_result_is_cli_originated;
-use crate::runtime_claude_turn::claude_set_model_control_request;
-use crate::runtime_claude_turn::claude_transcript_cwd;
-use crate::runtime_claude_turn::normalize_cwd_for_compare;
 #[cfg(unix)]
 use crate::runtime_claude_turn::save_claude_resume_session_id;
-use crate::runtime_trusted_role_prompt::claude_goal_turn_input;
-use crate::runtime_trusted_role_prompt::claude_stream_extra_args;
-use crate::runtime_trusted_role_prompt::claude_stream_user_message;
-use crate::runtime_trusted_role_prompt::ensure_runtime_supports_trusted_role;
-use crate::runtime_trusted_role_prompt::acp_trusted_rules;
-use crate::runtime_trusted_role_prompt::grok_goal_turn_input;
-use crate::runtime_trusted_role_prompt::trusted_role_system_prompt;
-use base64::Engine as _;
+use crate::runtime_trusted_role_prompt::{
+    acp_trusted_rules, claude_goal_turn_input, claude_stream_extra_args,
+    claude_stream_user_message, ensure_runtime_supports_trusted_role, grok_goal_turn_input,
+    trusted_role_system_prompt,
+};
 use serde_json::Value;
-use std::collections::{HashMap, HashSet, VecDeque};
-use std::fs;
-use std::path::{Path, PathBuf};
-use std::sync::Arc;
-use std::time::Duration;
+use std::collections::VecDeque;
 
 fn managed_workspace_leaf(key: &str) -> String {
     daemon_managed_workspace_cwd(key)
@@ -955,9 +854,27 @@ fn daemon_control_http_fallback_is_bounded() {
     assert_eq!(super::DAEMON_CONTROL_FALLBACK_BATCH_MAX_COMMANDS, 5);
 }
 
-fn test_command_results(label: &str) -> (super::DaemonCommandResults, std::path::PathBuf) {
-    let root = std::env::temp_dir().join(format!("xmatrix-runtime-{label}-{}", uuid::Uuid::new_v4()));
-    (super::DaemonCommandResults::new(root.clone()), root)
+fn test_command_results(label: &str) -> (super::DaemonCommandResults, TempDir) {
+    let root = TempDir::new(&format!("xmatrix-runtime-{label}"));
+    (super::DaemonCommandResults::new(root.join("results")), root)
+}
+
+fn test_relay_lease_json(owner: &str, generation: u64, version: u64, epoch: u64) -> Value {
+    serde_json::json!({
+        "leaseOwner": owner,
+        "leaseGeneration": generation,
+        "entityVersion": version,
+        "daemonEpoch": epoch,
+    })
+}
+
+fn test_stop_command_json(request_id: &str) -> super::MachineDaemonCommand {
+    serde_json::from_value(serde_json::json!({
+        "type": "machine_stop_agent",
+        "requestId": request_id,
+        "relayLease": test_relay_lease_json("owner-1", 1, 2, 3),
+    }))
+    .expect("stop command")
 }
 
 /// Whether a command runs is Hub's admission to decide. Receiving one leaves
@@ -965,26 +882,19 @@ fn test_command_results(label: &str) -> (super::DaemonCommandResults, std::path:
 #[test]
 fn a_delivered_command_runs_without_leaving_local_state() {
     let (results, root) = test_command_results("deliver");
-    let command: super::MachineDaemonCommand = serde_json::from_value(serde_json::json!({
-        "type": "machine_stop_agent",
-        "requestId": "control-deliver-1",
-        "relayLease": {
-            "leaseOwner": "owner-1", "leaseGeneration": 1, "entityVersion": 2, "daemonEpoch": 3
-        }
-    }))
-    .expect("stop command");
+    let command = test_stop_command_json("control-deliver-1");
     for _ in 0..2 {
         assert!(matches!(
             super::dispatch_daemon_command(&results, &command).expect("dispatch"),
             super::CommandResultDispatch::Execute(control_id) if control_id == "control-deliver-1"
         ));
     }
-    assert!(!root.exists());
+    assert!(!root.join("results").exists());
 }
 
 #[test]
 fn an_unconfirmed_result_answers_a_redelivery_under_the_new_claim_lease() {
-    let (results, root) = test_command_results("replay");
+    let (results, _root) = test_command_results("replay");
     let old_command: super::MachineDaemonCommand = serde_json::from_value(serde_json::json!({
         "type": "machine_spawn_agent",
         "requestId": "control-replay-1",
@@ -992,10 +902,7 @@ fn an_unconfirmed_result_answers_a_redelivery_under_the_new_claim_lease() {
         "spaceId": "space-1",
         "workspace": test_daemon_workspace_value(),
         "runtime": "codex", "agentName": "Codex", "prompt": "test",
-        "relayLease": {
-            "leaseOwner": "owner:old", "leaseGeneration": 2,
-            "entityVersion": 3, "daemonEpoch": 229
-        }
+        "relayLease": test_relay_lease_json("owner:old", 2, 3, 229),
     }))
     .expect("old spawn command");
     let old_result: super::MachineDaemonReport = serde_json::from_value(serde_json::json!({
@@ -1004,18 +911,12 @@ fn an_unconfirmed_result_answers_a_redelivery_under_the_new_claim_lease() {
         "machineId": "machine-1", "canonicalCwd": "/srv/xmatrix",
         "channelId": "channel-1", "agentName": "Codex", "ok": false,
         "error": "connection epoch changed before agent spawn",
-        "relayLease": {
-            "leaseOwner": "owner:old", "leaseGeneration": 2,
-            "entityVersion": 3, "daemonEpoch": 229
-        }
+        "relayLease": test_relay_lease_json("owner:old", 2, 3, 229),
     }))
     .expect("old result");
     super::keep_command_result(&results, "control-replay-1", &old_result);
     let mut new_value = serde_json::to_value(old_command).expect("old command value");
-    new_value["relayLease"] = serde_json::json!({
-        "leaseOwner": "owner:new", "leaseGeneration": 8,
-        "entityVersion": 19, "daemonEpoch": 230
-    });
+    new_value["relayLease"] = test_relay_lease_json("owner:new", 8, 19, 230);
     let new_command = serde_json::from_value(new_value).expect("reclaimed spawn command");
     let rebound = match super::dispatch_daemon_command(&results, &new_command).expect("dispatch") {
         super::CommandResultDispatch::Replay { control_id, report } => {
@@ -1039,7 +940,6 @@ fn an_unconfirmed_result_answers_a_redelivery_under_the_new_claim_lease() {
         super::dispatch_daemon_command(&results, &new_command).expect("dispatch"),
         super::CommandResultDispatch::Execute(_)
     ));
-    let _ = std::fs::remove_dir_all(root);
 }
 
 /// 2026-11-20: one stored quota reading the daemon could not read back made
@@ -1047,17 +947,7 @@ fn an_unconfirmed_result_answers_a_redelivery_under_the_new_claim_lease() {
 /// cannot use costs that one command a second run, and nothing else.
 #[test]
 fn an_unusable_stored_result_reruns_its_own_command_only() {
-    let (results, root) = test_command_results("unusable");
-    let command = |id: &str| -> super::MachineDaemonCommand {
-        serde_json::from_value(serde_json::json!({
-            "type": "machine_stop_agent",
-            "requestId": id,
-            "relayLease": {
-                "leaseOwner": "owner-1", "leaseGeneration": 1, "entityVersion": 2, "daemonEpoch": 3
-            }
-        }))
-        .expect("stop command")
-    };
+    let (results, _root) = test_command_results("unusable");
     results
         .keep("control-good", &serde_json::json!({ "type": "machine_stop_result", "requestId": "control-good", "ok": true }))
         .expect("kept");
@@ -1065,15 +955,14 @@ fn an_unusable_stored_result_reruns_its_own_command_only() {
         .keep("control-foreign", &serde_json::json!({ "type": "a_report_this_cli_does_not_know" }))
         .expect("kept");
     assert!(matches!(
-        super::dispatch_daemon_command(&results, &command("control-foreign")).expect("dispatch"),
+        super::dispatch_daemon_command(&results, &test_stop_command_json("control-foreign")).expect("dispatch"),
         super::CommandResultDispatch::Execute(_)
     ));
     assert!(results.unconfirmed("control-foreign").is_none());
     assert!(matches!(
-        super::dispatch_daemon_command(&results, &command("control-good")).expect("dispatch"),
+        super::dispatch_daemon_command(&results, &test_stop_command_json("control-good")).expect("dispatch"),
         super::CommandResultDispatch::Replay { .. }
     ));
-    let _ = std::fs::remove_dir_all(root);
 }
 
 #[test]
@@ -1590,19 +1479,9 @@ fn attachment_fetch_accepts_supported_image_mime_types() {
 
 #[test]
 fn daemon_access_token_ignores_refresh_age() {
-    let session = CliSession {
-        token: "access-token".to_string(),
-        refresh_token: Some("refresh-token".to_string()),
-        user: AuthUser {
-            id: "user-1".to_string(),
-            email: "user@example.com".to_string(),
-            name: None,
-        },
-        hub_url: "https://xmatrix-hub.xmatrix.sh".to_string(),
-        relay_url: "wss://xmatrix-hub.xmatrix.sh/ws".to_string(),
-        updated_at: "0".to_string(),
-        expires_at: "0".to_string(),
-    };
+    let mut session = daemon_test_session("access-token");
+    session.updated_at = "0".to_string();
+    session.expires_at = "0".to_string();
 
     assert!(session_needs_refresh(&session));
     assert_eq!(
@@ -2182,9 +2061,7 @@ fn registration_spawn_uses_the_hub_registration_preset_and_bound_model() {
     // model must not be turned into a command-line/ACP override.
     let mut defaults = wire.clone();
     defaults["context"] = serde_json::json!({"requestedEffort":"high"});
-    let defaults =
-        super::DaemonSpawnRequest::from_command(serde_json::from_value(defaults).unwrap()).unwrap();
-    let defaults = super::resolve_registration_spawn(&defaults, "machine").unwrap();
+    let defaults = resolve_registration_spawn_wire(defaults);
     assert_eq!(defaults.requested_model, None);
     // The effort the author asked for applies to the runtime's own default model.
     assert_eq!(defaults.requested_effort.as_deref(), Some("high"));
@@ -2192,22 +2069,12 @@ fn registration_spawn_uses_the_hub_registration_preset_and_bound_model() {
     // so the runtime starts on it; it never displaces an admitted binding.
     let mut preferred = wire.clone();
     preferred["context"] = serde_json::json!({"preferredModel":"sonnet"});
-    preferred["registration"]
-        .as_object_mut()
-        .unwrap()
-        .remove("runtimeModel");
+    preferred["registration"].as_object_mut().unwrap().remove("runtimeModel");
     preferred["registration"]["resources"]["models"] = serde_json::json!([]);
-    let preferred =
-        super::DaemonSpawnRequest::from_command(serde_json::from_value(preferred).unwrap())
-            .unwrap();
-    let preferred = super::resolve_registration_spawn(&preferred, "machine").unwrap();
-    assert_eq!(preferred.requested_model.as_deref(), Some("sonnet"));
+    assert_eq!(resolve_registration_spawn_wire(preferred).requested_model.as_deref(), Some("sonnet"));
     let mut bound = wire.clone();
     bound["context"] = serde_json::json!({"requestedModel":"x","preferredModel":"sonnet"});
-    let bound =
-        super::DaemonSpawnRequest::from_command(serde_json::from_value(bound).unwrap()).unwrap();
-    let bound = super::resolve_registration_spawn(&bound, "machine").unwrap();
-    assert_eq!(bound.requested_model.as_deref(), Some("provider/model"));
+    assert_eq!(resolve_registration_spawn_wire(bound).requested_model.as_deref(), Some("provider/model"));
     assert!(super::resolve_registration_spawn(&intent, "other-machine").is_err());
     // Every Run is a Run of a registration: an unbound spawn is refused.
     let mut unbound = wire.clone();
@@ -2219,9 +2086,7 @@ fn registration_spawn_uses_the_hub_registration_preset_and_bound_model() {
     role["roleAppRequirements"] = serde_json::json!([{"providerId":"github","scopes":["repo"]}]);
     role["roleReminder"] = serde_json::json!("stay in role");
     role["agentAvatarUrl"] = serde_json::json!("role.svg");
-    let role =
-        super::DaemonSpawnRequest::from_command(serde_json::from_value(role).unwrap()).unwrap();
-    assert!(super::resolve_registration_spawn(&role, "machine").is_ok());
+    let _ = resolve_registration_spawn_wire(role);
     let mut no_preset = wire.clone();
     no_preset.as_object_mut().unwrap().remove("harness");
     assert_rejected_registration_spawn(no_preset);
@@ -2243,10 +2108,7 @@ fn registration_spawn_uses_the_hub_registration_preset_and_bound_model() {
     repo["remoteRepo"] = serde_json::json!("owner/project");
     repo["runWorktree"] = serde_json::json!(true);
     repo["workspace"]["managedKey"] = serde_json::json!("registered-repo");
-    let repo_intent =
-        super::DaemonSpawnRequest::from_command(serde_json::from_value(repo.clone()).unwrap())
-            .unwrap();
-    assert!(super::resolve_registration_spawn(&repo_intent, "machine").is_ok());
+    let _ = resolve_registration_spawn_wire(repo.clone());
     repo["remoteRepo"] = serde_json::json!("other/project");
     assert_rejected_registration_spawn(repo);
     // No workspace reference: a private managed directory for a management Run.
@@ -2256,10 +2118,7 @@ fn registration_spawn_uses_the_hub_registration_preset_and_bound_model() {
     managed["workspace"]["managedKey"] = serde_json::json!("registration-managed");
     managed["workspace"]["canonicalCwd"] =
         serde_json::json!(".xmatrix-management/registration-managed");
-    let managed_intent =
-        super::DaemonSpawnRequest::from_command(serde_json::from_value(managed.clone()).unwrap())
-            .unwrap();
-    assert!(super::resolve_registration_spawn(&managed_intent, "machine").is_ok());
+    let _ = resolve_registration_spawn_wire(managed.clone());
     for (field, value) in [
         ("remoteRepo", serde_json::json!("owner/project")),
         ("runWorktree", serde_json::json!(true)),
@@ -2269,16 +2128,10 @@ fn registration_spawn_uses_the_hub_registration_preset_and_bound_model() {
         assert_rejected_registration_spawn(changed);
     }
     let mut unplaced = managed.clone();
-    unplaced["workspace"]
-        .as_object_mut()
-        .unwrap()
-        .remove("managedKey");
+    unplaced["workspace"].as_object_mut().unwrap().remove("managedKey");
     assert_rejected_registration_spawn(unplaced);
     let mut unmanaged = managed;
-    unmanaged
-        .as_object_mut()
-        .unwrap()
-        .remove("managementSpaceId");
+    unmanaged.as_object_mut().unwrap().remove("managementSpaceId");
     assert_rejected_registration_spawn(unmanaged);
     let mut wrong_owner = wire;
     wrong_owner["registration"]["key"]["ownerUserId"] = serde_json::json!("other-owner");
@@ -2467,6 +2320,12 @@ fn daemon_stop_results_preserve_exact_command_identity_and_failure_pid() {
     }
 }
 
+fn resolve_registration_spawn_wire(value: serde_json::Value) -> super::DaemonSpawnRequest {
+    let intent =
+        super::DaemonSpawnRequest::from_command(serde_json::from_value(value).unwrap()).unwrap();
+    super::resolve_registration_spawn(&intent, "machine").unwrap()
+}
+
 fn assert_rejected_registration_spawn(value: serde_json::Value) {
     let intent =
         super::DaemonSpawnRequest::from_command(serde_json::from_value(value).unwrap()).unwrap();
@@ -2629,10 +2488,8 @@ async fn a_join_refused_on_a_live_relay_keeps_its_backoff_and_a_dead_relay_is_bo
 
 #[test]
 fn parallel_transport_milestone_records_startup_step_without_regressing_runtime_phase() {
-    let status_path = std::env::temp_dir().join(format!(
-        "xmatrix-parallel-status-{}.json",
-        uuid::Uuid::new_v4()
-    ));
+    let root = TempDir::new("xmatrix-parallel-status");
+    let status_path = root.join("status.json");
     super::write_daemon_run_status_marker_to_path(&status_path, "relay_registering", false, None);
     super::write_daemon_run_status_marker_to_path(
         &status_path,
@@ -2647,7 +2504,6 @@ fn parallel_transport_milestone_records_startup_step_without_regressing_runtime_
         Some("antigravity"),
     );
     let marker = super::read_daemon_run_status_marker(Some(&status_path)).unwrap();
-    let _ = std::fs::remove_file(&status_path);
     assert_eq!(marker.phase, "turn_running");
     assert_eq!(marker.detail.as_deref(), Some("active turn"));
     assert!(
