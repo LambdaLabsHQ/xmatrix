@@ -449,9 +449,12 @@ mod tests {
 
         let taught = channel_contract(&prompts, "channel-1", true);
         assert!(taught.contains("invisible to people in the Channel"));
+        assert!(taught.contains("proactively keep live state current"));
+        assert!(taught.contains("first 1–2 inspection steps"));
         assert!(taught.contains("emit each milestone"));
         let turn_taught = channel_turn(&prompts, "channel-1", true);
         assert!(turn_taught.contains("invisible in the Channel"));
+        assert!(turn_taught.contains("proactively sync concrete progress"));
         assert!(
             turn_taught.len() < 400,
             "marked turn reminder has {} bytes",

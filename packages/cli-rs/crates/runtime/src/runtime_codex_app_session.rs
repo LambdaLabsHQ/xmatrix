@@ -811,7 +811,7 @@ impl AgentRuntimeStateTracker {
             .filter(|(channel, _)| Some(channel.as_str()) == channel_id)?;
         if marked_replies {
             return Some(format!(
-                "xMatrix execution reference: {execution_id}. Mark this input's final Channel reply with `⟦say final⟧ … ⟦/say⟧`; omit `final` for progress updates. Check your next input's receipt list before resending; do not execute the task again to resend its reply."
+                "xMatrix execution reference: {execution_id}. Text outside `⟦say …⟧ … ⟦/say⟧` is invisible in the Channel (never write bare narration for people). Proactively sync concrete progress and milestones in `⟦say⟧ … ⟦/say⟧` as you work (skip empty acks; rewrite stale blocks with `⟦say edit:<messageId>⟧`), and mark only the final reply with `⟦say final⟧ … ⟦/say⟧`. Check your next input's receipt list before resending; do not execute the task again to resend its reply."
             ));
         }
         Some(format!(
