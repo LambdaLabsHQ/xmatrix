@@ -398,55 +398,70 @@ async function runRealBetaWalkthrough({
         timeout: 25_000,
       });
 
-      const historyRes = await fetchJsonInPage(
-        page,
-        `/api/xmatrix/channels/${encodeURIComponent(channelId)}/history?limit=15`,
-        {},
-        session.authHeader,
-      );
-      const messages = Array.isArray(historyRes.json?.messages) ? historyRes.json.messages : [];
-      const anchorMsg = messages.find((item) => item?.body === anchorBody);
-      const editableMsg = messages.find((item) => item?.body === editableBody);
-
-      if (anchorMsg?.messageId) {
-        const anchorRow = page.locator(`[id="message:${anchorMsg.messageId}"]`).first();
-        await anchorRow.waitFor({ state: "visible", timeout: 15_000 });
-        await anchorRow.scrollIntoViewIfNeeded().catch(() => {});
-        // Allow any trailing onboarding/no-agent card under newly sent messages to settle so scroll does not dismiss the context menu.
-        await page.waitForTimeout(400);
-        const contextWriteBtn = page.locator('[data-testid="block-context-menu"] [data-action="write-at-block"]');
-        let openedViaContextMenu = false;
-        for (let attempt = 0; attempt < 3 && !openedViaContextMenu; attempt += 1) {
-          await anchorRow.locator(".rich-message").first().click({ button: "right" });
-          try {
-            await contextWriteBtn.first().waitFor({ state: "visible", timeout: 3_000 });
-            await contextWriteBtn.first().click({ timeout: 5_000 });
-            openedViaContextMenu = true;
-          } catch {
-            await page.keyboard.press("Escape").catch(() => {});
-            await page.waitForTimeout(250);
-          }
-        }
-        if (!openedViaContextMenu) {
-          await anchorRow.hover();
-          const legacyWriteBtn = anchorRow.getByRole("button", { name: "Write at block" });
-          if ((await legacyWriteBtn.count()) > 0) {
-            await legacyWriteBtn.first().click({ timeout: 5_000 }).catch(() => {});
-          }
-        }
-        const inlineSlot = anchorRow.locator(`[data-document-inline-composer="${anchorMsg.messageId}"]`);
-        await inlineSlot.waitFor({ state: "visible", timeout: 10_000 }).catch(() => {});
-        const inlineEditor = inlineSlot.locator(".composer-textarea").first();
-        if ((await inlineEditor.count()) > 0) {
-          await inlineEditor.fill(`[beta-walkthrough ${runTag}] inline under-block note`);
-        }
-        await captureStep(page, outputDir, steps, {
-          id: "beta-03-inline-compose",
-          label: "Open inline + block composer",
-          width: 1280,
-        });
-        await page.keyboard.press("Escape");
+      const resolveMessageIdFromDom = async (text) => {
+        const domId = await page
+          .locator('.app-message-timeline [id^="message:"]', { hasText: text })
+          .first()
+          .getAttribute("id")
+          .catch(() => null);
+        return domId && domId.startsWith("message:") ? domId.slice("message:".length) : null;
+      };
+      let anchorMessageId = await resolveMessageIdFromDom(anchorBody);
+      let editableMessageId = await resolveMessageIdFromDom(editableBody);
+      if (!anchorMessageId || !editableMessageId) {
+        const historyRes = await fetchJsonInPage(
+          page,
+          `/api/xmatrix/channels/${encodeURIComponent(channelId)}/history?limit=25`,
+          {},
+          session.authHeader,
+        );
+        const messages = Array.isArray(historyRes.json?.messages) ? historyRes.json.messages : [];
+        anchorMessageId = anchorMessageId ?? messages.find((item) => item?.body === anchorBody)?.messageId ?? null;
+        editableMessageId = editableMessageId ?? messages.find((item) => item?.body === editableBody)?.messageId ?? null;
       }
+      if (!anchorMessageId) {
+        throw new Error(`Unable to resolve rendered messageId for beta-03 anchor block (${anchorBody}).`);
+      }
+
+      const anchorRow = page.locator(`[id="message:${anchorMessageId}"]`).first();
+      await anchorRow.waitFor({ state: "visible", timeout: 15_000 });
+      await anchorRow.scrollIntoViewIfNeeded().catch(() => {});
+      // Allow any trailing onboarding/no-agent card under newly sent messages to settle so scroll does not dismiss the context menu.
+      await page.waitForTimeout(400);
+      const contextWriteBtn = page.locator('[data-testid="block-context-menu"] [data-action="write-at-block"]');
+      let openedViaContextMenu = false;
+      for (let attempt = 0; attempt < 3 && !openedViaContextMenu; attempt += 1) {
+        await anchorRow.locator(".rich-message").first().click({ button: "right" });
+        try {
+          await contextWriteBtn.first().waitFor({ state: "visible", timeout: 3_000 });
+          await contextWriteBtn.first().click({ timeout: 5_000 });
+          openedViaContextMenu = true;
+        } catch {
+          await page.keyboard.press("Escape").catch(() => {});
+          await page.waitForTimeout(250);
+        }
+      }
+      if (!openedViaContextMenu) {
+        await anchorRow.hover();
+        const legacyWriteBtn = anchorRow.getByRole("button", { name: "Write at block" });
+        if ((await legacyWriteBtn.count()) > 0) {
+          await legacyWriteBtn.first().click({ timeout: 5_000 }).catch(() => {});
+        }
+      }
+      const inlineSlot = anchorRow.locator(`[data-document-inline-composer="${anchorMessageId}"]`);
+      await inlineSlot.waitFor({ state: "visible", timeout: 10_000 }).catch(() => {});
+      const inlineEditor = inlineSlot.locator(".composer-textarea").first();
+      if ((await inlineEditor.count()) > 0) {
+        await inlineEditor.fill(`[beta-walkthrough ${runTag}] inline under-block note`);
+      }
+      await captureStep(page, outputDir, steps, {
+        id: "beta-03-inline-compose",
+        label: "Open inline + block composer",
+        width: 1280,
+      });
+      await page.keyboard.press("Escape");
+
+      const editableMsg = editableMessageId ? { messageId: editableMessageId } : null;
 
       if (editableMsg?.messageId) {
         const updatedBody = `${editableBody} (edited in place)`;

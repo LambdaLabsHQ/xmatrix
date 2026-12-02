@@ -191,7 +191,7 @@ export function githubFeatureForWebhookEvent(
   if (event === "issues") return "issues";
   if (event === "pull_request") return "pulls";
   if (event === "issue_comment" || event === "pull_request_review_comment") return "comments";
-  if (event === "pull_request_review") return "reviews";
+  if (event === "pull_request_review" || event === "pull_request_review_thread") return "reviews";
   if (event === "check_run" || event === "check_suite") return "checks";
   if (event === "release") return "releases";
   if (event === "code_scanning_alert") return "code-scanning";
@@ -287,7 +287,7 @@ export function githubWebhookMessageBody(
   }
   if (event === "push") return pushLine(payload, repository);
   if (["issues", "pull_request", "issue_comment", "pull_request_review",
-    "pull_request_review_comment"].includes(event)) {
+    "pull_request_review_comment", "pull_request_review_thread"].includes(event)) {
     return issueLine(event, payload, repository);
   }
   return operationalLine(event, payload, repository);
