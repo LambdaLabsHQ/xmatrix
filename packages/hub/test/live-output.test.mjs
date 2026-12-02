@@ -57,7 +57,7 @@ function instanceSocket(ownerUserId, instanceId, { capable = true } = {}) {
  * port. channel-1 is in space-1, its Instances belong to `owners`, and only the
  * people in `readers` may read it.
  */
-function runtime({ owners = ["owner-1"], readers = ["viewer-1", "owner-1"], resolveAgentWaiting } = {}) {
+function runtime({ owners = ["owner-1"], readers = ["viewer-1", "owner-1"], readOnlyReaders = [], resolveAgentWaiting } = {}) {
   const cells = new Map();
   const calls = [];
   const reads = [];
@@ -73,7 +73,10 @@ function runtime({ owners = ["owner-1"], readers = ["viewer-1", "owner-1"], reso
         readChannel: async (channelId, userId, purpose) => {
           reads.push([channelId, userId, purpose]);
           if (channelId !== "channel-1" || !readers.includes(userId)) return undefined;
-          return { openChannelHumanMemberIdsBySpace: {}, channel: { id: channelId, spaceId: "space-1", name: "c", mode: "open",
+          return {
+            canWrite: !readOnlyReaders.includes(userId),
+            openChannelHumanMemberIdsBySpace: {},
+            channel: { id: channelId, spaceId: "space-1", name: "c", mode: "open",
             memberPresence: Object.fromEntries(owners.map((owner) => [`agent-of-${owner}`, { kind: "agent", label: "Agent",
               registration: { ownerUserId: owner, machineId: "machine-1", harness: "codex" },
               instances: [{ id: `instance-of-${owner}`, channelId, status: "idle" }] }])) } };
@@ -818,4 +821,46 @@ test("live_block_draft_v1 capability survives human socket hibernation", async (
   };
   assert.equal(woken.deliverInstanceLive("viewer-1", [frame]), 1);
   assert.deepEqual(of(socket, "channel_live_block_draft"), [frame]);
+});
+
+test("read-only viewer is refused user_live_block_draft and broadcasts zero drafts or editing presence", async () => {
+  const hub = runtime({
+    owners: ["owner-1"],
+    readers: ["owner-1", "ro-viewer"],
+    readOnlyReaders: ["ro-viewer"],
+  });
+  const ownerScreen = personSocket("owner-1", { workingPresence: true, liveBlockDraft: true });
+  const owner = hub.cell("owner-1", [ownerScreen]);
+  await owner.watch(ownerScreen);
+
+  const roScreen = personSocket("ro-viewer", { workingPresence: true, liveBlockDraft: true });
+  const roCell = hub.cell("ro-viewer", [roScreen]);
+  await roCell.watch(roScreen);
+  await hub.settled();
+
+  await roCell.send(roScreen, "user_live_block_draft", {
+    requestId: "draft-ro-1",
+    channelId: "channel-1",
+    draft: {
+      draftId: "d-ro",
+      mode: "edit",
+      blockId: "msg-1",
+      body: "Unauthorized live draft",
+      caretOffset: 5,
+      active: true,
+    },
+  });
+  await hub.settled();
+
+  assert.deepEqual(of(roScreen, "error"), [{
+    type: "error",
+    requestId: "draft-ro-1",
+    message: "Write access is required to edit this Channel",
+  }]);
+  assert.deepEqual(of(ownerScreen, "channel_live_block_draft"), []);
+  assert.deepEqual(
+    of(ownerScreen, "working_presence").filter((f) => f.record.actor.id === "ro-viewer"),
+    [],
+    "refused read-only viewer must not emit editing working_presence",
+  );
 });

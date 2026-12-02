@@ -106,7 +106,7 @@ export interface RelayRuntimeLiveOutputPort {
    * those Instances' sockets.
    */
   authorizeWatch(input: { userId: string; channelId: string }):
-    Promise<{ spaceId: string; instanceOwnerUserIds: readonly string[] } | undefined>;
+    Promise<{ spaceId: string; instanceOwnerUserIds: readonly string[]; canWrite?: boolean } | undefined>;
   /** Tells the other cells holding the Channel's Instances of a watch this cell authorized. */
   registerWatch(watch: ChannelLiveWatch, instanceOwnerUserIds: readonly string[]): void;
   /** Whether this person's sockets live in another cell than this one. */
@@ -170,10 +170,15 @@ export function createRelayRuntimeProductAdapter(
     watch: ChannelLiveWatch,
     instanceOwnerUserIds: readonly string[],
     now: number,
+    canWrite?: boolean,
   ): void => {
     const localOnly = !cells || instanceOwnerUserIds.every((owner) => !cells.inAnotherCell(owner));
     // This cell holds the watcher's own Instances, now or once one starts.
-    liveOutput.grant(watch, now, { authAt: now, localOnly });
+    liveOutput.grant(watch, now, {
+      authAt: now,
+      localOnly,
+      ...(canWrite !== undefined ? { canWrite } : {}),
+    });
     cells?.registerWatch(watch, instanceOwnerUserIds);
   };
   /** Short-lived in-cell viewer snapshot for disconnect/commit draft cleanup without extra DB reads. */
@@ -195,15 +200,15 @@ export function createRelayRuntimeProductAdapter(
     if (liveOutput.hasWatch(channelId, userId, now)) return true;
     const read = await cells!.authorizeWatch({ userId, channelId });
     if (!read) return false;
-    grantAuthorizedWatch({ channelId, spaceId: read.spaceId, userId }, read.instanceOwnerUserIds, now);
+    grantAuthorizedWatch({ channelId, spaceId: read.spaceId, userId }, read.instanceOwnerUserIds, now, read.canWrite);
     return true;
   };
   const human: HumanRuntimeTransport = new HumanRuntimeTransport(factory.human(), {
     ...(options.admit ? { admit: options.admit } : {}),
     ...(factory.onChannelFocus ? { onChannelFocus: factory.onChannelFocus } : {}),
     ...(cells ? {
-      onFocusLiveWatch: ({ userId, channelId, spaceId, instanceOwnerUserIds }) => {
-        grantAuthorizedWatch({ channelId, spaceId, userId }, instanceOwnerUserIds, Date.now());
+      onFocusLiveWatch: ({ userId, channelId, spaceId, instanceOwnerUserIds, canWrite }) => {
+        grantAuthorizedWatch({ channelId, spaceId, userId }, instanceOwnerUserIds, Date.now(), canWrite);
       },
       onChannelLiveWatch: async ({ userId, channelId }) => {
         const now = Date.now();
@@ -217,7 +222,7 @@ export function createRelayRuntimeProductAdapter(
         }
         const read = await cells.authorizeWatch({ userId, channelId });
         if (!read) return false;
-        grantAuthorizedWatch({ channelId, spaceId: read.spaceId, userId }, read.instanceOwnerUserIds, now);
+        grantAuthorizedWatch({ channelId, spaceId: read.spaceId, userId }, read.instanceOwnerUserIds, now, read.canWrite);
         return true;
       },
       onHumanWorkingPresence: async ({ userId, userName, channelId, presence }) => {
@@ -234,7 +239,8 @@ export function createRelayRuntimeProductAdapter(
       },
       onHumanLiveBlockDraft: async ({ userId, userName, channelId, draft }) => {
         const now = Date.now();
-        if (!(await ensureHumanWatch(userId, channelId, now))) return false;
+        if (!(await ensureHumanWatch(userId, channelId, now))) return "not_found";
+        if (!liveOutput.canWrite(channelId, userId, now)) return "forbidden";
         const viewers = await resolveViewers(channelId);
         liveOutput.updateHumanLiveBlockDraft(
           { userId, ...(userName ? { userName } : {}), channelId },
@@ -242,7 +248,7 @@ export function createRelayRuntimeProductAdapter(
           now,
           viewers,
         );
-        return true;
+        return "ok";
       },
       onHumanDisconnected: (userId) => {
         liveOutput.clearHumanLiveBlockDrafts(userId, Date.now(), (channelId) => knownChannelViewers.get(channelId));

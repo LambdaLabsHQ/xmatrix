@@ -307,6 +307,7 @@ export function createProductionRelayRuntimeProductPortFactory(
         grantLiveWatch({
           spaceId: payload.channel.spaceId,
           instanceOwnerUserIds: [...owners].slice(0, LIVE_WATCH_OWNER_CELLS),
+          canWrite: payload.canWrite === true,
         });
       }
       // A reading lasts fifteen minutes and an idle Agent reads none, so its
@@ -346,7 +347,7 @@ export function createProductionRelayRuntimeProductPortFactory(
         for (const instance of decodeChannelSnapshot(payload.channel).presence?.instances.values() ?? []) {
           if (owners.size < LIVE_WATCH_OWNER_CELLS) owners.add(instance.registration.ownerUserId);
         }
-        return { spaceId, instanceOwnerUserIds: [...owners] };
+        return { spaceId, instanceOwnerUserIds: [...owners], canWrite: payload.canWrite === true };
       },
       registerWatch: (watch, instanceOwnerUserIds) => {
         if (!env.RELAY_RUNTIME || instanceOwnerUserIds.length === 0) return;

@@ -391,4 +391,12 @@ test("Pause-to-commit edit wakes ZERO Agents by default, and wakes ONLY targeted
     [],
     "offline instances are never selected for wake",
   );
+  assert.deepEqual(
+    selectEditNotifyInstanceIds(
+      { body: "Blank author metadata", from: { kind: "agent", agentId: "agent:owner-1:unknown", label: "", agentName: "" } },
+      instances,
+    ),
+    [],
+    "empty label/agentName never match a live instance by accident",
+  );
 });

@@ -88,17 +88,20 @@ interface HeldWatcher {
   authAt?: number;
   /** Every known Instance of the Channel lived in this cell when authorized. */
   localOnly?: boolean;
+  /** Whether the authority confirmed Channel write capability when granting this watch. */
+  canWrite?: boolean;
 }
 
 type StoredWatchEntry = [
   channelId: string,
   spaceId: string,
-  watchers: Array<[userId: string, expiresAt: number, authAt?: number, localOnly?: 1]>,
+  watchers: Array<[userId: string, expiresAt: number, authAt?: number, localOnly?: 0 | 1, canWrite?: 0 | 1]>,
 ];
 
 export interface ChannelLiveWatchGrantOptions {
   authAt?: number;
   localOnly?: boolean;
+  canWrite?: boolean;
 }
 
 /** Who watches each Channel until when. Mirrored to cell storage on changes so hibernation keeps active watches. */
@@ -131,13 +134,14 @@ export class ChannelLiveWatches {
       const watchers = new Map<string, HeldWatcher>();
       for (const raw of rawWatchers) {
         if (!Array.isArray(raw) || raw.length < 2) continue;
-        const [userId, expiresAt, authAt, localOnly] = raw;
+        const [userId, expiresAt, authAt, localOnly, canWrite] = raw;
         if (!boundedText(userId, ID_MAX_CHARS) || typeof expiresAt !== "number" || !Number.isFinite(expiresAt) || expiresAt <= now) continue;
         if (watchers.size >= LIVE_WATCHERS_PER_CHANNEL) break;
         watchers.set(userId, {
           expiresAt,
           ...(typeof authAt === "number" && Number.isFinite(authAt) ? { authAt } : {}),
           ...(localOnly === 1 ? { localOnly: true } : {}),
+          ...(canWrite === 1 ? { canWrite: true } : canWrite === 0 ? { canWrite: false } : {}),
         });
       }
       if (watchers.size > 0) this.channels.set(channelId, { spaceId, watchers });
@@ -165,10 +169,12 @@ export class ChannelLiveWatches {
     const previous = held.watchers.get(watch.userId);
     const authAt = options?.authAt ?? previous?.authAt;
     const localOnly = options?.localOnly ?? previous?.localOnly;
+    const canWrite = options?.canWrite ?? previous?.canWrite;
     held.watchers.set(watch.userId, {
       expiresAt: now + CHANNEL_LIVE_WATCH_MS,
       ...(authAt !== undefined ? { authAt } : {}),
       ...(localOnly !== undefined ? { localOnly } : {}),
+      ...(canWrite !== undefined ? { canWrite } : {}),
     });
     this.persist(now);
     return true;
@@ -178,6 +184,12 @@ export class ChannelLiveWatches {
   has(channelId: string, userId: string, now: number): boolean {
     const watcher = this.channels.get(channelId)?.watchers.get(userId);
     return watcher !== undefined && watcher.expiresAt > now;
+  }
+
+  /** Whether `userId`'s current unexpired watch recorded Channel write capability (`canWrite === true`). */
+  canWrite(channelId: string, userId: string, now: number): boolean {
+    const watcher = this.channels.get(channelId)?.watchers.get(userId);
+    return watcher !== undefined && watcher.expiresAt > now && watcher.canWrite === true;
   }
 
   /**
@@ -236,11 +248,13 @@ export class ChannelLiveWatches {
       for (const [userId, watcher] of held.watchers) {
         if (watcher.expiresAt <= now) continue;
         watchers.push(
-          watcher.localOnly
-            ? [userId, watcher.expiresAt, watcher.authAt, 1]
-            : watcher.authAt !== undefined
-              ? [userId, watcher.expiresAt, watcher.authAt]
-              : [userId, watcher.expiresAt],
+          watcher.canWrite !== undefined
+            ? [userId, watcher.expiresAt, watcher.authAt, watcher.localOnly ? 1 : 0, watcher.canWrite ? 1 : 0]
+            : watcher.localOnly
+              ? [userId, watcher.expiresAt, watcher.authAt, 1]
+              : watcher.authAt !== undefined
+                ? [userId, watcher.expiresAt, watcher.authAt]
+                : [userId, watcher.expiresAt],
         );
       }
       if (watchers.length > 0) entries.push([channelId, held.spaceId, watchers]);
@@ -340,6 +354,11 @@ export class ChannelLiveOutput {
   /** Whether `userId` holds a current watch of `channelId`. */
   hasWatch(channelId: string, userId: string, now = Date.now()): boolean {
     return this.watches.has(channelId, userId, now);
+  }
+
+  /** Whether `userId` holds a current watch of `channelId` with verified Channel write capability. */
+  canWrite(channelId: string, userId: string, now = Date.now()): boolean {
+    return this.watches.canWrite(channelId, userId, now);
   }
 
   canRenewLocally(channelId: string, userId: string, now = Date.now()): { spaceId: string; authAt: number } | undefined {

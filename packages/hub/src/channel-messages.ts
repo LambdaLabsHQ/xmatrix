@@ -173,9 +173,13 @@ export function selectEditNotifyInstanceIds(
       return [authorInstanceId];
     }
     const authorAgentId = typeof from.agentId === "string" ? from.agentId.trim() : "";
-    if (authorAgentId) {
-      const authorMatches = live.filter((record) => record.label === from.label ||
-        record.agentName === from.agentName).map((record) => record.id);
+    const authorLabel = typeof from.label === "string" ? from.label.trim() : "";
+    const authorAgentName = typeof from.agentName === "string" ? from.agentName.trim() : "";
+    if (authorAgentId && (authorLabel || authorAgentName)) {
+      const authorMatches = live.filter((record) =>
+        (authorLabel !== "" && record.label === authorLabel) ||
+        (authorAgentName !== "" && record.agentName === authorAgentName),
+      ).map((record) => record.id);
       if (authorMatches.length === 1) return authorMatches;
     }
   }

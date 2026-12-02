@@ -128,7 +128,7 @@ export type HumanChannelFocusHandler = (input: {
   channelId: string;
   send: (message: HumanServerMessage) => void;
   /** Present when the focused socket shows live output: reuses the focus read to start the watch at once. */
-  grantLiveWatch?: (input: { spaceId: string; instanceOwnerUserIds: readonly string[] }) => void;
+  grantLiveWatch?: (input: { spaceId: string; instanceOwnerUserIds: readonly string[]; canWrite?: boolean }) => void;
 }) => Promise<void>;
 
 /**
@@ -152,7 +152,7 @@ export type HumanLiveBlockDraftHandler = (input: {
   userName?: string;
   channelId: string;
   draft: LiveBlockDraftInput;
-}) => Promise<boolean>;
+}) => Promise<"ok" | "not_found" | "forbidden">;
 
 /** Pure-Authority transport adapter for `/ws/humans`. */
 export class HumanRuntimeTransport {
@@ -171,6 +171,7 @@ export class HumanRuntimeTransport {
     channelId: string;
     spaceId: string;
     instanceOwnerUserIds: readonly string[];
+    canWrite?: boolean;
   }) => void;
   /** Each socket's latest focus: what a focus started is shown only while it is still the latest. */
   private readonly focuses = new WeakMap<WebSocket, object>();
@@ -198,6 +199,7 @@ export class HumanRuntimeTransport {
       channelId: string;
       spaceId: string;
       instanceOwnerUserIds: readonly string[];
+      canWrite?: boolean;
     }) => void;
   }) {
     this.backend = backend;
@@ -610,14 +612,14 @@ export class HumanRuntimeTransport {
     if (!draft) return ctx.refuse("Invalid live block draft payload");
     if (!this.onHumanLiveBlockDraft) return ctx.refuse("Live block drafts are not available on this connection");
     try {
-      if (!(await this.onHumanLiveBlockDraft({
+      const outcome = await this.onHumanLiveBlockDraft({
         userId: ctx.session.user.id,
         ...(ctx.session.user.name ? { userName: ctx.session.user.name } : {}),
         channelId: ctx.channelId,
         draft,
-      }))) {
-        ctx.refuse("Channel not found");
-      }
+      });
+      if (outcome === "not_found") ctx.refuse("Channel not found");
+      else if (outcome === "forbidden") ctx.refuse("Write access is required to edit this Channel");
     } catch (error) {
       this.sockets.sendFailure(ws, message.requestId, error, "Could not update live block draft");
     }
@@ -638,8 +640,16 @@ export class HumanRuntimeTransport {
         if (current() && session && humanSessionAcceptsFrame(session, message)) this.sockets.send(ws, message);
       },
       ...(instanceLive && this.onFocusLiveWatch ? {
-        grantLiveWatch: ({ spaceId, instanceOwnerUserIds }) => {
-          if (current()) this.onFocusLiveWatch!({ userId, channelId, spaceId, instanceOwnerUserIds });
+        grantLiveWatch: ({ spaceId, instanceOwnerUserIds, canWrite }) => {
+          if (current()) {
+            this.onFocusLiveWatch!({
+              userId,
+              channelId,
+              spaceId,
+              instanceOwnerUserIds,
+              ...(canWrite !== undefined ? { canWrite } : {}),
+            });
+          }
         },
       } : {}),
     })
