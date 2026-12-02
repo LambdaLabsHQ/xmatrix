@@ -194,14 +194,21 @@ test("instances arriving as records leave zero bottom dock and appear in the det
   await expect(page.getByRole("button", { name: "Open @codex:2 instance details" })).toBeVisible();
 });
 
-test("a growing desktop tail draft stays in flow above the pending approvals dock with clear hover controls", async ({ page }) => {
-  await openChannelWithAgents(page, 2, [], { pendingApproval: true });
-
+async function openDesktopTailSlot(page: Parameters<typeof tailGeometry>[0]) {
   await expect(page.locator(".app-message-surface > .app-composer")).toHaveCount(0);
   const tailSlot = page.locator(".app-message-timeline [data-testid='document-tail-slot']");
+  await expect(tailSlot).toHaveCount(0);
+  await page.locator(".app-message-timeline [data-testid='document-tail-trigger']").click();
   await expect(tailSlot).toBeVisible();
   const before = await tailSlot.boundingBox();
   const beforeGeometry = await tailGeometry(page);
+  return { tailSlot, before, beforeGeometry };
+}
+
+test("a growing desktop tail draft stays in flow above the pending approvals dock with clear hover controls", async ({ page }) => {
+  await openChannelWithAgents(page, 2, [], { pendingApproval: true });
+
+  const { tailSlot, before, beforeGeometry } = await openDesktopTailSlot(page);
   expect(beforeGeometry.dockTop).toBeGreaterThan(beforeGeometry.lastRowBottom);
 
   const textarea = tailSlot.locator(".composer-textarea");
@@ -240,10 +247,7 @@ test("a completion panel in the desktop tail draft expands upward clear of the p
   await openChannelWithAgents(page, 2, [
     { ...E2E_CHANNEL, id: "5f0c2d4e-8a1b-4c3d-9e2f-1a2b3c4d5e6f", name: "release-train" },
   ], { pendingApproval: true });
-  await expect(page.locator(".app-message-surface > .app-composer")).toHaveCount(0);
-  const tailSlot = page.locator(".app-message-timeline [data-testid='document-tail-slot']");
-  const before = await tailSlot.boundingBox();
-  const beforeGeometry = await tailGeometry(page);
+  const { tailSlot, before, beforeGeometry } = await openDesktopTailSlot(page);
 
   await tailSlot.locator(".composer-textarea").fill("ship in #rel");
   await expect(page.getByTestId("composer-reference-suggestions")
