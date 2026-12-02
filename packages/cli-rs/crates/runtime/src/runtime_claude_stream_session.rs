@@ -1,6 +1,7 @@
 // The streaming session state: the live model, the turn in flight, and the
 // interrupter that can cut it short.
 
+use crate::MutexExt;
 use colored::Colorize;
 /// How long the persistent Claude process may emit nothing on stdout while a
 /// turn is in flight before the watchdog treats it as hung and forces recovery.
@@ -162,9 +163,7 @@ impl ClaudeSessionControls {
             return false;
         }
         let expected = self
-            .parameter_request
-            .lock()
-            .unwrap_or_else(|p| p.into_inner());
+            .parameter_request.lock_unpoisoned();
         if expected.is_none()
             || frame
                 .pointer("/response/request_id")
@@ -175,9 +174,7 @@ impl ClaudeSessionControls {
         }
         let value = frame.pointer("/response/response").unwrap_or(&Value::Null);
         *self
-            .native_parameters
-            .lock()
-            .unwrap_or_else(|p| p.into_inner()) =
+            .native_parameters.lock_unpoisoned() =
             crate::claude_parameters::initialize_facts(value, self.current().as_deref());
         true
     }
@@ -186,41 +183,31 @@ impl ClaudeSessionControls {
     pub(crate) fn observe_cli_version(&self, init: &Value) {
         if let Some(version) = init.get("claude_code_version").and_then(Value::as_str) {
             *self
-                .cli_version
-                .lock()
-                .unwrap_or_else(|poison| poison.into_inner()) = Some(version.to_string());
+                .cli_version.lock_unpoisoned() = Some(version.to_string());
         }
     }
 
     fn parameter_request_id(&self) -> String {
         let id = format!("xmatrix-parameters-init-{}", uuid::Uuid::new_v4());
         *self
-            .parameter_request
-            .lock()
-            .unwrap_or_else(|p| p.into_inner()) = Some(id.clone());
+            .parameter_request.lock_unpoisoned() = Some(id.clone());
         id
     }
 
     pub(crate) fn parameter_facts(&self) -> crate::claude_parameters::Facts {
-        self.native_parameters
-            .lock()
-            .unwrap_or_else(|p| p.into_inner())
+        self.native_parameters.lock_unpoisoned()
             .clone()
     }
 
     pub fn current(&self) -> Option<String> {
-        self.current
-            .lock()
-            .unwrap_or_else(|poison| poison.into_inner())
+        self.current.lock_unpoisoned()
             .clone()
     }
 
     /// Records the latest observed model; returns whether it changed.
     pub(crate) fn set_current(&self, model: &str) -> bool {
         let mut guard = self
-            .current
-            .lock()
-            .unwrap_or_else(|poison| poison.into_inner());
+            .current.lock_unpoisoned();
         if guard.as_deref() == Some(model) {
             return false;
         }
@@ -229,17 +216,13 @@ impl ClaudeSessionControls {
     }
 
     fn selected(&self) -> Option<String> {
-        self.selected
-            .lock()
-            .unwrap_or_else(|poison| poison.into_inner())
+        self.selected.lock_unpoisoned()
             .clone()
     }
 
     fn set_selected(&self, model: &str) {
         *self
-            .selected
-            .lock()
-            .unwrap_or_else(|poison| poison.into_inner()) = Some(model.to_string());
+            .selected.lock_unpoisoned() = Some(model.to_string());
     }
 
     /// The effort in force: the level the newest transcript record says the
@@ -247,16 +230,12 @@ impl ClaudeSessionControls {
     /// pinned it. `None` only while both are unknown, which is the window
     /// between an instance appearing and finishing its first turn.
     pub(crate) fn current_effort(&self) -> Option<String> {
-        self.current_effort
-            .lock()
-            .unwrap_or_else(|poison| poison.into_inner())
+        self.current_effort.lock_unpoisoned()
             .clone()
     }
 
     fn selected_effort(&self) -> Option<String> {
-        self.selected_effort
-            .lock()
-            .unwrap_or_else(|poison| poison.into_inner())
+        self.selected_effort.lock_unpoisoned()
             .clone()
     }
 
@@ -266,9 +245,7 @@ impl ClaudeSessionControls {
     /// switch Claude quietly ignored visible instead of permanent.
     fn set_selected_effort(&self, effort: &str) {
         *self
-            .selected_effort
-            .lock()
-            .unwrap_or_else(|poison| poison.into_inner()) = Some(effort.to_string());
+            .selected_effort.lock_unpoisoned() = Some(effort.to_string());
         self.set_current_effort(effort);
     }
 
@@ -278,9 +255,7 @@ impl ClaudeSessionControls {
     /// for the next spawn.
     pub(crate) fn set_current_effort(&self, effort: &str) -> bool {
         let mut guard = self
-            .current_effort
-            .lock()
-            .unwrap_or_else(|poison| poison.into_inner());
+            .current_effort.lock_unpoisoned();
         if guard.as_deref() == Some(effort) {
             return false;
         }
@@ -293,9 +268,7 @@ impl ClaudeSessionControls {
         request_id: String,
         waiter: tokio::sync::oneshot::Sender<Result<Value, String>>,
     ) {
-        self.pending_controls
-            .lock()
-            .unwrap_or_else(|poison| poison.into_inner())
+        self.pending_controls.lock_unpoisoned()
             .insert(request_id, waiter);
     }
 
@@ -303,9 +276,7 @@ impl ClaudeSessionControls {
         &self,
         request_id: &str,
     ) -> Option<tokio::sync::oneshot::Sender<Result<Value, String>>> {
-        self.pending_controls
-            .lock()
-            .unwrap_or_else(|poison| poison.into_inner())
+        self.pending_controls.lock_unpoisoned()
             .remove(request_id)
     }
 }
@@ -378,9 +349,7 @@ impl ClaudeStreamInterrupter {
             return None;
         }
         let live = self
-            .stdin
-            .lock()
-            .unwrap_or_else(|poison| poison.into_inner())
+            .stdin.lock_unpoisoned()
             .clone();
         match live {
             Some(stdin) => {
@@ -396,9 +365,7 @@ impl ClaudeStreamInterrupter {
     async fn ask_live_usage(&self, stdin: Arc<AsyncMutex<ChildStdin>>) -> Option<Value> {
         let version = self
             .controls
-            .cli_version
-            .lock()
-            .unwrap_or_else(|poison| poison.into_inner())
+            .cli_version.lock_unpoisoned()
             .clone();
         if !claude_version_answers_get_usage(version.as_deref()) {
             return None;
@@ -479,9 +446,7 @@ impl ClaudeStreamInterrupter {
                 return Ok(false);
             };
             let Some(stdin) = self
-                .stdin
-                .lock()
-                .unwrap_or_else(|poison| poison.into_inner())
+                .stdin.lock_unpoisoned()
                 .clone()
             else {
                 return Ok(false);
@@ -515,9 +480,7 @@ impl ClaudeStreamInterrupter {
             turn.interrupt_requested = true;
         }
         let stdin = self
-            .stdin
-            .lock()
-            .unwrap_or_else(|poison| poison.into_inner())
+            .stdin.lock_unpoisoned()
             .clone()
             .ok_or_else(|| CliError::Launch("Claude stream stdin unavailable".to_string()))?;
         let request_id = format!("xmatrix-interrupt-{}", uuid::Uuid::new_v4());
@@ -550,6 +513,21 @@ impl ClaudeStreamInterrupter {
             }
         });
         Ok(true)
+    }
+}
+
+impl crate::ActiveTurnInterrupter for ClaudeStreamInterrupter {
+    async fn answer_question(&self, reply: &QuestionnaireReply) -> bool {
+        Self::answer_question(self, reply).await
+    }
+    async fn cancel_questions(&self) {
+        Self::cancel_questions(self).await;
+    }
+    async fn steer_active_turn_blocks(&self, blocks: Vec<Value>) -> error::Result<bool> {
+        Self::steer_active_turn_blocks(self, blocks).await
+    }
+    async fn interrupt_active_turn(&self) -> error::Result<()> {
+        Self::interrupt_active_turn(self).await.map(|_| ())
     }
 }
 
@@ -721,9 +699,7 @@ impl ClaudeStreamSession {
         );
         parameters.extend(facts.parameters);
         let live_commands = self
-            .slash_command_overlay
-            .lock()
-            .unwrap_or_else(|poison| poison.into_inner())
+            .slash_command_overlay.lock_unpoisoned()
             .clone();
         SessionPresentation {
             current_model: self.controls.current(),
@@ -953,29 +929,21 @@ impl ClaudeStreamSession {
             },
         )?;
         *self
-            .last_activity
-            .lock()
-            .unwrap_or_else(|poison| poison.into_inner()) = Instant::now();
+            .last_activity.lock_unpoisoned() = Instant::now();
         self.process_tree = Some(proc.process_tree);
         self.child = Some(proc.child);
         self.stdin = Some(proc.stdin.clone());
         *self
-            .interrupt_stdin
-            .lock()
-            .unwrap_or_else(|poison| poison.into_inner()) = Some(proc.stdin);
+            .interrupt_stdin.lock_unpoisoned() = Some(proc.stdin);
         self.reader_handle = Some(proc.reader);
         self.watchdog_handle = Some(proc.watchdog);
         self.alive.store(true, Ordering::SeqCst);
         *self
             .controls
-            .native_parameters
-            .lock()
-            .unwrap_or_else(|p| p.into_inner()) = Default::default();
+            .native_parameters.lock_unpoisoned() = Default::default();
         let selected = self
             .controls
-            .selected_parameters
-            .lock()
-            .unwrap_or_else(|p| p.into_inner())
+            .selected_parameters.lock_unpoisoned()
             .clone();
         // A standby slot already asked this process for its catalog.
         let initialized = proc.initialized.is_some_and(|frame| {
@@ -985,9 +953,7 @@ impl ClaudeStreamSession {
                 .map(str::to_string);
             *self
                 .controls
-                .parameter_request
-                .lock()
-                .unwrap_or_else(|p| p.into_inner()) = id;
+                .parameter_request.lock_unpoisoned() = id;
             self.controls.observe_initialize(&frame)
         });
         self.parameters_known = initialized;
@@ -1031,9 +997,7 @@ impl ClaudeStreamSession {
         self.kill_process().await;
         self.resume_requested = false;
         *self
-            .last_session_id
-            .lock()
-            .unwrap_or_else(|poison| poison.into_inner()) = None;
+            .last_session_id.lock_unpoisoned() = None;
         clear_claude_resume_session_id(self.resume_session_key.as_deref(), retired.as_deref());
         eprintln!(
             "{} Claude's context window is exhausted; retired session {} and the next message starts a fresh one",
@@ -1056,9 +1020,7 @@ impl ClaudeStreamSession {
         }
         self.stdin = None;
         *self
-            .interrupt_stdin
-            .lock()
-            .unwrap_or_else(|poison| poison.into_inner()) = None;
+            .interrupt_stdin.lock_unpoisoned() = None;
         if let Some(mut process_tree) = self.process_tree.take() {
             let _ = process_tree.terminate();
         }
@@ -1146,9 +1108,7 @@ impl ClaudeStreamSession {
         let reset_fast = changed
             && self
                 .controls
-                .selected_parameters
-                .lock()
-                .unwrap_or_else(|p| p.into_inner())
+                .selected_parameters.lock_unpoisoned()
                 .remove("fast")
                 .is_some();
         if self.controls.parameter_facts().models.is_some() {
@@ -1192,9 +1152,7 @@ impl ClaudeStreamSession {
     async fn refresh_parameters(&self) -> Result<(), String> {
         *self
             .controls
-            .native_parameters
-            .lock()
-            .unwrap_or_else(|p| p.into_inner()) = Default::default();
+            .native_parameters.lock_unpoisoned() = Default::default();
         self.apply_live_control(
             self.controls.parameter_request_id(),
             crate::claude_parameters::initialize_request,
@@ -1266,9 +1224,7 @@ impl ClaudeStreamSession {
         let value = crate::harness_parameters::canonical_value(parameter, value).unwrap();
         let mut selected = self
             .controls
-            .selected_parameters
-            .lock()
-            .unwrap_or_else(|p| p.into_inner())
+            .selected_parameters.lock_unpoisoned()
             .clone();
         selected.insert(id.into(), value.into());
         let apply: Result<(), String> = async {
@@ -1284,9 +1240,7 @@ impl ClaudeStreamSession {
         }
         *self
             .controls
-            .selected_parameters
-            .lock()
-            .unwrap_or_else(|p| p.into_inner()) = selected;
+            .selected_parameters.lock_unpoisoned() = selected;
         let cooldown = id == "fast"
             && self.controls.parameter_facts().fast_state.as_deref() == Some("cooldown");
         Ok(format!(
@@ -1334,9 +1288,7 @@ impl ClaudeStreamSession {
             // Reset the idle clock so the watchdog measures silence from the
             // moment we hand work to the process, not from the previous turn.
             *self
-                .last_activity
-                .lock()
-                .unwrap_or_else(|poison| poison.into_inner()) = Instant::now();
+                .last_activity.lock_unpoisoned() = Instant::now();
 
             if let Err(err) = self.write_user(content_blocks.clone()).await {
                 self.kill_process().await;

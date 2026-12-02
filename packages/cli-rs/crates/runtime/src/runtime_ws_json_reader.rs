@@ -1,6 +1,7 @@
 // Provider JSON transports: bounded ingress, bounded deferred notifications,
 // and terminal errors retained separately from the data queue.
 
+use crate::MutexExt;
 use std::collections::VecDeque;
 use std::io::{self, Write};
 use std::sync::{Arc, Mutex};
@@ -91,7 +92,7 @@ impl ProviderInbox {
         let bytes = json_wire_bytes(&value);
         let next_bytes = self.backlog_bytes.saturating_add(bytes);
         if self.backlog.len() >= BACKLOG_MESSAGES || next_bytes > BACKLOG_BYTES {
-            *self.failure.lock().unwrap_or_else(|e| e.into_inner()) = Some(Failure::BacklogFull {
+            *self.failure.lock_unpoisoned() = Some(Failure::BacklogFull {
                 messages: self.backlog.len() + 1,
                 max_messages: BACKLOG_MESSAGES,
                 bytes: next_bytes,
@@ -112,9 +113,7 @@ impl ProviderInbox {
     pub(crate) fn has_failure(&self) -> bool {
         self.failed
             || self
-                .failure
-                .lock()
-                .unwrap_or_else(|e| e.into_inner())
+                .failure.lock_unpoisoned()
                 .is_some()
     }
 
@@ -123,18 +122,14 @@ impl ProviderInbox {
             vendor: self.vendor.clone(),
             transport: self.transport,
             source: self
-                .failure
-                .lock()
-                .unwrap_or_else(|e| e.into_inner())
+                .failure.lock_unpoisoned()
                 .clone()
                 .unwrap_or(Failure::Closed { code: None }),
         }
     }
 
     pub fn retryable(&self) -> bool {
-        self.failure
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
+        self.failure.lock_unpoisoned()
             .as_ref()
             .is_none_or(Failure::retryable)
     }
@@ -215,7 +210,7 @@ where
         })
         .await
         {
-            *reader_failure.lock().unwrap_or_else(|e| e.into_inner()) = Some(error);
+            *reader_failure.lock_unpoisoned() = Some(error);
         }
     });
     ProviderInbox {

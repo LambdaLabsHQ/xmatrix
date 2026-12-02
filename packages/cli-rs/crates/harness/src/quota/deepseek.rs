@@ -265,8 +265,7 @@ mod tests {
 
     #[test]
     fn the_key_resolves_as_the_harness_resolves_it() {
-        let home = std::env::temp_dir().join(format!("xmatrix-dsh-{}", std::process::id()));
-        std::fs::create_dir_all(&home).unwrap();
+        let home = crate::quota::TestTempDir::new("dsh", "resolve");
         let key = |inherited: Option<&str>| {
             deepseek_api_key_in(Some(&home), inherited.map(str::to_string))
         };
@@ -290,7 +289,6 @@ mod tests {
         )
         .unwrap();
         assert_eq!(key(Some("sk-launch")).as_deref(), Some("sk-launch"));
-        std::fs::remove_dir_all(&home).unwrap();
     }
 
     #[test]

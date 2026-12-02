@@ -1,6 +1,7 @@
 //! Bounded active network quality measurements. Fixed public targets plus
 //! this daemon's Hub and installed harnesses' provider API origins; no
 //! credentials or model calls, no redirects, no privileged socket operations.
+use crate::MutexExt;
 use std::collections::BTreeMap;
 use std::path::Path;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -146,9 +147,7 @@ pub(crate) fn snapshot() -> Option<Value> {
                 {
                     *CACHE
                         .get()
-                        .unwrap()
-                        .lock()
-                        .unwrap_or_else(|p| p.into_inner()) = Some(measured);
+                        .unwrap().lock_unpoisoned() = Some(measured);
                 }
                 cycle = cycle.wrapping_add(1);
                 let jitter =

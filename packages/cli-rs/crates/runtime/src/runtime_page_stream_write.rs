@@ -11,6 +11,7 @@
 //! when some of it did not reach the page (a quote that is not there, someone
 //! editing where it writes), the conversation hears why as its next turn.
 
+use crate::MutexExt;
 use std::collections::{BTreeSet, HashMap};
 use std::sync::{LazyLock, Mutex};
 use std::time::Duration;
@@ -165,9 +166,7 @@ static WRITERS: LazyLock<Mutex<HashMap<(String, String), mpsc::UnboundedSender<P
 static SPACES: LazyLock<Mutex<HashMap<String, String>>> = LazyLock::new(Default::default);
 
 pub(crate) fn locked<T>(mutex: &'static Mutex<T>) -> std::sync::MutexGuard<'static, T> {
-    mutex
-        .lock()
-        .unwrap_or_else(|poisoned| poisoned.into_inner())
+    mutex.lock_unpoisoned()
 }
 
 /// Whether the reply in `channel_id` is writing into a page right now: its

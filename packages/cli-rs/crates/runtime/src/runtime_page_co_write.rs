@@ -10,6 +10,7 @@
 //! session, or its interrupt, stops a turn still answering the page; any other
 //! work it waits behind (see `event_requests_active_turn_interrupt_with_replay`).
 
+use crate::MutexExt;
 use std::collections::HashMap;
 use std::sync::{LazyLock, Mutex};
 use std::time::Duration;
@@ -119,9 +120,7 @@ impl Bridge {
 static BRIDGES: LazyLock<Mutex<HashMap<String, Bridge>>> = LazyLock::new(Default::default);
 
 fn bridges() -> std::sync::MutexGuard<'static, HashMap<String, Bridge>> {
-    BRIDGES
-        .lock()
-        .unwrap_or_else(|poisoned| poisoned.into_inner())
+    BRIDGES.lock_unpoisoned()
 }
 
 /// Starts or ends co-writing as the Hub's instruction in `channel_id` says.

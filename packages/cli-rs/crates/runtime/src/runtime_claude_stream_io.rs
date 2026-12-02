@@ -1,6 +1,7 @@
 // The stream process itself: spawning it, reading its output, watching for a
 // stall, and publishing traces as they arrive.
 
+use crate::MutexExt;
 use crate::agent_presentation::AgentPresentationAdapter;
 use colored::Colorize;
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt};
@@ -81,18 +82,14 @@ static CLAUDE_STREAM_GENERATION: Mutex<u64> = Mutex::new(0);
 
 /// Take the next generation and publish its starting count in one step.
 fn start_background_task_generation(count: Option<u32>) -> u64 {
-    let mut current = CLAUDE_STREAM_GENERATION
-        .lock()
-        .unwrap_or_else(|poison| poison.into_inner());
+    let mut current = CLAUDE_STREAM_GENERATION.lock_unpoisoned();
     *current += 1;
     write_current_run_background_tasks(count);
     *current
 }
 
 fn publish_background_tasks(generation: u64, count: Option<u32>) {
-    let current = CLAUDE_STREAM_GENERATION
-        .lock()
-        .unwrap_or_else(|poison| poison.into_inner());
+    let current = CLAUDE_STREAM_GENERATION.lock_unpoisoned();
     if *current == generation {
         write_current_run_background_tasks(count);
     }
@@ -589,9 +586,7 @@ pub(crate) async fn claude_stream_reader(
         // A call's wait counts from when its frame arrived: handling the
         // frame (a first tool waits for a Hub commit) is not the tool running.
         let received = (Instant::now(), crate::unix_millis_now());
-        *last_activity
-            .lock()
-            .unwrap_or_else(|poison| poison.into_inner()) = received.0;
+        *last_activity.lock_unpoisoned() = received.0;
         let Ok(value) = serde_json::from_str::<Value>(&line) else {
             continue;
         };
@@ -736,9 +731,7 @@ pub(crate) async fn claude_stream_reader(
             if parameters_observed && outcome.is_ok() {
                 let presentation = claude_observed_presentation(
                     &model_state,
-                    &slash_command_overlay
-                        .lock()
-                        .unwrap_or_else(|p| p.into_inner()),
+                    &slash_command_overlay.lock_unpoisoned(),
                 );
                 send_presence(
                     &relay,
@@ -796,9 +789,7 @@ pub(crate) async fn claude_stream_reader(
             .filter(|value| !value.is_empty())
         {
             let changed = {
-                let mut guard = last_session_id
-                    .lock()
-                    .unwrap_or_else(|poison| poison.into_inner());
+                let mut guard = last_session_id.lock_unpoisoned();
                 if guard.as_deref() == Some(session_id) {
                     false
                 } else {
@@ -819,9 +810,7 @@ pub(crate) async fn claude_stream_reader(
         // its own cursor and remains responsible for goal updates.
         if model_bearing {
             let first_assistant = value_type == Some("assistant") && !initial_effort_probe_done;
-            let session_id = last_session_id
-                .lock()
-                .unwrap_or_else(|p| p.into_inner())
+            let session_id = last_session_id.lock_unpoisoned()
                 .clone();
             let mut observed = effort_transcript.poll(session_id.as_deref());
             if first_assistant {
@@ -851,9 +840,7 @@ pub(crate) async fn claude_stream_reader(
             if presentation_changed || first_assistant {
                 let patch = PresencePatch::presentation(claude_observed_presentation(
                     &model_state,
-                    &slash_command_overlay
-                        .lock()
-                        .unwrap_or_else(|p| p.into_inner()),
+                    &slash_command_overlay.lock_unpoisoned(),
                 ))
                 .goal_patch(None);
                 if first_assistant && presentation_pending {
@@ -916,9 +903,7 @@ pub(crate) async fn claude_stream_reader(
             }
             // The watchdog closes a hung self-started turn by clearing the
             // shared channel; whatever the process says afterwards is stale.
-            if cli_turn_channel
-                .lock()
-                .unwrap_or_else(|poison| poison.into_inner())
+            if cli_turn_channel.lock_unpoisoned()
                 .is_none()
             {
                 cli_turn = None;
@@ -1002,15 +987,11 @@ pub(crate) async fn claude_stream_reader(
                 let supported = init_tokens.iter().any(|token| {
                     token.eq_ignore_ascii_case("/goal") || token.eq_ignore_ascii_case("goal")
                 });
-                *goal_supported
-                    .lock()
-                    .unwrap_or_else(|poison| poison.into_inner()) = Some(supported);
+                *goal_supported.lock_unpoisoned() = Some(supported);
                 if !supported {
                     relay.set_goal_capabilities(Vec::new());
                 }
-                *slash_command_overlay
-                    .lock()
-                    .unwrap_or_else(|poison| poison.into_inner()) = init_tokens.clone();
+                *slash_command_overlay.lock_unpoisoned() = init_tokens.clone();
                 // Re-advertise commands once after first init so Composer sees live slash list.
                 if !init_published {
                     let presentation = claude_observed_presentation(&model_state, &init_tokens);
@@ -1028,9 +1009,7 @@ pub(crate) async fn claude_stream_reader(
                 let supported = commands
                     .iter()
                     .any(|command| command.as_str() == Some("goal"));
-                *goal_supported
-                    .lock()
-                    .unwrap_or_else(|poison| poison.into_inner()) = Some(supported);
+                *goal_supported.lock_unpoisoned() = Some(supported);
                 if !supported && relay.set_goal_capabilities(Vec::new()) {
                     send_presence(
                         &relay,
@@ -1197,9 +1176,7 @@ pub(crate) async fn claude_stream_watchdog(
             probe_sent_at = None;
             continue;
         }
-        let cli_turn_open = cli_turn_channel
-            .lock()
-            .unwrap_or_else(|poison| poison.into_inner())
+        let cli_turn_open = cli_turn_channel.lock_unpoisoned()
             .is_some();
         if !cli_turn_open && active.lock().await.is_none() {
             probe_sent_at = None;
@@ -1234,9 +1211,7 @@ pub(crate) async fn claude_stream_watchdog(
         // A hung turn Claude started by itself has no submitter to recover it.
         // Close it on the channel and mark the process dead: the next channel
         // message respawns it (killing this one) and resumes the session.
-        let channel_id = cli_turn_channel
-            .lock()
-            .unwrap_or_else(|poison| poison.into_inner())
+        let channel_id = cli_turn_channel.lock_unpoisoned()
             .take();
         if let Some(channel_id) = channel_id {
             let error = "Claude stopped responding while working on its own (after a background task finished). The session resumes on the next message.";
@@ -1323,9 +1298,7 @@ fn observe_claude_tool_waits(value: &Value, waits: &mut ToolWaits, received: (In
 }
 
 fn set_cli_turn_channel(cli_turn_channel: &Mutex<Option<String>>, channel_id: Option<String>) {
-    *cli_turn_channel
-        .lock()
-        .unwrap_or_else(|poison| poison.into_inner()) = channel_id;
+    *cli_turn_channel.lock_unpoisoned() = channel_id;
 }
 
 /// The `turn_completed` / `turn_failed` trace for a turn the CLI started
@@ -1393,9 +1366,7 @@ pub(crate) async fn write_claude_control_line(
     stdin: &Arc<Mutex<Option<Arc<AsyncMutex<ChildStdin>>>>>,
     line: &Value,
 ) -> bool {
-    let Some(stdin) = stdin
-        .lock()
-        .unwrap_or_else(|poison| poison.into_inner())
+    let Some(stdin) = stdin.lock_unpoisoned()
         .clone()
     else {
         return false;

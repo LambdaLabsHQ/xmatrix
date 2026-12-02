@@ -1,4 +1,5 @@
 //! A bounded, acknowledged assistant stream. The Hub owns its product meaning.
+use crate::MutexExt;
 use std::collections::{BTreeSet, HashMap};
 use std::sync::{
     Arc, LazyLock, Mutex,
@@ -99,9 +100,7 @@ impl Forwarder {
 static FORWARDERS: LazyLock<Mutex<HashMap<String, Forwarder>>> = LazyLock::new(Default::default);
 
 pub(crate) fn enabled(channel: &str) -> bool {
-    FORWARDERS
-        .lock()
-        .unwrap_or_else(|p| p.into_inner())
+    FORWARDERS.lock_unpoisoned()
         .get(channel)
         .is_some_and(|f| f.enabled)
 }
@@ -118,7 +117,7 @@ pub(crate) fn observe(
     if crate::runtime_page_co_write::answering(channel) && target.is_none() {
         return false;
     }
-    let mut all = FORWARDERS.lock().unwrap_or_else(|p| p.into_inner());
+    let mut all = FORWARDERS.lock_unpoisoned();
     let forwarder = all.entry(channel.to_owned()).or_insert_with(|| {
         let enabled = relay.hub_accepts(CAPABILITY);
         let (sender, receiver) = mpsc::channel(QUEUE_FRAMES);

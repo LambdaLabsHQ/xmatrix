@@ -1,5 +1,15 @@
 #![deny(warnings)]
 
+pub(crate) trait MutexExt<T> {
+    fn lock_unpoisoned(&self) -> std::sync::MutexGuard<'_, T>;
+}
+
+impl<T> MutexExt<T> for std::sync::Mutex<T> {
+    fn lock_unpoisoned(&self) -> std::sync::MutexGuard<'_, T> {
+        self.lock().unwrap_or_else(|poison| poison.into_inner())
+    }
+}
+
 /// Diagnostics this crate prints carry their time once the daemon asks for it
 /// (`xmatrix_cli_core::daemon_log`); the name shadows the standard macro for
 /// everything below.
@@ -43,8 +53,8 @@ use runtime_agent_connection_lifecycle::{
 };
 mod runtime_run_loop_input;
 use runtime_run_loop_input::{
-    ChannelControlledRuntime, RunLoopEvents, RunLoopInput, SWITCH_CONTINUATION_FRAME,
-    await_turn_with_events, reassert_busy_on_reconnect,
+    ActiveTurnInterrupter, ChannelControlledRuntime, RunLoopEvents, RunLoopInput,
+    SWITCH_CONTINUATION_FRAME, await_turn_with_events, handle_active_turn_event,
 };
 mod runtime_goal_inbox;
 use runtime_goal_inbox::{

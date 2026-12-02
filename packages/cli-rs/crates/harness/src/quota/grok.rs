@@ -417,15 +417,8 @@ fn grok_period_window_label(period_type: Option<&str>) -> Option<String> {
 mod tests {
     use super::*;
 
-    fn unique_temp_home(name: &str) -> PathBuf {
-        let nanos = SystemTime::now()
-            .duration_since(UNIX_EPOCH)
-            .expect("clock")
-            .as_nanos();
-        std::env::temp_dir().join(format!(
-            "xmatrix-grok-home-{name}-{}-{nanos}",
-            std::process::id()
-        ))
+    fn unique_temp_home(name: &str) -> crate::quota::TestTempDir {
+        crate::quota::TestTempDir::new("grok-home", name)
     }
 
     fn write_auth(home: &Path, token: &str, user: &str) {
@@ -503,8 +496,6 @@ mod tests {
         assert_eq!(a_again.quota_observed_at, a.quota_observed_at);
 
         server.join().unwrap();
-        std::fs::remove_dir_all(&home_a).ok();
-        std::fs::remove_dir_all(&home_b).ok();
     }
 
     #[tokio::test]
@@ -522,7 +513,6 @@ mod tests {
             .expect("new login");
         assert_eq!(percent(&new), Some(0.0));
         server.join().unwrap();
-        std::fs::remove_dir_all(&home).ok();
     }
 
     #[tokio::test]
@@ -539,20 +529,17 @@ mod tests {
             &home,
             &["sentinel-grok-key", "sentinel-grok-user"],
         );
-        std::fs::remove_dir_all(&home).ok();
     }
 
     #[tokio::test]
     async fn a_home_without_a_login_reads_nothing() {
         let empty = unique_temp_home("empty");
-        std::fs::create_dir_all(&empty).unwrap();
         // The reader must return before making any request.
         assert!(
             read_grok_usage_from_endpoint(&empty, false, "http://127.0.0.1:9/unused")
                 .await
                 .is_none()
         );
-        std::fs::remove_dir_all(&empty).ok();
     }
 
     #[test]

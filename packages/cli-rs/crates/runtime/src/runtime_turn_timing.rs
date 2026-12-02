@@ -12,6 +12,7 @@
 //! never message text, tool input, model output or session ids. Sending is
 //! best effort and follows the telemetry consent the other client metrics do.
 
+use crate::MutexExt;
 use std::collections::HashSet;
 use std::sync::{Mutex, OnceLock};
 
@@ -339,7 +340,7 @@ pub(crate) fn record(observe: impl FnOnce(&mut TurnTimingObserver, u64) -> Optio
         return;
     };
     let finished = {
-        let mut recorder = recorder.lock().unwrap_or_else(|poison| poison.into_inner());
+        let mut recorder = recorder.lock_unpoisoned();
         let finished = observe(&mut recorder.observer, crate::unix_millis_now());
         finished.map(|timing| TurnTiming {
             model: recorder.model.clone(),
@@ -368,9 +369,7 @@ pub(crate) fn record_prompt_sent() {
 /// The model the Run is on changed, as its sidecar records it.
 pub(crate) fn note_model(model: Option<String>) {
     if let Some(recorder) = recorder() {
-        recorder
-            .lock()
-            .unwrap_or_else(|poison| poison.into_inner())
+        recorder.lock_unpoisoned()
             .model = model;
     }
 }
@@ -378,9 +377,7 @@ pub(crate) fn note_model(model: Option<String>) {
 /// The effort the Run is on changed, as its sidecar records it.
 pub(crate) fn note_effort(effort: Option<String>) {
     if let Some(recorder) = recorder() {
-        recorder
-            .lock()
-            .unwrap_or_else(|poison| poison.into_inner())
+        recorder.lock_unpoisoned()
             .effort = effort;
     }
 }

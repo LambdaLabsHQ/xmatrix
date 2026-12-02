@@ -645,8 +645,8 @@ mod tests {
     mod fake_cli {
         use super::*;
 
-        fn temp_dir(name: &str) -> PathBuf {
-            crate::quota::test_temp_dir("claude-usage", name)
+        fn temp_dir(name: &str) -> crate::quota::TestTempDir {
+            crate::quota::TestTempDir::new("claude-usage", name)
         }
 
         /// A `claude` that prints `version`, logs every stdin line to
@@ -695,7 +695,6 @@ done
             assert_eq!(lines[0]["type"], "control_request");
             assert_eq!(lines[0]["request"]["subtype"], "get_usage");
             assert_eq!(lines[0]["request"]["skip_behaviors"], true);
-            let _ = std::fs::remove_dir_all(&dir);
         }
 
         #[tokio::test]
@@ -711,7 +710,6 @@ done
             .await;
             assert!(report.is_none());
             assert!(!dir.join("stdin.log").exists());
-            let _ = std::fs::remove_dir_all(&dir);
         }
 
         /// The reader's home holds Claude credentials as FIFOs: opening one
@@ -721,7 +719,7 @@ done
         fn a_read_opens_no_claude_credential() {
             let dir = temp_dir("no-credentials");
             let program = fake_claude(&dir, "2.1.331", &live_get_usage_report());
-            let home = dir.clone();
+            let home = dir.to_path_buf();
             let report = crate::quota::read_beside_fifos(
                 &[
                     dir.join(".claude").join(".credentials.json"),
@@ -738,7 +736,6 @@ done
                 },
             );
             assert!(report.is_some());
-            let _ = std::fs::remove_dir_all(&dir);
         }
     }
 

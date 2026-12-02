@@ -13,6 +13,7 @@
 //! Only counts, durations, timestamps and hashed keys are recorded: never
 //! message text, tool input, model output, session ids or credentials.
 
+use crate::MutexExt;
 use std::collections::{BTreeMap, HashMap, VecDeque};
 use std::io::Write;
 use std::path::{Path, PathBuf};
@@ -445,7 +446,7 @@ fn record(observe: impl FnOnce(&mut WakeObserver, u64) -> bool) {
     let Some(recorder) = recorder() else {
         return;
     };
-    let mut observer = recorder.lock().unwrap_or_else(|poison| poison.into_inner());
+    let mut observer = recorder.lock_unpoisoned();
     if observe(&mut observer, crate::unix_millis_now()) {
         crate::write_current_run_wake_metrics(observer.metrics());
     }
