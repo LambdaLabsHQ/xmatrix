@@ -10,6 +10,7 @@ import { connectorProvider } from "../src/connectors/registry.ts";
 import { addCloudflareLogin, parseCloudflareLogins } from "../src/connectors/cloudflare-logins.ts";
 import { refreshOAuthFields } from "../src/connectors/oauth.ts";
 import { readOnlySql } from "../src/connectors/cloudflare-api.ts";
+import { withFetch, withRouteDouble } from "./support/fetch-responses.mjs";
 
 const ACCOUNT = "0123456789abcdef0123456789abcdef";
 const SPACE = "space-1";
@@ -18,29 +19,18 @@ const credentials = { oauthToken: "cf-token", webhookSecret: "cf-secret", ingres
 const env = { HUB_URL: "https://hub.test" };
 
 /* A Cloudflare API double keyed by "METHOD path"; every call is recorded. */
-function cloudflareApi(routes) {
-  const calls = [];
-  const original = globalThis.fetch;
-  globalThis.fetch = async (url, init = {}) => {
-    const method = init.method ?? "GET";
-    const path = new URL(String(url)).pathname.replace("/client/v4/", "");
-    calls.push({ method, path, body: init.body ? JSON.parse(init.body) : undefined,
-      authorization: new Headers(init.headers).get("authorization") });
-    const route = routes[`${method} ${path}`];
-    const result = typeof route === "function" ? route(calls.at(-1)) : route;
-    if (result === undefined) return Response.json({ success: false, errors: [{ code: 7003, message: `no route ${method} ${path}` }] }, { status: 404 });
-    return Response.json({ success: true, errors: [], result });
-  };
-  return { calls, restore: () => { globalThis.fetch = original; } };
+function withApi(routes, work) {
+  return withRouteDouble(routes, {
+    pathPrefix: "/client/v4/",
+    onMissing: (call) => Response.json({ success: false, errors: [{ code: 7003, message: `no route ${call.method} ${call.path}` }] }, { status: 404 }),
+    toResponse: (result) => result instanceof Response ? result : Response.json({ success: true, errors: [], result }),
+  }, work);
 }
 
-async function withApi(routes, work) {
-  const api = cloudflareApi(routes);
-  try {
-    return { value: await work(), calls: api.calls };
-  } finally {
-    api.restore();
-  }
+function parseCommand(body) {
+  const parsed = parseActionCommand("cloudflare", body);
+  assert.ok(parsed, body);
+  return { action: CLOUDFLARE_ACTIONS[parsed.actionId], input: CLOUDFLARE_ACTIONS[parsed.actionId].parse(parsed.statement) };
 }
 
 const oneAccount = { "GET accounts": [{ id: ACCOUNT, name: "Acme" }] };
@@ -171,26 +161,20 @@ test("a login with several accounts connects, and subscribing asks for its Accou
   assert.deepEqual((await withApi(two, () => cloudflareGrantContext("t"))).value, {});
 });
 
-async function act(body, routes) {
-  const parsed = parseActionCommand("cloudflare", body);
-  assert.ok(parsed, body);
-  const action = CLOUDFLARE_ACTIONS[parsed.actionId];
-  const input = action.parse(parsed.statement);
+async function actWith(credentialsValue, body, routes) {
+  const { action, input } = parseCommand(body);
   assert.equal(typeof input, "object", String(input));
-  return withApi({ ...oneAccount, ...routes }, () => action.execute({ credentials }, input));
+  return withApi(routes, () => action.execute({ credentials: credentialsValue }, input));
 }
 
+const act = (body, routes) => actWith(credentials, body, { ...oneAccount, ...routes });
+
 /* An old grant answers Authentication error; the command names the reconnect that fixes it. */
-async function expectReconnect(action, pattern) {
-  const original = globalThis.fetch;
-  globalThis.fetch = async (url) => new URL(String(url)).pathname.endsWith("/accounts")
+function expectReconnect(action, pattern) {
+  return withFetch(async (url) => new URL(String(url)).pathname.endsWith("/accounts")
     ? Response.json({ success: true, result: [{ id: ACCOUNT, name: "Acme" }] })
-    : Response.json({ success: false, errors: [{ code: 10000, message: "Authentication error" }] });
-  try {
-    await assert.rejects(action(), pattern);
-  } finally {
-    globalThis.fetch = original;
-  }
+    : Response.json({ success: false, errors: [{ code: 10000, message: "Authentication error" }] }),
+  () => assert.rejects(action(), pattern));
 }
 
 test("query_logs counts a Worker's log messages over a bounded window", async () => {
@@ -242,13 +226,10 @@ test("rollback deploys the previous deployment, or the named version, at 100%", 
 });
 
 test("a Cloudflare refusal reaches the subscriber with its reason", async () => {
-  const api = cloudflareApi({});
-  globalThis.fetch = async () => Response.json({ success: false, errors: [{ code: 17000, message: "filters are required for this alert type" }] });
-  try {
-    await assert.rejects(connectorProvider("cloudflare").verify(credentials), /Cloudflare refused the request: filters are required/u);
-  } finally {
-    api.restore();
-  }
+  await withFetch(
+    async () => Response.json({ success: false, errors: [{ code: 17000, message: "filters are required for this alert type" }] }),
+    () => assert.rejects(connectorProvider("cloudflare").verify(credentials), /Cloudflare refused the request: filters are required/u),
+  );
 });
 
 /* Several logins: each reaches its own accounts, and commands name the account they act on. */
@@ -265,14 +246,6 @@ const twoLogins = { webhookSecret: "cf-secret", ingressKey: "ingress-key", accou
 /* Each token sees only its own account, as two Cloudflare users would. */
 const perToken = { "GET accounts": (call) => call.authorization === "Bearer token-a"
   ? [{ id: ACCOUNT, name: "Acme" }] : [{ id: OTHER, name: "Side project" }] };
-
-async function actWith(credentialsValue, body, routes) {
-  const parsed = parseActionCommand("cloudflare", body);
-  const action = CLOUDFLARE_ACTIONS[parsed.actionId];
-  const input = action.parse(parsed.statement);
-  assert.equal(typeof input, "object", String(input));
-  return withApi(routes, () => action.execute({ credentials: credentialsValue }, input));
-}
 
 test("a command naming another account runs with the login that reaches it", async () => {
   const route = `GET accounts/${OTHER}/workers/scripts/side-web/deployments`;
@@ -366,24 +339,20 @@ test("only expiring login grants are renewed, and a refused renewal keeps that l
   const stale = { ...storedLogin(LOGIN_A, "token-a", [{ id: ACCOUNT, name: "Acme" }]), expiresAt: Date.now() - 1 };
   const fresh = storedLogin(LOGIN_B, "token-b", [{ id: OTHER, name: "Side" }]);
   const revoked = { ...stale, id: "33333333-3333-4333-8333-333333333333", refreshToken: "revoked", accounts: [] };
-  const original = globalThis.fetch;
   const used = [];
-  globalThis.fetch = async (_url, init) => {
+  await withFetch(async (_url, init) => {
     const refresh = new URLSearchParams(String(init.body)).get("refresh_token");
     used.push(refresh);
     return refresh === "revoked" ? Response.json({ error: "invalid_grant" }, { status: 400 })
       : Response.json({ access_token: "token-a2", refresh_token: "token-a-refresh2", expires_in: 3600 });
-  };
-  try {
+  }, async () => {
     const fields = await refreshOAuthFields({ CONNECTOR_CLOUDFLARE_CLIENT_ID: "id", CONNECTOR_CLOUDFLARE_CLIENT_SECRET: "secret" },
       "cloudflare", { logins: JSON.stringify([stale, fresh, revoked]) });
     const next = parseCloudflareLogins(fields.logins);
     assert.deepEqual(used.sort(), ["revoked", "token-a-refresh"], "the unexpired login is not renewed");
     assert.deepEqual(next.map((login) => login.accessToken), ["token-a2", "token-b", "token-a"]);
     assert.equal(next[0].refreshToken, "token-a-refresh2");
-  } finally {
-    globalThis.fetch = original;
-  }
+  });
 });
 
 test("D1 queries run one read-only statement and show bounded rows", async () => {
@@ -456,18 +425,14 @@ test("logins are not counted, and every page of accounts is read", async () => {
 
   const page = (from, count) => Array.from({ length: count }, (_, index) =>
     ({ id: (from + index).toString(16).padStart(32, "a"), name: `A${from + index}` }));
-  const original = globalThis.fetch;
-  globalThis.fetch = async (url) => {
+  await withFetch(async (url) => {
     const number = Number(new URL(String(url)).searchParams.get("page"));
     return Response.json({ success: true, result: number === 1 ? page(0, 50) : page(50, 3),
       result_info: { page: number, total_pages: 2 } });
-  };
-  try {
-    const { value } = { value: await CLOUDFLARE_ACTIONS.list_accounts.execute({ credentials: { oauthToken: "t" } }, {}) };
+  }, async () => {
+    const value = await CLOUDFLARE_ACTIONS.list_accounts.execute({ credentials: { oauthToken: "t" } }, {});
     assert.match(value.summary, /^53 Cloudflare accounts reachable/u, "accounts past the first page are reachable");
-  } finally {
-    globalThis.fetch = original;
-  }
+  });
 });
 
 const ZONE = "abcdefabcdefabcdefabcdefabcdefab";
@@ -562,62 +527,32 @@ test("a login without DNS access does not hide another login that reaches the sa
   const sameAccount = { webhookSecret: "cf-secret", ingressKey: "ingress-key", accountId: ACCOUNT,
     logins: JSON.stringify([storedLogin(LOGIN_A, "token-a", [{ id: ACCOUNT, name: "Acme" }]),
       storedLogin(LOGIN_B, "token-b", [{ id: ACCOUNT, name: "Acme" }])]) };
-  const dnsByToken = (allowed) => (call) => call.authorization === `Bearer ${allowed}`
-    ? [{ type: "A", name: "xmatrix.page", content: "192.0.2.1" }] : undefined;
-  const refusing = (allowed) => {
-    const original = globalThis.fetch;
-    const calls = [];
-    globalThis.fetch = async (url, init = {}) => {
-      const method = init.method ?? "GET";
-      const path = new URL(String(url)).pathname.replace("/client/v4/", "");
-      const authorization = new Headers(init.headers).get("authorization");
-      calls.push({ method, path, authorization, body: init.body ? JSON.parse(init.body) : undefined });
-      if (path === "accounts") return Response.json({ success: true, result: [{ id: ACCOUNT, name: "Acme" }] });
-      if (allowed && authorization !== `Bearer ${allowed}`) {
-        return Response.json({ success: false, errors: [{ code: 10000, message: "Authentication error" }] }, { status: 403 });
-      }
-      if (path === "zones") return Response.json({ success: true, result: [{ id: ZONE, name: "xmatrix.page", status: "active" }] });
-      if (method === "GET" && path === `zones/${ZONE}/dns_records`) return Response.json({ success: true, result: dnsByToken(allowed)({ authorization }) ?? [] });
-      if (method === "POST" && path === `zones/${ZONE}/dns_records`) return Response.json({ success: true, result: { id: "rec" } });
-      return Response.json({ success: false, errors: [{ code: 7003, message: "no route" }] }, { status: 404 });
+  const authDenied = () => Response.json({ success: false, errors: [{ code: 10000, message: "Authentication error" }] }, { status: 403 });
+  const routesFor = (allowed) => {
+    const guard = (value) => (call) => (allowed && call.authorization !== `Bearer ${allowed}` ? authDenied() : value);
+    return {
+      ...oneAccount,
+      "GET zones": guard([{ id: ZONE, name: "xmatrix.page", status: "active" }]),
+      [`GET zones/${ZONE}/dns_records`]: guard([{ type: "A", name: "xmatrix.page", content: "192.0.2.1" }]),
+      [`POST zones/${ZONE}/dns_records`]: guard({ id: "rec" }),
     };
-    return { calls, restore: () => { globalThis.fetch = original; } };
-  };
-  const run = async (credentialsValue, body) => {
-    const parsed = parseActionCommand("cloudflare", body);
-    const action = CLOUDFLARE_ACTIONS[parsed.actionId];
-    return action.execute({ credentials: credentialsValue }, action.parse(parsed.statement));
   };
 
-  let api = refusing("token-b");
-  try {
-    const listed = await run(sameAccount, "@cloudflare:list_dns:xmatrix.page");
-    assert.match(listed.summary, /xmatrix\.page: 1 DNS records/u);
-    const added = await run(sameAccount, "@cloudflare:put_dns:xmatrix.page CNAME beta beta.example.pages.dev proxied");
-    assert.match(added.summary, /Added CNAME beta\.xmatrix\.page \(proxied\)/u);
-    const posts = api.calls.filter((call) => call.method === "POST");
-    assert.deepEqual(posts.map((call) => call.authorization), ["Bearer token-a", "Bearer token-b"],
-      "the refused write changed nothing, so it is retried with the login that holds DNS access");
-    const post = posts.at(-1);
-    assert.deepEqual(post.body, { type: "CNAME", name: "beta.xmatrix.page", content: "beta.example.pages.dev", ttl: 1, proxied: true });
-  } finally {
-    api.restore();
-  }
+  const listed = await actWith(sameAccount, "@cloudflare:list_dns:xmatrix.page", routesFor("token-b"));
+  assert.match(listed.value.summary, /xmatrix\.page: 1 DNS records/u);
+  const added = await actWith(sameAccount, "@cloudflare:put_dns:xmatrix.page CNAME beta beta.example.pages.dev proxied", routesFor("token-b"));
+  assert.match(added.value.summary, /Added CNAME beta\.xmatrix\.page \(proxied\)/u);
+  const posts = added.calls.filter((call) => call.method === "POST");
+  assert.deepEqual(posts.map((call) => call.authorization), ["Bearer token-a", "Bearer token-b"],
+    "the refused write changed nothing, so it is retried with the login that holds DNS access");
+  assert.deepEqual(posts.at(-1).body, { type: "CNAME", name: "beta.xmatrix.page", content: "beta.example.pages.dev", ttl: 1, proxied: true });
 
-  api = refusing("token-c");
-  try {
-    await assert.rejects(run(sameAccount, "@cloudflare:list_dns:xmatrix.page"),
-      /Reconnect Cloudflare in Apps to grant zone, DNS and registrar access on Acme \(none of the 2 connected logins that reach it \(connected 2026-10-17; connected 2026-10-17\) holds it\): sign in as a Cloudflare user of that account/u);
-  } finally {
-    api.restore();
-  }
+  await assert.rejects(actWith(sameAccount, "@cloudflare:list_dns:xmatrix.page", routesFor("token-c")),
+    /Reconnect Cloudflare in Apps to grant zone, DNS and registrar access on Acme \(none of the 2 connected logins that reach it \(connected 2026-10-17; connected 2026-10-17\) holds it\): sign in as a Cloudflare user of that account/u);
 });
 
 test("put_dns proxies only A, AAAA and CNAME records, and only when asked", () => {
-  const parse = (body) => {
-    const parsed = parseActionCommand("cloudflare", body);
-    return CLOUDFLARE_ACTIONS.put_dns.parse(parsed.statement);
-  };
+  const parse = (body) => parseCommand(body).input;
   assert.equal(parse("@cloudflare:put_dns:xmatrix.page CNAME beta beta.example.pages.dev proxied").proxied, "1");
   assert.equal(parse("@cloudflare:put_dns:xmatrix.page CNAME beta beta.example.pages.dev").proxied, undefined);
   assert.equal(parse("@cloudflare:put_dns:xmatrix.page TXT www says proxied").content, "says proxied",
@@ -626,58 +561,35 @@ test("put_dns proxies only A, AAAA and CNAME records, and only when asked", () =
 });
 
 test("list_worker_secrets and put_worker_secret manage Worker secrets without echoing values", async () => {
-  const parse = (body) => {
-    const parsed = parseActionCommand("cloudflare", body);
-    return CLOUDFLARE_ACTIONS[parsed.actionId].parse(parsed.statement);
-  };
+  const parse = (body) => parseCommand(body).input;
   assert.deepEqual(parse("@cloudflare:list_worker_secrets:billing-api"), { script: "billing-api" });
   assert.deepEqual(parse("@cloudflare:put_worker_secret:billing-api SENTRY_DSN https://pub@o1.ingest.sentry.io/42"), {
     script: "billing-api", name: "SENTRY_DSN", value: "https://pub@o1.ingest.sentry.io/42",
   });
-  assert.equal(typeof parse("@cloudflare:put_worker_secret:billing-api 1BAD val"), "string");
-  assert.equal(typeof parse("@cloudflare:put_worker_secret:billing-api SENTRY_DSN"), "string");
-  assert.equal(typeof parse("@cloudflare:put_worker_secret:billing-api SENTRY_DSN line1\nline2"), "string");
+  for (const bad of ["@cloudflare:put_worker_secret:billing-api 1BAD val", "@cloudflare:put_worker_secret:billing-api SENTRY_DSN",
+    "@cloudflare:put_worker_secret:billing-api SENTRY_DSN line1\nline2"]) {
+    assert.equal(typeof parse(bad), "string", bad);
+  }
 
   const secretValue = "https://0123456789abcdef0123456789abcdef@o12345.ingest.us.sentry.io/999";
-  const original = globalThis.fetch;
-  const calls = [];
-  globalThis.fetch = async (url, init = {}) => {
-    const method = init.method ?? "GET";
-    const path = new URL(String(url)).pathname.replace("/client/v4/", "");
-    calls.push({ method, path, body: init.body ? JSON.parse(init.body) : undefined });
-    if (path === "accounts") return Response.json({ success: true, result: [{ id: ACCOUNT, name: "Acme" }] });
-    if (method === "GET" && path === `accounts/${ACCOUNT}/workers/scripts/billing-api/secrets`) {
-      return Response.json({ success: true, result: [{ name: "SENTRY_DSN", type: "secret_text" }] });
-    }
-    if (method === "PUT" && path === `accounts/${ACCOUNT}/workers/scripts/billing-api/secrets`) {
-      return Response.json({ success: true, result: { name: "SENTRY_DSN", type: "secret_text" } });
-    }
-    return Response.json({ success: false, errors: [{ code: 7003, message: "no route" }] }, { status: 404 });
-  };
-  try {
-    const creds = { apiToken: "cf-token", accountId: ACCOUNT };
-    const listed = await CLOUDFLARE_ACTIONS.list_worker_secrets.execute({ credentials: creds }, { script: "billing-api" });
-    assert.match(listed.summary, /billing-api: 1 secret/u);
-    assert.match(listed.summary, /SENTRY_DSN\s+secret_text/u);
+  const secretRoute = `accounts/${ACCOUNT}/workers/scripts/billing-api/secrets`;
+  const creds = { apiToken: "cf-token", accountId: ACCOUNT };
+  const secretRoutes = { ...oneAccount, [`GET ${secretRoute}`]: [{ name: "SENTRY_DSN", type: "secret_text" }],
+    [`PUT ${secretRoute}`]: { name: "SENTRY_DSN", type: "secret_text" } };
+  const { value: listed } = await withApi(secretRoutes, () => CLOUDFLARE_ACTIONS.list_worker_secrets.execute({ credentials: creds }, { script: "billing-api" }));
+  assert.match(listed.summary, /billing-api: 1 secret/u);
+  assert.match(listed.summary, /SENTRY_DSN\s+secret_text/u);
 
-    const put = await CLOUDFLARE_ACTIONS.put_worker_secret.execute({ credentials: creds }, {
-      script: "billing-api", name: "SENTRY_DSN", value: secretValue,
-    });
-    assert.equal(put.summary, `Set secret SENTRY_DSN on Worker billing-api (${secretValue.length} chars).`);
-    assert.ok(!put.summary.includes(secretValue), "receipt never echoes the secret value");
-    const putCall = calls.find((c) => c.method === "PUT");
-    assert.deepEqual(putCall?.body, { name: "SENTRY_DSN", text: secretValue, type: "secret_text" });
-  } finally {
-    globalThis.fetch = original;
-  }
+  const { value: put, calls } = await withApi(secretRoutes, () => CLOUDFLARE_ACTIONS.put_worker_secret.execute({ credentials: creds }, {
+    script: "billing-api", name: "SENTRY_DSN", value: secretValue,
+  }));
+  assert.equal(put.summary, `Set secret SENTRY_DSN on Worker billing-api (${secretValue.length} chars).`);
+  assert.ok(!put.summary.includes(secretValue), "receipt never echoes the secret value");
+  assert.deepEqual(calls.find((c) => c.method === "PUT")?.body, { name: "SENTRY_DSN", text: secretValue, type: "secret_text" });
 });
 
 test("send_email validates addresses, freezes account in prepare, sends via Email Sending, and retries missing scope", async () => {
-  const parse = (body) => {
-    const parsed = parseActionCommand("cloudflare", body);
-    assert.ok(parsed, body);
-    return CLOUDFLARE_ACTIONS.send_email.parse(parsed.statement);
-  };
+  const parse = (body) => parseCommand(body).input;
   assert.deepEqual(parse(`@cloudflare:send_email:${OTHER}/alice@example.com from:hello@madebyrobot.net reply_to:support@madebyrobot.net Quarterly update\nHello Alice,\nLine 2.`), {
     account: OTHER,
     to: "alice@example.com",

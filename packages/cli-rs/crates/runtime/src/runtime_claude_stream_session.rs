@@ -418,15 +418,17 @@ impl ClaudeStreamInterrupter {
     }
 
     /// Withdraw every parked question: a message the person typed instead
-    /// supersedes them, and Claude must not wait on a card any longer.
-    pub(crate) async fn cancel_questions(&self) {
-        for parked in self.controls.questions.drain() {
+    /// supersedes them (or the turn was interrupted), and Claude must not wait on a card any longer.
+    pub(crate) async fn cancel_questions_with_reason(&self, reason: Option<&str>) {
+        let message = if reason == Some("interrupted") {
+            "This turn was interrupted; the question card was cancelled."
+        } else {
+            "The person answered in the channel instead of on the question card; their message follows."
+        };
+        for parked in self.controls.questions.drain_with_reason(reason) {
             write_claude_control_line(
                 &self.stdin,
-                &claude_permission_response(
-                    &parked.request_id,
-                    Err("The person answered in the channel instead of on the question card; their message follows."),
-                ),
+                &claude_permission_response(&parked.request_id, Err(message)),
             )
             .await;
         }
@@ -520,8 +522,8 @@ impl crate::ActiveTurnInterrupter for ClaudeStreamInterrupter {
     async fn answer_question(&self, reply: &QuestionnaireReply) -> bool {
         Self::answer_question(self, reply).await
     }
-    async fn cancel_questions(&self) {
-        Self::cancel_questions(self).await;
+    async fn cancel_questions_with_reason(&self, reason: Option<&str>) {
+        Self::cancel_questions_with_reason(self, reason).await;
     }
     async fn steer_active_turn_blocks(&self, blocks: Vec<Value>) -> error::Result<bool> {
         Self::steer_active_turn_blocks(self, blocks).await

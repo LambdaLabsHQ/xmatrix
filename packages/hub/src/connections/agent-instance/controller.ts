@@ -22,6 +22,8 @@ const AGENT_INSTANCE_MESSAGE_TYPES = new Set([
   "presence_update",
   "agent_model_switch_result",
   "agent_effort_switch_result",
+  "agent_turn_interrupt_result",
+  "agent_control_switch_applied",
   "agent_lifecycle",
   "agent_turn_retry",
   "harness_question_closed",

@@ -2,16 +2,15 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import { verifyTelegram, TELEGRAM_ACTIONS } from "../src/connectors/actions/chat-webhooks.ts";
 import { connectorProvider } from "../src/connectors/registry.ts";
+import { withFetch } from "./support/fetch-responses.mjs";
 const token = "123456789:fixture_bot_token_123456789";
 
-async function withProvider(response, callback) {
-  const original = globalThis.fetch;
+function withProvider(response, callback) {
   const calls = [];
-  globalThis.fetch = async (url, init = {}) => {
+  return withFetch(async (url, init = {}) => {
     calls.push({ url: String(url), method: init.method ?? "GET", body: init.body });
     return new Response(JSON.stringify(response.body), { status: response.status ?? 200 });
-  };
-  try { await callback(calls); } finally { globalThis.fetch = original; }
+  }, () => callback(calls));
 }
 
 test("Telegram Check verifies the bot on the official read-only API", async () => {

@@ -12,7 +12,7 @@ import {
 } from "./agent-mention-spawn.fixture.mjs";
 import {
   channelSpaceId, connectDaemon, createClosedChannel, createWorkspace, isSpawnOf, postAutoLaunch, registerTestAgent,
-  sendSpawnResult, sendStopResult, startPgHubWorker, testMachine,
+  sendSpawnResult, sendStopResult, startMockUserHubWorker, testMachine,
 } from "./agent-launch-postgres.fixture.mjs";
 import {
   grantRegistrationRepository,
@@ -20,14 +20,7 @@ import {
 
 test("owner delete makes an Agent Instance permanently unavailable to reborn", async () => {
   const userId = `daemon-reborn-fence-e2e-${randomUUID()}`;
-  const worker = await startPgHubWorker({
-    vars: {
-      XMATRIX_MOCK_AUTH_TOKEN: MOCK_TOKEN,
-      XMATRIX_MOCK_AUTH_USER_ID: userId,
-      XMATRIX_MOCK_AUTH_EMAIL: "daemon-reborn-fence-e2e@example.com",
-      XMATRIX_MOCK_AUTH_NAME: "Daemon Reborn Fence E2E",
-    },
-  });
+  const worker = await startMockUserHubWorker({ id: userId, email: "daemon-reborn-fence-e2e@example.com", name: "Daemon Reborn Fence E2E" });
   let daemon;
   let foreignDaemon;
   let firstAgent;
@@ -272,14 +265,7 @@ test("owner delete fences an in-flight remote-repo spawn before abandoning its p
 
 test("a failed daemon stop result answers on its command that the process may still run", async () => {
   const userId = `daemon-stop-failed-e2e-${randomUUID()}`;
-  const worker = await startPgHubWorker({
-    vars: {
-      XMATRIX_MOCK_AUTH_TOKEN: MOCK_TOKEN,
-      XMATRIX_MOCK_AUTH_USER_ID: userId,
-      XMATRIX_MOCK_AUTH_EMAIL: "daemon-stop-failed-e2e@example.com",
-      XMATRIX_MOCK_AUTH_NAME: "Daemon Stop Failed E2E",
-    },
-  });
+  const worker = await startMockUserHubWorker({ id: userId, email: "daemon-stop-failed-e2e@example.com", name: "Daemon Stop Failed E2E" });
   let daemon;
   try {
     const auth = { Authorization: `Bearer ${MOCK_TOKEN}` };

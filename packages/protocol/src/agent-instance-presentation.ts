@@ -27,7 +27,8 @@ export type AgentMessagePresentation = Pick<AgentInstancePresentation, "goal" | 
 const DURABLE_FIELDS = {
   clientVersion: true, hostName: true, workspace: true, workspaceName: true,
   runWorktreeBaseRef: true, gitBranch: true, capabilities: true, goal: true,
-  model: true, models: true, modelsObservedAt: true, effort: true, commands: true,
+  model: true, models: true, modelsObservedAt: true, effort: true,
+  pendingModel: true, pendingEffort: true, commands: true,
   parameters: true, parametersObservedAt: true, statusChips: true, usage: true,
 } satisfies Record<AgentInstanceDurableKey, true>;
 export const AGENT_INSTANCE_DURABLE_KEYS = Object.keys(DURABLE_FIELDS) as AgentInstanceDurableKey[];
@@ -116,6 +117,12 @@ export function mergeAgentInstancePresentation(
     set("modelsObservedAt", models?.length ? new Date().toISOString() : undefined);
   }
   if (hasOwn(update, "effort")) set("effort", cleanText(update.effort, 64));
+  if (hasOwn(update, "pendingModel")) {
+    set("pendingModel", update.pendingModel === null ? undefined : cleanModelId(update.pendingModel));
+  }
+  if (hasOwn(update, "pendingEffort")) {
+    set("pendingEffort", update.pendingEffort === null ? undefined : cleanText(update.pendingEffort, 64));
+  }
   if (hasOwn(update, "parameters")) {
     const parameters = cleanParameters(update.parameters) ?? [];
     set("parameters", parameters);
@@ -187,6 +194,8 @@ export function normalizeAgentInstanceDurablePresentation(input: unknown): Agent
     models,
     modelsObservedAt: observedAt(value.modelsObservedAt),
     effort,
+    pendingModel: cleanModelId(value.pendingModel),
+    pendingEffort: cleanText(value.pendingEffort, 64),
     commands: cleanCommands(value.commands),
     parameters: cleanParameters(value.parameters),
     parametersObservedAt: observedAt(value.parametersObservedAt),

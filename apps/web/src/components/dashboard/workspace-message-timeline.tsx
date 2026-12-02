@@ -112,7 +112,7 @@ import { MessagePicturesContext } from "./inline-pictures";
 import { MachineOfflineNotice } from "./machine-offline-notice";
 import { MediaDownloadProgress, MediaPlayer, MessageVideoAttachment } from "./media-player";
 import { channelMentionCandidates, type MentionLocalContext } from "./mention-complete";
-import { InvocationAccessError, isInvocationSource } from "./mention-invocation-query";
+import { InvocationAccessError, invocationSourceMessages } from "./mention-invocation-query";
 import {
   MentionReadChannelScopeProvider,
   MentionReadMessageScopeProvider,
@@ -229,10 +229,13 @@ import { useTimelineReadingAnchor } from "./timeline-reading-anchor";
 import { beginTimelineSendRise, isJustSentRow, playSentRowEntrance } from "./timeline-send-rise";
 import {
   attachmentCopyLabel,
+  collectVisibleRowScopes,
   computeExposedHighWater,
+  EMPTY_RETAINED_EXECUTIONS,
   groupBySourceMessageId,
   heldScope,
   isStopCommand,
+  mergeRetainedExecutions,
   messageAnchorId,
   messageCopyText,
   resolveNextFirstItemIndex,
@@ -434,6 +437,36 @@ export const MessageTimeline = memo(function MessageTimeline({
   );
   const refetchAgentLaunches = agentLaunchQuery.refetch;
   const invocationQueryData = agentLaunchQuery.error instanceof InvocationAccessError ? undefined : agentLaunchQuery.data;
+  const timelineById = useMemo(
+    () => new Map(timeline.map((m) => [m.messageId || m.id, m] as const)),
+    [timeline],
+  );
+  const settledInvocationSourceIds = useMemo(
+    () => (
+      !agentLaunchQuery.isPlaceholderData && !agentLaunchQuery.isFetching && agentLaunchQuery.isSuccess
+        ? invocationSourceMessages(timeline, visibleInvocationIds).map((m) => m.messageId || m.id)
+        : undefined
+    ),
+    [
+      agentLaunchQuery.isPlaceholderData,
+      agentLaunchQuery.isFetching,
+      agentLaunchQuery.isSuccess,
+      timeline,
+      visibleInvocationIds,
+    ],
+  );
+  const retainedExecutionsRef = useRef(EMPTY_RETAINED_EXECUTIONS);
+  const autoFoldExecutions = useMemo(() => {
+    const next = mergeRetainedExecutions(retainedExecutionsRef.current, {
+      channelId: channel?.id,
+      reset: agentLaunchQuery.error instanceof InvocationAccessError,
+      timelineIdSet: timelineById,
+      freshExecutions: invocationQueryData?.executions,
+      settledSourceIds: settledInvocationSourceIds,
+    });
+    retainedExecutionsRef.current = next;
+    return next.executions;
+  }, [channel?.id, agentLaunchQuery.error, timelineById, invocationQueryData?.executions, settledInvocationSourceIds]);
 
   const heldInvocationMapsRef = useRef<{
     launches: Map<string, SerializedAgentLaunch[]>;
@@ -730,7 +763,7 @@ export const MessageTimeline = memo(function MessageTimeline({
     const foldedRows = inPageMargin
       ? positionedRows
       : applyAutoFoldToTimelineRows(positionedRows, {
-        executions: invocationQueryData?.executions,
+        executions: autoFoldExecutions,
         activeWorkingPresence: workingCursors,
         pageEditsByMessage,
         ...(arrivalReadSequence > 0 ? { lastReadSequence: arrivalReadSequence } : {}),
@@ -748,7 +781,7 @@ export const MessageTimeline = memo(function MessageTimeline({
     asksByMessage,
     unifiedDocumentFlow,
     inPageMargin,
-    invocationQueryData?.executions,
+    autoFoldExecutions,
     workingCursors,
     pageEditsByMessage,
     arrivalReadSequence,
@@ -974,14 +1007,12 @@ export const MessageTimeline = memo(function MessageTimeline({
   }, [hasOlderMessages, hasTimelineRows, loading, opening, requestOlderHistoryIfEligible, timelineScrollRoot]);
 
   const handleTimelineAtTopStateChange = useStableCallback((atTop: boolean) => { if (atTop) requestOlderHistoryIfEligible(); });
-  const timelineIdSet = useMemo(() => new Set(timeline.map((m) => m.messageId || m.id)), [timeline]);
 
   const handleTimelineItemsRendered = useStableCallback((items: ListItem<TimelineItem>[]) => {
     if (channel?.id) {
-      setVisibleInvocationScope((prev) => heldScope(prev, channel.id, items.flatMap(({ data }) =>
-        data && timelineIdSet.has(data.messageId || data.id) && isInvocationSource(data) ? [data.messageId || data.id] : [])));
-      setVisibleAgentScope((prev) => heldScope(prev, channel.id, items.flatMap(({ data }) =>
-        data && data.senderKind === "agent" && data.messageId && !data.writing && timelineIdSet.has(data.messageId) ? [data.messageId] : [])));
+      const { invocationIds, agentIds } = collectVisibleRowScopes(items, timelineById);
+      setVisibleInvocationScope((prev) => heldScope(prev, channel.id, invocationIds));
+      setVisibleAgentScope((prev) => heldScope(prev, channel.id, agentIds));
     }
     for (const [cid, seq] of computeExposedHighWater(items, channel?.id)) stableOnMessageExposed(cid, seq);
   });

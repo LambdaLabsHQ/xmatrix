@@ -8,7 +8,7 @@ import {
   test,
 } from "./agent-mention-spawn.fixture.mjs";
 import { connectDaemon, createClosedChannel, createRoutableAgent, homeSpaceId, REGISTERED_DAEMON_CAPABILITIES,
-  startPgHubWorker, testMachine } from "./agent-launch-postgres.fixture.mjs";
+  startMockUserHubWorker, startPgHubWorker, testMachine } from "./agent-launch-postgres.fixture.mjs";
 import { Client } from "pg";
 
 async function channelRowCount(connectionString, channelId) {
@@ -47,10 +47,7 @@ test("concurrent PostgreSQL test workers never share the database their Launch c
 // A conversation's About is one text task on the Machine of someone who reads the conversation:
 // the harness is handed that conversation and nothing else, and xMatrix writes its answer.
 test("a conversation's About is written by xMatrix from one text task that reads only that conversation", async () => {
-  const worker = await startPgHubWorker({ vars: {
-    XMATRIX_MOCK_AUTH_TOKEN: MOCK_TOKEN, XMATRIX_MOCK_AUTH_USER_ID: `channel-about-e2e-${randomUUID()}`,
-    XMATRIX_MOCK_AUTH_EMAIL: "channel-about-e2e@example.com", XMATRIX_MOCK_AUTH_NAME: "Channel About E2E",
-  } });
+  const worker = await startMockUserHubWorker({ id: `channel-about-e2e-${randomUUID()}`, email: "channel-about-e2e@example.com", name: "Channel About E2E" });
   let daemon;
   try {
     const auth = { Authorization: `Bearer ${MOCK_TOKEN}` };
@@ -140,10 +137,7 @@ test("a conversation's About is written by xMatrix from one text task that reads
 // Hub falls back once to another Machine so auto-naming still succeeds, and the
 // failed registration's breaker keeps subsequent tasks on the healthy Machine.
 test("a failed About task falls back once to another Machine and trips the failing one", async () => {
-  const worker = await startPgHubWorker({ vars: {
-    XMATRIX_MOCK_AUTH_TOKEN: MOCK_TOKEN, XMATRIX_MOCK_AUTH_USER_ID: `channel-about-fallback-${randomUUID()}`,
-    XMATRIX_MOCK_AUTH_EMAIL: "channel-about-fallback@example.com", XMATRIX_MOCK_AUTH_NAME: "Channel About Fallback",
-  } });
+  const worker = await startMockUserHubWorker({ id: `channel-about-fallback-${randomUUID()}`, email: "channel-about-fallback@example.com", name: "Channel About Fallback" });
   let firstDaemon, secondDaemon;
   try {
     const auth = { Authorization: `Bearer ${MOCK_TOKEN}` };

@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
+import { withProviderResponses } from "./support/fetch-responses.mjs";
 import { NOTION_ACTIONS } from "../src/connectors/actions/notion.ts";
 import { notionReadTarget } from "../src/connectors/actions/notion-read.ts";
 import { actionRefusal } from "../src/connectors/connector-commands.ts";
@@ -14,14 +15,9 @@ const block = (id, text, extra = {}) => ({ object: "block", id, type: "paragraph
 const list = (results, extra = {}) => ({ results, has_more: false, next_cursor: null, ...extra });
 
 async function fetched(responses, operation = () => NOTION_ACTIONS.read_page.execute({ credentials: { integrationToken: "fixture-token" } }, { page })) {
-  const original = globalThis.fetch, calls = [];
-  globalThis.fetch = async (url, init = {}) => {
-    calls.push({ url: new URL(url), method: init.method ?? "GET", headers: new Headers(init.headers) });
-    const response = responses.shift(); assert.ok(response, `unexpected provider call: ${url}`);
-    if (response.error) throw response.error;
-    return new Response(JSON.stringify(response.body ?? response), { status: response.status ?? 200 });
-  };
-  try { return { result: await operation(), calls }; } finally { globalThis.fetch = original; }
+  const { result, calls } = await withProviderResponses(
+    responses.map(r => r.error || "body" in r || "status" in r ? r : { body: r }), operation);
+  return { result, calls: calls.map(call => ({ ...call, url: new URL(call.url) })) };
 }
 
 test("Notion reads accept explicit ids and official page URLs, refuse other addresses and text", () => {

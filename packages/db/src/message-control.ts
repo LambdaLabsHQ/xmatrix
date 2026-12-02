@@ -13,7 +13,7 @@ import { authorizeMessageInvocationSelections, bodyWithoutInvocationSelections, 
 import { ONBOARDING_MESSAGE_KIND, parseRegistrationResourceLimits, validateRegistrationAdmission, type AgentRegistrationKey, type ChannelMemberPresence, type MessageCommitReceipt } from "@xmatrix/protocol";
 import { readChannelInstances, type AgentInstanceRecord } from "./channel-agent-presence.js";
 import { ACTIVE_RUN_STATUS_SQL, defaultMessagePosition, isValidMessagePosition, parseAgentRegistrationKey, repoSummonReference, channelVisibilityScope, isReservedAnnotationNamespace, QUESTIONNAIRE_STATE_ANNOTATION_NAMESPACE, questionnaireStateOf,
-  SYSTEM_ANNOTATION_AUTHOR, type QuestionnaireState } from "@xmatrix/protocol";
+  sha256Hex, SYSTEM_ANNOTATION_AUTHOR, type QuestionnaireState } from "@xmatrix/protocol";
 import { atomicAttentionTargets, MAX_ATTENTION_TARGETS } from "./message-attention-targets.js";
 
 import type { AuthorityDatabase, DatabaseTransaction } from "./contracts.js";
@@ -3171,6 +3171,34 @@ export class PostgresMessageRepository {
     payload: Record<string, unknown>;
     requestDigest: string;
   }): Promise<Record<string, unknown> | null> {
+    return this.patchSystemAnnotation({
+      requestId: input.requestId,
+      spaceId: input.spaceId,
+      channelId: input.channelId,
+      messageId: input.messageId,
+      namespace: input.namespace,
+      annotationId: input.annotationId,
+      requestDigest: input.requestDigest,
+      transform: () => input.payload,
+    });
+  }
+
+  /**
+   * Atomically read and rewrite one `system` annotation inside a single
+   * `FOR UPDATE` transaction on `data.messages`, preventing concurrent
+   * updates (such as two queued switches on the same message settling) from
+   * overwriting each other with stale snapshots.
+   */
+  async patchSystemAnnotation(input: {
+    requestId: string;
+    spaceId: string;
+    channelId: string;
+    messageId: string;
+    namespace: string;
+    annotationId: string;
+    requestDigest?: string;
+    transform: (previousPayload: Record<string, unknown> | undefined) => Record<string, unknown> | null;
+  }): Promise<Record<string, unknown> | null> {
     const { requestId, spaceId, channelId } = channelRequest(input);
     const messageId = bounded(input.messageId, "messageId");
     const namespace = bounded(input.namespace, "namespace", 160);
@@ -3178,7 +3206,7 @@ export class PostgresMessageRepository {
       "invalid_command", 400, "A system annotation needs a reserved namespace",
     );
     const annotationId = bounded(input.annotationId, "annotationId");
-    const requestDigest = digest(input.requestDigest, "requestDigest");
+    const explicitDigest = input.requestDigest ? digest(input.requestDigest, "requestDigest") : undefined;
     const commandKind = "message-system-annotation";
     const operation = "message.system-annotation";
     const principal = { kind: "system" as const, id: "xmatrix" };
@@ -3197,13 +3225,19 @@ export class PostgresMessageRepository {
       const collection = structuredClone(candidate.annotations_json) as Record<string, unknown>[];
       const index = collection.findIndex((entry) => entry.id === annotationId);
       const previous = index >= 0 ? collection[index] : undefined;
-      if (previous && JSON.stringify(previous.payload) === JSON.stringify(input.payload)) return null;
+      const previousPayload = previous?.payload && typeof previous.payload === "object" && !Array.isArray(previous.payload)
+        ? previous.payload as Record<string, unknown>
+        : undefined;
+      const nextPayload = input.transform(previousPayload);
+      if (!nextPayload) return null;
+      if (previous && JSON.stringify(previous.payload) === JSON.stringify(nextPayload)) return null;
+      const requestDigest = explicitDigest ?? await sha256Hex(JSON.stringify([namespace, messageId, nextPayload]));
       const now = new Date().toISOString();
       const expectedVersion = Number(candidate.entity_version);
       const entityVersion = expectedVersion + 1;
       const annotation = await putMessageAnnotation(transaction, "message_system_annotation_upsert_v2", {
         spaceId, channelId, messageId, annotationId, namespace, collection, index,
-        authorUserId: SYSTEM_ANNOTATION_AUTHOR, authorLabel: "xMatrix", payload: input.payload, now,
+        authorUserId: SYSTEM_ANNOTATION_AUTHOR, authorLabel: "xMatrix", payload: nextPayload, now,
       });
       // A judgment about a message is not new input to whatever it invoked,
       // so unlike an author's annotation it leaves the invocation version alone.
