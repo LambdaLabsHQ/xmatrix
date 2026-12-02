@@ -42,6 +42,14 @@ ipcRenderer.on("desktop:open-app-link", (_event, id: number, href: string) => {
   ipcRenderer.send("desktop:open-app-link-result", id, handled);
 });
 
+function subscribe<T>(channel: string, listener: (payload: T) => void): () => void {
+  const handler = (_event: Electron.IpcRendererEvent, payload: T) => listener(payload);
+  ipcRenderer.on(channel, handler);
+  return () => {
+    ipcRenderer.removeListener(channel, handler);
+  };
+}
+
 contextBridge.exposeInMainWorld("xmatrixDesktop", {
   client: "desktop",
   /* This shell takes `xmatrix://connect/oauth`: a connect started here comes back here from the browser. */
@@ -102,68 +110,29 @@ contextBridge.exposeInMainWorld("xmatrixDesktop", {
   installUpdate: () => ipcRenderer.invoke("desktop:install-update"),
   showUpdateNotification: (payload?: DesktopNotification) =>
     ipcRenderer.invoke("desktop:show-update-notification", payload),
-  onUpdateStatus: (listener: (status: DesktopUpdateStatus) => void) => {
-    const handler = (_event: Electron.IpcRendererEvent, status: DesktopUpdateStatus) => {
-      listener(status);
-    };
-    ipcRenderer.on("desktop:update-status", handler);
-    return () => {
-      ipcRenderer.removeListener("desktop:update-status", handler);
-    };
-  },
+  onUpdateStatus: (listener: (status: DesktopUpdateStatus) => void) =>
+    subscribe("desktop:update-status", listener),
   getFullScreen: (): Promise<boolean> => ipcRenderer.invoke("desktop:get-full-screen"),
-  onFullScreenChange: (listener: (fullScreen: boolean) => void) => {
-    const handler = (_event: Electron.IpcRendererEvent, fullScreen: boolean) => {
-      listener(fullScreen);
-    };
-    ipcRenderer.on("desktop:full-screen-changed", handler);
-    return () => {
-      ipcRenderer.removeListener("desktop:full-screen-changed", handler);
-    };
-  },
-  onDaemonStatus: (listener: (status: DesktopDaemonStatus) => void) => {
-    const handler = (_event: Electron.IpcRendererEvent, status: DesktopDaemonStatus) => {
-      listener(status);
-    };
-    ipcRenderer.on("desktop:daemon-status", handler);
-    return () => {
-      ipcRenderer.removeListener("desktop:daemon-status", handler);
-    };
-  },
+  onFullScreenChange: (listener: (fullScreen: boolean) => void) =>
+    subscribe("desktop:full-screen-changed", listener),
+  onDaemonStatus: (listener: (status: DesktopDaemonStatus) => void) =>
+    subscribe("desktop:daemon-status", listener),
   onDefaultProfileChanged: (listener: (event: DesktopDefaultProfileChanged) => void) => {
     let lastRevision = 0;
-    const handler = (_event: Electron.IpcRendererEvent, event: DesktopDefaultProfileChanged) => {
+    return subscribe<DesktopDefaultProfileChanged>("desktop:default-profile-changed", (event) => {
       if (!Number.isSafeInteger(event.revision) || event.revision <= lastRevision) return;
       lastRevision = event.revision;
       listener(event);
-    };
-    ipcRenderer.on("desktop:default-profile-changed", handler);
-    return () => {
-      ipcRenderer.removeListener("desktop:default-profile-changed", handler);
-    };
+    });
   },
-  onLocalProfileSelectionChanged: (listener: (selection: DesktopLocalProfileSelection) => void) => {
-    const handler = (_event: Electron.IpcRendererEvent, selection: DesktopLocalProfileSelection) => {
-      listener(selection);
-    };
-    ipcRenderer.on("desktop:local-profile-selection-changed", handler);
-    return () => {
-      ipcRenderer.removeListener("desktop:local-profile-selection-changed", handler);
-    };
-  },
+  onLocalProfileSelectionChanged: (listener: (selection: DesktopLocalProfileSelection) => void) =>
+    subscribe("desktop:local-profile-selection-changed", listener),
   onOpenAppLink: (listener: (href: string) => boolean) => {
     openAppLink = listener;
     return () => {
       if (openAppLink === listener) openAppLink = null;
     };
   },
-  onNotificationReply: (listener: (reply: DesktopNotificationReply) => void) => {
-    const handler = (_event: Electron.IpcRendererEvent, reply: DesktopNotificationReply) => {
-      listener(reply);
-    };
-    ipcRenderer.on("desktop:notification-reply", handler);
-    return () => {
-      ipcRenderer.removeListener("desktop:notification-reply", handler);
-    };
-  },
+  onNotificationReply: (listener: (reply: DesktopNotificationReply) => void) =>
+    subscribe("desktop:notification-reply", listener),
 });
