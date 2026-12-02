@@ -3,15 +3,7 @@ use super::daemon_report_terminal_rejection;
 use super::run_worktree;
 use super::select_headless_wrapper_executable;
 use super::{CodexTurnRequest, ImageBlockShape, MachineWorktreeDisposition, prompt_content_blocks};
-
-fn restore_daemon_test_env<const N: usize>(names: [&str; N], previous: [Option<std::ffi::OsString>; N]) {
-    for (name, value) in names.into_iter().zip(previous) {
-        match value {
-            Some(value) => unsafe { std::env::set_var(name, value) },
-            None => unsafe { std::env::remove_var(name) },
-        }
-    }
-}
+use xmatrix_test_support::{EnvGuard, TempDir};
 
 fn daemon_test_session(token: &str) -> super::config::CliSession {
     super::config::CliSession {
@@ -1386,18 +1378,13 @@ fn a_failed_update_holds_the_next_attempt_and_a_current_one_does_not() {
 
 #[tokio::test]
 async fn self_update_turned_off_is_reported_as_the_reason_not_silence() {
-    let _guard = test_process_env_lock();
-    let previous = xmatrix_cli_core::run_env::var_os("XMATRIX_SKIP_DAEMON_SELF_UPDATE");
-    unsafe { std::env::set_var("XMATRIX_SKIP_DAEMON_SELF_UPDATE", "1") };
+    let env = EnvGuard::new().set("XMATRIX_SKIP_DAEMON_SELF_UPDATE", "1");
     let reports = std::sync::Mutex::new(Vec::new());
     let attempt = daemon_self_update_attempt("https://hub.invalid", None, "notice", &|status| {
         reports.lock().expect("reports").push(status)
     })
     .await;
-    match previous {
-        Some(value) => unsafe { std::env::set_var("XMATRIX_SKIP_DAEMON_SELF_UPDATE", value) },
-        None => unsafe { std::env::remove_var("XMATRIX_SKIP_DAEMON_SELF_UPDATE") },
-    }
+    drop(env);
     assert!(matches!(attempt, DaemonSelfUpdateAttempt::Failed(ref error) if error.contains("XMATRIX_SKIP_DAEMON_SELF_UPDATE")));
     let reports = reports.into_inner().expect("reports");
     assert_eq!(reports.len(), 1);
@@ -1432,33 +1419,19 @@ fn daemon_spawn_cwd_ignores_relative_or_non_headless_values() {
 #[test]
 fn nested_unknown_subcommand_leaves_parent_run_status_untouched() {
     use clap::Parser;
-    let _guard = test_process_env_lock();
-    let root = std::env::temp_dir().join(format!("xmatrix-nested-cmd-{}", uuid::Uuid::new_v4()));
-    std::fs::create_dir_all(&root).unwrap();
+    let root = TempDir::new("nested-cmd");
     let status_path = root.join("run.status.json");
     write_daemon_run_status_marker_to_path(&status_path, "turn_running", false, None);
     let before = std::fs::read(&status_path).unwrap();
-    let names = [
-        "XMATRIX_HEADLESS",
-        "XMATRIX_RUN_ID",
-        "XMATRIX_AGENT_IDENTITY_ID_OVERRIDE",
-        "XMATRIX_SPAWN_RUNTIME",
-        "XMATRIX_RUN_STATUS_FILE",
-        "XMATRIX_BIN",
-    ];
-    let previous = names.map(std::env::var_os);
     let status = status_path.display().to_string();
-    let values = [
-        "1",
-        "run",
-        "agent:user:stable",
-        "grok",
-        status.as_str(),
-        "/opt/xmatrix/bin/xmatrix",
-    ];
-    for (name, value) in names.iter().zip(values) {
-        unsafe { std::env::set_var(name, value) };
-    }
+    let env = EnvGuard::new().set_many([
+        ("XMATRIX_HEADLESS", "1"),
+        ("XMATRIX_RUN_ID", "run"),
+        ("XMATRIX_AGENT_IDENTITY_ID_OVERRIDE", "agent:user:stable"),
+        ("XMATRIX_SPAWN_RUNTIME", "grok"),
+        ("XMATRIX_RUN_STATUS_FILE", status.as_str()),
+        ("XMATRIX_BIN", "/opt/xmatrix/bin/xmatrix"),
+    ]);
 
     let result = tokio::runtime::Builder::new_current_thread()
         .enable_all()
@@ -1471,13 +1444,8 @@ fn nested_unknown_subcommand_leaves_parent_run_status_untouched() {
             "future_subcommand",
             "read",
         ])));
+    drop(env);
 
-    for (name, value) in names.iter().zip(previous) {
-        match value {
-            Some(value) => unsafe { std::env::set_var(name, value) },
-            None => unsafe { std::env::remove_var(name) },
-        }
-    }
     let refusal = result.unwrap_err().to_string();
     assert!(
         refusal.contains("nested xmatrix runtime 'future_subcommand'; expected 'grok'"),
@@ -1488,7 +1456,6 @@ fn nested_unknown_subcommand_leaves_parent_run_status_untouched() {
         "{refusal}"
     );
     assert_eq!(std::fs::read(&status_path).unwrap(), before);
-    let _ = std::fs::remove_dir_all(&root);
 }
 
 #[test]
@@ -1862,21 +1829,15 @@ mod git_credential_revocation {
 fn with_run_token_fixture<F: std::future::Future<Output = ()>>(
     run: impl FnOnce() -> F + std::panic::UnwindSafe,
 ) {
-    let _guard = test_process_env_lock();
-    let names = [super::DAEMON_AUTH_URL_ENV, super::DAEMON_AUTH_CAPABILITY_ENV, "XMATRIX_CONFIG_DIR"];
-    let previous = names.map(std::env::var_os);
-    let root = std::env::temp_dir().join(format!("xmatrix-token-refresh-{}", uuid::Uuid::new_v4()));
-    std::fs::create_dir_all(&root).unwrap();
-    unsafe { std::env::set_var("XMATRIX_CONFIG_DIR", &root) };
-    let result = std::panic::catch_unwind(|| {
-        tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap().block_on(async {
-            let _ = rustls::crypto::ring::default_provider().install_default();
-            run().await;
-        });
+    let root = TempDir::new("token-refresh");
+    let _env = EnvGuard::new()
+        .set("XMATRIX_CONFIG_DIR", &root)
+        .remove(super::DAEMON_AUTH_URL_ENV)
+        .remove(super::DAEMON_AUTH_CAPABILITY_ENV);
+    tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap().block_on(async {
+        let _ = rustls::crypto::ring::default_provider().install_default();
+        run().await;
     });
-    restore_daemon_test_env(names, previous);
-    let _ = std::fs::remove_dir_all(root);
-    if let Err(panic) = result { std::panic::resume_unwind(panic); }
 }
 
 async fn fresh_run_token_fixture() -> tokio::task::JoinHandle<()> {
@@ -2330,20 +2291,16 @@ fn registration_spawn_uses_the_hub_registration_preset_and_bound_model() {
 /// directory the session belongs to and the current launch syntax, not `:new`.
 #[test]
 fn claude_reborn_in_a_foreign_cwd_is_refused_before_spawn() {
-    let _guard = test_process_env_lock();
-    let root =
-        std::env::temp_dir().join(format!("xmatrix-reborn-preflight-{}", uuid::Uuid::new_v4()));
+    let root = TempDir::new("reborn-preflight");
     let (config_dir, claude_dir) = (root.join("xmatrix-config"), root.join("claude-config"));
     let (slot, fresh) = (root.join("slot"), root.join("run-fresh"));
     let transcripts = claude_dir.join("projects").join("slot-project");
     for dir in [&config_dir, &slot, &fresh, &transcripts] {
         std::fs::create_dir_all(dir).unwrap();
     }
-    let previous = ["XMATRIX_CONFIG_DIR", "CLAUDE_CONFIG_DIR"].map(std::env::var_os);
-    unsafe {
-        std::env::set_var("XMATRIX_CONFIG_DIR", &config_dir);
-        std::env::set_var("CLAUDE_CONFIG_DIR", &claude_dir);
-    }
+    let _env = EnvGuard::new()
+        .set("XMATRIX_CONFIG_DIR", &config_dir)
+        .set("CLAUDE_CONFIG_DIR", &claude_dir);
     let transcript = transcripts.join("sess-slot.jsonl");
     std::fs::write(
         &transcript,
@@ -2389,9 +2346,6 @@ fn claude_reborn_in_a_foreign_cwd_is_refused_before_spawn() {
         missing.contains("no Claude transcript") && missing.contains("@claude repo:"),
         "{missing}"
     );
-
-    restore_daemon_test_env(["XMATRIX_CONFIG_DIR", "CLAUDE_CONFIG_DIR"], previous);
-    let _ = std::fs::remove_dir_all(root);
 }
 
 #[test]

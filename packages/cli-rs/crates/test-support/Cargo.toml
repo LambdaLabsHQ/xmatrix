@@ -6,4 +6,5 @@ license.workspace = true
 publish = false
 
 [dependencies]
+tokio = { workspace = true, features = ["io-util", "net", "rt"] }
 uuid = { workspace = true, features = ["v4"] }

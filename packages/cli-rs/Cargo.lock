@@ -3249,6 +3249,7 @@ dependencies = [
  "xmatrix-cli-agent",
  "xmatrix-cli-core",
  "xmatrix-cli-update",
+ "xmatrix-test-support",
 ]
 
 [[package]]
@@ -3418,6 +3419,7 @@ dependencies = [
  "xmatrix-history-cache",
  "xmatrix-process-tree",
  "xmatrix-repo-pool",
+ "xmatrix-test-support",
  "xmatrix-windows-continuity",
  "zeroize",
 ]
@@ -3446,6 +3448,7 @@ dependencies = [
  "tokio",
  "xmatrix-cli-core",
  "xmatrix-process-tree",
+ "xmatrix-test-support",
  "xmatrix-windows-continuity",
 ]
 
@@ -3525,6 +3528,7 @@ dependencies = [
 name = "xmatrix-test-support"
 version = "0.0.0"
 dependencies = [
+ "tokio",
  "uuid",
 ]
 

@@ -360,12 +360,7 @@ async fn request_repository_token_from(
 
 #[cfg(test)]
 mod tests {
-    mod http_fixture {
-        include!(concat!(
-            env!("CARGO_MANIFEST_DIR"),
-            "/tests/support/http_accept_fixture.rs"
-        ));
-    }
+    use xmatrix_test_support::http as http_fixture;
 
     use super::*;
     use tokio::io::{AsyncReadExt, AsyncWriteExt};

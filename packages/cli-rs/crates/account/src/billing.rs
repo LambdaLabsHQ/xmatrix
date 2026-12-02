@@ -200,12 +200,7 @@ pub fn page_url(hub: &str) -> Result<&'static str> {
 
 #[cfg(test)]
 mod tests {
-    mod http_sync_fixture {
-        include!(concat!(
-            env!("CARGO_MANIFEST_DIR"),
-            "/../core/tests/support/http_sync_fixture.rs"
-        ));
-    }
+    use xmatrix_test_support::http as http_sync_fixture;
 
     use super::*;
 

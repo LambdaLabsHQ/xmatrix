@@ -626,12 +626,7 @@ pub async fn cmd_decision_evidence(
 
 #[cfg(test)]
 mod tests {
-    mod http_sync_fixture {
-        include!(concat!(
-            env!("CARGO_MANIFEST_DIR"),
-            "/../core/tests/support/http_sync_fixture.rs"
-        ));
-    }
+    use xmatrix_test_support::http as http_sync_fixture;
 
     use xmatrix_test_support::http as http_fixture;
 
