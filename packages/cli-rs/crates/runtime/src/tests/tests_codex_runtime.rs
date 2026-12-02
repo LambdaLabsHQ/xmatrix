@@ -2445,6 +2445,44 @@ async fn acp_turn_joins_a_mid_turn_prompt_instead_of_ending() {
     .await;
 }
 
+async fn run_acp_interruptible_turn_with_mid_turn_event(
+    session: &mut AcpSession,
+    agent: &protocol::SerializedAgent,
+    runtime_state: &AgentRuntimeStateTracker,
+    mid_turn_event: xmatrix_cli_core::agent_instance_connection::AgentInstanceConnectionEvent,
+) -> (
+    crate::CodexTurnResult,
+    VecDeque<xmatrix_cli_core::agent_instance_connection::AgentInstanceConnectionEvent>,
+) {
+    let (event_tx, mut event_rx) = tokio::sync::mpsc::unbounded_channel();
+    let mut pending_events = VecDeque::new();
+    let mut materialized_images = Vec::new();
+    let emitter = tokio::spawn(async move {
+        tokio::time::sleep(Duration::from_millis(120)).await;
+        let _ = event_tx.send(mid_turn_event);
+    });
+    let turn = crate::submit_acp_turn_interruptible(
+        session,
+        &mut event_rx,
+        &mut pending_events,
+        "work on it",
+        vec![crate::acp_text_block("work on it")],
+        None,
+        None,
+        true,
+        agent,
+        None,
+        Some("channel-1"),
+        runtime_state,
+        None,
+        &mut materialized_images,
+    )
+    .await
+    .expect("interruptible ACP fixture turn");
+    emitter.await.expect("emitter finished");
+    (turn, pending_events)
+}
+
 /// Drives one mid-turn `LocalCommand` goal steer against the Antigravity ACP
 /// fixture whose `available_commands_update` arrives after `session/new`.
 async fn run_acp_mid_turn_goal_steer_fixture(
@@ -2480,37 +2518,15 @@ async fn run_acp_mid_turn_goal_steer_fixture(
     );
     let agent = test_serialized_agent("antigravity-fixture");
     let runtime_state = AgentRuntimeStateTracker::for_current_run("antigravity_acp");
-    let (event_tx, mut event_rx) = tokio::sync::mpsc::unbounded_channel();
-    let mut pending_events = VecDeque::new();
-    let mut materialized_images = Vec::new();
-    let body = goal_body.to_string();
-    let emitter = tokio::spawn(async move {
-        tokio::time::sleep(Duration::from_millis(120)).await;
-        let _ = event_tx.send(
-            xmatrix_cli_core::agent_instance_connection::AgentInstanceConnectionEvent::LocalCommand {
-                body,
-            },
-        );
-    });
-    let turn = crate::submit_acp_turn_interruptible(
+    let (turn, pending_events) = run_acp_interruptible_turn_with_mid_turn_event(
         &mut session,
-        &mut event_rx,
-        &mut pending_events,
-        "work on it",
-        vec![crate::acp_text_block("work on it")],
-        None,
-        None,
-        true,
         &agent,
-        None,
-        Some("channel-1"),
         &runtime_state,
-        None,
-        &mut materialized_images,
+        xmatrix_cli_core::agent_instance_connection::AgentInstanceConnectionEvent::LocalCommand {
+            body: goal_body.to_string(),
+        },
     )
-    .await
-    .expect("steered ACP goal turn");
-    emitter.await.expect("emitter finished");
+    .await;
     let current_goal = session.current_goal.clone();
     session.shutdown().await;
     (turn, current_goal, pending_events)
@@ -2646,36 +2662,13 @@ async fn acp_rejected_mid_turn_steer_preserves_turn_defers_event_and_disables_st
         };
         let _turn_guard =
             runtime_state.begin_message_turn(Some("channel-1"), Some("m1"), 1, vec![primary_source]);
-        let (event_tx, mut event_rx) = tokio::sync::mpsc::unbounded_channel();
-        let mut pending_events = VecDeque::new();
-        let mut materialized_images = Vec::new();
-        let emitter = tokio::spawn(async move {
-            tokio::time::sleep(Duration::from_millis(120)).await;
-            let _ = event_tx.send(steering_channel_message_event(
-                "m2",
-                "channel-1",
-                "what is the progress",
-            ));
-        });
-        let turn = crate::submit_acp_turn_interruptible(
+        let (turn, pending_events) = run_acp_interruptible_turn_with_mid_turn_event(
             &mut session,
-            &mut event_rx,
-            &mut pending_events,
-            "work on it",
-            vec![crate::acp_text_block("work on it")],
-            None,
-            None,
-            true,
             &agent,
-            None,
-            Some("channel-1"),
             &runtime_state,
-            None,
-            &mut materialized_images,
+            steering_channel_message_event("m2", "channel-1", "what is the progress"),
         )
-        .await
-        .expect("primary turn should survive rejected mid-turn steer");
-        emitter.await.expect("emitter finished");
+        .await;
         assert!(!turn.failed, "{:?}", turn.failure_detail);
         assert_eq!(turn.local_output, "primary-done");
         assert!(
