@@ -28,9 +28,9 @@ function attachment({ channelInstanceId, presentation } = {}) {
 /** A live transport plus the socket its one Instance is on. */
 function liveTransport({ awaitControlResult, ...options } = {}) {
   const socket = new FakeSocket();
-  const transport = new AgentInstanceRuntimeTransport({
-    ...(awaitControlResult ? { awaitControlResult } : {}),
-  });
+  const transport = new AgentInstanceRuntimeTransport(
+    awaitControlResult ? { awaitControlResult } : {},
+  );
   assert.equal(transport.rehydrate(socket, attachment(options)), true);
   return { transport, socket };
 }
