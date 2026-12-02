@@ -96,6 +96,14 @@ const COEDIT_FORBIDDEN_METADATA_KEYS = new Set<string>([
   "workActivity",
 ]);
 
+function isStreamingBlockMetadata(appMetadata: unknown): boolean {
+  if (!appMetadata || typeof appMetadata !== "object" || Array.isArray(appMetadata)) return false;
+  const meta = appMetadata as Record<string, unknown>;
+  if (meta.xmatrixLiveWork !== undefined || meta.xmatrixStreaming === true) return true;
+  const activity = channelActivityOf(meta);
+  return activity?.kind === "work" && activity.inProgress === true;
+}
+
 function isCollaborativelyEditableBlock(input: {
   messageId: string;
   senderKind: string;
@@ -969,6 +977,108 @@ export async function postgresMessageAcknowledge(
     ...(input.responded === true ? { responded: true } : {}),
     ...(typeof input.respondedMessageId === "string" ? { respondedMessageId: input.respondedMessageId } : {}),
   });
+}
+
+export interface CollaborativeChannelBlockSnapshot {
+  spaceId: string;
+  channelId: string;
+  blockId: string;
+  body: string;
+  entityVersion: number;
+  canEdit: boolean;
+}
+
+/**
+ * Authorizes a Human caller against `channel_get_v5` (`can_write`) and loads a
+ * collaboratively editable Channel prose block for per-block Y.Doc CRDT hydration.
+ * Fails closed on non-members (404), read-only viewers / Agents (403), and
+ * recalled, deleted, archived, streaming, system, app, or card blocks (409).
+ */
+export async function postgresReadCollaborativeChannelBlock(
+  env: Env,
+  input: {
+    channelId: string;
+    blockId: string;
+    principal: AuthorityPrincipal;
+  },
+  dependencies: PostgresMessageDependencies = {},
+): Promise<CollaborativeChannelBlockSnapshot> {
+  const { actor, requestId, authorityDatabase, channelId, spaceId, messages } =
+    await postgresMessageQueryContextFromDependencies(
+      env,
+      { channelId: input.channelId, principal: input.principal },
+      "channel-block-yjs-read",
+      dependencies,
+    );
+  const blockId = bounded(input.blockId, "blockId");
+  const spaceControl = new PostgresSpaceControlRepository(
+    authorityDatabase,
+    configuredShardId(env),
+  );
+  const channelAccess = await spaceControl.getChannel({
+    requestId,
+    spaceId,
+    channelId,
+    principal: actor,
+  });
+  if (actor.kind !== "user" || !channelAccess.canWrite) {
+    throw new MessageAuthorityError(
+      "channel_write_forbidden",
+      403,
+      "Channel write permission is required to co-edit blocks",
+    );
+  }
+  const candidate = await messages.mutationCandidate({
+    requestId,
+    spaceId,
+    channelId,
+    messageId: blockId,
+    principal: actor,
+    access: "coedit",
+  });
+  if (candidate.recalledAt) {
+    throw new MessageAuthorityError("message_recalled", 409, "Recalled blocks cannot be edited");
+  }
+  if (candidate.deletedAt) {
+    throw new MessageAuthorityError("message_deleted", 409, "Deleted blocks cannot be edited");
+  }
+  if (typeof candidate.payloadBundleBase64 !== "string") {
+    throw new MessageAuthorityError(
+      "message_payload_not_local",
+      409,
+      "Archived message payload must be restored before mutation",
+    );
+  }
+  const bundle = decodeRelayV2MessagePayloadBundle(
+    base64UrlDecodeBytes(candidate.payloadBundleBase64),
+  );
+  if (isStreamingBlockMetadata(bundle.residual?.appMetadata)) {
+    throw new MessageAuthorityError(
+      "block_streaming",
+      409,
+      "Cannot co-edit a block while it is streaming",
+    );
+  }
+  if (!isCollaborativelyEditableBlock({
+    messageId: blockId,
+    senderKind: String(candidate.senderKind),
+    messageKind: String(candidate.messageKind),
+    appMetadata: bundle.residual?.appMetadata,
+  })) {
+    throw new MessageAuthorityError(
+      "message_not_editable",
+      409,
+      "System, app, and card blocks cannot be edited collaboratively",
+    );
+  }
+  return {
+    spaceId,
+    channelId,
+    blockId,
+    body: bundle.body,
+    entityVersion: Number(candidate.entityVersion),
+    canEdit: true,
+  };
 }
 
 export async function postgresMessageMutation(

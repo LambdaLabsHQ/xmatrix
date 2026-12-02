@@ -1,6 +1,18 @@
 import type { Context, Hono } from "hono";
 import { runtimeRepository } from "./runtime";
-import { AGENT_RUN_PERMISSION_CHANNEL_ATTACHMENTS_WRITE, agentSendSubmissionCanonical, callerMessageMetadata, messagePublicationEvidence, sha256Hex, summonMentions } from "@xmatrix/protocol";
+import {
+  AGENT_RUN_PERMISSION_CHANNEL_ATTACHMENTS_WRITE,
+  agentSendSubmissionCanonical,
+  callerMessageMetadata,
+  CHANNEL_BLOCK_YJS_FRAGMENT,
+  CHANNEL_BLOCK_YJS_HEARTBEAT_PING,
+  CHANNEL_BLOCK_YJS_SUBPROTOCOL_PREFIX,
+  channelBlockYjsSocketPath,
+  messagePublicationEvidence,
+  sha256Hex,
+  summonMentions,
+  type ChannelBlockYjsTicketResponse,
+} from "@xmatrix/protocol";
 import { ChannelActivityInvalid } from "@xmatrix/protocol";
 import type { ChannelAppMention, ChannelAttachment, InstanceRecord } from "@xmatrix/protocol";
 import { agentInstanceRequiredMessage, channelPeerInstances } from "./agent-launch-context";
@@ -21,6 +33,8 @@ import { crossChannelReplyOrigin } from "./product-cross-channel-reply";
 import { messageMutationActor } from "./agent-run-channel-delegation";
 import { questionnaireAnswerTarget, settledQuestionnaireRefusal } from "./questionnaire-answer";
 import { containsRawSayMarker } from "./raw-say-marker";
+import { channelBlockSessionStub } from "./channel-block-session-sync";
+import { postgresReadCollaborativeChannelBlock } from "./postgres-message-authority";
 import {
   requireAuth,
   requireAgentRunPermission,
@@ -714,6 +728,90 @@ export function registerChannelMessageRoutes(app: Hono<{ Bindings: Env }>): void
       editedAt: result.payload.editedAt,
     });
   }));
+  app.post("/api/channels/:channelId/blocks/:blockId/yjs", (c) => jsonErrors(c, async () => {
+    const authUser = await requireAuth(c.req.raw, c.env);
+    if (authUser.agentRun) {
+      return c.json(
+        { error: "Agents edit channel blocks through PATCH /messages/:messageId", code: "agent_yjs_forbidden" },
+        403,
+      );
+    }
+    const channelId = c.req.param("channelId");
+    const blockId = c.req.param("blockId");
+    const reqBody = (await c.req.json().catch(() => ({}))) as { document?: unknown };
+    if (reqBody.document !== undefined && reqBody.document !== CHANNEL_BLOCK_YJS_FRAGMENT) {
+      return c.json(
+        { error: "This block editor is out of date; reload to keep editing", code: "channel_block_client_outdated" },
+        409,
+      );
+    }
+    const actor = await messageMutationActor(c.env, authUser, channelId);
+    if (actor instanceof Response) return actor;
+    const block = await channelMessageResult(async () => ({
+      ...await postgresReadCollaborativeChannelBlock(c.env, {
+        channelId,
+        blockId,
+        principal: actor.principal,
+      }),
+    }));
+    if (!block.ok) return block.response;
+    const canEdit = block.payload.canEdit === true;
+    const entityVersion = Number(block.payload.entityVersion ?? 0);
+    const stub = channelBlockSessionStub(c.env, channelId, blockId);
+    if (!stub) {
+      return c.json(
+        { error: "Live block co-editing sessions are unavailable", code: "channel_block_session_unavailable" },
+        503,
+      );
+    }
+    const ticket = `${crypto.randomUUID()}${crypto.randomUUID()}`.replaceAll("-", "");
+    const label = authUser.name || authUser.email;
+    const registered = await stub.fetch(
+      new Request("https://page-session/internal/channel-block/ticket", {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({
+          ticket,
+          channelId,
+          blockId,
+          canEdit,
+          principal: {
+            id: authUser.id,
+            label,
+            actorSnapshot: actor.from,
+          },
+        }),
+      }),
+    );
+    if (!registered.ok) {
+      return c.json(
+        { error: "Block co-editing session is unavailable", code: "channel_block_session_unavailable" },
+        503,
+      );
+    }
+    const response: ChannelBlockYjsTicketResponse = {
+      protocol: `${CHANNEL_BLOCK_YJS_SUBPROTOCOL_PREFIX}${ticket}`,
+      socketPath: channelBlockYjsSocketPath(channelId, blockId),
+      canEdit,
+      entityVersion,
+      fragment: CHANNEL_BLOCK_YJS_FRAGMENT,
+      heartbeat: CHANNEL_BLOCK_YJS_HEARTBEAT_PING,
+    };
+    return c.json(response, 200, { "cache-control": "no-store" });
+  }));
+  app.get("/ws/channels/:channelId/blocks/:blockId/yjs", async (c) => {
+    const protocol = c.req.header("sec-websocket-protocol")?.split(",")[0]?.trim() ?? "";
+    if (c.req.header("Upgrade") !== "websocket" || !protocol.startsWith(CHANNEL_BLOCK_YJS_SUBPROTOCOL_PREFIX)) {
+      return c.json({ error: "Expected a channel block Yjs WebSocket" }, 426);
+    }
+    const stub = channelBlockSessionStub(c.env, c.req.param("channelId"), c.req.param("blockId"));
+    if (!stub) {
+      return c.json({ error: "Live block co-editing sessions are unavailable" }, 503);
+    }
+    const headers = new Headers(c.req.raw.headers);
+    headers.set("x-xmatrix-channel-block-ticket", protocol.slice(CHANNEL_BLOCK_YJS_SUBPROTOCOL_PREFIX.length));
+    return stub.fetch(new Request("https://page-session/ws-channel-block", { headers }));
+  });
   const executeMove = async (
     c: MessageRouteContext,
     mutation: Exclude<Awaited<ReturnType<typeof messageMutationContext>>, Response>,

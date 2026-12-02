@@ -1,0 +1,369 @@
+import {
+  ChannelBlockSession,
+  type ChannelBlockPersistedState,
+  type ChannelBlockSessionPrincipal,
+} from "./channel-block-session";
+import { channelMessageCommand } from "./channel-messages";
+import { postgresReadCollaborativeChannelBlock } from "./postgres-message-authority";
+import type { Env } from "./types";
+
+/**
+ * Durable Object host for one Channel block's on-demand Y.Doc CRDT session,
+ * mounted inside `RelayPageSession` under disjoint key `channelBlockSessionId`.
+ */
+
+const CHANNEL_BLOCK_TICKET_TTL_MS = 60_000;
+const CHANNEL_BLOCK_MAX_CONNECTIONS = 64;
+const CHANNEL_BLOCK_IDLE_COMMIT_MS = 5_000;
+const STORAGE_IDENTITY_KEY = "channelBlockIdentity";
+const STORAGE_STATE_KEY = "channelBlockState";
+
+interface ChannelBlockSocketAttachment {
+  readonly kind: "channel-block";
+  readonly connectionId: string;
+  readonly channelId: string;
+  readonly blockId: string;
+  readonly principal: ChannelBlockSessionPrincipal;
+  readonly canEdit: boolean;
+}
+
+interface ChannelBlockTicket {
+  readonly channelId: string;
+  readonly blockId: string;
+  readonly principal: ChannelBlockSessionPrincipal;
+  readonly canEdit: boolean;
+  readonly expiresAt: number;
+}
+
+interface ChannelBlockIdentity {
+  readonly channelId: string;
+  readonly blockId: string;
+}
+
+export function isChannelBlockSocket(socket: WebSocket): boolean {
+  const att = socket.deserializeAttachment() as { kind?: unknown } | null;
+  return att?.kind === "channel-block";
+}
+
+export class ChannelBlockDoHost {
+  private readonly tickets = new Map<string, ChannelBlockTicket>();
+  private identity: ChannelBlockIdentity | null = null;
+  private session: ChannelBlockSession | null = null;
+  private rehydrated: Promise<void> | null = null;
+
+  constructor(
+    private readonly ctx: DurableObjectState,
+    private readonly env: Env,
+  ) {}
+
+  async isChannelBlockAlarm(): Promise<boolean> {
+    if (this.identity) return true;
+    const stored = await this.ctx.storage.get<ChannelBlockIdentity>(STORAGE_IDENTITY_KEY);
+    return stored !== undefined;
+  }
+
+  private bind(channelId: string, blockId: string): void {
+    if (this.identity && (this.identity.channelId !== channelId || this.identity.blockId !== blockId)) {
+      throw new Error("channel block session identity mismatch");
+    }
+    this.identity = { channelId, blockId };
+    if (!this.session) {
+      this.session = this.createSession(channelId, blockId);
+    }
+  }
+
+  private createSession(channelId: string, blockId: string): ChannelBlockSession {
+    return new ChannelBlockSession({
+      channelId,
+      blockId,
+      loadBlock: async (principal) => {
+        const snapshot = await postgresReadCollaborativeChannelBlock(this.env, {
+          channelId,
+          blockId,
+          principal: { kind: "user", id: principal.id },
+        });
+        return {
+          body: snapshot.body,
+          entityVersion: snapshot.entityVersion,
+        };
+      },
+      commitBlock: async ({ principal, body, notifyAgents }) => {
+        const receipt = await channelMessageCommand(this.env, channelId, "edit-message", {
+          commandId: `yjs-flush:${blockId}:${crypto.randomUUID()}`,
+          messageId: blockId,
+          channelId,
+          body,
+          ...(principal.actorSnapshot ? { actorSnapshot: principal.actorSnapshot } : {}),
+          ...(notifyAgents ? { notifyAgents: true } : {}),
+          skipYjsSync: true,
+          principal: { kind: "user", id: principal.id },
+        });
+        return {
+          entityVersion: Number(receipt.entityVersion ?? 0),
+          editedAt: typeof receipt.editedAt === "string" ? receipt.editedAt : new Date().toISOString(),
+          ...(receipt.editedBy && typeof receipt.editedBy === "object"
+            ? { editedBy: receipt.editedBy as Record<string, unknown> }
+            : {}),
+          ...(Array.isArray(receipt.wokenInstanceIds)
+            ? { wokenInstanceIds: receipt.wokenInstanceIds as string[] }
+            : {}),
+        };
+      },
+      persist: async (state) => {
+        await this.ctx.storage.put(STORAGE_STATE_KEY, state);
+      },
+      clearPersisted: async () => {
+        await this.ctx.storage.deleteAlarm();
+        await this.ctx.storage.deleteAll();
+        this.rehydrated = null;
+      },
+      send: (connectionId, data) => {
+        this.forEachSocket((socket, att) => {
+          if (att.connectionId === connectionId) socket.send(data);
+        });
+      },
+      broadcast: (data, exceptConnectionId) => {
+        this.forEachSocket((socket, att) => {
+          if (att.connectionId !== exceptConnectionId) socket.send(data);
+        });
+      },
+      close: (connectionId, code, reason) => {
+        this.forEachSocket((socket, att) => {
+          if (att.connectionId === connectionId) socket.close(code, reason);
+        });
+      },
+    });
+  }
+
+  private forEachSocket(fn: (socket: WebSocket, att: ChannelBlockSocketAttachment) => void): void {
+    for (const socket of this.ctx.getWebSockets()) {
+      const att = socket.deserializeAttachment() as ChannelBlockSocketAttachment | null;
+      if (!att || att.kind !== "channel-block") continue;
+      try {
+        fn(socket, att);
+      } catch {
+        /* socket already closed */
+      }
+    }
+  }
+
+  private async ready(principal?: ChannelBlockSessionPrincipal): Promise<ChannelBlockSession | null> {
+    if (!this.rehydrated) {
+      this.rehydrated = (async () => {
+        const storedId = await this.ctx.storage.get<ChannelBlockIdentity>(STORAGE_IDENTITY_KEY);
+        if (storedId) this.bind(storedId.channelId, storedId.blockId);
+        const sockets = this.ctx.getWebSockets().filter(isChannelBlockSocket);
+        const firstAtt = (sockets[0]?.deserializeAttachment() as ChannelBlockSocketAttachment | null) ?? null;
+        if (firstAtt) this.bind(firstAtt.channelId, firstAtt.blockId);
+        const persisted = await this.ctx.storage.get<ChannelBlockPersistedState>(STORAGE_STATE_KEY);
+        const loader = firstAtt?.principal ?? principal;
+        if (this.session && loader && (persisted || sockets.length > 0)) {
+          await this.session.ensureLoaded(loader, persisted ?? null);
+          for (const socket of sockets) {
+            const att = socket.deserializeAttachment() as ChannelBlockSocketAttachment | null;
+            if (att) {
+              this.session.connect(
+                { id: att.connectionId, principal: att.principal, canEdit: att.canEdit },
+                { resumed: true },
+              );
+            }
+          }
+        }
+      })();
+      this.rehydrated.catch(() => {
+        this.rehydrated = null;
+      });
+    }
+    await this.rehydrated;
+    if (principal && this.session && !this.session.loaded) {
+      const persisted = await this.ctx.storage.get<ChannelBlockPersistedState>(STORAGE_STATE_KEY);
+      await this.session.ensureLoaded(principal, persisted ?? null);
+    }
+    return this.session;
+  }
+
+  private async scheduleIdleCommit(): Promise<void> {
+    const at = Date.now() + CHANNEL_BLOCK_IDLE_COMMIT_MS;
+    const current = await this.ctx.storage.getAlarm();
+    if (current === null || current > at) {
+      await this.ctx.storage.setAlarm(at);
+    }
+  }
+
+  async onRequest(request: Request): Promise<Response> {
+    const url = new URL(request.url);
+
+    if (request.method === "POST" && url.pathname === "/internal/channel-block/ticket") {
+      const body = await request.json<{
+        ticket?: string;
+        channelId?: string;
+        blockId?: string;
+        principal?: ChannelBlockSessionPrincipal;
+        canEdit?: boolean;
+      }>();
+      if (!body.ticket || !body.channelId || !body.blockId || !body.principal?.id) {
+        return Response.json({ error: "Invalid channel block ticket request" }, { status: 400 });
+      }
+      this.bind(body.channelId, body.blockId);
+      const now = Date.now();
+      for (const [key, ticket] of this.tickets) {
+        if (ticket.expiresAt < now) this.tickets.delete(key);
+      }
+      if (this.tickets.size >= CHANNEL_BLOCK_MAX_CONNECTIONS) {
+        return Response.json({ error: "Too many pending block co-editing connections" }, { status: 503 });
+      }
+      this.tickets.set(body.ticket, {
+        channelId: body.channelId,
+        blockId: body.blockId,
+        principal: body.principal,
+        canEdit: body.canEdit === true,
+        expiresAt: now + CHANNEL_BLOCK_TICKET_TTL_MS,
+      });
+      return Response.json({ ok: true });
+    }
+
+    if (url.pathname === "/ws-channel-block") {
+      return this.accept(request);
+    }
+
+    if (request.method === "POST" && url.pathname === "/internal/channel-block/sync") {
+      const body = await request.json<{
+        channelId?: string;
+        blockId?: string;
+        entityVersion?: number;
+        body?: string;
+        authorLabel?: string;
+      }>().catch(() => null);
+      if (
+        !body?.channelId ||
+        !body?.blockId ||
+        typeof body.entityVersion !== "number" ||
+        typeof body.body !== "string"
+      ) {
+        return Response.json({ error: "Invalid channel block sync payload" }, { status: 400 });
+      }
+      const activeSockets = this.ctx.getWebSockets().filter(isChannelBlockSocket);
+      if (!this.session?.loaded && activeSockets.length === 0 && !(await this.ctx.storage.get(STORAGE_STATE_KEY))) {
+        return Response.json({ applied: false, reason: "session_inactive" });
+      }
+      this.bind(body.channelId, body.blockId);
+      const session = await this.ready();
+      if (!session?.loaded) {
+        return Response.json({ applied: false, reason: "session_inactive" });
+      }
+      const outcome = await session.applyExternalEdit({
+        entityVersion: body.entityVersion,
+        body: body.body,
+        authorLabel: body.authorLabel || "external",
+      });
+      if (session.hasPendingEdits) await this.scheduleIdleCommit();
+      return Response.json(outcome);
+    }
+
+    if (request.method === "POST" && url.pathname === "/internal/channel-block/close") {
+      const body = await request.json<{
+        channelId?: string;
+        blockId?: string;
+        reason?: "recalled" | "deleted";
+      }>().catch(() => null);
+      if (!body?.channelId || !body?.blockId || (body.reason !== "recalled" && body.reason !== "deleted")) {
+        return Response.json({ error: "Invalid channel block close payload" }, { status: 400 });
+      }
+      const activeSockets = this.ctx.getWebSockets().filter(isChannelBlockSocket);
+      if (!this.session?.loaded && activeSockets.length === 0 && !(await this.ctx.storage.get(STORAGE_STATE_KEY))) {
+        return Response.json({ closed: false });
+      }
+      this.bind(body.channelId, body.blockId);
+      const session = await this.ready();
+      await session?.applyExternalTombstone(body.reason);
+      return Response.json({ closed: true });
+    }
+
+    return Response.json({ error: "Not found" }, { status: 404 });
+  }
+
+  private async accept(request: Request): Promise<Response> {
+    if (request.headers.get("Upgrade") !== "websocket") {
+      return new Response("Expected WebSocket", { status: 426 });
+    }
+    const ticketValue = request.headers.get("x-xmatrix-channel-block-ticket") ?? "";
+    const ticket = this.tickets.get(ticketValue);
+    this.tickets.delete(ticketValue);
+    if (!ticket || ticket.expiresAt < Date.now()) {
+      return new Response("Invalid channel block ticket", { status: 401 });
+    }
+    if (this.ctx.getWebSockets().length >= CHANNEL_BLOCK_MAX_CONNECTIONS) {
+      return new Response("Block co-editing session is full", { status: 503 });
+    }
+    this.bind(ticket.channelId, ticket.blockId);
+    await this.ctx.storage.put(STORAGE_IDENTITY_KEY, {
+      channelId: ticket.channelId,
+      blockId: ticket.blockId,
+    } satisfies ChannelBlockIdentity);
+    const session = await this.ready(ticket.principal);
+    if (!session) return new Response("Block session unavailable", { status: 503 });
+
+    const pair = new WebSocketPair();
+    const [client, server] = [pair[0], pair[1]];
+    const attachment: ChannelBlockSocketAttachment = {
+      kind: "channel-block",
+      connectionId: crypto.randomUUID(),
+      channelId: ticket.channelId,
+      blockId: ticket.blockId,
+      principal: ticket.principal,
+      canEdit: ticket.canEdit,
+    };
+    server.serializeAttachment(attachment);
+    this.ctx.acceptWebSocket(server);
+    session.connect({
+      id: attachment.connectionId,
+      principal: attachment.principal,
+      canEdit: attachment.canEdit,
+    });
+    const protocol = request.headers.get("sec-websocket-protocol")?.split(",")[0]?.trim();
+    return new Response(null, {
+      status: 101,
+      webSocket: client,
+      ...(protocol ? { headers: { "sec-websocket-protocol": protocol } } : {}),
+    });
+  }
+
+  async onSocketMessage(socket: WebSocket, message: string | ArrayBuffer): Promise<void> {
+    const attachment = socket.deserializeAttachment() as ChannelBlockSocketAttachment | null;
+    if (!attachment || attachment.kind !== "channel-block" || typeof message === "string") return;
+    this.bind(attachment.channelId, attachment.blockId);
+    const session = await this.ready(attachment.principal);
+    if (!session) return;
+    try {
+      await session.receive(attachment.connectionId, new Uint8Array(message));
+    } catch {
+      socket.close(1003, "Invalid channel block Yjs frame");
+      return;
+    }
+    if (session.hasPendingEdits) {
+      await this.scheduleIdleCommit();
+    }
+  }
+
+  async onSocketClose(socket: WebSocket): Promise<void> {
+    const attachment = socket.deserializeAttachment() as ChannelBlockSocketAttachment | null;
+    if (!attachment || attachment.kind !== "channel-block") return;
+    this.bind(attachment.channelId, attachment.blockId);
+    const session = await this.ready(attachment.principal);
+    await session?.disconnect(attachment.connectionId);
+  }
+
+  async onAlarm(): Promise<void> {
+    const session = await this.ready();
+    if (!session?.loaded) {
+      await this.ctx.storage.deleteAlarm();
+      return;
+    }
+    if (session.hasPendingEdits) {
+      await session.flush({ notifyAgents: false, reason: "pause" });
+    }
+    if (this.ctx.getWebSockets().filter(isChannelBlockSocket).length === 0) {
+      await session.destroy();
+    }
+  }
+}

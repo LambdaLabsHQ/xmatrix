@@ -26,6 +26,7 @@ import { fanoutEditedPageBlocks } from "./block-placement-fanout";
 import { syncPageFacts } from "./norn-facts";
 import { loadSpaceLibraryCatalog, pageProgramsKey, runningPageNornPrograms, syncPagePrograms } from "./norn-page-programs";
 import { wakeAgentLaunchCoordinator } from "./agent-launch-coordinator-wake";
+import { ChannelBlockDoHost, isChannelBlockSocket } from "./channel-block-do-host";
 
 /**
  * One Durable Object per page hosts its live session (page-session.ts). It
@@ -181,6 +182,7 @@ const SUMMARY_EXECUTION_MS = 6 * 60 * 1_000;
 
 export class RelayPageSession extends DurableObject<Env> {
   private readonly session: PageSession;
+  private channelBlockHost: ChannelBlockDoHost | null = null;
   private readonly tickets = new Map<string, Ticket>();
   private spaceId: string | null = null;
   private pageId: string | null = null;
@@ -195,6 +197,11 @@ export class RelayPageSession extends DurableObject<Env> {
     super(state, env);
     state.setWebSocketAutoResponse(new WebSocketRequestResponsePair(PAGE_SESSION_HEARTBEAT_PING, PAGE_SESSION_HEARTBEAT_PONG));
     this.session = this.newSession();
+  }
+
+  private getChannelBlockHost(): ChannelBlockDoHost {
+    this.channelBlockHost ??= new ChannelBlockDoHost(this.ctx, this.env);
+    return this.channelBlockHost;
   }
 
   private newSession(): PageSession {
@@ -353,6 +360,9 @@ export class RelayPageSession extends DurableObject<Env> {
   private async onRequest(request: Request): Promise<Response> {
     const url = new URL(request.url);
     try {
+      if (url.pathname.startsWith("/internal/channel-block/") || url.pathname === "/ws-channel-block") {
+        return await this.getChannelBlockHost().onRequest(request);
+      }
       if (request.method === "POST" && url.pathname === "/internal/block-view-frame") {
         // Read-only cross-container block view update (`block_updated` / `block_placement_changed`).
         // Pushed ONLY to connected non-coWriter Human sockets whose userId is in `allowedUserIds`.
@@ -580,6 +590,10 @@ export class RelayPageSession extends DurableObject<Env> {
   }
 
   private async onSocketMessage(socket: WebSocket, message: string | ArrayBuffer): Promise<void> {
+    if (isChannelBlockSocket(socket)) {
+      await this.getChannelBlockHost().onSocketMessage(socket, message);
+      return;
+    }
     const attachment = socket.deserializeAttachment() as Attachment | null;
     if (!attachment || typeof message === "string") return;
     await this.ready();
@@ -593,6 +607,10 @@ export class RelayPageSession extends DurableObject<Env> {
   }
 
   private async onSocketClose(socket: WebSocket): Promise<void> {
+    if (isChannelBlockSocket(socket)) {
+      await this.getChannelBlockHost().onSocketClose(socket);
+      return;
+    }
     const attachment = socket.deserializeAttachment() as Attachment | null;
     await this.ready();
     if (attachment) this.session.disconnect(attachment.connectionId);
@@ -853,6 +871,10 @@ export class RelayPageSession extends DurableObject<Env> {
   }
 
   private async onAlarm(): Promise<void> {
+    if (await this.getChannelBlockHost().isChannelBlockAlarm()) {
+      await this.getChannelBlockHost().onAlarm();
+      return;
+    }
     const removing = await this.ctx.storage.get<{ principal: PageSessionPrincipal }>("removing");
     if (removing) {
       const identity = await this.ctx.storage.get<{ spaceId: string; pageId: string }>("identity");
