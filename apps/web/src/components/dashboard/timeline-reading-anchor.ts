@@ -273,6 +273,8 @@ export function useTimelineReadingAnchor(root: HTMLElement | null) {
     const anchorTop = () => readingAnchorTop(root, rowId);
     const offset = anchorTop();
     if (offset === null) return;
+    let heldScrollTop = root.scrollTop;
+    let heldDocumentTop = heldScrollTop + offset;
     const correctLayout = () => {
       const top = anchorTop();
       if (top === null) {
@@ -280,15 +282,34 @@ export function useTimelineReadingAnchor(root: HTMLElement | null) {
         return;
       }
       if (Math.abs(top - offset) >= 0.5) root.scrollTop += top - offset;
+      heldScrollTop = root.scrollTop;
+      heldDocumentTop = heldScrollTop + offset;
+    };
+    const onScroll = () => {
+      const top = anchorTop();
+      if (top === null) {
+        release();
+        return;
+      }
+      const scrollMoved = Math.abs(root.scrollTop - heldScrollTop) >= 0.5;
+      const layoutShiftedAbove = Math.abs((root.scrollTop + top) - heldDocumentTop) >= 1;
+      // A scroll with no layout shift above the held row is an intentional scroll
+      // (e.g. tapping an adjacent block that calls scrollIntoViewIfNeeded, scrollbar
+      // drag, or focus scroll). Hand control back instead of snapping the row back.
+      if (scrollMoved && !layoutShiftedAbove) {
+        release();
+        return;
+      }
+      correctLayout();
     };
     const stopFollowing = followTimelineLayout(root, rowId, correctLayout);
-    root.addEventListener("scroll", correctLayout, { passive: true, capture: true });
+    root.addEventListener("scroll", onScroll, { passive: true, capture: true });
     const page = root.ownerDocument;
     const readerEvents = ["wheel", "touchstart", "keydown", "pointerdown"] as const;
     for (const event of readerEvents) page.addEventListener(event, release, { passive: true, capture: true });
     releaseRef.current = () => {
       stopFollowing();
-      root.removeEventListener("scroll", correctLayout, true);
+      root.removeEventListener("scroll", onScroll, true);
       for (const event of readerEvents) page.removeEventListener(event, release, true);
     };
   }, [release, root]);
