@@ -304,6 +304,8 @@ export function prFactKey(ref: Pick<PrRef, "repository" | "number">): string {
 /**
  * Collects the latest human review verdict per pull request from timeline items
  * (`event === "reviewed"`) without absorbing or hiding the review blocks themselves.
+ * Matches GitHub's normalized review states (`approved`, `changes_requested`,
+ * `dismissed`, `commented`/`reviewed`) strictly without regex substring guessing.
  */
 export function collectPrReviewStates(items: readonly TimelineItem[]): ReadonlyMap<string, PrReviewState> {
   const states = new Map<string, PrReviewState>();
@@ -312,13 +314,24 @@ export function collectPrReviewStates(items: readonly TimelineItem[]): ReadonlyM
     const fact = timelineItemGitHubFact(item);
     if (fact?.event === "reviewed") {
       const key = prFactKey(fact);
-      const verdict = fact.verdict.trim();
-      if (/\bapproved?\b/iu.test(verdict)) {
-        states.set(key, "approved");
-      } else if (/changes?\s*requested/iu.test(verdict)) {
-        states.set(key, "changes_requested");
-      } else if (!states.has(key)) {
-        states.set(key, "pending_review");
+      const verdict = fact.verdict.trim().toLowerCase().replace(/[\s-]+/gu, "_");
+      switch (verdict) {
+        case "approved":
+          states.set(key, "approved");
+          break;
+        case "changes_requested":
+          states.set(key, "changes_requested");
+          break;
+        case "dismissed":
+          states.set(key, "pending_review");
+          break;
+        case "commented":
+        case "reviewed":
+          // Comment-only reviews never overwrite an existing verdict.
+          break;
+        default:
+          // Unrecognized verdicts (e.g. "not approved", "dismissed approval") never promote to approved.
+          break;
       }
       return;
     }
@@ -797,11 +810,30 @@ export function foldCompletedTimeline(
     summary: CompletedTaskFoldSummary;
   }
 
+  const isUnfinishedPrKey = (key: string): boolean => {
+    const status = allPrStatusByKey.get(key);
+    if (!status) return false;
+    if (status === "opened" || status === "ci_failed") return true;
+    if (status === "ci_passed") {
+      const reviewState = resolvePrReviewState(key, status);
+      return reviewState === "pending_review" || reviewState === "changes_requested";
+    }
+    return false;
+  };
+
   const claimedIndices = new Set<number>();
+  const tentativelyClaimed = new Set<number>();
   const taskAnchorAtIndex = new Map<number, TaskFoldGroup>();
+  const latestRootIndexByUnfinishedPr = new Map<string, number>();
+  const taskCandidates: Array<{
+    rootIndex: number;
+    sortedIndices: number[];
+    touchedUnfinishedPrKeys: string[];
+    group: TaskFoldGroup;
+  }> = [];
 
   for (let rootIndex = 0; rootIndex < items.length; rootIndex += 1) {
-    if (claimedIndices.has(rootIndex) || prIndexOwner.has(rootIndex)) continue;
+    if (tentativelyClaimed.has(rootIndex) || prIndexOwner.has(rootIndex)) continue;
     const itemAtRoot = items[rootIndex]!;
     const provenancePrompt = (itemAtRoot as TimelineItem & { documentProvenance?: TimelineItem }).documentProvenance;
     const isProvenanceWrapped = Boolean(
@@ -828,7 +860,12 @@ export function foldCompletedTimeline(
     if (rootExecutions.length > 0) {
       // Every execution spawned for this request must be cleanly completed with a final reply.
       const allCompleted = rootExecutions.every((exec) => exec.state === "completed");
-      if (!allCompleted) continue;
+      if (!allCompleted) {
+        for (const key of collectPrRefsTouchedByItems([request]).filter(isUnfinishedPrKey)) {
+          latestRootIndexByUnfinishedPr.set(key, rootIndex);
+        }
+        continue;
+      }
 
       const finalIndices: number[] = [];
       let dualRoleUpperIdx: number | undefined;
@@ -837,7 +874,7 @@ export function foldCompletedTimeline(
         if (!finalId) continue;
         const idx = indexByMessageId.get(finalId);
         const validPosition = isProvenanceWrapped ? idx !== undefined && idx >= rootIndex : idx !== undefined && idx > rootIndex;
-        if (!validPosition || claimedIndices.has(idx!) || prIndexOwner.has(idx!)) continue;
+        if (!validPosition || tentativelyClaimed.has(idx!) || prIndexOwner.has(idx!)) continue;
         // Dual-role message (conclusion of this task AND root of the next execution): reserve it for the next task!
         if (finalId !== rootMsgId && executionRootIds.has(finalId)) {
           dualRoleUpperIdx = dualRoleUpperIdx === undefined ? idx! : Math.max(dualRoleUpperIdx, idx!);
@@ -868,7 +905,7 @@ export function foldCompletedTimeline(
           ? (execIsDualRole ? execFinalIdx - 1 : execFinalIdx)
           : scanCeiling;
         for (let idx = rootIndex + 1; idx <= upperIdx; idx += 1) {
-          if (claimedIndices.has(idx) || prIndexOwner.has(idx) || memberIndices.has(idx)) continue;
+          if (tentativelyClaimed.has(idx) || prIndexOwner.has(idx) || memberIndices.has(idx)) continue;
           const candidate = items[idx]!;
           // Never absorb a message that anchors another execution.
           if (candidate.messageId && executionRootIds.has(candidate.messageId)) continue;
@@ -911,7 +948,7 @@ export function foldCompletedTimeline(
       // Fallback when execution records are unavailable: group direct Agent replies and bare receipts under this request.
       const directReplyIndices: number[] = isProvenanceWrapped ? [rootIndex] : [];
       for (let idx = rootIndex + 1; idx < items.length; idx += 1) {
-        if (claimedIndices.has(idx) || prIndexOwner.has(idx)) continue;
+        if (tentativelyClaimed.has(idx) || prIndexOwner.has(idx)) continue;
         const candidate = items[idx]!;
         if (candidate.messageId && executionRootIds.has(candidate.messageId)) continue;
         if (parentIdOf(candidate) !== rootMsgId) continue;
@@ -929,7 +966,7 @@ export function foldCompletedTimeline(
       for (const replyIdx of directReplyIndices) {
         const reply = items[replyIdx]!;
         for (let back = replyIdx - 1; back > rootIndex; back -= 1) {
-          if (claimedIndices.has(back) || prIndexOwner.has(back)) break;
+          if (tentativelyClaimed.has(back) || prIndexOwner.has(back)) break;
           const prev = items[back]!;
           if (!isWorkItem(prev)) break;
           if (reply.senderInstanceId && prev.senderInstanceId && prev.senderInstanceId !== reply.senderInstanceId) break;
@@ -958,6 +995,12 @@ export function foldCompletedTimeline(
       : sortedIndices.map((idx) => items[idx]!);
     const conclusion = items[conclusionIndex]!;
 
+    // Track the latest task referencing each unfinished PR so only that latest task is held expanded.
+    const touchedUnfinishedPrKeys = collectPrRefsTouchedByItems(taskItems).filter(isUnfinishedPrKey);
+    for (const key of touchedUnfinishedPrKeys) {
+      latestRootIndexByUnfinishedPr.set(key, rootIndex);
+    }
+
     // Tier 3 safety invariants: any unfinished, pending, active, unread, or tail-window task stays expanded!
     if (sortedIndices.some((idx) => idx >= tailCutoffIndex)) continue;
     if (taskItems.some((item) => isInProgressWork(item))) continue;
@@ -967,19 +1010,6 @@ export function foldCompletedTimeline(
       const id = itemKey(item);
       return activeCursorBlockIds.has(id) || (item.messageId ? activeCursorBlockIds.has(item.messageId) : false);
     })) continue;
-    // Also keep expanded if a PR touched by this task still has pending/failed CI or pending review.
-    const touchedPrKeys = collectPrRefsTouchedByItems(taskItems);
-    const hasUnfinishedPr = touchedPrKeys.some((key) => {
-      const status = allPrStatusByKey.get(key);
-      if (!status) return false;
-      if (status === "opened" || status === "ci_failed") return true;
-      if (status === "ci_passed") {
-        const reviewState = resolvePrReviewState(key, status);
-        return reviewState === "pending_review" || reviewState === "changes_requested";
-      }
-      return false;
-    });
-    if (hasUnfinishedPr) continue;
     // If an execution's instance still holds an active working cursor targeting no other block, stay expanded.
     if (rootExecutions.some((exec) => activeCursorAgentIds.has(exec.instanceId) &&
       (context.activeWorkingPresence ?? []).some((record) =>
@@ -993,16 +1023,32 @@ export function foldCompletedTimeline(
 
     const processItems = taskItems.filter((item) => item !== request && item !== conclusion);
     const groupId = `fold-task:${rootMsgId}`;
-    for (const idx of sortedIndices) claimedIndices.add(idx);
-    taskAnchorAtIndex.set(rootIndex, {
-      id: groupId,
-      anchorIndex: rootIndex,
-      request,
-      conclusion,
-      items: taskItems,
-      processItems,
-      summary: buildTaskSummary(request, conclusion, taskItems, rootExecutions, context),
+    for (const idx of sortedIndices) tentativelyClaimed.add(idx);
+    taskCandidates.push({
+      rootIndex,
+      sortedIndices,
+      touchedUnfinishedPrKeys,
+      group: {
+        id: groupId,
+        anchorIndex: rootIndex,
+        request,
+        conclusion,
+        items: taskItems,
+        processItems,
+        summary: buildTaskSummary(request, conclusion, taskItems, rootExecutions, context),
+      },
     });
+  }
+
+  // Only the latest task referencing an unfinished PR stays unfolded; earlier completed tasks fold normally
+  // while the PR fact row itself carries the pending-review badge.
+  for (const candidate of taskCandidates) {
+    const heldOpenByLatestPr = candidate.touchedUnfinishedPrKeys.some(
+      (key) => latestRootIndexByUnfinishedPr.get(key) === candidate.rootIndex,
+    );
+    if (heldOpenByLatestPr) continue;
+    for (const idx of candidate.sortedIndices) claimedIndices.add(idx);
+    taskAnchorAtIndex.set(candidate.rootIndex, candidate.group);
   }
 
   // --- Pass 4: Emit final entries preserving anchor positions ---
