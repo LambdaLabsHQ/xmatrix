@@ -11,6 +11,7 @@ import {
   FIXTURE_AGENT_REGISTRATION,
   fixtureJson,
   installWorkspaceStubs,
+  openChannelDetails,
   routeHumanSocket,
 } from "./workspace-fixtures";
 
@@ -255,12 +256,12 @@ test.describe("desktop interrupt and model switch command entries", () => {
         since: Date.now() - 5_000,
       },
     });
-    const cursorTag = page.locator("[data-working-cursor-label]").first();
-    await expect(cursorTag).toBeVisible();
-    await expect(cursorTag.locator("button")).toHaveCount(0);
+    const cursorCaret = page.locator('[data-working-cursor-caret="true"]').first();
+    await expect(cursorCaret).toBeVisible();
+    await expect(cursorCaret.locator("button")).toHaveCount(0);
 
     // 1. Unsupported CLI instance (capabilities without turn_interrupt_v1): Interrupt button is disabled with hint.
-    const rail = page.locator(".app-details");
+    const rail = await openChannelDetails(page);
     const row2 = rail.locator('[data-rail-agent="instance-claude-2"]');
     const unsupportedBtn = row2.getByTestId("rail-agent-interrupt-button");
     await expect(unsupportedBtn).toBeDisabled();

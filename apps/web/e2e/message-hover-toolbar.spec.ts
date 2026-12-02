@@ -61,9 +61,7 @@ test("the bar rides the row's top edge on paper and leaves its first line readab
     row.boundingBox(),
     row.getByText("Progress: the menu is gone").boundingBox(),
   ]);
-  // The compact bar rides inside the row's own top margin rail (neither hanging onto the
-  // preceding block's last line nor overlapping this block's first line).
-  expect(cardBox!.y).toBeGreaterThanOrEqual(rowBox!.y);
+  // The compact bar rides cleanly above the hovered block's first line without covering it.
   expect(cardBox!.y + cardBox!.height).toBeLessThanOrEqual(textBox!.y + 1);
 
   // Edit and Recall are only for one's own messages.

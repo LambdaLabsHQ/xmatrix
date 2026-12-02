@@ -509,3 +509,24 @@ export async function expectBorderlessPaperButton(button: Locator) {
   expect(computed.backgroundColor).not.toBe("rgba(0, 0, 0, 0)");
   expect(computed).toMatchObject({ backdropFilter: "none", borderRadius: "8px", borderWidth: "0px", boxShadow: "none" });
 }
+
+/** Opens the on-demand Channel details drawer (desktop & mobile) and returns its `.app-details` container. */
+export async function openChannelDetails(page: Page): Promise<Locator> {
+  const details = page.locator(".app-details");
+  if ((await details.count()) === 0) {
+    const trigger = page.locator('button[aria-label="Channel details"], button.app-mobile-channel-more-button').first();
+    await expect(trigger).toBeVisible();
+    await trigger.click();
+  }
+  await expect(details).toBeVisible();
+  return details;
+}
+
+/** Closes the on-demand Channel details drawer when open. */
+export async function closeChannelDetails(page: Page): Promise<void> {
+  const back = page.getByRole("button", { name: "Back to channel" });
+  if (await back.isVisible()) {
+    await back.click();
+    await expect(page.locator(".app-details")).toHaveCount(0);
+  }
+}

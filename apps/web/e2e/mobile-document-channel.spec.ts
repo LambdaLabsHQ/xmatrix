@@ -92,10 +92,9 @@ test("mobile document channel: idle hides run bar, generous margins, working cur
   await expect(runBar).toContainText("1 waiting · +1");
   await expect(runBar).toContainText("在等你 · 批准发布");
 
-  // Thin working cursor line on bottom block is inset from the left screen edge (never hugging x=0).
-  const cursorLineBox = await bottomRow.locator("[data-working-cursor-line]").boundingBox();
-  expect(cursorLineBox).not.toBeNull();
-  expect(cursorLineBox!.x).toBeGreaterThanOrEqual(14);
+  // Waiting state lives in the mobile top Run bar (no left vertical bar and no fake typing caret on waiting blocks).
+  await expect(bottomRow.locator("[data-working-cursor-line]")).toHaveCount(0);
+  await expect(bottomRow.locator('[data-working-cursor-caret="true"]')).toHaveCount(0);
 
   // Off-viewport counter appears above without auto-jumping the reader.
   const aboveCounter = page.getByTestId("working-cursor-edge-above");
@@ -117,6 +116,7 @@ test("mobile document channel: idle hides run bar, generous margins, working cur
   const topOldRow = page.locator(`[id="message:${topOldId}"]`);
   await expect(topOldRow).toBeVisible();
   await expect(topOldRow).toHaveAttribute("data-working-cursor-active", "true");
+  await expect(topOldRow.locator('[data-working-cursor-caret="true"]')).toBeVisible();
   await expect(page.getByTestId("working-cursor-edge-below")).toContainText("下面 1 块在变");
 
   // 4. Tapping a block opens inline provenance (author + UTC offset timestamp) and primary "Write here" action.

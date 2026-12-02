@@ -6,6 +6,7 @@ import {
   E2E_CHANNEL,
   E2E_DESKTOP_CONTEXT,
   E2E_USER_SENDER,
+  openChannelDetails,
   openGeneralChannelWithHistory,
 } from "./workspace-fixtures";
 
@@ -97,8 +98,9 @@ test("retired plan entries are left out, and talk and pull requests stay whole",
   // and its pull request after its finding.
   await expect(page.locator('.app-message-row[data-continuation="true"]')).toHaveCount(3);
 
-  // The right-side Agents rail still says what the Instance is on now, as its presence says.
-  await expect(page.locator(".app-details")).toContainText("Writing the Web part");
+  // The on-demand Agents drawer still says what the Instance is on now, as its presence says.
+  const details = await openChannelDetails(page);
+  await expect(details).toContainText("Writing the Web part");
 
   await page.screenshot({ path: test.info().outputPath("conversation-activity.png"), fullPage: false });
 });
@@ -126,12 +128,12 @@ test("a finished stretch of work reads apart from the reply above it and opens t
   ];
   const { fold, head } = await openWorkFold(page, messages);
   await expect(head).toHaveText(/claude:1\s*worked for 27s · 2 actions/u);
-  // Not body text: smaller than the reply it follows, on a tinted pill of its own.
+  // Not body text: smaller than the reply it follows, rendered as a quiet borderless footnote.
   const reply = page.locator(".app-message-timeline").getByText("Root cause found; no code changed.");
   const style = (locator: Locator, key: "fontSize" | "backgroundColor") =>
     locator.evaluate((node, name) => getComputedStyle(node)[name], key);
   expect(Number.parseFloat(await style(fold, "fontSize"))).toBeLessThan(Number.parseFloat(await style(reply, "fontSize")));
-  expect(await style(head, "backgroundColor")).not.toBe("rgba(0, 0, 0, 0)");
+  expect(await style(head, "backgroundColor")).toBe("rgba(0, 0, 0, 0)");
   await expect(fold.getByText("List directory")).toBeHidden();
   await head.click();
   await expect(fold.locator(".app-work-fold-tool").first()).toHaveText("Bash");
@@ -309,7 +311,7 @@ test("desktop moves waiting plaques and controls into the right-side Agents rail
   });
 
   await expect(page.locator(".app-agent-work-item")).toHaveCount(0);
-  const rail = page.locator(".app-details");
+  const rail = await openChannelDetails(page);
   const agentRow = rail.locator('[data-rail-agent="instance-claude-1"]');
   await expect(agentRow).toBeVisible();
   const compactBox = await agentRow.boundingBox();
