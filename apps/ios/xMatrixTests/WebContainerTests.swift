@@ -60,6 +60,39 @@ final class WebContainerTests: XCTestCase {
         XCTAssertEqual(page(coordinator).backgroundColor, WebContainerView.shellBackground)
         XCTAssertEqual(page(coordinator).scrollView.backgroundColor, WebContainerView.shellBackground)
         XCTAssertEqual(page(coordinator).requests.map(\.url), [AppConfiguration.mobileTabURL(.pages)])
+        XCTAssertTrue(page(coordinator).configuration.allowsInlineMediaPlayback)
+        XCTAssertEqual(page(coordinator).configuration.mediaTypesRequiringUserActionForPlayback, [])
+    }
+
+    func testMediaCapturePermissionGrantsMicrophoneForTrustedOriginOnly() {
+        let trustedHost = AppConfiguration.startURL.host ?? "xmatrix.sh"
+        XCTAssertEqual(
+            WebContainerView.PageCoordinator.mediaCaptureDecision(
+                protocol: "https",
+                host: trustedHost,
+                port: 0,
+                type: .microphone
+            ),
+            .grant
+        )
+        XCTAssertEqual(
+            WebContainerView.PageCoordinator.mediaCaptureDecision(
+                protocol: "https",
+                host: trustedHost,
+                port: 443,
+                type: .camera
+            ),
+            .prompt
+        )
+        XCTAssertEqual(
+            WebContainerView.PageCoordinator.mediaCaptureDecision(
+                protocol: "https",
+                host: "evil.example",
+                port: 0,
+                type: .microphone
+            ),
+            .deny
+        )
     }
 
     func testTabTapSwitchesThePagesPaneWithoutLoading() {
