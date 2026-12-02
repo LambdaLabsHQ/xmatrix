@@ -251,8 +251,8 @@ test("the daemon startup entry is registered by the binary, not generated in she
     "set -u",
     `PATH="${workDir}:$PATH"`,
     'error() { echo "ERROR: $*"; }',
-    shellFunction("install_daemon_autostart_macos"),
-    shellFunction("install_daemon_autostart_linux"),
+    extractFunction("install_daemon_autostart_macos"),
+    extractFunction("install_daemon_autostart_linux"),
     `install_daemon_autostart_macos "${fakeBin}"`,
     `install_daemon_autostart_linux "${fakeBin}"`,
     "",
@@ -276,7 +276,7 @@ test("installer binds digest to the exact asset and rejects changed bytes", unix
     const file = path.join(dir, "candidate");
     fs.writeFileSync(file, "abc");
     const hash = "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad";
-    const functions = [shellFunction("release_asset_metadata"), shellFunction("verify_release_asset")].join("\n");
+    const functions = [extractFunction("release_asset_metadata"), extractFunction("verify_release_asset")].join("\n");
     const run = (command, input = "") => spawnSync("bash", ["-c", `${functions}\n${command}`, "test", file, hash], { input, encoding: "utf8" });
     const metadata = { assets: [
       { name: "other", sha256: "f".repeat(64), size: 9, browser_download_url: "https://example.invalid/other" },
