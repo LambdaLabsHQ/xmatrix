@@ -24,16 +24,16 @@ export function MessageAskLine({ options, catalogReady, hasRegistrations, spaceI
   const [menu, setMenu] = useState(false);
   const line = useRef<HTMLDivElement>(null);
   const closeMenu = useCallback(() => setMenu(false), []);
-  return <div ref={line} className="launch-line" data-launch-line data-state="ask" role="group" aria-label={copy.askAgent}>
-    <span className="launch-line-status">{copy.nobodyAsked}</span>
+  return <div ref={line} className="launch-line mt-1.5 flex min-h-6 max-w-full flex-wrap items-center gap-x-3 text-[13px] font-[450] leading-6 text-muted-foreground [animation:launch-line-enter_320ms_cubic-bezier(0.2,0.8,0.2,1)_both] motion-reduce:animate-none pointer-coarse:min-h-8 pointer-coarse:gap-x-2" data-launch-line data-state="ask" role="group" aria-label={copy.askAgent}>
+    <span className="launch-line-status min-w-0">{copy.nobodyAsked}</span>
     {options.length > 0 && (
-      <button type="button" className="launch-line-action" aria-haspopup="menu" aria-expanded={menu}
+      <button type="button" className="launch-line-action -mx-1.5 h-6 rounded-[6px] border-0 bg-transparent px-1.5 font-[560] text-[color-mix(in_oklab,var(--foreground)_62%,transparent)] transition-colors duration-120 hover:bg-[color-mix(in_oklab,var(--foreground)_7%,transparent)] hover:text-foreground aria-[expanded=true]:bg-[color-mix(in_oklab,var(--foreground)_7%,transparent)] aria-[expanded=true]:text-foreground disabled:cursor-default disabled:opacity-50 pointer-coarse:-mx-2 pointer-coarse:h-8 pointer-coarse:px-2" aria-haspopup="menu" aria-expanded={menu}
         disabled={pending} onClick={() => setMenu(true)}>{copy.askAgent}</button>
     )}
     {catalogReady && !options.length && (hasRegistrations
       ? <span className="launch-line-note">{copy.noAvailableAgent}</span>
       : <BringAgentsIn spaceId={spaceId} token={token} userId={userId} surface="conversation" />)}
-    {error && <span role="alert" className="launch-line-error">{error}</span>}
+    {error && <span role="alert" className="launch-line-error basis-full text-[var(--m-ink-alert,var(--destructive))]">{error}</span>}
     {menu && line.current && (
       <LaunchAgentMenu anchor={line.current} label={copy.askAgent} options={options}
         onPick={option => ask.mutate(option.harness)} onClose={closeMenu} />

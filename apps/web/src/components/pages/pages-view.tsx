@@ -947,7 +947,12 @@ function PagesView({
 
   const backTo = cameFrom?.pageId === pageId && onReturnToMessage ? cameFrom.from : null;
   const back = backTo ? (
-    <button type="button" className="app-page-back mr-auto" data-testid="page-back-to-message" onClick={() => onReturnToMessage!(backTo)}>
+    <button
+      type="button"
+      className="app-page-back mr-auto inline-flex h-[28px] max-w-[18rem] items-center gap-[4px] rounded-full bg-[color-mix(in_oklab,var(--foreground)_6%,transparent)] pl-[7px] pr-[12px] text-[13px] font-semibold hover:bg-[color-mix(in_oklab,var(--foreground)_9%,transparent)] [&_span]:overflow-hidden [&_span]:text-ellipsis [&_span]:whitespace-nowrap [&_svg]:size-[16px] [&_svg]:flex-none"
+      data-testid="page-back-to-message"
+      onClick={() => onReturnToMessage!(backTo)}
+    >
       <ChevronLeft aria-hidden="true" />
       <span>{conversationName(backTo.channelId) ?? "Back to the conversation"}</span>
     </button>

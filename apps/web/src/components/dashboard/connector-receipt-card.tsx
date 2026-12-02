@@ -35,31 +35,32 @@ export function ConnectorReceiptCard({ entries, collapsed = false, components, p
   components: Components;
 }) {
   return (
-    <div className="app-connector-receipt" data-testid="connector-receipt">
+    <div className="app-connector-receipt mt-0.5 flex max-w-[34rem] flex-col gap-2.5 rounded-[10px] bg-[color-mix(in_oklab,var(--foreground)_4.5%,transparent)] px-3.5 py-[9px]" data-testid="connector-receipt">
       {entries.map((entry, index) => {
         const outcome = entry.status ? CONNECTOR_RECEIPT_OUTCOMES[entry.status] : undefined;
+        const completed = entry.status === "completed";
         const email = entry.private || !entry.detail ? undefined : parseGmailMessage(entry.detail);
         const result = entry.private || email || !entry.detail ? undefined : splitConnectorResult(entry.detail);
         return (
           <div key={index} className="app-connector-receipt-entry" data-status={entry.status ?? "unknown"}>
             {(entry.subject || outcome) && (
-              <p className="app-connector-receipt-head">
-                {outcome && <outcome.Icon aria-hidden="true" className={statusInkClass(outcome.tone)} />}
-                {entry.subject && <span className="app-connector-receipt-subject">{entry.subject}</span>}
-                {outcome && <span className={statusInkClass(outcome.tone, "app-connector-receipt-status")}>{outcome.label}</span>}
-                {entry.private && <span className="app-connector-receipt-lock" role="img" aria-label={PRIVATE_NOTICE} title={PRIVATE_NOTICE}>
-                  <Lock aria-hidden="true" /></span>}
+              <p className="app-connector-receipt-head flex items-center gap-[7px] text-[14px] leading-[1.4]">
+                {outcome && <outcome.Icon aria-hidden="true" className={statusInkClass(outcome.tone, `size-[15px] flex-none${completed ? " opacity-70" : ""}`)} />}
+                {entry.subject && <span className="app-connector-receipt-subject font-[650] [overflow-wrap:anywhere]">{entry.subject}</span>}
+                {outcome && <span className={statusInkClass(outcome.tone, `app-connector-receipt-status text-[12.5px] font-semibold${completed ? " text-muted-foreground" : ""}`)}>{outcome.label}</span>}
+                {entry.private && <span className="app-connector-receipt-lock inline-flex cursor-help text-muted-foreground opacity-55 hover:opacity-100" role="img" aria-label={PRIVATE_NOTICE} title={PRIVATE_NOTICE}>
+                  <Lock aria-hidden="true" className="size-3 flex-none opacity-100" /></span>}
               </p>
             )}
             {entry.private && privateResult ? <PrivateConnectorResult {...privateResult} /> : entry.private ? (
-              <p className="app-connector-receipt-private">
-                <Lock aria-hidden="true" />
+              <p className="app-connector-receipt-private mt-[3px] flex items-center gap-1.5 pl-[22px] text-[12.5px] text-muted-foreground">
+                <Lock aria-hidden="true" className="size-3 flex-none" />
                 Private result: only the caller received it
               </p>
             ) : email ? (
-              <div className="app-connector-receipt-detail"><GmailMessageCard message={email} /></div>
+              <div className="app-connector-receipt-detail mt-[3px] pl-[22px] [overflow-wrap:anywhere]"><GmailMessageCard message={email} /></div>
             ) : result ? (
-              <div className="app-connector-receipt-detail">
+              <div className="app-connector-receipt-detail mt-[3px] pl-[22px] [overflow-wrap:anywhere]">
                 <RichMessageContent body={result.body} collapsed={collapsed} components={components} />
                 {result.link && <ConnectorResultLinkAction link={result.link} />}
               </div>
