@@ -118,6 +118,7 @@ import {
 import { SpaceFirstTaskCard } from "./space-first-task-card";
 import { ListCreate, type CreateAction } from "./list-create";
 import { NewConversation } from "./new-conversation";
+import { DOCUMENT_COLUMN_CLASS_NAME } from "./row-frames";
 import { SPACE_BILLING_SECTION } from "./space-billing";
 import { SpaceAllowanceNotice, useSpaceAllowance } from "./space-allowance-notice";
 import { startConversation } from "./start-conversation";
@@ -1647,7 +1648,13 @@ export function WorkspaceShellView({ model }: { model: WorkspaceShellModel }) {
         ) : undefined}
         tailSlot={desktopDocumentTail && selectedChannel ? (
           <div className="pt-2">
-            <div data-testid="document-tail-slot" className="px-3 sm:px-5 md:px-[var(--app-doc-inset,1.25rem)]">
+            <div
+              data-testid="document-tail-slot"
+              className={cn(
+                !companion && DOCUMENT_COLUMN_CLASS_NAME,
+                "px-[var(--mobile-content-inset,1.75rem)] md:px-[var(--app-doc-inset,1.25rem)]",
+              )}
+            >
               {renderMainChannelComposer(true)}
             </div>
           </div>

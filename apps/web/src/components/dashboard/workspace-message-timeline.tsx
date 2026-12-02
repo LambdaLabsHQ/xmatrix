@@ -140,6 +140,7 @@ import { BlockContextMenu, type BlockContextMenuPoint } from "./block-context-me
 import { carriesNornBlock, MessageProgramFlowProvider } from "./message-program-flow";
 import {
   AttachmentMediaUnavailable,
+  BlockEditedTimestamp,
   EmptyConversation,
   LinkOriginTag,
   MarkdownAttachmentViewer,
@@ -187,6 +188,7 @@ import { LiveWorkFold } from "./live-work-mark";
 import { liveWorkOf } from "./live-reply-rows";
 import { parsePresentedRoutingDecision, RoutingDecisionBoard } from "./routing-decision-board";
 import {
+  DOCUMENT_COLUMN_CLASS_NAME,
   MESSAGE_AUTHOR_NAME_CLASS_NAME,
   MESSAGE_COLUMN_CLASS_NAME,
   MESSAGE_HEAD_CLASS_NAME,
@@ -1089,17 +1091,17 @@ export const MessageTimeline = memo(function MessageTimeline({
   const timelineHeader = useMemo(() => (
     <div data-timeline-rise-row="">
       {mobileHeaderSlot && <div className="md:hidden">{mobileHeaderSlot}</div>}
-      <div className="pt-6">
-      {error && <div className="mx-[var(--app-doc-inset,1.25rem)] mb-3 rounded-md bg-destructive/10 px-3 py-2 text-sm text-destructive">{error}</div>}
+      <div className={cn("pt-6", !compactLayout && !inPageMargin && DOCUMENT_COLUMN_CLASS_NAME)}>
+      {error && <div className="mx-[var(--mobile-content-inset,1.75rem)] mb-3 rounded-md bg-destructive/10 px-3 py-2 text-sm text-destructive md:mx-[var(--app-doc-inset,1.25rem)]">{error}</div>}
       {hasOlderMessages && (
-        <div data-testid="older-history-loader" className="mb-3 flex h-8 items-center px-[var(--app-doc-inset,1.25rem)]"
+        <div data-testid="older-history-loader" className="mb-3 flex h-8 items-center px-[var(--mobile-content-inset,1.75rem)] md:px-[var(--app-doc-inset,1.25rem)]"
           role={olderLoading ? "status" : undefined} aria-label={olderLoading ? "Loading older messages" : undefined}>
           {olderLoading && <span className="app-content-skeleton-line" data-width="medium" aria-hidden="true" />}
         </div>
       )}
       {threadRootMessage && threadRootChannel && (
         <div className="mb-2 border-b border-border/70 pb-3">
-          <p className="px-[var(--app-doc-inset,1.25rem)] pb-1 text-xs font-bold uppercase tracking-wide text-muted-foreground">Thread started from</p>
+          <p className="px-[var(--mobile-content-inset,1.75rem)] pb-1 text-xs font-bold uppercase tracking-wide text-muted-foreground md:px-[var(--app-doc-inset,1.25rem)]">Thread started from</p>
           <MessageRow
             {...sharedRowProps}
             message={threadRootMessage} agentLaunches={NO_LAUNCHES} agentStops={NO_STOPS} invocationRejections={NO_REJECTIONS}
@@ -1110,7 +1112,7 @@ export const MessageTimeline = memo(function MessageTimeline({
       )}
       </div>
     </div>
-  ), [mobileHeaderSlot, error, hasOlderMessages, olderLoading, threadRootMessage, threadRootChannel, sharedRowProps]);
+  ), [mobileHeaderSlot, compactLayout, inPageMargin, error, hasOlderMessages, olderLoading, threadRootMessage, threadRootChannel, sharedRowProps]);
 
   const viewerUserId = currentUserIdentityId.replace(/^user:/, "");
   const workingCursorColors = useMemo(
@@ -1192,6 +1194,7 @@ export const MessageTimeline = memo(function MessageTimeline({
         data-exposure-channel={message.channelId ?? channel?.id}
         data-exposure-sequence={typeof message.sequence === "number" && Number.isFinite(message.sequence) && message.sequence > 0 ? message.sequence : undefined}
         className={cn(
+          !compactLayout && !inPageMargin && DOCUMENT_COLUMN_CLASS_NAME,
           isJumpHighlighted && (
             hasInsetLine || hasWorkingCursor
               ? "scroll-mt-20 message-jump-highlight rounded-none bg-[color-mix(in_oklab,var(--primary)_5.5%,transparent)] pb-2.5 -mb-2.5 shadow-none"
@@ -1464,7 +1467,10 @@ export const MessageTimeline = memo(function MessageTimeline({
               {!inPageMargin && (
                 <div
                   data-timeline-top-slot
-                  className="z-20 flex shrink-0 items-center justify-between gap-2 bg-card px-4 py-1.5 empty:hidden md:px-[var(--app-doc-inset,1.25rem)]"
+                  className={cn(
+                    "z-20 flex shrink-0 items-center justify-between gap-2 bg-card px-[var(--mobile-content-inset,1.75rem)] py-1.5 empty:hidden md:px-[var(--app-doc-inset,1.25rem)]",
+                    !compactLayout && DOCUMENT_COLUMN_CLASS_NAME,
+                  )}
                 >
                   <HumanAboveViewJump
                     scrollRoot={timelineScrollRoot}
@@ -1563,7 +1569,10 @@ export const MessageTimeline = memo(function MessageTimeline({
                 <nav
                   aria-label="Below view"
                   data-timeline-bottom-slot
-                  className="z-20 flex shrink-0 items-center justify-end gap-2 bg-card px-4 py-1 md:px-[var(--app-doc-inset,1.25rem)]"
+                  className={cn(
+                    "z-20 flex shrink-0 items-center justify-end gap-2 bg-card px-[var(--mobile-content-inset,1.75rem)] py-1 md:px-[var(--app-doc-inset,1.25rem)]",
+                    !compactLayout && DOCUMENT_COLUMN_CLASS_NAME,
+                  )}
                 >
                   {cursorPartition.belowBlockIds.length > 0 && (
                     <WorkingCursorEdgeCounter
@@ -2489,7 +2498,7 @@ const MessageRow = memo(function MessageRow({
   if (message.isEvent) {
     const Icon = message.eventType ? EVENT_ICONS[message.eventType] || Hash : Hash;
     return (
-      <div className={cn("app-message-row group flex items-center gap-2 py-1.5 text-xs text-muted-foreground", compactLayout ? "px-4" : "px-[var(--app-doc-inset,1.25rem)]")}>
+      <div className={cn("app-message-row group flex items-center gap-2 py-1.5 text-xs text-muted-foreground", compactLayout ? "px-4" : "px-[var(--mobile-content-inset,1.75rem)] md:px-[var(--app-doc-inset,1.25rem)]")}>
         <div className="flex size-6 shrink-0 items-center justify-center rounded-md bg-muted"><Icon className="size-3.5" /></div>
         <span className="message-event-text min-w-0 flex-1 truncate">{message.author !== "xMatrix" ? `${message.author} - ${displayBody}` : displayBody}</span>
         <MessageTimestamp value={message.sentAt} />
@@ -2573,6 +2582,9 @@ const MessageRow = memo(function MessageRow({
           <span className="text-[11px] text-muted-foreground" title="OAuth application name supplied by its registration">via {sourceApplication.name}</span>
         )}
         {!writing && <MessageTimestamp value={message.sentAt} className={MESSAGE_HEADER_TIMESTAMP_CLASS_NAME} />}
+        {!writing && !recalled && message.editedAt && (
+          <BlockEditedTimestamp value={message.editedAt} className={MESSAGE_HEADER_TIMESTAMP_CLASS_NAME} />
+        )}
         <span className={identityShown ? "contents" : "hidden"} data-live-identity={writing ? (liveIdentityOpen ? "open" : "closed") : undefined}>
           {message.senderKind === "agent" && !message.reservedSystemAgent
             && (!message.retagged || message.retagged.keys.some((k) => k === "owner" || k === "machine")) && (
