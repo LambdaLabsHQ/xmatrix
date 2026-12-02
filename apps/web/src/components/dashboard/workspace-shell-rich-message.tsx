@@ -19,29 +19,38 @@ import { RICH_MESSAGE_CLASS_NAME, RICH_MESSAGE_PARAGRAPH_CLASS_NAME } from "./ro
 import { cn } from "@/lib/utils";
 import { citingComponents, remarkDiscussionCitations } from "./discussion-citation";
 import { messageUrlTransform, picturingComponents, recordMessagePictures } from "./inline-pictures";
+import {
+  PageCollaborativeCursor,
+  pageCollaborativeCursorHastNode,
+} from "../pages/collaborative-cursor";
 
 export const messageMarkdownComponents: Components = createMessageMarkdownComponents();
 
 /** A message's Markdown, with every passage it quotes read as one slip where it was put. */
 const MESSAGE_REMARK_PLUGINS = [...markdownRemarkPlugins, remarkDiscussionCitations];
 
-/** Shared blinking caret styling (reuses `@keyframes page-agent-caret` from `page-document.css`). */
-const WORKING_CURSOR_CARET_CLASS =
-  "ml-[1px] inline-block h-[1.08em] w-[2px] align-[-0.14em] rounded-[1px] animate-[page-agent-caret_1s_steps(1,end)_infinite] motion-reduce:animate-none";
-
-/** Inline blinking collaborative caret placed right after the last streamed/edited character. */
+/** Inline blinking collaborative caret matching Pages' `.ProseMirror-yjs-cursor` (thin bar + top square flag). */
 export function WorkingCursorCaret({ color, className }: { color: string; className?: string }) {
-  return (
-    <span
-      aria-hidden="true"
-      data-working-cursor-caret="true"
-      className={cn(WORKING_CURSOR_CARET_CLASS, className)}
-      style={{ backgroundColor: color }}
-    />
-  );
+  return <PageCollaborativeCursor color={color} actorKind="agent" live className={className} />;
+}
+
+export interface RichMessageCollaborativeCursor {
+  readonly color: string;
+  readonly actorKind: "agent" | "user";
+  /** Actor name carried on the caret's top flag (flashes ~1.5s on start and reveals on hover). */
+  readonly label?: string;
+  /** True while actively writing/editing (caret blinks via `page-agent-caret`); false while settling. */
+  readonly live: boolean;
+  /** True while selection-like ink wash is lit; false triggers smooth fade-out while caret lingers ~2s. */
+  readonly inkActive: boolean;
+  /** Character offset in rendered prose where newly written/edited words begin. */
+  readonly inkStartOffset?: number;
+  /** Accessible status label (e.g. "Writing") when the block is live-streaming. */
+  readonly statusAriaLabel?: string;
 }
 
 const CARET_VOID_TAGS = new Set(["area", "base", "br", "col", "embed", "hr", "img", "input", "link", "meta", "source", "track", "wbr"]);
+const INK_SKIP_TAGS = new Set(["pre", "svg", "style", "script"]);
 
 interface HastNode {
   type?: string;
@@ -51,20 +60,77 @@ interface HastNode {
   children?: HastNode[];
 }
 
-/** Appends the blinking inline caret node immediately after the final visible inline content in the HAST tree. */
-function rehypeAppendTrailingCaret(color: string) {
+function wrapInkSpan(text: string, color: string, inkActive: boolean): HastNode {
+  return {
+    type: "element",
+    tagName: "span",
+    properties: {
+      "data-working-cursor-ink": "true",
+      "data-ink-active": inkActive ? "true" : "false",
+      className: [
+        "rounded-[2px]",
+        "[box-decoration-break:clone]",
+        "[-webkit-box-decoration-break:clone]",
+        "transition-[background-color]",
+        "duration-700",
+        "ease-out",
+      ],
+      style: inkActive
+        ? `background-color:color-mix(in oklab,${color} 24%,transparent)`
+        : "background-color:transparent",
+    },
+    children: [{ type: "text", value: text }],
+  };
+}
+
+/**
+ * Applies the live collaborative ink selection wash over newly written/edited text
+ * (fading out smoothly when `inkActive` flips false) and appends the Pages square-flag
+ * caret immediately after the final rendered character.
+ */
+function rehypeCollaborativeCursor(cursor: RichMessageCollaborativeCursor) {
   return (tree: HastNode) => {
-    const caretNode: HastNode = {
-      type: "element",
-      tagName: "span",
-      properties: {
-        "aria-hidden": "true",
-        "data-working-cursor-caret": "true",
-        className: WORKING_CURSOR_CARET_CLASS.split(" "),
-        style: `background-color:${color}`,
-      },
-      children: [],
+    const startOffset = Math.max(0, cursor.inkStartOffset ?? 0);
+    let offset = 0;
+
+    const visit = (node: HastNode) => {
+      if (!Array.isArray(node.children)) return;
+      if (node.type === "element" && node.tagName && INK_SKIP_TAGS.has(node.tagName)) return;
+      const nextChildren: HastNode[] = [];
+      for (const child of node.children) {
+        if (child.type === "text" && typeof child.value === "string") {
+          const text = child.value;
+          const nodeStart = offset;
+          const nodeEnd = offset + text.length;
+          offset = nodeEnd;
+          if (nodeEnd <= startOffset || !text.trim()) {
+            nextChildren.push(child);
+            continue;
+          }
+          if (nodeStart < startOffset) {
+            const split = startOffset - nodeStart;
+            nextChildren.push({ type: "text", value: text.slice(0, split) });
+            nextChildren.push(wrapInkSpan(text.slice(split), cursor.color, cursor.inkActive));
+          } else {
+            nextChildren.push(wrapInkSpan(text, cursor.color, cursor.inkActive));
+          }
+          continue;
+        }
+        visit(child);
+        nextChildren.push(child);
+      }
+      node.children = nextChildren;
     };
+
+    visit(tree);
+
+    const caretNode: HastNode = pageCollaborativeCursorHastNode({
+      color: cursor.color,
+      actorKind: cursor.actorKind,
+      label: cursor.label,
+      live: cursor.live,
+      statusAriaLabel: cursor.statusAriaLabel,
+    });
     let host: HastNode = tree;
     while (Array.isArray(host.children) && host.children.length > 0) {
       let lastNonWhitespace: HastNode | undefined;
@@ -79,6 +145,7 @@ function rehypeAppendTrailingCaret(color: string) {
         lastNonWhitespace.type === "element" &&
         lastNonWhitespace.tagName &&
         !CARET_VOID_TAGS.has(lastNonWhitespace.tagName) &&
+        !lastNonWhitespace.properties?.["data-working-cursor-ink"] &&
         Array.isArray(lastNonWhitespace.children)
       ) {
         host = lastNonWhitespace;
@@ -98,8 +165,8 @@ type RichMessageInput = {
   connector?: ConnectorInvocation;
   /** Draws the connector command with what it returned, in place of its plain chip. */
   connectorChip?: (invocation: ConnectorInvocation, text: string) => ReactNode;
-  /** When set, appends a blinking collaborative caret in this actor color right after the final rendered character. */
-  trailingCaretColor?: string;
+  /** Active or settling collaborative cursor (selection ink wash + Pages square-flag caret). */
+  collaborativeCursor?: RichMessageCollaborativeCursor;
 };
 
 export const RichMessageContent = memo(function RichMessageContent(input: RichMessageInput) {
@@ -128,19 +195,25 @@ export function prepareRichMessageContent({
   components = messageMarkdownComponents,
   connector,
   connectorChip,
-  trailingCaretColor,
+  collaborativeCursor,
 }: RichMessageInput) {
   const picturedPlaces = new Set<number>();
   const nornRunBlocks = { count: 0 };
   if (!body) {
-    if (!trailingCaretColor) {
+    if (!collaborativeCursor) {
       return { content: null, picturedPlaces, nornRunBlockCount: 0 };
     }
     return {
       content: (
         <div className={RICH_MESSAGE_CLASS_NAME}>
           <p className={RICH_MESSAGE_PARAGRAPH_CLASS_NAME}>
-            <WorkingCursorCaret color={trailingCaretColor} />
+            <PageCollaborativeCursor
+              color={collaborativeCursor.color}
+              actorKind={collaborativeCursor.actorKind}
+              label={collaborativeCursor.label}
+              live={collaborativeCursor.live}
+              statusAriaLabel={collaborativeCursor.statusAriaLabel}
+            />
           </p>
         </div>
       ),
@@ -160,16 +233,34 @@ export function prepareRichMessageContent({
     ? renderedBody.slice(0, invocation.end).replace(/[^\r\n]/g, " ") + renderedBody.slice(invocation.end)
     : renderedBody;
 
-  const rehypePlugins = trailingCaretColor
-    ? [[recordMessagePictures, picturedPlaces], [rehypeAppendTrailingCaret, trailingCaretColor]]
+  const rehypePlugins = collaborativeCursor
+    ? [[recordMessagePictures, picturedPlaces], [rehypeCollaborativeCursor, collaborativeCursor]]
     : [[recordMessagePictures, picturedPlaces]];
 
   const prose = !markdownBody.trim()
-    ? (trailingCaretColor ? <p className={RICH_MESSAGE_PARAGRAPH_CLASS_NAME}><WorkingCursorCaret color={trailingCaretColor} /></p> : null)
+    ? (collaborativeCursor ? (
+      <p className={RICH_MESSAGE_PARAGRAPH_CLASS_NAME}>
+        <PageCollaborativeCursor
+          color={collaborativeCursor.color}
+          actorKind={collaborativeCursor.actorKind}
+          label={collaborativeCursor.label}
+          live={collaborativeCursor.live}
+          statusAriaLabel={collaborativeCursor.statusAriaLabel}
+        />
+      </p>
+    ) : null)
     : renderPlainText ? (
     <pre className="message-plain-text m-0! border-0! bg-transparent! shadow-none! text-inherit! whitespace-pre-wrap font-sans [overflow-wrap:anywhere]">
       <MentionRichText text={markdownBody} rawMarkdown />
-      {trailingCaretColor && <WorkingCursorCaret color={trailingCaretColor} />}
+      {collaborativeCursor && (
+        <PageCollaborativeCursor
+          color={collaborativeCursor.color}
+          actorKind={collaborativeCursor.actorKind}
+          label={collaborativeCursor.label}
+          live={collaborativeCursor.live}
+          statusAriaLabel={collaborativeCursor.statusAriaLabel}
+        />
+      )}
     </pre>
   ) : renderMarkdown({ children: markdownBody, remarkPlugins: [...MESSAGE_REMARK_PLUGINS, [remarkNornRunBlocks, nornRunBlocks]],
     rehypePlugins: rehypePlugins as NonNullable<Parameters<typeof renderMarkdown>[0]["rehypePlugins"]>, urlTransform: messageUrlTransform,

@@ -148,20 +148,34 @@ export function formatWorkingCursorAction(
 
 /**
  * Distinct warm/cool ink palette for simultaneous collaborative cursors.
- * Every ink maintains >= 4.5:1 contrast with white flag text and avoids yellow (reserved for comments).
+ * Matches the 5 signature Agent inks from the Launch live-docs reference video
+ * (Claude terracotta, Codex cobalt, Cursor emerald, Gemini violet, Grok magenta)
+ * plus 3 high-contrast inks. Every ink maintains >= 4.5:1 contrast with white pill text.
  */
 const WORKING_CURSOR_PALETTE = [
-  "#b85a3b",
-  "#256f5b",
-  "#365fa8",
-  "#7b4b94",
-  "#b5436e",
-  "#4d7226",
-  "#1c7487",
-  "#8f5b22",
+  "#d46a3c", // Claude warm terracotta-orange
+  "#3668c4", // Codex cobalt blue
+  "#287f62", // Cursor emerald green
+  "#7c4fb3", // Gemini violet purple
+  "#c04372", // Grok crimson magenta
+  "#4d7226", // forest olive
+  "#1c7487", // ocean cyan
+  "#8f5b22", // burnt umber
 ] as const;
 
-function hashWorkingCursorSlot(actorKey: string): number {
+const VENDOR_PREFERRED_SLOTS: ReadonlyArray<readonly [RegExp, number]> = [
+  [/^claude\b/i, 0],
+  [/^codex\b/i, 1],
+  [/^cursor\b/i, 2],
+  [/^gemini\b/i, 3],
+  [/^grok\b/i, 4],
+];
+
+function preferredWorkingCursorSlot(actorKey: string, actorName?: string): number {
+  const cleanName = actorName?.trim().replace(/^@+/, "") ?? "";
+  for (const [pattern, slot] of VENDOR_PREFERRED_SLOTS) {
+    if (pattern.test(cleanName)) return slot;
+  }
   let hash = 0;
   for (const char of actorKey) hash = (hash * 31 + char.charCodeAt(0)) >>> 0;
   return hash % WORKING_CURSOR_PALETTE.length;
@@ -169,7 +183,7 @@ function hashWorkingCursorSlot(actorKey: string): number {
 
 /**
  * Assigns a visually distinct ink color to every active actor in the channel.
- * Actors keep their deterministic hash slot when free; collisions step to the next
+ * Known Agent vendors take their signature color when free; collisions step to the next
  * unused slot in stable `since`-ascending order so existing cursors do not shift colors
  * when another collaborator joins.
  */
@@ -188,8 +202,8 @@ export function assignWorkingCursorColors(
   );
   const usedSlots = new Set<number>();
   const colors = new Map<string, string>();
-  for (const [actorKey] of ordered) {
-    const preferred = hashWorkingCursorSlot(actorKey);
+  for (const [actorKey, record] of ordered) {
+    const preferred = preferredWorkingCursorSlot(actorKey, record.actor.name);
     let chosen = preferred;
     for (let offset = 0; offset < WORKING_CURSOR_PALETTE.length; offset += 1) {
       const candidate = (preferred + offset) % WORKING_CURSOR_PALETTE.length;
@@ -204,12 +218,35 @@ export function assignWorkingCursorColors(
   return colors;
 }
 
+/** Resolves one actor's ink color, preferring the channel's collision-free color map. */
+export function resolveWorkingCursorColor(
+  actor: { kind: "agent" | "user"; id: string; name?: string },
+  actorColors?: ReadonlyMap<string, string>,
+): string {
+  const key = workingPresenceActorKey(actor);
+  return actorColors?.get(key) ?? WORKING_CURSOR_PALETTE[preferredWorkingCursorSlot(key, actor.name)]!;
+}
+
 function workingCursorColor(
   record: WorkingPresenceRecord,
   actorColors?: ReadonlyMap<string, string>,
 ): string {
-  const key = workingPresenceActorKey(record.actor);
-  return actorColors?.get(key) ?? WORKING_CURSOR_PALETTE[hashWorkingCursorSlot(key)]!;
+  return resolveWorkingCursorColor(record.actor, actorColors);
+}
+
+/**
+ * Finds the common prefix length between a block's pre-edit text and its current text
+ * so in-place appends/rewrites tint only the newly written segment (e.g. `2.4 ✓`).
+ */
+export function collaborativeInkStartOffset(previousBody: string | undefined, currentBody: string): number {
+  if (!previousBody || previousBody === currentBody) return 0;
+  const max = Math.min(previousBody.length, currentBody.length);
+  let idx = 0;
+  while (idx < max && previousBody.charCodeAt(idx) === currentBody.charCodeAt(idx)) {
+    idx += 1;
+  }
+  // If almost the whole line changed (prefix < 4 chars), tint the full rewritten text.
+  return idx >= 4 && idx < currentBody.length ? idx : 0;
 }
 
 function pickPrimaryWorkingCursor(
@@ -235,6 +272,7 @@ function pickPrimaryWorkingCursor(
 
 export interface WorkingCursorBlockPresentation {
   readonly text: string;
+  readonly actorName: string;
   readonly waitingOnViewer: boolean;
   readonly color: string;
   readonly actorKind: "agent" | "user";
@@ -286,6 +324,7 @@ export function workingCursorBlockPresentation(
   const showCaret = primary.verb !== "reading" && primary.verb !== "waiting";
   return {
     text: `${rawName} ${verbText}${suffix}`,
+    actorName: rawName,
     waitingOnViewer,
     color: workingCursorColor(primary, options?.actorColors),
     actorKind: primary.actor.kind,

@@ -2422,13 +2422,16 @@ export const ChannelDetails = memo(function ChannelDetails({
     const overlayHeading = runsOnlyOverlay ? "Runs" : "Channel details";
     return createPortal(
       <div
-        className="xmatrix-app fixed inset-0 z-[var(--z-overlay)] flex flex-col bg-background xl:hidden"
+        className="xmatrix-app fixed inset-0 z-[var(--z-overlay)] flex justify-end bg-black/15"
         role="dialog"
         aria-modal="true"
         aria-label={overlayHeading}
         data-mobile-overlay-mode={mobileOverlayMode}
+        onClick={(event) => {
+          if (event.target === event.currentTarget) onCloseMobileOverlay();
+        }}
       >
-        <div className="app-details app-mobile-channel-details-surface flex min-h-0 flex-1 flex-col">
+        <div className="app-details app-mobile-channel-details-surface flex min-h-0 w-full flex-col bg-background md:max-w-[22rem] md:border-l md:border-border md:shadow-xl">
           <header className="app-detail-sheet app-paper-tile app-mobile-channel-details-header flex shrink-0 items-center gap-2 px-4 py-3">
             <button
               type="button"

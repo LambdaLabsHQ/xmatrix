@@ -56,20 +56,6 @@ export function workElapsed(ms: number): string {
   return `${Math.floor(minutes / 60)}h ${String(minutes % 60).padStart(2, "0")}m`;
 }
 
-function useLiveWorkStatus(instanceId: string | undefined, fallback: string) {
-  const progress = useInstanceLiveProgress(instanceId);
-  const now = useNow(1000, Boolean(progress));
-  const step = progress ? (progress.detail ? `${progress.label} · ${progress.detail}` : progress.label) : fallback;
-  const elapsed = progress ? workElapsed(now - progress.since) : "";
-  const tally = progress
-    ? [
-      elapsed,
-      progress.actions > 0 ? `${progress.actions} ${progress.actions === 1 ? "action" : "actions"}` : "",
-    ].filter(Boolean).join(" · ")
-    : "";
-  return { progress, step, tally };
-}
-
 function LiveWorkTraceButton({
   instanceId,
   compact = false,
@@ -141,46 +127,9 @@ function LiveWorkStopButton({
 }
 
 /**
- * Header mark for a reply still being written: the step it is on, elapsed time
- * and action count on hover, and Stop.
- */
-export const LiveWorkMark = memo(function LiveWorkMark({
-  instanceId,
-  fallback = "Writing",
-  reply,
-}: {
-  instanceId: string | undefined;
-  /** Said when the Instance reports no step, as when its runtime does not report live output. */
-  fallback?: string;
-  /**
-   * The row is this reply, still being written or on its way as a message. Once its Instance has moved on,
-   * what the Instance does next is its work row's to say, so this row says nothing more.
-   */
-  reply?: string;
-}) {
-  const { progress, step, tally } = useLiveWorkStatus(instanceId, fallback);
-
-  if (reply && progress && progress.reply !== reply) return null;
-  return (
-    <span className="app-live-work-mark inline-flex min-w-0 max-w-full flex-1 items-center gap-1.5 text-[11px] text-muted-foreground"
-      data-step={progress?.label}>
-      <span role="status" aria-label={step} className="inline-flex min-w-0 items-center gap-1">
-        <span className={`min-w-0 truncate text-[13px] ${LIVE_DOING}`} title={step}>{step}</span>
-      </span>
-      {tally && (
-        <span className={`ml-auto shrink-0 pl-2 tabular-nums ${LIVE_ROW_ON_ATTENTION}`}>{tally}</span>
-      )}
-      <LiveWorkStopButton instanceId={instanceId} />
-    </span>
-  );
-});
-
-/**
- * An in-progress stretch of an Agent's work, styled identically to a finished
- * stretch (`WorkActivityFold`): a headerless tinted pill naming its Agent with
- * a small face, the step it is on (with a light sweep), elapsed time and
- * action count, and a chevron that opens the steps recorded so far in the same
- * ruled list.
+ * An in-progress stretch of an Agent's work, styled as a quiet single-line footnote
+ * (`WorkActivityFold`): its Agent, elapsed time and action count, current step, and
+ * a chevron that opens the steps recorded so far in the same ruled list.
  */
 export const LiveWorkFold = memo(function LiveWorkFold({
   instanceId,
@@ -241,9 +190,10 @@ export const LiveWorkFold = memo(function LiveWorkFold({
   const actionsLabel = actions > 0 ? `${actions} ${actions === 1 ? "action" : "actions"}` : "";
   const head = (
     <>
-      <span className="min-w-0 shrink truncate font-semibold text-foreground/80">{who.name}</span>
+      <span className="min-w-0 shrink truncate font-medium text-muted-foreground">{who.name}</span>
       {elapsed ? (
         <>
+          <span aria-hidden="true" className="shrink-0 opacity-50">·</span>
           <span
             data-work-elapsed
             className="shrink-0 whitespace-nowrap tabular-nums"
@@ -263,9 +213,12 @@ export const LiveWorkFold = memo(function LiveWorkFold({
           </span>
         </>
       ) : (
-        <span className="min-w-0 flex-1 truncate tabular-nums" title={statusSummaryTitle}>
-          <span role="status" aria-label={step} className={LIVE_DOING}>{step}</span>
-        </span>
+        <>
+          <span aria-hidden="true" className="shrink-0 opacity-50">·</span>
+          <span className="min-w-0 flex-1 truncate tabular-nums" title={statusSummaryTitle}>
+            <span role="status" aria-label={step} className={LIVE_DOING}>{step}</span>
+          </span>
+        </>
       )}
       <DiffStatSummary added={diffSummary.added} removed={diffSummary.removed} />
       {hasSteps && (

@@ -640,9 +640,9 @@ html[data-app-theme] .xmatrix-app.xmatrix-app.xmatrix-app.xmatrix-app .page-comm
   0%, 50% { opacity: 1; }
   51%, 100% { opacity: 0; }
 }
-.ProseMirror-yjs-cursor[data-agent][data-live] { animation: page-agent-caret 1s steps(1, end) infinite; }
+.ProseMirror-yjs-cursor[data-live] { animation: page-agent-caret 1s steps(1, end) infinite; }
 @media (prefers-reduced-motion: reduce) {
-  .ProseMirror-yjs-cursor[data-agent][data-live] { animation: none; }
+  .ProseMirror-yjs-cursor[data-live] { animation: none; }
 }
 /* Someone idle, or an Agent whose Run is not working: its caret stays where it was, dimmed. */
 .ProseMirror-yjs-cursor.is-idle { opacity: 0.45; }

@@ -833,7 +833,7 @@ export function TopWorkspaceBar({
               event.stopPropagation();
               onOpenChannelDetails();
             }}
-            className="app-mobile-channel-more-button relative z-10 flex size-8 shrink-0 items-center justify-center rounded-md text-muted-foreground hover:bg-card/10 hover:text-foreground md:hidden"
+            className="app-mobile-channel-more-button relative z-10 flex size-8 shrink-0 items-center justify-center rounded-md text-muted-foreground hover:bg-card/10 hover:text-foreground"
           >
             <MoreHorizontal className="size-5" />
             {mobileAgentAttention > 0 && (

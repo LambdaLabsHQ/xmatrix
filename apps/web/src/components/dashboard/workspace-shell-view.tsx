@@ -1701,7 +1701,7 @@ export function WorkspaceShellView({ model }: { model: WorkspaceShellModel }) {
       </AnimationActivityScope>
     </section>
 
-    {!companion && (placement === "main" || mobileChannelDetailsOpen) && <ChannelDetails
+    {!companion && mobileChannelDetailsOpen && <ChannelDetails
       channel={selectedChannel}
       space={currentSpace}
       workspaces={projects}

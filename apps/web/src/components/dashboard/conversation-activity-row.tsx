@@ -479,9 +479,9 @@ export function GitHubWordsSlip({ fact }: { fact: GitHubPullRequestFact }) {
  * each step as the runtime recorded it, with collapsible unified diffs on file
  * modification steps.
  */
-/* A pill in small muted type: about the reply, not part of it. Shared by live and finished work blocks. */
-export const WORK_FOLD = "app-work-fold mt-0.5 text-[12px] leading-snug text-muted-foreground";
-export const WORK_FOLD_HEAD = "app-work-fold-head inline-flex max-w-full overflow-hidden select-none items-center gap-[5px] rounded-2xl bg-foreground/[0.05] px-[9px] py-0.5";
+/* Quiet footnote line for an Agent's work record — document marginalia rather than a chat pill/button. */
+export const WORK_FOLD = "app-work-fold mt-0 text-[12px] leading-tight text-muted-foreground";
+export const WORK_FOLD_HEAD = "app-work-fold-head inline-flex max-w-full overflow-hidden select-none items-center gap-[5px] bg-transparent px-0 py-0 text-muted-foreground/85 hover:text-foreground";
 
 export type WorkFoldStep = Readonly<{ tool: string; detail?: string; diff?: string; at: string }>;
 

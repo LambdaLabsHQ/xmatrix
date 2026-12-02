@@ -135,10 +135,9 @@ export const MessageHoverToolbar = memo(function MessageHoverToolbar({
     <div
       ref={frameRef}
       className={cn(
-        // Rides inside the row's own 24px top margin rail alongside the left provenance
-        // pill, so it never occludes either the previous block's full-width last line or
-        // this block's first line (even on the topmost row in the timeline).
-        "app-message-hover-toolbar pointer-events-none absolute top-0.5 z-10 hidden opacity-0 transition-opacity [@media(hover:hover)]:block",
+        // Rides just above the hovered block's top edge only while hovered, so blocks keep
+        // tight unified document rhythm with zero permanent vertical reservation.
+        "app-message-hover-toolbar pointer-events-none absolute bottom-[calc(100%-0.15rem)] z-20 hidden opacity-0 transition-opacity [@media(hover:hover)]:block",
         compactLayout ? "right-3" : "right-5",
         "[.app-message-row:hover>&]:pointer-events-auto [.app-message-row:hover>&]:opacity-100 has-[:focus-visible]:pointer-events-auto has-[:focus-visible]:opacity-100",
         open && "pointer-events-auto opacity-100",

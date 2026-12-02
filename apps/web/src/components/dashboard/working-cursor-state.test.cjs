@@ -6,6 +6,7 @@ const {
   activeWorkingCursorsByBlock,
   applyWorkingPresenceRecord,
   assignWorkingCursorColors,
+  collaborativeInkStartOffset,
   createWorkingCursorStore,
   formatWorkingCursorAction,
   formatWorkingCursorElapsed,
@@ -245,6 +246,15 @@ test("assignWorkingCursorColors gives every simultaneous active actor a distinct
   const p0 = workingCursorBlockPresentation([records[0]], "user-me", { actorColors: colors });
   const p1 = workingCursorBlockPresentation([records[1]], "user-me", { actorColors: colors });
   assert.notEqual(p0?.color, p1?.color);
+});
+
+test("collaborativeInkStartOffset isolates appended suffixes while highlighting full rewrites", () => {
+  assert.equal(
+    collaborativeInkStartOffset("Mobile · Codex — merged, TestFlight ", "Mobile · Codex — merged, TestFlight 2.4 ✓"),
+    "Mobile · Codex — merged, TestFlight ".length,
+  );
+  assert.equal(collaborativeInkStartOffset("None yet.", "iOS Safari drops the socket on resume."), 0);
+  assert.equal(collaborativeInkStartOffset(undefined, "Fresh line"), 0);
 });
 
 test("isCursorOnOwnWorkRow suppresses duplicate tag only on the Agent's own live work row", () => {
