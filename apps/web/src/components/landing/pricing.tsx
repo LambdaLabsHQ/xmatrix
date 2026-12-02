@@ -23,7 +23,7 @@ export function Pricing({ locale = "en" }: { locale?: Locale }) {
           </p>
         </div>
 
-        <div className="x-mobile-card-scroller grid min-w-0 gap-4 md:grid-cols-2">
+        <div className="x-mobile-card-scroller grid min-w-0 gap-4 md:grid-cols-2 max-md:grid-cols-none max-md:grid-flow-col max-md:[grid-auto-columns:calc(100vw-3rem)] max-md:max-w-none max-md:-mx-6 max-md:px-6 max-md:overflow-x-auto max-md:overscroll-x-contain max-md:scroll-px-6 max-md:snap-x max-md:snap-mandatory max-md:[scrollbar-width:none] max-md:[-webkit-overflow-scrolling:touch] max-md:[&::-webkit-scrollbar]:hidden max-md:[&>*]:snap-start max-md:[&>*]:snap-always">
           {plans.map(({ name, price, period, description, features, href, highlighted }) => {
             // The plan most teams pick is the one wood plank; the others are paper.
             const Surface = highlighted ? WoodPanel : "div";

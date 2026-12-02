@@ -79,7 +79,7 @@ export function prepareRichMessageContent({
     : renderedBody;
 
   const prose = !markdownBody.trim() ? null : renderPlainText ? (
-    <pre className="message-plain-text whitespace-pre-wrap font-sans [overflow-wrap:anywhere]">
+    <pre className="message-plain-text m-0! border-0! bg-transparent! shadow-none! text-inherit! whitespace-pre-wrap font-sans [overflow-wrap:anywhere]">
       <MentionRichText text={markdownBody} rawMarkdown />
     </pre>
   ) : renderMarkdown({ children: markdownBody, remarkPlugins: [...MESSAGE_REMARK_PLUGINS, [remarkNornRunBlocks, nornRunBlocks]],
@@ -90,7 +90,7 @@ export function prepareRichMessageContent({
     <div
       className={cn(
         RICH_MESSAGE_CLASS_NAME,
-        collapsed && "rich-message-collapsed"
+        collapsed && "rich-message-collapsed relative max-h-[54rem] overflow-hidden [-webkit-mask-image:linear-gradient(to_bottom,black_calc(100%-8rem),transparent_calc(100%-3rem),transparent_100%)] [mask-image:linear-gradient(to_bottom,black_calc(100%-8rem),transparent_calc(100%-3rem),transparent_100%)]"
       )}
     >
       {command && invocation ? (

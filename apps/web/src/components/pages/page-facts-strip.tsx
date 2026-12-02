@@ -212,8 +212,8 @@ export function PageFactsStrip({ doc, canEdit, onFocusFact }: PageFactsStripProp
               <span className="font-mono font-semibold text-foreground">{fact.typeName}</span>
               <span
                 className={fact.role === "observed"
-                  ? "ml-auto rounded-full px-2 py-0.5 text-[11px] app-status-chip app-status-chip-secondary"
-                  : "ml-auto rounded-full px-2 py-0.5 text-[11px] app-status-chip"}
+                  ? "ml-auto rounded-full px-2 py-0.5 text-[11px] app-status-chip app-status-chip-secondary text-[var(--m-ink-secondary,var(--muted-foreground))]"
+                  : "ml-auto rounded-full px-2 py-0.5 text-[11px] app-status-chip text-inherit"}
                 data-role={fact.role}
               >
                 {fact.role === "observed" ? "observed" : editable ? "edit" : "declared"}

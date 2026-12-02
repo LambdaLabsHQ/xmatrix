@@ -7,7 +7,20 @@ import type { Node as DocNode } from "prosemirror-model";
 import { type EditorState, Plugin, PluginKey } from "prosemirror-state";
 import { Decoration, DecorationSet } from "prosemirror-view";
 import { identityStatusDotClass } from "@/components/dashboard/identity-avatar";
+import {
+  MENTION_CHIP_AVATAR_CLASS,
+  MENTION_CHIP_AVATAR_FACE_CLASS,
+  MENTION_CHIP_CLASS,
+  MENTION_CHIP_INITIAL_CLASS,
+  MENTION_CHIP_LABEL_CLASS,
+} from "@/components/dashboard/mention-chip-face";
 import { mentionChipLabel } from "@/components/dashboard/mention-read-state";
+import {
+  PAGE_REFERENCE_CHIP_CLASS,
+  PAGE_REFERENCE_CHIP_ICON_CLASS,
+  PAGE_REFERENCE_CHIP_LABEL_CLASS,
+  PAGE_REFERENCE_CHIP_UNAVAILABLE_CLASS,
+} from "@/components/dashboard/page-reference-chip";
 
 /**
  * `page:<id>` and `channel:<id>` in a page's text
@@ -101,16 +114,16 @@ function referenceChip(span: PageSideReference, label: string, targets: PageRefe
     chip.setAttribute("role", "button");
     chip.tabIndex = 0;
   }
-  chip.className = available ? "app-page-reference-chip" : "app-page-reference-chip app-page-reference-chip-unavailable";
+  chip.className = available ? PAGE_REFERENCE_CHIP_CLASS : PAGE_REFERENCE_CHIP_UNAVAILABLE_CLASS;
   chip.contentEditable = "false";
   chip.dataset.testid = `${span.kind}-reference-chip`;
   if (span.kind === "page") chip.dataset.pageId = span.pageId;
   else chip.dataset.channelId = span.channelId;
   chip.setAttribute("aria-label", available ? `Open ${span.kind} ${label}` : label);
-  chip.innerHTML = '<span class="app-page-reference-chip-icon" aria-hidden="true"><svg viewBox="0 0 24 24" fill="none" '
+  chip.innerHTML = `<span class="${PAGE_REFERENCE_CHIP_ICON_CLASS}" aria-hidden="true"><svg viewBox="0 0 24 24" fill="none" `
     + `stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">${ICONS[span.kind]}</svg></span>`;
   const text = document.createElement("span");
-  text.className = "app-page-reference-chip-label";
+  text.className = PAGE_REFERENCE_CHIP_LABEL_CLASS;
   text.textContent = label;
   chip.append(text);
   if (!available) return chip;
@@ -133,18 +146,18 @@ function referenceChip(span: PageSideReference, label: string, targets: PageRefe
 function mentionChip(text: string, mention: PageMention, token: string): HTMLSpanElement {
   const label = mentionChipLabel(text, mention.label, token);
   const chip = document.createElement("span");
-  chip.className = "app-mention-chip";
+  chip.className = MENTION_CHIP_CLASS;
   chip.contentEditable = "false";
   chip.dataset.testid = "page-mention-chip";
   chip.title = `@${label}`;
   const avatar = document.createElement("span");
-  avatar.className = "app-mention-chip-avatar";
+  avatar.className = MENTION_CHIP_AVATAR_CLASS;
   const face = document.createElement("span");
-  face.className = "app-mention-chip-avatar-face";
+  face.className = MENTION_CHIP_AVATAR_FACE_CLASS;
   face.setAttribute("aria-hidden", "true");
   const letter = () => {
     const initial = document.createElement("span");
-    initial.className = "app-mention-chip-initial";
+    initial.className = MENTION_CHIP_INITIAL_CLASS;
     initial.textContent = Array.from(faceInitials(mention.label))[0] ?? "@";
     return initial;
   };
@@ -159,7 +172,7 @@ function mentionChip(text: string, mention: PageMention, token: string): HTMLSpa
   } else face.append(letter());
   avatar.append(face);
   const name = document.createElement("span");
-  name.className = "app-mention-chip-label";
+  name.className = MENTION_CHIP_LABEL_CLASS;
   name.textContent = `@${label}`;
   chip.append(avatar, name);
   return chip;

@@ -80,6 +80,7 @@ import { cn } from "@/lib/utils";
 import { setBounded } from "../../lib/bounded-collection";
 import { sameValue, shareByKey } from "../../lib/same-value";
 import { useAgentRegistrationCatalog } from "./agent-capability-select";
+import { AGENT_WORK_ACTION_CLASS } from "./agent-work-intent";
 import { AttachmentLightbox, ImageGalleryLightbox, LIGHTBOX_BUTTON_CLASS, type GalleryImage } from "./attachment-lightbox";
 import { channelTitle } from "./channel-links";
 import { CitingConversationContext, clearOpenedPassage, PASSAGE_HIGHLIGHT, passageRange, takeOpenedPassage } from "./cited-passage";
@@ -1132,7 +1133,7 @@ export const MessageTimeline = memo(function MessageTimeline({
         data-exposure-sequence={typeof message.sequence === "number" && Number.isFinite(message.sequence) && message.sequence > 0 ? message.sequence : undefined}
         className={cn(
           highlightMessageId && (message.messageId === highlightMessageId || message.connectorResults?.some((r) => r.messageId === highlightMessageId))
-            && "scroll-mt-20 message-jump-highlight",
+            && "scroll-mt-20 message-jump-highlight rounded-none bg-[color-mix(in_oklab,var(--primary)_10%,transparent)] pb-2.5 -mb-2.5 shadow-[inset_3px_0_0_var(--primary)]",
           (Boolean(message.connectorResults?.length) || hasWorkingCursor || isWriteTarget || Boolean(changeKind)) && "relative",
           hasWorkingCursor && "group/cursor",
           (cursorBlockTag || changeKind) && "pt-6 [@media(hover:hover)]:pt-0",
@@ -2141,7 +2142,7 @@ const MessageRow = memo(function MessageRow({
         ) : (
           <button type="button" title={`Open ${display.name}`} aria-label={`Open ${display.name}`}
             onClick={() => void openMessageAttachment(display)} data-lightbox-origin={display.id}
-            className="message-image-attachment relative block max-w-[18rem] overflow-hidden rounded-[0.75rem] border border-border bg-transparent text-left">
+            className="message-image-attachment relative block w-full! max-w-[min(18rem,100%)] overflow-hidden rounded-[0.75rem]! border border-border bg-transparent! text-left shadow-none! before:content-none after:content-none [&_img]:block [&_img]:rounded-[inherit] [&_img]:bg-transparent [&_img]:opacity-100 [&_img]:filter-none">
             {upload && <SentUploadProgress upload={upload} media />}
             {source ? <LoadingImage src={source} alt={display.name} className="block aspect-square w-full object-cover" />
               : mediaLoadFailed ? <AttachmentMediaUnavailable />
@@ -2376,11 +2377,19 @@ const MessageRow = memo(function MessageRow({
         <span className={cn(MESSAGE_AUTHOR_NAME_CLASS_NAME, compactLayout && "text-[13.5px] font-bold")}>{message.author}</span>
       )}
       {canRebornSender && (
-        <div className="app-agent-work-actions app-message-author-reborn-actions" style={rebornToolbarPosition}>
-          <div ref={rebornToolbarRef} className="app-agent-work-action-menu" role="toolbar" aria-label={`Reborn controls for ${message.author}`}
+        <div
+          className={cn(
+            "app-agent-work-actions app-message-author-reborn-actions fixed! z-20 w-max pb-2 origin-bottom [transition:opacity_140ms_ease,transform_160ms_cubic-bezier(0.2,0.8,0.2,1)] motion-reduce:transition-none!",
+            rebornControlVisible || reborningSender
+              ? "opacity-100 pointer-events-auto -translate-y-full"
+              : "opacity-0 pointer-events-none translate-y-[calc(-100%+0.375rem)]",
+          )}
+          style={rebornToolbarPosition}
+        >
+          <div ref={rebornToolbarRef} className="app-agent-work-action-menu flex w-max items-center gap-0.5 rounded-xl border border-[color-mix(in_oklch,var(--border)_72%,var(--foreground)_28%)] bg-[color-mix(in_oklch,var(--popover)_94%,var(--foreground)_6%)]! p-1 text-popover-foreground shadow-[0_8px_22px_oklch(0_0_0/0.16)]! backdrop-filter-none!" role="toolbar" aria-label={`Reborn controls for ${message.author}`}
             onClick={(e) => e.stopPropagation()} onPointerDown={(e) => e.stopPropagation()} onTouchStart={(e) => e.stopPropagation()} onFocus={positionRebornToolbar}>
             <button type="button" aria-label={rebornSenderArmed ? `Confirm reborn ${message.author}` : `Reborn ${message.author}`}
-              disabled={reborningSender || !isJoined} className="app-agent-work-action" data-action="reborn" data-armed={rebornSenderArmed || undefined}
+              disabled={reborningSender || !isJoined} className={AGENT_WORK_ACTION_CLASS} data-action="reborn" data-armed={rebornSenderArmed || undefined}
               onClick={(e) => {
                 e.preventDefault(); e.stopPropagation();
                 if (!rebornSenderArmed) { setRebornSenderArmed(true); return; }
@@ -2492,7 +2501,7 @@ const MessageRow = memo(function MessageRow({
             {!recalled && collapsible && !expanded && (
               <div className="pointer-events-none absolute inset-x-0 bottom-0 flex justify-start">
                 <button type="button" onClick={() => setExpanded((c) => !c)} aria-expanded={false}
-                  className="message-collapse-button pointer-events-auto inline-flex h-11 items-center gap-1 px-4 text-xs font-bold text-muted-foreground transition hover:text-foreground md:h-8">
+                  className="message-collapse-button pointer-events-auto inline-flex h-11 select-none items-center gap-1 px-4 text-xs font-bold text-muted-foreground transition hover:text-foreground md:h-8">
                   <ChevronDown aria-hidden="true" className="pointer-events-none size-3.5 shrink-0" />
                   <span className="pointer-events-none">Show more</span>
                 </button>
@@ -2504,7 +2513,7 @@ const MessageRow = memo(function MessageRow({
         {pageEdits?.length && !recalled && message.messageId && channel ? <PageEditCards edits={pageEdits} channelId={channel.id} messageId={message.messageId} /> : null}
         {!recalled && collapsible && expanded && (
           <button type="button" onClick={() => setExpanded((c) => !c)} aria-expanded={true}
-            className="message-collapse-button mt-1.5 inline-flex h-11 items-center gap-1 px-4 text-xs font-bold text-muted-foreground transition hover:text-foreground md:h-8">
+            className="message-collapse-button mt-1.5 inline-flex h-11 select-none items-center gap-1 px-4 text-xs font-bold text-muted-foreground transition hover:text-foreground md:h-8">
             <ChevronDown aria-hidden="true" className="pointer-events-none size-3.5 shrink-0 rotate-180" />
             <span className="pointer-events-none">Show less</span>
           </button>

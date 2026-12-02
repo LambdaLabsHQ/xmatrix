@@ -5,7 +5,7 @@ import { ChevronRight, Loader2, Square, Terminal } from "lucide-react";
 import type { ChannelActivity } from "@xmatrix/protocol";
 import { AnimatedIcon } from "@/components/ui/animated-icon";
 import { cn } from "@/lib/utils";
-import { useNow } from "./agent-work-intent";
+import { AGENT_WORK_ACTION_CLASS, useNow } from "./agent-work-intent";
 import { WORK_FOLD, WORK_FOLD_HEAD, WorkActivityFold, WorkFoldSteps } from "./conversation-activity-row";
 import { DiffStatSummary, sumStepDiffStats } from "./unified-diff-view";
 import { useInstanceLiveProgress } from "./use-channel-live";
@@ -85,8 +85,9 @@ function LiveWorkTraceButton({
       aria-label="Open trace"
       title="Open trace"
       className={cn(
-        "app-agent-work-action shrink-0 focus-visible:opacity-100",
-        compact && "!h-6",
+        AGENT_WORK_ACTION_CLASS,
+        "shrink-0 focus-visible:opacity-100",
+        compact && "h-6!",
         LIVE_ROW_ON_ATTENTION,
       )}
       data-action="trace"
@@ -117,8 +118,9 @@ function LiveWorkStopButton({
     <button type="button" disabled={stopping}
       aria-label={armed ? "Confirm stop" : "Stop"}
       className={cn(
-        "app-agent-work-action shrink-0 focus-visible:opacity-100 data-[armed]:opacity-100",
-        compact && "!h-6",
+        AGENT_WORK_ACTION_CLASS,
+        "shrink-0 focus-visible:opacity-100 data-[armed]:opacity-100",
+        compact && "h-6!",
         LIVE_ROW_ON_ATTENTION,
       )}
       data-action="stop" data-armed={armed || undefined}

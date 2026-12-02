@@ -117,7 +117,7 @@ export function createMessageMarkdownComponents(
     return <p className={RICH_MESSAGE_PARAGRAPH_CLASS_NAME}>{renderMentionChildren(children, node)}</p>;
   },
   blockquote: ({ children }) => (
-    <blockquote className="message-quote mt-4 first:mt-0">
+    <blockquote className="message-quote mt-4 border-0! rounded-[10px]! bg-[color-mix(in_oklch,var(--foreground)_4.5%,transparent)]! shadow-none! px-[0.9em] py-[0.6em] first:mt-0">
       <NonOperationalMentions>{children}</NonOperationalMentions>
     </blockquote>
   ),
@@ -165,8 +165,8 @@ export function createMessageMarkdownComponents(
   },
   pre: MarkdownPre,
   table: ({ children }) => (
-    <div className="message-table-scroll mt-4 max-w-full overflow-x-auto first:mt-0">
-      <table className="message-table w-full min-w-max border-collapse text-left text-sm">{children}</table>
+    <div className="message-table-scroll mt-4 max-w-full overflow-x-auto [-webkit-overflow-scrolling:touch] overscroll-x-contain touch-pan-x touch-pan-y first:mt-0">
+      <table className="message-table w-full min-w-max border-collapse text-left text-sm [overflow-wrap:normal] break-normal [&_:is(th,td)]:max-w-[18rem] [&_:is(th,td)]:whitespace-pre-wrap">{children}</table>
     </div>
   ),
   th: ({ children, node }) => (
@@ -253,7 +253,7 @@ function MarkdownCodeLanguage({ language }: { language: string }) {
   const label = codeLanguageLabel(language);
   const Icon = CODE_LANGUAGE_ICONS[label.kind];
   return (
-    <div className="message-code-language">
+    <div className="message-code-language flex min-w-0 items-center gap-1.5 pt-2.5 pr-12 pb-0 pl-3.5 font-sans text-[12px] font-semibold leading-4 text-muted-foreground">
       <Icon aria-hidden className="size-3.5 shrink-0" />
       <span className="truncate">{label.name}</span>
     </div>
@@ -284,22 +284,22 @@ export function MarkdownPre({ children }: { children?: React.ReactNode }) {
   // inline span's chip and gets a rim on every line.
   return (<>
     {programFlow}
-    <div className="message-code-block group/code relative mt-4 w-full min-w-0 max-w-full overflow-hidden first:mt-0" data-language={language || undefined}>
+    <div className="message-code-block group/code relative mt-4 w-full min-w-0 max-w-full overflow-hidden border-0! rounded-[10px]! bg-[color-mix(in_oklch,var(--foreground)_4.5%,transparent)]! shadow-none! first:mt-0" data-language={language || undefined}>
       {language ? <MarkdownCodeLanguage language={language} /> : null}
       <button
         type="button"
         title={codeCopied ? "Copied" : "Copy code"}
         aria-label={codeCopied ? "Copied" : "Copy code"}
         onClick={() => void copyCodeBlock()}
-        className="message-code-copy absolute top-1.5 right-1.5 z-10 inline-flex size-7 items-center justify-center text-muted-foreground opacity-100 transition hover:text-foreground focus-visible:opacity-100 sm:opacity-0 sm:group-hover/code:opacity-100"
+        className="message-code-copy absolute top-1.5 right-1.5 z-10 inline-flex size-7 items-center justify-center rounded-[6px]! bg-[color-mix(in_oklch,var(--foreground)_4.5%,var(--app-panel-paper,var(--background)))] text-muted-foreground opacity-100 transition hover:bg-[color-mix(in_oklch,var(--foreground)_9%,var(--app-panel-paper,var(--background)))] hover:text-foreground focus-visible:opacity-100 sm:opacity-0 sm:group-hover/code:opacity-100"
       >
         {codeCopied ? <Check className="size-3.5 text-primary" /> : <Copy className="size-3.5" />}
       </button>
-      <pre className="message-code-scroll w-full max-w-full overflow-x-auto text-xs leading-5" tabIndex={0}>
+      <pre className={`message-code-scroll w-full max-w-full overflow-x-auto border-0! rounded-none! bg-transparent! shadow-none! px-3.5 pb-[11px] ${language ? "pt-2" : "pt-2.5"} text-xs leading-5 [-webkit-overflow-scrolling:touch] overscroll-x-contain touch-pan-x touch-pan-y [scrollbar-width:thin] [scrollbar-color:color-mix(in_oklch,var(--foreground)_24%,transparent)_transparent]`} tabIndex={0}>
         {highlighted === null ? (
-          <code className="block min-w-max whitespace-pre !pr-3.5 font-mono">{text}</code>
+          <code className="block min-w-max whitespace-pre border-0! rounded-none! bg-transparent! p-0 pr-3.5! shadow-none! font-mono">{text}</code>
         ) : (
-          <code className="block min-w-max whitespace-pre !pr-3.5 font-mono" dangerouslySetInnerHTML={{ __html: highlighted }} />
+          <code className="block min-w-max whitespace-pre border-0! rounded-none! bg-transparent! p-0 pr-3.5! shadow-none! font-mono" dangerouslySetInnerHTML={{ __html: highlighted }} />
         )}
       </pre>
     </div>

@@ -14,6 +14,12 @@ import { cn } from "@/lib/utils";
 
 import { Face } from "./face";
 import {
+  MOBILE_SPACE_OPTION_CLASS,
+  MOBILE_SPACE_SHEET_CLASS,
+  MOBILE_SPACE_SHEET_GRABBER_CLASS,
+  MOBILE_SPACE_SHEET_HEADER_CLASS,
+} from "./workspace-shell-constants";
+import {
   cellId,
   tightest,
   type FleetMatrixCell,
@@ -399,8 +405,8 @@ export function MobileEditorSheet({ visible, label, onClose, children }: {
     <div className="xmatrix-app fixed inset-0 z-50 flex flex-col justify-end"
       style={visible ? { background: "rgba(0, 0, 0, 0.14)" } : { display: "none" }}>
       <PaperPopover ref={sheet} role="dialog" aria-modal="true" aria-label={label} data-testid="fleet-cell-editor"
-        className="xmatrix-app app-mobile-space-sheet app-tool-detail w-full border-t border-foreground/10 shadow-2xl">
-        <div className="app-mobile-space-sheet-grabber" aria-hidden="true" />
+        className={cn(MOBILE_SPACE_SHEET_CLASS, "app-tool-detail w-full border-t border-foreground/10 shadow-2xl")}>
+        <div className={MOBILE_SPACE_SHEET_GRABBER_CLASS} aria-hidden="true" />
         <div className="px-1 pt-0.5 pb-1">{children}</div>
       </PaperPopover>
     </div>,
@@ -417,9 +423,9 @@ export function MobileAddColumnSheet({ open, options, onAdd, onClose }: {
 }) {
   return (
     <Sheet open={open} onOpenChange={(next) => { if (!next) onClose(); }}>
-      <SheetContent side="bottom" showCloseButton={false} className="xmatrix-app app-mobile-space-sheet md:hidden">
-        <div className="app-mobile-space-sheet-grabber" aria-hidden="true" />
-        <div className="app-mobile-space-sheet-header">
+      <SheetContent side="bottom" showCloseButton={false} className={cn(MOBILE_SPACE_SHEET_CLASS, "md:hidden")}>
+        <div className={MOBILE_SPACE_SHEET_GRABBER_CLASS} aria-hidden="true" />
+        <div className={MOBILE_SPACE_SHEET_HEADER_CLASS}>
           <h2>Add an agent</h2>
         </div>
         <ul role="menu" aria-label="Agents no machine has yet" className="space-y-0.5 pt-1">
@@ -427,7 +433,7 @@ export function MobileAddColumnSheet({ open, options, onAdd, onClose }: {
             <li key={option.harness}>
               <button type="button" role="menuitem" data-testid="fleet-add-column-option"
                 onClick={() => { onClose(); onAdd(option.harness); }}
-                className="app-mobile-space-option">
+                className={MOBILE_SPACE_OPTION_CLASS}>
                 <Face of={{ kind: "agent", name: option.harness, harness: option.harness }} size="sm" showKindBadge={false} className="shrink-0" />
                 <span className="min-w-0 flex-1 truncate font-semibold">{option.name}</span>
                 <ChevronRight className="size-4 shrink-0 text-muted-foreground" aria-hidden="true" />

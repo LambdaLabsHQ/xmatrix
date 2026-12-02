@@ -21,7 +21,16 @@ import { Check } from "lucide-react";
 
 import type { CommandNotice } from "./command-notices";
 import { parseAgentInterruptInvocation, parseAgentStopInvocation, type AgentControlInvocation, type ChannelMentionReadStatus, type CommandResultInterrupt, type ConnectorInvocation, type SerializedAgentLaunch, type SerializedAgentInvocationRejection, type SerializedAgentStop } from "@xmatrix/protocol";
-import { MentionChipFace } from "./mention-chip-face";
+import {
+  MENTION_CHIP_AVATAR_CLASS,
+  MENTION_CHIP_AVATAR_FACE_CLASS,
+  MENTION_CHIP_CLASS,
+  MENTION_CHIP_LABEL_CLASS,
+  MENTION_CHIP_SELF_CLASS,
+  MENTION_INVOCATION_STATUS_CLASS,
+  MentionChipFace,
+  SUMMON_CONDITION_CLASS,
+} from "./mention-chip-face";
 import {
   mentionChipLabel,
   mentionInterruptMatches,
@@ -311,12 +320,12 @@ function InteractionSegmentView({ segment, scope, starting }: {
         .join(", ");
       return (
         <span
-          className="app-mention-chip bg-[color-mix(in_oklab,var(--m-ink-attention,oklch(0.66_0.13_78))_14%,transparent)]"
+          className={`${MENTION_CHIP_CLASS} bg-[color-mix(in_oklab,var(--m-ink-attention,oklch(0.66_0.13_78))_14%,transparent)]`}
           data-interrupted="true"
           title={`${segment.text} · Interrupted ${names}`}
         >
-          <span className="app-mention-chip-label">{segment.text}</span>
-          <span className={statusInkClass("attention", "app-mention-invocation-status")}>
+          <span className={MENTION_CHIP_LABEL_CLASS}>{segment.text}</span>
+          <span className={statusInkClass("attention", MENTION_INVOCATION_STATUS_CLASS)}>
             <span aria-hidden="true">·</span>
             <span>Interrupted</span>
           </span>
@@ -352,7 +361,7 @@ function SummonExpression({ mention, filled, fillKey }: {
   let cursor = mention.start;
   for (const condition of mention.conditions) {
     if (condition.start > cursor) parts.push(<Fragment key={`gap-${cursor}`}>{slice(cursor, condition.start)}</Fragment>);
-    parts.push(<span key={condition.start} className="app-summon-condition">
+    parts.push(<span key={condition.start} className={SUMMON_CONDITION_CLASS}>
       {slice(condition.start, condition.valueStart)}
       {slice(condition.valueStart, condition.end)}
     </span>);
@@ -407,16 +416,16 @@ export function MentionReadChip({
   return (
     <span
       className={cn(
-        "app-mention-chip",
-        mentionsViewer && "app-mention-chip-self",
+        MENTION_CHIP_CLASS,
+        mentionsViewer && MENTION_CHIP_SELF_CLASS,
         wasInterrupted && "bg-[color-mix(in_oklab,var(--m-ink-attention,oklch(0.66_0.13_78))_14%,transparent)]"
       )}
       data-read-state={resolution.state}
       {...(wasInterrupted ? { "data-interrupted": "true" } : {})}
       title={wasInterrupted ? `${label} · Interrupted · ${stateCopy}` : `${label} · ${stateCopy}`}
     >
-      <span className="app-mention-chip-avatar">
-        <span className="app-mention-chip-avatar-face" aria-hidden="true">
+      <span className={MENTION_CHIP_AVATAR_CLASS}>
+        <span className={MENTION_CHIP_AVATAR_FACE_CLASS} aria-hidden="true">
           <MentionChipFace of={target.face} />
         </span>
         <span ref={receiptRef} className="app-mention-chip-receipt absolute -right-[0.18em] -top-[0.18em] z-[1] inline-flex">
@@ -452,9 +461,9 @@ export function MentionReadChip({
           )}
         </span>
       </span>
-      <span className="app-mention-chip-label">@{label}</span>
+      <span className={MENTION_CHIP_LABEL_CLASS}>@{label}</span>
       {wasInterrupted && (
-        <span className={statusInkClass("attention", "app-mention-invocation-status")}>
+        <span className={statusInkClass("attention", MENTION_INVOCATION_STATUS_CLASS)}>
           <span aria-hidden="true">·</span>
           <span>Interrupted</span>
         </span>
@@ -475,7 +484,7 @@ export function ConnectorCommandLabel({ invocation, text }: { invocation: Connec
   const target = invocation.target;
   return <>
     {text.slice(0, at(target?.start ?? invocation.commandEnd))}
-    {target ? <span className="app-summon-condition">{text.slice(at(target.start), at(target.end))}</span> : null}
+    {target ? <span className={SUMMON_CONDITION_CLASS}>{text.slice(at(target.start), at(target.end))}</span> : null}
     {at(invocation.commandEnd) < text.length
       ? <span className="app-connector-command-arguments font-normal">{text.slice(at(invocation.commandEnd))}</span> : null}
   </>;
@@ -483,13 +492,13 @@ export function ConnectorCommandLabel({ invocation, text }: { invocation: Connec
 
 export function ConnectorCommandChip({ invocation, text }: { invocation: ConnectorInvocation; text: string }) {
   return (
-    <span className="app-mention-chip app-connector-command-chip" data-connector={invocation.provider}>
-      <span className="app-mention-chip-avatar" aria-hidden="true">
-        <span className="app-mention-chip-avatar-face">
+    <span className={`${MENTION_CHIP_CLASS} app-connector-command-chip`} data-connector={invocation.provider}>
+      <span className={MENTION_CHIP_AVATAR_CLASS} aria-hidden="true">
+        <span className={MENTION_CHIP_AVATAR_FACE_CLASS}>
           <MentionChipFace of={{ kind: "app", id: invocation.provider, name: invocation.provider }} />
         </span>
       </span>
-      <span className="app-mention-chip-label"><ConnectorCommandLabel invocation={invocation} text={text} /></span>
+      <span className={MENTION_CHIP_LABEL_CLASS}><ConnectorCommandLabel invocation={invocation} text={text} /></span>
     </span>
   );
 }

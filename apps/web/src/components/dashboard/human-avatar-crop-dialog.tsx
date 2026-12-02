@@ -152,7 +152,7 @@ export function HumanAvatarCropDialog({
              A dedicated radius class: the theme's rounded-* → pill rewrite
              would turn the square itself into the circle and hide the dimmed
              surround that shows what is being cropped away. */
-          className="app-avatar-crop-viewport relative mx-auto cursor-grab touch-none select-none overflow-hidden bg-black/50 active:cursor-grabbing"
+          className="app-avatar-crop-viewport relative mx-auto cursor-grab touch-none select-none overflow-hidden rounded-[12px] bg-black/50 active:cursor-grabbing"
           style={{ width: CROP_VIEWPORT_PX, height: CROP_VIEWPORT_PX }}
           onPointerDown={beginDrag}
           onPointerMove={moveDrag}

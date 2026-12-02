@@ -900,7 +900,7 @@ export function PageEditor({ session, canEdit, onBlockChange, onBlocks, actions,
               </ToolButton>
               <ToolButton label="Strikethrough" active={toolbar.marks.strike}
                 onRun={() => run(toggleMark(pageSchema.marks.strike))}><Strikethrough /></ToolButton>
-              {selectionActions && <span aria-hidden className="app-paper-popover-divider" />}
+              {selectionActions && <span aria-hidden className="app-paper-popover-divider self-stretch w-px bg-[color-mix(in_oklch,var(--foreground)_12%,transparent)]" />}
             </>
           )}
           {actions?.comment ? (
