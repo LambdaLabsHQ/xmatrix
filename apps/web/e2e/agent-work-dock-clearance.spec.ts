@@ -194,23 +194,29 @@ test("instances arriving as records leave zero bottom dock and appear in the det
   await expect(page.getByRole("button", { name: "Open @codex:2 instance details" })).toBeVisible();
 });
 
-test("a composer that grows pushes the pending approvals dock up and the timeline tail with it", async ({ page }) => {
+test("a growing desktop tail draft stays in flow above the pending approvals dock with clear hover controls", async ({ page }) => {
   await openChannelWithAgents(page, 2, [], { pendingApproval: true });
 
-  const composer = page.locator(".app-composer");
-  const before = await composer.boundingBox();
+  await expect(page.locator(".app-message-surface > .app-composer")).toHaveCount(0);
+  const tailSlot = page.locator(".app-message-timeline [data-testid='document-tail-slot']");
+  await expect(tailSlot).toBeVisible();
+  const before = await tailSlot.boundingBox();
   const beforeGeometry = await tailGeometry(page);
   expect(beforeGeometry.dockTop).toBeGreaterThan(beforeGeometry.lastRowBottom);
 
-  const textarea = page.locator(".composer-textarea");
+  const textarea = tailSlot.locator(".composer-textarea");
   await textarea.fill(Array.from({ length: 10 }, (_unused, line) => `draft line ${line}`).join("\n"));
   await expect
-    .poll(async () => (await composer.boundingBox())?.height ?? 0)
+    .poll(async () => (await tailSlot.boundingBox())?.height ?? 0)
     .toBeGreaterThan((before?.height ?? 0) + 20);
 
-  await expect
-    .poll(async () => (await tailGeometry(page)).dockTop ?? Number.POSITIVE_INFINITY)
-    .toBeLessThan(beforeGeometry.dockTop!);
+  await expect.poll(async () => {
+    const [slotBox, dockBox] = await Promise.all([
+      tailSlot.boundingBox(),
+      page.locator(".app-channel-bottom-dock").boundingBox(),
+    ]);
+    return slotBox && dockBox ? dockBox.y - (slotBox.y + slotBox.height) : Number.NEGATIVE_INFINITY;
+  }).toBeGreaterThanOrEqual(-1);
 
   await expect.poll(() => tailClearance(page)).toBeGreaterThan(0);
 
@@ -230,76 +236,32 @@ test("a composer that grows pushes the pending approvals dock up and the timelin
   expect(overDock).toBe(false);
 });
 
-test("a completion panel covers the timeline instead of pushing it up and hides the approvals dock cleanly", async ({ page }) => {
+test("a completion panel in the desktop tail draft expands upward clear of the pending approvals dock", async ({ page }) => {
   await openChannelWithAgents(page, 2, [
     { ...E2E_CHANNEL, id: "5f0c2d4e-8a1b-4c3d-9e2f-1a2b3c4d5e6f", name: "release-train" },
   ], { pendingApproval: true });
+  await expect(page.locator(".app-message-surface > .app-composer")).toHaveCount(0);
+  const tailSlot = page.locator(".app-message-timeline [data-testid='document-tail-slot']");
+  const before = await tailSlot.boundingBox();
   const beforeGeometry = await tailGeometry(page);
-  const composer = page.locator(".app-composer");
-  const before = await composer.boundingBox();
 
-  type OverlapViolation = { phase: string; opacity: string; visibility: string; boxTop: number; dockBottom: number };
-  type OverlapWindow = Window & { __dockOverlapViolations?: OverlapViolation[]; __dockOverlapSampling?: boolean };
-  const dockVisibility = () => page.evaluate(() => {
-    const dock = document.querySelector<HTMLElement>(".app-channel-bottom-dock");
-    if (!dock) return null;
-    const style = getComputedStyle(dock);
-    return { opacity: style.opacity, visibility: style.visibility };
-  });
-
-  await page.evaluate(() => {
-    const win = window as OverlapWindow;
-    win.__dockOverlapViolations = [];
-    win.__dockOverlapSampling = true;
-    const sample = () => {
-      const box = document.querySelector<HTMLElement>(".app-composer-box:not(.app-agent-work-card)");
-      const dock = document.querySelector<HTMLElement>(".app-channel-bottom-dock");
-      if (box && dock) {
-        const boxRect = box.getBoundingClientRect();
-        const dockRect = dock.getBoundingClientRect();
-        if (boxRect.top < dockRect.bottom - 1) {
-          const style = getComputedStyle(dock);
-          if (style.opacity !== "0" || style.visibility !== "hidden") {
-            win.__dockOverlapViolations!.push({
-              phase: box.classList.contains("app-composer-box-mentions-open") ? "open" : "close",
-              opacity: style.opacity,
-              visibility: style.visibility,
-              boxTop: boxRect.top,
-              dockBottom: dockRect.bottom,
-            });
-          }
-        }
-      }
-      if (win.__dockOverlapSampling) window.requestAnimationFrame(sample);
-    };
-    window.requestAnimationFrame(sample);
-  });
-
-  await page.locator(".composer-textarea").fill("ship in #rel");
+  await tailSlot.locator(".composer-textarea").fill("ship in #rel");
   await expect(page.getByTestId("composer-reference-suggestions")
     .getByRole("option", { name: /release-train/u })).toBeVisible();
   await expect
-    .poll(async () => (await composer.boundingBox())?.height ?? 0)
+    .poll(async () => (await tailSlot.boundingBox())?.height ?? 0)
     .toBeGreaterThan((before?.height ?? 0) + 40);
   await expect(page.locator(".app-composer-box-morphing")).toHaveCount(0);
 
-  const open = await tailGeometry(page);
-  expect(open.lastRowBottom).toBeCloseTo(beforeGeometry.lastRowBottom, 0);
-  expect(open.dockTop).toBeCloseTo(beforeGeometry.dockTop!, 0);
-  await expect.poll(dockVisibility).toEqual({ opacity: "0", visibility: "hidden" });
+  const [openBox, dockBox] = await Promise.all([
+    tailSlot.locator(".app-composer-box").boundingBox(),
+    page.locator(".app-channel-bottom-dock").boundingBox(),
+  ]);
+  expect(openBox!.y + openBox!.height).toBeLessThanOrEqual(dockBox!.y + 1);
+  expect(dockBox!.y).toBeCloseTo(beforeGeometry.dockTop!, 0);
 
-  await page.locator(".composer-textarea").fill("");
+  await tailSlot.locator(".composer-textarea").fill("");
   await expect(page.locator(".app-mention-suggestions")).toHaveCount(0);
   await expect(page.locator(".app-composer-box-morphing")).toHaveCount(0);
-  await expect
-    .poll(async () => (await tailGeometry(page)).lastRowBottom)
-    .toBeCloseTo(beforeGeometry.lastRowBottom, 0);
-  await expect.poll(dockVisibility).toEqual({ opacity: "1", visibility: "visible" });
-
-  const overlapViolations = await page.evaluate(() => {
-    const win = window as OverlapWindow;
-    win.__dockOverlapSampling = false;
-    return win.__dockOverlapViolations ?? [];
-  });
-  expect(overlapViolations).toEqual([]);
+  await expect.poll(() => tailClearance(page)).toBeGreaterThan(0);
 });
