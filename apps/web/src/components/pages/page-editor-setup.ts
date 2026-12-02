@@ -22,6 +22,11 @@ import {
 import type { Awareness } from "y-protocols/awareness";
 import * as Y from "yjs";
 import { buildPageCursorElement } from "./collaborative-cursor";
+import {
+  buildUnifiedPageSelectionAttrs,
+  type PageCursorAwarenessUser,
+  type PageCursorRenderOptions,
+} from "./page-cursor-dom";
 import { programChips } from "./page-program-chips";
 import { PageSessionChanges, type PageChangeItems, type PageChangeWriter } from "./page-session-changes";
 import { referenceChips, type PageReferenceTargets } from "./page-reference-chips";
@@ -897,14 +902,20 @@ export function scrollToSection(view: EditorView, blockId: string): void {
  */
 export type CursorPresence = (state: object) => "active" | "idle" | null;
 
+/** Resolves the collaborator avatar options for an awareness state when drawing its Pages cursor. */
+export type CursorAppearanceResolver = (state: object) => PageCursorRenderOptions | undefined;
+
 /**
- * Someone else's caret with their name on it, as in Google Docs: the name
- * shows while they move or type and fades a few seconds later, leaving the
- * caret with a square at its top; hovering the caret shows the name again.
+ * Someone else's caret with their pure solid-color `24px` concentric avatar pill,
+ * unified with Channel's `#2512` collaborative cursor design.
  */
-function namedCursor(user: { name?: string; color?: string; kind?: string },
-  clientId: number, idle: boolean): HTMLElement {
-  return buildPageCursorElement(user, clientId, idle);
+function namedCursor(
+  user: PageCursorAwarenessUser,
+  clientId: number,
+  idle: boolean,
+  options?: PageCursorRenderOptions,
+): HTMLElement {
+  return buildPageCursorElement(user, clientId, idle, options);
 }
 
 /**
@@ -1196,6 +1207,7 @@ export function editorPlugins(input: {
   focusConversation: (conversationId: string) => void;
   headingActions: () => HeadingActions;
   cursorPresence: () => CursorPresence;
+  cursorAppearance?: () => CursorAppearanceResolver | undefined;
   /** Reads a GitHub file the page embeds; without it an embed only links to GitHub. */
   readGitHubFile: () => ReadGitHubFile | undefined;
   /** What `page:<id>` and `channel:<id>` in the text name and open. */
@@ -1214,7 +1226,12 @@ export function editorPlugins(input: {
     ySyncPlugin(input.fragment),
     yCursorPlugin(input.awareness, {
       awarenessStateFilter: (own: number, clientId: number) => own !== clientId && presenceOf(clientId) !== null,
-      cursorBuilder: (user, clientId) => namedCursor(user, clientId, presenceOf(clientId) === "idle"),
+      cursorBuilder: (user, clientId) => {
+        const state = input.awareness.getStates().get(clientId);
+        const appearance = state ? input.cursorAppearance?.()?.(state) : undefined;
+        return namedCursor(user, clientId, presenceOf(clientId) === "idle", appearance);
+      },
+      selectionBuilder: (user) => buildUnifiedPageSelectionAttrs(user),
     }),
     cursorActivity(input.awareness),
     cursorIdle(presenceOf),

@@ -196,8 +196,10 @@ import {
   resolveFoldedLiveWorkPresence,
   resolveWorkingCursorColor,
   workingCursorBlockPresentation,
+  collaborativeSelectionsForBlock,
   type OffscreenActivityItem,
 } from "./working-cursor-state";
+import type { CollaborativeSelectionRange } from "./collaborative-selection";
 import { PageCollaborativeCursor } from "../pages/collaborative-cursor";
 import { liveWorkOf } from "./live-reply-rows";
 import { parsePresentedRoutingDecision, RoutingDecisionBoard } from "./routing-decision-board";
@@ -357,6 +359,8 @@ interface InlineRowCursorDescriptor {
   readonly persistedWorkStartedAt?: string;
   readonly face?: FaceOf;
   readonly showCaret: boolean;
+  readonly selectionStart?: number;
+  readonly selectionEnd?: number;
 }
 
 interface FoldedLiveWorkEntry {
@@ -1669,8 +1673,19 @@ export const MessageTimeline = memo(function MessageTimeline({
           face: cursorDirectory.faces.get(`${cursorPresentation.actorKind}:${cursorPresentation.actorId}`)
             ?? (cursorPresentation.actorKind === "agent" && message.senderInstanceId === cursorPresentation.actorId ? message.face : undefined),
           showCaret: cursorPresentation.showCaret,
+          ...(typeof cursorPresentation.selectionStart === "number" && typeof cursorPresentation.selectionEnd === "number"
+            ? { selectionStart: cursorPresentation.selectionStart, selectionEnd: cursorPresentation.selectionEnd }
+            : {}),
         }
       : attachedLive?.[0];
+    const blockSelections = activeBlockCursors
+      ? collaborativeSelectionsForBlock(activeBlockCursors, {
+          actorColors: workingCursorColors,
+          resolveActorName: (record) =>
+            resolveCursorActorName(record)
+            ?? (record.actor.kind === "agent" && message.senderInstanceId === record.actor.id ? message.author : undefined),
+        })
+      : undefined;
     const extraActiveCursors = attachedLive
       ?.filter((item) => item.actorId !== primaryWorkingCursor?.actorId);
     const parkedCursors = parkedCursorsByBlock.get(messageKey);
@@ -1796,6 +1811,7 @@ export const MessageTimeline = memo(function MessageTimeline({
           hideAuthorGutter={Boolean(options?.insideFold)}
           workingCursor={primaryWorkingCursor}
           extraActiveCursors={extraActiveCursors && extraActiveCursors.length > 0 ? extraActiveCursors : undefined}
+          collaborativeSelections={blockSelections && blockSelections.length > 0 ? blockSelections : undefined}
           parkedCursors={parkedCursors}
           onCursorFlagClick={handleCursorFlagClick}
           turnContinued={continuedTurnFailures.has(message.id)}
@@ -2235,6 +2251,7 @@ const MessageRow = memo(function MessageRow({
   hideAuthorGutter = false,
   workingCursor,
   extraActiveCursors,
+  collaborativeSelections,
   parkedCursors,
   onCursorFlagClick,
   onHandleApprovalInSidePanel,
@@ -2305,6 +2322,7 @@ const MessageRow = memo(function MessageRow({
   hideAuthorGutter?: boolean;
   workingCursor?: InlineRowCursorDescriptor;
   extraActiveCursors?: readonly InlineRowCursorDescriptor[];
+  collaborativeSelections?: readonly CollaborativeSelectionRange[];
   parkedCursors?: readonly InlineRowCursorDescriptor[];
   onCursorFlagClick?: (
     actor: CursorFlagClickActor,
@@ -2995,7 +3013,18 @@ const MessageRow = memo(function MessageRow({
     <ConnectorResultChip invocation={invocation} text={text} results={connectorResults} components={markdownComponents}
       {...(channel ? { channelId: channel.id } : {})} token={token} />
   ) : undefined, [connectorResults, markdownComponents, channel, token]);
-  const activeInlineCursor = useMemo(() => {
+  const activeInlineCursor = useMemo<{
+    readonly actorId: string;
+    readonly color: string;
+    readonly actorKind: "agent" | "user";
+    readonly label: string;
+    readonly statusText?: string;
+    readonly liveInstanceId?: string;
+    readonly persistedWorkStartedAt?: string;
+    readonly face?: FaceOf;
+    readonly selectionStart?: number;
+    readonly selectionEnd?: number;
+  } | undefined>(() => {
     if (recalled || editing || hasCardBody) return undefined;
     if (workingCursor?.showCaret) {
       return {
@@ -3007,6 +3036,9 @@ const MessageRow = memo(function MessageRow({
         liveInstanceId: workingCursor.liveInstanceId,
         persistedWorkStartedAt: workingCursor.persistedWorkStartedAt,
         face: workingCursor.face,
+        ...(typeof workingCursor.selectionStart === "number" && typeof workingCursor.selectionEnd === "number"
+          ? { selectionStart: workingCursor.selectionStart, selectionEnd: workingCursor.selectionEnd }
+          : {}),
       };
     }
     if (writing && !liveWork) {
@@ -3110,6 +3142,9 @@ const MessageRow = memo(function MessageRow({
         ...(activeEditRange && activeEditRange.end < displayBody.length
           ? { editStartOffset: activeEditRange.start, editEndOffset: activeEditRange.end }
           : {}),
+        ...(typeof activeInlineCursor.selectionStart === "number" && typeof activeInlineCursor.selectionEnd === "number"
+          ? { selectionStart: activeInlineCursor.selectionStart, selectionEnd: activeInlineCursor.selectionEnd }
+          : {}),
         ...(writing ? { statusAriaLabel: "Writing" } : {}),
         onFlagClick: onCursorFlagClick
           ? (event) =>
@@ -3148,8 +3183,9 @@ const MessageRow = memo(function MessageRow({
       connector: connectorInvocation,
       connectorChip,
       ...(collaborativeCursor ? { collaborativeCursor } : {}),
+      ...(collaborativeSelections && collaborativeSelections.length > 0 ? { collaborativeSelections } : {}),
     }),
-    [hasCardBody, displayBody, collapsible, expanded, writing, markdownComponents, connectorInvocation, connectorChip, collaborativeCursor],
+    [hasCardBody, displayBody, collapsible, expanded, writing, markdownComponents, connectorInvocation, connectorChip, collaborativeCursor, collaborativeSelections],
   );
   const drawPicture = (place: number) => {
     const attachment = message.attachments?.[place - 1];

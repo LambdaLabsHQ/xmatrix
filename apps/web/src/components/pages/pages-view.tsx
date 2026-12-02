@@ -1062,6 +1062,10 @@ function PagesView({
                           programs={programsByName} onProgramsPresent={setHasProgram} references={references} completion={completion}
                           summons={pageSummons} focusedConversationId={activeConversationId ?? focused} readCard={readCard}
                           onFocusConversation={setFocused} onAnchorOffsets={setAnchorTops} cursorPresence={cursorPresence}
+                          cursorFace={(state) => {
+                            const p = state as PagePresenceState;
+                            return p.user ? presentFace(p) : null;
+                          }}
                           readGitHubFile={readGitHubFile} mediaUrl={mediaUrl} uploadMedia={uploadMedia} onChanges={setSessionChanges}
                           blame={blame} writing={writingNow} />
                       )}

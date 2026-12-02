@@ -2119,12 +2119,76 @@ test("two people co-edit a page live: each sees the other's typing and cursor, a
     }
     await expect.poll(() => pageMarkdown(server)).toContain("In progress and on track");
     await expect.poll(() => pageMarkdown(server)).toContain("none so far");
-    // Each sees where the other is, with a name on the cursor.
+    // Each sees where the other is, with the unified pure solid 24px concentric avatar pill (zero legacy 6x6 square flag).
     await expect(first.locator(".ProseMirror-yjs-cursor")).toHaveCount(1);
     await expect(other.locator(".ProseMirror-yjs-cursor")).toHaveCount(1);
     await expect(first.locator(".ProseMirror-yjs-cursor")).toContainText("E2E Tester");
+    const pageCursorGeom = await first.locator(".ProseMirror-yjs-cursor").evaluate((cursor) => {
+      const flag = cursor.querySelector<HTMLElement>(".ProseMirror-yjs-cursor-label")!;
+      const avatar = flag.querySelector<HTMLElement>('[data-cursor-avatar="true"]')!;
+      const cursorStyle = getComputedStyle(cursor);
+      const beforeStyle = getComputedStyle(cursor, "::before");
+      const flagStyle = getComputedStyle(flag);
+      const flagRect = flag.getBoundingClientRect();
+      const avatarRect = avatar.getBoundingClientRect();
+      const arcCenterX = flagRect.left + flagRect.height / 2;
+      const arcCenterY = flagRect.top + flagRect.height / 2;
+      const avatarCenterX = avatarRect.left + avatarRect.width / 2;
+      const avatarCenterY = avatarRect.top + avatarRect.height / 2;
+      return {
+        borderLeftWidth: cursorStyle.borderLeftWidth,
+        beforeContent: beforeStyle.content,
+        flagHeight: flagRect.height,
+        flagColor: flagStyle.color,
+        avatarWidth: avatarRect.width,
+        avatarHeight: avatarRect.height,
+        avatarFirstChild: flag.firstElementChild === avatar,
+        dx: Math.abs(avatarCenterX - arcCenterX),
+        dy: Math.abs(avatarCenterY - arcCenterY),
+      };
+    });
+    // Chromium floors CSS border-width to whole device pixels (`2px` at 1x DPR, `2.5px` at 2x DPR).
+    expect(Number.parseFloat(pageCursorGeom.borderLeftWidth)).toBeGreaterThanOrEqual(2);
+    expect(Number.parseFloat(pageCursorGeom.borderLeftWidth)).toBeLessThanOrEqual(2.5);
+    expect(pageCursorGeom.beforeContent).toBe("none");
+    expect(Math.abs(pageCursorGeom.flagHeight - 24)).toBeLessThanOrEqual(1);
+    expect(pageCursorGeom.flagColor).toBe("rgb(255, 255, 255)");
+    expect(Math.abs(pageCursorGeom.avatarWidth - 20)).toBeLessThanOrEqual(1);
+    expect(Math.abs(pageCursorGeom.avatarHeight - 20)).toBeLessThanOrEqual(1);
+    expect(pageCursorGeom.avatarFirstChild).toBe(true);
+    expect(pageCursorGeom.dx).toBeLessThanOrEqual(0.75);
+    expect(pageCursorGeom.dy).toBeLessThanOrEqual(0.75);
+
+    // Selecting a range in `other` highlights that span in `first` at ~22% opacity with 100% opaque foreground text.
+    for (let i = 0; i < 6; i += 1) await other.keyboard.press("Shift+ArrowLeft");
+    const remoteSel = first.locator('.ProseMirror-yjs-selection[data-collaborative-selection="true"]');
+    await expect(remoteSel.first()).toBeVisible();
+    const remoteSelStyle = await remoteSel.first().evaluate((el) => {
+      const style = getComputedStyle(el);
+      const rect = el.getBoundingClientRect();
+      return {
+        bg: style.backgroundColor,
+        opacity: style.opacity,
+        clip: {
+          x: Math.max(0, Math.floor(rect.left - 180)),
+          y: Math.max(0, Math.floor(rect.top - 56)),
+          width: Math.min(720, Math.ceil(rect.width + 360)),
+          height: Math.ceil(rect.height + 96),
+        },
+      };
+    });
+    expect(remoteSelStyle.bg).toMatch(/(?:rgba\(\d+, \d+, \d+, 0\.22\)|\/\s*0\.2\d*\))/u);
+    expect(remoteSelStyle.opacity).toBe("1");
+
     // Edits are kept as they are made: the header does not speak of saving.
     await expect(first.getByTestId("page-save-state")).toHaveText("");
+    if (process.env.CURSOR_AUDIT_SCREENSHOT_DIR) {
+      await first.screenshot({ path: `${process.env.CURSOR_AUDIT_SCREENSHOT_DIR}/pages-unified-cursor-selection.png` });
+      await first.screenshot({
+        path: `${process.env.CURSOR_AUDIT_SCREENSHOT_DIR}/pages-unified-cursor-closeup.png`,
+        clip: remoteSelStyle.clip,
+      });
+    }
     await first.screenshot({ path: test.info().outputPath("pages-coediting.png") });
   } finally {
     await second.close();

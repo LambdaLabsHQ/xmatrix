@@ -5,6 +5,11 @@ import { cn } from "@/lib/utils";
 import { useNow } from "../dashboard/agent-work-intent";
 import { workElapsed } from "../dashboard/live-work-mark";
 import { useInstanceLiveProgress } from "../dashboard/use-channel-live";
+import {
+  buildUnifiedPageCursorElement,
+  type PageCursorAwarenessUser,
+  type PageCursorRenderOptions,
+} from "./page-cursor-dom";
 
 export interface CollaborativeCursorNodeOptions {
   readonly color: string;
@@ -111,25 +116,16 @@ export const LiveAgentCursorStatus = memo(function LiveAgentCursorStatus({
 
 /**
  * Builds the DOM caret used by Pages' `yCursorPlugin` (`page-editor-setup.ts`).
- * Sharing one builder guarantees Pages and Channels draw the exact same caret:
- * a 2px vertical bar with a 6×6px top square flag in the actor's ink.
+ * Shares Channel's exact pure solid-color `24px` pill + leftmost `20px`
+ * concentric circular avatar (`pl-[2px]`) + `2.5px` vertical bar.
  */
 export function buildPageCursorElement(
-  user: { name?: string; color?: string; kind?: string },
+  user: PageCursorAwarenessUser,
   clientId: number,
   idle: boolean,
+  options?: PageCursorRenderOptions,
 ): HTMLElement {
-  const cursor = document.createElement("span");
-  cursor.className = `ProseMirror-yjs-cursor is-active${idle ? " is-idle" : ""}`;
-  cursor.dataset.client = String(clientId);
-  cursor.style.borderColor = user.color ?? "#888";
-  cursor.style.color = user.color ?? "#888";
-  const label = document.createElement("div");
-  label.style.backgroundColor = user.color ?? "#888";
-  label.textContent = user.name ?? "Someone";
-  if (user.kind === "agent") cursor.dataset.agent = "";
-  cursor.append("\u2060", label, "\u2060");
-  return cursor;
+  return buildUnifiedPageCursorElement(user, clientId, idle, options);
 }
 
 /**
