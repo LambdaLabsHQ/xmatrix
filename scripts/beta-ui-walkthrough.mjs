@@ -44,6 +44,15 @@ export function redactSecrets(text, secretValues = []) {
   return result;
 }
 
+export function extractChannelsFromPayload(payload) {
+  if (!payload || typeof payload !== "object") return [];
+  if (Array.isArray(payload)) return payload;
+  if (Array.isArray(payload.channels)) return payload.channels;
+  if (Array.isArray(payload.items)) return payload.items;
+  if (payload.channel && typeof payload.channel === "object") return [payload.channel];
+  return [];
+}
+
 export function resolveChannelPathFromCatalog(channels, targetChannelId) {
   const wanted = String(targetChannelId || "").trim();
   if (!wanted || !Array.isArray(channels)) return null;
@@ -110,15 +119,17 @@ async function waitForTimeline(page) {
   await page.locator(".app-message-timeline").first().waitFor({ state: "visible", timeout: 45_000 });
 }
 
-async function fetchJsonInPage(page, url, init = {}) {
+async function fetchJsonInPage(page, url, init = {}, authHeader = "") {
   return page.evaluate(
-    async ({ targetUrl, requestInit }) => {
+    async ({ targetUrl, requestInit, authorization }) => {
+      const headers = {
+        Accept: "application/json",
+        ...(authorization ? { Authorization: authorization } : {}),
+        ...(requestInit.body ? { "Content-Type": "application/json" } : {}),
+      };
       const response = await fetch(targetUrl, {
         credentials: "include",
-        headers: {
-          Accept: "application/json",
-          ...(requestInit.body ? { "Content-Type": "application/json" } : {}),
-        },
+        headers,
         ...requestInit,
       });
       const text = await response.text();
@@ -130,32 +141,128 @@ async function fetchJsonInPage(page, url, init = {}) {
       }
       return { ok: response.ok, status: response.status, json, text: text.slice(0, 300) };
     },
-    { targetUrl: url, requestInit: init },
+    { targetUrl: url, requestInit: init, authorization: authHeader },
   );
 }
 
-async function openQaChannel(page, origin, channelId) {
-  const spacesRes = await fetchJsonInPage(page, "/api/xmatrix/spaces");
-  const spaces = Array.isArray(spacesRes.json?.spaces) ? spacesRes.json.spaces : [];
-  const allChannels = [];
-  const directChannels = await fetchJsonInPage(page, "/api/xmatrix/channels");
-  if (Array.isArray(directChannels.json?.channels)) {
-    allChannels.push(...directChannels.json.channels);
+function attachWorkspaceSessionObserver(page) {
+  const state = {
+    authHeader: "",
+    spaces: [],
+    channels: [],
+  };
+  page.on("request", (request) => {
+    if (!request.url().includes("/api/xmatrix/")) return;
+    const auth = request.headers().authorization;
+    if (auth && auth.startsWith("Bearer ")) {
+      state.authHeader = auth;
+    }
+  });
+  page.on("response", async (response) => {
+    const url = response.url();
+    if (!url.includes("/api/xmatrix/") || !response.ok()) return;
+    if (!url.includes("/channels") && !url.includes("/spaces")) return;
+    try {
+      const json = await response.json();
+      if (Array.isArray(json?.spaces)) {
+        state.spaces.push(...json.spaces);
+      }
+      const discovered = extractChannelsFromPayload(json);
+      if (discovered.length > 0) {
+        state.channels.push(...discovered);
+      }
+    } catch {
+      // Ignore non-JSON or closed-page responses.
+    }
+  });
+  return state;
+}
+
+async function completeOnboardingIfNeeded(page) {
+  const heading = page.getByRole("heading", { name: /what should agents call you/i });
+  const visible = await heading.isVisible().catch(() => false);
+  if (!visible) return;
+  const nameInput = page.locator("input").nth(0);
+  const handleInput = page.locator("input").nth(1);
+  if ((await nameInput.count()) > 0 && (await handleInput.count()) > 0) {
+    await nameInput.fill("Beta QA");
+    await handleInput.fill("beta-qa");
   }
-  for (const space of spaces) {
-    if (!space?.id) continue;
-    const res = await fetchJsonInPage(page, `/api/xmatrix/channels?spaceId=${encodeURIComponent(space.id)}`);
-    if (Array.isArray(res.json?.channels)) {
-      allChannels.push(...res.json.channels);
+  const continueBtn = page.getByRole("button", { name: /continue/i }).first();
+  await continueBtn.click();
+  await heading.waitFor({ state: "hidden", timeout: 30_000 }).catch(() => {});
+}
+
+async function openQaChannel(page, origin, channelId, session) {
+  await page.waitForTimeout(1_000);
+  await completeOnboardingIfNeeded(page);
+  await page
+    .locator(".xmatrix-app-shell, .app-message-timeline")
+    .first()
+    .waitFor({ state: "visible", timeout: 45_000 });
+  await completeOnboardingIfNeeded(page);
+
+  const deadline = Date.now() + 25_000;
+  let routePath = null;
+  let lastDiagnostic = "";
+
+  while (Date.now() < deadline && !routePath) {
+    const currentUrl = page.url();
+    if (currentUrl.includes(channelId)) {
+      routePath = new URL(currentUrl).pathname;
+      break;
+    }
+    routePath = resolveChannelPathFromCatalog(session.channels, channelId);
+    if (routePath) break;
+
+    const allChannels = [...session.channels];
+    const directChannels = await fetchJsonInPage(page, "/api/xmatrix/channels", {}, session.authHeader);
+    allChannels.push(...extractChannelsFromPayload(directChannels.json));
+
+    const spacesRes = await fetchJsonInPage(page, "/api/xmatrix/spaces", {}, session.authHeader);
+    const spaces = [
+      ...session.spaces,
+      ...(Array.isArray(spacesRes.json?.spaces) ? spacesRes.json.spaces : []),
+    ];
+    const seenSpaces = new Set();
+    for (const space of spaces) {
+      if (!space?.id || seenSpaces.has(space.id)) continue;
+      seenSpaces.add(space.id);
+      const pageRes = await fetchJsonInPage(
+        page,
+        `/api/xmatrix/channels/page?spaceId=${encodeURIComponent(space.id)}&view=tree`,
+        {},
+        session.authHeader,
+      );
+      allChannels.push(...extractChannelsFromPayload(pageRes.json));
+      const listRes = await fetchJsonInPage(
+        page,
+        `/api/xmatrix/channels?spaceId=${encodeURIComponent(space.id)}`,
+        {},
+        session.authHeader,
+      );
+      allChannels.push(...extractChannelsFromPayload(listRes.json));
+    }
+
+    routePath = resolveChannelPathFromCatalog(allChannels, channelId);
+    lastDiagnostic = `channelsStatus=${directChannels.status}, spacesStatus=${spacesRes.status}, discoveredSpaces=${seenSpaces.size}, discoveredChannels=${allChannels.length}`;
+    if (!routePath) {
+      await page.waitForTimeout(1_000);
     }
   }
-  const routePath = resolveChannelPathFromCatalog(allChannels, channelId);
+
   if (!routePath) {
-    throw new Error("Configured BETA_QA_CHANNEL_ID was not found in the QA account workspace.");
+    throw new Error(
+      `Configured BETA_QA_CHANNEL_ID was not found in the QA account workspace (${lastDiagnostic}).`,
+    );
   }
-  await page.goto(`${origin}${routePath}`, { waitUntil: "domcontentloaded", timeout: 45_000 });
+  if (!page.url().includes(channelId)) {
+    await page.goto(`${origin}${routePath}`, { waitUntil: "domcontentloaded", timeout: 45_000 });
+  }
+  await page.waitForTimeout(1_000);
+  await completeOnboardingIfNeeded(page);
   await waitForTimeline(page);
-  return { routePath, channel: allChannels.find((entry) => entry.id === channelId) ?? null };
+  return { routePath };
 }
 
 async function captureStep(page, outputDir, steps, { id, label, width }) {
@@ -192,15 +299,16 @@ async function runRealBetaWalkthrough({
     let storageState;
     let routePath;
     let desktopVideoPath = null;
+    const page = await desktopContext.newPage();
+    const session = attachWorkspaceSessionObserver(page);
     try {
-      const page = await desktopContext.newPage();
       await page.goto(`${origin}/login/password`, { waitUntil: "domcontentloaded", timeout: 45_000 });
       await page.locator('input[type="email"]').first().fill(email);
       await page.locator('input[type="password"]').first().fill(password);
       await page.locator('button[type="submit"]').first().click();
       await page.waitForURL((url) => url.pathname.startsWith("/app"), { timeout: 45_000 });
 
-      const opened = await openQaChannel(page, origin, channelId);
+      const opened = await openQaChannel(page, origin, channelId, session);
       routePath = opened.routePath;
       await captureStep(page, outputDir, steps, {
         id: "beta-01-opened",
@@ -227,12 +335,12 @@ async function runRealBetaWalkthrough({
         width: 1280,
       });
 
-      // Send a second probe block, then exercise real edit + block move via beta API and inspect UI.
-      const movableBody = `[beta-walkthrough ${runTag}] movable block`;
+      // Send a second probe block, then exercise real inline `+` under-block compose and live PATCH edit.
+      const editableBody = `[beta-walkthrough ${runTag}] editable block`;
       await composer.click();
-      await composer.fill(movableBody);
+      await composer.fill(editableBody);
       await composer.press("Enter");
-      await page.locator(".app-message-timeline").getByText(movableBody).first().waitFor({
+      await page.locator(".app-message-timeline").getByText(editableBody).first().waitFor({
         state: "visible",
         timeout: 25_000,
       });
@@ -240,47 +348,74 @@ async function runRealBetaWalkthrough({
       const historyRes = await fetchJsonInPage(
         page,
         `/api/xmatrix/channels/${encodeURIComponent(channelId)}/history?limit=15`,
+        {},
+        session.authHeader,
       );
       const messages = Array.isArray(historyRes.json?.messages) ? historyRes.json.messages : [];
       const anchorMsg = messages.find((item) => item?.body === anchorBody);
-      const movableMsg = messages.find((item) => item?.body === movableBody);
+      const editableMsg = messages.find((item) => item?.body === editableBody);
 
-      if (anchorMsg?.messageId && movableMsg?.messageId) {
-        await fetchJsonInPage(
-          page,
-          `/api/xmatrix/channels/${encodeURIComponent(channelId)}/messages/${encodeURIComponent(movableMsg.messageId)}/move`,
-          {
-            method: "POST",
-            body: JSON.stringify({ underMessageId: anchorMsg.messageId }),
-          },
-        );
+      if (anchorMsg?.messageId) {
         const anchorRow = page.locator(`[id="message:${anchorMsg.messageId}"]`).first();
         await anchorRow.waitFor({ state: "visible", timeout: 15_000 });
         await anchorRow.hover();
         const writeBtn = anchorRow.getByRole("button", { name: "Write at block" });
         if ((await writeBtn.count()) > 0) {
           await writeBtn.first().click();
-          await anchorRow
-            .locator(`[data-document-inline-composer="${anchorMsg.messageId}"]`)
-            .waitFor({ state: "visible", timeout: 10_000 })
-            .catch(() => {});
+          const inlineSlot = anchorRow.locator(`[data-document-inline-composer="${anchorMsg.messageId}"]`);
+          await inlineSlot.waitFor({ state: "visible", timeout: 10_000 }).catch(() => {});
+          const inlineEditor = inlineSlot.locator(".composer-textarea").first();
+          if ((await inlineEditor.count()) > 0) {
+            await inlineEditor.fill(`[beta-walkthrough ${runTag}] inline under-block note`);
+          }
         }
         await captureStep(page, outputDir, steps, {
-          id: "beta-03-move-and-inline",
-          label: "Move block & open inline + draft",
+          id: "beta-03-inline-compose",
+          label: "Open inline + block composer",
           width: 1280,
         });
         await page.keyboard.press("Escape");
       }
 
+      if (editableMsg?.messageId) {
+        const updatedBody = `${editableBody} (edited in place)`;
+        const patchRes = await fetchJsonInPage(
+          page,
+          `/api/xmatrix/channels/${encodeURIComponent(channelId)}/messages/${encodeURIComponent(editableMsg.messageId)}`,
+          {
+            method: "PATCH",
+            body: JSON.stringify({ body: updatedBody }),
+          },
+          session.authHeader,
+        );
+        if (patchRes.ok) {
+          await page
+            .locator(".app-message-timeline")
+            .getByText(updatedBody)
+            .first()
+            .waitFor({ state: "visible", timeout: 15_000 })
+            .catch(() => {});
+        }
+      }
+
       await captureStep(page, outputDir, steps, {
         id: "beta-04-workspace-layout",
-        label: "Verify desktop workspace & tail layout",
+        label: "Verify desktop workspace, edit & tail layout",
         width: 1280,
       });
 
       storageState = await desktopContext.storageState();
       desktopVideoPath = (await page.video()?.path()) ?? null;
+    } catch (error) {
+      const pageText = await page.evaluate(() => document.body?.innerText || "").catch(() => "");
+      if (!pageText.includes(email)) {
+        await page.screenshot({ path: path.join(outputDir, "beta-failure-1280.png"), fullPage: false }).catch(() => {});
+      }
+      if (session.authHeader) {
+        const msg = error instanceof Error ? error.stack || error.message : String(error);
+        throw new Error(redactSecrets(msg, [session.authHeader]));
+      }
+      throw error;
     } finally {
       await desktopContext.close();
     }
