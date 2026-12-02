@@ -585,14 +585,16 @@ export function foldCompletedTimeline(
 
   const prByKey = new Map<string, PrAccumulator>();
   const prIndexOwner = new Map<number, string>();
+  const slipEntriesByIndex = new Map<number, { keys: Set<string>; item: TimelineItem }>();
 
   const recordPrEvent = (
     index: number,
     sourceItem: TimelineItem,
     event: { ref: PrRef; status: PrLifecycleStatus; title?: string; releaseLabel?: string },
+    fromMultiSlip: boolean,
   ) => {
     const key = prKey(event.ref);
-    prIndexOwner.set(index, key);
+    if (!fromMultiSlip) prIndexOwner.set(index, key);
     const existing = prByKey.get(key);
     const unread = isUnreadItem(sourceItem, context);
     if (existing) {
@@ -618,18 +620,33 @@ export function foldCompletedTimeline(
 
   for (let index = 0; index < items.length; index += 1) {
     const item = items[index]!;
-    // If `buildConversationRows` pre-grouped a single PR's contiguous events into a `githubSlip`,
-    // unwrap them when all entries belong to the same PR so a later merge/release folds them all into one row.
-    if (item.githubSlip && item.githubSlip.length === 1 && item.githubSlip[0]!.kind === "pull_request" && item.folded?.length) {
-      for (const child of item.folded) {
-        const event = prLifecycleEventOf(child, knownReposByPrNumber, knownPrByShortSha);
-        if (event) recordPrEvent(index, child, event);
+    if (item.githubSlip && item.githubSlip.length > 0) {
+      const multi = item.githubSlip.length > 1;
+      const keys = new Set<string>();
+      for (const entry of item.githubSlip) {
+        if (entry.kind === "pull_request") {
+          const key = prKey(entry.ref);
+          keys.add(key);
+          for (const child of entry.items) {
+            const event = prLifecycleEventOf(child, knownReposByPrNumber, knownPrByShortSha);
+            if (event) recordPrEvent(index, child, event, multi);
+          }
+        } else {
+          const event = prLifecycleEventOf(entry.item, knownReposByPrNumber, knownPrByShortSha);
+          if (event) {
+            keys.add(prKey(event.ref));
+            recordPrEvent(index, entry.item, event, multi);
+          }
+        }
+      }
+      if (multi && keys.size > 0) {
+        slipEntriesByIndex.set(index, { keys, item });
       }
       continue;
     }
     const event = prLifecycleEventOf(item, knownReposByPrNumber, knownPrByShortSha);
     if (!event) continue;
-    recordPrEvent(index, item, event);
+    recordPrEvent(index, item, event, false);
   }
 
   // In `"multi_event"` mode, only PRs spanning 2+ separate rows collapse into `pr_lifecycle`;
@@ -637,17 +654,21 @@ export function foldCompletedTimeline(
   if (context.prCollapseMode === "multi_event") {
     for (const [key, acc] of [...prByKey.entries()]) {
       if (acc.indices.length < 2) {
-        for (const idx of acc.indices) prIndexOwner.delete(idx);
+        for (const idx of acc.indices) {
+          if (prIndexOwner.get(idx) === key) prIndexOwner.delete(idx);
+        }
         prByKey.delete(key);
       }
     }
   }
 
   // Anchor each PR lifecycle group at its latest event index (so current status stays visible in flow).
-  const prAnchorAtIndex = new Map<number, PrAccumulator>();
+  const prAnchorsAtIndex = new Map<number, PrAccumulator[]>();
   for (const acc of prByKey.values()) {
     const latestIndex = acc.indices[acc.indices.length - 1]!;
-    prAnchorAtIndex.set(latestIndex, acc);
+    const list = prAnchorsAtIndex.get(latestIndex);
+    if (list) list.push(acc);
+    else prAnchorsAtIndex.set(latestIndex, [acc]);
   }
 
   // --- Pass 2: Index executions & active working cursors ---
@@ -693,8 +714,7 @@ export function foldCompletedTimeline(
     const isProvenanceWrapped = Boolean(
       provenancePrompt &&
       isHumanRequestCandidate(provenancePrompt) &&
-      isAgentBlock(itemAtRoot) &&
-      (executionsBySource.get(provenancePrompt.messageId!)?.length ?? 0) > 0,
+      isAgentBlock(itemAtRoot),
     );
     const request = isProvenanceWrapped ? provenancePrompt! : itemAtRoot;
     if (!isProvenanceWrapped && !isHumanRequestCandidate(request)) continue;
@@ -755,7 +775,7 @@ export function foldCompletedTimeline(
       }
     } else {
       // Fallback when execution records are unavailable: group direct Agent replies and bare receipts under this request.
-      const directReplyIndices: number[] = [];
+      const directReplyIndices: number[] = isProvenanceWrapped ? [rootIndex] : [];
       for (let idx = rootIndex + 1; idx < items.length; idx += 1) {
         if (claimedIndices.has(idx) || prIndexOwner.has(idx)) continue;
         const candidate = items[idx]!;
@@ -784,7 +804,7 @@ export function foldCompletedTimeline(
 
       // Pick the latest substantive (non-ack, non-work) reply as conclusion.
       const substantive = [...memberIndices]
-        .filter((idx) => idx !== rootIndex)
+        .filter((idx) => isProvenanceWrapped || idx !== rootIndex)
         .filter((idx) => {
           const item = items[idx]!;
           return !isWorkItem(item) && !isProcessAckBody(item.body);
@@ -793,11 +813,14 @@ export function foldCompletedTimeline(
       if (substantive.length === 0) continue;
       conclusionIndex = substantive[substantive.length - 1]!;
       // When `requireExecutionOrProcess` is set, only fold without execution records if intermediate process items exist.
-      if (context.requireExecutionOrProcess && memberIndices.size <= 2) continue;
+      const minCountForProcess = isProvenanceWrapped ? 2 : 3;
+      if (context.requireExecutionOrProcess && memberIndices.size < minCountForProcess) continue;
     }
 
     const sortedIndices = [...memberIndices].sort((a, b) => a - b);
-    const taskItems = sortedIndices.map((idx) => items[idx]!);
+    const taskItems = isProvenanceWrapped
+      ? [request, ...sortedIndices.map((idx) => items[idx]!)]
+      : sortedIndices.map((idx) => items[idx]!);
     const conclusion = items[conclusionIndex]!;
 
     // Tier 3 safety invariants: any unfinished, pending, active, unread, or tail-window task stays expanded!
@@ -844,30 +867,53 @@ export function foldCompletedTimeline(
   // --- Pass 4: Emit final entries preserving anchor positions ---
   const entries: AutoFoldEntry[] = [];
   for (let index = 0; index < items.length; index += 1) {
-    const prAnchor = prAnchorAtIndex.get(index);
-    if (prAnchor) {
-      const id = `fold-pr:${prAnchor.key}`;
-      const latestItem = prAnchor.items[prAnchor.items.length - 1]!;
-      const needsAttention = prAnchor.status === "ci_failed" || prAnchor.unread;
-      const expanded = Boolean(context.expandedGroupIds?.has(id));
-      entries.push({
-        kind: "pr_lifecycle",
-        id,
-        collapsed: !expanded && !needsAttention,
-        needsAttention,
-        ref: {
-          ...prAnchor.ref,
-          ...(prAnchor.title ? { title: prAnchor.title } : {}),
-        },
-        status: prAnchor.status,
-        statusLabel: formatPrStatusLabel(prAnchor.status, prAnchor.releaseLabel),
-        latestItem,
-        items: prAnchor.items,
-        ...(prAnchor.releaseLabel ? { releaseLabel: prAnchor.releaseLabel } : {}),
+    // Preserve any non-collapsed entries inside a multi-PR `githubSlip` (e.g. a 1-event PR alongside a collapsed PR).
+    const multiSlip = slipEntriesByIndex.get(index);
+    if (multiSlip && multiSlip.item.githubSlip) {
+      const remainingSlip = multiSlip.item.githubSlip.filter((entry) => {
+        if (entry.kind === "pull_request") return !prByKey.has(prKey(entry.ref));
+        const ev = prLifecycleEventOf(entry.item, knownReposByPrNumber, knownPrByShortSha);
+        return !ev || !prByKey.has(prKey(ev.ref));
       });
+      if (remainingSlip.length > 0) {
+        const remainingFolded = remainingSlip.flatMap((entry) =>
+          entry.kind === "pull_request" ? entry.items : [entry.item],
+        );
+        const retainedItem: TimelineItem = {
+          ...multiSlip.item,
+          githubSlip: remainingSlip,
+          folded: remainingFolded,
+        };
+        entries.push({ kind: "item", id: retainedItem.id, item: retainedItem });
+      }
+    }
+
+    const prAnchors = prAnchorsAtIndex.get(index);
+    if (prAnchors) {
+      for (const prAnchor of prAnchors) {
+        const id = `fold-pr:${prAnchor.key}`;
+        const latestItem = prAnchor.items[prAnchor.items.length - 1]!;
+        const needsAttention = prAnchor.status === "ci_failed" || prAnchor.unread;
+        const expanded = Boolean(context.expandedGroupIds?.has(id));
+        entries.push({
+          kind: "pr_lifecycle",
+          id,
+          collapsed: !expanded && !needsAttention,
+          needsAttention,
+          ref: {
+            ...prAnchor.ref,
+            ...(prAnchor.title ? { title: prAnchor.title } : {}),
+          },
+          status: prAnchor.status,
+          statusLabel: formatPrStatusLabel(prAnchor.status, prAnchor.releaseLabel),
+          latestItem,
+          items: prAnchor.items,
+          ...(prAnchor.releaseLabel ? { releaseLabel: prAnchor.releaseLabel } : {}),
+        });
+      }
       continue;
     }
-    if (prIndexOwner.has(index)) {
+    if (prIndexOwner.has(index) || multiSlip) {
       // Earlier event for a PR whose single current-status row emits at its latest event.
       continue;
     }

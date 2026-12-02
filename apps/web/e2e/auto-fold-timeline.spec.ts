@@ -248,6 +248,6 @@ test("completed tasks, non-contiguous PR lifecycles, bare receipts, and changes-
   // Clicking the jump item closes the dropdown and scrolls to the edited old block.
   await list.getByTestId("changes-since-jump-old-status-block").click();
   await expect(list).toHaveCount(0);
-  await expect(page.locator('[data-block-change-kind="edited"]')).toBeVisible();
-  await expect(page.locator('[data-block-change-kind="added"]')).toHaveCount(2);
+  await expect(page.locator('[data-testid="block-change-badge"][data-block-change-kind="edited"]')).toBeVisible();
+  await expect(page.locator('[data-testid="block-change-badge"][data-block-change-kind="added"]')).toHaveCount(2);
 });

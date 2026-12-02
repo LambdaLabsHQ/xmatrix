@@ -1050,9 +1050,9 @@ export const MessageTimeline = memo(function MessageTimeline({
         className={cn(
           highlightMessageId && (message.messageId === highlightMessageId || message.connectorResults?.some((r) => r.messageId === highlightMessageId))
             && "scroll-mt-20 message-jump-highlight",
-          (Boolean(message.connectorResults?.length) || hasWorkingCursor || isWriteTarget) && "relative",
+          (Boolean(message.connectorResults?.length) || hasWorkingCursor || isWriteTarget || Boolean(changeKind)) && "relative",
           hasWorkingCursor && "group/cursor",
-          cursorBlockTag && "pt-6 [@media(hover:hover)]:pt-0",
+          (cursorBlockTag || changeKind) && "pt-6 [@media(hover:hover)]:pt-0",
         )}
       >
         {/* Active Agent working cursor or Write-Here target: thin left inset side accent line + text-only top-right margin tag (no avatar). */}
@@ -1083,15 +1083,15 @@ export const MessageTimeline = memo(function MessageTimeline({
             {cursorBlockTag.text}
           </span>
         )}
+        {changeKind && !cursorBlockTag && (
+          <div className="pointer-events-none absolute top-0.5 right-[var(--mobile-content-inset,1.75rem)] z-10 md:right-5">
+            <BlockChangeBadge kind={changeKind} />
+          </div>
+        )}
         {/* A receipt drawn on its command is reached at the command's row. */}
         {message.connectorResults?.map((receipt) => (
           <span key={receipt.id} id={messageAnchorId(receipt)} aria-hidden="true" className="pointer-events-none absolute inset-0" />
         ))}
-        {changeKind && (
-          <div className="pointer-events-none mx-auto flex w-full max-w-[760px] justify-end px-5 pt-1">
-            <BlockChangeBadge kind={changeKind} />
-          </div>
-        )}
         <MessageRow
           message={message}
           agentLaunches={agentLaunchesByMessage.get(messageKey) ?? NO_LAUNCHES}
