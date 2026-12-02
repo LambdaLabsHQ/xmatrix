@@ -425,7 +425,7 @@ async function productionStateOf(tag, token) {
     const { workflow_runs: runs } = await api(
       `/actions/workflows/production-release.yml/runs?per_page=100&_xmatrix_read=${randomUUID()}`, token);
     const matching = runs.filter((run) =>
-      (!run.head_branch || run.head_branch === tag) && (!run.event || run.event === "workflow_dispatch"));
+      run.head_branch === tag && run.event === "workflow_dispatch");
     const latest = [...matching].sort((left, right) => right.id - left.id)[0];
     if (!latest) continue;
     if (latest.status !== "completed") return "active";
@@ -453,7 +453,7 @@ async function activeReleases(root, token) {
     ({ workflow_runs: runs } = await api(
       fresh("/actions/workflows/production-release.yml/runs?per_page=20"), token));
     runs = await Promise.all(runs
-      .filter((run) => run.status !== "completed" && (!run.event || run.event === "workflow_dispatch"))
+      .filter((run) => run.status !== "completed" && run.event === "workflow_dispatch")
       .map((run) => api(fresh(`/actions/runs/${run.id}`), token)));
   } catch (error) {
     console.log(`::warning::Active releases could not be listed (${error.message}); no intent is deferred.`);
