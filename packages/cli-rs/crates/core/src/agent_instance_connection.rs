@@ -970,64 +970,36 @@ impl AgentInstanceConnectionClient {
             }
         }
 
-        let signals = ConnectionSignals {
-            generation: self.generation.clone(),
-            intentional_close: self.intentional_close.clone(),
-            disconnect_notify: self.disconnect_notify.clone(),
-            disconnect_generation: self.disconnect_generation.clone(),
-        };
-        let (write_tx, write_rx) = mpsc::channel::<String>(WRITE_CHANNEL_CAPACITY);
-        replace_task_handle(
-            &self.writer_handle,
-            spawn_writer(
-                write,
-                write_rx,
-                generation_id,
-                signals.clone(),
-                self.event_tx.clone(),
-            ),
-        );
-        install_connected_writer(&self.write_tx, &self.latest_presence, write_tx.clone())?;
-
-        // ── Reader task ──────────────────────────────────────────────────────
-        replace_task_handle(
-            &self.read_handle,
-            spawn_reader(
-                read,
-                ReaderContext {
-                    generation_id,
-                    event_tx: self.event_tx.clone(),
-                    pending: self.pending.clone(),
-                    last_server_activity_ms: self.last_server_activity_ms.clone(),
-                    signals: signals.clone(),
-                    channel_waterlines: self.channel_waterlines.clone(),
-                    last_channel_acks: self.last_channel_acks.clone(),
-                    unanswered_reports: self.unanswered_reports.clone(),
-                    instance_resume_key: self.instance_resume_key.clone(),
-                    trace_store: self.trace_store.clone(),
-                    trace_waits: Arc::default(),
-                    write_tx: write_tx.clone(),
-                    registered_author: self.registered_author.clone(),
-                    spawn_initial_message_id: spawn_initial_message_id(),
-                    channel_deliveries: self.channel_deliveries.clone(),
-                    live_output: self.live_output.clone(),
-                },
-            ),
-        );
-
-        // ── Ping task ────────────────────────────────────────────────────────
-        replace_task_handle(
-            &self.ping_handle,
-            spawn_ping(
-                write_tx.clone(),
-                generation_id,
-                self.last_server_activity_ms.clone(),
-                signals.clone(),
-                self.event_tx.clone(),
-            ),
-        );
+        self.session_io_handles().install(write, read, generation_id)?;
 
         Ok(registration)
+    }
+
+    fn session_io_handles(&self) -> AgentSessionIoHandles {
+        AgentSessionIoHandles {
+            write_tx: self.write_tx.clone(),
+            latest_presence: self.latest_presence.clone(),
+            writer_handle: self.writer_handle.clone(),
+            read_handle: self.read_handle.clone(),
+            ping_handle: self.ping_handle.clone(),
+            signals: ConnectionSignals {
+                generation: self.generation.clone(),
+                intentional_close: self.intentional_close.clone(),
+                disconnect_notify: self.disconnect_notify.clone(),
+                disconnect_generation: self.disconnect_generation.clone(),
+            },
+            event_tx: self.event_tx.clone(),
+            pending: self.pending.clone(),
+            last_server_activity_ms: self.last_server_activity_ms.clone(),
+            channel_waterlines: self.channel_waterlines.clone(),
+            last_channel_acks: self.last_channel_acks.clone(),
+            unanswered_reports: self.unanswered_reports.clone(),
+            instance_resume_key: self.instance_resume_key.clone(),
+            trace_store: self.trace_store.clone(),
+            registered_author: self.registered_author.clone(),
+            channel_deliveries: self.channel_deliveries.clone(),
+            live_output: self.live_output.clone(),
+        }
     }
 
     fn current_registration_identity(&self) -> (Option<String>, String, Option<serde_json::Value>) {
@@ -1046,7 +1018,6 @@ impl AgentInstanceConnectionClient {
         token: String,
     ) -> Result<(String, Option<AgentInstanceInlineJoinChannel>)> {
         let current = self.runtime_capabilities();
-        let capabilities = (!current.is_empty()).then_some(current);
         let join_channel = self
             .initial_join_channel
             .as_ref()
@@ -1062,21 +1033,15 @@ impl AgentInstanceConnectionClient {
                 }
             });
         let (identity_id, name, run_context) = self.current_registration_identity();
-        let json = serde_json::to_string(&AgentInstanceConnectMessage {
-            message_type: "agent_instance_connect",
-            request_id: None,
+        let json = serialize_connect_message(
             token,
             identity_id,
             name,
-            runtime: AgentInstanceRuntimeIdentity {
-                kind: self.agent_type.clone(),
-                client_version: Some(crate::version::current().into()),
-                protocol_version: http::CLIENT_COMPATIBILITY_PROTOCOL_VERSION,
-                capabilities,
-            },
+            self.agent_type.clone(),
+            current,
             run_context,
-            join_channel: join_channel.clone(),
-        })?;
+            join_channel.clone(),
+        )?;
         Ok((json, join_channel))
     }
 
@@ -1089,32 +1054,13 @@ impl AgentInstanceConnectionClient {
         let relay_url = self.relay_url.clone();
         let token = self.token.clone();
         let auth_refresh_notify = self.auth_refresh_notify.clone();
-        let write_tx_slot = self.write_tx.clone();
         let (mut agent_id, mut agent_name, mut metadata) = self.current_registration_identity();
         let agent_type = self.agent_type.clone();
         let runtime_capabilities = self.runtime_capabilities.clone();
-        let event_tx = self.event_tx.clone();
-        let pending = self.pending.clone();
-        let last_server_activity_ms = self.last_server_activity_ms.clone();
-        let generation = self.generation.clone();
-        let intentional_close = self.intentional_close.clone();
-        let disconnect_notify = self.disconnect_notify.clone();
-        let disconnect_generation = self.disconnect_generation.clone();
-        let writer_handle = self.writer_handle.clone();
-        let read_handle = self.read_handle.clone();
-        let ping_handle = self.ping_handle.clone();
         let history_channels = self.history_channels.clone();
-        let channel_waterlines = self.channel_waterlines.clone();
         let pending_acks = self.pending_acks.clone();
-        let last_channel_acks = self.last_channel_acks.clone();
-        let channel_deliveries = self.channel_deliveries.clone();
-        let live_output = self.live_output.clone();
-        let unanswered_reports = self.unanswered_reports.clone();
-        let latest_presence = self.latest_presence.clone();
-        let instance_resume_key = self.instance_resume_key.clone();
-        let trace_store = self.trace_store.clone();
-        let registered_author = self.registered_author.clone();
         let hub_capabilities = self.hub_capabilities.clone();
+        let io = self.session_io_handles();
 
         let handle = tokio::spawn(async move {
             // One backoff across disconnects: it starts over only after a
@@ -1123,42 +1069,81 @@ impl AgentInstanceConnectionClient {
             let mut backoff = Backoff::new(RECONNECT_BASE, RECONNECT_MAX);
             let mut connected_at: Option<std::time::Instant> = None;
             let mut refused_token: Option<String> = None;
-            loop {
-                // ── Wait for a disconnect signal ────────────────────────────
-                disconnect_notify.notified().await;
-
-                if intentional_close.load(std::sync::atomic::Ordering::Acquire) {
-                    return;
-                }
-                let signal_gen = disconnect_generation.load(std::sync::atomic::Ordering::Acquire);
-                if signal_gen == 0
-                    || signal_gen != generation.load(std::sync::atomic::Ordering::Acquire)
-                {
-                    continue;
-                }
-
-                if let Ok(mut slot) = write_tx_slot.lock() {
-                    *slot = None;
-                }
-                pending.lock().await.clear();
-                abort_task_handle(&writer_handle);
-                abort_task_handle(&read_handle);
-                abort_task_handle(&ping_handle);
-                disconnect_generation.store(0, std::sync::atomic::Ordering::Release);
-                let last_activity_age_ms = now_ms().saturating_sub(
-                    last_server_activity_ms.load(std::sync::atomic::Ordering::Acquire),
-                );
+            let emit_reconnect = |state: &'static str,
+                                  outcome: &'static str,
+                                  duration_ms: Option<u64>,
+                                  attempt: u32,
+                                  last_activity_age_ms: u64,
+                                  reason: &'static str| {
                 emit_client_network_samples(
                     &relay_url,
                     &token,
                     &history_channels,
                     "reconnect",
+                    state,
+                    outcome,
+                    duration_ms,
+                    Some(attempt),
+                    Some(last_activity_age_ms),
+                    Some(reason),
+                );
+            };
+            let terminate_on_shutdown = |reason: Option<String>| {
+                io.signals
+                    .intentional_close
+                    .store(true, std::sync::atomic::Ordering::Release);
+                clear_persisted_instance_id(io.instance_resume_key.as_deref());
+                terminate_trace_store(&io.trace_store, None);
+                let _ = io.event_tx.send(AgentInstanceConnectionEvent::Server(
+                    AgentInstanceServerMessage::ShutdownRequested { reason },
+                ));
+            };
+            loop {
+                // ── Wait for a disconnect signal ────────────────────────────
+                io.signals.disconnect_notify.notified().await;
+
+                if io
+                    .signals
+                    .intentional_close
+                    .load(std::sync::atomic::Ordering::Acquire)
+                {
+                    return;
+                }
+                let signal_gen = io
+                    .signals
+                    .disconnect_generation
+                    .load(std::sync::atomic::Ordering::Acquire);
+                if signal_gen == 0
+                    || signal_gen
+                        != io
+                            .signals
+                            .generation
+                            .load(std::sync::atomic::Ordering::Acquire)
+                {
+                    continue;
+                }
+
+                if let Ok(mut slot) = io.write_tx.lock() {
+                    *slot = None;
+                }
+                io.pending.lock().await.clear();
+                abort_task_handle(&io.writer_handle);
+                abort_task_handle(&io.read_handle);
+                abort_task_handle(&io.ping_handle);
+                io.signals
+                    .disconnect_generation
+                    .store(0, std::sync::atomic::Ordering::Release);
+                let last_activity_age_ms = now_ms().saturating_sub(
+                    io.last_server_activity_ms
+                        .load(std::sync::atomic::Ordering::Acquire),
+                );
+                emit_reconnect(
                     "reconnecting",
                     "failed",
                     None,
-                    Some(0),
-                    Some(last_activity_age_ms),
-                    Some("disconnect_detected"),
+                    0,
+                    last_activity_age_ms,
+                    "disconnect_detected",
                 );
 
                 // ── Reconnection loop with exponential backoff ──────────────
@@ -1169,29 +1154,44 @@ impl AgentInstanceConnectionClient {
                 let reconnect_started_ms = now_ms();
 
                 loop {
-                    if intentional_close.load(std::sync::atomic::Ordering::Acquire) {
+                    if io
+                        .signals
+                        .intentional_close
+                        .load(std::sync::atomic::Ordering::Acquire)
+                    {
                         return;
                     }
                     reconnect_attempt = reconnect_attempt.saturating_add(1);
 
                     backoff.wait().await;
 
-                    if intentional_close.load(std::sync::atomic::Ordering::Acquire) {
+                    if io
+                        .signals
+                        .intentional_close
+                        .load(std::sync::atomic::Ordering::Acquire)
+                    {
                         return;
                     }
 
                     // Bump generation so stale reader/ping tasks exit
-                    let new_gen = generation.fetch_add(1, std::sync::atomic::Ordering::AcqRel) + 1;
+                    let new_gen = io
+                        .signals
+                        .generation
+                        .fetch_add(1, std::sync::atomic::Ordering::AcqRel)
+                        + 1;
 
                     // Reset activity timestamp for the new session
-                    last_server_activity_ms.store(now_ms(), std::sync::atomic::Ordering::Release);
+                    io.last_server_activity_ms
+                        .store(now_ms(), std::sync::atomic::Ordering::Release);
 
                     // ── Attempt WebSocket handshake ──────────────────────────
                     let ws_stream = match connect_with_timeout(&relay_url).await {
                         Ok(stream) => stream,
                         Err(CliError::UpgradeRequired(message)) => {
-                            intentional_close.store(true, std::sync::atomic::Ordering::Release);
-                            let _ = event_tx.send(AgentInstanceConnectionEvent::Server(
+                            io.signals
+                                .intentional_close
+                                .store(true, std::sync::atomic::Ordering::Release);
+                            let _ = io.event_tx.send(AgentInstanceConnectionEvent::Server(
                                 AgentInstanceServerMessage::ShutdownRequested {
                                     reason: Some(message),
                                 },
@@ -1199,17 +1199,13 @@ impl AgentInstanceConnectionClient {
                             return;
                         }
                         Err(_) => {
-                            emit_client_network_samples(
-                                &relay_url,
-                                &token,
-                                &history_channels,
-                                "reconnect",
+                            emit_reconnect(
                                 "reconnecting",
                                 "failed",
                                 None,
-                                Some(reconnect_attempt),
-                                Some(last_activity_age_ms),
-                                Some("websocket_connect_failed"),
+                                reconnect_attempt,
+                                last_activity_age_ms,
+                                "websocket_connect_failed",
                             );
                             continue;
                         }
@@ -1221,17 +1217,13 @@ impl AgentInstanceConnectionClient {
                     let token_value = match token.read() {
                         Ok(token) => token.clone(),
                         Err(_) => {
-                            emit_client_network_samples(
-                                &relay_url,
-                                &token,
-                                &history_channels,
-                                "reconnect",
+                            emit_reconnect(
                                 "reconnecting",
                                 "failed",
                                 None,
-                                Some(reconnect_attempt),
-                                Some(last_activity_age_ms),
-                                Some("auth_token_state_poisoned"),
+                                reconnect_attempt,
+                                last_activity_age_ms,
+                                "auth_token_state_poisoned",
                             );
                             continue;
                         }
@@ -1240,53 +1232,33 @@ impl AgentInstanceConnectionClient {
                         .read()
                         .map(|guard| guard.clone())
                         .unwrap_or_default();
-                    let capabilities =
-                        (!current_capabilities.is_empty()).then_some(current_capabilities);
-                    let json = serde_json::to_string(&AgentInstanceConnectMessage {
-                        message_type: "agent_instance_connect",
-                        request_id: None,
-                        token: token_value.clone(),
-                        identity_id: agent_id.clone(),
-                        name: agent_name.clone(),
-                        runtime: AgentInstanceRuntimeIdentity {
-                            kind: agent_type.clone(),
-                            client_version: Some(crate::version::current().into()),
-                            protocol_version: http::CLIENT_COMPATIBILITY_PROTOCOL_VERSION,
-                            capabilities,
-                        },
-                        run_context: metadata.clone(),
-                        join_channel: None,
-                    });
-                    let json = match json {
-                        Ok(j) => j,
-                        Err(_) => {
-                            emit_client_network_samples(
-                                &relay_url,
-                                &token,
-                                &history_channels,
-                                "reconnect",
-                                "reconnecting",
-                                "failed",
-                                None,
-                                Some(reconnect_attempt),
-                                Some(last_activity_age_ms),
-                                Some("register_serialize_failed"),
-                            );
-                            continue;
-                        }
-                    };
-                    if send_ws_text_with_timeout(&mut write, json).await.is_err() {
-                        emit_client_network_samples(
-                            &relay_url,
-                            &token,
-                            &history_channels,
-                            "reconnect",
+                    let Ok(json) = serialize_connect_message(
+                        token_value.clone(),
+                        agent_id.clone(),
+                        agent_name.clone(),
+                        agent_type.clone(),
+                        current_capabilities,
+                        metadata.clone(),
+                        None,
+                    ) else {
+                        emit_reconnect(
                             "reconnecting",
                             "failed",
                             None,
-                            Some(reconnect_attempt),
-                            Some(last_activity_age_ms),
-                            Some("register_send_failed"),
+                            reconnect_attempt,
+                            last_activity_age_ms,
+                            "register_serialize_failed",
+                        );
+                        continue;
+                    };
+                    if send_ws_text_with_timeout(&mut write, json).await.is_err() {
+                        emit_reconnect(
+                            "reconnecting",
+                            "failed",
+                            None,
+                            reconnect_attempt,
+                            last_activity_age_ms,
+                            "register_send_failed",
                         );
                         continue;
                     }
@@ -1300,39 +1272,28 @@ impl AgentInstanceConnectionClient {
                     {
                         Ok(Some(Ok(msg))) => msg,
                         _ => {
-                            emit_client_network_samples(
-                                &relay_url,
-                                &token,
-                                &history_channels,
-                                "reconnect",
+                            emit_reconnect(
                                 "reconnecting",
                                 "timeout",
                                 None,
-                                Some(reconnect_attempt),
-                                Some(last_activity_age_ms),
-                                Some("registration_response_timeout"),
+                                reconnect_attempt,
+                                last_activity_age_ms,
+                                "registration_response_timeout",
                             );
                             continue;
                         }
                     };
 
-                    let text = match first_msg.into_text() {
-                        Ok(t) => t,
-                        Err(_) => {
-                            emit_client_network_samples(
-                                &relay_url,
-                                &token,
-                                &history_channels,
-                                "reconnect",
-                                "reconnecting",
-                                "failed",
-                                None,
-                                Some(reconnect_attempt),
-                                Some(last_activity_age_ms),
-                                Some("registration_non_text_message"),
-                            );
-                            continue;
-                        }
+                    let Ok(text) = first_msg.into_text() else {
+                        emit_reconnect(
+                            "reconnecting",
+                            "failed",
+                            None,
+                            reconnect_attempt,
+                            last_activity_age_ms,
+                            "registration_non_text_message",
+                        );
+                        continue;
                     };
 
                     let registration =
@@ -1346,12 +1307,7 @@ impl AgentInstanceConnectionClient {
                                 (agent, peers)
                             }
                             Ok(AgentInstanceServerMessage::ShutdownRequested { reason }) => {
-                                intentional_close.store(true, std::sync::atomic::Ordering::Release);
-                                clear_persisted_instance_id(instance_resume_key.as_deref());
-                                terminate_trace_store(&trace_store, None);
-                                let _ = event_tx.send(AgentInstanceConnectionEvent::Server(
-                                    AgentInstanceServerMessage::ShutdownRequested { reason },
-                                ));
+                                terminate_on_shutdown(reason);
                                 return;
                             }
                             // The Hub has said this Run can never reconnect (it
@@ -1360,25 +1316,15 @@ impl AgentInstanceConnectionClient {
                             // but never receives a turn; exit so the daemon
                             // reports it and the next summon starts fresh.
                             Ok(rejection) if terminal_reconnect_rejection(&rejection).is_some() => {
-                                let reason = terminal_reconnect_rejection(&rejection);
-                                intentional_close.store(true, std::sync::atomic::Ordering::Release);
-                                clear_persisted_instance_id(instance_resume_key.as_deref());
-                                terminate_trace_store(&trace_store, None);
-                                emit_client_network_samples(
-                                    &relay_url,
-                                    &token,
-                                    &history_channels,
-                                    "reconnect",
+                                emit_reconnect(
                                     "offline",
                                     "failed",
                                     None,
-                                    Some(reconnect_attempt),
-                                    Some(last_activity_age_ms),
-                                    Some("terminal_registration_rejection"),
+                                    reconnect_attempt,
+                                    last_activity_age_ms,
+                                    "terminal_registration_rejection",
                                 );
-                                let _ = event_tx.send(AgentInstanceConnectionEvent::Server(
-                                    AgentInstanceServerMessage::ShutdownRequested { reason },
-                                ));
+                                terminate_on_shutdown(terminal_reconnect_rejection(&rejection));
                                 return;
                             }
                             rejected => {
@@ -1390,117 +1336,49 @@ impl AgentInstanceConnectionClient {
                                     refused_token = Some(token_value);
                                     auth_refresh_notify.notify_one();
                                 }
-                                emit_client_network_samples(
-                                    &relay_url,
-                                    &token,
-                                    &history_channels,
-                                    "reconnect",
+                                emit_reconnect(
                                     "reconnecting",
                                     "failed",
                                     None,
-                                    Some(reconnect_attempt),
-                                    Some(last_activity_age_ms),
-                                    Some("unexpected_registration_response"),
+                                    reconnect_attempt,
+                                    last_activity_age_ms,
+                                    "unexpected_registration_response",
                                 );
                                 continue;
                             }
                         };
 
                     // ── Success! Spawn new reader + ping tasks ───────────────
-                    if let Ok(mut store) = trace_store.lock() {
+                    if let Ok(mut store) = io.trace_store.lock() {
                         store.bind_session(&registration.0, now_ms());
                     }
-                    last_server_activity_ms.store(now_ms(), std::sync::atomic::Ordering::Release);
-                    disconnect_generation.store(0, std::sync::atomic::Ordering::Release);
-                    let signals = ConnectionSignals {
-                        generation: generation.clone(),
-                        intentional_close: intentional_close.clone(),
-                        disconnect_notify: disconnect_notify.clone(),
-                        disconnect_generation: disconnect_generation.clone(),
-                    };
-                    let (new_write_tx, new_write_rx) =
-                        mpsc::channel::<String>(WRITE_CHANNEL_CAPACITY);
-                    replace_task_handle(
-                        &writer_handle,
-                        spawn_writer(
-                            write,
-                            new_write_rx,
-                            new_gen,
-                            signals.clone(),
-                            event_tx.clone(),
-                        ),
-                    );
-                    if install_connected_writer(
-                        &write_tx_slot,
-                        &latest_presence,
-                        new_write_tx.clone(),
-                    )
-                    .is_err()
-                    {
-                        abort_task_handle(&writer_handle);
-                        emit_client_network_samples(
-                            &relay_url,
-                            &token,
-                            &history_channels,
-                            "reconnect",
+                    io.last_server_activity_ms
+                        .store(now_ms(), std::sync::atomic::Ordering::Release);
+                    io.signals
+                        .disconnect_generation
+                        .store(0, std::sync::atomic::Ordering::Release);
+                    let Ok(new_write_tx) = io.install(write, read, new_gen) else {
+                        emit_reconnect(
                             "reconnecting",
                             "failed",
                             None,
-                            Some(reconnect_attempt),
-                            Some(last_activity_age_ms),
-                            Some("presence_replay_failed"),
+                            reconnect_attempt,
+                            last_activity_age_ms,
+                            "presence_replay_failed",
                         );
                         continue;
-                    }
-
-                    // Reader task
-                    replace_task_handle(
-                        &read_handle,
-                        spawn_reader(
-                            read,
-                            ReaderContext {
-                                generation_id: new_gen,
-                                event_tx: event_tx.clone(),
-                                pending: pending.clone(),
-                                last_server_activity_ms: last_server_activity_ms.clone(),
-                                signals: signals.clone(),
-                                channel_waterlines: channel_waterlines.clone(),
-                                last_channel_acks: last_channel_acks.clone(),
-                                unanswered_reports: unanswered_reports.clone(),
-                                instance_resume_key: instance_resume_key.clone(),
-                                trace_store: trace_store.clone(),
-                                trace_waits: Arc::default(),
-                                write_tx: new_write_tx.clone(),
-                                registered_author: registered_author.clone(),
-                                spawn_initial_message_id: spawn_initial_message_id(),
-                                channel_deliveries: channel_deliveries.clone(),
-                                live_output: live_output.clone(),
-                            },
-                        ),
-                    );
-
-                    // Ping task
-                    replace_task_handle(
-                        &ping_handle,
-                        spawn_ping(
-                            new_write_tx.clone(),
-                            new_gen,
-                            last_server_activity_ms.clone(),
-                            signals.clone(),
-                            event_tx.clone(),
-                        ),
-                    );
+                    };
 
                     let (agent, peers) = registration;
                     // Adopt the server-assigned identity for future Agent Instance reconnects.
                     agent_id = Some(agent.id.clone());
                     agent_name = agent.name.clone();
-                    if let Ok(mut author) = registered_author.lock() {
+                    if let Ok(mut author) = io.registered_author.lock() {
                         *author = registered_author_from(&agent);
                     }
                     metadata = metadata_with_previous_instance_id(metadata, &agent);
                     save_persisted_instance_id(
-                        instance_resume_key.as_deref(),
+                        io.instance_resume_key.as_deref(),
                         agent.instance_id.as_deref(),
                     );
 
@@ -1512,15 +1390,16 @@ impl AgentInstanceConnectionClient {
                     // handed to the previous socket look sent and can still die
                     // with it, so replay the newest per channel; Authority keeps the
                     // greater sequence, making a redundant one a no-op.
-                    replay_last_channel_acks(&last_channel_acks, &new_write_tx);
-                    replay_unanswered_reports(&unanswered_reports, &new_write_tx);
+                    replay_last_channel_acks(&io.last_channel_acks, &new_write_tx);
+                    replay_unanswered_reports(&io.unanswered_reports, &new_write_tx);
 
                     let channels_for_catchup: Vec<String> = match history_channels.lock() {
                         Ok(set) => set.iter().cloned().collect(),
                         Err(_) => Vec::new(),
                     };
                     for channel_id in channels_for_catchup {
-                        let after_sequence = channel_waterlines
+                        let after_sequence = io
+                            .channel_waterlines
                             .lock()
                             .ok()
                             .and_then(|waterlines| waterlines.get(&channel_id).copied());
@@ -1529,21 +1408,17 @@ impl AgentInstanceConnectionClient {
                             let _ = new_write_tx.try_send(json);
                         }
                     }
-                    let _ = event_tx.send(AgentInstanceConnectionEvent::Reconnected {
+                    let _ = io.event_tx.send(AgentInstanceConnectionEvent::Reconnected {
                         agent,
                         agents: peers,
                     });
-                    emit_client_network_samples(
-                        &relay_url,
-                        &token,
-                        &history_channels,
-                        "reconnect",
+                    emit_reconnect(
                         "online",
                         "success",
                         Some(now_ms().saturating_sub(reconnect_started_ms)),
-                        Some(reconnect_attempt),
-                        Some(last_activity_age_ms),
-                        Some("reconnected"),
+                        reconnect_attempt,
+                        last_activity_age_ms,
+                        "reconnected",
                     );
 
                     // Break out of back-off loop → go back to waiting for

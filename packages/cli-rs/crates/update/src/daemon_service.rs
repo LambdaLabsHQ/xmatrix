@@ -51,17 +51,20 @@ pub fn daemon_service_manager_state_path() -> PathBuf {
     xmatrix_cli_core::config::config_dir().join(DAEMON_SERVICE_MANAGER_FILE)
 }
 
-fn record_daemon_service_manager(manager: &str) {
-    let path = daemon_service_manager_state_path();
+fn write_daemon_state_file(path: &std::path::Path, contents: &str) {
     if let Some(parent) = path.parent() {
         let _ = std::fs::create_dir_all(parent);
     }
-    let temporary = xmatrix_cli_core::config::unique_temporary_path(&path);
-    if std::fs::write(&temporary, format!("{manager}\n")).is_ok()
-        && xmatrix_cli_core::config::replace_file_atomically(&temporary, &path).is_err()
+    let temporary = xmatrix_cli_core::config::unique_temporary_path(path);
+    if std::fs::write(&temporary, contents).is_ok()
+        && xmatrix_cli_core::config::replace_file_atomically(&temporary, path).is_err()
     {
         let _ = std::fs::remove_file(&temporary);
     }
+}
+
+fn record_daemon_service_manager(manager: &str) {
+    write_daemon_state_file(&daemon_service_manager_state_path(), &format!("{manager}\n"));
 }
 
 fn clear_daemon_service_manager() {
@@ -82,17 +85,8 @@ pub fn daemon_watchdog_state_path() -> PathBuf {
 }
 
 fn record_daemon_watchdog(active: bool) {
-    let path = daemon_watchdog_state_path();
-    if let Some(parent) = path.parent() {
-        let _ = std::fs::create_dir_all(parent);
-    }
-    let temporary = xmatrix_cli_core::config::unique_temporary_path(&path);
     let contents = if active { "true\n" } else { "false\n" };
-    if std::fs::write(&temporary, contents).is_ok()
-        && xmatrix_cli_core::config::replace_file_atomically(&temporary, &path).is_err()
-    {
-        let _ = std::fs::remove_file(&temporary);
-    }
+    write_daemon_state_file(&daemon_watchdog_state_path(), contents);
 }
 
 fn clear_daemon_watchdog() {

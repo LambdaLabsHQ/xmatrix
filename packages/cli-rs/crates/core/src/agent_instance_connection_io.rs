@@ -174,6 +174,100 @@ struct ConnectionSignals {
     disconnect_generation: std::sync::Arc<std::sync::atomic::AtomicU64>,
 }
 
+fn serialize_connect_message(
+    token: String,
+    identity_id: Option<String>,
+    name: String,
+    agent_type: String,
+    current_capabilities: Vec<String>,
+    run_context: Option<serde_json::Value>,
+    join_channel: Option<AgentInstanceInlineJoinChannel>,
+) -> Result<String> {
+    let capabilities = (!current_capabilities.is_empty()).then_some(current_capabilities);
+    Ok(serde_json::to_string(&AgentInstanceConnectMessage {
+        message_type: "agent_instance_connect",
+        request_id: None,
+        token,
+        identity_id,
+        name,
+        runtime: AgentInstanceRuntimeIdentity {
+            kind: agent_type,
+            client_version: Some(crate::version::current().into()),
+            protocol_version: http::CLIENT_COMPATIBILITY_PROTOCOL_VERSION,
+            capabilities,
+        },
+        run_context,
+        join_channel,
+    })?)
+}
+
+#[derive(Clone)]
+struct AgentSessionIoHandles {
+    write_tx: Arc<Mutex<Option<mpsc::Sender<String>>>>,
+    latest_presence: Arc<Mutex<Option<AgentPresenceSnapshot>>>,
+    writer_handle: Arc<Mutex<Option<tokio::task::JoinHandle<()>>>>,
+    read_handle: Arc<Mutex<Option<tokio::task::JoinHandle<()>>>>,
+    ping_handle: Arc<Mutex<Option<tokio::task::JoinHandle<()>>>>,
+    signals: ConnectionSignals,
+    event_tx: mpsc::UnboundedSender<AgentInstanceConnectionEvent>,
+    pending: Arc<tokio::sync::Mutex<HashMap<String, oneshot::Sender<AgentInstanceServerMessage>>>>,
+    last_server_activity_ms: Arc<AtomicU64>,
+    channel_waterlines: Arc<Mutex<HashMap<String, u64>>>,
+    last_channel_acks: Arc<Mutex<HashMap<String, AgentInstanceClientMessage>>>,
+    unanswered_reports: UnansweredReports,
+    instance_resume_key: Option<String>,
+    trace_store: Arc<Mutex<AgentHostTraceStore>>,
+    registered_author: Arc<Mutex<Option<RegisteredAuthor>>>,
+    channel_deliveries: Arc<Mutex<ChannelDeliveryDeduper>>,
+    live_output: Arc<Mutex<LiveOutputLink>>,
+}
+
+impl AgentSessionIoHandles {
+    fn install(&self, write: WsWrite, read: WsRead, generation_id: u64) -> Result<mpsc::Sender<String>> {
+        let (write_tx, write_rx) = mpsc::channel::<String>(WRITE_CHANNEL_CAPACITY);
+        replace_task_handle(
+            &self.writer_handle,
+            spawn_writer(
+                write,
+                write_rx,
+                generation_id,
+                self.signals.clone(),
+                self.event_tx.clone(),
+            ),
+        );
+        if let Err(err) =
+            install_connected_writer(&self.write_tx, &self.latest_presence, write_tx.clone())
+        {
+            abort_task_handle(&self.writer_handle);
+            return Err(err);
+        }
+        replace_task_handle(
+            &self.read_handle,
+            spawn_reader(
+                read,
+                ReaderContext {
+                    generation_id,
+                    io: self.clone(),
+                    trace_waits: Arc::default(),
+                    write_tx: write_tx.clone(),
+                    spawn_initial_message_id: spawn_initial_message_id(),
+                },
+            ),
+        );
+        replace_task_handle(
+            &self.ping_handle,
+            spawn_ping(
+                write_tx.clone(),
+                generation_id,
+                self.last_server_activity_ms.clone(),
+                self.signals.clone(),
+                self.event_tx.clone(),
+            ),
+        );
+        Ok(write_tx)
+    }
+}
+
 impl ConnectionSignals {
     fn disconnect(
         &self,
@@ -249,25 +343,20 @@ async fn send_trace_history_response(
 
 struct ReaderContext {
     generation_id: u64,
-    event_tx: mpsc::UnboundedSender<AgentInstanceConnectionEvent>,
-    pending: std::sync::Arc<
-        tokio::sync::Mutex<HashMap<String, oneshot::Sender<AgentInstanceServerMessage>>>,
-    >,
-    last_server_activity_ms: std::sync::Arc<std::sync::atomic::AtomicU64>,
-    signals: ConnectionSignals,
-    channel_waterlines: Arc<Mutex<HashMap<String, u64>>>,
-    last_channel_acks: Arc<Mutex<HashMap<String, AgentInstanceClientMessage>>>,
-    unanswered_reports: UnansweredReports,
-    instance_resume_key: Option<String>,
-    trace_store: Arc<Mutex<AgentHostTraceStore>>,
+    io: AgentSessionIoHandles,
     /// Trace reads currently waiting for a newer event on this reader.
     trace_waits: Arc<std::sync::atomic::AtomicUsize>,
     write_tx: mpsc::Sender<String>,
-    registered_author: Arc<Mutex<Option<RegisteredAuthor>>>,
     /// Set for daemon-spawned runs; see `spawn_initial_message_id`.
     spawn_initial_message_id: Option<String>,
-    channel_deliveries: Arc<Mutex<ChannelDeliveryDeduper>>,
-    live_output: Arc<Mutex<LiveOutputLink>>,
+}
+
+impl std::ops::Deref for ReaderContext {
+    type Target = AgentSessionIoHandles;
+
+    fn deref(&self) -> &Self::Target {
+        &self.io
+    }
 }
 
 impl ReaderContext {

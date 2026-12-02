@@ -2000,6 +2000,20 @@ fn fail_pending_requests<T>(
     }
 }
 
+fn parse_correlated_reply(text: &str) -> Option<(serde_json::Value, String)> {
+    let value: serde_json::Value = serde_json::from_str(text).ok()?;
+    let request_id = value.get("requestId")?.as_str()?.to_string();
+    Some((value, request_id))
+}
+
+fn reply_error_message(value: &serde_json::Value, fallback: &str) -> String {
+    value
+        .get("message")
+        .and_then(serde_json::Value::as_str)
+        .unwrap_or(fallback)
+        .to_string()
+}
+
 fn resolve_pending_activation(
     pending: &mut HashMap<
         String,
@@ -2007,14 +2021,13 @@ fn resolve_pending_activation(
     >,
     text: &str,
 ) -> Option<MachineDaemonActivationReceipt> {
-    let value = serde_json::from_str::<serde_json::Value>(text).ok()?;
-    let request_id = value.get("requestId")?.as_str()?;
-    if !pending.contains_key(request_id) {
+    let (value, request_id) = parse_correlated_reply(text)?;
+    if !pending.contains_key(&request_id) {
         return None;
     }
     match value.get("type")?.as_str()? {
         "machine_activation_receipt" => {
-            let reply = pending.remove(request_id)?;
+            let reply = pending.remove(&request_id)?;
             match serde_json::from_value::<MachineDaemonActivationReceipt>(value) {
                 Ok(receipt) => {
                     let _ = reply.send(Ok(receipt.clone()));
@@ -2029,64 +2042,65 @@ fn resolve_pending_activation(
             }
         }
         "error" => {
-            let reply = pending.remove(request_id)?;
-            let message = value
-                .get("message")
-                .and_then(serde_json::Value::as_str)
-                .unwrap_or("Machine Daemon activation failed")
-                .to_string();
-            let _ = reply.send(Err(message));
+            let reply = pending.remove(&request_id)?;
+            let _ = reply.send(Err(reply_error_message(
+                &value,
+                "Machine Daemon activation failed",
+            )));
             None
         }
         _ => None,
     }
 }
 
-fn parse_correlated_reply(text: &str) -> Option<(serde_json::Value, String)> {
-    let value: serde_json::Value = serde_json::from_str(text).ok()?;
-    let request_id = value.get("requestId")?.as_str()?.to_string();
-    Some((value, request_id))
-}
-
 type PendingStringReplies = HashMap<String, oneshot::Sender<std::result::Result<String, String>>>;
 
-fn resolve_pending_lease_renew(pending: &mut PendingStringReplies, text: &str) -> bool {
+fn resolve_pending_lease_reply(
+    pending: &mut PendingStringReplies,
+    text: &str,
+    expected_type: &str,
+    missing_lease_msg: &str,
+    fail_msg: &str,
+    only_error_type: bool,
+) -> bool {
     let Some((value, request_id)) = parse_correlated_reply(text) else {
         return false;
     };
-    let Some(kind) = value.get("type").and_then(serde_json::Value::as_str) else {
-        return false;
-    };
-
-    match kind {
-        "machine_command_lease_renewed" => {
-            let Some(reply) = pending.remove(&request_id) else {
-                return false;
-            };
-            let lease_until = value
-                .get("leaseUntil")
-                .and_then(serde_json::Value::as_str)
-                .unwrap_or_default()
-                .to_string();
-            if lease_until.is_empty() {
-                let _ = reply.send(Err("Machine Daemon lease renewal omitted leaseUntil".into()));
-            } else {
-                let _ = reply.send(Ok(lease_until));
-            }
-            true
-        }
-        "error" if pending.contains_key(&request_id) => {
-            let reply = pending.remove(&request_id).expect("contains_key");
-            let message = value
-                .get("message")
-                .and_then(serde_json::Value::as_str)
-                .unwrap_or("Machine Daemon lease renewal failed")
-                .to_string();
-            let _ = reply.send(Err(message));
-            true
-        }
-        _ => false,
+    let kind = value.get("type").and_then(serde_json::Value::as_str);
+    if kind == Some(expected_type) {
+        let Some(reply) = pending.remove(&request_id) else {
+            return false;
+        };
+        let lease_until = value
+            .get("leaseUntil")
+            .and_then(serde_json::Value::as_str)
+            .unwrap_or_default()
+            .to_string();
+        let _ = if lease_until.is_empty() {
+            reply.send(Err(missing_lease_msg.into()))
+        } else {
+            reply.send(Ok(lease_until))
+        };
+        return true;
     }
+    if (!only_error_type || kind == Some("error"))
+        && let Some(reply) = pending.remove(&request_id)
+    {
+        let _ = reply.send(Err(reply_error_message(&value, fail_msg)));
+        return true;
+    }
+    false
+}
+
+fn resolve_pending_lease_renew(pending: &mut PendingStringReplies, text: &str) -> bool {
+    resolve_pending_lease_reply(
+        pending,
+        text,
+        "machine_command_lease_renewed",
+        "Machine Daemon lease renewal omitted leaseUntil",
+        "Machine Daemon lease renewal failed",
+        true,
+    )
 }
 
 /// Terminal reports in flight on this connection, one per Run. A caller that
@@ -2146,11 +2160,10 @@ fn resolve_pending_run_report(pending: &mut PendingRunReports, text: &str) -> bo
         {
             Ok(())
         }
-        Some("error") => Err(value
-            .get("message")
-            .and_then(serde_json::Value::as_str)
-            .unwrap_or("Terminal Run finalization failed")
-            .to_string()),
+        Some("error") => Err(reply_error_message(
+            &value,
+            "Terminal Run finalization failed",
+        )),
         _ => return false,
     };
     let Some(mut entry) = pending.remove(&run_id) else {
@@ -2173,35 +2186,30 @@ fn resolve_pending_run_report(pending: &mut PendingRunReports, text: &str) -> bo
 }
 
 fn resolve_pending_command_admission(pending: &mut PendingStringReplies, text: &str) -> bool {
-    let Some((value, request_id)) = parse_correlated_reply(text) else {
-        return false;
-    };
+    resolve_pending_lease_reply(
+        pending,
+        text,
+        "machine_command_admission_acked",
+        "Machine Daemon admission omitted leaseUntil",
+        "Machine Daemon admission failed",
+        false,
+    )
+}
 
-    let Some(reply) = pending.remove(&request_id) else {
-        return false;
-    };
-    if value.get("type").and_then(serde_json::Value::as_str)
-        == Some("machine_command_admission_acked")
-    {
-        let lease_until = value
-            .get("leaseUntil")
-            .and_then(serde_json::Value::as_str)
-            .unwrap_or_default()
-            .to_string();
-        let _ = if lease_until.is_empty() {
-            reply.send(Err("Machine Daemon admission omitted leaseUntil".into()))
-        } else {
-            reply.send(Ok(lease_until))
-        };
-    } else {
-        let message = value
-            .get("message")
-            .and_then(serde_json::Value::as_str)
-            .unwrap_or("Machine Daemon admission failed")
-            .to_string();
-        let _ = reply.send(Err(message));
+fn daemon_error_event(message: impl Into<String>) -> MachineDaemonConnectionEvent {
+    MachineDaemonConnectionEvent::Error {
+        message: message.into(),
+        correlation: None,
+        terminal_request_id: None,
     }
-    true
+}
+
+fn bounded_str_field(value: &serde_json::Value, name: &str, max: usize) -> Option<String> {
+    value
+        .get(name)
+        .and_then(serde_json::Value::as_str)
+        .filter(|text| !text.is_empty() && text.len() <= max)
+        .map(str::to_string)
 }
 
 fn parse_machine_daemon_server_event(text: &str) -> Option<MachineDaemonConnectionEvent> {
@@ -2220,83 +2228,42 @@ fn parse_machine_daemon_server_event(text: &str) -> Option<MachineDaemonConnecti
         | "machine_worktree_cleanup" => Some(
             match serde_json::from_value::<MachineDaemonCommand>(value) {
                 Ok(command) => MachineDaemonConnectionEvent::Command(command),
-                Err(error) => MachineDaemonConnectionEvent::Error {
-                    message: format!("Invalid Machine Daemon command: {error}"),
-                    correlation: None,
-                    terminal_request_id: None,
-                },
+                Err(error) => daemon_error_event(format!("Invalid Machine Daemon command: {error}")),
             },
         ),
-        "machine_cli_update_check" => Some(
-            match value
-                .get("requestId")
-                .and_then(serde_json::Value::as_str)
-                .filter(|text| !text.is_empty() && text.len() <= 200)
-            {
-                Some(request_id) => MachineDaemonConnectionEvent::CliUpdateCheck {
-                    request_id: request_id.to_string(),
-                },
-                None => MachineDaemonConnectionEvent::Error {
-                    message: "Invalid CLI update check".into(),
-                    correlation: None,
-                    terminal_request_id: None,
-                },
-            },
-        ),
-        "machine_handoff_relay" => {
-            let field = |name: &str, max: usize| {
-                value
-                    .get(name)
-                    .and_then(serde_json::Value::as_str)
-                    .filter(|text| !text.is_empty() && text.len() <= max)
-                    .map(str::to_string)
-            };
-            Some(
-                match (
-                    field("transferId", 128),
-                    field("pipePath", 512),
-                    field("pipeToken", 256),
-                ) {
-                    (Some(transfer_id), Some(pipe_path), Some(pipe_token)) => {
-                        MachineDaemonConnectionEvent::HandoffRelay {
-                            transfer_id,
-                            pipe_path,
-                            pipe_token,
-                        }
+        "machine_cli_update_check" => Some(match bounded_str_field(&value, "requestId", 200) {
+            Some(request_id) => MachineDaemonConnectionEvent::CliUpdateCheck { request_id },
+            None => daemon_error_event("Invalid CLI update check"),
+        }),
+        "machine_handoff_relay" => Some(
+            match (
+                bounded_str_field(&value, "transferId", 128),
+                bounded_str_field(&value, "pipePath", 512),
+                bounded_str_field(&value, "pipeToken", 256),
+            ) {
+                (Some(transfer_id), Some(pipe_path), Some(pipe_token)) => {
+                    MachineDaemonConnectionEvent::HandoffRelay {
+                        transfer_id,
+                        pipe_path,
+                        pipe_token,
                     }
-                    _ => MachineDaemonConnectionEvent::Error {
-                        message: "Invalid handoff relay signal".into(),
-                        correlation: None,
-                        terminal_request_id: None,
-                    },
-                },
-            )
-        }
-        "machine_cli_release" => {
-            let field = |name: &str| {
-                value
-                    .get(name)
-                    .and_then(serde_json::Value::as_str)
-                    .filter(|text| !text.is_empty() && text.len() <= 64)
-                    .map(str::to_string)
-            };
-            Some(match (field("channel"), field("version")) {
+                }
+                _ => daemon_error_event("Invalid handoff relay signal"),
+            },
+        ),
+        "machine_cli_release" => Some(
+            match (
+                bounded_str_field(&value, "channel", 64),
+                bounded_str_field(&value, "version", 64),
+            ) {
                 (Some(channel), Some(version)) => {
                     MachineDaemonConnectionEvent::CliRelease { channel, version }
                 }
-                _ => MachineDaemonConnectionEvent::Error {
-                    message: "Invalid CLI release notice".into(),
-                    correlation: None,
-                    terminal_request_id: None,
-                },
-            })
-        }
+                _ => daemon_error_event("Invalid CLI release notice"),
+            },
+        ),
         "error" => {
-            let message = value
-                .get("message")
-                .and_then(serde_json::Value::as_str)
-                .unwrap_or("Machine Daemon connection error")
-                .to_string();
+            let message = reply_error_message(&value, "Machine Daemon connection error");
             let request_id = value.get("requestId").and_then(serde_json::Value::as_str);
             let diagnostic_id = value
                 .pointer("/failure/diagnosticId")
@@ -2334,22 +2301,16 @@ fn parse_machine_daemon_server_event(text: &str) -> Option<MachineDaemonConnecti
                 _ => MachineDaemonConnectionEvent::Error {
                     message,
                     correlation,
-                    terminal_request_id: if retryable == Some(false) {
-                        request_id.map(str::to_string)
-                    } else {
-                        None
-                    },
+                    terminal_request_id: (retryable == Some(false))
+                        .then(|| request_id.map(str::to_string))
+                        .flatten(),
                 },
             })
         }
-        "machine_request_notice_accepted" => {
-            let request_id = value.get("requestId").and_then(serde_json::Value::as_str)?;
-            let message_id = value.get("messageId").and_then(serde_json::Value::as_str)?;
-            Some(MachineDaemonConnectionEvent::RequestNoticeDelivery {
-                request_id: request_id.to_string(),
-                result: Ok(message_id.to_string()),
-            })
-        }
+        "machine_request_notice_accepted" => Some(MachineDaemonConnectionEvent::RequestNoticeDelivery {
+            request_id: value.get("requestId")?.as_str()?.to_string(),
+            result: Ok(value.get("messageId")?.as_str()?.to_string()),
+        }),
         "shutdown_requested" => Some(MachineDaemonConnectionEvent::ShutdownRequested {
             reason: value
                 .get("reason")
@@ -2359,12 +2320,9 @@ fn parse_machine_daemon_server_event(text: &str) -> Option<MachineDaemonConnecti
         "machine_command_completion_acked" => value
             .get("controlId")
             .and_then(serde_json::Value::as_str)
-            .map(
-                |control_id| MachineDaemonConnectionEvent::CommandCompletionAcked {
-                    control_id: control_id.to_string(),
-                },
-            ),
-        "pong" | "auth_refreshed" | "unregistered" => None,
+            .map(|control_id| MachineDaemonConnectionEvent::CommandCompletionAcked {
+                control_id: control_id.to_string(),
+            }),
         _ => None,
     }
 }
