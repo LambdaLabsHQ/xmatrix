@@ -29,3 +29,17 @@ test("automatic conversation names never split an emoji or keep PostgreSQL-rejec
   const cleaned = automaticConversationName("hello\u0000\ud83dworld 🚀");
   assert.equal(cleaned, "hello\uFFFDworld 🚀");
 });
+
+test("automatic conversation names strip summon launch conditions and markdown image embeds", () => {
+  assert.equal(
+    automaticConversationName(
+      "@antigravity machine:build01 model:gemini-4-neon\n![image.png](attachment:1)\n\n这个草稿我还是觉得奇怪，还是在默认往下追加。",
+    ),
+    "这个草稿我还是觉得奇怪，还是在默认往下追加。",
+  );
+  assert.equal(
+    automaticConversationName('@auto repo:LambdaLabsHQ/xmatrix machine:"My Mac"\nFix login'),
+    "Fix login",
+  );
+  assert.equal(automaticConversationName("![image.png](attachment:1)"), "New conversation");
+});
