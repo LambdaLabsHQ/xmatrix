@@ -1,6 +1,10 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 
+import {
+  AGENT_RUNTIME_QUEUED_CONTROL_SWITCH,
+  AGENT_RUNTIME_TURN_INTERRUPT,
+} from "@xmatrix/protocol";
 import { AgentInstanceRuntimeTransport } from "../src/runtime-transport/agent-instance-port.ts";
 import {
   agentInstanceAttachment,
@@ -100,6 +104,56 @@ test("the production waiter preserves a cancelled turn for continuation", async 
     selected: "high",
     continuation: { instanceId: "instance-1", requestId: request.requestId },
   });
+});
+
+test("the production signal port routes agent_turn_interrupt_result and preserves queued switch & interrupt fields", async () => {
+  const { transport } = productionAgentInstanceTransport();
+  const socket = new FakeSocket();
+  assert.equal(transport.rehydrate(socket, agentInstanceAttachment({
+    principal: { agentName: "claude" },
+    run: { instanceStatus: "busy" },
+    session: {
+      presentation: { model: "opus", effort: "medium", models: MODELS },
+      clientCapabilities: [AGENT_RUNTIME_TURN_INTERRUPT, AGENT_RUNTIME_QUEUED_CONTROL_SWITCH],
+    },
+  })), true);
+
+  const switching = transport.switchInstanceControl({
+    channelId: "channel-1",
+    target: "claude:1",
+    kind: "model",
+    value: "fable",
+  });
+  const switchReq = socket.sent[0];
+  assert.equal(switchReq.type, "agent_model_switch_requested");
+  await transport.handleFrame(socket, JSON.stringify({
+    type: "agent_model_switch_result",
+    requestId: switchReq.requestId,
+    model: "fable",
+    queued: true,
+  }));
+  const switchOutcome = await switching;
+  assert.equal(switchOutcome.status, "switched");
+  assert.equal(switchOutcome.nextTurn, true);
+  assert.equal(switchOutcome.summary, "下一轮起用 fable");
+  assert.equal(switchOutcome.switchRequestId, switchReq.requestId);
+
+  const interrupting = transport.interruptInstanceTurn({
+    channelId: "channel-1",
+    instanceIds: ["instance-1"],
+    reason: "cancel busy turn",
+  });
+  const intReq = socket.sent[1];
+  assert.equal(intReq.type, "agent_turn_interrupt_requested");
+  await transport.handleFrame(socket, JSON.stringify({
+    type: "agent_turn_interrupt_result",
+    requestId: intReq.requestId,
+    outcome: "interrupted",
+    executionId: "exec-99",
+  }));
+  const [intOutcome] = await interrupting;
+  assert.equal(intOutcome.status, "interrupted");
+  assert.equal(intOutcome.executionId, "exec-99");
 });
 
 test("XMATRIX-HUB-7P: a late or expired switch result is ignored without failing the session, while a binding mismatch still fails closed", async () => {
