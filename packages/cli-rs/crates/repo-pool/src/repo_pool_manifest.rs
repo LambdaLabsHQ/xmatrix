@@ -149,13 +149,17 @@ impl CanonicalRepoIdentity {
     }
 }
 
+fn is_lowercase_hex(raw: &str, len: usize) -> bool {
+    raw.len() == len && raw.bytes().all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
+}
+
 impl RepoKeyId {
     pub fn as_str(&self) -> &str {
         &self.0
     }
 
     fn parse_hex64(raw: &str) -> Result<Self, PoolError> {
-        if raw.len() != 64 || !raw.chars().all(|c| matches!(c, '0'..='9' | 'a'..='f')) {
+        if !is_lowercase_hex(raw, 64) {
             return Err(PoolError::new(
                 PoolErrorCode::InvalidKey,
                 "repoKeyId must be 64 lowercase hex chars",
@@ -171,7 +175,7 @@ impl SlotId {
     }
 
     fn parse(raw: &str) -> Result<Self, PoolError> {
-        if raw.len() != 32 || !raw.chars().all(|c| matches!(c, '0'..='9' | 'a'..='f')) {
+        if !is_lowercase_hex(raw, 32) {
             return Err(PoolError::new(
                 PoolErrorCode::InvalidSlotId,
                 "slotId must be 32 lowercase hex chars",
@@ -241,6 +245,23 @@ impl SlotRecord {
             last_returned_binding: None,
         }
     }
+
+    fn transition(
+        &mut self,
+        state: SlotState,
+        quarantine_code: Option<PoolErrorCode>,
+        spawn_claim_token: Option<String>,
+    ) {
+        self.state = state;
+        self.quarantine_code = quarantine_code;
+        self.spawn_claim_token = spawn_claim_token;
+        self.updated_at = now_rfc3339();
+    }
+
+    fn set_base(&mut self, base_ref: String, base_oid: String) {
+        self.last_base_ref = Some(base_ref);
+        self.last_base_oid = Some(base_oid);
+    }
 }
 
 /// Trusted absolute layout: ops never accept free-form pool_root strings.
@@ -274,15 +295,11 @@ impl RepoPoolLayout {
         std::fs::create_dir_all(trusted_pools_root)
             .map_err(|_| PoolError::new(PoolErrorCode::Io, "create trusted pools root failed"))?;
         set_dir_owner_private(trusted_pools_root)?;
-        let trusted = {
-            let canon = std::fs::canonicalize(trusted_pools_root).map_err(|_| {
-                PoolError::new(
-                    PoolErrorCode::PathEscape,
-                    "canonicalize trusted pools root failed",
-                )
-            })?;
-            strip_extended_length_prefix(canon)
-        };
+        let trusted = canonicalize_stripped(
+            trusted_pools_root,
+            PoolErrorCode::PathEscape,
+            "canonicalize trusted pools root failed",
+        )?;
         // Preserve existing worktree paths, including retained/live slots.
         // Only the directory spelling is shortened; authority keeps the full key.
         let legacy = trusted.join(repo_key.as_str());
@@ -383,13 +400,11 @@ impl RepoPoolLayout {
                 "trusted pools root missing or not absolute",
             ));
         }
-        let trusted_c =
-            strip_extended_length_prefix(std::fs::canonicalize(trusted).map_err(|_| {
-                PoolError::new(
-                    PoolErrorCode::PathEscape,
-                    "canonicalize trusted root failed",
-                )
-            })?);
+        let trusted_c = canonicalize_stripped(
+            trusted,
+            PoolErrorCode::PathEscape,
+            "canonicalize trusted root failed",
+        )?;
         // Accept only the two deterministic directory encodings of this key.
         let name = self.pool_root.file_name().and_then(|name| name.to_str());
         if name != Some(self.repo_key.as_str())
@@ -421,12 +436,11 @@ impl RepoPoolLayout {
                     "pool component is not a directory",
                 ));
             }
-            let dir_c = strip_extended_length_prefix(std::fs::canonicalize(dir).map_err(|_| {
-                PoolError::new(
-                    PoolErrorCode::PathEscape,
-                    "canonicalize pool component failed",
-                )
-            })?);
+            let dir_c = canonicalize_stripped(
+                dir,
+                PoolErrorCode::PathEscape,
+                "canonicalize pool component failed",
+            )?;
             if !path_is_within(&trusted_c, &dir_c) && dir_c != trusted_c {
                 return Err(PoolError::new(
                     PoolErrorCode::PathEscape,
@@ -435,17 +449,16 @@ impl RepoPoolLayout {
             }
         }
         // Recorded pool_root must canonicalize to the expected repo component.
-        let expected_pool =
-            strip_extended_length_prefix(std::fs::canonicalize(&repo_dir).map_err(|_| {
-                PoolError::new(PoolErrorCode::PathEscape, "canonicalize pool_root failed")
-            })?);
-        let recorded_c =
-            strip_extended_length_prefix(std::fs::canonicalize(&self.pool_root).map_err(|_| {
-                PoolError::new(
-                    PoolErrorCode::PathEscape,
-                    "canonicalize recorded pool_root failed",
-                )
-            })?);
+        let expected_pool = canonicalize_stripped(
+            &repo_dir,
+            PoolErrorCode::PathEscape,
+            "canonicalize pool_root failed",
+        )?;
+        let recorded_c = canonicalize_stripped(
+            &self.pool_root,
+            PoolErrorCode::PathEscape,
+            "canonicalize recorded pool_root failed",
+        )?;
         if recorded_c != expected_pool {
             return Err(PoolError::new(
                 PoolErrorCode::PathEscape,
@@ -662,10 +675,7 @@ pub fn canonical_repo_identity(input: &str) -> Result<CanonicalRepoIdentity, Poo
             "local path is not a remote repo identity",
         ));
     }
-    if let Some(identity) = parse_http_identity(trimmed)? {
-        return Ok(CanonicalRepoIdentity(identity));
-    }
-    if let Some(identity) = parse_ssh_url_identity(trimmed)? {
+    if let Some(identity) = parse_scheme_url_identity(trimmed)? {
         return Ok(CanonicalRepoIdentity(identity));
     }
     // Parse canonical host/path spellings before scp-like syntax. A colon in
@@ -716,12 +726,16 @@ fn create_component_dir_checked(trusted: &Path, dir: &Path) -> Result<(), PoolEr
         reject_reparse(dir)?;
     }
     // Ensure the created path still sits under trusted after resolve.
-    let trusted_c = std::fs::canonicalize(trusted)
-        .map_err(|_| PoolError::new(PoolErrorCode::PathEscape, "canonicalize trusted failed"))?;
-    let trusted_c = strip_extended_length_prefix(trusted_c);
-    let dir_c = std::fs::canonicalize(dir)
-        .map_err(|_| PoolError::new(PoolErrorCode::PathEscape, "canonicalize component failed"))?;
-    let dir_c = strip_extended_length_prefix(dir_c);
+    let trusted_c = canonicalize_stripped(
+        trusted,
+        PoolErrorCode::PathEscape,
+        "canonicalize trusted failed",
+    )?;
+    let dir_c = canonicalize_stripped(
+        dir,
+        PoolErrorCode::PathEscape,
+        "canonicalize component failed",
+    )?;
     if !path_is_within(&trusted_c, &dir_c) && dir_c != trusted_c {
         return Err(PoolError::new(
             PoolErrorCode::PathEscape,
@@ -735,37 +749,9 @@ fn create_component_dir_checked(trusted: &Path, dir: &Path) -> Result<(), PoolEr
 
 fn load_manifest_at(pool_root: &Path) -> Result<Option<RepoPoolManifest>, PoolError> {
     let path = pool_root.join(MANIFEST_FILE);
-    match std::fs::symlink_metadata(&path) {
-        Err(err) if err.kind() == std::io::ErrorKind::NotFound => return Ok(None),
-        Err(_) => {
-            return Err(PoolError::new(
-                PoolErrorCode::Io,
-                "cannot stat pool manifest",
-            ));
-        }
-        Ok(meta) => {
-            // No-follow: refuse symlink/reparse control files.
-            ensure_regular_file_no_reparse(&path, &meta)?;
-            if meta.len() > MAX_MANIFEST_BYTES as u64 {
-                return Err(PoolError::new(
-                    PoolErrorCode::ManifestCorrupt,
-                    "manifest exceeds size limit",
-                ));
-            }
-        }
-    }
-    // Bounded read: never load more than MAX_MANIFEST_BYTES + 1.
-    let file = open_existing_control_file(&path)?;
-    let mut raw = Vec::new();
-    file.take(MAX_MANIFEST_BYTES as u64 + 1)
-        .read_to_end(&mut raw)
-        .map_err(|_| PoolError::new(PoolErrorCode::Io, "cannot read pool manifest"))?;
-    if raw.len() > MAX_MANIFEST_BYTES {
-        return Err(PoolError::new(
-            PoolErrorCode::ManifestCorrupt,
-            "manifest exceeds size limit",
-        ));
-    }
+    let Some(raw) = read_private_pool_record(&path, "pool manifest")? else {
+        return Ok(None);
+    };
     let manifest: RepoPoolManifest = serde_json::from_slice(&raw)
         .map_err(|_| PoolError::new(PoolErrorCode::ManifestCorrupt, "manifest json invalid"))?;
     validate_manifest(&manifest)?;
@@ -775,22 +761,64 @@ fn load_manifest_at(pool_root: &Path) -> Result<Option<RepoPoolManifest>, PoolEr
 /// Owner-private auxiliary pool evidence, with no symlink/reparse following
 /// and a bound checked both before and after reading.
 fn read_private_pool_record(path: &Path, kind: &'static str) -> Result<Option<Vec<u8>>, PoolError> {
+    read_bounded_regular_file(
+        path,
+        MAX_MANIFEST_BYTES as u64,
+        PoolErrorCode::Io,
+        PoolErrorCode::ManifestCorrupt,
+        kind,
+        true,
+    )
+}
+
+fn read_bounded_regular_file(
+    path: &Path,
+    max_bytes: u64,
+    io_code: PoolErrorCode,
+    size_code: PoolErrorCode,
+    kind: &'static str,
+    owner_private: bool,
+) -> Result<Option<Vec<u8>>, PoolError> {
     let meta = match std::fs::symlink_metadata(path) {
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
-        Err(_) => return Err(PoolError::new(PoolErrorCode::Io, format!("cannot stat {kind}"))),
+        Err(_) => return Err(PoolError::new(io_code, format!("cannot stat {kind}"))),
         Ok(meta) => meta,
     };
     ensure_regular_file_no_reparse(path, &meta)?;
-    if meta.len() > MAX_MANIFEST_BYTES as u64 {
-        return Err(PoolError::new(PoolErrorCode::ManifestCorrupt, format!("{kind} exceeds size limit")));
+    if meta.len() > max_bytes {
+        return Err(PoolError::new(size_code, format!("{kind} exceeds size limit")));
     }
+    let file = if owner_private {
+        open_existing_control_file(path)?
+    } else {
+        let mut options = OpenOptions::new();
+        options.read(true);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::OpenOptionsExt;
+            options.custom_flags(libc::O_NOFOLLOW);
+        }
+        options
+            .open(path)
+            .map_err(|_| PoolError::new(io_code, format!("open {kind} failed")))?
+    };
     let mut raw = Vec::new();
-    open_existing_control_file(path)?.take(MAX_MANIFEST_BYTES as u64 + 1).read_to_end(&mut raw)
-        .map_err(|_| PoolError::new(PoolErrorCode::Io, format!("cannot read {kind}")))?;
-    if raw.len() > MAX_MANIFEST_BYTES {
-        return Err(PoolError::new(PoolErrorCode::ManifestCorrupt, format!("{kind} grew beyond size limit")));
+    file.take(max_bytes + 1)
+        .read_to_end(&mut raw)
+        .map_err(|_| PoolError::new(io_code, format!("cannot read {kind}")))?;
+    if raw.len() as u64 > max_bytes {
+        return Err(PoolError::new(size_code, format!("{kind} exceeds size limit")));
     }
     Ok(Some(raw))
+}
+
+fn save_private_pool_record(final_path: &Path, bytes: &[u8], kind: &'static str) -> Result<(), PoolError> {
+    // Destination must not be a symlink/reparse (would replace or chmod outside).
+    if let Ok(meta) = std::fs::symlink_metadata(final_path) {
+        ensure_regular_file_no_reparse(final_path, &meta)?;
+    }
+    let temp_path = xmatrix_cli_core::config::unique_temporary_path(final_path);
+    write_private_pool_record(&temp_path, final_path, bytes, kind)
 }
 
 fn write_private_pool_record(
@@ -843,11 +871,6 @@ fn save_manifest_at(pool_root: &Path, manifest: &RepoPoolManifest) -> Result<(),
     }
     set_dir_owner_private(pool_root)?;
     let final_path = pool_root.join(MANIFEST_FILE);
-    // Destination must not be a symlink/reparse (would replace or chmod outside).
-    if let Ok(meta) = std::fs::symlink_metadata(&final_path) {
-        ensure_regular_file_no_reparse(&final_path, &meta)?;
-    }
-    let temp_path = xmatrix_cli_core::config::unique_temporary_path(&final_path);
     let json = serde_json::to_vec_pretty(manifest)
         .map_err(|_| PoolError::new(PoolErrorCode::Internal, "serialize manifest failed"))?;
     if json.len() > MAX_MANIFEST_BYTES {
@@ -856,7 +879,7 @@ fn save_manifest_at(pool_root: &Path, manifest: &RepoPoolManifest) -> Result<(),
             "manifest would exceed size limit",
         ));
     }
-    write_private_pool_record(&temp_path, &final_path, &json, "manifest")
+    save_private_pool_record(&final_path, &json, "manifest")
 }
 
 fn validate_manifest(manifest: &RepoPoolManifest) -> Result<(), PoolError> {
@@ -934,10 +957,13 @@ fn validate_manifest(manifest: &RepoPoolManifest) -> Result<(), PoolError> {
     let mut seen_execs = BTreeSet::new();
     let mut bound_slots = BTreeSet::new();
     for binding in &manifest.bindings {
-        validate_binding_field("sessionKey", &binding.session_key)?;
-        validate_binding_field("instanceId", &binding.instance_id)?;
-        validate_binding_field("runId", &binding.run_id)?;
-        validate_binding_field("executionKey", &binding.execution_key)?;
+        validate_binding_quad(
+            "",
+            &binding.session_key,
+            &binding.instance_id,
+            &binding.run_id,
+            &binding.execution_key,
+        )?;
         let slot_id = SlotId::parse(&binding.slot_id)?;
         if !seen_sessions.insert(binding.session_key.clone())
             || !seen_instances.insert(binding.instance_id.clone())
@@ -974,10 +1000,13 @@ fn validate_manifest(manifest: &RepoPoolManifest) -> Result<(), PoolError> {
         validate_updated_at(&slot.updated_at)?;
         validate_shared_slot(manifest, slot)?;
         if let Some(receipt) = slot.last_returned_binding.as_ref() {
-            validate_binding_field("lastReturned.sessionKey", &receipt.session_key)?;
-            validate_binding_field("lastReturned.instanceId", &receipt.instance_id)?;
-            validate_binding_field("lastReturned.runId", &receipt.run_id)?;
-            validate_binding_field("lastReturned.executionKey", &receipt.execution_key)?;
+            validate_binding_quad(
+                "lastReturned.",
+                &receipt.session_key,
+                &receipt.instance_id,
+                &receipt.run_id,
+                &receipt.execution_key,
+            )?;
             let receipt_slot = SlotId::parse(&receipt.slot_id)?;
             if receipt_slot.as_str() != id || receipt_slot.as_str() != slot.slot_id {
                 return Err(PoolError::new(
@@ -986,99 +1015,55 @@ fn validate_manifest(manifest: &RepoPoolManifest) -> Result<(), PoolError> {
                 ));
             }
         }
+        let is_bound = bound_slots.contains(id);
         match slot.state {
-            SlotState::Available => {
-                if bound_slots.contains(id) {
-                    return Err(PoolError::new(
-                        PoolErrorCode::InvalidBinding,
-                        "available slot has binding",
-                    ));
-                }
-                require_base_pair(slot)?;
-                if slot.quarantine_code.is_some() {
-                    return Err(PoolError::new(
-                        PoolErrorCode::ManifestCorrupt,
-                        "non-quarantined slot has quarantine_code",
-                    ));
-                }
-                require_no_spawn_claim(slot)?;
+            SlotState::Available if is_bound => {
+                return Err(PoolError::new(
+                    PoolErrorCode::InvalidBinding,
+                    "available slot has binding",
+                ));
             }
-            SlotState::Starting => {
-                if !bound_slots.contains(id) {
-                    return Err(PoolError::new(
-                        PoolErrorCode::InvalidBinding,
-                        "starting slot requires binding",
-                    ));
-                }
-                require_base_pair(slot)?;
-                if slot.quarantine_code.is_some() {
-                    return Err(PoolError::new(
-                        PoolErrorCode::ManifestCorrupt,
-                        "starting slot must not have quarantine_code",
-                    ));
-                }
-                validate_spawn_claim_token(slot.spawn_claim_token.as_deref().ok_or_else(
-                    || {
-                        PoolError::new(
-                            PoolErrorCode::ManifestCorrupt,
-                            "starting slot requires spawnClaimToken",
-                        )
-                    },
-                )?)?;
+            SlotState::Starting
+            | SlotState::Leased
+            | SlotState::Retained
+            | SlotState::Returning
+                if !is_bound =>
+            {
+                return Err(PoolError::new(
+                    PoolErrorCode::InvalidBinding,
+                    "active or returning slot requires binding",
+                ));
             }
-            SlotState::Leased | SlotState::Retained => {
-                if !bound_slots.contains(id) {
-                    return Err(PoolError::new(
-                        PoolErrorCode::InvalidBinding,
-                        "leased/retained slot requires binding",
-                    ));
-                }
-                require_base_pair(slot)?;
-                if slot.quarantine_code.is_some() {
-                    return Err(PoolError::new(
-                        PoolErrorCode::ManifestCorrupt,
-                        "non-quarantined slot has quarantine_code",
-                    ));
-                }
-                require_no_spawn_claim(slot)?;
-            }
-            SlotState::Returning => {
-                if !bound_slots.contains(id) {
-                    return Err(PoolError::new(
-                        PoolErrorCode::InvalidBinding,
-                        "returning slot requires binding",
-                    ));
-                }
-                if slot.quarantine_code.is_some() {
-                    return Err(PoolError::new(
-                        PoolErrorCode::ManifestCorrupt,
-                        "returning slot must not have quarantine_code",
-                    ));
-                }
-                // Either both absent or both valid — no half pairs.
-                require_base_pair_or_none(slot)?;
-                require_no_spawn_claim(slot)?;
-            }
-            SlotState::Preparing => {
-                if slot.quarantine_code.is_some() {
-                    return Err(PoolError::new(
-                        PoolErrorCode::ManifestCorrupt,
-                        "preparing slot must not have quarantine_code",
-                    ));
-                }
-                require_base_pair_or_none(slot)?;
-                require_no_spawn_claim(slot)?;
-            }
-            SlotState::Quarantined => {
-                if slot.quarantine_code.is_none() {
-                    return Err(PoolError::new(
-                        PoolErrorCode::ManifestCorrupt,
-                        "quarantined slot requires quarantine_code",
-                    ));
-                }
-                require_base_pair_or_none(slot)?;
-                require_no_spawn_claim(slot)?;
-            }
+            _ => {}
+        }
+        if matches!(
+            slot.state,
+            SlotState::Available | SlotState::Starting | SlotState::Leased | SlotState::Retained
+        ) {
+            require_base_pair(slot)?;
+        } else {
+            require_base_pair_or_none(slot)?;
+        }
+        if (slot.state == SlotState::Quarantined) != slot.quarantine_code.is_some() {
+            return Err(PoolError::new(
+                PoolErrorCode::ManifestCorrupt,
+                if slot.state == SlotState::Quarantined {
+                    "quarantined slot requires quarantine_code"
+                } else {
+                    "non-quarantined slot must not have quarantine_code"
+                },
+            ));
+        }
+        if slot.state == SlotState::Starting {
+            let token = slot.spawn_claim_token.as_deref().ok_or_else(|| {
+                PoolError::new(
+                    PoolErrorCode::ManifestCorrupt,
+                    "starting slot requires spawnClaimToken",
+                )
+            })?;
+            validate_spawn_claim_token(token)?;
+        } else {
+            require_no_spawn_claim(slot)?;
         }
     }
     Ok(())
@@ -1120,7 +1105,7 @@ pub async fn exact_bound_slot_for_request_at(
 }
 
 fn validate_spawn_claim_token(token: &str) -> Result<(), PoolError> {
-    if token.len() != 32 || !token.chars().all(|c| matches!(c, '0'..='9' | 'a'..='f')) {
+    if !is_lowercase_hex(token, 32) {
         return Err(PoolError::new(
             PoolErrorCode::ManifestCorrupt,
             "spawnClaimToken must be 32 lowercase hex chars",
@@ -1173,9 +1158,7 @@ fn require_base_pair_or_none(slot: &SlotRecord) -> Result<(), PoolError> {
 }
 
 fn validate_oid(oid: &str) -> Result<(), PoolError> {
-    let ok = (oid.len() == 40 || oid.len() == 64)
-        && oid.chars().all(|c| matches!(c, '0'..='9' | 'a'..='f'));
-    if !ok {
+    if !is_lowercase_hex(oid, 40) && !is_lowercase_hex(oid, 64) {
         return Err(PoolError::new(
             PoolErrorCode::ManifestCorrupt,
             "lastBaseOid must be 40 or 64 lowercase hex",
@@ -1262,6 +1245,14 @@ fn load_for_update(layout: &RepoPoolLayout) -> Result<Option<RepoPoolManifest>, 
     Ok(manifest)
 }
 
+fn load_manifest_required(
+    layout: &RepoPoolLayout,
+    missing_msg: &str,
+) -> Result<RepoPoolManifest, PoolError> {
+    load_for_update(layout)?
+        .ok_or_else(|| PoolError::new(PoolErrorCode::ManifestCorrupt, missing_msg))
+}
+
 /// Returns true if any slot was rewritten. A spare this daemon is still
 /// building outside the pool lock is Preparing on purpose, not a crash.
 fn reconcile_intermediate_states(pool_root: &Path, manifest: &mut RepoPoolManifest) -> bool {
@@ -1270,10 +1261,7 @@ fn reconcile_intermediate_states(pool_root: &Path, manifest: &mut RepoPoolManife
         if matches!(slot.state, SlotState::Preparing | SlotState::Returning)
             && !spare_is_warming(pool_root, id)
         {
-            slot.state = SlotState::Quarantined;
-            slot.quarantine_code = Some(PoolErrorCode::IntermediateCrash);
-            slot.spawn_claim_token = None;
-            slot.updated_at = now_rfc3339();
+            slot.transition(SlotState::Quarantined, Some(PoolErrorCode::IntermediateCrash), None);
             changed = true;
         }
     }
@@ -1292,6 +1280,28 @@ fn validate_binding_field(name: &str, value: &str) -> Result<(), PoolError> {
             PoolErrorCode::InvalidBinding,
             format!("{name} contains control characters"),
         ));
+    }
+    Ok(())
+}
+
+fn validate_binding_quad(
+    prefix: &str,
+    session_key: &str,
+    instance_id: &str,
+    run_id: &str,
+    execution_key: &str,
+) -> Result<(), PoolError> {
+    for (field, value) in [
+        ("sessionKey", session_key),
+        ("instanceId", instance_id),
+        ("runId", run_id),
+        ("executionKey", execution_key),
+    ] {
+        if prefix.is_empty() {
+            validate_binding_field(field, value)?;
+        } else {
+            validate_binding_field(&format!("{prefix}{field}"), value)?;
+        }
     }
     Ok(())
 }
@@ -1421,18 +1431,15 @@ pub async fn ensure_warm_spare_at(
         Err(error) => Err(error),
     };
     let _guard = acquire_pool_guard(layout).await?;
-    let mut manifest = load_for_update(layout)?
-        .ok_or_else(|| PoolError::new(PoolErrorCode::ManifestCorrupt, "pool manifest vanished"))?;
+    let mut manifest = load_manifest_required(layout, "pool manifest vanished")?;
     drop(warming);
     match built {
         Ok((base_ref, base_oid)) => {
             let slot = manifest.slots.get_mut(slot_id.as_str()).ok_or_else(|| {
                 PoolError::new(PoolErrorCode::InvalidSlotId, "warming spare slot missing")
             })?;
-            slot.state = SlotState::Available;
-            slot.last_base_ref = Some(base_ref);
-            slot.last_base_oid = Some(base_oid);
-            slot.updated_at = now_rfc3339();
+            slot.set_base(base_ref, base_oid);
+            slot.transition(SlotState::Available, None, None);
             save_manifest_at(pool_root, &manifest)?;
             Ok(true)
         }
@@ -1461,8 +1468,7 @@ pub async fn mark_retained_at(
 ) -> Result<(), PoolError> {
     validate_request(request)?;
     let _guard = acquire_pool_guard(layout).await?;
-    let manifest = load_for_update(layout)?
-        .ok_or_else(|| PoolError::new(PoolErrorCode::ManifestCorrupt, "pool manifest missing"))?;
+    let manifest = load_manifest_required(layout, "pool manifest missing")?;
     retain_bound_slot(layout, manifest, request)
 }
 
@@ -1476,8 +1482,7 @@ pub async fn retain_exited_at(
 ) -> Result<bool, PoolError> {
     validate_request(request)?;
     let _guard = acquire_pool_guard(layout).await?;
-    let manifest = load_for_update(layout)?
-        .ok_or_else(|| PoolError::new(PoolErrorCode::ManifestCorrupt, "pool manifest missing"))?;
+    let manifest = load_manifest_required(layout, "pool manifest missing")?;
     if find_exact_binding(&manifest, request).is_err() {
         return Ok(false);
     }
@@ -1506,10 +1511,7 @@ fn retain_bound_slot(
             "slot cannot retain from current state",
         ));
     }
-    slot.state = SlotState::Retained;
-    slot.spawn_claim_token = None;
-    slot.updated_at = now_rfc3339();
-    slot.quarantine_code = None;
+    slot.transition(SlotState::Retained, None, None);
     save_manifest_at(layout.pool_root(), &manifest)
 }
 
@@ -1535,8 +1537,7 @@ async fn retained_authority_for_session_at(
 ) -> Result<RetainedLease, PoolError> {
     validate_binding_field("sessionKey", session_key)?;
     let _guard = acquire_pool_guard(layout).await?;
-    let manifest = load_for_update(layout)?
-        .ok_or_else(|| PoolError::new(PoolErrorCode::ManifestCorrupt, "pool manifest missing"))?;
+    let manifest = load_manifest_required(layout, "pool manifest missing")?;
     let mut matches = manifest
         .bindings
         .iter()
@@ -1636,8 +1637,7 @@ pub async fn claim_starting_lease_at(
     validate_authority(authority)?;
     validate_spawn_claim_token(spawn_claim_token)?;
     let _guard = acquire_pool_guard(layout).await?;
-    let mut manifest = load_for_update(layout)?
-        .ok_or_else(|| PoolError::new(PoolErrorCode::ManifestCorrupt, "pool manifest missing"))?;
+    let mut manifest = load_manifest_required(layout, "pool manifest missing")?;
     let idx = find_exact_authority_index(&manifest, authority)?;
     let binding = manifest
         .bindings
@@ -1658,17 +1658,16 @@ pub async fn claim_starting_lease_at(
             "daemon spawn claim is stale or already consumed",
         ));
     }
-    let expected_cwd =
-        strip_extended_length_prefix(std::fs::canonicalize(&expected_worktree).map_err(|_| {
-            PoolError::new(
-                PoolErrorCode::WorktreeMissing,
-                "daemon spawn worktree is unavailable",
-            )
-        })?);
-    let actual_cwd =
-        strip_extended_length_prefix(std::fs::canonicalize(daemon_spawn_cwd).map_err(|_| {
-            PoolError::new(PoolErrorCode::PathEscape, "daemon spawn cwd is unavailable")
-        })?);
+    let expected_cwd = canonicalize_stripped(
+        &expected_worktree,
+        PoolErrorCode::WorktreeMissing,
+        "daemon spawn worktree is unavailable",
+    )?;
+    let actual_cwd = canonicalize_stripped(
+        daemon_spawn_cwd,
+        PoolErrorCode::PathEscape,
+        "daemon spawn cwd is unavailable",
+    )?;
     if !paths_equal_platform(&expected_cwd, &actual_cwd) {
         return Err(PoolError::new(
             PoolErrorCode::PathEscape,
@@ -1682,13 +1681,11 @@ pub async fn claim_starting_lease_at(
     if update_shared_binding(&mut manifest, &LeaseRequest::from_authority(authority), SlotState::Leased, None)? {
         return save_manifest_at(layout.pool_root(), &manifest);
     }
-    let slot = manifest
+    manifest
         .slots
         .get_mut(&binding.slot_id)
-        .expect("validated starting slot remains present");
-    slot.state = SlotState::Leased;
-    slot.spawn_claim_token = None;
-    slot.updated_at = now_rfc3339();
+        .expect("validated starting slot remains present")
+        .transition(SlotState::Leased, None, None);
     save_manifest_at(layout.pool_root(), &manifest)
 }
 
@@ -1767,8 +1764,7 @@ async fn transfer_retained_binding(
     };
     // Reject non-Retained writers before probing ownership or quarantining.
     let _guard = acquire_pool_guard(layout).await?;
-    let mut manifest = load_for_update(layout)?
-        .ok_or_else(|| PoolError::new(PoolErrorCode::ManifestCorrupt, "pool manifest missing"))?;
+    let mut manifest = load_manifest_required(layout, "pool manifest missing")?;
     let idx = find_exact_authority_index(&manifest, expected)?;
     let slot_id = SlotId::parse(&expected.slot_id)?;
     let path = layout.slot_path(&slot_id)?;
@@ -1823,10 +1819,11 @@ async fn transfer_retained_binding(
         refresh_shared_slot(&mut manifest, slot_id.as_str())?;
     } else {
         manifest.bindings[idx] = BindingRecord::for_lease(&slot_id, replacement);
-        let slot = manifest.slots.get_mut(slot_id.as_str()).unwrap();
-        slot.state = SlotState::Starting;
-        slot.spawn_claim_token = Some(spawn_claim_token.clone());
-        slot.updated_at = now_rfc3339();
+        manifest
+            .slots
+            .get_mut(slot_id.as_str())
+            .unwrap()
+            .transition(SlotState::Starting, None, Some(spawn_claim_token.clone()));
     }
     save_manifest_at(layout.pool_root(), &manifest)?;
     Ok(LeaseResult {
@@ -1846,10 +1843,7 @@ pub async fn return_abandoned_slot_at(
     request: &LeaseRequest,
 ) -> Result<(), PoolError> {
     validate_request(request)?;
-    let fetch_repo = fetch_repo_for_pool(layout, base_repo);
-    let fetched = required_fetch_and_resolve(&fetch_repo).await;
-    let _guard = acquire_pool_guard(layout).await?;
-    finish_return_after_fetch(layout, base_repo, request, None, false, fetched).await
+    fetch_and_return_slot(layout, base_repo, request, None, false, true).await
 }
 
 pub async fn return_abandoned_authority_at(
@@ -1859,10 +1853,7 @@ pub async fn return_abandoned_authority_at(
 ) -> Result<(), PoolError> {
     validate_authority(authority)?;
     let request = LeaseRequest::from_authority(authority);
-    let fetch_repo = fetch_repo_for_pool(layout, base_repo);
-    let fetched = required_fetch_and_resolve(&fetch_repo).await;
-    let _guard = acquire_pool_guard(layout).await?;
-    finish_return_after_fetch(layout, base_repo, &request, Some(authority), false, fetched).await
+    fetch_and_return_slot(layout, base_repo, &request, Some(authority), false, true).await
 }
 
 /// No-live-registry abandon may consume only an already Retained binding (the
@@ -1880,9 +1871,25 @@ pub async fn return_retained_authority_without_base_at(
     let slot_id = SlotId::parse(&authority.slot_id)?;
     let worktree = layout.slot_path(&slot_id)?;
     let base_repo = registered_base_repo_for_worktree(&worktree).await?;
-    let fetched = required_fetch_and_resolve(&base_repo).await;
+    fetch_and_return_slot(layout, &base_repo, &request, Some(authority), true, false).await
+}
+
+async fn fetch_and_return_slot(
+    layout: &RepoPoolLayout,
+    base_repo: &Path,
+    request: &LeaseRequest,
+    expected: Option<&BindingAuthority>,
+    require_retained: bool,
+    prefer_pool_base_for_fetch: bool,
+) -> Result<(), PoolError> {
+    let fetch_repo = if prefer_pool_base_for_fetch {
+        fetch_repo_for_pool(layout, base_repo)
+    } else {
+        base_repo.to_path_buf()
+    };
+    let fetched = required_fetch_and_resolve(&fetch_repo).await;
     let _guard = acquire_pool_guard(layout).await?;
-    finish_return_after_fetch(layout, &base_repo, &request, Some(authority), true, fetched).await
+    finish_return_after_fetch(layout, base_repo, request, expected, require_retained, fetched).await
 }
 
 /// Check the exact durable receipt written only after a typed abandon made the
@@ -2200,11 +2207,8 @@ fn bind_new_starting_slot(
         .slots
         .get_mut(slot_id.as_str())
         .expect("new slot was inserted above");
-    slot.state = SlotState::Starting;
-    slot.last_base_ref = Some(base_ref.to_string());
-    slot.last_base_oid = Some(base_oid.to_string());
-    slot.updated_at = now_rfc3339();
-    slot.spawn_claim_token = Some(spawn_claim_token.clone());
+    slot.set_base(base_ref.to_string(), base_oid.to_string());
+    slot.transition(SlotState::Starting, None, Some(spawn_claim_token.clone()));
     manifest
         .bindings
         .push(BindingRecord::for_lease(slot_id, request));
@@ -2258,13 +2262,11 @@ async fn refresh_idle_slot(
         manifest,
         &slot_id,
     )?;
-    {
-        let slot = manifest.slots.get_mut(slot_id.as_str()).unwrap();
-        slot.state = SlotState::Preparing;
-        slot.updated_at = now_rfc3339();
-        slot.quarantine_code = None;
-        slot.spawn_claim_token = None;
-    }
+    manifest
+        .slots
+        .get_mut(slot_id.as_str())
+        .unwrap()
+        .transition(SlotState::Preparing, None, None);
     manifest
         .bindings
         .retain(|binding| binding.slot_id != slot_id.as_str());
@@ -2283,12 +2285,8 @@ async fn refresh_idle_slot(
             )?;
             let spawn_claim_token = fresh_spawn_claim_token();
             let slot = manifest.slots.get_mut(slot_id.as_str()).unwrap();
-            slot.state = SlotState::Starting;
-            slot.last_base_ref = Some(base_ref.clone());
-            slot.last_base_oid = Some(base_oid.clone());
-            slot.updated_at = now_rfc3339();
-            slot.quarantine_code = None;
-            slot.spawn_claim_token = Some(spawn_claim_token.clone());
+            slot.set_base(base_ref.clone(), base_oid);
+            slot.transition(SlotState::Starting, None, Some(spawn_claim_token.clone()));
             save_manifest_at(pool_root, manifest)?;
             Ok(LeaseResult {
                 slot_id,
@@ -2407,8 +2405,7 @@ async fn return_under_lock(
     fetched: &ResolvedBase,
 ) -> Result<(), PoolError> {
     let pool_root = layout.pool_root();
-    let mut manifest = load_for_update(layout)?
-        .ok_or_else(|| PoolError::new(PoolErrorCode::ManifestCorrupt, "pool manifest missing"))?;
+    let mut manifest = load_manifest_required(layout, "pool manifest missing")?;
     let binding = match find_exact_binding(&manifest, request) {
         Ok(binding) => binding.clone(),
         Err(error) => {
@@ -2479,13 +2476,11 @@ async fn return_under_lock(
         &slot_id,
     )?;
 
-    {
-        let slot = manifest.slots.get_mut(slot_id.as_str()).unwrap();
-        slot.state = SlotState::Returning;
-        slot.spawn_claim_token = None;
-        slot.updated_at = now_rfc3339();
-        slot.quarantine_code = None;
-    }
+    manifest
+        .slots
+        .get_mut(slot_id.as_str())
+        .unwrap()
+        .transition(SlotState::Returning, None, None);
     save_manifest_at(pool_root, &manifest)?;
 
     match prepare_fresh_tree(base_repo, &path, slot_id.as_str(), fetched).await {
@@ -2498,12 +2493,8 @@ async fn return_under_lock(
                 &slot_id,
             )?;
             let slot = manifest.slots.get_mut(slot_id.as_str()).unwrap();
-            slot.state = SlotState::Available;
-            slot.last_base_ref = Some(base_ref);
-            slot.last_base_oid = Some(base_oid);
-            slot.updated_at = now_rfc3339();
-            slot.quarantine_code = None;
-            slot.spawn_claim_token = None;
+            slot.set_base(base_ref, base_oid);
+            slot.transition(SlotState::Available, None, None);
             slot.last_returned_binding = Some(binding.clone());
             manifest
                 .bindings
@@ -2565,18 +2556,23 @@ fn find_exact_authority_index(
 }
 
 fn validate_request(request: &LeaseRequest) -> Result<(), PoolError> {
-    validate_binding_field("sessionKey", &request.session_key)?;
-    validate_binding_field("instanceId", &request.instance_id)?;
-    validate_binding_field("runId", &request.run_id)?;
-    validate_binding_field("executionKey", &request.execution_key)?;
-    Ok(())
+    validate_binding_quad(
+        "",
+        &request.session_key,
+        &request.instance_id,
+        &request.run_id,
+        &request.execution_key,
+    )
 }
 
 fn validate_authority(auth: &BindingAuthority) -> Result<(), PoolError> {
-    validate_binding_field("sessionKey", &auth.session_key)?;
-    validate_binding_field("instanceId", &auth.instance_id)?;
-    validate_binding_field("runId", &auth.run_id)?;
-    validate_binding_field("executionKey", &auth.execution_key)?;
+    validate_binding_quad(
+        "",
+        &auth.session_key,
+        &auth.instance_id,
+        &auth.run_id,
+        &auth.execution_key,
+    )?;
     let _ = SlotId::parse(&auth.slot_id)?;
     Ok(())
 }
@@ -2598,10 +2594,7 @@ fn quarantine_if_verification_failed(
 
 fn quarantine_keep_binding(manifest: &mut RepoPoolManifest, slot_id: &str, code: PoolErrorCode) {
     if let Some(slot) = manifest.slots.get_mut(slot_id) {
-        slot.state = SlotState::Quarantined;
-        slot.quarantine_code = Some(code);
-        slot.spawn_claim_token = None;
-        slot.updated_at = now_rfc3339();
+        slot.transition(SlotState::Quarantined, Some(code), None);
     }
 }
 
@@ -2639,10 +2632,11 @@ fn canonicalize_pool_base_path(base_repo: &Path) -> Result<PathBuf, PoolError> {
         ));
     }
     reject_path_components(base_repo)?;
-    let canon = std::fs::canonicalize(base_repo).map_err(|_| {
-        PoolError::new(PoolErrorCode::VerifyFailed, "canonicalize pool base failed")
-    })?;
-    Ok(strip_extended_length_prefix(canon))
+    canonicalize_stripped(
+        base_repo,
+        PoolErrorCode::VerifyFailed,
+        "canonicalize pool base failed",
+    )
 }
 
 /// Best-effort parent for the pre-lock fetch. The lock still re-resolves pin
@@ -2724,11 +2718,8 @@ async fn readmit_quarantined_slots_matching_base(
         }
         manifest.bindings.retain(|binding| binding.slot_id != id);
         if let Some(slot) = manifest.slots.get_mut(&id) {
-            slot.state = SlotState::Available;
-            slot.quarantine_code = None;
-            slot.spawn_claim_token = None;
+            slot.transition(SlotState::Available, None, None);
             slot.last_returned_binding = None;
-            slot.updated_at = now_rfc3339();
         }
         changed = true;
     }
@@ -3469,22 +3460,16 @@ async fn resolve_validated_worktree_admin(
     )
     .await
     .map_err(|_| PoolError::new(PoolErrorCode::VerifyFailed, "slot common-dir failed"))?;
-    let base_c = strip_extended_length_prefix(
-        std::fs::canonicalize(PathBuf::from(base_common.trim())).map_err(|_| {
-            PoolError::new(
-                PoolErrorCode::VerifyFailed,
-                "canonicalize base common-dir failed",
-            )
-        })?,
-    );
-    let tree_c = strip_extended_length_prefix(
-        std::fs::canonicalize(PathBuf::from(tree_common.trim())).map_err(|_| {
-            PoolError::new(
-                PoolErrorCode::VerifyFailed,
-                "canonicalize slot common-dir failed",
-            )
-        })?,
-    );
+    let base_c = canonicalize_stripped(
+        Path::new(base_common.trim()),
+        PoolErrorCode::VerifyFailed,
+        "canonicalize base common-dir failed",
+    )?;
+    let tree_c = canonicalize_stripped(
+        Path::new(tree_common.trim()),
+        PoolErrorCode::VerifyFailed,
+        "canonicalize slot common-dir failed",
+    )?;
     if base_c != tree_c {
         return Err(PoolError::new(
             PoolErrorCode::VerifyFailed,
@@ -3518,13 +3503,11 @@ async fn resolve_validated_worktree_admin(
     }
     // worktrees component itself must not be a reparse (within base common-dir).
     reject_reparse(&worktrees_root)?;
-    let worktrees_c =
-        strip_extended_length_prefix(std::fs::canonicalize(&worktrees_root).map_err(|_| {
-            PoolError::new(
-                PoolErrorCode::VerifyFailed,
-                "canonicalize base worktrees root failed",
-            )
-        })?);
+    let worktrees_c = canonicalize_stripped(
+        &worktrees_root,
+        PoolErrorCode::VerifyFailed,
+        "canonicalize base worktrees root failed",
+    )?;
 
     // Git canonicalizes `--absolute-git-dir`, so inspect the raw pointer leaf
     // from the linked worktree's `.git` file before following it. Symlinks in
@@ -3544,20 +3527,16 @@ async fn resolve_validated_worktree_admin(
     }
     reject_reparse(&admin_pointer)?;
 
-    let git_admin_c =
-        strip_extended_length_prefix(std::fs::canonicalize(&admin_path).map_err(|_| {
-            PoolError::new(
-                PoolErrorCode::VerifyFailed,
-                "canonicalize worktree admin dir failed",
-            )
-        })?);
-    let admin_c =
-        strip_extended_length_prefix(std::fs::canonicalize(&admin_pointer).map_err(|_| {
-            PoolError::new(
-                PoolErrorCode::VerifyFailed,
-                "canonicalize worktree admin pointer failed",
-            )
-        })?);
+    let git_admin_c = canonicalize_stripped(
+        &admin_path,
+        PoolErrorCode::VerifyFailed,
+        "canonicalize worktree admin dir failed",
+    )?;
+    let admin_c = canonicalize_stripped(
+        &admin_pointer,
+        PoolErrorCode::VerifyFailed,
+        "canonicalize worktree admin pointer failed",
+    )?;
     if !paths_equal_platform(&git_admin_c, &admin_c) {
         return Err(PoolError::new(
             PoolErrorCode::VerifyFailed,
@@ -3593,48 +3572,20 @@ async fn resolve_validated_worktree_admin(
 
 fn read_linked_worktree_admin_pointer(worktree: &Path) -> Result<PathBuf, PoolError> {
     let git_file = worktree.join(".git");
-    let meta = std::fs::symlink_metadata(&git_file).map_err(|_| {
+    let raw = read_bounded_regular_file(
+        &git_file,
+        MAX_GITDIR_POINTER_BYTES,
+        PoolErrorCode::VerifyFailed,
+        PoolErrorCode::VerifyFailed,
+        "linked worktree .git file",
+        false,
+    )?
+    .ok_or_else(|| {
         PoolError::new(
             PoolErrorCode::WorktreeMissing,
             "linked worktree .git file missing",
         )
     })?;
-    ensure_regular_file_no_reparse(&git_file, &meta)?;
-    if meta.len() > MAX_GITDIR_POINTER_BYTES {
-        return Err(PoolError::new(
-            PoolErrorCode::VerifyFailed,
-            "linked worktree .git file exceeds size limit",
-        ));
-    }
-
-    let mut options = OpenOptions::new();
-    options.read(true);
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::OpenOptionsExt;
-        options.custom_flags(libc::O_NOFOLLOW);
-    }
-    let file = options.open(&git_file).map_err(|_| {
-        PoolError::new(
-            PoolErrorCode::VerifyFailed,
-            "open linked worktree .git file failed",
-        )
-    })?;
-    let mut raw = Vec::new();
-    file.take(MAX_GITDIR_POINTER_BYTES + 1)
-        .read_to_end(&mut raw)
-        .map_err(|_| {
-            PoolError::new(
-                PoolErrorCode::VerifyFailed,
-                "read linked worktree .git file failed",
-            )
-        })?;
-    if raw.len() as u64 > MAX_GITDIR_POINTER_BYTES {
-        return Err(PoolError::new(
-            PoolErrorCode::VerifyFailed,
-            "linked worktree .git file exceeds size limit",
-        ));
-    }
     let text = std::str::from_utf8(&raw).map_err(|_| {
         PoolError::new(
             PoolErrorCode::VerifyFailed,
@@ -3704,6 +3655,15 @@ fn is_formal_linked_worktree(worktree: &Path) -> bool {
 fn strip_extended_length_prefix(path: PathBuf) -> PathBuf {
     let s = path.to_string_lossy();
     PathBuf::from(xmatrix_cli_workspace::normalize_workspace_path_string_for_storage(&s))
+}
+
+fn canonicalize_stripped(
+    path: &Path,
+    code: PoolErrorCode,
+    message: &str,
+) -> Result<PathBuf, PoolError> {
+    let canon = std::fs::canonicalize(path).map_err(|_| PoolError::new(code, message))?;
+    Ok(strip_extended_length_prefix(canon))
 }
 
 fn reject_path_components(path: &Path) -> Result<(), PoolError> {
@@ -3785,11 +3745,7 @@ fn ensure_path_inside_layout(layout: &RepoPoolLayout, candidate: &Path) -> Resul
     } else {
         32
     };
-    if slot_name.len() != expected_len
-        || !slot_name
-            .bytes()
-            .all(|byte| byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte))
-    {
+    if !is_lowercase_hex(slot_name, expected_len) {
         return Err(PoolError::new(
             PoolErrorCode::PathEscape,
             "invalid slot directory name",
@@ -3994,40 +3950,17 @@ async fn read_worktree_lock_reason(
 ) -> Result<Option<String>, PoolError> {
     let admin_dir = resolve_validated_worktree_admin(base_repo, worktree).await?;
     let locked = admin_dir.join("locked");
-    if !locked.exists() {
+    let Some(raw) = read_bounded_regular_file(
+        &locked,
+        MAX_LOCK_REASON_BYTES,
+        PoolErrorCode::Io,
+        PoolErrorCode::VerifyFailed,
+        "worktree lock reason",
+        false,
+    )? else {
         return Ok(None);
-    }
-    // locked must be a regular non-reparse file with bounded size.
-    reject_reparse(&locked)?;
-    let meta = std::fs::symlink_metadata(&locked)
-        .map_err(|_| PoolError::new(PoolErrorCode::Io, "locked file metadata failed"))?;
-    if !meta.file_type().is_file() {
-        return Err(PoolError::new(
-            PoolErrorCode::VerifyFailed,
-            "worktree locked path is not a regular file",
-        ));
-    }
-    if meta.len() > MAX_LOCK_REASON_BYTES {
-        return Err(PoolError::new(
-            PoolErrorCode::VerifyFailed,
-            "worktree lock reason exceeds size limit",
-        ));
-    }
-    let mut file = File::open(&locked)
-        .map_err(|_| PoolError::new(PoolErrorCode::Io, "open worktree lock reason failed"))?;
-    let mut buf = vec![0u8; (MAX_LOCK_REASON_BYTES as usize) + 1];
-    use std::io::Read;
-    let n = file
-        .read(&mut buf)
-        .map_err(|_| PoolError::new(PoolErrorCode::Io, "read worktree lock reason failed"))?;
-    if n as u64 > MAX_LOCK_REASON_BYTES {
-        return Err(PoolError::new(
-            PoolErrorCode::VerifyFailed,
-            "worktree lock reason exceeds size limit",
-        ));
-    }
-    let reason = String::from_utf8_lossy(&buf[..n]).trim().to_string();
-    Ok(Some(reason))
+    };
+    Ok(Some(String::from_utf8_lossy(&raw).trim().to_string()))
 }
 
 async fn lock_pool_worktree(
@@ -4119,13 +4052,11 @@ async fn registered_base_repo_for_worktree(worktree: &Path) -> Result<PathBuf, P
             "worktree common-dir could not be resolved",
         )
     })?;
-    let common = std::fs::canonicalize(common).map_err(|_| {
-        PoolError::new(
-            PoolErrorCode::ManifestMismatch,
-            "worktree common-dir could not be canonicalized",
-        )
-    })?;
-    let common = strip_extended_length_prefix(common);
+    let common = canonicalize_stripped(
+        Path::new(&common),
+        PoolErrorCode::ManifestMismatch,
+        "worktree common-dir could not be canonicalized",
+    )?;
     if common.file_name().and_then(|value| value.to_str()) != Some(".git") {
         return Err(PoolError::new(
             PoolErrorCode::ManifestMismatch,
@@ -4695,34 +4626,51 @@ fn identity_url_path<'a>(url: &'a url::Url, missing_path: &str) -> Result<&'a st
     Ok(path)
 }
 
-fn parse_http_identity(input: &str) -> Result<Option<String>, PoolError> {
-    let lower = input.to_ascii_lowercase();
-    if !lower.starts_with("http://") && !lower.starts_with("https://") {
-        return Ok(None);
+fn format_canonical_host_identity(
+    scheme: &str,
+    host_lower: &str,
+    port: Option<u16>,
+    default_port: u16,
+    path: &str,
+) -> Result<String, PoolError> {
+    if host_lower == "github.com" && port.is_none_or(|value| value == default_port) {
+        return exact_github_owner_repo(path);
     }
+    let authority = format_host_port(host_lower, port);
+    if port.is_some() || host_requires_scheme(host_lower) {
+        Ok(format!("{scheme}://{authority}/{path}"))
+    } else {
+        Ok(format!("{authority}/{path}"))
+    }
+}
+
+fn parse_scheme_url_identity(input: &str) -> Result<Option<String>, PoolError> {
+    let lower = input.to_ascii_lowercase();
+    let (label, is_ssh) = if lower.starts_with("http://") || lower.starts_with("https://") {
+        ("http", false)
+    } else if lower.starts_with("ssh://") {
+        ("ssh", true)
+    } else {
+        return Ok(None);
+    };
     let url = url::Url::parse(input)
-        .map_err(|_| PoolError::new(PoolErrorCode::InvalidIdentity, "invalid http repo URL"))?;
+        .map_err(|_| PoolError::new(PoolErrorCode::InvalidIdentity, format!("invalid {label} repo URL")))?;
     let host = url
         .host_str()
-        .ok_or_else(|| PoolError::new(PoolErrorCode::InvalidIdentity, "http url missing host"))?;
-    let path = identity_url_path(&url, "http url missing path")?;
-    let host_lower = normalize_scp_host(host)?;
-    let port = url.port();
-    let default_port = if url.scheme() == "http" { 80 } else { 443 };
-    if host_lower == "github.com" && port.is_none_or(|value| value == default_port) {
-        return Ok(Some(exact_github_owner_repo(path)?));
-    }
-    if port.is_some() || host_requires_scheme(&host_lower) {
-        return Ok(Some(format!(
-            "{}://{}/{path}",
-            url.scheme(),
-            format_host_port(&host_lower, port)
-        )));
-    }
-    Ok(Some(format!(
-        "{}/{path}",
-        format_host_port(&host_lower, port)
-    )))
+        .ok_or_else(|| PoolError::new(PoolErrorCode::InvalidIdentity, format!("{label} url missing host")))?;
+    let path = identity_url_path(&url, &format!("{label} url missing path"))?;
+    let host_lower = if is_ssh {
+        host.to_ascii_lowercase()
+    } else {
+        normalize_scp_host(host)?
+    };
+    let default_port = match url.scheme() {
+        "http" => 80,
+        "ssh" => 22,
+        _ => 443,
+    };
+    format_canonical_host_identity(url.scheme(), &host_lower, url.port(), default_port, path)
+        .map(Some)
 }
 
 fn exact_github_owner_repo(path: &str) -> Result<String, PoolError> {
@@ -4734,13 +4682,10 @@ fn exact_github_owner_repo(path: &str) -> Result<String, PoolError> {
             "github path must be exactly owner/repo",
         ));
     }
-    if !parts[0]
-        .chars()
-        .all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_' || c == '.')
-        || !parts[1]
-            .chars()
+    if !parts.iter().all(|part| {
+        part.chars()
             .all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_' || c == '.')
-    {
+    }) {
         return Err(PoolError::new(
             PoolErrorCode::InvalidIdentity,
             "github owner/repo contains invalid characters",
@@ -4751,33 +4696,6 @@ fn exact_github_owner_repo(path: &str) -> Result<String, PoolError> {
         parts[0].to_ascii_lowercase(),
         parts[1].to_ascii_lowercase()
     ))
-}
-
-fn parse_ssh_url_identity(input: &str) -> Result<Option<String>, PoolError> {
-    if !input.to_ascii_lowercase().starts_with("ssh://") {
-        return Ok(None);
-    }
-    let url = url::Url::parse(input)
-        .map_err(|_| PoolError::new(PoolErrorCode::InvalidIdentity, "invalid ssh repo URL"))?;
-    let host = url
-        .host_str()
-        .ok_or_else(|| PoolError::new(PoolErrorCode::InvalidIdentity, "ssh url missing host"))?;
-    let path = identity_url_path(&url, "ssh url missing path")?;
-    let host_lower = host.to_ascii_lowercase();
-    let port = url.port();
-    if host_lower == "github.com" && port.is_none_or(|value| value == 22) {
-        return Ok(Some(exact_github_owner_repo(path)?));
-    }
-    if port.is_some() || host_requires_scheme(&host_lower) {
-        return Ok(Some(format!(
-            "ssh://{}/{path}",
-            format_host_port(&host_lower, port)
-        )));
-    }
-    Ok(Some(format!(
-        "{}/{path}",
-        format_host_port(&host_lower, port)
-    )))
 }
 
 fn parse_scp_identity(input: &str) -> Result<Option<String>, PoolError> {
@@ -4825,19 +4743,7 @@ fn parse_scp_identity(input: &str) -> Result<Option<String>, PoolError> {
         ));
     }
     let host_lower = normalize_scp_host(host)?;
-    if host_lower == "github.com" {
-        return Ok(Some(exact_github_owner_repo(path)?));
-    }
-    if host_requires_scheme(&host_lower) {
-        return Ok(Some(format!(
-            "ssh://{}/{path}",
-            format_host_port(&host_lower, None)
-        )));
-    }
-    Ok(Some(format!(
-        "{}/{path}",
-        format_host_port(&host_lower, None)
-    )))
+    format_canonical_host_identity("ssh", &host_lower, None, 22, path).map(Some)
 }
 
 fn parse_host_path_identity(input: &str) -> Option<String> {

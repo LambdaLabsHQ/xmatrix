@@ -338,6 +338,17 @@ pub struct ForeignReclaimOutcome {
     pub skipped: Vec<(PathBuf, String)>,
 }
 
+pub(crate) fn busy_dirs(live_cwds: &HashSet<PathBuf>) -> Vec<PathBuf> {
+    let mut busy: Vec<PathBuf> = live_cwds.iter().map(|cwd| canonical(cwd)).collect();
+    busy.extend(process_cwds());
+    busy
+}
+
+pub(crate) fn path_in_use(path: &Path, busy: &[PathBuf]) -> bool {
+    let canonical_path = canonical(path);
+    busy.iter().any(|cwd| cwd.starts_with(&canonical_path))
+}
+
 /// Reclaim trees xMatrix did not create that have sat untouched for
 /// `min_idle`, behind the same gates as the daemon's own trees: foreign locks
 /// are honored, and a dirty tree or one with commits no remote has is
@@ -350,8 +361,7 @@ pub async fn reclaim_foreign_worktrees(
     min_idle: Duration,
     apply: bool,
 ) -> ForeignReclaimOutcome {
-    let mut busy: Vec<PathBuf> = live_cwds.iter().map(|cwd| canonical(cwd)).collect();
-    busy.extend(process_cwds());
+    let busy = busy_dirs(live_cwds);
     let mut outcome = ForeignReclaimOutcome {
         apply,
         ..ForeignReclaimOutcome::default()
@@ -369,8 +379,7 @@ pub async fn reclaim_foreign_worktrees(
         {
             continue;
         }
-        let path = canonical(&tree.path);
-        if busy.iter().any(|cwd| cwd.starts_with(&path)) {
+        if path_in_use(&tree.path, &busy) {
             outcome.in_use.push(tree.path.clone());
             continue;
         }
