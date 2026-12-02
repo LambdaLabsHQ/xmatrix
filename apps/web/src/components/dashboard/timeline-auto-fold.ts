@@ -1,6 +1,8 @@
 import {
   isActiveWorkingPresenceVerb,
   messageReferenceSpans,
+  stripMarkdownImages,
+  stripMarkdownLinks,
   stripSummonMentions,
   type PageMessageEdit,
   type SerializedAgentMessageExecution,
@@ -261,11 +263,10 @@ function isProcessAckBody(body: string): boolean {
 }
 
 function stripFormatting(raw: string): string {
-  return raw
+  const withoutCode = raw
     .replace(/```[\s\S]*?```/gu, " ")
-    .replace(/`([^`]+)`/gu, "$1")
-    .replace(/!\[[^\]]*\]\([^)]+\)/gu, " ")
-    .replace(/\[([^\]]+)\]\([^)]+\)/gu, "$1")
+    .replace(/`([^`]+)`/gu, "$1");
+  return stripMarkdownLinks(stripMarkdownImages(withoutCode))
     .replace(/^(?:#{1,6}\s+|>\s*)/gmu, "")
     .replace(/[*_~]+/gu, " ")
     .replace(/\s+/gu, " ")
