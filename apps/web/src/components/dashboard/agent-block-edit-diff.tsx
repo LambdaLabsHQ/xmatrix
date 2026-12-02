@@ -1,6 +1,6 @@
 "use client";
 
-import { useCallback, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useState } from "react";
 import { RotateCcw } from "lucide-react";
 import {
   HUB_ROUTES,
@@ -153,6 +153,11 @@ export function AgentBlockEditDiff({
   const [error, setError] = useState<string | null>(null);
   const [revisions, setRevisions] = useState<ChannelBlockRevisionsPayload | null>(null);
 
+  useEffect(() => {
+    setRevisions(null);
+    setError(null);
+  }, [currentBody, messageId]);
+
   const loadRevisions = useCallback(async () => {
     if (!token) return;
     setLoading(true);
@@ -171,15 +176,19 @@ export function AgentBlockEditDiff({
     }
   }, [channelId, messageId, token]);
 
+  useEffect(() => {
+    if (open && !revisions && !loading && !error) {
+      void loadRevisions();
+    }
+  }, [error, loadRevisions, loading, open, revisions]);
+
   const handleToggleDiff = useCallback(() => {
     setOpen((wasOpen) => {
       const next = !wasOpen;
-      if (next && !revisions && !loading) {
-        void loadRevisions();
-      }
+      if (next) setError(null);
       return next;
     });
-  }, [loadRevisions, loading, revisions]);
+  }, []);
 
   const diffPair = useMemo(
     () => resolveAgentEditDiffPair(revisions, currentBody),

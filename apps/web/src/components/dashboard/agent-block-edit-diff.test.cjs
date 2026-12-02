@@ -6,7 +6,7 @@ const { loadTypeScriptModule } = require("./typescript-require.cjs");
 
 const mod = loadTypeScriptModule(path.join(__dirname, "agent-block-edit-diff.tsx"), {
   mocks: {
-    react: { useCallback: (fn) => fn, useMemo: (fn) => fn(), useState: (v) => [v, () => {}] },
+    react: { useCallback: (fn) => fn, useEffect: () => {}, useMemo: (fn) => fn(), useState: (v) => [v, () => {}] },
     "react/jsx-runtime": { jsx: () => null, jsxs: () => null, Fragment: "fragment" },
     "lucide-react": { RotateCcw: () => null },
     "@xmatrix/protocol": protocol,
