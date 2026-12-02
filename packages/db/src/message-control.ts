@@ -2707,6 +2707,19 @@ export class PostgresMessageRepository {
         throw new MessageAuthorityError("move_already_reverted", 409, "Latest move was already reverted");
       }
       let restoredParentId: string | null = latest.from_parent_message_id;
+      const latestMovedAt = iso(latest.moved_at) ?? now;
+      const hasMoveAtOrAfter = async (targetMessageId: string): Promise<boolean> => {
+        const rows = await transaction.query({
+          name: "message_move_revert_newer_move_v1",
+          text: `SELECT 1 FROM data.message_moves
+            WHERE space_id = $1 AND channel_id = $2 AND message_id = $3
+              AND moved_at >= $4::timestamptz
+            LIMIT 1`,
+          values: [spaceId, channelId, targetMessageId, latestMovedAt],
+          maxRows: 1,
+        });
+        return Boolean(rows[0]);
+      };
       if (restoredParentId !== null) {
         const parentRows = await transaction.query<QueryResultRow & { parent_message_id: string | null }>({
           name: "message_move_revert_parent_check_v2",
@@ -2717,8 +2730,11 @@ export class PostgresMessageRepository {
         });
         if (!parentRows[0]) {
           restoredParentId = null;
-        } else if (parentRows[0].parent_message_id !== null) {
-          restoredParentId = parentRows[0].parent_message_id;
+        } else if (parentRows[0].parent_message_id !== null || await hasMoveAtOrAfter(restoredParentId)) {
+          throw new MessageAuthorityError(
+            "move_revert_target_moved", 409,
+            `Cannot revert this block back under ${restoredParentId} because that parent block has moved since; place it again with under:${restoredParentId}`,
+          );
         }
       }
       if (restoredParentId !== null) {
@@ -2751,7 +2767,6 @@ export class PostgresMessageRepository {
       const updatedChildRows: StoredMessageRow[] = [];
       const revertedChildren: MovedChildTransition[] = [];
       const recordedChildren = Array.isArray(latest.moved_children_json) ? latest.moved_children_json : [];
-      const latestMovedAt = iso(latest.moved_at) ?? now;
       for (const childEntry of recordedChildren) {
         if (!childEntry || typeof childEntry.messageId !== "string") continue;
         const currentChild = (await transaction.query<StoredMessageRow>({
@@ -2765,16 +2780,7 @@ export class PostgresMessageRepository {
         }))[0];
         if (!currentChild) continue;
         // Skip restoring a child that was independently moved after the parent move being reverted.
-        const childMovedSince = await transaction.query({
-          name: "message_move_revert_child_newer_move_v1",
-          text: `SELECT 1 FROM data.message_moves
-            WHERE space_id = $1 AND channel_id = $2 AND message_id = $3
-              AND moved_at >= $4::timestamptz
-            LIMIT 1`,
-          values: [spaceId, channelId, childEntry.messageId, latestMovedAt],
-          maxRows: 1,
-        });
-        if (childMovedSince[0]) continue;
+        if (await hasMoveAtOrAfter(childEntry.messageId)) continue;
         const restoredChild = (await transaction.query<StoredMessageRow>({
           name: "message_move_revert_child_update_v2",
           text: `UPDATE data.messages

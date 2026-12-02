@@ -446,6 +446,63 @@ integration("message block moves: subtree after:, under: guard, tail invariant, 
     )).rows[0];
     assert.equal(c1Row.position, indMove.position, "independently moved child keeps its newer position");
     assert.equal(c1Row.invocation_input_version, 1, "invocation_input_version stays 1 across moves and reverts");
+
+    // 10. Revert rejects with 409 move_revert_target_moved (hinting under:<parent>) when the original
+    //     parent moved afterward (either as a top-level block or under another parent), leaving the block untouched.
+    await appendBlock(repo, { ...ctx, messageId: "rm-p", body: "orig parent P" });
+    await appendBlock(repo, { ...ctx, messageId: "rm-x", body: "orig child X", underMessageId: "rm-p" });
+    await appendBlock(repo, { ...ctx, messageId: "rm-q", body: "other top block Q" });
+    const xMovedAway = await repo.moveMessage({
+      requestId: "rm-x-away", commandId: "cmd:rm-x-away", requestDigest: HASH,
+      spaceId: ctx.space, channelId: ctx.channel, messageId: "rm-x",
+      principal: owner, afterMessageId: "rm-q",
+    });
+    await repo.moveMessage({
+      requestId: "rm-p-top-move", commandId: "cmd:rm-p-top-move", requestDigest: HASH,
+      spaceId: ctx.space, channelId: ctx.channel, messageId: "rm-p",
+      principal: peer, afterMessageId: "rm-x",
+    });
+    await assert.rejects(
+      repo.revertMessageMove({
+        requestId: "rm-x-rev-1", commandId: "cmd:rm-x-rev-1", requestDigest: HASH,
+        spaceId: ctx.space, channelId: ctx.channel, messageId: "rm-x", principal: owner,
+      }),
+      (error) => error?.code === "move_revert_target_moved" && error?.status === 409
+        && error.message.includes("under:rm-p"),
+    );
+    const xRowAfterReject = (await client.query(
+      "SELECT position, parent_message_id FROM data.messages WHERE space_id=$1 AND message_id='rm-x'",
+      [ctx.space],
+    )).rows[0];
+    assert.equal(xRowAfterReject.position, xMovedAway.position, "rejected revert must leave X position unchanged");
+    assert.equal(xRowAfterReject.parent_message_id, null, "rejected revert must leave X parent unchanged");
+
+    await appendBlock(repo, { ...ctx, messageId: "rm-p2", body: "orig parent P2" });
+    await appendBlock(repo, { ...ctx, messageId: "rm-y", body: "orig child Y", underMessageId: "rm-p2" });
+    const yMovedAway = await repo.moveMessage({
+      requestId: "rm-y-away", commandId: "cmd:rm-y-away", requestDigest: HASH,
+      spaceId: ctx.space, channelId: ctx.channel, messageId: "rm-y",
+      principal: owner, afterMessageId: "rm-q",
+    });
+    await repo.moveMessage({
+      requestId: "rm-p2-under-q", commandId: "cmd:rm-p2-under-q", requestDigest: HASH,
+      spaceId: ctx.space, channelId: ctx.channel, messageId: "rm-p2",
+      principal: peer, underMessageId: "rm-q",
+    });
+    await assert.rejects(
+      repo.revertMessageMove({
+        requestId: "rm-y-rev-1", commandId: "cmd:rm-y-rev-1", requestDigest: HASH,
+        spaceId: ctx.space, channelId: ctx.channel, messageId: "rm-y", principal: owner,
+      }),
+      (error) => error?.code === "move_revert_target_moved" && error?.status === 409
+        && error.message.includes("under:rm-p2"),
+    );
+    const yRowAfterReject = (await client.query(
+      "SELECT position, parent_message_id FROM data.messages WHERE space_id=$1 AND message_id='rm-y'",
+      [ctx.space],
+    )).rows[0];
+    assert.equal(yRowAfterReject.position, yMovedAway.position, "rejected revert must leave Y position unchanged");
+    assert.equal(yRowAfterReject.parent_message_id, null, "rejected revert must leave Y parent unchanged");
   } finally {
     await isolated.close();
   }
