@@ -705,6 +705,16 @@ test("extractLeadSentence skips summon launch conditions, mention-only lines, an
     "帮我查下为什么会自动折叠。",
   );
   assert.equal(extractLeadSentence("@antigravity", 56), "@antigravity");
+  assert.equal(
+    extractLeadSentence("See [PR #2496](https://github.com/LambdaLabsHQ/xmatrix/pull/2496) ![img](attachment:1) for details.", 56),
+    "See PR #2496 for details.",
+  );
+  const startedAt = performance.now();
+  assert.ok(extractLeadSentence("![".repeat(25_000), 56).length > 0);
+  assert.ok(extractLeadSentence("![](".repeat(25_000), 56).length > 0);
+  assert.ok(extractLeadSentence("[a](".repeat(25_000), 56).length > 0);
+  const elapsedMs = performance.now() - startedAt;
+  assert.ok(elapsedMs < 250, `expected linear-time lead extraction, took ${elapsedMs.toFixed(1)}ms`);
 });
 
 test("keepRecentTailCount: 1 keeps the latest completed task expanded (even before a trailing system event) while folding earlier tasks", () => {
