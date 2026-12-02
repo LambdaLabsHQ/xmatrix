@@ -6,7 +6,7 @@
  */
 import { Fragment, memo, type MouseEvent as ReactMouseEvent, type ReactNode } from "react";
 import renderMarkdown, { type Components } from "react-markdown";
-import { nornRunBlock, type ConnectorInvocation } from "@xmatrix/protocol";
+import { nornRunBlock, type ConnectorInvocation, type FaceOf } from "@xmatrix/protocol";
 import { markdownRemarkPlugins } from "@/lib/markdown-plugins";
 
 import { PLAIN_TEXT_MESSAGE_LENGTH } from "./workspace-shell-constants";
@@ -43,6 +43,8 @@ export interface RichMessageCollaborativeCursor {
   readonly label?: string;
   /** Concise live activity status (e.g. "正在写", "正在改", "Thinking"). */
   readonly statusText?: string;
+  /** Collaborator avatar rendered inside the solid-color cursor flag. */
+  readonly face?: FaceOf;
   /** Active Agent instance id so the solid cursor pill renders live stage/tool + elapsed time directly. */
   readonly liveInstanceId?: string;
   /** Optional persisted work start ISO timestamp when live progress has not emitted yet. */
@@ -198,6 +200,7 @@ function renderCollaborativeCursorCluster(cursor: RichMessageCollaborativeCursor
         actorKind={cursor.actorKind}
         label={cursor.label}
         statusText={cursor.statusText}
+        face={cursor.face}
         liveInstanceId={cursor.liveInstanceId}
         persistedWorkStartedAt={cursor.persistedWorkStartedAt}
         live={cursor.live}
@@ -213,6 +216,7 @@ function renderCollaborativeCursorCluster(cursor: RichMessageCollaborativeCursor
           actorKind={extra.actorKind}
           label={extra.label}
           statusText={extra.statusText}
+          face={extra.face}
           liveInstanceId={extra.liveInstanceId}
           persistedWorkStartedAt={extra.persistedWorkStartedAt}
           live={extra.live}

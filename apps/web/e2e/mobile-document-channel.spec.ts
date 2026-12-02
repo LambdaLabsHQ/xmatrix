@@ -100,10 +100,10 @@ test("mobile document channel: idle hides run bar, generous margins, working cur
   await expect(bottomRow.locator("[data-working-cursor-line]")).toHaveCount(0);
   await expect(bottomRow.locator('[data-working-cursor-caret="true"]')).toHaveCount(0);
 
-  // Off-viewport pure solid-color cursor flag appears above without auto-jumping the reader (zero circular avatar inside pill).
+  // Off-viewport pure solid-color cursor flag appears above with crisp avatar without auto-jumping the reader.
   const aboveCounter = page.getByTestId("working-cursor-edge-above");
   await expect(aboveCounter).toBeVisible();
-  await expect(aboveCounter.locator(".identity-avatar-face")).toHaveCount(0);
+  await expect(aboveCounter.locator(".identity-avatar-face")).toHaveCount(1);
   await expect(aboveCounter.locator(".app-offscreen-edge-pill")).toHaveCount(1);
   await expect(aboveCounter).toContainText("正在改 · 工作光标");
   const abovePillStyle = await aboveCounter.locator(".app-offscreen-edge-pill").first().evaluate((el) => {
@@ -122,7 +122,7 @@ test("mobile document channel: idle hides run bar, generous margins, working cur
   await expect(topOldRow.locator('[data-working-cursor-caret="true"]')).toBeVisible();
   const belowEdge = page.getByTestId("working-cursor-edge-below");
   await expect(belowEdge).toBeVisible();
-  await expect(belowEdge.locator(".identity-avatar-face")).toHaveCount(0);
+  await expect(belowEdge.locator(".identity-avatar-face")).toHaveCount(1);
   await expect(belowEdge.locator(".app-offscreen-edge-pill")).toHaveCount(1);
   await expect(belowEdge).toContainText("在等你 · 批准发布");
   await expect(belowEdge.locator(`[data-offscreen-actor="agent:${waiterInstanceId}"]`)).toHaveAttribute("data-waiting-on-viewer", "true");
@@ -420,10 +420,8 @@ test("mobile 390x844 fits all 6 block actions without clipping, uses English awa
     await expect(notice).toHaveCount(0);
   }
 
-  // 1. Changes-since banner uses English copy matching the app UI (no hardcoded Chinese).
-  const banner = page.getByTestId("changes-since-banner");
-  await expect(banner).toBeVisible();
-  await expect(banner).toContainText("While you were away: 1 edited block");
+  // 1. Top "While you were away" banner is removed so the timeline stays clean.
+  await expect(page.getByTestId("changes-since-banner")).toHaveCount(0);
 
   // 2. Edited block carries ONLY ONE edited indicator (the top-right `Edited` badge, no duplicate footer line or provenance duplicate).
   const editedRow = page.locator('[id="message:mf-2"]');

@@ -201,7 +201,7 @@ function OffscreenEdgeActorPill({
       <span
         style={{ backgroundColor: solidBg, color: "#ffffff", "--offscreen-color": solidBg } as CSSProperties}
         className={cn(
-          "app-offscreen-edge-pill relative inline-flex h-[24px] max-w-full items-center gap-1 overflow-hidden rounded-full px-2.5 text-[12px] font-semibold leading-none text-white transition-[filter] hover:brightness-95 motion-reduce:animate-none",
+          "app-offscreen-edge-pill relative inline-flex h-[24px] max-w-full items-center gap-1.5 overflow-hidden rounded-full pl-1.5 pr-2.5 text-[12px] font-semibold leading-none text-white transition-[filter] hover:brightness-95 motion-reduce:animate-none",
           direction === "above"
             ? "animate-[app-offscreen-pill-enter-above_360ms_cubic-bezier(0.22,1,0.36,1)_both]"
             : "animate-[app-offscreen-pill-enter-below_360ms_cubic-bezier(0.22,1,0.36,1)_both]",
@@ -209,7 +209,15 @@ function OffscreenEdgeActorPill({
           "group-focus-visible/edge-pill:outline-2 group-focus-visible/edge-pill:outline-offset-1 group-focus-visible/edge-pill:outline-primary",
         )}
       >
-        <Icon className="size-3.5 shrink-0 text-white" aria-hidden="true" />
+        <Icon className="size-3 shrink-0 text-white" aria-hidden="true" />
+        <Face
+          of={item.face}
+          size="xs"
+          shape="circle"
+          showKindBadge={false}
+          glass={false}
+          className="size-4! shrink-0 rounded-full bg-white ring-1 ring-white/55 [&_.identity-avatar-face]:!size-4"
+        />
         <span className={cn("shrink-0 truncate", compact ? "max-w-[6.5rem]" : "max-w-[8rem]")}>
           {item.name}
         </span>

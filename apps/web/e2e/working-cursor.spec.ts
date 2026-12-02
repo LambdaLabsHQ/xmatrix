@@ -89,12 +89,12 @@ test("working cursor shows off-viewport edit counter, jumps to old block on clic
   const aboveCounter = page.getByTestId("working-cursor-edge-above");
   await expect(aboveCounter).toBeVisible();
   await expect(aboveCounter).toHaveAttribute("data-offscreen-count", "1");
-  await expect(aboveCounter.locator(".identity-avatar-face")).toHaveCount(0);
+  await expect(aboveCounter.locator(".identity-avatar-face")).toHaveCount(1);
   await expect(aboveCounter.locator(".app-offscreen-edge-pill.is-gliding")).toHaveCount(1);
   await expect(aboveCounter).toContainText(space.agents[0]!.instances[0]!.label);
   await expect(aboveCounter).toContainText("正在改 · Section 3");
 
-  // Remote human editing another off-viewport block above also appears as a pure solid-color cursor flag.
+  // Remote human editing another off-viewport block above also appears as a pure solid-color cursor flag with avatar.
   const remoteHumanAboveId = history[5]!.messageId;
   send({
     type: "working_presence",
@@ -107,7 +107,7 @@ test("working cursor shows off-viewport edit counter, jumps to old block on clic
     },
   });
   await expect(aboveCounter).toHaveAttribute("data-offscreen-actors", "2");
-  await expect(aboveCounter.locator('[data-offscreen-actor="user:user-alice"] .identity-avatar-face')).toHaveCount(0);
+  await expect(aboveCounter.locator('[data-offscreen-actor="user:user-alice"] .identity-avatar-face')).toHaveCount(1);
   await expect(aboveCounter.locator('[data-offscreen-actor="user:user-alice"]')).toContainText("Alice");
   await expect(aboveCounter.locator('[data-offscreen-actor="user:user-alice"]')).toContainText("正在写");
 
@@ -191,7 +191,7 @@ test("working cursor shows off-viewport edit counter, jumps to old block on clic
   const belowCounter = page.getByTestId("working-cursor-edge-below");
   await expect(belowCounter).toBeVisible();
   await expect(belowCounter).toHaveAttribute("data-offscreen-count", "1");
-  await expect(belowCounter.locator(".identity-avatar-face")).toHaveCount(0);
+  await expect(belowCounter.locator(".identity-avatar-face")).toHaveCount(1);
   await expect(belowCounter.locator(".app-offscreen-edge-pill")).toHaveCount(1);
   await expect(belowCounter).toContainText(space.agents[1]!.instances[0]!.label);
   await expect(belowCounter).toContainText("在等你 · 批准发布");
@@ -485,7 +485,7 @@ test.describe("mobile narrow live work row", () => {
     const workRow = page.locator(`[id="message:${workMessageId}"]`);
     const flag = workRow.locator('[data-working-cursor-flag="true"]');
     await expect(flag).toBeVisible();
-    await expect(flag.locator(".identity-avatar")).toHaveCount(0);
+    await expect(flag.locator(".identity-avatar")).toHaveCount(1);
     await expect(flag).toContainText(inst.label);
     await expect(flag).toContainText(/1m 0\ds/);
     await expect(workRow).not.toContainText(/edited\s+\d/i);
@@ -627,7 +627,7 @@ test("streaming reply tokens keep blinking caret right after the last rendered c
   await expect(row.locator('[data-working-cursor-ink="true"]')).toHaveCount(0);
   const idleCursor = row.locator('[data-working-cursor-caret="true"][data-cursor-state="idle"]');
   await expect(idleCursor).toBeVisible();
-  await expect(idleCursor.locator(".identity-avatar")).toHaveCount(0);
+  await expect(idleCursor.locator(".identity-avatar")).toHaveCount(1);
   const idleFlagStyle = await idleCursor.locator('[data-working-cursor-flag="true"]').evaluate((el) => {
     const cs = getComputedStyle(el);
     return { bg: cs.backgroundColor, color: cs.color };
@@ -716,7 +716,7 @@ test("P0 cursor unification: pure solid-color flags (zero inline avatar), no UUI
   await expect(flag).toBeVisible();
   await expect(flag).toContainText("antigravity:8");
   await expect(flag).toContainText("正在改");
-  await expect(flag.locator(".identity-avatar")).toHaveCount(0);
+  await expect(flag.locator(".identity-avatar")).toHaveCount(1);
   await expect(flag).toHaveCSS("color", "rgb(255, 255, 255)");
   const activeFlagBg = await flag.evaluate((el) => getComputedStyle(el).backgroundColor);
   expect(activeFlagBg).not.toBe("rgba(0, 0, 0, 0)");
@@ -774,7 +774,7 @@ test("P0 cursor unification: pure solid-color flags (zero inline avatar), no UUI
   await expect(liveSolidFlag).toBeVisible();
   await expect(liveSolidFlag).toContainText("antigravity:8");
   await expect(liveSolidFlag).toContainText(/Thinking \d+s/);
-  await expect(liveSolidFlag.locator(".identity-avatar")).toHaveCount(0);
+  await expect(liveSolidFlag.locator(".identity-avatar")).toHaveCount(1);
 });
 
 function buildAgentSocketMessage(
@@ -1000,23 +1000,24 @@ test("P0 five-in-one solid cursor unification: desktop 1280, mobile 390, merged 
   const humanPill = aboveEdge.getByTestId("timeline-human-above");
   await expect(humanPill).toBeVisible();
   await expect(humanPill).toContainText("E2E Tester");
-  await expect(aboveEdge.locator(".identity-avatar-face")).toHaveCount(0);
+  await expect(aboveEdge.locator(".identity-avatar-face")).toHaveCount(2);
   await expect(page.locator(".app-work-fold")).toHaveCount(0);
   await expect(page.getByTestId("mobile-run-status-bar")).toHaveCount(0);
+  await expect(page.getByTestId("changes-since-banner")).toHaveCount(0);
 
-  // 2. Active cursor shows live stage + elapsed directly inside pure solid-color pill; parked cursor shows pure solid-color name only.
+  // 2. Active cursor shows avatar + live stage + elapsed directly inside pure solid-color pill; parked cursor shows avatar + name only.
   const activeRow = page.locator('[id="message:unify-active-block"]');
   const activeFlag = activeRow.locator('[data-working-cursor-flag="true"]');
   await expect(activeFlag).toBeVisible();
   await expect(activeFlag).toContainText(i0.label);
   await expect(activeFlag).toContainText(/Thinking \d+s/);
-  await expect(activeFlag.locator(".identity-avatar")).toHaveCount(0);
+  await expect(activeFlag.locator(".identity-avatar")).toHaveCount(1);
 
   const cjkRow = page.locator('[id="message:unify-cjk-block"]');
   const cjkFlag = cjkRow.locator('[data-working-cursor-flag="true"]');
   await expect(cjkFlag).toBeVisible();
   await expect(cjkFlag).toContainText(i2.label);
-  await expect(cjkFlag.locator(".identity-avatar")).toHaveCount(0);
+  await expect(cjkFlag.locator(".identity-avatar")).toHaveCount(1);
 
   // 3. Sub-pixel vertical centerline check on mixed CJK/Latin line (`Hello world。` + caret + solid pill).
   const align = await cjkRow.evaluate((row) => {

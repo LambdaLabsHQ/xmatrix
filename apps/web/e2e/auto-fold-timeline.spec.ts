@@ -263,28 +263,9 @@ test("completed tasks, non-contiguous PR lifecycles, bare receipts, and changes-
   await expect(prFold).toContainText("已发布");
   await expect(prFold).toContainText("3 条事件");
 
-  // 3. Top "what changed while you were away" banner (2 added + 1 edited old block), zero overlap with scroll area.
-  const banner = page.getByTestId("changes-since-banner");
-  await expect(banner).toBeVisible();
-  await expect(banner).toContainText("While you were away: 2 new blocks, 1 edited block");
-
-  // Verify the banner sits strictly above the scrollable timeline (never overlaps prose).
-  const bannerBox = await banner.boundingBox();
-  const timelineBox = await page.locator(".app-message-timeline").boundingBox();
-  expect(bannerBox).not.toBeNull();
-  expect(timelineBox).not.toBeNull();
-  expect(bannerBox!.y + bannerBox!.height).toBeLessThanOrEqual(timelineBox!.y + 1);
-
-  // Open jumpable list and verify edited old block + added new blocks are listed and jumpable.
-  await banner.getByTestId("changes-since-toggle").click();
-  const list = banner.getByTestId("changes-since-list");
-  await expect(list).toBeVisible();
-  await expect(list.getByTestId("changes-since-jump-old-status-block")).toContainText("Edited");
-  await expect(list.getByTestId("changes-since-jump-new-msg-1")).toContainText("New");
-
-  // Clicking the jump item closes the dropdown and scrolls to the edited old block.
-  await list.getByTestId("changes-since-jump-old-status-block").click();
-  await expect(list).toHaveCount(0);
+  // 3. Top "While you were away" banner is removed so only solid off-viewport cursors sit below the header;
+  //    block-level Edited/New badges remain visible on changed blocks.
+  await expect(page.getByTestId("changes-since-banner")).toHaveCount(0);
   await expect(page.locator('[data-testid="block-change-badge"][data-block-change-kind="edited"]')).toBeVisible();
   await expect(page.locator('[data-testid="block-change-badge"][data-block-change-kind="added"]')).toHaveCount(2);
 });
@@ -575,7 +556,7 @@ test("execution-backed Agent->Agent folds and dual-role messages stay stable und
 
   await page.goto("/app/personal-sspaceperso/channels/general-cchannelgen", { waitUntil: "domcontentloaded" });
 
-  await expect(page.getByTestId("changes-since-banner")).toContainText("While you were away: 2 new blocks, 1 edited block");
+  await expect(page.getByTestId("changes-since-banner")).toHaveCount(0);
   await expect(page.getByTestId("completed-task-fold")).toHaveCount(6);
   await expect(page.getByTestId("pr-lifecycle-fold")).toHaveCount(1);
 
