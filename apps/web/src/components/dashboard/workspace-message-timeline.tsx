@@ -1697,7 +1697,7 @@ export const MessageTimeline = memo(function MessageTimeline({
       direction: "above",
       viewerUserId,
       actorColors: workingCursorColors,
-      railPositions: cursorPartition.railPositions,
+      anchorXByActor: cursorPartition.anchorXByActor,
       persistedWorkStartedAtByInstance,
       noStaticActionAgentIds,
       resolveActor: resolveOffscreenActor,
@@ -1726,7 +1726,7 @@ export const MessageTimeline = memo(function MessageTimeline({
       color,
       waitingOnViewer: false,
       active: false,
-      railPosition: 0.08,
+      anchorX: 0,
       since: 0,
     };
     const waitingItems = items.filter((item) => item.waitingOnViewer);
@@ -1734,7 +1734,7 @@ export const MessageTimeline = memo(function MessageTimeline({
     return [...waitingItems, humanItem, ...otherItems];
   }, [
     cursorPartition.above,
-    cursorPartition.railPositions,
+    cursorPartition.anchorXByActor,
     humanAboveTarget,
     noStaticActionAgentIds,
     persistedWorkStartedAtByInstance,
@@ -1750,14 +1750,14 @@ export const MessageTimeline = memo(function MessageTimeline({
       direction: "below",
       viewerUserId,
       actorColors: workingCursorColors,
-      railPositions: cursorPartition.railPositions,
+      anchorXByActor: cursorPartition.anchorXByActor,
       persistedWorkStartedAtByInstance,
       noStaticActionAgentIds,
       resolveActor: resolveOffscreenActor,
     }),
     [
       cursorPartition.below,
-      cursorPartition.railPositions,
+      cursorPartition.anchorXByActor,
       noStaticActionAgentIds,
       persistedWorkStartedAtByInstance,
       recentOffscreenUpdates,

@@ -11,6 +11,7 @@ import {
   formatWorkingCursorAction,
   formatWorkingCursorElapsed,
   isWorkingCursorWaitingOnViewer,
+  layoutOffscreenCursorOffsets,
   resolveWorkingActorDisplayName,
   type OffscreenActivityItem,
 } from "./working-cursor-state";
@@ -173,12 +174,18 @@ function OffscreenEdgeActorPill({
   direction,
   isPrimaryStatus,
   compact,
+  buttonRef,
+  style,
+  anchorX,
   onJump,
 }: {
   item: OffscreenActivityItem;
   direction: "above" | "below";
   isPrimaryStatus: boolean;
   compact: boolean;
+  buttonRef?: (node: HTMLButtonElement | null) => void;
+  style?: CSSProperties;
+  anchorX?: number;
   onJump: (blockId: string, sequence?: number) => void;
 }) {
   const Icon = direction === "above" ? ChevronUp : ChevronDown;
@@ -195,6 +202,7 @@ function OffscreenEdgeActorPill({
 
   return (
     <button
+      ref={buttonRef}
       type="button"
       data-testid={item.testId}
       data-offscreen-actor={item.actorKey}
@@ -202,19 +210,20 @@ function OffscreenEdgeActorPill({
       data-block-id={item.blockId}
       data-active={item.active ? "true" : undefined}
       data-waiting-on-viewer={item.waitingOnViewer ? "true" : undefined}
+      data-offscreen-anchor-x={anchorX !== undefined ? String(Math.round(anchorX)) : undefined}
+      style={style}
       onClick={() => onJump(item.blockId, item.sequence)}
       aria-label={item.ariaLabel ?? `${fullLabel} (${direction === "above" ? "above viewport" : "below viewport"}, click to jump)`}
       title={`${fullLabel}（点击跳转）`}
-      className="group/edge-pill inline-flex max-w-full shrink-0 cursor-pointer items-center px-[3px] py-0.5 text-left focus-visible:outline-none"
+      className="group/edge-pill inline-flex max-w-full shrink-0 cursor-pointer items-center py-0.5 text-left focus-visible:outline-none"
     >
       <span
         style={{ backgroundColor: solidBg, color: "#ffffff", "--offscreen-color": solidBg } as CSSProperties}
         className={cn(
           "app-offscreen-edge-pill relative inline-flex h-[24px] max-w-full items-center gap-1.5 overflow-hidden rounded-full pl-[2px] pr-2.5 text-[12px] font-semibold leading-none text-white transition-[filter] hover:brightness-95 motion-reduce:animate-none",
           direction === "above"
-            ? "animate-[app-offscreen-pill-enter-above_360ms_cubic-bezier(0.22,1,0.36,1)_both]"
-            : "animate-[app-offscreen-pill-enter-below_360ms_cubic-bezier(0.22,1,0.36,1)_both]",
-          item.active && "is-gliding",
+            ? "animate-[app-offscreen-pill-enter-above_240ms_cubic-bezier(0.22,1,0.36,1)_both]"
+            : "animate-[app-offscreen-pill-enter-below_240ms_cubic-bezier(0.22,1,0.36,1)_both]",
           "group-focus-visible/edge-pill:outline-2 group-focus-visible/edge-pill:outline-offset-1 group-focus-visible/edge-pill:outline-primary",
         )}
       >
@@ -249,11 +258,37 @@ function OffscreenEdgeActorPill({
   );
 }
 
+const OFFSCREEN_EDGE_GAP_PX = 6;
+
+interface EdgeMeasurements {
+  readonly trackWidth: number;
+  readonly itemWidths: Readonly<Record<string, number>>;
+  readonly overflowWidth: number;
+}
+
+const EMPTY_EDGE_MEASUREMENTS: EdgeMeasurements = {
+  trackWidth: 0,
+  itemWidths: {},
+  overflowWidth: 0,
+};
+
+function edgeMeasurementsEqual(a: EdgeMeasurements, b: EdgeMeasurements): boolean {
+  if (Math.abs(a.trackWidth - b.trackWidth) > 1) return false;
+  if (Math.abs(a.overflowWidth - b.overflowWidth) > 1) return false;
+  const aKeys = Object.keys(a.itemWidths);
+  const bKeys = Object.keys(b.itemWidths);
+  if (aKeys.length !== bKeys.length) return false;
+  return aKeys.every((key) => {
+    const bw = b.itemWidths[key];
+    return bw !== undefined && Math.abs((a.itemWidths[key] ?? 0) - bw) <= 1;
+  });
+}
+
 /**
  * Unified off-viewport solid-color cursor edge rail placed at the top or bottom
  * of the viewport whenever AI Agents or Humans are working/located outside the
- * visible region. Uses the exact same pure solid-color cursor visual as in-document
- * cursors; clicking jumps straight to that collaborator's block.
+ * visible region. Each off-viewport cursor holds the same horizontal position it
+ * has while on screen; clicking jumps straight to that collaborator's block.
  */
 export function WorkingCursorEdgeCounter({
   direction,
@@ -268,42 +303,51 @@ export function WorkingCursorEdgeCounter({
   items?: readonly OffscreenActivityItem[];
   onJump: (blockId: string, sequence?: number) => void;
   className?: string;
-  /** `"track"` spans the viewport edge with continuous horizontal sliding; `"compact"` fits narrow margins. */
+  /** `"track"` spans the viewport edge aligned to each cursor's in-document X; `"compact"` fits narrow margins. */
   layout?: "track" | "compact";
 }) {
   const trackRef = useRef<HTMLDivElement | null>(null);
-  const carriageRef = useRef<HTMLDivElement | null>(null);
-  const [travelPx, setTravelPx] = useState(0);
+  const itemNodesRef = useRef<Map<string, HTMLButtonElement>>(new Map());
+  const overflowRef = useRef<HTMLButtonElement | null>(null);
+  const [measurements, setMeasurements] = useState<EdgeMeasurements>(EMPTY_EDGE_MEASUREMENTS);
 
   const hasItems = Boolean(items && items.length > 0);
   const visibleItems = hasItems ? items!.slice(0, MAX_VISIBLE_EDGE_ACTORS) : [];
   const overflowItems = hasItems ? items!.slice(MAX_VISIBLE_EDGE_ACTORS) : [];
-  const primaryRailPosition = visibleItems.length > 0
-    ? visibleItems.reduce((sum, item) => sum + item.railPosition, 0) / visibleItems.length
-    : 0.5;
+  const visibleKeysSignature = visibleItems.map((item) => item.actorKey).join("|");
   const distinctBlockCount = hasItems
     ? new Set(items!.map((item) => item.blockId)).size
     : blockIds.length;
 
   useLayoutEffect(() => {
     if (!hasItems || layout !== "track") {
-      setTravelPx(0);
+      setMeasurements((prev) => (prev === EMPTY_EDGE_MEASUREMENTS ? prev : EMPTY_EDGE_MEASUREMENTS));
       return;
     }
     const track = trackRef.current;
-    const carriage = carriageRef.current;
-    if (!track || !carriage) return;
+    if (!track) return;
     const measure = () => {
-      const nextTravel = Math.max(0, track.clientWidth - carriage.offsetWidth);
-      setTravelPx((prev) => (Math.abs(prev - nextTravel) <= 1 ? prev : nextTravel));
+      const itemWidths: Record<string, number> = {};
+      for (const [key, node] of itemNodesRef.current) {
+        if (node.isConnected) itemWidths[key] = node.offsetWidth;
+      }
+      const next: EdgeMeasurements = {
+        trackWidth: track.clientWidth,
+        itemWidths,
+        overflowWidth: overflowRef.current?.isConnected ? overflowRef.current.offsetWidth : 0,
+      };
+      setMeasurements((prev) => (edgeMeasurementsEqual(prev, next) ? prev : next));
     };
     measure();
     if (typeof ResizeObserver !== "function") return;
     const observer = new ResizeObserver(measure);
     observer.observe(track);
-    observer.observe(carriage);
+    for (const node of itemNodesRef.current.values()) {
+      if (node.isConnected) observer.observe(node);
+    }
+    if (overflowRef.current?.isConnected) observer.observe(overflowRef.current);
     return () => observer.disconnect();
-  }, [hasItems, layout, visibleItems.length, overflowItems.length]);
+  }, [hasItems, layout, visibleKeysSignature, overflowItems.length]);
 
   if (!hasItems && blockIds.length === 0) return null;
 
@@ -330,43 +374,109 @@ export function WorkingCursorEdgeCounter({
     );
   }
 
-  const offsetPx = layout === "track" ? Math.round(travelPx * primaryRailPosition) : 0;
   const compact = layout === "compact";
   const firstStatusIndex = visibleItems.findIndex((item) => Boolean(item.liveInstanceId || item.action));
+  const layoutPlan = !compact && measurements.trackWidth > 0
+    ? layoutOffscreenCursorOffsets(
+      visibleItems.map((item) => ({
+        key: item.actorKey,
+        anchorX: item.anchorX,
+        width: measurements.itemWidths[item.actorKey] ?? 0,
+      })),
+      measurements.trackWidth,
+      {
+        gapPx: OFFSCREEN_EDGE_GAP_PX,
+        reserveRightPx: overflowItems.length > 0 && measurements.overflowWidth > 0
+          ? measurements.overflowWidth + OFFSCREEN_EDGE_GAP_PX
+          : 0,
+      },
+    )
+    : { positioned: false, offsets: new Map<string, number>() };
+
+  const isSingleTrackItem = !compact && visibleItems.length === 1 && overflowItems.length === 0;
+  const singleOffsetPx = isSingleTrackItem && layoutPlan.positioned
+    ? (layoutPlan.offsets.get(visibleItems[0]!.actorKey) ?? 0)
+    : 0;
+  const useAbsoluteItems = !compact && !isSingleTrackItem && layoutPlan.positioned;
+  const maxItemRightPx = useAbsoluteItems
+    ? visibleItems.reduce((maxRight, item) => {
+      const left = layoutPlan.offsets.get(item.actorKey) ?? 0;
+      const width = measurements.itemWidths[item.actorKey] ?? 0;
+      return Math.max(maxRight, left + width);
+    }, 0)
+    : 0;
+  const overflowOffsetPx = useAbsoluteItems && overflowItems.length > 0
+    ? Math.min(
+      maxItemRightPx + OFFSCREEN_EDGE_GAP_PX,
+      Math.max(0, measurements.trackWidth - measurements.overflowWidth),
+    )
+    : 0;
+
+  const setItemRef = (actorKey: string) => (node: HTMLButtonElement | null) => {
+    if (node) itemNodesRef.current.set(actorKey, node);
+    else itemNodesRef.current.delete(actorKey);
+  };
 
   const carriage = (
     <div
-      ref={carriageRef}
       data-testid={`working-cursor-edge-${direction}`}
       data-offscreen-count={distinctBlockCount}
       data-offscreen-actors={items!.length}
       data-offscreen-direction={direction}
-      data-offscreen-rail-pos={primaryRailPosition.toFixed(3)}
-      style={layout === "track" ? { transform: `translate3d(${offsetPx}px, 0, 0)` } : undefined}
+      style={isSingleTrackItem ? { transform: `translate3d(${singleOffsetPx}px, 0, 0)` } : undefined}
       className={cn(
-        "app-offscreen-edge-carriage relative z-10 inline-flex max-w-full items-center",
-        layout === "track" && "transition-transform duration-[520ms] ease-[cubic-bezier(0.22,1,0.36,1)] motion-reduce:transition-none",
-        compact && "flex-col items-start gap-0.5",
+        "app-offscreen-edge-carriage relative z-10",
+        compact
+          ? "inline-flex max-w-full flex-col items-start gap-0.5"
+          : useAbsoluteItems
+            ? "h-8 w-full"
+            : "inline-flex max-w-full items-center gap-1.5",
       )}
     >
-      {visibleItems.map((item, idx) => (
-        <OffscreenEdgeActorPill
-          key={item.actorKey}
-          item={item}
-          direction={direction}
-          isPrimaryStatus={idx === firstStatusIndex}
-          compact={compact}
-          onJump={onJump}
-        />
-      ))}
+      {visibleItems.map((item, idx) => {
+        const itemOffsetPx = useAbsoluteItems
+          ? (layoutPlan.offsets.get(item.actorKey) ?? 0)
+          : isSingleTrackItem
+            ? singleOffsetPx
+            : undefined;
+        return (
+          <OffscreenEdgeActorPill
+            key={item.actorKey}
+            item={item}
+            direction={direction}
+            isPrimaryStatus={idx === firstStatusIndex}
+            compact={compact}
+            buttonRef={!compact ? setItemRef(item.actorKey) : undefined}
+            anchorX={itemOffsetPx}
+            style={useAbsoluteItems
+              ? {
+                position: "absolute",
+                left: 0,
+                top: "50%",
+                transform: `translate3d(${itemOffsetPx ?? 0}px, -50%, 0)`,
+              }
+              : undefined}
+            onJump={onJump}
+          />
+        );
+      })}
       {overflowItems.length > 0 && (
         <button
+          ref={!compact ? overflowRef : undefined}
           type="button"
           data-offscreen-overflow={overflowItems.length}
+          style={useAbsoluteItems
+            ? {
+              position: "absolute",
+              left: 0,
+              top: "50%",
+              transform: `translate3d(${overflowOffsetPx}px, -50%, 0)`,
+            }
+            : undefined}
           onClick={() => onJump(overflowItems[0]!.blockId, overflowItems[0]!.sequence)}
           title={overflowItems.map((item) => (item.action ? `${item.name} · ${item.action}` : item.name)).join(" / ")}
           aria-label={`${overflowItems.length} more updating ${direction}`}
-          className="inline-flex shrink-0 cursor-pointer items-center px-[3px] py-0.5 focus-visible:outline-none"
+          className="inline-flex shrink-0 cursor-pointer items-center py-0.5 focus-visible:outline-none"
         >
           <span className="inline-flex h-[24px] items-center rounded-full bg-foreground/80 px-2 text-[11px] font-semibold leading-none text-background transition-opacity hover:opacity-90">
             +{overflowItems.length}

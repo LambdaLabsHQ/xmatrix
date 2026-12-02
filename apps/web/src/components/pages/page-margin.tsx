@@ -386,14 +386,14 @@ export function PageOffscreenCard({ side, entries, onJump }: {
           )}
           aria-hidden="true"
         >
-          {offscreenPeople.map((person, idx) => (
+          {offscreenPeople.map((person) => (
             <span
               key={person.key}
-              className="app-offscreen-avatar-slot inline-flex h-5 w-6 items-center justify-center"
+              className="app-offscreen-avatar-slot inline-flex h-5 w-5 items-center justify-center"
             >
               <span
-                className="app-offscreen-avatar-runner is-gliding will-change-transform inline-flex items-center justify-center rounded-full ring-[1.5px] animate-[app-offscreen-avatar-glide_2.6s_ease-in-out_infinite] motion-reduce:animate-none group-hover/edge-track:[animation-play-state:paused] group-focus-within/edge-track:[animation-play-state:paused]"
-                style={{ ["--tw-ring-color" as string]: person.color, animationDelay: `${(idx % 3) * -0.8}s` }}
+                className="app-offscreen-avatar-runner inline-flex items-center justify-center rounded-full ring-[1.5px]"
+                style={{ ["--tw-ring-color" as string]: person.color }}
               >
                 <Face
                   of={person.face}

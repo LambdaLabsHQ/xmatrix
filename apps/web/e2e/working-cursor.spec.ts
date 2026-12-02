@@ -86,13 +86,13 @@ test("working cursor shows off-viewport edit counter, jumps to old block on clic
   await closeChannelDetails(page);
   await expect(rail).toHaveCount(0);
 
-  // Viewer stayed at the bottom (never auto-jumped!) and sees the sliding off-viewport avatar showing who is doing what above.
+  // Viewer stayed at the bottom (never auto-jumped!) and sees the off-viewport cursor showing who is doing what above.
   await expect(bottomRow).toBeVisible();
   const aboveCounter = page.getByTestId("working-cursor-edge-above");
   await expect(aboveCounter).toBeVisible();
   await expect(aboveCounter).toHaveAttribute("data-offscreen-count", "1");
   await expect(aboveCounter.locator(".identity-avatar-face")).toHaveCount(1);
-  await expect(aboveCounter.locator(".app-offscreen-edge-pill.is-gliding")).toHaveCount(1);
+  await expect(aboveCounter.locator(".app-offscreen-edge-pill")).toHaveCount(1);
   await expect(aboveCounter).toContainText(space.agents[0]!.instances[0]!.label);
   await expect(aboveCounter).toContainText("正在改 · Section 3");
 
@@ -113,10 +113,16 @@ test("working cursor shows off-viewport edit counter, jumps to old block on clic
   await expect(aboveCounter.locator('[data-offscreen-actor="user:user-alice"]')).toContainText("Alice");
   await expect(aboveCounter.locator('[data-offscreen-actor="user:user-alice"]')).toContainText("正在写");
 
-  // Scrolling upward glides the off-viewport avatar carriage smoothly along the top edge rail.
-  const railPosBefore = await aboveCounter.getAttribute("data-offscreen-rail-pos");
+  // Once off-viewport blocks have measured their in-document X, further scrolling must keep pills horizontally steady.
   await page.locator(".app-message-timeline").evaluate((el) => { el.scrollTop = Math.max(0, el.scrollTop - 420); });
-  await expect.poll(() => aboveCounter.getAttribute("data-offscreen-rail-pos")).not.toBe(railPosBefore);
+  await page.waitForTimeout(160);
+  const agentPillAfterFirstScroll = await aboveCounter.locator(`[data-offscreen-actor="agent:${editorInstanceId}"]`).boundingBox();
+  expect(agentPillAfterFirstScroll).not.toBeNull();
+  await page.locator(".app-message-timeline").evaluate((el) => { el.scrollTop = el.scrollTop + 240; });
+  await page.waitForTimeout(160);
+  const agentPillAfterSecondScroll = await aboveCounter.locator(`[data-offscreen-actor="agent:${editorInstanceId}"]`).boundingBox();
+  expect(agentPillAfterSecondScroll).not.toBeNull();
+  expect(Math.abs(agentPillAfterSecondScroll!.x - agentPillAfterFirstScroll!.x)).toBeLessThanOrEqual(1);
 
   await page.screenshot({ path: testInfo.outputPath("working-cursor-offscreen-counter.png") });
 
@@ -1400,4 +1406,87 @@ test("cursor FLIP glide animates smoothly across blocks and settles with zero re
   }));
   expect(reducedState.logCount).toBe(beforeReducedCount);
   expect(reducedState.transform).toBe("none");
+});
+
+test("off-viewport cursors keep the exact horizontal X coordinate they have on screen and never drift on scroll", async ({ page }) => {
+  await page.setViewportSize({ width: 1360, height: 860 });
+  const space = workingAgentsSpace(2, "alignx", { focusedInstances: 2 });
+  const inst1 = space.agents[0]!.instances[0]!;
+  const inst2 = space.agents[1]!.instances[0]!;
+  const history = channelHistory(28, "alignx", (row) => {
+    if (row === 3) return "Short anchor";
+    if (row === 26) return "Medium anchor line placing cursor right";
+    return `Filler paragraph ${row}: keeps the channel tall enough to scroll anchored cursors both above and below the viewport.`;
+  });
+  const topTargetId = history[2]!.messageId;
+  const bottomTargetId = history[25]!.messageId;
+
+  const send = await openWorkingAgentsSpace(page, space, history, "Filler paragraph 28:");
+  await closeChannelDetails(page);
+
+  const sendPresence = (inst: { id: string; label: string }, blockId: string, object: string) => send({
+    type: "working_presence",
+    channelId: E2E_CHANNEL.id,
+    record: {
+      actor: { kind: "agent", id: inst.id, name: inst.label },
+      blockId,
+      verb: "editing",
+      object,
+      since: Date.now() - 10_000,
+    },
+  });
+
+  // 1. Place Agent 2 on a long line near the bottom (currently in-view) and record its exact on-screen pill X.
+  sendPresence(inst2, bottomTargetId, "长行对齐");
+  const bottomRow = page.locator(`[id="message:${bottomTargetId}"]`);
+  const bottomInlineFlag = bottomRow.locator('[data-working-cursor-flag="true"]');
+  await expect(bottomInlineFlag).toBeVisible();
+  const bottomOnscreenBox = await bottomInlineFlag.boundingBox();
+  expect(bottomOnscreenBox).not.toBeNull();
+  const bottomRowContentLeft = await bottomRow.evaluate((el) => {
+    const row = el.querySelector<HTMLElement>(".app-message-row") ?? el;
+    return row.getBoundingClientRect().left + (Number.parseFloat(getComputedStyle(row).paddingLeft || "0") || 0);
+  });
+  expect(bottomOnscreenBox!.x - bottomRowContentLeft).toBeGreaterThan(180);
+
+  // 2. Scroll to the top so Block 26 moves far below the viewport; its off-viewport pill must keep the same X.
+  await page.locator(".app-message-timeline").evaluate((el) => { el.scrollTop = 0; });
+  const belowEdge = page.getByTestId("working-cursor-edge-below");
+  const agent2BelowPill = belowEdge.locator(`[data-offscreen-actor="agent:${inst2.id}"] .app-offscreen-edge-pill`);
+  await expect(agent2BelowPill).toBeVisible();
+  const agent2OffscreenTopScroll = await agent2BelowPill.boundingBox();
+  expect(agent2OffscreenTopScroll).not.toBeNull();
+  expect(Math.abs(agent2OffscreenTopScroll!.x - bottomOnscreenBox!.x)).toBeLessThanOrEqual(4);
+
+  // 3. Place Agent 1 on Block 3 (now in-view near the top) and record its exact on-screen pill X.
+  sendPresence(inst1, topTargetId, "短行对齐");
+  const topRow = page.locator(`[id="message:${topTargetId}"]`);
+  const topInlineFlag = topRow.locator('[data-working-cursor-flag="true"]');
+  await expect(topInlineFlag).toBeVisible();
+  const topOnscreenBox = await topInlineFlag.boundingBox();
+  expect(topOnscreenBox).not.toBeNull();
+  expect(topOnscreenBox!.x).toBeLessThan(bottomOnscreenBox!.x - 100);
+
+  // 4. Scroll down in steps: Block 26 stays below (must NOT drift horizontally), then scroll to bottom so Block 3 goes above.
+  await page.locator(".app-message-timeline").evaluate((el) => { el.scrollTop = 360; });
+  await page.waitForTimeout(120);
+  const agent2MidScroll = await agent2BelowPill.boundingBox();
+  expect(agent2MidScroll).not.toBeNull();
+  expect(Math.abs(agent2MidScroll!.x - agent2OffscreenTopScroll!.x)).toBeLessThanOrEqual(1);
+
+  await page.getByRole("button", { name: "Jump to end" }).click();
+  await expect(bottomRow).toBeVisible();
+  const aboveEdge = page.getByTestId("working-cursor-edge-above");
+  const agent1AbovePill = aboveEdge.locator(`[data-offscreen-actor="agent:${inst1.id}"] .app-offscreen-edge-pill`);
+  await expect(agent1AbovePill).toBeVisible();
+  const agent1OffscreenBottom = await agent1AbovePill.boundingBox();
+  expect(agent1OffscreenBottom).not.toBeNull();
+  expect(Math.abs(agent1OffscreenBottom!.x - topOnscreenBox!.x)).toBeLessThanOrEqual(4);
+
+  // Scrolling partway back up must keep Agent 1's off-viewport pill rock-solid horizontally.
+  await page.locator(".app-message-timeline").evaluate((el) => { el.scrollTop = Math.max(0, el.scrollTop - 320); });
+  await page.waitForTimeout(160);
+  const agent1MidScroll = await agent1AbovePill.boundingBox();
+  expect(agent1MidScroll).not.toBeNull();
+  expect(Math.abs(agent1MidScroll!.x - agent1OffscreenBottom!.x)).toBeLessThanOrEqual(1);
 });
