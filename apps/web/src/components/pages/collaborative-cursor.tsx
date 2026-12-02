@@ -1,12 +1,13 @@
 "use client";
 
-import { memo, type MouseEvent as ReactMouseEvent } from "react";
+import { memo, useRef, type MouseEvent as ReactMouseEvent } from "react";
 import type { FaceOf } from "@xmatrix/protocol";
 import { cn } from "@/lib/utils";
 import { useNow } from "../dashboard/agent-work-intent";
 import { Face } from "../dashboard/face";
 import { workElapsed } from "../dashboard/live-work-mark";
 import { useInstanceLiveProgress } from "../dashboard/use-channel-live";
+import { useCursorGlide } from "./cursor-motion";
 import {
   buildUnifiedPageCursorElement,
   type PageCursorAwarenessUser,
@@ -14,6 +15,12 @@ import {
 } from "./page-cursor-dom";
 
 export interface CollaborativeCursorNodeOptions {
+  /** Stable per-actor identity (`"${actorKind}:${actorId}"`) for cross-block FLIP glide tracking. */
+  readonly actorKey?: string;
+  /** Host block id so intra-block live streaming keeps the caret razor-locked to incoming glyphs. */
+  readonly blockId?: string;
+  /** True while this host block is actively streaming characters out. */
+  readonly streaming?: boolean;
   readonly color: string;
   readonly actorKind: "agent" | "user";
   readonly label?: string;
@@ -139,6 +146,9 @@ export function buildPageCursorElement(
  * - Clicking any cursor flag opens `CursorInstancePopover` (avatar, live steps, model/machine, Trace/Stop).
  */
 export function PageCollaborativeCursor({
+  actorKey,
+  blockId,
+  streaming = false,
   color,
   actorKind = "agent",
   label,
@@ -153,6 +163,9 @@ export function PageCollaborativeCursor({
   onFlagClick,
   className,
 }: CollaborativeCursorNodeOptions & { className?: string }) {
+  const rootRef = useRef<HTMLSpanElement | null>(null);
+  const resolvedActorKey = actorKey ?? (liveInstanceId ? `${actorKind}:${liveInstanceId}` : undefined);
+  useCursorGlide(rootRef, resolvedActorKey, { blockId, streaming: streaming || typing });
   const showFlag = Boolean(label) && (live || parked);
   const flagPaddingClass = face ? "gap-1.5 pl-[2px] pr-2.5" : "gap-1 px-2.5";
   const flagContent = (
@@ -184,10 +197,12 @@ export function PageCollaborativeCursor({
   const flagStyle = { backgroundColor: color, color: "#ffffff" };
   return (
     <span
+      ref={rootRef}
       role={statusAriaLabel && !liveInstanceId ? "status" : undefined}
       aria-label={statusAriaLabel && !liveInstanceId ? statusAriaLabel : undefined}
       data-working-cursor-caret="true"
       data-inline-caret-flag="true"
+      data-cursor-actor-key={resolvedActorKey}
       data-cursor-state={live ? "active" : parked ? "idle" : "settling"}
       data-working-cursor-actor-kind={actorKind}
       data-working-cursor-typing={typing ? "true" : undefined}
