@@ -291,6 +291,15 @@ export interface GitHubFactUpsertOutcome {
   failureAlertBody?: string;
 }
 
+const MAX_GITHUB_FACT_UPSERT_ATTEMPTS = 3;
+
+function githubFactAttemptCommandId(commandId: string, attempt: number): string {
+  const base = commandId.slice(0, 200);
+  if (attempt === 0) return base;
+  const suffix = `:r${attempt}`;
+  return `${base.slice(0, 200 - suffix.length)}${suffix}`;
+}
+
 /**
  * Upsert a Channel's single in-place GitHub fact block (`app:github:pr:...`,
  * `app:github:commit:...`, or `app:github:run:...`). Appends on first sight,
@@ -317,15 +326,18 @@ export async function upsertChannelGitHubFact<TMerge extends GitHubFactUpsertOut
   const { channelId, messageId, principal } = input;
   const subscribers = input.subscriberInstanceIds?.filter((id) => id.trim().length > 0) ?? [];
   return withPostgresMessageRequestScope(env, async (scope) => {
-    for (let attempt = 0; attempt < 2; attempt += 1) {
+    for (let attempt = 0; attempt < MAX_GITHUB_FACT_UPSERT_ATTEMPTS; attempt += 1) {
+      const attemptCommandId = githubFactAttemptCommandId(input.commandId, attempt);
       let updated: Awaited<ReturnType<typeof postgresMessageUpdateGitHubFact<TMerge>>> = null;
       try {
         updated = await postgresMessageUpdateGitHubFact(env, {
-          commandId: attempt === 0 ? input.commandId : `${input.commandId}:r${attempt}`.slice(0, 200),
+          commandId: attemptCommandId,
           channelId, messageId, principal, merge: input.merge,
         }, scope);
       } catch (error) {
-        if (error instanceof MessageAuthorityError && error.code === "version_conflict" && attempt === 0) {
+        if (error instanceof MessageAuthorityError &&
+            error.code === "message_version_conflict" &&
+            attempt + 1 < MAX_GITHUB_FACT_UPSERT_ATTEMPTS) {
           continue;
         }
         throw error;
@@ -370,7 +382,7 @@ export async function upsertChannelGitHubFact<TMerge extends GitHubFactUpsertOut
       let committed: Record<string, unknown>;
       try {
         committed = await appendChannelMessage(env, channelId, {
-          commandId: input.commandId,
+          commandId: attemptCommandId,
           messageId,
           channelId,
           body: outcome.body,
@@ -380,7 +392,8 @@ export async function upsertChannelGitHubFact<TMerge extends GitHubFactUpsertOut
         });
       } catch (error) {
         if (error instanceof MessageAuthorityError &&
-            (error.code === "idempotency_conflict" || error.code === "message_already_exists") && attempt === 0) {
+            (error.code === "idempotency_conflict" || error.code === "message_exists") &&
+            attempt === 0) {
           continue;
         }
         throw error;
@@ -427,7 +440,7 @@ export async function upsertChannelGitHubFact<TMerge extends GitHubFactUpsertOut
       }
       return { ok: true, mode: "appended", messageId, outcome, wokenLiveInstanceIds };
     }
-    throw new MessageAuthorityError("version_conflict", 409, "GitHub fact block changed concurrently");
+    throw new MessageAuthorityError("message_version_conflict", 409, "GitHub fact block changed concurrently");
   });
 }
 
