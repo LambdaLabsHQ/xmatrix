@@ -2045,7 +2045,7 @@ pub async fn load_full_channel_history(
     token: &str,
     channel_id: &str,
 ) -> error::Result<Vec<protocol::ChannelMessage>> {
-    load_channel_history_bounded(hub_url, token, channel_id, None).await
+    load_channel_history_bounded(hub_url, token, channel_id, None, false).await
 }
 
 async fn load_channel_history_bounded(
@@ -2053,6 +2053,7 @@ async fn load_channel_history_bounded(
     token: &str,
     channel_id: &str,
     limit: Option<usize>,
+    skip_work_activity: bool,
 ) -> error::Result<Vec<protocol::ChannelMessage>> {
     // The machine daemon holds a shared validated history cache; when this
     // process was spawned with request-broker access, one broker call replaces
@@ -2062,6 +2063,9 @@ async fn load_channel_history_bounded(
     {
         report_repaired_history(hub_url, &repairs, unreadable).await;
         sort_channel_history(&mut messages);
+        if skip_work_activity {
+            messages.retain(|msg| !protocol::is_work_activity(msg.metadata.as_ref()));
+        }
         if let Some(limit) = limit
             && messages.len() > limit
         {
@@ -2069,27 +2073,8 @@ async fn load_channel_history_bounded(
         }
         return Ok(messages);
     }
-    load_hub_channel_history_bounded(hub_url, token, channel_id, limit).await
-}
-
-/// Every page (or the newest `limit` messages) of a Channel's history, read from the Hub.
-async fn load_hub_channel_history_bounded(
-    hub_url: &str,
-    token: &str,
-    channel_id: &str,
-    limit: Option<usize>,
-) -> error::Result<Vec<protocol::ChannelMessage>> {
-    load_hub_channel_history_pages(hub_url, token, channel_id, limit, false).await
-}
-
-/// Document-order channel history (`order=position`), paginated via `beforePosition` + `beforeMessageId`.
-async fn load_hub_channel_history_by_position(
-    hub_url: &str,
-    token: &str,
-    channel_id: &str,
-    limit: Option<usize>,
-) -> error::Result<Vec<protocol::ChannelMessage>> {
-    load_hub_channel_history_pages(hub_url, token, channel_id, limit, true).await
+    load_hub_channel_history_pages(hub_url, token, channel_id, limit, false, skip_work_activity)
+        .await
 }
 
 #[derive(PartialEq, Eq)]
@@ -2104,6 +2089,7 @@ async fn load_hub_channel_history_pages(
     channel_id: &str,
     limit: Option<usize>,
     by_position: bool,
+    skip_work_activity: bool,
 ) -> error::Result<Vec<protocol::ChannelMessage>> {
     let mut cursor: Option<ChannelHistoryCursor> = None;
     let mut pages: Vec<Vec<protocol::ChannelMessage>> = Vec::new();
@@ -2189,6 +2175,7 @@ async fn load_hub_channel_history_pages(
         let deduped: Vec<protocol::ChannelMessage> = page
             .into_iter()
             .filter(|msg| seen_message_ids.insert(msg.message_id.clone()))
+            .filter(|msg| !skip_work_activity || !protocol::is_work_activity(msg.metadata.as_ref()))
             .collect();
         collected += deduped.len();
         pages.push(deduped);
@@ -2345,9 +2332,9 @@ async fn cmd_channel_history(
 ) -> error::Result<()> {
     let history_future = async {
         if order == Some(ChannelHistoryOrder::Position) {
-            load_hub_channel_history_by_position(hub_url, token, channel_id, limit).await
+            load_hub_channel_history_pages(hub_url, token, channel_id, limit, true, true).await
         } else {
-            load_channel_history_bounded(hub_url, token, channel_id, limit).await
+            load_channel_history_bounded(hub_url, token, channel_id, limit, true).await
         }
     };
     let (messages_result, context_result) = join(
@@ -4129,5 +4116,77 @@ mod tests {
             std::fs::read(&local[&("msg-b".into(), "att-b".into())]).unwrap(),
             b"png-bytes-b!"
         );
+    }
+
+    #[tokio::test]
+    async fn bounded_history_limit_skips_hidden_work_activity_rows() {
+        let _ = rustls::crypto::ring::default_provider().install_default();
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = listener.local_addr().unwrap();
+        let server = std::thread::spawn(move || {
+            use std::io::{Read, Write};
+            for request_index in 0..2 {
+                let (mut stream, _) = listener.accept().unwrap();
+                let mut buf = [0u8; 4096];
+                let n = stream.read(&mut buf).unwrap();
+                let req = String::from_utf8_lossy(&buf[..n]);
+                let body = if request_index == 0 {
+                    assert!(req.contains("limit=2"), "{req}");
+                    serde_json::json!({
+                        "messages": [
+                            {
+                                "messageId": "m-2", "channelId": "ch-1", "sequence": 2,
+                                "from": { "kind": "agent", "label": "claude:1" },
+                                "body": "reply", "sentAt": "2026-12-02T09:56:39Z"
+                            },
+                            {
+                                "messageId": "m-3", "channelId": "ch-1", "sequence": 3,
+                                "from": { "kind": "agent", "label": "claude:1" },
+                                "body": "working", "sentAt": "2026-12-02T09:56:40Z",
+                                "metadata": {
+                                    "xmatrixProvenance": "activity",
+                                    "xmatrixActivity": { "kind": "work", "startedAt": "2026-12-02T09:56:40Z", "steps": [] }
+                                }
+                            }
+                        ],
+                        "hasMore": true
+                    })
+                } else {
+                    assert!(req.contains("beforeSequence=2"), "{req}");
+                    serde_json::json!({
+                        "messages": [
+                            {
+                                "messageId": "m-1", "channelId": "ch-1", "sequence": 1,
+                                "from": { "kind": "user", "label": "Daniel" },
+                                "body": "with screenshot", "sentAt": "2026-12-02T09:56:33Z"
+                            }
+                        ],
+                        "hasMore": false
+                    })
+                }
+                .to_string();
+                let response = format!(
+                    "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                    body.len(),
+                    body
+                );
+                stream.write_all(response.as_bytes()).unwrap();
+            }
+        });
+
+        let messages = super::load_hub_channel_history_pages(
+            &format!("http://{addr}"),
+            "test-token",
+            "ch-1",
+            Some(2),
+            false,
+            true,
+        )
+        .await
+        .unwrap();
+        server.join().unwrap();
+
+        let ids: Vec<&str> = messages.iter().map(|m| m.message_id.as_str()).collect();
+        assert_eq!(ids, vec!["m-1", "m-2"]);
     }
 }
