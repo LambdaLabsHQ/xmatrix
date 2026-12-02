@@ -31,7 +31,7 @@ async function webWorkerFixture(prefix, openNextSource) {
   await mkdir(`${dir}/.open-next`);
   await writeFile(`${dir}/.open-next/worker.js`, openNextSource);
   await writeFile(`${dir}/package.json`, '{"type":"module"}');
-  for (const file of ["worker.mjs", "site-host.mjs"]) {
+  for (const file of ["worker.mjs", "site-host.mjs", "release-download.mjs"]) {
     await writeFile(`${dir}/${file}`, await readFile(new URL(`../apps/web/${file}`, import.meta.url)));
   }
   return dir;
@@ -207,6 +207,138 @@ test("Web pipes fixed-length download streams through FixedLengthStream so worke
   } finally {
     if (previousFixedLength === undefined) delete globalThis.FixedLengthStream;
     else globalThis.FixedLengthStream = previousFixedLength;
+    await rm(dir, { recursive: true, force: true });
+  }
+});
+
+test("Web serves R2 release downloads directly from worker with SHA-256 edge caching and falls back to OpenNext for manifests", async () => {
+  const dir = await webWorkerFixture("xmatrix-r2-edge-cache-", `export default { fetch: (request) => {
+      const path = new URL(request.url).pathname;
+      return new Response("opennext:" + path, { status: 200 });
+    } };`);
+  const previousCaches = globalThis.caches;
+  const stored = new Map();
+  const fakeEdgeCache = {
+    async match(req) {
+      const entry = stored.get(req.url);
+      if (!entry) return undefined;
+      const range = req.headers.get("range");
+      if (range) {
+        const match = /^bytes=(\d+)-(\d+)$/u.exec(range);
+        if (!match) return undefined;
+        const start = Number(match[1]);
+        const end = Number(match[2]);
+        const slice = entry.bytes.subarray(start, end + 1);
+        const headers = new Headers(entry.headers);
+        headers.set("content-length", String(slice.byteLength));
+        headers.set("content-range", `bytes ${start}-${end}/${entry.bytes.byteLength}`);
+        headers.set("cf-cache-status", "HIT");
+        return new Response(slice, { status: 206, headers });
+      }
+      const headers = new Headers(entry.headers);
+      headers.set("cf-cache-status", "HIT");
+      return new Response(entry.bytes, { status: 200, headers });
+    },
+    async put(req, res) {
+      const bytes = new Uint8Array(await res.arrayBuffer());
+      stored.set(req.url, { bytes, headers: new Headers(res.headers) });
+    },
+  };
+  globalThis.caches = { default: fakeEdgeCache };
+  try {
+    const { default: worker } = await import(pathToFileURL(`${dir}/worker.mjs`));
+    const payload = new TextEncoder().encode("0123456789");
+    const sha256 = "a".repeat(64);
+    const key = "releases/desktop-v4.9.1/xMatrix-4.9.1-arm64.dmg";
+    const pointer = JSON.stringify({
+      schemaVersion: 1,
+      component: "desktop",
+      channel: "stable",
+      releaseTag: "desktop-v4.9.1",
+      prefix: "releases/desktop-v4.9.1",
+      files: [{ name: "xMatrix-4.9.1-arm64.dmg", key, size: payload.byteLength, contentType: "application/x-apple-diskimage", sha256 }],
+    });
+    let r2BinaryGets = 0;
+    const env = {
+      ASSETS: { fetch: async () => new Response(null, { status: 404 }) },
+      RELEASE_ASSETS: {
+        async get(objectKey, options) {
+          if (objectKey === "channels/desktop/stable.json") {
+            return { body: new Response(pointer).body, size: pointer.length, httpEtag: '"ptr"', writeHttpMetadata() {} };
+          }
+          if (objectKey !== key) return null;
+          r2BinaryGets += 1;
+          const bytes = options?.range
+            ? payload.subarray(options.range.offset, options.range.offset + options.range.length)
+            : payload;
+          return {
+            body: new Response(bytes).body,
+            size: payload.byteLength,
+            httpEtag: '"dmg-etag"',
+            writeHttpMetadata(headers) { headers.set("content-type", "application/x-apple-diskimage"); },
+          };
+        },
+      },
+    };
+    const pending = [];
+    const ctx = { waitUntil: (promise) => pending.push(promise) };
+
+    // 1. Mutable alias misses edge cache, streams directly from R2, and warms edge cache by sha256.
+    const first = await worker.fetch(new Request("https://xmatrix.sh/api/desktop/releases/stable/latest-arm64.dmg"), env, ctx);
+    assert.equal(first.status, 200);
+    assert.equal(first.headers.get("content-length"), "10");
+    assert.equal(first.headers.get("cache-control"), "no-store");
+    assert.equal(first.headers.get("content-disposition"), 'attachment; filename="xMatrix-4.9.1-arm64.dmg"');
+    assert.equal(await first.text(), "0123456789");
+    await Promise.all(pending);
+    assert.equal(r2BinaryGets, 2); // 1 for client stream + 1 independent read to warm cache without tee()
+    const cachedKey = `https://xmatrix.sh/__release-cache/${sha256}/xMatrix-4.9.1-arm64.dmg`;
+    assert.equal(stored.get(cachedKey)?.headers.get("cache-control"), "public, max-age=31536000, immutable");
+
+    // 2. Versioned URL hits the same sha256 edge cache entry with 0 extra R2 binary reads and immutable client cache.
+    const second = await worker.fetch(new Request("https://xmatrix.sh/api/desktop/releases/stable/xMatrix-4.9.1-arm64.dmg"), env, ctx);
+    assert.equal(second.status, 200);
+    assert.equal(second.headers.get("cf-cache-status"), "HIT");
+    assert.equal(second.headers.get("content-length"), "10");
+    assert.equal(second.headers.get("cache-control"), "public, max-age=31536000, immutable");
+    assert.equal(await second.text(), "0123456789");
+    assert.equal(r2BinaryGets, 2);
+
+    // 3. Range resume hits edge cache and returns 206 with exact Content-Length and Content-Range.
+    const ranged = await worker.fetch(
+      new Request("https://xmatrix.sh/api/desktop/releases/stable/latest-arm64.dmg", { headers: { range: "bytes=2-5" } }),
+      env,
+      ctx,
+    );
+    assert.equal(ranged.status, 206);
+    assert.equal(ranged.headers.get("cf-cache-status"), "HIT");
+    assert.equal(ranged.headers.get("content-length"), "4");
+    assert.equal(ranged.headers.get("content-range"), "bytes 2-5/10");
+    assert.equal(ranged.headers.get("cache-control"), "no-store");
+    assert.equal(await ranged.text(), "2345");
+    assert.equal(r2BinaryGets, 2);
+
+    // 4. HEAD hits edge cache without reading R2 binary again; invalid Range returns 416.
+    const head = await worker.fetch(new Request("https://xmatrix.sh/api/desktop/releases/stable/latest-arm64.dmg", { method: "HEAD" }), env, ctx);
+    assert.equal(head.status, 200);
+    assert.equal(head.headers.get("content-length"), "10");
+    assert.equal(await head.text(), "");
+    assert.equal(r2BinaryGets, 2);
+
+    const badRange = await worker.fetch(
+      new Request("https://xmatrix.sh/api/desktop/releases/stable/latest-arm64.dmg", { headers: { range: "bytes=999-" } }),
+      env,
+      ctx,
+    );
+    assert.equal(badRange.status, 416);
+    assert.equal(badRange.headers.get("content-range"), "bytes */10");
+
+    // 5. Manifest routes still fall through to OpenNext.
+    const manifest = await worker.fetch(new Request("https://xmatrix.sh/api/desktop/releases/latest"), env, ctx);
+    assert.equal(await manifest.text(), "opennext:/api/desktop/releases/latest");
+  } finally {
+    if (previousCaches === undefined) delete globalThis.caches;
+    else globalThis.caches = previousCaches;
     await rm(dir, { recursive: true, force: true });
   }
 });
