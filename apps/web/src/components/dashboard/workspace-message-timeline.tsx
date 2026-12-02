@@ -2047,7 +2047,14 @@ export const MessageTimeline = memo(function MessageTimeline({
                   <TimelineOpeningTail
                     key={`opening:${timelineListKey}`} scrollRoot={timelineScrollRoot} complete={openingComplete}
                     header={timelineHeader}
-                    footer={tailDraftHost ? <div ref={attachOpeningTailSlot} /> : undefined}
+                    footer={
+                      tailDraftHost || showDesktopTailTrigger ? (
+                        <>
+                          {tailDraftHost ? <div ref={attachOpeningTailSlot} /> : null}
+                          {showDesktopTailTrigger ? <div aria-hidden="true" className="min-h-24 w-full" /> : null}
+                        </>
+                      ) : undefined
+                    }
                     footerClassName={timelineFooterClassName}
                     onMeasured={handleOpeningMeasured} onListLanded={handleOpeningListLanded} onSettled={handleOpeningSettled}
                   >

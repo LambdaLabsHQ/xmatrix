@@ -1146,7 +1146,22 @@ export function WorkspaceShellView({ model }: { model: WorkspaceShellModel }) {
     },
     () => false,
   );
-  const desktopTailHasHistory = renderableHistory.length > 0 || Boolean(selectedThreadRootContext?.message);
+  const timelineLoading =
+    (loadingWorkspace && !(selectedChannel && timeline.length > 0)) ||
+    (!selectedChannel && channels.length === 0 && catalogPending) ||
+    Boolean(
+      selectedChannel &&
+      // A failed read is an answer: its error shows in place of the skeleton.
+      !historyError &&
+      (loadingHistory || !historyRenderAuthorized) &&
+      // Keep the last painted page while a refresh runs; only the
+      // empty window may show a skeleton.
+      timeline.length === 0,
+    );
+  const desktopTailHasHistory =
+    renderableHistory.length > 0 ||
+    timeline.length > 0 ||
+    Boolean(selectedThreadRootContext?.message);
   const mainDesktopDocumentTailEligible = Boolean(
     !isMobileViewport &&
     !companion &&
@@ -1159,7 +1174,7 @@ export function WorkspaceShellView({ model }: { model: WorkspaceShellModel }) {
     mainDesktopDocumentTailEligible &&
     !inlineDraftActive &&
     (
-      !desktopTailHasHistory ||
+      (!desktopTailHasHistory && !timelineLoading) ||
       openedDesktopTailChannelId === selectedChannel?.id ||
       selectedChannelHasDraftContent
     ),
@@ -1195,6 +1210,7 @@ export function WorkspaceShellView({ model }: { model: WorkspaceShellModel }) {
       !mainDesktopDocumentTailEligible ||
       !selectedChannel ||
       !canUseSelectedChannel ||
+      timelineLoading ||
       mainDesktopTailDraftOpen ||
       inlineDraftActive ||
       workspaceSearchOpen ||
@@ -1261,6 +1277,7 @@ export function WorkspaceShellView({ model }: { model: WorkspaceShellModel }) {
     mainDesktopTailDraftOpen,
     messagesEndRef,
     selectedChannel,
+    timelineLoading,
     timelineScrollRef,
     workspaceSearchOpen,
   ]);
@@ -1721,15 +1738,7 @@ export function WorkspaceShellView({ model }: { model: WorkspaceShellModel }) {
         // Until the list has answered, "no conversations" would be a guess:
         // the empty pane waits on the skeleton instead. Once local cache or
         // live state already has rows for the selected channel, paint them at once.
-        loading={((loadingWorkspace && !(selectedChannel && timeline.length > 0)) || (!selectedChannel && channels.length === 0 && catalogPending)) || Boolean(
-          selectedChannel &&
-          // A failed read is an answer: its error shows in place of the skeleton.
-          !historyError &&
-          (loadingHistory || !historyRenderAuthorized) &&
-          // Keep the last painted page while a refresh runs; only the
-          // empty window may show a skeleton.
-          timeline.length === 0
-        )}
+        loading={timelineLoading}
         highlightMessageId={highlightedMessageId ?? undefined}
         timeline={timeline}
         hasWorkDock={hasBottomDock}
