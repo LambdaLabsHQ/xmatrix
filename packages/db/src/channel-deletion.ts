@@ -62,7 +62,9 @@ export const CHANNEL_PURGE_STEPS: readonly { table: string; predicate: string }[
     "data.instances", "data.runs",
   ].map(table => ({
     table,
-    predicate: SPACE_SCOPED_CHANNEL_TABLES.has(table) ? "space_id=$1 AND channel_id=$2" : "channel_id=$2",
+    predicate: table === "data.messages"
+      ? "space_id=$1 AND channel_id=$2 AND container_kind='channel' AND (home_container_id IS NULL OR home_container_id=$2)"
+      : SPACE_SCOPED_CHANNEL_TABLES.has(table) ? "space_id=$1 AND channel_id=$2" : "channel_id=$2",
   })),
   // Message receipts and outbox rows may contain replay copies of erased bytes.
   { table: "data.idempotency_keys", predicate:
@@ -132,7 +134,8 @@ export async function purgeChannelRows(tx: DatabaseTransaction, input: {
   while (step < CHANNEL_PURGE_STEPS.length && removed < 2_000 && queries < 8 && performance.now() < deadline) {
     const { table, predicate } = CHANNEL_PURGE_STEPS[step]!;
     const limit = Math.min(500, 2_000 - removed);
-    const rows = await tx.query({ name: `channel_purge_${table.replace(".", "_")}_v2`, text:
+    const statementVersion = table === "data.messages" ? "v3" : "v2";
+    const rows = await tx.query({ name: `channel_purge_${table.replace(".", "_")}_${statementVersion}`, text:
       `DELETE FROM ${table} WHERE ctid IN (SELECT ctid FROM ${table}
         WHERE (${predicate}) AND $1::text IS NOT NULL AND $2::text IS NOT NULL
           AND $3::text IS NOT NULL AND $4::text IS NOT NULL LIMIT $5) RETURNING 1`,

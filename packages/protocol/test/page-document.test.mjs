@@ -113,6 +113,18 @@ test("markdown the schema does not model is kept verbatim", () => {
   assert.equal(out, "Footnote[^1] and <kbd>K</kbd>.\n\n[^1]: The note.\n");
 });
 
+test("canonical form deduplicates nested strong marks around CJK punctuation and links", () => {
+  // CommonMark flanking rules parse `**foo（bar）**baz**qux**` with nested
+  // `strong` nodes; ProseMirror's nodeFromJSON does not deduplicate same-rank
+  // marks on its own, which previously multiplied `****` across passes.
+  const input =
+    "低估了**混淆代理人（confused deputy）**风险：波及 **23,000 个仓库**，在权限下窃密（[GHSA-mrrh-fwg8-r2c3](https://github.com/advisories/GHSA-mrrh-fwg8-r2c3)）与**第二处**。\n";
+  const once = canonicalPageMarkdown(input);
+  assert.doesNotMatch(once, /\*{4}/);
+  assert.equal(canonicalPageMarkdown(once), once);
+  assert.ok(markdownToPageDoc(once).eq(markdownToPageDoc(input)));
+});
+
 test("an empty page is an empty document", () => {
   assert.equal(pageDocToMarkdown(markdownToPageDoc("")), "");
   assert.equal(markdownToPageDoc("").childCount, 1);
