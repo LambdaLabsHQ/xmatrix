@@ -237,9 +237,27 @@ export async function readHarnessReleaseTargets(database: AuthorityDatabase, inp
     });
 }
 
+const NODE_VERSION_FOOTER = /^Node\.js v\d+(?:\.\d+)*(?:-[^\s]+)?$/u;
+const STACK_OR_OBJECT_NOISE = /^(?:\s+\S.*|[{}],?)$/u;
+
+function errorSummaryLine(outputTail: string | undefined): string | undefined {
+  const lines = outputTail?.replace(/\r\n?/gu, "\n").split("\n") ?? [];
+  let end = lines.length - 1;
+  while (end >= 0 && !lines[end]?.trim()) end--;
+  if (end < 0) return undefined;
+  const last = lines[end]!.trim();
+  if (!NODE_VERSION_FOOTER.test(last)) return last;
+  for (let i = end - 1; i >= 0; i--) {
+    const raw = lines[i]!;
+    if (!raw.trim() || STACK_OR_OBJECT_NOISE.test(raw)) continue;
+    return raw.trim();
+  }
+  return last;
+}
+
 function boundedError(result: HarnessActionResult): string {
   if (result.status === "unsupported") return "This harness has no official recipe for that action on this platform";
-  const last = result.outputTail?.trim().split("\n").at(-1)?.trim();
+  const last = errorSummaryLine(result.outputTail);
   if (result.action === "login_start") {
     const timeout = last?.match(/^\[?no sign-in link after (\d+) seconds\]?\.?$/iu);
     if (timeout) return `The sign-in command did not print a sign-in link within ${timeout[1]} seconds.`;
