@@ -240,14 +240,48 @@ test("mobile 390x844 with 1 pending approval card keeps >=60% readable prose, sc
   expect(metrics!.tailVisibleInScrollport).toBe(true);
   await page.screenshot({ path: testInfo.outputPath("mobile-06-approval-collapsed-60pct.png") });
 
-  // Tapping the single-line reminder opens the approval sheet; Close dismisses it cleanly.
+  // Tapping the single-line reminder opens the approval sheet; upper prose stays unblurred,
+  // readable, and scrollable, and sheet stays <= 60% of viewport height.
   await bar.tap();
   const sheet = page.getByRole("dialog", { name: "Pending approvals" });
   await expect(sheet).toBeVisible();
   await expect(sheet.getByRole("heading", { name: "Send this email?" })).toBeVisible();
+  const sheetChrome = await page.evaluate(() => {
+    const scrim = document.querySelector<HTMLElement>('[data-testid="mobile-approvals-scrim"]');
+    const dialog = document.querySelector<HTMLElement>('[data-testid="mobile-approvals-sheet"]');
+    const scroller = document.querySelector<HTMLElement>(".app-message-timeline");
+    if (!scrim || !dialog || !scroller) return null;
+    const scrimStyle = getComputedStyle(scrim);
+    const beforeScroll = scroller.scrollTop;
+    scroller.scrollTop = Math.max(0, beforeScroll - 180);
+    const scrolled = scroller.scrollTop !== beforeScroll;
+    scroller.scrollTop = beforeScroll;
+    return {
+      backdropFilter: scrimStyle.backdropFilter,
+      pointerEvents: scrimStyle.pointerEvents,
+      sheetHeight: dialog.getBoundingClientRect().height,
+      maxAllowedHeight: window.innerHeight * 0.6 + 1,
+      upperDocumentScrollable: scrolled,
+    };
+  });
+  expect(sheetChrome).not.toBeNull();
+  expect(sheetChrome!.backdropFilter).toBe("none");
+  expect(sheetChrome!.pointerEvents).toBe("none");
+  expect(sheetChrome!.sheetHeight).toBeLessThanOrEqual(sheetChrome!.maxAllowedHeight);
+  expect(sheetChrome!.upperDocumentScrollable).toBe(true);
   await page.screenshot({ path: testInfo.outputPath("mobile-07-approval-sheet-open.png") });
   await sheet.getByRole("button", { name: "Close pending approvals" }).tap();
   await expect(sheet).toHaveCount(0);
+
+  // Mobile search lives inside the More (…) sheet, with zero permanent search icon on the channel topbar.
+  await expect(page.locator(".app-topbar [aria-label='Search workspace']")).toHaveCount(0);
+  await page.getByRole("button", { name: "More" }).tap();
+  const detailsDialog = page.getByRole("dialog", { name: "Channel details" });
+  await expect(detailsDialog).toBeVisible();
+  await detailsDialog.getByRole("button", { name: "Search workspace" }).tap();
+  await expect(page.locator("[data-workspace-search-input]")).toBeVisible();
+  await page.keyboard.press("Escape");
+  await expect(page.locator("[data-workspace-search-input]")).toHaveCount(0);
 
   // Reopen the sheet, approve the request, and verify the sheet + dock auto-dismiss with tail still aligned.
   await bar.tap();

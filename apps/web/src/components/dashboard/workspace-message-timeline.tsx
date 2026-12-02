@@ -1051,6 +1051,20 @@ export const MessageTimeline = memo(function MessageTimeline({
   const activeCursorsByBlock = useMemo(() => activeAgentCursorsByBlock(workingCursors), [workingCursors]);
   const cursorPartition = useWorkingCursorViewportPartition(timelineScrollRoot, rows, workingCursors);
   const viewerUserId = currentUserIdentityId.replace(/^user:/, "");
+  const topClippedBlockIdSet = useMemo(
+    () => new Set(cursorPartition.topClippedBlockIds),
+    [cursorPartition.topClippedBlockIds],
+  );
+  const topClippedCursorTags = useMemo(() => {
+    if (inPageMargin || cursorPartition.topClippedBlockIds.length === 0) return [];
+    const items: Array<{ blockId: string; tag: { text: string; waitingOnViewer: boolean } }> = [];
+    for (const blockId of cursorPartition.topClippedBlockIds) {
+      const blockCursors = activeCursorsByBlock.get(blockId);
+      const tag = blockCursors ? formatWorkingCursorBlockTag(blockCursors, viewerUserId) : null;
+      if (tag) items.push({ blockId, tag });
+    }
+    return items;
+  }, [activeCursorsByBlock, cursorPartition.topClippedBlockIds, inPageMargin, viewerUserId]);
   const renderLeafTimelineRow = (_index: number, message: TimelineItem) => {
     const messageKey = message.messageId || message.id;
     const launchWindow = launchWindowsByMessage.get(messageKey);
@@ -1064,6 +1078,9 @@ export const MessageTimeline = memo(function MessageTimeline({
       writeTargetMessageId && (message.messageId === writeTargetMessageId || message.id === writeTargetMessageId),
     );
     const changeKind = !changesSinceDismissed ? changesSince.blockChangeKindById.get(messageKey) : undefined;
+    const cursorTagInTopSlot = Boolean(
+      cursorBlockTag && !inPageMargin && (topClippedBlockIdSet.has(messageKey) || topClippedBlockIdSet.has(message.id)),
+    );
     return (
       <div key={message.id} className="flow-root">
       <div
@@ -1080,10 +1097,10 @@ export const MessageTimeline = memo(function MessageTimeline({
             && "scroll-mt-20 message-jump-highlight",
           (Boolean(message.connectorResults?.length) || hasWorkingCursor || isWriteTarget || Boolean(changeKind)) && "relative",
           hasWorkingCursor && "group/cursor",
-          changeKind && !cursorBlockTag && "pt-6 [@media(hover:hover)]:pt-0",
+          (cursorBlockTag || changeKind) && "pt-6 [@media(hover:hover)]:pt-0",
         )}
       >
-        {/* Active Agent working cursor or Write-Here target: thin left inset side accent line + sticky text-only top-right margin tag (no avatar). */}
+        {/* Active Agent working cursor or Write-Here target: thin left inset side accent line + text-only top-right margin tag (moves to top slot outside scrollport if block top scrolls above view). */}
         {(hasWorkingCursor || isWriteTarget) && (
           <span
             aria-hidden="true"
@@ -1097,21 +1114,19 @@ export const MessageTimeline = memo(function MessageTimeline({
             )}
           />
         )}
-        {cursorBlockTag && (
-          <div className="pointer-events-none sticky top-0 z-10 flex h-6 items-start justify-end overflow-visible pt-0.5 pr-[var(--mobile-content-inset,1.75rem)] md:pr-5 [@media(hover:hover)]:-mb-5 [@media(hover:hover)]:h-5">
-            <span
-              data-working-cursor-label
-              data-waiting-on-viewer={cursorBlockTag.waitingOnViewer ? "true" : undefined}
-              className={cn(
-                "pointer-events-none max-w-[14rem] truncate rounded-full bg-background/95 px-2 py-0 text-[11px] font-medium leading-[20px] ring-1 ring-border/50 transition-opacity [@media(hover:hover)]:group-hover/cursor:opacity-0",
-                cursorBlockTag.waitingOnViewer
-                  ? statusInkClass("attention")
-                  : "text-primary/85",
-              )}
-            >
-              {cursorBlockTag.text}
-            </span>
-          </div>
+        {cursorBlockTag && !cursorTagInTopSlot && (
+          <span
+            data-working-cursor-label
+            data-waiting-on-viewer={cursorBlockTag.waitingOnViewer ? "true" : undefined}
+            className={cn(
+              "pointer-events-none absolute top-0.5 right-[var(--mobile-content-inset,1.75rem)] z-10 max-w-[14rem] truncate rounded-full bg-background/95 px-2 py-0 text-[11px] font-medium leading-[20px] ring-1 ring-border/50 transition-opacity md:right-5 [@media(hover:hover)]:group-hover/cursor:opacity-0",
+              cursorBlockTag.waitingOnViewer
+                ? statusInkClass("attention")
+                : "text-primary/85",
+            )}
+          >
+            {cursorBlockTag.text}
+          </span>
         )}
         {changeKind && !cursorBlockTag && (
           <div className="pointer-events-none absolute top-0.5 right-[var(--mobile-content-inset,1.75rem)] z-10 md:right-5">
@@ -1374,11 +1389,32 @@ export const MessageTimeline = memo(function MessageTimeline({
                     hidden={!channel || opening || settling}
                     onJump={stableOnJumpToMessage}
                   />
+                  {topClippedCursorTags.length > 0 && (
+                    <div className="ml-auto flex min-w-0 flex-wrap items-center justify-end gap-1.5">
+                      {topClippedCursorTags.map(({ blockId, tag }) => (
+                        <button
+                          key={blockId}
+                          type="button"
+                          data-working-cursor-label
+                          data-working-cursor-top-slot="true"
+                          data-working-cursor-block-id={blockId}
+                          data-waiting-on-viewer={tag.waitingOnViewer ? "true" : undefined}
+                          onClick={() => stableOnJumpToMessage(blockId)}
+                          className={cn(
+                            "max-w-[14rem] truncate rounded-full bg-background/95 px-2 py-0 text-[11px] font-medium leading-[20px] ring-1 ring-border/50 transition-colors hover:bg-foreground/[0.04]",
+                            tag.waitingOnViewer ? statusInkClass("attention") : "text-primary/85",
+                          )}
+                        >
+                          {tag.text}
+                        </button>
+                      ))}
+                    </div>
+                  )}
                   <WorkingCursorEdgeCounter
                     direction="above"
                     blockIds={cursorPartition.aboveBlockIds}
                     onJump={stableOnJumpToMessage}
-                    className="ml-auto"
+                    className={topClippedCursorTags.length > 0 ? undefined : "ml-auto"}
                   />
                 </div>
               )}

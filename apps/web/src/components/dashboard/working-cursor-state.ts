@@ -217,6 +217,8 @@ export interface WorkingCursorViewportPartition {
   readonly aboveBlockIds: readonly string[];
   /** Distinct active block IDs scrolled below the viewport. */
   readonly belowBlockIds: readonly string[];
+  /** Distinct active block IDs visible in viewport whose top edge scrolled above the scrollport top. */
+  readonly topClippedBlockIds: readonly string[];
 }
 
 export interface BlockVerticalBounds {
@@ -239,6 +241,7 @@ export function partitionWorkingCursorsByViewport(
   const below: WorkingPresenceRecord[] = [];
   const aboveBlocks = new Set<string>();
   const belowBlocks = new Set<string>();
+  const topClippedBlocks = new Set<string>();
 
   for (const record of records) {
     if (!isActiveWorkingPresenceVerb(record.verb)) continue;
@@ -255,6 +258,9 @@ export function partitionWorkingCursorsByViewport(
       if (record.blockId) belowBlocks.add(record.blockId);
     } else {
       inView.push(record);
+      if (record.blockId && bounds.top < viewportTop - 2 && bounds.bottom > viewportTop + 4) {
+        topClippedBlocks.add(record.blockId);
+      }
     }
   }
 
@@ -264,6 +270,7 @@ export function partitionWorkingCursorsByViewport(
     below,
     aboveBlockIds: [...aboveBlocks],
     belowBlockIds: [...belowBlocks],
+    topClippedBlockIds: [...topClippedBlocks],
   };
 }
 
