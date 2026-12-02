@@ -391,7 +391,10 @@ export class AgentInstanceRuntimeTransport {
    * The one exception is the Instance that wrote the message: it already knows
    * what it said, and handing it back arrives as a fresh turn about itself.
    */
-  deliverChannelMessage(input: AgentChannelLiveDeliveryInput): AgentChannelLiveDeliveryResult {
+  deliverChannelMessage(
+    input: AgentChannelLiveDeliveryInput,
+    options?: { onAttentionDelivery?: (delivery: AgentAttentionDeliveryEvent) => void },
+  ): AgentChannelLiveDeliveryResult {
     const message = channelMessage({
       ...input,
       from: messageSenderFromDelivery(input.from),
@@ -412,7 +415,6 @@ export class AgentInstanceRuntimeTransport {
     let interrupted = 0;
     const interruptedInstances: AgentInterruptedInstance[] = [];
     const wokenInstanceIds: string[] = [];
-    const attentionDeliveries: AgentAttentionDeliveryEvent[] = [];
     const actorNameOf = (session: Readonly<AgentInstanceRuntimeSession>): string | undefined =>
       session.principal.agentName
         ? `${session.principal.agentName}:${session.run.channelInstanceId || "1"}`
@@ -451,7 +453,7 @@ export class AgentInstanceRuntimeTransport {
             };
             this.sockets.send(socket, wakeOutbound);
             wokenInstanceIds.push(session.run.instanceId);
-            attentionDeliveries.push({
+            options?.onAttentionDelivery?.({
               instanceId: session.run.instanceId,
               ...(actorNameOf(session) ? { actorName: actorNameOf(session) } : {}),
               blockId: message.messageId,
@@ -498,7 +500,7 @@ export class AgentInstanceRuntimeTransport {
         this.sockets.send(socket, outbound);
         delivered += 1;
         if (deliveryIntent === "work") {
-          attentionDeliveries.push({
+          options?.onAttentionDelivery?.({
             instanceId: session.run.instanceId,
             ...(actorNameOf(session) ? { actorName: actorNameOf(session) } : {}),
             blockId: message.messageId,
@@ -526,7 +528,6 @@ export class AgentInstanceRuntimeTransport {
       interrupted,
       ...(interruptedInstances.length ? { interruptedInstances } : {}),
       ...(wokenInstanceIds.length ? { wokenInstanceIds } : {}),
-      ...(attentionDeliveries.length ? { attentionDeliveries } : {}),
     };
   }
 
@@ -1282,7 +1283,7 @@ export type AgentInterruptedInstance = {
   channelInstanceId?: string;
 };
 
-export type AgentAttentionDeliveryEvent = {
+type AgentAttentionDeliveryEvent = {
   instanceId: string;
   actorName?: string;
   blockId: string;
@@ -1295,7 +1296,6 @@ export type AgentChannelLiveDeliveryResult = {
   interrupted: number;
   interruptedInstances?: AgentInterruptedInstance[];
   wokenInstanceIds?: string[];
-  attentionDeliveries?: AgentAttentionDeliveryEvent[];
 };
 
 

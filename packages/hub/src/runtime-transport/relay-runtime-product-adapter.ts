@@ -514,23 +514,27 @@ export class RelayRuntimeProductCallbackAdapter {
   deliverAgentChannelMessage(
     input: AgentChannelLiveDeliveryInput,
   ): AgentChannelLiveDeliveryResult {
-    const { attentionDeliveries, ...result } = this.agentInstance.deliverChannelMessage(input);
     const channelId = typeof input.channelId === "string" ? input.channelId.trim() : "";
-    if (this.liveOutput && channelId && attentionDeliveries?.length) {
-      const now = Date.now();
-      for (const entry of attentionDeliveries) {
-        this.liveOutput.updateAgentAttention(
-          {
-            instanceId: entry.instanceId,
-            channelId,
-            ...(entry.actorName ? { actorName: entry.actorName } : {}),
-          },
-          { blockId: entry.blockId, verb: "reading", source: entry.source },
-          now,
-        );
-      }
-    }
-    return result;
+    const liveOutput = this.liveOutput;
+    const now = Date.now();
+    return this.agentInstance.deliverChannelMessage(
+      input,
+      liveOutput && channelId
+        ? {
+            onAttentionDelivery: (entry) => {
+              liveOutput.updateAgentAttention(
+                {
+                  instanceId: entry.instanceId,
+                  channelId,
+                  ...(entry.actorName ? { actorName: entry.actorName } : {}),
+                },
+                { blockId: entry.blockId, verb: "reading", source: entry.source },
+                now,
+              );
+            },
+          }
+        : undefined,
+    );
   }
 
   /** Records a permission-gated Hub read/write attention cursor update for an Agent Instance. */
