@@ -42,6 +42,12 @@ export const CO_WRITER_WRITE_EVERY_MS = 80;
  * keeps the session awake, so an answer is never lost to hibernation between its words.
  */
 export const CO_WRITER_TURN_MS = 120_000;
+/**
+ * How long a session-asked turn may wait queued behind another turn on a runtime that reports `started`
+ * before it is given up. Once the runtime reports `started` (or sends output), the shorter `CO_WRITER_TURN_MS`
+ * applies.
+ */
+export const CO_WRITER_QUEUE_MS = 10 * 60_000;
 /** After this many turns of changes alone, the Agent reads the whole page again. */
 const FULL_PAGE_EVERY = 8;
 /** More changed sections than this, and the Agent reads the whole page. */
@@ -112,6 +118,8 @@ type Written = Pick<Action, "before" | "written" | "replaced">;
 interface Turn {
   id: number;
   askedAt: number;
+  /** Whether the runtime's harness has begun answering this turn (or sent output for it). */
+  started: boolean;
   /** At most one consecutive refresh: a replacement must get a chance to answer. */
   refreshable: boolean;
   wroteText: boolean;
@@ -130,7 +138,7 @@ interface Turn {
 }
 
 function newTurn(id: number): Turn {
-  return { id, askedAt: Date.now(), refreshable: true, wroteText: false,
+  return { id, askedAt: Date.now(), started: false, refreshable: true, wroteText: false,
     parser: new PageCoWriteParser(), action: null, stopped: false, queue: [], sent: null, received: 0,
     refusedImages: new Set() };
 }
@@ -223,6 +231,8 @@ export interface PageCoWriterOptions {
   streams?: boolean;
   /** An acknowledged transport must apply text before its receipt is saved. */
   immediate?: boolean;
+  /** The runtime sends `{ type: "started", turn }` when its harness begins executing a session-asked turn. */
+  reportsStart?: boolean;
 }
 
 export class PageCoWriter {
@@ -323,6 +333,9 @@ export class PageCoWriter {
   /** Waits on the open turn's next words, for so long. */
   private awaitTurn(turn: Turn): void {
     if (this.turnTimer) clearTimeout(this.turnTimer);
+    const timeoutMs = this.options.reportsStart && !this.options.streams && !turn.started
+      ? CO_WRITER_QUEUE_MS
+      : CO_WRITER_TURN_MS;
     this.turnTimer = setTimeout(() => {
       this.turnTimer = null;
       if (this.active !== turn || this.ended) return;
@@ -341,7 +354,7 @@ export class PageCoWriter {
         this.host.onRead?.(this.seen);
       }
       this.askLater();
-    }, CO_WRITER_TURN_MS);
+    }, timeoutMs);
     // In Node (tests, local runs) a waiting turn does not keep the process alive; Workers have no unref.
     (this.turnTimer as { unref?: () => void }).unref?.();
   }
@@ -398,8 +411,17 @@ export class PageCoWriter {
     }
     const turn = this.active?.id === reply.turn ? this.active : this.waiting.find((item) => item.id === reply.turn);
     if (this.ended || !this.writable || !turn || turn.stopped || turn.sent) return false;
+    if (reply.type === "started") {
+      if (this.options.streams) return false;
+      if (!turn.started) {
+        turn.started = true;
+        if (turn === this.active) this.awaitTurn(turn);
+      }
+      return true;
+    }
     if (reply.type === "delta") {
       if (reply.paced && !this.allowed(turn, reply.text, reply.paced.at)) return false;
+      turn.started = true;
       turn.timing?.delta();
       if (turn === this.active) this.awaitTurn(turn);
       enqueue(turn, turn.parser.push(reply.text));
