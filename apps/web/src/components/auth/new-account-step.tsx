@@ -1,6 +1,13 @@
 "use client";
 
-import { AuthHeading, AuthLinks, AuthPrimaryButton, AuthShell } from "@/components/auth/auth-shell";
+import {
+  AUTH_STACK_CLASS,
+  AUTH_TEXT_BUTTON_CLASS,
+  AuthHeading,
+  AuthLinks,
+  AuthPrimaryButton,
+  AuthShell,
+} from "@/components/auth/auth-shell";
 import { useAuth } from "@/lib/auth-context";
 
 /** The query flag a sign-in that just made a new account returns with. */
@@ -18,11 +25,11 @@ export function NewAccountStep({ email, onContinue }: { email: string; onContinu
         We made a new account for <strong>{email}</strong>. If you already use xMatrix with another email, sign
         out and sign in that way to reach your Spaces.
       </AuthHeading>
-      <div className="auth-stack">
+      <div className={AUTH_STACK_CLASS}>
         <AuthPrimaryButton onClick={onContinue}>Continue</AuthPrimaryButton>
       </div>
       <AuthLinks>
-        <button type="button" className="auth-text-button" onClick={() => void logout()}>
+        <button type="button" className={AUTH_TEXT_BUTTON_CLASS} onClick={() => void logout()}>
           Use a different account
         </button>
       </AuthLinks>

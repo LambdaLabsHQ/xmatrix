@@ -9,7 +9,7 @@ import { APP_STORE_URL, CHROME_WEB_STORE_URL, GOOGLE_PLAY_URL } from "@/lib/app-
 import type { SiteLocale } from "@/lib/site-locales";
 import { sitePagesCopy, type DownloadPageCopy } from "@/lib/site-pages-copy";
 
-import { DownloadRecommendation, webApp, type Channel } from "./download-recommendation";
+import { DOWNLOAD_QUIET_LINK_CLASS, DownloadRecommendation, webApp, type Channel } from "./download-recommendation";
 
 // `store` builds are the same in every channel, so they carry no Preview suffix.
 type Build = { label: string; href: string; store?: boolean };
@@ -148,23 +148,23 @@ export function DesktopDownload({ locale = "en" }: { locale?: SiteLocale }) {
   const channelSwitch = <ChannelMenu channel={channel} onChoose={choose} copy={copy} />;
 
   return (
-    <section id="download" className="x-section download-page">
+    <section id="download" className="x-section download-page pt-[clamp(7rem,11vw,9.5rem)]! pb-[clamp(5.5rem,9vw,8.5rem)]! [&_a:focus-visible]:outline-2 [&_a:focus-visible]:outline-offset-2 [&_a:focus-visible]:outline-[var(--site-wood-deep)]">
       <div className="x-container">
         <DownloadRecommendation channel={channel} channelSwitch={channelSwitch} locale={locale} />
 
         <div id="all-downloads" className="mx-auto mt-16 max-w-2xl scroll-mt-24 sm:mt-20">
-          <h2 className="download-list-heading">{copy.allPlatforms(current.label)}</h2>
-          <ul className="download-list" data-channel={channel}>
+          <h2 className="download-list-heading pb-3 text-[0.68rem] font-[760] tracking-[0.19em] text-[var(--site-wood-deep)] uppercase">{copy.allPlatforms(current.label)}</h2>
+          <ul className="download-list border-y border-[oklch(0.255_0.025_58/0.1)] divide-y divide-[oklch(0.255_0.025_58/0.1)]" data-channel={channel}>
             {platforms(channel, copy).map(({ name, icon, note, builds }) => (
-              <li key={name} className="download-row">
-                <span className="download-row-icon">{icon}</span>
+              <li key={name} className="download-row flex min-h-[4.5rem] items-center gap-4 py-3.5">
+                <span className="download-row-icon flex w-6 shrink-0 justify-center text-[var(--site-ink)]">{icon}</span>
                 <div className="min-w-0 flex-1">
                   <p className="text-base font-semibold text-foreground">{name}</p>
                   <p className="text-sm text-muted-foreground">{note}</p>
                 </div>
                 <div className="flex shrink-0 flex-wrap justify-end gap-2">
                   {builds.map((build) => (
-                    <a key={build.href} href={build.href} className="download-build" aria-label={`${name} ${build.label}${build.store ? "" : suffix}`}>{build.label}</a>
+                    <a key={build.href} href={build.href} className="download-build inline-flex h-9 items-center rounded-full bg-white px-4 text-sm font-[650] whitespace-nowrap text-[var(--site-ink)] shadow-[inset_0_0_0_1px_oklch(0.255_0.025_58/0.14)] transition-[background-color,box-shadow] duration-120 ease-in-out hover:bg-[var(--site-paper-soft)] hover:shadow-[inset_0_0_0_1px_oklch(0.255_0.025_58/0.26)]" aria-label={`${name} ${build.label}${build.store ? "" : suffix}`}>{build.label}</a>
                   ))}
                 </div>
               </li>
@@ -173,7 +173,7 @@ export function DesktopDownload({ locale = "en" }: { locale?: SiteLocale }) {
 
           <p className="mt-5 flex flex-wrap gap-x-4 gap-y-1 text-[13px]">
             {more(channel, copy).map((link) => (
-              <a key={link.href} href={link.href} className="download-quiet-link" aria-label={`${link.label}${suffix}`}>{link.label}</a>
+              <a key={link.href} href={link.href} className={DOWNLOAD_QUIET_LINK_CLASS} aria-label={`${link.label}${suffix}`}>{link.label}</a>
             ))}
           </p>
         </div>

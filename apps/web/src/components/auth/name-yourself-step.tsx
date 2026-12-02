@@ -10,7 +10,19 @@ import {
   suggestHumanHandle,
   type HumanProfileEdit,
 } from "@xmatrix/protocol";
-import { AuthError, AuthHeading, AuthLinks, AuthPrimaryButton, AuthShell } from "@/components/auth/auth-shell";
+import {
+  AUTH_FIELD_CLASS,
+  AUTH_HINT_CLASS,
+  AUTH_INPUT_CLASS,
+  AUTH_LABEL_CLASS,
+  AUTH_STACK_CLASS,
+  AUTH_TEXT_BUTTON_CLASS,
+  AuthError,
+  AuthHeading,
+  AuthLinks,
+  AuthPrimaryButton,
+  AuthShell,
+} from "@/components/auth/auth-shell";
 import { humanProfileErrorMessage } from "@/components/dashboard/human-profile-editor";
 import { Input } from "@/components/ui/input";
 import { useAuth } from "@/lib/auth-context";
@@ -60,9 +72,9 @@ export function NameYourselfStep({ token, email, onNamed }: {
       <AuthHeading title="What should agents call you?">
         Agents address you by this name and mention you by your handle. You are signed in as {email}.
       </AuthHeading>
-      <form onSubmit={save} className="auth-stack">
-        <label className="auth-field">
-          <span className="auth-label">Your name</span>
+      <form onSubmit={save} className={AUTH_STACK_CLASS}>
+        <label className={AUTH_FIELD_CLASS}>
+          <span className={AUTH_LABEL_CLASS}>Your name</span>
           <Input
             autoComplete="name"
             placeholder="Ada Lovelace"
@@ -72,11 +84,11 @@ export function NameYourselfStep({ token, email, onNamed }: {
             maxLength={HUMAN_DISPLAY_NAME_MAX_LENGTH}
             value={name}
             onChange={(event) => { setName(event.target.value); saved.reset(); }}
-            className="auth-input"
+            className={AUTH_INPUT_CLASS}
           />
         </label>
-        <label className="auth-field">
-          <span className="auth-label">Handle</span>
+        <label className={AUTH_FIELD_CLASS}>
+          <span className={AUTH_LABEL_CLASS}>Handle</span>
           <Input
             autoCapitalize="none"
             spellCheck={false}
@@ -85,17 +97,17 @@ export function NameYourselfStep({ token, email, onNamed }: {
             maxLength={HUMAN_HANDLE_MAX_LENGTH}
             value={handle}
             onChange={(event) => { setTypedHandle(canonicalHumanHandle(event.target.value)); saved.reset(); }}
-            className="auth-input"
+            className={AUTH_INPUT_CLASS}
           />
         </label>
-        <p className="auth-hint">{handle ? `Agents mention you as @${handle}.` : "Letters, numbers and hyphens."}</p>
+        <p className={AUTH_HINT_CLASS}>{handle ? `Agents mention you as @${handle}.` : "Letters, numbers and hyphens."}</p>
         <AuthError>{error}</AuthError>
         <AuthPrimaryButton type="submit" disabled={saving || !name.trim() || !handle}>
           {saving ? "Saving…" : "Continue"}
         </AuthPrimaryButton>
       </form>
       <AuthLinks>
-        <button type="button" className="auth-text-button" disabled={saving} onClick={() => void logout()}>
+        <button type="button" className={AUTH_TEXT_BUTTON_CLASS} disabled={saving} onClick={() => void logout()}>
           Use a different account
         </button>
       </AuthLinks>

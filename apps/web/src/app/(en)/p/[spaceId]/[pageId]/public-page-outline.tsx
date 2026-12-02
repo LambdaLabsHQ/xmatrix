@@ -27,12 +27,13 @@ export function PublicPageOutline() {
   }, []);
   if (headings.length < 2) return null;
   return (
-    <nav className="public-page-outline" aria-label="Sections">
+    <nav className="public-page-outline group fixed top-1/2 right-[14px] z-10 hidden max-h-[70vh] -translate-y-1/2 flex-col gap-0.5 overflow-y-auto rounded-xl p-2 hover:bg-[var(--app-panel-paper)] hover:shadow-[0_10px_30px_-12px_oklch(0.3_0.04_60/0.35)] min-[1101px]:flex" aria-label="Sections">
       {headings.map((heading, index) => (
         <button key={index} type="button" data-level={heading.level} data-current={index === current || undefined}
+          className="flex min-h-[14px] flex-row-reverse items-center gap-[10px] text-right text-[13px] text-muted-foreground hover:text-foreground data-[current]:text-foreground"
           onClick={() => heading.element.scrollIntoView({ behavior: "smooth", block: "start" })}>
-          <span aria-hidden className="public-page-outline-rule" />
-          <span className="public-page-outline-name">{heading.text}</span>
+          <span aria-hidden className={`public-page-outline-rule h-0.5 shrink-0 rounded-[2px] bg-current ${heading.level === 3 ? "w-[10px]" : "w-4"} ${index === current ? "opacity-100" : "opacity-35"}`} />
+          <span className="public-page-outline-name hidden max-w-[16rem] truncate group-hover:block">{heading.text}</span>
         </button>
       ))}
     </nav>

@@ -924,7 +924,7 @@ function PagesView({
           <Button variant="ghost" size="sm" title={lastEdit ?? "Version history"}
             aria-label={`Version history${visit.fresh ? ", changed since your last visit" : ""}`} onClick={openHistory}>
             <History /> History
-            {visit.fresh && <span className="page-new-dot" data-testid="page-history-new" />}
+            {visit.fresh && <span className="page-new-dot size-[6px] flex-none rounded-full bg-[var(--m-ink-attention,var(--accent))]" data-testid="page-history-new" />}
           </Button>
           {visit.fresh && (
             <Button variant="secondary" size="sm" data-testid="page-replay" onClick={() => { openHistory(); history.setReplay({ step: 0, pos: 0, clock: "" }); }}>
@@ -1005,7 +1005,7 @@ function PagesView({
               )}
               {mode === "history" && page ? (
                 <div className={cn("flex gap-6", phone && history.news.length > 0 && "pb-28")}>
-                  <div className="relative min-w-0 max-w-3xl flex-1 page-byline-room">
+                  <div className="page-byline-room relative min-w-0 max-w-3xl flex-1 [&_.page-document>h1:first-of-type]:mb-[46px]">
                     {!roomy && !history.replay && historyRail}
                     {history.replay && history.revisions.find((r) => r.revision === history.since) ? (
                       <PageReplayStage spaceId={spaceId} pageId={page.pageId} token={token}
@@ -1023,22 +1023,22 @@ function PagesView({
                 </div>
               ) : (
                 <div className="flex gap-6">
-                  <div ref={docColumn} className={cn("relative min-w-0 max-w-3xl flex-1", !pending && "page-byline-room")}>
+                  <div ref={docColumn} className={cn("relative min-w-0 max-w-3xl flex-1", !pending && "page-byline-room [&_.page-document>h1:first-of-type]:mb-[46px]")}>
                     <PagePens pens={edgePens} room={penRoom} onJump={jumpTo} onOpen={(p) => setDialog({ kind: "agent", key: p.key })} />
                     {suggestionMark && suggestedBy && (
                       <PageChangeMark top={suggestionMark.top} away={suggestionMark.away} testId="page-suggestions"
                         label={`${suggestedBy} suggests this change, ${suggesting.current + 1} of ${suggesting.count}`}>
                         {suggestionMark.away && waiting.face && (
-                          <button type="button" className="page-change-face" aria-label={`${suggestedBy}, show its change`}
+                          <button type="button" className="page-change-face grid size-8 place-items-center rounded-full" aria-label={`${suggestedBy}, show its change`}
                             title={`${suggestedBy} suggests · ${suggesting.current + 1} of ${suggesting.count}`}
                             onClick={() => suggestionControl.current?.step(0)}>
                             <Face of={waiting.face} size="sm" shape="circle" glass={false} className="pointer-events-none rounded-full" />
                           </button>
                         )}
                         <button type="button" onClick={() => suggestionControl.current?.take()} aria-label="Take this change"
-                          title={phone ? "Accept" : "Accept (Tab)"} className="page-change-button is-primary"><Check className="size-4" /></button>
+                          title={phone ? "Accept" : "Accept (Tab)"} className="page-change-button is-primary grid size-8 place-items-center rounded-full [-webkit-tap-highlight-color:transparent] active:bg-[color-mix(in_oklab,var(--foreground)_8%,transparent)]"><Check className="size-4" /></button>
                         <button type="button" onClick={() => suggestionControl.current?.leave()} aria-label="Leave this change"
-                          title={phone ? "Skip" : "Skip (Esc)"} className="page-change-button"><X className="size-4" /></button>
+                          title={phone ? "Skip" : "Skip (Esc)"} className="page-change-button grid size-8 place-items-center rounded-full text-muted-foreground [-webkit-tap-highlight-color:transparent] active:bg-[color-mix(in_oklab,var(--foreground)_8%,transparent)]"><X className="size-4" /></button>
                       </PageChangeMark>
                     )}
                     {!drawn && document.data && (

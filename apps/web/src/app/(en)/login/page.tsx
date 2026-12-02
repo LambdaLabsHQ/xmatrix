@@ -15,6 +15,17 @@ import {
   ExternalLink,
 } from "lucide-react";
 import {
+  AUTH_BUTTON_CLASS,
+  AUTH_CHECK_CLASS,
+  AUTH_CODE_INPUT_CLASS,
+  AUTH_COMMAND_CLASS,
+  AUTH_HINT_CLASS,
+  AUTH_INLINE_CODE_CLASS,
+  AUTH_INPUT_CLASS,
+  AUTH_LABEL_CLASS,
+  AUTH_PROVIDER_CLASS,
+  AUTH_STACK_CLASS,
+  AUTH_TEXT_BUTTON_CLASS,
   AuthDivider,
   AuthError,
   AuthHeading,
@@ -881,9 +892,9 @@ function LoginContent() {
                   ? "You can return to xMatrix. The Android session is ready."
                   : "You can return to your terminal. The CLI session is ready."}
           </AuthHeading>
-          <div className="auth-stack">
+          <div className={AUTH_STACK_CLASS}>
             {nativeReturnUrl ? (
-              <WoodPanel as="a" href={nativeReturnUrl} className="site-wood-pill auth-button">
+              <WoodPanel as="a" href={nativeReturnUrl} className={`site-wood-pill ${AUTH_BUTTON_CLASS}`}>
                 Return to xMatrix
               </WoodPanel>
             ) : (
@@ -903,7 +914,7 @@ function LoginContent() {
             login from your terminal.
           </AuthHeading>
           <AuthRequest icon={<AlertTriangle className="size-4" />} title="Run this again in your terminal">
-            <code className="auth-command">xmatrix login</code>
+            <code className={AUTH_COMMAND_CLASS}>xmatrix login</code>
           </AuthRequest>
           <AuthLinks>
             <Link href="/docs">Open Docs</Link>
@@ -944,7 +955,7 @@ function LoginContent() {
         <>
           <AuthHeading title="Approve xMatrix CLI?">
             A terminal on this computer asked to sign in. Approve only if you just ran{" "}
-            <code className="auth-inline-code">xmatrix login</code>. Approving signs it in as you.
+            <code className={AUTH_INLINE_CODE_CLASS}>xmatrix login</code>. Approving signs it in as you.
           </AuthHeading>
           <AuthRequest icon={<ShieldCheck className="size-4" />} title="xMatrix CLI is asking to sign in">
             {signingInAs}
@@ -979,7 +990,7 @@ function LoginContent() {
             />
           ) : null}
           <AuthError>{desktopLogin.error}</AuthError>
-          <div className="auth-stack">
+          <div className={AUTH_STACK_CLASS}>
             {desktopLogin.status === "idle" || desktopLogin.status === "error" ? (
               <AuthPrimaryButton onClick={() => void handleDesktopBrowserLogin()} disabled={authLoading}>
                 <ExternalLink className="size-4" />
@@ -1012,11 +1023,11 @@ function LoginContent() {
           </AuthHeading>
           {cliMode && deviceCode ? (
             <AuthRequest icon={<ShieldCheck className="size-4" />} title={`${productName} is asking to sign in`}>
-              Code <span className="auth-inline-code">{userCode || "shown in your client"}</span>
+              Code <span className={AUTH_INLINE_CODE_CLASS}>{userCode || "shown in your client"}</span>
             </AuthRequest>
           ) : null}
-          <div className="auth-stack">
-            <form onSubmit={handleSendEmail} className="auth-stack">
+          <div className={AUTH_STACK_CLASS}>
+            <form onSubmit={handleSendEmail} className={AUTH_STACK_CLASS}>
               {/* The field's placeholder already says what goes in it. */}
               <label htmlFor="login-email" className="sr-only">
                 Email address
@@ -1033,7 +1044,7 @@ function LoginContent() {
                   setEmail(event.target.value);
                   setError("");
                 }}
-                className="auth-input"
+                className={AUTH_INPUT_CLASS}
               />
               <AuthError>{formError}</AuthError>
               <AuthPrimaryButton type="submit" disabled={loading || socialLoading !== null}>
@@ -1044,22 +1055,22 @@ function LoginContent() {
             </form>
             <AuthDivider>or continue with</AuthDivider>
             {/* Every other way in is one round button, Apple as prominent as the rest. */}
-            <div className="auth-providers">
+            <div className="auth-providers flex justify-center gap-4 pb-2">
               {inAppSignIn && desktopBridge?.signInWithApple ? (
-                <AuthSecondaryButton className="auth-provider" onClick={() => void handleAppleSignIn()}
+                <AuthSecondaryButton className={AUTH_PROVIDER_CLASS} onClick={() => void handleAppleSignIn()}
                   disabled={loading || socialLoading !== null}>
                   {socialLoading === "apple" ? <Spinner /> : <AppleIcon className="size-[18px]" />}
                   <span className="sr-only">Continue with Apple</span>
                   <LastUsed shown={lastUsed === "apple"} />
                 </AuthSecondaryButton>
               ) : null}
-              <AuthSecondaryButton className="auth-provider" onClick={() => signInWithProvider("google")}
+              <AuthSecondaryButton className={AUTH_PROVIDER_CLASS} onClick={() => signInWithProvider("google")}
                 disabled={loading || socialLoading !== null}>
                 {socialLoading === "google" ? <Spinner /> : <GoogleIcon className="size-[18px]" />}
                 <span className="sr-only">Continue with Google</span>
                 <LastUsed shown={lastUsed === "google"} />
               </AuthSecondaryButton>
-              <AuthSecondaryButton className="auth-provider" onClick={() => signInWithProvider("github")}
+              <AuthSecondaryButton className={AUTH_PROVIDER_CLASS} onClick={() => signInWithProvider("github")}
                 disabled={loading || socialLoading !== null}>
                 {socialLoading === "github"
                   ? <Spinner />
@@ -1069,22 +1080,22 @@ function LoginContent() {
               </AuthSecondaryButton>
             </div>
             {inAppSignIn && desktopBridge?.client === "desktop" && (socialLoading === "google" || socialLoading === "github") ? (
-              <p role="status" className="auth-hint">
+              <p role="status" className={AUTH_HINT_CLASS}>
                 Finish signing in in your browser.{" "}
-                <button type="button" className="auth-text-button" onClick={stopWaitingForBrowser}>Cancel</button>
+                <button type="button" className={AUTH_TEXT_BUTTON_CLASS} onClick={stopWaitingForBrowser}>Cancel</button>
               </p>
             ) : null}
           </div>
           <AuthLinks>
             {passkeysOffered ? (
-              <button type="button" className="auth-text-button" onClick={() => void handlePasskeySignIn()}
+              <button type="button" className={AUTH_TEXT_BUTTON_CLASS} onClick={() => void handlePasskeySignIn()}
                 disabled={loading || socialLoading !== null}>
                 {socialLoading === "passkey" ? "Waiting for your passkey…" : "Sign in with a passkey"}
                 {lastUsed === "passkey" ? " · last used" : ""}
               </button>
             ) : null}
             {inAppSignIn && desktopBridge?.client === "desktop" ? (
-              <button type="button" className="auth-text-button" onClick={() => void handleDesktopBrowserLogin(true)}
+              <button type="button" className={AUTH_TEXT_BUTTON_CLASS} onClick={() => void handleDesktopBrowserLogin(true)}
                 disabled={loading || socialLoading !== null}>
                 Sign in with your phone
               </button>
@@ -1101,8 +1112,8 @@ function LoginContent() {
               ? "Enter one of the backup codes you saved. Each works once."
               : "Enter the 6-digit code from your authenticator app."}
           </AuthHeading>
-          <form ref={secondFactorFormRef} onSubmit={handleVerifySecondFactor} className="auth-stack">
-            <label htmlFor="login-second-factor" className="auth-label">
+          <form ref={secondFactorFormRef} onSubmit={handleVerifySecondFactor} className={AUTH_STACK_CLASS}>
+            <label htmlFor="login-second-factor" className={AUTH_LABEL_CLASS}>
               {useBackupCode ? "Backup code" : "Authentication code"}
             </label>
             <Input
@@ -1120,9 +1131,9 @@ function LoginContent() {
                 setError("");
               }}
               placeholder={useBackupCode ? "" : "0".repeat(LOGIN_CODE_LENGTH)}
-              className={useBackupCode ? "auth-input" : "auth-input auth-code-input"}
+              className={useBackupCode ? AUTH_INPUT_CLASS : `${AUTH_INPUT_CLASS} ${AUTH_CODE_INPUT_CLASS}`}
             />
-            <label className="auth-check">
+            <label className={AUTH_CHECK_CLASS}>
               <input type="checkbox" checked={trustDevice} onChange={(event) => setTrustDevice(event.target.checked)} />
               Don&apos;t ask again on this device for 30 days
             </label>
@@ -1134,14 +1145,14 @@ function LoginContent() {
             </AuthPrimaryButton>
           </form>
           <AuthLinks>
-            <button type="button" className="auth-text-button" disabled={loading} onClick={() => {
+            <button type="button" className={AUTH_TEXT_BUTTON_CLASS} disabled={loading} onClick={() => {
               setUseBackupCode((current) => !current);
               setSecondCode("");
               setError("");
             }}>
               {useBackupCode ? "Use your authenticator app" : "Use a backup code"}
             </button>
-            <button type="button" className="auth-text-button" disabled={loading} onClick={() => void switchAccount()}>
+            <button type="button" className={AUTH_TEXT_BUTTON_CLASS} disabled={loading} onClick={() => void switchAccount()}>
               Start over
             </button>
           </AuthLinks>
@@ -1150,12 +1161,12 @@ function LoginContent() {
         <>
           <AuthHeading title="Check your email">
             Enter the {LOGIN_CODE_LENGTH}-digit code we sent to <strong>{email}</strong>.{" "}
-            <button type="button" className="auth-text-button" onClick={changeEmail} disabled={loading}>
+            <button type="button" className={AUTH_TEXT_BUTTON_CLASS} onClick={changeEmail} disabled={loading}>
               Change
             </button>
           </AuthHeading>
-          <form ref={otpFormRef} onSubmit={handleVerifyOtp} className="auth-stack">
-            <label htmlFor="login-otp" className="auth-label">
+          <form ref={otpFormRef} onSubmit={handleVerifyOtp} className={AUTH_STACK_CLASS}>
+            <label htmlFor="login-otp" className={AUTH_LABEL_CLASS}>
               Login code
             </label>
             <Input
@@ -1177,15 +1188,15 @@ function LoginContent() {
               maxLength={LOGIN_CODE_LENGTH}
               aria-describedby="login-otp-hint"
               placeholder={"0".repeat(LOGIN_CODE_LENGTH)}
-              className="auth-input auth-code-input"
+              className={`${AUTH_INPUT_CLASS} ${AUTH_CODE_INPUT_CLASS}`}
             />
-            <p id="login-otp-hint" className="auth-hint">
+            <p id="login-otp-hint" className={AUTH_HINT_CLASS}>
               {cliMode
                 ? `After this, you'll confirm the ${deviceClientLabel} sign-in.`
                 : "The code works for 5 minutes. Not there? Check spam."}
             </p>
             <AuthError>{formError}</AuthError>
-            {notice ? <p role="status" className="auth-hint">{notice}</p> : null}
+            {notice ? <p role="status" className={AUTH_HINT_CLASS}>{notice}</p> : null}
             <AuthPrimaryButton type="submit" disabled={loading || otp.length !== LOGIN_CODE_LENGTH}>
               {loading ? <Spinner /> : null}
               {loading ? "Signing in…" : codeUnanswered ? "Try again" : "Sign in"}
@@ -1193,7 +1204,7 @@ function LoginContent() {
             </AuthPrimaryButton>
           </form>
           <AuthLinks>
-            <button type="button" className="auth-text-button" onClick={handleResendCode}
+            <button type="button" className={AUTH_TEXT_BUTTON_CLASS} onClick={handleResendCode}
               disabled={loading || resendSeconds > 0}>
               {resendSeconds > 0 ? `Resend code in ${resendSeconds}s` : "Resend code"}
             </button>
@@ -1285,7 +1296,7 @@ function readLastSignInMethod(): SignInMethod | null {
 }
 
 function LastUsed({ shown }: { shown: boolean }) {
-  return shown ? <span className="auth-last-used">Last used</span> : null;
+  return shown ? <span className="auth-last-used flex-1 text-right text-[12px] font-normal whitespace-nowrap opacity-70">Last used</span> : null;
 }
 
 /** The desktop app's sign-in for a phone that is already signed in: scan, approve there, done here. */
@@ -1308,7 +1319,7 @@ function PhoneSignIn({ verificationUrl, error, onCancel }: {
       ) : <AuthRequest icon={<Spinner />} title="Making a code…" />}
       <AuthError>{error}</AuthError>
       <AuthLinks>
-        <button type="button" className="auth-text-button" onClick={onCancel}>Use another way</button>
+        <button type="button" className={AUTH_TEXT_BUTTON_CLASS} onClick={onCancel}>Use another way</button>
       </AuthLinks>
     </>
   );
@@ -1326,7 +1337,7 @@ function ApprovalChoices({ error, loading, onApprove, declineLabel, onDecline, o
   return (
     <>
       <AuthError>{error}</AuthError>
-      <div className="auth-stack">
+      <div className={AUTH_STACK_CLASS}>
         <AuthPrimaryButton onClick={onApprove} disabled={loading}>
           {loading ? <Spinner /> : null}
           Approve
@@ -1334,7 +1345,7 @@ function ApprovalChoices({ error, loading, onApprove, declineLabel, onDecline, o
         <AuthSecondaryButton onClick={onDecline} disabled={loading}>{declineLabel}</AuthSecondaryButton>
       </div>
       <AuthLinks>
-        <button type="button" className="auth-text-button" disabled={loading} onClick={onSwitchAccount}>
+        <button type="button" className={AUTH_TEXT_BUTTON_CLASS} disabled={loading} onClick={onSwitchAccount}>
           Use a different account
         </button>
       </AuthLinks>

@@ -3,6 +3,7 @@ import { notFound } from "next/navigation";
 import Markdown from "react-markdown";
 import { releaseNotesPath } from "@xmatrix/protocol";
 
+import { DOCS_ARTICLE_CLASS, DOCS_PAGE_CLASS } from "@/components/docs/guide-document";
 import { Footer } from "@/components/landing/footer";
 import { Navbar } from "@/components/shared/navbar";
 import { fetchPublishedReleaseNotes } from "@/lib/github-release";
@@ -31,10 +32,10 @@ export default async function ReleaseNotesPage({ params }: Props) {
     unavailable = true;
   }
   return (
-    <div className="site-page docs-page">
+    <div className={DOCS_PAGE_CLASS}>
       <Navbar />
       <main className="mx-auto max-w-3xl px-6 pb-20 pt-32">
-        <article className="page-document docs-article" data-editable="false">
+        <article className={DOCS_ARTICLE_CLASS} data-editable="false">
           <p>Release notes</p>
           <h1>xMatrix {version}</h1>
           {notes ? <Markdown remarkPlugins={markdownRemarkPlugins} disallowedElements={["img"]}>{notes}</Markdown> : (

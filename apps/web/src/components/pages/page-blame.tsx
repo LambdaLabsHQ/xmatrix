@@ -295,9 +295,11 @@ export function PageByline({ view, doc, frame, source, writing }: {
       {writers.map((writer, index) => (
         <span key={pageAuthorKey(writer.author)} className="flex shrink-0 items-center"
           onMouseEnter={() => setPointedAt(writer.author)} onMouseLeave={() => setPointedAt(null)}>
-          {index > 0 && <span aria-hidden="true" className="page-byline-rule" />}
+          {index > 0 && <span aria-hidden="true" className="page-byline-rule mx-[14px] h-[14px] w-px bg-[color-mix(in_oklab,var(--foreground)_18%,transparent)]" />}
           <Face of={faceOfPageAuthor(writer.author)} size="xs" shape="circle" glass={false}
-            className={writing(writer.author) ? "page-byline-writing rounded-full" : "rounded-full"} />
+            className={writing(writer.author)
+              ? "page-byline-writing rounded-full after:pointer-events-none after:absolute after:-inset-[3px] after:animate-[page-byline-breathe_1.8s_ease-in-out_infinite] after:rounded-[inherit] after:border-[3px] after:border-[color-mix(in_oklab,var(--primary)_24%,transparent)] after:content-[''] motion-reduce:after:animate-none motion-reduce:after:transform-none motion-reduce:after:opacity-100"
+              : "rounded-full"} />
           <span className="ml-1.5 text-[13px] font-medium text-foreground">{pageAuthorLabel(writer.author)}</span>
         </span>
       ))}

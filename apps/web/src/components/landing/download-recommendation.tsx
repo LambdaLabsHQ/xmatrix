@@ -82,6 +82,9 @@ export function useDeviceDownload(copy: DownloadPageCopy, channel: Channel = "st
   return { platform, download, otherMac };
 }
 
+export const DOWNLOAD_QUIET_LINK_CLASS =
+  "download-quiet-link font-[550] text-[var(--site-ink-muted)] underline decoration-[oklch(0.49_0.03_62/0.32)] underline-offset-4 transition-[color,text-decoration-color] duration-120 ease-in-out hover:text-[var(--site-ink)] hover:decoration-current";
+
 /** The page's one action. `channelSwitch` sits beside the button it decides. */
 export function DownloadRecommendation({
   channel = "stable",
@@ -97,7 +100,7 @@ export function DownloadRecommendation({
 
   return (
     <div className="mx-auto flex max-w-2xl flex-col items-center text-center" data-testid="download-recommendation">
-      <Image src="/brand/xmatrix-icon-128.png" alt="" width={72} height={72} priority className="download-app-icon" />
+      <Image src="/brand/xmatrix-icon-128.png" alt="" width={72} height={72} priority className="download-app-icon rounded-[22.5%] shadow-[0_1px_2px_oklch(0.18_0.04_55/0.16),0_18px_30px_-16px_oklch(0.18_0.04_55/0.5)]" />
       <h1 className="site-display mt-8 text-5xl font-semibold leading-[1.02] text-foreground sm:text-6xl">
         {platform === "unknown" || download ? copy.getXMatrix : copy.useOnWeb}
       </h1>
@@ -112,7 +115,7 @@ export function DownloadRecommendation({
       {/* One line under the action: what this build is for, and the other Mac build when there is one. */}
       <p className="mt-5 max-w-md text-sm leading-6 text-muted-foreground">
         {otherMac && download ? download.detail.replace(/[.。]$/, "") : download ? download.detail : platform === "unknown" ? copy.chooseBelow : copy.noNative(platform)}
-        {otherMac && <> · <a href={otherMac.href} className="download-quiet-link">{copy.otherMac(otherMac.name)}</a></>}
+        {otherMac && <> · <a href={otherMac.href} className={DOWNLOAD_QUIET_LINK_CLASS}>{copy.otherMac(otherMac.name)}</a></>}
       </p>
     </div>
   );
