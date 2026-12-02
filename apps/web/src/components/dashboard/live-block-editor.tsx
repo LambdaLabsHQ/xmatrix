@@ -20,14 +20,33 @@ import type { Node as DocNode } from "prosemirror-model";
 import { liftListItem, sinkListItem, splitListItem } from "prosemirror-schema-list";
 import { EditorState, Plugin, PluginKey, Selection, TextSelection, type Transaction } from "prosemirror-state";
 import { Decoration, DecorationSet, EditorView } from "prosemirror-view";
+import {
+  redo as yRedo,
+  undo as yUndo,
+  yCursorPlugin,
+  ySyncPlugin,
+  ySyncPluginKey,
+  yUndoPlugin,
+  yXmlFragmentToProseMirrorRootNode,
+} from "y-prosemirror";
 import { PaperPopover } from "@/components/ui/material-surfaces";
 import { useAuth } from "@/lib/auth-context";
 import { recommitFocusedSelection } from "@/lib/recommit-focused-selection";
 import { userErrorMessage } from "@/lib/user-facing-error";
 import { cn } from "@/lib/utils";
 import { codeHighlight } from "../pages/page-code-highlight";
+import {
+  buildUnifiedPageCursorElement,
+  buildUnifiedPageSelectionAttrs,
+  type PageCursorAwarenessUser,
+  type PageCursorRenderOptions,
+} from "../pages/page-cursor-dom";
 import { markdownShortcuts, typoraKeymap } from "../pages/page-editor-syntax";
 import { tableCells } from "../pages/page-table-cells-plugin";
+import {
+  ChannelBlockYjsSession,
+  createChannelBlockLocalUndoManager,
+} from "./channel-block-yjs-client";
 import { useComposerCompletion } from "./composer-completion";
 import {
   buildMentionSpanDecorations,
@@ -68,6 +87,7 @@ import { buildMentionReadIndex, busyMentionInstances } from "./mention-read-stat
 import { useChannelForComposer } from "./realtime-channels";
 import { RICH_MESSAGE_CLASS_NAME } from "./row-frames";
 import { useReportHumanWorkingCursor, useSendLiveBlockDraft } from "./use-working-cursor";
+import { resolveWorkingCursorColor } from "./working-cursor-state";
 
 const NO_WORKSPACES: SerializedWorkspace[] = [];
 
@@ -94,6 +114,21 @@ export interface LiveBlockCommitMeta {
   readonly notifyAgents: boolean;
   readonly selections?: AgentInvocationSelection[];
   readonly attachments?: readonly ChannelAttachment[];
+  /** True when the edit was already persisted directly through `CHANNEL_BLOCK_YJS_MSG_FLUSH`. */
+  readonly crdtFlushed?: boolean;
+}
+
+export interface LiveBlockCrdtSessionConfig {
+  readonly channelId: string;
+  readonly token: string;
+  readonly userColor?: string;
+  readonly resolveCursorFace?: (user: PageCursorAwarenessUser) => PageCursorRenderOptions | undefined;
+  readonly onCommitted?: (body: string, entityVersion: number) => void;
+  readonly onExternalSync?: (notice: {
+    readonly entityVersion: number;
+    readonly authorLabel: string;
+    readonly hadConflict: boolean;
+  }) => void;
 }
 
 export interface LiveBlockEditorProps {
@@ -113,6 +148,7 @@ export interface LiveBlockEditorProps {
   readonly placeholder?: string;
   readonly autoCommitMs?: number;
   readonly completion?: LiveBlockCompletionContext;
+  readonly crdtSession?: LiveBlockCrdtSessionConfig;
   readonly mentionCandidates?: readonly InlineMentionCandidate[];
   readonly onUploadImage?: (file: File) => Promise<ChannelAttachment | null>;
   readonly onUploadFile?: (file: File) => Promise<ChannelAttachment | null>;
@@ -353,6 +389,8 @@ export function LiveBlockEditor(props: LiveBlockEditorProps) {
   propsRef.current = props;
 
   const { user } = useAuth();
+  const authUserRef = useRef(user);
+  authUserRef.current = user;
   const hostRef = useRef<HTMLDivElement | null>(null);
   const menuRef = useRef<HTMLDivElement | null>(null);
   const viewRef = useRef<EditorView | null>(null);
@@ -502,6 +540,16 @@ export function LiveBlockEditor(props: LiveBlockEditorProps) {
     let broadcastTimer: number | null = null;
     let keepaliveTimer: number | null = null;
     let lastBroadcastAt = 0;
+    let crdtSession: ChannelBlockYjsSession | null = null;
+    let crdtUnsubscribe: (() => void) | null = null;
+    let crdtAttached = false;
+    let pendingCrdtAttach = false;
+    let crdtFallback = false;
+    let flushedBeforeDestroy = false;
+
+    const isCrdtActive = (): boolean => Boolean(
+      crdtSession && crdtAttached && !crdtFallback && crdtSession.synced,
+    );
 
     const initialPicks = updateComposerInvocationDraft(propsRef.current.initialInvocationDraft, baselineMarkdown);
     picksRef.current = initialPicks;
@@ -591,6 +639,34 @@ export function LiveBlockEditor(props: LiveBlockEditorProps) {
           propsRef.current.onCancel();
         }
         return false;
+      }
+
+      // Direct per-block Y.Doc CRDT flush path: persist on Hub via FLUSH without duplicate HTTP PATCH.
+      if (isCrdtActive() && attachments.length === 0) {
+        if (!hasUserDocChange) {
+          if (closeAfter) {
+            dismissed = true;
+            clearTimers();
+            emitDraft(false, true);
+            propsRef.current.onCancel();
+          }
+          return false;
+        }
+        const sent = crdtSession!.flush({ notifyAgents: true, reason });
+        if (sent) {
+          baselineMarkdown = md;
+          hasUserDocChange = false;
+          setCommitError(null);
+          const { body, meta } = buildCommitPayload(md, reason, attachments);
+          if (closeAfter) {
+            flushedBeforeDestroy = true;
+            dismissed = true;
+            clearTimers();
+            emitDraft(false, true);
+            void propsRef.current.onCommit(body, { ...meta, crdtFlushed: true });
+          }
+          return true;
+        }
       }
 
       const prevBaseline = baselineMarkdown;
@@ -717,12 +793,18 @@ export function LiveBlockEditor(props: LiveBlockEditorProps) {
         const trimmedMarkdown = pageDocToMarkdown(trimmedDoc).replace(/\n+$/u, "");
         if (trimmedMarkdown.trim().length > 0) {
           const attachments = attachedFilesRef.current;
+          let crdtFlushed = false;
+          if (isCrdtActive() && attachments.length === 0) {
+            view.dispatch(state.tr.delete($from.before(1), state.doc.content.size));
+            crdtFlushed = crdtSession!.flush({ notifyAgents: true, reason: "split" });
+            if (crdtFlushed) flushedBeforeDestroy = true;
+          }
           const { body, meta } = buildCommitPayload(trimmedMarkdown, "split", attachments);
           dismissed = true;
           clearTimers();
           emitDraft(false, true);
           if (attachments.length > 0) setAttachedFiles([]);
-          void propsRef.current.onSplitAfter(body, meta);
+          void propsRef.current.onSplitAfter(body, crdtFlushed ? { ...meta, crdtFlushed: true } : meta);
           return true;
         }
       }
@@ -794,87 +876,177 @@ export function LiveBlockEditor(props: LiveBlockEditorProps) {
       return set;
     };
 
+    const runUndo = () => {
+      if (crdtAttached) {
+        yUndo(view.state);
+        return true;
+      }
+      return restoreSnapshot(history.undo({
+        doc: view.state.doc,
+        from: view.state.selection.from,
+        to: view.state.selection.to,
+      }));
+    };
+
+    const runRedo = () => {
+      if (crdtAttached) {
+        yRedo(view.state);
+        return true;
+      }
+      return restoreSnapshot(history.redo({
+        doc: view.state.doc,
+        from: view.state.selection.from,
+        to: view.state.selection.to,
+      }));
+    };
+
+    const buildBasePlugins = (): Plugin[] => [
+      keymap({
+        "Mod-z": runUndo,
+        "Mod-Shift-z": runRedo,
+        "Mod-y": runRedo,
+        "Mod-b": toggleMark(pageSchema.marks.strong),
+        "Mod-i": toggleMark(pageSchema.marks.em),
+        "Mod-e": toggleMark(pageSchema.marks.code),
+        "Mod-Shift-s": toggleMark(pageSchema.marks.strike),
+        "Mod-Enter": () => {
+          commitIfDirty("shortcut", true);
+          return true;
+        },
+        Escape: () => {
+          if (propsRef.current.completion?.enabled && completionRef.current.isCompletionOpen) {
+            completionRef.current.dismissCompletion();
+            scheduleAutoCommit();
+            return true;
+          }
+          if (mentionOpenRef.current) {
+            setMentionQuery(null);
+            scheduleAutoCommit();
+            return true;
+          }
+          if (
+            propsRef.current.mode === "insert" &&
+            (currentMarkdown().trim().length > 0 || attachedFilesRef.current.length > 0)
+          ) {
+            return true;
+          }
+          dismissed = true;
+          clearTimers();
+          emitDraft(false, true);
+          propsRef.current.onCancel();
+          return true;
+        },
+        Tab: () => {
+          if (mentionOpenRef.current) {
+            const picked = filteredMentionsRef.current[mentionIndexRef.current];
+            if (picked) {
+              applyMentionRef.current(picked);
+              return true;
+            }
+          }
+          return sinkListItem(pageSchema.nodes.list_item)(view.state, view.dispatch);
+        },
+        "Shift-Tab": liftListItem(pageSchema.nodes.list_item),
+        "Shift-Enter": chainCommands(exitCode, (state, dispatch) => {
+          dispatch?.(state.tr.replaceSelectionWith(pageSchema.nodes.hard_break.create()).scrollIntoView());
+          return true;
+        }),
+        Enter: handleEnter,
+        Backspace: handleBackspace,
+        ArrowUp: () => handleVerticalNav("up"),
+        ArrowDown: () => handleVerticalNav("down"),
+      }),
+      typoraKeymap(),
+      markdownShortcuts(),
+      codeHighlight(),
+      tableCells(),
+      liveMentionDecorations(() => propsRef.current.mode !== "insert" || !propsRef.current.completion?.enabled),
+      keymap(baseKeymap),
+      dropCursor(),
+      gapCursor(),
+    ];
+
+    const attachCrdt = () => {
+      if (!crdtSession || crdtAttached || crdtFallback || dismissed || view.isDestroyed) return;
+      const preSyncMd = editableMarkdownOf(view.state.doc);
+      const preSyncDirty = hasUserDocChange && preSyncMd !== baselineMarkdown;
+      const preSyncBaseline = baselineMarkdown;
+      const { from, to, head } = view.state.selection;
+      const preSyncOffsets = markdownCursorOffsetsOf(view.state.doc, from, to, head);
+      const hadFocus = view.hasFocus();
+
+      const syncedDoc = crdtSession.fragment.length > 0
+        ? yXmlFragmentToProseMirrorRootNode(crdtSession.fragment, pageSchema)
+        : view.state.doc;
+      const undoManager = createChannelBlockLocalUndoManager(crdtSession.fragment);
+      const session = crdtSession;
+
+      const crdtPlugins: Plugin[] = [
+        ySyncPlugin(session.fragment),
+        yCursorPlugin(session.awareness, {
+          cursorBuilder: (peerUser, clientId) => {
+            const peerState = session.awareness.getStates().get(clientId);
+            const appearance = propsRef.current.crdtSession?.resolveCursorFace?.(
+              peerUser as PageCursorAwarenessUser,
+            );
+            return buildUnifiedPageCursorElement(
+              peerUser as PageCursorAwarenessUser,
+              clientId,
+              Boolean(peerState?.idle),
+              appearance,
+            );
+          },
+          selectionBuilder: (peerUser) => buildUnifiedPageSelectionAttrs(peerUser),
+        }),
+        yUndoPlugin({ undoManager }),
+      ];
+
+      crdtAttached = true;
+      pendingCrdtAttach = false;
+      const nextState = EditorState.create({
+        schema: pageSchema,
+        doc: syncedDoc,
+        plugins: [...crdtPlugins, ...buildBasePlugins()],
+      });
+      view.updateState(nextState);
+      view.dom.dataset.liveBlockCrdt = "active";
+
+      const syncedMd = editableMarkdownOf(view.state.doc);
+      baselineMarkdown = syncedMd;
+      setIsEmptyDoc(syncedMd.trim().length === 0);
+
+      if (preSyncDirty) {
+        const patch = minimalTextPatch(preSyncBaseline, preSyncMd);
+        const startOffset = syncedMd === preSyncBaseline
+          ? patch.start
+          : Math.min(patch.start, syncedMd.length);
+        const endOffset = syncedMd === preSyncBaseline
+          ? patch.oldEnd
+          : Math.min(patch.oldEnd, syncedMd.length);
+        const pmFrom = proseMirrorPosOfMarkdownOffset(view.state.doc, startOffset, syncedMd);
+        const pmTo = proseMirrorPosOfMarkdownOffset(view.state.doc, endOffset, syncedMd);
+        view.dispatch(view.state.tr.insertText(patch.insert, pmFrom, pmTo));
+      } else {
+        setDraftText(syncedMd);
+        propsRef.current.onBodyChange?.(syncedMd);
+      }
+
+      const activeMd = editableMarkdownOf(view.state.doc);
+      const pmStart = proseMirrorPosOfMarkdownOffset(view.state.doc, preSyncOffsets.selectionStart, activeMd);
+      const pmEnd = preSyncOffsets.selectionStart === preSyncOffsets.selectionEnd
+        ? pmStart
+        : proseMirrorPosOfMarkdownOffset(view.state.doc, preSyncOffsets.selectionEnd, activeMd);
+      view.dispatch(view.state.tr.setSelection(TextSelection.create(view.state.doc, pmStart, pmEnd)));
+      if (hadFocus && !view.hasFocus()) {
+        view.focus();
+      }
+    };
+
     const view: EditorView = new EditorView(host, {
       state: EditorState.create({
         schema: pageSchema,
         doc: initialDoc,
-        plugins: [
-          keymap({
-            "Mod-z": () => restoreSnapshot(history.undo({
-              doc: view.state.doc,
-              from: view.state.selection.from,
-              to: view.state.selection.to,
-            })),
-            "Mod-Shift-z": () => restoreSnapshot(history.redo({
-              doc: view.state.doc,
-              from: view.state.selection.from,
-              to: view.state.selection.to,
-            })),
-            "Mod-y": () => restoreSnapshot(history.redo({
-              doc: view.state.doc,
-              from: view.state.selection.from,
-              to: view.state.selection.to,
-            })),
-            "Mod-b": toggleMark(pageSchema.marks.strong),
-            "Mod-i": toggleMark(pageSchema.marks.em),
-            "Mod-e": toggleMark(pageSchema.marks.code),
-            "Mod-Shift-s": toggleMark(pageSchema.marks.strike),
-            "Mod-Enter": () => {
-              commitIfDirty("shortcut", true);
-              return true;
-            },
-            Escape: () => {
-              if (propsRef.current.completion?.enabled && completionRef.current.isCompletionOpen) {
-                completionRef.current.dismissCompletion();
-                scheduleAutoCommit();
-                return true;
-              }
-              if (mentionOpenRef.current) {
-                setMentionQuery(null);
-                scheduleAutoCommit();
-                return true;
-              }
-              if (
-                propsRef.current.mode === "insert" &&
-                (currentMarkdown().trim().length > 0 || attachedFilesRef.current.length > 0)
-              ) {
-                return true;
-              }
-              dismissed = true;
-              clearTimers();
-              emitDraft(false, true);
-              propsRef.current.onCancel();
-              return true;
-            },
-            Tab: () => {
-              if (mentionOpenRef.current) {
-                const picked = filteredMentionsRef.current[mentionIndexRef.current];
-                if (picked) {
-                  applyMentionRef.current(picked);
-                  return true;
-                }
-              }
-              return sinkListItem(pageSchema.nodes.list_item)(view.state, view.dispatch);
-            },
-            "Shift-Tab": liftListItem(pageSchema.nodes.list_item),
-            "Shift-Enter": chainCommands(exitCode, (state, dispatch) => {
-              dispatch?.(state.tr.replaceSelectionWith(pageSchema.nodes.hard_break.create()).scrollIntoView());
-              return true;
-            }),
-            Enter: handleEnter,
-            Backspace: handleBackspace,
-            ArrowUp: () => handleVerticalNav("up"),
-            ArrowDown: () => handleVerticalNav("down"),
-          }),
-          typoraKeymap(),
-          markdownShortcuts(),
-          codeHighlight(),
-          tableCells(),
-          liveMentionDecorations(() => propsRef.current.mode !== "insert" || !propsRef.current.completion?.enabled),
-          keymap(baseKeymap),
-          dropCursor(),
-          gapCursor(),
-        ],
+        plugins: buildBasePlugins(),
       }),
       attributes: {
         class: cn(
@@ -929,6 +1101,9 @@ export function LiveBlockEditor(props: LiveBlockEditorProps) {
           composingRef.current = false;
           window.setTimeout(() => {
             if (!dismissed && !view.isDestroyed) {
+              if (pendingCrdtAttach && !crdtAttached && !crdtFallback && crdtSession?.synced) {
+                attachCrdt();
+              }
               decorationInputsRef.current = latestDecorationInputsRef.current;
               view.setProps({});
               updateMentionMenu();
@@ -976,12 +1151,23 @@ export function LiveBlockEditor(props: LiveBlockEditorProps) {
         const nextState = before.apply(transaction);
         view.updateState(nextState);
         if (transaction.docChanged) {
-          hasUserDocChange = true;
-          if (!transaction.getMeta("liveBlockUndo")) {
-            history.record({ doc: before.doc, from: before.selection.from, to: before.selection.to });
-          }
+          const ySyncMeta = transaction.getMeta(ySyncPluginKey) as
+            | { isChangeOrigin?: boolean; isUndoRedoOperation?: boolean }
+            | undefined;
+          const isRemoteYjsChange = Boolean(ySyncMeta?.isChangeOrigin && !ySyncMeta?.isUndoRedoOperation);
           const nextMd = editableMarkdownOf(nextState.doc);
           setIsEmptyDoc(nextMd.trim().length === 0);
+          if (isRemoteYjsChange) {
+            if (!hasUserDocChange) baselineMarkdown = nextMd;
+            setDraftText(nextMd);
+            propsRef.current.onBodyChange?.(nextMd);
+            updateMentionMenu();
+            return;
+          }
+          hasUserDocChange = true;
+          if (!crdtAttached && !transaction.getMeta("liveBlockUndo")) {
+            history.record({ doc: before.doc, from: before.selection.from, to: before.selection.to });
+          }
           if (!transaction.getMeta("liveBlockExternal")) {
             updatePicks(updateComposerInvocationDraft(picksRef.current, nextMd));
             setDraftText(nextMd);
@@ -1099,6 +1285,73 @@ export function LiveBlockEditor(props: LiveBlockEditorProps) {
 
     if (propsRef.current.mode === "edit" && propsRef.current.blockId) {
       reportHumanCursorRef.current({ verb: "editing", blockId: propsRef.current.blockId });
+      const crdtConfig = propsRef.current.crdtSession;
+      if (crdtConfig && crdtConfig.channelId && crdtConfig.token) {
+        const currentUser = authUserRef.current;
+        const displayName = currentUser?.name?.trim()
+          || currentUser?.email?.split("@")[0]?.trim()
+          || "You";
+        const resolvedColor = crdtConfig.userColor
+          || resolveWorkingCursorColor({
+            kind: "user",
+            id: currentUser?.id ?? "me",
+            name: displayName,
+          });
+        view.dom.dataset.liveBlockCrdt = "connecting";
+        crdtSession = new ChannelBlockYjsSession({
+          channelId: crdtConfig.channelId,
+          blockId: propsRef.current.blockId,
+          token: crdtConfig.token,
+          user: {
+            ...(currentUser?.id ? { id: currentUser.id } : {}),
+            name: displayName,
+            color: resolvedColor,
+          },
+        });
+        crdtUnsubscribe = crdtSession.on((event) => {
+          if (dismissed || view.isDestroyed) return;
+          if (event.type === "synced") {
+            if (composing || view.composing) pendingCrdtAttach = true;
+            else attachCrdt();
+            return;
+          }
+          if (event.type === "fallback") {
+            crdtFallback = true;
+            view.dom.dataset.liveBlockCrdt = "fallback";
+            return;
+          }
+          if (event.type === "committed") {
+            if (!hasUserDocChange) baselineMarkdown = event.body;
+            propsRef.current.crdtSession?.onCommitted?.(event.body, event.entityVersion);
+            return;
+          }
+          if (event.type === "external_sync") {
+            if (!hasUserDocChange) baselineMarkdown = currentMarkdown();
+            propsRef.current.crdtSession?.onExternalSync?.({
+              entityVersion: event.entityVersion,
+              authorLabel: event.authorLabel,
+              hadConflict: event.hadConflict,
+            });
+            return;
+          }
+          if (event.type === "closed") {
+            dismissed = true;
+            clearTimers();
+            emitDraft(false, true);
+            propsRef.current.onCancel();
+            return;
+          }
+          if (event.type === "error") {
+            if (!crdtAttached) {
+              crdtFallback = true;
+              view.dom.dataset.liveBlockCrdt = "fallback";
+            } else {
+              setCommitError(event.message);
+            }
+          }
+        });
+        crdtSession.start();
+      }
     }
     emitDraft(true, true);
     keepaliveTimer = window.setInterval(() => {
@@ -1108,6 +1361,10 @@ export function LiveBlockEditor(props: LiveBlockEditorProps) {
     return () => {
       if (focusRaf) window.cancelAnimationFrame(focusRaf);
       clearTimers();
+      crdtUnsubscribe?.();
+      crdtUnsubscribe = null;
+      crdtSession?.destroy({ drainFlush: flushedBeforeDestroy });
+      crdtSession = null;
       if (!dismissed) {
         dismissed = true;
         emitDraft(false, true);

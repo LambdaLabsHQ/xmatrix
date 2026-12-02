@@ -22,6 +22,7 @@ import {
   channelPresenceInstances,
   connectorReceiptFixesOf,
   eventCardOf,
+  faceKey,
   firstMessageDecisionWindow,
   harnessLaunchOption,
   harnessSignedOutNoticeOf,
@@ -38,6 +39,7 @@ import {
   quotaRetryOfferId,
   resolveVisualInsertAnchorId,
   settingsCardOf,
+  staticFace,
   stripeEventWords,
   WEB_PROXY_ROUTES,
   type AgentInvocationQueryPage,
@@ -109,7 +111,14 @@ import {
   isCoarsePointerDevice,
   isInlineEditBypassTarget,
 } from "./live-block-editor-helpers";
-import { LiveBlockEditor, type LiveBlockCaretTarget, type LiveBlockCommitMeta } from "./live-block-editor";
+import {
+  LiveBlockEditor,
+  type LiveBlockCaretTarget,
+  type LiveBlockCommitMeta,
+  type LiveBlockCrdtSessionConfig,
+} from "./live-block-editor";
+import { faceDirectory } from "@/lib/faces/face-directory";
+import type { PageCursorAwarenessUser, PageCursorRenderOptions } from "../pages/page-cursor-dom";
 import {
   remoteEditDraftForBlock,
   remoteInsertDraftsByAnchor,
@@ -1011,6 +1020,51 @@ export const MessageTimeline = memo(function MessageTimeline({
     const color = resolveWorkingCursorColor({ kind: "user", id: draft.actor.id, name: label }, workingCursorColors);
     return { label, face, color };
   }, [cursorDirectory, workingCursorColors]);
+  const resolveCrdtCursorFace = useCallback(
+    (peerUser: PageCursorAwarenessUser): PageCursorRenderOptions | undefined => {
+      const actorKind = peerUser.kind === "agent" ? "agent" : "user";
+      const storedFace = peerUser.id ? cursorDirectory.faces.get(`${actorKind}:${peerUser.id}`) : undefined;
+      const face: FaceOf | null = storedFace
+        ?? (actorKind === "agent"
+          ? { kind: "agent", name: peerUser.name ?? "Agent", harness: peerUser.harness ?? null, id: peerUser.id ?? null }
+          : peerUser.id
+            ? { kind: "user", id: peerUser.id, name: peerUser.name ?? "Someone" }
+            : null);
+      if (!face) return undefined;
+      const imageUrl = staticFace(face)?.imageUrl
+        ?? (face.kind === "user" || face.kind === "agent"
+          ? faceDirectory.get(faceKey(face))?.imageUrl ?? null
+          : face.kind === "external"
+            ? face.imageUrl ?? null
+            : null);
+      return { face, imageUrl };
+    },
+    [cursorDirectory.faces],
+  );
+  const localCrdtUserColor = useMemo(
+    () =>
+      resolveWorkingCursorColor(
+        {
+          kind: "user",
+          id: viewerUserId,
+          name: cursorDirectory.names.get(`user:${viewerUserId}`) ?? "You",
+        },
+        workingCursorColors,
+      ),
+    [cursorDirectory.names, viewerUserId, workingCursorColors],
+  );
+  const liveEditCrdtConfig = useMemo<LiveBlockCrdtSessionConfig | undefined>(
+    () =>
+      channel?.id && token
+        ? {
+            channelId: channel.id,
+            token,
+            userColor: localCrdtUserColor,
+            resolveCursorFace: resolveCrdtCursorFace,
+          }
+        : undefined,
+    [channel?.id, localCrdtUserColor, resolveCrdtCursorFace, token],
+  );
 
   const heldRowsRef = useRef<TimelineItem[]>([]);
   const {
@@ -1984,11 +2038,14 @@ export const MessageTimeline = memo(function MessageTimeline({
           liveEditCaret={message.messageId && activeLiveEdit?.blockId === message.messageId ? activeLiveEdit.caret : undefined}
           liveEditInitialBody={message.messageId && activeLiveEdit?.blockId === message.messageId ? activeLiveEdit.initialBodyOverride : undefined}
           liveEditSeed={message.messageId && activeLiveEdit?.blockId === message.messageId ? activeLiveEdit.seed : 0}
+          liveEditCrdtConfig={message.messageId && activeLiveEdit?.blockId === message.messageId ? liveEditCrdtConfig : undefined}
           remoteEditDraft={remoteEditDraft && remoteEditPresentation ? { draft: remoteEditDraft, ...remoteEditPresentation } : undefined}
           onRequestLiveEdit={openLiveEditBlock}
           onCancelLiveEdit={closeLiveEditBlock}
-          onSplitAfterBlock={message.messageId && !inPageMargin ? (body: string) => {
-            if (body.trim() && body !== message.body) stableOnEdit(message, body, { notifyAgents: true });
+          onSplitAfterBlock={message.messageId && !inPageMargin ? (body: string, meta?: LiveBlockCommitMeta) => {
+            if (!meta?.crdtFlushed && body.trim() && body !== message.body) {
+              stableOnEdit(message, body, { notifyAgents: true });
+            }
             closeLiveEditBlock(message.messageId);
             openLiveInsertAfter(message.messageId!);
           } : undefined}
@@ -2804,6 +2861,7 @@ const MessageRow = memo(function MessageRow({
   liveEditCaret,
   liveEditInitialBody,
   liveEditSeed = 0,
+  liveEditCrdtConfig,
   remoteEditDraft,
   onRequestLiveEdit,
   onCancelLiveEdit,
@@ -2882,6 +2940,7 @@ const MessageRow = memo(function MessageRow({
   liveEditCaret?: LiveBlockCaretTarget;
   liveEditInitialBody?: string;
   liveEditSeed?: number;
+  liveEditCrdtConfig?: LiveBlockCrdtSessionConfig;
   remoteEditDraft?: {
     readonly draft: LiveBlockDraftRecord;
     readonly color: string;
@@ -2890,7 +2949,7 @@ const MessageRow = memo(function MessageRow({
   };
   onRequestLiveEdit?: (blockId: string, caret?: LiveBlockCaretTarget, initialBodyOverride?: string) => void;
   onCancelLiveEdit?: (blockId?: string) => void;
-  onSplitAfterBlock?: (body: string) => void;
+  onSplitAfterBlock?: (body: string, meta?: LiveBlockCommitMeta) => void;
   onMergeBlockWithPrevious?: (currentBody: string) => boolean;
   onNavigateAdjacentBlock?: (direction: "up" | "down", goalX: number) => boolean;
   onOpenHumanProfile: (userId: string) => void;
@@ -2913,6 +2972,7 @@ const MessageRow = memo(function MessageRow({
   const [rebornControlVisible, setRebornControlVisible] = useState(false);
   const [rebornSenderArmed, setRebornSenderArmed] = useState(false);
   const [rebornToolbarPosition, setRebornToolbarPosition] = useState<CSSProperties>({ left: 0, top: 0 });
+  const [crdtCommittedBody, setCrdtCommittedBody] = useState<{ base: string; body: string } | null>(null);
 
   const imageAttachments = useMemo(
     () => (message.attachments ?? []).filter((a) => presentationAttachmentKind(a) === "image"),
@@ -2965,11 +3025,14 @@ const MessageRow = memo(function MessageRow({
         ? `${message.body}\n\n${liveEditStream.text}`
         : liveEditStream.text)
     : undefined;
+  const optimisticCrdtBody = crdtCommittedBody && crdtCommittedBody.base === message.body
+    ? crdtCommittedBody.body
+    : undefined;
   const messageBody = writing
     ? writingBody ?? ""
     : (!liveEditActive && remoteEditDraft
         ? remoteEditDraft.draft.body
-        : (liveEditDisplayedBody ?? message.body));
+        : (liveEditDisplayedBody ?? optimisticCrdtBody ?? message.body));
   const answerFrom = message.senderKind === "system" ? message.metadata?.nornAnswerFrom : undefined;
   const displayBody = normalizeMessageBodyForDisplay(
     foldsDiscussionHead ? foldedDiscussionBody(messageBody)
@@ -4046,15 +4109,27 @@ const MessageRow = memo(function MessageRow({
               draftId={`edit:${channel?.id ?? "ch"}:${message.messageId}`}
               mode="edit"
               blockId={message.messageId}
-              initialBody={liveEditInitialBody ?? message.body}
+              initialBody={liveEditInitialBody ?? optimisticCrdtBody ?? message.body}
               initialCaret={liveEditCaret}
               completion={composeContext?.completion}
+              crdtSession={liveEditCrdtConfig
+                ? {
+                    ...liveEditCrdtConfig,
+                    onCommitted: (committedBody) => {
+                      if (committedBody.trim()) {
+                        setCrdtCommittedBody({ base: message.body, body: committedBody });
+                      }
+                    },
+                  }
+                : undefined}
               mentionCandidates={composeContext?.mentionCandidates}
               onUploadFile={composeContext?.uploadInlineImage}
               onUploadImage={composeContext?.uploadInlineImage}
               onCommit={(body, meta) => {
                 const trimmed = body.trim();
-                if (trimmed && trimmed !== (liveEditInitialBody ?? message.body)) {
+                if (meta.crdtFlushed) {
+                  if (trimmed) setCrdtCommittedBody({ base: message.body, body: trimmed });
+                } else if (trimmed && trimmed !== (liveEditInitialBody ?? optimisticCrdtBody ?? message.body)) {
                   onEdit(message, trimmed, { notifyAgents: meta.notifyAgents });
                 }
                 if (meta.reason !== "pause" && meta.reason !== "navigate") {
