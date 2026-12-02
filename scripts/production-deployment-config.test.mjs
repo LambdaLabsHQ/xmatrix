@@ -33,6 +33,9 @@ test("production configuration cannot enable mock auth or reference test resourc
   assert.equal(hub.vars.APP_URL, "https://xmatrix.sh");
   assert.equal(hub.vars.APP_BETA_URL, "https://beta.xmatrix.sh");
   assert.equal(hub.vars.HUB_URL, "https://xmatrix-hub.xmatrix.sh");
+  // Google approved devstorage.read_only for the company OAuth client on 2026-12-02.
+  // Only this profile turns the scope on; other deployments stay on the two verified scopes.
+  assert.equal(hub.vars.CONNECTOR_GOOGLEPLAY_STORAGE_SCOPE, "1");
   assert.equal(binding(hub, "analytics_engine_datasets", "XMATRIX_USAGE_COST_AE").dataset, "xmatrix_usage_cost");
 });
 
