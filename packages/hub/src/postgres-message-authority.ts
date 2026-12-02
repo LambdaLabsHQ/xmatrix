@@ -954,7 +954,7 @@ export async function postgresMessageMutation(
     expectedEntityVersion, principal: actor,
   };
   if (family === "recall-message" || family === "delete-message") {
-    const recordBlockRevision = isBlockRevisionsEnabled(env);
+    const recordBlockRevision = isBlockRevisionsEnabled(env, spaceId);
     let previousBody: string | null = null;
     if (recordBlockRevision && typeof candidate.payloadBundleBase64 === "string") {
       try {
@@ -1033,7 +1033,7 @@ export async function postgresMessageMutation(
       ...(residual === undefined ? {} : { residual }),
     });
     const stored = postgresPreparedMessage(prepared);
-    const recordBlockRevision = family === "edit-message" && isBlockRevisionsEnabled(env);
+    const recordBlockRevision = family === "edit-message" && isBlockRevisionsEnabled(env, spaceId);
     const sourceExecutionId = typeof input.sourceExecutionId === "string" && input.sourceExecutionId.trim()
       ? input.sourceExecutionId.trim().slice(0, 300)
       : undefined;
@@ -1848,6 +1848,13 @@ export async function postgresBlockHistory(
 }> {
   const { actor, requestId, channelId, spaceId, messages } =
     await postgresMessageQueryContextFromDependencies(env, input, "block-history", dependencies);
+  if (!isBlockRevisionsEnabled(env, spaceId)) {
+    throw new MessageAuthorityError(
+      "block_revisions_disabled",
+      403,
+      "Block revision history is disabled for this Space",
+    );
+  }
   return messages.listBlockRevisions({
     requestId,
     spaceId,
@@ -1877,6 +1884,13 @@ export async function postgresBlockUndo(
 ): Promise<Record<string, unknown>> {
   const { commandId, actor, requestId, channelId, spaceId, messages } =
     await postgresMessageCommandContextFromInput(env, input, "block-undo", dependencies);
+  if (!isBlockRevisionsEnabled(env, spaceId)) {
+    throw new MessageAuthorityError(
+      "block_revisions_disabled",
+      403,
+      "Block revision history is disabled for this Space",
+    );
+  }
   const blockId = bounded(input.blockId, "blockId");
   const preflight = await messages.readBlockUndoTarget({
     requestId,

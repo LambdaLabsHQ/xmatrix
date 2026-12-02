@@ -1,6 +1,6 @@
 import { MessageAuthorityError, type BlockRevisionRecord } from "@xmatrix/db";
 import type { BlockRevisionCommand } from "@xmatrix/protocol";
-import { isBlockRevisionsEnabled } from "./block-revision-flag";
+import { mayBlockRevisionsBeEnabled } from "./block-revision-flag";
 import { channelBlockHistory, channelBlockUndo } from "./channel-messages";
 import { recordCommandResult } from "./command-result";
 import type { AuthorityPrincipal } from "./product-message-command";
@@ -23,6 +23,8 @@ export interface BlockRevisionCommandDependencies {
   recordResult?: typeof recordCommandResult;
 }
 
+const REDACTED_REVISION_KINDS = new Set<string>(["recall", "delete", "purge"]);
+
 function commandPrincipal(input: BlockRevisionCommandInput): AuthorityPrincipal {
   if (input.senderKind === "agent") {
     return {
@@ -40,10 +42,11 @@ function shortSnippet(body: string | null | undefined): string {
   return flat.length > 72 ? `${flat.slice(0, 71)}…` : flat;
 }
 
-function formatRevisionLine(rev: BlockRevisionRecord): string {
+function formatRevisionLine(rev: BlockRevisionRecord, omitBody: boolean): string {
   const actor = rev.authors[0] ? `${rev.authors[0].kind}:${rev.authors[0].id}` : "unknown";
   const base = rev.basedOnRevision !== null ? ` <- v${rev.basedOnRevision}` : "";
-  return `v${rev.revision} [${rev.kind}${base}] ${rev.updatedAt} (${actor}): ${shortSnippet(rev.body)}`;
+  const header = `v${rev.revision} [${rev.kind}${base}] ${rev.updatedAt} (${actor})`;
+  return omitBody ? header : `${header}: ${shortSnippet(rev.body)}`;
 }
 
 function formatHistoryReceipt(result: Awaited<ReturnType<typeof channelBlockHistory>>): {
@@ -56,7 +59,19 @@ function formatHistoryReceipt(result: Awaited<ReturnType<typeof channelBlockHist
       text: `Block ${result.blockId} (v${result.currentVersion}): no edit revisions recorded yet.`,
     };
   }
-  const lines = result.revisions.map(formatRevisionLine);
+  // Because command receipts are visible to every reader in the Channel, never
+  // expose body text for currently recalled blocks or for any recall/delete/purge
+  // revision and all revisions that preceded it.
+  const hideAllBodies = result.recalledAt !== null;
+  let maxRedactedRevision = -1;
+  for (const rev of result.revisions) {
+    if (REDACTED_REVISION_KINDS.has(rev.kind) && rev.revision > maxRedactedRevision) {
+      maxRedactedRevision = rev.revision;
+    }
+  }
+  const lines = result.revisions.map((rev) =>
+    formatRevisionLine(rev, hideAllBodies || rev.revision <= maxRedactedRevision),
+  );
   return {
     code: "block_history",
     text: `History for ${result.blockId} (current v${result.currentVersion}, showing ${result.revisions.length}):\n${lines.join("\n")}`,
@@ -66,6 +81,11 @@ function formatHistoryReceipt(result: Awaited<ReturnType<typeof channelBlockHist
 function formatCommandError(error: unknown, blockId: string): { text: string; code: string } {
   if (error instanceof MessageAuthorityError) {
     switch (error.code) {
+      case "block_revisions_disabled":
+        return {
+          code: "block_revisions_disabled",
+          text: "Block revision history is disabled for this Space.",
+        };
       case "block_undo_conflict":
         return {
           code: "block_undo_conflict",
@@ -122,10 +142,10 @@ export async function dispatchProductBlockRevisionCommand(
     });
   }
 
-  if (!isBlockRevisionsEnabled(input.env)) {
+  if (!mayBlockRevisionsBeEnabled(input.env)) {
     return writeReceipt({
       code: "block_revisions_disabled",
-      text: "Block revision history is disabled in this environment (BLOCK_REVISIONS_ENABLED=false).",
+      text: "Block revision history is disabled in this environment.",
     });
   }
 

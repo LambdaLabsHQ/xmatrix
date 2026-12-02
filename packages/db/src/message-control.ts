@@ -687,6 +687,20 @@ function recordMessageBlockRevision(
   });
 }
 
+function assertRecallUndoAuthor(
+  row: MutableMessageRow,
+  principal: MessagePrincipal,
+): void {
+  if (row.recalled_at !== null &&
+      (row.author_kind !== principal.kind || row.author_id !== principal.id)) {
+    throw new MessageAuthorityError(
+      "forbidden",
+      403,
+      "Only the original author can undo a recalled block",
+    );
+  }
+}
+
 async function mutableMessage(
   transaction: DatabaseTransaction,
   input: { spaceId: string; channelId: string; messageId: string; principal: MessagePrincipal },
@@ -3094,6 +3108,7 @@ export class PostgresMessageRepository {
         false,
         "author",
       );
+      assertRecallUndoAuthor(row, principal);
       const homeContainerId = typeof row.home_container_id === "string" && row.home_container_id.length > 0
         ? row.home_container_id
         : row.channel_id;
@@ -3152,6 +3167,7 @@ export class PostgresMessageRepository {
         true,
         "author",
       );
+      assertRecallUndoAuthor(candidate, principal);
       const homeContainerId = typeof candidate.home_container_id === "string" && candidate.home_container_id.length > 0
         ? candidate.home_container_id
         : candidate.channel_id;

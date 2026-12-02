@@ -141,8 +141,9 @@ export const HUB_ENVIRONMENT = {
   GOOGLE_CLIENT_ID: { kind: "secret", scope: "feature", summary: "Google OAuth client id. Unset with its secret: Google sign-in is hidden." },
   GOOGLE_CLIENT_SECRET: { kind: "secret", scope: "feature", summary: "Google OAuth client secret." },
   XMATRIX_SECRET_CATALOG_KEY: { kind: "secret", scope: "required", summary: "Encrypts Space secrets (at least 32 characters). Unset: Space secrets cannot be stored or read." },
-  XMATRIX_RELEASE_CHANNEL: { kind: "var", scope: "deployment", summary: "Release channel derived from `version.json` at Hub render time (`beta` for `-beta.*` releases, `stable` otherwise). Used for beta-default feature gates." },
-  BLOCK_REVISIONS_ENABLED: { kind: "var", scope: "feature", summary: "Controls Phase 2 `data.block_revisions` writes and `@x:history`/`@x:undo` REPL commands (`\"true\"` forces on, `\"false\"` turns off immediately with zero impact on the main message path). Unset: on for `XMATRIX_RELEASE_CHANNEL=\"beta\"`, off for stable/production." },
+  XMATRIX_RELEASE_CHANNEL: { kind: "var", scope: "deployment", summary: "Release channel derived from `version.json` at Hub render time (`beta` for `-beta.*` releases, `stable` otherwise)." },
+  BLOCK_REVISIONS_ENABLED: { kind: "var", scope: "feature", summary: "Global toggle for Phase 2 `data.block_revisions` writes and `@x:history`/`@x:undo` REPL commands (`\"false\"` forces off everywhere with highest priority; `\"true\"` enables every Space). Unset: off by default except for Spaces listed in `BLOCK_REVISIONS_SPACE_IDS`." },
+  BLOCK_REVISIONS_SPACE_IDS: { kind: "var", scope: "feature", summary: "Comma-separated Space ids allowed to record and query Phase 2 `data.block_revisions` when `BLOCK_REVISIONS_ENABLED` is unset (overridden by `BLOCK_REVISIONS_ENABLED=\"false\"`)." },
 
   // Dedicated native Gmail metadata notifications; configured together after review.
   GMAIL_WATCH_CLIENT_ID: {kind:"secret",scope:"feature",summary:"Dedicated Google notification OAuth client; unset disables setup."},

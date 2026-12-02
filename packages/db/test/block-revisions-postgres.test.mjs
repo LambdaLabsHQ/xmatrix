@@ -351,12 +351,13 @@ integration("Phase 2 block_revisions: flag off, copy-on-first-edit, coalescing b
   assert.equal(history.revisions[0].basedOnRevision, freshPreflight.targetRevision.revision);
   assert.equal(history.revisions[0].body, "v7 human +60001ms new row");
 
-  // 4. Recall & delete write block_revisions when flag is ON.
+  // 4. Recall & delete write block_revisions when flag is ON, and ONLY the original
+  // author (not even Space owner/admin) can undo a recalled block.
   const recallId = `msg-recall-${randomUUID().slice(0, 8)}`;
   await appendText(repo, {
     space: env.space,
     channel: env.openChannel,
-    user: env.owner,
+    user: env.member,
     messageId: recallId,
     body: "before recall",
     sentAt: "2026-12-02T09:10:00.000Z",
@@ -369,7 +370,7 @@ integration("Phase 2 block_revisions: flag off, copy-on-first-edit, coalescing b
     channelId: env.openChannel,
     messageId: recallId,
     expectedEntityVersion: 1,
-    principal: { kind: "user", id: env.owner },
+    principal: { kind: "user", id: env.member },
     kind: "recall",
     redactedContentHash: sha256("redacted"),
     recordBlockRevision: true,
@@ -382,6 +383,7 @@ integration("Phase 2 block_revisions: flag off, copy-on-first-edit, coalescing b
     blockId: recallId,
     principal: { kind: "user", id: env.owner },
   });
+  assert.ok(recallHistory.recalledAt);
   assert.deepEqual(
     recallHistory.revisions.map((r) => ({ kind: r.kind, body: r.body })),
     [
@@ -389,6 +391,27 @@ integration("Phase 2 block_revisions: flag off, copy-on-first-edit, coalescing b
       { kind: "create", body: "before recall" },
     ],
   );
+  // Space owner MUST NOT be able to undo a member's recalled message.
+  await assert.rejects(
+    () =>
+      repo.readBlockUndoTarget({
+        requestId: "recall-undo-owner-denied",
+        spaceId: env.space,
+        channelId: env.openChannel,
+        blockId: recallId,
+        principal: { kind: "user", id: env.owner },
+      }),
+    (error) => error instanceof MessageAuthorityError && error.code === "forbidden" && error.status === 403,
+  );
+  // Original author CAN undo their own recall.
+  const authorRecallPreflight = await repo.readBlockUndoTarget({
+    requestId: "recall-undo-author-ok",
+    spaceId: env.space,
+    channelId: env.openChannel,
+    blockId: recallId,
+    principal: { kind: "user", id: env.member },
+  });
+  assert.equal(authorRecallPreflight.targetRevision?.body, "before recall");
 
   // 5. Home container write permission enforcement on undo.
   const homeProtectedId = `msg-home-${randomUUID().slice(0, 8)}`;
