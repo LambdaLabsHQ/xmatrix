@@ -43,6 +43,7 @@ export function sendHumanChannelFocus(input: SendHumanChannelFocusInput): boolea
     requestId: input.channelId ? `focus-history:${input.channelId}` : undefined,
     channelId: input.channelId,
     historyLimit: input.channelId ? INITIAL_HISTORY_LIMIT : undefined,
+    ...(input.channelId ? { order: "position" as const } : {}),
   }));
   // The watch of what this Channel's Agents write is asked for on the socket that now focuses it.
   input.channelLive.focused(socket, input.channelId);

@@ -253,9 +253,16 @@ export {
   agentInstanceDisplayStatus,
   agentTraceEventPhase,
 } from "./workspace-shell-presence";
+import { requiresExplicitEval } from "./repl-command-blocks";
 
 type ComposerProps = {
   compact?: boolean;
+  /** Render inside the document stream (desktop tail draft or inline block draft) as a flat-paper block. */
+  documentBlockMode?: boolean;
+  /** True when mounted inside an inline block `+` / re-run draft slot (`Eval` action). */
+  inlineBlockMode?: boolean;
+  /** Initial text seeded into an empty `draftAtom` identity on mount (e.g. fork & re-run command). */
+  initialText?: string;
   channel: ChannelSnapshot | null;
   attachmentsEnabled?: boolean;
   /** Whether to show the external "Selected Agents" strip above the pill (off in floating ask box). */
@@ -322,6 +329,9 @@ export const Composer = memo(function Composer(props: ComposerProps) {
 
 const ComposerVisit = memo(function ComposerVisit({
   compact = false,
+  documentBlockMode = false,
+  inlineBlockMode = false,
+  initialText,
   channel: catalogChannel,
   attachmentsEnabled = true,
   showSelectedAgentsStrip = true,
@@ -386,6 +396,18 @@ const ComposerVisit = memo(function ComposerVisit({
     if (draftAtom || !fallbackAtom || !activeChannelKey) return;
     fallbackAtom.updateChannel(activeChannelKey, (current) => editText(current, draftProp), { persist: "none" });
   }, [activeChannelKey, draftAtom, draftProp, draftSeedRevision, fallbackAtom]);
+
+  // Seed initialText once into a fresh inline block draft identity (e.g. fork & re-run command).
+  useLayoutEffect(() => {
+    if (!initialText || !draftAtom || !activeChannelKey) return;
+    const current = draftAtom.read(activeChannelKey);
+    if (current.text.length > 0) return;
+    draftAtom.updateChannel(activeChannelKey, (draft) => editText(draft, initialText), { persist: "none" });
+    scheduleTextareaSelection(() => fieldRef.current, initialText, {
+      start: initialText.length,
+      end: initialText.length,
+    });
+  }, [activeChannelKey, draftAtom, initialText]);
 
   const {
     text: localDraft,
@@ -666,10 +688,9 @@ const ComposerVisit = memo(function ComposerVisit({
 
   useLayoutEffect(() => {
     // Only the main floating channel composer owns timeline clearance. The
-    // compact thread draft lives inside a message row and must not overwrite
-    // --app-composer-height (or clear it on unmount), or padding/scroll
-    // metrics jump while a reply is open.
-    if (compact) return;
+    // compact thread draft and document-flow block drafts live inside the
+    // timeline and must not overwrite --app-composer-height.
+    if (compact || documentBlockMode) return;
 
     const composer = composerRef.current;
     const surface = messageSurfaceOf(composer);
@@ -735,7 +756,7 @@ const ComposerVisit = memo(function ComposerVisit({
       surfaceElement.style.removeProperty("--app-composer-height");
       delete surfaceElement.dataset.composerPanelOpen;
     };
-  }, [compact]);
+  }, [compact, documentBlockMode]);
 
   // Bind this keyed conversation visit's single RAII Scope: disposing on unmount or
   // channel switch aborts non-detached draft uploads, revokes preview object URLs,
@@ -1167,6 +1188,7 @@ const ComposerVisit = memo(function ComposerVisit({
         body,
         rawText: sentText,
         ...(sendChannelId ? { channelId: sendChannelId } : {}),
+        ...(draftIdentity ? { draftIdentity } : {}),
         ...(invocationSelections ? { invocationSelections } : {}),
         ...(launchApplied.launch === false ? { launch: false } : {}),
         ...(pendingLaunch ? { pendingLaunch } : {}),
@@ -1693,13 +1715,22 @@ const ComposerVisit = memo(function ComposerVisit({
     focusComposerTextarea();
   }
 
+  const paperBlock = documentBlockMode || inlineBlockMode;
+  const explicitEval = inlineBlockMode
+    ? requiresExplicitEval(localDraft)
+    : documentBlockMode && (localDraft.includes("\n") || /^```/m.test(localDraft.trim()));
+  const useEvalButton = inlineBlockMode || explicitEval;
+
   return (
     <div
       ref={composerRef}
+      data-document-composer={paperBlock ? (inlineBlockMode ? "inline" : "tail") : undefined}
       className={cn(
         compact
-          ? "app-thread-composer shrink-0 bg-transparent px-0 pb-0 pt-0"
-          : "app-composer shrink-0 bg-card px-3 pb-2 pt-2 sm:px-5 sm:pb-5 sm:pt-3",
+          ? "app-thread-composer w-full shrink-0 bg-transparent px-0 pb-0 pt-0"
+          : documentBlockMode
+            ? "app-composer app-composer-document-tail shrink-0 bg-transparent px-0 pb-2 pt-1"
+            : "app-composer shrink-0 bg-card px-3 pb-2 pt-2 sm:px-5 sm:pb-5 sm:pt-3",
       )}
     >
       {error && <p className="mb-2 text-sm font-medium text-destructive">{error}</p>}
@@ -1787,7 +1818,11 @@ const ComposerVisit = memo(function ComposerVisit({
           placeholder={placeholder || (channel && !isJoined ? "Join channel to send" : undefined)}
           rotatingHint={rotatingHint}
           ariaLabel={ariaLabel || "Message composer"}
-          sendTitle={sendTitle || "Send"}
+          sendTitle={useEvalButton ? "Eval" : (sendTitle || "Send")}
+          sendLabel={useEvalButton ? "Eval" : undefined}
+          sendAction={useEvalButton ? "eval-draft" : undefined}
+          paperBlock={paperBlock}
+          explicitEval={explicitEval}
           sendIcon={sendIcon}
           onEscape={onEscape}
           boxClassName={cn(isDropTarget && "border-primary ring-2 ring-primary/20")}
