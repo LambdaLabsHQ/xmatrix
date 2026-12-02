@@ -884,6 +884,7 @@ export const MessageTimeline = memo(function MessageTimeline({
           highlightMessageId && (message.messageId === highlightMessageId || message.connectorResults?.some((r) => r.messageId === highlightMessageId))
             && "scroll-mt-20 message-jump-highlight",
           (Boolean(message.connectorResults?.length) || hasWorkingCursor || isWriteTarget) && "relative",
+          hasWorkingCursor && "group/cursor",
         )}
       >
         {/* Active Agent working cursor or Write-Here target: thin left inset side accent line + text-only top-right margin tag (no avatar). */}
@@ -905,7 +906,7 @@ export const MessageTimeline = memo(function MessageTimeline({
             data-working-cursor-label
             data-waiting-on-viewer={cursorBlockTag.waitingOnViewer ? "true" : undefined}
             className={cn(
-              "pointer-events-none absolute top-0.5 right-5 z-10 max-w-[14rem] truncate rounded-full bg-background/95 px-2 py-0 text-[11px] font-medium leading-[18px] ring-1 ring-border/50",
+              "pointer-events-none absolute top-0.5 right-5 z-10 max-w-[14rem] truncate rounded-full bg-background/95 px-2 py-0 text-[11px] font-medium leading-[20px] ring-1 ring-border/50 transition-opacity [@media(hover:hover)]:group-hover/cursor:opacity-0",
               cursorBlockTag.waitingOnViewer
                 ? statusInkClass("attention")
                 : "text-primary/85",
@@ -1957,7 +1958,7 @@ const MessageRow = memo(function MessageRow({
         {message.sendStatus === "pending" && <div className="mb-0.5"><MessageSendingMark label /></div>}
         {liveMark && <div className="group/live mb-0.5 flex min-w-0">{liveMark}</div>}
         {!workActivity && !liveWork && (
-          <div className={cn(MESSAGE_HEAD_CLASS_NAME, compactLayout && "left-4", actionsOpen && "hidden [@media(hover:hover)]:flex [@media(hover:hover)]:pointer-events-auto [@media(hover:hover)]:opacity-100")}>
+          <div className={cn(MESSAGE_HEAD_CLASS_NAME, compactLayout && "left-4")}>
             <div className={cn(MESSAGE_META_CLASS_NAME, writing && !liveIdentityOpen && "flex-nowrap", writing && "group/live")}>
               {authorTriggerNode}
               {sourceApplication && (

@@ -129,7 +129,7 @@ test("right rail fits 4 single-line <=56px Agents above the fold, opens popover 
   await page.setViewportSize({ width: 1440, height: 900 });
   const space = workingAgentsSpace(4, "compact", { focusedInstances: 4 });
   const history = channelHistory(16, "cont", (row) => (
-    `Paragraph ${row}: consecutive messages from the same author verify continuation provenance without occluding the line above.`
+    `Paragraph ${row}: consecutive full-width text filling the entire line across the document column so hovering any row verifies zero overlap with either the preceding block or the current block line.`
   )).map((msg) => ({
     ...msg,
     from: { ...(msg.from as Record<string, unknown>), identityId: "user:e2e-user" },
@@ -177,21 +177,68 @@ test("right rail fits 4 single-line <=56px Agents above the fold, opens popover 
   await page.keyboard.press("Escape");
   await expect(popover).toHaveCount(0);
 
-  // Hovering a continuation block reveals author + timestamp inside its own top margin (0px overlap with previous block).
+  // Hovering a continuation block reveals author + timestamp AND the compact hover toolbar
+  // inside its own 24px top margin rail — strictly zero intersection with ANY text line rect
+  // of ANY visible block (including full-width lines above and below).
   const contRow = page.locator('.app-message-row[data-continuation="true"]').last();
   await expect(contRow).toBeVisible();
   await contRow.hover();
   const contHead = contRow.locator(".app-message-head");
+  const hoverToolbar = contRow.locator(".app-message-hover-toolbar");
   await expect(contHead).toHaveCSS("opacity", "1");
+  await expect(hoverToolbar).toHaveCSS("opacity", "1");
   await expect(contHead).toContainText("E2E Tester");
-  const geometry = await contRow.evaluate((row) => {
-    const head = row.querySelector<HTMLElement>(".app-message-head")!.getBoundingClientRect();
-    const rowRect = row.getBoundingClientRect();
-    const body = row.querySelector<HTMLElement>(".rich-message")!.getBoundingClientRect();
-    return { headTop: head.top, headBottom: head.bottom, rowTop: rowRect.top, bodyTop: body.top };
-  });
-  expect(geometry.headTop).toBeGreaterThanOrEqual(geometry.rowTop - 1);
-  expect(geometry.headBottom).toBeLessThanOrEqual(geometry.bodyTop + 2);
+
+  const assertZeroTextLineOverlap = async () => {
+    const overlaps = await page.evaluate(() => {
+      const toolbar = document.querySelector<HTMLElement>(".app-message-row:hover .app-message-hover-toolbar [role='toolbar']");
+      const head = document.querySelector<HTMLElement>(".app-message-row:hover .app-message-head");
+      const targets = [
+        toolbar ? { name: "toolbar", rect: toolbar.getBoundingClientRect() } : null,
+        head ? { name: "head", rect: head.getBoundingClientRect() } : null,
+      ].filter((item): item is { name: string; rect: DOMRect } => Boolean(item && item.rect.width > 0 && item.rect.height > 0));
+      const hits: Array<{ name: string; text: string; target: { top: number; bottom: number }; line: { top: number; bottom: number } }> = [];
+      for (const body of document.querySelectorAll<HTMLElement>(".app-message-timeline .rich-message")) {
+        const walker = document.createTreeWalker(body, NodeFilter.SHOW_TEXT);
+        let node: Node | null;
+        while ((node = walker.nextNode())) {
+          if (!node.textContent?.trim()) continue;
+          const range = document.createRange();
+          range.selectNodeContents(node);
+          for (const line of Array.from(range.getClientRects())) {
+            if (line.width === 0 || line.height === 0) continue;
+            for (const target of targets) {
+              const xOverlap = target.rect.left < line.right - 0.5 && target.rect.right > line.left + 0.5;
+              const yOverlap = target.rect.top < line.bottom - 0.5 && target.rect.bottom > line.top + 0.5;
+              if (xOverlap && yOverlap) {
+                hits.push({
+                  name: target.name,
+                  text: node.textContent.slice(0, 40),
+                  target: { top: Math.round(target.rect.top), bottom: Math.round(target.rect.bottom) },
+                  line: { top: Math.round(line.top), bottom: Math.round(line.bottom) },
+                });
+              }
+            }
+          }
+        }
+      }
+      return { targetCount: targets.length, hits };
+    });
+    expect(overlaps.targetCount).toBe(2);
+    expect(overlaps.hits).toEqual([]);
+  };
+
+  await assertZeroTextLineOverlap();
+
+  await page.screenshot({ path: testInfo.outputPath("compact-rail-and-continuation-provenance.png") });
+
+  // Also verify hovering the topmost row at the top of the timeline never intersects its first line.
+  const firstRow = page.locator('[id="message:cont-1"] .app-message-row');
+  await page.locator('[data-rail-agent]').first().locator("button").nth(1).click();
+  await expect(firstRow).toBeVisible();
+  await firstRow.hover();
+  await expect(firstRow.locator(".app-message-hover-toolbar")).toHaveCSS("opacity", "1");
+  await assertZeroTextLineOverlap();
 
   // Scrollport ends above the bottom composer (no prose bleeding beneath the bottom dock/composer).
   const dockClearance = await page.evaluate(() => {
@@ -202,14 +249,12 @@ test("right rail fits 4 single-line <=56px Agents above the fold, opens popover 
   if (dockClearance.composerTop !== null) {
     expect(dockClearance.scrollBottom).toBeLessThanOrEqual(dockClearance.composerTop + 2);
   }
-
-  await page.screenshot({ path: testInfo.outputPath("compact-rail-and-continuation-provenance.png") });
 });
 
 test.describe("mobile continuation provenance", () => {
   test.use(E2E_MOBILE_CONTEXT);
 
-  test("mobile 390px tap on a continuation block reveals inline author and timestamp", async ({ page }, testInfo) => {
+  test("mobile 390px tap on a continuation block reveals inline author and timestamp exactly once", async ({ page }, testInfo) => {
     const space = workingAgentsSpace(1, "mobcont", { focusedInstances: 1 });
     const history = channelHistory(6, "mcont", (row) => `Mobile block ${row}: tapping reveals author and timestamp even for continuations.`).map((msg) => ({
       ...msg,
@@ -220,10 +265,13 @@ test.describe("mobile continuation provenance", () => {
     const contRow = page.locator('.app-message-row[data-continuation="true"]').last();
     await expect(contRow).toBeVisible();
     await contRow.tap();
+    // Desktop hover provenance head must stay hidden on touch screens so provenance appears only once.
+    await expect(contRow.locator(".app-message-head")).toBeHidden();
     const provenance = contRow.locator("[data-mobile-provenance]");
     await expect(provenance).toBeVisible();
     await expect(provenance).toContainText("E2E Tester");
     await expect(provenance.locator(".app-message-timestamp")).toBeVisible();
+    await expect(contRow.locator(".app-message-author-name:visible, [data-mobile-provenance]:visible")).toHaveCount(1);
     await page.screenshot({ path: testInfo.outputPath("mobile-continuation-provenance.png") });
   });
 });
