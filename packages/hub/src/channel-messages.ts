@@ -270,7 +270,11 @@ export async function upsertChannelGitHubFact<TMerge extends GitHubFactUpsertOut
         if (updated.unchanged) {
           return { ok: true, mode: "unchanged", messageId, outcome: updated.outcome, wokenLiveInstanceIds: [] };
         }
-        const wakeSubscribers = updated.outcome.terminal ? subscribers : [];
+        // On a failure alert, the short alert reply block immediately following this
+        // edit wakes the subscribers once; avoid double-waking from the block edit too.
+        const shouldWakeHere = Boolean(updated.outcome.terminal) && !updated.outcome.shouldAlertFailure;
+        const wakeSubscribers = shouldWakeHere ? subscribers : [];
+        const wakeAllLiveAgents = shouldWakeHere && subscribers.length === 0;
         let wokenLiveInstanceIds: string[] = [];
         if (updated.editedMessage && typeof updated.editedMessage === "object" && !Array.isArray(updated.editedMessage)) {
           try {
@@ -281,6 +285,7 @@ export async function upsertChannelGitHubFact<TMerge extends GitHubFactUpsertOut
               ...message,
               deliveryKind: "update",
               ...(wakeSubscribers.length > 0 ? { wakeSubscriberInstanceIds: wakeSubscribers } : {}),
+              ...(wakeAllLiveAgents ? { wakeAllLiveAgents: true } : {}),
             }, {
               recipientUserIds: audience.recipientUserIds,
               recipientNotifications: [],
@@ -316,7 +321,14 @@ export async function upsertChannelGitHubFact<TMerge extends GitHubFactUpsertOut
         }
         throw error;
       }
-      const wakeSubscribers = outcome.terminal ? subscribers : [];
+      const shouldWakeInitial = Boolean(outcome.terminal) && !outcome.shouldAlertFailure;
+      // Legacy pre-rollout relations (no recorded subscribers) keep legacy wake-all
+      // behavior on terminal delivery; non-terminal blocks stay context-only (`[]`).
+      const wakeTargetFields = !shouldWakeInitial
+        ? { wakeSubscriberInstanceIds: [] as string[] }
+        : subscribers.length > 0
+          ? { wakeSubscriberInstanceIds: subscribers }
+          : {};
       let wokenLiveInstanceIds: string[] = [];
       const snapshot = committed.senderSnapshot && typeof committed.senderSnapshot === "object" &&
         !Array.isArray(committed.senderSnapshot)
@@ -336,7 +348,7 @@ export async function upsertChannelGitHubFact<TMerge extends GitHubFactUpsertOut
             sentAt: typeof committed.committedAt === "string" ? committed.committedAt : new Date().toISOString(),
             clientMessageId: messageId,
             metadata: appMetadata,
-            wakeSubscriberInstanceIds: wakeSubscribers,
+            ...wakeTargetFields,
           }, {
             recipientUserIds: audience.recipientUserIds,
             recipientNotifications: [],

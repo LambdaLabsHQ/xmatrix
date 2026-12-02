@@ -131,7 +131,7 @@ export function mergeGitHubPullRequestStatusFact(
       if (shouldAlertFailure) {
         failureAlertBody = formatCiFailureAlert(update.repository, update.number, update.url, sha, failed, more);
       }
-      terminal = true;
+      terminal = !isFailure || shouldAlertFailure;
       next = {
         ...base,
         ...(isSettledPrState(base.state) ? {} : { state: isFailure ? "ci_failed" : "ci_passed" }),
@@ -352,10 +352,9 @@ export function mergeGitHubWorkflowRunGroupFact(
   }
 
   const state = computeGroupState(runs);
-  const terminal = effectiveEntry.status === "passed" || effectiveEntry.status === "failed" ||
-    effectiveEntry.status === "cancelled";
   const failureKey = `${effectiveEntry.runId}:${effectiveEntry.attempt ?? 1}`;
   const shouldAlertFailure = effectiveEntry.status === "failed" && prior?.lastAlertedFailureKey !== failureKey;
+  const terminal = effectiveEntry.status === "passed" || effectiveEntry.status === "cancelled" || shouldAlertFailure;
   const label = `[${effectiveEntry.name}${effectiveEntry.number ? ` #${effectiveEntry.number}` : ""}](${effectiveEntry.url})`;
   const failureAlertBody = shouldAlertFailure
     ? `Workflow run ${label} in ${update.repository} ${effectiveEntry.verdict || "failed"}.`

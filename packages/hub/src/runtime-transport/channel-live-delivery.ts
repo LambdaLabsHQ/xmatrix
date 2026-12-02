@@ -63,6 +63,7 @@ export function parseAgentChannelLiveDelivery(value: unknown): AgentChannelLiveD
     ...(plainObject(input.replyTo) ? { replyTo: plainObject(input.replyTo)! } : {}),
     ...(Array.isArray(input.appMentions) ? { appMentions: input.appMentions } : {}),
     ...(wakeSubscriberInstanceIds !== undefined ? { wakeSubscriberInstanceIds } : {}),
+    ...(input.wakeAllLiveAgents === true ? { wakeAllLiveAgents: true } : {}),
   };
 }
 

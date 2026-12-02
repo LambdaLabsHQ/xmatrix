@@ -110,6 +110,11 @@ test("PR block updates in place across running/failed/new-sha-failed/passed/merg
   assert.equal(h.blocks.get(`channel-1:${prBlockId}`).appMetadata.xmatrixGitHubPullRequest.state, "ci_failed");
   assert.equal(h.appended.length, 1, "first failure on aaaa111 posts one short alert reply");
   assert.equal(h.appended[0].residual.replyToMessageId, prBlockId);
+  assert.deepEqual(
+    h.appended[0].wakeSubscriberInstanceIds,
+    ["channel-1:8"],
+    "failure alert targets only subscribing live instances instead of waking the whole channel",
+  );
   assert.equal(h.woken.length, 1);
   assert.equal(h.woken[0].targetInstanceId, "channel-1:8");
 
@@ -145,14 +150,14 @@ test("PR block updates in place across running/failed/new-sha-failed/passed/merg
   assert.equal(h.woken.at(-1).targetInstanceId, "channel-1:8");
 });
 
-test("Acceptance 1: yielded subscribing live Agent wakes when CI turns green while peer Agent in same Channel is NOT woken", async () => {
-  // Verify the real production wire boundary (`parseAgentChannelLiveDelivery` -> `AgentInstanceRuntimeTransport.deliverChannelMessage`).
+function setupTwoLiveAgents() {
   const port = new AgentInstanceRuntimeTransport({
     authenticate: async () => assert.fail("unused"),
   });
   const subscriberSocket = makeFakeSocket();
   const peerSocket = makeFakeSocket();
   const now = new Date().toISOString();
+  const expiresAt = new Date(Date.now() + 60_000).toISOString();
   const makeSession = (instanceId, agentName, ordinal) => ({
     principal: {
       ownerUserId: "user-1",
@@ -182,9 +187,6 @@ test("Acceptance 1: yielded subscribing live Agent wakes when CI turns green whi
     clientVersion: "4.16.1",
     clientProtocolVersion: 2,
   });
-
-  // Register two live idle/yielded Agents in the exact same Channel via rehydrate.
-  const expiresAt = new Date(Date.now() + 60_000).toISOString();
   assert.equal(
     port.rehydrate(subscriberSocket, {
       version: 1,
@@ -203,6 +205,12 @@ test("Acceptance 1: yielded subscribing live Agent wakes when CI turns green whi
     }),
     true,
   );
+  return { port, subscriberSocket, peerSocket };
+}
+
+test("Acceptance 1: yielded subscribing live Agent wakes when CI turns green while peer Agent in same Channel is NOT woken", async () => {
+  // Verify the real production wire boundary (`parseAgentChannelLiveDelivery` -> `AgentInstanceRuntimeTransport.deliverChannelMessage`).
+  const { port, subscriberSocket, peerSocket } = setupTwoLiveAgents();
 
   const rawWireDelivery = {
     deliveryKind: "update",
@@ -258,6 +266,71 @@ test("Acceptance 1: yielded subscribing live Agent wakes when CI turns green whi
     ["channel-1:9"],
     "already-woken live subscriber is not double-woken; resting subscriber wakes via targetInstanceId; peers are untouched",
   );
+});
+
+test("failure alert reply delivers as work ONLY to subscribers and as context to peers (no channel-wide wake)", () => {
+  const { port, subscriberSocket, peerSocket } = setupTwoLiveAgents();
+  const parsed = parseAgentChannelLiveDelivery({
+    channelId: "channel-1",
+    messageId: "app:github:alert:ci:aaaa111:7:channel-1",
+    sequence: 15,
+    body: "CI failed on [LambdaLabsHQ/xmatrix#7](https://github.com/LambdaLabsHQ/xmatrix/pull/7) at aaaa111: hub (4/8)",
+    from: { kind: "app", label: "GitHub", userId: "github" },
+    sentAt: "2026-12-02T08:15:00.000Z",
+    replyToMessageId: "app:github:pr:lambdalabshq/xmatrix#7:channel-1",
+    wakeSubscriberInstanceIds: ["channel-1:8"],
+  });
+  assert.ok(parsed);
+  const result = port.deliverChannelMessage(parsed);
+  assert.deepEqual(result.wokenInstanceIds, ["channel-1:8"]);
+  assert.equal(subscriberSocket.frames.length, 1);
+  assert.equal(subscriberSocket.frames[0].type, "channel_message_received");
+  assert.equal(subscriberSocket.frames[0].deliveryIntent, undefined, "subscriber gets work");
+  assert.equal(peerSocket.frames.length, 1);
+  assert.equal(peerSocket.frames[0].type, "channel_message_received");
+  assert.equal(peerSocket.frames[0].deliveryIntent, "context", "peer gets context only and is not woken");
+  assert.equal(peerSocket.frames[0].interruptRequested, undefined, "context alert never interrupts peer");
+});
+
+test("legacy pre-rollout relations (no recorded subscriber) keep wake-all live delivery on terminal in-place updates", async () => {
+  const { port, subscriberSocket, peerSocket } = setupTwoLiveAgents();
+  const parsed = parseAgentChannelLiveDelivery({
+    deliveryKind: "update",
+    entityVersion: 2,
+    editedAt: "2026-12-02T08:16:00.000Z",
+    channelId: "channel-1",
+    messageId: "app:github:pr:lambdalabshq/xmatrix#7:channel-1",
+    sequence: 12,
+    body: "[LambdaLabsHQ/xmatrix#7](https://github.com/LambdaLabsHQ/xmatrix/pull/7) Legacy PR · CI 绿待评审\nCI (dddd444): 通过",
+    from: { kind: "app", label: "GitHub", userId: "github" },
+    sentAt: "2026-12-02T08:00:00.000Z",
+    wakeAllLiveAgents: true,
+  });
+  assert.ok(parsed);
+  assert.equal(parsed.wakeAllLiveAgents, true);
+  const result = port.deliverChannelMessage(parsed);
+  assert.deepEqual(new Set(result.wokenInstanceIds), new Set(["channel-1:8", "channel-1:6"]));
+  assert.deepEqual(
+    subscriberSocket.frames.map((frame) => frame.type),
+    ["channel_message_updated", "channel_message_received"],
+  );
+  assert.deepEqual(
+    peerSocket.frames.map((frame) => frame.type),
+    ["channel_message_updated", "channel_message_received"],
+  );
+
+  // Webhook with legacy route (no subscriber:* token) omits wakeSubscriberInstanceIds on failure alert so legacy wake-all holds.
+  const h = createWebhookHarness([makePrRoute([])]);
+  h.setVerdict({
+    state: "failed",
+    failed: [{ name: "ci", url: "https://github.com/LambdaLabsHQ/xmatrix/actions/runs/3/job/1" }],
+    settledAt: "2026-12-02T08:17:00Z",
+  });
+  await dispatchCheckSuite(h, "d-legacy-fail", "completed", "eeee555000000000");
+  assert.equal(h.appended.length, 1);
+  assert.equal(h.appended[0].wakeSubscriberInstanceIds, undefined);
+  assert.equal(h.woken.length, 1);
+  assert.equal(h.woken[0].targetInstanceId, undefined, "legacy relation falls back to channel-level resting wake");
 });
 
 test("commitGroupShaForWorkflowRun groups commit/tag runs by SHA without workflow-name allowlists and keeps New branch standalone", () => {

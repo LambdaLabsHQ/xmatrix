@@ -226,6 +226,10 @@ async function notifyFailureAlertAndWakeSubscribers(input: {
       principal: input.principal,
       appAuthorId: "github",
       residual: { replyToMessageId: input.blockMessageId },
+      // Deliver failure alert as work ONLY to subscribing live Instances (peers
+      // receive context); legacy pre-rollout relations with no recorded
+      // subscribers omit this field to preserve wake-all compatibility.
+      ...(input.subscribers.length > 0 ? { wakeSubscriberInstanceIds: input.subscribers } : {}),
     });
   }
   await wakeRestingSubscribers({
@@ -302,6 +306,9 @@ export async function dispatchProductGitHubWebhook(input: {
   const repository = githubWebhookRepositoryIdentity(input.payload);
   const feature = githubFeatureForWebhookEvent(input.event, input.payload);
   if (!installationId || !repository || !feature) return { ok: true, delivered: 0 };
+  /* A private repository's events reach only Channels people outside the
+     Space cannot read; unstated privacy counts as private. */
+  // Security alerts remain restricted content even for a public repository.
   const repositoryPublic = input.event !== "code_scanning_alert" && githubRepositoryIsPublic(input.payload.repository);
   const repositoryName = `${repository.owner}/${repository.repo}`;
   const issues = new Map(githubWebhookIssueNumbers(input.event, input.payload)
@@ -320,6 +327,7 @@ export async function dispatchProductGitHubWebhook(input: {
   const routes = [];
   for (const route of resolved) if (await delegated.get(route.spaceId)) routes.push(route);
   const repositoryBody = githubWebhookMessageBody(input.event, input.payload, repository);
+  /* Each pull request must still have this head; share reads across its routes. */
   const settledSha = githubSettledCheckSuiteSha(input.event, input.payload);
   const runningCiSha = githubPullRequestRunningCiSha(input.event, input.payload);
   const reviewStateUpdate = githubPullRequestReviewStateUpdate(input.event, input.payload);
@@ -444,6 +452,7 @@ export async function dispatchProductGitHubWebhook(input: {
       const number = route.sourceKind === "issue" ? issues.get(route.sourceRef) : undefined;
       if (route.sourceKind === "issue" &&
           (number === undefined || !githubIssueSubscriptionCurrent(input.event, input.payload, route.createdAt))) return 0;
+      /* A repository subscription may leave out an account's issues, pull requests and actions. */
       if (route.sourceKind === "repository" &&
           githubDeliveryExcepted(input.payload, githubSubscriptionExceptions(route.features))) return 0;
 
@@ -495,6 +504,7 @@ export async function dispatchProductGitHubWebhook(input: {
         update,
         ...options,
       });
+      /* A closed pull request ends its subscription, said or not. */
       const end = closed
         ? () => command(input.env, "remove-relation", {
           commandId: `product:github-pull-request:${input.delivery}:${route.channelId}:remove`.slice(0, 200),

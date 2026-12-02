@@ -1240,7 +1240,7 @@ async function updateEditableRelayMessage<TPlan extends {
   });
   const stored = postgresPreparedMessage(prepared);
   const requestDigest = await sha256Hex(canonicalJson(JSON.parse(JSON.stringify({
-    family: input.family, messageId, ...(plan.digestPayload ?? {}),
+    family: input.family, messageId, ...plan.digestPayload,
   }))));
   const receipt = await messages.updatePrepared({
     requestId, commandId, requestDigest, spaceId, channelId, messageId,
@@ -1359,7 +1359,7 @@ export async function postgresMessageUpdateGitHubFact<TMerge extends {
         residual: {
           ...(Object.prototype.hasOwnProperty.call(bundle, "residual") ? bundle.residual : {}),
           appMetadata: {
-            ...(existingMetadata ?? {}),
+            ...existingMetadata,
             ...outcome.appMetadata,
           },
         },

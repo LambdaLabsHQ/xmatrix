@@ -427,9 +427,11 @@ export class AgentInstanceRuntimeTransport {
         try {
           this.sockets.send(socket, { type: "channel_message_updated", channelId, message });
           delivered += 1;
-          // A terminal update on a subscribed fact block wakes ONLY the explicit
-          // subscribing Instance(s) as work without posting a new block or waking peers.
-          if (wakeSubscribers?.has(session.run.instanceId)) {
+          // A terminal update on a subscribed fact block wakes the explicit
+          // subscribing Instance(s) as work (or all live Instances for legacy
+          // pre-rollout relations that recorded no subscriber) without posting a new block.
+          const shouldWakeOnUpdate = input.wakeAllLiveAgents === true || Boolean(wakeSubscribers?.has(session.run.instanceId));
+          if (shouldWakeOnUpdate) {
             const recipient = {
               agentName: session.principal.agentName,
               instanceId: session.run.instanceId,
@@ -467,7 +469,8 @@ export class AgentInstanceRuntimeTransport {
       const deliveryIntent = wakeSubscribers !== null
         ? (wakeSubscribers.has(session.run.instanceId) ? "work" : "context")
         : answerIsAnothers ? "context" : agentChannelMessageDeliveryIntent(message, recipient);
-      const interruptRequested = !answerIsAnothers && agentChannelMessageRequestsInterrupt(message, recipient);
+      const interruptRequested = deliveryIntent !== "context" && !answerIsAnothers &&
+        agentChannelMessageRequestsInterrupt(message, recipient);
       const steerAllowed = interruptRequested && agentChannelMessageMaySteer(message, recipient);
       const cancelsActiveTurn = interruptRequested && !steerAllowed &&
         (session.run.instanceStatus === "busy" || session.presentation?.runtimeState?.status === "running");
@@ -1247,8 +1250,10 @@ export type AgentChannelLiveDeliveryInput = {
   metadata?: Record<string, unknown>;
   attachments?: unknown[];
   appMentions?: unknown[];
-  /** On `deliveryKind: "update"`, explicitly subscribing Instances to wake as work. */
+  /** Explicit subscribing Instances to wake as work (peers get silent update or context). */
   wakeSubscriberInstanceIds?: readonly string[];
+  /** On `deliveryKind: "update"`, wake all live Instances in the Channel (legacy relations without subscribers). */
+  wakeAllLiveAgents?: boolean;
 };
 
 export type AgentInterruptedInstance = {

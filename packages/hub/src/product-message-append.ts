@@ -47,6 +47,8 @@ export async function deliverCommittedProductMessage(
       ...(metadata ? { metadata } : {}),
       ...(Array.isArray(committed.attachments) && committed.attachments.length
         ? { attachments: committed.attachments } : {}),
+      ...(Array.isArray(command.wakeSubscriberInstanceIds)
+        ? { wakeSubscriberInstanceIds: command.wakeSubscriberInstanceIds } : {}),
     }, undefined, committedLiveRouting(committed));
   } catch (error) {
     console.error("Product message live delivery failed", {
@@ -61,7 +63,8 @@ export async function dispatchProductMessageAppend(
   channelId: string,
   command: Record<string, unknown>,
 ): Promise<Response> {
-  const result = await channelMessageResult(() => appendChannelMessage(env, channelId, command));
+  const { wakeSubscriberInstanceIds: _wakeSubscriberInstanceIds, ...appendCommand } = command;
+  const result = await channelMessageResult(() => appendChannelMessage(env, channelId, appendCommand));
   if (!result.ok) return result.response;
   await deliverCommittedProductMessage(env, channelId, command, result.payload);
   const snapshot = record(result.payload.senderSnapshot);

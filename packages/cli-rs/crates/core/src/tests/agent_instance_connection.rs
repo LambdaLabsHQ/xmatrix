@@ -901,9 +901,141 @@ fn one_socket_drops_duplicate_live_and_history_delivery_by_message_identity() {
 
     assert!(deduper.accept(&live));
     assert!(
-        !deduper.accept(&replay_frame(message, None)),
+        !deduper.accept(&replay_frame(message.clone(), None)),
         "a history handoff racing the live frame must not create a second runtime turn",
     );
+
+    let mut edited_v2 = message;
+    edited_v2.entity_version = Some(2);
+    edited_v2.edited_at = Some("2026-08-04T00:05:00Z".into());
+    edited_v2.body = "PR #7 · CI 绿待评审".into();
+    let edited_live = AgentInstanceServerMessage::ChannelMessageReceived {
+        message: edited_v2.clone(),
+        client_message_id: None,
+        ack_required: Some(true),
+        interrupt_requested: None,
+        steer_allowed: None,
+        delivery_intent: None,
+        prompt: None,
+    };
+    assert!(
+        deduper.accept(&edited_live),
+        "an in-place edited block with a higher entity_version must wake the runtime for a new turn",
+    );
+    assert!(
+        !deduper.accept(&replay_frame(edited_v2, None)),
+        "a duplicate replay of the same edited entity_version is still deduplicated",
+    );
+}
+
+async fn bind_agent_ws_fixture() -> (
+    tokio::net::TcpListener,
+    std::net::SocketAddr,
+    AgentInstanceServerMessage,
+) {
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let address = listener.local_addr().unwrap();
+    let connected = AgentInstanceServerMessage::AgentInstanceConnected {
+        agent: trace_test_agent("instance:1"),
+        peers: Vec::new(),
+        hub_capabilities: None,
+    };
+    (listener, address, connected)
+}
+
+fn ws_text_frame(
+    server_msg: AgentInstanceServerMessage,
+) -> tokio_tungstenite::tungstenite::Message {
+    tokio_tungstenite::tungstenite::Message::Text(
+        serde_json::to_string(&server_msg).unwrap().into(),
+    )
+}
+
+/// Real WebSocket end-to-end proof: when an in-place GitHub fact block is first
+/// seen at v1 (silent context) and later edited to v2 (CI failed) and v3 (CI
+/// passed), each bumped `entity_version` delivered as work reaches the runtime
+/// event stream and starts a fresh turn with the updated body.
+#[tokio::test]
+async fn in_place_edited_message_with_higher_entity_version_starts_a_new_turn_over_real_websocket() {
+    use futures_util::SinkExt as _;
+    let (listener, address, connected) = bind_agent_ws_fixture().await;
+    let pr_block_id = "app:github:pr:lambdalabshq/xmatrix#7:ch-1";
+    let make_block = |version: u64, edited_at: Option<&str>, body: &str| {
+        let mut msg = test_channel_message(
+            pr_block_id,
+            Some(12),
+            "app",
+            Some("github"),
+            body,
+            "2026-12-02T08:00:00Z",
+        );
+        msg.entity_version = Some(version);
+        msg.edited_at = edited_at.map(str::to_string);
+        msg
+    };
+    fn received_frame(
+        msg: crate::protocol::ChannelMessage,
+        intent: Option<&str>,
+    ) -> tokio_tungstenite::tungstenite::Message {
+        ws_text_frame(AgentInstanceServerMessage::ChannelMessageReceived {
+            message: msg,
+            client_message_id: None,
+            ack_required: Some(true),
+            interrupt_requested: None,
+            steer_allowed: None,
+            delivery_intent: intent.map(str::to_string),
+            prompt: None,
+        })
+    }
+    let hub = tokio::spawn(async move {
+        let mut ws = agent_socket_fixture::registered_agent_socket(&listener, &connected).await;
+        // v1 arrives as context-only (CI running -> does not start a turn).
+        ws.send(received_frame(make_block(1, None, "PR #7 · CI 跑着"), Some("context")))
+            .await
+            .unwrap();
+        // v2 and v3 edit the same message_id in place and wake the subscriber as work.
+        for (version, edited_at, body) in [
+            (2, "2026-12-02T08:05:00Z", "PR #7 · CI 红"),
+            (3, "2026-12-02T08:10:00Z", "PR #7 · CI 绿待评审"),
+        ] {
+            let block = make_block(version, Some(edited_at), body);
+            ws.send(ws_text_frame(AgentInstanceServerMessage::ChannelMessageUpdated {
+                channel_id: "ch-1".into(),
+                message: block.clone(),
+            }))
+            .await
+            .unwrap();
+            ws.send(received_frame(block, None)).await.unwrap();
+        }
+        ws
+    });
+
+    let mut client = registered_test_client(address).await;
+    let mut events = client.event_rx.take().unwrap();
+    let mut received: Vec<(String, Option<u64>, String)> = Vec::new();
+    while received.len() < 2 {
+        let event = tokio::time::timeout(Duration::from_secs(5), events.recv())
+            .await
+            .expect("timed out waiting for in-place edited work deliveries")
+            .expect("event stream closed");
+        if let AgentInstanceConnectionEvent::Server(
+            AgentInstanceServerMessage::ChannelMessageReceived { message, .. },
+        ) = event
+        {
+            received.push((message.message_id, message.entity_version, message.body));
+        }
+    }
+    assert_eq!(
+        received,
+        vec![
+            (pr_block_id.to_string(), Some(2), "PR #7 · CI 红".to_string()),
+            (pr_block_id.to_string(), Some(3), "PR #7 · CI 绿待评审".to_string()),
+        ],
+        "same message_id edited to v2 and v3 must each wake the runtime as a distinct turn",
+    );
+    let ws = hub.await.unwrap();
+    client.disconnect();
+    drop(ws);
 }
 
 /// End to end over two real WebSockets: the connection drops before the
@@ -912,13 +1044,7 @@ fn one_socket_drops_duplicate_live_and_history_delivery_by_message_identity() {
 #[tokio::test]
 async fn a_reconnect_hands_the_runtime_only_what_it_does_not_already_hold() {
     use futures_util::SinkExt as _;
-    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let address = listener.local_addr().unwrap();
-    let connected = AgentInstanceServerMessage::AgentInstanceConnected {
-        agent: trace_test_agent("instance:1"),
-        peers: Vec::new(),
-        hub_capabilities: None,
-    };
+    let (listener, address, connected) = bind_agent_ws_fixture().await;
     let message = |id: &str, sequence| {
         test_channel_message(
             id,
@@ -929,11 +1055,7 @@ async fn a_reconnect_hands_the_runtime_only_what_it_does_not_already_hold() {
             "2026-08-04T00:00:00Z",
         )
     };
-    let frame = |server_msg: AgentInstanceServerMessage| {
-        tokio_tungstenite::tungstenite::Message::Text(
-            serde_json::to_string(&server_msg).unwrap().into(),
-        )
-    };
+    let frame = ws_text_frame;
     let hub = tokio::spawn(async move {
         let mut first = agent_socket_fixture::registered_agent_socket(&listener, &connected).await;
         first
