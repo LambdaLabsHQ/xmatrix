@@ -123,6 +123,31 @@ async function waitForTimeline(page) {
   await page.locator(".app-message-timeline").first().waitFor({ state: "visible", timeout: 45_000 });
 }
 
+async function ensureDesktopTailComposerOpen(page) {
+  const composer = page
+    .locator('[data-testid="document-tail-slot"] .composer-textarea, [aria-label="Message composer"]')
+    .first();
+  if (await composer.isVisible().catch(() => false)) {
+    return composer;
+  }
+  await page.evaluate(() => {
+    const scroller = document.querySelector(".app-message-timeline");
+    if (scroller) scroller.scrollTop = scroller.scrollHeight;
+  }).catch(() => {});
+  const trigger = page.locator('[data-testid="document-tail-trigger"]').first();
+  // Wait for either the resting on-demand trigger or an already-open legacy tail composer.
+  await Promise.race([
+    composer.waitFor({ state: "visible", timeout: 15_000 }),
+    trigger.waitFor({ state: "visible", timeout: 15_000 }),
+  ]).catch(() => {});
+  if (!(await composer.isVisible().catch(() => false)) && (await trigger.isVisible().catch(() => false))) {
+    await trigger.scrollIntoViewIfNeeded().catch(() => {});
+    await trigger.click({ timeout: 10_000 });
+  }
+  await composer.waitFor({ state: "visible", timeout: 20_000 });
+  return composer;
+}
+
 async function fetchJsonInPage(page, url, init = {}, authHeader = "") {
   return page.evaluate(
     async ({ targetUrl, requestInit, authorization }) => {
@@ -369,12 +394,9 @@ async function runRealBetaWalkthrough({
         width: 1280,
       });
 
-      // Send a real anchor block through the composer.
+      // Send a real anchor block through the composer (opening the on-demand tail draft when resting).
       const anchorBody = `[beta-walkthrough ${runTag}] anchor block for live UI verification`;
-      const composer = page
-        .locator('[data-testid="document-tail-slot"] .composer-textarea, [aria-label="Message composer"]')
-        .first();
-      await composer.waitFor({ state: "visible", timeout: 20_000 });
+      const composer = await ensureDesktopTailComposerOpen(page);
       await composer.click();
       await composer.fill(anchorBody);
       await composer.press("Enter");
@@ -388,11 +410,12 @@ async function runRealBetaWalkthrough({
         width: 1280,
       });
 
-      // Send a second probe block, then exercise real inline `+` under-block compose and live PATCH edit.
+      // Send a second probe block, re-opening the on-demand tail draft after the first send dismisses it.
       const editableBody = `[beta-walkthrough ${runTag}] editable block`;
-      await composer.click();
-      await composer.fill(editableBody);
-      await composer.press("Enter");
+      const secondComposer = await ensureDesktopTailComposerOpen(page);
+      await secondComposer.click();
+      await secondComposer.fill(editableBody);
+      await secondComposer.press("Enter");
       await page.locator(".app-message-timeline").getByText(editableBody).first().waitFor({
         state: "visible",
         timeout: 25_000,

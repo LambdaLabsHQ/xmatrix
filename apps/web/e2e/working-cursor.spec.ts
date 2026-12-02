@@ -404,7 +404,9 @@ test("tall active block keeps cursor tag unclipped at scrollport top (P2-7) and 
   expect(geometry.codeTextContainsEndToken).toBe(true);
 
   // Ctrl+K opens workspace search even while focus is inside the editable composer.
+  await page.locator(".app-message-timeline [data-testid='document-tail-trigger']").click();
   const composer = page.getByRole("textbox", { name: "Message composer" });
+  await expect(composer).toBeVisible();
   await composer.click();
   await page.keyboard.press("Control+k");
   await expect(page.locator("[data-workspace-search-input]")).toBeVisible();

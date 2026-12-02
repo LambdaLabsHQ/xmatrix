@@ -144,6 +144,9 @@ test("blocks and the tail draft slot keep the desktop document reading margin", 
   expect(inset.pl).toBe(expected);
   expect(inset.pr).toBe(expected);
 
+  const tailTrigger = page.getByTestId("document-tail-trigger");
+  await expect(tailTrigger).toBeVisible();
+  await tailTrigger.click();
   const tailSlot = page.getByTestId("document-tail-slot");
   await expect(tailSlot).toBeVisible();
   const tailInset = await tailSlot.evaluate((el) => {
