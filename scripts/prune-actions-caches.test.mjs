@@ -19,6 +19,7 @@ test("a cache family strips commit SHA, lockfile digest on commit-keyed caches, 
   assert.equal(cacheFamily(`kache-cli-release-v1-macos-x64-${digest("1")}-${sha("a")}`), "kache-cli-release-v1-macos-x64");
   assert.equal(cacheFamily(`kache-Windows-test-v2-${digest("2")}-${sha("b")}`), "kache-Windows-test-v2");
   assert.equal(cacheFamily(`next-cache-${digest("3")}-${sha("c")}`), "next-cache");
+  assert.equal(cacheFamily(`next-cache-prod-${digest("3")}-${sha("c")}`), "next-cache-prod");
   assert.equal(cacheFamily(`chrome-extension-build-app-${digest("3")}-${sha("c")}`), "chrome-extension-build-app");
   assert.equal(cacheFamily(`turbo-Linux-hub-${sha("d")}`), "turbo-Linux-hub");
   assert.equal(cacheFamily(`codeql-trap-1-2.27.6-javascript-${sha("e")}`), "codeql-trap-1-javascript");
