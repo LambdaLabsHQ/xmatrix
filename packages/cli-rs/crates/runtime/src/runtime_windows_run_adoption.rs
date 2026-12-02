@@ -20,7 +20,7 @@ use xmatrix_windows_continuity::{
 };
 
 use super::runtime_broker_proxy_reconnect::{connect_broker_upstream, loopback_broker_address};
-use super::{CliError, config, error, write_daemon_private_file};
+use super::{CliError, config, error};
 
 const BOOTSTRAP_NONCE_ENV: &str = "XMATRIX_RUN_BOOTSTRAP_NONCE";
 const JOB_NAME_ENV: &str = "XMATRIX_RUN_JOB_NAME";
@@ -238,14 +238,8 @@ pub(super) fn persist_evidence(status_path: &Path, evidence: &RunEvidence) -> er
         CliError::Launch(format!("Run adoption sidecar evidence is invalid: {error}"))
     })?;
     let path = sidecar_path(status_path)?;
-    let temporary = config::unique_temporary_path(&path);
     let bytes = serde_json::to_vec_pretty(evidence)?;
-    write_daemon_private_file(&temporary, &bytes)?;
-    if let Err(error) = config::replace_file_atomically(&temporary, &path) {
-        let _ = std::fs::remove_file(&temporary);
-        return Err(CliError::Io(error));
-    }
-    Ok(())
+    config::write_private_file_atomically(&path, &bytes).map_err(CliError::Io)
 }
 
 pub(super) fn authorize_spawned_wrapper(
