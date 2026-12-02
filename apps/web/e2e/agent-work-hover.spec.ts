@@ -8,7 +8,7 @@ const DESKTOP_HOVER_CONTEXT = {
   deviceScaleFactor: 2,
   hasTouch: false,
   isMobile: false,
-  viewport: { height: 800, width: 1024 },
+  viewport: { height: 900, width: 1440 },
 };
 
 test.use(DESKTOP_HOVER_CONTEXT);
@@ -44,22 +44,14 @@ async function openActiveAgentWorkspace(page: Page) {
   });
 }
 
-async function expectToolbarAttached(avatar: Locator, toolbar: Locator) {
-  await expect.poll(async () => {
-    const [avatarBox, toolbarBox] = await Promise.all([avatar.boundingBox(), toolbar.boundingBox()]);
-    if (!avatarBox || !toolbarBox) return Number.POSITIVE_INFINITY;
-    return Math.abs(avatarBox.y - (toolbarBox.y + toolbarBox.height));
-  }).toBeLessThanOrEqual(12);
-}
-
 for (const mobile of [false, true]) {
   test.describe(`failed-turn controls ${mobile ? "mobile" : "desktop"}`, () => {
     test.use({
       ...(mobile ? E2E_MOBILE_CONTEXT : DESKTOP_HOVER_CONTEXT),
-      deviceScaleFactor: 4,
+      deviceScaleFactor: 2,
       viewport: mobile ? { width: 390, height: 844 } : { width: 1440, height: 900 },
     });
-    test("failed-turn island keeps hover controls beside the avatar and reachable from the status", async ({ page }, testInfo) => {
+    test("failed-turn controls and usage limit live in the Agents panel on both desktop and mobile", async ({ page }, testInfo) => {
       const presence = ACTIVE_AGENT_CHANNEL.memberPresence["agent:codex"];
       const instance = presence.instances[0];
       await openWorkspaceWithStubs(page, {
@@ -90,155 +82,62 @@ for (const mobile of [false, true]) {
       if (mobile) {
         await page.locator(".app-mobile-channel-list-pane")
           .getByText(ACTIVE_AGENT_CHANNEL.name || "general", { exact: true }).first().tap();
-        const avatar = page.getByRole("button", { name: /Open Codex.*codex:1/ });
-        const issue = page.locator(".app-agent-work-dock [data-runtime-issue='failed']");
-        const controls = page.locator(".app-agent-work-actions");
-        const toolbar = page.getByRole("toolbar", { name: "Controls for codex:1" });
-        await expect(avatar.locator(".app-agent-work-limit")).toHaveText("limit");
-        await issue.getByRole("button").focus();
-        await expect(controls).toHaveCSS("visibility", "visible");
-        await expectToolbarAttached(avatar, toolbar);
-        await expect(toolbar.getByRole("note")).toHaveText("Usage limit reached: provider refuses requests");
-        await toolbar.hover();
-        await expect(controls).toHaveCSS("visibility", "visible");
-        await page.screenshot({ path: testInfo.outputPath("failed-turn-hover.png") });
-        await expect(toolbar.getByRole("button", { name: "Reborn codex:1" })).toBeEnabled();
-        await toolbar.getByRole("button", { name: "Stop codex:1" }).click();
-        await expect(toolbar.getByRole("button", { name: "Confirm stop codex:1" })).toBeVisible();
+        await expect(page.locator(".app-agent-work-item")).toHaveCount(0);
+        await expect(page.locator(".app-channel-bottom-dock")).toHaveCount(0);
+        const moreButton = page.locator(".app-mobile-channel-more-button");
+        await expect(moreButton).toHaveAttribute("data-agent-attention", "1");
+        await moreButton.tap();
       } else {
         await expect(page.locator(".app-agent-work-item")).toHaveCount(0);
-        const rail = page.locator(".app-details");
-        const issue = rail.locator("[data-runtime-issue='failed']");
-        const toolbar = rail.getByRole("toolbar", { name: "Controls for codex:1" });
-        await expect(issue).toContainText("Turn failed");
-        await expect(rail.locator('[title*="Usage limit reached: provider refuses requests"]').first()).toBeVisible();
-        await expect(toolbar.getByRole("button", { name: "Hand off codex:1" })).toBeEnabled();
-        await expect(toolbar.getByRole("button", { name: "Reborn codex:1" })).toBeEnabled();
-        await toolbar.getByRole("button", { name: "Stop codex:1" }).click();
-        await expect(toolbar.getByRole("button", { name: "Confirm stop codex:1" })).toBeVisible();
-        await page.screenshot({ path: testInfo.outputPath("failed-turn-rail.png") });
+        await expect(page.locator(".app-channel-bottom-dock")).toHaveCount(0);
       }
+
+      const panel = page.locator(".app-details");
+      const issue = panel.locator("[data-runtime-issue='failed']");
+      const toolbar = panel.getByRole("toolbar", { name: "Controls for codex:1" });
+      await expect(issue).toContainText("Turn failed");
+      await expect(panel.locator('[title*="Usage limit reached: provider refuses requests"]').first()).toBeVisible();
+      await expect(toolbar.getByRole("button", { name: "Hand off codex:1" })).toBeEnabled();
+      await expect(toolbar.getByRole("button", { name: "Reborn codex:1" })).toBeEnabled();
+      await toolbar.getByRole("button", { name: "Stop codex:1" }).click();
+      await expect(toolbar.getByRole("button", { name: "Confirm stop codex:1" })).toBeVisible();
+      await page.screenshot({ path: testInfo.outputPath(`failed-turn-${mobile ? "mobile" : "desktop"}.png`) });
     });
   });
 }
 
-test("agent avatar reveals one compact, keyboard-accessible action toolbar", async ({ page }) => {
+test("opening Trace from the Agents rail exposes live lifecycle controls in the dialog header", async ({ page }, testInfo) => {
   await openActiveAgentWorkspace(page);
-
-  const avatar = page.getByRole("button", { name: /Open Codex.*codex:1/ });
-  const controls = page.locator(".app-agent-work-actions");
-  const toolbar = page.getByRole("toolbar", { name: "Controls for codex:1" });
-
-  await expect(avatar).toBeVisible();
-  await expect(avatar).not.toHaveAttribute("title");
-  await expect(controls).toHaveCSS("visibility", "hidden");
-
-  await avatar.hover();
-  await expect(controls).toHaveCSS("visibility", "visible");
-  await expect(toolbar.locator(".app-agent-work-instance-name")).toHaveText("codex:1");
-  await expect(toolbar.getByRole("button", { name: "Reborn codex:1" })).toContainText("Reborn");
-  await expect(toolbar.getByRole("button", { name: "Hand off codex:1" })).toContainText("Handoff");
-  await expect(toolbar.getByRole("button", { name: "Stop codex:1" })).toContainText("Stop");
-  // The glass is the panel the capsule grows into, not the toolbar inside it.
-  await expect(controls.locator(".app-agent-work-morph")).toHaveCSS("backdrop-filter", /^(?!none$).+/);
-
-  const [avatarBox, toolbarBox] = await Promise.all([avatar.boundingBox(), toolbar.boundingBox()]);
-  expect(avatarBox).not.toBeNull();
-  expect(toolbarBox).not.toBeNull();
-  expect(toolbarBox!.width).toBeGreaterThan(toolbarBox!.height * 2);
-  // A bare disc stretches right: the controls sit beside the face, on its line.
-  expect(toolbarBox!.x).toBeGreaterThanOrEqual(avatarBox!.x + avatarBox!.width - 1);
-  expect(Math.abs((toolbarBox!.y + toolbarBox!.height / 2) - (avatarBox!.y + avatarBox!.height / 2))).toBeLessThanOrEqual(2);
-
-  const mainBox = await page.locator(".app-main").boundingBox();
-  expect(mainBox).not.toBeNull();
-  expect(toolbarBox!.x).toBeGreaterThanOrEqual(mainBox!.x + 11);
-  expect(toolbarBox!.x + toolbarBox!.width).toBeLessThanOrEqual(mainBox!.x + mainBox!.width - 11);
-
-  const actionMaterials = await toolbar.getByRole("button").evaluateAll((buttons) =>
-    buttons.map((button) => ({
-      backdropFilter: getComputedStyle(button).backdropFilter,
-      boxShadow: getComputedStyle(button).boxShadow,
-    }))
-  );
-  expect(actionMaterials).toEqual([
-    { backdropFilter: "none", boxShadow: "none" },
-    { backdropFilter: "none", boxShadow: "none" },
-    { backdropFilter: "none", boxShadow: "none" },
-  ]);
-
-  const actionCentersAreInteractive = await toolbar.getByRole("button").evaluateAll((buttons) =>
-    buttons.map((button) => {
-      const rect = button.getBoundingClientRect();
-      return document.elementsFromPoint(rect.x + rect.width / 2, rect.y + rect.height / 2).includes(button);
-    })
-  );
-  expect(actionCentersAreInteractive).toEqual([true, true, true]);
-
-  await toolbar.hover();
-  await expect(controls).toHaveCSS("visibility", "visible");
-
-  await avatar.focus();
-  await expect(controls).toHaveCSS("visibility", "visible");
-  await page.keyboard.press("Tab");
-  await expect(toolbar.getByRole("button", { name: "Reborn codex:1" })).toBeFocused();
-});
-
-test("pressing the avatar morphs its capsule up and right into the trace", async ({ page }, testInfo) => {
-  await page.emulateMedia({ reducedMotion: "reduce" });
-  await openActiveAgentWorkspace(page);
-  const avatar = page.getByRole("button", { name: /Open Codex.*codex:1/ });
-  const morph = page.locator(".app-agent-work-morph");
-  const panel = page.getByRole("dialog");
-
+  const rail = page.locator(".app-details");
+  const avatar = rail.getByRole("button", { name: "Open @Codex:1 instance details" });
+  await expect(page.locator(".app-agent-work-item")).toHaveCount(0);
   await avatar.click();
-  // The Trace is inside the capsule's own glass, not a window of its own,
-  // and the conversation keeps no overlay.
-  await expect(morph.getByRole("dialog")).toBeVisible();
-  await expect(page.locator(".app-agent-instance-overlay")).toHaveCount(0);
-  // The glass grew up and right out of the capsule: its bottom-left corner is
-  // the capsule's, and the capsule's controls sit beside the face on its row.
-  await page.mouse.move(5, 5);
-  await expect.poll(async () => {
-    const [avatarBox, morphBox, panelBox] = await Promise.all([avatar.boundingBox(), morph.boundingBox(), panel.boundingBox()]);
-    if (!avatarBox || !morphBox || !panelBox) return null;
-    return {
-      left: Math.round(morphBox.x - avatarBox.x),
-      bottom: Math.round(morphBox.y + morphBox.height - (avatarBox.y + avatarBox.height)),
-      grewUp: panelBox.y + panelBox.height <= avatarBox.y + 1,
-      grewRight: morphBox.width > avatarBox.width * 4,
-    };
-  }).toEqual({ left: 0, bottom: 0, grewUp: true, grewRight: true });
-  await expect(page.getByRole("toolbar", { name: "Controls for codex:1" })).toBeVisible();
-  await page.screenshot({ path: testInfo.outputPath("dock-trace-morph.png") });
 
-  // The same item folds it back, as does a press outside or Escape.
-  await avatar.click();
-  await expect(panel).toHaveCount(0);
-  await avatar.click();
-  await expect(panel).toBeVisible();
-  await page.locator(".composer-textarea").first().click();
-  await expect(panel).toHaveCount(0);
-  await avatar.click();
-  await expect(panel).toBeVisible();
+  const dialog = page.locator(".app-agent-instance-window");
+  await expect(dialog).toBeVisible();
+  const toolbar = dialog.getByRole("toolbar", { name: "Controls for codex:1" });
+  await expect(toolbar.getByRole("button", { name: "Reborn codex:1" })).toBeVisible();
+  await expect(toolbar.getByRole("button", { name: "Hand off codex:1" })).toBeVisible();
+  await expect(toolbar.getByRole("button", { name: "Stop codex:1" })).toBeVisible();
+  await page.screenshot({ path: testInfo.outputPath("trace-window-controls.png") });
+
   await page.keyboard.press("Escape");
-  await expect(panel).toHaveCount(0);
+  await expect(dialog).toHaveCount(0);
 });
 
-test("Stop asks in place and posts the card's address on the second press", async ({ page }) => {
+test("Stop asks in place and posts the instance address on the second press", async ({ page }) => {
   await openActiveAgentWorkspace(page);
-  const { avatar, toolbar } = await hoverCodexControlsWithSend(page, "stop-send");
+  const { toolbar } = await openCodexControlsWithSend(page, "stop-send");
   await toolbar.getByRole("button", { name: "Stop codex:1" }).click();
 
   // The first press only arms the button; nothing is sent and no dialog opens.
   const confirm = toolbar.getByRole("button", { name: "Confirm stop codex:1" });
   await expect(confirm).toHaveText("Confirm");
-  await expect(page.getByRole("dialog")).toHaveCount(0);
+  await expect(page.locator(".app-agent-instance-window")).toHaveCount(0);
   expect(await fixtureRequestBodies(page, "stop-send")).toEqual([]);
 
-  // Leaving the controls disarms it.
-  await page.mouse.move(5, 5);
-  await avatar.hover();
+  // Pressing Escape disarms it.
+  await page.keyboard.press("Escape");
   await expect(toolbar.getByRole("button", { name: "Stop codex:1" })).toHaveText("Stop");
 
   await toolbar.getByRole("button", { name: "Stop codex:1" }).click();
@@ -252,7 +151,7 @@ test("Reborn asks in place and posts the reborn mention on the second press", as
   // Colours are read at once, so skip the 120ms tint transition.
   await page.emulateMedia({ reducedMotion: "reduce" });
   await openActiveAgentWorkspace(page);
-  const { toolbar } = await hoverCodexControlsWithSend(page, "reborn-send");
+  const { toolbar } = await openCodexControlsWithSend(page, "reborn-send");
   await toolbar.getByRole("button", { name: "Reborn codex:1" }).click();
 
   const confirm = toolbar.getByRole("button", { name: "Confirm reborn codex:1" });
@@ -268,7 +167,7 @@ test("Reborn asks in place and posts the reborn mention on the second press", as
   // Arming Stop disarms Reborn: one armed control at a time.
   await toolbar.getByRole("button", { name: "Stop codex:1" }).click();
   await expect(toolbar.getByRole("button", { name: "Reborn codex:1" })).toHaveText("Reborn");
-  expect(await paint(toolbar.getByRole("button", { name: "Confirm stop codex:1" }))).toEqual(armedRebornPaint);
+  await expect.poll(() => paint(toolbar.getByRole("button", { name: "Confirm stop codex:1" }))).toEqual(armedRebornPaint);
 
   await toolbar.getByRole("button", { name: "Reborn codex:1" }).click();
   await confirm.click();
@@ -276,14 +175,14 @@ test("Reborn asks in place and posts the reborn mention on the second press", as
     .toEqual([expect.stringMatching(/^@codex:1:reborn$/iu)]);
 });
 
-/** Records Channel sends under `key` and opens codex:1's controls. */
-async function hoverCodexControlsWithSend(page: Page, key: string) {
+/** Records Channel sends under `key` and locates codex:1's rail controls. */
+async function openCodexControlsWithSend(page: Page, key: string) {
   await fixtureJson(page, key, new RegExp(`/api/xmatrix/channels/${ACTIVE_AGENT_CHANNEL.id}/messages$`, "u"),
     { message: { messageId: `m-${key}` } }, { method: "POST" });
-  const avatar = page.getByRole("button", { name: /Open Codex.*codex:1/ });
-  const toolbar = page.getByRole("toolbar", { name: "Controls for codex:1" });
-  await avatar.hover();
-  return { avatar, toolbar };
+  const rail = page.locator(".app-details");
+  const toolbar = rail.getByRole("toolbar", { name: "Controls for codex:1" });
+  await expect(toolbar).toBeVisible();
+  return { rail, toolbar };
 }
 
 const HANDOFF_TEST_REGISTRATIONS = [
@@ -307,7 +206,7 @@ async function openHandoffComposer(page: Page, fixtureKey: string) {
     channels: [ACTIVE_AGENT_CHANNEL],
     registrations: HANDOFF_TEST_REGISTRATIONS,
   });
-  const { toolbar } = await hoverCodexControlsWithSend(page, fixtureKey);
+  const { toolbar } = await openCodexControlsWithSend(page, fixtureKey);
   const composer = page.locator(".composer-textarea").first();
   await toolbar.getByRole("button", { name: "Hand off codex:1" }).click();
   return { composer, listbox: page.getByRole("listbox") };
@@ -400,49 +299,6 @@ test("right-side Agent navigation is limited to a flat avatar button and hosts d
 test.describe("mobile agent controls", () => {
   test.use(E2E_MOBILE_CONTEXT);
 
-  test("visible agent action toolbar stays attached after layout shifts", async ({ page }) => {
-    await openActiveAgentWorkspace(page);
-
-    await page
-      .locator(".app-mobile-channel-list-pane")
-      .getByText(ACTIVE_AGENT_CHANNEL.name || "general", { exact: true })
-      .first()
-      .tap();
-
-    const avatar = page.getByRole("button", { name: /Open Codex.*codex:1/ });
-    const toolbar = page.getByRole("toolbar", { name: "Controls for codex:1" });
-
-    await avatar.focus();
-    await expect(toolbar).toBeVisible();
-
-    await page.locator(".app-agent-work-dock").evaluate((dock) => {
-      (dock as HTMLElement).style.transform = "translateY(96px)";
-    });
-
-    // A bare disc stretches right, so its controls stay on the face's line.
-    await expect.poll(async () => {
-      const [avatarBox, toolbarBox] = await Promise.all([avatar.boundingBox(), toolbar.boundingBox()]);
-      if (!avatarBox || !toolbarBox) return Number.POSITIVE_INFINITY;
-      return Math.abs((avatarBox.y + avatarBox.height / 2) - (toolbarBox.y + toolbarBox.height / 2));
-    }).toBeLessThanOrEqual(2);
-  });
-
-  test("agent Instance control is large enough and clears the floating composer", async ({ page }) => {
-    await openActiveAgentWorkspace(page);
-    await page.goto("/app/personal-sspaceperso/channels/general-cchannelgen");
-
-    const avatar = page.getByRole("button", { name: /Open Codex.*codex:1/ });
-    const composer = page.locator(".app-composer");
-    await expect(avatar).toBeVisible();
-    await expect(composer).toBeVisible();
-
-    const [avatarBox, composerBox] = await Promise.all([avatar.boundingBox(), composer.boundingBox()]);
-    expect(avatarBox).not.toBeNull();
-    expect(composerBox).not.toBeNull();
-    expect(avatarBox!.width).toBeGreaterThanOrEqual(48);
-    expect(avatarBox!.y + avatarBox!.height).toBeLessThanOrEqual(composerBox!.y - 10);
-  });
-
   async function openMobileChannelWithSend(
     page: Page,
     key: string,
@@ -461,7 +317,7 @@ test.describe("mobile agent controls", () => {
       { message: { messageId: `m-${key}` } }, { method: "POST" });
   }
 
-  test("Handoff and Stop second confirmation survive WebKit button blur before click", async ({ page }) => {
+  test("mobile drawer Handoff closes the sheet into the composer and Stop confirmation survives WebKit blur", async ({ page }) => {
     // WebKit (iOS WKWebView / Safari) does not focus `<button>` on touch:
     // tapping a button while another inside the item holds focus blurs the
     // focused button with `relatedTarget === null` before `click`.
@@ -475,13 +331,19 @@ test.describe("mobile agent controls", () => {
     });
     await openMobileChannelWithSend(page, "mobile-confirm-send", ["claude", "codex", "gemini"]);
 
-    const avatar = page.getByRole("button", { name: /Open Codex.*codex:1/ });
-    const toolbar = page.getByRole("toolbar", { name: "Controls for codex:1" });
-    await avatar.tap();
+    await expect(page.locator(".app-agent-work-item")).toHaveCount(0);
+    await expect(page.locator(".app-channel-bottom-dock")).toHaveCount(0);
+
+    const moreButton = page.locator(".app-mobile-channel-more-button");
+    await moreButton.tap();
+    const drawerDialog = page.getByRole("dialog", { name: "Channel details" });
+    const drawer = drawerDialog.locator(".app-details");
+    const toolbar = drawer.getByRole("toolbar", { name: "Controls for codex:1" });
     await expect(toolbar).toBeVisible();
 
-    // Tapping Handoff closes the trace, fills the composer, and opens the completion menu.
+    // Tapping Handoff closes the mobile details sheet, fills the composer, and opens completion.
     await toolbar.getByRole("button", { name: "Hand off codex:1" }).tap();
+    await expect(drawerDialog).toHaveCount(0);
     const composer = page.locator(".composer-textarea").first();
     await expect(composer).toHaveText("@Codex:1:handoff:@");
     expect(await fixtureRequestBodies(page, "mobile-confirm-send")).toEqual([]);
@@ -493,24 +355,18 @@ test.describe("mobile agent controls", () => {
     await expect.poll(async () => (await fixtureRequestBodies(page, "mobile-confirm-send")).map((body) => body.body.trim()))
       .toEqual(["@Codex:1:handoff:@claude"]);
 
-    // Long-press avatar: Stop opens armed & focused, and tapping Confirm still sends.
-    await expect(page.getByRole("dialog")).toHaveCount(0);
-    const box = (await avatar.boundingBox())!;
-    const cdp = await page.context().newCDPSession(page);
-    await cdp.send("Input.dispatchTouchEvent", {
-      type: "touchStart",
-      touchPoints: [{ x: Math.round(box.x + box.width / 2), y: Math.round(box.y + box.height / 2) }],
-    });
-    await page.waitForTimeout(550);
-    await cdp.send("Input.dispatchTouchEvent", { type: "touchEnd", touchPoints: [] });
-    const confirmStop = toolbar.getByRole("button", { name: "Confirm stop codex:1" });
+    // Reopen drawer and confirm two-step Stop survives WebKit pointerdown blur.
+    await moreButton.tap();
+    const stopBtn = drawer.getByRole("toolbar", { name: "Controls for codex:1" }).getByRole("button", { name: "Stop codex:1" });
+    await stopBtn.tap();
+    const confirmStop = drawer.getByRole("toolbar", { name: "Controls for codex:1" }).getByRole("button", { name: "Confirm stop codex:1" });
     await expect(confirmStop).toBeVisible();
     await confirmStop.tap();
     await expect.poll(async () => (await fixtureRequestBodies(page, "mobile-confirm-send")).map((body) => body.body.trim()))
       .toEqual(["@Codex:1:handoff:@claude", expect.stringMatching(/^@codex:1:stop$/iu)]);
   });
 
-  test("a second dock Agent stacks controls above its avatar so Handoff and Stop stay tappable", async ({ page }) => {
+  test("mobile drawer keeps controls tappable for multiple resident Agents", async ({ page }) => {
     const base = ACTIVE_AGENT_CHANNEL.memberPresence["agent:codex"];
     const first = base.instances[0];
     await openMobileChannelWithSend(page, "mobile-second-send", ["claude", "codex"], [{
@@ -526,9 +382,9 @@ test.describe("mobile agent controls", () => {
       },
     }]);
 
-    const secondAvatar = page.getByRole("button", { name: /Open Codex.*codex:2/ });
-    const toolbar = page.getByRole("toolbar", { name: "Controls for codex:2" });
-    await secondAvatar.tap();
+    await page.locator(".app-mobile-channel-more-button").tap();
+    const drawer = page.locator(".app-details");
+    const toolbar = drawer.getByRole("toolbar", { name: "Controls for codex:2" });
     await expect(toolbar).toBeVisible();
 
     const stopBtn = toolbar.getByRole("button", { name: "Stop codex:2" });
@@ -549,27 +405,4 @@ test.describe("mobile agent controls", () => {
     await expect.poll(async () => (await fixtureRequestBodies(page, "mobile-second-send")).map((body) => body.body))
       .toEqual([expect.stringMatching(/^@codex:2:stop$/iu)]);
   });
-});
-
-test("a stretching disc pushes the Instances after it aside", async ({ page }) => {
-  const instance = ACTIVE_AGENT_CHANNEL.memberPresence["agent:codex"].instances[0];
-  const idle = (n: number) => ({ ...instance, id: `instance-codex-${n}`, channelInstanceId: String(n), label: `codex:${n}`,
-    status: "online", activity: undefined });
-  await openWorkspaceWithStubs(page, {
-    spaces: [E2E_SPACE],
-    channels: [{ ...ACTIVE_AGENT_CHANNEL, memberPresence: { "agent:codex": {
-      ...ACTIVE_AGENT_CHANNEL.memberPresence["agent:codex"], status: "online", activity: undefined, instances: [idle(1), idle(2)] } } }],
-  });
-  const first = page.getByRole("button", { name: /Open Codex.*codex:1/ });
-  const second = page.getByRole("button", { name: /Open Codex.*codex:2/ });
-  const restingLeft = (await second.boundingBox())!.x;
-  await first.hover();
-  const toolbar = page.getByRole("toolbar", { name: "Controls for codex:1" });
-  await expect(toolbar).toBeVisible();
-  await expect.poll(async () => {
-    const [toolbarBox, secondBox] = await Promise.all([toolbar.boundingBox(), second.boundingBox()]);
-    return toolbarBox && secondBox ? secondBox.x - (toolbarBox.x + toolbarBox.width) : -1;
-  }).toBeGreaterThanOrEqual(0);
-  await page.mouse.move(5, 5);
-  await expect.poll(async () => Math.round((await second.boundingBox())!.x)).toBe(Math.round(restingLeft));
 });

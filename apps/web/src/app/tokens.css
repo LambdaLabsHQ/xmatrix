@@ -362,7 +362,6 @@
   --app-light-glass-rim-soft: oklch(1 0 0 / 0.58);
   --app-light-glass-rim-shadow: oklch(0.24 0.014 238 / 0.1);
   --app-light-chat-surface: oklch(1 0 0 / 0.18);
-  --app-instance-card-radius: 1.5rem;
   --app-composer-radius: 1.5rem;
   /* A message's avatar column: the avatar and the gap before its text. The
      composer's caret starts where message text starts, so both read these. */

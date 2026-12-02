@@ -69,16 +69,18 @@ for (const [device, context] of [["desktop", E2E_DESKTOP_CONTEXT], ["mobile", E2
       const channel = (items: unknown[], name = "general") => ({...E2E_CHANNEL,name,memberPresence:{"agent:codex":{ registration: FIXTURE_AGENT_REGISTRATION,kind:"agent",label:"Codex",instances:items}}});
       await installWorkspaceStubs(page,{spaces:[E2E_SPACE],channels:[channel(instances)]});
       await page.goto("/app/personal-sspaceperso/channels/channel-general");
-      const surface = device === "desktop" ? page.locator(".app-details") : page.locator(".app-agent-work-dock");
-      if (device === "desktop") {
-        await expect(page.locator(".app-agent-work-item")).toHaveCount(0);
+      await expect(page.locator(".app-agent-work-item")).toHaveCount(0);
+      await expect(page.locator(".app-channel-bottom-dock")).toHaveCount(0);
+      if (device === "mobile") {
+        const moreButton = page.locator(".app-mobile-channel-more-button");
+        await expect(moreButton).toHaveAttribute("data-agent-attention", "3");
+        await moreButton.tap();
       }
+      const surface = page.locator(".app-details");
       const retry = surface.locator("[data-runtime-issue='retrying']");
       await expect(retry).toContainText("Connection retrying");
       await expect(retry).toBeVisible();
-      const retryContainer = device === "desktop"
-        ? retry.locator("xpath=ancestor::*[@data-rail-agent][1]")
-        : retry.locator("..");
+      const retryContainer = retry.locator("xpath=ancestor::*[@data-rail-agent][1]");
       await expect(retryContainer).toContainText("Verify current task");
       const stalled = surface.locator("[data-runtime-issue='stalled']");
       await expect(stalled).toContainText("No runtime progress");
@@ -88,7 +90,7 @@ for (const [device, context] of [["desktop", E2E_DESKTOP_CONTEXT], ["mobile", E2
       await expect(advisory.locator("..").locator("[data-runtime-issue='failed']")).toHaveCount(0);
       await advisory.getByRole("button",{name:"Dismiss Agent notice"}).click();
       await expect(advisory).toHaveCount(0);
-      await expect(page.getByRole("dialog")).toHaveCount(0);
+      await expect(page.locator(".app-agent-instance-window")).toHaveCount(0);
       await retry.scrollIntoViewIfNeeded();
       const geometry = await retry.evaluate(element => {
         const rect = element.getBoundingClientRect();
@@ -107,12 +109,17 @@ for (const [device, context] of [["desktop", E2E_DESKTOP_CONTEXT], ["mobile", E2
       await fixtureJson(page, traceRule, /\/api\/xmatrix\/trace\/instances\/i-retry\/events(?:[?]|$)/,
         {availability:"available",complete:true,events:[],cursor:null,nextCursor:null});
       await retry.getByRole("button", {name:/Connection retrying/}).click();
-      await expect(page.getByRole("dialog")).toHaveCount(1);
+      await expect(page.locator(".app-agent-instance-window")).toHaveCount(1);
       await expect.poll(async () => (await fixtureRequests(page,traceRule)).length).toBeGreaterThan(0);
       await page.keyboard.press("Escape");
-      await expect(page.getByRole("dialog")).toHaveCount(0);
+      await expect(page.locator(".app-agent-instance-window")).toHaveCount(0);
       const recovered = instances.map(instance => ({...instance,lastSeenAt:"2026-07-01T00:00:20.000Z",runtimeState:{status:"running"}}));
       await refreshCatalogChannel(page,`runtime-recovered-${device}`,channel(recovered,"recovered"));
+      if (device === "mobile") {
+        const moreButton = page.locator(".app-mobile-channel-more-button");
+        await expect(moreButton).not.toHaveAttribute("data-agent-attention");
+        await moreButton.tap();
+      }
       await expect(surface.locator("[data-runtime-issue]")).toHaveCount(0);
       await expect(surface).toContainText("Verify current task");
     });

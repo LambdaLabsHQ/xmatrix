@@ -32,11 +32,10 @@ import { cn } from "@/lib/utils";
 import { AttachmentDropZoneProvider } from "./composer-attachment-drop-zone";
 import { FaceSpaceContext } from "./face";
 import { realtimeCollectionAny } from "./realtime-collection";
-import { RealtimeChannelsContext, RealtimeEventsContext, useRealtimeChannelValue } from "./realtime-channels";
+import { RealtimeChannelsContext, RealtimeEventsContext } from "./realtime-channels";
 import { InstanceLiveContext } from "./use-channel-live";
 import { WorkingCursorContext } from "./use-working-cursor";
 import { LiveWorkControlsContext, type LiveWorkControls } from "./live-work-mark";
-import { useDesktopDetailsRailVisible } from "./agent-rail-helpers";
 import { DocumentComposeContext, type DocumentComposeContextValue, type DocumentInlineComposerOptions } from "./document-block-controls";
 import { presenceInstanceId, type SerializedAgentInstance } from "@xmatrix/protocol";
 import { PresentedChannelTailContext } from "./presented-channel-tail";
@@ -71,7 +70,7 @@ import { ChannelApprovalsDock } from "./channel-approvals-dock";
 import { humanProfileFromSpaceMember } from "@/components/dashboard/human-profile-summary";
 
 import {
-  AgentWorkDetailsDock,
+  ChannelBottomDock,
   ChannelDetails,
   ChannelHeader,
   ChannelSidebar,
@@ -85,7 +84,6 @@ import {
   MobileChannelSummaryPlaque,
   TopWorkspaceBar,
   WorkspaceRail,
-  channelHasAgentMembers,
   latestChannelConnectorStateMessageId,
   replaceChannel,
   replaceWorkspace,
@@ -357,22 +355,10 @@ export function WorkspaceShellView({ model }: { model: WorkspaceShellModel }) {
     }),
     [model.channelLive],
   );
-  // Opened from the work dock, the trace grows up out of that Instance's
-  // dock item; from anywhere else it is the centered window. Pressing the same
-  // item again folds it back.
-  const [agentTraceAnchor, setAgentTraceAnchor] = useState<Element | null>(null);
-  const openAgentTraceAt = useStableCallback((target: AgentTraceTarget, anchor?: Element) => {
-    if (anchor && anchor === agentTraceAnchor && agentTraceTarget &&
-      agentTraceTarget.instanceId === target.instanceId) {
-      setAgentTraceAnchor(null);
-      closeAgentTrace();
-      return;
-    }
-    setAgentTraceAnchor(anchor ?? null);
+  const openAgentTraceStable = useStableCallback((target: AgentTraceTarget) => {
     openAgentTrace(target);
   });
-  const closeAgentTraceAt = useStableCallback(() => {
-    setAgentTraceAnchor(null);
+  const closeAgentTraceStable = useStableCallback(() => {
     closeAgentTrace();
   });
   // A downloaded update restarts the app, so it is confirmed first; an
@@ -1124,28 +1110,43 @@ export function WorkspaceShellView({ model }: { model: WorkspaceShellModel }) {
     token, canUseSelectedChannel && Boolean(selectedChannel && spaces.some(space => space.id === selectedChannel.spaceId &&
       ["owner", "admin"].includes(transferSpaceRole(space, model.authenticatedUserId ?? "") || ""))));
 
-  // The dock reads Instances from the live store; the timeline keeps room for
-  // it from the same store, or the dock covers the last message.
-  const channelHasDockedAgents = useRealtimeChannelValue(selectedChannel, channelHasAgentMembers,
-    model.realtimeChannels);
-  const desktopRailVisible = useDesktopDetailsRailVisible(!companion, false);
-
-  /* The timeline, the work dock and the composer are memoized, and this shell
+  /* The timeline, the bottom dock and the composer are memoized, and this shell
      renders for every message and read: handlers that stay the same let those
      renders pass them by. */
   const openTimelineHumanProfile = useStableCallback((userId: string) => openHumanProfile(userId));
   const stopDockInstance = useStableCallback((...args: Parameters<typeof stopAgentInstance>) =>
     void stopAgentInstance(...args));
-  // Stop from the timeline row that shows an Instance's work: the Instance is read from presence when pressed.
+  // Stop or inspect Trace from the timeline row that shows an Instance's work:
+  // the Instance is read from presence when pressed.
   const stopLiveWorkInstance = useStableCallback((instanceId: string) => {
     const instance = selectedChannel
       ? model.realtimeChannels.get(selectedChannel.id)?.presence?.instances.get(presenceInstanceId(instanceId))
       : undefined;
     if (instance) void stopAgentInstance(instance.id, instance as unknown as SerializedAgentInstance, instance.agentName);
   });
+  const openLiveWorkTrace = useStableCallback((instanceId: string) => {
+    const instance = selectedChannel
+      ? model.realtimeChannels.get(selectedChannel.id)?.presence?.instances.get(presenceInstanceId(instanceId))
+      : undefined;
+    if (!instance) return;
+    openAgentTrace({
+      id: instance.id,
+      instanceId: instance.id,
+      instanceIds: [instance.id],
+      exactInstanceIds: [instance.id],
+      instanceScoped: true,
+      channelId: selectedChannel?.id,
+      connectedAt: instance.connectedAt,
+      name: instance.label || instance.agentName || instance.id,
+      status: instance.status,
+      gitBranch: instance.gitBranch,
+      runtimeState: instance.runtimeState,
+      usage: instance.usage,
+    });
+  });
   const liveWorkControls = useMemo<LiveWorkControls>(
-    () => ({ stop: stopLiveWorkInstance, stopping: stoppingAgentInstanceIds }),
-    [stopLiveWorkInstance, stoppingAgentInstanceIds]);
+    () => ({ stop: stopLiveWorkInstance, stopping: stoppingAgentInstanceIds, openTrace: openLiveWorkTrace }),
+    [stopLiveWorkInstance, stoppingAgentInstanceIds, openLiveWorkTrace]);
   const rebornDockInstance = useStableCallback((...args: Parameters<typeof rebornAgentInstance>) =>
     void rebornAgentInstance(...args));
   const handoffDockInstance = useStableCallback((...args: Parameters<typeof handoffAgentInstance>) =>
@@ -1554,7 +1555,7 @@ export function WorkspaceShellView({ model }: { model: WorkspaceShellModel }) {
         )}
         highlightMessageId={highlightedMessageId ?? undefined}
         timeline={timeline}
-        hasWorkDock={((!(!companion && placement === "main" && desktopRailVisible)) && channelHasDockedAgents) || channelHasPendingApprovals || Boolean(spaceAllowance.notice)}
+        hasWorkDock={channelHasPendingApprovals || Boolean(spaceAllowance.notice)}
         hasChannels={channels.length > 0 || !channelsLoaded}
         hasOlderMessages={historyRenderAuthorized && hasOlderMessages}
         olderLoading={olderLoading}
@@ -1566,7 +1567,7 @@ export function WorkspaceShellView({ model }: { model: WorkspaceShellModel }) {
         onScrollPositionChange={handleTimelineScrollPositionChange}
         onScrollGesture={handleTimelineScrollGesture}
         onNearTop={handleTimelineNearTop}
-        onOpenAgentTrace={openAgentTraceAt}
+        onOpenAgentTrace={openAgentTraceStable}
         onOpenHumanProfile={openTimelineHumanProfile}
         currentUserIdentityId={`user:${user.id}`}
         onReact={handleTimelineReact}
@@ -1594,7 +1595,7 @@ export function WorkspaceShellView({ model }: { model: WorkspaceShellModel }) {
       </LiveWorkControlsContext.Provider>
       </DocumentComposeContext.Provider>
       )}
-      <AgentWorkDetailsDock
+      <ChannelBottomDock
         approvals={channelHasPendingApprovals || spaceAllowance.notice ? (<>
           {composerAllowance && currentSpaceId && <SpaceAllowanceNotice docked spaceId={currentSpaceId}
             token={token ?? null} userId={composerAllowance.userId} onOpenBilling={composerAllowance.onOpenBilling} />}
@@ -1613,23 +1614,11 @@ export function WorkspaceShellView({ model }: { model: WorkspaceShellModel }) {
             ))}
           </ChannelApprovalsDock>}
         </>) : null}
-        channel={selectedChannel}
-        token={token ?? null}
-        timeline={timeline}
-        events={events}
-        stoppingAgentInstanceIds={stoppingAgentInstanceIds}
-        reborningAgentInstanceIds={reborningAgentInstanceIds}
-        onStopAgentInstance={stopDockInstance}
-        onRebornAgentInstance={rebornDockInstance}
-        onHandoffAgentInstance={handoffDockInstance}
-        onOpenAgentTrace={openAgentTraceAt}
-        traceAnchor={agentTraceTarget ? agentTraceAnchor : null}
         inPageMargin={placement === "page-margin"}
         compactLayout={Boolean(companion)}
-        statusInRail={!companion && placement === "main"}
       />
-      {/* The composer sits in the reserved bottom gutter; the work dock stays
-          anchored to --app-composer-height. */}
+      {/* The composer sits in the reserved bottom gutter; pending approvals and
+          allowance notices stay anchored to --app-composer-height. */}
       {/* In the inline popover card, keep the same quiet centered spinner visible until the first
           screen of messages renders so cold reopen never flashes a blank white surface (Item 4). */}
       {inlinePopover && selectedChannel && !historyError && (loadingHistory || !historyRenderAuthorized) && timeline.length === 0 && (
@@ -1685,7 +1674,7 @@ export function WorkspaceShellView({ model }: { model: WorkspaceShellModel }) {
       onStopAgentInstance={stopDockInstance}
       onRebornAgentInstance={rebornDockInstance}
       onHandoffAgentInstance={handoffDockInstance}
-      onOpenAgentTrace={openAgentTraceAt}
+      onOpenAgentTrace={openAgentTraceStable}
       onJumpToMessage={handleTimelineJumpToMessage}
       onRunChannelCommand={canUseSelectedChannel ? runSelectedChannelCommand : undefined}
       onManageApps={manageSelectedApps}
@@ -2143,6 +2132,7 @@ export function WorkspaceShellView({ model }: { model: WorkspaceShellModel }) {
       </div>
       {agentTraceTarget && (
         <AgentInstanceDetailWindow
+          channel={selectedChannel}
           target={agentTraceTarget}
           traceReplicas={agentTraceReplicas}
           traceHistoryState={
@@ -2152,9 +2142,13 @@ export function WorkspaceShellView({ model }: { model: WorkspaceShellModel }) {
           }
           history={renderableHistory}
           channelId={selectedChannelId}
+          stoppingAgentInstanceIds={stoppingAgentInstanceIds}
+          reborningAgentInstanceIds={reborningAgentInstanceIds}
+          onStopAgentInstance={stopDockInstance}
+          onRebornAgentInstance={rebornDockInstance}
+          onHandoffAgentInstance={handoffDockInstance}
           onLoadOlder={loadOlderAgentTrace}
-          anchor={agentTraceAnchor}
-          onClose={closeAgentTraceAt}
+          onClose={closeAgentTraceStable}
         />
       )}
       <DesktopUpdateRestartDialog

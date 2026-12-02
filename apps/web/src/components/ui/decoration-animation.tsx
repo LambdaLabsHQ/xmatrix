@@ -95,17 +95,6 @@ function useDecorationClock(createClock: ClockFactory, enabled: boolean, visibil
   }, [createClock, enabled, visibilityTarget]);
 }
 
-/** Ordinary Web Animations keep these compositor clocks independent of CSS
- * iteration events. Visibility and pane activity pause without losing phase;
- * reduced motion cancels the effect and restores the static CSS appearance. */
-export function useDecorationSpin(enabled = true, visibilityTarget?: VisibilityTarget) {
-  const createClock = useCallback((element: HTMLElement) => element.animate(
-    [{ transform: "rotate(0deg)" }, { transform: "rotate(360deg)" }],
-    { duration: 1600, iterations: Infinity, easing: "linear" },
-  ), []);
-  return useDecorationClock(createClock, enabled, visibilityTarget);
-}
-
 /** All effects share one document clock at playbackRate 1. A synchronous
  * currentTime assignment completes a pending pause, so neither member can
  * retain a different held time or finish an old async continuation later.
