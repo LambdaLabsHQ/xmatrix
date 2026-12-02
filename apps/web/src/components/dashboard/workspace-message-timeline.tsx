@@ -90,7 +90,18 @@ import { ConnectorResultChip } from "./connector-inline-result";
 import { LoadingImage, MediaSkeleton } from "./content-skeleton";
 import { GitHubWordsSlip, PullRequestSlip, WorkActivityFold } from "./conversation-activity-row";
 import { buildConversationRows, timelineItemActivity, timelineItemGitHubFact } from "./conversation-activity-rows";
-import { DocumentInlineComposerSlot } from "./document-block-controls";
+import {
+  DocumentInlineComposerSlot,
+  DocumentProvenanceBar,
+  GoalCommandReceiptBar,
+  type DocumentInlinePlacement,
+} from "./document-block-controls";
+import {
+  buildCommandRerunDraft,
+  isReplCommandBlock,
+  parseGoalCommandStatement,
+} from "./repl-command-blocks";
+import { foldPositionedPromptProvenance } from "./repl-provenance-rows";
 import { CrossSpaceReadCard, crossSpaceReadMetadata } from "./cross-space-read-card";
 import { EventCard } from "./event-card";
 import { Face } from "./face";
@@ -341,6 +352,7 @@ export const MessageTimeline = memo(function MessageTimeline({
   threadRootChannel,
   inPageMargin = false,
   compactLayout = false,
+  tailSlot,
   onHandleApprovalInSidePanel,
 }: {
   channel: ChannelSnapshot | null;
@@ -379,6 +391,7 @@ export const MessageTimeline = memo(function MessageTimeline({
   threadRootChannel?: ChannelSnapshot;
   inPageMargin?: boolean;
   compactLayout?: boolean;
+  tailSlot?: ReactNode;
   onHandleApprovalInSidePanel?: (messageId?: string) => void;
 } & Pick<MessageRowProps,
   "onReact" | "onEdit" | "onRecall" | "onUnsentAction" | "onReply" | "onOpenThread" | "onMentionSender" |
@@ -542,14 +555,35 @@ export const MessageTimeline = memo(function MessageTimeline({
   }, [timelineScrollRef]);
 
   const unifiedDocumentFlow = !inPageMargin && !compactLayout;
-  const [inlineReplyMessageId, setInlineReplyMessageId] = useState<string | null>(null);
+  const [inlineDraft, setInlineDraft] = useState<{
+    messageId: string;
+    placement: DocumentInlinePlacement;
+    initialText?: string;
+    seed: number;
+  } | null>(null);
+  const inlineSeedRef = useRef(0);
   useEffect(() => {
-    setInlineReplyMessageId(null);
+    setInlineDraft(null);
   }, [channel?.id, unifiedDocumentFlow]);
-  const closeInlineReply = useStableCallback(() => setInlineReplyMessageId(null));
+  const closeInlineReply = useStableCallback(() => setInlineDraft(null));
   const stableOnWriteAtBlock = useStableCallback((message: TimelineItem) => {
     if (!unifiedDocumentFlow || !message.messageId) return;
-    setInlineReplyMessageId((current) => (current === message.messageId ? null : message.messageId!));
+    setInlineDraft((current) =>
+      current?.messageId === message.messageId && !current?.initialText
+        ? null
+        : { messageId: message.messageId!, placement: "under", seed: (inlineSeedRef.current += 1) },
+    );
+  });
+  const stableOnRerunCommand = useStableCallback((message: TimelineItem) => {
+    if (!unifiedDocumentFlow || !message.messageId) return;
+    const rerunDraft = buildCommandRerunDraft(message);
+    if (!rerunDraft) return;
+    setInlineDraft({
+      messageId: message.messageId,
+      placement: "after",
+      initialText: rerunDraft.initialText,
+      seed: (inlineSeedRef.current += 1),
+    });
   });
 
   const stableOnReact = useStableCallback(onReact);
@@ -595,11 +629,16 @@ export const MessageTimeline = memo(function MessageTimeline({
   const hasTimelineContent = timeline.length > 0 || Boolean(threadRootMessage);
 
   const heldRowsRef = useRef<TimelineItem[]>([]);
-  const rows = useMemo(() => (heldRowsRef.current = shareByKey(
-    heldRowsRef.current,
-    buildConversationRows(timeline.filter((m) => !(onboardingStageOf(m.metadata) === "connect-agents" && m.replyTo && asksByMessage.has(m.replyTo.messageId)))),
-    (row) => row.id,
-  )), [timeline, asksByMessage]);
+  const rows = useMemo(() => {
+    const baseRows = buildConversationRows(
+      timeline.filter((m) => !(onboardingStageOf(m.metadata) === "connect-agents" && m.replyTo && asksByMessage.has(m.replyTo.messageId))),
+    );
+    return (heldRowsRef.current = shareByKey(
+      heldRowsRef.current,
+      unifiedDocumentFlow ? foldPositionedPromptProvenance(baseRows) : baseRows,
+      (row) => row.id,
+    ));
+  }, [timeline, asksByMessage, unifiedDocumentFlow]);
   const continuedTurnFailures = useMemo(() => turnFailuresContinuedByLaterSpeech(timeline), [timeline]);
 
   const isThread = Boolean(channel && isThreadChannel(channel));
@@ -702,7 +741,8 @@ export const MessageTimeline = memo(function MessageTimeline({
     if (jumpStartRef.current?.messageId !== messageId) {
       jumpStartRef.current = { messageId, wasInView: timelineRowIsInFullView(resolveTimelineAnchor(anchorHash, container), container) };
     }
-    const index = rows.findIndex((i) => i.messageId === messageId || i.folded?.some((e) => e.messageId === messageId)
+    const index = rows.findIndex((i) => i.messageId === messageId || i.documentProvenance?.messageId === messageId
+      || i.folded?.some((e) => e.messageId === messageId)
       || i.connectorResults?.some((e) => e.messageId === messageId));
     if (index < 0) return "unavailable";
     readingAnchor.release();
@@ -917,9 +957,10 @@ export const MessageTimeline = memo(function MessageTimeline({
           followed={Boolean(launchWindow) && rows[rows.length - 1]?.id !== message.id}
           onComposeMention={onComposeMention} initiallyExpanded={isThread && _index < (threadRootMessage ? 1 : 2)}
           foldsDiscussionHead={inPageMargin} compactLayout={compactLayout}
-          inlineComposerOpen={unifiedDocumentFlow && Boolean(message.messageId) && inlineReplyMessageId === message.messageId}
+          inlineComposerConfig={unifiedDocumentFlow && message.messageId && inlineDraft?.messageId === message.messageId ? inlineDraft : undefined}
           onCloseInlineComposer={closeInlineReply}
           onWriteAtBlock={unifiedDocumentFlow && message.messageId ? stableOnWriteAtBlock : undefined}
+          onRerunCommand={unifiedDocumentFlow && message.messageId && isReplCommandBlock(message.body) ? stableOnRerunCommand : undefined}
           onWriteHere={onWriteHere && message.messageId ? stableOnWriteHere : undefined}
           isWriteTarget={isWriteTarget}
           onHandleApprovalInSidePanel={onHandleApprovalInSidePanel} turnContinued={continuedTurnFailures.has(message.id)}
@@ -948,7 +989,11 @@ export const MessageTimeline = memo(function MessageTimeline({
         ? <div style={{ height: openingMeasure?.listKey === timelineListKey ? openingMeasure.headerHeight : 0 }} />
         : <div className="invisible">{timelineHeader}</div>
       : timelineHeader,
-    footer: <div ref={messagesEndRef} className={timelineFooterClassName}><TimelineHeightProbe /></div>,
+    footer: (
+      <div ref={messagesEndRef} className={timelineFooterClassName}>
+        <TimelineHeightProbe />
+      </div>
+    ),
   }), [opening, openingComplete, openingMeasure, timelineListKey, timelineHeader, messagesEndRef, timelineFooterClassName]);
 
   const computeTimelineItemKey = useCallback((_index: number, message: TimelineItem) => message.id, []);
@@ -1033,6 +1078,11 @@ export const MessageTimeline = memo(function MessageTimeline({
                   components={TIMELINE_VIRTUOSO_COMPONENTS} context={virtuosoContext} itemContent={renderVirtuosoItem}
                 />
               )}
+              {tailSlot && channel ? (
+                <section data-document-tail-section="true" className="shrink-0">
+                  {tailSlot}
+                </section>
+              ) : null}
               {(onQuotePassage || onDiscussPassage) && (
                 <MessagePassageActions rootRef={timelineScrollRef} quote={Boolean(onQuotePassage)} discuss={Boolean(onDiscussPassage)}
                   onAction={(action, messageId, quote) => {
@@ -1086,9 +1136,10 @@ const MessageRow = memo(function MessageRow({
   initiallyExpanded = false,
   foldsDiscussionHead = false,
   compactLayout = false,
-  inlineComposerOpen = false,
+  inlineComposerConfig,
   onCloseInlineComposer,
   onWriteAtBlock,
+  onRerunCommand,
   onWriteHere,
   isWriteTarget = false,
   onHandleApprovalInSidePanel,
@@ -1140,9 +1191,15 @@ const MessageRow = memo(function MessageRow({
   initiallyExpanded?: boolean;
   foldsDiscussionHead?: boolean;
   compactLayout?: boolean;
-  inlineComposerOpen?: boolean;
+  inlineComposerConfig?: {
+    messageId: string;
+    placement: DocumentInlinePlacement;
+    initialText?: string;
+    seed: number;
+  };
   onCloseInlineComposer?: () => void;
   onWriteAtBlock?: (message: TimelineItem) => void;
+  onRerunCommand?: (message: TimelineItem) => void;
   onWriteHere?: (message: TimelineItem) => void;
   isWriteTarget?: boolean;
   onHandleApprovalInSidePanel?: (messageId?: string) => void;
@@ -1509,6 +1566,8 @@ const MessageRow = memo(function MessageRow({
   const requestReply = () => { setActionsOpen(false); onReply(message); };
   const openThread = () => { setActionsOpen(false); onOpenThread(message); };
 
+  const inlineComposerOpen = Boolean(inlineComposerConfig);
+  const goalCommand = useMemo(() => parseGoalCommandStatement(message.body), [message.body]);
   const reportHumanCursor = useReportHumanWorkingCursor();
   useEffect(() => {
     if (!message.messageId || (!editing && !inlineComposerOpen)) return;
@@ -1906,10 +1965,11 @@ const MessageRow = memo(function MessageRow({
       {!recalled && !isOutboundPending && !editing && !liveWork && (
         <MessageHoverToolbar copied={copied} onCopy={() => void copyMessage()} onReply={() => onReply(message)}
           onWriteAtBlock={onWriteAtBlock ? () => onWriteAtBlock(message) : undefined}
+          onRerunCommand={onRerunCommand ? () => onRerunCommand(message) : undefined}
           onReact={(emoji) => onReact(message, emoji)} onEdit={canEditMessage ? requestEdit : undefined}
           onRecall={canEditMessage ? requestRecall : undefined} compactLayout={compactLayout || foldsDiscussionHead} />
       )}
-      {message.continuation && !writing && !workActivity && message.sendStatus !== "pending" && (
+      {message.continuation && !writing && !workActivity && message.sendStatus !== "pending" && !inlineComposerOpen && (
         <MessageTimestamp value={message.sentAt} clock
           className="app-message-continuation-time pointer-events-none invisible absolute right-5 bottom-0.5 whitespace-nowrap text-[10px] text-muted-foreground group-hover/row:visible" />
       )}
@@ -1977,8 +2037,19 @@ const MessageRow = memo(function MessageRow({
           </form>
         ) : (
           <div className={cn("relative", unsentStatus && "app-message-unsent-body")}>
-            {message.replyTo && <ReplyPreview reply={message.replyTo} onJump={onJumpToMessage} />}
+            {message.documentProvenance && (
+              <DocumentProvenanceBar provenance={message.documentProvenance} onJump={onJumpToMessage} />
+            )}
+            {message.replyTo && !message.omitReplyQuote && <ReplyPreview reply={message.replyTo} onJump={onJumpToMessage} />}
             {presentedBody}
+            {!recalled && !editing && !isOutboundPending && goalCommand && (
+              <GoalCommandReceiptBar
+                statement={goalCommand}
+                launches={agentLaunches}
+                rejections={invocationRejections}
+                executions={messageTargetEvidence?.executions}
+              />
+            )}
             {!recalled && collapsible && !expanded && (
               <div className="pointer-events-none absolute inset-x-0 bottom-0 flex justify-start">
                 <button type="button" onClick={() => setExpanded((c) => !c)} aria-expanded={false}
@@ -2094,8 +2165,16 @@ const MessageRow = memo(function MessageRow({
             )}
           </MobileInlineActions>
         )}
-        {inlineComposerOpen && channel && onCloseInlineComposer && (
-          <DocumentInlineComposerSlot message={message} channelId={channel.id} onClose={onCloseInlineComposer} />
+        {inlineComposerConfig && channel && onCloseInlineComposer && (
+          <DocumentInlineComposerSlot
+            key={`${inlineComposerConfig.messageId}:${inlineComposerConfig.seed}`}
+            message={message}
+            channelId={channel.id}
+            initialPlacement={inlineComposerConfig.placement}
+            initialText={inlineComposerConfig.initialText}
+            seed={inlineComposerConfig.seed}
+            onClose={onCloseInlineComposer}
+          />
         )}
       </div>
       {openAttachment && attachmentLightbox(openAttachment)}

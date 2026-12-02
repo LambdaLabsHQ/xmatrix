@@ -1157,13 +1157,25 @@ export function WorkspaceShellView({ model }: { model: WorkspaceShellModel }) {
   const sendComposerMessage = useStableCallback((snapshot: Parameters<ComponentProps<typeof Composer>["onSend"]>[0]) =>
     void sendChannelMessage(undefined, snapshot));
   const openComposerApps = useStableCallback((spaceId: string) => openAppsForSpace(spaceId));
-  const renderDocumentInlineComposer = useCallback(({ draftIdentity, replyTarget, placeholder, onClose }: DocumentInlineComposerOptions) => {
+  const renderDocumentInlineComposer = useCallback(({
+    draftIdentity,
+    replyTarget,
+    afterMessageId,
+    underMessageId,
+    initialText,
+    placeholder,
+    onClose,
+  }: DocumentInlineComposerOptions) => {
     if (!selectedChannel) return null;
     return (
       <Composer
         compact
+        documentBlockMode
+        inlineBlockMode
+        panelPlacement="below"
         autoFocusOnMount
         draftIdentity={draftIdentity}
+        initialText={initialText}
         channel={selectedChannel}
         hasChannelHistory={renderableHistory.length > 0}
         space={currentSpace}
@@ -1175,7 +1187,12 @@ export function WorkspaceShellView({ model }: { model: WorkspaceShellModel }) {
         error={historyError}
         placeholder={placeholder}
         onSend={(snapshot) => {
-          void sendChannelMessage(undefined, replyTarget !== undefined ? { ...snapshot, replyTarget } : snapshot);
+          void sendChannelMessage(undefined, {
+            ...snapshot,
+            ...(replyTarget !== undefined ? { replyTarget } : {}),
+            ...(afterMessageId ? { afterMessageId } : {}),
+            ...(underMessageId ? { underMessageId } : {}),
+          });
           onClose?.();
         }}
         onEscape={() => {
@@ -1561,6 +1578,40 @@ export function WorkspaceShellView({ model }: { model: WorkspaceShellModel }) {
           onOpenRuns={openMobileRunsOverlay}
         />
       )}
+      {(() => {
+      const hasBottomDock = channelHasPendingApprovals || Boolean(spaceAllowance.notice);
+      const desktopDocumentTail = !isMobileViewport && !companion && placement === "main" && !hasBottomDock && !showSpaceAgentSetup && !showSpaceFirstTask;
+      const renderMainChannelComposer = (documentBlockMode: boolean) => selectedChannel ? (
+        <Composer
+          documentBlockMode={documentBlockMode}
+          autoFocusOnMount={documentBlockMode}
+          channel={selectedChannel}
+          isEmptyAutoConversation={Boolean(
+            (selectedChannel.metadata?.autoName === true ||
+              Boolean(selectedChannel.metadata?.fromPageId) ||
+              Boolean(selectedChannel.metadata?.fromChannelId && selectedChannel.metadata?.fromMessageId)) &&
+            renderableHistory.length === 0,
+          )}
+          hasChannelHistory={renderableHistory.length > 0}
+          space={currentSpace}
+          token={token ?? null}
+          workspaces={projects}
+          localContext={localMentionContext}
+          isJoined={canUseSelectedChannel}
+          draftAtom={composerDraftAtom}
+          error={historyError}
+          onSend={sendComposerMessage}
+          onEscape={inlinePopover ? () => {
+            if (composerDraftAtom.read(channelKey(selectedChannel.id)).text.trim().length === 0) {
+              announceEmbedMinimize();
+            }
+          } : undefined}
+          onOpenAppsForSpace={openComposerApps}
+          onEditHarnessProfile={openHarnessProfile}
+        />
+      ) : null;
+      return (
+      <>
       {!showSpaceAgentSetup && !showSpaceFirstTask && (
       <DocumentComposeContext.Provider value={documentComposeContext}>
       <LiveWorkControlsContext.Provider value={liveWorkControls}>
@@ -1586,7 +1637,7 @@ export function WorkspaceShellView({ model }: { model: WorkspaceShellModel }) {
         )}
         highlightMessageId={highlightedMessageId ?? undefined}
         timeline={timeline}
-        hasWorkDock={channelHasPendingApprovals || Boolean(spaceAllowance.notice)}
+        hasWorkDock={hasBottomDock}
         hasChannels={channels.length > 0 || !channelsLoaded}
         hasOlderMessages={historyRenderAuthorized && hasOlderMessages}
         olderLoading={olderLoading}
@@ -1623,6 +1674,11 @@ export function WorkspaceShellView({ model }: { model: WorkspaceShellModel }) {
         threadRootChannel={selectedThreadRootContext?.channel}
         inPageMargin={placement === "page-margin"}
         compactLayout={Boolean(companion)}
+        tailSlot={desktopDocumentTail && selectedChannel ? (
+          <div data-testid="document-tail-slot" className="px-3 pt-2 sm:px-5">
+            {renderMainChannelComposer(true)}
+          </div>
+        ) : undefined}
         onHandleApprovalInSidePanel={handleInlineApprovalInSidePanel}
       />
       </LiveWorkControlsContext.Provider>
@@ -1650,10 +1706,9 @@ export function WorkspaceShellView({ model }: { model: WorkspaceShellModel }) {
         inPageMargin={placement === "page-margin"}
         compactLayout={Boolean(companion)}
       />
-      {/* The composer sits in the reserved bottom gutter; pending approvals and
-          allowance notices stay anchored to --app-composer-height. */}
-      {/* In the inline popover card, keep the same quiet centered spinner visible until the first
-          screen of messages renders so cold reopen never flashes a blank white surface (Item 4). */}
+      {/* On mobile, companion, page-margin, or when a blocking bottom dock card is open,
+          the composer sits in the reserved bottom gutter; on desktop main document view
+          it lives directly at the tail of the document stream (`tailSlot`). */}
       {inlinePopover && selectedChannel && !historyError && (loadingHistory || !historyRenderAuthorized) && timeline.length === 0 && (
         <div
           aria-label="Loading conversation"
@@ -1662,33 +1717,10 @@ export function WorkspaceShellView({ model }: { model: WorkspaceShellModel }) {
           <Loader2 className="size-5 animate-spin text-muted-foreground/60" />
         </div>
       )}
-      {selectedChannel && (
-        <Composer
-          channel={selectedChannel}
-          isEmptyAutoConversation={Boolean(
-            (selectedChannel.metadata?.autoName === true ||
-              Boolean(selectedChannel.metadata?.fromPageId) ||
-              Boolean(selectedChannel.metadata?.fromChannelId && selectedChannel.metadata?.fromMessageId)) &&
-            renderableHistory.length === 0,
-          )}
-          hasChannelHistory={renderableHistory.length > 0}
-          space={currentSpace}
-          token={token ?? null}
-          workspaces={projects}
-          localContext={localMentionContext}
-          isJoined={canUseSelectedChannel}
-          draftAtom={composerDraftAtom}
-          error={historyError}
-          onSend={sendComposerMessage}
-          onEscape={inlinePopover ? () => {
-            if (composerDraftAtom.read(channelKey(selectedChannel.id)).text.trim().length === 0) {
-              announceEmbedMinimize();
-            }
-          } : undefined}
-          onOpenAppsForSpace={openComposerApps}
-          onEditHarnessProfile={openHarnessProfile}
-        />
-      )}
+      {!desktopDocumentTail && renderMainChannelComposer(false)}
+      </>
+      );
+      })()}
       </AnimationActivityScope>
     </section>
 

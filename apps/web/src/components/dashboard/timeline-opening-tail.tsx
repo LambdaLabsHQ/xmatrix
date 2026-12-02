@@ -127,7 +127,11 @@ export function TimelineOpeningTail({ scrollRoot, complete, header, footerClassN
       onSettled();
       return;
     }
-    viewport.style.height = `${scrollRoot.clientHeight}px`;
+    const updateViewportHeight = () => {
+      const tailHeight = scrollRoot.querySelector<HTMLElement>("[data-document-tail-section]")?.offsetHeight ?? 0;
+      viewport.style.height = `${Math.max(0, scrollRoot.clientHeight - tailHeight)}px`;
+    };
+    updateViewportHeight();
 
     const measure = (): TimelineOpeningMeasure => {
       // A row's height is the distance to the next one, so margins between rows count.
@@ -217,9 +221,11 @@ export function TimelineOpeningTail({ scrollRoot, complete, header, footerClassN
     landing.observe(list, { attributes: true, attributeFilter: ["style"] });
     // The composer and the bars around the timeline settle after it mounts.
     const resize = new ResizeObserver(() => {
-      viewport.style.height = `${scrollRoot.clientHeight}px`;
+      updateViewportHeight();
     });
     resize.observe(scrollRoot);
+    const tailSection = scrollRoot.querySelector<HTMLElement>("[data-document-tail-section]");
+    if (tailSection) resize.observe(tailSection);
     return () => {
       cancelAnimationFrame(quietFrame);
       scrollRoot.removeEventListener("scroll", awaitQuietFrame);
