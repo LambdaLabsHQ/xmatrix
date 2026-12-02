@@ -57,6 +57,9 @@
       "gatekeeperAssess": false,
       "entitlements": "build/entitlements.mac.plist",
       "entitlementsInherit": "build/entitlements.mac.plist",
+      "extendInfo": {
+        "NSMicrophoneUsageDescription": "xMatrix uses your microphone when you start a live voice conversation."
+      },
       "target": [
         "dmg",
         "zip"

@@ -23,4 +23,19 @@ fi
 requirement="identifier \"$bundle_id\" and anchor apple generic and certificate 1[field.1.2.840.113635.100.6.2.6] exists and certificate leaf[field.1.2.840.113635.100.6.1.13] exists and certificate leaf[subject.OU] = \"$team_id\""
 
 codesign --verify --deep --strict --verbose=2 -R="$requirement" "$app_bundle"
+
+usage="$(/usr/libexec/PlistBuddy -c 'Print :NSMicrophoneUsageDescription' "$app_bundle/Contents/Info.plist")"
+if [ -z "${usage//[[:space:]]/}" ]; then
+  echo "$label has no microphone usage description." >&2
+  exit 1
+fi
+
+entitlements="$(mktemp)"
+trap 'rm -f "$entitlements"' EXIT
+codesign --display --entitlements - "$app_bundle" > "$entitlements"
+if [ "$(/usr/libexec/PlistBuddy -c 'Print :com.apple.security.device.audio-input' "$entitlements")" != "true" ]; then
+  echo "$label lacks the audio input entitlement." >&2
+  exit 1
+fi
+
 echo "$label satisfies the xMatrix updater requirement ($bundle_id / $team_id)."

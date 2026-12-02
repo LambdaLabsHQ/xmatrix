@@ -1,5 +1,13 @@
 # Release Updates
 
+## Unreleased: microphone authorization for Codex Voice on macOS
+
+The signed Mac app declares why Codex Voice uses the microphone and carries
+the Hardened Runtime audio input entitlement in both signing configurations.
+The macOS release verifies both are present in the packaged app.
+
+Desktop only. Recovery is a CI-validated beta reverting this change.
+
 ## Unreleased: live microphone input meter for Codex Voice
 
 The Codex Voice dock shows the level of the browser's microphone input beside
