@@ -1955,17 +1955,12 @@ html[data-app-theme="wood"] .xmatrix-app .app-rail button.bg-primary {
     /* The channel-as-document reading column's side margin: every block's text,
        its hover provenance and toolbar, a working cursor's rail and tag, and the
        approvals dock keep to it. Phones use --mobile-content-inset instead. */
-    --app-doc-inset: 2rem;
+    /* 32px at 768px, growing to 40px at 1024px and wider. */
+    --app-doc-inset: clamp(2rem, calc(2rem + (100vw - 768px) / 32), 2.5rem);
     /* The rail's 44px avatar is centred in the band. */
     --app-rail-top: calc(var(--app-edge-top) + (var(--app-band) - 44px) / 2);
     padding-top: 0;
     padding-bottom: 0;
-  }
-
-  @media (min-width: 1024px) {
-    .xmatrix-app {
-      --app-doc-inset: 2.5rem;
-    }
   }
 
   /* Where the desktop shell places the lights (MAC_TRAFFIC_LIGHT_POSITION

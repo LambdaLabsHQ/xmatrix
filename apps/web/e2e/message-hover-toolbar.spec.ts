@@ -164,7 +164,7 @@ test("blocks keep the document's side margin, and provenance and toolbar keep to
     const cs = getComputedStyle(el);
     return { pl: parseFloat(cs.paddingLeft), pr: parseFloat(cs.paddingRight), vw: window.innerWidth };
   });
-  const expected = inset.vw >= 1024 ? 40 : 32;
+  const expected = Math.round(Math.min(40, Math.max(32, 32 + (inset.vw - 768) / 32)));
   expect(inset.pl).toBe(expected);
   expect(inset.pr).toBe(expected);
 
