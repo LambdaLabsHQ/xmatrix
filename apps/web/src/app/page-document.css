@@ -1267,17 +1267,6 @@ html[data-app-theme] .xmatrix-app.xmatrix-app.xmatrix-app.xmatrix-app .page-comm
 .page-pen[data-away="above"] .page-pen-way { top: -13px; }
 .page-pen[data-away="below"] .page-pen-way { bottom: -13px; }
 
-/* Calling an Agent to write: the field is a well in the glass panel, rounded like the chips beside it;
-   the text box inside it draws nothing of its own. */
-.page-write-field {
-  border-radius: 22px;
-  background: color-mix(in oklab, var(--foreground) 5%, transparent);
-}
-.xmatrix-app.xmatrix-app .page-write-field textarea {
-  border: 0 !important;
-  background: transparent !important;
-  box-shadow: none !important;
-}
 .xmatrix-app .page-write-with .identity-avatar-face {
   -webkit-backdrop-filter: none !important;
   backdrop-filter: none !important;

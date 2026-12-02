@@ -856,8 +856,9 @@ export function TopWorkspaceBar({
   );
 }
 
-/* Summary and linked pages share the navigation bar's paper tone, outside
-   the message scroller. Their parent supplies the same content to both. */
+/* Summary and linked pages live at the top of the mobile document stream so
+   they sit seamlessly under the topbar at scroll top and scroll away naturally
+   once the reader moves down the channel. */
 export function MobileChannelSummaryPlaque({
   summary,
   onOpen,

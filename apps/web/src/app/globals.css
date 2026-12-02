@@ -650,6 +650,8 @@
     -webkit-overflow-scrolling: touch;
     overscroll-behavior-x: contain;
     touch-action: pan-x pan-y;
+    scrollbar-width: thin;
+    scrollbar-color: color-mix(in oklch, var(--foreground) 24%, transparent) transparent;
   }
 
   .xmatrix-app .message-table-scroll {
@@ -677,6 +679,7 @@
     box-shadow: inset 3px 0 0 var(--primary);
     border-radius: 0;
     padding-bottom: 0.625rem;
+    margin-bottom: -0.625rem;
   }
 
   /* Image/video attachments stay cards rather than inheriting surrounding
@@ -4786,38 +4789,9 @@ html[data-app-theme] .xmatrix-app.xmatrix-app.xmatrix-app.xmatrix-app .app-share
     padding-top: 0.5rem !important;
   }
 
-  /* Topbar, composer, and bottom dock are true overlays; content must continue
-     behind them. Keep only transparent scroll-end clearance so the last message
-     settles above the floating composer instead of underneath it. */
-  .xmatrix-app.xmatrix-app-shell .app-message-timeline-work-dock-offset > div {
-    padding-bottom: calc(
-      var(--app-channel-bottom-dock-clearance, calc(
-        var(--app-composer-height, 5rem) +
-        var(--mobile-bottom-safe) +
-        var(--app-mobile-work-dock-scroll-clearance, 5.625rem)
-      )) + 0.75rem
-    ) !important;
-  }
-
-  .xmatrix-app.xmatrix-app-shell .app-message-timeline-scroll-end-work-dock {
-    padding-bottom: calc(
-      var(--app-channel-bottom-dock-clearance, calc(
-        var(--app-composer-height, 5rem) +
-        var(--mobile-bottom-safe) +
-        var(--app-mobile-work-dock-scroll-clearance, 5.625rem)
-      )) + 0.75rem
-    ) !important;
-  }
-
-  .xmatrix-app.xmatrix-app-shell .app-message-timeline-work-dock-offset {
-    scroll-padding-bottom: calc(
-      var(--app-channel-bottom-dock-clearance, calc(
-        var(--app-composer-height, 5rem) +
-        var(--mobile-bottom-safe) +
-        var(--app-mobile-work-dock-scroll-clearance, 5.625rem)
-      )) + 0.75rem
-    ) !important;
-  }
+  /* Dock clearance lives on .app-message-timeline-frame outside the scrollport
+     (see @media max-width: 767px above), so mobile scroll-end padding stays 0.75rem
+     instead of double-counting the bottom dock height into a blank gap. */
 
   .xmatrix-app.xmatrix-app-shell .app-message-timeline .group {
     padding-inline: var(--mobile-horizontal-padding) !important;
@@ -5546,8 +5520,7 @@ html[data-app-theme] .xmatrix-app.xmatrix-app .app-composer-send-ready {
   .x-glass-button,
   .x-ghost-button,
   .app-material-liquid-card,
-  .app-material-liquid-pill,
-  .app-composer-glass
+  .app-material-liquid-pill
 ) :where(
   .app-liquid-glass-fill,
   .glass-surface,
@@ -5555,7 +5528,6 @@ html[data-app-theme] .xmatrix-app.xmatrix-app .app-composer-send-ready {
   .x-ghost-button,
   .app-material-liquid-card,
   .app-material-liquid-pill,
-  .app-composer-glass,
   .bg-popover,
   .rounded-lg.border,
   .rounded-md.border,
@@ -5577,8 +5549,7 @@ html[data-app-theme] .xmatrix-app.xmatrix-app .app-composer-send-ready {
   .x-glass-button,
   .x-ghost-button,
   .app-material-liquid-card,
-  .app-material-liquid-pill,
-  .app-composer-glass
+  .app-material-liquid-pill
 ) :where(
   .app-liquid-glass-fill,
   .glass-surface,
@@ -5586,7 +5557,6 @@ html[data-app-theme] .xmatrix-app.xmatrix-app .app-composer-send-ready {
   .x-ghost-button,
   .app-material-liquid-card,
   .app-material-liquid-pill,
-  .app-composer-glass,
   .bg-popover,
   .rounded-lg.border,
   .rounded-md.border,
@@ -5598,8 +5568,7 @@ html[data-app-theme] .xmatrix-app.xmatrix-app .app-composer-send-ready {
   .x-glass-button,
   .x-ghost-button,
   .app-material-liquid-card,
-  .app-material-liquid-pill,
-  .app-composer-glass
+  .app-material-liquid-pill
 ) :where(
   .app-liquid-glass-fill,
   .glass-surface,
@@ -5607,7 +5576,6 @@ html[data-app-theme] .xmatrix-app.xmatrix-app .app-composer-send-ready {
   .x-ghost-button,
   .app-material-liquid-card,
   .app-material-liquid-pill,
-  .app-composer-glass,
   .bg-popover,
   .rounded-lg.border,
   .rounded-md.border,
@@ -5636,7 +5604,7 @@ html[data-app-theme] .xmatrix-app.xmatrix-app .app-composer-send-ready {
   box-shadow: inset 0 0 0 1px var(--border) !important;
 }
 
-.xmatrix-app .app-detail-sheet :where(.rounded-md.border, .app-member-row) {
+.xmatrix-app .app-detail-sheet :where(.rounded-md.border) {
   border-color: color-mix(in oklch, var(--border), transparent 22%) !important;
   background: color-mix(in oklch, var(--card), transparent 8%) !important;
   background-color: color-mix(in oklch, var(--card), transparent 8%) !important;
@@ -5644,8 +5612,8 @@ html[data-app-theme] .xmatrix-app.xmatrix-app .app-composer-send-ready {
   transform: none !important;
 }
 
-.xmatrix-app .app-detail-sheet :where(.rounded-md.border, .app-member-row)::before,
-.xmatrix-app .app-detail-sheet :where(.rounded-md.border, .app-member-row)::after {
+.xmatrix-app .app-detail-sheet :where(.rounded-md.border)::before,
+.xmatrix-app .app-detail-sheet :where(.rounded-md.border)::after {
   content: none !important;
   display: none !important;
   background: none !important;

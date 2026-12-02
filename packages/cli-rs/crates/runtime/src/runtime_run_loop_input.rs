@@ -6,13 +6,14 @@
 use std::collections::VecDeque;
 use std::future::Future;
 
+use colored::Colorize;
 use tokio::sync::mpsc;
 use tokio::sync::mpsc::error::TryRecvError;
 
 use crate::harness_parameters::ParameterCommand;
 use crate::{
     InboundChannelMessage, PresencePatch, TerminationSignals, ack_inbound_channel_messages,
-    agent_instance_connection, emit_agent_connection_reconnected_lifecycle,
+    agent_instance_connection, emit_agent_connection_reconnected_lifecycle, error,
     is_channel_delivery_connection_event, next_agent_event_or_termination, next_channel_delivery,
     protocol, send_presence,
 };
@@ -879,4 +880,124 @@ pub(crate) fn reassert_busy_on_reconnect(
         send_presence(relay, Some("busy"), busy());
     }
     true
+}
+
+/// Active-turn controls shared across streaming backends (Claude and ACP):
+/// answering pending questions, steering a message into the running turn, and
+/// interrupting the turn.
+pub(crate) trait ActiveTurnInterrupter {
+    fn can_steer(&self) -> bool {
+        true
+    }
+    async fn answer_question(
+        &self,
+        reply: &crate::runtime_harness_questions::QuestionnaireReply,
+    ) -> bool;
+    async fn cancel_questions_with_reason(&self, reason: Option<&str>);
+    async fn cancel_questions(&self) {
+        self.cancel_questions_with_reason(None).await;
+    }
+    async fn steer_active_turn_blocks(&self, blocks: Vec<serde_json::Value>) -> error::Result<bool>;
+    async fn interrupt_active_turn(&self) -> error::Result<()>;
+}
+
+/// Handle a relay event arriving while a streaming turn is running: reconnect
+/// busy re-assertion, busy-queued model/effort switches, standalone turn
+/// interrupt, questionnaire reply, mid-turn message steering, and
+/// active-turn interruption. Returns `true` when the event is consumed.
+#[allow(clippy::too_many_arguments)]
+pub(crate) async fn handle_active_turn_event<I: ActiveTurnInterrupter>(
+    event: &ConnectionEvent,
+    interrupter: &I,
+    relay: Option<&agent_instance_connection::AgentInstanceConnectionClient>,
+    channel_id: Option<&str>,
+    agent: &protocol::SerializedAgent,
+    runtime_state: &crate::AgentRuntimeStateTracker,
+    latest_usage: &Option<protocol::LlmUsage>,
+    interrupt_history_replay: bool,
+    harness_label: &str,
+    current_model: Option<&str>,
+    current_effort: Option<&str>,
+    pending: &mut VecDeque<ConnectionEvent>,
+    materialized_inbound_images: &mut Vec<crate::LocalImageFiles>,
+    build_steer_blocks: impl Fn(&str, Option<&[protocol::ChannelAttachment]>, Option<&[std::path::PathBuf]>) -> Vec<serde_json::Value>,
+) -> bool {
+    if reassert_busy_on_reconnect(event, relay, channel_id, || {
+        PresencePatch::usage(latest_usage.clone()).runtime_state(Some(runtime_state.snapshot()))
+    }) {
+        return true;
+    }
+    if handle_busy_control_switch_event(relay, event, current_model, current_effort, pending) {
+        return true;
+    }
+    if let Some(interrupt_request_id) = active_turn_interrupt_request(event, channel_id) {
+        interrupter
+            .cancel_questions_with_reason(Some("interrupted"))
+            .await;
+        if let Err(err) = interrupter.interrupt_active_turn().await {
+            eprintln!(
+                "{} {harness_label} interrupt failed: {err}",
+                "⚠".yellow().bold()
+            );
+        }
+        pending.push_back(ConnectionEvent::SettledTurnInterrupt {
+            request_id: interrupt_request_id,
+            execution_id: None,
+        });
+        return true;
+    }
+    if let Some(reply) = crate::runtime_harness_questions::questionnaire_reply(event)
+        && interrupter.answer_question(&reply).await
+    {
+        if let Some(relay) = relay {
+            crate::runtime_harness_questions::ack_questionnaire_reply(relay, &reply);
+        }
+        return true;
+    }
+    if interrupter.can_steer()
+        && let Some(message) =
+            crate::active_turn_steer_message(event, channel_id, agent, interrupt_history_replay)
+    {
+        interrupter.cancel_questions().await;
+        let (input, inbound_images) =
+            crate::prepare_steered_turn_input(&message, agent, relay, runtime_state).await;
+        let steer_blocks = build_steer_blocks(
+            &input,
+            message.attachments.as_deref(),
+            inbound_images
+                .as_ref()
+                .map(crate::LocalImageFiles::image_paths),
+        );
+        if let Some(files) = inbound_images.filter(|files| !files.paths().is_empty()) {
+            materialized_inbound_images.push(files);
+        }
+        match interrupter.steer_active_turn_blocks(steer_blocks).await {
+            Ok(true) => {
+                if let Some(relay) = relay {
+                    crate::ack_inbound_channel_messages(relay, std::slice::from_ref(&message));
+                }
+                return true;
+            }
+            Ok(false) => {}
+            Err(err) => eprintln!(
+                "{} {harness_label} steer failed: {err}; interrupting instead",
+                "⚠".yellow().bold()
+            ),
+        }
+    }
+    if crate::event_requests_active_turn_interrupt_with_replay(
+        event,
+        channel_id,
+        Some(agent.id.as_str()),
+        interrupt_history_replay,
+    ) {
+        interrupter.cancel_questions().await;
+        if let Err(err) = interrupter.interrupt_active_turn().await {
+            eprintln!(
+                "{} {harness_label} interrupt failed: {err}",
+                "⚠".yellow().bold()
+            );
+        }
+    }
+    false
 }

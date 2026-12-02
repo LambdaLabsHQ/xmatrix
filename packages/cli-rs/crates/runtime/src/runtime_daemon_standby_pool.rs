@@ -170,9 +170,7 @@ static STANDBY_SLOTS: std::sync::Mutex<Vec<StandbySlot>> = std::sync::Mutex::new
 
 /// The names of the managed directories waiting slots work in.
 fn standby_slot_dir_names() -> Vec<std::ffi::OsString> {
-    STANDBY_SLOTS
-        .lock()
-        .unwrap_or_else(|poison| poison.into_inner())
+    STANDBY_SLOTS.lock_unpoisoned()
         .iter()
         .filter_map(|slot| slot.cwd.file_name().map(ToOwned::to_owned))
         .collect()
@@ -210,7 +208,7 @@ fn claim_standby_slot(
     let mut run_env = standby_run_env(command);
     run_env.contains_key("XMATRIX_RUN_ID").then_some(())?;
     let mut slot = {
-        let mut slots = STANDBY_SLOTS.lock().unwrap_or_else(|poison| poison.into_inner());
+        let mut slots = STANDBY_SLOTS.lock_unpoisoned();
         prune_standby_slots(&mut slots);
         let index = slots.iter().position(|slot| &slot.shape == shape)?;
         slots.swap_remove(index)
@@ -289,7 +287,7 @@ fn refill_standby_slot_later(shape: StandbyShape) {
 
 fn start_standby_slot(shape: StandbyShape) -> error::Result<()> {
     {
-        let mut slots = STANDBY_SLOTS.lock().unwrap_or_else(|poison| poison.into_inner());
+        let mut slots = STANDBY_SLOTS.lock_unpoisoned();
         prune_standby_slots(&mut slots);
         if slots.len() >= STANDBY_POOL_LIMIT || slots.iter().any(|slot| slot.shape == shape) {
             return Ok(());
@@ -356,9 +354,7 @@ fn start_standby_slot(shape: StandbyShape) -> error::Result<()> {
         let _ = child.wait();
         return Err(CliError::Launch("standby slot has no stdin".into()));
     };
-    STANDBY_SLOTS
-        .lock()
-        .unwrap_or_else(|poison| poison.into_inner())
+    STANDBY_SLOTS.lock_unpoisoned()
         .push(StandbySlot {
             shape,
             cwd,

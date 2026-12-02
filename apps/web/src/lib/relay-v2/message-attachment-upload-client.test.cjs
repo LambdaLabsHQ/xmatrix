@@ -1,14 +1,10 @@
 const assert = require("node:assert/strict");
 const cryptoModule = require("node:crypto");
-const fs = require("node:fs");
 const test = require("node:test");
-const ts = require("typescript");
-const vm = require("node:vm");
-
-const source = fs.readFileSync(`${__dirname}/message-attachment-upload-client.ts`, "utf8");
-const js = ts.transpileModule(source, {
-  compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022 },
-}).outputText;
+const {
+  installTypeScriptRequire,
+  loadTypeScriptModule,
+} = require("../../components/dashboard/typescript-require.cjs");
 
 let fetchImpl;
 /** Where the page asks the Hub straight; null asks through the Web. */
@@ -54,72 +50,59 @@ class FakeXMLHttpRequest {
 }
 
 /** The real transport, run against this file's fetch stub. */
-const transport = (() => {
-  // Its own imports (auth-events) are TypeScript too.
-  require("../../components/dashboard/typescript-require.cjs").installTypeScriptRequire();
-  const transportJs = ts.transpileModule(fs.readFileSync(`${__dirname}/../query/api-client.ts`, "utf8"), {
-    compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022 },
-  }).outputText;
-  const transportModule = { exports: {} };
-  vm.runInNewContext(transportJs, {
-    module: transportModule,
-    exports: transportModule.exports,
+installTypeScriptRequire();
+const transport = loadTypeScriptModule(`${__dirname}/../query/api-client.ts`, {
+  globals: {
     Error, DOMException, JSON, Math, Number, Date, Set, Object, Headers, Request,
     fetch: (...args) => fetchImpl(...args),
-    require: (specifier) => require(specifier.startsWith(".") ? `../query/${specifier}` : specifier),
-  });
-  return transportModule.exports;
-})();
-
-const moduleValue = { exports: {} };
-vm.runInNewContext(js, {
-  module: moduleValue,
-  exports: moduleValue.exports,
-  Blob,
-  Error,
-  JSON,
-  Response,
-  XMLHttpRequest: FakeXMLHttpRequest,
-  // Request deadlines are timer-driven, so the sandbox has to expose timers,
-  // cancellation and the DOMException used to mark a deadline abort. Keeping
-  // this whitelist explicit is what makes a new global dependency visible.
-  AbortController,
-  DOMException,
-  ReadableStream,
-  clearTimeout,
-  setTimeout,
-  crypto: { randomUUID: () => `id-${++id}` },
-  fetch: (...args) => fetchImpl(...args),
-  require: (specifier) => {
-    if (specifier === "@noble/hashes/sha2.js") {
-      return {
-        sha256: {
-          create() {
-            const hash = cryptoModule.createHash("sha256");
-            return {
-              update(bytes) {
-                hash.update(bytes);
-                return this;
-              },
-              digest() {
-                return new Uint8Array(hash.digest());
-              },
-            };
-          },
-        },
-      };
-    }
-    if (specifier === "../query/api-client") return transport;
-    if (specifier === "../query/hub-read") return { directHubRequest: () => direct };
-    return require(specifier);
   },
+  fallbackRequire: (specifier) => require(specifier.startsWith(".") ? `../query/${specifier}` : specifier),
 });
 
 const {
   commitMessageAttachmentRefs,
   prepareMessageAttachmentUpload,
   sha256Blob,
-} = moduleValue.exports;
+} = loadTypeScriptModule(`${__dirname}/message-attachment-upload-client.ts`, {
+  globals: {
+    Blob,
+    Error,
+    JSON,
+    Response,
+    XMLHttpRequest: FakeXMLHttpRequest,
+    // Request deadlines are timer-driven, so the sandbox has to expose timers,
+    // cancellation and the DOMException used to mark a deadline abort. Keeping
+    // this whitelist explicit is what makes a new global dependency visible.
+    AbortController,
+    DOMException,
+    ReadableStream,
+    clearTimeout,
+    setTimeout,
+    crypto: { randomUUID: () => `id-${++id}` },
+    fetch: (...args) => fetchImpl(...args),
+  },
+  mocks: {
+    "@noble/hashes/sha2.js": {
+      sha256: {
+        create() {
+          const hash = cryptoModule.createHash("sha256");
+          return {
+            update(bytes) {
+              hash.update(bytes);
+              return this;
+            },
+            digest() {
+              return new Uint8Array(hash.digest());
+            },
+          };
+        },
+      },
+    },
+    "../query/api-client": transport,
+    "../query/hub-read": { directHubRequest: () => direct },
+  },
+  fallbackRequire: require,
+});
 
 function uploadInput(overrides) {
   return {

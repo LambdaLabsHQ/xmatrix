@@ -373,6 +373,7 @@ export const MessageTimeline = memo(function MessageTimeline({
   threadRootChannel,
   inPageMargin = false,
   compactLayout = false,
+  mobileHeaderSlot,
   tailSlot,
   onFocusTailComposer,
   onHandleApprovalInSidePanel,
@@ -413,6 +414,7 @@ export const MessageTimeline = memo(function MessageTimeline({
   threadRootChannel?: ChannelSnapshot;
   inPageMargin?: boolean;
   compactLayout?: boolean;
+  mobileHeaderSlot?: ReactNode;
   tailSlot?: ReactNode;
   onFocusTailComposer?: () => void;
   onHandleApprovalInSidePanel?: (messageId?: string) => void;
@@ -851,9 +853,11 @@ export const MessageTimeline = memo(function MessageTimeline({
     setTimelineScrollRootElement(node);
   }, [timelineScrollRef]);
 
+  const wasNearBottomRef = useRef(true);
   const jumpScrollTargetRef = useRef<string | null>(null);
   const jumpStartRef = useRef<{ messageId: string; wasInView: boolean } | null>(null);
   useLayoutEffect(() => {
+    wasNearBottomRef.current = true;
     timelineUserGestureRef.current = false;
     jumpAwaitsOpeningRef.current = false;
     jumpScrollTargetRef.current = null;
@@ -862,6 +866,26 @@ export const MessageTimeline = memo(function MessageTimeline({
     clearOpenedPassage();
     readingAnchor.release();
   }, [channel?.id, readingAnchor]);
+
+  // When the bottom dock appears or changes height (e.g. a Pending approval bar
+  // opens or closes), the scrollport clientHeight shrinks/grows. If the reader was
+  // anchored near the tail, realign immediately so a shrinking scrollport never
+  // leaves a blank viewport below the last message.
+  useEffect(() => {
+    if (!timelineScrollRoot || opening || settling || rows.length === 0) return;
+    let lastClientHeight = timelineScrollRoot.clientHeight;
+    const resize = new ResizeObserver(() => {
+      const nextClientHeight = timelineScrollRoot.clientHeight;
+      if (Math.abs(nextClientHeight - lastClientHeight) < 1) return;
+      lastClientHeight = nextClientHeight;
+      if (!wasNearBottomRef.current) return;
+      timelineVirtuosoRef.current?.scrollToIndex({ index: rows.length - 1, align: "end" });
+      scrollTimelineToBottom(timelineScrollRoot, messagesEndRef.current);
+      stableOnScrollPositionChange(true, timelineScrollRoot.scrollTop);
+    });
+    resize.observe(timelineScrollRoot);
+    return () => resize.disconnect();
+  }, [messagesEndRef, opening, rows.length, settling, stableOnScrollPositionChange, timelineScrollRoot]);
 
   const scrollToMessage = useStableCallback((messageId: string): TimelineJumpOutcome => {
     const container = timelineScrollRef.current;
@@ -988,7 +1012,9 @@ export const MessageTimeline = memo(function MessageTimeline({
 
   const timelineFooterClassName = cn("app-message-timeline-scroll-end pb-4", hasWorkDock && "app-message-timeline-scroll-end-work-dock");
   const timelineHeader = useMemo(() => (
-    <div className="pt-4" data-timeline-rise-row="">
+    <div data-timeline-rise-row="">
+      {mobileHeaderSlot && <div className="md:hidden">{mobileHeaderSlot}</div>}
+      <div className="pt-4">
       {error && <div className="mx-5 mb-3 rounded-md bg-destructive/10 px-3 py-2 text-sm text-destructive">{error}</div>}
       {hasOlderMessages && (
         <div data-testid="older-history-loader" className="mb-3 flex h-8 items-center px-5"
@@ -1013,9 +1039,10 @@ export const MessageTimeline = memo(function MessageTimeline({
           />
         </div>
       )}
+      </div>
     </div>
   ), [
-    error, hasOlderMessages, olderLoading, threadRootMessage, threadRootChannel, retryAgentLaunch, compactLayout,
+    mobileHeaderSlot, error, hasOlderMessages, olderLoading, threadRootMessage, threadRootChannel, retryAgentLaunch, compactLayout,
     onHandleApprovalInSidePanel, currentUserIdentityId, token, mediaStore, isJoined, stableOnReact, stableOnEdit,
     stableOnRecall, stableOnUnsentAction, stableOnReply, stableOnOpenThread, stableOnMentionSender, stableOnRebornSender,
     stableOnQuestionnaireAnswer, stableOnOpenAgentTrace, stableOnOpenHumanProfile, stableOnOpenInternalAppLink, stableOnJumpToMessage,
@@ -1024,6 +1051,20 @@ export const MessageTimeline = memo(function MessageTimeline({
   const activeCursorsByBlock = useMemo(() => activeAgentCursorsByBlock(workingCursors), [workingCursors]);
   const cursorPartition = useWorkingCursorViewportPartition(timelineScrollRoot, rows, workingCursors);
   const viewerUserId = currentUserIdentityId.replace(/^user:/, "");
+  const topClippedBlockIdSet = useMemo(
+    () => new Set(cursorPartition.topClippedBlockIds),
+    [cursorPartition.topClippedBlockIds],
+  );
+  const topClippedCursorTags = useMemo(() => {
+    if (inPageMargin || cursorPartition.topClippedBlockIds.length === 0) return [];
+    const items: Array<{ blockId: string; tag: { text: string; waitingOnViewer: boolean } }> = [];
+    for (const blockId of cursorPartition.topClippedBlockIds) {
+      const blockCursors = activeCursorsByBlock.get(blockId);
+      const tag = blockCursors ? formatWorkingCursorBlockTag(blockCursors, viewerUserId) : null;
+      if (tag) items.push({ blockId, tag });
+    }
+    return items;
+  }, [activeCursorsByBlock, cursorPartition.topClippedBlockIds, inPageMargin, viewerUserId]);
   const renderLeafTimelineRow = (_index: number, message: TimelineItem) => {
     const messageKey = message.messageId || message.id;
     const launchWindow = launchWindowsByMessage.get(messageKey);
@@ -1037,9 +1078,13 @@ export const MessageTimeline = memo(function MessageTimeline({
       writeTargetMessageId && (message.messageId === writeTargetMessageId || message.id === writeTargetMessageId),
     );
     const changeKind = !changesSinceDismissed ? changesSince.blockChangeKindById.get(messageKey) : undefined;
+    const cursorTagInTopSlot = Boolean(
+      cursorBlockTag && !inPageMargin && (topClippedBlockIdSet.has(messageKey) || topClippedBlockIdSet.has(message.id)),
+    );
     return (
+      <div key={message.id} className="flow-root">
       <div
-        key={message.id} id={messageAnchorId(message)} {...{ [TIMELINE_ROW_ID_ATTRIBUTE]: message.id }}
+        id={messageAnchorId(message)} {...{ [TIMELINE_ROW_ID_ATTRIBUTE]: message.id }}
         ref={handleTimelineRowMount}
         data-working-cursor-active={hasWorkingCursor ? "true" : undefined}
         data-mobile-write-target={isWriteTarget ? "true" : undefined}
@@ -1055,7 +1100,7 @@ export const MessageTimeline = memo(function MessageTimeline({
           (cursorBlockTag || changeKind) && "pt-6 [@media(hover:hover)]:pt-0",
         )}
       >
-        {/* Active Agent working cursor or Write-Here target: thin left inset side accent line + text-only top-right margin tag (no avatar). */}
+        {/* Active Agent working cursor or Write-Here target: thin left inset side accent line + text-only top-right margin tag (moves to top slot outside scrollport if block top scrolls above view). */}
         {(hasWorkingCursor || isWriteTarget) && (
           <span
             aria-hidden="true"
@@ -1069,7 +1114,7 @@ export const MessageTimeline = memo(function MessageTimeline({
             )}
           />
         )}
-        {cursorBlockTag && (
+        {cursorBlockTag && !cursorTagInTopSlot && (
           <span
             data-working-cursor-label
             data-waiting-on-viewer={cursorBlockTag.waitingOnViewer ? "true" : undefined}
@@ -1128,6 +1173,7 @@ export const MessageTimeline = memo(function MessageTimeline({
           onOpenHumanProfile={stableOnOpenHumanProfile} onOpenInternalAppLink={stableOnOpenInternalAppLink}
           onJumpToMessage={stableOnJumpToMessage}
         />
+      </div>
       </div>
     );
   };
@@ -1343,11 +1389,32 @@ export const MessageTimeline = memo(function MessageTimeline({
                     hidden={!channel || opening || settling}
                     onJump={stableOnJumpToMessage}
                   />
+                  {topClippedCursorTags.length > 0 && (
+                    <div className="ml-auto flex min-w-0 flex-wrap items-center justify-end gap-1.5">
+                      {topClippedCursorTags.map(({ blockId, tag }) => (
+                        <button
+                          key={blockId}
+                          type="button"
+                          data-working-cursor-label
+                          data-working-cursor-top-slot="true"
+                          data-working-cursor-block-id={blockId}
+                          data-waiting-on-viewer={tag.waitingOnViewer ? "true" : undefined}
+                          onClick={() => stableOnJumpToMessage(blockId)}
+                          className={cn(
+                            "max-w-[14rem] truncate rounded-full bg-background/95 px-2 py-0 text-[11px] font-medium leading-[20px] ring-1 ring-border/50 transition-colors hover:bg-foreground/[0.04]",
+                            tag.waitingOnViewer ? statusInkClass("attention") : "text-primary/85",
+                          )}
+                        >
+                          {tag.text}
+                        </button>
+                      ))}
+                    </div>
+                  )}
                   <WorkingCursorEdgeCounter
                     direction="above"
                     blockIds={cursorPartition.aboveBlockIds}
                     onJump={stableOnJumpToMessage}
-                    className="ml-auto"
+                    className={topClippedCursorTags.length > 0 ? undefined : "ml-auto"}
                   />
                 </div>
               )}
@@ -1359,7 +1426,9 @@ export const MessageTimeline = memo(function MessageTimeline({
                 onWheel={() => { handleTimelineScrollGesture(); handleTimelineScrollStart(); }}
                 onScroll={(event) => {
                   const scrollTop = event.currentTarget.scrollTop;
-                  stableOnScrollPositionChange(isTimelineNearBottom(event.currentTarget), scrollTop);
+                  const nearBottom = isTimelineNearBottom(event.currentTarget);
+                  wasNearBottomRef.current = nearBottom;
+                  stableOnScrollPositionChange(nearBottom, scrollTop);
                   if (scrollTop <= 240) requestOlderHistoryIfEligible();
                 }}
                 style={compactLayout ? ({ "--app-message-avatar-size": "2rem" } as CSSProperties) : undefined}
@@ -1378,7 +1447,10 @@ export const MessageTimeline = memo(function MessageTimeline({
                   <EmptyConversation title="No conversation open" body="Pick one from the list, or start a new one." />
                 )}
                 {!loading && hasChannels && channel && !hasTimelineContent && (
-                  <EmptyConversation title={`#${channelTitle(channel)}`} body={error || "No messages yet."} nothingSaid={!error} />
+                  <div>
+                    {mobileHeaderSlot && <div className="-mt-2 md:hidden">{mobileHeaderSlot}</div>}
+                    <EmptyConversation title={`#${channelTitle(channel)}`} body={error || "No messages yet."} nothingSaid={!error} />
+                  </div>
                 )}
                 {tailDraftHost && (
                   <section ref={emptyTailSlotRef} data-tail-empty-slot="" />

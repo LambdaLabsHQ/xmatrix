@@ -282,7 +282,7 @@ impl StderrTail {
         if line.is_empty() {
             return;
         }
-        let mut lines = self.0.lock().unwrap_or_else(|e| e.into_inner());
+        let mut lines = self.0.lock_unpoisoned();
         if lines.len() == Self::LINES {
             lines.pop_front();
         }
@@ -292,7 +292,7 @@ impl StderrTail {
     /// The kept lines joined, cut from the front to `CHARS`; None when the
     /// child wrote nothing.
     fn text(&self) -> Option<String> {
-        let lines = self.0.lock().unwrap_or_else(|e| e.into_inner());
+        let lines = self.0.lock_unpoisoned();
         if lines.is_empty() {
             return None;
         }

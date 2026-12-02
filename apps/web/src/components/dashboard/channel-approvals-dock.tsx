@@ -1,25 +1,128 @@
 "use client";
 
-import { useState, type ReactNode } from "react";
-import { Bell } from "lucide-react";
+import { useEffect, useState, type ReactNode } from "react";
+import { createPortal } from "react-dom";
+import { Bell, ChevronRight, X } from "lucide-react";
+import { actionClass } from "@/components/ui/action-tone";
+import { statusInkClass } from "@/components/ui/status-tone";
 import { cn } from "@/lib/utils";
 import { ListSectionHeading } from "./list-section-heading";
+import { useSystemBackHandler } from "./use-system-back";
 
 export type ChannelApprovalSummary = { key: string; agent: string; what: string };
 
 /**
- * The Channel's Pending approvals, docked above the composer. On a phone the
- * full cards take up to 40% of the screen, so the dock collapses to one line
- * per request that still says who is waiting and on what. Collapsing covers
- * the requests visible at that moment: a request that arrives later reopens
- * the dock, so nothing new waits out of sight.
+ * The Channel's Pending approvals, docked above the composer.
+ *
+ * - On desktop (`!mobileSheet`), renders inline with an explicit Show/Hide toggle;
+ *   collapsing covers the requests visible at that moment so a newly arriving
+ *   request reopens the dock.
+ * - On phones (`mobileSheet`), defaults to a compact single-line reminder bar so
+ *   readable prose stays >= 60% of the viewport; tapping opens a bottom sheet
+ *   with the full approval cards.
  */
-export function ChannelApprovalsDock({ summaries, status, children }: {
+export function ChannelApprovalsDock({ summaries, status, mobileSheet = false, children }: {
   summaries: ChannelApprovalSummary[];
   status?: ReactNode;
+  mobileSheet?: boolean;
   children: ReactNode;
 }) {
   const [collapsedKeys, setCollapsedKeys] = useState<ReadonlySet<string> | null>(null);
+  const [sheetOpen, setSheetOpen] = useState(false);
+  const openSheet = mobileSheet && sheetOpen && summaries.length > 0;
+
+  useSystemBackHandler(openSheet, () => {
+    setSheetOpen(false);
+    return true;
+  });
+
+  useEffect(() => {
+    if (!openSheet || typeof window === "undefined") return;
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.key !== "Escape") return;
+      event.preventDefault();
+      setSheetOpen(false);
+    };
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, [openSheet]);
+
+  if (mobileSheet) {
+    const firstSummary = summaries[0];
+    return (
+      <>
+        <section
+          aria-label="Pending approvals"
+          className="app-channel-approvals pointer-events-auto mx-[1.375rem] rounded-2xl px-3.5 py-2.5"
+        >
+          <button
+            type="button"
+            data-testid="mobile-approvals-bar"
+            aria-expanded={openSheet}
+            aria-haspopup="dialog"
+            onClick={() => setSheetOpen(true)}
+            className="flex w-full min-w-0 items-center gap-2 text-left active:opacity-80"
+          >
+            <Bell className={cn("size-4 shrink-0", statusInkClass("attention"))} aria-hidden="true" />
+            <span className="shrink-0 text-[13px] font-semibold text-foreground">Pending approvals</span>
+            {summaries.length > 0 && (
+              <span className="shrink-0 rounded-full bg-foreground/[0.08] px-1.5 py-0.5 text-[11px] font-semibold tabular-nums text-foreground">
+                {summaries.length}
+              </span>
+            )}
+            {firstSummary && (
+              <span className="min-w-0 flex-1 truncate text-xs text-muted-foreground">
+                {firstSummary.agent} · {firstSummary.what}
+              </span>
+            )}
+            <ChevronRight className="size-4 shrink-0 text-muted-foreground" aria-hidden="true" />
+          </button>
+        </section>
+        {openSheet && typeof document !== "undefined" && createPortal(
+          <div className="pointer-events-none fixed inset-0 z-[70] flex flex-col justify-end">
+            <div
+              aria-hidden="true"
+              data-testid="mobile-approvals-scrim"
+              className="pointer-events-none flex-1 bg-black/15"
+            />
+            <div
+              role="dialog"
+              aria-modal="false"
+              aria-label="Pending approvals"
+              data-testid="mobile-approvals-sheet"
+              className="xmatrix-app app-tool-paper pointer-events-auto flex max-h-[60dvh] flex-col rounded-t-3xl border-t border-border/70 bg-card text-foreground shadow-2xl"
+            >
+              <div className="flex shrink-0 items-center justify-between gap-2 border-b border-border/50 px-5 py-3.5">
+                <div className="flex min-w-0 items-center gap-2">
+                  <Bell className={cn("size-4 shrink-0", statusInkClass("attention"))} aria-hidden="true" />
+                  <h2 className="truncate text-[15px] font-semibold text-foreground">
+                    Pending approvals
+                  </h2>
+                  <span className="shrink-0 rounded-full bg-foreground/[0.08] px-1.5 py-0.5 text-[11px] font-semibold tabular-nums text-foreground">
+                    {summaries.length}
+                  </span>
+                </div>
+                <button
+                  type="button"
+                  aria-label="Close pending approvals"
+                  onClick={() => setSheetOpen(false)}
+                  className={actionClass({ variant: "quiet", size: "icon" })}
+                >
+                  <X className="size-4" aria-hidden="true" />
+                </button>
+              </div>
+              <div className="min-h-0 flex-1 overflow-y-auto overscroll-contain px-4 pt-3 pb-[calc(1rem+var(--app-safe-area-bottom,0px))]">
+                {status}
+                {children}
+              </div>
+            </div>
+          </div>,
+          document.body,
+        )}
+      </>
+    );
+  }
+
   const collapsed = collapsedKeys !== null && summaries.length > 0
     && summaries.every((summary) => collapsedKeys.has(summary.key));
 

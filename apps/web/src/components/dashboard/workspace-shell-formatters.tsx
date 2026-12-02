@@ -295,11 +295,11 @@ export function MarkdownPre({ children }: { children?: React.ReactNode }) {
       >
         {codeCopied ? <Check className="size-3.5 text-primary" /> : <Copy className="size-3.5" />}
       </button>
-      <pre className="message-code-scroll max-w-full overflow-x-auto text-xs leading-5">
+      <pre className="message-code-scroll w-full max-w-full overflow-x-auto text-xs leading-5" tabIndex={0}>
         {highlighted === null ? (
-          <code className="block min-w-max font-mono">{text}</code>
+          <code className="block min-w-max whitespace-pre !pr-3.5 font-mono">{text}</code>
         ) : (
-          <code className="block min-w-max font-mono" dangerouslySetInnerHTML={{ __html: highlighted }} />
+          <code className="block min-w-max whitespace-pre !pr-3.5 font-mono" dangerouslySetInnerHTML={{ __html: highlighted }} />
         )}
       </pre>
     </div>

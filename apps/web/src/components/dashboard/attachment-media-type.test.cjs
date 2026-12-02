@@ -1,24 +1,15 @@
 const assert = require("node:assert/strict");
 const test = require("node:test");
-const fs = require("node:fs");
-const path = require("node:path");
-const ts = require("typescript");
 const protocol = require("@xmatrix/protocol");
+const { evalTypeScriptModule, installTypeScriptRequire } = require("./typescript-require.cjs");
 const { extractFunctionFromShellModules, loadWorkspaceShellModuleMap } = require("./workspace-shell-source-fixture.cjs");
 
-const compiled = ts.transpileModule(fs.readFileSync(path.join(__dirname, "attachment-media-type.ts"), "utf8"), {
-  compilerOptions: { module: ts.ModuleKind.CommonJS },
-}).outputText;
-const loaded = { exports: {} };
-new Function("module", "exports", "require", compiled)(loaded, loaded.exports, require);
-const { directMediaLink } = loaded.exports;
+installTypeScriptRequire();
+const { directMediaLink } = require("./attachment-media-type.ts");
 
 function shellFunction(name, bindings) {
   const { source } = extractFunctionFromShellModules(loadWorkspaceShellModuleMap(__dirname), name);
-  const js = ts.transpileModule(source, { compilerOptions: { module: ts.ModuleKind.CommonJS } }).outputText;
-  const exported = {};
-  new Function("exports", ...Object.keys(bindings), js)(exported, ...Object.values(bindings));
-  return exported[name];
+  return evalTypeScriptModule(source, { bindings })[name];
 }
 
 const { attachmentKind, extensionForMediaType, mediaTypeForName, mediaTypeOf } = protocol;

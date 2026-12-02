@@ -1,32 +1,15 @@
 const assert = require("node:assert/strict");
-const fs = require("node:fs");
 const path = require("node:path");
 const test = require("node:test");
-const vm = require("node:vm");
-const ts = require("typescript");
 const protocol = require("@xmatrix/protocol");
 const attachmentProto = require("@xmatrix/protocol/relay-v2/message-attachment");
+const { loadTypeScriptModule } = require("../../../components/dashboard/typescript-require.cjs");
 
-function loadTs(filePath, mocks) {
-  const { outputText } = ts.transpileModule(fs.readFileSync(filePath, "utf8"), {
-    compilerOptions: { target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.CommonJS },
-  });
-  const mod = { exports: {} };
-  vm.runInNewContext(outputText, {
-    exports: mod.exports,
-    module: mod,
-    URL,
-    URLSearchParams,
-    Request,
-    Response,
-    Headers,
-    require(name) {
-      if (name in mocks) return mocks[name];
-      throw new Error(`Unexpected import: ${name}`);
-    },
-  });
-  return mod.exports;
-}
+const loadTs = (filePath, mocks) => loadTypeScriptModule(filePath, {
+  globals: { URL, URLSearchParams, Request, Response, Headers },
+  mocks,
+  fallbackRequire: null,
+});
 
 const handlersMod = loadTs(path.resolve(__dirname, "../../../lib/xmatrix-proxy-handlers.ts"), {});
 

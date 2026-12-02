@@ -61,7 +61,7 @@ function formatDateTime(value: string): string {
   return formatZonedDateTime(value, undefined, undefined, { month: "short" });
 }
 
-function eventMetadataString(
+export function eventMetadataString(
   event: { metadata?: Record<string, unknown> | null },
   key: string,
 ): string {

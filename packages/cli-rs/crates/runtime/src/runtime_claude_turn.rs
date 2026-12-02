@@ -15,15 +15,12 @@ use crate::runtime_agent_goal_status::claude_goal_status_from_result_text;
 use crate::runtime_agent_goal_status::goal_status_represents_absence;
 use crate::runtime_claude_stream_session::ClaudeStreamSession;
 use crate::runtime_claude_stream_session::ClaudeTurnStatus;
-use crate::runtime_harness_questions::{ack_questionnaire_reply, questionnaire_reply};
 use crate::{
-    GoalCommand, ImageBlockShape, LocalImageFiles, PresencePatch, ack_inbound_channel_messages,
-    active_turn_interrupt_request, active_turn_steer_message, agent_instance_connection,
+    GoalCommand, ImageBlockShape, LocalImageFiles, PresencePatch, agent_instance_connection,
     await_turn_with_event_queue, clean_run_effort, clean_run_model, config, error,
-    event_requests_active_turn_interrupt_with_replay, handle_busy_control_switch_event,
-    materialize_local_image_files, merge_llm_usage, prompt_content_blocks, protocol,
-    reassert_busy_on_reconnect, resume_session_path, send_llm_trace_with_source, send_presence,
-    trace_attachment_summaries,
+    handle_active_turn_event, materialize_local_image_files, merge_llm_usage,
+    prompt_content_blocks, protocol, resume_session_path, send_llm_trace_with_source,
+    send_presence, trace_attachment_summaries,
 };
 
 /// Prefixed to the turn after an interrupt. Claude answers the cancelled tool
@@ -162,109 +159,32 @@ pub(crate) async fn run_claude_stream_turn(
         crate::runtime_turn_timing::record_prompt_sent();
         let turn = session.submit_turn(&prompt, content_blocks, &channel_id);
         await_turn_with_event_queue(turn, event_rx, pending_events, async |event, pending| {
-            if reassert_busy_on_reconnect(event, Some(relay), Some(&channel_id), || {
-                PresencePatch::usage(latest_usage.clone())
-                    .runtime_state(Some(runtime_state.snapshot()))
-            }) {
-                return true;
-            }
-            if handle_busy_control_switch_event(
-                Some(relay.as_ref()),
+            handle_active_turn_event(
                 event,
+                &interrupter,
+                Some(relay.as_ref()),
+                Some(&channel_id),
+                agent,
+                &runtime_state,
+                &latest_usage,
+                interrupt_history_replay,
+                "claude stream",
                 active_model.as_deref(),
                 active_effort.as_deref(),
                 pending,
-            ) {
-                return true;
-            }
-            if let Some(interrupt_request_id) =
-                active_turn_interrupt_request(event, Some(&channel_id))
-            {
-                interrupter
-                    .cancel_questions_with_reason(Some("interrupted"))
-                    .await;
-                if let Err(err) = interrupter.interrupt_active_turn().await {
-                    eprintln!(
-                        "{} claude stream interrupt failed: {err}",
-                        "⚠".yellow().bold()
-                    );
-                }
-                pending.push_back(
-                    agent_instance_connection::AgentInstanceConnectionEvent::SettledTurnInterrupt {
-                        request_id: interrupt_request_id,
-                        execution_id: None,
-                    },
-                );
-                return true;
-            }
-            // A card answer goes to the question Claude waits on, and the
-            // turn carries on.
-            if let Some(reply) = questionnaire_reply(event)
-                && interrupter.answer_question(&reply).await
-            {
-                ack_questionnaire_reply(relay, &reply);
-                return true;
-            }
-            // A Human message that does not @-address this Instance joins the
-            // turn instead of cutting it short; if Claude cannot take it now
-            // it interrupts, as every message once did.
-            if let Some(message) =
-                active_turn_steer_message(event, Some(&channel_id), agent, interrupt_history_replay)
-            {
-                // A question card Claude waits on is superseded by the message.
-                interrupter.cancel_questions().await;
-                let (input, inbound_images) = crate::prepare_steered_turn_input(
-                    &message,
-                    agent,
-                    Some(relay.as_ref()),
-                    &runtime_state,
-                )
-                .await;
-                let steer_blocks = match prompt_content_blocks(
-                    &input,
-                    message.attachments.as_deref(),
-                    inbound_images.as_ref().map(LocalImageFiles::image_paths),
-                    ImageBlockShape::Anthropic,
-                ) {
-                    Ok(blocks) => blocks,
-                    Err(err) => {
-                        eprintln!(
-                            "{} Claude steer content block build failed: {err}; falling back to text-only steer",
-                            "⚠".yellow().bold()
-                        );
-                        vec![serde_json::json!({ "type": "text", "text": input })]
-                    }
-                };
-                if let Some(files) = inbound_images.filter(|files| !files.paths().is_empty()) {
-                    steered_image_files.push(files);
-                }
-                match interrupter.steer_active_turn_blocks(steer_blocks).await {
-                    Ok(true) => {
-                        ack_inbound_channel_messages(relay, std::slice::from_ref(&message));
-                        return true;
-                    }
-                    Ok(false) => {}
-                    Err(err) => eprintln!(
-                        "{} claude stream steer failed: {err}; interrupting instead",
-                        "⚠".yellow().bold()
-                    ),
-                }
-            }
-            if event_requests_active_turn_interrupt_with_replay(
-                event,
-                Some(&channel_id),
-                Some(agent.id.as_str()),
-                interrupt_history_replay,
-            ) {
-                interrupter.cancel_questions().await;
-                if let Err(err) = interrupter.interrupt_active_turn().await {
-                    eprintln!(
-                        "{} claude stream interrupt failed: {err}",
-                        "⚠".yellow().bold()
-                    );
-                }
-            }
-            false
+                &mut steered_image_files,
+                |input, attachments, image_paths| {
+                    prompt_content_blocks(input, attachments, image_paths, ImageBlockShape::Anthropic)
+                        .unwrap_or_else(|err| {
+                            eprintln!(
+                                "{} Claude steer content block build failed: {err}; falling back to text-only steer",
+                                "⚠".yellow().bold()
+                            );
+                            vec![serde_json::json!({ "type": "text", "text": input })]
+                        })
+                },
+            )
+            .await
         })
         .await
     };

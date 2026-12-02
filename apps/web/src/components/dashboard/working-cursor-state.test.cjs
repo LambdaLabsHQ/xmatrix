@@ -84,17 +84,20 @@ test("partitionWorkingCursorsByViewport counts distinct off-viewport blocks abov
     { actor: { kind: "agent", id: "a2" }, blockId: "b-top-1", verb: "tool", object: "Bash", since: 2 },
     { actor: { kind: "agent", id: "a3" }, blockId: "b-mid", verb: "writing", since: 3 },
     { actor: { kind: "agent", id: "a4" }, blockId: "b-bot", verb: "thinking", since: 4 },
+    { actor: { kind: "agent", id: "a5" }, blockId: "b-tall", verb: "writing", since: 5 },
   ];
   const bounds = new Map([
     ["b-top-1", { top: 0, bottom: 80 }],
     ["b-mid", { top: 250, bottom: 350 }],
     ["b-bot", { top: 900, bottom: 960 }],
+    ["b-tall", { top: 80, bottom: 480 }],
   ]);
   const part = partitionWorkingCursorsByViewport(records, bounds, 200, 600);
   assert.deepEqual(part.aboveBlockIds, ["b-top-1"]);
   assert.equal(part.above.length, 2);
-  assert.equal(part.inView.length, 1);
+  assert.equal(part.inView.length, 2);
   assert.deepEqual(part.belowBlockIds, ["b-bot"]);
+  assert.deepEqual(part.topClippedBlockIds, ["b-tall"]);
 
   const byBlock = activeAgentCursorsByBlock(records);
   assert.equal(byBlock.get("b-top-1")?.length, 2);
