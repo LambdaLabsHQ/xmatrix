@@ -1,7 +1,11 @@
-import type { WorkingPresenceInput } from "@xmatrix/protocol";
-import type { HumanUpdateWorkingPresenceMessage } from "@xmatrix/protocol/connections/human";
+import type { LiveBlockDraftInput, WorkingPresenceInput } from "@xmatrix/protocol";
+import type {
+  HumanUpdateLiveBlockDraftMessage,
+  HumanUpdateWorkingPresenceMessage,
+} from "@xmatrix/protocol/connections/human";
 import { createChannelLiveWatch, type ChannelLiveWatchOptions } from "./channel-live-watch";
 import { createInstanceLiveStore, type InstanceLiveStoreOptions } from "./instance-live-store";
+import { createLiveBlockDraftStore } from "./live-block-draft-state";
 import { createWorkingCursorStore } from "./working-cursor-state";
 
 const SOCKET_OPEN = 1;
@@ -15,6 +19,7 @@ const SOCKET_OPEN = 1;
 export function createChannelLive(options: ChannelLiveWatchOptions & InstanceLiveStoreOptions = {}) {
   const store = createInstanceLiveStore(options);
   const presence = createWorkingCursorStore({ now: options.now });
+  const drafts = createLiveBlockDraftStore({ now: options.now });
   const watch = createChannelLiveWatch(options);
   let activeSocket: Parameters<typeof watch.focused>[0] | null = null;
   let activeChannelId: string | null = null;
@@ -22,12 +27,14 @@ export function createChannelLive(options: ChannelLiveWatchOptions & InstanceLiv
   return {
     store,
     presence,
+    drafts,
     /** `user_focus_channel` was just sent on this socket. */
     focused(socket: Parameters<typeof watch.focused>[0], channelId: string | null): void {
       activeSocket = socket;
       activeChannelId = channelId;
       store.focus(channelId);
       presence.focus(channelId);
+      drafts.focus(channelId);
       watch.focused(socket, channelId);
     },
     /** The socket closed, or its reader signed out. */
@@ -36,6 +43,7 @@ export function createChannelLive(options: ChannelLiveWatchOptions & InstanceLiv
       activeChannelId = null;
       store.clear();
       presence.clear();
+      drafts.clear();
       watch.socketDown();
     },
     visible: watch.visible,
@@ -52,6 +60,17 @@ export function createChannelLive(options: ChannelLiveWatchOptions & InstanceLiv
         type: "user_working_presence",
         channelId,
         presence: input,
+      };
+      activeSocket.send(JSON.stringify(message));
+      return true;
+    },
+    /** Broadcasts this person's transient real-time block draft (`user_live_block_draft`). */
+    sendLiveBlockDraft(draft: LiveBlockDraftInput, channelId = activeChannelId): boolean {
+      if (!activeSocket || activeSocket.readyState !== SOCKET_OPEN || !channelId) return false;
+      const message: HumanUpdateLiveBlockDraftMessage = {
+        type: "user_live_block_draft",
+        channelId,
+        draft,
       };
       activeSocket.send(JSON.stringify(message));
       return true;

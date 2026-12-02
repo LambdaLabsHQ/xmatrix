@@ -646,7 +646,8 @@ export async function updateChannelMessage(
   token: string,
   channelId: string,
   messageId: string,
-  body: string
+  body: string,
+  options?: { notifyAgents?: boolean },
 ): Promise<ChannelMessage> {
   const res = await xmatrixRawResponse(WEB_PROXY_ROUTES.channel_message(channelId, messageId), {
     method: "PATCH",
@@ -654,7 +655,10 @@ export async function updateChannelMessage(
       Authorization: `Bearer ${token}`,
       "content-type": "application/json",
     },
-    body: JSON.stringify({ body }),
+    body: JSON.stringify({
+      body,
+      ...(options?.notifyAgents === true ? { notifyAgents: true } : {}),
+    }),
     cache: "no-store",
   });
 
