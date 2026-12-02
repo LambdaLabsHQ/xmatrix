@@ -278,14 +278,15 @@ function attentionSummary(row: CatalogAttentionRow, activityAt?: string): Channe
  * response that serializes `memberPresence` must carry this list, or the Humans
  * the client lists silently have no presence to report.
  */
-async function openChannelHumanMemberIdsBySpace(
+export async function openChannelHumanMemberIdsBySpace(
   transaction: DatabaseTransaction,
   spaceId: string,
   rows: readonly { mode: string }[],
+  statementName = "channel_catalog_open_space_members_v2",
 ): Promise<Record<string, string[]>> {
   if (!rows.some((row) => row.mode === "open")) return {};
   const members = await transaction.query<QueryResultRow & { user_id: string }>({
-    name: "channel_catalog_open_space_members_v2",
+    name: statementName,
     text: `SELECT user_id FROM data.space_members
       WHERE space_id = $1 ORDER BY user_id LIMIT 10000`,
     values: [spaceId], maxRows: 10_000,
