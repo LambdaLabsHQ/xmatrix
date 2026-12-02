@@ -55,8 +55,7 @@ pub async fn retained_handoff_source_at(
 ) -> Result<RetainedHandoffSource, PoolError> {
     validate_authority(authority)?;
     let guard = acquire_pool_guard(layout).await?;
-    let manifest = load_for_update(layout)?
-        .ok_or_else(|| PoolError::new(PoolErrorCode::ManifestCorrupt, "pool manifest missing"))?;
+    let manifest = load_manifest_required(layout, "pool manifest missing")?;
     let identity = canonical_repo_identity(&manifest.canonical_repo_identity)?;
     if manifest
         .bindings
