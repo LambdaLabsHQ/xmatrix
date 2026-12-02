@@ -178,11 +178,29 @@ function attachWorkspaceSessionObserver(page) {
   return state;
 }
 
+async function completeOnboardingIfNeeded(page) {
+  const heading = page.getByRole("heading", { name: /what should agents call you/i });
+  const visible = await heading.isVisible().catch(() => false);
+  if (!visible) return;
+  const nameInput = page.locator("input").nth(0);
+  const handleInput = page.locator("input").nth(1);
+  if ((await nameInput.count()) > 0 && (await handleInput.count()) > 0) {
+    await nameInput.fill("Beta QA");
+    await handleInput.fill("beta-qa");
+  }
+  const continueBtn = page.getByRole("button", { name: /continue/i }).first();
+  await continueBtn.click();
+  await heading.waitFor({ state: "hidden", timeout: 30_000 }).catch(() => {});
+}
+
 async function openQaChannel(page, origin, channelId, session) {
+  await page.waitForTimeout(1_000);
+  await completeOnboardingIfNeeded(page);
   await page
     .locator(".xmatrix-app-shell, .app-message-timeline")
     .first()
     .waitFor({ state: "visible", timeout: 45_000 });
+  await completeOnboardingIfNeeded(page);
 
   const deadline = Date.now() + 25_000;
   let routePath = null;
@@ -241,6 +259,8 @@ async function openQaChannel(page, origin, channelId, session) {
   if (!page.url().includes(channelId)) {
     await page.goto(`${origin}${routePath}`, { waitUntil: "domcontentloaded", timeout: 45_000 });
   }
+  await page.waitForTimeout(1_000);
+  await completeOnboardingIfNeeded(page);
   await waitForTimeline(page);
   return { routePath };
 }
@@ -387,7 +407,10 @@ async function runRealBetaWalkthrough({
       storageState = await desktopContext.storageState();
       desktopVideoPath = (await page.video()?.path()) ?? null;
     } catch (error) {
-      await page.screenshot({ path: path.join(outputDir, "beta-failure-1280.png"), fullPage: false }).catch(() => {});
+      const pageText = await page.evaluate(() => document.body?.innerText || "").catch(() => "");
+      if (!pageText.includes(email)) {
+        await page.screenshot({ path: path.join(outputDir, "beta-failure-1280.png"), fullPage: false }).catch(() => {});
+      }
       if (session.authHeader) {
         const msg = error instanceof Error ? error.stack || error.message : String(error);
         throw new Error(redactSecrets(msg, [session.authHeader]));
