@@ -30,16 +30,6 @@ const CLAUDE = { key: "agent:inst-1", name: "claude:7", face: { kind: "agent", i
 const AGY = { key: "agent:inst-2", name: "antigravity:9", face: { kind: "agent", id: "inst-2", name: "antigravity:9" } };
 const CODEX = { key: "agent:inst-3", name: "codex:3", face: { kind: "agent", id: "inst-3", name: "codex:3" } };
 
-test("shouldShowBlockGutter suppresses consecutive same-author blocks without a rail and shows on author or co-author shifts", () => {
-  assert.equal(model.shouldShowBlockGutter([DANIEL], null), true);
-  assert.equal(model.shouldShowBlockGutter([DANIEL], [DANIEL]), false);
-  assert.equal(model.shouldShowBlockGutter([DANIEL], [DANIEL], { forceVisible: true }), true);
-  assert.equal(model.shouldShowBlockGutter([DANIEL, CLAUDE], [DANIEL]), true);
-  assert.equal(model.shouldShowBlockGutter([DANIEL, CLAUDE], [DANIEL, CLAUDE]), false);
-  assert.equal(model.shouldShowBlockGutter([CLAUDE], [DANIEL, CLAUDE]), true);
-  assert.equal(model.shouldShowBlockGutter([], [DANIEL]), false);
-});
-
 test("sliceGutterAuthors deduplicates and caps visible faces to 3 with +N overflow", () => {
   const sliced = model.sliceGutterAuthors([DANIEL, CLAUDE, DANIEL, AGY, CODEX]);
   assert.deepEqual(sliced.visible.map((a) => a.key), [DANIEL.key, CLAUDE.key, AGY.key]);

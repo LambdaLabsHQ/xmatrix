@@ -1,7 +1,7 @@
 import type { FaceOf } from "@xmatrix/protocol";
 import { formatInstant, formatLocalClock } from "./time-display";
 
-export const MAX_GUTTER_AVATARS = 3;
+const MAX_GUTTER_AVATARS = 3;
 
 export interface BlockAuthorEntry {
   readonly key: string;
@@ -10,7 +10,7 @@ export interface BlockAuthorEntry {
   readonly timestamp?: string;
 }
 
-export interface GutterTimelineLike {
+interface GutterTimelineLike {
   readonly author: string;
   readonly face: FaceOf;
   readonly senderKind?: "user" | "agent" | "app" | "system";
@@ -20,7 +20,7 @@ export interface GutterTimelineLike {
   readonly editedAt?: string;
 }
 
-/** Stable identity key for deduplicating and comparing block author lists across consecutive blocks. */
+/** Stable identity key for deduplicating block author lists. */
 function timelineItemAuthorKey(item: Pick<GutterTimelineLike, "author" | "senderKind" | "senderId" | "senderInstanceId">): string {
   if (item.senderKind === "agent") {
     return `agent:${item.senderInstanceId ?? item.senderId ?? item.author}`;
@@ -32,7 +32,7 @@ function timelineItemAuthorKey(item: Pick<GutterTimelineLike, "author" | "sender
 }
 
 /** Deduplicates authors while keeping their first-appearance order. */
-export function dedupeBlockAuthors(authors: readonly BlockAuthorEntry[]): BlockAuthorEntry[] {
+function dedupeBlockAuthors(authors: readonly BlockAuthorEntry[]): BlockAuthorEntry[] {
   const seen = new Set<string>();
   const result: BlockAuthorEntry[] = [];
   for (const author of authors) {
@@ -41,28 +41,6 @@ export function dedupeBlockAuthors(authors: readonly BlockAuthorEntry[]): BlockA
     result.push(author);
   }
   return result;
-}
-
-/** Order-sensitive signature of a block's author set so co-author changes always re-surface the gutter. */
-export function blockAuthorsSignature(authors: readonly BlockAuthorEntry[]): string {
-  return dedupeBlockAuthors(authors).map((author) => author.key).join("|");
-}
-
-/**
- * Option B (no-rail) visibility rule:
- * Show the left-gutter author cluster & time whenever the author set changes from the
- * preceding block, or when `forceVisible` signals a turn boundary (e.g. a new time gap or day).
- * Consecutive same-author blocks stay quiet blank paper at rest.
- */
-export function shouldShowBlockGutter(
-  currentAuthors: readonly BlockAuthorEntry[],
-  previousAuthors: readonly BlockAuthorEntry[] | null | undefined,
-  options?: { readonly forceVisible?: boolean },
-): boolean {
-  if (currentAuthors.length === 0) return false;
-  if (options?.forceVisible) return true;
-  if (!previousAuthors || previousAuthors.length === 0) return true;
-  return blockAuthorsSignature(currentAuthors) !== blockAuthorsSignature(previousAuthors);
 }
 
 /** Caps visible overlapping gutter avatars to `max` and returns the overflow count for `+N`. */
