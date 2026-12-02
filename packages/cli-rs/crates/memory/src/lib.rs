@@ -1,8 +1,10 @@
 #![deny(warnings)]
 
+mod block;
 mod page;
 mod page_program;
 mod page_upload;
+pub use block::cmd_block;
 pub use page::cmd_page;
 
 use colored::Colorize;
