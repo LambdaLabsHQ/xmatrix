@@ -10,6 +10,7 @@ import android.os.Build;
 import android.os.Bundle;
 import android.view.ViewGroup;
 import android.widget.FrameLayout;
+import android.webkit.PermissionRequest;
 import android.webkit.WebChromeClient;
 import android.webkit.WebResourceError;
 import android.webkit.WebResourceResponse;
@@ -32,12 +33,14 @@ import androidx.webkit.WebViewAssetLoader;
  */
 public final class WebAppActivity extends ComponentActivity {
   private static final int NOTIFICATION_PERMISSION_REQUEST = 9001;
+  private static final int AUDIO_PERMISSION_REQUEST = 9002;
   private WebView webView;
   private NativeBridge bridge;
   private WebViewAssetLoader assetLoader;
   private boolean bridgeInstalled;
   private boolean backRequestInFlight;
   private volatile boolean usePackagedAssets;
+  private PermissionRequest pendingAudioPermissionRequest;
   /** The link the running page is asked to open; it collects it over the bridge. */
   private String pendingAppLink;
   private final OnBackPressedCallback backCallback = new OnBackPressedCallback(true) {
@@ -130,6 +133,7 @@ public final class WebAppActivity extends ComponentActivity {
   @Override
   protected void onDestroy() {
     backRequestInFlight = false;
+    denyPendingAudioPermission();
     if (webView != null) {
       webView.destroy();
       webView = null;
@@ -170,10 +174,64 @@ public final class WebAppActivity extends ComponentActivity {
     }
   }
 
+  private void handleWebPermissionRequest(PermissionRequest request) {
+    if (request == null || !WebMediaPermission.isTrustedAudioCaptureRequest(request.getOrigin(), request.getResources())) {
+      if (request != null) request.deny();
+      return;
+    }
+    if (checkSelfPermission(Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED) {
+      request.grant(WebMediaPermission.audioOnlyGrant());
+      return;
+    }
+    denyPendingAudioPermission();
+    pendingAudioPermissionRequest = request;
+    requestPermissions(new String[] { Manifest.permission.RECORD_AUDIO }, AUDIO_PERMISSION_REQUEST);
+  }
+
+  private void denyPendingAudioPermission() {
+    PermissionRequest pending = pendingAudioPermissionRequest;
+    pendingAudioPermissionRequest = null;
+    if (pending != null) {
+      pending.deny();
+    }
+  }
+
+  @Override
+  public void onRequestPermissionsResult(int requestCode, String[] permissions, int[] grantResults) {
+    super.onRequestPermissionsResult(requestCode, permissions, grantResults);
+    if (requestCode != AUDIO_PERMISSION_REQUEST) {
+      return;
+    }
+    PermissionRequest pending = pendingAudioPermissionRequest;
+    pendingAudioPermissionRequest = null;
+    if (pending == null) {
+      return;
+    }
+    if (grantResults != null && grantResults.length > 0 && grantResults[0] == PackageManager.PERMISSION_GRANTED) {
+      pending.grant(WebMediaPermission.audioOnlyGrant());
+    } else {
+      pending.deny();
+    }
+  }
+
   @SuppressWarnings("deprecation")
   private boolean configureWebView(WebView view) {
     view.setBackgroundColor(Color.rgb(245, 239, 229));
-    view.setWebChromeClient(new WebChromeClient());
+    view.setWebChromeClient(new WebChromeClient() {
+      @Override
+      public void onPermissionRequest(PermissionRequest request) {
+        runOnUiThread(() -> handleWebPermissionRequest(request));
+      }
+
+      @Override
+      public void onPermissionRequestCanceled(PermissionRequest request) {
+        runOnUiThread(() -> {
+          if (pendingAudioPermissionRequest == request) {
+            pendingAudioPermissionRequest = null;
+          }
+        });
+      }
+    });
     view.setWebViewClient(new WebViewClient() {
       @Override
       public WebResourceResponse shouldInterceptRequest(WebView webView, WebResourceRequest request) {
