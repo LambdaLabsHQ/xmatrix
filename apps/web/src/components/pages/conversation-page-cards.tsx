@@ -195,7 +195,7 @@ function ConversationPageBookmark({ spaceId, conversationId, token, entry: { pag
       testId="conversation-page"
       data={{ "data-page-id": page.pageId }}
       onOpen={onOpen}
-      action={<button type="button" className="app-page-reference-popup-unlink" data-testid="conversation-page-unlink"
+      action={<button type="button" className="app-page-reference-popup-unlink text-[12px] text-muted-foreground hover:enabled:text-foreground hover:enabled:underline" data-testid="conversation-page-unlink"
         disabled={unlink.isPending} onClick={() => unlink.mutate()}>
         {unlink.isError ? "Could not unlink — retry" : unlink.isPending ? "Unlinking…" : "Unlink from this conversation"}
       </button>} />

@@ -92,7 +92,7 @@ export function MessageReferenceChip({ span }: { span: MessageReferenceSpan }) {
 
 /** The chip and its hover preview, shared by page and channel references. */
 export function ReferenceChip({ icon, label, title, badge, preview, ariaLabel, testId, data, onOpen, action = null,
-  className = "app-page-reference-chip", popupClassName = "" }: {
+  className = "app-page-reference-chip", popupClassName = "", requestPreview = false }: {
   icon: ReactNode;
   label: ReactNode;
   title: string;
@@ -107,6 +107,7 @@ export function ReferenceChip({ icon, label, title, badge, preview, ariaLabel, t
   className?: string;
   /** Added to the preview's panel, for a reference whose preview is more than a status line. */
   popupClassName?: string;
+  requestPreview?: boolean;
 }) {
   const portal = useAppPortalContainer();
   return (
@@ -137,24 +138,24 @@ export function ReferenceChip({ icon, label, title, badge, preview, ariaLabel, t
           align="start"
           sideOffset={8}
           collisionPadding={12}
-          className="app-page-reference-positioner"
+          className="app-page-reference-positioner z-[80]"
         >
           <Popover.Popup
-            className={`app-page-reference-popup ${popupClassName}`.trim()}
+            className={`app-page-reference-popup app-reference-popup-recipe flex flex-col gap-1.5 px-4 py-3.5 cursor-pointer origin-[var(--transform-origin)] transition-[opacity,transform] duration-120 hover:border-[color-mix(in_oklab,var(--primary)_35%,var(--border))] data-[starting-style]:opacity-0 data-[starting-style]:scale-[0.97] data-[ending-style]:opacity-0 data-[ending-style]:scale-[0.97] ${requestPreview ? "w-[min(460px,calc(100vw-24px))]" : "w-[min(320px,calc(100vw-24px))]"} ${popupClassName}`.trim()}
             data-testid={`${testId}-preview`}
             onClick={(event) => {
               event.stopPropagation();
               onOpen();
             }}
           >
-            <div className="app-page-reference-popup-title">
+            <div className="app-page-reference-popup-title flex min-w-0 items-center gap-2 [&>svg]:size-4 [&>svg]:flex-none [&>svg]:text-muted-foreground">
               {icon}
-              <Popover.Title>{title}</Popover.Title>
-              {badge && <span className="app-page-reference-popup-rev">{badge}</span>}
+              <Popover.Title className="m-0 min-w-0 truncate text-[14px] font-[650]">{title}</Popover.Title>
+              {badge && <span className="app-page-reference-popup-rev ml-auto flex-none text-[12px] text-muted-foreground tabular-nums">{badge}</span>}
             </div>
-            <Popover.Description className="app-page-reference-popup-body">{preview}</Popover.Description>
+            <Popover.Description className={`app-page-reference-popup-body m-0 [overflow-wrap:anywhere] ${requestPreview ? "block max-h-[min(52vh,420px)] overflow-y-auto overscroll-contain text-[13px] leading-[1.6] text-foreground whitespace-pre-wrap" : "line-clamp-3 text-muted-foreground"}`}>{preview}</Popover.Description>
             {action && (
-              <div className="app-page-reference-popup-action" onClick={(event) => event.stopPropagation()}>{action}</div>
+              <div className="app-page-reference-popup-action mt-2 flex justify-end" onClick={(event) => event.stopPropagation()}>{action}</div>
             )}
           </Popover.Popup>
         </Popover.Positioner>
@@ -248,18 +249,22 @@ function UnavailableRequest() {
  */
 export const RequestReferenceBlock = memo(function RequestReferenceBlock({ requestRef }: { requestRef: string }) {
   const { found, unavailable } = useNornRequest(requestRef);
-  if (unavailable) return <p className="app-request-block-unavailable"><strong>Request</strong> <UnavailableRequest /></p>;
+  if (unavailable) return <p className="app-request-block-unavailable m-0 mt-3"><strong>Request</strong> <UnavailableRequest /></p>;
   const paragraphs = found?.text.split(/\n\s*\n/u).map((paragraph) => paragraph.trim()).filter(Boolean) ?? [];
   return (
-    <div className="app-request-block" data-testid="request-reference-block" data-request-state={found?.state}>
-      <p className="app-request-block-head">
+    <div
+      className="app-request-block mt-3 flex max-w-[72ch] flex-col gap-[0.6em] border-l-2 border-border pl-3 [&>p]:m-0 [&_:is(.app-request-block-paragraph,.app-request-block-reply)_code]:rounded-[4px] [&_:is(.app-request-block-paragraph,.app-request-block-reply)_code]:bg-muted [&_:is(.app-request-block-paragraph,.app-request-block-reply)_code]:px-[0.3em] [&_:is(.app-request-block-paragraph,.app-request-block-reply)_code]:py-[0.05em] [&_:is(.app-request-block-paragraph,.app-request-block-reply)_code]:font-mono [&_:is(.app-request-block-paragraph,.app-request-block-reply)_code]:text-[0.92em]"
+      data-testid="request-reference-block"
+      data-request-state={found?.state}
+    >
+      <p className="app-request-block-head flex items-center gap-1.5 text-[12px] leading-[18px] text-muted-foreground [&>strong]:font-[650] [&>strong]:text-foreground [&>svg]:size-[13px] [&>svg]:flex-none">
         <ClipboardList aria-hidden="true" />
         <strong>Request</strong>
         {found && <span>{REQUEST_STATES[found.state]} {found.holder}</span>}
       </p>
-      {found ? paragraphs.map((paragraph, index) => <p key={index} className="app-request-block-paragraph"><InlineRowPreview text={paragraph} /></p>)
+      {found ? paragraphs.map((paragraph, index) => <p key={index} className="app-request-block-paragraph leading-[1.65] whitespace-pre-wrap [overflow-wrap:anywhere]"><InlineRowPreview text={paragraph} /></p>)
         : <ContentSkeleton label="Loading request" lines={2} />}
-      {found?.reply && <p className="app-request-block-reply"><strong>{found.holder}</strong> <InlineRowPreview text={found.reply} /></p>}
+      {found?.reply && <p className="app-request-block-reply border-t border-border pt-[0.6em] leading-[1.65] whitespace-pre-wrap [overflow-wrap:anywhere]"><strong>{found.holder}</strong> <InlineRowPreview text={found.reply} /></p>}
     </div>
   );
 });
@@ -281,6 +286,7 @@ const RequestReferenceChip = memo(function RequestReferenceChip({ span }: { span
       ariaLabel={`Open the request: ${asked}`}
       testId="request-reference"
       popupClassName="app-request-reference-popup"
+      requestPreview
       data={{ "data-request-state": found?.state }}
       onOpen={() => { if (found) catalog?.onOpenChannel(found.channelId); }}
     />
