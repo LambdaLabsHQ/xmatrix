@@ -5,6 +5,7 @@ import type {
   CodexVoiceRole,
 } from "@xmatrix/protocol";
 import { xmatrixApiRequest } from "@/lib/query/api-client";
+import { userErrorMessage } from "@/lib/user-facing-error";
 
 const POLL_INTERVAL_MS = 250;
 const POLL_TIMEOUT_MS = 25_000;
@@ -180,7 +181,7 @@ export class CodexVoiceSession {
       const localSdp = pc.localDescription?.sdp ?? offer.sdp;
       if (!localSdp) throw new Error("Browser failed to create a WebRTC SDP offer");
 
-      const status = await runCodexVoiceAction(
+      const outcome = await runCodexVoiceAction(
         this.spaceId,
         this.token,
         {
@@ -196,15 +197,17 @@ export class CodexVoiceSession {
       );
 
       if (this.closed) return;
-      if (status.status !== "ready" || !status.sdpAnswer) {
-        throw new Error(status.error || "Codex machine could not start a live voice session");
+      if (outcome.status !== "ready" || !outcome.sdpAnswer) {
+        this.callbacks.onStateChange("error", outcome.error || "Codex machine could not start a live voice session");
+        await this.cleanupLocal();
+        return;
       }
 
-      await pc.setRemoteDescription({ type: "answer", sdp: status.sdpAnswer });
+      await pc.setRemoteDescription({ type: "answer", sdp: outcome.sdpAnswer });
       this.callbacks.onStateChange(this.muted ? "muted" : "live");
     } catch (error) {
       if (this.closed) return;
-      const message = error instanceof Error ? error.message : "Failed to start Codex voice";
+      const message = userErrorMessage(error, "Couldn't start Codex Voice") ?? "Couldn't start Codex Voice";
       this.callbacks.onStateChange("error", message);
       await this.cleanupLocal();
     }

@@ -55,6 +55,7 @@ const CLIENT_DEFECT_ACTIONS = [
   "Couldn't join this Space",
   "Couldn't leave the Space",
   "Couldn't link the room",
+  "Couldn't start Codex Voice",
   "Couldn't load App Store products",
   "Couldn't load Automations",
   "Couldn't load GitHub accounts",

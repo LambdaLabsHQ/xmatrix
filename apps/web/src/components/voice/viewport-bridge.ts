@@ -250,6 +250,9 @@ export function createViewportController(containerKind: VoiceContainerKind): Vie
   const scrollHistory: number[] = [];
   let focusTimer: ReturnType<typeof setTimeout> | null = null;
   let focusedElement: HTMLElement | null = null;
+  let savedOutline = "";
+  let savedOutlineOffset = "";
+  let savedBorderRadius = "";
   let humanTookOverAt = 0;
 
   const clearFocusHighlight = () => {
@@ -259,6 +262,9 @@ export function createViewportController(containerKind: VoiceContainerKind): Vie
     }
     if (focusedElement) {
       focusedElement.removeAttribute(VOICE_FOCUS_ATTR);
+      focusedElement.style.outline = savedOutline;
+      focusedElement.style.outlineOffset = savedOutlineOffset;
+      focusedElement.style.borderRadius = savedBorderRadius;
       focusedElement = null;
     }
   };
@@ -279,13 +285,16 @@ export function createViewportController(containerKind: VoiceContainerKind): Vie
 
   const highlightElement = (el: HTMLElement) => {
     clearFocusHighlight();
+    savedOutline = el.style.outline;
+    savedOutlineOffset = el.style.outlineOffset;
+    savedBorderRadius = el.style.borderRadius;
     el.setAttribute(VOICE_FOCUS_ATTR, "true");
+    el.style.outline = "2px solid var(--primary)";
+    el.style.outlineOffset = "4px";
+    el.style.borderRadius = "6px";
     focusedElement = el;
     focusTimer = setTimeout(() => {
-      if (focusedElement === el) {
-        el.removeAttribute(VOICE_FOCUS_ATTR);
-        focusedElement = null;
-      }
+      if (focusedElement === el) clearFocusHighlight();
     }, 2_600);
   };
 

@@ -4,6 +4,8 @@ import { memo, useCallback, useEffect, useRef, useState } from "react";
 import { Loader2, Mic, MicOff, PhoneOff, Radio, ChevronUp, ChevronDown } from "lucide-react";
 import type { CodexVoiceAvailability } from "@xmatrix/protocol";
 import { useAuthToken } from "@/lib/auth-context";
+import { actionClass } from "@/components/ui/action-tone";
+import { statusInkClass } from "@/components/ui/status-tone";
 import { cn } from "@/lib/utils";
 import {
   CodexVoiceSession,
@@ -236,7 +238,7 @@ export const CodexVoiceControl = memo(function CodexVoiceControl({
         className={cn(
           "relative flex h-8 items-center gap-1.5 rounded px-2 text-xs font-medium transition-colors",
           isActive
-            ? "bg-emerald-600 text-white hover:bg-emerald-700"
+            ? "bg-primary text-primary-foreground hover:opacity-90"
             : isAvailable
               ? "text-muted-foreground hover:bg-muted hover:text-foreground"
               : "text-muted-foreground/55 hover:bg-muted/60 hover:text-muted-foreground",
@@ -287,15 +289,16 @@ export const CodexVoiceControl = memo(function CodexVoiceControl({
         >
           <div className="flex items-center gap-2 px-3 py-2.5">
             <span
-              className={cn(
-                "size-2.5 shrink-0 rounded-full",
-                uiState === "live"
-                  ? "bg-emerald-500 animate-pulse"
-                  : uiState === "connecting"
-                    ? "bg-amber-500 animate-pulse"
-                    : uiState === "muted"
-                      ? "bg-muted-foreground"
-                      : "bg-destructive",
+              className={statusInkClass(
+                uiState === "error"
+                  ? "alert"
+                  : uiState === "live" || uiState === "connecting"
+                    ? "attention"
+                    : "secondary",
+                cn(
+                  "size-2.5 shrink-0 rounded-full bg-current",
+                  (uiState === "live" || uiState === "connecting") && "animate-pulse",
+                ),
               )}
             />
             <div className="min-w-0 flex-1">
@@ -330,7 +333,7 @@ export const CodexVoiceControl = memo(function CodexVoiceControl({
               type="button"
               aria-label="End Codex Voice"
               onClick={() => void stopVoice()}
-              className="flex size-7 items-center justify-center rounded bg-destructive/10 text-destructive hover:bg-destructive hover:text-destructive-foreground"
+              className={actionClass({ variant: "danger", size: "icon-sm" })}
             >
               <PhoneOff className="size-4" />
             </button>
