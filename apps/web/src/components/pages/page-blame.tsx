@@ -440,7 +440,7 @@ export function PageAuthorGutterLayer({ view, doc, frame, source }: {
   }, [blocks.length, frame, view]);
 
   if (blocks.length === 0 || layout.availableLeftPx < 36) return null;
-  const gutterLayout = layout.availableLeftPx >= 116 ? "inline" : "stacked";
+  const gutterLayout = layout.availableLeftPx >= 104 ? "inline" : "stacked";
   const showTime = layout.availableLeftPx >= 44;
   const gapPx = gutterLayout === "inline" ? 14 : 10;
 
