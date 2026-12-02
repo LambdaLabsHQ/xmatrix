@@ -510,11 +510,7 @@ export class ChannelLiveOutput {
     now = Date.now(),
     extraRecipients?: readonly string[],
   ): WorkingPresenceRecord {
-    const actor = {
-      kind: "user" as const,
-      id: source.userId,
-      ...(source.userName ? { name: source.userName } : {}),
-    };
+    const actor = humanActor(source);
     const key = workingPresenceActorKey(actor);
     const previous = this.workingPresence.get(source.channelId)?.get(key)?.record;
     const active = isActiveWorkingPresenceVerb(input.verb);
@@ -547,21 +543,19 @@ export class ChannelLiveOutput {
     now = Date.now(),
     extraRecipients?: readonly string[],
   ): LiveBlockDraftRecord {
-    const actor = {
-      kind: "user" as const,
-      id: source.userId,
-      ...(source.userName ? { name: source.userName } : {}),
-    };
+    const actor = humanActor(source);
+    const key = liveBlockDraftKey(source.userId, input.draftId);
+    const existingChannelDrafts = this.liveBlockDrafts.get(source.channelId);
+    const previous = existingChannelDrafts?.get(key)?.record;
+    const createdAt = previous?.createdAt ?? previous?.updatedAt ?? now;
     const expiresAt = input.active ? now + LIVE_BLOCK_DRAFT_TTL_MS : undefined;
     const record: LiveBlockDraftRecord = {
       ...input,
       actor,
+      createdAt,
       updatedAt: now,
       ...(expiresAt !== undefined ? { expiresAt } : {}),
     };
-    const key = liveBlockDraftKey(source.userId, input.draftId);
-    const existingChannelDrafts = this.liveBlockDrafts.get(source.channelId);
-    const previous = existingChannelDrafts?.get(key)?.record;
     if (!input.active) {
       existingChannelDrafts?.delete(key);
       if (existingChannelDrafts && existingChannelDrafts.size === 0) {
@@ -777,9 +771,14 @@ export function parseLiveOutputFrame(value: unknown): LiveOutputFrame | undefine
   if (!isPlainRecord(value)) return undefined;
   const { channelId, seq, segmentId, state } = value;
   // A runtime may write an absent field as null.
-  const [append, toolName, toolDetail, toolDiff, workMessageId, anchorMessageId, replyMessageId, replyToMessageId, replyAbandoned, rawWorkingPresence] = [
+  const [
+    append, toolName, toolDetail, toolDiff, workMessageId, anchorMessageId,
+    replyMessageId, replyToMessageId, replyAfterMessageId, replyUnderMessageId,
+    editMessageId, editMode, replyAbandoned, rawWorkingPresence,
+  ] = [
     value.append, value.toolName, value.toolDetail, value.toolDiff, value.workMessageId, value.anchorMessageId,
-    value.replyMessageId, value.replyToMessageId, value.replyAbandoned, value.workingPresence,
+    value.replyMessageId, value.replyToMessageId, value.replyAfterMessageId, value.replyUnderMessageId,
+    value.editMessageId, value.editMode, value.replyAbandoned, value.workingPresence,
   ].map((field) => field ?? undefined);
   let workingPresence: WorkingPresenceInput | undefined;
   if (rawWorkingPresence !== undefined) {
@@ -790,7 +789,12 @@ export function parseLiveOutputFrame(value: unknown): LiveOutputFrame | undefine
       !Number.isSafeInteger(seq) || (seq as number) < 0 ||
       !LIVE_OUTPUT_STATES.some((known) => known === state) ||
       !(append === undefined || (typeof append === "string" && append.length <= LIVE_OUTPUT_APPEND_MAX_CHARS)) ||
-      ![toolName, workMessageId, anchorMessageId, replyMessageId, replyToMessageId].every((text) => text === undefined || boundedText(text, ID_MAX_CHARS)) ||
+      ![
+        toolName, workMessageId, anchorMessageId, replyMessageId, replyToMessageId,
+        replyAfterMessageId, replyUnderMessageId, editMessageId,
+      ].every((text) => text === undefined || boundedText(text, ID_MAX_CHARS)) ||
+      (replyAfterMessageId !== undefined && replyUnderMessageId !== undefined) ||
+      !(editMode === undefined || (editMessageId !== undefined && (editMode === "replace" || editMode === "append"))) ||
       !(toolDetail === undefined || (state === "tool" && boundedSingleLine(toolDetail, LIVE_OUTPUT_TOOL_DETAIL_MAX_CHARS))) ||
       !(toolDiff === undefined || (state === "tool" && isBoundedMultiLineDiff(toolDiff, LIVE_OUTPUT_TOOL_DIFF_MAX_CHARS))) ||
       !(replyAbandoned === undefined || typeof replyAbandoned === "boolean")) return undefined;
@@ -807,6 +811,10 @@ export function parseLiveOutputFrame(value: unknown): LiveOutputFrame | undefine
     ...(anchorMessageId !== undefined ? { anchorMessageId: anchorMessageId as string } : {}),
     ...(replyMessageId !== undefined ? { replyMessageId: replyMessageId as string } : {}),
     ...(replyToMessageId !== undefined ? { replyToMessageId: replyToMessageId as string } : {}),
+    ...(replyAfterMessageId !== undefined ? { replyAfterMessageId: replyAfterMessageId as string } : {}),
+    ...(replyUnderMessageId !== undefined ? { replyUnderMessageId: replyUnderMessageId as string } : {}),
+    ...(editMessageId !== undefined ? { editMessageId: editMessageId as string } : {}),
+    ...(editMode !== undefined ? { editMode: editMode as "replace" | "append" } : {}),
     ...(replyAbandoned !== undefined ? { replyAbandoned: replyAbandoned as boolean } : {}),
     ...(workingPresence !== undefined ? { workingPresence } : {}),
   };
@@ -828,4 +836,12 @@ export function parseChannelLiveWatch(value: unknown): ChannelLiveWatch | undefi
 /** A non-empty id of at most `limit` characters, exactly as it will be compared. */
 export function boundedText(value: unknown, limit: number): value is string {
   return typeof value === "string" && value.length > 0 && value.length <= limit && value === value.trim();
+}
+
+function humanActor(source: { userId: string; userName?: string }) {
+  return {
+    kind: "user" as const,
+    id: source.userId,
+    ...(source.userName ? { name: source.userName } : {}),
+  };
 }

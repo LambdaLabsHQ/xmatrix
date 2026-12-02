@@ -150,16 +150,16 @@ test("Tier 2: non-contiguous PR opened, CI, merged, and release events collapse 
   ];
 
   const entries = foldCompletedTimeline(items, { lastReadSequence: 20 });
-  // 4 lifecycle events for #2402 become 1 row; talk-1 and review-2402 stay visible!
+  // 4 lifecycle events for #2402 update in place at #2402's original position (index 0); talk-1 and review-2402 stay visible after it.
   assert.equal(entries.length, 3);
-  assert.deepEqual([entries[0].kind, entries[0].item.messageId, entries[1].kind, entries[1].item.messageId], ["item", "talk-1", "item", "review-2402"]);
-  assert.equal(entries[2].kind, "pr_lifecycle");
-  assert.equal(entries[2].id, "fold-pr:lambdalabshq/xmatrix#2402");
-  assert.equal(entries[2].status, "released");
-  assert.equal(entries[2].statusLabel, "已发布 v4.16.1-beta.58");
-  assert.equal(entries[2].collapsed, true);
-  assert.equal(entries[2].needsAttention, false);
-  assert.equal(entries[2].items.length, 4);
+  assert.equal(entries[0].kind, "pr_lifecycle");
+  assert.equal(entries[0].id, "fold-pr:lambdalabshq/xmatrix#2402");
+  assert.equal(entries[0].status, "released");
+  assert.equal(entries[0].statusLabel, "已发布 v4.16.1-beta.58");
+  assert.equal(entries[0].collapsed, true);
+  assert.equal(entries[0].needsAttention, false);
+  assert.equal(entries[0].items.length, 4);
+  assert.deepEqual([entries[1].kind, entries[1].item.messageId, entries[2].kind, entries[2].item.messageId], ["item", "talk-1", "item", "review-2402"]);
 });
 
 function foldSinglePr(items) {
@@ -336,13 +336,13 @@ test("Timeline adapter: applyAutoFoldToTimelineRows respects multi_event PR mode
     lastReadSequence: 20, prCollapseMode: "multi_event", requireExecutionOrProcess: true,
   });
 
-  // singlePr stays native, multiPr collapses into 1 row, simpleQ/simpleA stay untouched, provAnswer folds!
+  // singlePr stays native, multiPr updates in place at its original slot (index 1), simpleQ/simpleA stay untouched, provAnswer folds!
   assert.equal(rows.length, 6);
   assert.equal(rows[0].autoFold, undefined);
   assert.equal(rows[0].messageId, "activity:pr-3043");
-  assert.equal(rows[1].messageId, "chat-1");
-  assert.equal(rows[2].autoFold?.kind, "pr_lifecycle");
-  assert.equal(rows[2].autoFold?.ref.number, 2402);
+  assert.equal(rows[1].autoFold?.kind, "pr_lifecycle");
+  assert.equal(rows[1].autoFold?.ref.number, 2402);
+  assert.equal(rows[2].messageId, "chat-1");
   assert.equal(rows[3].messageId, "q-1");
   assert.equal(rows[4].messageId, "a-1");
   assert.equal(rows[5].autoFold?.kind, "completed_task");

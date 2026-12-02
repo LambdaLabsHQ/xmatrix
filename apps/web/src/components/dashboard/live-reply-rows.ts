@@ -1,12 +1,13 @@
 import {
-  messagePositionBetween,
   presenceInstanceId,
+  resolveBlockPlacementInMemory,
   type AgentInstancePresence,
+  type BlockInsertMode,
   type ChannelMessage,
   type MessageSender,
   type PresenceInstanceId,
 } from "@xmatrix/protocol";
-import { compareHistoryOrder, effectiveHistoryPosition } from "./channel-history";
+import { compareHistoryOrder } from "./channel-history";
 import type { LiveReplyRef, LiveWorkRef } from "./instance-live-state";
 
 /** Who a reply being written is from, as its Instance's presence names it. */
@@ -25,70 +26,72 @@ function senderOf(instance: AgentInstancePresence): MessageSender {
 }
 
 interface AnchorPlacement {
-  readonly afterMessageId: string;
+  readonly afterMessageId?: string;
+  readonly parentMessageId?: string;
   readonly position?: string;
   readonly sentAt: string;
 }
 
 /**
- * Computes in-place document placement directly after `anchorId` (and any
- * existing children attached to that anchor), chaining deterministically when
- * multiple live rows share the same anchor. Returns `undefined` when the anchor
- * is absent from `orderedHistory` so callers fall back to tail placement.
+ * Computes in-place document placement using the canonical `@xmatrix/protocol`
+ * placement algebra (`resolveBlockPlacementInMemory`), chaining deterministically
+ * when multiple live rows target the same `(mode, targetId)` slot.
+ *
+ * Returns `undefined` when the target is absent or lands at the document tail
+ * (matching PostgreSQL leaving `position = NULL` when `anchor.hi IS NULL`).
  */
 function createAnchorPlacer(orderedHistory: readonly ChannelMessage[]) {
-  const indexById = new Map<string, number>();
-  orderedHistory.forEach((message, index) => {
-    if (message.messageId) indexById.set(message.messageId, index);
-  });
   const chainedPosition = new Map<string, string>();
   const chainedTime = new Map<string, number>();
 
-  return (anchorId: string | undefined): AnchorPlacement | undefined => {
-    if (!anchorId) return undefined;
-    const anchorIndex = indexById.get(anchorId);
-    if (anchorIndex === undefined) return undefined;
-    let groupEnd = anchorIndex;
-    while (groupEnd + 1 < orderedHistory.length) {
-      const next = orderedHistory[groupEnd + 1];
-      if (next && (next.parentMessageId === anchorId || next.afterMessageId === anchorId)) {
-        groupEnd += 1;
-      } else {
-        break;
-      }
-    }
-    const loMsg = orderedHistory[groupEnd]!;
-    const hiMsg = orderedHistory[groupEnd + 1];
-    const loPos = chainedPosition.get(anchorId) ?? effectiveHistoryPosition(loMsg);
-    const hiPos = hiMsg ? effectiveHistoryPosition(hiMsg) : undefined;
-    const loMs = chainedTime.get(anchorId) ?? (Date.parse(loMsg.sentAt) || 0);
+  return (mode: BlockInsertMode, targetId: string | undefined): AnchorPlacement | undefined => {
+    if (!targetId) return undefined;
+    const base = resolveBlockPlacementInMemory(orderedHistory, { kind: "insert", mode, targetId });
+    if (!base) return undefined;
+    const slotKey = base.loBlockId ?? "__start__";
+    const resolved = chainedPosition.has(slotKey)
+      ? resolveBlockPlacementInMemory(
+          orderedHistory,
+          { kind: "insert", mode, targetId },
+          { loPositionOverride: chainedPosition.get(slotKey) },
+        ) ?? base
+      : base;
+    const loMsg = resolved.loIndex >= 0 ? orderedHistory[resolved.loIndex] : undefined;
+    const hiMsg = resolved.loIndex + 1 < orderedHistory.length ? orderedHistory[resolved.loIndex + 1] : undefined;
+    const loMs = chainedTime.get(slotKey) ?? (loMsg ? Date.parse(loMsg.sentAt) || 0 : 0);
     const hiMs = hiMsg ? (Date.parse(hiMsg.sentAt) || 0) : undefined;
 
-    if (loPos !== undefined && hiPos !== undefined && loPos < hiPos) {
-      const { position } = messagePositionBetween(loPos, hiPos);
-      chainedPosition.set(anchorId, position);
-      const nextMs = hiMs !== undefined && hiMs > loMs + 1 ? loMs + 1 : loMs;
-      chainedTime.set(anchorId, nextMs);
-      return { afterMessageId: anchorId, position, sentAt: new Date(nextMs).toISOString() };
+    const canPlaceMidChannel = resolved.syntheticPosition !== undefined
+      || (hiMsg !== undefined && resolved.loPosition === undefined && hiMs !== undefined);
+    if (!canPlaceMidChannel) {
+      // Target lands at the channel tail: let caller fall back to tail placement with parent metadata.
+      return undefined;
     }
-    if (hiMsg !== undefined && loPos === undefined && hiMs !== undefined) {
-      const nextMs = hiMs > loMs + 1 ? loMs + 1 : loMs;
-      chainedTime.set(anchorId, nextMs);
-      return { afterMessageId: anchorId, sentAt: new Date(nextMs).toISOString() };
+    if (resolved.syntheticPosition !== undefined) {
+      chainedPosition.set(slotKey, resolved.syntheticPosition);
     }
-    // Anchor is already the final block in the channel: stay anchored after it at the tail.
-    return undefined;
+    const nextMs = hiMs !== undefined && hiMs > loMs + 1 ? loMs + 1 : loMs;
+    chainedTime.set(slotKey, nextMs);
+    return {
+      ...(mode === "after" ? { afterMessageId: targetId } : {}),
+      ...(resolved.resolvedParentId ? { parentMessageId: resolved.resolvedParentId } : {}),
+      ...(resolved.syntheticPosition !== undefined ? { position: resolved.syntheticPosition } : {}),
+      sentAt: new Date(nextMs).toISOString(),
+    };
   };
 }
 
 /**
  * The replies being written in a Channel, each as the message it will be:
  * the same id, so its row is the committed message's row and that message
- * takes its place without the row being made again; the sender its Instance
- * last wrote as, so the header does not change when it does; no words, which
- * the row reads live. Anchored replies and work rows sit in place directly
- * beneath their anchor block so parallel Agents working on different sections
- * never pile up at the bottom; unanchored rows stand at the channel tail.
+ * takes its place without the row being made again.
+ *
+ * Placement invariant (Attention != Placement):
+ * - A streaming reply is placed mid-channel ONLY when it carries an explicit
+ *   placement (`replyAfterMessageId` or `replyUnderMessageId`) that matches
+ *   what its committed `POST /messages` request will send.
+ * - Working-cursor `anchorMessageId` and quote `replyToMessageId` NEVER
+ *   fabricate a mid-channel position for a reply that will commit at the tail.
  */
 export function liveReplyMessages(
   replies: readonly LiveReplyRef[],
@@ -100,7 +103,7 @@ export function liveReplyMessages(
   if (!channelId || (replies.length === 0 && work.length === 0)) return [];
   const held = new Set(history.map((message) => message.messageId));
   const orderedHistory = history.length > 1 ? [...history].sort(compareHistoryOrder) : history;
-  const placeUnderAnchor = createAnchorPlacer(orderedHistory);
+  const placeAt = createAnchorPlacer(orderedHistory);
   // A reader's clock may run behind the Hub's: unanchored tail rows still stand under everything already said.
   let after = history.reduce((latest, message) => Math.max(latest, Date.parse(message.sentAt) || 0), 0);
   const lastSender = new Map<string, MessageSender>();
@@ -113,21 +116,33 @@ export function liveReplyMessages(
     const instance = instances?.get(presenceInstanceId(reply.instanceId));
     const from = lastSender.get(reply.instanceId) ?? (instance && senderOf(instance));
     if (!from) continue;
-    const anchorId = reply.anchorMessageId ?? reply.replyToMessageId;
-    const anchored = placeUnderAnchor(anchorId);
-    if (anchored) {
+
+    const explicitMode: BlockInsertMode | undefined = reply.replyUnderMessageId
+      ? "under"
+      : reply.replyAfterMessageId
+        ? "after"
+        : undefined;
+    const explicitTargetId = reply.replyUnderMessageId ?? reply.replyAfterMessageId;
+    const placed = explicitMode ? placeAt(explicitMode, explicitTargetId) : undefined;
+    if (placed) {
       messages.push({
-        messageId: reply.replyMessageId, channelId, body: "", from, sentAt: anchored.sentAt,
-        afterMessageId: anchored.afterMessageId,
-        ...(anchored.position ? { position: anchored.position } : {}),
+        messageId: reply.replyMessageId, channelId, body: "", from, sentAt: placed.sentAt,
+        ...(placed.afterMessageId ? { afterMessageId: placed.afterMessageId } : {}),
+        ...(placed.parentMessageId ? { parentMessageId: placed.parentMessageId } : {}),
+        ...(placed.position ? { position: placed.position } : {}),
         ...(reply.replyToMessageId ? { replyToMessageId: reply.replyToMessageId } : {}),
       });
       continue;
     }
+    const tailResolved = explicitMode && explicitTargetId
+      ? resolveBlockPlacementInMemory(orderedHistory, { kind: "insert", mode: explicitMode, targetId: explicitTargetId })
+      : undefined;
     after = Math.max(after + 1, reply.since);
     messages.push({
       messageId: reply.replyMessageId, channelId, body: "", from, sentAt: new Date(after).toISOString(),
-      ...(anchorId && held.has(anchorId) ? { afterMessageId: anchorId } : {}),
+      ...(reply.replyAfterMessageId && held.has(reply.replyAfterMessageId)
+        ? { afterMessageId: reply.replyAfterMessageId } : {}),
+      ...(tailResolved?.resolvedParentId ? { parentMessageId: tailResolved.resolvedParentId } : {}),
       ...(reply.replyToMessageId ? { replyToMessageId: reply.replyToMessageId } : {}),
     });
   }
@@ -139,7 +154,7 @@ export function liveReplyMessages(
     const instance = instances?.get(presenceInstanceId(entry.instanceId));
     const from = lastSender.get(entry.instanceId) ?? (instance && senderOf(instance));
     if (!from) continue;
-    const placement = placeUnderAnchor(entry.anchorMessageId);
+    const placement = placeAt("after", entry.anchorMessageId);
     if (placement) {
       anchoredWork.push({ entry, from, placement });
     } else {
@@ -149,7 +164,8 @@ export function liveReplyMessages(
   for (const { entry, from, placement } of anchoredWork) {
     messages.push({
       messageId: liveWorkRowId(entry), channelId, body: "", from, sentAt: placement.sentAt,
-      afterMessageId: placement.afterMessageId,
+      ...(placement.afterMessageId ? { afterMessageId: placement.afterMessageId } : {}),
+      ...(placement.parentMessageId ? { parentMessageId: placement.parentMessageId } : {}),
       ...(placement.position ? { position: placement.position } : {}),
       metadata: { liveWork: { instanceId: entry.instanceId } },
     });
