@@ -1070,16 +1070,16 @@ export const MessageTimeline = memo(function MessageTimeline({
     <div data-timeline-rise-row="">
       {mobileHeaderSlot && <div className="md:hidden">{mobileHeaderSlot}</div>}
       <div className="pt-6">
-      {error && <div className="mx-5 mb-3 rounded-md bg-destructive/10 px-3 py-2 text-sm text-destructive">{error}</div>}
+      {error && <div className="mx-[var(--app-doc-inset,1.25rem)] mb-3 rounded-md bg-destructive/10 px-3 py-2 text-sm text-destructive">{error}</div>}
       {hasOlderMessages && (
-        <div data-testid="older-history-loader" className="mb-3 flex h-8 items-center px-5"
+        <div data-testid="older-history-loader" className="mb-3 flex h-8 items-center px-[var(--app-doc-inset,1.25rem)]"
           role={olderLoading ? "status" : undefined} aria-label={olderLoading ? "Loading older messages" : undefined}>
           {olderLoading && <span className="app-content-skeleton-line" data-width="medium" aria-hidden="true" />}
         </div>
       )}
       {threadRootMessage && threadRootChannel && (
         <div className="mb-2 border-b border-border/70 pb-3">
-          <p className="px-5 pb-1 text-xs font-bold uppercase tracking-wide text-muted-foreground">Thread started from</p>
+          <p className="px-[var(--app-doc-inset,1.25rem)] pb-1 text-xs font-bold uppercase tracking-wide text-muted-foreground">Thread started from</p>
           <MessageRow
             {...sharedRowProps}
             message={threadRootMessage} agentLaunches={NO_LAUNCHES} agentStops={NO_STOPS} invocationRejections={NO_REJECTIONS}
@@ -1173,11 +1173,11 @@ export const MessageTimeline = memo(function MessageTimeline({
           <span
             aria-hidden="true"
             data-write-target-line=""
-            className="pointer-events-none absolute inset-y-1.5 left-[calc(var(--mobile-content-inset,1.75rem)-0.75rem)] z-10 w-[2.5px] rounded-full bg-[oklch(0.48_0.11_66)] md:left-2"
+            className="pointer-events-none absolute inset-y-1.5 left-[calc(var(--mobile-content-inset,1.75rem)-0.75rem)] z-10 w-[2.5px] rounded-full bg-[oklch(0.48_0.11_66)] md:left-[calc(var(--app-doc-inset,1.25rem)-0.75rem)]"
           />
         )}
         {changeKind && (
-          <div className="pointer-events-none absolute top-0.5 right-[var(--mobile-content-inset,1.75rem)] z-10 md:right-5">
+          <div className="pointer-events-none absolute top-0.5 right-[var(--mobile-content-inset,1.75rem)] z-10 md:right-[var(--app-doc-inset,1.25rem)]">
             <BlockChangeBadge kind={changeKind} />
           </div>
         )}
@@ -1430,7 +1430,7 @@ export const MessageTimeline = memo(function MessageTimeline({
               {!inPageMargin && (
                 <div
                   data-timeline-top-slot
-                  className="z-20 flex shrink-0 items-center justify-between gap-2 bg-card px-4 py-1.5 empty:hidden"
+                  className="z-20 flex shrink-0 items-center justify-between gap-2 bg-card px-4 py-1.5 empty:hidden md:px-[var(--app-doc-inset,1.25rem)]"
                 >
                   <HumanAboveViewJump
                     scrollRoot={timelineScrollRoot}
@@ -1529,7 +1529,7 @@ export const MessageTimeline = memo(function MessageTimeline({
                 <nav
                   aria-label="Below view"
                   data-timeline-bottom-slot
-                  className="z-20 flex shrink-0 items-center justify-end gap-2 bg-card px-4 py-1"
+                  className="z-20 flex shrink-0 items-center justify-end gap-2 bg-card px-4 py-1 md:px-[var(--app-doc-inset,1.25rem)]"
                 >
                   {cursorPartition.belowBlockIds.length > 0 && (
                     <WorkingCursorEdgeCounter
@@ -2455,7 +2455,7 @@ const MessageRow = memo(function MessageRow({
   if (message.isEvent) {
     const Icon = message.eventType ? EVENT_ICONS[message.eventType] || Hash : Hash;
     return (
-      <div className={cn("app-message-row group flex items-center gap-2 py-1.5 text-xs text-muted-foreground", compactLayout ? "px-4" : "px-5")}>
+      <div className={cn("app-message-row group flex items-center gap-2 py-1.5 text-xs text-muted-foreground", compactLayout ? "px-4" : "px-[var(--app-doc-inset,1.25rem)]")}>
         <div className="flex size-6 shrink-0 items-center justify-center rounded-md bg-muted"><Icon className="size-3.5" /></div>
         <span className="message-event-text min-w-0 flex-1 truncate">{message.author !== "xMatrix" ? `${message.author} - ${displayBody}` : displayBody}</span>
         <MessageTimestamp value={message.sentAt} />

@@ -122,5 +122,5 @@ export function SpaceAllowanceNotice({ spaceId, token, userId, onOpenBilling, do
   // A section, as the approvals dock is: the dock's own rules for a `div` child are the Agent strip's.
   return docked
     ? <section {...state} aria-label={copy.kind} className="app-channel-approvals pointer-events-auto mb-2 px-3 py-2.5">{card}</section>
-    : <div {...state} className="px-5 pb-2">{card}</div>;
+    : <div {...state} className="px-[var(--app-doc-inset,1.25rem)] pb-2">{card}</div>;
 }

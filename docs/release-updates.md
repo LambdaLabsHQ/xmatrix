@@ -1,5 +1,11 @@
 # Release Updates
 
+## Unreleased: desktop document Channels get a reading margin
+
+On desktop Web a Channel's blocks now sit 32px (at 768px, growing to 40px at 1024px and wider) from the reading column's edges instead of 20px, matching the breathing room phones got in #2414. Write-target rails, block change badges, top/bottom viewport slots, auto-fold rows, event rows, the older-history loader, the approvals dock, the desktop composer and tail draft block, and the md–xl Run status bar all keep to the same line (`--app-doc-inset`). Phones are unchanged.
+
+Web only. Recovery is a CI-validated beta reverting this change.
+
 ## Unreleased: prevent Unix live-update handoff from killing its own replacement wrapper
 
 During an idle CLI live-update handoff on Unix, the retiring wrapper spawns `xmatrix update-self` as a child, which spawns the new wrapper via `setsid()` and polls for readiness every 250ms. Previously, if the daemon's sweep observed `wrapperReadyAtMillis` and called `UnixRunHandoff::stop_previous()` before `update-self` exited, `process_tree::terminate_process_tree(old_pid)` walked `parent_pid` unconditionally across `old_wrapper → update-self → new_wrapper`, ignoring the `setsid()` session boundary and sending `SIGKILL` to the brand-new replacement mid-`acp_app_starting` (causing a spurious `"Couldn't start … The agent process was gone before it was ready"` channel failure).
