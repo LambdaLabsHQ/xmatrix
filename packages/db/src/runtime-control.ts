@@ -21,7 +21,10 @@ import { ACTIVE_RUN_STATUS_SQL, isActiveRunStatus, isRunStatus, isTerminalRunSta
 import { commandDigest as digest } from "./command-digest.js";
 
 import type { AuthorityDatabase, DatabaseTransaction } from "./contracts.js";
+import { COMMAND_REPLAY_TTL_MS as REPLAY_TTL_MS, storeScopedCommandReplay } from "./command-replay.js";
 import { writeOutbox } from "./outbox.js";
+import { advanceSpaceControlHead } from "./space-control-head.js";
+import { storedObject } from "./stored-values.js";
 import {
   lockChannelLifecycle,
   requireChannelCapability,
@@ -40,7 +43,6 @@ import { commandFields } from "./command-fields.js";
 import { ControlError } from "./control-error.js";
 import { retryBeforeCommit, retryTransactionBeforeCommit } from "./transaction-recovery.js";
 
-const REPLAY_TTL_MS = 30 * 24 * 60 * 60 * 1_000;
 /** Runtime catalogs an Instance report keeps from the row when it omits them, each with its observation stamp. */
 const RETAINED_INSTANCE_CATALOGS: readonly (readonly [string, string?])[] = [
   ["models", "modelsObservedAt"], ["parameters", "parametersObservedAt"], ["commands"], ["capabilities"],
@@ -103,23 +105,19 @@ async function replay(tx: DatabaseTransaction, spaceId: string, commandId: strin
   return { ...(rows[0].result_json as Record<string, unknown>), reused: true };
 }
 
-async function storeReplay(tx: DatabaseTransaction, spaceId: string, commandId: string,
+function storeReplay(tx: DatabaseTransaction, spaceId: string, commandId: string,
   kind: string, requestDigest: string, value: Record<string, unknown>, at: string) {
-  await tx.query({ name: "runtime_replay_write_v1", text: `INSERT INTO control.scoped_control_command_replays
-    (scope_kind,scope_id,command_id,command_kind,request_digest,result_json,created_at,expires_at)
-    VALUES ('space',$1,$2,$3,$4,$5::jsonb,$6,$7)`, values: [spaceId, commandId, kind,
-    requestDigest, JSON.stringify(value), at,
-    new Date(Date.parse(at) + REPLAY_TTL_MS).toISOString()], maxRows: 0 });
+  return storeScopedCommandReplay(tx, "runtime_replay_write_v1", {
+    scopeKind: "space", scopeId: spaceId, commandId, commandKind: kind,
+    requestDigest, result: value, at, ttlMs: REPLAY_TTL_MS,
+  });
 }
 
 export async function commitRuntime(tx: DatabaseTransaction, spaceId: string,
   value: Record<string, unknown>, at: string,
   names = { head: "runtime_control_head_advance_v1", outbox: "runtime_outbox_v1" }) {
-  const heads = await tx.query<QueryResultRow>({ name: names.head, text: `UPDATE
-    data.space_control_heads SET commit_sequence=commit_sequence+1,updated_at=$2
-    WHERE space_id=$1 RETURNING commit_sequence`, values: [spaceId, at], maxRows: 1 });
-  const commitSequence = Number(heads[0]?.commit_sequence);
-  if (!Number.isSafeInteger(commitSequence) || commitSequence < 1) throw new RuntimeControlError(
+  const commitSequence = await advanceSpaceControlHead(tx, { name: names.head, spaceId, at });
+  if (!commitSequence || !Number.isSafeInteger(commitSequence) || commitSequence < 1) throw new RuntimeControlError(
     "space_control_head_missing", 500, "Space control head is unavailable");
   await writeOutbox(tx, {
     name: names.outbox,
@@ -144,9 +142,7 @@ export async function expireInstanceTraceAccess(tx: DatabaseTransaction, instanc
 }
 
 function metadata(row: QueryResultRow, field = "metadata_json") {
-  const value = row[field];
-  return value && typeof value === "object" && !Array.isArray(value)
-    ? value as Record<string, unknown> : {};
+  return storedObject(row[field]);
 }
 
 function normalizedAgentName(value: string): string {
