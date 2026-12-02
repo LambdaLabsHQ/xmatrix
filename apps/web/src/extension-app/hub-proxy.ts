@@ -59,6 +59,4 @@ export async function proxyXMatrixRequest(input: HubProxyRequest): Promise<Respo
 export const {
   forwardXMatrixRequest,
   hubRouteHandler,
-  hubRouteHandlerFrom,
-  spaceSubpathHandlers,
 } = createHubRouteHandlers(proxyXMatrixRequest);

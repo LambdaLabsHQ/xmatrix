@@ -85,29 +85,7 @@ export function createHubRouteHandlers<Answer extends Response>(proxy: (input: H
       : route(...(segments.map((name: Segments[number]) => params[name]) as { [I in keyof Segments]: string })), options);
   }
 
-  /**
-   * Handlers for a Space's optional catch-all route: `build` receives the
-   * remaining segments, each encoded, as one subpath; `search` carries the query
-   * along, and `get` how its reads are forwarded. A route exports the methods it serves.
-   */
-  function spaceSubpathHandlers(
-    build: (spaceId: string, subpath: string) => string,
-    { search = false, get }: { search?: boolean; get?: ForwardOptions } = {},
-  ) {
-    const route = ({ spaceId, path = [] }: { spaceId: string; path?: string[] }, url: URL) => {
-      const subpath = path.map((segment) => encodeURIComponent(segment)).join("/");
-      return `${build(spaceId, subpath)}${search ? url.search : ""}`;
-    };
-    return {
-      GET: hubRouteHandlerFrom("GET", route, get),
-      POST: hubRouteHandlerFrom("POST", route),
-      PUT: hubRouteHandlerFrom("PUT", route),
-      PATCH: hubRouteHandlerFrom("PATCH", route),
-      DELETE: hubRouteHandlerFrom("DELETE", route),
-    };
-  }
-
-  return { forwardXMatrixRequest, hubRouteHandler, hubRouteHandlerFrom, spaceSubpathHandlers };
+  return { forwardXMatrixRequest, hubRouteHandler };
 }
 
 /** `route` carrying `params` as its query, or bare when there are none. */
