@@ -11,6 +11,15 @@ Channels on desktop Web complete the transition from a chat stream with a floati
 
 Web only. Recovery is a CI-validated beta reverting this change.
 
+## Unreleased: block moves (`⟦move⟧` with provenance and one-step revert) and execution-scoped progress reply coalescing
+
+Adds server-authoritative block repositioning with provenance and runtime-enforced coalescing of in-execution progress updates (backend and CLI only; no Web changes):
+
+- **Block moves & provenance (`0289`, `0290`)**: adds nullable `moved_at TIMESTAMPTZ` on `data.messages` and an expand-only `data.message_moves` table (plus online index `message_moves_channel_message_idx`). Any same-channel member or Agent with write permission can move any non-deleted/non-recalled block via `POST /api/channels/:id/messages/:messageId/move` (`{ afterMessageId }` or `{ underMessageId }`), revert the latest move in one step via `POST .../move/revert`, and inspect move provenance via `GET .../moves`. Moving a parent block via `after:` atomically repositions its child subtree in order inside the same transaction and records all child prior positions in the single move provenance row so revert restores the whole subtree; `under:` on a block with children returns 400 (`cannot_nest_parent_block`) with guidance to use `after:`. Concurrent moves serialize per channel without rejecting (last commit wins, every move leaves provenance), and tail moves allocate keys between `lo` and `defaultMessagePosition(max_seq + 1)` so subsequent tail appends always sort strictly after moved blocks. Live `channel_message_updated` frames carry `movedAt`, `movedBy`, updated `position`/`parentMessageId`/`afterMessageId`, and feed moved blocks into online Agents' input diff stream with `[after=<id>]` / `[under=<id>]` and `[moved vN]`.
+- **CLI `⟦move⟧` directive & progress coalescing**: `SayParser` parses self-closing `⟦move <messageId> after:<id>⟧`, `⟦move <messageId> under:<id>⟧`, and `⟦move <messageId> revert⟧` directives in serial order with `⟦say⟧` replies. Within the same execution reference, plain non-`final` `⟦say⟧` progress segments (excluding replies with operational `@mentions`, `reply:`, `channel:`, `launch`, `wait`, `after:`, `under:`, `attach:`, `edit:`, or control blocks) automatically append onto a single progress block separated by a blank line without opening duplicate live preview bubbles, while `⟦say final⟧` writes a separate conclusion block.
+
+Protocol, DB, Hub, and CLI. Recovery is a CI-validated beta reverting this change (expand-only column and table remain backward-compatible).
+
 ## Unreleased: mobile document-channel Run status bar, inline provenance, Write Here placement, and v2 breathing-room margins
 
 Brings the finalized mobile document-channel design (v2) to phone and narrow viewports without altering desktop document flow:

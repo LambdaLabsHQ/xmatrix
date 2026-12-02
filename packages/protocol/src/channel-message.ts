@@ -78,6 +78,8 @@ export interface ChannelMessage {
   thread?: ChannelMessageThreadSummary;
   editedAt?: string;
   editedBy?: MessageSender;
+  movedAt?: string;
+  movedBy?: MessageSender;
   recalledAt?: string;
   /** A committed permanent-deletion tombstone; no payload or task-source evidence. */
   deletedAt?: string;

@@ -3583,23 +3583,10 @@ mod machine_resource_tests {
 #[cfg(test)]
 mod handoff_export_tests {
     use super::*;
+    use xmatrix_test_support::{TempDir, git};
 
     fn git(cwd: &Path, args: &[&str]) -> String {
-        let output = std::process::Command::new("git")
-            .env_remove("GIT_DIR")
-            .env_remove("GIT_INDEX_FILE")
-            .env_remove("GIT_WORK_TREE")
-            .arg("-C")
-            .arg(cwd)
-            .args(args)
-            .output()
-            .unwrap();
-        assert!(
-            output.status.success(),
-            "git {args:?}: {}",
-            String::from_utf8_lossy(&output.stderr)
-        );
-        String::from_utf8(output.stdout).unwrap().trim().to_string()
+        git::output(cwd, args)
     }
 
     fn broker() -> DaemonAuthBroker {
@@ -3619,29 +3606,12 @@ mod handoff_export_tests {
     }
 
     /// A stopped Run's checkout with uncommitted work, cloned from a bare remote.
-    fn stopped_checkout() -> (PathBuf, PathBuf) {
-        let root =
-            std::env::temp_dir().join(format!("xmatrix-handoff-export-{}", uuid::Uuid::new_v4()));
+    fn stopped_checkout() -> (TempDir, PathBuf, PathBuf) {
+        let root = TempDir::new("handoff-export");
         let (remote, checkout) = (root.join("remote.git"), root.join("checkout"));
-        std::fs::create_dir_all(&remote).unwrap();
-        std::fs::create_dir_all(&checkout).unwrap();
-        git(
-            &remote,
-            &["init", "--bare", "--quiet", "--initial-branch=main"],
-        );
-        git(&checkout, &["init", "--quiet", "--initial-branch=main"]);
-        git(&checkout, &["config", "user.email", "test@example.com"]);
-        git(&checkout, &["config", "user.name", "Test"]);
-        std::fs::write(checkout.join("README.md"), "base\n").unwrap();
-        git(&checkout, &["add", "."]);
-        git(&checkout, &["commit", "--quiet", "-m", "base"]);
-        git(
-            &checkout,
-            &["remote", "add", "origin", remote.to_str().unwrap()],
-        );
-        git(&checkout, &["push", "--quiet", "origin", "main"]);
+        git::seed_remote(&remote, &checkout);
         std::fs::write(checkout.join("wip.txt"), "half done\n").unwrap();
-        (remote, checkout)
+        (root, remote, checkout)
     }
 
     fn source(cwd: PathBuf, repository: Option<&str>) -> HandoffExportSource {
@@ -3657,7 +3627,7 @@ mod handoff_export_tests {
 
     #[tokio::test]
     async fn sleeping_checkout_exports_after_its_child_registry_row_is_gone() {
-        let (remote, base) = stopped_checkout();
+        let (_root, remote, base) = stopped_checkout();
         let pools = base.parent().unwrap().join("pools");
         std::fs::create_dir_all(&pools).unwrap();
         let repository = "https://github.com/acme/app";
@@ -3719,19 +3689,14 @@ mod handoff_export_tests {
             "sleeping work"
         );
         assert!(broker.git_credentials.lock().unwrap().is_empty());
-        let _ = std::fs::remove_dir_all(base.parent().unwrap());
     }
 
     #[tokio::test]
     async fn a_stop_pushes_the_checkout_under_a_grant_that_ends_with_the_export() {
-        if std::process::Command::new("git")
-            .arg("--version")
-            .output()
-            .is_err()
-        {
+        if !git::available() {
             return;
         }
-        let (remote, checkout) = stopped_checkout();
+        let (_root, remote, checkout) = stopped_checkout();
         let broker = broker();
         let stopped: Result<(), ()> = Ok(());
         let result = handoff_export_for_stop(
@@ -3763,7 +3728,6 @@ mod handoff_export_tests {
         // The checkout is untouched and the grant is gone.
         assert_eq!(git(&checkout, &["status", "--porcelain"]), "?? wip.txt");
         assert!(broker.git_credentials.lock().unwrap().is_empty());
-        let _ = std::fs::remove_dir_all(remote.parent().unwrap());
     }
 
     #[tokio::test]

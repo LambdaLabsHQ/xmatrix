@@ -9,7 +9,7 @@ use super::try_begin_daemon_run_report_maintenance;
 #[cfg(windows)]
 use crate::process_tree;
 
-include!("../../../core/tests/support/process_env.rs");
+pub(crate) use xmatrix_test_support::process_env_lock as test_process_env_lock;
 
 include!("tests_daemon_session.rs");
 include!("tests_secret_request_wait.rs");

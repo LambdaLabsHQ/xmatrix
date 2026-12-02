@@ -12,9 +12,12 @@
 //! A marker inside inline code or a fenced code block is text, so an Agent can
 //! write about the syntax without replying.
 
-use xmatrix_cli_channel::{MarkedControl, MarkedQuestion, QuestionVerb, RequestOutcome};
+use xmatrix_cli_channel::{
+    MarkedControl, MarkedQuestion, MoveTarget, QuestionVerb, RequestOutcome,
+};
 
 const OPEN: &str = "⟦say";
+const MOVE_OPEN: &str = "⟦move";
 const CLOSE: &str = "⟦/say⟧";
 const MARK_START: char = '⟦';
 const MARK_END: char = '⟧';
@@ -73,6 +76,8 @@ pub(crate) enum SayEvent {
     ReplyOpened(SayAttrs),
     ReplyText(String),
     ReplyClosed,
+    /// Self-closing control directive outside a reply (e.g. `⟦move <id> after:<id>⟧`).
+    Control(Box<MarkedControl>),
     /// The text ended inside a reply: it was never closed.
     ReplyUnclosed,
     /// Text outside any reply, markers that are not replies included.
@@ -106,11 +111,13 @@ enum Scan {
     Hold,
     Text(usize),
     Open(SayAttrs, usize),
+    Control(Box<MarkedControl>, usize),
     Close(usize),
 }
 
 enum OpenMarker {
     Whole(SayAttrs, usize),
+    Action(Box<MarkedControl>, usize),
     Partial,
     No,
 }
@@ -149,6 +156,10 @@ impl SayParser {
                 Scan::Open(attrs, len) => {
                     self.replying = true;
                     events.push(SayEvent::ReplyOpened(attrs));
+                    at += len;
+                }
+                Scan::Control(control, len) => {
+                    events.push(SayEvent::Control(control));
                     at += len;
                 }
                 Scan::Close(len) => {
@@ -196,6 +207,7 @@ impl SayParser {
                 } else {
                     match open_marker(rest) {
                         OpenMarker::Whole(attrs, len) => return Scan::Open(attrs, len),
+                        OpenMarker::Action(control, len) => return Scan::Control(control, len),
                         OpenMarker::Partial if !ended => return Scan::Hold,
                         OpenMarker::Partial | OpenMarker::No => {}
                     }
@@ -244,21 +256,15 @@ fn push_text(events: &mut Vec<SayEvent>, replying: bool, text: &str) {
     }
 }
 
-/// Whether `rest`, which begins with `⟦`, begins with an opening marker.
-fn open_marker(rest: &str) -> OpenMarker {
-    if rest.len() < OPEN.len() {
-        return if OPEN.starts_with(rest) {
-            OpenMarker::Partial
-        } else {
-            OpenMarker::No
-        };
-    }
-    let Some(after) = rest.strip_prefix(OPEN) else {
-        return OpenMarker::No;
-    };
+fn parse_marker_header<T>(
+    after: &str,
+    prefix_len: usize,
+    parse: impl FnOnce(&str) -> Option<T>,
+    wrap: impl FnOnce(T, usize) -> OpenMarker,
+) -> OpenMarker {
     match after.find(MARK_END) {
-        Some(end) if end <= MAX_OPEN_REST => match say_attrs(&after[..end]) {
-            Some(attrs) => OpenMarker::Whole(attrs, OPEN.len() + end + MARK_END.len_utf8()),
+        Some(end) if end <= MAX_OPEN_REST => match parse(&after[..end]) {
+            Some(parsed) => wrap(parsed, prefix_len + end + MARK_END.len_utf8()),
             None => OpenMarker::No,
         },
         Some(_) => OpenMarker::No,
@@ -270,6 +276,64 @@ fn open_marker(rest: &str) -> OpenMarker {
         }
         None => OpenMarker::No,
     }
+}
+
+/// Whether `rest`, which begins with `⟦`, begins with an opening `⟦say …⟧`
+/// marker or a self-closing `⟦move …⟧` directive.
+fn open_marker(rest: &str) -> OpenMarker {
+    if let Some(after) = rest.strip_prefix(OPEN) {
+        return parse_marker_header(after, OPEN.len(), say_attrs, OpenMarker::Whole);
+    }
+    if let Some(after) = rest.strip_prefix(MOVE_OPEN) {
+        return parse_marker_header(
+            after,
+            MOVE_OPEN.len(),
+            move_directive,
+            |control, len| OpenMarker::Action(Box::new(control), len),
+        );
+    }
+    if OPEN.starts_with(rest) || MOVE_OPEN.starts_with(rest) {
+        OpenMarker::Partial
+    } else {
+        OpenMarker::No
+    }
+}
+
+/// Parses the body between `⟦move` and `⟧`:
+/// - `<messageId> after:<targetId>`
+/// - `<messageId> under:<targetId>`
+/// - `<messageId> revert`
+///
+/// Same-channel only (rejects `channel:` or extra tokens).
+fn move_directive(inner: &str) -> Option<MarkedControl> {
+    if !inner.starts_with([' ', '\t']) || inner.contains('\n') {
+        return None;
+    }
+    let mut words = inner.split_ascii_whitespace();
+    let message_id = words.next()?;
+    let target_word = words.next()?;
+    if words.next().is_some() || !is_identifier(message_id, MAX_MESSAGE_ID) {
+        return None;
+    }
+    let target = if let Some(anchor) = target_word.strip_prefix("after:") {
+        if !is_identifier(anchor, MAX_MESSAGE_ID) || anchor == message_id {
+            return None;
+        }
+        MoveTarget::After(anchor.to_string())
+    } else if let Some(anchor) = target_word.strip_prefix("under:") {
+        if !is_identifier(anchor, MAX_MESSAGE_ID) || anchor == message_id {
+            return None;
+        }
+        MoveTarget::Under(anchor.to_string())
+    } else if target_word == "revert" {
+        MoveTarget::Revert
+    } else {
+        return None;
+    };
+    Some(MarkedControl::MoveMessage {
+        message_id: message_id.to_string(),
+        target,
+    })
 }
 
 /// The attributes between `⟦say` and `⟧`, or `None` when that is not what
@@ -1373,6 +1437,50 @@ mod tests {
             "⟦say edit:m1 under:m2⟧nope⟦/say⟧",
         ] {
             assert_however_cut(invalid, &[local(invalid)]);
+        }
+    }
+
+    #[test]
+    fn move_directives_parse_across_chunks_respect_code_and_keep_order_with_say() {
+        assert_however_cut(
+            "⟦say⟧step 1⟦/say⟧\n⟦move msg-1 after:msg-2⟧\n⟦move msg-3 under:msg-2⟧\n⟦move msg-1 revert⟧\n⟦say final⟧done⟦/say⟧",
+            &[
+                plain(),
+                reply("step 1"),
+                ReplyClosed,
+                local("\n"),
+                SayEvent::Control(Box::new(MarkedControl::MoveMessage {
+                    message_id: "msg-1".into(),
+                    target: MoveTarget::After("msg-2".into()),
+                })),
+                local("\n"),
+                SayEvent::Control(Box::new(MarkedControl::MoveMessage {
+                    message_id: "msg-3".into(),
+                    target: MoveTarget::Under("msg-2".into()),
+                })),
+                local("\n"),
+                SayEvent::Control(Box::new(MarkedControl::MoveMessage {
+                    message_id: "msg-1".into(),
+                    target: MoveTarget::Revert,
+                })),
+                local("\n"),
+                ReplyOpened(SayAttrs {
+                    final_reply: true,
+                    ..SayAttrs::default()
+                }),
+                reply("done"),
+                ReplyClosed,
+            ],
+        );
+        // Inline code, fenced code, self-move, cross-channel, and malformed directives stay plain text.
+        for ignored in [
+            "`⟦move msg-1 after:msg-2⟧`",
+            "```\n⟦move msg-1 after:msg-2⟧\n```",
+            "⟦move msg-1 after:msg-1⟧",
+            "⟦move msg-1 after:msg-2 channel:other⟧",
+            "⟦move msg-1⟧",
+        ] {
+            assert_however_cut(ignored, &[local(ignored)]);
         }
     }
 

@@ -438,34 +438,20 @@ mod broker_locator_tests {
     }
 
     struct RediscoveryEnv {
-        dir: PathBuf,
-        saved_config: Option<std::ffi::OsString>,
-        saved_run_id: Option<std::ffi::OsString>,
-        saved_execution: Option<std::ffi::OsString>,
+        dir: xmatrix_test_support::TempDir,
+        _env: xmatrix_test_support::EnvGuard,
     }
 
     impl RediscoveryEnv {
         fn install(run_id: &str, execution_key: &str, label: &str) -> Self {
-            let dir = std::env::temp_dir().join(format!(
-                "xmatrix-request-rediscovery-{label}-{}",
-                uuid::Uuid::new_v4()
-            ));
+            let dir = xmatrix_test_support::TempDir::new(&format!("request-rediscovery-{label}"));
             let config_dir = dir.join("config");
             std::fs::create_dir_all(config_dir.join("runs")).unwrap();
-            let saved_config = crate::run_env::var_os("XMATRIX_CONFIG_DIR");
-            let saved_run_id = crate::run_env::var_os("XMATRIX_RUN_ID");
-            let saved_execution = crate::run_env::var_os("XMATRIX_EXECUTION_KEY");
-            unsafe {
-                std::env::set_var("XMATRIX_CONFIG_DIR", &config_dir);
-                std::env::set_var("XMATRIX_RUN_ID", run_id);
-                std::env::set_var("XMATRIX_EXECUTION_KEY", execution_key);
-            }
-            Self {
-                dir,
-                saved_config,
-                saved_run_id,
-                saved_execution,
-            }
+            let _env = xmatrix_test_support::EnvGuard::new()
+                .set("XMATRIX_CONFIG_DIR", &config_dir)
+                .set("XMATRIX_RUN_ID", run_id)
+                .set("XMATRIX_EXECUTION_KEY", execution_key);
+            Self { dir, _env }
         }
 
         fn config_dir(&self) -> PathBuf {
@@ -473,29 +459,8 @@ mod broker_locator_tests {
         }
     }
 
-    impl Drop for RediscoveryEnv {
-        fn drop(&mut self) {
-            unsafe {
-                match self.saved_config.take() {
-                    Some(value) => std::env::set_var("XMATRIX_CONFIG_DIR", value),
-                    None => std::env::remove_var("XMATRIX_CONFIG_DIR"),
-                }
-                match self.saved_run_id.take() {
-                    Some(value) => std::env::set_var("XMATRIX_RUN_ID", value),
-                    None => std::env::remove_var("XMATRIX_RUN_ID"),
-                }
-                match self.saved_execution.take() {
-                    Some(value) => std::env::set_var("XMATRIX_EXECUTION_KEY", value),
-                    None => std::env::remove_var("XMATRIX_EXECUTION_KEY"),
-                }
-            }
-            let _ = std::fs::remove_dir_all(&self.dir);
-        }
-    }
-
     #[test]
     fn rediscovery_prefers_registry_verifier_key_for_this_run() {
-        let _guard = config::test_env_lock();
         let env = RediscoveryEnv::install("run-rediscovery", "exec-rediscovery", "exact");
         let config_dir = env.config_dir();
 
@@ -537,7 +502,6 @@ mod broker_locator_tests {
 
     #[test]
     fn rediscovery_names_ambiguity_instead_of_pretending_none() {
-        let _guard = config::test_env_lock();
         let env = RediscoveryEnv::install("run-ambiguous", "exec-ambiguous", "ambiguous");
         let config_dir = env.config_dir();
 

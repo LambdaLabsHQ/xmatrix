@@ -629,6 +629,7 @@ const CHANNEL_MOVE_FACT_STEPS: ReadonlyArray<readonly [name: string, table: stri
   ["channel_move_message_reactions_v1", "message_reactions", "update"],
   ["channel_move_message_annotations_v1", "message_annotations", "update"],
   ["channel_move_message_mutations_v1", "message_mutations", "update"],
+  ["channel_move_message_moves_v1", "message_moves", "update"],
   ["channel_move_message_attachments_v1", "message_attachments", "update"],
   ["channel_move_message_attachment_refs_v1", "message_attachment_refs", "update"],
   ["channel_move_delivery_cursors_v1", "delivery_cursors", "update"],

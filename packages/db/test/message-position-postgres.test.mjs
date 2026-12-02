@@ -224,3 +224,145 @@ integration("message block positions: NULL tail invariant, after/under 1-level h
     await isolated.close();
   }
 });
+
+integration("message block moves: subtree after:, under: guard, tail invariant, concurrent moves, provenance, one-step revert, and permissions", async () => {
+  const isolated = await isolatedPostgres("message_move");
+  const { client, url } = isolated;
+  const database = createAuthorityDatabase({
+    connectionString: url.toString(),
+    shardId: "shard-0",
+    applicationName: "message-move-test",
+    statementTimeoutMs: 10_000,
+    transactionTimeoutMs: 15_000,
+    lockTimeoutMs: 5_000,
+  });
+  try {
+    const repo = new PostgresMessageRepository(database);
+    const id = randomUUID().slice(0, 8);
+    const ctx = await seedChannel(client, id);
+    const peerUser = `peer-move-${id}`;
+    await client.query(
+      `INSERT INTO data.space_members (space_id,user_id,role,display_name,email,version,created_at,updated_at)
+       VALUES ($1,$2,'member','Bob','bob@example.com',1,now(),now())`,
+      [ctx.space, peerUser],
+    );
+    const owner = { kind: "user", id: ctx.user };
+    const peer = { kind: "user", id: peerUser };
+    const docOrder = async () => (await repo.history({
+      requestId: `hist:${randomUUID()}`, spaceId: ctx.space, channelId: ctx.channel,
+      principal: owner, order: "position", limit: 50,
+    })).messages.map((m) => ({
+      id: m.messageId, parent: m.parentMessageId ?? null, version: m.entityVersion, pos: m.position,
+    }));
+
+    // Seed blocks: b1 -> (b1c1, b1c2) -> b2 -> b3, plus a block in another channel.
+    await appendBlock(repo, { ...ctx, messageId: "b-1", body: "section 1" });
+    await appendBlock(repo, { ...ctx, messageId: "b-2", body: "section 2" });
+    await appendBlock(repo, { ...ctx, messageId: "b-3", body: "section 3" });
+    await appendBlock(repo, { ...ctx, messageId: "b-1-c1", body: "child 1", underMessageId: "b-1" });
+    await appendBlock(repo, { ...ctx, messageId: "b-1-c2", body: "child 2", underMessageId: "b-1" });
+    await appendBlock(repo, { ...ctx, channel: ctx.otherChannel, messageId: "other-1", body: "other channel" });
+
+    assert.deepEqual((await docOrder()).map((m) => m.id), ["b-1", "b-1-c1", "b-1-c2", "b-2", "b-3"]);
+    const beforeSnapshot = (await client.query(
+      "SELECT body_hash, author_kind, author_id, sent_at, edited_at, payload_bundle_base64 FROM data.messages WHERE space_id=$1 AND message_id='b-1'",
+      [ctx.space],
+    )).rows[0];
+
+    // 1. Peer (non-author participant) moves b-1 (which has children) via `after:b-2`:
+    //    entire subtree [b-1, b-1-c1, b-1-c2] moves together between b-2 and b-3,
+    //    content/author/sentAt stay untouched, entityVersion increments, 1 provenance row records children.
+    const moveSubtree = await repo.moveMessage({
+      requestId: "move-1", commandId: "cmd:move-1", requestDigest: HASH,
+      spaceId: ctx.space, channelId: ctx.channel, messageId: "b-1",
+      principal: peer, actorSnapshot: { kind: "user", userId: peerUser, label: "Bob" },
+      afterMessageId: "b-2",
+    });
+    assert.equal(moveSubtree.entityVersion, 2);
+    assert.equal(moveSubtree.move.movedChildren.length, 2);
+    assert.equal(moveSubtree.move.actorId, peerUser);
+    assert.deepEqual((await docOrder()).map((m) => m.id), ["b-2", "b-1", "b-1-c1", "b-1-c2", "b-3"]);
+    const afterSnapshot = (await client.query(
+      "SELECT body_hash, author_kind, author_id, sent_at, edited_at, payload_bundle_base64 FROM data.messages WHERE space_id=$1 AND message_id='b-1'",
+      [ctx.space],
+    )).rows[0];
+    assert.deepEqual(afterSnapshot, beforeSnapshot, "move must never modify body, author, sentAt, or payload");
+
+    // 2. One-step revert restores parent AND both children back to original order; second revert returns 409.
+    const reverted = await repo.revertMessageMove({
+      requestId: "rev-1", commandId: "cmd:rev-1", requestDigest: HASH,
+      spaceId: ctx.space, channelId: ctx.channel, messageId: "b-1", principal: owner,
+    });
+    assert.equal(reverted.entityVersion, 3);
+    assert.equal(reverted.move.targetKind, "revert");
+    assert.equal(reverted.move.revertedMoveId, moveSubtree.move.moveId);
+    assert.deepEqual((await docOrder()).map((m) => m.id), ["b-1", "b-1-c1", "b-1-c2", "b-2", "b-3"]);
+    await assert.rejects(
+      repo.revertMessageMove({
+        requestId: "rev-2", commandId: "cmd:rev-2", requestDigest: HASH,
+        spaceId: ctx.space, channelId: ctx.channel, messageId: "b-1", principal: owner,
+      }),
+      (error) => error?.code === "move_already_reverted" && error?.status === 409,
+    );
+
+    // 3. `under:` on a block that has children returns 400 cannot_nest_parent_block with actionable hint.
+    await assert.rejects(
+      repo.moveMessage({
+        requestId: "move-nest", commandId: "cmd:move-nest", requestDigest: HASH,
+        spaceId: ctx.space, channelId: ctx.channel, messageId: "b-1",
+        principal: owner, underMessageId: "b-2",
+      }),
+      (error) => error?.code === "cannot_nest_parent_block" && error?.status === 400 && /after:/u.test(error.message),
+    );
+
+    // 4. Tail move invariant: moving b-2 after the tail block b-3 allocates a key strictly between b-3
+    //    and defaultMessagePosition(max_seq + 1), so a later tail append b-4 still sorts after b-2.
+    await repo.moveMessage({
+      requestId: "move-tail", commandId: "cmd:move-tail", requestDigest: HASH,
+      spaceId: ctx.space, channelId: ctx.channel, messageId: "b-2",
+      principal: owner, afterMessageId: "b-3",
+    });
+    await appendBlock(repo, { ...ctx, messageId: "b-4", body: "new tail" });
+    assert.deepEqual((await docOrder()).map((m) => m.id), ["b-1", "b-1-c1", "b-1-c2", "b-3", "b-2", "b-4"]);
+
+    // 5. Concurrent moves of the same block: both commit without 409, both leave provenance, last commit wins.
+    const [cm1, cm2] = await Promise.all([
+      repo.moveMessage({
+        requestId: "conc-m1", commandId: "cmd:conc-m1", requestDigest: HASH,
+        spaceId: ctx.space, channelId: ctx.channel, messageId: "b-3",
+        principal: owner, underMessageId: "b-1",
+      }),
+      repo.moveMessage({
+        requestId: "conc-m2", commandId: "cmd:conc-m2", requestDigest: HASH,
+        spaceId: ctx.space, channelId: ctx.channel, messageId: "b-3",
+        principal: peer, afterMessageId: "b-4",
+      }),
+    ]);
+    assert.ok(cm1.entityVersion >= 2 && cm2.entityVersion >= 2 && cm1.entityVersion !== cm2.entityVersion);
+    const moves = await repo.listMessageMoves({
+      requestId: "list-moves", spaceId: ctx.space, channelId: ctx.channel,
+      messageId: "b-3", principal: owner,
+    });
+    assert.equal(moves.length, 2, "both concurrent moves must record provenance");
+
+    // 6. Cross-channel target rejected with 400; non-member rejected with 404.
+    await assert.rejects(
+      repo.moveMessage({
+        requestId: "cross-ch", commandId: "cmd:cross-ch", requestDigest: HASH,
+        spaceId: ctx.space, channelId: ctx.channel, messageId: "b-2",
+        principal: owner, afterMessageId: "other-1",
+      }),
+      (error) => error?.code === "invalid_position_target" && error?.status === 400,
+    );
+    await assert.rejects(
+      repo.moveMessage({
+        requestId: "outsider", commandId: "cmd:outsider", requestDigest: HASH,
+        spaceId: ctx.space, channelId: ctx.channel, messageId: "b-2",
+        principal: { kind: "user", id: "stranger-user" }, afterMessageId: "b-1",
+      }),
+      (error) => error?.status === 404,
+    );
+  } finally {
+    await isolated.close();
+  }
+});

@@ -5,7 +5,7 @@ pub use cross_space_access::cmd_access;
 mod invocation_diagnostics;
 pub use invocation_diagnostics::{cmd_decision_evidence, cmd_diagnose};
 mod marked_control;
-pub use marked_control::{MarkedControl, RequestOutcome, execute_marked_control};
+pub use marked_control::{MarkedControl, MoveTarget, RequestOutcome, execute_marked_control};
 mod marked_question;
 pub use marked_question::{MarkedQuestion, QuestionVerb, send_marked_question};
 mod marked_reply;
@@ -3231,10 +3231,6 @@ pub fn channel_name_from_cache(
 }
 
 #[cfg(test)]
-#[expect(
-    clippy::await_holding_lock,
-    reason = "each #[tokio::test] runs on its own thread; the guard only serializes process-global env across test threads"
-)]
 mod tests {
     mod attachment_fixture {
         include!(concat!(
@@ -3252,6 +3248,7 @@ mod tests {
         should_refuse_user_attributed_send_without_agent_identity, tracked_ancestor_pid,
     };
     use std::collections::{HashMap, HashSet};
+    use xmatrix_test_support::{EnvGuard, TempDir};
 
     #[test]
     fn a_command_that_did_nothing_says_so_and_how_to_address_it() {
@@ -3266,7 +3263,6 @@ mod tests {
         ChannelAttachment, ChannelMessage, MessageSender, SerializedChannel,
     };
 
-    static TEST_ENV_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
 
     fn test_channel(id: &str, name: &str) -> SerializedChannel {
         SerializedChannel {
@@ -3459,14 +3455,9 @@ mod tests {
 
     #[test]
     fn cli_send_uses_app_server_agent_identity_env() {
-        let _guard = TEST_ENV_LOCK.lock().unwrap();
-        unsafe {
-            std::env::set_var(
-                "XMATRIX_TEST_AGENT_IDENTITY_ID_OVERRIDE",
-                "agent:user:codex",
-            );
-            std::env::set_var("XMATRIX_TEST_AGENT_NAME_OVERRIDE", "codex");
-        }
+        let _env = EnvGuard::new()
+            .set("XMATRIX_TEST_AGENT_IDENTITY_ID_OVERRIDE", "agent:user:codex")
+            .set("XMATRIX_TEST_AGENT_NAME_OVERRIDE", "codex");
 
         assert_eq!(
             agent_sender_env_value(&[
@@ -3482,11 +3473,6 @@ mod tests {
             ]),
             Some("codex".to_string())
         );
-
-        unsafe {
-            std::env::remove_var("XMATRIX_TEST_AGENT_IDENTITY_ID_OVERRIDE");
-            std::env::remove_var("XMATRIX_TEST_AGENT_NAME_OVERRIDE");
-        }
     }
 
     #[test]
@@ -3542,27 +3528,17 @@ mod tests {
 
     #[tokio::test]
     async fn cli_channel_create_refuses_human_fallback_inside_agent_context() {
-        let _guard = TEST_ENV_LOCK.lock().unwrap();
-        let env_names = [
-            "XMATRIX_AGENT_SESSION",
-            "XMATRIX_AGENT_NAME",
-            "XMATRIX_AGENT_NAME_OVERRIDE",
-            "XMATRIX_AGENT_ID",
-            "XMATRIX_AGENT_IDENTITY_ID_OVERRIDE",
-            "XMATRIX_AGENT_INSTANCE_ID",
-            "XMATRIX_RUN_ID",
-            "XMATRIX_EXECUTION_KEY",
-        ];
-        let previous = env_names
-            .iter()
-            .map(|name| (*name, xmatrix_cli_core::run_env::var_os(name)))
-            .collect::<Vec<_>>();
-        unsafe {
-            for name in env_names {
-                std::env::remove_var(name);
-            }
-            std::env::set_var("XMATRIX_AGENT_SESSION", "1");
-        }
+        let _env = EnvGuard::new()
+            .remove_many([
+                "XMATRIX_AGENT_NAME",
+                "XMATRIX_AGENT_NAME_OVERRIDE",
+                "XMATRIX_AGENT_ID",
+                "XMATRIX_AGENT_IDENTITY_ID_OVERRIDE",
+                "XMATRIX_AGENT_INSTANCE_ID",
+                "XMATRIX_RUN_ID",
+                "XMATRIX_EXECUTION_KEY",
+            ])
+            .set("XMATRIX_AGENT_SESSION", "1");
 
         let err = cmd_channel_create(
             "http://127.0.0.1:1",
@@ -3576,16 +3552,6 @@ mod tests {
         .expect_err("agent sessions without agent identity must fail before HTTP");
 
         assert!(format!("{err}").contains("refusing to create a channel as the launching user"));
-
-        unsafe {
-            for (name, value) in previous {
-                if let Some(value) = value {
-                    std::env::set_var(name, value);
-                } else {
-                    std::env::remove_var(name);
-                }
-            }
-        }
     }
 
     #[test]
@@ -3883,6 +3849,8 @@ mod tests {
             reactions: None,
             edited_at: None,
             edited_by: None,
+            moved_at: None,
+            moved_by: None,
             recalled_at: None,
             deleted_at: None,
             recalled_by: None,
@@ -4133,14 +4101,9 @@ mod tests {
 
     #[tokio::test]
     async fn materialize_history_image_attachments_downloads_concurrently() {
-        let _guard = TEST_ENV_LOCK.lock().unwrap();
         let _ = rustls::crypto::ring::default_provider().install_default();
-        let cache_root =
-            std::env::temp_dir().join(format!("xmatrix-history-parallel-{}", uuid::Uuid::new_v4()));
-        let previous_config = xmatrix_cli_core::run_env::var_os("XMATRIX_CONFIG_DIR");
-        unsafe {
-            std::env::set_var("XMATRIX_CONFIG_DIR", &cache_root);
-        }
+        let cache_root = TempDir::new("history-parallel");
+        let _env = EnvGuard::new().set("XMATRIX_CONFIG_DIR", &cache_root);
 
         let (hub, server) =
             super::http_fixture::spawn_barrier_server(2, "image/png", |_headers, body| {
@@ -4195,13 +4158,5 @@ mod tests {
             std::fs::read(&local[&("msg-b".into(), "att-b".into())]).unwrap(),
             b"png-bytes-b!"
         );
-
-        unsafe {
-            match previous_config {
-                Some(value) => std::env::set_var("XMATRIX_CONFIG_DIR", value),
-                None => std::env::remove_var("XMATRIX_CONFIG_DIR"),
-            }
-        }
-        let _ = std::fs::remove_dir_all(&cache_root);
     }
 }

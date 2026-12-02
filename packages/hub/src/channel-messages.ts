@@ -29,6 +29,8 @@ import {
   postgresMessageLiveAudience,
   postgresMessageLiveDeliveryRouting,
   postgresMessageLiveRecipientUserIds,
+  postgresMessageMove,
+  postgresMessageMoves,
   postgresMessageMutation,
   postgresMessageRepairSenderSnapshots,
   postgresMessageRoute,
@@ -80,6 +82,32 @@ export type ChannelMessageCommand =
   | "message-attachment"
   | "message-rich-reply-app-metadata";
 
+async function broadcastMessageUpdateFrames(
+  env: Env,
+  channelId: string,
+  messages: Record<string, unknown>[],
+  label: string,
+  scope: Parameters<typeof postgresMessageLiveAudience>[2],
+): Promise<void> {
+  if (messages.length === 0) return;
+  try {
+    const audience = await postgresMessageLiveAudience(env, channelId, scope);
+    for (const raw of messages) {
+      const { attachments: _attachments, reactions: _reactions, annotations: _annotations, thread: _thread,
+        ...message } = raw;
+      await deliverChannelMessage(env, { ...message, deliveryKind: "update" }, {
+        recipientUserIds: audience.recipientUserIds, recipientNotifications: [],
+        instanceOwnerUserIds: audience.instanceOwnerUserIds,
+      });
+    }
+  } catch (error) {
+    console.warn(`${label} live update failed`, {
+      channelId,
+      error: error instanceof Error ? error.message : String(error),
+    });
+  }
+}
+
 export async function channelMessageCommand(
   env: Env,
   channelId: string,
@@ -98,20 +126,9 @@ export async function channelMessageCommand(
       // Agent Instances as a non-interrupting block diff; an update never
       // starts a turn. The edit is committed either way: a reader the update
       // misses sees the Channel's content revision move and reads history again.
-      try {
-        const audience = await postgresMessageLiveAudience(env, channelId, scope);
-        // What an edit changes and what names the message; what accrues after
-        // commit (reactions, thread) stays with the reader's copy.
-        const { attachments: _attachments, reactions: _reactions, annotations: _annotations, thread: _thread,
-          ...message } = editedMessage as Record<string, unknown>;
-        await deliverChannelMessage(env, { ...message, deliveryKind: "update" }, {
-          recipientUserIds: audience.recipientUserIds, recipientNotifications: [],
-          instanceOwnerUserIds: audience.instanceOwnerUserIds,
-        });
-      } catch (error) {
-        console.warn("Message edit live update failed", { channelId,
-          error: error instanceof Error ? error.message : String(error) });
-      }
+      await broadcastMessageUpdateFrames(
+        env, channelId, [editedMessage as Record<string, unknown>], "Message edit", scope,
+      );
     }
     if (family === "delete-message" || family === "recall-message") {
       if (!tombstoneMessage || typeof tombstoneMessage !== "object" || Array.isArray(tombstoneMessage)) {
@@ -125,6 +142,41 @@ export async function channelMessageCommand(
     }
     return receipt;
   });
+}
+
+export async function channelMessageMove(
+  env: Env,
+  channelId: string,
+  kind: "move-message" | "revert-message-move",
+  input: Record<string, unknown>,
+): Promise<Record<string, unknown>> {
+  return withPostgresMessageRequestScope(env, async (scope) => {
+    const result = await postgresMessageMove(env, kind, input, scope);
+    const { movedMessage, movedChildren, ...receipt } = result;
+    const updates: Record<string, unknown>[] = [];
+    if (movedMessage && typeof movedMessage === "object" && !Array.isArray(movedMessage)) {
+      updates.push(movedMessage as Record<string, unknown>);
+    }
+    if (Array.isArray(movedChildren)) {
+      for (const child of movedChildren) {
+        if (child && typeof child === "object" && !Array.isArray(child)) {
+          updates.push(child as Record<string, unknown>);
+        }
+      }
+    }
+    await broadcastMessageUpdateFrames(env, channelId, updates, "Message move", scope);
+    return {
+      ...receipt,
+      ...(movedMessage ? { message: movedMessage } : {}),
+    };
+  });
+}
+
+export async function channelMessageMoves(
+  env: Env,
+  input: Parameters<typeof postgresMessageMoves>[1],
+): Promise<Record<string, unknown>> {
+  return withPostgresMessageRequestScope(env, (scope) => postgresMessageMoves(env, input, scope));
 }
 
 export async function updateChannelWorkActivity(

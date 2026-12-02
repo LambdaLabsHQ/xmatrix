@@ -34,6 +34,8 @@ import {
   questionnaireCardState,
   settleQuestionnaireCard,
   channelMessageCommand,
+  channelMessageMove,
+  channelMessageMoves,
   channelMessageResponse,
   channelMessageResult,
   scheduleChannelLiveDelivery,
@@ -59,6 +61,39 @@ function mutationMessageResponse(c: MessageRouteContext,
   receipt: Record<string, unknown>, content: Record<string, unknown>): Response {
   const { messageId, channelId, from } = mutation;
   return c.json({ ok: true, message: { messageId, channelId, sequence: receipt.sequence, from, ...content } });
+}
+
+function parsePlacementAnchorId(value: unknown): string | undefined | null {
+  if (value === undefined) return undefined;
+  return typeof value === "string" && value.trim().length > 0 && value.trim().length <= 300
+    ? value.trim()
+    : null;
+}
+
+function parsePlacementAnchors(
+  body: { afterMessageId?: unknown; underMessageId?: unknown },
+  requireOne: boolean,
+): { ok: true; afterMessageId?: string; underMessageId?: string } | { ok: false; error: string } {
+  const afterMessageId = parsePlacementAnchorId(body.afterMessageId);
+  if (afterMessageId === null) return { ok: false, error: "afterMessageId must be a non-empty bounded string" };
+  const underMessageId = parsePlacementAnchorId(body.underMessageId);
+  if (underMessageId === null) return { ok: false, error: "underMessageId must be a non-empty bounded string" };
+  if (afterMessageId !== undefined && underMessageId !== undefined) {
+    return { ok: false, error: "afterMessageId and underMessageId cannot both be set" };
+  }
+  if (requireOne && afterMessageId === undefined && underMessageId === undefined) {
+    return { ok: false, error: "Exactly one of afterMessageId or underMessageId is required" };
+  }
+  return { ok: true, afterMessageId, underMessageId };
+}
+
+function moveActorSnapshot(
+  mutation: Exclude<Awaited<ReturnType<typeof messageMutationContext>>, Response>,
+): Record<string, unknown> {
+  return {
+    ...mutation.from,
+    ...(mutation.run?.instanceId ? { instanceId: mutation.run.instanceId } : {}),
+  };
 }
 
 /** Channel message append, attachment, reaction, edit and delete routes. */
@@ -161,25 +196,9 @@ export function registerChannelMessageRoutes(app: Hono<{ Bindings: Env }>): void
       if (body.awaitsResponse !== undefined && typeof body.awaitsResponse !== "boolean") {
         return c.json({ error: "awaitsResponse must be a boolean" }, 400);
       }
-      const afterMessageId = body.afterMessageId === undefined
-        ? undefined
-        : typeof body.afterMessageId === "string" && body.afterMessageId.trim().length > 0 && body.afterMessageId.trim().length <= 300
-          ? body.afterMessageId.trim()
-          : null;
-      if (afterMessageId === null) {
-        return c.json({ error: "afterMessageId must be a non-empty bounded string" }, 400);
-      }
-      const underMessageId = body.underMessageId === undefined
-        ? undefined
-        : typeof body.underMessageId === "string" && body.underMessageId.trim().length > 0 && body.underMessageId.trim().length <= 300
-          ? body.underMessageId.trim()
-          : null;
-      if (underMessageId === null) {
-        return c.json({ error: "underMessageId must be a non-empty bounded string" }, 400);
-      }
-      if (afterMessageId !== undefined && underMessageId !== undefined) {
-        return c.json({ error: "afterMessageId and underMessageId cannot both be set" }, 400);
-      }
+      const placement = parsePlacementAnchors(body, false);
+      if (!placement.ok) return c.json({ error: placement.error }, 400);
+      const { afterMessageId, underMessageId } = placement;
       if (body.readThroughSequence !== undefined &&
           (!Number.isSafeInteger(body.readThroughSequence) || (body.readThroughSequence as number) < 0)) {
         return c.json({ error: "readThroughSequence must be a non-negative safe integer" }, 400);
@@ -665,6 +684,64 @@ export function registerChannelMessageRoutes(app: Hono<{ Bindings: Env }>): void
       sentAt: result.payload.editedAt,
       editedAt: result.payload.editedAt,
     });
+  }));
+  app.post("/api/channels/:channelId/messages/:messageId/move", (c) => jsonErrors(c, async () => {
+    const mutation = await messageMutationContext(c);
+    if (mutation instanceof Response) return mutation;
+    const { channelId, messageId, principal } = mutation;
+    const rawBody = await c.req.json().catch(() => ({}));
+    if (!rawBody || typeof rawBody !== "object" || Array.isArray(rawBody)) {
+      return c.json({ error: "Move request must be a JSON object" }, 400);
+    }
+    const placement = parsePlacementAnchors(rawBody as { afterMessageId?: unknown; underMessageId?: unknown }, true);
+    if (!placement.ok) return c.json({ error: placement.error }, 400);
+    const command = {
+      commandId: productCommandId(c.req.raw, "move-message"),
+      channelId,
+      messageId,
+      principal,
+      actorSnapshot: moveActorSnapshot(mutation),
+      ...(placement.afterMessageId !== undefined ? { afterMessageId: placement.afterMessageId } : {}),
+      ...(placement.underMessageId !== undefined ? { underMessageId: placement.underMessageId } : {}),
+    };
+    const result = await channelMessageResult(() =>
+      channelMessageMove(c.env, channelId, "move-message", command),
+    );
+    if (!result.ok) return result.response;
+    return c.json({ ok: true, ...result.payload });
+  }));
+  app.post("/api/channels/:channelId/messages/:messageId/move/revert", (c) => jsonErrors(c, async () => {
+    const mutation = await messageMutationContext(c);
+    if (mutation instanceof Response) return mutation;
+    const { channelId, messageId, principal } = mutation;
+    const command = {
+      commandId: productCommandId(c.req.raw, "revert-message-move"),
+      channelId,
+      messageId,
+      principal,
+      actorSnapshot: moveActorSnapshot(mutation),
+    };
+    const result = await channelMessageResult(() =>
+      channelMessageMove(c.env, channelId, "revert-message-move", command),
+    );
+    if (!result.ok) return result.response;
+    return c.json({ ok: true, ...result.payload });
+  }));
+  app.get("/api/channels/:channelId/messages/:messageId/moves", (c) => jsonErrors(c, async () => {
+    const authUser = await requireAuth(c.req.raw, c.env);
+    const channelId = c.req.param("channelId");
+    const messageId = c.req.param("messageId");
+    const principal = authUser.agentRun
+      ? { kind: "agent" as const, id: authUser.agentRun.agentId }
+      : { kind: "user" as const, id: authUser.id };
+    const limitParam = c.req.query("limit");
+    const limit = limitParam !== undefined ? Number.parseInt(limitParam, 10) : undefined;
+    return channelMessageResponse(() => channelMessageMoves(c.env, {
+      channelId,
+      messageId,
+      principal,
+      ...(limit !== undefined && Number.isSafeInteger(limit) && limit >= 1 ? { limit } : {}),
+    }));
   }));
   app.delete("/api/channels/:channelId/messages/:messageId", (c) => jsonErrors(c, async () => {
     const mutation = await messageMutationContext(c);
