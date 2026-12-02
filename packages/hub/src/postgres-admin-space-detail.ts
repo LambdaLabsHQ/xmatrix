@@ -103,7 +103,7 @@ async function readShard(
       name: "postgres_admin_space_totals_v1",
       text: `WITH space_messages AS (
           SELECT author_kind, created_at FROM data.messages
-          WHERE space_id = $1 AND deleted_at IS NULL
+          WHERE space_id = $1 AND container_kind = 'channel' AND deleted_at IS NULL
         )
         SELECT
           (SELECT COUNT(*) FROM data.space_members WHERE space_id = $1) AS members,
@@ -133,6 +133,7 @@ async function readShard(
       name: "postgres_admin_space_members_v1",
       text: `SELECT m.user_id, m.email, m.role, m.created_at,
           (SELECT COUNT(*) FROM data.messages msg WHERE msg.space_id = m.space_id
+            AND msg.container_kind = 'channel'
             AND msg.author_kind = 'user' AND msg.author_id = m.user_id
             AND msg.deleted_at IS NULL) AS messages
         FROM data.space_members m WHERE m.space_id = $1
@@ -211,7 +212,7 @@ async function readShard(
           COUNT(*) AS messages,
           COUNT(*) FILTER (WHERE author_kind = 'user') AS human_messages,
           COUNT(*) FILTER (WHERE author_kind = 'agent') AS agent_messages
-        FROM data.messages WHERE space_id = $1 AND deleted_at IS NULL
+        FROM data.messages WHERE space_id = $1 AND container_kind = 'channel' AND deleted_at IS NULL
           AND created_at >= $2 AND created_at < $3
         GROUP BY 1 ORDER BY 1`,
       values: [spaceId, window.since, window.before],

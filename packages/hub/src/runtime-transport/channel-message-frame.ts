@@ -81,8 +81,10 @@ export function shouldResolveDefaultWorkTarget(input: {
   messageId: string;
   messageKind: string;
   senderKind: string;
+  containerKind?: string;
   metadata?: Record<string, unknown>;
 }): boolean {
+  if (input.containerKind !== undefined && input.containerKind !== "channel") return false;
   if (input.senderKind !== "user" && input.senderKind !== "agent") return false;
   if (input.messageKind !== "xmatrix.message.text") return false;
   if (input.messageId.startsWith("thread-root:")) return false;
@@ -123,6 +125,10 @@ export function shouldResolveDefaultWorkTarget(input: {
 export function channelMessageDeliveryIntent(
   message: ChannelMessage,
 ): "work" | "context" {
+  const containerKind = (message as ChannelMessage & { containerKind?: unknown }).containerKind;
+  if (containerKind !== undefined && containerKind !== "channel") {
+    return "context";
+  }
   // A thread's root copy is orientation for the thread, not new work: its
   // author already received their reply flow in the parent channel, and a
   // catch-up replay of it must never re-assign the root as work.
