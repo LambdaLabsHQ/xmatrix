@@ -815,6 +815,14 @@ mod platform {
         }
 
         pub fn terminate(&mut self) -> io::Result<()> {
+            self.terminate_with_exclusion(None)
+        }
+
+        pub fn terminate_excluding(&mut self, excluded_root: u32) -> io::Result<()> {
+            self.terminate_with_exclusion(Some(excluded_root))
+        }
+
+        fn terminate_with_exclusion(&mut self, excluded_root: Option<u32>) -> io::Result<()> {
             let Some(process_group) = self.process_group.take() else {
                 return Ok(());
             };
@@ -822,9 +830,12 @@ mod platform {
             // provider adapters place their own children in separate process
             // groups. Killing only the wrapper's group can therefore leave a
             // Codex app-server (and its thread-writer lock) alive after Reborn.
-            // The bounded tree terminator follows descendants and, for a
-            // session leader, every process group that remains in its session.
-            if let Err(err) = terminate_process_tree(process_group as u32) {
+            // The bounded tree terminator follows descendants in the same
+            // session and, for a session leader, every process group that
+            // remains in its session, without crossing into a child that
+            // detached into its own session via setsid().
+            if let Err(err) = terminate_process_tree_excluding(process_group as u32, excluded_root)
+            {
                 self.process_group = Some(process_group);
                 Err(err)
             } else {
@@ -863,11 +874,11 @@ mod platform {
     }
 
     #[derive(Clone, Copy)]
-    struct ProcessRecord {
-        pid: u32,
-        parent_pid: u32,
-        process_group: libc::pid_t,
-        session: libc::pid_t,
+    pub(super) struct ProcessRecord {
+        pub(super) pid: u32,
+        pub(super) parent_pid: u32,
+        pub(super) process_group: libc::pid_t,
+        pub(super) session: libc::pid_t,
     }
 
     fn process_records() -> io::Result<Vec<ProcessRecord>> {
@@ -904,7 +915,46 @@ mod platform {
             .collect())
     }
 
-    fn process_tree_records(root: u32, records: &[ProcessRecord]) -> Vec<ProcessRecord> {
+    pub(super) fn excluded_process_pids(
+        excluded_root: Option<u32>,
+        records: &[ProcessRecord],
+        children: &HashMap<u32, Vec<u32>>,
+    ) -> HashSet<u32> {
+        let Some(excluded) = excluded_root else {
+            return HashSet::new();
+        };
+        let mut queue = VecDeque::from([excluded]);
+        let mut excluded_pids = HashSet::from([excluded]);
+        while let Some(parent) = queue.pop_front() {
+            for &child in children.get(&parent).into_iter().flatten() {
+                if excluded_pids.insert(child) {
+                    queue.push_back(child);
+                }
+            }
+        }
+        for record in records {
+            if (record.session == excluded as libc::pid_t
+                || record.process_group == excluded as libc::pid_t)
+                && excluded_pids.insert(record.pid)
+            {
+                queue.push_back(record.pid);
+            }
+        }
+        while let Some(parent) = queue.pop_front() {
+            for &child in children.get(&parent).into_iter().flatten() {
+                if excluded_pids.insert(child) {
+                    queue.push_back(child);
+                }
+            }
+        }
+        excluded_pids
+    }
+
+    pub(super) fn process_tree_records(
+        root: u32,
+        records: &[ProcessRecord],
+        excluded_root: Option<u32>,
+    ) -> Vec<ProcessRecord> {
         let mut children: HashMap<u32, Vec<u32>> = HashMap::new();
         let by_pid = records
             .iter()
@@ -916,12 +966,31 @@ mod platform {
                 (record.pid, *record)
             })
             .collect::<HashMap<_, _>>();
-        let mut queue = VecDeque::from([root]);
-        let mut target_pids = HashSet::from([root]);
+        let excluded_pids = excluded_process_pids(excluded_root, records, &children);
+        let root_session = by_pid
+            .get(&root)
+            .map(|record| record.session)
+            .unwrap_or(root as libc::pid_t);
+        let mut queue = VecDeque::new();
+        let mut target_pids = HashSet::new();
+        if !excluded_pids.contains(&root) {
+            queue.push_back(root);
+            target_pids.insert(root);
+        }
         while let Some(parent) = queue.pop_front() {
-            for child in children.get(&parent).into_iter().flatten() {
-                if target_pids.insert(*child) {
-                    queue.push_back(*child);
+            for &child in children.get(&parent).into_iter().flatten() {
+                let Some(record) = by_pid.get(&child) else {
+                    continue;
+                };
+                // A child that created its own session via setsid() (such as a
+                // live-update replacement wrapper spawned by `xmatrix update-self`
+                // inside the retiring wrapper's tree) explicitly detached from
+                // root's session. Do not cross into a new session.
+                if record.session != root_session || excluded_pids.contains(&child) {
+                    continue;
+                }
+                if target_pids.insert(child) {
+                    queue.push_back(child);
                 }
             }
         }
@@ -930,6 +999,9 @@ mod platform {
         // survives the leader's exit, so it is the recovery key when a fatal
         // wrapper exit has already reparented its descendants.
         for record in records {
+            if excluded_pids.contains(&record.pid) {
+                continue;
+            }
             if record.session == root as libc::pid_t || record.process_group == root as libc::pid_t
             {
                 target_pids.insert(record.pid);
@@ -955,20 +1027,46 @@ mod platform {
     }
 
     pub fn terminate_process_tree(pid: u32) -> io::Result<()> {
+        terminate_process_tree_excluding(pid, None)
+    }
+
+    pub fn terminate_process_tree_excluding(
+        pid: u32,
+        excluded_root: Option<u32>,
+    ) -> io::Result<()> {
         let deadline = Instant::now() + TERMINATION_WAIT;
         let mut first_error = None;
         loop {
             let records = process_records()?;
-            let mut targets = process_tree_records(pid, &records);
+            let mut targets = process_tree_records(pid, &records, excluded_root);
             if targets.is_empty() {
                 return Ok(());
             }
 
             let own_group = unsafe { libc::getpgrp() };
+            let excluded_groups: HashSet<libc::pid_t> = if excluded_root.is_some() {
+                let mut children: HashMap<u32, Vec<u32>> = HashMap::new();
+                for record in &records {
+                    children
+                        .entry(record.parent_pid)
+                        .or_default()
+                        .push(record.pid);
+                }
+                let excluded_pids = excluded_process_pids(excluded_root, &records, &children);
+                records
+                    .iter()
+                    .filter(|record| excluded_pids.contains(&record.pid))
+                    .map(|record| record.process_group)
+                    .collect()
+            } else {
+                HashSet::new()
+            };
             let mut groups = targets
                 .iter()
                 .map(|target| target.process_group)
-                .filter(|group| *group > 0 && *group != own_group)
+                .filter(|group| {
+                    *group > 0 && *group != own_group && !excluded_groups.contains(group)
+                })
                 .collect::<Vec<_>>();
             groups.sort_unstable();
             groups.dedup();
@@ -990,7 +1088,7 @@ mod platform {
 
             if Instant::now() >= deadline {
                 let records = process_records()?;
-                let survivors = process_tree_records(pid, &records)
+                let survivors = process_tree_records(pid, &records, excluded_root)
                     .into_iter()
                     .map(|record| record.pid)
                     .collect::<Vec<_>>();
@@ -1084,6 +1182,8 @@ pub use platform::{
     configure_tokio_process_tree, current_process_in_run_job, process_alive,
     terminate_process_tree, termination_target_is_gone,
 };
+#[cfg(unix)]
+pub use platform::terminate_process_tree_excluding;
 #[cfg(windows)]
 pub use platform::{parent_process_ids, process_file_times, terminate_single_process};
 
@@ -1563,5 +1663,150 @@ mod unix_tests {
             .terminate()
             .expect("terminate complete wrapper session tree");
         reap_descendant(&mut parent, descendant, &pid_file);
+    }
+
+    #[test]
+    fn process_tree_records_stops_at_setsid_session_boundary_and_excluded_root() {
+        use super::platform::{ProcessRecord, process_tree_records};
+
+        // Mirrors a live-update handoff where `old_wrapper` (100) spawned
+        // `update-self` (200) inside its session, and `update-self` spawned
+        // `new_wrapper` (300) via `setsid()` while `update-self` is still
+        // polling for readiness.
+        let records = vec![
+            ProcessRecord {
+                pid: 100,
+                parent_pid: 1,
+                process_group: 100,
+                session: 100,
+            },
+            ProcessRecord {
+                pid: 101,
+                parent_pid: 100,
+                process_group: 101,
+                session: 100,
+            },
+            ProcessRecord {
+                pid: 200,
+                parent_pid: 100,
+                process_group: 200,
+                session: 100,
+            },
+            ProcessRecord {
+                pid: 300,
+                parent_pid: 200,
+                process_group: 300,
+                session: 300,
+            },
+            ProcessRecord {
+                pid: 301,
+                parent_pid: 300,
+                process_group: 301,
+                session: 300,
+            },
+        ];
+
+        let mut pids: Vec<u32> = process_tree_records(100, &records, None)
+            .into_iter()
+            .map(|r| r.pid)
+            .collect();
+        pids.sort_unstable();
+        assert_eq!(pids, vec![100, 101, 200]);
+
+        // Even if a replacement had not yet completed setsid(), explicit
+        // exclusion keeps it and its subtree out of the blast radius.
+        let same_session_records = vec![
+            ProcessRecord {
+                pid: 100,
+                parent_pid: 1,
+                process_group: 100,
+                session: 100,
+            },
+            ProcessRecord {
+                pid: 200,
+                parent_pid: 100,
+                process_group: 200,
+                session: 100,
+            },
+            ProcessRecord {
+                pid: 300,
+                parent_pid: 200,
+                process_group: 300,
+                session: 100,
+            },
+            ProcessRecord {
+                pid: 301,
+                parent_pid: 300,
+                process_group: 300,
+                session: 100,
+            },
+        ];
+        let mut excluded_pids: Vec<u32> =
+            process_tree_records(100, &same_session_records, Some(300))
+                .into_iter()
+                .map(|r| r.pid)
+                .collect();
+        excluded_pids.sort_unstable();
+        assert_eq!(excluded_pids, vec![100, 200]);
+    }
+
+    #[test]
+    #[ignore = "subprocess helper for detached-session handoff isolation"]
+    fn detached_session_bridge_helper() {
+        if std::env::var("XMATRIX_TEST_DETACHED_SESSION_HELPER").as_deref() != Ok("1") {
+            return;
+        }
+        let pid_file = std::env::var_os("XMATRIX_TEST_CHILD_PID_FILE")
+            .expect("detached-session helper pid-file path");
+        // Spawn a detached child via setsid() while staying alive as its
+        // parent inside the outer session, matching `old_wrapper -> update-self
+        // -> new_wrapper` during the 0-250ms readiness poll window.
+        let mut command = Command::new("sleep");
+        command
+            .arg("30")
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null());
+        configure_fixture_session(&mut command);
+        let mut detached = command.spawn().expect("spawn detached session child");
+        std::fs::write(pid_file, detached.id().to_string()).expect("write detached child pid");
+        let _ = detached.wait();
+    }
+
+    #[test]
+    fn session_guard_preserves_detached_child_session() {
+        let pid_file = temp_pid_file("unix-detached-session-isolation");
+        let mut command = Command::new(std::env::current_exe().expect("resolve test executable"));
+        command
+            .args([
+                "--exact",
+                "unix_tests::detached_session_bridge_helper",
+                "--ignored",
+            ])
+            .env("XMATRIX_TEST_DETACHED_SESSION_HELPER", "1");
+        configure_fixture_command(&mut command, &pid_file);
+        configure_fixture_session(&mut command);
+        let mut old_leader = command.spawn().expect("spawn old session leader");
+        let mut guard = guard_std_child(&mut old_leader).expect("bind old session leader");
+        let detached_pid = read_descendant_pid(&pid_file);
+        assert!(process_alive(detached_pid));
+
+        let old_session = unsafe { libc::getsid(old_leader.id() as libc::pid_t) };
+        let detached_session = unsafe { libc::getsid(detached_pid as libc::pid_t) };
+        assert!(old_session > 0 && detached_session > 0);
+        assert_ne!(old_session, detached_session);
+
+        guard
+            .terminate()
+            .expect("terminate old session without killing detached replacement");
+        let _ = old_leader.wait();
+        assert!(
+            process_alive(detached_pid),
+            "detached replacement session must survive retiring wrapper tree cleanup"
+        );
+
+        let _ = terminate_process_tree(detached_pid);
+        assert_process_exits(detached_pid);
+        let _ = std::fs::remove_file(pid_file);
     }
 }

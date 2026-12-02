@@ -1,5 +1,14 @@
 # Release Updates
 
+## Unreleased: prevent Unix live-update handoff from killing its own replacement wrapper
+
+During an idle CLI live-update handoff on Unix, the retiring wrapper spawns `xmatrix update-self` as a child, which spawns the new wrapper via `setsid()` and polls for readiness every 250ms. Previously, if the daemon's sweep observed `wrapperReadyAtMillis` and called `UnixRunHandoff::stop_previous()` before `update-self` exited, `process_tree::terminate_process_tree(old_pid)` walked `parent_pid` unconditionally across `old_wrapper → update-self → new_wrapper`, ignoring the `setsid()` session boundary and sending `SIGKILL` to the brand-new replacement mid-`acp_app_starting` (causing a spurious `"Couldn't start … The agent process was gone before it was ready"` channel failure).
+
+- `process_tree_records` now stops `parent_pid` traversal at `setsid()` session boundaries (`record.session != root_session`) while preserving same-session process-group and orphan sweeps (keeping `#2385` Claude Code orphan prevention intact).
+- `UnixRunHandoff::stop_previous()` and `recover_unix_run_handoff()` additionally pass the replacement wrapper PID to `terminate_process_tree_excluding` / `ProcessTreeGuard::terminate_excluding` as defense-in-depth so retiring-tree cleanup can never signal the replacement or its subtree.
+
+CLI only. Recovery is a CI-validated beta reverting this change.
+
 ## Unreleased: pure flat paper for waiting-on-you presence & single-rail jumped document blocks
 
 Polishes paper-surface fidelity across Channel mobile and desktop document views:
