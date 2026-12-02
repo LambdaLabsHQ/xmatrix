@@ -1,10 +1,13 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
+import * as db from "@xmatrix/db";
+import * as protocol from "@xmatrix/protocol";
 
 import { commitGroupShaForWorkflowRun } from "../src/github-fact-block-state.ts";
 import { dispatchProductGitHubWebhook } from "../src/product-github-webhook-authority-adapter.ts";
 import { parseAgentChannelLiveDelivery } from "../src/runtime-transport/channel-live-delivery.ts";
 import { AgentInstanceRuntimeTransport } from "../src/runtime-transport/agent-instance-port.ts";
+import { loadCommonJsSourceModule } from "./support/commonjs-source-module.mjs";
 import { createInMemoryGitHubFactStore } from "./support/github-fact-harness.mjs";
 
 const base = {
@@ -392,4 +395,148 @@ test("commitGroupShaForWorkflowRun groups commit/tag runs by SHA without workflo
     undefined,
     "PR-scoped workflow run does not collide with main commit block",
   );
+});
+
+async function loadChannelMessagesForGitHubFactUpsert({ onUpdate, onAppend }) {
+  const updateCommandIds = [];
+  const appendCommandIds = [];
+  const channelMessages = await loadCommonJsSourceModule(new URL("../src/channel-messages.ts", import.meta.url), (name) => {
+    if (name === "@xmatrix/db") return db;
+    if (name === "@xmatrix/protocol") return protocol;
+    if (name === "./postgres-message-authority") {
+      return {
+        withPostgresMessageRequestScope: async (_env, run) => run({}),
+        postgresMessageRoute: async () => ({ spaceId: "space-1" }),
+        postgresMessageUpdateGitHubFact: async (_env, input) => {
+          updateCommandIds.push(input.commandId);
+          return onUpdate(input, updateCommandIds.length - 1);
+        },
+        postgresMessageAppend: async (_env, _channelId, command) => {
+          appendCommandIds.push(command.commandId);
+          return onAppend(command, appendCommandIds.length - 1);
+        },
+        postgresMessageLiveAudience: async () => ({ recipientUserIds: [], instanceOwnerUserIds: [] }),
+      };
+    }
+    if (name === "./billing-notice") return { postBillingNotice: async () => {} };
+    if (name === "./connectors/result-retention") return { armAppResultRetention: async () => {} };
+    if (name === "./runtime-transport/runtime-principal-delivery") {
+      return {
+        deliverToAudience: async () => ({ wokenInstanceIds: [] }),
+        RUNTIME_CHANNEL_MESSAGE_URL: "https://runtime.invalid/message",
+        RUNTIME_CHANNEL_OBSERVABLE_EVENT_URL: "https://runtime.invalid/event",
+        runtimeJsonRequest: () => new Request("https://runtime.invalid"),
+      };
+    }
+    return {};
+  });
+  return { upsertChannelGitHubFact: channelMessages.upsertChannelGitHubFact, updateCommandIds, appendCommandIds };
+}
+
+test("upsertChannelGitHubFact recovers from concurrent message_exists and preserves retry commandId suffix at 200 chars", async () => {
+  const { MessageAuthorityError } = db;
+  const maxCommandId = `product:github-pull-request-follow:${"a".repeat(165)}`;
+  assert.equal(maxCommandId.length, 200);
+
+  const harness = await loadChannelMessagesForGitHubFactUpsert({
+    onUpdate: async (input, index) => {
+      if (index === 0) return null;
+      return {
+        outcome: input.merge({ xmatrixGitHubPullRequest: { event: "status", state: "ci_running" } }),
+        unchanged: false,
+        receipt: { sequence: 12, entityVersion: 2 },
+      };
+    },
+    onAppend: async () => {
+      throw new MessageAuthorityError("message_exists", 409, "Message already exists");
+    },
+  });
+
+  const result = await harness.upsertChannelGitHubFact({}, {
+    commandId: maxCommandId,
+    channelId: "channel-1",
+    messageId: "app:github:pr:lambdalabshq/xmatrix#2496:channel-1",
+    principal: { kind: "user", id: "user-1" },
+    merge: (existing) => ({
+      body: existing ? "updated" : "initial",
+      appMetadata: { xmatrixGitHubPullRequest: { event: "status", state: existing ? "ci_running" : "open" } },
+      unchanged: false,
+      terminal: false,
+    }),
+  });
+
+  assert.equal(result.mode, "edited");
+  assert.equal(result.outcome.body, "updated");
+  assert.equal(harness.appendCommandIds.length, 1);
+  assert.equal(harness.updateCommandIds.length, 2);
+  assert.equal(harness.updateCommandIds[0], maxCommandId);
+  assert.ok(harness.updateCommandIds[1].length <= 200);
+  assert.ok(harness.updateCommandIds[1].endsWith(":r1"), "retry suffix must not be truncated off 200-char commandIds");
+  assert.notEqual(harness.updateCommandIds[1], harness.updateCommandIds[0]);
+});
+
+test("upsertChannelGitHubFact retries message_version_conflict after create race and surfaces non-retryable conflicts", async () => {
+  const { MessageAuthorityError } = db;
+
+  const createThenEditRace = await loadChannelMessagesForGitHubFactUpsert({
+    onUpdate: async (input, index) => {
+      if (index === 0) return null;
+      if (index === 1) throw new MessageAuthorityError("message_version_conflict", 409, "Message version changed");
+      return {
+        outcome: input.merge({ xmatrixGitHubPullRequest: { event: "status", state: "open" } }),
+        unchanged: true,
+        receipt: { sequence: 12, entityVersion: 3 },
+      };
+    },
+    onAppend: async () => {
+      throw new MessageAuthorityError("message_exists", 409, "Message already exists");
+    },
+  });
+
+  const upsertInput = (commandId, merge = () => ({ body: "initial", appMetadata: {}, unchanged: false, terminal: false })) => ({
+    commandId,
+    channelId: "channel-1",
+    messageId: "app:github:pr:lambdalabshq/xmatrix#99:channel-1",
+    principal: { kind: "user", id: "user-1" },
+    merge,
+  });
+
+  const recovered = await createThenEditRace.upsertChannelGitHubFact(
+    {},
+    upsertInput("product:github-pull-request-follow:cmd-1:channel-1", () => ({
+      body: "same",
+      appMetadata: {},
+      unchanged: true,
+      terminal: false,
+    })),
+  );
+  assert.equal(recovered.mode, "unchanged");
+  assert.equal(createThenEditRace.updateCommandIds.length, 3);
+  assert.ok(createThenEditRace.updateCommandIds[2].endsWith(":r2"));
+
+  // A persistently missing mutable candidate with message_exists (e.g. deleted row) must surface message_exists cleanly.
+  const deletedRow = await loadChannelMessagesForGitHubFactUpsert({
+    onUpdate: async () => null,
+    onAppend: async () => {
+      throw new MessageAuthorityError("message_exists", 409, "Message already exists");
+    },
+  });
+  await assert.rejects(
+    () => deletedRow.upsertChannelGitHubFact({}, upsertInput("product:github-pull-request-follow:deleted:channel-1")),
+    (error) => error instanceof MessageAuthorityError && error.code === "message_exists" && error.status === 409,
+  );
+  assert.equal(deletedRow.appendCommandIds.length, 2);
+
+  // Non-retryable authority errors fail immediately on the first attempt.
+  const forbidden = await loadChannelMessagesForGitHubFactUpsert({
+    onUpdate: async () => {
+      throw new MessageAuthorityError("forbidden", 403, "Forbidden");
+    },
+    onAppend: async () => assert.fail("append must not run after forbidden"),
+  });
+  await assert.rejects(
+    () => forbidden.upsertChannelGitHubFact({}, upsertInput("product:github-pull-request-follow:forbidden:channel-1")),
+    (error) => error instanceof MessageAuthorityError && error.code === "forbidden" && error.status === 403,
+  );
+  assert.equal(forbidden.updateCommandIds.length, 1);
 });
