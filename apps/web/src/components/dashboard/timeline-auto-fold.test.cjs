@@ -662,3 +662,207 @@ test("Timeline adapter: applyAutoFoldToTimelineRows respects multi_event PR mode
   assert.equal(rows[5].autoFold?.kind, "completed_task");
   assert.equal(rows[5].autoFold?.id, "fold-task:prov-q");
 });
+
+test("Agent-initiated execution-backed tasks fold with plain-text initiator prefix, while execution-less Agent chatter stays unfolded", () => {
+  // 1. Agent claude:7 delegates to antigravity:1 with execution record -> folds with "claude:7: ..." and actor "antigravity:1".
+  const delegatedItems = [
+    makeItem({
+      messageId: "dispatch-1",
+      sequence: 1,
+      senderKind: "agent",
+      senderId: "agent-claude",
+      senderInstanceId: "inst-claude-7",
+      author: "claude:7",
+      body: "@antigravity:1 请把跨事折叠模块接进时间线，开 PR 贴号。",
+      sentAt: "2026-12-01T23:00:00.000Z",
+    }),
+    makeItem({
+      messageId: "dispatch-ack",
+      sequence: 2,
+      senderKind: "agent",
+      senderId: "agent-ag",
+      senderInstanceId: "inst-ag-1",
+      author: "antigravity:1",
+      replyToMessageId: "dispatch-1",
+      body: "收到",
+      sentAt: "2026-12-01T23:00:05.000Z",
+    }),
+    makeItem({
+      messageId: "dispatch-final",
+      sequence: 3,
+      senderKind: "agent",
+      senderId: "agent-ag",
+      senderInstanceId: "inst-ag-1",
+      author: "antigravity:1",
+      replyToMessageId: "dispatch-1",
+      body: "PR #2427 已开，16/16 E2E 全绿。",
+      sentAt: "2026-12-01T23:04:00.000Z",
+    }),
+  ];
+  const delegated = foldCompletedTimeline(delegatedItems, {
+    executions: [makeExecution({
+      sourceMessageId: "dispatch-1",
+      instanceId: "inst-ag-1",
+      agentName: "antigravity",
+      channelInstanceId: "1",
+      startedAt: "2026-12-01T23:00:02.000Z",
+      finishedAt: "2026-12-01T23:04:00.000Z",
+      finalReply: { messageId: "dispatch-final", committedAt: "2026-12-01T23:04:00.000Z" },
+    })],
+    lastReadSequence: 20,
+  });
+  assert.equal(delegated.length, 1);
+  assert.equal(delegated[0].kind, "completed_task");
+  assert.equal(delegated[0].id, "fold-task:dispatch-1");
+  assert.equal(delegated[0].summary.requestLead, "claude:7: 请把跨事折叠模块接进时间线，开 PR 贴号。");
+  assert.deepEqual(delegated[0].summary.actors, ["antigravity:1"]);
+  assert.equal(
+    delegated[0].summary.line,
+    "claude:7: 请把跨事折叠模块接进时间线，开 PR 贴号。 → PR #2427 已开，16/16 E2E 全绿。 · antigravity:1 · 4m",
+  );
+
+  // 2. Without execution records, Agent-to-Agent replies NEVER fold (fallback stays human-only).
+  const fallbackChatter = foldCompletedTimeline(delegatedItems, { lastReadSequence: 20 });
+  assert.equal(fallbackChatter.length, 3);
+  assert.equal(fallbackChatter.every((e) => e.kind === "item"), true);
+});
+
+test("Dual-role message (conclusion of Task A AND root of Task B) belongs to Task B; Task A uses prior substantive reply or stays unfolded", () => {
+  // Case A: Task A has an earlier substantive reply (a-mid) before dual-role message (dual-msg).
+  // Both Task A (request -> a-mid) and Task B (dual-msg -> b-final) fold cleanly without swallowing dual-msg!
+  const withPriorItems = [
+    makeItem({ messageId: "a-req", sequence: 1, body: "先做第一阶段的走查报告。" }),
+    makeItem({
+      messageId: "a-mid",
+      sequence: 2,
+      senderKind: "agent",
+      senderInstanceId: "inst-claude-7",
+      author: "claude:7",
+      replyToMessageId: "a-req",
+      body: "第一阶段 11 条卡点已整理完毕。",
+      sentAt: "2026-12-01T23:01:00.000Z",
+    }),
+    makeItem({
+      messageId: "dual-msg",
+      sequence: 3,
+      senderKind: "agent",
+      senderInstanceId: "inst-claude-7",
+      author: "claude:7",
+      replyToMessageId: "a-req",
+      body: "@antigravity:8 走查收尾完毕，请接下右栏和工作光标收口 PR。",
+      sentAt: "2026-12-01T23:02:00.000Z",
+    }),
+    makeItem({
+      messageId: "b-final",
+      sequence: 4,
+      senderKind: "agent",
+      senderInstanceId: "inst-ag-8",
+      author: "antigravity:8",
+      replyToMessageId: "dual-msg",
+      body: "PR #2420 已开并通过全量测试。",
+      sentAt: "2026-12-01T23:05:00.000Z",
+    }),
+  ];
+  const withPrior = foldCompletedTimeline(withPriorItems, {
+    executions: [
+      makeExecution({
+        id: "ex-a",
+        sourceMessageId: "a-req",
+        instanceId: "inst-claude-7",
+        agentName: "claude",
+        channelInstanceId: "7",
+        startedAt: "2026-12-01T23:00:01.000Z",
+        finishedAt: "2026-12-01T23:02:00.000Z",
+        finalReply: { messageId: "dual-msg", committedAt: "2026-12-01T23:02:00.000Z" },
+      }),
+      makeExecution({
+        id: "ex-b",
+        sourceMessageId: "dual-msg",
+        instanceId: "inst-ag-8",
+        agentName: "antigravity",
+        channelInstanceId: "8",
+        startedAt: "2026-12-01T23:02:01.000Z",
+        finishedAt: "2026-12-01T23:05:00.000Z",
+        finalReply: { messageId: "b-final", committedAt: "2026-12-01T23:05:00.000Z" },
+      }),
+    ],
+    lastReadSequence: 20,
+  });
+  assert.equal(withPrior.length, 2);
+  assert.equal(withPrior[0].kind, "completed_task");
+  assert.equal(withPrior[0].id, "fold-task:a-req");
+  assert.equal(withPrior[0].conclusion.messageId, "a-mid");
+  assert.deepEqual(withPrior[0].items.map((i) => i.messageId), ["a-req", "a-mid"]);
+  assert.equal(withPrior[1].kind, "completed_task");
+  assert.equal(withPrior[1].id, "fold-task:dual-msg");
+  assert.equal(withPrior[1].request.messageId, "dual-msg");
+  assert.equal(withPrior[1].conclusion.messageId, "b-final");
+
+  // Case B: Task A has NO substantive reply before dual-msg (only an ack) -> Task A stays unfolded, Task B folds!
+  const withoutPriorItems = [
+    makeItem({ messageId: "c-req", sequence: 10, body: "确认一下方案。" }),
+    makeItem({
+      messageId: "c-ack",
+      sequence: 11,
+      senderKind: "agent",
+      senderInstanceId: "inst-claude-7",
+      author: "claude:7",
+      replyToMessageId: "c-req",
+      body: "收到",
+      sentAt: "2026-12-01T23:10:05.000Z",
+    }),
+    makeItem({
+      messageId: "dual-only",
+      sequence: 12,
+      senderKind: "agent",
+      senderInstanceId: "inst-claude-7",
+      author: "claude:7",
+      replyToMessageId: "c-req",
+      body: "@antigravity:1 方案通过，请开始实现跨事折叠。",
+      sentAt: "2026-12-01T23:11:00.000Z",
+    }),
+    makeItem({
+      messageId: "d-final",
+      sequence: 13,
+      senderKind: "agent",
+      senderInstanceId: "inst-ag-1",
+      author: "antigravity:1",
+      replyToMessageId: "dual-only",
+      body: "已实现并开 PR #2427。",
+      sentAt: "2026-12-01T23:14:00.000Z",
+    }),
+  ];
+  const withoutPrior = foldCompletedTimeline(withoutPriorItems, {
+    executions: [
+      makeExecution({
+        id: "ex-c",
+        sourceMessageId: "c-req",
+        instanceId: "inst-claude-7",
+        agentName: "claude",
+        channelInstanceId: "7",
+        startedAt: "2026-12-01T23:10:01.000Z",
+        finishedAt: "2026-12-01T23:11:00.000Z",
+        finalReply: { messageId: "dual-only", committedAt: "2026-12-01T23:11:00.000Z" },
+      }),
+      makeExecution({
+        id: "ex-d",
+        sourceMessageId: "dual-only",
+        instanceId: "inst-ag-1",
+        agentName: "antigravity",
+        channelInstanceId: "1",
+        startedAt: "2026-12-01T23:11:01.000Z",
+        finishedAt: "2026-12-01T23:14:00.000Z",
+        finalReply: { messageId: "d-final", committedAt: "2026-12-01T23:14:00.000Z" },
+      }),
+    ],
+    lastReadSequence: 20,
+  });
+  assert.equal(withoutPrior.length, 3);
+  assert.equal(withoutPrior[0].kind, "item");
+  assert.equal(withoutPrior[0].item.messageId, "c-req");
+  assert.equal(withoutPrior[1].kind, "item");
+  assert.equal(withoutPrior[1].item.messageId, "c-ack");
+  assert.equal(withoutPrior[2].kind, "completed_task");
+  assert.equal(withoutPrior[2].id, "fold-task:dual-only");
+  assert.equal(withoutPrior[2].conclusion.messageId, "d-final");
+});

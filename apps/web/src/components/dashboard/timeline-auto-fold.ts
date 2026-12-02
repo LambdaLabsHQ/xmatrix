@@ -260,7 +260,8 @@ function stripFormatting(raw: string): string {
     .replace(/```[\s\S]*?```/gu, " ")
     .replace(/`([^`]+)`/gu, "$1")
     .replace(/\[([^\]]+)\]\([^)]+\)/gu, "$1")
-    .replace(/[*_~#>]+/gu, " ")
+    .replace(/^(?:#{1,6}\s+|>\s*)/gmu, "")
+    .replace(/[*_~]+/gu, " ")
     .replace(/\s+/gu, " ")
     .trim();
 }
@@ -463,9 +464,10 @@ function collectPrRefsTouchedByItems(items: readonly TimelineItem[]): string[] {
   return [...keys];
 }
 
-function isHumanRequestCandidate(item: TimelineItem): boolean {
+/** Any committed human or Agent message that can anchor an execution-backed task. */
+function isExecutionRootCandidate(item: TimelineItem): boolean {
   return (
-    item.senderKind === "user" &&
+    (item.senderKind === "user" || item.senderKind === "agent") &&
     !item.recalledAt &&
     !item.isEvent &&
     item.sendStatus !== "pending" &&
@@ -473,6 +475,10 @@ function isHumanRequestCandidate(item: TimelineItem): boolean {
     item.sendStatus !== "failed" &&
     Boolean(item.messageId)
   );
+}
+
+function isHumanRequestCandidate(item: TimelineItem): boolean {
+  return item.senderKind === "user" && isExecutionRootCandidate(item);
 }
 
 function isAgentBlock(item: TimelineItem): boolean {
@@ -486,7 +492,11 @@ function buildTaskSummary(
   executions: readonly SerializedAgentMessageExecution[],
   context: AutoFoldContext,
 ): CompletedTaskFoldSummary {
-  const requestLead = extractLeadSentence(request.body, REQUEST_LEAD_MAX_CHARS) || "请求";
+  const rawRequestLead = extractLeadSentence(request.body, REQUEST_LEAD_MAX_CHARS) || "请求";
+  const requesterPrefix = request.senderKind === "agent" && request.author.trim()
+    ? `${request.author.trim()}: `
+    : "";
+  const requestLead = `${requesterPrefix}${rawRequestLead}`;
   const conclusionLead = extractLeadSentence(conclusion.body, CONCLUSION_LEAD_MAX_CHARS) || "已完成";
 
   const actors: string[] = [];
@@ -693,7 +703,27 @@ export function foldCompletedTimeline(
     if (msgId) indexByMessageId.set(msgId, i);
   }
 
-  // --- Pass 3: Assemble completed tasks anchored at human requests ---
+  // Messages that start a subsequent execution (human OR Agent) own their own task:
+  // an earlier task must never swallow a dual-role message that delegates the next task.
+  const executionRootIds = new Set<string>();
+  for (const [sourceId, execs] of executionsBySource.entries()) {
+    if (execs.length === 0) continue;
+    const idx = indexByMessageId.get(sourceId);
+    if (idx !== undefined && isExecutionRootCandidate(items[idx]!)) {
+      executionRootIds.add(sourceId);
+    } else {
+      // Also allow a prompt retired into `#2418` `documentProvenance`.
+      for (const item of items) {
+        const prov = (item as TimelineItem & { documentProvenance?: TimelineItem }).documentProvenance;
+        if (prov?.messageId === sourceId && isExecutionRootCandidate(prov)) {
+          executionRootIds.add(sourceId);
+          break;
+        }
+      }
+    }
+  }
+
+  // --- Pass 3: Assemble completed tasks anchored at human requests or execution-backed Agent requests ---
   interface TaskFoldGroup {
     id: string;
     anchorIndex: number;
@@ -717,9 +747,16 @@ export function foldCompletedTimeline(
       isAgentBlock(itemAtRoot),
     );
     const request = isProvenanceWrapped ? provenancePrompt! : itemAtRoot;
-    if (!isProvenanceWrapped && !isHumanRequestCandidate(request)) continue;
-    const rootMsgId = request.messageId!;
+    const rootMsgId = request.messageId;
+    if (!rootMsgId) continue;
     const rootExecutions = executionsBySource.get(rootMsgId) ?? [];
+
+    // Execution-backed path accepts human OR Agent roots; fallback path accepts human requests ONLY.
+    if (rootExecutions.length > 0) {
+      if (!isProvenanceWrapped && !isExecutionRootCandidate(request)) continue;
+    } else {
+      if (!isProvenanceWrapped && !isHumanRequestCandidate(request)) continue;
+    }
 
     // Collect indices belonging to this request's execution(s).
     const memberIndices = new Set<number>([rootIndex]);
@@ -731,28 +768,47 @@ export function foldCompletedTimeline(
       if (!allCompleted) continue;
 
       const finalIndices: number[] = [];
+      let dualRoleUpperIdx: number | undefined;
       for (const exec of rootExecutions) {
         const finalId = exec.finalReply?.messageId;
         if (!finalId) continue;
         const idx = indexByMessageId.get(finalId);
         const validPosition = isProvenanceWrapped ? idx !== undefined && idx >= rootIndex : idx !== undefined && idx > rootIndex;
-        if (validPosition && !claimedIndices.has(idx!) && !prIndexOwner.has(idx!)) {
-          memberIndices.add(idx!);
-          finalIndices.push(idx!);
+        if (!validPosition || claimedIndices.has(idx!) || prIndexOwner.has(idx!)) continue;
+        // Dual-role message (conclusion of this task AND root of the next execution): reserve it for the next task!
+        if (finalId !== rootMsgId && executionRootIds.has(finalId)) {
+          dualRoleUpperIdx = dualRoleUpperIdx === undefined ? idx! : Math.max(dualRoleUpperIdx, idx!);
+          continue;
         }
+        memberIndices.add(idx!);
+        finalIndices.push(idx!);
       }
-      if (finalIndices.length === 0) continue;
-      conclusionIndex = Math.max(...finalIndices);
+
+      const scanCeiling = finalIndices.length > 0
+        ? Math.max(...finalIndices)
+        : dualRoleUpperIdx !== undefined
+          ? dualRoleUpperIdx - 1
+          : undefined;
+      if (scanCeiling === undefined || scanCeiling < rootIndex) continue;
 
       // Absorb intermediate process replies & work blocks from the same execution instances within window.
       for (const exec of rootExecutions) {
         const execStartMs = Math.min(Date.parse(request.sentAt), Date.parse(exec.startedAt));
         const execEndMs = Date.parse(exec.finalReply?.committedAt ?? exec.finishedAt ?? exec.updatedAt);
         const execFinalIdx = exec.finalReply?.messageId ? indexByMessageId.get(exec.finalReply.messageId) : undefined;
-        const upperIdx = execFinalIdx ?? conclusionIndex;
+        const execIsDualRole = Boolean(
+          exec.finalReply?.messageId &&
+          exec.finalReply.messageId !== rootMsgId &&
+          executionRootIds.has(exec.finalReply.messageId),
+        );
+        const upperIdx = execFinalIdx !== undefined
+          ? (execIsDualRole ? execFinalIdx - 1 : execFinalIdx)
+          : scanCeiling;
         for (let idx = rootIndex + 1; idx <= upperIdx; idx += 1) {
           if (claimedIndices.has(idx) || prIndexOwner.has(idx) || memberIndices.has(idx)) continue;
           const candidate = items[idx]!;
+          // Never absorb a message that anchors another execution.
+          if (candidate.messageId && executionRootIds.has(candidate.messageId)) continue;
           const sameParent = parentIdOf(candidate) === rootMsgId;
           // Fold bare runtime receipts (`[result] Interrupted ...`) addressed to this request alongside Agent blocks.
           if (sameParent && isBareReceiptItem(candidate)) {
@@ -773,12 +829,28 @@ export function foldCompletedTimeline(
           }
         }
       }
+
+      if (finalIndices.length > 0) {
+        conclusionIndex = Math.max(...finalIndices);
+      } else {
+        // Every finalReply was reserved as a subsequent task's root: fall back to the last substantive reply before it.
+        const priorSubstantive = [...memberIndices]
+          .filter((idx) => isProvenanceWrapped || idx !== rootIndex)
+          .filter((idx) => {
+            const item = items[idx]!;
+            return isAgentBlock(item) && !isWorkItem(item) && !isProcessAckBody(item.body);
+          })
+          .sort((a, b) => a - b);
+        if (priorSubstantive.length === 0) continue;
+        conclusionIndex = priorSubstantive[priorSubstantive.length - 1]!;
+      }
     } else {
       // Fallback when execution records are unavailable: group direct Agent replies and bare receipts under this request.
       const directReplyIndices: number[] = isProvenanceWrapped ? [rootIndex] : [];
       for (let idx = rootIndex + 1; idx < items.length; idx += 1) {
         if (claimedIndices.has(idx) || prIndexOwner.has(idx)) continue;
         const candidate = items[idx]!;
+        if (candidate.messageId && executionRootIds.has(candidate.messageId)) continue;
         if (parentIdOf(candidate) !== rootMsgId) continue;
         if (isBareReceiptItem(candidate)) {
           memberIndices.add(idx);
