@@ -229,15 +229,7 @@ export class PostgresMachineDaemonPort implements MachineDaemonSocketBackend {
       return activationReceipt(recordValue(result.activation, "activation"), message.requestId);
     }
     if (message.type === "machine_command_lease_renew") {
-      const controlId = requiredString(message.controlId, "controlId");
-      const requestId = requiredString(message.requestId, "requestId");
-      const relayLease = messageRelayLease(message);
-      if (!relayLease) throw new RuntimeClientOperationError("machine_command_lease_evidence_required");
-      const result = await this.dependencies.daemonCommand({
-        ...sessionCommand(session, "renew", message, relayLease),
-        controlId,
-        leaseMs: 60_000,
-      });
+      const { controlId, requestId, result } = await this.renewCommandLease(session, message);
       return {
         type: "machine_command_lease_renewed",
         requestId,
@@ -248,15 +240,7 @@ export class PostgresMachineDaemonPort implements MachineDaemonSocketBackend {
     if (message.type === "machine_command_admitted") {
       const admissionStarted = performance.now();
       try {
-        const controlId = requiredString(message.controlId, "controlId");
-        const requestId = requiredString(message.requestId, "requestId");
-        const relayLease = messageRelayLease(message);
-        if (!relayLease) throw new RuntimeClientOperationError("machine_command_lease_evidence_required");
-        const result = await this.dependencies.daemonCommand({
-          ...sessionCommand(session, "renew", message, relayLease),
-          controlId,
-          leaseMs: 60_000,
-        });
+        const { controlId, requestId, result } = await this.renewCommandLease(session, message);
         if (message.launchId && message.channelId) {
           await this.dependencies.launchUpdate({
             launchId: message.launchId,
@@ -642,6 +626,22 @@ export class PostgresMachineDaemonPort implements MachineDaemonSocketBackend {
     }
   }
 
+  private async renewCommandLease(
+    session: Readonly<MachineDaemonRuntimeSession>,
+    message: Extract<MachineDaemonClientMessage, { type: "machine_command_lease_renew" | "machine_command_admitted" }>,
+  ) {
+    const controlId = requiredString(message.controlId, "controlId");
+    const requestId = requiredString(message.requestId, "requestId");
+    const relayLease = messageRelayLease(message);
+    if (!relayLease) throw new RuntimeClientOperationError("machine_command_lease_evidence_required");
+    const result = await this.dependencies.daemonCommand({
+      ...sessionCommand(session, "renew", message, relayLease),
+      controlId,
+      leaseMs: 60_000,
+    });
+    return { controlId, requestId, result };
+  }
+
   async claimCommands(
     session: Readonly<MachineDaemonRuntimeSession>,
     commandTypes: readonly ("spawn" | "stop" | "cleanup" | "request_resolve" | "recover_reply" | "quota_probe" |
@@ -652,29 +652,28 @@ export class PostgresMachineDaemonPort implements MachineDaemonSocketBackend {
     const claimStarted = performance.now();
     let result: Record<string, unknown>;
     try {
+      const gatedTypes: ReadonlyArray<readonly [string, string]> = [
+        ["quota_probe", "machine_quota_probe_v2"],
+        ["harness_action", MACHINE_HARNESS_ACTION_CAPABILITY],
+        ["worktree_action", MACHINE_WORKTREE_ACTION_CAPABILITY],
+        ["text_task", MACHINE_TEXT_TASK_CAPABILITY],
+        ["sleep", MACHINE_SLEEP_CAPABILITY],
+        ["log_excerpt", MACHINE_LOG_EXCERPT_CAPABILITY],
+      ];
+      const gatedMap = new Map(gatedTypes);
+      const effectiveCommandTypes = [
+        ...commandTypes.filter(type => !gatedMap.has(type) || session.capabilities.includes(gatedMap.get(type)!)),
+        ...(session.capabilities.includes("reply_recovery_v1") && !commandTypes.includes("recover_reply") ? ["recover_reply"] : []),
+        ...gatedTypes
+          .filter(([type, cap]) => session.capabilities.includes(cap) && !commandTypes.includes(type as (typeof commandTypes)[number]))
+          .map(([type]) => type),
+      ];
       result = await this.dependencies.daemonCommand({
         ...sessionCommand(session, "report"),
         commandId: runtimeCommandId("machine-claim"),
         action: "claim",
         eventType: undefined,
-        commandTypes: [...commandTypes.filter(type => (type !== "quota_probe" || session.capabilities.includes("machine_quota_probe_v2")) &&
-            (type !== "harness_action" || session.capabilities.includes(MACHINE_HARNESS_ACTION_CAPABILITY)) &&
-            (type !== "worktree_action" || session.capabilities.includes(MACHINE_WORKTREE_ACTION_CAPABILITY)) &&
-            (type !== "text_task" || session.capabilities.includes(MACHINE_TEXT_TASK_CAPABILITY)) &&
-            (type !== "sleep" || session.capabilities.includes(MACHINE_SLEEP_CAPABILITY)) &&
-            (type !== "log_excerpt" || session.capabilities.includes(MACHINE_LOG_EXCERPT_CAPABILITY))),
-          ...(session.capabilities.includes("reply_recovery_v1") && !commandTypes.includes("recover_reply") ? ["recover_reply"] : []),
-          ...(session.capabilities.includes("machine_quota_probe_v2") && !commandTypes.includes("quota_probe") ? ["quota_probe"] : []),
-          ...(session.capabilities.includes(MACHINE_HARNESS_ACTION_CAPABILITY) && !commandTypes.includes("harness_action")
-            ? ["harness_action"] : []),
-          ...(session.capabilities.includes(MACHINE_WORKTREE_ACTION_CAPABILITY) && !commandTypes.includes("worktree_action")
-            ? ["worktree_action"] : []),
-          ...(session.capabilities.includes(MACHINE_TEXT_TASK_CAPABILITY) && !commandTypes.includes("text_task")
-            ? ["text_task"] : []),
-          ...(session.capabilities.includes(MACHINE_SLEEP_CAPABILITY) && !commandTypes.includes("sleep")
-            ? ["sleep"] : []),
-          ...(session.capabilities.includes(MACHINE_LOG_EXCERPT_CAPABILITY) && !commandTypes.includes("log_excerpt")
-            ? ["log_excerpt"] : [])],
+        commandTypes: effectiveCommandTypes,
         // Reverse push is primary; lease covers in-flight host execution until
         // complete. Daemons using inline spawn admission skip the immediate
         // HTTP renew preflight, so they claim the full 60 s spawn window upfront.
