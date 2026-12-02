@@ -61,30 +61,31 @@ test("the bar rides the row's top edge on paper and leaves its first line readab
     row.boundingBox(),
     row.getByText("Progress: the menu is gone").boundingBox(),
   ]);
-  expect(cardBox!.y).toBeLessThan(rowBox!.y);
-  // It stands on the row's top edge: its bottom meets the hover tone's top.
-  expect(Math.abs(cardBox!.y + cardBox!.height - rowBox!.y)).toBeLessThanOrEqual(0.5);
-  // At most the leading above the first line's glyphs, never the glyphs.
-  expect(cardBox!.y + cardBox!.height).toBeLessThanOrEqual(textBox!.y + 5);
+  // The compact bar rides inside the row's own top margin rail (neither hanging onto the
+  // preceding block's last line nor overlapping this block's first line).
+  expect(cardBox!.y).toBeGreaterThanOrEqual(rowBox!.y);
+  expect(cardBox!.y + cardBox!.height).toBeLessThanOrEqual(textBox!.y + 1);
 
   // Edit and Recall are only for one's own messages.
   await expect(card.getByRole("button", { name: "Edit message" })).toHaveCount(0);
   await expect(card.getByRole("button", { name: "More actions" })).toHaveCount(0);
   await page.screenshot({ path: test.info().outputPath("message-hover-toolbar.png"), clip: {
-    x: rowBox!.x, y: rowBox!.y - 40, width: rowBox!.width, height: rowBox!.height + 40,
+    x: rowBox!.x, y: rowBox!.y - 20, width: rowBox!.width, height: rowBox!.height + 20,
   } });
 });
 
-test("the first row's bar stays inside the timeline", async ({ page }) => {
+test("the first row's bar stays inside the timeline and never intersects its first line", async ({ page }) => {
   const { first } = await open(page, OTHER);
   await first.hover();
   const card = first.getByRole("toolbar", { name: "Message actions" });
   await expect(first.locator(".app-message-hover-toolbar")).toHaveCSS("opacity", "1");
-  const [cardBox, timelineBox] = await Promise.all([
+  const [cardBox, timelineBox, textBox] = await Promise.all([
     card.boundingBox(),
     page.locator(".app-message-timeline").boundingBox(),
+    first.getByText("Starting on the page tree.").boundingBox(),
   ]);
   expect(cardBox!.y).toBeGreaterThanOrEqual(timelineBox!.y);
+  expect(cardBox!.y + cardBox!.height).toBeLessThanOrEqual(textBox!.y + 1);
 });
 
 test("a common reaction is one click, and R replies to the message under the pointer", async ({ page }) => {

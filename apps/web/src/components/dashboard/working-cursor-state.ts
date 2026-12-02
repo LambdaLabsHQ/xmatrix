@@ -146,6 +146,55 @@ export function formatWorkingCursorAction(
   }
 }
 
+/**
+ * Formats a concise text-only margin badge (`claude:7 正在改`, `antigravity:1 在等你`)
+ * for the top-right corner of a block actively targeted by one or more Agents.
+ */
+export function formatWorkingCursorBlockTag(
+  records: readonly WorkingPresenceRecord[],
+  currentUserId?: string | null,
+): { text: string; waitingOnViewer: boolean } | null {
+  if (records.length === 0) return null;
+  const priority = (record: WorkingPresenceRecord): number => {
+    if (isWorkingCursorWaitingOnViewer(record, currentUserId)) return 4;
+    if (record.verb === "editing") return 3;
+    if (record.verb === "writing") return 2;
+    return 1;
+  };
+  let primary = records[0]!;
+  for (let index = 1; index < records.length; index += 1) {
+    const candidate = records[index]!;
+    if (priority(candidate) > priority(primary) || (priority(candidate) === priority(primary) && candidate.since > primary.since)) {
+      primary = candidate;
+    }
+  }
+  const waitingOnViewer = isWorkingCursorWaitingOnViewer(primary, currentUserId);
+  const rawName = (primary.actor.name || primary.actor.id).trim().replace(/^@+/, "");
+  let verbText: string;
+  switch (primary.verb) {
+    case "editing":
+      verbText = "正在改";
+      break;
+    case "writing":
+      verbText = "正在写";
+      break;
+    case "thinking":
+      verbText = "思考中";
+      break;
+    case "reading":
+      verbText = "在看";
+      break;
+    case "waiting":
+      verbText = waitingOnViewer ? "在等你" : primary.waitingOn?.kind === "ci" ? "在等 CI" : "等待中";
+      break;
+    default:
+      verbText = "在干活";
+      break;
+  }
+  const suffix = records.length > 1 ? ` +${records.length - 1}` : "";
+  return { text: `${rawName} ${verbText}${suffix}`, waitingOnViewer };
+}
+
 /** Formats elapsed time since `since` ms into compact `12s` / `3m 15s` / `1h 5m`. */
 export function formatWorkingCursorElapsed(since: number, now: number): string {
   const totalSeconds = Math.max(0, Math.floor((now - since) / 1_000));

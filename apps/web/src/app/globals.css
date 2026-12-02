@@ -1076,13 +1076,13 @@
        above must not inflate its participant stack past the chip and let
        `overflow: hidden` clip the round faces. The pill back to a person's
        message is the same height. */
-    .xmatrix-app .app-message-timeline :is(.app-thread-summary, .app-timeline-human-above, .app-work-fold) .identity-avatar-face {
+    .xmatrix-app .app-message-timeline-frame :is(.app-thread-summary, .app-timeline-human-above, .app-work-fold) .identity-avatar-face {
       width: 1.25rem;
       height: 1.25rem;
       font-size: 0.625rem;
     }
 
-    .xmatrix-app .app-message-timeline :is(.app-thread-summary, .app-timeline-human-above, .app-work-fold) .identity-avatar-face > svg {
+    .xmatrix-app .app-message-timeline-frame :is(.app-thread-summary, .app-timeline-human-above, .app-work-fold) .identity-avatar-face > svg {
       width: 0.75rem;
       height: 0.75rem;
     }
@@ -2298,21 +2298,18 @@ html:not([data-highlight-inherit]) ::highlight(page-find-current) {
     pointer-events: auto;
   }
 
-  /* Pad the chat history so the last message clears the floating composer. When a
-     work dock is present, .app-message-timeline-work-dock-offset supplies a larger
-     pad and wins via higher specificity. */
-  .xmatrix-app .app-message-timeline:not([data-document-tail-flow]) {
-    scroll-padding-bottom: calc(var(--app-composer-height, 8.5rem) + 0.75rem);
+  /* The timeline frame reserves the dock/composer gutter outside the scrollport so
+     prose never bleeds behind the bottom dock; keep a light 12px tail inside the scroller. */
+  .xmatrix-app .app-message-timeline {
+    scroll-padding-bottom: 0.75rem;
   }
 
-  .xmatrix-app .app-message-timeline:not([data-document-tail-flow]) > div {
-    padding-bottom: calc(var(--app-composer-height, 8.5rem) + 0.75rem);
+  .xmatrix-app .app-message-timeline > div {
+    padding-bottom: 0.75rem;
   }
 
-  /* Virtuoso's root is no longer the measured end of the message content.
-     Apply the established tail clearance to its Footer as well. */
-  .xmatrix-app .app-message-timeline:not([data-document-tail-flow]) .app-message-timeline-scroll-end {
-    padding-bottom: calc(var(--app-composer-height, 8.5rem) + 0.75rem);
+  .xmatrix-app .app-message-timeline-scroll-end {
+    padding-bottom: 0.75rem;
   }
 
 }
@@ -2426,24 +2423,18 @@ html:not([data-highlight-inherit]) ::highlight(page-find-current) {
 
 }
 
-/* Measured bottom-dock clearance (Pending approvals & Space allowance notices),
-   constant only as the pre-measurement fallback. */
+/* Dock clearance now lives on .app-message-timeline-frame outside the scrollport so
+   scrolled prose never bleeds under the bottom dock; keep 12px tail margin inside. */
 .xmatrix-app .app-message-timeline-work-dock-offset {
-  scroll-padding-bottom: calc(
-    var(--app-channel-bottom-dock-clearance, calc(7.5rem + var(--app-safe-area-bottom))) + 0.75rem
-  ) !important;
+  scroll-padding-bottom: 0.75rem !important;
 }
 
 .xmatrix-app .app-message-timeline-work-dock-offset > div {
-  padding-bottom: calc(
-    var(--app-channel-bottom-dock-clearance, calc(7.5rem + var(--app-safe-area-bottom))) + 0.75rem
-  ) !important;
+  padding-bottom: 0.75rem !important;
 }
 
 .xmatrix-app .app-message-timeline-scroll-end-work-dock {
-  padding-bottom: calc(
-    var(--app-channel-bottom-dock-clearance, calc(7.5rem + var(--app-safe-area-bottom))) + 0.75rem
-  ) !important;
+  padding-bottom: 0.75rem !important;
 }
 
 .xmatrix-app .app-channel-bottom-dock {
@@ -2627,21 +2618,15 @@ html:not([data-highlight-inherit]) ::highlight(page-find-current) {
 
 @media (max-width: 767px) {
   .xmatrix-app .app-message-timeline-work-dock-offset {
-    scroll-padding-bottom: calc(
-      var(--app-channel-bottom-dock-clearance, calc(7.25rem + var(--app-safe-area-bottom))) + 0.75rem
-    ) !important;
+    scroll-padding-bottom: 0.75rem !important;
   }
 
   .xmatrix-app .app-message-timeline-work-dock-offset > div {
-    padding-bottom: calc(
-      var(--app-channel-bottom-dock-clearance, calc(7.25rem + var(--app-safe-area-bottom))) + 0.75rem
-    ) !important;
+    padding-bottom: 0.75rem !important;
   }
 
   .xmatrix-app .app-message-timeline-scroll-end-work-dock {
-    padding-bottom: calc(
-      var(--app-channel-bottom-dock-clearance, calc(7.25rem + var(--app-safe-area-bottom))) + 0.75rem
-    ) !important;
+    padding-bottom: 0.75rem !important;
   }
 
   .xmatrix-app .app-channel-bottom-dock {
@@ -4769,16 +4754,16 @@ html[data-app-theme] .xmatrix-app.xmatrix-app.xmatrix-app.xmatrix-app .app-share
 
   .xmatrix-app.xmatrix-app-shell .app-message-timeline {
     background: transparent !important;
-    scroll-padding-bottom: calc(var(--app-composer-height, 5rem) + var(--mobile-bottom-safe) + 1.625rem) !important;
+    scroll-padding-bottom: 0.75rem !important;
   }
 
   .xmatrix-app.xmatrix-app-shell .app-message-timeline > div {
     padding-top: 0.75rem !important;
-    padding-bottom: calc(var(--app-composer-height, 5rem) + var(--mobile-bottom-safe) + 1.625rem) !important;
+    padding-bottom: 0.75rem !important;
   }
 
   .xmatrix-app.xmatrix-app-shell .app-message-timeline-scroll-end {
-    padding-bottom: calc(var(--app-composer-height, 5rem) + var(--mobile-bottom-safe) + 1.625rem) !important;
+    padding-bottom: 0.75rem !important;
   }
 
   /* Channel detail: do not let the timeline scroll *under* the title bar.
