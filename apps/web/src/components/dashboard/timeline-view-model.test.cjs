@@ -5,12 +5,10 @@ require("./typescript-require.cjs").installTypeScriptRequire();
 const {
   collectVisibleRowScopes,
   computeExposedHighWater,
-  EMPTY_RETAINED_EXECUTIONS,
   expandInvocationScope,
   groupBySourceMessageId,
   heldScope,
   MAX_VISIBLE_INVOCATION_SCOPE_IDS,
-  mergeRetainedExecutions,
   reactionReactorsSummary,
   resolveNextFirstItemIndex,
   selectInvocationPlaceholderData,
@@ -146,50 +144,43 @@ test("Law 8: shareMapValues preserves identical map and per-key references acros
   assert.deepEqual(merged.get("m2"), [{ id: "l2" }, { id: "l3" }]);
 });
 
-test("Law 9: collectVisibleRowScopes expands autoFold items, documentProvenance, and visible reply parent invocation sources", () => {
+test("Law 9: collectVisibleRowScopes expands autoFold items and visible reply parent invocation sources", () => {
   const t1Src = { id: "message:t1-src", messageId: "t1-src", senderKind: "agent", body: "@antigravity:1 fix it", sentAt: "2026-12-02T01:00:00.000Z" };
   const t1Fin = { id: "message:t1-fin", messageId: "t1-fin", senderKind: "agent", replyToMessageId: "t1-src", body: "done", sentAt: "2026-12-02T01:05:00.000Z" };
-  const t2Req = { id: "message:t2-req", messageId: "t2-req", senderKind: "user", body: "review", sentAt: "2026-12-02T01:10:00.000Z" };
-  const t2Dual = { id: "message:t2-dual", messageId: "t2-dual", senderKind: "agent", replyToMessageId: "t2-req", body: "@antigravity:8 take over", sentAt: "2026-12-02T01:11:00.000Z" };
   const t3Src = { id: "message:t3-src", messageId: "t3-src", senderKind: "agent", body: "@antigravity:2 clean css", sentAt: "2026-12-02T01:20:00.000Z" };
   const t3Fin = { id: "message:t3-fin", messageId: "t3-fin", senderKind: "agent", replyToMessageId: "t3-src", body: "cleaned", sentAt: "2026-12-02T01:25:00.000Z" };
 
-  const timelineById = new Map([t1Src, t1Fin, t2Req, t2Dual, t3Src, t3Fin].map((m) => [m.messageId, m]));
+  const timelineById = new Map([t1Src, t1Fin, t3Src, t3Fin].map((m) => [m.messageId, m]));
 
-  const foldedTaskRow = {
-    id: "fold-task:t1-src",
-    messageId: "fold-task:t1-src",
-    senderKind: "agent",
-    body: "summary",
+  const foldedPrRow = {
+    id: "fold-pr:lambdalabshq/xmatrix#2402",
+    messageId: "fold-pr:lambdalabshq/xmatrix#2402",
+    senderKind: "app",
+    body: "PR #2402",
     sentAt: t1Fin.sentAt,
-    autoFold: { kind: "completed_task", items: [t1Src, t1Fin] },
-  };
-  const provenanceRow = {
-    ...t2Dual,
-    documentProvenance: t2Req,
+    autoFold: { kind: "pr_lifecycle", items: [t1Src, t1Fin] },
   };
   // t3Fin is visible while t3Src is just above the viewport: t3Src must still be included via replyTo parent!
   const scopes = collectVisibleRowScopes(
-    [{ data: foldedTaskRow }, { data: provenanceRow }, { data: t3Fin }],
+    [{ data: foldedPrRow }, { data: t3Fin }],
     timelineById,
   );
-  assert.deepEqual(scopes.invocationIds, ["t1-src", "t2-dual", "t2-req", "t3-src"]);
-  assert.deepEqual(scopes.agentIds, ["t1-src", "t2-dual", "t3-fin", "t1-fin"]);
+  assert.deepEqual(scopes.invocationIds, ["t1-src", "t3-src"]);
+  assert.deepEqual(scopes.agentIds, ["t1-src", "t3-fin", "t1-fin"]);
 });
 
 test("Law 9b: collectVisibleRowScopes caps invocationIds at maxInvocationIds prioritizing unfolded rows and fold roots over secondary children", () => {
   assert.equal(MAX_VISIBLE_INVOCATION_SCOPE_IDS, 1_000);
   const items = [];
   const rows = [];
-  // Build 30 folded tasks each containing 40 human invocation sources (1,200 total > 1,000 cap) + 1 unfolded live row.
-  for (let task = 0; task < 30; task += 1) {
+  for (let group = 0; group < 30; group += 1) {
     const foldChildren = [];
     for (let child = 0; child < 40; child += 1) {
       const msg = {
-        id: `message:f${task}-c${child}`,
-        messageId: `f${task}-c${child}`,
+        id: `message:f${group}-c${child}`,
+        messageId: `f${group}-c${child}`,
         senderKind: "user",
-        body: `task ${task} msg ${child}`,
+        body: `group ${group} msg ${child}`,
         sentAt: "2026-12-02T01:00:00.000Z",
       };
       items.push(msg);
@@ -197,12 +188,12 @@ test("Law 9b: collectVisibleRowScopes caps invocationIds at maxInvocationIds pri
     }
     rows.push({
       data: {
-        id: `fold-task:f${task}-c0`,
-        messageId: `fold-task:f${task}-c0`,
-        senderKind: "agent",
+        id: `fold-pr:lambdalabshq/xmatrix#${2400 + group}`,
+        messageId: `fold-pr:lambdalabshq/xmatrix#${2400 + group}`,
+        senderKind: "app",
         body: "summary",
         sentAt: "2026-12-02T01:00:00.000Z",
-        autoFold: { kind: "completed_task", items: foldChildren },
+        autoFold: { kind: "pr_lifecycle", items: foldChildren },
       },
     });
   }
@@ -219,82 +210,11 @@ test("Law 9b: collectVisibleRowScopes caps invocationIds at maxInvocationIds pri
   const timelineById = new Map(items.map((m) => [m.messageId, m]));
   const scopes = collectVisibleRowScopes(rows, timelineById);
   assert.equal(scopes.invocationIds.length, MAX_VISIBLE_INVOCATION_SCOPE_IDS);
-  // Every folded task root AND the unfolded live tail row must be included ahead of secondary children.
-  for (let task = 0; task < 30; task += 1) {
-    assert.ok(scopes.invocationIds.includes(`f${task}-c0`), `missing root f${task}-c0`);
+  for (let group = 0; group < 30; group += 1) {
+    assert.ok(scopes.invocationIds.includes(`f${group}-c0`), `missing root f${group}-c0`);
   }
   assert.ok(scopes.invocationIds.includes("live-tail"));
-
-  // Truncated secondary IDs that were previously fetched stay retained by mergeRetainedExecutions.
-  const droppedId = "f29-c39";
-  assert.equal(scopes.invocationIds.includes(droppedId), false);
-  const droppedExec = { id: "e-dropped", sourceMessageId: droppedId, state: "completed" };
-  const retained = mergeRetainedExecutions(
-    mergeRetainedExecutions(EMPTY_RETAINED_EXECUTIONS, {
-      channelId: "ch-1",
-      timelineIdSet: timelineById,
-      freshExecutions: [droppedExec],
-      settledSourceIds: [droppedId],
-    }),
-    {
-      channelId: "ch-1",
-      timelineIdSet: timelineById,
-      freshExecutions: [],
-      settledSourceIds: scopes.invocationIds,
-    },
-  );
-  assert.deepEqual(retained.executions, [droppedExec]);
-});
-
-test("Law 10: mergeRetainedExecutions preserves off-screen executions across transient scopes, refreshes settled sources, and resets on channel switch or error", () => {
-  const e1 = { id: "e1", sourceMessageId: "t1-src", state: "completed" };
-  const e2Running = { id: "e2", sourceMessageId: "t2-src", state: "running" };
-  const e2Done = { id: "e2", sourceMessageId: "t2-src", state: "completed" };
-  const timelineIds = new Set(["t1-src", "t2-src"]);
-
-  // Initial bottom query loads e2Running.
-  const s1 = mergeRetainedExecutions(EMPTY_RETAINED_EXECUTIONS, {
-    channelId: "ch-1",
-    timelineIdSet: timelineIds,
-    freshExecutions: [e2Running],
-    settledSourceIds: ["t2-src"],
-  });
-  assert.deepEqual(s1.executions, [e2Running]);
-
-  // Transient Virtuoso opening measurement only queries t1-src: e2Running is retained alongside e1.
-  const s2 = mergeRetainedExecutions(s1, {
-    channelId: "ch-1",
-    timelineIdSet: timelineIds,
-    freshExecutions: [e1],
-    settledSourceIds: ["t1-src"],
-  });
-  assert.deepEqual(s2.executions, [e2Running, e1]);
-
-  // Settled refresh for t2-src replaces running with completed while keeping e1.
-  const s3 = mergeRetainedExecutions(s2, {
-    channelId: "ch-1",
-    timelineIdSet: timelineIds,
-    freshExecutions: [e2Done],
-    settledSourceIds: ["t2-src"],
-  });
-  assert.deepEqual(s3.executions, [e2Done, e1]);
-
-  // Identical repeat keeps referential identity.
-  assert.equal(
-    mergeRetainedExecutions(s3, {
-      channelId: "ch-1",
-      timelineIdSet: timelineIds,
-      freshExecutions: [e2Done],
-      settledSourceIds: ["t2-src"],
-    }),
-    s3,
-  );
-
-  // Access revocation or channel switch clears retained state.
-  const reset = mergeRetainedExecutions(s3, { channelId: "ch-1", reset: true, timelineIdSet: timelineIds });
-  assert.deepEqual(reset.executions, []);
-  const switched = mergeRetainedExecutions(s3, { channelId: "ch-2", timelineIdSet: timelineIds });
-  assert.deepEqual(switched.executions, []);
+  assert.equal(scopes.invocationIds.includes("f29-c39"), false);
 });
 
 test("Law 11: expandInvocationScope prefetches trailing sources in one page and retains previous ids monotonically without oscillation", () => {
