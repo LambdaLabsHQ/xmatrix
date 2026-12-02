@@ -367,12 +367,45 @@ export function PageOffscreenCard({ side, entries, onJump }: {
     editing.length > 0 ? `${editing.join(", ")} · Editing` : null,
   ].filter(Boolean).join(" · ");
   const label = `${said}${unread > 0 ? ` · ${unread} unread` : ""}`;
+  const offscreenPeople = [...new Map(
+    entries.flatMap((entry) => entry.person && !entry.person.idle ? [[entry.person.key, entry.person] as const] : []),
+  ).values()].slice(0, 3);
   const Arrow = side === "above" ? ArrowUp : ArrowDown;
   return (
     <button type="button" onClick={() => onJump(nearest.top)} data-testid={`page-offscreen-${side}`}
       aria-label={`${label}${conversations.length === 0 ? ` ${side}` : ""}`} title={label}
-      className="page-margin-edge pointer-events-auto flex h-8 w-full items-center gap-1.5 bg-transparent text-left text-xs text-muted-foreground hover:text-foreground focus-visible:outline-2 focus-visible:outline-primary">
+      className="page-margin-edge app-offscreen-edge-track pointer-events-auto flex h-8 w-full items-center gap-1.5 bg-transparent text-left text-xs text-muted-foreground hover:text-foreground focus-visible:outline-2 focus-visible:outline-primary">
       <Arrow className="size-3 shrink-0" aria-hidden="true" />
+      {offscreenPeople.length > 0 && (
+        <span
+          className={cn(
+            "inline-flex shrink-0 items-center -space-x-1 pr-0.5",
+            side === "above" ? "app-offscreen-pill-enter-above" : "app-offscreen-pill-enter-below",
+          )}
+          aria-hidden="true"
+        >
+          {offscreenPeople.map((person, idx) => (
+            <span
+              key={person.key}
+              className="app-offscreen-avatar-slot inline-flex h-5 w-6 items-center justify-center"
+            >
+              <span
+                className="app-offscreen-avatar-runner is-gliding inline-flex items-center justify-center rounded-full ring-[1.5px]"
+                style={{ ["--tw-ring-color" as string]: person.color, animationDelay: `${(idx % 3) * -0.8}s` }}
+              >
+                <Face
+                  of={person.face}
+                  size="xs"
+                  shape="circle"
+                  showKindBadge={false}
+                  glass={false}
+                  className="[&_.identity-avatar-face]:size-[18px] [&_.identity-avatar-face]:text-[9px]"
+                />
+              </span>
+            </span>
+          ))}
+        </span>
+      )}
       <span className="min-w-0 truncate">{said}</span>
       {unread > 0 && <span className="flex shrink-0 items-center gap-1.5">
         <span aria-hidden="true" className="size-1.5 rounded-full bg-destructive" />{unread} unread

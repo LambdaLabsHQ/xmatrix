@@ -19,6 +19,7 @@ import { Virtuoso, type Components as VirtuosoComponents, type ListItem, type Vi
 import {
   attachmentKind,
   browserPageOf,
+  channelPresenceInstances,
   connectorReceiptFixesOf,
   eventCardOf,
   firstMessageDecisionWindow,
@@ -41,6 +42,7 @@ import {
   type ChannelAttachment,
   type ChannelSnapshot,
   type ConnectorInvocation,
+  type FaceOf,
   type InteractionDecisionWindow,
   type InteractionLaunchOption,
   type PageMessageEdit,
@@ -169,6 +171,7 @@ import { useMessageSenderStatus } from "./realtime-message-avatar";
 import { useLiveReplyText } from "./use-channel-live";
 import { useSmoothStreamText } from "./smooth-stream-text";
 import {
+  useRecentOffscreenUpdates,
   useReportHumanWorkingCursor,
   useWorkingCursors,
   useWorkingCursorViewportPartition,
@@ -177,6 +180,7 @@ import { WorkingCursorEdgeCounter } from "./working-cursor-row";
 import {
   activeWorkingCursorsByBlock,
   assignWorkingCursorColors,
+  buildOffscreenActivityItems,
   collaborativeInkStartOffset,
   isCursorOnOwnWorkRow,
   resolveWorkingCursorColor,
@@ -1120,7 +1124,85 @@ export const MessageTimeline = memo(function MessageTimeline({
     () => activeWorkingCursorsByBlock(workingCursors, { excludeUserId: viewerUserId }),
     [workingCursors, viewerUserId],
   );
-  const cursorPartition = useWorkingCursorViewportPartition(timelineScrollRoot, rows, workingCursors);
+  const cursorPartition = useWorkingCursorViewportPartition(
+    timelineScrollRoot,
+    rows,
+    workingCursors,
+    { excludeUserId: viewerUserId },
+  );
+  const recentOffscreenUpdates = useRecentOffscreenUpdates({
+    channelId: channel?.id,
+    opening,
+    scrollRoot: timelineScrollRoot,
+    rows,
+    currentUserIdentityId,
+  });
+  const offscreenActorDirectory = useMemo(() => {
+    const agents = new Map<string, { name: string; face: FaceOf }>();
+    const users = new Map<string, { name: string; face: FaceOf }>();
+    if (channel?.presence) {
+      for (const inst of channelPresenceInstances(channel.presence)) {
+        const name = (inst.label || inst.agentName || inst.id).trim().replace(/^@+/, "");
+        agents.set(inst.id, {
+          name,
+          face: { kind: "agent", id: inst.id, name, harness: inst.registration?.harness ?? null },
+        });
+      }
+    }
+    for (const item of timeline) {
+      if (item.senderKind === "agent" && item.senderInstanceId && !agents.has(item.senderInstanceId)) {
+        agents.set(item.senderInstanceId, { name: item.author, face: item.face });
+      } else if (item.senderKind === "user" && item.senderId) {
+        const uid = item.senderId.replace(/^user:/, "");
+        if (!users.has(uid)) users.set(uid, { name: item.author, face: item.face });
+      }
+    }
+    return { agents, users };
+  }, [channel?.presence, timeline]);
+  const resolveOffscreenActor = useCallback(
+    (actor: { kind: "agent" | "user"; id: string; name?: string }): { name: string; face: FaceOf } => {
+      const explicitName = actor.name?.trim().replace(/^@+/, "");
+      if (actor.kind === "agent") {
+        const known = offscreenActorDirectory.agents.get(actor.id);
+        const name = explicitName || known?.name || actor.id;
+        return {
+          name,
+          face: known?.face ?? { kind: "agent", id: actor.id, name },
+        };
+      }
+      const known = offscreenActorDirectory.users.get(actor.id);
+      const name = explicitName || known?.name || actor.id;
+      return {
+        name,
+        face: known?.face ?? { kind: "user", id: actor.id, name },
+      };
+    },
+    [offscreenActorDirectory],
+  );
+  const aboveOffscreenItems = useMemo(
+    () => buildOffscreenActivityItems({
+      records: cursorPartition.above,
+      recentUpdates: recentOffscreenUpdates,
+      direction: "above",
+      viewerUserId,
+      actorColors: workingCursorColors,
+      railPositions: cursorPartition.railPositions,
+      resolveActor: resolveOffscreenActor,
+    }),
+    [cursorPartition.above, cursorPartition.railPositions, recentOffscreenUpdates, viewerUserId, workingCursorColors, resolveOffscreenActor],
+  );
+  const belowOffscreenItems = useMemo(
+    () => buildOffscreenActivityItems({
+      records: cursorPartition.below,
+      recentUpdates: recentOffscreenUpdates,
+      direction: "below",
+      viewerUserId,
+      actorColors: workingCursorColors,
+      railPositions: cursorPartition.railPositions,
+      resolveActor: resolveOffscreenActor,
+    }),
+    [cursorPartition.below, cursorPartition.railPositions, recentOffscreenUpdates, viewerUserId, workingCursorColors, resolveOffscreenActor],
+  );
   const visibleCursorsForRow = useCallback((row: TimelineItem) => {
     const key = row.messageId || row.id;
     const raw = activeCursorsByBlock.get(key) ?? activeCursorsByBlock.get(row.id);
@@ -1464,8 +1546,8 @@ export const MessageTimeline = memo(function MessageTimeline({
                   <WorkingCursorEdgeCounter
                     direction="above"
                     blockIds={cursorPartition.aboveBlockIds}
+                    items={aboveOffscreenItems}
                     onJump={stableOnJumpToMessage}
-                    className="ml-auto"
                   />
                 </div>
               )}
@@ -1545,16 +1627,17 @@ export const MessageTimeline = memo(function MessageTimeline({
                     }} />
                 )}
               </div>
-              {!inPageMargin && (cursorPartition.belowBlockIds.length > 0 || tailDraftBelowViewport) && (
+              {!inPageMargin && (belowOffscreenItems.length > 0 || cursorPartition.belowBlockIds.length > 0 || tailDraftBelowViewport) && (
                 <nav
                   aria-label="Below view"
                   data-timeline-bottom-slot
                   className="z-20 flex shrink-0 items-center justify-end gap-2 bg-card px-4 py-1 md:px-[var(--app-doc-inset,1.25rem)]"
                 >
-                  {cursorPartition.belowBlockIds.length > 0 && (
+                  {(belowOffscreenItems.length > 0 || cursorPartition.belowBlockIds.length > 0) && (
                     <WorkingCursorEdgeCounter
                       direction="below"
                       blockIds={cursorPartition.belowBlockIds}
+                      items={belowOffscreenItems}
                       onJump={stableOnJumpToMessage}
                     />
                   )}

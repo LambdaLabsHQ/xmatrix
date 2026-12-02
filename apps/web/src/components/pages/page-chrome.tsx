@@ -15,6 +15,7 @@ import { listenForOverlayDismissal } from "@/components/dashboard/use-overlay-di
 import { formatRelativeAge } from "@/components/dashboard/time-display";
 import { InlineRowPreview } from "@/components/dashboard/inline-row-preview";
 import { WorkingCursorEdgeCounter } from "@/components/dashboard/working-cursor-row";
+import type { OffscreenActivityItem } from "@/components/dashboard/working-cursor-state";
 import { Button } from "@/components/ui/button";
 import { LiquidGlassCard, LiquidGlassPill } from "@/components/ui/material-surfaces";
 import { Switch } from "@/components/ui/switch";
@@ -89,18 +90,42 @@ export function PagePens({ pens, room = 0, onJump, onOpen }: {
   const belowPens = pens.filter((pen) => pen.away === "below" && !pen.person.idle);
   const aboveBlockIds = [...new Set(abovePens.map((pen) => pen.person.blockId).filter(Boolean))];
   const belowBlockIds = [...new Set(belowPens.map((pen) => pen.person.blockId).filter(Boolean))];
+  const penToOffscreenItem = (pen: PagePen, index: number, total: number): OffscreenActivityItem => ({
+    actorKey: `${pen.person.agent ? "agent" : "user"}:${pen.person.key}`,
+    actorKind: pen.person.agent ? "agent" : "user",
+    actorId: pen.person.key,
+    name: pen.person.name,
+    face: pen.person.face,
+    action: pen.person.doing && pen.person.doing !== "writing"
+      ? pen.person.doing
+      : pen.person.thinking
+        ? "思考中"
+        : pen.person.editing
+          ? "正在改"
+          : "在看",
+    blockId: pen.person.blockId || pen.person.key,
+    color: pen.person.color,
+    waitingOnViewer: false,
+    active: Boolean(pen.person.editing || pen.person.thinking),
+    railPosition: total > 1 ? 0.2 + (index / (total - 1)) * 0.6 : 0.5,
+    since: 0,
+  });
+  const aboveItems = abovePens.map((pen, idx) => penToOffscreenItem(pen, idx, abovePens.length));
+  const belowItems = belowPens.map((pen, idx) => penToOffscreenItem(pen, idx, belowPens.length));
   const jumpByBlock = (list: readonly PagePen[], blockId: string) => {
-    const target = list.find((pen) => pen.person.blockId === blockId);
+    const target = list.find((pen) => (pen.person.blockId || pen.person.key) === blockId);
     if (target) onJump(target.person);
   };
   return (
     <div className={cn("page-pens pointer-events-none absolute inset-y-0", named ? "is-named left-full ml-2.5" : "-right-6 w-8")}
       style={named ? { width: room - 18 } : undefined} data-testid="page-pens">
-      {named && aboveBlockIds.length > 0 && (
+      {named && aboveItems.length > 0 && (
         <div className="pointer-events-auto sticky top-2 z-20 mb-1 flex justify-start">
           <WorkingCursorEdgeCounter
             direction="above"
+            layout="compact"
             blockIds={aboveBlockIds}
+            items={aboveItems}
             onJump={(blockId) => jumpByBlock(abovePens, blockId)}
           />
         </div>
@@ -128,11 +153,13 @@ export function PagePens({ pens, room = 0, onJump, onOpen }: {
           </div>
         );
       })}
-      {named && belowBlockIds.length > 0 && (
+      {named && belowItems.length > 0 && (
         <div className="pointer-events-auto sticky bottom-2 z-20 mt-1 flex justify-start">
           <WorkingCursorEdgeCounter
             direction="below"
+            layout="compact"
             blockIds={belowBlockIds}
+            items={belowItems}
             onJump={(blockId) => jumpByBlock(belowPens, blockId)}
           />
         </div>

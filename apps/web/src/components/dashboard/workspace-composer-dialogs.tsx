@@ -17,6 +17,7 @@ import {
 } from "./composer-blocks";
 import { ChannelDetailsAgents, type ChannelDetailsAgentControlsProps } from "./channel-details-agents";
 import { ImageGalleryLightbox } from "./attachment-lightbox";
+import { useReportHumanWorkingCursor } from "./use-working-cursor";
 import { useSystemBackHandler } from "./use-system-back";
 import { useMessageReferenceCatalog } from "./message-reference-catalog";
 import { composerSendDraft, invocationSelectionsEnvelope, isAgentBinding,
@@ -398,6 +399,19 @@ const ComposerVisit = memo(function ComposerVisit({
     [activeAtom, activeChannelKey],
   );
   const activeDraft = useSyncExternalStore(subscribeActiveDraft, readActiveDraft, readActiveDraft);
+  const reportHumanCursor = useReportHumanWorkingCursor();
+  const reportedTypingRef = useRef(false);
+  const latestCommittedBlockId = channel?.lastMessage?.messageId;
+  useEffect(() => {
+    if (startsConversation || compact || inlineBlockMode || !writable || !latestCommittedBlockId) return;
+    if (activeDraft.text.trim().length > 0) {
+      reportedTypingRef.current = true;
+      reportHumanCursor({ blockId: latestCommittedBlockId, verb: "writing" });
+    } else if (reportedTypingRef.current) {
+      reportedTypingRef.current = false;
+      reportHumanCursor({ verb: "idle" });
+    }
+  }, [activeDraft.text, compact, inlineBlockMode, latestCommittedBlockId, reportHumanCursor, startsConversation, writable]);
 
   // Sync external seed only for standalone callers (preview / ask / new conversation).
   useLayoutEffect(() => {

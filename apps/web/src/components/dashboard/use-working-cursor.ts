@@ -9,12 +9,15 @@ import {
   useState,
   useSyncExternalStore,
 } from "react";
-import type { WorkingPresenceInput, WorkingPresenceRecord } from "@xmatrix/protocol";
+import type { FaceOf, WorkingPresenceInput, WorkingPresenceRecord } from "@xmatrix/protocol";
 import type { ChannelLive } from "./channel-live";
 import {
   AUTO_FOLLOW_WORKING_CURSOR,
+  computeOffscreenRailPosition,
+  isOffscreenNotablePresence,
   partitionWorkingCursorsByViewport,
   type BlockVerticalBounds,
+  type RecentOffscreenUpdate,
   type WorkingCursorStore,
   type WorkingCursorViewportPartition,
 } from "./working-cursor-state";
@@ -90,6 +93,73 @@ export function useReportHumanWorkingCursor(): (input: WorkingPresenceInput) => 
   );
 }
 
+const NO_RECENT_OFFSCREEN_UPDATES: readonly RecentOffscreenUpdate[] = [];
+const RECENT_OFFSCREEN_UPDATE_TTL_MS = 12_000;
+
+function measureBlockSide(
+  scrollRoot: HTMLElement,
+  hostRect: DOMRect,
+  blockId: string,
+  indexByBlockId: ReadonlyMap<string, number>,
+  minVisibleIdx: number,
+  maxVisibleIdx: number,
+): { side: "above" | "inView" | "below"; bounds?: BlockVerticalBounds } {
+  const escaped = typeof CSS !== "undefined" && typeof CSS.escape === "function"
+    ? CSS.escape(blockId)
+    : blockId.replaceAll('"', '\\"');
+  const el = document.getElementById(`message:${blockId}`)
+    ?? scrollRoot.querySelector<HTMLElement>(`[data-timeline-row-id="${escaped}"]`);
+  if (el && scrollRoot.contains(el)) {
+    const rect = el.getBoundingClientRect();
+    const bounds = { top: rect.top - hostRect.top, bottom: rect.bottom - hostRect.top };
+    if (bounds.bottom < 0) return { side: "above", bounds };
+    if (bounds.top > hostRect.height) return { side: "below", bounds };
+    return { side: "inView", bounds };
+  }
+  const idx = indexByBlockId.get(blockId);
+  if (idx !== undefined && maxVisibleIdx >= 0) {
+    if (idx < minVisibleIdx) return { side: "above", bounds: { top: -100, bottom: -50 } };
+    if (idx > maxVisibleIdx) return { side: "below", bounds: { top: hostRect.height + 50, bottom: hostRect.height + 100 } };
+  }
+  return { side: "inView" };
+}
+
+function visibleRowIndexRange(
+  scrollRoot: HTMLElement,
+  hostRect: DOMRect,
+  indexByBlockId: ReadonlyMap<string, number>,
+): { minVisibleIdx: number; maxVisibleIdx: number } {
+  let minVisibleIdx = Number.POSITIVE_INFINITY;
+  let maxVisibleIdx = -1;
+  for (const node of scrollRoot.querySelectorAll<HTMLElement>("[data-timeline-row-id]")) {
+    const rowId = node.getAttribute("data-timeline-row-id");
+    if (!rowId) continue;
+    const idx = indexByBlockId.get(rowId);
+    if (idx === undefined) continue;
+    const rect = node.getBoundingClientRect();
+    if (rect.bottom >= hostRect.top && rect.top <= hostRect.bottom) {
+      if (idx < minVisibleIdx) minVisibleIdx = idx;
+      if (idx > maxVisibleIdx) maxVisibleIdx = idx;
+    }
+  }
+  return { minVisibleIdx, maxVisibleIdx };
+}
+
+function partitionSignature(part: WorkingCursorViewportPartition): string {
+  const encodeRecords = (list: readonly WorkingPresenceRecord[]) => list
+    .map((rec) => {
+      const pos = rec.blockId ? Math.round((part.railPositions?.get(rec.blockId) ?? 0.5) * 50) : 25;
+      return `${rec.actor.kind}:${rec.actor.id}|${rec.actor.name ?? ""}|${rec.blockId ?? ""}|${rec.verb}|${rec.object ?? ""}|${rec.waitingOn?.kind ?? ""}:${rec.waitingOn?.id ?? ""}|${pos}`;
+    })
+    .join(";");
+  return [
+    encodeRecords(part.above),
+    encodeRecords(part.below),
+    part.topClippedBlockIds.join(","),
+    String(part.inView.length),
+  ].join("\n");
+}
+
 /**
  * Measures where each active working cursor's target block sits relative to `scrollRoot`
  * (combining exact DOM bounds for mounted rows and timeline index order for Virtuoso-virtualized
@@ -99,11 +169,17 @@ export function useWorkingCursorViewportPartition(
   scrollRoot: HTMLElement | null,
   rows: readonly { id: string; messageId?: string }[],
   records: readonly WorkingPresenceRecord[],
+  options: { excludeUserId?: string } = {},
 ): WorkingCursorViewportPartition {
   const [partition, setPartition] = useState<WorkingCursorViewportPartition>(NO_PARTITION);
+  const excludeUserId = options.excludeUserId;
 
   useEffect(() => {
-    if (!scrollRoot || records.length === 0) {
+    const relevant = records.filter(
+      (record) => isOffscreenNotablePresence(record)
+        && !(record.actor.kind === "user" && excludeUserId && record.actor.id === excludeUserId),
+    );
+    if (!scrollRoot || relevant.length === 0) {
       setPartition(NO_PARTITION);
       return;
     }
@@ -119,65 +195,41 @@ export function useWorkingCursorViewportPartition(
     const measure = () => {
       rafId = null;
       const hostRect = scrollRoot.getBoundingClientRect();
+      const maxScroll = Math.max(1, scrollRoot.scrollHeight - scrollRoot.clientHeight);
+      const scrollRatio = scrollRoot.scrollTop / maxScroll;
       const bounds = new Map<string, BlockVerticalBounds>();
       const seen = new Set<string>();
+      const { minVisibleIdx, maxVisibleIdx } = visibleRowIndexRange(scrollRoot, hostRect, indexByBlockId);
 
-      // Track mounted row index window for Virtuoso-virtualized blocks not currently in DOM.
-      let minVisibleIdx = Number.POSITIVE_INFINITY;
-      let maxVisibleIdx = -1;
-      for (const node of scrollRoot.querySelectorAll<HTMLElement>("[data-timeline-row-id]")) {
-        const rowId = node.getAttribute("data-timeline-row-id");
-        if (!rowId) continue;
-        const idx = indexByBlockId.get(rowId);
-        if (idx === undefined) continue;
-        const rect = node.getBoundingClientRect();
-        if (rect.bottom >= hostRect.top && rect.top <= hostRect.bottom) {
-          if (idx < minVisibleIdx) minVisibleIdx = idx;
-          if (idx > maxVisibleIdx) maxVisibleIdx = idx;
-        }
-      }
-
-      for (const record of records) {
+      for (const record of relevant) {
         if (!record.blockId || seen.has(record.blockId)) continue;
         seen.add(record.blockId);
-        const escaped = typeof CSS !== "undefined" && typeof CSS.escape === "function"
-          ? CSS.escape(record.blockId)
-          : record.blockId.replaceAll('"', '\\"');
-        const el = document.getElementById(`message:${record.blockId}`)
-          ?? scrollRoot.querySelector<HTMLElement>(`[data-timeline-row-id="${escaped}"]`);
-        if (el && scrollRoot.contains(el)) {
-          const rect = el.getBoundingClientRect();
-          bounds.set(record.blockId, {
-            top: rect.top - hostRect.top,
-            bottom: rect.bottom - hostRect.top,
-          });
-          continue;
-        }
-        const idx = indexByBlockId.get(record.blockId);
-        if (idx !== undefined && maxVisibleIdx >= 0) {
-          if (idx < minVisibleIdx) {
-            bounds.set(record.blockId, { top: -100, bottom: -50 });
-          } else if (idx > maxVisibleIdx) {
-            bounds.set(record.blockId, { top: hostRect.height + 50, bottom: hostRect.height + 100 });
-          }
-        }
+        const measured = measureBlockSide(scrollRoot, hostRect, record.blockId, indexByBlockId, minVisibleIdx, maxVisibleIdx);
+        if (measured.bounds) bounds.set(record.blockId, measured.bounds);
       }
 
-      const next = partitionWorkingCursorsByViewport(records, bounds, 0, hostRect.height);
+      const base = partitionWorkingCursorsByViewport(relevant, bounds, 0, hostRect.height);
+      const railPositions = new Map<string, number>();
+      for (const blockId of base.aboveBlockIds) {
+        const idx = indexByBlockId.get(blockId);
+        if (idx !== undefined) {
+          railPositions.set(blockId, computeOffscreenRailPosition(idx, rows.length, scrollRatio, "above"));
+        }
+      }
+      for (const blockId of base.belowBlockIds) {
+        const idx = indexByBlockId.get(blockId);
+        if (idx !== undefined) {
+          railPositions.set(blockId, computeOffscreenRailPosition(idx, rows.length, scrollRatio, "below"));
+        }
+      }
+      const next: WorkingCursorViewportPartition = { ...base, railPositions };
       if (AUTO_FOLLOW_WORKING_CURSOR) {
         const firstOffscreen = next.aboveBlockIds[0] ?? next.belowBlockIds[0];
         if (firstOffscreen) {
           document.getElementById(`message:${firstOffscreen}`)?.scrollIntoView({ behavior: "smooth", block: "center" });
         }
       }
-      setPartition((prev) => (
-        prev.aboveBlockIds.join("\n") === next.aboveBlockIds.join("\n")
-        && prev.belowBlockIds.join("\n") === next.belowBlockIds.join("\n")
-        && prev.topClippedBlockIds.join("\n") === next.topClippedBlockIds.join("\n")
-        && prev.inView.length === next.inView.length
-          ? prev
-          : next
-      ));
+      setPartition((prev) => (partitionSignature(prev) === partitionSignature(next) ? prev : next));
     };
 
     const schedule = () => {
@@ -196,7 +248,202 @@ export function useWorkingCursorViewportPartition(
       observer?.disconnect();
       if (rafId !== null && typeof cancelAnimationFrame === "function") cancelAnimationFrame(rafId);
     };
-  }, [scrollRoot, rows, records]);
+  }, [scrollRoot, rows, records, excludeUserId]);
 
   return partition;
+}
+
+export interface RecentOffscreenRowSnapshot {
+  readonly id: string;
+  readonly messageId?: string;
+  readonly body: string;
+  readonly editedAt?: string;
+  readonly recalledAt?: string;
+  readonly own?: boolean;
+  readonly isEvent?: boolean;
+  readonly folded?: unknown;
+  readonly senderKind?: "user" | "agent" | "system" | "app";
+  readonly senderId?: string;
+  readonly senderInstanceId?: string;
+  readonly author: string;
+  readonly face: FaceOf;
+  readonly isLiveWork?: boolean;
+}
+
+interface PendingOffscreenPulse {
+  readonly actorKey: string;
+  readonly actorKind: "agent" | "user";
+  readonly actorId: string;
+  readonly name: string;
+  readonly face: FaceOf;
+  readonly blockId: string;
+  readonly kind: "sent" | "edited";
+  readonly updatedAt: number;
+}
+
+/**
+ * Tracks brief off-viewport new messages and in-place edits from other Humans or AI Agents
+ * so even fast updates without a persistent `working_presence` record surface as sliding
+ * edge avatars until scrolled into view or expired.
+ */
+export function useRecentOffscreenUpdates(params: {
+  readonly channelId: string | null | undefined;
+  readonly opening: boolean;
+  readonly scrollRoot: HTMLElement | null;
+  readonly rows: readonly RecentOffscreenRowSnapshot[];
+  readonly currentUserIdentityId: string;
+}): readonly RecentOffscreenUpdate[] {
+  const { channelId, opening, scrollRoot, rows, currentUserIdentityId } = params;
+  const [updates, setUpdates] = useState<readonly RecentOffscreenUpdate[]>(NO_RECENT_OFFSCREEN_UPDATES);
+  const seenRef = useRef<{
+    channelId: string | null;
+    initialized: boolean;
+    firstRowId: string | undefined;
+    byId: Map<string, { body: string; editedAt?: string }>;
+  }>({ channelId: null, initialized: false, firstRowId: undefined, byId: new Map() });
+  const pulsesRef = useRef<Map<string, PendingOffscreenPulse>>(new Map());
+
+  const projectPulses = useCallback((root: HTMLElement | null, currentRows: readonly RecentOffscreenRowSnapshot[]) => {
+    const now = Date.now();
+    for (const [key, pulse] of pulsesRef.current) {
+      if (now - pulse.updatedAt >= RECENT_OFFSCREEN_UPDATE_TTL_MS) pulsesRef.current.delete(key);
+    }
+    if (!root || pulsesRef.current.size === 0) {
+      setUpdates((prev) => (prev.length === 0 ? prev : NO_RECENT_OFFSCREEN_UPDATES));
+      return;
+    }
+    const indexByBlockId = new Map<string, number>();
+    for (let i = 0; i < currentRows.length; i += 1) {
+      const row = currentRows[i]!;
+      indexByBlockId.set(row.id, i);
+      if (row.messageId) indexByBlockId.set(row.messageId, i);
+    }
+    const hostRect = root.getBoundingClientRect();
+    const maxScroll = Math.max(1, root.scrollHeight - root.clientHeight);
+    const scrollRatio = root.scrollTop / maxScroll;
+    const { minVisibleIdx, maxVisibleIdx } = visibleRowIndexRange(root, hostRect, indexByBlockId);
+    const next: RecentOffscreenUpdate[] = [];
+    for (const [key, pulse] of pulsesRef.current) {
+      const measured = measureBlockSide(root, hostRect, pulse.blockId, indexByBlockId, minVisibleIdx, maxVisibleIdx);
+      if (measured.side === "inView") {
+        pulsesRef.current.delete(key);
+        continue;
+      }
+      const idx = indexByBlockId.get(pulse.blockId);
+      const railPosition = idx !== undefined
+        ? computeOffscreenRailPosition(idx, currentRows.length, scrollRatio, measured.side)
+        : 0.5;
+      next.push({ ...pulse, direction: measured.side, railPosition });
+    }
+    setUpdates((prev) => {
+      if (prev.length === next.length && prev.every((item, i) => {
+        const cand = next[i]!;
+        return item.actorKey === cand.actorKey
+          && item.blockId === cand.blockId
+          && item.direction === cand.direction
+          && item.kind === cand.kind
+          && Math.round(item.railPosition * 50) === Math.round(cand.railPosition * 50);
+      })) {
+        return prev;
+      }
+      return next.length === 0 ? NO_RECENT_OFFSCREEN_UPDATES : next;
+    });
+  }, []);
+
+  useEffect(() => {
+    const normalizedChannel = channelId ?? null;
+    if (seenRef.current.channelId !== normalizedChannel) {
+      seenRef.current = { channelId: normalizedChannel, initialized: false, firstRowId: undefined, byId: new Map() };
+      pulsesRef.current.clear();
+      setUpdates(NO_RECENT_OFFSCREEN_UPDATES);
+    }
+    if (!normalizedChannel || opening) return;
+
+    const seen = seenRef.current;
+    if (!seen.initialized) {
+      seen.initialized = true;
+      seen.firstRowId = rows[0]?.id;
+      seen.byId.clear();
+      for (const row of rows) {
+        const key = row.messageId || row.id;
+        seen.byId.set(key, { body: row.body, editedAt: row.editedAt });
+      }
+      return;
+    }
+
+    const oldFirstIdx = seen.firstRowId ? rows.findIndex((row) => row.id === seen.firstRowId) : -1;
+    const prependedOlderCount = oldFirstIdx > 0 ? oldFirstIdx : 0;
+    const now = Date.now();
+    const viewerUserId = currentUserIdentityId.replace(/^user:/, "");
+
+    for (let i = 0; i < rows.length; i += 1) {
+      const row = rows[i]!;
+      const blockId = row.messageId || row.id;
+      const prev = seen.byId.get(blockId);
+      seen.byId.set(blockId, { body: row.body, editedAt: row.editedAt });
+
+      // Skip rows prepended by older-history paging.
+      if (!prev && i < prependedOlderCount) continue;
+      if (row.folded || row.isEvent || row.recalledAt || row.isLiveWork || row.own) continue;
+      if (row.senderKind !== "user" && row.senderKind !== "agent") continue;
+      if (row.senderKind === "user") {
+        const senderId = row.senderId?.replace(/^user:/, "");
+        if (senderId && senderId === viewerUserId) continue;
+      }
+
+      const isNew = !prev;
+      const isEdited = Boolean(prev && (prev.editedAt !== row.editedAt || prev.body !== row.body));
+      if (!isNew && !isEdited) continue;
+
+      const actorKind: "agent" | "user" = row.senderKind;
+      const actorId = actorKind === "agent"
+        ? (row.senderInstanceId || row.senderId || row.author)
+        : (row.senderId?.replace(/^user:/, "") || row.author);
+      const actorKey = `${actorKind}:${actorId}`;
+      pulsesRef.current.set(actorKey, {
+        actorKey,
+        actorKind,
+        actorId,
+        name: row.author,
+        face: row.face,
+        blockId,
+        kind: isEdited ? "edited" : "sent",
+        updatedAt: now,
+      });
+    }
+    seen.firstRowId = rows[0]?.id;
+    projectPulses(scrollRoot, rows);
+  }, [channelId, opening, rows, scrollRoot, currentUserIdentityId, projectPulses]);
+
+  useEffect(() => {
+    if (!scrollRoot || updates.length === 0) return;
+    let rafId: number | null = null;
+    const schedule = () => {
+      if (rafId !== null) return;
+      rafId = typeof requestAnimationFrame === "function"
+        ? requestAnimationFrame(() => {
+            rafId = null;
+            projectPulses(scrollRoot, rows);
+          })
+        : (setTimeout(() => {
+            rafId = null;
+            projectPulses(scrollRoot, rows);
+          }, 16) as unknown as number);
+    };
+    const nextExpiryMs = Math.max(
+      250,
+      Math.min(
+        ...Array.from(pulsesRef.current.values(), (pulse) => RECENT_OFFSCREEN_UPDATE_TTL_MS - (Date.now() - pulse.updatedAt)),
+      ),
+    );
+    const timer = window.setTimeout(() => projectPulses(scrollRoot, rows), nextExpiryMs);
+    scrollRoot.addEventListener("scroll", schedule, { passive: true });
+    return () => {
+      window.clearTimeout(timer);
+      scrollRoot.removeEventListener("scroll", schedule);
+      if (rafId !== null && typeof cancelAnimationFrame === "function") cancelAnimationFrame(rafId);
+    };
+  }, [scrollRoot, rows, updates, projectPulses]);
+
+  return updates;
 }
