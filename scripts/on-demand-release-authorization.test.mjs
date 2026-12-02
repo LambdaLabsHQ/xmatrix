@@ -92,7 +92,13 @@ async function runAuthorization({ scope = "web", overrides = {}, authorityScope 
   jobs.push({ name: "authorize-and-dispatch", status: "completed", conclusion: "success", steps: [] });
   let reads = 0;
   let runReads = 0;
-  const listRuns = () => {};
+  const listRuns = async (parameters) => {
+    if (capture) capture.push(parameters);
+    runReads += 1;
+    const own = runReads <= laggingRuns ? [] : [{ id: 456, event: "workflow_dispatch", head_sha: deploySha }];
+    const others = otherProductionRuns.map((run) => ({ event: "workflow_dispatch", ...run }));
+    return { data: { workflow_runs: [...own, ...others] } };
+  };
   const listJobs = () => {};
   const github = {
     rest: {
@@ -111,10 +117,7 @@ async function runAuthorization({ scope = "web", overrides = {}, authorityScope 
     // no step metadata is available even after every job completes.
     paginate: async (method, parameters) => {
       if (capture) capture.push(parameters);
-      if (method === listRuns) {
-        runReads += 1;
-        return [...(runReads <= laggingRuns ? [] : [{ id: 456, head_sha: deploySha }]), ...otherProductionRuns];
-      }
+      assert.equal(method, listJobs);
       reads += 1;
       return jobs.map(job => {
         if ((job === authority && reads <= lagging) ||
@@ -190,12 +193,19 @@ test("tagged preflight re-reads exact authorization whose conclusion is not yet 
   assert.deepEqual(await runAuthorization({ lagging: 1 }), []);
 });
 
-test("evidence reads bust the jobs-list cache on every poll", async () => {
+test("evidence reads bust the runs/jobs caches on every poll and avoid lagging branch/event/head_sha filters", async () => {
   const capture = [];
   assert.deepEqual(await runAuthorization({ lagging: 2, capture }), []);
+  const runCalls = capture.filter((parameters) => parameters?.workflow_id === "production-release.yml");
+  assert.ok(runCalls.length >= 1);
+  for (const params of runCalls) {
+    assert.equal("branch" in params, false, "listWorkflowRuns must not pass lagging branch filter");
+    assert.equal("event" in params, false, "listWorkflowRuns must not pass lagging event filter");
+    assert.equal("head_sha" in params, false, "listWorkflowRuns must not pass lagging head_sha filter");
+  }
   const busts = capture.map((parameters) => parameters?.cachebust);
   assert.ok(busts.length >= 3);
-  assert.ok(busts.every((bust) => /^(runs|jobs)-\d+-\d+$/.test(bust)));
+  assert.ok(busts.every((bust) => /^(runs-\d+-\d+-\d+|jobs-\d+-\d+)$/.test(bust)));
   assert.equal(new Set(busts).size, busts.length);
   const reuse = [];
   assert.deepEqual(await runAuthorization({ reader: hub, scope: "hub", capture: reuse }), []);
