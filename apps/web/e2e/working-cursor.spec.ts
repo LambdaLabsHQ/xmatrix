@@ -609,60 +609,55 @@ test("streaming reply tokens keep blinking caret right after the last rendered c
   // Finalize: committed message lands and instance idles -> caret disappears immediately.
   send({
     type: "channel_message_received",
-    message: {
+    message: buildAgentSocketMessage(agent, inst, {
       messageId: "stream-caret-1",
-      channelId: E2E_CHANNEL.id,
       sequence: 10,
       body: "第一段正在流出，继续补全。\n\n第二段换行后的末尾文字。",
-      sentAt: new Date().toISOString(),
-      reactions: [],
-      annotations: [],
-      attachments: [],
-      from: {
-        kind: "agent",
-        label: agent.name,
-        userId: "e2e-user",
-        email: agent.email,
-        identityId: agent.id,
-        instanceId: inst.id,
-        channelInstanceId: "1",
-        instanceLabel: inst.label,
-      },
-    },
+    }),
   });
   live({ state: "idle" });
   await expect(row).toContainText("第二段换行后的末尾文字。");
   await expect(row.locator('[data-working-cursor-caret="true"]')).toHaveCount(0);
 });
 
+function buildAgentSocketMessage(
+  agent: { id: string; name: string; email: string },
+  inst: { id: string; label: string },
+  fields: { messageId: string; sequence: number; body: string; sentAt?: string; editedAt?: string },
+) {
+  return {
+    channelId: E2E_CHANNEL.id,
+    sentAt: fields.sentAt ?? new Date().toISOString(),
+    ...(fields.editedAt ? { editedAt: fields.editedAt } : {}),
+    messageId: fields.messageId,
+    sequence: fields.sequence,
+    body: fields.body,
+    reactions: [],
+    annotations: [],
+    attachments: [],
+    from: {
+      kind: "agent",
+      label: agent.name,
+      userId: "e2e-user",
+      email: agent.email,
+      identityId: agent.id,
+      instanceId: inst.id,
+      channelInstanceId: "1",
+      instanceLabel: inst.label,
+    },
+  };
+}
+
 test("streaming reuses settled paragraph DOM nodes in O(1), and mid-block edits land the caret at the edited paragraph", async ({ page }) => {
   const space = workingAgentsSpace(1, "incstream", { focusedInstances: 1 });
   const agent = space.agents[0]!;
   const inst = agent.instances[0]!;
   const multiParagraphId = "mid-edit-block";
+  const sentAt = new Date(Date.now() - 10_000).toISOString();
   const initialMultiBody = "Paragraph one stays completely untouched.\n\nStatus: waiting for review.\n\nParagraph three stays completely untouched.";
   const history = [
     ...channelHistory(3, "inc", (row) => `Intro block ${row}`),
-    {
-      messageId: multiParagraphId,
-      channelId: E2E_CHANNEL.id,
-      sequence: 4,
-      body: initialMultiBody,
-      sentAt: new Date(Date.now() - 10_000).toISOString(),
-      from: {
-        kind: "agent",
-        label: agent.name,
-        userId: "e2e-user",
-        email: agent.email,
-        identityId: agent.id,
-        instanceId: inst.id,
-        channelInstanceId: "1",
-        instanceLabel: inst.label,
-      },
-      reactions: [],
-      annotations: [],
-      attachments: [],
-    },
+    buildAgentSocketMessage(agent, inst, { messageId: multiParagraphId, sequence: 4, body: initialMultiBody, sentAt }),
   ];
   const send = await openWorkingAgentsSpace(page, space, history, "Paragraph three stays completely untouched.");
 
@@ -720,27 +715,13 @@ test("streaming reuses settled paragraph DOM nodes in O(1), and mid-block edits 
   send({
     type: "channel_message_updated",
     channelId: E2E_CHANNEL.id,
-    message: {
+    message: buildAgentSocketMessage(agent, inst, {
       messageId: multiParagraphId,
-      channelId: E2E_CHANNEL.id,
       sequence: 4,
       body: "Paragraph one stays completely untouched.\n\nStatus: shipped to beta.\n\nParagraph three stays completely untouched.",
-      sentAt: new Date(Date.now() - 10_000).toISOString(),
+      sentAt,
       editedAt: new Date().toISOString(),
-      from: {
-        kind: "agent",
-        label: agent.name,
-        userId: "e2e-user",
-        email: agent.email,
-        identityId: agent.id,
-        instanceId: inst.id,
-        channelInstanceId: "1",
-        instanceLabel: inst.label,
-      },
-      reactions: [],
-      annotations: [],
-      attachments: [],
-    },
+    }),
   });
   await expect(editRow).toContainText("Status: shipped to beta");
 

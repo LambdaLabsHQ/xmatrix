@@ -7,7 +7,6 @@ const {
   applyWorkingPresenceRecord,
   assignWorkingCursorColors,
   collaborativeInkRange,
-  collaborativeInkStartOffset,
   mapRawRangeToRendered,
   createWorkingCursorStore,
   formatWorkingCursorAction,
@@ -250,27 +249,22 @@ test("assignWorkingCursorColors gives every simultaneous active actor a distinct
   assert.notEqual(p0?.color, p1?.color);
 });
 
-test("collaborativeInkStartOffset isolates appended suffixes while highlighting full rewrites", () => {
-  assert.equal(
-    collaborativeInkStartOffset("Mobile · Codex — merged, TestFlight ", "Mobile · Codex — merged, TestFlight 2.4 ✓"),
-    "Mobile · Codex — merged, TestFlight ".length,
-  );
-  assert.equal(collaborativeInkStartOffset("None yet.", "iOS Safari drops the socket on resume."), 0);
-  assert.equal(collaborativeInkStartOffset(undefined, "Fresh line"), 0);
-});
+test("collaborativeInkRange isolates appended suffixes and mid-block edits while highlighting full rewrites", () => {
+  const appended = collaborativeInkRange("Mobile · Codex — merged, TestFlight ", "Mobile · Codex — merged, TestFlight 2.4 ✓");
+  assert.deepEqual(appended, {
+    start: "Mobile · Codex — merged, TestFlight ".length,
+    end: "Mobile · Codex — merged, TestFlight 2.4 ✓".length,
+  });
+  assert.deepEqual(collaborativeInkRange("None yet.", "iOS Safari drops the socket on resume."), {
+    start: 0,
+    end: "iOS Safari drops the socket on resume.".length,
+  });
+  assert.deepEqual(collaborativeInkRange(undefined, "Fresh line"), { start: 0, end: "Fresh line".length });
 
-test("collaborativeInkRange isolates mid-block edits using both common prefix and common suffix", () => {
   const before = "Paragraph one stays put.\n\nStatus: pending review.\n\nParagraph three stays put.";
   const after = "Paragraph one stays put.\n\nStatus: shipped to beta.\n\nParagraph three stays put.";
   const range = collaborativeInkRange(before, after);
   assert.equal(after.slice(range.start, range.end), "shipped to beta");
-
-  const appended = collaborativeInkRange("Hello world ", "Hello world again!");
-  assert.equal(appended.start, "Hello world ".length);
-  assert.equal(appended.end, "Hello world again!".length);
-
-  const fullRewrite = collaborativeInkRange("Old", "Completely different text");
-  assert.deepEqual(fullRewrite, { start: 0, end: "Completely different text".length });
 });
 
 test("mapRawRangeToRendered aligns raw Markdown edit offsets to rendered HAST text across formatting", () => {

@@ -217,12 +217,3 @@ export function useSmoothStreamState(text: string | undefined): SmoothStreamStat
     frontierChunks: reduced ? NO_FRONTIER_CHUNKS : frontierRef.current,
   };
 }
-
-/**
- * `text` as it comes out evenly. Words already there when the row first draws
- * them (opening a conversation mid-reply, scrolling back to it) are shown at
- * once; only what arrives while it is drawn comes out over time.
- */
-export function useSmoothStreamText(text: string | undefined): string | undefined {
-  return useSmoothStreamState(text).text;
-}

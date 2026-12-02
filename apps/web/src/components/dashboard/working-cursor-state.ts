@@ -240,21 +240,6 @@ export interface CollaborativeInkRange {
 }
 
 /**
- * Finds the common prefix length between a block's pre-edit text and its current text
- * so in-place appends/rewrites tint only the newly written segment (e.g. `2.4 ✓`).
- */
-export function collaborativeInkStartOffset(previousBody: string | undefined, currentBody: string): number {
-  if (!previousBody || previousBody === currentBody) return 0;
-  const max = Math.min(previousBody.length, currentBody.length);
-  let idx = 0;
-  while (idx < max && previousBody.charCodeAt(idx) === currentBody.charCodeAt(idx)) {
-    idx += 1;
-  }
-  // If almost the whole line changed (prefix < 4 chars), tint the full rewritten text.
-  return idx >= 4 && idx < currentBody.length ? idx : 0;
-}
-
-/**
  * Isolates the changed `[start, end)` span between `previousBody` and `currentBody`
  * using both common prefix and common suffix so mid-block in-place edits tint only
  * the modified span and place the collaborative caret right at the edit point.

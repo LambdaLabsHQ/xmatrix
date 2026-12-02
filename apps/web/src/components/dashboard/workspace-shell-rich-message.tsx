@@ -467,9 +467,25 @@ export function prepareRichMessageContent({
         )}
       </pre>
     );
-  } else if (useIncrementalBlocks) {
-    const split = splitStreamingMarkdownBlocks(markdownBody);
-    if (split.stableBlocks.length > 0) {
+  } else {
+    const renderActiveChunk = (chunk: string, rawSource?: string) => {
+      const rehypePlugins = collaborativeCursor
+        ? [
+          [recordMessagePictures, picturedPlaces],
+          [rehypeCollaborativeCursor, collaborativeCursor, { rawTailLength: markdownBody.length, ...(rawSource ? { rawSource } : {}) }],
+        ]
+        : [[recordMessagePictures, picturedPlaces]];
+      return renderMarkdown({
+        children: chunk,
+        remarkPlugins: [...MESSAGE_REMARK_PLUGINS, [remarkNornRunBlocks, nornRunBlocks]],
+        rehypePlugins: rehypePlugins as NonNullable<Parameters<typeof renderMarkdown>[0]["rehypePlugins"]>,
+        urlTransform: messageUrlTransform,
+        components: resolvedComponents,
+      });
+    };
+
+    const split = useIncrementalBlocks ? splitStreamingMarkdownBlocks(markdownBody) : null;
+    if (split && split.stableBlocks.length > 0) {
       const stableNodes: ReactNode[] = [];
       for (let i = 0; i < split.stableBlocks.length; i += 1) {
         const cached = renderCachedStableBlock(
@@ -483,53 +499,15 @@ export function prepareRichMessageContent({
         nornRunBlocks.count += cached.nornRunBlockCount;
         stableNodes.push(<Fragment key={`sb:${i}`}>{cached.node}</Fragment>);
       }
-      const tailRehypePlugins = collaborativeCursor
-        ? [
-          [recordMessagePictures, picturedPlaces],
-          [rehypeCollaborativeCursor, collaborativeCursor, { rawTailLength: markdownBody.length }],
-        ]
-        : [[recordMessagePictures, picturedPlaces]];
-      const tailNode = split.activeTail.trim()
-        ? renderMarkdown({
-          children: split.activeTail,
-          remarkPlugins: [...MESSAGE_REMARK_PLUGINS, [remarkNornRunBlocks, nornRunBlocks]],
-          rehypePlugins: tailRehypePlugins as NonNullable<Parameters<typeof renderMarkdown>[0]["rehypePlugins"]>,
-          urlTransform: messageUrlTransform,
-          components: resolvedComponents,
-        })
-        : null;
       prose = (
         <>
           {stableNodes}
-          {tailNode}
+          {split.activeTail.trim() ? renderActiveChunk(split.activeTail) : null}
         </>
       );
     } else {
-      const rehypePlugins = collaborativeCursor
-        ? [
-          [recordMessagePictures, picturedPlaces],
-          [rehypeCollaborativeCursor, collaborativeCursor, { rawTailLength: markdownBody.length }],
-        ]
-        : [[recordMessagePictures, picturedPlaces]];
-      prose = renderMarkdown({
-        children: markdownBody,
-        remarkPlugins: [...MESSAGE_REMARK_PLUGINS, [remarkNornRunBlocks, nornRunBlocks]],
-        rehypePlugins: rehypePlugins as NonNullable<Parameters<typeof renderMarkdown>[0]["rehypePlugins"]>,
-        urlTransform: messageUrlTransform,
-        components: resolvedComponents,
-      });
+      prose = renderActiveChunk(markdownBody, useIncrementalBlocks ? undefined : markdownBody);
     }
-  } else {
-    const rehypePlugins = collaborativeCursor
-      ? [[recordMessagePictures, picturedPlaces], [rehypeCollaborativeCursor, collaborativeCursor, { rawTailLength: markdownBody.length, rawSource: markdownBody }]]
-      : [[recordMessagePictures, picturedPlaces]];
-    prose = renderMarkdown({
-      children: markdownBody,
-      remarkPlugins: [...MESSAGE_REMARK_PLUGINS, [remarkNornRunBlocks, nornRunBlocks]],
-      rehypePlugins: rehypePlugins as NonNullable<Parameters<typeof renderMarkdown>[0]["rehypePlugins"]>,
-      urlTransform: messageUrlTransform,
-      components: resolvedComponents,
-    });
   }
 
   const content = (
