@@ -86,6 +86,7 @@ const RUNTIME_SIGNAL_TYPES = new Set<string>([
   "presence_update",
   "agent_model_switch_result",
   "agent_effort_switch_result",
+  "agent_turn_interrupt_result",
   "agent_lifecycle",
   "event_publish",
 ]);
@@ -641,6 +642,9 @@ function createSignalPort(
         ...(result.value ? { value: result.value } : {}),
         ...(result.error ? { error: result.error } : {}),
         ...(result.interruptedTurn ? { interruptedTurn: true } : {}),
+        ...(result.queued ? { queued: true } : {}),
+        ...(result.interruptOutcome ? { interruptOutcome: result.interruptOutcome } : {}),
+        ...(result.executionId ? { executionId: result.executionId } : {}),
       };
     },
     connected(session, deliver) {
