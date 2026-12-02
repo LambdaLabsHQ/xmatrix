@@ -19,6 +19,7 @@ import type { AuthorityPrincipal } from "./product-message-command";
 import type { Env } from "./types";
 import { mayBlockPlacementsBeEnabled } from "./block-placements-flag";
 import { fanoutBlockUpdatedToNonHomeContainers } from "./block-placement-fanout";
+import { closeLiveChannelBlockSession, syncLiveChannelBlockEdit } from "./channel-block-session-sync";
 import { postBillingNotice } from "./billing-notice";
 import { channelCatalogAttention } from "./spaces";
 import {
@@ -303,6 +304,31 @@ export async function channelMessageCommand(
         env, channelId, [edited], "Message edit", scope, wakeTargetIds,
       );
       await maybeFanoutEditedChannelBlock(env, fanoutSpaceId, edited);
+      if (
+        input.skipYjsSync !== true &&
+        typeof edited.messageId === "string" &&
+        typeof edited.entityVersion === "number" &&
+        typeof edited.body === "string"
+      ) {
+        const editedBy = edited.editedBy && typeof edited.editedBy === "object"
+          ? edited.editedBy as Record<string, unknown>
+          : undefined;
+        const from = edited.from && typeof edited.from === "object"
+          ? edited.from as Record<string, unknown>
+          : undefined;
+        const authorLabel =
+          (typeof editedBy?.label === "string" && editedBy.label) ||
+          (typeof from?.label === "string" && from.label) ||
+          (typeof from?.agentName === "string" && from.agentName) ||
+          "external";
+        await syncLiveChannelBlockEdit(env, {
+          channelId,
+          blockId: edited.messageId,
+          entityVersion: edited.entityVersion,
+          body: edited.body,
+          authorLabel,
+        });
+      }
       if (input.notifyAgents === true) {
         return { ...receipt, wokenInstanceIds };
       }
@@ -324,6 +350,13 @@ export async function channelMessageCommand(
         family === "delete-message" ? "deleted" : "recalled",
         receipt.committedAt,
       );
+      if (typeof tombstone.messageId === "string") {
+        await closeLiveChannelBlockSession(env, {
+          channelId,
+          blockId: tombstone.messageId,
+          reason: family === "delete-message" ? "deleted" : "recalled",
+        });
+      }
     }
     return receipt;
   });

@@ -290,6 +290,7 @@ export { agentModelEntry } from "./agent-instance-catalogs.js";
 export * from "./support-handoff.js";
 export * from "./working-presence.js";
 export * from "./live-block-draft.js";
+export * from "./channel-block-yjs.js";
 export * from "./blocks.js";
 export * from "./block-revision-command.js";
 export * from "./page-blockizer.js";
