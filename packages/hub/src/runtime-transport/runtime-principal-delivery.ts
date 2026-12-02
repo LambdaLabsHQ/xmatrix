@@ -24,6 +24,7 @@ import { relayRuntimeOwnerCellName, type RelayRuntimeOwnerCell } from "./runtime
  */
 
 export const RUNTIME_CHANNEL_MESSAGE_URL = "https://relay-runtime/internal/product/channel-message";
+export const RUNTIME_BLOCK_VIEW_FRAME_URL = "https://relay-runtime/internal/product/block-view-frame";
 export const RUNTIME_COMMITTED_EVENT_URL = "https://relay-runtime/internal/committed-event";
 export const RUNTIME_CHANNEL_OBSERVABLE_EVENT_URL = "https://relay-runtime/internal/product/channel-observable-event";
 export const RUNTIME_CHANNEL_AGENT_PRESENCE_URL = "https://relay-runtime/internal/product/channel-agent-presence";

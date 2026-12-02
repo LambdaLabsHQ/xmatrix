@@ -66,6 +66,8 @@ export const CHANNEL_PURGE_STEPS: readonly { table: string; predicate: string }[
       ? "space_id=$1 AND channel_id=$2 AND container_kind='channel' AND (home_container_id IS NULL OR home_container_id=$2)"
       : SPACE_SCOPED_CHANNEL_TABLES.has(table) ? "space_id=$1 AND channel_id=$2" : "channel_id=$2",
   })),
+  { table: "data.container_block_events", predicate: "space_id=$1 AND container_id=$2" },
+  { table: "data.container_blocks", predicate: "space_id=$1 AND (container_id=$2 OR home_container_id=$2)" },
   // Message receipts and outbox rows may contain replay copies of erased bytes.
   { table: "data.idempotency_keys", predicate:
     REPLAY_CHANNEL },
