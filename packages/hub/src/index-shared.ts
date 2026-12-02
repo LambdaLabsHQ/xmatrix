@@ -446,6 +446,7 @@ const AGENT_RUN_PATTERN_ROUTES: readonly AgentRunRouteRule[] = [
   [["POST"], /^\/api\/channels\/[^/]+\/messages\/[^/]+\/(?:reactions|move(?:\/revert)?)$/u],
   [["POST"], /^\/api\/admin\/email-campaigns\/[^/]+\/send$/u],
   [["POST"], /^\/api\/spaces\/[^/]+\/(?:pages|page-migration\/apply|agent-registrations\/(?:commands|query|profiles))$/u],
+  [["POST"], /^\/api\/spaces\/[^/]+\/channels\/[^/]+\/agent-instances\/[^/]+\/interrupt$/u],
   [["POST"], /^\/api\/spaces\/[^/]+\/pages\/[^/]+\/(?:live|revisions\/[^/]+\/promote|purge)$/u],
   [["POST"], /^\/api\/spaces\/[^/]+\/support-handoffs\/[^/]+\/replies$/u],
   [["POST"], /^\/api\/automations\/[^/]+\/(?:pause|resume)$/u],

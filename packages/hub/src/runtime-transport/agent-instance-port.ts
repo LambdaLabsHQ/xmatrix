@@ -670,29 +670,22 @@ export class AgentInstanceRuntimeTransport {
   }
 
   /**
-   * Interrupt one live Instance's active turn without stopping its Run or
-   * closing its socket. Times out after 15s reporting still-running and never
-   * escalates to `/stop`.
+   * Interrupt exact authorized live Instances' active turns without stopping
+   * their Runs or closing their sockets. The caller (Authority) has already
+   * enforced permissions and resolved `instanceIds`; this cell strictly filters
+   * to those exact IDs and never widens matching by name or channel wildcard.
+   * Times out after 15s reporting still-running and never escalates to `/stop`.
    */
   async interruptInstanceTurn(input: {
     channelId: string;
-    target?: string;
-    instanceId?: string;
+    instanceIds: readonly string[];
     reason?: string;
-    all?: boolean;
     timeoutMs?: number;
   }): Promise<AgentInstanceTurnInterruptOutcome[]> {
-    const wanted = input.target?.trim().toLowerCase();
-    const candidates = Array.from(this.sockets.entries()).filter(([, session]) => {
-      if (session.run.channelId !== input.channelId) return false;
-      if (input.instanceId) return session.run.instanceId === input.instanceId;
-      if (input.all) return true;
-      if (!wanted) return false;
-      const mention = agentInstanceMentionTarget(session).toLowerCase();
-      return mention === wanted ||
-        `${session.principal.agentId}:${session.run.channelInstanceId}`.toLowerCase() === wanted ||
-        (!wanted.includes(":") && session.principal.agentName.toLowerCase() === wanted);
-    });
+    const allowed = new Set(input.instanceIds.map((id) => id.trim()).filter(Boolean));
+    if (allowed.size === 0) return [];
+    const candidates = Array.from(this.sockets.entries()).filter(([, session]) =>
+      session.run.channelId === input.channelId && allowed.has(session.run.instanceId));
     if (candidates.length === 0) return [];
     return Promise.all(candidates.map(async ([socket, session]): Promise<AgentInstanceTurnInterruptOutcome> => {
       const instanceId = session.run.instanceId;

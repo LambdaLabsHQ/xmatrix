@@ -299,34 +299,52 @@ function outcomeRecord(command: ProductAgentControlCommand, outcome: ProductAgen
   }
 }
 
+export interface QueuedSwitchSettlement {
+  target: string;
+  kind: ProductAgentControlKind;
+  selected: string;
+  current?: string;
+  error?: string;
+}
+
 /**
  * Rewrite the matching queued statement inside an existing `CommandResult.controls`
- * array in place once the CLI settles it at the turn boundary:
+ * array in place once the CLI settles, supersedes, or cancels it:
  * - applied: "已切到 X" (clears `nextTurn`)
+ * - superseded: "已取消，仍是 Y（被后一条切换取代）"
+ * - cancelled: "已取消，仍是 Y"
  * - refused: "没切成，仍是 Y（<原因>）"
  */
 export function applyQueuedSwitchSettlementToOutcomes(
   outcomes: readonly AgentControlOutcomeRecord[],
-  settlement: {
-    target: string;
-    kind: ProductAgentControlKind;
-    selected: string;
-    current?: string;
-    error?: string;
-  },
+  settlement: QueuedSwitchSettlement,
 ): AgentControlOutcomeRecord[] {
   const wantedTarget = settlement.target.trim().toLowerCase();
-  let updated = false;
-  return outcomes.map((entry) => {
-    if (updated || entry.kind !== settlement.kind || entry.target.trim().toLowerCase() !== wantedTarget) {
-      return entry;
-    }
-    if (entry.status !== "switched" || !entry.nextTurn) return entry;
-    updated = true;
+  const wantedSelected = settlement.selected.trim().toLowerCase();
+  let matchIndex = outcomes.findIndex((entry) =>
+    entry.status === "switched" &&
+    entry.nextTurn === true &&
+    entry.kind === settlement.kind &&
+    entry.target.trim().toLowerCase() === wantedTarget &&
+    entry.selected.trim().toLowerCase() === wantedSelected);
+  if (matchIndex < 0) {
+    matchIndex = outcomes.findIndex((entry) =>
+      entry.status === "switched" &&
+      entry.nextTurn === true &&
+      entry.kind === settlement.kind &&
+      entry.target.trim().toLowerCase() === wantedTarget);
+  }
+  if (matchIndex < 0) return [...outcomes];
+  return outcomes.map((entry, index) => {
+    if (index !== matchIndex) return entry;
     const error = settlement.error?.trim();
     if (error) {
       const retained = settlement.current?.trim() || "原配置";
-      const summary = `没切成，仍是 ${retained}（${error}）`;
+      const summary = error === "superseded"
+        ? `已取消，仍是 ${retained}（被后一条切换取代）`
+        : error === "cancelled"
+          ? `已取消，仍是 ${retained}`
+          : `没切成，仍是 ${retained}（${error}）`;
       return { kind: entry.kind, target: entry.target, status: "error", message: summary, summary };
     }
     const applied = settlement.current?.trim() || settlement.selected;

@@ -6,7 +6,7 @@ async fn quiesce_codex_interrupt<F: Future>(
     turn: std::pin::Pin<&mut F>,
     timeout_secs: u64,
     phase: &str,
-) {
+) -> Result<(), String> {
     match interrupter.begin_graceful_interrupt().await {
         Ok(Some(waiter)) => {
             let quiesce = async {
@@ -16,22 +16,31 @@ async fn quiesce_codex_interrupt<F: Future>(
                 }
             };
             match tokio::time::timeout(Duration::from_secs(timeout_secs), quiesce).await {
-                Ok(Ok(())) => {}
-                Ok(Err(err)) => eprintln!(
-                    "{} Codex turn interrupt was rejected ({phase}): {err}",
-                    "⚠".yellow().bold()
-                ),
-                Err(_) => eprintln!(
-                    "{} Codex turn did not quiesce within {timeout_secs}s ({phase})",
-                    "⚠".yellow().bold()
-                ),
+                Ok(Ok(())) => Ok(()),
+                Ok(Err(err)) => {
+                    eprintln!(
+                        "{} Codex turn interrupt was rejected ({phase}): {err}",
+                        "⚠".yellow().bold()
+                    );
+                    Err(err.to_string())
+                }
+                Err(_) => {
+                    eprintln!(
+                        "{} Codex turn did not quiesce within {timeout_secs}s ({phase})",
+                        "⚠".yellow().bold()
+                    );
+                    Err(format!("Codex turn did not quiesce within {timeout_secs}s"))
+                }
             }
         }
-        Ok(None) => {}
-        Err(err) => eprintln!(
-            "{} Could not interrupt Codex turn ({phase}): {err}",
-            "⚠".yellow().bold()
-        ),
+        Ok(None) => Ok(()),
+        Err(err) => {
+            eprintln!(
+                "{} Could not interrupt Codex turn ({phase}): {err}",
+                "⚠".yellow().bold()
+            );
+            Err(err.to_string())
+        }
     }
 }
 
@@ -68,7 +77,7 @@ async fn submit_codex_turn_interruptible(
                 match event {
                     agent_instance_connection::AgentInstanceConnectionEvent::Server(protocol::AgentInstanceServerMessage::ShutdownRequested { reason }) => {
                         let reason = reason.unwrap_or_else(|| "stopped from xMatrix".to_string());
-                        quiesce_codex_interrupt(
+                        let _ = quiesce_codex_interrupt(
                             &interrupter,
                             turn.as_mut(),
                             CODEX_SHUTDOWN_INTERRUPT_GRACE_SECS,
@@ -118,14 +127,28 @@ async fn submit_codex_turn_interruptible(
                             interrupter
                                 .cancel_questions_with_reason(Some("interrupted"))
                                 .await;
-                            quiesce_codex_interrupt(&interrupter, turn.as_mut(), 12, "turn interrupt")
-                                .await;
-                            pending_events.push_back(
-                                agent_instance_connection::AgentInstanceConnectionEvent::SettledTurnInterrupt {
-                                    request_id: interrupt_request_id,
-                                    execution_id: None,
-                                },
-                            );
+                            match quiesce_codex_interrupt(&interrupter, turn.as_mut(), 12, "turn interrupt").await {
+                                Ok(()) => {
+                                    pending_events.push_back(
+                                        agent_instance_connection::AgentInstanceConnectionEvent::SettledTurnInterrupt {
+                                            request_id: interrupt_request_id,
+                                            execution_id: None,
+                                        },
+                                    );
+                                }
+                                Err(err) => {
+                                    if let Some(relay) = trace_relay {
+                                        let _ = relay.send_message(
+                                            protocol::AgentInstanceClientMessage::AgentTurnInterruptResult {
+                                                request_id: interrupt_request_id,
+                                                outcome: "error".to_string(),
+                                                execution_id: None,
+                                                error: Some(err),
+                                            },
+                                        );
+                                    }
+                                }
+                            }
                             return InterruptibleCodexTurn::Interrupted;
                         }
                         // A card answer goes to the question Codex waits on,

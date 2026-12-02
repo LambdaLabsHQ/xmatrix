@@ -1,5 +1,4 @@
-import { recordCommandResult } from "../command-result";
-import { applyQueuedSwitchSettlementToOutcomes } from "../product-agent-model-effort";
+import { patchCommandResultControls } from "../command-result";
 import { consumeActiveInstancePendingSwitch } from "../registration-launch-dispatch";
 import { publishChannelInvocationsChanged } from "../channel-live-judgment";
 import { reportAgentTurnRetry } from "../agent-turn-retry";
@@ -18,7 +17,7 @@ import {
   type AgentInstanceConnectMessage,
   type AgentInstanceServerMessage,
 } from "@xmatrix/protocol/connections/agent-instance";
-import type { AgentControlOutcomeRecord, AgentRuntimeState, LiveAgentStatus, SerializedAgent } from "@xmatrix/protocol";
+import type { AgentRuntimeState, LiveAgentStatus, SerializedAgent } from "@xmatrix/protocol";
 import { appendNoticeWithReplyFallback, stalledTurnNotice } from "./agent-stalled-turn-notice";
 import {
   normalizeAgentInstanceDurablePresentation,
@@ -266,21 +265,16 @@ export class PostgresAgentInstancePort implements AgentInstanceSocketBackend {
           selected: message.selected,
         });
         if (!consumed) return;
-        const updatedOutcomes = applyQueuedSwitchSettlementToOutcomes(
-          consumed.outcomes as unknown as AgentControlOutcomeRecord[],
-          {
+        await patchCommandResultControls(input.env, {
+          channelId: session.run.channelId,
+          messageId: consumed.sourceMessageId,
+          settlement: {
             target: consumed.target,
             kind: consumed.kind,
             selected: consumed.selected,
             current: message.current ?? consumed.previousValue,
             ...(message.error ? { error: message.error } : {}),
           },
-        );
-        await recordCommandResult(input.env, {
-          channelId: session.run.channelId,
-          messageId: consumed.sourceMessageId,
-          key: "controls",
-          entry: { controls: updatedOutcomes },
         });
       },
       history: input.history,

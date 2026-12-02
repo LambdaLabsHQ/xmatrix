@@ -17,6 +17,8 @@ test("an Agent Run reaches the Human collaboration routes by default", () => {
   assert.equal(allowed("POST", "/api/channels/channel-2/messages/message-1/move"), true, "move a message block");
   assert.equal(allowed("POST", "/api/channels/channel-2/messages/message-1/move/revert"), true, "revert a block move");
   assert.equal(allowed("GET", "/api/channels/channel-2/messages/message-1/moves"), true, "inspect block move history");
+  assert.equal(allowed("POST", "/api/spaces/space-1/channels/channel-2/agent-instances/inst-1/interrupt"), true, "interrupt an authorized Instance turn");
+  assert.equal(allowed("DELETE", "/api/spaces/space-1/channels/channel-2/agent-instances/inst-1/interrupt"), false);
   assert.equal(allowed("DELETE", "/api/channels/channel-2/messages/message-1/move"), false);
   assert.equal(allowed("POST", "/api/channels/channel-2/messages/message-1/moves"), false);
   assert.equal(allowed("POST", "/api/channels/channel-2/pull-requests"), true, "report a pull request it opened");

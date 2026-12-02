@@ -464,7 +464,6 @@ export class PostgresRegistrationRebornRepository extends RegistrationPreparatio
       sourceMessageId: string;
       target: string;
       previousValue?: string;
-      outcomes: readonly Record<string, unknown>[];
     };
   }): Promise<void> {
     const commandId = text(raw.commandId), channelId = text(raw.channelId), instanceId = text(raw.instanceId);
@@ -484,7 +483,6 @@ export class PostgresRegistrationRebornRepository extends RegistrationPreparatio
             kind: raw.kind,
             selected,
             ...(raw.receipt.previousValue ? { previousValue: text(raw.receipt.previousValue).slice(0, 160) } : {}),
-            outcomes: raw.receipt.outcomes,
           },
         }
       : undefined;
@@ -525,7 +523,6 @@ export class PostgresRegistrationRebornRepository extends RegistrationPreparatio
     kind: "model" | "effort";
     selected: string;
     previousValue?: string;
-    outcomes: Record<string, unknown>[];
   } | undefined> {
     const commandId = text(raw.commandId), channelId = text(raw.channelId), instanceId = text(raw.instanceId);
     const switchRequestId = text(raw.switchRequestId).slice(0, 200);
@@ -566,8 +563,7 @@ export class PostgresRegistrationRebornRepository extends RegistrationPreparatio
       return existing;
     });
     const entry = object(rows[0]?.entry);
-    if (!entry || typeof entry.sourceMessageId !== "string" || typeof entry.target !== "string" ||
-        !Array.isArray(entry.outcomes)) {
+    if (!entry || typeof entry.sourceMessageId !== "string" || typeof entry.target !== "string") {
       return undefined;
     }
     return {
@@ -576,7 +572,6 @@ export class PostgresRegistrationRebornRepository extends RegistrationPreparatio
       kind: entry.kind === "effort" ? "effort" : "model",
       selected: typeof entry.selected === "string" ? entry.selected : selected,
       ...(typeof entry.previousValue === "string" ? { previousValue: entry.previousValue } : {}),
-      outcomes: entry.outcomes.filter((item): item is Record<string, unknown> => Boolean(object(item))),
     };
   }
 

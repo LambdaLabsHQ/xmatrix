@@ -138,16 +138,6 @@ export function createProductAgentControlAuthorityPort(input: {
       .catch((error: unknown) => console.warn("Quota read for a model switch was not issued",
         { error: error instanceof Error ? error.message : String(error) }));
 
-  const queuedToPersist: Array<{
-    channelId: string;
-    instanceId: string;
-    kind: "model" | "effort";
-    selected: string;
-    target: string;
-    switchRequestId: string;
-    previousValue?: string;
-  }> = [];
-
   return {
     async switchControl({ channelId, target, kind, value }) {
       const ordinal = Number(/:([1-9]\d{0,8})$/u.exec(target)?.[1]);
@@ -162,15 +152,24 @@ export function createProductAgentControlAuthorityPort(input: {
           ...(chosen === "model" ? { model: written } : { effort: written }) }) } : {}),
         ...(facts?.registration ? { readQuota: () => readQuota(facts.registration!, asked) } : {}) });
       if (outcome.status === "switched" && outcome.nextTurn && outcome.instanceId && outcome.switchRequestId) {
-        queuedToPersist.push({
+        // Persist immediately before `recordOutcomes` so a fast turn ending right
+        // after the queued ack still finds the pending entry and settles cleanly.
+        await recordActiveInstancePendingSwitch(input.env, {
+          commandId: `product:pending-${kind}:${outcome.switchRequestId}`.slice(0, 200),
           channelId,
           instanceId: outcome.instanceId,
           kind,
           selected: outcome.selected,
-          target,
-          switchRequestId: outcome.switchRequestId,
-          ...(outcome.previousValue ? { previousValue: outcome.previousValue } : {}),
-        });
+          sourceMessageId: input.sourceMessageId,
+          receipt: {
+            switchRequestId: outcome.switchRequestId,
+            sourceMessageId: input.sourceMessageId,
+            target,
+            ...(outcome.previousValue ? { previousValue: outcome.previousValue } : {}),
+          },
+        }).catch((error: unknown) => console.warn("Could not persist pending control switch on active Run", {
+          error: error instanceof Error ? error.message : String(error),
+        }));
       } else if (outcome.status === "switched" && !outcome.onWake && !outcome.nextTurn) {
         const instanceId = outcome.instanceId ?? facts?.instanceId;
         if (instanceId) {
@@ -196,25 +195,6 @@ export function createProductAgentControlAuthorityPort(input: {
     async recordOutcomes(channelId, outcomes) {
       await recordCommandResult(input.env, { channelId, messageId: input.sourceMessageId,
         key: "controls", entry: { controls: outcomes } });
-      for (const pending of queuedToPersist) {
-        await recordActiveInstancePendingSwitch(input.env, {
-          commandId: `product:pending-${pending.kind}:${pending.switchRequestId}`.slice(0, 200),
-          channelId: pending.channelId,
-          instanceId: pending.instanceId,
-          kind: pending.kind,
-          selected: pending.selected,
-          sourceMessageId: input.sourceMessageId,
-          receipt: {
-            switchRequestId: pending.switchRequestId,
-            sourceMessageId: input.sourceMessageId,
-            target: pending.target,
-            ...(pending.previousValue ? { previousValue: pending.previousValue } : {}),
-            outcomes: outcomes as unknown as Record<string, unknown>[],
-          },
-        }).catch((error: unknown) => console.warn("Could not persist pending control switch on active Run", {
-          error: error instanceof Error ? error.message : String(error),
-        }));
-      }
     },
 
     /* The continuation is an instruction to one Instance, not something

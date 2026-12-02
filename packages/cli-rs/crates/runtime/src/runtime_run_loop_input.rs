@@ -713,14 +713,50 @@ pub(crate) fn handle_busy_control_switch_event(
         current_effort
     };
     let cancels_pending = current.is_some_and(|active| active.eq_ignore_ascii_case(&value));
-    pending_events.retain(|queued| {
-        !matches!(
-            queued,
+    let mut kept = VecDeque::with_capacity(pending_events.len());
+    let mut dropped = Vec::new();
+    while let Some(queued) = pending_events.pop_front() {
+        let should_drop = matches!(
+            &queued,
             ConnectionEvent::QueuedControlSwitch { kind, .. }
-                if (is_model && (kind == "model" || kind == "effort"))
-                    || (!is_model && kind == "effort")
-        )
-    });
+                if kind == "effort" || (is_model && kind == "model")
+        );
+        if should_drop {
+            if let ConnectionEvent::QueuedControlSwitch {
+                switch_request_id,
+                kind,
+                value: dropped_value,
+            } = queued
+            {
+                dropped.push((switch_request_id, kind, dropped_value));
+            }
+        } else {
+            kept.push_back(queued);
+        }
+    }
+    *pending_events = kept;
+    let drop_reason = if cancels_pending {
+        "cancelled"
+    } else {
+        "superseded"
+    };
+    for (dropped_request_id, dropped_kind, dropped_value) in dropped {
+        let retained = if dropped_kind == "model" {
+            current_model
+        } else {
+            current_effort
+        };
+        let _ = relay.send_message(
+            protocol::AgentInstanceClientMessage::AgentControlSwitchApplied {
+                request_id: Some(format!("control-switch-dropped-{}", uuid::Uuid::new_v4())),
+                switch_request_id: dropped_request_id,
+                kind: dropped_kind,
+                selected: dropped_value,
+                current: retained.map(str::to_string),
+                error: Some(drop_reason.to_string()),
+            },
+        );
+    }
     if cancels_pending {
         let patch = if is_model {
             PresencePatch::default()
@@ -934,16 +970,30 @@ pub(crate) async fn handle_active_turn_event<I: ActiveTurnInterrupter>(
         interrupter
             .cancel_questions_with_reason(Some("interrupted"))
             .await;
-        if let Err(err) = interrupter.interrupt_active_turn().await {
-            eprintln!(
-                "{} {harness_label} interrupt failed: {err}",
-                "⚠".yellow().bold()
-            );
+        match interrupter.interrupt_active_turn().await {
+            Ok(()) => {
+                pending.push_back(ConnectionEvent::SettledTurnInterrupt {
+                    request_id: interrupt_request_id,
+                    execution_id: None,
+                });
+            }
+            Err(err) => {
+                eprintln!(
+                    "{} {harness_label} interrupt failed: {err}",
+                    "⚠".yellow().bold()
+                );
+                if let Some(relay) = relay {
+                    let _ = relay.send_message(
+                        protocol::AgentInstanceClientMessage::AgentTurnInterruptResult {
+                            request_id: interrupt_request_id,
+                            outcome: "error".to_string(),
+                            execution_id: None,
+                            error: Some(err.to_string()),
+                        },
+                    );
+                }
+            }
         }
-        pending.push_back(ConnectionEvent::SettledTurnInterrupt {
-            request_id: interrupt_request_id,
-            execution_id: None,
-        });
         return true;
     }
     if let Some(reply) = crate::runtime_harness_questions::questionnaire_reply(event)

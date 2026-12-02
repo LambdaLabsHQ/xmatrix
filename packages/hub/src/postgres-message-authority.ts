@@ -1209,18 +1209,37 @@ export async function postgresMessageSystemAnnotation(
   },
   dependencies: PostgresMessageDependencies = {},
 ): Promise<Record<string, unknown> | null> {
+  return postgresMessagePatchSystemAnnotation(env, {
+    channelId: input.channelId,
+    messageId: input.messageId,
+    namespace: input.namespace,
+    annotationId: input.annotationId,
+    transform: () => input.payload,
+  }, dependencies);
+}
+
+export async function postgresMessagePatchSystemAnnotation(
+  env: Env,
+  input: {
+    channelId: string;
+    messageId: string;
+    namespace: string;
+    annotationId: string;
+    transform: (previousPayload: Record<string, unknown> | undefined) => Record<string, unknown> | null;
+  },
+  dependencies: PostgresMessageDependencies = {},
+): Promise<Record<string, unknown> | null> {
   const requestId = `message-system-annotation:${crypto.randomUUID()}`;
   const { channelId, spaceId, messages } = await postgresMessageContext(
     env, input.channelId, requestId, dependencies.database ?? database(env),
     dependencies.requestScoped === true,
   );
-  return messages.annotateAsSystem({
+  return messages.patchSystemAnnotation({
     requestId, spaceId, channelId,
     messageId: input.messageId,
     namespace: input.namespace,
     annotationId: input.annotationId,
-    payload: input.payload,
-    requestDigest: await sha256Hex(JSON.stringify([input.namespace, input.messageId, input.payload])),
+    transform: input.transform,
   });
 }
 

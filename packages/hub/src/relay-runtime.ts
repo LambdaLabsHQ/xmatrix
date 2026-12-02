@@ -400,13 +400,15 @@ export class RelayRuntimeLive extends DurableObject<Env> {
     if (request.method === "POST" && url.pathname === RELAY_RUNTIME_AGENT_TURN_INTERRUPT_PATH) {
       const payload = plainObject(await request.json().catch(() => undefined));
       const channelId = boundedId(payload?.channelId, 180);
-      const target = payload?.target === undefined ? undefined : boundedId(payload.target, 200);
-      const instanceId = payload?.instanceId === undefined ? undefined : boundedId(payload.instanceId, 200);
+      const rawInstanceIds = Array.isArray(payload?.instanceIds) ? payload.instanceIds : [];
+      const instanceIds = rawInstanceIds
+        .map((value) => boundedId(value, 200))
+        .filter((value): value is string => Boolean(value))
+        .slice(0, 200);
       const reason = typeof payload?.reason === "string" && payload.reason.trim()
         ? payload.reason.trim().slice(0, 500)
         : undefined;
-      const all = payload?.all === true;
-      if (!channelId || (!all && !target && !instanceId)) {
+      if (!channelId || instanceIds.length === 0) {
         return Response.json({ error: "Invalid Agent Instance turn interrupt request" }, {
           status: 400,
           headers: { "cache-control": "no-store" },
@@ -418,10 +420,8 @@ export class RelayRuntimeLive extends DurableObject<Env> {
       return Response.json({
         outcomes: await this.productAdapter.interruptAgentInstanceTurn({
           channelId,
-          ...(target ? { target } : {}),
-          ...(instanceId ? { instanceId } : {}),
+          instanceIds,
           ...(reason ? { reason } : {}),
-          ...(all ? { all: true } : {}),
         }),
       }, { headers: { "cache-control": "no-store" } });
     }

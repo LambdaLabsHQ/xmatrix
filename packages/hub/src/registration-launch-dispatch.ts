@@ -542,7 +542,6 @@ export async function recordActiveInstancePendingSwitch(env: Env, input: {
     sourceMessageId: string;
     target: string;
     previousValue?: string;
-    outcomes: readonly Record<string, unknown>[];
   };
 }): Promise<void> {
   const repository = await placedRebornRepository({ ...runtimePlacement(env), ...input }, "reborn");

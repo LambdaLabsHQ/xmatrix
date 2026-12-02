@@ -91,28 +91,44 @@ function selectInterruptTargets(
 
 async function dispatchInterruptToCells(
   env: Env,
-  ownerUserIds: readonly string[],
-  payload: Record<string, unknown>,
+  targets: readonly AuthorizedLiveTarget[],
+  channelId: string,
+  reason: string | undefined,
 ): Promise<AgentInstanceTurnInterruptOutcome[]> {
-  const cells = relayRuntimeCellsForOwners(env, [...new Set(ownerUserIds)]);
-  const batches = await Promise.all(cells.map(async (cell): Promise<AgentInstanceTurnInterruptOutcome[]> => {
-    const response = await cell.fetch(
-      new Request(`https://relay-runtime.internal${RELAY_RUNTIME_AGENT_TURN_INTERRUPT_PATH}`, {
-        method: "POST",
-        headers: { "content-type": "application/json" },
-        body: JSON.stringify(payload),
-      }),
-    ).catch((error: unknown) => error instanceof Error ? error : new Error(String(error)));
-    if (response instanceof Error) return [{ status: "error", message: response.message }];
-    const body = record(await response.json().catch(() => undefined));
-    if (!response.ok) {
-      const detail = typeof body?.error === "string" && body.error.trim()
-        ? body.error.trim()
-        : `Runtime responded ${response.status}`;
-      return [{ status: "error", message: detail }];
-    }
-    return parseInterruptOutcomes(body?.outcomes);
-  }));
+  const byOwner = new Map<string, string[]>();
+  for (const item of targets) {
+    const list = byOwner.get(item.ownerUserId);
+    if (list) list.push(item.instanceId);
+    else byOwner.set(item.ownerUserId, [item.instanceId]);
+  }
+  const batches = await Promise.all(
+    Array.from(byOwner.entries()).map(async ([ownerUserId, instanceIds]): Promise<AgentInstanceTurnInterruptOutcome[]> => {
+      const cells = relayRuntimeCellsForOwners(env, [ownerUserId]);
+      const cellResults = await Promise.all(cells.map(async (cell): Promise<AgentInstanceTurnInterruptOutcome[]> => {
+        const response = await cell.fetch(
+          new Request(`https://relay-runtime.internal${RELAY_RUNTIME_AGENT_TURN_INTERRUPT_PATH}`, {
+            method: "POST",
+            headers: { "content-type": "application/json" },
+            body: JSON.stringify({
+              channelId,
+              instanceIds,
+              ...(reason ? { reason } : {}),
+            }),
+          }),
+        ).catch((error: unknown) => error instanceof Error ? error : new Error(String(error)));
+        if (response instanceof Error) return [{ status: "error", message: response.message }];
+        const body = record(await response.json().catch(() => undefined));
+        if (!response.ok) {
+          const detail = typeof body?.error === "string" && body.error.trim()
+            ? body.error.trim()
+            : `Runtime responded ${response.status}`;
+          return [{ status: "error", message: detail }];
+        }
+        return parseInterruptOutcomes(body?.outcomes);
+      }));
+      return cellResults.flat();
+    }),
+  );
   return batches.flat();
 }
 
@@ -156,11 +172,7 @@ export async function interruptAgentInstanceDirect(env: Env, input: {
   if (!target) {
     return { status: "no_instance", instanceId: input.instanceId, message: "Instance is not live in this Channel." };
   }
-  const outcomes = await dispatchInterruptToCells(env, [target.ownerUserId], {
-    channelId: input.channelId,
-    instanceId: target.instanceId,
-    ...(input.reason ? { reason: input.reason } : {}),
-  });
+  const outcomes = await dispatchInterruptToCells(env, [target], input.channelId, input.reason);
   return outcomes[0] ?? {
     status: "no_instance",
     instanceId: target.instanceId,
@@ -169,54 +181,60 @@ export async function interruptAgentInstanceDirect(env: Env, input: {
   };
 }
 
+export interface ProductAgentTurnInterruptDependencies {
+  listAuthorizedTargets?: (channelId: string, actorUserId: string) => Promise<AuthorizedLiveTarget[]>;
+  dispatchToCells?: (
+    targets: readonly AuthorizedLiveTarget[],
+    channelId: string,
+    reason: string | undefined,
+  ) => Promise<AgentInstanceTurnInterruptOutcome[]>;
+  recordReceipt?: (input: { channelId: string; messageId: string; text: string }) => Promise<void>;
+}
+
 /**
  * Execute `@<target>:interrupt` / `/interrupt <target>` committed in a Channel.
  * Never fences `data.runs` or sends `machine_stop_agent`; records a distinct
  * CommandResult receipt so readers immediately see the Instance is still alive.
  */
-export async function dispatchProductAgentTurnInterruptAfterAuthorityMessage(input: {
-  env: Env;
-  channelId: string;
-  messageId: string;
-  body: string;
-  actorUserId: string;
-}): Promise<{ outcomes: AgentInstanceTurnInterruptOutcome[]; refusals: string[] }> {
+export async function dispatchProductAgentTurnInterruptAfterAuthorityMessage(
+  input: {
+    env: Env;
+    channelId: string;
+    messageId: string;
+    body: string;
+    actorUserId: string;
+  },
+  dependencies: ProductAgentTurnInterruptDependencies = {},
+): Promise<{ outcomes: AgentInstanceTurnInterruptOutcome[]; refusals: string[] }> {
   const command = parseAgentInterruptCommand(input.body);
   if (!command) return { outcomes: [], refusals: [] };
   const targetLabel = command.all ? "所有在线实例" : `@${command.target}`;
+  const writeReceipt = dependencies.recordReceipt ?? (({ channelId, messageId, text }) =>
+    recordCommandResult(input.env, {
+      channelId,
+      messageId,
+      key: "turn-interrupt",
+      entry: { note: { text } },
+    }));
   let authorized: AuthorizedLiveTarget[];
   try {
-    authorized = await listAuthorizedInterruptTargets(input.env, input.channelId, input.actorUserId);
+    authorized = dependencies.listAuthorizedTargets
+      ? await dependencies.listAuthorizedTargets(input.channelId, input.actorUserId)
+      : await listAuthorizedInterruptTargets(input.env, input.channelId, input.actorUserId);
   } catch (error) {
     const detail = error instanceof Error ? error.message : String(error);
     const text = `无法校验中断权限或读取在线实例：${detail}`;
-    await recordCommandResult(input.env, {
-      channelId: input.channelId,
-      messageId: input.messageId,
-      key: "turn-interrupt",
-      entry: { note: { text } },
-    });
+    await writeReceipt({ channelId: input.channelId, messageId: input.messageId, text });
     return { outcomes: [], refusals: [text] };
   }
   const matched = selectInterruptTargets(authorized, command);
   const outcomes = matched.length === 0
     ? []
-    : await dispatchInterruptToCells(
-        input.env,
-        matched.map((item) => item.ownerUserId),
-        {
-          channelId: input.channelId,
-          ...(command.all ? { all: true } : { target: command.target }),
-          ...(command.reason ? { reason: command.reason } : {}),
-        },
-      );
+    : dependencies.dispatchToCells
+      ? await dependencies.dispatchToCells(matched, input.channelId, command.reason)
+      : await dispatchInterruptToCells(input.env, matched, input.channelId, command.reason);
   const receipt = formatTurnInterruptReceipt(targetLabel, outcomes);
-  await recordCommandResult(input.env, {
-    channelId: input.channelId,
-    messageId: input.messageId,
-    key: "turn-interrupt",
-    entry: { note: { text: receipt } },
-  });
+  await writeReceipt({ channelId: input.channelId, messageId: input.messageId, text: receipt });
   const refusals = outcomes.length === 0 || outcomes.some((item) => item.status === "error" || item.status === "unsupported")
     ? [receipt]
     : [];

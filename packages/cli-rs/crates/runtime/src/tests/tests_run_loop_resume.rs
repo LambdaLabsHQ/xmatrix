@@ -429,12 +429,7 @@ async fn a_page_that_asked_again_behind_other_work_is_answered_once() {
 
 #[tokio::test]
 async fn busy_model_switch_queues_then_interrupt_applies_model_idle_no_resume_and_preserves_queued_messages() {
-    let (relay, sent) = hub_relay_with_capabilities(vec![
-        "switch_continuation".into(),
-        crate::protocol::AGENT_RUNTIME_TURN_INTERRUPT.into(),
-        crate::protocol::AGENT_RUNTIME_QUEUED_CONTROL_SWITCH.into(),
-    ])
-    .await;
+    let (relay, sent) = interrupt_capable_relay(&["switch_continuation"]).await;
     let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
     let mut pending = std::collections::VecDeque::new();
     let interrupt_notify = std::sync::Arc::new(tokio::sync::Notify::new());
@@ -516,21 +511,42 @@ async fn busy_model_switch_queues_then_interrupt_applies_model_idle_no_resume_an
         && f["requestId"] == "req-model-b"
         && f["queued"] == true
         && f.get("interruptedTurn").is_none()));
-    assert!(frames.iter().any(|f| f["type"] == "agent_control_switch_applied"
-        && f["switchRequestId"] == "req-model-b"
-        && f["current"] == "model-b"));
+    assert_control_switch_applied(&frames, "req-model-b", "model-b", None);
     assert!(frames.iter().any(|f| f["type"] == "agent_turn_interrupt_result"
         && f["requestId"] == "int-1"
         && f["outcome"] == "interrupted"));
 }
 
+async fn interrupt_capable_relay(
+    extra: &[&str],
+) -> (
+    crate::agent_instance_connection::AgentInstanceConnectionClient,
+    std::sync::Arc<std::sync::Mutex<Vec<serde_json::Value>>>,
+) {
+    let mut caps: Vec<String> = extra.iter().map(|cap| (*cap).into()).collect();
+    caps.push(crate::protocol::AGENT_RUNTIME_TURN_INTERRUPT.into());
+    caps.push(crate::protocol::AGENT_RUNTIME_QUEUED_CONTROL_SWITCH.into());
+    hub_relay_with_capabilities(caps).await
+}
+
+fn assert_control_switch_applied(
+    frames: &[serde_json::Value],
+    switch_request_id: &str,
+    current: &str,
+    error: Option<&str>,
+) {
+    assert!(
+        frames.iter().any(|f| f["type"] == "agent_control_switch_applied"
+            && f["switchRequestId"] == switch_request_id
+            && f["current"] == current
+            && error.map_or(f.get("error").is_none(), |err| f["error"] == err)),
+        "expected agent_control_switch_applied for {switch_request_id} (current={current}, error={error:?})"
+    );
+}
+
 #[tokio::test]
 async fn busy_model_switch_back_to_current_cancels_pending_and_idle_interrupt_returns_idle() {
-    let (relay, sent) = hub_relay_with_capabilities(vec![
-        crate::protocol::AGENT_RUNTIME_TURN_INTERRUPT.into(),
-        crate::protocol::AGENT_RUNTIME_QUEUED_CONTROL_SWITCH.into(),
-    ])
-    .await;
+    let (relay, sent) = interrupt_capable_relay(&[]).await;
     let mut pending = std::collections::VecDeque::new();
     assert!(crate::handle_busy_control_switch_event(
         Some(&relay),
@@ -565,7 +581,96 @@ async fn busy_model_switch_back_to_current_cancels_pending_and_idle_interrupt_re
     assert!(events.next_input(&mut SwitchAcceptingRuntime::default()).await.is_none());
     tokio::time::sleep(Duration::from_millis(50)).await;
     let frames = sent.lock().unwrap().clone();
+    assert_control_switch_applied(&frames, "req-model-b", "model-a", Some("cancelled"));
     assert!(frames.iter().any(|f| f["type"] == "agent_turn_interrupt_result"
         && f["requestId"] == "int-idle"
         && f["outcome"] == "idle"));
+}
+
+#[tokio::test]
+async fn superseded_queued_switches_emit_applied_error_and_failed_interrupt_reports_error() {
+    let (relay, sent) = interrupt_capable_relay(&[]).await;
+    let mut pending = std::collections::VecDeque::new();
+    for event in [
+        model_switch_event("model-x"),
+        model_switch_event("model-y"),
+        effort_switch_event("high"),
+        model_switch_event("model-z"),
+    ] {
+        assert!(crate::handle_busy_control_switch_event(
+            Some(&relay),
+            &event,
+            Some("model-a"),
+            Some("medium"),
+            &mut pending,
+        ));
+    }
+    assert_eq!(pending.len(), 1);
+    assert!(matches!(
+        pending.front(),
+        Some(AgentInstanceConnectionEvent::QueuedControlSwitch { kind, value, .. })
+            if kind == "model" && value == "model-z"
+    ));
+
+    // Failed interrupt_active_turn() reports outcome=error immediately and does NOT enqueue SettledTurnInterrupt.
+    struct FailingInterrupter;
+    impl crate::ActiveTurnInterrupter for FailingInterrupter {
+        async fn answer_question(
+            &self,
+            _reply: &crate::runtime_harness_questions::QuestionnaireReply,
+        ) -> bool {
+            false
+        }
+        async fn cancel_questions_with_reason(&self, _reason: Option<&str>) {}
+        async fn steer_active_turn_blocks(
+            &self,
+            _blocks: Vec<serde_json::Value>,
+        ) -> crate::error::Result<bool> {
+            Ok(false)
+        }
+        async fn interrupt_active_turn(&self) -> crate::error::Result<()> {
+            Err(crate::error::CliError::Launch("stdin closed".into()))
+        }
+    }
+    let agent = test_serialized_agent("claude-test");
+    let runtime_state = crate::AgentRuntimeStateTracker::new("test");
+    let mut images = Vec::new();
+    let int_event = AgentInstanceConnectionEvent::Server(
+        AgentInstanceServerMessage::AgentTurnInterruptRequested {
+            request_id: "int-fail".into(),
+            channel_id: "channel".into(),
+            reason: None,
+        },
+    );
+    let consumed = crate::handle_active_turn_event(
+        &int_event,
+        &FailingInterrupter,
+        Some(&relay),
+        Some("channel"),
+        &agent,
+        &runtime_state,
+        &None,
+        false,
+        "test",
+        Some("model-a"),
+        Some("medium"),
+        &mut pending,
+        &mut images,
+        |_, _, _| Vec::new(),
+    )
+    .await;
+    assert!(consumed);
+    assert!(
+        !pending.iter().any(|ev| matches!(ev, AgentInstanceConnectionEvent::SettledTurnInterrupt { .. })),
+        "failed interrupt must never enqueue SettledTurnInterrupt"
+    );
+
+    tokio::time::sleep(Duration::from_millis(50)).await;
+    let frames = sent.lock().unwrap().clone();
+    assert_control_switch_applied(&frames, "req-model-x", "model-a", Some("superseded"));
+    assert_control_switch_applied(&frames, "req-high", "medium", Some("superseded"));
+    assert_control_switch_applied(&frames, "req-model-y", "model-a", Some("superseded"));
+    assert!(frames.iter().any(|f| f["type"] == "agent_turn_interrupt_result"
+        && f["requestId"] == "int-fail"
+        && f["outcome"] == "error"));
 }
