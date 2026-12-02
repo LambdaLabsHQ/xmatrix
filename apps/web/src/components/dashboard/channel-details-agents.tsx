@@ -250,13 +250,13 @@ const PendingLaunchRow = memo(function PendingLaunchRow({
 }) {
   const displayStatus = agentWorkDisplayStatus(item);
   return (
-    <div className="w-full">
+    <div className="flex h-10 w-full min-w-0 items-center rounded-lg px-1.5 transition-colors hover:bg-foreground/[0.04]">
       <button
         type="button"
         title={`Open @${item.agentLabel} instance details`}
         aria-label={`Open @${item.agentLabel} instance details`}
         onClick={onOpenTrace}
-        className="flex h-10 w-full min-w-0 items-center gap-1.5 rounded-lg px-1.5 text-left text-sm transition-colors hover:bg-foreground/[0.04]"
+        className="flex min-w-0 flex-1 items-center gap-1.5 text-left text-sm focus-visible:outline-2 focus-visible:outline-primary"
       >
         <Face of={item.face} status={displayStatus} size="xs" className="shrink-0" />
         <span className="shrink-0 truncate text-[12px] font-semibold text-foreground">@{item.agentLabel}</span>
