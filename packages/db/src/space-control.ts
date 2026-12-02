@@ -250,6 +250,8 @@ interface ChannelRow extends ChannelPresentationRow {
   last_message_at?: Date | string | null;
   /** Member presentation selected with a catalog page, within its transaction. */
   visible_human_ids?: string[];
+  /** Whether the reading principal holds Channel write capability (`message_active_command_preflight`). */
+  can_write?: boolean;
 }
 
 /**
@@ -1770,12 +1772,14 @@ export class PostgresSpaceControlRepository {
       // The shared predicate checks current Space membership and Channel grants
       // in the same statement as the row, without a list cursor or catalog head.
       const rows = await transaction.query<ChannelRow>({
-        name: "channel_get_v4",
+        name: "channel_get_v5",
         text: `SELECT c.channel_id,c.space_id,c.name,c.mode,
             c.metadata_json,c.version,c.created_at,c.updated_at,
             s.owner_user_id AS created_by_fallback,
             COALESCE((SELECT counter.content_revision FROM data.channel_content_counters counter
-              WHERE counter.space_id=c.space_id AND counter.channel_id=c.channel_id),0) AS content_revision
+              WHERE counter.space_id=c.space_id AND counter.channel_id=c.channel_id),0) AS content_revision,
+            (${channelCapabilityPredicate({ capability: "message_active_command_preflight", channelAlias: "c",
+              principalKindSql: "$3", principalIdSql: "$4" })}) AS can_write
           FROM data.channels c JOIN data.spaces s ON s.space_id=c.space_id
           WHERE c.space_id=$1 AND c.channel_id=$2
             AND ${channelCapabilityPredicate({ capability: "catalog_read", channelAlias: "c",
@@ -1791,6 +1795,7 @@ export class PostgresSpaceControlRepository {
         instances.memberPresence.get(channelId)), instances, channelId);
       return {
         channel,
+        canWrite: row.can_write === true,
         openChannelHumanMemberIdsBySpace: await openChannelHumanMemberIdsBySpace(
           transaction, spaceId, [row], "open_channel_space_members_v1",
         ),

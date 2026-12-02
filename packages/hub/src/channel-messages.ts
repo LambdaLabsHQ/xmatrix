@@ -1,5 +1,10 @@
 import { MessageAuthorityError, type MessageLiveRouting, type ResolvedMessageWorkTarget } from "@xmatrix/db";
-import { CHANNEL_ACTIVITY_PROVENANCE, messagePublicationEvidence, type CommandResultInterrupt } from "@xmatrix/protocol";
+import {
+  addressesInstance,
+  CHANNEL_ACTIVITY_PROVENANCE,
+  messagePublicationEvidence,
+  type CommandResultInterrupt,
+} from "@xmatrix/protocol";
 import { productMessageSenderPresentation } from "./message-sender-presentation";
 import {
   stripCallerWorkTargetMetadata,
@@ -36,6 +41,7 @@ import {
   postgresMessageAppend,
   postgresMessageErrorResponse,
   postgresMessageHistory,
+  postgresMessageLiveAgentPresence,
   postgresMessageLiveAudience,
   postgresMessageLiveDeliveryRouting,
   postgresMessageLiveRecipientUserIds,
@@ -99,24 +105,95 @@ async function broadcastMessageUpdateFrames(
   messages: Record<string, unknown>[],
   label: string,
   scope: Parameters<typeof postgresMessageLiveAudience>[2],
-): Promise<void> {
-  if (messages.length === 0) return;
+  wakeSubscriberInstanceIds?: readonly string[],
+): Promise<string[]> {
+  if (messages.length === 0) return [];
   try {
     const audience = await postgresMessageLiveAudience(env, channelId, scope);
+    const woken = new Set<string>();
     for (const raw of messages) {
       const { attachments: _attachments, reactions: _reactions, annotations: _annotations, thread: _thread,
         ...message } = raw;
-      await deliverChannelMessage(env, { ...message, deliveryKind: "update" }, {
+      const delivery = await deliverChannelMessage(env, {
+        ...message,
+        deliveryKind: "update",
+        ...(wakeSubscriberInstanceIds && wakeSubscriberInstanceIds.length > 0
+          ? { wakeSubscriberInstanceIds }
+          : {}),
+      }, {
         recipientUserIds: audience.recipientUserIds, recipientNotifications: [],
         instanceOwnerUserIds: audience.instanceOwnerUserIds,
       });
+      for (const id of delivery.wokenInstanceIds) woken.add(id);
     }
+    return [...woken];
   } catch (error) {
     console.warn(`${label} live update failed`, {
       channelId,
       error: error instanceof Error ? error.message : String(error),
     });
+    return [];
   }
+}
+
+/**
+ * Selects which live Agent Instances (if any) should wake on a Human's explicit
+ * pause-to-commit edit (`notifyAgents: true`):
+ * 1. Any live Instance explicitly addressed via operational `@mention` in the edited body;
+ * 2. Else, if the edited block was originally authored by an Agent, ONLY that Agent's live Instance;
+ * 3. Else `[]` (never broadcast-waking unrelated peers on an edit).
+ */
+export function selectEditNotifyInstanceIds(
+  edited: Record<string, unknown>,
+  instanceRecords: readonly {
+    id: string;
+    agentName: string;
+    channelInstanceId: string;
+    label: string;
+    status: string;
+    registrationPresentation?: { displayName?: string };
+  }[],
+): string[] {
+  const live = instanceRecords.filter((record) => record.status !== "offline");
+  if (live.length === 0) return [];
+  const body = typeof edited.body === "string" ? edited.body : "";
+  const mentioned = live
+    .filter((record) => addressesInstance(body, {
+      names: [record.agentName, record.registrationPresentation?.displayName],
+      ordinal: record.channelInstanceId,
+    }))
+    .map((record) => record.id);
+  if (mentioned.length > 0) return Array.from(new Set(mentioned));
+  const from = edited.from && typeof edited.from === "object" && !Array.isArray(edited.from)
+    ? edited.from as Record<string, unknown>
+    : undefined;
+  if (from?.kind === "agent") {
+    const authorInstanceId = typeof from.instanceId === "string" ? from.instanceId.trim() : "";
+    if (authorInstanceId && live.some((record) => record.id === authorInstanceId)) {
+      return [authorInstanceId];
+    }
+    const authorAgentId = typeof from.agentId === "string" ? from.agentId.trim() : "";
+    const authorLabel = typeof from.label === "string" ? from.label.trim() : "";
+    const authorAgentName = typeof from.agentName === "string" ? from.agentName.trim() : "";
+    if (authorAgentId && (authorLabel || authorAgentName)) {
+      const authorMatches = live.filter((record) =>
+        (authorLabel !== "" && record.label === authorLabel) ||
+        (authorAgentName !== "" && record.agentName === authorAgentName),
+      ).map((record) => record.id);
+      if (authorMatches.length === 1) return authorMatches;
+    }
+  }
+  return [];
+}
+
+async function resolveEditNotifyInstanceIds(
+  env: Env,
+  channelId: string,
+  edited: Record<string, unknown>,
+  scope: Parameters<typeof postgresMessageLiveAgentPresence>[2],
+): Promise<string[]> {
+  const presence = await postgresMessageLiveAgentPresence(env, channelId, scope).catch(() => undefined);
+  return presence ? selectEditNotifyInstanceIds(edited, presence.instanceRecords) : [];
 }
 
 async function maybeFanoutEditedChannelBlock(
@@ -158,14 +235,21 @@ export async function channelMessageCommand(
     if (family === "edit-message" && editedMessage && typeof editedMessage === "object" &&
         !Array.isArray(editedMessage)) {
       // Every edit reaches both the people reading the Channel and its live
-      // Agent Instances as a non-interrupting block diff; an update never
-      // starts a turn. The edit is committed either way: a reader the update
-      // misses sees the Channel's content revision move and reads history again.
+      // Agent Instances as a non-interrupting block diff by default. When a
+      // Human explicitly commits with `notifyAgents: true` (pause-to-handoff),
+      // wake only explicitly @mentioned live Instances or the edited Agent block's
+      // live author — never broadcasting wake to unrelated peers.
       const edited = editedMessage as Record<string, unknown>;
-      await broadcastMessageUpdateFrames(
-        env, channelId, [edited], "Message edit", scope,
+      const wakeTargetIds = input.notifyAgents === true
+        ? await resolveEditNotifyInstanceIds(env, channelId, edited, scope)
+        : [];
+      const wokenInstanceIds = await broadcastMessageUpdateFrames(
+        env, channelId, [edited], "Message edit", scope, wakeTargetIds,
       );
       await maybeFanoutEditedChannelBlock(env, fanoutSpaceId, edited);
+      if (input.notifyAgents === true) {
+        return { ...receipt, wokenInstanceIds };
+      }
     }
     if (family === "delete-message" || family === "recall-message") {
       if (!tombstoneMessage || typeof tombstoneMessage !== "object" || Array.isArray(tombstoneMessage)) {

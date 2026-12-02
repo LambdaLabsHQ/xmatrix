@@ -146,6 +146,8 @@ export type HumanFanoutChannelReader = (channelId: string, userId: string, purpo
   spaceId?: string, knownInstanceIds?: readonly string[]) => Promise<{
   channel: SerializedChannel;
   openChannelHumanMemberIdsBySpace: OpenChannelHumanMemberIdsBySpace;
+  /** Whether `userId` holds Channel write capability (`message_active_command_preflight`). */
+  canWrite?: boolean;
 } | undefined>;
 
 /** Fanout is best effort: a Channel that cannot be read is skipped, never fatal. */
@@ -156,11 +158,13 @@ export function humanFanoutChannelReader(env: SpacesEnv): HumanFanoutChannelRead
       purpose: `fanout.${purpose}`, ...(spaceId ? { spaceId } : {}), ...(knownInstanceIds ? { knownInstanceIds } : {}) }) as {
       channel?: SerializedChannel;
       openChannelHumanMemberIdsBySpace?: OpenChannelHumanMemberIdsBySpace;
+      canWrite?: boolean;
     };
     if (!result.channel || typeof result.channel.id !== "string") return undefined;
     return {
       channel: result.channel,
       openChannelHumanMemberIdsBySpace: result.openChannelHumanMemberIdsBySpace || {},
+      ...(typeof result.canWrite === "boolean" ? { canWrite: result.canWrite } : {}),
     };
   };
   return async (channelId, userId, purpose, spaceId, knownInstanceIds) => {

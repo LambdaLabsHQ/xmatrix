@@ -106,13 +106,15 @@ export interface RelayRuntimeLiveOutputPort {
    * those Instances' sockets.
    */
   authorizeWatch(input: { userId: string; channelId: string }):
-    Promise<{ spaceId: string; instanceOwnerUserIds: readonly string[] } | undefined>;
+    Promise<{ spaceId: string; instanceOwnerUserIds: readonly string[]; canWrite?: boolean } | undefined>;
   /** Tells the other cells holding the Channel's Instances of a watch this cell authorized. */
   registerWatch(watch: ChannelLiveWatch, instanceOwnerUserIds: readonly string[]): void;
   /** Whether this person's sockets live in another cell than this one. */
   inAnotherCell(userId: string): boolean;
   /** Sends one frame, as its JSON text, to a person's own cell. */
   deliverFrame(userId: string, encodedFrame: string): void;
+  /** Optional cached list of Human userIds authorized to view `channelId` for cross-cell Human fan-out. */
+  resolveChannelViewers?(channelId: string): Promise<readonly string[]>;
   /** Resolves structured `waitingOn` (pending user card, `⟦say wait⟧`, CI subscription) for a waiting Run. */
   resolveAgentWaiting?(input: {
     spaceId: string;
@@ -168,18 +170,45 @@ export function createRelayRuntimeProductAdapter(
     watch: ChannelLiveWatch,
     instanceOwnerUserIds: readonly string[],
     now: number,
+    canWrite?: boolean,
   ): void => {
     const localOnly = !cells || instanceOwnerUserIds.every((owner) => !cells.inAnotherCell(owner));
     // This cell holds the watcher's own Instances, now or once one starts.
-    liveOutput.grant(watch, now, { authAt: now, localOnly });
+    liveOutput.grant(watch, now, {
+      authAt: now,
+      localOnly,
+      ...(canWrite !== undefined ? { canWrite } : {}),
+    });
     cells?.registerWatch(watch, instanceOwnerUserIds);
+  };
+  /** Short-lived in-cell viewer snapshot for disconnect/commit draft cleanup without extra DB reads. */
+  const knownChannelViewers = new Map<string, readonly string[]>();
+  const resolveViewers = async (channelId: string): Promise<readonly string[] | undefined> => {
+    if (!cells?.resolveChannelViewers) return undefined;
+    try {
+      const viewers = await cells.resolveChannelViewers(channelId);
+      if (knownChannelViewers.size >= 256 && !knownChannelViewers.has(channelId)) {
+        knownChannelViewers.delete(knownChannelViewers.keys().next().value!);
+      }
+      knownChannelViewers.set(channelId, viewers);
+      return viewers;
+    } catch {
+      return knownChannelViewers.get(channelId);
+    }
+  };
+  const ensureHumanWatch = async (userId: string, channelId: string, now: number): Promise<boolean> => {
+    if (liveOutput.hasWatch(channelId, userId, now)) return true;
+    const read = await cells!.authorizeWatch({ userId, channelId });
+    if (!read) return false;
+    grantAuthorizedWatch({ channelId, spaceId: read.spaceId, userId }, read.instanceOwnerUserIds, now, read.canWrite);
+    return true;
   };
   const human: HumanRuntimeTransport = new HumanRuntimeTransport(factory.human(), {
     ...(options.admit ? { admit: options.admit } : {}),
     ...(factory.onChannelFocus ? { onChannelFocus: factory.onChannelFocus } : {}),
     ...(cells ? {
-      onFocusLiveWatch: ({ userId, channelId, spaceId, instanceOwnerUserIds }) => {
-        grantAuthorizedWatch({ channelId, spaceId, userId }, instanceOwnerUserIds, Date.now());
+      onFocusLiveWatch: ({ userId, channelId, spaceId, instanceOwnerUserIds, canWrite }) => {
+        grantAuthorizedWatch({ channelId, spaceId, userId }, instanceOwnerUserIds, Date.now(), canWrite);
       },
       onChannelLiveWatch: async ({ userId, channelId }) => {
         const now = Date.now();
@@ -193,18 +222,36 @@ export function createRelayRuntimeProductAdapter(
         }
         const read = await cells.authorizeWatch({ userId, channelId });
         if (!read) return false;
-        grantAuthorizedWatch({ channelId, spaceId: read.spaceId, userId }, read.instanceOwnerUserIds, now);
+        grantAuthorizedWatch({ channelId, spaceId: read.spaceId, userId }, read.instanceOwnerUserIds, now, read.canWrite);
         return true;
       },
       onHumanWorkingPresence: async ({ userId, userName, channelId, presence }) => {
         const now = Date.now();
-        if (!liveOutput.hasWatch(channelId, userId, now)) {
-          const read = await cells.authorizeWatch({ userId, channelId });
-          if (!read) return false;
-          grantAuthorizedWatch({ channelId, spaceId: read.spaceId, userId }, read.instanceOwnerUserIds, now);
-        }
-        liveOutput.updateHumanPresence({ userId, ...(userName ? { userName } : {}), channelId }, presence, now);
+        if (!(await ensureHumanWatch(userId, channelId, now))) return false;
+        const viewers = await resolveViewers(channelId);
+        liveOutput.updateHumanPresence(
+          { userId, ...(userName ? { userName } : {}), channelId },
+          presence,
+          now,
+          viewers,
+        );
         return true;
+      },
+      onHumanLiveBlockDraft: async ({ userId, userName, channelId, draft }) => {
+        const now = Date.now();
+        if (!(await ensureHumanWatch(userId, channelId, now))) return "not_found";
+        if (!liveOutput.canWrite(channelId, userId, now)) return "forbidden";
+        const viewers = await resolveViewers(channelId);
+        liveOutput.updateHumanLiveBlockDraft(
+          { userId, ...(userName ? { userName } : {}), channelId },
+          draft,
+          now,
+          viewers,
+        );
+        return "ok";
+      },
+      onHumanDisconnected: (userId) => {
+        liveOutput.clearHumanLiveBlockDrafts(userId, Date.now(), (channelId) => knownChannelViewers.get(channelId));
       },
     } : {}),
   });
@@ -470,6 +517,42 @@ export class RelayRuntimeProductCallbackAdapter {
   deliverHumanChannelMessage(
     input: HumanChannelLiveDeliveryInput,
   ): HumanChannelLiveDeliveryResult {
+    const channelId = typeof input.channelId === "string" ? input.channelId.trim() : "";
+    if (this.liveOutput && channelId) {
+      if (input.deliveryKind === "update" && typeof input.messageId === "string") {
+        const editor = input.editedBy && typeof input.editedBy === "object"
+          ? input.editedBy as Record<string, unknown>
+          : input.from && typeof input.from === "object"
+            ? input.from as Record<string, unknown>
+            : undefined;
+        const editorUserId = editor?.kind === "user" && typeof editor.userId === "string" ? editor.userId.trim() : "";
+        if (editorUserId) {
+          this.liveOutput.clearHumanLiveBlockDraftForCommit(
+            channelId,
+            editorUserId,
+            { mode: "edit", blockId: input.messageId },
+            Date.now(),
+            input.recipientUserIds,
+          );
+        }
+      } else if (input.deliveryKind !== "update" && input.from && typeof input.from === "object") {
+        const sender = input.from as Record<string, unknown>;
+        const senderUserId = sender.kind === "user" && typeof sender.userId === "string" ? sender.userId.trim() : "";
+        if (senderUserId) {
+          this.liveOutput.clearHumanLiveBlockDraftForCommit(
+            channelId,
+            senderUserId,
+            {
+              mode: "insert",
+              ...(typeof input.afterMessageId === "string" ? { afterBlockId: input.afterMessageId } : {}),
+              ...(typeof input.parentMessageId === "string" ? { underBlockId: input.parentMessageId } : {}),
+            },
+            Date.now(),
+            input.recipientUserIds,
+          );
+        }
+      }
+    }
     return this.human.deliverChannelMessage(input);
   }
 
