@@ -138,6 +138,7 @@ const ROUTES: readonly RouteSpec[] = [
   ["channels/:channelId/annotations/:annotationId", D, (p) => HUB_ROUTES.channel_annotation(p.channelId, p.annotationId)],
   ["channels/:channelId/connector-action-requests", G, (p) => HUB_ROUTES.channel_connector_action_requests(p.channelId)],
   ["channels/:channelId/connector-action-requests/:requestId", P, (p) => HUB_ROUTES.channel_connector_action_request(p.channelId, p.requestId)],
+  ["channels/:channelId/connector-results/query", P, (p) => HUB_ROUTES.channel_connector_results(p.channelId)],
   ["channels/:channelId/cross-space-read-grants/pending", G, (p) => HUB_ROUTES.channel_pending_cross_space_reads(p.channelId)],
   ["channels/:channelId/history", { GET: { streamResponse: true } }, (p, url) => withSearchParams(HUB_ROUTES.channel_history(p.channelId), url.searchParams)],
   ["channels/:channelId/join", PNoBody, (p) => HUB_ROUTES.channel_join(p.channelId)],

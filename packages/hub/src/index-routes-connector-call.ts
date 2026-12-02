@@ -16,7 +16,7 @@ import { getAppConnectorProvider } from "./app-connectors";
 import { dispatchProductMessageAppend } from "./product-message-append";
 import type { ConnectorCommandInput } from "./connectors/provider";
 import type { Env } from "./types";
-import { readConnectorPrivateResult, writeConnectorPrivateResult } from "./connectors/private-result-content";
+import { readConnectorPrivateResult, readConnectorPrivateResults, writeConnectorPrivateResult } from "./connectors/private-result-content";
 
 const NO_STORE = { "cache-control": "private, no-store" };
 
@@ -37,21 +37,50 @@ function safeConnectorFailure(error: unknown): unknown {
     || transientError(error) ? error : maskedConnectorFailure(error);
 }
 
+function privateResultErrorStatus(error: unknown): ContentfulStatusCode {
+  return (error instanceof ControlError || error instanceof ProviderRequestError ? error.status
+    : error instanceof AuthFailure ? 401 : 503) as ContentfulStatusCode;
+}
+
+async function respondPrivateResultRead(
+  c: { req: { raw: Request }; env: Env; json: (data: unknown, status?: ContentfulStatusCode, headers?: Record<string, string>) => Response },
+  read: (ownerUserId: string) => Promise<Response | unknown>,
+): Promise<Response> {
+  try {
+    const user = await requireAuth(c.req.raw, c.env);
+    if (user.agentRun) return c.json({ error: "Private results require their Human owner" }, 403, NO_STORE);
+    const result = await read(user.id);
+    return result instanceof Response ? result : c.json(result, 200, NO_STORE);
+  } catch (error) {
+    return c.json({ error: "Private result is unavailable" }, privateResultErrorStatus(error), NO_STORE);
+  }
+}
+
 /** Recorded calls keep their invocation visible. A private result crosses
  * the calling response and the Human owner’s protected view; shared history receives a mask. */
 export function registerConnectorCallRoutes(app: Hono<{ Bindings: Env }>): void {
-  app.get("/api/channels/:channelId/messages/:messageId/connector-result", async c => {
-    try {
-      const user = await requireAuth(c.req.raw, c.env);
-      if (user.agentRun) return c.json({ error: "Private results require their Human owner" }, 403, NO_STORE);
-      return c.json(await readConnectorPrivateResult(c.env, { channelId: c.req.param("channelId"),
-        messageId: c.req.param("messageId"), ownerUserId: user.id }), 200, NO_STORE);
-    } catch (error) {
-      const status = error instanceof ControlError || error instanceof ProviderRequestError ? error.status
-        : error instanceof AuthFailure ? 401 : 503;
-      return c.json({ error: "Private result is unavailable" }, status as ContentfulStatusCode, NO_STORE);
-    }
-  });
+  app.get("/api/channels/:channelId/messages/:messageId/connector-result", c =>
+    respondPrivateResultRead(c, ownerUserId => readConnectorPrivateResult(c.env, {
+      channelId: c.req.param("channelId"), messageId: c.req.param("messageId"), ownerUserId,
+    })));
+  app.post("/api/channels/:channelId/connector-results/query", c =>
+    respondPrivateResultRead(c, async ownerUserId => {
+      const bytes = await readBoundedRequestBody(c.req.raw, 32 * 1024);
+      if (!bytes) return c.json({ error: "Private result query is too large" }, 413, NO_STORE);
+      let body: unknown;
+      try { body = JSON.parse(new TextDecoder().decode(bytes)); } catch { /* rejected below */ }
+      const rawIds = body && typeof body === "object" && !Array.isArray(body) &&
+        Object.keys(body).every(key => key === "messageIds")
+        ? (body as { messageIds?: unknown }).messageIds : undefined;
+      if (!Array.isArray(rawIds) || rawIds.length === 0 || rawIds.length > 50 ||
+        rawIds.some(id => typeof id !== "string" || id.trim().length === 0 || id.length > 512)) {
+        return c.json({ error: "messageIds must list between 1 and 50 message ids" }, 400, NO_STORE);
+      }
+      const messageIds = [...new Set((rawIds as string[]).map(id => id.trim()))];
+      return readConnectorPrivateResults(c.env, {
+        channelId: c.req.param("channelId"), messageIds, ownerUserId,
+      });
+    }));
   app.post(HUB_ROUTES.connector_call, async c => {
     let authorizeCaller: (() => Promise<void>) | undefined;
     try {

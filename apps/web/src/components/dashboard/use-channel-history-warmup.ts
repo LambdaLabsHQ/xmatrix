@@ -1,5 +1,7 @@
+import type { QueryClient } from "@tanstack/react-query";
 import type { ChannelSnapshot } from "@xmatrix/protocol";
 import { useEffect, useRef, type RefObject } from "react";
+import { prefetchChannelPrivateConnectorResults } from "@/lib/private-connector-result";
 import {
   HISTORY_WARMUP_CONCURRENCY,
   HISTORY_WARMUP_DELAY_MS,
@@ -24,6 +26,8 @@ import { useStableCallback } from "./workspace-shell-helpers";
  */
 export function useChannelHistoryWarmup(input: {
   token: string | undefined;
+  userId: string | null | undefined;
+  queryClient: QueryClient;
   /** Signed in and past the startup critical path. */
   ready: boolean;
   spaceId: string | null;
@@ -41,7 +45,7 @@ export function useChannelHistoryWarmup(input: {
   beginHistoryTailRead: () => (channelId: string) => void;
 }): void {
   const {
-    token, ready, spaceId, channels, selectedChannelId, selectedChannelIdRef, historyBook,
+    token, userId, queryClient, ready, spaceId, channels, selectedChannelId, selectedChannelIdRef, historyBook,
     socketConnection,
   } = input;
   const socketLive = useStableCallback(input.socketLive);
@@ -113,6 +117,9 @@ export function useChannelHistoryWarmup(input: {
               signal,
             });
             attempt.read = true;
+            void prefetchChannelPrivateConnectorResults(queryClient, {
+              userId, token: queue.token, channelId, messages: page.messages, signal,
+            });
             // An open that landed meanwhile owns the cache, and so does a
             // window that already reaches this page and has missed nothing.
             const held = historyBook.get(channelId)?.messages ?? [];
@@ -138,6 +145,6 @@ export function useChannelHistoryWarmup(input: {
         void readLane();
       }
     }, HISTORY_WARMUP_DELAY_MS);
-  }, [beginHistoryTailRead, channels, historyBook, historyTailContiguous, ready, selectedChannelId,
-    selectedChannelIdRef, socketConnection, socketLive, spaceId, token]);
+  }, [beginHistoryTailRead, channels, historyBook, historyTailContiguous, queryClient, ready, selectedChannelId,
+    selectedChannelIdRef, socketConnection, socketLive, spaceId, token, userId]);
 }
