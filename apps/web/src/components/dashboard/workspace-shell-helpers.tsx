@@ -3,7 +3,7 @@ import { attachmentKind, decodeChannelSnapshot, extensionForMediaType, mediaType
 import { isExtensionCompanion } from "@/lib/extension-embed";
 import { readScopedStorage, writeScopedStorage } from "@/lib/user-space-local-state";
 import type { UnsentMessageAction } from "./message-unsent-notice";
-import { loadImage as loadImageForClipboard, canvasToBlob as canvasToBlobForClipboard } from "./image-canvas";
+import { compressImageSourceToJpegBlob } from "./image-canvas";
 import { TIMELINE_HEIGHT_PROBE_ATTRIBUTE, glideTimelineLanding, timelineLayoutMoved } from "./timeline-send-rise";
 
 import type {
@@ -29,7 +29,6 @@ import {
   DESKTOP_SIDEBAR_MAX_WIDTH_PX,
   DESKTOP_SIDEBAR_MIN_WIDTH_PX,
   DESKTOP_SIDEBAR_WIDTH_STORAGE_KEY,
-  MAX_COMPRESSED_IMAGE_DIMENSION,
   RELAY_CLIENT_PROFILE_STORAGE_KEY,
 } from "./workspace-shell-constants";
 
@@ -915,43 +914,6 @@ export async function fitDesktopClipboardImageBlob(blob: Blob): Promise<Blob> {
   } finally {
     URL.revokeObjectURL(objectUrl);
   }
-}
-
-// Keep non-exported: recovered.tsx owns the public compressImageSourceToJpegBlob export.
-async function compressImageSourceToJpegBlob(src: string, targetBytes: number): Promise<Blob | null> {
-  const image = await loadImageForClipboard(src);
-  const canvas = document.createElement("canvas");
-  const context = canvas.getContext("2d");
-  if (!context) return null;
-
-  let width = image.naturalWidth || image.width;
-  let height = image.naturalHeight || image.height;
-  if (Math.max(width, height) > MAX_COMPRESSED_IMAGE_DIMENSION) {
-    const scale = MAX_COMPRESSED_IMAGE_DIMENSION / Math.max(width, height);
-    width = Math.max(1, Math.round(width * scale));
-    height = Math.max(1, Math.round(height * scale));
-  }
-
-  let bestBlob: Blob | null = null;
-  for (let quality = 0.86; quality >= 0.5; quality -= 0.12) {
-    canvas.width = width;
-    canvas.height = height;
-    context.clearRect(0, 0, width, height);
-    context.drawImage(image, 0, 0, width, height);
-
-    const blob = await canvasToBlobForClipboard(canvas, "image/jpeg", quality);
-    if (!bestBlob || blob.size < bestBlob.size) {
-      bestBlob = blob;
-    }
-    if (blob.size <= targetBytes) {
-      return blob;
-    }
-
-    width = Math.max(1, Math.round(width * 0.82));
-    height = Math.max(1, Math.round(height * 0.82));
-  }
-
-  return bestBlob;
 }
 
 function dataUrlToBlob(dataUrl: string): Blob {

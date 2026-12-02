@@ -1,31 +1,19 @@
 const assert = require("node:assert/strict");
-const fs = require("node:fs");
 const path = require("node:path");
 const test = require("node:test");
-const ts = require("typescript");
+const { loadTypeScriptModule } = require("./typescript-require.cjs");
 
-function loadAdoptTimelineRowHost() {
-  const source = fs.readFileSync(path.join(__dirname, "timeline-opening-tail.tsx"), "utf8");
-  const compiled = ts.transpileModule(source, {
-    compilerOptions: {
-      module: ts.ModuleKind.CommonJS,
-      jsx: ts.JsxEmit.ReactJSX,
+const { adoptTimelineRowHost } = loadTypeScriptModule(
+  path.join(__dirname, "timeline-opening-tail.tsx"),
+  {
+    mocks: {
+      react: { memo: (fn) => fn, useCallback: (fn) => fn, useLayoutEffect: () => {}, useRef: () => ({ current: null }) },
+      "react/jsx-runtime": { jsx: () => null, jsxs: () => null },
+      "@/lib/utils": { cn: (...values) => values.filter(Boolean).join(" ") },
     },
-  }).outputText;
-  const loaded = { exports: {} };
-  const stubRequire = (specifier) => {
-    if (specifier === "react") {
-      return { memo: (fn) => fn, useCallback: (fn) => fn, useLayoutEffect: () => {}, useRef: () => ({ current: null }) };
-    }
-    if (specifier === "react/jsx-runtime") return { jsx: () => null, jsxs: () => null };
-    if (specifier === "@/lib/utils") return { cn: (...values) => values.filter(Boolean).join(" ") };
-    return require(specifier);
-  };
-  new Function("module", "exports", "require", compiled)(loaded, loaded.exports, stubRequire);
-  return loaded.exports.adoptTimelineRowHost;
-}
-
-const adoptTimelineRowHost = loadAdoptTimelineRowHost();
+    fallbackRequire: require,
+  },
+);
 
 function mediaStub(initialControls) {
   let controls = initialControls;

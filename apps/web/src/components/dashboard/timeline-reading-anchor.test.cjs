@@ -1,15 +1,11 @@
 const assert = require("node:assert/strict");
 const test = require("node:test");
 const vm = require("node:vm");
-const ts = require("typescript");
+const { transpileTypeScript } = require("./typescript-require.cjs");
 const { readDashboardSource } = require("./source-scan-fixture.cjs");
 
-const compile = (name) => ts.transpileModule(
-  readDashboardSource(name),
-  { compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022 } },
-).outputText;
-const compiled = compile("timeline-reading-anchor.ts");
-const scrollRestCompiled = compile("timeline-scroll-rest.ts");
+const compiled = transpileTypeScript(readDashboardSource("timeline-reading-anchor.ts"));
+const scrollRestCompiled = transpileTypeScript(readDashboardSource("timeline-scroll-rest.ts"));
 
 const IPHONE = "Mozilla/5.0 (iPhone; CPU iPhone OS 18_0 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Mobile/15E148";
 

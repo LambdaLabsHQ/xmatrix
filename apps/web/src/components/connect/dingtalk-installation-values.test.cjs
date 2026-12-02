@@ -1,6 +1,6 @@
-const assert=require('node:assert/strict'),{test}=require('node:test'),fs=require('node:fs'),ts=require('typescript');
-const output=ts.transpileModule(fs.readFileSync(__dirname+'/dingtalk-installation-values.ts','utf8'),{compilerOptions:{module:ts.ModuleKind.CommonJS}}).outputText;
-const values={};new Function('exports',output)(values);
+const assert=require('node:assert/strict'),{test}=require('node:test');
+require('../dashboard/typescript-require.cjs').installTypeScriptRequire();
+const values=require('./dingtalk-installation-values.ts');
 const state='a'.repeat(64),valid=`state=${state}&authCode=one_use_fixture_code`;
 test('DingTalk redirect rejects success plus provider error, aliases and duplicate values',()=>{
   assert.deepEqual(values.dingtalkConsentRedirect(new URLSearchParams(valid)),{state,authCode:'one_use_fixture_code'});

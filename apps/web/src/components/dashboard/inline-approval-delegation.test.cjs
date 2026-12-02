@@ -2,9 +2,9 @@ const { existsSync, readFileSync } = require("node:fs");
 const path = require("node:path");
 const test = require("node:test");
 const assert = require("node:assert/strict");
-const ts = require("typescript");
 const React = require("react");
 const { renderToStaticMarkup } = require("react-dom/server");
+const { transpileTypeScript } = require("./typescript-require.cjs");
 
 const WEB_SRC = path.resolve(__dirname, "../..");
 
@@ -22,15 +22,7 @@ function createLoader(overrides = {}) {
   function load(file) {
     const abs = path.resolve(__dirname, file);
     if (modules.has(abs)) return modules.get(abs);
-    const compiled = ts.transpileModule(readFileSync(abs, "utf8"), {
-      compilerOptions: {
-        module: ts.ModuleKind.CommonJS,
-        target: ts.ScriptTarget.ES2022,
-        jsx: ts.JsxEmit.ReactJSX,
-        esModuleInterop: true,
-      },
-      fileName: abs,
-    }).outputText;
+    const compiled = transpileTypeScript(readFileSync(abs, "utf8"), { fileName: abs, jsx: true });
     const mod = { exports: {} };
     modules.set(abs, mod.exports);
     new Function("exports", "require", "module", compiled)(mod.exports, (id) => {

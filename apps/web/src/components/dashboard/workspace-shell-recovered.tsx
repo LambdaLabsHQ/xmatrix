@@ -1,6 +1,6 @@
 "use client";
-import { loadImage, canvasToBlob } from "./image-canvas";
-export { loadImage, canvasToBlob } from "./image-canvas";
+import { compressImageSourceToJpegBlob, encodeJpegLadder } from "./image-canvas";
+export { compressImageSourceToJpegBlob, loadImage, canvasToBlob } from "./image-canvas";
 import { meterTone, type MachineGlanceReading } from "./machine-load";
 import { MachineLoadGlanceBars } from "./machine-load-panel";
 import { useOpenMachine } from "./machine-link";
@@ -93,13 +93,14 @@ import {
 } from "./workspace-shell-helpers";
 
 import {
+  eventMetadataString,
   timestampMs,
 } from "./workspace-shell-helpers-extra";
+export { eventMetadataString } from "./workspace-shell-helpers-extra";
 
 import {
   encodedImageDimensions,
   fitImageDimensions,
-  nextImageCompressionDimensions,
 } from "./image-attachment-compression";
 import type { ImageDimensions } from "./image-attachment-compression";
 
@@ -596,59 +597,6 @@ async function compressImageElementToJpegBlob(file: File, targetBytes: number): 
   } finally {
     URL.revokeObjectURL(objectUrl);
   }
-}
-
-export async function compressImageSourceToJpegBlob(src: string, targetBytes: number): Promise<Blob | null> {
-  const image = await loadImage(src);
-  const canvas = document.createElement("canvas");
-  const context = canvas.getContext("2d");
-  if (!context) return null;
-
-  return encodeJpegLadder({
-    sourceWidth: image.naturalWidth || image.width,
-    sourceHeight: image.naturalHeight || image.height,
-    targetBytes,
-    encode: async (width, height, quality) => {
-      canvas.width = width;
-      canvas.height = height;
-      context.clearRect(0, 0, width, height);
-      context.drawImage(image, 0, 0, width, height);
-      return canvasToBlob(canvas, "image/jpeg", quality);
-    },
-  });
-}
-
-/** Shared quality/scale ladder so both encoders produce the same result. */
-async function encodeJpegLadder(input: {
-  sourceWidth: number;
-  sourceHeight: number;
-  targetBytes: number;
-  encode: (width: number, height: number, quality: number) => Promise<Blob | null>;
-}): Promise<Blob | null> {
-  let { width, height } = fitImageDimensions(
-    { width: input.sourceWidth, height: input.sourceHeight },
-    MAX_COMPRESSED_IMAGE_DIMENSION,
-  );
-
-  let bestBlob: Blob | null = null;
-  for (const quality of [0.86, 0.74, 0.62]) {
-    const blob = await input.encode(width, height, quality);
-    if (!blob) return bestBlob;
-    if (!bestBlob || blob.size < bestBlob.size) {
-      bestBlob = blob;
-    }
-    if (blob.size <= input.targetBytes) {
-      return blob;
-    }
-
-    ({ width, height } = nextImageCompressionDimensions({
-      dimensions: { width, height },
-      encodedBytes: blob.size,
-      targetBytes: input.targetBytes,
-    }));
-  }
-
-  return bestBlob;
 }
 
 export function pastedImageFiles(data: DataTransfer | null): File[] {
@@ -1547,10 +1495,6 @@ export function formatMember(
   return member;
 }
 
-/* moved to workspace-shell-presence (0) */
-
-/* moved to workspace-shell-presence (1) */
-
 export function buildAgentWorkItems(
   channel: LiveChannel | null,
   events: ObservabilityEvent[],
@@ -1709,10 +1653,6 @@ export function buildAgentWorkItems(
   });
 }
 
-/* moved to workspace-shell-presence (2) */
-
-/* moved to workspace-shell-presence (3) */
-
 export function latestEventTimestampMs(events: ObservabilityEvent[]): number {
   return events.reduce((latest, event) => Math.max(latest, timestampMs(event.timestamp)), 0);
 }
@@ -1741,19 +1681,6 @@ export function latestSpawnEventsByAgent(
     }
   }
   return Array.from(byAgent.values());
-}
-
-/* moved to workspace-shell-presence (4) */
-
-/* moved to workspace-shell-presence (5) */
-
-/* moved to workspace-shell-presence (6) */
-
-/* moved to workspace-shell-presence (7) */
-
-export function eventMetadataString(event: ObservabilityEvent, key: string): string {
-  const value = event.metadata?.[key];
-  return typeof value === "string" ? value : "";
 }
 
 export function tracePayloadRecord(event: ObservabilityEvent): Record<string, unknown> | null {
@@ -1903,12 +1830,6 @@ export function traceInnerPayload(payload: Record<string, unknown> | null): Reco
   const inner = payload?.payload;
   return inner && typeof inner === "object" ? (inner as Record<string, unknown>) : null;
 }
-
-/* moved to workspace-shell-presence (8) */
-
-/* moved to workspace-shell-presence (9) */
-
-/* moved to workspace-shell-presence (10) */
 
 export function humanChannelMembersByPresence(channel: ChannelSnapshot): string[] {
   return [...channel.presence?.humans.keys() ?? []].filter((member) => {
@@ -2477,5 +2398,3 @@ export function formatTime(value: string): string {
 
 export type { StatusChip } from "./workspace-shell-domain-types";
 export { formatCompactNumber } from "./workspace-shell-formatters";
-
-/* moved to workspace-shell-presence (11) */
