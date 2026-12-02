@@ -1325,33 +1325,42 @@ test("adjacent Channel cursors stay in order as the leading cursor's status upda
   await expect(caret(writer.id)).toContainText("正在写");
   await expect(caret(reader.id)).toHaveAttribute("data-cursor-state", "idle");
 
+  const nextStatus = "Reviewing adjacent cursors";
   // A whole animation can begin and finish between locator assertions. Sample
   // the actual on-screen order every frame while the status change goes through.
-  const probe = await row.evaluateHandle((el, { writerKey, readerKey }) => {
-    let overlapped = false;
+  const probe = await row.evaluateHandle((el, { writerKey, readerKey, nextStatus }) => {
+    let minGap = Infinity;
+    let maxLineDelta = 0;
+    let samples = 0;
     let frame = 0;
     const sample = () => {
-      const leading = el.querySelector(`[data-cursor-actor-key="${writerKey}"]`)?.getBoundingClientRect();
-      const trailing = el.querySelector(`[data-cursor-actor-key="${readerKey}"]`)?.getBoundingClientRect();
-      if (leading && trailing && Math.abs(leading.top - trailing.top) < 4) {
-        overlapped ||= trailing.left < leading.right - 1;
+      const writer = el.querySelector(`[data-cursor-actor-key="${writerKey}"]`);
+      const reader = el.querySelector(`[data-cursor-actor-key="${readerKey}"]`);
+      if (writer?.textContent?.includes(nextStatus) && reader) {
+        const leading = writer.getBoundingClientRect();
+        const trailing = reader.getBoundingClientRect();
+        minGap = Math.min(minGap, trailing.left - leading.right);
+        maxLineDelta = Math.max(maxLineDelta, Math.abs(leading.top - trailing.top));
+        samples++;
       }
       frame = requestAnimationFrame(sample);
     };
     sample();
     return () => {
       cancelAnimationFrame(frame);
-      return overlapped;
+      return { minGap, maxLineDelta, samples };
     };
-  }, { writerKey: `agent:${writer.id}`, readerKey: `agent:${reader.id}` });
+  }, { writerKey: `agent:${writer.id}`, readerKey: `agent:${reader.id}`, nextStatus });
 
-  sendPresence("tool", "Reviewing adjacent cursors");
-  await expect(caret(writer.id)).toContainText("Reviewing adjacent cursors");
-  const overlapped = await probe.evaluate(async (finish) => {
+  sendPresence("tool", nextStatus);
+  await expect(caret(writer.id)).toContainText(nextStatus);
+  const { minGap, maxLineDelta, samples } = await probe.evaluate(async (finish) => {
     await new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(resolve)));
     return finish();
   });
-  expect(overlapped).toBe(false);
+  expect(samples).toBeGreaterThan(0);
+  expect(maxLineDelta).toBeLessThan(4);
+  expect(minGap).toBeGreaterThanOrEqual(-1);
 });
 
 test("cursor FLIP glide animates smoothly across blocks and settles with zero residual transform, while reduced-motion skips animation", async ({ page }) => {
