@@ -437,6 +437,33 @@ test("parseLiveOutputFrame accepts a bounded anchorMessageId and workingPresence
   assert.equal(parseLiveOutputFrame({ ...base, anchorMessageId: " bad " }), undefined);
 });
 
+test("parseLiveOutputFrame validates explicit stream placement and in-place edit fields", () => {
+  const base = { channelId: "channel-1", seq: 1, segmentId: "seg-1", state: "writing", replyMessageId: "r-1" };
+  assert.deepEqual(
+    parseLiveOutputFrame({ ...base, replyAfterMessageId: "m-1" }),
+    { ...base, replyAfterMessageId: "m-1" },
+  );
+  assert.deepEqual(
+    parseLiveOutputFrame({ ...base, replyUnderMessageId: "m-1" }),
+    { ...base, replyUnderMessageId: "m-1" },
+  );
+  // Mutual exclusivity of replyAfterMessageId and replyUnderMessageId.
+  assert.equal(parseLiveOutputFrame({ ...base, replyAfterMessageId: "m-1", replyUnderMessageId: "m-2" }), undefined);
+
+  const editBase = { channelId: "channel-1", seq: 2, segmentId: "seg-2", state: "writing", append: "hello" };
+  assert.deepEqual(
+    parseLiveOutputFrame({ ...editBase, editMessageId: "m-9", editMode: "replace" }),
+    { ...editBase, editMessageId: "m-9", editMode: "replace" },
+  );
+  assert.deepEqual(
+    parseLiveOutputFrame({ ...editBase, editMessageId: "m-9", editMode: "append" }),
+    { ...editBase, editMessageId: "m-9", editMode: "append" },
+  );
+  // editMode without editMessageId or invalid editMode is rejected.
+  assert.equal(parseLiveOutputFrame({ ...editBase, editMode: "replace" }), undefined);
+  assert.equal(parseLiveOutputFrame({ ...editBase, editMessageId: "m-9", editMode: "merge" }), undefined);
+});
+
 function createLocalLiveOutput() {
   const delivered = [];
   const live = new ChannelLiveOutput({

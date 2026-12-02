@@ -704,11 +704,13 @@ export function registerChannelMessageRoutes(app: Hono<{ Bindings: Env }>): void
     return mutationMessageResponse(c, mutation, result.payload, {
       ...(result.payload.from ? { from: result.payload.from } : {}),
       ...(typeof result.payload.entityVersion === "number" ? { entityVersion: result.payload.entityVersion } : {}),
+      ...(typeof result.payload.position === "string" ? { position: result.payload.position } : {}),
+      ...(typeof result.payload.parentMessageId === "string" ? { parentMessageId: result.payload.parentMessageId } : {}),
       ...(result.payload.editedBy ? { editedBy: result.payload.editedBy } : {}),
       ...(Array.isArray(result.payload.wokenInstanceIds)
         ? { wokenInstanceIds: result.payload.wokenInstanceIds } : {}),
       body: typeof body.body === "string" ? body.body.trim() : "",
-      sentAt: result.payload.editedAt,
+      sentAt: typeof result.payload.sentAt === "string" ? result.payload.sentAt : result.payload.editedAt,
       editedAt: result.payload.editedAt,
     });
   }));

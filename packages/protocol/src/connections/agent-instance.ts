@@ -376,6 +376,26 @@ export interface LiveOutputFrame {
   replyMessageId?: string;
   /** With `replyMessageId`: the message the reply answers. */
   replyToMessageId?: string;
+  /**
+   * Explicit document placement for a streaming reply (`after:<id>`), matching
+   * `POST /messages` `afterMessageId`. Strictly orthogonal to `anchorMessageId`
+   * (working-cursor attention). Mutually exclusive with `replyUnderMessageId`.
+   */
+  replyAfterMessageId?: string;
+  /**
+   * Explicit document placement for a streaming reply (`under:<id>`), matching
+   * `POST /messages` `underMessageId`. Strictly orthogonal to `anchorMessageId`
+   * (working-cursor attention). Mutually exclusive with `replyAfterMessageId`.
+   */
+  replyUnderMessageId?: string;
+  /**
+   * Target committed block id when this live stream is updating an existing block
+   * in place (`⟦say edit:<id>⟧` or coalesced progress append) instead of creating
+   * a new reply row.
+   */
+  editMessageId?: string;
+  /** With `editMessageId`: `"replace"` replaces the block body; `"append"` appends a paragraph. */
+  editMode?: "replace" | "append";
   /** With `replyMessageId`: the reply was given up and no message will come. */
   replyAbandoned?: boolean;
 }

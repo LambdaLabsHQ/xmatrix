@@ -36,6 +36,7 @@ import {
   parseConnectorReceipt,
   playableMediaKind,
   quotaRetryOfferId,
+  resolveVisualInsertAnchorId,
   settingsCardOf,
   stripeEventWords,
   WEB_PROXY_ROUTES,
@@ -187,7 +188,7 @@ import { AnsweredQuestionnairesProvider, QuestionnaireMessage, questionnaireMeta
 import { QuotaRetryNotice } from "./quota-retry-notice";
 import { useChannelForComposer } from "./realtime-channels";
 import { useMessageSenderStatus } from "./realtime-message-avatar";
-import { useLiveReplyText } from "./use-channel-live";
+import { useLiveBlockEdit, useLiveReplyText } from "./use-channel-live";
 import { useSmoothStreamState } from "./smooth-stream-text";
 import {
   useLiveBlockDrafts,
@@ -994,10 +995,6 @@ export const MessageTimeline = memo(function MessageTimeline({
     () => activeWorkingCursorsByBlock(workingCursors, { excludeUserId: viewerUserId }),
     [workingCursors, viewerUserId],
   );
-  const remoteInsertDraftsMap = useMemo(
-    () => remoteInsertDraftsByAnchor(liveBlockDrafts, viewerUserId),
-    [liveBlockDrafts, viewerUserId],
-  );
   const resolveRemoteDraftPresentation = useCallback((draft: LiveBlockDraftRecord) => {
     const key = `user:${draft.actor.id}`;
     const label = draft.actor.name?.trim() || cursorDirectory.names.get(key) || "Collaborator";
@@ -1183,6 +1180,17 @@ export const MessageTimeline = memo(function MessageTimeline({
     workingCursorColors,
     viewerUserId,
   ]);
+
+  const remoteInsertDraftsMap = useMemo(
+    () => remoteInsertDraftsByAnchor(liveBlockDrafts, viewerUserId, rows),
+    [liveBlockDrafts, viewerUserId, rows],
+  );
+  const liveInsertVisualAnchorId = useMemo(
+    () => (activeLiveInsert
+      ? (resolveVisualInsertAnchorId(rows, { afterBlockId: activeLiveInsert.afterBlockId }) ?? activeLiveInsert.afterBlockId)
+      : undefined),
+    [activeLiveInsert, rows],
+  );
   const continuedTurnFailures = useMemo(() => turnFailuresContinuedByLaterSpeech(timeline), [timeline]);
   const prReviewStates = useMemo(() => collectPrReviewStates(timeline), [timeline]);
 
@@ -1845,7 +1853,7 @@ export const MessageTimeline = memo(function MessageTimeline({
       : undefined;
     const remoteEditPresentation = remoteEditDraft ? resolveRemoteDraftPresentation(remoteEditDraft) : undefined;
     const remoteInsertsAfter = message.messageId ? remoteInsertDraftsMap.get(message.messageId) : undefined;
-    const isInsertingAfter = Boolean(message.messageId && activeLiveInsert?.afterBlockId === message.messageId);
+    const isInsertingAfter = Boolean(message.messageId && activeLiveInsert && liveInsertVisualAnchorId === message.messageId);
     const findAdjacentCoEditable = (fromId: string, direction: "up" | "down"): TimelineItem | undefined => {
       const idx = rows.findIndex((item) => item.messageId === fromId);
       if (idx < 0) return undefined;
@@ -1996,7 +2004,7 @@ export const MessageTimeline = memo(function MessageTimeline({
                 key={activeLiveInsert.draftId}
                 draftId={activeLiveInsert.draftId}
                 mode="insert"
-                afterBlockId={message.messageId}
+                afterBlockId={activeLiveInsert.afterBlockId}
                 initialBody=""
                 initialCaret={{ kind: "start" }}
                 placeholder="Write a paragraph, or @agent…"
@@ -2005,7 +2013,7 @@ export const MessageTimeline = memo(function MessageTimeline({
                 onCommit={async (body, meta) => {
                   await composeContext?.commitInlineBlock?.({
                     body,
-                    afterMessageId: message.messageId,
+                    afterMessageId: activeLiveInsert.afterBlockId,
                     attachments: meta.attachments,
                   });
                   closeLiveInsert();
@@ -2661,9 +2669,18 @@ const MessageRow = memo(function MessageRow({
   // Its words come out at an even pace rather than in the bursts they arrive in (smooth-stream-text.ts).
   const liveStream = useSmoothStreamState(useLiveReplyText(writing ? message.messageId : undefined));
   const writingBody = liveStream.text;
+  const liveBlockEdit = useLiveBlockEdit(!writing && !liveEditActive ? message.messageId : undefined);
+  const liveEditStream = useSmoothStreamState(liveBlockEdit?.text);
+  const liveEditDisplayedBody = liveBlockEdit && liveEditStream.text !== undefined
+    ? (liveBlockEdit.mode === "append" && message.body
+        ? `${message.body}\n\n${liveEditStream.text}`
+        : liveEditStream.text)
+    : undefined;
   const messageBody = writing
     ? writingBody ?? ""
-    : (!liveEditActive && remoteEditDraft ? remoteEditDraft.draft.body : message.body);
+    : (!liveEditActive && remoteEditDraft
+        ? remoteEditDraft.draft.body
+        : (liveEditDisplayedBody ?? message.body));
   const answerFrom = message.senderKind === "system" ? message.metadata?.nornAnswerFrom : undefined;
   const displayBody = normalizeMessageBodyForDisplay(
     foldsDiscussionHead ? foldedDiscussionBody(messageBody)
