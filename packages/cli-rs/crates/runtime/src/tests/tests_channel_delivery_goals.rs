@@ -36,20 +36,43 @@ fn test_channel_message(message_id: &str, channel_id: &str, body: &str) -> Chann
     )
 }
 
+fn channel_live_event(
+    message: ChannelMessage,
+    interrupt_requested: Option<bool>,
+    steer_allowed: Option<bool>,
+) -> AgentInstanceConnectionEvent {
+    AgentInstanceConnectionEvent::Server(AgentInstanceServerMessage::ChannelMessageReceived {
+        prompt: None,
+        message,
+        client_message_id: None,
+        ack_required: Some(true),
+        interrupt_requested,
+        steer_allowed,
+        delivery_intent: None,
+    })
+}
+
+fn channel_replay_event(
+    message: ChannelMessage,
+    interrupt_requested: Option<bool>,
+    steer_allowed: Option<bool>,
+) -> AgentInstanceConnectionEvent {
+    AgentInstanceConnectionEvent::Server(AgentInstanceServerMessage::ChannelHistoryReplay {
+        prompt: None,
+        message,
+        ack_required: Some(true),
+        delivery_intent: None,
+        interrupt_requested,
+        steer_allowed,
+    })
+}
+
 fn channel_message_event(
     message_id: &str,
     channel_id: &str,
     body: &str,
 ) -> AgentInstanceConnectionEvent {
-    AgentInstanceConnectionEvent::Server(AgentInstanceServerMessage::ChannelMessageReceived {
-        prompt: None,
-        message: test_channel_message(message_id, channel_id, body),
-        client_message_id: None,
-        ack_required: Some(true),
-        interrupt_requested: None,
-        steer_allowed: None,
-        delivery_intent: None,
-    })
+    channel_live_event(test_channel_message(message_id, channel_id, body), None, None)
 }
 
 fn interrupting_channel_message_event(
@@ -57,23 +80,20 @@ fn interrupting_channel_message_event(
     channel_id: &str,
     body: &str,
 ) -> AgentInstanceConnectionEvent {
-    let AgentInstanceConnectionEvent::Server(AgentInstanceServerMessage::ChannelMessageReceived {
-        message,
-        ack_required,
-        ..
-    }) = channel_message_event(message_id, channel_id, body)
-    else {
-        unreachable!("channel_message_event returns a channel message");
-    };
-    AgentInstanceConnectionEvent::Server(AgentInstanceServerMessage::ChannelMessageReceived {
-        prompt: None,
-        message,
-        client_message_id: None,
-        ack_required,
-        interrupt_requested: Some(true),
-        steer_allowed: None,
-        delivery_intent: None,
-    })
+    channel_live_event(
+        test_channel_message(message_id, channel_id, body),
+        Some(true),
+        None,
+    )
+}
+
+fn append_test_lines(path: &Path, content: &str) {
+    let mut file = std::fs::OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open(path)
+        .expect("open test file for append");
+    std::io::Write::write_all(&mut file, content.as_bytes()).expect("append test lines");
 }
 
 fn test_attachment(id: &str, name: &str) -> ChannelAttachment {
@@ -130,33 +150,14 @@ fn active_turn_interrupt_covers_marked_live_messages_and_catch_up() {
     let urgent = interrupting_channel_message_event("m1", "chan-a", "@codex:1 stop");
     let foreign = interrupting_channel_message_event("m4", "chan-b", "@codex:1 stop");
     let ordinary = channel_message_event("m2", "chan-a", "context only");
-    let replay =
-        AgentInstanceConnectionEvent::Server(AgentInstanceServerMessage::ChannelHistoryReplay {
-            prompt: None,
-            message: test_channel_message("m3", "chan-a", "replay"),
-            ack_required: Some(true),
-            delivery_intent: None,
-            interrupt_requested: None,
-            steer_allowed: None,
-        });
+    let replay = channel_replay_event(test_channel_message("m3", "chan-a", "replay"), None, None);
     let foreign_replay =
-        AgentInstanceConnectionEvent::Server(AgentInstanceServerMessage::ChannelHistoryReplay {
-            prompt: None,
-            message: test_channel_message("m5", "chan-b", "replay"),
-            ack_required: Some(true),
-            delivery_intent: None,
-            interrupt_requested: None,
-            steer_allowed: None,
-        });
-    let own_replay =
-        AgentInstanceConnectionEvent::Server(AgentInstanceServerMessage::ChannelHistoryReplay {
-            prompt: None,
-            message: agent_channel_message("m6", "chan-a", "agent:self", "my own send"),
-            ack_required: Some(true),
-            delivery_intent: None,
-            interrupt_requested: None,
-            steer_allowed: None,
-        });
+        channel_replay_event(test_channel_message("m5", "chan-b", "replay"), None, None);
+    let own_replay = channel_replay_event(
+        agent_channel_message("m6", "chan-a", "agent:self", "my own send"),
+        None,
+        None,
+    );
 
     assert!(event_requests_active_turn_interrupt(
         &urgent,
@@ -231,43 +232,22 @@ fn active_turn_interrupt_covers_marked_live_messages_and_catch_up() {
 /// turn. Only an exact address, which the Hub does not let steer, cancels.
 #[test]
 fn a_joinable_message_never_cancels_the_running_turn() {
-    let live = |message, steer_allowed| {
-        AgentInstanceConnectionEvent::Server(AgentInstanceServerMessage::ChannelMessageReceived {
-            prompt: None,
-            message,
-            client_message_id: None,
-            ack_required: Some(true),
-            interrupt_requested: Some(true),
-            steer_allowed,
-            delivery_intent: None,
-        })
-    };
-    let replay = |message, steer_allowed| {
-        AgentInstanceConnectionEvent::Server(AgentInstanceServerMessage::ChannelHistoryReplay {
-            prompt: None,
-            message,
-            ack_required: Some(true),
-            delivery_intent: None,
-            interrupt_requested: Some(true),
-            steer_allowed,
-        })
-    };
     for message in [
         test_channel_message("m1", "chan-a", "also check the docs"),
         agent_channel_message("m2", "chan-a", "agent:peer", "my analysis is ready"),
     ] {
         assert!(!event_requests_active_turn_interrupt(
-            &live(message.clone(), Some(true)),
+            &channel_live_event(message.clone(), Some(true), Some(true)),
             Some("chan-a"),
             Some("agent:self")
         ));
         assert!(!event_requests_active_turn_interrupt(
-            &replay(message.clone(), Some(true)),
+            &channel_replay_event(message.clone(), Some(true), Some(true)),
             Some("chan-a"),
             Some("agent:self")
         ));
         assert!(event_requests_active_turn_interrupt(
-            &live(message, None),
+            &channel_live_event(message, Some(true), None),
             Some("chan-a"),
             Some("agent:self")
         ));
@@ -276,16 +256,8 @@ fn a_joinable_message_never_cancels_the_running_turn() {
 
 #[test]
 fn hub_verdict_decides_whether_catch_up_interrupts() {
-    let replay = |message, interrupt_requested| {
-        AgentInstanceConnectionEvent::Server(AgentInstanceServerMessage::ChannelHistoryReplay {
-            prompt: None,
-            message,
-            ack_required: Some(true),
-            delivery_intent: None,
-            interrupt_requested: Some(interrupt_requested),
-            steer_allowed: None,
-        })
-    };
+    let replay =
+        |message, interrupt_requested| channel_replay_event(message, Some(interrupt_requested), None);
     // A person's message the Hub judged not to steer (say, a stop it already
     // carried out) queues, though the older host rule would have interrupted.
     assert!(!event_requests_active_turn_interrupt(
@@ -455,11 +427,7 @@ fn claude_stream_extra_args_applies_agent_instructions_as_system_prompt() {
 /// one the launch flag asked for.
 #[test]
 fn claude_transcript_watcher_reads_the_effort_a_turn_ran_at() {
-    let dir = std::env::temp_dir().join(format!(
-        "xmatrix-effort-watcher-test-{}",
-        std::process::id()
-    ));
-    std::fs::create_dir_all(&dir).expect("create test dir");
+    let dir = TempDir::new("effort-watcher");
     let transcript = dir.join("session-e.jsonl");
     std::fs::write(
         &transcript,
@@ -473,7 +441,7 @@ fn claude_transcript_watcher_reads_the_effort_a_turn_ran_at() {
     .expect("write transcript");
 
     let mut watcher =
-        ClaudeTranscriptWatcher::bound_to(dir.clone(), "session-e", transcript.clone());
+        ClaudeTranscriptWatcher::bound_to(dir.to_path_buf(), "session-e", transcript.clone());
     assert_eq!(
         watcher.poll(Some("session-e")).effort.as_deref(),
         Some("high")
@@ -484,27 +452,19 @@ fn claude_transcript_watcher_reads_the_effort_a_turn_ran_at() {
 
     // A later turn at a different level wins, and a record from a model with
     // no reasoning effort at all does not clear it.
-    let mut file = std::fs::OpenOptions::new()
-        .append(true)
-        .open(&transcript)
-        .expect("append transcript");
-    std::io::Write::write_all(
-        &mut file,
+    append_test_lines(
+        &transcript,
         concat!(
             r#"{"type":"assistant","effort":"max","message":{}}"#,
             "\n",
             r#"{"type":"assistant","message":{}}"#,
             "\n",
-        )
-        .as_bytes(),
-    )
-    .expect("append records");
+        ),
+    );
     assert_eq!(
         watcher.poll(Some("session-e")).effort.as_deref(),
         Some("max")
     );
-
-    let _ = std::fs::remove_dir_all(&dir);
 }
 
 /// Ultracode turns record `xhigh`; only the enter/exit attachments say
@@ -512,54 +472,46 @@ fn claude_transcript_watcher_reads_the_effort_a_turn_ran_at() {
 /// attachment, or the chip falls back to `xhigh` on the next turn.
 #[test]
 fn claude_transcript_watcher_reports_ultracode_between_enter_and_exit() {
-    let dir = std::env::temp_dir().join(format!(
-        "xmatrix-ultracode-watcher-test-{}",
-        std::process::id()
-    ));
-    std::fs::create_dir_all(&dir).expect("create test dir");
+    let dir = TempDir::new("ultracode-watcher");
     let transcript = dir.join("session-u.jsonl");
-    let append = |records: &str| {
-        let mut file = std::fs::OpenOptions::new()
-            .create(true)
-            .append(true)
-            .open(&transcript)
-            .expect("open transcript");
-        std::io::Write::write_all(&mut file, records.as_bytes()).expect("append records");
-    };
-    append(concat!(
-        r#"{"type":"attachment","attachment":{"type":"ultra_effort_enter","reminderType":"full"}}"#,
-        "\n",
-        r#"{"type":"assistant","effort":"xhigh","perTurnEffort":"xhigh","message":{}}"#,
-        "\n",
-    ));
+    append_test_lines(
+        &transcript,
+        concat!(
+            r#"{"type":"attachment","attachment":{"type":"ultra_effort_enter","reminderType":"full"}}"#,
+            "\n",
+            r#"{"type":"assistant","effort":"xhigh","perTurnEffort":"xhigh","message":{}}"#,
+            "\n",
+        ),
+    );
     let mut watcher =
-        ClaudeTranscriptWatcher::bound_to(dir.clone(), "session-u", transcript.clone());
+        ClaudeTranscriptWatcher::bound_to(dir.to_path_buf(), "session-u", transcript.clone());
     assert_eq!(
         watcher.poll(Some("session-u")).effort.as_deref(),
         Some("ultracode")
     );
 
-    append(concat!(
-        r#"{"type":"assistant","effort":"xhigh","message":{}}"#,
-        "\n"
-    ));
+    append_test_lines(
+        &transcript,
+        concat!(r#"{"type":"assistant","effort":"xhigh","message":{}}"#, "\n"),
+    );
     assert_eq!(
         watcher.poll(Some("session-u")).effort.as_deref(),
         Some("ultracode")
     );
 
-    append(concat!(
-        r#"{"type":"attachment","attachment":{"type":"ultra_effort_exit"}}"#,
-        "\n",
-        r#"{"type":"assistant","effort":"high","message":{}}"#,
-        "\n",
-    ));
+    append_test_lines(
+        &transcript,
+        concat!(
+            r#"{"type":"attachment","attachment":{"type":"ultra_effort_exit"}}"#,
+            "\n",
+            r#"{"type":"assistant","effort":"high","message":{}}"#,
+            "\n",
+        ),
+    );
     assert_eq!(
         watcher.poll(Some("session-u")).effort.as_deref(),
         Some("high")
     );
-
-    let _ = std::fs::remove_dir_all(&dir);
 }
 
 /// Until a turn has written a transcript record there is nothing to report:
@@ -1043,8 +995,7 @@ fn normalize_cwd_for_compare_unifies_separators_and_trailing_slash() {
 
 #[test]
 fn claude_transcript_cwd_reads_cwd_past_leading_queue_markers() {
-    let dir = std::env::temp_dir().join(format!("xmatrix-transcript-cwd-{}", std::process::id()));
-    std::fs::create_dir_all(&dir).unwrap();
+    let dir = TempDir::new("transcript-cwd");
     let path = dir.join("sess.jsonl");
     // First line is a queue-operation with no cwd; the cwd lands on a later line.
     std::fs::write(
@@ -1057,7 +1008,6 @@ fn claude_transcript_cwd_reads_cwd_past_leading_queue_markers() {
         claude_transcript_cwd(&path).as_deref(),
         Some("/Users/dev/proj")
     );
-    std::fs::remove_dir_all(&dir).ok();
 }
 
 #[test]
@@ -1107,13 +1057,46 @@ fn mock_claude_stream_session(
     (relay, session)
 }
 
+#[allow(clippy::too_many_arguments)]
+async fn run_mock_claude_turn(
+    timeout_secs: u64,
+    session: &mut ClaudeStreamSession,
+    prompt: &str,
+    channel_id: &str,
+    relay: &Arc<AgentInstanceConnectionClient>,
+    agent: &SerializedAgent,
+    interruptible: bool,
+    goal_command: Option<GoalCommand>,
+    event_rx: &mut tokio::sync::mpsc::UnboundedReceiver<AgentInstanceConnectionEvent>,
+    pending_events: &mut VecDeque<AgentInstanceConnectionEvent>,
+    timeout_msg: &str,
+) {
+    tokio::time::timeout(
+        Duration::from_secs(timeout_secs),
+        crate::runtime_claude_turn::run_claude_stream_turn(
+            session,
+            prompt.to_string(),
+            None,
+            None,
+            channel_id.to_string(),
+            None,
+            None,
+            relay,
+            agent,
+            interruptible,
+            interruptible,
+            goal_command,
+            event_rx,
+            pending_events,
+        ),
+    )
+    .await
+    .expect(timeout_msg);
+}
+
 #[tokio::test]
 async fn claude_stream_turn_interrupts_active_turn_from_marked_channel_message() {
-    let root = std::env::temp_dir().join(format!(
-        "xmatrix-claude-channel-interrupt-{}",
-        uuid::Uuid::new_v4()
-    ));
-    fs::create_dir_all(&root).expect("create fake Claude root");
+    let root = TempDir::new("claude-channel-interrupt");
     let stdin_log = root.join("stdin.jsonl");
 
     let mut agent = test_serialized_agent("claude-channel-interrupt");
@@ -1147,27 +1130,20 @@ async fn claude_stream_turn_interrupts_active_turn_from_marked_channel_message()
     });
     let mut pending_events = VecDeque::new();
 
-    tokio::time::timeout(
-        Duration::from_secs(5),
-        crate::runtime_claude_turn::run_claude_stream_turn(
-            &mut session,
-            "start a turn that waits for an interrupt".to_string(),
-            None,
-            None,
-            "channel-interrupt".to_string(),
-            None,
-            None,
-            &relay,
-            &agent,
-            true,
-            true,
-            None,
-            &mut event_rx,
-            &mut pending_events,
-        ),
+    run_mock_claude_turn(
+        5,
+        &mut session,
+        "start a turn that waits for an interrupt",
+        "channel-interrupt",
+        &relay,
+        &agent,
+        true,
+        None,
+        &mut event_rx,
+        &mut pending_events,
+        "interrupt should complete the active Claude turn",
     )
-    .await
-    .expect("interrupt should complete the active Claude turn");
+    .await;
     interrupt_after_turn_started
         .await
         .expect("interrupt sender should not panic");
@@ -1197,27 +1173,20 @@ async fn claude_stream_turn_interrupts_active_turn_from_marked_channel_message()
     // Claude reports the cancelled tool call as a human refusal, so the next
     // turn names the interrupt, once.
     for prompt in ["handle the newer message", "an ordinary later message"] {
-        tokio::time::timeout(
-            Duration::from_secs(5),
-            crate::runtime_claude_turn::run_claude_stream_turn(
-                &mut session,
-                prompt.to_string(),
-                None,
-                None,
-                "channel-interrupt".to_string(),
-                None,
-                None,
-                &relay,
-                &agent,
-                true,
-                true,
-                None,
-                &mut event_rx,
-                &mut pending_events,
-            ),
+        run_mock_claude_turn(
+            5,
+            &mut session,
+            prompt,
+            "channel-interrupt",
+            &relay,
+            &agent,
+            true,
+            None,
+            &mut event_rx,
+            &mut pending_events,
+            "follow-up Claude turn should complete",
         )
-        .await
-        .expect("follow-up Claude turn should complete");
+        .await;
     }
     let user_turns = fs::read_to_string(&stdin_log)
         .expect("read fake Claude stdin")
@@ -1231,7 +1200,6 @@ async fn claude_stream_turn_interrupts_active_turn_from_marked_channel_message()
     assert!(!user_turns[2].contains("Your previous turn was interrupted"));
 
     session.shutdown().await;
-    fs::remove_dir_all(&root).ok();
 }
 
 #[test]
@@ -1279,22 +1247,7 @@ fn slash_command_passthrough_accepts_only_instance_targeted_commands() {
 
 #[test]
 fn single_message_slash_passthrough_only_for_lone_attachment_free_command() {
-    let command_message = |body: &str| InboundChannelMessage {
-        hub_prompt: None,
-        entity_version: None,
-        body_hash: None,
-        message_id: "m1".to_string(),
-        channel_id: "chan-a".to_string(),
-        sequence: Some(1),
-        from: test_sender("Yiming Hu"),
-        body: body.to_string(),
-        reply_to_message_id: None,
-        after_message_id: None,
-        parent_message_id: None,
-        reply_to: None,
-        attachments: None,
-        metadata: None,
-    };
+    let command_message = |body: &str| test_inbound_message("m1", "chan-a", body);
     let agent = test_serialized_agent("codex");
 
     assert_eq!(
@@ -2122,8 +2075,7 @@ fn queued_self_goal_commands_reach_the_native_goal_grammar() {
 /// three seams the delivery loop wires together.
 #[tokio::test]
 async fn a_queued_self_goal_reaches_claude_as_a_goal_turn() {
-    let root = std::env::temp_dir().join(format!("xmatrix-self-goal-{}", uuid::Uuid::new_v4()));
-    fs::create_dir_all(&root).expect("create fake Claude root");
+    let root = TempDir::new("self-goal");
     let stdin_log = root.join("stdin.jsonl");
 
     // The wrapper starts watching at launch, then the model queues a goal from
@@ -2156,27 +2108,20 @@ async fn a_queued_self_goal_reaches_claude_as_a_goal_turn() {
         mock_claude_stream_session(&root, &agent, "self-goal", Some(&stdin_log));
     let prompt = claude_goal_turn_input(&command, session.goals().current());
     let mut pending_events = VecDeque::new();
-    tokio::time::timeout(
-        Duration::from_secs(20),
-        crate::runtime_claude_turn::run_claude_stream_turn(
-            &mut session,
-            prompt,
-            None,
-            None,
-            "channel-self-goal".to_string(),
-            None,
-            None,
-            &relay,
-            &agent,
-            false,
-            false,
-            Some(command),
-            &mut event_rx,
-            &mut pending_events,
-        ),
+    run_mock_claude_turn(
+        20,
+        &mut session,
+        &prompt,
+        "channel-self-goal",
+        &relay,
+        &agent,
+        false,
+        Some(command),
+        &mut event_rx,
+        &mut pending_events,
+        "the queued goal should run as a turn",
     )
-    .await
-    .expect("the queued goal should run as a turn");
+    .await;
 
     // Claude received its own native `/goal` command, not a paraphrase of one.
     let stdin_lines = fs::read_to_string(&stdin_log).expect("read fake Claude stdin");
@@ -2192,7 +2137,6 @@ async fn a_queued_self_goal_reaches_claude_as_a_goal_turn() {
     );
 
     session.shutdown().await;
-    fs::remove_dir_all(&root).ok();
 }
 
 /// The commands a Claude build enumerates in `system/init` (skills, custom
@@ -2201,8 +2145,7 @@ async fn a_queued_self_goal_reaches_claude_as_a_goal_turn() {
 /// Composer completion after the first turn.
 #[tokio::test]
 async fn claude_init_slash_commands_stay_in_the_session_presentation() {
-    let root = std::env::temp_dir().join(format!("xmatrix-init-commands-{}", uuid::Uuid::new_v4()));
-    fs::create_dir_all(&root).expect("create fake Claude root");
+    let root = TempDir::new("init-commands");
 
     let mut agent = test_serialized_agent("claude-init-commands");
     agent.agent_type = "claude_code".to_string();
@@ -2221,27 +2164,20 @@ async fn claude_init_slash_commands_stay_in_the_session_presentation() {
 
     let (_event_tx, mut event_rx) = tokio::sync::mpsc::unbounded_channel();
     let mut pending_events = VecDeque::new();
-    tokio::time::timeout(
-        Duration::from_secs(20),
-        crate::runtime_claude_turn::run_claude_stream_turn(
-            &mut session,
-            "hello".to_string(),
-            None,
-            None,
-            "channel-init-commands".to_string(),
-            None,
-            None,
-            &relay,
-            &agent,
-            false,
-            false,
-            None,
-            &mut event_rx,
-            &mut pending_events,
-        ),
+    run_mock_claude_turn(
+        20,
+        &mut session,
+        "hello",
+        "channel-init-commands",
+        &relay,
+        &agent,
+        false,
+        None,
+        &mut event_rx,
+        &mut pending_events,
+        "the turn should finish",
     )
-    .await
-    .expect("the turn should finish");
+    .await;
 
     let after = tokens(&session);
     assert!(after.contains(&"/ship-it".to_string()), "{after:?}");
@@ -2249,28 +2185,12 @@ async fn claude_init_slash_commands_stay_in_the_session_presentation() {
     assert!(after.contains(&"/model".to_string()), "{after:?}");
 
     session.shutdown().await;
-    fs::remove_dir_all(&root).ok();
 }
 
 #[test]
 fn parameter_controls_require_one_explicit_instance_and_never_consume_attachments() {
     let agent = test_serialized_agent("codex");
-    let message = |body: &str| InboundChannelMessage {
-        hub_prompt: None,
-        message_id: "parameter-message".into(),
-        sequence: Some(1),
-        channel_id: "channel".into(),
-        body: body.into(),
-        reply_to: None,
-        attachments: None,
-        entity_version: None,
-        body_hash: None,
-        from: test_sender("Yiming Hu"),
-        reply_to_message_id: None,
-        after_message_id: None,
-        parent_message_id: None,
-        metadata: None,
-    };
+    let message = |body: &str| test_inbound_message("parameter-message", "channel", body);
     let explicit = || message("@codex:1 /config future-speed turbo");
     assert_eq!(
         crate::single_message_parameter_control(&[explicit()], &agent),
@@ -2472,7 +2392,7 @@ fn acp_goal_status_parses_structured_updates_and_sentinels_without_false_positiv
 fn antigravity_transcript_watcher_tracks_goal_lifecycle_and_resume() {
     use crate::runtime_agent_goal_status::AntigravityTranscriptGoalWatcher;
 
-    let brain_dir = std::env::temp_dir().join(format!("xmatrix-agy-goal-{}", uuid::Uuid::new_v4()));
+    let brain_dir = TempDir::new("agy-goal");
     let session_id = "session-agy-goal";
     let log_dir = brain_dir
         .join(session_id)
@@ -2481,7 +2401,7 @@ fn antigravity_transcript_watcher_tracks_goal_lifecycle_and_resume() {
     fs::create_dir_all(&log_dir).expect("create fake Antigravity brain log dir");
     let transcript = log_dir.join("transcript.jsonl");
 
-    let mut watcher = AntigravityTranscriptGoalWatcher::new(brain_dir.clone());
+    let mut watcher = AntigravityTranscriptGoalWatcher::new(brain_dir.to_path_buf());
     assert!(!watcher.poll(Some(session_id)));
     assert!(watcher.current().is_none());
 
@@ -2504,11 +2424,7 @@ fn antigravity_transcript_watcher_tracks_goal_lifecycle_and_resume() {
         "type": "SYSTEM_MESSAGE",
         "content": "<SYSTEM_MESSAGE>\nStop hook blocked termination: You are still working toward the user's goal.\n\nTime spent so far: 4s\nContinuation: #2\n\nOriginal request: Fix all failing tests\n</SYSTEM_MESSAGE>"
     });
-    fs::OpenOptions::new()
-        .append(true)
-        .open(&transcript)
-        .and_then(|mut f| std::io::Write::write_all(&mut f, format!("{hook_line}\n").as_bytes()))
-        .expect("append continuation record");
+    append_test_lines(&transcript, &format!("{hook_line}\n"));
     assert!(watcher.poll(Some(session_id)));
     let cont = watcher.current().expect("continued goal");
     assert_eq!(cont.active, Some(true));
@@ -2521,11 +2437,7 @@ fn antigravity_transcript_watcher_tracks_goal_lifecycle_and_resume() {
         "type": "PLANNER_RESPONSE",
         "content": "Everything is green.\n\n<!-- GOAL_COMPLETE -->"
     });
-    fs::OpenOptions::new()
-        .append(true)
-        .open(&transcript)
-        .and_then(|mut f| std::io::Write::write_all(&mut f, format!("{done_line}\n").as_bytes()))
-        .expect("append completion record");
+    append_test_lines(&transcript, &format!("{done_line}\n"));
     assert!(watcher.poll(Some(session_id)));
     let done = watcher.current().expect("completed goal");
     assert_eq!(done.active, Some(false));
@@ -2534,11 +2446,9 @@ fn antigravity_transcript_watcher_tracks_goal_lifecycle_and_resume() {
     assert_eq!(done.iteration_count, Some(2));
 
     // A fresh watcher (session/load resume) replays the transcript to the same final state.
-    let mut resumed = AntigravityTranscriptGoalWatcher::new(brain_dir.clone());
+    let mut resumed = AntigravityTranscriptGoalWatcher::new(brain_dir.to_path_buf());
     assert!(resumed.poll(Some(session_id)));
     let restored = resumed.current().expect("resumed goal");
     assert_eq!(restored.status.as_deref(), Some("complete"));
     assert_eq!(restored.objective.as_deref(), Some("Fix all failing tests"));
-
-    fs::remove_dir_all(&brain_dir).ok();
 }

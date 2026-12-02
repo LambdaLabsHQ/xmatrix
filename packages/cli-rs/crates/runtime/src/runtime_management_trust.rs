@@ -116,6 +116,7 @@ fn image_extension_for_mime_type(mime_type: &str) -> Option<&'static str> {
     }
 }
 
+#[derive(Default)]
 struct DaemonRunChild {
     #[cfg(windows)]
     handoff: Option<WindowsRunHandoff>,
@@ -1102,7 +1103,7 @@ struct DaemonRunFiles {
     stderr_log_path: PathBuf,
 }
 
-#[derive(Clone, Debug, Deserialize, Serialize)]
+#[derive(Clone, Debug, Default, Deserialize, Serialize)]
 #[serde(rename_all = "camelCase")]
 struct DaemonRunStatusMarker {
     #[serde(
