@@ -116,7 +116,7 @@ import {
   remoteInsertDraftsByAnchor,
   TAIL_INSERT_ANCHOR_KEY,
 } from "./live-block-draft-state";
-import { BlockGapInsertTrigger, RemoteLiveInsertBlock } from "./live-block-slots";
+import { RemoteLiveInsertBlock } from "./live-block-slots";
 import {
   buildCommandRerunDraft,
   isReplCommandBlock,
@@ -2035,13 +2035,6 @@ export const MessageTimeline = memo(function MessageTimeline({
               />
             </div>
           </div>
-        )}
-        {!isInsertingAfter && isCoEditableRow && message.messageId && (
-          <BlockGapInsertTrigger
-            afterBlockId={message.messageId}
-            compactLayout={compactLayout}
-            onInsert={openLiveInsertAfter}
-          />
         )}
         {remoteInsertsAfter?.map((draft) => {
           const presented = resolveRemoteDraftPresentation(draft);
