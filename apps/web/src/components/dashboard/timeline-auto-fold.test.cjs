@@ -305,7 +305,10 @@ test("P0-3: summarizeChangesSince distinguishes newly added blocks and edited ol
   ];
 
   const diff = summarizeChangesSince(items, { lastReadSequence: 50, lastReadAt: T(30, 0) });
-  assert.deepEqual([diff.addedCount, diff.editedCount, diff.totalCount, diff.summaryLine], [2, 1, 3, "你离开后：新增 2 块，改动 1 块"]);
+  assert.deepEqual(
+    [diff.addedCount, diff.editedCount, diff.totalCount, diff.summaryLine],
+    [2, 1, 3, "While you were away: 2 new blocks, 1 edited block"],
+  );
   assert.equal(diff.blockChangeKindById.get("old-untouched"), undefined);
   assert.equal(diff.blockChangeKindById.get("old-edited"), "edited");
   assert.equal(diff.blockChangeKindById.get("new-1"), "added");

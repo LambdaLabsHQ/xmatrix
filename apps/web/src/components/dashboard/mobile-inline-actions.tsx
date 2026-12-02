@@ -46,7 +46,14 @@ export function MobileInlineActions({
       )}
     >
       {children}
-      <div className="app-mobile-inline-actions-row max-md:flex max-md:overflow-x-auto max-md:[scrollbar-width:none]">
+      <div
+        className={cn(
+          "app-mobile-inline-actions-row",
+          actions.length > 6
+            ? "max-md:grid max-md:grid-cols-4 max-md:[&>.app-mobile-inline-action:nth-child(n+5)]:border-t max-md:[&>.app-mobile-inline-action:nth-child(n+5)]:border-border max-md:[&>.app-mobile-inline-action:nth-child(4n+1)]:border-l-0"
+            : "max-md:flex max-md:w-full max-md:flex-nowrap",
+        )}
+      >
         {actions.map(({ key, icon: Icon, label: actionLabel, primary, destructive, pressed, confirm, onSelect }) => {
           const armed = armedKey === key;
           return (
@@ -59,7 +66,8 @@ export function MobileInlineActions({
               data-destructive={destructive || undefined}
               data-armed={armed || undefined}
               className={cn(
-                "app-mobile-inline-action max-md:flex max-md:min-h-[3.25rem] max-md:min-w-[3.5rem] max-md:flex-[1_0_auto] max-md:flex-col max-md:items-center max-md:justify-center max-md:gap-1 max-md:rounded-none max-md:border-0 max-md:bg-transparent max-md:px-2 max-md:py-1.5 max-md:text-[0.6875rem] max-md:leading-[1.1] max-md:font-semibold max-md:whitespace-nowrap max-md:text-foreground max-md:shadow-none max-md:[&+.app-mobile-inline-action]:border-l max-md:[&+.app-mobile-inline-action]:border-border max-md:active:bg-muted max-md:aria-pressed:bg-muted max-md:data-[destructive]:text-destructive max-md:data-[armed]:bg-[color-mix(in_oklch,var(--destructive)_12%,transparent)] max-md:data-[armed]:text-destructive",
+                "app-mobile-inline-action max-md:flex max-md:min-h-[3.25rem] max-md:min-w-0 max-md:flex-1 max-md:flex-col max-md:items-center max-md:justify-center max-md:gap-1 max-md:rounded-none max-md:border-0 max-md:bg-transparent max-md:px-1 max-md:py-1.5 max-md:text-[0.625rem] max-md:leading-[1.1] max-md:font-semibold max-md:whitespace-nowrap max-md:text-foreground max-md:shadow-none max-md:[&+.app-mobile-inline-action]:border-l max-md:[&+.app-mobile-inline-action]:border-border max-md:active:bg-muted max-md:aria-pressed:bg-muted max-md:data-[destructive]:text-destructive max-md:data-[armed]:bg-[color-mix(in_oklch,var(--destructive)_12%,transparent)] max-md:data-[armed]:text-destructive",
+                actions.length <= 6 && primary && "max-md:flex-[1.28_1_0%]",
                 primary && "!bg-[color-mix(in_oklch,oklch(0.42_0.11_66)_7%,transparent)] !font-bold !text-[oklch(0.42_0.11_66)]",
               )}
               onClick={() => {
@@ -71,7 +79,7 @@ export function MobileInlineActions({
                 onSelect();
               }}
             >
-              <Icon className="size-[1.125rem] shrink-0" />
+              <Icon className="size-[1.0625rem] shrink-0" />
               <span>{armed ? "Confirm" : actionLabel}</span>
             </button>
           );
