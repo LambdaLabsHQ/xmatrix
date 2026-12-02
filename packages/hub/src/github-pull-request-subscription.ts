@@ -1,23 +1,30 @@
 import { appCommand, findAppConnection } from "./apps";
 import {
   CHANNEL_ACTIVITY_PROVENANCE, ChannelActivityInvalid, GITHUB_PULL_REQUEST_FACT_METADATA_KEY, normalizeChannelActivity,
-  type GitHubPullRequestFact,
+  type GitHubPullRequestFact, type GitHubPullRequestReviewState,
 } from "@xmatrix/protocol";
+import { upsertChannelGitHubFact } from "./channel-messages";
 import { dispatchProductMessageAppend } from "./product-message-append";
 import {
   githubConnectionInstallationFor, readGitHubPullRequestOpen, readGitHubPullRequestTitle, type GitHubCommitCheckVerdict,
 } from "./app-connectors";
-import { record, text, type GitHubRepositoryFeature } from "./github-subscription-domain";
+import {
+  mergeGitHubPullRequestStatusFact,
+  pullRequestStatusBlockKey,
+  pullRequestStatusBlockMetadata,
+} from "./github-fact-block-state";
+import {
+  record, text, withGitHubSubscriptionSubscribers, type GitHubRepositoryFeature,
+} from "./github-subscription-domain";
 import type { Env } from "./types";
 
 /*
- * A pull request a Run opens is subscribed to the conversation it was opened
- * in (docs/design/conversation-activity.md §3.6). Its merge, its reviews and
- * comments, and one verdict per settled CI come back there as messages, so
- * the Agent that opened it can end its turn instead of watching GitHub, and is
- * woken when something happened. The subscription is an ordinary `issue`
- * source relation: the Channel's subscriptions list shows it, and it ends when
- * the pull request closes.
+ * A pull request a Run opens or explicitly subscribes to is tracked in one
+ * in-place status block (`app:github:pr:<repo>#<n>:<channelId>`) per Channel
+ * (docs/design/conversation-activity.md §3.6). CI running/passed/failed,
+ * review states, and merge/close advance that single block via edit; human
+ * reviews/comments keep their words in their own message, and CI failures also
+ * append a short alert reply (deduped by commit SHA) to wake action.
  */
 
 export const PULL_REQUEST_SUBSCRIPTION_FEATURES: GitHubRepositoryFeature[] = ["pulls", "comments", "reviews", "checks"];
@@ -71,8 +78,37 @@ export function githubSettledCheckSuiteSha(event: string, payload: Record<string
   return text(record(payload.check_suite).head_sha) || undefined;
 }
 
+/** The head commit SHA when CI starts running on a pull request (check_suite requested/rerequested or PR synchronize). */
+export function githubPullRequestRunningCiSha(event: string, payload: Record<string, unknown>): string | undefined {
+  if (event === "check_suite" && (payload.action === "requested" || payload.action === "rerequested")) {
+    return text(record(payload.check_suite).head_sha) || undefined;
+  }
+  if (event === "pull_request" && payload.action === "synchronize") {
+    return text(record(record(payload.pull_request).head).sha) || undefined;
+  }
+  return undefined;
+}
+
+/** Structured review state when a submitted pull request review changes approval state. */
+export function githubPullRequestReviewStateUpdate(event: string, payload: Record<string, unknown>):
+  GitHubPullRequestReviewState | undefined {
+  if (event !== "pull_request_review" || payload.action !== "submitted") return undefined;
+  const state = text(record(payload.review).state).toLowerCase();
+  if (state === "approved") return "approved";
+  if (state === "changes_requested") return "changes_requested";
+  return undefined;
+}
+
 function login(value: unknown): string {
   return text(record(value).login).toLowerCase();
+}
+
+/** Whether the webhook actor is the PR opener themselves. */
+export function githubPullRequestEventByAuthor(event: string, payload: Record<string, unknown>): boolean {
+  const subject = record(event.startsWith("pull_request") ? payload.pull_request : payload.issue);
+  const author = login(subject.user);
+  const sender = login(payload.sender);
+  return author !== "" && sender === author;
 }
 
 /**
@@ -104,9 +140,6 @@ export function githubPullRequestEventMessage(input: {
   if (event === "pull_request") {
     if (payload.action !== "closed" || own) return undefined;
     const verb = subject.merged === true ? "merged" : "closed";
-    // A GitHub App login (`name[bot]`) restates the merge receipt in GitHub's
-    // notification voice. The receipt already named the action; this line uses
-    // that voice and adds the title. A person is still named.
     const bot = actor.endsWith("[bot]");
     const headline = bot
       ? `${verb === "merged" ? "Merged" : "Closed"} ${link}`
@@ -157,10 +190,15 @@ export interface PullRequestSubscriptionDependencies {
   pullRequestTitle: typeof readGitHubPullRequestTitle;
   command: typeof appCommand;
   announce: typeof dispatchProductMessageAppend;
+  upsertFact: typeof upsertChannelGitHubFact;
 }
 
 interface PullRequestSubscriber {
-  spaceId: string; channelId: string; ownerUserId: string; commandId: string;
+  spaceId: string;
+  channelId: string;
+  ownerUserId: string;
+  commandId: string;
+  subscriberInstanceId?: string;
 }
 
 /** The Space's GitHub connection, when it reaches the repository. */
@@ -180,11 +218,12 @@ async function connectionReaching(env: Env, input: PullRequestSubscriber, owner:
 
 async function subscribe(env: Env, input: PullRequestSubscriber, connectionId: string, repository: string,
   number: number, dependencies: Partial<PullRequestSubscriptionDependencies>): Promise<void> {
+  const features = withGitHubSubscriptionSubscribers(PULL_REQUEST_SUBSCRIPTION_FEATURES, [input.subscriberInstanceId]);
   await (dependencies.command ?? appCommand)(env, "put-relation", {
     commandId: `product:github-pull-request:${input.commandId}`.slice(0, 200),
     connectionId, channelId: input.channelId, sourceKind: "issue",
     sourceRef: githubIssueSourceRef(repository, number),
-    features: PULL_REQUEST_SUBSCRIPTION_FEATURES,
+    features,
     principal: { kind: "user", id: input.ownerUserId },
   });
 }
@@ -201,34 +240,66 @@ export async function subscribeConversationToPullRequest(env: Env,
   const connection = await connectionReaching(env, input, owner, repo, dependencies);
   if (!connection) return false;
   await subscribe(env, input, connection.id, input.repository, input.number, dependencies);
-  // The title names the pull request in the timeline from the start; without it the line still says "#121".
   const title = await (dependencies.pullRequestTitle ?? readGitHubPullRequestTitle)(
     env, connection, { owner, repo }, input.number).catch(() => "");
-  await announceFollowing(env, { ...input, title }, dependencies);
+  await ensurePullRequestBlock(env, { ...input, title }, dependencies);
   return true;
 }
 
 /**
- * GitHub says in the conversation that it now follows the pull request, so
- * what it posts later is seen to come from that subscription. Context for
- * Agents and never unread: it reports what the opener just did.
+ * Ensure the Channel's single in-place PR fact block exists (`app:github:pr:...`).
+ * If the block already exists, updates its title in place without posting a new row.
  */
-async function announceFollowing(env: Env,
+async function ensurePullRequestBlock(env: Env,
   input: PullRequestSubscriber & { repository: string; number: number; title: string },
   dependencies: Partial<PullRequestSubscriptionDependencies>): Promise<void> {
-  const ref = `${input.repository}#${input.number}`;
   const url = `https://github.com/${input.repository}/pull/${input.number}`;
-  const fact: GitHubPullRequestFact = { repository: input.repository, number: input.number, url, event: "subscribed",
-    ...(input.title ? { title: input.title } : {}) };
-  const key = `${input.commandId}:${input.channelId}`;
-  await (dependencies.announce ?? dispatchProductMessageAppend)(env, input.channelId, {
-    commandId: `product:github-pull-request-follow:${key}`.slice(0, 200),
-    messageId: `app:github:follow:${key}`.slice(0, 200),
+  const messageId = pullRequestStatusBlockKey(input.repository, input.number, input.channelId);
+  const commandId = `product:github-pull-request-follow:${input.commandId}:${input.channelId}`.slice(0, 200);
+  if (dependencies.upsertFact || !dependencies.announce) {
+    await (dependencies.upsertFact ?? upsertChannelGitHubFact)(env, {
+      commandId,
+      channelId: input.channelId,
+      messageId,
+      principal: { kind: "user", id: input.ownerUserId },
+      merge: (existing) => {
+        const merged = mergeGitHubPullRequestStatusFact(existing, {
+          kind: "subscribed",
+          repository: input.repository,
+          number: input.number,
+          url,
+          ...(input.title ? { title: input.title } : {}),
+        });
+        return {
+          body: merged.body,
+          appMetadata: pullRequestStatusBlockMetadata(merged.fact),
+          unchanged: merged.unchanged,
+          terminal: false,
+        };
+      },
+    });
+    return;
+  }
+  const merged = mergeGitHubPullRequestStatusFact(undefined, {
+    kind: "subscribed",
+    repository: input.repository,
+    number: input.number,
+    url,
+    ...(input.title ? { title: input.title } : {}),
+  });
+  await dependencies.announce(env, input.channelId, {
+    commandId,
+    messageId,
     channelId: input.channelId,
-    body: `Following [${ref}](${url}) in this conversation: its CI results, reviews, comments and merge will arrive here.`,
+    body: merged.body,
     principal: { kind: "user", id: input.ownerUserId },
     appAuthorId: "github",
-    residual: { appMetadata: { xmatrixProvenance: CHANNEL_ACTIVITY_PROVENANCE, [GITHUB_PULL_REQUEST_FACT_METADATA_KEY]: fact } },
+    residual: {
+      appMetadata: {
+        xmatrixProvenance: CHANNEL_ACTIVITY_PROVENANCE,
+        [GITHUB_PULL_REQUEST_FACT_METADATA_KEY]: merged.fact,
+      },
+    },
   });
 }
 
@@ -253,5 +324,15 @@ export async function subscribeRunToPullRequest(env: Env, input: PullRequestSubs
   if (!connection || open === undefined) return { repository, number, subscription: "unreachable" };
   if (!open) return { repository, number, subscription: "closed" };
   await subscribe(env, input, connection.id, repository, number, dependencies);
+  if (dependencies.upsertFact || (env as { RELAY_POSTGRES?: unknown }).RELAY_POSTGRES) {
+    const title = await (dependencies.pullRequestTitle ?? readGitHubPullRequestTitle)(
+      env, connection, { owner, repo }, number).catch(() => "");
+    await ensurePullRequestBlock(env, { ...input, repository, number, title }, dependencies).catch((error: unknown) => {
+      console.warn("Initial PR fact block creation failed", {
+        channelId: input.channelId, repository, number,
+        error: error instanceof Error ? error.message : String(error),
+      });
+    });
+  }
   return { repository, number, subscription: "subscribed" };
 }

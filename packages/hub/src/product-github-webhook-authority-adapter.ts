@@ -1,23 +1,37 @@
-import { GITHUB_PULL_REQUEST_FACT_METADATA_KEY, GITHUB_WORKFLOW_RUN_FACT_METADATA_KEY, plainRecord } from "@xmatrix/protocol";
+import { GITHUB_PULL_REQUEST_FACT_METADATA_KEY, plainRecord } from "@xmatrix/protocol";
 import { githubCommitCheckVerdict, githubRepositoryDelegated, type GitHubCommitCheckVerdict } from "./app-connectors";
+import { upsertChannelGitHubFact } from "./channel-messages";
 import { ServiceUnavailable } from "./error-contract";
 import { resolveGitHubSubscriptionRoutes } from "./github-subscription-route-directory";
+import {
+  githubSubscriptionBlockMessageId,
+  githubSubscriptionBlockToken,
+  mergeGitHubPullRequestStatusFact,
+  mergeGitHubWorkflowRunGroupFact,
+  pullRequestStatusBlockKey,
+  pullRequestStatusBlockMetadata,
+  workflowRunBlockMessageId,
+  workflowRunConclusionStatus,
+  workflowRunGroupBlockMetadata,
+} from "./github-fact-block-state";
 import {
   githubIssueSourceRef,
   githubIssueSubscriptionCurrent,
   githubPullRequestClosed,
+  githubPullRequestEventByAuthor,
   githubPullRequestEventMessage,
+  githubPullRequestReviewStateUpdate,
+  githubPullRequestRunningCiSha,
   githubSettledCheckSuiteSha,
   githubWebhookIssueNumbers,
 } from "./github-pull-request-subscription";
 import {
-  githubWebhookWorkflowRunAttempt,
+  githubWebhookWorkflowRunContext,
   githubWebhookWorkflowRunId,
-  githubWorkflowRunEventMessage,
-  githubWorkflowRunHandoffMessage,
   githubWorkflowRunSourceRef,
   readGitHubWorkflowRunSuccessor,
   WORKFLOW_RUN_SUBSCRIPTION_FEATURES,
+  workflowRunVerdictWord,
 } from "./github-workflow-run-subscription";
 import { wakeRestingInstances } from "./registration-launch-dispatch";
 import { dispatchProductMessageAppend } from "./product-message-append";
@@ -32,9 +46,12 @@ import {
   githubDeliveryExcepted,
   githubFeatureForWebhookEvent,
   githubSubscriptionExceptions,
+  githubSubscriptionSubscribers,
   githubRepositoryIsPublic,
   githubWebhookRepositoryIdentity,
   githubWebhookMessageBody,
+  text,
+  withGitHubSubscriptionSubscribers,
 } from "./github-subscription-domain";
 
 function record(value: unknown): Record<string, unknown> {
@@ -68,9 +85,6 @@ async function readSettledCheckVerdict(read: () => Promise<GitHubCommitCheckVerd
       return await read();
     } catch (error) {
       if (!githubApiOutage(error)) {
-        // The installation no longer reaches the repository or pull request
-        // (403/404): GitHub's answer about access, which the installation's
-        // owner changes, not a Hub fault. Anything else is ours to look at.
         (GITHUB_ACCESS_ANSWER.test(errorText(error)) ? console.warn : console.error)(
           "GitHub check verdict failed", { delivery, error: errorText(error) });
         return undefined;
@@ -81,9 +95,52 @@ async function readSettledCheckVerdict(read: () => Promise<GitHubCommitCheckVerd
     "GitHub could not be read; the delivery will be retried");
 }
 
+async function wakeRestingSubscribers(input: {
+  env: Env;
+  wake: typeof wakeRestingInstances;
+  channelId: string;
+  sourceMessageId: string;
+  prompt: string;
+  subscriberInstanceIds: readonly string[];
+  wokenLiveInstanceIds: readonly string[];
+  terminal: boolean;
+  alertedFailure: boolean;
+}): Promise<void> {
+  if (!input.terminal && !input.alertedFailure) return;
+  const logFailure = (error: unknown) => {
+    console.error("Resting Instance wake failed", {
+      channelId: input.channelId,
+      messageId: input.sourceMessageId,
+      error: error instanceof Error ? error.message : String(error),
+    });
+  };
+  if (input.subscriberInstanceIds.length > 0) {
+    const live = new Set(input.wokenLiveInstanceIds);
+    for (const instanceId of input.subscriberInstanceIds) {
+      if (live.has(instanceId)) continue;
+      await input.wake(input.env, {
+        commandId: `resting-wake:${input.sourceMessageId}:${instanceId}`.slice(0, 200),
+        channelId: input.channelId,
+        sourceMessageId: input.sourceMessageId,
+        targetInstanceId: instanceId,
+        prompt: input.prompt,
+      }).catch(logFailure);
+    }
+    return;
+  }
+  // Legacy relations created before subscriber instance tracking keep waking on terminal/failure events.
+  await input.wake(input.env, {
+    commandId: `resting-wake:${input.sourceMessageId}`.slice(0, 200),
+    channelId: input.channelId,
+    sourceMessageId: input.sourceMessageId,
+    prompt: input.prompt,
+  }).catch(logFailure);
+}
+
 export interface ProductGitHubWebhookDependencies {
   resolveRoutes: typeof resolveGitHubSubscriptionRoutes;
   append: typeof dispatchProductMessageAppend;
+  upsertFact: typeof upsertChannelGitHubFact;
   exposure: ChannelExposureReader;
   checkVerdict: typeof githubCommitCheckVerdict;
   wake: typeof wakeRestingInstances;
@@ -95,8 +152,7 @@ export interface ProductGitHubWebhookDependencies {
 /**
  * Whether a Space takes this delivery: its GitHub connection links the
  * installation, and the administrator who linked it administers the
- * repository now. A repository added to the installation later, or one its
- * linker no longer administers, reaches no Channel of that Space.
+ * repository now.
  */
 export async function githubSpaceRepositoryDelegated(env: Env, input: { spaceId: string; actorUserId: string;
   installationId: string; owner: string; repo: string; readScope?: "code-scanning" }): Promise<boolean> {
@@ -106,13 +162,123 @@ export async function githubSpaceRepositoryDelegated(env: Env, input: { spaceId:
     await githubRepositoryDelegated(env, connection, input.installationId, input.owner, input.repo, input.readScope);
 }
 
+async function appendGitHubMessageAndWake(input: {
+  env: Env;
+  append: ProductGitHubWebhookDependencies["append"];
+  wake: ProductGitHubWebhookDependencies["wake"];
+  channelId: string;
+  messageId: string;
+  commandId: string;
+  body: string;
+  principal: { kind: "user"; id: string };
+  residual?: Record<string, unknown>;
+}): Promise<number> {
+  const response = await input.append(input.env, input.channelId, {
+    commandId: input.commandId,
+    messageId: input.messageId,
+    channelId: input.channelId,
+    body: input.body,
+    principal: input.principal,
+    appAuthorId: "github",
+    ...(input.residual ? { residual: input.residual } : {}),
+  });
+  if (!response.ok) return 0;
+  await input.wake(input.env, {
+    commandId: `resting-wake:${input.messageId}`.slice(0, 200),
+    channelId: input.channelId,
+    sourceMessageId: input.messageId,
+    prompt: input.body,
+  }).catch((error: unknown) => {
+    console.error("Resting Instance wake failed", {
+      channelId: input.channelId,
+      messageId: input.messageId,
+      error: error instanceof Error ? error.message : String(error),
+    });
+  });
+  return 1;
+}
+
+async function notifyFailureAlertAndWakeSubscribers(input: {
+  env: Env;
+  append: ProductGitHubWebhookDependencies["append"];
+  wake: ProductGitHubWebhookDependencies["wake"];
+  channelId: string;
+  principal: { kind: "user"; id: string };
+  blockMessageId: string;
+  alertKey: string;
+  subscribers: string[];
+  outcome: {
+    body: string;
+    terminal?: boolean;
+    shouldAlertFailure?: boolean;
+    failureAlertBody?: string;
+  };
+  wokenLiveInstanceIds: string[];
+}): Promise<void> {
+  let alertMessageId: string | undefined;
+  if (input.outcome.shouldAlertFailure && input.outcome.failureAlertBody) {
+    alertMessageId = `app:github:alert:${input.alertKey}:${input.channelId}`.slice(0, 200);
+    await input.append(input.env, input.channelId, {
+      commandId: `product:github-alert:${input.alertKey}:${input.channelId}`.slice(0, 200),
+      messageId: alertMessageId,
+      channelId: input.channelId,
+      body: input.outcome.failureAlertBody,
+      principal: input.principal,
+      appAuthorId: "github",
+      residual: { replyToMessageId: input.blockMessageId },
+    });
+  }
+  await wakeRestingSubscribers({
+    env: input.env,
+    wake: input.wake,
+    channelId: input.channelId,
+    sourceMessageId: alertMessageId ?? input.blockMessageId,
+    prompt: input.outcome.failureAlertBody ?? input.outcome.body,
+    subscriberInstanceIds: input.subscribers,
+    wokenLiveInstanceIds: input.wokenLiveInstanceIds,
+    terminal: Boolean(input.outcome.terminal),
+    alertedFailure: Boolean(alertMessageId),
+  });
+}
+
+function upsertPullRequestStatusBlock(input: {
+  env: Env;
+  upsertFact: ProductGitHubWebhookDependencies["upsertFact"];
+  commandId: string;
+  channelId: string;
+  messageId: string;
+  principal: { kind: "user"; id: string };
+  subscriberInstanceIds?: string[];
+  update: Parameters<typeof mergeGitHubPullRequestStatusFact>[1];
+  allowTerminal?: boolean;
+}) {
+  return input.upsertFact(input.env, {
+    commandId: input.commandId,
+    channelId: input.channelId,
+    messageId: input.messageId,
+    principal: input.principal,
+    ...(input.subscriberInstanceIds ? { subscriberInstanceIds: input.subscriberInstanceIds } : {}),
+    merge: (existing) => {
+      const merged = mergeGitHubPullRequestStatusFact(existing, input.update);
+      return {
+        body: merged.body,
+        appMetadata: pullRequestStatusBlockMetadata(merged.fact),
+        unchanged: merged.unchanged,
+        terminal: input.allowTerminal === false ? false : merged.terminal,
+        shouldAlertFailure: merged.shouldAlertFailure,
+        ...(merged.failureAlertBody ? { failureAlertBody: merged.failureAlertBody } : {}),
+      };
+    },
+  });
+}
+
 /**
- * Route one GitHub delivery to the Channels subscribed to its repository or to
- * the issue or pull request it is about. A repository subscription posts every
- * event of its features; a pull request's subscription posts what its opener
- * needs to hear (githubPullRequestEventMessage) and ends when it closes. Like
- * any message a live Instance would receive, a post wakes the Channel's
- * resting Instances (docs/instance-sleep.md §3).
+ * Route one GitHub delivery to the Channels subscribed to its repository, PR,
+ * or workflow run. PR and commit/workflow-run lifecycles edit one deterministic
+ * block per PR / commit in place; terminal transitions wake ONLY explicitly
+ * subscribing Agent Instances (live via targeted `work`, resting via
+ * `targetInstanceId`), while CI/release failures also append one short alert
+ * reply block (deduped per SHA / run attempt).
  */
 export async function dispatchProductGitHubWebhook(input: {
   env: Env;
@@ -122,6 +288,7 @@ export async function dispatchProductGitHubWebhook(input: {
 }, dependencies: Partial<ProductGitHubWebhookDependencies> = {}): Promise<{ ok: true; delivered: number }> {
   const resolveRoutes = dependencies.resolveRoutes ?? resolveGitHubSubscriptionRoutes;
   const append = dependencies.append ?? dispatchProductMessageAppend;
+  const upsertFact = dependencies.upsertFact ?? upsertChannelGitHubFact;
   const exposure = dependencies.exposure ?? channelExposureReader(input.env);
   const checkVerdict = dependencies.checkVerdict ?? githubCommitCheckVerdict;
   const wake = dependencies.wake ?? wakeRestingInstances;
@@ -135,9 +302,6 @@ export async function dispatchProductGitHubWebhook(input: {
   const repository = githubWebhookRepositoryIdentity(input.payload);
   const feature = githubFeatureForWebhookEvent(input.event, input.payload);
   if (!installationId || !repository || !feature) return { ok: true, delivered: 0 };
-  /* A private repository's events reach only Channels people outside the
-     Space cannot read; unstated privacy counts as private. */
-  // Security alerts remain restricted content even for a public repository.
   const repositoryPublic = input.event !== "code_scanning_alert" && githubRepositoryIsPublic(input.payload.repository);
   const repositoryName = `${repository.owner}/${repository.repo}`;
   const issues = new Map(githubWebhookIssueNumbers(input.event, input.payload)
@@ -156,8 +320,9 @@ export async function dispatchProductGitHubWebhook(input: {
   const routes = [];
   for (const route of resolved) if (await delegated.get(route.spaceId)) routes.push(route);
   const repositoryBody = githubWebhookMessageBody(input.event, input.payload, repository);
-  /* Each pull request must still have this head; share reads across its routes. */
   const settledSha = githubSettledCheckSuiteSha(input.event, input.payload);
+  const runningCiSha = githubPullRequestRunningCiSha(input.event, input.payload);
+  const reviewStateUpdate = githubPullRequestReviewStateUpdate(input.event, input.payload);
   const verdicts = new Map<number, Promise<GitHubCommitCheckVerdict | undefined>>();
   const closed = githubPullRequestClosed(input.event, input.payload);
   let delivered = 0;
@@ -165,83 +330,172 @@ export async function dispatchProductGitHubWebhook(input: {
     const batch = routes.slice(offset, offset + 8);
     const results = await Promise.all(batch.map(async (route): Promise<number> => {
       const principal = { kind: "user" as const, id: route.authorityRootUserId };
-      /* A followed workflow run says only its verdict, and the verdict ends the relation. A cancelled run that
-         another run of its workflow replaced hands the relation to that one, which says its own verdict. */
       if (route.sourceKind === "workflow_run") {
         if (route.sourceRef !== runSourceRef) return 0;
-        const said = githubWorkflowRunEventMessage({ event: input.event, payload: input.payload, repository });
-        if (!said) return 0;
+        const ctx = githubWebhookWorkflowRunContext({ event: input.event, payload: input.payload, repository });
+        if (!ctx) return 0;
         try {
           if (!await githubContentAllowedInChannel(exposure, { repositoryPublic, channelId: route.channelId,
             userId: route.authorityRootUserId })) return 0;
-          let body = said.body;
-          let fact = said.fact;
-          if (said.cancelled) {
+          const subscribers = githubSubscriptionSubscribers(route.features);
+          const overrideBlockMessageId = githubSubscriptionBlockMessageId(route.features);
+          const blockMessageId = workflowRunBlockMessageId({
+            repository: repositoryName,
+            runId: ctx.runId,
+            channelId: route.channelId,
+            commitSha: ctx.commitSha,
+            overrideBlockMessageId,
+          });
+          let successorEntry: {
+            runId: number;
+            name: string;
+            number?: number;
+            url: string;
+            status: "running" | "passed" | "failed" | "cancelled";
+            verdict?: string;
+          } | undefined;
+          if (ctx.cancelled) {
             const successor = await successorOf(input.env, { spaceId: route.spaceId, actorUserId: route.authorityRootUserId,
               owner: repository.owner, repo: repository.repo, payload: input.payload }).catch((error: unknown) => {
               console.warn("Workflow run successor unread", { channelId: route.channelId, error: errorText(error) });
               return undefined;
             });
             if (successor) {
-              const handoff = githubWorkflowRunHandoffMessage({ run: said.run, repository: repositoryName, successor });
-              body = handoff.body;
-              fact = handoff.fact;
-              if (successor.status !== "completed") {
+              const successorCompleted = successor.status === "completed";
+              const successorVerdict = successorCompleted ? workflowRunVerdictWord(successor.conclusion) : undefined;
+              successorEntry = {
+                runId: successor.id,
+                name: successor.name,
+                ...(successor.runNumber > 0 ? { number: successor.runNumber } : {}),
+                url: successor.url || `https://github.com/${repositoryName}/actions/runs/${successor.id}`,
+                status: successorCompleted ? workflowRunConclusionStatus(successor.conclusion) : "running",
+                ...(successorVerdict ? { verdict: successorVerdict } : {}),
+              };
+              if (!successorCompleted) {
+                const carriedFeatures = withGitHubSubscriptionSubscribers(WORKFLOW_RUN_SUBSCRIPTION_FEATURES, subscribers);
+                const blockTag = !ctx.commitSha ? githubSubscriptionBlockToken(blockMessageId) : undefined;
                 await command(input.env, "put-relation", {
                   commandId: `product:github-workflow-run:successor:${successor.id}:${route.channelId}`.slice(0, 200),
                   connectionId: route.connectionId, channelId: route.channelId, sourceKind: "workflow_run",
                   sourceRef: githubWorkflowRunSourceRef(repositoryName, successor.id),
-                  features: WORKFLOW_RUN_SUBSCRIPTION_FEATURES, principal,
+                  features: blockTag ? [...carriedFeatures, blockTag] : carriedFeatures,
+                  principal,
                 });
               }
             }
           }
-          // Each attempt of a run is its own verdict: a re-run's is a new message, not the first one's again.
-          const attempt = githubWebhookWorkflowRunAttempt(input.payload);
-          const key = `${runId}:${route.channelId}${attempt > 1 ? `:a${attempt}` : ""}`;
-          const messageId = `app:github:run:${key}`.slice(0, 200);
-          const response = await append(input.env, route.channelId, {
-            commandId: `product:github-webhook:run:${key}`.slice(0, 200),
-            messageId, channelId: route.channelId, body, principal, appAuthorId: "github",
-            residual: { appMetadata: { [GITHUB_WORKFLOW_RUN_FACT_METADATA_KEY]: fact } },
+          const upsertResult = await upsertFact(input.env, {
+            commandId: `product:github-webhook:run:${ctx.runId}:a${ctx.attempt}:${ctx.action}:${input.delivery}:${route.channelId}`.slice(0, 200),
+            channelId: route.channelId,
+            messageId: blockMessageId,
+            principal,
+            subscriberInstanceIds: subscribers,
+            merge: (existing) => {
+              const merged = mergeGitHubWorkflowRunGroupFact(existing, {
+                repository: repositoryName,
+                ...(ctx.commitSha ? { commitSha: ctx.commitSha } : {}),
+                run: {
+                  runId: ctx.runId,
+                  attempt: ctx.attempt,
+                  name: ctx.run.name,
+                  ...(ctx.run.number ? { number: ctx.run.number } : {}),
+                  url: ctx.run.url,
+                  status: ctx.completed ? workflowRunConclusionStatus(ctx.conclusion) : "running",
+                  ...(ctx.completed ? { verdict: ctx.verdict } : {}),
+                },
+                ...(successorEntry ? { successor: successorEntry } : {}),
+              });
+              return {
+                body: merged.body,
+                appMetadata: workflowRunGroupBlockMetadata(merged.fact),
+                unchanged: merged.unchanged,
+                terminal: merged.terminal,
+                shouldAlertFailure: merged.shouldAlertFailure,
+                ...(merged.failureAlertBody ? { failureAlertBody: merged.failureAlertBody } : {}),
+              };
+            },
           });
-          if (!response.ok) return 0;
-          await wake(input.env, { commandId: `resting-wake:${messageId}`.slice(0, 200), channelId: route.channelId,
-            sourceMessageId: messageId, prompt: body }).catch((error: unknown) => {
-            console.error("Resting Instance wake failed", { channelId: route.channelId, messageId,
-              error: error instanceof Error ? error.message : String(error) });
+          await notifyFailureAlertAndWakeSubscribers({
+            env: input.env,
+            append,
+            wake,
+            channelId: route.channelId,
+            principal,
+            blockMessageId,
+            alertKey: `run:${ctx.runId}:a${ctx.attempt}`,
+            subscribers,
+            outcome: upsertResult.outcome,
+            wokenLiveInstanceIds: upsertResult.wokenLiveInstanceIds,
           });
           return 1;
         } finally {
-          await command(input.env, "remove-relation", {
-            commandId: `product:github-workflow-run:${input.delivery}:${route.channelId}:remove`.slice(0, 200),
-            relationId: route.relationId, principal,
-          }).catch((error: unknown) => {
-            console.error("Workflow run subscription end failed", { channelId: route.channelId,
-              error: error instanceof Error ? error.message : String(error) });
-          });
+          if (ctx.completed) {
+            await command(input.env, "remove-relation", {
+              commandId: `product:github-workflow-run:${input.delivery}:${route.channelId}:remove`.slice(0, 200),
+              relationId: route.relationId, principal,
+            }).catch((error: unknown) => {
+              console.error("Workflow run subscription end failed", { channelId: route.channelId,
+                error: error instanceof Error ? error.message : String(error) });
+            });
+          }
         }
       }
+
       const number = route.sourceKind === "issue" ? issues.get(route.sourceRef) : undefined;
       if (route.sourceKind === "issue" &&
           (number === undefined || !githubIssueSubscriptionCurrent(input.event, input.payload, route.createdAt))) return 0;
-      /* A repository subscription may leave out an account's issues, pull requests and actions. */
       if (route.sourceKind === "repository" &&
           githubDeliveryExcepted(input.payload, githubSubscriptionExceptions(route.features))) return 0;
-      if (settledSha && number !== undefined && !verdicts.has(number)) {
-        const pullNumber = number;
-        verdicts.set(number, readSettledCheckVerdict(
+
+      const appendDelivery = (body: string, residual?: Record<string, unknown>) =>
+        appendGitHubMessageAndWake({
+          env: input.env,
+          append,
+          wake,
+          channelId: route.channelId,
+          messageId: `app:github:${input.delivery}:${route.channelId}`.slice(0, 200),
+          commandId: `product:github-webhook:${input.delivery}:${route.channelId}`.slice(0, 200),
+          body,
+          principal,
+          ...(residual ? { residual } : {}),
+        });
+
+      if (route.sourceKind === "repository") {
+        if (!repositoryBody) return 0;
+        if (!await githubContentAllowedInChannel(exposure, { repositoryPublic, channelId: route.channelId,
+          userId: route.authorityRootUserId })) return 0;
+        return appendDelivery(repositoryBody);
+      }
+
+      // PR subscription (`route.sourceKind === "issue"`, `number !== undefined`)
+      if (settledSha && !verdicts.has(number!)) {
+        const pullNumber = number!;
+        verdicts.set(pullNumber, readSettledCheckVerdict(
           () => checkVerdict(input.env, installationId, repository.owner, repository.repo, settledSha, pullNumber),
           input.delivery));
       }
-      const verdict = number === undefined ? undefined : await verdicts.get(number);
-      const said = number === undefined ? { body: repositoryBody } : githubPullRequestEventMessage({
-        event: input.event, payload: input.payload, repository, number,
-        ...(verdict ? { verdict } : {}) });
-      const body = said?.body;
-      const fact = said && "fact" in said ? said.fact : undefined;
-      /* A closed pull request ends its subscription, said or not. */
-      const end = number !== undefined && closed
+      const verdict = await verdicts.get(number!);
+      const subject = record(input.event.startsWith("pull_request") ? input.payload.pull_request : input.payload.issue);
+      const prTitle = text(subject.title);
+      const prUrl = text(subject.html_url) || `${repository.url}/pull/${number!}`;
+      const blockMessageId = pullRequestStatusBlockKey(repositoryName, number!, route.channelId);
+      const subscribers = githubSubscriptionSubscribers(route.features);
+      const prBase = { repository: repositoryName, number: number!, url: prUrl, ...(prTitle ? { title: prTitle } : {}) };
+      const upsertPr = (
+        commandId: string,
+        update: Parameters<typeof mergeGitHubPullRequestStatusFact>[1],
+        options: { subscriberInstanceIds?: string[]; allowTerminal?: boolean } = {},
+      ) => upsertPullRequestStatusBlock({
+        env: input.env,
+        upsertFact,
+        commandId: commandId.slice(0, 200),
+        channelId: route.channelId,
+        messageId: blockMessageId,
+        principal,
+        update,
+        ...options,
+      });
+      const end = closed
         ? () => command(input.env, "remove-relation", {
           commandId: `product:github-pull-request:${input.delivery}:${route.channelId}:remove`.slice(0, 200),
           relationId: route.relationId, principal,
@@ -250,31 +504,104 @@ export async function dispatchProductGitHubWebhook(input: {
             error: error instanceof Error ? error.message : String(error) });
         })
         : undefined;
+
       try {
-        if (!body) return 0;
         if (!await githubContentAllowedInChannel(exposure, { repositoryPublic, channelId: route.channelId,
           userId: route.authorityRootUserId })) return 0;
-        /* A verdict is one message per settling, whichever suite's delivery reports it. */
-        const key = number !== undefined && verdict && verdict.state !== "pending"
-          ? `ci:${settledSha}:${number}:${verdict.settledAt}`
-          : input.delivery;
-        const messageId = `app:github:${key}:${route.channelId}`.slice(0, 200);
-        const response = await append(input.env, route.channelId, {
-          commandId: `product:github-webhook:${key}:${route.channelId}`.slice(0, 200),
-          messageId,
-          channelId: route.channelId,
-          body,
-          principal,
-          appAuthorId: "github",
-          ...(fact ? { residual: { appMetadata: { [GITHUB_PULL_REQUEST_FACT_METADATA_KEY]: fact } } } : {}),
+
+        // 1. CI started running (`check_suite` requested/rerequested or `pull_request` synchronize) -> silent in-place edit.
+        if (runningCiSha) {
+          await upsertPr(
+            `product:github-pr:ci-run:${runningCiSha.slice(0, 7)}:${number!}:${input.delivery}:${route.channelId}`,
+            { ...prBase, kind: "ci_running", sha: runningCiSha },
+            { allowTerminal: false },
+          );
+          return 1;
+        }
+
+        // 2. Settled CI verdict -> in-place edit + targeted subscriber wake + short alert reply on failure (deduped by SHA).
+        if (settledSha && verdict && verdict.state !== "pending") {
+          const sha7 = settledSha.slice(0, 7);
+          const shown = verdict.failed.slice(0, 10);
+          const hidden = Math.max(0, verdict.failed.length - shown.length);
+          const upsertResult = await upsertPr(
+            `product:github-pr:ci:${sha7}:${number!}:${verdict.settledAt}:${route.channelId}`,
+            {
+              ...prBase,
+              kind: "ci_settled",
+              sha: sha7,
+              verdict: verdict.state === "passed" ? "passed" : "failed",
+              failed: shown,
+              more: hidden,
+              settledAt: verdict.settledAt,
+            },
+            { subscriberInstanceIds: subscribers },
+          );
+          await notifyFailureAlertAndWakeSubscribers({
+            env: input.env,
+            append,
+            wake,
+            channelId: route.channelId,
+            principal,
+            blockMessageId,
+            alertKey: `ci:${sha7}:${number!}`,
+            subscribers,
+            outcome: upsertResult.outcome,
+            wokenLiveInstanceIds: upsertResult.wokenLiveInstanceIds,
+          });
+          return 1;
+        }
+
+        // 3. PR merged or closed -> always update block in place; wake subscribers only when someone else acted.
+        if (closed) {
+          const own = githubPullRequestEventByAuthor(input.event, input.payload);
+          const actorRaw = text(record(input.payload.sender).login);
+          const actor = actorRaw && !actorRaw.endsWith("[bot]") ? actorRaw : undefined;
+          const mergeCommitSha = text(subject.merge_commit_sha) || undefined;
+          const upsertResult = await upsertPr(
+            `product:github-pr:closed:${number!}:${input.delivery}:${route.channelId}`,
+            {
+              ...prBase,
+              kind: "closed",
+              merged: subject.merged === true,
+              ...(actor ? { actor } : {}),
+              ...(mergeCommitSha ? { mergeCommitSha } : {}),
+            },
+            { subscriberInstanceIds: own ? [] : subscribers, allowTerminal: !own },
+          );
+          if (!own) {
+            await wakeRestingSubscribers({
+              env: input.env,
+              wake,
+              channelId: route.channelId,
+              sourceMessageId: blockMessageId,
+              prompt: upsertResult.outcome.body,
+              subscriberInstanceIds: subscribers,
+              wokenLiveInstanceIds: upsertResult.wokenLiveInstanceIds,
+              terminal: true,
+              alertedFailure: false,
+            });
+          }
+          return 1;
+        }
+
+        // 4. Reviews & comments: sync reviewState on PR block silently, and append human words as reply under PR block.
+        if (reviewStateUpdate) {
+          await upsertPr(
+            `product:github-pr:review:${number!}:${input.delivery}:${route.channelId}`,
+            { ...prBase, kind: "review", reviewState: reviewStateUpdate },
+            { allowTerminal: false },
+          );
+        }
+        const said = githubPullRequestEventMessage({
+          event: input.event, payload: input.payload, repository, number: number!,
+          ...(verdict ? { verdict } : {}),
         });
-        if (!response.ok) return 0;
-        await wake(input.env, { commandId: `resting-wake:${messageId}`.slice(0, 200), channelId: route.channelId,
-          sourceMessageId: messageId, prompt: body }).catch((error: unknown) => {
-          console.error("Resting Instance wake failed", { channelId: route.channelId, messageId,
-            error: error instanceof Error ? error.message : String(error) });
+        if (!said?.body) return reviewStateUpdate ? 1 : 0;
+        return appendDelivery(said.body, {
+          replyToMessageId: blockMessageId,
+          ...(said.fact ? { appMetadata: { [GITHUB_PULL_REQUEST_FACT_METADATA_KEY]: said.fact } } : {}),
         });
-        return 1;
       } finally {
         await end?.();
       }

@@ -66,6 +66,35 @@ function isPullRequestStep(item: TimelineItem): boolean {
   return timelineItemGitHubFact(item)?.event !== "subscribed";
 }
 
+function FailedChecksSummary({
+  label,
+  checks,
+  more,
+  superseded,
+}: {
+  label: string;
+  checks: ReadonlyArray<{ name: string; url?: string }>;
+  more: number;
+  superseded?: boolean;
+}) {
+  return (
+    <span
+      className={superseded ? "[&_a]:text-inherit" : statusInkClass("alert", "[&_a]:text-inherit")}
+      {...(superseded ? { "data-ci": "superseded" } : {})}
+    >
+      {label}
+      {checks.length > 0 && ": "}
+      {checks.map((check, index) => (
+        <Fragment key={`${index}:${check.name}`}>
+          {index > 0 && ", "}
+          {check.url ? <ExternalLink url={check.url}>{check.name}</ExternalLink> : check.name}
+        </Fragment>
+      ))}
+      {more > 0 && `, and ${more} more`}
+    </span>
+  );
+}
+
 /** One step of a pull request, in words: "opened by claude:1", "CI passed", "merged". */
 function PullRequestStep({ item, superseded }: {
   item: TimelineItem;
@@ -79,23 +108,48 @@ function PullRequestStep({ item, superseded }: {
     case "ci_passed":
       return <>CI passed</>;
     case "ci_failed":
-      return (
-        <span className={superseded ? "[&_a]:text-inherit" : statusInkClass("alert", "[&_a]:text-inherit")}
-          {...(superseded ? { "data-ci": "superseded" } : {})}>
-          CI failed
-          {fact.failed.length > 0 && ": "}
-          {fact.failed.map((check, index) => (
-            <Fragment key={`${index}:${check.name}`}>
-              {index > 0 && ", "}
-              {check.url ? <ExternalLink url={check.url}>{check.name}</ExternalLink> : check.name}
-            </Fragment>
-          ))}
-          {fact.more > 0 && `, and ${fact.more} more`}
-        </span>
-      );
+      return <FailedChecksSummary label="CI failed" checks={fact.failed} more={fact.more} superseded={superseded} />;
     case "merged":
     case "closed":
       return <>{fact.event}{fact.actor && ` by ${fact.actor}`}</>;
+    case "status": {
+      const ci = fact.latestCi;
+      const parts: ReactNode[] = [];
+      if (ci) {
+        const sha = ci.sha.slice(0, 7);
+        if (ci.state === "running") {
+          parts.push(<span key="ci">CI ({sha}) 跑着</span>);
+        } else if (ci.state === "passed") {
+          parts.push(<span key="ci">CI ({sha}) 通过</span>);
+        } else {
+          parts.push(
+            <FailedChecksSummary
+              key="ci"
+              label={`CI (${sha}) 失败`}
+              checks={ci.failed ?? []}
+              more={ci.more ?? 0}
+              superseded={superseded}
+            />,
+          );
+        }
+      }
+      if (fact.state === "merged") parts.push(<span key="end">已合并{fact.actor ? ` (${fact.actor})` : ""}</span>);
+      else if (fact.state === "closed") parts.push(<span key="end">已关闭{fact.actor ? ` (${fact.actor})` : ""}</span>);
+      else if (fact.state === "released") {
+        parts.push(<span key="end">{fact.releaseLabel ? `已发布到 ${fact.releaseLabel}` : "已发布"}</span>);
+      }
+      if (parts.length === 0) return null;
+      return (
+        <>
+          {parts.map((part, idx) => (
+            <Fragment key={idx}>
+              {idx > 0 && " · "}
+              {part}
+            </Fragment>
+          ))}
+        </>
+      );
+    }
     case "subscribed":
     case "reviewed":
     case "commented":
@@ -105,7 +159,13 @@ function PullRequestStep({ item, superseded }: {
   }
 }
 
-type PullRequestState = { icon: LucideIcon; tone: StatusTone; title?: string; ended?: boolean };
+type PullRequestState = {
+  icon: LucideIcon;
+  tone: StatusTone;
+  title?: string;
+  ended?: boolean;
+  reviewState?: PrReviewState;
+};
 
 /**
  * Where the pull request stands after these steps, said once by its mark (the
@@ -117,6 +177,27 @@ function pullRequestState(items: readonly TimelineItem[]): PullRequestState {
     const fact = timelineItemGitHubFact(item);
     if (!fact) continue;
     switch (fact.event) {
+      case "status": {
+        const title = fact.title ?? state.title;
+        const reviewState: PrReviewState | undefined =
+          fact.state === "merged" || fact.state === "closed" || fact.state === "released"
+            ? "settled"
+            : fact.reviewState;
+        if (fact.state === "merged" || fact.state === "released") {
+          state = { icon: GitMerge, tone: "settled", title, ended: true, reviewState: "settled" };
+        } else if (fact.state === "closed") {
+          state = { icon: GitPullRequestClosed, tone: "secondary", title, ended: true, reviewState: "settled" };
+        } else if (fact.state === "ci_failed") {
+          state = { icon: CircleX, tone: "alert", title, ...(reviewState ? { reviewState } : {}) };
+        } else if (fact.state === "ci_passed") {
+          state = { icon: CircleCheck, tone: "settled", title, ...(reviewState ? { reviewState } : {}) };
+        } else if (fact.state === "ci_running") {
+          state = { icon: CircleDot, tone: "attention", title, ...(reviewState ? { reviewState } : {}) };
+        } else {
+          state = { icon: GitPullRequest, tone: "settled", title, ...(reviewState ? { reviewState } : {}) };
+        }
+        break;
+      }
       case "merged":
         state = { icon: GitMerge, tone: "settled", title: fact.title, ended: true };
         break;
@@ -182,7 +263,7 @@ export function PullRequestSlip({
         const state = pullRequestState(items);
         const reviewState: PrReviewState = state.ended
           ? "settled"
-          : (reviewStatesByPr?.get(prFactKey(ref)) ?? "pending_review");
+          : (state.reviewState ?? reviewStatesByPr?.get(prFactKey(ref)) ?? "pending_review");
         const pendingReview = reviewState === "pending_review" || reviewState === "changes_requested";
         const unfinished = !state.ended && (pendingReview || state.tone === "alert");
         const reviewBadge = prReviewBadgeCopy(reviewState);
@@ -252,7 +333,7 @@ function WorkflowRunLink({ repository, run }: { repository: string; run: GitHubW
   );
 }
 
-function workflowRunPresentation(fact: GitHubWorkflowRunFact): {
+function workflowRunPresentation(fact: Exclude<GitHubWorkflowRunFact, { kind: "group" }>): {
   head: GitHubWorkflowRunRef;
   verdict: string;
   detail?: { label: "replaced by" | "replaced"; run: GitHubWorkflowRunRef; suffix: "following" | "cancelled" };
@@ -286,6 +367,53 @@ function workflowRunPresentation(fact: GitHubWorkflowRunFact): {
 function WorkflowRunEntry({ item, timed }: { item: TimelineItem; timed: boolean }) {
   const fact = timelineItemWorkflowRun(item);
   if (!fact) return null;
+  if (fact.kind === "group") {
+    const passed = fact.state === "passed";
+    const failed = fact.state === "failed";
+    const running = fact.state === "running";
+    const icon = passed ? CircleCheck : failed ? CircleX : CircleDot;
+    const tone: StatusTone = failed ? "alert" : passed ? "settled" : running ? "attention" : "secondary";
+    const stateText = passed ? "已通过" : failed ? "失败" : running ? "跑着" : "已取消";
+    const primary = fact.runs[fact.runs.length - 1];
+    return (
+      <div id={entryAnchorId(item)} className="app-connector-receipt-entry" data-workflow-run={fact.state}>
+        <SlipHead icon={icon} tone={tone} passed={passed} {...(timed ? { time: item.sentAt } : {})}>
+          {fact.commitSha ? (
+            <>提交 <code className="font-mono text-[12px]">{fact.commitSha}</code></>
+          ) : primary ? (
+            <WorkflowRunLink repository={fact.repository} run={primary} />
+          ) : (
+            <span>Workflow run</span>
+          )}
+          {" "}
+          <span className={cn("font-normal", failed ? statusInkClass("alert") : "text-muted-foreground")}>
+            {stateText}
+          </span>
+        </SlipHead>
+        {(fact.commitSha || fact.runs.length > 1) && fact.runs.length > 0 && (
+          <div className="app-connector-receipt-detail space-y-0.5 text-[13px] text-muted-foreground">
+            {fact.runs.map((entry) => (
+              <p key={entry.runId}>
+                <WorkflowRunLink repository={fact.repository} run={entry} />
+                {" · "}
+                <span className={entry.status === "failed" ? statusInkClass("alert") : undefined}>
+                  {entry.status === "passed"
+                    ? "通过"
+                    : entry.status === "failed"
+                      ? (entry.verdict && entry.verdict !== "failed" ? `失败 (${entry.verdict})` : "失败")
+                      : entry.status === "running"
+                        ? "跑着"
+                        : entry.status === "handed_off"
+                          ? (entry.replacedByRunId ? `已取消（由 #${entry.replacedByRunId} 接替）` : "已取消（已接替）")
+                          : "已取消"}
+                </span>
+              </p>
+            ))}
+          </div>
+        )}
+      </div>
+    );
+  }
   const { head, verdict, detail } = workflowRunPresentation(fact);
   const passed = verdict === "passed";
   const failed = verdict === "failed";
@@ -311,6 +439,7 @@ function WorkflowRunEntry({ item, timed }: { item: TimelineItem; timed: boolean 
  */
 export function GitHubWordsSlip({ fact }: { fact: GitHubPullRequestFact }) {
   switch (fact.event) {
+    case "status":
     case "subscribed":
     case "ci_passed":
     case "ci_failed":

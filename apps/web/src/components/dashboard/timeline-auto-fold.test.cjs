@@ -624,3 +624,67 @@ test("Abandoned open PR referenced by 5 completed tasks only holds the LATEST ta
   assert.equal(afterApproved.filter((e) => e.kind === "completed_task").length, 5);
   assert.equal(afterApproved.length, 7);
 });
+
+test("in-place single PR status block and commit-grouped workflow run block expose reviewState and lifecycle cleanly", () => {
+  const prBlock = makeItem({
+    messageId: "app:github:pr:lambdalabshq/xmatrix#2499:c1",
+    senderKind: "app",
+    senderId: "github",
+    author: "GitHub",
+    sequence: 10,
+    body: "[LambdaLabsHQ/xmatrix#2499](https://github.com/LambdaLabsHQ/xmatrix/pull/2499) Live PR · CI 绿待评审\nCI (abc1234): 通过",
+    metadata: {
+      xmatrixGitHubPullRequest: {
+        repository: "LambdaLabsHQ/xmatrix",
+        number: 2499,
+        url: "https://github.com/LambdaLabsHQ/xmatrix/pull/2499",
+        event: "status",
+        state: "ci_passed",
+        title: "Live PR",
+        reviewState: "pending_review",
+        latestCi: { sha: "abc1234", state: "passed" },
+      },
+    },
+  });
+  const groupBlock = makeItem({
+    messageId: "app:github:commit:lambdalabshq/xmatrix@628cb53:c1",
+    senderKind: "app",
+    senderId: "github",
+    author: "GitHub",
+    sequence: 11,
+    body: "提交 `628cb53`（LambdaLabsHQ/xmatrix）· 已通过",
+    metadata: {
+      xmatrixGitHubWorkflowRun: {
+        kind: "group",
+        repository: "LambdaLabsHQ/xmatrix",
+        commitSha: "628cb53",
+        state: "passed",
+        runs: [
+          {
+            runId: 100,
+            name: "Production Release Intent beta hub at 628cb53",
+            url: "https://github.com/LambdaLabsHQ/xmatrix/actions/runs/100",
+            status: "passed",
+            verdict: "passed",
+          },
+        ],
+      },
+    },
+  });
+  assert.equal(collectPrReviewStates([prBlock]).get("lambdalabshq/xmatrix#2499"), "pending_review");
+  const folded = foldCompletedTimeline([prBlock, groupBlock], { lastReadSequence: 20, prCollapseMode: "multi_event" });
+  // Single-block PR stays a single raw item in multi_event mode (no redundant multi-row collapse).
+  assert.equal(folded.filter((e) => e.kind === "pr_lifecycle").length, 0);
+  assert.equal(folded.length, 2);
+
+  const mergedBlock = {
+    ...prBlock,
+    metadata: {
+      xmatrixGitHubPullRequest: {
+        ...prBlock.metadata.xmatrixGitHubPullRequest,
+        state: "merged",
+      },
+    },
+  };
+  assert.equal(collectPrReviewStates([mergedBlock]).get("lambdalabshq/xmatrix#2499"), "settled");
+});

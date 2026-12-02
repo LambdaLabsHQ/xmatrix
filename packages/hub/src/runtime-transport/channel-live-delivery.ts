@@ -51,10 +51,18 @@ export function parseAgentChannelLiveDelivery(value: unknown): AgentChannelLiveD
   const input = plainObject(value);
   const core = input ? parseChannelLiveDeliveryCore(input) : undefined;
   if (!input || !core) return undefined;
+  const wakeSubscriberInstanceIds = Array.isArray(input.wakeSubscriberInstanceIds)
+    ? Array.from(new Set(
+        input.wakeSubscriberInstanceIds
+          .filter((id): id is string => typeof id === "string" && id.trim().length > 0)
+          .map((id) => id.trim().slice(0, 200)),
+      )).slice(0, 64)
+    : undefined;
   return {
     ...core,
     ...(plainObject(input.replyTo) ? { replyTo: plainObject(input.replyTo)! } : {}),
     ...(Array.isArray(input.appMentions) ? { appMentions: input.appMentions } : {}),
+    ...(wakeSubscriberInstanceIds !== undefined ? { wakeSubscriberInstanceIds } : {}),
   };
 }
 
