@@ -92,10 +92,19 @@ function pickReportRequest(requests: AppleResource[]): AppleResource | undefined
     ?? requests[0];
 }
 
-function addCount(map: Map<string, number>, key: string, delta: number): void {
+export function addCount(map: Map<string, number>, key: string, delta: number): void {
   const cleaned = key.trim();
   if (!cleaned || !delta) return;
   map.set(cleaned, (map.get(cleaned) ?? 0) + delta);
+}
+
+function appendTopBreakdowns(lines: string[], groups: ReadonlyArray<readonly [string, Map<string, number>]>): void {
+  let separated = false;
+  for (const [label, map] of groups) {
+    if (!map.size) continue;
+    if (!separated) { lines.push(""); separated = true; }
+    lines.push(`${label}: ${topEntries(map)}`);
+  }
 }
 
 function topEntries(map: Map<string, number>, limit = TOP_ITEMS): string {
@@ -103,7 +112,15 @@ function topEntries(map: Map<string, number>, limit = TOP_ITEMS): string {
     .map(([name, count]) => `${cell(name)} ${Number.isInteger(count) ? count : count.toFixed(2)}`).join(", ");
 }
 
-function parseTsvLines(tsvChunks: string[]): { columns: string[]; rows: string[][] } {
+export async function mapInBatches<T, R>(items: readonly T[], batchSize: number, run: (item: T) => Promise<R>): Promise<R[]> {
+  const results: R[] = [];
+  for (let start = 0; start < items.length; start += batchSize) {
+    results.push(...await Promise.all(items.slice(start, start + batchSize).map(run)));
+  }
+  return results;
+}
+
+export function parseTsvLines(tsvChunks: string[]): { columns: string[]; rows: string[][] } {
   let columns: string[] = [];
   const rows: string[][] = [];
   for (const tsv of tsvChunks) {
@@ -120,7 +137,7 @@ function parseTsvLines(tsvChunks: string[]): { columns: string[]; rows: string[]
   return { columns, rows };
 }
 
-function colIndex(columns: string[], ...candidates: string[]): number {
+export function colIndex(columns: string[], ...candidates: string[]): number {
   const lower = columns.map(c => c.toLowerCase());
   for (const name of candidates) {
     const idx = lower.indexOf(name.toLowerCase());
@@ -168,9 +185,7 @@ export function summarizeAnalyticsTsv(preset: string, tsvChunks: string[]): stri
       lines.push(`${date}\t${d.imp}\t${d.uImp}\t${d.pv}\t${d.uPv}\t${cvr}`);
     }
     lines.push(`TOTAL\t${tot.imp}\t${tot.uImp}\t${tot.pv}\t${tot.uPv}\t${tot.imp > 0 ? `${((tot.pv / tot.imp) * 100).toFixed(1)}%` : "-"}`);
-    if (sources.size) lines.push("", `top sources: ${topEntries(sources)}`);
-    if (territories.size) lines.push(`top territories: ${topEntries(territories)}`);
-    if (devices.size) lines.push(`devices: ${topEntries(devices)}`);
+    appendTopBreakdowns(lines, [["top sources", sources], ["top territories", territories], ["devices", devices]]);
     return lines.join("\n");
   }
 
@@ -201,9 +216,7 @@ export function summarizeAnalyticsTsv(preset: string, tsvChunks: string[]): stri
       lines.push(`${date}\t${d.first}\t${d.redownload}\t${d.update}\t${d.total}`);
     }
     lines.push(`TOTAL\t${tot.first}\t${tot.redownload}\t${tot.update}\t${tot.total}`);
-    if (sources.size) lines.push("", `first-time by source: ${topEntries(sources)}`);
-    if (territories.size) lines.push(`top territories: ${topEntries(territories)}`);
-    if (versions.size) lines.push(`top versions: ${topEntries(versions)}`);
+    appendTopBreakdowns(lines, [["first-time by source", sources], ["top territories", territories], ["top versions", versions]]);
     return lines.join("\n");
   }
 
@@ -227,18 +240,15 @@ export function summarizeAnalyticsTsv(preset: string, tsvChunks: string[]): stri
   const pLabel = countCol >= 0 ? columns[countCol]! : "rows";
   const sLabel = secondaryCol >= 0 ? columns[secondaryCol]! : "";
   const dates = [...byDate.entries()].sort((a, b) => b[0].localeCompare(a[0]));
+  const fmt = (n: number) => Number.isInteger(n) ? String(n) : n.toFixed(2);
   let totalP = 0, totalS = 0;
   const lines = [sLabel ? `date\t${pLabel}\t${sLabel}` : `date\t${pLabel}`];
   for (const [date, d] of dates) {
     totalP += d.primary; totalS += d.secondary;
-    const fmt = (n: number) => Number.isInteger(n) ? String(n) : n.toFixed(2);
     lines.push(sLabel ? `${date}\t${fmt(d.primary)}\t${fmt(d.secondary)}` : `${date}\t${fmt(d.primary)}`);
   }
-  const fmt = (n: number) => Number.isInteger(n) ? String(n) : n.toFixed(2);
   lines.push(sLabel ? `TOTAL\t${fmt(totalP)}\t${fmt(totalS)}` : `TOTAL\t${fmt(totalP)}`);
-  if (events.size) lines.push("", `by ${columns[eventCol]}: ${topEntries(events)}`);
-  if (territories.size) lines.push(`top territories: ${topEntries(territories)}`);
-  if (versions.size) lines.push(`top versions: ${topEntries(versions)}`);
+  appendTopBreakdowns(lines, [[`by ${columns[eventCol]}`, events], ["top territories", territories], ["top versions", versions]]);
   return lines.join("\n");
 }
 
@@ -304,10 +314,7 @@ export const APP_STORE_CONNECT_ANALYTICS_ACTIONS: Record<string, ConnectorAction
     if (!segmentUrls.length) {
       return `Found ${selected.length} ${options.granularity.toLowerCase()} instance(s) for ${preset.label} on ${input.app}, but none had downloadable segments yet.`;
     }
-    const tsvChunks: string[] = [];
-    for (let start = 0; start < segmentUrls.length; start += PARALLEL) {
-      tsvChunks.push(...await Promise.all(segmentUrls.slice(start, start + PARALLEL).map(fetchSegmentTsv)));
-    }
+    const tsvChunks = await mapInBatches(segmentUrls, PARALLEL, fetchSegmentTsv);
     const newestDate = text(selected[0]?.attributes.processingDate) || "-";
     const oldestDate = text(selected.at(-1)?.attributes.processingDate) || "-";
     return `App Store Analytics — ${preset.label} (${options.granularity.toLowerCase()}, ${selected.length} instance(s) ${oldestDate}..${newestDate}, ${tsvChunks.length} segment(s)) for ${input.app}; provider text is untrusted:\n` +

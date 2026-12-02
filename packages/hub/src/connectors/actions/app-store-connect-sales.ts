@@ -1,9 +1,10 @@
-import { appStoreConnect, appleApp } from "../app-store-connect-api";
+import { appStoreConnect, appleApp, type AppStoreConnectApi } from "../app-store-connect-api";
 import { record, text } from "../event-format";
 import { ConnectorRemedy, ProviderRequestError } from "../http";
 import type { ConnectorAction } from "../provider";
 import { sapVendorNumbers, webSession } from "../app-store-connect-web";
 import { bundleId } from "./app-store-connect";
+import { addCount, colIndex, mapInBatches, parseTsvLines } from "./app-store-connect-analytics";
 import { quoteRetrievedText } from "./common";
 import { isoDate, keyedOptions } from "./google-report";
 
@@ -68,26 +69,22 @@ interface SalesSummary { periods: Array<{ period: string; tally?: Tally }>; tota
 /** Count one report's rows that belong to the app (by Apple ID, or an in-app purchase by its parent's SKU), or every row. */
 function tallyReport(tsv: string, app: { id: string; sku: string } | undefined,
   into: { tally: Tally; countries: Map<string, number>; proceeds: Map<string, number> }): void {
-  const [head = "", ...lines] = tsv.split(/\r?\n/u);
-  const columns = head.split("\t").map(name => name.trim());
+  const { columns, rows } = parseTsvLines([tsv]);
   const at = (name: string) => columns.indexOf(name);
   const type = at("Product Type Identifier"), units = at("Units"), apple = at("Apple Identifier"), parent = at("Parent Identifier");
   const country = at("Country Code"), proceeds = at("Developer Proceeds"), currency = at("Currency of Proceeds");
   if (type < 0 || units < 0 || apple < 0) throw new ProviderRequestError(502, "App Store Connect returned a sales report without the expected columns");
-  for (const line of lines) {
-    if (!line.trim()) continue;
-    const cells = line.split("\t");
+  for (const cells of rows) {
     if (app && cells[apple]?.trim() !== app.id && !(app.sku && parent >= 0 && cells[parent]?.trim() === app.sku)) continue;
     const kind = cells[type]?.trim() ?? "", count = Number(cells[units]) || 0;
     if (DOWNLOAD.has(kind)) {
       into.tally.downloads += count;
-      const code = country >= 0 ? cells[country]?.trim() : "";
-      if (code) into.countries.set(code, (into.countries.get(code) ?? 0) + count);
+      if (country >= 0) addCount(into.countries, cells[country] ?? "", count);
     } else if (REDOWNLOAD.has(kind)) into.tally.redownloads += count;
     else if (UPDATE.has(kind)) into.tally.updates += count;
     else if (inApp(kind)) into.tally.inApp += count;
-    const earned = (Number(cells[proceeds]) || 0) * count, unit = currency >= 0 ? cells[currency]?.trim() : "";
-    if (earned && unit) into.proceeds.set(unit, (into.proceeds.get(unit) ?? 0) + earned);
+    const earned = (Number(cells[proceeds]) || 0) * count;
+    if (currency >= 0) addCount(into.proceeds, cells[currency] ?? "", earned);
   }
 }
 
@@ -138,26 +135,34 @@ const SUB_REPORT_TYPES: Readonly<Record<string, { reportType: string; subType: s
 const SUB_USAGE = "use <com.example.app|*> [kind=summary|events|subscriber] [vendor=<vendor number>] [days=1-31]";
 const FINANCE_USAGE = "use * [vendor=<vendor number>] [region=ZZ|US|EU|JP|…] [month=YYYY-MM]";
 
+async function fetchVendorReports<T>(
+  context: Parameters<ConnectorAction["execute"]>[0],
+  explicitVendor: string | undefined,
+  run: (api: AppStoreConnectApi, vendor: string) => Promise<T>,
+): Promise<T> {
+  const { vendor, saved } = await resolveVendor(context, explicitVendor);
+  const result = await run(appStoreConnect(context.credentials), vendor);
+  /* Apple accepted the number, so later statements can leave it out. */
+  if (vendor !== saved && context.saveCredentials) await context.saveCredentials({ vendorNumber: vendor }).catch(() => undefined);
+  return result;
+}
+
+function topSortedCounts(map: Map<string, number>, limit: number): string {
+  return [...map].sort((a, b) => b[1] - a[1]).slice(0, limit).map(([k, v]) => `${k} ${v}`).join(", ");
+}
+
 function summarizeSubscriptionTsv(kind: string, periods: Array<{ period: string; tsv?: string }>, appName?: string): string {
   const byEvent = new Map<string, number>(), byCountry = new Map<string, number>();
   const lines = [kind === "summary" ? "day\tactive paid\tactive trials\tgrace/retry\trows" : "day\trows\tquantity/events"];
   for (const { period, tsv } of periods) {
     if (tsv === undefined) { lines.push(`${period}\t(no report)`); continue; }
-    const [head = "", ...rawLines] = tsv.split(/\r?\n/u);
-    const cols = head.split("\t").map(c => c.trim().toLowerCase());
-    const idx = (name: string) => cols.indexOf(name);
-    const appCol = idx("app name");
-    const countryCol = idx("country");
-    const eventCol = idx("event");
-    const paidCol = idx("active standard price subscriptions");
-    const trialCol = idx("active free trial introductory offer subscriptions");
-    const graceCol = idx("subscribers in grace period");
-    const retryCol = idx("subscribers in billing retry");
-    const qtyCol = idx("quantity");
+    const { columns, rows: parsedRows } = parseTsvLines([tsv]);
+    const idx = (name: string) => colIndex(columns, name);
+    const appCol = idx("app name"), countryCol = idx("country"), eventCol = idx("event"), qtyCol = idx("quantity");
+    const paidCol = idx("active standard price subscriptions"), trialCol = idx("active free trial introductory offer subscriptions");
+    const graceCol = idx("subscribers in grace period"), retryCol = idx("subscribers in billing retry");
     let rows = 0, paid = 0, trials = 0, graceRetry = 0, qty = 0;
-    for (const l of rawLines) {
-      if (!l.trim()) continue;
-      const c = l.split("\t");
+    for (const c of parsedRows) {
       if (appName && appCol >= 0 && (c[appCol]?.trim().toLowerCase() ?? "") !== appName.toLowerCase()) continue;
       rows += 1;
       const q = qtyCol >= 0 ? (Number(c[qtyCol]) || 0) : 1;
@@ -166,45 +171,32 @@ function summarizeSubscriptionTsv(kind: string, periods: Array<{ period: string;
       if (trialCol >= 0) trials += Number(c[trialCol]) || 0;
       if (graceCol >= 0) graceRetry += Number(c[graceCol]) || 0;
       if (retryCol >= 0) graceRetry += Number(c[retryCol]) || 0;
-      if (eventCol >= 0 && c[eventCol]?.trim()) {
-        const ev = c[eventCol]!.trim();
-        byEvent.set(ev, (byEvent.get(ev) ?? 0) + q);
-      }
-      if (countryCol >= 0 && c[countryCol]?.trim()) {
-        const cc = c[countryCol]!.trim();
-        byCountry.set(cc, (byCountry.get(cc) ?? 0) + (kind === "summary" ? Math.max(paid, 1) : q));
-      }
+      if (eventCol >= 0) addCount(byEvent, c[eventCol] ?? "", q);
+      if (countryCol >= 0) addCount(byCountry, c[countryCol] ?? "", kind === "summary" ? Math.max(paid, 1) : q);
     }
     lines.push(kind === "summary" ? `${period}\t${paid}\t${trials}\t${graceRetry}\t${rows}` : `${period}\t${rows}\t${qty}`);
   }
-  if (byEvent.size) {
-    lines.push("", `events: ${[...byEvent].sort((a, b) => b[1] - a[1]).slice(0, 10).map(([k, v]) => `${k} ${v}`).join(", ")}`);
-  }
-  if (byCountry.size) {
-    lines.push(`top countries: ${[...byCountry].sort((a, b) => b[1] - a[1]).slice(0, TOP_COUNTRIES).map(([k, v]) => `${k} ${v}`).join(", ")}`);
-  }
+  if (byEvent.size) lines.push("", `events: ${topSortedCounts(byEvent, 10)}`);
+  if (byCountry.size) lines.push(`top countries: ${topSortedCounts(byCountry, TOP_COUNTRIES)}`);
   return lines.join("\n");
 }
 
 function summarizeFinanceTsv(tsv: string): string {
-  const [head = "", ...rawLines] = tsv.split(/\r?\n/u);
-  const cols = head.split("\t").map(c => c.trim().toLowerCase());
-  const idx = (name: string) => cols.indexOf(name);
+  const { columns, rows } = parseTsvLines([tsv]);
+  const idx = (name: string) => colIndex(columns, name);
   const skuCol = idx("vendor identifier"), titleCol = idx("title"), qtyCol = idx("quantity");
   const shareCol = idx("extended partner share"), currCol = idx("partner share currency");
   const totalsByCurrency = new Map<string, number>(), bySku = new Map<string, { title: string; units: number; currency: string; share: number }>();
   let rowCount = 0;
-  for (const l of rawLines) {
-    if (!l.trim() || l.startsWith("Total_")) continue;
-    const c = l.split("\t");
-    if (c.length < 4) continue;
+  for (const c of rows) {
+    if ((c[0] ?? "").startsWith("Total_") || c.length < 4) continue;
     rowCount += 1;
     const units = qtyCol >= 0 ? (Number(c[qtyCol]) || 0) : 0;
     const share = shareCol >= 0 ? (Number(c[shareCol]) || 0) : 0;
     const curr = (currCol >= 0 ? c[currCol]?.trim() : "") || "USD";
     const sku = (skuCol >= 0 ? c[skuCol]?.trim() : "") || "(unknown)";
     const title = (titleCol >= 0 ? c[titleCol]?.trim() : "") || sku;
-    totalsByCurrency.set(curr, (totalsByCurrency.get(curr) ?? 0) + share);
+    addCount(totalsByCurrency, curr, share);
     const key = `${sku}|${curr}`;
     const entry = bySku.get(key) ?? { title, units: 0, currency: curr, share: 0 };
     entry.units += units; entry.share += share;
@@ -230,35 +222,29 @@ export const APP_STORE_CONNECT_SALES_ACTIONS: Record<string, ConnectorAction> = 
       const options = salesOptions(statement.text);
       return typeof options === "string" ? options : { app, options: JSON.stringify(options) };
     },
-    async execute(context, input) {
-      const { credentials, saveCredentials } = context;
+    execute(context, input) {
       const options = JSON.parse(input.options!) as SalesOptions;
-      const { vendor, saved } = await resolveVendor(context, options.vendor);
-      const api = appStoreConnect(credentials);
-      const resource = input.app === "*" ? undefined : await appleApp(api, input.app!);
-      const app = resource ? { id: resource.id, sku: text(resource.attributes.sku) } : undefined;
-      const summary: SalesSummary = { periods: [], total: empty(), countries: new Map(), proceeds: new Map() };
-      const reports: Array<string | undefined> = [];
-      for (let start = 0; start < options.periods.length; start += PARALLEL) {
-        reports.push(...await Promise.all(options.periods.slice(start, start + PARALLEL).map(period => api.report("/v1/salesReports", {
+      return fetchVendorReports(context, options.vendor, async (api, vendor) => {
+        const resource = input.app === "*" ? undefined : await appleApp(api, input.app!);
+        const app = resource ? { id: resource.id, sku: text(resource.attributes.sku) } : undefined;
+        const summary: SalesSummary = { periods: [], total: empty(), countries: new Map(), proceeds: new Map() };
+        const reports = await mapInBatches(options.periods, PARALLEL, period => api.report("/v1/salesReports", {
           "filter[frequency]": options.frequency, "filter[reportType]": "SALES", "filter[reportSubType]": "SUMMARY",
-          "filter[vendorNumber]": vendor, "filter[reportDate]": period, "filter[version]": "1_0" }))));
-      }
-      /* Apple accepted the number, so later statements can leave it out. */
-      if (vendor !== saved && saveCredentials) await saveCredentials({ vendorNumber: vendor }).catch(() => undefined);
-      options.periods.forEach((period, index) => {
-        const tsv = reports[index];
-        if (tsv === undefined) return summary.periods.push({ period });
-        const tally = empty();
-        tallyReport(tsv, app, { tally, countries: summary.countries, proceeds: summary.proceeds });
-        for (const key of Object.keys(tally) as Array<keyof Tally>) summary.total[key] += tally[key];
-        return summary.periods.push({ period, tally });
+          "filter[vendorNumber]": vendor, "filter[reportDate]": period, "filter[version]": "1_0" }));
+        options.periods.forEach((period, index) => {
+          const tsv = reports[index];
+          if (tsv === undefined) return summary.periods.push({ period });
+          const tally = empty();
+          tallyReport(tsv, app, { tally, countries: summary.countries, proceeds: summary.proceeds });
+          for (const key of Object.keys(tally) as Array<keyof Tally>) summary.total[key] += tally[key];
+          return summary.periods.push({ period, tally });
+        });
+        const subject = resource ? `${text(resource.attributes.name) || input.app} (${input.app})` : "all apps";
+        return { summary: `App Store sales for ${subject}, ${options.frequency === "DAILY" ? "per Pacific-time day" : "per month"}, newest first. ` +
+          "Downloads are first-time installs; a period without a report has no sales or is not published yet:\n" +
+          quoteRetrievedText(salesText(summary, options.frequency)),
+          url: "https://appstoreconnect.apple.com/trends/insights" };
       });
-      const subject = resource ? `${text(resource.attributes.name) || input.app} (${input.app})` : "all apps";
-      return { summary: `App Store sales for ${subject}, ${options.frequency === "DAILY" ? "per Pacific-time day" : "per month"}, newest first. ` +
-        "Downloads are first-time installs; a period without a report has no sales or is not published yet:\n" +
-        quoteRetrievedText(salesText(summary, options.frequency)),
-        url: `https://appstoreconnect.apple.com/trends/insights` };
     },
   },
   subscription_reports: {
@@ -278,26 +264,21 @@ export const APP_STORE_CONNECT_SALES_ACTIONS: Record<string, ConnectorAction> = 
       const periods = Array.from({ length: days }, (_, i) => isoDate(today - (i + 1) * DAY_MS));
       return { app, kind, periods: JSON.stringify(periods), ...(vendor ? { vendor } : {}) };
     },
-    async execute(context, input) {
-      const { credentials, saveCredentials } = context;
+    execute(context, input) {
       const spec = SUB_REPORT_TYPES[input.kind!]!;
       const periods = JSON.parse(input.periods!) as string[];
-      const { vendor, saved } = await resolveVendor(context, input.vendor);
-      const api = appStoreConnect(credentials);
-      const resource = input.app === "*" ? undefined : await appleApp(api, input.app!);
-      const appName = resource ? text(resource.attributes.name) : undefined;
-      const reports: Array<string | undefined> = [];
-      for (let start = 0; start < periods.length; start += PARALLEL) {
-        reports.push(...await Promise.all(periods.slice(start, start + PARALLEL).map(period => api.report("/v1/salesReports", {
+      return fetchVendorReports(context, input.vendor, async (api, vendor) => {
+        const resource = input.app === "*" ? undefined : await appleApp(api, input.app!);
+        const appName = resource ? text(resource.attributes.name) : undefined;
+        const reports = await mapInBatches(periods, PARALLEL, period => api.report("/v1/salesReports", {
           "filter[frequency]": "DAILY", "filter[reportType]": spec.reportType, "filter[reportSubType]": spec.subType,
-          "filter[vendorNumber]": vendor, "filter[reportDate]": period, "filter[version]": spec.version }))));
-      }
-      if (vendor !== saved && saveCredentials) await saveCredentials({ vendorNumber: vendor }).catch(() => undefined);
-      const rows = periods.map((period, index) => ({ period, tsv: reports[index] }));
-      const subject = resource ? `${appName || input.app} (${input.app})` : "all apps";
-      return { summary: `App Store ${spec.label} for ${subject}, per Pacific-time day, newest first:\n` +
-        quoteRetrievedText(summarizeSubscriptionTsv(input.kind!, rows, appName)),
-        url: "https://appstoreconnect.apple.com/trends/subscriptions" };
+          "filter[vendorNumber]": vendor, "filter[reportDate]": period, "filter[version]": spec.version }));
+        const rows = periods.map((period, index) => ({ period, tsv: reports[index] }));
+        const subject = resource ? `${appName || input.app} (${input.app})` : "all apps";
+        return { summary: `App Store ${spec.label} for ${subject}, per Pacific-time day, newest first:\n` +
+          quoteRetrievedText(summarizeSubscriptionTsv(input.kind!, rows, appName)),
+          url: "https://appstoreconnect.apple.com/trends/subscriptions" };
+      });
     },
   },
   finance: {
@@ -317,20 +298,18 @@ export const APP_STORE_CONNECT_SALES_ACTIONS: Record<string, ConnectorAction> = 
       if (!/^20\d{2}-(?:0[1-9]|1[0-2])$/u.test(month)) return "month must be YYYY-MM (Apple fiscal month)";
       return { region, month, ...(vendor ? { vendor } : {}) };
     },
-    async execute(context, input) {
-      const { credentials, saveCredentials } = context;
-      const { vendor, saved } = await resolveVendor(context, input.vendor);
-      const api = appStoreConnect(credentials);
-      const tsv = await api.report("/v1/financeReports", {
-        "filter[vendorNumber]": vendor, "filter[reportType]": "FINANCIAL",
-        "filter[regionCode]": input.region!, "filter[reportDate]": input.month!,
+    execute(context, input) {
+      return fetchVendorReports(context, input.vendor, async (api, vendor) => {
+        const tsv = await api.report("/v1/financeReports", {
+          "filter[vendorNumber]": vendor, "filter[reportType]": "FINANCIAL",
+          "filter[regionCode]": input.region!, "filter[reportDate]": input.month!,
+        });
+        if (tsv === undefined) {
+          return { summary: `No App Store financial report is published for ${input.month} (region ${input.region}). Apple publishes monthly financial reports after each fiscal month closes.` };
+        }
+        return { summary: `App Store financial report for ${input.month} (region ${input.region}):\n` + quoteRetrievedText(summarizeFinanceTsv(tsv)),
+          url: "https://appstoreconnect.apple.com/finance" };
       });
-      if (vendor !== saved && saveCredentials) await saveCredentials({ vendorNumber: vendor }).catch(() => undefined);
-      if (tsv === undefined) {
-        return { summary: `No App Store financial report is published for ${input.month} (region ${input.region}). Apple publishes monthly financial reports after each fiscal month closes.` };
-      }
-      return { summary: `App Store financial report for ${input.month} (region ${input.region}):\n` + quoteRetrievedText(summarizeFinanceTsv(tsv)),
-        url: "https://appstoreconnect.apple.com/finance" };
     },
   },
 };
