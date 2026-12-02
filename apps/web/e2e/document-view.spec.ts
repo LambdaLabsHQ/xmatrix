@@ -183,6 +183,23 @@ test("desktop REPL document view: tail paper draft, positioned provenance collap
   const [resultBox, nornBox] = await Promise.all([resultRow.boundingBox(), nornRow.boundingBox()]);
   expect(resultBox!.y).toBeLessThan(nornBox!.y);
 
+  // Right rail hosts single-line Agent row (<=56px) whose details popover carries Waiting + Locate / Handoff / Reborn / Stop.
+  const rail = page.locator(".app-details");
+  const railRow = rail.locator('[data-rail-agent="instance-agy-6"]');
+  await expect(railRow).toBeVisible();
+  expect((await railRow.boundingBox())?.height ?? 999).toBeLessThanOrEqual(56);
+  await expect(railRow).toContainText("2 tasks");
+  await railRow.locator('[data-rail-agent-details-trigger="instance-agy-6"]').click();
+  const railPopover = rail.locator('[data-rail-agent-popover="instance-agy-6"]');
+  await expect(railPopover.locator('[data-waiting="background"]')).toContainText("2 tasks");
+  await expect(railPopover.locator('[data-waiting="background"]')).toContainText("pnpm check:duplicates");
+  const railToolbar = railPopover.getByRole("toolbar", { name: "Controls for antigravity:6" });
+  await expect(railToolbar.getByRole("button", { name: "Locate antigravity:6" })).toBeVisible();
+  await expect(railToolbar.getByRole("button", { name: "Hand off antigravity:6" })).toBeVisible();
+  await expect(railToolbar.getByRole("button", { name: "Reborn antigravity:6" })).toBeVisible();
+  await expect(railToolbar.getByRole("button", { name: "Stop antigravity:6" })).toBeVisible();
+  await page.keyboard.press("Escape");
+
   const provenanceBar = resultRow.getByTestId("document-provenance-bar");
   await expect(provenanceBar).toContainText("把底部输入框和胶囊干掉");
   await expect(provenanceBar).not.toContainText(E2E_USER_SENDER.label);
@@ -257,6 +274,11 @@ test("desktop REPL document view: tail paper draft, positioned provenance collap
     afterMessageId: "m-goal-5",
   });
   await expect(goalRow.getByTestId("goal-command-receipt")).toContainText("Goal set");
+
+  // 6. Opening the right-rail popover and clicking Handoff populates the desktop tail draft.
+  await railRow.locator('[data-rail-agent-details-trigger="instance-agy-6"]').click();
+  await rail.getByRole("toolbar", { name: "Controls for antigravity:6" }).getByRole("button", { name: "Hand off antigravity:6" }).click();
+  await expectDraft(tailSlot.locator(".composer-textarea").first(), "@antigravity:6:handoff:@");
 });
 
 test("writing under block #40 keeps the viewport at block #40 and places the new block directly below it (P0-4)", async ({ page }) => {

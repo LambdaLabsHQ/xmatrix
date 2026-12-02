@@ -94,8 +94,9 @@ for (const mobile of [false, true]) {
 
       const panel = page.locator(".app-details");
       const issue = panel.locator("[data-runtime-issue='failed']");
-      const toolbar = panel.getByRole("toolbar", { name: "Controls for codex:1" });
       await expect(issue).toContainText("Turn failed");
+      await panel.locator('[data-rail-agent-details-trigger]').first().click();
+      const toolbar = panel.getByRole("toolbar", { name: "Controls for codex:1" });
       await expect(panel.locator('[title*="Usage limit reached: provider refuses requests"]').first()).toBeVisible();
       await expect(toolbar.getByRole("button", { name: "Hand off codex:1" })).toBeEnabled();
       await expect(toolbar.getByRole("button", { name: "Reborn codex:1" })).toBeEnabled();
@@ -180,6 +181,7 @@ async function openCodexControlsWithSend(page: Page, key: string) {
   await fixtureJson(page, key, new RegExp(`/api/xmatrix/channels/${ACTIVE_AGENT_CHANNEL.id}/messages$`, "u"),
     { message: { messageId: `m-${key}` } }, { method: "POST" });
   const rail = page.locator(".app-details");
+  await rail.locator('[data-rail-agent-details-trigger]').first().click();
   const toolbar = rail.getByRole("toolbar", { name: "Controls for codex:1" });
   await expect(toolbar).toBeVisible();
   return { rail, toolbar };
@@ -283,6 +285,7 @@ test("right-side Agent navigation is limited to a flat avatar button and hosts d
   await expect(avatar).toHaveCSS("outline-style", "solid");
   await expect(avatar).toHaveCSS("outline-width", "2px");
 
+  await rail.locator('[data-rail-agent-details-trigger]').first().click();
   const toolbar = rail.getByRole("toolbar", { name: "Controls for codex:1" });
   await toolbar.getByRole("button", { name: "Stop codex:1" }).click();
   await expect(toolbar.getByRole("button", { name: "Confirm stop codex:1" })).toBeVisible();
@@ -338,6 +341,7 @@ test.describe("mobile agent controls", () => {
     await moreButton.tap();
     const drawerDialog = page.getByRole("dialog", { name: "Channel details" });
     const drawer = drawerDialog.locator(".app-details");
+    await drawer.locator('[data-rail-agent-details-trigger]').first().tap();
     const toolbar = drawer.getByRole("toolbar", { name: "Controls for codex:1" });
     await expect(toolbar).toBeVisible();
 
@@ -357,6 +361,7 @@ test.describe("mobile agent controls", () => {
 
     // Reopen drawer and confirm two-step Stop survives WebKit pointerdown blur.
     await moreButton.tap();
+    await drawer.locator('[data-rail-agent-details-trigger]').first().tap();
     const stopBtn = drawer.getByRole("toolbar", { name: "Controls for codex:1" }).getByRole("button", { name: "Stop codex:1" });
     await stopBtn.tap();
     const confirmStop = drawer.getByRole("toolbar", { name: "Controls for codex:1" }).getByRole("button", { name: "Confirm stop codex:1" });
@@ -384,6 +389,7 @@ test.describe("mobile agent controls", () => {
 
     await page.locator(".app-mobile-channel-more-button").tap();
     const drawer = page.locator(".app-details");
+    await drawer.locator('[data-rail-agent-details-trigger="instance-codex-2"]').tap();
     const toolbar = drawer.getByRole("toolbar", { name: "Controls for codex:2" });
     await expect(toolbar).toBeVisible();
 

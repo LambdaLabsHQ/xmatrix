@@ -4,17 +4,26 @@
 
 export const MESSAGE_ROW_CLASS_NAME =
   "app-message-row group/row relative block px-[var(--mobile-content-inset,1.75rem)] md:px-5";
-/** A row that starts a new speaker's stretch gets subtle section breathing room; a continuation is `py-0.5`. */
-export const MESSAGE_ROW_HEADED_CLASS_NAME = "pt-3.5 pb-1 md:pt-3 md:pb-0.5";
+/** Touch screens keep #2414's compact prose rhythm (`pt-3.5 pb-1` for a new speaker,
+    `py-0.5` for continuations) because hover provenance and toolbars stay hidden.
+    Hover-capable pointers reserve a quiet 24px top rail (`pt-6`, or `pt-8` on speaker
+    changes) so provenance (left) and the compact hover toolbar (right) ride inside the
+    row's own top edge without covering any prose line. */
+export const MESSAGE_ROW_HEADED_CLASS_NAME =
+  "pt-3.5 pb-1 [@media(hover:hover)]:pt-8 [@media(hover:hover)]:pb-1";
+export const MESSAGE_ROW_CONTINUATION_CLASS_NAME =
+  "py-0.5 [@media(hover:hover)]:pt-6 [@media(hover:hover)]:pb-1";
 export const MESSAGE_COLUMN_CLASS_NAME = "min-w-0 flex-1";
-/** Floating hover-only provenance bar riding the top-left edge so the document stays headerless at rest. */
+/** Desktop hover/focus provenance bar riding inside the row's own 24px top rail.
+    Stays invisible (`opacity-0 pointer-events-none`) on touch devices (`hover: none`)
+    where MobileInlineActions carries provenance once. */
 export const MESSAGE_HEAD_CLASS_NAME =
-  "app-message-head pointer-events-none absolute bottom-[calc(100%-0.75rem)] left-[var(--mobile-content-inset,1.75rem)] z-10 flex max-w-[calc(100%-3.5rem)] items-center opacity-0 transition-opacity md:left-5 md:max-w-[calc(100%-11rem)] group-hover/row:pointer-events-auto group-hover/row:opacity-100 group-focus-within/row:pointer-events-auto group-focus-within/row:opacity-100";
+  "app-message-head pointer-events-none absolute bottom-[calc(100%-0.75rem)] left-[var(--mobile-content-inset,1.75rem)] z-10 flex max-w-[calc(100%-3.5rem)] items-center opacity-0 transition-opacity md:left-5 md:max-w-[calc(100%-16rem)] [@media(hover:hover)]:top-0.5 [@media(hover:hover)]:bottom-auto [@media(hover:hover)]:group-hover/row:pointer-events-auto [@media(hover:hover)]:group-hover/row:opacity-100 [@media(hover:hover)]:group-focus-within/row:pointer-events-auto [@media(hover:hover)]:group-focus-within/row:opacity-100";
 export const MESSAGE_META_CLASS_NAME =
-  "app-message-meta inline-flex min-w-0 flex-wrap items-center gap-x-1.5 gap-y-0.5 rounded-full bg-background/95 px-2.5 py-0.5 shadow-xs ring-1 ring-border/60 backdrop-blur-xs";
-export const MESSAGE_AUTHOR_NAME_CLASS_NAME = "app-message-author-name shrink-0 whitespace-nowrap text-[12px] font-semibold text-foreground/85";
+  "app-message-meta inline-flex min-w-0 flex-wrap items-center gap-x-1.5 gap-y-0.5 rounded-full bg-background/95 px-2 py-0 text-[11px] leading-[20px] shadow-xs ring-1 ring-border/60 backdrop-blur-xs md:flex-nowrap md:overflow-hidden [@media(hover:hover)]:h-5 [@media(hover:hover)]:[&_.app-shared-chip]:!py-0 [@media(hover:hover)]:[&_.app-shared-chip]:!text-[10px] [@media(hover:hover)]:[&_.app-shared-chip]:!leading-[16px]";
+export const MESSAGE_AUTHOR_NAME_CLASS_NAME = "app-message-author-name shrink-0 whitespace-nowrap text-[11px] font-semibold leading-[20px] text-foreground/85";
 export const MESSAGE_TIMESTAMP_CLASS_NAME = "app-message-timestamp shrink-0 tabular-nums";
-export const MESSAGE_HEADER_TIMESTAMP_CLASS_NAME = "shrink-0 text-[11px] text-muted-foreground";
+export const MESSAGE_HEADER_TIMESTAMP_CLASS_NAME = "shrink-0 text-[10.5px] leading-[20px] text-muted-foreground";
 /** Reading rhythm for channel prose: line-height 1.75, 16px between paragraphs. */
 export const RICH_MESSAGE_CLASS_NAME =
   "rich-message mt-0.5 min-w-0 max-w-full break-words [overflow-wrap:anywhere] text-[15px] leading-[1.75] text-foreground";

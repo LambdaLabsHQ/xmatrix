@@ -105,7 +105,7 @@ test("mobile document channel: idle hides run bar, generous margins, working cur
   await page.screenshot({ path: testInfo.outputPath("mobile-03-runs-fullscreen.png") });
 
   // Tapping an agent's WorkingCursorRow inside Runs jumps to that block and automatically dismisses the sheet.
-  await runsDialog.locator(`[data-testid="working-cursor-row"][data-actor-key="agent:${editorInstanceId}"] button`).first().tap();
+  await runsDialog.locator(`[data-testid="working-cursor-row"][data-actor-key="agent:${editorInstanceId}"] [data-working-cursor-jump]`).tap();
   await expect(runsDialog).toHaveCount(0);
   const topOldRow = page.locator(`[id="message:${topOldId}"]`);
   await expect(topOldRow).toBeVisible();
@@ -119,6 +119,7 @@ test("mobile document channel: idle hides run bar, generous margins, working cur
   const provenance = inlineToolbar.getByTestId("mobile-block-provenance");
   await expect(provenance).toBeVisible();
   await expect(provenance).toContainText("UTC");
+  await expect(provenance.locator(".identity-avatar, img, svg")).toHaveCount(0);
   await page.screenshot({ path: testInfo.outputPath("mobile-04-inline-provenance.png") });
 
   // 5. Tapping "Write here" anchors the bottom composer to that block with compact drop banner,
@@ -135,11 +136,16 @@ test("mobile document channel: idle hides run bar, generous margins, working cur
   await page.getByRole("button", { name: "Send" }).tap();
 
   await expect.poll(async () => (await fixtureRequestBodies(page, "send-under")).length).toBe(1);
-  const [sentPayload] = await fixtureRequestBodies(page, "send-under") as Array<{ body?: string; underMessageId?: string }>;
+  const [sentPayload] = await fixtureRequestBodies(page, "send-under") as Array<{
+    body?: string;
+    underMessageId?: string;
+    replyToMessageId?: string;
+  }>;
   expect(sentPayload).toMatchObject({
     body: "Follow-up placed directly under section 3",
     underMessageId: topOldId,
   });
+  expect(sentPayload.replyToMessageId).toBeUndefined();
   // Decision #3: automatically returns to tail draft after sending.
   await expect(targetBanner).toHaveCount(0);
   await expect(page.locator("[data-mobile-write-target='true']")).toHaveCount(0);

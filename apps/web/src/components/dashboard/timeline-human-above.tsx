@@ -136,7 +136,7 @@ export function HumanAboveViewJump({ scrollRoot, rows, hidden, channelId, token,
   const target = above && "row" in above ? above.row : beforeSequence ? earlier.data : undefined;
   if (!target) return null;
   return (
-    <nav aria-label="Conversation" className="pointer-events-none sticky top-2 z-20 flex h-0 justify-center overflow-visible">
+    <nav aria-label="Conversation" className="flex items-center">
       <PaperPopover
         as="button"
         type="button"
@@ -145,7 +145,7 @@ export function HumanAboveViewJump({ scrollRoot, rows, hidden, channelId, token,
         onClick={() => onJump(target.messageId, target.sequence)}
         // Inline: the paper's own 8px corner outranks a utility class.
         style={{ borderRadius: 9999 }}
-        className="app-timeline-human-above pointer-events-auto flex h-8 items-center gap-1.5 py-1 pl-1 pr-3 text-xs font-medium animate-in fade-in-0 slide-in-from-top-1 duration-200 motion-reduce:animate-none"
+        className="app-timeline-human-above pointer-events-auto flex h-7 items-center gap-1.5 py-0.5 pl-1 pr-2.5 text-xs font-medium animate-in fade-in-0 slide-in-from-top-1 duration-200 motion-reduce:animate-none"
       >
         <Face of={target.face} size="xs" showKindBadge={false} glass={false} />
         <ArrowUp className="size-3.5 text-muted-foreground" aria-hidden="true" />
