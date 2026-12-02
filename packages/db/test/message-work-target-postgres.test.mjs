@@ -184,7 +184,11 @@ integration("resolveMessageWorkTarget enforces single-Agent ranking, large-space
       mode: "live", targetInstanceId: "ch-1:1",
     });
 
-    // 10. Only resting instances + one offline starting Run left: picks ONLY the most recently updated resting instance (ch-1:9).
+    // 10. Only resting instances + one offline starting Run left: picks ONLY the most recently updated resting instance (ch-1:9),
+    // even if its already-exited predecessor Run carries a pending stop intent (matching registration_wake_resting_candidates_v6).
+    await f.run(`INSERT INTO data.registration_stop_intents
+      (run_id, space_id, owner_user_id, machine_id, harness, instance_id, channel_id, hostname, execution_key, allocation_id, reason_code, control_id, state)
+      VALUES ('ch-1:9#1', 'sp-1', 'owner-2', 'm-2', 'codex', 'ch-1:9', 'ch-1', 'host-2', 'ek-9', 'alloc-9', 'snapshot_cleanup', 'ctrl-stop-9', 'pending')`);
     await f.run("UPDATE data.runs SET status = 'stopped' WHERE run_id IN ('ch-1:1#1', 'ch-1:2#1')");
     await f.run("UPDATE data.instances SET status = 'offline' WHERE instance_id IN ('ch-1:1', 'ch-1:2')");
     assert.deepEqual(await resolve({ body: "Continue the interrupted work", senderKind: "user" }), {

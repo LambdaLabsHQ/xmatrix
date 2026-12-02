@@ -55,12 +55,15 @@ const LIVE_ELIGIBLE_SQL = `i.status IN ('online','idle','busy')
     WHERE s.run_id = r.run_id AND s.state = 'pending'
   )`;
 
+// Match `registration_wake_resting_candidates_v6`: a pending stop intent on an
+// already-terminal Run is old-run cleanup, not a block on waking the Instance
+// into a fresh successor Run (which re-checks current registration grants).
 const RESTING_ELIGIBLE_SQL = `i.status = 'offline'
   AND i.rest_state IN ('sleeping','interrupted')
   AND r.status IN (${TERMINAL_RUN_STATUS_SQL})
   AND NOT EXISTS (
-    SELECT 1 FROM data.registration_stop_intents s
-    WHERE s.run_id = r.run_id AND s.state = 'pending'
+    SELECT 1 FROM data.agent_reborn_intents intent
+    WHERE intent.source_instance_id = i.instance_id AND intent.state IN ('waiting','prepared')
   )`;
 
 /**
