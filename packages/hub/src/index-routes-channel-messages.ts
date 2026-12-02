@@ -728,12 +728,9 @@ export function registerChannelMessageRoutes(app: Hono<{ Bindings: Env }>): void
     return c.json({ ok: true, ...result.payload });
   }));
   app.get("/api/channels/:channelId/messages/:messageId/moves", (c) => jsonErrors(c, async () => {
-    const authUser = await requireAuth(c.req.raw, c.env);
-    const channelId = c.req.param("channelId");
-    const messageId = c.req.param("messageId");
-    const principal = authUser.agentRun
-      ? { kind: "agent" as const, id: authUser.agentRun.agentId }
-      : { kind: "user" as const, id: authUser.id };
+    const mutation = await messageMutationContext(c);
+    if (mutation instanceof Response) return mutation;
+    const { channelId, messageId, principal } = mutation;
     const limitParam = c.req.query("limit");
     const limit = limitParam !== undefined ? Number.parseInt(limitParam, 10) : undefined;
     return channelMessageResponse(() => channelMessageMoves(c.env, {

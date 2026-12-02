@@ -279,3 +279,94 @@ test.describe("mobile continuation provenance", () => {
     await page.screenshot({ path: testInfo.outputPath("mobile-continuation-provenance.png") });
   });
 });
+
+test("tall active block keeps cursor tag unclipped at scrollport top (P2-7) and long Norn code block scrolls horizontally without truncation (P2-8)", async ({ page }) => {
+  const space = workingAgentsSpace(1, "p2check", { focusedInstances: 1 });
+  const inst = space.agents[0]!.instances[0]!;
+  const longNornLine = `run(@antigravity(~repo="LambdaLabsHQ/xmatrix", ~channel="d2efd7ec-f81b-21e8-0d96-169886005dad"), "Verify horizontal scrolling inside long single-line Norn code fences without clipping or page overflow — trailing token: END_OF_NORN_LINE_TOKEN")->wait`;
+  const tallParagraphs = Array.from({ length: 28 }, (_, i) => (
+    `Tall active block paragraph ${i + 1}: verifying that when an actively edited block exceeds the viewport height and its top edge scrolls above the scrollport, its working cursor status pill stays pinned inside the visible top edge instead of being sliced in half.`
+  )).join("\n\n");
+
+  const history = [
+    ...channelHistory(3, "p2pre", (row) => `Intro block ${row}`),
+    {
+      ...channelHistory(1, "p2tall", () => tallParagraphs)[0]!,
+      messageId: "p2-tall-block",
+      sequence: 4,
+    },
+    {
+      ...channelHistory(1, "p2norn", () => `\`\`\`norn\n${longNornLine}\n\`\`\``)[0]!,
+      messageId: "p2-norn-block",
+      sequence: 5,
+    },
+    {
+      ...channelHistory(1, "p2tail", () => "Final trailing block below the tall active block.")[0]!,
+      messageId: "p2-tail-block",
+      sequence: 6,
+    },
+  ];
+
+  const send = await openWorkingAgentsSpace(page, space, history, "Final trailing block below the tall active block.");
+
+  const tallRow = page.locator('[id="message:p2-tall-block"]');
+  // Expand if long-message folding collapsed the tall block so it genuinely exceeds the viewport height.
+  const expandBtn = tallRow.getByRole("button", { name: /show more|expand/i });
+  if (await expandBtn.count()) {
+    await expandBtn.first().click();
+  }
+
+  send({
+    type: "working_presence",
+    channelId: E2E_CHANNEL.id,
+    record: {
+      actor: { kind: "agent", id: inst.id, name: inst.label },
+      blockId: "p2-tall-block",
+      verb: "writing",
+      object: "长块标签",
+      since: Date.now() - 5_000,
+    },
+  });
+
+  const tag = tallRow.locator("[data-working-cursor-label]");
+  await expect(tag).toBeVisible();
+  const nornCodeScroll = page.locator('[id="message:p2-norn-block"] .message-code-scroll');
+  await expect(nornCodeScroll).toBeVisible();
+
+  // Scroll the timeline so the top of the tall active block is well above the scrollport top,
+  // while its lower half + Norn code block are visible inside the viewport.
+  const geometry = await page.evaluate(() => {
+    const scroller = document.querySelector<HTMLElement>(".app-message-timeline")!;
+    const row = document.getElementById("message:p2-tall-block")!;
+    const label = row.querySelector<HTMLElement>("[data-working-cursor-label]")!;
+    const codeScroll = document.querySelector<HTMLElement>('#message\\:p2-norn-block .message-code-scroll')!;
+    const sRect = scroller.getBoundingClientRect();
+    const rRect = row.getBoundingClientRect();
+    const lRect = label.getBoundingClientRect();
+    const initialOverflow = codeScroll.scrollWidth > codeScroll.clientWidth;
+    codeScroll.scrollLeft = codeScroll.scrollWidth;
+    const scrolledLeft = codeScroll.scrollLeft;
+    return {
+      rowTopAboveScrollport: rRect.top < sRect.top - 100,
+      labelTop: lRect.top,
+      labelBottom: lRect.bottom,
+      scrollportTop: sRect.top,
+      scrollportBottom: sRect.bottom,
+      initialOverflow,
+      scrolledLeft,
+      pageHorizontalOverflow: document.documentElement.scrollWidth > window.innerWidth,
+      codeTextContainsEndToken: codeScroll.textContent?.includes("END_OF_NORN_LINE_TOKEN") ?? false,
+    };
+  });
+
+  // P2-7: tall active block's top scrolled off-screen, yet cursor label stays unclipped inside scrollport.
+  expect(geometry.rowTopAboveScrollport).toBe(true);
+  expect(geometry.labelTop).toBeGreaterThanOrEqual(geometry.scrollportTop - 1);
+  expect(geometry.labelBottom).toBeLessThanOrEqual(geometry.scrollportBottom + 1);
+
+  // P2-8: long single-line Norn code block scrolls horizontally with full text reachable and zero page overflow.
+  expect(geometry.initialOverflow).toBe(true);
+  expect(geometry.scrolledLeft).toBeGreaterThan(100);
+  expect(geometry.pageHorizontalOverflow).toBe(false);
+  expect(geometry.codeTextContainsEndToken).toBe(true);
+});

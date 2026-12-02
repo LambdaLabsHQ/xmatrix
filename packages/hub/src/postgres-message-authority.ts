@@ -1088,8 +1088,8 @@ export async function postgresMessageMoves(
   dependencies: PostgresMessageDependencies = {},
 ): Promise<Record<string, unknown>> {
   const { requestId, channelId, spaceId, actor, messages } =
-    await postgresMessageCommandContextFromDependencies(
-      env, input.channelId, { principal: input.principal }, "message-moves", dependencies,
+    await postgresMessageQueryContextFromDependencies(
+      env, { channelId: input.channelId, principal: input.principal }, "message-moves", dependencies,
     );
   const moves = await messages.listMessageMoves({
     requestId, spaceId, channelId, messageId: bounded(input.messageId, "messageId"),

@@ -1564,14 +1564,6 @@ export function WorkspaceShellView({ model }: { model: WorkspaceShellModel }) {
         </div>
       )}
       {!companion && selectedChannel && !showSpaceAgentSetup && !showSpaceFirstTask && placement !== "page-margin" && (
-        <MobileChannelSummaryPlaque
-          summary={selectedChannel.summary}
-          onOpen={openMobileDetailsOverlay}
-          pages={mobileConversationPages}
-          onOpenPage={openPage}
-        />
-      )}
-      {!companion && selectedChannel && !showSpaceAgentSetup && !showSpaceFirstTask && placement !== "page-margin" && (
         <MobileRunStatusBar
           channel={selectedChannel}
           currentUserId={user.id}
@@ -1674,6 +1666,14 @@ export function WorkspaceShellView({ model }: { model: WorkspaceShellModel }) {
         threadRootChannel={selectedThreadRootContext?.channel}
         inPageMargin={placement === "page-margin"}
         compactLayout={Boolean(companion)}
+        mobileHeaderSlot={!companion && selectedChannel && placement !== "page-margin" ? (
+          <MobileChannelSummaryPlaque
+            summary={selectedChannel.summary}
+            onOpen={openMobileDetailsOverlay}
+            pages={mobileConversationPages}
+            onOpenPage={openPage}
+          />
+        ) : undefined}
         tailSlot={desktopDocumentTail && selectedChannel ? (
           <div className="pt-2">
             <div data-testid="document-tail-slot" className="px-3 sm:px-5">
@@ -1694,6 +1694,7 @@ export function WorkspaceShellView({ model }: { model: WorkspaceShellModel }) {
           {composerAllowance && currentSpaceId && <SpaceAllowanceNotice docked spaceId={currentSpaceId}
             token={token ?? null} userId={composerAllowance.userId} onOpenBilling={composerAllowance.onOpenBilling} />}
           {channelHasPendingApprovals && <ChannelApprovalsDock
+            mobileSheet={isMobileViewport && !companion && placement !== "page-margin"}
             summaries={[...pendingCrossSpaceReads.map((request) => ({ key: `read:${request.grantId}`,
                 agent: request.agentName || "Agent", what: "read another Space" })),
               ...pendingConnectorActions.map(request => ({ key: request.requestId, agent: request.providerId, what: request.actionId }))]}
