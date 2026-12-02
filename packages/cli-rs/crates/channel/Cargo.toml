@@ -27,3 +27,4 @@ windows-sys = { workspace = true, features = [
 
 [dev-dependencies]
 rustls = { workspace = true, features = ["ring"] }
+xmatrix-test-support = { path = "../test-support" }
