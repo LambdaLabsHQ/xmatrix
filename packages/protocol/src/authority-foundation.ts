@@ -335,6 +335,8 @@ function sharedApiRoutes<Api extends "/api" | "/api/xmatrix">(api: Api) {
     `${api}/channels/${encodeURIComponent(channelId)}/messages/${encodeURIComponent(messageId)}/decision-evidence`,
     channel_message_connector_result: (channelId: string, messageId: string) =>
     `${api}/channels/${encodeURIComponent(channelId)}/messages/${encodeURIComponent(messageId)}/connector-result`,
+    channel_connector_results: (channelId: string) =>
+    `${api}/channels/${encodeURIComponent(channelId)}/connector-results/query`,
     agent_launch_retry: (launchId: string) =>
     `${api}/agent-launches/${encodeURIComponent(launchId)}/retry`,
     channel_message_launch_anyway: (channelId: string, messageId: string) =>

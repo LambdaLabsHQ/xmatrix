@@ -45,6 +45,11 @@ import type { HumanSocketTransport } from "@/lib/connectivity/human-socket-trans
 import { decodeChannelFrame } from "./channel-frame-codec";
 import { HUMAN_CLIENT_INSTANCE_LIVE, HUMAN_CLIENT_WORKING_PRESENCE } from "@xmatrix/protocol/connections/human";
 import type { ChannelLive } from "./channel-live";
+import {
+  PRIVATE_CONNECTOR_RESULT_PREFETCH_TIMEOUT_MS,
+  hasMissingPrivateConnectorResults,
+  prefetchChannelPrivateConnectorResults,
+} from "@/lib/private-connector-result";
 
 /* How long a report of an Instance its Channel does not hold yet waits for
    the Channel the Hub sends right behind it before the Channel is read again. */
@@ -147,6 +152,7 @@ export function startHumanRelay(ctx: HumanRelayContext): (() => void) | undefine
     // Survives a token renewal re-running this effect, so a renewed token the Hub
     // still refuses backs off too; only an accepted connect resets it.
     const reconnectAttempt = relayReconnectAttemptRef;
+    const socketHistoryGeneration = new Map<string, number>();
     let connectedBefore = false;
 
     function relayUrl() {
@@ -637,25 +643,51 @@ export function startHumanRelay(ctx: HumanRelayContext): (() => void) | undefine
             message.messages.filter(isValidChannelMessage),
           );
           if (humanHistoryFallback.recoverFromSocketPage({ channelId: message.channelId, hasMore: message.hasMore, receivedMessages: onlineMessages, rawMessageCount: message.messages.length })) break;
-          applyChannelHistory(
-            message.channelId,
-            onlineMessages,
-            message.hasMore,
-          );
-          productTailCacheGapRef.current.delete(message.channelId);
-          // This window is now network-authoritative; the hydration stamp
-          // barrier only guards windows still made of disk bytes.
-          productTailCacheHydratedStampsRef.current.delete(message.channelId);
-          recordHistoryTailBase(message.channelId);
-          setHistoryError(null);
-          setLoadingHistory(false);
-          // Count the focus response only after validation and merge. A
-          // sparse cache can paint a realtime tail, but it must never turn a
-          // complete socket page into an acknowledged no-op.
-          lastHumanHistoryResponseRef.current = {
-            channelId: message.channelId,
-            receivedAt: performance.now(),
+          const generation = (socketHistoryGeneration.get(message.channelId) ?? 0) + 1;
+          socketHistoryGeneration.set(message.channelId, generation);
+          const commitChannelHistory = () => {
+            applyChannelHistory(
+              message.channelId,
+              onlineMessages,
+              message.hasMore,
+            );
+            productTailCacheGapRef.current.delete(message.channelId);
+            // This window is now network-authoritative; the hydration stamp
+            // barrier only guards windows still made of disk bytes.
+            productTailCacheHydratedStampsRef.current.delete(message.channelId);
+            recordHistoryTailBase(message.channelId);
+            setHistoryError(null);
+            setLoadingHistory(false);
+            // Count the focus response only after validation and merge. A
+            // sparse cache can paint a realtime tail, but it must never turn a
+            // complete socket page into an acknowledged no-op.
+            lastHumanHistoryResponseRef.current = {
+              channelId: message.channelId,
+              receivedAt: performance.now(),
+            };
           };
+          const activeToken = tokenRef.current;
+          if (activeToken && hasMissingPrivateConnectorResults(queryClient, userId, message.channelId, onlineMessages)) {
+            void prefetchChannelPrivateConnectorResults(queryClient, {
+              userId, token: activeToken, channelId: message.channelId, messages: onlineMessages,
+              timeoutMs: PRIVATE_CONNECTOR_RESULT_PREFETCH_TIMEOUT_MS,
+            }).then(() => {
+              if (socketHistoryGeneration.get(message.channelId) !== generation) return;
+              const currentFocus = lastHumanFocusRequestRef.current;
+              const stillRequested = Boolean(
+                currentFocus &&
+                currentFocus.channelId === message.channelId &&
+                currentFocus.socket.readyState === WebSocket.OPEN,
+              );
+              if (selectedChannelIdRef.current !== message.channelId && !stillRequested) return;
+              if (historyChannelIdRef.current !== message.channelId) {
+                historyChannelIdRef.current = message.channelId;
+              }
+              commitChannelHistory();
+            });
+            break;
+          }
+          commitChannelHistory();
           break;
         }
         case "channel_message_received": {
@@ -709,6 +741,11 @@ export function startHumanRelay(ctx: HumanRelayContext): (() => void) | undefine
             }
           }
           const merged = mergeAndRememberChannelHistory(entry.channelId, [entry], undefined, false);
+          if (tokenRef.current && hasMissingPrivateConnectorResults(queryClient, userId, entry.channelId, [entry])) {
+            void prefetchChannelPrivateConnectorResults(queryClient, {
+              userId, token: tokenRef.current, channelId: entry.channelId, messages: [entry],
+            });
+          }
           // A reply or finalized work span drawn live is this message from now on;
           // an in-progress work checkpoint stays live until its finalized update arrives.
           const entryActivity = channelActivityOf(entry.metadata);

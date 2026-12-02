@@ -1,4 +1,9 @@
+import type { QueryClient } from "@tanstack/react-query";
 import type { TailContiguity } from "./tail-contiguity";
+import {
+  hasMissingPrivateConnectorResults,
+  prefetchChannelPrivateConnectorResults,
+} from "@/lib/private-connector-result";
 import type { ChannelMessage } from "@xmatrix/protocol";
 import type { SocketTransport } from "@/lib/connectivity/reconnecting-socket";
 import type { HistoryBook } from "./channel-history-book";
@@ -32,6 +37,7 @@ export interface ChannelHistoryReadContext {
   preloadChannelHistory: (channelId: string) => void;
   productTailCacheGapRef: React.RefObject<Map<string, number>>;
   productTailCacheHydratedStampsRef: React.RefObject<Map<string, { appliedContentRevision: number; }>>;
+  queryClient: QueryClient;
   queueChannelTimelineScroll: (channelId: string) => void;
   relaySocketLive: () => boolean;
   selectedChannelCreating: boolean;
@@ -41,6 +47,7 @@ export interface ChannelHistoryReadContext {
   setHistoryError: React.Dispatch<React.SetStateAction<string | null>>;
   setLoadingHistory: React.Dispatch<React.SetStateAction<boolean>>;
   token: string | null | undefined;
+  userId: string | null | undefined;
   viewRef: React.RefObject<AppView>;
 }
 
@@ -55,9 +62,9 @@ export function startChannelHistoryRead(ctx: ChannelHistoryReadContext): (() => 
     fetchChannelHistoryQuery, historyBook, historyChannelIdRef, historyPreloadKey, historyPreloadRef,
     historyRefreshInFlightRef, tailContiguity, historyTailContiguous, lastHumanFocusRequestRef,
     lastHumanHistoryResponseRef, mobileListFixture, preloadChannelHistory, productTailCacheGapRef,
-    productTailCacheHydratedStampsRef, queueChannelTimelineScroll, relaySocketLive, selectedChannelCreating,
+    productTailCacheHydratedStampsRef, queryClient, queueChannelTimelineScroll, relaySocketLive, selectedChannelCreating,
     selectedChannelId, selectedChannelIdRef, selectedChannelKnown, setHistoryError, setLoadingHistory, token,
-    viewRef,
+    userId, viewRef,
   } = ctx;
     if (mobileListFixture && selectedChannelId) {
       const fixtureHistory = mobileListFixture.history[selectedChannelId];
@@ -125,6 +132,12 @@ export function startChannelHistoryRead(ctx: ChannelHistoryReadContext): (() => 
       } else {
         setHistoryError(null);
         setLoadingHistory(false);
+        if (cachedHistory?.messages.length &&
+            hasMissingPrivateConnectorResults(queryClient, userId, channelId, cachedHistory.messages)) {
+          void prefetchChannelPrivateConnectorResults(queryClient, {
+            userId, token: accessToken, channelId, messages: cachedHistory.messages, signal: windowRead.signal,
+          });
+        }
       }
     }
     const held = () => historyBook.messages(channelId);

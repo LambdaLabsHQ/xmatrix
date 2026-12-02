@@ -74,3 +74,25 @@ test("the Web uploads a file's bytes straight, with its checksum, and only into 
   assert.equal((await preflight("/api/relay-v2/private-r2/uploads/intent-1/scope/s", "POST"))
     .headers.get("access-control-allow-origin"), null);
 });
+
+test("private connector result single and batch direct reads answer app origins only with matching methods", async () => {
+  const app = new Hono();
+  registerDirectReadCors(app);
+  const preflight = (path, method, origin = "https://xmatrix.sh") => app.request(path, {
+    method: "OPTIONS",
+    headers: { origin, "access-control-request-method": method },
+  }, env);
+  const single = await preflight("/api/channels/ch-1/messages/msg-1/connector-result", "GET", "https://beta.xmatrix.sh");
+  assert.equal(single.status, 204);
+  assert.equal(single.headers.get("access-control-allow-origin"), "https://beta.xmatrix.sh");
+  assert.equal(single.headers.get("access-control-allow-credentials"), null);
+  const batch = await preflight("/api/channels/ch-1/connector-results/query", "POST", "https://xmatrix.sh");
+  assert.equal(batch.status, 204);
+  assert.equal(batch.headers.get("access-control-allow-origin"), "https://xmatrix.sh");
+  assert.equal(batch.headers.get("access-control-allow-methods"), "POST");
+  assert.equal(batch.headers.get("access-control-allow-credentials"), null);
+  assert.equal((await preflight("/api/channels/ch-1/connector-results/query", "GET")).headers.get("access-control-allow-origin"), null);
+  for (const origin of strangers) {
+    assert.equal((await preflight("/api/channels/ch-1/connector-results/query", "POST", origin)).headers.get("access-control-allow-origin"), null, origin);
+  }
+});

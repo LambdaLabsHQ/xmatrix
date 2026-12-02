@@ -53,13 +53,25 @@ test("Hub commands answer a person and a Run through the Hub's own routes", asyn
     // The real authority and R2 reader protect originals from other members and Agent Runs.
     const ownerAuth = { Authorization: `Bearer ${MOCK_TOKEN}`, "content-type": "application/json" };
     const privateUrl = `/api/channels/${channelId}/messages/${encodeURIComponent(receipt.messageId)}/connector-result`;
+    const batchPrivateUrl = `/api/channels/${channelId}/connector-results/query`;
+    const postBatch = (headers, body) => worker.fetch(batchPrivateUrl, { method: "POST", headers, body: JSON.stringify(body) });
     const original = await worker.fetch(privateUrl, { headers: ownerAuth });
     assert.equal(original.status, 200, await original.clone().text());
     assert.equal(original.headers.get("cache-control"), "private, no-store");
     assert.match((await original.json()).detail, /connect Gmail/);
+    const batchOriginal = await postBatch(ownerAuth, { messageIds: [receipt.messageId, "missing-message"] });
+    assert.equal(batchOriginal.status, 200, await batchOriginal.clone().text());
+    assert.equal(batchOriginal.headers.get("cache-control"), "private, no-store");
+    const batchPayload = await batchOriginal.json();
+    assert.deepEqual(Object.keys(batchPayload.results), [receipt.messageId]);
+    assert.match(batchPayload.results[receipt.messageId], /connect Gmail/);
+    assert.equal((await postBatch(ownerAuth, { messageIds: [] })).status, 400);
     const deniedRun = await worker.fetch(privateUrl, { headers: { Authorization: `Bearer ${runToken}` } });
     assert.ok([401, 403].includes(deniedRun.status));
     assert.doesNotMatch(await deniedRun.text(), /connect Gmail/);
+    const deniedRunBatch = await postBatch({ Authorization: `Bearer ${runToken}`, "content-type": "application/json" }, { messageIds: [receipt.messageId] });
+    assert.ok([401, 403].includes(deniedRunBatch.status));
+    assert.doesNotMatch(await deniedRunBatch.text(), /connect Gmail/);
     const spaceId = await channelSpaceId(channelId);
     const opened = await worker.fetch(`/api/channels/${channelId}`, { method: "PATCH", headers: ownerAuth,
       body: JSON.stringify({ mode: "open" }) });
@@ -72,6 +84,9 @@ test("Hub commands answer a person and a Run through the Hub's own routes", asyn
     const otherRead = await worker.fetch(privateUrl, { headers: { Authorization: `Bearer ${otherToken}` } });
     assert.equal(otherRead.status, 404);
     assert.doesNotMatch(await otherRead.text(), /connect Gmail/);
+    const otherBatch = await postBatch({ Authorization: `Bearer ${otherToken}`, "content-type": "application/json" }, { messageIds: [receipt.messageId] });
+    assert.equal(otherBatch.status, 200);
+    assert.deepEqual(await otherBatch.json(), { results: {} });
 
     const database = new Client({ connectionString: testPostgresUrl() });
     await database.connect();
@@ -83,14 +98,19 @@ test("Hub commands answer a person and a Run through the Hub's own routes", asyn
       const member = (await database.query("DELETE FROM data.space_members WHERE space_id=$1 AND user_id=$2 RETURNING *",
         [spaceId, ownerId])).rows[0];
       assert.ok(member);
-      try { assert.equal((await worker.fetch(privateUrl, { headers: ownerAuth })).status, 404); }
+      try {
+        assert.equal((await worker.fetch(privateUrl, { headers: ownerAuth })).status, 404);
+        assert.equal((await postBatch(ownerAuth, { messageIds: [receipt.messageId] })).status, 404);
+      }
       finally { await database.query("INSERT INTO data.space_members SELECT * FROM jsonb_populate_record(NULL::data.space_members,$1::jsonb)", [JSON.stringify(member)]); }
       assert.equal((await worker.fetch(privateUrl, { headers: ownerAuth })).status, 200);
       await database.query("UPDATE data.messages SET recalled_at=now() WHERE channel_id=$1 AND message_id=$2", [channelId,receipt.messageId]);
       assert.equal((await worker.fetch(privateUrl, { headers: ownerAuth })).status, 404);
+      assert.deepEqual(await (await postBatch(ownerAuth, { messageIds: [receipt.messageId] })).json(), { results: {} });
       await database.query("UPDATE data.messages SET recalled_at=NULL WHERE channel_id=$1 AND message_id=$2", [channelId,receipt.messageId]);
       await database.query("UPDATE data.content_refs SET created_at=now()-interval '31 days' WHERE ref_id=$1", [`connector-result:${receipt.messageId}`]);
       assert.equal((await worker.fetch(privateUrl, { headers: ownerAuth })).status, 404);
+      assert.deepEqual(await (await postBatch(ownerAuth, { messageIds: [receipt.messageId] })).json(), { results: {} });
       assert.ok(await content.nextDecisionMaintenance({ requestId: randomUUID(), spaceId }) <= Date.now());
       assert.equal((await content.expireDecisionRefs({ requestId: randomUUID(), spaceId, limit: 50 })).expired, 1);
       const orphanId = randomUUID();
