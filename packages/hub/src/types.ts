@@ -231,6 +231,10 @@ export interface Env {
   PAGE_BLOCKS_SPACE_IDS?: string;
   /** Phase 3b rollback safety switch ("false" disables page_revisions.body mirror writes; unset/true defaults ON). */
   PAGE_BLOCKS_MIRROR_REVISIONS?: string;
+  /** Phase 3b-2 RelayPageSession per-block Y.Doc sharding global toggle ("true" enables all Spaces with PAGE_BLOCKS active, "false" forces OFF everywhere; unset defaults to OFF unless listed in PAGE_SESSION_BLOCK_SHARDS_SPACE_IDS). */
+  PAGE_SESSION_BLOCK_SHARDS_ENABLED?: string;
+  /** Comma-separated Space ids allowed to shard RelayPageSession Y.Doc state per block_id when PAGE_SESSION_BLOCK_SHARDS_ENABLED is unset. */
+  PAGE_SESSION_BLOCK_SHARDS_SPACE_IDS?: string;
   /** Phase 4 cross-container block placements global toggle ("true" enables all Spaces, "false" forces OFF everywhere; unset defaults to OFF unless listed in BLOCK_PLACEMENTS_SPACE_IDS). */
   BLOCK_PLACEMENTS_ENABLED?: string;
   /** Comma-separated Space ids allowed to use Phase 4 cross-container block placements when BLOCK_PLACEMENTS_ENABLED is unset. */

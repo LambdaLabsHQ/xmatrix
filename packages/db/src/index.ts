@@ -401,6 +401,12 @@ export {
   type BlockRevisionCoalesceLatest,
 } from "./block-revision-control.js";
 export {
+  planPageBlockDiff,
+  type IncomingPageBlock,
+  type PageBlockKind,
+  type StoredPageBlock,
+} from "./page-block-storage.js";
+export {
   BlockPlacementError,
   PostgresBlockPlacementRepository,
   type BlockPlacementPrincipal,

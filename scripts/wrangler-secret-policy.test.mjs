@@ -136,8 +136,14 @@ test("CLI applies production, Test, and Next auth policies to provider readback"
 });
 
 test("production Hub policies allow optional block storage Space allowlist secrets without requiring them", () => {
+  const allowlists = [
+    "BLOCK_REVISIONS_SPACE_IDS",
+    "PAGE_BLOCKS_SPACE_IDS",
+    "PAGE_SESSION_BLOCK_SHARDS_SPACE_IDS",
+    "BLOCK_PLACEMENTS_SPACE_IDS",
+  ];
   for (const key of ["production-hub", "production-hub-billing"]) {
-    for (const secretName of ["BLOCK_REVISIONS_SPACE_IDS", "PAGE_BLOCKS_SPACE_IDS", "BLOCK_PLACEMENTS_SPACE_IDS"]) {
+    for (const secretName of allowlists) {
       assert.ok(
         SECRET_POLICIES[key].optionalAllowed.includes(secretName),
         `${key} must register ${secretName} in optionalAllowed`,
@@ -150,9 +156,9 @@ test("production Hub policies allow optional block storage Space allowlist secre
   );
   assert.deepEqual(
     assertSecretPolicy(
-      ["XMATRIX_SECRET_CATALOG_KEY", "BLOCK_REVISIONS_SPACE_IDS", "PAGE_BLOCKS_SPACE_IDS", "BLOCK_PLACEMENTS_SPACE_IDS"],
+      ["XMATRIX_SECRET_CATALOG_KEY", ...allowlists],
       SECRET_POLICIES["production-hub"],
     ),
-    ["XMATRIX_SECRET_CATALOG_KEY", "BLOCK_REVISIONS_SPACE_IDS", "PAGE_BLOCKS_SPACE_IDS", "BLOCK_PLACEMENTS_SPACE_IDS"],
+    ["XMATRIX_SECRET_CATALOG_KEY", ...allowlists],
   );
 });
