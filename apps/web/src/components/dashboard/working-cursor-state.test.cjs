@@ -6,7 +6,9 @@ const {
   activeWorkingCursorsByBlock,
   applyWorkingPresenceRecord,
   assignWorkingCursorColors,
+  collaborativeInkRange,
   collaborativeInkStartOffset,
+  mapRawRangeToRendered,
   createWorkingCursorStore,
   formatWorkingCursorAction,
   formatWorkingCursorElapsed,
@@ -255,6 +257,29 @@ test("collaborativeInkStartOffset isolates appended suffixes while highlighting 
   );
   assert.equal(collaborativeInkStartOffset("None yet.", "iOS Safari drops the socket on resume."), 0);
   assert.equal(collaborativeInkStartOffset(undefined, "Fresh line"), 0);
+});
+
+test("collaborativeInkRange isolates mid-block edits using both common prefix and common suffix", () => {
+  const before = "Paragraph one stays put.\n\nStatus: pending review.\n\nParagraph three stays put.";
+  const after = "Paragraph one stays put.\n\nStatus: shipped to beta.\n\nParagraph three stays put.";
+  const range = collaborativeInkRange(before, after);
+  assert.equal(after.slice(range.start, range.end), "shipped to beta");
+
+  const appended = collaborativeInkRange("Hello world ", "Hello world again!");
+  assert.equal(appended.start, "Hello world ".length);
+  assert.equal(appended.end, "Hello world again!".length);
+
+  const fullRewrite = collaborativeInkRange("Old", "Completely different text");
+  assert.deepEqual(fullRewrite, { start: 0, end: "Completely different text".length });
+});
+
+test("mapRawRangeToRendered aligns raw Markdown edit offsets to rendered HAST text across formatting", () => {
+  const before = "### **Summary**\n\nStatus: **pending review**.\n\nFooter [link](https://example.com).";
+  const after = "### **Summary**\n\nStatus: **shipped to beta**.\n\nFooter [link](https://example.com).";
+  const rawRange = collaborativeInkRange(before, after);
+  const rendered = "Summary\nStatus: shipped to beta.\nFooter link.";
+  const mapped = mapRawRangeToRendered(after, rendered, rawRange.start, rawRange.end);
+  assert.equal(rendered.slice(mapped.start, mapped.end), "shipped to beta");
 });
 
 test("isCursorOnOwnWorkRow suppresses duplicate tag only on the Agent's own live work row", () => {

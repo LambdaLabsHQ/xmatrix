@@ -634,3 +634,135 @@ test("streaming reply tokens keep blinking caret right after the last rendered c
   await expect(row).toContainText("第二段换行后的末尾文字。");
   await expect(row.locator('[data-working-cursor-caret="true"]')).toHaveCount(0);
 });
+
+test("streaming reuses settled paragraph DOM nodes in O(1), and mid-block edits land the caret at the edited paragraph", async ({ page }) => {
+  const space = workingAgentsSpace(1, "incstream", { focusedInstances: 1 });
+  const agent = space.agents[0]!;
+  const inst = agent.instances[0]!;
+  const multiParagraphId = "mid-edit-block";
+  const initialMultiBody = "Paragraph one stays completely untouched.\n\nStatus: waiting for review.\n\nParagraph three stays completely untouched.";
+  const history = [
+    ...channelHistory(3, "inc", (row) => `Intro block ${row}`),
+    {
+      messageId: multiParagraphId,
+      channelId: E2E_CHANNEL.id,
+      sequence: 4,
+      body: initialMultiBody,
+      sentAt: new Date(Date.now() - 10_000).toISOString(),
+      from: {
+        kind: "agent",
+        label: agent.name,
+        userId: "e2e-user",
+        email: agent.email,
+        identityId: agent.id,
+        instanceId: inst.id,
+        channelInstanceId: "1",
+        instanceLabel: inst.label,
+      },
+      reactions: [],
+      annotations: [],
+      attachments: [],
+    },
+  ];
+  const send = await openWorkingAgentsSpace(page, space, history, "Paragraph three stays completely untouched.");
+
+  // 1. Streaming multi-paragraph reply preserves settled paragraph 1 DOM node identity across tail updates.
+  let seq = 0;
+  const live = (fields: Record<string, unknown>) =>
+    send({
+      type: "instance_live",
+      instanceId: inst.id,
+      channelId: E2E_CHANNEL.id,
+      seq: ++seq,
+      segmentId: "seg-inc",
+      state: "writing",
+      ...fields,
+    });
+
+  live({ replyMessageId: "stream-inc-1", append: "Settled first paragraph.\n\nSecond paragraph starts" });
+  const streamRow = page.locator('[data-timeline-row-id="message:stream-inc-1"]');
+  await expect(streamRow).toContainText("Second paragraph starts");
+
+  // Tag the settled first paragraph's DOM node reference before more text streams into paragraph 2.
+  const tagged = await streamRow.evaluate((el) => {
+    const firstP = el.querySelector(".rich-message > p");
+    if (!firstP) return false;
+    (window as unknown as { __settledParagraphRef?: Element }).__settledParagraphRef = firstP;
+    return firstP.textContent?.includes("Settled first paragraph.") ?? false;
+  });
+  expect(tagged).toBe(true);
+
+  live({ replyMessageId: "stream-inc-1", append: " and keeps streaming smoothly with more words." });
+  await expect(streamRow).toContainText("streaming smoothly with more words.");
+
+  const preservedIdentity = await streamRow.evaluate((el) => {
+    const firstP = el.querySelector(".rich-message > p");
+    return firstP !== null && firstP === (window as unknown as { __settledParagraphRef?: Element }).__settledParagraphRef;
+  });
+  expect(preservedIdentity).toBe(true);
+  live({ state: "idle" });
+
+  // 2. Mid-block in-place edit highlights only the changed middle span and places the caret inside paragraph 2.
+  send({
+    type: "working_presence",
+    channelId: E2E_CHANNEL.id,
+    record: {
+      actor: { kind: "agent", id: inst.id, name: inst.label },
+      blockId: multiParagraphId,
+      verb: "editing",
+      object: "status",
+      since: Date.now() - 1_000,
+    },
+  });
+  const editRow = page.locator(`[data-timeline-row-id="message:${multiParagraphId}"]`);
+  await expect(editRow.locator('[data-working-cursor-caret="true"]')).toBeVisible();
+
+  send({
+    type: "channel_message_updated",
+    channelId: E2E_CHANNEL.id,
+    message: {
+      messageId: multiParagraphId,
+      channelId: E2E_CHANNEL.id,
+      sequence: 4,
+      body: "Paragraph one stays completely untouched.\n\nStatus: shipped to beta.\n\nParagraph three stays completely untouched.",
+      sentAt: new Date(Date.now() - 10_000).toISOString(),
+      editedAt: new Date().toISOString(),
+      from: {
+        kind: "agent",
+        label: agent.name,
+        userId: "e2e-user",
+        email: agent.email,
+        identityId: agent.id,
+        instanceId: inst.id,
+        channelInstanceId: "1",
+        instanceLabel: inst.label,
+      },
+      reactions: [],
+      annotations: [],
+      attachments: [],
+    },
+  });
+  await expect(editRow).toContainText("Status: shipped to beta");
+
+  const diffCaretCheck = await editRow.evaluate((el) => {
+    const paragraphs = Array.from(el.querySelectorAll(".rich-message > p"));
+    return {
+      count: paragraphs.length,
+      p0HasInk: Boolean(paragraphs[0]?.querySelector('[data-working-cursor-ink="true"]')),
+      p0HasCaret: Boolean(paragraphs[0]?.querySelector('[data-working-cursor-caret="true"]')),
+      p1HasInk: Boolean(paragraphs[1]?.querySelector('[data-working-cursor-ink="true"]')),
+      p1InkText: paragraphs[1]?.querySelector('[data-working-cursor-ink="true"]')?.textContent ?? "",
+      p1HasCaret: Boolean(paragraphs[1]?.querySelector('[data-working-cursor-caret="true"]')),
+      p2HasInk: Boolean(paragraphs[2]?.querySelector('[data-working-cursor-ink="true"]')),
+      p2HasCaret: Boolean(paragraphs[2]?.querySelector('[data-working-cursor-caret="true"]')),
+    };
+  });
+  expect(diffCaretCheck.count).toBe(3);
+  expect(diffCaretCheck.p0HasInk).toBe(false);
+  expect(diffCaretCheck.p0HasCaret).toBe(false);
+  expect(diffCaretCheck.p1HasInk).toBe(true);
+  expect(diffCaretCheck.p1InkText).toContain("shipped to beta");
+  expect(diffCaretCheck.p1HasCaret).toBe(true);
+  expect(diffCaretCheck.p2HasInk).toBe(false);
+  expect(diffCaretCheck.p2HasCaret).toBe(false);
+});

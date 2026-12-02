@@ -234,6 +234,11 @@ function workingCursorColor(
   return resolveWorkingCursorColor(record.actor, actorColors);
 }
 
+export interface CollaborativeInkRange {
+  readonly start: number;
+  readonly end: number;
+}
+
 /**
  * Finds the common prefix length between a block's pre-edit text and its current text
  * so in-place appends/rewrites tint only the newly written segment (e.g. `2.4 ✓`).
@@ -247,6 +252,99 @@ export function collaborativeInkStartOffset(previousBody: string | undefined, cu
   }
   // If almost the whole line changed (prefix < 4 chars), tint the full rewritten text.
   return idx >= 4 && idx < currentBody.length ? idx : 0;
+}
+
+/**
+ * Isolates the changed `[start, end)` span between `previousBody` and `currentBody`
+ * using both common prefix and common suffix so mid-block in-place edits tint only
+ * the modified span and place the collaborative caret right at the edit point.
+ */
+export function collaborativeInkRange(previousBody: string | undefined, currentBody: string): CollaborativeInkRange {
+  if (!previousBody) return { start: 0, end: currentBody.length };
+  if (previousBody === currentBody) return { start: 0, end: currentBody.length };
+
+  const minLen = Math.min(previousBody.length, currentBody.length);
+  let prefix = 0;
+  while (prefix < minLen && previousBody.charCodeAt(prefix) === currentBody.charCodeAt(prefix)) {
+    prefix += 1;
+  }
+  if (prefix > 0 && prefix < currentBody.length) {
+    const code = currentBody.charCodeAt(prefix);
+    if (code >= 0xdc00 && code <= 0xdfff) prefix -= 1;
+  }
+
+  let suffix = 0;
+  const maxSuffix = minLen - prefix;
+  while (
+    suffix < maxSuffix &&
+    previousBody.charCodeAt(previousBody.length - 1 - suffix) === currentBody.charCodeAt(currentBody.length - 1 - suffix)
+  ) {
+    suffix += 1;
+  }
+  if (suffix > 0 && currentBody.length - suffix < currentBody.length) {
+    const code = currentBody.charCodeAt(currentBody.length - suffix);
+    if (code >= 0xdc00 && code <= 0xdfff) suffix -= 1;
+  }
+
+  const start = prefix >= 4 ? prefix : 0;
+  const end = suffix >= 4 && currentBody.length - suffix >= start
+    ? currentBody.length - suffix
+    : currentBody.length;
+  // If an in-place edit only deleted characters (empty span), place the caret at `start`.
+  return { start, end };
+}
+
+/**
+ * Maps a raw Markdown `[rawStart, rawEnd)` edit range onto the concatenated rendered
+ * text of its HAST tree by aligning characters forward from the start and backward from
+ * the end (skipping raw Markdown syntax such as `#`, `*`, `_`, `` ` ``, extra `\n`, and
+ * link destinations). Runs in O(n) with zero extra Markdown parsing.
+ */
+export function mapRawRangeToRendered(
+  rawText: string,
+  renderedText: string,
+  rawStart: number,
+  rawEnd: number,
+): CollaborativeInkRange {
+  if (rawStart <= 0 && rawEnd >= rawText.length) {
+    return { start: 0, end: renderedText.length };
+  }
+
+  let r = 0;
+  let v = 0;
+  const clampedStart = Math.max(0, Math.min(rawStart, rawText.length));
+  while (r < clampedStart && v < renderedText.length) {
+    if (rawText.charCodeAt(r) === renderedText.charCodeAt(v)) {
+      r += 1;
+      v += 1;
+    } else if (renderedText.charCodeAt(v) === 10 && rawText.charCodeAt(r) !== 10) {
+      // HAST may insert a single structural newline between elements that wasn't at this raw char.
+      v += 1;
+    } else {
+      r += 1;
+    }
+  }
+  const start = v;
+
+  const clampedEnd = Math.max(clampedStart, Math.min(rawEnd, rawText.length));
+  if (clampedEnd >= rawText.length) {
+    return { start, end: renderedText.length };
+  }
+
+  let rb = rawText.length - 1;
+  let vb = renderedText.length - 1;
+  while (rb >= clampedEnd && vb >= start) {
+    if (rawText.charCodeAt(rb) === renderedText.charCodeAt(vb)) {
+      rb -= 1;
+      vb -= 1;
+    } else if (renderedText.charCodeAt(vb) === 10 && rawText.charCodeAt(rb) !== 10) {
+      vb -= 1;
+    } else {
+      rb -= 1;
+    }
+  }
+  const end = Math.max(start, vb + 1);
+  return { start, end };
 }
 
 function pickPrimaryWorkingCursor(

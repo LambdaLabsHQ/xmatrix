@@ -3,7 +3,6 @@
 import {
   memo,
   useCallback,
-  useDeferredValue,
   useEffect,
   useLayoutEffect,
   useMemo,
@@ -167,7 +166,7 @@ import { QuotaRetryNotice } from "./quota-retry-notice";
 import { useChannelWithInstanceIdentities } from "./realtime-channels";
 import { useMessageSenderStatus } from "./realtime-message-avatar";
 import { useLiveReplyText } from "./use-channel-live";
-import { useSmoothStreamText } from "./smooth-stream-text";
+import { useSmoothStreamState } from "./smooth-stream-text";
 import {
   useReportHumanWorkingCursor,
   useWorkingCursors,
@@ -177,7 +176,7 @@ import { WorkingCursorEdgeCounter } from "./working-cursor-row";
 import {
   activeWorkingCursorsByBlock,
   assignWorkingCursorColors,
-  collaborativeInkStartOffset,
+  collaborativeInkRange,
   isCursorOnOwnWorkRow,
   resolveWorkingCursorColor,
   workingCursorBlockPresentation,
@@ -1147,6 +1146,7 @@ export const MessageTimeline = memo(function MessageTimeline({
         || (message.author && prevRow.author === message.author)
       ),
     );
+    const arrivedFresh = !message.writing && Date.now() - (arrivedAt.get(message.id) ?? 0) < TIMELINE_ARRIVAL_FRESH_MS;
     return (
       <div key={message.id} className="flow-root">
       <div
@@ -1155,10 +1155,11 @@ export const MessageTimeline = memo(function MessageTimeline({
         data-working-cursor-active={hasWorkingCursor ? "true" : undefined}
         data-mobile-write-target={isWriteTarget ? "true" : undefined}
         data-block-change-kind={changeKind}
-        data-timeline-rise-row={Date.now() - (arrivedAt.get(message.id) ?? 0) < TIMELINE_ARRIVAL_FRESH_MS ? "sent" : ""}
+        data-timeline-rise-row={arrivedFresh ? "sent" : ""}
         data-exposure-channel={message.channelId ?? channel?.id}
         data-exposure-sequence={typeof message.sequence === "number" && Number.isFinite(message.sequence) && message.sequence > 0 ? message.sequence : undefined}
         className={cn(
+          arrivedFresh && "animate-[app-block-arrive_160ms_cubic-bezier(0.22,1,0.36,1)_both] motion-reduce:animate-none",
           isJumpHighlighted && (
             hasInsetLine || hasWorkingCursor
               ? "scroll-mt-20 message-jump-highlight rounded-none bg-[color-mix(in_oklab,var(--primary)_5.5%,transparent)] pb-2.5 -mb-2.5 shadow-none"
@@ -1726,7 +1727,8 @@ const MessageRow = memo(function MessageRow({
   // A reply being written is announced inline by its collaborative caret + ink wash (no duplicate "Writing" header line).
   const liveMark = null;
   // Its words come out at an even pace rather than in the bursts they arrive in (smooth-stream-text.ts).
-  const writingBody = useDeferredValue(useSmoothStreamText(useLiveReplyText(writing ? message.messageId : undefined)));
+  const liveStream = useSmoothStreamState(useLiveReplyText(writing ? message.messageId : undefined));
+  const writingBody = liveStream.text;
   const messageBody = writing ? writingBody ?? "" : message.body;
   const answerFrom = message.senderKind === "system" ? message.metadata?.nornAnswerFrom : undefined;
   const displayBody = normalizeMessageBodyForDisplay(
@@ -2345,6 +2347,7 @@ const MessageRow = memo(function MessageRow({
     actorKind: "agent" | "user";
     label: string;
     inkStartOffset: number;
+    inkEndOffset: number;
   } | null>(null);
   const [flashCursorName, setFlashCursorName] = useState(false);
   const cancelSettlingTimerRef = useRef<(() => void) | null>(null);
@@ -2357,9 +2360,9 @@ const MessageRow = memo(function MessageRow({
     lastIdleBodyRef.current = displayBody;
   }
 
-  const activeInkStartOffset = activeInlineCursor
-    ? collaborativeInkStartOffset(baselineBodyRef.current, displayBody)
-    : 0;
+  const activeInkRange = activeInlineCursor
+    ? collaborativeInkRange(baselineBodyRef.current, displayBody)
+    : undefined;
 
   useEffect(() => {
     const prev = prevActiveCursorRef.current;
@@ -2382,8 +2385,8 @@ const MessageRow = memo(function MessageRow({
       cancelNameFlashTimerRef.current?.();
       cancelNameFlashTimerRef.current = null;
       setFlashCursorName(false);
-      const offset = collaborativeInkStartOffset(baselineBodyRef.current, displayBody);
-      setSettlingCursor({ ...prev, inkStartOffset: offset });
+      const range = collaborativeInkRange(baselineBodyRef.current, displayBody);
+      setSettlingCursor({ ...prev, inkStartOffset: range.start, inkEndOffset: range.end });
       cancelSettlingTimerRef.current?.();
       cancelSettlingTimerRef.current = rowScopeRef.current?.timeout(() => {
         cancelSettlingTimerRef.current = null;
@@ -2401,8 +2404,11 @@ const MessageRow = memo(function MessageRow({
         label: activeInlineCursor.label,
         flashLabel: flashCursorName,
         live: true,
+        typing: writing && liveStream.advancing,
         inkActive: true,
-        inkStartOffset: activeInkStartOffset,
+        inkStartOffset: activeInkRange?.start ?? 0,
+        inkEndOffset: writing ? undefined : activeInkRange?.end,
+        ...(writing && liveStream.frontierChunks.length > 0 ? { frontierChunks: liveStream.frontierChunks } : {}),
         ...(writing ? { statusAriaLabel: "Writing" } : {}),
       };
     }
@@ -2415,15 +2421,23 @@ const MessageRow = memo(function MessageRow({
         live: false,
         inkActive: false,
         inkStartOffset: settlingCursor.inkStartOffset,
+        inkEndOffset: settlingCursor.inkEndOffset,
       };
     }
     return undefined;
-  }, [activeInlineCursor, activeInkStartOffset, flashCursorName, settlingCursor, writing]);
+  }, [activeInlineCursor, activeInkRange, flashCursorName, liveStream.advancing, liveStream.frontierChunks, settlingCursor, writing]);
 
   const richMessage = useMemo(
-    () => prepareRichMessageContent({ body: hasCardBody ? "" : displayBody, collapsed: collapsible && !expanded, components: markdownComponents,
-      connector: connectorInvocation, connectorChip, ...(collaborativeCursor ? { collaborativeCursor } : {}) }),
-    [hasCardBody, displayBody, collapsible, expanded, markdownComponents, connectorInvocation, connectorChip, collaborativeCursor],
+    () => prepareRichMessageContent({
+      body: hasCardBody ? "" : displayBody,
+      collapsed: collapsible && !expanded,
+      streaming: writing,
+      components: markdownComponents,
+      connector: connectorInvocation,
+      connectorChip,
+      ...(collaborativeCursor ? { collaborativeCursor } : {}),
+    }),
+    [hasCardBody, displayBody, collapsible, expanded, writing, markdownComponents, connectorInvocation, connectorChip, collaborativeCursor],
   );
   const drawPicture = (place: number) => {
     const attachment = message.attachments?.[place - 1];
