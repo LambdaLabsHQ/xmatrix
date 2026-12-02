@@ -13,9 +13,9 @@ function database(state, seen = []) {
   return adminQueryDatabase({
     admin_activity_rollup_state_lock_v1: state,
     admin_activity_rollup_clear_first_v1: [],
-    admin_activity_rollup_settle_first_v1: [],
+    admin_activity_rollup_settle_first_v2: [],
     admin_activity_rollup_clear_next_v1: [],
-    admin_activity_rollup_settle_next_v1: [],
+    admin_activity_rollup_settle_next_v2: [],
     admin_activity_rollup_advance_v1: [],
   }, (query) => seen.push(query));
 }
@@ -40,7 +40,7 @@ test("the first roll-up settles every day before the day before yesterday", asyn
     { status: "settled", from: null, through: "2026-10-25" });
   assert.deepEqual(seen.map((query) => query.name), [
     "admin_activity_rollup_state_lock_v1", "admin_activity_rollup_clear_first_v1",
-    "admin_activity_rollup_settle_first_v1", "admin_activity_rollup_advance_v1",
+    "admin_activity_rollup_settle_first_v2", "admin_activity_rollup_advance_v1",
   ]);
   assert.deepEqual(seen[2].values, ["2026-10-25"]);
   assert.match(seen[2].text, /message\.deleted_at IS NULL AND message\.sent_at < /u);
@@ -56,7 +56,7 @@ test("a later roll-up replaces only the days after the settled one", async () =>
   const clear = seen.find((query) => query.name === "admin_activity_rollup_clear_next_v1");
   assert.deepEqual(clear.values, ["2026-10-22", "2026-10-25"]);
   assert.match(clear.text, /day > \$1::date AND day <= \$2::date/u);
-  const settle = seen.find((query) => query.name === "admin_activity_rollup_settle_next_v1");
+  const settle = seen.find((query) => query.name === "admin_activity_rollup_settle_next_v2");
   assert.deepEqual(settle.values, ["2026-10-22", "2026-10-25"]);
 });
 

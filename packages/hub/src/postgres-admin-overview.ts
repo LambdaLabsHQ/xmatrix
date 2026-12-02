@@ -184,12 +184,12 @@ async function readShardPartition(
       storage: StorageRow[];
       machines: MachineRow[];
     }>(settledThrough === null ? {
-      name: "postgres_admin_overview_unrolled_v1",
+      name: "postgres_admin_overview_unrolled_v2",
       text: POSTGRES_ADMIN_OVERVIEW_UNROLLED_QUERY,
       values,
       maxRows: 1,
     } : {
-      name: "postgres_admin_overview_v2",
+      name: "postgres_admin_overview_v3",
       text: POSTGRES_ADMIN_OVERVIEW_QUERY,
       values: [...values, `${adminDayAfter(settledThrough)}T00:00:00.000Z`],
       maxRows: 1,
