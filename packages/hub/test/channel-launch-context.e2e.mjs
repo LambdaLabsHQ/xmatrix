@@ -1,4 +1,4 @@
-import { createPgSpawnableScenario, homeSpaceId, isSpawnOf, startPgHubWorker } from "./agent-launch-postgres.fixture.mjs";
+import { createPgSpawnableScenario, homeSpaceId, isSpawnOf, startMockUserHubWorker } from "./agent-launch-postgres.fixture.mjs";
 import {
   assert,
   json,
@@ -10,14 +10,7 @@ import {
 } from "./agent-mention-spawn.fixture.mjs";
 
 test("a launch reads the conversation as one Hub-rendered transcript, without the message it was started for", async () => {
-  const worker = await startPgHubWorker({
-    vars: {
-      XMATRIX_MOCK_AUTH_TOKEN: MOCK_TOKEN,
-      XMATRIX_MOCK_AUTH_USER_ID: `launch-context-${randomUUID()}`,
-      XMATRIX_MOCK_AUTH_EMAIL: "launch-context@example.com",
-      XMATRIX_MOCK_AUTH_NAME: "Launch Context",
-    },
-  });
+  const worker = await startMockUserHubWorker({ id: `launch-context-${randomUUID()}`, email: "launch-context@example.com", name: "Launch Context" });
   try {
     const channel = (await json(await worker.fetch("/api/channels", {
       method: "POST",
@@ -55,14 +48,7 @@ test("a launch reads the conversation as one Hub-rendered transcript, without th
 });
 
 test("the Run a summon started reads its own conversation with its Run credential", async () => {
-  const worker = await startPgHubWorker({
-    vars: {
-      XMATRIX_MOCK_AUTH_TOKEN: MOCK_TOKEN,
-      XMATRIX_MOCK_AUTH_USER_ID: `launch-context-run-${randomUUID()}`,
-      XMATRIX_MOCK_AUTH_EMAIL: "launch-context-run@example.com",
-      XMATRIX_MOCK_AUTH_NAME: "Launch Context Run",
-    },
-  });
+  const worker = await startMockUserHubWorker({ id: `launch-context-run-${randomUUID()}`, email: "launch-context-run@example.com", name: "Launch Context Run" });
   let daemon;
   try {
     const scenario = await createPgSpawnableScenario(worker, { agentName: "codex-launch-context" });

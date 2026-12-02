@@ -2,17 +2,12 @@ import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
 import { test } from "node:test";
 import { prepareTestAgentRun } from "./e2e-utils.mjs";
-import { startPgHubWorker } from "./agent-launch-postgres.fixture.mjs";
+import { startMockUserHubWorker } from "./agent-launch-postgres.fixture.mjs";
 
 test("Agent lists its Profile Space without inheriting owner memberships or writes", async () => {
   const token = "agent-list-spaces-owner";
   const userId = `space-reader-${randomUUID()}`;
-  const worker = await startPgHubWorker({ vars: {
-    XMATRIX_MOCK_AUTH_TOKEN: token,
-    XMATRIX_MOCK_AUTH_USER_ID: userId,
-    XMATRIX_MOCK_AUTH_EMAIL: "space-reader@example.com",
-    XMATRIX_MOCK_AUTH_NAME: "Space Reader",
-  } });
+  const worker = await startMockUserHubWorker({ id: userId, email: "space-reader@example.com", name: "Space Reader", token: token });
   try {
     const ownerHeaders = { Authorization: `Bearer ${token}`, "content-type": "application/json" };
     const created = await worker.fetch("/api/spaces", {

@@ -14,7 +14,7 @@ import {
 } from "./agent-mention-spawn.fixture.mjs";
 import {
   channelSpaceId, connectDaemon, createClosedChannel, createWorkspace, inTestTransaction, isSpawnOf, postAutoLaunch,
-  registerTestAgent, sendSpawnResult, sendStopResult, startPgHubWorker, stopResultFor, testMachine,
+  registerTestAgent, sendSpawnResult, sendStopResult, startMockUserHubWorker, stopResultFor, testMachine,
 } from "./agent-launch-postgres.fixture.mjs";
 
 /** A registration's live presence in a Channel: its members are its Instances. */
@@ -33,14 +33,7 @@ function registrationPresence(channel, key) {
 
 test("a recoverable spawn failure keeps the Run live so reconnect can mint a token", async () => {
   const userId = `daemon-recoverable-spawn-${randomUUID()}`;
-  const worker = await startPgHubWorker({
-    vars: {
-      XMATRIX_MOCK_AUTH_TOKEN: MOCK_TOKEN,
-      XMATRIX_MOCK_AUTH_USER_ID: userId,
-      XMATRIX_MOCK_AUTH_EMAIL: "daemon-recoverable-spawn@example.com",
-      XMATRIX_MOCK_AUTH_NAME: "Daemon Recoverable Spawn",
-    },
-  });
+  const worker = await startMockUserHubWorker({ id: userId, email: "daemon-recoverable-spawn@example.com", name: "Daemon Recoverable Spawn" });
   let firstDaemon;
   let daemon;
   try {
@@ -83,14 +76,7 @@ test("a recoverable spawn failure keeps the Run live so reconnect can mint a tok
 
 test("a complete daemon snapshot ends the absent Run and keeps its Instance recoverable", async () => {
   const userId = `daemon-snapshot-reconcile-${randomUUID()}`;
-  const worker = await startPgHubWorker({
-    vars: {
-      XMATRIX_MOCK_AUTH_TOKEN: MOCK_TOKEN,
-      XMATRIX_MOCK_AUTH_USER_ID: userId,
-      XMATRIX_MOCK_AUTH_EMAIL: "daemon-snapshot-reconcile@example.com",
-      XMATRIX_MOCK_AUTH_NAME: "Daemon Snapshot Reconcile E2E",
-    },
-  });
+  const worker = await startMockUserHubWorker({ id: userId, email: "daemon-snapshot-reconcile@example.com", name: "Daemon Snapshot Reconcile E2E" });
   let daemon;
   let oldAgent;
   try {
@@ -221,14 +207,7 @@ test("a complete daemon snapshot ends the absent Run and keeps its Instance reco
 
 test("a historical instance reborn mention reuses its durable session key after host restart", async () => {
   const userId = `daemon-reborn-e2e-${randomUUID()}`;
-  const worker = await startPgHubWorker({
-    vars: {
-      XMATRIX_MOCK_AUTH_TOKEN: MOCK_TOKEN,
-      XMATRIX_MOCK_AUTH_USER_ID: userId,
-      XMATRIX_MOCK_AUTH_EMAIL: "daemon-reborn-e2e@example.com",
-      XMATRIX_MOCK_AUTH_NAME: "Daemon Reborn E2E",
-    },
-  });
+  const worker = await startMockUserHubWorker({ id: userId, email: "daemon-reborn-e2e@example.com", name: "Daemon Reborn E2E" });
   let daemon;
   let agent;
   let human;

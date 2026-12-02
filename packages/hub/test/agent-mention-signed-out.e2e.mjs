@@ -1,7 +1,7 @@
 import { assert, json, MOCK_TOKEN, postChannelMessage, randomUUID, sleep, test } from "./agent-mention-spawn.fixture.mjs";
 import {
   channelSpaceId, connectDaemon, createClosedChannel, createWorkspace, inTestTransaction, registerTestAgent,
-  startPgHubWorker, testMachine, testPostgresUrl,
+  startMockUserHubWorker, testMachine, testPostgresUrl,
 } from "./agent-launch-postgres.fixture.mjs";
 import { createAuthorityDatabase, PostgresRegistrationLaunchRepository, PostgresRuntimeRepository } from "@xmatrix/db";
 
@@ -11,8 +11,7 @@ const reporting = (capturedAt, login) => JSON.stringify({ schemaVersion: 1, capt
 
 test("a summon reaches its machine whatever was last said about its program's sign-in", async () => {
   const userId = `signed-out-e2e-${randomUUID()}`;
-  const worker = await startPgHubWorker({ vars: { XMATRIX_MOCK_AUTH_TOKEN: MOCK_TOKEN, XMATRIX_MOCK_AUTH_USER_ID: userId,
-    XMATRIX_MOCK_AUTH_EMAIL: "signed-out-e2e@example.com", XMATRIX_MOCK_AUTH_NAME: "Signed Out E2E" } });
+  const worker = await startMockUserHubWorker({ id: userId, email: "signed-out-e2e@example.com", name: "Signed Out E2E" });
   let daemon;
   try {
     const { hostId, machineId } = testMachine("workstation");

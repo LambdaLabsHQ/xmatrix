@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import {
-  admitRegisteredSpawn, connectAgent, json, launchMentionedCodexRun, MOCK_TOKEN, randomUUID, startPgHubWorker,
+  admitRegisteredSpawn, connectAgent, json, launchMentionedCodexRun, MOCK_TOKEN, randomUUID, startMockUserHubWorker,
 } from "./agent-launch-postgres.fixture.mjs";
 import { runAgentConnection } from "./agent-mention-spawn.fixture.mjs";
 
@@ -10,10 +10,7 @@ import { runAgentConnection } from "./agent-mention-spawn.fixture.mjs";
 // whoever disabled it enables it.
 test("an owner's or a Space admin's Disable stops the Agent's running work and Enable restores it", async () => {
   const userId = `registration-disable-${randomUUID()}`;
-  const worker = await startPgHubWorker({ vars: {
-    XMATRIX_MOCK_AUTH_TOKEN: MOCK_TOKEN, XMATRIX_MOCK_AUTH_USER_ID: userId,
-    XMATRIX_MOCK_AUTH_EMAIL: "registration-disable@example.com", XMATRIX_MOCK_AUTH_NAME: "Registration Disable",
-  } });
+  const worker = await startMockUserHubWorker({ id: userId, email: "registration-disable@example.com", name: "Registration Disable" });
   let daemon;
   let agent;
   try {

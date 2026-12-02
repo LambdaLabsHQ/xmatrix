@@ -1,4 +1,4 @@
-import { answerNornRequest, askNornQuestion, channelSpaceId, createPgSpawnableScenario, inTestTransaction, isSpawnOf, runHubCommand as run, startPgHubWorker } from "./agent-launch-postgres.fixture.mjs";
+import { answerNornRequest, askNornQuestion, channelSpaceId, createPgSpawnableScenario, inTestTransaction, isSpawnOf, runHubCommand as run, startMockUserHubWorker } from "./agent-launch-postgres.fixture.mjs";
 import { assert, channelHistory, mintAgentRunToken, MOCK_TOKEN, postChannelMessage, randomUUID, test } from "./agent-mention-spawn.fixture.mjs";
 
 const program = source => `Run this review.\n\n\`\`\`norn run\n${source}\n\`\`\``;
@@ -13,8 +13,7 @@ const until = async (read, what) => {
 
 test("a program in a message asks an Agent, takes its typed answer, and tells the conversation how it ended", async () => {
   const ownerId = `norn-${randomUUID()}`;
-  const worker = await startPgHubWorker({ vars: { XMATRIX_MOCK_AUTH_TOKEN: MOCK_TOKEN, XMATRIX_MOCK_AUTH_USER_ID: ownerId,
-    XMATRIX_MOCK_AUTH_EMAIL: "norn@example.com", XMATRIX_MOCK_AUTH_NAME: "Norn" } });
+  const worker = await startMockUserHubWorker({ id: ownerId, email: "norn@example.com", name: "Norn" });
   let daemon;
   try {
     const scenario = await createPgSpawnableScenario(worker, { agentName: "codex" });

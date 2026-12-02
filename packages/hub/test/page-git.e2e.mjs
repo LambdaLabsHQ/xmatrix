@@ -4,7 +4,7 @@ import { mkdtempSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "nod
 import { tmpdir } from "node:os";
 import path from "node:path";
 import test from "node:test";
-import { json, MOCK_TOKEN, randomUUID, startPgHubWorker } from "./agent-launch-postgres.fixture.mjs";
+import { json, MOCK_TOKEN, randomUUID, startMockUserHubWorker } from "./agent-launch-postgres.fixture.mjs";
 import { splitFrontmatter } from "../src/page-okf.ts";
 
 const textOf = (file) => splitFrontmatter(readFileSync(file, "utf8")).body;
@@ -12,10 +12,7 @@ const textOf = (file) => splitFrontmatter(readFileSync(file, "utf8")).body;
 // `git clone` of the page store, with an xMatrix token as the password.
 test("a member clones, pulls and pushes their Space's pages over git", async () => {
   const userId = `page-git-${randomUUID()}`;
-  const worker = await startPgHubWorker({ vars: {
-    XMATRIX_MOCK_AUTH_TOKEN: MOCK_TOKEN, XMATRIX_MOCK_AUTH_USER_ID: userId,
-    XMATRIX_MOCK_AUTH_EMAIL: "page-git@example.com", XMATRIX_MOCK_AUTH_NAME: "Page Git",
-  } });
+  const worker = await startMockUserHubWorker({ id: userId, email: "page-git@example.com", name: "Page Git" });
   const dir = mkdtempSync(path.join(tmpdir(), "page-git-clone-"));
   try {
     const auth = { Authorization: `Bearer ${MOCK_TOKEN}`, "content-type": "application/json" };
