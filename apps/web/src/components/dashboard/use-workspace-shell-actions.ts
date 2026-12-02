@@ -2748,7 +2748,7 @@ export function useWorkspaceShellActions(s: WorkspaceShellState) {
         ? s.channelsRef.current.find((candidate) => candidate.id === composerSnapshot.channelId)
         : undefined) ?? s.selectedChannel;
     const channelId = channel.id;
-    const targetKey = channelKey(channelId);
+    const targetKey = channelKey(composerSnapshot?.draftIdentity ?? channelId);
     const currentDraft = composerDraftAtom.read(targetKey);
 
     let body = summon?.body ?? composerSnapshot?.body ?? currentDraft.text;
@@ -2758,6 +2758,8 @@ export function useWorkspaceShellActions(s: WorkspaceShellState) {
       : [];
     const uploads = fromComposer ? composerSnapshot?.uploads : undefined;
     const pendingLaunch = fromComposer ? composerSnapshot?.pendingLaunch : undefined;
+    const afterMessageId = fromComposer ? composerSnapshot?.afterMessageId : undefined;
+    const underMessageId = fromComposer ? composerSnapshot?.underMessageId : undefined;
     const replySnapshot = fromComposer && s.historyRenderAuthorized
       ? (composerSnapshot?.replyTarget !== undefined ? composerSnapshot.replyTarget : currentDraft.replyTarget)
       : null;
@@ -2804,6 +2806,8 @@ export function useWorkspaceShellActions(s: WorkspaceShellState) {
       body, invocationSelections,
       ...(fromComposer && composerSnapshot?.launch === false ? { launch: false } : {}),
       ...(pendingLaunch ? { pendingLaunch } : {}),
+      ...(afterMessageId ? { afterMessageId } : {}),
+      ...(underMessageId ? { underMessageId } : {}),
       attachments, uploads, replyToMessageId, replyTo, appMentions,
     }, fromComposer ? rawComposerBody : undefined);
   }
@@ -2811,8 +2815,8 @@ export function useWorkspaceShellActions(s: WorkspaceShellState) {
   /** Shows the message as pending in its channel at once, then appends it. */
   async function deliverOutgoingMessage(
     channel: ChannelSnapshot,
-    { body, invocationSelections, launch, pendingLaunch, attachments, uploads, replyToMessageId, replyTo, appMentions }:
-      Pick<OutgoingMessage, "body" | "invocationSelections" | "launch" | "pendingLaunch" | "attachments" | "uploads" | "replyToMessageId" | "replyTo" | "appMentions">,
+    { body, invocationSelections, launch, pendingLaunch, attachments, uploads, replyToMessageId, replyTo, afterMessageId, underMessageId, appMentions }:
+      Pick<OutgoingMessage, "body" | "invocationSelections" | "launch" | "pendingLaunch" | "attachments" | "uploads" | "replyToMessageId" | "replyTo" | "afterMessageId" | "underMessageId" | "appMentions">,
     rawComposerBody?: string,
     options?: { clientMessageId?: string },
   ): Promise<string | null> {
@@ -2829,7 +2833,14 @@ export function useWorkspaceShellActions(s: WorkspaceShellState) {
     const sentAt = new Date().toISOString();
     const browserPage = embedBrowserPage();
     setHistoryError(null);
-    queueChannelTimelineScroll(channelId);
+    if (afterMessageId || underMessageId) {
+      // Positioned writes (`after:` / `under:`) stay anchored at the edited block rather than yanking the reader to the tail.
+      s.timelinePinnedToBottomRef.current = false;
+      s.timelineBottomStickUntilRef.current = 0;
+      s.timelineBottomStickCleanupRef.current?.();
+    } else {
+      queueChannelTimelineScroll(channelId);
+    }
 
     const outgoing: OutgoingMessage = {
       clientMessageId,
@@ -2842,6 +2853,8 @@ export function useWorkspaceShellActions(s: WorkspaceShellState) {
       ...(uploads?.length ? { uploads } : {}),
       replyToMessageId,
       replyTo,
+      ...(afterMessageId ? { afterMessageId } : {}),
+      ...(underMessageId ? { underMessageId } : {}),
       appMentions,
       // Written in the extension's side panel: the page the person is looking at goes with it.
       ...(browserPage ? { metadata: browserPageMetadata(browserPage) } : {}),
@@ -2879,7 +2892,7 @@ export function useWorkspaceShellActions(s: WorkspaceShellState) {
    * Answers the stored message's id, or null when the row stayed unsent or unconfirmed.
    */
   async function attemptOutgoingSend(token: string, channel: ChannelSnapshot, outgoing: OutgoingMessage): Promise<string | null> {
-    const { clientMessageId, replyToMessageId, sentAt, uploads, pendingLaunch, metadata } = outgoing;
+    const { clientMessageId, replyToMessageId, afterMessageId, underMessageId, sentAt, uploads, pendingLaunch, metadata } = outgoing;
     let { body, invocationSelections, launch, attachments, appMentions } = outgoing;
     const channelId = channel.id;
     try {
@@ -2945,6 +2958,8 @@ export function useWorkspaceShellActions(s: WorkspaceShellState) {
         ...(launch === false ? { launch: false } : {}),
         attachments,
         replyToMessageId,
+        ...(afterMessageId ? { afterMessageId } : {}),
+        ...(underMessageId ? { underMessageId } : {}),
         appMentions,
         metadata,
       });

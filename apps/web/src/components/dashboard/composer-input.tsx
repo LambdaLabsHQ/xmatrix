@@ -84,6 +84,14 @@ export type ComposerInputAuthorityProps = ComposerContextFields & {
   onFieldClick?: (field: ComposerField) => void;
   onFieldPaste?: (event: ClipboardEvent, field: ComposerField) => void;
   sendTitle?: string;
+  /** Visible button text when operating as an explicit REPL Eval control. */
+  sendLabel?: string;
+  /** Optional `data-action` marker on the primary send/eval button. */
+  sendAction?: string;
+  /** Render as a flat-paper document draft block (no liquid glass pill or shadow). */
+  paperBlock?: boolean;
+  /** Require explicit Eval or Cmd/Ctrl+Enter rather than plain Enter. */
+  explicitEval?: boolean;
   /** Rotating trigger hint owned by a leaf inside ComposerEditor (avoids re-rendering the composer every 4s). */
   rotatingHint?: { active: boolean; commands: boolean; channels: boolean };
   /** Icon inside the primary send button; defaults to the upward send arrow for chat timelines. */
@@ -157,6 +165,10 @@ function ComposerInputSurface({
   onFieldClick,
   onFieldPaste,
   sendTitle,
+  sendLabel,
+  sendAction,
+  paperBlock = false,
+  explicitEval = false,
   sendIcon,
   formClassName,
   shellClassName,
@@ -350,11 +362,13 @@ function ComposerInputSurface({
     >
       <LiquidGlassSurface
         ref={boxRef}
-        fill
+        fill={!paperBlock}
         data-panel-placement={panelPlacement}
         style={panelPlacement === "below" ? { ["--app-composer-morph-justify" as string]: "flex-start" } : undefined}
         className={cn(
-          "app-composer-box app-material-liquid-pill relative min-w-0 flex-1 border border-input bg-card shadow-sm transition-colors duration-200 focus-within:border-ring",
+          paperBlock
+            ? "app-composer-box app-composer-box-paper relative min-w-0 flex-1 bg-transparent shadow-none transition-colors duration-150"
+            : "app-composer-box app-material-liquid-pill relative min-w-0 flex-1 border border-input bg-card shadow-sm transition-colors duration-200 focus-within:border-ring",
           (completion.isCompletionOpen || panel) && "app-composer-box-mentions-open",
           boxClassName
         )}
@@ -422,6 +436,7 @@ function ComposerInputSurface({
                   handleCompletionKeyDown: completion.handleCompletionKeyDown,
                   onSend,
                   onEscape,
+                  explicitEval,
                 })
               ) {
                 return;
@@ -444,6 +459,7 @@ function ComposerInputSurface({
             type={compact ? "submit" : "button"}
             title={sendTitle ?? "Send"}
             aria-label={sendTitle ?? "Send"}
+            data-action={sendAction}
             disabled={disabled || !enabled || !readyToSend || sending}
             // Pressing Send leaves focus in the field, not on the button.
             onMouseDown={(event) => event.preventDefault()}
@@ -456,13 +472,17 @@ function ComposerInputSurface({
             }
             className={cn(
               "app-composer-send flex shrink-0 items-center justify-center rounded-full text-muted-foreground transition-colors disabled:pointer-events-none disabled:*:opacity-40",
+              sendLabel && "app-composer-send-eval",
               readyToSend && "app-composer-send-ready"
             )}
           >
             {sending ? (
               <AnimatedIcon icon={Loader2} className="size-5 animate-spin" />
             ) : (
-              sendIcon ?? <ArrowUp className="size-5" strokeWidth={2.5} />
+              <>
+                {sendIcon ?? <ArrowUp className="size-4" strokeWidth={2.5} />}
+                {sendLabel ? <span>{sendLabel}</span> : null}
+              </>
             )}
           </button>
         </div>
@@ -476,7 +496,7 @@ function ComposerInputSurface({
 
   return (
     <form
-      className={cn("mt-2 flex max-w-2xl items-end gap-2 pl-3", formClassName)}
+      className={cn(paperBlock ? "flex w-full items-end gap-2" : "mt-2 flex max-w-2xl items-end gap-2 pl-3", formClassName)}
       onSubmit={(event) => {
         event.preventDefault();
         if (readyToSend) onSend();

@@ -216,3 +216,28 @@ test("a recall is final: a page read before it reached the Hub does not bring th
   assert.equal(staleRead[0].recalledAt, recalled.recalledAt);
   assert.equal(staleRead[0].body, "");
 });
+
+test("sortChannelHistory unifies sequence stream and fractional block positions into one total order", () => {
+  const m1 = { messageId: "m1", channelId: "c", sequence: 1, sentAt: "2026-12-01T20:00:00Z", body: "block 1" };
+  const m2 = { messageId: "m2", channelId: "c", sequence: 2, sentAt: "2026-12-01T20:01:00Z", body: "block 2" };
+  const m3 = {
+    messageId: "m3-under-1",
+    channelId: "c",
+    sequence: 3,
+    position: "00000000000000000011",
+    parentMessageId: "m1",
+    sentAt: "2026-12-01T20:30:00Z",
+    body: "inserted under block 1 thirty minutes later",
+  };
+  const merged = mergeChannelHistory("c", [m1, m2], [m3]);
+  assert.deepEqual(merged.map((m) => m.messageId), ["m1", "m3-under-1", "m2"]);
+  assert.equal(merged[1].parentMessageId, "m1");
+
+  const liveTail = {
+    messageId: "live-1",
+    sentAt: "2026-12-01T10:15:00.000Z",
+    body: "streaming tail row",
+  };
+  const withLive = [...merged, liveTail].sort(channelHistory.compareHistoryOrder);
+  assert.deepEqual(withLive.map((m) => m.messageId), ["m1", "m3-under-1", "m2", "live-1"]);
+});

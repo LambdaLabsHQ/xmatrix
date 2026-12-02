@@ -156,6 +156,8 @@ export type OutgoingMessage = {
   uploads?: SentUpload[];
   replyToMessageId?: string;
   replyTo?: TimelineItem["replyTo"];
+  afterMessageId?: string;
+  underMessageId?: string;
   appMentions: ReturnType<typeof parseAppMentions>;
   /** Caller metadata: the page beside the extension's side panel when it was written there (browser-page.ts). */
   metadata?: Record<string, unknown>;

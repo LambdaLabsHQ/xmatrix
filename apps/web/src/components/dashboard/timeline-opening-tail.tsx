@@ -99,11 +99,12 @@ function sameOpeningMeasure(left: TimelineOpeningMeasure, right: TimelineOpening
   return true;
 }
 
-export function TimelineOpeningTail({ scrollRoot, complete, header, footerClassName, children, onMeasured, onListLanded, onSettled }: {
+export function TimelineOpeningTail({ scrollRoot, complete, header, footer, footerClassName, children, onMeasured, onListLanded, onSettled }: {
   scrollRoot: HTMLElement;
   /** Every row of the window is drawn, so the content starts at its top like the list's. */
   complete: boolean;
   header: ReactNode;
+  footer?: ReactNode;
   footerClassName: string;
   children: ReactNode;
   /** The heights of the rows drawn here, again whenever one of them changes. */
@@ -237,7 +238,7 @@ export function TimelineOpeningTail({ scrollRoot, complete, header, footerClassN
         <div ref={contentRef} className={cn("shrink-0", complete && "min-h-full")}>
           {complete && <div ref={headerRef}>{header}</div>}
           {children}
-          <div ref={footerRef} className={footerClassName} />
+          <div ref={footerRef} className={footerClassName}>{footer}</div>
         </div>
       </div>
     </section>

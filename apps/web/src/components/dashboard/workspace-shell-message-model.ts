@@ -38,6 +38,8 @@ export type ComposerSendSnapshot = {
   rawText?: string;
   /** Target channel captured when Send began, so async pre-send work commits only against that channel. */
   channelId?: string;
+  /** Draft identity key when sent from an inline block composer rather than the channel tail draft. */
+  draftIdentity?: string;
   invocationSelections?: AgentInvocationSelections;
   /** False when the author explicitly declined auto-start in the composer. */
   launch?: boolean;
@@ -48,6 +50,10 @@ export type ComposerSendSnapshot = {
   uploads?: SentUpload[];
   /** Explicit block target when sent from an inline document block REPL buffer. */
   replyTarget?: TimelineItem | null;
+  /** Insert directly after this block (`after:<messageId>`). */
+  afterMessageId?: string;
+  /** Insert directly under this block (`under:<messageId>`). */
+  underMessageId?: string;
 };
 
 /** Channel attachment with optional in-flight Relay V2 upload binding. */
@@ -298,6 +304,16 @@ export type TimelineItem = {
   githubSlip?: GitHubSlipEntry[];
   /** Same sender as the row above, moments later, with the same tags: no header. */
   continuation?: boolean;
+  /** Fractional document-order sort key when positioned via `after:` or `under:`. */
+  position?: string;
+  /** Structural parent block id when positioned `under:<messageId>`. */
+  parentMessageId?: string;
+  /** Write-time anchor block id when positioned `after:<messageId>`. */
+  afterMessageId?: string;
+  /** Concise human prompt retired into this resulting block's expandable `↳` provenance bar. */
+  documentProvenance?: TimelineItem;
+  /** True when the prompt sits in `documentProvenance` or directly above in document order, omitting duplicate quote preview. */
+  omitReplyQuote?: boolean;
   /**
    * Same sender moments later, but these header tags changed since `previous`:
    * the header shows only those, old → new (conversation-activity-rows.ts).

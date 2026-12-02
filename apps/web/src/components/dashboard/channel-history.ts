@@ -1,8 +1,17 @@
-import { mergeCommandResult, mergeCommandResults, type CommandResult } from "@xmatrix/protocol";
+import {
+  compareMessagePosition,
+  defaultMessagePosition,
+  mergeCommandResult,
+  mergeCommandResults,
+  type CommandResult,
+} from "@xmatrix/protocol";
 import { dateTimeFormat, formatInstant, formatZonedDateTime } from "./time-display";
 
 type SequencedHistoryEntry = {
   sequence?: number;
+  position?: string;
+  parentMessageId?: string;
+  afterMessageId?: string;
 };
 
 type ChannelHistoryLike = SequencedHistoryEntry & {
@@ -115,15 +124,49 @@ export function filterHistoryForChannel<T extends ChannelHistoryLike>(
   return messages.filter((message) => message.channelId === channelId);
 }
 
+export function effectiveHistoryPosition(entry: {
+  position?: string;
+  sequence?: number;
+}): string | undefined {
+  if (typeof entry.position === "string" && entry.position.length > 0) {
+    return entry.position;
+  }
+  if (typeof entry.sequence === "number" && Number.isFinite(entry.sequence) && entry.sequence >= 1) {
+    return defaultMessagePosition(entry.sequence);
+  }
+  return undefined;
+}
+
+export function compareHistoryOrder(
+  a: { messageId?: string; id?: string; position?: string; sequence?: number; sentAt: string },
+  b: { messageId?: string; id?: string; position?: string; sequence?: number; sentAt: string },
+): number {
+  if (
+    !a.position &&
+    !b.position &&
+    a.sequence !== undefined &&
+    b.sequence !== undefined &&
+    a.sequence !== b.sequence
+  ) {
+    return a.sequence - b.sequence;
+  }
+  const posA = effectiveHistoryPosition(a);
+  const posB = effectiveHistoryPosition(b);
+  if (posA !== undefined && posB !== undefined) {
+    return compareMessagePosition(
+      { position: posA, messageId: a.messageId || a.id || "" },
+      { position: posB, messageId: b.messageId || b.id || "" },
+    );
+  }
+  if (posA !== undefined && posB === undefined) return -1;
+  if (posA === undefined && posB !== undefined) return 1;
+  const byTime = Date.parse(a.sentAt) - Date.parse(b.sentAt);
+  if (byTime !== 0) return byTime;
+  return (a.messageId || a.id || "").localeCompare(b.messageId || b.id || "");
+}
+
 export function sortChannelHistory<T extends ChannelHistoryLike>(messages: T[]): T[] {
-  return [...messages].sort((a, b) => {
-    if (a.sequence !== undefined && b.sequence !== undefined && a.sequence !== b.sequence) {
-      return a.sequence - b.sequence;
-    }
-    const byTime = Date.parse(a.sentAt) - Date.parse(b.sentAt);
-    if (byTime !== 0) return byTime;
-    return a.messageId.localeCompare(b.messageId);
-  });
+  return [...messages].sort(compareHistoryOrder);
 }
 
 /** The held message with one command-result annotation the Hub just recorded
@@ -176,7 +219,13 @@ export function mergeChannelHistory<T extends ChannelHistoryLike>(
    echo) cannot carry one and knows nothing of it, so it never erases one the
    reader already holds. A sent `/effort`'s answer is pushed before the send
    returns, and that answer must survive the send's reply. */
-const HUB_JUDGMENTS = ["questionnaireState", "commandResult"] as const;
+const HUB_JUDGMENTS = [
+  "questionnaireState",
+  "commandResult",
+  "position",
+  "parentMessageId",
+  "afterMessageId",
+] as const;
 
 function withHeldJudgments<T extends ChannelHistoryLike>(held: T, incoming: T): T {
   if ((incoming as { recalledAt?: string }).recalledAt) return incoming;
