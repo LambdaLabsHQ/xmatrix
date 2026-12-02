@@ -4,6 +4,7 @@
    starts from what is on screen and can be caught by the next touch. */
 import {
   FIT_VIEW,
+  SPRING_KEYFRAMES,
   ZOOMED_SCALE,
   advanceChannel,
   clamp,
@@ -12,6 +13,7 @@ import {
   doubleTapView,
   elasticScale,
   elasticView,
+  evaluateSpring,
   holdChannel,
   landingVelocity,
   maxZoom,
@@ -20,21 +22,25 @@ import {
   recordSample,
   releaseVelocity,
   resist,
+  sampleImageKeyframes,
+  sampleOpacityKeyframes,
   settleView,
   shouldDismiss,
   springChannel,
+  springDurationMs,
   swipeDirection,
   thumbnailView,
   zoomAt,
   type CenteredRect,
   type Channel,
-  type Crop,
   type MotionSample,
   type Point,
   type Size,
   type Spring,
+  type SpringTrack,
   type ViewTransform,
 } from "./image-viewer-motion";
+import { whenQuiet } from "./start-after-paint";
 
 export type GalleryImage = { id: string; name: string; src: string };
 
@@ -61,8 +67,9 @@ export const SLIDE_GAP = 24;
 /** One press of a zoom control or key. */
 export const ZOOM_STEP = 1.6;
 
-const OPEN: Spring = { response: 400, damping: 1 };
-const CLOSE: Spring = { response: 300, damping: 1 };
+const OPEN: Spring = { response: 340, damping: 1 };
+const OPEN_FADE: Spring = { response: 120, damping: 1 };
+const CLOSE: Spring = { response: 280, damping: 1 };
 const PAGE: Spring = { response: 380, damping: 1 };
 const ZOOM: Spring = { response: 340, damping: 1 };
 const WHEEL: Spring = { response: 170, damping: 1 };
@@ -122,14 +129,11 @@ export function createImageViewer(host: ImageViewerHost) {
     backdrop: createChannel(0, 0.004),
     /** The open image stays invisible until it has somewhere to open from. */
     opacity: createChannel(0, 0.004),
-    /** 1 crops the open image to its thumbnail, 0 shows all of it. */
-    reveal: createChannel(0, 0.004),
   };
   const channels: Channel[] = Object.values(motion);
   const pointers = new Map<number, Point>();
   const createdAt = performance.now();
   let gesture: Gesture = { kind: "idle" };
-  let crop: Crop | null = null;
   let naturalScale = 1;
   let opened = false;
   let closing = false;
@@ -146,20 +150,52 @@ export function createImageViewer(host: ImageViewerHost) {
   let closeTimer: ReturnType<typeof setTimeout> | null = null;
   let safariPinch: { from: ViewTransform; anchor: Point } | null = null;
   let zoomReport = { zoomed: false, percent: 100 };
+  let cachedViewport: { left: number; top: number; right: number; bottom: number; width: number; height: number } | null = null;
+  let cachedImage: { element: HTMLImageElement; width: number; height: number } | null = null;
+  let mountCancel: (() => void) | null = null;
+  type CompositorJob = {
+    cancelWait?: () => void;
+    animations: Animation[];
+    duration: number;
+    channels: Array<{ channel: Channel; track: SpringTrack }>;
+    willChangeElements: HTMLElement[];
+    isOpen: boolean;
+  };
+  let compositor: CompositorJob | null = null;
 
   function activeImage() {
     return host.images.get(host.state().activeId) ?? null;
   }
 
-  function viewportSize(): Size {
+  function invalidateLayout() {
+    cachedViewport = null;
+    cachedImage = null;
+  }
+
+  function viewportRect() {
+    if (cachedViewport) return cachedViewport;
     const viewport = host.viewport();
-    return viewport ? { width: viewport.clientWidth, height: viewport.clientHeight } : { width: 0, height: 0 };
+    if (!viewport) return null;
+    const rect = viewport.getBoundingClientRect();
+    const measured = { left: rect.left, top: rect.top, right: rect.right, bottom: rect.bottom, width: rect.width, height: rect.height };
+    if (measured.width > 0 && measured.height > 0) cachedViewport = measured;
+    return measured;
+  }
+
+  function viewportSize(): Size {
+    const rect = viewportRect();
+    return rect ? { width: rect.width, height: rect.height } : { width: 0, height: 0 };
   }
 
   /** The image's fitted box: layout size, which transforms do not change. */
   function imageSize(): Size {
     const image = activeImage();
-    return image ? { width: image.offsetWidth, height: image.offsetHeight } : { width: 0, height: 0 };
+    if (!image) return { width: 0, height: 0 };
+    if (cachedImage?.element === image) return { width: cachedImage.width, height: cachedImage.height };
+    const width = image.offsetWidth;
+    const height = image.offsetHeight;
+    if (width > 0 && height > 0) cachedImage = { element: image, width, height };
+    return { width, height };
   }
 
   function pageWidth() {
@@ -177,14 +213,15 @@ export function createImageViewer(host: ImageViewerHost) {
   }
 
   function local(event: { clientX?: number; clientY?: number }): Point {
-    const rect = host.viewport()?.getBoundingClientRect();
+    const rect = viewportRect();
     if (!rect || typeof event.clientX !== "number" || typeof event.clientY !== "number") return { x: 0, y: 0 };
     return { x: event.clientX - rect.left - rect.width / 2, y: event.clientY - rect.top - rect.height / 2 };
   }
 
   function measureNaturalScale() {
     const image = activeImage();
-    naturalScale = image && image.offsetWidth > 0 && image.naturalWidth > 0 ? Math.max(1, image.naturalWidth / image.offsetWidth) : 1;
+    const size = imageSize();
+    naturalScale = image && size.width > 0 && image.naturalWidth > 0 ? Math.max(1, image.naturalWidth / size.width) : 1;
   }
 
   function render() {
@@ -192,10 +229,6 @@ export function createImageViewer(host: ImageViewerHost) {
     if (image) {
       image.style.transform = `translate3d(${motion.x.value}px, ${motion.y.value}px, 0) scale(${motion.scale.value})`;
       image.style.opacity = motion.opacity.value >= 1 ? "" : String(clamp(motion.opacity.value, 0, 1));
-      const reveal = clamp(motion.reveal.value, 0, 1);
-      image.style.clipPath = crop && reveal > 0.001
-        ? `inset(${crop.y * reveal}px ${crop.x * reveal}px round ${crop.radius * reveal}px)`
-        : "";
     }
     // The controls dim with the backdrop, so a dismiss drag fades them with it.
     const backdrop = String(clamp(motion.backdrop.value, 0, 1));
@@ -208,7 +241,7 @@ export function createImageViewer(host: ImageViewerHost) {
     if (backdropElement) backdropElement.style.opacity = backdrop;
     const chrome = host.chrome();
     if (chrome) chrome.style.opacity = backdrop;
-    const heading = motion.scale.mode === "spring" ? motion.scale.target : motion.scale.value;
+    const heading = compositor?.isOpen ? FIT_VIEW.scale : motion.scale.mode === "spring" ? motion.scale.target : motion.scale.value;
     const zoom = { zoomed: heading > ZOOMED_SCALE, percent: Math.round((heading / naturalScale) * 100) };
     if (zoom.zoomed !== zoomReport.zoomed || zoom.percent !== zoomReport.percent) {
       zoomReport = zoom;
@@ -216,9 +249,15 @@ export function createImageViewer(host: ImageViewerHost) {
     }
   }
 
+  function stopLoop() {
+    if (frame !== null) cancelAnimationFrame(frame);
+    frame = null;
+    lastFrame = 0;
+  }
+
   function tick(now: number) {
-    // Motion keeps its real duration when frames come slowly; only a long stall (a hidden tab) is cut short.
-    const dt = clamp(now - lastFrame, 0, 100);
+    // Motion keeps its real duration when frames come slowly; a fresh loop starts at one frame and stalls are capped.
+    const dt = lastFrame === 0 ? 16 : clamp(now - lastFrame, 0, 50);
     lastFrame = now;
     let moving = false;
     for (const channel of channels) moving = advanceChannel(channel, dt) || moving;
@@ -228,6 +267,7 @@ export function createImageViewer(host: ImageViewerHost) {
       return;
     }
     frame = null;
+    lastFrame = 0;
     const callbacks = restCallbacks;
     restCallbacks = [];
     for (const callback of callbacks) callback();
@@ -235,8 +275,144 @@ export function createImageViewer(host: ImageViewerHost) {
 
   function startLoop() {
     if (frame !== null) return;
-    lastFrame = performance.now();
+    lastFrame = 0;
     frame = requestAnimationFrame(tick);
+  }
+
+  function trackOf(channel: Channel, target: number, spring: Spring, velocity = channel.velocity): SpringTrack {
+    return { from: { value: channel.value, velocity }, target, spring, epsilon: channel.epsilon };
+  }
+
+  function clearWillChange(elements: HTMLElement[]) {
+    for (const element of elements) element.style.willChange = "";
+  }
+
+  function absorbCompositor(settleOpenFade = true) {
+    const job = compositor;
+    if (!job) return;
+    compositor = null;
+    job.cancelWait?.();
+    if (job.animations.length > 0) {
+      const elapsed = clamp(Number(job.animations[0]?.currentTime ?? 0), 0, job.duration);
+      for (const { channel, track } of job.channels) {
+        const state = evaluateSpring(track.from, track.target, elapsed, track.spring);
+        channel.value = state.value;
+        channel.velocity = state.velocity;
+        channel.target = state.value;
+        channel.mode = "rest";
+      }
+      for (const animation of job.animations) animation.cancel();
+    }
+    clearWillChange(job.willChangeElements);
+    render();
+    if (settleOpenFade && job.isOpen && !closing && !closed) {
+      if (motion.opacity.value < 1) {
+        springChannel(motion.opacity, 1, FADE);
+        startLoop();
+      }
+      if (motion.backdrop.value < 1) {
+        springChannel(motion.backdrop, 1, FADE);
+        startLoop();
+      }
+    }
+  }
+
+  function runCompositor(options: {
+    image?: HTMLImageElement | null;
+    x?: SpringTrack;
+    y?: SpringTrack;
+    scale?: SpringTrack;
+    opacity?: SpringTrack;
+    backdrop?: SpringTrack;
+    track?: SpringTrack;
+    waitQuiet: boolean;
+    isOpen: boolean;
+    onFinish?: () => void;
+  }): boolean {
+    if (typeof Element === "undefined" || typeof Element.prototype.animate !== "function") return false;
+    absorbCompositor(false);
+    stopLoop();
+    const bound: Array<{ channel: Channel; track: SpringTrack }> = [];
+    if (options.x) bound.push({ channel: motion.x, track: options.x });
+    if (options.y) bound.push({ channel: motion.y, track: options.y });
+    if (options.scale) bound.push({ channel: motion.scale, track: options.scale });
+    if (options.opacity) bound.push({ channel: motion.opacity, track: options.opacity });
+    if (options.backdrop) bound.push({ channel: motion.backdrop, track: options.backdrop });
+    if (options.track) bound.push({ channel: motion.track, track: options.track });
+    if (bound.length === 0) {
+      options.onFinish?.();
+      return true;
+    }
+    const duration = springDurationMs(bound.map((entry) => entry.track));
+    const willChangeElements: HTMLElement[] = [];
+    if (options.image) {
+      options.image.style.willChange = "transform, opacity";
+      willChangeElements.push(options.image);
+    }
+    const job: CompositorJob = {
+      animations: [],
+      duration,
+      channels: bound,
+      willChangeElements,
+      isOpen: options.isOpen,
+    };
+    compositor = job;
+    render();
+
+    const play = () => {
+      if (compositor !== job || closed) return;
+      const timing: KeyframeAnimationOptions = { duration, easing: "linear", fill: "forwards" };
+      const animations: Animation[] = [];
+      if (options.image && options.x && options.y && options.scale) {
+        animations.push(options.image.animate(
+          sampleImageKeyframes({ x: options.x, y: options.y, scale: options.scale, opacity: options.opacity }, duration),
+          timing,
+        ));
+      }
+      if (options.backdrop) {
+        const frames = sampleOpacityKeyframes(options.backdrop, duration);
+        const backdropElement = host.backdrop();
+        const chrome = host.chrome();
+        if (backdropElement) animations.push(backdropElement.animate(frames, timing));
+        if (chrome) animations.push(chrome.animate(frames, timing));
+        if (fadeOut) {
+          const trackElement = host.track();
+          if (trackElement) animations.push(trackElement.animate(frames, timing));
+        }
+      }
+      if (options.track) {
+        const trackElement = host.track();
+        const trackSpec = options.track;
+        if (trackElement) {
+          const frames: Keyframe[] = Array.from({ length: SPRING_KEYFRAMES + 1 }, (_, i) => ({
+            transform: `translate3d(${i === SPRING_KEYFRAMES ? trackSpec.target : evaluateSpring(trackSpec.from, trackSpec.target, (duration * i) / SPRING_KEYFRAMES, trackSpec.spring).value}px, 0, 0)`,
+          }));
+          animations.push(trackElement.animate(frames, timing));
+        }
+      }
+      job.animations = animations;
+      if (animations.length === 0) {
+        compositor = null;
+        for (const { channel, track } of job.channels) holdChannel(channel, track.target);
+        clearWillChange(job.willChangeElements);
+        render();
+        options.onFinish?.();
+        return;
+      }
+      void Promise.allSettled(animations.map((animation) => animation.finished)).then(() => {
+        if (compositor !== job) return;
+        compositor = null;
+        for (const { channel, track } of job.channels) holdChannel(channel, track.target);
+        for (const animation of job.animations) animation.cancel();
+        clearWillChange(job.willChangeElements);
+        render();
+        options.onFinish?.();
+      });
+    };
+
+    if (options.waitQuiet) job.cancelWait = whenQuiet(play);
+    else play();
+    return true;
   }
 
   function holdView(view: ViewTransform) {
@@ -281,47 +457,68 @@ export function createImageViewer(host: ImageViewerHost) {
     tapTimer = null;
   }
 
-  function thumbnailRect(): { rect: CenteredRect; radius: number } | null {
+  function thumbnailRect(): CenteredRect | null {
     const { activeId, originFor } = host.state();
     const element = originFor?.(activeId);
-    const viewport = host.viewport();
-    if (!element || !viewport) return null;
+    const frameBox = viewportRect();
+    if (!element || !frameBox) return null;
     const box = element.getBoundingClientRect();
-    const frameBox = viewport.getBoundingClientRect();
     if (box.width < 1 || box.height < 1) return null;
     // Scrolled out of sight: there is nothing to grow from or return to.
     if (box.bottom <= frameBox.top || box.top >= frameBox.bottom || box.right <= frameBox.left || box.left >= frameBox.right) return null;
     return {
-      rect: {
-        x: box.left + box.width / 2 - (frameBox.left + frameBox.width / 2),
-        y: box.top + box.height / 2 - (frameBox.top + frameBox.height / 2),
-        width: box.width,
-        height: box.height,
-      },
-      radius: Number.parseFloat(getComputedStyle(element).borderTopLeftRadius) || 0,
+      x: box.left + box.width / 2 - (frameBox.left + frameBox.width / 2),
+      y: box.top + box.height / 2 - (frameBox.top + frameBox.height / 2),
+      width: box.width,
+      height: box.height,
     };
   }
 
   function open() {
     opened = true;
+    mountCancel?.();
+    mountCancel = null;
+    absorbCompositor(false);
     const reduced = prefersReducedMotion();
-    const origin = !reduced && performance.now() - createdAt < OPEN_FROM_THUMBNAIL_MS ? thumbnailRect() : null;
-    const size = imageSize();
-    if (origin && size.width > 0 && size.height > 0) {
-      const from = thumbnailView(origin.rect, size, origin.radius);
-      crop = from.crop;
-      holdView(from.view);
-      holdChannel(motion.reveal, 1);
+    if (reduced) {
+      holdView(FIT_VIEW);
       holdChannel(motion.opacity, 1);
-      springView(FIT_VIEW, OPEN);
-      springChannel(motion.reveal, 0, OPEN);
-    } else {
-      if (!reduced) {
-        holdChannel(motion.scale, 0.94);
-        springChannel(motion.scale, 1, OPEN);
-      }
-      springChannel(motion.opacity, 1, FADE);
+      holdChannel(motion.backdrop, 1);
+      render();
+      return;
     }
+    const origin = performance.now() - createdAt < OPEN_FROM_THUMBNAIL_MS ? thumbnailRect() : null;
+    const size = imageSize();
+    const image = activeImage();
+    let opacityTrack: SpringTrack | undefined;
+    if (origin && size.width > 0 && size.height > 0) {
+      const from = thumbnailView(origin, size);
+      // Cropped thumbnails (e.g. a 16:9 photo in a square tile) fade in quickly while expanding;
+      // matching aspect ratios stay opaque from frame 0. Keeping opacity > 0 ensures texture upload on frame 1.
+      const aspectDelta = Math.abs(origin.width / size.width - origin.height / size.height);
+      const startOpacity = aspectDelta > 0.05 * from.scale ? 0.01 : 1;
+      holdView(from);
+      holdChannel(motion.opacity, startOpacity);
+      if (startOpacity < 1) opacityTrack = trackOf(motion.opacity, 1, OPEN_FADE, 0);
+    } else {
+      holdView({ scale: 0.94, x: 0, y: 0 });
+      holdChannel(motion.opacity, 0.01);
+      opacityTrack = trackOf(motion.opacity, 1, FADE, 0);
+    }
+    const backdropTrack = motion.backdrop.value < 1 ? trackOf(motion.backdrop, 1, FADE) : undefined;
+    if (runCompositor({
+      image,
+      x: trackOf(motion.x, FIT_VIEW.x, OPEN, 0),
+      y: trackOf(motion.y, FIT_VIEW.y, OPEN, 0),
+      scale: trackOf(motion.scale, FIT_VIEW.scale, OPEN, 0),
+      opacity: opacityTrack,
+      backdrop: backdropTrack,
+      waitQuiet: true,
+      isOpen: true,
+    })) return;
+    springView(FIT_VIEW, OPEN);
+    if (opacityTrack) springChannel(motion.opacity, 1, opacityTrack.spring);
+    if (backdropTrack) springChannel(motion.backdrop, 1, FADE);
     render();
     startLoop();
   }
@@ -329,6 +526,10 @@ export function createImageViewer(host: ImageViewerHost) {
   function finishClose() {
     if (closed) return;
     closed = true;
+    mountCancel?.();
+    mountCancel = null;
+    absorbCompositor(false);
+    stopLoop();
     if (closeTimer !== null) clearTimeout(closeTimer);
     host.state().onClose();
   }
@@ -338,34 +539,63 @@ export function createImageViewer(host: ImageViewerHost) {
     // The viewer keeps the screen until it is gone: the click that follows a closing tap must
     // land on the viewer, not on whatever is under the finger.
     closing = true;
+    mountCancel?.();
+    mountCancel = null;
+    absorbCompositor(false);
     cancelTapTimer();
     gesture = { kind: "idle" };
     pointers.clear();
     const reduced = prefersReducedMotion();
-    const origin = reduced ? null : thumbnailRect();
+    if (reduced) {
+      finishClose();
+      return;
+    }
+    const origin = thumbnailRect();
     const size = imageSize();
     const image = activeImage();
-    if (origin && image?.complete && image.naturalWidth > 0 && size.width > 0) {
+    const hasOrigin = Boolean(origin && image?.complete && image.naturalWidth > 0 && size.width > 0);
+    let xTrack: SpringTrack;
+    let yTrack: SpringTrack;
+    let scaleTrack: SpringTrack;
+    let opacityTrack: SpringTrack | undefined;
+    if (hasOrigin && origin) {
       // Back into the thumbnail it came from, carrying the hand's speed.
-      const to = thumbnailView(origin.rect, size, origin.radius);
-      crop = to.crop;
-      springChannel(motion.reveal, 1, CLOSE);
-      springChannel(motion.scale, to.view.scale, CLOSE, 0);
-      springChannel(motion.x, to.view.x, CLOSE, velocity.x);
-      springChannel(motion.y, to.view.y, CLOSE, velocity.y);
+      const to = thumbnailView(origin, size);
+      xTrack = trackOf(motion.x, to.x, CLOSE, velocity.x);
+      yTrack = trackOf(motion.y, to.y, CLOSE, velocity.y);
+      scaleTrack = trackOf(motion.scale, to.scale, CLOSE, 0);
+      opacityTrack = trackOf(motion.opacity, 0, FADE, 0);
     } else {
       fadeOut = true;
-      if (!reduced) {
-        springChannel(motion.scale, motion.scale.value * 0.92, CLOSE, 0);
-        // A throw keeps going the way it was thrown.
-        if (velocity.y !== 0) springChannel(motion.y, motion.y.value + Math.sign(velocity.y) * viewportSize().height * 0.2, CLOSE, velocity.y);
-      }
+      const targetY = velocity.y !== 0 ? motion.y.value + Math.sign(velocity.y) * viewportSize().height * 0.2 : motion.y.value;
+      xTrack = trackOf(motion.x, motion.x.value, CLOSE, velocity.x);
+      yTrack = trackOf(motion.y, targetY, CLOSE, velocity.y);
+      scaleTrack = trackOf(motion.scale, motion.scale.value * 0.92, CLOSE, 0);
     }
+    const trackTrack = Math.abs(motion.track.value) > 0.5 || Math.abs(motion.track.velocity) > 0.01
+      ? trackOf(motion.track, 0, PAGE) : undefined;
+    const backdropTrack = trackOf(motion.backdrop, 0, FADE);
+    // A hidden tab paints no frames; the viewer still has to go.
+    closeTimer = setTimeout(finishClose, 700);
+    if (runCompositor({
+      image,
+      x: xTrack,
+      y: yTrack,
+      scale: scaleTrack,
+      opacity: opacityTrack,
+      backdrop: backdropTrack,
+      track: trackTrack,
+      waitQuiet: false,
+      isOpen: false,
+      onFinish: finishClose,
+    })) return;
+    springChannel(motion.x, xTrack.target, xTrack.spring, xTrack.from.velocity);
+    springChannel(motion.y, yTrack.target, yTrack.spring, yTrack.from.velocity);
+    springChannel(motion.scale, scaleTrack.target, scaleTrack.spring, scaleTrack.from.velocity);
+    if (opacityTrack) springChannel(motion.opacity, opacityTrack.target, opacityTrack.spring, 0);
     springChannel(motion.track, 0, PAGE);
     springChannel(motion.backdrop, 0, FADE);
     restCallbacks.push(finishClose);
-    // A hidden tab paints no frames; the viewer still has to go.
-    closeTimer = setTimeout(finishClose, 700);
     startLoop();
   }
 
@@ -393,7 +623,7 @@ export function createImageViewer(host: ImageViewerHost) {
       if (id === activeId) continue;
       image.style.transform = "";
       image.style.opacity = "";
-      image.style.clipPath = "";
+      image.style.willChange = "";
     }
   }
 
@@ -401,6 +631,8 @@ export function createImageViewer(host: ImageViewerHost) {
     const { activeId } = host.state();
     if (activeId === shownId) return;
     shownId = activeId;
+    absorbCompositor(false);
+    invalidateLayout();
     const shift = pendingShift;
     pendingShift = null;
     cancelTapTimer();
@@ -409,10 +641,12 @@ export function createImageViewer(host: ImageViewerHost) {
     pointers.clear();
     // The incoming image starts fitted; the one leaving keeps its zoom until it is out of sight.
     opened = true;
-    crop = null;
     holdView(FIT_VIEW);
     holdChannel(motion.opacity, 1);
-    holdChannel(motion.reveal, 0);
+    if (motion.backdrop.value < 1) {
+      springChannel(motion.backdrop, 1, FADE);
+      startLoop();
+    }
     measureNaturalScale();
     if (!shift || prefersReducedMotion()) {
       holdChannel(motion.track, 0);
@@ -432,24 +666,29 @@ export function createImageViewer(host: ImageViewerHost) {
   }
 
   function toggleZoom(anchor: Point) {
+    absorbCompositor();
     springView(doubleTapView(currentView(), anchor, imageSize(), viewportSize(), naturalScale), ZOOM);
   }
 
   function zoomBy(factor: number) {
     if (closing) return;
+    absorbCompositor();
     const base = headingView();
     springView(restingView(zoomAt(base, base.scale * factor, { x: 0, y: 0 })), ZOOM);
   }
 
   function toggleActualSize() {
     if (closing) return;
+    absorbCompositor();
     const base = headingView();
     const actual = naturalScale;
     springView(Math.abs(base.scale - actual) < 0.01 ? FIT_VIEW : restingView(zoomAt(base, actual, { x: 0, y: 0 })), ZOOM);
   }
 
   function resetZoom() {
-    if (!closing) springView(FIT_VIEW, ZOOM);
+    if (closing) return;
+    absorbCompositor();
+    springView(FIT_VIEW, ZOOM);
   }
 
   function beginPinch() {
@@ -486,6 +725,7 @@ export function createImageViewer(host: ImageViewerHost) {
     const point = local(event);
     pointers.set(event.pointerId, point);
     // Catch whatever is moving, exactly where it is on screen.
+    absorbCompositor();
     holdView(currentView());
     holdChannel(motion.track);
     if (pointers.size === 1) {
@@ -715,6 +955,7 @@ export function createImageViewer(host: ImageViewerHost) {
     if (closing || pointers.size > 0) return;
     // Safari reports a trackpad pinch as gesture events; ignore any wheel echo of it.
     if (safariPinch && event.ctrlKey) return;
+    absorbCompositor();
     const unit = event.deltaMode === 1 ? 16 : event.deltaMode === 2 ? viewportSize().height : 1;
     const dx = event.deltaX * unit;
     const dy = event.deltaY * unit;
@@ -746,6 +987,7 @@ export function createImageViewer(host: ImageViewerHost) {
     event.preventDefault();
     // iOS reports touch pinches here too; pointer events already carry those.
     if (closing || pointers.size > 0) return;
+    absorbCompositor();
     safariPinch = { from: currentView(), anchor: local(event) };
   }
 
@@ -798,27 +1040,43 @@ export function createImageViewer(host: ImageViewerHost) {
   /** The image now on screen has decoded and has its fitted size. */
   function imageReady(id: string) {
     if (id !== host.state().activeId) return;
+    invalidateLayout();
     measureNaturalScale();
     if (!opened) open();
     else render();
   }
 
   function mounted() {
-    springChannel(motion.backdrop, 1, FADE);
     render();
-    startLoop();
+    if (prefersReducedMotion()) {
+      holdChannel(motion.backdrop, 1);
+      render();
+      return;
+    }
+    // If the active image is already cached, imageReady() runs synchronously before this fires and
+    // starts image + backdrop together on one quiet frame. Slow images fade in the loading scrim here.
+    mountCancel = whenQuiet(() => {
+      mountCancel = null;
+      if (opened || closing || closed) return;
+      if (runCompositor({ backdrop: trackOf(motion.backdrop, 1, FADE, 0), waitQuiet: false, isOpen: true })) return;
+      springChannel(motion.backdrop, 1, FADE);
+      startLoop();
+    });
   }
 
   function resized() {
+    invalidateLayout();
     measureNaturalScale();
-    if (closing || gesture.kind !== "idle" || motion.scale.mode !== "rest") return;
+    if (closing || compositor || gesture.kind !== "idle" || motion.scale.mode !== "rest") return;
     holdView(restingView(currentView()));
     render();
   }
 
   function dispose() {
-    if (frame !== null) cancelAnimationFrame(frame);
-    frame = null;
+    mountCancel?.();
+    mountCancel = null;
+    absorbCompositor(false);
+    stopLoop();
     cancelTapTimer();
     if (closeTimer !== null) clearTimeout(closeTimer);
   }

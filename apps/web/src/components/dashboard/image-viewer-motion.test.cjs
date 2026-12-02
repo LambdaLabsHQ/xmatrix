@@ -8,12 +8,16 @@ const {
   coastChannel,
   createChannel,
   doubleTapView,
+  evaluateSpring,
   landingVelocity,
   releaseVelocity,
   resist,
+  sampleImageKeyframes,
+  sampleOpacityKeyframes,
   settleView,
   shouldDismiss,
   springChannel,
+  springDurationMs,
   stepSpring,
   swipeDirection,
   thumbnailView,
@@ -169,18 +173,42 @@ test("a pan coasts to a stop inside its bounds, and springs back after hitting o
   assert.equal(hard.value, 200, "and it comes back to rest on the edge");
 });
 
-test("an image opening from a thumbnail covers it exactly as object-fit: cover crops it", () => {
+test("an image opening from a thumbnail fits inside it for pure transform animation", () => {
   const thumbnail = { x: -100, y: 250, width: 120, height: 120 };
-  const { view, crop } = thumbnailView(thumbnail, image, 12);
-  // The 400x300 image scales so its shorter side fills the thumbnail: 120 / 300.
-  assert.equal(view.scale, 0.4);
+  const view = thumbnailView(thumbnail, image);
+  // The 400x300 image scales so its longer side fits inside the thumbnail: 120 / 400.
+  assert.equal(view.scale, 0.3);
   assert.deepEqual({ x: view.x, y: view.y }, { x: -100, y: 250 });
-  // What the crop leaves visible, scaled and placed, is the thumbnail's box.
-  const visibleWidth = (image.width - crop.x * 2) * view.scale;
-  const visibleHeight = (image.height - crop.y * 2) * view.scale;
-  assert.ok(Math.abs(visibleWidth - 120) < 1e-9);
-  assert.ok(Math.abs(visibleHeight - 120) < 1e-9);
-  assert.equal(crop.radius * view.scale, 12, "with the thumbnail's own corners");
+  assert.ok(image.width * view.scale <= thumbnail.width + 1e-9);
+  assert.ok(image.height * view.scale <= thumbnail.height + 1e-9);
+});
+
+test("compositor keyframes animate only transform and opacity, land on target, and match mid-flight catch", () => {
+  const spring = { response: 340, damping: 1 };
+  const x = { from: { value: -100, velocity: 0 }, target: 0, spring, epsilon: 0.5 };
+  const y = { from: { value: 250, velocity: 0 }, target: 0, spring, epsilon: 0.5 };
+  const scale = { from: { value: 0.3, velocity: 0 }, target: 1, spring, epsilon: 0.001 };
+  const opacity = { from: { value: 0.01, velocity: 0 }, target: 1, spring: { response: 120, damping: 1 }, epsilon: 0.004 };
+  const duration = springDurationMs([x, y, scale, opacity]);
+  assert.ok(duration >= 120 && duration <= 800, `bounded duration ${duration}ms`);
+
+  const frames = sampleImageKeyframes({ x, y, scale, opacity }, duration, 20);
+  assert.equal(frames.length, 21);
+  for (const frame of frames) {
+    assert.deepEqual(Object.keys(frame).sort(), ["opacity", "transform"], "compositor-only properties");
+  }
+  assert.equal(frames[0].transform, "translate3d(-100px, 250px, 0) scale(0.3)");
+  assert.equal(frames[frames.length - 1].transform, "translate3d(0px, 0px, 0) scale(1)");
+  assert.equal(frames[frames.length - 1].opacity, 1);
+
+  const midTime = duration / 2;
+  const midX = evaluateSpring(x.from, x.target, midTime, x.spring);
+  const midFrame = frames[10];
+  assert.ok(String(midFrame.transform).startsWith(`translate3d(${midX.value}px,`), "mid-flight catch matches sampled keyframe");
+
+  const backdropFrames = sampleOpacityKeyframes(opacity, duration, 10);
+  assert.equal(backdropFrames[0].opacity, 0.01);
+  assert.equal(backdropFrames[backdropFrames.length - 1].opacity, 1);
 });
 
 test("double tap zooms around the tap to legible pixels, at least 2x, and back to fit", () => {
