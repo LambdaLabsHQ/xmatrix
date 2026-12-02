@@ -70,10 +70,12 @@ export function WorkingCursorRow({
   label,
   showName = true,
   face,
+  leading,
   now,
   currentUserId,
   away,
   onJump,
+  onFallbackClick,
   trailing,
   className,
 }: {
@@ -81,16 +83,19 @@ export function WorkingCursorRow({
   label?: string;
   showName?: boolean;
   face?: FaceOf;
+  leading?: ReactNode;
   now: number;
   currentUserId?: string | null;
   away?: "above" | "below" | null;
   onJump?: (blockId: string) => void;
+  onFallbackClick?: () => void;
   trailing?: ReactNode;
   className?: string;
 }) {
   const displayName = label ?? record.actor.name ?? record.actor.id;
   const waitingOnMe = isWorkingCursorWaitingOnViewer(record, currentUserId);
   const canJump = Boolean(record.blockId && onJump);
+  const clickable = canJump || Boolean(onFallbackClick);
   const DirectionIcon = away === "above" ? ChevronUp : away === "below" ? ChevronDown : null;
 
   return (
@@ -101,26 +106,31 @@ export function WorkingCursorRow({
       data-block-id={record.blockId ?? undefined}
       data-waiting-on-viewer={waitingOnMe ? "true" : undefined}
       className={cn(
-        "group flex w-full max-w-full min-w-0 items-center gap-1.5 overflow-hidden rounded-lg px-2 py-1 transition-colors",
+        "group flex h-10 w-full max-w-full min-w-0 items-center gap-1.5 overflow-hidden rounded-lg px-1.5 transition-colors",
         waitingOnMe
           ? noticeClass("attention")
           : "hover:bg-foreground/[0.04]",
         className,
       )}
     >
+      {leading}
       <button
         type="button"
-        disabled={!canJump}
+        disabled={!clickable}
         onClick={() => {
-          if (record.blockId && onJump) onJump(record.blockId);
+          if (record.blockId && onJump) {
+            onJump(record.blockId);
+            return;
+          }
+          onFallbackClick?.();
         }}
         className={cn(
           "flex min-w-0 flex-1 items-center gap-1.5 text-left focus-visible:outline-2 focus-visible:outline-primary",
-          canJump ? "cursor-pointer" : "cursor-default",
+          clickable ? "cursor-pointer" : "cursor-default",
         )}
         title={canJump ? `${displayName} · ${formatWorkingCursorAction(record, currentUserId)}（点击定位到对应块）` : `${displayName} · ${formatWorkingCursorAction(record, currentUserId)}`}
       >
-        {face ? (
+        {!leading && (face ? (
           <Face of={face} size="xs" shape="circle" className="shrink-0 rounded-full" />
         ) : (
           <span
@@ -130,7 +140,7 @@ export function WorkingCursorRow({
               waitingOnMe ? "bg-current" : "bg-primary animate-pulse",
             )}
           />
-        )}
+        ))}
         <WorkingCursorInlineText
           name={displayName}
           showName={showName}

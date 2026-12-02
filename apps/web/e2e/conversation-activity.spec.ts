@@ -302,14 +302,23 @@ test("desktop moves waiting plaques and controls into the right-side Agents rail
 
   await expect(page.locator(".app-agent-work-item")).toHaveCount(0);
   const rail = page.locator(".app-details");
-  const waiting = rail.locator('[data-waiting="background"]');
+  const agentRow = rail.locator('[data-rail-agent="instance-claude-1"]');
+  await expect(agentRow).toBeVisible();
+  const compactBox = await agentRow.boundingBox();
+  expect(compactBox?.height ?? 999).toBeLessThanOrEqual(56);
+  await expect(agentRow).toContainText("2 tasks");
+  await expect(agentRow).toContainText("2m");
+
+  await agentRow.locator('[data-rail-agent-details-trigger="instance-claude-1"]').click();
+  const popover = rail.locator('[data-rail-agent-popover="instance-claude-1"]');
+  const waiting = popover.locator('[data-waiting="background"]');
   await expect(waiting).toBeVisible();
   await expect(waiting).toContainText("2 tasks");
   await expect(waiting).toContainText("2m");
   await expect(waiting).toContainText("Subscribe to beta.41 release workflow");
   await expect(waiting).toContainText("Add the release notes");
 
-  const toolbar = rail.getByRole("toolbar", { name: "Controls for claude:1" });
+  const toolbar = popover.getByRole("toolbar", { name: "Controls for claude:1" });
   await expect(toolbar.getByRole("button", { name: "Hand off claude:1" })).toBeVisible();
   await expect(toolbar.getByRole("button", { name: "Reborn claude:1" })).toBeVisible();
   await expect(toolbar.getByRole("button", { name: "Stop claude:1" })).toBeVisible();
@@ -341,14 +350,16 @@ test.describe("narrow viewport agents drawer", () => {
     await detailsTrigger.click();
 
     const drawer = page.locator(".app-details");
-    const waiting = drawer.locator('[data-waiting="tool"]');
+    await drawer.locator('[data-rail-agent-details-trigger]').first().click();
+    const popover = drawer.locator('[data-rail-agent-popover]').first();
+    const waiting = popover.locator('[data-waiting="tool"]');
     await expect(waiting).toBeVisible();
     await expect(waiting).toHaveAttribute("aria-label", /^waiting: Wait for CI on PR #3781 · 8m$/i);
     await expect(waiting).toContainText("Wait for CI on PR #3781");
     await expect(waiting).toContainText("gh pr checks 3781 --watch");
-    await expect(drawer.locator('[title*="Usage limit reached"]').first()).toBeVisible();
+    await expect(popover.locator('[title*="Usage limit reached"]').first()).toBeVisible();
 
-    const toolbar = drawer.getByRole("toolbar", { name: "Controls for claude:1" });
+    const toolbar = popover.getByRole("toolbar", { name: "Controls for claude:1" });
     await expect(toolbar.getByRole("button", { name: "Hand off claude:1" })).toBeVisible();
     await expect(toolbar.getByRole("button", { name: "Reborn claude:1" })).toBeVisible();
     await expect(toolbar.getByRole("button", { name: "Stop claude:1" })).toBeVisible();
@@ -423,8 +434,8 @@ test("GitHub's pull request facts are its messages: one slip per stretch, a revi
   // A person's review is GitHub's message too, its words whole on the same slip.
   const review = page.locator("[data-github-fact='reviewed']");
   await expect(review).toHaveText(/yiming reviewed #121.*Can the retry back off\?/u);
-  // These are GitHub's messages: one GitHub header heads the run of them that follows the person's.
-  await expect(page.locator(".app-message-timeline").getByText("GitHub", { exact: true })).toHaveCount(1);
+  // Each GitHub slip/review row carries a hover-revealed GitHub provenance header (including continuations).
+  await expect(page.locator(".app-message-timeline").getByText("GitHub", { exact: true })).toHaveCount(3);
   // The same tinted slip as any App's receipt.
   const tint = (slip: Locator) => slip.evaluate((element) =>
     `${getComputedStyle(element).backgroundColor}/${getComputedStyle(element).borderRadius}`);

@@ -4,17 +4,20 @@
 
 export const MESSAGE_ROW_CLASS_NAME =
   "app-message-row group/row relative block px-[var(--mobile-content-inset,1.75rem)] md:px-5";
-/** A row that starts a new speaker's stretch gets subtle section breathing room; a continuation is `py-0.5`. */
-export const MESSAGE_ROW_HEADED_CLASS_NAME = "pt-3.5 pb-1 md:pt-3 md:pb-0.5";
+/** Top margin reserves a quiet 20px strip so the hover/tap provenance bar rides
+    inside the row's own top edge without covering the previous block's last line. */
+export const MESSAGE_ROW_HEADED_CLASS_NAME = "pt-5 pb-1";
+export const MESSAGE_ROW_CONTINUATION_CLASS_NAME = "pt-5 pb-1";
 export const MESSAGE_COLUMN_CLASS_NAME = "min-w-0 flex-1";
-/** Floating hover-only provenance bar riding the top-left edge so the document stays headerless at rest. */
+/** Hover/tap provenance bar riding inside the row's own top margin so the document
+    stays headerless at rest and hovering never occludes the preceding block's prose. */
 export const MESSAGE_HEAD_CLASS_NAME =
-  "app-message-head pointer-events-none absolute bottom-[calc(100%-0.75rem)] left-[var(--mobile-content-inset,1.75rem)] z-10 flex max-w-[calc(100%-3.5rem)] items-center opacity-0 transition-opacity md:left-5 md:max-w-[calc(100%-11rem)] group-hover/row:pointer-events-auto group-hover/row:opacity-100 group-focus-within/row:pointer-events-auto group-focus-within/row:opacity-100";
+  "app-message-head pointer-events-none absolute top-0.5 left-[var(--mobile-content-inset,1.75rem)] z-10 flex max-w-[calc(100%-13rem)] items-center opacity-0 transition-opacity md:left-5 group-hover/row:pointer-events-auto group-hover/row:opacity-100 group-focus-within/row:pointer-events-auto group-focus-within/row:opacity-100";
 export const MESSAGE_META_CLASS_NAME =
-  "app-message-meta inline-flex min-w-0 flex-wrap items-center gap-x-1.5 gap-y-0.5 rounded-full bg-background/95 px-2.5 py-0.5 shadow-xs ring-1 ring-border/60 backdrop-blur-xs";
-export const MESSAGE_AUTHOR_NAME_CLASS_NAME = "app-message-author-name shrink-0 whitespace-nowrap text-[12px] font-semibold text-foreground/85";
+  "app-message-meta inline-flex min-w-0 flex-nowrap items-center gap-x-1.5 overflow-hidden rounded-full bg-background/95 px-2 py-0 text-[11px] leading-[18px] shadow-xs ring-1 ring-border/60 backdrop-blur-xs";
+export const MESSAGE_AUTHOR_NAME_CLASS_NAME = "app-message-author-name shrink-0 whitespace-nowrap text-[11px] font-semibold leading-[18px] text-foreground/85";
 export const MESSAGE_TIMESTAMP_CLASS_NAME = "app-message-timestamp shrink-0 tabular-nums";
-export const MESSAGE_HEADER_TIMESTAMP_CLASS_NAME = "shrink-0 text-[11px] text-muted-foreground";
+export const MESSAGE_HEADER_TIMESTAMP_CLASS_NAME = "shrink-0 text-[10.5px] leading-[18px] text-muted-foreground";
 /** Reading rhythm for channel prose: line-height 1.75, 16px between paragraphs. */
 export const RICH_MESSAGE_CLASS_NAME =
   "rich-message mt-0.5 min-w-0 max-w-full break-words [overflow-wrap:anywhere] text-[15px] leading-[1.75] text-foreground";

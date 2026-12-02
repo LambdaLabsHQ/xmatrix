@@ -1,6 +1,6 @@
 import { expect, test } from "./fixtures";
 import { channelHistory, openWorkingAgentsSpace, workingAgentsSpace } from "./working-agents-fixtures";
-import { E2E_CHANNEL, routeHumanSocket, type HumanSocketFrame } from "./workspace-fixtures";
+import { E2E_CHANNEL, E2E_MOBILE_CONTEXT, routeHumanSocket, type HumanSocketFrame } from "./workspace-fixtures";
 
 test.use({ deviceScaleFactor: 2, hasTouch: false, isMobile: false, viewport: { height: 860, width: 1360 } });
 
@@ -87,14 +87,23 @@ test("working cursor shows off-viewport edit counter, jumps to old block on clic
   const targetRow = page.locator(`[id="message:${targetOldId}"]`);
   await expect(targetRow).toBeVisible();
   await expect(targetRow).toHaveAttribute("data-working-cursor-active", "true");
-  // Active block carries ONLY a thin side accent line (no avatar stamped on the block).
+  // Active block carries a thin side accent line AND a text-only top-right margin tag (no avatar stamped on the block).
   await expect(targetRow.locator("[data-working-cursor-line]")).toBeVisible();
+  const blockTag = targetRow.locator("[data-working-cursor-label]");
+  await expect(blockTag).toBeVisible();
+  await expect(blockTag).toContainText(`${space.agents[0]!.instances[0]!.label} 正在改`);
+  await expect(blockTag.locator(".identity-avatar, img, svg")).toHaveCount(0);
   await expect(targetRow.locator(".message-author-avatar")).toHaveCount(0);
 
-  // And now the bottom waiting block is off-viewport below (`下面 1 块在变`).
+  // Off-viewport edge counters live in dedicated slots outside the scrolling prose area (never covering message text).
   const belowCounter = page.getByTestId("working-cursor-edge-below");
   await expect(belowCounter).toBeVisible();
   await expect(belowCounter).toContainText("下面 1 块在变");
+  const bottomSlotBox = await page.locator("[data-timeline-bottom-slot]").boundingBox();
+  const scrollBox = await page.locator(".app-message-timeline").boundingBox();
+  expect(bottomSlotBox).not.toBeNull();
+  expect(scrollBox).not.toBeNull();
+  expect(bottomSlotBox!.y).toBeGreaterThanOrEqual(scrollBox!.y + scrollBox!.height - 1);
 
   await page.screenshot({ path: testInfo.outputPath("working-cursor-jumped-thin-line.png") });
 
@@ -114,4 +123,107 @@ test("working cursor shows off-viewport edit counter, jumps to old block on clic
   await expect.poll(() => sent.some(
     (frame) => frame.type === "user_working_presence" && frame.channelId === E2E_CHANNEL.id && frame.presence?.blockId === targetOldId,
   )).toBe(true);
+});
+
+test("right rail fits 4 single-line <=56px Agents above the fold, opens popover with Square Stop icon, and shows non-overlapping continuation provenance", async ({ page }, testInfo) => {
+  await page.setViewportSize({ width: 1440, height: 900 });
+  const space = workingAgentsSpace(4, "compact", { focusedInstances: 4 });
+  const history = channelHistory(16, "cont", (row) => (
+    `Paragraph ${row}: consecutive messages from the same author verify continuation provenance without occluding the line above.`
+  )).map((msg) => ({
+    ...msg,
+    from: { ...(msg.from as Record<string, unknown>), identityId: "user:e2e-user" },
+  }));
+
+  const send = await openWorkingAgentsSpace(page, space, history, "Paragraph 16:");
+
+  for (let i = 0; i < 4; i += 1) {
+    const inst = space.agents[i]!.instances[0]!;
+    send({
+      type: "working_presence",
+      channelId: E2E_CHANNEL.id,
+      record: {
+        actor: { kind: "agent", id: inst.id, name: inst.label },
+        blockId: history[i * 3]!.messageId,
+        verb: i === 0 ? "editing" : i === 1 ? "waiting" : "writing",
+        object: i === 1 ? "批准发布" : `任务 ${i + 1}`,
+        ...(i === 1 ? { waitingOn: { kind: "user", id: "e2e-user" } } : {}),
+        since: Date.now() - (i + 1) * 20_000,
+      },
+    });
+  }
+
+  const rail = page.locator(".app-details");
+  const railRows = rail.locator("[data-rail-agent]");
+  await expect(railRows).toHaveCount(4);
+
+  // Every resting Agent row is strictly <= 56px and all 4 fit above the 900px fold.
+  for (let i = 0; i < 4; i += 1) {
+    const box = await railRows.nth(i).boundingBox();
+    expect(box).not.toBeNull();
+    expect(box!.height).toBeLessThanOrEqual(56);
+    expect(box!.y + box!.height).toBeLessThanOrEqual(900);
+  }
+
+  // Opening the popover shows secondary metadata + Stop button using Square icon (no Trash2).
+  const firstId = space.agents[0]!.instances[0]!.id;
+  await rail.locator(`[data-rail-agent-details-trigger="${firstId}"]`).click();
+  const popover = rail.locator(`[data-rail-agent-popover="${firstId}"]`);
+  await expect(popover).toBeVisible();
+  const stopBtn = popover.locator('button[data-action="stop"]');
+  await expect(stopBtn).toBeVisible();
+  await expect(stopBtn.locator("svg.lucide-square")).toHaveCount(1);
+  await expect(stopBtn.locator("svg.lucide-trash-2")).toHaveCount(0);
+  await page.keyboard.press("Escape");
+  await expect(popover).toHaveCount(0);
+
+  // Hovering a continuation block reveals author + timestamp inside its own top margin (0px overlap with previous block).
+  const contRow = page.locator('.app-message-row[data-continuation="true"]').last();
+  await expect(contRow).toBeVisible();
+  await contRow.hover();
+  const contHead = contRow.locator(".app-message-head");
+  await expect(contHead).toHaveCSS("opacity", "1");
+  await expect(contHead).toContainText("E2E Tester");
+  const geometry = await contRow.evaluate((row) => {
+    const head = row.querySelector<HTMLElement>(".app-message-head")!.getBoundingClientRect();
+    const rowRect = row.getBoundingClientRect();
+    const body = row.querySelector<HTMLElement>(".rich-message")!.getBoundingClientRect();
+    return { headTop: head.top, headBottom: head.bottom, rowTop: rowRect.top, bodyTop: body.top };
+  });
+  expect(geometry.headTop).toBeGreaterThanOrEqual(geometry.rowTop - 1);
+  expect(geometry.headBottom).toBeLessThanOrEqual(geometry.bodyTop + 2);
+
+  // Scrollport ends above the bottom composer (no prose bleeding beneath the bottom dock/composer).
+  const dockClearance = await page.evaluate(() => {
+    const scrollport = document.querySelector<HTMLElement>(".app-message-timeline")!.getBoundingClientRect();
+    const composer = document.querySelector<HTMLElement>(".app-composer")?.getBoundingClientRect();
+    return { scrollBottom: scrollport.bottom, composerTop: composer?.top ?? null };
+  });
+  if (dockClearance.composerTop !== null) {
+    expect(dockClearance.scrollBottom).toBeLessThanOrEqual(dockClearance.composerTop + 2);
+  }
+
+  await page.screenshot({ path: testInfo.outputPath("compact-rail-and-continuation-provenance.png") });
+});
+
+test.describe("mobile continuation provenance", () => {
+  test.use(E2E_MOBILE_CONTEXT);
+
+  test("mobile 390px tap on a continuation block reveals inline author and timestamp", async ({ page }, testInfo) => {
+    const space = workingAgentsSpace(1, "mobcont", { focusedInstances: 1 });
+    const history = channelHistory(6, "mcont", (row) => `Mobile block ${row}: tapping reveals author and timestamp even for continuations.`).map((msg) => ({
+      ...msg,
+      from: { ...(msg.from as Record<string, unknown>), identityId: "user:e2e-user" },
+    }));
+    await openWorkingAgentsSpace(page, space, history, "Mobile block 6:");
+
+    const contRow = page.locator('.app-message-row[data-continuation="true"]').last();
+    await expect(contRow).toBeVisible();
+    await contRow.tap();
+    const provenance = contRow.locator("[data-mobile-provenance]");
+    await expect(provenance).toBeVisible();
+    await expect(provenance).toContainText("E2E Tester");
+    await expect(provenance.locator(".app-message-timestamp")).toBeVisible();
+    await page.screenshot({ path: testInfo.outputPath("mobile-continuation-provenance.png") });
+  });
 });
