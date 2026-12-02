@@ -5,6 +5,7 @@ import { relayResponse } from "./private-response";
 import type { Context, Hono } from "hono";
 import { authorityFailure, requestPrincipal, runPrincipalOf } from "./run-principal";
 import { requireAuth, requireHumanAuth } from "./index-shared";
+import { scheduleAgentRunAttention } from "./runtime-transport/agent-attention";
 import { appOrigin, appOrigins } from "./deployment-origins";
 import { sendPageShareEmails } from "./page-share-email";
 import { publishPreReviewVerdict } from "./github-pre-review";
@@ -419,11 +420,22 @@ export function registerPageRoutes(app: Hono<{ Bindings: Env }>): void {
       ...(conversationId ? { conversationId } : {}),
       ...(blockId ? { blockId } : {}),
     });
-    // An Agent reading a page shows on it, where someone has it open.
-    if (authUser.agentRun && c.env.RELAY_PAGE_SESSION) {
-      c.executionCtx.waitUntil(sessionCall(c.env, spaceId, pageId, "/internal/view", {
-        principal: sessionPrincipal(authUser, conversationId), blockId: blockId ?? "",
-      }).then(() => undefined, () => undefined));
+    // An Agent reading a page shows on it, where someone has it open, and moves
+    // its single-stream attention trace away from any previous Channel.
+    if (authUser.agentRun) {
+      const focusBlockId = blockId?.trim() || c.req.query("section")?.trim() || pageId;
+      scheduleAgentRunAttention(c, authUser.agentRun, {
+        containerKind: "page",
+        containerId: pageId,
+        blockId: focusBlockId,
+        verb: "reading",
+        source: "explicit_read",
+      });
+      if (c.env.RELAY_PAGE_SESSION) {
+        c.executionCtx.waitUntil(sessionCall(c.env, spaceId, pageId, "/internal/view", {
+          principal: sessionPrincipal(authUser, conversationId), blockId: blockId ?? "",
+        }).then(() => undefined, () => undefined));
+      }
     }
     // A large page is read a level at a time: its headings and their sizes, then the one section the
     // work is in. Neither is the page, so neither can be written back as it: a section goes back
@@ -466,10 +478,21 @@ export function registerPageRoutes(app: Hono<{ Bindings: Env }>): void {
       if (written === null) throw noSuchSection(body.sectionId);
       text = written;
     }
-    return sessionCall(c.env, spaceId, pageId, "/internal/edit", {
+    const editResponse = await sessionCall(c.env, spaceId, pageId, "/internal/edit", {
       principal: sessionPrincipal(authUser, conversationIds[0]), baseRevision, body: text, conversationIds,
       ...(removePrograms.length ? { removePrograms } : {}),
     });
+    if (authUser.agentRun && editResponse.ok) {
+      const focusBlockId = (typeof body.sectionId === "string" && body.sectionId.trim()) || pageId;
+      scheduleAgentRunAttention(c, authUser.agentRun, {
+        containerKind: "page",
+        containerId: pageId,
+        blockId: focusBlockId,
+        verb: "editing",
+        source: "explicit_write",
+      });
+    }
+    return editResponse;
   }));
 
   // Publishing is a Space owner's or admin's own act; the repository refuses

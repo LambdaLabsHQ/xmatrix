@@ -391,7 +391,10 @@ export class AgentInstanceRuntimeTransport {
    * The one exception is the Instance that wrote the message: it already knows
    * what it said, and handing it back arrives as a fresh turn about itself.
    */
-  deliverChannelMessage(input: AgentChannelLiveDeliveryInput): AgentChannelLiveDeliveryResult {
+  deliverChannelMessage(
+    input: AgentChannelLiveDeliveryInput,
+    options?: { onAttentionDelivery?: (delivery: AgentAttentionDeliveryEvent) => void },
+  ): AgentChannelLiveDeliveryResult {
     const message = channelMessage({
       ...input,
       from: messageSenderFromDelivery(input.from),
@@ -412,6 +415,10 @@ export class AgentInstanceRuntimeTransport {
     let interrupted = 0;
     const interruptedInstances: AgentInterruptedInstance[] = [];
     const wokenInstanceIds: string[] = [];
+    const actorNameOf = (session: Readonly<AgentInstanceRuntimeSession>): string | undefined =>
+      session.principal.agentName
+        ? `${session.principal.agentName}:${session.run.channelInstanceId || "1"}`
+        : undefined;
     const wakeSubscribers = input.wakeSubscriberInstanceIds !== undefined
       ? new Set(input.wakeSubscriberInstanceIds)
       : null;
@@ -446,6 +453,12 @@ export class AgentInstanceRuntimeTransport {
             };
             this.sockets.send(socket, wakeOutbound);
             wokenInstanceIds.push(session.run.instanceId);
+            options?.onAttentionDelivery?.({
+              instanceId: session.run.instanceId,
+              ...(actorNameOf(session) ? { actorName: actorNameOf(session) } : {}),
+              blockId: message.messageId,
+              source: "work_delivery",
+            });
           }
         } catch {
           // Offline clients repair from authoritative history. A mutation never starts a turn.
@@ -486,6 +499,14 @@ export class AgentInstanceRuntimeTransport {
       try {
         this.sockets.send(socket, outbound);
         delivered += 1;
+        if (deliveryIntent === "work") {
+          options?.onAttentionDelivery?.({
+            instanceId: session.run.instanceId,
+            ...(actorNameOf(session) ? { actorName: actorNameOf(session) } : {}),
+            blockId: message.messageId,
+            source: "work_delivery",
+          });
+        }
         if (wakeSubscribers?.has(session.run.instanceId)) {
           wokenInstanceIds.push(session.run.instanceId);
         }
@@ -1260,6 +1281,13 @@ export type AgentInterruptedInstance = {
   instanceId: string;
   agentName: string;
   channelInstanceId?: string;
+};
+
+type AgentAttentionDeliveryEvent = {
+  instanceId: string;
+  actorName?: string;
+  blockId: string;
+  source: "work_delivery";
 };
 
 export type AgentChannelLiveDeliveryResult = {

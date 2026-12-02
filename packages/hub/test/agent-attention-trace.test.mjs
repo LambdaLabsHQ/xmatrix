@@ -1,0 +1,272 @@
+import assert from "node:assert/strict";
+import { test } from "node:test";
+import { Hono } from "hono";
+import { MessageAuthorityError } from "@xmatrix/db";
+import { ChannelLiveOutput } from "../src/runtime-transport/live-output-watches.ts";
+import {
+  parseAgentAttentionDelivery,
+  RELAY_RUNTIME_AGENT_ATTENTION_PATH,
+} from "../src/runtime-transport/agent-attention.ts";
+import { RelayRuntimeLive } from "../src/relay-runtime.ts";
+import { RelayRuntimeProductCallbackAdapter } from "../src/runtime-transport/relay-runtime-product-adapter.ts";
+import { HumanRuntimeTransport } from "../src/runtime-transport/human-port.ts";
+import { AgentInstanceRuntimeTransport } from "../src/runtime-transport/agent-instance-port.ts";
+import { MachineDaemonRuntimeTransport } from "../src/runtime-transport/machine-daemon-port.ts";
+import { registerBlockRevisionRoutes } from "../src/index-routes-block-revisions.ts";
+import { agentInstanceAttachment, AttachedSocket } from "./support/runtime-transport.mjs";
+import { recordingRuntimeNamespace } from "./support/runtime-namespace.mjs";
+
+const SENT_AT = "2026-12-02T20:00:00.000Z";
+
+function createLiveTracker() {
+  const delivered = [];
+  const live = new ChannelLiveOutput({
+    want() {},
+    deliverLocal(userId, frames) {
+      delivered.push({ userId, frames });
+    },
+  });
+  return { delivered, live };
+}
+
+test("Trace = Attention lifecycle: reading -> thinking (inherits block) -> editing (no downgrade) -> idle resting trace -> disconnect clear", () => {
+  const { delivered, live } = createLiveTracker();
+  live.grant({ channelId: "ch-1", spaceId: "sp-1", userId: "viewer-1" }, 1_000);
+
+  // 1) Read boundary moves Agent cursor to block-A with verb: reading.
+  const readRec = live.updateAgentAttention(
+    { instanceId: "inst-1", channelId: "ch-1", actorName: "claude:1" },
+    { blockId: "block-A", verb: "reading", source: "explicit_read" },
+    2_000,
+  );
+  assert.equal(readRec?.verb, "reading");
+  assert.equal(readRec?.blockId, "block-A");
+
+  // 2) Live thinking frame without explicit anchor seamlessly inherits block-A from attention trace.
+  live.frame(
+    { instanceId: "inst-1", channelId: "ch-1", actorName: "claude:1" },
+    { channelId: "ch-1", seq: 1, segmentId: "seg-1", state: "thinking" },
+    2_500,
+  );
+  const thinkingFrames = delivered.flatMap((d) => d.frames).filter((f) => f.type === "instance_live");
+  assert.equal(thinkingFrames[0]?.anchorMessageId, "block-A");
+
+  // 3) Write boundary moves Agent cursor to block-B with verb: editing; subsequent reading on block-B never downgrades.
+  const editRec = live.updateAgentAttention(
+    { instanceId: "inst-1", channelId: "ch-1", actorName: "claude:1" },
+    { blockId: "block-B", verb: "editing", source: "explicit_write" },
+    3_000,
+  );
+  assert.equal(editRec?.verb, "editing");
+  assert.equal(editRec?.blockId, "block-B");
+  assert.equal(
+    live.updateAgentAttention(
+      { instanceId: "inst-1", channelId: "ch-1", actorName: "claude:1" },
+      { blockId: "block-B", verb: "reading", source: "explicit_read" },
+      3_200,
+    ),
+    undefined,
+    "reading the same block must not downgrade active editing cursor",
+  );
+
+  // 4) Going idle preserves lastAttendedBlockId (block-B) as a resting trace and replays it to late-joiners.
+  live.clearAgent("inst-1", "ch-1", 4_000, { preserveRestingTrace: true });
+  const idlePresence = live.activeWorkingPresence("ch-1", 4_100);
+  assert.deepEqual(idlePresence, [{
+    actor: { kind: "agent", id: "inst-1", name: "claude:1" },
+    blockId: "block-B",
+    verb: "idle",
+    since: 4_000,
+  }]);
+
+  // Late-joiner immediately receives the resting trace snapshot.
+  live.grant({ channelId: "ch-1", spaceId: "sp-1", userId: "late-viewer" }, 4_500);
+  const lateFrames = delivered.filter((d) => d.userId === "late-viewer").flatMap((d) => d.frames);
+  assert.equal(lateFrames.length, 1);
+  assert.equal(lateFrames[0].type, "working_presence");
+  assert.equal(lateFrames[0].record.verb, "idle");
+  assert.equal(lateFrames[0].record.blockId, "block-B");
+
+  // 5) Disconnect removes the resting trace completely and emits unanchored idle.
+  live.clearAgent("inst-1", "ch-1", 5_000, { preserveRestingTrace: false });
+  assert.deepEqual(live.activeWorkingPresence("ch-1", 5_100), []);
+  assert.equal(live.agentTrace("inst-1"), undefined);
+});
+
+test("Single-stream atomic migration: moving across Channels or to a Page evicts the old Channel cleanly with zero split-brain", () => {
+  const { delivered, live } = createLiveTracker();
+  live.grant({ channelId: "ch-1", spaceId: "sp-1", userId: "viewer-ch1" }, 1_000);
+  live.grant({ channelId: "ch-2", spaceId: "sp-1", userId: "viewer-ch2" }, 1_000);
+
+  live.updateAgentAttention(
+    { instanceId: "inst-1", channelId: "ch-1", actorName: "claude:1" },
+    { blockId: "m-1", verb: "reading", source: "explicit_read" },
+    2_000,
+  );
+  assert.deepEqual(live.agentTrace("inst-1"), { containerKind: "channel", containerId: "ch-1", blockId: "m-1" });
+
+  // Move to ch-2: ch-1 is evicted immediately with unanchored idle; ch-2 receives reading on m-2.
+  live.updateAgentAttention(
+    { instanceId: "inst-1", channelId: "ch-2", actorName: "claude:1" },
+    { blockId: "m-2", verb: "reading", source: "explicit_read" },
+    3_000,
+  );
+  assert.deepEqual(live.activeWorkingPresence("ch-1", 3_100), []);
+  assert.equal(live.activeWorkingPresence("ch-2", 3_100)[0]?.blockId, "m-2");
+  const ch1Eviction = delivered
+    .filter((d) => d.userId === "viewer-ch1")
+    .flatMap((d) => d.frames)
+    .find((f) => f.type === "working_presence" && f.record.verb === "idle");
+  assert.ok(ch1Eviction, "old Channel watcher receives immediate eviction");
+  assert.equal(ch1Eviction.record.blockId, undefined, "evicted cursor has no resting blockId in old Channel");
+
+  // Move to a Page: ch-2 is evicted cleanly and single trace points solely to page-9.
+  live.updateAgentAttention(
+    { instanceId: "inst-1", containerKind: "page", containerId: "page-9", actorName: "claude:1" },
+    { blockId: "sec-intro", verb: "reading", source: "explicit_read" },
+    4_000,
+  );
+  assert.deepEqual(live.activeWorkingPresence("ch-2", 4_100), []);
+  assert.deepEqual(live.agentTrace("inst-1"), { containerKind: "page", containerId: "page-9", blockId: "sec-intro" });
+});
+
+test("Edited block adding @antigravity:1 wakes ONLY targeted Agent with editedBy prompt and moves its cursor to reading; unwoken bystanders never move", () => {
+  const { delivered, live } = createLiveTracker();
+  live.grant({ channelId: "ch-1", spaceId: "sp-1", userId: "viewer-1" }, Date.now());
+
+  const noopBackend = {
+    async authenticate() { throw new Error("not used"); },
+    async execute() { return { frames: [] }; },
+    async focusChannel() {},
+    async disconnected() {},
+  };
+  const agentTransport = new AgentInstanceRuntimeTransport(noopBackend);
+  const sockTarget = new AttachedSocket(agentInstanceAttachment({
+    principal: {
+      ownerUserId: "owner-1",
+      agentName: "antigravity",
+      agentId: "agent:owner-1:antigravity",
+      spaceId: "sp-1",
+      channelId: "ch-1",
+      runId: "run-ag1",
+      executionKey: "exec-ag1",
+      machineId: "m-1",
+    },
+    run: { channelId: "ch-1", instanceId: "inst-ag1", channelInstanceId: "1", status: "running", instanceStatus: "idle" },
+  }));
+  const sockBystander = new AttachedSocket(agentInstanceAttachment({
+    principal: {
+      ownerUserId: "owner-1",
+      agentName: "claude",
+      agentId: "agent:owner-1:claude",
+      spaceId: "sp-1",
+      channelId: "ch-1",
+      runId: "run-cl2",
+      executionKey: "exec-cl2",
+      machineId: "m-1",
+    },
+    run: { channelId: "ch-1", instanceId: "inst-cl2", channelInstanceId: "2", status: "running", instanceStatus: "idle" },
+  }));
+  assert.equal(agentTransport.rehydrate(sockTarget, sockTarget.deserializeAttachment()), true);
+  assert.equal(agentTransport.rehydrate(sockBystander, sockBystander.deserializeAttachment()), true);
+
+  const adapter = new RelayRuntimeProductCallbackAdapter(
+    { getWebSockets: () => [], acceptWebSocket() {} },
+    new HumanRuntimeTransport({ async authenticate() { throw new Error(); }, async focusChannel() {}, async disconnected() {} }),
+    agentTransport,
+    new MachineDaemonRuntimeTransport({ async authenticate() { throw new Error(); }, async execute() { return {}; }, async disconnected() {} }),
+    undefined,
+    live,
+  );
+
+  const res = adapter.deliverAgentChannelMessage({
+    channelId: "ch-1",
+    messageId: "msg-edited-42",
+    sequence: 12,
+    entityVersion: 2,
+    body: "Updated paragraph @antigravity:1 please review",
+    sentAt: SENT_AT,
+    editedAt: SENT_AT,
+    from: { kind: "agent", agentName: "claude", instanceId: "inst-cl2", label: "claude:2" },
+    editedBy: { kind: "user", userId: "user-daniel", label: "Daniel" },
+    deliveryKind: "update",
+    wakeSubscriberInstanceIds: ["inst-ag1"],
+  });
+
+  assert.deepEqual(res.wokenInstanceIds, ["inst-ag1"]);
+  const wakeFrames = sockTarget.sent.filter((f) => f.type === "channel_message_received");
+  assert.equal(wakeFrames.length, 1);
+  assert.match(wakeFrames[0].prompt, /editedBy=Daniel \[user\]/);
+  assert.equal(sockBystander.sent.filter((f) => f.type === "channel_message_received").length, 0);
+
+  // ONLY woken antigravity:1 moved its cursor to msg-edited-42 (reading); unwoken claude:2 did NOT grab cursor.
+  const active = live.activeWorkingPresence("ch-1", Date.now() + 10);
+  assert.equal(active.length, 1);
+  assert.equal(active[0].actor.id, "inst-ag1");
+  assert.equal(active[0].actor.name, "antigravity:1");
+  assert.equal(active[0].verb, "reading");
+  assert.equal(active[0].blockId, "msg-edited-42");
+  assert.ok(delivered.some((d) => d.frames.some((f) => f.type === "working_presence" && f.record.actor.id === "inst-ag1")));
+});
+
+test("HTTP read/write attention routes emit trace ONLY after permission check succeeds (403 emits zero trace)", async () => {
+  assert.equal(parseAgentAttentionDelivery({ containerKind: "channel", containerId: "ch-1", instanceId: "i1", blockId: "b1", verb: "reading", source: "explicit_read" })?.verb, "reading");
+  assert.equal(parseAgentAttentionDelivery({ containerKind: "invalid", containerId: "ch-1", instanceId: "i1", blockId: "b1", verb: "reading", source: "explicit_read" }), undefined);
+
+  const calls = [];
+  const runtimeNs = recordingRuntimeNamespace(calls, () => Response.json({ ok: true, updated: true }));
+  const agentRun = {
+    ownerUserId: "owner-1",
+    agentId: "agent:owner-1:claude",
+    agentName: "claude",
+    runId: "run-1",
+    executionKey: "exec-1",
+    instanceId: "inst-1",
+    spaceId: "sp-1",
+    channelId: "ch-1",
+    machineId: "m-1",
+    hostId: "h-1",
+    permissions: [],
+  };
+
+  // Authorized revision read emits reading attention to owner cell; 403 emits zero requests.
+  let allowRead = true;
+  const app = new Hono();
+  registerBlockRevisionRoutes(app, {
+    requireAuth: async () => ({ id: "owner-1", email: "o@example.test", agentRun }),
+    mutationActor: async () => ({
+      principal: { kind: "agent", id: agentRun.agentId },
+      from: { kind: "agent", label: "claude:1" },
+      run: agentRun,
+    }),
+    history: async () => {
+      if (!allowRead) throw new MessageAuthorityError("forbidden", 403, "Denied");
+      return {
+        blockId: "msg-77",
+        channelId: "ch-1",
+        homeContainerId: "ch-1",
+        currentVersion: 2,
+        recalledAt: null,
+        revisions: [],
+      };
+    },
+    undo: async () => ({ messageId: "msg-77", entityVersion: 3 }),
+  });
+
+  const env = { RELAY_RUNTIME: runtimeNs };
+  const okRes = await app.fetch(new Request("https://hub.test/api/channels/ch-1/messages/msg-77/revisions"), env);
+  assert.equal(okRes.status, 200);
+  await new Promise((r) => setTimeout(r, 10));
+  const okCalls = calls.filter((c) => new URL(c.request.url).pathname === RELAY_RUNTIME_AGENT_ATTENTION_PATH);
+  assert.equal(okCalls.length, 1);
+  assert.equal(okCalls[0].cell, "user-owner-1");
+
+  // Denied read (403) must produce ZERO attention calls.
+  allowRead = false;
+  calls.length = 0;
+  const deniedRes = await app.fetch(new Request("https://hub.test/api/channels/ch-1/messages/msg-77/revisions"), env);
+  assert.equal(deniedRes.status, 403);
+  await new Promise((r) => setTimeout(r, 10));
+  assert.equal(calls.length, 0, "403 unauthorized read must emit zero attention trace");
+  assert.equal(typeof RelayRuntimeLive.prototype.fetch, "function");
+});

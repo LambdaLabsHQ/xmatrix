@@ -271,13 +271,12 @@ export function workingPresenceFromLiveFrame(
           : "idle"
   );
   const active = isActiveWorkingPresenceVerb(verb);
-  const blockId = active
-    ? explicit?.blockId
-      ?? frame.anchorMessageId
-      ?? frame.replyMessageId
-      ?? frame.workMessageId
-      ?? frame.replyToMessageId
-    : undefined;
+  const blockId =
+    explicit?.blockId
+    ?? frame.anchorMessageId
+    ?? frame.replyMessageId
+    ?? frame.workMessageId
+    ?? frame.replyToMessageId;
   const derivedObject = frame.state === "tool"
     ? [frame.toolName, frame.toolDetail].filter(Boolean).join(" · ") || undefined
     : undefined;

@@ -57,7 +57,9 @@ export function applyWorkingPresenceRecord(
   record: WorkingPresenceRecord,
 ): WorkingCursorState {
   const key = workingPresenceActorKey(record.actor);
-  if (!isActiveWorkingPresenceVerb(record.verb)) {
+  const keepRestingAgent = !isActiveWorkingPresenceVerb(record.verb) &&
+    record.actor.kind === "agent" && Boolean(record.blockId);
+  if (!isActiveWorkingPresenceVerb(record.verb) && !keepRestingAgent) {
     if (!state.records.has(key)) return state;
     const records = new Map(state.records);
     records.delete(key);
@@ -393,6 +395,7 @@ function pickPrimaryWorkingCursor(
     if (isWorkingCursorWaitingOnViewer(record, currentUserId)) return 4;
     if (record.verb === "editing") return 3;
     if (record.verb === "writing") return 2;
+    if (!isActiveWorkingPresenceVerb(record.verb)) return 0;
     return 1;
   };
   let primary = records[0]!;
@@ -460,18 +463,23 @@ export function workingCursorBlockPresentation(
     case "waiting":
       verbText = waitingOnViewer ? "在等你" : primary.waitingOn?.kind === "ci" ? "在等 CI" : "等待中";
       break;
+    case "idle":
+      verbText = "";
+      break;
     default:
       verbText = "在干活";
       break;
   }
   const suffix = records.length > 1 ? ` +${records.length - 1}` : "";
-  const showCaret = primary.verb !== "reading" && primary.verb !== "waiting";
+  const showCaret = isActiveWorkingPresenceVerb(primary.verb) &&
+    primary.verb !== "reading" && primary.verb !== "waiting";
   const primarySelection = extractWorkingPresenceSelection(primary);
+  const formattedVerb = verbText ? `${verbText}${suffix}` : suffix.trim();
   return {
-    text: `${rawName} ${verbText}${suffix}`,
+    text: formattedVerb ? `${rawName} ${formattedVerb}` : rawName,
     actorName: rawName,
     actorId: primary.actor.id,
-    verbText: `${verbText}${suffix}`,
+    verbText: formattedVerb,
     waitingOnViewer,
     color: workingCursorColor(primary, options?.actorColors),
     actorKind: primary.actor.kind,
@@ -903,7 +911,8 @@ export function activeWorkingCursorsByBlock(
 ): ReadonlyMap<string, readonly WorkingPresenceRecord[]> {
   const grouped = new Map<string, WorkingPresenceRecord[]>();
   for (const record of records) {
-    if (!isActiveWorkingPresenceVerb(record.verb) || !record.blockId) continue;
+    const isRestingAgent = !isActiveWorkingPresenceVerb(record.verb) && record.actor.kind === "agent";
+    if ((!isActiveWorkingPresenceVerb(record.verb) && !isRestingAgent) || !record.blockId) continue;
     if (record.actor.kind === "user" && options.excludeUserId && record.actor.id === options.excludeUserId) continue;
     const list = grouped.get(record.blockId);
     if (list) list.push(record);
