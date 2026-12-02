@@ -124,7 +124,12 @@ impl InboundChannelMessage {
                 },
             ),
         };
-        let context = agent_instance_connection::take_context_for_next_turn(&self.channel_id);
+        // Exclude the waking message itself when a prior `channel_message_updated`
+        // for the same in-place edited block landed right before this turn.
+        let context: Vec<_> = agent_instance_connection::take_context_for_next_turn(&self.channel_id)
+            .into_iter()
+            .filter(|entry| entry.message_id != self.message_id)
+            .collect();
         let evicted = agent_instance_connection::take_context_evicted_count(&self.channel_id);
         // What became of the replies the Agent marked comes first: its output is
         // confirmed by its input.

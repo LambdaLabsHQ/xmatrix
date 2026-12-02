@@ -464,22 +464,24 @@ impl ReaderContext {
 
 #[derive(Default)]
 struct ChannelDeliveryDeduper {
-    keys: HashSet<(String, String)>,
-    order: VecDeque<(String, String)>,
+    keys: HashSet<(String, String, u64)>,
+    order: VecDeque<(String, String, u64)>,
 }
 
 impl ChannelDeliveryDeduper {
     /// Returns false when this process already handed the exact committed
-    /// message to its runtime. A reconnect's catch-up replays what was never
-    /// acknowledged; what the runtime was handed is still queued there or was
-    /// delivered and acked, so its replay would be the same work twice. A
-    /// message this process never received is not here, and is recovered.
+    /// message revision (`channel_id`, `message_id`, `entity_version`) to its
+    /// runtime. A reconnect's catch-up replays the same revision so it is
+    /// dropped, while a later in-place edit of the same `message_id` carries a
+    /// higher `entity_version` and starts a new turn.
     fn accept(&mut self, server_msg: &AgentInstanceServerMessage) -> bool {
         let key = match server_msg {
             AgentInstanceServerMessage::ChannelMessageReceived { message, .. }
-            | AgentInstanceServerMessage::ChannelHistoryReplay { message, .. } => {
-                (message.channel_id.clone(), message.message_id.clone())
-            }
+            | AgentInstanceServerMessage::ChannelHistoryReplay { message, .. } => (
+                message.channel_id.clone(),
+                message.message_id.clone(),
+                message.entity_version.unwrap_or(1),
+            ),
             _ => return true,
         };
         if !self.keys.insert(key.clone()) {
