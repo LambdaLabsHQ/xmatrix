@@ -72,7 +72,6 @@ function classifyNornCodeNode(node: PositionedMdastNode): {
  * - Preserves every non-whitespace byte (any uncovered gap becomes a verbatim
  *   `raw` block).
  * - Aligns heading slugs and enclosing section slugs with `pageBlocks(markdown)`.
- * @dormant Phase 3a page blockizer; Phase 3b wires page dual-write & cutover.
  */
 export function splitPageMarkdownToBlocks(markdown: string): PageMarkdownBlock[] {
   const normalized = markdown.replace(/\r\n?/gu, "\n");
@@ -158,7 +157,6 @@ export function splitPageMarkdownToBlocks(markdown: string): PageMarkdownBlock[]
 /**
  * Reassemble a Page's Markdown purely from ordered block bodies (zero hidden
  * separator metadata). Empty block lists reassemble to `""`.
- * @dormant Phase 3a page blockizer; Phase 3b wires page dual-write & cutover.
  */
 export function reassemblePageMarkdownFromBlocks(
   blocks: readonly Pick<PageMarkdownBlock, "body">[],

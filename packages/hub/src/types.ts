@@ -225,5 +225,11 @@ export interface Env {
   BLOCK_REVISIONS_ENABLED?: string;
   /** Comma-separated Space ids allowed to write/read Phase 2 block_revisions when BLOCK_REVISIONS_ENABLED is unset. */
   BLOCK_REVISIONS_SPACE_IDS?: string;
+  /** Phase 3b Page unified block storage global toggle ("true" enables all Spaces, "false" forces OFF everywhere; unset defaults to OFF unless listed in PAGE_BLOCKS_SPACE_IDS). */
+  PAGE_BLOCKS_ENABLED?: string;
+  /** Comma-separated Space ids allowed to store new/edited Pages in storage_mode='blocks' when PAGE_BLOCKS_ENABLED is unset. */
+  PAGE_BLOCKS_SPACE_IDS?: string;
+  /** Phase 3b rollback safety switch ("false" disables page_revisions.body mirror writes; unset/true defaults ON). */
+  PAGE_BLOCKS_MIRROR_REVISIONS?: string;
   XMATRIX_SECRET_CATALOG_KEY?: string;
 }

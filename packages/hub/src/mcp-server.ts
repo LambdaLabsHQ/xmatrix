@@ -4,6 +4,7 @@ import { readChannelCatalogForPrincipal } from "./channel-catalog-read";
 import { channelMessageHistory, channelMessageResult } from "./channel-messages";
 import { appOrigin, hubAuthBaseUrl } from "./deployment-origins";
 import { pageDatabaseOptions } from "./index-routes-pages";
+import { pageRepositoryOptions } from "./page-blocks-flag";
 import { McpToolError, serveMcp, type McpTool, type McpToolResult } from "./mcp-jsonrpc";
 import { createPostgresAuthorityDatabase } from "./postgres-authority-fleet";
 import { runPrincipalOf } from "./run-principal";
@@ -153,7 +154,7 @@ function pick(value: unknown, keys: readonly string[]): Record<string, unknown> 
  */
 export function mcpServer(env: Env, caller: McpCaller, dispatch: (request: Request) => Promise<Response>) {
   const principal = runPrincipalOf(caller.user);
-  const pages = () => new PostgresPageRepository(createPostgresAuthorityDatabase(env, pageDatabaseOptions));
+  const pages = () => new PostgresPageRepository(createPostgresAuthorityDatabase(env, pageDatabaseOptions), pageRepositoryOptions(env));
   const pageLink = (spaceId: string, pageId: string) =>
     `${appOrigin(env)}/app/${encodeURIComponent(spaceId)}/pages?page=${encodeURIComponent(pageId)}`;
   const requestId = () => crypto.randomUUID();
