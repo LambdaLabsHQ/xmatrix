@@ -1,0 +1,361 @@
+"use client";
+
+import { memo, useCallback, useEffect, useRef, useState } from "react";
+import { Loader2, Mic, MicOff, PhoneOff, Radio, ChevronUp, ChevronDown } from "lucide-react";
+import type { CodexVoiceAvailability } from "@xmatrix/protocol";
+import { useAuthToken } from "@/lib/auth-context";
+import { actionClass } from "@/components/ui/action-tone";
+import { statusInkClass } from "@/components/ui/status-tone";
+import { cn } from "@/lib/utils";
+import {
+  CodexVoiceSession,
+  fetchCodexVoiceStatus,
+  sendVoiceMessageToChannel,
+  type VoiceTranscriptEntry,
+} from "./codex-voice-client";
+import {
+  buildVoiceSystemInstructions,
+  captureViewportSnapshot,
+  createViewportController,
+  formatViewportContext,
+  parseVoiceDirectives,
+  stripVoiceDirectives,
+  type ViewportController,
+  type VoiceContainerKind,
+} from "./viewport-bridge";
+
+type VoiceUiState = "idle" | "connecting" | "live" | "muted" | "error";
+
+export const CodexVoiceControl = memo(function CodexVoiceControl({
+  spaceId,
+  containerKind,
+  containerId,
+  containerTitle,
+}: {
+  spaceId: string;
+  containerKind: VoiceContainerKind;
+  containerId: string;
+  containerTitle: string;
+}) {
+  const token = useAuthToken();
+  const [availability, setAvailability] = useState<CodexVoiceAvailability | null>(null);
+  const [uiState, setUiState] = useState<VoiceUiState>("idle");
+  const [detail, setDetail] = useState<string | null>(null);
+  const [lastAction, setLastAction] = useState<string | null>(null);
+  const [unavailableOpen, setUnavailableOpen] = useState(false);
+  const [transcriptOpen, setTranscriptOpen] = useState(false);
+  const [transcripts, setTranscripts] = useState<VoiceTranscriptEntry[]>([]);
+
+  const sessionRef = useRef<CodexVoiceSession | null>(null);
+  const viewportRef = useRef<ViewportController | null>(null);
+  const focusedBlockIdRef = useRef<string | undefined>(undefined);
+  const lastContextDigestRef = useRef<string>("");
+  const containerRef = useRef({ containerKind, containerId, containerTitle });
+  containerRef.current = { containerKind, containerId, containerTitle };
+
+  const refreshAvailability = useCallback(async () => {
+    if (!token || !spaceId) return null;
+    try {
+      const next = await fetchCodexVoiceStatus(spaceId, token);
+      setAvailability(next);
+      return next;
+    } catch {
+      return null;
+    }
+  }, [spaceId, token]);
+
+  useEffect(() => {
+    if (!token || !spaceId) return;
+    const abort = new AbortController();
+    void fetchCodexVoiceStatus(spaceId, token, abort.signal)
+      .then((next) => setAvailability(next))
+      .catch(() => {});
+    return () => abort.abort();
+  }, [spaceId, token]);
+
+  useEffect(() => {
+    return () => {
+      viewportRef.current?.dispose();
+      viewportRef.current = null;
+      void sessionRef.current?.stop();
+      sessionRef.current = null;
+    };
+  }, []);
+
+  // Keep viewport context synced to the live session when container or scroll changes.
+  useEffect(() => {
+    if (uiState !== "live" && uiState !== "muted") return;
+    viewportRef.current?.dispose();
+    viewportRef.current = createViewportController(containerKind);
+
+    const pushViewportContext = () => {
+      const activeSession = sessionRef.current;
+      if (!activeSession) return;
+      const snap = captureViewportSnapshot(containerKind, containerId, containerTitle);
+      if (!snap) return;
+      const formatted = formatViewportContext(snap);
+      if (formatted === lastContextDigestRef.current) return;
+      lastContextDigestRef.current = formatted;
+      void activeSession.appendContext("developer", formatted);
+    };
+
+    pushViewportContext();
+    const timer = setInterval(pushViewportContext, 2_500);
+    return () => {
+      clearInterval(timer);
+    };
+  }, [containerId, containerKind, containerTitle, uiState]);
+
+  const appendTranscript = useCallback((entry: VoiceTranscriptEntry) => {
+    setTranscripts((prev) => [...prev.slice(-19), entry]);
+  }, []);
+
+  const handleDirectives = useCallback(async (rawText: string) => {
+    const directives = parseVoiceDirectives(rawText);
+    for (const directive of directives) {
+      if (directive.kind === "send") {
+        if (containerRef.current.containerKind === "channel" && token) {
+          try {
+            await sendVoiceMessageToChannel({
+              channelId: containerRef.current.containerId,
+              body: directive.text,
+              token,
+              underMessageId: focusedBlockIdRef.current,
+            });
+            setLastAction("Sent to channel");
+          } catch {
+            setLastAction("Failed to send message");
+          }
+        }
+        continue;
+      }
+      const outcome = viewportRef.current?.execute(directive);
+      if (outcome) {
+        if (outcome.focusedBlockId) focusedBlockIdRef.current = outcome.focusedBlockId;
+        setLastAction(outcome.label);
+      }
+    }
+  }, [token]);
+
+  const stopVoice = useCallback(async () => {
+    const active = sessionRef.current;
+    sessionRef.current = null;
+    viewportRef.current?.dispose();
+    viewportRef.current = null;
+    focusedBlockIdRef.current = undefined;
+    lastContextDigestRef.current = "";
+    setUiState("idle");
+    setDetail(null);
+    setLastAction(null);
+    if (active) await active.stop();
+  }, []);
+
+  const startVoice = useCallback(async () => {
+    if (!token) return;
+    setUnavailableOpen(false);
+    const current = availability?.available ? availability : await refreshAvailability();
+    if (!current || !current.available) {
+      setUnavailableOpen(true);
+      return;
+    }
+
+    await stopVoice();
+    setTranscripts([]);
+    setDetail(`Connecting via ${current.machineName}…`);
+    viewportRef.current = createViewportController(containerKind);
+
+    const snapshot = captureViewportSnapshot(containerKind, containerId, containerTitle);
+    const instructions = buildVoiceSystemInstructions(snapshot);
+    if (snapshot) lastContextDigestRef.current = formatViewportContext(snapshot);
+
+    const session = new CodexVoiceSession({
+      spaceId,
+      machineId: current.machineId,
+      token,
+      callbacks: {
+        onStateChange(next, message) {
+          if (next === "closed") {
+            setUiState("idle");
+            setDetail(null);
+            return;
+          }
+          setUiState(next);
+          setDetail(message ?? (next === "live" ? `Live · ${current.machineName}` : next === "muted" ? `Muted · ${current.machineName}` : null));
+        },
+        onTranscript(entry) {
+          appendTranscript(entry);
+        },
+        onAssistantText(text) {
+          void handleDirectives(text);
+          const clean = stripVoiceDirectives(text);
+          if (clean) {
+            appendTranscript({ id: crypto.randomUUID(), role: "assistant", text: clean, at: Date.now() });
+          }
+        },
+        onDelegation(itemId, text) {
+          const snap = captureViewportSnapshot(
+            containerRef.current.containerKind,
+            containerRef.current.containerId,
+            containerRef.current.containerTitle,
+          );
+          void handleDirectives(text);
+          const reply = snap
+            ? `Viewport updated.\n${formatViewportContext(snap)}`
+            : "Handled in current xMatrix view.";
+          session.sendDelegationResult(itemId, reply);
+        },
+      },
+    });
+    sessionRef.current = session;
+    await session.start({ instructions });
+  }, [appendTranscript, availability, containerId, containerKind, containerTitle, handleDirectives, refreshAvailability, spaceId, stopVoice, token]);
+
+  if (!token || !spaceId) return null;
+
+  const isActive = uiState === "connecting" || uiState === "live" || uiState === "muted";
+  const isAvailable = availability?.available === true;
+  const buttonTitle = isActive
+    ? "Stop Codex Voice"
+    : isAvailable
+      ? `Start live Codex Voice (${availability.machineName})`
+      : availability?.message ?? "Codex Voice requires your own online machine with Codex signed in";
+
+  return (
+    <div className="relative inline-flex items-center">
+      <button
+        type="button"
+        data-testid="codex-voice-button"
+        title={buttonTitle}
+        aria-label={buttonTitle}
+        aria-pressed={isActive}
+        onClick={() => {
+          if (isActive) {
+            void stopVoice();
+          } else {
+            void startVoice();
+          }
+        }}
+        className={cn(
+          "relative flex h-8 items-center gap-1.5 rounded px-2 text-xs font-medium transition-colors",
+          isActive
+            ? "bg-primary text-primary-foreground hover:opacity-90"
+            : isAvailable
+              ? "text-muted-foreground hover:bg-muted hover:text-foreground"
+              : "text-muted-foreground/55 hover:bg-muted/60 hover:text-muted-foreground",
+        )}
+      >
+        {uiState === "connecting" ? (
+          <Loader2 className="size-4 animate-spin" aria-hidden="true" />
+        ) : isActive ? (
+          <Radio className="size-4" aria-hidden="true" />
+        ) : (
+          <Mic className="size-4" aria-hidden="true" />
+        )}
+        <span className="hidden sm:inline">{isActive ? "Live" : "Voice"}</span>
+      </button>
+
+      {unavailableOpen && availability && !availability.available && (
+        <div
+          role="dialog"
+          aria-label="Codex Voice unavailable"
+          data-testid="codex-voice-unavailable"
+          className="absolute top-10 right-0 z-50 w-72 rounded-lg border border-border bg-popover p-3 text-xs text-popover-foreground shadow-lg"
+        >
+          <p className="font-semibold text-foreground">Codex Voice unavailable</p>
+          <p className="mt-1 leading-relaxed text-muted-foreground">{availability.message}</p>
+          <div className="mt-2.5 flex items-center justify-end gap-2">
+            <button
+              type="button"
+              onClick={() => void refreshAvailability()}
+              className="rounded px-2 py-1 text-xs font-medium text-muted-foreground hover:bg-muted hover:text-foreground"
+            >
+              Recheck
+            </button>
+            <button
+              type="button"
+              onClick={() => setUnavailableOpen(false)}
+              className="rounded bg-primary px-2.5 py-1 text-xs font-medium text-primary-foreground hover:opacity-90"
+            >
+              Close
+            </button>
+          </div>
+        </div>
+      )}
+
+      {(isActive || uiState === "error") && (
+        <div
+          data-testid="codex-voice-dock"
+          className="fixed right-5 bottom-5 z-50 flex w-80 max-w-[calc(100vw-2rem)] flex-col rounded-xl border border-border bg-card text-card-foreground shadow-xl"
+        >
+          <div className="flex items-center gap-2 px-3 py-2.5">
+            <span
+              className={statusInkClass(
+                uiState === "error"
+                  ? "alert"
+                  : uiState === "live" || uiState === "connecting"
+                    ? "attention"
+                    : "secondary",
+                cn(
+                  "size-2.5 shrink-0 rounded-full bg-current",
+                  (uiState === "live" || uiState === "connecting") && "animate-pulse",
+                ),
+              )}
+            />
+            <div className="min-w-0 flex-1">
+              <p className="truncate text-xs font-semibold text-foreground">
+                {detail ?? (uiState === "error" ? "Voice connection failed" : "Codex Voice")}
+              </p>
+              {lastAction && (
+                <p className="truncate text-[11px] text-muted-foreground">{lastAction}</p>
+              )}
+            </div>
+            {transcripts.length > 0 && (
+              <button
+                type="button"
+                aria-label={transcriptOpen ? "Hide transcript" : "Show transcript"}
+                onClick={() => setTranscriptOpen((open) => !open)}
+                className="flex size-7 items-center justify-center rounded text-muted-foreground hover:bg-muted hover:text-foreground"
+              >
+                {transcriptOpen ? <ChevronDown className="size-4" /> : <ChevronUp className="size-4" />}
+              </button>
+            )}
+            {isActive && (
+              <button
+                type="button"
+                aria-label={uiState === "muted" ? "Unmute microphone" : "Mute microphone"}
+                onClick={() => sessionRef.current?.setMuted(uiState !== "muted")}
+                className="flex size-7 items-center justify-center rounded text-muted-foreground hover:bg-muted hover:text-foreground"
+              >
+                {uiState === "muted" ? <MicOff className="size-4 text-destructive" /> : <Mic className="size-4" />}
+              </button>
+            )}
+            <button
+              type="button"
+              aria-label="End Codex Voice"
+              onClick={() => void stopVoice()}
+              className={actionClass({ variant: "danger", size: "icon-sm" })}
+            >
+              <PhoneOff className="size-4" />
+            </button>
+          </div>
+          {transcriptOpen && transcripts.length > 0 && (
+            <div className="max-h-44 space-y-1.5 overflow-y-auto border-t border-border px-3 py-2 text-xs">
+              {transcripts.map((entry) => (
+                <p
+                  key={entry.id}
+                  className={cn(
+                    "leading-relaxed",
+                    entry.role === "user" ? "text-foreground" : "text-muted-foreground",
+                  )}
+                >
+                  <span className="font-semibold">{entry.role === "user" ? "You: " : "Voice: "}</span>
+                  {entry.text}
+                </p>
+              ))}
+            </div>
+          )}
+        </div>
+      )}
+    </div>
+  );
+});

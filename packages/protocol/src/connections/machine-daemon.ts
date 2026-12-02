@@ -720,6 +720,31 @@ export interface MachineDaemonLogExcerptResultReport {
   relayLease?: MachineDaemonCommandLease;
 }
 
+/**
+ * Full-duplex Codex voice signaling or sideband context step routed to the
+ * signed-in owner's own online Machine running Codex.
+ */
+export interface MachineDaemonCodexVoiceCommand {
+  type: "machine_codex_voice";
+  requestId: string;
+  sessionId: string;
+  action: import("../codex-voice.js").CodexVoiceAction;
+  sdpOffer?: string;
+  voice?: string;
+  instructions?: string;
+  initialItems?: import("../codex-voice.js").CodexVoiceInitialItem[];
+  role?: import("../codex-voice.js").CodexVoiceRole;
+  text?: string;
+  relayLease?: MachineDaemonCommandLease;
+}
+
+export interface MachineDaemonCodexVoiceResultReport {
+  type: "machine_codex_voice_result";
+  requestId: string;
+  result: import("../codex-voice.js").CodexVoiceResult;
+  relayLease?: MachineDaemonCommandLease;
+}
+
 /** One bounded piece of text work for a fresh, tool-less harness process. */
 export interface MachineDaemonTextTaskCommand {
   type: "machine_text_task";
@@ -754,6 +779,7 @@ export interface MachineDaemonQuotaProbeResultReport {
 export type MachineDaemonClientMessage =
   | MachineDaemonSleepResultReport
   | MachineDaemonLogExcerptResultReport
+  | MachineDaemonCodexVoiceResultReport
   | MachineDaemonHarnessActionResultReport
   | MachineDaemonWorktreeActionResultReport
   | MachineDaemonTextTaskResultReport
@@ -800,6 +826,7 @@ export interface MachineDaemonHandoffRelayCommand {
 export type MachineDaemonServerMessage =
   | MachineDaemonSleepCommand
   | MachineDaemonLogExcerptCommand
+  | MachineDaemonCodexVoiceCommand
   | MachineDaemonHarnessActionCommand
   | MachineDaemonWorktreeActionCommand
   | MachineDaemonTextTaskCommand

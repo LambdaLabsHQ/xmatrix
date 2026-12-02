@@ -12,6 +12,7 @@ import type { CreateAction } from "./list-create";
 import { useGlobalSearchClearance } from "./global-search-clearance";
 import { StarAsk, openRepositoryToStar, useStarPrompt } from "./star-prompt";
 import { BetaTag } from "./status-tag";
+import { CodexVoiceControl } from "@/components/voice/codex-voice-control";
 import { statusInkClass } from "@/components/ui/status-tone";
 
 import {
@@ -1395,6 +1396,14 @@ export const ChannelHeader = memo(function ChannelHeader({
         )}
       </div>
       <div className="app-channel-header-actions ml-auto flex shrink-0 items-center justify-end gap-1">
+        {channel && (
+          <CodexVoiceControl
+            spaceId={channel.spaceId}
+            containerKind="channel"
+            containerId={channel.id}
+            containerTitle={channelHeading}
+          />
+        )}
         <button
           type="button"
           title={agentAttentionCount > 0 ? `Channel details (${agentAttentionCount} agent needs attention)` : "Channel details"}

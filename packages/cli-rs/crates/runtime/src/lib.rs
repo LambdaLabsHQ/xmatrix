@@ -64,6 +64,7 @@ use runtime_goal_inbox::{
 };
 mod runtime_daemon_harness_action;
 pub use runtime_daemon_harness_action::{apply_local, local_inventory};
+mod runtime_daemon_codex_voice;
 mod runtime_daemon_harness_inventory;
 mod runtime_daemon_harness_login;
 mod runtime_daemon_harness_policy;
