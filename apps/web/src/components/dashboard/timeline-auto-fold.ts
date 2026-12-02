@@ -1,13 +1,8 @@
 import {
-  isActiveWorkingPresenceVerb,
-  messageReferenceSpans,
   stripMarkdownImages,
   stripMarkdownLinks,
   stripSummonMentions,
   type GitHubPullRequestPendingReview,
-  type PageMessageEdit,
-  type SerializedAgentMessageExecution,
-  type WorkingPresenceRecord,
 } from "@xmatrix/protocol";
 import {
   timelineItemActivity,
@@ -16,23 +11,15 @@ import {
   timelineItemWorkflowRun,
 } from "./conversation-activity-rows";
 import { liveWorkOf } from "./live-reply-rows";
-import { formatWorkingCursorElapsed } from "./working-cursor-state";
 import type { TimelineItem } from "./workspace-shell-message-model";
 
 /**
- * Pure cross-event timeline auto-folding (design page §「做完自动折叠」).
+ * Pure PR lifecycle auto-folding and changes-since indexing.
  *
- * Three tiers:
- * 1. Completed task -> 1 summary line:
- *    human request + same-execution work blocks & replies fold once every Run
- *    sent a final reply and no approval, question, or CI check remains open.
- *    Process acknowledgments ("收到", work blocks, intermediate updates) stay
- *    hidden until expanded.
- * 2. Pull request lifecycle -> 1 current-status line:
- *    non-contiguous opened / follow / CI / merged / closed / release events for
- *    the same PR merge into one row showing only the latest status. Human PR
- *    reviews and comments carry words and are never folded away.
- * 3. Unfinished, waiting, or unread items stay expanded.
+ * Prose messages (human prompts, Agent replies, discussions) are NEVER folded
+ * away; only noisy non-contiguous GitHub PR lifecycle events (opened / follow /
+ * CI / merged / closed / release) collapse into one current-status row per PR.
+ * Human PR reviews and comments carry words and stay visible.
  */
 
 export type PrLifecycleStatus =
@@ -45,46 +32,11 @@ export type PrLifecycleStatus =
 
 export type PrReviewState = "pending_review" | "changes_requested" | "approved" | "settled";
 
-export interface CompletedTaskPageLink {
-  pageId: string;
-  title?: string;
-  section?: string;
-}
-
-export interface CompletedTaskFoldSummary {
-  /** First meaningful sentence of the human request. */
-  requestLead: string;
-  /** First meaningful sentence of the final conclusion. */
-  conclusionLead: string;
-  /** Distinct Agent labels that concluded the task. */
-  actors: string[];
-  /** Elapsed wall-clock time from request/start to final reply. */
-  durationMs?: number;
-  /** Compact duration label (`12s`, `4m`, `1h 5m`). */
-  durationLabel?: string;
-  /** Crystallized page/section pointer when the conclusion updated or cited a page. */
-  pageLink?: CompletedTaskPageLink;
-  /** Rendered one-line summary (`请求第一句 → 结论第一句 · 谁 · 用时`). */
-  line: string;
-}
-
 export type AutoFoldEntry =
   | {
       kind: "item";
       id: string;
       item: TimelineItem;
-    }
-  | {
-      kind: "completed_task";
-      id: string;
-      collapsed: boolean;
-      request: TimelineItem;
-      conclusion: TimelineItem;
-      /** Every block belonging to this task in original timeline order. */
-      items: TimelineItem[];
-      /** Intermediate work blocks & process replies ("收到", progress updates) hidden while collapsed. */
-      processItems: TimelineItem[];
-      summary: CompletedTaskFoldSummary;
     }
   | {
       kind: "pr_lifecycle";
@@ -107,24 +59,12 @@ export type AutoFoldEntry =
     };
 
 export interface AutoFoldContext {
-  /** Authoritative execution records (`AgentInvocationQueryPage.executions`). */
-  executions?: readonly SerializedAgentMessageExecution[];
-  /** Live working-presence records in this channel; active cursors keep their task expanded. */
-  activeWorkingPresence?: readonly WorkingPresenceRecord[];
-  /** Page edits authored by messages (`useMessagePageEdits`). */
-  pageEditsByMessage?: ReadonlyMap<string, readonly PageMessageEdit[]>;
-  /** Optional known page titles for inline `page:<id>` references. */
-  pageTitlesById?: ReadonlyMap<string, string>;
-  /** Last-read sequence watermark: blocks with `sequence > lastReadSequence` stay expanded. */
+  /** Last-read sequence watermark: unread PR lifecycle rows stay expanded (`needsAttention`). */
   lastReadSequence?: number;
   /** Explicit unread message ids (complement to `lastReadSequence`). */
   unreadMessageIds?: ReadonlySet<string>;
-  /** Explicit message ids known to hold open approval/wait cards. */
-  pendingApprovalMessageIds?: ReadonlySet<string>;
-  /** Group ids (`fold-task:...` or `fold-pr:...`) manually expanded by the reader. */
+  /** Group ids (`fold-pr:...`) manually expanded by the reader. */
   expandedGroupIds?: ReadonlySet<string>;
-  /** Optional tail count of most recent timeline blocks kept expanded regardless of completion. */
-  keepRecentTailCount?: number;
   /**
    * Controls when bare PR events emit a `pr_lifecycle` row:
    * - `"all"` (default): every bare PR event emits a `pr_lifecycle` row.
@@ -132,29 +72,11 @@ export interface AutoFoldContext {
    *   preserving single-row native `PullRequestSlip` rows untouched.
    */
   prCollapseMode?: "all" | "multi_event";
-  /**
-   * When true, a human request folds into `completed_task` only if authoritative
-   * `executions` confirm completion with `finalReply`, OR if intermediate process
-   * items (work blocks, "收到" acks, `[result]` receipts) sit between request and
-   * conclusion — leaving simple 1-turn Q&A blocks untouched for `#2418` `↳` provenance.
-   */
-  requireExecutionOrProcess?: boolean;
 }
 
 type PrRef = { repository: string; number: number; url: string };
 
-const REQUEST_LEAD_MAX_CHARS = 56;
 const CONCLUSION_LEAD_MAX_CHARS = 72;
-
-/** Short process-only acknowledgments that never stand as a final conclusion on their own. */
-const PROCESS_ACK_PATTERN =
-  /^(?:收到|好的|明白|了解|知道了|正在处理|处理中|开始做|马上处理|ok|okay|got it|on it|ack|acknowledged|working on it)[！!。.,，…\s]*$/iu;
-
-/** Short standby receipts (e.g. `收到，工作区已同步到干净 origin/main（0f0291372）待命。`) that must not swallow a substantive Agent summary. */
-const STANDBY_ACK_PREFIX_PATTERN =
-  /^(?:收到|好的|明白|了解|知道了|ok|okay|got it|ack|acknowledged)(?:[！!。.,，、：\s]|$)/iu;
-const STANDBY_ACK_HINT_PATTERN =
-  /(?:待命|就位|已同步|保持待命|standby|standing by|ready|synced)/iu;
 
 const PR_STATUS_LABELS: Record<PrLifecycleStatus, string> = {
   opened: "已开启",
@@ -179,7 +101,6 @@ const PR_URL_IN_TEXT = /https:\/\/github\.com\/([A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+
 const RELEASE_TAG_IN_TEXT = /\b(v?\d+\.\d+\.\d+(?:-beta\.\d+)?|beta\.\d+)\b/iu;
 const COMMIT_SHA_IN_RELEASE = /\b(?:from|at|commit)\s+([0-9a-f]{7,40})\b/iu;
 const BARE_RESULT_RECEIPT_LINE = /^\[result\]\s+.+$/iu;
-const SECTION_QUOTED = /「([^」]{1,40})」/u;
 
 export interface ChangeSinceItem {
   kind: "added" | "edited";
@@ -203,30 +124,12 @@ export interface ChangesSinceSummary {
   blockChangeKindById: ReadonlyMap<string, "added" | "edited">;
   /** Combined jump list (edited old blocks first, then newly added blocks). */
   jumpList: ChangeSinceItem[];
-  /** Top banner line (`你离开后：新增 N 块，改动 M 块`), or undefined when nothing changed. */
+  /** Top banner line, or undefined when nothing changed. */
   summaryLine?: string;
-}
-
-function itemKey(item: TimelineItem): string {
-  return item.messageId ?? item.id;
-}
-
-function parentIdOf(item: TimelineItem): string | undefined {
-  const metaParent = item.metadata?.parentMessageId;
-  if (typeof metaParent === "string" && metaParent.trim()) return metaParent.trim();
-  const explicit = (item as TimelineItem & { parentMessageId?: string }).parentMessageId;
-  if (typeof explicit === "string" && explicit.trim()) return explicit.trim();
-  return item.replyToMessageId ?? item.replyTo?.messageId;
 }
 
 function isWorkItem(item: TimelineItem): boolean {
   return (timelineItemActivity(item)?.kind === "work" && !item.recalledAt) || Boolean(liveWorkOf(item.metadata));
-}
-
-function isInProgressWork(item: TimelineItem): boolean {
-  if (liveWorkOf(item.metadata)) return true;
-  const activity = timelineItemActivity(item);
-  return activity?.kind === "work" && activity.inProgress === true;
 }
 
 function isUnreadItem(item: TimelineItem, context: AutoFoldContext): boolean {
@@ -242,20 +145,7 @@ function isUnreadItem(item: TimelineItem, context: AutoFoldContext): boolean {
   return false;
 }
 
-function hasOpenCardOrApproval(item: TimelineItem, context: AutoFoldContext): boolean {
-  if (item.recalledAt) return false;
-  if (item.messageId && context.pendingApprovalMessageIds?.has(item.messageId)) return true;
-  const meta = item.metadata;
-  if (!meta) return false;
-  const hasNoticeOutcome = Boolean(item.commandNotices?.some((notice) => notice.body?.trim()));
-  if (meta.nornRequest && typeof meta.nornRequest === "object" && !hasNoticeOutcome) return true;
-  if (meta.kind === "xmatrix.questionnaire.v1" && !item.questionnaireState) return true;
-  if ((meta.secretRequest || meta.secretAccessRequest || meta.crossSpaceRead) && !hasNoticeOutcome) return true;
-  if (meta.awaitsResponse === true && !hasNoticeOutcome) return true;
-  return false;
-}
-
-/** Whether a block is a bare runtime receipt (e.g. `[result] Interrupted @agent:1`) that should fold with its task. */
+/** Whether a block is a bare runtime receipt (e.g. `[result] Interrupted @agent:1`). */
 export function isBareReceiptItem(item: TimelineItem): boolean {
   if (item.recalledAt) return false;
   const lines = item.body
@@ -264,20 +154,6 @@ export function isBareReceiptItem(item: TimelineItem): boolean {
     .filter((line) => line.length > 0);
   if (lines.length === 0) return false;
   return lines.every((line) => BARE_RESULT_RECEIPT_LINE.test(line));
-}
-
-function isProcessAckBody(body: string): boolean {
-  const cleaned = stripFormatting(body);
-  if (!cleaned) return true;
-  if (BARE_RESULT_RECEIPT_LINE.test(cleaned)) return true;
-  return PROCESS_ACK_PATTERN.test(cleaned);
-}
-
-function isStandbyAckBody(body: string): boolean {
-  if (isProcessAckBody(body)) return true;
-  const cleaned = stripFormatting(body);
-  if (!cleaned || [...cleaned].length > 80) return false;
-  return STANDBY_ACK_PREFIX_PATTERN.test(cleaned) && STANDBY_ACK_HINT_PATTERN.test(cleaned);
 }
 
 function stripFormatting(raw: string): string {
@@ -315,13 +191,6 @@ export function extractLeadSentence(body: string, maxChars: number): string {
   const chars = [...sentence];
   if (chars.length <= maxChars) return sentence;
   return `${chars.slice(0, Math.max(1, maxChars - 1)).join("").trimEnd()}…`;
-}
-
-/** Formats an elapsed millisecond interval into compact `12s` / `4m` / `1h 5m` text. */
-export function formatAutoFoldDuration(durationMs: number | undefined): string | undefined {
-  if (durationMs === undefined || !Number.isFinite(durationMs) || durationMs < 0) return undefined;
-  const roundedSeconds = Math.max(1, Math.round(durationMs / 1_000));
-  return formatWorkingCursorElapsed(0, roundedSeconds * 1_000);
 }
 
 export function prFactKey(ref: Pick<PrRef, "repository" | "number">): string {
@@ -556,183 +425,16 @@ function formatPrStatusLabel(status: PrLifecycleStatus, releaseLabel?: string): 
   return PR_STATUS_LABELS[status];
 }
 
-function extractTaskPageLink(
-  items: readonly TimelineItem[],
-  conclusion: TimelineItem,
-  context: AutoFoldContext,
-): CompletedTaskPageLink | undefined {
-  // 1. Authoritative page edits recorded against conclusion or task items.
-  if (context.pageEditsByMessage) {
-    const ordered = [conclusion, ...[...items].reverse().filter((item) => item !== conclusion)];
-    for (const item of ordered) {
-      const edits = item.messageId ? context.pageEditsByMessage.get(item.messageId) : undefined;
-      const first = edits?.[0];
-      if (first) {
-        const section = SECTION_QUOTED.exec(conclusion.body)?.[1];
-        return {
-          pageId: first.pageId,
-          title: first.title,
-          ...(section ? { section } : {}),
-        };
-      }
-    }
-  }
-
-  // 2. Inline `page:<id>` reference cited in the final conclusion.
-  for (const span of messageReferenceSpans(conclusion.body)) {
-    if (span.kind !== "page") continue;
-    const title = context.pageTitlesById?.get(span.pageId);
-    const section = SECTION_QUOTED.exec(conclusion.body)?.[1];
-    return {
-      pageId: span.pageId,
-      ...(title ? { title } : {}),
-      ...(section ? { section } : {}),
-    };
-  }
-  return undefined;
-}
-
-function collectPrRefsTouchedByItems(items: readonly TimelineItem[]): string[] {
-  const keys = new Set<string>();
-  for (const item of items) {
-    const direct = timelineItemPullRequest(item);
-    if (direct) {
-      keys.add(prFactKey(direct));
-      continue;
-    }
-    const refMatch = PR_REF_IN_TEXT.exec(item.body) ?? PR_URL_IN_TEXT.exec(item.body);
-    if (refMatch) {
-      keys.add(`${refMatch[1]!.toLowerCase()}#${refMatch[2]}`);
-    }
-  }
-  return [...keys];
-}
-
-/** Any committed human or Agent message that can anchor an execution-backed task. */
-function isExecutionRootCandidate(item: TimelineItem): boolean {
-  return (
-    (item.senderKind === "user" || item.senderKind === "agent") &&
-    !item.recalledAt &&
-    !item.isEvent &&
-    item.sendStatus !== "pending" &&
-    item.sendStatus !== "unconfirmed" &&
-    item.sendStatus !== "failed" &&
-    Boolean(item.messageId)
-  );
-}
-
-function isHumanRequestCandidate(item: TimelineItem): boolean {
-  return item.senderKind === "user" && isExecutionRootCandidate(item);
-}
-
-function isAgentBlock(item: TimelineItem): boolean {
-  return item.senderKind === "agent" && !item.recalledAt && !item.isEvent;
-}
-
-function buildTaskSummary(
-  request: TimelineItem,
-  conclusion: TimelineItem,
-  items: readonly TimelineItem[],
-  executions: readonly SerializedAgentMessageExecution[],
-  context: AutoFoldContext,
-): CompletedTaskFoldSummary {
-  const hasEmbeddedImage = request.body.includes("![") && stripMarkdownImages(request.body) !== request.body;
-  const hasImageAttachment = Boolean(request.attachments?.some((att) => att.kind === "image"));
-  const fallbackRequestLead = hasImageAttachment || hasEmbeddedImage
-    ? "图片"
-    : request.attachments && request.attachments.length > 0
-      ? "附件"
-      : "请求";
-  const rawRequestLead = extractLeadSentence(request.body, REQUEST_LEAD_MAX_CHARS) || fallbackRequestLead;
-  const requesterPrefix = request.senderKind === "agent" && request.author.trim()
-    ? `${request.author.trim()}: `
-    : "";
-  const requestLead = `${requesterPrefix}${rawRequestLead}`;
-  const conclusionLead = extractLeadSentence(conclusion.body, CONCLUSION_LEAD_MAX_CHARS) || "已完成";
-
-  const actors: string[] = [];
-  const seenActors = new Set<string>();
-  const addActor = (name: string | undefined) => {
-    const trimmed = name?.trim();
-    if (!trimmed || seenActors.has(trimmed)) return;
-    seenActors.add(trimmed);
-    actors.push(trimmed);
-  };
-  for (const exec of executions) {
-    const label = exec.agentName
-      ? exec.channelInstanceId
-        ? `${exec.agentName}:${exec.channelInstanceId}`
-        : exec.agentName
-      : undefined;
-    addActor(label);
-  }
-  if (actors.length === 0) addActor(conclusion.author);
-
-  const startMsCandidates = [
-    Date.parse(request.sentAt),
-    ...executions.map((exec) => Date.parse(exec.startedAt)),
-  ].filter(Number.isFinite);
-  const endMsCandidates = [
-    Date.parse(conclusion.sentAt),
-    ...executions.map((exec) => Date.parse(exec.finalReply?.committedAt ?? exec.finishedAt ?? "")),
-  ].filter(Number.isFinite);
-  const durationMs = startMsCandidates.length > 0 && endMsCandidates.length > 0
-    ? Math.max(0, Math.max(...endMsCandidates) - Math.min(...startMsCandidates))
-    : undefined;
-  const durationLabel = formatAutoFoldDuration(durationMs);
-  const pageLink = extractTaskPageLink(items, conclusion, context);
-
-  const pointer = pageLink
-    ? pageLink.section
-      ? `（见「${pageLink.section}」）`
-      : pageLink.title
-        ? `（见 ${pageLink.title}）`
-        : "（已写入页面）"
-    : "";
-  const metaParts = [actors.join(", "), durationLabel].filter((part): part is string => Boolean(part));
-  const line = `${requestLead} → ${conclusionLead}${pointer}${metaParts.length > 0 ? ` · ${metaParts.join(" · ")}` : ""}`;
-
-  return {
-    requestLead,
-    conclusionLead,
-    actors,
-    ...(durationMs !== undefined ? { durationMs } : {}),
-    ...(durationLabel ? { durationLabel } : {}),
-    ...(pageLink ? { pageLink } : {}),
-    line,
-  };
-}
-
 /**
  * Pure transformation from chronological/document-ordered timeline blocks to
- * auto-folded entries (completed tasks + collapsed PR lifecycles + active items).
+ * entries where non-contiguous PR lifecycle events collapse into one row per PR,
+ * while all human and Agent prose messages remain directly visible.
  */
 export function foldCompletedTimeline(
   items: readonly TimelineItem[],
   context: AutoFoldContext = {},
 ): AutoFoldEntry[] {
   if (items.length === 0) return [];
-
-  let tailCutoffIndex = items.length;
-  if (context.keepRecentTailCount && context.keepRecentTailCount > 0) {
-    let remaining = context.keepRecentTailCount;
-    for (let i = items.length - 1; i >= 0; i -= 1) {
-      const item = items[i]!;
-      if (
-        item.isEvent ||
-        item.recalledAt ||
-        isWorkItem(item) ||
-        isBareReceiptItem(item) ||
-        item.senderKind === "app" ||
-        isProcessAckBody(item.body)
-      ) {
-        continue;
-      }
-      tailCutoffIndex = i;
-      remaining -= 1;
-      if (remaining === 0) break;
-    }
-  }
 
   // --- Pass 1: Group all non-contiguous bare PR lifecycle events by repo#number ---
   const knownReposByPrNumber = new Map<number, PrRef>();
@@ -848,12 +550,6 @@ export function foldCompletedTimeline(
     recordPrEvent(index, item, event, false);
   }
 
-  // Snapshot every PR's latest lifecycle status (including single-row PRs retained as native slips)
-  // so Tier 3 keeps tasks unfolded while any referenced PR still awaits CI or review.
-  const allPrStatusByKey = new Map<string, PrLifecycleStatus>();
-  for (const [key, acc] of prByKey.entries()) {
-    allPrStatusByKey.set(key, acc.status);
-  }
   const reviewStateByPrKey = collectPrReviewStates(items);
   const resolvePrReviewState = (key: string, status: PrLifecycleStatus): PrReviewState =>
     isTerminalPrStatus(status) ? "settled" : (reviewStateByPrKey.get(key) ?? "pending_review");
@@ -881,309 +577,7 @@ export function foldCompletedTimeline(
     else prAnchorsAtIndex.set(firstIndex, [acc]);
   }
 
-  // --- Pass 2: Index executions & active working cursors ---
-  const executionsBySource = new Map<string, SerializedAgentMessageExecution[]>();
-  for (const exec of context.executions ?? []) {
-    const list = executionsBySource.get(exec.sourceMessageId);
-    if (list) list.push(exec);
-    else executionsBySource.set(exec.sourceMessageId, [exec]);
-  }
-
-  const activeCursorBlockIds = new Set<string>();
-  const activeCursorAgentIds = new Set<string>();
-  for (const record of context.activeWorkingPresence ?? []) {
-    if (!isActiveWorkingPresenceVerb(record.verb)) continue;
-    if (record.blockId) activeCursorBlockIds.add(record.blockId);
-    if (record.actor.kind === "agent") activeCursorAgentIds.add(record.actor.id);
-  }
-
-  const indexByMessageId = new Map<string, number>();
-  for (let i = 0; i < items.length; i += 1) {
-    const msgId = items[i]!.messageId;
-    if (msgId) indexByMessageId.set(msgId, i);
-  }
-
-  // Messages that start a subsequent execution (human OR Agent) own their own task:
-  // an earlier task must never swallow a dual-role message that delegates the next task.
-  const executionRootIds = new Set<string>();
-  for (const [sourceId, execs] of executionsBySource.entries()) {
-    if (execs.length === 0) continue;
-    const idx = indexByMessageId.get(sourceId);
-    if (idx !== undefined && isExecutionRootCandidate(items[idx]!)) {
-      executionRootIds.add(sourceId);
-    } else {
-      // Also allow a prompt retired into `#2418` `documentProvenance`.
-      for (const item of items) {
-        const prov = (item as TimelineItem & { documentProvenance?: TimelineItem }).documentProvenance;
-        if (prov?.messageId === sourceId && isExecutionRootCandidate(prov)) {
-          executionRootIds.add(sourceId);
-          break;
-        }
-      }
-    }
-  }
-
-  // --- Pass 3: Assemble completed tasks anchored at human requests or execution-backed Agent requests ---
-  interface TaskFoldGroup {
-    id: string;
-    anchorIndex: number;
-    request: TimelineItem;
-    conclusion: TimelineItem;
-    items: TimelineItem[];
-    processItems: TimelineItem[];
-    summary: CompletedTaskFoldSummary;
-  }
-
-  const isUnfinishedPrKey = (key: string): boolean => {
-    const status = allPrStatusByKey.get(key);
-    if (!status) return false;
-    if (status === "opened" || status === "ci_failed") return true;
-    if (status === "ci_passed") {
-      const reviewState = resolvePrReviewState(key, status);
-      return reviewState === "pending_review" || reviewState === "changes_requested";
-    }
-    return false;
-  };
-
-  const claimedIndices = new Set<number>();
-  const tentativelyClaimed = new Set<number>();
-  const taskAnchorAtIndex = new Map<number, TaskFoldGroup>();
-  const latestRootIndexByUnfinishedPr = new Map<string, number>();
-  const taskCandidates: Array<{
-    rootIndex: number;
-    sortedIndices: number[];
-    touchedUnfinishedPrKeys: string[];
-    group: TaskFoldGroup;
-  }> = [];
-
-  for (let rootIndex = 0; rootIndex < items.length; rootIndex += 1) {
-    if (tentativelyClaimed.has(rootIndex) || prIndexOwner.has(rootIndex)) continue;
-    const itemAtRoot = items[rootIndex]!;
-    const provenancePrompt = (itemAtRoot as TimelineItem & { documentProvenance?: TimelineItem }).documentProvenance;
-    const isProvenanceWrapped = Boolean(
-      provenancePrompt &&
-      isHumanRequestCandidate(provenancePrompt) &&
-      isAgentBlock(itemAtRoot),
-    );
-    const request = isProvenanceWrapped ? provenancePrompt! : itemAtRoot;
-    const rootMsgId = request.messageId;
-    if (!rootMsgId) continue;
-    const rootExecutions = executionsBySource.get(rootMsgId) ?? [];
-
-    // Execution-backed path accepts human OR Agent roots; fallback path accepts human requests ONLY.
-    if (rootExecutions.length > 0) {
-      if (!isProvenanceWrapped && !isExecutionRootCandidate(request)) continue;
-    } else {
-      if (!isProvenanceWrapped && !isHumanRequestCandidate(request)) continue;
-    }
-
-    // Collect indices belonging to this request's execution(s).
-    const memberIndices = new Set<number>([rootIndex]);
-    let conclusionIndex: number | undefined;
-
-    if (rootExecutions.length > 0) {
-      // Every execution spawned for this request must be cleanly completed with a final reply.
-      const allCompleted = rootExecutions.every((exec) => exec.state === "completed");
-      if (!allCompleted) {
-        for (const key of collectPrRefsTouchedByItems([request]).filter(isUnfinishedPrKey)) {
-          latestRootIndexByUnfinishedPr.set(key, rootIndex);
-        }
-        continue;
-      }
-
-      const finalIndices: number[] = [];
-      let dualRoleUpperIdx: number | undefined;
-      for (const exec of rootExecutions) {
-        const finalId = exec.finalReply?.messageId;
-        if (!finalId) continue;
-        const idx = indexByMessageId.get(finalId);
-        const validPosition = isProvenanceWrapped ? idx !== undefined && idx >= rootIndex : idx !== undefined && idx > rootIndex;
-        if (!validPosition || tentativelyClaimed.has(idx!) || prIndexOwner.has(idx!)) continue;
-        // Dual-role message (conclusion of this task AND root of the next execution): reserve it for the next task!
-        if (finalId !== rootMsgId && executionRootIds.has(finalId)) {
-          dualRoleUpperIdx = dualRoleUpperIdx === undefined ? idx! : Math.max(dualRoleUpperIdx, idx!);
-          continue;
-        }
-        memberIndices.add(idx!);
-        finalIndices.push(idx!);
-      }
-
-      const scanCeiling = finalIndices.length > 0
-        ? Math.max(...finalIndices)
-        : dualRoleUpperIdx !== undefined
-          ? dualRoleUpperIdx - 1
-          : undefined;
-      if (scanCeiling === undefined || scanCeiling < rootIndex) continue;
-
-      // Absorb intermediate process replies & work blocks from the same execution instances within window.
-      for (const exec of rootExecutions) {
-        const execStartMs = Math.min(Date.parse(request.sentAt), Date.parse(exec.startedAt));
-        const execEndMs = Date.parse(exec.finalReply?.committedAt ?? exec.finishedAt ?? exec.updatedAt);
-        const execFinalIdx = exec.finalReply?.messageId ? indexByMessageId.get(exec.finalReply.messageId) : undefined;
-        const execIsDualRole = Boolean(
-          exec.finalReply?.messageId &&
-          exec.finalReply.messageId !== rootMsgId &&
-          executionRootIds.has(exec.finalReply.messageId),
-        );
-        const upperIdx = execFinalIdx !== undefined
-          ? (execIsDualRole ? execFinalIdx - 1 : execFinalIdx)
-          : scanCeiling;
-        for (let idx = rootIndex + 1; idx <= upperIdx; idx += 1) {
-          if (tentativelyClaimed.has(idx) || prIndexOwner.has(idx) || memberIndices.has(idx)) continue;
-          const candidate = items[idx]!;
-          // Never absorb a message that anchors another execution.
-          if (candidate.messageId && executionRootIds.has(candidate.messageId)) continue;
-          const sameParent = parentIdOf(candidate) === rootMsgId;
-          // Fold bare runtime receipts (`[result] Interrupted ...`) addressed to this request alongside Agent blocks.
-          if (sameParent && isBareReceiptItem(candidate)) {
-            memberIndices.add(idx);
-            continue;
-          }
-          if (!isAgentBlock(candidate)) continue;
-          const sameInstance = Boolean(candidate.senderInstanceId && candidate.senderInstanceId === exec.instanceId);
-          const candidateMs = Date.parse(candidate.sentAt);
-          const inWindow =
-            Number.isFinite(candidateMs) &&
-            Number.isFinite(execStartMs) &&
-            Number.isFinite(execEndMs) &&
-            candidateMs >= execStartMs - 1_000 &&
-            candidateMs <= execEndMs + 1_000;
-          if (sameParent || (sameInstance && inWindow)) {
-            memberIndices.add(idx);
-          }
-        }
-      }
-
-      const substantiveFinals = finalIndices.filter((idx) => {
-        const item = items[idx]!;
-        return !isWorkItem(item) && !isProcessAckBody(item.body);
-      });
-      if (substantiveFinals.length > 0) {
-        conclusionIndex = Math.max(...substantiveFinals);
-      } else {
-        // Every finalReply was reserved as a subsequent task's root or was only a bare ack:
-        // fall back to the last substantive reply before it.
-        const priorSubstantive = [...memberIndices]
-          .filter((idx) => isProvenanceWrapped || idx !== rootIndex)
-          .filter((idx) => {
-            const item = items[idx]!;
-            return isAgentBlock(item) && !isWorkItem(item) && !isProcessAckBody(item.body);
-          })
-          .sort((a, b) => a - b);
-        if (priorSubstantive.length === 0) continue;
-        conclusionIndex = priorSubstantive[priorSubstantive.length - 1]!;
-      }
-    } else {
-      // Fallback when execution records are unavailable: group direct Agent replies and bare receipts under this request.
-      const directReplyIndices: number[] = isProvenanceWrapped ? [rootIndex] : [];
-      for (let idx = rootIndex + 1; idx < items.length; idx += 1) {
-        if (tentativelyClaimed.has(idx) || prIndexOwner.has(idx)) continue;
-        const candidate = items[idx]!;
-        if (candidate.messageId && executionRootIds.has(candidate.messageId)) continue;
-        if (parentIdOf(candidate) !== rootMsgId) continue;
-        if (isBareReceiptItem(candidate)) {
-          memberIndices.add(idx);
-          continue;
-        }
-        if (!isAgentBlock(candidate)) continue;
-        memberIndices.add(idx);
-        directReplyIndices.push(idx);
-      }
-      if (directReplyIndices.length === 0) continue;
-
-      // Also absorb work blocks immediately preceding a direct reply by the same Agent instance.
-      for (const replyIdx of directReplyIndices) {
-        const reply = items[replyIdx]!;
-        for (let back = replyIdx - 1; back > rootIndex; back -= 1) {
-          if (tentativelyClaimed.has(back) || prIndexOwner.has(back)) break;
-          const prev = items[back]!;
-          if (!isWorkItem(prev)) break;
-          if (reply.senderInstanceId && prev.senderInstanceId && prev.senderInstanceId !== reply.senderInstanceId) break;
-          memberIndices.add(back);
-        }
-      }
-
-      // Pick the latest substantive (non-ack, non-work) reply as conclusion.
-      const substantive = [...memberIndices]
-        .filter((idx) => isProvenanceWrapped || idx !== rootIndex)
-        .filter((idx) => {
-          const item = items[idx]!;
-          return !isWorkItem(item) && !isProcessAckBody(item.body);
-        })
-        .sort((a, b) => a - b);
-      if (substantive.length === 0) continue;
-      conclusionIndex = substantive[substantive.length - 1]!;
-      // When `requireExecutionOrProcess` is set, only fold without execution records if intermediate process items exist.
-      const minCountForProcess = isProvenanceWrapped ? 2 : 3;
-      if (context.requireExecutionOrProcess && memberIndices.size < minCountForProcess) continue;
-    }
-
-    const sortedIndices = [...memberIndices].sort((a, b) => a - b);
-    const taskItems = isProvenanceWrapped
-      ? [request, ...sortedIndices.map((idx) => items[idx]!)]
-      : sortedIndices.map((idx) => items[idx]!);
-    const conclusion = items[conclusionIndex]!;
-
-    // Never hide a substantive Agent summary behind a standby receipt (e.g. `AgentA: 漂亮，全线收官！ → 收到，…待命。`).
-    if (request.senderKind === "agent" && isStandbyAckBody(conclusion.body)) continue;
-
-    // Track the latest task referencing each unfinished PR so only that latest task is held expanded.
-    const touchedUnfinishedPrKeys = collectPrRefsTouchedByItems(taskItems).filter(isUnfinishedPrKey);
-    for (const key of touchedUnfinishedPrKeys) {
-      latestRootIndexByUnfinishedPr.set(key, rootIndex);
-    }
-
-    // Tier 3 safety invariants: any unfinished, pending, active, unread, or tail-window task stays expanded!
-    if (sortedIndices.some((idx) => idx >= tailCutoffIndex)) continue;
-    if (taskItems.some((item) => isInProgressWork(item))) continue;
-    if (taskItems.some((item) => hasOpenCardOrApproval(item, context))) continue;
-    if (taskItems.some((item) => isUnreadItem(item, context))) continue;
-    if (taskItems.some((item) => {
-      const id = itemKey(item);
-      return activeCursorBlockIds.has(id) || (item.messageId ? activeCursorBlockIds.has(item.messageId) : false);
-    })) continue;
-    // If an execution's instance still holds an active working cursor targeting no other block, stay expanded.
-    if (rootExecutions.some((exec) => activeCursorAgentIds.has(exec.instanceId) &&
-      (context.activeWorkingPresence ?? []).some((record) =>
-        record.actor.kind === "agent" &&
-        record.actor.id === exec.instanceId &&
-        isActiveWorkingPresenceVerb(record.verb) &&
-        (!record.blockId || taskItems.some((item) => item.messageId === record.blockId || item.id === record.blockId)),
-      ))) {
-      continue;
-    }
-
-    const processItems = taskItems.filter((item) => item !== request && item !== conclusion);
-    const groupId = `fold-task:${rootMsgId}`;
-    for (const idx of sortedIndices) tentativelyClaimed.add(idx);
-    taskCandidates.push({
-      rootIndex,
-      sortedIndices,
-      touchedUnfinishedPrKeys,
-      group: {
-        id: groupId,
-        anchorIndex: rootIndex,
-        request,
-        conclusion,
-        items: taskItems,
-        processItems,
-        summary: buildTaskSummary(request, conclusion, taskItems, rootExecutions, context),
-      },
-    });
-  }
-
-  // Only the latest task referencing an unfinished PR stays unfolded; earlier completed tasks fold normally
-  // while the PR fact row itself carries the pending-review badge.
-  for (const candidate of taskCandidates) {
-    const heldOpenByLatestPr = candidate.touchedUnfinishedPrKeys.some(
-      (key) => latestRootIndexByUnfinishedPr.get(key) === candidate.rootIndex,
-    );
-    if (heldOpenByLatestPr) continue;
-    for (const idx of candidate.sortedIndices) claimedIndices.add(idx);
-    taskAnchorAtIndex.set(candidate.rootIndex, candidate.group);
-  }
-
-  // --- Pass 4: Emit final entries preserving anchor positions ---
+  // --- Pass 2: Emit final entries preserving anchor positions ---
   const entries: AutoFoldEntry[] = [];
   for (let index = 0; index < items.length; index += 1) {
     // Preserve any non-collapsed entries inside a multi-PR `githubSlip` (e.g. a 1-event PR alongside a collapsed PR).
@@ -1247,26 +641,6 @@ export function foldCompletedTimeline(
       continue;
     }
 
-    const taskAnchor = taskAnchorAtIndex.get(index);
-    if (taskAnchor) {
-      const expanded = Boolean(context.expandedGroupIds?.has(taskAnchor.id));
-      entries.push({
-        kind: "completed_task",
-        id: taskAnchor.id,
-        collapsed: !expanded,
-        request: taskAnchor.request,
-        conclusion: taskAnchor.conclusion,
-        items: taskAnchor.items,
-        processItems: taskAnchor.processItems,
-        summary: taskAnchor.summary,
-      });
-      continue;
-    }
-    if (claimedIndices.has(index)) {
-      // Work block, process ack, or conclusion already absorbed into its completed task row.
-      continue;
-    }
-
     const item = items[index]!;
     entries.push({
       kind: "item",
@@ -1290,14 +664,6 @@ export function applyAutoFoldToTimelineRows(
   const entries = foldCompletedTimeline(rows, context);
   return entries.map((entry): TimelineItem => {
     if (entry.kind === "item") return entry.item;
-    if (entry.kind === "completed_task") {
-      return {
-        ...entry.request,
-        id: entry.id,
-        folded: entry.items,
-        autoFold: entry,
-      };
-    }
     return {
       ...entry.latestItem,
       id: entry.id,
@@ -1308,10 +674,9 @@ export function applyAutoFoldToTimelineRows(
 }
 
 /**
- * Pure "What changed while you were away" index (P0-3, replacing plain unread):
+ * Pure "What changed while you were away" index:
  * separates newly added blocks (`sequence > lastReadSequence`) from older blocks
- * edited after `lastReadAt`, producing a jumpable list and top summary line
- * (`你离开后：新增 N 块，改动 M 块`).
+ * edited after `lastReadAt`, producing a jumpable list and per-block badges.
  */
 export function summarizeChangesSince(
   items: readonly TimelineItem[],
@@ -1375,4 +740,3 @@ export function summarizeChangesSince(
     ...(summaryLine ? { summaryLine } : {}),
   };
 }
-

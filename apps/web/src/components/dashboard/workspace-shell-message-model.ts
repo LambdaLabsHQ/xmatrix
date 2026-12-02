@@ -306,10 +306,9 @@ export type TimelineItem = {
    */
   githubSlip?: GitHubSlipEntry[];
   /**
-   * Cross-event auto-fold group (completed task or collapsed PR lifecycle) produced by
-   * `applyAutoFoldToTimelineRows` (timeline-auto-fold.ts).
+   * Collapsed PR lifecycle group produced by `applyAutoFoldToTimelineRows` (timeline-auto-fold.ts).
    */
-  autoFold?: Extract<import("./timeline-auto-fold").AutoFoldEntry, { kind: "completed_task" | "pr_lifecycle" }>;
+  autoFold?: Extract<import("./timeline-auto-fold").AutoFoldEntry, { kind: "pr_lifecycle" }>;
   /** Same sender as the row above, moments later, with the same tags: no header. */
   continuation?: boolean;
   /** Fractional document-order sort key when positioned via `after:` or `under:`. */
@@ -318,10 +317,6 @@ export type TimelineItem = {
   parentMessageId?: string;
   /** Write-time anchor block id when positioned `after:<messageId>`. */
   afterMessageId?: string;
-  /** Concise human prompt retired into this resulting block's expandable `↳` provenance bar. */
-  documentProvenance?: TimelineItem;
-  /** True when the prompt sits in `documentProvenance` or directly above in document order, omitting duplicate quote preview. */
-  omitReplyQuote?: boolean;
   /**
    * Same sender moments later, but these header tags changed since `previous`:
    * the header shows only those, old → new (conversation-activity-rows.ts).

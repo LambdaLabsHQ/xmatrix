@@ -45,7 +45,9 @@ jobs:
         with:
           path: ~/.cache/xmatrix/next-cache/hosted
           key: next-cache-${{ hashFiles('pnpm-lock.yaml') }}-${{ github.event.pull_request.head.sha || github.sha }}
-          restore-keys: next-cache-${{ hashFiles('pnpm-lock.yaml') }}-
+          restore-keys: |
+            next-cache-${{ hashFiles('pnpm-lock.yaml') }}-
+            next-cache-
 
       - name: Restore Playwright browsers and Linux libraries
         uses: actions/cache@v6
@@ -69,7 +71,7 @@ jobs:
           set -euo pipefail
           export XMATRIX_NEXT_CACHE_DIR="$HOME/.cache/xmatrix/next-cache/hosted"
           pnpm --filter @xmatrix/protocol build
-          pnpm --filter @xmatrix/web run e2e:build
+          node scripts/next-build-cache.mjs -- pnpm --filter @xmatrix/web run e2e:build
 
       - name: Run dual-width visual review suite (1280 & 390)
         id: visual

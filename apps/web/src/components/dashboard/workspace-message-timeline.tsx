@@ -102,7 +102,6 @@ import {
   DocumentComposeContext,
   DocumentInlineComposerSlot,
   DocumentJumpToTail,
-  DocumentProvenanceBar,
   GoalCommandReceiptBar,
   type DocumentInlinePlacement,
 } from "./document-block-controls";
@@ -123,7 +122,6 @@ import {
   isReplCommandBlock,
   parseGoalCommandStatement,
 } from "./repl-command-blocks";
-import { foldPositionedPromptProvenance } from "./repl-provenance-rows";
 import { CrossSpaceReadCard, crossSpaceReadMetadata } from "./cross-space-read-card";
 import { CursorInstancePopover, type CursorInstanceDetails } from "./cursor-instance-popover";
 import { EventCard } from "./event-card";
@@ -134,7 +132,7 @@ import { MessagePicturesContext } from "./inline-pictures";
 import { MachineOfflineNotice } from "./machine-offline-notice";
 import { MediaDownloadProgress, MediaPlayer, MessageVideoAttachment } from "./media-player";
 import { channelMentionCandidates, type MentionLocalContext } from "./mention-complete";
-import { InvocationAccessError, invocationSourceMessages } from "./mention-invocation-query";
+import { InvocationAccessError } from "./mention-invocation-query";
 import {
   MentionReadChannelScopeProvider,
   MentionReadMessageScopeProvider,
@@ -253,7 +251,6 @@ import {
 } from "./timeline-auto-fold";
 import {
   BlockChangeBadge,
-  CompletedTaskFoldRow,
   PrLifecycleFoldRow,
 } from "./timeline-auto-fold-rows";
 import {
@@ -270,12 +267,10 @@ import {
   attachmentCopyLabel,
   collectVisibleRowScopes,
   computeExposedHighWater,
-  EMPTY_RETAINED_EXECUTIONS,
   expandInvocationScope,
   groupBySourceMessageId,
   heldScope,
   isStopCommand,
-  mergeRetainedExecutions,
   messageAnchorId,
   messageCopyText,
   resolveNextFirstItemIndex,
@@ -544,32 +539,6 @@ export const MessageTimeline = memo(function MessageTimeline({
     () => new Map(timeline.map((m) => [m.messageId || m.id, m] as const)),
     [timeline],
   );
-  const settledInvocationSourceIds = useMemo(
-    () => (
-      !agentLaunchQuery.isPlaceholderData && !agentLaunchQuery.isFetching && agentLaunchQuery.isSuccess
-        ? invocationSourceMessages(timeline, effectiveInvocationIds).map((m) => m.messageId || m.id)
-        : undefined
-    ),
-    [
-      agentLaunchQuery.isPlaceholderData,
-      agentLaunchQuery.isFetching,
-      agentLaunchQuery.isSuccess,
-      timeline,
-      effectiveInvocationIds,
-    ],
-  );
-  const retainedExecutionsRef = useRef(EMPTY_RETAINED_EXECUTIONS);
-  const autoFoldExecutions = useMemo(() => {
-    const next = mergeRetainedExecutions(retainedExecutionsRef.current, {
-      channelId: channel?.id,
-      reset: agentLaunchQuery.error instanceof InvocationAccessError,
-      timelineIdSet: timelineById,
-      freshExecutions: invocationQueryData?.executions,
-      settledSourceIds: settledInvocationSourceIds,
-    });
-    retainedExecutionsRef.current = next;
-    return next.executions;
-  }, [channel?.id, agentLaunchQuery.error, timelineById, invocationQueryData?.executions, settledInvocationSourceIds]);
 
   const heldInvocationMapsRef = useRef<{
     launches: Map<string, SerializedAgentLaunch[]>;
@@ -1015,18 +984,12 @@ export const MessageTimeline = memo(function MessageTimeline({
     const baseRows = buildConversationRows(
       timeline.filter((m) => !(onboardingStageOf(m.metadata) === "connect-agents" && m.replyTo && asksByMessage.has(m.replyTo.messageId))),
     );
-    const positionedRows = unifiedDocumentFlow ? foldPositionedPromptProvenance(baseRows) : baseRows;
     const foldedRows = inPageMargin
-      ? positionedRows
-      : applyAutoFoldToTimelineRows(positionedRows, {
-        executions: autoFoldExecutions,
-        activeWorkingPresence: workingCursors,
-        pageEditsByMessage,
+      ? baseRows
+      : applyAutoFoldToTimelineRows(baseRows, {
         ...(arrivalFoldReadSequence !== undefined ? { lastReadSequence: arrivalFoldReadSequence } : {}),
         expandedGroupIds: expandedAutoFoldIds,
-        keepRecentTailCount: 1,
         prCollapseMode: "multi_event",
-        requireExecutionOrProcess: true,
       });
 
     const proseHostIds = new Set<string>();
@@ -1168,11 +1131,8 @@ export const MessageTimeline = memo(function MessageTimeline({
   }, [
     timeline,
     asksByMessage,
-    unifiedDocumentFlow,
     inPageMargin,
-    autoFoldExecutions,
     workingCursors,
-    pageEditsByMessage,
     arrivalFoldReadSequence,
     expandedAutoFoldIds,
     activeCursorsByBlock,
@@ -1341,7 +1301,7 @@ export const MessageTimeline = memo(function MessageTimeline({
     if (jumpStartRef.current?.messageId !== messageId) {
       jumpStartRef.current = { messageId, wasInView: timelineRowIsInFullView(resolveTimelineAnchor(anchorHash, container), container) };
     }
-    const index = rows.findIndex((i) => i.messageId === messageId || i.documentProvenance?.messageId === messageId
+    const index = rows.findIndex((i) => i.messageId === messageId
       || i.folded?.some((e) => e.messageId === messageId || e.connectorResults?.some((r) => r.messageId === messageId))
       || i.connectorResults?.some((e) => e.messageId === messageId));
     if (index < 0) return "unavailable";
@@ -2078,21 +2038,11 @@ export const MessageTimeline = memo(function MessageTimeline({
         data-exposure-channel={message.channelId ?? channel?.id}
         data-exposure-sequence={maxSeq > 0 ? maxSeq : undefined}
       >
-        {fold.kind === "completed_task" ? (
-          <CompletedTaskFoldRow
-            entry={fold}
-            channelId={channel?.id}
-            compactLayout={compactLayout || inPageMargin}
-            onToggle={toggleAutoFoldGroup}
-            renderItem={(child) => renderLeafTimelineRow(_index, child, { insideFold: true })}
-          />
-        ) : (
-          <PrLifecycleFoldRow
-            entry={fold}
-            compactLayout={compactLayout || inPageMargin}
-            onToggle={toggleAutoFoldGroup}
-          />
-        )}
+        <PrLifecycleFoldRow
+          entry={fold}
+          compactLayout={compactLayout || inPageMargin}
+          onToggle={toggleAutoFoldGroup}
+        />
       </div>
     );
   };
@@ -3729,10 +3679,7 @@ const MessageRow = memo(function MessageRow({
           <p className="py-1 text-sm italic text-muted-foreground">This message was recalled.</p>
         ) : editing && message.messageId ? (
           <div className="relative">
-            {message.documentProvenance && (
-              <DocumentProvenanceBar provenance={message.documentProvenance} onJump={onJumpToMessage} />
-            )}
-            {message.replyTo && !message.omitReplyQuote && <ReplyPreview reply={message.replyTo} onJump={onJumpToMessage} />}
+            {message.replyTo && <ReplyPreview reply={message.replyTo} onJump={onJumpToMessage} />}
             <LiveBlockEditor
               key={`${message.messageId}:${liveEditSeed}`}
               draftId={`edit:${channel?.id ?? "ch"}:${message.messageId}`}
@@ -3770,10 +3717,7 @@ const MessageRow = memo(function MessageRow({
               unsentStatus && "app-message-unsent-body opacity-50",
             )}
           >
-            {message.documentProvenance && (
-              <DocumentProvenanceBar provenance={message.documentProvenance} onJump={onJumpToMessage} />
-            )}
-            {message.replyTo && !message.omitReplyQuote && <ReplyPreview reply={message.replyTo} onJump={onJumpToMessage} />}
+            {message.replyTo && <ReplyPreview reply={message.replyTo} onJump={onJumpToMessage} />}
             {presentedBody}
             {!recalled && !editing && !isOutboundPending && goalCommand && (
               <GoalCommandReceiptBar

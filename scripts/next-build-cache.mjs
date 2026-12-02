@@ -9,7 +9,7 @@
 //
 // Usage: node scripts/next-build-cache.mjs -- <command> [args...]
 import { spawnSync } from "node:child_process";
-import { existsSync, mkdirSync, renameSync, rmSync } from "node:fs";
+import { existsSync, mkdirSync, readdirSync, renameSync, rmSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import process from "node:process";
@@ -17,7 +17,10 @@ import { isCliMain } from "./cli-entrypoint.mjs";
 import { rootDir } from "./repository-paths.mjs";
 
 // Beyond this the cache is dropped and rebuilt, so it cannot grow without bound.
-const MAX_CACHE_BYTES = 2 * 1024 ** 3;
+// Production builds with browser source maps write ~1.3 GiB of uncompressed
+// webpack packs (~136 MiB zstd-compressed in Actions cache); 3 GiB leaves room
+// for incremental delta packs without false drops.
+const MAX_CACHE_BYTES = 3 * 1024 ** 3;
 
 export function nextBuildCacheDir(env = process.env, home = os.homedir()) {
   if (env.XMATRIX_NEXT_CACHE_DIR) return env.XMATRIX_NEXT_CACHE_DIR;
@@ -45,6 +48,28 @@ function move(from, to) {
   }
 }
 
+/**
+ * Webpack's PackFileCacheStrategy renames `index.pack` to `index.pack.old`
+ * before committing a new pack and never removes the `.old` backup. Removing
+ * those dead backups after a completed build keeps the saved cache compact.
+ */
+export function pruneWebpackOldPacks(appCacheDir) {
+  const webpackDir = path.join(appCacheDir, "webpack");
+  if (!existsSync(webpackDir)) return 0;
+  let removed = 0;
+  for (const target of readdirSync(webpackDir, { withFileTypes: true })) {
+    if (!target.isDirectory()) continue;
+    const targetDir = path.join(webpackDir, target.name);
+    for (const entry of readdirSync(targetDir, { withFileTypes: true })) {
+      if (entry.isFile() && entry.name.endsWith(".old")) {
+        rmSync(path.join(targetDir, entry.name), { force: true });
+        removed += 1;
+      }
+    }
+  }
+  return removed;
+}
+
 export function runWithNextBuildCache(command, args, {
   cacheDir = nextBuildCacheDir(),
   appCacheDir = path.join(rootDir, "apps/web/.next/cache"),
@@ -56,6 +81,10 @@ export function runWithNextBuildCache(command, args, {
   }
   const result = run(command, args);
   if (cacheDir && existsSync(appCacheDir)) {
+    if ((result.status ?? 1) === 0) {
+      const removed = pruneWebpackOldPacks(appCacheDir);
+      if (removed > 0) console.log(`[next-cache] pruned ${removed} stale webpack .old backup(s)`);
+    }
     if (directoryBytes(appCacheDir) > maxBytes) {
       rmSync(appCacheDir, { recursive: true, force: true });
       console.log("[next-cache] cache exceeded its budget; dropped it");
