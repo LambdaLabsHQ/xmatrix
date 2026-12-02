@@ -40,10 +40,13 @@ export function MobileInlineActions({
       role="toolbar"
       aria-label={label}
       data-mobile-inline-actions="true"
-      className={cn("app-mobile-inline-actions", className)}
+      className={cn(
+        "app-mobile-inline-actions max-md:mt-1.5 max-md:overflow-hidden max-md:rounded-xl max-md:border max-md:border-border max-md:bg-background max-md:animate-[xmatrix-mobile-inline-actions-in_160ms_cubic-bezier(0.22,1,0.36,1)_both]",
+        className,
+      )}
     >
       {children}
-      <div className="app-mobile-inline-actions-row">
+      <div className="app-mobile-inline-actions-row max-md:flex max-md:overflow-x-auto max-md:[scrollbar-width:none]">
         {actions.map(({ key, icon: Icon, label: actionLabel, primary, destructive, pressed, confirm, onSelect }) => {
           const armed = armedKey === key;
           return (
@@ -56,7 +59,7 @@ export function MobileInlineActions({
               data-destructive={destructive || undefined}
               data-armed={armed || undefined}
               className={cn(
-                "app-mobile-inline-action",
+                "app-mobile-inline-action max-md:flex max-md:min-h-[3.25rem] max-md:min-w-[3.5rem] max-md:flex-[1_0_auto] max-md:flex-col max-md:items-center max-md:justify-center max-md:gap-1 max-md:rounded-none max-md:border-0 max-md:bg-transparent max-md:px-2 max-md:py-1.5 max-md:text-[0.6875rem] max-md:leading-[1.1] max-md:font-semibold max-md:whitespace-nowrap max-md:text-foreground max-md:shadow-none max-md:[&+.app-mobile-inline-action]:border-l max-md:[&+.app-mobile-inline-action]:border-border max-md:active:bg-muted max-md:aria-pressed:bg-muted max-md:data-[destructive]:text-destructive max-md:data-[armed]:bg-[color-mix(in_oklch,var(--destructive)_12%,transparent)] max-md:data-[armed]:text-destructive",
                 primary && "!bg-[color-mix(in_oklch,oklch(0.42_0.11_66)_7%,transparent)] !font-bold !text-[oklch(0.42_0.11_66)]",
               )}
               onClick={() => {

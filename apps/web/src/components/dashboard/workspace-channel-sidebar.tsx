@@ -657,7 +657,7 @@ export function SidebarSpaceHeader({
         type="button"
         role="option"
         aria-selected={selected}
-        className="app-space-switcher-option flex w-full min-w-0 items-center gap-3 text-left"
+        className="app-space-switcher-option group/space-opt flex min-h-[44px] w-full min-w-0 items-center gap-3 rounded-[14px] bg-transparent! px-[10px] py-0 text-left transition-colors duration-120 hover:bg-[var(--app-glass-fill-active)]! hover:shadow-none! hover:backdrop-blur-none! focus-visible:bg-[var(--app-glass-fill-active)]! focus-visible:shadow-none! focus-visible:backdrop-blur-none!"
         title={`${space.name} · ${detail}${windowHint}`}
         onClick={(event: ReactMouseEvent<HTMLElement>) => {
           if (openSpaceInOwnWindow && (event.metaKey || event.ctrlKey)) {
@@ -675,8 +675,8 @@ export function SidebarSpaceHeader({
         }}
       >
         <SpaceAvatar space={space} />
-        <span className="app-space-switcher-option-name min-w-0 flex-1 truncate">{space.name}</span>
-        <span className="app-space-switcher-option-meta shrink-0">{memberLabel}{disambiguator}</span>
+        <span className="app-space-switcher-option-name min-w-0 flex-1 truncate text-[14.5px] font-semibold group-aria-selected/space-opt:font-[750]">{space.name}</span>
+        <span className="app-space-switcher-option-meta shrink-0 text-[12.5px] font-medium text-[var(--app-panel-ink-muted)]">{memberLabel}{disambiguator}</span>
         <span className="flex w-4 shrink-0 justify-end">{selected && <Check className="size-4" />}</span>
       </button>
     );
@@ -689,9 +689,9 @@ export function SidebarSpaceHeader({
         type="button"
         disabled={disabled}
         onClick={onClick}
-        className="app-space-switcher-action flex min-w-0 flex-1 flex-col items-center gap-1 disabled:opacity-50"
+        className="app-space-switcher-action flex min-w-0 flex-1 flex-col items-center gap-1 border-transparent! bg-transparent! text-[11.5px] font-semibold text-[var(--app-panel-ink-muted)]! shadow-none! backdrop-blur-none! hover:text-[var(--app-panel-ink)]! focus-visible:text-[var(--app-panel-ink)]! disabled:opacity-50"
       >
-        <LiquidGlassPill as="span" className="app-space-switcher-action-disc flex size-10 items-center justify-center rounded-full">
+        <LiquidGlassPill as="span" className="app-space-switcher-action-disc flex size-10 items-center justify-center rounded-full text-[var(--app-panel-ink)]">
           {icon}
         </LiquidGlassPill>
         <span className="truncate">{label}</span>
@@ -700,7 +700,7 @@ export function SidebarSpaceHeader({
   }
 
   return (
-    <div ref={menuRef} className="app-sidebar-space-header relative shrink-0 px-3 py-3">
+    <div ref={menuRef} className="app-sidebar-space-header relative z-[30] shrink-0 px-3 pt-3! pb-4! md:flex md:min-h-[var(--app-band)] md:items-start md:pt-1! md:pb-0! [&_.app-space-avatar]:rounded-[7px]">
       {editingName && currentSpace ? (
         <form
           className="app-space-switcher-edit-form flex w-full min-w-0 items-center gap-2 rounded-md px-2 text-sidebar-foreground"
@@ -742,31 +742,35 @@ export function SidebarSpaceHeader({
            panel's actions inside it, floating over the list. The anchor keeps
            the row's height in the flow; the panel floats in a plain frame
            because glass forces its own position to relative. */
-        <div className="app-space-switcher-anchor relative">
-        <div className="app-space-switcher-float absolute inset-x-0 top-0">
-        <div className={cn("app-space-switcher-shell relative", (open || closing) && "app-space-switcher-shell-open", open && "app-space-switcher-shell-opening")}>
+        <div className="app-space-switcher-anchor relative h-[58px] md:h-[44px] md:min-w-0 md:flex-auto">
+        <div className="app-space-switcher-float absolute inset-x-0 top-0 z-[30]">
+        <div className={cn(
+          "app-space-switcher-shell relative transition-[background-color,box-shadow,backdrop-filter] duration-160 ease motion-reduce:animate-none! motion-reduce:transition-none!",
+          (open || closing) && "app-space-switcher-shell-open [--app-glass-edge:var(--app-liquid-rim-layers),0_2px_6px_oklch(0_0_0/0.08),0_14px_36px_-8px_oklch(0_0_0/0.3)] relative! isolate! overflow-hidden! rounded-[26px] [&>*]:relative! [&>*]:z-[1]!",
+          open && "app-space-switcher-shell-opening animate-[app-space-switcher-shell-morph_360ms_cubic-bezier(0.16,1,0.3,1)]",
+        )}>
           <button
             type="button"
             aria-haspopup="listbox"
             aria-expanded={open}
             aria-busy={currentSpacePending || undefined}
             aria-label={currentSpacePending ? "Loading workspace" : undefined}
-            className="app-space-switcher-trigger flex w-full min-w-0 items-center gap-3 text-left text-sidebar-foreground"
+            className="app-space-switcher-trigger group/trigger relative! z-[2]! flex min-h-[58px]! md:min-h-[44px]! w-full min-w-0 items-center gap-3 rounded-[26px]! border-transparent! bg-transparent! px-3! py-2! md:py-1! text-left text-sidebar-foreground! shadow-none! backdrop-blur-none!"
             onClick={() => setOpen((current) => !current)}
           >
             {!currentSpace && !currentSpacePending && (
-              <span className="app-space-switcher-icon flex shrink-0 items-center justify-center">
+              <span className="app-space-switcher-icon flex size-[34px]! shrink-0 items-center justify-center rounded-[14px]! bg-transparent! shadow-none!">
                 <Building className="size-5 text-sidebar-foreground/70" />
               </span>
             )}
             {currentSpacePending ? (
-              <span aria-hidden className="app-space-switcher-name-pending" />
+              <span aria-hidden className="app-space-switcher-name-pending my-[0.15em]! block! h-[20px]! w-[8.5rem]! max-w-[70%]! rounded-[6px]! border-0! bg-[color-mix(in_oklch,var(--sidebar-foreground)_16%,transparent)]! bg-none! shadow-none! filter-none! backdrop-blur-none! animate-[app-space-switcher-name-pending-pulse_1.4s_ease-in-out_infinite] motion-reduce:animate-none" />
             ) : (
-              <span className="app-space-switcher-name min-w-0 truncate font-black">
+              <span className="app-space-switcher-name min-w-0 truncate text-[20px]! leading-[1.05]! font-black text-sidebar-foreground!">
                 {currentSpace?.name || "xMatrix"}
               </span>
             )}
-            <ChevronDown className={cn("app-space-switcher-chevron ml-auto size-4 shrink-0 transition-transform", open && "rotate-180")} />
+            <ChevronDown className={cn("app-space-switcher-chevron ml-auto size-4 shrink-0 text-[var(--app-panel-ink-muted)] transition-[color,transform] duration-200 ease group-hover/trigger:text-[var(--app-panel-ink)] group-focus-visible/trigger:text-[var(--app-panel-ink)]", open && "rotate-180")} />
           </button>
           <div
             className="grid transition-[grid-template-rows,opacity] duration-200 ease-out motion-reduce:transition-none"
@@ -777,13 +781,13 @@ export function SidebarSpaceHeader({
             }}
           >
             <div className="app-space-switcher-body min-h-0 overflow-hidden">
-              <div className="app-space-switcher-menu" role="listbox">
+              <div className={cn("app-space-switcher-menu px-[2px] motion-reduce:animate-none! motion-reduce:transition-none!", open && "animate-[app-space-switcher-rows-in_360ms_cubic-bezier(0.16,1,0.3,1)]")} role="listbox">
                 {spaces.map((space) => renderSpaceRow(space))}
                 {spaces.length === 0 && (
-                  <div className="app-space-switcher-empty">No workspaces</div>
+                  <div className="app-space-switcher-empty p-[10px] text-[13px] text-[var(--app-panel-ink-muted)]">No workspaces</div>
                 )}
               </div>
-              <div className="app-space-switcher-actions flex">
+              <div className="app-space-switcher-actions mx-4 mt-1.5 flex gap-1 border-t border-[color-mix(in_oklch,var(--app-panel-ink)_10%,transparent)] pt-2.5 pb-3">
                 {currentSpace && renderAction("Rename", <Pencil className="size-4" />, () => {
                   setOpen(false);
                   setDraftName(currentSpace.name);
@@ -1145,20 +1149,22 @@ function StartupStatus() {
   // Once scripts run, an offline device says so at once instead of counting
   // down; the app reconnects by itself when the network returns.
   const online = useSyncExternalStore(subscribeToNetwork, () => navigator.onLine, () => true);
+  const startupStatusClass =
+    "app-startup-status m-0 grid justify-items-center px-6 py-5 [&>*]:[grid-area:1/1] [&>*]:inline-flex [&>*]:h-8 [&>*]:items-center [&>*]:gap-[0.4rem] [&>*]:px-[0.9rem] [&>*]:text-[0.8125rem] [&>*]:leading-none [&>*]:font-semibold [&>*]:whitespace-nowrap [&>*]:text-[color-mix(in_oklch,var(--foreground)_72%,transparent)] [&>*]:no-underline [&>*]:opacity-0";
   if (!online) {
     return (
-      <div className="app-startup-status" role="status">
-        <span className="app-paper-tile app-startup-status-offline">
+      <div className={startupStatusClass} role="status">
+        <span className="app-paper-tile app-startup-status-offline opacity-100!">
           You’re offline. xMatrix will connect when the network is back.
         </span>
       </div>
     );
   }
   return (
-    <div className="app-startup-status" role="status">
-      <span className="app-paper-tile app-startup-status-connecting">Connecting to xMatrix…</span>
-      <span className="app-paper-tile app-startup-status-trying">The network is slow. Still trying to connect…</span>
-      <a href="" className="app-paper-tile app-startup-status-slow">
+    <div className={startupStatusClass} role="status">
+      <span className="app-paper-tile app-startup-status-connecting animate-[app-startup-status-in_300ms_ease-out_2s_both,app-startup-status-out_200ms_ease-in_6s_forwards] motion-reduce:[animation-duration:1ms,1ms]">Connecting to xMatrix…</span>
+      <span className="app-paper-tile app-startup-status-trying animate-[app-startup-status-in_300ms_ease-out_6.2s_both,app-startup-status-out_200ms_ease-in_15s_forwards] motion-reduce:[animation-duration:1ms,1ms]">The network is slow. Still trying to connect…</span>
+      <a href="" className="app-paper-tile app-startup-status-slow text-foreground! animate-[app-startup-status-in_300ms_ease-out_15.2s_both] hover:bg-[color-mix(in_oklch,var(--foreground)_7%,var(--app-panel-paper,oklch(0.976_0.005_85)))] motion-reduce:[animation-duration:1ms]">
         <RotateCw className="size-3.5" aria-hidden="true" />
         Still not connected · Reload
       </a>
@@ -1483,7 +1489,7 @@ export function MobileChannelInlineActions({
     <div ref={ref}>
       <MobileInlineActions
         label={`Channel actions for ${channelTitle(channel)}`}
-        className="app-mobile-channel-inline-actions"
+        className="app-mobile-channel-inline-actions max-md:mx-[var(--mobile-horizontal-padding,0.75rem)] max-md:mt-1 max-md:mb-2"
         actions={[
           ...(onMarkDone ? [{ key: "done", icon: CheckCheck, label: "Done", onSelect: onMarkDone }] : []),
           {

@@ -258,7 +258,7 @@ export function PendingAttachmentCard({
             />
           </button>
         ) : attachment.kind === "image" ? (
-          <MediaSkeleton label="Loading image" className="app-media-skeleton-thumb" />
+          <MediaSkeleton label="Loading image" className="app-media-skeleton-thumb size-20 min-h-0 flex-[0_0_5rem]" />
         ) : (
           <div className={cn("flex size-20 shrink-0 items-center justify-center", attachment.kind === "video" ? "bg-black text-white" : "bg-background text-muted-foreground")}>
             <Icon className="size-6" />

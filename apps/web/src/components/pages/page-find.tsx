@@ -194,18 +194,18 @@ export function PageFind({ scope }: { scope: RefObject<HTMLElement | null> }) {
   if (!open || typeof document === "undefined") return null;
   const status = !query.trim() ? "" : count === 0 ? "No matches" : `${current + 1} of ${count}`;
   return createPortal(
-    <div className="xmatrix-app app-search-overlay app-page-find pointer-events-none fixed inset-0 z-[var(--z-popover)]">
-      <div className={cn("app-search-panel-frame pointer-events-auto fixed flex", !placement && "invisible")}
+    <div className="xmatrix-app app-search-overlay app-page-find bg-transparent! p-0! [-webkit-app-region:no-drag] pointer-events-none fixed inset-0 z-[var(--z-popover)]">
+      <div className={cn("app-search-panel-frame fixed! pointer-events-auto flex", !placement && "invisible")}
         style={placement ? { top: placement.top, right: placement.right, width: placement.width,
           "--app-search-panel-row": `${placement.row}px`,
           "--app-search-panel-column": `${placement.column}px` } as React.CSSProperties : undefined}>
         <PaperPopover role="search" aria-label="Find in page"
-          className="app-search-panel flex w-full flex-col text-foreground"
+          className="app-search-panel [-webkit-app-region:no-drag] rounded-[8px] animate-[app-search-panel-in_260ms_cubic-bezier(0.32,0.72,0,1)_both] motion-reduce:animate-none flex w-full flex-col text-foreground"
           style={placement ? { transformOrigin: `calc(100% - ${placement.column}px) ${placement.row / 2}px` } : undefined}>
-          <div className="app-search-panel-field flex shrink-0 items-center gap-3">
+          <div className="app-search-panel-field h-[var(--app-search-panel-row)] pr-[calc(var(--app-search-panel-column)-1rem)] pl-[calc(var(--app-search-panel-column)-0.5rem)] flex shrink-0 items-center gap-3">
             <SearchGlyph className="size-4 shrink-0 text-muted-foreground" />
             <input ref={input} type="text" value={query} placeholder="Find in page" aria-label="Find in page"
-              data-testid="page-find-input" className="app-search-panel-input min-w-0 flex-1"
+              data-testid="page-find-input" className="app-search-panel-input placeholder:text-muted-foreground min-w-0 flex-1"
               onChange={(event) => setQuery(event.target.value)}
               onKeyDown={(event) => {
                 if (isImeKeyDown(event.nativeEvent)) return;
@@ -217,19 +217,19 @@ export function PageFind({ scope }: { scope: RefObject<HTMLElement | null> }) {
                   close();
                 }
               }} />
-            {status && <span className="app-page-find-count shrink-0 text-muted-foreground" aria-live="polite"
+            {status && <span className="app-page-find-count text-xs tabular-nums shrink-0 text-muted-foreground" aria-live="polite"
               data-testid="page-find-count">{status}</span>}
             <span className="flex shrink-0 items-center">
               <button type="button" aria-label="Previous match" title="Previous (Shift+Enter)" disabled={count === 0}
-                onClick={() => step(-1)} className="app-search-panel-close flex size-8 items-center justify-center text-muted-foreground">
+                onClick={() => step(-1)} className="app-search-panel-close rounded-[6px] [@media(hover:hover)]:hover:bg-[oklch(0.42_0.012_238/0.07)] [@media(hover:hover)]:hover:text-foreground flex size-8 items-center justify-center text-muted-foreground">
                 <ChevronUp className="size-4" />
               </button>
               <button type="button" aria-label="Next match" title="Next (Enter)" disabled={count === 0}
-                onClick={() => step(1)} className="app-search-panel-close flex size-8 items-center justify-center text-muted-foreground">
+                onClick={() => step(1)} className="app-search-panel-close rounded-[6px] [@media(hover:hover)]:hover:bg-[oklch(0.42_0.012_238/0.07)] [@media(hover:hover)]:hover:text-foreground flex size-8 items-center justify-center text-muted-foreground">
                 <ChevronDown className="size-4" />
               </button>
               <button type="button" aria-label="Close find" title="Close (Esc)" onClick={close}
-                className="app-search-panel-close flex size-8 items-center justify-center text-muted-foreground">
+                className="app-search-panel-close rounded-[6px] [@media(hover:hover)]:hover:bg-[oklch(0.42_0.012_238/0.07)] [@media(hover:hover)]:hover:text-foreground flex size-8 items-center justify-center text-muted-foreground">
                 <X className="size-4" />
               </button>
             </span>

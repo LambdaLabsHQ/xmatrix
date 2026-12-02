@@ -53,7 +53,7 @@ export function SkeletonBar({
 
 /** Matte circular placeholder matching an avatar or round badge slot. */
 export function SkeletonCircle({ className }: { className?: string }) {
-  return <span className={cn("app-skeleton-circle", className)} aria-hidden="true" />;
+  return <span className={cn("app-skeleton-circle rounded-full!", className)} aria-hidden="true" />;
 }
 
 /** Stacked text bars for a panel that has nothing to show yet. */
@@ -67,11 +67,11 @@ export function ContentSkeleton({
   className?: string;
 }) {
   return (
-    <div className={cn("app-content-skeleton", className)} role="status" aria-label={label}>
+    <div className={cn("app-content-skeleton flex flex-col gap-[0.65rem]", className)} role="status" aria-label={label}>
       {Array.from({ length: lines }, (_, index) => (
         <span
           key={index}
-          className="app-content-skeleton-line"
+          className="app-content-skeleton-line h-[0.625rem] max-w-full data-[width=long]:w-[min(100%,18rem)] data-[width=medium]:w-[min(72%,13rem)] data-[width=short]:w-[min(42%,8rem)]"
           data-width={index === lines - 1 ? "short" : LINE_WIDTHS[index % LINE_WIDTHS.length]}
           aria-hidden="true"
         />
@@ -95,14 +95,14 @@ export function ListSkeleton({
   className?: string;
 }) {
   return (
-    <div className={cn("app-list-skeleton", className)} role="status" aria-label={label}>
+    <div className={cn("app-list-skeleton pointer-events-none", className)} role="status" aria-label={label}>
       {Array.from({ length: rows }, (_, index) => {
         const [title, meta] = LIST_SKELETON_ROWS[index % LIST_SKELETON_ROWS.length];
         return (
           <div key={index} className={LIST_ROW_CLASS_NAME} aria-hidden="true">
             {mark && (
               <span className={cn(LIST_ROW_LEADING_CLASS_NAME, LIST_ROW_LEADING_TWO_LINE_CLASS_NAME)}>
-                <span className="app-list-skeleton-mark" />
+                <span className="app-list-skeleton-mark size-4 rounded-[4px]!" />
               </span>
             )}
             <span className={LIST_ROW_COPY_CLASS_NAME}>
@@ -155,7 +155,7 @@ export function ChannelListSkeleton({
   rows?: number;
 }) {
   return (
-    <div className="app-list-skeleton" role="status" aria-label={label}>
+    <div className="app-list-skeleton pointer-events-none" role="status" aria-label={label}>
       <div aria-hidden="true">
         <div className="invisible">
           <ListSectionHeading {...RECENT_SECTION} />
@@ -191,7 +191,7 @@ export function MediaSkeleton({
 }) {
   return (
     <span
-      className={cn("app-media-skeleton", className)}
+      className={cn("app-media-skeleton min-h-24 w-full", className)}
       {...(announce && label
         ? { role: "status" as const, "aria-label": label }
         : { "aria-hidden": true as const })}
@@ -259,24 +259,24 @@ export function LoadingImage({
     return (
       <MediaSkeleton
         label="Loading image"
-        className={cn("app-media-skeleton-image", skeletonClassName)}
+        className={cn("app-media-skeleton-image aspect-square min-h-0", skeletonClassName)}
         announce={announce}
       />
     );
   }
 
   return (
-    <span className="app-loading-image">
+    <span className="app-loading-image relative block size-full max-w-full has-[>.app-media-skeleton]:h-auto [&>.app-media-skeleton-image]:max-h-[min(18rem,70vh)]">
       {phase === "loading" && (
         <MediaSkeleton
           label="Loading image"
-          className={cn(skeletonClassName ?? "app-media-skeleton-image")}
+          className={cn(skeletonClassName ?? "app-media-skeleton-image aspect-square min-h-0")}
           announce={announce}
         />
       )}
       {phase === "failed" ? (
-        <span className="app-loading-image-fallback">
-          {fallback ?? <span className="app-media-unavailable" role="status">Attachment unavailable</span>}
+        <span className="app-loading-image-fallback flex size-full items-center justify-center">
+          {fallback ?? <span className="app-media-unavailable flex min-h-24 w-full items-center justify-center p-3 text-center text-sm text-muted-foreground" role="status">Attachment unavailable</span>}
         </span>
       ) : (
         // eslint-disable-next-line @next/next/no-img-element -- Relay, attachment, and local object URLs are not static assets.
@@ -290,7 +290,7 @@ export function LoadingImage({
           draggable={draggable}
           referrerPolicy={referrerPolicy}
           onContextMenu={onContextMenu}
-          className={cn(className, phase !== "ready" && "app-loading-image-pending")}
+          className={cn(className, phase !== "ready" && "app-loading-image-pending pointer-events-none! absolute! inset-0! m-0! size-full! max-h-none! text-transparent! opacity-0!")}
           onLoad={(event) => loaded(event.currentTarget)}
           onError={() => setPhase("failed")}
         />

@@ -190,10 +190,10 @@ export function ToolListRow({ selected, shownBeside, onSelect, leading, title, e
     <li className={phoneOnly ? "md:hidden" : desktopOnly ? "max-md:hidden" : undefined}>
       <button type="button" onClick={onSelect} aria-current={selected ? "true" : undefined} data-testid={testId}
         data-state={state}
-        className={cn("app-tool-list-row", LIST_ROW_CLASS_NAME,
+        className={cn("app-tool-list-row transition-colors duration-120 [@media(hover:hover)]:hover:bg-[color-mix(in_oklab,var(--foreground)_5%,transparent)]", LIST_ROW_CLASS_NAME,
           indented && "pl-[calc(var(--app-list-row-start)+2.625rem)]",
           child && !indented && "pl-[calc(var(--app-list-row-start)+1.875rem)]",
-          selected && "app-tool-list-row-selected", shownBeside && "app-tool-list-row-beside")}>
+          selected && "app-tool-list-row-selected bg-[color-mix(in_oklab,var(--foreground)_5%,transparent)]", shownBeside && "app-tool-list-row-beside")}>
         {leading && <span className={cn(LIST_ROW_LEADING_CLASS_NAME, subtitle && LIST_ROW_LEADING_TWO_LINE_CLASS_NAME)}>{leading}</span>}
         <span className={LIST_ROW_COPY_CLASS_NAME}>
           <span className={LIST_ROW_TITLE_LINE_CLASS_NAME}>
@@ -213,7 +213,7 @@ export type ToolState = "running" | "paused" | "attention" | "offline";
 
 /** A status mark: a small round dot whose colour is the state. */
 export function ToolStateDot({ state }: { state: ToolState }) {
-  return <span className="app-tool-dot" data-state={state} aria-hidden="true" />;
+  return <span className="app-tool-dot inline-block size-2 shrink-0 rounded-full bg-[var(--app-panel-ink,var(--foreground))] data-[state=paused]:bg-transparent data-[state=paused]:shadow-[inset_0_0_0_1.5px_var(--app-panel-ink-faint,var(--muted-foreground))] data-[state=offline]:bg-transparent data-[state=offline]:shadow-[inset_0_0_0_1.5px_var(--app-panel-ink-faint,var(--muted-foreground))] data-[state=attention]:bg-[var(--m-ink-attention,var(--accent))]" data-state={state} aria-hidden="true" />;
 }
 
 /** The chosen item, on paper: where it sits, its name, one line of state, what to do; then its sections. */
@@ -305,13 +305,13 @@ export function ToolDetailSection({ title, action, concealAction, children }: {
   return (
     <section aria-label={title} className="group/section">
       {action ? (
-        <div className="app-tool-detail-section-title mb-1 flex min-w-0 items-center justify-between gap-2 pb-1.5">
+        <div className="app-tool-detail-section-title border-b border-[color-mix(in_oklab,var(--foreground)_10%,transparent)] mb-1 flex min-w-0 items-center justify-between gap-2 pb-1.5">
           <h3 className={cn("min-w-0 truncate", heading)}>{title}</h3>
           <div className={cn("-my-1 flex shrink-0 items-center gap-1", concealAction
             && "opacity-100 md:opacity-0 md:group-hover/section:opacity-100 md:focus-within:opacity-100")}>{action}</div>
         </div>
       ) : (
-        <h3 className={cn("app-tool-detail-section-title mb-1 pb-2", heading)}>{title}</h3>
+        <h3 className={cn("app-tool-detail-section-title border-b border-[color-mix(in_oklab,var(--foreground)_10%,transparent)] mb-1 pb-2", heading)}>{title}</h3>
       )}
       {children}
     </section>
