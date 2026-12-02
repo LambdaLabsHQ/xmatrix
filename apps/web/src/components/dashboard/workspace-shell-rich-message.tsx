@@ -4,9 +4,9 @@
  * Shared rich-message presentation (markdown body).
  * Lives below composer/timeline so both views can import without forming an SCC.
  */
-import { Fragment, memo, type ReactNode } from "react";
+import { Fragment, memo, type MouseEvent as ReactMouseEvent, type ReactNode } from "react";
 import renderMarkdown, { type Components } from "react-markdown";
-import { nornRunBlock, type ConnectorInvocation } from "@xmatrix/protocol";
+import { nornRunBlock, type ConnectorInvocation, type FaceOf } from "@xmatrix/protocol";
 import { markdownRemarkPlugins } from "@/lib/markdown-plugins";
 
 import { PLAIN_TEXT_MESSAGE_LENGTH } from "./workspace-shell-constants";
@@ -21,9 +21,8 @@ import { citingComponents, remarkDiscussionCitations } from "./discussion-citati
 import { messageUrlTransform, picturingComponents, recordMessagePictures } from "./inline-pictures";
 import {
   PageCollaborativeCursor,
-  pageCollaborativeCursorHastNode,
+  type CollaborativeCursorNodeOptions,
 } from "../pages/collaborative-cursor";
-import type { StreamFrontierChunk } from "./smooth-stream-text";
 import { splitStreamingMarkdownBlocks } from "./streaming-markdown-blocks";
 import { mapRawRangeToRendered } from "./working-cursor-state";
 
@@ -40,29 +39,34 @@ export function WorkingCursorCaret({ color, className }: { color: string; classN
 export interface RichMessageCollaborativeCursor {
   readonly color: string;
   readonly actorKind: "agent" | "user";
-  /** Actor name carried on the caret's top flag (flashes ~1.5s on start and reveals on hover). */
+  /** Actor name carried on the caret's persistent flag. */
   readonly label?: string;
-  readonly flashLabel?: boolean;
-  /** True while actively writing/editing; false while settling. */
+  /** Concise live activity status (e.g. "正在写", "正在改", "思考中"). */
+  readonly statusText?: string;
+  /** Collaborator avatar rendered inside the inline flag pill. */
+  readonly face?: FaceOf;
+  /** True while actively working/writing/editing (caret breathes + vivid solid pill); false when parked/idle. */
   readonly live: boolean;
+  /** True when the cursor is parked/idle on the collaborator's latest block. */
+  readonly parked?: boolean;
   /** True while characters are actively streaming so the caret stays rock-solid instead of blinking. */
   readonly typing?: boolean;
-  /** True while selection-like ink wash is lit; false triggers smooth fade-out while caret lingers ~2s. */
-  readonly inkActive: boolean;
-  /** Character offset where newly written/edited words begin. */
-  readonly inkStartOffset?: number;
-  /** Character offset where an in-place edit ends (defaults to end of block). */
-  readonly inkEndOffset?: number;
-  /** Recent monotonic streaming chunks for cursor-attached wet-ink settle (`opacity: 0.32 → 1`). */
-  readonly frontierChunks?: readonly StreamFrontierChunk[];
+  /** Character offset where an in-place mid-block edit begins (for caret placement only; zero text highlighting). */
+  readonly editStartOffset?: number;
+  /** Character offset where an in-place mid-block edit ends (defaults to end of block). */
+  readonly editEndOffset?: number;
   /** Accessible status label (e.g. "Writing") when the block is live-streaming. */
   readonly statusAriaLabel?: string;
+  /** Opens collaborator / Agent instance details when clicking the cursor flag. */
+  readonly onFlagClick?: (event: ReactMouseEvent<HTMLButtonElement>) => void;
+  /** Additional parked/collaborating cursors resting on the same block. */
+  readonly extraCursors?: readonly CollaborativeCursorNodeOptions[];
 }
 
 const CARET_BLOCK_CONTAINERS = new Set([
   "p", "li", "blockquote", "h1", "h2", "h3", "h4", "h5", "h6", "div", "td", "th", "dd", "dt", "section", "ul", "ol",
 ]);
-const INK_SKIP_TAGS = new Set(["pre", "svg", "style", "script"]);
+const COLLABORATIVE_CURSOR_TAG = "xmatrix-cursor";
 
 interface HastNode {
   type?: string;
@@ -72,43 +76,11 @@ interface HastNode {
   children?: HastNode[];
 }
 
-interface ResolvedFrontierSpan {
-  readonly start: number;
-  readonly end: number;
-  readonly id: number;
-}
-
-function wrapInkSpan(text: string, color: string, inkActive: boolean, frontierId?: number): HastNode {
-  const className = [
-    "rounded-[2px]",
-    "[box-decoration-break:clone]",
-    "[-webkit-box-decoration-break:clone]",
-    "transition-[background-color]",
-    "duration-700",
-    "ease-out",
-  ];
-  if (frontierId !== undefined) {
-    className.push("animate-[app-ink-emerge_140ms_cubic-bezier(0.22,1,0.36,1)_both]", "motion-reduce:animate-none");
-  }
-  return {
-    type: "element",
-    tagName: "span",
-    properties: {
-      "data-working-cursor-ink": "true",
-      "data-ink-active": inkActive ? "true" : "false",
-      ...(frontierId !== undefined ? { "data-ink-frontier": String(frontierId) } : {}),
-      className,
-      style: inkActive
-        ? `background-color:color-mix(in oklab,${color} 22%,transparent)`
-        : "background-color:transparent",
-    },
-    children: [{ type: "text", value: text }],
-  };
-}
+const CURSOR_SKIP_TAGS = new Set(["pre", "code", "svg", "math"]);
 
 function collectRenderedText(node: HastNode, out: string[] = []): string {
   if (!Array.isArray(node.children)) return "";
-  if (node.type === "element" && node.tagName && INK_SKIP_TAGS.has(node.tagName)) return "";
+  if (node.type === "element" && node.tagName && CURSOR_SKIP_TAGS.has(node.tagName)) return "";
   for (const child of node.children) {
     if (child.type === "text" && typeof child.value === "string") {
       out.push(child.value);
@@ -119,151 +91,69 @@ function collectRenderedText(node: HastNode, out: string[] = []): string {
   return out.join("");
 }
 
-function emitInkPieces(
-  out: HastNode[],
-  text: string,
-  segStart: number,
-  color: string,
-  inkActive: boolean,
-  frontiers: readonly ResolvedFrontierSpan[],
-) {
-  if (!text) return;
-  if (frontiers.length === 0) {
-    out.push(wrapInkSpan(text, color, inkActive));
-    return;
-  }
-  let pos = 0;
-  const segEnd = segStart + text.length;
-  for (const frontier of frontiers) {
-    if (frontier.end <= segStart + pos) continue;
-    if (frontier.start >= segEnd) break;
-    const overlapStart = Math.max(segStart + pos, frontier.start) - segStart;
-    const overlapEnd = Math.min(segEnd, frontier.end) - segStart;
-    if (overlapStart > pos) {
-      out.push(wrapInkSpan(text.slice(pos, overlapStart), color, inkActive));
-    }
-    if (overlapEnd > overlapStart) {
-      out.push(wrapInkSpan(text.slice(overlapStart, overlapEnd), color, inkActive, frontier.id));
-    }
-    pos = overlapEnd;
-  }
-  if (pos < text.length) {
-    out.push(wrapInkSpan(text.slice(pos), color, inkActive));
-  }
-}
-
 /**
- * Applies the live collaborative ink selection wash over `[inkStartOffset, inkEndOffset)`
- * (fading out smoothly when `inkActive` flips false), applies cursor-attached wet-ink
- * emergence (`opacity: 0.32 → 1`) on freshly streamed frontier chunks, and inserts the
- * Pages square-flag caret at the exact edit point (or the end of the block).
+ * Inserts a custom `<xmatrix-cursor>` marker node at the exact mid-block edit point
+ * (when `editEndOffset` is interior) or immediately after the final visible rendered
+ * character (trimming trailing whitespace-only nodes), so React renders the full
+ * interactive `<PageCollaborativeCursor>` with `<Face>` avatar, name, and live status,
+ * and zero text or row background highlighting.
  */
 function rehypeCollaborativeCursor(
   cursor: RichMessageCollaborativeCursor,
-  options?: { readonly omitCaret?: boolean; readonly rawTailLength?: number; readonly rawSource?: string },
+  options?: { readonly rawSource?: string },
 ) {
   return (tree: HastNode) => {
-    const renderedText = collectRenderedText(tree);
-    const totalRendered = renderedText.length;
-    const rawStart = cursor.inkStartOffset ?? 0;
-    const rawEnd = typeof cursor.inkEndOffset === "number" ? cursor.inkEndOffset : (options?.rawSource?.length ?? totalRendered);
-    const mapped = options?.rawSource
-      ? mapRawRangeToRendered(options.rawSource, renderedText, rawStart, rawEnd)
-      : {
-        start: Math.max(0, Math.min(rawStart, totalRendered)),
-        end: Math.max(0, Math.min(rawEnd, totalRendered)),
-      };
-    const startOffset = mapped.start;
-    const hasInteriorEnd = typeof cursor.inkEndOffset === "number" && mapped.end < totalRendered;
-    const endOffset = hasInteriorEnd ? Math.max(startOffset, mapped.end) : totalRendered;
-
-    // Anchor frontier chunks relative to the writing tip (end of the active block) so
-    // preceding Markdown syntax (`### `, `**`, `- `) never skews the wet-ink frontier.
-    const resolvedFrontiers: ResolvedFrontierSpan[] = [];
-    if (!options?.omitCaret && cursor.frontierChunks && cursor.frontierChunks.length > 0 && typeof options?.rawTailLength === "number") {
-      const rawEnd = options.rawTailLength;
-      for (const chunk of cursor.frontierChunks) {
-        if (chunk.end <= chunk.start) continue;
-        const distStart = rawEnd - chunk.start;
-        const distEnd = rawEnd - chunk.end;
-        if (distStart <= 0) continue;
-        const fStart = Math.max(startOffset, totalRendered - distStart);
-        const fEnd = Math.min(endOffset, Math.max(fStart, totalRendered - Math.max(0, distEnd)));
-        if (fEnd > fStart) {
-          resolvedFrontiers.push({ start: fStart, end: fEnd, id: chunk.start });
-        }
-      }
-    }
-
-    const caretNode: HastNode | null = options?.omitCaret
-      ? null
-      : pageCollaborativeCursorHastNode({
-        color: cursor.color,
-        actorKind: cursor.actorKind,
-        label: cursor.label,
-        flashLabel: cursor.flashLabel,
-        live: cursor.live,
-        typing: cursor.typing,
-        statusAriaLabel: cursor.statusAriaLabel,
-      });
-
-    let offset = 0;
-    let caretInserted = false;
-
-    const visit = (node: HastNode) => {
-      if (!Array.isArray(node.children)) return;
-      if (node.type === "element" && node.tagName && INK_SKIP_TAGS.has(node.tagName)) return;
-      const nextChildren: HastNode[] = [];
-      for (const child of node.children) {
-        if (child.type === "text" && typeof child.value === "string") {
-          const text = child.value;
-          const nodeStart = offset;
-          const nodeEnd = offset + text.length;
-          offset = nodeEnd;
-
-          const caretInsideHere = Boolean(
-            caretNode && hasInteriorEnd && !caretInserted && endOffset >= nodeStart && endOffset <= nodeEnd,
-          );
-          const overlapsInk = nodeEnd > startOffset && nodeStart < endOffset && Boolean(text.trim());
-
-          if (!overlapsInk && !caretInsideHere) {
-            nextChildren.push(child);
-            continue;
-          }
-
-          if (overlapsInk) {
-            const inkFrom = Math.max(nodeStart, startOffset) - nodeStart;
-            const inkTo = Math.min(nodeEnd, endOffset) - nodeStart;
-            if (inkFrom > 0) {
-              nextChildren.push({ type: "text", value: text.slice(0, inkFrom) });
-            }
-            emitInkPieces(nextChildren, text.slice(inkFrom, inkTo), nodeStart + inkFrom, cursor.color, cursor.inkActive, resolvedFrontiers);
-            if (caretInsideHere && endOffset === nodeStart + inkTo) {
-              nextChildren.push(caretNode!);
-              caretInserted = true;
-            }
-            if (inkTo < text.length) {
-              nextChildren.push({ type: "text", value: text.slice(inkTo) });
-            }
-          } else if (caretInsideHere) {
-            const split = endOffset - nodeStart;
-            if (split > 0) nextChildren.push({ type: "text", value: text.slice(0, split) });
-            nextChildren.push(caretNode!);
-            caretInserted = true;
-            if (split < text.length) nextChildren.push({ type: "text", value: text.slice(split) });
-          }
-          continue;
-        }
-        visit(child);
-        nextChildren.push(child);
-      }
-      node.children = nextChildren;
+    const caretMarker: HastNode = {
+      type: "element",
+      tagName: COLLABORATIVE_CURSOR_TAG,
+      properties: {},
+      children: [],
     };
 
-    visit(tree);
-
-    if (!caretNode || caretInserted) return;
-
+    if (typeof cursor.editEndOffset === "number") {
+      const renderedText = collectRenderedText(tree);
+      const totalRendered = renderedText.length;
+      const rawStart = cursor.editStartOffset ?? 0;
+      const mapped = options?.rawSource
+        ? mapRawRangeToRendered(options.rawSource, renderedText, rawStart, cursor.editEndOffset)
+        : {
+          start: Math.max(0, Math.min(rawStart, totalRendered)),
+          end: Math.max(0, Math.min(cursor.editEndOffset, totalRendered)),
+        };
+      if (mapped.end < totalRendered) {
+        const endOffset = Math.max(mapped.start, mapped.end);
+        let offset = 0;
+        let inserted = false;
+        const visit = (node: HastNode) => {
+          if (inserted || !Array.isArray(node.children)) return;
+          if (node.type === "element" && node.tagName && CURSOR_SKIP_TAGS.has(node.tagName)) return;
+          const nextChildren: HastNode[] = [];
+          for (const child of node.children) {
+            if (!inserted && child.type === "text" && typeof child.value === "string") {
+              const text = child.value;
+              const nodeStart = offset;
+              const nodeEnd = offset + text.length;
+              offset = nodeEnd;
+              if (endOffset >= nodeStart && endOffset <= nodeEnd) {
+                const split = endOffset - nodeStart;
+                if (split > 0) nextChildren.push({ type: "text", value: text.slice(0, split) });
+                nextChildren.push(caretMarker);
+                inserted = true;
+                if (split < text.length) nextChildren.push({ type: "text", value: text.slice(split) });
+                continue;
+              }
+              nextChildren.push(child);
+              continue;
+            }
+            if (!inserted) visit(child);
+            nextChildren.push(child);
+          }
+          node.children = nextChildren;
+        };
+        visit(tree);
+        if (inserted) return;
+      }
+    }
     let host: HastNode = tree;
     while (Array.isArray(host.children) && host.children.length > 0) {
       let lastNonWhitespace: HastNode | undefined;
@@ -286,8 +176,49 @@ function rehypeCollaborativeCursor(
       break;
     }
     host.children ??= [];
-    host.children.push(caretNode);
+    while (host.children.length > 0) {
+      const tail = host.children[host.children.length - 1]!;
+      if (tail.type === "text" && (!tail.value || !tail.value.trim())) {
+        host.children.pop();
+        continue;
+      }
+      break;
+    }
+    host.children.push(caretMarker);
   };
+}
+
+function renderCollaborativeCursorCluster(cursor: RichMessageCollaborativeCursor): ReactNode {
+  return (
+    <>
+      <PageCollaborativeCursor
+        color={cursor.color}
+        actorKind={cursor.actorKind}
+        label={cursor.label}
+        statusText={cursor.statusText}
+        face={cursor.face}
+        live={cursor.live}
+        parked={cursor.parked}
+        typing={cursor.typing}
+        statusAriaLabel={cursor.statusAriaLabel}
+        onFlagClick={cursor.onFlagClick}
+      />
+      {cursor.extraCursors?.map((extra, index) => (
+        <PageCollaborativeCursor
+          key={`${extra.actorKind}:${extra.label ?? index}`}
+          color={extra.color}
+          actorKind={extra.actorKind}
+          label={extra.label}
+          statusText={extra.statusText}
+          face={extra.face}
+          live={extra.live}
+          parked={extra.parked}
+          statusAriaLabel={extra.statusAriaLabel}
+          onFlagClick={extra.onFlagClick}
+        />
+      ))}
+    </>
+  );
 }
 
 type RichMessageInput = {
@@ -343,22 +274,15 @@ function renderCachedStableBlock(
   baseComponents: Components,
   resolvedComponents: Components,
   nornStartIndex: number,
-  cursor: RichMessageCollaborativeCursor | undefined,
 ): CachedStableBlock {
   const cache = getStableBlockCache(baseComponents);
-  const inkKey = cursor ? `${cursor.color}\0${cursor.inkActive ? "1" : "0"}` : "";
-  const key = `${nornStartIndex}\0${inkKey}\0${blockBody}`;
+  const key = `${nornStartIndex}\0${blockBody}`;
   const hit = cache.get(key);
   if (hit) return hit;
 
   const blockPictures = new Set<number>();
   const blockNorn = { count: nornStartIndex };
-  const rehypePlugins = cursor
-    ? [
-      [recordMessagePictures, blockPictures],
-      [rehypeCollaborativeCursor, { ...cursor, inkStartOffset: 0, inkEndOffset: undefined, frontierChunks: undefined }, { omitCaret: true }],
-    ]
-    : [[recordMessagePictures, blockPictures]];
+  const rehypePlugins = [[recordMessagePictures, blockPictures]];
 
   const node = renderMarkdown({
     children: blockBody,
@@ -403,15 +327,7 @@ export function prepareRichMessageContent({
       content: (
         <div className={RICH_MESSAGE_CLASS_NAME}>
           <p className={RICH_MESSAGE_PARAGRAPH_CLASS_NAME}>
-            <PageCollaborativeCursor
-              color={collaborativeCursor.color}
-              actorKind={collaborativeCursor.actorKind}
-              label={collaborativeCursor.label}
-              flashLabel={collaborativeCursor.flashLabel}
-              live={collaborativeCursor.live}
-              typing={collaborativeCursor.typing}
-              statusAriaLabel={collaborativeCursor.statusAriaLabel}
-            />
+            {renderCollaborativeCursorCluster(collaborativeCursor)}
           </p>
         </div>
       ),
@@ -431,40 +347,28 @@ export function prepareRichMessageContent({
     ? renderedBody.slice(0, invocation.end).replace(/[^\r\n]/g, " ") + renderedBody.slice(invocation.end)
     : renderedBody;
 
-  const resolvedComponents = citingComponents(picturingComponents(components));
+  const baseComponents = citingComponents(picturingComponents(components));
+  const resolvedComponents = collaborativeCursor
+    ? ({
+        ...baseComponents,
+        [COLLABORATIVE_CURSOR_TAG]: () => renderCollaborativeCursorCluster(collaborativeCursor),
+      } as Components)
+    : baseComponents;
   const useIncrementalBlocks = streaming && !collapsed && !renderPlainText && !command
-    && (!collaborativeCursor || (collaborativeCursor.inkStartOffset ?? 0) === 0);
+    && (!collaborativeCursor || typeof collaborativeCursor.editEndOffset !== "number");
 
   let prose: ReactNode;
   if (!markdownBody.trim()) {
     prose = collaborativeCursor ? (
       <p className={RICH_MESSAGE_PARAGRAPH_CLASS_NAME}>
-        <PageCollaborativeCursor
-          color={collaborativeCursor.color}
-          actorKind={collaborativeCursor.actorKind}
-          label={collaborativeCursor.label}
-          flashLabel={collaborativeCursor.flashLabel}
-          live={collaborativeCursor.live}
-          typing={collaborativeCursor.typing}
-          statusAriaLabel={collaborativeCursor.statusAriaLabel}
-        />
+        {renderCollaborativeCursorCluster(collaborativeCursor)}
       </p>
     ) : null;
   } else if (renderPlainText) {
     prose = (
       <pre className="message-plain-text m-0! border-0! bg-transparent! shadow-none! text-inherit! whitespace-pre-wrap font-sans [overflow-wrap:anywhere]">
         <MentionRichText text={markdownBody} rawMarkdown />
-        {collaborativeCursor && (
-          <PageCollaborativeCursor
-            color={collaborativeCursor.color}
-            actorKind={collaborativeCursor.actorKind}
-            label={collaborativeCursor.label}
-            flashLabel={collaborativeCursor.flashLabel}
-            live={collaborativeCursor.live}
-            typing={collaborativeCursor.typing}
-            statusAriaLabel={collaborativeCursor.statusAriaLabel}
-          />
-        )}
+        {collaborativeCursor && renderCollaborativeCursorCluster(collaborativeCursor)}
       </pre>
     );
   } else {
@@ -472,7 +376,7 @@ export function prepareRichMessageContent({
       const rehypePlugins = collaborativeCursor
         ? [
           [recordMessagePictures, picturedPlaces],
-          [rehypeCollaborativeCursor, collaborativeCursor, { rawTailLength: markdownBody.length, ...(rawSource ? { rawSource } : {}) }],
+          [rehypeCollaborativeCursor, collaborativeCursor, ...(rawSource ? [{ rawSource }] : [])],
         ]
         : [[recordMessagePictures, picturedPlaces]];
       return renderMarkdown({
@@ -491,9 +395,8 @@ export function prepareRichMessageContent({
         const cached = renderCachedStableBlock(
           split.stableBlocks[i]!,
           components,
-          resolvedComponents,
+          baseComponents,
           nornRunBlocks.count,
-          collaborativeCursor,
         );
         for (const place of cached.picturedPlaces) picturedPlaces.add(place);
         nornRunBlocks.count += cached.nornRunBlockCount;
@@ -502,7 +405,13 @@ export function prepareRichMessageContent({
       prose = (
         <>
           {stableNodes}
-          {split.activeTail.trim() ? renderActiveChunk(split.activeTail) : null}
+          {split.activeTail.trim()
+            ? renderActiveChunk(split.activeTail)
+            : (collaborativeCursor ? (
+              <p className={RICH_MESSAGE_PARAGRAPH_CLASS_NAME}>
+                {renderCollaborativeCursorCluster(collaborativeCursor)}
+              </p>
+            ) : null)}
         </>
       );
     } else {
