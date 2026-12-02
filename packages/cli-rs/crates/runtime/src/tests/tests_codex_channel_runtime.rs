@@ -582,6 +582,26 @@ fn render_initial_message_attachment_lines_includes_paths() {
 }
 
 #[test]
+fn append_local_attachment_prompt_lines_adds_local_copies_when_hub_already_listed_attachments() {
+    let attachment = ChannelAttachment {
+        data_url: String::new(),
+        ..attachment_fixture::image_attachment("att-1", "shot.jpg", "image/jpeg", 219_233)
+    };
+    let path = PathBuf::from("/tmp/xmatrix-attachment-shot.jpg");
+    let mut files = LocalImageFiles::empty();
+    files.push(&attachment, path.clone());
+
+    let hub_prompt =
+        "xMatrix channel ch-1 messageId=m-1 from Daniel [user]:look\n\nAttachments:\n- image shot.jpg (219233 bytes, image/jpeg)";
+    let rendered =
+        append_local_attachment_prompt_lines(hub_prompt, Some(std::slice::from_ref(&attachment)), &files);
+    assert!(rendered.contains("Local copies:\n- image shot.jpg at /tmp/xmatrix-attachment-shot.jpg"), "{rendered}");
+    // Running again when the path is already present must not duplicate it.
+    let deduped = append_local_attachment_prompt_lines(&rendered, Some(&[attachment]), &files);
+    assert_eq!(deduped, rendered);
+}
+
+#[test]
 fn shared_bootstrap_is_folded_once_into_the_first_runtime_input() {
     let mut bootstrap = Some("shared bootstrap".to_string());
 

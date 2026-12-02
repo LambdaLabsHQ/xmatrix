@@ -2996,15 +2996,19 @@ fn read_initial_message_attachments_from_env()
         let text = std::fs::read_to_string(&path)?;
         let attachments = serde_json::from_str::<Vec<protocol::ChannelAttachment>>(&text)?;
         let _ = std::fs::remove_file(path);
-        return Ok(Some(attachments));
+        if !attachments.is_empty() {
+            return Ok(Some(attachments));
+        }
     }
 
     if let Ok(json) = xmatrix_cli_core::run_env::var("XMATRIX_INITIAL_MESSAGE_ATTACHMENTS_JSON") {
         let attachments = serde_json::from_str::<Vec<protocol::ChannelAttachment>>(&json)?;
-        return Ok(Some(attachments));
+        if !attachments.is_empty() {
+            return Ok(Some(attachments));
+        }
     }
 
-    Ok(None)
+    Ok(runtime_channel_history_bootstrap::started_for_attachments())
 }
 
 async fn cmd_migrate(
