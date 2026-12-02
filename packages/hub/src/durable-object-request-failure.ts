@@ -17,6 +17,10 @@ const OVERLOAD_REASONS = new Map<string, SocketFailure["reason"]>([
   ["Durable Object is overloaded. Too many requests for the same object within a 10 second window.", "request_rate"],
 ]);
 
+const PLATFORM_INTERNAL_MESSAGE = /^internal error; reference = [a-z0-9]+$/u;
+const HTTP_ROUTE_OPERATION =
+  /^(?:GET|POST|PUT|PATCH|DELETE|OPTIONS|HEAD) (?:\*|\/|\/\.well-known\/[a-z-]+|\/(?:[a-z][a-z-]*[0-9]?|:[A-Za-z]+|\*)(?:\/(?:[a-z][a-z-]*[0-9]?|:[A-Za-z]+|\*))*)$/u;
+
 /** Annotate once at the socket fetch boundary; the HTTP boundary still owns reporting. */
 export function recordSocketFetchFailure(error: unknown, cell: SocketFailure["cell"], started: number): void {
   if (!error || typeof error !== "object") return;
@@ -24,7 +28,7 @@ export function recordSocketFetchFailure(error: unknown, cell: SocketFailure["ce
   socketFailures.set(error, { cell, durationMs: Math.min(120_000, Math.max(0, Date.now() - started)),
     remote: typeof flags.remote === "boolean" ? flags.remote : "unavailable",
     reason: typeof flags.message === "string" ? OVERLOAD_REASONS.get(flags.message) ??
-      (/^internal error; reference = [a-z0-9]+$/u.test(flags.message) ? "internal" : "other") : "other" });
+      (PLATFORM_INTERNAL_MESSAGE.test(flags.message) ? "internal" : "other") : "other" });
 }
 
 function socketMetadata(value: unknown): string | undefined {
@@ -39,12 +43,54 @@ function socketMetadata(value: unknown): string | undefined {
   return `Runtime socket fetch: cell=${row.cell} · durationMs=${row.durationMs} · remote=${row.remote} · reason=${row.reason}`;
 }
 
+/** Only code-defined HTTP route templates, never a URL or concrete path values. */
+export function safeHttpRouteOperation(value: unknown): string | undefined {
+  return typeof value === "string" && value.length <= 240 && HTTP_ROUTE_OPERATION.test(value) ? value : undefined;
+}
+
 /** Only code-defined boundaries and route templates, never a URL or path values. */
 function safeOperation(value: unknown): string | undefined {
   if (value === "PageSession.fetch" || value === "HarnessReleaseWatch.runtime") return value;
-  return typeof value === "string" && value.length <= 240 &&
-    /^(?:GET|POST|PUT|PATCH|DELETE|OPTIONS|HEAD) (?:\*|\/(?:[a-z][a-z-]*[0-9]?|:[A-Za-z]+|\*)(?:\/(?:[a-z][a-z-]*[0-9]?|:[A-Za-z]+|\*))*)$/u.test(value)
-    ? value : undefined;
+  return safeHttpRouteOperation(value);
+}
+
+function isPlatformFailure(error: unknown): error is Record<string, unknown> {
+  if (!error || typeof error !== "object") return false;
+  if (socketFailures.has(error)) return true;
+  const flags = error as { retryable?: unknown; overloaded?: unknown; remote?: unknown; message?: unknown };
+  return "retryable" in flags || "overloaded" in flags || "remote" in flags ||
+    (typeof flags.message === "string" && PLATFORM_INTERNAL_MESSAGE.test(flags.message));
+}
+
+/**
+ * Retain bounded platform flags and route-scoped fingerprinting when an
+ * unclassified platform error (such as a stackless `internal error; reference = …`
+ * without retryable/overloaded flags) reaches the HTTP 500 fallback.
+ */
+export function unexpectedRequestFailureContext(
+  error: unknown,
+  context?: () => ErrorReportContext,
+): ErrorReportContext | undefined {
+  const base = context?.();
+  if (!isPlatformFailure(error)) return base;
+  const flags = error as { retryable?: unknown; overloaded?: unknown; remote?: unknown; stack?: unknown };
+  const socket = socketFailures.get(error);
+  const safeOp = safeOperation(base?.operation);
+  const operation = safeOp ?? "unavailable";
+  const evidence = {
+    operation,
+    retryable: flags.retryable === true,
+    overloaded: flags.overloaded === true,
+    remote: typeof flags.remote === "boolean" ? flags.remote : "unavailable",
+    ...(socket ? { socket } : {}),
+  };
+  const stackless = typeof flags.stack !== "string" || !flags.stack.trim();
+  return {
+    operation: safeOp ?? "request.internal_error",
+    ids: { platform_failure: JSON.stringify(evidence) },
+    ...(base?.fingerprint ? { fingerprint: base.fingerprint }
+      : stackless ? { fingerprint: ["{{ default }}", "request.platform_error", operation] } : {}),
+  };
 }
 
 /** One original exception report; console capture alone loses the HTTP caller. */
@@ -59,18 +105,35 @@ export function reportDurableObjectUnavailable(error: unknown, context?: () => E
   console.warn("Durable Object is briefly unavailable", evidence);
 }
 
-/** The issue reader exports only this bounded, content-free diagnostic shape. */
-export function durableObjectFailureMetadata(value: unknown): string[] {
+function parseFailureMetadata(value: unknown, includeRemote: boolean): string[] {
   if (typeof value !== "string" || value.length > 1024) return [];
   try {
     const item = JSON.parse(value);
-    if (!item || typeof item !== "object" || ![3, 4].includes(Object.keys(item).length) ||
-        !Object.keys(item).every(key => ["operation", "retryable", "overloaded", "socket"].includes(key)) ||
+    const required = includeRemote
+      ? ["operation", "retryable", "overloaded", "remote"]
+      : ["operation", "retryable", "overloaded"];
+    const allowed = [...required, "socket"];
+    if (!item || typeof item !== "object" || Array.isArray(item) ||
+        ![required.length, allowed.length].includes(Object.keys(item).length) ||
+        !Object.keys(item).every(key => allowed.includes(key)) ||
         (item.operation !== "unavailable" && !safeOperation(item.operation)) ||
         typeof item.retryable !== "boolean" || typeof item.overloaded !== "boolean") return [];
+    if (includeRemote && typeof item.remote !== "boolean" && item.remote !== "unavailable") return [];
     const socket = "socket" in item ? socketMetadata(item.socket) : undefined;
     if ("socket" in item && !socket) return [];
-    return [`Durable Object failure: ${item.operation} · retryable=${item.retryable} · overloaded=${item.overloaded}`,
-      ...(socket ? [socket] : [])];
+    const line = includeRemote
+      ? `Platform failure: ${item.operation} · retryable=${item.retryable} · overloaded=${item.overloaded} · remote=${item.remote}`
+      : `Durable Object failure: ${item.operation} · retryable=${item.retryable} · overloaded=${item.overloaded}`;
+    return [line, ...(socket ? [socket] : [])];
   } catch { return []; }
+}
+
+/** The issue reader exports only this bounded, content-free diagnostic shape. */
+export function durableObjectFailureMetadata(value: unknown): string[] {
+  return parseFailureMetadata(value, false);
+}
+
+/** The issue reader exports only this bounded, content-free diagnostic shape. */
+export function platformFailureMetadata(value: unknown): string[] {
+  return parseFailureMetadata(value, true);
 }

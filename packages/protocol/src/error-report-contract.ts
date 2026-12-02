@@ -107,8 +107,11 @@ const backend = record({
   wait: identifier, owner: identifier, ageMs: durationMs, queryName: code, queryAgeMs: durationMs, stateAgeMs: durationMs,
 });
 const lockWait = record({ status: code, waiter: backend, blockers: list(4, backend, true) });
-const ROUTE_TEMPLATE = /^(?:GET|POST|PUT|PATCH|DELETE|OPTIONS|HEAD) (?:\*|(?:\/(?:[a-z][a-z0-9-]*|:[A-Za-z]+|\*))+)$/u;
+const ROUTE_TEMPLATE = /^(?:GET|POST|PUT|PATCH|DELETE|OPTIONS|HEAD) (?:\*|\/|\/\.well-known\/[a-z-]+|(?:\/(?:[a-z][a-z0-9-]*|:[A-Za-z]+|\*))+)$/u;
 const DEADLOCK_EDGE =String.raw`[1-8]>[1-8]:[A-Za-z]+:(?:transaction|relation|tuple|object)`;
+const remoteFlag: ExtraShape = { kind: "either", of: [flag, { kind: "enum", values: ["unavailable"] }] };
+const socketFailure = record({ cell: code, durationMs, remote: remoteFlag, reason: code });
+const operationTarget: ExtraShape = { kind: "either", of: [identifier, { kind: "pattern", pattern: ROUTE_TEMPLATE }] };
 
 /**
  * Operational evidence Hub reporters attach as `extra` (packages/hub, db):
@@ -141,9 +144,10 @@ const SERVER_EXTRA: Readonly<Record<string, { json: boolean; shape: ExtraShape }
   }) },
   durable_object_failure: { json: true, shape: record({
     // A code boundary (`PageSession.fetch`) or a route template (`POST /api/spaces/:id`).
-    operation: { kind: "either", of: [identifier, { kind: "pattern", pattern: ROUTE_TEMPLATE }] }, retryable: flag, overloaded: flag,
-    socket: record({ cell: code, durationMs, remote: { kind: "either", of: [flag, { kind: "enum", values: ["unavailable"] }] },
-      reason: code }),
+    operation: operationTarget, retryable: flag, overloaded: flag, socket: socketFailure,
+  }) },
+  platform_failure: { json: true, shape: record({
+    operation: operationTarget, retryable: flag, overloaded: flag, remote: remoteFlag, socket: socketFailure,
   }) },
   postgres_conflict_locks: { json: false, shape: { kind: "pattern",
     pattern: new RegExp(`^(?:unavailable|${DEADLOCK_EDGE}(?:;${DEADLOCK_EDGE}){0,3})$`, "u") } },
