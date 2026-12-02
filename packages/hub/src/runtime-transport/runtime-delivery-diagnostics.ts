@@ -13,6 +13,7 @@ export function withRuntimeDeliveryIngress<T>(value: RuntimeDeliveryIngress, ope
 const FETCH_INGRESS: Readonly<Record<string, RuntimeDeliveryIngress>> = {
   "/internal/product/channel-agent-presence": "fetch_presence",
   "/internal/product/channel-message": "fetch_message",
+  "/internal/product/block-view-frame": "fetch_message",
   "/internal/product/channel-observable-event": "fetch_observable",
   "/internal/committed-event": "fetch_committed",
   "/internal/product/channel-live-watch": "fetch_live",

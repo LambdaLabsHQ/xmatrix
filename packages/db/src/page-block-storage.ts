@@ -450,10 +450,6 @@ function primaryAuthor(authors: readonly PageAuthor[]): { kind: "user" | "agent"
   return { kind: "user", id: "system" };
 }
 
-function rankSeq(sequence: number): string {
-  return String(sequence).padStart(12, "0");
-}
-
 function bodyPreviewJson(body: string): string {
   return JSON.stringify({ bodyPreview: body.slice(0, 500) });
 }
@@ -478,7 +474,7 @@ async function insertCreatedBlocks(
   const localSeqs = input.created.map((_, i) => String(input.nextLocalSeq + i));
   const contentHashes = input.created.map((b) => b.contentHash);
   const payloadRefs = input.created.map((b) => `inline:${b.contentHash}`);
-  const rankSeqs = input.created.map((_, i) => rankSeq(input.nextTimelineSeq + i));
+  const rankSeqs = input.created.map((b) => `pblk:${b.blockId}`);
   const blockKinds = input.created.map((b) => b.blockKind);
   const previews = input.created.map((b) => bodyPreviewJson(b.body));
   const bodies = input.created.map((b) => b.body);
@@ -663,7 +659,7 @@ export async function readActivePageBlocks(
   pageId: string,
 ): Promise<StoredPageBlock[]> {
   const rows = await tx.query<StoredPageBlockRow>({
-    name: "page_blocks_active_read_v1",
+    name: "page_blocks_active_read_v2",
     text: `SELECT cb.block_id, cb.position, cb.local_sequence, cb.heading_slug,
         m.entity_version, m.block_kind, m.content_hash, br.body
       FROM data.container_blocks cb
@@ -672,7 +668,8 @@ export async function readActivePageBlocks(
       JOIN data.block_revisions br
         ON br.space_id = cb.space_id AND br.block_id = cb.block_id AND br.revision = m.entity_version
       WHERE cb.space_id = $1 AND cb.container_id = $2
-        AND cb.container_kind = 'page' AND cb.removed_at IS NULL
+        AND cb.container_kind = 'page' AND cb.home_container_id = cb.container_id
+        AND cb.removed_at IS NULL
         AND m.container_kind = 'page' AND m.deleted_at IS NULL
       ORDER BY cb.position COLLATE "C" ASC, cb.block_id COLLATE "C" ASC
       LIMIT ${MAX_PAGE_BLOCKS + 1}`,
@@ -789,14 +786,14 @@ export async function commitPageBlockDiff(
   ];
   if (allPlacementUpdates.length > 0) {
     await tx.query({
-      name: "page_blocks_update_placements_v1",
+      name: "page_blocks_update_placements_v2",
       text: `UPDATE data.container_blocks cb
         SET position = u.position,
             heading_slug = u.heading_slug,
             updated_at = $3::timestamptz
         FROM unnest($4::text[], $5::text[], $6::text[]) AS u(block_id, position, heading_slug)
         WHERE cb.space_id = $1 AND cb.container_id = $2 AND cb.block_id = u.block_id
-          AND cb.container_kind = 'page'`,
+          AND cb.container_kind = 'page' AND cb.home_container_id = cb.container_id`,
       values: [
         input.spaceId,
         input.pageId,
@@ -811,10 +808,11 @@ export async function commitPageBlockDiff(
 
   if (plan.removedBlockIds.length > 0) {
     await tx.query({
-      name: "page_blocks_remove_placements_v1",
+      name: "page_blocks_remove_placements_v2",
       text: `UPDATE data.container_blocks
         SET removed_at = $3::timestamptz, updated_at = $3::timestamptz
         WHERE space_id = $1 AND container_id = $2 AND container_kind = 'page'
+          AND home_container_id = container_id
           AND block_id = ANY($4::text[]) AND removed_at IS NULL`,
       values: [input.spaceId, input.pageId, input.now, plan.removedBlockIds],
       maxRows: 0,
@@ -855,7 +853,7 @@ export async function assemblePageHeadBodies(
   if (pageIds.length === 0) return new Map();
   const out = new Map<string, string>(pageIds.map((id) => [id, ""]));
   const rows = await tx.query<QueryResultRow & { container_id: string; body: string | null }>({
-    name: "page_blocks_active_batch_read_v1",
+    name: "page_blocks_active_batch_read_v2",
     text: `SELECT cb.container_id, br.body
       FROM data.container_blocks cb
       JOIN data.messages m
@@ -863,7 +861,8 @@ export async function assemblePageHeadBodies(
       JOIN data.block_revisions br
         ON br.space_id = cb.space_id AND br.block_id = cb.block_id AND br.revision = m.entity_version
       WHERE cb.space_id = $1 AND cb.container_id = ANY($2::text[])
-        AND cb.container_kind = 'page' AND cb.removed_at IS NULL
+        AND cb.container_kind = 'page' AND cb.home_container_id = cb.container_id
+        AND cb.removed_at IS NULL
         AND m.container_kind = 'page' AND m.deleted_at IS NULL
       ORDER BY cb.container_id, cb.position COLLATE "C" ASC, cb.block_id COLLATE "C" ASC`,
     values: [spaceId, [...pageIds]],
@@ -1048,8 +1047,14 @@ export async function removePageBlocks(
     maxRows: 0,
   });
   await tx.query({
-    name: "page_remove_container_blocks_v1",
-    text: "DELETE FROM data.container_blocks WHERE space_id = $1 AND container_id = $2 AND container_kind = 'page'",
+    name: "page_remove_container_block_events_v1",
+    text: "DELETE FROM data.container_block_events WHERE space_id = $1 AND container_id = $2",
+    values: [spaceId, pageId],
+    maxRows: 0,
+  });
+  await tx.query({
+    name: "page_remove_container_blocks_v2",
+    text: "DELETE FROM data.container_blocks WHERE space_id = $1 AND (container_id = $2 OR home_container_id = $2)",
     values: [spaceId, pageId],
     maxRows: 0,
   });

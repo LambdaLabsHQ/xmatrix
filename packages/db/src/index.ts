@@ -400,3 +400,12 @@ export {
   type BlockRevisionCoalesceIncoming,
   type BlockRevisionCoalesceLatest,
 } from "./block-revision-control.js";
+export {
+  BlockPlacementError,
+  PostgresBlockPlacementRepository,
+  type BlockPlacementPrincipal,
+  type EditPlacedBlockResult,
+  type NonHomeBlockFanoutTarget,
+  type PlacedBlockView,
+  type TransferHomeResult,
+} from "./block-placement-control.js";
