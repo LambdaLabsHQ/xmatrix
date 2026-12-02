@@ -61,7 +61,7 @@ export function stripCallerWorkTargetMetadata(
   return rest;
 }
 
-function hasExactInstanceMention(body: string): boolean {
+export function hasExactInstanceMention(body: string): boolean {
   const exactMentions = [...body.matchAll(existingInstanceMentionScanner())].map(match => {
     const start = match.index! + match[0].length - match[1]!.length - 1;
     return { start, end: start + match[1]!.length + 1 };
@@ -69,7 +69,7 @@ function hasExactInstanceMention(body: string): boolean {
   return filterOperationalMentions(body, exactMentions).length > 0;
 }
 
-function hasBroadcastMention(body: string): boolean {
+export function hasBroadcastMention(body: string): boolean {
   return filterOperationalMentions(body, scanMentionAddresses(body,
     mentionAddressTokens(MENTION_BROADCAST_NAMES))).length > 0;
 }
