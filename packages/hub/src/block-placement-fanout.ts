@@ -5,6 +5,7 @@ import type {
   ContainerKind,
 } from "@xmatrix/protocol";
 import { isBlockPlacementsEnabled } from "./block-placements-flag";
+import { isPageSessionBlockShardsEnabled } from "./page-blocks-flag";
 import { pageSessionId } from "./page-session-id";
 import { createPostgresAuthorityDatabase } from "./postgres-authority-fleet";
 import { POSTGRES_MESSAGE_CONNECT_TIMEOUT_MS } from "./postgres-message-database-policy";
@@ -149,6 +150,40 @@ export async function fanoutBlockUpdatedToNonHomeContainers(
     fannedOutContainers: resolved.targets.length,
     deliveredHumanAudiences,
   };
+}
+
+/**
+ * Notify a home Page's live `RelayPageSession` when one of its blocks is edited
+ * directly via Phase 4 `PATCH /blocks/:blockId`, updating only that block's
+ * `Y.Doc` shard (gated by `isPageSessionBlockShardsEnabled`).
+ */
+export async function syncHomePageSessionBlockShard(
+  env: Env,
+  input: {
+    spaceId: string;
+    pageId: string;
+    blockId: string;
+    entityVersion: number;
+    contentHash: string;
+    body: string;
+    authorLabel: string;
+  },
+): Promise<void> {
+  if (!env.RELAY_PAGE_SESSION || !isPageSessionBlockShardsEnabled(env, input.spaceId)) return;
+  const stub = env.RELAY_PAGE_SESSION.get(
+    env.RELAY_PAGE_SESSION.idFromName(pageSessionId(input.spaceId, input.pageId)),
+  );
+  await stub
+    .fetch(
+      new Request("https://page-session/internal/block-shard-sync", {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify(input),
+      }),
+    )
+    .catch(() => {
+      /* best-effort live shard refresh; PostgreSQL holds committed block revision */
+    });
 }
 
 export async function fanoutEditedPageBlocks(

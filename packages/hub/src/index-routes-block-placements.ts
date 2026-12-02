@@ -9,6 +9,7 @@ import { isBlockPlacementsEnabled } from "./block-placements-flag";
 import {
   createBlockPlacementRepository,
   fanoutBlockUpdatedToNonHomeContainers,
+  syncHomePageSessionBlockShard,
 } from "./block-placement-fanout";
 import { pageRepositoryOptions } from "./page-blocks-flag";
 import { pageDatabaseOptions } from "./index-routes-pages";
@@ -228,25 +229,50 @@ export function registerBlockPlacementRoutes(app: Hono<{ Bindings: Env }>): void
       const body = await readJsonBody(c);
       const expectedVersion = optionalInt(body.expectedVersion);
       const sourceExecutionId = optionalString(body.sourceExecutionId);
+      const principal = await resolvePlacementPrincipal(c);
       const result = await repo.editPlacedBlockContent({
         requestId: crypto.randomUUID(),
         spaceId,
-        principal: await resolvePlacementPrincipal(c),
+        principal,
         containerId,
         blockId,
         body: typeof body.body === "string" ? body.body : "",
         ...(expectedVersion !== undefined ? { expectedVersion } : {}),
         ...(sourceExecutionId ? { sourceExecutionId } : {}),
       });
-      if (result.kind === "edit" && result.nonHomeTargets.length > 0) {
-        await fanoutBlockUpdatedToNonHomeContainers(c.env, {
-          spaceId,
-          blockId: result.blockId,
-          entityVersion: result.entityVersion,
-          contentHash: result.contentHash,
-          body: result.body,
-          updatedAt: result.updatedAt,
-        }).catch(() => { /* best-effort read-only view refresh */ });
+      if (result.kind === "edit") {
+        const tasks: Promise<unknown>[] = [];
+        if (result.homeContainerKind === "page") {
+          tasks.push(
+            syncHomePageSessionBlockShard(c.env, {
+              spaceId,
+              pageId: result.homeContainerId,
+              blockId: result.blockId,
+              entityVersion: result.entityVersion,
+              contentHash: result.contentHash,
+              body: result.body,
+              authorLabel:
+                principal.kind === "user" || principal.kind === "agent"
+                  ? (principal.label ?? principal.id)
+                  : "external",
+            }),
+          );
+        }
+        if (result.nonHomeTargets.length > 0) {
+          tasks.push(
+            fanoutBlockUpdatedToNonHomeContainers(c.env, {
+              spaceId,
+              blockId: result.blockId,
+              entityVersion: result.entityVersion,
+              contentHash: result.contentHash,
+              body: result.body,
+              updatedAt: result.updatedAt,
+            }),
+          );
+        }
+        if (tasks.length > 0) {
+          await Promise.allSettled(tasks);
+        }
       }
       return result;
     }),

@@ -12,6 +12,7 @@ import {
   removePageBlocks,
   seedPageBlocks,
   splitAndVerifyPageBlocks,
+  type StoredPageBlock,
 } from "./page-block-storage.js";
 import { spaceBilling } from "@xmatrix/billing";
 import { readsOnly } from "./space-roles.js";
@@ -393,6 +394,10 @@ export interface PageCommit {
     contentHash: string;
     body: string;
   }>;
+  /** Storage mode after commit (`'blocks'` when block storage is active). */
+  storageMode?: "legacy" | "blocks";
+  /** Authoritative post-commit active blocks for `storage_mode = 'blocks'` pages (Phase 3b-2 DO shard reconciliation). */
+  activeBlocks?: readonly StoredPageBlock[];
 }
 
 interface AccessView { canRead: boolean; canEdit: boolean }
@@ -925,11 +930,19 @@ export class PostgresPageRepository {
   }
 
   async read(input: { requestId: string; spaceId: string; pageId: string; principal: PagePrincipal;
-    revision?: number; conversationId?: string; blockId?: string }): Promise<{ page: PageDocument }> {
+    revision?: number; conversationId?: string; blockId?: string }): Promise<{
+    page: PageDocument;
+    storageMode: "legacy" | "blocks";
+    blocks?: readonly StoredPageBlock[];
+  }> {
     const spaceId = bounded(input.spaceId, "spaceId");
     const pageId = bounded(input.pageId, "pageId");
     const requestId = bounded(input.requestId, "requestId");
-    const load = async (tx: DatabaseTransaction): Promise<{ page: PageDocument }> => {
+    const load = async (tx: DatabaseTransaction): Promise<{
+      page: PageDocument;
+      storageMode: "legacy" | "blocks";
+      blocks?: readonly StoredPageBlock[];
+    }> => {
       const actor = await pageActor(tx, spaceId, input.principal, false);
       const row = await this.page(tx, spaceId, actor, pageId, "read");
       const revision = input.revision === undefined ? Number(row.head_revision) : input.revision;
@@ -943,10 +956,13 @@ export class PostgresPageRepository {
         values: [spaceId, pageId, revision], maxRows: 1,
       }))[0];
       if (!rev) throw new PageControlError("page_revision_not_found", 404);
+      const storageMode: "legacy" | "blocks" = row.storage_mode === "blocks" ? "blocks" : "legacy";
       let body = rev.body ?? "";
-      if (row.storage_mode === "blocks" && rev.kind !== "suggestion") {
+      let blocks: StoredPageBlock[] | undefined;
+      if (storageMode === "blocks" && rev.kind !== "suggestion") {
         if (revision === Number(row.head_revision)) {
-          body = await assemblePageHeadBody(tx, spaceId, pageId);
+          blocks = await readActivePageBlocks(tx, spaceId, pageId);
+          body = reassemblePageMarkdownFromBlocks(blocks);
         } else {
           const assembled = await assemblePageRevisionBody(tx, spaceId, pageId, revision);
           if (assembled !== null) body = assembled;
@@ -957,7 +973,11 @@ export class PostgresPageRepository {
           conversationId: input.conversationId, pageId, blockId: blockId(input.blockId), source: "read",
         });
       }
-      return { page: { ...this.summary(row), body, revisionInfo: revisionOf(rev) } };
+      return {
+        page: { ...this.summary(row), body, revisionInfo: revisionOf(rev) },
+        storageMode,
+        ...(blocks ? { blocks } : {}),
+      };
     };
     // The conversation link is one idempotent row. A lost response before
     // COMMIT cannot have committed it, so that attempt runs once more. A read
@@ -1168,6 +1188,7 @@ export class PostgresPageRepository {
     await this.chargeRevision(tx, spaceId, actor, now);
     let targetStorageMode: "legacy" | "blocks" = currentStorageMode;
     let editedBlocks: NonNullable<PageCommit["editedBlocks"]> = [];
+    let activeBlocks: readonly StoredPageBlock[] | undefined;
     if (!suggestion) {
       if (this.isBlocksEnabled(spaceId)) {
         const nextCheck = await splitAndVerifyPageBlocks(text);
@@ -1188,6 +1209,7 @@ export class PostgresPageRepository {
             editedBlocks = diffPlan.edited.map((b) => ({
               blockId: b.blockId, entityVersion: b.nextVersion, contentHash: b.contentHash, body: b.body,
             }));
+            activeBlocks = diffPlan.activeBlocks;
             targetStorageMode = "blocks";
           } else {
             const reason = !headCheck.ok ? `head:${headCheck.reason}` : `next:${nextCheck.ok ? "" : nextCheck.reason}`;
@@ -1205,6 +1227,7 @@ export class PostgresPageRepository {
           editedBlocks = diffPlan.edited.map((b) => ({
             blockId: b.blockId, entityVersion: b.nextVersion, contentHash: b.contentHash, body: b.body,
           }));
+          activeBlocks = diffPlan.activeBlocks;
           targetStorageMode = "blocks";
         } else {
           console.warn("block page edit verification failed; falling back to legacy", {
@@ -1242,6 +1265,8 @@ export class PostgresPageRepository {
         basedOnRevision: input.baseRevision, createdAt: now,
       },
       ...(editedBlocks.length > 0 ? { editedBlocks } : {}),
+      storageMode: targetStorageMode,
+      ...(activeBlocks ? { activeBlocks } : {}),
     };
   }
 

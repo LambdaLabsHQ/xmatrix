@@ -10,7 +10,12 @@ import {
 } from "./page-session";
 import { startPageSummary } from "./page-summary";
 import type { Env } from "./types";
-import { pageRepositoryOptions } from "./page-blocks-flag";
+import { isPageSessionBlockShardsEnabled, pageRepositoryOptions } from "./page-blocks-flag";
+import {
+  BLOCK_SHARD_STORAGE_PREFIX,
+  type BlockShardPersistDelta,
+  type PersistedBlockShard,
+} from "./page-block-shards";
 import { base64UrlDecodeBytes } from "./relay-v2-primitives";
 import { pageCoWriteDataPoint } from "./page-co-write-diagnostics";
 import { tellPageCoWriter } from "./page-co-write-instruction";
@@ -48,6 +53,47 @@ const PROGRAMS_ANSWER_MS = 20_000;
 /** The sync of its programs a page is owed: as whom, and how many times it has failed. */
 interface ProgramsDue { userId: string; attempt: number }
 const MAX_CONNECTIONS = 64;
+const DO_STORAGE_BATCH_LIMIT = 128;
+
+async function persistBlockShardDelta(
+  storage: DurableObjectStorage,
+  delta: BlockShardPersistDelta,
+): Promise<void> {
+  if (delta.dirtyShards.length > 0) {
+    for (let i = 0; i < delta.dirtyShards.length; i += DO_STORAGE_BATCH_LIMIT) {
+      const batch: Record<string, PersistedBlockShard> = {};
+      for (const shard of delta.dirtyShards.slice(i, i + DO_STORAGE_BATCH_LIMIT)) {
+        batch[`${BLOCK_SHARD_STORAGE_PREFIX}${shard.blockId}`] = shard;
+      }
+      await storage.put(batch);
+    }
+  }
+  if (delta.removedBlockIds.length > 0) {
+    for (let i = 0; i < delta.removedBlockIds.length; i += DO_STORAGE_BATCH_LIMIT) {
+      const keys = delta.removedBlockIds
+        .slice(i, i + DO_STORAGE_BATCH_LIMIT)
+        .map((id) => `${BLOCK_SHARD_STORAGE_PREFIX}${id}`);
+      await storage.delete(keys);
+    }
+  }
+}
+
+async function loadBlockShardsFromStorage(
+  storage: DurableObjectStorage,
+  blockIds: readonly string[],
+): Promise<Map<string, PersistedBlockShard>> {
+  const out = new Map<string, PersistedBlockShard>();
+  for (let i = 0; i < blockIds.length; i += DO_STORAGE_BATCH_LIMIT) {
+    const slice = blockIds.slice(i, i + DO_STORAGE_BATCH_LIMIT);
+    const keys = slice.map((id) => `${BLOCK_SHARD_STORAGE_PREFIX}${id}`);
+    const loaded = await storage.get<PersistedBlockShard>(keys);
+    for (const id of slice) {
+      const record = loaded.get(`${BLOCK_SHARD_STORAGE_PREFIX}${id}`);
+      if (record) out.set(id, record);
+    }
+  }
+  return out;
+}
 
 interface Attachment {
   connectionId: string;
@@ -161,9 +207,15 @@ export class RelayPageSession extends DurableObject<Env> {
           .then((point) => sink.writeDataPoint(point)).catch(() => { /* never block the page on diagnostics */ }));
       },
       loadHead: async (principal) => {
-        const { page } = await pages(this.env).read({ requestId: crypto.randomUUID(), spaceId: this.need("space"),
+        const { page, storageMode, blocks } = await pages(this.env).read({ requestId: crypto.randomUUID(), spaceId: this.need("space"),
           pageId: this.need("page"), principal: pagePrincipalFromSession(principal) });
-        return { revision: page.headRevision, body: page.body, agentSuggestOnly: page.agentSuggestOnly };
+        return {
+          revision: page.headRevision,
+          body: page.body,
+          agentSuggestOnly: page.agentSuggestOnly,
+          storageMode,
+          ...(blocks ? { blocks } : {}),
+        };
       },
       loadRevision: async (principal, revision) => {
         const { page } = await pages(this.env).read({ requestId: crypto.randomUUID(), spaceId: this.need("space"),
@@ -187,8 +239,14 @@ export class RelayPageSession extends DurableObject<Env> {
               );
             }
           }
-          return { revision: result.revision.revision, kind: result.revision.kind, headRevision: result.page.headRevision,
-            agentSuggestOnly: result.page.agentSuggestOnly };
+          return {
+            revision: result.revision.revision,
+            kind: result.revision.kind,
+            headRevision: result.page.headRevision,
+            agentSuggestOnly: result.page.agentSuggestOnly,
+            ...(result.storageMode ? { storageMode: result.storageMode } : {}),
+            ...(result.activeBlocks ? { activeBlocks: result.activeBlocks } : {}),
+          };
         } catch (error) {
           if (error instanceof PageControlError && error.code === "page_revision_conflict") {
             throw new PageSessionConflict(Number(error.detail?.headRevision ?? 0), String(error.detail?.body ?? ""));
@@ -200,7 +258,10 @@ export class RelayPageSession extends DurableObject<Env> {
           throw error;
         }
       },
-      persist: async (state) => {
+      blockShardsEnabled: () => Boolean(this.spaceId && isPageSessionBlockShardsEnabled(this.env, this.spaceId)),
+      loadShards: (blockIds) => loadBlockShardsFromStorage(this.ctx.storage, blockIds),
+      persist: async (state, shardDelta) => {
+        if (shardDelta) await persistBlockShardDelta(this.ctx.storage, shardDelta);
         await this.ctx.storage.put("state", state);
       },
       send: (connectionId, data) => {
@@ -302,6 +363,42 @@ export class RelayPageSession extends DurableObject<Env> {
           return Response.json({ error: "Invalid block view frame" }, { status: 400 });
         }
         return Response.json(result);
+      }
+      if (request.method === "POST" && url.pathname === "/internal/block-shard-sync") {
+        // Phase 3b-2 single-block sync from an external home-block edit (`xmatrix block edit`
+        // or cross-container home edit). Skips dormant sessions without loading PostgreSQL.
+        const body = await request.json<{
+          spaceId?: string;
+          pageId?: string;
+          blockId?: string;
+          entityVersion?: number;
+          contentHash?: string;
+          body?: string;
+          authorLabel?: string;
+        }>().catch(() => null);
+        if (
+          !body?.spaceId ||
+          !body?.pageId ||
+          !body?.blockId ||
+          typeof body.entityVersion !== "number" ||
+          typeof body.contentHash !== "string" ||
+          typeof body.body !== "string"
+        ) {
+          return Response.json({ error: "Invalid block shard sync payload" }, { status: 400 });
+        }
+        if (!this.session.loaded && !(await this.ctx.storage.get("state"))) {
+          return Response.json({ applied: false, reason: "session_inactive" });
+        }
+        this.bind(body.spaceId, body.pageId);
+        await this.ready();
+        const outcome = await this.session.applyExternalBlockEdit({
+          blockId: body.blockId,
+          entityVersion: body.entityVersion,
+          contentHash: body.contentHash,
+          body: body.body,
+          authorLabel: body.authorLabel || "external",
+        });
+        return Response.json(outcome);
       }
       if (request.method === "POST" && url.pathname === "/internal/output") {
         const body = await request.json() as { spaceId: string; pageId: string;

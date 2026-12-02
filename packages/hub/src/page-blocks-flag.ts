@@ -5,7 +5,11 @@ import type { Env } from "./types";
 
 type PageBlocksFlagEnv = Pick<
   Env,
-  "PAGE_BLOCKS_ENABLED" | "PAGE_BLOCKS_SPACE_IDS" | "PAGE_BLOCKS_MIRROR_REVISIONS"
+  | "PAGE_BLOCKS_ENABLED"
+  | "PAGE_BLOCKS_SPACE_IDS"
+  | "PAGE_BLOCKS_MIRROR_REVISIONS"
+  | "PAGE_SESSION_BLOCK_SHARDS_ENABLED"
+  | "PAGE_SESSION_BLOCK_SHARDS_SPACE_IDS"
 >;
 
 /**
@@ -21,6 +25,24 @@ type PageBlocksFlagEnv = Pick<
  */
 export function isPageBlocksEnabled(env: PageBlocksFlagEnv, spaceId?: string): boolean {
   return evaluateSpaceFeatureFlag(env.PAGE_BLOCKS_ENABLED, env.PAGE_BLOCKS_SPACE_IDS, spaceId);
+}
+
+/**
+ * Phase 3b-2 feature flag for `RelayPageSession` per-block `Y.Doc` sharding.
+ *
+ * Requires Phase 3b (`isPageBlocksEnabled`) for the same Space and stays OFF
+ * everywhere by default unless explicitly allowlisted via
+ * `PAGE_SESSION_BLOCK_SHARDS_SPACE_IDS` or globally enabled via
+ * `PAGE_SESSION_BLOCK_SHARDS_ENABLED="true"`. Setting either kill-switch to
+ * `"false"` forces OFF immediately.
+ */
+export function isPageSessionBlockShardsEnabled(env: PageBlocksFlagEnv, spaceId?: string): boolean {
+  if (!isPageBlocksEnabled(env, spaceId)) return false;
+  return evaluateSpaceFeatureFlag(
+    env.PAGE_SESSION_BLOCK_SHARDS_ENABLED,
+    env.PAGE_SESSION_BLOCK_SHARDS_SPACE_IDS,
+    spaceId,
+  );
 }
 
 /**
