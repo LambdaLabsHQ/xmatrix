@@ -35,14 +35,55 @@ const localeCopyMap: Readonly<Record<NonDefaultSiteLocale, Readonly<Record<Alter
   es: alternativesCopyEs,
 };
 
+type LocaleDefault = {
+  verifiedDate: string;
+  eyebrow: (name: string) => string;
+  metaTitle: (name: string) => string;
+};
+
+const zhDefaults: LocaleDefault = {
+  verifiedDate: "2026 年 11 月 22 日",
+  eyebrow: (name) => `${name} 替代方案 · ${name} vs xMatrix`,
+  metaTitle: (name) => `${name} 替代方案 (2026)：${name} vs xMatrix`,
+};
+
+const localeDefaults: Readonly<Record<SiteLocale, LocaleDefault>> = {
+  en: {
+    verifiedDate: "November 22, 2026",
+    eyebrow: (name) => `${name} Alternative · ${name} vs xMatrix`,
+    metaTitle: (name) => `${name} Alternatives (2026): ${name} vs xMatrix`,
+  },
+  zh: zhDefaults,
+  "zh-tw": zhDefaults,
+  ja: {
+    verifiedDate: "2026年11月22日",
+    eyebrow: (name) => `${name} 代替 · ${name} vs xMatrix`,
+    metaTitle: (name) => `${name} 代替 (2026)：${name} vs xMatrix`,
+  },
+  ko: {
+    verifiedDate: "2026년 11월 22일",
+    eyebrow: (name) => `${name} 대안 · ${name} vs xMatrix`,
+    metaTitle: (name) => `${name} 대안 (2026): ${name} vs xMatrix`,
+  },
+  es: {
+    verifiedDate: "22 de noviembre de 2026",
+    eyebrow: (name) => `Alternativa a ${name} · ${name} vs xMatrix`,
+    metaTitle: (name) => `Alternativas a ${name} (2026): ${name} vs xMatrix`,
+  },
+};
+
 function buildAlternativePage(entry: AlternativeEntry, locale: SiteLocale): AlternativePage {
   const routeSlug = `${entry.slug}${ROUTE_SUFFIX}`;
   const basePath = `/${routeSlug}`;
   const copy = locale === "en" ? entry : localeCopyMap[locale][entry.slug];
+  const defaults = localeDefaults[locale];
   const pointSources = alternativePainPointSources[entry.slug];
   return {
     ...entry,
     ...copy,
+    verifiedDate: copy.verifiedDate ?? defaults.verifiedDate,
+    eyebrow: copy.eyebrow ?? defaults.eyebrow(entry.name),
+    metaTitle: copy.metaTitle ?? defaults.metaTitle(entry.name),
     painPoints: copy.painPoints.map((point, index) => ({
       ...point,
       sources: pointSources[index] ?? point.sources,

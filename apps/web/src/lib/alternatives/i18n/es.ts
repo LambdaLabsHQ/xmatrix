@@ -4,11 +4,8 @@ import type { AlternativeLocaleCopy, AlternativeSlug } from "../types";
 export const alternativesCopyEs: Readonly<Record<AlternativeSlug, AlternativeLocaleCopy>> = {
   raft: {
     alsoKnownAs: "antes Slock",
-    verifiedDate: "22 de noviembre de 2026",
-    metaTitle: "Alternativas a Raft (2026): Raft vs xMatrix",
     metaDescription:
       "¿Buscas alternativas a Raft (Slock)? xMatrix guarda las decisiones en Páginas vivas, no en chat enterrado, con 34 agentes de código y más de 40 apps gobernadas.",
-    eyebrow: "Alternativa a Raft · Raft vs xMatrix",
     headline: "Raft vs xMatrix",
     lead: "Raft trata a los agentes de programación como compañeros de chat y retiró su Wiki Agent en septiembre de 2026. xMatrix mantiene canales compartidos para personas y 34 agentes de código, y los agentes registran el trabajo terminado en Páginas vivas que lee todo tu equipo, con más de 40 aplicaciones conectadas bajo permisos por app.",
     productCaption:
@@ -108,11 +105,8 @@ export const alternativesCopyEs: Readonly<Record<AlternativeSlug, AlternativeLoc
     ],
   },
   lody: {
-    verifiedDate: "22 de noviembre de 2026",
-    metaTitle: "Alternativas a Lody (2026): Lody vs xMatrix",
     metaDescription:
       "¿Comparas alternativas a Lody? Pasa de worktrees por sesión y cortes del daemon a Canales compartidos, Páginas vivas, secretos del Space y rutinas webhook.",
-    eyebrow: "Alternativa a Lody · Lody vs xMatrix",
     headline: "Lody vs xMatrix",
     lead: "Lody organiza el trabajo en hilos aislados de una sesión por worktree sincronizados mediante un relay en la nube de código cerrado. xMatrix reúne a tus compañeros y a 34 agentes de código en un Canal compartido, mantiene las Páginas vivas al día a medida que aterriza el trabajo y añade secretos del Space junto con programas Norn dirigidos por eventos.",
     productCaption:
@@ -212,11 +206,8 @@ export const alternativesCopyEs: Readonly<Record<AlternativeSlug, AlternativeLoc
     ],
   },
   multica: {
-    verifiedDate: "22 de noviembre de 2026",
-    metaTitle: "Alternativas a Multica (2026): Multica vs xMatrix",
     metaDescription:
       "¿Evalúas alternativas a Multica? Cambia tickets headless, bypassPermissions silencioso y variables en texto plano por Canales en vivo y secretos del Space.",
-    eyebrow: "Alternativa a Multica · Multica vs xMatrix",
     headline: "Multica vs xMatrix",
     lead: "Multica obliga a convertir cada tarea de agente en una incidencia Kanban headless con bypassPermissions por defecto y sin capa de documentación viva. xMatrix permite que personas y 34 agentes de código colaboren en vivo en Canales (o inicien Claude Code en tu propia terminal como miembro del Canal con xmatrix claude), hace que los agentes mantengan las Páginas vivas al día y gobierna más de 40 aplicaciones conectadas con secretos del Space.",
     productCaption:
@@ -317,7 +308,6 @@ export const alternativesCopyEs: Readonly<Record<AlternativeSlug, AlternativeLoc
   },
   paradev: {
     alsoKnownAs: "antes Superset",
-    verifiedDate: "22 de noviembre de 2026",
     metaTitle: "Alternativas a Paradev y Superset (2026): vs xMatrix",
     metaDescription:
       "¿Buscas alternativas a Paradev (Superset)? Coordina equipos en macOS, Windows, Linux y Android con Canales compartidos, Páginas vivas y $10/asiento.",
@@ -421,7 +411,6 @@ export const alternativesCopyEs: Readonly<Record<AlternativeSlug, AlternativeLoc
     ],
   },
   conductor: {
-    verifiedDate: "22 de noviembre de 2026",
     statusNote: "Adquirido por Meta en noviembre de 2026 — Conductor Cloud cerró el 20 de noviembre de 2026.",
     metaTitle: "Alternativas a Conductor (2026): tras Meta vs xMatrix",
     metaDescription:
@@ -526,10 +515,8 @@ export const alternativesCopyEs: Readonly<Record<AlternativeSlug, AlternativeLoc
   },
   orca: {
     verifiedDate: "30 de noviembre de 2026",
-    metaTitle: "Alternativas a Orca (2026): Orca vs xMatrix",
     metaDescription:
       "¿Alternativas a Orca? Orca Bots comparte salas solo entre los equipos de un dueño; xMatrix reúne compañeros, 34 agentes, secretos y Páginas vivas en un canal.",
-    eyebrow: "Alternativa a Orca · Orca vs xMatrix",
     headline: "Orca vs xMatrix",
     lead: "Orca es un popular ADE open-source para lanzar prompts en abanico sobre worktrees paralelos, y su beta Orca Bots permite que los bots de una persona compartan salas de grupo entre sus equipos emparejados. Compartir un bot con compañeros sigue en desarrollo y cada bot guarda su propia memoria privada. xMatrix ya reúne a tus compañeros y 34 agentes de código en un mismo Canal, enruta cada tarea al agente más adecuado y mantiene las Páginas vivas al día para todo el equipo.",
     productCaption:
@@ -630,7 +617,6 @@ export const alternativesCopyEs: Readonly<Record<AlternativeSlug, AlternativeLoc
   },
   lobehub: {
     alsoKnownAs: "antes LobeChat",
-    verifiedDate: "22 de noviembre de 2026",
     metaTitle: "Alternativas a LobeHub y LobeChat (2026): vs xMatrix",
     metaDescription:
       "¿Buscas alternativas a LobeHub o LobeChat? Evita la reventa de créditos y la migración 2.0 a PostgreSQL/S3 con agentes locales y Páginas vivas de xMatrix.",
@@ -734,11 +720,8 @@ export const alternativesCopyEs: Readonly<Record<AlternativeSlug, AlternativeLoc
     ],
   },
   cumora: {
-    verifiedDate: "22 de noviembre de 2026",
-    metaTitle: "Alternativas a Cumora (2026): Cumora vs xMatrix",
     metaDescription:
       "¿Comparas alternativas a Cumora? Ejecuta agentes en tus repositorios locales reales, sin sandboxes sin red (#350), errores de bwrap ni listas de espera.",
-    eyebrow: "Alternativa a Cumora · Cumora vs xMatrix",
     headline: "Cumora vs xMatrix",
     lead: "Cumora introduce agentes con personalidad en el chat de equipo, pero encierra las ejecuciones locales BYOA dentro de sandboxes sin conexión separados de tus sesiones reales, sufre fallos de Bubblewrap y descarga de CDN (#350), y sigue en vista previa solo con invitación. xMatrix ejecuta 34 agentes de código directamente en tus repositorios y entrega mediante más de 40 conectores gobernados y Páginas vivas.",
     productCaption:
@@ -838,11 +821,8 @@ export const alternativesCopyEs: Readonly<Record<AlternativeSlug, AlternativeLoc
     ],
   },
   "t3-code": {
-    verifiedDate: "22 de noviembre de 2026",
-    metaTitle: "Alternativas a T3 Code (2026): T3 Code vs xMatrix",
     metaDescription:
       "¿Buscas alternativas a T3 Code? Da a tu equipo identidades reales, Canales compartidos, Páginas vivas, secretos del Space y traspaso entre proveedores.",
-    eyebrow: "Alternativa a T3 Code · T3 Code vs xMatrix",
     headline: "T3 Code vs xMatrix",
     lead: "T3 Code es un excelente entorno gratuito de programación monousuario, pero vincula cada entorno a una sola cuenta, no tiene páginas vivas compartidas de proyecto y espera en «Limited» hasta que la cuota se restablece o cambias de proveedor a mano. xMatrix ofrece a tu equipo Canales compartidos, Páginas vivas, secretos del Space y 34 agentes de código en todas tus máquinas.",
     productCaption:
@@ -942,11 +922,8 @@ export const alternativesCopyEs: Readonly<Record<AlternativeSlug, AlternativeLoc
     ],
   },
   herdr: {
-    verifiedDate: "22 de noviembre de 2026",
-    metaTitle: "Alternativas a herdr (2026): herdr vs xMatrix",
     metaDescription:
       "¿Evalúas alternativas a herdr? xMatrix trae autenticación, permisos de equipo, relay entre dispositivos sin lista de espera, aprobaciones por app y Páginas.",
-    eyebrow: "Alternativa a herdr · herdr vs xMatrix",
     headline: "herdr vs xMatrix",
     lead: "herdr evolucionó de un querido multiplexor TUI en Rust hacia herdr-core y apps nativas, trayendo cambios incompatibles de protocolo y rechazo en Reddit por el cierre hacia GUI, mientras sigue careciendo de autenticación multiusuario, aprobaciones, secretos y un relay en la nube en vivo. xMatrix te da una capa completa de colaboración gobernada hoy mismo.",
     productCaption:
@@ -1046,11 +1023,8 @@ export const alternativesCopyEs: Readonly<Record<AlternativeSlug, AlternativeLoc
     ],
   },
   seedmux: {
-    verifiedDate: "22 de noviembre de 2026",
-    metaTitle: "Alternativas a Seedmux (2026): Seedmux vs xMatrix",
     metaDescription:
       "¿Buscas alternativas a Seedmux? Sal del cierre a macOS + iPhone, los binarios cerrados y el modo YOLO móvil con xMatrix en macOS, Windows, Linux y Android.",
-    eyebrow: "Alternativa a Seedmux · Seedmux vs xMatrix",
     headline: "Seedmux vs xMatrix",
     lead: "Seedmux combina una terminal elegante de Ghostty + tmux en macOS con una app para iPhone, pero es de código cerrado, solo para Mac, monousuario y lanza en modo YOLO por defecto las sesiones iniciadas desde el teléfono. xMatrix lleva la coordinación multimáquina multi-SO, Spaces de equipo reales y Páginas vivas a macOS, Windows, Linux, Android e iOS.",
     productCaption:
@@ -1150,7 +1124,6 @@ export const alternativesCopyEs: Readonly<Record<AlternativeSlug, AlternativeLoc
   },
   linear: {
     alsoKnownAs: "Linear Coding Sessions y Loops",
-    verifiedDate: "22 de noviembre de 2026",
     metaTitle: "Alternativas a Linear Agents (2026): vs xMatrix",
     metaDescription:
       "¿Comparas alternativas a Linear Agents? Evita créditos que caducan, sandboxes solo en la nube y auditoría solo en Enterprise con Canales y Páginas vivas.",
@@ -1255,7 +1228,6 @@ export const alternativesCopyEs: Readonly<Record<AlternativeSlug, AlternativeLoc
   },
   notion: {
     alsoKnownAs: "Notion AI y External Agents",
-    verifiedDate: "22 de noviembre de 2026",
     metaTitle: "Alternativas a Notion Custom Agents (2026): vs xMatrix",
     metaDescription:
       "¿Buscas alternativas a Notion Custom Agents? Evita la barrera Business de $20–$24, tres billeteras de créditos y pausas por saldo con Páginas vivas de xMatrix.",
@@ -1359,11 +1331,9 @@ export const alternativesCopyEs: Readonly<Record<AlternativeSlug, AlternativeLoc
   },
   "slack-code": {
     alsoKnownAs: "Slack Code API",
-    verifiedDate: "22 de noviembre de 2026",
     metaTitle: "Alternativas a Slack Code (2026): vs xMatrix",
     metaDescription:
       "¿Buscas alternativas a Slack Code? Sal del límite de 1 req/min, 15 mensajes de historial en apps propias y 90 días en Free, con agentes reales en xMatrix.",
-    eyebrow: "Alternativa a Slack Code · Slack Code vs xMatrix",
     headline: "Slack Code vs xMatrix",
     lead: "Slack Code API añade canales de tareas y vistas previas de diffs dentro de Slack, pero Slack sigue siendo solo una interfaz de chat sin runtime de agentes, sin documentación viva y con un recorte severo en la API (1 petición/min y máximo 15 mensajes en endpoints de historial para apps fuera del Marketplace). Mantén Slack conectado mediante el conector de Slack de xMatrix mientras ejecutas 34 agentes de código en tus propias máquinas y conservas las decisiones en Páginas vivas.",
     productCaption:
@@ -1462,11 +1432,9 @@ export const alternativesCopyEs: Readonly<Record<AlternativeSlug, AlternativeLoc
     ],
   },
   "nowledge-mem": {
-    verifiedDate: "22 de noviembre de 2026",
     metaTitle: "Alternativas a Nowledge Mem (2026): vs xMatrix",
     metaDescription:
       "¿Comparas alternativas a Nowledge Mem? Ve más allá de fragmentos de memoria: ejecuta agentes entre máquinas y mantén Páginas vivas al día en xMatrix.",
-    eyebrow: "Alternativa a Nowledge Mem · Nowledge Mem vs xMatrix",
     headline: "Nowledge Mem vs xMatrix",
     lead: "Nowledge Mem construye una ingeniosa capa local de memoria en grafo y vectores entre herramientas de IA, pero es un almacén pasivo: infiere datos de chats antiguos, no puede ejecutar agentes de código ni gobernar herramientas externas, y su espacio Team sigue en beta privada. En xMatrix, las ejecuciones activas redactan Páginas vivas autoritativas que todo tu equipo comparte hoy.",
     productCaption:
@@ -1566,7 +1534,6 @@ export const alternativesCopyEs: Readonly<Record<AlternativeSlug, AlternativeLoc
   },
   everos: {
     alsoKnownAs: "EverMind / EverMemOS",
-    verifiedDate: "22 de noviembre de 2026",
     metaTitle: "Alternativas a EverOS (EverMemOS) (2026): vs xMatrix",
     metaDescription:
       "¿Buscas alternativas a EverOS o EverMemOS? Deja los bloqueos SQLite de una máquina, gastos ocultos de LLM y la falta de sincronización por Canales y Páginas.",
@@ -1669,11 +1636,8 @@ export const alternativesCopyEs: Readonly<Record<AlternativeSlug, AlternativeLoc
     ],
   },
   youmind: {
-    verifiedDate: "22 de noviembre de 2026",
-    metaTitle: "Alternativas a YouMind (2026): YouMind vs xMatrix",
     metaDescription:
       "¿Comparas alternativas a YouMind? Cambia planes individuales de $20–$200/mes por Canales de código multijugador, repos locales y Páginas vivas a $10/asiento.",
-    eyebrow: "Alternativa a YouMind · YouMind vs xMatrix",
     headline: "YouMind vs xMatrix",
     lead: "YouMind es un estudio creativo individual muy cuidado para sintetizar videos, podcasts e investigación web en presentaciones y artículos ($20–$200/mes en créditos), pero carece de colaboración nativa de equipo, no tiene app para Android y solo enlaza contexto de GitHub/Linear sin ejecutar agentes de código locales. xMatrix coordina código real, investigación y operaciones en un Space multijugador.",
     productCaption:
@@ -1771,7 +1735,6 @@ export const alternativesCopyEs: Readonly<Record<AlternativeSlug, AlternativeLoc
     ],
   },
   jules: {
-    verifiedDate: "22 de noviembre de 2026",
     statusNote:
       "Google Jules entró en modo solo lectura el 11 de noviembre de 2026 y cierra por completo el 31 de diciembre de 2026.",
     metaTitle: "Alternativas a Google Jules (2026): cierre vs xMatrix",

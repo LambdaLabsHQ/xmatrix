@@ -1,9 +1,7 @@
 const assert = require("node:assert/strict");
 const test = require("node:test");
-const { compileTsModules } = require("./compile-ts-modules.cjs");
-const compiled = compileTsModules(__dirname, ["channel-history-warmup"]);
-const { channelsToWarmHistory, warmedHistoryWindow, HISTORY_WARMUP_RETRY_MS } = compiled.exports;
-test.after(compiled.dispose);
+require("./typescript-require.cjs").installTypeScriptRequire();
+const { channelsToWarmHistory, warmedHistoryWindow, HISTORY_WARMUP_RETRY_MS } = require("./channel-history-warmup.ts");
 
 const channel = (id, spaceId = "space-a", head = 5) => ({ id, spaceId, historyHeadSequence: head });
 

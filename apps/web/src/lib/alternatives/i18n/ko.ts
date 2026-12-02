@@ -3,11 +3,8 @@ import type { AlternativeLocaleCopy, AlternativeSlug } from "../types";
 export const alternativesCopyKo: Readonly<Record<AlternativeSlug, AlternativeLocaleCopy>> = {
   raft: {
     alsoKnownAs: "구 Slock",
-    verifiedDate: "2026년 11월 22일",
-    metaTitle: "Raft 대안 (2026): Raft vs xMatrix",
     metaDescription:
       "Raft(구 Slock) 대안을 찾고 계신가요? Raft와 xMatrix를 비교해 보세요. 채팅에 묻힌 기록과 종료된 Wiki Agent 대신 살아 있는 프로젝트 페이지, 34종 코딩 에이전트, 40개 이상의 연동 앱 권한 거버넌스를 제공합니다.",
-    eyebrow: "Raft 대안 · Raft vs xMatrix",
     headline: "Raft vs xMatrix",
     lead: "Raft는 코딩 에이전트를 채팅 팀원으로 취급하며 2026년 9월 Wiki Agent를 종료했습니다. xMatrix는 사람과 34종 코딩 에이전트가 함께 쓰는 공유 채널을 유지하면서도, 에이전트가 완료된 작업을 팀 전체가 읽는 살아 있는 페이지에 기록하며, 40개 이상의 연동 앱을 앱별 권한으로 관리합니다.",
     productCaption:
@@ -107,11 +104,8 @@ export const alternativesCopyKo: Readonly<Record<AlternativeSlug, AlternativeLoc
     ],
   },
   lody: {
-    verifiedDate: "2026년 11월 22일",
-    metaTitle: "Lody 대안 (2026): Lody vs xMatrix",
     metaDescription:
       "Lody 대안을 비교 중이신가요? 단일 세션 워크트리와 데몬 동기화 끊김 대신 xMatrix의 다중 사용자 공유 채널, 살아 있는 페이지, 스페이스 시크릿, 웹훅 루틴으로 전환하세요.",
-    eyebrow: "Lody 대안 · Lody vs xMatrix",
     headline: "Lody vs xMatrix",
     lead: "Lody는 비공개 소스 클라우드 릴레이로 동기화되는 1세션-1워크트리 스레드 중심으로 동작합니다. xMatrix는 팀원과 34종 코딩 에이전트를 하나의 공유 채널로 모으고, 작업이 완료될 때마다 살아 있는 페이지를 최신화하며, 스페이스 시크릿과 이벤트 기반 Norn 프로그램을 함께 제공합니다.",
     productCaption:
@@ -211,11 +205,8 @@ export const alternativesCopyKo: Readonly<Record<AlternativeSlug, AlternativeLoc
     ],
   },
   multica: {
-    verifiedDate: "2026년 11월 22일",
-    metaTitle: "Multica 대안 (2026): Multica vs xMatrix",
     metaDescription:
       "Multica 대안을 검토 중이신가요? 헤드리스 티켓 실행, 조용한 bypassPermissions 해제(#9559), 평문 환경 변수 대신 xMatrix의 실시간 채널, 살아 있는 페이지, 스페이스 시크릿을 써 보세요.",
-    eyebrow: "Multica 대안 · Multica vs xMatrix",
     headline: "Multica vs xMatrix",
     lead: "Multica는 모든 에이전트 작업을 bypassPermissions 기본값의 헤드리스 칸반 이슈로 강제하며 살아 있는 문서 계층이 없습니다. xMatrix는 사람과 34종 코딩 에이전트가 공유 채널에서 실시간으로 협업(또는 xmatrix claude로 내 터미널에서 Claude Code를 채널 멤버로 실행)하고, 에이전트가 살아 있는 페이지를 최신으로 유지하며, 스페이스 시크릿으로 40개 이상의 연동 앱을 통제합니다.",
     productCaption:
@@ -316,7 +307,6 @@ export const alternativesCopyKo: Readonly<Record<AlternativeSlug, AlternativeLoc
   },
   paradev: {
     alsoKnownAs: "구 Superset",
-    verifiedDate: "2026년 11월 22일",
     metaTitle: "Paradev (Superset) 대안 (2026): Paradev vs xMatrix",
     metaDescription:
       "Paradev(구 Superset) 대안을 찾고 계신가요? macOS, Windows, Linux, Android에서 공유 채널, 살아 있는 페이지, 40개 이상 앱 승인, 시트당 $10 요금으로 코딩 팀을 운영하세요.",
@@ -420,7 +410,6 @@ export const alternativesCopyKo: Readonly<Record<AlternativeSlug, AlternativeLoc
     ],
   },
   conductor: {
-    verifiedDate: "2026년 11월 22일",
     statusNote: "2026년 11월 Meta에 인수되었으며, Conductor Cloud는 2026년 11월 20일 서비스를 종료했습니다.",
     metaTitle: "Conductor 대안 (2026): Meta 종료 후 xMatrix 전환",
     metaDescription:
@@ -525,10 +514,8 @@ export const alternativesCopyKo: Readonly<Record<AlternativeSlug, AlternativeLoc
   },
   orca: {
     verifiedDate: "2026년 11월 30일",
-    metaTitle: "Orca 대안 (2026): Orca vs xMatrix",
     metaDescription:
       "Orca 대안을 찾고 계신가요? Orca Bots 그룹 룸은 한 소유자의 컴퓨터 사이에서만 공유됩니다. xMatrix는 동료, 34종 에이전트, 스페이스 시크릿, 살아 있는 페이지를 한 채널에 담습니다.",
-    eyebrow: "Orca 대안 · Orca vs xMatrix",
     headline: "Orca vs xMatrix",
     lead: "Orca는 병렬 워크트리에 프롬프트를 뿌려 주는 인기 오픈소스 ADE이며, Orca Bots 베타에서는 한 사람의 봇들이 페어링된 자신의 컴퓨터들을 가로질러 그룹 룸에 함께 있을 수 있습니다. 봇을 동료와 공유하는 기능은 아직 개발 중이고, 각 봇의 메모리는 그 봇만의 것입니다. xMatrix는 이미 동료와 34종 코딩 에이전트를 한 채널에 모으고, 작업마다 가장 적합한 에이전트로 라우팅하며, 팀 전체를 위해 살아 있는 페이지를 최신화합니다.",
     productCaption:
@@ -629,7 +616,6 @@ export const alternativesCopyKo: Readonly<Record<AlternativeSlug, AlternativeLoc
   },
   lobehub: {
     alsoKnownAs: "구 LobeChat",
-    verifiedDate: "2026년 11월 22일",
     metaTitle: "LobeHub (LobeChat) 대안 (2026): LobeHub vs xMatrix",
     metaDescription:
       "LobeHub 또는 LobeChat 대안을 찾고 계신가요? 크레딧 재판매 마진, 2.0 PostgreSQL/S3 마이그레이션 부담, RAG 청크 오염 대신 xMatrix의 로컬 코딩 에이전트와 살아 있는 페이지를 써 보세요.",
@@ -733,11 +719,8 @@ export const alternativesCopyKo: Readonly<Record<AlternativeSlug, AlternativeLoc
     ],
   },
   cumora: {
-    verifiedDate: "2026년 11월 22일",
-    metaTitle: "Cumora 대안 (2026): Cumora vs xMatrix",
     metaDescription:
       "Cumora(yetone/cumora) 대안을 비교 중이신가요? 오프라인 샌드박스 차단(#350), bwrap 오류, 초대 전용 프리뷰 없이 실제 로컬 저장소에서 코딩 에이전트를 실행하세요.",
-    eyebrow: "Cumora 대안 · Cumora vs xMatrix",
     headline: "Cumora vs xMatrix",
     lead: "Cumora는 페르소나 기반 에이전트를 팀 채팅에 넣었지만, 로컬 BYOA 실행을 실제 세션과 분리된 오프라인 샌드박스에 가두어 Bubblewrap·CDN 가져오기 오류(#350)가 발생하며 초대 전용 프리뷰에 머물러 있습니다. xMatrix는 실제 저장소에서 34종 코딩 에이전트를 직접 실행하고 40개 이상의 연동 앱 거버넌스와 살아 있는 페이지로 배포까지 이어갑니다.",
     productCaption:
@@ -836,11 +819,8 @@ export const alternativesCopyKo: Readonly<Record<AlternativeSlug, AlternativeLoc
     ],
   },
   "t3-code": {
-    verifiedDate: "2026년 11월 22일",
-    metaTitle: "T3 Code 대안 (2026): T3 Code vs xMatrix",
     metaDescription:
       "T3 Code 대안을 찾고 계신가요? 실제 사용자 계정, 공유 채널, 살아 있는 프로젝트 페이지, 스페이스 시크릿, 프로바이더 간 핸드오프를 팀에 더해 보세요.",
-    eyebrow: "T3 Code 대안 · T3 Code vs xMatrix",
     headline: "T3 Code vs xMatrix",
     lead: "T3 Code는 뛰어난 무료 싱글플레이어 코딩 워크벤치이지만, 환경 하나가 계정 하나에 묶이고 공유 살아 있는 프로젝트 페이지가 없으며 할당량이 소진되면 초기화되거나 수동으로 전환할 때까지 'Limited'에서 기다립니다. xMatrix는 공유 채널, 살아 있는 페이지, 스페이스 시크릿, 그리고 보유 머신 전반의 34종 코딩 에이전트를 팀에 제공합니다.",
     productCaption:
@@ -940,11 +920,8 @@ export const alternativesCopyKo: Readonly<Record<AlternativeSlug, AlternativeLoc
     ],
   },
   herdr: {
-    verifiedDate: "2026년 11월 22일",
-    metaTitle: "herdr 대안 (2026): herdr vs xMatrix",
     metaDescription:
       "herdr(herdr-core) 대안을 검토 중이신가요? 대기열 없이 지금 바로 쓰는 크로스 기기 릴레이, 내장 인증, 팀 권한, 앱별 승인, 살아 있는 페이지를 xMatrix에서 만나보세요.",
-    eyebrow: "herdr 대안 · herdr vs xMatrix",
     headline: "herdr vs xMatrix",
     lead: "herdr는 사랑받던 Rust TUI 멀티플렉서에서 herdr-core와 네이티브 앱으로 전환하며 호환성 깨짐과 GUI 종속에 대한 Reddit 반발을 겪었으며, 여전히 다중 사용자 인증·승인·시크릿과 실시간 클라우드 릴레이가 없습니다. xMatrix는 오늘 바로 쓸 수 있는 완전한 거버넌스 협업 계층을 제공합니다.",
     productCaption:
@@ -1044,11 +1021,8 @@ export const alternativesCopyKo: Readonly<Record<AlternativeSlug, AlternativeLoc
     ],
   },
   seedmux: {
-    verifiedDate: "2026년 11월 22일",
-    metaTitle: "Seedmux 대안 (2026): Seedmux vs xMatrix",
     metaDescription:
       "Seedmux 대안을 찾고 계신가요? macOS + iPhone 종속, 비공개 바이너리, 모바일 YOLO 기본값 대신 macOS, Windows, Linux, Android, iOS를 모두 지원하는 xMatrix를 써 보세요.",
-    eyebrow: "Seedmux 대안 · Seedmux vs xMatrix",
     headline: "Seedmux vs xMatrix",
     lead: "Seedmux는 세련된 Ghostty + tmux macOS 터미널과 iPhone 컴패니언 앱을 결합했지만, 비공개 소스이며 Mac 전용 싱글플레이어이고 휴대폰에서 시작한 세션이 기본으로 YOLO 모드로 실행됩니다. xMatrix는 macOS, Windows, Linux, Android, iOS 전역에 멀티 머신 협업, 팀 스페이스, 살아 있는 페이지를 제공합니다.",
     productCaption:
@@ -1148,7 +1122,6 @@ export const alternativesCopyKo: Readonly<Record<AlternativeSlug, AlternativeLoc
   },
   linear: {
     alsoKnownAs: "Linear Coding Sessions 및 Loops",
-    verifiedDate: "2026년 11월 22일",
     metaTitle: "Linear Agents 대안 (2026): Linear vs xMatrix",
     metaDescription:
       "Linear Agents 대안을 비교 중이신가요? 12개월 만료 선불 샌드박스 크레딧, 클라우드 전용 티켓 실행, Enterprise 전용 감사 로그 대신 xMatrix의 로컬 채널과 살아 있는 페이지를 써 보세요.",
@@ -1253,7 +1226,6 @@ export const alternativesCopyKo: Readonly<Record<AlternativeSlug, AlternativeLoc
   },
   notion: {
     alsoKnownAs: "Notion AI 및 외부 에이전트",
-    verifiedDate: "2026년 11월 22일",
     metaTitle: "Notion Custom Agents 대안 (2026): Notion vs xMatrix",
     metaDescription:
       "Notion Custom Agents 대안을 찾고 계신가요? $20~$24 Business 페이월, 3중 크레딧 지갑, 생성자 크레딧 고갈로 인한 중단, 모바일 제한 대신 xMatrix의 살아 있는 페이지를 써 보세요.",
@@ -1357,11 +1329,8 @@ export const alternativesCopyKo: Readonly<Record<AlternativeSlug, AlternativeLoc
   },
   "slack-code": {
     alsoKnownAs: "Slack Code API",
-    verifiedDate: "2026년 11월 22일",
-    metaTitle: "Slack Code 대안 (2026): Slack Code vs xMatrix",
     metaDescription:
       "Slack Code 대안을 찾고 계신가요? 비마켓플레이스 앱의 분당 1회·15개 메시지 기록 제한, Free 90일 한도, 런타임 부재 대신 xMatrix를 사용해 보세요.",
-    eyebrow: "Slack Code 대안 · Slack Code vs xMatrix",
     headline: "Slack Code vs xMatrix",
     lead: "Slack Code API는 Slack 안에 태스크 채널과 diff 미리보기를 더했지만, Slack은 여전히 에이전트 런타임도 살아 있는 문서도 없는 채팅 껍데기이며 비마켓플레이스 앱의 기록 조회 API를 분당 1회·최대 15개 메시지로 강하게 제한합니다. xMatrix의 Slack 커넥터로 Slack을 계속 연결해 두면서 본인 머신에서 34종 코딩 에이전트를 실행하고 결정 사항은 살아 있는 페이지에 남기세요.",
     productCaption:
@@ -1460,11 +1429,8 @@ export const alternativesCopyKo: Readonly<Record<AlternativeSlug, AlternativeLoc
     ],
   },
   "nowledge-mem": {
-    verifiedDate: "2026년 11월 22일",
-    metaTitle: "Nowledge Mem 대안 (2026): Nowledge Mem vs xMatrix",
     metaDescription:
       "Nowledge Mem 대안을 비교 중이신가요? 채팅에서 메모리 조각을 사후 추출하는 데 그치지 말고 xMatrix에서 여러 머신의 코딩 에이전트를 실행하며 신뢰할 수 있는 살아 있는 페이지를 최신화하세요.",
-    eyebrow: "Nowledge Mem 대안 · Nowledge Mem vs xMatrix",
     headline: "Nowledge Mem vs xMatrix",
     lead: "Nowledge Mem은 여러 AI 도구에 걸친 영리한 로컬 그래프·벡터 메모리 계층이지만, 수동적인 메모리 저장소일 뿐 오래된 채팅에서 사실을 추측하고 코딩 에이전트 실행이나 외부 도구 거버넌스를 제공하지 못하며 Team 워크스페이스는 여전히 비공개 베타입니다. xMatrix에서는 실제 작업을 수행하는 실행(Run)이 팀 전체가 오늘 바로 공유하는 공식 살아 있는 페이지를 작성합니다.",
     productCaption:
@@ -1564,7 +1530,6 @@ export const alternativesCopyKo: Readonly<Record<AlternativeSlug, AlternativeLoc
   },
   everos: {
     alsoKnownAs: "EverMind / EverMemOS",
-    verifiedDate: "2026년 11월 22일",
     metaTitle: "EverOS (EverMemOS) 대안 (2026): EverOS vs xMatrix",
     metaDescription:
       "EverOS 또는 EverMemOS 대안을 찾고 계신가요? 단일 머신 SQLite 락, 숨겨진 추출 LLM 비용, 팀 동기화 부재 대신 xMatrix의 채널과 살아 있는 페이지를 사용해 보세요.",
@@ -1667,11 +1632,8 @@ export const alternativesCopyKo: Readonly<Record<AlternativeSlug, AlternativeLoc
     ],
   },
   youmind: {
-    verifiedDate: "2026년 11월 22일",
-    metaTitle: "YouMind 대안 (2026): YouMind vs xMatrix",
     metaDescription:
       "YouMind 대안을 비교 중이신가요? 월 $20~$200의 1인 크레딧 요금제와 Android·팀 기능 부재 대신 시트당 $10의 xMatrix 멀티플레이어 코딩 채널, 로컬 저장소 실행, 살아 있는 페이지를 써 보세요.",
-    eyebrow: "YouMind 대안 · YouMind vs xMatrix",
     headline: "YouMind vs xMatrix",
     lead: "YouMind는 영상·팟캐스트·웹 리서치를 슬라이드와 아티클로 엮어 주는 세련된 1인 창작 스튜디오(월 $20~$200 크레딧)이지만, 네이티브 팀 협업과 Android 앱이 없고 로컬 코딩 에이전트를 실행하지 않고 GitHub/Linear 맥락만 브리지합니다. xMatrix는 하나의 멀티플레이어 스페이스에서 실제 코드, 리서치, 운영을 함께 조율합니다.",
     productCaption:
@@ -1769,7 +1731,6 @@ export const alternativesCopyKo: Readonly<Record<AlternativeSlug, AlternativeLoc
     ],
   },
   jules: {
-    verifiedDate: "2026년 11월 22일",
     statusNote: "Google Jules는 2026년 11월 11일 읽기 전용 모드로 전환되었으며, 2026년 12월 31일 완전히 종료됩니다.",
     metaTitle: "Google Jules 대안 (2026): 12월 종료 전 xMatrix 전환",
     metaDescription:

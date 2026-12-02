@@ -52,8 +52,6 @@
     "app/(en)/login/page.tsx": 5,
     "components/dashboard/use-desktop-sidebar-layout.ts": 1,
     "components/dashboard/use-setup-intent.ts": 3,
-    "components/dashboard/workspace-shell-helpers-extra.tsx": 8,
-    "components/dashboard/workspace-shell-helpers.tsx": 3,
     "extension-app/ask.tsx": 2,
     "lib/app-client-compatibility.ts": 3,
     "lib/app-sign-in.ts": 2,

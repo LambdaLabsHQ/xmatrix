@@ -1,9 +1,7 @@
 const assert = require("node:assert/strict");
 const test = require("node:test");
-const { compileTsModules } = require("../components/dashboard/compile-ts-modules.cjs");
-const compiled = compileTsModules(__dirname, ["client-admission-cache"]);
-const { ClientAdmissionCache } = compiled.exports;
-test.after(compiled.dispose);
+require("../components/dashboard/typescript-require.cjs").installTypeScriptRequire();
+const { ClientAdmissionCache } = require("./client-admission-cache.ts");
 
 test("anonymous and authenticated query clients share in-flight and accepted admission", async () => {
   const cache = new ClientAdmissionCache();

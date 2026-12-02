@@ -1,20 +1,17 @@
 const assert = require("node:assert/strict");
 const test = require("node:test");
-const { compileTsModules } = require("./compile-ts-modules.cjs");
-
-const history = compileTsModules(__dirname, ["channel-history", "time-display"]);
+require("./typescript-require.cjs").installTypeScriptRequire();
 
 const {
   compactChannelHistoryWindow,
+  compareHistoryOrder,
   filterHistoryForChannel,
   formatMessageDateTime,
   formatMessageTimestamp,
   mergeChannelHistory,
   commandResultHistoryMessage,
   editedHistoryMessage,
-} = history.exports;
-
-test.after(history.dispose);
+} = require("./channel-history.ts");
 
 /** `count` consecutive sequences starting at `first`. */
 function sequences(first, count) {
@@ -239,6 +236,6 @@ test("sortChannelHistory unifies sequence stream and fractional block positions 
     body: "streaming tail row",
     writing: true,
   };
-  const withLive = [...merged, liveTail].sort(history.exports.compareHistoryOrder);
+  const withLive = [...merged, liveTail].sort(compareHistoryOrder);
   assert.deepEqual(withLive.map((m) => m.messageId), ["m1", "m3-under-1", "m2", "live-1"]);
 });
