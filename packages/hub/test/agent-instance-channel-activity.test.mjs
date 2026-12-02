@@ -212,3 +212,51 @@ test("a Hub that accepts activity says so when an Instance connects", async () =
   assert.ok(AGENT_INSTANCE_HUB_CAPABILITIES.includes("channel_activity_work"));
   assert.ok(AGENT_INSTANCE_HUB_CAPABILITIES.includes("channel_activity_work_progress"));
 });
+
+test("work activity anchors to explicit afterMessageId or inferred activeMessageId and falls back cleanly if inferred target is gone", async () => {
+  const { RuntimeAuthorityOperationError } = await import(
+    "../src/runtime-transport/runtime-operation-failure.ts");
+  const { commands, port, session } = harness();
+  session.presentation = { model: "claude-opus-5-5", runtimeState: { activeMessageId: "trigger-block-9" } };
+  await port.execute(session, {
+    type: "channel_activity", requestId: "r-inferred", channelId: "channel",
+    activity: { kind: "work", startedAt: "2026-12-01T18:00:00Z", endedAt: "2026-12-01T18:00:05Z", steps: [] },
+  });
+  assert.equal(commands[0].input.afterMessageId, "trigger-block-9");
+  assert.equal(commands[0].input.residual.afterMessageId, "trigger-block-9");
+
+  // Explicit afterMessageId wins over inferred activeMessageId.
+  await port.execute(session, {
+    type: "channel_activity", requestId: "r-explicit", channelId: "channel",
+    afterMessageId: "explicit-block-2",
+    activity: { kind: "work", startedAt: "2026-12-01T18:00:00Z", endedAt: "2026-12-01T18:00:05Z", steps: [] },
+  });
+  assert.equal(commands[1].input.afterMessageId, "explicit-block-2");
+
+  // Conflicting afterMessageId + underMessageId is rejected cleanly.
+  await assert.rejects(port.execute(session, {
+    type: "channel_activity", requestId: "r-conflict", channelId: "channel",
+    afterMessageId: "a", underMessageId: "b",
+    activity: { kind: "work", startedAt: "2026-12-01T18:00:00Z", endedAt: "2026-12-01T18:00:05Z", steps: [] },
+  }), (error) => error.failure?.code === "invalid_channel_activity");
+
+  // If inferred activeMessageId is unavailable, fall back cleanly to tail append without failing.
+  let attempts = 0;
+  const fallback = harness({
+    respond: (_family, input) => {
+      attempts += 1;
+      if (input.afterMessageId === "deleted-anchor") {
+        throw new RuntimeAuthorityOperationError("append-message", 400, { code: "invalid_position_target" });
+      }
+      return { sequence: 8 };
+    },
+  });
+  fallback.session.presentation = { runtimeState: { activeMessageId: "deleted-anchor" } };
+  const reply = await fallback.port.execute(fallback.session, {
+    type: "channel_activity", requestId: "r-fallback", channelId: "channel",
+    activity: { kind: "work", startedAt: "2026-12-01T18:00:00Z", endedAt: "2026-12-01T18:00:05Z", steps: [] },
+  });
+  assert.equal(reply.type, "channel_message_dispatched");
+  assert.equal(attempts, 2);
+  assert.equal(fallback.commands.at(-1).input.afterMessageId, undefined);
+});

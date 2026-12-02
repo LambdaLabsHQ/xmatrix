@@ -3,7 +3,7 @@ import {
   type FaceOf,
   type WorkingPresenceRecord,
 } from "@xmatrix/protocol";
-import { isWorkingCursorWaitingOnViewer } from "./working-cursor-state";
+import { isWorkingCursorWaitingOnViewer, resolveWorkingActorDisplayName } from "./working-cursor-state";
 
 export interface MobileRunAgentMeta {
   readonly instanceId: string;
@@ -81,7 +81,7 @@ export function summarizeMobileRuns({
     : [...active].sort((a, b) => b.since - a.since)[0]!;
 
   const meta = metaByInstanceId.get(leadRecord.actor.id);
-  const leadName = meta?.name || leadRecord.actor.name || leadRecord.actor.id;
+  const leadName = resolveWorkingActorDisplayName(leadRecord, () => meta?.name);
   const totalActive = active.length;
   const otherCount = totalActive - waitingOnViewer.length;
 

@@ -131,3 +131,21 @@ test("formatMobileRunAction formats concise English status phrases for all verbs
   );
   assert.equal(formatMobileRunAction({ ...base, verb: "idle" }), "Idle");
 });
+
+test("summarizeMobileRuns never leaks a raw channel:instance UUID as leadName", () => {
+  const result = summarizeMobileRuns({
+    records: [
+      {
+        actor: { kind: "agent", id: "d2efd7ec-f81b-21e8-0d96-169886005dad:8" },
+        verb: "thinking",
+        blockId: "m1",
+        since: 2_000,
+      },
+    ],
+    currentUserId: "u1",
+    now: 5_000,
+  });
+  assert.ok(result);
+  assert.equal(result.leadName, "Agent");
+  assert.equal(result.leadName.includes("d2efd7ec"), false);
+});
