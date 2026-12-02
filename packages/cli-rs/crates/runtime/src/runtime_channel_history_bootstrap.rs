@@ -312,19 +312,24 @@ fn render_history_entry(message: &ChannelMessage, read_at: Option<&str>) -> Stri
             message.sent_at, message.from.label, message.from.kind, message.message_id
         );
     }
-    let edited = if message.edited_at.is_some()
-        && message.recalled_at.is_none()
-        && message.deleted_at.is_none()
-    {
-        match message.entity_version {
-            Some(version) => format!(" [edited v{version}]"),
-            None => " [edited]".to_string(),
+    let mutation_tag = if message.recalled_at.is_none() && message.deleted_at.is_none() {
+        let label = if xmatrix_cli_core::protocol::latest_mutation_is_move(message) {
+            Some("moved")
+        } else if message.edited_at.is_some() {
+            Some("edited")
+        } else {
+            None
+        };
+        match (label, message.entity_version) {
+            (Some(kind), Some(version)) => format!(" [{kind} v{version}]"),
+            (Some(kind), None) => format!(" [{kind}]"),
+            (None, _) => String::new(),
         }
     } else {
         String::new()
     };
     let mut entry = format!(
-        "{}{age}{sequence} {} [{}] [messageId={}]{reply}{placement}{edited}:\n",
+        "{}{age}{sequence} {} [{}] [messageId={}]{reply}{placement}{mutation_tag}:\n",
         message.sent_at, message.from.label, message.from.kind, message.message_id
     );
     if message.recalled_at.is_some() {
@@ -741,5 +746,16 @@ mod tests {
             .expect("context block");
         assert!(block.contains("[messageId=m-after] [after=m-1]:"), "{block}");
         assert!(block.contains("[messageId=m-under] [under=m-1]:"), "{block}");
+
+        let mut moved_block = message("m-moved", 7, "Bob", "crystallized block");
+        moved_block.entity_version = Some(4);
+        moved_block.after_message_id = Some("m-2".into());
+        moved_block.moved_at = Some("2026-08-10T17:05:00.000Z".into());
+        let moved_render = render_channel_context_block("channel-1", &[moved_block], None)
+            .expect("moved context block");
+        assert!(
+            moved_render.contains("[messageId=m-moved] [after=m-2] [moved v4]:"),
+            "{moved_render}"
+        );
     }
 }

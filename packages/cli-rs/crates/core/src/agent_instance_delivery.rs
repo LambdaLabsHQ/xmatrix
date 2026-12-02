@@ -294,7 +294,7 @@ pub(crate) fn keep_context_for_next_turn(
     push_context_entry(&message.channel_id, message, false);
 }
 
-/// Keep a live block mutation (`channel_message_updated`: edit, recall, or
+/// Keep a live block mutation (`channel_message_updated`: edit, move, recall, or
 /// delete) for the run's next turn so the Agent's input diff stream reflects
 /// in-place changes by stable `message_id` without starting a spurious turn.
 pub(crate) fn keep_updated_block_for_next_turn(
@@ -307,14 +307,20 @@ pub(crate) fn keep_updated_block_for_next_turn(
         return;
     }
     let is_tombstone = message.recalled_at.is_some() || message.deleted_at.is_some();
-    if !is_tombstone && message.edited_at.is_none() {
+    if !is_tombstone && message.edited_at.is_none() && message.moved_at.is_none() {
         return;
     }
-    // Own in-place edits are already confirmed via the marked-reply receipt list.
+    // Own in-place edits and block moves are already confirmed via receipts.
     if !is_tombstone
         && registered_author.is_some_and(|author| {
-            let editor = message.edited_by.as_ref().unwrap_or(&message.from);
-            editor.instance_id.as_deref() == Some(author.instance_id.as_str())
+            let actor = if crate::protocol::latest_mutation_is_move(message) {
+                message.moved_by.as_ref()
+            } else {
+                message.edited_by.as_ref().or(Some(&message.from))
+            };
+            actor
+                .and_then(|sender| sender.instance_id.as_deref())
+                == Some(author.instance_id.as_str())
         })
     {
         return;
@@ -1132,6 +1138,38 @@ pub(crate) mod tests {
         assert_eq!(kept[0].entity_version, Some(3));
         assert_eq!(kept[1].message_id, "block-del");
         assert!(kept[1].deleted_at.is_some());
+
+        // Block move from another actor is kept with its new placement; own move is filtered.
+        let mut peer_move = test_channel_message(
+            "block-moved",
+            Some(9),
+            "user",
+            Some("user:1"),
+            "crystallized note",
+            "2026-08-17T00:04:00Z",
+        );
+        peer_move.channel_id = channel.into();
+        peer_move.entity_version = Some(2);
+        peer_move.moved_at = Some("2026-08-17T00:04:10Z".into());
+        peer_move.after_message_id = Some("block-1".into());
+        peer_move.moved_by = Some(MessageSender {
+            instance_id: Some("instance-other".into()),
+            ..peer_move.from.clone()
+        });
+        super::keep_updated_block_for_next_turn(channel, &peer_move, Some(&me));
+
+        let mut own_move = peer_move.clone();
+        own_move.message_id = "block-moved-by-me".into();
+        own_move.moved_by = Some(MessageSender {
+            instance_id: Some("instance-1".into()),
+            ..own_move.from.clone()
+        });
+        super::keep_updated_block_for_next_turn(channel, &own_move, Some(&me));
+
+        let moved_kept = super::take_context_for_next_turn(channel);
+        assert_eq!(moved_kept.len(), 1);
+        assert_eq!(moved_kept[0].message_id, "block-moved");
+        assert_eq!(moved_kept[0].after_message_id.as_deref(), Some("block-1"));
     }
 
     #[test]

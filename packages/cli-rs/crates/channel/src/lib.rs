@@ -5,7 +5,7 @@ pub use cross_space_access::cmd_access;
 mod invocation_diagnostics;
 pub use invocation_diagnostics::{cmd_decision_evidence, cmd_diagnose};
 mod marked_control;
-pub use marked_control::{MarkedControl, RequestOutcome, execute_marked_control};
+pub use marked_control::{MarkedControl, MoveTarget, RequestOutcome, execute_marked_control};
 mod marked_question;
 pub use marked_question::{MarkedQuestion, QuestionVerb, send_marked_question};
 mod marked_reply;
@@ -3883,6 +3883,8 @@ mod tests {
             reactions: None,
             edited_at: None,
             edited_by: None,
+            moved_at: None,
+            moved_by: None,
             recalled_at: None,
             deleted_at: None,
             recalled_by: None,
