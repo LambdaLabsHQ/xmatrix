@@ -1,18 +1,6 @@
-import { hasProviderQuotaReading, type LlmUsage } from "./authority-runtime.js";
+import { hasProviderQuotaReading, localLlmUsage, type LlmUsage } from "./authority-runtime.js";
 
-export function usageWithoutQuota(usage?: LlmUsage): LlmUsage | undefined {
-  if (!usage) return undefined;
-  const {
-    quotaSource: _quotaSource,
-    quotaState: _quotaState,
-    quotaUsages: _quotaUsages,
-    scopedQuotaUsages: _scopedQuotaUsages,
-    quotaObservedAt: _quotaObservedAt,
-    quotaAccount: _quotaAccount,
-    ...localUsage
-  } = usage;
-  return Object.keys(localUsage).length > 0 ? localUsage : undefined;
-}
+export const usageWithoutQuota = localLlmUsage;
 
 export function mergeUsageAttributes(...candidates: Array<LlmUsage | undefined>): LlmUsage | undefined {
   const merged: Record<string, unknown> = {};
@@ -65,15 +53,7 @@ export function mergeLlmUsagePreferringQuotas(
     // Concurrent frames can arrive out of order. Token counters may advance
     // without replacing a newer provider sample.
     if (Number.isFinite(previousTime) && Number.isFinite(incomingTime) && incomingTime < previousTime) {
-      const {
-        quotaSource: _quotaSource,
-        quotaUsages: _quotaUsages,
-        scopedQuotaUsages: _scopedQuotaUsages,
-        quotaObservedAt: _quotaObservedAt,
-        quotaAccount: _quotaAccount,
-        ...localUsage
-      } = update;
-      return { ...current, ...localUsage };
+      return { ...current, ...localLlmUsage(update) };
     }
     return update;
   }
