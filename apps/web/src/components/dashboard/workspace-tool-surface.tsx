@@ -2,23 +2,8 @@
 
 import { DesktopAppBehind } from "./desktop-app-update-now";
 import { useMemo } from "react";
-import type {
-  ChannelSnapshot,
-  ObservabilityEvent,
-  SerializedSpace,
-  SerializedWorkspace,
-} from "@xmatrix/protocol";
 
 import { APP_CONNECTORS } from "@/lib/app-connectors";
-import type {
-  DesktopAgentPresetDiscovery,
-  DesktopContext,
-  DesktopDaemonStatus,
-  DesktopRuntimeCheckResult,
-  DesktopSetupStatus,
-  DesktopUpdateStatus,
-  DesktopWorkspaceCandidate,
-} from "@/lib/desktop/bridge";
 import type { SpaceJoinRequest } from "@/components/dashboard/space-join-requests";
 import { humanProfileFromSpaceMember } from "./human-profile-summary";
 import { ProfileView } from "./human-profile-view";
@@ -33,7 +18,7 @@ import {
   workspacesInSpace,
 } from "./space-scoped-tool-content";
 import { ToolPaper } from "./tool-split";
-import { SettingsView, TeamView, type SpaceMemberActions } from "./workspace-settings-team-views";
+import { SettingsView, TeamView } from "./workspace-settings-team-views";
 import {
   ActivityView,
   AppsView,
@@ -41,8 +26,8 @@ import {
   MoreView,
 } from "./workspace-fleet-views";
 import { PlatformAdminTabs } from "./workspace-platform-admin-tabs";
-import type { LocalManagedAgent, MachineSummary } from "./workspace-shell-helpers";
 import { isFleetView, type AppView } from "./workspace-shell-navigation";
+import type { WorkspaceShellModel } from "./use-workspace-shell-actions";
 
 // The views behind every destination other than Messages and Pages. The shell
 // loads this module when one of them is first shown, so none of these views,
@@ -50,128 +35,42 @@ import { isFleetView, type AppView } from "./workspace-shell-navigation";
 
 export function ToolSurface({
   view,
-  profileUserId,
   user,
-  channels,
-  machines,
-  localWorkspaces,
-  localManagedAgents,
-  agentPresetDiscoveries,
-  loadingAgentPresetDiscoveries,
-  spaces,
-  currentSpace,
-  token,
-  events,
-  agentsError,
-  spacesError,
-  desktopAvailable,
-  desktopUpdateBridgeAvailable,
-  desktopContext,
-  desktopDaemonStatus,
-  desktopSetupStatus,
-  desktopUpdateStatus,
-  localActionBusy,
-  localActionError,
-  onOpenConversation,
-  runtimeCheck,
-  localSetupReady,
-  localMachineName,
-  onNameLocalMachine,
-  onStartDesktopDaemon,
-  onStopDesktopDaemon,
-  onRestartDesktopDaemon,
-  checkingDesktopUpdates,
-  onCheckDesktopUpdates,
-  onInstallDesktopUpdate,
-  onOpenCliInstall,
-  onAddLocalWorkspace,
-  onRefreshAgentPresetDiscoveries,
-  onImportDiscoveredAgent,
-  onImportDiscoveredWorkspace,
-  onRemoveLocalWorkspace,
-  onRevealLocalWorkspace,
-  onCheckLocalRuntime,
-  onCompleteDesktopSetup,
+  model,
+  platformAdmin,
   joinRequestsBySpace,
   onDecideJoinRequest,
-  onCreateSpaceInviteCode,
-  onInviteSpaceMembers,
-  onUpdateSpaceMemberRole,
-  onRemoveSpaceMember,
-  onUpdateSpaceMemberPermissions,
-  onUpdateSpacePreferredLanguage,
-  onDeleteSpace,
-  onRestoreSpace,
-  creatingSpace,
-  onCreateSpace,
-  onSelectSpace,
-  onLogout,
-  onOpenAgentCreate,
-  onOpenLocalManagedAgentEdit,
-  onDeleteAgent,
-  onChangeView,
+  onInstallDesktopUpdate,
   onReportIssue,
-  platformAdmin,
 }: {
   view: Exclude<AppView, "messages">;
-  /** Whose profile the Profile view shows; null is the viewer's own. */
-  profileUserId: string | null;
   user: { id: string; email: string; name?: string };
+  model: WorkspaceShellModel;
   /** Hub-reported operator capability; the admin route re-checks it. */
   platformAdmin?: boolean;
-  channels: ChannelSnapshot[];
-  machines: MachineSummary[];
-  localWorkspaces: SerializedWorkspace[];
-  localManagedAgents: LocalManagedAgent[];
-  agentPresetDiscoveries: DesktopAgentPresetDiscovery[];
-  loadingAgentPresetDiscoveries: boolean;
-  spaces: SerializedSpace[];
-  currentSpace: SerializedSpace | null;
-  token?: string;
-  events: ObservabilityEvent[];
-  agentsError: string | null;
-  spacesError: string | null;
-  desktopAvailable: boolean;
-  desktopUpdateBridgeAvailable: boolean;
-  desktopContext: DesktopContext | null;
-  desktopDaemonStatus: DesktopDaemonStatus | null;
-  desktopSetupStatus: DesktopSetupStatus | null;
-  desktopUpdateStatus: DesktopUpdateStatus | null;
-  localActionBusy: string | null;
-  localActionError: string | null;
-  onOpenConversation: (channelId: string) => void;
-  runtimeCheck: DesktopRuntimeCheckResult | null;
-  localSetupReady: boolean;
-  localMachineName: string | null | undefined;
-  onNameLocalMachine: (name: string) => void;
-  onStartDesktopDaemon: () => void;
-  onStopDesktopDaemon: () => void;
-  onRestartDesktopDaemon: () => void;
-  checkingDesktopUpdates: boolean;
-  onCheckDesktopUpdates: () => void;
-  onInstallDesktopUpdate: () => void;
-  onOpenCliInstall: () => void;
-  onAddLocalWorkspace: () => void;
-  onRefreshAgentPresetDiscoveries: () => void;
-  onImportDiscoveredAgent: (discovery: DesktopAgentPresetDiscovery) => void;
-  onImportDiscoveredWorkspace: (candidate: DesktopWorkspaceCandidate) => void;
-  onRemoveLocalWorkspace: (workspace: SerializedWorkspace) => void;
-  onRevealLocalWorkspace: (workspace: SerializedWorkspace) => void;
-  onCheckLocalRuntime: (runtime: string) => void;
-  onCompleteDesktopSetup: () => void;
   joinRequestsBySpace: Record<string, SpaceJoinRequest[]>;
-
-  creatingSpace: boolean;
-  onCreateSpace: (name: string) => Promise<SerializedSpace | undefined>;
-  onSelectSpace: (spaceId: string) => void;
-  onLogout: () => void;
-  onOpenAgentCreate: () => void;
-  onOpenLocalManagedAgentEdit: () => void;
-  onDeleteAgent: (agent: LocalManagedAgent) => void;
-  onChangeView: (view: AppView, selection?: string) => void;
+  onDecideJoinRequest: (spaceId: string, requestId: string, approve: boolean) => Promise<void>;
+  onInstallDesktopUpdate: () => void;
   /** Opens the GitHub issue form for a report. */
   onReportIssue?: () => void;
-} & SpaceMemberActions) {
+}) {
+  const {
+    channels,
+    machines,
+    localWorkspaces,
+    localManagedAgents,
+    currentSpace,
+    token,
+    events,
+    desktopBridge,
+    desktopUpdateBridgeAvailable,
+    desktopContext,
+    desktopDaemonStatus,
+    desktopUpdateStatus,
+    checkingDesktopUpdates,
+    profileUserId,
+  } = model;
+  const desktopAvailable = Boolean(desktopBridge);
   const currentSpaceChannelIds = useMemo(
     () => spaceChannelIdSet(channels, currentSpace?.id),
     [channels, currentSpace?.id],
@@ -201,24 +100,10 @@ export function ToolSurface({
   if (view === "team") {
     return (
       <TeamView
-        token={token}
         user={user}
-        currentSpace={currentSpace}
-        error={spacesError}
+        model={model}
         joinRequestsBySpace={joinRequestsBySpace}
         onDecideJoinRequest={onDecideJoinRequest}
-        onCreateSpaceInviteCode={onCreateSpaceInviteCode}
-        onInviteSpaceMembers={onInviteSpaceMembers}
-        onUpdateSpaceMemberRole={onUpdateSpaceMemberRole}
-        onRemoveSpaceMember={onRemoveSpaceMember}
-        onUpdateSpaceMemberPermissions={onUpdateSpaceMemberPermissions}
-        onUpdateSpacePreferredLanguage={onUpdateSpacePreferredLanguage}
-        onDeleteSpace={onDeleteSpace}
-        onRestoreSpace={onRestoreSpace}
-        spaces={spaces}
-        creatingSpace={creatingSpace}
-        onCreateSpace={onCreateSpace}
-        onSelectSpace={onSelectSpace}
       />
     );
   }
@@ -236,10 +121,10 @@ export function ToolSurface({
         machines={currentSpaceMachines}
         channels={currentSpaceChannels}
         events={currentSpaceEvents}
-        error={agentsError}
+        error={model.agentsError}
         addsOnThisMachine={Boolean(desktopContext?.machineId)}
-        onChangeView={onChangeView}
-        onOpenConversation={onOpenConversation}
+        onChangeView={model.changeAppView}
+        onOpenConversation={(channelId) => model.navigateToChannel(channelId)}
         thisMachine={desktopAvailable && desktopContext
           && !["ios", "android"].includes(desktopContext.platform) ? {
           machineId: desktopContext?.machineId,
@@ -248,42 +133,17 @@ export function ToolSurface({
           platform: desktopContext?.platform,
           appBehind: (latestVersion: string) => <DesktopAppBehind latestVersion={latestVersion}
             status={desktopUpdateBridgeAvailable ? desktopUpdateStatus : null} checking={checkingDesktopUpdates}
-            onCheck={onCheckDesktopUpdates} onInstall={onInstallDesktopUpdate} />,
+            onCheck={() => void model.checkDesktopUpdates()} onInstall={onInstallDesktopUpdate} />,
           summary: `${desktopDaemonStatus?.state === "running" ? "Daemon online" : "Daemon offline"} · ${localDirectories} ${localDirectories === 1 ? "directory" : "directories"}`,
           content: (hubRecord) => (
-        <LocalMacView
-          hubRecord={hubRecord}
-          desktopAvailable={desktopAvailable}
-          desktopContext={desktopContext}
-          desktopDaemonStatus={desktopDaemonStatus}
-          desktopSetupStatus={desktopSetupStatus}
-          workspaces={currentSpaceLocalWorkspaces}
-          agents={currentSpaceLocalAgents}
-          discoveries={agentPresetDiscoveries}
-          loadingDiscoveries={loadingAgentPresetDiscoveries}
-          busy={localActionBusy}
-          error={localActionError}
-          runtimeCheck={runtimeCheck}
-          setupReady={localSetupReady}
-          machineName={localMachineName}
-          onNameMachine={onNameLocalMachine}
-          worktrees={<MachineWorktreesPanel token={token}
-            daemon={machines.find(machine => machine.machineId === desktopContext?.machineId)?.daemon} />}
-          onStartDaemon={onStartDesktopDaemon}
-          onRestartDaemon={onRestartDesktopDaemon}
-          onOpenCliInstall={onOpenCliInstall}
-          onRefreshDiscoveries={onRefreshAgentPresetDiscoveries}
-          onAddWorkspace={onAddLocalWorkspace}
-          onImportAgent={onImportDiscoveredAgent}
-          onImportWorkspace={onImportDiscoveredWorkspace}
-          onRemoveWorkspace={onRemoveLocalWorkspace}
-          onRevealWorkspace={onRevealLocalWorkspace}
-          onCreateAgent={onOpenAgentCreate}
-          onEditAgent={onOpenLocalManagedAgentEdit}
-          onDeleteAgent={onDeleteAgent}
-          onCheckRuntime={onCheckLocalRuntime}
-          onCompleteSetup={onCompleteDesktopSetup}
-        />
+            <LocalMacView
+              hubRecord={hubRecord}
+              model={model}
+              workspaces={currentSpaceLocalWorkspaces}
+              agents={currentSpaceLocalAgents}
+              worktrees={<MachineWorktreesPanel token={token}
+                daemon={machines.find(machine => machine.machineId === desktopContext?.machineId)?.daemon} />}
+            />
           ),
         } : null}
       />
@@ -302,25 +162,13 @@ export function ToolSurface({
     return (
       <SettingsView
         user={user}
+        model={model}
         space={currentSpace ? { id: currentSpace.id, name: currentSpace.name } : null}
         projectedProfile={humanProfileFromSpaceMember(
           user,
           currentSpace?.members.find((member) => member.userId === user.id),
         )}
-        token={token}
-        onChangeView={onChangeView}
-        desktopAvailable={desktopAvailable}
-        desktopUpdateBridgeAvailable={desktopUpdateBridgeAvailable}
-        desktopContext={desktopContext}
-        desktopDaemonStatus={desktopDaemonStatus}
-        desktopUpdateStatus={desktopUpdateStatus}
-        onStartDesktopDaemon={onStartDesktopDaemon}
-        onStopDesktopDaemon={onStopDesktopDaemon}
-        onRestartDesktopDaemon={onRestartDesktopDaemon}
-        checkingDesktopUpdates={checkingDesktopUpdates}
-        onCheckDesktopUpdates={onCheckDesktopUpdates}
         onInstallDesktopUpdate={onInstallDesktopUpdate}
-        onLogout={onLogout}
       />
     );
   }
@@ -347,7 +195,7 @@ export function ToolSurface({
             currentSpace?.members.find((member) => member.userId === user.id),
           )}
           platformAdmin={platformAdmin}
-          onChangeView={onChangeView}
+          onChangeView={model.changeAppView}
           onReportIssue={onReportIssue}
         />
       )}

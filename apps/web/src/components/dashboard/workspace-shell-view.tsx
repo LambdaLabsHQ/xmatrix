@@ -172,7 +172,6 @@ export function WorkspaceShellView({ model }: { model: WorkspaceShellModel }) {
     token,
     routeInfo,
     desktopBridge,
-    desktopUpdateBridgeAvailable,
     channelsRef,
     timelineScrollRef,
     timelineJumpRef,
@@ -221,13 +220,10 @@ export function WorkspaceShellView({ model }: { model: WorkspaceShellModel }) {
     desktopContext,
     desktopDaemonStatus,
     desktopUpdateStatus,
-    desktopSetupStatus,
     agentPresetDiscoveries,
     loadingAgentPresetDiscoveries,
     localActionBusy,
     localActionError,
-    runtimeCheck,
-    checkingDesktopUpdates,
     agentTraceTarget,
     agentTraceHistoryPanelState,
     agentConfigDialog,
@@ -243,7 +239,6 @@ export function WorkspaceShellView({ model }: { model: WorkspaceShellModel }) {
     isMobileViewport,
     mobileListTransitionRef,
     renamingSpaceId,
-    creatingSpace,
     desktopSidebarWidth,
     resizingDesktopSidebar,
     startDesktopSidebarResize,
@@ -283,31 +278,14 @@ export function WorkspaceShellView({ model }: { model: WorkspaceShellModel }) {
     selectedThreadRootContext,
     openAgentTrace,
     openHumanProfile,
-    profileUserId,
     closeAgentTrace,
     agentTraceHistoryTargetKey,
     loadOlderAgentTrace,
     localMentionContext,
-    localWorkspaces,
-    localManagedAgents,
-    localSetupReady,
-    localMachineName,
-    nameLocalMachine,
     machines,
     refreshAgentPresetDiscoveries,
-    checkDesktopUpdates,
     installDesktopUpdate,
     startDesktopDaemon,
-    installDesktopCli,
-    stopDesktopDaemon,
-    restartDesktopDaemon,
-    addLocalWorkspace,
-    importDiscoveredWorkspace,
-    importDiscoveredAgent,
-    removeLocalWorkspace,
-    revealLocalWorkspace,
-    checkLocalRuntime,
-    completeDesktopSetup,
     openLocalAgentDiscovery,
     changeAppView,
     openHarnessProfile,
@@ -325,28 +303,16 @@ export function WorkspaceShellView({ model }: { model: WorkspaceShellModel }) {
     closePage,
     openPageConversation,
     closePageConversation,
-    updateSpaceMemberPermissions,
-    updateSpacePreferredLanguage,
     renameSpace,
-    deleteSpace,
-    restoreSpace,
     openNewConversation,
     createNewConversation,
     sendNewConversationMessage,
     updateChannelVisibility,
-    createSpace,
-    createSpaceInviteCode,
-    inviteSpaceMembers,
-    updateSpaceMemberRole,
-    removeSpaceMember,
     stopAgentInstance,
     rebornAgentInstance,
     handoffAgentInstance,
-    openAgentCreate,
-    openLocalManagedAgentEdit,
     renameChannel,
     saveAgentConfig,
-    deleteAgent,
     sendChannelMessage,
     desktopFrameClass,
     cachedCatalogChannels,
@@ -1806,77 +1772,18 @@ export function WorkspaceShellView({ model }: { model: WorkspaceShellModel }) {
   // the prop list in one place while letting each pane mount independently.
   const renderToolSurface = (surfaceView: Exclude<AppView, "messages">) => (
     <ActiveToolViewContext.Provider value={surfaceView}>
-    <ToolSurface
-      // ToolSurface has no "messages" or "pages" surface. Only the offscreen
-      // fallback below uses a non-tool view, so it is never displayed.
-      view={surfaceView}
-      profileUserId={profileUserId}
-      platformAdmin={platformAdmin}
-      onChangeView={changeAppView}
-      onReportIssue={openIssueReport}
-      user={{
-        id: user.id,
-        email: user.email,
-        name: user.name,
-      }}
-      channels={channels}
-      machines={machines}
-      localWorkspaces={localWorkspaces}
-      localManagedAgents={localManagedAgents}
-      agentPresetDiscoveries={agentPresetDiscoveries}
-      loadingAgentPresetDiscoveries={loadingAgentPresetDiscoveries}
-      spaces={spaces}
-      events={events}
-      currentSpace={currentSpace}
-      token={token}
-      agentsError={agentsError}
-      spacesError={spacesError}
-      desktopAvailable={Boolean(desktopBridge)}
-      desktopUpdateBridgeAvailable={desktopUpdateBridgeAvailable}
-      desktopContext={desktopContext}
-      desktopDaemonStatus={desktopDaemonStatus}
-      desktopSetupStatus={desktopSetupStatus}
-      desktopUpdateStatus={desktopUpdateStatus}
-      localActionBusy={localActionBusy}
-      localActionError={localActionError}
-      onOpenConversation={(channelId) => navigateToChannel(channelId)}
-      runtimeCheck={runtimeCheck}
-      localSetupReady={localSetupReady}
-      localMachineName={localMachineName}
-      onNameLocalMachine={(name) => void nameLocalMachine(name)}
-      onStartDesktopDaemon={() => void startDesktopDaemon()}
-      onStopDesktopDaemon={() => void stopDesktopDaemon()}
-      onRestartDesktopDaemon={() => void restartDesktopDaemon()}
-      checkingDesktopUpdates={checkingDesktopUpdates}
-      onCheckDesktopUpdates={() => void checkDesktopUpdates()}
-      onInstallDesktopUpdate={requestDesktopUpdateInstall}
-      onOpenCliInstall={() => void installDesktopCli()}
-      onAddLocalWorkspace={() => void addLocalWorkspace()}
-      onRefreshAgentPresetDiscoveries={() => void refreshAgentPresetDiscoveries()}
-      onImportDiscoveredAgent={(discovery) => void importDiscoveredAgent(discovery)}
-      onImportDiscoveredWorkspace={(candidate) => void importDiscoveredWorkspace(candidate)}
-      onRemoveLocalWorkspace={(workspace) => void removeLocalWorkspace(workspace)}
-      onRevealLocalWorkspace={(workspace) => void revealLocalWorkspace(workspace)}
-      onCheckLocalRuntime={(runtime) => void checkLocalRuntime(runtime)}
-      onCompleteDesktopSetup={() => void completeDesktopSetup()}
-      joinRequestsBySpace={joinRequestsBySpace}
-      onDecideJoinRequest={resolveSpaceJoinRequest}
-      onCreateSpaceInviteCode={createSpaceInviteCode}
-      onInviteSpaceMembers={inviteSpaceMembers}
-      onUpdateSpaceMemberRole={updateSpaceMemberRole}
-      onRemoveSpaceMember={removeSpaceMember}
-      onUpdateSpaceMemberPermissions={updateSpaceMemberPermissions}
-      onUpdateSpacePreferredLanguage={updateSpacePreferredLanguage}
-      onDeleteSpace={deleteSpace}
-      onRestoreSpace={restoreSpace}
-      creatingSpace={creatingSpace}
-      onCreateSpace={(name) => createSpace(name, { select: true })}
-      onSelectSpace={selectSpace}
-      onLogout={() => void logoutAndClearDeviceData().catch(() => undefined)}
-      onOpenAgentCreate={openAgentCreate}
-      onOpenLocalManagedAgentEdit={openLocalManagedAgentEdit}
-      onDeleteAgent={(agent) => void deleteAgent(agent)}
-    />
+      <ToolSurface
+        // ToolSurface has no "messages" or "pages" surface. Only the offscreen
+        // fallback below uses a non-tool view, so it is never displayed.
+        view={surfaceView}
+        user={{ id: user.id, email: user.email, name: user.name }}
+        model={model}
+        platformAdmin={platformAdmin}
+        joinRequestsBySpace={joinRequestsBySpace}
+        onDecideJoinRequest={resolveSpaceJoinRequest}
+        onInstallDesktopUpdate={requestDesktopUpdateInstall}
+        onReportIssue={openIssueReport}
+      />
     </ActiveToolViewContext.Provider>
   );
   const toolSurface = renderToolSurface(view === "messages" || view === "pages" ? "more" : view as Exclude<AppView, "messages">);
