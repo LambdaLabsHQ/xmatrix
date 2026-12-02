@@ -2942,6 +2942,37 @@ async fn prepare_polled_daemon_command(
     }
 }
 
+async fn execute_claimed_or_deduped_daemon_spawn(
+    runtime: &DaemonSpawnRuntime,
+    intent: &DaemonSpawnRequest,
+    initial_agent_token: Option<String>,
+    delivery: DaemonSpawnDelivery,
+    with_log: bool,
+) -> Option<(&'static str, MachineDaemonReport)> {
+    let claim_key = match runtime.claim(intent).await {
+        DaemonSpawnClaim::Existing(existing) => {
+            return Some(("ack duplicate daemon spawn result", existing.into_report(intent)));
+        }
+        DaemonSpawnClaim::Conflict => {
+            return Some((
+                "report conflicting daemon spawn result",
+                conflicting_daemon_spawn_result(intent),
+            ));
+        }
+        DaemonSpawnClaim::Inflight => return None,
+        DaemonSpawnClaim::Claimed(claim_key) => claim_key,
+    };
+    let log = with_log.then_some(DaemonSpawnLog {
+        runtime: &intent.runtime,
+        workspace_name: &intent.workspace.display_name,
+        agent_name: &intent.agent_name,
+    });
+    let report = runtime
+        .execute_claimed(intent, initial_agent_token, delivery, claim_key, log)
+        .await;
+    Some(("report daemon spawn result", report))
+}
+
 async fn handle_polled_daemon_spawn(
     runtime: DaemonSpawnRuntime,
     token: String,
@@ -2972,72 +3003,25 @@ async fn handle_polled_daemon_spawn(
     let Some(intent) = DaemonSpawnRequest::from_command(command) else {
         return;
     };
-    let claim_key = match runtime.claim(&intent).await {
-        DaemonSpawnClaim::Existing(existing) => {
-            let message = existing.into_report(&intent);
-            if let Err(err) = report_polled_command_result_http(
-                hub_url,
-                &token,
-                relay,
-                command_results,
-                &control_id,
-                message,
-            )
-            .await
-            {
-                eprintln!(
-                    "{} failed to ack duplicate daemon spawn intent: {err}",
-                    "⚠".yellow().bold()
-                );
-            }
-            return;
-        }
-        DaemonSpawnClaim::Conflict => {
-            let message = conflicting_daemon_spawn_result(&intent);
-            if let Err(err) = report_polled_command_result_http(
-                hub_url,
-                &token,
-                relay,
-                command_results,
-                &control_id,
-                message,
-            )
-            .await
-            {
-                eprintln!(
-                    "{} failed to report conflicting daemon spawn intent: {err}",
-                    "⚠".yellow().bold()
-                );
-            }
-            return;
-        }
-        DaemonSpawnClaim::Inflight => return,
-        DaemonSpawnClaim::Claimed(claim_key) => claim_key,
-    };
-
-    let message = runtime
-        .execute_claimed(
-            &intent,
-            initial_agent_token,
-            DaemonSpawnDelivery::HttpFallback,
-            claim_key,
-            None,
-        )
-        .await;
-    if let Err(err) = report_polled_command_result_http(
-        hub_url,
-        &token,
-        relay,
-        command_results,
-        &control_id,
-        message,
+    if let Some((label, message)) = execute_claimed_or_deduped_daemon_spawn(
+        &runtime,
+        &intent,
+        initial_agent_token,
+        DaemonSpawnDelivery::HttpFallback,
+        false,
     )
     .await
+        && let Err(err) = report_polled_command_result_http(
+            hub_url,
+            &token,
+            relay,
+            command_results,
+            &control_id,
+            message,
+        )
+        .await
     {
-        eprintln!(
-            "{} failed to report daemon spawn intent result: {err}",
-            "⚠".yellow().bold()
-        );
+        eprintln!("{} failed to {label}: {err}", "⚠".yellow().bold());
     }
 }
 

@@ -298,7 +298,7 @@ mod platform {
         unsafe { WaitForSingleObject(handle.as_raw_handle() as HANDLE, 0) == WAIT_TIMEOUT }
     }
 
-    fn snapshot_process_parents() -> io::Result<HashMap<u32, Vec<u32>>> {
+    fn visit_process_entries(mut visit: impl FnMut(&PROCESSENTRY32W)) -> io::Result<()> {
         let raw_snapshot = unsafe { CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0) };
         if raw_snapshot == INVALID_HANDLE_VALUE {
             return Err(io::Error::last_os_error());
@@ -306,15 +306,11 @@ mod platform {
         let snapshot = unsafe { OwnedHandle::from_raw_handle(raw_snapshot as RawHandle) };
         let mut entry: PROCESSENTRY32W = unsafe { std::mem::zeroed() };
         entry.dwSize = size_of::<PROCESSENTRY32W>() as u32;
-        let mut parents: HashMap<u32, Vec<u32>> = HashMap::new();
         if unsafe { Process32FirstW(snapshot.as_raw_handle() as HANDLE, &mut entry) } == 0 {
             return Err(io::Error::last_os_error());
         }
         loop {
-            parents
-                .entry(entry.th32ParentProcessID)
-                .or_default()
-                .push(entry.th32ProcessID);
+            visit(&entry);
             if unsafe { Process32NextW(snapshot.as_raw_handle() as HANDLE, &mut entry) } == 0 {
                 let error = unsafe { GetLastError() };
                 if error != ERROR_NO_MORE_FILES {
@@ -323,7 +319,27 @@ mod platform {
                 break;
             }
         }
+        Ok(())
+    }
+
+    fn snapshot_process_parents() -> io::Result<HashMap<u32, Vec<u32>>> {
+        let mut parents: HashMap<u32, Vec<u32>> = HashMap::new();
+        visit_process_entries(|entry| {
+            parents
+                .entry(entry.th32ParentProcessID)
+                .or_default()
+                .push(entry.th32ProcessID);
+        })?;
         Ok(parents)
+    }
+
+    pub fn parent_process_ids() -> Option<HashMap<u32, u32>> {
+        let mut parents = HashMap::new();
+        visit_process_entries(|entry| {
+            parents.insert(entry.th32ProcessID, entry.th32ParentProcessID);
+        })
+        .ok()?;
+        Some(parents)
     }
 
     fn process_times(handle: &OwnedHandle) -> io::Result<(u64, Option<u64>)> {
@@ -1069,7 +1085,7 @@ pub use platform::{
     terminate_process_tree, termination_target_is_gone,
 };
 #[cfg(windows)]
-pub use platform::{process_file_times, terminate_single_process};
+pub use platform::{parent_process_ids, process_file_times, terminate_single_process};
 
 /// Windows `CREATE_NO_WINDOW`: a background child gets no console window.
 #[cfg(windows)]
