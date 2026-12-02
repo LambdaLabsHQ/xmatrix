@@ -9,7 +9,18 @@ export interface CollaborativeCursorNodeOptions {
   /** True briefly (~1.5s) when editing starts so the name flag shows without restarting on each chunk. */
   readonly flashLabel?: boolean;
   readonly live?: boolean;
+  /** True while characters are actively emerging so the caret stays steady instead of blinking. */
+  readonly typing?: boolean;
   readonly statusAriaLabel?: string;
+}
+
+function caretMotionClasses(live: boolean, typing: boolean): readonly string[] {
+  if (!live) return [];
+  // While actively gliding across characters, hold the pen nib rock-solid; when paused between
+  // bursts or waiting on a tool, breathe softly instead of harsh terminal strobe blinking.
+  return typing
+    ? ["animate-none!"]
+    : ["animate-[app-caret-breathe_1.05s_ease-in-out_infinite]!", "motion-reduce:animate-none!"];
 }
 
 const CURSOR_FLAG_LABEL_BASE_CLASS = [
@@ -70,6 +81,7 @@ export function PageCollaborativeCursor({
   label,
   flashLabel = false,
   live = true,
+  typing = false,
   statusAriaLabel,
   className,
 }: CollaborativeCursorNodeOptions & { className?: string }) {
@@ -80,13 +92,15 @@ export function PageCollaborativeCursor({
       data-working-cursor-caret="true"
       data-inline-caret-flag="true"
       data-working-cursor-actor-kind={actorKind}
+      data-working-cursor-typing={typing ? "true" : undefined}
       className={cn("group/caret relative mx-[1px] inline-block h-[1.1em] w-[2px] select-none align-text-bottom", className)}
     >
       <span
         aria-hidden="true"
-        className="ProseMirror-yjs-cursor inline-block h-full align-top"
+        className={cn("ProseMirror-yjs-cursor inline-block h-full align-top", ...caretMotionClasses(live, typing))}
         data-agent={actorKind === "agent" ? "" : undefined}
         data-live={live ? "" : undefined}
+        data-typing={typing ? "" : undefined}
         style={{ borderColor: color, color }}
       >
         {"\u2060"}
@@ -111,6 +125,7 @@ export function pageCollaborativeCursorHastNode({
   label,
   flashLabel = false,
   live = true,
+  typing = false,
   statusAriaLabel,
 }: CollaborativeCursorNodeOptions) {
   const children: Array<{
@@ -125,9 +140,10 @@ export function pageCollaborativeCursorHastNode({
       tagName: "span",
       properties: {
         "aria-hidden": "true",
-        className: ["ProseMirror-yjs-cursor", "inline-block", "h-full", "align-top"],
+        className: ["ProseMirror-yjs-cursor", "inline-block", "h-full", "align-top", ...caretMotionClasses(live, typing)],
         ...(actorKind === "agent" ? { "data-agent": "" } : {}),
         ...(live ? { "data-live": "" } : {}),
+        ...(typing ? { "data-typing": "" } : {}),
         style: `border-color:${color};color:${color}`,
       },
       children: [{ type: "text", value: "\u2060" }],
@@ -153,6 +169,7 @@ export function pageCollaborativeCursorHastNode({
       "data-working-cursor-caret": "true",
       "data-inline-caret-flag": "true",
       "data-working-cursor-actor-kind": actorKind,
+      ...(typing ? { "data-working-cursor-typing": "true" } : {}),
       className: ["group/caret", "relative", "mx-[1px]", "inline-block", "h-[1.1em]", "w-[2px]", "select-none", "align-text-bottom"],
     },
     children,

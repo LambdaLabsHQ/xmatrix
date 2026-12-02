@@ -6,7 +6,8 @@ const {
   activeWorkingCursorsByBlock,
   applyWorkingPresenceRecord,
   assignWorkingCursorColors,
-  collaborativeInkStartOffset,
+  collaborativeInkRange,
+  mapRawRangeToRendered,
   createWorkingCursorStore,
   formatWorkingCursorAction,
   formatWorkingCursorElapsed,
@@ -248,13 +249,31 @@ test("assignWorkingCursorColors gives every simultaneous active actor a distinct
   assert.notEqual(p0?.color, p1?.color);
 });
 
-test("collaborativeInkStartOffset isolates appended suffixes while highlighting full rewrites", () => {
-  assert.equal(
-    collaborativeInkStartOffset("Mobile · Codex — merged, TestFlight ", "Mobile · Codex — merged, TestFlight 2.4 ✓"),
-    "Mobile · Codex — merged, TestFlight ".length,
-  );
-  assert.equal(collaborativeInkStartOffset("None yet.", "iOS Safari drops the socket on resume."), 0);
-  assert.equal(collaborativeInkStartOffset(undefined, "Fresh line"), 0);
+test("collaborativeInkRange isolates appended suffixes and mid-block edits while highlighting full rewrites", () => {
+  const appended = collaborativeInkRange("Mobile · Codex — merged, TestFlight ", "Mobile · Codex — merged, TestFlight 2.4 ✓");
+  assert.deepEqual(appended, {
+    start: "Mobile · Codex — merged, TestFlight ".length,
+    end: "Mobile · Codex — merged, TestFlight 2.4 ✓".length,
+  });
+  assert.deepEqual(collaborativeInkRange("None yet.", "iOS Safari drops the socket on resume."), {
+    start: 0,
+    end: "iOS Safari drops the socket on resume.".length,
+  });
+  assert.deepEqual(collaborativeInkRange(undefined, "Fresh line"), { start: 0, end: "Fresh line".length });
+
+  const before = "Paragraph one stays put.\n\nStatus: pending review.\n\nParagraph three stays put.";
+  const after = "Paragraph one stays put.\n\nStatus: shipped to beta.\n\nParagraph three stays put.";
+  const range = collaborativeInkRange(before, after);
+  assert.equal(after.slice(range.start, range.end), "shipped to beta");
+});
+
+test("mapRawRangeToRendered aligns raw Markdown edit offsets to rendered HAST text across formatting", () => {
+  const before = "### **Summary**\n\nStatus: **pending review**.\n\nFooter [link](https://example.com).";
+  const after = "### **Summary**\n\nStatus: **shipped to beta**.\n\nFooter [link](https://example.com).";
+  const rawRange = collaborativeInkRange(before, after);
+  const rendered = "Summary\nStatus: shipped to beta.\nFooter link.";
+  const mapped = mapRawRangeToRendered(after, rendered, rawRange.start, rawRange.end);
+  assert.equal(rendered.slice(mapped.start, mapped.end), "shipped to beta");
 });
 
 test("isCursorOnOwnWorkRow suppresses duplicate tag only on the Agent's own live work row", () => {
