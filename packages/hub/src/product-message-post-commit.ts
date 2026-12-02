@@ -221,7 +221,7 @@ export async function dispatchProductMessageLaunches(input: ProductMessagePostCo
     { registration: dispatchRegistrationLaunchesAfterMessage },
   notice = dispatchProductAgentSystemNotice): Promise<boolean> {
   const interaction = parseMessageInteraction(input.body);
-  if (interaction.stop || interaction.controls.length || interaction.refused === "message_too_long") return false;
+  if (interaction.stop || interaction.interrupt || interaction.controls.length || interaction.refused === "message_too_long") return false;
   const lifecycleRanges = [...interaction.reborn, ...interaction.handoff];
   const remainingInstanceMentions = filterOperationalMentions(input.body, createInstanceMentions(input.body))
     .filter(mention => !lifecycleRanges.some(range => mention.start >= range.start && mention.start < range.end));
