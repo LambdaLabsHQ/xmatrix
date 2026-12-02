@@ -142,8 +142,8 @@ test("a watch granted in the watcher's cell reaches the owner's cell, and the In
   await owner.write(reporting, { seq: 2, append: "lo" });
   await hub.settled();
   assert.deepEqual(of(screen, "instance_live"), [
-    { type: "instance_live", channelId: "channel-1", seq: 1, segmentId: "segment-1", state: "writing", append: "Hel", instanceId: "instance-1" },
-    { type: "instance_live", channelId: "channel-1", seq: 2, segmentId: "segment-1", state: "writing", append: "lo", instanceId: "instance-1" },
+    { type: "instance_live", channelId: "channel-1", seq: 1, segmentId: "segment-1", state: "writing", append: "Hel", instanceId: "instance-1", actorName: "Agent:1" },
+    { type: "instance_live", channelId: "channel-1", seq: 2, segmentId: "segment-1", state: "writing", append: "lo", instanceId: "instance-1", actorName: "Agent:1" },
   ], "the Instance is the session's, and a field the protocol does not name goes no further");
   assert.equal(hub.requests(RELAY_RUNTIME_INSTANCE_LIVE_PATH).length, 1, "frames of one moment travel in one request");
   assert.equal(hub.reads.length, 1, "a frame reads nothing");
@@ -428,12 +428,17 @@ test("parseLiveOutputFrame accepts a bounded anchorMessageId and workingPresence
   assert.equal(parseLiveOutputFrame({ ...base, anchorMessageId: " bad " }), undefined);
 });
 
-test("ChannelLiveOutput replays active working-presence snapshot to late joiners and applies TTL only to humans", () => {
+function createLocalLiveOutput() {
   const delivered = [];
   const live = new ChannelLiveOutput({
     want: () => {},
     deliverLocal: (userId, frames) => delivered.push([userId, frames]),
   });
+  return { delivered, live };
+}
+
+test("ChannelLiveOutput replays active working-presence snapshot to late joiners and applies TTL only to humans", () => {
+  const { delivered, live } = createLocalLiveOutput();
   const watch = (userId) => ({ channelId: "channel-1", spaceId: "space-1", userId });
 
   // Agent starts working at t=1_000 and switches tools at t=5_000 (since stays 1_000).
@@ -660,4 +665,17 @@ test("waiting Agent with pending card to user A sends waitingOn { kind: user, id
     [{ type: "working_presence", channelId: "channel-1", record: expectedRecord }],
     "late-joining watcher receives snapshot working_presence with structured waitingOn { kind: user, id: user-A }",
   );
+});
+
+test("relayed instance_live frames carry Hub-stamped actorName and inferred anchorMessageId from activeMessageId", () => {
+  const { delivered, live } = createLocalLiveOutput();
+  live.grant({ channelId: "channel-1", spaceId: "space-1", userId: "viewer-1" }, 1_000);
+  live.frame(
+    { instanceId: "d2efd7ec-f81b-21e8-0d96-169886005dad:8", channelId: "channel-1", actorName: "antigravity:8", activeMessageId: "block-42" },
+    { channelId: "channel-1", seq: 1, segmentId: "seg-1", state: "thinking" },
+    1_100,
+  );
+  assert.equal(delivered.length, 1);
+  assert.equal(delivered[0][1][0].actorName, "antigravity:8");
+  assert.equal(delivered[0][1][0].anchorMessageId, "block-42");
 });

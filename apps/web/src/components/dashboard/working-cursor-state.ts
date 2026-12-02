@@ -383,6 +383,31 @@ export interface WorkingCursorPresentationOptions {
   readonly actorColors?: ReadonlyMap<string, string>;
 }
 
+const RAW_WORKING_ACTOR_ID_RE = /^(?:[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}(?::\S+)?|user:[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})$/iu;
+
+function cleanActorNameCandidate(value: string | undefined): string | undefined {
+  if (!value) return undefined;
+  const cleaned = value.trim().replace(/^@+/, "");
+  if (!cleaned || RAW_WORKING_ACTOR_ID_RE.test(cleaned)) return undefined;
+  return cleaned;
+}
+
+/**
+ * Resolves a human-readable display name for a working-presence actor and
+ * guarantees raw channel/instance UUIDs (`d2efd7ec-...:8`) never leak into UI.
+ */
+export function resolveWorkingActorDisplayName(
+  record: WorkingPresenceRecord,
+  resolveActorName?: (record: WorkingPresenceRecord) => string | undefined,
+): string {
+  return (
+    cleanActorNameCandidate(record.actor.name)
+    ?? cleanActorNameCandidate(resolveActorName?.(record))
+    ?? cleanActorNameCandidate(record.actor.id)
+    ?? (record.actor.kind === "user" ? "Member" : "Agent")
+  );
+}
+
 /**
  * Full block-level collaborative cursor presentation (left vertical bar color,
  * top-left flag text, waiting highlight, and inline blinking caret flag) shared
@@ -396,7 +421,7 @@ export function workingCursorBlockPresentation(
   const primary = pickPrimaryWorkingCursor(records, currentUserId);
   if (!primary) return null;
   const waitingOnViewer = isWorkingCursorWaitingOnViewer(primary, currentUserId);
-  const rawName = (primary.actor.name || options?.resolveActorName?.(primary) || primary.actor.id).trim().replace(/^@+/, "");
+  const rawName = resolveWorkingActorDisplayName(primary, options?.resolveActorName);
   let verbText: string;
   switch (primary.verb) {
     case "editing":
@@ -557,6 +582,14 @@ export function createWorkingCursorStore(options: WorkingCursorStoreOptions = {}
   let snapshot: readonly WorkingPresenceRecord[] = NO_RECORDS;
   let focusedChannelId: string | null = null;
   let live: { channelId: string | null; ids: ReadonlySet<string> } = { channelId: null, ids: new Set() };
+  let knownNames = new Map<string, string>();
+
+  function enrichActorName(record: WorkingPresenceRecord): WorkingPresenceRecord {
+    if (record.actor.kind !== "agent" || cleanActorNameCandidate(record.actor.name)) return record;
+    const known = cleanActorNameCandidate(knownNames.get(record.actor.id));
+    if (!known) return record;
+    return { ...record, actor: { ...record.actor, name: known } };
+  }
 
   function commit(next: WorkingCursorState): void {
     const pruned = pruneExpiredHumanWorkingPresence(next, now());
@@ -572,7 +605,7 @@ export function createWorkingCursorStore(options: WorkingCursorStoreOptions = {}
       if (focusedChannelId === null || !isWorkingPresenceFrame(frame) || frame.channelId !== focusedChannelId) return;
       const record = parseWorkingPresenceRecord(frame.record);
       if (!record) return;
-      commit(applyWorkingPresenceRecord(state, record));
+      commit(applyWorkingPresenceRecord(state, enrichActorName(record)));
     },
     /** Derives an Agent's working-presence record from an `instance_live` frame. */
     receiveLive(frame: unknown): void {
@@ -580,7 +613,10 @@ export function createWorkingCursorStore(options: WorkingCursorStoreOptions = {}
       const at = now();
       const key = workingPresenceActorKey({ kind: "agent", id: frame.instanceId });
       const prev = state.records.get(key);
-      const derived = workingPresenceFromLiveFrame(frame, prev?.since ?? at, prev?.actor.name);
+      const actorName = cleanActorNameCandidate((frame as { actorName?: string }).actorName)
+        ?? cleanActorNameCandidate(knownNames.get(frame.instanceId))
+        ?? cleanActorNameCandidate(prev?.actor.name);
+      const derived = workingPresenceFromLiveFrame(frame, prev?.since ?? at, actorName);
       const nextSince = frame.workingPresence?.since
         ?? (prev && isActiveWorkingPresenceVerb(prev.verb) && isActiveWorkingPresenceVerb(derived.verb)
           && (prev.verb === "waiting") === (derived.verb === "waiting")
@@ -591,12 +627,32 @@ export function createWorkingCursorStore(options: WorkingCursorStoreOptions = {}
     focus(channelId: string | null): void {
       if (channelId === focusedChannelId) return;
       focusedChannelId = channelId;
+      knownNames = new Map();
       commit(NO_WORKING_CURSORS);
     },
-    instances(channelId: string | null, ids: ReadonlySet<string>): void {
+    instances(channelId: string | null, ids: ReadonlySet<string>, names?: ReadonlyMap<string, string>): void {
       live = { channelId, ids };
       if (channelId === focusedChannelId) {
-        commit(keepLiveWorkingCursorAgents(state, ids));
+        if (names) {
+          knownNames = new Map();
+          for (const [id, name] of names) {
+            const clean = cleanActorNameCandidate(name);
+            if (clean) knownNames.set(id, clean);
+          }
+        }
+        let nextState = keepLiveWorkingCursorAgents(state, ids);
+        let backfilled = false;
+        for (const [key, record] of nextState.records) {
+          const enriched = enrichActorName(record);
+          if (enriched !== record) {
+            if (!backfilled) {
+              nextState = { records: new Map(nextState.records) };
+              backfilled = true;
+            }
+            (nextState.records as Map<string, WorkingPresenceRecord>).set(key, enriched);
+          }
+        }
+        commit(nextState);
       }
     },
     subscribe: (listener: () => void) => {
@@ -606,6 +662,7 @@ export function createWorkingCursorStore(options: WorkingCursorStoreOptions = {}
     clear: () => {
       focusedChannelId = null;
       live = { channelId: null, ids: new Set() };
+      knownNames = new Map();
       commit(NO_WORKING_CURSORS);
     },
     records: (): readonly WorkingPresenceRecord[] => snapshot,

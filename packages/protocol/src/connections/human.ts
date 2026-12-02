@@ -150,7 +150,7 @@ export interface HumanWorkingPresenceMessage {
 
 /** One Instance's live output, for a person holding a current watch of its Channel. */
 export type HumanInstanceLiveMessage =
-  { type: "instance_live"; instanceId: string } & import("./agent-instance.js").LiveOutputFrame;
+  { type: "instance_live"; instanceId: string; actorName?: string } & import("./agent-instance.js").LiveOutputFrame;
 
 export type HumanClientMessage =
   | HumanConnectMessage

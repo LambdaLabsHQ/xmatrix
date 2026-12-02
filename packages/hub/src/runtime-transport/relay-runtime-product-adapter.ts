@@ -294,7 +294,14 @@ export function createRelayRuntimeProductAdapter(
     options.admit,
     {
       frame: (session, message) => liveOutput.frame(
-        { instanceId: session.run.instanceId, channelId: session.run.channelId, actorName: agentActorName(session) },
+        {
+          instanceId: session.run.instanceId,
+          channelId: session.run.channelId,
+          actorName: agentActorName(session),
+          ...(session.presentation?.runtimeState?.activeMessageId
+            ? { activeMessageId: session.presentation.runtimeState.activeMessageId }
+            : {}),
+        },
         message,
       ),
       wantedForMs: (channelId) => liveOutput.wantedForMs(channelId),

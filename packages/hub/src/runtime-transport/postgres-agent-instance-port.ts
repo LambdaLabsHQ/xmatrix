@@ -1081,9 +1081,16 @@ export class PostgresAgentInstancePort implements AgentInstanceSocketBackend {
     session: Readonly<AgentInstanceRuntimeSession>,
     message: Message<"channel_activity">,
   ): Promise<AgentInstanceServerMessage> {
-    const allowed = new Set(["activity", "channelId", "messageId", "requestId", "type"]);
+    const allowed = new Set(["activity", "afterMessageId", "channelId", "messageId", "requestId", "type", "underMessageId"]);
     if (Object.keys(message).some((field) => !allowed.has(field))) {
       throw new RuntimeClientOperationError("invalid_agent_message_fields");
+    }
+    const explicitAfterMessageId = validatedActivityAnchorId(message.afterMessageId, "after_message_id", session.clientVersion);
+    const explicitUnderMessageId = validatedActivityAnchorId(message.underMessageId, "under_message_id", session.clientVersion);
+    if (explicitAfterMessageId !== undefined && explicitUnderMessageId !== undefined) {
+      throw new RuntimeClientOperationError("invalid_channel_activity", {
+        reason: "placement_conflict", clientVersion: session.clientVersion,
+      });
     }
     let activity;
     try {
@@ -1118,7 +1125,13 @@ export class PostgresAgentInstancePort implements AgentInstanceSocketBackend {
         };
       }
     }
-    const appended = await this.appendAsRun(session, message.requestId, {
+    const inferredAfterMessageId = activity.kind === "work"
+      && explicitAfterMessageId === undefined
+      && explicitUnderMessageId === undefined
+      ? session.presentation?.runtimeState?.activeMessageId
+      : undefined;
+    const effectiveAfterMessageId = explicitAfterMessageId ?? inferredAfterMessageId;
+    const baseAppendInput = {
       messageId,
       commandPrefix: "agent-activity",
       channelId: message.channelId,
@@ -1126,8 +1139,34 @@ export class PostgresAgentInstancePort implements AgentInstanceSocketBackend {
       messageKind: CHANNEL_ACTIVITY_MESSAGE_KIND,
       residual: {
         appMetadata: { xmatrixProvenance: CHANNEL_ACTIVITY_PROVENANCE, xmatrixActivity: activity },
+        ...(effectiveAfterMessageId ? { afterMessageId: effectiveAfterMessageId } : {}),
       },
-    });
+      ...(effectiveAfterMessageId ? { afterMessageId: effectiveAfterMessageId } : {}),
+      ...(explicitUnderMessageId ? { underMessageId: explicitUnderMessageId } : {}),
+    };
+    let appended: AgentInstanceServerMessage;
+    try {
+      appended = await this.appendAsRun(session, message.requestId, baseAppendInput);
+    } catch (error) {
+      if (
+        inferredAfterMessageId !== undefined
+        && error instanceof RuntimeAuthorityOperationError
+        && error.authorityCode === "invalid_position_target"
+      ) {
+        appended = await this.appendAsRun(session, message.requestId, {
+          messageId,
+          commandPrefix: "agent-activity",
+          channelId: message.channelId,
+          body: channelActivityLine(activity),
+          messageKind: CHANNEL_ACTIVITY_MESSAGE_KIND,
+          residual: {
+            appMetadata: { xmatrixProvenance: CHANNEL_ACTIVITY_PROVENANCE, xmatrixActivity: activity },
+          },
+        });
+      } else {
+        throw error;
+      }
+    }
     if (activity.kind === "pull_request" && this.dependencies.pullRequestOpened) {
       /* The entry is recorded either way; a subscription that cannot be made is logged, not refused. */
       const subscribed = this.dependencies.pullRequestOpened({ spaceId: session.principal.spaceId,
@@ -1153,6 +1192,8 @@ export class PostgresAgentInstancePort implements AgentInstanceSocketBackend {
       channelId: string;
       body: string;
       messageKind?: string;
+      afterMessageId?: string;
+      underMessageId?: string;
       residual?: Record<string, unknown>;
       waitsOnUserIds?: string[];
     },
@@ -1167,6 +1208,8 @@ export class PostgresAgentInstancePort implements AgentInstanceSocketBackend {
       channelId: input.channelId,
       body: input.body,
       ...(input.messageKind ? { messageKind: input.messageKind } : {}),
+      ...(input.afterMessageId ? { afterMessageId: input.afterMessageId } : {}),
+      ...(input.underMessageId ? { underMessageId: input.underMessageId } : {}),
       principal: { kind: "agent", id: session.principal.agentId },
       agentRunProof: {
         runId: session.principal.runId,
@@ -1396,6 +1439,18 @@ function validatedActivityMessageId(value: unknown, clientVersion?: string): str
     });
   }
   return value;
+}
+
+/** Validates an optional placement anchor message id on `channel_activity`. */
+function validatedActivityAnchorId(value: unknown, reason: string, clientVersion?: string): string | undefined {
+  if (value === undefined) return undefined;
+  const trimmed = typeof value === "string" ? value.trim() : "";
+  if (!trimmed || trimmed.length > 160 || /\s/u.test(trimmed)) {
+    throw new RuntimeClientOperationError("invalid_channel_activity", {
+      reason, clientVersion,
+    });
+  }
+  return trimmed;
 }
 
 function assertAgentAppendEnvelope(message: Message<"channel_message">): void {
