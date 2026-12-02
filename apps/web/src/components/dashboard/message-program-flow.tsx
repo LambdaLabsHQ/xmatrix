@@ -58,7 +58,7 @@ function ProgramFlowView({ program, render }: {
     setTexts(drawn.texts);
   }, [program, minute]);
   return (
-    <div ref={host} className="message-program-flow" data-testid="message-program-flow">
+    <div ref={host} className="message-program-flow mt-4 block rounded-t-[10px] border-b border-[color-mix(in_oklch,var(--foreground)_7%,transparent)] bg-[color-mix(in_oklch,var(--foreground)_4.5%,transparent)] px-[1em] pt-[0.55em] pb-[0.6em] text-[0.9em] empty:hidden" data-testid="message-program-flow">
       {texts.map((place, index) => createPortal(render(place.text), place.at, String(index)))}
     </div>
   );

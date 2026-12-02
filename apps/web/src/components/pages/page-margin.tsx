@@ -8,7 +8,7 @@ import { cn } from "@/lib/utils";
 import { sameValue } from "@/lib/same-value";
 import { MARGIN_GAP, anchorTop, layoutMargin, openBesideDraft, type MarginConversation } from "./page-margin-model";
 import type { PresentPerson } from "./page-chrome";
-import { CardPen, MarginPen } from "./page-pen";
+import { CardPen, MarginPen, PAGE_WRITER_DOTS_CLASS } from "./page-pen";
 import { discussionTitle } from "@/components/dashboard/selection-discussion";
 import { InlineRowPreview } from "@/components/dashboard/inline-row-preview";
 
@@ -56,7 +56,7 @@ function cardName(name: string | null): string {
 /** A conversation about the page is a comment, as in Google Docs: its icon starts its card and its line. */
 function CommentIcon() {
   return (
-    <svg className="page-comment-icon" width="16" height="14" viewBox="0 0 34 30" aria-hidden="true">
+    <svg className="page-comment-icon flex-none fill-[#f2b632]" width="16" height="14" viewBox="0 0 34 30" aria-hidden="true">
       <path d="M6 2h22a4 4 0 0 1 4 4v13a4 4 0 0 1-4 4H14l-6 5v-5H6a4 4 0 0 1-4-4V6a4 4 0 0 1 4-4z" />
     </svg>
   );
@@ -95,12 +95,12 @@ export function WorkingLine({ agents, className }: { agents: ReadonlyArray<Pick<
   return (
     <span className={cn("page-margin-working flex min-w-0 flex-wrap items-center gap-1.5", className)}>
       {shown.map((agent) => (
-        <span key={agent.instanceId} className="page-margin-instance" data-status={agent.status}
+        <span key={agent.instanceId} className="page-margin-instance inline-flex h-[22px] min-w-0 max-w-full items-center gap-[5px] rounded-full bg-[color-mix(in_oklab,var(--foreground)_6%,transparent)] pr-2 pl-0.5 text-[12px] leading-none font-semibold whitespace-nowrap text-foreground" data-status={agent.status}
           title={`${agent.name} · ${agentState(agent.status)}`}>
           <Face of={agent.face} status={agent.status} size="xs" shape="circle" glass={false}
-            className="page-margin-instance-face" />
-          <span className="page-margin-instance-name">{agent.name}</span>
-          {agent.status === "busy" && <span className="page-writer-dots" aria-hidden="true"><i /><i /><i /></span>}
+            className="page-margin-instance-face [&_.identity-avatar-face]:size-[18px] [&_.identity-avatar-face]:bg-card" />
+          <span className="page-margin-instance-name min-w-0 truncate">{agent.name}</span>
+          {agent.status === "busy" && <span className={cn(PAGE_WRITER_DOTS_CLASS, "text-primary [&_i]:size-[3px]")} aria-hidden="true"><i /><i /><i /></span>}
         </span>
       ))}
     </span>
@@ -134,15 +134,19 @@ function ConversationCard({ conversation, writer, focused, canResolve, onOpen, o
       data-channel-row-id={conversation.conversationId}>
       <button type="button" onClick={onOpen} data-testid="page-margin-card"
         aria-label={`Open ${conversation.name ?? "the conversation"} beside the page`}
-        className={cn("page-margin-card block w-full rounded-xl px-3 py-2.5 text-left transition-[background-color,box-shadow]",
-          focused && "page-margin-card-focused")}>
+        className={cn(
+          "page-margin-card block w-full rounded-xl px-3 py-2.5 text-left transition-[background-color,box-shadow]",
+          focused
+            ? "page-margin-card-focused bg-card shadow-[0_1px_2px_oklch(0.3_0.02_60/0.18),0_1px_3px_1px_oklch(0.3_0.02_60/0.1)] hover:bg-card"
+            : "bg-[color-mix(in_oklab,var(--foreground)_5%,transparent)] hover:bg-[color-mix(in_oklab,var(--foreground)_8%,transparent)]",
+        )}>
         <span className="flex items-start gap-2 pr-5">
           <span className="min-w-0 flex-1"><CardContext conversation={conversation} /></span>
           <UnreadBadge unread={unread} className="mt-0.5" />
         </span>
         {lastMessage ? (
           <span className="mt-2 flex gap-2">
-            <Face of={lastMessage.face} size="xs" shape="circle" className="mt-px" />
+            <Face of={lastMessage.face} size="xs" shape="circle" className="mt-px [&_.identity-avatar-face]:size-6 [&_.identity-avatar-face]:text-[0.625rem]" />
             <span className="min-w-0 flex-1">
               <span className="flex items-baseline gap-1.5">
                 <span className="truncate text-[13px] font-semibold text-foreground">{lastMessage.label}</span>
@@ -269,7 +273,7 @@ function OpenConversationCard({ conversation, quietAgents = false, room = null, 
       onKeyDown={(event) => { if (event.key === "Escape" && onClose) onClose(); }}
       style={{ height: `min(${[height && `${height}px`, room !== null && `${room}px`, OPEN_MAX_HEIGHT].filter(Boolean).join(", ")})` }}
       data-quiet-agents={quietAgents || undefined}
-      className="page-margin-open flex min-h-0 flex-col overflow-hidden rounded-xl">
+      className="page-margin-open flex min-h-0 flex-col overflow-hidden rounded-xl bg-card shadow-[0_1px_3px_oklch(0.3_0.02_60/0.22),0_4px_10px_3px_oklch(0.3_0.02_60/0.12)]">
       <header ref={headerRef} className="flex shrink-0 items-start gap-1 pt-2.5 pr-2 pb-1.5 pl-3">
         <span className="min-w-0 flex-1 pt-1">
           <CardContext conversation={conversation} open />
@@ -320,7 +324,7 @@ function WriterUnit({ writer, onPress }: {
         <MarginPen person={writer.person} open={false} onPress={onPress} />
       </div>
       {(name || last) && (
-        <button type="button" onClick={onPress} className="page-margin-writer-channel"
+        <button type="button" onClick={onPress} className="page-margin-writer-channel mt-[6px] grid w-full grid-cols-[32px_minmax(0,1fr)] items-center gap-x-[3px] text-left text-[12.5px] leading-[18px] [&_.page-comment-icon]:justify-self-center"
           aria-label={`Open ${name ?? "the conversation"} beside the page`}>
           <CommentIcon />
           <span className="min-w-0 truncate">
@@ -367,7 +371,7 @@ export function PageOffscreenCard({ side, entries, onJump }: {
   return (
     <button type="button" onClick={() => onJump(nearest.top)} data-testid={`page-offscreen-${side}`}
       aria-label={`${label}${conversations.length === 0 ? ` ${side}` : ""}`} title={label}
-      className="page-margin-edge pointer-events-auto flex h-8 w-full items-center gap-1.5 text-left text-xs text-muted-foreground hover:text-foreground focus-visible:outline-2 focus-visible:outline-primary">
+      className="page-margin-edge pointer-events-auto flex h-8 w-full items-center gap-1.5 bg-transparent text-left text-xs text-muted-foreground hover:text-foreground focus-visible:outline-2 focus-visible:outline-primary">
       <Arrow className="size-3 shrink-0" aria-hidden="true" />
       <span className="min-w-0 truncate">{said}</span>
       {unread > 0 && <span className="flex shrink-0 items-center gap-1.5">

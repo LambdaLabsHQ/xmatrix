@@ -83,7 +83,7 @@ export function ShareReaders({ userId, spaceId, pageId, token, admin, restricted
       </ShareRow>
       {published && (
         <ShareBody>
-          <div className={cn(FIELD, "page-share-link pr-1")}>
+          <div className={cn(FIELD, "page-share-link bg-[color-mix(in_oklab,var(--foreground)_6%,transparent)] pr-1")}>
             <a href={publicLink} target="_blank" rel="noreferrer" title="Open the public page"
               className="min-w-0 flex-1 truncate text-muted-foreground hover:text-foreground hover:underline">
               {publicLink.replace(/^https?:\/\//u, "")}

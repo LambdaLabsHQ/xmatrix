@@ -41,7 +41,7 @@ export function PageWriteWith({ agents, working, onStart, onOpenConversation, on
   }, onClose), [onClose]);
 
   return createPortal(
-    <div ref={panel} className="xmatrix-app page-write-with fixed inset-x-3 bottom-[calc(env(safe-area-inset-bottom)+0.75rem)] z-[var(--z-popover)] mx-auto max-w-lg">
+    <div ref={panel} className="xmatrix-app page-write-with [&_.identity-avatar-face]:backdrop-blur-none! fixed inset-x-3 bottom-[calc(env(safe-area-inset-bottom)+0.75rem)] z-[var(--z-popover)] mx-auto max-w-lg">
       <LiquidGlassCard aria-label={working ? working.name : "Co-write with"} data-testid="page-write-with"
         className="rounded-[28px] px-3 pb-3 pt-2.5 text-foreground">
         {working ? (

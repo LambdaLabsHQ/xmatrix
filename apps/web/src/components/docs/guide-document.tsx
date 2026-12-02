@@ -41,7 +41,7 @@ function guideComponents(locale: SiteLocale) {
     h3: heading("h3"),
     a: GuideLink,
     // A wide table scrolls inside its own frame instead of widening the page.
-    table: ({ children }: ComponentPropsWithoutRef<"table">) => <div className="docs-table"><table>{children}</table></div>,
+    table: ({ children }: ComponentPropsWithoutRef<"table">) => <div className="docs-table overflow-x-auto"><table>{children}</table></div>,
   };
 }
 
@@ -62,6 +62,14 @@ function guideStructuredData(page: GuidePage, locale: SiteLocale): string {
   ] }).replace(/</gu, "\\u003c");
 }
 
+/** Shared paper background and article typography overrides for docs and release-notes pages. */
+export const DOCS_PAGE_CLASS = "site-page docs-page bg-[var(--app-panel-paper)]!";
+export const DOCS_ARTICLE_CLASS =
+  "page-document docs-article pb-0! whitespace-normal! [&_h1]:font-[var(--font-site-display-family)] [&_h1]:tracking-[-0.02em] [&_table]:table-auto! [&_pre:has(>code.language-text)]:whitespace-pre-wrap! [&_pre:has(>code.language-text)]:[overflow-wrap:anywhere] md:[&_td:first-child_code]:whitespace-nowrap";
+
+const DOCS_LABEL_CLASS = "docs-label mb-2 px-3 text-[12px] font-bold text-muted-foreground";
+const DOCS_RAIL_CLASS = "sticky top-[6.5rem] flex max-h-[calc(100dvh-8rem)] flex-col self-start overflow-y-auto";
+
 /**
  * One page of the user guide. The text is drawn with the styles an xMatrix
  * page uses (`page-document`), so the guide reads like a page in the app.
@@ -75,12 +83,15 @@ export function GuideDocument({ page, locale = "en" }: { page: GuidePage; locale
   const components = guideComponents(locale);
 
   return (
-    <div className="site-page docs-page">
+    <div className={DOCS_PAGE_CLASS}>
       <script type="application/ld+json" dangerouslySetInnerHTML={{ __html: guideStructuredData(page, locale) }} />
       <Navbar locale={locale} />
-      <main className="docs-shell">
-        <nav className="docs-nav" aria-label={chrome.guideLabel}>
-          <p className="docs-label">{chrome.guideLabel}</p>
+      <main className="docs-shell mx-auto block max-w-[76rem] px-5 pt-[5.5rem] pb-16 md:grid md:grid-cols-[13rem_minmax(0,1fr)] md:justify-between md:gap-12 md:px-6 md:pt-[7.5rem] md:pb-24 min-[1101px]:grid-cols-[13rem_minmax(0,46rem)_12rem]">
+        <nav
+          className={`docs-nav ${DOCS_RAIL_CLASS} max-md:static max-md:mx-[-1.25rem] max-md:mb-6 max-md:max-h-none max-md:flex-row max-md:overflow-x-auto max-md:px-3 max-md:[scrollbar-width:none] [&_a]:rounded-lg [&_a]:px-3 [&_a]:py-[0.4rem] [&_a]:text-[14px] [&_a]:font-medium [&_a]:text-[color-mix(in_oklab,var(--foreground)_68%,transparent)] [&_a]:hover:text-foreground [&_a[aria-current='page']]:bg-[color-mix(in_oklab,var(--foreground)_6%,transparent)] [&_a[aria-current='page']]:font-[650] [&_a[aria-current='page']]:text-foreground max-md:[&_a]:whitespace-nowrap`}
+          aria-label={chrome.guideLabel}
+        >
+          <p className={`${DOCS_LABEL_CLASS} max-md:hidden`}>{chrome.guideLabel}</p>
           {pages.map((entry) => (
             <Link key={entry.file} href={entry.href} aria-current={entry.file === page.file ? "page" : undefined}>
               {entry.title}
@@ -88,23 +99,26 @@ export function GuideDocument({ page, locale = "en" }: { page: GuidePage; locale
           ))}
         </nav>
         <div className="docs-main">
-          <article className="page-document docs-article" data-editable="false">
+          <article className={DOCS_ARTICLE_CLASS} data-editable="false">
             <h1>{page.title}</h1>
             <Markdown remarkPlugins={markdownRemarkPlugins} components={components}>{page.body}</Markdown>
           </article>
-          <footer className="docs-foot">
-            <div className="docs-pager">
+          <footer className="docs-foot mt-16 flex flex-col gap-6">
+            <div className="docs-pager flex justify-between gap-4 [&_a]:flex [&_a]:flex-col [&_a]:gap-0.5 [&_a]:text-[15px] [&_a]:font-[650] [&_a_span]:text-[12px] [&_a_span]:font-medium [&_a_span]:text-muted-foreground [&_a[rel='next']]:ml-auto [&_a[rel='next']]:text-right">
               {previous && <Link href={previous.href} rel="prev"><span>{chrome.previous}</span>{previous.title}</Link>}
               {next && <Link href={next.href} rel="next"><span>{chrome.next}</span>{next.title}</Link>}
             </div>
-            <a className="docs-source" href={`${REPOSITORY_URL}/blob/main/docs/guide/${page.file}.md`} rel="noreferrer">
+            <a className="docs-source text-[12px] font-medium text-muted-foreground hover:text-foreground" href={`${REPOSITORY_URL}/blob/main/docs/guide/${page.file}.md`} rel="noreferrer">
               {chrome.viewOnGithub}
             </a>
           </footer>
         </div>
         {page.sections.length > 0 && (
-          <nav className="docs-toc" aria-label={chrome.onThisPage}>
-            <p className="docs-label">{chrome.onThisPage}</p>
+          <nav
+            className={`docs-toc ${DOCS_RAIL_CLASS} max-[1100px]:hidden [&_a]:px-3 [&_a]:py-1 [&_a]:text-[13px] [&_a]:leading-[1.4] [&_a]:text-muted-foreground [&_a]:hover:text-foreground`}
+            aria-label={chrome.onThisPage}
+          >
+            <p className={DOCS_LABEL_CLASS}>{chrome.onThisPage}</p>
             {page.sections.map((section) => <a key={section.id} href={`#${section.id}`}>{section.title}</a>)}
           </nav>
         )}

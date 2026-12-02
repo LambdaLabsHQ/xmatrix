@@ -31,7 +31,7 @@ export function LegalDocument({
 }) {
   return (
     <div className="site-page min-h-screen text-foreground">
-      <header className="site-legal-header border-b border-border bg-background">
+      <header className="site-legal-header sticky top-0 z-20 border-b border-[var(--site-wood-line)] bg-[oklch(0.991_0.005_86/0.94)] pt-[env(safe-area-inset-top,0px)]">
         <div className="mx-auto flex min-h-16 max-w-5xl items-center justify-between gap-4 py-3 px-5 sm:px-8">
           <BrandMark href="/" />
           <nav aria-label="Legal documents" className="flex flex-wrap justify-end gap-x-4 gap-y-1 text-sm font-medium">
@@ -59,7 +59,7 @@ export function LegalDocument({
           </div>
         </div>
 
-        <WoodPanel as="article" className="site-legal-article mt-12 max-w-3xl pt-2">{children}</WoodPanel>
+        <WoodPanel as="article" className="site-legal-article mt-12 max-w-3xl p-[clamp(1.35rem,4vw,3rem)]">{children}</WoodPanel>
       </main>
 
       <footer className="border-t border-border">

@@ -194,7 +194,7 @@ function PageVersionGutter({ column }: { column: RefObject<HTMLElement | null> }
   }, [column]);
   return (
     <div className="pointer-events-none absolute inset-0" aria-hidden="true" data-testid="page-version-gutter">
-      {runs.map((run) => <span key={run.top} className="page-version-bar" style={run} />)}
+      {runs.map((run) => <span key={run.top} className="page-version-bar absolute w-[3px] rounded-[3px] bg-[var(--m-ink-attention,var(--accent))]" style={run} />)}
     </div>
   );
 }
@@ -277,7 +277,7 @@ function Authors({ authors }: { authors: readonly PageAuthor[] }) {
 
 /** New to this reader: the dot History's button carries. */
 function NewDot() {
-  return <span aria-label="New since your last visit" className="page-new-dot" />;
+  return <span aria-label="New since your last visit" className="page-new-dot flex-none size-[6px] rounded-full bg-[var(--m-ink-attention,var(--accent))]" />;
 }
 
 /**
@@ -302,7 +302,7 @@ export function PageHistoryRail({ history, fold, conversationName, onOpenConvers
       {shown.sections.length ? shown.sections.map((section) => (
         <li key={section.index}>
           <button type="button" onClick={() => history.jump(section.index)}
-            className="page-version-section block w-full truncate py-0.5 pl-2 text-left text-xs text-muted-foreground hover:text-foreground">
+            className="page-version-section relative before:content-[''] before:absolute before:inset-y-[0.3em] before:left-0 before:w-[2px] before:rounded-[2px] before:bg-[var(--m-ink-attention,var(--accent))] block w-full truncate py-0.5 pl-2 text-left text-xs text-muted-foreground hover:text-foreground">
             {section.title || "Top of the page"}
           </button>
         </li>
