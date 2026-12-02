@@ -73,6 +73,8 @@ export interface ProductMessagePostCommitInput {
   scheduleBackground?: (task: Promise<unknown>) => void;
   /** Set by the append when this message replies to a cross-Channel link. */
   replyOrigin?: CrossChannelReplyOrigin;
+  /** Authoritative single-Agent work target decided at append for unaddressed messages. */
+  workTarget?: { mode: "live" | "resting" | "none"; targetInstanceId: string | null };
 }
 
 /**
@@ -99,11 +101,14 @@ export function productMessageWakesRestingInstances(body: string): boolean {
     plan.reborn.length === 0 && plan.handoff.length === 0;
 }
 
-/** Prepare the wake of every resting Instance in the message's Channel. */
-export async function dispatchRestingInstanceWake(input: ProductMessagePostCommitInput,
-  wake = wakeRestingInstances): Promise<void> {
+/** Prepare the wake of resting Instance(s) in the message's Channel (scoped to one target when decided at append). */
+export async function dispatchRestingInstanceWake(
+  input: ProductMessagePostCommitInput & { targetInstanceId?: string },
+  wake = wakeRestingInstances,
+): Promise<void> {
   await wake(input.env, { commandId: `resting-wake:${input.messageId}`.slice(0, 200), channelId: input.channelId,
-    sourceMessageId: input.messageId, prompt: input.body });
+    sourceMessageId: input.messageId, prompt: input.body,
+    ...(input.targetInstanceId ? { targetInstanceId: input.targetInstanceId } : {}) });
 }
 
 function postCommitTaskInput(input: ProductMessagePostCommitInput) {
@@ -522,9 +527,18 @@ export async function dispatchProductMessagePostCommit(
     }));
   }
   if (productMessageWakesRestingInstances(input.body)) {
-    tasks.push(dispatchRestingInstanceWake(input).catch((error) => {
-      logPostCommitFailure("post_commit.resting_wake", input, error);
-    }));
+    if (!input.workTarget) {
+      tasks.push(dispatchRestingInstanceWake(input).catch((error) => {
+        logPostCommitFailure("post_commit.resting_wake", input, error);
+      }));
+    } else if (input.workTarget.mode === "resting" && input.workTarget.targetInstanceId) {
+      tasks.push(dispatchRestingInstanceWake({
+        ...input,
+        targetInstanceId: input.workTarget.targetInstanceId,
+      }).catch((error) => {
+        logPostCommitFailure("post_commit.resting_wake", input, error);
+      }));
+    }
   }
   const skipCreateInstanceMentions = await dispatchProductMessageLaunches(input);
   if (lifecycleMention) {
