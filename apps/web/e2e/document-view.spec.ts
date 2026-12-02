@@ -152,15 +152,23 @@ test("right-rail Agents panel hosts Waiting and controls, desktop drops bottom c
   await expect(resultRow).toBeVisible();
   await expect(nornRow).toBeVisible();
 
-  // 2. Right rail hosts Waiting details + Locate / Handoff / Reborn / Stop controls.
+  // 2. Right rail hosts single-line Agent row (<=56px) whose details popover carries Waiting + Locate / Handoff / Reborn / Stop.
   const rail = page.locator(".app-details");
-  await expect(rail.locator('[data-waiting="background"]')).toContainText("2 tasks");
-  await expect(rail.locator('[data-waiting="background"]')).toContainText("pnpm check:duplicates");
-  const railToolbar = rail.getByRole("toolbar", { name: "Controls for antigravity:6" });
+  const railRow = rail.locator('[data-rail-agent="instance-agy-6"]');
+  await expect(railRow).toBeVisible();
+  expect((await railRow.boundingBox())?.height ?? 999).toBeLessThanOrEqual(56);
+  await expect(railRow).toContainText("2 tasks");
+  await railRow.locator('[data-rail-agent-details-trigger="instance-agy-6"]').click();
+  const railPopover = rail.locator('[data-rail-agent-popover="instance-agy-6"]');
+  await expect(railPopover.locator('[data-waiting="background"]')).toContainText("2 tasks");
+  await expect(railPopover.locator('[data-waiting="background"]')).toContainText("pnpm check:duplicates");
+  const railToolbar = railPopover.getByRole("toolbar", { name: "Controls for antigravity:6" });
   await expect(railToolbar.getByRole("button", { name: "Locate antigravity:6" })).toBeVisible();
   await expect(railToolbar.getByRole("button", { name: "Hand off antigravity:6" })).toBeVisible();
   await expect(railToolbar.getByRole("button", { name: "Reborn antigravity:6" })).toBeVisible();
   await expect(railToolbar.getByRole("button", { name: "Stop antigravity:6" })).toBeVisible();
+  // Close popover before interacting with the document row.
+  await page.keyboard.press("Escape");
 
   // 3. Hovering a block offers + (Write at block) to open an inline REPL staging buffer (Edit != Eval).
   await resultRow.hover();
@@ -182,8 +190,9 @@ test("right-rail Agents panel hosts Waiting and controls, desktop drops bottom c
   }]);
   await expect(inlineSlot).toHaveCount(0);
 
-  // 4. Clicking Handoff in the right rail populates the composer!
-  await railToolbar.getByRole("button", { name: "Hand off antigravity:6" }).click();
+  // 4. Opening the right-rail popover and clicking Handoff populates the composer!
+  await railRow.locator('[data-rail-agent-details-trigger="instance-agy-6"]').click();
+  await rail.getByRole("toolbar", { name: "Controls for antigravity:6" }).getByRole("button", { name: "Hand off antigravity:6" }).click();
   const tailComposer = page.locator(".app-composer .composer-textarea").first();
   await expect(tailComposer).toHaveText("@antigravity:6:handoff:@");
 });
