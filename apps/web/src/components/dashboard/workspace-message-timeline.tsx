@@ -1720,11 +1720,16 @@ export const MessageTimeline = memo(function MessageTimeline({
           <CompletedTaskFoldRow
             entry={fold}
             channelId={channel?.id}
+            compactLayout={compactLayout || inPageMargin}
             onToggle={toggleAutoFoldGroup}
             renderItem={(child) => renderLeafTimelineRow(_index, child)}
           />
         ) : (
-          <PrLifecycleFoldRow entry={fold} onToggle={toggleAutoFoldGroup} />
+          <PrLifecycleFoldRow
+            entry={fold}
+            compactLayout={compactLayout || inPageMargin}
+            onToggle={toggleAutoFoldGroup}
+          />
         )}
       </div>
     );
@@ -1916,6 +1921,7 @@ export const MessageTimeline = memo(function MessageTimeline({
                 <div className="shrink-0 border-b border-border/50 bg-card">
                   <ChangesSinceBanner
                     summary={changesSince}
+                    compactLayout={compactLayout}
                     onJumpToBlock={stableOnJumpToMessage}
                     onDismiss={() => setDismissedChangesChannelId(channel?.id ?? null)}
                   />

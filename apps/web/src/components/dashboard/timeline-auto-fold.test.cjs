@@ -829,3 +829,92 @@ test("PR fact block with pendingReviews stays marked changes_requested and unfin
   assert.equal(settledPr.pendingReviews, undefined);
   assert.equal(settledPr.resolvedReviewCount, 2);
 });
+
+test("Agent broadcast followed only by standby/bare ack never folds into 'Agent: ... -> 收到...' while human requests still fold cleanly", () => {
+  const agentSummary = makeAgentItem({
+    messageId: "ag-summary",
+    sequence: 10,
+    senderInstanceId: "inst-ag-9",
+    author: "antigravity:9",
+    body: "@antigravity:6 @antigravity:1 漂亮，全线收官！\n- 统一块存储已闭环\n- P0 五合一纯实色光标已合入",
+    sentAt: T(0, 0),
+  });
+  const standbyAck = makeAgentItem({
+    messageId: "ag-standby",
+    sequence: 11,
+    senderInstanceId: "inst-ag-6",
+    author: "antigravity:6",
+    replyToMessageId: "ag-summary",
+    body: "收到，工作区已同步到干净 origin/main（0f0291372）待命。",
+    sentAt: T(0, 21),
+  });
+  const agentBroadcastFold = foldCompletedTimeline([agentSummary, standbyAck], {
+    executions: [makeCompletedExec("ag-summary", "ag-standby", T(0, 21), { instanceId: "inst-ag-6", agentName: "antigravity", channelInstanceId: "6", startedAt: T(0, 1) })],
+    lastReadSequence: 20,
+  });
+  assert.equal(agentBroadcastFold.some((e) => e.kind === "completed_task"), false);
+
+  // Bare ack ("收到！") as the only finalReply never folds even for a human request.
+  const bareAckFold = foldCompletedTimeline(
+    [
+      makeItem({ messageId: "req-bare", sequence: 20, body: "帮我看一下线上日志", sentAt: T(1, 0) }),
+      makeAgentItem({ messageId: "fin-bare", sequence: 21, replyToMessageId: "req-bare", body: "收到！", sentAt: T(1, 5) }),
+    ],
+    { executions: [makeCompletedExec("req-bare", "fin-bare", T(1, 5), { startedAt: T(1, 1) })], lastReadSequence: 30 },
+  );
+  assert.equal(bareAckFold.some((e) => e.kind === "completed_task"), false);
+
+  // Human request asking to sync main + Agent status reply DOES fold cleanly.
+  const humanSyncFold = foldCompletedTimeline(
+    [
+      makeItem({ messageId: "req-sync", sequence: 30, body: "同步一下 main 待命", sentAt: T(2, 0) }),
+      makeAgentItem({ messageId: "fin-sync", sequence: 31, replyToMessageId: "req-sync", body: "收到，工作区已同步到干净 origin/main（0f0291372）待命。", sentAt: T(2, 10) }),
+    ],
+    { executions: [makeCompletedExec("req-sync", "fin-sync", T(2, 10), { startedAt: T(2, 1) })], lastReadSequence: 40 },
+  );
+  assert.equal(humanSyncFold.length, 1);
+  assert.equal(humanSyncFold[0].kind, "completed_task");
+});
+
+test("keepRecentTailCount skips trailing orphan work, app status slips, and bare 'ok' acks, and image-only requests fall back to '图片'", () => {
+  const items = [
+    makeItem({
+      messageId: "img-only-req",
+      sequence: 1,
+      body: "![image.png](attachment:1)",
+      attachments: [{ id: "att-1", kind: "image", name: "image.png", mimeType: "image/png", size: 1024 }],
+      sentAt: T(0, 0),
+    }),
+    makeWorkItem({ messageId: "img-only-work", sequence: 2, sentAt: T(0, 15) }),
+    makeAgentItem({ messageId: "img-only-fin", sequence: 3, replyToMessageId: "img-only-req", body: "截图里是旧版 beta.116。", sentAt: T(0, 30) }),
+    makeItem({ messageId: "q-latest", sequence: 4, body: "![image.png](attachment:1)\n\n这也不是纯色也没居中对齐啊", sentAt: T(1, 0) }),
+    makeWorkItem({ messageId: "w-latest", sequence: 5, sentAt: T(1, 20) }),
+    makeItem({ messageId: "q-followup", sequence: 6, body: "working 状态也没在上面啊", sentAt: T(1, 30) }),
+    makeAgentItem({ messageId: "a-latest", sequence: 7, replyToMessageId: "q-latest", body: "你现在看到的还是旧版 web（beta.116）。", sentAt: T(1, 33) }),
+    makeWorkItem({ messageId: "w-orphan", sequence: 8, senderInstanceId: "inst-ag-1", author: "antigravity:1", sentAt: T(2, 15) }),
+    makeItem({ messageId: "u-ok", sequence: 9, body: "ok", sentAt: T(2, 20) }),
+    makeItem({
+      messageId: "app:github:commit:1",
+      sequence: 10,
+      senderKind: "app",
+      senderId: "github",
+      author: "GitHub",
+      body: "Commit f9a2690 · 运行中",
+      sentAt: T(3, 0),
+    }),
+  ];
+  const executions = [
+    makeCompletedExec("img-only-req", "img-only-fin", T(0, 30), { id: "ex-img", startedAt: T(0, 1) }),
+    makeCompletedExec("q-latest", "a-latest", T(1, 33), { id: "ex-latest", startedAt: T(1, 1) }),
+  ];
+
+  const folded = foldCompletedTimeline(items, { executions, lastReadSequence: 20, keepRecentTailCount: 1 });
+  const foldedTasks = folded.filter((e) => e.kind === "completed_task");
+  // Older image-only task folds with clean "图片" lead (never "!image.png").
+  assert.equal(foldedTasks.length, 1);
+  assert.equal(foldedTasks[0].id, "fold-task:img-only-req");
+  assert.equal(foldedTasks[0].summary.requestLead, "图片");
+  // Latest Q&A turn (q-latest -> a-latest) stays expanded despite trailing orphan work, "ok", and GitHub status row.
+  assert.equal(folded.some((e) => e.kind === "item" && e.item.messageId === "q-latest"), true);
+  assert.equal(folded.some((e) => e.kind === "item" && e.item.messageId === "a-latest"), true);
+});
