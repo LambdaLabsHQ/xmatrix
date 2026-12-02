@@ -1,6 +1,7 @@
 import {
   HUMAN_WORKING_PRESENCE_TTL_MS,
   isActiveWorkingPresenceVerb,
+  pageAuthorColor,
   parseWorkingPresenceRecord,
   workingPresenceActorKey,
   workingPresenceFromLiveFrame,
@@ -146,14 +147,15 @@ export function formatWorkingCursorAction(
   }
 }
 
-/**
- * Formats a concise text-only margin badge (`claude:7 正在改`, `antigravity:1 在等你`)
- * for the top-right corner of a block actively targeted by one or more Agents.
- */
-export function formatWorkingCursorBlockTag(
+/** Deterministic collaborative cursor color shared with Page presence (`pageAuthorColor`). */
+function workingCursorColor(record: WorkingPresenceRecord): string {
+  return pageAuthorColor({ kind: record.actor.kind, id: record.actor.id });
+}
+
+function pickPrimaryWorkingCursor(
   records: readonly WorkingPresenceRecord[],
   currentUserId?: string | null,
-): { text: string; waitingOnViewer: boolean } | null {
+): WorkingPresenceRecord | null {
   if (records.length === 0) return null;
   const priority = (record: WorkingPresenceRecord): number => {
     if (isWorkingCursorWaitingOnViewer(record, currentUserId)) return 4;
@@ -168,8 +170,32 @@ export function formatWorkingCursorBlockTag(
       primary = candidate;
     }
   }
+  return primary;
+}
+
+export interface WorkingCursorBlockPresentation {
+  readonly text: string;
+  readonly waitingOnViewer: boolean;
+  readonly color: string;
+  readonly actorKind: "agent" | "user";
+  /** True when the actor is actively writing/editing/working on the block (renders a blinking inline caret). */
+  readonly showCaret: boolean;
+}
+
+/**
+ * Full block-level collaborative cursor presentation (left vertical bar color,
+ * top-left flag text, waiting highlight, and inline blinking caret flag) shared
+ * by both Agent and Human cursors.
+ */
+export function workingCursorBlockPresentation(
+  records: readonly WorkingPresenceRecord[],
+  currentUserId?: string | null,
+  resolveActorName?: (record: WorkingPresenceRecord) => string | undefined,
+): WorkingCursorBlockPresentation | null {
+  const primary = pickPrimaryWorkingCursor(records, currentUserId);
+  if (!primary) return null;
   const waitingOnViewer = isWorkingCursorWaitingOnViewer(primary, currentUserId);
-  const rawName = (primary.actor.name || primary.actor.id).trim().replace(/^@+/, "");
+  const rawName = (primary.actor.name || resolveActorName?.(primary) || primary.actor.id).trim().replace(/^@+/, "");
   let verbText: string;
   switch (primary.verb) {
     case "editing":
@@ -192,7 +218,29 @@ export function formatWorkingCursorBlockTag(
       break;
   }
   const suffix = records.length > 1 ? ` +${records.length - 1}` : "";
-  return { text: `${rawName} ${verbText}${suffix}`, waitingOnViewer };
+  const showCaret = primary.verb !== "reading" && primary.verb !== "waiting";
+  return {
+    text: `${rawName} ${verbText}${suffix}`,
+    waitingOnViewer,
+    color: workingCursorColor(primary),
+    actorKind: primary.actor.kind,
+    showCaret,
+  };
+}
+
+/**
+ * True when an Agent's working cursor targets its OWN in-progress work row:
+ * the work row already states who is doing what, so the duplicate cursor flag
+ * is suppressed (the inline streaming caret inside the work row stays).
+ */
+export function isCursorOnOwnWorkRow(
+  row: { recalledAt?: string; isLiveWork: boolean; senderInstanceId?: string; author?: string },
+  record: WorkingPresenceRecord,
+): boolean {
+  if (!row.isLiveWork || row.recalledAt || record.actor.kind !== "agent") return false;
+  if (row.senderInstanceId && record.actor.id === row.senderInstanceId) return true;
+  const actorName = record.actor.name?.trim().replace(/^@+/, "");
+  return Boolean(actorName && row.author && actorName === row.author.trim());
 }
 
 /** Formats elapsed time since `since` ms into compact `12s` / `3m 15s` / `1h 5m`. */
@@ -274,13 +322,15 @@ export function partitionWorkingCursorsByViewport(
   };
 }
 
-/** Maps active Agent working cursors by target `blockId` for document-body thin accent side lines. */
-export function activeAgentCursorsByBlock(
+/** Maps active Agent and remote Human working cursors by target `blockId`. */
+export function activeWorkingCursorsByBlock(
   records: readonly WorkingPresenceRecord[],
+  options: { excludeUserId?: string } = {},
 ): ReadonlyMap<string, readonly WorkingPresenceRecord[]> {
   const grouped = new Map<string, WorkingPresenceRecord[]>();
   for (const record of records) {
-    if (record.actor.kind !== "agent" || !isActiveWorkingPresenceVerb(record.verb) || !record.blockId) continue;
+    if (!isActiveWorkingPresenceVerb(record.verb) || !record.blockId) continue;
+    if (record.actor.kind === "user" && options.excludeUserId && record.actor.id === options.excludeUserId) continue;
     const list = grouped.get(record.blockId);
     if (list) list.push(record);
     else grouped.set(record.blockId, [record]);
