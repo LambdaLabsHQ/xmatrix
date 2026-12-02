@@ -748,11 +748,27 @@ export const MessageTimeline = memo(function MessageTimeline({
 
   // Capture the viewer's arrival read watermark once per channel open so live exposure
   // advancing `channel.readSequence` does not erase "what changed while you were away".
-  const arrivalWatermarkRef = useRef<{ channelId?: string; readSequence: number; readAt?: string }>({ readSequence: 0 });
+  // For brand-new channels (`readSequence === 0`), seed `foldReadSequence` from the
+  // arrival head (`0` when empty, or the existing head on first visit to an old channel)
+  // so replies arriving during the current session never auto-fold out from under the reader.
+  const arrivalWatermarkRef = useRef<{
+    channelId?: string;
+    readSequence: number;
+    foldReadSequence?: number;
+    readAt?: string;
+  }>({ readSequence: 0 });
   if (arrivalWatermarkRef.current.channelId !== channel?.id) {
+    const initialRead = typeof channel?.readSequence === "number" && channel.readSequence > 0 ? channel.readSequence : 0;
+    const initialHead =
+      typeof channel?.historyHeadSequence === "number" && Number.isFinite(channel.historyHeadSequence) && channel.historyHeadSequence >= 0
+        ? channel.historyHeadSequence
+        : typeof channel?.messageCount === "number" && Number.isFinite(channel.messageCount) && channel.messageCount >= 0
+          ? channel.messageCount
+          : undefined;
     arrivalWatermarkRef.current = {
       channelId: channel?.id,
-      readSequence: typeof channel?.readSequence === "number" && channel.readSequence > 0 ? channel.readSequence : 0,
+      readSequence: initialRead,
+      foldReadSequence: initialRead > 0 ? initialRead : initialHead,
     };
   }
   if (arrivalWatermarkRef.current.readSequence > 0 && !arrivalWatermarkRef.current.readAt && timeline.length > 0) {
@@ -767,6 +783,7 @@ export const MessageTimeline = memo(function MessageTimeline({
     if (bestSentAt) arrivalWatermarkRef.current.readAt = bestSentAt;
   }
   const arrivalReadSequence = arrivalWatermarkRef.current.readSequence;
+  const arrivalFoldReadSequence = arrivalWatermarkRef.current.foldReadSequence;
   const arrivalReadAt = arrivalWatermarkRef.current.readAt;
   const [dismissedChangesChannelId, setDismissedChangesChannelId] = useState<string | null>(null);
   const changesSinceDismissed = Boolean(channel?.id && dismissedChangesChannelId === channel.id);
@@ -800,8 +817,9 @@ export const MessageTimeline = memo(function MessageTimeline({
         executions: autoFoldExecutions,
         activeWorkingPresence: workingCursors,
         pageEditsByMessage,
-        ...(arrivalReadSequence > 0 ? { lastReadSequence: arrivalReadSequence } : {}),
+        ...(arrivalFoldReadSequence !== undefined ? { lastReadSequence: arrivalFoldReadSequence } : {}),
         expandedGroupIds: expandedAutoFoldIds,
+        keepRecentTailCount: 1,
         prCollapseMode: "multi_event",
         requireExecutionOrProcess: true,
       });
@@ -818,7 +836,7 @@ export const MessageTimeline = memo(function MessageTimeline({
     autoFoldExecutions,
     workingCursors,
     pageEditsByMessage,
-    arrivalReadSequence,
+    arrivalFoldReadSequence,
     expandedAutoFoldIds,
   ]);
   const continuedTurnFailures = useMemo(() => turnFailuresContinuedByLaterSpeech(timeline), [timeline]);
