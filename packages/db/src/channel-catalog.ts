@@ -14,7 +14,9 @@ import {
   AGENT_INSTRUCTION_MESSAGE_KINDS,
   NORN_ASK_MESSAGE_PREFIX,
   type ChannelCatalogPageFilter,
-  type ChannelCatalogPageView, utf8ByteLength } from "@xmatrix/protocol";
+  type ChannelCatalogPageView,
+} from "@xmatrix/protocol";
+import { commandFields } from "./command-fields.js";
 import { DatabaseContractError } from "./errors.js";
 import { ControlError } from "./control-error.js";
 import { messagePreviewColumnsSql, readMessagePreview, type MessagePreview } from "./message-preview.js";
@@ -169,13 +171,7 @@ interface CatalogResolveEnvelope extends QueryResultRow {
   resolved_rows: CatalogResolveRow[];
 }
 
-function bounded(value: unknown, field: string, maximum = 300): string {
-  const result = typeof value === "string" ? value.trim() : "";
-  if (!result || utf8ByteLength(result) > maximum) {
-    throw new DatabaseContractError(`${field} is invalid`);
-  }
-  return result;
-}
+const { text: bounded } = commandFields((field) => new DatabaseContractError(`${field} is invalid`));
 
 const UUID_MAX = (1n << 128n) - 1n;
 const BASE36_DIGITS = "0123456789abcdefghijklmnopqrstuvwxyz";

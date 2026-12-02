@@ -5,11 +5,13 @@ import type { DatabaseRequestContext } from "./context.js";
 import { readsOnly } from "./space-roles.js";
 import { lockTransfer, requireTransferAdmin, transferSnapshot, transferView, validateTransfer, type TransferRole, type TransferRow } from "./channel-transfer.js";
 import type { QueryResultRow } from "pg";
-import { channelVisibilityScope, ACTIVE_RUN_STATUS_SQL, isActiveRunStatus, portableNameKey, TERMINAL_RUN_STATUS_SQL, sha256Hex , utf8ByteLength } from "@xmatrix/protocol";
+import { channelVisibilityScope, ACTIVE_RUN_STATUS_SQL, isActiveRunStatus, portableNameKey, TERMINAL_RUN_STATUS_SQL, sha256Hex } from "@xmatrix/protocol";
 import { spaceBilling, type BillingRejection, type SpaceBillingPolicy } from "@xmatrix/billing";
 import { assertAccountSpaceActionAdmitted, assertAccountSpaceClosureAuthorization, type AccountSpaceClosureAuthorization } from "./account-space-closure-authorization.js";
 import { commandDigest as digest } from "./command-digest.js";
+import { commandFields } from "./command-fields.js";
 import { readSpaceCommandReplay, storeSpaceCommandReplay } from "./command-replay.js";
+import { checkedStoredIso } from "./stored-values.js";
 
 import type { AuthorityDatabase, DatabaseTransaction } from "./contracts.js";
 import { singleReadStatements } from "./single-read-statements.js";
@@ -262,13 +264,8 @@ function missingPlacement(error: unknown): boolean {
   return error instanceof DatabaseContractError && error.message === "Space placement is unavailable";
 }
 
-function bounded(value: unknown, field: string, maximum = 300): string {
-  const text = typeof value === "string" ? value.trim() : "";
-  if (!text || utf8ByteLength(text) > maximum) {
-    throw new SpaceControlError("invalid_command", 400, `${field} is invalid`);
-  }
-  return text;
-}
+const { text: bounded } = commandFields((field) =>
+  new SpaceControlError("invalid_command", 400, `${field} is invalid`));
 
 function pageLimit(value: number | undefined): number {
   const limit = value ?? 100;
@@ -300,13 +297,8 @@ function userScope(
   return scope;
 }
 
-function iso(value: Date | string): string {
-  const date = value instanceof Date ? value : new Date(value);
-  if (!Number.isFinite(date.getTime())) {
-    throw new SpaceControlError("postgres_fact_invalid", 500, "PostgreSQL timestamp is invalid");
-  }
-  return date.toISOString();
-}
+const iso = (value: Date | string): string => checkedStoredIso(value,
+  () => new SpaceControlError("postgres_fact_invalid", 500, "PostgreSQL timestamp is invalid"));
 
 function channelNameStorageKey(name: string, channelId: string): string {
   const suffix = channelId.slice(-299);
@@ -632,6 +624,29 @@ function uniqueViolation(error: unknown): boolean {
     (error as { code?: unknown }).code === "23505");
 }
 
+const CHANNEL_MOVE_FACT_STEPS: ReadonlyArray<readonly [name: string, table: string, kind: "update" | "delete"]> = [
+  ["channel_move_messages_v1", "messages", "update"],
+  ["channel_move_message_reactions_v1", "message_reactions", "update"],
+  ["channel_move_message_annotations_v1", "message_annotations", "update"],
+  ["channel_move_message_mutations_v1", "message_mutations", "update"],
+  ["channel_move_message_attachments_v1", "message_attachments", "update"],
+  ["channel_move_message_attachment_refs_v1", "message_attachment_refs", "update"],
+  ["channel_move_delivery_cursors_v1", "delivery_cursors", "update"],
+  ["channel_move_message_attention_v1", "message_attention", "update"],
+  ["channel_move_message_attention_revisions_v1", "message_attention_revisions", "update"],
+  ["channel_move_channel_content_counters_v1", "channel_content_counters", "update"],
+  ["channel_move_message_asks_v1", "message_asks", "delete"],
+  ["channel_move_quota_retries_v1", "agent_quota_retries", "delete"],
+  ["channel_move_agent_message_executions_v1", "agent_message_executions", "update"],
+  // A program and its requests move together: their foreign key is checked at commit.
+  ["channel_move_norn_programs_v1", "norn_programs", "update"],
+  ["channel_move_norn_requests_v1", "norn_requests", "update"],
+  ["channel_move_norn_notices_v1", "norn_notices", "update"],
+  ["channel_move_norn_event_deliveries_v1", "norn_event_deliveries", "update"],
+  ["channel_move_channel_message_sequences_v1", "channel_message_sequences", "update"],
+  ["channel_move_message_sequence_reservations_v1", "message_sequence_reservations", "update"],
+];
+
 async function moveChannelSpaceFacts(
   transaction: DatabaseTransaction,
   sourceSpaceId: string,
@@ -649,102 +664,12 @@ async function moveChannelSpaceFacts(
     values, maxRows: 0,
   });
   try {
-    await transaction.query({
-      name: "channel_move_messages_v1",
-      text: `UPDATE data.messages ${CHANNEL_MOVE_FACT_SQL}`,
-      values, maxRows: 0,
-    });
-    await transaction.query({
-      name: "channel_move_message_reactions_v1",
-      text: `UPDATE data.message_reactions ${CHANNEL_MOVE_FACT_SQL}`,
-      values, maxRows: 0,
-    });
-    await transaction.query({
-      name: "channel_move_message_annotations_v1",
-      text: `UPDATE data.message_annotations ${CHANNEL_MOVE_FACT_SQL}`,
-      values, maxRows: 0,
-    });
-    await transaction.query({
-      name: "channel_move_message_mutations_v1",
-      text: `UPDATE data.message_mutations ${CHANNEL_MOVE_FACT_SQL}`,
-      values, maxRows: 0,
-    });
-    await transaction.query({
-      name: "channel_move_message_attachments_v1",
-      text: `UPDATE data.message_attachments ${CHANNEL_MOVE_FACT_SQL}`,
-      values, maxRows: 0,
-    });
-    await transaction.query({
-      name: "channel_move_message_attachment_refs_v1",
-      text: `UPDATE data.message_attachment_refs ${CHANNEL_MOVE_FACT_SQL}`,
-      values, maxRows: 0,
-    });
-    await transaction.query({
-      name: "channel_move_delivery_cursors_v1",
-      text: `UPDATE data.delivery_cursors ${CHANNEL_MOVE_FACT_SQL}`,
-      values, maxRows: 0,
-    });
-    await transaction.query({
-      name: "channel_move_message_attention_v1",
-      text: `UPDATE data.message_attention ${CHANNEL_MOVE_FACT_SQL}`,
-      values, maxRows: 0,
-    });
-    await transaction.query({
-      name: "channel_move_message_attention_revisions_v1",
-      text: `UPDATE data.message_attention_revisions ${CHANNEL_MOVE_FACT_SQL}`,
-      values, maxRows: 0,
-    });
-    await transaction.query({
-      name: "channel_move_channel_content_counters_v1",
-      text: `UPDATE data.channel_content_counters ${CHANNEL_MOVE_FACT_SQL}`,
-      values, maxRows: 0,
-    });
-    await transaction.query({
-      name: "channel_move_message_asks_v1",
-      text: `DELETE FROM data.message_asks WHERE space_id=$1 AND channel_id=ANY($2::text[])`,
-      values: [sourceSpaceId, channelIds], maxRows: 0,
-    });
-    await transaction.query({
-      name: "channel_move_quota_retries_v1",
-      text: `DELETE FROM data.agent_quota_retries WHERE space_id=$1 AND channel_id=ANY($2::text[])`,
-      values: [sourceSpaceId, channelIds], maxRows: 0,
-    });
-    await transaction.query({
-      name: "channel_move_agent_message_executions_v1",
-      text: `UPDATE data.agent_message_executions ${CHANNEL_MOVE_FACT_SQL}`,
-      values, maxRows: 0,
-    });
-    // A program and its requests move together: their foreign key is checked at commit.
-    await transaction.query({
-      name: "channel_move_norn_programs_v1",
-      text: `UPDATE data.norn_programs ${CHANNEL_MOVE_FACT_SQL}`,
-      values, maxRows: 0,
-    });
-    await transaction.query({
-      name: "channel_move_norn_requests_v1",
-      text: `UPDATE data.norn_requests ${CHANNEL_MOVE_FACT_SQL}`,
-      values, maxRows: 0,
-    });
-    await transaction.query({
-      name: "channel_move_norn_notices_v1",
-      text: `UPDATE data.norn_notices ${CHANNEL_MOVE_FACT_SQL}`,
-      values, maxRows: 0,
-    });
-    await transaction.query({
-      name: "channel_move_norn_event_deliveries_v1",
-      text: `UPDATE data.norn_event_deliveries ${CHANNEL_MOVE_FACT_SQL}`,
-      values, maxRows: 0,
-    });
-    await transaction.query({
-      name: "channel_move_channel_message_sequences_v1",
-      text: `UPDATE data.channel_message_sequences ${CHANNEL_MOVE_FACT_SQL}`,
-      values, maxRows: 0,
-    });
-    await transaction.query({
-      name: "channel_move_message_sequence_reservations_v1",
-      text: `UPDATE data.message_sequence_reservations ${CHANNEL_MOVE_FACT_SQL}`,
-      values, maxRows: 0,
-    });
+    for (const [name, table, kind] of CHANNEL_MOVE_FACT_STEPS) {
+      await transaction.query(kind === "update"
+        ? { name, text: `UPDATE data.${table} ${CHANNEL_MOVE_FACT_SQL}`, values, maxRows: 0 }
+        : { name, text: `DELETE FROM data.${table} WHERE space_id=$1 AND channel_id=ANY($2::text[])`,
+          values: [sourceSpaceId, channelIds], maxRows: 0 });
+    }
   } catch (error) {
     if (uniqueViolation(error)) {
       throw new SpaceControlError(

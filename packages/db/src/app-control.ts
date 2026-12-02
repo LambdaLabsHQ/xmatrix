@@ -796,6 +796,12 @@ export class PostgresAppRepository {
         !/^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/u.test(binding.grantGeneration ?? ""))) {
       throw new AppControlError("invalid_app_request", 400, "Sentry route requires its current grant generation and version");
     }
+    const roomBindingSql = (provider: string, extraJoin = "", extraWhere = "") =>
+      `($12='${provider}' AND EXISTS (SELECT 1 FROM data.app_${provider}_room_bindings g${extraJoin}
+        WHERE g.connection_id=c.connection_id AND g.space_id=c.space_id AND c.provider_id='${provider}'
+          AND g.active AND g.app_identity=$9 AND g.chat_space=$10 AND g.grant_generation=$11::uuid
+          AND g.connection_generation=c.search_rank_sequence${extraWhere}
+          AND NOT EXISTS (SELECT 1 FROM data.app_connector_credentials v WHERE v.connection_id=c.connection_id)))`;
     return this.database.transaction({ requestId: text(input.requestId, "requestId", 200),
       operation: "app.connector-event-routes" }, async (tx) => {
       const rows = await tx.query<QueryResultRow>({ name: "app_connector_event_routes_v13", text: `SELECT
@@ -816,27 +822,12 @@ export class PostgresAppRepository {
               AND ($7::bigint IS NULL OR i.credential_version=$7)
               AND ($8::uuid IS NULL OR i.grant_generation=$8::uuid)
               AND (i.provider_id<>'slack' OR ${SLACK_WORKSPACE_OWNED_SQL("i", "$16::timestamptz")}))))
-          AND ($9::text IS NULL OR ($12='googlechat' AND EXISTS (SELECT 1 FROM data.app_googlechat_room_bindings g
-            WHERE g.connection_id=c.connection_id AND g.space_id=c.space_id AND c.provider_id='googlechat'
-              AND g.active AND g.app_identity=$9 AND g.chat_space=$10 AND g.grant_generation=$11::uuid
-              AND g.connection_generation=c.search_rank_sequence
-              AND NOT EXISTS (SELECT 1 FROM data.app_connector_credentials v WHERE v.connection_id=c.connection_id)))
-            OR ($12='feishu' AND EXISTS (SELECT 1 FROM data.app_feishu_room_bindings g
-              JOIN data.app_feishu_tenant_lifecycle t ON t.app_identity=g.app_identity AND t.tenant_key=split_part(g.chat_space,'/',1)
-              WHERE g.connection_id=c.connection_id AND g.space_id=c.space_id AND c.provider_id='feishu'
-                AND g.active AND g.app_identity=$9 AND g.chat_space=$10 AND g.grant_generation=$11::uuid
-                AND g.connection_generation=c.search_rank_sequence AND t.active AND g.confirmed_at>COALESCE(t.retired_at,'-infinity'::timestamptz)
-                AND NOT EXISTS (SELECT 1 FROM data.app_connector_credentials v WHERE v.connection_id=c.connection_id)))
-            OR ($12='teams' AND EXISTS (SELECT 1 FROM data.app_teams_room_bindings g
-              WHERE g.connection_id=c.connection_id AND g.space_id=c.space_id AND c.provider_id='teams'
-                AND g.active AND g.app_identity=$9 AND g.chat_space=$10 AND g.grant_generation=$11::uuid
-                AND g.connection_generation=c.search_rank_sequence
-                AND NOT EXISTS (SELECT 1 FROM data.app_connector_credentials v WHERE v.connection_id=c.connection_id)))
-            OR ($12='telegram' AND EXISTS (SELECT 1 FROM data.app_telegram_room_bindings g
-              WHERE g.connection_id=c.connection_id AND g.space_id=c.space_id AND c.provider_id='telegram'
-                AND g.active AND g.app_identity=$9 AND g.chat_space=$10 AND g.grant_generation=$11::uuid
-                AND g.connection_generation=c.search_rank_sequence
-                AND NOT EXISTS (SELECT 1 FROM data.app_connector_credentials v WHERE v.connection_id=c.connection_id))))
+          AND ($9::text IS NULL OR ${roomBindingSql("googlechat")}
+            OR ${roomBindingSql("feishu",
+              " JOIN data.app_feishu_tenant_lifecycle t ON t.app_identity=g.app_identity AND t.tenant_key=split_part(g.chat_space,'/',1)",
+              " AND t.active AND g.confirmed_at>COALESCE(t.retired_at,'-infinity'::timestamptz)")}
+            OR ${roomBindingSql("teams")}
+            OR ${roomBindingSql("telegram")})
           AND ($13::text IS NULL OR EXISTS (SELECT 1 FROM data.app_wecom_installations g
             WHERE g.connection_id=c.connection_id AND g.space_id=c.space_id AND c.provider_id='wecom'
               AND g.app_identity=$13 AND g.company_digest=$14 AND g.grant_generation=$15::uuid
