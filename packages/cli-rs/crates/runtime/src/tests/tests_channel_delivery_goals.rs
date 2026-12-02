@@ -1814,6 +1814,9 @@ fn final_reply_instruction_is_bound_to_the_captured_input_and_execution() {
         .final_reply_instruction_for(Some("channel"), true)
         .unwrap();
     assert!(marked_instruction.contains(&first.execution_id));
+    assert!(marked_instruction.contains("invisible in the Channel"));
+    assert!(marked_instruction.contains("⟦say⟧"));
+    assert!(marked_instruction.contains("⟦say edit:<messageId>⟧"));
     assert!(marked_instruction.contains("⟦say final⟧"));
     assert!(!marked_instruction.contains("xmatrix send"));
     assert!(!marked_instruction.contains("--final-for"));
