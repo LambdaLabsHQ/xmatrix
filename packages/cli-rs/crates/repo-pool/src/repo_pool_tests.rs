@@ -7,73 +7,27 @@
 )]
 mod tests {
     use super::*;
-    include!("../../core/tests/support/fs_cleanup.rs");
+    use xmatrix_test_support::{
+        EnvGuard, TempDir,
+        git::{available as git_available, command as git_cmd, run as run_git},
+        process_env_lock,
+    };
     include!("repo_pool_baseline_tests.rs");
     include!("repo_pool_fetch_tests.rs");
 
     #[test]
     fn default_pool_root_tracks_the_local_config_root() {
-        let _guard = crate::test_process_env_lock();
         let config_root = unique_temp("cfg");
-        let previous = xmatrix_cli_core::run_env::var_os("XMATRIX_CONFIG_DIR");
-        // This test owns the crate's process-wide env lock.
-        unsafe { std::env::set_var("XMATRIX_CONFIG_DIR", &config_root) };
+        let _env = EnvGuard::new().set("XMATRIX_CONFIG_DIR", config_root.path());
         let pool_root = default_repo_pools_root().expect("pool root");
-        match previous {
-            Some(value) => unsafe { std::env::set_var("XMATRIX_CONFIG_DIR", value) },
-            None => unsafe { std::env::remove_var("XMATRIX_CONFIG_DIR") },
-        }
         assert_eq!(pool_root, config_root.join("repo-pools"));
-        let _ = std::fs::remove_dir_all(config_root);
     }
 
-    fn unique_temp(label: &str) -> PathBuf {
-        let id = uuid::Uuid::new_v4().simple().to_string();
-        let root = if cfg!(windows) {
-            PathBuf::from(r"C:\xmt")
-        } else {
-            std::env::temp_dir().join("xmt")
-        };
-        let dir = root.join(format!(
-            "{}-{}",
-            label.chars().take(3).collect::<String>(),
-            &id[..8]
-        ));
-        std::fs::create_dir_all(&dir).unwrap();
-        // Prefer absolute without Windows \\?\ prefix (git remotes reject it).
-        let abs = std::fs::canonicalize(&dir).unwrap_or(dir);
-        let s = abs.to_string_lossy();
-        if let Some(stripped) = s.strip_prefix(r"\\?\") {
-            PathBuf::from(stripped)
-        } else {
-            abs
-        }
+    fn unique_temp(label: &str) -> TempDir {
+        TempDir::short(label)
     }
 
-    fn git_available() -> bool {
-        std::process::Command::new("git")
-            .arg("--version")
-            .output()
-            .map(|o| o.status.success())
-            .unwrap_or(false)
-    }
-
-    fn git_cmd() -> std::process::Command {
-        let mut c = std::process::Command::new("git");
-        c.env_remove("GIT_DIR")
-            .env_remove("GIT_INDEX_FILE")
-            .env_remove("GIT_WORK_TREE")
-            .env_remove("GIT_OBJECT_DIRECTORY")
-            .env_remove("GIT_ALTERNATE_OBJECT_DIRECTORIES");
-        c
-    }
-
-    fn run_git(cwd: &Path, args: &[&str]) {
-        let status = git_cmd().arg("-C").arg(cwd).args(args).status().unwrap();
-        assert!(status.success(), "git {args:?} in {}", cwd.display());
-    }
-
-    fn setup_base_with_local_fetch(identity_url: &str) -> (PathBuf, PathBuf) {
+    fn setup_base_with_local_fetch(identity_url: &str) -> (TempDir, TempDir) {
         let remote = unique_temp("br");
         let seed = unique_temp("sd");
         let base = unique_temp("bs");
@@ -119,7 +73,6 @@ mod tests {
             &["config", &format!("url.{file_url}.insteadOf"), identity_url],
         );
         // Clone already created origin/main at the seeded HEAD.
-        let _ = std::fs::remove_dir_all(&seed);
         (base, remote)
     }
 
@@ -133,6 +86,44 @@ mod tests {
             std::env::current_dir().unwrap().join(pools)
         };
         RepoPoolLayout::create(&pools, repo_key_id(&identity)).unwrap()
+    }
+
+
+    struct PoolFixture {
+        identity_url: &'static str,
+        base: TempDir,
+        _remote: TempDir,
+        pools: TempDir,
+        layout: RepoPoolLayout,
+    }
+
+    impl PoolFixture {
+        fn new(identity_url: &'static str) -> Self {
+            let (base, _remote) = setup_base_with_local_fetch(identity_url);
+            let pools = unique_temp("pl");
+            let layout = layout_for(identity_url, &pools);
+            Self { identity_url, base, _remote, pools, layout }
+        }
+
+        fn remote(&self) -> &Path {
+            &self._remote
+        }
+
+        async fn lease(&self, session: &str) -> LeaseResult {
+            lease_available_or_create_at(&self.layout, &self.base, self.identity_url, &req(session))
+                .await
+                .unwrap()
+        }
+
+        async fn lease_req(&self, request: &LeaseRequest) -> LeaseResult {
+            lease_available_or_create_at(&self.layout, &self.base, self.identity_url, request)
+                .await
+                .unwrap()
+        }
+
+        fn manifest(&self) -> RepoPoolManifest {
+            load_manifest_at(self.layout.pool_root()).unwrap().unwrap()
+        }
     }
 
     fn req(session: &str) -> LeaseRequest {
@@ -275,7 +266,6 @@ mod tests {
             layout.slot_path(&slot).unwrap()
         );
         resumed.revalidate_on_disk().unwrap();
-        let _ = std::fs::remove_dir_all(pools);
     }
 
     #[test]
@@ -288,7 +278,6 @@ mod tests {
         assert_eq!(layout.pool_root(), legacy);
         layout.revalidate_on_disk().unwrap();
         assert!(!pools.join(&key.as_str()[..POOL_DIR_KEY_CHARS]).exists());
-        let _ = std::fs::remove_dir_all(pools);
     }
 
     #[test]
@@ -301,7 +290,6 @@ mod tests {
         assert_eq!(error.code, PoolErrorCode::ManifestMismatch);
         assert!(!layout.pool_root().join(MANIFEST_FILE).exists());
         layout.revalidate_on_disk().unwrap();
-        let _ = std::fs::remove_dir_all(pools);
     }
 
     #[test]
@@ -321,7 +309,6 @@ mod tests {
                 PoolErrorCode::ManifestMismatch
             );
         }
-        let _ = std::fs::remove_dir_all(pools);
     }
 
     #[test]
@@ -338,7 +325,6 @@ mod tests {
             }
         });
         validate_compact_pool_key(&pools, &key).unwrap();
-        let _ = std::fs::remove_dir_all(pools);
     }
 
     #[test]
@@ -394,7 +380,6 @@ mod tests {
                 .code,
             PoolErrorCode::ManifestMismatch
         );
-        let _ = std::fs::remove_dir_all(pools);
     }
 
     async fn assert_missing_checkout_pruned(pools: &Path, checkout: &Path, slot: &str) {
@@ -409,7 +394,7 @@ mod tests {
             return;
         }
         let identity_url = "https://github.com/acme/legacy-path.git";
-        let (base, remote) = setup_base_with_local_fetch(identity_url);
+        let (base, _remote) = setup_base_with_local_fetch(identity_url);
         let pools = unique_temp("lcy");
         let key = repo_key_id(&canonical_repo_identity(identity_url).unwrap());
         std::fs::create_dir_all(pools.join(key.as_str())).unwrap();
@@ -435,9 +420,6 @@ mod tests {
             .unwrap();
         assert_eq!(retry.worktree_path, expected);
         assert_pool_tree_owned(&layout, &base, &retry).await;
-        let _ = std::fs::remove_dir_all(pools);
-        let _ = std::fs::remove_dir_all(base);
-        let _ = std::fs::remove_dir_all(remote);
     }
 
     #[tokio::test]
@@ -446,7 +428,7 @@ mod tests {
             return;
         }
         let identity_url = "https://github.com/acme/legacy-drain.git";
-        let (base, remote) = setup_base_with_local_fetch(identity_url);
+        let (base, _remote) = setup_base_with_local_fetch(identity_url);
         let pools = unique_temp("ldr");
         let key = repo_key_id(&canonical_repo_identity(identity_url).unwrap());
         std::fs::create_dir_all(pools.join(key.as_str())).unwrap();
@@ -498,9 +480,6 @@ mod tests {
         let mut expected = vec![legacy.pool_root().to_path_buf(), fresh.pool_root().to_path_buf()];
         expected.sort();
         assert_eq!(swept, expected);
-        let _ = std::fs::remove_dir_all(pools);
-        let _ = std::fs::remove_dir_all(base);
-        let _ = std::fs::remove_dir_all(remote);
     }
 
     #[test]
@@ -512,7 +491,6 @@ mod tests {
         std::fs::write(legacy.join(MANIFEST_FILE), b"not json").unwrap();
         let layout = RepoPoolLayout::for_session(&pools, key.clone(), &["any"]).unwrap();
         assert_eq!(layout.pool_root(), legacy);
-        let _ = std::fs::remove_dir_all(pools);
     }
 
     #[test]
@@ -670,7 +648,6 @@ mod tests {
         m.repo_key_id.make_ascii_uppercase();
         std::fs::write(root.join(MANIFEST_FILE), serde_json::to_vec(&m).unwrap()).unwrap();
         assert!(load_manifest_at(&root).is_err());
-        let _ = std::fs::remove_dir_all(&root);
     }
 
     #[test]
@@ -733,7 +710,6 @@ mod tests {
         std::fs::write(root.join("pool.json.stale.tmp"), b"not-json").unwrap();
         let loaded = load_manifest_at(&root).unwrap().unwrap();
         assert_eq!(loaded.repo_key_id, m.repo_key_id);
-        let _ = std::fs::remove_dir_all(&root);
     }
 
     #[cfg(windows)]
@@ -748,13 +724,11 @@ mod tests {
         let slots = layout.pool_root().join(SLOTS_DIR);
         let _ = std::fs::remove_dir_all(&slots);
         if !create_junction(&slots, &outside) {
-            cleanup_test_dirs(&[&trusted, &outside]);
             return;
         }
         let slot = SlotId::generate();
         let evil = slots.join(slot.as_str());
         assert!(ensure_path_inside_layout(&layout, &evil).is_err());
-        cleanup_test_dirs(&[&trusted, &outside]);
     }
 
     #[cfg(windows)]
@@ -764,7 +738,7 @@ mod tests {
             return;
         }
         let identity_url = "https://github.com/acme/junc-pool.git";
-        let (base, remote) = setup_base_with_local_fetch(identity_url);
+        let (base, _remote) = setup_base_with_local_fetch(identity_url);
         let trusted = unique_temp("jp");
         let outside = unique_temp("jpout");
         let layout = layout_for(identity_url, &trusted);
@@ -772,7 +746,6 @@ mod tests {
         // Replace repo/pool_root component with junction to outside.
         let _ = std::fs::remove_dir_all(&pool_root);
         if !create_junction(&pool_root, &outside) {
-            cleanup_test_dirs(&[&trusted, &outside, &base, &remote]);
             return;
         }
         let err = lease_available_or_create_at(&layout, &base, identity_url, &req("j1"))
@@ -788,7 +761,6 @@ mod tests {
             layout.revalidate_on_disk().unwrap_err().code,
             PoolErrorCode::PathEscape
         );
-        cleanup_test_dirs(&[&trusted, &outside, &base, &remote]);
     }
 
     #[cfg(unix)]
@@ -803,7 +775,6 @@ mod tests {
         let evil = layout.slot_path(&slot).unwrap();
         std::os::unix::fs::symlink(&outside, &evil).unwrap();
         assert!(ensure_path_inside_layout(&layout, &evil).is_err());
-        cleanup_test_dirs(&[&trusted, &outside]);
     }
 
     #[tokio::test]
@@ -811,30 +782,24 @@ mod tests {
         if !git_available() {
             return;
         }
-        let identity_url = "https://github.com/acme/inter.git";
-        let (base, remote) = setup_base_with_local_fetch(identity_url);
-        let pools = unique_temp("ir");
-        let layout = layout_for(identity_url, &pools);
-        let lease = lease_available_or_create_at(&layout, &base, identity_url, &req("i1"))
-            .await
-            .unwrap();
-        let mut m = load_manifest_at(layout.pool_root()).unwrap().unwrap();
+        let fx = PoolFixture::new("https://github.com/acme/inter.git");
+        let lease = fx.lease("i1").await;
+        let mut m = fx.manifest();
         let slot = m.slots.get_mut(lease.slot_id.as_str()).unwrap();
         slot.state = SlotState::Returning;
         slot.quarantine_code = None;
         slot.spawn_claim_token = None;
-        save_manifest_at(layout.pool_root(), &m).unwrap();
+        save_manifest_at(fx.layout.pool_root(), &m).unwrap();
         // Same session hits "session already bound" AFTER load_for_update persists quarantine.
-        let err = lease_available_or_create_at(&layout, &base, identity_url, &req("i1"))
+        let err = lease_available_or_create_at(&fx.layout, &fx.base, fx.identity_url, &req("i1"))
             .await
             .unwrap_err();
         assert_eq!(err.code, PoolErrorCode::InvalidBinding);
-        let m2 = load_manifest_at(layout.pool_root()).unwrap().unwrap();
+        let m2 = fx.manifest();
         let slot = m2.slots.get(lease.slot_id.as_str()).unwrap();
         assert_eq!(slot.state, SlotState::Quarantined);
         assert_eq!(slot.quarantine_code, Some(PoolErrorCode::IntermediateCrash));
         assert!(m2.bindings.iter().any(|b| b.session_key == "i1"));
-        cleanup_test_dirs(&[&pools, &base, &remote]);
     }
 
     #[tokio::test]
@@ -844,8 +809,8 @@ mod tests {
         }
         let identity_a = "https://github.com/acme/layout-a.git";
         let identity_b = "https://github.com/acme/layout-b.git";
-        let (base_a, remote_a) = setup_base_with_local_fetch(identity_a);
-        let (base_b, remote_b) = setup_base_with_local_fetch(identity_b);
+        let (base_a, _remote_a) = setup_base_with_local_fetch(identity_a);
+        let (base_b, _remote_b) = setup_base_with_local_fetch(identity_b);
         let pools = unique_temp("swp");
         let layout_a = layout_for(identity_a, &pools);
         let layout_b = layout_for(identity_b, &pools);
@@ -908,7 +873,6 @@ mod tests {
         );
         assert_unchanged();
 
-        cleanup_test_dirs(&[&pools, &base_a, &remote_a, &base_b, &remote_b]);
     }
 
     #[tokio::test]
@@ -916,15 +880,12 @@ mod tests {
         if !git_available() {
             return;
         }
-        let identity_url = "https://github.com/acme/pool-fixture.git";
-        let (base, remote) = setup_base_with_local_fetch(identity_url);
-        let pools = unique_temp("pl");
-        let layout = layout_for(identity_url, &pools);
+        let fx = PoolFixture::new("https://github.com/acme/pool-fixture.git");
 
-        let lease = lease_available_or_create_at(&layout, &base, identity_url, &req("s1"))
+        let lease = lease_available_or_create_at(&fx.layout, &fx.base, fx.identity_url, &req("s1"))
             .await
             .expect("lease");
-        let lease2 = lease_available_or_create_at(&layout, &base, identity_url, &req("s2"))
+        let lease2 = lease_available_or_create_at(&fx.layout, &fx.base, fx.identity_url, &req("s2"))
             .await
             .expect("lease2");
         let git_dir1 = git(
@@ -961,59 +922,57 @@ mod tests {
         std::fs::create_dir_all(lease.worktree_path.join("node_modules")).unwrap();
         std::fs::write(lease.worktree_path.join("node_modules/x"), "kept\n").unwrap();
         std::fs::write(lease.worktree_path.join("WIP.txt"), "dirty\n").unwrap();
-        mark_retained_at(&layout, &req("s1")).await.unwrap();
+        mark_retained_at(&fx.layout, &req("s1")).await.unwrap();
         // Pool lock reason is verifiable and contains repo/slot only.
-        let reason = read_worktree_lock_reason(&base, &lease.worktree_path)
+        let reason = read_worktree_lock_reason(&fx.base, &lease.worktree_path)
             .await
             .unwrap()
             .expect("pool worktree lock");
-        let expected = pool_worktree_lock_reason(&layout, &lease.slot_id);
+        let expected = pool_worktree_lock_reason(&fx.layout, &lease.slot_id);
         assert_eq!(reason, expected);
         assert!(reason.starts_with(WORKTREE_LOCK_REASON_PREFIX));
-        assert!(reason.contains(layout.repo_key().as_str()));
+        assert!(reason.contains(fx.layout.repo_key().as_str()));
         assert!(reason.contains(lease.slot_id.as_str()));
         assert!(!reason.contains("token"));
         let returned_authority = authority_for(&req("s1"), &lease.slot_id);
         assert!(
-            !completed_return_receipt_matches_at(&layout, &returned_authority)
+            !completed_return_receipt_matches_at(&fx.layout, &returned_authority)
                 .await
                 .unwrap()
         );
-        return_abandoned_slot_at(&layout, &base, &req("s1"))
+        return_abandoned_slot_at(&fx.layout, &fx.base, &req("s1"))
             .await
             .unwrap();
         assert!(
-            completed_return_receipt_matches_at(&layout, &returned_authority)
+            completed_return_receipt_matches_at(&fx.layout, &returned_authority)
                 .await
                 .unwrap()
         );
-        return_abandoned_authority_at(&layout, &base, &returned_authority)
+        return_abandoned_authority_at(&fx.layout, &fx.base, &returned_authority)
             .await
             .expect("exact abandon retry must be idempotent after registry-persist failure");
-        return_retained_authority_without_base_at(&layout, &returned_authority)
+        return_retained_authority_without_base_at(&fx.layout, &returned_authority)
             .await
             .expect("no-live exact retry must consume the completed return receipt");
         assert!(lease.worktree_path.join("node_modules/x").is_file());
         assert!(!lease.worktree_path.join("WIP.txt").exists());
 
-        let again = lease_available_or_create_at(&layout, &base, identity_url, &req("s4"))
-            .await
-            .unwrap();
+        let again = fx.lease("s4").await;
         assert!(again.reused_available);
-        return_abandoned_authority_at(&layout, &base, &returned_authority)
+        return_abandoned_authority_at(&fx.layout, &fx.base, &returned_authority)
             .await
             .expect("late exact retry must not disturb the slot's newer lease");
-        let after_late_retry = load_manifest_at(layout.pool_root()).unwrap().unwrap();
+        let after_late_retry = fx.manifest();
         assert!(after_late_retry.bindings.iter().any(|binding| {
             binding.session_key == req("s4").session_key
                 && binding.slot_id == again.slot_id.as_str()
         }));
         std::fs::write(again.worktree_path.join("WIP2.txt"), "d\n").unwrap();
-        return_abandoned_slot_at(&layout, &base, &req("s4"))
+        return_abandoned_slot_at(&fx.layout, &fx.base, &req("s4"))
             .await
             .unwrap();
         let refs = git(
-            &base,
+            &fx.base,
             &[
                 "for-each-ref",
                 "--format=%(refname)",
@@ -1030,22 +989,21 @@ mod tests {
 
         let retained_only = req("retained-only");
         let retained_only_lease =
-            lease_available_or_create_at(&layout, &base, identity_url, &retained_only)
+            lease_available_or_create_at(&fx.layout, &fx.base, fx.identity_url, &retained_only)
                 .await
                 .expect("retained-only lease");
         let retained_only_authority = authority_for(&retained_only, &retained_only_lease.slot_id);
-        let live_err = return_retained_authority_without_base_at(&layout, &retained_only_authority)
+        let live_err = return_retained_authority_without_base_at(&fx.layout, &retained_only_authority)
             .await
             .expect_err("no-live return must not treat a leased slot as stopped");
         assert_eq!(live_err.code, PoolErrorCode::InvalidBinding);
-        mark_retained_at(&layout, &retained_only)
+        mark_retained_at(&fx.layout, &retained_only)
             .await
             .expect("retain after confirmed stop");
-        return_retained_authority_without_base_at(&layout, &retained_only_authority)
+        return_retained_authority_without_base_at(&fx.layout, &retained_only_authority)
             .await
             .expect("retained exact authority may return to the pool");
 
-        cleanup_test_dirs(&[&pools, &base, &remote]);
     }
 
     #[tokio::test]
@@ -1053,16 +1011,11 @@ mod tests {
         if !git_available() {
             return;
         }
-        let identity_url = "https://github.com/acme/fetch-fail.git";
-        let (base, remote) = setup_base_with_local_fetch(identity_url);
-        let pools = unique_temp("ff");
-        let layout = layout_for(identity_url, &pools);
-        let lease = lease_available_or_create_at(&layout, &base, identity_url, &req("ff1"))
-            .await
-            .unwrap();
+        let fx = PoolFixture::new("https://github.com/acme/fetch-fail.git");
+        let lease = fx.lease("ff1").await;
         if let Ok(out) = git_cmd()
             .arg("-C")
-            .arg(&base)
+            .arg(&fx.base)
             .args(["config", "--get-regexp", r"^url\..*\.insteadof$"])
             .output()
         {
@@ -1070,7 +1023,7 @@ mod tests {
                 if let Some(key) = line.split_whitespace().next() {
                     let _ = git_cmd()
                         .arg("-C")
-                        .arg(&base)
+                        .arg(&fx.base)
                         .args(["config", "--unset-all", key])
                         .status();
                 }
@@ -1083,24 +1036,23 @@ mod tests {
             missing.display().to_string().replace('\\', "/")
         );
         run_git(
-            &base,
+            &fx.base,
             &[
                 "config",
                 &format!("url.{missing_url}.insteadOf"),
-                identity_url,
+                fx.identity_url,
             ],
         );
-        let err = return_abandoned_slot_at(&layout, &base, &req("ff1"))
+        let err = return_abandoned_slot_at(&fx.layout, &fx.base, &req("ff1"))
             .await
             .unwrap_err();
         assert_eq!(err.code, PoolErrorCode::FetchRequiredFailed);
-        let m = quarantined_manifest(&layout, &lease.slot_id, PoolErrorCode::FetchRequiredFailed);
+        let m = quarantined_manifest(&fx.layout, &lease.slot_id, PoolErrorCode::FetchRequiredFailed);
         assert!(m.bindings.iter().any(|b| b.session_key == "ff1"));
-        let err2 = return_abandoned_slot_at(&layout, &base, &req("ff1"))
+        let err2 = return_abandoned_slot_at(&fx.layout, &fx.base, &req("ff1"))
             .await
             .unwrap_err();
         assert_eq!(err2.code, PoolErrorCode::InvalidBinding);
-        cleanup_test_dirs(&[&pools, &base, &remote]);
     }
 
     #[tokio::test]
@@ -1108,13 +1060,8 @@ mod tests {
         if !git_available() {
             return;
         }
-        let identity_url = "https://github.com/acme/snapfail.git";
-        let (base, remote) = setup_base_with_local_fetch(identity_url);
-        let pools = unique_temp("sf");
-        let layout = layout_for(identity_url, &pools);
-        let lease = lease_available_or_create_at(&layout, &base, identity_url, &req("sf1"))
-            .await
-            .unwrap();
+        let fx = PoolFixture::new("https://github.com/acme/snapfail.git");
+        let lease = fx.lease("sf1").await;
         let wip = lease.worktree_path.join("KEEP_WIP.txt");
         std::fs::write(&wip, "must-survive\n").unwrap();
         // Force git add failure with a held index.lock (no hooks; --no-verify stays on).
@@ -1127,7 +1074,7 @@ mod tests {
         .unwrap();
         let index_lock = PathBuf::from(git_dir.trim()).join("index.lock");
         let _lock_file = std::fs::File::create(&index_lock).unwrap();
-        let err = return_abandoned_slot_at(&layout, &base, &req("sf1"))
+        let err = return_abandoned_slot_at(&fx.layout, &fx.base, &req("sf1"))
             .await
             .unwrap_err();
         assert_eq!(err.code, PoolErrorCode::SnapshotCommitFailed);
@@ -1137,13 +1084,12 @@ mod tests {
                 .unwrap()
                 .contains("must-survive")
         );
-        let m = load_manifest_at(layout.pool_root()).unwrap().unwrap();
+        let m = fx.manifest();
         let slot = m.slots.get(lease.slot_id.as_str()).unwrap();
         assert_eq!(slot.state, SlotState::Quarantined);
         assert!(m.bindings.iter().any(|b| b.session_key == "sf1"));
         drop(_lock_file);
         let _ = std::fs::remove_file(&index_lock);
-        cleanup_test_dirs(&[&pools, &base, &remote]);
     }
 
     #[tokio::test]
@@ -1151,13 +1097,8 @@ mod tests {
         if !git_available() {
             return;
         }
-        let identity_url = "https://github.com/acme/status-hidden.git";
-        let (base, remote) = setup_base_with_local_fetch(identity_url);
-        let pools = unique_temp("shu");
-        let layout = layout_for(identity_url, &pools);
-        let lease = lease_available_or_create_at(&layout, &base, identity_url, &req("shu1"))
-            .await
-            .unwrap();
+        let fx = PoolFixture::new("https://github.com/acme/status-hidden.git");
+        let lease = fx.lease("shu1").await;
         run_git(
             &lease.worktree_path,
             &["config", "status.showUntrackedFiles", "no"],
@@ -1165,7 +1106,7 @@ mod tests {
         let hidden = lease.worktree_path.join("HIDDEN_WIP.txt");
         std::fs::write(&hidden, "must-be-snapshotted\n").unwrap();
 
-        return_abandoned_slot_at(&layout, &base, &req("shu1"))
+        return_abandoned_slot_at(&fx.layout, &fx.base, &req("shu1"))
             .await
             .unwrap();
         assert!(
@@ -1173,7 +1114,7 @@ mod tests {
             "fresh available tree removes nonignored WIP"
         );
         let refs = git(
-            &base,
+            &fx.base,
             &[
                 "for-each-ref",
                 "--format=%(objectname)",
@@ -1185,14 +1126,13 @@ mod tests {
         .unwrap();
         let snapshot_oid = refs.lines().next().expect("snapshot ref must exist");
         git(
-            &base,
+            &fx.base,
             &["cat-file", "-e", &format!("{snapshot_oid}:HIDDEN_WIP.txt")],
             GIT_LOCAL_TIMEOUT,
         )
         .await
         .expect("hidden-by-config WIP must be present in snapshot commit");
 
-        cleanup_test_dirs(&[&pools, &base, &remote]);
     }
 
     #[tokio::test]
@@ -1200,25 +1140,20 @@ mod tests {
         if !git_available() {
             return;
         }
-        let identity_url = "https://github.com/acme/nested-wip.git";
-        let (base, remote) = setup_base_with_local_fetch(identity_url);
-        let pools = unique_temp("nwr");
-        let layout = layout_for(identity_url, &pools);
-        let lease = lease_available_or_create_at(&layout, &base, identity_url, &req("nwr1"))
-            .await
-            .unwrap();
+        let fx = PoolFixture::new("https://github.com/acme/nested-wip.git");
+        let lease = fx.lease("nwr1").await;
         let nested = lease.worktree_path.join("vendor-repo");
         std::fs::create_dir_all(&nested).unwrap();
         run_git(&nested, &["init", "--quiet", "--initial-branch=main"]);
         run_git(&nested, &["config", "user.email", "nested@example.com"]);
         run_git(&nested, &["config", "user.name", "Nested"]);
-        std::fs::write(nested.join("committed.txt"), "base\n").unwrap();
+        std::fs::write(nested.join("committed.txt"), "fx.base\n").unwrap();
         run_git(&nested, &["add", "committed.txt"]);
-        run_git(&nested, &["commit", "--quiet", "-m", "nested base"]);
+        run_git(&nested, &["commit", "--quiet", "-m", "nested fx.base"]);
         let nested_wip = nested.join("UNCOMMITTED_SECRET.txt");
         std::fs::write(&nested_wip, "must-survive\n").unwrap();
 
-        let err = return_abandoned_slot_at(&layout, &base, &req("nwr1"))
+        let err = return_abandoned_slot_at(&fx.layout, &fx.base, &req("nwr1"))
             .await
             .unwrap_err();
         assert_eq!(err.code, PoolErrorCode::SnapshotCommitFailed);
@@ -1230,7 +1165,7 @@ mod tests {
             std::fs::read_to_string(&nested_wip).unwrap(),
             "must-survive\n"
         );
-        let manifest = load_manifest_at(layout.pool_root()).unwrap().unwrap();
+        let manifest = fx.manifest();
         let slot = manifest.slots.get(lease.slot_id.as_str()).unwrap();
         assert_eq!(slot.state, SlotState::Quarantined);
         assert_eq!(
@@ -1239,7 +1174,6 @@ mod tests {
         );
         assert!(manifest.bindings.iter().any(|b| b.session_key == "nwr1"));
 
-        cleanup_test_dirs(&[&pools, &base, &remote]);
     }
 
     #[tokio::test]
@@ -1248,7 +1182,7 @@ mod tests {
             return;
         }
         let identity_url = "https://github.com/acme/absolute-pointer.git";
-        let (base, remote) = setup_base_with_local_fetch(identity_url);
+        let (base, _remote) = setup_base_with_local_fetch(identity_url);
         run_git(&base, &["config", "worktree.useRelativePaths", "true"]);
         let pools = unique_temp("abs");
         let layout = layout_for(identity_url, &pools);
@@ -1266,7 +1200,6 @@ mod tests {
         );
         assert_pool_tree_owned(&layout, &base, &lease).await;
 
-        cleanup_test_dirs(&[&pools, &base, &remote]);
     }
 
     #[test]
@@ -1301,24 +1234,18 @@ mod tests {
         if !git_available() {
             return;
         }
-        let identity_url = "https://github.com/acme/bind.git";
-        let (base, remote) = setup_base_with_local_fetch(identity_url);
-        let pools = unique_temp("bd");
-        let layout = layout_for(identity_url, &pools);
-        let _ = lease_available_or_create_at(&layout, &base, identity_url, &req("b1"))
-            .await
-            .unwrap();
+        let fx = PoolFixture::new("https://github.com/acme/bind.git");
+        let _ = fx.lease("b1").await;
         let mut wrong = req("b1");
         wrong.run_id = "run-other".into();
         assert_eq!(
-            mark_retained_at(&layout, &wrong).await.unwrap_err().code,
+            mark_retained_at(&fx.layout, &wrong).await.unwrap_err().code,
             PoolErrorCode::InvalidBinding
         );
         // An exited Run whose session slot now belongs to another Run has
         // nothing to retain; the bound Run still retains its own slot.
-        assert!(!retain_exited_at(&layout, &wrong).await.unwrap());
-        assert!(retain_exited_at(&layout, &req("b1")).await.unwrap());
-        cleanup_test_dirs(&[&pools, &base, &remote]);
+        assert!(!retain_exited_at(&fx.layout, &wrong).await.unwrap());
+        assert!(retain_exited_at(&fx.layout, &req("b1")).await.unwrap());
     }
 
     #[test]
@@ -1392,7 +1319,6 @@ mod tests {
         drop(acquired);
         assert!(!layout.pool_root().join("pool.lock").exists());
         assert!(!other_layout.pool_root().join("pool.lock").exists());
-        let _ = std::fs::remove_dir_all(&pools);
     }
 
     #[tokio::test]
@@ -1400,13 +1326,8 @@ mod tests {
         if !git_available() {
             return;
         }
-        let identity_url = "https://github.com/acme/foreign-lock.git";
-        let (base, remote) = setup_base_with_local_fetch(identity_url);
-        let pools = unique_temp("fl");
-        let layout = layout_for(identity_url, &pools);
-        let lease = lease_available_or_create_at(&layout, &base, identity_url, &req("fl1"))
-            .await
-            .unwrap();
+        let fx = PoolFixture::new("https://github.com/acme/foreign-lock.git");
+        let lease = fx.lease("fl1").await;
         // Overwrite lock reason with foreign content.
         let admin = git(
             &lease.worktree_path,
@@ -1417,15 +1338,14 @@ mod tests {
         .unwrap();
         let locked = PathBuf::from(admin.trim()).join("locked");
         std::fs::write(&locked, "manual-operator-lock\n").unwrap();
-        let err = return_abandoned_slot_at(&layout, &base, &req("fl1"))
+        let err = return_abandoned_slot_at(&fx.layout, &fx.base, &req("fl1"))
             .await
             .unwrap_err();
         assert_eq!(err.code, PoolErrorCode::ForeignWorktreeLock);
-        quarantined_manifest(&layout, &lease.slot_id, PoolErrorCode::ForeignWorktreeLock);
+        quarantined_manifest(&fx.layout, &lease.slot_id, PoolErrorCode::ForeignWorktreeLock);
         // Foreign lock must still be present (we never unlock foreign).
         let still = std::fs::read_to_string(&locked).unwrap();
         assert!(still.contains("manual-operator-lock"));
-        cleanup_test_dirs(&[&pools, &base, &remote]);
     }
 
     #[tokio::test]
@@ -1433,27 +1353,22 @@ mod tests {
         if !git_available() {
             return;
         }
-        let identity_url = "https://github.com/acme/warm-spare.git";
-        let (base, remote) = setup_base_with_local_fetch(identity_url);
-        let pools = unique_temp("ws");
-        let layout = layout_for(identity_url, &pools);
-        let first = lease_available_or_create_at(&layout, &base, identity_url, &req("w1"))
-            .await
-            .unwrap();
+        let fx = PoolFixture::new("https://github.com/acme/warm-spare.git");
+        let first = fx.lease("w1").await;
         assert!(!first.reused_available);
 
         assert!(
-            ensure_warm_spare_at(&layout, &base, identity_url)
+            ensure_warm_spare_at(&fx.layout, &fx.base, fx.identity_url)
                 .await
                 .unwrap()
         );
         assert!(
-            !ensure_warm_spare_at(&layout, &base, identity_url)
+            !ensure_warm_spare_at(&fx.layout, &fx.base, fx.identity_url)
                 .await
                 .unwrap(),
             "one spare is enough"
         );
-        let m = load_manifest_at(layout.pool_root()).unwrap().unwrap();
+        let m = fx.manifest();
         let spare = m
             .slots
             .values()
@@ -1463,18 +1378,15 @@ mod tests {
             .clone();
         let spare_id = SlotId::parse(&spare).unwrap();
         assert_eq!(
-            read_worktree_lock_reason(&base, &layout.slot_path(&spare_id).unwrap())
+            read_worktree_lock_reason(&fx.base, &fx.layout.slot_path(&spare_id).unwrap())
                 .await
                 .unwrap(),
-            Some(pool_worktree_lock_reason(&layout, &spare_id))
+            Some(pool_worktree_lock_reason(&fx.layout, &spare_id))
         );
 
-        let second = lease_available_or_create_at(&layout, &base, identity_url, &req("w2"))
-            .await
-            .unwrap();
+        let second = fx.lease("w2").await;
         assert!(second.reused_available);
         assert_eq!(second.slot_id.as_str(), spare);
-        cleanup_test_dirs(&[&pools, &base, &remote]);
     }
 
     #[tokio::test]
@@ -1508,19 +1420,16 @@ mod tests {
         if !git_available() {
             return;
         }
-        let identity_url = "https://github.com/acme/final-save.git";
-        let (base, remote) = setup_base_with_local_fetch(identity_url);
-        let pools = unique_temp("fs");
-        let layout = layout_for(identity_url, &pools);
+        let fx = PoolFixture::new("https://github.com/acme/final-save.git");
         // Create path: save#1 Preparing, save#2 final Leased — fail final.
         TEST_MANIFEST_SAVE_TICK.with(|c| c.set(0));
         TEST_FAIL_MANIFEST_SAVE_ON_TICK.with(|c| c.set(2));
-        let err = lease_available_or_create_at(&layout, &base, identity_url, &req("fs1"))
+        let err = lease_available_or_create_at(&fx.layout, &fx.base, fx.identity_url, &req("fs1"))
             .await
             .unwrap_err();
         assert_eq!(err.code, PoolErrorCode::Io);
         TEST_FAIL_MANIFEST_SAVE_ON_TICK.with(|c| c.set(0));
-        let m = load_manifest_at(layout.pool_root()).unwrap().unwrap();
+        let m = fx.manifest();
         // No Available/Leased rentable slot.
         let mut failed_slot_id = None;
         for slot in m.slots.values() {
@@ -1529,22 +1438,19 @@ mod tests {
             failed_slot_id = Some(slot.slot_id.clone());
         }
         let sid = SlotId::parse(failed_slot_id.as_deref().unwrap()).unwrap();
-        let path = layout.slot_path(&sid).unwrap();
+        let path = fx.layout.slot_path(&sid).unwrap();
         assert!(
             path.exists(),
             "failed slot path must remain as orphan evidence"
         );
-        let reason = read_worktree_lock_reason(&base, &path)
+        let reason = read_worktree_lock_reason(&fx.base, &path)
             .await
             .unwrap()
             .expect("exact owned lock must remain after final-save failure");
-        assert_eq!(reason, pool_worktree_lock_reason(&layout, &sid));
+        assert_eq!(reason, pool_worktree_lock_reason(&fx.layout, &sid));
         // Re-lease must not treat a phantom Available as reusable.
-        let lease2 = lease_available_or_create_at(&layout, &base, identity_url, &req("fs2"))
-            .await
-            .unwrap();
+        let lease2 = fx.lease("fs2").await;
         assert!(!lease2.reused_available);
-        cleanup_test_dirs(&[&pools, &base, &remote]);
     }
 
     #[tokio::test]
@@ -1552,23 +1458,16 @@ mod tests {
         if !git_available() {
             return;
         }
-        let identity_url = "https://github.com/acme/spawn-fence.git";
-        let (base, remote) = setup_base_with_local_fetch(identity_url);
-        let pools = unique_temp("sft");
-        let layout = layout_for(identity_url, &pools);
+        let fx = PoolFixture::new("https://github.com/acme/spawn-fence.git");
         let request = req("sft1");
-        let first = lease_available_or_create_at(&layout, &base, identity_url, &request)
-            .await
-            .unwrap();
-        let second = lease_available_or_create_at(&layout, &base, identity_url, &request)
-            .await
-            .unwrap();
+        let first = fx.lease_req(&request).await;
+        let second = fx.lease_req(&request).await;
         assert_eq!(first.slot_id.as_str(), second.slot_id.as_str());
         assert_ne!(first.spawn_claim_token, second.spawn_claim_token);
         let authority = authority_for(&request, &second.slot_id);
         assert_eq!(
             claim_starting_lease_at(
-                &layout,
+                &fx.layout,
                 &authority,
                 &first.spawn_claim_token,
                 &second.worktree_path,
@@ -1581,32 +1480,31 @@ mod tests {
         let wrong_cwd = unique_temp("sft-wrong");
         std::fs::create_dir_all(&wrong_cwd).unwrap();
         assert_eq!(
-            claim_starting_lease_at(&layout, &authority, &second.spawn_claim_token, &wrong_cwd,)
+            claim_starting_lease_at(&fx.layout, &authority, &second.spawn_claim_token, &wrong_cwd,)
                 .await
                 .unwrap_err()
                 .code,
             PoolErrorCode::PathEscape
         );
         claim_starting_lease_at(
-            &layout,
+            &fx.layout,
             &authority,
             &second.spawn_claim_token,
             &second.worktree_path,
         )
         .await
         .unwrap();
-        let manifest = load_manifest_at(layout.pool_root()).unwrap().unwrap();
+        let manifest = fx.manifest();
         let slot = manifest.slots.get(second.slot_id.as_str()).unwrap();
         assert_eq!(slot.state, SlotState::Leased);
         assert!(slot.spawn_claim_token.is_none());
         assert_eq!(
-            lease_available_or_create_at(&layout, &base, identity_url, &request)
+            lease_available_or_create_at(&fx.layout, &fx.base, fx.identity_url, &request)
                 .await
                 .unwrap_err()
                 .code,
             PoolErrorCode::InvalidBinding
         );
-        cleanup_test_dirs(&[&pools, &base, &remote, &wrong_cwd]);
     }
 
     #[tokio::test]
@@ -1614,17 +1512,12 @@ mod tests {
         if !git_available() {
             return;
         }
-        let identity_url = "https://github.com/acme/rebind.git";
-        let (base, remote) = setup_base_with_local_fetch(identity_url);
-        let pools = unique_temp("rb");
-        let layout = layout_for(identity_url, &pools);
-        let lease = lease_available_or_create_at(&layout, &base, identity_url, &req("rb1"))
-            .await
-            .unwrap();
+        let fx = PoolFixture::new("https://github.com/acme/rebind.git");
+        let lease = fx.lease("rb1").await;
         // Leased rebind must be rejected without mutating state/binding.
         let expected_live = authority_for(&req("rb1"), &lease.slot_id);
         claim_starting_lease_at(
-            &layout,
+            &fx.layout,
             &expected_live,
             &lease.spawn_claim_token,
             &lease.worktree_path,
@@ -1638,13 +1531,13 @@ mod tests {
             execution_key: "exec-x".into(),
         };
         assert_eq!(
-            rebind_retained_lease_at(&layout, &base, &expected_live, &replacement_live)
+            rebind_retained_lease_at(&fx.layout, &fx.base, &expected_live, &replacement_live)
                 .await
                 .unwrap_err()
                 .code,
             PoolErrorCode::InvalidBinding
         );
-        let m_live = load_manifest_at(layout.pool_root()).unwrap().unwrap();
+        let m_live = fx.manifest();
         assert_eq!(
             m_live.slots.get(lease.slot_id.as_str()).unwrap().state,
             SlotState::Leased
@@ -1654,7 +1547,7 @@ mod tests {
             "binding must be unchanged after rejected Leased rebind"
         );
 
-        mark_retained_at(&layout, &req("rb1")).await.unwrap();
+        mark_retained_at(&fx.layout, &req("rb1")).await.unwrap();
         let expected = authority_for(&req("rb1"), &lease.slot_id);
         // Cross-session replacement rejected; state stays Retained.
         let cross = LeaseRequest {
@@ -1664,13 +1557,13 @@ mod tests {
             execution_key: "exec-reborn".into(),
         };
         assert_eq!(
-            rebind_retained_lease_at(&layout, &base, &expected, &cross)
+            rebind_retained_lease_at(&fx.layout, &fx.base, &expected, &cross)
                 .await
                 .unwrap_err()
                 .code,
             PoolErrorCode::InvalidBinding
         );
-        let m_cross = load_manifest_at(layout.pool_root()).unwrap().unwrap();
+        let m_cross = fx.manifest();
         assert_eq!(
             m_cross.slots.get(lease.slot_id.as_str()).unwrap().state,
             SlotState::Retained
@@ -1685,7 +1578,7 @@ mod tests {
             execution_key: "exec-reborn".into(),
         };
         assert_eq!(
-            rebind_retained_lease_at(&layout, &base, &bad, &same_session)
+            rebind_retained_lease_at(&fx.layout, &fx.base, &bad, &same_session)
                 .await
                 .unwrap_err()
                 .code,
@@ -1695,28 +1588,28 @@ mod tests {
         let mut bad_run = expected.clone();
         bad_run.run_id = "other".into();
         assert_eq!(
-            rebind_retained_lease_at(&layout, &base, &bad_run, &same_session)
+            rebind_retained_lease_at(&fx.layout, &fx.base, &bad_run, &same_session)
                 .await
                 .unwrap_err()
                 .code,
             PoolErrorCode::InvalidBinding
         );
-        let reborn = rebind_retained_lease_at(&layout, &base, &expected, &same_session)
+        let reborn = rebind_retained_lease_at(&fx.layout, &fx.base, &expected, &same_session)
             .await
             .unwrap();
         assert_eq!(reborn.slot_id.as_str(), lease.slot_id.as_str());
         // Old instance/run authority no longer works for return.
         assert_eq!(
-            return_abandoned_slot_at(&layout, &base, &req("rb1"))
+            return_abandoned_slot_at(&fx.layout, &fx.base, &req("rb1"))
                 .await
                 .unwrap_err()
                 .code,
             PoolErrorCode::InvalidBinding
         );
-        return_abandoned_slot_at(&layout, &base, &same_session)
+        return_abandoned_slot_at(&fx.layout, &fx.base, &same_session)
             .await
             .unwrap();
-        let _ = remote;
+        let _ = fx.remote();
     }
 
     #[tokio::test]
@@ -1724,16 +1617,11 @@ mod tests {
         if !git_available() {
             return;
         }
-        let identity_url = "https://github.com/acme/handoff.git";
-        let (base, remote) = setup_base_with_local_fetch(identity_url);
-        let pools = unique_temp("ho");
-        let layout = layout_for(identity_url, &pools);
-        let lease = lease_available_or_create_at(&layout, &base, identity_url, &req("ho1"))
-            .await
-            .unwrap();
+        let fx = PoolFixture::new("https://github.com/acme/handoff.git");
+        let lease = fx.lease("ho1").await;
         let expected_live = authority_for(&req("ho1"), &lease.slot_id);
         claim_starting_lease_at(
-            &layout,
+            &fx.layout,
             &expected_live,
             &lease.spawn_claim_token,
             &lease.worktree_path,
@@ -1741,7 +1629,7 @@ mod tests {
         .await
         .unwrap();
         std::fs::write(lease.worktree_path.join("DIRTY.txt"), "keep-me").unwrap();
-        mark_retained_at(&layout, &req("ho1")).await.unwrap();
+        mark_retained_at(&fx.layout, &req("ho1")).await.unwrap();
         let expected = expected_live;
         let successor = LeaseRequest {
             session_key: "ho-successor".into(),
@@ -1749,7 +1637,7 @@ mod tests {
             run_id: "run-succ".into(),
             execution_key: "exec-succ".into(),
         };
-        let transferred = transfer_retained_lease_at(&layout, &base, &expected, &successor)
+        let transferred = transfer_retained_lease_at(&fx.layout, &fx.base, &expected, &successor)
             .await
             .unwrap();
         assert_eq!(transferred.slot_id.as_str(), lease.slot_id.as_str());
@@ -1758,7 +1646,7 @@ mod tests {
             std::fs::read_to_string(lease.worktree_path.join("DIRTY.txt")).unwrap(),
             "keep-me"
         );
-        let manifest = load_manifest_at(layout.pool_root()).unwrap().unwrap();
+        let manifest = fx.manifest();
         assert_eq!(
             manifest.slots.get(lease.slot_id.as_str()).unwrap().state,
             SlotState::Starting
@@ -1768,36 +1656,35 @@ mod tests {
         assert_eq!(manifest.bindings[1].session_key, "ho-successor");
         assert_eq!(manifest.bindings[1].instance_id, "inst-succ");
         assert_eq!(
-            transfer_retained_lease_at(&layout, &base, &expected, &successor)
+            transfer_retained_lease_at(&fx.layout, &fx.base, &expected, &successor)
                 .await
                 .unwrap_err()
                 .code,
             PoolErrorCode::InvalidBinding
         );
         let successor_authority = authority_for(&successor, &lease.slot_id);
-        claim_starting_lease_at(&layout, &successor_authority, &transferred.spawn_claim_token, &lease.worktree_path)
+        claim_starting_lease_at(&fx.layout, &successor_authority, &transferred.spawn_claim_token, &lease.worktree_path)
             .await.unwrap();
         let reborn = LeaseRequest { run_id: "reborn-original".into(), execution_key: "reborn-exec".into(), ..req("ho1") };
         // Older daemons removed this binding on transfer. Recovery must prove
         // the exact successor, never attach by path or slot id alone.
-        let mut legacy = load_manifest_at(layout.pool_root()).unwrap().unwrap();
+        let mut legacy = fx.manifest();
         legacy.bindings.retain(|binding| binding.session_key != "ho1");
-        save_manifest_at(layout.pool_root(), &legacy).unwrap();
-        assert_eq!(resume_handoff_lease_at(&layout, &base, "unrelated-session", &successor.instance_id,
+        save_manifest_at(fx.layout.pool_root(), &legacy).unwrap();
+        assert_eq!(resume_handoff_lease_at(&fx.layout, &fx.base, "unrelated-session", &successor.instance_id,
             lease.slot_id.as_str(), &reborn).await.unwrap_err().code, PoolErrorCode::InvalidBinding);
-        let resumed = resume_handoff_lease_at(&layout, &base, &successor.session_key, &successor.instance_id, lease.slot_id.as_str(), &reborn).await.unwrap();
+        let resumed = resume_handoff_lease_at(&fx.layout, &fx.base, &successor.session_key, &successor.instance_id, lease.slot_id.as_str(), &reborn).await.unwrap();
         assert_eq!(resumed.worktree_path, lease.worktree_path);
-        claim_starting_lease_at(&layout, &authority_for(&reborn, &lease.slot_id),
+        claim_starting_lease_at(&fx.layout, &authority_for(&reborn, &lease.slot_id),
             &resumed.spawn_claim_token, &lease.worktree_path).await.unwrap();
-        mark_retained_at(&layout, &successor).await.unwrap();
-        assert_eq!(load_manifest_at(layout.pool_root()).unwrap().unwrap().slots[lease.slot_id.as_str()].state,
+        mark_retained_at(&fx.layout, &successor).await.unwrap();
+        assert_eq!(fx.manifest().slots[lease.slot_id.as_str()].state,
             SlotState::Leased, "the reborn original still owns a live lease");
-        return_abandoned_slot_at(&layout, &base, &successor).await.unwrap();
+        return_abandoned_slot_at(&fx.layout, &fx.base, &successor).await.unwrap();
         assert_eq!(std::fs::read_to_string(lease.worktree_path.join("DIRTY.txt")).unwrap(), "keep-me");
-        mark_retained_at(&layout, &reborn).await.unwrap();
-        assert_eq!(retained_binding_for_session_at(&layout, "ho1").await.unwrap().authority.run_id, "reborn-original");
-        let _ = remote;
-        cleanup_test_dirs(&[&pools, &base, &remote]);
+        mark_retained_at(&fx.layout, &reborn).await.unwrap();
+        assert_eq!(retained_binding_for_session_at(&fx.layout, "ho1").await.unwrap().authority.run_id, "reborn-original");
+        let _ = fx.remote();
     }
 
     #[tokio::test]
@@ -1805,18 +1692,13 @@ mod tests {
         if !git_available() {
             return;
         }
-        let identity_url = "https://github.com/acme/rebind-origin.git";
-        let (base, remote) = setup_base_with_local_fetch(identity_url);
-        let pools = unique_temp("rod");
-        let layout = layout_for(identity_url, &pools);
-        let lease = lease_available_or_create_at(&layout, &base, identity_url, &req("rod1"))
-            .await
-            .unwrap();
-        mark_retained_at(&layout, &req("rod1")).await.unwrap();
+        let fx = PoolFixture::new("https://github.com/acme/rebind-origin.git");
+        let lease = fx.lease("rod1").await;
+        mark_retained_at(&fx.layout, &req("rod1")).await.unwrap();
         run_git(
-            &base,
+            &fx.base,
             &[
-                "remote",
+                "fx.remote()",
                 "set-url",
                 "origin",
                 "https://github.com/acme/different-origin.git",
@@ -1829,11 +1711,11 @@ mod tests {
             run_id: "run-rod2".into(),
             execution_key: "exec-rod2".into(),
         };
-        let err = rebind_retained_lease_at(&layout, &base, &expected, &replacement)
+        let err = rebind_retained_lease_at(&fx.layout, &fx.base, &expected, &replacement)
             .await
             .unwrap_err();
         assert_eq!(err.code, PoolErrorCode::RemoteMismatch);
-        let manifest = load_manifest_at(layout.pool_root()).unwrap().unwrap();
+        let manifest = fx.manifest();
         let slot = manifest.slots.get(lease.slot_id.as_str()).unwrap();
         assert_eq!(slot.state, SlotState::Quarantined);
         assert_eq!(slot.quarantine_code, Some(PoolErrorCode::RemoteMismatch));
@@ -1845,7 +1727,6 @@ mod tests {
                 && binding.slot_id == expected.slot_id
         }));
 
-        cleanup_test_dirs(&[&pools, &base, &remote]);
     }
 
     #[tokio::test]
@@ -1854,8 +1735,8 @@ mod tests {
             return;
         }
         let identity_url = "https://github.com/acme/common-mismatch.git";
-        let (base, remote) = setup_base_with_local_fetch(identity_url);
-        let (other_base, other_remote) =
+        let (base, _remote) = setup_base_with_local_fetch(identity_url);
+        let (other_base, _other_remote) =
             setup_base_with_local_fetch("https://github.com/acme/other-base.git");
         let pools = unique_temp("cm");
         let layout = layout_for(identity_url, &pools);
@@ -1892,7 +1773,6 @@ mod tests {
             m.slots.get(lease.slot_id.as_str()).unwrap().state,
             SlotState::Quarantined
         );
-        cleanup_test_dirs(&[&pools, &base, &remote, &other_base, &other_remote]);
     }
 
     #[tokio::test]
@@ -1901,8 +1781,8 @@ mod tests {
             return;
         }
         let identity_url = "https://github.com/acme/no-live-base.git";
-        let (base, remote) = setup_base_with_local_fetch(identity_url);
-        let (other_base, other_remote) =
+        let (base, _remote) = setup_base_with_local_fetch(identity_url);
+        let (other_base, _other_remote) =
             setup_base_with_local_fetch("https://github.com/acme/no-live-foreign.git");
         let pools = unique_temp("nlb");
         let layout = layout_for(identity_url, &pools);
@@ -1967,7 +1847,6 @@ mod tests {
             GIT_MUTATION_TIMEOUT,
         )
         .await;
-        cleanup_test_dirs(&[&pools, &base, &remote, &other_base, &other_remote]);
     }
 
     #[cfg(unix)]
@@ -1977,7 +1856,7 @@ mod tests {
             return;
         }
         let identity_url = "https://github.com/acme/modes.git";
-        let (base, remote) = setup_base_with_local_fetch(identity_url);
+        let (base, _remote) = setup_base_with_local_fetch(identity_url);
         let pools = unique_temp("md");
         let layout = layout_for(identity_url, &pools);
         let lease = lease_available_or_create_at(&layout, &base, identity_url, &req("md1"))
@@ -1989,7 +1868,6 @@ mod tests {
         assert_eq!(mode(&layout.slots_root()), 0o700);
         assert_eq!(mode(&lease.worktree_path), 0o700);
         assert_eq!(mode(&layout.pool_root().join(MANIFEST_FILE)), 0o600);
-        cleanup_test_dirs(&[&pools, &base, &remote]);
     }
 
     // current_thread for thread-local cleanup failpoints.
@@ -1999,7 +1877,7 @@ mod tests {
             return;
         }
         let identity_url = "https://github.com/acme/cleanup-fail.git";
-        let (base, remote) = setup_base_with_local_fetch(identity_url);
+        let (base, _remote) = setup_base_with_local_fetch(identity_url);
         let pools = unique_temp("cf");
         let layout = layout_for(identity_url, &pools);
 
@@ -2140,7 +2018,6 @@ mod tests {
             SlotState::Quarantined
         );
 
-        cleanup_test_dirs(&[&pools, &base, &remote]);
     }
 
     #[tokio::test]
@@ -2148,17 +2025,12 @@ mod tests {
         if !git_available() {
             return;
         }
-        let identity_url = "https://github.com/acme/fake-admin.git";
-        let (base, remote) = setup_base_with_local_fetch(identity_url);
-        let pools = unique_temp("fa");
-        let layout = layout_for(identity_url, &pools);
-        let lease = lease_available_or_create_at(&layout, &base, identity_url, &req("fa1"))
-            .await
-            .unwrap();
+        let fx = PoolFixture::new("https://github.com/acme/fake-admin.git");
+        let lease = fx.lease("fa1").await;
         let outside = unique_temp("faout");
-        // Build fake admin that points commondir back at the real base common-dir.
+        // Build fake admin that points commondir back at the real fx.base common-dir.
         let real_common = git(
-            &base,
+            &fx.base,
             &["rev-parse", "--path-format=absolute", "--git-common-dir"],
             GIT_LOCAL_TIMEOUT,
         )
@@ -2177,7 +2049,7 @@ mod tests {
         let git_file = lease.worktree_path.join(".git");
         std::fs::write(&git_file, format!("gitdir: {}\n", fake_admin.display())).unwrap();
         let err =
-            verify_pool_worktree_ownership(&layout, &base, &lease.worktree_path, &lease.slot_id)
+            verify_pool_worktree_ownership(&fx.layout, &fx.base, &lease.worktree_path, &lease.slot_id)
                 .await
                 .unwrap_err();
         assert!(
@@ -2189,29 +2061,25 @@ mod tests {
             err.code
         );
         // Oversize locked file under a real admin should also fail closed.
-        let lease2 = lease_available_or_create_at(&layout, &base, identity_url, &req("fa2"))
-            .await
-            .unwrap();
-        let admin2 = resolve_validated_worktree_admin(&base, &lease2.worktree_path)
+        let lease2 = fx.lease("fa2").await;
+        let admin2 = resolve_validated_worktree_admin(&fx.base, &lease2.worktree_path)
             .await
             .unwrap();
         let big = "L".repeat((MAX_LOCK_REASON_BYTES as usize) + 8);
         std::fs::write(admin2.join("locked"), big).unwrap();
-        let err_big = read_worktree_lock_reason(&base, &lease2.worktree_path)
+        let err_big = read_worktree_lock_reason(&fx.base, &lease2.worktree_path)
             .await
             .unwrap_err();
         assert_eq!(err_big.code, PoolErrorCode::VerifyFailed);
         // locked as directory / non-file rejected
-        let lease3 = lease_available_or_create_at(&layout, &base, identity_url, &req("fa3"))
-            .await
-            .unwrap();
-        let admin3 = resolve_validated_worktree_admin(&base, &lease3.worktree_path)
+        let lease3 = fx.lease("fa3").await;
+        let admin3 = resolve_validated_worktree_admin(&fx.base, &lease3.worktree_path)
             .await
             .unwrap();
         let locked3 = admin3.join("locked");
         let _ = std::fs::remove_file(&locked3);
         std::fs::create_dir(&locked3).unwrap();
-        let err_dir = read_worktree_lock_reason(&base, &lease3.worktree_path)
+        let err_dir = read_worktree_lock_reason(&fx.base, &lease3.worktree_path)
             .await
             .unwrap_err();
         assert!(matches!(
@@ -2219,10 +2087,8 @@ mod tests {
             PoolErrorCode::VerifyFailed | PoolErrorCode::PathEscape | PoolErrorCode::Io
         ));
         // locked as symlink must fail closed without reading target.
-        let lease4 = lease_available_or_create_at(&layout, &base, identity_url, &req("fa4"))
-            .await
-            .unwrap();
-        let admin4 = resolve_validated_worktree_admin(&base, &lease4.worktree_path)
+        let lease4 = fx.lease("fa4").await;
+        let admin4 = resolve_validated_worktree_admin(&fx.base, &lease4.worktree_path)
             .await
             .unwrap();
         let locked4 = admin4.join("locked");
@@ -2244,11 +2110,10 @@ mod tests {
                 .status()
                 .unwrap();
             if !status.success() {
-                cleanup_test_dirs(&[&pools, &outside, &base, &remote]);
                 return;
             }
         }
-        let err_sym = read_worktree_lock_reason(&base, &lease4.worktree_path)
+        let err_sym = read_worktree_lock_reason(&fx.base, &lease4.worktree_path)
             .await
             .unwrap_err();
         assert!(
@@ -2264,7 +2129,6 @@ mod tests {
             "SECRET_LOCK_CONTENT\n",
             "outside locked target must not be modified"
         );
-        cleanup_test_dirs(&[&pools, &outside, &base, &remote]);
     }
 
     #[test]
@@ -2275,7 +2139,6 @@ mod tests {
         std::fs::write(root.join(MANIFEST_FILE), &big).unwrap();
         let err = load_manifest_at(&root).unwrap_err();
         assert_eq!(err.code, PoolErrorCode::ManifestCorrupt);
-        let _ = std::fs::remove_dir_all(&root);
     }
 
     #[test]
@@ -2298,28 +2161,22 @@ mod tests {
         if !git_available() {
             return;
         }
-        let identity_url = "https://github.com/acme/ctrl-sym.git";
-        let (base, remote) = setup_base_with_local_fetch(identity_url);
-        let pools = unique_temp("cs");
-        let layout = layout_for(identity_url, &pools);
+        let fx = PoolFixture::new("https://github.com/acme/ctrl-sym.git");
         // Establish a real pool manifest first.
-        let _ = lease_available_or_create_at(&layout, &base, identity_url, &req("cs1"))
-            .await
-            .unwrap();
+        let _ = fx.lease("cs1").await;
         let outside = unique_temp("csout");
         let outside_json = outside.join("victim.json");
         std::fs::write(&outside_json, b"OUTSIDE_JSON_UNTOUCHED").unwrap();
-        let json_path = layout.pool_root().join(MANIFEST_FILE);
+        let json_path = fx.layout.pool_root().join(MANIFEST_FILE);
         let _ = std::fs::remove_file(&json_path);
         std::os::unix::fs::symlink(&outside_json, &json_path).unwrap();
         // load must refuse symlink (no follow / no full read of outside).
-        let err_load = load_manifest_at(layout.pool_root()).unwrap_err();
+        let err_load = load_manifest_at(fx.layout.pool_root()).unwrap_err();
         assert_eq!(err_load.code, PoolErrorCode::PathEscape);
         assert_eq!(
             std::fs::read(&outside_json).unwrap(),
             b"OUTSIDE_JSON_UNTOUCHED"
         );
-        cleanup_test_dirs(&[&pools, &outside, &base, &remote]);
     }
 
     #[cfg(unix)]
@@ -2329,7 +2186,7 @@ mod tests {
             return;
         }
         let identity_url = "https://github.com/acme/sym-above.git";
-        let (base, remote) = setup_base_with_local_fetch(identity_url);
+        let (base, _remote) = setup_base_with_local_fetch(identity_url);
         let pools = unique_temp("sap");
         let layout = layout_for(identity_url, &pools);
         let lease = lease_available_or_create_at(&layout, &base, identity_url, &req("sa1"))
@@ -2391,7 +2248,6 @@ mod tests {
             .unwrap_err();
         assert_eq!(err.code, PoolErrorCode::PathEscape);
 
-        cleanup_test_dirs(&[&base, &remote, &pools, &alias_root]);
     }
 
     #[tokio::test(flavor = "current_thread")]
@@ -2408,7 +2264,7 @@ mod tests {
         let _reset = ResetDiskMin;
         crate::run_worktree::set_test_disk_min_bytes(Some(u64::MAX));
         let identity_url = "https://github.com/acme/disk-gate";
-        let (base, remote) = setup_base_with_local_fetch(identity_url);
+        let (base, _remote) = setup_base_with_local_fetch(identity_url);
         let pools = unique_temp("dp");
         let layout = layout_for(identity_url, &pools);
         let err = lease_available_or_create_at(&layout, &base, identity_url, &req("dg1"))
@@ -2416,7 +2272,6 @@ mod tests {
             .expect_err("create must fail closed");
         crate::run_worktree::set_test_disk_min_bytes(None);
         assert_eq!(err.code, PoolErrorCode::DiskExhausted);
-        cleanup_test_dirs(&[&base, &remote, &pools]);
     }
 
     /// The sweep's whole job is to stop trusting a recorded state on its own,
@@ -2428,45 +2283,22 @@ mod tests {
         }
     }
 
-    /// Hold the shipped idle floors against a sibling test lowering them. The
-    /// floors are process-wide env, so any test that asserts one protects a
-    /// slot has to own the same lock as the tests that turn them off.
-    fn default_idle_floors() -> std::sync::MutexGuard<'static, ()> {
-        let guard = crate::test_process_env_lock();
-        // This guard owns the crate's process-wide env lock.
-        unsafe {
-            std::env::remove_var(REPO_POOL_ORPHAN_MIN_AGE_SECS_ENV);
-            std::env::remove_var(REPO_POOL_EVICT_MIN_IDLE_SECS_ENV);
-        }
-        guard
+    /// Hold the shipped idle floors against a sibling test lowering them.
+    fn default_idle_floors() -> EnvGuard {
+        EnvGuard::new()
+            .remove(REPO_POOL_ORPHAN_MIN_AGE_SECS_ENV)
+            .remove(REPO_POOL_EVICT_MIN_IDLE_SECS_ENV)
     }
 
-    /// Age out both idle floors so a freshly minted slot is sweepable. Holds
-    /// the crate's process-wide env lock for as long as the floors are lowered.
-    struct NoIdleFloors {
-        _lock: std::sync::MutexGuard<'static, ()>,
-    }
+    /// Age out both idle floors so a freshly minted slot is sweepable.
+    struct NoIdleFloors;
 
     impl NoIdleFloors {
-        fn enter() -> Self {
-            let guard = crate::test_process_env_lock();
-            // This guard owns the crate's process-wide env lock.
-            unsafe {
-                std::env::set_var(REPO_POOL_ORPHAN_MIN_AGE_SECS_ENV, "0");
-                std::env::set_var(REPO_POOL_EVICT_MIN_IDLE_SECS_ENV, "0");
-                std::env::set_var(REPO_POOL_RESTING_EVICT_SECS_ENV, "0");
-            }
-            Self { _lock: guard }
-        }
-    }
-
-    impl Drop for NoIdleFloors {
-        fn drop(&mut self) {
-            unsafe {
-                std::env::remove_var(REPO_POOL_ORPHAN_MIN_AGE_SECS_ENV);
-                std::env::remove_var(REPO_POOL_EVICT_MIN_IDLE_SECS_ENV);
-                std::env::remove_var(REPO_POOL_RESTING_EVICT_SECS_ENV);
-            }
+        fn enter() -> EnvGuard {
+            EnvGuard::new()
+                .set(REPO_POOL_ORPHAN_MIN_AGE_SECS_ENV, "0")
+                .set(REPO_POOL_EVICT_MIN_IDLE_SECS_ENV, "0")
+                .set(REPO_POOL_RESTING_EVICT_SECS_ENV, "0")
         }
     }
 
@@ -2477,7 +2309,7 @@ mod tests {
         }
         let _floors = NoIdleFloors::enter();
         let identity_url = "https://github.com/acme/legacy-spares";
-        let (base, remote) = setup_base_with_local_fetch(identity_url);
+        let (base, _remote) = setup_base_with_local_fetch(identity_url);
         let pools = unique_temp("lsp");
         let key = repo_key_id(&canonical_repo_identity(identity_url).unwrap());
         std::fs::create_dir_all(pools.join(key.as_str())).unwrap();
@@ -2493,9 +2325,6 @@ mod tests {
         let outcome = reclaim_pool_slots_at(&pools, &PoolLiveness::default(), 8).await;
         assert_eq!(outcome.evicted, vec![lease.slot_id.as_str().to_string()]);
         assert!(!lease.worktree_path.exists());
-        let _ = std::fs::remove_dir_all(pools);
-        let _ = std::fs::remove_dir_all(base);
-        let _ = std::fs::remove_dir_all(remote);
     }
 
     #[tokio::test]
@@ -2504,34 +2333,28 @@ mod tests {
             return;
         }
         let _floors = NoIdleFloors::enter();
-        let identity_url = "https://github.com/acme/evict-available";
-        let (base, remote) = setup_base_with_local_fetch(identity_url);
-        let pools = unique_temp("ev");
-        let layout = layout_for(identity_url, &pools);
-        let lease = lease_available_or_create_at(&layout, &base, identity_url, &req("ev1"))
-            .await
-            .unwrap();
+        let fx = PoolFixture::new("https://github.com/acme/evict-available");
+        let lease = fx.lease("ev1").await;
         let slot = lease.slot_id.as_str().to_string();
-        mark_retained_at(&layout, &req("ev1")).await.unwrap();
-        let outcome = reclaim_pool_slots_at(&pools, &claims(&[&slot]), 0).await;
+        mark_retained_at(&fx.layout, &req("ev1")).await.unwrap();
+        let outcome = reclaim_pool_slots_at(&fx.pools, &claims(&[&slot]), 0).await;
         assert!(
             outcome.evicted.is_empty(),
             "a slot its run still claims must survive even at keep_idle 0"
         );
-        return_abandoned_slot_at(&layout, &base, &req("ev1"))
+        return_abandoned_slot_at(&fx.layout, &fx.base, &req("ev1"))
             .await
             .unwrap();
-        let outcome = reclaim_pool_slots_at(&pools, &PoolLiveness::default(), 1).await;
+        let outcome = reclaim_pool_slots_at(&fx.pools, &PoolLiveness::default(), 1).await;
         assert!(
             outcome.evicted.is_empty(),
             "the warm-cache budget is honored"
         );
         assert!(lease.worktree_path.exists());
-        let outcome = reclaim_pool_slots_at(&pools, &PoolLiveness::default(), 0).await;
+        let outcome = reclaim_pool_slots_at(&fx.pools, &PoolLiveness::default(), 0).await;
         assert_evicted_tree(&outcome, &slot, &lease.worktree_path);
-        let manifest = load_manifest_at(layout.pool_root()).unwrap().unwrap();
+        let manifest = fx.manifest();
         assert!(!manifest.slots.contains_key(&slot));
-        cleanup_test_dirs(&[&base, &remote, &pools]);
     }
 
     #[tokio::test]
@@ -2540,32 +2363,27 @@ mod tests {
             return;
         }
         let _floors = NoIdleFloors::enter();
-        let identity_url = "https://github.com/acme/stranded-lease";
-        let (base, remote) = setup_base_with_local_fetch(identity_url);
-        let pools = unique_temp("sl");
-        let layout = layout_for(identity_url, &pools);
+        let fx = PoolFixture::new("https://github.com/acme/stranded-lease");
         // A crash or self-update never reaches the typed stop, so the slot is
         // left exactly as the lease wrote it.
-        let lease = lease_available_or_create_at(&layout, &base, identity_url, &req("sl1"))
-            .await
-            .unwrap();
+        let lease = fx.lease("sl1").await;
         let slot = lease.slot_id.as_str().to_string();
         // A lease that never reached pre-spawn admission rests in Starting and
         // still carries its one-shot claim token.
-        assert_eq!(state_of(&layout, &slot), SlotState::Starting);
+        assert_eq!(state_of(&fx.layout, &slot), SlotState::Starting);
 
-        let outcome = reclaim_pool_slots_at(&pools, &claims(&[&slot]), 8).await;
+        let outcome = reclaim_pool_slots_at(&fx.pools, &claims(&[&slot]), 8).await;
         assert!(
             outcome.demoted.is_empty(),
             "a live process still owns this tree"
         );
-        assert_eq!(state_of(&layout, &slot), SlotState::Starting);
+        assert_eq!(state_of(&fx.layout, &slot), SlotState::Starting);
 
-        let outcome = reclaim_pool_slots_at(&pools, &PoolLiveness::default(), 8).await;
+        let outcome = reclaim_pool_slots_at(&fx.pools, &PoolLiveness::default(), 8).await;
         assert_eq!(outcome.demoted, vec![slot.clone()]);
-        assert_eq!(state_of(&layout, &slot), SlotState::Retained);
+        assert_eq!(state_of(&fx.layout, &slot), SlotState::Retained);
         assert!(
-            load_manifest_at(layout.pool_root())
+            load_manifest_at(fx.layout.pool_root())
                 .unwrap()
                 .unwrap()
                 .slots
@@ -2581,19 +2399,16 @@ mod tests {
         );
         // Retained for its session now: a new session grows the pool, and a
         // later sweep reclaims the tree behind a rehydrate record.
-        let next = lease_available_or_create_at(&layout, &base, identity_url, &req("sl2"))
-            .await
-            .unwrap();
+        let next = fx.lease("sl2").await;
         assert_ne!(next.slot_id.as_str(), slot);
-        let outcome = reclaim_pool_slots_at(&pools, &claims(&[next.slot_id.as_str()]), 8).await;
+        let outcome = reclaim_pool_slots_at(&fx.pools, &claims(&[next.slot_id.as_str()]), 8).await;
         assert_eq!(outcome.evicted, vec![slot.clone()]);
         assert!(
-            rehydrate_record_for_session_at(&layout, "sl1")
+            rehydrate_record_for_session_at(&fx.layout, "sl1")
                 .await
                 .unwrap()
                 .is_some()
         );
-        cleanup_test_dirs(&[&base, &remote, &pools]);
     }
 
     #[tokio::test]
@@ -2602,15 +2417,10 @@ mod tests {
             return;
         }
         let _floors = NoIdleFloors::enter();
-        let identity_url = "https://github.com/acme/demote-recency";
-        let (base, remote) = setup_base_with_local_fetch(identity_url);
-        let pools = unique_temp("dr");
-        let layout = layout_for(identity_url, &pools);
-        let stranded = lease_available_or_create_at(&layout, &base, identity_url, &req("dr1"))
-            .await
-            .unwrap();
+        let fx = PoolFixture::new("https://github.com/acme/demote-recency");
+        let stranded = fx.lease("dr1").await;
         let stranded_id = stranded.slot_id.as_str().to_string();
-        let before = load_manifest_at(layout.pool_root())
+        let before = load_manifest_at(fx.layout.pool_root())
             .unwrap()
             .unwrap()
             .slots
@@ -2619,12 +2429,12 @@ mod tests {
             .updated_at
             .clone();
 
-        let outcome = reclaim_pool_slots_at(&pools, &PoolLiveness::default(), 8).await;
+        let outcome = reclaim_pool_slots_at(&fx.pools, &PoolLiveness::default(), 8).await;
         assert_eq!(outcome.demoted, vec![stranded_id.clone()]);
         // Stamping the correction would make the most stranded slot look like
         // the freshest one, so the budget would spare it and evict a warm tree.
         assert_eq!(
-            load_manifest_at(layout.pool_root())
+            load_manifest_at(fx.layout.pool_root())
                 .unwrap()
                 .unwrap()
                 .slots
@@ -2634,7 +2444,6 @@ mod tests {
             before,
             "a bookkeeping correction is not activity"
         );
-        cleanup_test_dirs(&[&base, &remote, &pools]);
     }
 
     #[tokio::test]
@@ -2643,22 +2452,16 @@ mod tests {
             return;
         }
         let _floors = default_idle_floors();
-        let identity_url = "https://github.com/acme/young-lease";
-        let (base, remote) = setup_base_with_local_fetch(identity_url);
-        let pools = unique_temp("yl");
-        let layout = layout_for(identity_url, &pools);
-        let lease = lease_available_or_create_at(&layout, &base, identity_url, &req("yl1"))
-            .await
-            .unwrap();
+        let fx = PoolFixture::new("https://github.com/acme/young-lease");
+        let lease = fx.lease("yl1").await;
         let slot = lease.slot_id.as_str().to_string();
         // The run-registry row is written after the lease. Inside that window a
         // live run looks stranded, and demoting it would reset --hard the tree
         // out from under a running agent.
-        let outcome = reclaim_pool_slots_at(&pools, &PoolLiveness::default(), 8).await;
+        let outcome = reclaim_pool_slots_at(&fx.pools, &PoolLiveness::default(), 8).await;
         assert!(outcome.demoted.is_empty());
         assert!(outcome.evicted.is_empty());
-        assert_eq!(state_of(&layout, &slot), SlotState::Starting);
-        cleanup_test_dirs(&[&base, &remote, &pools]);
+        assert_eq!(state_of(&fx.layout, &slot), SlotState::Starting);
     }
 
     #[tokio::test]
@@ -2667,22 +2470,16 @@ mod tests {
             return;
         }
         let _floors = default_idle_floors();
-        let identity_url = "https://github.com/acme/busy-slot";
-        let (base, remote) = setup_base_with_local_fetch(identity_url);
-        let pools = unique_temp("bs");
-        let layout = layout_for(identity_url, &pools);
-        let lease = lease_available_or_create_at(&layout, &base, identity_url, &req("bs1"))
-            .await
-            .unwrap();
-        mark_retained_at(&layout, &req("bs1")).await.unwrap();
+        let fx = PoolFixture::new("https://github.com/acme/busy-slot");
+        let lease = fx.lease("bs1").await;
+        mark_retained_at(&fx.layout, &req("bs1")).await.unwrap();
         // The daemon run registry is rebuilt from sidecars and can be empty
         // while agents are working, so an empty liveness set is not evidence
         // that nobody is in this tree. A fresh mtime is.
-        let outcome = reclaim_pool_slots_at(&pools, &PoolLiveness::default(), 0).await;
+        let outcome = reclaim_pool_slots_at(&fx.pools, &PoolLiveness::default(), 0).await;
         assert!(outcome.evicted.is_empty(), "recent work must hold the slot");
         assert!(outcome.demoted.is_empty());
         assert!(lease.worktree_path.exists());
-        cleanup_test_dirs(&[&base, &remote, &pools]);
     }
 
     #[tokio::test]
@@ -2691,28 +2488,22 @@ mod tests {
             return;
         }
         let _floors = NoIdleFloors::enter();
-        let identity_url = "https://github.com/acme/quarantine-evict";
-        let (base, remote) = setup_base_with_local_fetch(identity_url);
-        let pools = unique_temp("qe");
-        let layout = layout_for(identity_url, &pools);
-        let lease = lease_available_or_create_at(&layout, &base, identity_url, &req("qe1"))
-            .await
-            .unwrap();
+        let fx = PoolFixture::new("https://github.com/acme/quarantine-evict");
+        let lease = fx.lease("qe1").await;
         let slot = lease.slot_id.as_str().to_string();
-        mark_retained_at(&layout, &req("qe1")).await.unwrap();
+        mark_retained_at(&fx.layout, &req("qe1")).await.unwrap();
         // A quarantined tree is never offered to a session again, so it is pure
         // dead weight; the old sweep left it on disk forever.
-        let mut manifest = load_manifest_at(layout.pool_root()).unwrap().unwrap();
+        let mut manifest = fx.manifest();
         manifest.slots.get_mut(&slot).unwrap().state = SlotState::Quarantined;
         manifest.slots.get_mut(&slot).unwrap().quarantine_code =
             Some(PoolErrorCode::FetchRequiredFailed);
-        save_manifest_at(layout.pool_root(), &manifest).unwrap();
+        save_manifest_at(fx.layout.pool_root(), &manifest).unwrap();
 
         // Budget room to spare, and it still goes: the budget only protects
         // slots a session could actually reuse.
-        let outcome = reclaim_pool_slots_at(&pools, &PoolLiveness::default(), 8).await;
+        let outcome = reclaim_pool_slots_at(&fx.pools, &PoolLiveness::default(), 8).await;
         assert_evicted_tree(&outcome, &slot, &lease.worktree_path);
-        cleanup_test_dirs(&[&base, &remote, &pools]);
     }
 
     #[tokio::test]
@@ -2721,15 +2512,10 @@ mod tests {
             return;
         }
         let _floors = NoIdleFloors::enter();
-        let identity_url = "https://github.com/acme/evict-orphan";
-        let (base, remote) = setup_base_with_local_fetch(identity_url);
-        let pools = unique_temp("eo");
-        let layout = layout_for(identity_url, &pools);
-        let lease = lease_available_or_create_at(&layout, &base, identity_url, &req("eo1"))
-            .await
-            .unwrap();
+        let fx = PoolFixture::new("https://github.com/acme/evict-orphan");
+        let lease = fx.lease("eo1").await;
         let slot = lease.slot_id.as_str().to_string();
-        mark_retained_at(&layout, &req("eo1")).await.unwrap();
+        mark_retained_at(&fx.layout, &req("eo1")).await.unwrap();
         std::fs::write(lease.worktree_path.join("unlanded.txt"), "keep me").unwrap();
         // The tree's repository disappears (another account's clone, deleted).
         std::fs::write(
@@ -2738,17 +2524,16 @@ mod tests {
         )
         .unwrap();
 
-        let outcome = reclaim_pool_slots_at(&pools, &PoolLiveness::default(), 0).await;
-        let manifest = load_manifest_at(layout.pool_root()).unwrap().unwrap();
+        let outcome = reclaim_pool_slots_at(&fx.pools, &PoolLiveness::default(), 0).await;
+        let manifest = fx.manifest();
         assert!(outcome.evicted.contains(&slot) && !manifest.slots.contains_key(&slot));
         assert!(!lease.worktree_path.exists());
-        let archived = layout.pool_root().join("orphaned").join(&slot);
+        let archived = fx.layout.pool_root().join("orphaned").join(&slot);
         assert_eq!(
             std::fs::read_to_string(archived.join("unlanded.txt")).unwrap(),
             "keep me",
             "the archived tree keeps its files"
         );
-        cleanup_test_dirs(&[&base, &remote, &pools]);
     }
 
     #[tokio::test]
@@ -2757,26 +2542,21 @@ mod tests {
             return;
         }
         let _floors = NoIdleFloors::enter();
-        let identity_url = "https://github.com/acme/evict-dirty";
-        let (base, remote) = setup_base_with_local_fetch(identity_url);
-        let pools = unique_temp("ed");
-        let layout = layout_for(identity_url, &pools);
-        let lease = lease_available_or_create_at(&layout, &base, identity_url, &req("ed1"))
-            .await
-            .unwrap();
+        let fx = PoolFixture::new("https://github.com/acme/evict-dirty");
+        let lease = fx.lease("ed1").await;
         let slot = lease.slot_id.as_str().to_string();
-        mark_retained_at(&layout, &req("ed1")).await.unwrap();
+        mark_retained_at(&fx.layout, &req("ed1")).await.unwrap();
         // Eviction was only ever reachable for freshly reset Available slots.
         // A Retained slot holds real session work, and removal is --force.
         std::fs::write(lease.worktree_path.join("unlanded.txt"), "keep me").unwrap();
 
-        let outcome = reclaim_pool_slots_at(&pools, &PoolLiveness::default(), 0).await;
+        let outcome = reclaim_pool_slots_at(&fx.pools, &PoolLiveness::default(), 0).await;
         assert_evicted_tree(&outcome, &slot, &lease.worktree_path);
 
         let refs = std::process::Command::new("git")
             .args([
                 "-C",
-                base.to_str().unwrap(),
+                fx.base.to_str().unwrap(),
                 "for-each-ref",
                 "--format=%(refname)",
                 &format!("refs/xmatrix/snapshot/{slot}/*"),
@@ -2789,14 +2569,13 @@ mod tests {
         let blob = std::process::Command::new("git")
             .args([
                 "-C",
-                base.to_str().unwrap(),
+                fx.base.to_str().unwrap(),
                 "show",
                 &format!("{snapshot}:unlanded.txt"),
             ])
             .output()
             .unwrap();
         assert_eq!(String::from_utf8(blob.stdout).unwrap(), "keep me");
-        cleanup_test_dirs(&[&base, &remote, &pools]);
     }
 
     #[tokio::test]
@@ -2805,23 +2584,17 @@ mod tests {
             return;
         }
         let _floors = NoIdleFloors::enter();
-        let identity_url = "https://github.com/acme/vanished-slot";
-        let (base, remote) = setup_base_with_local_fetch(identity_url);
-        let pools = unique_temp("vs");
-        let layout = layout_for(identity_url, &pools);
-        let lease = lease_available_or_create_at(&layout, &base, identity_url, &req("vs1"))
-            .await
-            .unwrap();
+        let fx = PoolFixture::new("https://github.com/acme/vanished-slot");
+        let lease = fx.lease("vs1").await;
         let slot = lease.slot_id.as_str().to_string();
-        mark_retained_at(&layout, &req("vs1")).await.unwrap();
-        assert_missing_checkout_pruned(&pools, &lease.worktree_path, &slot).await;
-        let manifest = load_manifest_at(layout.pool_root()).unwrap().unwrap();
+        mark_retained_at(&fx.layout, &req("vs1")).await.unwrap();
+        assert_missing_checkout_pruned(&fx.pools, &lease.worktree_path, &slot).await;
+        let manifest = fx.manifest();
         assert!(!manifest.slots.contains_key(&slot));
         assert!(
             !manifest.bindings.iter().any(|b| b.slot_id == slot),
             "a pruned record must not leave its binding behind"
         );
-        cleanup_test_dirs(&[&base, &remote, &pools]);
     }
 
     #[tokio::test]
@@ -2829,20 +2602,13 @@ mod tests {
         if !git_available() {
             return;
         }
-        let _lock = crate::test_process_env_lock();
-        let identity_url = "https://github.com/acme/held-retained";
-        let (base, remote) = setup_base_with_local_fetch(identity_url);
-        let pools = unique_temp("hr");
-        let layout = layout_for(identity_url, &pools);
-        let first = lease_available_or_create_at(&layout, &base, identity_url, &req("hr1"))
-            .await
-            .unwrap();
+        let _lock = process_env_lock();
+        let fx = PoolFixture::new("https://github.com/acme/held-retained");
+        let first = fx.lease("hr1").await;
         std::fs::write(first.worktree_path.join("WIP.txt"), "dirty\n").unwrap();
-        mark_retained_at(&layout, &req("hr1")).await.unwrap();
+        mark_retained_at(&fx.layout, &req("hr1")).await.unwrap();
 
-        let second = lease_available_or_create_at(&layout, &base, identity_url, &req("hr2"))
-            .await
-            .unwrap();
+        let second = fx.lease("hr2").await;
         assert!(
             !second.reused_available,
             "the pool grows instead of displacing hr1"
@@ -2852,7 +2618,7 @@ mod tests {
             first.worktree_path.join("WIP.txt").is_file(),
             "the stopped session's checkout is left exactly as it was"
         );
-        let manifest = load_manifest_at(layout.pool_root()).unwrap().unwrap();
+        let manifest = fx.manifest();
         assert!(
             manifest
                 .bindings
@@ -2863,15 +2629,14 @@ mod tests {
         );
         assert!(
             retained_binding_for_unissued_reborn_at(
-                &pools,
-                layout.repo_key(),
+                &fx.pools,
+                fx.layout.repo_key(),
                 &req("hr1").session_key
             )
             .await
             .unwrap()
             .is_some()
         );
-        cleanup_test_dirs(&[&base, &remote, &pools]);
     }
 
     #[tokio::test]
@@ -2880,25 +2645,18 @@ mod tests {
             return;
         }
         let _floors = NoIdleFloors::enter();
-        let identity_url = "https://github.com/acme/recycle-retained";
-        let (base, remote) = setup_base_with_local_fetch(identity_url);
-        let pools = unique_temp("rc");
-        let layout = layout_for(identity_url, &pools);
-        let first = lease_available_or_create_at(&layout, &base, identity_url, &req("rc1"))
-            .await
-            .unwrap();
+        let fx = PoolFixture::new("https://github.com/acme/recycle-retained");
+        let first = fx.lease("rc1").await;
         std::fs::write(first.worktree_path.join("WIP.txt"), "dirty\n").unwrap();
-        mark_retained_at(&layout, &req("rc1")).await.unwrap();
+        mark_retained_at(&fx.layout, &req("rc1")).await.unwrap();
 
         // Its slot is where rc1 wakes: a new session grows the pool instead,
         // and only the reclaim sweep gives rc1's disk back, with a record.
-        let second = lease_available_or_create_at(&layout, &base, identity_url, &req("rc2"))
-            .await
-            .unwrap();
+        let second = fx.lease("rc2").await;
         assert!(!second.reused_available);
         assert_ne!(first.slot_id.as_str(), second.slot_id.as_str());
         assert!(first.worktree_path.join("WIP.txt").is_file());
-        let manifest = load_manifest_at(layout.pool_root()).unwrap().unwrap();
+        let manifest = fx.manifest();
         assert!(
             manifest
                 .bindings
@@ -2906,7 +2664,6 @@ mod tests {
                 .any(|b| b.session_key == "rc1" && b.slot_id == first.slot_id.as_str())
         );
 
-        cleanup_test_dirs(&[&base, &remote, &pools]);
     }
 
     #[tokio::test]
@@ -2915,30 +2672,25 @@ mod tests {
             return;
         }
         let _floors = NoIdleFloors::enter();
-        let identity_url = "https://github.com/acme/rehydrate";
-        let (base, remote) = setup_base_with_local_fetch(identity_url);
-        let pools = unique_temp("rh");
-        let layout = layout_for(identity_url, &pools);
-        let lease = lease_available_or_create_at(&layout, &base, identity_url, &req("rh1"))
-            .await
-            .unwrap();
+        let fx = PoolFixture::new("https://github.com/acme/rehydrate");
+        let lease = fx.lease("rh1").await;
         let tree = lease.worktree_path.clone();
         let slot = lease.slot_id.as_str().to_string();
         commit_unpushed_work(&tree, "feat/rest");
         std::fs::write(tree.join("draft.txt"), "uncommitted\n").unwrap();
-        mark_retained_at(&layout, &req("rh1")).await.unwrap();
+        mark_retained_at(&fx.layout, &req("rh1")).await.unwrap();
         let peer = req("rh-peer");
-        transfer_retained_lease_at(&layout, &base, &authority_for(&req("rh1"), &lease.slot_id), &peer).await.unwrap();
-        mark_retained_at(&layout, &peer).await.unwrap();
+        transfer_retained_lease_at(&fx.layout, &fx.base, &authority_for(&req("rh1"), &lease.slot_id), &peer).await.unwrap();
+        mark_retained_at(&fx.layout, &peer).await.unwrap();
 
-        let outcome = reclaim_pool_slots_at(&pools, &PoolLiveness::default(), 8).await;
+        let outcome = reclaim_pool_slots_at(&fx.pools, &PoolLiveness::default(), 8).await;
         assert_eq!(
             outcome.evicted,
             vec![slot.clone()],
             "a resting tree is reclaimed outside the warm budget"
         );
         assert!(!tree.exists());
-        let record = rehydrate_record_for_session_at(&layout, "rh1")
+        let record = rehydrate_record_for_session_at(&fx.layout, "rh1")
             .await
             .unwrap()
             .expect("the reclaimed session is recorded");
@@ -2948,22 +2700,22 @@ mod tests {
         assert!(record.dirty_snapshot);
 
         // No new slot may take the recorded path.
-        let manifest = load_manifest_at(layout.pool_root()).unwrap().unwrap();
-        let reserved = layout
+        let manifest = fx.manifest();
+        let reserved = fx.layout
             .slot_component(&SlotId::parse(&slot).unwrap())
             .to_string();
         let mut offered = vec![SlotId::parse(&slot).unwrap()].into_iter();
-        let fresh = allocate_slot_id(&layout, &manifest, || {
+        let fresh = allocate_slot_id(&fx.layout, &manifest, || {
             offered.next().unwrap_or_else(SlotId::generate)
         })
         .unwrap();
-        assert_ne!(layout.slot_component(&fresh).to_string(), reserved);
+        assert_ne!(fx.layout.slot_component(&fresh).to_string(), reserved);
 
         // Another Instance cannot take the session's checkout.
         let mut stranger = req("rh1");
         stranger.instance_id = "inst-other".into();
         assert_eq!(
-            rehydrate_retained_lease_at(&layout, &base, &record, &stranger)
+            rehydrate_retained_lease_at(&fx.layout, &fx.base, &record, &stranger)
                 .await
                 .unwrap_err()
                 .code,
@@ -2976,20 +2728,20 @@ mod tests {
             run_id: "run-rh1b".into(),
             execution_key: "exec-rh1b".into(),
         };
-        let woken = rehydrate_retained_lease_at(&layout, &base, &record, &successor)
+        let woken = rehydrate_retained_lease_at(&fx.layout, &fx.base, &record, &successor)
             .await
             .unwrap();
         assert_eq!(
             woken.worktree_path, tree,
             "the session wakes at the path its transcript names"
         );
-        assert_eq!(state_of(&layout, &slot), SlotState::Starting);
-        claim_starting_lease_at(&layout, &authority_for(&successor, &lease.slot_id),
+        assert_eq!(state_of(&fx.layout, &slot), SlotState::Starting);
+        claim_starting_lease_at(&fx.layout, &authority_for(&successor, &lease.slot_id),
             &woken.spawn_claim_token, &tree).await.unwrap();
-        let peer_binding = retained_binding_for_session_at(&layout, "rh-peer").await.unwrap();
+        let peer_binding = retained_binding_for_session_at(&fx.layout, "rh-peer").await.unwrap();
         let peer_reborn = LeaseRequest { run_id: "peer-reborn".into(), execution_key: "peer-reborn-exec".into(), ..peer };
-        let peer_lease = rebind_retained_lease_at(&layout, &base, &peer_binding.authority, &peer_reborn).await.unwrap();
-        claim_starting_lease_at(&layout, &authority_for(&peer_reborn, &lease.slot_id),
+        let peer_lease = rebind_retained_lease_at(&fx.layout, &fx.base, &peer_binding.authority, &peer_reborn).await.unwrap();
+        claim_starting_lease_at(&fx.layout, &authority_for(&peer_reborn, &lease.slot_id),
             &peer_lease.spawn_claim_token, &tree).await.unwrap();
         assert_eq!(peer_lease.worktree_path, tree, "all sessions recover the same shared directory");
         let branch = git_cmd()
@@ -3031,13 +2783,12 @@ mod tests {
             "the dirty tree is uncommitted again, not a snapshot commit"
         );
         assert!(
-            rehydrate_record_for_session_at(&layout, "rh1")
+            rehydrate_record_for_session_at(&fx.layout, "rh1")
                 .await
                 .unwrap()
                 .is_none()
         );
 
-        cleanup_test_dirs(&[&base, &remote, &pools]);
     }
 
     fn replacement_for(record: &RehydrateRecord) -> LeaseRequest {
@@ -3091,20 +2842,17 @@ mod tests {
         if !git_available() {
             return;
         }
-        let identity_url = "https://github.com/acme/lost-deleted";
-        let (base, remote) = setup_base_with_local_fetch(identity_url);
-        let pools = unique_temp("ld");
-        let layout = layout_for(identity_url, &pools);
-        let (lease, head) = resting_session_with_commit(&layout, &base, identity_url, "ld1").await;
+        let fx = PoolFixture::new("https://github.com/acme/lost-deleted");
+        let (lease, head) = resting_session_with_commit(&fx.layout, &fx.base, fx.identity_url, "ld1").await;
         let tree = lease.worktree_path.clone();
         std::fs::remove_dir_all(&tree).unwrap();
 
         assert!(
-            record_lost_retained_checkout_at(&layout, &base, "ld1")
+            record_lost_retained_checkout_at(&fx.layout, &fx.base, "ld1")
                 .await
                 .unwrap()
         );
-        let record = rehydrate_record_for_session_at(&layout, "ld1")
+        let record = rehydrate_record_for_session_at(&fx.layout, "ld1")
             .await
             .unwrap()
             .expect("the lost session is recorded");
@@ -3113,25 +2861,24 @@ mod tests {
         assert_eq!(record.branch.as_deref(), Some("feat/lost"));
         assert!(!record.dirty_snapshot);
 
-        rehydrate_at_original_path(&layout, &base, &record, &tree).await;
+        rehydrate_at_original_path(&fx.layout, &fx.base, &record, &tree).await;
         assert_eq!(
             std::fs::read_to_string(tree.join("landed.txt"))
                 .unwrap()
                 .replace("\r\n", "\n"),
             "committed\n"
         );
-        verify_pool_worktree_ownership(&layout, &base, &tree, &lease.slot_id)
+        verify_pool_worktree_ownership(&fx.layout, &fx.base, &tree, &lease.slot_id)
             .await
             .expect("the recreated tree is a locked pool worktree again");
 
         // An intact tree is left alone.
         assert!(
-            !record_lost_retained_checkout_at(&layout, &base, "ld1")
+            !record_lost_retained_checkout_at(&fx.layout, &fx.base, "ld1")
                 .await
                 .unwrap()
         );
 
-        cleanup_test_dirs(&[&base, &remote, &pools]);
     }
 
     #[tokio::test]
@@ -3139,31 +2886,27 @@ mod tests {
         if !git_available() {
             return;
         }
-        let identity_url = "https://github.com/acme/lost-residue";
-        let (base, remote) = setup_base_with_local_fetch(identity_url);
-        let pools = unique_temp("lr");
-        let layout = layout_for(identity_url, &pools);
-        let (lease, head) = resting_session_with_commit(&layout, &base, identity_url, "lr1").await;
+        let fx = PoolFixture::new("https://github.com/acme/lost-residue");
+        let (lease, head) = resting_session_with_commit(&fx.layout, &fx.base, fx.identity_url, "lr1").await;
         let tree = lease.worktree_path.clone();
         // A half-finished delete: the link to git is gone, files remain.
         std::fs::remove_file(tree.join(".git")).unwrap();
         std::fs::write(tree.join("stray.txt"), "residue\n").unwrap();
 
         assert!(
-            record_lost_retained_checkout_at(&layout, &base, "lr1")
+            record_lost_retained_checkout_at(&fx.layout, &fx.base, "lr1")
                 .await
                 .unwrap()
         );
         assert!(!tree.exists(), "residue is cleared for the recreated tree");
-        let record = rehydrate_record_for_session_at(&layout, "lr1")
+        let record = rehydrate_record_for_session_at(&fx.layout, "lr1")
             .await
             .unwrap()
             .unwrap();
         assert_eq!(record.head_oid, head);
-        rehydrate_at_original_path(&layout, &base, &record, &tree).await;
+        rehydrate_at_original_path(&fx.layout, &fx.base, &record, &tree).await;
         assert!(tree.join("landed.txt").is_file());
 
-        cleanup_test_dirs(&[&base, &remote, &pools]);
     }
 
     /// `git worktree remove --force` with a process still writing into the
@@ -3175,40 +2918,36 @@ mod tests {
             return;
         }
         let _floors = NoIdleFloors::enter();
-        let identity_url = "https://github.com/acme/evict-half-removed";
-        let (base, remote) = setup_base_with_local_fetch(identity_url);
-        let pools = unique_temp("eh");
-        let layout = layout_for(identity_url, &pools);
-        let (lease, head) = resting_session_with_commit(&layout, &base, identity_url, "eh1").await;
+        let fx = PoolFixture::new("https://github.com/acme/evict-half-removed");
+        let (lease, head) = resting_session_with_commit(&fx.layout, &fx.base, fx.identity_url, "eh1").await;
         let tree = lease.worktree_path.clone();
         let slot = lease.slot_id.as_str().to_string();
         let admin = read_linked_worktree_admin_pointer(&tree).unwrap();
 
         TEST_UNREGISTER_THEN_FAIL_WORKTREE_REMOVE.with(|c| c.set(true));
-        let outcome = reclaim_pool_slots_at(&pools, &PoolLiveness::default(), 8).await;
+        let outcome = reclaim_pool_slots_at(&fx.pools, &PoolLiveness::default(), 8).await;
         TEST_UNREGISTER_THEN_FAIL_WORKTREE_REMOVE.with(|c| c.set(false));
         assert!(!admin.exists(), "the failpoint dropped git's registration");
         assert_evicted_tree(&outcome, &slot, &tree);
-        let manifest = load_manifest_at(layout.pool_root()).unwrap().unwrap();
+        let manifest = fx.manifest();
         assert!(!manifest.slots.contains_key(&slot));
         assert!(manifest.bindings.iter().all(|b| b.session_key != "eh1"));
 
         // The wake, in the daemon's order: nothing lost to record, no binding
         // to rebind, and the eviction's record rebuilds the checkout.
         assert!(
-            !record_lost_retained_checkout_at(&layout, &base, "eh1")
+            !record_lost_retained_checkout_at(&fx.layout, &fx.base, "eh1")
                 .await
                 .unwrap()
         );
-        assert!(retained_binding_for_session_at(&layout, "eh1").await.is_err());
-        let record = rehydrate_record_for_session_at(&layout, "eh1")
+        assert!(retained_binding_for_session_at(&fx.layout, "eh1").await.is_err());
+        let record = rehydrate_record_for_session_at(&fx.layout, "eh1")
             .await
             .unwrap()
             .expect("the evicted session is recorded");
         assert_eq!(record.head_oid, head);
-        rehydrate_at_original_path(&layout, &base, &record, &tree).await;
+        rehydrate_at_original_path(&fx.layout, &fx.base, &record, &tree).await;
 
-        cleanup_test_dirs(&[&base, &remote, &pools]);
     }
 
     /// What an older daemon left behind after that failure: the eviction's
@@ -3218,13 +2957,10 @@ mod tests {
         if !git_available() {
             return;
         }
-        let identity_url = "https://github.com/acme/half-removed-wake";
-        let (base, remote) = setup_base_with_local_fetch(identity_url);
-        let pools = unique_temp("hw");
-        let layout = layout_for(identity_url, &pools);
-        let (lease, head) = resting_session_with_commit(&layout, &base, identity_url, "hw1").await;
+        let fx = PoolFixture::new("https://github.com/acme/half-removed-wake");
+        let (lease, head) = resting_session_with_commit(&fx.layout, &fx.base, fx.identity_url, "hw1").await;
         let tree = lease.worktree_path.clone();
-        let manifest = load_manifest_at(layout.pool_root()).unwrap().unwrap();
+        let manifest = fx.manifest();
         let binding = manifest
             .bindings
             .iter()
@@ -3239,27 +2975,26 @@ mod tests {
         std::fs::write(tree.join("stray.txt"), "residue\n").unwrap();
 
         // Nothing says these files were preserved: they are kept, loudly.
-        let error = record_lost_retained_checkout_at(&layout, &base, "hw1")
+        let error = record_lost_retained_checkout_at(&fx.layout, &fx.base, "hw1")
             .await
             .unwrap_err();
         assert_eq!(error.code, PoolErrorCode::WorktreeCleanupFailed);
         assert!(tree.join("stray.txt").is_file());
 
-        save_rehydrate_records(&layout, &[record]).unwrap();
+        save_rehydrate_records(&fx.layout, &[record]).unwrap();
         assert!(
-            record_lost_retained_checkout_at(&layout, &base, "hw1")
+            record_lost_retained_checkout_at(&fx.layout, &fx.base, "hw1")
                 .await
                 .unwrap()
         );
         assert!(!tree.exists(), "the half-removed tree is cleared");
-        let record = rehydrate_record_for_session_at(&layout, "hw1")
+        let record = rehydrate_record_for_session_at(&fx.layout, "hw1")
             .await
             .unwrap()
             .expect("the eviction's record is kept, not replaced");
         assert_eq!(record.head_oid, head);
-        rehydrate_at_original_path(&layout, &base, &record, &tree).await;
+        rehydrate_at_original_path(&fx.layout, &fx.base, &record, &tree).await;
 
-        cleanup_test_dirs(&[&base, &remote, &pools]);
     }
 
     #[tokio::test]
@@ -3268,37 +3003,31 @@ mod tests {
             return;
         }
         let _floors = NoIdleFloors::enter();
-        let identity_url = "https://github.com/acme/evict-one-fails";
-        let (base, remote) = setup_base_with_local_fetch(identity_url);
-        let pools = unique_temp("ef");
-        let layout = layout_for(identity_url, &pools);
+        let fx = PoolFixture::new("https://github.com/acme/evict-one-fails");
         let mut leases = Vec::new();
         for session in ["ef1", "ef2"] {
-            let lease = lease_available_or_create_at(&layout, &base, identity_url, &req(session))
-                .await
-                .unwrap();
-            mark_retained_at(&layout, &req(session)).await.unwrap();
+            let lease = fx.lease(session).await;
+            mark_retained_at(&fx.layout, &req(session)).await.unwrap();
             leases.push(lease);
         }
         let (stuck, free) = (&leases[0], &leases[1]);
         let stuck_arg = stuck.worktree_path.display().to_string();
-        run_git(&base, &["worktree", "unlock", &stuck_arg]);
-        run_git(&base, &["worktree", "lock", "--reason", "someone else", &stuck_arg]);
+        run_git(&fx.base, &["worktree", "unlock", &stuck_arg]);
+        run_git(&fx.base, &["worktree", "lock", "--reason", "someone else", &stuck_arg]);
 
-        let outcome = reclaim_pool_slots_at(&pools, &PoolLiveness::default(), 8).await;
+        let outcome = reclaim_pool_slots_at(&fx.pools, &PoolLiveness::default(), 8).await;
         assert_evicted_tree(&outcome, free.slot_id.as_str(), &free.worktree_path);
         assert!(stuck.worktree_path.join(".git").is_file());
-        let manifest = load_manifest_at(layout.pool_root()).unwrap().unwrap();
+        let manifest = fx.manifest();
         assert!(manifest.bindings.iter().any(|b| b.session_key == "ef1"));
         assert!(!manifest.slots.contains_key(free.slot_id.as_str()));
-        let records = load_rehydrate_records(&layout).unwrap();
+        let records = load_rehydrate_records(&fx.layout).unwrap();
         assert!(
             records.iter().all(|r| r.session_key != "ef1"),
             "the kept session wakes in its tree, not from a record"
         );
         assert!(records.iter().any(|r| r.session_key == "ef2"));
 
-        cleanup_test_dirs(&[&base, &remote, &pools]);
     }
 
     #[tokio::test]
@@ -3306,21 +3035,17 @@ mod tests {
         if !git_available() {
             return;
         }
-        let identity_url = "https://github.com/acme/lost-sweep";
-        let (base, remote) = setup_base_with_local_fetch(identity_url);
-        let pools = unique_temp("ls");
-        let layout = layout_for(identity_url, &pools);
-        let (lease, head) = resting_session_with_commit(&layout, &base, identity_url, "ls1").await;
+        let fx = PoolFixture::new("https://github.com/acme/lost-sweep");
+        let (lease, head) = resting_session_with_commit(&fx.layout, &fx.base, fx.identity_url, "ls1").await;
         let slot = lease.slot_id.as_str().to_string();
-        assert_missing_checkout_pruned(&pools, &lease.worktree_path, &slot).await;
-        let record = rehydrate_record_for_session_at(&layout, "ls1")
+        assert_missing_checkout_pruned(&fx.pools, &lease.worktree_path, &slot).await;
+        let record = rehydrate_record_for_session_at(&fx.layout, "ls1")
             .await
             .unwrap()
             .expect("the sweep keeps the session wakeable");
         assert_eq!(record.slot_id, slot);
         assert_eq!(record.head_oid, head);
 
-        cleanup_test_dirs(&[&base, &remote, &pools]);
     }
 
     #[test]
@@ -3353,20 +3078,15 @@ worktree /pools/b\nHEAD 3333333333333333333333333333333333333333\ndetached\n";
         if !git_available() {
             return;
         }
-        let identity_url = "https://github.com/acme/missing-git";
-        let (base, remote) = setup_base_with_local_fetch(identity_url);
-        let pools = unique_temp("mg");
-        let layout = layout_for(identity_url, &pools);
-        let first = lease_available_or_create_at(&layout, &base, identity_url, &req("mg1"))
-            .await
-            .unwrap();
-        return_abandoned_slot_at(&layout, &base, &req("mg1"))
+        let fx = PoolFixture::new("https://github.com/acme/missing-git");
+        let first = fx.lease("mg1").await;
+        return_abandoned_slot_at(&fx.layout, &fx.base, &req("mg1"))
             .await
             .unwrap();
         let leftover = first.worktree_path.clone();
         std::fs::remove_file(leftover.join(".git")).unwrap();
 
-        let second = lease_available_or_create_at(&layout, &base, identity_url, &req("mg2"))
+        let second = lease_available_or_create_at(&fx.layout, &fx.base, fx.identity_url, &req("mg2"))
             .await
             .expect("a new owner/repo lease must not fail closed on leftover cache");
         assert_ne!(first.slot_id.as_str(), second.slot_id.as_str());
@@ -3375,14 +3095,13 @@ worktree /pools/b\nHEAD 3333333333333333333333333333333333333333\ndetached\n";
             !leftover.exists(),
             "managed leftover slot directory must be removed"
         );
-        let manifest = load_manifest_at(layout.pool_root()).unwrap().unwrap();
+        let manifest = fx.manifest();
         assert!(
             !manifest.slots.contains_key(first.slot_id.as_str()),
             "broken idle slot must be dropped from the pool manifest"
         );
         assert!(manifest.slots.contains_key(second.slot_id.as_str()));
 
-        cleanup_test_dirs(&[&base, &remote, &pools]);
     }
 
     #[tokio::test]
@@ -3392,14 +3111,9 @@ worktree /pools/b\nHEAD 3333333333333333333333333333333333333333\ndetached\n";
         }
         // The retained session is cold, so its broken tree is fair game.
         let _floors = NoIdleFloors::enter();
-        let identity_url = "https://github.com/acme/missing-git-retained";
-        let (base, remote) = setup_base_with_local_fetch(identity_url);
-        let pools = unique_temp("mr");
-        let layout = layout_for(identity_url, &pools);
-        let first = lease_available_or_create_at(&layout, &base, identity_url, &req("mr1"))
-            .await
-            .unwrap();
-        mark_retained_at(&layout, &req("mr1")).await.unwrap();
+        let fx = PoolFixture::new("https://github.com/acme/missing-git-retained");
+        let first = fx.lease("mr1").await;
+        mark_retained_at(&fx.layout, &req("mr1")).await.unwrap();
         let leftover = first.worktree_path.clone();
         std::fs::remove_file(leftover.join(".git")).unwrap();
 
@@ -3410,11 +3124,11 @@ worktree /pools/b\nHEAD 3333333333333333333333333333333333333333\ndetached\n";
             run_id: "run-mr1b".into(),
             execution_key: "exec-mr1b".into(),
         };
-        let reborn_err = rebind_retained_lease_at(&layout, &base, &expected, &replacement)
+        let reborn_err = rebind_retained_lease_at(&fx.layout, &fx.base, &expected, &replacement)
             .await
             .unwrap_err();
         assert_eq!(reborn_err.code, PoolErrorCode::WorktreeMissing);
-        let after_reborn = load_manifest_at(layout.pool_root()).unwrap().unwrap();
+        let after_reborn = fx.manifest();
         assert_eq!(
             after_reborn
                 .slots
@@ -3425,27 +3139,26 @@ worktree /pools/b\nHEAD 3333333333333333333333333333333333333333\ndetached\n";
             "exact reborn must fail closed without deleting the missing tree"
         );
 
-        let second = lease_available_or_create_at(&layout, &base, identity_url, &req("mr2"))
+        let second = lease_available_or_create_at(&fx.layout, &fx.base, fx.identity_url, &req("mr2"))
             .await
             .expect("a later new lease must clear the broken retained cache");
         assert_ne!(first.slot_id.as_str(), second.slot_id.as_str());
         assert!(second.worktree_path.join(".git").is_file());
         assert!(!leftover.exists());
-        let manifest = load_manifest_at(layout.pool_root()).unwrap().unwrap();
+        let manifest = fx.manifest();
         assert!(!manifest.slots.contains_key(first.slot_id.as_str()));
         assert!(manifest.slots.contains_key(second.slot_id.as_str()));
         // The resting session can still wake: its checkout was recorded first.
-        let record = rehydrate_record_for_session_at(&layout, "mr1")
+        let record = rehydrate_record_for_session_at(&fx.layout, "mr1")
             .await
             .unwrap()
             .expect("the lost session is recorded for rehydrate");
         assert_eq!(record.slot_id, first.slot_id.as_str());
-        let woken = rehydrate_retained_lease_at(&layout, &base, &record, &replacement_for(&record))
+        let woken = rehydrate_retained_lease_at(&fx.layout, &fx.base, &record, &replacement_for(&record))
             .await
             .unwrap();
         assert_eq!(woken.worktree_path, leftover);
 
-        cleanup_test_dirs(&[&base, &remote, &pools]);
     }
 
     #[test]
@@ -3492,24 +3205,16 @@ worktree /pools/b\nHEAD 3333333333333333333333333333333333333333\ndetached\n";
         if !git_available() {
             return;
         }
-        let identity_url = "https://github.com/acme/fetch-confirm.git";
-        let (base, remote) = setup_base_with_local_fetch(identity_url);
-        let pools = unique_temp("fs");
-        let layout = layout_for(identity_url, &pools);
-        let _ = take_required_fetch_perform_count(&base);
-        let first = lease_available_or_create_at(&layout, &base, identity_url, &req("fs1"))
-            .await
-            .unwrap();
+        let fx = PoolFixture::new("https://github.com/acme/fetch-confirm.git");
+        let _ = take_required_fetch_perform_count(&fx.base);
+        let first = fx.lease("fs1").await;
         // Merged right after the first lease: the very next lease must see it.
-        let merged = commit_on_remote(&remote, "main", "merged");
-        run_git(&remote, &["update-ref", "refs/heads/main", &merged]);
-        let second = lease_available_or_create_at(&layout, &base, identity_url, &req("fs2"))
-            .await
-            .unwrap();
-        assert_eq!(take_required_fetch_perform_count(&base), 2, "each lease asks origin");
+        let merged = commit_on_remote(fx.remote(), "main", "merged");
+        run_git(fx.remote(), &["update-ref", "refs/heads/main", &merged]);
+        let second = fx.lease("fs2").await;
+        assert_eq!(take_required_fetch_perform_count(&fx.base), 2, "each lease asks origin");
         assert_eq!(rev(&second.worktree_path, "HEAD"), merged);
         assert_ne!(rev(&first.worktree_path, "HEAD"), merged);
-        cleanup_test_dirs(&[&pools, &base, &remote]);
     }
 
     /// Origin renames its default branch from `main` to `trunk`; the checkout
@@ -3545,7 +3250,6 @@ worktree /pools/b\nHEAD 3333333333333333333333333333333333333333\ndetached\n";
             assert_eq!(lease.base_ref, "origin/trunk");
             assert_eq!(rev(&lease.worktree_path, "HEAD"), trunk);
             assert_eq!(rev(&base, "origin/HEAD"), trunk, "local note follows origin");
-            cleanup_test_dirs(&[&pools, &base, &remote]);
         }
     }
 
@@ -3554,17 +3258,13 @@ worktree /pools/b\nHEAD 3333333333333333333333333333333333333333\ndetached\n";
         if !git_available() {
             return;
         }
-        let identity_url = "https://github.com/acme/no-default.git";
-        let (base, remote) = setup_base_with_local_fetch(identity_url);
-        let pools = unique_temp("nd");
-        let layout = layout_for(identity_url, &pools);
+        let fx = PoolFixture::new("https://github.com/acme/no-default.git");
         // Origin's HEAD names a branch that does not exist; origin/main is still cached locally.
-        run_git(&remote, &["symbolic-ref", "HEAD", "refs/heads/gone"]);
-        let error = lease_available_or_create_at(&layout, &base, identity_url, &req("nd1"))
+        run_git(fx.remote(), &["symbolic-ref", "HEAD", "refs/heads/gone"]);
+        let error = lease_available_or_create_at(&fx.layout, &fx.base, fx.identity_url, &req("nd1"))
             .await
             .expect_err("no confirmed default branch, no lease");
         assert_eq!(error.code, PoolErrorCode::BaseRefUnresolved, "{error}");
-        cleanup_test_dirs(&[&pools, &base, &remote]);
     }
 
     #[tokio::test]
@@ -3573,7 +3273,7 @@ worktree /pools/b\nHEAD 3333333333333333333333333333333333333333\ndetached\n";
             return;
         }
         let identity_url = "https://github.com/acme/fetch-join.git";
-        let (base, remote) = setup_base_with_local_fetch(identity_url);
+        let (base, _remote) = setup_base_with_local_fetch(identity_url);
         let _ = take_required_fetch_perform_count(&base);
         let left = required_fetch_and_resolve(&base);
         let right = required_fetch_and_resolve(&base);
@@ -3587,7 +3287,6 @@ worktree /pools/b\nHEAD 3333333333333333333333333333333333333333\ndetached\n";
             1,
             "two waiters must share one origin fetch"
         );
-        cleanup_test_dirs(&[&base, &remote]);
     }
 
     #[test]
@@ -3706,7 +3405,7 @@ worktree /pools/b\nHEAD 3333333333333333333333333333333333333333\ndetached\n";
     #[tokio::test]
     async fn rejected_fetch_preserves_git_stderr() {
         if !git_available() { return; }
-        let (base, remote) = setup_base_with_local_fetch("https://github.com/acme/rejected-fetch");
+        let (base, _remote) = setup_base_with_local_fetch("https://github.com/acme/rejected-fetch");
         // The tracking ref has a local-only descendant; fetching the remote
         // branch back to its ancestor must fail without any forced ref update.
         run_git(&base, &["-c", "user.email=t@t", "-c", "user.name=t", "commit", "--allow-empty", "-qm", "local-only"]);
@@ -3719,7 +3418,6 @@ worktree /pools/b\nHEAD 3333333333333333333333333333333333333333\ndetached\n";
         assert!(error.message.contains("[rejected]"), "{error}");
         assert!(error.message.contains("non-fast-forward"), "{error}");
         assert!(!error.message.contains("git command failed"), "{error}");
-        cleanup_test_dirs(&[&base, &remote]);
     }
 
     #[tokio::test]
@@ -3748,16 +3446,15 @@ worktree /pools/b\nHEAD 3333333333333333333333333333333333333333\ndetached\n";
             let fresh = lease_available_or_create_at(&layout, &base, identity, &req("fresh"))
                 .await.unwrap();
             for (path, reference, expected) in [
-                (&base, "origin/main", &target), (&base, "HEAD", &local),
-                (&active.worktree_path, "HEAD", &original),
-                (&fresh.worktree_path, "HEAD", &target),
+                (base.path(), "origin/main", &target), (base.path(), "HEAD", &local),
+                (active.worktree_path.as_path(), "HEAD", &original),
+                (fresh.worktree_path.as_path(), "HEAD", &target),
             ] {
                 assert_eq!(git(path, &["rev-parse", reference], GIT_LOCAL_TIMEOUT).await.unwrap(), *expected);
             }
             assert_eq!(std::fs::read_to_string(base.join("README.md")).unwrap(), "local work\n");
             assert_eq!(std::fs::read_to_string(active.worktree_path.join("README.md")).unwrap(), "active work\n");
             assert_eq!(std::fs::read_to_string(fresh.worktree_path.join("README.md")).unwrap(), original_content);
-            cleanup_test_dirs(&[&pools, &base, &remote]);
         }
     }
 
@@ -3815,7 +3512,6 @@ worktree /pools/b\nHEAD 3333333333333333333333333333333333333333\ndetached\n";
         assert_eq!(err.code, PoolErrorCode::WorktreeCreateFailed);
         assert!(err.message.contains("already exists"), "{err}");
         assert!(err.message.contains("fatal:"), "{err}");
-        let _ = std::fs::remove_dir_all(&base);
     }
 
     #[tokio::test]
@@ -3824,8 +3520,8 @@ worktree /pools/b\nHEAD 3333333333333333333333333333333333333333\ndetached\n";
             return;
         }
         let identity_url = "https://github.com/acme/pin-base";
-        let (base, remote) = setup_base_with_local_fetch(identity_url);
-        let (workspace, workspace_remote) = setup_base_with_local_fetch(identity_url);
+        let (base, _remote) = setup_base_with_local_fetch(identity_url);
+        let (workspace, _workspace_remote) = setup_base_with_local_fetch(identity_url);
         // Distinct HEAD so a workspace-local fetch cannot be checked out in
         // the pinned parent's object store (Windows commits are rarely same-second).
         std::fs::write(workspace.join("README.md"), "workspace-distinct\n").unwrap();
@@ -3855,7 +3551,6 @@ worktree /pools/b\nHEAD 3333333333333333333333333333333333333333\ndetached\n";
             &canonicalize_pool_base_path(&base).unwrap()
         ));
 
-        cleanup_test_dirs(&[&base, &remote, &workspace, &workspace_remote, &pools]);
     }
 
     #[tokio::test]
@@ -3864,8 +3559,8 @@ worktree /pools/b\nHEAD 3333333333333333333333333333333333333333\ndetached\n";
             return;
         }
         let identity_url = "https://github.com/acme/foreign-parent";
-        let (base, remote) = setup_base_with_local_fetch(identity_url);
-        let (other_base, other_remote) = setup_base_with_local_fetch(identity_url);
+        let (base, _remote) = setup_base_with_local_fetch(identity_url);
+        let (other_base, _other_remote) = setup_base_with_local_fetch(identity_url);
         let pools = unique_temp("fp");
         let layout = layout_for(identity_url, &pools);
         let first = lease_available_or_create_at(&layout, &base, identity_url, &req("fp1"))
@@ -3889,7 +3584,6 @@ worktree /pools/b\nHEAD 3333333333333333333333333333333333333333\ndetached\n";
             "foreign-parent leftover must be detached"
         );
 
-        cleanup_test_dirs(&[&base, &remote, &other_base, &other_remote, &pools]);
     }
 
     #[tokio::test]
@@ -3897,32 +3591,24 @@ worktree /pools/b\nHEAD 3333333333333333333333333333333333333333\ndetached\n";
         if !git_available() {
             return;
         }
-        let identity_url = "https://github.com/acme/readmit";
-        let (base, remote) = setup_base_with_local_fetch(identity_url);
-        let pools = unique_temp("ra");
-        let layout = layout_for(identity_url, &pools);
-        let first = lease_available_or_create_at(&layout, &base, identity_url, &req("ra1"))
+        let fx = PoolFixture::new("https://github.com/acme/readmit");
+        let first = fx.lease("ra1").await;
+        return_abandoned_slot_at(&fx.layout, &fx.base, &req("ra1"))
             .await
             .unwrap();
-        return_abandoned_slot_at(&layout, &base, &req("ra1"))
-            .await
-            .unwrap();
-        let mut manifest = load_manifest_at(layout.pool_root()).unwrap().unwrap();
+        let mut manifest = fx.manifest();
         let slot = manifest.slots.get_mut(first.slot_id.as_str()).unwrap();
         slot.state = SlotState::Quarantined;
         slot.quarantine_code = Some(PoolErrorCode::VerifyFailed);
-        save_manifest_at(layout.pool_root(), &manifest).unwrap();
+        save_manifest_at(fx.layout.pool_root(), &manifest).unwrap();
 
-        let second = lease_available_or_create_at(&layout, &base, identity_url, &req("ra2"))
-            .await
-            .unwrap();
+        let second = fx.lease("ra2").await;
         assert_eq!(first.slot_id.as_str(), second.slot_id.as_str());
-        let manifest = load_manifest_at(layout.pool_root()).unwrap().unwrap();
+        let manifest = fx.manifest();
         let slot = manifest.slots.get(first.slot_id.as_str()).unwrap();
         assert_eq!(slot.state, SlotState::Starting);
         assert_eq!(slot.quarantine_code, None);
 
-        cleanup_test_dirs(&[&base, &remote, &pools]);
     }
 
     /// A reborn whose Hub carried no pool authority must still find the exact
@@ -3950,7 +3636,7 @@ worktree /pools/b\nHEAD 3333333333333333333333333333333333333333\ndetached\n";
             "the lookup must not create a pool for an unpooled repo"
         );
 
-        let (base, remote) = setup_base_with_local_fetch(identity_url);
+        let (base, _remote) = setup_base_with_local_fetch(identity_url);
         let layout = layout_for(identity_url, &pools);
         let lease = lease_available_or_create_at(&layout, &base, identity_url, &req("ur1"))
             .await
@@ -4022,7 +3708,6 @@ worktree /pools/b\nHEAD 3333333333333333333333333333333333333333\ndetached\n";
         assert_eq!(recorded.authority.slot_id, lease.slot_id.as_str());
         assert_eq!(recorded.authority.instance_id, "inst-ur1");
 
-        cleanup_test_dirs(&[&base, &remote, &pools]);
     }
 
     include!("repo_pool_handoff_tests.rs");

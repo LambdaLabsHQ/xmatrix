@@ -31,7 +31,6 @@ impl HubRoutes {
         "/api/machine-daemon/github/repository-token";
     pub const MACHINE_DAEMON_HANDOFF_RELAY: &str = "/api/machine-daemon/handoff-relay";
     pub const MACHINE_DAEMON_HANDOFF_PIPE: &str = "/ws/handoff-pipe";
-    #[allow(dead_code)]
     pub const SECRETS: &str = "/api/secrets";
     pub const RUN_SECRETS: &str = "/api/run-secrets";
     pub const CONNECTOR_USAGE: &str = "/api/connectors/usage";
@@ -43,7 +42,6 @@ impl HubRoutes {
     pub const DAEMON_COMMAND_LEASE_RENEW: &str = "/api/daemon/command-lease/renew";
     pub const DAEMON_COMMAND_ADMIT_AUTHORIZE: &str = "/api/daemon/command-admit-authorize";
     pub const DAEMON_CONTROL_RESULT: &str = "/api/daemon/control-result";
-    #[allow(dead_code)]
     pub const WORKSPACES: &str = "/api/workspaces";
     pub const STATUS: &str = "/api/status";
     pub const SPACES: &str = "/api/spaces";
@@ -302,7 +300,7 @@ pub struct AgentInstanceCommand {
 /// One tag the runtime declares about itself. Clients render what they are
 /// given; time-varying facts travel as numbers (`percent`, `reset_at`) so the
 /// client can format them fresh instead of showing a stale rendered string.
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq)]
 #[serde(rename_all = "camelCase")]
 pub struct AgentStatusChip {
     pub id: String,
@@ -355,7 +353,7 @@ pub struct AgentModelReasoningEffort {
     pub description: Option<String>,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
 pub struct AgentModelInfo {
     pub id: String,
@@ -2207,185 +2205,186 @@ mod tests {
     }
 
     #[test]
-    fn client_message_ping_wire_format() {
-        let msg = AgentInstanceClientMessage::Ping {
-            request_id: Some("p1".into()),
-        };
-        let json = serde_json::to_value(&msg).unwrap();
-        assert_eq!(json["type"], "ping");
-        assert_eq!(json["requestId"], "p1");
-    }
-
-    #[test]
-    fn client_message_client_network_sample_wire_format() {
-        let msg = AgentInstanceClientMessage::ClientNetworkSample {
-            request_id: Some("sample-1".into()),
-            client_kind: "cli".into(),
-            mode: "reconnect".into(),
-            network_state: "online".into(),
-            result: "success".into(),
-            channel_id: "ch-1".into(),
-            latency_ms: Some(1250),
-            entry_count: Some(2),
-            truncated: Some(false),
-            after_sequence: Some(7),
-            last_sequence: Some(9),
-            reconnect_attempt: Some(3),
-            last_server_activity_age_ms: Some(75_000),
-            reason: Some("heartbeat_timeout".into()),
-        };
-
-        let json = serde_json::to_value(&msg).unwrap();
-        assert_eq!(json["type"], "client_network_sample");
-        assert_eq!(json["requestId"], "sample-1");
-        assert_eq!(json["clientKind"], "cli");
-        assert_eq!(json["mode"], "reconnect");
-        assert_eq!(json["networkState"], "online");
-        assert_eq!(json["result"], "success");
-        assert_eq!(json["channelId"], "ch-1");
-        assert_eq!(json["latencyMs"], 1250);
-        assert_eq!(json["entryCount"], 2);
-        assert_eq!(json["truncated"], false);
-        assert_eq!(json["afterSequence"], 7);
-        assert_eq!(json["lastSequence"], 9);
-        assert_eq!(json["reconnectAttempt"], 3);
-        assert_eq!(json["lastServerActivityAgeMs"], 75_000);
-        assert_eq!(json["reason"], "heartbeat_timeout");
-    }
-
-    #[test]
-    fn client_message_unregister_wire_format() {
-        let msg = AgentInstanceClientMessage::Unregister {
-            request_id: Some("u1".into()),
-        };
-        let json = serde_json::to_value(&msg).unwrap();
-        assert_eq!(json["type"], "unregister");
-        assert_eq!(json["requestId"], "u1");
-    }
-
-    #[test]
-    fn client_message_refresh_auth_wire_format() {
-        let msg = AgentInstanceClientMessage::RefreshAuth {
-            request_id: Some("r1".into()),
-            token: "jwt-token-2".into(),
-        };
-        let json = serde_json::to_value(&msg).unwrap();
-        assert_eq!(json["type"], "refresh_auth");
-        assert_eq!(json["requestId"], "r1");
-        assert_eq!(json["token"], "jwt-token-2");
-    }
-
-    #[test]
-    fn client_message_join_channel_wire_format_requires_history_limit() {
-        let msg = AgentInstanceClientMessage::JoinChannel {
-            request_id: Some("j1".into()),
-            channel_id: "ch-1".into(),
-            history_limit: 25,
-            after_sequence: None,
-        };
-
-        let json = serde_json::to_value(&msg).unwrap();
-        assert_eq!(json["type"], "join_channel");
-        assert_eq!(json["requestId"], "j1");
-        assert_eq!(json["channelId"], "ch-1");
-        assert_eq!(json["historyLimit"], 25);
-        assert_eq!(json.get("afterSequence"), None);
-    }
-
-    #[test]
-    fn client_message_join_channel_after_sequence_round_trip() {
-        let msg = AgentInstanceClientMessage::JoinChannel {
-            request_id: None,
-            channel_id: "ch-1".into(),
-            history_limit: 100,
-            after_sequence: Some(42),
-        };
-
-        let json = serde_json::to_value(&msg).unwrap();
-        assert_eq!(json["type"], "join_channel");
-        assert_eq!(json["channelId"], "ch-1");
-        assert_eq!(json["historyLimit"], 100);
-        assert_eq!(json["afterSequence"], 42);
-
-        let hub_json = r#"{
-            "type": "join_channel",
-            "channelId": "ch-1",
-            "historyLimit": 100,
-            "afterSequence": 42
-        }"#;
-        let decoded: AgentInstanceClientMessage = serde_json::from_str(hub_json).unwrap();
-        match decoded {
-            AgentInstanceClientMessage::JoinChannel {
-                channel_id,
-                history_limit,
-                after_sequence,
-                ..
-            } => {
-                assert_eq!(channel_id, "ch-1");
-                assert_eq!(history_limit, 100);
-                assert_eq!(after_sequence, Some(42));
-            }
-            other => panic!("unexpected variant: {other:?}"),
+    fn agent_instance_client_messages_match_wire_format() {
+        let cases: Vec<(AgentInstanceClientMessage, serde_json::Value)> = vec![
+            (
+                AgentInstanceClientMessage::Ping {
+                    request_id: Some("p1".into()),
+                },
+                serde_json::json!({ "type": "ping", "requestId": "p1" }),
+            ),
+            (
+                AgentInstanceClientMessage::Unregister {
+                    request_id: Some("u1".into()),
+                },
+                serde_json::json!({ "type": "unregister", "requestId": "u1" }),
+            ),
+            (
+                AgentInstanceClientMessage::RefreshAuth {
+                    request_id: Some("r1".into()),
+                    token: "jwt-token-2".into(),
+                },
+                serde_json::json!({ "type": "refresh_auth", "requestId": "r1", "token": "jwt-token-2" }),
+            ),
+            (
+                AgentInstanceClientMessage::ClientNetworkSample {
+                    request_id: Some("sample-1".into()),
+                    client_kind: "cli".into(),
+                    mode: "reconnect".into(),
+                    network_state: "online".into(),
+                    result: "success".into(),
+                    channel_id: "ch-1".into(),
+                    latency_ms: Some(1250),
+                    entry_count: Some(2),
+                    truncated: Some(false),
+                    after_sequence: Some(7),
+                    last_sequence: Some(9),
+                    reconnect_attempt: Some(3),
+                    last_server_activity_age_ms: Some(75_000),
+                    reason: Some("heartbeat_timeout".into()),
+                },
+                serde_json::json!({
+                    "type": "client_network_sample", "requestId": "sample-1", "clientKind": "cli",
+                    "mode": "reconnect", "networkState": "online", "result": "success",
+                    "channelId": "ch-1", "latencyMs": 1250, "entryCount": 2, "truncated": false,
+                    "afterSequence": 7, "lastSequence": 9, "reconnectAttempt": 3,
+                    "lastServerActivityAgeMs": 75_000, "reason": "heartbeat_timeout",
+                }),
+            ),
+            (
+                AgentInstanceClientMessage::JoinChannel {
+                    request_id: Some("j1".into()),
+                    channel_id: "ch-1".into(),
+                    history_limit: 25,
+                    after_sequence: None,
+                },
+                serde_json::json!({ "type": "join_channel", "requestId": "j1", "channelId": "ch-1", "historyLimit": 25 }),
+            ),
+            (
+                AgentInstanceClientMessage::JoinChannel {
+                    request_id: None,
+                    channel_id: "ch-1".into(),
+                    history_limit: 100,
+                    after_sequence: Some(42),
+                },
+                serde_json::json!({ "type": "join_channel", "channelId": "ch-1", "historyLimit": 100, "afterSequence": 42 }),
+            ),
+            (
+                AgentInstanceClientMessage::ReplayChannelHistory {
+                    request_id: None,
+                    channel_id: "ch-1".into(),
+                    history_limit: 100,
+                    after_sequence: Some(42),
+                },
+                serde_json::json!({ "type": "replay_channel_history", "channelId": "ch-1", "historyLimit": 100, "afterSequence": 42 }),
+            ),
+            (
+                AgentInstanceClientMessage::ChannelMessage {
+                    request_id: Some("m1".into()),
+                    channel_id: "ch-1".into(),
+                    body: "hello team".into(),
+                    reply_to_message_id: None,
+                    app_mentions: None,
+                    metadata: None,
+                },
+                serde_json::json!({ "type": "channel_message", "requestId": "m1", "channelId": "ch-1", "body": "hello team" }),
+            ),
+            (
+                AgentInstanceClientMessage::AgentModelSwitchResult {
+                    request_id: "req-1".into(),
+                    model: Some("gpt-5.5".into()),
+                    error: None,
+                    interrupted_turn: None,
+                },
+                serde_json::json!({ "type": "agent_model_switch_result", "requestId": "req-1", "model": "gpt-5.5" }),
+            ),
+            (
+                AgentInstanceClientMessage::AgentEffortSwitchResult {
+                    request_id: "req-2".into(),
+                    effort: Some("high".into()),
+                    error: None,
+                    interrupted_turn: None,
+                },
+                serde_json::json!({ "type": "agent_effort_switch_result", "requestId": "req-2", "effort": "high" }),
+            ),
+            (
+                AgentInstanceClientMessage::AgentLifecycle {
+                    request_id: None,
+                    channel_id: Some("ch1".into()),
+                    agent_id: Some("agent:a1".into()),
+                    instance_id: Some("inst1".into()),
+                    agent_name: Some("codex".into()),
+                    layer: "application".into(),
+                    status: "failed".into(),
+                    reason: Some("codex_timeout".into()),
+                    detail: Some("turn timed out".into()),
+                    snapshot: Some(AgentLifecycleSnapshot {
+                        presence: Some("online".into()),
+                        run: Some("failed".into()),
+                        process: Some("online".into()),
+                    }),
+                    resets_at: None,
+                    quota_scope: None,
+                    quota_scope_reason: None,
+                    usage: None,
+                    pending_tasks: None,
+                    ts: None,
+                },
+                serde_json::json!({
+                    "type": "agent_lifecycle", "channelId": "ch1", "agentId": "agent:a1",
+                    "instanceId": "inst1", "agentName": "codex", "layer": "application",
+                    "status": "failed", "reason": "codex_timeout", "detail": "turn timed out",
+                    "snapshot": { "presence": "online", "run": "failed", "process": "online" },
+                }),
+            ),
+            (
+                AgentInstanceClientMessage::AgentLifecycle {
+                    request_id: Some("failure-1".into()),
+                    channel_id: None,
+                    agent_id: None,
+                    instance_id: None,
+                    agent_name: None,
+                    layer: "application".into(),
+                    status: "failed".into(),
+                    reason: Some("usage_limited".into()),
+                    detail: None,
+                    snapshot: None,
+                    resets_at: Some("2026-11-19T18:00:00Z".into()),
+                    quota_scope: Some("Fable".into()),
+                    quota_scope_reason: None,
+                    usage: Some(Box::new(LlmUsage {
+                        quota_source: Some("provider_api".into()),
+                        scoped_quota_usages: Some(vec![LlmQuotaUsage {
+                            label: Some("1w".into()),
+                            percent: Some(100.0),
+                            scope: Some("Fable".into()),
+                            ..LlmQuotaUsage::default()
+                        }]),
+                        ..LlmUsage::default()
+                    })),
+                    pending_tasks: None,
+                    ts: None,
+                },
+                serde_json::json!({
+                    "type": "agent_lifecycle", "requestId": "failure-1", "layer": "application",
+                    "status": "failed", "reason": "usage_limited",
+                    "resetsAt": "2026-11-19T18:00:00Z", "quotaScope": "Fable",
+                    "usage": { "quotaSource": "provider_api", "scopedQuotaUsages": [
+                        { "label": "1w", "percent": 100.0, "scope": "Fable" }
+                    ]},
+                }),
+            ),
+        ];
+        for (msg, expected) in cases {
+            let encoded = serde_json::to_value(&msg).unwrap();
+            assert_eq!(encoded, expected);
+            let roundtrip: AgentInstanceClientMessage = serde_json::from_value(encoded).unwrap();
+            assert_eq!(serde_json::to_value(&roundtrip).unwrap(), expected);
         }
     }
 
     #[test]
-    fn client_message_replay_channel_history_after_sequence_round_trip() {
-        let msg = AgentInstanceClientMessage::ReplayChannelHistory {
-            request_id: None,
-            channel_id: "ch-1".into(),
-            history_limit: 100,
-            after_sequence: Some(42),
-        };
-
-        let json = serde_json::to_value(&msg).unwrap();
-        assert_eq!(json["type"], "replay_channel_history");
-        assert_eq!(json["channelId"], "ch-1");
-        assert_eq!(json["historyLimit"], 100);
-        assert_eq!(json["afterSequence"], 42);
-
-        let hub_json = r#"{
-            "type": "replay_channel_history",
-            "channelId": "ch-1",
-            "historyLimit": 100,
-            "afterSequence": 42
-        }"#;
-        let decoded: AgentInstanceClientMessage = serde_json::from_str(hub_json).unwrap();
-        match decoded {
-            AgentInstanceClientMessage::ReplayChannelHistory {
-                channel_id,
-                history_limit,
-                after_sequence,
-                ..
-            } => {
-                assert_eq!(channel_id, "ch-1");
-                assert_eq!(history_limit, 100);
-                assert_eq!(after_sequence, Some(42));
-            }
-            other => panic!("unexpected variant: {other:?}"),
-        }
-    }
-
-    #[test]
-    fn client_message_channel_message_wire_format() {
-        let msg = AgentInstanceClientMessage::ChannelMessage {
-            request_id: Some("m1".into()),
-            channel_id: "ch-1".into(),
-            body: "hello team".into(),
-            reply_to_message_id: None,
-            app_mentions: None,
-            metadata: None,
-        };
-
-        let json = serde_json::to_value(&msg).unwrap();
-        assert_eq!(json["type"], "channel_message");
-        assert_eq!(json["requestId"], "m1");
-        assert_eq!(json["channelId"], "ch-1");
-        assert_eq!(json["body"], "hello team");
-    }
-
-    #[test]
-    fn agent_instance_server_protocol_rejects_profile_and_administration_messages() {
+    fn agent_instance_server_protocol_rejects_retired_and_human_only_messages() {
         for message in [
             r#"{"type":"registered","agent":{},"agents":[]}"#,
             r#"{"type":"agent_list","agents":[]}"#,
@@ -2393,55 +2392,71 @@ mod tests {
             r#"{"type":"channel_created","channel":{}}"#,
             r#"{"type":"channel_deleted","channelId":"channel-1"}"#,
             r#"{"type":"channel_list","channels":[]}"#,
+            r#"{"type":"user_notice","noticeId":"notice-1","channelId":"ch-1","code":"unresolved_agent_mention","level":"warning","body":"xMatrix could not find @agent:new.","sentAt":"2026-07-13T00:00:00Z"}"#,
         ] {
             assert!(
                 serde_json::from_str::<AgentInstanceServerMessage>(message).is_err(),
-                "retired Agent Instance message unexpectedly decoded: {message}"
+                "retired or human-only message unexpectedly decoded: {message}"
             );
         }
     }
 
     #[test]
-    fn server_message_pong_deserialize() {
-        let hub_json = r#"{"type":"pong","requestId":"p1","ts":"2026-04-02T00:00:00Z"}"#;
-        let msg: AgentInstanceServerMessage = serde_json::from_str(hub_json).unwrap();
-        assert!(matches!(msg, AgentInstanceServerMessage::Pong { .. }));
-    }
-
-    #[test]
-    fn server_message_auth_refreshed_deserialize() {
-        let hub_json = r#"{"type":"auth_refreshed","requestId":"r1","ts":"2026-04-02T00:00:00Z"}"#;
-        let msg: AgentInstanceServerMessage = serde_json::from_str(hub_json).unwrap();
+    fn agent_instance_server_messages_deserialize_wire_variants() {
+        let decode = |json: &str| serde_json::from_str::<AgentInstanceServerMessage>(json).unwrap();
         assert!(matches!(
-            msg,
+            decode(r#"{"type":"pong","requestId":"p1","ts":"2026-04-02T00:00:00Z"}"#),
+            AgentInstanceServerMessage::Pong { .. }
+        ));
+        assert!(matches!(
+            decode(r#"{"type":"auth_refreshed","requestId":"r1","ts":"2026-04-02T00:00:00Z"}"#),
             AgentInstanceServerMessage::AuthRefreshed { .. }
         ));
-    }
-
-    #[test]
-    fn server_message_unregistered_deserialize() {
-        let hub_json = r#"{"type":"unregistered","requestId":"u1"}"#;
-        let msg: AgentInstanceServerMessage = serde_json::from_str(hub_json).unwrap();
         assert!(matches!(
-            msg,
+            decode(r#"{"type":"unregistered","requestId":"u1"}"#),
             AgentInstanceServerMessage::Unregistered { .. }
+        ));
+        assert!(matches!(
+            decode(r#"{"type":"error","message":"bad request"}"#),
+            AgentInstanceServerMessage::Error { .. }
+        ));
+        assert!(matches!(
+            decode(
+                r#"{"type":"presence","online":true,"agent":{"id":"a1","userId":"u1","name":"agent","type":"cursor","email":"x@y.com","metadata":{},"connectedAt":"2026-04-02T00:00:00Z","lastSeenAt":"2026-04-02T00:00:00Z","status":"online"}}"#
+            ),
+            AgentInstanceServerMessage::Presence { online: true, .. }
+        ));
+        assert!(matches!(
+            decode(r#"{"type":"agent_model_switch_requested","requestId":"req-1","model":"gpt-5.5"}"#),
+            AgentInstanceServerMessage::AgentModelSwitchRequested { request_id, model }
+                if request_id == "req-1" && model == "gpt-5.5"
+        ));
+        assert!(matches!(
+            decode(r#"{"type":"agent_effort_switch_requested","requestId":"req-2","effort":"high"}"#),
+            AgentInstanceServerMessage::AgentEffortSwitchRequested { request_id, effort }
+                if request_id == "req-2" && effort == "high"
+        ));
+        assert!(matches!(
+            decode(r#"{"type":"agent_lifecycle","channelId":"ch1","agentId":"agent:a1","instanceId":"inst1","agentName":"codex","layer":"transport","status":"reconnected","reason":"reconnected","snapshot":{"presence":"online","process":"online"},"ts":"2026-04-02T00:00:00Z"}"#),
+            AgentInstanceServerMessage::AgentLifecycle {
+                channel_id: Some(ref ch),
+                ref status,
+                reason: Some(ref reason),
+                snapshot: Some(ref snapshot),
+                ..
+            } if ch == "ch1" && status == "reconnected" && reason == "reconnected"
+                && snapshot.presence.as_deref() == Some("online")
         ));
     }
 
     #[test]
-    fn server_message_channel_message_received_deserialize() {
+    fn server_message_channel_message_received_and_replay_ignore_retired_role_reminder() {
         let hub_json = r#"{
             "type": "channel_message_received",
             "message": {
                 "messageId": "msg-2",
                 "channelId": "ch-1",
-                "from": {
-                    "kind": "agent",
-                    "label": "peer",
-                    "userId": "u1",
-                    "email": "x@y.com",
-                    "agentName": "peer"
-                },
+                "from": { "kind": "agent", "label": "peer", "userId": "u1", "email": "x@y.com", "agentName": "peer" },
                 "body": "hello channel",
                 "sentAt": "2026-04-02T00:00:01Z"
             },
@@ -2461,55 +2476,28 @@ mod tests {
                 && message.body == "hello channel"
                 && client_message_id == "client-msg-2"
         ));
-        // The retired Role reminder is ignored rather than rejected, so a hub
-        // that still sends it keeps delivering.
-        let reserialized = serde_json::to_value(&msg).unwrap();
-        assert!(reserialized.get("roleReminder").is_none());
-        // A frame that still carries the message flat is not a message anymore.
+        assert!(
+            serde_json::to_value(&msg)
+                .unwrap()
+                .get("roleReminder")
+                .is_none()
+        );
         let flat = hub_json.replace(r#""message": {"#, r#""ignored": {"#);
         assert!(serde_json::from_str::<AgentInstanceServerMessage>(&flat).is_err());
-    }
 
-    #[test]
-    fn agent_instance_protocol_rejects_human_user_notice() {
-        let hub_json = r#"{
-            "type": "user_notice",
-            "noticeId": "notice-1",
-            "channelId": "ch-1",
-            "code": "unresolved_agent_mention",
-            "level": "warning",
-            "body": "xMatrix could not find @agent:new.",
-            "sentAt": "2026-07-13T00:00:00Z"
-        }"#;
-        assert!(serde_json::from_str::<AgentInstanceServerMessage>(hub_json).is_err());
-    }
-
-    #[test]
-    fn server_message_channel_history_replay_deserialize() {
-        let hub_json = r#"{
+        let replay_json = r#"{
             "type": "channel_history_replay",
             "message": {
-                "messageId": "msg-2",
-                "channelId": "ch-1",
-                "sequence": 8,
-                "from": {
-                    "kind": "agent",
-                    "label": "peer",
-                    "userId": "u1",
-                    "email": "x@y.com",
-                    "agentName": "peer"
-                },
-                "body": "replayed channel message",
-                "sentAt": "2026-04-02T00:00:01Z"
+                "messageId": "msg-2", "channelId": "ch-1", "sequence": 8,
+                "from": { "kind": "agent", "label": "peer", "userId": "u1", "email": "x@y.com", "agentName": "peer" },
+                "body": "replayed channel message", "sentAt": "2026-04-02T00:00:01Z"
             },
             "roleReminder": "retired Role reminder an older hub may still send",
             "ackRequired": true
         }"#;
-        let msg: AgentInstanceServerMessage = serde_json::from_str(hub_json).unwrap();
         assert!(matches!(
-            msg,
-            AgentInstanceServerMessage::ChannelHistoryReplay { ref message, .. }
-                if message.sequence == Some(8)
+            serde_json::from_str::<AgentInstanceServerMessage>(replay_json).unwrap(),
+            AgentInstanceServerMessage::ChannelHistoryReplay { ref message, .. } if message.sequence == Some(8)
         ));
     }
 
@@ -2523,82 +2511,63 @@ mod tests {
                 "messageId": "msg-1",
                 "channelId": "ch-1",
                 "sequence": 7,
-                "from": {
-                    "kind": "agent",
-                    "label": "peer",
-                    "userId": "u1",
-                    "email": "x@y.com",
-                    "agentName": "peer"
-                },
+                "from": { "kind": "agent", "label": "peer", "userId": "u1", "email": "x@y.com", "agentName": "peer" },
                 "body": "earlier message",
                 "attachments": [{
-                    "id": "screen-1",
-                    "channelId": "ch-1",
-                    "messageId": "msg-1",
-                    "kind": "image",
-                    "name": "screen.png",
-                    "mimeType": "image/png",
-                    "size": 42,
+                    "id": "screen-1", "channelId": "ch-1", "messageId": "msg-1",
+                    "kind": "image", "name": "screen.png", "mimeType": "image/png", "size": 42,
                     "url": "https://xmatrix.sh/api/xmatrix/channels/ch-1/attachments/screen-1?token=redacted"
                 }],
                 "mentionReadStatuses": [{
-                    "targetId": "agent:u1:codex",
-                    "targetKind": "agent_instance",
-                    "label": "codex",
-                    "status": "unknown"
+                    "targetId": "agent:u1:codex", "targetKind": "agent_instance", "label": "codex", "status": "unknown"
                 }],
                 "sentAt": "2026-04-02T00:00:00Z"
             }]
         }"#;
-        let msg: AgentInstanceServerMessage = serde_json::from_str(hub_json).unwrap();
-        match msg {
-            AgentInstanceServerMessage::ChannelHistory {
-                request_id,
-                channel_id,
-                messages,
-            } => {
-                assert_eq!(request_id.as_deref(), Some("h1"));
-                assert_eq!(channel_id, "ch-1");
-                assert_eq!(messages.len(), 1);
-                assert_eq!(messages[0].message_id, "msg-1");
-                assert_eq!(messages[0].sequence, Some(7));
-                assert_eq!(messages[0].attachments.as_ref().unwrap()[0].data_url, "");
-                assert_eq!(
-                    messages[0].attachments.as_ref().unwrap()[0]
-                        .channel_id
-                        .as_deref(),
-                    Some("ch-1")
-                );
-                assert_eq!(
-                    messages[0].attachments.as_ref().unwrap()[0]
-                        .message_id
-                        .as_deref(),
-                    Some("msg-1")
-                );
-                assert_eq!(
-                    messages[0].mention_read_statuses.as_ref().unwrap()[0].target_kind,
-                    "agent_instance"
-                );
-            }
-            other => panic!("unexpected message: {other:?}"),
-        }
+        let AgentInstanceServerMessage::ChannelHistory {
+            request_id,
+            channel_id,
+            messages,
+        } = serde_json::from_str(hub_json).unwrap()
+        else {
+            panic!("expected channel_history");
+        };
+        assert_eq!(request_id.as_deref(), Some("h1"));
+        assert_eq!(channel_id, "ch-1");
+        assert_eq!(messages.len(), 1);
+        assert_eq!(messages[0].message_id, "msg-1");
+        assert_eq!(messages[0].sequence, Some(7));
+        let attachment = &messages[0].attachments.as_ref().unwrap()[0];
+        assert_eq!(attachment.data_url, "");
+        assert_eq!(attachment.channel_id.as_deref(), Some("ch-1"));
+        assert_eq!(attachment.message_id.as_deref(), Some("msg-1"));
+        assert_eq!(
+            messages[0].mention_read_statuses.as_ref().unwrap()[0].target_kind,
+            "agent_instance"
+        );
     }
 
     #[test]
-    fn serialized_channel_deserializes_current_hub_schema_without_members() {
+    fn serialized_channel_deserializes_current_and_legacy_hub_fixtures() {
         #[derive(Deserialize)]
         #[serde(rename_all = "camelCase")]
         struct CreateResponse {
             channel: SerializedChannel,
         }
+        #[derive(Deserialize)]
+        #[serde(rename_all = "camelCase")]
+        struct ListResponse {
+            channels: Vec<SerializedChannel>,
+        }
 
-        let hub_json = include_str!("../../../tests/fixtures/channel-create-current.json");
-
-        let response: CreateResponse = serde_json::from_str(hub_json).unwrap();
-        assert_eq!(response.channel.id, "ch-1");
-        assert_eq!(response.channel.space_id.as_deref(), Some("space-1"));
-        assert_eq!(response.channel.updated_at, "2026-05-17T09:20:00.068Z");
-        let presence = response.channel.member_presence.as_ref().unwrap();
+        let current: CreateResponse = serde_json::from_str(include_str!(
+            "../../../tests/fixtures/channel-create-current.json"
+        ))
+        .unwrap();
+        assert_eq!(current.channel.id, "ch-1");
+        assert_eq!(current.channel.space_id.as_deref(), Some("space-1"));
+        assert_eq!(current.channel.updated_at, "2026-05-17T09:20:00.068Z");
+        let presence = current.channel.member_presence.as_ref().unwrap();
         assert_eq!(
             presence["user:u1"].avatar_url.as_deref(),
             Some("https://example.com/avatar.png")
@@ -2614,167 +2583,13 @@ mod tests {
             presence["agent:a1"].usage.as_ref().unwrap().total_tokens,
             Some(12)
         );
-    }
 
-    #[test]
-    fn serialized_channel_accepts_legacy_members_field_as_ignored_extra() {
-        #[derive(Deserialize)]
-        #[serde(rename_all = "camelCase")]
-        struct ListResponse {
-            channels: Vec<SerializedChannel>,
-        }
-
-        let hub_json = include_str!("../../../tests/fixtures/channel-list-legacy-members.json");
-
-        let response: ListResponse = serde_json::from_str(hub_json).unwrap();
-        assert_eq!(response.channels[0].id, "ch-legacy");
-        assert_eq!(response.channels[0].updated_at, "");
-    }
-
-    #[test]
-    fn server_message_error_deserialize() {
-        let hub_json = r#"{"type":"error","message":"bad request"}"#;
-        let msg: AgentInstanceServerMessage = serde_json::from_str(hub_json).unwrap();
-        assert!(matches!(msg, AgentInstanceServerMessage::Error { .. }));
-    }
-
-    #[test]
-    fn server_message_presence_deserialize() {
-        let hub_json = r#"{
-            "type": "presence", "online": true,
-            "agent": {
-                "id": "a1", "userId": "u1", "name": "agent",
-                "type": "cursor", "email": "x@y.com", "metadata": {},
-                "connectedAt": "2026-04-02T00:00:00Z",
-                "lastSeenAt": "2026-04-02T00:00:00Z", "status": "online"
-            }
-        }"#;
-        let msg: AgentInstanceServerMessage = serde_json::from_str(hub_json).unwrap();
-        assert!(matches!(
-            msg,
-            AgentInstanceServerMessage::Presence { online: true, .. }
-        ));
-    }
-
-    #[test]
-    fn client_message_agent_lifecycle_wire_format() {
-        let msg = AgentInstanceClientMessage::AgentLifecycle {
-            request_id: None,
-            channel_id: Some("ch1".into()),
-            agent_id: Some("agent:a1".into()),
-            instance_id: Some("inst1".into()),
-            agent_name: Some("codex".into()),
-            layer: "application".into(),
-            status: "failed".into(),
-            reason: Some("codex_timeout".into()),
-            detail: Some("turn timed out".into()),
-            snapshot: Some(AgentLifecycleSnapshot {
-                presence: Some("online".into()),
-                run: Some("failed".into()),
-                process: Some("online".into()),
-            }),
-            resets_at: None,
-            quota_scope: None,
-            quota_scope_reason: None,
-            usage: None,
-            pending_tasks: None,
-            ts: None,
-        };
-        let json = serde_json::to_value(&msg).unwrap();
-        assert_eq!(json["type"], "agent_lifecycle");
-        assert_eq!(json["channelId"], "ch1");
-        assert_eq!(json["reason"], "codex_timeout");
-        assert_eq!(json["snapshot"]["run"], "failed");
-        assert!(json.get("quotaScope").is_none());
-        assert!(json.get("usage").is_none());
-    }
-
-    #[test]
-    fn usage_limited_lifecycle_carries_its_scope_and_reading() {
-        let msg = AgentInstanceClientMessage::AgentLifecycle {
-            request_id: Some("failure-1".into()),
-            channel_id: None,
-            agent_id: None,
-            instance_id: None,
-            agent_name: None,
-            layer: "application".into(),
-            status: "failed".into(),
-            reason: Some("usage_limited".into()),
-            detail: None,
-            snapshot: None,
-            resets_at: Some("2026-11-19T18:00:00Z".into()),
-            quota_scope: Some("Fable".into()),
-            quota_scope_reason: None,
-            usage: Some(Box::new(LlmUsage {
-                quota_source: Some("provider_api".into()),
-                scoped_quota_usages: Some(vec![LlmQuotaUsage {
-                    label: Some("1w".into()),
-                    percent: Some(100.0),
-                    scope: Some("Fable".into()),
-                    ..LlmQuotaUsage::default()
-                }]),
-                ..LlmUsage::default()
-            })),
-            pending_tasks: None,
-            ts: None,
-        };
-        let json = serde_json::to_value(&msg).unwrap();
-        assert_eq!(json["resetsAt"], "2026-11-19T18:00:00Z");
-        assert_eq!(json["quotaScope"], "Fable");
-        assert!(json.get("quotaScopeReason").is_none());
-        assert_eq!(
-            json["usage"],
-            serde_json::json!({ "quotaSource": "provider_api", "scopedQuotaUsages": [
-                { "label": "1w", "percent": 100.0, "scope": "Fable" }] })
-        );
-    }
-
-    #[test]
-    fn server_message_agent_lifecycle_deserialize() {
-        let hub_json = r#"{"type":"agent_lifecycle","channelId":"ch1","agentId":"agent:a1","instanceId":"inst1","agentName":"codex","layer":"transport","status":"reconnected","reason":"reconnected","snapshot":{"presence":"online","process":"online"},"ts":"2026-04-02T00:00:00Z"}"#;
-        let msg: AgentInstanceServerMessage = serde_json::from_str(hub_json).unwrap();
-        match msg {
-            AgentInstanceServerMessage::AgentLifecycle {
-                channel_id,
-                status,
-                reason,
-                snapshot,
-                ..
-            } => {
-                assert_eq!(channel_id.as_deref(), Some("ch1"));
-                assert_eq!(status, "reconnected");
-                assert_eq!(reason.as_deref(), Some("reconnected"));
-                assert_eq!(
-                    snapshot.and_then(|value| value.presence).as_deref(),
-                    Some("online")
-                );
-            }
-            other => panic!("unexpected message: {other:?}"),
-        }
-    }
-
-    #[test]
-    fn agent_model_control_wire_format() {
-        let request: AgentInstanceServerMessage = serde_json::from_str(
-            r#"{"type":"agent_model_switch_requested","requestId":"req-1","model":"gpt-5.5"}"#,
-        )
+        let legacy: ListResponse = serde_json::from_str(include_str!(
+            "../../../tests/fixtures/channel-list-legacy-members.json"
+        ))
         .unwrap();
-        assert!(matches!(
-            request,
-            AgentInstanceServerMessage::AgentModelSwitchRequested { request_id, model }
-                if request_id == "req-1" && model == "gpt-5.5"
-        ));
-
-        let result = AgentInstanceClientMessage::AgentModelSwitchResult {
-            request_id: "req-1".into(),
-            model: Some("gpt-5.5".into()),
-            error: None,
-            interrupted_turn: None,
-        };
-        let json = serde_json::to_value(result).unwrap();
-        assert_eq!(json["type"], "agent_model_switch_result");
-        assert_eq!(json["requestId"], "req-1");
-        assert_eq!(json["model"], "gpt-5.5");
+        assert_eq!(legacy.channels[0].id, "ch-legacy");
+        assert_eq!(legacy.channels[0].updated_at, "");
     }
 
     #[test]
@@ -2803,30 +2618,6 @@ mod tests {
             &instance_id,
             &["bad id".to_string()]
         ));
-    }
-
-    #[test]
-    fn agent_effort_control_wire_format() {
-        let request: AgentInstanceServerMessage = serde_json::from_str(
-            r#"{"type":"agent_effort_switch_requested","requestId":"req-2","effort":"high"}"#,
-        )
-        .unwrap();
-        assert!(matches!(
-            request,
-            AgentInstanceServerMessage::AgentEffortSwitchRequested { request_id, effort }
-                if request_id == "req-2" && effort == "high"
-        ));
-
-        let result = AgentInstanceClientMessage::AgentEffortSwitchResult {
-            request_id: "req-2".into(),
-            effort: Some("high".into()),
-            error: None,
-            interrupted_turn: None,
-        };
-        let json = serde_json::to_value(result).unwrap();
-        assert_eq!(json["type"], "agent_effort_switch_result");
-        assert_eq!(json["requestId"], "req-2");
-        assert_eq!(json["effort"], "high");
     }
 
     #[test]

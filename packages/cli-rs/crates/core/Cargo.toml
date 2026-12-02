@@ -32,3 +32,4 @@ windows-sys = { workspace = true, features = ["Win32_Globalization"] }
 [dev-dependencies]
 rustls = { workspace = true, features = ["ring", "std"] }
 tokio = { workspace = true, features = ["test-util"] }
+xmatrix-test-support = { path = "../test-support" }

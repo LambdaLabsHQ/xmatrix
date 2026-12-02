@@ -16,3 +16,4 @@ xmatrix-cli-core = { path = "../core" }
 [dev-dependencies]
 rustls = { workspace = true, features = ["ring", "std"] }
 tokio = { workspace = true, features = ["macros", "rt-multi-thread"] }
+xmatrix-test-support = { path = "../test-support" }

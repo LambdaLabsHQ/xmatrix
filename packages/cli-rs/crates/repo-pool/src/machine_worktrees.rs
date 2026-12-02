@@ -467,20 +467,18 @@ pub(crate) fn log_foreign_reclaim_outcome(outcome: &ForeignReclaimOutcome) {
 #[cfg(test)]
 mod tests {
     use super::*;
-    include!("../../core/tests/support/fs_cleanup.rs");
-
-    use crate::test_support::{git_available, run_git, seed_remote, unique_temp_dir};
+    use xmatrix_test_support::{TempDir, git};
 
     /// A repository whose commit a remote already has, so only real WIP
     /// needs a snapshot.
     fn published_repo(dir: &Path) {
         let remote = dir.with_extension("remote.git");
         std::fs::create_dir_all(&remote).unwrap();
-        seed_remote(&remote, dir);
+        git::seed_remote(&remote, dir);
     }
 
     fn add_worktree(base: &Path, path: &Path) {
-        run_git(
+        git::run(
             base,
             &[
                 "worktree",
@@ -517,7 +515,7 @@ mod tests {
 
     #[test]
     fn classifies_by_layout() {
-        let scratch = unique_temp_dir("classify");
+        let scratch = TempDir::new("classify");
         let roots = roots_under(&scratch);
         let cases = [
             (
@@ -545,12 +543,11 @@ mod tests {
         for (path, origin) in cases {
             assert_eq!(roots.classify(&path), origin, "{}", path.display());
         }
-        cleanup_test_dirs(&[&scratch]);
     }
 
     #[test]
     fn foreign_auto_reclaim_is_off_until_turned_on() {
-        let scratch = unique_temp_dir("policy");
+        let scratch = TempDir::new("policy");
         let path = scratch.join(POLICY_FILE);
         assert!(!read_foreign_auto_reclaim(&path).unwrap());
         std::fs::write(&path, r#"{"other": 1}"#).unwrap();
@@ -565,15 +562,14 @@ mod tests {
         std::fs::write(&path, "not json").unwrap();
         assert!(read_foreign_auto_reclaim(&path).is_err());
         assert!(write_foreign_auto_reclaim(&path, true).is_err());
-        cleanup_test_dirs(&[&scratch]);
     }
 
     #[tokio::test]
     async fn inventories_and_reclaims_only_foreign_trees() {
-        if !git_available() {
+        if !git::available() {
             return;
         }
-        let scratch = unique_temp_dir("inventory");
+        let scratch = TempDir::new("inventory");
         let roots = roots_under(&scratch);
         let base = roots.managed_repos_root.join("owner-repo");
         std::fs::create_dir_all(&base).unwrap();
@@ -662,7 +658,5 @@ mod tests {
         let idle_floor =
             reclaim_foreign_worktrees(&trees, &live, None, Duration::from_secs(3600), true).await;
         assert!(idle_floor.reclaimed.is_empty());
-
-        cleanup_test_dirs(&[&scratch]);
     }
 }

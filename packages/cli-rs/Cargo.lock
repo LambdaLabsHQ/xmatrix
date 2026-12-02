@@ -3295,6 +3295,7 @@ dependencies = [
  "xmatrix-cli-core",
  "xmatrix-cli-workspace",
  "xmatrix-process-tree",
+ "xmatrix-test-support",
 ]
 
 [[package]]
@@ -3321,6 +3322,7 @@ dependencies = [
  "windows-sys 0.61.2",
  "xmatrix-action-names",
  "xmatrix-harness",
+ "xmatrix-test-support",
 ]
 
 [[package]]
@@ -3351,6 +3353,7 @@ dependencies = [
  "urlencoding",
  "xmatrix-cli-args",
  "xmatrix-cli-core",
+ "xmatrix-test-support",
 ]
 
 [[package]]
@@ -3515,6 +3518,14 @@ dependencies = [
  "xmatrix-cli-core",
  "xmatrix-cli-workspace",
  "xmatrix-process-tree",
+ "xmatrix-test-support",
+]
+
+[[package]]
+name = "xmatrix-test-support"
+version = "0.0.0"
+dependencies = [
+ "uuid",
 ]
 
 [[package]]

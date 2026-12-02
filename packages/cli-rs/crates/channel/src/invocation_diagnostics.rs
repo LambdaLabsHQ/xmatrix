@@ -633,12 +633,7 @@ mod tests {
         ));
     }
 
-    mod http_fixture {
-        include!(concat!(
-            env!("CARGO_MANIFEST_DIR"),
-            "/../core/tests/support/http_fixture.rs"
-        ));
-    }
+    use xmatrix_test_support::http as http_fixture;
 
     use super::*;
     use std::io::{Read, Write};

@@ -133,7 +133,9 @@ enum BaseRefFreshness {
 pub fn run_worktree_spawn_enabled(marker: bool) -> bool {
     spawn_enabled_from(
         marker,
-        xmatrix_cli_core::run_env::var(RUN_WORKTREES_ENABLED_ENV).ok().as_deref(),
+        xmatrix_cli_core::run_env::var(RUN_WORKTREES_ENABLED_ENV)
+            .ok()
+            .as_deref(),
     )
 }
 
@@ -150,8 +152,11 @@ fn spawn_enabled_from(marker: bool, env: Option<&str>) -> bool {
 /// GC sweeps opportunistically whenever run worktrees may exist on disk and
 /// the kill-switch is not set.
 pub fn gc_sweep_enabled() -> bool {
-    !flag_value_disabled(xmatrix_cli_core::run_env::var(RUN_WORKTREES_ENABLED_ENV).ok().as_deref())
-        && run_worktrees_root().is_dir()
+    !flag_value_disabled(
+        xmatrix_cli_core::run_env::var(RUN_WORKTREES_ENABLED_ENV)
+            .ok()
+            .as_deref(),
+    ) && run_worktrees_root().is_dir()
 }
 
 fn flag_value_enabled(value: Option<&str>) -> bool {
@@ -871,7 +876,11 @@ pub struct RunWorktreeGcOutcome {
 }
 
 pub(crate) fn gc_apply_enabled() -> bool {
-    gc_apply_from_env(xmatrix_cli_core::run_env::var(RUN_WORKTREES_GC_APPLY_ENV).ok().as_deref())
+    gc_apply_from_env(
+        xmatrix_cli_core::run_env::var(RUN_WORKTREES_GC_APPLY_ENV)
+            .ok()
+            .as_deref(),
+    )
 }
 
 fn gc_apply_from_env(value: Option<&str>) -> bool {
@@ -1448,12 +1457,20 @@ async fn resolve_origin_default_ref(cwd: &Path) -> Option<(String, String, Optio
     {
         let full = sym.trim().to_string();
         if let Ok(oid) = git(cwd, &["rev-parse", "--verify", &full], GIT_LOCAL_TIMEOUT).await {
-            let short = full.strip_prefix("refs/remotes/origin/").map(str::to_string);
+            let short = full
+                .strip_prefix("refs/remotes/origin/")
+                .map(str::to_string);
             return Some((full, oid.trim().to_string(), short));
         }
     }
     for candidate in ["refs/remotes/origin/main", "refs/remotes/origin/master"] {
-        if let Ok(oid) = git(cwd, &["rev-parse", "--verify", candidate], GIT_LOCAL_TIMEOUT).await {
+        if let Ok(oid) = git(
+            cwd,
+            &["rev-parse", "--verify", candidate],
+            GIT_LOCAL_TIMEOUT,
+        )
+        .await
+        {
             let short = candidate
                 .strip_prefix("refs/remotes/origin/")
                 .map(str::to_string);
@@ -1628,7 +1645,12 @@ pub async fn capture_handoff_bundle(
     }
     .await;
 
-    let _ = git(cwd, &["update-ref", "-d", temp_ref.as_str()], GIT_LOCAL_TIMEOUT).await;
+    let _ = git(
+        cwd,
+        &["update-ref", "-d", temp_ref.as_str()],
+        GIT_LOCAL_TIMEOUT,
+    )
+    .await;
     pack_result?;
 
     Ok(Some(CapturedHandoffBundle {
@@ -1723,7 +1745,12 @@ pub async fn restore_handoff_bundle(
     }
     .await;
 
-    let _ = git(cwd, &["update-ref", "-d", import_ref.as_str()], GIT_LOCAL_TIMEOUT).await;
+    let _ = git(
+        cwd,
+        &["update-ref", "-d", import_ref.as_str()],
+        GIT_LOCAL_TIMEOUT,
+    )
+    .await;
     restore
 }
 
@@ -2044,19 +2071,55 @@ fn finalize_progress_fragment(pending: &mut Vec<u8>) -> Option<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    include!("../../core/tests/support/fs_cleanup.rs");
+    use xmatrix_test_support::{TempDir, git as test_git};
 
-    use crate::test_support::*;
+    struct LocalFixture {
+        base: TempDir,
+        root: TempDir,
+    }
+
+    impl LocalFixture {
+        fn new(label: &str) -> Self {
+            let base = TempDir::new(&format!("{label}-base"));
+            let root = TempDir::new(&format!("{label}-root"));
+            test_git::init_repo_with_commit(&base);
+            Self { base, root }
+        }
+    }
+
+    struct RemoteFixture {
+        remote: TempDir,
+        seed: TempDir,
+        base: TempDir,
+        root: TempDir,
+    }
+
+    impl RemoteFixture {
+        fn new() -> Self {
+            let remote = TempDir::new("remote-bare");
+            let seed = TempDir::new("remote-seed");
+            let base = TempDir::new("remote-base");
+            let root = TempDir::new("remote-root");
+            let remote_arg = test_git::seed_remote(&remote, &seed);
+            clone_remote(&remote_arg, &base);
+            Self {
+                remote,
+                seed,
+                base,
+                root,
+            }
+        }
+    }
 
     fn update_remote_readme(seed: &Path, contents: &str) {
         std::fs::write(seed.join("README.md"), contents).unwrap();
-        run_git(seed, &["add", "."]);
-        run_git(seed, &["commit", "--quiet", "-m", "latest"]);
-        run_git(seed, &["push", "--quiet", "origin", "main"]);
+        test_git::run(seed, &["add", "."]);
+        test_git::run(seed, &["commit", "--quiet", "-m", "latest"]);
+        test_git::run(seed, &["push", "--quiet", "origin", "main"]);
     }
 
     fn clone_remote(remote: &str, checkout: &Path) {
-        run_git_no_cwd(&["clone", "--quiet", remote, &checkout.display().to_string()]);
+        test_git::run_no_cwd(&["clone", "--quiet", remote, &checkout.display().to_string()]);
     }
 
     #[test]
@@ -2151,53 +2214,52 @@ mod tests {
 
     #[tokio::test]
     async fn materializes_detached_worktree_and_reuses_it() {
-        if !git_available() {
+        if !test_git::available() {
             return;
         }
-        let base = unique_temp_dir("base");
-        let root = unique_temp_dir("root");
-        init_repo_with_commit(&base);
+        let fx = LocalFixture::new("base");
 
         // No remote in this repo: materialization falls back to local HEAD.
-        let result = materialize_run_worktree_at(&root, &base, "run-id-1234abcd", false).await;
-        let materialized = result.expect("materialization should succeed");
+        let materialized =
+            materialize_run_worktree_at(&fx.root, &fx.base, "run-id-1234abcd", false)
+                .await
+                .expect("materialization should succeed");
         assert!(!materialized.reused);
         assert_eq!(materialized.base_ref, "HEAD");
         assert_eq!(
             materialized.path,
-            root.join(run_worktree_dir_name("run-id-1234abcd").unwrap())
+            fx.root
+                .join(run_worktree_dir_name("run-id-1234abcd").unwrap())
         );
         assert!(materialized.path.join(".git").is_file());
         assert!(materialized.path.join("README.md").is_file());
 
-        let reused = materialize_run_worktree_at(&root, &base, "run-id-1234abcd", true).await;
-        let reused = reused.expect("existing worktree should be reused");
+        let reused = materialize_run_worktree_at(&fx.root, &fx.base, "run-id-1234abcd", true)
+            .await
+            .expect("existing worktree should be reused");
         assert!(reused.reused);
         assert_eq!(reused.path, materialized.path);
-
-        cleanup_test_dirs(&[&root, &base]);
     }
 
     #[tokio::test]
     async fn missing_registered_run_worktree_is_not_repaired_implicitly() {
-        if !git_available() {
+        if !test_git::available() {
             return;
         }
-        let base = unique_temp_dir("restart-base");
-        let root = unique_temp_dir("restart-root");
-        init_repo_with_commit(&base);
+        let fx = LocalFixture::new("restart");
 
-        let initial = materialize_run_worktree_at(&root, &base, "restart-run-1234", false)
+        let initial = materialize_run_worktree_at(&fx.root, &fx.base, "restart-run-1234", false)
             .await
             .expect("initial worktree");
         assert!(
-            resume_reuse_only_at(&root, "restart-run-1234", true, true)
+            resume_reuse_only_at(&fx.root, "restart-run-1234", true, true)
                 .expect("read durable worktree binding"),
             "a successful materialization must persist a reuse-only binding"
         );
         std::fs::remove_dir_all(&initial.path).expect("remove interrupted worktree");
 
-        let result = materialize_run_worktree_at(&root, &base, "restart-run-1234", true).await;
+        let result =
+            materialize_run_worktree_at(&fx.root, &fx.base, "restart-run-1234", true).await;
         assert!(
             result.is_err(),
             "missing registered worktree must require explicit repair"
@@ -2206,25 +2268,17 @@ mod tests {
             !initial.path.exists(),
             "implicit recovery must not recreate or otherwise mutate the missing path"
         );
-        let listing = git_command()
-            .arg("-C")
-            .arg(&base)
-            .args(["worktree", "list", "--porcelain"])
-            .output()
-            .expect("list worktrees");
-        assert!(listing.status.success());
+        let listing = git_output(&fx.base, &["worktree", "list", "--porcelain"]);
         let worktree_dir = run_worktree_dir_name("restart-run-1234").unwrap();
         assert!(
-            String::from_utf8_lossy(&listing.stdout).contains(&worktree_dir),
+            listing.contains(&worktree_dir),
             "implicit recovery must not prune the administrative worktree record"
         );
-
-        cleanup_test_dirs(&[&root, &base]);
     }
 
     #[test]
     fn legacy_reborn_without_a_durable_binding_may_bootstrap_once() {
-        let root = unique_temp_dir("legacy-bootstrap-root");
+        let root = TempDir::new("legacy-bootstrap-root");
         assert!(
             !resume_reuse_only_at(&root, "legacy-run-1234", true, true)
                 .expect("read missing durable worktree binding"),
@@ -2235,37 +2289,26 @@ mod tests {
                 .expect("read strict resume policy"),
             "ordinary resumes must remain reuse-only"
         );
-        let _ = std::fs::remove_dir_all(&root);
-    }
-
-    fn remote_materialization_fixture() -> (PathBuf, PathBuf, PathBuf, PathBuf) {
-        let remote = unique_temp_dir("remote-bare");
-        let seed = unique_temp_dir("remote-seed");
-        let base = unique_temp_dir("remote-base");
-        let root = unique_temp_dir("remote-root");
-        let remote_arg = seed_remote(&remote, &seed);
-        clone_remote(&remote_arg, &base);
-        (remote, seed, base, root)
     }
 
     #[tokio::test]
     async fn remote_repo_materialization_fetches_latest_origin_branch() {
-        if !git_available() {
+        if !test_git::available() {
             return;
         }
-        let (remote, seed, base, root) = remote_materialization_fixture();
+        let fx = RemoteFixture::new();
 
-        update_remote_readme(&seed, "latest\n");
+        update_remote_readme(&fx.seed, "latest\n");
         assert_eq!(
-            std::fs::read_to_string(base.join("README.md"))
+            std::fs::read_to_string(fx.base.join("README.md"))
                 .unwrap()
                 .trim_end(),
             "hello"
         );
 
         let materialized = materialize_run_worktree_at_with_freshness(
-            &root,
-            &base,
+            &fx.root,
+            &fx.base,
             "remote-latest-run",
             false,
             BaseRefFreshness::RequireRemoteFetch,
@@ -2280,28 +2323,26 @@ mod tests {
                 .trim_end(),
             "latest"
         );
-
-        cleanup_test_dirs(&[&root, &base, &seed, &remote]);
     }
 
     #[tokio::test]
     async fn remote_repo_materialization_follows_a_renamed_default_branch() {
-        if !git_available() {
+        if !test_git::available() {
             return;
         }
-        let (remote, seed, base, root) = remote_materialization_fixture();
+        let fx = RemoteFixture::new();
 
         // Origin renames main to trunk; the checkout still notes origin/HEAD -> origin/main.
-        run_git(&seed, &["checkout", "--quiet", "-b", "trunk"]);
-        std::fs::write(seed.join("README.md"), "trunk\n").unwrap();
-        run_git(&seed, &["commit", "--quiet", "-am", "trunk"]);
-        run_git(&seed, &["push", "--quiet", "origin", "trunk"]);
-        run_git(&remote, &["symbolic-ref", "HEAD", "refs/heads/trunk"]);
-        run_git(&remote, &["update-ref", "-d", "refs/heads/main"]);
+        test_git::run(&fx.seed, &["checkout", "--quiet", "-b", "trunk"]);
+        std::fs::write(fx.seed.join("README.md"), "trunk\n").unwrap();
+        test_git::run(&fx.seed, &["commit", "--quiet", "-am", "trunk"]);
+        test_git::run(&fx.seed, &["push", "--quiet", "origin", "trunk"]);
+        test_git::run(&fx.remote, &["symbolic-ref", "HEAD", "refs/heads/trunk"]);
+        test_git::run(&fx.remote, &["update-ref", "-d", "refs/heads/main"]);
 
         let materialized = materialize_run_worktree_at_with_freshness(
-            &root,
-            &base,
+            &fx.root,
+            &fx.base,
             "remote-renamed-run",
             false,
             BaseRefFreshness::RequireRemoteFetch,
@@ -2316,32 +2357,29 @@ mod tests {
                 .trim_end(),
             "trunk"
         );
-
-        cleanup_test_dirs(&[&root, &base, &seed, &remote]);
     }
 
     #[tokio::test]
     async fn remote_repo_materialization_prefers_existing_checkout_candidate() {
-        if !git_available() {
+        if !test_git::available() {
             return;
         }
-        let remote = unique_temp_dir("candidate-remote-bare");
-        let seed = unique_temp_dir("candidate-remote-seed");
-        let selected = unique_temp_dir("candidate-selected");
-        let existing = unique_temp_dir("candidate-existing");
-        let root = unique_temp_dir("candidate-root");
+        let remote = TempDir::new("candidate-remote-bare");
+        let seed = TempDir::new("candidate-remote-seed");
+        let selected = TempDir::new("candidate-selected");
+        let existing = TempDir::new("candidate-existing");
+        let root = TempDir::new("candidate-root");
 
-        let remote_arg = seed_remote(&remote, &seed);
-
-        init_repo_with_commit(&selected);
+        let remote_arg = test_git::seed_remote(&remote, &seed);
+        test_git::init_repo_with_commit(&selected);
         clone_remote(&remote_arg, &existing);
-
         update_remote_readme(&seed, "latest from remote\n");
 
+        let existing_buf = existing.to_path_buf();
         let materialized = materialize_run_worktree_for_remote_at(
             &root,
             &selected,
-            std::slice::from_ref(&existing),
+            std::slice::from_ref(&existing_buf),
             &remote_arg,
             "remote-existing-candidate-run",
             false,
@@ -2363,22 +2401,20 @@ mod tests {
                 .trim_end(),
             "latest from remote"
         );
-
-        cleanup_test_dirs(&[&root, &existing, &selected, &seed, &remote]);
     }
 
     #[tokio::test]
     async fn remote_repo_materialization_fails_before_worktree_when_remote_inaccessible() {
-        if !git_available() {
+        if !test_git::available() {
             return;
         }
-        let selected = unique_temp_dir("inaccessible-selected");
-        let root = unique_temp_dir("inaccessible-root");
-        let missing_remote = unique_temp_dir("inaccessible-remote");
+        let selected = TempDir::new("inaccessible-selected");
+        let root = TempDir::new("inaccessible-root");
+        let missing_remote = TempDir::new("inaccessible-remote");
         std::fs::remove_dir_all(&missing_remote).unwrap();
-        init_repo_with_commit(&selected);
+        test_git::init_repo_with_commit(&selected);
 
-        let result = materialize_run_worktree_for_remote_at(
+        let Err(err) = materialize_run_worktree_for_remote_at(
             &root,
             &selected,
             &[],
@@ -2386,10 +2422,9 @@ mod tests {
             "remote-inaccessible-run",
             false,
         )
-        .await;
-        let err = match result {
-            Ok(_) => panic!("inaccessible remote must fail before materializing"),
-            Err(err) => err,
+        .await
+        else {
+            panic!("inaccessible remote must fail before materializing");
         };
 
         assert!(err.contains("is not accessible"), "{err}");
@@ -2398,13 +2433,11 @@ mod tests {
                 .join(run_worktree_dir_name("remote-inaccessible-run").unwrap())
                 .exists()
         );
-
-        cleanup_test_dirs(&[&root, &selected]);
     }
 
     #[tokio::test]
     async fn managed_repo_checkout_coordinator_serializes_materialization() {
-        let repos_root = unique_temp_dir("managed-checkout-coordinator");
+        let repos_root = TempDir::new("managed-checkout-coordinator");
         let managed_repo = repos_root.join("owner-repo");
         let holder = acquire_managed_repo_checkout_guard(&managed_repo)
             .await
@@ -2437,8 +2470,6 @@ mod tests {
             .expect("managed checkout contention must not fail a concurrent launch");
         drop(acquired);
         assert!(!repos_root.join(".locks").exists());
-
-        let _ = std::fs::remove_dir_all(&repos_root);
     }
 
     #[test]
@@ -2535,36 +2566,30 @@ mod tests {
 
     #[tokio::test]
     async fn linked_worktrees_are_detected_and_main_checkouts_are_not() {
-        if !git_available() {
+        if !test_git::available() {
             return;
         }
-        let base = unique_temp_dir("linked-base");
-        let root = unique_temp_dir("linked-root");
-        init_repo_with_commit(&base);
-        assert!(!is_linked_git_worktree(&base));
-        let tree = materialize_run_worktree_at(&root, &base, "linked-run-0001", false)
+        let fx = LocalFixture::new("linked");
+        assert!(!is_linked_git_worktree(&fx.base));
+        let tree = materialize_run_worktree_at(&fx.root, &fx.base, "linked-run-0001", false)
             .await
             .expect("materialize");
         assert!(is_linked_git_worktree(&tree.path));
-        let plain = unique_temp_dir("linked-plain");
+        let plain = TempDir::new("linked-plain");
         assert!(!is_linked_git_worktree(&plain));
-
-        cleanup_test_dirs(&[&root, &base, &plain]);
     }
 
     #[tokio::test]
     async fn resume_without_existing_worktree_is_an_error() {
-        if !git_available() {
+        if !test_git::available() {
             return;
         }
-        let base = unique_temp_dir("resume-base");
-        let root = unique_temp_dir("resume-root");
-        init_repo_with_commit(&base);
-
-        let result = materialize_run_worktree_at(&root, &base, "resume-run-9999", true).await;
-        assert!(result.is_err());
-
-        cleanup_test_dirs(&[&root, &base]);
+        let fx = LocalFixture::new("resume");
+        assert!(
+            materialize_run_worktree_at(&fx.root, &fx.base, "resume-run-9999", true)
+                .await
+                .is_err()
+        );
     }
 
     async fn snapshot_ref_exists(base: &Path, dir_name: &str) -> bool {
@@ -2584,16 +2609,14 @@ mod tests {
 
     #[tokio::test]
     async fn gc_keeps_newest_skips_live_reclaims_oldest() {
-        if !git_available() {
+        if !test_git::available() {
             return;
         }
-        let base = unique_temp_dir("gc-base");
-        let root = unique_temp_dir("gc-root");
-        init_repo_with_commit(&base);
+        let fx = LocalFixture::new("gc");
 
         let mut paths = Vec::new();
         for run in ["gc-run-aaaa", "gc-run-bbbb", "gc-run-cccc"] {
-            let tree = materialize_run_worktree_at(&root, &base, run, false)
+            let tree = materialize_run_worktree_at(&fx.root, &fx.base, run, false)
                 .await
                 .expect("materialize");
             paths.push(tree.path);
@@ -2601,11 +2624,8 @@ mod tests {
         }
 
         let live: std::collections::HashSet<PathBuf> = [paths[1].clone()].into_iter().collect();
-        let outcome = gc_run_worktrees_at(&root, &live, true, 1).await;
+        let outcome = gc_run_worktrees_at(&fx.root, &live, true, 1).await;
 
-        // Oldest non-live tree (aaaa) reclaimed; newest (cccc) kept; live
-        // (bbbb) untouched. No remote in this repo, so history counts as
-        // unpushed and the reclaim takes the snapshot path.
         assert_eq!(outcome.scanned, 3);
         assert_eq!(outcome.live, 1);
         assert_eq!(outcome.kept, 1);
@@ -2616,102 +2636,94 @@ mod tests {
         assert!(!paths[0].exists());
         assert!(paths[1].exists());
         assert!(paths[2].exists());
-        assert!(snapshot_ref_exists(&base, &oldest).await);
-
-        cleanup_test_dirs(&[&root, &base]);
+        assert!(snapshot_ref_exists(&fx.base, &oldest).await);
     }
 
     #[tokio::test]
     async fn gc_dry_run_reports_but_deletes_nothing() {
-        if !git_available() {
+        if !test_git::available() {
             return;
         }
-        let base = unique_temp_dir("gc-dry-base");
-        let root = unique_temp_dir("gc-dry-root");
-        init_repo_with_commit(&base);
-        let tree = materialize_run_worktree_at(&root, &base, "gc-dry-run-1", false)
+        let fx = LocalFixture::new("gc-dry");
+        let tree = materialize_run_worktree_at(&fx.root, &fx.base, "gc-dry-run-1", false)
             .await
             .expect("materialize");
 
-        let outcome = gc_run_worktrees_at(&root, &std::collections::HashSet::new(), false, 0).await;
+        let outcome =
+            gc_run_worktrees_at(&fx.root, &std::collections::HashSet::new(), false, 0).await;
         assert!(!outcome.apply);
         assert_eq!(outcome.reclaimed.len(), 1);
         assert!(tree.path.exists(), "dry-run must not delete");
-        assert!(!snapshot_ref_exists(&base, &run_worktree_dir_name("gc-dry-run-1").unwrap()).await);
-
-        cleanup_test_dirs(&[&root, &base]);
+        assert!(
+            !snapshot_ref_exists(&fx.base, &run_worktree_dir_name("gc-dry-run-1").unwrap()).await
+        );
     }
 
     #[tokio::test]
     async fn gc_snapshots_dirty_worktree_before_reclaim() {
-        if !git_available() {
+        if !test_git::available() {
             return;
         }
-        let base = unique_temp_dir("gc-dirty-base");
-        let root = unique_temp_dir("gc-dirty-root");
-        init_repo_with_commit(&base);
-        let tree = materialize_run_worktree_at(&root, &base, "gc-dirty-run-1", false)
+        let fx = LocalFixture::new("gc-dirty");
+        let tree = materialize_run_worktree_at(&fx.root, &fx.base, "gc-dirty-run-1", false)
             .await
             .expect("materialize");
         std::fs::write(tree.path.join("wip.txt"), "unsaved work").unwrap();
 
-        let outcome = gc_run_worktrees_at(&root, &std::collections::HashSet::new(), true, 0).await;
+        let outcome =
+            gc_run_worktrees_at(&fx.root, &std::collections::HashSet::new(), true, 0).await;
         let dirty_dir = run_worktree_dir_name("gc-dirty-run-1").unwrap();
         assert_eq!(outcome.snapshotted, vec![dirty_dir.clone()]);
         assert!(!tree.path.exists());
-        // The WIP file must be recoverable from the snapshot ref.
         let show_arg = format!("refs/xmatrix/snapshot/{dirty_dir}:wip.txt");
-        let recovered = git(&base, &["show", &show_arg], GIT_LOCAL_TIMEOUT)
+        let recovered = git(&fx.base, &["show", &show_arg], GIT_LOCAL_TIMEOUT)
             .await
             .expect("snapshot must contain the dirty file");
         assert_eq!(recovered, "unsaved work");
-
-        cleanup_test_dirs(&[&root, &base]);
     }
 
     #[tokio::test]
     async fn gc_honors_foreign_locks() {
-        if !git_available() {
+        if !test_git::available() {
             return;
         }
-        let base = unique_temp_dir("gc-lock-base");
-        let root = unique_temp_dir("gc-lock-root");
-        init_repo_with_commit(&base);
-        let tree = materialize_run_worktree_at(&root, &base, "gc-lock-run-1", false)
+        let fx = LocalFixture::new("gc-lock");
+        let tree = materialize_run_worktree_at(&fx.root, &fx.base, "gc-lock-run-1", false)
             .await
             .expect("materialize");
         let path_arg = tree.path.display().to_string();
-        git(&base, &["worktree", "unlock", &path_arg], GIT_LOCAL_TIMEOUT)
-            .await
-            .expect("unlock our lock");
         git(
-            &base,
+            &fx.base,
+            &["worktree", "unlock", &path_arg],
+            GIT_LOCAL_TIMEOUT,
+        )
+        .await
+        .expect("unlock our lock");
+        git(
+            &fx.base,
             &["worktree", "lock", "--reason", "manual-hold", &path_arg],
             GIT_LOCAL_TIMEOUT,
         )
         .await
         .expect("place foreign lock");
 
-        let outcome = gc_run_worktrees_at(&root, &std::collections::HashSet::new(), true, 0).await;
+        let outcome =
+            gc_run_worktrees_at(&fx.root, &std::collections::HashSet::new(), true, 0).await;
         assert!(outcome.reclaimed.is_empty());
         assert_eq!(outcome.skipped.len(), 1);
         assert!(outcome.skipped[0].1.contains("manual-hold"));
         assert!(tree.path.exists());
-
-        cleanup_test_dirs(&[&root, &base]);
     }
 
     #[tokio::test]
     async fn gc_reclaims_stale_named_linked_worktree_and_prunes_bindings() {
-        if !git_available() {
+        if !test_git::available() {
             return;
         }
-        let base = unique_temp_dir("gc-named-base");
-        let root = unique_temp_dir("gc-named-root");
-        init_repo_with_commit(&base);
-        let named = root.join("channel-orphan-views");
-        run_git(
-            &base,
+        let fx = LocalFixture::new("gc-named");
+        let named = fx.root.join("channel-orphan-views");
+        test_git::run(
+            &fx.base,
             &[
                 "worktree",
                 "add",
@@ -2721,19 +2733,19 @@ mod tests {
                 "HEAD",
             ],
         );
-        let mut bindings = load_bindings(&root).expect("bindings");
+        let mut bindings = load_bindings(&fx.root).expect("bindings");
         bindings.version = 1;
         bindings.bindings.insert(
             "run-deadbeefdead".to_string(),
             RunWorktreeBinding {
-                path: root.join("run-deadbeefdead").display().to_string(),
-                base_workspace: base.display().to_string(),
+                path: fx.root.join("run-deadbeefdead").display().to_string(),
+                base_workspace: fx.base.display().to_string(),
             },
         );
-        save_bindings(&root, &bindings).expect("save bindings");
+        save_bindings(&fx.root, &bindings).expect("save bindings");
 
         let outcome = gc_run_worktrees_with_policy(
-            &root,
+            &fx.root,
             &std::collections::HashSet::new(),
             WorktreeGcPolicy {
                 apply: true,
@@ -2755,27 +2767,23 @@ mod tests {
             outcome.pruned_bindings,
             vec!["run-deadbeefdead".to_string()]
         );
-        let remaining = load_bindings(&root).expect("bindings");
+        let remaining = load_bindings(&fx.root).expect("bindings");
         assert!(
             remaining.bindings.is_empty(),
             "{:?}",
             remaining.bindings.keys()
         );
-
-        cleanup_test_dirs(&[&root, &base]);
     }
 
     #[tokio::test]
     async fn gc_keeps_recent_named_linked_worktree() {
-        if !git_available() {
+        if !test_git::available() {
             return;
         }
-        let base = unique_temp_dir("gc-named-keep-base");
-        let root = unique_temp_dir("gc-named-keep-root");
-        init_repo_with_commit(&base);
-        let named = root.join("release-recent");
-        run_git(
-            &base,
+        let fx = LocalFixture::new("gc-named-keep");
+        let named = fx.root.join("release-recent");
+        test_git::run(
+            &fx.base,
             &[
                 "worktree",
                 "add",
@@ -2787,7 +2795,7 @@ mod tests {
         );
 
         let outcome = gc_run_worktrees_with_policy(
-            &root,
+            &fx.root,
             &std::collections::HashSet::new(),
             WorktreeGcPolicy {
                 apply: true,
@@ -2798,26 +2806,24 @@ mod tests {
         .await;
         assert!(outcome.reclaimed.is_empty(), "{:?}", outcome.reclaimed);
         assert!(named.exists());
-
-        cleanup_test_dirs(&[&root, &base]);
     }
 
     #[tokio::test]
     async fn non_git_base_is_an_error() {
-        if !git_available() {
+        if !test_git::available() {
             return;
         }
-        let base = unique_temp_dir("plain");
-        let root = unique_temp_dir("plain-root");
-
-        let result = materialize_run_worktree_at(&root, &base, "plain-run-0001", false).await;
-        assert!(result.is_err());
-
-        cleanup_test_dirs(&[&root, &base]);
+        let base = TempDir::new("plain");
+        let root = TempDir::new("plain-root");
+        assert!(
+            materialize_run_worktree_at(&root, &base, "plain-run-0001", false)
+                .await
+                .is_err()
+        );
     }
 
     fn git_output(cwd: &Path, args: &[&str]) -> String {
-        let output = git_command()
+        let output = test_git::command()
             .arg("-C")
             .arg(cwd)
             .args(args)
@@ -2832,20 +2838,20 @@ mod tests {
     }
 
     /// A bare `origin` and a clone of it whose checkout is a stopped Run's.
-    fn handoff_fixture(label: &str) -> (PathBuf, PathBuf) {
-        let remote = unique_temp_dir(&format!("{label}-bare"));
-        let checkout = unique_temp_dir(&format!("{label}-checkout"));
-        run_git(
+    fn handoff_fixture(label: &str) -> (TempDir, TempDir) {
+        let remote = TempDir::new(&format!("{label}-bare"));
+        let checkout = TempDir::new(&format!("{label}-checkout"));
+        test_git::run(
             &remote,
             &["init", "--bare", "--quiet", "--initial-branch=main"],
         );
-        init_repo_with_commit(&checkout);
+        test_git::init_repo_with_commit(&checkout);
         std::fs::write(checkout.join(".gitignore"), "target/\n").unwrap();
-        run_git(&checkout, &["add", ".gitignore"]);
-        run_git(&checkout, &["commit", "--quiet", "-m", "ignore"]);
+        test_git::run(&checkout, &["add", ".gitignore"]);
+        test_git::run(&checkout, &["commit", "--quiet", "-m", "ignore"]);
         let remote_arg = remote.display().to_string();
-        run_git(&checkout, &["remote", "add", "origin", &remote_arg]);
-        run_git(&checkout, &["push", "--quiet", "-u", "origin", "main"]);
+        test_git::run(&checkout, &["remote", "add", "origin", &remote_arg]);
+        test_git::run(&checkout, &["push", "--quiet", "-u", "origin", "main"]);
         (remote, checkout)
     }
 
@@ -2867,18 +2873,18 @@ mod tests {
 
     #[tokio::test]
     async fn handoff_carries_uncommitted_and_untracked_work_without_touching_the_checkout() {
-        if !git_available() {
+        if !test_git::available() {
             return;
         }
         let (remote, checkout) = handoff_fixture("handoff-dirty");
         // An unpushed commit, a tracked edit, a staged new file, an untracked
         // file and an ignored build output.
         std::fs::write(checkout.join("committed.txt"), "local commit\n").unwrap();
-        run_git(&checkout, &["add", "committed.txt"]);
-        run_git(&checkout, &["commit", "--quiet", "-m", "unpushed"]);
+        test_git::run(&checkout, &["add", "committed.txt"]);
+        test_git::run(&checkout, &["commit", "--quiet", "-m", "unpushed"]);
         std::fs::write(checkout.join("README.md"), "edited\n").unwrap();
         std::fs::write(checkout.join("staged.txt"), "staged\n").unwrap();
-        run_git(&checkout, &["add", "staged.txt"]);
+        test_git::run(&checkout, &["add", "staged.txt"]);
         std::fs::write(checkout.join("untracked.txt"), "untracked\n").unwrap();
         std::fs::create_dir_all(checkout.join("target")).unwrap();
         std::fs::write(checkout.join("target/out.bin"), "ignored").unwrap();
@@ -2916,7 +2922,7 @@ mod tests {
             );
         }
         assert!(
-            git_command()
+            test_git::command()
                 .arg("-C")
                 .arg(&remote)
                 .args(["cat-file", "-e", &format!("{branch}:target/out.bin")])
@@ -2946,13 +2952,13 @@ mod tests {
 
     #[tokio::test]
     async fn a_clean_checkout_hands_off_its_head_and_a_foreign_branch_is_refused() {
-        if !git_available() {
+        if !test_git::available() {
             return;
         }
         let (remote, checkout) = handoff_fixture("handoff-clean");
         std::fs::write(checkout.join("ahead.txt"), "ahead\n").unwrap();
-        run_git(&checkout, &["add", "ahead.txt"]);
-        run_git(&checkout, &["commit", "--quiet", "-m", "ahead"]);
+        test_git::run(&checkout, &["add", "ahead.txt"]);
+        test_git::run(&checkout, &["commit", "--quiet", "-m", "ahead"]);
         let head = git_output(&checkout, &["rev-parse", "HEAD"]);
         let work = capture_handoff_work(&checkout, "@codex:1")
             .await
@@ -2981,8 +2987,9 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn handoff_bundle_roundtrips_unpushed_commits_and_uncommitted_files_without_synthetic_commit() {
-        if !git_available() {
+    async fn handoff_bundle_roundtrips_unpushed_commits_and_uncommitted_files_without_synthetic_commit()
+     {
+        if !test_git::available() {
             return;
         }
         let (remote, source) = handoff_fixture("handoff-bundle");
@@ -2990,8 +2997,7 @@ mod tests {
         let clean_work = capture_handoff_work(&source, "@claude:1")
             .await
             .expect("capture clean");
-        let scratch = std::env::temp_dir().join(format!("bundle-test-{}", uuid::Uuid::new_v4()));
-        std::fs::create_dir_all(&scratch).unwrap();
+        let scratch = TempDir::new("bundle-test");
         let clean_bundle = scratch.join("clean.bundle");
         assert!(
             capture_handoff_bundle(&source, &clean_work, &clean_bundle)
@@ -3001,16 +3007,23 @@ mod tests {
         );
 
         // Create a feature branch with 1 unpushed commit + modified + untracked + ignored file.
-        run_git(&source, &["checkout", "-b", "fix/search-panel"]);
+        test_git::run(&source, &["checkout", "-b", "fix/search-panel"]);
         std::fs::write(source.join(".gitignore"), "secret.local\n").unwrap();
         std::fs::write(source.join("committed.txt"), "unpushed commit content\n").unwrap();
-        run_git(&source, &["add", ".gitignore", "committed.txt"]);
-        run_git(&source, &["commit", "--quiet", "-m", "feat: unpushed local work"]);
+        test_git::run(&source, &["add", ".gitignore", "committed.txt"]);
+        test_git::run(
+            &source,
+            &["commit", "--quiet", "-m", "feat: unpushed local work"],
+        );
         let base_sha = git_output(&source, &["rev-parse", "HEAD"]);
 
         std::fs::write(source.join("committed.txt"), "uncommitted edit on top\n").unwrap();
         std::fs::write(source.join("new_untracked.txt"), "brand new file\n").unwrap();
-        std::fs::write(source.join("secret.local"), "ignored secret must not travel\n").unwrap();
+        std::fs::write(
+            source.join("secret.local"),
+            "ignored secret must not travel\n",
+        )
+        .unwrap();
 
         let dirty_work = capture_handoff_work(&source, "@claude:1")
             .await
@@ -3073,7 +3086,5 @@ mod tests {
         assert!(!receiver.join("secret.local").exists());
         let top_subject = git_output(&receiver, &["log", "-1", "--pretty=%s"]);
         assert_eq!(top_subject, "feat: unpushed local work");
-
-        let _ = std::fs::remove_dir_all(&scratch);
     }
 }
