@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 
 import { recordingAgentInstancePort } from "./support/agent-instance-port.mjs";
+import { capturingConsole } from "./support/capturing-console.mjs";
 
 /**
  * A runtime reports facts about its own work with `channel_activity`; the Hub
@@ -63,14 +64,24 @@ test("an opened pull request subscribes the conversation it was opened in, as th
   assert.equal(opened.length, 1);
 });
 
-test("a failed subscription still records the pull request", async () => {
-  const { commands, port, session } = harness({ pullRequestOpened: async () => { throw new Error("down"); } });
-  const reply = await port.execute(session, {
-    type: "channel_activity", requestId: "r-5", channelId: "channel",
-    activity: { kind: "pull_request", url: "https://github.com/a/b/pull/1" },
+test("a failed subscription still records the pull request and reports its class and code", async () => {
+  const failure = Object.assign(new Error("Channel not found for the owner"), {
+    name: "AppControlError", code: "channel_not_found", status: 404,
   });
-  assert.equal(reply.type, "channel_message_dispatched");
+  const { commands, port, session } = harness({ pullRequestOpened: async () => { throw failure; } });
+  const logged = await capturingConsole(async () => {
+    const reply = await port.execute(session, {
+      type: "channel_activity", requestId: "r-5", channelId: "channel",
+      activity: { kind: "pull_request", url: "https://github.com/a/b/pull/1" },
+    });
+    assert.equal(reply.type, "channel_message_dispatched");
+  });
   assert.equal(commands.length, 1);
+  assert.equal(logged.error.length, 0);
+  assert.equal(logged.warn.length, 1);
+  assert.equal(logged.warn[0][0],
+    "Pull request subscription failed event=subscribe errorClass=AppControlError code=channel_not_found status=404");
+  assert.equal(String(logged.warn[0][0]).includes("owner"), false);
 });
 
 test("a malformed or padded report is refused before anything is written and logs its static reason", async () => {
