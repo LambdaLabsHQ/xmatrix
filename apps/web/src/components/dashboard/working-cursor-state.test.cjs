@@ -5,6 +5,7 @@ const {
   AUTO_FOLLOW_WORKING_CURSOR,
   activeWorkingCursorsByBlock,
   applyWorkingPresenceRecord,
+  assignWorkingCursorColors,
   createWorkingCursorStore,
   formatWorkingCursorAction,
   formatWorkingCursorElapsed,
@@ -217,12 +218,33 @@ test("activeWorkingCursorsByBlock includes Agent and remote Human cursors while 
   const unnamed = workingCursorBlockPresentation(
     [{ actor: { kind: "agent", id: "inst-9" }, blockId: "b-9", verb: "writing", since: 4_000 }],
     "user-me",
-    () => "agent0:1",
+    { resolveActorName: () => "agent0:1" },
   );
   assert.equal(unnamed?.text, "agent0:1 正在写");
 
   const readingPres = workingCursorBlockPresentation([{ ...remoteHuman, verb: "reading" }], "user-me");
   assert.equal(readingPres?.showCaret, false);
+});
+
+test("assignWorkingCursorColors gives every simultaneous active actor a distinct color and keeps earlier actors stable", () => {
+  const records = Array.from({ length: 8 }, (_, idx) => ({
+    actor: { kind: idx % 2 === 0 ? "agent" : "user", id: `actor-${idx}`, name: `Actor ${idx}` },
+    blockId: `b-${idx}`,
+    verb: "editing",
+    since: 1_000 + idx * 1_000,
+  }));
+  const colors = assignWorkingCursorColors(records);
+  assert.equal(colors.size, 8);
+  assert.equal(new Set(colors.values()).size, 8);
+
+  // Earlier actors keep their exact color when a newer actor joins.
+  const firstTwo = assignWorkingCursorColors(records.slice(0, 2));
+  assert.equal(colors.get("agent:actor-0"), firstTwo.get("agent:actor-0"));
+  assert.equal(colors.get("user:actor-1"), firstTwo.get("user:actor-1"));
+
+  const p0 = workingCursorBlockPresentation([records[0]], "user-me", { actorColors: colors });
+  const p1 = workingCursorBlockPresentation([records[1]], "user-me", { actorColors: colors });
+  assert.notEqual(p0?.color, p1?.color);
 });
 
 test("isCursorOnOwnWorkRow suppresses duplicate tag only on the Agent's own live work row", () => {

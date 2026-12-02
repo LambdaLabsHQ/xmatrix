@@ -10,7 +10,6 @@ import { WORK_FOLD, WORK_FOLD_HEAD, WorkActivityFold, WorkFoldSteps } from "./co
 import { DiffStatSummary, sumStepDiffStats } from "./unified-diff-view";
 import { useInstanceLiveProgress } from "./use-channel-live";
 import { mergePersistedAndLiveSteps, summarizeWorkSteps, workTallyLine } from "./work-activity-summary";
-import { WorkingCursorCaret } from "./workspace-shell-rich-message";
 
 /**
  * Stops an Instance from the row that shows its work. Provided by the
@@ -88,7 +87,7 @@ function LiveWorkTraceButton({
       className={cn(
         AGENT_WORK_ACTION_CLASS,
         "shrink-0 focus-visible:opacity-100",
-        compact && "h-6!",
+        compact && "h-6! px-1.5! sm:px-2!",
         LIVE_ROW_ON_ATTENTION,
       )}
       data-action="trace"
@@ -121,7 +120,7 @@ function LiveWorkStopButton({
       className={cn(
         AGENT_WORK_ACTION_CLASS,
         "shrink-0 focus-visible:opacity-100 data-[armed]:opacity-100",
-        compact && "h-6!",
+        compact && "h-6! px-1.5! sm:px-2!",
         LIVE_ROW_ON_ATTENTION,
       )}
       data-action="stop" data-armed={armed || undefined}
@@ -239,19 +238,35 @@ export const LiveWorkFold = memo(function LiveWorkFold({
   const diffSummary = sumStepDiffStats(steps);
   const caretColor = pageAuthorColor({ kind: "agent", id: instanceId });
   const statusSummaryTitle = runningTally ? `${runningTally} · ${step}` : step;
+  const actionsLabel = actions > 0 ? `${actions} ${actions === 1 ? "action" : "actions"}` : "";
   const head = (
     <>
-      <span className="max-w-[45%] shrink-0 truncate font-semibold text-foreground/80">{who.name}</span>
-      <span className="min-w-0 flex-1 truncate tabular-nums" title={statusSummaryTitle}>
-        {runningTally && (
-          <>
-            <span>{runningTally}</span>
-            <span aria-hidden="true" className="mx-[4px] opacity-50">·</span>
-          </>
-        )}
-        <span role="status" aria-label={step} className={LIVE_DOING}>{step}</span>
-      </span>
-      <WorkingCursorCaret color={caretColor} className="ml-0 shrink-0" />
+      <span className="min-w-0 shrink truncate font-semibold text-foreground/80">{who.name}</span>
+      {elapsed ? (
+        <>
+          <span
+            data-work-elapsed
+            className="shrink-0 whitespace-nowrap tabular-nums"
+            title={statusSummaryTitle}
+          >
+            working {elapsed}
+          </span>
+          {actionsLabel && (
+            <span className="hidden shrink-0 whitespace-nowrap tabular-nums sm:inline">
+              <span aria-hidden="true" className="opacity-50">{" · "}</span>
+              {actionsLabel}
+            </span>
+          )}
+          <span className="hidden min-w-0 flex-1 truncate sm:inline" title={statusSummaryTitle}>
+            <span aria-hidden="true" className="opacity-50">{" · "}</span>
+            <span role="status" aria-label={step} className={LIVE_DOING}>{step}</span>
+          </span>
+        </>
+      ) : (
+        <span className="min-w-0 flex-1 truncate tabular-nums" title={statusSummaryTitle}>
+          <span role="status" aria-label={step} className={LIVE_DOING}>{step}</span>
+        </span>
+      )}
       <DiffStatSummary added={diffSummary.added} removed={diffSummary.removed} />
       {hasSteps && (
         <ChevronRight aria-hidden="true"
@@ -262,7 +277,7 @@ export const LiveWorkFold = memo(function LiveWorkFold({
 
   return (
     <div className={cn(WORK_FOLD, "group/live")} data-work-steps={steps.length} data-step={progress?.label ?? lastPersisted?.tool}>
-      <div className="flex min-w-0 flex-nowrap items-center gap-1.5">
+      <div className="flex min-w-0 flex-nowrap items-center gap-1 sm:gap-1.5">
         {hasSteps ? (
           <button type="button" aria-expanded={open}
             title={stepSummary || statusSummaryTitle || undefined}
@@ -279,7 +294,7 @@ export const LiveWorkFold = memo(function LiveWorkFold({
             · +{others.length} {others.length === 1 ? "other" : "others"} working
           </span>
         )}
-        <span className="flex shrink-0 items-center gap-1">
+        <span className="flex shrink-0 items-center gap-0.5 sm:gap-1">
           <LiveWorkTraceButton instanceId={instanceId} compact />
           <LiveWorkStopButton instanceId={instanceId} compact />
         </span>

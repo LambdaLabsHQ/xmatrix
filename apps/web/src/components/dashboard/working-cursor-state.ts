@@ -1,7 +1,6 @@
 import {
   HUMAN_WORKING_PRESENCE_TTL_MS,
   isActiveWorkingPresenceVerb,
-  pageAuthorColor,
   parseWorkingPresenceRecord,
   workingPresenceActorKey,
   workingPresenceFromLiveFrame,
@@ -147,9 +146,70 @@ export function formatWorkingCursorAction(
   }
 }
 
-/** Deterministic collaborative cursor color shared with Page presence (`pageAuthorColor`). */
-function workingCursorColor(record: WorkingPresenceRecord): string {
-  return pageAuthorColor({ kind: record.actor.kind, id: record.actor.id });
+/**
+ * Distinct warm/cool ink palette for simultaneous collaborative cursors.
+ * Every ink maintains >= 4.5:1 contrast with white flag text and avoids yellow (reserved for comments).
+ */
+const WORKING_CURSOR_PALETTE = [
+  "#b85a3b",
+  "#256f5b",
+  "#365fa8",
+  "#7b4b94",
+  "#b5436e",
+  "#4d7226",
+  "#1c7487",
+  "#8f5b22",
+] as const;
+
+function hashWorkingCursorSlot(actorKey: string): number {
+  let hash = 0;
+  for (const char of actorKey) hash = (hash * 31 + char.charCodeAt(0)) >>> 0;
+  return hash % WORKING_CURSOR_PALETTE.length;
+}
+
+/**
+ * Assigns a visually distinct ink color to every active actor in the channel.
+ * Actors keep their deterministic hash slot when free; collisions step to the next
+ * unused slot in stable `since`-ascending order so existing cursors do not shift colors
+ * when another collaborator joins.
+ */
+export function assignWorkingCursorColors(
+  records: readonly WorkingPresenceRecord[],
+): ReadonlyMap<string, string> {
+  const byActor = new Map<string, WorkingPresenceRecord>();
+  for (const record of records) {
+    if (!isActiveWorkingPresenceVerb(record.verb)) continue;
+    const key = workingPresenceActorKey(record.actor);
+    const prev = byActor.get(key);
+    if (!prev || record.since < prev.since) byActor.set(key, record);
+  }
+  const ordered = [...byActor.entries()].sort(
+    ([keyA, recA], [keyB, recB]) => recA.since - recB.since || keyA.localeCompare(keyB),
+  );
+  const usedSlots = new Set<number>();
+  const colors = new Map<string, string>();
+  for (const [actorKey] of ordered) {
+    const preferred = hashWorkingCursorSlot(actorKey);
+    let chosen = preferred;
+    for (let offset = 0; offset < WORKING_CURSOR_PALETTE.length; offset += 1) {
+      const candidate = (preferred + offset) % WORKING_CURSOR_PALETTE.length;
+      if (!usedSlots.has(candidate)) {
+        chosen = candidate;
+        break;
+      }
+    }
+    usedSlots.add(chosen);
+    colors.set(actorKey, WORKING_CURSOR_PALETTE[chosen]!);
+  }
+  return colors;
+}
+
+function workingCursorColor(
+  record: WorkingPresenceRecord,
+  actorColors?: ReadonlyMap<string, string>,
+): string {
+  const key = workingPresenceActorKey(record.actor);
+  return actorColors?.get(key) ?? WORKING_CURSOR_PALETTE[hashWorkingCursorSlot(key)]!;
 }
 
 function pickPrimaryWorkingCursor(
@@ -182,6 +242,11 @@ export interface WorkingCursorBlockPresentation {
   readonly showCaret: boolean;
 }
 
+export interface WorkingCursorPresentationOptions {
+  readonly resolveActorName?: (record: WorkingPresenceRecord) => string | undefined;
+  readonly actorColors?: ReadonlyMap<string, string>;
+}
+
 /**
  * Full block-level collaborative cursor presentation (left vertical bar color,
  * top-left flag text, waiting highlight, and inline blinking caret flag) shared
@@ -190,12 +255,12 @@ export interface WorkingCursorBlockPresentation {
 export function workingCursorBlockPresentation(
   records: readonly WorkingPresenceRecord[],
   currentUserId?: string | null,
-  resolveActorName?: (record: WorkingPresenceRecord) => string | undefined,
+  options?: WorkingCursorPresentationOptions,
 ): WorkingCursorBlockPresentation | null {
   const primary = pickPrimaryWorkingCursor(records, currentUserId);
   if (!primary) return null;
   const waitingOnViewer = isWorkingCursorWaitingOnViewer(primary, currentUserId);
-  const rawName = (primary.actor.name || resolveActorName?.(primary) || primary.actor.id).trim().replace(/^@+/, "");
+  const rawName = (primary.actor.name || options?.resolveActorName?.(primary) || primary.actor.id).trim().replace(/^@+/, "");
   let verbText: string;
   switch (primary.verb) {
     case "editing":
@@ -222,7 +287,7 @@ export function workingCursorBlockPresentation(
   return {
     text: `${rawName} ${verbText}${suffix}`,
     waitingOnViewer,
-    color: workingCursorColor(primary),
+    color: workingCursorColor(primary, options?.actorColors),
     actorKind: primary.actor.kind,
     showCaret,
   };
