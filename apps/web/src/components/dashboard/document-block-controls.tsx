@@ -8,7 +8,7 @@ import type {
   SerializedAgentInvocationRejection,
   SerializedAgentLaunch,
 } from "@xmatrix/protocol";
-import { ArrowDown, Check, ChevronRight, CornerDownRight, Loader2, Target, X } from "lucide-react";
+import { ArrowDown, Check, Loader2, Target, X } from "lucide-react";
 import { PaperPopover } from "@/components/ui/material-surfaces";
 import { cn } from "@/lib/utils";
 import type { GoalSubcommand, ReplCommandStatement } from "./repl-command-blocks";
@@ -50,82 +50,6 @@ export type DocumentComposeContextValue = Readonly<{
 }>;
 
 export const DocumentComposeContext = createContext<DocumentComposeContextValue | null>(null);
-
-function singleLineSummary(text: string): string {
-  const firstNonEmpty = text
-    .split(/\r?\n/u)
-    .map((line) => line.trim())
-    .find(Boolean) ?? "";
-  return firstNonEmpty.length > 96 ? `${firstNonEmpty.slice(0, 95)}…` : firstNonEmpty;
-}
-
-/**
- * Single-line expandable provenance bar (`↳ prompt`) retired directly above an
- * Agent block when a concise human prompt sits immediately above its `under:`
- * result. Shows zero chat-style author prefix in the main reading flow.
- */
-export const DocumentProvenanceBar = memo(function DocumentProvenanceBar({
-  provenance,
-  onJump,
-}: {
-  provenance: TimelineItem;
-  onJump?: (messageId: string) => void;
-}) {
-  const [expanded, setExpanded] = useState(false);
-  const summary = singleLineSummary(provenance.body);
-  const sourceMessageId = provenance.messageId || provenance.id;
-
-  return (
-    <div
-      className="mb-1.5"
-      data-testid="document-provenance-bar"
-      data-source-message-id={sourceMessageId}
-    >
-      <div className="flex min-w-0 items-center gap-1.5 text-xs text-muted-foreground">
-        <button
-          type="button"
-          aria-expanded={expanded}
-          title={provenance.author ? `From ${provenance.author}` : undefined}
-          onClick={(event) => {
-            event.stopPropagation();
-            setExpanded((current) => !current);
-          }}
-          className="inline-flex min-w-0 max-w-full items-center gap-1 rounded px-1 py-0.5 text-left transition-colors hover:bg-muted/60 hover:text-foreground"
-        >
-          <CornerDownRight className="size-3 shrink-0 opacity-70" aria-hidden="true" />
-          <span className="truncate">{summary}</span>
-          <ChevronRight
-            className={cn(
-              "size-3 shrink-0 opacity-60 transition-transform duration-150",
-              expanded && "rotate-90",
-            )}
-            aria-hidden="true"
-          />
-        </button>
-      </div>
-      {expanded && (
-        <div
-          data-testid="document-provenance-expanded"
-          className="mt-1 border-l-2 border-foreground/15 pl-2.5 text-xs whitespace-pre-wrap break-words text-muted-foreground"
-        >
-          <div>{provenance.body}</div>
-          {onJump && sourceMessageId && (
-            <button
-              type="button"
-              onClick={(event) => {
-                event.stopPropagation();
-                onJump(sourceMessageId);
-              }}
-              className="mt-1 inline-flex items-center text-[11px] font-medium text-foreground/70 hover:text-foreground hover:underline"
-            >
-              Locate source
-            </button>
-          )}
-        </div>
-      )}
-    </div>
-  );
-});
 
 const GOAL_ACTION_LABEL: Record<GoalSubcommand, string> = {
   set: "Goal set",
