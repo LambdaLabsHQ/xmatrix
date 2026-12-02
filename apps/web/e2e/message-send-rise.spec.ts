@@ -21,6 +21,9 @@ import {
    the animations the page started rather than sampling positions mid-flight. */
 
 test.use(E2E_DESKTOP_CONTEXT);
+// The rise is paused until it is redesigned for the channel as a document
+// (TIMELINE_RISE_ENABLED in timeline-send-rise.ts).
+test.skip(true, "timeline rise paused (TIMELINE_RISE_ENABLED = false)");
 
 type Page = Parameters<Parameters<typeof test>[2]>[0]["page"];
 type Rise = { sent: boolean; fromPx: number; fades: boolean };
