@@ -187,6 +187,7 @@ export function useCursorGlide(
   const tracker = useContext(CursorMotionContext);
   const activeAnimRef = useRef<Animation | null>(null);
   const scrollCleanupRef = useRef<(() => void) | null>(null);
+  const lastAnchorRef = useRef<CursorAnchor | null>(null);
   const blockId = options?.blockId;
   const streaming = Boolean(options?.streaming);
 
@@ -217,6 +218,7 @@ export function useCursorGlide(
 
     const current = measureCursorAnchor(el, scrollEl, now, blockId);
     if (!current) return;
+    lastAnchorRef.current = current;
     tracker.write(actorKey, current);
 
     // While characters actively stream inside the same block, keep the caret locked
@@ -253,7 +255,10 @@ export function useCursorGlide(
           }
           detachScrollListener();
           const refreshed = measureCursorAnchor(el, scrollEl, Date.now(), blockId);
-          if (refreshed) tracker.write(actorKey, refreshed);
+          if (refreshed) {
+            lastAnchorRef.current = refreshed;
+            tracker.write(actorKey, refreshed);
+          }
         };
         scrollTarget.addEventListener("scroll", handleScroll, { passive: true });
         scrollCleanupRef.current = () => {
@@ -271,9 +276,14 @@ export function useCursorGlide(
 
     return () => {
       detachScrollListener();
-      if (el.isConnected) {
-        const leaving = measureCursorAnchor(el, scrollEl, Date.now(), blockId);
-        if (leaving) tracker.write(actorKey, leaving);
+      const committed = lastAnchorRef.current;
+      if (committed && tracker.read(actorKey) === committed) {
+        // Refresh the last committed post-layout anchor instead of re-measuring during unmount:
+        // React removes sibling nodes (e.g. unwrapping a reading highlight) before unmount
+        // cleanups run, so measuring mid-mutation DOM geometry would poison the FLIP origin.
+        const refreshed: CursorAnchor = { ...committed, at: Date.now() };
+        lastAnchorRef.current = refreshed;
+        tracker.write(actorKey, refreshed);
       }
       if (activeAnimRef.current) {
         activeAnimRef.current.cancel();

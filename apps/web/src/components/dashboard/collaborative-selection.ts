@@ -12,9 +12,9 @@ export const COLLABORATIVE_SELECTION_ALPHA = 0.22;
 /** Softer translucent tint for transient Agent reading ("思考框选") highlights. */
 export const READING_SELECTION_ALPHA = 0.15;
 /** Total dwell window (ms) before a transient reading highlight fades out cleanly. */
-export const READING_SELECTION_DURATION_MS = 2_400;
+export const READING_SELECTION_DURATION_MS = 6_000;
 /** Smooth fade-out tail (ms) at the end of the reading dwell window. */
-export const READING_SELECTION_FADE_MS = 380;
+export const READING_SELECTION_FADE_MS = 650;
 
 export interface CollaborativeSelectionRange {
   readonly start: number;
@@ -34,12 +34,45 @@ export interface NormalizedSelectionOffsets {
   readonly selectionEnd: number;
 }
 
+export interface SelectionHastPosition {
+  readonly start?: { readonly offset?: number; readonly line?: number; readonly column?: number };
+  readonly end?: { readonly offset?: number; readonly line?: number; readonly column?: number };
+}
+
 export interface SelectionHastNode {
   type?: string;
   tagName?: string;
   value?: string;
+  position?: SelectionHastPosition;
   properties?: Record<string, unknown>;
   children?: SelectionHastNode[];
+}
+
+/**
+ * Slices a HAST text node while preserving `position.start/end.offset` when the node maps
+ * 1:1 to raw Markdown offsets, keeping downstream `@mention` chip verification intact
+ * across mid-block caret splits and reading/selection wrappers.
+ */
+export function sliceHastTextNode<T extends SelectionHastNode>(
+  node: T,
+  text: string,
+  from: number,
+  to: number,
+): T {
+  const value = text.slice(from, to);
+  const startOffset = node.position?.start?.offset;
+  const endOffset = node.position?.end?.offset;
+  if (typeof startOffset === "number" && typeof endOffset === "number" && endOffset - startOffset === text.length) {
+    return {
+      type: "text",
+      value,
+      position: {
+        start: { ...node.position?.start, offset: startOffset + from },
+        end: { ...node.position?.end, offset: startOffset + to },
+      },
+    } as T;
+  }
+  return { type: "text", value } as T;
 }
 
 const SELECTION_SKIP_TAGS = new Set(["pre", "code", "svg", "math"]);
@@ -94,7 +127,7 @@ export function normalizeSelectionRange(
 
 /**
  * Resolves the lifecycle phase of a transient reading selection (`visible` -> `fading` -> `expired`)
- * over its `~2.4s` dwell window. Under reduced motion, skips the fade tail and clears cleanly at expiry.
+ * over its `~6s` dwell window. Under reduced motion, skips the fade tail and clears cleanly at expiry.
  */
 export function resolveReadingSelectionPhase(
   elapsedMs: number,
@@ -364,14 +397,15 @@ export function applyCollaborativeSelectionsToHast(
           const segStart = sortedCuts[i]!;
           const segEnd = sortedCuts[i + 1]!;
           if (segEnd <= segStart) continue;
-          const slice = text.slice(segStart - nodeStart, segEnd - nodeStart);
+          const localFrom = segStart - nodeStart;
+          const localTo = segEnd - nodeStart;
           const covering = overlapping.filter((range) => range.start <= segStart && range.end >= segEnd);
           if (covering.length === 0) {
-            nextChildren.push({ type: "text", value: slice });
+            nextChildren.push(sliceHastTextNode(child, text, localFrom, localTo));
             continue;
           }
           // Layer translucent spans cleanly when multiple collaborators overlap; top-most wins metadata.
-          let wrapped: SelectionHastNode = { type: "text", value: slice };
+          let wrapped: SelectionHastNode = sliceHastTextNode(child, text, localFrom, localTo);
           for (const range of covering) {
             const isReading = range.kind === "reading";
             const bg = isReading
