@@ -3,7 +3,7 @@
    while it loads both read these, so a skeleton cannot drift from its row. */
 
 export const MESSAGE_ROW_CLASS_NAME =
-  "app-message-row group/row relative block px-[var(--mobile-content-inset,1.75rem)] md:px-5";
+  "app-message-row group/row relative block px-[var(--mobile-content-inset,1.75rem)] md:px-[var(--app-doc-inset,1.25rem)]";
 /** Touch screens keep #2414's compact prose rhythm (`pt-3.5 pb-1` for a new speaker,
     `py-0.5` for continuations) because hover provenance and toolbars stay hidden.
     Hover-capable pointers reserve a quiet 24px top rail (`pt-6`, or `pt-8` on speaker
@@ -18,7 +18,7 @@ export const MESSAGE_COLUMN_CLASS_NAME = "min-w-0 flex-1";
     Stays invisible (`opacity-0 pointer-events-none`) on touch devices (`hover: none`)
     where MobileInlineActions carries provenance once. */
 export const MESSAGE_HEAD_CLASS_NAME =
-  "app-message-head pointer-events-none absolute bottom-[calc(100%-0.75rem)] left-[var(--mobile-content-inset,1.75rem)] z-10 flex max-w-[calc(100%-3.5rem)] items-center opacity-0 transition-opacity md:left-5 md:max-w-[calc(100%-16rem)] [@media(hover:hover)]:top-0.5 [@media(hover:hover)]:bottom-auto [@media(hover:hover)]:group-hover/row:pointer-events-auto [@media(hover:hover)]:group-hover/row:opacity-100 [@media(hover:hover)]:group-focus-within/row:pointer-events-auto [@media(hover:hover)]:group-focus-within/row:opacity-100";
+  "app-message-head pointer-events-none absolute bottom-[calc(100%-0.75rem)] left-[var(--mobile-content-inset,1.75rem)] z-10 flex max-w-[calc(100%-3.5rem)] items-center opacity-0 transition-opacity md:left-[var(--app-doc-inset,1.25rem)] md:max-w-[calc(100%-16rem)] [@media(hover:hover)]:top-0.5 [@media(hover:hover)]:bottom-auto [@media(hover:hover)]:group-hover/row:pointer-events-auto [@media(hover:hover)]:group-hover/row:opacity-100 [@media(hover:hover)]:group-focus-within/row:pointer-events-auto [@media(hover:hover)]:group-focus-within/row:opacity-100";
 export const MESSAGE_META_CLASS_NAME =
   "app-message-meta inline-flex min-w-0 flex-wrap items-center gap-x-1.5 gap-y-0.5 rounded-full bg-background/95 px-2 py-0 text-[11px] leading-[20px] shadow-xs ring-1 ring-border/60 backdrop-blur-xs md:flex-nowrap md:overflow-hidden [@media(hover:hover)]:h-5 [@media(hover:hover)]:[&_.app-shared-chip]:!py-0 [@media(hover:hover)]:[&_.app-shared-chip]:!text-[10px] [@media(hover:hover)]:[&_.app-shared-chip]:!leading-[16px]";
 export const MESSAGE_AUTHOR_NAME_CLASS_NAME = "app-message-author-name shrink-0 whitespace-nowrap text-[11px] font-semibold leading-[20px] text-foreground/85";

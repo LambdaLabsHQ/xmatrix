@@ -154,3 +154,25 @@ test.describe("wide touch tablet", () => {
     await expect(row.locator("textarea")).toBeVisible();
   });
 });
+
+/* The channel is a document: its blocks keep a reading margin from the
+   column's edges (user 2026-12-02: "左右的 padding 有点太小了"). The text, the
+   hover provenance and the toolbar all keep to the same line. */
+test("blocks keep the document's side margin, and provenance and toolbar keep to it", async ({ page }) => {
+  const { continuation: row } = await open(page, OTHER);
+  const inset = await row.evaluate((el) => {
+    const cs = getComputedStyle(el);
+    return { pl: parseFloat(cs.paddingLeft), pr: parseFloat(cs.paddingRight), vw: window.innerWidth };
+  });
+  const expected = inset.vw >= 1024 ? 40 : 32;
+  expect(inset.pl).toBe(expected);
+  expect(inset.pr).toBe(expected);
+
+  await row.hover();
+  const card = row.getByRole("toolbar", { name: "Message actions" });
+  await expect(card).toBeVisible();
+  const [rowBox, cardBox] = await Promise.all([row.boundingBox(), row.locator(".app-message-hover-toolbar").boundingBox()]);
+  expect(Math.round(rowBox!.x + rowBox!.width - (cardBox!.x + cardBox!.width))).toBe(expected);
+  const headBox = await row.locator(".app-message-head").boundingBox();
+  if (headBox) expect(Math.round(headBox.x - rowBox!.x)).toBe(expected);
+});

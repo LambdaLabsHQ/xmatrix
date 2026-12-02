@@ -1646,7 +1646,7 @@ export function WorkspaceShellView({ model }: { model: WorkspaceShellModel }) {
         ) : undefined}
         tailSlot={desktopDocumentTail && selectedChannel ? (
           <div className="pt-2">
-            <div data-testid="document-tail-slot" className="px-3 sm:px-5">
+            <div data-testid="document-tail-slot" className="px-3 sm:px-5 md:px-[var(--app-doc-inset,1.25rem)]">
               {renderMainChannelComposer(true)}
             </div>
           </div>

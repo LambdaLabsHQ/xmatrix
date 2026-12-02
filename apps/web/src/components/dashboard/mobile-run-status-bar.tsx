@@ -87,7 +87,7 @@ export const MobileRunStatusBar = memo(function MobileRunStatusBar({
       aria-label={`${summary.countPillText}, ${summary.leadName} ${actionText}. Open running agents`}
       onClick={onOpenRuns}
       className={cn(
-        "relative z-20 flex min-h-10 w-full shrink-0 items-center gap-2 rounded-none border-y border-foreground/[0.08] px-[var(--mobile-content-inset,1.75rem)] py-2 text-left shadow-none transition-colors active:opacity-80 md:px-5 xl:hidden",
+        "relative z-20 flex min-h-10 w-full shrink-0 items-center gap-2 rounded-none border-y border-foreground/[0.08] px-[var(--mobile-content-inset,1.75rem)] py-2 text-left shadow-none transition-colors active:opacity-80 md:px-[var(--app-doc-inset,1.25rem)] xl:hidden",
         summary.attention
           ? noticeClass("attention")
           : "bg-foreground/[0.035] hover:bg-foreground/[0.055]",
