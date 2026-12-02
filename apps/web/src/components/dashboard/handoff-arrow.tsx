@@ -1,19 +1,14 @@
 "use client";
 
 import { Fragment, useEffect, useState, type ReactNode } from "react";
-import { Sparkles } from "lucide-react";
 import { parseHandoffInstanceMentions, parsePresentedRoutingDecision, type AutoLaunchCondition, type AutoLaunchTags, type FaceOf, type SerializedAgentLaunch } from "@xmatrix/protocol";
 import { JevFilledTagSpans } from "./jev-filled-tag-spans";
 import { jevFilledAnnouncement, jevFilledTagsForHandoff, launchMachineLabel, noteJevReading, type JevFilledTag } from "./jev-filled-tags";
 import {
-  MENTION_CHIP_AVATAR_CLASS,
-  MENTION_CHIP_AVATAR_FACE_CLASS,
-  MENTION_CHIP_INITIAL_CLASS,
   MENTION_CHIP_LABEL_CLASS,
   MENTION_INVOCATION_CLASS,
   MENTION_INVOCATION_STATUS_CLASS,
   MENTION_INVOCATION_STEP_CLASS,
-  MentionChipFace,
   SUMMON_CONDITION_CLASS,
 } from "./mention-chip-face";
 import { HANDOFF_UNRECORDED_FLIGHT_MS, addressedAgentFace, handoffView, launchFace, summonView, type HandoffSide,
@@ -21,16 +16,11 @@ import { HANDOFF_UNRECORDED_FLIGHT_MS, addressedAgentFace, handoffView, launchFa
 
 /** One Agent of a handoff, drawn as the mention chip it is, in its own tone.
  *  Fills sit in the label, before the status, the same place a summon puts them. */
-function HandoffEnd({ name, ordinal, labelContent, face, auto, side, filled, fillKey }: {
+function HandoffEnd({ name, ordinal, labelContent, auto, side, filled, fillKey }: {
   name: string; ordinal?: number; labelContent?: ReactNode; face: FaceOf; auto?: boolean; side: HandoffSide;
   filled?: readonly JevFilledTag[]; fillKey?: string;
 }) {
   return <span className={MENTION_INVOCATION_CLASS} data-tone={side.tone}>
-    <span className={MENTION_CHIP_AVATAR_CLASS} aria-hidden="true">
-      <span className={MENTION_CHIP_AVATAR_FACE_CLASS}>
-        {auto ? <Sparkles className={MENTION_CHIP_INITIAL_CLASS} /> : <MentionChipFace of={face} />}
-      </span>
-    </span>
     <span className={MENTION_CHIP_LABEL_CLASS}>{labelContent ?? <>@{auto ? "auto" : name}{ordinal !== undefined && <>:{ordinal}</>}</>}
       {filled && <JevFilledTagSpans tags={filled} fillKey={fillKey} />}
     </span>
@@ -98,9 +88,9 @@ export function HandoffArrowLabel({ sourceName, sourceOrdinal, sourceFace, succe
         <path className="app-handoff-line group-data-[tone=error]/handoff:[stroke-dasharray:2_3] group-data-[flowing=true]/handoff:opacity-30" d="M2 6h38" pathLength="40" />
       </svg>
       <span className="app-handoff-comet-window absolute left-[calc(2.4em*0.7/44)] top-[calc(2.4em*4.7/44)] w-[calc(2.4em*40.6/44)] h-[calc(2.4em*2.6/44)] overflow-hidden rounded-full">
-        <span className="app-handoff-comet absolute inset-y-0 left-0 w-[calc(2.4em*12.1/44)] rounded-[inherit] bg-current opacity-0 group-data-[flowing=true]/handoff:opacity-100 group-data-[flowing=true]/handoff:animate-[app-handoff-comet_1.3s_cubic-bezier(0.5,0,0.25,1)_infinite] motion-reduce:animate-none" />
+        <span className="app-handoff-comet absolute inset-y-0 left-0 w-[calc(2.4em*12.1/44)] rounded-[inherit] bg-current opacity-0 group-data-[flowing=true]/handoff:opacity-100 group-data-[flowing=true]/handoff:animate-[app-handoff-comet_1.3s_cubic-bezier(0.5,0,0.25,1)_infinite] motion-reduce:!animate-none" />
       </span>
-      <span className="app-handoff-head absolute inset-0 group-data-[flowing=true]/handoff:animate-[app-handoff-land_1.3s_ease-out_infinite] motion-reduce:animate-none [&_svg]:size-full">
+      <span className="app-handoff-head absolute inset-0 group-data-[flowing=true]/handoff:animate-[app-handoff-land_1.3s_ease-out_infinite] motion-reduce:!animate-none [&_svg]:size-full">
         <svg viewBox="0 0 44 12" width="44" height="12">
           <path d="M36 1.5l4.5 4.5-4.5 4.5" />
         </svg>

@@ -1469,7 +1469,7 @@ export function WorkspaceShellView({ model }: { model: WorkspaceShellModel }) {
         timeline otherwise kept the iOS compositor busy behind an opaque sheet (as the dock pager). */}
     <section
       className={cn("app-message-surface relative flex min-w-0 flex-1 flex-col overflow-hidden",
-        mobileChannelDetailsOpen && "invisible [content-visibility:hidden]")}
+        mobileChannelDetailsOpen && "max-md:invisible max-md:[content-visibility:hidden]")}
       inert={mobileChannelDetailsOpen}
     >
       <AnimationActivityScope active={!mobileChannelDetailsOpen}>
@@ -1546,6 +1546,7 @@ export function WorkspaceShellView({ model }: { model: WorkspaceShellModel }) {
       const renderMainChannelComposer = (documentBlockMode: boolean) => selectedChannel ? (
         <Composer
           documentBlockMode={documentBlockMode}
+          panelPlacement={documentBlockMode ? "below" : "above"}
           autoFocusOnMount={documentBlockMode}
           channel={selectedChannel}
           isEmptyAutoConversation={Boolean(

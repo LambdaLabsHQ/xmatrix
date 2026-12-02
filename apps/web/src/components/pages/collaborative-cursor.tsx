@@ -6,11 +6,14 @@ export interface CollaborativeCursorNodeOptions {
   readonly color: string;
   readonly actorKind: "agent" | "user";
   readonly label?: string;
+  /** True briefly (~1.5s) when editing starts so the name flag shows without restarting on each chunk. */
+  readonly flashLabel?: boolean;
   readonly live?: boolean;
   readonly statusAriaLabel?: string;
 }
 
-const CURSOR_FLAG_LABEL_CLASS = [
+const CURSOR_FLAG_LABEL_BASE_CLASS = [
+  "ProseMirror-yjs-cursor-label",
   "pointer-events-none",
   "absolute",
   "-top-[1.45em]",
@@ -27,13 +30,9 @@ const CURSOR_FLAG_LABEL_CLASS = [
   "leading-[1.4]",
   "not-italic",
   "text-white",
-  "opacity-0",
   "transition-opacity",
   "duration-200",
-  "animate-[page-cursor-name_1.5s_forwards]",
   "group-hover/caret:!opacity-100",
-  "group-hover/caret:!animate-none",
-  "motion-reduce:animate-none",
 ] as const;
 
 /**
@@ -69,6 +68,7 @@ export function PageCollaborativeCursor({
   color,
   actorKind = "agent",
   label,
+  flashLabel = false,
   live = true,
   statusAriaLabel,
   className,
@@ -79,11 +79,11 @@ export function PageCollaborativeCursor({
       aria-label={statusAriaLabel}
       data-working-cursor-caret="true"
       data-working-cursor-actor-kind={actorKind}
-      className={cn("group/caret relative mx-[1px] inline align-baseline", className)}
+      className={cn("group/caret relative mx-[1px] inline-block h-[1.1em] w-[2px] select-none align-text-bottom", className)}
     >
       <span
         aria-hidden="true"
-        className="ProseMirror-yjs-cursor inline"
+        className="ProseMirror-yjs-cursor inline-block h-full align-top"
         data-agent={actorKind === "agent" ? "" : undefined}
         data-live={live ? "" : undefined}
         style={{ borderColor: color, color }}
@@ -92,9 +92,8 @@ export function PageCollaborativeCursor({
       </span>
       {label && (
         <span
-          data-working-cursor-label
           data-working-cursor-actor-kind={actorKind}
-          className={CURSOR_FLAG_LABEL_CLASS.join(" ")}
+          className={cn(CURSOR_FLAG_LABEL_BASE_CLASS, flashLabel ? "opacity-100" : "opacity-0")}
           style={{ backgroundColor: color }}
         >
           {label}
@@ -109,6 +108,7 @@ export function pageCollaborativeCursorHastNode({
   color,
   actorKind,
   label,
+  flashLabel = false,
   live = true,
   statusAriaLabel,
 }: CollaborativeCursorNodeOptions) {
@@ -124,7 +124,7 @@ export function pageCollaborativeCursorHastNode({
       tagName: "span",
       properties: {
         "aria-hidden": "true",
-        className: ["ProseMirror-yjs-cursor", "inline"],
+        className: ["ProseMirror-yjs-cursor", "inline-block", "h-full", "align-top"],
         ...(actorKind === "agent" ? { "data-agent": "" } : {}),
         ...(live ? { "data-live": "" } : {}),
         style: `border-color:${color};color:${color}`,
@@ -137,9 +137,8 @@ export function pageCollaborativeCursorHastNode({
       type: "element",
       tagName: "span",
       properties: {
-        "data-working-cursor-label": "",
         "data-working-cursor-actor-kind": actorKind,
-        className: [...CURSOR_FLAG_LABEL_CLASS],
+        className: [...CURSOR_FLAG_LABEL_BASE_CLASS, flashLabel ? "opacity-100" : "opacity-0"],
         style: `background-color:${color}`,
       },
       children: [{ type: "text", value: label }],
@@ -152,7 +151,7 @@ export function pageCollaborativeCursorHastNode({
       ...(statusAriaLabel ? { role: "status", "aria-label": statusAriaLabel } : {}),
       "data-working-cursor-caret": "true",
       "data-working-cursor-actor-kind": actorKind,
-      className: ["group/caret", "relative", "mx-[1px]", "inline", "align-baseline"],
+      className: ["group/caret", "relative", "mx-[1px]", "inline-block", "h-[1.1em]", "w-[2px]", "select-none", "align-text-bottom"],
     },
     children,
   };

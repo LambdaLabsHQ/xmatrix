@@ -1396,7 +1396,7 @@ export const ChannelHeader = memo(function ChannelHeader({
           aria-label="Channel details"
           data-agent-attention={agentAttentionCount > 0 ? agentAttentionCount : undefined}
           onClick={onToggleMembers}
-          className="relative flex h-8 items-center gap-1 rounded px-2 text-sm text-muted-foreground hover:bg-muted xl:hidden"
+          className="relative flex h-8 items-center gap-1 rounded px-2 text-sm text-muted-foreground hover:bg-muted"
         >
           <MoreHorizontal className="size-4" />
           {presenceLabel !== null

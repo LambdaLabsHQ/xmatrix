@@ -39,6 +39,7 @@ export interface RichMessageCollaborativeCursor {
   readonly actorKind: "agent" | "user";
   /** Actor name carried on the caret's top flag (flashes ~1.5s on start and reveals on hover). */
   readonly label?: string;
+  readonly flashLabel?: boolean;
   /** True while actively writing/editing (caret blinks via `page-agent-caret`); false while settling. */
   readonly live: boolean;
   /** True while selection-like ink wash is lit; false triggers smooth fade-out while caret lingers ~2s. */
@@ -49,7 +50,9 @@ export interface RichMessageCollaborativeCursor {
   readonly statusAriaLabel?: string;
 }
 
-const CARET_VOID_TAGS = new Set(["area", "base", "br", "col", "embed", "hr", "img", "input", "link", "meta", "source", "track", "wbr"]);
+const CARET_BLOCK_CONTAINERS = new Set([
+  "p", "li", "blockquote", "h1", "h2", "h3", "h4", "h5", "h6", "div", "td", "th", "dd", "dt", "section", "ul", "ol",
+]);
 const INK_SKIP_TAGS = new Set(["pre", "svg", "style", "script"]);
 
 interface HastNode {
@@ -128,6 +131,7 @@ function rehypeCollaborativeCursor(cursor: RichMessageCollaborativeCursor) {
       color: cursor.color,
       actorKind: cursor.actorKind,
       label: cursor.label,
+      flashLabel: cursor.flashLabel,
       live: cursor.live,
       statusAriaLabel: cursor.statusAriaLabel,
     });
@@ -144,8 +148,7 @@ function rehypeCollaborativeCursor(cursor: RichMessageCollaborativeCursor) {
         lastNonWhitespace &&
         lastNonWhitespace.type === "element" &&
         lastNonWhitespace.tagName &&
-        !CARET_VOID_TAGS.has(lastNonWhitespace.tagName) &&
-        !lastNonWhitespace.properties?.["data-working-cursor-ink"] &&
+        CARET_BLOCK_CONTAINERS.has(lastNonWhitespace.tagName) &&
         Array.isArray(lastNonWhitespace.children)
       ) {
         host = lastNonWhitespace;
@@ -211,6 +214,7 @@ export function prepareRichMessageContent({
               color={collaborativeCursor.color}
               actorKind={collaborativeCursor.actorKind}
               label={collaborativeCursor.label}
+              flashLabel={collaborativeCursor.flashLabel}
               live={collaborativeCursor.live}
               statusAriaLabel={collaborativeCursor.statusAriaLabel}
             />
@@ -244,6 +248,7 @@ export function prepareRichMessageContent({
           color={collaborativeCursor.color}
           actorKind={collaborativeCursor.actorKind}
           label={collaborativeCursor.label}
+          flashLabel={collaborativeCursor.flashLabel}
           live={collaborativeCursor.live}
           statusAriaLabel={collaborativeCursor.statusAriaLabel}
         />
@@ -257,6 +262,7 @@ export function prepareRichMessageContent({
           color={collaborativeCursor.color}
           actorKind={collaborativeCursor.actorKind}
           label={collaborativeCursor.label}
+          flashLabel={collaborativeCursor.flashLabel}
           live={collaborativeCursor.live}
           statusAriaLabel={collaborativeCursor.statusAriaLabel}
         />

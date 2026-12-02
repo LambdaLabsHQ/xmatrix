@@ -1069,7 +1069,7 @@ export const MessageTimeline = memo(function MessageTimeline({
   const timelineHeader = useMemo(() => (
     <div data-timeline-rise-row="">
       {mobileHeaderSlot && <div className="md:hidden">{mobileHeaderSlot}</div>}
-      <div className="pt-4">
+      <div className="pt-6">
       {error && <div className="mx-5 mb-3 rounded-md bg-destructive/10 px-3 py-2 text-sm text-destructive">{error}</div>}
       {hasOlderMessages && (
         <div data-testid="older-history-loader" className="mb-3 flex h-8 items-center px-5"
@@ -2325,7 +2325,9 @@ const MessageRow = memo(function MessageRow({
     label: string;
     inkStartOffset: number;
   } | null>(null);
+  const [flashCursorName, setFlashCursorName] = useState(false);
   const cancelSettlingTimerRef = useRef<(() => void) | null>(null);
+  const cancelNameFlashTimerRef = useRef<(() => void) | null>(null);
 
   if (activeInlineCursor && !prevActiveCursorRef.current) {
     baselineBodyRef.current = writing ? "" : lastIdleBodyRef.current;
@@ -2345,9 +2347,20 @@ const MessageRow = memo(function MessageRow({
       cancelSettlingTimerRef.current?.();
       cancelSettlingTimerRef.current = null;
       setSettlingCursor(null);
+      if (!prev || prev.label !== activeInlineCursor.label) {
+        setFlashCursorName(true);
+        cancelNameFlashTimerRef.current?.();
+        cancelNameFlashTimerRef.current = rowScopeRef.current?.timeout(() => {
+          cancelNameFlashTimerRef.current = null;
+          setFlashCursorName(false);
+        }, 1_500) ?? null;
+      }
       return;
     }
     if (prev) {
+      cancelNameFlashTimerRef.current?.();
+      cancelNameFlashTimerRef.current = null;
+      setFlashCursorName(false);
       const offset = collaborativeInkStartOffset(baselineBodyRef.current, displayBody);
       setSettlingCursor({ ...prev, inkStartOffset: offset });
       cancelSettlingTimerRef.current?.();
@@ -2365,6 +2378,7 @@ const MessageRow = memo(function MessageRow({
         color: activeInlineCursor.color,
         actorKind: activeInlineCursor.actorKind,
         label: activeInlineCursor.label,
+        flashLabel: flashCursorName,
         live: true,
         inkActive: true,
         inkStartOffset: activeInkStartOffset,
@@ -2376,13 +2390,14 @@ const MessageRow = memo(function MessageRow({
         color: settlingCursor.color,
         actorKind: settlingCursor.actorKind,
         label: settlingCursor.label,
+        flashLabel: false,
         live: false,
         inkActive: false,
         inkStartOffset: settlingCursor.inkStartOffset,
       };
     }
     return undefined;
-  }, [activeInlineCursor, activeInkStartOffset, settlingCursor, writing]);
+  }, [activeInlineCursor, activeInkStartOffset, flashCursorName, settlingCursor, writing]);
 
   const richMessage = useMemo(
     () => prepareRichMessageContent({ body: hasCardBody ? "" : displayBody, collapsed: collapsible && !expanded, components: markdownComponents,
