@@ -71,7 +71,6 @@ import { issueReportUrl } from "@/lib/issue-report";
 import { channelSidebarError } from "@/components/dashboard/workspace-sidebar-error";
 import { ConnectorActionApproval, useConnectorActionApprovals } from "./connector-action-approval";
 import { ChannelApprovalsDock } from "./channel-approvals-dock";
-import { MobileRunStatusBar } from "./mobile-run-status-bar";
 import { humanProfileFromSpaceMember } from "@/components/dashboard/human-profile-summary";
 
 import {
@@ -169,7 +168,6 @@ export function WorkspaceShellView({ model }: { model: WorkspaceShellModel }) {
   const [deletingChannel, setDeletingChannel] = useState<typeof model.selectedChannel>(null);
   const [desktopUpdateConfirmOpen, setDesktopUpdateConfirmOpen] = useState(false);
   const [pageConversationDocked, setPageConversationDocked] = useState(false);
-  const [mobileDetailsMode, setMobileDetailsMode] = useState<"details" | "runs">("details");
   const {
     children,
     user,
@@ -1342,11 +1340,6 @@ export function WorkspaceShellView({ model }: { model: WorkspaceShellModel }) {
   const canDeleteSelectedChannel = Boolean(selectedChannel && spaces.some(space => space.id === selectedChannel.spaceId &&
     ["owner", "admin"].includes(transferSpaceRole(space, user?.id ?? "") ?? "")));
   const openMobileDetailsOverlay = useStableCallback(() => {
-    setMobileDetailsMode("details");
-    openMobileChannelDetails();
-  });
-  const openMobileRunsOverlay = useStableCallback(() => {
-    setMobileDetailsMode("runs");
     openMobileChannelDetails();
   });
   const toggleSelectedMembers = useStableCallback(() => {
@@ -1673,13 +1666,6 @@ export function WorkspaceShellView({ model }: { model: WorkspaceShellModel }) {
           />
         </div>
       )}
-      {!companion && selectedChannel && !showSpaceAgentSetup && !showSpaceFirstTask && placement !== "page-margin" && (
-        <MobileRunStatusBar
-          channel={selectedChannel}
-          currentUserId={user.id}
-          onOpenRuns={openMobileRunsOverlay}
-        />
-      )}
       {(() => {
       const hasBottomDock = channelHasPendingApprovals || Boolean(spaceAllowance.notice);
       const desktopDocumentTail = !isMobileViewport && !companion && placement === "main" && !showSpaceAgentSetup && !showSpaceFirstTask;
@@ -1880,7 +1866,7 @@ export function WorkspaceShellView({ model }: { model: WorkspaceShellModel }) {
       onDeleteChannel={canDeleteSelectedChannel ? openSelectedChannelDeletion : undefined}
       onOpenSearch={openWorkspaceSearch}
       mobileOverlayOpen={mobileChannelDetailsOpen}
-      mobileOverlayMode={mobileDetailsMode}
+      mobileOverlayMode="details"
       onCloseMobileOverlay={closeDetailsOverlay}
       webPages={ownWebPages}
     />}

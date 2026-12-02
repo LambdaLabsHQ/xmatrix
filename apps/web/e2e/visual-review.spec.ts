@@ -237,16 +237,18 @@ async function runVisualWalkthrough(page: Page, viewport: ViewportSpec): Promise
   });
   await expect(liveRow.getByRole("status", { name: "Writing" })).toHaveCount(0);
 
-  // 2. Work row (`work-row`)
+  // 2. Live work folded into pure solid-color cursor + steps popover (`work-row`)
   emitLive({ segmentId: "vr-work", state: "tool", toolName: "Bash", toolDetail: "pnpm --filter @xmatrix/web test:e2e:visual-review" });
   emitLive({ segmentId: "vr-work", state: "tool", toolName: "Read", toolDetail: "apps/web/src/components/dashboard/workspace-message-timeline.tsx" });
   emitLive({ segmentId: "vr-work", state: "thinking" });
-  const workFoldHead = timeline.locator(".app-work-fold-head").first();
-  await expect(workFoldHead).toBeVisible();
-  await workFoldHead.click();
-  await expect(timeline.locator(".app-work-fold-tool").first()).toBeVisible();
+  const liveCursorFlag = timeline.locator('[data-working-cursor-flag="true"]').first();
+  await expect(liveCursorFlag).toBeVisible();
+  await liveCursorFlag.click();
+  const cursorPopover = page.getByTestId("cursor-instance-popover");
+  await expect(cursorPopover.locator(".app-work-fold-tool").first()).toBeVisible();
   await capture("work-row", "工作行");
-  await workFoldHead.click();
+  await page.keyboard.press("Escape");
+  await expect(cursorPopover).toHaveCount(0);
   emitLive({ segmentId: "vr-work", state: "idle" });
 
   // 3. Draft / headless REPL (`draft-repl`) — verify resting desktop hides tail draft, then open on demand.

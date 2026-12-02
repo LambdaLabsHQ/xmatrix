@@ -597,16 +597,21 @@ test("an in-progress persisted work activity survives reload as a live pill with
     },
   }, messages);
 
-  const livePill = page.locator(".app-work-fold[data-work-steps='2']");
-  await expect(livePill).toBeVisible();
-  await expect(livePill).toContainText("claude:1");
-  await expect(livePill).toContainText("2 actions");
-  await expect(livePill).toContainText("Edit");
-  await expect(livePill).toContainText("+1");
-  await expect(livePill).toContainText("−1");
+  // Persisted in-progress work renders inside the Agent's pure solid-color cursor (zero LiveWorkFold),
+  // and clicking the cursor reveals persisted steps, diff stats, and file diffs without waiting for any WS frame.
+  await expect(page.locator(".app-work-fold")).toHaveCount(0);
+  const liveFlag = page.locator('[data-working-cursor-flag="true"]').first();
+  await expect(liveFlag).toBeVisible();
+  await expect(liveFlag).toContainText("claude:1");
 
-  // Expanding the live pill reveals both persisted steps and the file diff without waiting for any WS frame.
-  await livePill.locator("button[data-action='steps']").click();
-  await expect(livePill).toContainText("Read");
-  await expect(livePill).toContainText("+const next = 2;");
+  await liveFlag.click();
+  const popover = page.getByTestId("cursor-instance-popover");
+  await expect(popover).toBeVisible();
+  await expect(popover).toContainText("claude:1");
+  await expect(popover).toContainText("2 actions");
+  await expect(popover).toContainText("Edit");
+  await expect(popover).toContainText("+1");
+  await expect(popover).toContainText("−1");
+  await expect(popover).toContainText("Read");
+  await expect(popover).toContainText("+const next = 2;");
 });

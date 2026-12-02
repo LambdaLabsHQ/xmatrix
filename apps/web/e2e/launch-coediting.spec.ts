@@ -374,10 +374,21 @@ test.describe("Launch live docs 5-Agent co-editing", () => {
         );
         expect(new Set(colors).size).toBe(5);
 
-        // Every active collaborator shows an always-visible colored flag with avatar + name + status,
+        // Every active collaborator shows an always-visible pure solid-color flag (white text, zero inline avatars),
         // and zero stray `edited HH:MM` timestamps appear under prose blocks.
-        await expect(page.locator('[data-working-cursor-flag="true"]')).toHaveCount(5);
-        await expect(page.locator('[data-working-cursor-flag="true"] .identity-avatar')).toHaveCount(5);
+        const flags = page.locator('[data-working-cursor-flag="true"]');
+        await expect(flags).toHaveCount(5);
+        await expect(page.locator('[data-working-cursor-flag="true"] .identity-avatar')).toHaveCount(0);
+        const flagStyles = await flags.evaluateAll((nodes) =>
+          nodes.map((node) => {
+            const cs = getComputedStyle(node);
+            return { bg: cs.backgroundColor, color: cs.color };
+          }),
+        );
+        for (const style of flagStyles) {
+          expect(style.bg).not.toBe("rgba(0, 0, 0, 0)");
+          expect(style.color).toBe("rgb(255, 255, 255)");
+        }
         const timelineText = await page.locator(".app-message-timeline").innerText();
         expect(timelineText).toContain("正在改");
         expect(timelineText).not.toMatch(/edited\s+\d/i);
@@ -439,14 +450,22 @@ test.describe("Launch live docs 5-Agent co-editing", () => {
       expect(metric.overflowsRight).toBe(false);
     }
 
-    // 3. Work row is quiet borderless footnote text, tight under the reply, no edited, no left line, no grey right rail.
-    const workRow = page.locator(`[id="message:${workId}"]`);
-    await expect(workRow).toBeVisible();
-    await expect(workRow).not.toContainText(/edited\s+\d/i);
-    await expect(workRow.locator("[data-working-cursor-line]")).toHaveCount(0);
+    // 3. Active live work folds directly into the author's pure solid-color cursor at the end of the reply (zero standalone LiveWorkFold, zero edited timestamp, zero left line, zero grey right rail).
+    await expect(page.locator(`[id="message:${workId}"]`)).toHaveCount(0);
+    await expect(page.locator(".app-work-fold")).toHaveCount(0);
+    const replyRow = page.locator(`[id="message:${replyId}"]`);
+    const liveCursorFlag = replyRow.locator('[data-working-cursor-flag="true"]');
+    await expect(liveCursorFlag).toBeVisible();
+    await expect(liveCursorFlag).toContainText(/3m 0\ds/);
+    await expect(replyRow).not.toContainText(/edited\s+\d/i);
+    await expect(replyRow.locator("[data-working-cursor-line]")).toHaveCount(0);
     await expect(page.locator(".app-details")).toHaveCount(0);
-    const workPillBg = await workRow.locator(".app-work-fold-head").evaluate((el) => getComputedStyle(el).backgroundColor);
-    expect(workPillBg).toBe("rgba(0, 0, 0, 0)");
+    const flagStyle = await liveCursorFlag.evaluate((el) => {
+      const cs = getComputedStyle(el);
+      return { bg: cs.backgroundColor, color: cs.color };
+    });
+    expect(flagStyle.bg).not.toBe("rgba(0, 0, 0, 0)");
+    expect(flagStyle.color).toBe("rgb(255, 255, 255)");
 
     if (process.env.CURSOR_AUDIT_SCREENSHOT_DIR) {
       await page.screenshot({ path: `${process.env.CURSOR_AUDIT_SCREENSHOT_DIR}/daniel-content-1280.png` });
@@ -472,9 +491,10 @@ test.describe("Daniel screenshot regression on 390px mobile", () => {
     expect(overflow.anyOver).toBe(false);
     expect(overflow.pageOverflow).toBe(false);
 
-    const workRow = page.locator(`[id="message:${workId}"]`);
-    await expect(workRow.locator("[data-work-elapsed]")).toBeVisible();
-    await expect(workRow.locator(".app-message-hover-toolbar")).toHaveCount(0);
+    await expect(page.locator(`[id="message:${workId}"]`)).toHaveCount(0);
+    const replyRow = page.locator(`[id="message:${replyId}"]`);
+    await expect(replyRow.locator('[data-working-cursor-flag="true"] [data-work-elapsed]')).toBeVisible();
+    await expect(replyRow.locator(".app-message-hover-toolbar")).toHaveCount(0);
 
     if (process.env.CURSOR_AUDIT_SCREENSHOT_DIR) {
       await page.screenshot({ path: `${process.env.CURSOR_AUDIT_SCREENSHOT_DIR}/daniel-content-390.png` });

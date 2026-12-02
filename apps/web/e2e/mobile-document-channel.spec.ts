@@ -90,62 +90,42 @@ test("mobile document channel: idle hides run bar, generous margins, working cur
   await page.screenshot({ path: testInfo.outputPath("mobile-01-idle.png") });
 
   // 2. Active working agent off-viewport above + another agent waiting on viewer at bottom:
-  //    top Run bar appears in brass priority ("1 waiting · +1"), viewport does NOT auto-jump.
+  //    duplicate MobileRunStatusBar stays absent (0px); off-viewport pure solid-color cursor flags surface the active agent cleanly.
   emitMobileCursor(send, space.agents[0]!.instances[0]!, topOldId, "editing", "工作光标", 18_000);
   emitMobileCursor(send, space.agents[1]!.instances[0]!, bottomId, "waiting", "批准发布", 45_000, true);
 
-  const runBar = page.getByTestId("mobile-run-status-bar");
-  await expect(runBar).toBeVisible();
-  await expect(runBar).toHaveAttribute("data-attention", "true");
-  await expect(runBar).toContainText("1 waiting · +1");
-  await expect(runBar).toContainText("Waiting on you · 批准发布");
-  // Pure flat warm-paper style: zero drop shadow and zero glass blur on the attention bar.
-  const runBarStyle = await runBar.evaluate((el) => {
-    const cs = getComputedStyle(el);
-    return { boxShadow: cs.boxShadow, backdropFilter: cs.backdropFilter, borderRadius: cs.borderRadius };
-  });
-  expectNoShadow(runBarStyle.boxShadow);
-  expect(runBarStyle.backdropFilter).toBe("none");
-  expect(runBarStyle.borderRadius).toBe("0px");
+  await expect(page.getByTestId("mobile-run-status-bar")).toHaveCount(0);
 
-  // Waiting state lives in the mobile top Run bar (no left vertical bar and no fake typing caret on waiting blocks).
+  // Waiting blocks never stack a left vertical bar or fake typing caret.
   await expect(bottomRow.locator("[data-working-cursor-line]")).toHaveCount(0);
   await expect(bottomRow.locator('[data-working-cursor-caret="true"]')).toHaveCount(0);
 
-  // Off-viewport sliding avatar indicator appears above without auto-jumping the reader.
+  // Off-viewport pure solid-color cursor flag appears above without auto-jumping the reader (zero circular avatar inside pill).
   const aboveCounter = page.getByTestId("working-cursor-edge-above");
   await expect(aboveCounter).toBeVisible();
-  await expect(aboveCounter.locator(".identity-avatar-face")).toHaveCount(1);
+  await expect(aboveCounter.locator(".identity-avatar-face")).toHaveCount(0);
+  await expect(aboveCounter.locator(".app-offscreen-edge-pill")).toHaveCount(1);
   await expect(aboveCounter).toContainText("正在改 · 工作光标");
+  const abovePillStyle = await aboveCounter.locator(".app-offscreen-edge-pill").first().evaluate((el) => {
+    const cs = getComputedStyle(el);
+    return { bg: cs.backgroundColor, color: cs.color };
+  });
+  expect(abovePillStyle.bg).not.toBe("rgba(0, 0, 0, 0)");
+  expect(abovePillStyle.color).toBe("rgb(255, 255, 255)");
   await page.screenshot({ path: testInfo.outputPath("mobile-02-active-waiting.png") });
 
-  // 3. Tapping the top Run status bar opens the full-screen Runs view with shared WorkingCursorRow + controls.
-  await runBar.tap();
-  const runsDialog = page.getByRole("dialog", { name: "Runs" });
-  await expect(runsDialog).toBeVisible();
-  await expect(runsDialog.locator(`[data-testid="working-cursor-row"][data-actor-key="agent:${editorInstanceId}"]`)).toBeVisible();
-  const waiterRunsRow = runsDialog.locator(`[data-testid="working-cursor-row"][data-actor-key="agent:${waiterInstanceId}"]`);
-  await expect(waiterRunsRow).toHaveAttribute("data-waiting-on-viewer", "true");
-  // Pure flat paper row inside Runs: zero drop shadow and zero glass blur.
-  const waiterRowStyle = await waiterRunsRow.evaluate((el) => {
-    const cs = getComputedStyle(el);
-    return { boxShadow: cs.boxShadow, backdropFilter: cs.backdropFilter };
-  });
-  expectNoShadow(waiterRowStyle.boxShadow);
-  expect(waiterRowStyle.backdropFilter).toBe("none");
-  await page.screenshot({ path: testInfo.outputPath("mobile-03-runs-fullscreen.png") });
-
-  // Tapping an agent's WorkingCursorRow inside Runs jumps to that block and automatically dismisses the sheet.
-  await runsDialog.locator(`[data-testid="working-cursor-row"][data-actor-key="agent:${editorInstanceId}"] [data-working-cursor-jump]`).tap();
-  await expect(runsDialog).toHaveCount(0);
+  // 3. Tapping the off-viewport solid-color cursor pill jumps directly to the edited block.
+  await aboveCounter.locator(`[data-offscreen-actor="agent:${editorInstanceId}"]`).tap();
   const topOldRow = page.locator(`[id="message:${topOldId}"]`);
   await expect(topOldRow).toBeVisible();
   await expect(topOldRow).toHaveAttribute("data-working-cursor-active", "true");
   await expect(topOldRow.locator('[data-working-cursor-caret="true"]')).toBeVisible();
   const belowEdge = page.getByTestId("working-cursor-edge-below");
   await expect(belowEdge).toBeVisible();
-  await expect(belowEdge.locator(".identity-avatar-face")).toHaveCount(1);
+  await expect(belowEdge.locator(".identity-avatar-face")).toHaveCount(0);
+  await expect(belowEdge.locator(".app-offscreen-edge-pill")).toHaveCount(1);
   await expect(belowEdge).toContainText("在等你 · 批准发布");
+  await expect(belowEdge.locator(`[data-offscreen-actor="agent:${waiterInstanceId}"]`)).toHaveAttribute("data-waiting-on-viewer", "true");
   // Jumping onto a block that already has an active collaborative caret must not stack
   // an outer inset bar or legacy working-cursor side line.
   expectNoShadow(await topOldRow.evaluate((el) => getComputedStyle(el).boxShadow));
@@ -170,7 +150,8 @@ test("mobile document channel: idle hides run bar, generous margins, working cur
   expectNoShadow(await targetBanner.evaluate((el) => getComputedStyle(el).boxShadow));
   await expect(topOldRow).toHaveAttribute("data-mobile-write-target", "true");
   expectNoShadow(await topOldRow.evaluate((el) => getComputedStyle(el).boxShadow));
-  await expect(topOldRow.locator("[data-working-cursor-line], [data-write-target-line]")).toHaveCount(0);
+  await expect(topOldRow.locator("[data-working-cursor-line]")).toHaveCount(0);
+  await expect(topOldRow.locator("[data-write-target-line]")).toHaveCount(1);
   await page.screenshot({ path: testInfo.outputPath("mobile-05-write-here-anchored.png") });
 
   const composer = page.getByRole("textbox", { name: "Message composer" });

@@ -38,6 +38,7 @@ import {
   stripeEventWords,
   WEB_PROXY_ROUTES,
   type AgentInvocationQueryPage,
+  type ChannelActivity,
   type ChannelAttachment,
   type ChannelSnapshot,
   type ConnectorInvocation,
@@ -167,7 +168,7 @@ import { PageEditCards, useMessagePageEdits } from "./page-edit-cards";
 import { PageReferenceScopeProvider, type PageReferenceScope } from "./page-reference-chip";
 import { AnsweredQuestionnairesProvider, QuestionnaireMessage, questionnaireMetadata } from "./questionnaire-card";
 import { QuotaRetryNotice } from "./quota-retry-notice";
-import { useChannelWithInstanceIdentities } from "./realtime-channels";
+import { useChannelForComposer } from "./realtime-channels";
 import { useMessageSenderStatus } from "./realtime-message-avatar";
 import { useLiveReplyText } from "./use-channel-live";
 import { useSmoothStreamState } from "./smooth-stream-text";
@@ -187,8 +188,9 @@ import {
   isOpaqueWorkingActorId,
   resolveWorkingCursorColor,
   workingCursorBlockPresentation,
+  type OffscreenActivityItem,
 } from "./working-cursor-state";
-import { LiveWorkFold } from "./live-work-mark";
+import { PageCollaborativeCursor } from "../pages/collaborative-cursor";
 import { liveWorkOf } from "./live-reply-rows";
 import { parsePresentedRoutingDecision, RoutingDecisionBoard } from "./routing-decision-board";
 import {
@@ -214,7 +216,7 @@ import { SettingsCard } from "./settings-card";
 import { BranchBadge, tagClass } from "./status-tag";
 import { SupportHandoffCard, SupportHandoffOffer } from "./support-handoff-card";
 import { threadChipState } from "./thread-chip-state";
-import { HumanAboveViewJump, TIMELINE_ROW_ID_ATTRIBUTE } from "./timeline-human-above";
+import { TIMELINE_ROW_ID_ATTRIBUTE, useHumanAboveViewTarget } from "./timeline-human-above";
 import {
   applyAutoFoldToTimelineRows,
   collectPrReviewStates,
@@ -325,14 +327,43 @@ interface OpeningRowMeasure {
   footerHeight: number;
 }
 
+interface CursorFlagClickActor {
+  readonly actorKind: "agent" | "user";
+  readonly actorId: string;
+  readonly label: string;
+  readonly statusText?: string;
+  readonly face?: FaceOf;
+  readonly color?: string;
+  readonly persistedWork?: Extract<ChannelActivity, { kind: "work" }>;
+  readonly workMessageId?: string;
+}
+
 interface InlineRowCursorDescriptor {
   readonly actorId: string;
   readonly color: string;
   readonly actorKind: "agent" | "user";
   readonly label: string;
   readonly verbText?: string;
+  readonly liveInstanceId?: string;
+  readonly persistedWorkStartedAt?: string;
   readonly face?: FaceOf;
   readonly showCaret: boolean;
+}
+
+interface FoldedLiveWorkEntry {
+  readonly instanceId: string;
+  readonly label: string;
+  readonly face: FaceOf;
+  readonly color: string;
+  readonly persistedWork?: Extract<ChannelActivity, { kind: "work" }>;
+  readonly workMessageId?: string;
+}
+
+function isProseCursorHostRow(row: TimelineItem): boolean {
+  if (row.autoFold || row.recalledAt || row.isEvent || row.githubSlip) return false;
+  if (liveWorkOf(row.metadata)) return false;
+  if (timelineItemActivity(row)?.kind === "work") return false;
+  return Boolean(row.writing || row.body.trim());
 }
 
 const TIMELINE_VIRTUOSO_COMPONENTS: VirtuosoComponents<TimelineItem, TimelineVirtuosoContext> = {
@@ -457,7 +488,7 @@ export const MessageTimeline = memo(function MessageTimeline({
   "onReact" | "onEdit" | "onRecall" | "onUnsentAction" | "onReply" | "onOpenThread" | "onMentionSender" |
   "onRebornSender" | "onQuestionnaireAnswer" | "onOpenInternalAppLink" | "onJumpToMessage"
 >) {
-  const channel = useChannelWithInstanceIdentities(catalogChannel);
+  const channel = useChannelForComposer(catalogChannel);
   const [visibleInvocationScope, setVisibleInvocationScope] = useState<{ channelId: string; ids: string[] } | null>(null);
   const visibleInvocationIds = visibleInvocationScope?.channelId === channel?.id ? visibleInvocationScope?.ids : undefined;
   const expandedInvocationScopeRef = useRef<{ channelId?: string; ids: string[] }>({ ids: [] });
@@ -820,8 +851,79 @@ export const MessageTimeline = memo(function MessageTimeline({
     });
   }, [inPageMargin, arrivalReadSequence, arrivalReadAt, timeline]);
 
+  const viewerUserId = currentUserIdentityId.replace(/^user:/, "");
+  const [openCursorPopover, setOpenCursorPopover] = useState<{
+    point: { x: number; y: number };
+    details: CursorInstanceDetails;
+  } | null>(null);
+  useEffect(() => {
+    setOpenCursorPopover(null);
+  }, [channel?.id]);
+  const closeCursorPopover = useCallback(() => setOpenCursorPopover(null), []);
+
+  const cursorDirectory = useMemo(() => {
+    const names = new Map<string, string>();
+    const faces = new Map<string, FaceOf>();
+    const instances = new Map<string, ReturnType<typeof channelPresenceInstances>[number]>();
+    const setCleanName = (key: string | undefined, value: string | undefined) => {
+      if (!key) return;
+      const clean = value?.trim().replace(/^@+/, "") ?? "";
+      if (clean && !isOpaqueWorkingActorId(clean)) names.set(key, clean);
+    };
+    for (const member of space?.members ?? []) {
+      const display = member.name || member.handle;
+      setCleanName(`user:${member.userId}`, display);
+      faces.set(`user:${member.userId}`, { kind: "user", id: member.userId, name: display || "Member" });
+    }
+    for (const item of timeline) {
+      if (item.senderInstanceId) {
+        setCleanName(`agent:${item.senderInstanceId}`, item.author);
+        faces.set(`agent:${item.senderInstanceId}`, item.face);
+      }
+      if (item.senderId?.startsWith("user:")) {
+        setCleanName(item.senderId, item.author);
+        faces.set(item.senderId, item.face);
+      }
+    }
+    for (const instance of channelPresenceInstances(channel?.presence)) {
+      instances.set(instance.id, instance);
+      const base = (instance.agentName || instance.label || instance.registration?.harness || "").trim().replace(/^@+/, "");
+      const ordinal = instance.channelInstanceId?.trim();
+      const formatted = base && !isOpaqueWorkingActorId(base)
+        ? (!ordinal || base.endsWith(`:${ordinal}`) ? base : `${base}:${ordinal}`)
+        : undefined;
+      setCleanName(`agent:${instance.id}`, formatted);
+      const faceName = formatted || base || "Agent";
+      faces.set(`agent:${instance.id}`, {
+        kind: "agent",
+        id: instance.id,
+        name: faceName,
+        harness: instance.registration?.harness ?? null,
+      });
+    }
+    return { names, faces, instances };
+  }, [channel?.presence, space?.members, timeline]);
+
+  const resolveCursorActorName = useCallback(
+    (record: (typeof workingCursors)[number]) => cursorDirectory.names.get(`${record.actor.kind}:${record.actor.id}`),
+    [cursorDirectory],
+  );
+  const workingCursorColors = useMemo(
+    () => assignWorkingCursorColors(workingCursors, { resolveActorName: resolveCursorActorName }),
+    [workingCursors, resolveCursorActorName],
+  );
+  const activeCursorsByBlock = useMemo(
+    () => activeWorkingCursorsByBlock(workingCursors, { excludeUserId: viewerUserId }),
+    [workingCursors, viewerUserId],
+  );
+
   const heldRowsRef = useRef<TimelineItem[]>([]);
-  const rows = useMemo(() => {
+  const {
+    rows,
+    liveWorkByInstanceId,
+    attachedLiveCursorsByBlock,
+    attachedLivePresenceRecords,
+  } = useMemo(() => {
     const baseRows = buildConversationRows(
       timeline.filter((m) => !(onboardingStageOf(m.metadata) === "connect-agents" && m.replyTo && asksByMessage.has(m.replyTo.messageId))),
     );
@@ -838,11 +940,108 @@ export const MessageTimeline = memo(function MessageTimeline({
         prCollapseMode: "multi_event",
         requireExecutionOrProcess: true,
       });
-    return (heldRowsRef.current = shareByKey(
+
+    const proseHostIds = new Set<string>();
+    const latestProseByAgent = new Map<string, string>();
+    for (const row of foldedRows) {
+      if (!isProseCursorHostRow(row)) continue;
+      const key = row.messageId || row.id;
+      proseHostIds.add(key);
+      if (row.senderInstanceId) latestProseByAgent.set(row.senderInstanceId, key);
+    }
+    const activeProseBlockByAgent = new Map<string, string>();
+    for (const [blockId, records] of activeCursorsByBlock) {
+      if (!proseHostIds.has(blockId)) continue;
+      for (const record of records) {
+        if (record.actor.kind === "agent") activeProseBlockByAgent.set(record.actor.id, blockId);
+      }
+    }
+
+    const liveWorkMap = new Map<string, FoldedLiveWorkEntry>();
+    const attachedByBlock = new Map<string, InlineRowCursorDescriptor[]>();
+    const syntheticPresence: (typeof workingCursors)[number][] = [];
+    const visibleRows: TimelineItem[] = [];
+
+    for (const row of foldedRows) {
+      const lw = !row.autoFold && !row.recalledAt && row.writing ? liveWorkOf(row.metadata) : undefined;
+      const act = !row.autoFold && !row.recalledAt ? timelineItemActivity(row) : undefined;
+      const instId = lw?.instanceId ?? row.senderInstanceId;
+      const inst = instId ? cursorDirectory.instances.get(instId) : undefined;
+      const persistedLive = Boolean(
+        act?.kind === "work" && act.inProgress && instId && (inst?.status === "busy" || Boolean(inst?.runtimeState?.waiting)),
+      );
+      if (!lw && !persistedLive) {
+        visibleRows.push(row);
+        continue;
+      }
+      if (!instId) {
+        visibleRows.push(row);
+        continue;
+      }
+      const label = cursorDirectory.names.get(`agent:${instId}`) ?? row.author;
+      const face = cursorDirectory.faces.get(`agent:${instId}`) ?? row.face;
+      const color = resolveWorkingCursorColor({ kind: "agent", id: instId, name: label }, workingCursorColors);
+      const persistedWork = act?.kind === "work" ? act : undefined;
+      liveWorkMap.set(instId, {
+        instanceId: instId,
+        label,
+        face,
+        color,
+        ...(persistedWork ? { persistedWork } : {}),
+        ...(row.messageId ? { workMessageId: row.messageId } : {}),
+      });
+
+      // If working_presence already places this Agent's active cursor on a prose block,
+      // live progress feeds directly into that solid-color cursor — omit the standalone work row.
+      if (activeProseBlockByAgent.has(instId)) {
+        continue;
+      }
+      const candidateAnchorId = row.afterMessageId ?? row.parentMessageId ?? row.replyTo?.messageId;
+      const replyAnchor = candidateAnchorId && proseHostIds.has(candidateAnchorId)
+        ? candidateAnchorId
+        : undefined;
+      const targetBlockId = replyAnchor ?? latestProseByAgent.get(instId);
+      if (targetBlockId) {
+        const list = attachedByBlock.get(targetBlockId) ?? [];
+        if (!list.some((item) => item.actorId === instId)) {
+          list.push({
+            actorId: instId,
+            color,
+            actorKind: "agent",
+            label,
+            verbText: "Working",
+            liveInstanceId: instId,
+            ...(persistedWork?.startedAt ? { persistedWorkStartedAt: persistedWork.startedAt } : {}),
+            face,
+            showCaret: true,
+          });
+          attachedByBlock.set(targetBlockId, list);
+        }
+        const parsedSince = persistedWork ? Date.parse(persistedWork.startedAt) : Date.parse(row.sentAt);
+        syntheticPresence.push({
+          actor: { kind: "agent", id: instId, name: label },
+          verb: "working",
+          blockId: targetBlockId,
+          since: Number.isFinite(parsedSince) ? parsedSince : Date.now(),
+        });
+        continue;
+      }
+      // Fallback when the Agent has no prose block in this channel yet: keep the row
+      // so MessageRow renders a single clean solid-color cursor (zero LiveWorkFold).
+      visibleRows.push(row);
+    }
+
+    const sharedRows = (heldRowsRef.current = shareByKey(
       heldRowsRef.current,
-      foldedRows,
+      visibleRows,
       (row) => row.id,
     ));
+    return {
+      rows: sharedRows,
+      liveWorkByInstanceId: liveWorkMap,
+      attachedLiveCursorsByBlock: attachedByBlock,
+      attachedLivePresenceRecords: syntheticPresence,
+    };
   }, [
     timeline,
     asksByMessage,
@@ -853,6 +1052,9 @@ export const MessageTimeline = memo(function MessageTimeline({
     pageEditsByMessage,
     arrivalFoldReadSequence,
     expandedAutoFoldIds,
+    activeCursorsByBlock,
+    cursorDirectory,
+    workingCursorColors,
   ]);
   const continuedTurnFailures = useMemo(() => turnFailuresContinuedByLaterSpeech(timeline), [timeline]);
   const prReviewStates = useMemo(() => collectPrReviewStates(timeline), [timeline]);
@@ -1161,75 +1363,10 @@ export const MessageTimeline = memo(function MessageTimeline({
     </div>
   ), [mobileHeaderSlot, compactLayout, inPageMargin, error, hasOlderMessages, olderLoading, threadRootMessage, threadRootChannel, sharedRowProps]);
 
-  const viewerUserId = currentUserIdentityId.replace(/^user:/, "");
-  const [openCursorPopover, setOpenCursorPopover] = useState<{
-    point: { x: number; y: number };
-    details: CursorInstanceDetails;
-  } | null>(null);
-  useEffect(() => {
-    setOpenCursorPopover(null);
-  }, [channel?.id]);
-  const closeCursorPopover = useCallback(() => setOpenCursorPopover(null), []);
-
-  const cursorDirectory = useMemo(() => {
-    const names = new Map<string, string>();
-    const faces = new Map<string, FaceOf>();
-    const instances = new Map<string, ReturnType<typeof channelPresenceInstances>[number]>();
-    const setCleanName = (key: string | undefined, value: string | undefined) => {
-      if (!key) return;
-      const clean = value?.trim().replace(/^@+/, "") ?? "";
-      if (clean && !isOpaqueWorkingActorId(clean)) names.set(key, clean);
-    };
-    for (const member of space?.members ?? []) {
-      const display = member.name || member.handle;
-      setCleanName(`user:${member.userId}`, display);
-      faces.set(`user:${member.userId}`, { kind: "user", id: member.userId, name: display || "Member" });
-    }
-    for (const item of timeline) {
-      if (item.senderInstanceId) {
-        setCleanName(`agent:${item.senderInstanceId}`, item.author);
-        faces.set(`agent:${item.senderInstanceId}`, item.face);
-      }
-      if (item.senderId?.startsWith("user:")) {
-        setCleanName(item.senderId, item.author);
-        faces.set(item.senderId, item.face);
-      }
-    }
-    for (const instance of channelPresenceInstances(channel?.presence)) {
-      instances.set(instance.id, instance);
-      const base = (instance.agentName || instance.label || instance.registration?.harness || "").trim().replace(/^@+/, "");
-      const ordinal = instance.channelInstanceId?.trim();
-      const formatted = base && !isOpaqueWorkingActorId(base)
-        ? (!ordinal || base.endsWith(`:${ordinal}`) ? base : `${base}:${ordinal}`)
-        : undefined;
-      setCleanName(`agent:${instance.id}`, formatted);
-      const faceName = formatted || base || "Agent";
-      faces.set(`agent:${instance.id}`, {
-        kind: "agent",
-        id: instance.id,
-        name: faceName,
-        harness: instance.registration?.harness ?? null,
-      });
-    }
-    return { names, faces, instances };
-  }, [channel?.presence, space?.members, timeline]);
-
-  const resolveCursorActorName = useCallback(
-    (record: (typeof workingCursors)[number]) => cursorDirectory.names.get(`${record.actor.kind}:${record.actor.id}`),
-    [cursorDirectory],
-  );
-  const workingCursorColors = useMemo(
-    () => assignWorkingCursorColors(workingCursors, { resolveActorName: resolveCursorActorName }),
-    [workingCursors, resolveCursorActorName],
-  );
-  const activeCursorsByBlock = useMemo(
-    () => activeWorkingCursorsByBlock(workingCursors, { excludeUserId: viewerUserId }),
-    [workingCursors, viewerUserId],
-  );
   const parkedCursorsByBlock = useMemo(() => {
     const map = new Map<string, InlineRowCursorDescriptor[]>();
     if (!channel) return map;
-    const activeAgentIds = new Set<string>();
+    const activeAgentIds = new Set<string>(liveWorkByInstanceId.keys());
     for (const record of workingCursors) {
       if (record.actor.kind === "agent") activeAgentIds.add(record.actor.id);
     }
@@ -1265,11 +1402,11 @@ export const MessageTimeline = memo(function MessageTimeline({
       map.set(blockKey, list);
     }
     return map;
-  }, [channel, cursorDirectory, rows, workingCursorColors, workingCursors]);
+  }, [channel, cursorDirectory, liveWorkByInstanceId, rows, workingCursorColors, workingCursors]);
 
   const handleCursorFlagClick = useStableCallback(
     (
-      actor: { actorKind: "agent" | "user"; actorId: string; label: string; statusText?: string; face?: FaceOf },
+      actor: CursorFlagClickActor,
       event: ReactMouseEvent<HTMLButtonElement>,
     ) => {
       if (actor.actorKind === "user") {
@@ -1278,8 +1415,11 @@ export const MessageTimeline = memo(function MessageTimeline({
         return;
       }
       const instance = cursorDirectory.instances.get(actor.actorId);
+      const liveWorkEntry = liveWorkByInstanceId.get(actor.actorId);
+      const persistedWork = actor.persistedWork ?? liveWorkEntry?.persistedWork;
+      const workMessageId = actor.workMessageId ?? liveWorkEntry?.workMessageId;
       const rect = event.currentTarget.getBoundingClientRect();
-      const face: FaceOf = actor.face ?? cursorDirectory.faces.get(`agent:${actor.actorId}`) ?? {
+      const face: FaceOf = actor.face ?? liveWorkEntry?.face ?? cursorDirectory.faces.get(`agent:${actor.actorId}`) ?? {
         kind: "agent",
         id: actor.actorId,
         name: actor.label,
@@ -1291,6 +1431,7 @@ export const MessageTimeline = memo(function MessageTimeline({
           instanceId: actor.actorId,
           name: actor.label,
           face,
+          color: actor.color ?? liveWorkEntry?.color,
           status: instance?.status,
           statusText: actor.statusText,
           machine: instance?.hostname || instance?.machineId,
@@ -1298,14 +1439,20 @@ export const MessageTimeline = memo(function MessageTimeline({
           effort: instance?.effort,
           gitBranch: instance?.gitBranch,
           goal: instance?.goal?.objective,
+          ...(persistedWork ? { persistedWork } : {}),
+          ...(workMessageId ? { workMessageId } : {}),
         },
       });
     },
   );
+  const effectiveWorkingCursors = useMemo(
+    () => (attachedLivePresenceRecords.length > 0 ? [...workingCursors, ...attachedLivePresenceRecords] : workingCursors),
+    [workingCursors, attachedLivePresenceRecords],
+  );
   const cursorPartition = useWorkingCursorViewportPartition(
     timelineScrollRoot,
     rows,
-    workingCursors,
+    effectiveWorkingCursors,
     { excludeUserId: viewerUserId },
   );
   const recentOffscreenUpdates = useRecentOffscreenUpdates({
@@ -1314,6 +1461,14 @@ export const MessageTimeline = memo(function MessageTimeline({
     scrollRoot: timelineScrollRoot,
     rows,
     currentUserIdentityId,
+  });
+  const humanAboveTarget = useHumanAboveViewTarget({
+    scrollRoot: timelineScrollRoot,
+    rows,
+    hidden: inPageMargin || !channel || opening || settling,
+    channelId: channel?.id,
+    token,
+    hasOlderMessages,
   });
   const resolveOffscreenActor = useCallback(
     (actor: { kind: "agent" | "user"; id: string; name?: string }): { name: string; face: FaceOf } => {
@@ -1331,8 +1486,8 @@ export const MessageTimeline = memo(function MessageTimeline({
     },
     [cursorDirectory],
   );
-  const aboveOffscreenItems = useMemo(
-    () => buildOffscreenActivityItems({
+  const aboveOffscreenItems = useMemo(() => {
+    const items = buildOffscreenActivityItems({
       records: cursorPartition.above,
       recentUpdates: recentOffscreenUpdates,
       direction: "above",
@@ -1340,9 +1495,46 @@ export const MessageTimeline = memo(function MessageTimeline({
       actorColors: workingCursorColors,
       railPositions: cursorPartition.railPositions,
       resolveActor: resolveOffscreenActor,
-    }),
-    [cursorPartition.above, cursorPartition.railPositions, recentOffscreenUpdates, viewerUserId, workingCursorColors, resolveOffscreenActor],
-  );
+    });
+    if (!humanAboveTarget) return items;
+    const humanActorId = (humanAboveTarget.senderId ?? humanAboveTarget.author).replace(/^user:/, "");
+    const humanActorKey = `user:${humanActorId}`;
+    if (items.some((item) => item.actorKey === humanActorKey || item.blockId === humanAboveTarget.messageId)) {
+      return items;
+    }
+    const color = resolveWorkingCursorColor(
+      { kind: "user", id: humanActorId, name: humanAboveTarget.author },
+      workingCursorColors,
+    );
+    const humanItem: OffscreenActivityItem = {
+      actorKey: humanActorKey,
+      actorKind: "user",
+      actorId: humanActorId,
+      name: humanAboveTarget.author,
+      face: humanAboveTarget.face,
+      action: "",
+      blockId: humanAboveTarget.messageId,
+      sequence: humanAboveTarget.sequence,
+      testId: "timeline-human-above",
+      ariaLabel: `Back to ${humanAboveTarget.author}'s last message`,
+      color,
+      waitingOnViewer: false,
+      active: false,
+      railPosition: 0.08,
+      since: 0,
+    };
+    const waitingItems = items.filter((item) => item.waitingOnViewer);
+    const otherItems = items.filter((item) => !item.waitingOnViewer);
+    return [...waitingItems, humanItem, ...otherItems];
+  }, [
+    cursorPartition.above,
+    cursorPartition.railPositions,
+    humanAboveTarget,
+    recentOffscreenUpdates,
+    viewerUserId,
+    workingCursorColors,
+    resolveOffscreenActor,
+  ]);
   const belowOffscreenItems = useMemo(
     () => buildOffscreenActivityItems({
       records: cursorPartition.below,
@@ -1371,7 +1563,8 @@ export const MessageTimeline = memo(function MessageTimeline({
     const messageKey = message.messageId || message.id;
     const launchWindow = launchWindowsByMessage.get(messageKey);
     const activeBlockCursors = visibleCursorsForRow(message);
-    const hasWorkingCursor = Boolean(activeBlockCursors?.length);
+    const attachedLive = attachedLiveCursorsByBlock.get(messageKey);
+    const hasWorkingCursor = Boolean(activeBlockCursors?.length || attachedLive?.length);
     const cursorPresentation = activeBlockCursors
       ? workingCursorBlockPresentation(activeBlockCursors, viewerUserId, {
           actorColors: workingCursorColors,
@@ -1380,6 +1573,26 @@ export const MessageTimeline = memo(function MessageTimeline({
             ?? (record.actor.kind === "agent" && message.senderInstanceId === record.actor.id ? message.author : undefined),
         })
       : null;
+    const primaryWorkingCursor: InlineRowCursorDescriptor | undefined = cursorPresentation
+      ? {
+          actorId: cursorPresentation.actorId,
+          color: cursorPresentation.color,
+          actorKind: cursorPresentation.actorKind,
+          label: cursorPresentation.actorName,
+          verbText: cursorPresentation.verbText,
+          ...(cursorPresentation.actorKind === "agent"
+            ? {
+                liveInstanceId: cursorPresentation.actorId,
+                persistedWorkStartedAt: liveWorkByInstanceId.get(cursorPresentation.actorId)?.persistedWork?.startedAt,
+              }
+            : {}),
+          face: cursorDirectory.faces.get(`${cursorPresentation.actorKind}:${cursorPresentation.actorId}`)
+            ?? (cursorPresentation.actorKind === "agent" && message.senderInstanceId === cursorPresentation.actorId ? message.face : undefined),
+          showCaret: cursorPresentation.showCaret,
+        }
+      : attachedLive?.[0];
+    const extraActiveCursors = attachedLive
+      ?.filter((item) => item.actorId !== primaryWorkingCursor?.actorId);
     const parkedCursors = parkedCursorsByBlock.get(messageKey);
     const isWriteTarget = Boolean(
       writeTargetMessageId && (message.messageId === writeTargetMessageId || message.id === writeTargetMessageId),
@@ -1473,16 +1686,8 @@ export const MessageTimeline = memo(function MessageTimeline({
           isWriteTarget={isWriteTarget}
           isJumpHighlighted={isJumpHighlighted}
           attachedWorkRow={attachedWorkRow}
-          workingCursor={cursorPresentation ? {
-            actorId: cursorPresentation.actorId,
-            color: cursorPresentation.color,
-            actorKind: cursorPresentation.actorKind,
-            label: cursorPresentation.actorName,
-            verbText: cursorPresentation.verbText,
-            face: cursorDirectory.faces.get(`${cursorPresentation.actorKind}:${cursorPresentation.actorId}`)
-              ?? (cursorPresentation.actorKind === "agent" && message.senderInstanceId === cursorPresentation.actorId ? message.face : undefined),
-            showCaret: cursorPresentation.showCaret,
-          } : undefined}
+          workingCursor={primaryWorkingCursor}
+          extraActiveCursors={extraActiveCursors && extraActiveCursors.length > 0 ? extraActiveCursors : undefined}
           parkedCursors={parkedCursors}
           onCursorFlagClick={handleCursorFlagClick}
           turnContinued={continuedTurnFailures.has(message.id)}
@@ -1724,15 +1929,6 @@ export const MessageTimeline = memo(function MessageTimeline({
                     !compactLayout && DOCUMENT_COLUMN_CLASS_NAME,
                   )}
                 >
-                  <HumanAboveViewJump
-                    scrollRoot={timelineScrollRoot}
-                    rows={rows}
-                    channelId={channel?.id}
-                    token={token}
-                    hasOlderMessages={hasOlderMessages}
-                    hidden={!channel || opening || settling}
-                    onJump={stableOnJumpToMessage}
-                  />
                   <WorkingCursorEdgeCounter
                     direction="above"
                     blockIds={cursorPartition.aboveBlockIds}
@@ -1913,6 +2109,7 @@ const MessageRow = memo(function MessageRow({
   isJumpHighlighted = false,
   attachedWorkRow = false,
   workingCursor,
+  extraActiveCursors,
   parkedCursors,
   onCursorFlagClick,
   onHandleApprovalInSidePanel,
@@ -1979,9 +2176,10 @@ const MessageRow = memo(function MessageRow({
   isJumpHighlighted?: boolean;
   attachedWorkRow?: boolean;
   workingCursor?: InlineRowCursorDescriptor;
+  extraActiveCursors?: readonly InlineRowCursorDescriptor[];
   parkedCursors?: readonly InlineRowCursorDescriptor[];
   onCursorFlagClick?: (
-    actor: { actorKind: "agent" | "user"; actorId: string; label: string; statusText?: string; face?: FaceOf },
+    actor: CursorFlagClickActor,
     event: ReactMouseEvent<HTMLButtonElement>,
   ) => void;
   onHandleApprovalInSidePanel?: (messageId?: string) => void;
@@ -2043,11 +2241,8 @@ const MessageRow = memo(function MessageRow({
   // A reply still being written has no words of its own: this row alone reads them as they come, and lets a
   // frame that arrives while it is busy drawing the last one wait.
   const writing = Boolean(message.writing);
-  // A work row: an Agent at work that is not writing a reply. It has no words, only its step.
+  // A work row: an Agent at work that is not writing a reply yet.
   const liveWork = writing ? liveWorkOf(message.metadata) : undefined;
-  // A work row has no words, so its steps have its body to open into; a reply being written keeps its body for its words.
-  const [workStepsOpen, setWorkStepsOpen] = useState(false);
-  const toggleWorkSteps = useCallback(() => setWorkStepsOpen((open) => !open), []);
   // A row for work in progress is a presence mark: who, and what they are doing now. Who owns the Instance,
   // its machine, model and effort do not change while it works, so they wait behind its name.
   const [liveIdentityOpen, setLiveIdentityOpen] = useState(false);
@@ -2608,16 +2803,33 @@ const MessageRow = memo(function MessageRow({
     baseCardBody = workActivity && !persistedLive ? (
       <WorkActivityFold activity={workActivity} who={who} />
     ) : (
-      <LiveWorkFold
-        instanceId={liveWorkInstanceId}
-        who={who}
-        color={liveWorkColor}
-        fallback="Working"
-        others={liveWork?.others}
-        {...(workActivity ? { persisted: workActivity, workMessageId: message.messageId } : {})}
-        open={workStepsOpen}
-        onToggle={toggleWorkSteps}
-      />
+      <div className="flex flex-wrap items-center gap-1.5 py-0.5">
+        <PageCollaborativeCursor
+          color={liveWorkColor}
+          actorKind="agent"
+          label={message.author}
+          statusText="Working"
+          liveInstanceId={liveWorkInstanceId}
+          persistedWorkStartedAt={workActivity?.startedAt}
+          live
+          onFlagClick={onCursorFlagClick
+            ? (event) =>
+                onCursorFlagClick(
+                  {
+                    actorKind: "agent",
+                    actorId: liveWorkInstanceId,
+                    label: message.author,
+                    statusText: "Working",
+                    face: message.face,
+                    color: liveWorkColor,
+                    ...(workActivity ? { persistedWork: workActivity } : {}),
+                    ...(message.messageId ? { workMessageId: message.messageId } : {}),
+                  },
+                  event,
+                )
+            : undefined}
+        />
+      </div>
     );
   } else if (connectorReceipt) {
     baseCardBody = (
@@ -2663,6 +2875,8 @@ const MessageRow = memo(function MessageRow({
         actorKind: workingCursor.actorKind,
         label: workingCursor.label,
         statusText: workingCursor.verbText,
+        liveInstanceId: workingCursor.liveInstanceId,
+        persistedWorkStartedAt: workingCursor.persistedWorkStartedAt,
         face: workingCursor.face,
       };
     }
@@ -2679,6 +2893,7 @@ const MessageRow = memo(function MessageRow({
         actorKind,
         label: message.author,
         statusText: "正在写",
+        ...(actorKind === "agent" && message.senderInstanceId ? { liveInstanceId: message.senderInstanceId } : {}),
         face: message.face,
       };
     }
@@ -2704,31 +2919,63 @@ const MessageRow = memo(function MessageRow({
 
   const collaborativeCursor = useMemo<RichMessageCollaborativeCursor | undefined>(() => {
     if (recalled || editing || hasCardBody) return undefined;
+    const toActiveNode = (cursor: InlineRowCursorDescriptor) => ({
+      color: cursor.color,
+      actorKind: cursor.actorKind,
+      label: cursor.label,
+      statusText: cursor.verbText,
+      liveInstanceId: cursor.liveInstanceId,
+      persistedWorkStartedAt: cursor.persistedWorkStartedAt,
+      live: true,
+      onFlagClick: onCursorFlagClick
+        ? (event: ReactMouseEvent<HTMLButtonElement>) =>
+            onCursorFlagClick(
+              {
+                actorKind: cursor.actorKind,
+                actorId: cursor.actorId,
+                label: cursor.label,
+                statusText: cursor.verbText,
+                face: cursor.face,
+                color: cursor.color,
+              },
+              event,
+            )
+        : undefined,
+    });
     const toParkedNode = (cursor: InlineRowCursorDescriptor) => ({
       color: cursor.color,
       actorKind: cursor.actorKind,
       label: cursor.label,
-      face: cursor.face,
       live: false,
       parked: true,
       onFlagClick: onCursorFlagClick
         ? (event: ReactMouseEvent<HTMLButtonElement>) =>
             onCursorFlagClick(
-              { actorKind: cursor.actorKind, actorId: cursor.actorId, label: cursor.label, face: cursor.face },
+              { actorKind: cursor.actorKind, actorId: cursor.actorId, label: cursor.label, face: cursor.face, color: cursor.color },
               event,
             )
         : undefined,
     });
     if (activeInlineCursor) {
-      const extraParked = (parkedCursors ?? [])
-        .filter((item) => item.actorId !== activeInlineCursor.actorId)
-        .map(toParkedNode);
+      const seenIds = new Set<string>([activeInlineCursor.actorId]);
+      const extras = [];
+      for (const item of extraActiveCursors ?? []) {
+        if (seenIds.has(item.actorId)) continue;
+        seenIds.add(item.actorId);
+        extras.push(toActiveNode(item));
+      }
+      for (const item of parkedCursors ?? []) {
+        if (seenIds.has(item.actorId)) continue;
+        seenIds.add(item.actorId);
+        extras.push(toParkedNode(item));
+      }
       return {
         color: activeInlineCursor.color,
         actorKind: activeInlineCursor.actorKind,
         label: activeInlineCursor.label,
         statusText: activeInlineCursor.statusText,
-        face: activeInlineCursor.face,
+        liveInstanceId: activeInlineCursor.liveInstanceId,
+        persistedWorkStartedAt: activeInlineCursor.persistedWorkStartedAt,
         live: true,
         typing: writing && liveStream.advancing,
         ...(activeEditRange && activeEditRange.end < displayBody.length
@@ -2744,11 +2991,12 @@ const MessageRow = memo(function MessageRow({
                   label: activeInlineCursor.label,
                   statusText: activeInlineCursor.statusText,
                   face: activeInlineCursor.face,
+                  color: activeInlineCursor.color,
                 },
                 event,
               )
           : undefined,
-        ...(extraParked.length > 0 ? { extraCursors: extraParked } : {}),
+        ...(extras.length > 0 ? { extraCursors: extras } : {}),
       };
     }
     if (parkedCursors && parkedCursors.length > 0) {
@@ -2760,7 +3008,7 @@ const MessageRow = memo(function MessageRow({
       };
     }
     return undefined;
-  }, [activeEditRange, activeInlineCursor, displayBody.length, editing, hasCardBody, liveStream.advancing, onCursorFlagClick, parkedCursors, recalled, writing]);
+  }, [activeEditRange, activeInlineCursor, displayBody.length, editing, extraActiveCursors, hasCardBody, liveStream.advancing, onCursorFlagClick, parkedCursors, recalled, writing]);
 
   const richMessage = useMemo(
     () => prepareRichMessageContent({

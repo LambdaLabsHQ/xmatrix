@@ -89,12 +89,12 @@ test("working cursor shows off-viewport edit counter, jumps to old block on clic
   const aboveCounter = page.getByTestId("working-cursor-edge-above");
   await expect(aboveCounter).toBeVisible();
   await expect(aboveCounter).toHaveAttribute("data-offscreen-count", "1");
-  await expect(aboveCounter.locator(".identity-avatar-face")).toHaveCount(1);
-  await expect(aboveCounter.locator(".app-offscreen-avatar-runner.is-gliding")).toHaveCount(1);
+  await expect(aboveCounter.locator(".identity-avatar-face")).toHaveCount(0);
+  await expect(aboveCounter.locator(".app-offscreen-edge-pill.is-gliding")).toHaveCount(1);
   await expect(aboveCounter).toContainText(space.agents[0]!.instances[0]!.label);
   await expect(aboveCounter).toContainText("正在改 · Section 3");
 
-  // Remote human editing another off-viewport block above also appears with their avatar and live action.
+  // Remote human editing another off-viewport block above also appears as a pure solid-color cursor flag.
   const remoteHumanAboveId = history[5]!.messageId;
   send({
     type: "working_presence",
@@ -107,7 +107,7 @@ test("working cursor shows off-viewport edit counter, jumps to old block on clic
     },
   });
   await expect(aboveCounter).toHaveAttribute("data-offscreen-actors", "2");
-  await expect(aboveCounter.locator('[data-offscreen-actor="user:user-alice"] .identity-avatar-face')).toHaveCount(1);
+  await expect(aboveCounter.locator('[data-offscreen-actor="user:user-alice"] .identity-avatar-face')).toHaveCount(0);
   await expect(aboveCounter.locator('[data-offscreen-actor="user:user-alice"]')).toContainText("Alice");
   await expect(aboveCounter.locator('[data-offscreen-actor="user:user-alice"]')).toContainText("正在写");
 
@@ -191,7 +191,8 @@ test("working cursor shows off-viewport edit counter, jumps to old block on clic
   const belowCounter = page.getByTestId("working-cursor-edge-below");
   await expect(belowCounter).toBeVisible();
   await expect(belowCounter).toHaveAttribute("data-offscreen-count", "1");
-  await expect(belowCounter.locator(".identity-avatar-face")).toHaveCount(1);
+  await expect(belowCounter.locator(".identity-avatar-face")).toHaveCount(0);
+  await expect(belowCounter.locator(".app-offscreen-edge-pill")).toHaveCount(1);
   await expect(belowCounter).toContainText(space.agents[1]!.instances[0]!.label);
   await expect(belowCounter).toContainText("在等你 · 批准发布");
   const bottomSlotBox = await page.locator("[data-timeline-bottom-slot]").boundingBox();
@@ -478,61 +479,27 @@ test.describe("mobile narrow live work row", () => {
       },
     });
 
+    // Live work is unified into a single pure solid-color cursor pill (zero LiveWorkFold, zero inline Trace/Stop clutter).
+    await expect(page.locator(".app-work-fold")).toHaveCount(0);
+    await expect(page.locator('button[data-action="trace"], button[data-action="stop"]')).toHaveCount(0);
     const workRow = page.locator(`[id="message:${workMessageId}"]`);
-    const pill = workRow.locator(".app-work-fold-head");
-    const elapsed = workRow.locator("[data-work-elapsed]");
-    const traceBtn = workRow.locator('button[data-action="trace"]');
-    const stopBtn = workRow.locator('button[data-action="stop"]');
-    await expect(pill).toBeVisible();
-    // On touch (`@media(hover:none)`), Trace & Stop are visible without hovering, and no hover toolbar exists.
-    await expect(traceBtn).toBeVisible();
-    await expect(stopBtn).toBeVisible();
+    const flag = workRow.locator('[data-working-cursor-flag="true"]');
+    await expect(flag).toBeVisible();
+    await expect(flag.locator(".identity-avatar")).toHaveCount(0);
+    await expect(flag).toContainText(inst.label);
+    await expect(flag).toContainText(/1m 0\ds/);
+    await expect(workRow).not.toContainText(/edited\s+\d/i);
     await expect(workRow.locator(".app-message-hover-toolbar")).toHaveCount(0);
 
-    // 1. No duplicate working-cursor tag on the live work row itself.
-    await expect(workRow.locator("[data-working-cursor-label]")).toHaveCount(0);
-    // 2. Collapsed pill MUST NOT show a blinking caret (caret belongs only in expanded live prose/tail).
-    await expect(workRow.locator('[data-working-cursor-caret="true"]')).toHaveCount(0);
-    // 3. No `edited` timestamp shown on live work row even though `editedAt` is set on the message.
-    await expect(workRow).not.toContainText(/edited\s+\d/i);
-    // 4. Elapsed time (`working 1m 02s`) is preserved untruncated while `10 actions` is dropped at 390px.
-    await expect(elapsed).toBeVisible();
-    await expect(elapsed).toHaveText(/^working 1m 0\ds$/);
-
-    // 5. Zero overlap between the pill and Trace/Stop, single line (no wrapping), elapsed time unclipped.
-    const layout = await workRow.evaluate((row) => {
-      const pEl = row.querySelector<HTMLElement>(".app-work-fold-head")!;
-      const eEl = row.querySelector<HTMLElement>("[data-work-elapsed]")!;
-      const p = pEl.getBoundingClientRect();
-      const e = eEl.getBoundingClientRect();
-      const t = row.querySelector<HTMLElement>('button[data-action="trace"]')!.getBoundingClientRect();
-      const s = row.querySelector<HTMLElement>('button[data-action="stop"]')!.getBoundingClientRect();
-      return {
-        pillRight: p.right,
-        traceLeft: t.left,
-        traceRight: t.right,
-        stopLeft: s.left,
-        pillMidY: p.top + p.height / 2,
-        traceMidY: t.top + t.height / 2,
-        stopMidY: s.top + s.height / 2,
-        pillOverflow: getComputedStyle(pEl).overflow,
-        elapsedUntruncated: eEl.scrollWidth <= eEl.clientWidth + 1 && e.right <= p.right + 1,
-        actionsVisible: Array.from(pEl.querySelectorAll("span")).some((el) => el.textContent?.includes("actions") && getComputedStyle(el).display !== "none"),
-      };
+    const flagStyle = await flag.evaluate((el) => {
+      const cs = getComputedStyle(el);
+      return { bg: cs.backgroundColor, color: cs.color, overflowX: document.documentElement.scrollWidth > window.innerWidth };
     });
-    expect(layout.pillOverflow).toBe("hidden");
-    expect(layout.elapsedUntruncated).toBe(true);
-    expect(layout.actionsVisible).toBe(false);
-    expect(layout.pillRight).toBeLessThanOrEqual(layout.traceLeft + 1);
-    expect(layout.traceRight).toBeLessThanOrEqual(layout.stopLeft + 1);
-    expect(Math.abs(layout.traceMidY - layout.pillMidY)).toBeLessThan(8);
-    expect(Math.abs(layout.stopMidY - layout.traceMidY)).toBeLessThan(4);
+    expect(flagStyle.bg).not.toBe("rgba(0, 0, 0, 0)");
+    expect(flagStyle.color).toBe("rgb(255, 255, 255)");
+    expect(flagStyle.overflowX).toBe(false);
 
-    if (process.env.CURSOR_AUDIT_SCREENSHOT_DIR) {
-      await page.screenshot({ path: `${process.env.CURSOR_AUDIT_SCREENSHOT_DIR}/work-row-narrow-390.png` });
-    }
-
-    // 6. Expanding the work row while live thinking shows the blinking caret at the end of the expanded live tail.
+    // Tapping the solid-color cursor pill opens CursorInstancePopover with live steps, Trace, and Stop.
     send({
       type: "instance_live",
       instanceId: inst.id,
@@ -542,8 +509,14 @@ test.describe("mobile narrow live work row", () => {
       state: "thinking",
       workMessageId,
     });
-    await pill.tap();
-    await expect(workRow.locator('[data-working-cursor-caret="true"]')).toBeVisible();
+    await expect(flag).toContainText(/Thinking 1m 0\ds/);
+    await flag.tap();
+    const popover = page.getByTestId("cursor-instance-popover");
+    await expect(popover).toBeVisible();
+    await expect(popover.getByTestId("cursor-popover-work-steps")).toBeVisible();
+    await expect(popover.getByRole("button", { name: "Trace" })).toBeVisible();
+    await expect(popover.getByRole("button", { name: "Stop" })).toBeVisible();
+    await expect(popover.getByText("Thinking…")).toBeVisible();
   });
 });
 
@@ -649,24 +622,31 @@ test("streaming reply tokens keep blinking caret right after the last rendered c
   });
   live({ state: "idle" });
   await expect(row).toContainText("第二段换行后的末尾文字。");
-  // Active blinking ends, zero text highlights exist, and the online Agent parks its calm idle cursor + avatar at the end of its latest block.
+  // Active blinking ends, zero text highlights exist, and the online Agent parks its pure solid-color idle cursor (white text, zero inline avatar).
   await expect(row.locator('[data-working-cursor-caret="true"][data-cursor-state="active"]')).toHaveCount(0);
   await expect(row.locator('[data-working-cursor-ink="true"]')).toHaveCount(0);
   const idleCursor = row.locator('[data-working-cursor-caret="true"][data-cursor-state="idle"]');
   await expect(idleCursor).toBeVisible();
-  await expect(idleCursor.locator(".identity-avatar")).toHaveCount(1);
+  await expect(idleCursor.locator(".identity-avatar")).toHaveCount(0);
+  const idleFlagStyle = await idleCursor.locator('[data-working-cursor-flag="true"]').evaluate((el) => {
+    const cs = getComputedStyle(el);
+    return { bg: cs.backgroundColor, color: cs.color };
+  });
+  expect(idleFlagStyle.bg).not.toBe("rgba(0, 0, 0, 0)");
+  expect(idleFlagStyle.color).toBe("rgb(255, 255, 255)");
 
-  // Clicking the parked cursor flag opens the Agent instance details popover with Trace / Mention / Handoff / Stop.
+  // Clicking the parked cursor flag opens the Agent instance details popover with avatar + Trace / Mention / Handoff / Stop.
   await idleCursor.locator('[data-working-cursor-flag="true"]').click();
   const popover = page.getByTestId("cursor-instance-popover");
   await expect(popover).toBeVisible();
+  await expect(popover.locator(".identity-avatar")).toHaveCount(1);
   await expect(popover).toContainText(agent.name);
   await expect(popover.getByRole("button", { name: "Trace" })).toBeVisible();
   await page.keyboard.press("Escape");
   await expect(popover).toHaveCount(0);
 });
 
-test("P0 cursor fixes: persistent avatar+name+verb flag, no UUID leak, inline-code trailing placement, and LiveWorkFold avatar", async ({ page }) => {
+test("P0 cursor unification: pure solid-color flags (zero inline avatar), no UUID leak, inline-code trailing placement, and folded live work", async ({ page }) => {
   const uuidInstanceId = "d2efd7ec-f81b-21e8-0d96-169886005dad:8";
   const baseSpace = workingAgentsSpace(1, "p0cursor", { focusedInstances: 1 });
   const baseAgent = baseSpace.agents[0]!;
@@ -736,7 +716,10 @@ test("P0 cursor fixes: persistent avatar+name+verb flag, no UUID leak, inline-co
   await expect(flag).toBeVisible();
   await expect(flag).toContainText("antigravity:8");
   await expect(flag).toContainText("正在改");
-  await expect(flag.locator(".identity-avatar")).toHaveCount(1);
+  await expect(flag.locator(".identity-avatar")).toHaveCount(0);
+  await expect(flag).toHaveCSS("color", "rgb(255, 255, 255)");
+  const activeFlagBg = await flag.evaluate((el) => getComputedStyle(el).backgroundColor);
+  expect(activeFlagBg).not.toBe("rgba(0, 0, 0, 0)");
   await expect(row).not.toContainText("d2efd7ec");
 
   // Wait > 1.8s: flag MUST stay visible (opacity 1) — never auto-hidden after 1.5s.
@@ -777,7 +760,7 @@ test("P0 cursor fixes: persistent avatar+name+verb flag, no UUID leak, inline-co
   await expect(popover).toContainText("devbox-1");
   await page.keyboard.press("Escape");
 
-  // Switching to a live work row shows the Agent's `<Face>` avatar right on `LiveWorkFold`.
+  // Switching to thinking folds live status straight into the pure solid-color cursor (ZERO standalone LiveWorkFold).
   send({
     type: "instance_live",
     instanceId: uuidInstanceId,
@@ -786,9 +769,12 @@ test("P0 cursor fixes: persistent avatar+name+verb flag, no UUID leak, inline-co
     segmentId: "seg-p0-work",
     state: "thinking",
   });
-  const liveWorkFold = page.locator(".app-work-fold.group\\/live").first();
-  await expect(liveWorkFold).toBeVisible();
-  await expect(liveWorkFold.locator(".identity-avatar")).toHaveCount(1);
+  await expect(page.locator(".app-work-fold")).toHaveCount(0);
+  const liveSolidFlag = page.locator('[data-working-cursor-flag="true"]').first();
+  await expect(liveSolidFlag).toBeVisible();
+  await expect(liveSolidFlag).toContainText("antigravity:8");
+  await expect(liveSolidFlag).toContainText(/Thinking \d+s/);
+  await expect(liveSolidFlag.locator(".identity-avatar")).toHaveCount(0);
 });
 
 function buildAgentSocketMessage(
@@ -911,4 +897,175 @@ test("streaming reuses settled paragraph DOM nodes in O(1), and mid-block edits 
   expect(diffCaretCheck.p0HasCaret).toBe(false);
   expect(diffCaretCheck.p1HasCaret).toBe(true);
   expect(diffCaretCheck.p2HasCaret).toBe(false);
+});
+
+test("P0 five-in-one solid cursor unification: desktop 1280, mobile 390, merged human-above rail, folded live work, and CJK/Latin vertical alignment", async ({ page }) => {
+  const space = workingAgentsSpace(3, "solidunify", { focusedInstances: 3 });
+  const a0 = space.agents[0]!;
+  const a1 = space.agents[1]!;
+  const a2 = space.agents[2]!;
+  const i0 = a0.instances[0]!;
+  const i1 = a1.instances[0]!;
+  const i2 = a2.instances[0]!;
+  // Mark agent 2 as online (parked/idle) while agents 0 & 1 are busy.
+  a2.status = "online";
+  i2.status = "online";
+  const chPresence = space.channels[0]!.memberPresence as Record<string, { status: string; instances: Array<{ status: string }> }>;
+  if (chPresence[a2.id]) {
+    chPresence[a2.id]!.status = "online";
+    for (const inst of chPresence[a2.id]!.instances) inst.status = "online";
+  }
+
+  const now = Date.now();
+  const filler = Array.from({ length: 14 }, (_, idx) => buildAgentSocketMessage(a1, i1, {
+    messageId: `unify-fill-${idx + 1}`,
+    sequence: idx + 2,
+    body: `Progress checkpoint ${idx + 1}: verified unified solid-color cursor rendering across desktop and phone viewports without floating card clutter.`,
+    sentAt: new Date(now - (20 - idx) * 60_000).toISOString(),
+  }));
+  const history = [
+    {
+      messageId: "unify-human-1",
+      channelId: E2E_CHANNEL.id,
+      sequence: 1,
+      body: "光标是纯色的，状态都收进纯色光标栏里，不要米色胶囊遮正文。",
+      sentAt: new Date(now - 25 * 60_000).toISOString(),
+      reactions: [],
+      annotations: [],
+      attachments: [],
+      from: E2E_USER_SENDER,
+    },
+    ...filler,
+    buildAgentSocketMessage(a0, i0, {
+      messageId: "unify-active-block",
+      sequence: 16,
+      body: "正在收口五合一纯色光标，所有实时进度与步骤全部合入光标栏。",
+      sentAt: new Date(now - 90_000).toISOString(),
+    }),
+    buildAgentSocketMessage(a2, i2, {
+      messageId: "unify-cjk-block",
+      sequence: 17,
+      body: "好，五合一纯色光标对齐完成，彻底不再浮独立米色胶囊遮正文 Hello world。",
+      sentAt: new Date(now - 30_000).toISOString(),
+    }),
+  ];
+
+  await page.setViewportSize({ width: 1280, height: 800 });
+  const send = await openWorkingAgentsSpace(page, space, history, "不再浮独立米色胶囊遮正文");
+
+  // Agent 1 working off-viewport above; Agent 0 actively thinking on `unify-active-block`; Agent 2 parked idle on `unify-cjk-block`.
+  send({
+    type: "working_presence",
+    channelId: E2E_CHANNEL.id,
+    record: {
+      actor: { kind: "agent", id: i1.id, name: i1.label },
+      blockId: "unify-fill-2",
+      verb: "editing",
+      object: "working-cursor-row.tsx",
+      since: now - 35_000,
+    },
+  });
+  send({
+    type: "working_presence",
+    channelId: E2E_CHANNEL.id,
+    record: {
+      actor: { kind: "agent", id: i0.id, name: i0.label },
+      blockId: "unify-active-block",
+      verb: "thinking",
+      since: now - 65_000,
+    },
+  });
+  send({
+    type: "instance_live",
+    instanceId: i0.id,
+    channelId: E2E_CHANNEL.id,
+    seq: 1,
+    segmentId: "seg-unify-0",
+    state: "tool",
+    toolName: "Read",
+    toolDetail: "collaborative-cursor.tsx",
+  });
+  send({
+    type: "instance_live",
+    instanceId: i0.id,
+    channelId: E2E_CHANNEL.id,
+    seq: 2,
+    segmentId: "seg-unify-0",
+    state: "thinking",
+  });
+
+  // 1. Unified top off-viewport rail holds BOTH merged `timeline-human-above` (`↑ Daniel`) AND off-viewport working Agent as pure solid-color flags.
+  const aboveEdge = page.getByTestId("working-cursor-edge-above");
+  await expect(aboveEdge).toBeVisible();
+  const humanPill = aboveEdge.getByTestId("timeline-human-above");
+  await expect(humanPill).toBeVisible();
+  await expect(humanPill).toContainText("E2E Tester");
+  await expect(aboveEdge.locator(".identity-avatar-face")).toHaveCount(0);
+  await expect(page.locator(".app-work-fold")).toHaveCount(0);
+  await expect(page.getByTestId("mobile-run-status-bar")).toHaveCount(0);
+
+  // 2. Active cursor shows live stage + elapsed directly inside pure solid-color pill; parked cursor shows pure solid-color name only.
+  const activeRow = page.locator('[id="message:unify-active-block"]');
+  const activeFlag = activeRow.locator('[data-working-cursor-flag="true"]');
+  await expect(activeFlag).toBeVisible();
+  await expect(activeFlag).toContainText(i0.label);
+  await expect(activeFlag).toContainText(/Thinking \d+s/);
+  await expect(activeFlag.locator(".identity-avatar")).toHaveCount(0);
+
+  const cjkRow = page.locator('[id="message:unify-cjk-block"]');
+  const cjkFlag = cjkRow.locator('[data-working-cursor-flag="true"]');
+  await expect(cjkFlag).toBeVisible();
+  await expect(cjkFlag).toContainText(i2.label);
+  await expect(cjkFlag.locator(".identity-avatar")).toHaveCount(0);
+
+  // 3. Sub-pixel vertical centerline check on mixed CJK/Latin line (`Hello world。` + caret + solid pill).
+  const align = await cjkRow.evaluate((row) => {
+    const p = row.querySelector<HTMLElement>(".rich-message p")!;
+    const caretWrap = p.querySelector<HTMLElement>('[data-working-cursor-caret="true"]')!;
+    const bar = caretWrap.querySelector<HTMLElement>(".ProseMirror-yjs-cursor")!;
+    const flag = caretWrap.querySelector<HTMLElement>('[data-working-cursor-flag="true"]')!;
+    const textNode = caretWrap.previousSibling as Text;
+    const range = document.createRange();
+    range.setStart(textNode, Math.max(0, textNode.textContent!.length - 8));
+    range.setEnd(textNode, textNode.textContent!.length);
+    const textRect = range.getBoundingClientRect();
+    const barRect = bar.getBoundingClientRect();
+    const flagRect = flag.getBoundingClientRect();
+    return {
+      textMidY: textRect.top + textRect.height / 2,
+      barMidY: barRect.top + barRect.height / 2,
+      flagMidY: flagRect.top + flagRect.height / 2,
+      flagHeight: flagRect.height,
+      clip: {
+        x: Math.max(0, Math.floor(textRect.left - 180)),
+        y: Math.max(0, Math.floor(Math.min(textRect.top, flagRect.top) - 24)),
+        width: Math.ceil(flagRect.right - Math.max(0, textRect.left - 180) + 32),
+        height: Math.ceil(Math.max(textRect.bottom, flagRect.bottom) - Math.min(textRect.top, flagRect.top) + 48),
+      },
+    };
+  });
+  expect(Math.abs(align.barMidY - align.textMidY)).toBeLessThanOrEqual(2.5);
+  expect(Math.abs(align.flagMidY - align.textMidY)).toBeLessThanOrEqual(2.5);
+  expect(align.flagHeight).toBeGreaterThanOrEqual(22);
+
+  if (process.env.CURSOR_AUDIT_SCREENSHOT_DIR) {
+    await page.screenshot({ path: `${process.env.CURSOR_AUDIT_SCREENSHOT_DIR}/solid-cursor-desktop-1280.png` });
+    await page.screenshot({
+      path: `${process.env.CURSOR_AUDIT_SCREENSHOT_DIR}/solid-cursor-closeup-cjk.png`,
+      clip: align.clip,
+    });
+  }
+
+  // 4. Switch to 390x844 mobile viewport: zero MobileRunStatusBar, unified solid-color top rail, zero horizontal overflow.
+  await page.setViewportSize({ width: 390, height: 844 });
+  await expect(page.getByTestId("mobile-run-status-bar")).toHaveCount(0);
+  await expect(aboveEdge).toBeVisible();
+  await expect(aboveEdge.getByTestId("timeline-human-above")).toBeVisible();
+  await expect(page.locator(".app-work-fold")).toHaveCount(0);
+  const mobileOverflow = await page.evaluate(() => document.documentElement.scrollWidth > window.innerWidth);
+  expect(mobileOverflow).toBe(false);
+
+  if (process.env.CURSOR_AUDIT_SCREENSHOT_DIR) {
+    await page.screenshot({ path: `${process.env.CURSOR_AUDIT_SCREENSHOT_DIR}/solid-cursor-mobile-390.png` });
+  }
 });

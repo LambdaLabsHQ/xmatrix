@@ -62,10 +62,9 @@ function WorkingCursorInlineText({
 }
 
 /**
- * Single-line working cursor row for the right margin:
+ * Single-line working cursor row for the Channel details drawer:
  * face/dot, name, verb + object (`正在改`, `Bash · pnpm test`, `在等 CI`, `在等你`),
- * and live elapsed time. Clicking jumps straight to `record.blockId`; optional
- * trailing slot carries the click-popover trigger for machine/model/effort/ctx/Stop.
+ * and live elapsed time. Clicking jumps straight to `record.blockId`.
  */
 export function WorkingCursorRow({
   record,
@@ -161,8 +160,13 @@ export function WorkingCursorRow({
   );
 }
 
-const MAX_VISIBLE_EDGE_ACTORS = 3;
+const MAX_VISIBLE_EDGE_ACTORS = 4;
 
+/**
+ * Off-viewport cursor flag styled identically to in-document pure solid-color cursors:
+ * solid actor-color fill + crisp white directional chevron, name, and concise action
+ * (zero white card border, zero inline circular avatar).
+ */
 function OffscreenEdgeActorPill({
   item,
   direction,
@@ -174,115 +178,65 @@ function OffscreenEdgeActorPill({
   direction: "above" | "below";
   index: number;
   compact: boolean;
-  onJump: (blockId: string) => void;
+  onJump: (blockId: string, sequence?: number) => void;
 }) {
   const Icon = direction === "above" ? ChevronUp : ChevronDown;
-  const accentColor = item.waitingOnViewer ? "var(--m-ink-attention, var(--accent))" : item.color;
-  const fullLabel = `${item.name} · ${item.action}`;
+  const solidBg = item.waitingOnViewer ? "#b45309" : item.color;
+  const fullLabel = item.action ? `${item.name} · ${item.action}` : item.name;
 
   return (
     <button
       type="button"
+      data-testid={item.testId}
       data-offscreen-actor={item.actorKey}
       data-actor-kind={item.actorKind}
       data-block-id={item.blockId}
       data-active={item.active ? "true" : undefined}
       data-waiting-on-viewer={item.waitingOnViewer ? "true" : undefined}
-      onClick={() => onJump(item.blockId)}
-      aria-label={`${fullLabel} (${direction === "above" ? "above viewport" : "below viewport"}, click to jump)`}
+      onClick={() => onJump(item.blockId, item.sequence)}
+      aria-label={item.ariaLabel ?? `${fullLabel} (${direction === "above" ? "above viewport" : "below viewport"}, click to jump)`}
       title={`${fullLabel}（点击跳转）`}
       className="group/edge-pill inline-flex max-w-full shrink-0 cursor-pointer items-center px-[3px] py-0.5 text-left focus-visible:outline-none"
     >
       <span
-        style={{ "--offscreen-color": item.color } as CSSProperties}
+        style={{ backgroundColor: solidBg, color: "#ffffff", "--offscreen-color": solidBg } as CSSProperties}
         className={cn(
-          "app-offscreen-edge-pill relative inline-flex h-7 max-w-full items-center gap-1.5 overflow-hidden rounded-full border bg-card/95 pl-1 pr-2.5 text-[12px] leading-none transition-colors motion-reduce:animate-none",
+          "app-offscreen-edge-pill relative inline-flex h-[24px] max-w-full items-center gap-1 overflow-hidden rounded-full px-2.5 text-[12px] font-semibold leading-none text-white transition-[filter] hover:brightness-95 motion-reduce:animate-none",
           direction === "above"
             ? "animate-[app-offscreen-pill-enter-above_360ms_cubic-bezier(0.22,1,0.36,1)_both]"
             : "animate-[app-offscreen-pill-enter-below_360ms_cubic-bezier(0.22,1,0.36,1)_both]",
-          item.waitingOnViewer
-            ? "border-[color-mix(in_oklch,oklch(0.76_0.095_75)_52%,var(--border))] bg-[color-mix(in_oklch,oklch(0.76_0.095_75)_12%,var(--card))]"
-            : "border-[color-mix(in_oklch,var(--offscreen-color)_34%,var(--border))] hover:border-[color-mix(in_oklch,var(--offscreen-color)_60%,var(--border))]",
+          item.active && "is-gliding",
           "group-focus-visible/edge-pill:outline-2 group-focus-visible/edge-pill:outline-offset-1 group-focus-visible/edge-pill:outline-primary",
         )}
       >
-        {item.active && (
-          <span
-            aria-hidden="true"
-            className={cn(
-              "pointer-events-none absolute inset-x-2.5 h-[2px] rounded-full bg-[linear-gradient(90deg,transparent_0%,var(--offscreen-color)_50%,transparent_100%)] bg-[length:48%_100%] bg-no-repeat opacity-80 animate-[app-offscreen-sheen-glide_2.6s_ease-in-out_infinite] motion-reduce:animate-none group-hover/edge-track:[animation-play-state:paused] group-focus-within/edge-track:[animation-play-state:paused]",
-              direction === "above" ? "top-0" : "bottom-0",
-            )}
-            style={{ animationDelay: `${(index % 3) * -0.8}s` }}
-          />
-        )}
-        <span
-          className={cn(
-            "app-offscreen-avatar-slot relative inline-flex h-5 shrink-0 items-center justify-center",
-            item.active ? "w-7" : "w-5",
-          )}
-        >
-          <span
-            className={cn(
-              "app-offscreen-avatar-runner relative inline-flex items-center justify-center rounded-full ring-[1.5px] ring-[var(--offscreen-color)]",
-              item.active && "is-gliding will-change-transform animate-[app-offscreen-avatar-glide_2.6s_ease-in-out_infinite] motion-reduce:animate-none group-hover/edge-track:[animation-play-state:paused] group-focus-within/edge-track:[animation-play-state:paused]",
-            )}
-            style={{ animationDelay: `${(index % 3) * -0.8}s` }}
-          >
-            <Face
-              of={item.face}
-              size="xs"
-              shape="circle"
-              showKindBadge={false}
-              glass={false}
-              className="[&_.identity-avatar-face]:size-[18px] [&_.identity-avatar-face]:text-[9px]"
-            />
-            {item.active && (
-              <span
-                aria-hidden="true"
-                className="absolute -right-0.5 -bottom-0.5 size-[6px] rounded-full ring-[1.5px] ring-card"
-                style={{ backgroundColor: accentColor }}
-              />
-            )}
-          </span>
+        <Icon className="size-3.5 shrink-0 text-white" aria-hidden="true" />
+        <span className={cn("shrink-0 truncate", compact ? "max-w-[6.5rem]" : "max-w-[8rem]")}>
+          {item.name}
         </span>
-        <Icon className="size-3 shrink-0" style={{ color: accentColor }} aria-hidden="true" />
-        <span
-          className={cn(
-            "min-w-0 items-center gap-1 truncate",
-            compact || index === 0 ? "inline-flex" : "hidden sm:inline-flex",
-          )}
-        >
-          <span className={cn("shrink-0 truncate font-semibold text-foreground", compact ? "max-w-[5.5rem]" : "max-w-[7rem]")}>
-            {item.name}
-          </span>
+        {item.action && (
           <span
             className={cn(
-              "min-w-0 truncate font-normal",
+              "min-w-0 truncate font-medium text-white/95",
               compact
-                ? "max-w-[7rem]"
+                ? "max-w-[7.5rem]"
                 : index === 0
                   ? "max-w-[10rem] sm:max-w-[13rem]"
-                  : "max-w-[8.5rem]",
-              item.waitingOnViewer
-                ? cn("font-medium", statusInkClass("attention"))
-                : "text-muted-foreground",
+                  : "hidden max-w-[8.5rem] sm:inline",
             )}
           >
-            {item.action}
+            · {item.action}
           </span>
-        </span>
+        )}
       </span>
     </button>
   );
 }
 
 /**
- * Sliding off-viewport activity edge bar placed at the top or bottom of the viewport
- * when AI Agents or Humans are updating/working outside the visible region.
- * Renders each actor's `<Face>` avatar + live action on a horizontal rail that glides
- * smoothly along the edge as the reader scrolls or activity shifts; clicking jumps straight
- * to that actor's block.
+ * Unified off-viewport solid-color cursor edge rail placed at the top or bottom
+ * of the viewport whenever AI Agents or Humans are working/located outside the
+ * visible region. Uses the exact same pure solid-color cursor visual as in-document
+ * cursors; clicking jumps straight to that collaborator's block.
  */
 export function WorkingCursorEdgeCounter({
   direction,
@@ -295,7 +249,7 @@ export function WorkingCursorEdgeCounter({
   direction: "above" | "below";
   blockIds: readonly string[];
   items?: readonly OffscreenActivityItem[];
-  onJump: (blockId: string) => void;
+  onJump: (blockId: string, sequence?: number) => void;
   className?: string;
   /** `"track"` spans the viewport edge with continuous horizontal sliding; `"compact"` fits narrow margins. */
   layout?: "track" | "compact";
@@ -349,18 +303,17 @@ export function WorkingCursorEdgeCounter({
         data-offscreen-count={blockIds.length}
         onClick={() => onJump(blockIds[0]!)}
         className={cn(
-          "inline-flex items-center gap-1 rounded-full border border-primary/25 bg-background/90 px-2.5 py-1 text-[11px] font-medium text-primary shadow-sm backdrop-blur-sm transition-colors hover:bg-primary/10 focus-visible:outline-2 focus-visible:outline-primary",
+          "inline-flex h-[24px] items-center gap-1 rounded-full bg-primary px-2.5 text-[12px] font-semibold leading-none text-primary-foreground transition-[filter] hover:brightness-95 focus-visible:outline-2 focus-visible:outline-primary",
           className,
         )}
       >
-        <Icon className="size-3 shrink-0" aria-hidden="true" />
+        <Icon className="size-3.5 shrink-0" aria-hidden="true" />
         <span>{text}</span>
       </button>
     );
   }
 
   const offsetPx = layout === "track" ? Math.round(travelPx * primaryRailPosition) : 0;
-  const anyActive = visibleItems.some((item) => item.active);
   const compact = layout === "compact";
 
   const carriage = (
@@ -392,13 +345,13 @@ export function WorkingCursorEdgeCounter({
         <button
           type="button"
           data-offscreen-overflow={overflowItems.length}
-          onClick={() => onJump(overflowItems[0]!.blockId)}
-          title={overflowItems.map((item) => `${item.name} · ${item.action}`).join(" / ")}
+          onClick={() => onJump(overflowItems[0]!.blockId, overflowItems[0]!.sequence)}
+          title={overflowItems.map((item) => (item.action ? `${item.name} · ${item.action}` : item.name)).join(" / ")}
           aria-label={`${overflowItems.length} more updating ${direction}`}
           className="inline-flex shrink-0 cursor-pointer items-center px-[3px] py-0.5 focus-visible:outline-none"
         >
-          <span className="inline-flex h-7 items-center gap-1 rounded-full border border-border/70 bg-card/95 px-2 text-[11px] font-medium text-muted-foreground transition-colors hover:border-foreground/30 hover:text-foreground">
-            <span>+{overflowItems.length}</span>
+          <span className="inline-flex h-[24px] items-center rounded-full bg-foreground/80 px-2 text-[11px] font-semibold leading-none text-background transition-opacity hover:opacity-90">
+            +{overflowItems.length}
           </span>
         </button>
       )}
@@ -419,13 +372,6 @@ export function WorkingCursorEdgeCounter({
       data-offscreen-edge-track={direction}
       className={cn("group/edge-track app-offscreen-edge-track relative flex h-8 min-w-0 flex-1 items-center overflow-hidden", className)}
     >
-      <span
-        aria-hidden="true"
-        className={cn(
-          "pointer-events-none absolute inset-x-0 top-1/2 h-px -translate-y-1/2 transition-opacity duration-300",
-          anyActive ? "bg-border/45 opacity-100" : "bg-border/25 opacity-70",
-        )}
-      />
       {carriage}
     </div>
   );
