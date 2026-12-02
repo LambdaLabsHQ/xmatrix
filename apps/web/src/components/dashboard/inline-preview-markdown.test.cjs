@@ -1,16 +1,12 @@
 const assert = require("node:assert/strict");
 const test = require("node:test");
-const fs = require("node:fs");
-const path = require("node:path");
-const ts = require("typescript");
+const { createElement } = require("react");
+const { renderToStaticMarkup } = require("react-dom/server");
+require("./typescript-require.cjs").installTypeScriptRequire();
 
-const compiled = ts.transpileModule(
-  fs.readFileSync(path.join(__dirname, "inline-preview-markdown.ts"), "utf8"),
-  { compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022 } },
-).outputText;
-const loaded = { exports: {} };
-new Function("exports", compiled)(loaded.exports);
-const { channelPreviewModel, inlinePreviewSegments } = loaded.exports;
+const { channelPreviewModel, inlinePreviewSegments } = require("./inline-preview-markdown");
+const { ChannelRowPreview } = require("./channel-row-preview");
+const { MessageReferenceCatalogProvider } = require("./message-reference-catalog");
 
 function visible(source) {
   return inlinePreviewSegments(source).map((segment) => segment.text).join("");
@@ -51,29 +47,7 @@ test("a conversation preview renders inline marks and leaves the rest as text", 
 });
 
 function renderPreview(channel, catalog = null) {
-  const modules = new Map();
-  function loadComponent(file) {
-    file = path.resolve(__dirname, file);
-    if (modules.has(file)) return modules.get(file);
-    const compiled = ts.transpileModule(fs.readFileSync(file, "utf8"), {
-      compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022, jsx: ts.JsxEmit.ReactJSX },
-      fileName: file,
-    }).outputText;
-    const mod = { exports: {} };
-    new Function("exports", "require", "module", compiled)(mod.exports, (id) => {
-      if (id.startsWith(".")) {
-        const target = path.resolve(path.dirname(file), id);
-        return loadComponent(fs.existsSync(`${target}.ts`) ? `${target}.ts` : `${target}.tsx`);
-      }
-      return require(id);
-    }, mod);
-    modules.set(file, mod.exports);
-    return mod.exports;
-  }
-  const { ChannelRowPreview } = loadComponent("channel-row-preview.tsx");
-  const { MessageReferenceCatalogProvider } = loadComponent("message-reference-catalog.tsx");
-  const { createElement } = require("react");
-  return require("react-dom/server").renderToStaticMarkup(
+  return renderToStaticMarkup(
     createElement(MessageReferenceCatalogProvider, { catalog }, createElement(ChannelRowPreview, { channel })),
   );
 }

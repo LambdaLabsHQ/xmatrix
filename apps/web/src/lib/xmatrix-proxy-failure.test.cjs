@@ -1,24 +1,10 @@
 const assert = require("node:assert/strict");
-const fs = require("node:fs");
-const path = require("node:path");
 const test = require("node:test");
-const { createRequire } = require("node:module");
+const { readFileSync } = require("node:fs");
+const { join } = require("node:path");
+require("../components/dashboard/typescript-require.cjs").installTypeScriptRequire();
 
-const ts = require("typescript");
-
-function loadModule(relativePath) {
-  const filename = path.join(__dirname, relativePath);
-  const output = ts.transpileModule(fs.readFileSync(filename, "utf8"), {
-    compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022 },
-  }).outputText;
-  // Not named `module`: Next's no-assign-module-variable rule fails the build.
-  const loaded = { exports: {} };
-  const fn = new Function("exports", "require", "module", "__filename", "__dirname", output);
-  fn(loaded.exports, createRequire(filename), loaded, filename, path.dirname(filename));
-  return loaded.exports;
-}
-
-const { classifyProxyFailure, ProxySessionRefreshError } = loadModule("xmatrix-proxy-failure.ts");
+const { classifyProxyFailure, ProxySessionRefreshError } = require("./xmatrix-proxy-failure.ts");
 
 test("a proxy timeout is not reported as an unavailable Hub", () => {
   const abort = new Error("The operation was aborted.");
@@ -65,7 +51,7 @@ test("only a genuine transport failure keeps the unavailable-Hub wording", () =>
 
 test("every proxy catch classifies instead of hard-coding one message", () => {
   for (const relativePath of ["xmatrix-proxy.ts", "relay-v2/message-attachment-upload-proxy.ts"]) {
-    const source = fs.readFileSync(path.join(__dirname, relativePath), "utf8");
+    const source = readFileSync(join(__dirname, relativePath), "utf8");
     assert.match(source, /classifyProxyFailure\(\{ cause, timedOut: controller\.signal\.aborted \}\)/, relativePath);
     assert.match(source, /logProxyFailure\(/, relativePath);
     assert.doesNotMatch(source, /"xMatrix hub is unavailable right now\."/, relativePath);

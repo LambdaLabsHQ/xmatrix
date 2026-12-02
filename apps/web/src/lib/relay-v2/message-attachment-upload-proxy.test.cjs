@@ -1,56 +1,39 @@
 const assert = require("node:assert/strict");
-const fs = require("node:fs");
 const test = require("node:test");
-const ts = require("typescript");
-const vm = require("node:vm");
-const { installTypeScriptRequire } = require("../../components/dashboard/typescript-require.cjs");
+const {
+  installTypeScriptRequire,
+  loadTypeScriptModule,
+} = require("../../components/dashboard/typescript-require.cjs");
 installTypeScriptRequire();
 
-const filename = `${__dirname}/message-attachment-upload-proxy.ts`;
-const source = fs.readFileSync(filename, "utf8");
-const js = ts.transpileModule(source, {
-  compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022 },
-  fileName: filename,
-}).outputText;
-
 let fetchCall;
-const moduleValue = { exports: {} };
-vm.runInNewContext(js, {
-  module: moduleValue,
-  exports: moduleValue.exports,
-  AbortController,
-  Request,
-  Response,
-  clearTimeout,
-  setTimeout,
-  fetch: async (url, init) => {
-    fetchCall = { url, init };
-    return Response.json({ ok: true });
-  },
-  require: (specifier) => {
-    if (specifier === "@xmatrix/protocol/relay-v2/message-attachment") {
-      return {
+const { proxyMessageAttachmentUpload } = loadTypeScriptModule(
+  `${__dirname}/message-attachment-upload-proxy.ts`,
+  {
+    globals: {
+      AbortController,
+      Request,
+      Response,
+      clearTimeout,
+      setTimeout,
+      fetch: async (url, init) => {
+        fetchCall = { url, init };
+        return Response.json({ ok: true });
+      },
+    },
+    mocks: {
+      "@xmatrix/protocol/relay-v2/message-attachment": {
         RELAY_V2_BLOB_UPLOAD_CHECKSUM_HEADER: "x-xmatrix-content-sha256",
         RELAY_V2_BLOB_UPLOAD_PREFIX: "/api/relay-v2/private-r2/uploads",
-      };
-    }
-    if (specifier === "@xmatrix/protocol") {
-      return { withRoute: (origin, route) => `${origin}${route}` };
-    }
-    if (specifier === "@/lib/xmatrix") {
-      return { getXMatrixHubUrl: () => "https://hub.example" };
-    }
-    if (specifier === "@/lib/xmatrix-proxy") {
-      return { getProxyAuthorization: async () => "Bearer resolved" };
-    }
-    if (specifier === "@/lib/xmatrix-proxy-failure") {
-      return require(`${__dirname}/../xmatrix-proxy-failure.ts`);
-    }
-    return require(specifier);
+      },
+      "@xmatrix/protocol": { withRoute: (origin, route) => `${origin}${route}` },
+      "@/lib/xmatrix": { getXMatrixHubUrl: () => "https://hub.example" },
+      "@/lib/xmatrix-proxy": { getProxyAuthorization: async () => "Bearer resolved" },
+      "@/lib/xmatrix-proxy-failure": require(`${__dirname}/../xmatrix-proxy-failure.ts`),
+    },
+    fallbackRequire: require,
   },
-});
-
-const { proxyMessageAttachmentUpload } = moduleValue.exports;
+);
 
 test("the Web proxy preserves the scoped attachment authority route", async () => {
   fetchCall = undefined;
