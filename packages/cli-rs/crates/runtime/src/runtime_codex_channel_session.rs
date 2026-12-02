@@ -419,43 +419,22 @@ async fn run_codex_app_external(run: ExternalRun<'_>) -> error::Result<()> {
                     .await?
             }
             RunLoopInput::Event(event) => {
-                match *event {
-                    agent_instance_connection::AgentInstanceConnectionEvent::Disconnected {
-                        reason,
-                    } => {
-                        emit_agent_connection_lost_lifecycle(
-                            &relay,
-                            auto_join_channel_id.as_deref(),
-                            &agent,
-                            &reason,
-                        );
-                    }
-                    agent_instance_connection::AgentInstanceConnectionEvent::Reconnected {
-                        agent: reconnected_agent,
-                        ..
-                    } => {
-                        emit_agent_connection_reconnected_lifecycle(
-                            &relay,
-                            auto_join_channel_id.as_deref(),
-                            &reconnected_agent,
-                        );
-                        if auto_join_channel_id.is_some() {
-                            send_presence(&relay, Some("idle"), run.catalog_presence());
-                        }
-                    }
-                    agent_instance_connection::AgentInstanceConnectionEvent::Server(
-                        protocol::AgentInstanceServerMessage::Error { message, .. },
-                    ) => {
-                        emit_agent_connection_error_lifecycle(&message);
-                    }
-                    agent_instance_connection::AgentInstanceConnectionEvent::Server(
-                        protocol::AgentInstanceServerMessage::ShutdownRequested { reason },
-                    ) => {
-                        emit_agent_shutdown_requested_lifecycle(reason);
-                        relay.disconnect();
-                        break;
-                    }
-                    _ => {}
+                let reconnected = matches!(
+                    &*event,
+                    agent_instance_connection::AgentInstanceConnectionEvent::Reconnected { .. }
+                );
+                if try_handle_vendor_connection_lifecycle(
+                    &event,
+                    &relay,
+                    auto_join_channel_id.as_deref(),
+                    &agent,
+                ) == Some(true)
+                {
+                    relay.disconnect();
+                    break;
+                }
+                if reconnected && auto_join_channel_id.is_some() {
+                    send_presence(&relay, Some("idle"), run.catalog_presence());
                 }
                 None
             }
