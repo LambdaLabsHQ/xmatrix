@@ -31,9 +31,9 @@ async function quotaSourceMessage(input: {
   let sequence = input.sequence;
   if (sequence === undefined) {
     const [source] = await input.database.transaction({ requestId: crypto.randomUUID(), operation: "quota-retry.source-sequence" },
-      tx => tx.query<{ timeline_sequence: string }>({ name: "quota_retry_source_sequence_v1",
+      tx => tx.query<{ timeline_sequence: string }>({ name: "quota_retry_source_sequence_v2",
         text: `SELECT timeline_sequence FROM data.messages WHERE space_id=$1 AND channel_id=$2 AND message_id=$3
-          AND deleted_at IS NULL AND recalled_at IS NULL`, values: [input.spaceId,input.channelId,input.messageId],maxRows:1 }));
+          AND container_kind = 'channel' AND deleted_at IS NULL AND recalled_at IS NULL`, values: [input.spaceId,input.channelId,input.messageId],maxRows:1 }));
     if (!source) return undefined;
     sequence = Number(source.timeline_sequence);
   }

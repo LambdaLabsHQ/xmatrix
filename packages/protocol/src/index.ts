@@ -289,3 +289,4 @@ export * from "./support-handoff.js";
 export * from "./working-presence.js";
 export * from "./blocks.js";
 export * from "./block-revision-command.js";
+export * from "./page-blockizer.js";

@@ -572,6 +572,7 @@ async function deliverChannelMessage(
 
 /** The live routing the append of `committed` read, when this request made it; a replay has none. */
 export function committedLiveRouting(committed: Record<string, unknown>): LiveRouting | undefined {
+  if (committed.containerKind !== undefined && committed.containerKind !== "channel") return undefined;
   return committedRouting.get(committed);
 }
 
@@ -651,6 +652,9 @@ export async function publishChannelLiveDelivery(
   self?: RuntimeLiveDeliverySelf,
   committedRouting?: LiveRouting,
 ): Promise<void> {
+  // Phase 3 container_kind isolation: non-channel blocks (e.g. page blocks)
+  // never enter real-time Channel delivery or push notification fanout.
+  if (payload.containerKind !== undefined && payload.containerKind !== "channel") return;
   // The append read who it reaches as it committed; only a replay reads it again.
   const routing = committedRouting ?? await withPostgresMessageRequestScope(
     env,

@@ -124,6 +124,7 @@ async function readShard(
           (SELECT COUNT(*) FROM data.space_members all_members
             WHERE all_members.space_id = m.space_id) AS members,
           (SELECT COUNT(*) FROM data.messages msg WHERE msg.space_id = m.space_id
+            AND msg.container_kind = 'channel'
             AND msg.author_kind = 'user' AND msg.author_id = m.user_id
             AND msg.deleted_at IS NULL) AS messages,
           b.plan, b.status AS billing_status, b.seat_quantity, b.current_period_end,
@@ -185,7 +186,8 @@ async function readShard(
             COUNT(*) FILTER (WHERE created_at >= $3) AS event_deliveries_last_30d,
             MAX(created_at) AS last_event_at
           FROM data.messages message
-          WHERE message.space_id = c.space_id AND message.author_kind = 'app'
+          WHERE message.space_id = c.space_id AND message.container_kind = 'channel'
+            AND message.author_kind = 'app'
             AND message.author_id = c.provider_id AND message.deleted_at IS NULL
             AND starts_with(message.message_id, 'app:' || c.provider_id || ':')
         ) events

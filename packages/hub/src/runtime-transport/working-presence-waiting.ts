@@ -251,13 +251,14 @@ export async function readAgentWaitingResolution(
           subject_id: string;
           agent_invocation_targets_json: unknown;
         }>({
-          name: "working_presence_message_waits_v1",
+          name: "working_presence_message_waits_v2",
           text: `SELECT m.message_id, a.subject_id, m.agent_invocation_targets_json
             FROM data.message_attention a
             JOIN data.messages m
               ON m.space_id = a.space_id AND m.channel_id = a.channel_id AND m.message_id = a.message_id
            WHERE a.space_id = $1 AND a.channel_id = $2
              AND a.awaiting_response = TRUE
+             AND m.container_kind = 'channel'
              AND m.recalled_at IS NULL AND m.deleted_at IS NULL
              AND m.author_kind = 'agent'
              AND (m.origin_run_id = $3 OR m.author_id = $4)
