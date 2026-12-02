@@ -48,31 +48,6 @@ type ExecutableMachineDaemonMessage = Exclude<
   MachineDaemonConnectMessage | Message<"ping"> | Message<"refresh_auth">
 >;
 
-export const MACHINE_DAEMON_AUTHORITY_REQUIRED_CAPABILITIES = [
-  "unregister",
-  "machine_spawn_auth_required",
-  "machine_spawn_result",
-  "machine_run_exited",
-  "machine_run_snapshot",
-  "machine_stop_result",
-  "machine_request_resolve_result",
-  "machine_request_notice",
-  "machine_worktree_cleanup_result",
-  "machine_recover_reply_result",
-  "machine_quota_probe_result",
-  "machine_harness_action_result",
-  "machine_worktree_action_result",
-  "machine_text_task_result",
-  "machine_sleep_result",
-  "machine_log_excerpt_result",
-  "machine_command_admitted",
-  "reverse_command_delivery",
-  "disconnect",
-] as const;
-
-export type MachineDaemonAuthorityCapability =
-  typeof MACHINE_DAEMON_AUTHORITY_REQUIRED_CAPABILITIES[number];
-
 /** Close codes reserved for Machine Daemon route ownership changes. */
 export const MACHINE_DAEMON_ROUTE_CLOSE = Object.freeze({
   replacedByConnect: Object.freeze({
@@ -179,7 +154,6 @@ export interface MachineDaemonDeliverPreparedResult extends MachineDaemonClaimWa
 }
 
 export interface MachineDaemonSocketBackend {
-  readonly capabilities: ReadonlySet<MachineDaemonAuthorityCapability>;
   /**
    * `admit` is called once the credential names the machine's owner, before
    * the connect advances the epoch or wakes anything, and throws when this
@@ -217,16 +191,6 @@ export interface MachineDaemonSocketBackend {
    * behind by a missed wake is corrected without replacing the socket.
    */
   confirmOnline?(session: Readonly<MachineDaemonRuntimeSession>): Promise<void>;
-}
-
-export class MachineDaemonAuthorityCapabilityError extends Error {
-  readonly missingCapabilities: readonly MachineDaemonAuthorityCapability[];
-
-  constructor(missingCapabilities: readonly MachineDaemonAuthorityCapability[]) {
-    super(`Machine Daemon Authority port is missing required capabilities: ${missingCapabilities.join(", ")}`);
-    this.name = "MachineDaemonAuthorityCapabilityError";
-    this.missingCapabilities = missingCapabilities;
-  }
 }
 
 type RouteCloseReason =
@@ -269,10 +233,6 @@ export class MachineDaemonRuntimeTransport {
     private readonly admit?: RuntimeSocketAdmit,
   ) {
     this.backend = backend;
-    const missing = MACHINE_DAEMON_AUTHORITY_REQUIRED_CAPABILITIES.filter(
-      (capability) => !backend.capabilities.has(capability),
-    );
-    if (missing.length > 0) throw new MachineDaemonAuthorityCapabilityError(missing);
 
     this.sockets = new RuntimeSocketState(
       "Machine Daemon",

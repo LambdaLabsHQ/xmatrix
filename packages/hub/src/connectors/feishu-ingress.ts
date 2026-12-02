@@ -2,7 +2,7 @@ import { feishuAppIdentity } from "@xmatrix/db";
 import { readBoundedRequestBody } from "../index-shared";
 import type { Env } from "../types";
 import { connectorFeishuAppRepository, connectorFeishuRoomRepository, connectorAppRepository } from "./credentials";
-import { CONNECTOR_DELIVERY_EFFECTS, deliverEvent } from "./event-ingress";
+import { CONNECTOR_DELIVERY_EFFECTS, deliverConnectorRoom, deliverEvent } from "./event-ingress";
 import { verifyFeishuAppRequest, feishuAppInteraction } from "./feishu-app-events";
 import { feishuNativeApp, feishuStoreClient } from "./feishu-native";
 import { ProviderRequestError } from "./http";
@@ -38,14 +38,8 @@ export async function handleFeishuAppDelivery(env: Env, request: Request, depend
       return Response.json({ code: 0 });
     }
     if (event.kind !== "message") return Response.json({ code: 0 });
-    const captured = await rooms.route(room);
-    if (!captured) return Response.json({ code: 0 });
-    const current = () => rooms.current({ requestId: crypto.randomUUID(), app: native.app, binding: captured });
-    if (!await current()) return Response.json({ code: 0 });
-    const append: typeof dependencies.append = async (...args) => await current() ? dependencies.append(...args) : new Response(null, { status: 503 });
-    await dependencies.deliver(env, dependencies.apps(env), append, "feishu", captured.connectionId, event.event, undefined, undefined,
-      { appIdentity: feishuAppIdentity(native.app), chatSpace: captured.chatSpace, grantGeneration: captured.grantGeneration });
-    if (await current()) await dependencies.events(env, { spaceId: captured.spaceId, provider: "feishu", event: event.event });
+    await deliverConnectorRoom(env, rooms, room, event.event,
+      { provider: "feishu", appIdentity: feishuAppIdentity(native.app), bestEffortEvents: false }, dependencies);
     return Response.json({ code: 0 });
   } catch (error) {
     if (error instanceof ProviderRequestError && [400, 401, 413].includes(error.status)) return Response.json({ error: error.message }, { status: error.status });

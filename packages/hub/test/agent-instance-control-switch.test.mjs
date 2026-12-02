@@ -1,10 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 
-import {
-  AgentInstanceRuntimeTransport,
-  AGENT_INSTANCE_AUTHORITY_REQUIRED_CAPABILITIES,
-} from "../src/runtime-transport/agent-instance-port.ts";
+import { AgentInstanceRuntimeTransport } from "../src/runtime-transport/agent-instance-port.ts";
 import {
   agentInstanceAttachment,
   FakeSocket,
@@ -31,10 +28,9 @@ function attachment({ channelInstanceId, presentation } = {}) {
 /** A live transport plus the socket its one Instance is on. */
 function liveTransport({ awaitControlResult, ...options } = {}) {
   const socket = new FakeSocket();
-  const transport = new AgentInstanceRuntimeTransport({
-    capabilities: new Set(AGENT_INSTANCE_AUTHORITY_REQUIRED_CAPABILITIES),
-    ...(awaitControlResult ? { awaitControlResult } : {}),
-  });
+  const transport = new AgentInstanceRuntimeTransport(
+    awaitControlResult ? { awaitControlResult } : {},
+  );
   assert.equal(transport.rehydrate(socket, attachment(options)), true);
   return { transport, socket };
 }

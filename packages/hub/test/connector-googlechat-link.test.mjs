@@ -5,6 +5,7 @@ import { HUB_ROUTES } from "@xmatrix/protocol";
 import { compileCommonJsSourceModule } from "./support/commonjs-source-module.mjs";
 import { googleChatSource } from "../src/connectors/googlechat-events.ts";
 
+const groupModule = await compileCommonJsSourceModule(new URL("../src/index-routes-group-link.ts", import.meta.url));
 const routeModule = await compileCommonJsSourceModule(new URL("../src/index-routes-googlechat.ts", import.meta.url));
 const room = "spaces/AbC123", nonce = "N".repeat(32);
 function fixture() {
@@ -29,6 +30,7 @@ function fixture() {
     } }) : undefined },
     "./connectors/googlechat-events": { googleChatSource },
   };
+  imports["./index-routes-group-link"] = groupModule(name => imports[name]);
   const app = new Hono(); routeModule(name => imports[name]).registerGoogleChatRoutes(app);
   const path = HUB_ROUTES.space_app_connection_googlechat_link("chosen-space");
   const post = body => app.request(path, { method: "POST", body: typeof body === "string" ? body : JSON.stringify(body) }, {});

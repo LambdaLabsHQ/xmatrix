@@ -14,7 +14,6 @@ const principalFor = (machineId) => Object.freeze({
 
 function transport() {
   return new machine.MachineDaemonRuntimeTransport({
-    capabilities: new Set(machine.MACHINE_DAEMON_AUTHORITY_REQUIRED_CAPABILITIES),
     async authenticate(message) {
       const principal = principalFor(message.machineId);
       return { principal, connected: { type: "machine_daemon_connected", connectionEpoch: 1, daemon: {
