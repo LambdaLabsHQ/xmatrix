@@ -36,14 +36,33 @@ function readingAnchorContent(root: HTMLElement, rowId: string): HTMLElement | n
 }
 
 function captureReadingAnchor(root: HTMLElement): ReadingAnchor | null {
-  const rootTop = root.getBoundingClientRect().top;
+  const rootRect = root.getBoundingClientRect();
+  const rootTop = rootRect.top;
+  const rootBottom = typeof rootRect.bottom === "number" ? rootRect.bottom : Number.POSITIVE_INFINITY;
+  const activeElement = root.ownerDocument?.activeElement as HTMLElement | null | undefined;
+  const focusedRow = activeElement && typeof activeElement.closest === "function"
+    ? activeElement.closest<HTMLElement>("[id^='message:']")
+    : null;
+  if (focusedRow && root.contains(focusedRow)) {
+    const content = (focusedRow.lastElementChild as HTMLElement | null) ?? focusedRow;
+    const rect = content.getBoundingClientRect();
+    if (rect.bottom > rootTop && rect.top < rootBottom) {
+      return { rowId: focusedRow.id, offset: rect.top - rootTop };
+    }
+  }
+  let clippedFallback: ReadingAnchor | null = null;
   for (const row of root.querySelectorAll<HTMLElement>("[id^='message:']")) {
     const content = (row.lastElementChild as HTMLElement | null) ?? row;
     const rect = content.getBoundingClientRect();
     if (rect.bottom <= rootTop) continue;
-    return { rowId: row.id, offset: rect.top - rootTop };
+    if (rect.top >= rootTop - 1) {
+      return { rowId: row.id, offset: rect.top - rootTop };
+    }
+    if (!clippedFallback) {
+      clippedFallback = { rowId: row.id, offset: rect.top - rootTop };
+    }
   }
-  return null;
+  return clippedFallback;
 }
 
 /* Everything whose size places the timeline's rows. Border boxes, three layout
@@ -66,17 +85,29 @@ function readingAnchorTop(root: HTMLElement, rowId: string): number | null {
   return content ? content.getBoundingClientRect().top - root.getBoundingClientRect().top : null;
 }
 
+function readingAnchorViewportTop(root: HTMLElement, rowId: string): number | null {
+  const content = readingAnchorContent(root, rowId);
+  return content ? content.getBoundingClientRect().top : null;
+}
+
 /* Calls `onLayout` before paint after anything that can move the anchor row:
    a resize of the timeline's boxes or the row, and a commit that swaps the
    virtualizer's margin or padding without changing any observed border box.
    Returns the disconnect. */
-function followTimelineLayout(root: HTMLElement, rowId: string, onLayout: () => void): () => void {
+function followTimelineLayout(root: HTMLElement, rowId: string, onLayout: () => void, observeText = false): () => void {
   const observer = new ResizeObserver(onLayout);
+  if (observeText) observer.observe(root, { box: "border-box" });
   observeTimelineBoxes(root, observer);
   const row = root.ownerDocument.getElementById(rowId);
   if (row && root.contains(row)) observer.observe(row, { box: "border-box" });
   const mutations = new MutationObserver(onLayout);
-  mutations.observe(root, { subtree: true, childList: true, attributes: true, attributeFilter: ["style"] });
+  mutations.observe(root, {
+    subtree: true,
+    childList: true,
+    attributes: true,
+    attributeFilter: ["style"],
+    ...(observeText ? { characterData: true } : {}),
+  });
   return () => {
     observer.disconnect();
     mutations.disconnect();
@@ -96,10 +127,151 @@ function followTimelineLayout(root: HTMLElement, rowId: string, onLayout: () => 
 export function useTimelineReadingAnchor(root: HTMLElement | null) {
   const pendingRef = useRef<{ key: unknown; anchor: ReadingAnchor } | null>(null);
   const releaseRef = useRef<(() => void) | null>(null);
+  const readingReleaseRef = useRef<(() => void) | null>(null);
+  const readingReconcileRef = useRef<(() => void) | null>(null);
+  const readingDesiredRef = useRef(false);
+
+  const stopReadingStabilizer = useCallback(() => {
+    readingReleaseRef.current?.();
+    readingReleaseRef.current = null;
+    readingReconcileRef.current = null;
+  }, []);
+
+  const startReadingStabilizer = useCallback(() => {
+    if (!root || !readingDesiredRef.current || releaseRef.current !== null || readingReleaseRef.current !== null) return;
+    let state: {
+      rowId: string;
+      viewportTop: number;
+      heldScrollTop: number;
+      heldDocumentTop: number;
+      heldRootTop: number;
+    } | null = null;
+    let userInputUntil = -1;
+    let pointerHeld = false;
+
+    const isUserScrolling = (now: number) => pointerHeld || now < userInputUntil;
+
+    const captureCurrent = () => {
+      const captured = captureReadingAnchor(root);
+      if (!captured) {
+        state = null;
+        return null;
+      }
+      const rootTop = root.getBoundingClientRect().top;
+      state = {
+        rowId: captured.rowId,
+        viewportTop: rootTop + captured.offset,
+        heldScrollTop: root.scrollTop,
+        heldDocumentTop: root.scrollTop + captured.offset,
+        heldRootTop: rootTop,
+      };
+      return state;
+    };
+
+    const inspectAnchor = () => {
+      if (!state) {
+        captureCurrent();
+        return null;
+      }
+      const viewportTop = readingAnchorViewportTop(root, state.rowId);
+      if (viewportTop === null) {
+        captureCurrent();
+        return null;
+      }
+      const rootTop = root.getBoundingClientRect().top;
+      const scrollMoved = Math.abs(root.scrollTop - state.heldScrollTop) >= 0.5;
+      const docTop = root.scrollTop + (viewportTop - rootTop);
+      const layoutShiftedAbove =
+        Math.abs(docTop - state.heldDocumentTop) >= 0.5 ||
+        Math.abs(rootTop - state.heldRootTop) >= 0.5;
+      return { viewportTop, rootTop, docTop, scrollMoved, layoutShiftedAbove };
+    };
+
+    const compensate = () => {
+      if (!readingDesiredRef.current || releaseRef.current !== null) return;
+      const now = performance.now();
+      if (SCROLLING_MOVES_NO_ROWS && isUserScrolling(now)) return;
+      const sample = inspectAnchor();
+      if (!sample || !state) return;
+      if (isUserScrolling(now) && sample.scrollMoved && !sample.layoutShiftedAbove) {
+        captureCurrent();
+        return;
+      }
+      const drift = sample.viewportTop - state.viewportTop;
+      if (Math.abs(drift) >= 0.5) {
+        root.scrollTop += drift;
+        const settledViewportTop = readingAnchorViewportTop(root, state.rowId);
+        const settledRootTop = root.getBoundingClientRect().top;
+        state.heldScrollTop = root.scrollTop;
+        state.heldRootTop = settledRootTop;
+        state.heldDocumentTop = root.scrollTop + ((settledViewportTop ?? state.viewportTop) - settledRootTop);
+      } else {
+        state.heldScrollTop = root.scrollTop;
+        state.heldRootTop = sample.rootTop;
+        state.heldDocumentTop = sample.docTop;
+      }
+    };
+
+    const onScroll = () => {
+      const sample = inspectAnchor();
+      if (!sample || !state) return;
+      if (!sample.scrollMoved && Math.abs(sample.viewportTop - state.viewportTop) < 0.5) return;
+      const now = performance.now();
+      if (isUserScrolling(now) && sample.scrollMoved && !sample.layoutShiftedAbove) {
+        userInputUntil = now + 140;
+        captureCurrent();
+        return;
+      }
+      compensate();
+    };
+
+    const onUserInput = (event: Event) => {
+      if (event.type === "pointermove" && (event as PointerEvent).buttons === 0) return;
+      if (event.type === "pointerdown") pointerHeld = true;
+      userInputUntil = performance.now() + 140;
+    };
+    const onPointerRelease = () => {
+      if (!pointerHeld) return;
+      pointerHeld = false;
+      userInputUntil = performance.now() + 140;
+    };
+
+    const initial = captureCurrent();
+    const stopFollowing = followTimelineLayout(root, initial?.rowId ?? "", compensate, true);
+    root.addEventListener("scroll", onScroll, { passive: true, capture: true });
+    const inputEvents = ["wheel", "touchstart", "touchmove", "keydown", "pointerdown"] as const;
+    for (const event of inputEvents) root.addEventListener(event, onUserInput, { passive: true });
+    const ownerWindow = root.ownerDocument?.defaultView;
+    ownerWindow?.addEventListener("pointerup", onPointerRelease, { passive: true });
+    ownerWindow?.addEventListener("pointercancel", onPointerRelease, { passive: true });
+
+    readingReconcileRef.current = compensate;
+    readingReleaseRef.current = () => {
+      stopFollowing();
+      root.removeEventListener("scroll", onScroll, true);
+      for (const event of inputEvents) root.removeEventListener(event, onUserInput);
+      ownerWindow?.removeEventListener("pointerup", onPointerRelease);
+      ownerWindow?.removeEventListener("pointercancel", onPointerRelease);
+    };
+  }, [root]);
 
   const release = useCallback(() => {
     releaseRef.current?.();
     releaseRef.current = null;
+    if (readingDesiredRef.current) startReadingStabilizer();
+  }, [startReadingStabilizer]);
+
+  const setReadingMode = useCallback((active: boolean) => {
+    readingDesiredRef.current = active;
+    if (!active) {
+      stopReadingStabilizer();
+      return;
+    }
+    if (releaseRef.current === null) startReadingStabilizer();
+  }, [startReadingStabilizer, stopReadingStabilizer]);
+
+  const reconcile = useCallback(() => {
+    readingReconcileRef.current?.();
   }, []);
 
   const snapshot = useCallback((key: unknown) => {
@@ -113,7 +285,9 @@ export function useTimelineReadingAnchor(root: HTMLElement | null) {
     const pending = pendingRef.current;
     pendingRef.current = null;
     if (!root || !pending || pending.key !== key) return;
+    stopReadingStabilizer();
     release();
+    stopReadingStabilizer();
 
     const { rowId } = pending.anchor;
     let { offset } = pending.anchor;
@@ -252,7 +426,7 @@ export function useTimelineReadingAnchor(root: HTMLElement | null) {
       root.removeEventListener("scroll", onScroll, true);
       for (const event of inputEvents) root.removeEventListener(event, onInput);
     };
-  }, [release, root]);
+  }, [release, root, stopReadingStabilizer]);
 
   /**
    * Keeps a message a jump has just landed on where the reader sees it. Rows
@@ -269,7 +443,9 @@ export function useTimelineReadingAnchor(root: HTMLElement | null) {
    */
   const hold = useCallback((rowId: string) => {
     if (!root) return;
+    stopReadingStabilizer();
     release();
+    stopReadingStabilizer();
     const anchorTop = () => readingAnchorTop(root, rowId);
     const offset = anchorTop();
     if (offset === null) return;
@@ -312,9 +488,16 @@ export function useTimelineReadingAnchor(root: HTMLElement | null) {
       root.removeEventListener("scroll", onScroll, true);
       for (const event of readerEvents) page.removeEventListener(event, release, true);
     };
-  }, [release, root]);
+  }, [release, root, stopReadingStabilizer]);
 
-  useEffect(() => release, [release, root]);
+  useEffect(() => () => {
+    readingDesiredRef.current = false;
+    stopReadingStabilizer();
+    release();
+  }, [release, root, stopReadingStabilizer]);
 
-  return useMemo(() => ({ snapshot, apply, hold, release }), [apply, hold, release, snapshot]);
+  return useMemo(
+    () => ({ snapshot, apply, hold, release, setReadingMode, reconcile }),
+    [apply, hold, reconcile, release, setReadingMode, snapshot],
+  );
 }

@@ -4,6 +4,7 @@ import { useLayoutEffect, useRef, useState, type CSSProperties, type ReactNode }
 import type { FaceOf, WorkingPresenceRecord } from "@xmatrix/protocol";
 import { ChevronDown, ChevronUp } from "lucide-react";
 import { Face } from "./face";
+import { LiveAgentCursorStatus } from "../pages/collaborative-cursor";
 import { statusInkClass } from "@/components/ui/status-tone";
 import { cn } from "@/lib/utils";
 import {
@@ -170,19 +171,27 @@ const MAX_VISIBLE_EDGE_ACTORS = 4;
 function OffscreenEdgeActorPill({
   item,
   direction,
-  index,
+  isPrimaryStatus,
   compact,
   onJump,
 }: {
   item: OffscreenActivityItem;
   direction: "above" | "below";
-  index: number;
+  isPrimaryStatus: boolean;
   compact: boolean;
   onJump: (blockId: string, sequence?: number) => void;
 }) {
   const Icon = direction === "above" ? ChevronUp : ChevronDown;
   const solidBg = item.waitingOnViewer ? "#b45309" : item.color;
   const fullLabel = item.action ? `${item.name} · ${item.action}` : item.name;
+  const statusClassName = cn(
+    "min-w-0 truncate font-medium text-white/95",
+    compact
+      ? "max-w-[7.5rem]"
+      : isPrimaryStatus
+        ? "max-w-[10rem] sm:max-w-[15rem]"
+        : "hidden max-w-[9.5rem] sm:inline",
+  );
 
   return (
     <button
@@ -221,20 +230,20 @@ function OffscreenEdgeActorPill({
         <span className={cn("shrink-0 truncate", compact ? "max-w-[6.5rem]" : "max-w-[8rem]")}>
           {item.name}
         </span>
-        {item.action && (
-          <span
-            className={cn(
-              "min-w-0 truncate font-medium text-white/95",
-              compact
-                ? "max-w-[7.5rem]"
-                : index === 0
-                  ? "max-w-[10rem] sm:max-w-[13rem]"
-                  : "hidden max-w-[8.5rem] sm:inline",
-            )}
-          >
+        {item.liveInstanceId ? (
+          <LiveAgentCursorStatus
+            instanceId={item.liveInstanceId}
+            fallback={item.action || undefined}
+            persistedStartedAt={item.persistedWorkStartedAt}
+            preferFallback={item.preferActionFallback}
+            announceStatus={false}
+            className={statusClassName}
+          />
+        ) : item.action ? (
+          <span className={statusClassName}>
             · {item.action}
           </span>
-        )}
+        ) : null}
       </span>
     </button>
   );
@@ -323,6 +332,7 @@ export function WorkingCursorEdgeCounter({
 
   const offsetPx = layout === "track" ? Math.round(travelPx * primaryRailPosition) : 0;
   const compact = layout === "compact";
+  const firstStatusIndex = visibleItems.findIndex((item) => Boolean(item.liveInstanceId || item.action));
 
   const carriage = (
     <div
@@ -344,7 +354,7 @@ export function WorkingCursorEdgeCounter({
           key={item.actorKey}
           item={item}
           direction={direction}
-          index={idx}
+          isPrimaryStatus={idx === firstStatusIndex}
           compact={compact}
           onJump={onJump}
         />
