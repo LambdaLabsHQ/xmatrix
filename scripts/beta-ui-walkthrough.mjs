@@ -265,9 +265,24 @@ async function openQaChannel(page, origin, channelId, session) {
   return { routePath };
 }
 
+async function maskSensitivePageTokens(page) {
+  await page.evaluate(() => {
+    const walker = document.createTreeWalker(document.body, NodeFilter.SHOW_TEXT);
+    const re = /(--connect\s+)[A-Za-z0-9._-]{8,}/g;
+    let node;
+    while ((node = walker.nextNode())) {
+      if (node.nodeValue && re.test(node.nodeValue)) {
+        node.nodeValue = node.nodeValue.replace(re, "$1[REDACTED]");
+      }
+      re.lastIndex = 0;
+    }
+  }).catch(() => {});
+}
+
 async function captureStep(page, outputDir, steps, { id, label, width }) {
   const screenshot = `${id}-${width}.png`;
   await page.waitForTimeout(250);
+  await maskSensitivePageTokens(page);
   await page.screenshot({ path: path.join(outputDir, screenshot), fullPage: false });
   steps.push({ id, label, width, screenshot, status: "passed" });
 }
@@ -358,16 +373,27 @@ async function runRealBetaWalkthrough({
       if (anchorMsg?.messageId) {
         const anchorRow = page.locator(`[id="message:${anchorMsg.messageId}"]`).first();
         await anchorRow.waitFor({ state: "visible", timeout: 15_000 });
-        await anchorRow.locator(".rich-message").first().click({ button: "right" });
+        await anchorRow.scrollIntoViewIfNeeded().catch(() => {});
+        // Allow any trailing onboarding/no-agent card under newly sent messages to settle so scroll does not dismiss the context menu.
+        await page.waitForTimeout(400);
         const contextWriteBtn = page.locator('[data-testid="block-context-menu"] [data-action="write-at-block"]');
-        if ((await contextWriteBtn.count()) > 0) {
-          await contextWriteBtn.first().click();
-        } else {
-          await page.keyboard.press("Escape").catch(() => {});
+        let openedViaContextMenu = false;
+        for (let attempt = 0; attempt < 3 && !openedViaContextMenu; attempt += 1) {
+          await anchorRow.locator(".rich-message").first().click({ button: "right" });
+          try {
+            await contextWriteBtn.first().waitFor({ state: "visible", timeout: 3_000 });
+            await contextWriteBtn.first().click({ timeout: 5_000 });
+            openedViaContextMenu = true;
+          } catch {
+            await page.keyboard.press("Escape").catch(() => {});
+            await page.waitForTimeout(250);
+          }
+        }
+        if (!openedViaContextMenu) {
           await anchorRow.hover();
           const legacyWriteBtn = anchorRow.getByRole("button", { name: "Write at block" });
           if ((await legacyWriteBtn.count()) > 0) {
-            await legacyWriteBtn.first().click();
+            await legacyWriteBtn.first().click({ timeout: 5_000 }).catch(() => {});
           }
         }
         const inlineSlot = anchorRow.locator(`[data-document-inline-composer="${anchorMsg.messageId}"]`);
@@ -414,6 +440,7 @@ async function runRealBetaWalkthrough({
       storageState = await desktopContext.storageState();
       desktopVideoPath = (await page.video()?.path()) ?? null;
     } catch (error) {
+      await maskSensitivePageTokens(page);
       const pageText = await page.evaluate(() => document.body?.innerText || "").catch(() => "");
       if (!pageText.includes(email)) {
         await page.screenshot({ path: path.join(outputDir, "beta-failure-1280.png"), fullPage: false }).catch(() => {});

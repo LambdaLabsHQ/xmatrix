@@ -235,6 +235,7 @@ import {
   collectVisibleRowScopes,
   computeExposedHighWater,
   EMPTY_RETAINED_EXECUTIONS,
+  expandInvocationScope,
   groupBySourceMessageId,
   heldScope,
   isStopCommand,
@@ -436,7 +437,19 @@ export const MessageTimeline = memo(function MessageTimeline({
   const channel = useChannelWithInstanceIdentities(catalogChannel);
   const [visibleInvocationScope, setVisibleInvocationScope] = useState<{ channelId: string; ids: string[] } | null>(null);
   const visibleInvocationIds = visibleInvocationScope?.channelId === channel?.id ? visibleInvocationScope?.ids : undefined;
-  const agentLaunchQuery = useChannelAgentLaunches(channel, token, timeline, visibleInvocationIds, currentUserIdentityId);
+  const expandedInvocationScopeRef = useRef<{ channelId?: string; ids: string[] }>({ ids: [] });
+  const effectiveInvocationIds = useMemo(() => {
+    const prev = expandedInvocationScopeRef.current.channelId === channel?.id
+      ? expandedInvocationScopeRef.current.ids
+      : undefined;
+    const next = expandInvocationScope(timeline, visibleInvocationIds, prev);
+    if (prev && prev.length === next.length && prev.every((id, i) => id === next[i])) {
+      return prev;
+    }
+    expandedInvocationScopeRef.current = { channelId: channel?.id, ids: next };
+    return next;
+  }, [channel?.id, timeline, visibleInvocationIds]);
+  const agentLaunchQuery = useChannelAgentLaunches(channel, token, timeline, effectiveInvocationIds, currentUserIdentityId);
   const [visibleAgentScope, setVisibleAgentScope] = useState<{ channelId: string; ids: string[] } | null>(null);
   const pageEditsByMessage = useMessagePageEdits(
     channel?.id ?? null, token, visibleAgentScope?.channelId === channel?.id ? visibleAgentScope?.ids ?? NO_IDS : NO_IDS,
@@ -450,7 +463,7 @@ export const MessageTimeline = memo(function MessageTimeline({
   const settledInvocationSourceIds = useMemo(
     () => (
       !agentLaunchQuery.isPlaceholderData && !agentLaunchQuery.isFetching && agentLaunchQuery.isSuccess
-        ? invocationSourceMessages(timeline, visibleInvocationIds).map((m) => m.messageId || m.id)
+        ? invocationSourceMessages(timeline, effectiveInvocationIds).map((m) => m.messageId || m.id)
         : undefined
     ),
     [
@@ -458,7 +471,7 @@ export const MessageTimeline = memo(function MessageTimeline({
       agentLaunchQuery.isFetching,
       agentLaunchQuery.isSuccess,
       timeline,
-      visibleInvocationIds,
+      effectiveInvocationIds,
     ],
   );
   const retainedExecutionsRef = useRef(EMPTY_RETAINED_EXECUTIONS);
@@ -921,6 +934,7 @@ export const MessageTimeline = memo(function MessageTimeline({
       if (Math.abs(nextClientHeight - lastClientHeight) < 1) return;
       lastClientHeight = nextClientHeight;
       if (!wasNearBottomRef.current) return;
+      if (timelineUserGestureRef.current && !isTimelineNearBottom(timelineScrollRoot)) return;
       timelineVirtuosoRef.current?.scrollToIndex({ index: rows.length - 1, align: "end" });
       scrollTimelineToBottom(timelineScrollRoot, messagesEndRef.current);
       stableOnScrollPositionChange(true, timelineScrollRoot.scrollTop);
@@ -995,7 +1009,12 @@ export const MessageTimeline = memo(function MessageTimeline({
   const { prependedCount, nextFirstItemIndex: nextTimelineFirstItemIndex } = resolveNextFirstItemIndex(
     previousTimelineRef.current, channel?.id, rows, timelineFirstItemIndex,
   );
-  if (prependedCount > 0) readingAnchor.snapshot(rows);
+  const sameChannelRowCountChanged = previousTimelineRef.current.channelId === channel?.id
+    && previousTimelineRef.current.itemIds.length > 0
+    && rows.length !== previousTimelineRef.current.itemIds.length;
+  if (prependedCount > 0 || (sameChannelRowCountChanged && !opening && !wasNearBottomRef.current)) {
+    readingAnchor.snapshot(rows);
+  }
   useLayoutEffect(() => {
     previousTimelineRef.current = { channelId: channel?.id, itemIds: rows.map((m) => m.id) };
     readingAnchor.apply(rows);
@@ -1329,7 +1348,8 @@ export const MessageTimeline = memo(function MessageTimeline({
     let frame = 0;
     const update = () => {
       frame = 0;
-      if (isTimelineNearBottom(timelineScrollRoot)) {
+      const distanceFromBottom = timelineScrollRoot.scrollHeight - timelineScrollRoot.scrollTop - timelineScrollRoot.clientHeight;
+      if (distanceFromBottom <= 120 || isTimelineNearBottom(timelineScrollRoot)) {
         setTailDraftBelowViewport(false);
         return;
       }
