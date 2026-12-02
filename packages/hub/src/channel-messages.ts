@@ -7,6 +7,8 @@ import {
 } from "@xmatrix/protocol";
 import { productMessageSenderPresentation } from "./message-sender-presentation";
 import {
+  hasBroadcastMention,
+  hasExactInstanceMention,
   stripCallerWorkTargetMetadata,
   WORK_TARGET_INSTANCE_KEY,
   WORK_TARGET_NONE,
@@ -136,34 +138,83 @@ async function broadcastMessageUpdateFrames(
   }
 }
 
+type EditNotifyInstanceCandidate = {
+  id: string;
+  agentName: string;
+  channelInstanceId: string;
+  label: string;
+  status: string;
+  offlineReason?: string;
+  lastSeenAt?: string;
+  connectedAt?: string;
+  registrationPresentation?: { displayName?: string };
+};
+
+function editNotifyTimestampMs(value?: string): number {
+  if (typeof value !== "string" || !value) return Number.POSITIVE_INFINITY;
+  const parsed = Date.parse(value);
+  return Number.isFinite(parsed) ? parsed : Number.POSITIVE_INFINITY;
+}
+
+function compareEditNotifyInstanceId(a: string, b: string): number {
+  const numA = Number(a);
+  const numB = Number(b);
+  if (Number.isFinite(numA) && Number.isFinite(numB) && numA !== numB) return numA - numB;
+  return a.localeCompare(b);
+}
+
+/**
+ * Picks the single idlest live Instance for an unmentioned Human block edit:
+ * 1. Idle (`idle` / `online`) strictly before `busy`;
+ * 2. Longest idle first (earliest `lastSeenAt`, then earliest `connectedAt`);
+ * 3. Deterministic tie-break by `channelInstanceId`, then `id`.
+ */
+function selectIdlestLiveInstanceId(live: readonly EditNotifyInstanceCandidate[]): string | null {
+  if (live.length === 0) return null;
+  const sorted = [...live].sort((a, b) => {
+    const tierA = a.status === "idle" || a.status === "online" ? 0 : 1;
+    const tierB = b.status === "idle" || b.status === "online" ? 0 : 1;
+    if (tierA !== tierB) return tierA - tierB;
+    const seenDiff = editNotifyTimestampMs(a.lastSeenAt) - editNotifyTimestampMs(b.lastSeenAt);
+    if (seenDiff !== 0) return seenDiff;
+    const connectedDiff = editNotifyTimestampMs(a.connectedAt) - editNotifyTimestampMs(b.connectedAt);
+    if (connectedDiff !== 0) return connectedDiff;
+    const ordinalDiff = compareEditNotifyInstanceId(a.channelInstanceId, b.channelInstanceId);
+    if (ordinalDiff !== 0) return ordinalDiff;
+    return a.id.localeCompare(b.id);
+  });
+  return sorted[0]?.id ?? null;
+}
+
 /**
  * Selects which live Agent Instances (if any) should wake on a Human's explicit
  * pause-to-commit edit (`notifyAgents: true`):
- * 1. Any live Instance explicitly addressed via operational `@mention` in the edited body;
- * 2. Else, if the edited block was originally authored by an Agent, ONLY that Agent's live Instance;
- * 3. Else `[]` (never broadcast-waking unrelated peers on an edit).
+ * 1. Operational `@all` broadcast wakes every live Instance;
+ * 2. Any live Instance explicitly addressed via operational `@mention` in the edited body
+ *    (if an offline or unknown `@name:N` is explicitly addressed instead, return `[]` rather than waking another peer);
+ * 3. Else, if the edited block was originally authored by an Agent, ONLY that Agent's live Instance;
+ * 4. Else, if the edited block was authored by a Human, wake the single idlest live Instance.
  */
 export function selectEditNotifyInstanceIds(
   edited: Record<string, unknown>,
-  instanceRecords: readonly {
-    id: string;
-    agentName: string;
-    channelInstanceId: string;
-    label: string;
-    status: string;
-    registrationPresentation?: { displayName?: string };
-  }[],
+  instanceRecords: readonly EditNotifyInstanceCandidate[],
 ): string[] {
-  const live = instanceRecords.filter((record) => record.status !== "offline");
+  const live = instanceRecords.filter(
+    (record) => record.status !== "offline" && !(typeof record.offlineReason === "string" && record.offlineReason.trim()),
+  );
   if (live.length === 0) return [];
   const body = typeof edited.body === "string" ? edited.body : "";
-  const mentioned = live
-    .filter((record) => addressesInstance(body, {
+  if (hasBroadcastMention(body)) return Array.from(new Set(live.map((record) => record.id)));
+  const matchesBody = (record: EditNotifyInstanceCandidate) =>
+    addressesInstance(body, {
       names: [record.agentName, record.registrationPresentation?.displayName],
       ordinal: record.channelInstanceId,
-    }))
-    .map((record) => record.id);
+    });
+  const mentioned = live.filter(matchesBody).map((record) => record.id);
   if (mentioned.length > 0) return Array.from(new Set(mentioned));
+  if (hasExactInstanceMention(body) || instanceRecords.some((record) => !live.includes(record) && matchesBody(record))) {
+    return [];
+  }
   const from = edited.from && typeof edited.from === "object" && !Array.isArray(edited.from)
     ? edited.from as Record<string, unknown>
     : undefined;
@@ -182,6 +233,11 @@ export function selectEditNotifyInstanceIds(
       ).map((record) => record.id);
       if (authorMatches.length === 1) return authorMatches;
     }
+    return [];
+  }
+  if (from?.kind === "user") {
+    const idlest = selectIdlestLiveInstanceId(live);
+    return idlest ? [idlest] : [];
   }
   return [];
 }

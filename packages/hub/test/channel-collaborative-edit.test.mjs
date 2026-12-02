@@ -355,9 +355,10 @@ test("Pause-to-commit edit wakes ZERO Agents by default, and wakes ONLY targeted
 
   // 3) Target selection rules for notifyAgents: true.
   const instances = [
-    { id: "inst-1", agentName: "claude", channelInstanceId: "1", label: "claude:1", status: "idle" },
-    { id: "inst-2", agentName: "codex", channelInstanceId: "2", label: "codex:2", status: "online" },
-    { id: "inst-3", agentName: "gemini", channelInstanceId: "3", label: "gemini:3", status: "offline" },
+    { id: "inst-1", agentName: "claude", channelInstanceId: "1", label: "claude:1", status: "idle", lastSeenAt: "2026-12-02T21:40:00.000Z" },
+    { id: "inst-2", agentName: "codex", channelInstanceId: "2", label: "codex:2", status: "online", lastSeenAt: "2026-12-02T21:10:00.000Z" },
+    { id: "inst-3", agentName: "gemini", channelInstanceId: "3", label: "gemini:3", status: "offline", lastSeenAt: "2026-12-02T20:00:00.000Z" },
+    { id: "inst-4", agentName: "antigravity", channelInstanceId: "4", label: "antigravity:4", status: "busy", lastSeenAt: "2026-12-02T20:05:00.000Z" },
   ];
   assert.deepEqual(
     selectEditNotifyInstanceIds(
@@ -380,8 +381,30 @@ test("Pause-to-commit edit wakes ZERO Agents by default, and wakes ONLY targeted
       { body: "Human block tweaked without mention", from: { kind: "user", userId: "user-daniel" } },
       instances,
     ),
-    [],
-    "editing a Human block without @mention wakes zero Agents",
+    ["inst-2"],
+    "editing a Human block without @mention wakes the single idlest (longest-idle non-busy) live Agent",
+  );
+  assert.deepEqual(
+    selectEditNotifyInstanceIds(
+      { body: "Human block edited while all live peers are busy", from: { kind: "user", userId: "user-daniel" } },
+      [
+        { id: "inst-b1", agentName: "claude", channelInstanceId: "1", label: "claude:1", status: "busy", lastSeenAt: "2026-12-02T21:45:00.000Z" },
+        { id: "inst-b2", agentName: "codex", channelInstanceId: "2", label: "codex:2", status: "busy", lastSeenAt: "2026-12-02T21:30:00.000Z" },
+      ],
+    ),
+    ["inst-b2"],
+    "when every live Agent is busy, falls back to the single least-recently-active busy Agent",
+  );
+  assert.deepEqual(
+    selectEditNotifyInstanceIds(
+      { body: "Human block ignores unreachable machine", from: { kind: "user", userId: "user-daniel" } },
+      [
+        { id: "inst-unreach", agentName: "claude", channelInstanceId: "1", label: "claude:1", status: "idle", offlineReason: "machine_offline", lastSeenAt: "2026-12-02T20:00:00.000Z" },
+        { id: "inst-live", agentName: "codex", channelInstanceId: "2", label: "codex:2", status: "idle", lastSeenAt: "2026-12-02T21:50:00.000Z" },
+      ],
+    ),
+    ["inst-live"],
+    "instances with offlineReason are excluded from idlest fallback",
   );
   assert.deepEqual(
     selectEditNotifyInstanceIds(
@@ -389,7 +412,23 @@ test("Pause-to-commit edit wakes ZERO Agents by default, and wakes ONLY targeted
       instances,
     ),
     [],
-    "offline instances are never selected for wake",
+    "explicitly addressing an offline instance never falls back to waking a different Agent",
+  );
+  assert.deepEqual(
+    selectEditNotifyInstanceIds(
+      { body: "Mentioning unknown @ghost:99", from: { kind: "user", userId: "user-daniel" } },
+      instances,
+    ),
+    [],
+    "explicitly addressing a nonexistent @name:N never falls back to waking an unrelated Agent",
+  );
+  assert.deepEqual(
+    selectEditNotifyInstanceIds(
+      { body: "@all please review the updated spec", from: { kind: "user", userId: "user-daniel" } },
+      instances,
+    ),
+    ["inst-1", "inst-2", "inst-4"],
+    "operational @all broadcast wakes every live Instance",
   );
   assert.deepEqual(
     selectEditNotifyInstanceIds(
