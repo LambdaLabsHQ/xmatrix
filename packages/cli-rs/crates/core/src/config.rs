@@ -455,9 +455,8 @@ pub fn write_json_atomically(
     Ok(())
 }
 
-/// Writes `bytes` to `path` with owner-only (`0600` on Unix) permissions.
-pub fn write_private_file(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
-    use std::io::Write as _;
+/// Opens or truncates `path` for writing with owner-only (`0600` on Unix) permissions.
+pub fn create_private_file(path: &Path) -> std::io::Result<std::fs::File> {
     let mut options = std::fs::OpenOptions::new();
     options.create(true).truncate(true).write(true);
     #[cfg(unix)]
@@ -465,13 +464,19 @@ pub fn write_private_file(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
         use std::os::unix::fs::OpenOptionsExt as _;
         options.mode(0o600);
     }
-    let mut file = options.open(path)?;
+    let file = options.open(path)?;
     #[cfg(unix)]
     {
         use std::os::unix::fs::PermissionsExt as _;
         file.set_permissions(std::fs::Permissions::from_mode(0o600))?;
     }
-    file.write_all(bytes)
+    Ok(file)
+}
+
+/// Writes `bytes` to `path` with owner-only (`0600` on Unix) permissions.
+pub fn write_private_file(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
+    use std::io::Write as _;
+    create_private_file(path)?.write_all(bytes)
 }
 
 /// Atomically writes `bytes` to `path` via a sibling private temp file (`0600` on Unix).
