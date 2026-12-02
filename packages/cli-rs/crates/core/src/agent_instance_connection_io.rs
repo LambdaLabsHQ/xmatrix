@@ -247,21 +247,10 @@ impl AgentSessionIoHandles {
                 read,
                 ReaderContext {
                     generation_id,
-                    event_tx: self.event_tx.clone(),
-                    pending: self.pending.clone(),
-                    last_server_activity_ms: self.last_server_activity_ms.clone(),
-                    signals: self.signals.clone(),
-                    channel_waterlines: self.channel_waterlines.clone(),
-                    last_channel_acks: self.last_channel_acks.clone(),
-                    unanswered_reports: self.unanswered_reports.clone(),
-                    instance_resume_key: self.instance_resume_key.clone(),
-                    trace_store: self.trace_store.clone(),
+                    io: self.clone(),
                     trace_waits: Arc::default(),
                     write_tx: write_tx.clone(),
-                    registered_author: self.registered_author.clone(),
                     spawn_initial_message_id: spawn_initial_message_id(),
-                    channel_deliveries: self.channel_deliveries.clone(),
-                    live_output: self.live_output.clone(),
                 },
             ),
         );
@@ -354,25 +343,20 @@ async fn send_trace_history_response(
 
 struct ReaderContext {
     generation_id: u64,
-    event_tx: mpsc::UnboundedSender<AgentInstanceConnectionEvent>,
-    pending: std::sync::Arc<
-        tokio::sync::Mutex<HashMap<String, oneshot::Sender<AgentInstanceServerMessage>>>,
-    >,
-    last_server_activity_ms: std::sync::Arc<std::sync::atomic::AtomicU64>,
-    signals: ConnectionSignals,
-    channel_waterlines: Arc<Mutex<HashMap<String, u64>>>,
-    last_channel_acks: Arc<Mutex<HashMap<String, AgentInstanceClientMessage>>>,
-    unanswered_reports: UnansweredReports,
-    instance_resume_key: Option<String>,
-    trace_store: Arc<Mutex<AgentHostTraceStore>>,
+    io: AgentSessionIoHandles,
     /// Trace reads currently waiting for a newer event on this reader.
     trace_waits: Arc<std::sync::atomic::AtomicUsize>,
     write_tx: mpsc::Sender<String>,
-    registered_author: Arc<Mutex<Option<RegisteredAuthor>>>,
     /// Set for daemon-spawned runs; see `spawn_initial_message_id`.
     spawn_initial_message_id: Option<String>,
-    channel_deliveries: Arc<Mutex<ChannelDeliveryDeduper>>,
-    live_output: Arc<Mutex<LiveOutputLink>>,
+}
+
+impl std::ops::Deref for ReaderContext {
+    type Target = AgentSessionIoHandles;
+
+    fn deref(&self) -> &Self::Target {
+        &self.io
+    }
 }
 
 impl ReaderContext {
