@@ -126,8 +126,8 @@ export const BlockAuthorGutter = memo(function BlockAuthorGutter({
         "app-block-author-gutter select-none outline-none transition-opacity duration-150 focus-visible:ring-1 focus-visible:ring-ring rounded-md",
         layoutClass,
         visible
-          ? "opacity-75 group-hover/row:opacity-100 hover:opacity-100 focus-visible:opacity-100"
-          : "opacity-0 group-hover/row:opacity-65 hover:opacity-100 focus-visible:opacity-100",
+          ? "opacity-100"
+          : "opacity-0 group-hover/row:opacity-100 hover:opacity-100 focus-visible:opacity-100",
         className,
       )}
     >
@@ -139,10 +139,10 @@ export const BlockAuthorGutter = memo(function BlockAuthorGutter({
           className={cn(
             "app-block-author-time shrink-0 whitespace-nowrap leading-none tabular-nums text-muted-foreground/75",
             layout === "stacked"
-              ? "text-[9.5px]"
+              ? "text-[9px]"
               : layout === "inline"
                 ? "text-[10.5px]"
-                : "text-[9.5px] @[960px]/doc-surface:text-[10.5px]",
+                : "text-[9px] @[850px]/doc-surface:text-[9.5px] @[960px]/doc-surface:text-[10.5px]",
           )}
         >
           {timeText}

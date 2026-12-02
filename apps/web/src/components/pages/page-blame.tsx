@@ -476,7 +476,7 @@ export function PageAuthorGutterLayer({ view, doc, frame, source }: {
             style={{ top, right: `calc(100% + ${gapPx}px)` }}
             className={cn(
               "pointer-events-auto inline-flex absolute",
-              revealedByHover && "opacity-75!",
+              revealedByHover && "opacity-100!",
             )}
           />
         );
