@@ -1,18 +1,15 @@
 "use client";
 
-import { memo, type ReactNode } from "react";
-import { ChevronDown, ChevronRight, FileText, GitPullRequest } from "lucide-react";
+import { memo } from "react";
+import { ChevronDown, ChevronRight, GitPullRequest } from "lucide-react";
 import { statusChipClass, statusInkClass } from "@/components/ui/status-tone";
 import { cn } from "@/lib/utils";
 import { BlockAuthorGutter } from "./block-author-gutter";
 import { blockAuthorsOfItems } from "./block-author-gutter-model";
 import { PendingReviewsList } from "./conversation-activity-row";
-import { usePageReferenceScope } from "./page-reference-chip";
 import { DOCUMENT_COLUMN_CLASS_NAME } from "./row-frames";
 import { prReviewBadgeCopy, type AutoFoldEntry } from "./timeline-auto-fold";
-import type { TimelineItem } from "./workspace-shell-message-model";
 
-type CompletedTaskEntry = Extract<AutoFoldEntry, { kind: "completed_task" }>;
 type PrLifecycleEntry = Extract<AutoFoldEntry, { kind: "pr_lifecycle" }>;
 
 /** Quiet inline pill marking an added or edited block since the reader's last visit. */
@@ -29,119 +26,6 @@ export const BlockChangeBadge = memo(function BlockChangeBadge({
     >
       {kind === "edited" ? "Edited" : "New"}
     </span>
-  );
-});
-
-/**
- * Single-line collapsed row for a completed task (Tier 1).
- * Clicking toggles full expansion of the request, hidden process items
- * ("收到", work blocks, `[result] Interrupted`), and final conclusion.
- */
-export const CompletedTaskFoldRow = memo(function CompletedTaskFoldRow({
-  entry,
-  channelId,
-  compactLayout = false,
-  onToggle,
-  renderItem,
-}: {
-  entry: CompletedTaskEntry;
-  channelId?: string;
-  compactLayout?: boolean;
-  onToggle: (groupId: string) => void;
-  renderItem: (item: TimelineItem) => ReactNode;
-}) {
-  const pageScope = usePageReferenceScope();
-  const { summary, collapsed } = entry;
-  const pageLink = summary.pageLink;
-  const foldAuthors = blockAuthorsOfItems(entry.items);
-
-  return (
-    <div
-      data-testid="completed-task-fold"
-      data-auto-fold-id={entry.id}
-      data-auto-fold-collapsed={collapsed ? "true" : "false"}
-      className={cn(!compactLayout && DOCUMENT_COLUMN_CLASS_NAME, "group/row relative py-1")}
-    >
-      {!compactLayout && foldAuthors.length > 0 && (
-        <BlockAuthorGutter
-          authors={foldAuthors}
-          timestamp={entry.conclusion.sentAt}
-          meta={summary.durationLabel ? `${entry.items.length} blocks · ${summary.durationLabel}` : `${entry.items.length} blocks`}
-          className="hidden @[540px]/doc-surface:inline-flex absolute right-[calc(100%-var(--app-doc-inset,1.25rem)+0.5rem)] @[850px]/doc-surface:right-[calc(100%-var(--app-doc-inset,1.25rem)+0.625rem)] @[960px]/doc-surface:right-[calc(100%-var(--app-doc-inset,1.25rem)+0.875rem)] top-[9px]"
-        />
-      )}
-      <div className={compactLayout ? "px-4" : "px-[var(--mobile-content-inset,1.75rem)] md:px-[var(--app-doc-inset,1.25rem)]"}>
-      <div className="-mx-2 flex items-center gap-1.5 rounded-md px-2 py-1 text-[12.5px] text-muted-foreground hover:bg-muted/35">
-        <button
-          type="button"
-          data-testid="completed-task-fold-toggle"
-          onClick={() => onToggle(entry.id)}
-          aria-expanded={!collapsed}
-          className="flex min-w-0 flex-1 items-center gap-1.5 text-left focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring"
-        >
-          {collapsed ? (
-            <ChevronRight className="size-3.5 shrink-0 text-muted-foreground/80" aria-hidden />
-          ) : (
-            <ChevronDown className="size-3.5 shrink-0 text-muted-foreground/80" aria-hidden />
-          )}
-          <span className="min-w-0 max-w-[45%] truncate text-foreground/80">{summary.requestLead}</span>
-          <span className="shrink-0 text-muted-foreground/60" aria-hidden>→</span>
-          <span className="min-w-0 flex-1 truncate text-muted-foreground">{summary.conclusionLead}</span>
-          {summary.actors.length > 0 ? (
-            <span className="hidden shrink-0 text-[11.5px] text-muted-foreground/80 sm:inline">
-              · {summary.actors.join(", ")}
-            </span>
-          ) : null}
-          {summary.durationLabel ? (
-            <span className="hidden shrink-0 text-[11.5px] tabular-nums text-muted-foreground/70 sm:inline">
-              · {summary.durationLabel}
-            </span>
-          ) : null}
-          {entry.processItems.length > 0 ? (
-            <span className="shrink-0 text-[11px] text-muted-foreground/65">
-              ({entry.items.length})
-            </span>
-          ) : null}
-        </button>
-
-        {pageLink && pageScope ? (
-          <button
-            type="button"
-            data-testid="completed-task-page-link"
-            onClick={() =>
-              pageScope.onOpenPage(
-                pageLink.pageId,
-                null,
-                channelId && entry.conclusion.messageId
-                  ? { from: { channelId, messageId: entry.conclusion.messageId } }
-                  : undefined,
-              )
-            }
-            className="inline-flex shrink-0 items-center gap-1 rounded px-1.5 py-0.5 text-[11.5px] text-foreground/80 hover:bg-muted/60 focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring"
-          >
-            <FileText className="size-3 shrink-0 text-muted-foreground" aria-hidden />
-            <span className="max-w-[140px] truncate">
-              {pageLink.section ? `见「${pageLink.section}」` : pageLink.title ?? "见页面"}
-            </span>
-          </button>
-        ) : null}
-      </div>
-      </div>
-
-      {!collapsed ? (
-        <div
-          data-testid="completed-task-fold-body"
-          className={cn(
-            "mt-1 border-l border-border/50 [&_.app-message-row]:pl-3",
-            compactLayout ? "ml-4" : "ml-[var(--mobile-content-inset,1.75rem)] md:ml-[var(--app-doc-inset,1.25rem)]",
-          )}
-        >
-          {entry.items.map((item) => (
-            <div key={item.id}>{renderItem(item)}</div>
-          ))}
-        </div>
-      ) : null}
-    </div>
   );
 });
 
