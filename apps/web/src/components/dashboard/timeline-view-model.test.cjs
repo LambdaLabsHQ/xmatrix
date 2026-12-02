@@ -6,6 +6,7 @@ const {
   collectVisibleRowScopes,
   computeExposedHighWater,
   EMPTY_RETAINED_EXECUTIONS,
+  expandInvocationScope,
   groupBySourceMessageId,
   heldScope,
   MAX_VISIBLE_INVOCATION_SCOPE_IDS,
@@ -294,4 +295,32 @@ test("Law 10: mergeRetainedExecutions preserves off-screen executions across tra
   assert.deepEqual(reset.executions, []);
   const switched = mergeRetainedExecutions(s3, { channelId: "ch-2", timelineIdSet: timelineIds });
   assert.deepEqual(switched.executions, []);
+});
+
+test("Law 11: expandInvocationScope prefetches trailing sources in one page and retains previous ids monotonically without oscillation", () => {
+  const timeline = Array.from({ length: 120 }, (_, i) => ({
+    id: `message:m-${i}`,
+    messageId: `m-${i}`,
+    senderKind: "user",
+    body: `Prompt ${i}`,
+    sentAt: `2026-12-01T10:00:${String(i % 60).padStart(2, "0")}Z`,
+  }));
+
+  // Initial open with only last 6 visible still prefetches the trailing 100 sources in one pass.
+  const initial = expandInvocationScope(timeline, ["m-114", "m-115", "m-116", "m-117", "m-118", "m-119"], undefined);
+  assert.equal(initial.length, 100);
+  assert.equal(initial[0], "m-20");
+  assert.equal(initial.at(-1), "m-119");
+
+  // Scrolling up into older messages adds m-5..m-10 while retaining m-20..m-119 (no drop/oscillation).
+  const scrolled = expandInvocationScope(timeline, ["m-5", "m-6", "m-10"], initial);
+  assert.equal(scrolled.length, 103);
+  assert.equal(scrolled[0], "m-5");
+  assert.equal(scrolled.at(-1), "m-119");
+
+  // Respects explicit max cap while keeping visible rows prioritized.
+  const capped = expandInvocationScope(timeline, ["m-0", "m-1"], scrolled, 5);
+  assert.equal(capped.length, 5);
+  assert.equal(capped.includes("m-0"), true);
+  assert.equal(capped.includes("m-1"), true);
 });

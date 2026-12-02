@@ -99,6 +99,55 @@ export function heldScope(
 
 /** Matches `loadInvocationPages`'s hard cap (chunked by 100 to obey Hub's <=100 per-request limit). */
 export const MAX_VISIBLE_INVOCATION_SCOPE_IDS = 1_000;
+/** Trailing invocation sources prefetched in one page (`pageSize: 100`) to avoid cascading per-viewport auto-fold shrinks. */
+export const INVOCATION_PREFETCH_PAGE_SIZE = 100;
+
+/**
+ * Expands the channel's invocation query scope to cover all visible items,
+ * previously queried items still in the timeline (monotonically retained so
+ * scrolling never drops and re-queries the same ids), and up to one full
+ * prefetch page (`INVOCATION_PREFETCH_PAGE_SIZE` = 100) of trailing invocation
+ * sources so auto-fold completes in one pass instead of cascading viewport-by-viewport.
+ */
+export function expandInvocationScope(
+  timeline: readonly TimelineItem[],
+  visibleIds: readonly string[] | undefined,
+  previousIds: readonly string[] | undefined,
+  maxInvocationIds = MAX_VISIBLE_INVOCATION_SCOPE_IDS,
+): string[] {
+  const limit = Math.max(0, maxInvocationIds);
+  if (limit === 0 || timeline.length === 0) return [];
+  const validSources = new Map<string, TimelineItem>();
+  const allSourceIds: string[] = [];
+  for (const item of timeline) {
+    const id = item.messageId || item.id;
+    if (!id || validSources.has(id) || !isInvocationSource(item)) continue;
+    validSources.set(id, item);
+    allSourceIds.push(id);
+  }
+  if (allSourceIds.length === 0) return [];
+
+  const result: string[] = [];
+  const seen = new Set<string>();
+  const add = (id: string) => {
+    if (result.length >= limit || seen.has(id) || !validSources.has(id)) return;
+    seen.add(id);
+    result.push(id);
+  };
+
+  // Priority 1: currently visible rows so what is on screen is always included.
+  for (const id of visibleIds ?? []) add(id);
+  // Priority 2: trailing prefetch page (newest first) so the whole initial history page folds in one round trip.
+  const prefetchStart = Math.max(0, allSourceIds.length - INVOCATION_PREFETCH_PAGE_SIZE);
+  for (let i = allSourceIds.length - 1; i >= prefetchStart; i -= 1) {
+    add(allSourceIds[i]!);
+  }
+  // Priority 3: previously fetched ids still in timeline (monotonic retention prevents oscillation on scroll).
+  for (const id of previousIds ?? []) add(id);
+
+  // Preserve chronological timeline order for deterministic React Query cache keys.
+  return allSourceIds.filter((id) => seen.has(id));
+}
 
 /**
  * Expands rendered Virtuoso rows into the real timeline message IDs that need

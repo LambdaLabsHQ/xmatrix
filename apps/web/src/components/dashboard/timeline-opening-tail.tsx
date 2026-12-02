@@ -171,26 +171,50 @@ export function TimelineOpeningTail({ scrollRoot, complete, header, footer, foot
        them, so what it laid out is read again when the frame is over: a
        change that has not been observed yet still holds the handover back. */
     let landed = false;
+    let settled = false;
+    let userInteracted = false;
     let settleBy = 0;
     let quietFrame = 0;
+    const finish = () => {
+      if (settled) return;
+      settled = true;
+      cancelAnimationFrame(quietFrame);
+      onSettled();
+    };
+    const onUserScrollGesture = () => {
+      userInteracted = true;
+      // Release immediately once the virtual list has rendered visible rows;
+      // if it is still hidden while landing, let the landing observer hand over
+      // without resetting scrollTop so we never flash a blank frame.
+      if (landed || (list.style.visibility !== "hidden" && list.childElementCount > 0)) {
+        finish();
+      }
+    };
     const listLayout = () =>
       `${scrollRoot.scrollHeight}:${scrollRoot.scrollTop}:${list.offsetHeight}:${list.style.paddingTop}`;
     const awaitQuietFrame = () => {
-      if (!landed) return;
+      if (!landed || settled) return;
+      if (performance.now() > settleBy) {
+        finish();
+        return;
+      }
       cancelAnimationFrame(quietFrame);
       const armed = listLayout();
       quietFrame = requestAnimationFrame(() => {
+        if (settled) return;
         if (performance.now() > settleBy) {
-          onSettled();
+          finish();
           return;
         }
         quietFrame = requestAnimationFrame(() => {
+          if (settled) return;
           if (measureAgain() || listLayout() !== armed) awaitQuietFrame();
-          else onSettled();
+          else finish();
         });
       });
     };
     const sizes = new ResizeObserver(() => {
+      if (settled) return;
       // A row here that grew is a blank the list has to grow as well.
       measureAgain();
       awaitQuietFrame();
@@ -200,10 +224,16 @@ export function TimelineOpeningTail({ scrollRoot, complete, header, footer, foot
       if (element) sizes.observe(element, { box: "border-box" });
     }
     scrollRoot.addEventListener("scroll", awaitQuietFrame, { passive: true });
+    scrollRoot.addEventListener("wheel", onUserScrollGesture, { passive: true });
+    scrollRoot.addEventListener("touchmove", onUserScrollGesture, { passive: true });
 
     // The list hides its rows until it has landed on the last one.
     let hidden = list.style.visibility === "hidden";
     const landing = new MutationObserver(() => {
+      if (settled) {
+        landing.disconnect();
+        return;
+      }
       if (list.style.visibility === "hidden") {
         hidden = true;
         return;
@@ -216,10 +246,16 @@ export function TimelineOpeningTail({ scrollRoot, complete, header, footer, foot
          landed) and a landing that stopped short of a total height still
          settling moved nothing on screen, yet place the list's rows away
          from these: at the handover the reader's message jumped that far. */
-      const end = scrollRoot.scrollHeight - scrollRoot.clientHeight;
-      if (Math.abs(scrollRoot.scrollTop - end) >= 1) scrollRoot.scrollTop = end;
+      if (!userInteracted) {
+        const end = scrollRoot.scrollHeight - scrollRoot.clientHeight;
+        if (Math.abs(scrollRoot.scrollTop - end) >= 1) scrollRoot.scrollTop = end;
+      }
       settleBy = performance.now() + SETTLE_WITHIN_MS;
       onListLanded();
+      if (userInteracted) {
+        finish();
+        return;
+      }
       awaitQuietFrame();
     });
     landing.observe(list, { attributes: true, attributeFilter: ["style"] });
@@ -229,8 +265,11 @@ export function TimelineOpeningTail({ scrollRoot, complete, header, footer, foot
     });
     resize.observe(scrollRoot);
     return () => {
+      settled = true;
       cancelAnimationFrame(quietFrame);
       scrollRoot.removeEventListener("scroll", awaitQuietFrame);
+      scrollRoot.removeEventListener("wheel", onUserScrollGesture);
+      scrollRoot.removeEventListener("touchmove", onUserScrollGesture);
       landing.disconnect();
       sizes.disconnect();
       resize.disconnect();

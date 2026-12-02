@@ -41,6 +41,41 @@ const systemSender = {
   email: "",
 };
 
+type ExecutionQueryFixture = { sourceMessageId: string; [key: string]: unknown };
+
+async function installHubFaithfulExecutionQuery(
+  page: Parameters<typeof installWorkspaceStubs>[0],
+  executions: ExecutionQueryFixture[],
+  options?: { delayMs?: number },
+) {
+  const delayMs = options?.delayMs ?? 0;
+  await page.addInitScript(
+    ({ allExecs, responseDelayMs }) => {
+      const origFetch = window.fetch.bind(window);
+      window.fetch = async (input, init) => {
+        const url = typeof input === "string" ? input : input instanceof URL ? input.toString() : input.url;
+        if (url.includes("/agent-launches/query")) {
+          const bodyText = typeof init?.body === "string" ? init.body : "";
+          const parsed = bodyText ? JSON.parse(bodyText) : {};
+          const reqIds = new Set<string>(parsed.sourceMessageIds ?? []);
+          const matched = allExecs.filter((e: { sourceMessageId: string }) => reqIds.has(e.sourceMessageId));
+          const win = window as unknown as { __invQueryCount?: number };
+          win.__invQueryCount = (win.__invQueryCount ?? 0) + 1;
+          if (responseDelayMs > 0) {
+            await new Promise((r) => setTimeout(r, responseDelayMs));
+          }
+          return new Response(JSON.stringify({ launches: [], executions: matched, nextCursor: null }), {
+            status: 200,
+            headers: { "content-type": "application/json" },
+          });
+        }
+        return origFetch(input, init);
+      };
+    },
+    { allExecs: executions, responseDelayMs: delayMs },
+  );
+}
+
 test("completed tasks, non-contiguous PR lifecycles, bare receipts, and changes-since banner work end-to-end", async ({ page }) => {
   const messages = [
     // Task 1 (completed & read, seq 1..5): has ack + [result] Interrupted receipt + work + final reply -> folds into 1 line!
@@ -536,23 +571,7 @@ test("execution-backed Agent->Agent folds and dual-role messages stay stable und
   const humanSocket = await routeHumanSocket(page, () => {});
 
   // Hub-faithful filtering on POST /agent-launches/query: only answer executions whose sourceMessageId was requested.
-  await page.addInitScript((allExecs) => {
-    const origFetch = window.fetch.bind(window);
-    window.fetch = async (input, init) => {
-      const url = typeof input === "string" ? input : input instanceof URL ? input.toString() : input.url;
-      if (url.includes("/agent-launches/query")) {
-        const bodyText = typeof init?.body === "string" ? init.body : "";
-        const parsed = bodyText ? JSON.parse(bodyText) : {};
-        const reqIds = new Set<string>(parsed.sourceMessageIds ?? []);
-        const matched = allExecs.filter((e: { sourceMessageId: string }) => reqIds.has(e.sourceMessageId));
-        return new Response(JSON.stringify({ launches: [], executions: matched, nextCursor: null }), {
-          status: 200,
-          headers: { "content-type": "application/json" },
-        });
-      }
-      return origFetch(input, init);
-    };
-  }, executions);
+  await installHubFaithfulExecutionQuery(page, executions);
 
   await page.goto("/app/personal-sspaceperso/channels/general-cchannelgen", { waitUntil: "domcontentloaded" });
 
@@ -614,4 +633,140 @@ test("execution-backed Agent->Agent folds and dual-role messages stay stable und
   await expect(page.locator('[data-auto-fold-id="fold-task:t1-src"]')).toHaveCount(1);
   await expect(page.getByTestId("completed-task-fold")).toHaveCount(6);
   await expect(page.locator("[data-timeline-row-id]")).toHaveCount(12);
+});
+
+test("long channel with tall completed tasks folds in one batch without cascading queries or scroll lock", async ({ page }) => {
+  const ag2 = {
+    kind: "agent" as const,
+    identityId: "agent:antigravity",
+    agentId: "agent:antigravity",
+    agentName: "antigravity",
+    channelInstanceId: "2",
+    label: "antigravity:2",
+    instanceId: "inst-ag-2",
+    userId: "e2e-user",
+    email: "",
+  };
+  const messages: Record<string, unknown>[] = [];
+  const executions: Record<string, unknown>[] = [];
+  let seq = 0;
+
+  for (let i = 1; i <= 26; i += 1) {
+    const reqId = `long-${i}-req`;
+    const workId = `long-${i}-work`;
+    const ansId = `long-${i}-ans`;
+    const reqSeq = ++seq;
+    const workSeq = ++seq;
+    const ansSeq = ++seq;
+    messages.push(
+      {
+        messageId: reqId,
+        channelId: "channel-general",
+        sequence: reqSeq,
+        from: E2E_USER_SENDER,
+        body: `@antigravity:2 Task ${i} prompt`,
+        sentAt: at(reqSeq),
+      },
+      {
+        messageId: workId,
+        channelId: "channel-general",
+        sequence: workSeq,
+        from: ag2,
+        body: "Worked for 1m 20s",
+        sentAt: at(workSeq),
+        metadata: {
+          xmatrixProvenance: "activity",
+          xmatrixActivity: {
+            kind: "work",
+            startedAt: at(reqSeq),
+            endedAt: at(workSeq),
+            steps: [{ tool: "Read", detail: `file-${i}.ts`, at: at(reqSeq) }],
+          },
+        },
+      },
+      {
+        messageId: ansId,
+        channelId: "channel-general",
+        sequence: ansSeq,
+        from: ag2,
+        replyToMessageId: reqId,
+        body: i <= 20
+          ? Array.from({ length: 30 }, (_, k) => `- Section ${k + 1}: Long status notes for task ${i}.`).join("\n\n")
+          : `Final concise answer for task ${i}.`,
+        sentAt: at(ansSeq),
+      },
+    );
+    executions.push({
+      id: `exec-long-${i}`,
+      channelId: "channel-general",
+      sourceMessageId: reqId,
+      sourceEntityVersion: 1,
+      sourceBodyHash: `hash-${reqId}`,
+      runId: `run-long-${i}`,
+      instanceId: ag2.instanceId,
+      agentName: ag2.agentName,
+      channelInstanceId: ag2.channelInstanceId,
+      executionId: `exec-long-${i}`,
+      revision: 1,
+      state: "completed",
+      startedAt: at(reqSeq),
+      updatedAt: at(ansSeq),
+      finishedAt: at(ansSeq),
+      observedAt: at(ansSeq),
+      runStatus: "idle",
+      finalReply: { messageId: ansId, committedAt: at(ansSeq) },
+    });
+  }
+
+  let queryCount = 0;
+  await installWorkspaceStubs(page, {
+    spaces: [E2E_SPACE],
+    channels: [{
+      ...E2E_CHANNEL,
+      messageCount: messages.length,
+      lastMessageSequence: messages.length,
+      readSequence: messages.length,
+      updatedAt: at(seq + 1),
+    }],
+  });
+  await fixtureJson(page, "long-fold-history", "**/api/xmatrix/channels/channel-general/history**", {
+    messages,
+    hasMore: false,
+  });
+  await installHubFaithfulExecutionQuery(page, executions, { delayMs: 80 });
+
+  await page.goto("/app/personal-sspaceperso/channels/general-cchannelgen", { waitUntil: "domcontentloaded" });
+  await expect(page.getByTestId("completed-task-fold").first()).toBeVisible({ timeout: 10_000 });
+  await expect(page.locator(".app-message-timeline-opening-tail")).toHaveCount(0, { timeout: 5_000 });
+
+  // All 26 trailing invocation sources must resolve in a tiny bounded number of queries (never a 19-query cascade).
+  queryCount = await page.evaluate(() => (window as unknown as { __invQueryCount?: number }).__invQueryCount ?? 0);
+  expect(queryCount).toBeLessThanOrEqual(3);
+
+  const beforeWheel = await page.evaluate(() => {
+    const root = document.querySelector(".app-message-timeline") as HTMLElement | null;
+    const tail = document.querySelector('[data-testid="document-tail-slot"]') as HTMLElement | null;
+    const rootRect = root?.getBoundingClientRect();
+    const tailRect = tail?.getBoundingClientRect();
+    return {
+      scrollTop: root?.scrollTop ?? -1,
+      whiteGapBelowTail: rootRect && tailRect ? rootRect.bottom - tailRect.bottom : -1,
+    };
+  });
+  expect(beforeWheel.scrollTop).toBeGreaterThan(200);
+  expect(beforeWheel.whiteGapBelowTail).toBeLessThan(80);
+
+  // First wheel-up gesture must move scrollTop immediately without locking or triggering new queries.
+  await page.mouse.move(640, 400);
+  await page.mouse.wheel(0, -240);
+  await page.waitForTimeout(250);
+  const afterWheel = await page.evaluate(() => {
+    const root = document.querySelector(".app-message-timeline") as HTMLElement | null;
+    return {
+      scrollTop: root?.scrollTop ?? -1,
+      queryCount: (window as unknown as { __invQueryCount?: number }).__invQueryCount ?? 0,
+    };
+  });
+  expect(afterWheel.scrollTop).toBeLessThan(beforeWheel.scrollTop - 100);
+  expect(afterWheel.queryCount).toBe(queryCount);
 });
