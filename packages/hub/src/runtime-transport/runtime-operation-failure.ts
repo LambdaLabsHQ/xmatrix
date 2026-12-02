@@ -292,15 +292,24 @@ export class RuntimeClientOperationError extends Error {
   readonly publicMessage: string;
   /** The client's ordinary state: logged, never reported as a Hub error. */
   readonly ordinary: boolean;
-  constructor(code: keyof typeof CLIENT_FAILURES, binding?: AgentBindingFailure) {
+  constructor(
+    code: keyof typeof CLIENT_FAILURES,
+    evidence?: AgentBindingFailure | { readonly reason?: string },
+  ) {
     const [message, stage] = CLIENT_FAILURES[code];
     super(message);
     this.publicMessage = message;
     this.failure = { code, stage, diagnosticId: `diag_${crypto.randomUUID()}`, retryable: false };
     this.ordinary = ORDINARY_CLIENT_FAILURES.has(code);
+    const binding = evidence && "source" in evidence ? evidence : undefined;
+    const reason = evidence && "reason" in evidence && typeof evidence.reason === "string" &&
+      AUTHORITY_CODE.test(evidence.reason) ? evidence.reason : undefined;
     const bindingReported = code === "agent_run_binding_mismatch" && binding !== undefined;
     if (bindingReported) reportAgentBindingFailure(this, this.failure.diagnosticId, binding);
-    (this.ordinary || bindingReported ? console.warn : console.error)("xMatrix runtime product rejection", this.failure);
+    (this.ordinary || bindingReported ? console.warn : console.error)(
+      "xMatrix runtime product rejection",
+      reason ? { ...this.failure, reason } : this.failure,
+    );
   }
 }
 

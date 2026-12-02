@@ -32,6 +32,18 @@ pub fn now_utc_rfc3339() -> Option<String> {
     time::OffsetDateTime::now_utc().format(RFC3339).ok()
 }
 
+/// Returns `candidate` if it is at or after `started_at`, otherwise `started_at`,
+/// so a backward wall-clock step never produces an inverted interval.
+pub fn clamp_utc_rfc3339_not_before(started_at: &str, candidate: String) -> String {
+    match (
+        time::OffsetDateTime::parse(started_at, RFC3339),
+        time::OffsetDateTime::parse(&candidate, RFC3339),
+    ) {
+        (Ok(start), Ok(end)) if end < start => started_at.to_string(),
+        _ => candidate,
+    }
+}
+
 /// How long before `now` the instant `sent_at` was, as a duration.
 ///
 /// Both arguments are RFC-3339; either being unparseable yields `None`, so a
@@ -114,5 +126,18 @@ mod tests {
         let now = now_utc_rfc3339().expect("a formattable clock");
         assert!(now.ends_with('Z'), "{now} must be UTC, not a local offset");
         assert!(time::OffsetDateTime::parse(&now, RFC3339).is_ok());
+    }
+
+    #[test]
+    fn clamp_utc_rfc3339_not_before_prevents_inverted_intervals() {
+        let start = "2026-12-02T00:03:19.500Z";
+        assert_eq!(
+            clamp_utc_rfc3339_not_before(start, "2026-12-02T00:03:19.100Z".into()),
+            start
+        );
+        assert_eq!(
+            clamp_utc_rfc3339_not_before(start, "2026-12-02T00:03:20Z".into()),
+            "2026-12-02T00:03:20Z"
+        );
     }
 }
