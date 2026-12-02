@@ -540,3 +540,146 @@ test("upsertChannelGitHubFact retries message_version_conflict after create race
   );
   assert.equal(forbidden.updateCommandIds.length, 1);
 });
+
+test("PR reviews and inline review comments attach as structured pending items and settle across approve, dismiss, thread resolve, and merge", async () => {
+  const h = createWebhookHarness([makePrRoute(["channel-1:8"])]);
+  const prBlockId = "app:github:pr:lambdalabshq/xmatrix#7:channel-1";
+  const prPayload = {
+    number: 7,
+    title: "feat: reviews as pending items",
+    html_url: "https://github.com/LambdaLabsHQ/xmatrix/pull/7",
+    user: { login: "opener" },
+  };
+  const readFact = () => h.blocks.get(`channel-1:${prBlockId}`)?.appMetadata?.xmatrixGitHubPullRequest;
+  const fire = (delivery, event, payload) =>
+    dispatchProductGitHubWebhook({ env: {}, event, delivery, payload: { ...base, pull_request: prPayload, ...payload } }, h.dependencies);
+
+  // 1. Bare CHANGES_REQUESTED by alice (empty body) -> clean fallback summary, wakes subscriber, no noisy empty standalone reply.
+  await fire("d-rev-1", "pull_request_review", {
+    action: "submitted",
+    sender: { login: "alice" },
+    review: { id: 501, state: "CHANGES_REQUESTED", body: "", user: { login: "alice" }, html_url: "https://github.com/LambdaLabsHQ/xmatrix/pull/7#pullrequestreview-501" },
+  });
+  assert.equal(readFact().reviewState, "changes_requested");
+  assert.equal(readFact().pendingReviews.length, 1);
+  assert.equal(readFact().pendingReviews[0].summary, "请求修改");
+  assert.equal(readFact().pendingReviews[0].reviewId, 501);
+  assert.equal(h.appended.length, 0, "empty-body review updates PR fact block in place without appending empty chat noise");
+  assert.equal(h.woken.length, 1);
+  assert.equal(h.woken[0].targetInstanceId, "channel-1:8");
+
+  // 2. Root inline review comment by alice + reply in same thread (reply must NOT duplicate pending item).
+  await fire("d-cmt-1", "pull_request_review_comment", {
+    action: "created",
+    sender: { login: "alice" },
+    thread: { node_id: "PRRT_A1" },
+    comment: {
+      id: 601,
+      pull_request_review_id: 501,
+      body: "Guard null header before indexing.",
+      path: "apps/web/src/timeline.tsx",
+      line: 88,
+      html_url: "https://github.com/LambdaLabsHQ/xmatrix/pull/7#discussion_r601",
+      user: { login: "alice" },
+    },
+  });
+  await fire("d-cmt-reply", "pull_request_review_comment", {
+    action: "created",
+    sender: { login: "bob" },
+    comment: { id: 602, in_reply_to_id: 601, body: "Agree with alice.", path: "apps/web/src/timeline.tsx", user: { login: "bob" } },
+  });
+  assert.equal(readFact().pendingReviews.length, 2, "only root inline review comment creates a pending item");
+
+  // 3. Another reviewer (bob) opens a second review comment, then approves his own -> bob's item clears,
+  //    but PR MUST stay changes_requested because alice's pending items are still open!
+  await fire("d-cmt-bob", "pull_request_review_comment", {
+    action: "created",
+    sender: { login: "bob" },
+    thread: { node_id: "PRRT_B1" },
+    comment: {
+      id: 603,
+      pull_request_review_id: 502,
+      body: "Nit: rename helper",
+      path: "packages/hub/src/state.ts",
+      line: 12,
+      html_url: "https://github.com/LambdaLabsHQ/xmatrix/pull/7#discussion_r603",
+      user: { login: "bob" },
+    },
+  });
+  assert.equal(readFact().pendingReviews.length, 3);
+  const wakesBeforeBobApprove = h.woken.length;
+  await fire("d-rev-bob-ok", "pull_request_review", {
+    action: "submitted",
+    sender: { login: "bob" },
+    review: { id: 503, state: "APPROVED", body: "", user: { login: "bob" } },
+  });
+  assert.equal(readFact().pendingReviews.length, 2, "bob approving settles bob's own review_comment without clearing alice's");
+  assert.equal(readFact().reviewState, "changes_requested", "PR stays changes_requested while alice's items remain open");
+  assert.equal(readFact().resolvedReviewCount, 1);
+  assert.equal(h.woken.length, wakesBeforeBobApprove, "partial approval with remaining blockers does not falsely wake as merge-ready");
+
+  // 4. Thread resolved & unresolved via pull_request_review_thread.
+  await fire("d-thr-res", "pull_request_review_thread", {
+    action: "resolved",
+    sender: { login: "alice" },
+    thread: { node_id: "PRRT_A1", comments: [{ id: 601 }] },
+  });
+  assert.equal(readFact().pendingReviews.length, 1);
+  assert.equal(readFact().resolvedReviewCount, 2);
+  await fire("d-thr-unres", "pull_request_review_thread", {
+    action: "unresolved",
+    sender: { login: "alice" },
+    thread: {
+      node_id: "PRRT_A1",
+      comments: [{ id: 601, pull_request_review_id: 501, body: "Re-opened guard check", path: "apps/web/src/timeline.tsx", line: 88, user: { login: "alice" } }],
+    },
+  });
+  assert.equal(readFact().pendingReviews.length, 2);
+
+  // 5. Alice approves -> clears BOTH review:alice AND alice's unresolved review_comment (preventing thread-webhook deadlock),
+  //    flips PR to approved, and wakes subscriber.
+  await fire("d-rev-alice-ok", "pull_request_review", {
+    action: "submitted",
+    sender: { login: "alice" },
+    review: { id: 504, state: "APPROVED", body: "", user: { login: "alice" } },
+  });
+  assert.equal(readFact().pendingReviews, undefined);
+  assert.equal(readFact().reviewState, "approved");
+  assert.equal(readFact().resolvedReviewCount, 4);
+  assert.equal(h.woken.at(-1).targetInstanceId, "channel-1:8");
+
+  // 6. Dismissed review clears both changes_requested and same-reviewId inline comment.
+  await fire("d-rev-carol", "pull_request_review", {
+    action: "submitted",
+    sender: { login: "carol" },
+    review: { id: 505, state: "CHANGES_REQUESTED", body: "Fix race", user: { login: "carol" } },
+  });
+  await fire("d-cmt-carol", "pull_request_review_comment", {
+    action: "created",
+    sender: { login: "carol" },
+    comment: { id: 605, pull_request_review_id: 505, body: "Line detail", path: "a.ts", line: 9, user: { login: "carol" } },
+  });
+  assert.equal(readFact().pendingReviews.length, 2);
+  await fire("d-rev-carol-dismiss", "pull_request_review", {
+    action: "dismissed",
+    sender: { login: "admin" },
+    review: { id: 505, state: "DISMISSED", user: { login: "carol" } },
+  });
+  assert.equal(readFact().pendingReviews, undefined);
+  assert.equal(readFact().reviewState, "pending_review");
+
+  // 7. Open pending item auto-clears when PR merges.
+  await fire("d-rev-dave", "pull_request_review", {
+    action: "submitted",
+    sender: { login: "dave" },
+    review: { id: 506, state: "CHANGES_REQUESTED", body: "Last check", user: { login: "dave" } },
+  });
+  assert.equal(readFact().pendingReviews.length, 1);
+  await fire("d-merge", "pull_request", {
+    action: "closed",
+    sender: { login: "admin" },
+    pull_request: { ...prPayload, merged: true, merge_commit_sha: "abcdef1234567" },
+  });
+  assert.equal(readFact().state, "merged");
+  assert.equal(readFact().pendingReviews, undefined);
+});

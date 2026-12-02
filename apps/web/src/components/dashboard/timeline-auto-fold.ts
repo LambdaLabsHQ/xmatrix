@@ -2,6 +2,7 @@ import {
   isActiveWorkingPresenceVerb,
   messageReferenceSpans,
   stripSummonMentions,
+  type GitHubPullRequestPendingReview,
   type PageMessageEdit,
   type SerializedAgentMessageExecution,
   type WorkingPresenceRecord,
@@ -97,6 +98,10 @@ export type AutoFoldEntry =
       /** Every lifecycle event collapsed into this PR line, oldest first. */
       items: TimelineItem[];
       releaseLabel?: string;
+      /** Unresolved review requests & inline threads currently blocking this PR. */
+      pendingReviews?: readonly GitHubPullRequestPendingReview[];
+      /** Count of already-resolved review items on this PR fact block. */
+      resolvedReviewCount?: number;
     };
 
 export interface AutoFoldContext {
@@ -324,6 +329,8 @@ export function collectPrReviewStates(items: readonly TimelineItem[]): ReadonlyM
       const key = prFactKey(fact);
       if (fact.state === "merged" || fact.state === "closed" || fact.state === "released") {
         states.set(key, "settled");
+      } else if (fact.pendingReviews && fact.pendingReviews.length > 0) {
+        states.set(key, "changes_requested");
       } else if (fact.reviewState) {
         states.set(key, fact.reviewState);
       }
@@ -363,7 +370,11 @@ export function collectPrReviewStates(items: readonly TimelineItem[]): ReadonlyM
 /** Badge copy and status tone for a pull request's pending/settled review state on a fact block. */
 export function prReviewBadgeCopy(
   reviewState: PrReviewState,
+  pendingCount = 0,
 ): { label: string; tone: "attention" | "settled" } | null {
+  if (reviewState !== "settled" && pendingCount > 0) {
+    return { label: `待修改 · ${pendingCount} 项待定`, tone: "attention" };
+  }
   switch (reviewState) {
     case "pending_review":
       return { label: "待评审", tone: "attention" };
@@ -401,7 +412,14 @@ function prLifecycleEventOf(
   item: TimelineItem,
   knownReposByPrNumber: ReadonlyMap<number, PrRef>,
   knownPrByShortSha: ReadonlyMap<string, PrRef>,
-): { ref: PrRef; status: PrLifecycleStatus; title?: string; releaseLabel?: string } | undefined {
+): {
+  ref: PrRef;
+  status: PrLifecycleStatus;
+  title?: string;
+  releaseLabel?: string;
+  pendingReviews?: readonly GitHubPullRequestPendingReview[];
+  resolvedReviewCount?: number;
+} | undefined {
   if (item.recalledAt || item.sendStatus || item.isEvent) return undefined;
 
   const directRef = timelineItemPullRequest(item);
@@ -430,6 +448,8 @@ function prLifecycleEventOf(
             status: mapped,
             ...(fact.title ? { title: fact.title } : {}),
             ...(fact.releaseLabel ? { releaseLabel: fact.releaseLabel } : {}),
+            ...(fact.pendingReviews && fact.pendingReviews.length > 0 ? { pendingReviews: fact.pendingReviews } : {}),
+            ...(fact.resolvedReviewCount ? { resolvedReviewCount: fact.resolvedReviewCount } : {}),
           };
         }
         case "subscribed":
@@ -706,6 +726,8 @@ export function foldCompletedTimeline(
     title?: string;
     status: PrLifecycleStatus;
     releaseLabel?: string;
+    pendingReviews?: readonly GitHubPullRequestPendingReview[];
+    resolvedReviewCount?: number;
     indices: number[];
     items: TimelineItem[];
     unread: boolean;
@@ -718,7 +740,14 @@ export function foldCompletedTimeline(
   const recordPrEvent = (
     index: number,
     sourceItem: TimelineItem,
-    event: { ref: PrRef; status: PrLifecycleStatus; title?: string; releaseLabel?: string },
+    event: {
+      ref: PrRef;
+      status: PrLifecycleStatus;
+      title?: string;
+      releaseLabel?: string;
+      pendingReviews?: readonly GitHubPullRequestPendingReview[];
+      resolvedReviewCount?: number;
+    },
     fromMultiSlip: boolean,
   ) => {
     const key = prFactKey(event.ref);
@@ -731,6 +760,14 @@ export function foldCompletedTimeline(
       existing.status = nextPrStatus(existing.status, event.status);
       if (event.title) existing.title = event.title;
       if (event.releaseLabel) existing.releaseLabel = event.releaseLabel;
+      if (isTerminalPrStatus(existing.status)) {
+        existing.pendingReviews = undefined;
+      } else if (event.pendingReviews !== undefined) {
+        existing.pendingReviews = event.pendingReviews;
+      }
+      if (event.resolvedReviewCount !== undefined) {
+        existing.resolvedReviewCount = event.resolvedReviewCount;
+      }
       if (unread) existing.unread = true;
     } else {
       prByKey.set(key, {
@@ -739,6 +776,10 @@ export function foldCompletedTimeline(
         ...(event.title ? { title: event.title } : {}),
         status: event.status,
         ...(event.releaseLabel ? { releaseLabel: event.releaseLabel } : {}),
+        ...(!isTerminalPrStatus(event.status) && event.pendingReviews && event.pendingReviews.length > 0
+          ? { pendingReviews: event.pendingReviews }
+          : {}),
+        ...(event.resolvedReviewCount ? { resolvedReviewCount: event.resolvedReviewCount } : {}),
         indices: [index],
         items: [sourceItem],
         unread,
@@ -1132,9 +1173,13 @@ export function foldCompletedTimeline(
       for (const prAnchor of prAnchors) {
         const id = `fold-pr:${prAnchor.key}`;
         const latestItem = prAnchor.items[prAnchor.items.length - 1]!;
-        const reviewState = resolvePrReviewState(prAnchor.key, prAnchor.status);
-        const pendingReview = reviewState === "pending_review" || reviewState === "changes_requested";
-        const needsAttention = prAnchor.status === "ci_failed" || prAnchor.unread;
+        const pendingReviews = isTerminalPrStatus(prAnchor.status) ? undefined : prAnchor.pendingReviews;
+        const hasPendingReviews = Boolean(pendingReviews && pendingReviews.length > 0);
+        const reviewState: PrReviewState = hasPendingReviews
+          ? "changes_requested"
+          : resolvePrReviewState(prAnchor.key, prAnchor.status);
+        const pendingReview = reviewState === "pending_review" || reviewState === "changes_requested" || hasPendingReviews;
+        const needsAttention = prAnchor.status === "ci_failed" || prAnchor.unread || hasPendingReviews;
         const expanded = Boolean(context.expandedGroupIds?.has(id));
         entries.push({
           kind: "pr_lifecycle",
@@ -1152,6 +1197,8 @@ export function foldCompletedTimeline(
           latestItem,
           items: prAnchor.items,
           ...(prAnchor.releaseLabel ? { releaseLabel: prAnchor.releaseLabel } : {}),
+          ...(hasPendingReviews ? { pendingReviews } : {}),
+          ...(prAnchor.resolvedReviewCount ? { resolvedReviewCount: prAnchor.resolvedReviewCount } : {}),
         });
       }
       continue;

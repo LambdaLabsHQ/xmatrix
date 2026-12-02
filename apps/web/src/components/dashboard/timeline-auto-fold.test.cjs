@@ -748,3 +748,74 @@ test("keepRecentTailCount: 1 keeps the latest completed task expanded (even befo
   assert.equal(foldedTasks[0].summary.requestLead, "第一轮问题。");
   assert.equal(twoTurns.some((e) => e.kind === "item" && e.item.messageId === "tail-fin-2"), true);
 });
+
+test("PR fact block with pendingReviews stays marked changes_requested and unfinished until cleared or merged", () => {
+  const pending = [
+    {
+      id: "review:alice",
+      kind: "changes_requested",
+      actor: "alice",
+      summary: "请补全 dismissed 收口逻辑",
+    },
+    {
+      id: "thread:PRRT_1",
+      kind: "review_comment",
+      actor: "bob",
+      summary: "处理空数组边界",
+      path: "packages/hub/src/github-fact-block-state.ts",
+      line: 142,
+    },
+  ];
+  const prRow = makeItem({
+    messageId: "app:github:pr:lambdalabshq/xmatrix#2500:c1",
+    senderKind: "app",
+    author: "GitHub",
+    sequence: 10,
+    sentAt: T(0, 0),
+    body: "[LambdaLabsHQ/xmatrix#2500](https://github.com/LambdaLabsHQ/xmatrix/pull/2500) Reviews as pending · CI 通过 · 待修改 (2 项待定)",
+    metadata: {
+      xmatrixGitHubPullRequest: {
+        repository: "LambdaLabsHQ/xmatrix",
+        number: 2500,
+        url: "https://github.com/LambdaLabsHQ/xmatrix/pull/2500",
+        event: "status",
+        state: "ci_passed",
+        title: "Reviews as pending",
+        reviewState: "approved",
+        pendingReviews: pending,
+      },
+    },
+  });
+
+  // Even if stale reviewState says approved, non-empty pendingReviews forces changes_requested.
+  const reviewStates = collectPrReviewStates([prRow]);
+  assert.equal(reviewStates.get("lambdalabshq/xmatrix#2500"), "changes_requested");
+  assert.deepEqual(prReviewBadgeCopy("changes_requested", 2), { label: "待修改 · 2 项待定", tone: "attention" });
+
+  const folded = foldCompletedTimeline([prRow], { lastReadSequence: 20 });
+  const prEntry = folded.find((e) => e.kind === "pr_lifecycle");
+  assert.ok(prEntry);
+  assert.equal(prEntry.reviewState, "changes_requested");
+  assert.equal(prEntry.pendingReview, true);
+  assert.equal(prEntry.needsAttention, true);
+  assert.equal(prEntry.pendingReviews.length, 2);
+
+  // Once pendingReviews clear and PR is approved, prEntry settles out of attention.
+  const approvedRow = {
+    ...prRow,
+    metadata: {
+      xmatrixGitHubPullRequest: {
+        ...prRow.metadata.xmatrixGitHubPullRequest,
+        reviewState: "approved",
+        pendingReviews: undefined,
+        resolvedReviewCount: 2,
+      },
+    },
+  };
+  const settledFolded = foldCompletedTimeline([approvedRow], { lastReadSequence: 20 });
+  const settledPr = settledFolded.find((e) => e.kind === "pr_lifecycle");
+  assert.equal(settledPr.reviewState, "approved");
+  assert.equal(settledPr.pendingReview, false);
+  assert.equal(settledPr.pendingReviews, undefined);
+  assert.equal(settledPr.resolvedReviewCount, 2);
+});

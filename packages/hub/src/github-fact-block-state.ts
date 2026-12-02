@@ -10,6 +10,7 @@ import {
   githubWorkflowRunFactOf,
   normalizeGitHubWorkflowRunName,
   type GitHubPullRequestFactCheck,
+  type GitHubPullRequestPendingReview,
   type GitHubPullRequestReviewState,
   type GitHubPullRequestStatusFact,
   type GitHubWorkflowRunEntryStatus,
@@ -31,33 +32,72 @@ export interface GitHubFactBlockMergeOutcome<TFact> {
   failureAlertBody?: string;
 }
 
-export type PullRequestStatusUpdate =
-  | { kind: "subscribed"; repository: string; number: number; url: string; title?: string }
-  | { kind: "ci_running"; repository: string; number: number; url: string; sha: string; title?: string }
+interface PullRequestRefBase {
+  repository: string;
+  number: number;
+  url: string;
+  title?: string;
+}
+
+export type PullRequestPendingReviewEvent =
   | {
+      kind: "review_changes_requested";
+      actor: string;
+      summary: string;
+      reviewId?: number;
+      reviewUrl?: string;
+      createdAt?: string;
+    }
+  | { kind: "review_approved"; actor: string; reviewId?: number }
+  | { kind: "review_dismissed"; actor: string; reviewId?: number }
+  | {
+      kind: "review_comment_opened";
+      actor: string;
+      commentId: number;
+      summary: string;
+      reviewId?: number;
+      threadId?: string;
+      path?: string;
+      line?: number;
+      commentUrl?: string;
+      createdAt?: string;
+    }
+  | { kind: "review_comment_edited"; commentId: number; summary: string }
+  | { kind: "review_comment_deleted"; commentId: number }
+  | { kind: "review_thread_resolved"; threadId?: string; rootCommentId?: number }
+  | {
+      kind: "review_thread_unresolved";
+      actor: string;
+      summary: string;
+      threadId?: string;
+      rootCommentId?: number;
+      reviewId?: number;
+      path?: string;
+      line?: number;
+      commentUrl?: string;
+      createdAt?: string;
+    };
+
+export type PullRequestStatusUpdate =
+  | (PullRequestRefBase & { kind: "subscribed" })
+  | (PullRequestRefBase & { kind: "ci_running"; sha: string })
+  | (PullRequestRefBase & {
       kind: "ci_settled";
-      repository: string;
-      number: number;
-      url: string;
       sha: string;
       verdict: "passed" | "failed";
       failed?: GitHubPullRequestFactCheck[];
       more?: number;
       settledAt?: string;
-      title?: string;
-    }
-  | { kind: "review"; repository: string; number: number; url: string; reviewState: GitHubPullRequestReviewState; title?: string }
-  | {
+    })
+  | (PullRequestRefBase & { kind: "review"; reviewState: GitHubPullRequestReviewState })
+  | (PullRequestRefBase & PullRequestPendingReviewEvent)
+  | (PullRequestRefBase & {
       kind: "closed";
-      repository: string;
-      number: number;
-      url: string;
       merged: boolean;
-      title?: string;
       actor?: string;
       mergeCommitSha?: string;
-    }
-  | { kind: "released"; repository: string; number: number; url: string; releaseLabel: string; title?: string };
+    })
+  | (PullRequestRefBase & { kind: "released"; releaseLabel: string });
 
 function isSettledPrState(state: GitHubPullRequestStatusFact["state"]): boolean {
   return state === "merged" || state === "closed" || state === "released";
@@ -66,6 +106,85 @@ function isSettledPrState(state: GitHubPullRequestStatusFact["state"]): boolean 
 function existingPullRequestStatus(metadata: Record<string, unknown> | undefined): GitHubPullRequestStatusFact | undefined {
   const fact = githubPullRequestFactOf(metadata);
   return fact?.event === "status" ? fact : undefined;
+}
+
+const MAX_PENDING_REVIEWS = 20;
+
+function sameActor(a: string, b: string): boolean {
+  return a.trim().toLowerCase() === b.trim().toLowerCase();
+}
+
+function upsertPendingReview(
+  existing: readonly GitHubPullRequestPendingReview[],
+  entry: GitHubPullRequestPendingReview,
+): GitHubPullRequestPendingReview[] {
+  const idx = existing.findIndex(
+    (item) =>
+      item.id === entry.id ||
+      (entry.commentId !== undefined && item.commentId === entry.commentId) ||
+      (entry.threadId !== undefined && item.threadId === entry.threadId) ||
+      (entry.kind === "changes_requested" && item.kind === "changes_requested" && sameActor(item.actor, entry.actor)),
+  );
+  if (idx >= 0) {
+    return existing.map((item, i) => (i === idx ? { ...item, ...entry } : item));
+  }
+  const combined = [...existing, entry];
+  return combined.length > MAX_PENDING_REVIEWS ? combined.slice(combined.length - MAX_PENDING_REVIEWS) : combined;
+}
+
+function buildReviewCommentPendingEntry(
+  id: string,
+  input: {
+    actor: string;
+    summary: string;
+    commentId?: number;
+    reviewId?: number;
+    threadId?: string;
+    path?: string;
+    line?: number;
+    commentUrl?: string;
+    createdAt?: string;
+  },
+): GitHubPullRequestPendingReview {
+  return {
+    id,
+    kind: "review_comment",
+    actor: input.actor.trim(),
+    summary: input.summary.trim() || "行内审查意见",
+    ...(input.commentId !== undefined ? { commentId: input.commentId } : {}),
+    ...(input.reviewId !== undefined ? { reviewId: input.reviewId } : {}),
+    ...(input.threadId ? { threadId: input.threadId } : {}),
+    ...(input.path ? { path: input.path } : {}),
+    ...(input.line !== undefined ? { line: input.line } : {}),
+    ...(input.commentUrl ? { url: input.commentUrl } : {}),
+    ...(input.createdAt ? { createdAt: input.createdAt } : {}),
+  };
+}
+
+function applyPendingReviewsState(
+  base: GitHubPullRequestStatusFact,
+  pendingReviews: GitHubPullRequestPendingReview[],
+  resolvedReviewCount: number,
+  explicitReviewState?: GitHubPullRequestReviewState,
+): GitHubPullRequestStatusFact {
+  const settled = isSettledPrState(base.state);
+  const effectivePending = settled ? [] : pendingReviews;
+  const nextReviewState: GitHubPullRequestReviewState | undefined = settled
+    ? base.reviewState
+    : effectivePending.length > 0
+      ? "changes_requested"
+      : explicitReviewState !== undefined
+        ? explicitReviewState
+        : base.reviewState === "changes_requested"
+          ? "pending_review"
+          : base.reviewState;
+  const { pendingReviews: _dropPending, resolvedReviewCount: _dropResolved, reviewState: _dropReview, ...rest } = base;
+  return {
+    ...rest,
+    ...(nextReviewState ? { reviewState: nextReviewState } : {}),
+    ...(effectivePending.length > 0 ? { pendingReviews: effectivePending } : {}),
+    ...(resolvedReviewCount > 0 ? { resolvedReviewCount } : {}),
+  };
 }
 
 function formatCiFailureAlert(repository: string, number: number, url: string, sha: string,
@@ -103,7 +222,11 @@ export function mergeGitHubPullRequestStatusFact(
     ...(prior?.lastAlertedCiSha ? { lastAlertedCiSha: prior.lastAlertedCiSha } : {}),
     ...(prior?.lastCiState ? { lastCiState: prior.lastCiState } : {}),
     ...(prior?.actor ? { actor: prior.actor } : {}),
+    ...(prior?.pendingReviews && prior.pendingReviews.length > 0 ? { pendingReviews: prior.pendingReviews } : {}),
+    ...(prior?.resolvedReviewCount ? { resolvedReviewCount: prior.resolvedReviewCount } : {}),
   };
+  const priorPending = base.pendingReviews ?? [];
+  const priorResolved = base.resolvedReviewCount ?? 0;
 
   let next: GitHubPullRequestStatusFact = base;
   let terminal = false;
@@ -148,27 +271,112 @@ export function mergeGitHubPullRequestStatusFact(
       break;
     }
     case "review":
-      next = {
-        ...base,
-        reviewState: update.reviewState,
-      };
+      next = applyPendingReviewsState(base, priorPending, priorResolved, update.reviewState);
       break;
-    case "closed":
+    case "review_changes_requested": {
+      const entry: GitHubPullRequestPendingReview = {
+        id: `review:${update.actor.trim().toLowerCase()}`,
+        kind: "changes_requested",
+        actor: update.actor.trim(),
+        summary: update.summary.trim() || "请求修改",
+        ...(update.reviewId !== undefined ? { reviewId: update.reviewId } : {}),
+        ...(update.reviewUrl ? { url: update.reviewUrl } : {}),
+        ...(update.createdAt ? { createdAt: update.createdAt } : {}),
+      };
+      const updated = upsertPendingReview(priorPending, entry);
+      next = applyPendingReviewsState(base, updated, priorResolved, "changes_requested");
+      terminal = !isSettledPrState(base.state);
+      break;
+    }
+    case "review_approved": {
+      // Approving settles both this reviewer's own changes_requested item AND any
+      // inline review_comments they opened, preventing deadlock when GitHub App
+      // `pull_request_review_thread` webhooks are not yet enabled.
+      const remaining = priorPending.filter((item) => !sameActor(item.actor, update.actor));
+      const cleared = priorPending.length - remaining.length;
+      next = applyPendingReviewsState(base, remaining, priorResolved + cleared, "approved");
+      terminal = !isSettledPrState(base.state) && remaining.length === 0;
+      break;
+    }
+    case "review_dismissed": {
+      const remaining = priorPending.filter((item) => {
+        if (update.reviewId !== undefined && item.reviewId === update.reviewId) return false;
+        if (item.kind === "changes_requested" && sameActor(item.actor, update.actor)) return false;
+        return true;
+      });
+      const cleared = priorPending.length - remaining.length;
+      next = applyPendingReviewsState(base, remaining, priorResolved + cleared);
+      break;
+    }
+    case "review_comment_opened": {
+      const id = update.threadId ? `thread:${update.threadId}` : `comment:${update.commentId}`;
+      const entry = buildReviewCommentPendingEntry(id, update);
+      const updated = upsertPendingReview(priorPending, entry);
+      next = applyPendingReviewsState(base, updated, priorResolved);
+      terminal = !isSettledPrState(base.state);
+      break;
+    }
+    case "review_comment_edited": {
+      const updated = priorPending.map((item) =>
+        item.commentId === update.commentId
+          ? { ...item, summary: update.summary.trim() || item.summary }
+          : item,
+      );
+      next = applyPendingReviewsState(base, updated, priorResolved);
+      break;
+    }
+    case "review_comment_deleted": {
+      const remaining = priorPending.filter((item) => item.commentId !== update.commentId);
+      const cleared = priorPending.length - remaining.length;
+      next = applyPendingReviewsState(base, remaining, priorResolved + cleared);
+      break;
+    }
+    case "review_thread_resolved": {
+      const remaining = priorPending.filter((item) => {
+        if (update.threadId && item.threadId === update.threadId) return false;
+        if (update.rootCommentId !== undefined && item.commentId === update.rootCommentId) return false;
+        if (update.threadId && item.id === `thread:${update.threadId}`) return false;
+        if (update.rootCommentId !== undefined && item.id === `comment:${update.rootCommentId}`) return false;
+        return true;
+      });
+      const cleared = priorPending.length - remaining.length;
+      next = applyPendingReviewsState(base, remaining, priorResolved + cleared);
+      break;
+    }
+    case "review_thread_unresolved": {
+      const id = update.threadId
+        ? `thread:${update.threadId}`
+        : update.rootCommentId !== undefined
+          ? `comment:${update.rootCommentId}`
+          : `review:${update.actor.trim().toLowerCase()}`;
+      const entry = buildReviewCommentPendingEntry(id, {
+        ...update,
+        ...(update.rootCommentId !== undefined ? { commentId: update.rootCommentId } : {}),
+      });
+      const updated = upsertPendingReview(priorPending, entry);
+      next = applyPendingReviewsState(base, updated, priorResolved);
+      terminal = !isSettledPrState(base.state);
+      break;
+    }
+    case "closed": {
       terminal = true;
+      const { pendingReviews: _clearedPending, ...baseWithoutPending } = base;
       next = {
-        ...base,
+        ...baseWithoutPending,
         state: base.state === "released" ? "released" : (update.merged ? "merged" : "closed"),
         ...(update.actor ? { actor: update.actor } : {}),
         ...(update.mergeCommitSha ? { mergeCommitSha: update.mergeCommitSha.trim().toLowerCase() } : {}),
       };
       break;
+    }
     case "released": {
       const combined = base.releaseLabel && !base.releaseLabel.includes(update.releaseLabel)
         ? `${base.releaseLabel}, ${update.releaseLabel}`
         : update.releaseLabel;
       terminal = true;
+      const { pendingReviews: _clearedPending, ...baseWithoutPending } = base;
       next = {
-        ...base,
+        ...baseWithoutPending,
         state: "released",
         releaseLabel: combined,
       };
