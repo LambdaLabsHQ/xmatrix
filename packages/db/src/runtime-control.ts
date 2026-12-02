@@ -787,6 +787,7 @@ export class PostgresRuntimeRepository {
       return { rows, record };
     }), { lockTimeout: true });
     const { rows, record } = written;
+    // Lock-free: this read must not wait on the Instance row the write just released.
     const binding = rows[0] && input.presentation?.usage ? await this.database.transaction({
       requestId, operation: "runtime.instance.quota-binding", statement: "single_read",
       placement: { spaceId, shardId: placement.shardId, placementEpoch: placement.placementEpoch },
