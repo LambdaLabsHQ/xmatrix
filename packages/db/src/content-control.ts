@@ -217,7 +217,7 @@ export class PostgresContentRepository {
     );
   }
 
-  private publishEntityRoute(
+  private async publishEntityRoute(
     requestId: string,
     placement: SpacePlacement,
     kind: EntitySpaceRouteKind,
@@ -225,7 +225,14 @@ export class PostgresContentRepository {
     state: "active" | "deleted",
     entityVersion: number,
   ): Promise<void> {
-    return this.publishEntityRoutes(requestId, placement, kind, [{ entityId, state, entityVersion }]);
+    const resolved = await this.readRouteSource(requestId, placement, kind);
+    await this.entityDirectory.publish({
+      requestId, operation: `${kind}.directory-publish`,
+    }, {
+      kind, entityId, spaceId: placement.spaceId, shardId: placement.shardId,
+      placementEpoch: placement.placementEpoch, entityVersion,
+      routeVersion: resolved.routeVersion, state, updatedAt: resolved.updatedAt,
+    });
   }
 
   private async lockRestrictedObject(tx: DatabaseTransaction, spaceId: string, objectKey: string): Promise<void> {
