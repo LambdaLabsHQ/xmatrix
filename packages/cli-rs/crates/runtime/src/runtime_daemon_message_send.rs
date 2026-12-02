@@ -220,6 +220,8 @@ fn private_payload(body: &Value) -> Result<Value> {
                 | "attachments"
                 | "finalReplyExecutionId"
                 | "replyToMessageId"
+                | "afterMessageId"
+                | "underMessageId"
                 | "awaitsResponse"
                 | "readThroughSequence"
                 | "launch"
@@ -256,7 +258,8 @@ mod tests {
     fn recovery_payload_excludes_transport_credentials_and_unknown_fields() {
         let body = json!({"body": "private reply", "senderExecutionKey": "SECRET", "attachments": [],
                 "finalReplyExecutionId": "11111111-1111-4111-8111-111111111111",
-                "replyToMessageId": "22222222-2222-4222-8222-222222222222"});
+                "replyToMessageId": "22222222-2222-4222-8222-222222222222",
+                "afterMessageId": "33333333-3333-4333-8333-333333333333"});
         let stored = private_payload(&body).unwrap();
         assert_eq!(stored["body"], "private reply");
         assert_eq!(
@@ -264,6 +267,12 @@ mod tests {
             body["finalReplyExecutionId"]
         );
         assert_eq!(stored["replyToMessageId"], body["replyToMessageId"]);
+        assert_eq!(stored["afterMessageId"], body["afterMessageId"]);
+        let under_body = json!({"body": "child", "underMessageId": "44444444-4444-4444-8444-444444444444"});
+        assert_eq!(
+            private_payload(&under_body).unwrap()["underMessageId"],
+            under_body["underMessageId"]
+        );
         assert!(!stored.to_string().contains("SECRET"));
         assert!(private_payload(&json!({"body": "reply", "token": "SECRET"})).is_err());
     }
