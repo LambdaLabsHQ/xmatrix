@@ -159,12 +159,7 @@ pub fn gc_sweep_enabled() -> bool {
     ) && run_worktrees_root().is_dir()
 }
 
-fn flag_value_enabled(value: Option<&str>) -> bool {
-    matches!(
-        value.map(str::trim).map(str::to_ascii_lowercase).as_deref(),
-        Some("1") | Some("true") | Some("yes") | Some("on")
-    )
-}
+use xmatrix_cli_core::config::env_flag_enabled as flag_value_enabled;
 
 fn flag_value_disabled(value: Option<&str>) -> bool {
     matches!(

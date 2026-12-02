@@ -194,6 +194,7 @@ test("an Agent Run reads open Channels across its Space and writes where it and 
     assert.equal(historyResponse.status, 200, JSON.stringify(history));
     assert.ok(history.messages.some((message) => message.messageId === messageId));
 
+    const agentMessageId = randomUUID();
     const writeResponse = await worker.fetch(
       `/api/channels/${encodeURIComponent(openChannelId)}/messages`,
       {
@@ -201,11 +202,44 @@ test("an Agent Run reads open Channels across its Space and writes where it and 
         headers: agentHeaders,
         body: JSON.stringify({
           body: "collaborates in an open Channel of its Space",
-          clientMessageId: randomUUID(),
+          clientMessageId: agentMessageId,
         }),
       },
     );
     assert.equal(writeResponse.status, 200, await writeResponse.text());
+
+    // Agent Run principals can move any block in a Channel they can write to, inspect provenance, and revert once.
+    const moveBase = `/api/channels/${encodeURIComponent(openChannelId)}/messages/${encodeURIComponent(messageId)}`;
+    const moveResponse = await worker.fetch(`${moveBase}/move`, {
+      method: "POST",
+      headers: agentHeaders,
+      body: JSON.stringify({ afterMessageId: agentMessageId }),
+    });
+    const moved = await moveResponse.json();
+    assert.equal(moveResponse.status, 200, JSON.stringify(moved));
+    assert.equal(moved.ok, true);
+    assert.equal(moved.move?.targetKind, "after");
+
+    const movesResponse = await worker.fetch(`${moveBase}/moves`, { headers: agentHeaders });
+    const movesPayload = await movesResponse.json();
+    assert.equal(movesResponse.status, 200, JSON.stringify(movesPayload));
+    assert.equal(movesPayload.moves?.length, 1);
+
+    const revertResponse = await worker.fetch(`${moveBase}/move/revert`, {
+      method: "POST",
+      headers: agentHeaders,
+    });
+    const reverted = await revertResponse.json();
+    assert.equal(revertResponse.status, 200, JSON.stringify(reverted));
+    assert.equal(reverted.move?.targetKind, "revert");
+
+    const secondRevert = await worker.fetch(`${moveBase}/move/revert`, {
+      method: "POST",
+      headers: agentHeaders,
+    });
+    const secondRevertBody = await secondRevert.json();
+    assert.equal(secondRevert.status, 409, JSON.stringify(secondRevertBody));
+    assert.equal(secondRevertBody.code, "move_already_reverted");
 
     const otherSpaceResponse = await worker.fetch("/api/spaces", {
       method: "POST",

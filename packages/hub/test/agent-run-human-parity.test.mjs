@@ -14,6 +14,11 @@ test("an Agent Run reaches the Human collaboration routes by default", () => {
   assert.equal(allowed("PATCH", "/api/channels/channel-2/messages/message-1"), true, "edit its message");
   assert.equal(allowed("DELETE", "/api/channels/channel-2/messages/message-1"), true, "delete its message");
   assert.equal(allowed("POST", "/api/channels/channel-2/messages/message-1/reactions"), true, "react to a message");
+  assert.equal(allowed("POST", "/api/channels/channel-2/messages/message-1/move"), true, "move a message block");
+  assert.equal(allowed("POST", "/api/channels/channel-2/messages/message-1/move/revert"), true, "revert a block move");
+  assert.equal(allowed("GET", "/api/channels/channel-2/messages/message-1/moves"), true, "inspect block move history");
+  assert.equal(allowed("DELETE", "/api/channels/channel-2/messages/message-1/move"), false);
+  assert.equal(allowed("POST", "/api/channels/channel-2/messages/message-1/moves"), false);
   assert.equal(allowed("POST", "/api/channels/channel-2/pull-requests"), true, "report a pull request it opened");
   assert.equal(allowed("POST", "/api/channels/channel-2/workflow-runs"), true, "follow a workflow run it started");
   assert.equal(allowed("GET", "/api/spaces/space-2/launch-targets"), true, "read the launch catalog");

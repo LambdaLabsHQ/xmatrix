@@ -113,11 +113,7 @@ impl MachineDaemonProbe {
     }
 }
 
-fn machine_report_at_rfc3339() -> String {
-    time::OffsetDateTime::now_utc()
-        .format(&time::format_description::well_known::Rfc3339)
-        .unwrap_or_else(|_| "1970-01-01T00:00:00Z".to_string())
-}
+use crate::instant::now_utc_rfc3339_or_epoch as machine_report_at_rfc3339;
 
 /// A text frame comes from the Durable Object that holds this socket, or from
 /// its auto-response to the edge heartbeat, which the platform only gives a

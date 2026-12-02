@@ -281,10 +281,14 @@ test("desktop REPL document view: tail paper draft, positioned provenance collap
   await expectDraft(tailSlot.locator(".composer-textarea").first(), "@antigravity:6:handoff:@");
 });
 
-test("writing under block #40 keeps the viewport at block #40 and places the new block directly below it (P0-4)", async ({ page }) => {
-  const count = 60;
+function buildNumberedDocumentFixture(
+  count: number,
+  bodyOf: (seq: number) => string,
+  channelOverrides: Partial<typeof E2E_CHANNEL> = {},
+) {
   const channel = {
     ...E2E_CHANNEL,
+    ...channelOverrides,
     messageCount: count,
     lastMessageSequence: count,
     updatedAt: at(55),
@@ -295,11 +299,19 @@ test("writing under block #40 keeps the viewport at block #40 and places the new
       messageId: `m-${seq}`,
       channelId: channel.id,
       sequence: seq,
-      body: `Section block #${seq}: architectural note for item ${seq} with enough prose height to scroll naturally.`,
+      body: bodyOf(seq),
       sentAt: new Date(Date.UTC(2026, 11, 1, 20, seq % 60, Math.floor(seq / 60))).toISOString(),
       from: seq % 2 === 0 ? agentSender : E2E_USER_SENDER,
     };
   });
+  return { channel, messages };
+}
+
+test("writing under block #40 keeps the viewport at block #40 and places the new block directly below it (P0-4)", async ({ page }) => {
+  const { channel, messages } = buildNumberedDocumentFixture(
+    60,
+    (seq) => `Section block #${seq}: architectural note for item ${seq} with enough prose height to scroll naturally.`,
+  );
 
   const insertedUnder40 = {
     messageId: "m-under-40",
@@ -477,4 +489,80 @@ test("3-block short document hugs the last block (< 40px), and live arrivals at 
   await expect(tailEditor).toBeFocused();
   await page.keyboard.type("!");
   await expectDraft(tailEditor, "tail draft stays focused!");
+});
+
+test("desktop keeps the in-flow tail draft and Jump to end when a pending approval card is docked", async ({ page }) => {
+  const { channel, messages } = buildNumberedDocumentFixture(
+    60,
+    (seq) => `Block #${seq}: review note with pending cross-space read approval docked outside the scrollport.`,
+    { name: "approvals-and-tail-doc" },
+  );
+  const grant = {
+    id: "grant-doc-tail-1",
+    spaceId: E2E_SPACE.id,
+    ownerUserId: "e2e-user",
+    channelId: channel.id,
+    scope: "space",
+    status: "pending",
+    reason: "Read release notes from sibling Space",
+    agentName: "claude",
+    expiresAt: "2026-12-03T00:00:00.000Z",
+    readCount: 0,
+  };
+
+  await installWorkspaceStubs(page, { spaces: [E2E_SPACE], channels: [channel] });
+  await fixtureJson(page, "approvals-doc-history", `**/api/xmatrix/channels/${channel.id}/history**`, {
+    hasMore: false,
+    messages,
+  });
+  await fixtureJson(page, "approvals-doc-pending", `**/api/xmatrix/channels/${channel.id}/cross-space-read-grants/pending**`, {
+    grants: [grant],
+  });
+  await fixtureJson(page, "approvals-doc-grant", `**/api/xmatrix/spaces/${E2E_SPACE.id}/cross-space-read-grants/${grant.id}`, {
+    grant,
+  });
+
+  await page.goto("/app/personal-sspaceperso/channels/general-cchannelgen");
+  await conversationOpened(page);
+
+  const dock = page.locator(".app-channel-bottom-dock");
+  const tailSlot = page.locator(".app-message-timeline [data-testid='document-tail-slot']");
+  const tailEditor = tailSlot.locator(".composer-textarea").first();
+
+  await expect(dock).toBeVisible();
+  await expect(page.getByRole("region", { name: "Pending approvals" })).toBeVisible();
+  // Desktop never falls back to a floating `.app-composer` outside `.app-message-timeline`.
+  await expect(page.locator(".app-message-surface > .app-composer")).toHaveCount(0);
+  await expect(tailSlot).toBeVisible();
+  await expect(tailSlot).toBeInViewport();
+
+  // Both the tail draft and the last block stay clear above the docked approval card.
+  await expect.poll(async () => {
+    const [tailBox, dockBox] = await Promise.all([tailSlot.boundingBox(), dock.boundingBox()]);
+    return tailBox && dockBox ? dockBox.y - (tailBox.y + tailBox.height) : Number.NEGATIVE_INFINITY;
+  }).toBeGreaterThanOrEqual(-1);
+
+  // Scrolling up to block #20 scrolls the tail draft out of view and surfaces `Jump to end` above the dock.
+  const row20 = page.locator('[id="message:m-20"]');
+  await page.locator(".app-message-timeline").hover();
+  for (let step = 0; step < 30; step += 1) {
+    const inView = (await row20.count()) > 0 && await row20.evaluate((el) => {
+      const r = el.getBoundingClientRect();
+      return r.top >= 80 && r.bottom <= window.innerHeight - 260;
+    }).catch(() => false);
+    if (inView) break;
+    await page.mouse.wheel(0, -480);
+    await page.waitForTimeout(50);
+  }
+  await expect(row20).toBeInViewport();
+  await expect(tailSlot).not.toBeInViewport();
+
+  const jumpToTail = page.getByTestId("timeline-jump-to-tail");
+  await expect(jumpToTail).toBeVisible();
+  const [jumpBox, dockBox] = await Promise.all([jumpToTail.boundingBox(), dock.boundingBox()]);
+  expect(jumpBox!.y + jumpBox!.height).toBeLessThanOrEqual(dockBox!.y + 1);
+
+  await jumpToTail.click();
+  await expect(tailSlot).toBeInViewport();
+  await expect(tailEditor).toBeFocused();
 });

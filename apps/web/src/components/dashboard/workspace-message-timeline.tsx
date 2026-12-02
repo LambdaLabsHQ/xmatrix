@@ -206,6 +206,17 @@ import { SupportHandoffCard, SupportHandoffOffer } from "./support-handoff-card"
 import { threadChipState } from "./thread-chip-state";
 import { HumanAboveViewJump, TIMELINE_ROW_ID_ATTRIBUTE } from "./timeline-human-above";
 import {
+  applyAutoFoldToTimelineRows,
+  summarizeChangesSince,
+  type ChangesSinceSummary,
+} from "./timeline-auto-fold";
+import {
+  BlockChangeBadge,
+  ChangesSinceBanner,
+  CompletedTaskFoldRow,
+  PrLifecycleFoldRow,
+} from "./timeline-auto-fold-rows";
+import {
   adoptTimelineRowHost,
   TIMELINE_OPENING_ROW_ATTRIBUTE,
   TimelineOpeningTail,
@@ -642,17 +653,105 @@ export const MessageTimeline = memo(function MessageTimeline({
   const previousTimelineRef = useRef<{ channelId?: string; itemIds: string[] }>({ itemIds: [] });
   const hasTimelineContent = timeline.length > 0 || Boolean(threadRootMessage);
 
+  const workingCursors = useWorkingCursors();
+  const [expandedAutoFold, setExpandedAutoFold] = useState<{ channelId?: string; ids: Set<string> }>({ ids: new Set() });
+  const expandedAutoFoldIds = useMemo(
+    () => (expandedAutoFold.channelId === channel?.id ? expandedAutoFold.ids : new Set<string>()),
+    [channel?.id, expandedAutoFold],
+  );
+  const toggleAutoFoldGroup = useCallback((groupId: string) => {
+    setExpandedAutoFold((current) => {
+      const base = current.channelId === channel?.id ? new Set(current.ids) : new Set<string>();
+      if (base.has(groupId)) base.delete(groupId);
+      else base.add(groupId);
+      return { channelId: channel?.id, ids: base };
+    });
+  }, [channel?.id]);
+  const expandAutoFoldGroup = useCallback((groupId: string) => {
+    setExpandedAutoFold((current) => {
+      const base = current.channelId === channel?.id ? current.ids : new Set<string>();
+      if (base.has(groupId)) return current;
+      const next = new Set(base);
+      next.add(groupId);
+      return { channelId: channel?.id, ids: next };
+    });
+  }, [channel?.id]);
+
+  // Capture the viewer's arrival read watermark once per channel open so live exposure
+  // advancing `channel.readSequence` does not erase "what changed while you were away".
+  const arrivalWatermarkRef = useRef<{ channelId?: string; readSequence: number; readAt?: string }>({ readSequence: 0 });
+  if (arrivalWatermarkRef.current.channelId !== channel?.id) {
+    arrivalWatermarkRef.current = {
+      channelId: channel?.id,
+      readSequence: typeof channel?.readSequence === "number" && channel.readSequence > 0 ? channel.readSequence : 0,
+    };
+  }
+  if (arrivalWatermarkRef.current.readSequence > 0 && !arrivalWatermarkRef.current.readAt && timeline.length > 0) {
+    let bestSeq = -1;
+    let bestSentAt: string | undefined;
+    for (const item of timeline) {
+      if (typeof item.sequence === "number" && item.sequence <= arrivalWatermarkRef.current.readSequence && item.sequence > bestSeq) {
+        bestSeq = item.sequence;
+        bestSentAt = item.sentAt;
+      }
+    }
+    if (bestSentAt) arrivalWatermarkRef.current.readAt = bestSentAt;
+  }
+  const arrivalReadSequence = arrivalWatermarkRef.current.readSequence;
+  const arrivalReadAt = arrivalWatermarkRef.current.readAt;
+  const [dismissedChangesChannelId, setDismissedChangesChannelId] = useState<string | null>(null);
+  const changesSinceDismissed = Boolean(channel?.id && dismissedChangesChannelId === channel.id);
+  const changesSince = useMemo<ChangesSinceSummary>(() => {
+    if (inPageMargin || arrivalReadSequence <= 0) {
+      return {
+        added: [],
+        edited: [],
+        addedCount: 0,
+        editedCount: 0,
+        totalCount: 0,
+        blockChangeKindById: new Map(),
+        jumpList: [],
+      };
+    }
+    return summarizeChangesSince(timeline, {
+      lastReadSequence: arrivalReadSequence,
+      ...(arrivalReadAt ? { lastReadAt: arrivalReadAt } : {}),
+    });
+  }, [inPageMargin, arrivalReadSequence, arrivalReadAt, timeline]);
+
   const heldRowsRef = useRef<TimelineItem[]>([]);
   const rows = useMemo(() => {
     const baseRows = buildConversationRows(
       timeline.filter((m) => !(onboardingStageOf(m.metadata) === "connect-agents" && m.replyTo && asksByMessage.has(m.replyTo.messageId))),
     );
+    const positionedRows = unifiedDocumentFlow ? foldPositionedPromptProvenance(baseRows) : baseRows;
+    const foldedRows = inPageMargin
+      ? positionedRows
+      : applyAutoFoldToTimelineRows(positionedRows, {
+        executions: invocationQueryData?.executions,
+        activeWorkingPresence: workingCursors,
+        pageEditsByMessage,
+        ...(arrivalReadSequence > 0 ? { lastReadSequence: arrivalReadSequence } : {}),
+        expandedGroupIds: expandedAutoFoldIds,
+        prCollapseMode: "multi_event",
+        requireExecutionOrProcess: true,
+      });
     return (heldRowsRef.current = shareByKey(
       heldRowsRef.current,
-      unifiedDocumentFlow ? foldPositionedPromptProvenance(baseRows) : baseRows,
+      foldedRows,
       (row) => row.id,
     ));
-  }, [timeline, asksByMessage, unifiedDocumentFlow]);
+  }, [
+    timeline,
+    asksByMessage,
+    unifiedDocumentFlow,
+    inPageMargin,
+    invocationQueryData?.executions,
+    workingCursors,
+    pageEditsByMessage,
+    arrivalReadSequence,
+    expandedAutoFoldIds,
+  ]);
   const continuedTurnFailures = useMemo(() => turnFailuresContinuedByLaterSpeech(timeline), [timeline]);
 
   const isThread = Boolean(channel && isThreadChannel(channel));
@@ -798,6 +897,10 @@ export const MessageTimeline = memo(function MessageTimeline({
       || i.folded?.some((e) => e.messageId === messageId)
       || i.connectorResults?.some((e) => e.messageId === messageId));
     if (index < 0) return "unavailable";
+    const matchedRow = rows[index];
+    if (matchedRow?.autoFold?.collapsed) {
+      expandAutoFoldGroup(matchedRow.autoFold.id);
+    }
     readingAnchor.release();
     if (opening) {
       if (jumpStartRef.current.wasInView && timelineRowIsInFullView(resolveTimelineAnchor(anchorHash, container), container)) {
@@ -945,11 +1048,10 @@ export const MessageTimeline = memo(function MessageTimeline({
     stableOnQuestionnaireAnswer, stableOnOpenAgentTrace, stableOnOpenHumanProfile, stableOnOpenInternalAppLink, stableOnJumpToMessage,
   ]);
 
-  const workingCursors = useWorkingCursors();
   const activeCursorsByBlock = useMemo(() => activeAgentCursorsByBlock(workingCursors), [workingCursors]);
   const cursorPartition = useWorkingCursorViewportPartition(timelineScrollRoot, rows, workingCursors);
   const viewerUserId = currentUserIdentityId.replace(/^user:/, "");
-  const renderTimelineRow = (_index: number, message: TimelineItem) => {
+  const renderLeafTimelineRow = (_index: number, message: TimelineItem) => {
     const messageKey = message.messageId || message.id;
     const launchWindow = launchWindowsByMessage.get(messageKey);
     const activeBlockCursors = activeCursorsByBlock.get(messageKey) ?? activeCursorsByBlock.get(message.id);
@@ -961,6 +1063,7 @@ export const MessageTimeline = memo(function MessageTimeline({
     const isWriteTarget = Boolean(
       writeTargetMessageId && (message.messageId === writeTargetMessageId || message.id === writeTargetMessageId),
     );
+    const changeKind = !changesSinceDismissed ? changesSince.blockChangeKindById.get(messageKey) : undefined;
     return (
       <div key={message.id} className="flow-root">
       <div
@@ -968,14 +1071,16 @@ export const MessageTimeline = memo(function MessageTimeline({
         ref={handleTimelineRowMount}
         data-working-cursor-active={hasWorkingCursor ? "true" : undefined}
         data-mobile-write-target={isWriteTarget ? "true" : undefined}
+        data-block-change-kind={changeKind}
         data-timeline-rise-row={Date.now() - (arrivedAt.get(message.id) ?? 0) < TIMELINE_ARRIVAL_FRESH_MS ? "sent" : ""}
         data-exposure-channel={message.channelId ?? channel?.id}
         data-exposure-sequence={typeof message.sequence === "number" && Number.isFinite(message.sequence) && message.sequence > 0 ? message.sequence : undefined}
         className={cn(
           highlightMessageId && (message.messageId === highlightMessageId || message.connectorResults?.some((r) => r.messageId === highlightMessageId))
             && "scroll-mt-20 message-jump-highlight",
-          (Boolean(message.connectorResults?.length) || hasWorkingCursor || isWriteTarget) && "relative",
+          (Boolean(message.connectorResults?.length) || hasWorkingCursor || isWriteTarget || Boolean(changeKind)) && "relative",
           hasWorkingCursor && "group/cursor",
+          changeKind && !cursorBlockTag && "pt-6 [@media(hover:hover)]:pt-0",
         )}
       >
         {/* Active Agent working cursor or Write-Here target: thin left inset side accent line + sticky text-only top-right margin tag (no avatar). */}
@@ -1006,6 +1111,11 @@ export const MessageTimeline = memo(function MessageTimeline({
             >
               {cursorBlockTag.text}
             </span>
+          </div>
+        )}
+        {changeKind && !cursorBlockTag && (
+          <div className="pointer-events-none absolute top-0.5 right-[var(--mobile-content-inset,1.75rem)] z-10 md:right-5">
+            <BlockChangeBadge kind={changeKind} />
           </div>
         )}
         {/* A receipt drawn on its command is reached at the command's row. */}
@@ -1049,6 +1159,36 @@ export const MessageTimeline = memo(function MessageTimeline({
           onJumpToMessage={stableOnJumpToMessage}
         />
       </div>
+      </div>
+    );
+  };
+
+  const renderTimelineRow = (_index: number, message: TimelineItem) => {
+    const fold = message.autoFold;
+    if (!fold) return renderLeafTimelineRow(_index, message);
+    const maxSeq = Math.max(
+      0,
+      ...fold.items.map((item) => (typeof item.sequence === "number" && Number.isFinite(item.sequence) ? item.sequence : 0)),
+    );
+    return (
+      <div
+        key={message.id}
+        id={messageAnchorId(message)}
+        {...{ [TIMELINE_ROW_ID_ATTRIBUTE]: message.id }}
+        ref={handleTimelineRowMount}
+        data-exposure-channel={message.channelId ?? channel?.id}
+        data-exposure-sequence={maxSeq > 0 ? maxSeq : undefined}
+      >
+        {fold.kind === "completed_task" ? (
+          <CompletedTaskFoldRow
+            entry={fold}
+            channelId={channel?.id}
+            onToggle={toggleAutoFoldGroup}
+            renderItem={(child) => renderLeafTimelineRow(_index, child)}
+          />
+        ) : (
+          <PrLifecycleFoldRow entry={fold} onToggle={toggleAutoFoldGroup} />
+        )}
       </div>
     );
   };
@@ -1211,6 +1351,15 @@ export const MessageTimeline = memo(function MessageTimeline({
               style={bottomDockReserveStyle}
               className="app-message-timeline-frame relative flex min-h-0 flex-1 flex-col bg-card"
             >
+              {!inPageMargin && !changesSinceDismissed && changesSince.totalCount > 0 && (
+                <div className="shrink-0 border-b border-border/50 bg-card">
+                  <ChangesSinceBanner
+                    summary={changesSince}
+                    onJumpToBlock={stableOnJumpToMessage}
+                    onDismiss={() => setDismissedChangesChannelId(channel?.id ?? null)}
+                  />
+                </div>
+              )}
               {!inPageMargin && (
                 <div
                   data-timeline-top-slot

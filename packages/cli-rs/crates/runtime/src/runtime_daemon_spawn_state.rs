@@ -255,16 +255,6 @@ fn daemon_registry_audit_log_path() -> PathBuf {
         .join("daemon-registry.log")
 }
 
-fn set_daemon_private_file_permissions(path: &Path) {
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt as _;
-        let _ = std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o600));
-    }
-    #[cfg(not(unix))]
-    let _ = path;
-}
-
 fn set_daemon_private_dir_permissions(path: &Path) {
     #[cfg(unix)]
     {
@@ -275,22 +265,7 @@ fn set_daemon_private_dir_permissions(path: &Path) {
     let _ = path;
 }
 
-fn write_daemon_private_file(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
-    let mut options = OpenOptions::new();
-    options.create(true).truncate(true).write(true);
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::OpenOptionsExt as _;
-        options.mode(0o600);
-    }
-    let mut file = options.open(path)?;
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt as _;
-        file.set_permissions(std::fs::Permissions::from_mode(0o600))?;
-    }
-    file.write_all(bytes)
-}
+use xmatrix_cli_core::config::write_private_file as write_daemon_private_file;
 
 fn append_daemon_registry_audit(event: &str) {
     if cfg!(test) {
@@ -387,17 +362,7 @@ fn persist_daemon_run_sidecar(run: &PersistedDaemonRun) -> bool {
     let Ok(bytes) = serde_json::to_vec_pretty(run) else {
         return false;
     };
-    let tmp_path = config::unique_temporary_path(&path);
-    if write_daemon_private_file(&tmp_path, &bytes).is_err() {
-        let _ = std::fs::remove_file(&tmp_path);
-        return false;
-    }
-    if config::replace_file_atomically(&tmp_path, &path).is_err() {
-        let _ = std::fs::remove_file(&tmp_path);
-        return false;
-    }
-    set_daemon_private_file_permissions(&path);
-    true
+    config::write_private_file_atomically(&path, &bytes).is_ok()
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -590,15 +555,7 @@ fn persist_daemon_ready_state(profile_manager: &ProfileManager) -> error::Result
         "profileInitializationSummary": profile_summary,
         "updatedAt": config::unix_now_secs().to_string(),
     }))?;
-    let temporary = config::unique_temporary_path(&path);
-    if let Err(err) = write_daemon_private_file(&temporary, &bytes)
-        .and_then(|()| config::replace_file_atomically(&temporary, &path))
-    {
-        let _ = std::fs::remove_file(&temporary);
-        return Err(CliError::Io(err));
-    }
-    set_daemon_private_file_permissions(&path);
-    Ok(())
+    config::write_private_file_atomically(&path, &bytes).map_err(CliError::Io)
 }
 
 fn seal_daemon_host_update_recovery(profile_manager: &ProfileManager) -> error::Result<()> {
@@ -785,13 +742,7 @@ fn persist_daemon_auth_broker_state(url: &str, session_reload_capability: &str) 
             return;
         }
     };
-    let tmp_path = config::unique_temporary_path(&path);
-    if let Err(err) = write_daemon_private_file(&tmp_path, &bytes).and_then(|()| {
-        config::replace_file_atomically(&tmp_path, &path)?;
-        set_daemon_private_file_permissions(&path);
-        Ok(())
-    }) {
-        let _ = std::fs::remove_file(&tmp_path);
+    if let Err(err) = config::write_private_file_atomically(&path, &bytes) {
         eprintln!(
             "{} failed to persist daemon auth broker state: {err}",
             "⚠".yellow().bold()
@@ -892,7 +843,6 @@ fn persist_daemon_run_registry_locked(guard: &HashMap<String, DaemonRunChild>) -
             ));
             return false;
         }
-    let tmp_path = config::unique_temporary_path(&path);
     let bytes = match serde_json::to_vec_pretty(&runs) {
         Ok(bytes) => bytes,
         Err(err) => {
@@ -906,10 +856,7 @@ fn persist_daemon_run_registry_locked(guard: &HashMap<String, DaemonRunChild>) -
             return false;
         }
     };
-    if let Err(err) = write_daemon_private_file(&tmp_path, &bytes)
-        .and_then(|()| config::replace_file_atomically(&tmp_path, &path))
-    {
-        let _ = std::fs::remove_file(&tmp_path);
+    if let Err(err) = config::write_private_file_atomically(&path, &bytes) {
         eprintln!(
             "{} failed to persist daemon run registry: {err}",
             "⚠".yellow().bold()
