@@ -25,8 +25,8 @@ function SenderBadge({ message }: { message: GmailMessage }) {
   const [Icon, tone, label] = message.sender === "verified" ? [ShieldCheck, "secondary", "Verified sender"] as const
     : message.sender === "failed" ? [ShieldAlert, "alert", `Failed ${message.failedChecks.join(" · ")} — may be forged`] as const
       : [ShieldQuestion, "attention", "Sender not verified"] as const;
-  return <span className={statusInkClass(tone, "app-gmail-card-sender")} title={`Gmail checks: ${message.senderChecks}`}>
-    <Icon aria-hidden="true" />{label}
+  return <span className={statusInkClass(tone, "app-gmail-card-sender inline-flex items-center gap-[5px] self-start text-[12px] font-[550]")} title={`Gmail checks: ${message.senderChecks}`}>
+    <Icon aria-hidden="true" className="size-[13px] flex-none" />{label}
   </span>;
 }
 
@@ -49,41 +49,43 @@ export function GmailMessageCard({ message }: { message: GmailMessage }) {
     if ((event.target as Element).closest("a, button") || !document.getSelection()?.isCollapsed) return;
     window.open(gmailUrl, "_blank", "noopener,noreferrer");
   };
-  return <article className="app-gmail-card app-gmail-card-opens" data-testid="gmail-message-card" title="Open in Gmail"
+  return <article
+    className="app-gmail-card app-gmail-card-opens mt-1.5 flex cursor-pointer flex-col gap-2 rounded-[12px] border border-[color-mix(in_oklab,var(--foreground)_9%,transparent)] bg-background px-4 pt-3.5 pb-3 shadow-[0_1px_2px_color-mix(in_oklab,var(--foreground)_6%,transparent),0_6px_18px_-10px_color-mix(in_oklab,var(--foreground)_18%,transparent)] transition-[background-color,border-color] duration-120 ease-in-out hover:border-[color-mix(in_oklab,var(--foreground)_16%,transparent)] hover:bg-[color-mix(in_oklab,var(--foreground)_3%,var(--background))]"
+    data-testid="gmail-message-card" title="Open in Gmail"
     onClick={openInGmail}>
-    <header className="app-gmail-card-head">
-      <span className="app-gmail-card-avatar" aria-hidden="true">{initial}</span>
-      <div className="app-gmail-card-who">
-        <p className="app-gmail-card-from">
-          <span className="app-gmail-card-name">{sender}</span>
-          {when.label && <time className="app-gmail-card-date" title={when.title}>{when.label}</time>}
+    <header className="app-gmail-card-head flex min-w-0 items-center gap-[11px]">
+      <span className="app-gmail-card-avatar grid size-9 flex-none place-items-center rounded-full bg-foreground text-[15px] font-[650] text-background shadow-[0_0_0_2px_var(--background),0_0_0_3px_color-mix(in_oklab,var(--foreground)_14%,transparent)]" aria-hidden="true">{initial}</span>
+      <div className="app-gmail-card-who min-w-0 flex-1">
+        <p className="app-gmail-card-from flex items-baseline gap-2.5 text-[14px] leading-[1.35]">
+          <span className="app-gmail-card-name min-w-0 truncate font-[650]">{sender}</span>
+          {when.label && <time className="app-gmail-card-date ml-auto flex-none text-[12px] text-muted-foreground tabular-nums" title={when.title}>{when.label}</time>}
         </p>
-        <p className="app-gmail-card-meta">
+        <p className="app-gmail-card-meta flex flex-wrap gap-x-2 text-[12px] leading-[1.4] text-muted-foreground [overflow-wrap:anywhere] [&>span+span]:before:mr-2 [&>span+span]:before:content-['·']">
           {message.fromName && <span>{message.fromAddress}</span>}
           {(message.mailbox || message.to) && <span>to {message.mailbox || message.to}</span>}
         </p>
       </div>
     </header>
-    <h4 className="app-gmail-card-subject">
+    <h4 className="app-gmail-card-subject mt-1 text-[16px] font-[650] leading-[1.3] tracking-[-0.01em] [overflow-wrap:anywhere]">
       <a href={gmailUrl} target="_blank" rel="noopener noreferrer" className="sr-only">Open in Gmail: </a>
       {message.subject || "(no subject)"}
     </h4>
     <SenderBadge message={message} />
-    {message.body ? <div className={`app-gmail-card-body${longBody && !bodyOpen ? " app-gmail-card-body-folded" : ""}`}>
-      {message.body}{message.bodyTruncated && bodyOpen && <span className="app-gmail-card-note"> … truncated</span>}
-    </div> : <p className="app-gmail-card-note">No text in this message</p>}
-    {longBody && <button type="button" className="app-gmail-card-toggle" onClick={() => setBodyOpen(open => !open)}>
+    {message.body ? <div className={`app-gmail-card-body mt-0.5 text-[14px] leading-[1.55] whitespace-pre-wrap [overflow-wrap:anywhere]${longBody && !bodyOpen ? " app-gmail-card-body-folded max-h-[9.5rem] overflow-hidden [mask-image:linear-gradient(to_bottom,#000_60%,transparent)]" : ""}`}>
+      {message.body}{message.bodyTruncated && bodyOpen && <span className="app-gmail-card-note flex items-center gap-[5px] text-[12px] text-muted-foreground"> … truncated</span>}
+    </div> : <p className="app-gmail-card-note flex items-center gap-[5px] text-[12px] text-muted-foreground">No text in this message</p>}
+    {longBody && <button type="button" className="app-gmail-card-toggle self-start text-[12.5px] font-semibold text-muted-foreground hover:text-foreground" onClick={() => setBodyOpen(open => !open)}>
       {bodyOpen ? "Show less" : "Show full message"}
     </button>}
-    {message.incomplete && <p className="app-gmail-card-note"><Paperclip aria-hidden="true" />Some parts of this message are not shown</p>}
-    {message.links.length > 0 && <footer className="app-gmail-card-links">
+    {message.incomplete && <p className="app-gmail-card-note flex items-center gap-[5px] text-[12px] text-muted-foreground"><Paperclip aria-hidden="true" className="size-3" />Some parts of this message are not shown</p>}
+    {message.links.length > 0 && <footer className="app-gmail-card-links mt-1 flex flex-wrap items-center gap-1.5 border-t border-[color-mix(in_oklab,var(--foreground)_7%,transparent)] pt-2.5">
       {links.map(link => <a key={link.url} href={link.url} target="_blank" rel="noopener noreferrer nofollow"
-        referrerPolicy="no-referrer" className="app-gmail-card-link" title={link.url}>
-        <span className="app-gmail-card-link-label">{link.label || new URL(link.url).pathname.replace(/^\/$/u, "") || link.host}</span>
-        <span className="app-gmail-card-link-host">{link.host}</span>
-        <ArrowUpRight aria-hidden="true" />
+        referrerPolicy="no-referrer" className="app-gmail-card-link inline-flex max-w-full items-center gap-1.5 rounded-full bg-[color-mix(in_oklab,var(--foreground)_5%,transparent)] py-[3px] pr-2 pl-2.5 text-[12.5px] leading-[1.4] transition-colors duration-150 hover:bg-[color-mix(in_oklab,var(--foreground)_9%,transparent)]" title={link.url}>
+        <span className="app-gmail-card-link-label min-w-0 max-w-64 truncate font-[550]">{link.label || new URL(link.url).pathname.replace(/^\/$/u, "") || link.host}</span>
+        <span className="app-gmail-card-link-host flex-none text-muted-foreground">{link.host}</span>
+        <ArrowUpRight aria-hidden="true" className="size-3 flex-none text-muted-foreground" />
       </a>)}
-      {message.links.length > LINK_FOLD && <button type="button" className="app-gmail-card-toggle"
+      {message.links.length > LINK_FOLD && <button type="button" className="app-gmail-card-toggle self-start text-[12.5px] font-semibold text-muted-foreground hover:text-foreground"
         onClick={() => setLinksOpen(open => !open)}>
         {linksOpen ? "Fewer links" : `${message.links.length - LINK_FOLD} more links`}
       </button>}

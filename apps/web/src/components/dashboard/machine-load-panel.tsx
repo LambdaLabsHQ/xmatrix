@@ -34,22 +34,24 @@ export function MachineLoadGlance({ machine, now }: { machine: MachineSummary; n
 }
 
 /** The glance bars themselves; the Machine tag's hover card shows the same ones. */
-export function MachineLoadGlanceBars({ glance, label, testId = "machine-load-glance" }: {
+export function MachineLoadGlanceBars({ glance, label, testId = "machine-load-glance", fullWidth = false, inverted = false }: {
   glance: readonly { key: string; label: string; percent: number; detail?: string }[];
-  label?: string; testId?: string;
+  label?: string; testId?: string; fullWidth?: boolean; inverted?: boolean;
 }) {
   if (!glance.length) return null;
   return (
-    <span role="img" className="app-machine-load-glance" data-testid={testId}
+    <span role="img" className={cn("app-machine-load-glance flex shrink-0 items-end gap-2", fullWidth && "w-full max-w-[7.5rem]")} data-testid={testId}
       aria-label={label ?? glance.map((reading) => `${reading.label} ${reading.percent}%`).join(", ")}>
       {glance.map((reading) => (
-        <span key={reading.key} className="app-machine-load-glance-item" title={reading.detail} aria-hidden="true">
-          <span className="app-machine-load-glance-label">
-            <span>{reading.label}</span>
-            <span className="app-machine-load-glance-value font-semibold tabular-nums">{reading.percent}%</span>
+        <span key={reading.key} className={cn("app-machine-load-glance-item flex flex-col gap-1", fullWidth ? "w-full min-w-0" : "min-w-[50px]")} title={reading.detail} aria-hidden="true">
+          <span className={cn("app-machine-load-glance-label flex items-baseline justify-between gap-1.5 text-[10px] leading-[1.1] whitespace-nowrap",
+            inverted ? "text-[color-mix(in_oklab,var(--background)_65%,transparent)]" : "text-[var(--app-panel-ink-faint,var(--muted-foreground))]")}>
+            <span className="min-w-0 truncate">{reading.label}</span>
+            <span className={cn("app-machine-load-glance-value shrink-0 font-semibold tabular-nums", inverted ? "text-background" : "text-foreground")}>{reading.percent}%</span>
           </span>
-          <span className="app-machine-load-glance-track">
-            <span className="app-usage-meter-fill app-machine-load-glance-fill" data-tone={meterTone(reading.percent)}
+          <span className={cn("app-machine-load-glance-track block h-1 overflow-hidden rounded-full",
+            inverted ? "bg-[color-mix(in_oklab,var(--background)_22%,transparent)]" : "bg-[color-mix(in_oklab,var(--foreground)_10%,transparent)]")}>
+            <span className="app-usage-meter-fill app-machine-load-glance-fill block h-full rounded-full transition-[width] duration-500 ease-out" data-tone={meterTone(reading.percent)}
               style={{ width: `${Math.max(reading.percent, 4)}%` }} />
           </span>
         </span>

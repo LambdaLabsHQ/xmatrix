@@ -95,10 +95,6 @@
   border-color: transparent !important;
 }
 
-:is(.xmatrix-app, .site-canvas) .app-liquid-glass-surface.app-liquid-glass-surface {
-  border-color: transparent !important;
-}
-
 :is(.xmatrix-app, .site-canvas) .app-liquid-glass-surface.app-liquid-glass-surface.app-liquid-glass-fill::before,
 .xmatrix-app :is(.app-agent-work-action-menu):not(.message-image-attachment):not(.composer-image-attachment)::before {
   content: "" !important;
@@ -147,13 +143,6 @@
 }
 
 
-/* wood-era light: the liquid is in the LENS — defocus the grain under the
-   pane (clear heart, no frost) */
-html[data-app-theme="wood"] :is(.xmatrix-app, .site-canvas) .app-liquid-glass-surface.app-liquid-glass-surface.app-liquid-glass-fill {
-  -webkit-backdrop-filter: var(--app-liquid-backdrop-filter, var(--app-liquid-material) var(--app-liquid-lens,) var(--app-liquid-vibrancy)) !important;
-  backdrop-filter: var(--app-liquid-backdrop-filter, var(--app-liquid-material) var(--app-liquid-lens,) var(--app-liquid-vibrancy)) !important;
-}
-
 /* On-slab glass: same fill tokens as every other surface, but no nested
    backdrop-filter. A second compositor surface on the wood sidebar paints a
    white strip under 32px rows. Opt in with .app-glass-on-slab, or by being a
@@ -183,16 +172,12 @@ html[data-app-theme] .xmatrix-app.xmatrix-app.xmatrix-app .app-sidebar.app-sideb
 }
 
 @utility app-card-backdrop-recipe {
-  -webkit-backdrop-filter: blur(10px) saturate(1.12);
-  backdrop-filter: blur(10px) saturate(1.12);
   -webkit-backdrop-filter: blur(0.5px) saturate(1.12) contrast(1.01) !important;
   backdrop-filter: blur(0.5px) saturate(1.12) contrast(1.01) !important;
   box-shadow: var(--app-glass-edge) !important;
 }
 
 @utility app-glass-filter-recipe {
-  -webkit-backdrop-filter: var(--app-glass-filter-soft);
-  backdrop-filter: var(--app-glass-filter-soft);
   -webkit-backdrop-filter: var(--app-glass-filter) !important;
   backdrop-filter: var(--app-glass-filter) !important;
 }

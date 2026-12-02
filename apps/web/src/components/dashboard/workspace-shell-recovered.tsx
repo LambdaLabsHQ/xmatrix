@@ -2156,11 +2156,11 @@ function MachineLoadTag({ tag, name, label, glance, onOpen }: {
       {glance && tip.open && typeof document !== "undefined"
         ? createPortal(
             <span ref={tip.ref} role="tooltip" data-machine-load-tip {...tip.tipProps}
-              className={cn("xmatrix-app app-goal-status-tooltip app-hint-tooltip app-machine-load-tip",
-                open && "app-machine-load-tip-link")}
+              className={cn("xmatrix-app app-goal-status-tooltip app-hint-tooltip app-machine-load-tip flex flex-col gap-2 whitespace-nowrap",
+                open && "app-machine-load-tip-link pointer-events-auto cursor-pointer")}
               onClick={open}>
-              {name ? <span className="app-machine-load-tip-name">{name}</span> : null}
-              <MachineLoadGlanceBars glance={glance} />
+              {name ? <span className="app-machine-load-tip-name font-[650]">{name}</span> : null}
+              <MachineLoadGlanceBars glance={glance} inverted />
             </span>,
             document.body
           )

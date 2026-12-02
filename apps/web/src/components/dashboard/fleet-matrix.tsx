@@ -105,7 +105,7 @@ export function FleetCellAgentReadout({ cell }: { cell: Extract<FleetMatrixCell,
         <ToolStateDot state={cell.state === "offline" ? "running" : cell.state} />
         <span className="min-w-0 truncate">{cell.label}</span>
       </span>
-      {meter.length > 0 && <MachineLoadGlanceBars glance={meter} testId="agent-usage-glance"
+      {meter.length > 0 && <MachineLoadGlanceBars glance={meter} testId="agent-usage-glance" fullWidth
         label={cell.usage.map((reading) => reading.detail).join(", ")} />}
     </>
   );

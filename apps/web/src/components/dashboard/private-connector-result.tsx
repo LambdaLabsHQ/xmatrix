@@ -65,11 +65,11 @@ export function PrivateConnectorResult({ channelId, messageId, ownerUserId, owne
   return <div>
     {email && <div data-testid="private-connector-result"><GmailMessageCard message={email} /></div>}
     {/* Once the original is shown, the header's lock says who can see it; only a missing original needs words. */}
-    {detail === undefined && <p className="app-connector-receipt-private"><Lock aria-hidden="true" />
+    {detail === undefined && <p className="app-connector-receipt-private mt-[3px] flex items-center gap-1.5 pl-[22px] text-[12.5px] text-muted-foreground"><Lock aria-hidden="true" className="size-3 flex-none" />
       {owns ? unavailable ? "Private result is unavailable" : "Loading private result…"
         : `Private result · visible to ${ownerName ?? "its owner"} and the Agent that ran it`}
     </p>}
-    {result && <div className="app-connector-receipt-detail">
+    {result && <div className="app-connector-receipt-detail mt-[3px] pl-[22px] [overflow-wrap:anywhere]">
       <div data-testid="private-connector-result" className="max-h-80 overflow-auto [overflow-wrap:anywhere]">
         <RichMessageContent body={result.body} components={PRIVATE_RESULT_COMPONENTS} />
       </div>
