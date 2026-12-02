@@ -193,6 +193,8 @@ async fn cmd_external_inner(
     // What a turn is doing is reported live to whoever watches its Channel
     // (runtime_live_output), as far as the backend reports it to this runtime.
     runtime_capabilities.push(protocol::AGENT_RUNTIME_LIVE_OUTPUT.to_string());
+    runtime_capabilities.push(protocol::AGENT_RUNTIME_TURN_INTERRUPT.to_string());
+    runtime_capabilities.push(protocol::AGENT_RUNTIME_QUEUED_CONTROL_SWITCH.to_string());
     if use_codex_app_backend(tool) {
         runtime_capabilities.extend(["agent_turn_retry".into(), "agent_turn_retry_channel_message".into()]);
     }
@@ -2051,6 +2053,14 @@ impl ChannelControlledRuntime for AcpRun<'_> {
         self.presence()
     }
 
+    fn current_model(&self) -> Option<String> {
+        self.app.current_model().map(ToString::to_string)
+    }
+
+    fn current_effort(&self) -> Option<String> {
+        self.app.current_effort().map(ToString::to_string)
+    }
+
     async fn parameter_control(
         &mut self,
         command: crate::harness_parameters::ParameterCommand,
@@ -2635,6 +2645,11 @@ async fn submit_acp_turn_interruptible(
 ) -> error::Result<CodexTurnResult> {
     let display_name = app.config.display_name.clone();
     let inline_prompt_images = app.config.inline_prompt_images;
+    let active_model = app
+        .current_model()
+        .or(model)
+        .map(ToString::to_string);
+    let active_effort = app.current_effort().map(ToString::to_string);
     let interrupter = app.interrupter()?;
     let turn = app.submit_turn(
         text,
@@ -2646,11 +2661,38 @@ async fn submit_acp_turn_interruptible(
         trace_channel_id,
         Some(runtime_state),
     );
-    await_turn_with_events(turn, event_rx, pending_events, async |event| {
+    await_turn_with_event_queue(turn, event_rx, pending_events, async |event, pending| {
         let relay = trace_relay.map(|relay| relay.as_ref());
         if reassert_busy_on_reconnect(event, relay, trace_channel_id, || {
             PresencePatch::usage(latest_usage.clone()).runtime_state(Some(runtime_state.snapshot()))
         }) {
+            return true;
+        }
+        if handle_busy_control_switch_event(
+            relay,
+            event,
+            active_model.as_deref(),
+            active_effort.as_deref(),
+            pending,
+        ) {
+            return true;
+        }
+        if let Some(interrupt_request_id) = active_turn_interrupt_request(event, trace_channel_id) {
+            interrupter
+                .cancel_questions_with_reason(Some("interrupted"))
+                .await;
+            if let Err(err) = interrupter.interrupt_active_turn().await {
+                eprintln!(
+                    "{} {display_name} ACP interrupt failed: {err}",
+                    "⚠".yellow().bold()
+                );
+            }
+            pending.push_back(
+                agent_instance_connection::AgentInstanceConnectionEvent::SettledTurnInterrupt {
+                    request_id: interrupt_request_id,
+                    execution_id: None,
+                },
+            );
             return true;
         }
         // A card answer goes to the question the agent waits on, and the
@@ -2934,7 +2976,11 @@ impl AcpInterrupter {
 
     /// Cancel every parked elicitation: the person typed a message instead.
     pub(crate) async fn cancel_questions(&self) {
-        for (id, params) in self.questions.drain() {
+        self.cancel_questions_with_reason(None).await;
+    }
+
+    pub(crate) async fn cancel_questions_with_reason(&self, reason: Option<&str>) {
+        for (id, params) in self.questions.drain_with_reason(reason) {
             let cancelled = crate::runtime_harness_questions::acp_permission_outcome(&params, None)
                 .unwrap_or_else(|| serde_json::json!({ "action": "cancel" }));
             let _ = write_acp_message(&self.write, &acp_result(id, cancelled)).await;

@@ -453,13 +453,19 @@ impl ClaudeStreamInterrupter {
     /// Withdraw every parked question: a message the person typed instead
     /// supersedes them, and Claude must not wait on a card any longer.
     pub(crate) async fn cancel_questions(&self) {
-        for parked in self.controls.questions.drain() {
+        self.cancel_questions_with_reason(None).await;
+    }
+
+    pub(crate) async fn cancel_questions_with_reason(&self, reason: Option<&str>) {
+        let message = if reason == Some("interrupted") {
+            "This turn was interrupted; the question card was cancelled."
+        } else {
+            "The person answered in the channel instead of on the question card; their message follows."
+        };
+        for parked in self.controls.questions.drain_with_reason(reason) {
             write_claude_control_line(
                 &self.stdin,
-                &claude_permission_response(
-                    &parked.request_id,
-                    Err("The person answered in the channel instead of on the question card; their message follows."),
-                ),
+                &claude_permission_response(&parked.request_id, Err(message)),
             )
             .await;
         }

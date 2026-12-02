@@ -38,12 +38,18 @@ export interface AgentControlInvocation extends AgentControlCommand {
 export type AgentControlOutcomeRecord = Pick<AgentControlCommand, "kind" | "target"> & (
   | { status: "switched"; selected: string;
       /** The Instance rests: it starts on `selected` when it next wakes. */
-      onWake?: true }
+      onWake?: true;
+      /** The Instance is busy: `selected` takes effect at the next turn boundary. */
+      nextTurn?: true;
+      /** Human-readable status text (updated in place when queued switch lands). */
+      summary?: string }
   | { status: "catalog"; current?: string; options: string[]; usedUp?: AgentControlUsedUpOption[] }
   | { status: "no_instance" }
   | { status: "error"; message: string; quotaExhausted?: AgentControlQuotaExhausted;
       /** The Instance is still starting: the same statement works once it runs. */
-      starting?: true });
+      starting?: true;
+      /** Human-readable status text when a queued switch fails at turn boundary. */
+      summary?: string });
 
 /** An offered model whose provider quota is used up, and when it is next back. */
 export interface AgentControlUsedUpOption { option: string; resetsAt: string }

@@ -3,9 +3,11 @@ import { SWITCH_CONTINUATION_FRAME_CAPABILITY } from "../product-agent-model-eff
 import { plainDeliveryRecord } from "./delivery-record";
 import {
   AGENT_RUNTIME_LIVE_OUTPUT,
+  AGENT_RUNTIME_TURN_INTERRUPT,
   type AgentInstanceClientMessage,
   type AgentInstanceConnectMessage,
   type AgentInstanceServerMessage,
+  type AgentTurnInterruptOutcome,
 } from "@xmatrix/protocol/connections/agent-instance";
 import {
   CLIENT_UPGRADE_REQUIRED_CLOSE_CODE,
@@ -74,6 +76,8 @@ type Message<Type extends AgentInstanceClientMessage["type"]> = Extract<
  * response, so retain enough server-side headroom for both phases.
  */
 export const AGENT_INSTANCE_CONTROL_SWITCH_TIMEOUT_MS = 30_000;
+/** How long a standalone turn interrupt waits for the harness to settle before reporting still-running (never escalates to stop). */
+export const AGENT_INSTANCE_TURN_INTERRUPT_TIMEOUT_MS = 15_000;
 /** How long a switch addressed to an Instance that is still starting waits for its first report:
  * with the switch itself it stays inside the background budget the command is answered in. */
 export const AGENT_INSTANCE_STARTING_SWITCH_WAIT_MS = 15_000;
@@ -134,9 +138,9 @@ export interface AgentInstanceRuntimeSession {
   presentation?: AgentInstancePresentation;
 }
 
-/** One live model/effort switch and the exact Instance answer it is waiting for. */
+/** One live model/effort/interrupt control request and the exact Instance answer it is waiting for. */
 export interface AgentInstanceControlSwitchBinding {
-  kind: "model" | "effort";
+  kind: "model" | "effort" | "interrupt";
   ownerUserId: string;
   agentId: string;
   runId: string;
@@ -149,6 +153,19 @@ export interface AgentInstanceControlSwitchResult {
   error?: string;
   /** The switch cancelled a turn that was running. */
   interruptedTurn?: boolean;
+  /** The Instance was busy: switch was queued for the next turn boundary. */
+  queued?: boolean;
+  /** Outcome for `kind: "interrupt"`. */
+  interruptOutcome?: AgentTurnInterruptOutcome;
+  executionId?: string;
+}
+
+export interface AgentInstanceTurnInterruptOutcome {
+  status: AgentTurnInterruptOutcome | "no_instance";
+  instanceId?: string;
+  mentionTarget?: string;
+  executionId?: string;
+  message?: string;
 }
 
 export type AgentInstanceControlSwitchOutcome = import("../product-agent-model-effort").ProductAgentControlOutcome;
@@ -166,6 +183,8 @@ export interface AgentInstanceLiveOutputHandler {
   frame(session: Readonly<AgentInstanceRuntimeSession>, message: Message<"live_output">): void;
   /** How long the Channel is still watched, in milliseconds; zero when it is not. */
   wantedForMs(channelId: string): number;
+  /** Clear active working presence for an Instance once its turn settles idle or interrupted. */
+  clearAgent?(instanceId: string, channelId: string): void;
 }
 
 export interface AgentInstanceSocketBackend {
@@ -555,7 +574,7 @@ export class AgentInstanceRuntimeTransport {
     const catalog = routingModelOptions(session.presentation?.models);
     const options = input.kind === "model"
       ? catalog.map((option) => option.model)
-      : routingModelEffortOptions(catalog, session.presentation?.model);
+      : routingModelEffortOptions(catalog, session.presentation?.pendingModel ?? session.presentation?.model);
     const current = input.kind === "model"
       ? session.presentation?.model
       : session.presentation?.effort;
@@ -634,7 +653,114 @@ export class AgentInstanceRuntimeTransport {
         ...continuation,
       };
     }
-    return { status: "switched", selected: confirmed, ...continuation };
+    return {
+      status: "switched",
+      selected: confirmed,
+      ...(result.queued
+        ? {
+            instanceId: session.run.instanceId,
+            nextTurn: true as const,
+            switchRequestId: requestId,
+            ...(current ? { previousValue: current } : {}),
+            summary: `下一轮起用 ${confirmed}`,
+          }
+        : {}),
+      ...continuation,
+    };
+  }
+
+  /**
+   * Interrupt one live Instance's active turn without stopping its Run or
+   * closing its socket. Times out after 15s reporting still-running and never
+   * escalates to `/stop`.
+   */
+  async interruptInstanceTurn(input: {
+    channelId: string;
+    target?: string;
+    instanceId?: string;
+    reason?: string;
+    all?: boolean;
+    timeoutMs?: number;
+  }): Promise<AgentInstanceTurnInterruptOutcome[]> {
+    const wanted = input.target?.trim().toLowerCase();
+    const candidates = Array.from(this.sockets.entries()).filter(([, session]) => {
+      if (session.run.channelId !== input.channelId) return false;
+      if (input.instanceId) return session.run.instanceId === input.instanceId;
+      if (input.all) return true;
+      if (!wanted) return false;
+      const mention = agentInstanceMentionTarget(session).toLowerCase();
+      return mention === wanted ||
+        `${session.principal.agentId}:${session.run.channelInstanceId}`.toLowerCase() === wanted ||
+        (!wanted.includes(":") && session.principal.agentName.toLowerCase() === wanted);
+    });
+    if (candidates.length === 0) return [];
+    return Promise.all(candidates.map(async ([socket, session]): Promise<AgentInstanceTurnInterruptOutcome> => {
+      const instanceId = session.run.instanceId;
+      const mentionTarget = agentInstanceMentionTarget(session);
+      if (!session.clientCapabilities?.includes(AGENT_RUNTIME_TURN_INTERRUPT)) {
+        return {
+          status: "unsupported",
+          instanceId,
+          mentionTarget,
+          message: `@${mentionTarget} 当前 CLI 版本不支持中断本轮（可升级 CLI 或使用 /stop）。`,
+        };
+      }
+      if (!this.backend.awaitControlResult) {
+        return { status: "error", instanceId, mentionTarget, message: "This Runtime cannot interrupt turns." };
+      }
+      const requestId = crypto.randomUUID();
+      const binding: AgentInstanceControlSwitchBinding = {
+        kind: "interrupt",
+        ownerUserId: session.principal.ownerUserId,
+        agentId: session.principal.agentId,
+        runId: session.principal.runId,
+        instanceId,
+        requestId,
+      };
+      const pending = this.backend.awaitControlResult(
+        binding,
+        input.timeoutMs ?? AGENT_INSTANCE_TURN_INTERRUPT_TIMEOUT_MS,
+      );
+      try {
+        this.sockets.send(socket, {
+          type: "agent_turn_interrupt_requested",
+          requestId,
+          channelId: input.channelId,
+          ...(input.reason ? { reason: input.reason } : {}),
+        });
+      } catch (error) {
+        void pending.catch(() => undefined);
+        return {
+          status: "error",
+          instanceId,
+          mentionTarget,
+          message: error instanceof Error ? error.message : String(error),
+        };
+      }
+      let result: AgentInstanceControlSwitchResult;
+      try {
+        result = await pending;
+      } catch {
+        // Timeout never escalates to stop: instance truthfully stays busy.
+        return {
+          status: "error",
+          instanceId,
+          mentionTarget,
+          message: `@${mentionTarget} 仍在运行（15 秒内未完成中断结算，实例保持运行中，未转为 /stop）。`,
+        };
+      }
+      const outcome = result.interruptOutcome ?? "error";
+      if (outcome === "interrupted" || outcome === "idle") {
+        this.liveOutput?.clearAgent?.(instanceId, input.channelId);
+      }
+      return {
+        status: outcome,
+        instanceId,
+        mentionTarget,
+        ...(result.executionId ? { executionId: result.executionId } : {}),
+        ...(result.error?.trim() ? { message: result.error.trim() } : {}),
+      };
+    }));
   }
 
   requestTraceHistory(

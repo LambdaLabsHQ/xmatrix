@@ -12,6 +12,8 @@ export type { ProductAgentControlCommand, ProductAgentControlKind };
 export const RELAY_RUNTIME_AGENT_CONTROL_SWITCH_PATH = "/internal/product-agent/control-switch";
 /** Runtime-internal route that hands one Instance its switch continuation. */
 export const RELAY_RUNTIME_AGENT_SWITCH_CONTINUATION_PATH = "/internal/product-agent/switch-continuation";
+/** Runtime-internal route that interrupts one Instance's active turn without stopping it. */
+export const RELAY_RUNTIME_AGENT_TURN_INTERRUPT_PATH = "/internal/product-agent/turn-interrupt";
 /** A runtime that takes its continuation as a frame, not as a Channel message. */
 export const SWITCH_CONTINUATION_FRAME_CAPABILITY = "switch_continuation_frame";
 
@@ -19,11 +21,22 @@ export type ProductAgentControlOutcome =
   | { status: "switched"; selected: string;
       /** Recorded for a resting Instance: it starts on `selected` when it wakes. */
       onWake?: true;
+      /** Recorded for a busy Instance: `selected` takes effect at the next turn boundary. */
+      nextTurn?: true;
+      /** Runtime requestId that queued this switch, used to update the receipt in place. */
+      switchRequestId?: string;
+      /** Exact Instance id when answered by a live socket. */
+      instanceId?: string;
+      /** Previous effective model/effort before this queued switch. */
+      previousValue?: string;
+      /** Human-readable receipt line (e.g. "下一轮起用 X" / "已切到 X"). */
+      summary?: string;
       /** The switch cancelled this Instance's running turn under `requestId`. */
       continuation?: { instanceId: string; requestId: string } }
   | { status: "catalog"; current?: string; options: readonly string[]; usedUp?: AgentControlUsedUpOption[] }
   | { status: "no_instance" }
   | { status: "error"; message: string; quotaExhausted?: AgentControlQuotaExhausted; starting?: true;
+      summary?: string;
       /** A refused switch still cancelled this Instance's running turn. */
       continuation?: { instanceId: string; requestId: string } };
 
@@ -273,14 +286,58 @@ function outcomeRecord(command: ProductAgentControlCommand, outcome: ProductAgen
   const statement = { kind: command.kind, target: command.target };
   switch (outcome.status) {
     case "switched": return { ...statement, status: "switched", selected: outcome.selected,
-      ...(outcome.onWake ? { onWake: true } : {}) };
+      ...(outcome.onWake ? { onWake: true } : {}),
+      ...(outcome.nextTurn ? { nextTurn: true } : {}),
+      ...(outcome.summary ? { summary: outcome.summary } : {}) };
     case "catalog": return { ...statement, status: "catalog", options: [...outcome.options],
       ...(outcome.current ? { current: outcome.current } : {}), ...(outcome.usedUp?.length ? { usedUp: outcome.usedUp } : {}) };
     case "no_instance": return { ...statement, status: "no_instance" };
     case "error": return { ...statement, status: "error", message: outcome.message,
       ...(outcome.quotaExhausted ? { quotaExhausted: outcome.quotaExhausted } : {}),
-      ...(outcome.starting ? { starting: true } : {}) };
+      ...(outcome.starting ? { starting: true } : {}),
+      ...(outcome.summary ? { summary: outcome.summary } : {}) };
   }
+}
+
+/**
+ * Rewrite the matching queued statement inside an existing `CommandResult.controls`
+ * array in place once the CLI settles it at the turn boundary:
+ * - applied: "已切到 X" (clears `nextTurn`)
+ * - refused: "没切成，仍是 Y（<原因>）"
+ */
+export function applyQueuedSwitchSettlementToOutcomes(
+  outcomes: readonly AgentControlOutcomeRecord[],
+  settlement: {
+    target: string;
+    kind: ProductAgentControlKind;
+    selected: string;
+    current?: string;
+    error?: string;
+  },
+): AgentControlOutcomeRecord[] {
+  const wantedTarget = settlement.target.trim().toLowerCase();
+  let updated = false;
+  return outcomes.map((entry) => {
+    if (updated || entry.kind !== settlement.kind || entry.target.trim().toLowerCase() !== wantedTarget) {
+      return entry;
+    }
+    if (entry.status !== "switched" || !entry.nextTurn) return entry;
+    updated = true;
+    const error = settlement.error?.trim();
+    if (error) {
+      const retained = settlement.current?.trim() || "原配置";
+      const summary = `没切成，仍是 ${retained}（${error}）`;
+      return { kind: entry.kind, target: entry.target, status: "error", message: summary, summary };
+    }
+    const applied = settlement.current?.trim() || settlement.selected;
+    return {
+      kind: entry.kind,
+      target: entry.target,
+      status: "switched",
+      selected: applied,
+      summary: `已切到 ${applied}`,
+    };
+  });
 }
 
 export async function orchestrateProductAgentControlCommands(input: {

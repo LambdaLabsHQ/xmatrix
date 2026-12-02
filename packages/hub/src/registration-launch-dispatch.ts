@@ -530,6 +530,47 @@ export async function chooseInstanceWakeModel(env: Env, input: { commandId: stri
   }
 }
 
+export async function recordActiveInstancePendingSwitch(env: Env, input: {
+  commandId: string;
+  channelId: string;
+  instanceId: string;
+  kind: "model" | "effort";
+  selected: string;
+  sourceMessageId?: string;
+  receipt?: {
+    switchRequestId: string;
+    sourceMessageId: string;
+    target: string;
+    previousValue?: string;
+    outcomes: readonly Record<string, unknown>[];
+  };
+}): Promise<void> {
+  const repository = await placedRebornRepository({ ...runtimePlacement(env), ...input }, "reborn");
+  await repository.recordActiveRunPendingChoice(input);
+}
+
+export async function consumeActiveInstancePendingSwitch(env: Env, input: {
+  commandId: string;
+  channelId: string;
+  instanceId: string;
+  switchRequestId: string;
+  kind: "model" | "effort";
+  selected: string;
+}) {
+  const repository = await placedRebornRepository({ ...runtimePlacement(env), ...input }, "reborn");
+  return repository.consumeActiveRunPendingSwitchReceipt(input);
+}
+
+export async function clearActiveInstancePendingSwitch(env: Env, input: {
+  commandId: string;
+  channelId: string;
+  instanceId: string;
+  kind: "model" | "effort";
+}): Promise<void> {
+  const repository = await placedRebornRepository({ ...runtimePlacement(env), ...input }, "reborn");
+  await repository.clearActiveRunPendingChoice(input);
+}
+
 /** Jev decides whether a new conversation's first message asks for an Agent;
  * a Human author may choose first within the window. */
 export function decideNewConversationLaunch(env: Env, input: {

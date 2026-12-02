@@ -31,6 +31,16 @@ pub(crate) trait ChannelControlledRuntime {
     /// The presence an accepted switch reports.
     fn switch_presence(&self) -> PresencePatch;
 
+    /// Currently active model on the runtime, if known (used for refusal receipts).
+    fn current_model(&self) -> Option<String> {
+        None
+    }
+
+    /// Currently active reasoning effort on the runtime, if known.
+    fn current_effort(&self) -> Option<String> {
+        None
+    }
+
     /// Apply or report the harness parameter a control message names.
     async fn parameter_control(
         &mut self,
@@ -298,6 +308,129 @@ impl<'a> RunLoopEvents<'a> {
         }
     }
 
+    /// Drain any busy-queued model/effort switches and standalone turn
+    /// interrupts before taking the next input or checking `take_ready_resume`.
+    /// Queued switches land first (model before effort) so an interrupted turn
+    /// settles with the new model already active and `idle` presence published.
+    async fn settle_turn_boundary<R: ChannelControlledRuntime>(&mut self, runtime: &mut R) {
+        let mut queued_model: Option<(String, String)> = None;
+        let mut queued_effort: Option<(String, String)> = None;
+        let mut settled_interrupts: Vec<(String, Option<String>)> = Vec::new();
+        let mut retained = VecDeque::with_capacity(self.pending.len());
+        while let Some(event) = self.pending.pop_front() {
+            match event {
+                ConnectionEvent::QueuedControlSwitch {
+                    switch_request_id,
+                    kind,
+                    value,
+                } => {
+                    if kind == "effort" {
+                        queued_effort = Some((switch_request_id, value));
+                    } else {
+                        queued_model = Some((switch_request_id, value));
+                    }
+                }
+                ConnectionEvent::SettledTurnInterrupt {
+                    request_id,
+                    execution_id,
+                } => {
+                    settled_interrupts.push((request_id, execution_id));
+                }
+                other => retained.push_back(other),
+            }
+        }
+        self.pending = retained;
+
+        let mut applied_any_switch = false;
+        if let Some((switch_request_id, requested)) = queued_model {
+            applied_any_switch = true;
+            self.commit_queued_switch(runtime, true, switch_request_id, requested)
+                .await;
+        }
+        if let Some((switch_request_id, requested)) = queued_effort {
+            applied_any_switch = true;
+            self.commit_queued_switch(runtime, false, switch_request_id, requested)
+                .await;
+        }
+        if applied_any_switch || !settled_interrupts.is_empty() {
+            send_presence(
+                self.relay,
+                Some("idle"),
+                runtime
+                    .switch_presence()
+                    .pending_model_patch(Some(None))
+                    .pending_effort_patch(Some(None)),
+            );
+        }
+        if !settled_interrupts.is_empty() {
+            // Standalone turn interrupt must never auto-resume the interrupted turn,
+            // while preserving any newer queued channel messages in `self.pending`.
+            self.interrupted_turn = None;
+            self.owed_resume = None;
+            self.awaiting_continuation = None;
+            for (request_id, execution_id) in settled_interrupts {
+                let _ = self.relay.send_message(
+                    protocol::AgentInstanceClientMessage::AgentTurnInterruptResult {
+                        request_id,
+                        outcome: "interrupted".to_string(),
+                        execution_id,
+                        error: None,
+                    },
+                );
+            }
+        }
+    }
+
+    async fn commit_queued_switch<R: ChannelControlledRuntime>(
+        &self,
+        runtime: &mut R,
+        is_model: bool,
+        switch_request_id: String,
+        requested: String,
+    ) {
+        let outcome = if is_model {
+            runtime.request_model_switch(&requested).await
+        } else {
+            runtime.request_effort_switch(&requested).await
+        };
+        let (current, error) = match outcome {
+            Ok(selected) => {
+                crate::write_current_run_status(
+                    if is_model {
+                        "model_selected"
+                    } else {
+                        "effort_selected"
+                    },
+                    false,
+                    Some(&selected),
+                );
+                (Some(selected), None)
+            }
+            Err(err) => (
+                if is_model {
+                    runtime.current_model()
+                } else {
+                    runtime.current_effort()
+                },
+                Some(err),
+            ),
+        };
+        if self.relay.hub_accepts(protocol::AGENT_RUNTIME_QUEUED_CONTROL_SWITCH) {
+            let report_id = uuid::Uuid::new_v4().to_string();
+            self.relay.send_report(
+                report_id.clone(),
+                protocol::AgentInstanceClientMessage::AgentControlSwitchApplied {
+                    request_id: Some(report_id),
+                    switch_request_id,
+                    kind: if is_model { "model" } else { "effort" }.to_string(),
+                    selected: requested,
+                    current,
+                    error,
+                },
+            );
+        }
+    }
+
     /// The next input for the loop, or `None` once the event stream closes or
     /// the process is asked to stop. Switch requests and parameter controls are
     /// answered on the way.
@@ -307,6 +440,7 @@ impl<'a> RunLoopEvents<'a> {
     ) -> Option<RunLoopInput> {
         let (relay, agent) = (self.relay, self.agent);
         loop {
+            self.settle_turn_boundary(runtime).await;
             if let Some(resume) = self.take_ready_resume() {
                 return Some(resume);
             }
@@ -348,6 +482,22 @@ impl<'a> RunLoopEvents<'a> {
                 // it hears why, as the conversation's next turn.
                 ConnectionEvent::PageCoWrite(PageCoWriteEvent::Outcome { channel_id, prompt }) => {
                     return Some(RunLoopInput::Resume { channel_id, prompt });
+                }
+                ConnectionEvent::Server(
+                    protocol::AgentInstanceServerMessage::AgentTurnInterruptRequested {
+                        request_id,
+                        ..
+                    },
+                ) => {
+                    let _ = relay.send_message(
+                        protocol::AgentInstanceClientMessage::AgentTurnInterruptResult {
+                            request_id,
+                            outcome: "idle".to_string(),
+                            execution_id: None,
+                            error: None,
+                        },
+                    );
+                    continue;
                 }
                 event => event,
             };
@@ -490,7 +640,14 @@ async fn answer_switch_request<R: ChannelControlledRuntime>(
                 "effort_selected"
             };
             crate::write_current_run_status(status, false, Some(&selected));
-            send_presence(relay, Some("idle"), runtime.switch_presence());
+            send_presence(
+                relay,
+                Some("idle"),
+                runtime
+                    .switch_presence()
+                    .pending_model_patch(if is_model { Some(None) } else { None })
+                    .pending_effort_patch(if !is_model { Some(None) } else { None }),
+            );
             (Some(selected), None)
         }
         Err(error) => (None, Some(error)),
@@ -508,6 +665,7 @@ async fn answer_switch_request<R: ChannelControlledRuntime>(
             model: selected,
             error,
             interrupted_turn,
+            queued: None,
         }
     } else {
         protocol::AgentInstanceClientMessage::AgentEffortSwitchResult {
@@ -515,21 +673,145 @@ async fn answer_switch_request<R: ChannelControlledRuntime>(
             effort: selected,
             error,
             interrupted_turn,
+            queued: None,
         }
     });
     answer
 }
 
-/// Await a turn while relay events keep arriving. Each event goes to
-/// `on_event` first, which may act on it at once (interrupting the turn, say);
-/// unless it reports the event consumed, the event stays queued for the run
-/// loop. Keep polling the turn while the handler waits: an interrupt can need
-/// the stdin writer still held by the turn's pending write.
-pub(crate) async fn await_turn_with_events<T>(
+/// Queue a model or effort switch arriving while a turn is active without
+/// interrupting the turn (requires Hub `queued_control_switch_v1`).
+///
+/// Selecting the currently active value cancels any queued switch instead of
+/// queuing a no-op. Returns `true` when the event was handled and consumed.
+pub(crate) fn handle_busy_control_switch_event(
+    relay: Option<&agent_instance_connection::AgentInstanceConnectionClient>,
+    event: &ConnectionEvent,
+    current_model: Option<&str>,
+    current_effort: Option<&str>,
+    pending_events: &mut VecDeque<ConnectionEvent>,
+) -> bool {
+    let Some(relay) = relay else {
+        return false;
+    };
+    if !relay.hub_accepts(protocol::AGENT_RUNTIME_QUEUED_CONTROL_SWITCH) {
+        return false;
+    }
+    let (is_model, request_id, value) = match event {
+        ConnectionEvent::Server(
+            protocol::AgentInstanceServerMessage::AgentModelSwitchRequested { request_id, model },
+        ) => (true, request_id.clone(), model.clone()),
+        ConnectionEvent::Server(
+            protocol::AgentInstanceServerMessage::AgentEffortSwitchRequested { request_id, effort },
+        ) => (false, request_id.clone(), effort.clone()),
+        _ => return false,
+    };
+    let current = if is_model {
+        current_model
+    } else {
+        current_effort
+    };
+    let cancels_pending = current.is_some_and(|active| active.eq_ignore_ascii_case(&value));
+    pending_events.retain(|queued| {
+        !matches!(
+            queued,
+            ConnectionEvent::QueuedControlSwitch { kind, .. }
+                if (is_model && (kind == "model" || kind == "effort"))
+                    || (!is_model && kind == "effort")
+        )
+    });
+    if cancels_pending {
+        let patch = if is_model {
+            PresencePatch::default()
+                .pending_model_patch(Some(None))
+                .pending_effort_patch(Some(None))
+        } else {
+            PresencePatch::default().pending_effort_patch(Some(None))
+        };
+        send_presence(relay, Some("busy"), patch);
+        let _ = relay.send_message(if is_model {
+            protocol::AgentInstanceClientMessage::AgentModelSwitchResult {
+                request_id,
+                model: Some(value),
+                error: None,
+                interrupted_turn: None,
+                queued: None,
+            }
+        } else {
+            protocol::AgentInstanceClientMessage::AgentEffortSwitchResult {
+                request_id,
+                effort: Some(value),
+                error: None,
+                interrupted_turn: None,
+                queued: None,
+            }
+        });
+        return true;
+    }
+    let patch = if is_model {
+        PresencePatch::default()
+            .pending_model_patch(Some(Some(value.clone())))
+            .pending_effort_patch(Some(None))
+    } else {
+        PresencePatch::default().pending_effort_patch(Some(Some(value.clone())))
+    };
+    send_presence(relay, Some("busy"), patch);
+    pending_events.push_back(ConnectionEvent::QueuedControlSwitch {
+        switch_request_id: request_id.clone(),
+        kind: if is_model { "model" } else { "effort" }.to_string(),
+        value: value.clone(),
+    });
+    let _ = relay.send_message(if is_model {
+        protocol::AgentInstanceClientMessage::AgentModelSwitchResult {
+            request_id,
+            model: Some(value),
+            error: None,
+            interrupted_turn: None,
+            queued: Some(true),
+        }
+    } else {
+        protocol::AgentInstanceClientMessage::AgentEffortSwitchResult {
+            request_id,
+            effort: Some(value),
+            error: None,
+            interrupted_turn: None,
+            queued: Some(true),
+        }
+    });
+    true
+}
+
+/// Extract the request id if `event` is a standalone turn interrupt targeting
+/// `bound_channel_id`.
+pub(crate) fn active_turn_interrupt_request(
+    event: &ConnectionEvent,
+    bound_channel_id: Option<&str>,
+) -> Option<String> {
+    let ConnectionEvent::Server(
+        protocol::AgentInstanceServerMessage::AgentTurnInterruptRequested {
+            request_id,
+            channel_id,
+            ..
+        },
+    ) = event
+    else {
+        return None;
+    };
+    if bound_channel_id.is_some_and(|bound| bound != channel_id) {
+        return None;
+    }
+    Some(request_id.clone())
+}
+
+/// Await a turn while relay events keep arriving, giving `on_event` mutable
+/// access to `pending_events` so busy control switches and standalone turn
+/// interrupts can record turn-boundary work without interrupting or losing
+/// queued messages.
+pub(crate) async fn await_turn_with_event_queue<T>(
     turn: impl Future<Output = T>,
     event_rx: &mut mpsc::UnboundedReceiver<ConnectionEvent>,
     pending_events: &mut VecDeque<ConnectionEvent>,
-    mut on_event: impl AsyncFnMut(&ConnectionEvent) -> bool,
+    mut on_event: impl AsyncFnMut(&ConnectionEvent, &mut VecDeque<ConnectionEvent>) -> bool,
 ) -> T {
     tokio::pin!(turn);
     let mut relay_events_open = true;
@@ -540,7 +822,7 @@ pub(crate) async fn await_turn_with_events<T>(
             event = event_rx.recv(), if relay_events_open => match event {
                 Some(event) => {
                     let (consumed, completed) = {
-                        let handling = on_event(&event);
+                        let handling = on_event(&event, pending_events);
                         tokio::pin!(handling);
                         tokio::select! {
                             biased;
@@ -559,6 +841,20 @@ pub(crate) async fn await_turn_with_events<T>(
             },
         }
     }
+}
+
+/// Await a turn while relay events keep arriving.
+#[cfg(test)]
+pub(crate) async fn await_turn_with_events<T>(
+    turn: impl Future<Output = T>,
+    event_rx: &mut mpsc::UnboundedReceiver<ConnectionEvent>,
+    pending_events: &mut VecDeque<ConnectionEvent>,
+    mut on_event: impl AsyncFnMut(&ConnectionEvent) -> bool,
+) -> T {
+    await_turn_with_event_queue(turn, event_rx, pending_events, async |event, _| {
+        on_event(event).await
+    })
+    .await
 }
 
 /// Re-registration resets the Hub's in-memory status to online, so a turn

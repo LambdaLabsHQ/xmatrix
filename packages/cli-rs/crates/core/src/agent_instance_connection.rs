@@ -87,6 +87,8 @@ struct AgentPresenceSnapshot {
     model: Option<String>,
     models: Option<Vec<AgentModelInfo>>,
     effort: Option<String>,
+    pending_model: Option<Option<String>>,
+    pending_effort: Option<Option<String>>,
     commands: Option<Vec<AgentInstanceCommand>>,
     parameters: Option<Vec<crate::protocol::HarnessParameter>>,
     status_chips: Option<Vec<AgentStatusChip>>,
@@ -110,6 +112,8 @@ impl AgentPresenceSnapshot {
             model,
             models,
             effort,
+            pending_model,
+            pending_effort,
             commands,
             parameters,
             status_chips,
@@ -157,6 +161,12 @@ impl AgentPresenceSnapshot {
         let model_changed = self.model != previous_model;
         merge_present(&mut self.models, models);
         merge_present(&mut self.effort, effort);
+        if pending_model.is_some() {
+            self.pending_model = pending_model.clone();
+        }
+        if pending_effort.is_some() {
+            self.pending_effort = pending_effort.clone();
+        }
         merge_present(&mut self.commands, commands);
         merge_present(&mut self.parameters, parameters);
         if status_chips.is_some() {
@@ -298,6 +308,8 @@ impl AgentPresenceSnapshot {
             model: self.model.clone(),
             models: self.models.clone(),
             effort: self.effort.clone(),
+            pending_model: self.pending_model.clone(),
+            pending_effort: self.pending_effort.clone(),
             commands: self.commands.clone(),
             parameters: self.parameters.clone(),
             status_chips: self.status_chips.clone(),
@@ -451,6 +463,19 @@ pub enum AgentInstanceConnectionEvent {
     /// A page this instance co-writes asks it something (the runtime's page
     /// co-write bridge), through the same stream so it lands between turns.
     PageCoWrite(crate::page_co_write::PageCoWriteEvent),
+    /// A model or effort switch queued while a turn was busy (already acked to Hub
+    /// with `queued: true`); applied at the next turn boundary before going idle.
+    QueuedControlSwitch {
+        switch_request_id: String,
+        kind: String,
+        value: String,
+    },
+    /// A standalone turn interrupt whose harness cancel was already issued during
+    /// the active turn; settled after any queued control switches land.
+    SettledTurnInterrupt {
+        request_id: String,
+        execution_id: Option<String>,
+    },
 }
 
 #[derive(Debug)]

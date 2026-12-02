@@ -86,6 +86,10 @@ impl QuestionCard {
     /// says so in the Channel; an answer sent later is refused, not turned
     /// into a new task. Kept until Hub answers, across a reconnect.
     fn withdraw(self) {
+        self.withdraw_with_reason(None);
+    }
+
+    fn withdraw_with_reason(self, reason: Option<&str>) {
         if !self.relay.hub_accepts("harness_question_closed") {
             return;
         }
@@ -96,6 +100,7 @@ impl QuestionCard {
                 request_id: Some(request_id),
                 channel_id: self.channel_id,
                 card_request_id: self.card_request_id,
+                reason: reason.map(ToString::to_string),
             },
         );
     }
@@ -279,8 +284,8 @@ impl<T> PendingQuestions<T> {
         self.changed.notified().await;
     }
 
-    /// Every parked request, for cancelling them all; their cards are withdrawn.
-    pub(crate) fn drain(&self) -> Vec<T> {
+    /// Withdraw all parked question cards with an optional reason (e.g. `"interrupted"`).
+    pub(crate) fn drain_with_reason(&self, reason: Option<&str>) -> Vec<T> {
         let drained: Vec<_> = self
             .parked
             .lock()
@@ -294,7 +299,7 @@ impl<T> PendingQuestions<T> {
         drained
             .into_iter()
             .map(|(native, card)| {
-                card.withdraw();
+                card.withdraw_with_reason(reason);
                 native
             })
             .collect()

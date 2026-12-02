@@ -18,8 +18,9 @@ use crate::runtime_claude_stream_session::ClaudeTurnStatus;
 use crate::runtime_harness_questions::{ack_questionnaire_reply, questionnaire_reply};
 use crate::{
     GoalCommand, ImageBlockShape, LocalImageFiles, PresencePatch, ack_inbound_channel_messages,
-    active_turn_steer_message, agent_instance_connection, await_turn_with_events, clean_run_effort,
-    clean_run_model, config, error, event_requests_active_turn_interrupt_with_replay,
+    active_turn_interrupt_request, active_turn_steer_message, agent_instance_connection,
+    await_turn_with_event_queue, clean_run_effort, clean_run_model, config, error,
+    event_requests_active_turn_interrupt_with_replay, handle_busy_control_switch_event,
     materialize_local_image_files, merge_llm_usage, prompt_content_blocks, protocol,
     reassert_busy_on_reconnect, resume_session_path, send_llm_trace_with_source, send_presence,
     trace_attachment_summaries,
@@ -155,13 +156,45 @@ pub(crate) async fn run_claude_stream_turn(
             }
         };
         let runtime_state = session.runtime_state.clone();
+        let active_presentation = session.presentation();
+        let active_model = active_presentation.current_model;
+        let active_effort = active_presentation.current_effort;
         crate::runtime_turn_timing::record_prompt_sent();
         let turn = session.submit_turn(&prompt, content_blocks, &channel_id);
-        await_turn_with_events(turn, event_rx, pending_events, async |event| {
+        await_turn_with_event_queue(turn, event_rx, pending_events, async |event, pending| {
             if reassert_busy_on_reconnect(event, Some(relay), Some(&channel_id), || {
                 PresencePatch::usage(latest_usage.clone())
                     .runtime_state(Some(runtime_state.snapshot()))
             }) {
+                return true;
+            }
+            if handle_busy_control_switch_event(
+                Some(relay.as_ref()),
+                event,
+                active_model.as_deref(),
+                active_effort.as_deref(),
+                pending,
+            ) {
+                return true;
+            }
+            if let Some(interrupt_request_id) =
+                active_turn_interrupt_request(event, Some(&channel_id))
+            {
+                interrupter
+                    .cancel_questions_with_reason(Some("interrupted"))
+                    .await;
+                if let Err(err) = interrupter.interrupt_active_turn().await {
+                    eprintln!(
+                        "{} claude stream interrupt failed: {err}",
+                        "⚠".yellow().bold()
+                    );
+                }
+                pending.push_back(
+                    agent_instance_connection::AgentInstanceConnectionEvent::SettledTurnInterrupt {
+                        request_id: interrupt_request_id,
+                        execution_id: None,
+                    },
+                );
                 return true;
             }
             // A card answer goes to the question Claude waits on, and the

@@ -13,6 +13,7 @@ import { listOwnerWorkspaces, workspaceRepository } from "./postgres-workspace-a
 import { isXmatrixOwnedDirectory } from "./workspace-path-policy";
 import { machineCommandStatus, machineDaemonCommand, machineRepository } from "./machines";
 import { runtimeRepository } from "./runtime";
+import { interruptAgentInstanceDirect } from "./product-agent-turn-interrupt";
 import { ControlError } from "@xmatrix/db";
 import { createSpace, getSpace, listSpaces, personalSpaceId, updateSpace, updateSpaceMemberCreationPolicy } from "./spaces";
 
@@ -439,6 +440,28 @@ export function registerIndexRoutesAuthSpaceInstances(app: Hono<{ Bindings: Env 
     }
 
     return terminalizeInstance(controlId, fence.version);
+  }));
+  app.post(`${INSTANCE_ROUTE}/interrupt`, (c) => jsonErrors(c, async () => {
+    const authUser = await requireAuth(c.req.raw, c.env);
+    const { channelId, instanceId } = c.req.param();
+    const body = await c.req.json().catch(() => ({})) as Record<string, unknown>;
+    const reason = typeof body.reason === "string" && body.reason.trim()
+      ? body.reason.trim().slice(0, 500)
+      : undefined;
+    const outcome = await interruptAgentInstanceDirect(c.env, {
+      channelId,
+      instanceId,
+      actorUserId: authUser.id,
+      ...(reason ? { reason } : {}),
+    });
+    const status = outcome.status === "no_instance"
+      ? 404
+      : outcome.status === "unsupported"
+        ? 409
+        : outcome.status === "error"
+          ? 504
+          : 200;
+    return c.json({ ok: outcome.status === "interrupted" || outcome.status === "idle", outcome }, status);
   }));
   app.patch(INSTANCE_ROUTE, (c) => jsonErrors(c, async () => {
     const authUser = await requireAuth(c.req.raw, c.env);
