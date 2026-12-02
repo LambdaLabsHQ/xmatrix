@@ -719,7 +719,7 @@ done
         fn a_read_opens_no_claude_credential() {
             let dir = temp_dir("no-credentials");
             let program = fake_claude(&dir, "2.1.331", &live_get_usage_report());
-            let home = dir.clone();
+            let home = dir.to_path_buf();
             let report = crate::quota::read_beside_fifos(
                 &[
                     dir.join(".claude").join(".credentials.json"),

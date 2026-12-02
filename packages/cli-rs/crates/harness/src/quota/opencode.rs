@@ -774,7 +774,7 @@ exit 2
         fn a_read_opens_no_opencode_credential() {
             let dir = temp_dir("no-credentials");
             let program = fake_opencode(&dir, "2.4.1", 9);
-            let home = dir.clone();
+            let home = dir.to_path_buf();
             crate::quota::read_beside_fifos(
                 &[dir
                     .join(".local")
@@ -804,7 +804,7 @@ exit 2
         fn before_2_2_without_a_grant_no_credential_is_opened() {
             let dir = temp_dir("closed");
             let program = fake_opencode(&dir, "1.19.6", 9);
-            let home = dir.clone();
+            let home = dir.to_path_buf();
             let read =
                 crate::quota::read_beside_fifos(&[auth_dir(&dir).join("auth.json")], async move {
                     read_opencode_usage_granted_with(
@@ -827,7 +827,7 @@ exit 2
         fn from_2_2_a_grant_opens_no_credential() {
             let dir = temp_dir("official");
             let program = fake_opencode(&dir, "2.4.1", 9);
-            let home = dir.clone();
+            let home = dir.to_path_buf();
             let read =
                 crate::quota::read_beside_fifos(&[auth_dir(&dir).join("auth.json")], async move {
                     let grant = SignInReadGrant::new("grant-key");
