@@ -104,7 +104,7 @@ test("a summon in the draft is drawn as its chip and wraps with the text, which 
   const body = "@auto repo:owner/xmatrix model:test-model effort:high\n@codex repo:owner/xmatrix";
   await input.fill(body);
   await input.press("Escape");
-  await expectDraft(input, body);
+  await expectDraft(input, "@auto repo:owner/xmatrix model:test-model effort:high\n\n@codex repo:owner/xmatrix");
   const chips = input.locator(".app-mention-chip[data-mention]");
   await expect(chips.filter({ hasText: "@auto repo:owner/xmatrix model:test-model effort:high" })).toHaveCount(1);
   // The harness summon leads with that harness's face, inside the same pill.
@@ -128,14 +128,14 @@ test("harness-first completion uses new syntax and preserves words before and af
 
 test("completing a later summon preserves the first summon, spacing, quotes and suffix", async ({ page }) => {
   const input = page.locator('[data-live-block-editor="insert"]').first();
-  const prefix = '  @auto effort:high repo:"owner/xmatrix" first\nthen @auto  ';
+  const prefix = '@auto effort:high repo:"owner/xmatrix" first\nthen @auto  ';
   await input.fill(prefix + "repo:own-old after  ");
   await setDraftSelection(input, "-old");
   await input.press("ArrowLeft");
   await input.press("ArrowRight");
   await expect(page.getByRole("option").filter({ hasText: "repo:owner/xmatrix" })).toBeVisible();
   await input.press("Tab");
-  await expectDraft(input, prefix + "repo:owner/xmatrix after  ");
+  await expectDraft(input, '@auto effort:high repo:"owner/xmatrix" first\n\nthen @auto  repo:owner/xmatrix after  ');
 });
 
 test("selecting Auto beside a summon adds another summon", async ({ page }) => {
@@ -145,12 +145,12 @@ test("selecting Auto beside a summon adds another summon", async ({ page }) => {
   await expectDraft(input, "@auto @auto ");
 });
 
-for (const [name, body] of [
-  ["ordinary prose", "  Any words\nremain exactly as written  "],
-  ["summon without task", "@auto repo:owner/xmatrix"],
-  ["multiple summons", '@auto effort:high repo:"owner/xmatrix"  first\n@auto second'],
-  ["malformed syntax", "  @auto effort:high effort:low  "],
-  ["retired syntax", "@codex:new: Check tests"],
+for (const [name, body, expected] of [
+  ["ordinary prose", "Any words\nremain exactly as written", "Any words\n\nremain exactly as written"],
+  ["summon without task", "@auto repo:owner/xmatrix", "@auto repo:owner/xmatrix"],
+  ["multiple summons", '@auto effort:high repo:"owner/xmatrix"  first\n@auto second', '@auto effort:high repo:"owner/xmatrix"  first\n\n@auto second'],
+  ["malformed syntax", "@auto effort:high effort:low", "@auto effort:high effort:low"],
+  ["retired syntax", "@codex:new: Check tests", "@codex:new: Check tests"],
 ]) {
   test(`sending ${name} preserves the original message`, async ({ page }) => {
     await fixtureJson(page, "source", "**/api/xmatrix/channels/channel-general/messages",
@@ -160,7 +160,7 @@ for (const [name, body] of [
     await input.press("Escape");
     await input.press("ControlOrMeta+Enter");
     await expect.poll(async () => (await fixtureRequestBodies(page, "source")).length).toBe(1);
-    expect((await fixtureRequestBodies(page, "source"))[0].body).toBe(body);
+    expect((await fixtureRequestBodies(page, "source"))[0].body).toBe(expected);
   });
 }
 

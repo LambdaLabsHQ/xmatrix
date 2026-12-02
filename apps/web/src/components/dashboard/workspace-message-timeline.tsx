@@ -2181,38 +2181,71 @@ export const MessageTimeline = memo(function MessageTimeline({
       settling ||
       prev.channelId !== channelId ||
       rows.length <= prev.count ||
-      !wasNearBottomRef.current ||
       !effectiveTailSlot
     ) {
       return;
     }
-    scrollTimelineToBottom(timelineScrollRoot, messagesEndRef.current);
-    const frame = window.requestAnimationFrame(() => {
+    const tailFocused = Boolean(
+      typeof document !== "undefined" &&
+      document.activeElement instanceof Element &&
+      document.activeElement.closest('[data-testid="document-tail-slot"]'),
+    );
+    if (!wasNearBottomRef.current && !tailFocused) {
+      return;
+    }
+    const pinTailInView = () => {
       const root = timelineScrollRef.current;
-      if (!root || !wasNearBottomRef.current) return;
+      if (!root) return;
+      readingAnchor.setReadingMode(false);
+      readingAnchor.release();
+      if (rows.length > 0) {
+        timelineVirtuosoRef.current?.scrollToIndex({ index: "LAST", align: "end" });
+      }
+      root.scrollTop = root.scrollHeight;
       scrollTimelineToBottom(root, messagesEndRef.current);
       root.querySelector<HTMLElement>('[data-testid="document-tail-slot"]')?.scrollIntoView({ block: "end" });
+      root.scrollTop = root.scrollHeight;
+      wasNearBottomRef.current = true;
+    };
+    pinTailInView();
+    const frame = window.requestAnimationFrame(() => {
+      pinTailInView();
+      window.requestAnimationFrame(pinTailInView);
     });
-    return () => window.cancelAnimationFrame(frame);
-  }, [channel?.id, effectiveTailSlot, messagesEndRef, opening, rows.length, settling, timelineScrollRef, timelineScrollRoot]);
+    const timer = window.setTimeout(pinTailInView, 80);
+    const timer2 = window.setTimeout(pinTailInView, 220);
+    return () => {
+      window.cancelAnimationFrame(frame);
+      window.clearTimeout(timer);
+      window.clearTimeout(timer2);
+    };
+  }, [channel?.id, effectiveTailSlot, messagesEndRef, opening, readingAnchor, rows.length, settling, timelineScrollRef, timelineScrollRoot]);
 
   const jumpToTailDraft = useStableCallback(() => {
+    readingAnchor.setReadingMode(false);
+    readingAnchor.release();
+    wasNearBottomRef.current = true;
     const scrollRoot = timelineScrollRef.current;
     if (rows.length > 0) {
-      timelineVirtuosoRef.current?.scrollToIndex({ index: rows.length - 1, align: "end" });
+      timelineVirtuosoRef.current?.scrollToIndex({ index: "LAST", align: "end" });
     }
-    scrollTimelineToBottom(scrollRoot, messagesEndRef.current);
     if (scrollRoot) {
-      wasNearBottomRef.current = true;
+      scrollRoot.scrollTop = scrollRoot.scrollHeight;
+      scrollTimelineToBottom(scrollRoot, messagesEndRef.current);
       stableOnScrollPositionChange(true, scrollRoot.scrollTop);
     }
     if (effectiveTailSlot) {
       stableOnFocusTailComposer();
     }
     if (typeof window !== "undefined") {
-      const settleTailBottom = () => {
+      const settleTailBottom = (withIndex: boolean) => {
         const currentRoot = timelineScrollRef.current;
         if (!currentRoot) return;
+        readingAnchor.setReadingMode(false);
+        readingAnchor.release();
+        if (withIndex && rows.length > 0) {
+          timelineVirtuosoRef.current?.scrollToIndex({ index: "LAST", align: "end" });
+        }
         currentRoot.scrollTop = currentRoot.scrollHeight;
         scrollTimelineToBottom(currentRoot, messagesEndRef.current);
         if (effectiveTailSlot) {
@@ -2224,10 +2257,11 @@ export const MessageTimeline = memo(function MessageTimeline({
         stableOnFocusTailComposer();
       };
       window.requestAnimationFrame(() => {
-        settleTailBottom();
+        settleTailBottom(true);
         window.requestAnimationFrame(() => {
-          settleTailBottom();
-          window.setTimeout(settleTailBottom, 60);
+          settleTailBottom(false);
+          window.setTimeout(() => settleTailBottom(false), 80);
+          window.setTimeout(() => settleTailBottom(false), 200);
         });
       });
     }

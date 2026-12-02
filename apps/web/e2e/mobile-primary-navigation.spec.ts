@@ -368,9 +368,9 @@ async function swipeFromConversation(page: Page) {
 test("the iOS app's edge swipe moves only the lists under a still bar, and lands on the channel list", async ({ page }) => {
   const { before, gesture } = await swipeFromConversation(page);
   await gesture.move(150);
-  // The sign and the composer stay; the conversation goes with the finger and
+  // The sign stays; the conversation (and its inline tail trigger) goes with the finger and
   // the channel list lies right beside it.
-  expect(await screenLayout(page)).toEqual({ ...before, timeline: 150, list: 150 - page.viewportSize()!.width });
+  expect(await screenLayout(page)).toEqual({ ...before, timeline: 150, composer: 150, list: 150 - page.viewportSize()!.width });
 
   await gesture.end(true, 900);
   await expectChannelListVisible(page);

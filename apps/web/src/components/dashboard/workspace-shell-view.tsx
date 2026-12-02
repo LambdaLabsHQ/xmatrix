@@ -1942,7 +1942,10 @@ export function WorkspaceShellView({ model }: { model: WorkspaceShellModel }) {
                   onInvocationDraftChange={(nextInvocationDraft) => {
                     composerDraftAtom.updateChannel(
                       channelKey(selectedChannel.id),
-                      (current) => patchDraft(current, { invocationDraft: nextInvocationDraft }),
+                      (current) => patchDraft(
+                        nextInvocationDraft ? editText(current, nextInvocationDraft.body) : current,
+                        { invocationDraft: nextInvocationDraft },
+                      ),
                       { persist: "immediate" },
                     );
                   }}

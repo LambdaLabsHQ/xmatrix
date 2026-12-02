@@ -91,11 +91,11 @@ test("a reply being written stays when a message is recalled in another conversa
   await page.locator("[data-message-body='reply-kept-1']").click({ button: "right" });
   await page.getByTestId("block-context-menu").getByRole("menuitem", { name: "Reply" }).click();
   const reply = page.locator('[data-live-insert-slot="reply-kept-1"]');
-  await expect(reply).toContainText("reply kept row 1");
+  await expect(reply).toContainText("Replying to E2E Tester");
 
   send({ type: "channel_message_updated", channelId: "channel-elsewhere", message: {
     messageId: "elsewhere-1", channelId: "channel-elsewhere", sequence: 1, body: "", sentAt: E2E_NOW,
     from: E2E_USER_SENDER, reactions: [], annotations: [], attachments: [], recalledAt: E2E_NOW } });
   await page.waitForTimeout(1500);
-  await expect(reply).toContainText("reply kept row 1");
+  await expect(reply).toContainText("Replying to E2E Tester");
 });

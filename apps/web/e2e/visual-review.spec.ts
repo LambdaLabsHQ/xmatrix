@@ -268,7 +268,9 @@ async function runVisualWalkthrough(page: Page, viewport: ViewportSpec): Promise
   await page.keyboard.type(viewport.isMobile ? "@agent0:1 移动端无输入框原地书写核验" : "@agent0:1 核对双宽排版");
   await capture("draft-repl", "草稿");
 
-  // Dismiss tail editor before jumping up to older blocks.
+  // Clear and dismiss tail editor before jumping up to older blocks.
+  await page.keyboard.press("ControlOrMeta+a");
+  await page.keyboard.press("Backspace");
   await page.keyboard.press("Escape");
   await expect(tailSlot).toHaveCount(0);
 

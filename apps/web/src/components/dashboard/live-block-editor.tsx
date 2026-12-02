@@ -420,18 +420,22 @@ export function LiveBlockEditor(props: LiveBlockEditorProps) {
     [picks],
   );
   const currentUserIdentityId = user ? `user:${user.id}` : undefined;
-  const decorationInputsRef = useRef<MentionDecorationInputs>({
+  const latestDecorationInputsRef = useRef<MentionDecorationInputs>({
     mentionIndex: mentionReadIndex,
     busyInstances,
     currentUserIdentityId,
     references: referenceRanges,
   });
-  decorationInputsRef.current = {
+  latestDecorationInputsRef.current = {
     mentionIndex: mentionReadIndex,
     busyInstances,
     currentUserIdentityId,
     references: referenceRanges,
   };
+  const decorationInputsRef = useRef<MentionDecorationInputs>(latestDecorationInputsRef.current);
+  if (!composingRef.current && !viewRef.current?.composing) {
+    decorationInputsRef.current = latestDecorationInputsRef.current;
+  }
   const completion = useComposerCompletion({
     draft: draftText,
     onDraftChange: (next) => {
@@ -499,7 +503,9 @@ export function LiveBlockEditor(props: LiveBlockEditorProps) {
     let keepaliveTimer: number | null = null;
     let lastBroadcastAt = 0;
 
-    picksRef.current = updateComposerInvocationDraft(undefined, baselineMarkdown);
+    const initialPicks = updateComposerInvocationDraft(propsRef.current.initialInvocationDraft, baselineMarkdown);
+    picksRef.current = initialPicks;
+    setPicks(initialPicks);
     setDraftText(baselineMarkdown);
     setIsEmptyDoc(!baselineMarkdown.trim());
     setCommitError(null);
@@ -762,7 +768,7 @@ export function LiveBlockEditor(props: LiveBlockEditorProps) {
 
     let decoCache: { doc: DocNode; inputs: MentionDecorationInputs; set: DecorationSet } | null = null;
     const mentionDecorations = (state: EditorState): DecorationSet => {
-      if (!propsRef.current.completion?.enabled) return DecorationSet.empty;
+      if (propsRef.current.mode !== "insert" || !propsRef.current.completion?.enabled) return DecorationSet.empty;
       const inputs = decorationInputsRef.current;
       if (
         decoCache &&
@@ -864,7 +870,7 @@ export function LiveBlockEditor(props: LiveBlockEditorProps) {
           markdownShortcuts(),
           codeHighlight(),
           tableCells(),
-          liveMentionDecorations(() => !propsRef.current.completion?.enabled),
+          liveMentionDecorations(() => propsRef.current.mode !== "insert" || !propsRef.current.completion?.enabled),
           keymap(baseKeymap),
           dropCursor(),
           gapCursor(),
@@ -923,6 +929,7 @@ export function LiveBlockEditor(props: LiveBlockEditorProps) {
           composingRef.current = false;
           window.setTimeout(() => {
             if (!dismissed && !view.isDestroyed) {
+              decorationInputsRef.current = latestDecorationInputsRef.current;
               view.setProps({});
               updateMentionMenu();
               emitDraft(true);
@@ -1118,6 +1125,7 @@ export function LiveBlockEditor(props: LiveBlockEditorProps) {
   useLayoutEffect(() => {
     const view = viewRef.current;
     if (!view || view.isDestroyed || composingRef.current || view.composing) return;
+    decorationInputsRef.current = latestDecorationInputsRef.current;
     view.setProps({});
   }, [mentionReadIndex, busyInstances, currentUserIdentityId, referenceRanges]);
 

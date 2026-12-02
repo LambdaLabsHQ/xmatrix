@@ -180,7 +180,10 @@ test("desktop REPL document view: tail paper draft, positioned under/after flow,
 
   // Clearing and pressing Escape immediately dismisses the empty tail draft; clicking the quiet tail trigger reopens it,
   // and blurring while empty dismisses it again.
-  await tailLiveEditor.fill("");
+  await tailLiveEditor.click();
+  await page.keyboard.press("ControlOrMeta+a");
+  await page.keyboard.press("Backspace");
+  await expectDraft(tailLiveEditor, "");
   await page.keyboard.press("Escape");
   await expect(tailSlot).toHaveCount(0);
   await tailTrigger.click();

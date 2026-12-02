@@ -115,7 +115,7 @@ function normalizeEditableMarkdown(markdown: string): string {
   return markdown
     .replace(/\u00A0/gu, " ")
     .replace(/\\\[\\\[/gu, "[[")
-    .replace(/!\\\[([^\\\]]+)\\\]\((attachment:[^)]+)\)/gu, "![$1]($2)");
+    .replace(/!\\\[([^\]]+)\]\((attachment:[^)]+)\)/gu, "![$1]($2)");
 }
 
 export function editableMarkdownOf(doc: DocNode): string {

@@ -103,12 +103,14 @@ test("a picture outside the shown text stays available through expansion and pla
 // The borderless editor must not turn an example in code into a picture attachment.
 test("attachment examples in literal Markdown remain text through editing and sending", async ({ page }) => {
   const composer = await openComposer(page);
-  const body = "```md\n![example.png](attachment:1)\n```\n\n`inline example`\n\nAn example, not an uploaded picture.";
   await composer.click();
-  await page.keyboard.insertText(body);
+  await page.keyboard.type("```md ");
+  await page.keyboard.type("![example.png](attachment:1)");
   await expect(composer).toContainText("![example.png](attachment:1)");
   await composer.press("ControlOrMeta+Enter");
   await expect.poll(() => fixtureRequestBodies(page, "picture-send")).toEqual([
     expect.objectContaining({ body: expect.stringContaining("![example.png](attachment:1)") }),
   ]);
+  const [sent] = await fixtureRequestBodies(page, "picture-send") as { attachments?: unknown[] }[];
+  expect(sent!.attachments ?? []).toEqual([]);
 });
