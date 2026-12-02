@@ -297,6 +297,7 @@ export function createRelayRuntimeProductAdapter(
         message,
       ),
       wantedForMs: (channelId) => liveOutput.wantedForMs(channelId),
+      clearAgent: (instanceId, channelId) => liveOutput.clearAgent(instanceId, channelId),
     },
   );
   machineDaemon = new MachineDaemonRuntimeTransport(
@@ -533,6 +534,12 @@ export class RelayRuntimeProductCallbackAdapter {
     input: Parameters<AgentInstanceRuntimeTransport["switchInstanceControl"]>[0],
   ): ReturnType<AgentInstanceRuntimeTransport["switchInstanceControl"]> {
     return this.agentInstance.switchInstanceControl(input);
+  }
+
+  interruptAgentInstanceTurn(
+    input: Parameters<AgentInstanceRuntimeTransport["interruptInstanceTurn"]>[0],
+  ): ReturnType<AgentInstanceRuntimeTransport["interruptInstanceTurn"]> {
+    return this.agentInstance.interruptInstanceTurn(input);
   }
 
   /**

@@ -1441,7 +1441,11 @@ impl CodexAppInterrupter {
     /// Answer every parked question with nothing: the person typed a message
     /// instead, and Codex must not wait on a card any longer.
     pub(crate) async fn cancel_questions(&self) {
-        for request_id in self.questions.drain() {
+        self.cancel_questions_with_reason(None).await;
+    }
+
+    pub(crate) async fn cancel_questions_with_reason(&self, reason: Option<&str>) {
+        for request_id in self.questions.drain_with_reason(reason) {
             let _ = write_codex_question_answer(&self.write, request_id, &Default::default()).await;
         }
     }

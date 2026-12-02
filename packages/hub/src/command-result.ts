@@ -1,6 +1,19 @@
-import { COMMAND_RESULT_ANNOTATION_NAMESPACE, type AgentControlOutcomeRecord, type CommandResultInterrupt, type CommandResultNote } from "@xmatrix/protocol";
+import {
+  COMMAND_RESULT_ANNOTATION_NAMESPACE,
+  plainRecord,
+  type AgentControlOutcomeRecord,
+  type CommandResultInterrupt,
+  type CommandResultNote,
+} from "@xmatrix/protocol";
 import { publishChannelMessageCommandResult } from "./channel-live-judgment";
-import { postgresMessageSystemAnnotation } from "./postgres-message-authority";
+import {
+  postgresMessagePatchSystemAnnotation,
+  postgresMessageSystemAnnotation,
+} from "./postgres-message-authority";
+import {
+  applyQueuedSwitchSettlementToOutcomes,
+  type QueuedSwitchSettlement,
+} from "./product-agent-model-effort";
 import type { Env } from "./types";
 
 /** What one recording says: every statement's outcome, one note, or interrupted live Instances. */
@@ -11,7 +24,28 @@ export type CommandResultEntry =
 
 export interface CommandResultDependencies {
   annotate?: typeof postgresMessageSystemAnnotation;
+  patchAnnotate?: typeof postgresMessagePatchSystemAnnotation;
   publish?: typeof publishChannelMessageCommandResult;
+}
+
+function readEarlySettlements(previousPayload: Record<string, unknown> | undefined): QueuedSwitchSettlement[] {
+  const raw = previousPayload?.earlySettlements;
+  if (!Array.isArray(raw)) return [];
+  const parsed: QueuedSwitchSettlement[] = [];
+  for (const item of raw) {
+    const entry = plainRecord(item);
+    if (typeof entry?.target === "string" && (entry.kind === "model" || entry.kind === "effort") &&
+        typeof entry.selected === "string") {
+      parsed.push({
+        target: entry.target,
+        kind: entry.kind,
+        selected: entry.selected,
+        ...(typeof entry.current === "string" ? { current: entry.current } : {}),
+        ...(typeof entry.error === "string" ? { error: entry.error } : {}),
+      });
+    }
+  }
+  return parsed;
 }
 
 /**
@@ -25,6 +59,30 @@ export async function recordCommandResult(env: Env, input: {
   channelId: string; messageId: string; key: string; entry: CommandResultEntry;
 }, dependencies: CommandResultDependencies = {}): Promise<void> {
   const annotationId = `${COMMAND_RESULT_ANNOTATION_NAMESPACE}:${input.messageId}:${input.key}`.slice(0, 200);
+  if ("controls" in input.entry && !dependencies.annotate) {
+    const initialControls = input.entry.controls;
+    let publishedPayload: Record<string, unknown> | undefined;
+    const annotation = await (dependencies.patchAnnotate ?? postgresMessagePatchSystemAnnotation)(env, {
+      channelId: input.channelId,
+      messageId: input.messageId,
+      namespace: COMMAND_RESULT_ANNOTATION_NAMESPACE,
+      annotationId,
+      transform: (previousPayload) => {
+        const early = readEarlySettlements(previousPayload);
+        let controls: AgentControlOutcomeRecord[] = [...initialControls];
+        for (const settlement of early) {
+          controls = applyQueuedSwitchSettlementToOutcomes(controls, settlement);
+        }
+        publishedPayload = { controls };
+        return publishedPayload;
+      },
+    });
+    if (!annotation || !publishedPayload) return;
+    await (dependencies.publish ?? publishChannelMessageCommandResult)(env, {
+      channelId: input.channelId, messageId: input.messageId, annotationId, payload: publishedPayload,
+    });
+    return;
+  }
   const at = new Date().toISOString();
   const payload: Record<string, unknown> = "controls" in input.entry
     ? { controls: input.entry.controls }
@@ -38,5 +96,45 @@ export async function recordCommandResult(env: Env, input: {
   if (!annotation) return;
   await (dependencies.publish ?? publishChannelMessageCommandResult)(env, {
     channelId: input.channelId, messageId: input.messageId, annotationId, payload,
+  });
+}
+
+/**
+ * Atomically settle one queued model/effort switch inside an existing
+ * `CommandResult.controls` annotation on `data.messages` without overwriting
+ * sibling switches in the same message. If the turn ended so quickly that
+ * `recordCommandResult` has not written `controls` yet, holds the settlement
+ * in `earlySettlements` so `recordCommandResult` folds it immediately.
+ */
+export async function patchCommandResultControls(env: Env, input: {
+  channelId: string;
+  messageId: string;
+  settlement: QueuedSwitchSettlement;
+}, dependencies: CommandResultDependencies = {}): Promise<void> {
+  const annotationId = `${COMMAND_RESULT_ANNOTATION_NAMESPACE}:${input.messageId}:controls`.slice(0, 200);
+  let publishedPayload: Record<string, unknown> | undefined;
+  const annotation = await (dependencies.patchAnnotate ?? postgresMessagePatchSystemAnnotation)(env, {
+    channelId: input.channelId,
+    messageId: input.messageId,
+    namespace: COMMAND_RESULT_ANNOTATION_NAMESPACE,
+    annotationId,
+    transform: (previousPayload) => {
+      if (Array.isArray(previousPayload?.controls)) {
+        const updated = applyQueuedSwitchSettlementToOutcomes(
+          previousPayload.controls as AgentControlOutcomeRecord[],
+          input.settlement,
+        );
+        publishedPayload = { controls: updated };
+        return publishedPayload;
+      }
+      // Settlement arrived before initial `recordCommandResult({ controls })`:
+      // buffer on the annotation row so `recordCommandResult` folds it atomically.
+      const early = readEarlySettlements(previousPayload);
+      return { earlySettlements: [...early.slice(-15), input.settlement] };
+    },
+  });
+  if (!annotation || !publishedPayload) return;
+  await (dependencies.publish ?? publishChannelMessageCommandResult)(env, {
+    channelId: input.channelId, messageId: input.messageId, annotationId, payload: publishedPayload,
   });
 }

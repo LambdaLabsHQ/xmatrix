@@ -46,7 +46,11 @@ import {
 import type { RuntimeSocketAdmission } from "./runtime-transport/runtime-socket-admission";
 import { runAsRuntimeCell, type RuntimeLiveDeliverySelf } from "./runtime-transport/runtime-principal-delivery";
 import { RELAY_RUNTIME_HUMAN_PRESENCE_PATH } from "./runtime-transport/human-presence-fanout";
-import { RELAY_RUNTIME_AGENT_CONTROL_SWITCH_PATH, RELAY_RUNTIME_AGENT_SWITCH_CONTINUATION_PATH } from "./product-agent-model-effort";
+import {
+  RELAY_RUNTIME_AGENT_CONTROL_SWITCH_PATH,
+  RELAY_RUNTIME_AGENT_SWITCH_CONTINUATION_PATH,
+  RELAY_RUNTIME_AGENT_TURN_INTERRUPT_PATH,
+} from "./product-agent-model-effort";
 import { RELAY_RUNTIME_AGENT_PRESENCE_PATH } from "./runtime-transport/agent-presence-snapshot";
 import {
   readChannelAgentPresenceDelivery,
@@ -390,6 +394,34 @@ export class RelayRuntimeLive extends DurableObject<Env> {
           ...(value ? { value } : {}),
           ...(Array.isArray(payload?.reportedModels) ? { reportedModels: payload.reportedModels } : {}),
           ...(payload?.awaitStarting === true ? { awaitStarting: true } : {}),
+        }),
+      }, { headers: { "cache-control": "no-store" } });
+    }
+    if (request.method === "POST" && url.pathname === RELAY_RUNTIME_AGENT_TURN_INTERRUPT_PATH) {
+      const payload = plainObject(await request.json().catch(() => undefined));
+      const channelId = boundedId(payload?.channelId, 180);
+      const rawInstanceIds = Array.isArray(payload?.instanceIds) ? payload.instanceIds : [];
+      const instanceIds = rawInstanceIds
+        .map((value) => boundedId(value, 200))
+        .filter((value): value is string => Boolean(value))
+        .slice(0, 200);
+      const reason = typeof payload?.reason === "string" && payload.reason.trim()
+        ? payload.reason.trim().slice(0, 500)
+        : undefined;
+      if (!channelId || instanceIds.length === 0) {
+        return Response.json({ error: "Invalid Agent Instance turn interrupt request" }, {
+          status: 400,
+          headers: { "cache-control": "no-store" },
+        });
+      }
+      if (!this.productAdapter) {
+        return Response.json({ outcomes: [] }, { headers: { "cache-control": "no-store" } });
+      }
+      return Response.json({
+        outcomes: await this.productAdapter.interruptAgentInstanceTurn({
+          channelId,
+          instanceIds,
+          ...(reason ? { reason } : {}),
         }),
       }, { headers: { "cache-control": "no-store" } });
     }
