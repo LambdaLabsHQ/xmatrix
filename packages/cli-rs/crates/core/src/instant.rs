@@ -32,6 +32,11 @@ pub fn now_utc_rfc3339() -> Option<String> {
     time::OffsetDateTime::now_utc().format(RFC3339).ok()
 }
 
+/// The wall clock as UTC RFC-3339, falling back to the Unix epoch string if unformattable.
+pub fn now_utc_rfc3339_or_epoch() -> String {
+    now_utc_rfc3339().unwrap_or_else(|| "1970-01-01T00:00:00Z".to_string())
+}
+
 /// Returns `candidate` if it is at or after `started_at`, otherwise `started_at`,
 /// so a backward wall-clock step never produces an inverted interval.
 pub fn clamp_utc_rfc3339_not_before(started_at: &str, candidate: String) -> String {

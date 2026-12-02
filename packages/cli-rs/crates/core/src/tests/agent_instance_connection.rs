@@ -92,15 +92,23 @@ async fn attachment_test_listener() -> (tokio::net::TcpListener, std::net::Socke
     (listener, address)
 }
 
-/// A client registered with the fake Hub listening at `address`.
-async fn registered_test_client(address: std::net::SocketAddr) -> AgentInstanceConnectionClient {
-    let client = AgentInstanceConnectionClient::new(
-        format!("ws://{address}/ws/agent-instances"),
-        "token".into(),
+fn test_client_at(url: impl Into<String>, token: &str) -> AgentInstanceConnectionClient {
+    AgentInstanceConnectionClient::new(
+        url.into(),
+        token.into(),
         "builder".into(),
         "codex".into(),
         None,
-    );
+    )
+}
+
+fn test_client() -> AgentInstanceConnectionClient {
+    test_client_at("ws://localhost/ws/agent-instances", "token")
+}
+
+/// A client registered with the fake Hub listening at `address`.
+async fn registered_test_client(address: std::net::SocketAddr) -> AgentInstanceConnectionClient {
+    let client = test_client_at(format!("ws://{address}/ws/agent-instances"), "token");
     client.register().await.expect("fake hub registration");
     client
 }
@@ -265,13 +273,7 @@ async fn a_stalled_presence_commit_expires_its_waiter() {
 
 #[tokio::test]
 async fn attachment_download_rejects_a_channel_outside_the_run_binding() {
-    let client = AgentInstanceConnectionClient::new(
-        "http://127.0.0.1:1".into(),
-        "run-token".into(),
-        "builder".into(),
-        "codex".into(),
-        None,
-    );
+    let client = test_client_at("http://127.0.0.1:1", "run-token");
 
     let error = client
         .download_channel_attachment("channel-other", "message-1", "attachment-1", 3)
@@ -283,13 +285,7 @@ async fn attachment_download_rejects_a_channel_outside_the_run_binding() {
 
 #[tokio::test]
 async fn allow_attachment_download_channel_seeds_client_gate_without_clearing() {
-    let client = AgentInstanceConnectionClient::new(
-        "http://127.0.0.1:1".into(),
-        "run-token".into(),
-        "builder".into(),
-        "codex".into(),
-        None,
-    );
+    let client = test_client_at("http://127.0.0.1:1", "run-token");
     client.allow_attachment_download_channel("birth-channel");
     client.allow_attachment_download_channel("thread-root-channel");
     client.allow_attachment_download_channel("  ");
@@ -313,13 +309,7 @@ async fn allow_attachment_download_channel_seeds_client_gate_without_clearing() 
 }
 
 async fn assert_png_attachment_download(address: std::net::SocketAddr) {
-    let client = AgentInstanceConnectionClient::new(
-        format!("ws://{address}/ws/agent-instances"),
-        "run-token".into(),
-        "builder".into(),
-        "codex".into(),
-        None,
-    );
+    let client = test_client_at(format!("ws://{address}/ws/agent-instances"), "run-token");
     client
         .history_channels
         .lock()
@@ -583,13 +573,7 @@ async fn timer_reaps_a_silent_paused_trace_session_with_a_controlled_clock() {
 
 #[test]
 fn dropping_the_connection_clears_trace_payload_and_terminalizes_ownership() {
-    let client = AgentInstanceConnectionClient::new(
-        "ws://localhost/ws/agent-instances".into(),
-        "token".into(),
-        "builder".into(),
-        "codex".into(),
-        None,
-    );
+    let client = test_client();
     {
         let mut store = client.trace_store.lock().unwrap();
         store.bind_session(&trace_test_agent("instance:drop"), 1_000);
@@ -1124,13 +1108,7 @@ fn quota_snapshot_does_not_regress_when_an_old_turn_reports_usage() {
 
 #[test]
 fn stale_quota_is_removed_from_outbound_presence_but_newer_quota_recovers() {
-    let client = AgentInstanceConnectionClient::new(
-        "ws://localhost/ws/agent-instances".into(),
-        "token".into(),
-        "builder".into(),
-        "codex".into(),
-        None,
-    );
+    let client = test_client();
     let message = |observed: Option<&str>, percent| {
         super::AgentPresenceSnapshot {
             usage: Some(LlmUsage {
@@ -1182,13 +1160,7 @@ fn stale_quota_is_removed_from_outbound_presence_but_newer_quota_recovers() {
 
 #[test]
 fn reconnect_replays_merged_presence_and_preserves_quota_windows() {
-    let client = AgentInstanceConnectionClient::new(
-        "ws://localhost/ws/agent-instances".into(),
-        "token".into(),
-        "builder".into(),
-        "codex".into(),
-        None,
-    );
+    let client = test_client();
     let full = super::AgentPresenceSnapshot {
         status: Some("busy".into()),
         activity: Some("working".into()),
@@ -1316,13 +1288,7 @@ fn reconnect_snapshot_resolves_and_retains_model_display_name_from_catalog() {
 
 #[test]
 fn reconnect_snapshot_applies_explicit_goal_clear_and_idle_runtime_clear() {
-    let client = AgentInstanceConnectionClient::new(
-        "ws://localhost/ws/agent-instances".into(),
-        "token".into(),
-        "builder".into(),
-        "codex".into(),
-        None,
-    );
+    let client = test_client();
     let running = super::AgentPresenceSnapshot {
         status: Some("busy".into()),
         runtime_state: Some(AgentRuntimeState {
@@ -1422,13 +1388,7 @@ fn remote_shutdown_close_reason_matches_web_stop() {
 
 #[test]
 fn local_trace_stays_off_the_writer_and_process_lifecycle_keeps_the_trace_session() {
-    let client = AgentInstanceConnectionClient::new(
-        "ws://localhost/ws/agent-instances".into(),
-        "token".into(),
-        "builder".into(),
-        "codex".into(),
-        None,
-    );
+    let client = test_client();
     let agent = trace_test_agent("instance:1");
     client.trace_store.lock().unwrap().bind_session(&agent, 0);
     let publish = AgentInstanceClientMessage::EventPublish {
@@ -1703,13 +1663,7 @@ mod operation_failure_tests {
     }
 
     fn connect_test_client(address: std::net::SocketAddr) -> AgentInstanceConnectionClient {
-        AgentInstanceConnectionClient::new(
-            format!("ws://{address}/ws/agent-instances"),
-            "fixture-token".into(),
-            "builder".into(),
-            "codex".into(),
-            None,
-        )
+        super::test_client_at(format!("ws://{address}/ws/agent-instances"), "fixture-token")
     }
 
     fn test_serialized_agent() -> serde_json::Value {

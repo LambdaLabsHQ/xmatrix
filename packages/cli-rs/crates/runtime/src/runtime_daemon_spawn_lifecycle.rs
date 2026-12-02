@@ -1944,11 +1944,7 @@ fn daemon_spawn_result_message(
     }
 }
 
-fn daemon_event_at_rfc3339() -> String {
-    time::OffsetDateTime::now_utc()
-        .format(&time::format_description::well_known::Rfc3339)
-        .unwrap_or_else(|_| "1970-01-01T00:00:00Z".to_string())
-}
+use xmatrix_cli_core::instant::now_utc_rfc3339_or_epoch as daemon_event_at_rfc3339;
 
 /// A Claude reborn resumes its session only in the directory that session was
 /// recorded in. The stream session enforces that before `--resume`, but only

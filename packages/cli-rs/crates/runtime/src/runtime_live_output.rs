@@ -826,10 +826,7 @@ fn new_id() -> String {
     uuid::Uuid::new_v4().to_string()
 }
 
-fn now_rfc3339() -> String {
-    xmatrix_cli_core::instant::now_utc_rfc3339()
-        .unwrap_or_else(|| "1970-01-01T00:00:00Z".to_string())
-}
+use xmatrix_cli_core::instant::now_utc_rfc3339_or_epoch as now_rfc3339;
 
 fn now_unix_ms() -> u64 {
     SystemTime::now()
