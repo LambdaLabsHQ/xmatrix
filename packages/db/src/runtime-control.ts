@@ -752,6 +752,8 @@ export class PostgresRuntimeRepository {
     const { presenceVersion: _version, presenceSequence: _sequence, ...rest } = reported ?? {};
     const presentation = reported === null ? null : rest;
     const placement = await this.spaces.resolve(requestId, "runtime.instance.presentation", spaceId);
+    // HUB-FD: 55P03 aborts this database-only write before COMMIT and releases
+    // the Instance row lock, so one fresh session may run it again.
     const written = await retryBeforeCommit(() => this.spaces.transaction(requestId, "runtime.instance.presentation", placement, async (tx) => {
       const rows = await tx.query<QueryResultRow>({
         name: "runtime_instance_presentation_v6",
