@@ -1,0 +1,115 @@
+const assert = require("node:assert/strict");
+const { test } = require("node:test");
+require("../dashboard/typescript-require.cjs").installTypeScriptRequire();
+
+const {
+  buildUnifiedPageCursorElement,
+  buildUnifiedPageSelectionAttrs,
+} = require("./page-cursor-dom.ts");
+
+function installMinimalDom() {
+  const prevDocument = global.document;
+  const createEl = (tagName) => {
+    const listeners = new Map();
+    const el = {
+      tagName: tagName.toUpperCase(),
+      className: "",
+      dataset: {},
+      style: {},
+      attributes: {},
+      children: [],
+      textContent: "",
+      src: "",
+      alt: "",
+      draggable: true,
+      referrerPolicy: "",
+      setAttribute(name, value) { this.attributes[name] = value; },
+      append(...nodes) {
+        for (const node of nodes) {
+          if (typeof node === "object" && node) node.parentNode = el;
+          this.children.push(node);
+        }
+      },
+      addEventListener(event, handler) {
+        listeners.set(event, handler);
+      },
+      replaceWith(replacement) {
+        if (!this.parentNode) return;
+        const idx = this.parentNode.children.indexOf(this);
+        if (idx >= 0) {
+          replacement.parentNode = this.parentNode;
+          this.parentNode.children[idx] = replacement;
+        }
+      },
+      trigger(event) {
+        const handler = listeners.get(event);
+        if (handler) handler();
+      },
+    };
+    return el;
+  };
+  global.document = { createElement: createEl };
+  return () => {
+    global.document = prevDocument;
+  };
+}
+
+test("buildUnifiedPageCursorElement renders unified solid 24px pill with leftmost concentric avatar and image fallback", () => {
+  const restore = installMinimalDom();
+  try {
+    const humanCursor = buildUnifiedPageCursorElement(
+      { id: "u-1", name: "Daniel Melody", color: "#2563eb", kind: "user" },
+      42,
+      false,
+      { imageUrl: "https://example.com/daniel.png" },
+    );
+    assert.equal(humanCursor.className, "ProseMirror-yjs-cursor is-active");
+    assert.equal(humanCursor.dataset.client, "42");
+    assert.equal(humanCursor.dataset.workingCursorActorKind, "user");
+    assert.equal(humanCursor.style.borderColor, "#2563eb");
+
+    const pill = humanCursor.children.find((child) => typeof child === "object" && child.tagName === "DIV");
+    assert.ok(pill);
+    assert.equal(pill.className, "ProseMirror-yjs-cursor-label");
+    assert.equal(pill.dataset.workingCursorFlag, "true");
+    assert.equal(pill.style.backgroundColor, "#2563eb");
+    assert.equal(pill.style.color, "#ffffff");
+
+    // Avatar must be the leftmost first child inside the pill, followed by the name.
+    assert.equal(pill.children.length, 2);
+    const [avatar, name] = pill.children;
+    assert.equal(avatar.className, "ProseMirror-yjs-cursor-avatar");
+    assert.equal(avatar.dataset.cursorAvatar, "true");
+    assert.equal(avatar.children[0].tagName, "IMG");
+    assert.equal(avatar.children[0].src, "https://example.com/daniel.png");
+    assert.equal(name.className, "ProseMirror-yjs-cursor-name");
+    assert.equal(name.textContent, "Daniel Melody");
+
+    // Broken avatar image falls back gracefully to crisp initials inside the 20px white circle.
+    avatar.children[0].trigger("error");
+    assert.equal(avatar.children[0].className, "ProseMirror-yjs-cursor-initials");
+    assert.equal(avatar.children[0].textContent, "DM");
+    assert.equal(avatar.children[0].style.color, "#2563eb");
+
+    // Agent cursor with known harness resolves vendor mark via staticFace.
+    const agentCursor = buildUnifiedPageCursorElement(
+      { name: "claude:2", color: "#d46a3c", kind: "agent", harness: "claude" },
+      99,
+      true,
+    );
+    assert.equal(agentCursor.className, "ProseMirror-yjs-cursor is-active is-idle");
+    assert.equal(agentCursor.dataset.agent, "");
+    const agentPill = agentCursor.children.find((child) => typeof child === "object" && child.tagName === "DIV");
+    assert.equal(agentPill.children[0].children[0].tagName, "IMG");
+    assert.match(agentPill.children[0].children[0].src, /claude/i);
+  } finally {
+    restore();
+  }
+});
+
+test("buildUnifiedPageSelectionAttrs produces ~22% translucent background without dimming text opacity", () => {
+  const attrs = buildUnifiedPageSelectionAttrs({ color: "#15803d" });
+  assert.equal(attrs.class, "ProseMirror-yjs-selection");
+  assert.equal(attrs["data-collaborative-selection"], "true");
+  assert.equal(attrs.style, "background-color: rgba(21, 128, 61, 0.22);");
+});

@@ -284,31 +284,65 @@ html[data-app-theme] .xmatrix-app.xmatrix-app .page-document.page-document li.pa
   .page-document th, .page-document td { padding-right: 0.9em; }
 }
 
-/* Other people's and Agents' cursors (y-prosemirror). */
+/* Other people's and Agents' cursors (y-prosemirror), unified with Channel's pure solid 24px concentric avatar pill. */
 .ProseMirror-yjs-cursor {
   position: relative;
-  margin-left: -1px;
-  margin-right: -1px;
-  border-left: 2px solid;
+  margin-left: -1.25px;
+  margin-right: -1.25px;
+  border-left: 2.5px solid;
   word-break: normal;
 }
 .ProseMirror-yjs-cursor > div {
-  opacity: 0;
-  transition: opacity 0.2s;
   position: absolute;
-  top: -1.45em;
+  top: -25px;
   left: -2px;
-  font-size: 11px;
+  z-index: 20;
+  display: inline-flex;
+  align-items: center;
+  height: 24px;
+  gap: 6px;
+  padding: 0 10px 0 2px;
+  border-radius: 9999px;
+  font-size: 12px;
   font-weight: 600;
-  line-height: 1.4;
+  line-height: 1;
   font-style: normal;
-  color: white;
-  padding: 0 5px;
-  border-radius: 4px 4px 4px 0;
+  color: #ffffff;
   white-space: nowrap;
   user-select: none;
+  pointer-events: none;
+  opacity: 1;
+  transition: opacity 0.2s;
 }
-.ProseMirror-yjs-selection { opacity: 0.35; }
+.ProseMirror-yjs-cursor-avatar {
+  width: 20px;
+  height: 20px;
+  border-radius: 9999px;
+  background-color: #ffffff;
+  flex-shrink: 0;
+  overflow: hidden;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+}
+.ProseMirror-yjs-cursor-avatar > img {
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  display: block;
+}
+.ProseMirror-yjs-cursor-initials {
+  font-size: 10px;
+  font-weight: 700;
+  line-height: 1;
+  letter-spacing: -0.02em;
+}
+.ProseMirror-yjs-cursor-name {
+  max-width: 12rem;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.ProseMirror-yjs-selection { border-radius: 2px; }
 
 /* Beside each section's heading (pages-live-document.md §3.2): who is on it and its conversations. */
 .page-document h1, .page-document h2, .page-document h3,
@@ -613,29 +647,11 @@ html[data-app-theme] .xmatrix-app.xmatrix-app.xmatrix-app.xmatrix-app .page-comm
   font-size: 0.875rem;
 }
 .xmatrix-app.xmatrix-app .page-comment-box .app-mention-category-more > svg { display: none; }
-/* A caret's name shows while its person moves or types and goes about five seconds later, as in
-   Google Docs, leaving the caret with a square at its top; hovering brings the name back. */
-@keyframes page-cursor-name {
-  0%, 95% { opacity: 1; }
-  100% { opacity: 0; }
-}
-.ProseMirror-yjs-cursor.is-active > div { animation: page-cursor-name 5s forwards; }
-.ProseMirror-yjs-cursor::before {
-  content: "";
-  position: absolute;
-  top: -2px;
-  left: -3px;
-  width: 6px;
-  height: 6px;
-  background: currentColor;
-  pointer-events: none;
-}
-/* An Agent's caret, a little bolder than a person's: while it thinks or writes its line blinks, so the page says
-   where it is writing; its name never sits on the text, only on hover. Its pill beside the line says who it is
-   and what it is doing, and its channel opens from there. */
+/* An Agent's caret on a Page rests quietly beside its right-margin pen; hovering reveals the exact same
+   24px pure solid-color concentric avatar pill as Channel and human collaborators. */
 .page-document .ProseMirror-yjs-cursor[data-agent] > div { display: none; }
-.page-document .ProseMirror-yjs-cursor[data-agent]:hover > div { display: block; }
-.ProseMirror-yjs-cursor[data-agent] { border-left-width: 2px; margin-left: -1px; }
+.page-document .ProseMirror-yjs-cursor[data-agent]:hover > div { display: inline-flex; opacity: 1; }
+.ProseMirror-yjs-cursor[data-agent] { border-left-width: 2.5px; margin-left: -1.25px; }
 @keyframes page-agent-caret {
   0%, 55% { opacity: 1; }
   56%, 100% { opacity: 0.35; }
@@ -644,9 +660,9 @@ html[data-app-theme] .xmatrix-app.xmatrix-app.xmatrix-app.xmatrix-app .page-comm
 @media (prefers-reduced-motion: reduce) {
   .ProseMirror-yjs-cursor[data-live] { animation: none; }
 }
-/* Someone idle, or an Agent whose Run is not working: its caret stays where it was, dimmed. */
-.ProseMirror-yjs-cursor.is-idle { opacity: 0.45; }
-.ProseMirror-yjs-cursor:hover > div { opacity: 1; animation: none; }
+/* Someone idle, or an Agent whose Run is not working: its caret stays where it was, calmly dimmed. */
+.ProseMirror-yjs-cursor.is-idle { opacity: 0.55; }
+.ProseMirror-yjs-cursor:hover > div { opacity: 1; }
 .ProseMirror-yjs-cursor::after { content: ""; position: absolute; top: 0; bottom: 0; left: -5px; width: 10px; }
 
 /* A `page:<id>` or `channel:<id>` drawn as a chip: the id it stands for shows only where the caret is. */
