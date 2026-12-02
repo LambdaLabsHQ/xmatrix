@@ -1,3 +1,6 @@
+import { recordCommandResult } from "../command-result";
+import { applyQueuedSwitchSettlementToOutcomes } from "../product-agent-model-effort";
+import { consumeActiveInstancePendingSwitch } from "../registration-launch-dispatch";
 import { publishChannelInvocationsChanged } from "../channel-live-judgment";
 import { reportAgentTurnRetry } from "../agent-turn-retry";
 import { signedOutTurn, type SignedOutRefusal } from "../agent-signed-out-turn";
@@ -9,11 +12,13 @@ import { RuntimeAuthorityOperationError, RuntimeClientOperationError } from "./r
 import type { InstanceRecordCache } from "./instance-record-cache";
 import {
   AGENT_CONNECT_JOIN_CHANNEL_CAPABILITY,
+  AGENT_RUNTIME_QUEUED_CONTROL_SWITCH,
+  AGENT_RUNTIME_TURN_INTERRUPT,
   type AgentInstanceClientMessage,
   type AgentInstanceConnectMessage,
   type AgentInstanceServerMessage,
 } from "@xmatrix/protocol/connections/agent-instance";
-import type { AgentRuntimeState, LiveAgentStatus, SerializedAgent } from "@xmatrix/protocol";
+import type { AgentControlOutcomeRecord, AgentRuntimeState, LiveAgentStatus, SerializedAgent } from "@xmatrix/protocol";
 import { appendNoticeWithReplyFallback, stalledTurnNotice } from "./agent-stalled-turn-notice";
 import {
   normalizeAgentInstanceDurablePresentation,
@@ -111,7 +116,7 @@ type RuntimeSignalMessage = Exclude<
   PortMessage,
   HistoryMessage | Message<"unregister"> | Message<"channel_message"> | Message<"channel_activity"> |
   Message<"channel_message_ack"> | Message<"agent_turn_retry"> | Message<"harness_question_closed"> |
-  Message<"agent_parameter_control_result">
+  Message<"agent_parameter_control_result"> | Message<"agent_control_switch_applied">
 >;
 type AuthorityOutput = AgentInstanceServerMessage | readonly AgentInstanceServerMessage[] | undefined;
 
@@ -122,6 +127,7 @@ type AuthorityOutput = AgentInstanceServerMessage | readonly AgentInstanceServer
  */
 export const AGENT_INSTANCE_HUB_CAPABILITIES = ["channel_activity", "channel_activity_work", "channel_activity_work_diff", "channel_activity_work_progress", "agent_turn_retry", "agent_turn_retry_channel_message",
   "harness_question_closed", "agent_parameter_control_result", "agent_parameter_control_pending_v1", "switch_continuation",
+  AGENT_RUNTIME_TURN_INTERRUPT, AGENT_RUNTIME_QUEUED_CONTROL_SWITCH,
   AGENT_CONNECT_JOIN_CHANNEL_CAPABILITY,
   PAGE_ASSISTANT_OUTPUT_CAPABILITY, PAGE_COWRITE_OUTPUT_CAPABILITY, PAGE_COWRITE_INPUT_CAPABILITY] as const;
 
@@ -183,6 +189,11 @@ export interface PostgresAgentInstancePortDependencies {
   offerUsageLimitRetry?(input: UsageLimitRecovery): Promise<void>;
   /** The Run holds an open request of a Norn program (openNornRequests): the program hands that work on itself. */
   holdsNornRequest?(session: Readonly<AgentInstanceRuntimeSession>): Promise<boolean>;
+  /** Update the original queued switch receipt in place and clear persisted wake choice. */
+  settleQueuedControlSwitch?(input: {
+    session: Readonly<AgentInstanceRuntimeSession>;
+    message: Message<"agent_control_switch_applied">;
+  }): Promise<void>;
 }
 
 export class PostgresAgentInstancePort implements AgentInstanceSocketBackend {
@@ -245,6 +256,33 @@ export class PostgresAgentInstancePort implements AgentInstanceSocketBackend {
         requestId: crypto.randomUUID(), runId: session.principal.runId,
         actorUserId: session.principal.ownerUserId, at: new Date().toISOString() }),
       settleQuestionnaire: (settle) => postgresSettleQuestionnaire(input.env, settle),
+      settleQueuedControlSwitch: async ({ session, message }) => {
+        const consumed = await consumeActiveInstancePendingSwitch(input.env, {
+          commandId: `product:settle-pending-${message.kind}:${message.switchRequestId}`.slice(0, 200),
+          channelId: session.run.channelId,
+          instanceId: session.run.instanceId,
+          switchRequestId: message.switchRequestId,
+          kind: message.kind,
+          selected: message.selected,
+        });
+        if (!consumed) return;
+        const updatedOutcomes = applyQueuedSwitchSettlementToOutcomes(
+          consumed.outcomes as unknown as AgentControlOutcomeRecord[],
+          {
+            target: consumed.target,
+            kind: consumed.kind,
+            selected: consumed.selected,
+            current: message.current ?? consumed.previousValue,
+            ...(message.error ? { error: message.error } : {}),
+          },
+        );
+        await recordCommandResult(input.env, {
+          channelId: session.run.channelId,
+          messageId: consumed.sourceMessageId,
+          key: "controls",
+          entry: { controls: updatedOutcomes },
+        });
+      },
       history: input.history,
       signals: input.signals,
       atomicInstanceConnect: true,
@@ -377,6 +415,7 @@ export class PostgresAgentInstancePort implements AgentInstanceSocketBackend {
       }
       case "harness_question_closed": return this.withdrawQuestion(session, message);
       case "agent_parameter_control_result": return this.reportParameterControl(session, message);
+      case "agent_control_switch_applied": return this.settleQueuedSwitch(session, message);
       case "agent_lifecycle": {
         const failure = classifiedTurnFailure(message);
         const published = await this.dependencies.signals.publish(session, failure);
@@ -775,14 +814,38 @@ export class PostgresAgentInstancePort implements AgentInstanceSocketBackend {
       ? { type: "pong", requestId: message.requestId, ts: new Date().toISOString() } : undefined;
     if (!settled?.changed) return receipt;
     const label = session.principal.agentName.replace(/[@＠`\r\n]/gu, " ").trim() || "The agent";
+    const interrupted = message.reason === "interrupted";
     await this.appendHubNotice(session, {
       noticeId: runtimeCommandId("questionnaire-withdrawn", cardMessageId),
-      body: `${label} withdrew this question and is no longer waiting for an answer here.`,
+      body: interrupted
+        ? `${label} 的此提问已随中断取消，不再等待回答。`
+        : `${label} withdrew this question and is no longer waiting for an answer here.`,
       messageKind: QUESTIONNAIRE_WITHDRAWN_KIND,
       replyToMessageId: cardMessageId,
-      appMetadata: { xmatrixQuestionnaireState: { messageId: cardMessageId, state: "cancelled" } },
+      appMetadata: {
+        xmatrixQuestionnaireState: {
+          messageId: cardMessageId,
+          state: "cancelled",
+          ...(interrupted ? { reason: "interrupted" } : {}),
+        },
+      },
     });
     return receipt;
+  }
+
+  private async settleQueuedSwitch(
+    session: Readonly<AgentInstanceRuntimeSession>,
+    message: Message<"agent_control_switch_applied">,
+  ): Promise<AuthorityOutput> {
+    if (typeof message.switchRequestId !== "string" || !message.switchRequestId.trim() ||
+        (message.kind !== "model" && message.kind !== "effort") ||
+        typeof message.selected !== "string" || !message.selected.trim()) {
+      throw new RuntimeClientOperationError("invalid_agent_message_fields");
+    }
+    await this.dependencies.settleQueuedControlSwitch?.({ session, message });
+    return message.requestId
+      ? { type: "pong", requestId: message.requestId, ts: new Date().toISOString() }
+      : undefined;
   }
 
   /**

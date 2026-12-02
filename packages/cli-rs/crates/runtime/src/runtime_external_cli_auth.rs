@@ -193,6 +193,8 @@ async fn cmd_external_inner(
     // What a turn is doing is reported live to whoever watches its Channel
     // (runtime_live_output), as far as the backend reports it to this runtime.
     runtime_capabilities.push(protocol::AGENT_RUNTIME_LIVE_OUTPUT.to_string());
+    runtime_capabilities.push(protocol::AGENT_RUNTIME_TURN_INTERRUPT.to_string());
+    runtime_capabilities.push(protocol::AGENT_RUNTIME_QUEUED_CONTROL_SWITCH.to_string());
     if use_codex_app_backend(tool) {
         runtime_capabilities.extend(["agent_turn_retry".into(), "agent_turn_retry_channel_message".into()]);
     }
@@ -2051,6 +2053,14 @@ impl ChannelControlledRuntime for AcpRun<'_> {
         self.presence()
     }
 
+    fn current_model(&self) -> Option<String> {
+        self.app.current_model().map(ToString::to_string)
+    }
+
+    fn current_effort(&self) -> Option<String> {
+        self.app.current_effort().map(ToString::to_string)
+    }
+
     async fn parameter_control(
         &mut self,
         command: crate::harness_parameters::ParameterCommand,
@@ -2635,6 +2645,11 @@ async fn submit_acp_turn_interruptible(
 ) -> error::Result<CodexTurnResult> {
     let display_name = app.config.display_name.clone();
     let inline_prompt_images = app.config.inline_prompt_images;
+    let active_model = app
+        .current_model()
+        .or(model)
+        .map(ToString::to_string);
+    let active_effort = app.current_effort().map(ToString::to_string);
     let interrupter = app.interrupter()?;
     let turn = app.submit_turn(
         text,
@@ -2647,7 +2662,7 @@ async fn submit_acp_turn_interruptible(
         Some(runtime_state),
     );
     let harness_label = format!("{display_name} ACP");
-    await_turn_with_events(turn, event_rx, pending_events, async |event| {
+    await_turn_with_event_queue(turn, event_rx, pending_events, async |event, pending| {
         let relay = trace_relay.map(|relay| relay.as_ref());
         // Self-queued `xmatrix goal` commands join the active turn immediately
         // when the ACP agent accepts mid-turn prompts (Antigravity) and
@@ -2696,6 +2711,9 @@ async fn submit_acp_turn_interruptible(
             &latest_usage,
             interrupt_history_replay,
             &harness_label,
+            active_model.as_deref(),
+            active_effort.as_deref(),
+            pending,
             materialized_inbound_images,
             |input, attachments, image_paths| {
                 acp_prompt_content_blocks(input, attachments, image_paths, inline_prompt_images)
@@ -2895,9 +2913,9 @@ impl ActiveTurnInterrupter for AcpInterrupter {
             .is_ok()
     }
 
-    /// Cancel every parked elicitation: the person typed a message instead.
-    async fn cancel_questions(&self) {
-        for (id, params) in self.questions.drain() {
+    /// Cancel every parked elicitation: the person typed a message or interrupted.
+    async fn cancel_questions_with_reason(&self, reason: Option<&str>) {
+        for (id, params) in self.questions.drain_with_reason(reason) {
             let cancelled = crate::runtime_harness_questions::acp_permission_outcome(&params, None)
                 .unwrap_or_else(|| serde_json::json!({ "action": "cancel" }));
             let _ = write_acp_message(&self.write, &acp_result(id, cancelled)).await;

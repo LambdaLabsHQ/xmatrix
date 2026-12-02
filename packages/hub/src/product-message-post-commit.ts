@@ -18,6 +18,9 @@ import {
   dispatchProductAgentInterventionAfterAuthorityMessage,
 } from "./product-agent-intervention-authority-adapter";
 import {
+  dispatchProductAgentTurnInterruptAfterAuthorityMessage,
+} from "./product-agent-turn-interrupt";
+import {
   dispatchProductAgentControlAfterAuthorityMessage,
 } from "./product-agent-model-effort-authority-adapter";
 import { connectorForCommand } from "./connectors/registry";
@@ -39,7 +42,7 @@ import { attachConversationToPage } from "./product-page-attachment";
  * The upload itself runs independently in its durable executor. */
 export function productMessageControlFinishesBeforeResponse(body: string): boolean {
   const plan = parseMessageInteraction(body);
-  return !!plan.stop || plan.controls.length > 0 || plan.launches.length > 0 ||
+  return !!plan.stop || !!plan.interrupt || plan.controls.length > 0 || plan.launches.length > 0 ||
     plan.reborn.length > 0 || plan.handoff.length > 0 ||
     isXDurableAction("x", parseConnectorActionCommand("x", body)?.actionId ?? "");
 }
@@ -92,7 +95,7 @@ export function channelAboutDue(sequence: number | undefined): { unnamedOnly: bo
  */
 export function productMessageWakesRestingInstances(body: string): boolean {
   const plan = parseMessageInteraction(body);
-  return !plan.refused && !plan.stop && plan.controls.length === 0 && plan.launches.length === 0 &&
+  return !plan.refused && !plan.stop && !plan.interrupt && plan.controls.length === 0 && plan.launches.length === 0 &&
     plan.reborn.length === 0 && plan.handoff.length === 0;
 }
 
@@ -504,6 +507,13 @@ export async function dispatchProductMessagePostCommit(
       });
     }).catch((error) => {
       logPostCommitFailure("post_commit.agent_intervention", input, error);
+    }));
+  }
+  if (interaction.interrupt) {
+    tasks.push(dispatchProductAgentTurnInterruptAfterAuthorityMessage(input).then((result) => {
+      refusals.push(...result.refusals);
+    }).catch((error) => {
+      logPostCommitFailure("post_commit.agent_turn_interrupt", input, error);
     }));
   }
   if (interaction.controls.length) {

@@ -3,7 +3,7 @@ import { assertQuotaRetryAdmission } from "./agent-quota-retry.js";
 import type { AgentQuotaRetryAdmission } from "@xmatrix/protocol";
 import { RegistrationPreparationAuthority } from "./registration-preparation-authority.js";
 import { hostnameMetadata } from "./hostname-metadata.js";
-import { canonicalRegistrationHarness, currentRoutingQuotaWindows, machineMentionValue, digestCanonicalCloneCborV1, parseStoredAgentRegistrationEnvironment, parseHarnessInventory, parseRegistrationResourceLimits,
+import { ACTIVE_RUN_STATUS_SQL, canonicalRegistrationHarness, currentRoutingQuotaWindows, machineMentionValue, digestCanonicalCloneCborV1, parseStoredAgentRegistrationEnvironment, parseHarnessInventory, parseRegistrationResourceLimits,
   parseSpaceAgentConfiguration, registrationLaunchBindingForDaemon, routingModelCatalogObservation, routingModelOptionNamed, routingQuotaVerdict, routingQuotaPace, TERMINAL_RUN_STATUS_SQL, type RegistrationLaunchBinding, type RoutingModelOption, type RegistrationResourceLimits,
   type SpaceAgentRegistrationKey, type AgentInstanceOfflineReason, hasControlCharacter,
 } from "@xmatrix/protocol";
@@ -443,6 +443,168 @@ export class PostgresRegistrationRebornRepository extends RegistrationPreparatio
         RETURNING run.run_id`, values: [instanceId, channelId, JSON.stringify(choice)], maxRows: 1 }));
     // It woke between the statement and this write: the caller asks it live.
     if (!recorded.length) throw new RegistrationAccessError("instance_not_resting", 409);
+  }
+
+  /**
+   * Persist a busy-queued model or effort selection onto an active Run's
+   * metadata so if the Instance sleeps or crashes before the turn boundary,
+   * the existing wake/reborn path starts it on that selection automatically,
+   * and when it lands at the turn boundary Hub can update the original receipt
+   * in place even across DO hibernation.
+   */
+  async recordActiveRunPendingChoice(raw: {
+    commandId: string;
+    channelId: string;
+    instanceId: string;
+    kind: "model" | "effort";
+    selected: string;
+    sourceMessageId?: string;
+    receipt?: {
+      switchRequestId: string;
+      sourceMessageId: string;
+      target: string;
+      previousValue?: string;
+      outcomes: readonly Record<string, unknown>[];
+    };
+  }): Promise<void> {
+    const commandId = text(raw.commandId), channelId = text(raw.channelId), instanceId = text(raw.instanceId);
+    const selected = text(raw.selected).trim().slice(0, 160);
+    if (!selected || hasControlCharacter(selected)) return;
+    const choice: Record<string, unknown> = raw.kind === "model"
+      ? {
+          wakeRuntimeModel: selected,
+          ...(raw.sourceMessageId ? { wakeRuntimeModelSource: text(raw.sourceMessageId).slice(0, 200) } : {}),
+        }
+      : { wakeRuntimeEffort: selected };
+    const receiptPatch = raw.receipt
+      ? {
+          [text(raw.receipt.switchRequestId).slice(0, 200)]: {
+            sourceMessageId: text(raw.receipt.sourceMessageId).slice(0, 200),
+            target: text(raw.receipt.target).slice(0, 160),
+            kind: raw.kind,
+            selected,
+            ...(raw.receipt.previousValue ? { previousValue: text(raw.receipt.previousValue).slice(0, 160) } : {}),
+            outcomes: raw.receipt.outcomes,
+          },
+        }
+      : undefined;
+    await this.database.transaction({ requestId: commandId, operation: "registration.active.pending-choice",
+      placement: this.placement }, tx => tx.query({
+      name: "registration_active_pending_choice_v2",
+      text: `UPDATE data.runs run
+        SET metadata_json = (run.metadata_json || $3::jsonb)
+              || CASE WHEN $4::jsonb IS NULL THEN '{}'::jsonb
+                      ELSE jsonb_build_object(
+                        'pendingControlSwitches',
+                        COALESCE(run.metadata_json->'pendingControlSwitches', '{}'::jsonb) || $4::jsonb
+                      ) END,
+            version = run.version + 1,
+            updated_at = clock_timestamp()
+        FROM data.instances instance
+        WHERE instance.instance_id = $1 AND instance.channel_id = $2 AND run.run_id = instance.run_id
+          AND run.status IN (${ACTIVE_RUN_STATUS_SQL})`,
+      values: [instanceId, channelId, JSON.stringify(choice), receiptPatch ? JSON.stringify(receiptPatch) : null],
+      maxRows: 0,
+    }));
+  }
+
+  /**
+   * Consume a persisted busy-queued switch receipt when CLI reports it settled
+   * at the turn boundary, clearing the wake choice if it still matches `selected`.
+   */
+  async consumeActiveRunPendingSwitchReceipt(raw: {
+    commandId: string;
+    channelId: string;
+    instanceId: string;
+    switchRequestId: string;
+    kind: "model" | "effort";
+    selected: string;
+  }): Promise<{
+    sourceMessageId: string;
+    target: string;
+    kind: "model" | "effort";
+    selected: string;
+    previousValue?: string;
+    outcomes: Record<string, unknown>[];
+  } | undefined> {
+    const commandId = text(raw.commandId), channelId = text(raw.channelId), instanceId = text(raw.instanceId);
+    const switchRequestId = text(raw.switchRequestId).slice(0, 200);
+    const selected = text(raw.selected).trim().slice(0, 160);
+    const wakeKey = raw.kind === "model" ? "wakeRuntimeModel" : "wakeRuntimeEffort";
+    const stripWakeSql = raw.kind === "model"
+      ? "CASE WHEN run.metadata_json->>'wakeRuntimeModel' = $4::text THEN run.metadata_json - 'wakeRuntimeModel' - 'wakeRuntimeModelSource' ELSE run.metadata_json END"
+      : "CASE WHEN run.metadata_json->>'wakeRuntimeEffort' = $4::text THEN run.metadata_json - 'wakeRuntimeEffort' ELSE run.metadata_json END";
+    const rows = await this.database.transaction({ requestId: commandId, operation: "registration.active.consume-pending-switch",
+      placement: this.placement }, async (tx) => {
+      const existing = await tx.query<QueryResultRow & { run_id: string; entry: unknown }>({
+        name: "registration_active_read_pending_switch_v1",
+        text: `SELECT run.run_id, run.metadata_json->'pendingControlSwitches'->$3::text AS entry
+          FROM data.runs run
+          JOIN data.instances instance ON run.run_id = instance.run_id
+          WHERE instance.instance_id = $1 AND instance.channel_id = $2
+            AND run.status IN (${ACTIVE_RUN_STATUS_SQL})
+          LIMIT 1 FOR UPDATE OF run`,
+        values: [instanceId, channelId, switchRequestId],
+        maxRows: 1,
+      });
+      if (!existing[0]) return [];
+      await tx.query({
+        name: raw.kind === "model" ? "registration_active_consume_pending_model_v1" : "registration_active_consume_pending_effort_v1",
+        text: `UPDATE data.runs run
+          SET metadata_json = jsonb_set(
+                ${stripWakeSql},
+                '{pendingControlSwitches}',
+                COALESCE(run.metadata_json->'pendingControlSwitches', '{}'::jsonb) - $3::text,
+                true
+              ),
+              version = run.version + 1,
+              updated_at = clock_timestamp()
+          WHERE run.run_id = $1 AND (run.metadata_json->>$2::text = $4::text OR run.metadata_json->'pendingControlSwitches' ? $3::text)`,
+        values: [existing[0].run_id, wakeKey, switchRequestId, selected],
+        maxRows: 0,
+      });
+      return existing;
+    });
+    const entry = object(rows[0]?.entry);
+    if (!entry || typeof entry.sourceMessageId !== "string" || typeof entry.target !== "string" ||
+        !Array.isArray(entry.outcomes)) {
+      return undefined;
+    }
+    return {
+      sourceMessageId: entry.sourceMessageId,
+      target: entry.target,
+      kind: entry.kind === "effort" ? "effort" : "model",
+      selected: typeof entry.selected === "string" ? entry.selected : selected,
+      ...(typeof entry.previousValue === "string" ? { previousValue: entry.previousValue } : {}),
+      outcomes: entry.outcomes.filter((item): item is Record<string, unknown> => Boolean(object(item))),
+    };
+  }
+
+  /**
+   * Clear a previously persisted busy-queued model or effort selection once it
+   * lands immediately or is cancelled (e.g. user switched back to current model).
+   */
+  async clearActiveRunPendingChoice(raw: {
+    commandId: string;
+    channelId: string;
+    instanceId: string;
+    kind: "model" | "effort";
+  }): Promise<void> {
+    const commandId = text(raw.commandId), channelId = text(raw.channelId), instanceId = text(raw.instanceId);
+    const stripSql = raw.kind === "model"
+      ? "run.metadata_json - 'wakeRuntimeModel' - 'wakeRuntimeModelSource'"
+      : "run.metadata_json - 'wakeRuntimeEffort'";
+    await this.database.transaction({ requestId: commandId, operation: "registration.active.clear-pending-choice",
+      placement: this.placement }, tx => tx.query({
+      name: raw.kind === "model" ? "registration_active_clear_pending_model_v1" : "registration_active_clear_pending_effort_v1",
+      text: `UPDATE data.runs run
+        SET metadata_json = ${stripSql}, version = run.version + 1, updated_at = clock_timestamp()
+        FROM data.instances instance
+        WHERE instance.instance_id = $1 AND instance.channel_id = $2 AND run.run_id = instance.run_id
+          AND run.status IN (${ACTIVE_RUN_STATUS_SQL})`,
+      values: [instanceId, channelId],
+      maxRows: 0,
+    }));
   }
 
   /** Whether a Run moved off `original` for quota can go back to it: a
