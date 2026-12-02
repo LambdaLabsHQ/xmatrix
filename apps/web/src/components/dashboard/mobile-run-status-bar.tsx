@@ -8,10 +8,10 @@ import { statusInkClass } from "@/components/ui/status-tone";
 import { cn } from "@/lib/utils";
 import { agentWaitingSubject, useNow } from "./agent-work-intent";
 import { Face } from "./face";
-import { summarizeMobileRuns, type MobileRunAgentMeta } from "./mobile-run-status";
+import { formatMobileRunAction, summarizeMobileRuns, type MobileRunAgentMeta } from "./mobile-run-status";
 import { useRealtimeChannel } from "./realtime-channels";
 import { useWorkingCursors } from "./use-working-cursor";
-import { formatWorkingCursorAction, formatWorkingCursorElapsed } from "./working-cursor-state";
+import { formatWorkingCursorElapsed } from "./working-cursor-state";
 import { channelOnlineAgentAvatarItems, formatMember, memberPresence } from "./workspace-shell-recovered";
 
 function parseTimestampMs(value: string | undefined): number | undefined {
@@ -75,7 +75,7 @@ export const MobileRunStatusBar = memo(function MobileRunStatusBar({
   const now = useNow(undefined, summary !== null);
   if (!summary) return null;
 
-  const actionText = formatWorkingCursorAction(summary.leadRecord, currentUserId);
+  const actionText = formatMobileRunAction(summary.leadRecord, currentUserId);
   const elapsedText = formatWorkingCursorElapsed(summary.leadRecord.since, now);
 
   return (
