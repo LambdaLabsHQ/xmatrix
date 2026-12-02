@@ -1,5 +1,25 @@
+import { summonMentions } from "./agent-invocation-selection.js";
 import { withoutDiscussionHeads } from "./discussion-head.js";
 import { postgresJsonText, sliceCodeUnitsSafe } from "./field-validation.js";
+
+/**
+ * Removes operational summon mentions together with their trailing launch
+ * conditions (for example `@antigravity machine:srv2006562 model:gemini-4-neon`
+ * or `@auto repo:owner/repo`), preserving line breaks so summaries and
+ * automatic conversation names read the human's actual words.
+ */
+export function stripSummonMentions(body: string): string {
+  const spans = summonMentions(body);
+  if (spans.length === 0) return body;
+  let out = "";
+  let cursor = 0;
+  for (const span of spans) {
+    if (span.start < cursor) continue;
+    out += body.slice(cursor, span.start);
+    cursor = span.end;
+  }
+  return out + body.slice(cursor);
+}
 
 /**
  * A conversation's name until xMatrix names it from what it is about: the
@@ -9,7 +29,9 @@ import { postgresJsonText, sliceCodeUnitsSafe } from "./field-validation.js";
  */
 export function automaticConversationName(body: string): string {
   const said = withoutDiscussionHeads(body) || body;
-  const line = postgresJsonText(said.split("\n").map((value) => value
+  const withoutSummons = stripSummonMentions(said);
+  const line = postgresJsonText(withoutSummons.split("\n").map((value) => value
+    .replace(/!\[[^\]]*\]\([^)]+\)/gu, " ")
     .replace(/[@＠][^\s]+/gu, "")
     .replace(/[`*_#>[\]()]/gu, "")
     .replace(/\s+/gu, " ")

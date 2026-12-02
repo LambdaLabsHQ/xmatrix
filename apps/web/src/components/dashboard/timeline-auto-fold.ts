@@ -1,6 +1,7 @@
 import {
   isActiveWorkingPresenceVerb,
   messageReferenceSpans,
+  stripSummonMentions,
   type PageMessageEdit,
   type SerializedAgentMessageExecution,
   type WorkingPresenceRecord,
@@ -263,6 +264,7 @@ function stripFormatting(raw: string): string {
   return raw
     .replace(/```[\s\S]*?```/gu, " ")
     .replace(/`([^`]+)`/gu, "$1")
+    .replace(/!\[[^\]]*\]\([^)]+\)/gu, " ")
     .replace(/\[([^\]]+)\]\([^)]+\)/gu, "$1")
     .replace(/^(?:#{1,6}\s+|>\s*)/gmu, "")
     .replace(/[*_~]+/gu, " ")
@@ -272,19 +274,25 @@ function stripFormatting(raw: string): string {
 
 /** Extracts the first meaningful sentence from a message body, bounded cleanly by characters. */
 export function extractLeadSentence(body: string, maxChars: number): string {
-  const lines = body
-    .split(/\r?\n/u)
-    .map((line) => line.trim())
-    .filter((line) => line.length > 0 && !BARE_RESULT_RECEIPT_LINE.test(line))
-    .map((line) => stripFormatting(line))
-    .filter((line) => line.length > 0);
-  const firstLine = lines[0] ?? "";
+  const withoutSummons = stripSummonMentions(body);
+  const extractLines = (source: string) =>
+    source
+      .split(/\r?\n/u)
+      .map((line) => line.trim())
+      .filter((line) => line.length > 0 && !BARE_RESULT_RECEIPT_LINE.test(line))
+      .map((line) => stripFormatting(line))
+      .map((line) => line.replace(/^(?:[@＠][A-Za-z0-9_.:-]+(?:\s+|$))+/u, "").trim())
+      .filter((line) => line.length > 0);
+  const firstLine = extractLines(withoutSummons)[0]
+    ?? body
+      .split(/\r?\n/u)
+      .map((line) => stripFormatting(line.trim()))
+      .find((line) => line.length > 0 && !BARE_RESULT_RECEIPT_LINE.test(line))
+    ?? "";
   if (!firstLine) return "";
-  // Drop leading @mention addresses when substantive words follow so the lead states the ask.
-  const withoutLeadMentions = firstLine.replace(/^(?:@[A-Za-z0-9_.:-]+\s+)+/u, "").trim() || firstLine;
   // CJK terminators (。！？) end a sentence immediately; ASCII terminators (!?.) require space or EOL so v4.16.1 stays intact.
-  const sentenceMatch = /^(?:(.+?[。！？])|(.+?[!?.])(?:\s|$))/u.exec(withoutLeadMentions);
-  const sentence = (sentenceMatch?.[1] ?? sentenceMatch?.[2] ?? withoutLeadMentions).trim();
+  const sentenceMatch = /^(?:(.+?[。！？])|(.+?[!?.])(?:\s|$))/u.exec(firstLine);
+  const sentence = (sentenceMatch?.[1] ?? sentenceMatch?.[2] ?? firstLine).trim();
   const chars = [...sentence];
   if (chars.length <= maxChars) return sentence;
   return `${chars.slice(0, Math.max(1, maxChars - 1)).join("").trimEnd()}…`;
@@ -664,9 +672,17 @@ export function foldCompletedTimeline(
 ): AutoFoldEntry[] {
   if (items.length === 0) return [];
 
-  const tailCutoffIndex = context.keepRecentTailCount && context.keepRecentTailCount > 0
-    ? Math.max(0, items.length - context.keepRecentTailCount)
-    : items.length;
+  let tailCutoffIndex = items.length;
+  if (context.keepRecentTailCount && context.keepRecentTailCount > 0) {
+    let remaining = context.keepRecentTailCount;
+    for (let i = items.length - 1; i >= 0; i -= 1) {
+      const item = items[i]!;
+      if (item.isEvent || item.recalledAt) continue;
+      tailCutoffIndex = i;
+      remaining -= 1;
+      if (remaining === 0) break;
+    }
+  }
 
   // --- Pass 1: Group all non-contiguous bare PR lifecycle events by repo#number ---
   const knownReposByPrNumber = new Map<number, PrRef>();

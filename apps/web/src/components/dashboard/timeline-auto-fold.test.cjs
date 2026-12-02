@@ -691,3 +691,60 @@ test("in-place single PR status block and commit-grouped workflow run block expo
   };
   assert.equal(collectPrReviewStates([mergedBlock]).get("lambdalabshq/xmatrix#2499"), "settled");
 });
+
+test("extractLeadSentence skips summon launch conditions, mention-only lines, and markdown image embeds", () => {
+  assert.equal(
+    extractLeadSentence(
+      "@antigravity machine:srv2006562 model:gemini-4-neon\n![image.png](attachment:1)\n\n这个草稿我还是觉得奇怪，还是在默认往下追加。深度思考一个更合适文档的交互",
+      56,
+    ),
+    "这个草稿我还是觉得奇怪，还是在默认往下追加。",
+  );
+  assert.equal(
+    extractLeadSentence("@claude:7\n帮我查下为什么会自动折叠。", 56),
+    "帮我查下为什么会自动折叠。",
+  );
+  assert.equal(extractLeadSentence("@antigravity", 56), "@antigravity");
+});
+
+test("keepRecentTailCount: 1 keeps the latest completed task expanded (even before a trailing system event) while folding earlier tasks", () => {
+  const t1 = [
+    makeItem({
+      messageId: "tail-req-1",
+      sequence: 1,
+      body: "@antigravity machine:srv2006562 model:gemini-4-neon\n![image.png](attachment:1)\n\n第一轮问题。",
+      sentAt: T(0, 0),
+    }),
+    makeWorkItem({ messageId: "tail-work-1", sequence: 2, sentAt: T(1, 0) }),
+    makeAgentItem({ messageId: "tail-fin-1", sequence: 3, replyToMessageId: "tail-req-1", body: "第一轮结论。", sentAt: T(2, 0) }),
+  ];
+  const exec1 = makeCompletedExec("tail-req-1", "tail-fin-1", T(2, 0), { id: "ex-tail-1", startedAt: T(0, 0) });
+
+  // Single-turn channel stays expanded (including when a trailing system event like rename sits after it).
+  const singleTurn = foldCompletedTimeline(t1, { executions: [exec1], lastReadSequence: 10, keepRecentTailCount: 1 });
+  assert.equal(singleTurn.some((e) => e.kind === "completed_task"), false);
+
+  const singleTurnWithEvent = foldCompletedTimeline(
+    [...t1, makeItem({ messageId: "ev-rename", sequence: 4, isEvent: true, body: "Renamed channel", sentAt: T(2, 5) })],
+    { executions: [exec1], lastReadSequence: 10, keepRecentTailCount: 1 },
+  );
+  assert.equal(singleTurnWithEvent.some((e) => e.kind === "completed_task"), false);
+
+  // Once a second turn completes, Turn 1 folds cleanly with the real question while Turn 2 (the latest) stays expanded.
+  const t2 = [
+    makeItem({ messageId: "tail-req-2", sequence: 5, body: "第二轮追问。", sentAt: T(3, 0) }),
+    makeWorkItem({ messageId: "tail-work-2", sequence: 6, sentAt: T(4, 0) }),
+    makeAgentItem({ messageId: "tail-fin-2", sequence: 7, replyToMessageId: "tail-req-2", body: "第二轮结论。", sentAt: T(5, 0) }),
+  ];
+  const exec2 = makeCompletedExec("tail-req-2", "tail-fin-2", T(5, 0), { id: "ex-tail-2", startedAt: T(3, 0) });
+  const twoTurns = foldCompletedTimeline([...t1, ...t2], {
+    executions: [exec1, exec2],
+    lastReadSequence: 10,
+    keepRecentTailCount: 1,
+  });
+  const foldedTasks = twoTurns.filter((e) => e.kind === "completed_task");
+  assert.equal(foldedTasks.length, 1);
+  assert.equal(foldedTasks[0].id, "fold-task:tail-req-1");
+  assert.equal(foldedTasks[0].summary.requestLead, "第一轮问题。");
+  assert.equal(twoTurns.some((e) => e.kind === "item" && e.item.messageId === "tail-fin-2"), true);
+});
