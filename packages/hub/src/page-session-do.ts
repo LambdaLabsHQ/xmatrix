@@ -10,7 +10,7 @@ import {
 } from "./page-session";
 import { startPageSummary } from "./page-summary";
 import type { Env } from "./types";
-import { platformAdminSpaceId } from "./admin-platform-access";
+import { pageRepositoryOptions } from "./page-blocks-flag";
 import { base64UrlDecodeBytes } from "./relay-v2-primitives";
 import { pageCoWriteDataPoint } from "./page-co-write-diagnostics";
 import { tellPageCoWriter } from "./page-co-write-instruction";
@@ -83,7 +83,7 @@ function pages(env: Env): PostgresPageRepository {
     applicationName: "xmatrix-page-session", connectTimeoutMs: POSTGRES_MESSAGE_CONNECT_TIMEOUT_MS,
     statementTimeoutMs: 5_000,
     transactionTimeoutMs: 10_000, lockTimeoutMs: 2_000,
-  }), { creditsWaivedSpaceId: platformAdminSpaceId(env) });
+  }), pageRepositoryOptions(env));
 }
 
 /**

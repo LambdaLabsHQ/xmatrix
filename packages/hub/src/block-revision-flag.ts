@@ -5,7 +5,7 @@ type BlockRevisionFlagEnv = Pick<
   "BLOCK_REVISIONS_ENABLED" | "BLOCK_REVISIONS_SPACE_IDS" | "XMATRIX_RELEASE_CHANNEL"
 >;
 
-function parseSpaceAllowlist(raw: string | undefined): Set<string> {
+export function parseSpaceAllowlist(raw: string | undefined): Set<string> {
   if (typeof raw !== "string" || !raw.trim()) return new Set();
   return new Set(
     raw

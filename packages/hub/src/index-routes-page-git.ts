@@ -8,6 +8,7 @@ import {
   type GitObject,
 } from "./page-git";
 import { appOrigin } from "./deployment-origins";
+import { pageRepositoryOptions } from "./page-blocks-flag";
 import { frontmatterTitle, isReservedFile, splitFrontmatter, unlinkPages } from "./page-okf";
 import { createPostgresAuthorityDatabase } from "./postgres-authority-fleet";
 import { authorityFailure, runPrincipalOf } from "./run-principal";
@@ -24,7 +25,7 @@ function repository(env: Env): PostgresPageRepository {
   return new PostgresPageRepository(createPostgresAuthorityDatabase(env, {
     applicationName: "xmatrix-page-git", statementTimeoutMs: 20_000,
     transactionTimeoutMs: 30_000, lockTimeoutMs: 2_000,
-  }));
+  }), pageRepositoryOptions(env));
 }
 
 const ZERO = "0".repeat(40);
