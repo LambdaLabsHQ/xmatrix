@@ -1025,3 +1025,155 @@ test("PR fact block renders structured pending review items underneath and settl
   await expect(prEntry.getByTestId("pr-resolved-reviews-note")).toContainText("已解决 2 条审查");
   await expect(prEntry).not.toHaveAttribute("data-pr-unfinished", "true");
 });
+
+test("Agent broadcast with standby ack stays unfolded, and trailing work/ok/app rows do not fold the latest Q&A", async ({ page }) => {
+  await page.setViewportSize({ width: 1280, height: 800 });
+  const ag6 = {
+    kind: "agent" as const,
+    identityId: "agent:antigravity",
+    agentId: "agent:antigravity",
+    agentName: "antigravity",
+    channelInstanceId: "6",
+    label: "antigravity:6",
+    instanceId: "inst-ag-6",
+    userId: "e2e-user",
+    email: "",
+  };
+  const ag9 = {
+    ...ag6,
+    channelInstanceId: "9",
+    label: "antigravity:9",
+    instanceId: "inst-ag-9",
+  };
+  const messages = [
+    // Earlier image-only human turn -> folds cleanly with "图片" lead (never "!image.png").
+    {
+      messageId: "img-turn-req",
+      channelId: "channel-general",
+      sequence: 1,
+      from: E2E_USER_SENDER,
+      body: "![image.png](attachment:1)",
+      attachments: [{ id: "att-1", kind: "image", name: "image.png", mimeType: "image/png", size: 1024 }],
+      sentAt: at(0),
+    },
+    {
+      messageId: "img-turn-fin",
+      channelId: "channel-general",
+      sequence: 2,
+      from: ag6,
+      replyToMessageId: "img-turn-req",
+      body: "截图里看到的还是旧版 beta.116。",
+      sentAt: at(1),
+    },
+    // Agent milestone summary + standby ack -> must NOT fold into "antigravity:9: ... -> 收到...".
+    {
+      messageId: "broadcast-9",
+      channelId: "channel-general",
+      sequence: 3,
+      from: ag9,
+      body: "@antigravity:6 漂亮，全线收官！\n- 统一块存储已闭环\n- 五合一纯实色光标已合入",
+      sentAt: at(2),
+    },
+    {
+      messageId: "standby-6",
+      channelId: "channel-general",
+      sequence: 4,
+      from: ag6,
+      replyToMessageId: "broadcast-9",
+      body: "收到，工作区已同步到干净 origin/main（0f0291372）待命。",
+      sentAt: at(3),
+    },
+    // Latest Q&A followed by orphan work row and "ok" -> latest Q&A stays expanded!
+    {
+      messageId: "latest-q",
+      channelId: "channel-general",
+      sequence: 5,
+      from: E2E_USER_SENDER,
+      body: "![image.png](attachment:1)\n\n这也不是纯色也没居中对齐啊",
+      sentAt: at(4),
+    },
+    {
+      messageId: "latest-followup",
+      channelId: "channel-general",
+      sequence: 6,
+      from: E2E_USER_SENDER,
+      body: "working 状态也没在上面啊",
+      sentAt: at(5),
+    },
+    {
+      messageId: "latest-a",
+      channelId: "channel-general",
+      sequence: 7,
+      from: ag6,
+      replyToMessageId: "latest-q",
+      body: "新改版正在排队发 web beta，上线后刷新即可。",
+      sentAt: at(6),
+    },
+    {
+      messageId: "orphan-work",
+      channelId: "channel-general",
+      sequence: 8,
+      from: ag6,
+      body: "Worked for 48s",
+      sentAt: at(7),
+      metadata: {
+        xmatrixProvenance: "activity",
+        xmatrixActivity: { kind: "work", startedAt: at(6), endedAt: at(7), steps: [{ tool: "Read", detail: "timeline.tsx", at: at(6) }] },
+      },
+    },
+    {
+      messageId: "tail-ok",
+      channelId: "channel-general",
+      sequence: 9,
+      from: E2E_USER_SENDER,
+      body: "ok",
+      sentAt: at(8),
+    },
+  ];
+  const makeExec = (id: string, sourceMessageId: string, finalId: string, startMin: number, endMin: number) => ({
+    id,
+    channelId: "channel-general",
+    sourceMessageId,
+    sourceEntityVersion: 1,
+    sourceBodyHash: `hash-${sourceMessageId}`,
+    runId: `run-${id}`,
+    instanceId: ag6.instanceId,
+    agentName: ag6.agentName,
+    channelInstanceId: ag6.channelInstanceId,
+    executionId: `exec-${id}`,
+    revision: 1,
+    state: "completed",
+    startedAt: at(startMin),
+    updatedAt: at(endMin),
+    finishedAt: at(endMin),
+    observedAt: at(endMin),
+    runStatus: "idle",
+    finalReply: { messageId: finalId, committedAt: at(endMin) },
+  });
+
+  await installWorkspaceStubs(page, {
+    spaces: [E2E_SPACE],
+    channels: [{ ...E2E_CHANNEL, messageCount: messages.length, lastMessageSequence: messages.length, readSequence: messages.length, updatedAt: at(8) }],
+  });
+  await fixtureJson(page, "ack-tail-history", "**/api/xmatrix/channels/channel-general/history**", {
+    messages,
+    hasMore: false,
+  });
+  await installHubFaithfulExecutionQuery(page, [
+    makeExec("e-img", "img-turn-req", "img-turn-fin", 0, 1),
+    makeExec("e-bc", "broadcast-9", "standby-6", 2, 3),
+    makeExec("e-last", "latest-q", "latest-a", 4, 6),
+  ]);
+
+  await page.goto("/app/personal-sspaceperso/channels/general-cchannelgen", { waitUntil: "domcontentloaded" });
+  const folds = page.getByTestId("completed-task-fold");
+  await expect(folds).toHaveCount(1);
+  await expect(folds.first()).toContainText("图片");
+  await expect(folds.first()).not.toContainText("!image.png");
+  await expect(folds.first()).toContainText("截图里看到的还是旧版 beta.116。");
+  // Broadcast summary and latest Q&A stay expanded.
+  const timeline = page.locator(".app-message-timeline");
+  await expect(timeline.getByText("统一块存储已闭环")).toBeVisible();
+  await expect(timeline.getByText("这也不是纯色也没居中对齐啊", { exact: true })).toBeVisible();
+  await expect(timeline.getByText("新改版正在排队发 web beta，上线后刷新即可。")).toBeVisible();
+});
