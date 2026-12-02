@@ -1355,16 +1355,9 @@ fn persist_persisted_daemon_run_registry_for_doctor(
         })?;
     }
     let bytes = serde_json::to_vec_pretty(runs)?;
-    let tmp_path = config::unique_temporary_path(path);
-    if let Err(err) = write_daemon_private_file(&tmp_path, &bytes)
-        .and_then(|()| config::replace_file_atomically(&tmp_path, path))
-    {
-        let _ = std::fs::remove_file(&tmp_path);
-        return Err(CliError::Launch(format!(
-            "failed to persist daemon run registry: {err}"
-        )));
-    }
-    Ok(())
+    config::write_private_file_atomically(path, &bytes).map_err(|err| {
+        CliError::Launch(format!("failed to persist daemon run registry: {err}"))
+    })
 }
 
 #[cfg(windows)]

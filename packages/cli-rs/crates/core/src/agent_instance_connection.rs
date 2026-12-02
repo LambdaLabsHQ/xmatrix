@@ -856,60 +856,28 @@ impl AgentInstanceConnectionClient {
         }
         self.pending.lock().await.clear();
 
-        let ws_stream = connect_with_timeout(&self.relay_url).await?;
-
-        let (mut write, mut read) = ws_stream.split();
-
-        // Reset activity timestamp
-        self.last_server_activity_ms
-            .store(now_ms(), std::sync::atomic::Ordering::Release);
-
-        let token = self
-            .token
-            .read()
-            .map_err(|_| CliError::Relay("Auth token state poisoned".into()))?
-            .clone();
-        if let Ok(mut slot) = self.pending_inline_join.lock() {
-            *slot = None;
-        }
-        let (json, inline_join) = self.connection_message_json(token)?;
-        send_ws_text_with_timeout(&mut write, json).await?;
-
-        // Wait for Registered response
-        let first_msg = match tokio::time::timeout(
-            std::time::Duration::from_secs(REGISTER_RESPONSE_TIMEOUT_SECS),
-            read.next(),
-        )
+        let io = self.session_io_handles();
+        let (write, read, server_msg, inline_join) = open_and_register_socket(&self.relay_url, || {
+            self.last_server_activity_ms
+                .store(now_ms(), std::sync::atomic::Ordering::Release);
+            let token = self
+                .token
+                .read()
+                .map_err(|_| {
+                    HandshakeFailure::failed(
+                        "auth_token_state_poisoned",
+                        CliError::Relay("Auth token state poisoned".into()),
+                    )
+                })?
+                .clone();
+            if let Ok(mut slot) = self.pending_inline_join.lock() {
+                *slot = None;
+            }
+            self.connection_message_json(token)
+                .map_err(|err| HandshakeFailure::failed("register_serialize_failed", err))
+        })
         .await
-        {
-            Ok(Some(Ok(msg))) => msg,
-            Ok(Some(Err(err))) => return Err(CliError::Relay(format!("Read error: {err}"))),
-            Ok(None) => {
-                return Err(CliError::Relay(
-                    "Connection closed before registration".into(),
-                ));
-            }
-            Err(_) => {
-                return Err(crate::error::AgentOperationError {
-                    message: "Timed out waiting for registration response".into(),
-                    failure: AgentOperationFailure {
-                        code: "relay.registration_timeout".into(),
-                        stage: "relay.await_confirmation".into(),
-                        origin_stage: None,
-                        retryable: true,
-                        diagnostic_id: format!("diag_{}", uuid::Uuid::new_v4()),
-                    },
-                }
-                .into());
-            }
-        };
-
-        let text = first_msg
-            .into_text()
-            .map_err(|e| CliError::Relay(format!("Non-text message: {e}")))?;
-
-        let server_msg: AgentInstanceServerMessage = serde_json::from_str(&text)
-            .map_err(|e| CliError::Relay(format!("Parse error: {e}")))?;
+        .map_err(|failure| failure.error)?;
 
         let registration = match server_msg {
             AgentInstanceServerMessage::AgentInstanceConnected {
@@ -921,14 +889,8 @@ impl AgentInstanceConnectionClient {
                 (agent, peers)
             }
             AgentInstanceServerMessage::ShutdownRequested { reason } => {
-                self.intentional_close
-                    .store(true, std::sync::atomic::Ordering::Release);
-                clear_persisted_instance_id(self.instance_resume_key.as_deref());
-                terminate_trace_store(&self.trace_store, None);
                 let message = shutdown_requested_error_message(reason.as_deref());
-                let _ = self.event_tx.send(AgentInstanceConnectionEvent::Server(
-                    AgentInstanceServerMessage::ShutdownRequested { reason },
-                ));
+                io.terminate_on_shutdown(reason);
                 return Err(CliError::Relay(message));
             }
             AgentInstanceServerMessage::Error {
@@ -970,7 +932,7 @@ impl AgentInstanceConnectionClient {
             }
         }
 
-        self.session_io_handles().install(write, read, generation_id)?;
+        io.install(write, read, generation_id)?;
 
         Ok(registration)
     }
@@ -1088,16 +1050,6 @@ impl AgentInstanceConnectionClient {
                     Some(reason),
                 );
             };
-            let terminate_on_shutdown = |reason: Option<String>| {
-                io.signals
-                    .intentional_close
-                    .store(true, std::sync::atomic::Ordering::Release);
-                clear_persisted_instance_id(io.instance_resume_key.as_deref());
-                terminate_trace_store(&io.trace_store, None);
-                let _ = io.event_tx.send(AgentInstanceConnectionEvent::Server(
-                    AgentInstanceServerMessage::ShutdownRequested { reason },
-                ));
-            };
             loop {
                 // ── Wait for a disconnect signal ────────────────────────────
                 io.signals.disconnect_notify.notified().await;
@@ -1184,10 +1136,43 @@ impl AgentInstanceConnectionClient {
                     io.last_server_activity_ms
                         .store(now_ms(), std::sync::atomic::Ordering::Release);
 
-                    // ── Attempt WebSocket handshake ──────────────────────────
-                    let ws_stream = match connect_with_timeout(&relay_url).await {
-                        Ok(stream) => stream,
-                        Err(CliError::UpgradeRequired(message)) => {
+                    // ── Connect and register ─────────────────────────────────
+                    let (write, read, server_msg, token_value) = match open_and_register_socket(
+                        &relay_url,
+                        || {
+                            let token_value = token
+                                .read()
+                                .map_err(|_| {
+                                    HandshakeFailure::failed(
+                                        "auth_token_state_poisoned",
+                                        CliError::Relay("Auth token state poisoned".into()),
+                                    )
+                                })?
+                                .clone();
+                            let current_capabilities = runtime_capabilities
+                                .read()
+                                .map(|guard| guard.clone())
+                                .unwrap_or_default();
+                            let json = serialize_connect_message(
+                                token_value.clone(),
+                                agent_id.clone(),
+                                agent_name.clone(),
+                                agent_type.clone(),
+                                current_capabilities,
+                                metadata.clone(),
+                                None,
+                            )
+                            .map_err(|err| HandshakeFailure::failed("register_serialize_failed", err))?;
+                            Ok((json, token_value))
+                        },
+                    )
+                    .await
+                    {
+                        Ok(connected) => connected,
+                        Err(HandshakeFailure {
+                            error: CliError::UpgradeRequired(message),
+                            ..
+                        }) => {
                             io.signals
                                 .intentional_close
                                 .store(true, std::sync::atomic::Ordering::Release);
@@ -1198,155 +1183,72 @@ impl AgentInstanceConnectionClient {
                             ));
                             return;
                         }
-                        Err(_) => {
+                        Err(failure) => {
+                            emit_reconnect(
+                                "reconnecting",
+                                failure.outcome,
+                                None,
+                                reconnect_attempt,
+                                last_activity_age_ms,
+                                failure.reason,
+                            );
+                            continue;
+                        }
+                    };
+
+                    let registration = match server_msg {
+                        AgentInstanceServerMessage::AgentInstanceConnected {
+                            agent,
+                            peers,
+                            hub_capabilities: advertised,
+                        } => {
+                            store_hub_capabilities(&hub_capabilities, advertised);
+                            (agent, peers)
+                        }
+                        AgentInstanceServerMessage::ShutdownRequested { reason } => {
+                            io.terminate_on_shutdown(reason);
+                            return;
+                        }
+                        // The Hub has said this Run can never reconnect (it
+                        // ended, or a migration rebound it elsewhere).
+                        // Retrying would leave a process that looks alive
+                        // but never receives a turn; exit so the daemon
+                        // reports it and the next summon starts fresh.
+                        rejection if terminal_reconnect_rejection(&rejection).is_some() => {
+                            emit_reconnect(
+                                "offline",
+                                "failed",
+                                None,
+                                reconnect_attempt,
+                                last_activity_age_ms,
+                                "terminal_registration_rejection",
+                            );
+                            io.terminate_on_shutdown(terminal_reconnect_rejection(&rejection));
+                            return;
+                        }
+                        rejected => {
+                            if matches!(
+                                &rejected,
+                                AgentInstanceServerMessage::Error {
+                                    failure: Some(failure),
+                                    ..
+                                } if failure.code == "agent_run_credential_invalid"
+                            ) && refused_token.as_deref() != Some(token_value.as_str())
+                            {
+                                refused_token = Some(token_value);
+                                auth_refresh_notify.notify_one();
+                            }
                             emit_reconnect(
                                 "reconnecting",
                                 "failed",
                                 None,
                                 reconnect_attempt,
                                 last_activity_age_ms,
-                                "websocket_connect_failed",
+                                "unexpected_registration_response",
                             );
                             continue;
                         }
                     };
-
-                    let (mut write, mut read) = ws_stream.split();
-
-                    // ── Send register ────────────────────────────────────────
-                    let token_value = match token.read() {
-                        Ok(token) => token.clone(),
-                        Err(_) => {
-                            emit_reconnect(
-                                "reconnecting",
-                                "failed",
-                                None,
-                                reconnect_attempt,
-                                last_activity_age_ms,
-                                "auth_token_state_poisoned",
-                            );
-                            continue;
-                        }
-                    };
-                    let current_capabilities = runtime_capabilities
-                        .read()
-                        .map(|guard| guard.clone())
-                        .unwrap_or_default();
-                    let Ok(json) = serialize_connect_message(
-                        token_value.clone(),
-                        agent_id.clone(),
-                        agent_name.clone(),
-                        agent_type.clone(),
-                        current_capabilities,
-                        metadata.clone(),
-                        None,
-                    ) else {
-                        emit_reconnect(
-                            "reconnecting",
-                            "failed",
-                            None,
-                            reconnect_attempt,
-                            last_activity_age_ms,
-                            "register_serialize_failed",
-                        );
-                        continue;
-                    };
-                    if send_ws_text_with_timeout(&mut write, json).await.is_err() {
-                        emit_reconnect(
-                            "reconnecting",
-                            "failed",
-                            None,
-                            reconnect_attempt,
-                            last_activity_age_ms,
-                            "register_send_failed",
-                        );
-                        continue;
-                    }
-
-                    // ── Await registration response (with timeout) ──────────
-                    let first_msg = match tokio::time::timeout(
-                        std::time::Duration::from_secs(REGISTER_RESPONSE_TIMEOUT_SECS),
-                        read.next(),
-                    )
-                    .await
-                    {
-                        Ok(Some(Ok(msg))) => msg,
-                        _ => {
-                            emit_reconnect(
-                                "reconnecting",
-                                "timeout",
-                                None,
-                                reconnect_attempt,
-                                last_activity_age_ms,
-                                "registration_response_timeout",
-                            );
-                            continue;
-                        }
-                    };
-
-                    let Ok(text) = first_msg.into_text() else {
-                        emit_reconnect(
-                            "reconnecting",
-                            "failed",
-                            None,
-                            reconnect_attempt,
-                            last_activity_age_ms,
-                            "registration_non_text_message",
-                        );
-                        continue;
-                    };
-
-                    let registration =
-                        match serde_json::from_str::<AgentInstanceServerMessage>(&text) {
-                            Ok(AgentInstanceServerMessage::AgentInstanceConnected {
-                                agent,
-                                peers,
-                                hub_capabilities: advertised,
-                            }) => {
-                                store_hub_capabilities(&hub_capabilities, advertised);
-                                (agent, peers)
-                            }
-                            Ok(AgentInstanceServerMessage::ShutdownRequested { reason }) => {
-                                terminate_on_shutdown(reason);
-                                return;
-                            }
-                            // The Hub has said this Run can never reconnect (it
-                            // ended, or a migration rebound it elsewhere).
-                            // Retrying would leave a process that looks alive
-                            // but never receives a turn; exit so the daemon
-                            // reports it and the next summon starts fresh.
-                            Ok(rejection) if terminal_reconnect_rejection(&rejection).is_some() => {
-                                emit_reconnect(
-                                    "offline",
-                                    "failed",
-                                    None,
-                                    reconnect_attempt,
-                                    last_activity_age_ms,
-                                    "terminal_registration_rejection",
-                                );
-                                terminate_on_shutdown(terminal_reconnect_rejection(&rejection));
-                                return;
-                            }
-                            rejected => {
-                                if matches!(&rejected, Ok(AgentInstanceServerMessage::Error {
-                                    failure: Some(failure), ..
-                                }) if failure.code == "agent_run_credential_invalid")
-                                    && refused_token.as_deref() != Some(token_value.as_str())
-                                {
-                                    refused_token = Some(token_value);
-                                    auth_refresh_notify.notify_one();
-                                }
-                                emit_reconnect(
-                                    "reconnecting",
-                                    "failed",
-                                    None,
-                                    reconnect_attempt,
-                                    last_activity_age_ms,
-                                    "unexpected_registration_response",
-                                );
-                                continue;
-                            }
-                        };
 
                     // ── Success! Spawn new reader + ping tasks ───────────────
                     if let Ok(mut store) = io.trace_store.lock() {

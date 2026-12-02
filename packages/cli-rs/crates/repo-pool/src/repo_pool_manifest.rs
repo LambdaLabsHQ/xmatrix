@@ -4667,11 +4667,7 @@ pub(crate) fn apply_git_credential_helper(command: &mut tokio::process::Command)
 
 use xmatrix_cli_core::hex::sha256_hex as hex_sha256;
 
-fn now_rfc3339() -> String {
-    time::OffsetDateTime::now_utc()
-        .format(&time::format_description::well_known::Rfc3339)
-        .unwrap_or_else(|_| "1970-01-01T00:00:00Z".to_string())
-}
+use xmatrix_cli_core::instant::now_utc_rfc3339_or_epoch as now_rfc3339;
 
 /// Bound + redact credential-like material for operator-facing messages.
 /// Truncation is always on a UTF-8 char boundary (never panics on multi-byte).

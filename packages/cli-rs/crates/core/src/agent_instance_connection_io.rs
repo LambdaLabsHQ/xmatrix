@@ -222,7 +222,91 @@ struct AgentSessionIoHandles {
     live_output: Arc<Mutex<LiveOutputLink>>,
 }
 
+struct HandshakeFailure {
+    outcome: &'static str,
+    reason: &'static str,
+    error: CliError,
+}
+
+impl HandshakeFailure {
+    fn failed(reason: &'static str, error: CliError) -> Self {
+        Self { outcome: "failed", reason, error }
+    }
+
+    fn timeout(error: CliError) -> Self {
+        Self { outcome: "timeout", reason: "registration_response_timeout", error }
+    }
+}
+
+async fn open_and_register_socket<T>(
+    relay_url: &str,
+    build_register: impl FnOnce() -> std::result::Result<(String, T), HandshakeFailure>,
+) -> std::result::Result<(WsWrite, WsRead, AgentInstanceServerMessage, T), HandshakeFailure> {
+    let ws_stream = connect_with_timeout(relay_url)
+        .await
+        .map_err(|err| HandshakeFailure::failed("websocket_connect_failed", err))?;
+    let (mut write, mut read) = ws_stream.split();
+    let (json, extra) = build_register()?;
+    send_ws_text_with_timeout(&mut write, json)
+        .await
+        .map_err(|err| HandshakeFailure::failed("register_send_failed", err))?;
+    let first_msg = match tokio::time::timeout(
+        std::time::Duration::from_secs(REGISTER_RESPONSE_TIMEOUT_SECS),
+        read.next(),
+    )
+    .await
+    {
+        Ok(Some(Ok(msg))) => msg,
+        Ok(Some(Err(err))) => {
+            return Err(HandshakeFailure::timeout(CliError::Relay(format!(
+                "Read error: {err}"
+            ))));
+        }
+        Ok(None) => {
+            return Err(HandshakeFailure::timeout(CliError::Relay(
+                "Connection closed before registration".into(),
+            )));
+        }
+        Err(_) => {
+            return Err(HandshakeFailure::timeout(
+                crate::error::AgentOperationError {
+                    message: "Timed out waiting for registration response".into(),
+                    failure: AgentOperationFailure {
+                        code: "relay.registration_timeout".into(),
+                        stage: "relay.await_confirmation".into(),
+                        origin_stage: None,
+                        retryable: true,
+                        diagnostic_id: format!("diag_{}", uuid::Uuid::new_v4()),
+                    },
+                }
+                .into(),
+            ));
+        }
+    };
+    let text = first_msg
+        .into_text()
+        .map_err(|e| HandshakeFailure::failed("registration_non_text_message", CliError::Relay(format!("Non-text message: {e}"))))?;
+    let server_msg = serde_json::from_str::<AgentInstanceServerMessage>(&text)
+        .map_err(|e| HandshakeFailure::failed("unexpected_registration_response", CliError::Relay(format!("Parse error: {e}"))))?;
+    Ok((write, read, server_msg, extra))
+}
+
 impl AgentSessionIoHandles {
+    fn shutdown(&self, message: AgentInstanceServerMessage) {
+        self.signals
+            .intentional_close
+            .store(true, std::sync::atomic::Ordering::Release);
+        clear_persisted_instance_id(self.instance_resume_key.as_deref());
+        terminate_trace_store(&self.trace_store, None);
+        let _ = self
+            .event_tx
+            .send(AgentInstanceConnectionEvent::Server(message));
+    }
+
+    fn terminate_on_shutdown(&self, reason: Option<String>) {
+        self.shutdown(AgentInstanceServerMessage::ShutdownRequested { reason });
+    }
+
     fn install(&self, write: WsWrite, read: WsRead, generation_id: u64) -> Result<mpsc::Sender<String>> {
         let (write_tx, write_rx) = mpsc::channel::<String>(WRITE_CHANNEL_CAPACITY);
         replace_task_handle(
@@ -375,17 +459,6 @@ impl ReaderContext {
             message.channel_id.clone(),
             message.sequence,
         );
-    }
-
-    fn shutdown(&self, message: AgentInstanceServerMessage) {
-        self.signals
-            .intentional_close
-            .store(true, std::sync::atomic::Ordering::Release);
-        clear_persisted_instance_id(self.instance_resume_key.as_deref());
-        terminate_trace_store(&self.trace_store, None);
-        let _ = self
-            .event_tx
-            .send(AgentInstanceConnectionEvent::Server(message));
     }
 }
 

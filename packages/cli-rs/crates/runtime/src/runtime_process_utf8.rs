@@ -1577,14 +1577,7 @@ async fn reconcile_profile_mutation(
 }
 
 /// A variable's trimmed value, or `None` when it is unset or blank.
-use xmatrix_cli_core::config::non_empty_env;
-
-fn env_flag(name: &str) -> bool {
-    matches!(
-        xmatrix_cli_core::run_env::var(name),
-        Ok(value) if matches!(value.trim().to_ascii_lowercase().as_str(), "1" | "true" | "yes" | "on")
-    )
-}
+use xmatrix_cli_core::config::{env_flag, non_empty_env};
 
 fn validate_agent_profile_lineage(
     agent_runtime: bool,

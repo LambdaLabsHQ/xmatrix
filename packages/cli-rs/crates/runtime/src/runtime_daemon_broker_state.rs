@@ -45,19 +45,7 @@ fn persist_daemon_request_broker_state(url: &str, owner_capability: &str) {
     let Ok(bytes) = serde_json::to_vec_pretty(&state) else {
         return;
     };
-    let tmp_path = config::unique_temporary_path(&path);
-    if write_daemon_private_file(&tmp_path, &bytes)
-        .and_then(|()| config::replace_file_atomically(&tmp_path, &path))
-        .is_ok()
-    {
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::PermissionsExt as _;
-            let _ = std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600));
-        }
-    } else {
-        let _ = std::fs::remove_file(&tmp_path);
-    }
+    let _ = config::write_private_file_atomically(&path, &bytes);
 }
 
 fn read_daemon_request_broker_state() -> Option<DaemonRequestBrokerState> {

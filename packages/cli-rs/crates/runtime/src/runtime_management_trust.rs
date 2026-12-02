@@ -1535,16 +1535,7 @@ fn persist_daemon_run_status_marker_unlocked(path: &Path, marker: &DaemonRunStat
     if let Some(parent) = path.parent() {
         let _ = std::fs::create_dir_all(parent);
     }
-    let tmp_path = config::unique_temporary_path(path);
-    if write_daemon_private_file(&tmp_path, &bytes).is_err() {
-        let _ = std::fs::remove_file(&tmp_path);
-        return false;
-    }
-    if config::replace_file_atomically(&tmp_path, path).is_err() {
-        let _ = std::fs::remove_file(&tmp_path);
-        return false;
-    }
-    true
+    config::write_private_file_atomically(path, &bytes).is_ok()
 }
 
 fn update_daemon_run_status_marker(
