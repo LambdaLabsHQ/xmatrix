@@ -3,12 +3,8 @@ import { test } from "node:test";
 
 import { RelayRuntimeLive } from "../src/relay-runtime.ts";
 import { createRelayRuntimeProductAdapter } from "../src/runtime-transport/relay-runtime-product-adapter.ts";
-import { HumanRuntimeTransport, HUMAN_AUTHORITY_REQUIRED_CAPABILITIES } from "../src/runtime-transport/human-port.ts";
-import {
-  AgentInstanceRuntimeTransport,
-  AGENT_INSTANCE_AUTHORITY_REQUIRED_CAPABILITIES,
-} from "../src/runtime-transport/agent-instance-port.ts";
-import { MACHINE_DAEMON_AUTHORITY_REQUIRED_CAPABILITIES } from "../src/runtime-transport/machine-daemon-port.ts";
+import { HumanRuntimeTransport } from "../src/runtime-transport/human-port.ts";
+import { AgentInstanceRuntimeTransport } from "../src/runtime-transport/agent-instance-port.ts";
 import { createProductionRelayRuntimeProductPortFactory } from "../src/runtime-transport/production-product-port-factory.ts";
 import { RUNTIME_COMMITTED_EVENT_URL, runtimeJsonRequest } from "../src/runtime-transport/runtime-principal-delivery.ts";
 import { ChannelLiveOutput, LIVE_WATCHERS_PER_CHANNEL, parseLiveOutputFrame } from "../src/runtime-transport/live-output-watches.ts";
@@ -30,7 +26,7 @@ const SHOWS_LIVE = "instance_live_v1";
 const SHOWS_WORKING_PRESENCE = "working_presence_v1";
 const WATCH_MS = 60_000;
 
-const authority = (capabilities) => ({ capabilities: new Set(capabilities),
+const authority = () => ({
   async authenticate() { throw new Error("unexpected authenticate"); },
   async execute() { throw new Error("unexpected execute"); },
   async disconnected() {} });
@@ -85,14 +81,14 @@ function runtime({ owners = ["owner-1"], readers = ["viewer-1", "owner-1"], reso
       });
       cell.productAdapter = createRelayRuntimeProductAdapter({ getWebSockets: () => sockets, acceptWebSocket() {} }, {
         ...production,
-        human: () => authority(HUMAN_AUTHORITY_REQUIRED_CAPABILITIES),
+        human: () => authority(),
         agentInstance: () => ({
-          ...authority(AGENT_INSTANCE_AUTHORITY_REQUIRED_CAPABILITIES),
+          ...authority(),
           async execute(_session, message) {
             return message.type === "presence_update" ? { frames: [] } : { frames: [] };
           },
         }),
-        machineDaemon: () => authority(MACHINE_DAEMON_AUTHORITY_REQUIRED_CAPABILITIES),
+        machineDaemon: () => authority(),
       });
       cells.set(`user-${ownerUserId}`, cell);
       return {
@@ -281,7 +277,7 @@ test("an Instance that connects to a watched Channel is told so, if its runtime 
     executionKey: "execution-1", channelId: "channel-1", machineId: "machine-1", hostId: "host-1" };
   const frames = [];
   const transport = new AgentInstanceRuntimeTransport({
-    ...authority(AGENT_INSTANCE_AUTHORITY_REQUIRED_CAPABILITIES),
+    ...authority(),
     authenticate: async (message) => ({ principal,
       run: { runId: "run-1", agentId: "agent-1", instanceId: `instance-${message.requestId}`, executionKey: "execution-1",
         channelId: "channel-1", machineId: "machine-1", hostId: "host-1", status: "running", instanceStatus: "idle" },
@@ -311,7 +307,7 @@ test("an Instance that connects to a watched Channel is told so, if its runtime 
 
 async function connectAndRehydrateHuman(capabilities) {
   const user = { id: "viewer-1", email: "viewer-1@example.test" };
-  const backend = { ...authority(HUMAN_AUTHORITY_REQUIRED_CAPABILITIES),
+  const backend = { ...authority(),
     authenticate: async (message) => ({ user, connected: { type: "human_connected", requestId: message.requestId, user } }),
     focusChannel: async () => undefined };
   const awake = new HumanRuntimeTransport(backend);

@@ -1,10 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 
-import {
-  AgentInstanceRuntimeTransport,
-  AGENT_INSTANCE_AUTHORITY_REQUIRED_CAPABILITIES,
-} from "../src/runtime-transport/agent-instance-port.ts";
+import { AgentInstanceRuntimeTransport } from "../src/runtime-transport/agent-instance-port.ts";
 import { agentInstanceAttachment, FakeSocket } from "./support/runtime-transport.mjs";
 
 function attachment(instanceStatus, runtimeStatus) {
@@ -13,9 +10,7 @@ function attachment(instanceStatus, runtimeStatus) {
 }
 
 function liveTransport() {
-  return new AgentInstanceRuntimeTransport({
-    capabilities: new Set(AGENT_INSTANCE_AUTHORITY_REQUIRED_CAPABILITIES),
-  });
+  return new AgentInstanceRuntimeTransport({});
 }
 
 /** Rehydrate a live Instance socket on the transport. */

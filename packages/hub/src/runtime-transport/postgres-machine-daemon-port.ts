@@ -25,7 +25,6 @@ import {
 import type { Env } from "../types";
 import { channelAboutAnswered, channelAboutRequest } from "../channel-about";
 import {
-  MACHINE_DAEMON_AUTHORITY_REQUIRED_CAPABILITIES,
   machineDaemonRouteKey,
   type MachineDaemonAuthorityPrincipal,
   type MachineDaemonSocketBackend,
@@ -128,7 +127,6 @@ export interface PostgresMachineDaemonPortDependencies {
 
 /** Machine Daemon composition whose durable effects are PostgreSQL commands on the owner's Machine and its Runs. */
 export class PostgresMachineDaemonPort implements MachineDaemonSocketBackend {
-  readonly capabilities = new Set(MACHINE_DAEMON_AUTHORITY_REQUIRED_CAPABILITIES);
   private readonly activeLeases = new Map<string, MachineCommandLease>();
   private readonly applyingTextTasks = new Map<string, Promise<void>>();
   private readonly activeRunChannels = new Map<string, string>();

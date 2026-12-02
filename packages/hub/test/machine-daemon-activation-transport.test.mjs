@@ -45,7 +45,6 @@ function connectFrame(requestId, activation) {
 test("recovering daemon cannot own or claim the route before StableGranted", async () => {
   const connectedEpochs = [];
   const authority = {
-    capabilities: new Set(machine.MACHINE_DAEMON_AUTHORITY_REQUIRED_CAPABILITIES),
     async authenticate(message) {
       const activation = message.activation
         ? {
@@ -163,7 +162,6 @@ test("recovering daemon cannot own or claim the route before StableGranted", asy
 test("only a full snapshot claims pending commands on its frame; a partial one is progress", async () => {
   let claims = 0;
   const authority = {
-    capabilities: new Set(machine.MACHINE_DAEMON_AUTHORITY_REQUIRED_CAPABILITIES),
     async authenticate(message) {
       return { principal, connected: { type: "machine_daemon_connected", daemon: daemon(), connectionEpoch: 7,
         requestId: message.requestId } };

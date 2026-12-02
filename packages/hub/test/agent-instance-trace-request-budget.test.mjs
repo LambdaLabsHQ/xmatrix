@@ -2,17 +2,12 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 
 import { AGENT_HOST_TRACE_MAX_PENDING_REQUESTS_PER_INSTANCE } from "../src/agent-host-trace.ts";
-import {
-  AgentInstanceRuntimeTransport,
-  AGENT_INSTANCE_AUTHORITY_REQUIRED_CAPABILITIES,
-} from "../src/runtime-transport/agent-instance-port.ts";
+import { AgentInstanceRuntimeTransport } from "../src/runtime-transport/agent-instance-port.ts";
 import { agentInstanceAttachment, FakeSocket } from "./support/runtime-transport.mjs";
 
 /** A transport whose one live Instance is on the returned socket. */
 function liveTransport() {
-  const runtime = new AgentInstanceRuntimeTransport({
-    capabilities: new Set(AGENT_INSTANCE_AUTHORITY_REQUIRED_CAPABILITIES),
-  });
+  const runtime = new AgentInstanceRuntimeTransport({});
   const socket = new FakeSocket();
   assert.equal(runtime.rehydrate(socket, agentInstanceAttachment()), true);
   return { runtime, socket };

@@ -9,15 +9,9 @@ import { notifyWorkspaceResource } from "../src/workspace-resource-notification.
 import { publishChannelLiveDelivery } from "../src/channel-messages.ts";
 import { relayChannelCatalogPublishCommittedChanges } from "../src/relay-channel-catalog-notification-delivery.ts";
 import { RelayRuntimeProductCallbackAdapter } from "../src/runtime-transport/relay-runtime-product-adapter.ts";
-import { HumanRuntimeTransport, HUMAN_AUTHORITY_REQUIRED_CAPABILITIES } from "../src/runtime-transport/human-port.ts";
-import {
-  AgentInstanceRuntimeTransport,
-  AGENT_INSTANCE_AUTHORITY_REQUIRED_CAPABILITIES,
-} from "../src/runtime-transport/agent-instance-port.ts";
-import {
-  MachineDaemonRuntimeTransport,
-  MACHINE_DAEMON_AUTHORITY_REQUIRED_CAPABILITIES,
-} from "../src/runtime-transport/machine-daemon-port.ts";
+import { HumanRuntimeTransport } from "../src/runtime-transport/human-port.ts";
+import { AgentInstanceRuntimeTransport } from "../src/runtime-transport/agent-instance-port.ts";
+import { MachineDaemonRuntimeTransport } from "../src/runtime-transport/machine-daemon-port.ts";
 import {
   deliverToAudience,
   runAsDeliveryInvocation,
@@ -39,7 +33,7 @@ const now = new Date().toISOString();
 
 /** A Human transport holding one live socket of `userId`. */
 function humanCell(userId, { focusedChannelId = null, presenceCoverage = false } = {}) {
-  const human = new HumanRuntimeTransport({ capabilities: new Set(HUMAN_AUTHORITY_REQUIRED_CAPABILITIES) });
+  const human = new HumanRuntimeTransport({});
   const socket = new FakeSocket();
   assert.equal(human.rehydrate(socket, { version: 1, domain: "human", expiresAt: new Date(Date.now() + 60_000).toISOString(), session: {
     user: { id: userId, email: `${userId}@example.test` }, connectedAt: now, lastSeenAt: now, focusedChannelId,
@@ -54,9 +48,9 @@ function runtimeCell(human, agent) {
   const cell = Object.create(RelayRuntimeLive.prototype);
   cell.productAdapter = new RelayRuntimeProductCallbackAdapter(
     { getWebSockets: () => [], acceptWebSocket() {} },
-    human ?? new HumanRuntimeTransport({ capabilities: new Set(HUMAN_AUTHORITY_REQUIRED_CAPABILITIES) }),
-    agent ?? new AgentInstanceRuntimeTransport({ capabilities: new Set(AGENT_INSTANCE_AUTHORITY_REQUIRED_CAPABILITIES) }),
-    new MachineDaemonRuntimeTransport({ capabilities: new Set(MACHINE_DAEMON_AUTHORITY_REQUIRED_CAPABILITIES) }),
+    human ?? new HumanRuntimeTransport({}),
+    agent ?? new AgentInstanceRuntimeTransport({}),
+    new MachineDaemonRuntimeTransport({}),
   );
   return cell;
 }
@@ -186,7 +180,7 @@ test("a message published in a reader's own cell reaches them there, without a c
 });
 
 test("a Channel's Agent receives a message once, however many people read the Channel", async () => {
-  const agent = new AgentInstanceRuntimeTransport({ capabilities: new Set(AGENT_INSTANCE_AUTHORITY_REQUIRED_CAPABILITIES) });
+  const agent = new AgentInstanceRuntimeTransport({});
   const socket = new FakeSocket();
   assert.equal(agent.rehydrate(socket, agentInstanceAttachment()), true);
   const { env, calls } = runtimeEnv(new Map([["user-user-1", runtimeCell(undefined, agent)]]));
@@ -200,7 +194,7 @@ test("a Channel's Agent receives a message once, however many people read the Ch
 
 test("a recalled message's tombstone reaches its reader and the Channel's Agent, each in their own cell", async () => {
   const reader = humanCell("reader", { focusedChannelId: "channel-1" });
-  const agent = new AgentInstanceRuntimeTransport({ capabilities: new Set(AGENT_INSTANCE_AUTHORITY_REQUIRED_CAPABILITIES) });
+  const agent = new AgentInstanceRuntimeTransport({});
   const agentSocket = new FakeSocket();
   assert.equal(agent.rehydrate(agentSocket, agentInstanceAttachment()), true);
   const { env } = runtimeEnv(new Map([["user-reader", runtimeCell(reader.human)], ["user-user-1", runtimeCell(undefined, agent)]]));
@@ -212,7 +206,7 @@ test("a recalled message's tombstone reaches its reader and the Channel's Agent,
 });
 
 test("only a cell the plan names as holding Instances serves them; a publisher that names no share is served as before", async () => {
-  const agent = new AgentInstanceRuntimeTransport({ capabilities: new Set(AGENT_INSTANCE_AUTHORITY_REQUIRED_CAPABILITIES) });
+  const agent = new AgentInstanceRuntimeTransport({});
   const socket = new FakeSocket();
   assert.equal(agent.rehydrate(socket, agentInstanceAttachment()), true);
   const cell = runtimeCell(undefined, agent);
@@ -233,17 +227,17 @@ function daemonAttachment() {
 
 /** owner-1's cell, holding its Instance in channel-1 and, unless `machineOnline` is false, its daemon. */
 function ownerCell({ machineOnline = true } = {}) {
-  const agent = new AgentInstanceRuntimeTransport({ capabilities: new Set(AGENT_INSTANCE_AUTHORITY_REQUIRED_CAPABILITIES) });
+  const agent = new AgentInstanceRuntimeTransport({});
   assert.equal(agent.rehydrate(new FakeSocket(), agentInstanceAttachment({
     principal: { ownerUserId: "owner-1" },
     run: { channelInstanceId: "1", instanceStatus: "idle" },
     session: { presentation: { model: "gpt-5.6-sol", gitBranch: "fix/presence" } },
   })), true);
-  const daemon = new MachineDaemonRuntimeTransport({ capabilities: new Set(MACHINE_DAEMON_AUTHORITY_REQUIRED_CAPABILITIES) });
+  const daemon = new MachineDaemonRuntimeTransport({});
   if (machineOnline) assert.equal(daemon.rehydrate(new FakeSocket(), daemonAttachment()), true);
   const cell = Object.create(RelayRuntimeLive.prototype);
   cell.productAdapter = new RelayRuntimeProductCallbackAdapter({ getWebSockets: () => [], acceptWebSocket() {} },
-    new HumanRuntimeTransport({ capabilities: new Set(HUMAN_AUTHORITY_REQUIRED_CAPABILITIES) }), agent, daemon);
+    new HumanRuntimeTransport({}), agent, daemon);
   return cell;
 }
 
@@ -276,7 +270,7 @@ function viewerSocket(cells, { owners = ["owner-1"], readable = true, usage } = 
     runtimeSelf: { cellName: () => "user-viewer-1", fetch: () => { throw new Error("Unexpected self RPC"); } },
   });
   let started = Promise.resolve();
-  const human = new HumanRuntimeTransport({ capabilities: new Set(HUMAN_AUTHORITY_REQUIRED_CAPABILITIES),
+  const human = new HumanRuntimeTransport({
     focusChannel: async () => undefined, disconnected: async () => {} },
   { onChannelFocus: (input) => (started = factory.onChannelFocus(input)) });
   const socket = new FakeSocket();
@@ -424,7 +418,6 @@ test("a Channel snapshot that speaks only for Agents goes only to sockets that r
 /** A Human authority that authenticates any token as `userId`. */
 function humanAuthority(userId) {
   return {
-    capabilities: new Set(HUMAN_AUTHORITY_REQUIRED_CAPABILITIES),
     async authenticate(message) {
       const user = { id: userId, email: `${userId}@example.test` };
       return { user, connected: { type: "human_connected", requestId: message.requestId, user } };
@@ -466,7 +459,6 @@ test("a socket that named no owner is told to upgrade, before it can be served",
 test("a Machine Daemon of another account is refused in this cell", async () => {
   const principal = { ownerUserId: "intruder", ownerEmail: "intruder@example.test", machineId: "machine-1", hostId: "host-1" };
   const transport = new MachineDaemonRuntimeTransport({
-    capabilities: new Set(MACHINE_DAEMON_AUTHORITY_REQUIRED_CAPABILITIES),
     async authenticate() {
       return { principal, connected: { type: "machine_daemon_connected", connectionEpoch: 1,
         daemon: { id: "machine-1-daemon", userId: "intruder", email: principal.ownerEmail, machineId: "machine-1" } } };
@@ -485,7 +477,6 @@ test("a Machine Daemon of another account is refused in this cell", async () => 
 test("an Agent Instance of another owner is refused before it binds", async () => {
   const { session } = agentInstanceAttachment({ principal: { ownerUserId: "intruder" } });
   const transport = new AgentInstanceRuntimeTransport({
-    capabilities: new Set(AGENT_INSTANCE_AUTHORITY_REQUIRED_CAPABILITIES),
     async authenticate() {
       return { principal: session.principal, run: session.run, connected: { type: "agent_instance_connected" } };
     },
@@ -509,7 +500,7 @@ const ownerOnly = (ownerUserId) => ownerUserId === "owner" ? "admitted" : "forei
 
 test("a Human socket back from hibernation in a cell not theirs is closed unserved: a frame it had queued does nothing", async () => {
   const executed = [];
-  const transport = new HumanRuntimeTransport({ capabilities: new Set(HUMAN_AUTHORITY_REQUIRED_CAPABILITIES),
+  const transport = new HumanRuntimeTransport({
     async focusChannel(session) { executed.push(session.user.id); }, async disconnected() {} }, { admit: ownerOnly });
   const foreign = new FakeSocket();
   const own = new FakeSocket();
@@ -525,7 +516,7 @@ test("a Human socket back from hibernation in a cell not theirs is closed unserv
 
 test("an Agent Instance back from hibernation in a cell not its owner's is closed before it binds or counts as live", () => {
   const bound = [];
-  const transport = new AgentInstanceRuntimeTransport({ capabilities: new Set(AGENT_INSTANCE_AUTHORITY_REQUIRED_CAPABILITIES),
+  const transport = new AgentInstanceRuntimeTransport({
     connected(session) { bound.push(session.run.instanceId); } },
   undefined, undefined, undefined, ownerOnly);
   const foreign = new FakeSocket();
@@ -540,7 +531,7 @@ test("an Agent Instance back from hibernation in a cell not its owner's is close
 });
 
 test("a Machine Daemon back from hibernation in a cell not its owner's takes no route", () => {
-  const transport = new MachineDaemonRuntimeTransport({ capabilities: new Set(MACHINE_DAEMON_AUTHORITY_REQUIRED_CAPABILITIES),
+  const transport = new MachineDaemonRuntimeTransport({
     async authenticate() { throw new Error("not used"); }, async refresh() { throw new Error("not used"); },
     async execute() {}, async disconnected() {} }, undefined, undefined, ownerOnly);
   const socket = new FakeSocket();

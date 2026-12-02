@@ -3,8 +3,6 @@ import { test } from "node:test";
 
 import { CLIENT_UPGRADE_REQUIRED_CLOSE_CODE } from "@xmatrix/protocol";
 import * as machine from "../src/runtime-transport/machine-daemon-port.ts";
-import * as human from "../src/runtime-transport/human-port.ts";
-import * as agent from "../src/runtime-transport/agent-instance-port.ts";
 import * as adapter from "../src/runtime-transport/relay-runtime-product-adapter.ts";
 import { createProductionRelayRuntimeProductPortFactory } from "../src/runtime-transport/production-product-port-factory.ts";
 import { agentInstanceAttachment, AttachedSocket, socketFrame } from "./support/runtime-transport.mjs";
@@ -42,9 +40,8 @@ function instanceAttachment() {
   });
 }
 
-function silentAuthority(capabilities) {
+function silentAuthority() {
   return {
-    capabilities: new Set(capabilities),
     async authenticate() { throw new Error("unexpected authenticate"); },
     async refresh() { throw new Error("unexpected refresh"); },
     async execute() { throw new Error("unexpected execute"); },
@@ -70,9 +67,9 @@ function product(sockets, heartbeatAt) {
   });
   const runtime = adapter.createRelayRuntimeProductAdapter({ getWebSockets: () => sockets,
     ...(heartbeatAt ? { getWebSocketAutoResponseTimestamp: heartbeatAt } : {}) }, {
-    human: () => silentAuthority(human.HUMAN_AUTHORITY_REQUIRED_CAPABILITIES),
-    agentInstance: () => ({ ...silentAuthority(agent.AGENT_INSTANCE_AUTHORITY_REQUIRED_CAPABILITIES), async execute() {} }),
-    machineDaemon: () => silentAuthority(machine.MACHINE_DAEMON_AUTHORITY_REQUIRED_CAPABILITIES),
+    human: () => silentAuthority(),
+    agentInstance: () => ({ ...silentAuthority(), async execute() {} }),
+    machineDaemon: () => silentAuthority(),
     onAgentPresenceChange: (input) => {
       presenceChanges.push({ reason: input.reason, reachable: input.machineReachable?.(input.session) });
       const report = publication.onAgentPresenceChange({ ...input,
@@ -156,7 +153,7 @@ test("a daemon socket error pushes machine-offline presence", async () => {
 test("a reconnected daemon makes its route reachable again, and says so", async () => {
   const edges = [];
   const transport = new machine.MachineDaemonRuntimeTransport({
-    ...silentAuthority(machine.MACHINE_DAEMON_AUTHORITY_REQUIRED_CAPABILITIES),
+    ...silentAuthority(),
     async authenticate() {
       return {
         principal,
@@ -207,7 +204,7 @@ test("claiming commands on a closed socket evicts it and persists the route offl
   const disconnects = [];
   let claims = 0;
   const transport = new machine.MachineDaemonRuntimeTransport({
-    ...silentAuthority(machine.MACHINE_DAEMON_AUTHORITY_REQUIRED_CAPABILITIES),
+    ...silentAuthority(),
     async claimPending() { claims += 1; return 1; },
     async disconnected(_session, details) { disconnects.push(details.code); },
   });
@@ -229,7 +226,7 @@ test("a failed command send evicts the route and publishes offline without a tim
   const disconnects = [];
   const edges = [];
   const transport = new machine.MachineDaemonRuntimeTransport({
-    ...silentAuthority(machine.MACHINE_DAEMON_AUTHORITY_REQUIRED_CAPABILITIES),
+    ...silentAuthority(),
     async claimPending(_session, deliver) {
       await deliver({ type: "pong", requestId: "command", ts: new Date().toISOString() });
       return 1;
@@ -307,7 +304,7 @@ function attachment({ connectedAt = new Date(NOW - 10 * 60_000).toISOString(), c
 function transport() {
   const disconnects = [];
   const port = new machine.MachineDaemonRuntimeTransport({
-    ...silentAuthority(machine.MACHINE_DAEMON_AUTHORITY_REQUIRED_CAPABILITIES),
+    ...silentAuthority(),
     async disconnected(_session, details) { disconnects.push(details.code); },
   });
   return { port, disconnects };

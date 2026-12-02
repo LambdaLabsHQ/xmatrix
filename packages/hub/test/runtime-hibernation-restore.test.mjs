@@ -5,8 +5,6 @@ import v8 from "node:v8";
 import * as bounds from "../src/runtime-transport/hibernation-bounds.ts";
 import * as hibernation from "../src/runtime-transport/machine-daemon-hibernation.ts";
 import * as machine from "../src/runtime-transport/machine-daemon-port.ts";
-import * as human from "../src/runtime-transport/human-port.ts";
-import * as agent from "../src/runtime-transport/agent-instance-port.ts";
 import * as adapter from "../src/runtime-transport/relay-runtime-product-adapter.ts";
 import { AttachedSocket } from "./support/runtime-transport.mjs";
 
@@ -38,9 +36,8 @@ function expiredMachineAttachment(overrides = {}) {
   };
 }
 
-function silentAuthority(capabilities) {
+function silentAuthority() {
   return {
-    capabilities: new Set(capabilities),
     async authenticate() { throw new Error("rehydrate must not authenticate"); },
     async refresh() { throw new Error("rehydrate must not refresh"); },
     async execute() { throw new Error("rehydrate must not execute"); },
@@ -86,9 +83,7 @@ test("Machine Daemon parse restores a one-hour-stale attachment and still reject
 });
 
 test("Machine Daemon rehydrate restores an expired live attachment instead of closing", () => {
-  const transport = new machine.MachineDaemonRuntimeTransport(
-    silentAuthority(machine.MACHINE_DAEMON_AUTHORITY_REQUIRED_CAPABILITIES),
-  );
+  const transport = new machine.MachineDaemonRuntimeTransport(silentAuthority());
   const socket = new AttachedSocket();
   const restored = transport.rehydrate(socket, expiredMachineAttachment());
   assert.equal(restored, true);
@@ -99,13 +94,9 @@ test("Machine Daemon rehydrate restores an expired live attachment instead of cl
 
 function productFactory() {
   return {
-    human() { return silentAuthority(human.HUMAN_AUTHORITY_REQUIRED_CAPABILITIES); },
-    agentInstance() {
-      return silentAuthority(agent.AGENT_INSTANCE_AUTHORITY_REQUIRED_CAPABILITIES);
-    },
-    machineDaemon() {
-      return silentAuthority(machine.MACHINE_DAEMON_AUTHORITY_REQUIRED_CAPABILITIES);
-    },
+    human: silentAuthority,
+    agentInstance: silentAuthority,
+    machineDaemon: silentAuthority,
   };
 }
 

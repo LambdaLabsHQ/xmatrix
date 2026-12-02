@@ -2380,74 +2380,29 @@ function base64ToArrayBuffer(value: string): ArrayBuffer {
   return base64DecodeBytes(value).buffer;
 }
 
+// DER header for PKCS#8 PrivateKeyInfo with version=0 and rsaEncryption OID (1.2.840.113549.1.1.1) + NULL.
+const RSA_PKCS8_PREFIX = new Uint8Array([
+  0x02, 0x01, 0x00, 0x30, 0x0d, 0x06, 0x09, 0x2a, 0x86, 0x48, 0x86, 0xf7, 0x0d, 0x01, 0x01, 0x01, 0x05, 0x00,
+]);
+
 function wrapPkcs1RsaPrivateKeyInPkcs8(pkcs1: Uint8Array): Uint8Array {
-  const version = derInteger(0);
-  const algorithm = derSequence(
-    derObjectIdentifier([1, 2, 840, 113549, 1, 1, 1]),
-    derNull()
-  );
-  return derSequence(version, algorithm, derOctetString(pkcs1));
-}
-
-function derSequence(...parts: Uint8Array[]): Uint8Array {
-  return derTagged(0x30, concatBytes(...parts));
-}
-
-function derInteger(value: number): Uint8Array {
-  return derTagged(0x02, new Uint8Array([value]));
-}
-
-function derNull(): Uint8Array {
-  return new Uint8Array([0x05, 0x00]);
-}
-
-function derOctetString(value: Uint8Array): Uint8Array {
-  return derTagged(0x04, value);
-}
-
-function derObjectIdentifier(parts: number[]): Uint8Array {
-  if (parts.length < 2) {
-    throw new Error("invalid_oid");
+  const octetLen = derLength(pkcs1.length);
+  const bodyLen = RSA_PKCS8_PREFIX.length + 1 + octetLen.length + pkcs1.length;
+  const seqLen = derLength(bodyLen);
+  const out = new Uint8Array(1 + seqLen.length + bodyLen);
+  let offset = 0;
+  for (const part of [new Uint8Array([0x30]), seqLen, RSA_PKCS8_PREFIX, new Uint8Array([0x04]), octetLen, pkcs1]) {
+    out.set(part, offset);
+    offset += part.length;
   }
-  const bytes = [40 * parts[0] + parts[1]];
-  for (const part of parts.slice(2)) {
-    const stack = [part & 0x7f];
-    let value = part >> 7;
-    while (value > 0) {
-      stack.unshift((value & 0x7f) | 0x80);
-      value >>= 7;
-    }
-    bytes.push(...stack);
-  }
-  return derTagged(0x06, new Uint8Array(bytes));
-}
-
-function derTagged(tag: number, value: Uint8Array): Uint8Array {
-  return concatBytes(new Uint8Array([tag]), derLength(value.length), value);
+  return out;
 }
 
 function derLength(length: number): Uint8Array {
-  if (length < 0x80) {
-    return new Uint8Array([length]);
-  }
+  if (length < 0x80) return new Uint8Array([length]);
   const bytes: number[] = [];
-  let value = length;
-  while (value > 0) {
-    bytes.unshift(value & 0xff);
-    value >>= 8;
-  }
+  for (let value = length; value > 0; value >>= 8) bytes.unshift(value & 0xff);
   return new Uint8Array([0x80 | bytes.length, ...bytes]);
-}
-
-function concatBytes(...chunks: Uint8Array[]): Uint8Array {
-  const totalLength = chunks.reduce((sum, chunk) => sum + chunk.length, 0);
-  const result = new Uint8Array(totalLength);
-  let offset = 0;
-  for (const chunk of chunks) {
-    result.set(chunk, offset);
-    offset += chunk.length;
-  }
-  return result;
 }
 
 async function fetchGitHubJson(
