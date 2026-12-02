@@ -4559,23 +4559,13 @@ html[data-overlay-scrollbars] ::-webkit-scrollbar {
 }
 
 /* Off-viewport activity edge avatars (`WorkingCursorEdgeCounter` / `PageOffscreenCard`,
-   which hold the rest as utility classes). */
+   which hold the rest as utility classes). Pure vertical entrance so horizontal X matches in-view cursors. */
 @keyframes app-offscreen-pill-enter-above {
-  from { opacity: 0; transform: translate3d(20px, -6px, 0); }
+  from { opacity: 0; transform: translate3d(0, -6px, 0); }
   to { opacity: 1; transform: translate3d(0, 0, 0); }
 }
 
 @keyframes app-offscreen-pill-enter-below {
-  from { opacity: 0; transform: translate3d(-20px, 6px, 0); }
+  from { opacity: 0; transform: translate3d(0, 6px, 0); }
   to { opacity: 1; transform: translate3d(0, 0, 0); }
-}
-
-@keyframes app-offscreen-avatar-glide {
-  0%, 100% { transform: translate3d(-3.5px, 0, 0); }
-  50% { transform: translate3d(3.5px, 0, 0); }
-}
-
-@keyframes app-offscreen-sheen-glide {
-  0%, 100% { background-position: 0% 0; }
-  50% { background-position: 100% 0; }
 }

@@ -90,7 +90,7 @@ export function PagePens({ pens, room = 0, onJump, onOpen }: {
   const belowPens = pens.filter((pen) => pen.away === "below" && !pen.person.idle);
   const aboveBlockIds = [...new Set(abovePens.map((pen) => pen.person.blockId).filter(Boolean))];
   const belowBlockIds = [...new Set(belowPens.map((pen) => pen.person.blockId).filter(Boolean))];
-  const penToOffscreenItem = (pen: PagePen, index: number, total: number): OffscreenActivityItem => ({
+  const penToOffscreenItem = (pen: PagePen): OffscreenActivityItem => ({
     actorKey: `${pen.person.agent ? "agent" : "user"}:${pen.person.key}`,
     actorKind: pen.person.agent ? "agent" : "user",
     actorId: pen.person.key,
@@ -107,11 +107,11 @@ export function PagePens({ pens, room = 0, onJump, onOpen }: {
     color: pen.person.color,
     waitingOnViewer: false,
     active: Boolean(pen.person.editing || pen.person.thinking),
-    railPosition: total > 1 ? 0.2 + (index / (total - 1)) * 0.6 : 0.5,
+    anchorX: 0,
     since: 0,
   });
-  const aboveItems = abovePens.map((pen, idx) => penToOffscreenItem(pen, idx, abovePens.length));
-  const belowItems = belowPens.map((pen, idx) => penToOffscreenItem(pen, idx, belowPens.length));
+  const aboveItems = abovePens.map((pen) => penToOffscreenItem(pen));
+  const belowItems = belowPens.map((pen) => penToOffscreenItem(pen));
   const jumpByBlock = (list: readonly PagePen[], blockId: string) => {
     const target = list.find((pen) => (pen.person.blockId || pen.person.key) === blockId);
     if (target) onJump(target.person);
