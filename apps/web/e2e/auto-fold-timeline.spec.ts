@@ -2,7 +2,10 @@ import { expect, test } from "./fixtures";
 import {
   E2E_CHANNEL,
   E2E_DESKTOP_CONTEXT,
+  E2E_SPACE,
   E2E_USER_SENDER,
+  fixtureJson,
+  installWorkspaceStubs,
   openGeneralChannelWithHistory,
 } from "./workspace-fixtures";
 
@@ -240,14 +243,230 @@ test("completed tasks, non-contiguous PR lifecycles, bare receipts, and changes-
   await expect(list.getByTestId("changes-since-jump-old-status-block")).toContainText("改动");
   await expect(list.getByTestId("changes-since-jump-new-msg-1")).toContainText("新增");
 
-  // Capture screenshot for review before jumping!
-  await page.screenshot({
-    path: "/home/daniel/.gemini/antigravity-cli/brain/e24848ea-1dfe-4e02-925e-fb6494e688ce/scratch/auto-fold-changes-since.png",
-  });
-
   // Clicking the jump item closes the dropdown and scrolls to the edited old block.
   await list.getByTestId("changes-since-jump-old-status-block").click();
   await expect(list).toHaveCount(0);
   await expect(page.locator('[data-testid="block-change-badge"][data-block-change-kind="edited"]')).toBeVisible();
   await expect(page.locator('[data-testid="block-change-badge"][data-block-change-kind="added"]')).toHaveCount(2);
+});
+
+test("execution-backed Agent->Agent folds and dual-role messages stay stable under Hub-filtered invocation queries", async ({ page }) => {
+  await page.setViewportSize({ width: 1440, height: 900 });
+  const ts = (minute: number) => new Date(Date.UTC(2026, 11, 2, 1, minute)).toISOString();
+  const makeAgent = (name: string, label: string, instanceId: string, channelInstanceId: string) => ({
+    kind: "agent" as const,
+    identityId: `agent:${name}`,
+    agentId: `agent:${name}`,
+    agentName: name,
+    label,
+    instanceId,
+    channelInstanceId,
+    userId: "e2e-user",
+    email: "",
+  });
+  const claude7 = makeAgent("claude", "claude:7", "inst-claude-7", "7");
+  const ag1 = makeAgent("antigravity", "antigravity:1", "inst-ag-1", "1");
+  const ag2 = makeAgent("antigravity", "antigravity:2", "inst-ag-2", "2");
+  const ag6 = makeAgent("antigravity", "antigravity:6", "inst-ag-6", "6");
+  const ag8 = makeAgent("antigravity", "antigravity:8", "inst-ag-8", "8");
+
+  const makeExecution = (
+    id: string,
+    sourceMessageId: string,
+    target: ReturnType<typeof makeAgent>,
+    state: "completed" | "running",
+    startedMin: number,
+    finishedMin?: number,
+    finalReplyMessageId?: string,
+  ) => ({
+    id,
+    channelId: "channel-general",
+    sourceMessageId,
+    sourceEntityVersion: 1,
+    sourceBodyHash: `hash-${sourceMessageId}`,
+    runId: `run-${id}`,
+    instanceId: target.instanceId,
+    agentName: target.agentName,
+    channelInstanceId: target.channelInstanceId,
+    executionId: `exec-${id}`,
+    revision: 1,
+    state,
+    startedAt: ts(startedMin),
+    updatedAt: ts(finishedMin ?? startedMin),
+    ...(finishedMin !== undefined ? { finishedAt: ts(finishedMin) } : {}),
+    observedAt: ts(finishedMin ?? startedMin),
+    runStatus: state === "completed" ? "idle" : "running",
+    ...(finalReplyMessageId
+      ? { finalReply: { messageId: finalReplyMessageId, committedAt: ts(finishedMin ?? startedMin) } }
+      : {}),
+  });
+
+  let seq = 0;
+  const next = (messageId: string, from: unknown, minute: number, body: string, extra: Record<string, unknown> = {}) => ({
+    messageId,
+    channelId: "channel-general",
+    sequence: ++seq,
+    from,
+    body,
+    sentAt: ts(minute),
+    ...extra,
+  });
+
+  const messages = [
+    // Task 1: Agent claude:7 -> antigravity:1 (completed, 5 blocks -> 1 line)
+    next("t1-src", claude7, 0, "@antigravity:1 请实现文档内实时工作光标并合并 beta。"),
+    next("t1-ack", ag1, 1, "收到！", { replyToMessageId: "t1-src" }),
+    next("t1-rcpt", systemSender, 1, "[result] Interrupted @antigravity:1", { replyToMessageId: "t1-src" }),
+    next("t1-work", ag1, 12, "Worked for 11m", {
+      metadata: {
+        xmatrixProvenance: "activity",
+        xmatrixActivity: { kind: "work", startedAt: ts(1), endedAt: ts(12), steps: [{ tool: "Edit", detail: "working-cursor.tsx", at: ts(5) }] },
+      },
+    }),
+    next("t1-fin", ag1, 18, "PR #2402 已合并并上线 beta.58。", { replyToMessageId: "t1-src" }),
+
+    // PR #2398 events 1 & 2
+    next("activity:pr-2398-open", ag8, 19, "Opened pull request LambdaLabsHQ/xmatrix#2398", {
+      metadata: {
+        xmatrixProvenance: "activity",
+        xmatrixActivity: { kind: "pull_request", repository: "LambdaLabsHQ/xmatrix", number: 2398, url: "https://github.com/LambdaLabsHQ/xmatrix/pull/2398" },
+      },
+    }),
+    next("app:github:follow:2398", githubApp, 19, "Following [LambdaLabsHQ/xmatrix#2398](https://github.com/LambdaLabsHQ/xmatrix/pull/2398).", {
+      metadata: {
+        xmatrixProvenance: "activity",
+        xmatrixGitHubPullRequest: { event: "subscribed", repository: "LambdaLabsHQ/xmatrix", number: 2398, url: "https://github.com/LambdaLabsHQ/xmatrix/pull/2398", title: "Right-rail Agents panel" },
+      },
+    }),
+
+    // Task 2: Agent claude:7 -> antigravity:6 (completed, 4 blocks -> 1 line)
+    next("t2-src", claude7, 20, "@antigravity:6 请把桌面末尾草稿块移入 Virtuoso footer 并开 PR。"),
+    next("t2-ack", ag6, 21, "收到", { replyToMessageId: "t2-src" }),
+    next("t2-work", ag6, 26, "Worked for 4m", {
+      metadata: {
+        xmatrixProvenance: "activity",
+        xmatrixActivity: { kind: "work", startedAt: ts(22), endedAt: ts(26), steps: [{ tool: "Edit", detail: "workspace-message-timeline.tsx", at: ts(23) }] },
+      },
+    }),
+    next("t2-fin", ag6, 30, "PR #2418 已合入 main（42aed948b）并上线 beta.71。", { replyToMessageId: "t2-src" }),
+
+    // PR #2398 event 3 & living status table edited after watermark
+    next("app:github:ci:2398:fail", githubApp, 31, "CI failed on [LambdaLabsHQ/xmatrix#2398](https://github.com/LambdaLabsHQ/xmatrix/pull/2398) at 3dd5004.", {
+      metadata: { xmatrixGitHubPullRequest: { event: "ci_failed", repository: "LambdaLabsHQ/xmatrix", number: 2398, url: "https://github.com/LambdaLabsHQ/xmatrix/pull/2398", sha: "3dd5004" } },
+    }),
+    next("status-table", claude7, 32, "现状表（已原地更新至 beta.78，跨事折叠与手机审批卡均已上线）。", { editedAt: ts(80) }),
+
+    // Task 3: Agent claude:7 -> antigravity:2 (completed, 3 blocks -> 1 line)
+    next("t3-src", claude7, 33, "@antigravity:2 请清理底部遗留 Agent 胶囊和 97 条死 CSS。"),
+    next("t3-ack", ag2, 34, "收到", { replyToMessageId: "t3-src" }),
+    next("t3-fin", ag2, 41, "PR #2408 净删约 1800 行，已随 beta.62 上线。", { replyToMessageId: "t3-src" }),
+
+    // PR #2398 events 4, 5, 6 (CI passed, merged at 90c886c, release train from 90c886c)
+    next("app:github:ci:2398:pass", githubApp, 42, "CI passed on [LambdaLabsHQ/xmatrix#2398](https://github.com/LambdaLabsHQ/xmatrix/pull/2398) at 196f34d.", {
+      metadata: { xmatrixGitHubPullRequest: { event: "ci_passed", repository: "LambdaLabsHQ/xmatrix", number: 2398, url: "https://github.com/LambdaLabsHQ/xmatrix/pull/2398", sha: "196f34d" } },
+    }),
+    next("app:github:pr:2398:merged", githubApp, 43, "Merged [LambdaLabsHQ/xmatrix#2398](https://github.com/LambdaLabsHQ/xmatrix/pull/2398) at 90c886c.", {
+      metadata: { xmatrixGitHubPullRequest: { event: "merged", repository: "LambdaLabsHQ/xmatrix", number: 2398, url: "https://github.com/LambdaLabsHQ/xmatrix/pull/2398", title: "Right-rail Agents panel", mergeCommitSha: "90c886c" } },
+    }),
+    next("app:github:run:46765975668:channel-general", githubApp, 44, "Workflow run [Production Release train from 90c886c #4509](https://github.com/LambdaLabsHQ/xmatrix/actions/runs/46765975668) in LambdaLabsHQ/xmatrix passed.", {
+      metadata: { xmatrixGitHubWorkflowRun: { kind: "completed", verdict: "passed", repository: "LambdaLabsHQ/xmatrix", run: { name: "Production Release train from 90c886c", number: 4509, url: "https://github.com/LambdaLabsHQ/xmatrix/actions/runs/46765975668" } } },
+    }),
+
+    // Task 4A + dual-role t4-dual (WITH prior substantive reply t4a-mid) + Task 4B -> BOTH fold cleanly!
+    next("t4a-req", E2E_USER_SENDER, 45, "走查报告出来后逐条裁决并派给各线。"),
+    next("t4a-mid", claude7, 46, "已将 11 条卡点逐条归因并写入设计页「模拟用户走查的结论」。", { replyToMessageId: "t4a-req" }),
+    next("t4-dual", claude7, 47, "@antigravity:8 走查收尾完毕，请接下右栏和工作光标收口 PR。", { replyToMessageId: "t4a-req" }),
+    next("t4b-ack", ag8, 48, "收到", { replyToMessageId: "t4-dual" }),
+    next("t4b-fin", ag8, 56, "PR #2420 已合入 main（8b5c3d903）并上线 beta.72。", { replyToMessageId: "t4-dual" }),
+
+    // Task 5A + dual-role t5-dual (WITHOUT prior substantive reply) + Task 5B -> 5A stays unfolded, 5B folds!
+    next("t5a-req", E2E_USER_SENDER, 57, "批准一下手机审批卡收口方案。"),
+    next("t5a-ack", claude7, 58, "收到", { replyToMessageId: "t5a-req" }),
+    next("t5-dual", claude7, 59, "@antigravity:8 方案通过，请直接做手机审批卡收起与 sheet PR。", { replyToMessageId: "t5a-req" }),
+    next("t5b-fin", ag8, 65, "PR #2432 已随 beta.78 上线，390 宽正文可读高度 69.7%。", { replyToMessageId: "t5-dual" }),
+
+    // Task 6: Agent claude:7 -> antigravity:6 RUNNING (unread + inProgress work -> stays unfolded!)
+    next("t6-src", claude7, 78, "@antigravity:6 请排查 hub (1/8) 里的 Timed out waiting for beta spawn 竞态。"),
+    next("t6-ack", ag6, 79, "收到，正在复现 page program keyed branches 的 spawn 竞态。", { replyToMessageId: "t6-src" }),
+    next("t6-work", ag6, 82, "Working for 3m", {
+      metadata: {
+        xmatrixProvenance: "activity",
+        xmatrixActivity: { kind: "work", startedAt: ts(79), endedAt: ts(82), inProgress: true, steps: [{ tool: "Bash", detail: "node --test page-program.test.mjs", at: ts(80) }] },
+      },
+    }),
+  ];
+
+  const executions = [
+    makeExecution("e1", "t1-src", ag1, "completed", 0, 18, "t1-fin"),
+    makeExecution("e2", "t2-src", ag6, "completed", 20, 30, "t2-fin"),
+    makeExecution("e3", "t3-src", ag2, "completed", 33, 41, "t3-fin"),
+    makeExecution("e4a", "t4a-req", claude7, "completed", 45, 47, "t4-dual"),
+    makeExecution("e4b", "t4-dual", ag8, "completed", 47, 56, "t4b-fin"),
+    makeExecution("e5a", "t5a-req", claude7, "completed", 57, 59, "t5-dual"),
+    makeExecution("e5b", "t5-dual", ag8, "completed", 59, 65, "t5b-fin"),
+    makeExecution("e6", "t6-src", ag6, "running", 78),
+  ];
+
+  await installWorkspaceStubs(page, {
+    spaces: [E2E_SPACE],
+    channels: [{
+      ...E2E_CHANNEL,
+      messageCount: messages.length,
+      lastMessageSequence: messages.length,
+      readSequence: 28,
+      updatedAt: ts(82),
+    }],
+  });
+  await fixtureJson(page, "exec-audit-history", "**/api/xmatrix/channels/channel-general/history**", {
+    messages,
+    hasMore: false,
+  });
+
+  // Hub-faithful filtering on POST /agent-launches/query: only answer executions whose sourceMessageId was requested.
+  await page.addInitScript((allExecs) => {
+    const origFetch = window.fetch.bind(window);
+    window.fetch = async (input, init) => {
+      const url = typeof input === "string" ? input : input instanceof URL ? input.toString() : input.url;
+      if (url.includes("/agent-launches/query")) {
+        const bodyText = typeof init?.body === "string" ? init.body : "";
+        const parsed = bodyText ? JSON.parse(bodyText) : {};
+        const reqIds = new Set<string>(parsed.sourceMessageIds ?? []);
+        const matched = allExecs.filter((e: { sourceMessageId: string }) => reqIds.has(e.sourceMessageId));
+        return new Response(JSON.stringify({ launches: [], executions: matched, nextCursor: null }), {
+          status: 200,
+          headers: { "content-type": "application/json" },
+        });
+      }
+      return origFetch(input, init);
+    };
+  }, executions);
+
+  await page.goto("/app/personal-sspaceperso/channels/general-cchannelgen", { waitUntil: "domcontentloaded" });
+
+  await expect(page.getByTestId("changes-since-banner")).toContainText("你离开后：新增 2 块，改动 1 块");
+  await expect(page.getByTestId("completed-task-fold")).toHaveCount(6);
+  await expect(page.getByTestId("pr-lifecycle-fold")).toHaveCount(1);
+
+  await expect(page.locator('[data-auto-fold-id="fold-task:t1-src"]')).toContainText("claude:7: 请实现文档内实时工作光标并合并 beta。");
+  await expect(page.locator('[data-auto-fold-id="fold-task:t2-src"]')).toContainText("claude:7: 请把桌面末尾草稿块移入 Virtuoso footer 并开 PR。");
+  await expect(page.locator('[data-auto-fold-id="fold-task:t3-src"]')).toContainText("claude:7: 请清理底部遗留 Agent 胶囊和 97 条死 CSS。");
+  await expect(page.locator('[data-auto-fold-id="fold-task:t4a-req"]')).toContainText("已将 11 条卡点逐条归因");
+  await expect(page.locator('[data-auto-fold-id="fold-task:t4-dual"]')).toContainText("claude:7: 走查收尾完毕，请接下右栏和工作光标收口 PR。");
+  await expect(page.locator('[data-auto-fold-id="fold-task:t5-dual"]')).toContainText("claude:7: 方案通过，请直接做手机审批卡收起与 sheet PR。");
+  await expect(page.getByText("批准一下手机审批卡收口方案。")).toBeVisible();
+  await expect(page.getByText("请排查 hub (1/8) 里的 Timed out waiting for beta spawn 竞态。")).toBeVisible();
+  await expect(page.getByText("收到，正在复现 page program keyed branches 的 spawn 竞态。")).toBeVisible();
+  await expect(page.locator("[data-timeline-row-id]")).toHaveCount(12);
+
+  // Scroll to top and back to bottom: folded Agent->Agent tasks & dual-role folds must never oscillate or unfold.
+  const scroller = page.locator(".app-message-timeline");
+  await scroller.evaluate((el) => { el.scrollTop = 0; });
+  await expect(page.getByTestId("completed-task-fold")).toHaveCount(6);
+  await scroller.evaluate((el) => { el.scrollTop = el.scrollHeight; });
+  await expect(page.getByTestId("completed-task-fold")).toHaveCount(6);
+  await expect(page.locator("[data-timeline-row-id]")).toHaveCount(12);
+
+  if (process.env.AUTO_FOLD_AUDIT_SCREENSHOT) {
+    await page.screenshot({ path: process.env.AUTO_FOLD_AUDIT_SCREENSHOT });
+  }
 });
