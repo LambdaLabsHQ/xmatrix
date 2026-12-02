@@ -4,6 +4,8 @@ import {
   parseWorkingPresenceRecord,
   workingPresenceActorKey,
   workingPresenceFromLiveFrame,
+  workingPresenceFromRuntimeWaiting,
+  type AgentRuntimeWaiting,
   type FaceOf,
   type WorkingPresenceRecord,
 } from "@xmatrix/protocol";
@@ -551,6 +553,12 @@ export interface OffscreenActivityItem {
   readonly actorKey: string;
   readonly actorKind: "agent" | "user";
   readonly actorId: string;
+  /** Live Agent instance id so off-viewport pills reuse the exact same `LiveAgentCursorStatus` as in-document cursors. */
+  readonly liveInstanceId?: string;
+  /** Optional persisted work start ISO timestamp matching the in-document cursor. */
+  readonly persistedWorkStartedAt?: string;
+  /** Keep structured `action` (e.g. waiting states) ahead of live progress. */
+  readonly preferActionFallback?: boolean;
   readonly name: string;
   readonly face: FaceOf;
   readonly action: string;
@@ -568,6 +576,114 @@ export interface OffscreenActivityItem {
   /** Normalized 0..1 anchor along the top/bottom horizontal sliding rail. */
   readonly railPosition: number;
   readonly since: number;
+}
+
+/** Formats the latest concrete tool step from persisted work history (`Tool · detail`), if any. */
+export function latestPersistedWorkStepLabel(
+  steps: readonly { readonly tool: string; readonly detail?: string }[] | undefined,
+): string | undefined {
+  if (!steps || steps.length === 0) return undefined;
+  const last = steps[steps.length - 1];
+  if (!last) return undefined;
+  const tool = last.tool.trim();
+  const detail = last.detail?.trim();
+  if (!tool) return detail || undefined;
+  return detail ? `${tool} · ${detail}` : tool;
+}
+
+export interface FoldedLiveWorkPresence {
+  readonly record: WorkingPresenceRecord;
+  readonly hasConcreteAction: boolean;
+}
+
+/**
+ * Resolves a folded live-work row's presence record anchored onto its host prose block:
+ * prefers any active `working_presence` / `instance_live` record, then structured runtime
+ * waiting state, then the latest persisted work step — never fabricating a generic
+ * `"working"` ("在干活") verb.
+ */
+export function resolveFoldedLiveWorkPresence(params: {
+  readonly instanceId: string;
+  readonly label: string;
+  readonly targetBlockId: string;
+  readonly since: number;
+  readonly existing?: WorkingPresenceRecord;
+  readonly waiting?: AgentRuntimeWaiting;
+  readonly latestStep?: { readonly tool: string; readonly detail?: string };
+}): FoldedLiveWorkPresence {
+  const { instanceId, label, targetBlockId, since, existing, waiting, latestStep } = params;
+  if (existing && isActiveWorkingPresenceVerb(existing.verb)) {
+    return {
+      record: {
+        ...existing,
+        actor: { ...existing.actor, name: label },
+        blockId: targetBlockId,
+      },
+      hasConcreteAction: true,
+    };
+  }
+  if (waiting) {
+    return {
+      record: workingPresenceFromRuntimeWaiting(
+        { kind: "agent", id: instanceId, name: label },
+        waiting,
+        { blockId: targetBlockId },
+      ),
+      hasConcreteAction: true,
+    };
+  }
+  const stepLabel = latestStep ? latestPersistedWorkStepLabel([latestStep]) : undefined;
+  if (stepLabel) {
+    return {
+      record: {
+        actor: { kind: "agent", id: instanceId, name: label },
+        verb: "tool",
+        object: stepLabel,
+        blockId: targetBlockId,
+        since,
+      },
+      hasConcreteAction: true,
+    };
+  }
+  return {
+    record: {
+      actor: { kind: "agent", id: instanceId, name: label },
+      verb: "thinking",
+      blockId: targetBlockId,
+      since,
+    },
+    hasConcreteAction: false,
+  };
+}
+
+/**
+ * Replaces dangling agent records whose original live-work row was folded onto a prose
+ * block, avoiding duplicate records for the same actor while keeping other records intact.
+ */
+export function mergeFoldedWorkingCursors(
+  workingCursors: readonly WorkingPresenceRecord[],
+  foldedByAgent: ReadonlyMap<string, WorkingPresenceRecord>,
+): readonly WorkingPresenceRecord[] {
+  if (foldedByAgent.size === 0) return workingCursors;
+  const merged: WorkingPresenceRecord[] = [];
+  const emitted = new Set<string>();
+  for (const record of workingCursors) {
+    if (record.actor.kind === "agent") {
+      const replacement = foldedByAgent.get(record.actor.id);
+      if (replacement) {
+        if (!emitted.has(record.actor.id)) {
+          merged.push(replacement);
+          emitted.add(record.actor.id);
+        }
+        continue;
+      }
+    }
+    merged.push(record);
+  }
+  for (const [agentId, record] of foldedByAgent) {
+    if (!emitted.has(agentId)) merged.push(record);
+  }
+  return merged;
 }
 
 export interface RecentOffscreenUpdate {
@@ -631,9 +747,21 @@ export function buildOffscreenActivityItems(params: {
   readonly viewerUserId?: string | null;
   readonly actorColors?: ReadonlyMap<string, string>;
   readonly railPositions?: ReadonlyMap<string, number>;
+  readonly persistedWorkStartedAtByInstance?: ReadonlyMap<string, string>;
+  readonly noStaticActionAgentIds?: ReadonlySet<string>;
   readonly resolveActor: (actor: { kind: "agent" | "user"; id: string; name?: string }) => { name: string; face: FaceOf };
 }): readonly OffscreenActivityItem[] {
-  const { records, recentUpdates, direction, viewerUserId, actorColors, railPositions, resolveActor } = params;
+  const {
+    records,
+    recentUpdates,
+    direction,
+    viewerUserId,
+    actorColors,
+    railPositions,
+    persistedWorkStartedAtByInstance,
+    noStaticActionAgentIds,
+    resolveActor,
+  } = params;
   const byActor = new Map<string, { item: OffscreenActivityItem; verb?: string }>();
 
   for (const record of records) {
@@ -643,7 +771,13 @@ export function buildOffscreenActivityItems(params: {
     const resolved = resolveActor(record.actor);
     const displayName = resolveWorkingActorDisplayName(record, () => resolved.name);
     const waitingOnViewer = isWorkingCursorWaitingOnViewer(record, viewerUserId);
-    const action = formatWorkingCursorAction(record, viewerUserId);
+    const liveInstanceId = record.actor.kind === "agent" ? record.actor.id : undefined;
+    const suppressStaticAction = Boolean(liveInstanceId && noStaticActionAgentIds?.has(liveInstanceId));
+    const action = suppressStaticAction ? "" : formatWorkingCursorAction(record, viewerUserId);
+    const persistedWorkStartedAt = liveInstanceId
+      ? persistedWorkStartedAtByInstance?.get(liveInstanceId)
+      : undefined;
+    const preferActionFallback = record.verb === "waiting";
     const color = resolveWorkingCursorColor(
       { kind: record.actor.kind, id: record.actor.id, name: displayName },
       actorColors,
@@ -655,6 +789,9 @@ export function buildOffscreenActivityItems(params: {
         actorKey,
         actorKind: record.actor.kind,
         actorId: record.actor.id,
+        ...(liveInstanceId ? { liveInstanceId } : {}),
+        ...(persistedWorkStartedAt ? { persistedWorkStartedAt } : {}),
+        ...(preferActionFallback ? { preferActionFallback: true } : {}),
         name: displayName,
         face: resolved.face,
         action,

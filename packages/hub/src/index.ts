@@ -20,6 +20,7 @@ import { registerOnboardingFunnelRoutes } from "./index-routes-onboarding-funnel
 import { registerChannelTransferRoutes } from "./index-routes-channel-transfer";
 import { registerPageRoutes } from "./index-routes-pages";
 import { registerBlockPlacementRoutes } from "./index-routes-block-placements";
+import { registerBlockRevisionRoutes } from "./index-routes-block-revisions";
 import { registerPageProgramRoutes } from "./index-routes-page-programs";
 import { registerPageMigrationRoutes } from "./index-routes-page-migration";
 import { registerGovernanceRoutes } from "./index-routes-governance";
@@ -138,6 +139,7 @@ registerIndexRoutesSpaceJoinRequests(app);
 registerIndexRoutesChannelAgent(app);
 registerPageRoutes(app);
 registerBlockPlacementRoutes(app);
+registerBlockRevisionRoutes(app);
 registerPageProgramRoutes(app);
 registerPageMigrationRoutes(app);
 registerGovernanceRoutes(app);

@@ -60,14 +60,22 @@ const CURSOR_FLAG_BASE_CLASS = [
   "duration-200",
 ] as const;
 
-const LiveAgentCursorStatus = memo(function LiveAgentCursorStatus({
+export const LiveAgentCursorStatus = memo(function LiveAgentCursorStatus({
   instanceId,
   fallback,
   persistedStartedAt,
+  preferFallback = false,
+  announceStatus = true,
+  className,
 }: {
   instanceId: string;
   fallback?: string;
   persistedStartedAt?: string;
+  /** Keep structured fallback (e.g. "在等你 · 批准发布") ahead of live tool/phase progress. */
+  preferFallback?: boolean;
+  /** Emit `role="status"` for standalone in-document cursors; omit inside interactive buttons. */
+  announceStatus?: boolean;
+  className?: string;
 }) {
   const progress = useInstanceLiveProgress(instanceId);
   const persistedMs = persistedStartedAt ? Date.parse(persistedStartedAt) : Number.NaN;
@@ -78,19 +86,28 @@ const LiveAgentCursorStatus = memo(function LiveAgentCursorStatus({
   const progressText = progress
     ? (progress.detail ? `${progress.label} · ${progress.detail}` : progress.label)
     : undefined;
-  const isProseFallback = fallback === "正在写" || fallback === "正在改";
-  const stage = progressText && !(progress?.label === "Writing" && isProseFallback)
-    ? progressText
-    : fallback;
+  const isProseFallback = Boolean(
+    fallback && (
+      fallback === "正在写" ||
+      fallback === "正在改" ||
+      fallback.startsWith("正在写 · ") ||
+      fallback.startsWith("正在改 · ")
+    ),
+  );
+  const stage = preferFallback && fallback
+    ? fallback
+    : progressText && !(progress?.label === "Writing" && isProseFallback)
+      ? progressText
+      : fallback;
   const ariaStatusLabel = progress?.label === "Writing" && isProseFallback ? "Writing" : stage;
   const combined = stage && elapsed ? `${stage} ${elapsed}` : (stage || elapsed);
   if (!combined) return null;
   return (
     <span
-      role={ariaStatusLabel ? "status" : undefined}
-      aria-label={ariaStatusLabel || undefined}
+      role={announceStatus && ariaStatusLabel ? "status" : undefined}
+      aria-label={announceStatus && ariaStatusLabel ? ariaStatusLabel : undefined}
       data-work-elapsed={elapsed ? "true" : undefined}
-      className="truncate font-medium tabular-nums text-white/95"
+      className={cn("truncate font-medium tabular-nums text-white/95", className)}
     >
       · {combined}
     </span>

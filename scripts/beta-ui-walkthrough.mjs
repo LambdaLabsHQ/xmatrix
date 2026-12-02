@@ -119,8 +119,32 @@ function loadPlaywright() {
   return webRequire("@playwright/test");
 }
 
+async function scrollTimelineToLatest(page) {
+  const jumpToTail = page
+    .locator('[data-testid="timeline-jump-to-tail"], button:has-text("Jump to end")')
+    .first();
+  if (await jumpToTail.isVisible().catch(() => false)) {
+    await jumpToTail.click({ timeout: 5_000 }).catch(() => {});
+    await page.waitForTimeout(300);
+  }
+  await page.evaluate(() => {
+    const scroller = document.querySelector(".app-message-timeline");
+    if (scroller) scroller.scrollTop = scroller.scrollHeight;
+  }).catch(() => {});
+}
+
 async function waitForTimeline(page) {
   await page.locator(".app-message-timeline").first().waitFor({ state: "visible", timeout: 45_000 });
+  // Wait for the initial loading skeleton to clear so screenshots and actions never race `/history`.
+  await page.locator(".app-message-timeline-skeleton").first().waitFor({ state: "hidden", timeout: 45_000 }).catch(() => {});
+  await page
+    .locator(
+      '.app-message-timeline [id^="message:"], [data-testid="document-tail-trigger"], [data-testid="document-tail-slot"], [aria-label="Message composer"]',
+    )
+    .first()
+    .waitFor({ state: "visible", timeout: 30_000 })
+    .catch(() => {});
+  await page.waitForTimeout(300);
 }
 
 async function ensureDesktopTailComposerOpen(page) {
@@ -130,10 +154,7 @@ async function ensureDesktopTailComposerOpen(page) {
   if (await composer.isVisible().catch(() => false)) {
     return composer;
   }
-  await page.evaluate(() => {
-    const scroller = document.querySelector(".app-message-timeline");
-    if (scroller) scroller.scrollTop = scroller.scrollHeight;
-  }).catch(() => {});
+  await scrollTimelineToLatest(page);
   const trigger = page.locator('[data-testid="document-tail-trigger"]').first();
   // Wait for either the resting on-demand trigger or an already-open legacy tail composer.
   await Promise.race([
@@ -447,6 +468,7 @@ async function runRealBetaWalkthrough({
       }
 
       const anchorRow = page.locator(`[id="message:${anchorMessageId}"]`).first();
+      await scrollTimelineToLatest(page);
       await anchorRow.waitFor({ state: "visible", timeout: 15_000 });
       await anchorRow.scrollIntoViewIfNeeded().catch(() => {});
       // Allow any trailing onboarding/no-agent card under newly sent messages to settle so scroll does not dismiss the context menu.
@@ -454,8 +476,13 @@ async function runRealBetaWalkthrough({
       const contextWriteBtn = page.locator('[data-testid="block-context-menu"] [data-action="write-at-block"]');
       let openedViaContextMenu = false;
       for (let attempt = 0; attempt < 3 && !openedViaContextMenu; attempt += 1) {
-        await anchorRow.locator(".rich-message").first().click({ button: "right" });
         try {
+          if (!(await anchorRow.isVisible().catch(() => false))) {
+            await scrollTimelineToLatest(page);
+            await anchorRow.waitFor({ state: "visible", timeout: 8_000 });
+          }
+          await anchorRow.scrollIntoViewIfNeeded().catch(() => {});
+          await anchorRow.locator(".rich-message").first().click({ button: "right", timeout: 8_000 });
           await contextWriteBtn.first().waitFor({ state: "visible", timeout: 3_000 });
           await contextWriteBtn.first().click({ timeout: 5_000 });
           openedViaContextMenu = true;

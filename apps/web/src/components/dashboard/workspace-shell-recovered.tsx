@@ -1007,6 +1007,7 @@ export function buildTimeline(
         ? threadReplyParticipantsFromSummary(message)
         : loadedThreadReplyParticipants,
       editedAt: message.editedAt,
+      editedBy: message.editedBy,
       recalledAt: message.recalledAt,
       ...(message.questionnaireState && !message.recalledAt ? { questionnaireState: message.questionnaireState } : {}),
       ...(message.commandResult?.interrupts?.length && !message.recalledAt
