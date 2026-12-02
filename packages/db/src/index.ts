@@ -102,6 +102,11 @@ export {
   type PreparedPostgresMessageRecord,
 } from "./message-control.js";
 export {
+  resolveMessageWorkTarget,
+  type MessageWorkTargetInput,
+  type ResolvedMessageWorkTarget,
+} from "./message-work-target.js";
+export {
   PostgresChannelSpaceDirectory,
   PostgresSpacePlacementDirectory,
   SpacePlacementHints,

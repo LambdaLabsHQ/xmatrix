@@ -15,6 +15,7 @@ import { readChannelInstances, type AgentInstanceRecord } from "./channel-agent-
 import { ACTIVE_RUN_STATUS_SQL, defaultMessagePosition, isValidMessagePosition, parseAgentRegistrationKey, repoSummonReference, channelVisibilityScope, isReservedAnnotationNamespace, QUESTIONNAIRE_STATE_ANNOTATION_NAMESPACE, questionnaireStateOf,
   sha256Hex, SYSTEM_ANNOTATION_AUTHOR, type QuestionnaireState } from "@xmatrix/protocol";
 import { atomicAttentionTargets, MAX_ATTENTION_TARGETS } from "./message-attention-targets.js";
+import { resolveMessageWorkTarget, type ResolvedMessageWorkTarget } from "./message-work-target.js";
 
 import type { AuthorityDatabase, DatabaseTransaction } from "./contracts.js";
 import { commandFields } from "./command-fields.js";
@@ -93,6 +94,7 @@ export interface PreparedPostgresMessageAppend {
   principal: MessagePrincipal;
   senderIdentity?: PostgresMessageSenderIdentity;
   agentRunIdentity?: PostgresMessageAgentRunIdentity;
+  workTarget?: ResolvedMessageWorkTarget;
 }
 
 export interface PostgresMessageSequenceReservation {
@@ -1272,6 +1274,12 @@ export class PostgresMessageRepository {
     senderPrincipal?: MessagePrincipal;
     runProof?: AppendPostgresMessage["runProof"];
     placement?: PostgresMessagePlacement;
+    workTarget?: {
+      body: string;
+      senderKind: "user" | "agent";
+      senderInstanceId?: string;
+      replyToMessageId?: string;
+    };
   }): Promise<PreparedPostgresMessageAppend> {
     const { requestId, spaceId, channelId, principal } = messageScope(input);
     const senderPrincipal = input.senderPrincipal
@@ -1326,10 +1334,19 @@ export class PostgresMessageRepository {
         if (!row.sender_identity) throw new MessageAuthorityError(
           "message_sender_unavailable", 409, "Message sender is unavailable",
         );
+        const workTarget = input.workTarget
+          ? await resolveMessageWorkTarget(transaction, {
+              spaceId,
+              channelId,
+              ...input.workTarget,
+              senderInstanceId: input.workTarget.senderInstanceId ?? (principal.kind === "agent" ? principal.id : undefined),
+            })
+          : undefined;
         return {
           sequence: Number(row.sequence),
           principal,
           senderIdentity: row.sender_identity as unknown as PostgresMessageSenderIdentity,
+          ...(workTarget ? { workTarget } : {}),
         };
       }
       const authorized = await activeAppendPrincipal(transaction, {
@@ -1353,6 +1370,14 @@ export class PostgresMessageRepository {
           WHERE space_id = $1 AND channel_id = $2`,
         values: [spaceId, channelId], maxRows: 1,
       });
+      const workTarget = input.workTarget
+        ? await resolveMessageWorkTarget(transaction, {
+            spaceId,
+            channelId,
+            ...input.workTarget,
+            senderInstanceId: input.workTarget.senderInstanceId ?? authorized.agentRunIdentity?.instanceId,
+          })
+        : undefined;
       return {
         sequence: Number(rows[0]?.sequence ?? 0),
         principal: authorized.principal,
@@ -1360,6 +1385,7 @@ export class PostgresMessageRepository {
         ...(authorized.agentRunIdentity
           ? { agentRunIdentity: authorized.agentRunIdentity }
           : {}),
+        ...(workTarget ? { workTarget } : {}),
       };
     });
   }

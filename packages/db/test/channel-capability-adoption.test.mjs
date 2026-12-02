@@ -44,6 +44,10 @@ const migratedAuthorities = [
   // A Norn request of a person is theirs while message_content_read lets
   // them read its conversation, and a name finds only people it lets read.
   "norn-programs.ts",
+  // Default work-target selection runs inside prepareAppend's authorized
+  // channel transaction and uses channelCapabilityPredicate("message_content_read")
+  // to scope bare Human @name mentions to Channel readers.
+  "message-work-target.ts",
 ];
 
 const exactOrLifecycleOwnerAuthorities = [

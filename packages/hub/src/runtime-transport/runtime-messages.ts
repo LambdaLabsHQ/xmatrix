@@ -7,6 +7,7 @@ import {
   appendChannelMessage,
   channelMessageHistory,
   committedLiveRouting,
+  committedWorkTarget,
   publishChannelLiveDelivery,
   updateChannelWorkActivity,
 } from "../channel-messages";
@@ -131,6 +132,8 @@ export function runtimeMessages(
           sequence,
           ...(crossChannelReplyOrigin(payload.replyOrigin)
             ? { replyOrigin: crossChannelReplyOrigin(payload.replyOrigin) } : {}),
+          ...(committedWorkTarget(payload)
+            ? { workTarget: committedWorkTarget(payload) } : {}),
         })
         : Promise.resolve();
       const logged = postCommit.catch((error: unknown) => {

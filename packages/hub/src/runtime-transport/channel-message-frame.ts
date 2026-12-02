@@ -14,6 +14,7 @@ import { connectorMessageWakeTarget } from "../connector-message-delivery";
  * the frame, so there is nothing left for a path to forget to copy.
  */
 import {
+  crossChannelReplyRelay,
   isAgentContextMessage,
   questionnaireStateOf,
   commandResultOf,
@@ -26,12 +27,80 @@ import {
   messagePublicationEvidence,
   parseAgentInterruptCommand,
   parseAutoLaunchMentions,
+  parseHarnessCapabilityMentions,
   MENTION_BROADCAST_NAMES,
   type ChannelMessage,
 } from "@xmatrix/protocol";
 import { parseProductAgentStopCommand } from "../product-agent-intervention";
 import { parseProductHandoffInstanceMentions, parseProductRebornInstanceMentions } from "../product-agent-mention";
 import { parseProductAgentControlCommands } from "../product-agent-model-effort";
+
+/** Hub-stamped metadata key naming the sole Instance that takes an unaddressed
+ *  Channel message as work, or {@link WORK_TARGET_NONE} when zero Agents wake.
+ *  Stripped from untrusted caller metadata and never re-decided on edit. */
+export const WORK_TARGET_INSTANCE_KEY = "xmatrixWorkTargetInstanceId";
+export const WORK_TARGET_NONE = "none";
+
+export function workTargetInstanceIdOf(metadata: unknown): string | undefined {
+  const record = protocolRecord(metadata);
+  const raw = record?.[WORK_TARGET_INSTANCE_KEY];
+  if (typeof raw !== "string") return undefined;
+  const trimmed = raw.trim();
+  return trimmed.length > 0 ? trimmed : undefined;
+}
+
+/** Removes any untrusted caller-supplied work-target metadata key. */
+export function stripCallerWorkTargetMetadata(
+  metadata: Record<string, unknown> | undefined,
+): Record<string, unknown> | undefined {
+  if (!metadata || !Object.prototype.hasOwnProperty.call(metadata, WORK_TARGET_INSTANCE_KEY)) {
+    return metadata;
+  }
+  const { [WORK_TARGET_INSTANCE_KEY]: _stripped, ...rest } = metadata;
+  return rest;
+}
+
+function hasExactInstanceMention(body: string): boolean {
+  const exactMentions = [...body.matchAll(existingInstanceMentionScanner())].map(match => {
+    const start = match.index! + match[0].length - match[1]!.length - 1;
+    return { start, end: start + match[1]!.length + 1 };
+  });
+  return filterOperationalMentions(body, exactMentions).length > 0;
+}
+
+function hasBroadcastMention(body: string): boolean {
+  return filterOperationalMentions(body, scanMentionAddresses(body,
+    mentionAddressTokens(MENTION_BROADCAST_NAMES))).length > 0;
+}
+
+/** Whether a normal Human/Agent message without explicit Agent `@` or broadcast
+ *  should resolve a single authoritative work target in PostgreSQL at append. */
+export function shouldResolveDefaultWorkTarget(input: {
+  body: string;
+  messageId: string;
+  messageKind: string;
+  senderKind: string;
+  metadata?: Record<string, unknown>;
+}): boolean {
+  if (input.senderKind !== "user" && input.senderKind !== "agent") return false;
+  if (input.messageKind !== "xmatrix.message.text") return false;
+  if (input.messageId.startsWith("thread-root:")) return false;
+  const metadata = input.metadata;
+  if (isAgentContextMessage(metadata)) return false;
+  if (metadata?.xmatrixProvenance === "scheduled_automation") return false;
+  if (crossChannelReplyRelay(metadata)) return false;
+  if (connectorMessageWakeTarget({ from: { kind: input.senderKind }, metadata })) return false;
+  if (parseAutoLaunchMentions(input.body).length > 0) return false;
+  if (parseProductAgentStopCommand(input.body)) return false;
+  if (parseAgentInterruptCommand(input.body)) return false;
+  if (parseProductAgentControlCommands(input.body).length > 0) return false;
+  if (parseProductHandoffInstanceMentions(input.body).length > 0 ||
+      parseProductRebornInstanceMentions(input.body).length > 0) return false;
+  if (hasBroadcastMention(input.body)) return false;
+  if (hasExactInstanceMention(input.body)) return false;
+  if (filterOperationalMentions(input.body, parseHarnessCapabilityMentions(input.body)).length > 0) return false;
+  return true;
+}
 
 /**
  * Whether a delivery is work for the receiving Instance or orientation.
@@ -115,16 +184,22 @@ export function agentChannelMessageDeliveryIntent(
   // limit again and hands itself off a second time.
   if (parseProductHandoffInstanceMentions(message.body).length > 0 ||
       parseProductRebornInstanceMentions(message.body).length > 0) return "context";
-  const exactMentions = [...message.body.matchAll(existingInstanceMentionScanner())].map(match => {
-    const start = match.index! + match[0].length - match[1]!.length - 1;
-    return { start, end: start + match[1]!.length + 1 };
-  });
-  const addressed = filterOperationalMentions(message.body, exactMentions).length > 0 &&
-    filterOperationalMentions(message.body, scanMentionAddresses(message.body,
-      mentionAddressTokens(MENTION_BROADCAST_NAMES))).length === 0;
+  const hasBroadcast = hasBroadcastMention(message.body);
+  const addressed = hasExactInstanceMention(message.body) && !hasBroadcast;
   const metadata = message.metadata;
   if (!addressed && (!metadata || typeof metadata !== "object" ||
       (metadata as Record<string, unknown>).xmatrixProvenance !== "scheduled_automation")) {
+    if (hasBroadcast) return "work";
+    const workTarget = workTargetInstanceIdOf(metadata);
+    if (workTarget === WORK_TARGET_NONE) return "context";
+    if (workTarget !== undefined) {
+      return recipient.instanceId === workTarget ? "work" : "context";
+    }
+    // An unaddressed Agent message never wakes peers unless a Hub-stamped reply
+    // target above names this Instance or it explicitly addresses it by name.
+    if (message.from.kind === "agent" && !messageAddressesRecipient(message.body, recipient)) {
+      return "context";
+    }
     return "work";
   }
   return addressesInstance(message.body, addressable(recipient)) ? "work" : "context";
