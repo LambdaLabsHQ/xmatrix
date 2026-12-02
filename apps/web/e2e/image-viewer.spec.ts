@@ -68,6 +68,45 @@ async function touchInput(page: Page) {
     client.send("Input.dispatchTouchEvent", { type, touchPoints: points.map((point, id) => ({ ...point, id })) });
 }
 
+test("opening on mobile skips full-screen backdrop blur and per-frame clip-path, runs on WAAPI, and survives mid-open touch", async ({ page }) => {
+  await openGallery(page, ["smooth.png"]);
+  await page.getByRole("button", { name: "Open smooth.png" }).tap();
+  const dialog = page.getByRole("dialog");
+  const image = dialog.getByRole("img", { name: "smooth.png" });
+  const backdrop = page.locator(".app-attachment-lightbox-backdrop");
+  await expect(image).toBeVisible();
+
+  const styles = await page.evaluate(() => {
+    const bd = document.querySelector(".app-attachment-lightbox-backdrop");
+    const img = document.querySelector(".app-attachment-lightbox-image");
+    const bdStyle = bd ? getComputedStyle(bd) : null;
+    const imgStyle = img ? getComputedStyle(img) : null;
+    return {
+      backdropFilter: bdStyle?.backdropFilter ?? "",
+      clipPath: imgStyle?.clipPath ?? "",
+    };
+  });
+  expect(styles.backdropFilter).toBe("none");
+  expect(styles.clipPath).toBe("none");
+
+  await expect.poll(() => viewOf(image)).toEqual({ scale: 1, x: 0, y: 0 });
+  await expect.poll(() => backdrop.evaluate((el) => Number(getComputedStyle(el).opacity))).toBe(1);
+  await page.getByRole("button", { name: "Close attachment" }).tap();
+  await expect(page.locator(".app-attachment-lightbox")).toHaveCount(0);
+
+  // Re-open and immediately catch mid-open with a short drag: absorbing the compositor animation
+  // leaves the picture opaque, the backdrop settled, and the viewer open.
+  await page.getByRole("button", { name: "Open smooth.png" }).tap();
+  await expect(image).toBeVisible();
+  const touch = await touchInput(page);
+  await touch("touchStart", [{ x: 220, y: 426 }]);
+  await touch("touchMove", [{ x: 190, y: 426 }]);
+  await touch("touchEnd");
+  await expect.poll(() => viewOf(image)).toEqual({ scale: 1, x: 0, y: 0 });
+  await expect.poll(() => image.evaluate((el) => Number(getComputedStyle(el).opacity))).toBe(1);
+  await expect.poll(() => backdrop.evaluate((el) => Number(getComputedStyle(el).opacity))).toBe(1);
+});
+
 test("a pinch zooms the open image, a drag then pans it, and a double tap fits it again", async ({ page }) => {
   const image = await openFitted(page, "wide.png");
 
