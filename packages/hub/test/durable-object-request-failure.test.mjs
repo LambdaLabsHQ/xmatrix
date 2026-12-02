@@ -141,3 +141,69 @@ test("socket metadata rejects private fields, unknown kinds and unbounded durati
     assert.deepEqual(sentryEventMetadata({ context: { durable_object_failure: JSON.stringify({ ...valid, socket: { ...socket, ...patch } }) } }), []);
   }
 });
+
+// HUB-FC: a stackless platform internal error without retryable/overloaded flags
+// falls through to requestFailure 500; both its HTTP route tag (even on already-stored
+// events) and bounded platform flags must be readable without weakening 500 or leaking data.
+test("non-transient platform 500s retain HTTP route and bounded platform flags without weakening status (HUB-FC)", async t => {
+  const envelopes = captureErrorReports(t);
+  const app = new Hono();
+  app.onError((error, c) => requestErrorResponse(c, error));
+  let executed = 0;
+  const first = new Error("internal error; reference = sifej7mog8kgsjgl79jj3mn3");
+  first.stack = undefined;
+  Object.freeze(first);
+  const second = Object.assign(new Error("internal error; reference = secondplatformref99"), { remote: false });
+  second.stack = undefined;
+  app.post("/api/channels/:channelId/messages", async () => { executed++; await Promise.resolve(); throw first; });
+  app.get("/api/spaces/:spaceId/pages/:pageId", async () => { executed++; await Promise.resolve(); throw second; });
+  const [r1, r2] = await Promise.all([
+    app.request("/api/channels/private-channel/messages?secret=private-query", {
+      method: "POST", body: "private-body", headers: { authorization: "private-token" },
+    }),
+    app.request("/api/spaces/private-space/pages/private-page", { method: "GET" }),
+  ]);
+  for (const response of [r1, r2]) {
+    assert.equal(response.status, 500);
+    const body = await response.json();
+    assert.equal(body.code, "internal_error");
+    assert.equal(body.retryable, false);
+  }
+  assert.equal(executed, 2, "unclassified platform 500s are never replayed");
+  await sendErrorReports();
+  const events = exceptionEvents(envelopes);
+  assert.equal(events.length, 2);
+  assert.deepEqual(events[0].fingerprint, ["{{ default }}", "request.platform_error", "POST /api/channels/:channelId/messages"]);
+  assert.deepEqual(events[1].fingerprint, ["{{ default }}", "request.platform_error", "GET /api/spaces/:spaceId/pages/:pageId"]);
+  const lines = events.flatMap(event => sentryEventMetadata({
+    context: event.extra,
+    tags: Object.entries(event.tags).map(([key, value]) => ({ key, value })),
+  }));
+  assert.ok(lines.includes("Capture operation: POST /api/channels/:channelId/messages"), lines.join("\n"));
+  assert.ok(lines.includes("Capture operation: GET /api/spaces/:spaceId/pages/:pageId"), lines.join("\n"));
+  assert.ok(lines.includes("Platform failure: POST /api/channels/:channelId/messages · retryable=false · overloaded=false · remote=unavailable"), lines.join("\n"));
+  assert.ok(lines.includes("Platform failure: GET /api/spaces/:spaceId/pages/:pageId · retryable=false · overloaded=false · remote=false"), lines.join("\n"));
+  assert.doesNotMatch(JSON.stringify(events.map(event => ({ extra: event.extra, tags: event.tags }))), /private-|authorization|secret/u);
+
+  // Even a pre-existing Sentry event that only carried tags.operation exposes its safe route template and rejects private paths.
+  assert.deepEqual(sentryEventMetadata({ tags: [{ key: "operation", value: "GET /api/channels/:channelId/messages" }] }),
+    ["Capture operation: GET /api/channels/:channelId/messages"]);
+  assert.deepEqual(sentryEventMetadata({ tags: [{ key: "operation", value: "GET /" }] }),
+    ["Capture operation: GET /"]);
+  assert.deepEqual(sentryEventMetadata({ tags: [{ key: "operation", value: "GET /.well-known/openid-configuration" }] }),
+    ["Capture operation: GET /.well-known/openid-configuration"]);
+  for (const bad of [
+    "GET /api/channels/12345678-1234-1234-1234-123456789abc",
+    "GET https://private.example/secret?token=abc",
+    "POST /api/channels/private_value",
+  ]) {
+    assert.deepEqual(sentryEventMetadata({ tags: [{ key: "operation", value: bad }] }), []);
+  }
+  for (const badExtra of [
+    JSON.stringify({ operation: "GET /api/channels/:channelId", retryable: false, overloaded: false, remote: "private-flag" }),
+    JSON.stringify({ operation: "GET /api/channels/12345678-1234-1234-1234-123456789abc", retryable: false, overloaded: false, remote: false }),
+    JSON.stringify({ operation: "GET /api/channels/:channelId", retryable: false, overloaded: false, remote: false, body: "private" }),
+  ]) {
+    assert.deepEqual(sentryEventMetadata({ context: { platform_failure: badExtra } }), []);
+  }
+});

@@ -9,7 +9,7 @@ import { messageSearchFailureMetadata } from "../../postgres-request-failure";
 import { safeServerDiagnosticId } from "../../server-error-diagnostic";
 import { runtimeDatabaseFailureMetadata } from "../../runtime-transport/runtime-database-failure";
 import { machineRegistryCausalityMetadata } from "../../runtime-transport/machine-registry-causality";
-import { durableObjectFailureMetadata } from "../../durable-object-request-failure";
+import { durableObjectFailureMetadata, platformFailureMetadata, safeHttpRouteOperation } from "../../durable-object-request-failure";
 import { gmailReadFailureMetadata } from "../gmail-read-failure";
 import { oauthStateMetadata } from "../../oauth-state-diagnostic";
 import { agentBindingFailureMetadata } from "../../runtime-transport/agent-binding-failure";
@@ -51,8 +51,8 @@ export function sentryEventMetadata(event: Record<string, unknown>): string[] {
       if (!tag || typeof tag !== "object") continue;
       if (tag.key === "component" && ["hub", "web"].includes(tag.value)) lines.push(`Component: ${tag.value}`);
       if (tag.key === "environment" && token(tag.value)) lines.push(`Environment: ${tag.value}`);
-      if (tag.key === "operation" && ["launch.dispatch.registration", "postgres.transaction-conflict", "postgres.unavailable", "runtime.database", "runtime.machine-credential", "runtime.machine-registry", "runtime.agent-binding", "runtime.ordered_socket_budget",
-        "machine.text-task.apply-budget"].includes(tag.value)) {
+      if (tag.key === "operation" && (["launch.dispatch.registration", "postgres.transaction-conflict", "postgres.unavailable", "runtime.database", "runtime.machine-credential", "runtime.machine-registry", "runtime.agent-binding", "runtime.ordered_socket_budget",
+        "machine.text-task.apply-budget"].includes(tag.value) || safeHttpRouteOperation(tag.value))) {
         lines.push(`Capture operation: ${tag.value}`);
       }
       if (tag.key === "operation" && typeof tag.value === "string" &&
@@ -82,6 +82,7 @@ export function sentryEventMetadata(event: Record<string, unknown>): string[] {
     lines.push(...machineRegistryCausalityMetadata(extra as Record<string, unknown>));
     lines.push(...runtimeSessionOriginMetadata(extra as Record<string, unknown>));
     lines.push(...durableObjectFailureMetadata((extra as Record<string, unknown>).durable_object_failure));
+    lines.push(...platformFailureMetadata((extra as Record<string, unknown>).platform_failure));
     const diagnosticId = safeServerDiagnosticId((extra as Record<string, unknown>).diagnosticId);
     if (diagnosticId) lines.push(`Diagnostic reference: ${diagnosticId}`);
   }

@@ -1,4 +1,5 @@
 import { PRIVATE_JSON_HEADERS, privateJsonResponse } from "./private-json-response";
+import { unexpectedRequestFailureContext } from "./durable-object-request-failure";
 import { internalCallerOf } from "./internal-caller";
 import type { Context } from "hono";
 import type { ContentfulStatusCode } from "hono/utils/http-status";
@@ -663,7 +664,7 @@ export function requestFailure(error: unknown, context?: () => ErrorReportContex
   if (transient) return transient;
   // Every failure answered as a 500 is unexpected; it is reported with what the
   // route was doing, and the answer quotes the report so a person can cite it.
-  const reference = reportError(error, context?.());
+  const reference = reportError(error, unexpectedRequestFailureContext(error, context));
   return { status: 500, body: { error: "Internal error", code: "internal_error", retryable: false,
     ...(reference ? { reference } : {}) }, headers: {} };
 }

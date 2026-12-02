@@ -40,27 +40,28 @@ export class HumanConnectionController {
     this.socket = new SocketEndpoint(port);
   }
 
-  handleFrame(ws: WebSocket, frame: string | ArrayBuffer): void {
+  handleFrame(ws: WebSocket, frame: string | ArrayBuffer): HumanClientMessage["type"] | undefined {
     const input = decodeHumanConnectionInput(frame, this.socket.isConnected(ws));
     const message = this.socket.consume(ws, input, input.ok && input.message.type !== "human_connect");
-    if (!message) return;
+    if (!message) return undefined;
     switch (message.type) {
       case "human_connect":
         this.port.connect(ws, message);
-        return;
+        break;
       case "user_focus_channel":
         this.port.focusChannel(ws, message);
-        return;
+        break;
       case "user_watch_channel_live":
         this.port.watchChannelLive(ws, message);
-        return;
+        break;
       case "user_working_presence":
         this.port.workingPresence(ws, message);
-        return;
+        break;
       case "ping":
         this.port.ping(ws, message.requestId);
-        return;
+        break;
     }
+    return message.type;
   }
 }
 
