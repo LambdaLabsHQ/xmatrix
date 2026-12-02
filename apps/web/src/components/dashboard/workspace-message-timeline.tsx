@@ -160,8 +160,13 @@ import {
   useWorkingCursors,
   useWorkingCursorViewportPartition,
 } from "./use-working-cursor";
+import { statusInkClass } from "@/components/ui/status-tone";
 import { WorkingCursorEdgeCounter } from "./working-cursor-row";
-import { activeAgentCursorsByBlock, isWorkingCursorWaitingOnViewer } from "./working-cursor-state";
+import {
+  activeAgentCursorsByBlock,
+  formatWorkingCursorBlockTag,
+  isWorkingCursorWaitingOnViewer,
+} from "./working-cursor-state";
 import { LiveWorkFold, LiveWorkMark } from "./live-work-mark";
 import { liveWorkOf } from "./live-reply-rows";
 import { parsePresentedRoutingDecision, RoutingDecisionBoard } from "./routing-decision-board";
@@ -172,6 +177,7 @@ import {
   MESSAGE_HEADER_TIMESTAMP_CLASS_NAME,
   MESSAGE_META_CLASS_NAME,
   MESSAGE_ROW_CLASS_NAME,
+  MESSAGE_ROW_CONTINUATION_CLASS_NAME,
   MESSAGE_ROW_HEADED_CLASS_NAME,
 } from "./row-frames";
 import {
@@ -852,7 +858,6 @@ export const MessageTimeline = memo(function MessageTimeline({
   const workingCursors = useWorkingCursors();
   const activeCursorsByBlock = useMemo(() => activeAgentCursorsByBlock(workingCursors), [workingCursors]);
   const cursorPartition = useWorkingCursorViewportPartition(timelineScrollRoot, rows, workingCursors);
-
   const viewerUserId = currentUserIdentityId.replace(/^user:/, "");
   const renderTimelineRow = (_index: number, message: TimelineItem) => {
     const messageKey = message.messageId || message.id;
@@ -862,6 +867,7 @@ export const MessageTimeline = memo(function MessageTimeline({
     const workingCursorAttention = Boolean(
       activeBlockCursors?.some((record) => isWorkingCursorWaitingOnViewer(record, viewerUserId)),
     );
+    const cursorBlockTag = activeBlockCursors ? formatWorkingCursorBlockTag(activeBlockCursors, viewerUserId) : null;
     const isWriteTarget = Boolean(
       writeTargetMessageId && (message.messageId === writeTargetMessageId || message.id === writeTargetMessageId),
     );
@@ -878,9 +884,10 @@ export const MessageTimeline = memo(function MessageTimeline({
           highlightMessageId && (message.messageId === highlightMessageId || message.connectorResults?.some((r) => r.messageId === highlightMessageId))
             && "scroll-mt-20 message-jump-highlight",
           (Boolean(message.connectorResults?.length) || hasWorkingCursor || isWriteTarget) && "relative",
+          hasWorkingCursor && "group/cursor",
         )}
       >
-        {/* Active Agent working cursor or Write-Here target: only a thin inset side accent line (no avatar, no name). */}
+        {/* Active Agent working cursor or Write-Here target: thin left inset side accent line + text-only top-right margin tag (no avatar). */}
         {(hasWorkingCursor || isWriteTarget) && (
           <span
             aria-hidden="true"
@@ -893,6 +900,20 @@ export const MessageTimeline = memo(function MessageTimeline({
                 : "bg-foreground/75",
             )}
           />
+        )}
+        {cursorBlockTag && (
+          <span
+            data-working-cursor-label
+            data-waiting-on-viewer={cursorBlockTag.waitingOnViewer ? "true" : undefined}
+            className={cn(
+              "pointer-events-none absolute top-0.5 right-[var(--mobile-content-inset,1.75rem)] z-10 max-w-[14rem] truncate rounded-full bg-background/95 px-2 py-0 text-[11px] font-medium leading-[20px] ring-1 ring-border/50 transition-opacity md:right-5 [@media(hover:hover)]:group-hover/cursor:opacity-0",
+              cursorBlockTag.waitingOnViewer
+                ? statusInkClass("attention")
+                : "text-primary/85",
+            )}
+          >
+            {cursorBlockTag.text}
+          </span>
         )}
         {/* A receipt drawn on its command is reached at the command's row. */}
         {message.connectorResults?.map((receipt) => (
@@ -958,95 +979,119 @@ export const MessageTimeline = memo(function MessageTimeline({
     return host ? <TimelineRowSlot host={host} /> : renderTimelineRow(index, message);
   };
 
+  const bottomDockReserveStyle: CSSProperties | undefined = !inPageMargin
+    ? {
+        paddingBottom: hasWorkDock
+          ? "var(--app-channel-bottom-dock-clearance, calc(7.5rem + var(--app-safe-area-bottom, 0px)))"
+          : "calc(var(--app-composer-height, 0px) + var(--mobile-bottom-safe, var(--app-safe-area-bottom, 0px)) + 1rem)",
+      }
+    : undefined;
+
   return (
     <PageReferenceScopeProvider scope={pageReferenceScope}>
       <AnsweredQuestionnairesProvider timeline={timeline}>
         <MentionReadChannelScopeProvider scope={mentionReadScope}>
           <CitingConversationContext.Provider value={citingConversation}>
             <div
-              ref={setTimelineScrollRoot}
-              onTouchStart={handleTimelineScrollGesture}
-              onTouchMove={handleTimelineScrollStart}
-              onWheel={() => { handleTimelineScrollGesture(); handleTimelineScrollStart(); }}
-              onScroll={(event) => {
-                const scrollTop = event.currentTarget.scrollTop;
-                stableOnScrollPositionChange(isTimelineNearBottom(event.currentTarget), scrollTop);
-                if (scrollTop <= 240) requestOlderHistoryIfEligible();
-              }}
-              style={compactLayout ? ({ "--app-message-avatar-size": "2rem" } as CSSProperties) : undefined}
-              className={cn(
-                "app-message-timeline min-h-0 flex-1 overflow-y-auto bg-card",
-                hasWorkDock && "app-message-timeline-work-dock-offset",
-                compactLayout && "pt-2 [&_.rich-message]:text-[14px] [&_.rich-message]:leading-[1.68] [&_.app-message-meta_.app-shared-chip]:!bg-transparent [&_.app-message-meta_.app-shared-chip]:!px-1 [&_.app-message-meta_.app-shared-chip]:!text-[11px] [&_.app-message-meta_.app-shared-chip]:!shadow-none",
-                settling && "[&_[data-testid=virtuoso-item-list]]:invisible",
-              )}
+              data-timeline-frame
+              style={bottomDockReserveStyle}
+              className="app-message-timeline-frame relative flex min-h-0 flex-1 flex-col bg-card"
             >
               {!inPageMargin && (
-                <HumanAboveViewJump scrollRoot={timelineScrollRoot} rows={rows} channelId={channel?.id}
-                  token={token} hasOlderMessages={hasOlderMessages} hidden={!channel || opening || settling} onJump={stableOnJumpToMessage} />
-              )}
-              {!inPageMargin && cursorPartition.aboveBlockIds.length > 0 && (
-                <div className="pointer-events-none sticky top-2 z-20 flex justify-center px-4 md:justify-end">
+                <div
+                  data-timeline-top-slot
+                  className="z-20 flex shrink-0 items-center justify-between gap-2 bg-card px-4 py-1.5 empty:hidden"
+                >
+                  <HumanAboveViewJump
+                    scrollRoot={timelineScrollRoot}
+                    rows={rows}
+                    channelId={channel?.id}
+                    token={token}
+                    hasOlderMessages={hasOlderMessages}
+                    hidden={!channel || opening || settling}
+                    onJump={stableOnJumpToMessage}
+                  />
                   <WorkingCursorEdgeCounter
                     direction="above"
                     blockIds={cursorPartition.aboveBlockIds}
                     onJump={stableOnJumpToMessage}
-                    className="pointer-events-auto"
+                    className="ml-auto"
                   />
                 </div>
               )}
-              {loading && !hasTimelineContent && <MessageTimelineSkeleton messageCount={channel?.messageCount} compactLayout={compactLayout} />}
-              {!loading && !hasChannels && (
-                <EmptyConversation title="No conversations yet" body="Start one with New conversation, then mention an agent in it." />
-              )}
-              {!loading && hasChannels && !channel && (
-                <EmptyConversation title="No conversation open" body="Pick one from the list, or start a new one." />
-              )}
-              {!loading && hasChannels && channel && !hasTimelineContent && (
-                <EmptyConversation title={`#${channelTitle(channel)}`} body={error || "No messages yet."} nothingSaid={!error} />
-              )}
-              {tailMounted && timelineScrollRoot && (
-                <TimelineOpeningTail
-                  key={`opening:${timelineListKey}`} scrollRoot={timelineScrollRoot} complete={openingComplete}
-                  header={timelineHeader} footerClassName={timelineFooterClassName}
-                  onMeasured={handleOpeningMeasured} onListLanded={handleOpeningListLanded} onSettled={handleOpeningSettled}
-                >
-                  {openingRows.map((message) => {
-                    const host = openingHosts.get(message.id);
-                    return host && <TimelineRowSlot key={message.id} host={host} {...{ [TIMELINE_OPENING_ROW_ATTRIBUTE]: message.id }} />;
-                  })}
-                </TimelineOpeningTail>
-              )}
-              {openingHosts.size > 0 && rows.map((message, index) => {
-                const host = openingHosts.get(message.id);
-                return host ? createPortal(renderTimelineRow(nextTimelineFirstItemIndex + index, message), host, message.id) : null;
-              })}
-              {hasTimelineContent && timelineScrollRoot && (
-                <Virtuoso
-                  key={timelineListKey} ref={timelineVirtuosoRef} customScrollParent={timelineScrollRoot}
-                  skipAnimationFrameInResizeObserver data={rows} firstItemIndex={nextTimelineFirstItemIndex}
-                  initialTopMostItemIndex={{ index: "LAST", align: "end" }}
-                  increaseViewportBy={compactLayout || timelineScrollRoot.clientWidth < 768 ? { top: 320, bottom: 240 } : TIMELINE_VIRTUAL_VIEWPORT_PRELOAD_PX}
-                  minOverscanItemCount={TIMELINE_VIRTUAL_MIN_OVERSCAN_ITEMS} atTopThreshold={240}
-                  atTopStateChange={handleTimelineAtTopStateChange} computeItemKey={computeTimelineItemKey}
-                  itemSize={exactTimelineRowHeight} itemsRendered={handleTimelineItemsRendered}
-                  components={TIMELINE_VIRTUOSO_COMPONENTS} context={virtuosoContext} itemContent={renderVirtuosoItem}
-                />
-              )}
-              {(onQuotePassage || onDiscussPassage) && (
-                <MessagePassageActions rootRef={timelineScrollRef} quote={Boolean(onQuotePassage)} discuss={Boolean(onDiscussPassage)}
-                  onAction={(action, messageId, quote) => {
-                    const message = timeline.find((i) => i.messageId === messageId);
-                    if (message) (action === "quote" ? onQuotePassage : onDiscussPassage)?.(message, quote);
-                  }} />
-              )}
+              <div
+                ref={setTimelineScrollRoot}
+                onTouchStart={handleTimelineScrollGesture}
+                onTouchMove={handleTimelineScrollStart}
+                onWheel={() => { handleTimelineScrollGesture(); handleTimelineScrollStart(); }}
+                onScroll={(event) => {
+                  const scrollTop = event.currentTarget.scrollTop;
+                  stableOnScrollPositionChange(isTimelineNearBottom(event.currentTarget), scrollTop);
+                  if (scrollTop <= 240) requestOlderHistoryIfEligible();
+                }}
+                style={compactLayout ? ({ "--app-message-avatar-size": "2rem" } as CSSProperties) : undefined}
+                className={cn(
+                  "app-message-timeline min-h-0 flex-1 overflow-y-auto bg-card",
+                  hasWorkDock && "app-message-timeline-work-dock-offset",
+                  compactLayout && "pt-2 [&_.rich-message]:text-[14px] [&_.rich-message]:leading-[1.68] [&_.app-message-meta_.app-shared-chip]:!bg-transparent [&_.app-message-meta_.app-shared-chip]:!px-1 [&_.app-message-meta_.app-shared-chip]:!text-[11px] [&_.app-message-meta_.app-shared-chip]:!shadow-none",
+                  settling && "[&_[data-testid=virtuoso-item-list]]:invisible",
+                )}
+              >
+                {loading && !hasTimelineContent && <MessageTimelineSkeleton messageCount={channel?.messageCount} compactLayout={compactLayout} />}
+                {!loading && !hasChannels && (
+                  <EmptyConversation title="No conversations yet" body="Start one with New conversation, then mention an agent in it." />
+                )}
+                {!loading && hasChannels && !channel && (
+                  <EmptyConversation title="No conversation open" body="Pick one from the list, or start a new one." />
+                )}
+                {!loading && hasChannels && channel && !hasTimelineContent && (
+                  <EmptyConversation title={`#${channelTitle(channel)}`} body={error || "No messages yet."} nothingSaid={!error} />
+                )}
+                {tailMounted && timelineScrollRoot && (
+                  <TimelineOpeningTail
+                    key={`opening:${timelineListKey}`} scrollRoot={timelineScrollRoot} complete={openingComplete}
+                    header={timelineHeader} footerClassName={timelineFooterClassName}
+                    onMeasured={handleOpeningMeasured} onListLanded={handleOpeningListLanded} onSettled={handleOpeningSettled}
+                  >
+                    {openingRows.map((message) => {
+                      const host = openingHosts.get(message.id);
+                      return host && <TimelineRowSlot key={message.id} host={host} {...{ [TIMELINE_OPENING_ROW_ATTRIBUTE]: message.id }} />;
+                    })}
+                  </TimelineOpeningTail>
+                )}
+                {openingHosts.size > 0 && rows.map((message, index) => {
+                  const host = openingHosts.get(message.id);
+                  return host ? createPortal(renderTimelineRow(nextTimelineFirstItemIndex + index, message), host, message.id) : null;
+                })}
+                {hasTimelineContent && timelineScrollRoot && (
+                  <Virtuoso
+                    key={timelineListKey} ref={timelineVirtuosoRef} customScrollParent={timelineScrollRoot}
+                    skipAnimationFrameInResizeObserver data={rows} firstItemIndex={nextTimelineFirstItemIndex}
+                    initialTopMostItemIndex={{ index: "LAST", align: "end" }}
+                    increaseViewportBy={compactLayout || timelineScrollRoot.clientWidth < 768 ? { top: 320, bottom: 240 } : TIMELINE_VIRTUAL_VIEWPORT_PRELOAD_PX}
+                    minOverscanItemCount={TIMELINE_VIRTUAL_MIN_OVERSCAN_ITEMS} atTopThreshold={240}
+                    atTopStateChange={handleTimelineAtTopStateChange} computeItemKey={computeTimelineItemKey}
+                    itemSize={exactTimelineRowHeight} itemsRendered={handleTimelineItemsRendered}
+                    components={TIMELINE_VIRTUOSO_COMPONENTS} context={virtuosoContext} itemContent={renderVirtuosoItem}
+                  />
+                )}
+                {(onQuotePassage || onDiscussPassage) && (
+                  <MessagePassageActions rootRef={timelineScrollRef} quote={Boolean(onQuotePassage)} discuss={Boolean(onDiscussPassage)}
+                    onAction={(action, messageId, quote) => {
+                      const message = timeline.find((i) => i.messageId === messageId);
+                      if (message) (action === "quote" ? onQuotePassage : onDiscussPassage)?.(message, quote);
+                    }} />
+                )}
+              </div>
               {!inPageMargin && cursorPartition.belowBlockIds.length > 0 && (
-                <div className="pointer-events-none sticky bottom-3 z-20 flex justify-center px-4 md:justify-end">
+                <div
+                  data-timeline-bottom-slot
+                  className="z-20 flex shrink-0 items-center justify-end bg-card px-4 py-1"
+                >
                   <WorkingCursorEdgeCounter
                     direction="below"
                     blockIds={cursorPartition.belowBlockIds}
                     onJump={stableOnJumpToMessage}
-                    className="pointer-events-auto"
                   />
                 </div>
               )}
@@ -1898,7 +1943,7 @@ const MessageRow = memo(function MessageRow({
       data-continuation={message.continuation ? "true" : undefined}
       className={cn(
         compactLayout ? "app-message-row group/row relative block px-4" : MESSAGE_ROW_CLASS_NAME,
-        message.continuation ? "py-0.5" : MESSAGE_ROW_HEADED_CLASS_NAME,
+        message.continuation ? MESSAGE_ROW_CONTINUATION_CLASS_NAME : MESSAGE_ROW_HEADED_CLASS_NAME,
         "[@media(hover:hover)]:hover:bg-foreground/[0.035]",
         actionsOpen && "bg-foreground/[0.045]",
         isWriteTarget && !actionsOpen && "bg-foreground/[0.035]",
@@ -1909,15 +1954,11 @@ const MessageRow = memo(function MessageRow({
           onReact={(emoji) => onReact(message, emoji)} onEdit={canEditMessage ? requestEdit : undefined}
           onRecall={canEditMessage ? requestRecall : undefined} compactLayout={compactLayout || foldsDiscussionHead} />
       )}
-      {message.continuation && !writing && !workActivity && message.sendStatus !== "pending" && (
-        <MessageTimestamp value={message.sentAt} clock
-          className="app-message-continuation-time pointer-events-none invisible absolute right-5 bottom-0.5 whitespace-nowrap text-[10px] text-muted-foreground group-hover/row:visible" />
-      )}
       <div className={MESSAGE_COLUMN_CLASS_NAME}>
         {message.sendStatus === "pending" && <div className="mb-0.5"><MessageSendingMark label /></div>}
         {liveMark && <div className="group/live mb-0.5 flex min-w-0">{liveMark}</div>}
-        {!message.continuation && !workActivity && !liveWork && (
-          <div className={cn(MESSAGE_HEAD_CLASS_NAME, compactLayout && "left-4", actionsOpen && "[@media(hover:hover)]:pointer-events-auto [@media(hover:hover)]:opacity-100")}>
+        {!workActivity && !liveWork && (
+          <div className={cn(MESSAGE_HEAD_CLASS_NAME, compactLayout && "left-4")}>
             <div className={cn(MESSAGE_META_CLASS_NAME, writing && !liveIdentityOpen && "flex-nowrap", writing && "group/live")}>
               {authorTriggerNode}
               {sourceApplication && (
@@ -2079,8 +2120,6 @@ const MessageRow = memo(function MessageRow({
               data-testid="mobile-block-provenance"
               className="flex items-center gap-1.5 border-b border-border/70 px-3 py-2 text-[12px] text-muted-foreground"
             >
-              <Face of={message.face} size="xs" shape="circle" showKindBadge={false} glass={false}
-                className="shrink-0 rounded-full [&_.identity-avatar-face]:!size-[18px]" />
               <span className="truncate font-semibold text-foreground">{message.author}</span>
               <span aria-hidden="true">·</span>
               <span className="shrink-0 tabular-nums">{formatMobileProvenanceTime(message.sentAt)}</span>

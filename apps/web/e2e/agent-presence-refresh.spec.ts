@@ -24,9 +24,11 @@ test("catalog refresh preserves live Agent tags and busy, then accepts idle", as
   await installWorkspaceStubs(page, { spaces: [E2E_SPACE], channels: [channel(live)] });
   await page.goto("/app/personal-sspaceperso/channels/channel-general");
   const details = page.locator(".app-details");
-  const chips = details.locator("[data-live-agent-header-chips]");
+  await details.locator('[data-rail-agent-details-trigger="instance-codex"]').click();
+  const popover = details.locator('[data-rail-agent-popover="instance-codex"]');
+  const chips = popover.locator("[data-live-agent-header-chips]");
   const assertLive = async () => {
-    await expect(details.getByText(/^busy$/i)).toBeVisible();
+    await expect(popover.getByText(/^busy$/i)).toBeVisible();
     await expect(chips.locator("[data-status-chip='model']")).toContainText("gpt-live");
     await expect(chips.locator("[data-status-chip='effort']")).toContainText("high");
     await expect(chips.locator("[data-status-chip='sandbox']")).toContainText("workspace-write");
@@ -51,7 +53,7 @@ test("catalog refresh preserves live Agent tags and busy, then accepts idle", as
   });
   await refreshCatalogChannel(page, "presence-idle", channel({ ...initial,
     lastSeenAt: "2026-07-01T00:00:20.000Z" }, "finished"));
-  await expect(details.getByText(/^idle$/i)).toBeVisible();
+  await expect(popover.getByText(/^idle$/i)).toBeVisible();
   await expect(chips.locator("[data-status-chip='model']")).toContainText("gpt-live");
 });
 

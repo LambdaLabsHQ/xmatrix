@@ -13,12 +13,8 @@ import { QUICK_REACTION_EMOJIS } from "./workspace-shell-constants";
 const BAR_REACTIONS = ["👍", "✅", "👀"];
 const PICKER_REACTIONS = QUICK_REACTION_EMOJIS.filter((emoji) => !BAR_REACTIONS.includes(emoji));
 
-/** How far `-top-8` lifts the bar: its whole height (28px buttons + 2px
-    padding each side), so its bottom edge meets the row's top edge. */
-const EDGE_OVERHANG = 32;
-
 const BUTTON_CLASS_NAME =
-  "flex size-7 shrink-0 items-center justify-center rounded-full text-muted-foreground hover:text-foreground";
+  "flex size-5 shrink-0 items-center justify-center rounded-full text-muted-foreground hover:text-foreground";
 const MENU_ITEM_CLASS_NAME =
   "flex min-h-9 w-full items-center gap-2.5 px-3 text-left text-sm";
 
@@ -63,8 +59,6 @@ export const MessageHoverToolbar = memo(function MessageHoverToolbar({
 }) {
   const [open, setOpen] = useState<"reactions" | "menu" | null>(null);
   const [openUpward, setOpenUpward] = useState(false);
-  // Riding the edge would put it past the top of the timeline, which clips it.
-  const [inside, setInside] = useState(false);
   const frameRef = useRef<HTMLDivElement>(null);
   const actions = useRef({ onCopy, onReply, onEdit });
   actions.current = { onCopy, onReply, onEdit };
@@ -78,7 +72,6 @@ export const MessageHoverToolbar = memo(function MessageHoverToolbar({
   }, [open]);
 
   // R, C and E act on the message under the pointer, as their titles say.
-  // Entering also settles where the bar goes, measured then, not on scroll.
   useEffect(() => {
     const row = frameRef.current?.closest<HTMLElement>(".app-message-row");
     if (!row) return;
@@ -93,24 +86,10 @@ export const MessageHoverToolbar = memo(function MessageHoverToolbar({
       event.preventDefault();
       run();
     };
-    let measureFrame = 0;
     const enter = () => {
-      // Defer the geometry check to a rAF that cancels on pointerleave so rows
-      // scrolling past a stationary cursor do zero layout reads or re-renders.
-      if (!measureFrame) {
-        measureFrame = requestAnimationFrame(() => {
-          measureFrame = 0;
-          const timeline = row.closest(".app-message-timeline");
-          if (timeline) setInside(row.getBoundingClientRect().top - EDGE_OVERHANG < timeline.getBoundingClientRect().top);
-        });
-      }
       document.addEventListener("keydown", keydown);
     };
     const leave = () => {
-      if (measureFrame) {
-        cancelAnimationFrame(measureFrame);
-        measureFrame = 0;
-      }
       document.removeEventListener("keydown", keydown);
     };
     row.addEventListener("pointerenter", enter);
@@ -154,29 +133,27 @@ export const MessageHoverToolbar = memo(function MessageHoverToolbar({
     <div
       ref={frameRef}
       className={cn(
-        // Hidden means untouchable too: the bar hangs over the row above, whose
-        // pointer must not wake this row's bar. Driven by hover capability
-        // rather than viewport width so narrow desktop split windows keep hover
-        // actions while touch tablets fall through to tap-to-open inline actions.
-        "app-message-hover-toolbar pointer-events-none absolute z-10 hidden opacity-0 transition-opacity [@media(hover:hover)]:block",
+        // Rides inside the row's own 24px top margin rail alongside the left provenance
+        // pill, so it never occludes either the previous block's full-width last line or
+        // this block's first line (even on the topmost row in the timeline).
+        "app-message-hover-toolbar pointer-events-none absolute top-0.5 z-10 hidden opacity-0 transition-opacity [@media(hover:hover)]:block",
         compactLayout ? "right-3" : "right-5",
         "[.app-message-row:hover>&]:pointer-events-auto [.app-message-row:hover>&]:opacity-100 has-[:focus-visible]:pointer-events-auto has-[:focus-visible]:opacity-100",
-        inside ? "top-1" : "-top-8",
         open && "pointer-events-auto opacity-100",
       )}
     >
-      <PaperPopover role="toolbar" aria-label="Message actions" className="flex items-center rounded-full p-0.5">
+      <PaperPopover role="toolbar" aria-label="Message actions" className="flex items-center rounded-full px-0.5 py-0">
         {BAR_REACTIONS.map((emoji) => (
           <button key={emoji} type="button" title={`React ${emoji}`} aria-label={`React ${emoji}`}
-            className={cn(BUTTON_CLASS_NAME, "text-[15px]")} onClick={() => react(emoji)}>
+            className={cn(BUTTON_CLASS_NAME, "text-[12px]")} onClick={() => react(emoji)}>
             {emoji}
           </button>
         ))}
         <button type="button" title="Add reaction" aria-label="Add reaction" aria-expanded={open === "reactions"}
           aria-pressed={open === "reactions"} className={BUTTON_CLASS_NAME} onClick={() => toggle("reactions")}>
-          <SmilePlus className="size-3.5" />
+          <SmilePlus className="size-3" />
         </button>
-        <span aria-hidden="true" className="mx-1 h-4 w-px shrink-0 bg-foreground/15" />
+        <span aria-hidden="true" className="mx-0.5 h-3 w-px shrink-0 bg-foreground/15" />
         {onWriteAtBlock && (
           <button
             type="button"
@@ -186,27 +163,27 @@ export const MessageHoverToolbar = memo(function MessageHoverToolbar({
             className={BUTTON_CLASS_NAME}
             onClick={onWriteAtBlock}
           >
-            <Plus className="size-3.5" />
+            <Plus className="size-3" />
           </button>
         )}
         <button type="button" title="Reply (R)" aria-label="Reply" className={BUTTON_CLASS_NAME} onClick={onReply}>
-          <Reply className="size-3.5" />
+          <Reply className="size-3" />
         </button>
         <button type="button" title={copied ? "Copied" : "Copy message (C)"} aria-label={copied ? "Copied" : "Copy message"}
           className={BUTTON_CLASS_NAME} onClick={onCopy}>
-          {copied ? <Check className="size-3.5" /> : <Copy className="size-3.5" />}
+          {copied ? <Check className="size-3" /> : <Copy className="size-3" />}
         </button>
         {onEdit && (
           <button type="button" title="Edit message (E)" aria-label="Edit message" className={BUTTON_CLASS_NAME}
             onClick={() => { setOpen(null); onEdit(); }}>
-            <Pencil className="size-3.5" />
+            <Pencil className="size-3" />
           </button>
         )}
         {hasMenu && (
           <button type="button" title="More actions" aria-label="More actions" aria-haspopup="menu"
             aria-expanded={open === "menu"} aria-pressed={open === "menu"} className={BUTTON_CLASS_NAME}
             onClick={() => toggle("menu")}>
-            <MoreHorizontal className="size-3.5" />
+            <MoreHorizontal className="size-3" />
           </button>
         )}
       </PaperPopover>
