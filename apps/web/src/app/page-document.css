@@ -46,6 +46,7 @@
    (code-highlight.ts): low chroma, about one weight darker than a printed listing, comments receding to the
    margin's grey. */
 .xmatrix-app .rich-message .message-code-block,
+.xmatrix-app .app-live-block-editor pre,
 .page-document pre {
   --code-ink-keyword: oklch(0.44 0.13 28);
   --code-ink-string: oklch(0.45 0.1 145);
@@ -58,12 +59,18 @@
 .xmatrix-app .rich-message .message-code-block .hljs-keyword,
 .xmatrix-app .rich-message .message-code-block .hljs-selector-tag,
 .xmatrix-app .rich-message .message-code-block .hljs-doctag,
+.xmatrix-app .app-live-block-editor pre .hljs-keyword,
+.xmatrix-app .app-live-block-editor pre .hljs-selector-tag,
+.xmatrix-app .app-live-block-editor pre .hljs-doctag,
 .page-document pre .hljs-keyword,
 .page-document pre .hljs-selector-tag,
 .page-document pre .hljs-doctag { color: var(--code-ink-keyword); }
 .xmatrix-app .rich-message .message-code-block .hljs-string,
 .xmatrix-app .rich-message .message-code-block .hljs-regexp,
 .xmatrix-app .rich-message .message-code-block .hljs-char,
+.xmatrix-app .app-live-block-editor pre .hljs-string,
+.xmatrix-app .app-live-block-editor pre .hljs-regexp,
+.xmatrix-app .app-live-block-editor pre .hljs-char,
 .page-document pre .hljs-string,
 .page-document pre .hljs-regexp,
 .page-document pre .hljs-char { color: var(--code-ink-string); }
@@ -72,6 +79,11 @@
 .xmatrix-app .rich-message .message-code-block .hljs-symbol,
 .xmatrix-app .rich-message .message-code-block .hljs-bullet,
 .xmatrix-app .rich-message .message-code-block .hljs-link,
+.xmatrix-app .app-live-block-editor pre .hljs-number,
+.xmatrix-app .app-live-block-editor pre .hljs-literal,
+.xmatrix-app .app-live-block-editor pre .hljs-symbol,
+.xmatrix-app .app-live-block-editor pre .hljs-bullet,
+.xmatrix-app .app-live-block-editor pre .hljs-link,
 .page-document pre .hljs-number,
 .page-document pre .hljs-literal,
 .page-document pre .hljs-symbol,
@@ -81,6 +93,10 @@
 .xmatrix-app .rich-message .message-code-block .hljs-section,
 .xmatrix-app .rich-message .message-code-block .hljs-selector-id,
 .xmatrix-app .rich-message .message-code-block .hljs-selector-class,
+.xmatrix-app .app-live-block-editor pre .hljs-title,
+.xmatrix-app .app-live-block-editor pre .hljs-section,
+.xmatrix-app .app-live-block-editor pre .hljs-selector-id,
+.xmatrix-app .app-live-block-editor pre .hljs-selector-class,
 .page-document pre .hljs-title,
 .page-document pre .hljs-section,
 .page-document pre .hljs-selector-id,
@@ -92,6 +108,13 @@
 .xmatrix-app .rich-message .message-code-block .hljs-template-variable,
 .xmatrix-app .rich-message .message-code-block .hljs-params,
 .xmatrix-app .rich-message .message-code-block .hljs-name,
+.xmatrix-app .app-live-block-editor pre .hljs-attr,
+.xmatrix-app .app-live-block-editor pre .hljs-attribute,
+.xmatrix-app .app-live-block-editor pre .hljs-property,
+.xmatrix-app .app-live-block-editor pre .hljs-variable,
+.xmatrix-app .app-live-block-editor pre .hljs-template-variable,
+.xmatrix-app .app-live-block-editor pre .hljs-params,
+.xmatrix-app .app-live-block-editor pre .hljs-name,
 .page-document pre .hljs-attr,
 .page-document pre .hljs-attribute,
 .page-document pre .hljs-property,
@@ -102,24 +125,34 @@
 .xmatrix-app .rich-message .message-code-block .hljs-built_in,
 .xmatrix-app .rich-message .message-code-block .hljs-type,
 .xmatrix-app .rich-message .message-code-block .hljs-meta,
+.xmatrix-app .app-live-block-editor pre .hljs-built_in,
+.xmatrix-app .app-live-block-editor pre .hljs-type,
+.xmatrix-app .app-live-block-editor pre .hljs-meta,
 .page-document pre .hljs-built_in,
 .page-document pre .hljs-type,
 .page-document pre .hljs-meta { color: var(--code-ink-type); }
 .xmatrix-app .rich-message .message-code-block .hljs-comment,
 .xmatrix-app .rich-message .message-code-block .hljs-quote,
+.xmatrix-app .app-live-block-editor pre .hljs-comment,
+.xmatrix-app .app-live-block-editor pre .hljs-quote,
 .page-document pre .hljs-comment,
 .page-document pre .hljs-quote { color: var(--code-ink-comment); font-style: italic; }
 .xmatrix-app .rich-message .message-code-block .hljs-addition,
+.xmatrix-app .app-live-block-editor pre .hljs-addition,
 .page-document pre .hljs-addition { color: var(--code-ink-string); background: color-mix(in oklch, var(--code-ink-string) 10%, transparent); }
 .xmatrix-app .rich-message .message-code-block .hljs-deletion,
+.xmatrix-app .app-live-block-editor pre .hljs-deletion,
 .page-document pre .hljs-deletion { color: var(--code-ink-keyword); background: color-mix(in oklch, var(--code-ink-keyword) 10%, transparent); }
 .xmatrix-app .rich-message .message-code-block .hljs-emphasis,
+.xmatrix-app .app-live-block-editor pre .hljs-emphasis,
 .page-document pre .hljs-emphasis { font-style: italic; }
 .xmatrix-app .rich-message .message-code-block .hljs-strong,
+.xmatrix-app .app-live-block-editor pre .hljs-strong,
 .page-document pre .hljs-strong { font-weight: 700; }
 /* A Norn pipe (norn-grammar.ts) stands a space apart from the steps it joins, as `=>` is written, without a
    space in the text a reader copies; the code font draws it as one arrow. */
 .xmatrix-app .rich-message .message-code-block .hljs-pipe,
+.xmatrix-app .app-live-block-editor pre .hljs-pipe,
 .page-document pre .hljs-pipe { margin-inline: 1ch; }
 /* A quote is a piece of tinted paper, as an ask is in a conversation: no rule beside it, its words in full ink,
    the place a page keeps a summary such as where it stands. */
@@ -1076,4 +1109,231 @@ html[data-app-theme] .xmatrix-app.xmatrix-app.xmatrix-app.xmatrix-app .page-comm
 @keyframes page-byline-breathe {
   0%, 100% { opacity: 0; transform: scale(0.92); }
   50% { opacity: 1; transform: scale(1); }
+}
+
+/*
+ * Channel borderless live block editor (`LiveBlockEditor`): 1:1 visual parity with
+ * read-mode `RichMessageContent` (`createMessageMarkdownComponents`), so clicking into
+ * any Channel block shows zero typography, spacing, list, quote, code, or table shift.
+ */
+@layer base {
+  .xmatrix-app .app-live-block-editor :not(pre) > code {
+    border: 0 !important;
+    border-radius: 4px;
+    background: var(--muted);
+    padding: 0 0.3em;
+    font-family: var(--font-mono, ui-monospace, monospace);
+    font-size: 0.9em;
+    overflow-wrap: anywhere;
+  }
+}
+
+.xmatrix-app .app-live-block-editor {
+  outline: none;
+  padding-bottom: 0;
+}
+.xmatrix-app .app-live-block-editor p {
+  margin: 1rem 0 0;
+  white-space: pre-wrap;
+}
+.xmatrix-app .app-live-block-editor h1 {
+  margin: 1.2em 0 0;
+  font-size: 1.75em;
+  font-weight: 800;
+  line-height: 1.3;
+}
+.xmatrix-app .app-live-block-editor h2 {
+  margin: 1.1em 0 0;
+  font-size: 1.35em;
+  font-weight: 750;
+  line-height: 1.35;
+}
+.xmatrix-app .app-live-block-editor h3 {
+  margin: 1em 0 0;
+  font-size: 1.12em;
+  font-weight: 700;
+  line-height: 1.4;
+}
+.xmatrix-app .app-live-block-editor h4 {
+  margin: 0.9em 0 0;
+  font-size: 1em;
+  font-weight: 700;
+  line-height: 1.5;
+}
+.xmatrix-app .app-live-block-editor h5,
+.xmatrix-app .app-live-block-editor h6 {
+  margin: 0.9em 0 0;
+  font-size: 0.95em;
+  font-weight: 700;
+  line-height: 1.5;
+}
+.xmatrix-app .app-live-block-editor ul {
+  margin: 0.625rem 0 0;
+  list-style-type: disc;
+  padding-left: 1.5em;
+}
+.xmatrix-app .app-live-block-editor ol {
+  margin: 0.625rem 0 0;
+  list-style-type: decimal;
+  padding-left: 1.5em;
+}
+.xmatrix-app .app-live-block-editor li + li {
+  margin-top: 0.25rem;
+}
+.xmatrix-app .app-live-block-editor li > p {
+  margin-top: 0;
+}
+.xmatrix-app .app-live-block-editor li > p + p {
+  margin-top: 0.25rem;
+}
+.xmatrix-app .app-live-block-editor li > :is(ul, ol) {
+  margin-top: 0.25rem;
+}
+.xmatrix-app .app-live-block-editor li[data-checked] {
+  list-style: none;
+  margin-left: -1.5em;
+  position: relative;
+  padding-left: 1.55em;
+}
+.xmatrix-app .app-live-block-editor li[data-checked]::before {
+  content: "";
+  position: absolute;
+  left: 0;
+  top: 0.32em;
+  width: 1.05em;
+  height: 1.05em;
+  border-radius: 0.3em;
+  border: 1.5px solid color-mix(in oklch, var(--foreground) 38%, transparent);
+  background: transparent center / 72% no-repeat;
+}
+.xmatrix-app .app-live-block-editor li[data-checked="true"]::before {
+  border-color: var(--foreground);
+  background-color: var(--foreground);
+  background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 12 12'%3E%3Cpath d='M2.5 6.2l2.4 2.4 4.6-5' fill='none' stroke='white' stroke-width='1.8' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E");
+}
+.xmatrix-app .app-live-block-editor blockquote {
+  margin: 0.75rem 0 0;
+  border: 0 !important;
+  border-radius: 10px !important;
+  background: color-mix(in oklch, var(--foreground) 4.5%, transparent) !important;
+  box-shadow: none !important;
+  padding: 0.6em 0.9em;
+}
+.xmatrix-app .app-live-block-editor blockquote > :first-child {
+  margin-top: 0;
+}
+.xmatrix-app .app-live-block-editor a {
+  font-weight: 500;
+  color: var(--primary);
+  text-decoration: underline;
+  text-underline-offset: 2px;
+}
+.xmatrix-app .app-live-block-editor strong {
+  font-weight: 700;
+}
+.xmatrix-app .app-live-block-editor em {
+  font-style: italic;
+}
+.xmatrix-app .app-live-block-editor s,
+.xmatrix-app .app-live-block-editor del {
+  color: var(--muted-foreground);
+  text-decoration: line-through;
+}
+.xmatrix-app .app-live-block-editor hr {
+  margin: 1.5em 0;
+  border: 0;
+  border-top: 1px solid var(--border);
+}
+.xmatrix-app .app-live-block-editor img {
+  max-width: 100%;
+  border-radius: 6px;
+}
+.xmatrix-app .rich-message.app-live-block-editor pre {
+  margin: 1rem 0 0;
+  width: 100%;
+  max-width: 100%;
+  overflow-x: auto;
+  border: 0 !important;
+  border-radius: 10px !important;
+  background: color-mix(in oklch, var(--foreground) 4.5%, transparent) !important;
+  box-shadow: none !important;
+  padding: 10px 14px 11px;
+  font-family: var(--font-mono, ui-monospace, monospace);
+  font-size: 0.75rem;
+  line-height: 1.25rem;
+  white-space: pre;
+}
+.xmatrix-app .rich-message.app-live-block-editor pre[data-language]::before {
+  content: attr(data-language);
+  display: block;
+  margin-bottom: 8px;
+  font-family: var(--font-sans, sans-serif);
+  font-size: 12px;
+  font-weight: 600;
+  line-height: 16px;
+  color: var(--muted-foreground);
+  pointer-events: none;
+  user-select: none;
+}
+.xmatrix-app .rich-message.app-live-block-editor pre > code {
+  display: block;
+  min-width: max-content;
+  white-space: pre;
+  border: 0 !important;
+  border-radius: 0 !important;
+  background: transparent !important;
+  box-shadow: none !important;
+  padding: 0 14px 0 0;
+  font-family: inherit;
+  font-size: inherit;
+  line-height: inherit;
+}
+.xmatrix-app .app-live-block-editor table {
+  margin: 0.75rem 0 0;
+  display: block;
+  max-width: 100%;
+  overflow-x: auto;
+  border-collapse: collapse;
+  text-align: left;
+  font-size: 0.95em;
+  overflow-wrap: normal;
+  word-break: normal;
+}
+.xmatrix-app .app-live-block-editor table > tbody {
+  display: table;
+  width: 100%;
+  min-width: max-content;
+  border-collapse: collapse;
+}
+.xmatrix-app .app-live-block-editor th {
+  border: 0;
+  border-bottom: 1px solid var(--border);
+  padding: 7px 1.2em 7px 0;
+  text-align: left;
+  font-size: 0.9em;
+  font-weight: 600;
+  color: var(--muted-foreground);
+  vertical-align: top;
+  max-width: 24rem;
+  white-space: pre-wrap;
+}
+.xmatrix-app .app-live-block-editor td {
+  border: 0;
+  border-bottom: 1px solid color-mix(in oklab, var(--border) 70%, transparent);
+  padding: 7px 1.2em 7px 0;
+  vertical-align: top;
+  max-width: 24rem;
+  white-space: pre-wrap;
+}
+.xmatrix-app .app-live-block-editor :is(th, td):last-child {
+  padding-right: 0;
+}
+.xmatrix-app .app-live-block-editor :is(th, td) > p {
+  margin-top: 0;
+}
+.xmatrix-app .app-live-block-editor tr:last-child > td {
+  border-bottom: 0;
+}
+.xmatrix-app .app-live-block-editor > :first-child {
+  margin-top: 0;
 }
