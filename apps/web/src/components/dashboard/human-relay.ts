@@ -43,7 +43,11 @@ import { createHumanSocketOpener, isSharedHumanSocketEnabled } from "@/lib/conne
 import { ReconnectingSocket } from "@/lib/connectivity/reconnecting-socket";
 import type { HumanSocketTransport } from "@/lib/connectivity/human-socket-transport";
 import { decodeChannelFrame } from "./channel-frame-codec";
-import { HUMAN_CLIENT_INSTANCE_LIVE, HUMAN_CLIENT_WORKING_PRESENCE } from "@xmatrix/protocol/connections/human";
+import {
+  HUMAN_CLIENT_INSTANCE_LIVE,
+  HUMAN_CLIENT_LIVE_BLOCK_DRAFT,
+  HUMAN_CLIENT_WORKING_PRESENCE,
+} from "@xmatrix/protocol/connections/human";
 import type { ChannelLive } from "./channel-live";
 import {
   PRIVATE_CONNECTOR_RESULT_PREFETCH_TIMEOUT_MS,
@@ -875,7 +879,7 @@ export function startHumanRelay(ctx: HumanRelayContext): (() => void) | undefine
           // digest, and a Channel snapshot may speak for its Agents alone.
           device: { ...browserDevicePresence(desktopBridgeRef.current),
             capabilities: [HUMAN_CLIENT_INSTANCE_RECORDS, HUMAN_CLIENT_PRESENCE_DIGEST, HUMAN_CLIENT_PRESENCE_COVERAGE,
-              HUMAN_CLIENT_INSTANCE_LIVE, HUMAN_CLIENT_WORKING_PRESENCE,
+              HUMAN_CLIENT_INSTANCE_LIVE, HUMAN_CLIENT_WORKING_PRESENCE, HUMAN_CLIENT_LIVE_BLOCK_DRAFT,
               // Only the extension's side panel reads pages for the person's Agents (`xmatrix browse`).
               ...(isExtensionCompanion() ? [HUMAN_CLIENT_BROWSER_READ] : [])] },
         }));
@@ -899,6 +903,10 @@ export function startHumanRelay(ctx: HumanRelayContext): (() => void) | undefine
             }
             if (claimedType === "working_presence") {
               channelLive.presence.receive(decoded);
+              continue;
+            }
+            if (claimedType === "channel_live_block_draft") {
+              channelLive.drafts.receive(decoded);
               continue;
             }
             relayFrames.push(decodeChannelFrame(workspaceChanged ?? catalogChanged ?? decoded as HumanServerMessage));

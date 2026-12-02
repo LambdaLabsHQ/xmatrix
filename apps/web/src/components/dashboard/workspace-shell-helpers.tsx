@@ -663,7 +663,7 @@ export type MessageRowProps = {
   mediaStore: MessageAttachmentMediaStore;
   isJoined: boolean;
   onReact: (message: TimelineItem, emoji: string) => void;
-  onEdit: (message: TimelineItem, body: string) => void;
+  onEdit: (message: TimelineItem, body: string, options?: { notifyAgents?: boolean }) => void;
   onRecall: (message: TimelineItem) => void;
   onUndoBlock?: (
     message: TimelineItem,

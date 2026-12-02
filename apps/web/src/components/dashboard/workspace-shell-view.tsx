@@ -7,7 +7,7 @@ import { AgentAccessConfirmationHost } from "./agent-access";
 import { SupportHandoffDialog } from "./support-handoff-dialog";
 import { openSupportHandoff } from "@/lib/support-handoff";
 import { ChannelTransferQueue } from "./channel-transfer-queue";
-import { spaceRoleFor as transferSpaceRole } from "./workspace-shell-recovered";
+import { spaceRoleFor as transferSpaceRole, uploadChannelAttachment } from "./workspace-shell-recovered";
 
 import type {
 } from "@/lib/desktop/bridge";
@@ -41,7 +41,7 @@ import { InstanceLiveContext } from "./use-channel-live";
 import { WorkingCursorContext } from "./use-working-cursor";
 import { LiveWorkControlsContext, type LiveWorkControls } from "./live-work-mark";
 import { DocumentComposeContext, type DocumentComposeContextValue, type DocumentInlineComposerOptions } from "./document-block-controls";
-import { presenceInstanceId, type SerializedAgentInstance } from "@xmatrix/protocol";
+import { channelPresenceInstances, presenceInstanceId, type ChannelAttachment, type FaceOf, type SerializedAgentInstance } from "@xmatrix/protocol";
 import { PresentedChannelTailContext } from "./presented-channel-tail";
 import { channelReferences, MessageReferenceCatalogProvider, type ChannelReference, type MessageReferenceCatalog } from "./message-reference-catalog";
 import { MachineLinkProvider, type MachineLinks } from "./machine-link";
@@ -325,7 +325,9 @@ export function WorkspaceShellView({ model }: { model: WorkspaceShellModel }) {
   const workingCursorContextValue = useMemo(
     () => ({
       store: model.channelLive.presence,
+      drafts: model.channelLive.drafts,
       reportHumanPresence: model.channelLive.reportHumanPresence,
+      sendLiveBlockDraft: model.channelLive.sendLiveBlockDraft,
     }),
     [model.channelLive],
   );
@@ -1335,9 +1337,83 @@ export function WorkspaceShellView({ model }: { model: WorkspaceShellModel }) {
     selectedChannel, renderableHistory.length, currentSpace, token, projects, localMentionContext,
     canUseSelectedChannel, composerDraftAtom, historyError, sendChannelMessage, openComposerApps, openHarnessProfile,
   ]);
+  const commitInlineDocumentBlock = useCallback(async (input: {
+    readonly body: string;
+    readonly afterMessageId?: string;
+    readonly underMessageId?: string;
+    readonly attachments?: readonly ChannelAttachment[];
+  }) => {
+    if (!selectedChannel || !canUseSelectedChannel) return;
+    const trimmed = input.body.trim();
+    const attachments = input.attachments ? [...input.attachments] : [];
+    if (!trimmed && attachments.length === 0) return;
+    await sendChannelMessage(undefined, {
+      body: input.body,
+      rawText: input.body,
+      channelId: selectedChannel.id,
+      attachments,
+      ...(input.afterMessageId ? { afterMessageId: input.afterMessageId } : {}),
+      ...(input.underMessageId ? { underMessageId: input.underMessageId } : {}),
+    });
+  }, [selectedChannel, canUseSelectedChannel, sendChannelMessage]);
+  const uploadInlineDocumentImage = useCallback(async (file: File): Promise<ChannelAttachment | null> => {
+    if (!selectedChannel || !token || !canUseSelectedChannel) return null;
+    try {
+      return await uploadChannelAttachment(selectedChannel.id, token, file);
+    } catch {
+      return null;
+    }
+  }, [selectedChannel, token, canUseSelectedChannel]);
+  const inlineMentionCandidates = useMemo(() => {
+    if (!selectedChannel) return [];
+    const seen = new Set<string>();
+    const list: Array<{
+      readonly kind: "agent" | "user";
+      readonly id: string;
+      readonly token: string;
+      readonly label: string;
+      readonly detail?: string;
+      readonly face: FaceOf;
+    }> = [];
+    const livePresence = model.realtimeChannels.get(selectedChannel.id)?.presence;
+    for (const inst of channelPresenceInstances(livePresence)) {
+      const base = (inst.agentName || inst.label || inst.registration?.harness || "").trim().replace(/^@+/, "");
+      const ordinal = inst.channelInstanceId?.trim();
+      const name = base ? (!ordinal || base.endsWith(`:${ordinal}`) ? base : `${base}:${ordinal}`) : "";
+      if (!name || seen.has(`agent:${name.toLowerCase()}`)) continue;
+      seen.add(`agent:${name.toLowerCase()}`);
+      list.push({
+        kind: "agent",
+        id: inst.id,
+        token: name,
+        label: name,
+        detail: inst.registration?.harness || undefined,
+        face: { kind: "agent", name, harness: inst.registration?.harness ?? null, id: inst.id },
+      });
+    }
+    for (const member of currentSpace?.members ?? []) {
+      const name = (member.name || member.handle || member.userId).trim();
+      if (!name || seen.has(`user:${member.userId}`)) continue;
+      seen.add(`user:${member.userId}`);
+      const handle = (member.handle || name).replace(/\s+/gu, "");
+      list.push({
+        kind: "user",
+        id: member.userId,
+        token: handle,
+        label: name,
+        face: { kind: "user", id: member.userId, name },
+      });
+    }
+    return list;
+  }, [selectedChannel, model.realtimeChannels, currentSpace?.members]);
   const documentComposeContext = useMemo<DocumentComposeContextValue>(
-    () => ({ renderInlineComposer: renderDocumentInlineComposer }),
-    [renderDocumentInlineComposer],
+    () => ({
+      renderInlineComposer: renderDocumentInlineComposer,
+      commitInlineBlock: commitInlineDocumentBlock,
+      uploadInlineImage: uploadInlineDocumentImage,
+      mentionCandidates: inlineMentionCandidates,
+    }),
+    [renderDocumentInlineComposer, commitInlineDocumentBlock, uploadInlineDocumentImage, inlineMentionCandidates],
   );
   /* The same holds for the header, the details, the rail and the search
      dialog: each is memoized, and a shell render that changes nothing of
