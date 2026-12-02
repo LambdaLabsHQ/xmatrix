@@ -79,7 +79,6 @@
 
   /* liquid glass pills on the planks */
   --m-pill-fill: oklch(1 0.02 88 / 0.2);
-  --m-pill-rim: var(--app-glass-edge);
   --m-channel-pill-rim: var(--app-glass-edge);
   --m-slabglass-fill: oklch(1 0.015 88 / 0.1);
   --m-slabglass-fill-strong: oklch(1 0.015 88 / 0.16);
@@ -93,16 +92,6 @@
     0 2px 8px oklch(0.3 0.06 55 / 0.18);
   --m-pop-hover: oklch(0.88 0.06 75 / 0.5);
   --m-pop-checked: oklch(0.86 0.07 74 / 0.55);
-
-  /* segmented */
-  --m-seg-tray-shadow: inset 0 1.5px 3px oklch(0.35 0.06 60 / 0.25),
-    inset 0 0 0 0.5px oklch(0.4 0.07 60 / 0.15),
-    inset 0 -1px 0 oklch(1 0.02 90 / 0.45);
-  --m-thumb-bg: oklch(0.991 0.005 85);
-  --m-thumb-ink: oklch(0.28 0.04 55);
-  --m-thumb-shadow: inset 0 0 0 0.5px oklch(1 0.02 90 / 0.8),
-    0 1px 3px oklch(0.35 0.06 60 / 0.3),
-    0 0.5px 1px oklch(0.35 0.06 60 / 0.2);
 
   /* Status ink. The language is monochrome plus one brass accent, so a state
      is told in *ink* on the shared chip material — never in a tinted box. A
@@ -191,8 +180,6 @@
   --app-liquid-specular-lead: oklch(1 0 0 / 0.14);
   --app-liquid-specular-trail: oklch(1 0 0 / 0.06);
   --app-liquid-float-shadow: oklch(0 0 0 / 0.14);
-  --app-liquid-caustic-a: transparent;
-  --app-liquid-caustic-b: transparent;
 
   /* Two glints in one 1px band: a zero-blur inset shadow offset by 1px paints
      only the edges it is offset from, thinning to nothing at the corners
@@ -214,18 +201,11 @@
   --app-glass-fill-strong: oklch(0 0 0 / 0.16);
   --app-glass-fill-muted: oklch(0 0 0 / 0.06);
   --app-glass-fill-active: oklch(0 0 0 / 0.04);
-  --app-glass-fill-overlay: oklch(0.04 0 0 / 0.46);
 
   /* NO BORDER on glass: every border token resolves to transparent */
   --app-glass-border: transparent;
   --app-glass-border-strong: transparent;
-  --app-glass-border-low: transparent;
 
-  /* specular edge light replaces borders — crisp top arc, soft bottom
-     thickness-glow (light pooling in the glass slab), tight contact shadow */
-  --app-specular: oklch(1 0 0 / 0.65);
-  --app-specular-soft: oklch(1 0 0 / 0.1);
-  --app-ink-shadow: oklch(0 0 0 / 0.32);
   --app-glass-edge: var(--app-liquid-edge-meniscus);
 
   /* hero glass: pure function chain (feImage url() filters displace the
@@ -326,42 +306,19 @@
   --sidebar-accent-foreground: oklch(0.18 0 0);
   --sidebar-border: transparent;
   --sidebar-ring: oklch(0.45 0 0);
-  --glass-highlight: oklch(1 0 0 / 0.72);
-  --glass-glint: oklch(1 0 0 / 0.6);
-  --glass-line: oklch(0 0 0 / 0.14);
-  --glass-shadow: oklch(0.2 0 0 / 0.18);
-  --glass-groove: oklch(0.25 0 0 / 0.12);
-  --app-glass-line: oklch(0 0 0 / 0.18);
-  --app-glass-sheen: oklch(1 0 0 / 0.46);
   --app-glass-backdrop: blur(0.35px) saturate(1.08) contrast(1.02) brightness(1.02);
-  --app-glass-lens-backdrop: blur(0.16px) saturate(1.08) contrast(1.03) brightness(1.02);
-  --app-glass-edge-backdrop: blur(0.16px) saturate(1.08) contrast(1.03) brightness(1.02);
   --app-void-surface: oklch(1 0 0 / 0.9);
   --app-light-border: oklch(0 0 0 / 0.045);
-  --app-light-card: oklch(1 0 0);
-  --app-light-panel: oklch(0.995 0 0);
   --app-light-glass: oklch(1 0 0 / 0.72);
   --app-light-glass-shadow: inset 0 1px 0 oklch(1 0 0 / 0.95),
       inset 0 -1px 0 oklch(0 0 0 / 0.025),
       0 0 22px oklch(0 0 0 / 0.04);
-  --app-light-glass-row-shadow: inset 0 1px 0 oklch(1 0 0 / 0.95),
-      inset 0 -1px 0 oklch(0 0 0 / 0.02),
-      0 0 12px oklch(0 0 0 / 0.03);
-  --app-liquid-glass-fill: oklch(1 0 0 / 0.56);
 
   /* light paper glass fills */
   --app-glass-fill: oklch(1 0 0 / 0.22);
   --app-glass-fill-strong: oklch(1 0 0 / 0.32);
   --app-glass-fill-muted: oklch(1 0 0 / 0.12);
   --app-glass-fill-active: oklch(1 0 0 / 0.5);
-  --app-glass-fill-overlay: oklch(0.96 0 0 / 0.5);
-  --app-specular: oklch(1 0 0 / 0.9);
-  --app-specular-soft: oklch(1 0 0 / 0.34);
-  --app-ink-shadow: oklch(0.25 0 0 / 0.16);
-  --app-light-glass-rim: oklch(0.24 0.014 238 / 0.16);
-  --app-light-glass-rim-soft: oklch(1 0 0 / 0.58);
-  --app-light-glass-rim-shadow: oklch(0.24 0.014 238 / 0.1);
-  --app-light-chat-surface: oklch(1 0 0 / 0.18);
   --app-composer-radius: 1.5rem;
   /* A message's avatar column: the avatar and the gap before its text. The
      composer's caret starts where message text starts, so both read these. */
