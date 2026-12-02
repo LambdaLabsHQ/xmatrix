@@ -2,7 +2,7 @@
 
 import { createContext, memo, useContext, useState } from "react";
 import { ChevronRight, Loader2, Square, Terminal } from "lucide-react";
-import type { ChannelActivity } from "@xmatrix/protocol";
+import { pageAuthorColor, type ChannelActivity } from "@xmatrix/protocol";
 import { AnimatedIcon } from "@/components/ui/animated-icon";
 import { cn } from "@/lib/utils";
 import { AGENT_WORK_ACTION_CLASS, useNow } from "./agent-work-intent";
@@ -87,7 +87,7 @@ function LiveWorkTraceButton({
       className={cn(
         AGENT_WORK_ACTION_CLASS,
         "shrink-0 focus-visible:opacity-100",
-        compact && "h-6!",
+        compact && "h-6! px-1.5! sm:px-2!",
         LIVE_ROW_ON_ATTENTION,
       )}
       data-action="trace"
@@ -120,7 +120,7 @@ function LiveWorkStopButton({
       className={cn(
         AGENT_WORK_ACTION_CLASS,
         "shrink-0 focus-visible:opacity-100 data-[armed]:opacity-100",
-        compact && "h-6!",
+        compact && "h-6! px-1.5! sm:px-2!",
         LIVE_ROW_ON_ATTENTION,
       )}
       data-action="stop" data-armed={armed || undefined}
@@ -236,16 +236,37 @@ export const LiveWorkFold = memo(function LiveWorkFold({
   const stepSummary = summarizeWorkSteps(steps);
   const isPhase = progress ? (progress.label === "Thinking" || progress.label === "Writing") : false;
   const diffSummary = sumStepDiffStats(steps);
+  const caretColor = pageAuthorColor({ kind: "agent", id: instanceId });
+  const statusSummaryTitle = runningTally ? `${runningTally} · ${step}` : step;
+  const actionsLabel = actions > 0 ? `${actions} ${actions === 1 ? "action" : "actions"}` : "";
   const head = (
     <>
-      <span className="shrink-0 font-semibold text-foreground/80">{who.name}</span>
-      {runningTally && (
+      <span className="min-w-0 shrink truncate font-semibold text-foreground/80">{who.name}</span>
+      {elapsed ? (
         <>
-          <span className="shrink-0 tabular-nums">{runningTally}</span>
-          <span aria-hidden="true" className="shrink-0 opacity-50">·</span>
+          <span
+            data-work-elapsed
+            className="shrink-0 whitespace-nowrap tabular-nums"
+            title={statusSummaryTitle}
+          >
+            working {elapsed}
+          </span>
+          {actionsLabel && (
+            <span className="hidden shrink-0 whitespace-nowrap tabular-nums sm:inline">
+              <span aria-hidden="true" className="opacity-50">{" · "}</span>
+              {actionsLabel}
+            </span>
+          )}
+          <span className="hidden min-w-0 flex-1 truncate sm:inline" title={statusSummaryTitle}>
+            <span aria-hidden="true" className="opacity-50">{" · "}</span>
+            <span role="status" aria-label={step} className={LIVE_DOING}>{step}</span>
+          </span>
         </>
+      ) : (
+        <span className="min-w-0 flex-1 truncate tabular-nums" title={statusSummaryTitle}>
+          <span role="status" aria-label={step} className={LIVE_DOING}>{step}</span>
+        </span>
       )}
-      <span role="status" aria-label={step} className={cn("min-w-0 truncate", LIVE_DOING)} title={step}>{step}</span>
       <DiffStatSummary added={diffSummary.added} removed={diffSummary.removed} />
       {hasSteps && (
         <ChevronRight aria-hidden="true"
@@ -256,25 +277,27 @@ export const LiveWorkFold = memo(function LiveWorkFold({
 
   return (
     <div className={cn(WORK_FOLD, "group/live")} data-work-steps={steps.length} data-step={progress?.label ?? lastPersisted?.tool}>
-      <div className="flex min-w-0 items-center gap-1.5">
+      <div className="flex min-w-0 flex-nowrap items-center gap-1 sm:gap-1.5">
         {hasSteps ? (
           <button type="button" aria-expanded={open}
-            title={stepSummary || undefined}
-            className={cn(WORK_FOLD_HEAD, "min-w-0 cursor-pointer text-left hover:text-foreground")}
+            title={stepSummary || statusSummaryTitle || undefined}
+            className={cn(WORK_FOLD_HEAD, "min-w-0 flex-initial cursor-pointer text-left hover:text-foreground")}
             data-action="steps"
             onClick={(event) => { event.preventDefault(); event.stopPropagation(); onToggle(); }}>
             {head}
           </button>
         ) : (
-          <span className={cn(WORK_FOLD_HEAD, "min-w-0")}>{head}</span>
+          <span className={cn(WORK_FOLD_HEAD, "min-w-0 flex-initial")}>{head}</span>
         )}
         {others && others.length > 0 && (
-          <span className="shrink-0" title={others.join(", ")}>
+          <span className="shrink-0 whitespace-nowrap" title={others.join(", ")}>
             · +{others.length} {others.length === 1 ? "other" : "others"} working
           </span>
         )}
-        <LiveWorkTraceButton instanceId={instanceId} compact />
-        <LiveWorkStopButton instanceId={instanceId} compact />
+        <span className="flex shrink-0 items-center gap-0.5 sm:gap-1">
+          <LiveWorkTraceButton instanceId={instanceId} compact />
+          <LiveWorkStopButton instanceId={instanceId} compact />
+        </span>
       </div>
       {open && hasSteps && (
         <WorkFoldSteps
@@ -282,6 +305,7 @@ export const LiveWorkFold = memo(function LiveWorkFold({
           activeStepIndex={isPhase ? -1 : steps.length - 1}
           {...(isPhase && progress ? { liveTail: progress.label } : {})}
           liveClassName={LIVE_DOING}
+          liveCaretColor={caretColor}
         />
       )}
     </div>
