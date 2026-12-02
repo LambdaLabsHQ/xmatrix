@@ -35,27 +35,7 @@ include!("tests_claude_stream_subagents.rs");
 include!("tests_claude_stream_context_exhausted.rs");
 
 fn test_daemon_status_marker() -> super::DaemonRunStatusMarker {
-    super::DaemonRunStatusMarker {
-        presentation_pending: false,
-        task_execution: None,
-        operation_failure: None,
-        phase: String::new(),
-        completed: false,
-        delivered: false,
-        detail: None,
-        model: None,
-        effort: None,
-        pid: 0,
-        updated_at_millis: 0,
-        wrapper_exe: None,
-        wrapper_args: None,
-        wrapper_version: None,
-        startup_steps: Vec::new(),
-        connection_retry: None,
-        wrapper_ready_at_millis: None,
-        background_tasks: None,
-        wake: None,
-    }
+    super::DaemonRunStatusMarker::default()
 }
 
 fn test_agent_record() -> SerializedAgent {
@@ -118,30 +98,29 @@ fn test_event_after(
 }
 
 fn test_empty_daemon_run_child() -> super::DaemonRunChild {
-    super::DaemonRunChild {
-        handoff: None,
-        child: None,
-        process_tree: None,
-        pid: 0,
-        stop_in_progress: false,
-        exit_audited: false,
-        cwd: None,
-        run_id: None,
-        execution_key: None,
-        instance_id: None,
-        resume_session_key: None,
-        repo_pool_binding: None,
-        agent_id: None,
-        agent_name: None,
-        agent_preset_id: None,
-        auth_capability: None,
-        request_capability: None,
-        request_context: None,
-        status_file_path: None,
-        stdout_log_path: None,
-        stderr_log_path: None,
-        _auth_grant: None,
-        _request_grant: None,
+    super::DaemonRunChild::default()
+}
+
+fn test_inbound_message(
+    message_id: &str,
+    channel_id: &str,
+    body: &str,
+) -> super::InboundChannelMessage {
+    super::InboundChannelMessage {
+        hub_prompt: None,
+        entity_version: None,
+        body_hash: None,
+        message_id: message_id.to_string(),
+        channel_id: channel_id.to_string(),
+        sequence: Some(1),
+        from: test_sender("Yiming Hu"),
+        body: body.to_string(),
+        reply_to_message_id: None,
+        after_message_id: None,
+        parent_message_id: None,
+        reply_to: None,
+        attachments: None,
+        metadata: None,
     }
 }
 

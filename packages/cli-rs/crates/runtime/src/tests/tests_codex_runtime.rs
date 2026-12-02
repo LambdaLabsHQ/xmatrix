@@ -590,10 +590,8 @@ fn daemon_run_exit_detail_describes_active_phase_crash() {
 
 #[test]
 fn daemon_run_status_preserves_model_snapshot() {
-    let path = std::env::temp_dir().join(format!(
-        "xmatrix-run-status-preserve-model-{}.json",
-        std::process::id()
-    ));
+    let dir = TempDir::new("run-status-preserve-model");
+    let path = dir.join("status.json");
 
     write_daemon_run_status_marker_to_path(&path, "turn_running", false, None);
     let mut marker = read_daemon_run_status_marker(Some(&path)).unwrap();
@@ -610,15 +608,12 @@ fn daemon_run_status_preserves_model_snapshot() {
         "local model completion has no Channel commit receipt"
     );
     assert_eq!(marker.model.as_deref(), Some("gpt-5-codex"));
-
-    let _ = std::fs::remove_file(path);
 }
 
 #[test]
 fn wake_metrics_accumulate_in_the_sidecar_and_become_one_record() {
     use crate::runtime_wake_metrics::{self, EndedRun, WakeObserver};
-    let dir = std::env::temp_dir().join(format!("xmatrix-wake-sidecar-{}", uuid::Uuid::new_v4()));
-    std::fs::create_dir_all(&dir).unwrap();
+    let dir = TempDir::new("wake-sidecar");
     let path = dir.join("run-1.status.json");
     write_daemon_run_status_marker_to_path(&path, "turn_running", false, None);
 
@@ -688,13 +683,12 @@ fn wake_metrics_accumulate_in_the_sidecar_and_become_one_record() {
             .wake
             .is_none()
     );
-    let _ = std::fs::remove_dir_all(dir);
 }
 
 #[test]
 fn task_execution_survives_phase_writes_and_only_the_wrapper_pid_can_report_it() {
-    let path =
-        std::env::temp_dir().join(format!("xmatrix-task-marker-{}.json", uuid::Uuid::new_v4()));
+    let dir = TempDir::new("task-marker");
+    let path = dir.join("status.json");
     write_daemon_run_status_marker_to_path(&path, "runtime_ready", false, None);
     let mut tracker = super::AgentRuntimeStateTracker::new("test");
     tracker.marker_path = Some(path.clone());
@@ -739,15 +733,12 @@ fn task_execution_survives_phase_writes_and_only_the_wrapper_pid_can_report_it()
             .task_execution
             .is_none()
     );
-    std::fs::remove_file(path).unwrap();
 }
 
 #[test]
 fn execution_status_never_fabricates_delivery_and_delivery_alone_is_not_terminal() {
-    let path = std::env::temp_dir().join(format!(
-        "xmatrix-execution-without-receipt-{}.json",
-        std::process::id()
-    ));
+    let dir = TempDir::new("execution-without-receipt");
+    let path = dir.join("status.json");
     for phase in ["turn_completed", "turn_failed", "wrapper_startup_failed"] {
         write_daemon_run_status_marker_to_path(&path, phase, true, None);
         let mut marker = read_daemon_run_status_marker(Some(&path)).unwrap();
@@ -760,7 +751,6 @@ fn execution_status_never_fabricates_delivery_and_delivery_alone_is_not_terminal
         marker.delivered = true;
         assert!(!super::daemon_run_status_is_terminal(&marker));
     }
-    let _ = std::fs::remove_file(path);
 }
 
 fn replacement_ready_marker(
@@ -827,10 +817,8 @@ fn replacement_wrapper_is_ready_only_on_this_handoff_s_own_proof() {
 
 #[test]
 fn wrapper_ready_stamp_survives_phase_rewrites_and_rides_the_camel_case_wire() {
-    let path = std::env::temp_dir().join(format!(
-        "xmatrix-run-status-wrapper-ready-{}.json",
-        std::process::id()
-    ));
+    let dir = TempDir::new("run-status-wrapper-ready");
+    let path = dir.join("status.json");
 
     write_daemon_run_status_marker_to_path(&path, "turn_running", false, None);
     assert!(
@@ -855,16 +843,12 @@ fn wrapper_ready_stamp_survives_phase_rewrites_and_rides_the_camel_case_wire() {
     let marker = read_daemon_run_status_marker(Some(&path)).unwrap();
     assert_eq!(marker.phase, "turn_completed");
     assert_eq!(marker.wrapper_ready_at_millis, Some(7_777));
-
-    let _ = std::fs::remove_file(path);
 }
 
 #[test]
 fn daemon_run_status_heartbeat_records_and_full_writes_preserve_wrapper_recipe() {
-    let path = std::env::temp_dir().join(format!(
-        "xmatrix-run-status-wrapper-recipe-{}.json",
-        std::process::id()
-    ));
+    let dir = TempDir::new("run-status-wrapper-recipe");
+    let path = dir.join("status.json");
 
     write_daemon_run_status_marker_to_path(&path, "turn_running", false, None);
     // The heartbeat records the owning process's exact respawn recipe.
@@ -894,8 +878,6 @@ fn daemon_run_status_heartbeat_records_and_full_writes_preserve_wrapper_recipe()
         marker.wrapper_version.as_deref(),
         Some(xmatrix_cli_core::version::current())
     );
-
-    let _ = std::fs::remove_file(path);
 }
 
 #[test]
@@ -1439,11 +1421,7 @@ async fn daemon_registry_rejects_sidecar_without_matching_process_heartbeat() {
 
 #[test]
 fn daemon_run_status_heartbeat_preserves_state_and_refreshes_pid() {
-    let temp_dir = std::env::temp_dir().join(format!(
-        "xmatrix-daemon-heartbeat-test-{}",
-        uuid::Uuid::new_v4()
-    ));
-    fs::create_dir_all(&temp_dir).expect("create heartbeat test dir");
+    let temp_dir = TempDir::new("daemon-heartbeat");
     let path = temp_dir.join("run-heartbeat.status.json");
     let marker = DaemonRunStatusMarker {
         phase: "turn_completed".to_string(),
@@ -1466,8 +1444,6 @@ fn daemon_run_status_heartbeat_preserves_state_and_refreshes_pid() {
     assert_eq!(refreshed.model, marker.model);
     assert_eq!(refreshed.pid, std::process::id());
     assert!(refreshed.updated_at_millis > marker.updated_at_millis);
-
-    let _ = fs::remove_dir_all(temp_dir);
 }
 
 /// One plain Codex spawn request; tests change the fields they are about.
@@ -1948,23 +1924,11 @@ fn steering_channel_message_event(
     channel_id: &str,
     body: &str,
 ) -> AgentInstanceConnectionEvent {
-    let AgentInstanceConnectionEvent::Server(AgentInstanceServerMessage::ChannelMessageReceived {
-        message,
-        ack_required,
-        ..
-    }) = interrupting_channel_message_event(message_id, channel_id, body)
-    else {
-        unreachable!("a channel message");
-    };
-    AgentInstanceConnectionEvent::Server(AgentInstanceServerMessage::ChannelMessageReceived {
-        prompt: None,
-        message,
-        client_message_id: None,
-        ack_required,
-        interrupt_requested: Some(true),
-        steer_allowed: Some(true),
-        delivery_intent: None,
-    })
+    channel_live_event(
+        test_channel_message(message_id, channel_id, body),
+        Some(true),
+        Some(true),
+    )
 }
 
 #[tokio::test]
@@ -2147,6 +2111,40 @@ async fn codex_submit_turn_keeps_active_goal_open_across_continuations() {
     .await;
 }
 
+async fn submit_claude_text_turn(
+    claude: &mut ClaudeStreamSession,
+    prompt: &str,
+) -> crate::runtime_claude_stream_session::ClaudeStreamOutcome {
+    claude
+        .submit_turn(
+            prompt,
+            vec![serde_json::json!({"type":"text","text":prompt})],
+            "fixture-channel",
+        )
+        .await
+}
+
+async fn submit_acp_text_turn(
+    session: &mut AcpSession,
+    prompt: &str,
+    goal_command: Option<&GoalCommand>,
+    agent: &SerializedAgent,
+) -> super::CodexTurnResult {
+    session
+        .submit_turn(
+            prompt,
+            vec![serde_json::json!({"type":"text","text":prompt})],
+            None,
+            goal_command,
+            agent,
+            None,
+            None,
+            None,
+        )
+        .await
+        .expect("ACP fixture turn")
+}
+
 /// Credential-free adapter E2E: drive the real Codex app-server, Claude
 /// stream-json, Grok ACP, and ZCode app-server clients against wire-level
 /// subprocess fixtures. This catches command-mapping and response-shape
@@ -2212,27 +2210,18 @@ async fn provider_goal_adapters_round_trip_offline() {
         let set_command = GoalCommand::Set {
             objective: objective.to_string(),
         };
-        let claude_set_input = claude_goal_turn_input(&set_command, None);
-        let set_outcome = claude
-            .submit_turn(
-                &claude_set_input,
-                vec![serde_json::json!({"type":"text","text":&claude_set_input})],
-                "fixture-channel",
-            )
-            .await;
+        let set_outcome =
+            submit_claude_text_turn(&mut claude, &claude_goal_turn_input(&set_command, None)).await;
         assert!(matches!(set_outcome.status, ClaudeTurnStatus::Completed));
         let claude_goal = claude_goal_status_from_result_text(&set_outcome.answer)
             .expect("Claude native goal ack");
         assert_eq!(claude_goal.objective.as_deref(), Some(objective));
         assert_eq!(claude_goal.status.as_deref(), Some("active"));
-        let claude_get_input = claude_goal_turn_input(&GoalCommand::Get, Some(&claude_goal));
-        let get_outcome = claude
-            .submit_turn(
-                &claude_get_input,
-                vec![serde_json::json!({"type":"text","text":&claude_get_input})],
-                "fixture-channel",
-            )
-            .await;
+        let get_outcome = submit_claude_text_turn(
+            &mut claude,
+            &claude_goal_turn_input(&GoalCommand::Get, Some(&claude_goal)),
+        )
+        .await;
         let claude_status = claude_goal_status_from_result_text(&get_outcome.answer)
             .expect("Claude native status ack");
         assert_eq!(claude_status.objective.as_deref(), Some(objective));
@@ -2241,22 +2230,13 @@ async fn provider_goal_adapters_round_trip_offline() {
             claude_resume_input,
             format!("Continue working on the current goal: {objective}")
         );
-        let resume_outcome = claude
-            .submit_turn(
-                &claude_resume_input,
-                vec![serde_json::json!({"type":"text","text":&claude_resume_input})],
-                "fixture-channel",
-            )
-            .await;
+        let resume_outcome = submit_claude_text_turn(&mut claude, &claude_resume_input).await;
         assert!(matches!(resume_outcome.status, ClaudeTurnStatus::Completed));
-        let claude_clear_input = claude_goal_turn_input(&GoalCommand::Clear, Some(&claude_goal));
-        let clear_outcome = claude
-            .submit_turn(
-                &claude_clear_input,
-                vec![serde_json::json!({"type":"text","text":&claude_clear_input})],
-                "fixture-channel",
-            )
-            .await;
+        let clear_outcome = submit_claude_text_turn(
+            &mut claude,
+            &claude_goal_turn_input(&GoalCommand::Clear, Some(&claude_goal)),
+        )
+        .await;
         assert!(matches!(clear_outcome.status, ClaudeTurnStatus::Completed));
         let claude_cleared = claude_goal_status_from_result_text(&clear_outcome.answer)
             .expect("Claude native clear ack");
@@ -2285,89 +2265,54 @@ async fn provider_goal_adapters_round_trip_offline() {
             Some("grok-fixture")
         );
         let grok_agent = test_serialized_agent("grok-fixture");
-        let grok_set_input = grok_goal_turn_input(&set_command, None);
-        let grok_set = grok
-            .submit_turn(
-                &grok_set_input,
-                vec![serde_json::json!({"type":"text","text":&grok_set_input})],
-                None,
-                Some(&set_command),
-                &grok_agent,
-                None,
-                None,
-                None,
-            )
-            .await
-            .expect("Grok goal set");
+        let grok_set = submit_acp_text_turn(
+            &mut grok,
+            &grok_goal_turn_input(&set_command, None),
+            Some(&set_command),
+            &grok_agent,
+        )
+        .await;
         let grok_goal = grok_set.goal.expect("Grok structured goal update");
         assert_eq!(grok_goal.objective.as_deref(), Some(objective));
         assert_eq!(grok_goal.status.as_deref(), Some("active"));
-        let grok_get_input = grok_goal_turn_input(&GoalCommand::Get, Some(&grok_goal));
-        let grok_get = grok
-            .submit_turn(
-                &grok_get_input,
-                vec![serde_json::json!({"type":"text","text":&grok_get_input})],
-                None,
-                Some(&GoalCommand::Get),
-                &grok_agent,
-                None,
-                None,
-                None,
-            )
-            .await
-            .expect("Grok goal get");
+        let grok_get = submit_acp_text_turn(
+            &mut grok,
+            &grok_goal_turn_input(&GoalCommand::Get, Some(&grok_goal)),
+            Some(&GoalCommand::Get),
+            &grok_agent,
+        )
+        .await;
         assert_eq!(
             grok_get.goal.and_then(|goal| goal.objective).as_deref(),
             Some(objective)
         );
-        let grok_pause_input = grok_goal_turn_input(&GoalCommand::Pause, Some(&grok_goal));
-        let grok_pause = grok
-            .submit_turn(
-                &grok_pause_input,
-                vec![serde_json::json!({"type":"text","text":&grok_pause_input})],
-                None,
-                Some(&GoalCommand::Pause),
-                &grok_agent,
-                None,
-                None,
-                None,
-            )
-            .await
-            .expect("Grok goal pause");
+        let grok_pause = submit_acp_text_turn(
+            &mut grok,
+            &grok_goal_turn_input(&GoalCommand::Pause, Some(&grok_goal)),
+            Some(&GoalCommand::Pause),
+            &grok_agent,
+        )
+        .await;
         let grok_paused = grok_pause.goal.expect("Grok paused goal update");
         assert_eq!(grok_paused.status.as_deref(), Some("paused"));
         assert_eq!(grok_paused.active, Some(false));
-        let grok_resume_input = grok_goal_turn_input(&GoalCommand::Resume, Some(&grok_paused));
-        let grok_resume = grok
-            .submit_turn(
-                &grok_resume_input,
-                vec![serde_json::json!({"type":"text","text":&grok_resume_input})],
-                None,
-                Some(&GoalCommand::Resume),
-                &grok_agent,
-                None,
-                None,
-                None,
-            )
-            .await
-            .expect("Grok goal resume");
+        let grok_resume = submit_acp_text_turn(
+            &mut grok,
+            &grok_goal_turn_input(&GoalCommand::Resume, Some(&grok_paused)),
+            Some(&GoalCommand::Resume),
+            &grok_agent,
+        )
+        .await;
         let grok_resumed = grok_resume.goal.expect("Grok resumed goal update");
         assert_eq!(grok_resumed.objective.as_deref(), Some(objective));
         assert_eq!(grok_resumed.status.as_deref(), Some("active"));
-        let grok_clear_input = grok_goal_turn_input(&GoalCommand::Clear, Some(&grok_resumed));
-        let grok_clear = grok
-            .submit_turn(
-                &grok_clear_input,
-                vec![serde_json::json!({"type":"text","text":&grok_clear_input})],
-                None,
-                Some(&GoalCommand::Clear),
-                &grok_agent,
-                None,
-                None,
-                None,
-            )
-            .await
-            .expect("Grok goal clear");
+        let grok_clear = submit_acp_text_turn(
+            &mut grok,
+            &grok_goal_turn_input(&GoalCommand::Clear, Some(&grok_resumed)),
+            Some(&GoalCommand::Clear),
+            &grok_agent,
+        )
+        .await;
         assert!(
             grok_clear
                 .goal
@@ -2394,56 +2339,76 @@ async fn spawn_generic_acp_fixture(mode: &str, tool: &str) -> AcpSession {
     .expect("spawn generic ACP fixture")
 }
 
+async fn run_generic_acp_fixture<F, Fut>(mode: &str, tool: &str, timeout_msg: &str, f: F)
+where
+    F: FnOnce(AcpSession, super::AgentPresentationSnapshot) -> Fut,
+    Fut: std::future::Future<Output = AcpSession>,
+{
+    tokio::time::timeout(Duration::from_secs(10), async {
+        require_node_fixture_runtime();
+        let mut session = spawn_generic_acp_fixture(mode, tool).await;
+        let presentation = session
+            .initialize(Some(env!("CARGO_MANIFEST_DIR")), None, false, None)
+            .await
+            .expect("initialize generic ACP fixture");
+        let mut session = f(session, presentation).await;
+        session.shutdown().await;
+    })
+    .await
+    .expect(timeout_msg);
+}
+
+async fn open_generic_acp_fixture_result(
+    mode: &str,
+    tool: &str,
+    timeout_msg: &str,
+) -> xmatrix_cli_core::error::Result<super::AgentPresentationSnapshot> {
+    require_node_fixture_runtime();
+    let mut session = spawn_generic_acp_fixture(mode, tool).await;
+    let opened = tokio::time::timeout(
+        Duration::from_secs(10),
+        session.initialize(Some(env!("CARGO_MANIFEST_DIR")), None, false, None),
+    )
+    .await
+    .expect(timeout_msg);
+    session.shutdown().await;
+    opened
+}
+
 /// Kimi adapter against its ACP wire fixture: configOptions presentation,
 /// streaming output/usage, and kind-driven permission auto-approval.
 #[tokio::test]
 async fn generic_acp_session_streams_and_auto_approves_permission() {
-    tokio::time::timeout(Duration::from_secs(10), async {
-        require_node_fixture_runtime();
-        let cwd = env!("CARGO_MANIFEST_DIR");
-        let mut session = spawn_generic_acp_fixture("acp", "kimi").await;
-        let presentation = session
-            .initialize(Some(cwd), None, false, None)
-            .await
-            .expect("initialize generic ACP fixture");
-        assert_eq!(presentation.model.as_deref(), Some("kimi-fixture"));
-        assert_eq!(presentation.effort.as_deref(), Some("high"));
-        assert_eq!(presentation.models.as_ref().map(Vec::len), Some(1));
-        let chips = presentation.status_chips.expect("Kimi presentation chips");
-        assert!(chips.iter().any(|chip| chip.id == "model"));
-        assert!(chips.iter().any(|chip| chip.id == "effort"));
-        assert!(chips.iter().any(|chip| chip.id == "mode"));
-        let agent = test_serialized_agent("kimi-fixture");
-        let turn = session
-            .submit_turn(
-                "write a file",
-                vec![serde_json::json!({"type":"text","text":"write a file"})],
-                None,
-                None,
-                &agent,
-                None,
-                None,
-                None,
-            )
-            .await
-            .expect("generic ACP turn");
-        assert!(!turn.failed, "{:?}", turn.failure_detail);
-        // approve_always comes from kind=="allow_always", not the optionId;
-        // auth:false proves the generic path never called authenticate.
-        assert_eq!(
-            turn.local_output,
-            "fixture acp reply (perm:approve_always,auth:false)"
-        );
-        assert_eq!(
-            turn.usage.as_ref().and_then(|usage| usage.total_tokens),
-            Some(13)
-        );
-        let usage = turn.usage.as_ref().expect("Kimi ACP turn usage");
-        assert_kimi_fixture_usage(usage);
-        session.shutdown().await;
-    })
-    .await
-    .expect("generic ACP fixture should not hang");
+    run_generic_acp_fixture(
+        "acp",
+        "kimi",
+        "generic ACP fixture should not hang",
+        |mut session, presentation| async move {
+            assert_eq!(presentation.model.as_deref(), Some("kimi-fixture"));
+            assert_eq!(presentation.effort.as_deref(), Some("high"));
+            assert_eq!(presentation.models.as_ref().map(Vec::len), Some(1));
+            let chips = presentation.status_chips.expect("Kimi presentation chips");
+            for id in ["model", "effort", "mode"] {
+                assert!(chips.iter().any(|chip| chip.id == id));
+            }
+            let agent = test_serialized_agent("kimi-fixture");
+            let turn = submit_acp_text_turn(&mut session, "write a file", None, &agent).await;
+            assert!(!turn.failed, "{:?}", turn.failure_detail);
+            // approve_always comes from kind=="allow_always", not the optionId;
+            // auth:false proves the generic path never called authenticate.
+            assert_eq!(
+                turn.local_output,
+                "fixture acp reply (perm:approve_always,auth:false)"
+            );
+            assert_eq!(
+                turn.usage.as_ref().and_then(|usage| usage.total_tokens),
+                Some(13)
+            );
+            assert_kimi_fixture_usage(turn.usage.as_ref().expect("Kimi ACP turn usage"));
+            session
+        },
+    )
+    .await;
 }
 
 /// A prompt joined mid-turn (Antigravity) does not end the turn when the
@@ -2451,43 +2416,33 @@ async fn generic_acp_session_streams_and_auto_approves_permission() {
 /// and its output carries what the joined prompt said.
 #[tokio::test]
 async fn acp_turn_joins_a_mid_turn_prompt_instead_of_ending() {
-    tokio::time::timeout(Duration::from_secs(10), async {
-        require_node_fixture_runtime();
-        let cwd = env!("CARGO_MANIFEST_DIR");
-        let mut session = spawn_generic_acp_fixture("acp-steer", "antigravity").await;
-        session
-            .initialize(Some(cwd), None, false, None)
-            .await
-            .expect("initialize ACP steer fixture");
-        let interrupter = session.interrupter().expect("ACP interrupter");
-        assert!(interrupter.can_steer(), "Antigravity advertises mid-turn steering");
-        let agent = test_serialized_agent("antigravity-fixture");
-        let steer = async {
-            tokio::time::sleep(Duration::from_millis(200)).await;
-            interrupter
-                .steer_active_turn("the code word is PINEAPPLE")
-                .await
-                .expect("steer the running turn")
-        };
-        let turn = session.submit_turn(
-            "work on it",
-            vec![serde_json::json!({"type":"text","text":"work on it"})],
-            None,
-            None,
-            &agent,
-            None,
-            None,
-            None,
-        );
-        let (turn, steered) = tokio::join!(turn, steer);
-        assert!(steered, "Antigravity takes prompts mid-turn");
-        let turn = turn.expect("steered ACP turn");
-        assert!(!turn.failed, "{:?}", turn.failure_detail);
-        assert_eq!(turn.local_output, "working;joined:PINEAPPLE");
-        session.shutdown().await;
-    })
-    .await
-    .expect("a steered ACP turn should not hang");
+    run_generic_acp_fixture(
+        "acp-steer",
+        "antigravity",
+        "a steered ACP turn should not hang",
+        |mut session, _| async move {
+            let interrupter = session.interrupter().expect("ACP interrupter");
+            assert!(
+                interrupter.can_steer(),
+                "Antigravity advertises mid-turn steering"
+            );
+            let agent = test_serialized_agent("antigravity-fixture");
+            let steer = async {
+                tokio::time::sleep(Duration::from_millis(200)).await;
+                interrupter
+                    .steer_active_turn("the code word is PINEAPPLE")
+                    .await
+                    .expect("steer the running turn")
+            };
+            let turn = submit_acp_text_turn(&mut session, "work on it", None, &agent);
+            let (turn, steered) = tokio::join!(turn, steer);
+            assert!(steered, "Antigravity takes prompts mid-turn");
+            assert!(!turn.failed, "{:?}", turn.failure_detail);
+            assert_eq!(turn.local_output, "working;joined:PINEAPPLE");
+            session
+        },
+    )
+    .await;
 }
 
 /// Drives one mid-turn `LocalCommand` goal steer against the Antigravity ACP
@@ -2618,39 +2573,34 @@ async fn acp_mid_turn_steered_goal_observes_sentinel_completion() {
 /// before: steering declines.
 #[tokio::test]
 async fn acp_steer_declines_for_agents_that_do_not_join_prompts() {
-    tokio::time::timeout(Duration::from_secs(10), async {
-        require_node_fixture_runtime();
-        let cwd = env!("CARGO_MANIFEST_DIR");
-        let mut session = spawn_generic_acp_fixture("acp", "kimi").await;
-        session
-            .initialize(Some(cwd), None, false, None)
-            .await
-            .expect("initialize generic ACP fixture");
-        let interrupter = session.interrupter().expect("ACP interrupter");
-        assert!(!interrupter.can_steer(), "generic ACP agents without steering report can_steer=false");
-        assert!(!interrupter.steer_active_turn("hello").await.expect("decline"));
-        session.shutdown().await;
-    })
-    .await
-    .expect("declining a steer should not hang");
+    run_generic_acp_fixture(
+        "acp",
+        "kimi",
+        "declining a steer should not hang",
+        |session, _| async move {
+            let interrupter = session.interrupter().expect("ACP interrupter");
+            assert!(
+                !interrupter.can_steer(),
+                "generic ACP agents without steering report can_steer=false"
+            );
+            assert!(!interrupter.steer_active_turn("hello").await.expect("decline"));
+            session
+        },
+    )
+    .await;
 }
 
 /// Current Cursor CLI answers authRequired until `authenticate` names the
 /// method it advertised (`cursor_login`); `login` is rejected outright.
 #[tokio::test]
 async fn generic_acp_session_retries_auth_with_advertised_method() {
-    tokio::time::timeout(Duration::from_secs(10), async {
-        require_node_fixture_runtime();
-        let cwd = env!("CARGO_MANIFEST_DIR");
-        let mut session = spawn_generic_acp_fixture("acp-cursor-login", "cursor").await;
-        session
-            .initialize(Some(cwd), None, false, None)
-            .await
-            .expect("initialize authenticates with the advertised method");
-        session.shutdown().await;
-    })
+    open_generic_acp_fixture_result(
+        "acp-cursor-login",
+        "cursor",
+        "cursor_login ACP fixture should not hang",
+    )
     .await
-    .expect("cursor_login ACP fixture should not hang");
+    .expect("initialize authenticates with the advertised method");
 }
 
 /// Qwen Code without a configured provider answers authRequired, then refuses
@@ -2658,16 +2608,13 @@ async fn generic_acp_session_retries_auth_with_advertised_method() {
 /// harness's own words, whatever its error code.
 #[tokio::test]
 async fn generic_acp_refused_credentials_read_as_signed_out() {
-    require_node_fixture_runtime();
-    let mut session = spawn_generic_acp_fixture("acp-missing-key", "qwen").await;
-    let refused = tokio::time::timeout(
-        Duration::from_secs(10),
-        session.initialize(Some(env!("CARGO_MANIFEST_DIR")), None, false, None),
+    let refused = open_generic_acp_fixture_result(
+        "acp-missing-key",
+        "qwen",
+        "missing-key ACP fixture should not hang",
     )
     .await
-    .expect("missing-key ACP fixture should not hang")
     .expect_err("no provider means no session");
-    session.shutdown().await;
     let detail = refused.to_string();
     assert!(crate::harness_signed_out_error(&detail), "{detail}");
     assert!(detail.contains("Missing API key for openai auth"), "{detail}");
@@ -2678,16 +2625,13 @@ async fn generic_acp_refused_credentials_read_as_signed_out() {
 /// fails as a sign-in problem instead of hanging.
 #[tokio::test]
 async fn generic_acp_auth_waiting_for_a_person_reads_as_signed_out() {
-    require_node_fixture_runtime();
-    let mut session = spawn_generic_acp_fixture("acp-browser-login", "codebuddy").await;
-    let refused = tokio::time::timeout(
-        Duration::from_secs(10),
-        session.initialize(Some(env!("CARGO_MANIFEST_DIR")), None, false, None),
+    let refused = open_generic_acp_fixture_result(
+        "acp-browser-login",
+        "codebuddy",
+        "browser-login ACP fixture should not hang",
     )
     .await
-    .expect("browser-login ACP fixture should not hang")
     .expect_err("no sign-in means no session");
-    session.shutdown().await;
     let detail = refused.to_string();
     assert!(crate::harness_signed_out_error(&detail), "{detail}");
 }
@@ -2696,15 +2640,12 @@ async fn generic_acp_auth_waiting_for_a_person_reads_as_signed_out() {
 /// the readiness check reports it as unable to take work, in its own stderr.
 #[tokio::test]
 async fn generic_acp_quitting_before_a_session_cannot_take_work() {
-    require_node_fixture_runtime();
-    let mut session = spawn_generic_acp_fixture("acp-quits", "codebuddy").await;
-    let opened = tokio::time::timeout(
-        Duration::from_secs(10),
-        session.initialize(Some(env!("CARGO_MANIFEST_DIR")), None, false, None),
+    let opened = open_generic_acp_fixture_result(
+        "acp-quits",
+        "codebuddy",
+        "quitting ACP fixture should not hang",
     )
-    .await
-    .expect("quitting ACP fixture should not hang");
-    session.shutdown().await;
+    .await;
     let reason = crate::readiness_verdict(opened)
         .expect("a quit is an answer")
         .expect_err("a quit cannot take work");
@@ -2885,7 +2826,7 @@ async fn claude_stream_set_model_switch_live() {
 
 #[test]
 fn daemon_run_exit_from_status_file_recovers_terminal_run() {
-    let (status_path, marker) = orphan_terminal_status_fixture("turn_completed", true);
+    let (_dir, status_path, marker) = orphan_terminal_status_fixture("turn_completed", true);
 
     let exit = daemon_run_exit_from_status_file(&status_path, &marker)
         .expect("terminal status should produce a recovered run exit");
@@ -2898,12 +2839,11 @@ fn daemon_run_exit_from_status_file_recovers_terminal_run() {
     assert_eq!(exit.completed, Some(true));
     assert_eq!(exit.delivered, Some(true));
     assert_eq!(exit.status_phase.as_deref(), Some("turn_completed"));
-    fs::remove_dir_all(status_path.parent().unwrap()).unwrap();
 }
 
 #[test]
 fn daemon_run_exit_from_status_file_preserves_failed_run_outcome() {
-    let (status_path, mut marker) = orphan_terminal_status_fixture("turn_failed", false);
+    let (_dir, status_path, mut marker) = orphan_terminal_status_fixture("turn_failed", false);
     marker.detail = Some("Reconnecting... 2/5".to_string());
 
     let exit = daemon_run_exit_from_status_file(&status_path, &marker)
@@ -2918,16 +2858,13 @@ fn daemon_run_exit_from_status_file_preserves_failed_run_outcome() {
         exit.run_status_detail.as_deref(),
         Some("Reconnecting... 2/5")
     );
-    fs::remove_dir_all(status_path.parent().unwrap()).unwrap();
 }
 
 fn orphan_terminal_status_fixture(
     phase: &str,
     completed: bool,
-) -> (PathBuf, DaemonRunStatusMarker) {
-    let dir =
-        std::env::temp_dir().join(format!("xmatrix-orphan-terminal-{}", uuid::Uuid::new_v4()));
-    fs::create_dir_all(&dir).unwrap();
+) -> (TempDir, PathBuf, DaemonRunStatusMarker) {
+    let dir = TempDir::new("orphan-terminal");
     super::set_daemon_private_dir_permissions(&dir);
     let run_id = "channel:instance#execution";
     let label = super::daemon_run_file_label(Some(run_id), None, "codex");
@@ -2950,14 +2887,14 @@ fn orphan_terminal_status_fixture(
             ..test_empty_persisted_daemon_run()
         }
     ));
-    (status_path, marker)
+    (dir, status_path, marker)
 }
 
 // The receipt handler removes the recovery sidecar, while diagnostics retain
 // status/log files. Reconnect must not turn those retained files into new exits.
 #[test]
 fn orphan_terminal_report_stays_recoverable_until_receipt_then_stops_replaying() {
-    let (status_path, marker) = orphan_terminal_status_fixture("turn_completed", true);
+    let (_dir, status_path, marker) = orphan_terminal_status_fixture("turn_completed", true);
     for _ in 0..2 {
         assert!(
             super::daemon_run_exit_from_orphan_status_file(&status_path, &marker, &HashSet::new())
@@ -2975,13 +2912,12 @@ fn orphan_terminal_report_stays_recoverable_until_receipt_then_stops_replaying()
             .is_none()
     );
     assert_eq!(retained.phase, "turn_completed");
-    fs::remove_dir_all(status_path.parent().unwrap()).unwrap();
 }
 
 #[test]
 fn orphan_terminal_report_refuses_mismatched_or_unknown_recovery_identity() {
     for invalid in ["pid", "path", "identity", "malformed"] {
-        let (status_path, marker) = orphan_terminal_status_fixture("turn_failed", false);
+        let (_dir, status_path, marker) = orphan_terminal_status_fixture("turn_failed", false);
         let sidecar = super::daemon_run_sidecar_path_for_status(&status_path).unwrap();
         let mut run: super::PersistedDaemonRun =
             serde_json::from_slice(&fs::read(&sidecar).unwrap()).unwrap();
@@ -3008,7 +2944,6 @@ fn orphan_terminal_report_refuses_mismatched_or_unknown_recovery_identity() {
             "{invalid}"
         );
         assert!(sidecar.exists(), "invalid recovery evidence is preserved");
-        fs::remove_dir_all(status_path.parent().unwrap()).unwrap();
     }
 }
 
@@ -3499,8 +3434,8 @@ fn prompt_content_blocks_from_data_url() {
 fn prompt_content_blocks_from_local_path() {
     let raw = b"local-fake-image-bytes";
     let encoded = base64::engine::general_purpose::STANDARD.encode(raw);
-    let mut path = std::env::temp_dir();
-    path.push(format!("xmatrix-prompt-image-test-{}", std::process::id()));
+    let dir = TempDir::new("prompt-image");
+    let path = dir.join("local.png");
     std::fs::write(&path, raw).unwrap();
     let attachments = vec![content_block_image_attachment(
         "att-2",
@@ -3509,20 +3444,22 @@ fn prompt_content_blocks_from_local_path() {
         String::new(),
     )];
     for shape in CONTENT_BLOCK_SHAPES {
-        let blocks = prompt_content_blocks("see", Some(&attachments), Some(&[path.clone()]), shape);
+        let blocks = prompt_content_blocks(
+            "see",
+            Some(&attachments),
+            Some(std::slice::from_ref(&path)),
+            shape,
+        );
         let blocks = blocks.unwrap();
         assert_eq!(blocks.len(), 2);
         assert_png_image_block(shape, &blocks[1], &encoded);
     }
-    let _ = std::fs::remove_file(&path);
 }
 
 #[test]
 fn structured_failure_survives_owned_marker_and_snapshot_and_clears_on_recovery() {
-    let path = std::env::temp_dir().join(format!(
-        "xmatrix-failure-marker-{}.json",
-        uuid::Uuid::new_v4()
-    ));
+    let dir = TempDir::new("failure-marker");
+    let path = dir.join("status.json");
     let failure = super::protocol::AgentOperationFailure {
         code: "agent_run_binding_mismatch".into(),
         stage: "relay.authenticate".into(),
@@ -3567,7 +3504,6 @@ fn structured_failure_survives_owned_marker_and_snapshot_and_clears_on_recovery(
             .operation_failure
             .is_none()
     );
-    std::fs::remove_file(path).unwrap();
 }
 
 fn handoff_candidate(
@@ -3807,15 +3743,10 @@ async fn codex_trace_flushes_text_before_later_tools_and_preserves_message_ids()
 #[tokio::test]
 async fn codex_resume_refused_by_active_writer_names_the_holder_and_keeps_the_thread() {
     tokio::time::timeout(Duration::from_secs(10), async {
-        let _guard = test_process_env_lock();
-        let root = std::env::temp_dir().join(format!("codex-writer-{}", uuid::Uuid::new_v4()));
-        std::fs::create_dir_all(&root).unwrap();
-        let previous_config = xmatrix_cli_core::run_env::var_os("XMATRIX_CONFIG_DIR");
-        let previous_run = xmatrix_cli_core::run_env::var_os("XMATRIX_RUN_ID");
-        unsafe {
-            std::env::set_var("XMATRIX_CONFIG_DIR", &root);
-            std::env::set_var("XMATRIX_RUN_ID", "instance-held#1");
-        }
+        let root = TempDir::new("codex-writer");
+        let _env = EnvGuard::new()
+            .set("XMATRIX_CONFIG_DIR", root.path())
+            .set("XMATRIX_RUN_ID", "instance-held#1");
         let key = Some("resume:owner:channel:instance-held");
         let fixture = |capture: &Path| {
             vec![
@@ -3891,18 +3822,6 @@ async fn codex_resume_refused_by_active_writer_names_the_holder_and_keeps_the_th
         .to_string();
         assert!(gone.contains("another Codex process on this computer"), "{gone}");
         assert!(!gone.contains(&holder_pid.to_string()), "{gone}");
-
-        unsafe {
-            match previous_config {
-                Some(value) => std::env::set_var("XMATRIX_CONFIG_DIR", value),
-                None => std::env::remove_var("XMATRIX_CONFIG_DIR"),
-            }
-            match previous_run {
-                Some(value) => std::env::set_var("XMATRIX_RUN_ID", value),
-                None => std::env::remove_var("XMATRIX_RUN_ID"),
-            }
-        }
-        let _ = std::fs::remove_dir_all(root);
     })
     .await
     .expect("Codex writer fixture completes");
