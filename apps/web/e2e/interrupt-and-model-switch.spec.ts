@@ -258,7 +258,7 @@ test.describe("desktop interrupt and model switch command entries", () => {
     });
     const cursorCaret = page.locator('[data-working-cursor-caret="true"]').first();
     await expect(cursorCaret).toBeVisible();
-    await expect(cursorCaret.locator("button")).toHaveCount(0);
+    await expect(cursorCaret.locator('[data-action="interrupt"], [data-action="stop"], [data-testid="rail-agent-interrupt-button"]')).toHaveCount(0);
 
     // 1. Unsupported CLI instance (capabilities without turn_interrupt_v1): Interrupt button is disabled with hint.
     const rail = await openChannelDetails(page);
@@ -297,14 +297,16 @@ test.describe("desktop interrupt and model switch command entries", () => {
 
     // Prefilling while draft already has prose appends on a new line instead of wiping existing text.
     await composer.fill("先看一眼");
-    await row1.locator('[data-rail-agent-details-trigger="instance-claude-1"]').click();
-    await rail.locator('[data-rail-agent-popover="instance-claude-1"]').getByRole("button", { name: /Change model/i }).click();
+    const railReopened1 = await openChannelDetails(page);
+    await railReopened1.locator('[data-rail-agent="instance-claude-1"] [data-rail-agent-details-trigger="instance-claude-1"]').click();
+    await railReopened1.locator('[data-rail-agent-popover="instance-claude-1"]').getByRole("button", { name: /Change model/i }).click();
     await expectDraft(composer, "先看一眼\n@claude:1 /model ");
 
     // Choosing a model from completion finishes the command without auto-sending, then Enter posts it.
     await composer.fill("");
-    await row1.locator('[data-rail-agent-details-trigger="instance-claude-1"]').click();
-    await rail.locator('[data-rail-agent-popover="instance-claude-1"]').getByRole("button", { name: /Change model/i }).click();
+    const railReopened2 = await openChannelDetails(page);
+    await railReopened2.locator('[data-rail-agent="instance-claude-1"] [data-rail-agent-details-trigger="instance-claude-1"]').click();
+    await railReopened2.locator('[data-rail-agent-popover="instance-claude-1"]').getByRole("button", { name: /Change model/i }).click();
     await page.getByRole("option", { name: /claude-opus-4-6/i }).click();
     await expectDraft(composer, /@claude:1 \/model claude-opus-4-6\s*$/);
     expect((await postedBodies()).length).toBe(countBeforeModelClick);
@@ -329,7 +331,9 @@ test.describe("desktop interrupt and model switch command entries", () => {
 
     await expect(modelRow.getByTestId("control-switch-receipt")).toHaveText("下一轮起用 claude-opus-4-6");
     await expect(modelRow.getByTestId("control-switch-receipt")).toHaveAttribute("data-control-settlement", "queued");
-    await expect(row1.getByTestId("rail-agent-pending-model")).toHaveText("Sonnet 4.6 → Opus 4.6");
+    const railQueued = await openChannelDetails(page);
+    const queuedRow1 = railQueued.locator('[data-rail-agent="instance-claude-1"]');
+    await expect(queuedRow1.getByTestId("rail-agent-pending-model")).toHaveText("Sonnet 4.6 → Opus 4.6");
 
     // 5. Settlement frame arrives -> command block flips to "已切到" AND right rail clears pending transition!
     pushCommandResult("sent-3", "controls", {
@@ -353,7 +357,7 @@ test.describe("desktop interrupt and model switch command entries", () => {
 
     await expect(modelRow.getByTestId("control-switch-receipt")).toHaveText("已切到 claude-opus-4-6");
     await expect(modelRow.getByTestId("control-switch-receipt")).toHaveAttribute("data-control-settlement", "applied");
-    await expect(row1.getByTestId("rail-agent-pending-model")).toHaveCount(0);
+    await expect(queuedRow1.getByTestId("rail-agent-pending-model")).toHaveCount(0);
   });
 });
 
@@ -365,8 +369,9 @@ test.describe("mobile 390px interrupt and model switch entries", () => {
     const { postedBodies, assertInterruptReceipt } =
       await setupInterruptAndModelChannel(page, [busy], ["@claude:1:interrupt"]);
 
-    // Open mobile Runs sheet from the Run Status Bar.
-    await page.getByTestId("mobile-run-status-bar").click();
+    // Duplicate mobile run status bar is removed; open channel details overlay from the header.
+    await expect(page.getByTestId("mobile-run-status-bar")).toHaveCount(0);
+    await openChannelDetails(page);
     const row1 = page.locator('[data-rail-agent="instance-claude-1"]');
     await expect(row1).toBeVisible();
     await expect(row1.getByTestId("rail-agent-pending-model")).toHaveText("Sonnet 4.6 → Opus 4.6");
@@ -384,9 +389,9 @@ test.describe("mobile 390px interrupt and model switch entries", () => {
       "success",
     );
 
-    // Re-open Runs sheet, tap model tag -> closes sheet, prefills bottom composer with `@claude:1 /model `, no new overlay form.
+    // Re-open channel details overlay, tap model tag -> closes overlay, prefills bottom composer with `@claude:1 /model `, no new overlay form.
     const beforePrefillCount = (await postedBodies()).length;
-    await page.getByTestId("mobile-run-status-bar").click();
+    await openChannelDetails(page);
     await page.locator('[data-rail-agent="instance-claude-1"]').getByTestId("rail-agent-pending-model").click();
 
     await expect(page.locator('[role="listbox"][aria-label*="options"]')).toHaveCount(0);

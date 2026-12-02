@@ -6,7 +6,7 @@
  */
 import { Fragment, memo, type MouseEvent as ReactMouseEvent, type ReactNode } from "react";
 import renderMarkdown, { type Components } from "react-markdown";
-import { nornRunBlock, type ConnectorInvocation, type FaceOf } from "@xmatrix/protocol";
+import { nornRunBlock, type ConnectorInvocation } from "@xmatrix/protocol";
 import { markdownRemarkPlugins } from "@/lib/markdown-plugins";
 
 import { PLAIN_TEXT_MESSAGE_LENGTH } from "./workspace-shell-constants";
@@ -39,13 +39,15 @@ export function WorkingCursorCaret({ color, className }: { color: string; classN
 export interface RichMessageCollaborativeCursor {
   readonly color: string;
   readonly actorKind: "agent" | "user";
-  /** Actor name carried on the caret's persistent flag. */
+  /** Actor name carried on the caret's persistent solid flag. */
   readonly label?: string;
-  /** Concise live activity status (e.g. "正在写", "正在改", "思考中"). */
+  /** Concise live activity status (e.g. "正在写", "正在改", "Thinking"). */
   readonly statusText?: string;
-  /** Collaborator avatar rendered inside the inline flag pill. */
-  readonly face?: FaceOf;
-  /** True while actively working/writing/editing (caret breathes + vivid solid pill); false when parked/idle. */
+  /** Active Agent instance id so the solid cursor pill renders live stage/tool + elapsed time directly. */
+  readonly liveInstanceId?: string;
+  /** Optional persisted work start ISO timestamp when live progress has not emitted yet. */
+  readonly persistedWorkStartedAt?: string;
+  /** True while actively working/writing/editing (caret breathes + status shown); false when parked/idle. */
   readonly live: boolean;
   /** True when the cursor is parked/idle on the collaborator's latest block. */
   readonly parked?: boolean;
@@ -59,7 +61,7 @@ export interface RichMessageCollaborativeCursor {
   readonly statusAriaLabel?: string;
   /** Opens collaborator / Agent instance details when clicking the cursor flag. */
   readonly onFlagClick?: (event: ReactMouseEvent<HTMLButtonElement>) => void;
-  /** Additional parked/collaborating cursors resting on the same block. */
+  /** Additional active or parked cursors resting on the same block. */
   readonly extraCursors?: readonly CollaborativeCursorNodeOptions[];
 }
 
@@ -196,7 +198,8 @@ function renderCollaborativeCursorCluster(cursor: RichMessageCollaborativeCursor
         actorKind={cursor.actorKind}
         label={cursor.label}
         statusText={cursor.statusText}
-        face={cursor.face}
+        liveInstanceId={cursor.liveInstanceId}
+        persistedWorkStartedAt={cursor.persistedWorkStartedAt}
         live={cursor.live}
         parked={cursor.parked}
         typing={cursor.typing}
@@ -205,12 +208,13 @@ function renderCollaborativeCursorCluster(cursor: RichMessageCollaborativeCursor
       />
       {cursor.extraCursors?.map((extra, index) => (
         <PageCollaborativeCursor
-          key={`${extra.actorKind}:${extra.label ?? index}`}
+          key={`${extra.actorKind}:${extra.liveInstanceId ?? extra.label ?? index}`}
           color={extra.color}
           actorKind={extra.actorKind}
           label={extra.label}
           statusText={extra.statusText}
-          face={extra.face}
+          liveInstanceId={extra.liveInstanceId}
+          persistedWorkStartedAt={extra.persistedWorkStartedAt}
           live={extra.live}
           parked={extra.parked}
           statusAriaLabel={extra.statusAriaLabel}

@@ -2,17 +2,20 @@
 
 import { useEffect, useMemo, useRef, useState } from "react";
 import { useQuery } from "@tanstack/react-query";
-import { ArrowUp } from "lucide-react";
 import { faceOfSender, type FaceOf } from "@xmatrix/protocol";
-import { PaperPopover } from "@/components/ui/material-surfaces";
-import { Face } from "./face";
 import { fetchChannelHistory } from "./workspace-admin-views";
 import type { TimelineItem } from "./workspace-shell-message-model";
 
 /** Marks a timeline row with its row id, so what is on screen can be read back. */
 export const TIMELINE_ROW_ID_ATTRIBUTE = "data-timeline-row-id";
 
-type SaidByHuman = { messageId: string; sequence?: number; author: string; face: FaceOf };
+export type SaidByHuman = {
+  readonly messageId: string;
+  readonly sequence?: number;
+  readonly senderId?: string;
+  readonly author: string;
+  readonly face: FaceOf;
+};
 
 /** What the timeline shows decides the way back: a person's message in view
  * needs none, one loaded above it is the target, and with none loaded the Hub
@@ -50,18 +53,19 @@ function sameAbove(previous: HumanAbove, next: HumanAbove): boolean {
   return "beforeSequence" in next && previous.beforeSequence === next.beforeSequence;
 }
 
-/** Floats over the top of the timeline and takes the reader back up to the
- * last thing a person said, which a long run of Agent replies buries
- * (user 2026-10-30). Its row is zero high, so the list keeps its offsets. */
-export function HumanAboveViewJump({ scrollRoot, rows, hidden, channelId, token, hasOlderMessages, onJump }: {
+/**
+ * Resolves the last Human message scrolled above the viewport so the timeline's
+ * unified top solid-color cursor rail can surface it alongside off-viewport
+ * Agent/Human cursors (zero separate beige floating pill).
+ */
+export function useHumanAboveViewTarget({ scrollRoot, rows, hidden, channelId, token, hasOlderMessages }: {
   scrollRoot: HTMLElement | null;
   rows: readonly TimelineItem[];
   hidden: boolean;
   channelId?: string;
   token: string | null;
   hasOlderMessages: boolean;
-  onJump: (messageId: string, sequence?: number) => void;
-}) {
+}): SaidByHuman | null {
   const [above, setAbove] = useState<HumanAbove>();
   const lastAboveRef = useRef<HumanAbove>(undefined);
   const byId = useMemo(() => new Map(rows.map((row, index) => [row.id, index])), [rows]);
@@ -129,28 +133,15 @@ export function HumanAboveViewJump({ scrollRoot, rows, hidden, channelId, token,
     queryFn: async ({ signal }): Promise<SaidByHuman | null> => {
       const page = await fetchChannelHistory(token!, channelId!, { limit: 1, beforeSequence, senderKind: "user", signal });
       const message = page.messages.at(-1);
-      return message ? { messageId: message.messageId, sequence: message.sequence,
-        author: message.from.label, face: faceOfSender(message.from) } : null;
+      return message ? {
+        messageId: message.messageId,
+        sequence: message.sequence,
+        senderId: message.from.identityId || (message.from.userId ? `user:${message.from.userId}` : undefined),
+        author: message.from.label,
+        face: faceOfSender(message.from),
+      } : null;
     },
   });
   const target = above && "row" in above ? above.row : beforeSequence ? earlier.data : undefined;
-  if (!target) return null;
-  return (
-    <nav aria-label="Conversation" className="flex items-center">
-      <PaperPopover
-        as="button"
-        type="button"
-        data-testid="timeline-human-above"
-        aria-label={`Back to ${target.author}'s last message`}
-        onClick={() => onJump(target.messageId, target.sequence)}
-        // Inline: the paper's own 8px corner outranks a utility class.
-        style={{ borderRadius: 9999 }}
-        className="app-timeline-human-above pointer-events-auto flex h-7 items-center gap-1.5 py-0.5 pl-1 pr-2.5 text-xs font-medium animate-in fade-in-0 slide-in-from-top-1 duration-200 motion-reduce:animate-none"
-      >
-        <Face of={target.face} size="xs" showKindBadge={false} glass={false} />
-        <ArrowUp className="size-3.5 text-muted-foreground" aria-hidden="true" />
-        <span className="max-w-40 truncate">{target.author}</span>
-      </PaperPopover>
-    </nav>
-  );
+  return target ?? null;
 }
