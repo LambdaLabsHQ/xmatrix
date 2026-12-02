@@ -145,12 +145,7 @@ pub(crate) fn normalize_loopback_broker_url(value: &str) -> Option<String> {
 
 #[cfg(test)]
 mod tests {
-    mod http_fixture {
-        include!(concat!(
-            env!("CARGO_MANIFEST_DIR"),
-            "/tests/support/http_accept_fixture.rs"
-        ));
-    }
+    use xmatrix_test_support::http as http_fixture;
 
     use super::{
         DaemonAuthBrokerState, DaemonSessionReloadOutcome, normalize_loopback_broker_url,
