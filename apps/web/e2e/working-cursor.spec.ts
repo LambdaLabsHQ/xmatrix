@@ -240,15 +240,16 @@ test("right rail fits 4 single-line <=56px Agents above the fold, opens popover 
   await expect(firstRow.locator(".app-message-hover-toolbar")).toHaveCSS("opacity", "1");
   await assertZeroTextLineOverlap();
 
-  // Scrollport ends above the bottom composer (no prose bleeding beneath the bottom dock/composer).
-  const dockClearance = await page.evaluate(() => {
-    const scrollport = document.querySelector<HTMLElement>(".app-message-timeline")!.getBoundingClientRect();
-    const composer = document.querySelector<HTMLElement>(".app-composer")?.getBoundingClientRect();
-    return { scrollBottom: scrollport.bottom, composerTop: composer?.top ?? null };
+  // On desktop tail-draft flow (no floating bottom composer, no active bottom dock),
+  // `.app-message-timeline-frame` reserves 0px bottom padding so the tail draft sits cleanly in flow.
+  const frameBottom = await page.evaluate(() => {
+    const frame = document.querySelector<HTMLElement>("[data-timeline-frame]")!;
+    return {
+      desktopTailFlow: frame.getAttribute("data-desktop-tail-flow"),
+      paddingBottom: parseFloat(getComputedStyle(frame).paddingBottom),
+    };
   });
-  if (dockClearance.composerTop !== null) {
-    expect(dockClearance.scrollBottom).toBeLessThanOrEqual(dockClearance.composerTop + 2);
-  }
+  expect(frameBottom).toEqual({ desktopTailFlow: "true", paddingBottom: 0 });
 });
 
 test.describe("mobile continuation provenance", () => {

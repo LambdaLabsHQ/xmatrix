@@ -74,16 +74,22 @@ test("a failed subscription still records the pull request", async () => {
 
 test("a malformed or padded report is refused before anything is written and logs its static reason", async () => {
   const { commands, port, session } = harness();
+  session.clientVersion = "4.16.1-beta.60";
   const logged = [];
   const originalError = console.error;
   console.error = (...args) => { logged.push(args); };
   try {
     await assert.rejects(port.execute(session, {
       type: "channel_activity", channelId: "channel", activity: { kind: "pull_request", url: "https://github.com/a/b/pull/0" },
-    }), (error) => error.failure?.code === "invalid_channel_activity" && error.failure?.reason === undefined);
+    }), (error) => error.failure?.code === "invalid_channel_activity" && error.failure?.reason === undefined &&
+      error.failure?.clientVersion === undefined);
     await assert.rejects(port.execute(session, {
       type: "channel_activity", channelId: "channel", messageId: "system:forged",
       activity: { kind: "work", startedAt: "2026-12-01T18:00:00Z", endedAt: "2026-12-01T18:00:05Z", steps: [] },
+    }), (error) => error.failure?.code === "invalid_channel_activity" && error.failure?.clientVersion === undefined);
+    session.clientVersion = "not a release";
+    await assert.rejects(port.execute(session, {
+      type: "channel_activity", channelId: "channel", activity: { kind: "pull_request", url: "https://github.com/a/b/pull/0" },
     }), (error) => error.failure?.code === "invalid_channel_activity");
     await assert.rejects(port.execute(session, {
       type: "channel_activity", channelId: "channel", body: "extra",
@@ -94,7 +100,11 @@ test("a malformed or padded report is refused before anything is written and log
   }
   assert.equal(commands.length, 0);
   assert.equal(logged[0]?.[1]?.reason, "pull_request_url");
+  assert.equal(logged[0]?.[1]?.clientVersion, "4.16.1-beta.60");
   assert.equal(logged[1]?.[1]?.reason, "activity_message_id");
+  assert.equal(logged[1]?.[1]?.clientVersion, "4.16.1-beta.60");
+  assert.equal(logged[2]?.[1]?.reason, "pull_request_url");
+  assert.equal(logged[2]?.[1]?.clientVersion, undefined);
 });
 
 test("an ordinary socket message keeps caller metadata but never Hub-only keys", async () => {

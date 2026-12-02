@@ -146,6 +146,7 @@ import {
 } from "@/components/dashboard/mention-complete";
 
 import {
+  compareHistoryOrder,
   filterHistoryForChannel,
 } from "@/components/dashboard/channel-history";
 
@@ -372,6 +373,7 @@ async function appendChannelMessageWithAttachments(input: {
   body: string;
   attachments: readonly ChannelAttachment[];
   replyToMessageId?: string;
+  afterMessageId?: string;
   underMessageId?: string;
   appMentions: ReturnType<typeof parseAppMentions>;
   invocationSelections?: AgentInvocationSelections;
@@ -397,7 +399,8 @@ async function appendChannelMessageWithAttachments(input: {
     body: input.body,
     clientMessageId: input.clientMessageId,
     replyToMessageId: input.replyToMessageId,
-    underMessageId: input.underMessageId,
+    ...(input.afterMessageId ? { afterMessageId: input.afterMessageId } : {}),
+    ...(input.underMessageId ? { underMessageId: input.underMessageId } : {}),
     appMentions: input.appMentions.length > 0 ? input.appMentions : undefined,
     invocationSelections: input.invocationSelections,
     metadata: input.metadata,
@@ -766,6 +769,8 @@ export function appendOutgoingTimelineItems(
       body: message.body,
       replyToMessageId: message.replyToMessageId,
       replyTo: message.replyTo,
+      ...(message.underMessageId ? { parentMessageId: message.underMessageId } : {}),
+      ...(message.afterMessageId ? { afterMessageId: message.afterMessageId } : {}),
       attachments: outgoingAttachments(message),
       ...(message.uploads?.length ? { uploads: message.uploads } : {}),
       ...(message.pendingLaunch ? { pendingLaunch: message.pendingLaunch } : {}),
@@ -783,9 +788,30 @@ export function appendOutgoingTimelineItems(
       sendError: message.error,
     }));
   if (pendingItems.length === 0) return timeline;
-  return [...timeline, ...pendingItems].sort(
-    (a, b) => new Date(a.sentAt).getTime() - new Date(b.sentAt).getTime()
-  );
+  const next = [...timeline];
+  const tailPending: TimelineItem[] = [];
+  for (const item of pendingItems) {
+    const anchorId = item.parentMessageId ?? item.afterMessageId;
+    if (!anchorId) {
+      tailPending.push(item);
+      continue;
+    }
+    const anchorIndex = next.findIndex((candidate) => candidate.messageId === anchorId);
+    if (anchorIndex < 0) {
+      tailPending.push(item);
+      continue;
+    }
+    let insertAt = anchorIndex + 1;
+    while (insertAt < next.length && next[insertAt]?.parentMessageId === anchorId) {
+      insertAt += 1;
+    }
+    next.splice(insertAt, 0, item);
+  }
+  if (tailPending.length > 0) {
+    tailPending.sort((a, b) => new Date(a.sentAt).getTime() - new Date(b.sentAt).getTime());
+    next.push(...tailPending);
+  }
+  return next;
 }
 
 export function buildTimeline(
@@ -1002,6 +1028,9 @@ export function buildTimeline(
       clientMessageId,
       channelId: message.channelId,
       sequence: message.sequence,
+      ...(message.position ? { position: message.position } : {}),
+      ...(message.parentMessageId ? { parentMessageId: message.parentMessageId } : {}),
+      ...(message.afterMessageId ? { afterMessageId: message.afterMessageId } : {}),
       author,
       body: message.body,
       replyToMessageId: message.replyToMessageId,
@@ -1060,9 +1089,7 @@ export function buildTimeline(
     };
   });
 
-  return messageItems.sort(
-    (a, b) => new Date(a.sentAt).getTime() - new Date(b.sentAt).getTime()
-  );
+  return messageItems.sort(compareHistoryOrder);
 }
 
 export function effectiveMentionReadStatuses(

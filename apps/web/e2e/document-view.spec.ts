@@ -1,5 +1,8 @@
+import { defaultMessagePosition, messagePositionBetween } from "@xmatrix/protocol";
+import { expectDraft } from "./composer-draft";
 import { expect, test } from "./fixtures";
-import { fixtureJson, fixtureRequestBodies } from "./in-page-api-fixtures";
+import { fixtureJson, fixtureRequestBodies, fixtureRule } from "./in-page-api-fixtures";
+import { channelHistory, openWorkingAgentsSpace, workingAgentsSpace } from "./working-agents-fixtures";
 import {
   E2E_CHANNEL,
   E2E_DESKTOP_CONTEXT,
@@ -7,6 +10,7 @@ import {
   E2E_SPACE,
   E2E_USER_SENDER,
   FIXTURE_AGENT_REGISTRATION,
+  conversationOpened,
   installWorkspaceStubs,
 } from "./workspace-fixtures";
 
@@ -27,14 +31,14 @@ const agentSender = {
   email: "",
 };
 
-test("right-rail Agents panel hosts Waiting and controls, desktop drops bottom capsules, and blocks support + Write at block inline REPL", async ({ page }, testInfo) => {
+test("desktop REPL document view: tail paper draft, positioned provenance collapse, Edit!=Eval under/after, and /goal receipts + rerun", async ({ page }, testInfo) => {
   const waitingSince = Date.now() - 2 * 60_000 - 10_000;
   const channel = {
     ...E2E_CHANNEL,
     name: "from-flow-to-crystal",
-    messageCount: 4,
-    lastMessageSequence: 4,
-    updatedAt: at(5),
+    messageCount: 5,
+    lastMessageSequence: 5,
+    updatedAt: at(6),
     memberPresence: {
       "agent:antigravity": {
         registration: { ...FIXTURE_AGENT_REGISTRATION, harness: "antigravity" },
@@ -51,7 +55,7 @@ test("right-rail Agents panel hosts Waiting and controls, desktop drops bottom c
             status: "busy",
             model: "gemini-4-carbon",
             effort: "high",
-            gitBranch: "web-document-view-blocks",
+            gitBranch: "feat/web-repl-document-blocks",
             runtimeState: {
               status: "running",
               waiting: {
@@ -67,12 +71,13 @@ test("right-rail Agents panel hosts Waiting and controls, desktop drops bottom c
     },
   };
 
+  const underPromptPos = messagePositionBetween(defaultMessagePosition(1), defaultMessagePosition(2)).position;
   const history = [
     {
       messageId: "m-prompt-1",
       channelId: channel.id,
       sequence: 1,
-      body: "把底部 Waiting 胶囊干掉，接手、reborn、stop 都移到右边面板，左侧大头像也全部干掉。",
+      body: "把底部输入框和胶囊干掉，回答挂在原请求下面，原请求折成单行来历。",
       sentAt: at(1),
       from: E2E_USER_SENDER,
     },
@@ -88,6 +93,8 @@ test("right-rail Agents panel hosts Waiting and controls, desktop drops bottom c
       messageId: "m-work-3",
       channelId: channel.id,
       sequence: 3,
+      position: messagePositionBetween(defaultMessagePosition(1), underPromptPos).position,
+      parentMessageId: "m-prompt-1",
       body: "Worked for 38s · 3 actions",
       sentAt: at(3),
       from: agentSender,
@@ -98,8 +105,8 @@ test("right-rail Agents panel hosts Waiting and controls, desktop drops bottom c
           startedAt: at(2),
           endedAt: at(3),
           steps: [
-            { tool: "Edit", detail: "channel-details-agents.tsx", at: at(2) },
-            { tool: "Edit", detail: "document-view.ts", at: at(2) },
+            { tool: "Edit", detail: "channel-history.ts", at: at(2) },
+            { tool: "Edit", detail: "document-block-controls.tsx", at: at(2) },
             { tool: "Bash", detail: "pnpm test", at: at(3) },
           ],
         },
@@ -109,10 +116,20 @@ test("right-rail Agents panel hosts Waiting and controls, desktop drops bottom c
       messageId: "m-result-4",
       channelId: channel.id,
       sequence: 4,
+      position: underPromptPos,
+      parentMessageId: "m-prompt-1",
       replyToMessageId: "m-prompt-1",
-      body: "### 实时文档与右侧运行面板\n\n- **正文只留干净的块**：去掉左侧整列大头像、消息头和常驻底部聊天框，回答直接落回发起请求的位置。\n- **原请求退成来历**：点上方 `↳` 一行即可回看原始指令与工作步骤。\n- **右侧面板承载全部状态与控制**：Waiting 计时与详情、Locate、Handoff、Reborn、Stop 全部归入右栏。",
+      body: "### 从流到结晶：无输入框文档 REPL\n\n- **单一偏序**：所有块按 `position` 排定，30 分钟后挂回第 1 块下也不会被 `sentAt` 踹到底部。\n- **单件事原地坍缩**：短提问自动退成结论上方单行 `↳` 来历，点开回看原文。\n- **桌面末尾纯纸面草稿块**：去掉底部悬浮聊天胶囊，打开频道光标直接落在文档流末尾。",
       sentAt: at(4),
       from: agentSender,
+    },
+    {
+      messageId: "m-goal-5",
+      channelId: channel.id,
+      sequence: 5,
+      body: "@antigravity:6 /goal 完成 REPL Web 半边并上线 beta",
+      sentAt: at(5),
+      from: E2E_USER_SENDER,
     },
   ];
 
@@ -141,18 +158,32 @@ test("right-rail Agents panel hosts Waiting and controls, desktop drops bottom c
     { method: "POST" },
   );
   await page.goto("/app/personal-sspaceperso/channels/general-cchannelgen");
+  await conversationOpened(page);
 
-  // 1. Unified surface: no mode toggle, no left-column message avatars, no desktop bottom capsules.
-  await expect(page.locator('[data-action="document-view"]')).toHaveCount(0);
-  await expect(page.locator(".app-message-timeline .message-author-avatar")).toHaveCount(0);
-  await expect(page.locator(".app-agent-work-item")).toHaveCount(0);
+  // 1. Desktop removes bottom floating input capsule: the composer lives inside `.app-message-timeline` as a flat-paper block.
+  const tailSlot = page.locator(".app-message-timeline [data-testid='document-tail-slot']");
+  await expect(tailSlot).toBeVisible();
+  await expect(page.locator(".app-message-surface > .app-composer")).toHaveCount(0);
+  const tailPaperStyle = await tailSlot.locator(".app-composer-box").evaluate((el) => {
+    const s = getComputedStyle(el);
+    const noShadow = s.boxShadow === "none" || s.boxShadow.split(/,(?![^(]*\))/u).every((part) => /0px 0px 0px 0px/u.test(part));
+    return { noShadow, backdropFilter: s.backdropFilter || s.webkitBackdropFilter };
+  });
+  expect(tailPaperStyle).toEqual({ noShadow: true, backdropFilter: "none" });
+  await expect(tailSlot.locator(".composer-textarea")).toBeFocused();
 
+  // 2. Positioned `under:` result (`m-result-4`, seq 4) stands ABOVE `m-norn-2` (seq 2) and folds `m-prompt-1` into `↳` provenance.
   const resultRow = page.locator('[id="message:m-result-4"]');
   const nornRow = page.locator('[id="message:m-norn-2"]');
+  const goalRow = page.locator('[id="message:m-goal-5"]');
   await expect(resultRow).toBeVisible();
   await expect(nornRow).toBeVisible();
+  await expect(page.locator('[id="message:m-prompt-1"]')).toHaveCount(0);
 
-  // 2. Right rail hosts single-line Agent row (<=56px) whose details popover carries Waiting + Locate / Handoff / Reborn / Stop.
+  const [resultBox, nornBox] = await Promise.all([resultRow.boundingBox(), nornRow.boundingBox()]);
+  expect(resultBox!.y).toBeLessThan(nornBox!.y);
+
+  // Right rail hosts single-line Agent row (<=56px) whose details popover carries Waiting + Locate / Handoff / Reborn / Stop.
   const rail = page.locator(".app-details");
   const railRow = rail.locator('[data-rail-agent="instance-agy-6"]');
   await expect(railRow).toBeVisible();
@@ -167,32 +198,283 @@ test("right-rail Agents panel hosts Waiting and controls, desktop drops bottom c
   await expect(railToolbar.getByRole("button", { name: "Hand off antigravity:6" })).toBeVisible();
   await expect(railToolbar.getByRole("button", { name: "Reborn antigravity:6" })).toBeVisible();
   await expect(railToolbar.getByRole("button", { name: "Stop antigravity:6" })).toBeVisible();
-  // Close popover before interacting with the document row.
   await page.keyboard.press("Escape");
 
-  // 3. Hovering a block offers + (Write at block) to open an inline REPL staging buffer (Edit != Eval).
+  const provenanceBar = resultRow.getByTestId("document-provenance-bar");
+  await expect(provenanceBar).toContainText("把底部输入框和胶囊干掉");
+  await expect(provenanceBar).not.toContainText(E2E_USER_SENDER.label);
+  await provenanceBar.getByRole("button").click();
+  await expect(resultRow.getByTestId("document-provenance-expanded")).toContainText("原请求折成单行来历");
+
+  // 3. `/goal` command block shows GoalCommandReceiptBar and supports `Modify and re-run command` (`after:<id>`).
+  await expect(goalRow.getByTestId("goal-command-receipt")).toContainText("Goal set");
+  await expect(goalRow.getByTestId("goal-command-receipt")).toContainText("@antigravity:6");
+
+  // Short document: tail draft sits directly under the last block (< 40px gap) with blank paper below.
+  const [goalBox, tailBox, timelineBox] = await Promise.all([
+    goalRow.boundingBox(),
+    tailSlot.boundingBox(),
+    page.locator(".app-message-timeline").boundingBox(),
+  ]);
+  const gapAfterLastBlock = tailBox!.y - (goalBox!.y + goalBox!.height);
+  expect(gapAfterLastBlock).toBeGreaterThanOrEqual(0);
+  expect(gapAfterLastBlock).toBeLessThan(40);
+  expect(timelineBox!.y + timelineBox!.height - (tailBox!.y + tailBox!.height)).toBeGreaterThan(120);
+
+  await page.screenshot({ path: "/tmp/shot-repl-provenance-and-goal.png" });
+  await page.screenshot({ path: testInfo.outputPath("repl-provenance-and-goal.png") });
+
+  // 4. `+ Write at block` opens pure-paper inline draft (`Edit != Eval` on multi-line, `underMessageId` payload).
   await resultRow.hover();
   await resultRow.getByRole("button", { name: "Write at block" }).click();
   const inlineSlot = resultRow.locator('[data-document-inline-composer="m-result-4"]');
   await expect(inlineSlot).toBeVisible();
+  const inlineNoShadow = await inlineSlot.locator(".app-composer-box").evaluate((el) => {
+    const shadow = getComputedStyle(el).boxShadow;
+    return shadow === "none" || shadow.split(/,(?![^(]*\))/u).every((part) => /0px 0px 0px 0px/u.test(part));
+  });
+  expect(inlineNoShadow).toBe(true);
+
   const inlineEditor = inlineSlot.locator(".composer-textarea").first();
-  await inlineEditor.fill("@claude 精简第二节措辞");
-
-  await page.screenshot({ path: testInfo.outputPath("rail-agents-and-inline-repl.png") });
-
+  await inlineEditor.focus();
+  await inlineEditor.fill("@claude 精简第二节措辞\n保持无阴影纯纸面");
+  await inlineEditor.press("End");
+  // Plain Enter on a multi-line draft inserts a newline instead of prematurely sending (`Edit != Eval`).
   await inlineEditor.press("Enter");
+  await page.keyboard.type("第三行补充验证");
+  expect(await fixtureRequestBodies(page, "doc-inline-send")).toHaveLength(0);
+
+  await page.screenshot({ path: "/tmp/shot-repl-explicit-eval.png" });
+  await page.screenshot({ path: testInfo.outputPath("repl-explicit-eval.png") });
+
+  await inlineSlot.locator('[data-action="eval-draft"]').click();
   await expect.poll(async () => (await fixtureRequestBodies(page, "doc-inline-send")).map((b) => ({
-    body: b.body,
+    body: String(b.body).trim(),
+    underMessageId: b.underMessageId,
     replyToMessageId: b.replyToMessageId,
   }))).toEqual([{
-    body: "@claude 精简第二节措辞",
-    replyToMessageId: "m-result-4",
+    body: "@claude 精简第二节措辞\n保持无阴影纯纸面\n第三行补充验证",
+    underMessageId: "m-result-4",
+    replyToMessageId: undefined,
   }]);
   await expect(inlineSlot).toHaveCount(0);
 
-  // 4. Opening the right-rail popover and clicking Handoff populates the composer!
+  // 5. Fork-and-Eval re-run on `/goal` command block pre-fills `After block` draft and posts `afterMessageId`.
+  await goalRow.hover();
+  await goalRow.getByRole("button", { name: "Modify and re-run command" }).click();
+  const rerunSlot = goalRow.locator('[data-document-inline-composer="m-goal-5"]');
+  await expect(rerunSlot).toHaveAttribute("data-document-placement", "after");
+  const rerunEditor = rerunSlot.locator(".composer-textarea").first();
+  await expectDraft(rerunEditor, "@antigravity:6 /goal 完成 REPL Web 半边并上线 beta");
+  await rerunEditor.fill("@antigravity:6 /goal replace 完成 REPL Web 半边并实测截图");
+  await rerunSlot.locator('[data-action="eval-draft"]').click();
+
+  await expect.poll(async () => (await fixtureRequestBodies(page, "doc-inline-send")).at(-1)).toMatchObject({
+    body: "@antigravity:6 /goal replace 完成 REPL Web 半边并实测截图",
+    afterMessageId: "m-goal-5",
+  });
+  await expect(goalRow.getByTestId("goal-command-receipt")).toContainText("Goal set");
+
+  // 6. Opening the right-rail popover and clicking Handoff populates the desktop tail draft.
   await railRow.locator('[data-rail-agent-details-trigger="instance-agy-6"]').click();
   await rail.getByRole("toolbar", { name: "Controls for antigravity:6" }).getByRole("button", { name: "Hand off antigravity:6" }).click();
-  const tailComposer = page.locator(".app-composer .composer-textarea").first();
-  await expect(tailComposer).toHaveText("@antigravity:6:handoff:@");
+  await expectDraft(tailSlot.locator(".composer-textarea").first(), "@antigravity:6:handoff:@");
+});
+
+test("writing under block #40 keeps the viewport at block #40 and places the new block directly below it (P0-4)", async ({ page }) => {
+  const count = 60;
+  const channel = {
+    ...E2E_CHANNEL,
+    messageCount: count,
+    lastMessageSequence: count,
+    updatedAt: at(55),
+  };
+  const messages = Array.from({ length: count }, (_unused, index) => {
+    const seq = index + 1;
+    return {
+      messageId: `m-${seq}`,
+      channelId: channel.id,
+      sequence: seq,
+      body: `Section block #${seq}: architectural note for item ${seq} with enough prose height to scroll naturally.`,
+      sentAt: new Date(Date.UTC(2026, 11, 1, 20, seq % 60, Math.floor(seq / 60))).toISOString(),
+      from: seq % 2 === 0 ? agentSender : E2E_USER_SENDER,
+    };
+  });
+
+  const insertedUnder40 = {
+    messageId: "m-under-40",
+    channelId: channel.id,
+    sequence: 61,
+    position: messagePositionBetween(defaultMessagePosition(40), defaultMessagePosition(41)).position,
+    parentMessageId: "m-40",
+    body: "Follow-up instruction anchored directly under block #40.",
+    sentAt: new Date(Date.UTC(2026, 11, 1, 22, 30, 0)).toISOString(),
+    from: E2E_USER_SENDER,
+  };
+
+  await installWorkspaceStubs(page, { spaces: [E2E_SPACE], channels: [channel] });
+  await fixtureJson(page, "long-doc-history", `**/api/xmatrix/channels/${channel.id}/history**`, {
+    hasMore: false,
+    messages,
+  });
+  await fixtureJson(
+    page,
+    "send-under-40",
+    new RegExp(`/api/xmatrix/channels/${channel.id}/messages$`, "u"),
+    { message: insertedUnder40 },
+    { method: "POST" },
+  );
+  await fixtureRule(page, {
+    id: "ignore-read",
+    pattern: `**/api/xmatrix/channels/${channel.id}/read`,
+    method: "POST",
+    responder: { kind: "json", status: 200, body: { ok: true } },
+  });
+
+  await page.goto("/app/personal-sspaceperso/channels/general-cchannelgen");
+  await conversationOpened(page);
+
+  const row40 = page.locator('[id="message:m-40"]');
+  const row41 = page.locator('[id="message:m-41"]');
+  await page.locator(".app-message-timeline").hover();
+  for (let step = 0; step < 16; step += 1) {
+    const inView = (await row40.count()) > 0 && await row40.evaluate((el) => {
+      const r = el.getBoundingClientRect();
+      return r.top >= 80 && r.bottom <= window.innerHeight - 120;
+    }).catch(() => false);
+    if (inView) break;
+    await page.mouse.wheel(0, -420);
+    await page.waitForTimeout(60);
+  }
+  await expect(row40).toBeVisible();
+  await expect(row40).toBeInViewport();
+
+  const beforeScroll = await page.locator(".app-message-timeline").evaluate((el) => ({
+    scrollTop: el.scrollTop,
+    maxScrollTop: el.scrollHeight - el.clientHeight,
+  }));
+  expect(beforeScroll.scrollTop).toBeLessThan(beforeScroll.maxScrollTop - 250);
+
+  await row40.hover();
+  await row40.getByRole("button", { name: "Write at block" }).click();
+  const inlineSlot = row40.locator('[data-document-inline-composer="m-40"]');
+  await inlineSlot.locator(".composer-textarea").first().fill(insertedUnder40.body);
+  await inlineSlot.locator('[data-action="eval-draft"]').click();
+
+  const insertedRow = page.locator('[id="message:m-under-40"]');
+  await expect(insertedRow).toBeVisible();
+  await expect(row40).toBeInViewport();
+
+  const afterScroll = await page.locator(".app-message-timeline").evaluate((el) => ({
+    scrollTop: el.scrollTop,
+    maxScrollTop: el.scrollHeight - el.clientHeight,
+  }));
+  // Viewport stays anchored around block #40 and is NOT yanked to the bottom of the 60-block document.
+  expect(afterScroll.scrollTop).toBeLessThan(afterScroll.maxScrollTop - 250);
+
+  const [box40, boxInserted, box41] = await Promise.all([
+    row40.boundingBox(),
+    insertedRow.boundingBox(),
+    row41.boundingBox(),
+  ]);
+  expect(boxInserted!.y).toBeGreaterThan(box40!.y);
+  expect(boxInserted!.y).toBeLessThan(box41!.y);
+
+  // Scrolling up to block #20 scrolls the tail draft out of the viewport; Jump to end and End return and focus it.
+  const tailSlot = page.locator(".app-message-timeline [data-testid='document-tail-slot']");
+  const tailEditor = tailSlot.locator(".composer-textarea").first();
+  const row20 = page.locator('[id="message:m-20"]');
+  const scrollToRow20 = async () => {
+    await page.locator(".app-message-timeline").hover();
+    for (let step = 0; step < 30; step += 1) {
+      const inView = (await row20.count()) > 0 && await row20.evaluate((el) => {
+        const r = el.getBoundingClientRect();
+        return r.top >= 80 && r.bottom <= window.innerHeight - 120;
+      }).catch(() => false);
+      if (inView) break;
+      await page.mouse.wheel(0, -480);
+      await page.waitForTimeout(50);
+    }
+    await expect(row20).toBeInViewport();
+  };
+
+  await scrollToRow20();
+  await expect(tailSlot).not.toBeInViewport();
+  const jumpToTail = page.getByTestId("timeline-jump-to-tail");
+  await expect(jumpToTail).toBeVisible();
+
+  await jumpToTail.click();
+  await expect(tailSlot).toBeInViewport();
+  await expect(tailEditor).toBeFocused();
+
+  await scrollToRow20();
+  await expect(tailSlot).not.toBeInViewport();
+  await row20.click();
+  await page.keyboard.press("End");
+  await expect(tailSlot).toBeInViewport();
+  await expect(tailEditor).toBeFocused();
+});
+
+test("3-block short document hugs the last block (< 40px), and live arrivals at the tail keep the draft visible and focused", async ({ page }) => {
+  const space = workingAgentsSpace(1, "tail-flow");
+  const send = await openWorkingAgentsSpace(
+    page,
+    space,
+    channelHistory(3, "short-doc", (row) => `Short document block ${row}`),
+    "Short document block 3",
+  );
+
+  const tailSlot = page.locator(".app-message-timeline [data-testid='document-tail-slot']");
+  const tailEditor = tailSlot.locator(".composer-textarea").first();
+  const row3 = page.locator('[id="message:short-doc-3"]');
+  await expect(row3).toBeVisible();
+  await expect(tailSlot).toBeInViewport();
+
+  const [row3Box, tailBox, timelineBox] = await Promise.all([
+    row3.boundingBox(),
+    tailSlot.boundingBox(),
+    page.locator(".app-message-timeline").boundingBox(),
+  ]);
+  const distanceFromLastBlock = tailBox!.y - (row3Box!.y + row3Box!.height);
+  expect(distanceFromLastBlock).toBeGreaterThanOrEqual(0);
+  expect(distanceFromLastBlock).toBeLessThan(40);
+  expect(timelineBox!.y + timelineBox!.height - (tailBox!.y + tailBox!.height)).toBeGreaterThan(200);
+  await expect(page.getByTestId("timeline-jump-to-tail")).toHaveCount(0);
+
+  await tailEditor.focus();
+  await page.keyboard.type("tail draft stays focused");
+  await expect(tailEditor).toBeFocused();
+
+  const agent = space.agents[0]!;
+  for (let seq = 4; seq <= 18; seq += 1) {
+    send({
+      type: "channel_message_received",
+      message: {
+        messageId: `short-doc-${seq}`,
+        channelId: E2E_CHANNEL.id,
+        sequence: seq,
+        body: `Live block ${seq}: incoming analysis section appended above the tail draft while the reader rests at the end.`,
+        sentAt: new Date(Date.parse(E2E_NOW) + seq * 1_000).toISOString(),
+        reactions: [],
+        annotations: [],
+        attachments: [],
+        from: {
+          kind: "agent",
+          label: agent.name,
+          userId: "e2e-user",
+          email: agent.email,
+          identityId: agent.id,
+          instanceId: agent.instances[0]!.id,
+          channelInstanceId: "1",
+          instanceLabel: agent.instances[0]!.label,
+        },
+      },
+    });
+  }
+
+  await expect(page.locator('[id="message:short-doc-18"]')).toBeVisible();
+  await expect(tailSlot).toBeInViewport();
+  await expect(tailEditor).toBeFocused();
+  await page.keyboard.type("!");
+  await expectDraft(tailEditor, "tail draft stays focused!");
 });

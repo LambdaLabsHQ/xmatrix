@@ -1,7 +1,7 @@
 "use client";
 
 import { memo, useEffect, useRef, useState } from "react";
-import { Check, Copy, MoreHorizontal, Pencil, Plus, Reply, SmilePlus, Trash2 } from "lucide-react";
+import { Check, Copy, MoreHorizontal, Pencil, Plus, Reply, RotateCcw, SmilePlus, Trash2 } from "lucide-react";
 
 import { PaperPopover } from "@/components/ui/material-surfaces";
 import { cn } from "@/lib/utils";
@@ -43,6 +43,7 @@ export const MessageHoverToolbar = memo(function MessageHoverToolbar({
   onCopy,
   onReply,
   onWriteAtBlock,
+  onRerunCommand,
   onReact,
   onEdit,
   onRecall,
@@ -52,6 +53,7 @@ export const MessageHoverToolbar = memo(function MessageHoverToolbar({
   onCopy: () => void;
   onReply: () => void;
   onWriteAtBlock?: () => void;
+  onRerunCommand?: () => void;
   onReact: (emoji: string) => void;
   onEdit?: () => void;
   onRecall?: () => void;
@@ -164,6 +166,18 @@ export const MessageHoverToolbar = memo(function MessageHoverToolbar({
             onClick={onWriteAtBlock}
           >
             <Plus className="size-3" />
+          </button>
+        )}
+        {onRerunCommand && (
+          <button
+            type="button"
+            title="Modify and re-run command"
+            aria-label="Modify and re-run command"
+            data-action="rerun-command"
+            className={BUTTON_CLASS_NAME}
+            onClick={onRerunCommand}
+          >
+            <RotateCcw className="size-3" />
           </button>
         )}
         <button type="button" title="Reply (R)" aria-label="Reply" className={BUTTON_CLASS_NAME} onClick={onReply}>

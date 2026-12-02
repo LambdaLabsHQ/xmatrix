@@ -1,5 +1,16 @@
 # Release Updates
 
+## Unreleased: REPL Web document blocks — desktop tail paper draft, single `position` total order, in-place prompt provenance collapse, `Edit ≠ Eval`, and `/goal` receipts + fork re-run
+
+Channels on desktop Web complete the transition from a chat stream with a floating bottom input box to an executable living document:
+
+- **Desktop removes bottom floating input box (`tailSlot`)**: on desktop main Channel views, the floating bottom glass composer capsule is retired; opening a Channel places the caret directly in a flat-paper left-rule draft block at the tail of the document stream, while mobile viewports preserve the bottom composer.
+- **Single total order (`position ?? defaultMessagePosition(sequence), messageId`) & stay-in-place `after:` / `under:`**: Web history (`order=position` on `user_focus_channel` and initial `/history`), pending `OutgoingMessage`s, and `buildTimeline` share one total order (`compareHistoryOrder`) so blocks written `under:` or `after:` an earlier block (e.g. block #40) stay anchored there instead of jumping to the bottom by `sentAt`, without yanking the reader's scroll position.
+- **Single-item internal collapse (`DocumentProvenanceBar`)**: when an Agent block sits directly under a concise human prompt in document order, the prompt retires into a single-line expandable `↳` provenance bar above the resulting block with zero chat-style author prefix.
+- **Pure-paper inline block draft (`Edit ≠ Eval`) & command fork re-run**: `+` (`Write at block`) opens a flat-paper left-rule draft (`Under block` / `After block`) with zero nested glass box; single-line conversational drafts run on `Enter`, while multi-line drafts, fenced code / `norn` blocks, and REPL command blocks keep plain `Enter` as newline edit and evaluate via `Eval` or `Cmd/Ctrl+Enter`. Visible `/goal` command statements render `GoalCommandReceiptBar` alongside `/model`, `/effort`, `handoff`, `reborn`, and `stop`, and hovering any command block offers `Modify and re-run command` to open a pre-filled `after:<id>` draft without overwriting the historical receipt.
+
+Web only. Recovery is a CI-validated beta reverting this change.
+
 ## Unreleased: block moves (`⟦move⟧` with provenance and one-step revert) and execution-scoped progress reply coalescing
 
 Adds server-authoritative block repositioning with provenance and runtime-enforced coalescing of in-execution progress updates (backend and CLI only; no Web changes):

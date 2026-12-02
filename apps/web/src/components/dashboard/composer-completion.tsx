@@ -170,6 +170,8 @@ export function handleComposerTextareaKeyDown(
     handleCompletionKeyDown: (event: ComposerKeyEvent) => boolean;
     onSend: () => void;
     onEscape?: () => void;
+    /** When true (multi-line, fenced code, or REPL command block), plain Enter inserts a newline and Cmd/Ctrl+Enter evaluates. */
+    explicitEval?: boolean;
   }
 ): boolean {
   if (options.handleCompletionKeyDown(event)) return true;
@@ -181,10 +183,20 @@ export function handleComposerTextareaKeyDown(
     options.onEscape();
     return true;
   }
-  if (event.key === "Enter" && !event.shiftKey && !composing) {
-    event.preventDefault();
-    options.onSend();
-    return true;
+  if (event.key === "Enter" && !composing) {
+    if (options.explicitEval) {
+      if (event.metaKey || event.ctrlKey) {
+        event.preventDefault();
+        options.onSend();
+        return true;
+      }
+      return false;
+    }
+    if (!event.shiftKey) {
+      event.preventDefault();
+      options.onSend();
+      return true;
+    }
   }
   return false;
 }
