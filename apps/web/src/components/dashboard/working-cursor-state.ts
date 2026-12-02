@@ -155,13 +155,13 @@ export function formatWorkingCursorAction(
  */
 const WORKING_CURSOR_PALETTE = [
   "#d46a3c", // Claude warm terracotta-orange
-  "#3668c4", // Codex cobalt blue
-  "#287f62", // Cursor emerald green
-  "#7c4fb3", // Gemini violet purple
-  "#c04372", // Grok crimson magenta
-  "#4d7226", // forest olive
-  "#1c7487", // ocean cyan
-  "#8f5b22", // burnt umber
+  "#2563eb", // Codex vivid cobalt blue
+  "#059669", // Cursor vivid emerald green
+  "#7c3aed", // Gemini vivid violet purple
+  "#db2777", // Grok vivid crimson magenta
+  "#0891b2", // ocean cyan-teal
+  "#d97706", // vivid amber-gold
+  "#e11d48", // rose crimson
 ] as const;
 
 const VENDOR_PREFERRED_SLOTS: ReadonlyArray<readonly [RegExp, number]> = [
@@ -171,6 +171,41 @@ const VENDOR_PREFERRED_SLOTS: ReadonlyArray<readonly [RegExp, number]> = [
   [/^gemini\b/i, 3],
   [/^grok\b/i, 4],
 ];
+
+const OPAQUE_UUID_ACTOR_PATTERN = /^(?:agent:|user:)?(?:[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}|[0-9a-f]{32})(?::\S+)?$/iu;
+
+/**
+ * True when `value` is an internal UUID / channel-instance identifier (such as
+ * `d2efd7ec-f81b-21e8-0d96-169886005dad:8`) that must never be shown as a human-facing
+ * cursor flag label.
+ */
+export function isOpaqueWorkingActorId(value: string | null | undefined): boolean {
+  const trimmed = value?.trim().replace(/^@+/, "") ?? "";
+  if (!trimmed) return true;
+  return OPAQUE_UUID_ACTOR_PATTERN.test(trimmed);
+}
+
+function cleanActorNameCandidate(value: string | null | undefined): string | undefined {
+  const cleaned = value?.trim().replace(/^@+/, "") ?? "";
+  return cleaned && !isOpaqueWorkingActorId(cleaned) ? cleaned : undefined;
+}
+
+/**
+ * Resolves a human-readable display name (`agentName:instance` or person name) for a
+ * working-presence record, preferring live Channel presence / roster resolution over
+ * wire `actor.name` and guaranteeing raw channel/instance UUIDs never leak to the UI.
+ */
+export function resolveWorkingActorDisplayName(
+  record: WorkingPresenceRecord,
+  resolveActorName?: (record: WorkingPresenceRecord) => string | undefined,
+): string {
+  return (
+    cleanActorNameCandidate(resolveActorName?.(record))
+    ?? cleanActorNameCandidate(record.actor.name)
+    ?? cleanActorNameCandidate(record.actor.id)
+    ?? (record.actor.kind === "user" ? "Member" : "Agent")
+  );
+}
 
 function preferredWorkingCursorSlot(actorKey: string, actorName?: string): number {
   const cleanName = actorName?.trim().replace(/^@+/, "") ?? "";
@@ -190,6 +225,7 @@ function preferredWorkingCursorSlot(actorKey: string, actorName?: string): numbe
  */
 export function assignWorkingCursorColors(
   records: readonly WorkingPresenceRecord[],
+  options?: { readonly resolveActorName?: (record: WorkingPresenceRecord) => string | undefined },
 ): ReadonlyMap<string, string> {
   const byActor = new Map<string, WorkingPresenceRecord>();
   for (const record of records) {
@@ -204,7 +240,8 @@ export function assignWorkingCursorColors(
   const usedSlots = new Set<number>();
   const colors = new Map<string, string>();
   for (const [actorKey, record] of ordered) {
-    const preferred = preferredWorkingCursorSlot(actorKey, record.actor.name);
+    const resolvedName = resolveWorkingActorDisplayName(record, options?.resolveActorName);
+    const preferred = preferredWorkingCursorSlot(actorKey, resolvedName);
     let chosen = preferred;
     for (let offset = 0; offset < WORKING_CURSOR_PALETTE.length; offset += 1) {
       const candidate = (preferred + offset) % WORKING_CURSOR_PALETTE.length;
@@ -235,21 +272,103 @@ function workingCursorColor(
   return resolveWorkingCursorColor(record.actor, actorColors);
 }
 
-/**
- * Finds the common prefix length between a block's pre-edit text and its current text
- * so in-place appends/rewrites tint only the newly written segment (e.g. `2.4 ✓`).
- */
-export function collaborativeInkStartOffset(previousBody: string | undefined, currentBody: string): number {
-  if (!previousBody || previousBody === currentBody) return 0;
-  const max = Math.min(previousBody.length, currentBody.length);
-  let idx = 0;
-  while (idx < max && previousBody.charCodeAt(idx) === currentBody.charCodeAt(idx)) {
-    idx += 1;
-  }
-  // If almost the whole line changed (prefix < 4 chars), tint the full rewritten text.
-  return idx >= 4 && idx < currentBody.length ? idx : 0;
+export interface CollaborativeInkRange {
+  readonly start: number;
+  readonly end: number;
 }
 
+/**
+ * Isolates the changed `[start, end)` span between `previousBody` and `currentBody`
+ * using both common prefix and common suffix so mid-block in-place edits tint only
+ * the modified span and place the collaborative caret right at the edit point.
+ */
+export function collaborativeInkRange(previousBody: string | undefined, currentBody: string): CollaborativeInkRange {
+  if (!previousBody) return { start: 0, end: currentBody.length };
+  if (previousBody === currentBody) return { start: 0, end: currentBody.length };
+
+  const minLen = Math.min(previousBody.length, currentBody.length);
+  let prefix = 0;
+  while (prefix < minLen && previousBody.charCodeAt(prefix) === currentBody.charCodeAt(prefix)) {
+    prefix += 1;
+  }
+  if (prefix > 0 && prefix < currentBody.length) {
+    const code = currentBody.charCodeAt(prefix);
+    if (code >= 0xdc00 && code <= 0xdfff) prefix -= 1;
+  }
+
+  let suffix = 0;
+  const maxSuffix = minLen - prefix;
+  while (
+    suffix < maxSuffix &&
+    previousBody.charCodeAt(previousBody.length - 1 - suffix) === currentBody.charCodeAt(currentBody.length - 1 - suffix)
+  ) {
+    suffix += 1;
+  }
+  if (suffix > 0 && currentBody.length - suffix < currentBody.length) {
+    const code = currentBody.charCodeAt(currentBody.length - suffix);
+    if (code >= 0xdc00 && code <= 0xdfff) suffix -= 1;
+  }
+
+  const start = prefix >= 4 ? prefix : 0;
+  const end = suffix >= 4 && currentBody.length - suffix >= start
+    ? currentBody.length - suffix
+    : currentBody.length;
+  // If an in-place edit only deleted characters (empty span), place the caret at `start`.
+  return { start, end };
+}
+
+/**
+ * Maps a raw Markdown `[rawStart, rawEnd)` edit range onto the concatenated rendered
+ * text of its HAST tree by aligning characters forward from the start and backward from
+ * the end (skipping raw Markdown syntax such as `#`, `*`, `_`, `` ` ``, extra `\n`, and
+ * link destinations). Runs in O(n) with zero extra Markdown parsing.
+ */
+export function mapRawRangeToRendered(
+  rawText: string,
+  renderedText: string,
+  rawStart: number,
+  rawEnd: number,
+): CollaborativeInkRange {
+  if (rawStart <= 0 && rawEnd >= rawText.length) {
+    return { start: 0, end: renderedText.length };
+  }
+
+  let r = 0;
+  let v = 0;
+  const clampedStart = Math.max(0, Math.min(rawStart, rawText.length));
+  while (r < clampedStart && v < renderedText.length) {
+    if (rawText.charCodeAt(r) === renderedText.charCodeAt(v)) {
+      r += 1;
+      v += 1;
+    } else if (renderedText.charCodeAt(v) === 10 && rawText.charCodeAt(r) !== 10) {
+      // HAST may insert a single structural newline between elements that wasn't at this raw char.
+      v += 1;
+    } else {
+      r += 1;
+    }
+  }
+  const start = v;
+
+  const clampedEnd = Math.max(clampedStart, Math.min(rawEnd, rawText.length));
+  if (clampedEnd >= rawText.length) {
+    return { start, end: renderedText.length };
+  }
+
+  let rb = rawText.length - 1;
+  let vb = renderedText.length - 1;
+  while (rb >= clampedEnd && vb >= start) {
+    if (rawText.charCodeAt(rb) === renderedText.charCodeAt(vb)) {
+      rb -= 1;
+      vb -= 1;
+    } else if (renderedText.charCodeAt(vb) === 10 && rawText.charCodeAt(rb) !== 10) {
+      vb -= 1;
+    } else {
+      rb -= 1;
+    }
+  }
+  const end = Math.max(start, vb + 1);
+  return { start, end };
+}
 function pickPrimaryWorkingCursor(
   records: readonly WorkingPresenceRecord[],
   currentUserId?: string | null,
@@ -274,6 +393,8 @@ function pickPrimaryWorkingCursor(
 export interface WorkingCursorBlockPresentation {
   readonly text: string;
   readonly actorName: string;
+  readonly actorId: string;
+  readonly verbText: string;
   readonly waitingOnViewer: boolean;
   readonly color: string;
   readonly actorKind: "agent" | "user";
@@ -286,34 +407,9 @@ export interface WorkingCursorPresentationOptions {
   readonly actorColors?: ReadonlyMap<string, string>;
 }
 
-const RAW_WORKING_ACTOR_ID_RE = /^(?:[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}(?::\S+)?|user:[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})$/iu;
-
-function cleanActorNameCandidate(value: string | undefined): string | undefined {
-  if (!value) return undefined;
-  const cleaned = value.trim().replace(/^@+/, "");
-  if (!cleaned || RAW_WORKING_ACTOR_ID_RE.test(cleaned)) return undefined;
-  return cleaned;
-}
-
 /**
- * Resolves a human-readable display name for a working-presence actor and
- * guarantees raw channel/instance UUIDs (`d2efd7ec-...:8`) never leak into UI.
- */
-export function resolveWorkingActorDisplayName(
-  record: WorkingPresenceRecord,
-  resolveActorName?: (record: WorkingPresenceRecord) => string | undefined,
-): string {
-  return (
-    cleanActorNameCandidate(record.actor.name)
-    ?? cleanActorNameCandidate(resolveActorName?.(record))
-    ?? cleanActorNameCandidate(record.actor.id)
-    ?? (record.actor.kind === "user" ? "Member" : "Agent")
-  );
-}
-
-/**
- * Full block-level collaborative cursor presentation (left vertical bar color,
- * top-left flag text, waiting highlight, and inline blinking caret flag) shared
+ * Full block-level collaborative cursor presentation (inline breathing caret,
+ * persistent flag with avatar + actor name + verb, and waiting highlight) shared
  * by both Agent and Human cursors.
  */
 export function workingCursorBlockPresentation(
@@ -336,6 +432,9 @@ export function workingCursorBlockPresentation(
     case "thinking":
       verbText = "思考中";
       break;
+    case "tool":
+      verbText = primary.object?.trim() ? primary.object.trim().slice(0, 28) : "运行工具";
+      break;
     case "reading":
       verbText = "在看";
       break;
@@ -351,6 +450,8 @@ export function workingCursorBlockPresentation(
   return {
     text: `${rawName} ${verbText}${suffix}`,
     actorName: rawName,
+    actorId: primary.actor.id,
+    verbText: `${verbText}${suffix}`,
     waitingOnViewer,
     color: workingCursorColor(primary, options?.actorColors),
     actorKind: primary.actor.kind,

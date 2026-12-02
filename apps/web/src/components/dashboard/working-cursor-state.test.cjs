@@ -7,17 +7,20 @@ const {
   applyWorkingPresenceRecord,
   assignWorkingCursorColors,
   buildOffscreenActivityItems,
-  collaborativeInkStartOffset,
+  collaborativeInkRange,
   computeOffscreenRailPosition,
+  mapRawRangeToRendered,
   createWorkingCursorStore,
   formatWorkingCursorAction,
   formatWorkingCursorElapsed,
   isCursorOnOwnWorkRow,
   isOffscreenNotablePresence,
+  isOpaqueWorkingActorId,
   isWorkingCursorWaitingOnViewer,
   NO_WORKING_CURSORS,
   partitionWorkingCursorsByViewport,
   pruneExpiredHumanWorkingPresence,
+  resolveWorkingActorDisplayName,
   workingCursorBlockPresentation,
 } = require("./working-cursor-state.ts");
 
@@ -251,15 +254,32 @@ test("assignWorkingCursorColors gives every simultaneous active actor a distinct
   assert.notEqual(p0?.color, p1?.color);
 });
 
-test("collaborativeInkStartOffset isolates appended suffixes while highlighting full rewrites", () => {
-  assert.equal(
-    collaborativeInkStartOffset("Mobile · Codex — merged, TestFlight ", "Mobile · Codex — merged, TestFlight 2.4 ✓"),
-    "Mobile · Codex — merged, TestFlight ".length,
-  );
-  assert.equal(collaborativeInkStartOffset("None yet.", "iOS Safari drops the socket on resume."), 0);
-  assert.equal(collaborativeInkStartOffset(undefined, "Fresh line"), 0);
+test("collaborativeInkRange isolates appended suffixes and mid-block edits while highlighting full rewrites", () => {
+  const appended = collaborativeInkRange("Mobile · Codex — merged, TestFlight ", "Mobile · Codex — merged, TestFlight 2.4 ✓");
+  assert.deepEqual(appended, {
+    start: "Mobile · Codex — merged, TestFlight ".length,
+    end: "Mobile · Codex — merged, TestFlight 2.4 ✓".length,
+  });
+  assert.deepEqual(collaborativeInkRange("None yet.", "iOS Safari drops the socket on resume."), {
+    start: 0,
+    end: "iOS Safari drops the socket on resume.".length,
+  });
+  assert.deepEqual(collaborativeInkRange(undefined, "Fresh line"), { start: 0, end: "Fresh line".length });
+
+  const before = "Paragraph one stays put.\n\nStatus: pending review.\n\nParagraph three stays put.";
+  const after = "Paragraph one stays put.\n\nStatus: shipped to beta.\n\nParagraph three stays put.";
+  const range = collaborativeInkRange(before, after);
+  assert.equal(after.slice(range.start, range.end), "shipped to beta");
 });
 
+test("mapRawRangeToRendered aligns raw Markdown edit offsets to rendered HAST text across formatting", () => {
+  const before = "### **Summary**\n\nStatus: **pending review**.\n\nFooter [link](https://example.com).";
+  const after = "### **Summary**\n\nStatus: **shipped to beta**.\n\nFooter [link](https://example.com).";
+  const rawRange = collaborativeInkRange(before, after);
+  const rendered = "Summary\nStatus: shipped to beta.\nFooter link.";
+  const mapped = mapRawRangeToRendered(after, rendered, rawRange.start, rawRange.end);
+  assert.equal(rendered.slice(mapped.start, mapped.end), "shipped to beta");
+});
 test("isCursorOnOwnWorkRow suppresses duplicate tag only on the Agent's own live work row", () => {
   const rec = { actor: { kind: "agent", id: "inst-6", name: "antigravity:6" }, blockId: "work-1", verb: "thinking", since: 1_000 };
   assert.equal(isCursorOnOwnWorkRow({ isLiveWork: true, senderInstanceId: "inst-6", author: "antigravity:6" }, rec), true);
@@ -392,4 +412,39 @@ test("working cursor never leaks raw channel:instance UUIDs and backfills names 
   });
   const rec2 = store.recordFor({ kind: "agent", id: rawId2 });
   assert.equal(rec2?.actor.name, "antigravity:9");
+});
+
+test("cursor presentation resolves agentName:instance, includes verbText, uses vivid colors, and never leaks raw channel UUID instanceIds", () => {
+  const uuidInstance = "d2efd7ec-f81b-21e8-0d96-169886005dad:8";
+  assert.equal(isOpaqueWorkingActorId(uuidInstance), true);
+  assert.equal(isOpaqueWorkingActorId("antigravity:8"), false);
+
+  const crossBlockRecord = {
+    actor: { kind: "agent", id: uuidInstance },
+    blockId: "msg-other-author",
+    verb: "writing",
+    since: 1_000,
+  };
+  const resolved = workingCursorBlockPresentation([crossBlockRecord], "user-me", {
+    resolveActorName: (rec) => (rec.actor.id === uuidInstance ? "antigravity:8" : undefined),
+  });
+  assert.equal(resolved?.actorName, "antigravity:8");
+  assert.equal(resolved?.verbText, "正在写");
+  assert.equal(resolved?.text, "antigravity:8 正在写");
+
+  // Even if wire actor.name itself carries a raw UUID, roster resolution wins and UUID never leaks.
+  const poisonedNameRecord = {
+    ...crossBlockRecord,
+    actor: { kind: "agent", id: uuidInstance, name: uuidInstance },
+  };
+  assert.equal(resolveWorkingActorDisplayName(poisonedNameRecord, () => "claude:7"), "claude:7");
+  const colors = assignWorkingCursorColors([poisonedNameRecord], {
+    resolveActorName: () => "claude:7",
+  });
+  assert.equal(colors.get(`agent:${uuidInstance}`), "#d46a3c");
+
+  // Even when roster has not hydrated yet, raw UUID must never leak to the flag.
+  const unresolved = workingCursorBlockPresentation([poisonedNameRecord], "user-me");
+  assert.equal(unresolved?.actorName, "Agent");
+  assert.ok(!unresolved?.text.includes("d2efd7ec"));
 });

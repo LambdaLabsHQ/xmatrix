@@ -2,14 +2,16 @@
 
 import { createContext, memo, useContext, useState } from "react";
 import { ChevronRight, Loader2, Square, Terminal } from "lucide-react";
-import { pageAuthorColor, type ChannelActivity } from "@xmatrix/protocol";
+import { type ChannelActivity, type FaceOf } from "@xmatrix/protocol";
 import { AnimatedIcon } from "@/components/ui/animated-icon";
 import { cn } from "@/lib/utils";
 import { AGENT_WORK_ACTION_CLASS, useNow } from "./agent-work-intent";
 import { WORK_FOLD, WORK_FOLD_HEAD, WorkActivityFold, WorkFoldSteps } from "./conversation-activity-row";
+import { Face } from "./face";
 import { DiffStatSummary, sumStepDiffStats } from "./unified-diff-view";
 import { useInstanceLiveProgress } from "./use-channel-live";
 import { mergePersistedAndLiveSteps, summarizeWorkSteps, workTallyLine } from "./work-activity-summary";
+import { resolveWorkingCursorColor } from "./working-cursor-state";
 
 /**
  * Stops an Instance from the row that shows its work. Provided by the
@@ -134,6 +136,7 @@ function LiveWorkStopButton({
 export const LiveWorkFold = memo(function LiveWorkFold({
   instanceId,
   who,
+  color,
   fallback = "Working",
   others,
   persisted,
@@ -142,7 +145,9 @@ export const LiveWorkFold = memo(function LiveWorkFold({
   onToggle,
 }: {
   instanceId: string;
-  who: { name: string };
+  who: { name: string; face?: FaceOf };
+  /** Actor's signature collaborative ink color; falls back to deterministic vendor/actor color. */
+  color?: string;
   fallback?: string;
   others?: readonly string[];
   /** Durably persisted in-progress work checkpoint, when already stored in history. */
@@ -185,11 +190,20 @@ export const LiveWorkFold = memo(function LiveWorkFold({
   const stepSummary = summarizeWorkSteps(steps);
   const isPhase = progress ? (progress.label === "Thinking" || progress.label === "Writing") : false;
   const diffSummary = sumStepDiffStats(steps);
-  const caretColor = pageAuthorColor({ kind: "agent", id: instanceId });
+  const caretColor = color ?? resolveWorkingCursorColor({ kind: "agent", id: instanceId, name: who.name });
   const statusSummaryTitle = runningTally ? `${runningTally} · ${step}` : step;
   const actionsLabel = actions > 0 ? `${actions} ${actions === 1 ? "action" : "actions"}` : "";
   const head = (
     <>
+      {who.face && (
+        <Face
+          of={who.face}
+          size="xs"
+          shape="circle"
+          showKindBadge={false}
+          className="size-4! shrink-0 rounded-full"
+        />
+      )}
       <span className="min-w-0 shrink truncate font-medium text-muted-foreground">{who.name}</span>
       {elapsed ? (
         <>
@@ -209,14 +223,18 @@ export const LiveWorkFold = memo(function LiveWorkFold({
           )}
           <span className="hidden min-w-0 flex-1 truncate sm:inline" title={statusSummaryTitle}>
             <span aria-hidden="true" className="opacity-50">{" · "}</span>
-            <span role="status" aria-label={step} className={LIVE_DOING}>{step}</span>
+            <span key={step} className="inline animate-[app-message-sending-in_160ms_ease-out] motion-reduce:animate-none">
+              <span role="status" aria-label={step} className={LIVE_DOING}>{step}</span>
+            </span>
           </span>
         </>
       ) : (
         <>
           <span aria-hidden="true" className="shrink-0 opacity-50">·</span>
           <span className="min-w-0 flex-1 truncate tabular-nums" title={statusSummaryTitle}>
-            <span role="status" aria-label={step} className={LIVE_DOING}>{step}</span>
+            <span key={step} className="inline animate-[app-message-sending-in_160ms_ease-out] motion-reduce:animate-none">
+              <span role="status" aria-label={step} className={LIVE_DOING}>{step}</span>
+            </span>
           </span>
         </>
       )}
@@ -253,13 +271,15 @@ export const LiveWorkFold = memo(function LiveWorkFold({
         </span>
       </div>
       {open && hasSteps && (
-        <WorkFoldSteps
-          steps={steps}
-          activeStepIndex={isPhase ? -1 : steps.length - 1}
-          {...(isPhase && progress ? { liveTail: progress.label } : {})}
-          liveClassName={LIVE_DOING}
-          liveCaretColor={caretColor}
-        />
+        <div className="animate-[app-message-sending-in_140ms_ease-out] motion-reduce:animate-none">
+          <WorkFoldSteps
+            steps={steps}
+            activeStepIndex={isPhase ? -1 : steps.length - 1}
+            {...(isPhase && progress ? { liveTail: progress.label } : {})}
+            liveClassName={LIVE_DOING}
+            liveCaretColor={caretColor}
+          />
+        </div>
       )}
     </div>
   );

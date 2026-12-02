@@ -1,5 +1,16 @@
 # Release Updates
 
+## Unreleased: O(1) incremental streaming Markdown, cursor-attached wet-ink emergence, and mid-block diff carets
+
+Brings both streaming performance and cursor-driven document motion in Channels to peak smoothness:
+
+- **O(1) per-frame incremental streaming Markdown (`streaming-markdown-blocks.ts`)**: live-streaming replies split finalized top-level Markdown blocks from the active trailing block and reuse cached React elements for settled blocks across animation frames (`prevElement === nextElement`), eliminating `O(N²)` full-document AST re-parses and DOM reconciliation on long replies.
+- **Cursor-aware wet-ink pacing & steady typing caret (`smooth-stream-text.ts`, `collaborative-cursor.tsx`)**: syntax-safe reveal boundaries stop mid-delimiter (`**`/`__`/`~~`) and mid-link-URL (`](https://…`) flicker when buffered; the collaborative caret stays solid while actively advancing and breathes smoothly when paused; freshly revealed frontier chunks emerge from the caret's left edge (`opacity: 0.32 → 1` over `140ms ease-out`, GPU-composited) with zero invisible gap behind the cursor and bounded DOM nodes.
+- **True mid-block in-place diff carets (`collaborativeInkRange`)**: in-place edits isolate the changed `[start, end)` span via both common prefix and common suffix, tinting only the modified prose and landing the collaborative caret right at the edit point instead of the end of an unrelated trailing paragraph.
+- **Calm status & block arrival + 80ms CLI frame cadence**: `LiveWorkFold` step transitions and expansions cross-fade cleanly without shifting alignment, newly arrived blocks use a zero-shift compositor-only `160ms` settle, and CLI `FRAME_EVERY` tightens from `120ms` to `80ms` to match Pages live co-writing.
+
+Web and CLI. Recovery is a CI-validated beta reverting this change.
+
 ## Unreleased: desktop document Channels get a reading margin
 
 On desktop Web a Channel's blocks now sit 32px (at 768px, growing to 40px at 1024px and wider) from the reading column's edges instead of 20px, matching the breathing room phones got in #2414. Write-target rails, block change badges, top/bottom viewport slots, auto-fold rows, event rows, the older-history loader, the approvals dock, the desktop composer and tail draft block, and the md–xl Run status bar all keep to the same line (`--app-doc-inset`). Phones are unchanged.

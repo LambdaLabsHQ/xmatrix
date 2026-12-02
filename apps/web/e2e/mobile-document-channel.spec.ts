@@ -146,7 +146,8 @@ test("mobile document channel: idle hides run bar, generous margins, working cur
   await expect(belowEdge).toBeVisible();
   await expect(belowEdge.locator(".identity-avatar-face")).toHaveCount(1);
   await expect(belowEdge).toContainText("在等你 · 批准发布");
-  // Active block uses inline caret only (no left vertical bar before tapping Write Here).
+  // Jumping onto a block that already has an active collaborative caret must not stack
+  // an outer inset bar or legacy working-cursor side line.
   expectNoShadow(await topOldRow.evaluate((el) => getComputedStyle(el).boxShadow));
   await expect(topOldRow.locator("[data-working-cursor-line], [data-write-target-line]")).toHaveCount(0);
 
@@ -169,7 +170,7 @@ test("mobile document channel: idle hides run bar, generous margins, working cur
   expectNoShadow(await targetBanner.evaluate((el) => getComputedStyle(el).boxShadow));
   await expect(topOldRow).toHaveAttribute("data-mobile-write-target", "true");
   expectNoShadow(await topOldRow.evaluate((el) => getComputedStyle(el).boxShadow));
-  await expect(topOldRow.locator("[data-working-cursor-line], [data-write-target-line]")).toHaveCount(1);
+  await expect(topOldRow.locator("[data-working-cursor-line], [data-write-target-line]")).toHaveCount(0);
   await page.screenshot({ path: testInfo.outputPath("mobile-05-write-here-anchored.png") });
 
   const composer = page.getByRole("textbox", { name: "Message composer" });
