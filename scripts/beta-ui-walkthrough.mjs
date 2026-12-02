@@ -363,6 +363,52 @@ async function maskSensitivePageTokens(page) {
   }).catch(() => {});
 }
 
+export function redactSetupIntentPayload(payload, fallbackSpaceId = "") {
+  const source = payload && typeof payload === "object" && !Array.isArray(payload) ? payload : {};
+  const spaceId = typeof source.spaceId === "string" && source.spaceId.trim()
+    ? source.spaceId.trim()
+    : String(fallbackSpaceId || "");
+  const expiresAt = typeof source.expiresAt === "string" && source.expiresAt.trim()
+    ? source.expiresAt
+    : new Date(Date.now() + 15 * 60_000).toISOString();
+  return {
+    ...source,
+    intentId: "[REDACTED]",
+    spaceId,
+    expiresAt,
+    phase: typeof source.phase === "string" ? source.phase : "waiting",
+    registeredHarnesses: Array.isArray(source.registeredHarnesses) ? source.registeredHarnesses : [],
+  };
+}
+
+async function installSetupIntentRedactionRoute(page) {
+  let lastSpaceId = "";
+  await page.route("**/setup-intents**", async (route) => {
+    const request = route.request();
+    const method = request.method().toUpperCase();
+    if (method === "POST") {
+      try {
+        const body = request.postDataJSON();
+        if (typeof body?.spaceId === "string" && body.spaceId.trim()) {
+          lastSpaceId = body.spaceId.trim();
+        }
+      } catch {
+        // Ignore non-JSON bodies.
+      }
+    }
+    if (method === "POST" || method === "GET") {
+      await route.fulfill({
+        status: 200,
+        contentType: "application/json",
+        headers: { "cache-control": "private, no-store" },
+        body: JSON.stringify(redactSetupIntentPayload(null, lastSpaceId)),
+      });
+      return;
+    }
+    await route.continue();
+  });
+}
+
 async function captureStep(page, outputDir, steps, { id, label, width }) {
   const screenshot = `${id}-${width}.png`;
   await page.waitForTimeout(250);
@@ -399,6 +445,7 @@ async function runRealBetaWalkthrough({
     let routePath;
     let desktopVideoPath = null;
     const page = await desktopContext.newPage();
+    await installSetupIntentRedactionRoute(page);
     const session = attachWorkspaceSessionObserver(page);
     try {
       await page.goto(`${origin}/login/password`, { waitUntil: "domcontentloaded", timeout: 45_000 });
@@ -577,6 +624,7 @@ async function runRealBetaWalkthrough({
     let mobileVideoPath = null;
     try {
       const mobilePage = await mobileContext.newPage();
+      await installSetupIntentRedactionRoute(mobilePage);
       await mobilePage.goto(`${origin}${routePath}`, { waitUntil: "domcontentloaded", timeout: 45_000 });
       await waitForTimeline(mobilePage);
       const horizontalOverflow = await mobilePage.evaluate(
