@@ -11,6 +11,7 @@ import { discussionHeadsIn } from "@xmatrix/protocol";
 import type { Node as DocNode } from "prosemirror-model";
 import { Plugin, TextSelection, type EditorState, type Transaction } from "prosemirror-state";
 import { Decoration, DecorationSet, type EditorView } from "prosemirror-view";
+import { isImeKeyDown } from "@/lib/ime-keydown";
 import { composerTextOf } from "./composer-editor-text";
 import { draftPictures } from "./inline-attachments";
 
@@ -205,6 +206,7 @@ export function composerBlocks(isHere: () => (href: string) => boolean, slots: P
       handleKeyDown(view, event) {
         const { state } = view;
         const { selection } = state;
+        if (view.composing || isImeKeyDown(event)) return false;
         if (!selection.empty || event.metaKey || event.ctrlKey || event.altKey) return false;
         const blocks = blocksOf(state.doc);
         if (!blocks.length) return false;
