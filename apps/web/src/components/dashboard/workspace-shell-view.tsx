@@ -1675,10 +1675,15 @@ export function WorkspaceShellView({ model }: { model: WorkspaceShellModel }) {
         inPageMargin={placement === "page-margin"}
         compactLayout={Boolean(companion)}
         tailSlot={desktopDocumentTail && selectedChannel ? (
-          <div data-testid="document-tail-slot" className="px-3 pt-2 sm:px-5">
-            {renderMainChannelComposer(true)}
+          <div className="pt-2">
+            <div data-testid="document-tail-slot" className="px-3 sm:px-5">
+              {renderMainChannelComposer(true)}
+            </div>
           </div>
         ) : undefined}
+        onFocusTailComposer={desktopDocumentTail && selectedChannel ? () => {
+          composerDraftAtom.focusChannel(channelKey(selectedChannel.id));
+        } : undefined}
         onHandleApprovalInSidePanel={handleInlineApprovalInSidePanel}
       />
       </LiveWorkControlsContext.Provider>

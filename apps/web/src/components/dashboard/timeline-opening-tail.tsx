@@ -73,6 +73,7 @@ export const TimelineRowSlot = memo(function TimelineRowSlot({ host, ...attribut
 export interface TimelineOpeningMeasure {
   rowHeights: ReadonlyMap<string, number>;
   headerHeight: number;
+  footerHeight: number;
   /** How many of the tail's rows, counted from the last, were on screen. */
   screenRows: number;
 }
@@ -92,6 +93,7 @@ const SETTLE_WITHIN_MS = 1_000;
 function sameOpeningMeasure(left: TimelineOpeningMeasure, right: TimelineOpeningMeasure): boolean {
   if (left.rowHeights.size !== right.rowHeights.size) return false;
   if (Math.abs(left.headerHeight - right.headerHeight) > SAME_HEIGHT_PX) return false;
+  if (Math.abs(left.footerHeight - right.footerHeight) > SAME_HEIGHT_PX) return false;
   for (const [rowId, height] of left.rowHeights) {
     const other = right.rowHeights.get(rowId);
     if (other === undefined || Math.abs(other - height) > SAME_HEIGHT_PX) return false;
@@ -99,11 +101,12 @@ function sameOpeningMeasure(left: TimelineOpeningMeasure, right: TimelineOpening
   return true;
 }
 
-export function TimelineOpeningTail({ scrollRoot, complete, header, footerClassName, children, onMeasured, onListLanded, onSettled }: {
+export function TimelineOpeningTail({ scrollRoot, complete, header, footer, footerClassName, children, onMeasured, onListLanded, onSettled }: {
   scrollRoot: HTMLElement;
   /** Every row of the window is drawn, so the content starts at its top like the list's. */
   complete: boolean;
   header: ReactNode;
+  footer?: ReactNode;
   footerClassName: string;
   children: ReactNode;
   /** The heights of the rows drawn here, again whenever one of them changes. */
@@ -121,22 +124,18 @@ export function TimelineOpeningTail({ scrollRoot, complete, header, footerClassN
   useLayoutEffect(() => {
     const viewport = viewportRef.current;
     const content = contentRef.current;
-    const footer = footerRef.current;
+    const footerNode = footerRef.current;
     const list = scrollRoot.querySelector<HTMLElement>(VIRTUAL_ITEM_LIST);
-    if (!viewport || !content || !footer || !list) {
+    if (!viewport || !content || !footerNode || !list) {
       onSettled();
       return;
     }
-    const updateViewportHeight = () => {
-      const tailHeight = scrollRoot.querySelector<HTMLElement>("[data-document-tail-section]")?.offsetHeight ?? 0;
-      viewport.style.height = `${Math.max(0, scrollRoot.clientHeight - tailHeight)}px`;
-    };
-    updateViewportHeight();
+    viewport.style.height = `${scrollRoot.clientHeight}px`;
 
     const measure = (): TimelineOpeningMeasure => {
       // A row's height is the distance to the next one, so margins between rows count.
       const rows = Array.from(content.querySelectorAll<HTMLElement>(`:scope > [${TIMELINE_OPENING_ROW_ATTRIBUTE}]`));
-      const tops = [...rows, footer].map((element) => element.getBoundingClientRect().top);
+      const tops = [...rows, footerNode].map((element) => element.getBoundingClientRect().top);
       const rowHeights = new Map<string, number>();
       rows.forEach((row, index) => {
         rowHeights.set(row.getAttribute(TIMELINE_OPENING_ROW_ATTRIBUTE) ?? "", tops[index + 1]! - tops[index]!);
@@ -149,7 +148,12 @@ export function TimelineOpeningTail({ scrollRoot, complete, header, footerClassN
         filled -= rowHeights.get(rows[index]!.getAttribute(TIMELINE_OPENING_ROW_ATTRIBUTE) ?? "") ?? 0;
         if (filled < viewportHeight) break;
       }
-      return { rowHeights, headerHeight: headerRef.current?.getBoundingClientRect().height ?? 0, screenRows };
+      return {
+        rowHeights,
+        headerHeight: headerRef.current?.getBoundingClientRect().height ?? 0,
+        footerHeight: footerNode.getBoundingClientRect().height,
+        screenRows,
+      };
     };
     let measured = measure();
     onMeasured(measured);
@@ -192,7 +196,7 @@ export function TimelineOpeningTail({ scrollRoot, complete, header, footerClassN
       awaitQuietFrame();
     });
     // Border boxes: a row the list swaps for spacing changes its padding only.
-    for (const element of [content, list, list.parentElement]) {
+    for (const element of [content, footerNode, list, list.parentElement]) {
       if (element) sizes.observe(element, { box: "border-box" });
     }
     scrollRoot.addEventListener("scroll", awaitQuietFrame, { passive: true });
@@ -221,11 +225,9 @@ export function TimelineOpeningTail({ scrollRoot, complete, header, footerClassN
     landing.observe(list, { attributes: true, attributeFilter: ["style"] });
     // The composer and the bars around the timeline settle after it mounts.
     const resize = new ResizeObserver(() => {
-      updateViewportHeight();
+      viewport.style.height = `${scrollRoot.clientHeight}px`;
     });
     resize.observe(scrollRoot);
-    const tailSection = scrollRoot.querySelector<HTMLElement>("[data-document-tail-section]");
-    if (tailSection) resize.observe(tailSection);
     return () => {
       cancelAnimationFrame(quietFrame);
       scrollRoot.removeEventListener("scroll", awaitQuietFrame);
@@ -243,7 +245,7 @@ export function TimelineOpeningTail({ scrollRoot, complete, header, footerClassN
         <div ref={contentRef} className={cn("shrink-0", complete && "min-h-full")}>
           {complete && <div ref={headerRef}>{header}</div>}
           {children}
-          <div ref={footerRef} className={footerClassName} />
+          <div ref={footerRef} className={footerClassName}>{footer}</div>
         </div>
       </div>
     </section>

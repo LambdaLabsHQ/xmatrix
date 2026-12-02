@@ -6,7 +6,8 @@ import type {
   SerializedAgentInvocationRejection,
   SerializedAgentLaunch,
 } from "@xmatrix/protocol";
-import { Check, ChevronRight, CornerDownRight, Loader2, Target, X } from "lucide-react";
+import { ArrowDown, Check, ChevronRight, CornerDownRight, Loader2, Target, X } from "lucide-react";
+import { PaperPopover } from "@/components/ui/material-surfaces";
 import { cn } from "@/lib/utils";
 import type { GoalSubcommand, ReplCommandStatement } from "./repl-command-blocks";
 import type { TimelineItem } from "./workspace-shell-message-model";
@@ -286,5 +287,30 @@ export const DocumentInlineComposerSlot = memo(function DocumentInlineComposerSl
         onClose,
       })}
     </div>
+  );
+});
+
+/**
+ * Margin pill shown when the reader has scrolled up away from the document's
+ * tail draft block; clicking returns to the tail draft and focuses it.
+ */
+export const DocumentJumpToTail = memo(function DocumentJumpToTail({
+  onClick,
+}: {
+  onClick: () => void;
+}) {
+  return (
+    <PaperPopover
+      as="button"
+      type="button"
+      data-testid="timeline-jump-to-tail"
+      aria-label="Jump to end"
+      onClick={onClick}
+      style={{ borderRadius: 9999 }}
+      className="pointer-events-auto inline-flex h-7 items-center gap-1 px-2.5 text-xs font-medium text-foreground/85 transition-colors hover:text-foreground animate-in fade-in-0 slide-in-from-bottom-1 duration-150 motion-reduce:animate-none"
+    >
+      <ArrowDown className="size-3.5 text-muted-foreground" aria-hidden="true" />
+      <span>Jump to end</span>
+    </PaperPopover>
   );
 });

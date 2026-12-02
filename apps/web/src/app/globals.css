@@ -2841,7 +2841,7 @@ html:not([data-highlight-inherit]) ::highlight(page-find-current) {
  * (position:absolute, bottom offset by --app-composer-height).
  */
 @media (min-width: 768px) {
-  :root:not(.dark) .xmatrix-app .app-composer {
+  :root:not(.dark) .xmatrix-app .app-composer:not([data-document-composer]) {
     position: absolute !important;
     inset-inline: 0;
     bottom: 0;
@@ -2864,17 +2864,17 @@ html:not([data-highlight-inherit]) ::highlight(page-find-current) {
   /* Pad the chat history so the last message clears the floating composer. When a
      work dock is present, .app-message-timeline-work-dock-offset supplies a larger
      pad and wins via higher specificity. */
-  .xmatrix-app .app-message-timeline {
+  .xmatrix-app .app-message-timeline:not([data-document-tail-flow]) {
     scroll-padding-bottom: calc(var(--app-composer-height, 8.5rem) + 0.75rem);
   }
 
-  .xmatrix-app .app-message-timeline > div {
+  .xmatrix-app .app-message-timeline:not([data-document-tail-flow]) > div {
     padding-bottom: calc(var(--app-composer-height, 8.5rem) + 0.75rem);
   }
 
   /* Virtuoso's root is no longer the measured end of the message content.
      Apply the established tail clearance to its Footer as well. */
-  .xmatrix-app .app-message-timeline-scroll-end {
+  .xmatrix-app .app-message-timeline:not([data-document-tail-flow]) .app-message-timeline-scroll-end {
     padding-bottom: calc(var(--app-composer-height, 8.5rem) + 0.75rem);
   }
 

@@ -92,6 +92,7 @@ import { GitHubWordsSlip, PullRequestSlip, WorkActivityFold } from "./conversati
 import { buildConversationRows, timelineItemActivity, timelineItemGitHubFact } from "./conversation-activity-rows";
 import {
   DocumentInlineComposerSlot,
+  DocumentJumpToTail,
   DocumentProvenanceBar,
   GoalCommandReceiptBar,
   type DocumentInlinePlacement,
@@ -199,6 +200,7 @@ import { SupportHandoffCard, SupportHandoffOffer } from "./support-handoff-card"
 import { threadChipState } from "./thread-chip-state";
 import { HumanAboveViewJump, TIMELINE_ROW_ID_ATTRIBUTE } from "./timeline-human-above";
 import {
+  adoptTimelineRowHost,
   TIMELINE_OPENING_ROW_ATTRIBUTE,
   TimelineOpeningTail,
   TimelineRowSlot,
@@ -247,6 +249,7 @@ import {
   productMessageAttachmentMediaClient,
   relayV2AttachmentMediaIdentity,
   resolveTimelineAnchor,
+  scrollTimelineToBottom,
   timelineRowIsInFullView,
   timelineRowIsOnScreen,
   timelineRowIsSettled,
@@ -283,6 +286,7 @@ interface OpeningRowMeasure {
   listKey: string;
   rowHeights: ReadonlyMap<string, number>;
   headerHeight: number;
+  footerHeight: number;
 }
 
 const TIMELINE_VIRTUOSO_COMPONENTS: VirtuosoComponents<TimelineItem, TimelineVirtuosoContext> = {
@@ -353,6 +357,7 @@ export const MessageTimeline = memo(function MessageTimeline({
   inPageMargin = false,
   compactLayout = false,
   tailSlot,
+  onFocusTailComposer,
   onHandleApprovalInSidePanel,
 }: {
   channel: ChannelSnapshot | null;
@@ -392,6 +397,7 @@ export const MessageTimeline = memo(function MessageTimeline({
   inPageMargin?: boolean;
   compactLayout?: boolean;
   tailSlot?: ReactNode;
+  onFocusTailComposer?: () => void;
   onHandleApprovalInSidePanel?: (messageId?: string) => void;
 } & Pick<MessageRowProps,
   "onReact" | "onEdit" | "onRecall" | "onUnsentAction" | "onReply" | "onOpenThread" | "onMentionSender" |
@@ -696,15 +702,32 @@ export const MessageTimeline = memo(function MessageTimeline({
     setOpeningMeasure((prev) => ({
       listKey: timelineListKey,
       headerHeight: measure.headerHeight,
+      footerHeight: measure.footerHeight,
       rowHeights: prev?.listKey === timelineListKey ? new Map([...prev.rowHeights, ...measure.rowHeights]) : measure.rowHeights,
     }));
   }, [timelineListKey]);
+
+  const tailDraftHostRef = useRef<HTMLDivElement | null>(null);
+  if (tailSlot && channel && typeof document !== "undefined" && !tailDraftHostRef.current) {
+    tailDraftHostRef.current = document.createElement("div");
+  }
+  const tailDraftHost = tailSlot && channel ? tailDraftHostRef.current : null;
+  const emptyTailSlotRef = useRef<HTMLElement | null>(null);
+  const openingTailSlotRef = useRef<HTMLDivElement | null>(null);
+  const virtuosoTailSlotRef = useRef<HTMLDivElement | null>(null);
+  const openingRef = useRef(opening);
+  openingRef.current = opening;
+  const tailHandedOverRef = useRef(tailHandedOver);
+  tailHandedOverRef.current = tailHandedOver;
 
   const jumpAwaitsOpeningRef = useRef(false);
   const handleOpeningListLanded = useCallback(() => {
     flushSync(() => setListProgress({ listKey: timelineListKey, step: "settling" }));
   }, [timelineListKey]);
   const handleOpeningSettled = useCallback(() => {
+    if (tailDraftHostRef.current && virtuosoTailSlotRef.current) {
+      adoptTimelineRowHost(virtuosoTailSlotRef.current, tailDraftHostRef.current);
+    }
     flushSync(() => { setListProgress({ listKey: timelineListKey, step: "open" }); setTailHandedOver(true); });
     flushSync(() => { setTailHandedOver(false); setOpeningMeasure(null); });
     if (!jumpAwaitsOpeningRef.current) return;
@@ -983,6 +1006,109 @@ export const MessageTimeline = memo(function MessageTimeline({
   const openingFallbackRowHeight = measuredRowHeights.length > 0
     ? measuredRowHeights.reduce((sum, h) => sum + h, 0) / measuredRowHeights.length : 64;
 
+  const tailInList = Boolean(tailDraftHost && hasTimelineContent && timelineScrollRoot);
+  const [parkedInEmpty, setParkedInEmpty] = useState(true);
+  if (tailInList && parkedInEmpty) {
+    setParkedInEmpty(false);
+  }
+  const keepListForTailHandover = Boolean(tailDraftHost && !tailInList && !parkedInEmpty && timelineScrollRoot);
+  const heldOpeningForHandoverRef = useRef(false);
+  if (tailInList) {
+    heldOpeningForHandoverRef.current = tailMounted;
+  }
+
+  useLayoutEffect(() => {
+    if (!tailDraftHost) return;
+    if (!tailInList) {
+      if (emptyTailSlotRef.current) adoptTimelineRowHost(emptyTailSlotRef.current, tailDraftHost);
+      if (!parkedInEmpty) setParkedInEmpty(true);
+      return;
+    }
+    if (!opening && virtuosoTailSlotRef.current) {
+      adoptTimelineRowHost(virtuosoTailSlotRef.current, tailDraftHost);
+    }
+  }, [opening, parkedInEmpty, tailDraftHost, tailInList, timelineListKey]);
+
+  const stableOnFocusTailComposer = useStableCallback(() => onFocusTailComposer?.());
+  const jumpToTailDraft = useStableCallback(() => {
+    const scrollRoot = timelineScrollRef.current;
+    if (rows.length > 0) {
+      timelineVirtuosoRef.current?.scrollToIndex({ index: rows.length - 1, align: "end" });
+    }
+    scrollTimelineToBottom(scrollRoot, messagesEndRef.current);
+    if (scrollRoot) stableOnScrollPositionChange(true, scrollRoot.scrollTop);
+    stableOnFocusTailComposer();
+    if (typeof window !== "undefined") {
+      window.requestAnimationFrame(() => {
+        const currentRoot = timelineScrollRef.current;
+        scrollTimelineToBottom(currentRoot, messagesEndRef.current);
+        if (currentRoot) stableOnScrollPositionChange(true, currentRoot.scrollTop);
+        stableOnFocusTailComposer();
+      });
+    }
+  });
+
+  useEffect(() => {
+    if (!tailDraftHost || typeof window === "undefined") return;
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.defaultPrevented || event.key !== "End" || event.metaKey || event.ctrlKey || event.altKey || event.shiftKey) return;
+      const target = event.target instanceof Element ? event.target : null;
+      if (target?.closest("input, textarea, select, [contenteditable='true'], [role='textbox'], [role='dialog']")) return;
+      event.preventDefault();
+      jumpToTailDraft();
+    };
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, [jumpToTailDraft, tailDraftHost]);
+
+  const [tailDraftBelowViewport, setTailDraftBelowViewport] = useState(false);
+  useEffect(() => {
+    if (!tailDraftHost || !timelineScrollRoot || opening || settling) {
+      setTailDraftBelowViewport(false);
+      return;
+    }
+    let frame = 0;
+    const update = () => {
+      frame = 0;
+      if (isTimelineNearBottom(timelineScrollRoot)) {
+        setTailDraftBelowViewport(false);
+        return;
+      }
+      const rootRect = timelineScrollRoot.getBoundingClientRect();
+      const tailRect = tailDraftHost.getBoundingClientRect();
+      setTailDraftBelowViewport(tailRect.height > 0 && tailRect.top >= rootRect.bottom - 8);
+    };
+    const schedule = () => {
+      if (!frame) frame = requestAnimationFrame(update);
+    };
+    update();
+    timelineScrollRoot.addEventListener("scroll", schedule, { passive: true });
+    const resize = new ResizeObserver(schedule);
+    resize.observe(timelineScrollRoot);
+    resize.observe(tailDraftHost);
+    return () => {
+      cancelAnimationFrame(frame);
+      timelineScrollRoot.removeEventListener("scroll", schedule);
+      resize.disconnect();
+    };
+  }, [opening, rows.length, settling, tailDraftHost, timelineScrollRoot]);
+
+  const openingFooterMinHeight = opening && !tailHandedOver && tailDraftHost && openingMeasure?.listKey === timelineListKey
+    ? openingMeasure.footerHeight
+    : undefined;
+  const attachOpeningTailSlot = useCallback((slot: HTMLDivElement | null) => {
+    openingTailSlotRef.current = slot;
+    if (slot && tailDraftHostRef.current && openingRef.current && !tailHandedOverRef.current) {
+      adoptTimelineRowHost(slot, tailDraftHostRef.current);
+    }
+  }, []);
+  const attachVirtuosoTailSlot = useCallback((slot: HTMLDivElement | null) => {
+    virtuosoTailSlotRef.current = slot;
+    if (slot && tailDraftHostRef.current && !openingRef.current) {
+      adoptTimelineRowHost(slot, tailDraftHostRef.current);
+    }
+  }, []);
+
   const virtuosoContext = useMemo(() => ({
     header: opening
       ? openingComplete
@@ -990,11 +1116,19 @@ export const MessageTimeline = memo(function MessageTimeline({
         : <div className="invisible">{timelineHeader}</div>
       : timelineHeader,
     footer: (
-      <div ref={messagesEndRef} className={timelineFooterClassName}>
+      <div
+        ref={messagesEndRef}
+        className={timelineFooterClassName}
+        style={openingFooterMinHeight !== undefined ? { minHeight: openingFooterMinHeight } : undefined}
+      >
+        <div ref={attachVirtuosoTailSlot} />
         <TimelineHeightProbe />
       </div>
     ),
-  }), [opening, openingComplete, openingMeasure, timelineListKey, timelineHeader, messagesEndRef, timelineFooterClassName]);
+  }), [
+    opening, openingComplete, openingMeasure, timelineListKey, timelineHeader, messagesEndRef,
+    timelineFooterClassName, openingFooterMinHeight, attachVirtuosoTailSlot,
+  ]);
 
   const computeTimelineItemKey = useCallback((_index: number, message: TimelineItem) => message.id, []);
   const renderVirtuosoItem = (index: number, message: TimelineItem) => {
@@ -1010,6 +1144,7 @@ export const MessageTimeline = memo(function MessageTimeline({
           <CitingConversationContext.Provider value={citingConversation}>
             <div
               ref={setTimelineScrollRoot}
+              data-document-tail-flow={tailDraftHost ? "true" : undefined}
               onTouchStart={handleTimelineScrollGesture}
               onTouchMove={handleTimelineScrollStart}
               onWheel={() => { handleTimelineScrollGesture(); handleTimelineScrollStart(); }}
@@ -1050,10 +1185,15 @@ export const MessageTimeline = memo(function MessageTimeline({
               {!loading && hasChannels && channel && !hasTimelineContent && (
                 <EmptyConversation title={`#${channelTitle(channel)}`} body={error || "No messages yet."} nothingSaid={!error} />
               )}
-              {tailMounted && timelineScrollRoot && (
+              {tailDraftHost && (
+                <section ref={emptyTailSlotRef} data-tail-empty-slot="" />
+              )}
+              {(tailMounted || (keepListForTailHandover && heldOpeningForHandoverRef.current)) && timelineScrollRoot && (
                 <TimelineOpeningTail
                   key={`opening:${timelineListKey}`} scrollRoot={timelineScrollRoot} complete={openingComplete}
-                  header={timelineHeader} footerClassName={timelineFooterClassName}
+                  header={timelineHeader}
+                  footer={tailDraftHost ? <div ref={attachOpeningTailSlot} /> : undefined}
+                  footerClassName={timelineFooterClassName}
                   onMeasured={handleOpeningMeasured} onListLanded={handleOpeningListLanded} onSettled={handleOpeningSettled}
                 >
                   {openingRows.map((message) => {
@@ -1066,7 +1206,8 @@ export const MessageTimeline = memo(function MessageTimeline({
                 const host = openingHosts.get(message.id);
                 return host ? createPortal(renderTimelineRow(nextTimelineFirstItemIndex + index, message), host, message.id) : null;
               })}
-              {hasTimelineContent && timelineScrollRoot && (
+              {tailDraftHost && tailSlot ? createPortal(tailSlot, tailDraftHost, "document-tail-slot") : null}
+              {(hasTimelineContent || keepListForTailHandover) && timelineScrollRoot && (
                 <Virtuoso
                   key={timelineListKey} ref={timelineVirtuosoRef} customScrollParent={timelineScrollRoot}
                   skipAnimationFrameInResizeObserver data={rows} firstItemIndex={nextTimelineFirstItemIndex}
@@ -1078,11 +1219,6 @@ export const MessageTimeline = memo(function MessageTimeline({
                   components={TIMELINE_VIRTUOSO_COMPONENTS} context={virtuosoContext} itemContent={renderVirtuosoItem}
                 />
               )}
-              {tailSlot && channel ? (
-                <section data-document-tail-section="true" className="shrink-0">
-                  {tailSlot}
-                </section>
-              ) : null}
               {(onQuotePassage || onDiscussPassage) && (
                 <MessagePassageActions rootRef={timelineScrollRef} quote={Boolean(onQuotePassage)} discuss={Boolean(onDiscussPassage)}
                   onAction={(action, messageId, quote) => {
@@ -1090,15 +1226,18 @@ export const MessageTimeline = memo(function MessageTimeline({
                     if (message) (action === "quote" ? onQuotePassage : onDiscussPassage)?.(message, quote);
                   }} />
               )}
-              {!inPageMargin && cursorPartition.belowBlockIds.length > 0 && (
-                <div className="pointer-events-none sticky bottom-3 z-20 flex justify-center px-4 md:justify-end">
-                  <WorkingCursorEdgeCounter
-                    direction="below"
-                    blockIds={cursorPartition.belowBlockIds}
-                    onJump={stableOnJumpToMessage}
-                    className="pointer-events-auto"
-                  />
-                </div>
+              {!inPageMargin && (cursorPartition.belowBlockIds.length > 0 || tailDraftBelowViewport) && (
+                <nav aria-label="Below view" className="pointer-events-none sticky bottom-3 z-20 flex h-0 items-end justify-center gap-2 overflow-visible px-4 md:justify-end">
+                  {cursorPartition.belowBlockIds.length > 0 && (
+                    <WorkingCursorEdgeCounter
+                      direction="below"
+                      blockIds={cursorPartition.belowBlockIds}
+                      onJump={stableOnJumpToMessage}
+                      className="pointer-events-auto"
+                    />
+                  )}
+                  {tailDraftBelowViewport && <DocumentJumpToTail onClick={jumpToTailDraft} />}
+                </nav>
               )}
             </div>
           </CitingConversationContext.Provider>

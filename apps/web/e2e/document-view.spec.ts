@@ -2,6 +2,7 @@ import { defaultMessagePosition, messagePositionBetween } from "@xmatrix/protoco
 import { expectDraft } from "./composer-draft";
 import { expect, test } from "./fixtures";
 import { fixtureJson, fixtureRequestBodies, fixtureRule } from "./in-page-api-fixtures";
+import { channelHistory, openWorkingAgentsSpace, workingAgentsSpace } from "./working-agents-fixtures";
 import {
   E2E_CHANNEL,
   E2E_DESKTOP_CONTEXT,
@@ -192,6 +193,17 @@ test("desktop REPL document view: tail paper draft, positioned provenance collap
   await expect(goalRow.getByTestId("goal-command-receipt")).toContainText("Goal set");
   await expect(goalRow.getByTestId("goal-command-receipt")).toContainText("@antigravity:6");
 
+  // Short document: tail draft sits directly under the last block (< 40px gap) with blank paper below.
+  const [goalBox, tailBox, timelineBox] = await Promise.all([
+    goalRow.boundingBox(),
+    tailSlot.boundingBox(),
+    page.locator(".app-message-timeline").boundingBox(),
+  ]);
+  const gapAfterLastBlock = tailBox!.y - (goalBox!.y + goalBox!.height);
+  expect(gapAfterLastBlock).toBeGreaterThanOrEqual(0);
+  expect(gapAfterLastBlock).toBeLessThan(40);
+  expect(timelineBox!.y + timelineBox!.height - (tailBox!.y + tailBox!.height)).toBeGreaterThan(120);
+
   await page.screenshot({ path: "/tmp/shot-repl-provenance-and-goal.png" });
   await page.screenshot({ path: testInfo.outputPath("repl-provenance-and-goal.png") });
 
@@ -303,8 +315,8 @@ test("writing under block #40 keeps the viewport at block #40 and places the new
   const row40 = page.locator('[id="message:m-40"]');
   const row41 = page.locator('[id="message:m-41"]');
   await page.locator(".app-message-timeline").hover();
-  for (let step = 0; step < 12; step += 1) {
-    const inView = await row40.evaluate((el) => {
+  for (let step = 0; step < 16; step += 1) {
+    const inView = (await row40.count()) > 0 && await row40.evaluate((el) => {
       const r = el.getBoundingClientRect();
       return r.top >= 80 && r.bottom <= window.innerHeight - 120;
     }).catch(() => false);
@@ -345,4 +357,102 @@ test("writing under block #40 keeps the viewport at block #40 and places the new
   ]);
   expect(boxInserted!.y).toBeGreaterThan(box40!.y);
   expect(boxInserted!.y).toBeLessThan(box41!.y);
+
+  // Scrolling up to block #20 scrolls the tail draft out of the viewport; Jump to end and End return and focus it.
+  const tailSlot = page.locator(".app-message-timeline [data-testid='document-tail-slot']");
+  const tailEditor = tailSlot.locator(".composer-textarea").first();
+  const row20 = page.locator('[id="message:m-20"]');
+  const scrollToRow20 = async () => {
+    await page.locator(".app-message-timeline").hover();
+    for (let step = 0; step < 30; step += 1) {
+      const inView = (await row20.count()) > 0 && await row20.evaluate((el) => {
+        const r = el.getBoundingClientRect();
+        return r.top >= 80 && r.bottom <= window.innerHeight - 120;
+      }).catch(() => false);
+      if (inView) break;
+      await page.mouse.wheel(0, -480);
+      await page.waitForTimeout(50);
+    }
+    await expect(row20).toBeInViewport();
+  };
+
+  await scrollToRow20();
+  await expect(tailSlot).not.toBeInViewport();
+  const jumpToTail = page.getByTestId("timeline-jump-to-tail");
+  await expect(jumpToTail).toBeVisible();
+
+  await jumpToTail.click();
+  await expect(tailSlot).toBeInViewport();
+  await expect(tailEditor).toBeFocused();
+
+  await scrollToRow20();
+  await expect(tailSlot).not.toBeInViewport();
+  await row20.click();
+  await page.keyboard.press("End");
+  await expect(tailSlot).toBeInViewport();
+  await expect(tailEditor).toBeFocused();
+});
+
+test("3-block short document hugs the last block (< 40px), and live arrivals at the tail keep the draft visible and focused", async ({ page }) => {
+  const space = workingAgentsSpace(1, "tail-flow");
+  const send = await openWorkingAgentsSpace(
+    page,
+    space,
+    channelHistory(3, "short-doc", (row) => `Short document block ${row}`),
+    "Short document block 3",
+  );
+
+  const tailSlot = page.locator(".app-message-timeline [data-testid='document-tail-slot']");
+  const tailEditor = tailSlot.locator(".composer-textarea").first();
+  const row3 = page.locator('[id="message:short-doc-3"]');
+  await expect(row3).toBeVisible();
+  await expect(tailSlot).toBeInViewport();
+
+  const [row3Box, tailBox, timelineBox] = await Promise.all([
+    row3.boundingBox(),
+    tailSlot.boundingBox(),
+    page.locator(".app-message-timeline").boundingBox(),
+  ]);
+  const distanceFromLastBlock = tailBox!.y - (row3Box!.y + row3Box!.height);
+  expect(distanceFromLastBlock).toBeGreaterThanOrEqual(0);
+  expect(distanceFromLastBlock).toBeLessThan(40);
+  expect(timelineBox!.y + timelineBox!.height - (tailBox!.y + tailBox!.height)).toBeGreaterThan(200);
+  await expect(page.getByTestId("timeline-jump-to-tail")).toHaveCount(0);
+
+  await tailEditor.focus();
+  await page.keyboard.type("tail draft stays focused");
+  await expect(tailEditor).toBeFocused();
+
+  const agent = space.agents[0]!;
+  for (let seq = 4; seq <= 18; seq += 1) {
+    send({
+      type: "channel_message_received",
+      message: {
+        messageId: `short-doc-${seq}`,
+        channelId: E2E_CHANNEL.id,
+        sequence: seq,
+        body: `Live block ${seq}: incoming analysis section appended above the tail draft while the reader rests at the end.`,
+        sentAt: new Date(Date.parse(E2E_NOW) + seq * 1_000).toISOString(),
+        reactions: [],
+        annotations: [],
+        attachments: [],
+        from: {
+          kind: "agent",
+          label: agent.name,
+          userId: "e2e-user",
+          email: agent.email,
+          identityId: agent.id,
+          instanceId: agent.instances[0]!.id,
+          channelInstanceId: "1",
+          instanceLabel: agent.instances[0]!.label,
+        },
+      },
+    });
+  }
+
+  await expect(page.locator('[id="message:short-doc-18"]')).toBeVisible();
+  await expect(tailSlot).toBeInViewport();
+  await expect(tailEditor).toBeFocused();
+  await page.keyboard.type("!");
+  await expectDraft(tailEditor, "tail draft stays focused!");
 });
