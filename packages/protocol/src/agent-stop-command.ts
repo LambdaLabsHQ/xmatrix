@@ -15,11 +15,15 @@ export interface AgentStopInvocation extends AgentStopCommand {
   text: string;
 }
 
-/** The one stop-command grammar. The message authority reads it to fence a
- * Channel's Runs in the append transaction; the Hub reads it to deliver the
- * host stops afterwards. Offsets are UTF-16 positions in `body`. */
-export function parseAgentStopInvocation(body: string): AgentStopInvocation | undefined {
-  for (const rule of ["lifecycle.stop.v1", "channel.stop.v1", "channel.named-stop.v1"]) {
+/** Non-destructive turn interrupt command (same target grammar as stop, never kills the Run). */
+export type AgentInterruptCommand = AgentStopCommand;
+export type AgentInterruptInvocation = AgentStopInvocation;
+
+function parseTargetedLifecycleInvocation(
+  body: string,
+  rules: readonly [string, string, string],
+): AgentStopInvocation | undefined {
+  for (const rule of rules) {
     const match = matchInteractionGrammar(rule, body)[0];
     if (!match || !isOperationalMentionStart(match.start, nonOperationalMentionRanges(body))) continue;
     const target = match.arguments.target!.replace(/^[@＠]/u, "");
@@ -27,16 +31,35 @@ export function parseAgentStopInvocation(body: string): AgentStopInvocation | un
     // The span is the command alone; a reason after it stays prose.
     const end = match.start + body.slice(match.start, match.end - (match.arguments.reason?.length ?? 0)).trimEnd().length;
     return { start: match.start, end, text: body.slice(match.start, end),
-      target, all: rule !== "lifecycle.stop.v1" && target.toLowerCase() === "all",
+      target, all: rule !== rules[0] && target.toLowerCase() === "all",
       ...(reason ? { reason } : {}) };
   }
   return undefined;
 }
 
-export function parseAgentStopCommand(body: string): AgentStopCommand | undefined {
-  const invocation = parseAgentStopInvocation(body);
+function toLifecycleCommand(invocation: AgentStopInvocation | undefined): AgentStopCommand | undefined {
   if (!invocation) return undefined;
   return { target: invocation.target, all: invocation.all, ...(invocation.reason ? { reason: invocation.reason } : {}) };
+}
+
+/** The one stop-command grammar. The message authority reads it to fence a
+ * Channel's Runs in the append transaction; the Hub reads it to deliver the
+ * host stops afterwards. Offsets are UTF-16 positions in `body`. */
+export function parseAgentStopInvocation(body: string): AgentStopInvocation | undefined {
+  return parseTargetedLifecycleInvocation(body, ["lifecycle.stop.v1", "channel.stop.v1", "channel.named-stop.v1"]);
+}
+
+export function parseAgentStopCommand(body: string): AgentStopCommand | undefined {
+  return toLifecycleCommand(parseAgentStopInvocation(body));
+}
+
+/** Parse `@target:interrupt`, `/interrupt <target>`, or `xmatrix interrupt <target>`. */
+export function parseAgentInterruptInvocation(body: string): AgentInterruptInvocation | undefined {
+  return parseTargetedLifecycleInvocation(body, ["lifecycle.interrupt.v1", "channel.interrupt.v1", "channel.named-interrupt.v1"]);
+}
+
+export function parseAgentInterruptCommand(body: string): AgentInterruptCommand | undefined {
+  return toLifecycleCommand(parseAgentInterruptInvocation(body));
 }
 
 /** What the stop chip can say. Accepting the request is not confirmation that

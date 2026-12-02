@@ -1006,6 +1006,10 @@ export interface AgentPresentationSnapshot {
   models?: AgentModelInfo[];
   /** Currently selected reasoning effort, when reported by the runtime. */
   effort?: string;
+  /** Model queued while busy to take effect at the next turn boundary. */
+  pendingModel?: string;
+  /** Reasoning effort queued while busy to take effect at the next turn boundary. */
+  pendingEffort?: string;
   /** Commands advertised by the exact live runtime plus its reviewed catalog. */
   commands?: AgentInstanceCommand[];
   /** Extensible runtime labels captured into immutable message headers. */

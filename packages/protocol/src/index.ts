@@ -107,6 +107,10 @@ export {
 } from "./connections/human.js";
 export * from "./timestamp.js";
 
+export {
+  AGENT_RUNTIME_TURN_INTERRUPT,
+  AGENT_RUNTIME_QUEUED_CONTROL_SWITCH,
+} from "./connections/agent-instance.js";
 export type {
   AgentInstanceChannelMessage,
   AgentInstanceChannelMessage as ChannelMessagePayload,
@@ -114,12 +118,15 @@ export type {
   AgentInstanceChannelMessageAck as ChannelMessageAckMessage,
   AgentInstanceClientMessage,
   AgentInstanceConnectMessage,
+  AgentInstanceControlSwitchAppliedMessage,
   AgentInstanceEffortSwitchResultMessage,
   AgentInstanceEffortSwitchResultMessage as AgentEffortSwitchResultMessage,
   AgentInstanceEventPublishMessage,
   AgentInstanceEventPublishMessage as EventPublishMessage,
   AgentInstanceTraceAvailability,
   AgentInstanceTraceHistoryResultMessage,
+  AgentInstanceTurnInterruptResultMessage,
+  AgentTurnInterruptOutcome,
   AgentInstanceGetChannelHistoryMessage,
   AgentInstanceGetChannelHistoryMessage as GetChannelHistoryMessage,
   AgentInstanceJoinChannelMessage,

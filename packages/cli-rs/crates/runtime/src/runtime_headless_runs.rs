@@ -237,6 +237,24 @@ pub(crate) async fn run_headless_external(run: ExternalRun<'_>) -> error::Result
                                     let relay = relay_for_events.clone();
                             let _ = relay.ack_channel_message(message_id, channel_id, sequence);
                         }
+                        agent_instance_connection::AgentInstanceConnectionEvent::Server(
+                            protocol::AgentInstanceServerMessage::AgentTurnInterruptRequested {
+                                request_id,
+                                ..
+                            },
+                        ) => {
+                            let _ = relay_for_events.send_message(
+                                protocol::AgentInstanceClientMessage::AgentTurnInterruptResult {
+                                    request_id,
+                                    outcome: "unsupported".to_string(),
+                                    execution_id: None,
+                                    error: Some(
+                                        "Custom PTY backend does not support interrupting a turn; use /stop instead."
+                                            .to_string(),
+                                    ),
+                                },
+                            );
+                        }
                         agent_instance_connection::AgentInstanceConnectionEvent::Server(protocol::AgentInstanceServerMessage::ShutdownRequested {
                             reason,
                         }) => {
@@ -698,6 +716,14 @@ impl ChannelControlledRuntime for ClaudeStreamSession {
 
     fn switch_presence(&self) -> PresencePatch {
         claude_switch_presence(self)
+    }
+
+    fn current_model(&self) -> Option<String> {
+        self.presentation().current_model
+    }
+
+    fn current_effort(&self) -> Option<String> {
+        self.presentation().current_effort
     }
 
     async fn parameter_control(

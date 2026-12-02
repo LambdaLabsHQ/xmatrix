@@ -126,7 +126,7 @@ export interface AgentInstanceGetChannelHistoryMessage {
   afterMessageId?: string;
 }
 
-export interface AgentInstancePresenceUpdateMessage extends AgentPresentationSnapshot {
+export interface AgentInstancePresenceUpdateMessage extends Omit<AgentPresentationSnapshot, "pendingModel" | "pendingEffort"> {
   type: "presence_update";
   requestId?: string;
   status?: LiveAgentStatus;
@@ -138,6 +138,10 @@ export interface AgentInstancePresenceUpdateMessage extends AgentPresentationSna
   runtimeState?: AgentRuntimeState;
   /** `null` authoritatively clears a previously reported goal. */
   goal?: AgentGoalStatus | null;
+  /** `null` authoritatively clears a queued model switch once applied or cancelled. */
+  pendingModel?: string | null;
+  /** `null` authoritatively clears a queued effort switch once applied or cancelled. */
+  pendingEffort?: string | null;
 }
 
 export interface AgentInstanceModelSwitchResultMessage {
@@ -147,6 +151,8 @@ export interface AgentInstanceModelSwitchResultMessage {
   error?: string;
   /** The switch cancelled a turn that was running; Hub decides its continuation. */
   interruptedTurn?: boolean;
+  /** The Instance was busy: selection was queued for the next turn boundary. */
+  queued?: boolean;
 }
 
 export interface AgentInstanceEffortSwitchResultMessage {
@@ -156,6 +162,33 @@ export interface AgentInstanceEffortSwitchResultMessage {
   error?: string;
   /** The switch cancelled a turn that was running; Hub decides its continuation. */
   interruptedTurn?: boolean;
+  /** The Instance was busy: selection was queued for the next turn boundary. */
+  queued?: boolean;
+}
+
+export type AgentTurnInterruptOutcome = "interrupted" | "idle" | "unsupported" | "error";
+
+export interface AgentInstanceTurnInterruptResultMessage {
+  type: "agent_turn_interrupt_result";
+  requestId: string;
+  outcome: AgentTurnInterruptOutcome;
+  executionId?: string;
+  error?: string;
+}
+
+/**
+ * Emitted when a busy-queued model or effort switch actually settles at the
+ * turn boundary, so Hub updates the original command receipt in place and
+ * clears persisted wake/pending fields without posting a new Channel message.
+ */
+export interface AgentInstanceControlSwitchAppliedMessage {
+  type: "agent_control_switch_applied";
+  requestId?: string;
+  switchRequestId: string;
+  kind: "model" | "effort";
+  selected: string;
+  current?: string;
+  error?: string;
 }
 
 export interface AgentInstanceLifecycleMessage {
@@ -213,6 +246,8 @@ export interface AgentInstanceQuestionClosedMessage {
   channelId: string;
   /** The requestId the card was posted with, which names its message. */
   cardRequestId: string;
+  /** When `"interrupted"`, the card was cancelled because the active turn was interrupted. */
+  reason?: "interrupted";
 }
 
 /**
@@ -284,6 +319,10 @@ export interface AgentInstanceTraceHistoryResultMessage {
  * Only such a runtime is sent `live_output_wanted`.
  */
 export const AGENT_RUNTIME_LIVE_OUTPUT = "live_output_v1";
+/** The runtime supports interrupting the active turn without stopping the Instance. */
+export const AGENT_RUNTIME_TURN_INTERRUPT = "turn_interrupt_v1";
+/** The runtime queues model/effort switches while busy until the next turn boundary. */
+export const AGENT_RUNTIME_QUEUED_CONTROL_SWITCH = "queued_control_switch_v1";
 
 /** What an Instance is doing at this moment of its turn. */
 export const LIVE_OUTPUT_STATES = ["thinking", "writing", "tool", "idle"] as const;
@@ -369,6 +408,8 @@ export type AgentInstanceClientMessage =
   | AgentInstancePresenceUpdateMessage
   | AgentInstanceModelSwitchResultMessage
   | AgentInstanceEffortSwitchResultMessage
+  | AgentInstanceTurnInterruptResultMessage
+  | AgentInstanceControlSwitchAppliedMessage
   | AgentInstanceLifecycleMessage
   | AgentInstanceTurnRetryMessage
   | AgentInstanceQuestionClosedMessage
@@ -487,6 +528,7 @@ export type AgentInstanceServerMessage =
       attemptToken: string; input?: string; reason?: string }
   | { type: "agent_model_switch_requested"; requestId: string; model: string }
   | { type: "agent_effort_switch_requested"; requestId: string; effort: string }
+  | { type: "agent_turn_interrupt_requested"; requestId: string; channelId: string; reason?: string }
   /** The Hub's instruction that this Instance continue the turn its switches
    * cancelled, sent to the Instance alone: it is not a Channel message. Sent
    * only to a runtime that lists `switch_continuation_frame`. */

@@ -24,6 +24,7 @@ import {
   addressesInstance,
   type AddressableInstance,
   messagePublicationEvidence,
+  parseAgentInterruptCommand,
   parseAutoLaunchMentions,
   MENTION_BROADCAST_NAMES,
   type ChannelMessage,
@@ -103,6 +104,7 @@ export function agentChannelMessageDeliveryIntent(
   // path; delivering the same text as work makes every live peer improvise a
   // natural-language acknowledgement instead of treating it as control.
   if (parseProductAgentStopCommand(message.body)) return "context";
+  if (parseAgentInterruptCommand(message.body)) return "context";
   // `@agent:N /model …` is the same shape: the Hub executes the switch itself
   // and posts the receipt. Delivering the text as work makes the addressed
   // Instance burn a turn answering a command already being carried out.

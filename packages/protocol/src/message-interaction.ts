@@ -4,7 +4,12 @@ import { parseAutoLaunchMentions, hasRetiredAgentLaunchMention } from "./agent-a
 import { parseAgentControlCommands, type AgentControlCommand } from "./agent-control-command.js";
 import { parseRebornInstanceMentions, parseHandoffInstanceMentions,
   type RebornInstanceMention, type HandoffInstanceMention } from "./agent-lifecycle-command.js";
-import { parseAgentStopCommand, type AgentStopCommand } from "./agent-stop-command.js";
+import {
+  parseAgentInterruptCommand,
+  parseAgentStopCommand,
+  type AgentInterruptCommand,
+  type AgentStopCommand,
+} from "./agent-stop-command.js";
 import { mentionAddressTokens, scanMentionAddresses } from "./mention-address.js";
 import { filterOperationalMentions } from "./operational-mention-context.js";
 import { MESSAGE_INTERACTION_LIMITS } from "./message-interaction-grammar.js";
@@ -96,6 +101,7 @@ export interface ParsedMessageInteraction {
   schemaVersion: 1;
   refused?: "message_too_long" | "retired_launch_syntax";
   stop?: AgentStopCommand;
+  interrupt?: AgentInterruptCommand;
   controls: AgentControlCommand[];
   reborn: RebornInstanceMention[];
   handoff: HandoffInstanceMention[];
@@ -112,6 +118,8 @@ export function parseMessageInteraction(body: string, aliases: readonly string[]
   if (hasRetiredAgentLaunchMention(body)) return { ...empty, refused: "retired_launch_syntax" };
   const stop = parseAgentStopCommand(body);
   if (stop) return { ...empty, stop };
+  const interrupt = parseAgentInterruptCommand(body);
+  if (interrupt) return { ...empty, interrupt };
   const controls = parseAgentControlCommands(body);
   if (controls.length) return { ...empty, controls };
   const handoff = parseHandoffInstanceMentions(body);
