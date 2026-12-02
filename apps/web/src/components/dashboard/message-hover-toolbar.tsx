@@ -139,7 +139,7 @@ export const MessageHoverToolbar = memo(function MessageHoverToolbar({
         // pill, so it never occludes either the previous block's full-width last line or
         // this block's first line (even on the topmost row in the timeline).
         "app-message-hover-toolbar pointer-events-none absolute top-0.5 z-10 hidden opacity-0 transition-opacity [@media(hover:hover)]:block",
-        compactLayout ? "right-3" : "right-5",
+        compactLayout ? "right-3" : "right-[var(--app-doc-inset,1.25rem)]",
         "[.app-message-row:hover>&]:pointer-events-auto [.app-message-row:hover>&]:opacity-100 has-[:focus-visible]:pointer-events-auto has-[:focus-visible]:opacity-100",
         open && "pointer-events-auto opacity-100",
       )}

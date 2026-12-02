@@ -1067,14 +1067,14 @@ export const MessageTimeline = memo(function MessageTimeline({
       <div className="pt-4">
       {error && <div className="mx-5 mb-3 rounded-md bg-destructive/10 px-3 py-2 text-sm text-destructive">{error}</div>}
       {hasOlderMessages && (
-        <div data-testid="older-history-loader" className="mb-3 flex h-8 items-center px-5"
+        <div data-testid="older-history-loader" className="mb-3 flex h-8 items-center px-[var(--app-doc-inset,1.25rem)]"
           role={olderLoading ? "status" : undefined} aria-label={olderLoading ? "Loading older messages" : undefined}>
           {olderLoading && <span className="app-content-skeleton-line" data-width="medium" aria-hidden="true" />}
         </div>
       )}
       {threadRootMessage && threadRootChannel && (
         <div className="mb-2 border-b border-border/70 pb-3">
-          <p className="px-5 pb-1 text-xs font-bold uppercase tracking-wide text-muted-foreground">Thread started from</p>
+          <p className="px-[var(--app-doc-inset,1.25rem)] pb-1 text-xs font-bold uppercase tracking-wide text-muted-foreground">Thread started from</p>
           <MessageRow
             {...sharedRowProps}
             message={threadRootMessage} agentLaunches={NO_LAUNCHES} agentStops={NO_STOPS} invocationRejections={NO_REJECTIONS}
@@ -1146,7 +1146,7 @@ export const MessageTimeline = memo(function MessageTimeline({
             data-working-cursor-line={hasWorkingCursor ? "" : undefined}
             data-write-target-line={isWriteTarget ? "" : undefined}
             className={cn(
-              "pointer-events-none absolute inset-y-1.5 left-[calc(var(--mobile-content-inset,1.75rem)-0.75rem)] z-10 w-[2.5px] rounded-full md:left-1",
+              "pointer-events-none absolute inset-y-1.5 left-[calc(var(--mobile-content-inset,1.75rem)-0.75rem)] z-10 w-[2.5px] rounded-full md:left-[calc(var(--app-doc-inset,1.25rem)-0.75rem)]",
               workingCursorAttention || isWriteTarget
                 ? "bg-[oklch(0.48_0.11_66)]"
                 : "bg-foreground/75",
@@ -1158,7 +1158,7 @@ export const MessageTimeline = memo(function MessageTimeline({
             data-working-cursor-label
             data-waiting-on-viewer={cursorBlockTag.waitingOnViewer ? "true" : undefined}
             className={cn(
-              "pointer-events-none absolute top-0.5 right-[var(--mobile-content-inset,1.75rem)] z-10 max-w-[14rem] truncate rounded-full bg-background/95 px-2 py-0 text-[11px] font-medium leading-[20px] ring-1 ring-border/50 transition-opacity md:right-5 [@media(hover:hover)]:group-hover/cursor:opacity-0",
+              "pointer-events-none absolute top-0.5 right-[var(--mobile-content-inset,1.75rem)] z-10 max-w-[14rem] truncate rounded-full bg-background/95 px-2 py-0 text-[11px] font-medium leading-[20px] ring-1 ring-border/50 transition-opacity md:right-[var(--app-doc-inset,1.25rem)] [@media(hover:hover)]:group-hover/cursor:opacity-0",
               cursorBlockTag.waitingOnViewer
                 ? statusInkClass("attention")
                 : "text-primary/85",
@@ -1168,7 +1168,7 @@ export const MessageTimeline = memo(function MessageTimeline({
           </span>
         )}
         {changeKind && !cursorBlockTag && (
-          <div className="pointer-events-none absolute top-0.5 right-[var(--mobile-content-inset,1.75rem)] z-10 md:right-5">
+          <div className="pointer-events-none absolute top-0.5 right-[var(--mobile-content-inset,1.75rem)] z-10 md:right-[var(--app-doc-inset,1.25rem)]">
             <BlockChangeBadge kind={changeKind} />
           </div>
         )}
@@ -2329,7 +2329,7 @@ const MessageRow = memo(function MessageRow({
   if (message.isEvent) {
     const Icon = message.eventType ? EVENT_ICONS[message.eventType] || Hash : Hash;
     return (
-      <div className={cn("app-message-row group flex items-center gap-2 py-1.5 text-xs text-muted-foreground hover:bg-muted/30", compactLayout ? "px-4" : "px-5")}>
+      <div className={cn("app-message-row group flex items-center gap-2 py-1.5 text-xs text-muted-foreground hover:bg-muted/30", compactLayout ? "px-4" : "px-[var(--app-doc-inset,1.25rem)]")}>
         <div className="flex size-6 shrink-0 items-center justify-center rounded-md bg-muted"><Icon className="size-3.5" /></div>
         <span className="message-event-text min-w-0 flex-1 truncate">{message.author !== "xMatrix" ? `${message.author} - ${displayBody}` : displayBody}</span>
         <MessageCopyButton copied={copied} onCopy={() => void copyMessage()} />
