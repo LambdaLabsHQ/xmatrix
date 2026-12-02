@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import {
+  extractChannelsFromPayload,
   hasBetaQaSecrets,
   redactSecrets,
   renderBetaWalkthroughSummary,
@@ -49,6 +50,14 @@ test("redactSecrets scrubs email and password occurrences from error text", () =
     ["qa@example.test", "SuperSecret123!"],
   );
   assert.equal(scrubbed, "Login failed for [REDACTED] with password=[REDACTED]");
+});
+
+test("extractChannelsFromPayload normalizes channels, items, single channel, and array payloads", () => {
+  assert.equal(extractChannelsFromPayload({ channels: [{ id: "c1" }] }).length, 1);
+  assert.equal(extractChannelsFromPayload({ items: [{ id: "c2" }] }).length, 1);
+  assert.equal(extractChannelsFromPayload({ channel: { id: "c3" } }).length, 1);
+  assert.equal(extractChannelsFromPayload([{ id: "c4" }]).length, 1);
+  assert.deepEqual(extractChannelsFromPayload(null), []);
 });
 
 test("resolveChannelPathFromCatalog builds the direct app route for the QA channel", () => {
