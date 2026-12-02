@@ -3,6 +3,7 @@ import { Hono } from "hono";
 import { HUB_ROUTES, appViewAddress } from "@xmatrix/protocol";
 import { loadCommonJsSourceModule } from "./support/commonjs-source-module.mjs";
 import { gmailPollCallback } from "../src/connectors/gmail-poll-oauth.ts";
+import { stubFetchResponses as stubFetch } from "./support/fetch-responses.mjs";
 import { test } from "node:test";
 import { exchangeOAuthGrant, oauthAuthorizeUrl, oauthClient, refreshOAuthFields, verifyOAuthState } from "../src/connectors/oauth.ts";
 import { vercelApiUrl, vercelCompletionUrl, verifyVercel } from "../src/connectors/vercel-api.ts";
@@ -21,17 +22,6 @@ const grant = { access_token: "fixture-token", installation_id: "icfg_fixture", 
 /* Vercel's client_credentials response for the installation (short-lived-access-tokens guide). */
 const shortLived = (extra = {}) => ({ body: { access_token: "fixture-short", token_type: "Bearer", expires_in: 3600,
   installation_id: "icfg_fixture", user_id: "user_fixture", team_id: "team_fixture", scope: "read:project", ...extra } });
-function stubFetch(responses) {
-  const original = globalThis.fetch;
-  const calls = [];
-  globalThis.fetch = async (url, init = {}) => {
-    calls.push({ url: String(url), headers: new Headers(init.headers), body: init.body, method: init.method ?? "GET" });
-    const response = responses.shift();
-    assert.ok(response, "unexpected provider request");
-    return new Response(JSON.stringify(response.body), { status: response.status ?? 200 });
-  };
-  return { calls, restore: () => { globalThis.fetch = original; } };
-}
 
 test("Vercel external install uses the registered slug and signed Space/admin state", async () => {
   const url = new URL(await oauthAuthorizeUrl(client, { spaceId: "space-vercel", userId: "admin", redirectUri: "https://hub.test/callback" }));

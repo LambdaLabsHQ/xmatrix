@@ -10,7 +10,7 @@ import {
 import {
   createPgSpawnableScenario,
   isSpawnOf,
-  startPgHubWorker,
+  startMockUserHubWorker,
 } from "./agent-launch-postgres.fixture.mjs";
 
 // Migrated from the retired `@<name>:new:<workspace>` grammar to the tagged
@@ -20,14 +20,7 @@ import {
 // unchanged.
 test("a retried Agent Instance connect succeeds after the predecessor already claimed presence", async () => {
   const userId = `connect-retry-${randomUUID()}`;
-  const worker = await startPgHubWorker({
-    vars: {
-      XMATRIX_MOCK_AUTH_TOKEN: MOCK_TOKEN,
-      XMATRIX_MOCK_AUTH_USER_ID: userId,
-      XMATRIX_MOCK_AUTH_EMAIL: "connect-retry@example.com",
-      XMATRIX_MOCK_AUTH_NAME: "Connect Retry",
-    },
-  });
+  const worker = await startMockUserHubWorker({ id: userId, email: "connect-retry@example.com", name: "Connect Retry" });
   let daemon;
   const sockets = [];
   try {

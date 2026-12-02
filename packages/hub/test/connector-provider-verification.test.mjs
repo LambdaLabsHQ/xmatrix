@@ -1,16 +1,12 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { connectorProvider } from "../src/connectors/registry.ts";
+import { stubFetchResponses } from "./support/fetch-responses.mjs";
 
-function stubFetch(body, status = 200) {
-  const calls = [];
-  const original = globalThis.fetch;
-  globalThis.fetch = async (url, init = {}) => {
-    calls.push({ url: String(url), headers: new Headers(init.headers), method: init.method ?? "GET", body: init.body });
-    return new Response(JSON.stringify(body), { status });
-  };
-  return { calls, restore: () => { globalThis.fetch = original; } };
-}
+const stubFetch = (body, status = 200) => stubFetchResponses([], {
+  allowUnexpected: true,
+  reply: () => new Response(JSON.stringify(body), { status }),
+});
 
 const cases = [
   { id: "slack", credentials: { botToken: "fixture-bot" }, response: { ok: true, team_id: "T123456" }, url: "https://slack.com/api/auth.test", authorization: "Bearer fixture-bot" },

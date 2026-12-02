@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import { createHmac } from "node:crypto";
 import { test } from "node:test";
+import { withFetch } from "./support/fetch-responses.mjs";
 
 import {
   StripeBillingError,
@@ -41,14 +42,6 @@ test("credit checkout fixes a one-time card price and verified settlement reject
     assert.throws(() => creditPackPayment({ ...paid, ...changed }), StripeBillingError);
   }
 });
-
-function withFetch(stub, callback) {
-  const previous = globalThis.fetch;
-  globalThis.fetch = stub;
-  return Promise.resolve(callback()).finally(() => {
-    globalThis.fetch = previous;
-  });
-}
 
 test("Checkout request carries the Authority identity, tax, interval policy, and idempotency key", async () => {
   let request;

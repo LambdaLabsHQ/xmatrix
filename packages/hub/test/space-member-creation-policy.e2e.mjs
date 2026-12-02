@@ -8,7 +8,7 @@ import {
   channelSpaceId,
   createPgSpawnableScenario,
   launchScenarioRun,
-  startPgHubWorker,
+  startMockUserHubWorker, startPgHubWorker,
 } from "./agent-launch-postgres.fixture.mjs";
 import { inWorkerTransaction } from "./registration-launch.fixture.mjs";
 
@@ -43,12 +43,19 @@ async function withPolicyWorker(body) {
   try { await body(worker); } finally { await worker.stop(); }
 }
 
-async function requestJson(worker, token, path, init = {}) {
-  return bearerJsonRequest(worker, token, path, init, { trimEmpty: true });
-}
+const requestJson = (worker, token, path, init = {}) => bearerJsonRequest(worker, token, path, init, { trimEmpty: true });
 
 function addMember(worker, spaceId, token, role) {
   return acceptSpaceMembership(worker, requestJson, OWNER_TOKEN, token, spaceId, role);
+}
+
+async function restrictMemberCreation(worker, token, spaceId) {
+  const result = await requestJson(worker, token, `/api/spaces/${encodeURIComponent(spaceId)}/member-permissions`, {
+    method: "PATCH",
+    body: JSON.stringify({ agentCreation: "admins", automationCreation: "admins" }),
+  });
+  assert.equal(result.response.status, 200, JSON.stringify(result.payload));
+  return result;
 }
 
 /** A machine its owner has enrolled, as the daemon's first connection records it. */
@@ -120,19 +127,7 @@ test("Space member creation policies default open and restrict every new Human c
   assert.equal(foreignMachine.response.status, 403, JSON.stringify(foreignMachine.payload));
   assert.equal(foreignMachine.payload.code, "registration_owner_required");
 
-  const restricted = await requestJson(
-    worker,
-    OWNER_TOKEN,
-    `/api/spaces/${encodeURIComponent(spaceId)}/member-permissions`,
-    {
-      method: "PATCH",
-      body: JSON.stringify({
-        agentCreation: "admins",
-        automationCreation: "admins",
-      }),
-    },
-  );
-  assert.equal(restricted.response.status, 200, JSON.stringify(restricted.payload));
+  const restricted = await restrictMemberCreation(worker, OWNER_TOKEN, spaceId);
   assert.deepEqual(restricted.payload.space.memberPermissions, {
     agentCreation: "admins",
     automationCreation: "admins",
@@ -226,33 +221,14 @@ test("only Space admins may update creation policies", () => withPolicyWorker(as
 }));
 
 test("Agent principals never inherit the Human admin creation exception", async () => {
-  const worker = await startPgHubWorker({
-    vars: {
-      XMATRIX_MOCK_AUTH_TOKEN: MOCK_TOKEN,
-      XMATRIX_MOCK_AUTH_USER_ID: "space-creation-policy-agent-owner",
-      XMATRIX_MOCK_AUTH_EMAIL: "space-creation-policy-agent-owner@example.com",
-      XMATRIX_MOCK_AUTH_NAME: "Creation Policy Agent Owner",
-    },
-  });
+  const worker = await startMockUserHubWorker({ id: "space-creation-policy-agent-owner", email: "space-creation-policy-agent-owner@example.com", name: "Creation Policy Agent Owner" });
   let daemon;
   try {
     const scenario = await createPgSpawnableScenario(worker, { agentName: "creation-policy-agent-principal" });
     ({ daemon } = scenario);
     const { channelId } = scenario;
     const spaceId = await channelSpaceId(channelId);
-    const restricted = await requestJson(
-      worker,
-      MOCK_TOKEN,
-      `/api/spaces/${encodeURIComponent(spaceId)}/member-permissions`,
-      {
-        method: "PATCH",
-        body: JSON.stringify({
-          agentCreation: "admins",
-          automationCreation: "admins",
-        }),
-      },
-    );
-    assert.equal(restricted.response.status, 200, JSON.stringify(restricted.payload));
+    await restrictMemberCreation(worker, MOCK_TOKEN, spaceId);
 
     // This test exercises the signed Agent principal's authorization: a
     // registered Run launched and admitted the way the daemon admits it.

@@ -4,6 +4,7 @@ import test from "node:test";
 
 import { apnsAuthorization, sendApns } from "../src/push/apns.ts";
 import { sendFcm } from "../src/push/fcm.ts";
+import { withFetch } from "./support/fetch-responses.mjs";
 import { pushToPeople } from "../src/push/notify.ts";
 
 const json = (text) => JSON.parse(Buffer.from(text, "base64url"));
@@ -166,15 +167,14 @@ test("the Mac app is pushed to under its own topic, and not at all without one",
   const devices = { async listForUsers() { return listed; }, async forget() {} };
   const notification = { channelId: "channel-1", messageId: "m-1", title: "claude:1", body: "等你确认" };
   const topics = [];
-  const original = globalThis.fetch;
-  globalThis.fetch = async (url, init) => { topics.push(`${String(url).slice(-4)} ${init.headers["apns-topic"]}`); return new Response(null, { status: 200 }); };
-  try {
+  await withFetch(async (url, init) => {
+    topics.push(`${String(url).slice(-4)} ${init.headers["apns-topic"]}`);
+    return new Response(null, { status: 200 });
+  }, async () => {
     assert.deepEqual(await pushToPeople({ config: { apns: config }, devices, userIds: ["user-1"], notification }),
       { sent: 1, gone: 0, failed: 0 });
     assert.deepEqual(await pushToPeople({ config: { apns: { ...config, macTopic: "net.example.mac" } }, devices,
       userIds: ["user-1"], notification }), { sent: 2, gone: 0, failed: 0 });
-  } finally {
-    globalThis.fetch = original;
-  }
+  });
   assert.deepEqual(topics.sort(), ["abab sh.example.app", "abab sh.example.app", "cdcd net.example.mac"]);
 });

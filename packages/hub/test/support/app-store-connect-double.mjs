@@ -2,6 +2,7 @@ import { webcrypto } from "node:crypto";
 
 import { parseActionCommand } from "../../src/connectors/action-parse.ts";
 import { connectorProvider } from "../../src/connectors/registry.ts";
+import { withRouteDouble } from "./fetch-responses.mjs";
 
 /* A generated App Store Connect API key and a double of Apple's API for the connector's tests. */
 
@@ -17,25 +18,22 @@ export const credentials = { issuerId: "57246542-96fe-1a63-e053-0824d011072a", k
 
 /* Keyed by "METHOD /v1/path"; every call is recorded with its `data` as `body` and inline creates as `included`.
    A route answers a JSON:API document, `{ status, errors }` to refuse, or null for 204. */
-export async function withApple(routes, work) {
-  const calls = [];
-  const original = globalThis.fetch;
-  globalThis.fetch = async (url, init = {}) => {
-    const target = new URL(String(url));
-    const sent = init.body ? JSON.parse(init.body) : {};
-    const call = { method: init.method ?? "GET", origin: target.origin, path: target.pathname, query: Object.fromEntries(target.searchParams),
-      body: sent.data, included: sent.included, authorization: new Headers(init.headers).get("authorization"), cookie: new Headers(init.headers).get("cookie") };
-    calls.push(call);
-    const route = routes[`${call.method} ${call.path}`];
-    const result = typeof route === "function" ? route(call) : route;
-    if (result === undefined) return Response.json({ errors: [{ status: "404", code: "NOT_FOUND", detail: `no route ${call.method} ${call.path}` }] }, { status: 404 });
-    if (result === null) return new Response(null, { status: 204 });
-    if (result instanceof Response) return result;
-    /* A route may also answer with headers, such as the cookies Apple's website rotates. */
-    const { responseHeaders, ...document } = result;
-    return Response.json(document, { status: result.status ?? 200, headers: responseHeaders ?? {} });
-  };
-  try { return { value: await work(), calls }; } finally { globalThis.fetch = original; }
+export function withApple(routes, work) {
+  return withRouteDouble(routes, {
+    decodeCall: (url, init) => {
+      const target = new URL(String(url)), sent = init.body ? JSON.parse(init.body) : {}, headers = new Headers(init.headers);
+      return { method: init.method ?? "GET", origin: target.origin, path: target.pathname, query: Object.fromEntries(target.searchParams),
+        body: sent.data, included: sent.included, authorization: headers.get("authorization"), cookie: headers.get("cookie") };
+    },
+    onMissing: (call) => Response.json({ errors: [{ status: "404", code: "NOT_FOUND", detail: `no route ${call.method} ${call.path}` }] }, { status: 404 }),
+    toResponse: (result) => {
+      if (result === null) return new Response(null, { status: 204 });
+      if (result instanceof Response) return result;
+      /* A route may also answer with headers, such as the cookies Apple's website rotates. */
+      const { responseHeaders, ...document } = result;
+      return Response.json(document, { status: result.status ?? 200, headers: responseHeaders ?? {} });
+    },
+  }, work);
 }
 
 /** What `@appstoreconnect:<action>:<target> <text>` parses to. */

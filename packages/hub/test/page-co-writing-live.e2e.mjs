@@ -1,15 +1,12 @@
 import { assert, json, MOCK_TOKEN, randomUUID, test } from "./agent-mention-spawn.fixture.mjs";
-import { launchMentionedCodexRun, startPgHubWorker } from "./agent-launch-postgres.fixture.mjs";
+import { launchMentionedCodexRun, startMockUserHubWorker } from "./agent-launch-postgres.fixture.mjs";
 
 // Live co-writing starts with the Hub's instruction in the conversation, which the Agent's runtime
 // reads as it joins and acts on by joining the page (docs/design/pages-live-document.md §4.2). It is
 // a system fact, nobody's work, and a stop is one too.
 test("starting and stopping live co-writing tells the conversation's Agent to join the page and to leave it", async () => {
   const userId = `co-writing-${randomUUID()}`;
-  const worker = await startPgHubWorker({ vars: {
-    XMATRIX_MOCK_AUTH_TOKEN: MOCK_TOKEN, XMATRIX_MOCK_AUTH_USER_ID: userId,
-    XMATRIX_MOCK_AUTH_EMAIL: "co-writing@example.com", XMATRIX_MOCK_AUTH_NAME: "Page Writer",
-  } });
+  const worker = await startMockUserHubWorker({ id: userId, email: "co-writing@example.com", name: "Page Writer" });
   let daemon;
   let agent;
   try {
