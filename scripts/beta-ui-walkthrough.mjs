@@ -33,6 +33,10 @@ export function shouldRunForProductionReleaseTitle(title, conclusion = "success"
   return scopes.includes("web");
 }
 
+export function redactConnectTokens(text) {
+  return String(text ?? "").replace(/((?:--connect|-Connect)\s+)[A-Za-z0-9._-]{8,}/gi, "$1[REDACTED]");
+}
+
 export function redactSecrets(text, secretValues = []) {
   let result = String(text ?? "");
   for (const raw of secretValues) {
@@ -41,7 +45,7 @@ export function redactSecrets(text, secretValues = []) {
       result = result.split(value).join("[REDACTED]");
     }
   }
-  return result;
+  return redactConnectTokens(result);
 }
 
 export function extractChannelsFromPayload(payload) {
@@ -267,14 +271,48 @@ async function openQaChannel(page, origin, channelId, session) {
 
 async function maskSensitivePageTokens(page) {
   await page.evaluate(() => {
+    const tokenPattern = /((?:--connect|-Connect)\s+)[A-Za-z0-9._-]{8,}/gi;
+    const trailingFlagPattern = /(?:--connect|-Connect)\s*$/i;
+    const leadingTokenPattern = /^(\s*)[A-Za-z0-9._-]{8,}/;
+
+    // First redact whole code/pre blocks so tokens split across React text nodes
+    // or line breaks inside install snippets are never left exposed.
+    for (const element of document.querySelectorAll("code, pre")) {
+      if (element.querySelector("button, input, textarea, [role='button']")) continue;
+      const text = element.textContent ?? "";
+      if (tokenPattern.test(text)) {
+        tokenPattern.lastIndex = 0;
+        element.textContent = text.replace(tokenPattern, "$1[REDACTED]");
+      }
+      tokenPattern.lastIndex = 0;
+    }
+
+    // Also walk all text nodes in case a connect flag and token sit in adjacent
+    // text nodes or inside a container that also hosts an interactive button.
     const walker = document.createTreeWalker(document.body, NodeFilter.SHOW_TEXT);
-    const re = /(--connect\s+)[A-Za-z0-9._-]{8,}/g;
+    let afterConnectFlag = false;
     let node;
     while ((node = walker.nextNode())) {
-      if (node.nodeValue && re.test(node.nodeValue)) {
-        node.nodeValue = node.nodeValue.replace(re, "$1[REDACTED]");
+      let value = node.nodeValue ?? "";
+      if (!value) continue;
+      let changed = false;
+      if (afterConnectFlag && leadingTokenPattern.test(value)) {
+        value = value.replace(leadingTokenPattern, "$1[REDACTED]");
+        changed = true;
+        afterConnectFlag = false;
       }
-      re.lastIndex = 0;
+      if (tokenPattern.test(value)) {
+        tokenPattern.lastIndex = 0;
+        value = value.replace(tokenPattern, "$1[REDACTED]");
+        changed = true;
+      }
+      tokenPattern.lastIndex = 0;
+      if (changed) node.nodeValue = value;
+      if (trailingFlagPattern.test(value)) {
+        afterConnectFlag = true;
+      } else if (/\S/.test(value)) {
+        afterConnectFlag = false;
+      }
     }
   }).catch(() => {});
 }
