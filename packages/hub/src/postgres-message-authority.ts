@@ -806,6 +806,7 @@ export function postgresProductMessage(message: Record<string, unknown>): Record
       body: message.recalledAt ? "" : payload?.body ?? "",
       sentAt: message.sentAt,
       ...(message.editedAt && !message.recalledAt ? { editedAt: message.editedAt } : {}),
+      ...(message.movedAt && !message.recalledAt ? { movedAt: message.movedAt } : {}),
       ...(message.recalledAt ? { recalledAt: message.recalledAt } : {}),
       ...(payload ? {
         messageKind: message.messageKind,
@@ -998,18 +999,104 @@ export async function postgresMessageMutation(
       }),
     });
   }
-  return messages.mutateCollection({
-    ...base, kind: "attachment",
-    action: input.action === "remove" ? "remove" : "add",
-    ...(input.action === "remove"
-      ? { attachmentId: bounded(input.attachmentId, "attachmentId") }
-      : { sealedAttachments: Array.isArray(input.sealedAttachments)
-          ? input.sealedAttachments as Record<string, unknown>[] : undefined,
-          attachmentOwnerUserId: bounded(
-            input.actorUserId ?? input.authorityRootUserId ?? actor.id,
-            "attachmentOwnerUserId",
-          ) }),
+    return messages.mutateCollection({
+      ...base, kind: "attachment",
+      action: input.action === "remove" ? "remove" : "add",
+      ...(input.action === "remove"
+        ? { attachmentId: bounded(input.attachmentId, "attachmentId") }
+        : { sealedAttachments: Array.isArray(input.sealedAttachments)
+            ? input.sealedAttachments as Record<string, unknown>[] : undefined,
+            attachmentOwnerUserId: bounded(
+              input.actorUserId ?? input.authorityRootUserId ?? actor.id,
+              "attachmentOwnerUserId",
+            ) }),
+    });
+}
+
+function movedProductUpdate(
+  row: unknown,
+  actorSnapshot: Record<string, unknown> | undefined,
+  afterMessageId?: string,
+): Record<string, unknown> | undefined {
+  if (!row || typeof row !== "object" || Array.isArray(row)) return undefined;
+  const recordRow = row as Record<string, unknown>;
+  const product = postgresProductMessage(recordRow);
+  const { afterMessageId: _staleAfter, ...rest } = product;
+  return {
+    ...rest,
+    entityVersion: recordRow.entityVersion,
+    ...(afterMessageId ? { afterMessageId } : {}),
+    ...(actorSnapshot ? { movedBy: actorSnapshot } : {}),
+  };
+}
+
+export async function postgresMessageMove(
+  env: Env,
+  kind: "move-message" | "revert-message-move",
+  input: Record<string, unknown>,
+  dependencies: PostgresMessageDependencies = {},
+): Promise<Record<string, unknown>> {
+  const ctx = await postgresMessageCommandContextFromInput(env, input, "message-move", dependencies);
+  const messageId = bounded(input.messageId, "messageId");
+  const actorSnapshot = input.actorSnapshot && typeof input.actorSnapshot === "object" &&
+      !Array.isArray(input.actorSnapshot)
+    ? input.actorSnapshot as Record<string, unknown>
+    : undefined;
+  const requestDigest = await sha256Hex(canonicalJson(JSON.parse(JSON.stringify({
+    kind,
+    channelId: ctx.channelId,
+    messageId,
+    principal: ctx.actor,
+    ...(typeof input.afterMessageId === "string" ? { afterMessageId: input.afterMessageId } : {}),
+    ...(typeof input.underMessageId === "string" ? { underMessageId: input.underMessageId } : {}),
+  }))));
+  const moveScope = {
+    requestId: ctx.requestId, commandId: ctx.commandId, requestDigest,
+    spaceId: ctx.spaceId, channelId: ctx.channelId, messageId,
+    principal: ctx.actor, actorSnapshot,
+  };
+  const committed = kind === "move-message"
+    ? await ctx.messages.moveMessage({
+        ...moveScope,
+        ...(typeof input.afterMessageId === "string" ? { afterMessageId: input.afterMessageId } : {}),
+        ...(typeof input.underMessageId === "string" ? { underMessageId: input.underMessageId } : {}),
+      })
+    : await ctx.messages.revertMessageMove(moveScope);
+  const { movedRow, movedChildRows, ...receipt } = committed;
+  const afterMessageId = typeof committed.afterMessageId === "string" ? committed.afterMessageId : undefined;
+  const movedMessage = movedProductUpdate(movedRow, actorSnapshot, afterMessageId);
+  const movedChildren = Array.isArray(movedChildRows)
+    ? movedChildRows
+        .map((child) => movedProductUpdate(child, actorSnapshot))
+        .filter((entry): entry is Record<string, unknown> => Boolean(entry))
+    : [];
+  return {
+    ...receipt,
+    ...(movedMessage ? { movedMessage } : {}),
+    ...(movedChildren.length > 0 ? { movedChildren } : {}),
+  };
+}
+
+export async function postgresMessageMoves(
+  env: Env,
+  input: {
+    channelId: string;
+    messageId: string;
+    principal: AuthorityPrincipal;
+    limit?: number;
+  },
+  dependencies: PostgresMessageDependencies = {},
+): Promise<Record<string, unknown>> {
+  const { requestId, channelId, spaceId, actor, messages } =
+    await postgresMessageCommandContextFromDependencies(
+      env, input.channelId, { principal: input.principal }, "message-moves", dependencies,
+    );
+  const moves = await messages.listMessageMoves({
+    requestId, spaceId, channelId, messageId: bounded(input.messageId, "messageId"),
+    principal: actor,
+    ...(input.limit !== undefined ? { limit: input.limit } : {}),
   });
+  return { channelId, messageId: input.messageId, moves };
 }
 
 /**

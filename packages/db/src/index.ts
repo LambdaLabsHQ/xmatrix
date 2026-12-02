@@ -61,6 +61,7 @@ export {
   type DatabaseRequestContext,
 } from "./context.js";
 export type { MessagePreview } from "./message-preview.js";
+export type { MessageMoveRecord, MovedChildTransition } from "./message-move.js";
 export {
   DatabaseCommitUnknownError,
   DatabaseContractError,

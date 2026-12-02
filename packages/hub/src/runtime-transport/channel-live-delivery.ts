@@ -42,6 +42,7 @@ function parseChannelLiveDeliveryCore(input: Record<string, unknown>): AgentChan
       : {}),
     ...(plainObject(input.metadata) ? { metadata: plainObject(input.metadata)! } : {}),
     ...(plainObject(input.editedBy) ? { editedBy: plainObject(input.editedBy)! } : {}),
+    ...(plainObject(input.movedBy) ? { movedBy: plainObject(input.movedBy)! } : {}),
     ...(Array.isArray(input.attachments) ? { attachments: input.attachments } : {}),
   };
 }
