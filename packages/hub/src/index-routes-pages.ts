@@ -737,6 +737,7 @@ export function registerPageRoutes(app: Hono<{ Bindings: Env }>): void {
         ticket, principal: sessionPrincipal(authUser), canEdit: page.canEdit, ...(coWriter ? { coWriter: true } : {}),
         ...(streams ? { streams: true } : {}),
         ...(coWriter && !streams && request.acknowledged === true ? { acknowledged: true } : {}),
+        ...(coWriter && !streams && request.reportsStart === true ? { reportsStart: true } : {}),
         ...(typeof request.initialInput === "string" ? { initialInput: request.initialInput } : {}),
       });
       if (!registered.ok) throw new ServiceUnavailable("page_session_unavailable", "Page session is unavailable");

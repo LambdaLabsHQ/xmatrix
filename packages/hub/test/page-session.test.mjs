@@ -13,7 +13,7 @@ import {
   PAGE_DOCUMENT_FRAGMENT, PAGE_MESSAGE_AWARENESS, PAGE_MESSAGE_NOTICE, PAGE_MESSAGE_SYNC, PageSession,
   PageSessionConflict, PageSessionProgramGuardError, pageFragmentMarkdown, setPageFragmentMarkdown,
 } from "../src/page-session.ts";
-import { CO_WRITER_KEEP_UP_MS, CO_WRITER_PAUSE_MS, CO_WRITER_TURN_MS, CO_WRITER_WRITE_EVERY_MS } from "../src/page-co-writer.ts";
+import { CO_WRITER_KEEP_UP_MS, CO_WRITER_PAUSE_MS, CO_WRITER_QUEUE_MS, CO_WRITER_TURN_MS, CO_WRITER_WRITE_EVERY_MS } from "../src/page-co-writer.ts";
 import { PAGE_MESSAGE_CO_WRITE } from "@xmatrix/protocol";
 import { canonicalPageMarkdown as canonical, markdownToPageDoc, pageDocToMarkdown, pageSchema } from "@xmatrix/protocol/page-document";
 import { absolutePositionToRelativePosition, initProseMirrorDoc, updateYFragment, yXmlFragmentToProseMirrorRootNode } from "y-prosemirror";
@@ -1195,7 +1195,7 @@ test("summary: a fast completion waits for its pending dispatch to be recorded",
  * answers, streamed in as the harness writes them.
  */
 function joinCoWriter(h, id = "w-agent", {
-  canEdit = true, resumed = false, streams = false, acknowledged = false, initialInput, principal = agent,
+  canEdit = true, resumed = false, streams = false, acknowledged = false, reportsStart = false, initialInput, principal = agent,
 } = {}) {
   const asked = [];
   const send = h.ports.send;
@@ -1207,7 +1207,7 @@ function joinCoWriter(h, id = "w-agent", {
     assert.equal(type, PAGE_MESSAGE_CO_WRITE);
     asked.push(JSON.parse(decoding.readVarString(decoder)));
   };
-  h.session.connect({ id, principal, canEdit, coWriter: true, streams, acknowledged, initialInput }, { resumed });
+  h.session.connect({ id, principal, canEdit, coWriter: true, streams, acknowledged, reportsStart, initialInput }, { resumed });
   const reply = (frame) => {
     const encoder = encoding.createEncoder();
     encoding.writeVarUint(encoder, PAGE_MESSAGE_CO_WRITE);
@@ -1221,6 +1221,7 @@ function joinCoWriter(h, id = "w-agent", {
     asked,
     turns,
     turnId,
+    started: (n) => reply({ type: "started", turn: turnId(n) }),
     write: (n, text) => reply({ type: "delta", turn: turnId(n), text }),
     /** A runtime keeping to the write rate: `at` is where `text` starts among what it sent for the turn. */
     writePaced: (n, text, at) => reply({ type: "delta", turn: turnId(n), text, paced: { at } }),
@@ -1415,6 +1416,50 @@ test("a co-writing Agent whose answer goes quiet is asked afresh, instead of the
   assert.equal(coWriterOf(ann).stalled, undefined, "writing again clears it");
   writer.done(2);
   assert.match(ann.text.toString(), /a second/u, "and it writes again");
+});
+
+test("a co-writer that reports start waits through queuing behind prior work, then times out two minutes after started", async (t) => {
+  t.mock.timers.enable({ apis: ["setTimeout", "Date"], now: 3_000_000 });
+  const h = harness();
+  const ann = await annConnected(h);
+  const writer = joinCoWriter(h, "w-reports-start", { acknowledged: true, reportsStart: true });
+  // Queued behind another turn past the two-minute active timeout: must not stall yet.
+  t.mock.timers.tick(CO_WRITER_TURN_MS + 60_000);
+  assert.equal(coWriterOf(ann).stalled, undefined);
+  assert.equal(writer.asked.some((frame) => frame.type === "interrupt"), false);
+  // Acknowledged sockets still accept turn-start liveness while refusing document text.
+  writer.started(1);
+  writer.write(1, '⟦after "none"⟧Rejected on acknowledged socket');
+  assert.doesNotMatch(ann.text.toString(), /Rejected on acknowledged socket/u);
+  t.mock.timers.tick(CO_WRITER_TURN_MS - 1_000);
+  assert.equal(coWriterOf(ann).stalled, undefined);
+  // A duplicate started cannot extend the two-minute active timeout.
+  writer.started(1);
+  t.mock.timers.tick(1_000);
+  assert.equal(coWriterOf(ann).stalled, true);
+  assert.deepEqual(writer.asked.at(-1), { type: "interrupt", turn: writer.turnId(1) });
+});
+
+test("a co-writer that reports start still times out at the queue ceiling, and delta before started arms the active timeout", async (t) => {
+  t.mock.timers.enable({ apis: ["setTimeout", "Date"], now: 4_000_000 });
+  const h = harness();
+  const ann = await annConnected(h);
+  const writer = joinCoWriter(h, "w-queue-cap", { reportsStart: true });
+  t.mock.timers.tick(CO_WRITER_QUEUE_MS - 1_000);
+  assert.equal(coWriterOf(ann).stalled, undefined);
+  t.mock.timers.tick(1_000);
+  assert.equal(coWriterOf(ann).stalled, true);
+  assert.deepEqual(writer.asked.at(-1), { type: "interrupt", turn: writer.turnId(1) });
+  // On the next turn, if output races ahead of started, the shorter active timeout applies.
+  ann.text.insert(HEAD.indexOf("In progress"), "Now ");
+  t.mock.timers.tick(CO_WRITER_PAUSE_MS);
+  writer.write(2, '⟦after "none"⟧Partial');
+  assert.equal(coWriterOf(ann).stalled, undefined);
+  t.mock.timers.tick(CO_WRITER_TURN_MS - 1_000);
+  writer.started(2);
+  t.mock.timers.tick(1_000);
+  assert.equal(coWriterOf(ann).stalled, true);
+  assert.deepEqual(writer.asked.at(-1), { type: "interrupt", turn: writer.turnId(2) });
 });
 
 /** Ann on the page, and an Agent that has just joined to co-write it. */

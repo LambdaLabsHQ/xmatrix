@@ -70,6 +70,8 @@ export type PageCoWriteRequest =
 export type PageCoWriteReply =
   /** `atOnce`: written as it comes, whoever reads the page (a message's write, which its sender waits on). */
   | { type: "write"; turn: number; atOnce?: boolean }
+  /** The runtime's harness has begun answering `turn` (it is no longer queued behind earlier work). */
+  | { type: "started"; turn: number }
   /**
    * `paced`: the runtime keeps to `PAGE_CO_WRITE_RATE`, `at` is where `text` starts among the characters
    * it sent for the turn, and the session refuses what goes past its allowance or does not follow on.
@@ -183,6 +185,7 @@ export function parsePageCoWriteReply(value: unknown): PageCoWriteReply | null {
   const reply = value as Record<string, unknown>;
   if (typeof reply.turn !== "number" || !Number.isSafeInteger(reply.turn)) return null;
   if (reply.type === "write") return { type: "write", turn: reply.turn, ...(reply.atOnce === true ? { atOnce: true } : {}) };
+  if (reply.type === "started") return { type: "started", turn: reply.turn };
   const at = (reply.paced as { at?: unknown } | undefined)?.at;
   const paced = typeof at === "number" && Number.isSafeInteger(at) && at >= 0 ? { paced: { at } } : {};
   if (reply.type === "delta" && typeof reply.text === "string") return { type: "delta", turn: reply.turn, text: reply.text, ...paced };
