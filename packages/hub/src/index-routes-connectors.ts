@@ -1,5 +1,4 @@
 import { registerGmailNotificationRoutes } from "./index-routes-gmail-notifications";
-import { registerXAccountRoutes } from "./index-routes-x-accounts";
 import { registerConnectorApprovalRoutes } from "./index-routes-connector-approvals";
 import { registerConnectorCallRoutes } from "./index-routes-connector-call";
 import { registerBrowserReadRoutes } from "./index-routes-browser-read";
@@ -71,7 +70,6 @@ export function registerConnectorRoutes(app: Hono<{ Bindings: Env }>): void {
   registerConnectorCallRoutes(app);
   registerBrowserReadRoutes(app);
   registerGmailNotificationRoutes(app);
-  registerXAccountRoutes(app);
   registerDingTalkRoutes(app);
   registerTeamsRoutes(app);
   registerGoogleChatRoutes(app);

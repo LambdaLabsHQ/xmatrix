@@ -1,10 +1,7 @@
 // Runtime transport stand-ins: hibernatable WebSockets, the attachment an
 // Agent Instance socket carries across hibernation, and the product port.
 import { AgentInstanceRuntimeTransport } from "../../src/runtime-transport/agent-instance-port.ts";
-import {
-  MachineDaemonRuntimeTransport,
-  MACHINE_DAEMON_AUTHORITY_REQUIRED_CAPABILITIES,
-} from "../../src/runtime-transport/machine-daemon-port.ts";
+import { MachineDaemonRuntimeTransport } from "../../src/runtime-transport/machine-daemon-port.ts";
 import {
   createProductionRelayRuntimeProductPortFactory,
 } from "../../src/runtime-transport/production-product-port-factory.ts";
@@ -106,7 +103,6 @@ export const machineDaemonConnectFrame = (principal) => socketFrame("machine_dae
 /** A Machine Daemon transport whose authority admits `principal` at `connectionEpoch`. */
 export function machineDaemonTransport(principal, overrides = {}, connectionEpoch = 1) {
   return new MachineDaemonRuntimeTransport({
-    capabilities: new Set(MACHINE_DAEMON_AUTHORITY_REQUIRED_CAPABILITIES),
     async authenticate() {
       return {
         principal,

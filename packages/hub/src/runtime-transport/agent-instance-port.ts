@@ -78,28 +78,6 @@ export const AGENT_INSTANCE_CONTROL_SWITCH_TIMEOUT_MS = 30_000;
  * with the switch itself it stays inside the background budget the command is answered in. */
 export const AGENT_INSTANCE_STARTING_SWITCH_WAIT_MS = 15_000;
 
-export const AGENT_INSTANCE_AUTHORITY_REQUIRED_CAPABILITIES = [
-  "client_network_sample",
-  "unregister",
-  "join_channel",
-  "replay_channel_history",
-  "leave_channel",
-  "channel_message",
-  "channel_activity",
-  "channel_message_ack",
-  "get_channel_history",
-  "presence_update",
-  "agent_model_switch_result",
-  "agent_effort_switch_result",
-  "agent_lifecycle",
-  "agent_turn_retry",
-  "harness_question_closed",
-  "agent_parameter_control_result",
-  "event_publish",
-] as const;
-
-export type AgentInstanceAuthorityCapability = typeof AGENT_INSTANCE_AUTHORITY_REQUIRED_CAPABILITIES[number];
-
 export interface AgentInstanceRunPrincipal {
   ownerUserId: string;
   agentId: string;
@@ -191,7 +169,6 @@ export interface AgentInstanceLiveOutputHandler {
 }
 
 export interface AgentInstanceSocketBackend {
-  readonly capabilities: ReadonlySet<AgentInstanceAuthorityCapability>;
   /**
    * Park one control request until its Instance answers. Optional because only
    * the production signal composition owns the process-memory waiter registry.
@@ -222,16 +199,6 @@ export interface AgentInstanceSocketBackend {
   observeMachineReachability?(reachable: (session: Readonly<AgentInstanceRuntimeSession>) => boolean): void;
   /** Checkpoint a connection whose machine became reachable or not, at its current report count. */
   reproject?(session: Readonly<AgentInstanceRuntimeSession>): Promise<void>;
-}
-
-export class AgentInstanceAuthorityCapabilityError extends Error {
-  readonly missingCapabilities: readonly AgentInstanceAuthorityCapability[];
-
-  constructor(missingCapabilities: readonly AgentInstanceAuthorityCapability[]) {
-    super(`Agent Instance Authority port is missing required capabilities: ${missingCapabilities.join(", ")}`);
-    this.name = "AgentInstanceAuthorityCapabilityError";
-    this.missingCapabilities = missingCapabilities;
-  }
 }
 
 export class AgentInstanceReconnectRequiredError extends Error {}
@@ -275,10 +242,6 @@ export class AgentInstanceRuntimeTransport {
     private readonly liveOutput?: AgentInstanceLiveOutputHandler,
   ) {
     this.backend = backend;
-    const missing = AGENT_INSTANCE_AUTHORITY_REQUIRED_CAPABILITIES.filter(
-      (capability) => !backend.capabilities.has(capability),
-    );
-    if (missing.length > 0) throw new AgentInstanceAuthorityCapabilityError(missing);
 
     this.sockets = new RuntimeSocketState(
       "Agent Instance",

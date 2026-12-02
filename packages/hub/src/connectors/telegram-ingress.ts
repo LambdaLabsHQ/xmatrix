@@ -2,7 +2,7 @@ import { telegramAppIdentity } from "@xmatrix/db";
 import { readBoundedRequestBody } from "../index-shared";
 import type { Env } from "../types";
 import { connectorAppRepository, connectorTelegramRoomRepository } from "./credentials";
-import { CONNECTOR_DELIVERY_EFFECTS, deliverEvent } from "./event-ingress";
+import { CONNECTOR_DELIVERY_EFFECTS, deliverConnectorRoom, deliverEvent } from "./event-ingress";
 import { telegramAppInteraction, verifyTelegramAppRequest } from "./telegram-app-events";
 import { telegramNativeApp, telegramBotClient } from "./telegram-native";
 import { ProviderRequestError } from "./http";
@@ -31,14 +31,8 @@ export async function handleTelegramAppDelivery(env: Env, request: Request, depe
       }
       return Response.json({ ok: true });
     }
-    const binding = await rooms.route(base);
-    if (!binding) return Response.json({ ok: true });
-    const current = () => rooms.current({ requestId: crypto.randomUUID(), app: native.app, binding });
-    if (!await current()) return Response.json({ ok: true });
-    const append: typeof dependencies.append = async (...args) => await current() ? dependencies.append(...args) : new Response(null, { status: 503 });
-    await dependencies.deliver(env, dependencies.apps(env), append, "telegram", binding.connectionId, event.event,
-      undefined, undefined, undefined, { appIdentity: telegramAppIdentity(native.app), chatSpace: binding.chatSpace, grantGeneration: binding.grantGeneration });
-    if (await current()) await dependencies.events(env, { spaceId: binding.spaceId, provider: "telegram", event: event.event });
+    await deliverConnectorRoom(env, rooms, base, event.event,
+      { provider: "telegram", appIdentity: telegramAppIdentity(native.app), bestEffortEvents: false }, dependencies);
     return Response.json({ ok: true });
   } catch (error) {
     if (error instanceof ProviderRequestError && [400, 401, 413].includes(error.status)) return Response.json({ error: error.message }, { status: error.status });

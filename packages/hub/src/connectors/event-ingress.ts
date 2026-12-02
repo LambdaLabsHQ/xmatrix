@@ -1,4 +1,3 @@
-import type { PostgresTeamsRoomRepository } from "@xmatrix/db";
 import { getAppConnectorProvider } from "../app-connectors";
 import { readBoundedRequestBody } from "../index-shared";
 import { connectorEventArrived } from "../outside-events";
@@ -250,10 +249,13 @@ export function currentConnectorAppend(append: typeof dispatchProductMessageAppe
   return async (...args) => await current() ? append(...args) : new Response(null, { status: 503 });
 }
 
-/** Both app endpoints share primary-grant fences, durable append and event ordering. */
-export async function deliverConnectorRoom(env: Env, rooms: Pick<PostgresTeamsRoomRepository, "route" | "current">,
-  input: Parameters<PostgresTeamsRoomRepository["route"]>[0], event: ConnectorEvent,
-  scope: { provider: "teams" | "googlechat"; appIdentity: string },
+/** Room app endpoints share primary-grant fences, durable append and event ordering. */
+export async function deliverConnectorRoom<App, Input extends { app: App },
+  Binding extends { connectionId: string; spaceId: string; chatSpace: string; grantGeneration: string }>(
+  env: Env, rooms: { route: (input: Input) => Promise<Binding | null | undefined>;
+    current: (input: { requestId: string; app: App; binding: Binding }) => Promise<boolean> },
+  input: Input, event: ConnectorEvent,
+  scope: { provider: "teams" | "googlechat" | "feishu" | "telegram"; appIdentity: string; bestEffortEvents?: boolean },
   effects: typeof CONNECTOR_DELIVERY_EFFECTS & { apps: typeof connectorAppRepository; deliver: typeof deliverEvent }) {
   const binding = await rooms.route(input);
   if (!binding) return;
@@ -262,9 +264,11 @@ export async function deliverConnectorRoom(env: Env, rooms: Pick<PostgresTeamsRo
   const grant = { appIdentity: scope.appIdentity, chatSpace: binding.chatSpace, grantGeneration: binding.grantGeneration };
   await effects.deliver(env, effects.apps(env), currentConnectorAppend(effects.append, current), scope.provider,
     binding.connectionId, event, undefined, scope.provider === "googlechat" ? grant : undefined,
-    undefined, undefined, undefined, scope.provider === "teams" ? grant : undefined);
+    scope.provider === "feishu" ? grant : undefined, scope.provider === "telegram" ? grant : undefined,
+    undefined, scope.provider === "teams" ? grant : undefined);
   if (await current()) {
-    await effects.events(env, { spaceId: binding.spaceId, provider: scope.provider, event })
-      .catch(() => console.error("Connector event did not reach its programs", scope.provider));
+    const publish = effects.events(env, { spaceId: binding.spaceId, provider: scope.provider, event });
+    await (scope.bestEffortEvents === false ? publish
+      : publish.catch(() => console.error("Connector event did not reach its programs", scope.provider)));
   }
 }

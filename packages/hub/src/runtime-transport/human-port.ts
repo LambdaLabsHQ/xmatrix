@@ -60,14 +60,6 @@ const TRY_AGAIN_LATER_CLOSE_CODE = 1013;
 /** How long a refused sign-in's socket stays open, bounding how fast a client that redials only on close can retry. */
 const REFUSED_SIGN_IN_CLOSE_DELAY_MS = 30_000;
 
-export const HUMAN_AUTHORITY_REQUIRED_CAPABILITIES = [
-  "authenticate",
-  "focus_channel",
-  "disconnect",
-] as const;
-
-export type HumanAuthorityCapability = typeof HUMAN_AUTHORITY_REQUIRED_CAPABILITIES[number];
-
 export interface HumanAuthorityAuthentication {
   user: HumanUser;
   connected: Extract<HumanServerMessage, { type: "human_connected" }>;
@@ -103,7 +95,6 @@ export interface HumanRuntimeSession {
  * legacy authority binding.
  */
 export interface HumanSocketBackend {
-  readonly capabilities: ReadonlySet<HumanAuthorityCapability>;
   /**
    * `admit` is called once the credential names its account, before anything
    * is counted or written, and throws when this cell may not hold the socket.
@@ -117,16 +108,6 @@ export interface HumanSocketBackend {
     session: Readonly<HumanRuntimeSession>,
     details: { code?: number; reason?: string; wasClean?: boolean },
   ): void | Promise<void>;
-}
-
-export class HumanAuthorityCapabilityError extends Error {
-  readonly missingCapabilities: readonly HumanAuthorityCapability[];
-
-  constructor(missingCapabilities: readonly HumanAuthorityCapability[]) {
-    super(`Human Authority port is missing required capabilities: ${missingCapabilities.join(", ")}`);
-    this.name = "HumanAuthorityCapabilityError";
-    this.missingCapabilities = missingCapabilities;
-  }
 }
 
 /**
@@ -206,10 +187,6 @@ export class HumanRuntimeTransport {
     this.onChannelLiveWatch = options?.onChannelLiveWatch;
     this.onHumanWorkingPresence = options?.onHumanWorkingPresence;
     this.onFocusLiveWatch = options?.onFocusLiveWatch;
-    const missing = HUMAN_AUTHORITY_REQUIRED_CAPABILITIES.filter(
-      (capability) => !backend.capabilities.has(capability),
-    );
-    if (missing.length > 0) throw new HumanAuthorityCapabilityError(missing);
 
     this.sockets = new RuntimeSocketState(
       "Human",

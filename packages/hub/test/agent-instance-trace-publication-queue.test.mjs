@@ -1,17 +1,13 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 
-import {
-  AgentInstanceRuntimeTransport,
-  AGENT_INSTANCE_AUTHORITY_REQUIRED_CAPABILITIES,
-} from "../src/runtime-transport/agent-instance-port.ts";
+import { AgentInstanceRuntimeTransport } from "../src/runtime-transport/agent-instance-port.ts";
 import { agentInstanceAttachment, FakeSocket } from "./support/runtime-transport.mjs";
 
 function socketBackend() {
   const calls = [];
   return {
     calls,
-    capabilities: new Set(AGENT_INSTANCE_AUTHORITY_REQUIRED_CAPABILITIES),
     async authenticate() { throw new Error("not used by rehydrated test socket"); },
     async refresh() { throw new Error("not used"); },
     async execute(_session, message) {
