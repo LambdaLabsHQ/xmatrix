@@ -16,16 +16,12 @@ import {
   desktopUpdateLabel,
 } from "./workspace-shell-desktop-labels";
 
-import { type AppView } from "./workspace-shell-navigation";
-
 import {
   spacePreferredLanguage,
 } from "./workspace-shell-formatters";
 
 import {
-  SpaceInviteResult,
   SpaceInviteRole,
-  SpaceMemberActionResult,
 } from "./workspace-shell-helpers";
 
 import type { SpaceJoinRequest } from "@/components/dashboard/space-join-requests";
@@ -107,11 +103,8 @@ import {
   type SpaceSecretEntry,
 } from "@/components/dashboard/secret-catalog";
 
-import {
-  type DesktopContext,
-  type DesktopDaemonStatus,
-  type DesktopUpdateStatus,
-} from "@/lib/desktop/bridge";
+import type { WorkspaceShellModel } from "./use-workspace-shell-actions";
+import { type DesktopUpdateStatus } from "@/lib/desktop/bridge";
 
 import { cn } from "@/lib/utils";
 
@@ -179,42 +172,33 @@ function DesktopUpdateAction({
 
 export function SettingsView({
   user,
+  model,
   space,
   projectedProfile,
-  token,
-  onChangeView,
-  desktopAvailable,
-  desktopUpdateBridgeAvailable,
-  desktopContext,
-  desktopDaemonStatus,
-  desktopUpdateStatus,
-  onStartDesktopDaemon,
-  onStopDesktopDaemon,
-  onRestartDesktopDaemon,
-  checkingDesktopUpdates,
-  onCheckDesktopUpdates,
   onInstallDesktopUpdate,
-  onLogout,
 }: {
   user: { id: string; email: string; name?: string };
+  model: WorkspaceShellModel;
   /** The Space whose secrets this lists; secrets belong to a Space. */
   space: { id: string; name: string } | null;
   projectedProfile: HumanProfile;
-  token?: string;
-  onChangeView: (view: AppView) => void;
-  desktopAvailable: boolean;
-  desktopUpdateBridgeAvailable: boolean;
-  desktopContext: DesktopContext | null;
-  desktopDaemonStatus: DesktopDaemonStatus | null;
-  desktopUpdateStatus: DesktopUpdateStatus | null;
-  onStartDesktopDaemon: () => void;
-  onStopDesktopDaemon: () => void;
-  onRestartDesktopDaemon: () => void;
-  checkingDesktopUpdates: boolean;
-  onCheckDesktopUpdates: () => void;
   onInstallDesktopUpdate: () => void;
-  onLogout: () => void;
 }) {
+  const {
+    token,
+    changeAppView: onChangeView,
+    desktopUpdateBridgeAvailable,
+    desktopContext,
+    desktopDaemonStatus,
+    desktopUpdateStatus,
+    checkingDesktopUpdates,
+  } = model;
+  const desktopAvailable = Boolean(model.desktopBridge);
+  const onStartDesktopDaemon = () => void model.startDesktopDaemon();
+  const onStopDesktopDaemon = () => void model.stopDesktopDaemon();
+  const onRestartDesktopDaemon = () => void model.restartDesktopDaemon();
+  const onCheckDesktopUpdates = () => void model.checkDesktopUpdates();
+  const onLogout = () => void model.logoutAndClearDeviceData().catch(() => undefined);
   const queryClient = useQueryClient();
   const daemonRunning = desktopDaemonStatus?.state === "running";
   const daemonBusy = desktopDaemonStatus?.state === "starting";
@@ -726,66 +710,34 @@ export function SettingsView({
   return <SectionedToolView title="Settings" view="settings" sections={sections} />;
 }
 
-export interface SpaceMemberActions {
-  onDecideJoinRequest: (spaceId: string, requestId: string, approve: boolean) => Promise<void>;
-  onCreateSpaceInviteCode: (
-    spaceId: string,
-    options: { maxUses: number | "unlimited"; expiresInHours?: number; requiresApproval: boolean }
-  ) => Promise<{ token: string }>;
-  onInviteSpaceMembers: (
-    spaceId: string,
-    emails: string[]
-  ) => Promise<SpaceInviteResult>;
-  onUpdateSpaceMemberRole: (
-    spaceId: string,
-    userId: string,
-    role: SpaceInviteRole
-  ) => Promise<SpaceMemberActionResult>;
-  onUpdateSpaceMemberPermissions: (
-    spaceId: string,
-    patch: Partial<SpaceMemberPermissions>
-  ) => Promise<void>;
-  onRemoveSpaceMember: (
-    spaceId: string,
-    userId: string
-  ) => Promise<SpaceMemberActionResult>;
-  onUpdateSpacePreferredLanguage: (spaceId: string, language: "zh" | "en" | "") => Promise<void>;
-  onDeleteSpace: (spaceId: string) => Promise<{ purgeAfter: string }>;
-  onRestoreSpace: (spaceId: string) => Promise<void>;
-}
-
-
 export function TeamView({
-  token,
   user,
-  currentSpace,
-  error,
+  model,
   joinRequestsBySpace,
   onDecideJoinRequest,
-  onCreateSpaceInviteCode,
-  onInviteSpaceMembers,
-  onUpdateSpaceMemberRole,
-  onRemoveSpaceMember,
-  onUpdateSpaceMemberPermissions,
-  onUpdateSpacePreferredLanguage,
-  onDeleteSpace,
-  onRestoreSpace,
-  spaces,
-  creatingSpace,
-  onCreateSpace,
-  onSelectSpace,
 }: {
-  token?: string;
   user: { id: string; email: string; name?: string };
-  currentSpace: SerializedSpace | null;
-  error: string | null;
+  model: WorkspaceShellModel;
   joinRequestsBySpace: Record<string, SpaceJoinRequest[]>;
-
-  spaces: SerializedSpace[];
-  creatingSpace: boolean;
-  onCreateSpace: (name: string) => Promise<SerializedSpace | undefined>;
-  onSelectSpace: (spaceId: string) => void;
-} & SpaceMemberActions) {
+  onDecideJoinRequest: (spaceId: string, requestId: string, approve: boolean) => Promise<void>;
+}) {
+  const {
+    token,
+    currentSpace,
+    spacesError: error,
+    createSpaceInviteCode: onCreateSpaceInviteCode,
+    inviteSpaceMembers: onInviteSpaceMembers,
+    updateSpaceMemberRole: onUpdateSpaceMemberRole,
+    removeSpaceMember: onRemoveSpaceMember,
+    updateSpaceMemberPermissions: onUpdateSpaceMemberPermissions,
+    updateSpacePreferredLanguage: onUpdateSpacePreferredLanguage,
+    deleteSpace: onDeleteSpace,
+    restoreSpace: onRestoreSpace,
+    spaces,
+    creatingSpace,
+    selectSpace: onSelectSpace,
+  } = model;
+  const onCreateSpace = (name: string) => model.createSpace(name, { select: true });
   const queryClient = useQueryClient();
   const teamSpaces = currentSpace ? [currentSpace] : [];
   const [inviteEmailsBySpace, setInviteEmailsBySpace] = useState<Record<string, string>>({});

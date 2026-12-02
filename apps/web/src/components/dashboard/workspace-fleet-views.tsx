@@ -103,12 +103,8 @@ import {
 } from "@/components/dashboard/agent-workspaces";
 
 
+import type { WorkspaceShellModel } from "./use-workspace-shell-actions";
 import {
-  type DesktopAgentPresetDiscovery,
-  type DesktopContext,
-  type DesktopDaemonStatus,
-  type DesktopRuntimeCheckResult,
-  type DesktopSetupStatus,
   type DesktopWorkspaceCandidate,
 } from "@/lib/desktop/bridge";
 
@@ -375,70 +371,48 @@ function DiscoveredAgentWorkspaceList({
 
 /** This machine, read on the paper like any other Machine: sections of lines, no cards. */
 export function LocalMacView({
-  desktopAvailable,
-  desktopContext,
-  desktopDaemonStatus,
-  desktopSetupStatus,
+  model,
   workspaces,
   agents,
-  discoveries,
-  loadingDiscoveries,
-  busy,
-  error,
-  runtimeCheck,
-  setupReady,
-  machineName,
-  onNameMachine,
   worktrees,
   hubRecord,
-  onStartDaemon,
-  onRestartDaemon,
-  onOpenCliInstall,
-  onRefreshDiscoveries,
-  onAddWorkspace,
-  onImportAgent,
-  onImportWorkspace,
-  onRemoveWorkspace,
-  onRevealWorkspace,
-  onCreateAgent,
-  onEditAgent,
-  onDeleteAgent,
-  onCheckRuntime,
-  onCompleteSetup,
 }: {
-  desktopAvailable: boolean;
-  desktopContext: DesktopContext | null;
-  desktopDaemonStatus: DesktopDaemonStatus | null;
-  desktopSetupStatus: DesktopSetupStatus | null;
+  model: WorkspaceShellModel;
   workspaces: SerializedWorkspace[];
   agents: LocalManagedAgent[];
-  discoveries: DesktopAgentPresetDiscovery[];
-  loadingDiscoveries: boolean;
-  busy: string | null;
-  error: string | null;
-  runtimeCheck: DesktopRuntimeCheckResult | null;
-  setupReady: boolean;
-  machineName: string | null | undefined;
-  onNameMachine: (name: string) => void;
   /** The Machine's git worktrees; renders its own section. */
   worktrees?: React.ReactNode;
   /** The Hub's record of this machine: its agents, more daemon facts, its load and its settings. */
   hubRecord?: MachineHubRecord | null;
-  onStartDaemon: () => void;
-  onRestartDaemon: () => void;
-  onOpenCliInstall: () => void;
-  onRefreshDiscoveries: () => void;
-  onAddWorkspace: () => void;
-  onImportAgent: (discovery: DesktopAgentPresetDiscovery) => void;
-  onImportWorkspace: (candidate: DesktopWorkspaceCandidate) => void;
-  onRemoveWorkspace: (workspace: SerializedWorkspace) => void;
-  onRevealWorkspace: (workspace: SerializedWorkspace) => void;
-  onCreateAgent: () => void;
-  onEditAgent: () => void;
-  onDeleteAgent: (agent: LocalManagedAgent) => void;
-  onCheckRuntime: (runtime: string) => void;
-  onCompleteSetup: () => void;
 }) {
+  const {
+    desktopContext,
+    desktopDaemonStatus,
+    desktopSetupStatus,
+    agentPresetDiscoveries: discoveries,
+    loadingAgentPresetDiscoveries: loadingDiscoveries,
+    localActionBusy: busy,
+    localActionError: error,
+    runtimeCheck,
+    localSetupReady: setupReady,
+    localMachineName: machineName,
+  } = model;
+  const desktopAvailable = Boolean(model.desktopBridge);
+  const onNameMachine = (name: string) => void model.nameLocalMachine(name);
+  const onStartDaemon = () => void model.startDesktopDaemon();
+  const onRestartDaemon = () => void model.restartDesktopDaemon();
+  const onOpenCliInstall = () => void model.installDesktopCli();
+  const onRefreshDiscoveries = () => void model.refreshAgentPresetDiscoveries();
+  const onAddWorkspace = () => void model.addLocalWorkspace();
+  const onImportAgent = (discovery: (typeof discoveries)[number]) => void model.importDiscoveredAgent(discovery);
+  const onImportWorkspace = (candidate: DesktopWorkspaceCandidate) => void model.importDiscoveredWorkspace(candidate);
+  const onRemoveWorkspace = (workspace: SerializedWorkspace) => void model.removeLocalWorkspace(workspace);
+  const onRevealWorkspace = (workspace: SerializedWorkspace) => void model.revealLocalWorkspace(workspace);
+  const onCreateAgent = model.openAgentCreate;
+  const onEditAgent = model.openLocalManagedAgentEdit;
+  const onDeleteAgent = (agent: LocalManagedAgent) => void model.deleteAgent(agent);
+  const onCheckRuntime = (runtime: string) => void model.checkLocalRuntime(runtime);
+  const onCompleteSetup = () => void model.completeDesktopSetup();
   const [nameDraft, setNameDraft] = useState("");
   const setupComplete = Boolean(desktopSetupStatus?.completedAt) && Boolean(machineName);
   const daemonState = desktopDaemonStatus?.state;
