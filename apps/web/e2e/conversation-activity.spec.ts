@@ -202,6 +202,14 @@ test("a finished stretch of work shows file modification diffs and stats", async
     expect(surface.beforeContent).toBe("none");
   }
   await expect(fold.locator(".identity-avatar, .identity-avatar-face")).toHaveCount(0);
+  const alignedLeft = await page.evaluate(() => {
+    const work = document.querySelector(".app-work-fold");
+    const prose = document.querySelector(".app-message-row .rich-message");
+    if (!work || !prose) return null;
+    return Math.abs(work.getBoundingClientRect().left - prose.getBoundingClientRect().left);
+  });
+  expect(alignedLeft).not.toBeNull();
+  expect(alignedLeft!).toBeLessThanOrEqual(1);
 
   await page.mouse.move(0, 0);
   await page.screenshot({ path: test.info().outputPath("work-fold-diff-desktop.png"), fullPage: false });

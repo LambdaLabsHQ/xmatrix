@@ -352,7 +352,7 @@ export function GitHubWordsSlip({ fact }: { fact: GitHubPullRequestFact }) {
  */
 /* A pill in small muted type: about the reply, not part of it. Shared by live and finished work blocks. */
 export const WORK_FOLD = "app-work-fold mt-0.5 text-[12px] leading-snug text-muted-foreground";
-export const WORK_FOLD_HEAD = "app-work-fold-head inline-flex max-w-full select-none items-center gap-[5px] rounded-2xl bg-foreground/[0.05] py-0.5 pl-[7px] pr-[9px]";
+export const WORK_FOLD_HEAD = "app-work-fold-head inline-flex max-w-full select-none items-center gap-[5px] rounded-2xl bg-foreground/[0.05] px-[9px] py-0.5";
 
 export type WorkFoldStep = Readonly<{ tool: string; detail?: string; diff?: string; at: string }>;
 

@@ -185,6 +185,25 @@ test("queued busy-turn switches and structured settlements drive tone and copy w
   assert.deepEqual([refused.label, refused.tone, refused.detail], [
     "Failed", "error", "没切成，仍是 claude-sonnet-4-6（provider error）",
   ]);
+
+  // Legacy Hub fallback: outcomes without `settlement` fall back to `status`.
+  const legacySwitched = controlView(switching, {
+    kind: "model", target: "claude:7", status: "switched", selected: "claude-opus-4-6",
+  }, undefined, { fresh: false });
+  assert.deepEqual([legacySwitched.label, legacySwitched.tone, legacySwitched.terminal], ["Switched", "success", true]);
+
+  const legacyError = controlView(switching, {
+    kind: "model", target: "claude:7", status: "error", message: "refused by older Hub",
+  }, undefined, { fresh: false });
+  assert.deepEqual([legacyError.label, legacyError.tone, legacyError.detail], [
+    "Failed", "error", "Could not switch the model: refused by older Hub",
+  ]);
+
+  const [listing] = parseAgentControlInvocations("@claude:7 /model");
+  const legacyCatalog = controlView(listing, {
+    kind: "model", target: "claude:7", status: "catalog", current: "claude-sonnet-4-6", options: ["claude-sonnet-4-6"],
+  }, undefined, { fresh: false });
+  assert.deepEqual([legacyCatalog.label, legacyCatalog.tone, legacyCatalog.terminal], ["Options", "neutral", true]);
 });
 
 test("turn interrupt commands segment into turn-interrupt.v1 and render tone strictly from structured outcomes", () => {

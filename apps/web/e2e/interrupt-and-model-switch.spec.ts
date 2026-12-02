@@ -359,7 +359,7 @@ test.describe("desktop interrupt and model switch command entries", () => {
 test.describe("mobile 390px interrupt and model switch entries", () => {
   test.use(E2E_MOBILE_CONTEXT);
 
-  test("390px mobile runs sheet offers inline interrupt and model command prefill without new overlay forms", async ({ page }) => {
+  test("390px mobile runs sheet hides inline interrupt to avoid accidental taps and offers interrupt in expanded toolbar + model prefill", async ({ page }) => {
     const busy = makeBusyInstance({ pendingModel: "claude-opus-4-6" });
     const { postedBodies, assertInterruptReceipt } =
       await setupInterruptAndModelChannel(page, [busy], ["@claude:1:interrupt"]);
@@ -370,10 +370,12 @@ test.describe("mobile 390px interrupt and model switch entries", () => {
     await expect(row1).toBeVisible();
     await expect(row1.getByTestId("rail-agent-pending-model")).toHaveText("Sonnet 4.6 → Opus 4.6");
 
-    // Inline Interrupt button is directly visible on touch without hover; tapping posts `@claude:1:interrupt` and closes sheet.
-    const interruptBtn = row1.getByTestId("rail-agent-interrupt-button");
-    await expect(interruptBtn).toBeVisible();
-    await interruptBtn.click();
+    // Touch hides the 24px inline Interrupt icon next to `...` to prevent mis-taps; Interrupt lives in the expanded toolbar.
+    await expect(row1.getByTestId("rail-agent-interrupt-button")).toBeHidden();
+    await row1.locator('[data-rail-agent-details-trigger="instance-claude-1"]').click();
+    const toolbarInterrupt = page.locator('[data-rail-agent-popover="instance-claude-1"] [data-action="interrupt"]');
+    await expect(toolbarInterrupt).toBeVisible();
+    await toolbarInterrupt.click();
     await assertInterruptReceipt(
       "@claude:1:interrupt",
       "sent-2",
