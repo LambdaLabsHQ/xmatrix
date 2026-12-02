@@ -207,3 +207,55 @@ test("non-transient platform 500s retain HTTP route and bounded platform flags w
     assert.deepEqual(sentryEventMetadata({ context: { platform_failure: badExtra } }), []);
   }
 });
+
+// HUB-FC: GET /ws/machine-daemons rejected at runtime.fetch() with Cloudflare's
+// stackless `internal error; reference = …` without retryable/overloaded flags.
+// A socket upgrade fetch has no side effect before upgrade, so that platform
+// error must answer retryable 503 service_restarting while non-platform errors stay 500.
+test("socket upgrade platform internal errors without flags answer 503 service_restarting while other errors stay 500 (HUB-FC)", async t => {
+  const envelopes = captureErrorReports(t);
+  t.mock.method(console, "warn", () => {});
+  let now = 2000, calls = 0;
+  t.mock.method(Date, "now", () => now);
+  const app = new Hono();
+  app.onError((error, c) => requestErrorResponse(c, error));
+  const platformInternal = new Error("internal error; reference = sifej7mog8kgsjgl79jj3mn3");
+  platformInternal.stack = undefined;
+  Object.freeze(platformInternal);
+  const unexpected = new Error("unexpected socket wrapper bug");
+  app.get("/ws/machine-daemons", c => routeDomainSocket(c.req.raw, "/ws/machine-daemons", {
+    fetch() {
+      calls++; now += 4100;
+      return Promise.reject(c.req.query("kind") === "unexpected" ? unexpected : platformInternal);
+    },
+  }));
+
+  const transient = await app.request("/ws/machine-daemons?owner=private-owner", {
+    headers: { [RELAY_RUNTIME_CELL_HEADER]: "user-private-owner" },
+  });
+  assert.equal(transient.status, 503);
+  assert.equal(transient.headers.get("retry-after"), "1");
+  assert.deepEqual(await transient.json(), {
+    error: "xMatrix is restarting; try again",
+    code: "service_restarting",
+    retryable: true,
+  });
+
+  const nonPlatform = await app.request("/ws/machine-daemons?kind=unexpected&owner=private-owner", {
+    headers: { [RELAY_RUNTIME_CELL_HEADER]: "user-private-owner" },
+  });
+  assert.equal(nonPlatform.status, 500);
+  const nonPlatformBody = await nonPlatform.json();
+  assert.equal(nonPlatformBody.code, "internal_error");
+  assert.equal(nonPlatformBody.retryable, false);
+
+  assert.equal(calls, 2, "neither socket failure is replayed at the Worker");
+  await sendErrorReports();
+  const events = exceptionEvents(envelopes);
+  assert.equal(events.length, 2);
+  assert.deepEqual(events[0].fingerprint, ["{{ default }}", "durable-object.unavailable", "GET /ws/machine-daemons"]);
+  const transientLines = sentryEventMetadata({ context: events[0].extra });
+  assert.ok(transientLines.includes("Durable Object failure: GET /ws/machine-daemons · retryable=false · overloaded=false"), transientLines.join("\n"));
+  assert.ok(transientLines.includes("Runtime socket fetch: cell=owner · durationMs=4100 · remote=unavailable · reason=internal"), transientLines.join("\n"));
+  assert.doesNotMatch(JSON.stringify(events.map(event => event.extra)), /private-/u);
+});
