@@ -2800,7 +2800,7 @@ export function useWorkspaceShellActions(s: WorkspaceShellState) {
     const replyToMessageId = underMessageId || afterMessageId ? undefined : replySnapshot?.messageId;
     const replyTo = replyToMessageId && replySnapshot
       ? {
-          messageId: replySnapshot.messageId,
+          messageId: replyToMessageId,
           author: replySnapshot.author,
           body: replySnapshot.body,
           ...replyPreviewSequence(replySnapshot.sequence),
