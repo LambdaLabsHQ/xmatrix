@@ -2,6 +2,19 @@ import { getCloudflareContext } from "@opennextjs/cloudflare";
 import { NextResponse } from "next/server";
 import { publishedReleaseNotes, releaseNotesPath } from "@xmatrix/protocol";
 import canonicalVersion from "../../../../version.json";
+import {
+  ReleaseRangeNotSatisfiableError,
+  findAndroidReleaseAssetByAlias as findAndroidReleaseAssetByAliasImpl,
+  findDesktopReleaseAssetByAlias as findDesktopReleaseAssetByAliasImpl,
+  isPrereleaseVersion,
+  isStableVersionedDesktopAsset,
+  parseReleaseAssetRange as parseReleaseAssetRangeImpl,
+  parseReleaseVersion,
+  releaseFromR2ChannelPointer as releaseFromR2ChannelPointerImpl,
+  releaseVersionFromTag,
+} from "../../release-download.mjs";
+
+export { isStableVersionedDesktopAsset, releaseVersionFromTag };
 
 type GitHubReleaseAsset = {
   name: string;
@@ -117,80 +130,12 @@ function getReleaseBucket() {
   return undefined;
 }
 
-// Build machines upload into `<prefix>/parts/<part>/<run>-<attempt>/`; older
-// releases kept every file directly under the prefix.
-const RELEASE_PART_PATTERN = /^parts\/[a-z0-9][a-z0-9-]*\/\d+-\d+$/u;
-
-function isReleaseObjectKey(key: string | undefined, prefix: string, name: string) {
-  if (key === `${prefix}/${name}`) return true;
-  if (typeof key !== "string" || !key.startsWith(`${prefix}/`) || !key.endsWith(`/${name}`)) return false;
-  return RELEASE_PART_PATTERN.test(key.slice(prefix.length + 1, key.length - name.length - 1));
-}
-
-/**
- * Whether a release is a beta: the version alone says so (`X.Y.Z-beta.N`), not
- * the GitHub prerelease flag or the channel that names it.
- */
-function isPrereleaseVersion(version: string) {
-  return version.split("+", 1)[0].includes("-");
-}
-
 export function releaseFromR2ChannelPointer(
   pointer: R2ChannelPointer,
   component: ReleaseComponent,
   channel: ReleaseChannel = "stable"
 ): GitHubRelease {
-  if (
-    pointer?.schemaVersion !== 1 ||
-    pointer.component !== component ||
-    pointer.channel !== channel ||
-    !pointer.releaseTag?.startsWith(`${component}-v`) ||
-    !parseReleaseVersion(releaseVersionFromTag(pointer.releaseTag)) ||
-    !pointer.prefix?.startsWith("releases/") ||
-    !Array.isArray(pointer.files) ||
-    pointer.files.length === 0
-  ) {
-    throw new Error(`Invalid R2 ${component} ${channel} channel pointer`);
-  }
-  // Stable people never get a beta, whatever a pointer says. Dev may still name
-  // a release from before betas had their own versions.
-  const prerelease = isPrereleaseVersion(releaseVersionFromTag(pointer.releaseTag));
-  if (channel === "stable" && prerelease) {
-    throw new Error(`R2 ${component} stable channel names beta ${pointer.releaseTag}`);
-  }
-  const names = new Set<string>();
-  const assets = pointer.files.map((file) => {
-    if (
-      !file?.name ||
-      file.name.includes("/") ||
-      file.name.includes("\\") ||
-      names.has(file.name) ||
-      !isReleaseObjectKey(file.key, pointer.prefix, file.name) ||
-      !Number.isSafeInteger(file.size) ||
-      file.size < 0
-      || !/^[0-9a-f]{64}$/u.test(file.sha256)
-    ) {
-      throw new Error(`Invalid R2 ${component} release asset`);
-    }
-    names.add(file.name);
-    return {
-      name: file.name,
-      url: "",
-      size: file.size,
-      content_type: file.contentType || "application/octet-stream",
-      r2Key: file.key,
-      sha256: file.sha256,
-    };
-  });
-  return {
-    tag_name: pointer.releaseTag,
-    draft: false,
-    prerelease,
-    assets,
-    commitSha: pointer.commitSha,
-    runId: pointer.runId,
-    publishedAt: pointer.publishedAt,
-  };
+  return releaseFromR2ChannelPointerImpl(pointer, component, channel);
 }
 
 async function fetchR2ChannelRelease(component: ReleaseComponent, channel: ReleaseChannel) {
@@ -300,10 +245,6 @@ export async function fetchPublishedReleaseNotes(version: string) {
   return publishedReleaseNotes(release.body);
 }
 
-export function releaseVersionFromTag(tagName: string) {
-  return tagName.replace(/^(?:cli|desktop|android)-v/, "").replace(/^v/, "");
-}
-
 function compareReleaseVersions(left: string, right: string) {
   const parsedLeft = parseReleaseVersion(left);
   const parsedRight = parseReleaseVersion(right);
@@ -334,42 +275,16 @@ function compareReleaseVersions(left: string, right: string) {
   return leftIds.length - rightIds.length;
 }
 
-function parseReleaseVersion(version: string) {
-  const [withoutBuild] = version.split("+", 1);
-  const dash = withoutBuild.indexOf("-");
-  const authority = dash < 0 ? withoutBuild : withoutBuild.slice(0, dash);
-  const prerelease = dash < 0 ? undefined : withoutBuild.slice(dash + 1);
-  const parts = authority.split(".").map((part) => {
-    if (!/^\d+$/.test(part)) return undefined;
-    return Number(part);
-  });
-  if (parts.length === 0 || parts.some((part) => part === undefined)) return undefined;
-  return { parts: parts as number[], prerelease };
-}
-
 function findReleaseAsset(release: GitHubRelease, assetName: string) {
   return release.assets.find((asset) => asset.name === assetName);
 }
 
 export function findAndroidReleaseAssetByAlias(release: GitHubRelease, assetName: string) {
-  if (assetName === "latest.apk") return release.assets.find((asset) => asset.name.endsWith(".apk"));
-  if (assetName === "latest.aab") return release.assets.find((asset) => asset.name.endsWith(".aab"));
-  return undefined;
+  return findAndroidReleaseAssetByAliasImpl(release, assetName) as GitHubReleaseAsset | undefined;
 }
 
 export function findDesktopReleaseAssetByAlias(release: GitHubRelease, assetName: string) {
-  const macMatch = assetName.match(/^latest-(arm64|x64)\.(dmg|zip)$/);
-  if (macMatch) {
-    const [, arch, extension] = macMatch;
-    return release.assets.find((asset) => {
-      if (!asset.name.endsWith(`.${extension}`)) return false;
-      if (asset.name.includes("universal")) return false;
-      return asset.name.includes(`-${arch}.`);
-    });
-  }
-
-  if (assetName !== "latest-x64.exe") return undefined;
-  return release.assets.find((asset) => asset.name.endsWith("-x64.exe"));
+  return findDesktopReleaseAssetByAliasImpl(release, assetName) as GitHubReleaseAsset | undefined;
 }
 
 export function fetchLatestCompleteDesktopMacGitHubRelease() {
@@ -514,41 +429,8 @@ async function resolveStableTagPrefix(tagPrefix: string) {
   return fetchLatestPublishedGitHubReleaseByTagPrefix(tagPrefix);
 }
 
-class ReleaseRangeNotSatisfiableError extends Error {
-  constructor(readonly size: number) {
-    super("Release asset range is not satisfiable");
-  }
-}
-
 export function parseReleaseAssetRange(value: string | null, size: number) {
-  if (value === null) return undefined;
-  const match = /^bytes=(\d*)-(\d*)$/u.exec(value.trim());
-  if (!match || (!match[1] && !match[2]) || !Number.isSafeInteger(size) || size <= 0) {
-    throw new ReleaseRangeNotSatisfiableError(size);
-  }
-
-  if (!match[1]) {
-    const suffixLength = Number(match[2]);
-    if (!Number.isSafeInteger(suffixLength) || suffixLength <= 0) {
-      throw new ReleaseRangeNotSatisfiableError(size);
-    }
-    const offset = Math.max(0, size - suffixLength);
-    return { offset, length: size - offset };
-  }
-
-  const offset = Number(match[1]);
-  const requestedEnd = match[2] ? Number(match[2]) : size - 1;
-  if (
-    !Number.isSafeInteger(offset) ||
-    !Number.isSafeInteger(requestedEnd) ||
-    offset < 0 ||
-    offset >= size ||
-    requestedEnd < offset
-  ) {
-    throw new ReleaseRangeNotSatisfiableError(size);
-  }
-  const end = Math.min(requestedEnd, size - 1);
-  return { offset, length: end - offset + 1 };
+  return parseReleaseAssetRangeImpl(value, size);
 }
 
 async function fetchR2ReleaseAsset(asset: GitHubReleaseAsset, request: Request) {

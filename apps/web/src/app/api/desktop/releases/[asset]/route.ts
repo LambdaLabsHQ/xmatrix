@@ -2,6 +2,7 @@ import {
   fetchDevRelease,
   fetchLatestStableDesktopMacRelease,
   fetchLatestStableDesktopWindowsRelease,
+  isStableVersionedDesktopAsset,
   releaseRedirectResponse,
   type ReleaseAssetRouteContext,
 } from "@/lib/github-release";
@@ -16,11 +17,6 @@ async function resolveRelease(context: ReleaseAssetRouteContext) {
   return isWindowsDesktopAsset(asset)
     ? fetchLatestStableDesktopWindowsRelease()
     : fetchLatestStableDesktopMacRelease();
-}
-
-function isStableVersionedDesktopAsset(assetName: string) {
-  const version = /^xMatrix-(\d+\.\d+\.\d+(?:[-+][A-Za-z0-9.-]+)?)-(?:arm64|x64)\./.exec(assetName)?.[1];
-  return Boolean(version && !version.split("+", 1)[0].includes("-"));
 }
 
 function isWindowsDesktopAsset(assetName: string) {
