@@ -212,9 +212,14 @@ export function registerBlockPlacementRoutes(app: Hono<{ Bindings: Env }>): void
           ...parseAnchorOptions(body),
           ...(headingSlug !== undefined ? { headingSlug } : {}),
         });
-        if (agentRun && targetBlockId) {
+        if (
+          agentRun
+          && targetBlockId
+          && (result.placement.containerKind === "channel" || result.placement.containerKind === "page")
+        ) {
           scheduleAgentRunAttention(c, agentRun, {
-            channelId: containerId,
+            containerKind: result.placement.containerKind,
+            containerId,
             blockId: targetBlockId,
             verb: "editing",
             source: "explicit_write",
@@ -238,9 +243,13 @@ export function registerBlockPlacementRoutes(app: Hono<{ Bindings: Env }>): void
         blockId,
         ...parseAnchorOptions(body),
       });
-      if (agentRun) {
+      if (
+        agentRun
+        && (result.placement.containerKind === "channel" || result.placement.containerKind === "page")
+      ) {
         scheduleAgentRunAttention(c, agentRun, {
-          channelId: containerId,
+          containerKind: result.placement.containerKind,
+          containerId,
           blockId,
           verb: "editing",
           source: "explicit_write",

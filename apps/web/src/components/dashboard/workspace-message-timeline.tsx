@@ -3413,17 +3413,29 @@ const MessageRow = memo(function MessageRow({
       color: cursor.color,
       actorKind: cursor.actorKind,
       label: cursor.label,
+      ...(cursor.verbText ? { statusText: cursor.verbText } : {}),
       face: cursor.face,
       live: false,
       parked: true,
       onFlagClick: onCursorFlagClick
         ? (event: ReactMouseEvent<HTMLButtonElement>) =>
             onCursorFlagClick(
-              { actorKind: cursor.actorKind, actorId: cursor.actorId, label: cursor.label, face: cursor.face, color: cursor.color },
+              {
+                actorKind: cursor.actorKind,
+                actorId: cursor.actorId,
+                label: cursor.label,
+                ...(cursor.verbText ? { statusText: cursor.verbText } : {}),
+                face: cursor.face,
+                color: cursor.color,
+              },
               event,
             )
         : undefined,
     });
+    const restingAgentWorkingCursor =
+      workingCursor && !workingCursor.showCaret && workingCursor.actorKind === "agent"
+        ? workingCursor
+        : undefined;
     if (activeInlineCursor) {
       const seenIds = new Set<string>([activeInlineCursor.actorId]);
       const extras = [];
@@ -3431,6 +3443,10 @@ const MessageRow = memo(function MessageRow({
         if (seenIds.has(item.actorId)) continue;
         seenIds.add(item.actorId);
         extras.push(toActiveNode(item));
+      }
+      if (restingAgentWorkingCursor && !seenIds.has(restingAgentWorkingCursor.actorId)) {
+        seenIds.add(restingAgentWorkingCursor.actorId);
+        extras.push(toParkedNode(restingAgentWorkingCursor));
       }
       for (const item of parkedCursors ?? []) {
         if (seenIds.has(item.actorId)) continue;
@@ -3473,6 +3489,13 @@ const MessageRow = memo(function MessageRow({
         ...(extras.length > 0 ? { extraCursors: extras } : {}),
       };
     }
+    if (restingAgentWorkingCursor) {
+      const rest = (parkedCursors ?? []).filter((item) => item.actorId !== restingAgentWorkingCursor.actorId);
+      return {
+        ...toParkedNode(restingAgentWorkingCursor),
+        ...(rest.length > 0 ? { extraCursors: rest.map(toParkedNode) } : {}),
+      };
+    }
     if (parkedCursors && parkedCursors.length > 0) {
       const [first, ...rest] = parkedCursors;
       const firstNode = toParkedNode(first!);
@@ -3482,7 +3505,7 @@ const MessageRow = memo(function MessageRow({
       };
     }
     return undefined;
-  }, [activeEditRange, activeInlineCursor, displayBody.length, editing, extraActiveCursors, hasCardBody, liveStream.advancing, onCursorFlagClick, parkedCursors, recalled, writing]);
+  }, [activeEditRange, activeInlineCursor, displayBody.length, editing, extraActiveCursors, hasCardBody, liveStream.advancing, onCursorFlagClick, parkedCursors, recalled, workingCursor, writing]);
 
   const richMessage = useMemo(
     () => prepareRichMessageContent({
