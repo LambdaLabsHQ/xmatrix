@@ -13,10 +13,12 @@ import { authorizeMessageInvocationSelections, bodyWithoutInvocationSelections, 
 import { ONBOARDING_MESSAGE_KIND, parseRegistrationResourceLimits, validateRegistrationAdmission, type AgentRegistrationKey, type ChannelMemberPresence, type MessageCommitReceipt } from "@xmatrix/protocol";
 import { readChannelInstances, type AgentInstanceRecord } from "./channel-agent-presence.js";
 import { ACTIVE_RUN_STATUS_SQL, defaultMessagePosition, isValidMessagePosition, messagePositionBetween, parseAgentRegistrationKey, repoSummonReference, channelVisibilityScope, isReservedAnnotationNamespace, QUESTIONNAIRE_STATE_ANNOTATION_NAMESPACE, questionnaireStateOf,
-  SYSTEM_ANNOTATION_AUTHOR , utf8ByteLength, type QuestionnaireState } from "@xmatrix/protocol";
+  SYSTEM_ANNOTATION_AUTHOR, type QuestionnaireState } from "@xmatrix/protocol";
 import { atomicAttentionTargets, MAX_ATTENTION_TARGETS } from "./message-attention-targets.js";
 
 import type { AuthorityDatabase, DatabaseTransaction } from "./contracts.js";
+import { commandFields } from "./command-fields.js";
+import { checkedStoredIso } from "./stored-values.js";
 import { writeOutbox } from "./outbox.js";
 import {
   channelCapabilityCte,
@@ -306,43 +308,8 @@ export function isBillableMessage(senderKind: string, messageKind: string): bool
     messageKind !== ONBOARDING_MESSAGE_KIND;
 }
 
-function bounded(value: unknown, field: string, maximum = 300): string {
-  const normalized = typeof value === "string" ? value.trim() : "";
-  if (!normalized || utf8ByteLength(normalized) > maximum) {
-    throw new MessageAuthorityError("invalid_command", 400, `${field} is invalid`);
-  }
-  return normalized;
-}
-
-function positive(value: unknown, field: string): number {
-  if (!Number.isSafeInteger(value) || Number(value) < 1) {
-    throw new MessageAuthorityError("invalid_command", 400, `${field} is invalid`);
-  }
-  return Number(value);
-}
-
-function nonnegative(value: unknown, field: string): number {
-  if (!Number.isSafeInteger(value) || Number(value) < 0) {
-    throw new MessageAuthorityError("invalid_command", 400, `${field} is invalid`);
-  }
-  return Number(value);
-}
-
-function timestamp(value: unknown, field: string): string {
-  const date = new Date(bounded(value, field, 64));
-  if (!Number.isFinite(date.getTime())) {
-    throw new MessageAuthorityError("invalid_command", 400, `${field} is invalid`);
-  }
-  return date.toISOString();
-}
-
-function digest(value: unknown, field: string): string {
-  const normalized = bounded(value, field, 64);
-  if (!/^[a-f0-9]{64}$/u.test(normalized)) {
-    throw new MessageAuthorityError("invalid_command", 400, `${field} is invalid`);
-  }
-  return normalized;
-}
+const { text: bounded, positive, nonnegative, timestamp, hexDigest: digest } = commandFields((field) =>
+  new MessageAuthorityError("invalid_command", 400, `${field} is invalid`));
 
 /** What still waits on a reader in a conversation after a read: the mentions they
  * have not answered and anything past their cursor, as a catalog read reports it.
@@ -374,12 +341,8 @@ async function remainingAttention(
 }
 
 function iso(value: Date | string | null): string | null {
-  if (value === null) return null;
-  const date = value instanceof Date ? value : new Date(value);
-  if (!Number.isFinite(date.getTime())) {
-    throw new MessageAuthorityError("postgres_fact_invalid", 500, "PostgreSQL timestamp is invalid");
-  }
-  return date.toISOString();
+  return value === null ? null : checkedStoredIso(value,
+    () => new MessageAuthorityError("postgres_fact_invalid", 500, "PostgreSQL timestamp is invalid"));
 }
 
 function channelRequest(input: {

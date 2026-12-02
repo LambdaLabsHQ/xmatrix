@@ -720,7 +720,7 @@ test(`routing rejection ${rejectionCode} binds publication, replays once, and ne
     if (query.name === 'runtime_initial_message_source_v6') return published ? [{ entity_version: 1, body_hash: bodyHash, timeline_sequence: 1 }] : [];
     if (query.name === 'runtime_invocation_rejections_v4') return saved ? [{ ...saved, command_id: 'routing-preflight:message', created_at: '2026-09-22T18:00:00Z', expires_at: '2026-09-23T18:00:00Z' }] : [];
     if (query.name === 'runtime_replay_read_v1') return saved ? [saved] : [];
-    if (query.name === 'runtime_replay_write_v1') saved = { command_kind: query.values[2], request_digest: query.values[3], result_json: JSON.parse(query.values[4]) };
+    if (query.name === 'runtime_replay_write_v1') saved = { command_kind: query.values[3], request_digest: query.values[4], result_json: JSON.parse(query.values[5]) };
     return [];
   });
   const repository = new PostgresRuntimeRepository(db);

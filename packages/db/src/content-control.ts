@@ -53,23 +53,8 @@ function channelCapabilityError(failure: ChannelCapabilityFailure): ContentContr
   return new ContentControlError(failure.code, failure.status, failure.message);
 }
 
-const { text } = commandFields((field) =>
+const { text, hexDigest: hash, positive } = commandFields((field) =>
   new ContentControlError("invalid_command", 400, `${field} is invalid`));
-
-function hash(value: string, field: string): string {
-  const result = text(value, field, 64);
-  if (!/^[0-9a-f]{64}$/u.test(result)) {
-    throw new ContentControlError("invalid_command", 400, `${field} is invalid`);
-  }
-  return result;
-}
-
-function positive(value: number, field: string, maximum = Number.MAX_SAFE_INTEGER): number {
-  if (!Number.isSafeInteger(value) || value < 1 || value > maximum) {
-    throw new ContentControlError("invalid_command", 400, `${field} is invalid`);
-  }
-  return value;
-}
 
 /** A private record's object lives at its restricted scope's immutable key, or nothing is deleted. */
 function requireRestrictedRecordObject(row: QueryResultRow): void {
@@ -190,6 +175,28 @@ export class PostgresContentRepository {
     return { spaceId: route.spaceId, channelId: match[2]! };
   }
 
+  private async readRouteSource(
+    requestId: string,
+    placement: SpacePlacement,
+    kind: EntitySpaceRouteKind,
+  ): Promise<{ routeVersion: number; updatedAt: string }> {
+    const rows = await this.database.transaction({
+      requestId,
+      operation: `${kind}.directory-source`,
+      placement: { spaceId: placement.spaceId, shardId: placement.shardId,
+        placementEpoch: placement.placementEpoch },
+    }, (tx) => tx.query<QueryResultRow & { route_version: string | number; updated_at: Date | string }>({
+      name: "content_entity_route_source_v1",
+      text: `SELECT commit_sequence AS route_version,updated_at
+        FROM data.space_control_heads WHERE space_id = $1 LIMIT 1`,
+      values: [placement.spaceId], maxRows: 1,
+    }));
+    if (!rows[0]) throw new ContentControlError(
+      "entity_directory_source_incomplete", 503, "Content directory source is incomplete", true,
+    );
+    return { routeVersion: Number(rows[0].route_version), updatedAt: storedIso(rows[0].updated_at) };
+  }
+
   private async publishEntityRoutes(
     requestId: string,
     placement: SpacePlacement,
@@ -198,24 +205,7 @@ export class PostgresContentRepository {
     source?: { routeVersion: number; updatedAt: string },
   ): Promise<void> {
     if (!entities.length) return;
-    let resolved = source;
-    if (!resolved) {
-      const rows = await this.database.transaction({
-        requestId,
-        operation: `${kind}.directory-source`,
-        placement: { spaceId: placement.spaceId, shardId: placement.shardId,
-          placementEpoch: placement.placementEpoch },
-      }, (tx) => tx.query<QueryResultRow & { route_version: string | number; updated_at: Date | string }>({
-        name: "content_entity_route_source_v1",
-        text: `SELECT commit_sequence AS route_version,updated_at
-          FROM data.space_control_heads WHERE space_id = $1 LIMIT 1`,
-        values: [placement.spaceId], maxRows: 1,
-      }));
-      if (!rows[0]) throw new ContentControlError(
-        "entity_directory_source_incomplete", 503, "Content directory source is incomplete", true,
-      );
-      resolved = { routeVersion: Number(rows[0].route_version), updatedAt: storedIso(rows[0].updated_at) };
-    }
+    const resolved = source ?? await this.readRouteSource(requestId, placement, kind);
     const unique = [...new Map(entities.map((entity) => [entity.entityId, entity])).values()];
     await this.entityDirectory.publishMany(
       { requestId, operation: `${kind}.directory-publish` },
@@ -235,26 +225,13 @@ export class PostgresContentRepository {
     state: "active" | "deleted",
     entityVersion: number,
   ): Promise<void> {
-    const rows = await this.database.transaction({
-      requestId,
-      operation: `${kind}.directory-source`,
-      placement: { spaceId: placement.spaceId, shardId: placement.shardId,
-        placementEpoch: placement.placementEpoch },
-    }, (tx) => tx.query<QueryResultRow & { route_version: string | number; updated_at: string }>({
-      name: "content_entity_route_source_v1",
-      text: `SELECT commit_sequence AS route_version,updated_at
-        FROM data.space_control_heads WHERE space_id = $1 LIMIT 1`,
-      values: [placement.spaceId], maxRows: 1,
-    }));
-    if (!rows[0]) throw new ContentControlError(
-      "entity_directory_source_incomplete", 503, "Content directory source is incomplete", true,
-    );
+    const resolved = await this.readRouteSource(requestId, placement, kind);
     await this.entityDirectory.publish({
       requestId, operation: `${kind}.directory-publish`,
     }, {
       kind, entityId, spaceId: placement.spaceId, shardId: placement.shardId,
       placementEpoch: placement.placementEpoch, entityVersion,
-      routeVersion: Number(rows[0].route_version), state, updatedAt: rows[0].updated_at,
+      routeVersion: resolved.routeVersion, state, updatedAt: resolved.updatedAt,
     });
   }
 
