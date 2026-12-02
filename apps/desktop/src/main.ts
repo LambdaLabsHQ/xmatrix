@@ -1631,27 +1631,31 @@ function resolveCliExecutable() {
   });
 }
 
-function checkCliInstalled(): Promise<{ installed: boolean; version?: string; path?: string }> {
+type ExecFileOutcome = { error: Error | null; stdout: string; stderr: string };
+
+function runExecFile(
+  file: string,
+  args: string[],
+  options: Parameters<typeof execFile>[2] = {},
+  unref = false,
+): Promise<ExecFileOutcome> {
   return new Promise((resolve) => {
-    const executable = resolveCliExecutable();
-    if (!executable) {
-      resolve({ installed: false });
-      return;
-    }
-
-    execFile(executable, ["--version"], { timeout: 3000, windowsHide: true }, (error, stdout, stderr) => {
-      if (error) {
-        resolve({ installed: false });
-        return;
-      }
-
-      resolve({
-        installed: true,
-        path: executable,
-        version: (stdout || stderr).trim(),
+    try {
+      const child = execFile(file, args, { encoding: "utf8", ...options }, (error, stdout, stderr) => {
+        resolve({ error, stdout: String(stdout ?? ""), stderr: String(stderr ?? "") });
       });
-    });
+      if (unref) child.unref();
+    } catch (error) {
+      resolve({ error: error instanceof Error ? error : new Error(String(error)), stdout: "", stderr: "" });
+    }
   });
+}
+
+async function checkCliInstalled(): Promise<{ installed: boolean; version?: string; path?: string }> {
+  const executable = resolveCliExecutable();
+  if (!executable) return { installed: false };
+  const { error, stdout, stderr } = await runExecFile(executable, ["--version"], { timeout: 3000, windowsHide: true });
+  return error ? { installed: false } : { installed: true, path: executable, version: (stdout || stderr).trim() };
 }
 
 /**
@@ -1878,20 +1882,12 @@ function readDaemonLockOwnerPid() {
   }
 }
 
-function lookupProcessCommand(pid: number): Promise<string> {
-  return new Promise((resolve) => {
-    execFile(
-      "ps",
-      ["-p", String(pid), "-o", "command="],
-      { timeout: DAEMON_PROCESS_SCAN_TIMEOUT_MS },
-      (error, stdout) => {
-        resolve(error ? "" : stdout.trim());
-      }
-    );
-  });
+async function lookupProcessCommand(pid: number): Promise<string> {
+  const { error, stdout } = await runExecFile("ps", ["-p", String(pid), "-o", "command="], { timeout: DAEMON_PROCESS_SCAN_TIMEOUT_MS });
+  return error ? "" : stdout.trim();
 }
 
-function findWindowsDaemonProcess(): Promise<ExistingDaemonProcess | null> {
+async function findWindowsDaemonProcess(): Promise<ExistingDaemonProcess | null> {
   const pipeline = [
     "Get-CimInstance Win32_Process -Filter \"Name = 'xmatrix.exe'\"",
     `Where-Object { $_.ProcessId -ne ${process.pid} -and $_.CommandLine -match '(^|\\s)daemon(\\s|$)' }`,
@@ -1899,37 +1895,18 @@ function findWindowsDaemonProcess(): Promise<ExistingDaemonProcess | null> {
     "Select-Object -First 1 @{Name='pid';Expression={$_.ProcessId}}, @{Name='command';Expression={$_.CommandLine}}",
     "ConvertTo-Json -Compress",
   ].join(" | ");
-  const script = `$ErrorActionPreference = 'SilentlyContinue'; ${pipeline}`;
-
-  const command = windowsPowerShellCommand(["-Command", script], DAEMON_PROCESS_SCAN_TIMEOUT_MS);
-
-  return new Promise((resolve) => {
-    const child = execFile(
-      command.file,
-      command.args,
-      command.options,
-      (error, stdout) => {
-        if (error || !stdout.trim()) {
-          resolve(null);
-          return;
-        }
-
-        try {
-          const parsed = JSON.parse(stdout.trim()) as { pid?: unknown; command?: unknown };
-          const pid = typeof parsed.pid === "number" ? parsed.pid : Number(parsed.pid);
-          const command = typeof parsed.command === "string" ? parsed.command : "";
-          if (!Number.isSafeInteger(pid) || pid <= 0 || !commandLooksLikeXmatrixDaemon(command)) {
-            resolve(null);
-            return;
-          }
-          resolve({ pid, command, source: "process-scan" });
-        } catch {
-          resolve(null);
-        }
-      }
-    );
-    child.unref();
-  });
+  const command = windowsPowerShellCommand(["-Command", `$ErrorActionPreference = 'SilentlyContinue'; ${pipeline}`], DAEMON_PROCESS_SCAN_TIMEOUT_MS);
+  const { error, stdout } = await runExecFile(command.file, command.args, command.options, true);
+  if (error || !stdout.trim()) return null;
+  try {
+    const parsed = JSON.parse(stdout.trim()) as { pid?: unknown; command?: unknown };
+    const pid = typeof parsed.pid === "number" ? parsed.pid : Number(parsed.pid);
+    const cmd = typeof parsed.command === "string" ? parsed.command : "";
+    return Number.isSafeInteger(pid) && pid > 0 && commandLooksLikeXmatrixDaemon(cmd)
+      ? { pid, command: cmd, source: "process-scan" } : null;
+  } catch {
+    return null;
+  }
 }
 
 async function findExistingDaemonProcess(): Promise<ExistingDaemonProcess | null> {
@@ -1944,31 +1921,12 @@ async function findExistingDaemonProcess(): Promise<ExistingDaemonProcess | null
   if (lockPid && processIsAlive(lockPid)) {
     const command = await lookupProcessCommand(lockPid);
     if (!command || commandLooksLikeXmatrixDaemon(command)) {
-      return {
-        pid: lockPid,
-        command,
-        source: "lock",
-      };
+      return { pid: lockPid, command, source: "lock" };
     }
   }
 
-  return new Promise((resolve) => {
-    const child = execFile(
-      "ps",
-      ["-axo", "pid=,command="],
-      { timeout: DAEMON_PROCESS_SCAN_TIMEOUT_MS },
-      (error, stdout) => {
-        if (error) {
-          resolve(null);
-          return;
-        }
-
-        const daemon = parsePsDaemonProcesses(stdout, process.pid)[0];
-        resolve(daemon || null);
-      }
-    );
-    child.unref();
-  });
+  const { error, stdout } = await runExecFile("ps", ["-axo", "pid=,command="], { timeout: DAEMON_PROCESS_SCAN_TIMEOUT_MS }, true);
+  return error ? null : (parsePsDaemonProcesses(stdout, process.pid)[0] || null);
 }
 
 function sleep(ms: number) {
@@ -1992,18 +1950,11 @@ function runWindowsDaemonTaskCommand(scriptBody: string, timeoutMs = 5_000): Pro
   return runWindowsDaemonTaskCommandOutcome(scriptBody, timeoutMs).then((outcome) => outcome.started);
 }
 
-function runWindowsDaemonTaskCommandOutcome(scriptBody: string, timeoutMs = 5_000): Promise<ManagedStart> {
-  if (process.platform !== "win32") return Promise.resolve({ started: false, output: "" });
-
+async function runWindowsDaemonTaskCommandOutcome(scriptBody: string, timeoutMs = 5_000): Promise<ManagedStart> {
+  if (process.platform !== "win32") return { started: false, output: "" };
   const command = windowsPowerShellCommand(["-ExecutionPolicy", "Bypass", "-Command", scriptBody], timeoutMs);
-  return new Promise((resolve) => {
-    execFile(
-      command.file,
-      command.args,
-      command.options,
-      (error, stdout, stderr) => resolve({ started: !error, output: `${stdout || ""}${stderr || ""}` })
-    );
-  });
+  const { error, stdout, stderr } = await runExecFile(command.file, command.args, command.options);
+  return { started: !error, output: `${stdout}${stderr}` };
 }
 
 function windowsDaemonTaskIsInstalled(): Promise<boolean> {
@@ -2101,32 +2052,22 @@ function macDaemonLaunchAgentTarget() {
   return `gui/${process.getuid()}/${MAC_DAEMON_LAUNCH_AGENT_LABEL}`;
 }
 
-function macDaemonLaunchAgentIsInstalled(): Promise<boolean> {
+async function macDaemonLaunchAgentIsInstalled(): Promise<boolean> {
   const target = macDaemonLaunchAgentTarget();
-  if (!target) return Promise.resolve(false);
-
-  return new Promise((resolve) => {
-    execFile("launchctl", ["print", target], { timeout: 5_000 }, (error) => {
-      resolve(!error);
-    });
-  });
+  return target ? !(await runExecFile("launchctl", ["print", target], { timeout: 5_000 })).error : false;
 }
 
-function kickstartMacDaemonLaunchAgent(options: { force?: boolean } = {}): Promise<ManagedStart> {
+async function kickstartMacDaemonLaunchAgent(options: { force?: boolean } = {}): Promise<ManagedStart> {
   const target = macDaemonLaunchAgentTarget();
-  if (!target) return Promise.resolve({ started: false, output: "" });
-
+  if (!target) return { started: false, output: "" };
   const args = ["kickstart", ...(options.force ? ["-k"] : []), target];
-  return new Promise((resolve) => {
-    execFile("launchctl", args, { timeout: 5_000 }, (error, stdout, stderr) => {
-      const code: unknown = (error as { code?: unknown } | null)?.code;
-      resolve({
-        started: !error,
-        output: `${stdout || ""}${stderr || ""}${error ? `\n${error.message}` : ""}`,
-        ...(typeof code === "number" ? { exitCode: code } : {}),
-      });
-    });
-  });
+  const { error, stdout, stderr } = await runExecFile("launchctl", args, { timeout: 5_000 });
+  const code: unknown = (error as { code?: unknown } | null)?.code;
+  return {
+    started: !error,
+    output: `${stdout}${stderr}${error ? `\n${error.message}` : ""}`,
+    ...(typeof code === "number" ? { exitCode: code } : {}),
+  };
 }
 
 /** The managed service's own log, as far as it was written since `since`. */
@@ -2592,39 +2533,20 @@ function workspaceDisplayName(workspacePath: string): string {
   return path.basename(workspacePath) || workspacePath;
 }
 
-function execFileText(
+async function execFileText(
   executable: string,
   args: string[],
   options: { cwd?: string; timeout?: number } = {}
 ): Promise<string> {
   const useShell = process.platform === "win32" && /\.(?:cmd|bat)$/i.test(executable);
-  return new Promise((resolve) => {
-    try {
-      execFile(
-        executable,
-        args,
-        {
-          cwd: options.cwd,
-          timeout: options.timeout ?? 3_000,
-          env: {
-            ...process.env,
-            PATH: augmentPath(process.env.PATH),
-          },
-          shell: useShell,
-          windowsHide: true,
-        },
-        (error, stdout, stderr) => {
-          if (error) {
-            resolve("");
-            return;
-          }
-          resolve((stdout || stderr).trim());
-        }
-      );
-    } catch {
-      resolve("");
-    }
+  const { error, stdout, stderr } = await runExecFile(executable, args, {
+    cwd: options.cwd,
+    timeout: options.timeout ?? 3_000,
+    env: { ...process.env, PATH: augmentPath(process.env.PATH) },
+    shell: useShell,
+    windowsHide: true,
   });
+  return error ? "" : (stdout || stderr).trim();
 }
 
 async function gitOutput(cwd: string, args: string[]): Promise<string | undefined> {
@@ -2860,40 +2782,14 @@ async function revealWorkspacePath(value: string): Promise<boolean> {
 async function checkRuntime(runtime: string): Promise<DesktopRuntimeCheckResult> {
   const executable = typeof runtime === "string" ? runtime.trim() : "";
   if (!executable) return { ok: false, runtime: executable, error: "Runtime is required" };
-  if (executable.startsWith("-")) {
-    return { ok: false, runtime: executable, error: "Runtime cannot start with a flag" };
-  }
-
-  return new Promise((resolve) => {
-    execFile(
-      executable,
-      ["--version"],
-      {
-        timeout: 3_000,
-        windowsHide: true,
-        env: {
-          ...process.env,
-          PATH: augmentPath(process.env.PATH),
-        },
-      },
-      (error, stdout, stderr) => {
-        if (error) {
-          resolve({
-            ok: false,
-            runtime: executable,
-            error: error.message || "Runtime was not found",
-          });
-          return;
-        }
-        resolve({
-          ok: true,
-          runtime: executable,
-          path: executable,
-          version: (stdout || stderr).trim() || undefined,
-        });
-      }
-    );
+  if (executable.startsWith("-")) return { ok: false, runtime: executable, error: "Runtime cannot start with a flag" };
+  const { error, stdout, stderr } = await runExecFile(executable, ["--version"], {
+    timeout: 3_000,
+    windowsHide: true,
+    env: { ...process.env, PATH: augmentPath(process.env.PATH) },
   });
+  if (error) return { ok: false, runtime: executable, error: error.message || "Runtime was not found" };
+  return { ok: true, runtime: executable, path: executable, version: (stdout || stderr).trim() || undefined };
 }
 
 function registerIpcHandlers() {
