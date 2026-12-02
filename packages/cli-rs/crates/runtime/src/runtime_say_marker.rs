@@ -61,9 +61,8 @@ pub(crate) struct SayAttrs {
 }
 
 impl SayAttrs {
-    pub(crate) fn streams_in(&self, channel_id: &str) -> bool {
+    pub(crate) fn targets_channel(&self, channel_id: &str) -> bool {
         self.control.is_none()
-            && self.edit.is_none()
             && self
                 .channel
                 .as_deref()

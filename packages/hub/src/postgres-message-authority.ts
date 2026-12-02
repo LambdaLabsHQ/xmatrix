@@ -1161,6 +1161,10 @@ export async function postgresMessageMutation(
     };
     return {
       ...result,
+      sentAt: String(candidate.sentAt),
+      ...(typeof candidate.position === "string" && candidate.position.length > 0 ? { position: candidate.position } : {}),
+      ...(typeof candidate.parentMessageId === "string" && candidate.parentMessageId.length > 0
+        ? { parentMessageId: candidate.parentMessageId } : {}),
       from: editedMessage.from,
       ...(editedMessage.editedBy ? { editedBy: editedMessage.editedBy } : {}),
       fanoutSpaceId: spaceId,

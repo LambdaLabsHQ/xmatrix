@@ -56,12 +56,26 @@ pub(crate) struct ReplyRef {
     segment_id: String,
 }
 
+/// Single-decision placement computed once when a `⟦say …⟧` block opens and
+/// shared identically by live streaming frames and the committed HTTP write.
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum DraftPlacement {
+    Edit { block_id: String, mode: &'static str },
+    After(String),
+    Under(String),
+    Append,
+}
+
 /// A marked reply whose closing marker came: the message to send.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct ClosedReply {
     pub(crate) reply: ReplyRef,
     pub(crate) after: Option<String>,
     pub(crate) under: Option<String>,
+    /// True only when `after:` or `under:` was written explicitly on the `⟦say⟧`
+    /// marker (distinct from turn-level default mid-channel anchoring so plain
+    /// progress milestones can still coalesce cleanly).
+    pub(crate) explicit_placement: bool,
     pub(crate) final_reply: bool,
     pub(crate) launch: bool,
     pub(crate) wait: bool,
@@ -98,11 +112,14 @@ struct Draft {
     attrs: SayAttrs,
     /// The reply so far, without the whitespace it began with.
     text: String,
-    /// Whether live preview frames stream for this draft (false for edits,
-    /// controls, cross-channel sends, and coalesced follow-up progress blocks).
+    /// Single resolved placement used by both live streaming and final commit.
+    placement: DraftPlacement,
+    /// Whether live preview frames stream as a new reply row (`reply_message_id`).
     streamed: bool,
-    /// Existing progress block id when this draft is coalescing in place.
-    coalesced_target: Option<String>,
+    /// Whether live preview frames stream in place onto an existing block (`edit_message_id`).
+    streamed_edit: bool,
+    /// Whether `after:` or `under:` was explicitly specified on the marker.
+    explicit_placement: bool,
 }
 
 struct WorkSpan {
@@ -177,6 +194,9 @@ pub(crate) struct Reporter {
     tool_diff: Option<String>,
     anchor_message_id: Option<String>,
     trigger_message_id: Option<String>,
+    /// Turn-scoped default `under:<id>` anchor when woken by a mid-channel edit
+    /// or mid-channel inserted block; `None` for normal tail conversation turns.
+    default_reply_under: Option<String>,
     /// Epoch ms when the current continuous active work stretch began (preserved across tool switches).
     stretch_since_ms: Option<u64>,
     work: Option<WorkSpan>,
@@ -206,6 +226,7 @@ impl Reporter {
             tool_diff: None,
             anchor_message_id: None,
             trigger_message_id: trigger_message_for_channel(channel_id),
+            default_reply_under: default_reply_under_for_channel(channel_id),
             stretch_since_ms: None,
             work: None,
             committed_work: Vec::new(),
@@ -359,12 +380,20 @@ impl Reporter {
         self.trigger_message_id = message_id;
     }
 
+    /// Updates the turn-scoped default `under:<id>` anchor for mid-channel edits/inserts.
+    pub(crate) fn set_default_reply_under(&mut self, message_id: Option<String>) {
+        self.default_reply_under = message_id;
+    }
+
     /// A turn begins: whatever the last one left open is over.
     pub(crate) fn turn_started(&mut self) -> Vec<ReplyEnd> {
         let ends = self.finish_text();
         self.finish_work_span();
         if let Some(trigger) = trigger_message_for_channel(&self.channel_id) {
             self.trigger_message_id = Some(trigger);
+        }
+        if let Some(default_under) = default_reply_under_for_channel(&self.channel_id) {
+            self.default_reply_under = Some(default_under);
         }
         self.ensure_work_span();
         self.set_state(LiveOutputState::Thinking, None, None, None);
@@ -376,6 +405,7 @@ impl Reporter {
         let ends = self.finish_text();
         self.finish_work_span();
         self.anchor_message_id = None;
+        self.default_reply_under = None;
         self.set_state(LiveOutputState::Idle, None, None, None);
         ends
     }
@@ -494,7 +524,7 @@ impl Reporter {
         let local_draft = self
             .draft
             .as_ref()
-            .filter(|draft| self.is_streamed_draft(draft));
+            .filter(|draft| self.is_streamed_draft(draft) || draft.streamed_edit);
         let append = local_draft
             .map(|draft| piece(&draft.text[self.sent..]).to_string())
             .filter(|text| !text.is_empty());
@@ -506,7 +536,9 @@ impl Reporter {
         if local_draft.is_some() {
             self.shown = true;
         }
-        let reply = local_draft.map(|draft| self.reply_ref(draft));
+        let reply = local_draft
+            .filter(|draft| self.is_streamed_draft(draft))
+            .map(|draft| self.reply_ref(draft));
         Some(self.frame(reply.as_ref(), append))
     }
 
@@ -581,13 +613,41 @@ impl Reporter {
                     }
                 }
                 SayEvent::ReplyOpened(attrs) => {
+                    let targets_local = attrs.targets_channel(&self.channel_id);
                     let coalesced_target =
                         crate::runtime_marked_reply::coalesced_progress_target(&self.channel_id, &attrs);
-                    let streamed = attrs.streams_in(&self.channel_id) && coalesced_target.is_none();
+                    let explicit_placement = attrs.after.is_some() || attrs.under.is_some();
+                    let placement = if let Some(edit_id) = attrs.edit.clone() {
+                        DraftPlacement::Edit {
+                            block_id: edit_id,
+                            mode: "replace",
+                        }
+                    } else if let Some(target) = coalesced_target {
+                        DraftPlacement::Edit {
+                            block_id: target,
+                            mode: "append",
+                        }
+                    } else if let Some(under) = attrs.under.clone() {
+                        DraftPlacement::Under(under)
+                    } else if let Some(after) = attrs.after.clone() {
+                        DraftPlacement::After(after)
+                    } else if targets_local {
+                        match self.default_reply_under.clone() {
+                            Some(under) => DraftPlacement::Under(under),
+                            None => DraftPlacement::Append,
+                        }
+                    } else {
+                        DraftPlacement::Append
+                    };
+                    let streamed = targets_local && !matches!(placement, DraftPlacement::Edit { .. });
+                    let streamed_edit = targets_local && matches!(placement, DraftPlacement::Edit { .. });
                     if streamed {
                         // Commit any accumulated tool work before the reply so the
                         // work entry lands in sequence order ahead of the reply it produced.
                         self.finish_work_span();
+                        self.open_segment();
+                    } else if streamed_edit {
+                        self.ensure_work_span();
                         self.open_segment();
                     } else {
                         self.ensure_work_span();
@@ -596,11 +656,13 @@ impl Reporter {
                         message_id: new_id(),
                         attrs,
                         text: String::new(),
+                        placement,
                         streamed,
-                        coalesced_target,
+                        streamed_edit,
+                        explicit_placement,
                     });
                     self.set_state(LiveOutputState::Writing, None, None, None);
-                    if streamed {
+                    if streamed || streamed_edit {
                         self.dirty = true;
                     }
                 }
@@ -611,7 +673,7 @@ impl Reporter {
                         } else {
                             &text
                         });
-                        if draft.streamed {
+                        if draft.streamed || draft.streamed_edit {
                             self.dirty = true;
                         }
                     }
@@ -631,6 +693,7 @@ impl Reporter {
                         },
                         after: None,
                         under: None,
+                        explicit_placement: false,
                         final_reply: false,
                         launch: false,
                         wait: false,
@@ -650,6 +713,8 @@ impl Reporter {
                                 self.abandon(&reply);
                             }
                             self.end_reply_segment();
+                        } else if draft.streamed_edit {
+                            self.end_reply_segment();
                         }
                         ends.push(ReplyEnd::Unclosed);
                     }
@@ -665,8 +730,14 @@ impl Reporter {
 
     fn close(&mut self, draft: Draft) -> ReplyEnd {
         let is_streamed = self.is_streamed_draft(&draft);
+        let is_streamed_edit = draft.streamed_edit;
         let reply = self.reply_ref(&draft);
         let body = draft.text.trim_end();
+        let (closed_after, closed_under) = match &draft.placement {
+            DraftPlacement::After(id) => (Some(id.clone()), None),
+            DraftPlacement::Under(id) => (None, Some(id.clone())),
+            DraftPlacement::Edit { .. } | DraftPlacement::Append => (None, None),
+        };
         if is_streamed {
             if self.synced {
                 // Watchers get the rest of the reply before anything newer; the
@@ -674,7 +745,11 @@ impl Reporter {
                 let mut rest = &body[self.sent.min(body.len())..];
                 while !rest.is_empty() {
                     let next = piece(rest);
-                    let frame = self.frame(Some(&reply), Some(next.to_string()));
+                    let frame = self.frame_with_placement(
+                        Some(&reply),
+                        Some(&draft.placement),
+                        Some(next.to_string()),
+                    );
                     self.outbox.push_back(frame);
                     rest = &rest[next.len()..];
                 }
@@ -690,6 +765,25 @@ impl Reporter {
                 self.ensure_work_span();
                 self.set_state(LiveOutputState::Thinking, None, None, None);
             }
+        } else if is_streamed_edit {
+            if self.synced {
+                let mut rest = &body[self.sent.min(body.len())..];
+                while !rest.is_empty() {
+                    let next = piece(rest);
+                    let frame = self.frame_with_placement(
+                        None,
+                        Some(&draft.placement),
+                        Some(next.to_string()),
+                    );
+                    self.outbox.push_back(frame);
+                    rest = &rest[next.len()..];
+                }
+            }
+            self.end_reply_segment();
+            if !draft.attrs.final_reply && !body.is_empty() {
+                self.ensure_work_span();
+                self.set_state(LiveOutputState::Thinking, None, None, None);
+            }
         }
         if body.is_empty()
             && !draft
@@ -702,8 +796,9 @@ impl Reporter {
         }
         ReplyEnd::Closed(ClosedReply {
             reply,
-            after: draft.attrs.after,
-            under: draft.attrs.under,
+            after: closed_after,
+            under: closed_under,
+            explicit_placement: draft.explicit_placement,
             final_reply: draft.attrs.final_reply,
             launch: draft.attrs.launch,
             wait: draft.attrs.wait,
@@ -725,6 +820,19 @@ impl Reporter {
     }
 
     fn frame(&self, reply: Option<&ReplyRef>, append: Option<String>) -> LiveOutputFrame {
+        self.frame_with_placement(
+            reply,
+            self.draft.as_ref().map(|draft| &draft.placement),
+            append,
+        )
+    }
+
+    fn frame_with_placement(
+        &self,
+        reply: Option<&ReplyRef>,
+        placement: Option<&DraftPlacement>,
+        append: Option<String>,
+    ) -> LiveOutputFrame {
         let is_tool = self.state == LiveOutputState::Tool;
         let is_idle = self.state == LiveOutputState::Idle;
         let work_message_id = if is_idle || reply.is_some() {
@@ -732,18 +840,28 @@ impl Reporter {
         } else {
             self.work.as_ref().map(|work| work.message_id.clone())
         };
+        let (reply_after_message_id, reply_under_message_id, edit_message_id, edit_mode) =
+            if is_idle {
+                (None, None, None, None)
+            } else {
+                match placement {
+                    Some(DraftPlacement::After(id)) if reply.is_some() => {
+                        (Some(id.clone()), None, None, None)
+                    }
+                    Some(DraftPlacement::Under(id)) if reply.is_some() => {
+                        (None, Some(id.clone()), None, None)
+                    }
+                    Some(DraftPlacement::Edit { block_id, mode }) if reply.is_none() => {
+                        (None, None, Some(block_id.clone()), Some((*mode).to_string()))
+                    }
+                    _ => (None, None, None, None),
+                }
+            };
         let anchor_message_id = if is_idle {
             None
         } else {
-            self.draft
-                .as_ref()
-                .and_then(|draft| {
-                    draft
-                        .attrs
-                        .edit
-                        .clone()
-                        .or_else(|| draft.coalesced_target.clone())
-                })
+            edit_message_id
+                .clone()
                 .or_else(|| self.anchor_message_id.clone())
         };
         let reply_message_id = reply.map(|reply| reply.message_id.clone());
@@ -810,6 +928,10 @@ impl Reporter {
             working_presence,
             reply_message_id,
             reply_to_message_id,
+            reply_after_message_id,
+            reply_under_message_id,
+            edit_message_id,
+            edit_mode,
             reply_abandoned: None,
         }
     }
@@ -1135,14 +1257,22 @@ struct Live {
 
 static LIVE: LazyLock<Mutex<HashMap<String, Live>>> = LazyLock::new(Default::default);
 static TRIGGER_MESSAGES: LazyLock<Mutex<HashMap<String, String>>> = LazyLock::new(Default::default);
+static DEFAULT_REPLY_UNDERS: LazyLock<Mutex<HashMap<String, String>>> = LazyLock::new(Default::default);
 
 fn trigger_message_for_channel(channel_id: &str) -> Option<String> {
     locked(&TRIGGER_MESSAGES).get(channel_id).cloned()
 }
 
-/// Records or clears the triggering Channel message id for `channel_id` so live
-/// working-presence frames can anchor to it as the final `blockId` fallback.
-pub(crate) fn set_trigger_message(channel_id: Option<&str>, message_id: Option<&str>) {
+fn default_reply_under_for_channel(channel_id: &str) -> Option<String> {
+    locked(&DEFAULT_REPLY_UNDERS).get(channel_id).cloned()
+}
+
+fn update_channel_message_slot(
+    table: &'static Mutex<HashMap<String, String>>,
+    channel_id: Option<&str>,
+    message_id: Option<&str>,
+    apply_live: impl FnOnce(&mut Reporter, Option<String>),
+) {
     let Some(channel_id) = channel_id.map(str::trim).filter(|id| !id.is_empty()) else {
         return;
     };
@@ -1151,16 +1281,33 @@ pub(crate) fn set_trigger_message(channel_id: Option<&str>, message_id: Option<&
         .filter(|id| !id.is_empty())
         .map(str::to_string);
     {
-        let mut triggers = locked(&TRIGGER_MESSAGES);
+        let mut slots = locked(table);
         if let Some(id) = next.clone() {
-            triggers.insert(channel_id.to_string(), id);
+            slots.insert(channel_id.to_string(), id);
         } else {
-            triggers.remove(channel_id);
+            slots.remove(channel_id);
         }
     }
     if let Some(live) = locked(&LIVE).get_mut(channel_id) {
-        live.reporter.set_trigger_message_id(next);
+        apply_live(&mut live.reporter, next);
     }
+}
+
+/// Records or clears the turn-scoped default `under:<id>` reply placement for
+/// `channel_id` (set when a turn was woken by a mid-channel edit or mid-channel
+/// inserted block; cleared for tail turns and turn end).
+pub(crate) fn set_default_reply_under(channel_id: Option<&str>, message_id: Option<&str>) {
+    update_channel_message_slot(&DEFAULT_REPLY_UNDERS, channel_id, message_id, |r, id| {
+        r.set_default_reply_under(id);
+    });
+}
+
+/// Records or clears the triggering Channel message id for `channel_id` so live
+/// working-presence frames can anchor to it as the final `blockId` fallback.
+pub(crate) fn set_trigger_message(channel_id: Option<&str>, message_id: Option<&str>) {
+    update_channel_message_slot(&TRIGGER_MESSAGES, channel_id, message_id, |r, id| {
+        r.set_trigger_message_id(id);
+    });
 }
 
 /// Change what `channel_id` reports, see that its frames go out, and publish
@@ -1805,14 +1952,22 @@ mod tests {
         assert!(local_reply.targets_channel(CHANNEL));
         assert!(local_reply.wait);
 
-        // An in-place edit never streams as a new reply bubble or abandons locally.
+        // An in-place edit streams in place under edit_message_id (never as a new reply bubble or reply_abandoned).
         reporter.turn_started();
         frames(&mut reporter);
         reporter.text("⟦say edit:m-99⟧updated body");
+        let edit_frames = frames(&mut reporter);
         assert!(
-            frames(&mut reporter)
-                .iter()
-                .all(|frame| frame.append.is_none() && frame.reply_message_id.is_none())
+            edit_frames.iter().all(|frame| frame.reply_message_id.is_none()),
+            "in-place edit must never allocate a new reply row: {edit_frames:?}"
+        );
+        assert!(
+            edit_frames.iter().any(|frame| {
+                frame.edit_message_id.as_deref() == Some("m-99")
+                    && frame.edit_mode.as_deref() == Some("replace")
+                    && frame.append.as_deref() == Some("updated body")
+            }),
+            "in-place edit should stream directly into edit_message_id=m-99: {edit_frames:?}"
         );
         let edited = closed(reporter.text("⟦/say⟧"));
         assert_eq!(edited.edit.as_deref(), Some("m-99"));
@@ -2267,6 +2422,67 @@ mod tests {
         assert_eq!(reply_wp.verb, "writing");
         assert_eq!(reply_wp.block_id, reply_frame.reply_message_id);
         assert_eq!(reply_wp.since, Some(start_since));
+    }
+
+    #[test]
+    fn streaming_and_closed_reply_share_one_placement_decision_for_after_under_default_and_tail() {
+        let mut reporter = reporter();
+        reporter.turn_started();
+        frames(&mut reporter);
+
+        // 1. Explicit `after:b-1` matches across live frames and ClosedReply.
+        assert!(reporter.text("⟦say after:b-1⟧Inserted after b-1").is_empty());
+        let after_frames = frames(&mut reporter);
+        assert!(after_frames.iter().any(|f| {
+            f.reply_message_id.is_some()
+                && f.reply_after_message_id.as_deref() == Some("b-1")
+                && f.reply_under_message_id.is_none()
+        }));
+        let after_closed = closed(reporter.text("⟦/say⟧"));
+        assert_eq!(after_closed.after.as_deref(), Some("b-1"));
+        assert_eq!(after_closed.under, None);
+        assert!(after_closed.explicit_placement);
+
+        // 2. Explicit `under:b-2` matches across live frames and ClosedReply.
+        assert!(reporter.text("⟦say under:b-2⟧Child under b-2").is_empty());
+        let under_frames = frames(&mut reporter);
+        assert!(under_frames.iter().any(|f| {
+            f.reply_message_id.is_some()
+                && f.reply_under_message_id.as_deref() == Some("b-2")
+                && f.reply_after_message_id.is_none()
+        }));
+        let under_closed = closed(reporter.text("⟦/say⟧"));
+        assert_eq!(under_closed.under.as_deref(), Some("b-2"));
+        assert_eq!(under_closed.after, None);
+        assert!(under_closed.explicit_placement);
+
+        // 3. Normal tail turn (default_reply_under = None): plain reply streams and commits as tail.
+        assert!(reporter.text("⟦say final⟧Tail conclusion").is_empty());
+        let tail_frames = frames(&mut reporter);
+        assert!(tail_frames.iter().any(|f| {
+            f.reply_message_id.is_some()
+                && f.reply_after_message_id.is_none()
+                && f.reply_under_message_id.is_none()
+        }));
+        let tail_closed = closed(reporter.text("⟦/say⟧"));
+        assert_eq!(tail_closed.after, None);
+        assert_eq!(tail_closed.under, None);
+        assert!(!tail_closed.explicit_placement);
+
+        // 4. Mid-channel edit/insert trigger (default_reply_under = Some("m-mid")):
+        // plain reply streams and commits `under:m-mid` identically.
+        reporter.set_default_reply_under(Some("m-mid".into()));
+        assert!(reporter.text("⟦say final⟧In-place answer").is_empty());
+        let mid_frames = frames(&mut reporter);
+        assert!(mid_frames.iter().any(|f| {
+            f.reply_message_id.is_some()
+                && f.reply_under_message_id.as_deref() == Some("m-mid")
+                && f.reply_after_message_id.is_none()
+        }));
+        let mid_closed = closed(reporter.text("⟦/say⟧"));
+        assert_eq!(mid_closed.under.as_deref(), Some("m-mid"));
+        assert_eq!(mid_closed.after, None);
+        assert!(!mid_closed.explicit_placement);
     }
 
     #[tokio::test]
