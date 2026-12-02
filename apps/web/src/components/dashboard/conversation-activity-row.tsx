@@ -9,7 +9,7 @@ import {
 import { cn } from "@/lib/utils";
 import { statusChipClass, statusInkClass, type StatusTone } from "@/components/ui/status-tone";
 import { formatMessageDateTime, formatMessageTimestamp } from "./channel-history";
-import { RichMessageContent } from "./workspace-shell-rich-message";
+import { RichMessageContent, WorkingCursorCaret } from "./workspace-shell-rich-message";
 import { DiffStatSummary, sumStepDiffStats, WorkStepDiffRow } from "./unified-diff-view";
 import { timelineItemActivity, timelineItemGitHubFact, timelineItemWorkflowRun } from "./conversation-activity-rows";
 import { prFactKey, prReviewBadgeCopy, type PrReviewState } from "./timeline-auto-fold";
@@ -481,7 +481,7 @@ export function GitHubWordsSlip({ fact }: { fact: GitHubPullRequestFact }) {
  */
 /* A pill in small muted type: about the reply, not part of it. Shared by live and finished work blocks. */
 export const WORK_FOLD = "app-work-fold mt-0.5 text-[12px] leading-snug text-muted-foreground";
-export const WORK_FOLD_HEAD = "app-work-fold-head inline-flex max-w-full select-none items-center gap-[5px] rounded-2xl bg-foreground/[0.05] px-[9px] py-0.5";
+export const WORK_FOLD_HEAD = "app-work-fold-head inline-flex max-w-full overflow-hidden select-none items-center gap-[5px] rounded-2xl bg-foreground/[0.05] px-[9px] py-0.5";
 
 export type WorkFoldStep = Readonly<{ tool: string; detail?: string; diff?: string; at: string }>;
 
@@ -495,11 +495,13 @@ export function WorkFoldSteps({
   activeStepIndex = -1,
   liveTail,
   liveClassName,
+  liveCaretColor,
 }: {
   steps: readonly WorkFoldStep[];
   activeStepIndex?: number;
   liveTail?: string;
   liveClassName?: string;
+  liveCaretColor?: string;
 }) {
   const openDiffsByDefault = sumStepDiffStats(steps).diffCount <= 3;
   const summary = steps.length >= 2 ? summarizeWorkSteps(steps) : "";
@@ -535,7 +537,10 @@ export function WorkFoldSteps({
         })}
         {liveTail && (
           <li className="flex min-w-0 items-baseline gap-2">
-            <span className={cn("text-[11.5px]", liveClassName)}>{liveTail}…</span>
+            <span className={cn("text-[11.5px]", liveClassName)}>
+              {liveTail}…
+              {liveCaretColor && <WorkingCursorCaret color={liveCaretColor} className="ml-[2px]" />}
+            </span>
           </li>
         )}
       </ol>
@@ -553,8 +558,8 @@ export function WorkActivityFold({ activity, who }: {
   // A pill in small muted type: it is about the reply, not part of it, so it must not read as one more line
   // of the reply. It names its Agent itself (`claude:1 worked for 11s · 3 actions`); a block needs no header.
   const head = who
-    ? <><span className="shrink-0 font-semibold text-foreground/80">{who.name}</span><span className="tabular-nums">{line.charAt(0).toLowerCase()}{line.slice(1)}</span><DiffStatSummary added={diffSummary.added} removed={diffSummary.removed} /></>
-    : <><Timer aria-hidden="true" className="size-3 shrink-0 opacity-75" /><span className="tabular-nums">{line}</span><DiffStatSummary added={diffSummary.added} removed={diffSummary.removed} /></>;
+    ? <><span className="max-w-[45%] shrink-0 truncate font-semibold text-foreground/80">{who.name}</span><span className="min-w-0 truncate tabular-nums">{line.charAt(0).toLowerCase()}{line.slice(1)}</span><DiffStatSummary added={diffSummary.added} removed={diffSummary.removed} /></>
+    : <><Timer aria-hidden="true" className="size-3 shrink-0 opacity-75" /><span className="min-w-0 truncate tabular-nums">{line}</span><DiffStatSummary added={diffSummary.added} removed={diffSummary.removed} /></>;
   if (activity.steps.length === 0) {
     return <p className={WORK_FOLD} data-work-steps="0"><span className={WORK_FOLD_HEAD}>{head}</span></p>;
   }
