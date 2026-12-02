@@ -1,0 +1,413 @@
+import {
+  CHANNEL_BLOCK_YJS_FRAGMENT,
+  CHANNEL_BLOCK_YJS_HEARTBEAT_PING,
+  CHANNEL_BLOCK_YJS_MSG_AWARENESS,
+  CHANNEL_BLOCK_YJS_MSG_FLUSH,
+  CHANNEL_BLOCK_YJS_MSG_NOTICE,
+  CHANNEL_BLOCK_YJS_MSG_SYNC,
+  CHANNEL_BLOCK_YJS_SUBPROTOCOL_PREFIX,
+  DEFAULT_HUB_URL,
+  HUB_ROUTES,
+  WEB_PROXY_ROUTES,
+  normalizeHubUrl,
+  type ChannelBlockYjsFlushPayload,
+  type ChannelBlockYjsNotice,
+  type ChannelBlockYjsTicketResponse,
+} from "@xmatrix/protocol";
+import * as decoding from "lib0/decoding";
+import * as encoding from "lib0/encoding";
+import {
+  defaultDeleteFilter,
+  defaultProtectedNodes,
+  ySyncPluginKey,
+} from "y-prosemirror";
+import * as awarenessProtocol from "y-protocols/awareness";
+import * as syncProtocol from "y-protocols/sync";
+import * as Y from "yjs";
+import { ReconnectingSocket, type SocketTransport } from "@/lib/connectivity/reconnecting-socket";
+import { encodePageAwareness, encodePageSync, readPageSyncReply } from "@/lib/pages/page-sync-codec";
+import { xmatrixHubRead } from "@/lib/query/hub-read";
+
+const TICKET_TIMEOUT_MS = 10_000;
+const HEARTBEAT_INTERVAL_MS = 25_000;
+const HEARTBEAT_TIMEOUT_MS = 10_000;
+const FLUSH_DRAIN_MS = 1_200;
+
+export interface ChannelBlockYjsUser {
+  readonly id?: string;
+  readonly name: string;
+  readonly color: string;
+}
+
+export type ChannelBlockYjsEvent =
+  | ChannelBlockYjsNotice
+  | { readonly type: "synced" }
+  | { readonly type: "status"; readonly connected: boolean }
+  | { readonly type: "fallback"; readonly reason: string };
+
+export interface ChannelBlockYjsTicketRequest {
+  readonly channelId: string;
+  readonly blockId: string;
+  readonly token: string;
+  readonly signal: AbortSignal;
+}
+
+export interface ChannelBlockYjsSessionInput {
+  readonly channelId: string;
+  readonly blockId: string;
+  readonly token: string;
+  readonly user: ChannelBlockYjsUser;
+  readonly requestTicket?: (input: ChannelBlockYjsTicketRequest) => Promise<ChannelBlockYjsTicketResponse>;
+  readonly createSocket?: (url: string, protocol: string) => SocketTransport;
+}
+
+/** Encodes a `CHANNEL_BLOCK_YJS_MSG_FLUSH` (3) binary command frame. */
+export function encodeChannelBlockFlush(payload: ChannelBlockYjsFlushPayload): Uint8Array {
+  const encoder = encoding.createEncoder();
+  encoding.writeVarUint(encoder, CHANNEL_BLOCK_YJS_MSG_FLUSH);
+  encoding.writeVarString(
+    encoder,
+    JSON.stringify({
+      notifyAgents: payload.notifyAgents,
+      ...(payload.reason ? { reason: payload.reason } : {}),
+    }),
+  );
+  return encoding.toUint8Array(encoder);
+}
+
+/** Decodes a `CHANNEL_BLOCK_YJS_MSG_NOTICE` (2) binary frame, returning null for other/malformed frames. */
+export function decodeChannelBlockNotice(bytes: Uint8Array): ChannelBlockYjsNotice | null {
+  try {
+    const decoder = decoding.createDecoder(bytes);
+    if (decoding.readVarUint(decoder) !== CHANNEL_BLOCK_YJS_MSG_NOTICE) return null;
+    const parsed = JSON.parse(decoding.readVarString(decoder)) as { type?: unknown } | null;
+    if (!parsed || typeof parsed !== "object" || typeof parsed.type !== "string") return null;
+    return parsed as ChannelBlockYjsNotice;
+  } catch {
+    return null;
+  }
+}
+
+/** Resolves a Hub-relative WebSocket path against the configured Hub origin. */
+export function channelBlockYjsSocketUrl(socketPath: string): string {
+  const target = new URL(socketPath, normalizeHubUrl(process.env.NEXT_PUBLIC_XMATRIX_HUB_URL || DEFAULT_HUB_URL));
+  target.protocol = target.protocol === "https:" ? "wss:" : "ws:";
+  return target.toString();
+}
+
+/**
+ * Per-user local `Y.UndoManager` scoped strictly to `ySyncPluginKey` so `⌘Z` / `Ctrl+Z`
+ * reverts ONLY this collaborator's own edits and NEVER rolls back another human's
+ * or Agent's concurrent edits on the same Channel block.
+ */
+const LOCAL_UNDO_CAPTURE_TIMEOUT_MS = 500;
+
+export function createChannelBlockLocalUndoManager(fragment: Y.XmlFragment): Y.UndoManager {
+  const localOrigins = new Set<unknown>([ySyncPluginKey]);
+  return new Y.UndoManager(fragment, {
+    captureTimeout: LOCAL_UNDO_CAPTURE_TIMEOUT_MS,
+    trackedOrigins: localOrigins,
+    captureTransaction: (transaction) => transaction.meta.get("addToHistory") !== false,
+    deleteFilter: (item) => defaultDeleteFilter(item, defaultProtectedNodes),
+  });
+}
+
+function defaultRequestTicket(input: ChannelBlockYjsTicketRequest): Promise<ChannelBlockYjsTicketResponse> {
+  return xmatrixHubRead<ChannelBlockYjsTicketResponse>({
+    hubPath: HUB_ROUTES.channel_block_yjs(input.channelId, input.blockId),
+    webUrl: WEB_PROXY_ROUTES.channel_block_yjs(input.channelId, input.blockId),
+    token: input.token,
+    method: "POST",
+    body: { document: CHANNEL_BLOCK_YJS_FRAGMENT },
+    signal: input.signal,
+  });
+}
+
+function defaultCreateSocket(url: string, protocol: string): WebSocket {
+  const socket = new WebSocket(url, protocol);
+  socket.binaryType = "arraybuffer";
+  return socket;
+}
+
+function fallbackReasonOf(error: unknown): string {
+  const status = typeof (error as { status?: unknown })?.status === "number"
+    ? (error as { status: number }).status
+    : null;
+  if (status !== null) return `http_${status}`;
+  if (error instanceof Error && error.message) return error.message;
+  return "unavailable";
+}
+
+function isSocketOpen(socket: SocketTransport | null): socket is SocketTransport {
+  return Boolean(socket && socket.readyState === 1);
+}
+
+/**
+ * Browser-side per-block `Y.Doc` CRDT client for Channel `LiveBlockEditor` (Track D2).
+ *
+ * Connects directly to Hub's `ChannelBlockSession` DO over ticketed binary WebSocket,
+ * speaking `SYNC (0)`, `AWARENESS (1)`, `NOTICE (2)`, `FLUSH (3)` + `"ping"` heartbeat.
+ * If the Hub ticket or initial handshake fails (e.g. 404/409/503 or read-only),
+ * transitions cleanly to `fallback = true` so `LiveBlockEditor` seamlessly continues on
+ * `live_block_draft_v1` + HTTP `PATCH` without blocking or losing user keystrokes.
+ */
+export class ChannelBlockYjsSession {
+  readonly doc = new Y.Doc();
+  readonly fragment = this.doc.getXmlFragment(CHANNEL_BLOCK_YJS_FRAGMENT);
+  readonly awareness = new awarenessProtocol.Awareness(this.doc);
+
+  canEdit = false;
+  synced = false;
+  fallback = false;
+  entityVersion = 0;
+
+  private destroyed = false;
+  private draining = false;
+  private drainTimer: ReturnType<typeof setTimeout> | undefined;
+  private hasSyncedOnce = false;
+  private readonly heartbeatSockets = new WeakSet<SocketTransport>();
+  private readonly listeners = new Set<(event: ChannelBlockYjsEvent) => void>();
+  private readonly connection: ReconnectingSocket<SocketTransport>;
+
+  constructor(private readonly input: ChannelBlockYjsSessionInput) {
+    this.awareness.setLocalStateField("user", { ...input.user, kind: "user" });
+
+    this.doc.on("update", this.handleLocalDocUpdate);
+    this.awareness.on("update", this.handleLocalAwarenessUpdate);
+
+    this.connection = new ReconnectingSocket<SocketTransport>({
+      open: () => this.openSocket(),
+      onOpen: (socket) => {
+        if (this.destroyed || this.draining) return;
+        socket.send(encodePageSync((encoder) => syncProtocol.writeSyncStep1(encoder, this.doc)));
+        socket.send(
+          encodePageAwareness(awarenessProtocol.encodeAwarenessUpdate(this.awareness, [this.doc.clientID])),
+        );
+        this.emit({ type: "status", connected: true });
+      },
+      onMessage: (_socket, event) => {
+        const bytes = toUint8Array(event.data);
+        if (bytes) this.receiveBinary(bytes);
+      },
+      onDown: () => {
+        this.synced = false;
+        const remoteIds = Array.from(this.awareness.getStates().keys()).filter((id) => id !== this.doc.clientID);
+        if (remoteIds.length > 0) {
+          awarenessProtocol.removeAwarenessStates(this.awareness, remoteIds, this);
+        }
+        if (!this.draining) this.emit({ type: "status", connected: false });
+      },
+      onClose: (event) => {
+        if (this.destroyed || this.draining) return "stop";
+        if (event.code === 4003 || event.code === 4004) {
+          this.emit({ type: "closed", reason: event.code === 4004 ? "deleted" : "forbidden" });
+          return "stop";
+        }
+        if (!this.hasSyncedOnce) {
+          this.triggerFallback(`ws_closed_${event.code || 1006}`);
+          return "stop";
+        }
+        return "reconnect";
+      },
+      heartbeat: {
+        intervalMs: HEARTBEAT_INTERVAL_MS,
+        timeoutMs: HEARTBEAT_TIMEOUT_MS,
+        ping: (socket) => socket.send(CHANNEL_BLOCK_YJS_HEARTBEAT_PING),
+        supported: (socket) => this.heartbeatSockets.has(socket),
+      },
+      backoff: { baseMs: 500, maxMs: 15_000 },
+    });
+  }
+
+  start(): void {
+    if (this.destroyed || this.fallback) return;
+    this.connection.start();
+  }
+
+  on(listener: (event: ChannelBlockYjsEvent) => void): () => void {
+    this.listeners.add(listener);
+    return () => {
+      this.listeners.delete(listener);
+    };
+  }
+
+  /**
+   * Sends a `CHANNEL_BLOCK_YJS_MSG_FLUSH` command to persist the current `Y.Doc` state
+   * on the Hub and optionally wake `@mentioned` Agents. Returns `false` when the CRDT
+   * session is not active/open so callers can fall back if needed.
+   */
+  flush(payload: ChannelBlockYjsFlushPayload): boolean {
+    if (this.destroyed || this.fallback || !this.synced) return false;
+    const socket = this.connection.current;
+    if (!isSocketOpen(socket)) return false;
+    socket.send(encodeChannelBlockFlush(payload));
+    return true;
+  }
+
+  /**
+   * Releases this session. When `drainFlush` is true (e.g. closing immediately after a
+   * blur/`Mod-Enter` flush), keeps the socket open briefly until Hub confirms `committed`
+   * (or `FLUSH_DRAIN_MS` elapses) while detaching editor listeners and clearing awareness.
+   */
+  destroy(options?: { readonly drainFlush?: boolean }): void {
+    if (this.destroyed) return;
+    if (options?.drainFlush && isSocketOpen(this.connection.current) && !this.fallback && this.synced) {
+      if (this.draining) return;
+      this.draining = true;
+      this.listeners.clear();
+      this.doc.off("update", this.handleLocalDocUpdate);
+      awarenessProtocol.removeAwarenessStates(this.awareness, [this.doc.clientID], "local");
+      this.awareness.off("update", this.handleLocalAwarenessUpdate);
+      this.drainTimer = setTimeout(() => this.closeNow(), FLUSH_DRAIN_MS);
+      return;
+    }
+    this.closeNow();
+  }
+
+  private readonly handleLocalDocUpdate = (update: Uint8Array, origin: unknown): void => {
+    if (origin === this || this.destroyed || this.draining) return;
+    this.sendBinary(encodePageSync((encoder) => syncProtocol.writeUpdate(encoder, update)));
+  };
+
+  private readonly handleLocalAwarenessUpdate = (
+    changes: { added: number[]; updated: number[]; removed: number[] },
+    origin: unknown,
+  ): void => {
+    if (origin === this || this.destroyed) return;
+    const changed = [...changes.added, ...changes.updated, ...changes.removed];
+    if (changed.length === 0) return;
+    this.sendBinary(
+      encodePageAwareness(awarenessProtocol.encodeAwarenessUpdate(this.awareness, changed)),
+    );
+  };
+
+  private emit(event: ChannelBlockYjsEvent): void {
+    if (this.destroyed || this.draining) return;
+    for (const listener of this.listeners) listener(event);
+  }
+
+  private sendBinary(bytes: Uint8Array): void {
+    const socket = this.connection.current;
+    if (isSocketOpen(socket)) socket.send(bytes);
+  }
+
+  private triggerFallback(reason: string): void {
+    if (this.fallback || this.destroyed) return;
+    this.fallback = true;
+    this.synced = false;
+    this.connection.stop();
+    this.emit({ type: "fallback", reason });
+  }
+
+  private async openSocket(): Promise<SocketTransport> {
+    const fetchTicket = this.input.requestTicket ?? defaultRequestTicket;
+    let ticket: ChannelBlockYjsTicketResponse;
+    try {
+      ticket = await fetchTicket({
+        channelId: this.input.channelId,
+        blockId: this.input.blockId,
+        token: this.input.token,
+        signal: AbortSignal.timeout(TICKET_TIMEOUT_MS),
+      });
+    } catch (error: unknown) {
+      if (!this.hasSyncedOnce) {
+        this.triggerFallback(fallbackReasonOf(error));
+      }
+      throw error;
+    }
+
+    if (this.destroyed || this.draining) {
+      throw new Error("session_closed");
+    }
+
+    if (!ticket.protocol.startsWith(CHANNEL_BLOCK_YJS_SUBPROTOCOL_PREFIX)) {
+      if (!this.hasSyncedOnce) this.triggerFallback("unsupported_protocol");
+      throw new Error("unsupported_protocol");
+    }
+    if (!ticket.canEdit) {
+      if (!this.hasSyncedOnce) this.triggerFallback("read_only");
+      throw new Error("read_only");
+    }
+
+    this.canEdit = ticket.canEdit;
+    this.entityVersion = ticket.entityVersion;
+
+    const createSocket = this.input.createSocket ?? defaultCreateSocket;
+    const socket = createSocket(channelBlockYjsSocketUrl(ticket.socketPath), ticket.protocol);
+    if (ticket.heartbeat === CHANNEL_BLOCK_YJS_HEARTBEAT_PING) {
+      this.heartbeatSockets.add(socket);
+    }
+    return socket;
+  }
+
+  private receiveBinary(bytes: Uint8Array): void {
+    if (this.destroyed) return;
+    const decoder = decoding.createDecoder(bytes);
+    const kind = decoding.readVarUint(decoder);
+
+    if (kind === CHANNEL_BLOCK_YJS_MSG_SYNC) {
+      if (this.draining) return;
+      const { kind: syncKind, reply } = readPageSyncReply(decoder, this.doc, this);
+      if (reply) this.sendBinary(reply);
+      if (syncKind === syncProtocol.messageYjsSyncStep2 && !this.synced) {
+        this.synced = true;
+        this.hasSyncedOnce = true;
+        this.connection.markHealthy();
+        this.emit({ type: "synced" });
+      }
+      return;
+    }
+
+    if (kind === CHANNEL_BLOCK_YJS_MSG_AWARENESS) {
+      if (this.draining) return;
+      const update = decoding.readVarUint8Array(decoder);
+      awarenessProtocol.applyAwarenessUpdate(this.awareness, update, this);
+      return;
+    }
+
+    if (kind === CHANNEL_BLOCK_YJS_MSG_NOTICE) {
+      const notice = decodeChannelBlockNotice(bytes);
+      if (!notice) return;
+      if (this.draining) {
+        if (notice.type === "committed" || notice.type === "error" || notice.type === "closed") {
+          this.closeNow();
+        }
+        return;
+      }
+      if (notice.type === "session") {
+        this.canEdit = notice.canEdit;
+        this.entityVersion = notice.entityVersion;
+      } else if (notice.type === "committed" || notice.type === "external_sync") {
+        this.entityVersion = notice.entityVersion;
+      } else if (notice.type === "closed") {
+        this.connection.stop();
+      }
+      this.emit(notice);
+    }
+  }
+
+  private closeNow(): void {
+    if (this.destroyed) return;
+    this.destroyed = true;
+    this.draining = false;
+    if (this.drainTimer !== undefined) {
+      clearTimeout(this.drainTimer);
+      this.drainTimer = undefined;
+    }
+    this.listeners.clear();
+    this.doc.off("update", this.handleLocalDocUpdate);
+    awarenessProtocol.removeAwarenessStates(this.awareness, [this.doc.clientID], "local");
+    this.awareness.off("update", this.handleLocalAwarenessUpdate);
+    this.connection.stop();
+    this.awareness.destroy();
+    this.doc.destroy();
+  }
+}
+
+function toUint8Array(data: unknown): Uint8Array | null {
+  if (data instanceof ArrayBuffer) return new Uint8Array(data);
+  if (ArrayBuffer.isView(data)) {
+    return new Uint8Array(data.buffer, data.byteOffset, data.byteLength);
+  }
+  return null;
+}
