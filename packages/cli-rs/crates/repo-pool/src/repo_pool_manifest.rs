@@ -2064,7 +2064,7 @@ async fn lease_under_lock(
                 {
                     continue;
                 }
-                quarantine_slot_only(&mut manifest, parsed.as_str(), err.code);
+                quarantine_keep_binding(&mut manifest, parsed.as_str(), err.code);
                 save_manifest_at(pool_root, &manifest)?;
                 continue;
             }
@@ -2144,7 +2144,7 @@ async fn lease_under_lock(
                     )
                     .await;
                 }
-                quarantine_slot_only(&mut manifest, slot_id.as_str(), err.code);
+                quarantine_keep_binding(&mut manifest, slot_id.as_str(), err.code);
                 save_manifest_at(pool_root, &manifest)?;
                 Err(err)
             }
@@ -2215,7 +2215,7 @@ fn bind_new_starting_slot(
     if let Err(error) = save_manifest_at(pool_root, manifest) {
         // Keep the locked orphan; a secondary failure must not replace the
         // primary error or cause the uncertain tree to be unlocked or removed.
-        quarantine_slot_only(manifest, slot_id.as_str(), error.code);
+        quarantine_keep_binding(manifest, slot_id.as_str(), error.code);
         let _ = save_manifest_at(pool_root, manifest);
         return Err(error);
     }
@@ -2253,7 +2253,7 @@ async fn refresh_idle_slot(
     let slot_id = SlotId::parse(slot_id)?;
     let path = layout.slot_path(&slot_id)?;
     if let Err(err) = verify_pool_worktree_ownership(layout, base_repo, &path, &slot_id).await {
-        quarantine_slot_only(manifest, slot_id.as_str(), err.code);
+        quarantine_keep_binding(manifest, slot_id.as_str(), err.code);
         save_manifest_at(pool_root, manifest)?;
         return Err(err);
     }
@@ -2555,13 +2555,7 @@ fn find_exact_authority_index(
     manifest
         .bindings
         .iter()
-        .position(|b| {
-            b.session_key == expected.session_key
-                && b.instance_id == expected.instance_id
-                && b.run_id == expected.run_id
-                && b.execution_key == expected.execution_key
-                && b.slot_id == expected.slot_id
-        })
+        .position(|b| binding_record_matches_authority(b, expected))
         .ok_or_else(|| {
             PoolError::new(
                 PoolErrorCode::InvalidBinding,
@@ -2611,10 +2605,6 @@ fn quarantine_keep_binding(manifest: &mut RepoPoolManifest, slot_id: &str, code:
     }
 }
 
-fn quarantine_slot_only(manifest: &mut RepoPoolManifest, slot_id: &str, code: PoolErrorCode) {
-    quarantine_keep_binding(manifest, slot_id, code);
-}
-
 fn drop_slot_from_manifest(manifest: &mut RepoPoolManifest, slot_id: &str) {
     manifest.slots.remove(slot_id);
     manifest
@@ -2636,7 +2626,7 @@ async fn discard_broken_idle_slot(
 ) -> Result<(), PoolError> {
     match remove_leftover_idle_slot_directory(layout, base_repo, path).await {
         Ok(()) => drop_slot_from_manifest(manifest, slot_id.as_str()),
-        Err(err) => quarantine_slot_only(manifest, slot_id.as_str(), err.code),
+        Err(err) => quarantine_keep_binding(manifest, slot_id.as_str(), err.code),
     }
     save_manifest_at(pool_root, manifest)
 }
@@ -2811,7 +2801,7 @@ async fn finalize_create_failure(
             ),
         },
     };
-    quarantine_slot_only(manifest, slot_id.as_str(), returned.code);
+    quarantine_keep_binding(manifest, slot_id.as_str(), returned.code);
     save_manifest_at(pool_root, manifest)?;
     Err(returned)
 }
@@ -3893,18 +3883,7 @@ fn path_is_within(root: &Path, candidate: &Path) -> bool {
     }
 }
 
-fn paths_equal_platform(a: &Path, b: &Path) -> bool {
-    #[cfg(windows)]
-    {
-        a.to_string_lossy()
-            .replace('\\', "/")
-            .eq_ignore_ascii_case(&b.to_string_lossy().replace('\\', "/"))
-    }
-    #[cfg(not(windows))]
-    {
-        a == b
-    }
-}
+use xmatrix_cli_core::fs::paths_equal_platform;
 
 fn reject_reparse(path: &Path) -> Result<(), PoolError> {
     #[cfg(windows)]

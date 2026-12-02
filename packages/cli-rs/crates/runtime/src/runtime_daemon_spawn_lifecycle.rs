@@ -976,8 +976,8 @@ async fn daemon_local_workspace_cwds(
         Ok(workspaces) => {
             for workspace in workspaces {
                 if workspace.machine_id == selected_workspace.machine_id
-                    && workspace_cwd_key(Path::new(&workspace.canonical_cwd))
-                        == workspace_cwd_key(Path::new(&selected_workspace.canonical_cwd))
+                    && xmatrix_cli_core::fs::path_key(Path::new(&workspace.canonical_cwd))
+                        == xmatrix_cli_core::fs::path_key(Path::new(&selected_workspace.canonical_cwd))
                 {
                     continue;
                 }
@@ -1113,27 +1113,7 @@ fn assign_managed_workspace_dir(key: &str, dir: &Path) {
 }
 
 fn push_unique_workspace_cwd(cwds: &mut Vec<PathBuf>, cwd: &str) {
-    let path = PathBuf::from(cwd);
-    let key = workspace_cwd_key(&path);
-    if cwds
-        .iter()
-        .any(|existing| workspace_cwd_key(existing) == key)
-    {
-        return;
-    }
-    cwds.push(path);
-}
-
-fn workspace_cwd_key(path: &Path) -> String {
-    let value = path.to_string_lossy().replace('\\', "/");
-    #[cfg(windows)]
-    {
-        value.to_ascii_lowercase()
-    }
-    #[cfg(not(windows))]
-    {
-        value
-    }
+    xmatrix_cli_core::fs::push_unique_path(cwds, PathBuf::from(cwd));
 }
 
 async fn record_daemon_spawn_result(

@@ -23,6 +23,38 @@ pub(crate) fn missing_file_as_none<T>(result: io::Result<T>) -> io::Result<Optio
     }
 }
 
+/// Platform-canonical string key for comparing paths (case-insensitive and
+/// slash-normalized on Windows; slash-normalized on Unix).
+pub fn path_key(path: &Path) -> String {
+    let value = path.to_string_lossy().replace('\\', "/");
+    #[cfg(windows)]
+    {
+        value.to_ascii_lowercase()
+    }
+    #[cfg(not(windows))]
+    {
+        value
+    }
+}
+
+pub fn push_unique_path(paths: &mut Vec<PathBuf>, path: PathBuf) {
+    let key = path_key(&path);
+    if !paths.iter().any(|existing| path_key(existing) == key) {
+        paths.push(path);
+    }
+}
+
+pub fn paths_equal_platform(a: &Path, b: &Path) -> bool {
+    #[cfg(windows)]
+    {
+        path_key(a) == path_key(b)
+    }
+    #[cfg(not(windows))]
+    {
+        a == b
+    }
+}
+
 /// Strip Linux's ` (deleted)` suffix from a `current_exe()` path once an
 /// atomic update has replaced the binary on disk while a long-lived process
 /// (such as the daemon) is still running from the old inode.
