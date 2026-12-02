@@ -688,6 +688,10 @@ export async function readActivePageBlocks(
   }));
 }
 
+export interface CommitPageBlockDiffResult extends PageBlockDiffPlan {
+  activeBlocks: StoredPageBlock[];
+}
+
 /** Apply a minimal block diff for an edit/accept/restore commit on a `'blocks'` page. */
 export async function commitPageBlockDiff(
   tx: DatabaseTransaction,
@@ -702,8 +706,9 @@ export async function commitPageBlockDiff(
     authors: readonly PageAuthor[];
     now: string;
   },
-): Promise<PageBlockDiffPlan> {
+): Promise<CommitPageBlockDiffResult> {
   const plan = planPageBlockDiff(input.existingBlocks, input.incomingBlocks);
+  let nextLocalSeq = 1;
 
   if (plan.created.length > 0) {
     const seqs = (await tx.query<QueryResultRow & { max_timeline: string; max_local: string }>({
@@ -716,13 +721,14 @@ export async function commitPageBlockDiff(
       values: [input.spaceId, input.pageId],
       maxRows: 1,
     }))[0]!;
+    nextLocalSeq = Number(seqs.max_local) + 1;
     await insertCreatedBlocks(tx, {
       spaceId: input.spaceId,
       pageId: input.pageId,
       created: plan.created,
       authors: input.authors,
       nextTimelineSeq: Number(seqs.max_timeline) + 1,
-      nextLocalSeq: Number(seqs.max_local) + 1,
+      nextLocalSeq,
       now: input.now,
     });
   }
@@ -831,7 +837,56 @@ export async function commitPageBlockDiff(
     now: input.now,
   });
 
-  return plan;
+  const existingById = new Map(input.existingBlocks.map((b) => [b.blockId, b]));
+  const editedById = new Map(plan.edited.map((b) => [b.blockId, b]));
+  const placementById = new Map(allPlacementUpdates.map((u) => [u.blockId, u]));
+  const createdById = new Map(
+    plan.created.map((b, index) => [
+      b.blockId,
+      {
+        blockId: b.blockId,
+        position: b.position,
+        localSequence: nextLocalSeq + index,
+        headingSlug: b.headingSlug,
+        entityVersion: 1,
+        blockKind: b.blockKind,
+        contentHash: b.contentHash,
+        body: b.body,
+      } satisfies StoredPageBlock,
+    ]),
+  );
+  const activeBlocks: StoredPageBlock[] = [];
+  for (const entry of plan.orderedBlocks) {
+    const created = createdById.get(entry.blockId);
+    if (created) {
+      activeBlocks.push(created);
+      continue;
+    }
+    const existing = existingById.get(entry.blockId);
+    if (!existing) continue;
+    const edited = editedById.get(entry.blockId);
+    if (edited) {
+      activeBlocks.push({
+        blockId: edited.blockId,
+        position: edited.position,
+        localSequence: existing.localSequence,
+        headingSlug: edited.headingSlug,
+        entityVersion: edited.nextVersion,
+        blockKind: edited.blockKind,
+        contentHash: edited.contentHash,
+        body: edited.body,
+      });
+      continue;
+    }
+    const placement = placementById.get(entry.blockId);
+    activeBlocks.push(
+      placement
+        ? { ...existing, position: placement.position, headingSlug: placement.headingSlug }
+        : existing,
+    );
+  }
+
+  return { ...plan, activeBlocks };
 }
 
 /** Assemble a `storage_mode = 'blocks'` page's current head body from active blocks. */

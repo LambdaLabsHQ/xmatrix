@@ -1,9 +1,19 @@
+import type { StoredPageBlock } from "@xmatrix/db";
 import {
   PAGE_AGENT_INK_MS, PAGE_DOCUMENT_FRAGMENT, PAGE_MESSAGE_CO_WRITE, mergePagePreservingConflicts, mergePageText, mergePageWords, pageAuthorColor,
   pageChangedBlocks,
   pageRemovedSections, pageSchedules,
   parsePageCoWriteReply, type PageCoWriteRequest, type PageEditResult,
 } from "@xmatrix/protocol";
+import {
+  DEFAULT_MONOLITHIC_UPDATE_LIMIT_BYTES,
+  PageBlockShardStore,
+  type BlockShardManifest,
+  type BlockShardPersistDelta,
+  type ExternalBlockEditInput,
+  type ExternalBlockEditOutcome,
+  type PersistedBlockShard,
+} from "./page-block-shards";
 import {
   canonicalPageMarkdown, markdownToPageDoc, pageDocBlockAt, pageDocToMarkdown, pageSchema,
 } from "@xmatrix/protocol/page-document";
@@ -58,7 +68,13 @@ export interface PageSessionPrincipal {
   conversationId?: string;
 }
 
-export interface PageHead { revision: number; body: string; agentSuggestOnly: boolean }
+export interface PageHead {
+  revision: number;
+  body: string;
+  agentSuggestOnly: boolean;
+  storageMode?: "legacy" | "blocks";
+  blocks?: readonly StoredPageBlock[];
+}
 
 export interface PageCommitInput {
   baseRevision: number;
@@ -124,6 +140,9 @@ export interface PageSessionState {
   outputs?: StoredPageOutputReceipt[];
   /** Document fingerprints last read by live co-writer Runs, so socket reconnects do not re-ask over unchanged text. */
   coWriters?: SeenCoWriter[];
+  /** Phase 3b-2 per-block `Y.Doc` sharding state (present when `block:<id>` keys are persisted). */
+  shardMode?: "blocks";
+  blockManifest?: BlockShardManifest;
 }
 
 /** A co-writer Run's last observed document fingerprint, persisted across socket reconnects and DO restarts. */
@@ -144,7 +163,13 @@ export interface PageSessionPorts {
   loadRevision(principal: PageSessionPrincipal, revision: number): Promise<string>;
   /** Commits a revision; returns the committed revision and the page head. */
   commit(principal: PageSessionPrincipal, input: PageCommitInput): Promise<PageSessionCommit>;
-  persist(state: PageSessionState): Promise<void>;
+  persist(state: PageSessionState, shardDelta?: BlockShardPersistDelta): Promise<void>;
+  /** Load persisted per-block `Y.Doc` shards by `blockId` (Phase 3b-2). */
+  loadShards?(blockIds: readonly string[]): Promise<ReadonlyMap<string, PersistedBlockShard>>;
+  /** Whether Phase 3b-2 per-block `Y.Doc` sharding is enabled for this Space. */
+  blockShardsEnabled?(): boolean;
+  /** Threshold above which sharded sessions omit the monolithic whole-page `update` from `"state"`. */
+  monolithicUpdateLimitBytes?: number;
   send(connectionId: string, data: Uint8Array): void;
   broadcast(data: Uint8Array, exceptConnectionId?: string): void;
   /** A person typed. Wake co-writers that are not on the page; do not wait on it. */
@@ -156,7 +181,11 @@ export interface PageSessionPorts {
 }
 
 /** A committed revision as the repository answers it, and whether the page takes Agent edits as suggestions. */
-export type PageSessionCommit = Omit<PageEditResult, "removedSections" | "scheduleProblems"> & { agentSuggestOnly: boolean };
+export type PageSessionCommit = Omit<PageEditResult, "removedSections" | "scheduleProblems"> & {
+  agentSuggestOnly: boolean;
+  storageMode?: "legacy" | "blocks";
+  activeBlocks?: readonly StoredPageBlock[];
+};
 
 export interface PageSessionPresent {
   name: string;
@@ -318,6 +347,9 @@ export class PageSession {
   private settledVersion = 0;
   private queue: Promise<unknown> = Promise.resolve();
   private ended = false;
+  private readonly blockShards = new PageBlockShardStore();
+  private shardingActive = false;
+  private staleShardIdsToClean: string[] = [];
 
   constructor(private readonly ports: PageSessionPorts) {
     // Awareness expires stale states on a 3 s interval, and a pending timer
@@ -328,6 +360,9 @@ export class PageSession {
     this.doc.on("update", (update: Uint8Array, origin: unknown) => {
       this.version++;
       if (origin === "load") return;
+      if (origin !== "external-block" && this.shardingActive) {
+        this.blockShards.syncFromWholeMarkdown(this.markdown(), origin);
+      }
       const encoder = encoding.createEncoder();
       encoding.writeVarUint(encoder, PAGE_MESSAGE_SYNC);
       syncProtocol.writeUpdate(encoder, update);
@@ -340,7 +375,7 @@ export class PageSession {
       const human = typeof origin === "string" && this.connections.get(origin)?.principal.kind === "user";
       for (const [id, writer] of this.coWriters) if (origin !== id) writer.othersEdited(human);
       if (human) this.ports.wakeCoWriters?.();
-      void this.persist();
+      if (origin !== "external-block") void this.persist();
     });
     this.awareness.on("update", ({ added, updated, removed }: {
       added: number[]; updated: number[]; removed: number[];
@@ -386,6 +421,35 @@ export class PageSession {
 
   get loaded(): boolean { return this.base !== null; }
   get headRevision(): number | null { return this.base?.revision ?? null; }
+  get blockShardMode(): boolean { return this.shardingActive; }
+  get blockShardOrder(): readonly string[] { return this.blockShards.blockOrder; }
+  getBlockShardBody(blockId: string): string | null { return this.blockShards.getShardBody(blockId); }
+
+  private wantsBlockShards(storageMode?: "legacy" | "blocks"): boolean {
+    return storageMode === "blocks" && this.ports.blockShardsEnabled?.() === true;
+  }
+
+  private reconcileShardsAfterCommit(
+    storageMode: "legacy" | "blocks" | undefined,
+    activeBlocks: readonly StoredPageBlock[] | undefined,
+  ): void {
+    if (storageMode === "blocks" && activeBlocks && this.ports.blockShardsEnabled?.() === true) {
+      if (!this.shardingActive) {
+        this.blockShards.seedFromBlocks(activeBlocks);
+        this.shardingActive = true;
+      } else {
+        this.blockShards.reconcileCommittedBlocks(activeBlocks);
+      }
+      const live = this.markdown();
+      if (live !== this.blockShards.reassembleMarkdown()) {
+        this.blockShards.syncFromWholeMarkdown(live, "post-commit");
+      }
+    } else if (storageMode === "legacy" && this.shardingActive) {
+      this.staleShardIdsToClean.push(...this.blockShards.blockOrder);
+      this.blockShards.destroy();
+      this.shardingActive = false;
+    }
+  }
   /** The live document, as markdown. */
   markdown(): string {
     if (this.cached?.version !== this.version) {
@@ -426,7 +490,58 @@ export class PageSession {
       if (this.base) return;
       if (persisted) {
         this.outputReceipts.restore(persisted.outputs ?? []);
-        Y.applyUpdate(this.doc, persisted.update, "load");
+        let needsPersist = false;
+        let restoredFromShards = false;
+        if (persisted.shardMode === "blocks" && persisted.blockManifest) {
+          const manifest = persisted.blockManifest;
+          const loadedShards = await this.ports.loadShards?.(manifest.order);
+          restoredFromShards = Boolean(
+            loadedShards && this.blockShards.restoreFromPersisted(manifest, loadedShards),
+          );
+          if (persisted.update.byteLength > 0) {
+            Y.applyUpdate(this.doc, persisted.update, "load");
+          } else if (restoredFromShards) {
+            setPageFragmentMarkdown(this.fragment, this.blockShards.reassembleMarkdown(), "load");
+          } else {
+            const freshHead = this.canonical(await this.ports.loadHead(principal));
+            setPageFragmentMarkdown(this.fragment, freshHead.body, "load");
+            if (this.wantsBlockShards(freshHead.storageMode) && freshHead.blocks) {
+              this.blockShards.seedFromBlocks(freshHead.blocks);
+              restoredFromShards = true;
+            }
+            persisted = { ...persisted, base: freshHead };
+            needsPersist = true;
+          }
+          if (this.wantsBlockShards(persisted.base.storageMode) && restoredFromShards) {
+            this.shardingActive = true;
+            if (persisted.update.byteLength > 0) {
+              const live = this.markdown();
+              if (live !== this.blockShards.reassembleMarkdown()) {
+                this.blockShards.syncFromWholeMarkdown(live, "load");
+              }
+            }
+          } else {
+            // Smooth rollback: flag disabled -> switch back to monolithic "state" and clean block:* keys.
+            this.shardingActive = false;
+            this.staleShardIdsToClean.push(...manifest.order);
+            this.blockShards.destroy();
+            needsPersist = true;
+          }
+        } else {
+          Y.applyUpdate(this.doc, persisted.update, "load");
+          if (this.wantsBlockShards(persisted.base.storageMode)) {
+            const freshHead = this.canonical(await this.ports.loadHead(principal));
+            if (freshHead.storageMode === "blocks" && freshHead.blocks) {
+              this.blockShards.seedFromBlocks(freshHead.blocks);
+              const live = this.markdown();
+              if (live !== this.blockShards.reassembleMarkdown()) {
+                this.blockShards.syncFromWholeMarkdown(live, "load");
+              }
+              this.shardingActive = true;
+              needsPersist = true;
+            }
+          }
+        }
         this.setHead(this.canonical(persisted.base));
         this.editSeq = persisted.editSeq;
         for (const editor of persisted.editors) this.editors.set(principalKey(editor.principal), editor);
@@ -446,7 +561,7 @@ export class PageSession {
             if (this.fragment.length === 0) setPageFragmentMarkdown(this.fragment, text, "load");
             legacy.delete(0, legacy.length);
           }, "load");
-          await this.persist();
+          needsPersist = true;
         }
         if (!legacy.length && persisted.typing?.length) {
           // Edits committed but still being typed in when an earlier version stopped go in whole now, around
@@ -454,7 +569,7 @@ export class PageSession {
           for (const { clientId, state } of persisted.typing) {
             authoredAs(this.doc, clientId, () => finishStoredTyping(this.doc, state, "load"));
           }
-          await this.persist();
+          needsPersist = true;
         } else if (!legacy.length && persisted.writing?.length) {
           // A session kept by an earlier version tracked each Agent's writing apart.
           let text = this.markdown();
@@ -463,14 +578,16 @@ export class PageSession {
             if (merged.ok) text = merged.text;
           }
           setPageFragmentMarkdown(this.fragment, text, "load");
-          await this.persist();
+          needsPersist = true;
         } else if (!legacy.length && this.editors.size === 0 && this.markdown() !== this.base!.body) {
           // Text that differs from the committed page with no edit pending is no person's: every person's
           // change notes its author until a commit takes it in. It is what an Agent's edit left when it
           // could not be written in whole, so the page reads as committed again.
           setPageFragmentMarkdown(this.fragment, this.base!.body, "load");
-          await this.persist();
+          if (this.shardingActive) this.blockShards.syncFromWholeMarkdown(this.base!.body, "load");
+          needsPersist = true;
         }
+        if (needsPersist) await this.persist();
         this.settle();
         return;
       }
@@ -480,6 +597,16 @@ export class PageSession {
       if (seed) Y.applyUpdate(this.doc, seed, "load");
       else setPageFragmentMarkdown(this.fragment, head.body, "load");
       this.setHead(head);
+      if (this.wantsBlockShards(head.storageMode) && head.blocks) {
+        this.blockShards.seedFromBlocks(head.blocks);
+        if (seed) {
+          const live = this.markdown();
+          if (live !== this.blockShards.reassembleMarkdown()) {
+            this.blockShards.syncFromWholeMarkdown(live, "load");
+          }
+        }
+        this.shardingActive = true;
+      }
       this.settledVersion = this.version;
       // The document's CRDT identity is kept from its first load, so replicas
       // that reconnect after a restart merge instead of duplicating the text.
@@ -489,9 +616,52 @@ export class PageSession {
 
   private async persist(): Promise<void> {
     if (!this.base || this.ended) return;
-    await this.ports.persist({ base: this.base, update: Y.encodeStateAsUpdate(this.doc),
-      editors: [...this.editors.values()], editSeq: this.editSeq, agents: [...this.resting.values()],
-      outputs: this.outputReceipts.snapshot(), coWriters: [...this.seenCoWriters.values()] });
+    const baseSummary: PageHead = {
+      revision: this.base.revision,
+      body: this.base.body,
+      agentSuggestOnly: this.base.agentSuggestOnly,
+      ...(this.base.storageMode ? { storageMode: this.base.storageMode } : {}),
+    };
+    const rawUpdate = Y.encodeStateAsUpdate(this.doc);
+    if (this.shardingActive) {
+      const limit = this.ports.monolithicUpdateLimitBytes ?? DEFAULT_MONOLITHIC_UPDATE_LIMIT_BYTES;
+      const shardDelta = this.blockShards.takePersistDelta();
+      const update = rawUpdate.byteLength <= limit ? rawUpdate : new Uint8Array(0);
+      await this.ports.persist(
+        {
+          base: baseSummary,
+          update,
+          editors: [...this.editors.values()],
+          editSeq: this.editSeq,
+          agents: [...this.resting.values()],
+          outputs: this.outputReceipts.snapshot(),
+          coWriters: [...this.seenCoWriters.values()],
+          shardMode: "blocks",
+          blockManifest: shardDelta.manifest,
+        },
+        shardDelta,
+      );
+      return;
+    }
+    const cleanupDelta: BlockShardPersistDelta | undefined = this.staleShardIdsToClean.length > 0
+      ? {
+          manifest: { order: [], meta: {} },
+          dirtyShards: [],
+          removedBlockIds: this.staleShardIdsToClean.splice(0),
+        }
+      : undefined;
+    await this.ports.persist(
+      {
+        base: baseSummary,
+        update: rawUpdate,
+        editors: [...this.editors.values()],
+        editSeq: this.editSeq,
+        agents: [...this.resting.values()],
+        outputs: this.outputReceipts.snapshot(),
+        coWriters: [...this.seenCoWriters.values()],
+      },
+      cleanupDelta,
+    );
   }
 
   private noteCoWriterRead(principal: PageSessionPrincipal, markdown: string, shouldPersist = true): void {
@@ -755,9 +925,15 @@ export class PageSession {
       result = await this.ports.commit(author, input(head, committedBody));
       this.adopt(snapshot, committedBody, "server");
     }
-    this.setHead({ ...this.base, revision: result.headRevision, body: committedBody,
-      agentSuggestOnly: result.agentSuggestOnly });
+    this.setHead({
+      ...this.base,
+      revision: result.headRevision,
+      body: committedBody,
+      agentSuggestOnly: result.agentSuggestOnly,
+      ...(result.storageMode ? { storageMode: result.storageMode } : {}),
+    });
     for (const [key, editor] of this.editors) if (editor.seq <= snapshotSeq) this.editors.delete(key);
+    this.reconcileShardsAfterCommit(result.storageMode, result.activeBlocks);
     this.settle();
     await this.persist();
     this.ports.broadcast(encodeNotice({ type: "committed", revision: result.revision,
@@ -983,8 +1159,13 @@ export class PageSession {
         this.ports.broadcast(encodeNotice({ type: "suggestion", revision: result.revision, author: principal.label }));
         return { ...result, removedSections: [], scheduleProblems: [] } as PageEditResult;
       }
-      this.setHead({ ...this.base, revision: result.headRevision, body: target,
-        agentSuggestOnly: result.agentSuggestOnly });
+      this.setHead({
+        ...this.base,
+        revision: result.headRevision,
+        body: target,
+        agentSuggestOnly: result.agentSuggestOnly,
+        ...(result.storageMode ? { storageMode: result.storageMode } : {}),
+      });
       // The edit goes into the live text as it is now: what people typed since `current` stays around it.
       const live = this.markdown();
       const into = live === current ? target : canonicalPageMarkdown(mergePageWords(current, live, target, "ours").text);
@@ -994,6 +1175,7 @@ export class PageSession {
       // ever sees a part of it the head does not hold. It is written under the editor's awareness id, so
       // readers see whose text it is, and what it changed stays marked in its colour while fresh.
       const change = authoredAs(this.doc, clientId, () => setPageFragmentMarkdown(this.fragment, into, `agent:${key}`));
+      this.reconcileShardsAfterCommit(result.storageMode, result.activeBlocks);
       const at = change.cursor ? Y.relativePositionToJSON(change.cursor) : null;
       const from = change.from ? Y.relativePositionToJSON(change.from) : null;
       this.agentAwareness(principal, { user, activity: "editing", block: change.block,
@@ -1015,6 +1197,26 @@ export class PageSession {
   }
 
   /**
+   * Apply a Phase 4 / external single-block edit directly onto that block's
+   * `Y.Doc` shard without clobbering uncommitted human edits in other blocks.
+   */
+  applyExternalBlockEdit(input: ExternalBlockEditInput): Promise<ExternalBlockEditOutcome> {
+    return this.serial(async () => {
+      if (!this.base || !this.shardingActive) return { applied: false, reason: "unknown_block" };
+      const hadPendingEdits = this.hasPendingEdits;
+      const outcome = this.blockShards.applyExternalBlockEdit(input);
+      if (!outcome.applied || outcome.wholeMarkdown === undefined) return outcome;
+      setPageFragmentMarkdown(this.fragment, outcome.wholeMarkdown, "external-block");
+      if (!hadPendingEdits) {
+        this.setHead({ ...this.base, body: outcome.wholeMarkdown });
+        this.settle();
+      }
+      await this.persist();
+      return outcome;
+    });
+  }
+
+  /**
    * After a revision was promoted, restored or redacted outside the session,
    * adopt the new head. A redaction is applied to the live text first, so
    * pending edits are kept without re-committing the removed content.
@@ -1032,6 +1234,7 @@ export class PageSession {
       // The new head replaces what was committed; edits still pending stay on top of it.
       this.adopt(this.base.body, head.body, "server");
       this.setHead(head);
+      this.reconcileShardsAfterCommit(head.storageMode, head.blocks);
       this.settle();
       await this.persist();
       this.ports.broadcast(encodeNotice({ type: "committed", revision: head.revision, headRevision: head.revision }));
@@ -1060,6 +1263,7 @@ export class PageSession {
   destroy(): void {
     for (const writer of this.coWriters.values()) writer.stop();
     this.coWriters.clear();
+    this.blockShards.destroy();
     this.awareness.destroy();
     this.doc.destroy();
   }
