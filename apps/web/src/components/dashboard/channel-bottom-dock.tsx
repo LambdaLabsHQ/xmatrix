@@ -70,7 +70,9 @@ export const ChannelBottomDock = memo(function ChannelBottomDock({
         !inPageMargin && "[[data-composer-panel-open=true]_&]:invisible [[data-composer-panel-open=true]_&]:opacity-0 [[data-composer-panel-open=true]_&]:duration-0 [[data-composer-panel-open=true]_&_*]:!pointer-events-none",
       )}
     >
-      {approvals}
+      <div className={cn(!compactLayout && !inPageMargin && "mx-auto w-full max-w-3xl")}>
+        {approvals}
+      </div>
     </div>
   );
 });
