@@ -70,6 +70,7 @@ export type SettlingReply = Readonly<{
   text: string;
   clipped?: true;
   replyToMessageId?: string;
+  anchorMessageId?: string;
   since: number;
   until: number;
 }>;
@@ -101,6 +102,7 @@ export type LiveReplyRef = Readonly<{
   instanceId: string;
   channelId: string;
   replyToMessageId?: string;
+  anchorMessageId?: string;
   since: number;
 }>;
 
@@ -138,10 +140,12 @@ function withInstance(state: InstanceLiveState, instanceId: string, entry: Insta
 /** `held`'s reply, if it is writing one, waits for its message from now on. */
 function settled(settling: readonly SettlingReply[], held: InstanceLive | undefined, now: number): readonly SettlingReply[] {
   if (!held?.replyMessageId) return settling;
-  const { replyMessageId, instanceId, channelId, text, clipped, replyToMessageId } = held;
+  const { replyMessageId, instanceId, channelId, text, clipped, replyToMessageId, anchorMessageId } = held;
   return [...settling.filter((reply) => reply.replyMessageId !== replyMessageId), {
     replyMessageId, instanceId, channelId, text, since: held.replySince ?? now, until: now + LIVE_REPLY_SETTLE_MS,
-    ...(clipped ? { clipped } : {}), ...(replyToMessageId ? { replyToMessageId } : {}),
+    ...(clipped ? { clipped } : {}),
+    ...(replyToMessageId ? { replyToMessageId } : {}),
+    ...(anchorMessageId ? { anchorMessageId } : {}),
   }];
 }
 
@@ -272,6 +276,7 @@ export function commitLiveReply(state: InstanceLiveState, messageId: string): In
     workSince: Date.now(),
     actions: 0,
     steps: [],
+    anchorMessageId: messageId,
   };
   delete next.clipped;
   delete next.replyMessageId;
@@ -304,14 +309,18 @@ export function liveReplies(state: InstanceLiveState): LiveReplyRef[] {
     if (!entry.replyMessageId) continue;
     replies.push({
       replyMessageId: entry.replyMessageId, instanceId: entry.instanceId, channelId: entry.channelId,
-      since: entry.replySince ?? 0, ...(entry.replyToMessageId ? { replyToMessageId: entry.replyToMessageId } : {}),
+      since: entry.replySince ?? 0,
+      ...(entry.replyToMessageId ? { replyToMessageId: entry.replyToMessageId } : {}),
+      ...(entry.anchorMessageId ? { anchorMessageId: entry.anchorMessageId } : {}),
     });
   }
   for (const reply of state.settling) {
     if (replies.some((held) => held.replyMessageId === reply.replyMessageId)) continue;
     replies.push({
       replyMessageId: reply.replyMessageId, instanceId: reply.instanceId, channelId: reply.channelId,
-      since: reply.since, ...(reply.replyToMessageId ? { replyToMessageId: reply.replyToMessageId } : {}),
+      since: reply.since,
+      ...(reply.replyToMessageId ? { replyToMessageId: reply.replyToMessageId } : {}),
+      ...(reply.anchorMessageId ? { anchorMessageId: reply.anchorMessageId } : {}),
     });
   }
   return replies.sort((left, right) => left.since - right.since);

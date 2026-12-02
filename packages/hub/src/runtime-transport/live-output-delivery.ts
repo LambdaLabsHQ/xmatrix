@@ -107,7 +107,14 @@ export async function readInstanceLiveDelivery(request: Request): Promise<Instan
     }
     const frame = parseLiveOutputFrame(entry);
     if (!frame || !boundedText((entry as { instanceId?: unknown }).instanceId, 200)) return undefined;
-    frames.push({ type: "instance_live", ...frame, instanceId: (entry as { instanceId: string }).instanceId });
+    const rawActorName = (entry as { actorName?: unknown }).actorName;
+    if (rawActorName !== undefined && !boundedText(rawActorName, 120)) return undefined;
+    frames.push({
+      type: "instance_live",
+      ...frame,
+      instanceId: (entry as { instanceId: string }).instanceId,
+      ...(typeof rawActorName === "string" ? { actorName: rawActorName } : {}),
+    });
   }
   return { userId: value.userId, frames };
 }
