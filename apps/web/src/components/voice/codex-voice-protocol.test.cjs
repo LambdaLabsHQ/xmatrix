@@ -1,0 +1,71 @@
+const assert = require("node:assert/strict");
+const test = require("node:test");
+require("../dashboard/typescript-require.cjs").installTypeScriptRequire();
+
+const {
+  CODEX_VOICE_CONTEXT_MAX_BYTES,
+  chunkVoiceContextUtf8,
+  parseVoiceServerEvent,
+} = require("./codex-voice-protocol.ts");
+
+const encoder = new TextEncoder();
+
+test("chunks multi-byte CJK and emoji viewport context strictly under 500 UTF-8 bytes", () => {
+  const cjk = "当前页面讨论全双工实时语音连接、共享视口高亮与代理协作。😀".repeat(40);
+  const chunks = chunkVoiceContextUtf8(cjk);
+  assert.ok(chunks.length >= 2 && chunks.length <= 4);
+  for (const chunk of chunks) {
+    assert.ok(
+      encoder.encode(chunk).length <= CODEX_VOICE_CONTEXT_MAX_BYTES,
+      `chunk exceeded ${CODEX_VOICE_CONTEXT_MAX_BYTES} bytes: ${encoder.encode(chunk).length}`,
+    );
+    assert.ok(chunk.length > 0);
+  }
+});
+
+test("returns empty array for blank context", () => {
+  assert.deepEqual(chunkVoiceContextUtf8("   \n\t  "), []);
+});
+
+test("parses Frameless Bidi v3 and Realtime transcript, delegation, and error events", () => {
+  assert.deepEqual(
+    parseVoiceServerEvent(JSON.stringify({ type: "input_transcript.added", item: { text: "你好" } })),
+    { kind: "user_delta", text: "你好" },
+  );
+  assert.deepEqual(
+    parseVoiceServerEvent(JSON.stringify({ type: "output_transcript.added", item: { text: "收到" } })),
+    { kind: "assistant_delta", text: "收到" },
+  );
+  assert.deepEqual(
+    parseVoiceServerEvent(JSON.stringify({ type: "turn.done", turn: { role: "user", transcript: "往下滚一点" } })),
+    { kind: "user_done", text: "往下滚一点" },
+  );
+  assert.deepEqual(
+    parseVoiceServerEvent(JSON.stringify({ type: "turn.done", turn: { role: "assistant", transcript: "好的 [[scroll:down]]" } })),
+    { kind: "assistant_done", text: "好的 [[scroll:down]]" },
+  );
+  assert.deepEqual(
+    parseVoiceServerEvent(JSON.stringify({ type: "conversation.item.input_audio_transcription.completed", transcript: "hello" })),
+    { kind: "user_done", text: "hello" },
+  );
+  assert.deepEqual(
+    parseVoiceServerEvent(JSON.stringify({ type: "response.output_audio_transcript.done", transcript: "hi there" })),
+    { kind: "assistant_done", text: "hi there" },
+  );
+  assert.deepEqual(
+    parseVoiceServerEvent(JSON.stringify({
+      type: "delegation.created",
+      item: {
+        id: "del-1",
+        type: "delegation",
+        target: "client",
+        content: [{ type: "input_text", text: "scroll down" }],
+      },
+    })),
+    { kind: "delegation", itemId: "del-1", text: "scroll down" },
+  );
+  assert.deepEqual(
+    parseVoiceServerEvent(JSON.stringify({ type: "error", error: { message: "Context append text must not exceed 500 bytes" } })),
+    { kind: "error", message: "Context append text must not exceed 500 bytes" },
+  );
+});
