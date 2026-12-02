@@ -387,13 +387,29 @@ pub(crate) fn valid_latest_version(value: &str) -> bool {
             .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'.' | b'+' | b'-'))
 }
 
-fn valid_package_name(name: &str) -> bool {
-    (1..=214).contains(&name.len())
-        && name.bytes().all(|byte| {
-            byte.is_ascii_lowercase()
-                || byte.is_ascii_digit()
-                || matches!(byte, b'@' | b'/' | b'.' | b'_' | b'-')
+fn valid_package_segment(segment: &str) -> bool {
+    let mut bytes = segment.bytes();
+    let Some(first) = bytes.next() else {
+        return false;
+    };
+    (first.is_ascii_lowercase() || first.is_ascii_digit())
+        && bytes.all(|byte| {
+            byte.is_ascii_lowercase() || byte.is_ascii_digit() || matches!(byte, b'.' | b'_' | b'-')
         })
+}
+
+fn valid_package_name(name: &str) -> bool {
+    if !(1..=214).contains(&name.len()) {
+        return false;
+    }
+    if let Some(rest) = name.strip_prefix('@') {
+        let Some((scope, pkg)) = rest.split_once('/') else {
+            return false;
+        };
+        valid_package_segment(scope) && valid_package_segment(pkg)
+    } else {
+        valid_package_segment(name)
+    }
 }
 
 pub(crate) fn latest_version_url(kind: LatestRegistry, package: &str) -> Option<String> {
@@ -419,8 +435,134 @@ pub(crate) fn latest_version_from_body(kind: LatestRegistry, body: &[u8]) -> Opt
     valid_latest_version(version).then(|| version.to_string())
 }
 
-async fn fetch_latest_version(kind: LatestRegistry, package: &str) -> Option<String> {
-    let url = latest_version_url(kind, package)?;
+pub(crate) enum LatestRead {
+    Ready(String),
+    PendingPlatformPackage,
+    Unavailable,
+}
+
+const MAX_OPTIONAL_DEP_CHECKS: usize = 16;
+
+fn parse_npm_optional_dep<'a>(name: &'a str, spec: &'a str) -> Option<(&'a str, &'a str)> {
+    let (pkg, ver) = if let Some(rest) = spec.strip_prefix("npm:") {
+        let (pkg, ver) = rest.rsplit_once('@')?;
+        if pkg.is_empty() {
+            return None;
+        }
+        (pkg, ver)
+    } else {
+        (name, spec)
+    };
+    (valid_package_name(pkg) && valid_latest_version(ver)).then_some((pkg, ver))
+}
+
+fn matches_platform_optional_dep(name: &str, version: &str, os: &str, arch: &str) -> bool {
+    let os_tokens: &[&str] = match os {
+        "linux" => &["linux", "linuxmusl"],
+        "macos" => &["darwin"],
+        "windows" => &["win32", "windows"],
+        _ => return false,
+    };
+    let arch_tokens: &[&str] = match arch {
+        "x86_64" => &["x64"],
+        "aarch64" => &["arm64"],
+        _ => return false,
+    };
+    let combined = format!("{name} {version}").to_ascii_lowercase();
+    let mut has_os = false;
+    let mut has_arch = false;
+    for token in combined.split(|c: char| !c.is_ascii_alphanumeric()) {
+        if os_tokens.contains(&token) {
+            has_os = true;
+        }
+        if arch_tokens.contains(&token) {
+            has_arch = true;
+        }
+    }
+    has_os && has_arch
+}
+
+/// Co-versioned npm `optionalDependencies` that match this host's OS and arch.
+/// Publishers like Codex upload the wrapper before platform tarballs finish,
+/// and `npm install` silently exits 0 when an optional dependency 404s.
+pub(crate) fn npm_platform_optional_dep_urls(body: &[u8], os: &str, arch: &str) -> Vec<String> {
+    let Ok(value) = serde_json::from_slice::<serde_json::Value>(body) else {
+        return Vec::new();
+    };
+    let Some(version) = value
+        .get("version")
+        .and_then(serde_json::Value::as_str)
+        .filter(|version| valid_latest_version(version))
+    else {
+        return Vec::new();
+    };
+    let Some(optional) = value
+        .get("optionalDependencies")
+        .and_then(serde_json::Value::as_object)
+    else {
+        return Vec::new();
+    };
+    let prefix = format!("{version}-");
+    let mut urls = Vec::new();
+    for (name, spec) in optional {
+        let Some(spec) = spec.as_str() else {
+            continue;
+        };
+        let Some((pkg, dep_ver)) = parse_npm_optional_dep(name, spec) else {
+            continue;
+        };
+        if dep_ver != version && !dep_ver.starts_with(&prefix) {
+            continue;
+        }
+        if !matches_platform_optional_dep(name, dep_ver, os, arch) {
+            continue;
+        }
+        let url = format!(
+            "https://registry.npmjs.org/{}/{}",
+            pkg.replace('/', "%2f"),
+            dep_ver
+        );
+        if !urls.contains(&url) {
+            urls.push(url);
+            if urls.len() >= MAX_OPTIONAL_DEP_CHECKS {
+                break;
+            }
+        }
+    }
+    urls
+}
+
+async fn npm_optional_deps_ready(urls: &[String]) -> bool {
+    if urls.is_empty() {
+        return true;
+    }
+    let Ok(client) = xmatrix_cli_core::http::client() else {
+        return false;
+    };
+    let checks = urls.iter().map(|url| {
+        let client = client.clone();
+        async move {
+            let head = async {
+                let response = client.head(url).send().await.ok()?;
+                Some(response.status().is_success())
+            };
+            tokio::time::timeout(LATEST_TIMEOUT, head)
+                .await
+                .ok()
+                .flatten()
+                .unwrap_or(false)
+        }
+    });
+    futures_util::future::join_all(checks)
+        .await
+        .into_iter()
+        .all(|ok| ok)
+}
+
+async fn fetch_latest_release(kind: LatestRegistry, package: &str) -> LatestRead {
+    let Some(url) = latest_version_url(kind, package) else {
+        return LatestRead::Unavailable;
+    };
     let fetch = async {
         let mut response = xmatrix_cli_core::http::client()
             .ok()?
@@ -439,20 +581,49 @@ async fn fetch_latest_version(kind: LatestRegistry, package: &str) -> Option<Str
             }
             body.extend_from_slice(&chunk);
         }
-        latest_version_from_body(kind, &body)
+        let version = latest_version_from_body(kind, &body)?;
+        let optional_urls = if kind == LatestRegistry::Npm {
+            npm_platform_optional_dep_urls(&body, std::env::consts::OS, std::env::consts::ARCH)
+        } else {
+            Vec::new()
+        };
+        Some((version, optional_urls))
     };
-    tokio::time::timeout(LATEST_TIMEOUT, fetch).await.ok()?
+    let Some((version, optional_urls)) = tokio::time::timeout(LATEST_TIMEOUT, fetch)
+        .await
+        .ok()
+        .flatten()
+    else {
+        return LatestRead::Unavailable;
+    };
+    if !npm_optional_deps_ready(&optional_urls).await {
+        return LatestRead::PendingPlatformPackage;
+    }
+    LatestRead::Ready(version)
+}
+
+/// The newest published version of one preset, verifying its npm platform
+/// optionalDependencies are published for this host before declaring it ready.
+pub(crate) async fn read_latest_release(preset: &AgentPreset) -> LatestRead {
+    let Some(latest) = preset.management.as_ref().and_then(|m| m.latest.as_ref()) else {
+        return LatestRead::Unavailable;
+    };
+    let outcome = fetch_latest_release(latest.kind, &latest.package).await;
+    if let LatestRead::Ready(ref version) = outcome
+        && let Ok(mut cache) = LATEST_VERSIONS.lock()
+    {
+        cache.insert(preset.id.clone(), version.clone());
+    }
+    outcome
 }
 
 /// The newest published version of one preset, read from its registry now.
-/// A failed read keeps the last answer.
+/// A failed or pending read keeps the last answer.
 pub(crate) async fn read_latest_version(preset: &AgentPreset) -> Option<String> {
-    let latest = preset.management.as_ref()?.latest.as_ref()?;
-    let version = fetch_latest_version(latest.kind, &latest.package).await?;
-    if let Ok(mut cache) = LATEST_VERSIONS.lock() {
-        cache.insert(preset.id.clone(), version.clone());
+    match read_latest_release(preset).await {
+        LatestRead::Ready(version) => Some(version),
+        LatestRead::PendingPlatformPackage | LatestRead::Unavailable => None,
     }
-    Some(version)
 }
 
 /// Probe every preset and publish it to Hub.
@@ -674,6 +845,45 @@ mod tests {
                 assert!(latest_version_url(latest.kind, &latest.package).is_some());
             }
         }
+    }
+
+    #[test]
+    fn npm_platform_optional_deps_match_current_os_and_arch() {
+        let codex = br#"{
+            "name": "@openai/codex",
+            "version": "0.173.0",
+            "optionalDependencies": {
+                "@openai/codex-linux-x64": "npm:@openai/codex@0.173.0-linux-x64",
+                "@openai/codex-darwin-arm64": "npm:@openai/codex@0.173.0-darwin-arm64",
+                "@openai/codex-win32-x64": "npm:@openai/codex@0.173.0-win32-x64",
+                "@esbuild/linux-x64": "0.28.2",
+                "../evil-linux-x64": "0.173.0"
+            }
+        }"#;
+        assert_eq!(
+            npm_platform_optional_dep_urls(codex, "linux", "x86_64"),
+            vec!["https://registry.npmjs.org/@openai%2fcodex/0.173.0-linux-x64"]
+        );
+        assert_eq!(
+            npm_platform_optional_dep_urls(codex, "macos", "aarch64"),
+            vec!["https://registry.npmjs.org/@openai%2fcodex/0.173.0-darwin-arm64"]
+        );
+        assert_eq!(
+            npm_platform_optional_dep_urls(codex, "windows", "x86_64"),
+            vec!["https://registry.npmjs.org/@openai%2fcodex/0.173.0-win32-x64"]
+        );
+        let direct = br#"{
+            "name": "cline",
+            "version": "3.0.76",
+            "optionalDependencies": {
+                "@cline/cli-windows-x64": "3.0.76",
+                "@cline/cli-linux-x64": "3.0.76"
+            }
+        }"#;
+        assert_eq!(
+            npm_platform_optional_dep_urls(direct, "windows", "x86_64"),
+            vec!["https://registry.npmjs.org/@cline%2fcli-windows-x64/3.0.76"]
+        );
     }
 
     #[tokio::test]
