@@ -5,6 +5,8 @@ import { captureErrorReports, exceptionEvents } from "./support/error-reports.mj
 
 import { OrderedSocketDispatch, RuntimeSocketState } from "../src/runtime-transport/ordered-socket-dispatch.ts";
 import { runtimeFailureOrigin } from "../src/runtime-transport/runtime-operation-failure.ts";
+import { AgentInstanceConnectionController } from "../src/connections/agent-instance/controller.ts";
+import { HumanConnectionController } from "../src/connections/human/controller.ts";
 
 const socket = () => ({});
 const tick = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
@@ -111,4 +113,56 @@ test("RuntimeSocketState.sendOutput warns when the caller socket closed mid-oper
   // 6. workerd's punctuated close sentence maps to its fixed shape token rather than unlisted_17_80.
   assert.equal(runtimeFailureOrigin(new TypeError("Can't call WebSocket send() after close().")).errorShape,
     "websocket_send_after_close");
+});
+
+// HUB-F2: Agent Instance and Human frames previously reported generic "frame" on budget
+// overrun; each must resolve to its validated protocol message type (even when pipelined
+// behind a pending handshake) without exposing payload fields.
+test("Agent Instance and Human ordered frames report validated message types on budget overrun (HUB-F2)", async (t) => {
+  const envelopes = captureErrorReports(t);
+  t.mock.method(console, "warn", () => {});
+
+  const basePort = (isConnected) => ({
+    isConnected, touch: () => {}, onAccepted: () => {}, onDisconnected: () => {},
+    sendError: () => {}, close: () => {}, ping: () => {},
+  });
+
+  const agentDispatch = new OrderedSocketDispatch("Agent Instance", 30);
+  const agentConnected = new Set();
+  const agentController = new AgentInstanceConnectionController({
+    ...basePort((ws) => agentConnected.has(ws)),
+    connect: (ws) => agentDispatch.schedule(tick(10).then(() => { agentConnected.add(ws); })),
+    refreshAuth: () => {},
+    liveOutput: () => {},
+    traceHistoryResult: () => {},
+    dispatch: () => agentDispatch.schedule(new Promise(() => {})),
+  });
+  const agentWs = socket();
+  const agentConnect = agentDispatch.run(agentWs, "frame", () => agentController.handleFrame(agentWs, JSON.stringify({
+    type: "agent_instance_connect", token: "private-token",
+  })));
+  const agentStalled = agentDispatch.run(agentWs, "frame", () => agentController.handleFrame(agentWs, JSON.stringify({
+    type: "presence_update", status: "busy", activity: { summary: "private-summary" },
+  })));
+  await Promise.all([agentConnect, agentStalled]);
+
+  const humanDispatch = new OrderedSocketDispatch("Human", 30);
+  const humanWs = socket();
+  const humanController = new HumanConnectionController({
+    ...basePort(() => true),
+    connect: () => {},
+    focusChannel: () => humanDispatch.schedule(new Promise(() => {})),
+    watchChannelLive: () => {},
+    workingPresence: () => {},
+  });
+  await humanDispatch.run(humanWs, "frame", () => humanController.handleFrame(humanWs, JSON.stringify({
+    type: "user_focus_channel", channelId: "private-channel-id",
+  })));
+
+  await sendErrorReports();
+  const events = exceptionEvents(envelopes);
+  assert.equal(events.length, 2);
+  assert.match(events[0].exception.values[0].value, /Agent Instance · presence_update · 30 ms/u);
+  assert.match(events[1].exception.values[0].value, /Human · user_focus_channel · 30 ms/u);
+  assert.doesNotMatch(JSON.stringify(events), /private-/u);
 });

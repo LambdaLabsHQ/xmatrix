@@ -86,6 +86,8 @@ const serverExtras = {
   harness_release_watch_failure: { phase: "runtime_fetch", durationMs: 10, responseStatus: 0, retryable: true, overloaded: false },
   durable_object_failure: { operation: "POST /api/spaces/:id", retryable: true, overloaded: false,
     socket: { cell: "owner", durationMs: 9, remote: "unavailable", reason: "request_count" } },
+  platform_failure: { operation: "POST /api/channels/:channelId/messages", retryable: false, overloaded: false,
+    remote: "unavailable", socket: { cell: "owner", durationMs: 9, remote: "unavailable", reason: "internal" } },
 };
 
 /** Every plain object inside a value, outermost first. */

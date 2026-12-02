@@ -66,22 +66,23 @@ export class AgentInstanceConnectionController {
     this.socket = new SocketEndpoint(port);
   }
 
-  handleFrame(ws: WebSocket, frame: string | ArrayBuffer): void {
+  handleFrame(ws: WebSocket, frame: string | ArrayBuffer): AgentInstanceClientMessage["type"] | undefined {
     const input = decodeAgentInstanceConnectionInput(frame, this.socket.isConnected(ws));
     const message = this.socket.consume(
       ws,
       input,
       input.ok && input.message.type !== "agent_instance_connect"
     );
-    if (!message) return;
+    if (!message) return undefined;
     switch (message.type) {
-      case "agent_instance_connect": this.port.connect(ws, message); return;
-      case "ping": this.port.ping(ws, message.requestId); return;
-      case "refresh_auth": this.port.refreshAuth(ws, message); return;
-      case "live_output": this.port.liveOutput(ws, message); return;
-      case "trace_history_result": this.port.traceHistoryResult(ws, message); return;
-      default: this.port.dispatch(ws, message); return;
+      case "agent_instance_connect": this.port.connect(ws, message); break;
+      case "ping": this.port.ping(ws, message.requestId); break;
+      case "refresh_auth": this.port.refreshAuth(ws, message); break;
+      case "live_output": this.port.liveOutput(ws, message); break;
+      case "trace_history_result": this.port.traceHistoryResult(ws, message); break;
+      default: this.port.dispatch(ws, message); break;
     }
+    return message.type;
   }
 }
 
