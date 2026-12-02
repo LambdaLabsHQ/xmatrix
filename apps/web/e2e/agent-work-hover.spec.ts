@@ -113,7 +113,6 @@ test("opening Trace from the Agents rail exposes live lifecycle controls in the 
   const avatar = rail.getByRole("button", { name: "Open @Codex:1 instance details" });
   await expect(page.locator(".app-agent-work-item")).toHaveCount(0);
   await avatar.click();
-  await rail.getByRole("button", { name: "Open trace for codex:1" }).click();
 
   const dialog = page.locator(".app-agent-instance-window");
   await expect(dialog).toBeVisible();
@@ -286,7 +285,7 @@ test("right-side Agent navigation is limited to a flat avatar button and hosts d
   await expect(avatar).toHaveCSS("outline-style", "solid");
   await expect(avatar).toHaveCSS("outline-width", "2px");
 
-  await avatar.click();
+  await rail.locator('[data-rail-agent-details-trigger]').first().click();
   const toolbar = rail.getByRole("toolbar", { name: "Controls for codex:1" });
   await toolbar.getByRole("button", { name: "Stop codex:1" }).click();
   await expect(toolbar.getByRole("button", { name: "Confirm stop codex:1" })).toBeVisible();

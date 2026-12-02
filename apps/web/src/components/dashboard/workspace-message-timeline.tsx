@@ -906,7 +906,7 @@ export const MessageTimeline = memo(function MessageTimeline({
             data-working-cursor-label
             data-waiting-on-viewer={cursorBlockTag.waitingOnViewer ? "true" : undefined}
             className={cn(
-              "pointer-events-none absolute top-0.5 right-5 z-10 max-w-[14rem] truncate rounded-full bg-background/95 px-2 py-0 text-[11px] font-medium leading-[20px] ring-1 ring-border/50 transition-opacity [@media(hover:hover)]:group-hover/cursor:opacity-0",
+              "pointer-events-none absolute top-0.5 right-[var(--mobile-content-inset,1.75rem)] z-10 max-w-[14rem] truncate rounded-full bg-background/95 px-2 py-0 text-[11px] font-medium leading-[20px] ring-1 ring-border/50 transition-opacity md:right-5 [@media(hover:hover)]:group-hover/cursor:opacity-0",
               cursorBlockTag.waitingOnViewer
                 ? statusInkClass("attention")
                 : "text-primary/85",
@@ -983,7 +983,7 @@ export const MessageTimeline = memo(function MessageTimeline({
     ? {
         paddingBottom: hasWorkDock
           ? "var(--app-channel-bottom-dock-clearance, calc(7.5rem + var(--app-safe-area-bottom, 0px)))"
-          : "var(--app-composer-height, 0px)",
+          : "calc(var(--app-composer-height, 0px) + var(--mobile-bottom-safe, var(--app-safe-area-bottom, 0px)) + 1rem)",
       }
     : undefined;
 

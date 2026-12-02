@@ -420,11 +420,10 @@ const RailAgentRow = memo(function RailAgentRow({
       type="button"
       title={`Open ${displayLabel} instance details`}
       aria-label={`Open ${displayLabel} instance details`}
-      aria-expanded={detailsOpen}
       data-rail-agent-avatar={instance.id}
       onClick={(event) => {
         event.stopPropagation();
-        toggleDetails();
+        onOpenTrace();
       }}
       className="app-detail-agent-avatar-button shrink-0 rounded-full focus-visible:outline-2 focus-visible:outline-primary"
     >

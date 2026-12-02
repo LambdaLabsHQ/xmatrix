@@ -116,6 +116,7 @@ export function WorkingCursorRow({
       {leading}
       <button
         type="button"
+        data-working-cursor-jump
         disabled={!clickable}
         onClick={() => {
           if (record.blockId && onJump) {

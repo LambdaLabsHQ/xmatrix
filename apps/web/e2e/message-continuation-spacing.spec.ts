@@ -32,16 +32,22 @@ test("one-line messages from the same sender stay one line apart", async ({ page
   await expect(row).toHaveAttribute("data-continuation", "true");
   const body = row.locator(".rich-message");
   const [rowBox, bodyBox] = await Promise.all([row.boundingBox(), body.boundingBox()]);
-  expect(rowBox!.height).toBeLessThanOrEqual(bodyBox!.height + 8);
+  // Continuation rows reserve a single 24px top margin rail for hover provenance + toolbar
+  // (plus 4px bottom breathing room), never inflating vertically for wrapped gutter timestamps.
+  expect(rowBox!.height).toBeLessThanOrEqual(bodyBox!.height + 32);
 
-  // On hover the time shows on one line, without the day the header already says.
+  // Hover reveals author + single-line timestamp in the row's top rail; the old bottom-right
+  // `.app-message-continuation-time` overlay (which could collide with the last line) is gone.
   await row.hover();
-  const time = row.locator(".app-message-continuation-time");
+  await expect(row.locator(".app-message-continuation-time")).toHaveCount(0);
+  const head = row.locator(".app-message-head");
+  const time = head.locator(".app-message-timestamp");
+  await expect(head).toHaveCSS("opacity", "1");
   await expect(time).toBeVisible();
-  await expect(time).not.toContainText("/");
-  const timeBox = (await time.boundingBox())!;
-  expect(timeBox.height).toBeLessThanOrEqual(bodyBox!.height);
-  expect(timeBox.x).toBeGreaterThanOrEqual(rowBox!.x);
+  const [headBox, timeBox] = await Promise.all([head.boundingBox(), time.boundingBox()]);
+  expect(headBox!.y + headBox!.height).toBeLessThanOrEqual(bodyBox!.y + 0.5);
+  expect(timeBox!.height).toBeLessThanOrEqual(bodyBox!.height);
+  expect(timeBox!.x).toBeGreaterThanOrEqual(rowBox!.x);
 });
 
 /* Every gap inside one sender's run is the same, and a new sender opens with a

@@ -139,18 +139,15 @@ test("right rail fits 4 single-line <=56px Agents above the fold, opens popover 
 
   for (let i = 0; i < 4; i += 1) {
     const inst = space.agents[i]!.instances[0]!;
-    send({
-      type: "working_presence",
-      channelId: E2E_CHANNEL.id,
-      record: {
-        actor: { kind: "agent", id: inst.id, name: inst.label },
-        blockId: history[i * 3]!.messageId,
-        verb: i === 0 ? "editing" : i === 1 ? "waiting" : "writing",
-        object: i === 1 ? "批准发布" : `任务 ${i + 1}`,
-        ...(i === 1 ? { waitingOn: { kind: "user", id: "e2e-user" } } : {}),
-        since: Date.now() - (i + 1) * 20_000,
-      },
-    });
+    const record: Record<string, unknown> = {
+      actor: { kind: "agent", id: inst.id, name: inst.label },
+      blockId: history[i * 3]!.messageId,
+      verb: i === 0 ? "editing" : i === 1 ? "waiting" : "writing",
+      object: i === 1 ? "批准发布" : `任务 ${i + 1}`,
+      since: Date.now() - (i + 1) * 20_000,
+    };
+    if (i === 1) record.waitingOn = { kind: "user", id: "e2e-user" };
+    send({ type: "working_presence", channelId: E2E_CHANNEL.id, record });
   }
 
   const rail = page.locator(".app-details");
@@ -188,14 +185,17 @@ test("right rail fits 4 single-line <=56px Agents above the fold, opens popover 
   await expect(contHead).toHaveCSS("opacity", "1");
   await expect(hoverToolbar).toHaveCSS("opacity", "1");
   await expect(contHead).toContainText("E2E Tester");
+  await expect(contRow.locator(".app-message-continuation-time")).toHaveCount(0);
 
   const assertZeroTextLineOverlap = async () => {
     const overlaps = await page.evaluate(() => {
       const toolbar = document.querySelector<HTMLElement>(".app-message-row:hover .app-message-hover-toolbar [role='toolbar']");
       const head = document.querySelector<HTMLElement>(".app-message-row:hover .app-message-head");
+      const legacyTime = document.querySelector<HTMLElement>(".app-message-row:hover .app-message-continuation-time");
       const targets = [
         toolbar ? { name: "toolbar", rect: toolbar.getBoundingClientRect() } : null,
         head ? { name: "head", rect: head.getBoundingClientRect() } : null,
+        legacyTime ? { name: "continuation-time", rect: legacyTime.getBoundingClientRect() } : null,
       ].filter((item): item is { name: string; rect: DOMRect } => Boolean(item && item.rect.width > 0 && item.rect.height > 0));
       const hits: Array<{ name: string; text: string; target: { top: number; bottom: number }; line: { top: number; bottom: number } }> = [];
       for (const body of document.querySelectorAll<HTMLElement>(".app-message-timeline .rich-message")) {
@@ -265,13 +265,16 @@ test.describe("mobile continuation provenance", () => {
     const contRow = page.locator('.app-message-row[data-continuation="true"]').last();
     await expect(contRow).toBeVisible();
     await contRow.tap();
-    // Desktop hover provenance head must stay hidden on touch screens so provenance appears only once.
-    await expect(contRow.locator(".app-message-head")).toBeHidden();
-    const provenance = contRow.locator("[data-mobile-provenance]");
+    // Desktop hover provenance head must stay invisible & non-interactive on touch screens so provenance appears only once.
+    const desktopHead = contRow.locator(".app-message-head");
+    await expect(desktopHead).toHaveCSS("opacity", "0");
+    await expect(desktopHead).toHaveCSS("pointer-events", "none");
+    const provenance = contRow.getByTestId("mobile-block-provenance");
     await expect(provenance).toBeVisible();
     await expect(provenance).toContainText("E2E Tester");
-    await expect(provenance.locator(".app-message-timestamp")).toBeVisible();
-    await expect(contRow.locator(".app-message-author-name:visible, [data-mobile-provenance]:visible")).toHaveCount(1);
+    await expect(provenance).toContainText("UTC");
+    await expect(provenance.locator(".identity-avatar, img, svg")).toHaveCount(0);
+    await expect(contRow.getByTestId("mobile-block-provenance")).toHaveCount(1);
     await page.screenshot({ path: testInfo.outputPath("mobile-continuation-provenance.png") });
   });
 });
