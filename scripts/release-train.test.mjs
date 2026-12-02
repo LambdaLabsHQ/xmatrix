@@ -417,7 +417,7 @@ test("a train planned while a client release runs ships the service and leaves c
     // the client tag, still running or finished, and that run read again.
     const result = repo.plan(source, `
       const run = { id: 30, status: ${JSON.stringify(scenario.status)}, conclusion: null,
-        head_branch: "xmatrix-v1.0.1-beta.1", run_started_at: new Date().toISOString() };
+        event: "workflow_dispatch", head_branch: "xmatrix-v1.0.1-beta.1", run_started_at: new Date().toISOString() };
       const current = { ...run, status: ${JSON.stringify(scenario.current ?? scenario.status)} };
       globalThis.fetch = async (url) => new Response(JSON.stringify(
         new URL(url).pathname.endsWith("/actions/runs/30") ? current : { workflow_runs: [run] }));
@@ -449,9 +449,28 @@ test("a planned train ships the Hub alone, keeps the rest open and wakes the tra
 });
 
 test("the train distinguishes unavailable production evidence from a failed candidate", async (t) => {
-  const successful = { id: 20, status: "completed", conclusion: "success" };
+  const successful = {
+    id: 20,
+    status: "completed",
+    conclusion: "success",
+    head_branch: "xmatrix-v1.0.1-beta.1",
+    event: "workflow_dispatch",
+  };
   const cases = [
     { name: "missing then visible", responses: [[], [successful]], ships: true, reads: 2 },
+    {
+      name: "ignores null or unrelated head_branch and non-dispatch events",
+      responses: [
+        [
+          { id: 19, status: "completed", conclusion: "success", head_branch: null, event: "workflow_dispatch" },
+          { id: 22, status: "completed", conclusion: "success", head_branch: "xmatrix-v1.0.1-beta.2", event: "workflow_dispatch" },
+          { ...successful, id: 23, event: "push" },
+        ],
+        [successful],
+      ],
+      ships: true,
+      reads: 2,
+    },
     { name: "still missing", responses: [[]], reads: 120 },
     { name: "evidence deadline", responses: [[]], advanceMs: 600_000, reads: 1 },
     { name: "still active", responses: [[{ ...successful, status: "in_progress", conclusion: null }]], reads: 1 },
@@ -459,7 +478,7 @@ test("the train distinguishes unavailable production evidence from a failed cand
     { name: "API unavailable", responses: [502], reads: 5 },
     // A refused stable falls through to the beta, whose plan also lists the
     // releases still running (none here) before it ships.
-    { name: "latest run failed", responses: [[successful, { id: 21, status: "completed", conclusion: "failure" }]],
+    { name: "latest run failed", responses: [[successful, { ...successful, id: 21, conclusion: "failure" }]],
       invalid: true, reads: 2 },
   ];
   await eachInRepository(t, cases, (scenario, repo) => {
@@ -483,7 +502,13 @@ test("the train distinguishes unavailable production evidence from a failed cand
       let elapsed = 0;
       Date.now = () => now() + elapsed;
       globalThis.setTimeout = (callback) => { elapsed += ${scenario.advanceMs ?? 0}; queueMicrotask(callback); };
-      globalThis.fetch = async () => {
+      globalThis.fetch = async (url) => {
+        const parsed = new URL(url);
+        if (parsed.pathname.endsWith("/production-release.yml/runs")) {
+          if (parsed.searchParams.has("branch") || parsed.searchParams.has("event") || parsed.searchParams.has("head_sha")) {
+            throw new Error("unexpected lagging filter on production-release.yml/runs: " + parsed.search);
+          }
+        }
         const reply = responses[Math.min(reads++, responses.length - 1)];
         return typeof reply === "number"
           ? new Response("", { status: reply })

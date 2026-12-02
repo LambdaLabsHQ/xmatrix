@@ -144,9 +144,12 @@ Google Play Console exports installs, store performance (visitors and
 conversion), daily ratings history and financial CSVs only to a developer
 Cloud Storage bucket (`pubsite_prod_rev_*`). `store_reports` uses the
 connection's own Google OAuth token when `devstorage.read_only` is enabled on
-the Hub (`CONNECTOR_GOOGLEPLAY_STORAGE_SCOPE=1` once Google OAuth verification
-approves the incremental scope; existing two-scope grants remain refreshable and
-prompt a one-click reconnect rather than a service account key) and also accepts
+the Hub. The official production profile sets
+`CONNECTOR_GOOGLEPLAY_STORAGE_SCOPE=1` (Google approved that incremental scope
+for the company OAuth client on 2026-12-02). Other deployments leave the var
+unset until their own client is approved, and keep requesting only the two
+verified scopes. Existing two-scope grants remain refreshable and prompt a
+one-click reconnect rather than a service account key. It also accepts
 an optional `reportsServiceAccount` fallback (a Google Cloud Service Account
 JSON granted "View app information and download bulk reports" / "View financial
 data" in Play Console) alongside `reportsBucket` (`pubsite_prod_rev_…`, or a
