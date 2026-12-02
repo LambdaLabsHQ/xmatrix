@@ -1,0 +1,105 @@
+name: UI Visual Review
+
+on:
+  pull_request:
+    paths:
+      - "apps/web/src/**"
+      - "apps/web/public/**"
+      - "apps/web/playwright.config.ts"
+      - "apps/web/e2e/visual-review.spec.ts"
+      - "apps/web/e2e/working-agents-fixtures.ts"
+      - "apps/web/e2e/workspace-fixtures.ts"
+      - "scripts/ui-visual-review-comment.mjs"
+      - ".github/workflows/ui-visual-review.yml"
+  workflow_dispatch:
+    inputs:
+      pr_number:
+        description: Optional PR number to attach the visual review summary comment
+        required: false
+        type: string
+
+permissions:
+  contents: read
+  pull-requests: write
+  actions: read
+
+concurrency:
+  group: ui-visual-review-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  visual-review:
+    name: Visual Review (1280 & 390)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+
+      - uses: ./.github/actions/clear-linux-proxy
+      - uses: ./.github/actions/setup-pnpm-node
+
+      - name: Restore Next.js build cache
+        uses: actions/cache/restore@v6
+        with:
+          path: ~/.cache/xmatrix/next-cache/hosted
+          key: next-cache-${{ hashFiles('pnpm-lock.yaml') }}-${{ github.event.pull_request.head.sha || github.sha }}
+          restore-keys: next-cache-${{ hashFiles('pnpm-lock.yaml') }}-
+
+      - name: Restore Playwright browsers and Linux libraries
+        uses: actions/cache@v6
+        with:
+          path: |
+            ~/.cache/ms-playwright
+            ~/.cache/xmatrix/playwright-linux-deps
+          key: playwright-${{ runner.os }}-${{ hashFiles('pnpm-lock.yaml', 'scripts/playwright-linux-deps.mjs') }}
+
+      - name: Ensure Playwright Chromium and Linux libraries are ready
+        run: |
+          set -euo pipefail
+          pnpm --filter @xmatrix/web exec playwright install chromium
+          node scripts/playwright-linux-deps.mjs "$HOME/.cache/xmatrix/playwright-linux-deps"
+
+      - name: Build fixture web bundle
+        env:
+          XMATRIX_NEXT_CACHE_DIR: ${{ runner.temp }}/next-cache-unused
+          XMATRIX_NEXT_BUILD_SKIP_CHECKS: "1"
+        run: |
+          set -euo pipefail
+          export XMATRIX_NEXT_CACHE_DIR="$HOME/.cache/xmatrix/next-cache/hosted"
+          pnpm --filter @xmatrix/web run e2e:build
+
+      - name: Run dual-width visual review suite (1280 & 390)
+        id: visual
+        env:
+          PLAYWRIGHT_PREBUILT: "1"
+          VISUAL_REVIEW_OUTPUT_DIR: ${{ github.workspace }}/visual-review-artifacts
+        run: |
+          set -euo pipefail
+          LD_PATH="$(node --input-type=module -e 'import { playwrightLinuxLibraryPath } from "./scripts/playwright-linux-deps.mjs"; console.log(playwrightLinuxLibraryPath(process.argv[1], process.env.LD_LIBRARY_PATH || ""));' "$HOME/.cache/xmatrix/playwright-linux-deps")"
+          export LD_LIBRARY_PATH="$LD_PATH"
+          pnpm --filter @xmatrix/web run test:e2e:visual-review
+          short_sha="$(printf '%s' "${{ github.event.pull_request.head.sha || github.sha }}" | cut -c1-7)"
+          echo "artifact_name=ui-visual-review-${short_sha}" >> "$GITHUB_OUTPUT"
+
+      - name: Upload visual review screenshots and recordings
+        id: upload
+        if: always() && hashFiles('visual-review-artifacts/**') != ''
+        uses: actions/upload-artifact@v7
+        with:
+          name: ${{ steps.visual.outputs.artifact_name || format('ui-visual-review-{0}', github.run_id) }}
+          path: visual-review-artifacts/
+          retention-days: 14
+
+      - name: Publish PR visual review summary comment
+        if: success() && steps.upload.outcome == 'success'
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          VISUAL_REVIEW_OUTPUT_DIR: ${{ github.workspace }}/visual-review-artifacts
+          COMMIT_SHA: ${{ github.event.pull_request.head.sha || github.sha }}
+          PR_NUMBER: ${{ github.event.pull_request.head.repo.fork == true && '' || (github.event.pull_request.number || inputs.pr_number || '') }}
+          ARTIFACT_NAME: ${{ steps.visual.outputs.artifact_name }}
+          ARTIFACT_ID: ${{ steps.upload.outputs.artifact-id }}
+          ARTIFACT_URL: ${{ steps.upload.outputs.artifact-url }}
+        run: node scripts/ui-visual-review-comment.mjs
