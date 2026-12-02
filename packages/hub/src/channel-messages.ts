@@ -339,7 +339,7 @@ async function deliverChannelMessage(
   const sanitizedMetadata = stripCallerWorkTargetMetadata(rawMetadata);
   const stampedMetadata = routing.workTarget
     ? {
-        ...(sanitizedMetadata ?? {}),
+        ...sanitizedMetadata,
         [WORK_TARGET_INSTANCE_KEY]: routing.workTarget.targetInstanceId ?? WORK_TARGET_NONE,
       }
     : sanitizedMetadata;

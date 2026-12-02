@@ -528,7 +528,7 @@ export async function postgresMessageAppend(
       ? preparedContext.workTarget : undefined;
     const effectiveAppMetadata = resolvedWorkTarget
       ? {
-          ...(sanitizedAppMetadata ?? {}),
+          ...sanitizedAppMetadata,
           [WORK_TARGET_INSTANCE_KEY]: resolvedWorkTarget.targetInstanceId ?? WORK_TARGET_NONE,
         }
       : sanitizedAppMetadata;
