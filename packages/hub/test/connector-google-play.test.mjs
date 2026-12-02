@@ -55,7 +55,7 @@ test("Google Play keeps its own grant for its scopes on the company Google clien
     () => refreshOAuthFields(company, "googleplay", { oauthToken: "a", oauthRefreshToken: "r", oauthExpiresAt: "1" }));
   assert.equal(refreshedFull.result.oauthScopes, `${scope} ${reporting} ${storage}`);
   // Explicit opt-in storageScope requests devstorage.read_only and preserves it through signed OAuth state
-  // without exposing unverified scopes to default production connects.
+  // when the Hub flag is unset (self-hosted clients that are not approved for the scope).
   const optInClient = oauthClient(company, "googleplay", { storageScope: true });
   assert.deepEqual(optInClient.manifest.oauth.scopes, ["openid", "https://www.googleapis.com/auth/userinfo.email", scope, reporting, storage]);
   const optInUrl = await oauthAuthorizeUrl(optInClient, { spaceId: "space-1", userId: "user-1", redirectUri: "https://hub.test/cb", storageScope: true });
