@@ -219,7 +219,7 @@ test("Acceptance 1: yielded subscribing live Agent wakes when CI turns green whi
     channelId: "channel-1",
     messageId: "app:github:pr:lambdalabshq/xmatrix#7:channel-1",
     sequence: 12,
-    body: "[LambdaLabsHQ/xmatrix#7](https://github.com/LambdaLabsHQ/xmatrix/pull/7) Fix it · CI 绿待评审\nCI (cccc333): 通过",
+    body: "[LambdaLabsHQ/xmatrix#7](https://github.com/LambdaLabsHQ/xmatrix/pull/7) Fix it · CI 通过 · 待评审\nCI (cccc333): 通过",
     from: { kind: "app", label: "GitHub", userId: "github" },
     sentAt: "2026-12-02T08:00:00.000Z",
     metadata: {
@@ -301,7 +301,7 @@ test("legacy pre-rollout relations (no recorded subscriber) keep wake-all live d
     channelId: "channel-1",
     messageId: "app:github:pr:lambdalabshq/xmatrix#7:channel-1",
     sequence: 12,
-    body: "[LambdaLabsHQ/xmatrix#7](https://github.com/LambdaLabsHQ/xmatrix/pull/7) Legacy PR · CI 绿待评审\nCI (dddd444): 通过",
+    body: "[LambdaLabsHQ/xmatrix#7](https://github.com/LambdaLabsHQ/xmatrix/pull/7) Legacy PR · CI 通过 · 待评审\nCI (dddd444): 通过",
     from: { kind: "app", label: "GitHub", userId: "github" },
     sentAt: "2026-12-02T08:00:00.000Z",
     wakeAllLiveAgents: true,

@@ -132,21 +132,21 @@ export function githubPullRequestBlockMessageId(repository: string, number: numb
 export function githubPullRequestStatusLabel(fact: Pick<GitHubPullRequestStatusFact, "state" | "reviewState" | "releaseLabel">): string {
   switch (fact.state) {
     case "open":
-      return "开着";
+      return "已开启";
     case "ci_running":
-      return "CI 跑着";
+      return "CI 运行中";
     case "ci_failed":
-      return "CI 红";
+      return "CI 失败";
     case "ci_passed":
-      if (fact.reviewState === "approved") return "CI 绿已批准";
-      if (fact.reviewState === "changes_requested") return "CI 绿需修改";
-      return "CI 绿待评审";
+      if (fact.reviewState === "approved") return "CI 通过 · 已批准";
+      if (fact.reviewState === "changes_requested") return "CI 通过 · 待修改";
+      return "CI 通过 · 待评审";
     case "merged":
       return "已合并";
     case "closed":
       return "已关闭";
     case "released":
-      return fact.releaseLabel ? `已发布到 ${fact.releaseLabel}` : "已发布";
+      return fact.releaseLabel ? `已发布 ${fact.releaseLabel}` : "已发布";
   }
 }
 
@@ -166,11 +166,11 @@ export function formatGitHubPullRequestStatusBody(fact: GitHubPullRequestStatusF
   const ci = fact.latestCi;
   if (!ci) return line1;
   const sha = ci.sha.slice(0, 7);
-  if (ci.state === "running") return `${line1}\nCI (${sha}): 跑着`;
+  if (ci.state === "running") return `${line1}\nCI (${sha}): 运行中`;
   if (ci.state === "passed") return `${line1}\nCI (${sha}): 通过`;
   const shown = (ci.failed ?? []).slice(0, 10);
   const failedText = shown.map((check) => check.url ? `[${check.name}](${check.url})` : check.name).join(", ");
-  const more = ci.more && ci.more > 0 ? `, and ${ci.more} more` : "";
+  const more = ci.more && ci.more > 0 ? `，另有 ${ci.more} 项` : "";
   const detail = failedText ? `: ${failedText}${more}` : "";
   return `${line1}\nCI (${sha}): 失败${detail}`;
 }
