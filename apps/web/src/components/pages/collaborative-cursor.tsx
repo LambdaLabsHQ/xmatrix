@@ -1,8 +1,10 @@
 "use client";
 
 import { memo, type MouseEvent as ReactMouseEvent } from "react";
+import type { FaceOf } from "@xmatrix/protocol";
 import { cn } from "@/lib/utils";
 import { useNow } from "../dashboard/agent-work-intent";
+import { Face } from "../dashboard/face";
 import { workElapsed } from "../dashboard/live-work-mark";
 import { useInstanceLiveProgress } from "../dashboard/use-channel-live";
 
@@ -12,6 +14,8 @@ export interface CollaborativeCursorNodeOptions {
   readonly label?: string;
   /** Concise live activity status (e.g. "正在写", "正在改", "Thinking"); omitted when parked/idle. */
   readonly statusText?: string;
+  /** Collaborator avatar rendered crisply inside the left side of the solid-color cursor pill. */
+  readonly face?: FaceOf;
   /** Active Agent instance id so the solid cursor flag can display live stage/tool + elapsed time directly. */
   readonly liveInstanceId?: string;
   /** Optional persisted work start ISO timestamp when live progress has not emitted yet. */
@@ -38,15 +42,13 @@ function caretMotionClasses(live: boolean, typing: boolean): readonly string[] {
 const CURSOR_FLAG_BASE_CLASS = [
   "ProseMirror-yjs-cursor-label",
   "inline-flex",
-  "h-[23px]",
+  "h-[24px]",
   "items-center",
-  "gap-1",
   "ml-1",
   "max-w-[19rem]",
   "whitespace-nowrap",
   "select-none",
   "rounded-full",
-  "px-2.5",
   "text-[12px]",
   "font-semibold",
   "leading-none",
@@ -128,6 +130,7 @@ export function PageCollaborativeCursor({
   actorKind = "agent",
   label,
   statusText,
+  face,
   liveInstanceId,
   persistedWorkStartedAt,
   live = true,
@@ -138,8 +141,19 @@ export function PageCollaborativeCursor({
   className,
 }: CollaborativeCursorNodeOptions & { className?: string }) {
   const showFlag = Boolean(label) && (live || parked);
+  const flagPaddingClass = face ? "gap-1.5 pl-[2px] pr-2.5" : "gap-1 px-2.5";
   const flagContent = (
     <>
+      {face && (
+        <Face
+          of={face}
+          size="xs"
+          shape="circle"
+          showKindBadge={false}
+          glass={false}
+          className="size-5! shrink-0 rounded-full bg-white [&_.identity-avatar-face]:!size-5"
+        />
+      )}
       <span className="truncate">{label}</span>
       {live && liveInstanceId ? (
         <LiveAgentCursorStatus
@@ -198,6 +212,7 @@ export function PageCollaborativeCursor({
             }}
             className={cn(
               CURSOR_FLAG_BASE_CLASS,
+              flagPaddingClass,
               "cursor-pointer hover:brightness-95 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring",
             )}
             style={flagStyle}
@@ -208,7 +223,7 @@ export function PageCollaborativeCursor({
           <span
             data-working-cursor-flag="true"
             data-working-cursor-actor-kind={actorKind}
-            className={cn(CURSOR_FLAG_BASE_CLASS)}
+            className={cn(CURSOR_FLAG_BASE_CLASS, flagPaddingClass)}
             style={flagStyle}
           >
             {flagContent}

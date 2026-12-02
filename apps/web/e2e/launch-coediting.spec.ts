@@ -374,11 +374,11 @@ test.describe("Launch live docs 5-Agent co-editing", () => {
         );
         expect(new Set(colors).size).toBe(5);
 
-        // Every active collaborator shows an always-visible pure solid-color flag (white text, zero inline avatars),
+        // Every active collaborator shows an always-visible pure solid-color flag with avatar + white text,
         // and zero stray `edited HH:MM` timestamps appear under prose blocks.
         const flags = page.locator('[data-working-cursor-flag="true"]');
         await expect(flags).toHaveCount(5);
-        await expect(page.locator('[data-working-cursor-flag="true"] .identity-avatar')).toHaveCount(0);
+        await expect(page.locator('[data-working-cursor-flag="true"] .identity-avatar')).toHaveCount(5);
         const flagStyles = await flags.evaluateAll((nodes) =>
           nodes.map((node) => {
             const cs = getComputedStyle(node);
