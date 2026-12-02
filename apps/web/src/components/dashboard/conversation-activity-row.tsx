@@ -9,6 +9,13 @@ import {
 import { cn } from "@/lib/utils";
 import { statusChipClass, statusInkClass, type StatusTone } from "@/components/ui/status-tone";
 import { formatMessageDateTime, formatMessageTimestamp } from "./channel-history";
+import {
+  CONNECTOR_RECEIPT_CLASS,
+  CONNECTOR_RECEIPT_DETAIL_CLASS,
+  CONNECTOR_RECEIPT_HEAD_CLASS,
+  CONNECTOR_RECEIPT_ICON_CLASS,
+  CONNECTOR_RECEIPT_SUBJECT_CLASS,
+} from "./connector-receipt-card";
 import { RichMessageContent } from "./workspace-shell-rich-message";
 import { DiffStatSummary, sumStepDiffStats, WorkStepDiffRow } from "./unified-diff-view";
 import { timelineItemActivity, timelineItemGitHubFact, timelineItemWorkflowRun } from "./conversation-activity-rows";
@@ -227,10 +234,18 @@ function SlipHead({ icon: Icon, tone, children, time, passed }: {
   passed?: boolean;
 }) {
   return (
-    <p className="app-connector-receipt-head">
-      <Icon aria-hidden="true" className={passed ? "text-[oklch(0.696_0.17_162.48)]" : statusInkClass(tone)} {...(passed ? { "data-ci": "passed" } : {})} />
-      <span className="app-connector-receipt-subject">{children}</span>
-      {time && <Time value={time} className="ml-auto pl-3 text-xs text-muted-foreground" />}
+    <p className={cn(CONNECTOR_RECEIPT_HEAD_CLASS, "items-start")}>
+      <Icon
+        aria-hidden="true"
+        className={cn(
+          CONNECTOR_RECEIPT_ICON_CLASS,
+          "mt-[2.5px]",
+          passed ? "text-[oklch(0.696_0.17_162.48)]" : statusInkClass(tone),
+        )}
+        {...(passed ? { "data-ci": "passed" } : {})}
+      />
+      <span className={cn(CONNECTOR_RECEIPT_SUBJECT_CLASS, "min-w-0")}>{children}</span>
+      {time && <Time value={time} className="ml-auto pl-3 text-xs leading-[19.6px] text-muted-foreground" />}
     </p>
   );
 }
@@ -254,7 +269,7 @@ export function PullRequestSlip({
     .map((entry) => `#${entry.ref.number}`)
     .join(" ");
   return (
-    <div className="app-connector-receipt" data-pull-requests={pullRequests}>
+    <div className={CONNECTOR_RECEIPT_CLASS} data-pull-requests={pullRequests}>
       {entries.map((entry) => {
         if (entry.kind === "workflow_run") {
           return <WorkflowRunEntry key={entry.item.id} item={entry.item} timed={entries.length > 1} />;
@@ -307,7 +322,7 @@ export function PullRequestSlip({
               <span key={item.id} id={entryAnchorId(item)} aria-hidden="true" />
             ))}
             {steps.length > 0 && (
-              <p className="app-connector-receipt-detail text-[13px] text-muted-foreground">
+              <p className={cn(CONNECTOR_RECEIPT_DETAIL_CLASS, "text-[13px] text-muted-foreground")}>
                 {steps.map((item, index) => (
                   <span key={item.id} id={entryAnchorId(item)} title={formatMessageDateTime(item.sentAt)}>
                     {index > 0 && " · "}<PullRequestStep item={item} superseded={index < lastVerdict} />
@@ -391,7 +406,7 @@ function WorkflowRunEntry({ item, timed }: { item: TimelineItem; timed: boolean 
           </span>
         </SlipHead>
         {(fact.commitSha || fact.runs.length > 1) && fact.runs.length > 0 && (
-          <div className="app-connector-receipt-detail space-y-0.5 text-[13px] text-muted-foreground">
+          <div className={cn(CONNECTOR_RECEIPT_DETAIL_CLASS, "space-y-0.5 text-[13px] text-muted-foreground")}>
             {fact.runs.map((entry) => (
               <p key={entry.runId}>
                 <WorkflowRunLink repository={fact.repository} run={entry} />
@@ -425,7 +440,7 @@ function WorkflowRunEntry({ item, timed }: { item: TimelineItem; timed: boolean 
         {!passed && <> <span className={cn("font-normal", failed ? statusInkClass("alert") : "text-muted-foreground")}>{verdict}</span></>}
       </SlipHead>
       {detail && (
-        <p className="app-connector-receipt-detail text-[13px] text-muted-foreground">
+        <p className={cn(CONNECTOR_RECEIPT_DETAIL_CLASS, "text-[13px] text-muted-foreground")}>
           {detail.label} <WorkflowRunLink repository={fact.repository} run={detail.run} /> · {detail.suffix}
         </p>
       )}
@@ -455,7 +470,7 @@ export function GitHubWordsSlip({ fact }: { fact: GitHubPullRequestFact }) {
   const pull = <PullRef repository={fact.repository} number={fact.number} url={fact.url} />;
   const changes = fact.event === "reviewed" && fact.verdict === "changes requested";
   return (
-    <div className="app-connector-receipt" data-github-fact={fact.event}>
+    <div className={CONNECTOR_RECEIPT_CLASS} data-github-fact={fact.event}>
       <div className="app-connector-receipt-entry">
         <SlipHead icon={fact.event === "reviewed" ? Eye : MessageSquare} tone={changes ? "attention" : "settled"}>
           {fact.event === "reviewed" ? (
@@ -467,7 +482,7 @@ export function GitHubWordsSlip({ fact }: { fact: GitHubPullRequestFact }) {
             </>
           )}
         </SlipHead>
-        {fact.words && <div className="app-connector-receipt-detail"><RichMessageContent body={fact.words} /></div>}
+        {fact.words && <div className={CONNECTOR_RECEIPT_DETAIL_CLASS}><RichMessageContent body={fact.words} /></div>}
       </div>
     </div>
   );
