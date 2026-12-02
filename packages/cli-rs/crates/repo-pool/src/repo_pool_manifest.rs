@@ -2252,11 +2252,12 @@ async fn refresh_idle_slot(
 ) -> Result<LeaseResult, PoolError> {
     let slot_id = SlotId::parse(slot_id)?;
     let path = layout.slot_path(&slot_id)?;
-    if let Err(err) = verify_pool_worktree_ownership(layout, base_repo, &path, &slot_id).await {
-        quarantine_keep_binding(manifest, slot_id.as_str(), err.code);
-        save_manifest_at(pool_root, manifest)?;
-        return Err(err);
-    }
+    quarantine_if_verification_failed(
+        verify_pool_worktree_ownership(layout, base_repo, &path, &slot_id).await,
+        layout,
+        manifest,
+        &slot_id,
+    )?;
     {
         let slot = manifest.slots.get_mut(slot_id.as_str()).unwrap();
         slot.state = SlotState::Preparing;
@@ -2274,13 +2275,12 @@ async fn refresh_idle_slot(
 
     match prepare_fresh_tree(base_repo, &path, slot_id.as_str(), fetched).await {
         Ok((base_ref, base_oid)) => {
-            if let Err(err) =
-                verify_pool_worktree_ownership(layout, base_repo, &path, &slot_id).await
-            {
-                quarantine_keep_binding(manifest, slot_id.as_str(), err.code);
-                save_manifest_at(pool_root, manifest)?;
-                return Err(err);
-            }
+            quarantine_if_verification_failed(
+                verify_pool_worktree_ownership(layout, base_repo, &path, &slot_id).await,
+                layout,
+                manifest,
+                &slot_id,
+            )?;
             let spawn_claim_token = fresh_spawn_claim_token();
             let slot = manifest.slots.get_mut(slot_id.as_str()).unwrap();
             slot.state = SlotState::Starting;
