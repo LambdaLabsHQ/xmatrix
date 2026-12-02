@@ -11,61 +11,43 @@ const {
   summarizeChangesSince,
 } = require("./timeline-auto-fold.ts");
 
+const T = (mm, ss = 0) => `2026-12-01T23:${String(mm).padStart(2, "0")}:${String(ss).padStart(2, "0")}.000Z`;
+
 function makeItem(overrides) {
   const id = overrides.messageId ?? overrides.id ?? "msg-1";
   return {
-    id: `message:${id}`,
-    messageId: id,
-    channelId: "ch-1",
-    sequence: 1,
-    author: "Daniel",
-    body: "Hello",
-    sentAt: "2026-12-01T23:00:00.000Z",
-    face: { label: "Daniel", kind: "user" },
-    senderKind: "user",
-    senderId: "user-daniel",
+    id: `message:${id}`, messageId: id, channelId: "ch-1", sequence: 1, author: "Daniel", body: "Hello",
+    sentAt: T(0, 0), face: { label: "Daniel", kind: "user" }, senderKind: "user", senderId: "user-daniel",
     ...overrides,
   };
 }
 
-function makeExecution(overrides) {
+function makeAgentItem(overrides) {
+  return makeItem({ senderKind: "agent", senderId: "agent-claude", senderInstanceId: "inst-1", author: "claude:7", ...overrides });
+}
+
+function makeExecution(overrides = {}) {
   return {
-    id: "exec-row-1",
-    channelId: "ch-1",
-    sourceMessageId: "req-1",
-    sourceEntityVersion: 1,
-    sourceBodyHash: "hash",
-    runId: "run-1",
-    instanceId: "inst-1",
-    agentName: "claude",
-    channelInstanceId: "7",
-    executionId: "exec-1",
-    revision: 1,
-    state: "completed",
-    startedAt: "2026-12-01T23:00:02.000Z",
-    updatedAt: "2026-12-01T23:02:15.000Z",
-    finishedAt: "2026-12-01T23:02:15.000Z",
-    observedAt: "2026-12-01T23:02:15.000Z",
-    runStatus: "idle",
-    finalReply: { messageId: "final-1", committedAt: "2026-12-01T23:02:15.000Z" },
+    id: "exec-row-1", channelId: "ch-1", sourceMessageId: "req-1", sourceEntityVersion: 1, sourceBodyHash: "hash",
+    runId: "run-1", instanceId: "inst-1", agentName: "claude", channelInstanceId: "7", executionId: "exec-1",
+    revision: 1, state: "completed", startedAt: T(0, 2), updatedAt: T(2, 15), finishedAt: T(2, 15), observedAt: T(2, 15),
+    runStatus: "idle", finalReply: { messageId: "final-1", committedAt: T(2, 15) },
     ...overrides,
   };
+}
+
+function makeCompletedExec(sourceMessageId, finalId, finishedAt = T(1, 0), extra = {}) {
+  return makeExecution({ sourceMessageId, finishedAt, updatedAt: finishedAt, finalReply: { messageId: finalId, committedAt: finishedAt }, ...extra });
 }
 
 function makeWorkItem(overrides) {
-  return makeItem({
-    senderKind: "agent",
-    senderId: "agent-claude",
-    senderInstanceId: "inst-1",
-    author: "claude:7",
+  return makeAgentItem({
     body: "Worked for 30s",
     metadata: {
       xmatrixProvenance: "activity",
       xmatrixActivity: {
-        kind: "work",
-        startedAt: "2026-12-01T23:00:10.000Z",
-        endedAt: "2026-12-01T23:00:40.000Z",
-        steps: [{ tool: "Read", detail: "timeline.tsx", at: "2026-12-01T23:00:12.000Z" }],
+        kind: "work", startedAt: T(0, 10), endedAt: T(0, 40),
+        steps: [{ tool: "Read", detail: "timeline.tsx", at: T(0, 12) }],
       },
     },
     ...overrides,
@@ -74,19 +56,11 @@ function makeWorkItem(overrides) {
 
 function makePrOpenedItem(number, overrides = {}) {
   return makeItem({
-    messageId: `activity:pr-${number}`,
-    senderKind: "agent",
-    senderId: "agent-ag",
-    author: "antigravity:1",
+    messageId: `activity:pr-${number}`, senderKind: "agent", senderId: "agent-ag", author: "antigravity:1",
     body: `Opened pull request LambdaLabsHQ/xmatrix#${number}`,
     metadata: {
       xmatrixProvenance: "activity",
-      xmatrixActivity: {
-        kind: "pull_request",
-        repository: "LambdaLabsHQ/xmatrix",
-        number,
-        url: `https://github.com/LambdaLabsHQ/xmatrix/pull/${number}`,
-      },
+      xmatrixActivity: { kind: "pull_request", repository: "LambdaLabsHQ/xmatrix", number, url: `https://github.com/LambdaLabsHQ/xmatrix/pull/${number}` },
     },
     ...overrides,
   });
@@ -94,19 +68,10 @@ function makePrOpenedItem(number, overrides = {}) {
 
 function makePrFactItem(number, event, overrides = {}) {
   return makeItem({
-    messageId: `app:github:pr:${number}:${event}`,
-    senderKind: "app",
-    senderId: "github",
-    author: "GitHub",
+    messageId: `app:github:pr:${number}:${event}`, senderKind: "app", senderId: "github", author: "GitHub",
     body: `PR #${number} ${event}`,
     metadata: {
-      xmatrixGitHubPullRequest: {
-        event,
-        repository: "LambdaLabsHQ/xmatrix",
-        number,
-        url: `https://github.com/LambdaLabsHQ/xmatrix/pull/${number}`,
-        title: `Feature #${number}`,
-      },
+      xmatrixGitHubPullRequest: { event, repository: "LambdaLabsHQ/xmatrix", number, url: `https://github.com/LambdaLabsHQ/xmatrix/pull/${number}`, title: `Feature #${number}` },
     },
     ...overrides,
   });
@@ -116,18 +81,10 @@ function makeReleaseRunItem(name, runId, runNumber, overrides = {}) {
   const url = `https://github.com/LambdaLabsHQ/xmatrix/actions/runs/${runId}`;
   const label = runNumber ? `${name} #${runNumber}` : name;
   return makeItem({
-    messageId: `app:github:run:${runId}:ch-1`,
-    senderKind: "app",
-    senderId: "github",
-    author: "GitHub",
+    messageId: `app:github:run:${runId}:ch-1`, senderKind: "app", senderId: "github", author: "GitHub",
     body: `Workflow run [${label}](${url}) in LambdaLabsHQ/xmatrix passed.`,
     metadata: {
-      xmatrixGitHubWorkflowRun: {
-        kind: "completed",
-        verdict: "passed",
-        repository: "LambdaLabsHQ/xmatrix",
-        run: { name, ...(runNumber ? { runNumber } : {}), url },
-      },
+      xmatrixGitHubWorkflowRun: { kind: "completed", verdict: "passed", repository: "LambdaLabsHQ/xmatrix", run: { name, ...(runNumber ? { runNumber } : {}), url } },
     },
     ...overrides,
   });
@@ -135,48 +92,15 @@ function makeReleaseRunItem(name, runId, runNumber, overrides = {}) {
 
 test("Tier 1: completed task folds request + ack + work block + final reply into one line, hiding process items", () => {
   const items = [
-    makeItem({
-      messageId: "req-1",
-      sequence: 10,
-      body: "@claude:7 本频道消息已经非常多，如何收敛结晶？还有细节待补充。",
-      sentAt: "2026-12-01T23:00:00.000Z",
-    }),
-    makeItem({
-      messageId: "ack-1",
-      sequence: 11,
-      senderKind: "agent",
-      senderId: "agent-claude",
-      senderInstanceId: "inst-1",
-      author: "claude:7",
-      replyToMessageId: "req-1",
-      body: "收到！",
-      sentAt: "2026-12-01T23:00:05.000Z",
-    }),
-    makeWorkItem({
-      messageId: "work-1",
-      sequence: 12,
-      sentAt: "2026-12-01T23:00:40.000Z",
-    }),
-    makeItem({
-      messageId: "final-1",
-      sequence: 13,
-      senderKind: "agent",
-      senderId: "agent-claude",
-      senderInstanceId: "inst-1",
-      author: "claude:7",
-      replyToMessageId: "req-1",
-      body: "收敛分两步：做完自动折叠按三层收。\n\n详细说明见下文。",
-      sentAt: "2026-12-01T23:02:15.000Z",
-    }),
+    makeItem({ messageId: "req-1", sequence: 10, body: "@claude:7 本频道消息已经非常多，如何收敛结晶？还有细节待补充。", sentAt: T(0, 0) }),
+    makeAgentItem({ messageId: "ack-1", sequence: 11, replyToMessageId: "req-1", body: "收到！", sentAt: T(0, 5) }),
+    makeWorkItem({ messageId: "work-1", sequence: 12, sentAt: T(0, 40) }),
+    makeAgentItem({ messageId: "final-1", sequence: 13, replyToMessageId: "req-1", body: "收敛分两步：做完自动折叠按三层收。\n\n详细说明见下文。", sentAt: T(2, 15) }),
   ];
 
-  const entries = foldCompletedTimeline(items, {
-    executions: [makeExecution()],
-    lastReadSequence: 20,
-  });
-
+  const entries = foldCompletedTimeline(items, { executions: [makeExecution()], lastReadSequence: 20 });
   assert.equal(entries.length, 1);
-  const entry = entries[0];
+  const [entry] = entries;
   assert.equal(entry.kind, "completed_task");
   assert.equal(entry.id, "fold-task:req-1");
   assert.equal(entry.collapsed, true);
@@ -186,17 +110,10 @@ test("Tier 1: completed task folds request + ack + work block + final reply into
   assert.equal(entry.summary.conclusionLead, "收敛分两步：做完自动折叠按三层收。");
   assert.deepEqual(entry.summary.actors, ["claude:7"]);
   assert.equal(entry.summary.durationLabel, "2m 15s");
-  assert.equal(
-    entry.summary.line,
-    "本频道消息已经非常多，如何收敛结晶？ → 收敛分两步：做完自动折叠按三层收。 · claude:7 · 2m 15s",
-  );
+  assert.equal(entry.summary.line, "本频道消息已经非常多，如何收敛结晶？ → 收敛分两步：做完自动折叠按三层收。 · claude:7 · 2m 15s");
 
   // Expanding toggles collapsed=false while keeping the exact same group id and items.
-  const expanded = foldCompletedTimeline(items, {
-    executions: [makeExecution()],
-    lastReadSequence: 20,
-    expandedGroupIds: new Set(["fold-task:req-1"]),
-  });
+  const expanded = foldCompletedTimeline(items, { executions: [makeExecution()], lastReadSequence: 20, expandedGroupIds: new Set(["fold-task:req-1"]) });
   assert.equal(expanded.length, 1);
   assert.equal(expanded[0].collapsed, false);
 });
@@ -204,42 +121,18 @@ test("Tier 1: completed task folds request + ack + work block + final reply into
 test("Tier 1 + crystallization: completed task whose conclusion updated a page points to that page section", () => {
   const items = [
     makeItem({ messageId: "req-2", sequence: 1, body: "让 fable 裁决" }),
-    makeItem({
-      messageId: "final-2",
-      sequence: 2,
-      senderKind: "agent",
-      senderInstanceId: "inst-1",
-      author: "claude:7",
-      replyToMessageId: "req-2",
-      body: "裁决已下，11 条结论同时写进了设计页「裁决」一节。",
-      sentAt: "2026-12-01T23:00:45.000Z",
-    }),
+    makeAgentItem({ messageId: "final-2", sequence: 2, replyToMessageId: "req-2", body: "裁决已下，11 条结论同时写进了设计页「裁决」一节。", sentAt: T(0, 45) }),
   ];
-  const pageEditsByMessage = new Map([
-    [
-      "final-2",
-      [{ messageId: "final-2", pageId: "page-design-1", title: "从流到结晶", revisions: [{ revision: 25, basedOnRevision: 24 }] }],
-    ],
-  ]);
+  const pageEditsByMessage = new Map([["final-2", [{ messageId: "final-2", pageId: "page-design-1", title: "从流到结晶", revisions: [{ revision: 25, basedOnRevision: 24 }] }]]]);
 
   const entries = foldCompletedTimeline(items, {
-    executions: [makeExecution({
-      sourceMessageId: "req-2",
-      startedAt: "2026-12-01T23:00:00.000Z",
-      finishedAt: "2026-12-01T23:00:45.000Z",
-      finalReply: { messageId: "final-2", committedAt: "2026-12-01T23:00:45.000Z" },
-    })],
-    pageEditsByMessage,
-    lastReadSequence: 10,
+    executions: [makeCompletedExec("req-2", "final-2", T(0, 45), { startedAt: T(0, 0) })],
+    pageEditsByMessage, lastReadSequence: 10,
   });
 
   assert.equal(entries.length, 1);
   assert.equal(entries[0].kind, "completed_task");
-  assert.deepEqual(entries[0].summary.pageLink, {
-    pageId: "page-design-1",
-    title: "从流到结晶",
-    section: "裁决",
-  });
+  assert.deepEqual(entries[0].summary.pageLink, { pageId: "page-design-1", title: "从流到结晶", section: "裁决" });
   assert.match(entries[0].summary.line, /（见「裁决」）/);
 });
 
@@ -248,26 +141,15 @@ test("Tier 2: non-contiguous PR opened, CI, merged, and release events collapse 
     makePrOpenedItem(2402, { sequence: 10, sentAt: "2026-12-01T22:00:00.000Z" }),
     makeItem({ messageId: "talk-1", sequence: 11, body: "正在跑 CI" }),
     makePrFactItem(2402, "ci_passed", { sequence: 12, sentAt: "2026-12-01T22:10:00.000Z" }),
-    makePrFactItem(2402, "reviewed", {
-      messageId: "review-2402",
-      sequence: 13,
-      body: "LGTM with one follow-up on waitingOn",
-      sentAt: "2026-12-01T22:12:00.000Z",
-    }),
+    makePrFactItem(2402, "reviewed", { messageId: "review-2402", sequence: 13, body: "LGTM with one follow-up on waitingOn", sentAt: "2026-12-01T22:12:00.000Z" }),
     makePrFactItem(2402, "merged", { sequence: 14, sentAt: "2026-12-01T22:15:00.000Z" }),
-    makeReleaseRunItem("Production Release xmatrix-v4.16.1-beta.58 #2402", 46771771194, undefined, {
-      sequence: 15,
-      sentAt: "2026-12-01T22:30:00.000Z",
-    }),
+    makeReleaseRunItem("Production Release xmatrix-v4.16.1-beta.58 #2402", 46771771194, undefined, { sequence: 15, sentAt: "2026-12-01T22:30:00.000Z" }),
   ];
 
   const entries = foldCompletedTimeline(items, { lastReadSequence: 20 });
   // 4 lifecycle events for #2402 become 1 row; talk-1 and review-2402 stay visible!
   assert.equal(entries.length, 3);
-  assert.equal(entries[0].kind, "item");
-  assert.equal(entries[0].item.messageId, "talk-1");
-  assert.equal(entries[1].kind, "item");
-  assert.equal(entries[1].item.messageId, "review-2402");
+  assert.deepEqual([entries[0].kind, entries[0].item.messageId, entries[1].kind, entries[1].item.messageId], ["item", "talk-1", "item", "review-2402"]);
   assert.equal(entries[2].kind, "pr_lifecycle");
   assert.equal(entries[2].id, "fold-pr:lambdalabshq/xmatrix#2402");
   assert.equal(entries[2].status, "released");
@@ -285,118 +167,44 @@ function foldSinglePr(items) {
 }
 
 test("Tier 2: PR with failed CI collapses duplicates into one row but stays marked needsAttention (expanded)", () => {
-  const entry = foldSinglePr([
-    makePrOpenedItem(2407, { sequence: 1 }),
-    makePrFactItem(2407, "ci_failed", { sequence: 2 }),
-  ]);
-  assert.equal(entry.status, "ci_failed");
-  assert.equal(entry.statusLabel, "CI 失败");
-  assert.equal(entry.needsAttention, true);
-  assert.equal(entry.collapsed, false);
+  const entry = foldSinglePr([makePrOpenedItem(2407, { sequence: 1 }), makePrFactItem(2407, "ci_failed", { sequence: 2 })]);
+  assert.deepEqual([entry.status, entry.statusLabel, entry.needsAttention, entry.collapsed], ["ci_failed", "CI 失败", true, false]);
 });
 
 test("Tier 3: running, pending approval, open questionnaire, active cursor, open CI, and unread tasks NEVER fold", () => {
-  // 1. Running execution stays expanded.
-  const runningItems = [
-    makeItem({ messageId: "req-run", sequence: 1, body: "修一下 CI" }),
-    makeItem({
-      messageId: "ack-run",
-      sequence: 2,
-      senderKind: "agent",
-      senderInstanceId: "inst-1",
-      author: "antigravity:1",
-      replyToMessageId: "req-run",
-      body: "收到",
-    }),
-  ];
-  const runningEntries = foldCompletedTimeline(runningItems, {
-    executions: [makeExecution({ sourceMessageId: "req-run", state: "running", finalReply: undefined })],
-    lastReadSequence: 100,
-  });
-  assert.equal(runningEntries.every((e) => e.kind === "item"), true);
-
-  // 2. Unsettled Norn approval card stays expanded.
-  const approvalItems = [
-    makeItem({ messageId: "req-app", sequence: 10, body: "发布 beta" }),
-    makeItem({
-      messageId: "card-app",
-      sequence: 11,
-      senderKind: "agent",
-      senderInstanceId: "inst-1",
-      author: "claude:7",
-      replyToMessageId: "req-app",
-      body: "请确认是否发布",
-      metadata: { nornRequest: { ref: "n1", verb: "confirm", holder: "@Daniel", holderUserId: "u1", text: "发布？" } },
-    }),
-  ];
-  const approvalEntries = foldCompletedTimeline(approvalItems, {
-    executions: [makeExecution({
-      sourceMessageId: "req-app",
-      finalReply: { messageId: "card-app", committedAt: "2026-12-01T23:01:00.000Z" },
-    })],
-    lastReadSequence: 100,
-  });
-  assert.equal(approvalEntries.every((e) => e.kind === "item"), true);
-
-  // 3. Active working cursor on any block of the task keeps it expanded.
   const cursorItems = [
     makeItem({ messageId: "req-cur", sequence: 20, body: "更新设计页" }),
-    makeItem({
-      messageId: "final-cur",
-      sequence: 21,
-      senderKind: "agent",
-      senderInstanceId: "inst-1",
-      author: "claude:7",
-      replyToMessageId: "req-cur",
-      body: "已更新完毕。",
-    }),
+    makeAgentItem({ messageId: "final-cur", sequence: 21, replyToMessageId: "req-cur", body: "已更新完毕。" }),
   ];
-  const cursorEntries = foldCompletedTimeline(cursorItems, {
-    executions: [makeExecution({
-      sourceMessageId: "req-cur",
-      finalReply: { messageId: "final-cur", committedAt: "2026-12-01T23:01:00.000Z" },
-    })],
-    activeWorkingPresence: [{
-      actor: { kind: "agent", id: "inst-1", name: "claude:7" },
-      blockId: "final-cur",
-      verb: "editing",
-      since: 1000,
-    }],
-    lastReadSequence: 100,
-  });
-  assert.equal(cursorEntries.every((e) => e.kind === "item"), true);
-
-  // 4. Unread task (`sequence > lastReadSequence`) stays expanded.
-  const unreadEntries = foldCompletedTimeline(cursorItems, {
-    executions: [makeExecution({
-      sourceMessageId: "req-cur",
-      finalReply: { messageId: "final-cur", committedAt: "2026-12-01T23:01:00.000Z" },
-    })],
-    lastReadSequence: 20, // sequence 21 is unread!
-  });
-  assert.equal(unreadEntries.every((e) => e.kind === "item"), true);
+  const noFoldCases = [
+    // 1. Running execution stays expanded.
+    { name: "running", items: [makeItem({ messageId: "req-run", sequence: 1, body: "修一下 CI" }),
+      makeAgentItem({ messageId: "ack-run", sequence: 2, author: "antigravity:1", replyToMessageId: "req-run", body: "收到" })],
+      opts: { executions: [makeExecution({ sourceMessageId: "req-run", state: "running", finalReply: undefined })], lastReadSequence: 100 } },
+    // 2. Unsettled Norn approval card stays expanded.
+    { name: "approval", items: [makeItem({ messageId: "req-app", sequence: 10, body: "发布 beta" }),
+      makeAgentItem({ messageId: "card-app", sequence: 11, replyToMessageId: "req-app", body: "请确认是否发布",
+        metadata: { nornRequest: { ref: "n1", verb: "confirm", holder: "@Daniel", holderUserId: "u1", text: "发布？" } } })],
+      opts: { executions: [makeCompletedExec("req-app", "card-app")], lastReadSequence: 100 } },
+    // 3. Active working cursor on any block of the task keeps it expanded.
+    { name: "active cursor", items: cursorItems,
+      opts: { executions: [makeCompletedExec("req-cur", "final-cur")],
+        activeWorkingPresence: [{ actor: { kind: "agent", id: "inst-1", name: "claude:7" }, blockId: "final-cur", verb: "editing", since: 1000 }],
+        lastReadSequence: 100 } },
+    // 4. Unread task (`sequence > lastReadSequence`) stays expanded.
+    { name: "unread", items: cursorItems, opts: { executions: [makeCompletedExec("req-cur", "final-cur")], lastReadSequence: 20 } },
+  ];
+  for (const { name, items, opts } of noFoldCases) {
+    assert.equal(foldCompletedTimeline(items, opts).every((e) => e.kind === "item"), true, name);
+  }
 
   // 5. Task referencing an open PR (CI not yet passed/merged) stays expanded.
   const openCiItems = [
     makeItem({ messageId: "req-ci", sequence: 30, body: "开 PR 修复光标" }),
     makePrOpenedItem(2499, { sequence: 31 }),
-    makeItem({
-      messageId: "final-ci",
-      sequence: 32,
-      senderKind: "agent",
-      senderInstanceId: "inst-1",
-      author: "antigravity:1",
-      replyToMessageId: "req-ci",
-      body: "已开 PR LambdaLabsHQ/xmatrix#2499，等 CI 绿。",
-    }),
+    makeAgentItem({ messageId: "final-ci", sequence: 32, author: "antigravity:1", replyToMessageId: "req-ci", body: "已开 PR LambdaLabsHQ/xmatrix#2499，等 CI 绿。" }),
   ];
-  const openCiEntries = foldCompletedTimeline(openCiItems, {
-    executions: [makeExecution({
-      sourceMessageId: "req-ci",
-      finalReply: { messageId: "final-ci", committedAt: "2026-12-01T23:01:00.000Z" },
-    })],
-    lastReadSequence: 100,
-  });
+  const openCiEntries = foldCompletedTimeline(openCiItems, { executions: [makeCompletedExec("req-ci", "final-ci")], lastReadSequence: 100 });
   assert.equal(openCiEntries.some((e) => e.kind === "completed_task"), false);
 });
 
@@ -407,56 +215,32 @@ test("Simulation: 120-block multi-agent channel with 8 PRs and 20 completed task
 
   // 20 completed tasks (each = 1 request + 1 ack + 1 work + 1 conclusion = 80 blocks).
   for (let t = 1; t <= 20; t += 1) {
-    const reqId = `req-${t}`;
-    const ackId = `ack-${t}`;
-    const workId = `work-${t}`;
-    const finId = `fin-${t}`;
-    const inst = `inst-${(t % 3) + 1}`;
+    const reqId = `req-${t}`, finId = `fin-${t}`, slot = (t % 3) + 1, inst = `inst-${slot}`;
     const start = new Date(Date.UTC(2026, 11, 1, 20, t, 0)).toISOString();
     const end = new Date(Date.UTC(2026, 11, 1, 20, t + 1, 30)).toISOString();
     items.push(
       makeItem({ messageId: reqId, sequence: seq++, body: `任务 #${t}：实现功能模块 ${t}。`, sentAt: start }),
-      makeItem({ messageId: ackId, sequence: seq++, senderKind: "agent", senderInstanceId: inst, author: `ag:${(t % 3) + 1}`, replyToMessageId: reqId, body: "收到", sentAt: start }),
-      makeWorkItem({ messageId: workId, sequence: seq++, senderInstanceId: inst, sentAt: start }),
-      makeItem({ messageId: finId, sequence: seq++, senderKind: "agent", senderInstanceId: inst, author: `ag:${(t % 3) + 1}`, replyToMessageId: reqId, body: `模块 ${t} 已完成并通过测试。`, sentAt: end }),
+      makeAgentItem({ messageId: `ack-${t}`, sequence: seq++, senderInstanceId: inst, author: `ag:${slot}`, replyToMessageId: reqId, body: "收到", sentAt: start }),
+      makeWorkItem({ messageId: `work-${t}`, sequence: seq++, senderInstanceId: inst, sentAt: start }),
+      makeAgentItem({ messageId: finId, sequence: seq++, senderInstanceId: inst, author: `ag:${slot}`, replyToMessageId: reqId, body: `模块 ${t} 已完成并通过测试。`, sentAt: end }),
     );
-    executions.push(makeExecution({
-      id: `ex-${t}`,
-      sourceMessageId: reqId,
-      instanceId: inst,
-      agentName: "antigravity",
-      channelInstanceId: String((t % 3) + 1),
-      startedAt: start,
-      finishedAt: end,
-      updatedAt: end,
-      finalReply: { messageId: finId, committedAt: end },
-    }));
+    executions.push(makeCompletedExec(reqId, finId, end, { id: `ex-${t}`, instanceId: inst, agentName: "antigravity", channelInstanceId: String(slot), startedAt: start }));
   }
 
   // 8 PRs x 3 lifecycle events each (opened, ci_passed, merged) = 24 blocks.
   for (let p = 1; p <= 8; p += 1) {
     const prNum = 2400 + p;
-    items.push(
-      makePrOpenedItem(prNum, { sequence: seq++ }),
-      makePrFactItem(prNum, "ci_passed", { sequence: seq++ }),
-      makePrFactItem(prNum, "merged", { sequence: seq++ }),
-    );
+    items.push(makePrOpenedItem(prNum, { sequence: seq++ }), makePrFactItem(prNum, "ci_passed", { sequence: seq++ }), makePrFactItem(prNum, "merged", { sequence: seq++ }));
   }
 
   // 1 active unfinished task (2 blocks) + 1 unread message (1 block) = 3 blocks.
   const readWatermark = seq + 1;
   items.push(
     makeItem({ messageId: "req-live", sequence: seq++, body: "正在做的第 21 件事" }),
-    makeItem({ messageId: "ack-live", sequence: seq++, senderKind: "agent", senderInstanceId: "inst-live", author: "antigravity:8", replyToMessageId: "req-live", body: "收到，正在走查" }),
+    makeAgentItem({ messageId: "ack-live", sequence: seq++, senderInstanceId: "inst-live", author: "antigravity:8", replyToMessageId: "req-live", body: "收到，正在走查" }),
     makeItem({ messageId: "unread-msg", sequence: seq++, body: "刚发的未读消息" }),
   );
-  executions.push(makeExecution({
-    id: "ex-live",
-    sourceMessageId: "req-live",
-    instanceId: "inst-live",
-    state: "running",
-    finalReply: undefined,
-  }));
+  executions.push(makeExecution({ id: "ex-live", sourceMessageId: "req-live", instanceId: "inst-live", state: "running", finalReply: undefined }));
 
   assert.equal(items.length, 107);
   const folded = foldCompletedTimeline(items, { executions, lastReadSequence: readWatermark });
@@ -470,76 +254,40 @@ test("Simulation: 120-block multi-agent channel with 8 PRs and 20 completed task
 test("helpers: extractLeadSentence and formatAutoFoldDuration handle markdown, mentions, and boundaries", () => {
   assert.equal(extractLeadSentence("@claude:7 **看下这个** PR 吧。第二句不显示。", 40), "看下这个 PR 吧。");
   assert.equal(extractLeadSentence("[result] Interrupted @antigravity:1\n实际结论在这里。", 40), "实际结论在这里。");
-  assert.equal(formatAutoFoldDuration(12_400), "12s");
-  assert.equal(formatAutoFoldDuration(210_000), "3m 30s");
-  assert.equal(formatAutoFoldDuration(720_000), "12m");
-  assert.equal(formatAutoFoldDuration(3_900_000), "1h 5m");
+  for (const [ms, expected] of [[12_400, "12s"], [210_000, "3m 30s"], [720_000, "12m"], [3_900_000, "1h 5m"]]) {
+    assert.equal(formatAutoFoldDuration(ms), expected);
+  }
 });
 
 test("P1-9: release train workflow run without PR number folds onto its PR by merge commit SHA", () => {
-  const items = [
+  const entry = foldSinglePr([
     makePrOpenedItem(2402, { sequence: 1 }),
     makePrFactItem(2402, "merged", {
-      sequence: 2,
-      body: "Merged LambdaLabsHQ/xmatrix#2402 at a708f3429d86",
+      sequence: 2, body: "Merged LambdaLabsHQ/xmatrix#2402 at a708f3429d86",
       metadata: {
         xmatrixGitHubPullRequest: {
-          event: "merged",
-          repository: "LambdaLabsHQ/xmatrix",
-          number: 2402,
-          url: "https://github.com/LambdaLabsHQ/xmatrix/pull/2402",
-          title: "Working cursor",
+          event: "merged", repository: "LambdaLabsHQ/xmatrix", number: 2402,
+          url: "https://github.com/LambdaLabsHQ/xmatrix/pull/2402", title: "Working cursor",
           mergeCommitSha: "a708f3429d86d3331335cfc826943f1acf42a481",
         },
       },
     }),
     makeReleaseRunItem("Production Release train from a708f34", 46770210583, 4514, { sequence: 3 }),
-  ];
-
-  const entry = foldSinglePr(items);
-  assert.equal(entry.id, "fold-pr:lambdalabshq/xmatrix#2402");
-  assert.equal(entry.status, "released");
-  assert.equal(entry.items.length, 3);
+  ]);
+  assert.deepEqual([entry.id, entry.status, entry.items.length], ["fold-pr:lambdalabshq/xmatrix#2402", "released", 3]);
 });
 
 test("P2-11: bare [result] Interrupted receipt folds into its task's processItems instead of sitting exposed in prose", () => {
-  const receipt = makeItem({
-    messageId: "rcpt-1",
-    sequence: 2,
-    senderKind: "system",
-    senderId: "xmatrix",
-    author: "xMatrix",
-    replyToMessageId: "req-r1",
-    body: "[result] Interrupted @antigravity:1",
-    sentAt: "2026-12-01T23:00:02.000Z",
-  });
+  const receipt = makeItem({ messageId: "rcpt-1", sequence: 2, senderKind: "system", senderId: "xmatrix", author: "xMatrix", replyToMessageId: "req-r1", body: "[result] Interrupted @antigravity:1", sentAt: T(0, 2) });
   assert.equal(isBareReceiptItem(receipt), true);
 
   const items = [
     makeItem({ messageId: "req-r1", sequence: 1, body: "先改一下顺序" }),
     receipt,
-    makeItem({
-      messageId: "fin-r1",
-      sequence: 3,
-      senderKind: "agent",
-      senderInstanceId: "inst-1",
-      author: "claude:7",
-      replyToMessageId: "req-r1",
-      body: "顺序已调整完毕。",
-      sentAt: "2026-12-01T23:00:30.000Z",
-    }),
+    makeAgentItem({ messageId: "fin-r1", sequence: 3, replyToMessageId: "req-r1", body: "顺序已调整完毕。", sentAt: T(0, 30) }),
   ];
 
-  const entries = foldCompletedTimeline(items, {
-    executions: [makeExecution({
-      sourceMessageId: "req-r1",
-      startedAt: "2026-12-01T23:00:00.000Z",
-      finishedAt: "2026-12-01T23:00:30.000Z",
-      finalReply: { messageId: "fin-r1", committedAt: "2026-12-01T23:00:30.000Z" },
-    })],
-    lastReadSequence: 10,
-  });
-
+  const entries = foldCompletedTimeline(items, { executions: [makeCompletedExec("req-r1", "fin-r1", T(0, 30), { startedAt: T(0, 0) })], lastReadSequence: 10 });
   assert.equal(entries.length, 1);
   assert.equal(entries[0].kind, "completed_task");
   assert.deepEqual(entries[0].processItems.map((i) => i.messageId), ["rcpt-1"]);
@@ -547,108 +295,40 @@ test("P2-11: bare [result] Interrupted receipt folds into its task's processItem
 
 test("P0-3: summarizeChangesSince distinguishes newly added blocks and edited old blocks with a jumpable list", () => {
   const items = [
-    makeItem({
-      messageId: "old-untouched",
-      sequence: 10,
-      body: "很早以前的结论。",
-      sentAt: "2026-12-01T22:00:00.000Z",
-    }),
-    makeItem({
-      messageId: "old-edited",
-      sequence: 20,
-      senderKind: "agent",
-      author: "claude:7",
-      body: "现状表（已原地更新至 beta.58）。",
-      sentAt: "2026-12-01T22:30:00.000Z",
-      editedAt: "2026-12-01T23:45:00.000Z",
-    }),
-    makeItem({
-      messageId: "new-1",
-      sequence: 51,
-      senderKind: "agent",
-      author: "antigravity:1",
-      body: "#2407 已合并并触发 hub beta 发布。",
-      sentAt: "2026-12-01T23:58:00.000Z",
-    }),
-    makeItem({
-      messageId: "new-2",
-      sequence: 52,
-      senderKind: "user",
-      author: "Daniel",
-      body: "好，继续。",
-      sentAt: "2026-12-01T23:59:00.000Z",
-    }),
+    makeItem({ messageId: "old-untouched", sequence: 10, body: "很早以前的结论。", sentAt: "2026-12-01T22:00:00.000Z" }),
+    makeAgentItem({ messageId: "old-edited", sequence: 20, body: "现状表（已原地更新至 beta.58）。", sentAt: "2026-12-01T22:30:00.000Z", editedAt: T(45, 0) }),
+    makeAgentItem({ messageId: "new-1", sequence: 51, author: "antigravity:1", body: "#2407 已合并并触发 hub beta 发布。", sentAt: T(58, 0) }),
+    makeItem({ messageId: "new-2", sequence: 52, body: "好，继续。", sentAt: T(59, 0) }),
   ];
 
-  const diff = summarizeChangesSince(items, {
-    lastReadSequence: 50,
-    lastReadAt: "2026-12-01T23:30:00.000Z",
-  });
-
-  assert.equal(diff.addedCount, 2);
-  assert.equal(diff.editedCount, 1);
-  assert.equal(diff.totalCount, 3);
-  assert.equal(diff.summaryLine, "你离开后：新增 2 块，改动 1 块");
+  const diff = summarizeChangesSince(items, { lastReadSequence: 50, lastReadAt: T(30, 0) });
+  assert.deepEqual([diff.addedCount, diff.editedCount, diff.totalCount, diff.summaryLine], [2, 1, 3, "你离开后：新增 2 块，改动 1 块"]);
   assert.equal(diff.blockChangeKindById.get("old-untouched"), undefined);
   assert.equal(diff.blockChangeKindById.get("old-edited"), "edited");
   assert.equal(diff.blockChangeKindById.get("new-1"), "added");
   assert.equal(diff.blockChangeKindById.get("new-2"), "added");
-  assert.deepEqual(diff.jumpList.map((entry) => [entry.kind, entry.blockId]), [
-    ["edited", "old-edited"],
-    ["added", "new-1"],
-    ["added", "new-2"],
-  ]);
+  assert.deepEqual(diff.jumpList.map((e) => [e.kind, e.blockId]), [["edited", "old-edited"], ["added", "new-1"], ["added", "new-2"]]);
 
-  const emptyDiff = summarizeChangesSince(items.slice(0, 1), {
-    lastReadSequence: 50,
-    lastReadAt: "2026-12-01T23:30:00.000Z",
-  });
+  const emptyDiff = summarizeChangesSince(items.slice(0, 1), { lastReadSequence: 50, lastReadAt: T(30, 0) });
   assert.equal(emptyDiff.totalCount, 0);
   assert.equal(emptyDiff.summaryLine, undefined);
 });
 
 test("Timeline adapter: applyAutoFoldToTimelineRows respects multi_event PR mode, requireExecutionOrProcess, and #2418 documentProvenance", () => {
   // Single PR row stays untouched under multi_event mode; 2+ non-contiguous PR rows collapse.
-  const singlePr = makePrOpenedItem(3043, { sequence: 1 });
-  const multiPrOpen = makePrOpenedItem(2402, { sequence: 2 });
-  const chat = makeItem({ messageId: "chat-1", sequence: 3, body: "先看下其他事" });
-  const multiPrMerged = makePrFactItem(2402, "merged", { sequence: 4 });
-  const simpleQ = makeItem({ messageId: "q-1", sequence: 5, body: "简短提问" });
-  const simpleA = makeItem({
-    messageId: "a-1",
-    sequence: 6,
-    senderKind: "agent",
-    senderInstanceId: "inst-1",
-    author: "claude:7",
-    replyToMessageId: "q-1",
-    body: "直接结论",
-  });
   const provPrompt = makeItem({ messageId: "prov-q", sequence: 7, body: "修下光标" });
-  const provAnswer = makeItem({
-    messageId: "prov-a",
-    sequence: 8,
-    senderKind: "agent",
-    senderInstanceId: "inst-1",
-    author: "antigravity:1",
-    documentProvenance: provPrompt,
-    body: "工作光标已修好并验证。",
-    sentAt: "2026-12-01T23:02:00.000Z",
+  const rows = applyAutoFoldToTimelineRows([
+    makePrOpenedItem(3043, { sequence: 1 }),
+    makePrOpenedItem(2402, { sequence: 2 }),
+    makeItem({ messageId: "chat-1", sequence: 3, body: "先看下其他事" }),
+    makePrFactItem(2402, "merged", { sequence: 4 }),
+    makeItem({ messageId: "q-1", sequence: 5, body: "简短提问" }),
+    makeAgentItem({ messageId: "a-1", sequence: 6, replyToMessageId: "q-1", body: "直接结论" }),
+    makeAgentItem({ messageId: "prov-a", sequence: 8, author: "antigravity:1", documentProvenance: provPrompt, body: "工作光标已修好并验证。", sentAt: T(2, 0) }),
+  ], {
+    executions: [makeCompletedExec("prov-q", "prov-a", T(2, 0), { startedAt: T(0, 0) })],
+    lastReadSequence: 20, prCollapseMode: "multi_event", requireExecutionOrProcess: true,
   });
-
-  const rows = applyAutoFoldToTimelineRows(
-    [singlePr, multiPrOpen, chat, multiPrMerged, simpleQ, simpleA, provAnswer],
-    {
-      executions: [makeExecution({
-        sourceMessageId: "prov-q",
-        startedAt: "2026-12-01T23:00:00.000Z",
-        finishedAt: "2026-12-01T23:02:00.000Z",
-        finalReply: { messageId: "prov-a", committedAt: "2026-12-01T23:02:00.000Z" },
-      })],
-      lastReadSequence: 20,
-      prCollapseMode: "multi_event",
-      requireExecutionOrProcess: true,
-    },
-  );
 
   // singlePr stays native, multiPr collapses into 1 row, simpleQ/simpleA stay untouched, provAnswer folds!
   assert.equal(rows.length, 6);
@@ -666,49 +346,12 @@ test("Timeline adapter: applyAutoFoldToTimelineRows respects multi_event PR mode
 test("Agent-initiated execution-backed tasks fold with plain-text initiator prefix, while execution-less Agent chatter stays unfolded", () => {
   // 1. Agent claude:7 delegates to antigravity:1 with execution record -> folds with "claude:7: ..." and actor "antigravity:1".
   const delegatedItems = [
-    makeItem({
-      messageId: "dispatch-1",
-      sequence: 1,
-      senderKind: "agent",
-      senderId: "agent-claude",
-      senderInstanceId: "inst-claude-7",
-      author: "claude:7",
-      body: "@antigravity:1 请把跨事折叠模块接进时间线，开 PR 贴号。",
-      sentAt: "2026-12-01T23:00:00.000Z",
-    }),
-    makeItem({
-      messageId: "dispatch-ack",
-      sequence: 2,
-      senderKind: "agent",
-      senderId: "agent-ag",
-      senderInstanceId: "inst-ag-1",
-      author: "antigravity:1",
-      replyToMessageId: "dispatch-1",
-      body: "收到",
-      sentAt: "2026-12-01T23:00:05.000Z",
-    }),
-    makeItem({
-      messageId: "dispatch-final",
-      sequence: 3,
-      senderKind: "agent",
-      senderId: "agent-ag",
-      senderInstanceId: "inst-ag-1",
-      author: "antigravity:1",
-      replyToMessageId: "dispatch-1",
-      body: "PR #2427 已开，16/16 E2E 全绿。",
-      sentAt: "2026-12-01T23:04:00.000Z",
-    }),
+    makeAgentItem({ messageId: "dispatch-1", sequence: 1, senderInstanceId: "inst-claude-7", body: "@antigravity:1 请把跨事折叠模块接进时间线，开 PR 贴号。", sentAt: T(0, 0) }),
+    makeAgentItem({ messageId: "dispatch-ack", sequence: 2, senderId: "agent-ag", senderInstanceId: "inst-ag-1", author: "antigravity:1", replyToMessageId: "dispatch-1", body: "收到", sentAt: T(0, 5) }),
+    makeAgentItem({ messageId: "dispatch-final", sequence: 3, senderId: "agent-ag", senderInstanceId: "inst-ag-1", author: "antigravity:1", replyToMessageId: "dispatch-1", body: "PR #2427 已开，16/16 E2E 全绿。", sentAt: T(4, 0) }),
   ];
   const delegated = foldCompletedTimeline(delegatedItems, {
-    executions: [makeExecution({
-      sourceMessageId: "dispatch-1",
-      instanceId: "inst-ag-1",
-      agentName: "antigravity",
-      channelInstanceId: "1",
-      startedAt: "2026-12-01T23:00:02.000Z",
-      finishedAt: "2026-12-01T23:04:00.000Z",
-      finalReply: { messageId: "dispatch-final", committedAt: "2026-12-01T23:04:00.000Z" },
-    })],
+    executions: [makeCompletedExec("dispatch-1", "dispatch-final", T(4, 0), { instanceId: "inst-ag-1", agentName: "antigravity", channelInstanceId: "1", startedAt: T(0, 2) })],
     lastReadSequence: 20,
   });
   assert.equal(delegated.length, 1);
@@ -716,10 +359,7 @@ test("Agent-initiated execution-backed tasks fold with plain-text initiator pref
   assert.equal(delegated[0].id, "fold-task:dispatch-1");
   assert.equal(delegated[0].summary.requestLead, "claude:7: 请把跨事折叠模块接进时间线，开 PR 贴号。");
   assert.deepEqual(delegated[0].summary.actors, ["antigravity:1"]);
-  assert.equal(
-    delegated[0].summary.line,
-    "claude:7: 请把跨事折叠模块接进时间线，开 PR 贴号。 → PR #2427 已开，16/16 E2E 全绿。 · antigravity:1 · 4m",
-  );
+  assert.equal(delegated[0].summary.line, "claude:7: 请把跨事折叠模块接进时间线，开 PR 贴号。 → PR #2427 已开，16/16 E2E 全绿。 · antigravity:1 · 4m");
 
   // 2. Without execution records, Agent-to-Agent replies NEVER fold (fallback stays human-only).
   const fallbackChatter = foldCompletedTimeline(delegatedItems, { lastReadSequence: 20 });
@@ -730,139 +370,37 @@ test("Agent-initiated execution-backed tasks fold with plain-text initiator pref
 test("Dual-role message (conclusion of Task A AND root of Task B) belongs to Task B; Task A uses prior substantive reply or stays unfolded", () => {
   // Case A: Task A has an earlier substantive reply (a-mid) before dual-role message (dual-msg).
   // Both Task A (request -> a-mid) and Task B (dual-msg -> b-final) fold cleanly without swallowing dual-msg!
-  const withPriorItems = [
+  const withPrior = foldCompletedTimeline([
     makeItem({ messageId: "a-req", sequence: 1, body: "先做第一阶段的走查报告。" }),
-    makeItem({
-      messageId: "a-mid",
-      sequence: 2,
-      senderKind: "agent",
-      senderInstanceId: "inst-claude-7",
-      author: "claude:7",
-      replyToMessageId: "a-req",
-      body: "第一阶段 11 条卡点已整理完毕。",
-      sentAt: "2026-12-01T23:01:00.000Z",
-    }),
-    makeItem({
-      messageId: "dual-msg",
-      sequence: 3,
-      senderKind: "agent",
-      senderInstanceId: "inst-claude-7",
-      author: "claude:7",
-      replyToMessageId: "a-req",
-      body: "@antigravity:8 走查收尾完毕，请接下右栏和工作光标收口 PR。",
-      sentAt: "2026-12-01T23:02:00.000Z",
-    }),
-    makeItem({
-      messageId: "b-final",
-      sequence: 4,
-      senderKind: "agent",
-      senderInstanceId: "inst-ag-8",
-      author: "antigravity:8",
-      replyToMessageId: "dual-msg",
-      body: "PR #2420 已开并通过全量测试。",
-      sentAt: "2026-12-01T23:05:00.000Z",
-    }),
-  ];
-  const withPrior = foldCompletedTimeline(withPriorItems, {
+    makeAgentItem({ messageId: "a-mid", sequence: 2, senderInstanceId: "inst-claude-7", replyToMessageId: "a-req", body: "第一阶段 11 条卡点已整理完毕。", sentAt: T(1, 0) }),
+    makeAgentItem({ messageId: "dual-msg", sequence: 3, senderInstanceId: "inst-claude-7", replyToMessageId: "a-req", body: "@antigravity:8 走查收尾完毕，请接下右栏和工作光标收口 PR。", sentAt: T(2, 0) }),
+    makeAgentItem({ messageId: "b-final", sequence: 4, senderInstanceId: "inst-ag-8", author: "antigravity:8", replyToMessageId: "dual-msg", body: "PR #2420 已开并通过全量测试。", sentAt: T(5, 0) }),
+  ], {
     executions: [
-      makeExecution({
-        id: "ex-a",
-        sourceMessageId: "a-req",
-        instanceId: "inst-claude-7",
-        agentName: "claude",
-        channelInstanceId: "7",
-        startedAt: "2026-12-01T23:00:01.000Z",
-        finishedAt: "2026-12-01T23:02:00.000Z",
-        finalReply: { messageId: "dual-msg", committedAt: "2026-12-01T23:02:00.000Z" },
-      }),
-      makeExecution({
-        id: "ex-b",
-        sourceMessageId: "dual-msg",
-        instanceId: "inst-ag-8",
-        agentName: "antigravity",
-        channelInstanceId: "8",
-        startedAt: "2026-12-01T23:02:01.000Z",
-        finishedAt: "2026-12-01T23:05:00.000Z",
-        finalReply: { messageId: "b-final", committedAt: "2026-12-01T23:05:00.000Z" },
-      }),
+      makeCompletedExec("a-req", "dual-msg", T(2, 0), { id: "ex-a", instanceId: "inst-claude-7", startedAt: T(0, 1) }),
+      makeCompletedExec("dual-msg", "b-final", T(5, 0), { id: "ex-b", instanceId: "inst-ag-8", agentName: "antigravity", channelInstanceId: "8", startedAt: T(2, 1) }),
     ],
     lastReadSequence: 20,
   });
   assert.equal(withPrior.length, 2);
-  assert.equal(withPrior[0].kind, "completed_task");
-  assert.equal(withPrior[0].id, "fold-task:a-req");
-  assert.equal(withPrior[0].conclusion.messageId, "a-mid");
+  assert.deepEqual([withPrior[0].kind, withPrior[0].id, withPrior[0].conclusion.messageId], ["completed_task", "fold-task:a-req", "a-mid"]);
   assert.deepEqual(withPrior[0].items.map((i) => i.messageId), ["a-req", "a-mid"]);
-  assert.equal(withPrior[1].kind, "completed_task");
-  assert.equal(withPrior[1].id, "fold-task:dual-msg");
-  assert.equal(withPrior[1].request.messageId, "dual-msg");
-  assert.equal(withPrior[1].conclusion.messageId, "b-final");
+  assert.deepEqual([withPrior[1].kind, withPrior[1].id, withPrior[1].request.messageId, withPrior[1].conclusion.messageId], ["completed_task", "fold-task:dual-msg", "dual-msg", "b-final"]);
 
   // Case B: Task A has NO substantive reply before dual-msg (only an ack) -> Task A stays unfolded, Task B folds!
-  const withoutPriorItems = [
+  const withoutPrior = foldCompletedTimeline([
     makeItem({ messageId: "c-req", sequence: 10, body: "确认一下方案。" }),
-    makeItem({
-      messageId: "c-ack",
-      sequence: 11,
-      senderKind: "agent",
-      senderInstanceId: "inst-claude-7",
-      author: "claude:7",
-      replyToMessageId: "c-req",
-      body: "收到",
-      sentAt: "2026-12-01T23:10:05.000Z",
-    }),
-    makeItem({
-      messageId: "dual-only",
-      sequence: 12,
-      senderKind: "agent",
-      senderInstanceId: "inst-claude-7",
-      author: "claude:7",
-      replyToMessageId: "c-req",
-      body: "@antigravity:1 方案通过，请开始实现跨事折叠。",
-      sentAt: "2026-12-01T23:11:00.000Z",
-    }),
-    makeItem({
-      messageId: "d-final",
-      sequence: 13,
-      senderKind: "agent",
-      senderInstanceId: "inst-ag-1",
-      author: "antigravity:1",
-      replyToMessageId: "dual-only",
-      body: "已实现并开 PR #2427。",
-      sentAt: "2026-12-01T23:14:00.000Z",
-    }),
-  ];
-  const withoutPrior = foldCompletedTimeline(withoutPriorItems, {
+    makeAgentItem({ messageId: "c-ack", sequence: 11, senderInstanceId: "inst-claude-7", replyToMessageId: "c-req", body: "收到", sentAt: T(10, 5) }),
+    makeAgentItem({ messageId: "dual-only", sequence: 12, senderInstanceId: "inst-claude-7", replyToMessageId: "c-req", body: "@antigravity:1 方案通过，请开始实现跨事折叠。", sentAt: T(11, 0) }),
+    makeAgentItem({ messageId: "d-final", sequence: 13, senderInstanceId: "inst-ag-1", author: "antigravity:1", replyToMessageId: "dual-only", body: "已实现并开 PR #2427。", sentAt: T(14, 0) }),
+  ], {
     executions: [
-      makeExecution({
-        id: "ex-c",
-        sourceMessageId: "c-req",
-        instanceId: "inst-claude-7",
-        agentName: "claude",
-        channelInstanceId: "7",
-        startedAt: "2026-12-01T23:10:01.000Z",
-        finishedAt: "2026-12-01T23:11:00.000Z",
-        finalReply: { messageId: "dual-only", committedAt: "2026-12-01T23:11:00.000Z" },
-      }),
-      makeExecution({
-        id: "ex-d",
-        sourceMessageId: "dual-only",
-        instanceId: "inst-ag-1",
-        agentName: "antigravity",
-        channelInstanceId: "1",
-        startedAt: "2026-12-01T23:11:01.000Z",
-        finishedAt: "2026-12-01T23:14:00.000Z",
-        finalReply: { messageId: "d-final", committedAt: "2026-12-01T23:14:00.000Z" },
-      }),
+      makeCompletedExec("c-req", "dual-only", T(11, 0), { id: "ex-c", instanceId: "inst-claude-7", startedAt: T(10, 1) }),
+      makeCompletedExec("dual-only", "d-final", T(14, 0), { id: "ex-d", instanceId: "inst-ag-1", agentName: "antigravity", channelInstanceId: "1", startedAt: T(11, 1) }),
     ],
     lastReadSequence: 20,
   });
   assert.equal(withoutPrior.length, 3);
-  assert.equal(withoutPrior[0].kind, "item");
-  assert.equal(withoutPrior[0].item.messageId, "c-req");
-  assert.equal(withoutPrior[1].kind, "item");
-  assert.equal(withoutPrior[1].item.messageId, "c-ack");
-  assert.equal(withoutPrior[2].kind, "completed_task");
-  assert.equal(withoutPrior[2].id, "fold-task:dual-only");
-  assert.equal(withoutPrior[2].conclusion.messageId, "d-final");
+  assert.deepEqual([withoutPrior[0].kind, withoutPrior[0].item.messageId, withoutPrior[1].kind, withoutPrior[1].item.messageId], ["item", "c-req", "item", "c-ack"]);
+  assert.deepEqual([withoutPrior[2].kind, withoutPrior[2].id, withoutPrior[2].conclusion.messageId], ["completed_task", "fold-task:dual-only", "d-final"]);
 });
