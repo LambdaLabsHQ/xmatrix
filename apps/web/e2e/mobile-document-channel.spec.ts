@@ -5,6 +5,29 @@ import { E2E_CHANNEL, E2E_MOBILE_CONTEXT, routeHumanSocket, type HumanSocketFram
 
 test.use({ ...E2E_MOBILE_CONTEXT });
 
+function emitMobileCursor(
+  send: (frame: Record<string, unknown>) => void,
+  inst: { id: string; label: string },
+  blockId: string,
+  verb: string,
+  object: string,
+  ageMs: number,
+  waitingOnViewer = false,
+) {
+  send({
+    type: "working_presence",
+    channelId: E2E_CHANNEL.id,
+    record: {
+      actor: { kind: "agent", id: inst.id, name: inst.label },
+      blockId,
+      verb,
+      object,
+      ...(waitingOnViewer ? { waitingOn: { kind: "user", id: "e2e-user" } } : {}),
+      since: Date.now() - ageMs,
+    },
+  });
+}
+
 test("mobile document channel: idle hides run bar, generous margins, working cursor bar/sheet, off-viewport counters, inline provenance & Write Here", async ({ page }, testInfo) => {
   const space = workingAgentsSpace(2, "live", { focusedInstances: 2 });
   // Start both instances idle ("online") so Step 1 verifies the idle zero-pixel Run status bar rule.
@@ -58,26 +81,10 @@ test("mobile document channel: idle hides run bar, generous margins, working cur
   expect(rowMetrics.pr).toBeGreaterThanOrEqual(26);
   await page.screenshot({ path: testInfo.outputPath("mobile-01-idle.png") });
 
-  const emitCursor = (idx: number, blockId: string, verb: string, object: string, ageMs: number, waitingOnViewer = false) => {
-    const inst = space.agents[idx]!.instances[0]!;
-    send({
-      type: "working_presence",
-      channelId: E2E_CHANNEL.id,
-      record: {
-        actor: { kind: "agent", id: inst.id, name: inst.label },
-        blockId,
-        verb,
-        object,
-        ...(waitingOnViewer ? { waitingOn: { kind: "user", id: "e2e-user" } } : {}),
-        since: Date.now() - ageMs,
-      },
-    });
-  };
-
   // 2. Active working agent off-viewport above + another agent waiting on viewer at bottom:
   //    top Run bar appears in brass priority ("1 waiting · +1"), viewport does NOT auto-jump.
-  emitCursor(0, topOldId, "editing", "工作光标", 18_000);
-  emitCursor(1, bottomId, "waiting", "批准发布", 45_000, true);
+  emitMobileCursor(send, space.agents[0]!.instances[0]!, topOldId, "editing", "工作光标", 18_000);
+  emitMobileCursor(send, space.agents[1]!.instances[0]!, bottomId, "waiting", "批准发布", 45_000, true);
 
   const runBar = page.getByTestId("mobile-run-status-bar");
   await expect(runBar).toBeVisible();
@@ -149,4 +156,166 @@ test("mobile document channel: idle hides run bar, generous margins, working cur
   // Decision #3: automatically returns to tail draft after sending.
   await expect(targetBanner).toHaveCount(0);
   await expect(page.locator("[data-mobile-write-target='true']")).toHaveCount(0);
+});
+
+test("mobile 390x844 with 1 pending approval card keeps >=60% readable prose, scrolls summary out of fixed chrome, opens approval sheet, and stays aligned at tail", async ({ page }, testInfo) => {
+  await page.setViewportSize({ width: 390, height: 844 });
+  const space = workingAgentsSpace(2, "approval", { focusedInstances: 2 });
+  space.channels[0]!.summary = "Architecture alignment, release verification, and mobile readability checklist for this channel.";
+  const history = channelHistory(24, "apv", (row) => (
+    `Section ${row}: Mobile document channel paragraph verifying readable viewport height, scrolling summary plaque, and collapsed pending approval bar.`
+  ));
+  const topOldId = history[2]!.messageId;
+  const bottomId = history[history.length - 1]!.messageId;
+
+  const emailRequest = {
+    requestId: "mobile-email-req-1",
+    channelId: E2E_CHANNEL.id,
+    providerId: "gmail",
+    actionId: "send",
+    requestedBy: "e2e-user",
+    expiresAt: "2026-12-31T00:00:00.000Z",
+    preview: {
+      from: "agent@example.test",
+      to: "team@example.test",
+      subject: "Beta 72 release notes",
+      body: "Summary of mobile approvals and jump stability verification.",
+    },
+  };
+
+  const send = await openWorkingAgentsSpace(page, space, history, "Section 24:", {
+    fixtures: async () => {
+      await fixtureJson(
+        page,
+        "mobile-connector-asks",
+        `**/api/xmatrix/channels/${E2E_CHANNEL.id}/connector-action-requests`,
+        { requests: [emailRequest] },
+      );
+      await fixtureJson(
+        page,
+        "mobile-connector-decision",
+        `**/api/xmatrix/channels/${E2E_CHANNEL.id}/connector-action-requests/${emailRequest.requestId}`,
+        { request: { ...emailRequest, status: "completed" } },
+        { method: "POST" },
+      );
+    },
+  });
+
+  // Emit one off-viewport active cursor so Run bar + top slot are also active (worst-case top chrome).
+  emitMobileCursor(send, space.agents[0]!.instances[0]!, topOldId, "editing", "移动审批", 12_000);
+
+  const bar = page.getByTestId("mobile-approvals-bar");
+  await expect(bar).toBeVisible();
+  await expect(bar).toContainText("Pending approvals");
+  await expect(bar).toContainText("1");
+  await expect(bar).toContainText("gmail · send");
+  // Full approval controls are NOT expanded inline on the channel.
+  await expect(page.getByRole("button", { name: "Allow once", exact: true })).toHaveCount(0);
+
+  // Measure 390x844 readable prose ratio, summary scroll-away, and tail visibility.
+  const metrics = await page.evaluate((tailId) => {
+    const timeline = document.querySelector<HTMLElement>(".app-message-timeline");
+    const approvals = document.querySelector<HTMLElement>(".app-channel-approvals");
+    const about = document.querySelector<HTMLElement>(".app-mobile-channel-about");
+    const tail = document.getElementById(`message:${tailId}`);
+    if (!timeline || !approvals || !tail) return null;
+    const tRect = timeline.getBoundingClientRect();
+    const aRect = approvals.getBoundingClientRect();
+    const tailRect = tail.getBoundingClientRect();
+    const aboutRect = about?.getBoundingClientRect() ?? null;
+    return {
+      viewportHeight: window.innerHeight,
+      timelineHeight: tRect.height,
+      readableRatio: tRect.height / window.innerHeight,
+      approvalsHeight: aRect.height,
+      summaryOutsideViewport: !aboutRect || aboutRect.bottom <= tRect.top + 1,
+      tailVisibleInScrollport: tailRect.top < tRect.bottom && tailRect.bottom > tRect.top,
+    };
+  }, bottomId);
+
+  expect(metrics).not.toBeNull();
+  expect(metrics!.approvalsHeight).toBeLessThanOrEqual(64);
+  expect(metrics!.readableRatio).toBeGreaterThanOrEqual(0.6);
+  expect(metrics!.summaryOutsideViewport).toBe(true);
+  expect(metrics!.tailVisibleInScrollport).toBe(true);
+  await page.screenshot({ path: testInfo.outputPath("mobile-06-approval-collapsed-60pct.png") });
+
+  // Tapping the single-line reminder opens the approval sheet; Close dismisses it cleanly.
+  await bar.tap();
+  const sheet = page.getByRole("dialog", { name: "Pending approvals" });
+  await expect(sheet).toBeVisible();
+  await expect(sheet.getByRole("heading", { name: "Send this email?" })).toBeVisible();
+  await page.screenshot({ path: testInfo.outputPath("mobile-07-approval-sheet-open.png") });
+  await sheet.getByRole("button", { name: "Close pending approvals" }).tap();
+  await expect(sheet).toHaveCount(0);
+
+  // Reopen the sheet, approve the request, and verify the sheet + dock auto-dismiss with tail still aligned.
+  await bar.tap();
+  await expect(sheet).toBeVisible();
+  await fixtureJson(
+    page,
+    "mobile-connector-asks-cleared",
+    `**/api/xmatrix/channels/${E2E_CHANNEL.id}/connector-action-requests`,
+    { requests: [] },
+  );
+  await sheet.getByRole("button", { name: "Allow once", exact: true }).tap();
+  await expect.poll(async () => (await fixtureRequestBodies(page, "mobile-connector-decision")).length).toBe(1);
+  expect(await fixtureRequestBodies(page, "mobile-connector-decision")).toEqual([{ decision: "allow" }]);
+
+  // Once cleared, the sheet and approval bar auto-dismiss and the tail stays visibly aligned (no blank viewport).
+  await expect(sheet).toHaveCount(0);
+  await expect(bar).toHaveCount(0);
+  await expect(page.locator(`[id="message:${bottomId}"]`)).toBeVisible();
+  const tailStillVisible = await page.evaluate((tailId) => {
+    const timeline = document.querySelector<HTMLElement>(".app-message-timeline");
+    const tail = document.getElementById(`message:${tailId}`);
+    if (!timeline || !tail) return false;
+    const tRect = timeline.getBoundingClientRect();
+    const tailRect = tail.getBoundingClientRect();
+    return tailRect.top < tRect.bottom && tailRect.bottom > tRect.top;
+  }, bottomId);
+  expect(tailStillVisible).toBe(true);
+});
+
+test("mobile long jump keeps row height stable (0px shift) and adjacent block tap opens actions in <1s", async ({ page }) => {
+  await page.setViewportSize({ width: 390, height: 844 });
+  const space = workingAgentsSpace(1, "jump", { focusedInstances: 1 });
+  const history = channelHistory(48, "mjump", (row) => (
+    `Long mobile block ${row}: First paragraph detailing the protocol timeline, virtualization behavior, and layout anchor measurements across tall mobile blocks.\n\n` +
+    `Second paragraph for block ${row}: verifying that jumping thirty rows up lands cleanly without a 10px jump-highlight height shift or scroll-hold fight when tapping the neighboring block.`
+  ));
+  const jumpTargetId = history[11]!.messageId; // block 12 (far above bottom)
+  const adjacentBlockId = history[12]!.messageId; // block 13 directly below it
+
+  const send = await openWorkingAgentsSpace(page, space, history, "Long mobile block 48:");
+
+  emitMobileCursor(send, space.agents[0]!.instances[0]!, jumpTargetId, "editing", "远跳稳定性", 8_000);
+
+  const aboveCounter = page.getByTestId("working-cursor-edge-above");
+  await expect(aboveCounter).toBeVisible();
+  await aboveCounter.tap();
+
+  const targetRow = page.locator(`[id="message:${jumpTargetId}"]`);
+  await expect(targetRow).toBeVisible();
+  await expect(targetRow).toHaveClass(/message-jump-highlight/);
+
+  // Virtuoso item wrapper height must not shift when message-jump-highlight toggles on/off.
+  const heightDelta = await targetRow.evaluate((row) => {
+    const item = row.closest<HTMLElement>("[data-index]") ?? row.parentElement!;
+    const withHighlight = item.getBoundingClientRect().height;
+    row.classList.remove("message-jump-highlight");
+    const withoutHighlight = item.getBoundingClientRect().height;
+    row.classList.add("message-jump-highlight");
+    return Math.abs(withHighlight - withoutHighlight);
+  });
+  expect(heightDelta).toBeLessThan(1);
+
+  // Immediately tapping the adjacent block right below must succeed within < 1000ms (no hold/scroll fight).
+  const adjacentRow = page.locator(`[id="message:${adjacentBlockId}"]`);
+  const tapStart = Date.now();
+  await adjacentRow.locator(".rich-message").tap({ timeout: 2_000 });
+  const inlineToolbar = adjacentRow.getByRole("toolbar", { name: "Message actions" });
+  await expect(inlineToolbar).toBeVisible({ timeout: 2_000 });
+  const tapElapsedMs = Date.now() - tapStart;
+  expect(tapElapsedMs).toBeLessThan(1_000);
 });
