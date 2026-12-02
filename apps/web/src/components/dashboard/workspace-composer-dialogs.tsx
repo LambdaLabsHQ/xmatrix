@@ -2469,7 +2469,10 @@ export const ChannelDetails = memo(function ChannelDetails({
           if (event.target === event.currentTarget) onCloseMobileOverlay();
         }}
       >
-        <div className="app-details app-mobile-channel-details-surface flex min-h-0 w-full flex-col bg-background md:max-w-[22rem] md:border-l md:border-border md:shadow-xl">
+        <div
+          data-details-drawer="overlay"
+          className="app-details app-mobile-channel-details-surface flex min-h-0 w-full flex-col bg-background md:max-w-[22rem] md:border-l md:border-border md:shadow-xl"
+        >
           <header className="app-detail-sheet app-paper-tile app-mobile-channel-details-header flex shrink-0 items-center gap-2 px-4 py-3">
             <button
               type="button"
@@ -2512,8 +2515,10 @@ export const ChannelDetails = memo(function ChannelDetails({
 
   return (
     <aside
+      aria-label="Channel details"
+      data-details-drawer="docked"
       className={cn(
-        "app-details hidden w-[21rem] shrink-0 flex-col bg-muted/40",
+        "app-details hidden w-[18.5rem] shrink-0 flex-col bg-muted/40 2xl:w-[21rem]",
         wideOnly ? "2xl:flex" : "xl:flex"
       )}
     >

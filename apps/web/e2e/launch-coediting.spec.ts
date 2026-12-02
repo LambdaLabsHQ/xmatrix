@@ -180,9 +180,10 @@ test.describe("Launch live docs 5-Agent co-editing", () => {
       }),
     });
 
-    // Zero grey right sidebar peeking, zero floating status capsules in timeline.
-    await expect(page.locator(".app-details")).toHaveCount(0);
+    // Zero floating status capsules in timeline; right details drawer is docked by default and collapsible.
+    await expect(page.locator('[data-details-drawer="docked"]')).toBeVisible();
     await expect(page.locator("[data-working-cursor-line]")).toHaveCount(0);
+    await expect(page.locator("[data-working-cursor-label]")).toHaveCount(0);
 
     const isVideoMode = Boolean(process.env.LAUNCH_VIDEO_DIR);
     const stepMs = isVideoMode ? 120 : 20;
@@ -459,7 +460,7 @@ test.describe("Launch live docs 5-Agent co-editing", () => {
     await expect(liveCursorFlag).toContainText(/3m 0\ds/);
     await expect(replyRow).not.toContainText(/edited\s+\d/i);
     await expect(replyRow.locator("[data-working-cursor-line]")).toHaveCount(0);
-    await expect(page.locator(".app-details")).toHaveCount(0);
+    await expect(page.locator('[data-details-drawer="docked"]')).toBeVisible();
     const flagStyle = await liveCursorFlag.evaluate((el) => {
       const cs = getComputedStyle(el);
       return { bg: cs.backgroundColor, color: cs.color };

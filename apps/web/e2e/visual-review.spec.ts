@@ -509,6 +509,6 @@ test.describe.serial("PR visual review dual-width walkthrough", () => {
       },
     });
     await expect(page.locator("[data-working-cursor-label]")).toHaveCount(0);
-    await expect(page.locator(".app-details [data-testid='working-cursor-row']")).toHaveCount(0);
+    await expect(page.locator("[data-working-cursor-line]")).toHaveCount(0);
   });
 });

@@ -89,6 +89,8 @@ import {
   LogOut,
   MessageSquareText,
   MoreHorizontal,
+  PanelRightClose,
+  PanelRightOpen,
   Pencil,
   FileText,
   PlugZap,
@@ -1249,6 +1251,7 @@ export const ChannelHeader = memo(function ChannelHeader({
   renaming,
   updatingVisibility,
   onToggleMembers,
+  detailsOpen = false,
   onOpenSearch,
   actions,
 }: {
@@ -1261,6 +1264,8 @@ export const ChannelHeader = memo(function ChannelHeader({
   renaming: boolean;
   updatingVisibility: boolean;
   onToggleMembers: () => void;
+  /** Whether the Channel details drawer (docked rail on wide desktop, overlay when narrow) is open. */
+  detailsOpen?: boolean;
   onOpenSearch: () => void;
   /** Controls of where the conversation is shown, such as closing it beside a page. */
   actions?: React.ReactNode;
@@ -1394,11 +1399,17 @@ export const ChannelHeader = memo(function ChannelHeader({
           type="button"
           title={agentAttentionCount > 0 ? `Channel details (${agentAttentionCount} agent needs attention)` : "Channel details"}
           aria-label="Channel details"
+          aria-expanded={detailsOpen}
           data-agent-attention={agentAttentionCount > 0 ? agentAttentionCount : undefined}
           onClick={onToggleMembers}
-          className="relative flex h-8 items-center gap-1 rounded px-2 text-sm text-muted-foreground hover:bg-muted"
+          className={cn(
+            "relative flex h-8 items-center gap-1 rounded px-2 text-sm text-muted-foreground hover:bg-muted hover:text-foreground",
+            detailsOpen && "text-foreground"
+          )}
         >
-          <MoreHorizontal className="size-4" />
+          {detailsOpen
+            ? <PanelRightClose className="size-4" aria-hidden="true" />
+            : <PanelRightOpen className="size-4" aria-hidden="true" />}
           {presenceLabel !== null
             ? presenceLabel
             : channel

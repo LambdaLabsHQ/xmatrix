@@ -71,9 +71,10 @@ test("working cursor shows off-viewport edit counter, jumps to old block on clic
     since: Date.now() - 45_000,
   });
 
-  // Desktop has zero permanent right sidebar; on-demand Channel details drawer shows both working cursors.
-  await expect(page.locator(".app-details")).toHaveCount(0);
-  const rail = await openChannelDetails(page);
+  // Desktop docks the Channel details drawer open by default and lets the viewer collapse/reopen it.
+  const rail = page.locator(".app-details");
+  await expect(rail).toBeVisible();
+  await expect(rail).toHaveAttribute("data-details-drawer", "docked");
   const editorRow = rail.locator(`[data-testid="working-cursor-row"][data-actor-key="agent:${editorInstanceId}"]`);
   await expect(editorRow).toBeVisible();
   await expect(editorRow).toContainText("正在改 · Section 3");
@@ -83,6 +84,7 @@ test("working cursor shows off-viewport edit counter, jumps to old block on clic
   await expect(waiterRow).toHaveAttribute("data-waiting-on-viewer", "true");
   await expect(waiterRow).toContainText("在等你 · 批准发布");
   await closeChannelDetails(page);
+  await expect(rail).toHaveCount(0);
 
   // Viewer stayed at the bottom (never auto-jumped!) and sees the sliding off-viewport avatar showing who is doing what above.
   await expect(bottomRow).toBeVisible();
@@ -945,13 +947,13 @@ test("P0 five-in-one solid cursor unification: desktop 1280, mobile 390, merged 
     buildAgentSocketMessage(a2, i2, {
       messageId: "unify-cjk-block",
       sequence: 17,
-      body: "好，五合一纯色光标对齐完成，彻底不再浮独立米色胶囊遮正文 Hello world。",
+      body: "五合一纯色光标对齐完成 Hello world。",
       sentAt: new Date(now - 30_000).toISOString(),
     }),
   ];
 
   await page.setViewportSize({ width: 1280, height: 800 });
-  const send = await openWorkingAgentsSpace(page, space, history, "不再浮独立米色胶囊遮正文");
+  const send = await openWorkingAgentsSpace(page, space, history, "五合一纯色光标对齐完成");
 
   // Agent 1 working off-viewport above; Agent 0 actively thinking on `unify-active-block`; Agent 2 parked idle on `unify-cjk-block`.
   send({

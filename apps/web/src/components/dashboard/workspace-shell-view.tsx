@@ -16,7 +16,12 @@ import {
   useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore, type ComponentProps, type CSSProperties,
 } from "react";
 import { flushSync } from "react-dom";
-import { scrollTimelineToBottom, useStableCallback } from "./workspace-shell-helpers";
+import {
+  readStoredDesktopChannelDetailsOpen,
+  scrollTimelineToBottom,
+  useStableCallback,
+  writeStoredDesktopChannelDetailsOpen,
+} from "./workspace-shell-helpers";
 import { BrowserReadApprovalDialog } from "./browser-read-approval-dialog";
 import { CompanionHeader } from "./companion-header";
 import { useExtensionCompanion } from "./use-extension-companion";
@@ -168,6 +173,8 @@ export function WorkspaceShellView({ model }: { model: WorkspaceShellModel }) {
   const [deletingChannel, setDeletingChannel] = useState<typeof model.selectedChannel>(null);
   const [desktopUpdateConfirmOpen, setDesktopUpdateConfirmOpen] = useState(false);
   const [pageConversationDocked, setPageConversationDocked] = useState(false);
+  const [desktopDetailsOpen, setDesktopDetailsOpen] = useState(true);
+  const [isDesktopDetailsRailViewport, setIsDesktopDetailsRailViewport] = useState(false);
   const {
     children,
     user,
@@ -1346,6 +1353,41 @@ export function WorkspaceShellView({ model }: { model: WorkspaceShellModel }) {
     if (mobileChannelDetailsOpen) closeMobileChannelDetails();
     else openMobileDetailsOverlay();
   });
+  const toggleDesktopDetailsDrawer = useStableCallback(() => {
+    if (mobileChannelDetailsOpen) closeMobileChannelDetails();
+    setDesktopDetailsOpen((current) => {
+      const next = !current;
+      writeStoredDesktopChannelDetailsOpen(next);
+      return next;
+    });
+  });
+  const toggleMainChannelDetails = useStableCallback(() => {
+    if (
+      !companion &&
+      typeof window !== "undefined" &&
+      typeof window.matchMedia === "function" &&
+      window.matchMedia("(min-width: 1280px)").matches
+    ) {
+      toggleDesktopDetailsDrawer();
+      return;
+    }
+    toggleSelectedMembers();
+  });
+  useEffect(() => {
+    setDesktopDetailsOpen(readStoredDesktopChannelDetailsOpen());
+    if (typeof window === "undefined" || typeof window.matchMedia !== "function") return;
+    const query = window.matchMedia("(min-width: 1280px)");
+    const syncViewport = () => setIsDesktopDetailsRailViewport(query.matches);
+    syncViewport();
+    query.addEventListener("change", syncViewport);
+    return () => query.removeEventListener("change", syncViewport);
+  }, []);
+  useEffect(() => {
+    if (!isDesktopDetailsRailViewport || !mobileChannelDetailsOpen || view !== "messages") return;
+    closeMobileChannelDetails();
+    setDesktopDetailsOpen(true);
+    writeStoredDesktopChannelDetailsOpen(true);
+  }, [closeMobileChannelDetails, isDesktopDetailsRailViewport, mobileChannelDetailsOpen, view]);
   const selectedChannelDraftKey = selectedChannel ? channelKey(selectedChannel.id) : null;
   const activeWriteTargetMessageId = useSyncExternalStore(
     useCallback(
@@ -1585,14 +1627,17 @@ export function WorkspaceShellView({ model }: { model: WorkspaceShellModel }) {
   // the page it is about (pages-live-document.md §4.4).
   // A page's conversation opens in the page's margin at what it is about, docks beside the page when
   // the margin has no room, and on a phone is a screen pushed over the page (pages-live-document.md §4.4).
-  const renderConversationSurface = (placement: "main" | "beside-page" | "page-margin") => (
+  const renderConversationSurface = (placement: "main" | "beside-page" | "page-margin") => {
+    const canDockDesktopDetails = !companion && placement === "main" && isDesktopDetailsRailViewport;
+    const channelDetailsOpen = canDockDesktopDetails ? desktopDetailsOpen : mobileChannelDetailsOpen;
+    return (
   <div
     className={cn(
       "flex min-h-0 min-w-0 overflow-hidden",
       placement === "main" ? "flex-1"
         : placement === "page-margin" ? "app-page-conversation flex-1"
         : "app-page-conversation flex-1 md:w-[min(30rem,50%)] md:flex-none md:border-l md:border-border",
-      !companion && placement === "main" && selectedChannel && "app-has-details-rail",
+      !companion && placement === "main" && selectedChannel && desktopDetailsOpen && "app-has-details-rail",
       !selectedChannel && "hidden md:flex"
     )}
     data-testid={placement === "main" ? undefined : "page-conversation"}
@@ -1630,7 +1675,8 @@ export function WorkspaceShellView({ model }: { model: WorkspaceShellModel }) {
           onDelete={canDeleteSelectedChannel ? openSelectedChannelDeletion : undefined}
           renaming={renamingChannelId === selectedChannel.id}
           updatingVisibility={updatingChannelVisibilityId === selectedChannel.id}
-          onToggleMembers={toggleSelectedMembers}
+          onToggleMembers={placement === "main" ? toggleMainChannelDetails : toggleSelectedMembers}
+          detailsOpen={channelDetailsOpen}
           actions={placement === "beside-page" ? (
             <>
               <button type="button" title="Open in Conversations" aria-label="Open in Conversations"
@@ -1843,7 +1889,7 @@ export function WorkspaceShellView({ model }: { model: WorkspaceShellModel }) {
       </AnimationActivityScope>
     </section>
 
-    {!companion && mobileChannelDetailsOpen && <ChannelDetails
+    {!companion && ((placement === "main" && desktopDetailsOpen) || mobileChannelDetailsOpen) && <ChannelDetails
       channel={selectedChannel}
       space={currentSpace}
       workspaces={projects}
@@ -1871,7 +1917,8 @@ export function WorkspaceShellView({ model }: { model: WorkspaceShellModel }) {
       webPages={ownWebPages}
     />}
   </div>
-  );
+    );
+  };
   const channelConversationSurface = renderConversationSurface("main");
 
   // The Pages dock root on a phone: the same list the desktop sidebar shows,
