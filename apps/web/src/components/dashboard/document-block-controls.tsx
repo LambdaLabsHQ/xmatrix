@@ -3,6 +3,8 @@
 import { createContext, memo, useContext, useState, type ReactNode } from "react";
 import type {
   AgentInvocationQueryPage,
+  ChannelAttachment,
+  FaceOf,
   SerializedAgentInvocationRejection,
   SerializedAgentLaunch,
 } from "@xmatrix/protocol";
@@ -24,8 +26,27 @@ export type DocumentInlineComposerOptions = {
   onClose?: () => void;
 };
 
+export interface InlineMentionCandidate {
+  readonly kind: "agent" | "user";
+  readonly id: string;
+  readonly token: string;
+  readonly label: string;
+  readonly detail?: string;
+  readonly face: FaceOf;
+}
+
+export interface InlineBlockCommitInput {
+  readonly body: string;
+  readonly afterMessageId?: string;
+  readonly underMessageId?: string;
+  readonly attachments?: readonly ChannelAttachment[];
+}
+
 export type DocumentComposeContextValue = Readonly<{
   renderInlineComposer: (options: DocumentInlineComposerOptions) => ReactNode;
+  commitInlineBlock?: (input: InlineBlockCommitInput) => Promise<void>;
+  uploadInlineImage?: (file: File) => Promise<ChannelAttachment | null>;
+  mentionCandidates?: readonly InlineMentionCandidate[];
 }>;
 
 export const DocumentComposeContext = createContext<DocumentComposeContextValue | null>(null);
