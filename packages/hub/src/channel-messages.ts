@@ -10,6 +10,8 @@ import { armAppResultRetention } from "./connectors/result-retention";
 import { recordCommandResult } from "./command-result";
 import type { AuthorityPrincipal } from "./product-message-command";
 import type { Env } from "./types";
+import { mayBlockPlacementsBeEnabled } from "./block-placements-flag";
+import { fanoutBlockUpdatedToNonHomeContainers } from "./block-placement-fanout";
 import { postBillingNotice } from "./billing-notice";
 import { channelCatalogAttention } from "./spaces";
 import {
@@ -117,6 +119,30 @@ async function broadcastMessageUpdateFrames(
   }
 }
 
+async function maybeFanoutEditedChannelBlock(
+  env: Env,
+  fanoutSpaceId: unknown,
+  message: Record<string, unknown>,
+  tombstone?: "recalled" | "deleted",
+  fallbackAt?: unknown,
+): Promise<void> {
+  if (!mayBlockPlacementsBeEnabled(env) || typeof fanoutSpaceId !== "string") return;
+  if (typeof message.messageId !== "string" || typeof message.entityVersion !== "number") return;
+  const updatedAt = typeof message.editedAt === "string"
+    ? message.editedAt
+    : typeof fallbackAt === "string"
+      ? fallbackAt
+      : new Date().toISOString();
+  await fanoutBlockUpdatedToNonHomeContainers(env, {
+    spaceId: fanoutSpaceId,
+    blockId: message.messageId,
+    entityVersion: message.entityVersion,
+    ...(!tombstone && typeof message.body === "string" ? { body: message.body } : {}),
+    ...(tombstone ? { tombstone } : {}),
+    updatedAt,
+  }).catch(() => { /* best-effort read-only view refresh */ });
+}
+
 export async function channelMessageCommand(
   env: Env,
   channelId: string,
@@ -128,26 +154,36 @@ export async function channelMessageCommand(
       ? { ...input, sealedAttachments: await sealAttachments(env, channelId, input) }
       : input;
     const result = await postgresMessageMutation(env, family, command, scope);
-    const { tombstoneMessage, editedMessage, ...receipt } = result;
+    const { tombstoneMessage, editedMessage, fanoutSpaceId, ...receipt } = result;
     if (family === "edit-message" && editedMessage && typeof editedMessage === "object" &&
         !Array.isArray(editedMessage)) {
       // Every edit reaches both the people reading the Channel and its live
       // Agent Instances as a non-interrupting block diff; an update never
       // starts a turn. The edit is committed either way: a reader the update
       // misses sees the Channel's content revision move and reads history again.
+      const edited = editedMessage as Record<string, unknown>;
       await broadcastMessageUpdateFrames(
-        env, channelId, [editedMessage as Record<string, unknown>], "Message edit", scope,
+        env, channelId, [edited], "Message edit", scope,
       );
+      await maybeFanoutEditedChannelBlock(env, fanoutSpaceId, edited);
     }
     if (family === "delete-message" || family === "recall-message") {
       if (!tombstoneMessage || typeof tombstoneMessage !== "object" || Array.isArray(tombstoneMessage)) {
         throw new Error("PostgreSQL tombstone delivery evidence is unavailable");
       }
+      const tombstone = tombstoneMessage as Record<string, unknown>;
       const audience = await postgresMessageLiveAudience(env, channelId, scope);
-      await deliverChannelMessage(env, { ...tombstoneMessage, deliveryKind: "update" }, {
+      await deliverChannelMessage(env, { ...tombstone, deliveryKind: "update" }, {
         recipientUserIds: audience.recipientUserIds, recipientNotifications: [],
         instanceOwnerUserIds: audience.instanceOwnerUserIds,
       });
+      await maybeFanoutEditedChannelBlock(
+        env,
+        fanoutSpaceId,
+        tombstone,
+        family === "delete-message" ? "deleted" : "recalled",
+        receipt.committedAt,
+      );
     }
     return receipt;
   });
@@ -202,11 +238,13 @@ export async function channelBlockUndo(
 ): Promise<Record<string, unknown>> {
   return withPostgresMessageRequestScope(env, async (scope) => {
     const result = await postgresBlockUndo(env, input, scope);
-    const { restoredMessage, ...receipt } = result;
+    const { restoredMessage, fanoutSpaceId, ...receipt } = result;
     if (restoredMessage && typeof restoredMessage === "object" && !Array.isArray(restoredMessage)) {
+      const restored = restoredMessage as Record<string, unknown>;
       await broadcastMessageUpdateFrames(
-        env, channelId, [restoredMessage as Record<string, unknown>], "Block undo", scope,
+        env, channelId, [restored], "Block undo", scope,
       );
+      await maybeFanoutEditedChannelBlock(env, fanoutSpaceId, restored);
     }
     return receipt;
   });

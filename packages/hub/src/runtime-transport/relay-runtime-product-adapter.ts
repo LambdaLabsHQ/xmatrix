@@ -49,6 +49,7 @@ export const RELAY_RUNTIME_CLI_RELEASE_NOTICE_PATH = "/internal/product-control/
 export const RELAY_RUNTIME_CLI_UPDATE_CHECK_PATH = "/internal/product-control/cli-update-check";
 export const RELAY_RUNTIME_AGENT_TRACE_TERMINATE_PATH = "/internal/product-trace/instance-terminal";
 export const RELAY_RUNTIME_CHANNEL_MESSAGE_PATH = "/internal/product/channel-message";
+export const RELAY_RUNTIME_BLOCK_VIEW_FRAME_PATH = "/internal/product/block-view-frame";
 export const RELAY_RUNTIME_HUMAN_OBSERVABLE_EVENT_PATH = "/internal/product-human/observable-event";
 export const RELAY_RUNTIME_CHANNEL_OBSERVABLE_EVENT_PATH = "/internal/product/channel-observable-event";
 
@@ -463,6 +464,22 @@ export class RelayRuntimeProductCallbackAdapter {
     input: HumanChannelLiveDeliveryInput,
   ): HumanChannelLiveDeliveryResult {
     return this.human.deliverChannelMessage(input);
+  }
+
+  /**
+   * Deliver a read-only cross-container block view frame (`block_updated` or
+   * `block_placement_changed`) to authorized Human sockets ONLY. Structurally
+   * never touches Agent Instance sockets, work queues, or `delivery_cursors`.
+   */
+  deliverHumanBlockViewFrame(
+    recipientUserIds: readonly string[],
+    frame: import("@xmatrix/protocol").BlockUpdatedDiffFrame | import("@xmatrix/protocol").BlockPlacementChangedDiffFrame,
+  ): number {
+    let delivered = 0;
+    for (const userId of recipientUserIds) {
+      if (this.human.deliverToUser(userId, frame)) delivered += 1;
+    }
+    return delivered;
   }
 
   deliverHumanObservableEvent(userId: string, event: import("@xmatrix/protocol").ObservabilityEvent): boolean {

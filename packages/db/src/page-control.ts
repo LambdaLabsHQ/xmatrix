@@ -384,7 +384,15 @@ interface CoWritingInput {
 
 /** A committed revision. */
 export interface PageCommit {
-  page: PageSummary; revision: PageRevision;
+  page: PageSummary;
+  revision: PageRevision;
+  /** Blocks edited in place during a `storage_mode = 'blocks'` commit (Phase 4 fanout). */
+  editedBlocks?: ReadonlyArray<{
+    blockId: string;
+    entityVersion: number;
+    contentHash: string;
+    body: string;
+  }>;
 }
 
 interface AccessView { canRead: boolean; canEdit: boolean }
@@ -477,7 +485,7 @@ type TreeDetail = "all" | readonly string[];
  * `chainIds` restricts the read to those pages and their ancestors. Details
  * such as title and summary are only needed by readers that display them.
  */
-async function accessibleTree(tx: DatabaseTransaction, spaceId: string, actor: Actor,
+export async function accessibleTree(tx: DatabaseTransaction, spaceId: string, actor: Actor,
   detail: TreeDetail = "all", chainIds?: readonly string[]): Promise<TreeRow[]> {
   if (chainIds?.length === 0) return [];
   // One statement: each page with the actor's own grant on it and whether it is the Space's governance page.
@@ -1159,6 +1167,7 @@ export class PostgresPageRepository {
       : null;
     await this.chargeRevision(tx, spaceId, actor, now);
     let targetStorageMode: "legacy" | "blocks" = currentStorageMode;
+    let editedBlocks: NonNullable<PageCommit["editedBlocks"]> = [];
     if (!suggestion) {
       if (this.isBlocksEnabled(spaceId)) {
         const nextCheck = await splitAndVerifyPageBlocks(text);
@@ -1172,10 +1181,13 @@ export class PostgresPageRepository {
               basedOnRevision: head > 1 ? head - 1 : null,
               blocks: headCheck.blocks, authors: headAuthors, now,
             });
-            await commitPageBlockDiff(tx, {
+            const diffPlan = await commitPageBlockDiff(tx, {
               spaceId, pageId, revision, basedOnRevision: input.baseRevision,
               kind: input.kind, existingBlocks: seeded, incomingBlocks: nextCheck.blocks, authors, now,
             });
+            editedBlocks = diffPlan.edited.map((b) => ({
+              blockId: b.blockId, entityVersion: b.nextVersion, contentHash: b.contentHash, body: b.body,
+            }));
             targetStorageMode = "blocks";
           } else {
             const reason = !headCheck.ok ? `head:${headCheck.reason}` : `next:${nextCheck.ok ? "" : nextCheck.reason}`;
@@ -1186,10 +1198,13 @@ export class PostgresPageRepository {
             targetStorageMode = "legacy";
           }
         } else if (nextCheck.ok) {
-          await commitPageBlockDiff(tx, {
+          const diffPlan = await commitPageBlockDiff(tx, {
             spaceId, pageId, revision, basedOnRevision: input.baseRevision,
             kind: input.kind, existingBlocks: existingBlocks ?? [], incomingBlocks: nextCheck.blocks, authors, now,
           });
+          editedBlocks = diffPlan.edited.map((b) => ({
+            blockId: b.blockId, entityVersion: b.nextVersion, contentHash: b.contentHash, body: b.body,
+          }));
           targetStorageMode = "blocks";
         } else {
           console.warn("block page edit verification failed; falling back to legacy", {
@@ -1220,10 +1235,14 @@ export class PostgresPageRepository {
       }
     }
     const updated = await this.page(tx, spaceId, actor, pageId, "read");
-    return { page: this.summary(updated), revision: {
-      revision, kind: suggestion ? "suggestion" : input.kind, authors, conversationIds,
-      basedOnRevision: input.baseRevision, createdAt: now,
-    } };
+    return {
+      page: this.summary(updated),
+      revision: {
+        revision, kind: suggestion ? "suggestion" : input.kind, authors, conversationIds,
+        basedOnRevision: input.baseRevision, createdAt: now,
+      },
+      ...(editedBlocks.length > 0 ? { editedBlocks } : {}),
+    };
   }
 
   /** Accepts a suggestion, or restores an earlier revision, as a new head. */
@@ -2789,7 +2808,7 @@ export class PostgresPageRepository {
 }
 
 /** Whether no page from this one up to the root is restricted, so every member reads it. */
-function openToEveryMember(rows: ReadonlyArray<Pick<PageRow, "page_id" | "parent_page_id" | "access_mode">>,
+export function openToEveryMember(rows: ReadonlyArray<Pick<PageRow, "page_id" | "parent_page_id" | "access_mode">>,
   pageId: string): boolean {
   const byId = new Map(rows.map((row) => [row.page_id, row]));
   for (let current = byId.get(pageId), depth = 0; current; depth++) {
@@ -2812,7 +2831,7 @@ function requireSharer(actor: Actor): void {
 }
 
 /** An email address as a share keeps it, lowercased; null when it is not one. */
-function guestEmail(value: unknown): string | null {
+export function guestEmail(value: unknown): string | null {
   if (typeof value !== "string") return null;
   const email = value.trim().toLowerCase();
   return email.length >= 3 && email.length <= 320 && /^[^\s@]+@[^\s@]+\.[^\s@]+$/u.test(email) ? email : null;
@@ -2822,7 +2841,7 @@ type ReaderRow = Pick<PageRow, "page_id" | "parent_page_id" | "title" | "access_
   "published_at">;
 
 /** Every page of a Space as its reader address needs them: where each stands, and whether it is public. */
-async function readerTree(tx: DatabaseTransaction, spaceId: string): Promise<readonly ReaderRow[]> {
+export async function readerTree(tx: DatabaseTransaction, spaceId: string): Promise<readonly ReaderRow[]> {
   const rows = await tx.query<QueryResultRow & ReaderRow>({
     name: "page_reader_tree_v2",
     text: `SELECT p.page_id,p.parent_page_id,data.page_title(r.body) AS title,p.access_mode,
@@ -2844,7 +2863,7 @@ async function readerTree(tx: DatabaseTransaction, spaceId: string): Promise<rea
   return rows;
 }
 
-function isPublic(rows: readonly ReaderRow[], pageId: string): boolean {
+export function isPublic(rows: readonly ReaderRow[], pageId: string): boolean {
   const row = rows.find((item) => item.page_id === pageId);
   return row !== undefined && row.published_at !== null && openToEveryMember(rows, pageId);
 }
@@ -2853,7 +2872,7 @@ function isPublic(rows: readonly ReaderRow[], pageId: string): boolean {
  * The shared page a guest reads this one through: itself, or the nearest page above it shared with them
  * with no restricted page in between. A restricted page below a shared one stays with those given access.
  */
-function sharedThrough(rows: readonly ReaderRow[], pageId: string, sharedWith: ReadonlySet<string>): string | null {
+export function sharedThrough(rows: readonly ReaderRow[], pageId: string, sharedWith: ReadonlySet<string>): string | null {
   if (sharedWith.size === 0) return null;
   const byId = new Map(rows.map((row) => [row.page_id, row]));
   for (let current = byId.get(pageId), depth = 0; current && depth <= MAX_DEPTH; depth++) {

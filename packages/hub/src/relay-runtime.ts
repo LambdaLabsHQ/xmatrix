@@ -4,7 +4,12 @@ import { MACHINE_DAEMON_RUN_WATCH_MS } from "./runtime-transport/machine-daemon-
 import { TURN_RETRY_RUNTIME_PATH } from "./agent-turn-retry-policy";
 import { plainDeliveryRecord as plainObject } from "./runtime-transport/delivery-record";
 import { reportError, sendErrorReports } from "@xmatrix/protocol/error-reporting";
-import { HUMAN_HEARTBEAT_PING, HUMAN_HEARTBEAT_PONG, parseBrowserReadAnswer } from "@xmatrix/protocol";
+import {
+  HUMAN_HEARTBEAT_PING,
+  HUMAN_HEARTBEAT_PONG,
+  parseBrowserReadAnswer,
+  parseUnifiedBlockDiffFrame,
+} from "@xmatrix/protocol";
 import { parseAgentChannelLiveDelivery, parseHumanChannelLiveDelivery } from "./runtime-transport/channel-live-delivery";
 import { DurableObject } from "cloudflare:workers";
 import { observeCellEvent, observeDaemonControlWait, observeSocketClose } from "./do-wake-observation";
@@ -21,6 +26,7 @@ import {
   isProductHibernationAttachment,
   isRelayRuntimeProductConnectPath,
   RELAY_RUNTIME_CHANNEL_MESSAGE_PATH,
+  RELAY_RUNTIME_BLOCK_VIEW_FRAME_PATH,
   RELAY_RUNTIME_CHANNEL_OBSERVABLE_EVENT_PATH,
   RELAY_RUNTIME_HUMAN_OBSERVABLE_EVENT_PATH,
   RELAY_RUNTIME_AGENT_TRACE_TERMINATE_PATH,
@@ -482,6 +488,26 @@ export class RelayRuntimeLive extends DurableObject<Env> {
         ? this.productAdapter.deliverHumanChannelMessage(humanDelivery)
         : undefined;
       return Response.json({ agent, ...(human !== undefined ? { human } : {}) }, {
+        headers: { "cache-control": "no-store" },
+      });
+    }
+    if (request.method === "POST" && url.pathname === RELAY_RUNTIME_BLOCK_VIEW_FRAME_PATH) {
+      // Read-only cross-container block view update (`block_updated` / `block_placement_changed`).
+      // Delivered ONLY to authorized Human sockets; never enters Agent Instance delivery or wakeups.
+      if (!this.productAdapter) return runtimeTransportUnavailable("product");
+      const body = await request.json<Record<string, unknown>>().catch(() => null);
+      const frame = parseUnifiedBlockDiffFrame(body?.frame);
+      const recipientUserIds = Array.isArray(body?.recipientUserIds)
+        ? body.recipientUserIds.filter((id): id is string => typeof id === "string" && id.trim().length > 0)
+        : [];
+      if (!frame || (frame.type !== "block_updated" && frame.type !== "block_placement_changed")) {
+        return Response.json({ error: "Invalid block view frame delivery" }, {
+          status: 400,
+          headers: { "cache-control": "no-store" },
+        });
+      }
+      const delivered = this.productAdapter.deliverHumanBlockViewFrame(recipientUserIds, frame);
+      return Response.json({ ok: true, delivered }, {
         headers: { "cache-control": "no-store" },
       });
     }

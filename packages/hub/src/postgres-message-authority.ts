@@ -974,6 +974,7 @@ export async function postgresMessageMutation(
     });
     return {
       ...result,
+      fanoutSpaceId: spaceId,
       tombstoneMessage: {
         messageId, channelId, sequence: result.sequence, entityVersion: result.entityVersion,
         ...(typeof candidate.position === "string" && candidate.position.length > 0
@@ -1053,6 +1054,7 @@ export async function postgresMessageMutation(
     // live update the commit path delivers (channel-messages.ts).
     return {
       ...result,
+      fanoutSpaceId: spaceId,
       editedMessage: {
         ...postgresProductMessage({
           ...candidate, payloadBundleBase64: stored.payloadBundleBase64, bodyHash: stored.bodyHash,
@@ -1987,6 +1989,7 @@ export async function postgresBlockUndo(
   });
   return {
     ...result,
+    fanoutSpaceId: spaceId,
     restoredMessage: {
       ...postgresProductMessage({
         ...candidate,

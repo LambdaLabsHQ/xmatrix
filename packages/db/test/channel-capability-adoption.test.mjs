@@ -48,6 +48,9 @@ const migratedAuthorities = [
   // channel transaction and uses channelCapabilityPredicate("message_content_read")
   // to scope bare Human @name mentions to Channel readers.
   "message-work-target.ts",
+  // Phase 4 cross-container block placements enforce §2.2 joint permissions
+  // using channelCapabilityPredicate alongside home_container_id checks.
+  "block-placement-control.ts",
 ];
 
 const exactOrLifecycleOwnerAuthorities = [
@@ -84,4 +87,57 @@ test("every PostgreSQL Channel reader is shared-policy backed or an explicit exa
   const readers = readdirSync(new URL("../src/", import.meta.url))
     .filter((file) => file.endsWith(".ts") && /data\.channels/u.test(source(file)));
   assert.deepEqual(readers.filter((file) => !permitted.has(file)), []);
+});
+
+const containerBlocksJointAuthorities = [
+  "block-placement-control.ts",
+];
+
+const containerBlocksHomeOnlyAuthorities = [
+  "page-block-storage.ts",
+];
+
+const containerBlocksLifecycleOnlyAuthorities = [
+  "channel-deletion.ts",
+  "space-deletion.ts",
+];
+
+test("every PostgreSQL data.container_blocks reader enforces joint or home-scoped access", () => {
+  const stripComments = (text) =>
+    text.replace(/\/\*[\s\S]*?\*\//gu, "").replace(/\/\/[^\n]*/gu, "");
+  const files = readdirSync(new URL("../src/", import.meta.url))
+    .filter((file) => file.endsWith(".ts"))
+    .sort();
+  const readers = files.filter((file) => /\bdata\.container_blocks\b/u.test(stripComments(source(file))));
+  const permitted = new Set([
+    ...containerBlocksJointAuthorities,
+    ...containerBlocksHomeOnlyAuthorities,
+    ...containerBlocksLifecycleOnlyAuthorities,
+  ]);
+  assert.deepEqual(
+    readers.filter((file) => !permitted.has(file)),
+    [],
+    "every data.container_blocks reader must be audited for §2.2 joint container + home_container_id permission checks",
+  );
+  for (const file of containerBlocksJointAuthorities) {
+    const code = stripComments(source(file));
+    assert.match(code, /\bchannelCapabilityPredicate\b/u, `${file} must enforce channelCapabilityPredicate`);
+    assert.match(code, /\bhome_container_id\b/u, `${file} must check home_container_id on cross-container reads`);
+  }
+  for (const file of containerBlocksHomeOnlyAuthorities) {
+    const code = stripComments(source(file));
+    assert.match(
+      code,
+      /home_container_id\s*=\s*(?:cb\.)?container_id/u,
+      `${file} must scope home-only reads with home_container_id = container_id so external placements cannot leak`,
+    );
+  }
+  for (const file of containerBlocksLifecycleOnlyAuthorities) {
+    const code = stripComments(source(file));
+    assert.doesNotMatch(
+      code,
+      /SELECT[\s\S]{0,300}FROM\s+data\.container_blocks\b/iu,
+      `${file} is lifecycle cleanup only and must not SELECT block content from data.container_blocks`,
+    );
+  }
 });

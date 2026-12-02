@@ -16,7 +16,8 @@ import { pageCoWriteDataPoint } from "./page-co-write-diagnostics";
 import { tellPageCoWriter } from "./page-co-write-instruction";
 import { runAsDeliveryInvocation } from "./runtime-transport/runtime-principal-delivery";
 import { parsePageOutputWrite } from "./page-output-receipts";
-import type { PageScheduleProblem } from "@xmatrix/protocol";
+import { parseUnifiedBlockDiffFrame, type PageScheduleProblem } from "@xmatrix/protocol";
+import { fanoutEditedPageBlocks } from "./block-placement-fanout";
 import { syncPageFacts } from "./norn-facts";
 import { loadSpaceLibraryCatalog, pageProgramsKey, runningPageNornPrograms, syncPagePrograms } from "./norn-page-programs";
 import { wakeAgentLaunchCoordinator } from "./agent-launch-coordinator-wake";
@@ -76,6 +77,40 @@ export function pagePrincipalFromSession(principal: PageSessionPrincipal): PageP
   }
   return { kind: "user", id: principal.id, label: principal.label,
     ...(principal.application ? { application: principal.application } : {}) };
+}
+
+/**
+ * Deliver a read-only cross-container block view frame (`block_updated` or
+ * `block_placement_changed`) to connected non-coWriter Human sockets whose
+ * userId is in `allowedUserIds`. Structurally NEVER wakes co-writers.
+ */
+export function deliverPageSessionBlockViewFrame(
+  sockets: Iterable<{ deserializeAttachment(): unknown; send(data: Uint8Array): void }>,
+  body: { frame?: unknown; allowedUserIds?: unknown } | null,
+): { ok: true; delivered: number } | { ok: false } {
+  const frame = parseUnifiedBlockDiffFrame(body?.frame);
+  if (!frame || (frame.type !== "block_updated" && frame.type !== "block_placement_changed")) {
+    return { ok: false };
+  }
+  const allowed = new Set(
+    Array.isArray(body?.allowedUserIds)
+      ? body.allowedUserIds.filter((id): id is string => typeof id === "string" && id.trim().length > 0)
+      : [],
+  );
+  const encoded = encodeNotice({ type: frame.type, frame });
+  let delivered = 0;
+  for (const socket of sockets) {
+    const attachment = socket.deserializeAttachment() as Attachment | null;
+    if (!attachment || attachment.coWriter || attachment.principal.kind !== "user") continue;
+    if (!allowed.has(attachment.principal.id)) continue;
+    try {
+      socket.send(encoded);
+      delivered += 1;
+    } catch {
+      /* closed */
+    }
+  }
+  return { ok: true, delivered };
 }
 
 function pages(env: Env): PostgresPageRepository {
@@ -142,6 +177,15 @@ export class RelayPageSession extends DurableObject<Env> {
           if (result.revision.kind !== "suggestion") {
             this.programsChanged(principal, input.body);
             if (input.factsChanged) this.factsChanged(principal);
+            if (result.editedBlocks && result.editedBlocks.length > 0) {
+              this.later(
+                fanoutEditedPageBlocks(this.env, {
+                  spaceId: this.need("space"),
+                  editedBlocks: result.editedBlocks,
+                  updatedAt: result.revision.createdAt,
+                }),
+              );
+            }
           }
           return { revision: result.revision.revision, kind: result.revision.kind, headRevision: result.page.headRevision,
             agentSuggestOnly: result.page.agentSuggestOnly };
@@ -248,6 +292,17 @@ export class RelayPageSession extends DurableObject<Env> {
   private async onRequest(request: Request): Promise<Response> {
     const url = new URL(request.url);
     try {
+      if (request.method === "POST" && url.pathname === "/internal/block-view-frame") {
+        // Read-only cross-container block view update (`block_updated` / `block_placement_changed`).
+        // Pushed ONLY to connected non-coWriter Human sockets whose userId is in `allowedUserIds`.
+        // NEVER wakes co-writers (`wakeCoWriters()` / `onPeopleTyped()` is never called here).
+        const body = await request.json<{ frame?: unknown; allowedUserIds?: unknown }>().catch(() => null);
+        const result = deliverPageSessionBlockViewFrame(this.ctx.getWebSockets(), body);
+        if (!result.ok) {
+          return Response.json({ error: "Invalid block view frame" }, { status: 400 });
+        }
+        return Response.json(result);
+      }
       if (request.method === "POST" && url.pathname === "/internal/output") {
         const body = await request.json() as { spaceId: string; pageId: string;
           principal: PageSessionPrincipal; write: unknown };
