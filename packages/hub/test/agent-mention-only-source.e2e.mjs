@@ -1,14 +1,9 @@
-import { assert, json, MOCK_TOKEN, randomUUID, test } from "./agent-mention-spawn.fixture.mjs";
-import { createPgSpawnableScenario, startPgHubWorker } from "./agent-launch-postgres.fixture.mjs";
+import { assert, json, randomUUID, test } from "./agent-mention-spawn.fixture.mjs";
+import { createPgSpawnableScenario, startMockUserHubWorker } from "./agent-launch-postgres.fixture.mjs";
 
 test("a Channel message with trailing whitespace launches from its exact source", async () => {
   const userId = `mention-only-${randomUUID()}`;
-  const worker = await startPgHubWorker({ vars: {
-    XMATRIX_MOCK_AUTH_TOKEN: MOCK_TOKEN,
-    XMATRIX_MOCK_AUTH_USER_ID: userId,
-    XMATRIX_MOCK_AUTH_EMAIL: `${userId}@example.test`,
-    XMATRIX_MOCK_AUTH_NAME: "Mention Only E2E",
-  } });
+  const worker = await startMockUserHubWorker({ id: userId, email: `${userId}@example.test`, name: "Mention Only E2E" });
   let daemon;
   try {
     const scenario = await createPgSpawnableScenario(worker, { agentName: `codex-only-${randomUUID()}` });
@@ -43,12 +38,7 @@ test("a Channel message with trailing whitespace launches from its exact source"
 // publication, rather than return success for a message nobody can route.
 test("a send without an Instance refuses summons until launch is explicitly requested", async () => {
   const userId = `mention-unlaunched-${randomUUID()}`;
-  const worker = await startPgHubWorker({ vars: {
-    XMATRIX_MOCK_AUTH_TOKEN: MOCK_TOKEN,
-    XMATRIX_MOCK_AUTH_USER_ID: userId,
-    XMATRIX_MOCK_AUTH_EMAIL: `${userId}@example.test`,
-    XMATRIX_MOCK_AUTH_NAME: "Mention Unlaunched E2E",
-  } });
+  const worker = await startMockUserHubWorker({ id: userId, email: `${userId}@example.test`, name: "Mention Unlaunched E2E" });
   let daemon;
   try {
     const scenario = await createPgSpawnableScenario(worker, { agentName: `codex-unlaunched-${randomUUID()}` });

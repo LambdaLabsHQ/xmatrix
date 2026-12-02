@@ -6,18 +6,13 @@ import { parseActionCommand } from "../src/connectors/action-parse.ts";
 import { actionRefusal, connectorCommands } from "../src/connectors/connector-commands.ts";
 import { providerUrl } from "../src/connectors/http.ts";
 import { connectorForCommand, connectorInteractionRegistry, connectorProvider } from "../src/connectors/registry.ts";
+import { stubFetchResponses } from "./support/fetch-responses.mjs";
 
-function stubFetch(responses) {
-  const calls = [];
-  const original = globalThis.fetch;
-  globalThis.fetch = async (url, init = {}) => {
-    calls.push({ url: String(url), method: init.method ?? "GET", headers: new Headers(init.headers),
-      body: init.body ? JSON.parse(init.body) : undefined });
-    const next = responses.shift() ?? { status: 200, body: {} };
-    return new Response(JSON.stringify(next.body), { status: next.status ?? 200, headers: { "content-type": "application/json" } });
-  };
-  return { calls, restore: () => { globalThis.fetch = original; } };
-}
+const stubFetch = (responses) => stubFetchResponses(responses, {
+  allowUnexpected: true,
+  decodeBody: body => body ? JSON.parse(body) : undefined,
+  reply: next => new Response(JSON.stringify(next.body), { status: next.status ?? 200, headers: { "content-type": "application/json" } }),
+});
 
 async function run(providerId, body, credentials, responses = []) {
   const provider = connectorProvider(providerId);

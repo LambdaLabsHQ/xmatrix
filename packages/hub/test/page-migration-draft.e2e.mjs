@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import {
-  inTestTransaction, json, launchMentionedCodexRun, MOCK_TOKEN, randomUUID, startPgHubWorker,
+  inTestTransaction, json, launchMentionedCodexRun, MOCK_TOKEN, randomUUID, startMockUserHubWorker,
 } from "./agent-launch-postgres.fixture.mjs";
 
 // The move to pages end to end: a launched Agent Run of the Space owner reads
@@ -9,10 +9,7 @@ import {
 // applies it; the pages carry the Agent as their author and link their sources.
 test("a launched Agent Run drafts the move to pages and the owner applies it", async () => {
   const userId = `page-migration-${randomUUID()}`;
-  const worker = await startPgHubWorker({ vars: {
-    XMATRIX_MOCK_AUTH_TOKEN: MOCK_TOKEN, XMATRIX_MOCK_AUTH_USER_ID: userId,
-    XMATRIX_MOCK_AUTH_EMAIL: "page-migration@example.com", XMATRIX_MOCK_AUTH_NAME: "Page Migration",
-  } });
+  const worker = await startMockUserHubWorker({ id: userId, email: "page-migration@example.com", name: "Page Migration" });
   let daemon;
   let agent;
   try {

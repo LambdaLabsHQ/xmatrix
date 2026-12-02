@@ -4,6 +4,7 @@ import test from "node:test";
 import { Hono } from "hono";
 import { SignJWT, exportJWK, generateKeyPair } from "jose";
 import { ControlError, SpaceControlError, SpaceSecretError } from "@xmatrix/db";
+import { withFetch } from "./support/fetch-responses.mjs";
 
 import { AuthVerificationUnavailable, InvalidAuthTokenError, verifyAuthToken } from "../src/auth.ts";
 import { postgresControlErrorResponse } from "../src/postgres-authority-http.ts";
@@ -100,13 +101,7 @@ async function verifyAgainstJwks(respond) {
     BETTER_AUTH_JWKS_URL: `https://hub.example.test/jwks/${crypto.randomUUID()}` };
   const token = await new SignJWT({ email: "person@example.test" }).setProtectedHeader({ alg: "ES256" })
     .setSubject("user-1").setIssuer(env.HUB_URL).setAudience(env.HUB_URL).setExpirationTime("5m").sign(privateKey);
-  const original = globalThis.fetch;
-  globalThis.fetch = async () => respond();
-  try {
-    return await verifyAuthToken(token, env).then(() => null, (error) => error);
-  } finally {
-    globalThis.fetch = original;
-  }
+  return withFetch(async () => respond(), () => verifyAuthToken(token, env).then(() => null, (error) => error));
 }
 
 test("a JWKS that cannot be fetched is a retryable outage, never a sign-out", async () => {

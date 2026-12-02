@@ -13,7 +13,7 @@ import {
 } from "./agent-mention-spawn.fixture.mjs";
 import {
   channelSpaceId, connectDaemon, createClosedChannel, createWorkspace, inTestTransaction, isSpawnOf, registerTestAgent,
-  sendSpawnResult, startPgHubWorker, testMachine,
+  sendSpawnResult, startMockUserHubWorker, testMachine,
 } from "./agent-launch-postgres.fixture.mjs";
 
 /**
@@ -79,14 +79,7 @@ function renewSpawnLease(worker, daemon, requestId, relayLease) {
 
 test("a newer daemon connection fences the prior Workstation epoch from claiming commands", async () => {
   const userId = `daemon-epoch-fence-${randomUUID()}`;
-  const worker = await startPgHubWorker({
-    vars: {
-      XMATRIX_MOCK_AUTH_TOKEN: MOCK_TOKEN,
-      XMATRIX_MOCK_AUTH_USER_ID: userId,
-      XMATRIX_MOCK_AUTH_EMAIL: "daemon-epoch-fence@example.com",
-      XMATRIX_MOCK_AUTH_NAME: "Daemon Epoch Fence",
-    },
-  });
+  const worker = await startMockUserHubWorker({ id: userId, email: "daemon-epoch-fence@example.com", name: "Daemon Epoch Fence" });
   let oldDaemon;
   let newDaemon;
   try {
@@ -111,14 +104,7 @@ test("a newer daemon connection fences the prior Workstation epoch from claiming
 
 test("a Workstation renews an exact spawn lease without rotating its completion fence", async () => {
   const userId = `daemon-lease-renew-${randomUUID()}`;
-  const worker = await startPgHubWorker({
-    vars: {
-      XMATRIX_MOCK_AUTH_TOKEN: MOCK_TOKEN,
-      XMATRIX_MOCK_AUTH_USER_ID: userId,
-      XMATRIX_MOCK_AUTH_EMAIL: "daemon-lease-renew@example.com",
-      XMATRIX_MOCK_AUTH_NAME: "Daemon Lease Renew",
-    },
-  });
+  const worker = await startMockUserHubWorker({ id: userId, email: "daemon-lease-renew@example.com", name: "Daemon Lease Renew" });
   let daemon;
   try {
     const { hostId, machineId } = testMachine("lease");
@@ -143,14 +129,7 @@ test("a Workstation renews an exact spawn lease without rotating its completion 
 
 test("a Workstation renews an exact spawn lease over the live socket", async () => {
   const userId = `daemon-socket-lease-renew-${randomUUID()}`;
-  const worker = await startPgHubWorker({
-    vars: {
-      XMATRIX_MOCK_AUTH_TOKEN: MOCK_TOKEN,
-      XMATRIX_MOCK_AUTH_USER_ID: userId,
-      XMATRIX_MOCK_AUTH_EMAIL: "daemon-socket-lease-renew@example.com",
-      XMATRIX_MOCK_AUTH_NAME: "Daemon Socket Lease Renew",
-    },
-  });
+  const worker = await startMockUserHubWorker({ id: userId, email: "daemon-socket-lease-renew@example.com", name: "Daemon Socket Lease Renew" });
   let daemon;
   try {
     const { hostId, machineId } = testMachine("socket-lease");
@@ -192,14 +171,7 @@ test("a Workstation renews an exact spawn lease over the live socket", async () 
 
 test("a mention to a long-offline Workstation is refused, one to a restarting Workstation waits and starts on reconnect", async () => {
   const userId = `daemon-reconnect-e2e-${randomUUID()}`;
-  const worker = await startPgHubWorker({
-    vars: {
-      XMATRIX_MOCK_AUTH_TOKEN: MOCK_TOKEN,
-      XMATRIX_MOCK_AUTH_USER_ID: userId,
-      XMATRIX_MOCK_AUTH_EMAIL: "daemon-reconnect-e2e@example.com",
-      XMATRIX_MOCK_AUTH_NAME: "Daemon Reconnect E2E",
-    },
-  });
+  const worker = await startMockUserHubWorker({ id: userId, email: "daemon-reconnect-e2e@example.com", name: "Daemon Reconnect E2E" });
   let firstDaemon;
   let restarting;
   let daemon;

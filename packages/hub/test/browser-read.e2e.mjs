@@ -1,5 +1,5 @@
 import { HUMAN_CLIENT_BROWSER_READ } from "@xmatrix/protocol";
-import { createPgSpawnableScenario, launchScenarioRun, runHubCommand as run, startPgHubWorker } from "./agent-launch-postgres.fixture.mjs";
+import { createPgSpawnableScenario, launchScenarioRun, runHubCommand as run, startMockUserHubWorker } from "./agent-launch-postgres.fixture.mjs";
 import { assert, MOCK_TOKEN, randomUUID, test } from "./agent-mention-spawn.fixture.mjs";
 import { humanWsUrl, openWebSocket } from "./e2e-utils.mjs";
 import { websocketInbox as inboxOf } from "./support/websocket-inbox.mjs";
@@ -8,9 +8,7 @@ import { websocketInbox as inboxOf } from "./support/websocket-inbox.mjs";
 // clients (the extension's side panel answers it); the Agent's call waits for that answer.
 test("an Agent Run reads a page through its owner's browser, and only the owner answers", async () => {
   const ownerId = `browser-read-${randomUUID()}`;
-  const worker = await startPgHubWorker({ vars: { XMATRIX_MOCK_AUTH_TOKEN: MOCK_TOKEN,
-    XMATRIX_MOCK_AUTH_USER_ID: ownerId, XMATRIX_MOCK_AUTH_EMAIL: "browser-read@example.com",
-    XMATRIX_MOCK_AUTH_NAME: "Browser Read" } });
+  const worker = await startMockUserHubWorker({ id: ownerId, email: "browser-read@example.com", name: "Browser Read" });
   let daemon, ws, desktop;
   try {
     const scenario = await createPgSpawnableScenario(worker, { agentName: "codex-browser-read" });

@@ -1,16 +1,13 @@
 import { assert, connectAgent, json, MOCK_TOKEN, randomUUID, test } from "./agent-mention-spawn.fixture.mjs";
 import {
-  channelSpaceId, createPgSpawnableScenario, inTestTransaction, launchScenarioRun, startPgHubWorker, testUserId,
+  channelSpaceId, createPgSpawnableScenario, inTestTransaction, launchScenarioRun, startMockUserHubWorker, testUserId,
 } from "./agent-launch-postgres.fixture.mjs";
 
 // A page shows each linked conversation beside what it is about, and each
 // section names the Agents working in its conversations even when they do
 // not have the page open (docs/design/pages-live-document.md §3.2, §4.4).
 test("a page's links describe their conversations, and its sections name the Agents working in them", async () => {
-  const worker = await startPgHubWorker({ vars: {
-    XMATRIX_MOCK_AUTH_TOKEN: MOCK_TOKEN, XMATRIX_MOCK_AUTH_USER_ID: `page-conversations-${randomUUID()}`,
-    XMATRIX_MOCK_AUTH_EMAIL: "page-conversations@example.com", XMATRIX_MOCK_AUTH_NAME: "Page Reader",
-  } });
+  const worker = await startMockUserHubWorker({ id: `page-conversations-${randomUUID()}`, email: "page-conversations@example.com", name: "Page Reader" });
   let daemon;
   let liveAgent;
   try {
