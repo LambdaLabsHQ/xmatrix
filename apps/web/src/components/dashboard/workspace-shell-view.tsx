@@ -1580,7 +1580,7 @@ export function WorkspaceShellView({ model }: { model: WorkspaceShellModel }) {
       )}
       {(() => {
       const hasBottomDock = channelHasPendingApprovals || Boolean(spaceAllowance.notice);
-      const desktopDocumentTail = !isMobileViewport && !companion && placement === "main" && !hasBottomDock && !showSpaceAgentSetup && !showSpaceFirstTask;
+      const desktopDocumentTail = !isMobileViewport && !companion && placement === "main" && !showSpaceAgentSetup && !showSpaceFirstTask;
       const renderMainChannelComposer = (documentBlockMode: boolean) => selectedChannel ? (
         <Composer
           documentBlockMode={documentBlockMode}
@@ -1710,10 +1710,11 @@ export function WorkspaceShellView({ model }: { model: WorkspaceShellModel }) {
         </>) : null}
         inPageMargin={placement === "page-margin"}
         compactLayout={Boolean(companion)}
+        desktopTailFlow={desktopDocumentTail}
       />
-      {/* On mobile, companion, page-margin, or when a blocking bottom dock card is open,
-          the composer sits in the reserved bottom gutter; on desktop main document view
-          it lives directly at the tail of the document stream (`tailSlot`). */}
+      {/* On mobile, companion, or page-margin, the composer sits in the reserved bottom
+          gutter; on desktop main document view it stays at the tail of the document stream
+          (`tailSlot`) even when pending approvals or space allowance notices are docked. */}
       {inlinePopover && selectedChannel && !historyError && (loadingHistory || !historyRenderAuthorized) && timeline.length === 0 && (
         <div
           aria-label="Loading conversation"
