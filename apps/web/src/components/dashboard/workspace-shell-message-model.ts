@@ -286,6 +286,11 @@ export type TimelineItem = {
    * command draws them after its `@` instead of each taking a row (conversation-activity-rows.ts).
    */
   connectorResults?: TimelineItem[];
+  /**
+   * Two or more consecutive connector calls by the same sender in one turn, collapsed into a
+   * single expandable row (conversation-activity-rows.ts).
+   */
+  connectorCalls?: TimelineItem[];
   /** Hub receipts for the command this message wrote, drawn on that command (command-notices.ts). */
   commandNotices?: CommandNotice[];
   /**

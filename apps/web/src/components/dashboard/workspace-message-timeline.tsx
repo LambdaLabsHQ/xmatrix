@@ -91,6 +91,7 @@ import { formatMessageTimestamp } from "./channel-history";
 import { channelTitle } from "./channel-links";
 import { CitingConversationContext, clearOpenedPassage, PASSAGE_HIGHLIGHT, passageRange, takeOpenedPassage } from "./cited-passage";
 import { PendingLaunchDecisionLine } from "./composer-launch-bar";
+import { ConnectorCallsFoldRow } from "./connector-calls-fold-row";
 import { ConnectorReceiptCard } from "./connector-receipt-card";
 import { ConnectorResultChip } from "./connector-inline-result";
 import { LoadingImage, MediaSkeleton } from "./content-skeleton";
@@ -385,7 +386,7 @@ interface FoldedLiveWorkEntry {
 }
 
 function isProseCursorHostRow(row: TimelineItem): boolean {
-  if (row.autoFold || row.recalledAt || row.isEvent || row.githubSlip) return false;
+  if (row.autoFold || row.recalledAt || row.isEvent || row.githubSlip || row.connectorCalls) return false;
   if (liveWorkOf(row.metadata)) return false;
   if (timelineItemActivity(row)?.kind === "work") return false;
   return Boolean(row.writing || row.body.trim());
@@ -1331,12 +1332,15 @@ export const MessageTimeline = memo(function MessageTimeline({
       jumpStartRef.current = { messageId, wasInView: timelineRowIsInFullView(resolveTimelineAnchor(anchorHash, container), container) };
     }
     const index = rows.findIndex((i) => i.messageId === messageId || i.documentProvenance?.messageId === messageId
-      || i.folded?.some((e) => e.messageId === messageId)
+      || i.folded?.some((e) => e.messageId === messageId || e.connectorResults?.some((r) => r.messageId === messageId))
       || i.connectorResults?.some((e) => e.messageId === messageId));
     if (index < 0) return "unavailable";
     const matchedRow = rows[index];
     if (matchedRow?.autoFold?.collapsed) {
       expandAutoFoldGroup(matchedRow.autoFold.id);
+    }
+    if (matchedRow?.connectorCalls?.length) {
+      expandAutoFoldGroup(matchedRow.id);
     }
     readingAnchor.release();
     if (opening) {
@@ -1804,6 +1808,45 @@ export const MessageTimeline = memo(function MessageTimeline({
       ),
     );
     const arrivedFresh = !message.writing && Date.now() - (arrivedAt.get(message.id) ?? 0) < TIMELINE_ARRIVAL_FRESH_MS;
+    const arrivalClass = arrivedFresh
+      ? "animate-[app-block-arrive_160ms_cubic-bezier(0.22,1,0.36,1)_both] motion-reduce:animate-none"
+      : undefined;
+    const rowTrackingProps = {
+      [TIMELINE_ROW_ID_ATTRIBUTE]: message.id,
+      ref: handleTimelineRowMount,
+      "data-timeline-rise-row": arrivedFresh ? "sent" : "",
+      "data-exposure-channel": message.channelId ?? channel?.id,
+      "data-exposure-sequence": typeof message.sequence === "number" && Number.isFinite(message.sequence) && message.sequence > 0 ? message.sequence : undefined,
+    };
+    if (message.connectorCalls?.length) {
+      const groupCalls = message.connectorCalls;
+      const groupExpanded = expandedAutoFoldIds.has(message.id);
+      const groupChangeKind = groupCalls
+        .map((call) => changesSince.blockChangeKindById.get(call.messageId ?? call.id))
+        .find((kind): kind is "added" | "edited" => Boolean(kind));
+      const groupJumpHighlighted = Boolean(
+        highlightMessageId && groupCalls.some((call) =>
+          call.messageId === highlightMessageId
+          || call.connectorResults?.some((receipt) => receipt.messageId === highlightMessageId)),
+      );
+      return (
+        <div key={message.id} {...rowTrackingProps} className={cn("flow-root", arrivalClass)}>
+          <ConnectorCallsFoldRow
+            message={message}
+            calls={groupCalls}
+            expanded={groupExpanded}
+            compactLayout={compactLayout}
+            inPageMargin={inPageMargin}
+            insideFold={Boolean(options?.insideFold)}
+            authorGutterVisible={authorGutterVisible}
+            changeKind={groupChangeKind}
+            isJumpHighlighted={groupJumpHighlighted}
+            onToggle={toggleAutoFoldGroup}
+            renderItem={(child) => renderLeafTimelineRow(_index, { ...child, continuation: true }, { insideFold: true })}
+          />
+        </div>
+      );
+    }
     const isCoEditableRow = Boolean(
       isJoined
       && !inPageMargin
@@ -1836,6 +1879,7 @@ export const MessageTimeline = memo(function MessageTimeline({
         const candidate = rows[i]!;
         if (
           !candidate.autoFold
+          && !candidate.connectorCalls?.length
           && !candidate.recalledAt
           && !candidate.isEvent
           && !candidate.githubSlip
@@ -1855,17 +1899,14 @@ export const MessageTimeline = memo(function MessageTimeline({
     return (
       <div key={message.id} className="flow-root">
       <div
-        id={messageAnchorId(message)} {...{ [TIMELINE_ROW_ID_ATTRIBUTE]: message.id }}
-        ref={handleTimelineRowMount}
+        id={messageAnchorId(message)}
+        {...rowTrackingProps}
         data-working-cursor-active={hasWorkingCursor ? "true" : undefined}
         data-mobile-write-target={isWriteTarget ? "true" : undefined}
         data-block-change-kind={changeKind}
-        data-timeline-rise-row={arrivedFresh ? "sent" : ""}
-        data-exposure-channel={message.channelId ?? channel?.id}
-        data-exposure-sequence={typeof message.sequence === "number" && Number.isFinite(message.sequence) && message.sequence > 0 ? message.sequence : undefined}
         className={cn(
           !compactLayout && !inPageMargin && DOCUMENT_COLUMN_CLASS_NAME,
-          arrivedFresh && "animate-[app-block-arrive_160ms_cubic-bezier(0.22,1,0.36,1)_both] motion-reduce:animate-none",
+          arrivalClass,
           isJumpHighlighted && (
             hasInsetLine || hasWorkingCursor
               ? "scroll-mt-20 message-jump-highlight rounded-none bg-[color-mix(in_oklab,var(--primary)_5.5%,transparent)] pb-2.5 -mb-2.5 shadow-none"
