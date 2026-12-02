@@ -1743,7 +1743,6 @@ export const MessageTimeline = memo(function MessageTimeline({
             compactLayout={compactLayout}
             inPageMargin={inPageMargin}
             insideFold={Boolean(options?.insideFold)}
-            authorGutterVisible={authorGutterVisible}
             changeKind={groupChangeKind}
             isJumpHighlighted={groupJumpHighlighted}
             onToggle={toggleAutoFoldGroup}
