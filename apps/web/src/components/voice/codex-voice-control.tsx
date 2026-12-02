@@ -13,6 +13,7 @@ import {
   sendVoiceMessageToChannel,
   type VoiceTranscriptEntry,
 } from "./codex-voice-client";
+import { MICROPHONE_LEVEL_STEPS } from "./microphone-level";
 import {
   buildVoiceSystemInstructions,
   captureViewportSnapshot,
@@ -25,6 +26,8 @@ import {
 } from "./viewport-bridge";
 
 type VoiceUiState = "idle" | "connecting" | "live" | "muted" | "error";
+
+const MICROPHONE_BAR_HEIGHTS = ["h-1.5", "h-2", "h-2.5", "h-3", "h-3.5"];
 
 export const CodexVoiceControl = memo(function CodexVoiceControl({
   spaceId,
@@ -41,6 +44,7 @@ export const CodexVoiceControl = memo(function CodexVoiceControl({
   const [availability, setAvailability] = useState<CodexVoiceAvailability | null>(null);
   const [uiState, setUiState] = useState<VoiceUiState>("idle");
   const [detail, setDetail] = useState<string | null>(null);
+  const [microphoneLevel, setMicrophoneLevel] = useState<number | null>(null);
   const [lastAction, setLastAction] = useState<string | null>(null);
   const [unavailableOpen, setUnavailableOpen] = useState(false);
   const [transcriptOpen, setTranscriptOpen] = useState(false);
@@ -182,6 +186,7 @@ export const CodexVoiceControl = memo(function CodexVoiceControl({
           setUiState(next);
           setDetail(message ?? (next === "live" ? `Live · ${current.machineName}` : next === "muted" ? `Muted · ${current.machineName}` : null));
         },
+        onMicrophoneLevel: setMicrophoneLevel,
         onTranscript(entry) {
           appendTranscript(entry);
         },
@@ -214,6 +219,11 @@ export const CodexVoiceControl = memo(function CodexVoiceControl({
 
   const isActive = uiState === "connecting" || uiState === "live" || uiState === "muted";
   const isAvailable = availability?.available === true;
+  const displayedLevel = uiState === "muted" ? 0 : microphoneLevel;
+  const showMicrophoneMeter = displayedLevel !== null || uiState === "live";
+  const microphoneLabel = uiState === "muted"
+    ? "Microphone muted"
+    : displayedLevel === null ? "Microphone level unavailable" : "Microphone input level";
   const buttonTitle = isActive
     ? "Stop Codex Voice"
     : isAvailable
@@ -318,6 +328,29 @@ export const CodexVoiceControl = memo(function CodexVoiceControl({
               >
                 {transcriptOpen ? <ChevronDown className="size-4" /> : <ChevronUp className="size-4" />}
               </button>
+            )}
+            {showMicrophoneMeter && (
+              <span
+                role={displayedLevel === null ? "img" : "meter"}
+                aria-label={microphoneLabel}
+                aria-valuemin={displayedLevel === null ? undefined : 0}
+                aria-valuemax={displayedLevel === null ? undefined : MICROPHONE_LEVEL_STEPS}
+                aria-valuenow={displayedLevel ?? undefined}
+                title={microphoneLabel}
+                className="flex h-4 shrink-0 items-end gap-0.5"
+              >
+                {MICROPHONE_BAR_HEIGHTS.map((height, index) => (
+                  <span
+                    key={height}
+                    aria-hidden="true"
+                    className={cn(
+                      "w-0.5 rounded-full",
+                      height,
+                      index < (displayedLevel ?? 0) ? "bg-primary" : "bg-muted-foreground/30",
+                    )}
+                  />
+                ))}
+              </span>
             )}
             {isActive && (
               <button
