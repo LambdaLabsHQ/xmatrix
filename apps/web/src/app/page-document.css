@@ -331,17 +331,6 @@ html[data-app-theme] .xmatrix-app.xmatrix-app .page-document.page-document li.pa
   object-fit: cover;
   display: block;
 }
-.ProseMirror-yjs-cursor-initials {
-  font-size: 10px;
-  font-weight: 700;
-  line-height: 1;
-  letter-spacing: -0.02em;
-}
-.ProseMirror-yjs-cursor-name {
-  max-width: 12rem;
-  overflow: hidden;
-  text-overflow: ellipsis;
-}
 .ProseMirror-yjs-selection { border-radius: 2px; }
 
 /* Beside each section's heading (pages-live-document.md §3.2): who is on it and its conversations. */
