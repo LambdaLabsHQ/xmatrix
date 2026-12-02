@@ -6,7 +6,7 @@ import { useFace } from "./face";
 import { avatarImageSrc } from "./identity-avatar";
 
 export const MENTION_CHIP_CLASS =
-  "app-mention-chip group/mention inline py-0 pr-[0.3em] pl-[0.12em] rounded-full align-baseline bg-[color-mix(in_oklab,var(--primary)_10%,transparent)] text-primary font-semibold leading-[inherit] whitespace-normal box-decoration-clone";
+  "app-mention-chip group/mention inline py-0 px-[0.3em] rounded-[5px] align-baseline bg-[color-mix(in_oklab,var(--primary)_10%,transparent)] text-primary font-semibold leading-[inherit] whitespace-normal box-decoration-clone";
 export const MENTION_CHIP_SELF_CLASS =
   "app-mention-chip-self bg-[color-mix(in_oklab,var(--primary)_22%,transparent)]";
 export const MENTION_CHIP_AVATAR_CLASS =

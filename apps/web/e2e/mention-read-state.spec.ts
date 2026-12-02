@@ -187,7 +187,7 @@ test.describe("mention read state", () => {
     await expect(chips.nth(0).locator(".app-mention-chip-label")).toHaveCSS("text-overflow", "clip");
   });
 
-  test("read receipt stays on the avatar when a long summon mention wraps", async ({ page }) => {
+  test("read receipt opens cleanly from a wrapped long summon mention without an avatar circle", async ({ page }) => {
     // Narrow the timeline so the long summon label must wrap across lines.
     await page.setViewportSize({ width: 420, height: 900 });
     const commandHistory = [
@@ -200,47 +200,26 @@ test.describe("mention read state", () => {
     await openChannel(page, CHANNEL, commandHistory);
 
     const chip = page.locator(".app-mention-chip").first();
-    const avatar = chip.locator(".app-mention-chip-avatar");
-    const receipt = chip.locator(".app-mention-chip-receipt");
-    await expect(avatar.locator(".app-mention-chip-receipt")).toHaveCount(1);
+    await expect(chip.locator(".app-mention-chip-avatar")).toHaveCount(0);
+    await expect(chip.locator(".app-mention-chip-avatar-face")).toHaveCount(0);
 
-    const avatarBox = await avatar.boundingBox();
-    const receiptBox = await receipt.boundingBox();
-    expect(avatarBox).toBeTruthy();
-    expect(receiptBox).toBeTruthy();
-    if (!avatarBox || !receiptBox) return;
-
-    // Receipt is anchored to the avatar corner, not the far right of the multi-line chip.
-    const receiptCenterX = receiptBox.x + receiptBox.width / 2;
-    const receiptCenterY = receiptBox.y + receiptBox.height / 2;
-    expect(receiptCenterX).toBeGreaterThan(avatarBox.x - 4);
-    expect(receiptCenterX).toBeLessThan(avatarBox.x + avatarBox.width + 10);
-    expect(receiptCenterY).toBeGreaterThan(avatarBox.y - 8);
-    expect(receiptCenterY).toBeLessThan(avatarBox.y + avatarBox.height + 8);
-
-    await receipt.getByRole("button", { name: /: Read$/ }).click();
+    await chip.getByRole("button", { name: /: Read$/ }).click();
     await expect(page.getByTestId("mention-read-receipt")).toContainText("Read");
   });
 
-  test("a mention pill stays inside its line and centres its avatar", async ({ page }) => {
+  test("a mention pill stays inside its line and carries no avatar face", async ({ page }) => {
     const history = [{ ...HISTORY[0], body: `请 ${READER_AT} 看一下，${READER_AT} 的输出也看看（${READER_AT}），${READER_AT} ${READER_AT}` }];
     await openChannel(page, { ...CHANNEL, messageCount: 1, historyHeadSequence: 1 }, history);
     await expect(page.locator(".app-mention-chip").first()).toBeVisible();
+    await expect(page.locator(".app-mention-chip .app-mention-chip-avatar-face")).toHaveCount(0);
     const chips = await page.locator(".app-mention-chip").evaluateAll(elements => elements.map(chip => {
       const line = parseFloat(getComputedStyle(chip.closest("p") ?? chip.parentElement!).lineHeight);
-      const face = chip.querySelector(".app-mention-chip-avatar-face")!.getBoundingClientRect();
-      const first = chip.getClientRects()[0]!;
-      return { line, fragments: [...chip.getClientRects()].map(rect => rect.height), face: face.toJSON(),
-        pill: { top: first.top, bottom: first.bottom } };
+      return { line, fragments: [...chip.getClientRects()].map(rect => rect.height) };
     }));
     expect(chips.length).toBeGreaterThan(1);
     for (const chip of chips) {
       // Pills on two lines never meet: each is shorter than its line.
       for (const height of chip.fragments) expect(height).toBeLessThan(chip.line - 0.5);
-      // The avatar sits inside the pill, centred on it.
-      expect(chip.face.top).toBeGreaterThanOrEqual(chip.pill.top);
-      expect(chip.face.bottom).toBeLessThanOrEqual(chip.pill.bottom);
-      expect(Math.abs((chip.face.top + chip.face.bottom) / 2 - (chip.pill.top + chip.pill.bottom) / 2)).toBeLessThanOrEqual(1);
     }
   });
 

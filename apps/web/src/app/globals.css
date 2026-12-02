@@ -387,6 +387,7 @@
 
   .xmatrix-app .rich-message code:not(pre code) {
     white-space: normal;
+    overflow-wrap: anywhere;
     word-break: break-word;
     -webkit-box-decoration-break: clone;
     box-decoration-break: clone;
