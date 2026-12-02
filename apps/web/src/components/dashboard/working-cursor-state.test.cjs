@@ -524,3 +524,47 @@ test("resolveFoldedLiveWorkPresence preserves live tool/waiting/step detail and 
   assert.equal(byId.get("inst-4")?.persistedWorkStartedAt, "2026-12-02T17:50:00Z");
   assert.ok(!items.some((item) => item.action.includes("在干活")));
 });
+
+test("Agent reading and resting idle trace cursors park quietly on lastAttendedBlockId and clear on unanchored idle", () => {
+  const store = createWorkingCursorStore({ now: () => 50_000 });
+  store.focus("channel-1");
+  const emitAgent = (verb, since, blockId) => store.receive({
+    type: "working_presence",
+    channelId: "channel-1",
+    record: {
+      actor: { kind: "agent", id: "inst-1", name: "claude:1" },
+      ...(blockId ? { blockId } : {}),
+      verb,
+      since,
+    },
+  });
+
+  // Reading cursor displays "在看" without a blinking caret.
+  emitAgent("reading", 48_000, "msg-42");
+  const readingPres = workingCursorBlockPresentation(store.records(), "user-1");
+  assert.equal(readingPres?.text, "claude:1 在看");
+  assert.equal(readingPres?.verbText, "在看");
+  assert.equal(readingPres?.showCaret, false);
+
+  // Transitioning to idle WITH blockId preserves the resting trace quietly (avatar + name only, no caret).
+  emitAgent("idle", 50_000, "msg-42");
+  assert.equal(store.records().length, 1);
+  assert.equal(activeWorkingCursorsByBlock(store.records()).get("msg-42")?.length, 1);
+  const restingPres = workingCursorBlockPresentation(store.records(), "user-1");
+  assert.equal(restingPres?.text, "claude:1");
+  assert.equal(restingPres?.verbText, "");
+  assert.equal(restingPres?.showCaret, false);
+  assert.equal(isOffscreenNotablePresence(store.records()[0]), false, "resting idle trace stays off edge rails");
+
+  // Active cursor on the same block takes precedence over resting idle cursor.
+  const mixedPres = workingCursorBlockPresentation([
+    store.records()[0],
+    { actor: { kind: "agent", id: "inst-2", name: "codex:2" }, blockId: "msg-42", verb: "editing", since: 49_000 },
+  ], "user-1");
+  assert.equal(mixedPres?.actorName, "codex:2");
+  assert.equal(mixedPres?.showCaret, true);
+
+  // Unanchored idle (disconnect or atomic migration to another channel/page) removes the resting cursor.
+  emitAgent("idle", 51_000, undefined);
+  assert.equal(store.records().length, 0);
+});

@@ -4,10 +4,10 @@ import { messageMutationActor } from "./agent-run-channel-delegation";
 import {
   channelBlockHistory,
   channelBlockUndo,
-  channelMessageResponse,
   channelMessageResult,
 } from "./channel-messages";
 import { jsonErrors, productCommandId, requireAuth } from "./index-shared";
+import { recordChannelBlockAttention } from "./runtime-transport/agent-attention";
 import type { Env } from "./types";
 
 const REDACTED_REVISION_KINDS = new Set<string>(["recall", "delete", "purge"]);
@@ -116,7 +116,7 @@ export function registerBlockRevisionRoutes(
     if (limit === null) {
       return c.json({ error: "limit must be a positive integer" }, 400);
     }
-    return channelMessageResponse(async () => ({
+    const result = await channelMessageResult(async () => ({
       ...sanitizeBlockRevisionHistory(
         await readHistory(c.env, {
           channelId,
@@ -126,6 +126,9 @@ export function registerBlockRevisionRoutes(
         }),
       ),
     }));
+    if (!result.ok) return result.response;
+    recordChannelBlockAttention(c, resolved.run, channelId, messageId, "reading");
+    return c.json(result.payload, 200, { "cache-control": "private, no-store" });
   }));
 
   app.post("/api/channels/:channelId/messages/:messageId/undo", (c) => jsonErrors(c, async () => {
@@ -159,6 +162,7 @@ export function registerBlockRevisionRoutes(
       }),
     );
     if (!result.ok) return result.response;
+    recordChannelBlockAttention(c, resolved.run, channelId, messageId, "editing");
     return c.json({ ok: true, ...result.payload });
   }));
 }
