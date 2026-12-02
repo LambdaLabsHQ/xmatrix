@@ -36,7 +36,7 @@ const STREAM_FRONTIER_MAX_CHUNKS = 24;
 const LINK_DESTINATION_LOOKAHEAD = 140;
 
 export type StreamReveal = Readonly<{ target: string; shown: number }>;
-export type StreamFrontierChunk = Readonly<{ start: number; end: number; bornAt: number }>;
+type StreamFrontierChunk = Readonly<{ start: number; end: number; bornAt: number }>;
 export type SmoothStreamState = Readonly<{
   text: string | undefined;
   advancing: boolean;

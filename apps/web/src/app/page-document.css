@@ -633,12 +633,12 @@ html[data-app-theme] .xmatrix-app.xmatrix-app.xmatrix-app.xmatrix-app .page-comm
 /* An Agent's caret, a little bolder than a person's: while it thinks or writes its line blinks, so the page says
    where it is writing; its name never sits on the text, only on hover. Its pill beside the line says who it is
    and what it is doing, and its channel opens from there. */
-.ProseMirror-yjs-cursor[data-agent] > div { display: none; }
-.ProseMirror-yjs-cursor[data-agent]:hover > div { display: block; }
+.page-document .ProseMirror-yjs-cursor[data-agent] > div { display: none; }
+.page-document .ProseMirror-yjs-cursor[data-agent]:hover > div { display: block; }
 .ProseMirror-yjs-cursor[data-agent] { border-left-width: 2px; margin-left: -1px; }
 @keyframes page-agent-caret {
-  0%, 50% { opacity: 1; }
-  51%, 100% { opacity: 0; }
+  0%, 55% { opacity: 1; }
+  56%, 100% { opacity: 0.35; }
 }
 .ProseMirror-yjs-cursor[data-live] { animation: page-agent-caret 1s steps(1, end) infinite; }
 @media (prefers-reduced-motion: reduce) {
