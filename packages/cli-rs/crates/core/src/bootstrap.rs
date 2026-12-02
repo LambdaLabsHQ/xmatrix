@@ -448,6 +448,15 @@ mod tests {
         assert!(!plain.contains('⟦') && !channel_turn(&prompts, "channel-1", false).contains('⟦'));
 
         let taught = channel_contract(&prompts, "channel-1", true);
+        assert!(taught.contains("invisible to people in the Channel"));
+        assert!(taught.contains("emit each milestone"));
+        let turn_taught = channel_turn(&prompts, "channel-1", true);
+        assert!(turn_taught.contains("invisible in the Channel"));
+        assert!(
+            turn_taught.len() < 400,
+            "marked turn reminder has {} bytes",
+            turn_taught.len()
+        );
         assert!(taught.starts_with("xMatrix channel contract:\n"));
         for kept in [
             "⟦say⟧",

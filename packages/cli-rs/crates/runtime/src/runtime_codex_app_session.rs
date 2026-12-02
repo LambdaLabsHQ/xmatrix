@@ -837,6 +837,36 @@ impl AgentRuntimeStateTracker {
         self.final_reply_instruction(Some(&channel_id))
     }
 
+    /// Undo a `join_message_turn_source` when an ACP agent rejects a mid-turn
+    /// steered prompt and the message is deferred to the next turn.
+    fn unjoin_message_turn_source(&self, message_id: &str) {
+        let removed = {
+            let Ok(mut inner) = self.inner.lock() else {
+                return;
+            };
+            let now = unix_millis_now();
+            let Some(execution) = inner.execution.as_mut() else {
+                return;
+            };
+            let Some(pos) = execution
+                .sources
+                .iter()
+                .rposition(|source| source.message_id == message_id)
+            else {
+                return;
+            };
+            execution.sources.remove(pos);
+            execution.source_count = execution.source_count.saturating_sub(1);
+            execution.revision += 1;
+            execution.updated_at_millis = now.max(execution.started_at_millis);
+            inner.updated_at_millis = now;
+            true
+        };
+        if removed {
+            self.persist();
+        }
+    }
+
     fn begin_turn(
         &self,
         active_channel_id: Option<&str>,

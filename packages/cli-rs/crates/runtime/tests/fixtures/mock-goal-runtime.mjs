@@ -692,19 +692,47 @@ function handleAcp(message) {
         completeLiveCanaryPrompt(message);
         break;
       }
-      // Antigravity joins a prompt sent mid-turn to the running turn: the
-      // earlier prompt answers end_turn at once and the work carries on.
-      if (provider === "acp-steer" || provider === "acp-steer-goal") {
+      // ACP mid-turn prompt behaviors:
+      // - `acp-steer` / `acp-steer-goal` (Antigravity-style join): answers the
+      //   earlier prompt `end_turn` at once and continues under the joined one.
+      // - `acp-steer-queue` (Grok-style in-session queue): finishes the primary
+      //   prompt with `end_turn`, then runs the queued steer prompt and answers
+      //   it with `end_turn`.
+      // - `acp-steer-rejected` (strict single-flight ACP): rejects the concurrent
+      //   `session/prompt` with a JSON-RPC error while completing the primary
+      //   prompt cleanly.
+      if (provider === "acp-steer" || provider === "acp-steer-goal"
+          || provider === "acp-steer-queue" || provider === "acp-steer-rejected") {
         const chunk = (text) => send({ jsonrpc: "2.0", method: "session/update", params: {
           sessionId: "acp-fixture-session",
           update: { sessionUpdate: "agent_message_chunk", content: { type: "text", text } } } });
         if (acpState.steerFirstId === undefined) {
           acpState.steerFirstId = message.id;
-          chunk("working;");
+          chunk(provider === "acp-steer-rejected" ? "primary-" : "working;");
+          break;
+        }
+        if (provider === "acp-steer-rejected") {
+          send({ jsonrpc: "2.0", id: message.id, error: { code: -32000, message: "session busy" } });
+          setTimeout(() => {
+            chunk("done");
+            response({ id: acpState.steerFirstId }, { stopReason: "end_turn" });
+          }, 50);
+          break;
+        }
+        const joined = message.params.prompt.map((block) => block.text ?? "").join("");
+        if (provider === "acp-steer-queue") {
+          setTimeout(() => {
+            chunk("primary-done;");
+            response({ id: acpState.steerFirstId }, { stopReason: "end_turn" });
+            setTimeout(() => {
+              chunk(`queued:${joined.includes("PROGRESS") ? "PROGRESS" : "missing"}`);
+              response(message, { stopReason: "end_turn",
+                usage: { inputTokens: 6, outputTokens: 4, totalTokens: 10 } });
+            }, 30);
+          }, 30);
           break;
         }
         response({ id: acpState.steerFirstId }, { stopReason: "end_turn" });
-        const joined = message.params.prompt.map((block) => block.text ?? "").join("");
         if (provider === "acp-steer-goal") {
           const sentinel = joined.includes("FINISH_NOW") ? " <!-- GOAL_COMPLETE -->" : "";
           chunk(`joined:${joined}${sentinel}`);
@@ -782,6 +810,8 @@ const handlers = {
   "acp-live-canary": handleAcp,
   "acp-steer": handleAcp,
   "acp-steer-goal": handleAcp,
+  "acp-steer-queue": handleAcp,
+  "acp-steer-rejected": handleAcp,
 };
 
 if (!handlers[provider]) {

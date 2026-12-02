@@ -2690,12 +2690,13 @@ async fn submit_acp_turn_interruptible(
         Some(runtime_state),
     );
     let harness_label = format!("{display_name} ACP");
-    await_turn_with_event_queue(turn, event_rx, pending_events, async |event, pending| {
+    let result = await_turn_with_event_queue(turn, event_rx, pending_events, async |event, pending| {
         let relay = trace_relay.map(|relay| relay.as_ref());
         // Self-queued `xmatrix goal` commands join the active turn immediately
-        // when the ACP agent accepts mid-turn prompts (Antigravity) and
-        // advertises `/goal`, instead of waiting for a long steered turn to
-        // close.
+        // when the ACP agent accepts mid-turn prompts and advertises `/goal`,
+        // instead of waiting for a long steered turn to close. If the agent
+        // rejects the concurrent prompt, the turn loop disables steering for
+        // this session and defers the command back into `pending_events`.
         if interrupter.can_steer()
             && let agent_instance_connection::AgentInstanceConnectionEvent::LocalCommand { body } =
                 event
@@ -2705,7 +2706,7 @@ async fn submit_acp_turn_interruptible(
             let current_goal = interrupter.current_goal();
             let payload = interrupter.goal_input_for(&command, profile, current_goal.as_ref());
             match interrupter
-                .steer_active_turn_blocks(vec![acp_text_block(&payload)])
+                .steer_goal_command(event, current_goal.clone(), vec![acp_text_block(&payload)])
                 .await
             {
                 Ok(true) => {
@@ -2756,7 +2757,11 @@ async fn submit_acp_turn_interruptible(
         )
         .await
     })
-    .await
+    .await;
+    for deferred in app.steered_prompts.take_deferred().into_iter().rev() {
+        pending_events.push_front(deferred);
+    }
+    result
 }
 
 /// Start the agent again and resume its session. The model, effort and
@@ -2880,8 +2885,9 @@ struct AcpInterrupter {
     write: AppServerWrite,
     session_id: String,
     questions: crate::runtime_harness_questions::PendingQuestions<(Value, Value)>,
-    /// Set when the agent joins a mid-turn prompt to its running turn.
-    steered_prompts: Option<AcpSteeredPrompts>,
+    /// Shared tracker for mid-turn `session/prompt` steers across all ACP
+    /// sessions; automatically disables itself if this session rejects one.
+    steered_prompts: AcpSteeredPrompts,
     shared_goal: AcpSharedGoalState,
     goal_turn_input: Option<AcpGoalTurnInputHook>,
 }
@@ -2912,8 +2918,55 @@ impl AcpInterrupter {
         self.shared_goal.push_steered_update(command, optimistic);
     }
 
-    /// Join `text` to the running turn as another `session/prompt`. False when
-    /// this agent does not join mid-turn prompts; the caller then interrupts.
+    async fn steer_with_fallback(
+        &self,
+        content_blocks: Vec<Value>,
+        fallback_event: Option<agent_instance_connection::AgentInstanceConnectionEvent>,
+        joined_source_message_id: Option<String>,
+        rollback_goal: Option<Option<protocol::AgentGoalStatus>>,
+    ) -> error::Result<bool> {
+        let id = format!("xmatrix-steer-{}", uuid::Uuid::new_v4());
+        if !self.steered_prompts.open(AcpSteeredPromptEntry {
+            id: id.clone(),
+            fallback_event,
+            joined_source_message_id,
+            rollback_goal,
+        }) {
+            return Ok(false);
+        }
+        let request = serde_json::json!({
+            "jsonrpc": "2.0",
+            "id": id,
+            "method": "session/prompt",
+            "params": {
+                "sessionId": self.session_id,
+                "prompt": content_blocks,
+            },
+        });
+        if let Err(err) = write_acp_message(&self.write, &request).await {
+            self.steered_prompts.close(Some(&Value::String(id)));
+            return Err(err);
+        }
+        Ok(true)
+    }
+
+    async fn steer_goal_command(
+        &self,
+        event: &agent_instance_connection::AgentInstanceConnectionEvent,
+        previous_goal: Option<protocol::AgentGoalStatus>,
+        content_blocks: Vec<Value>,
+    ) -> error::Result<bool> {
+        self.steer_with_fallback(
+            content_blocks,
+            Some(event.clone()),
+            None,
+            Some(previous_goal),
+        )
+        .await
+    }
+
+    /// Join `text` to the running turn as another `session/prompt`. False once
+    /// this ACP session has rejected a mid-turn prompt.
     #[cfg(test)]
     pub(crate) async fn steer_active_turn(&self, text: &str) -> error::Result<bool> {
         self.steer_active_turn_blocks(vec![acp_text_block(text)]).await
@@ -2922,7 +2975,7 @@ impl AcpInterrupter {
 
 impl ActiveTurnInterrupter for AcpInterrupter {
     fn can_steer(&self) -> bool {
-        self.steered_prompts.is_some()
+        self.steered_prompts.can_steer()
     }
 
     /// Answer the elicitation `reply` is for. False when none is parked (the
@@ -2956,25 +3009,23 @@ impl ActiveTurnInterrupter for AcpInterrupter {
 
     /// Join structured ACP `session/prompt` content blocks to the running turn.
     async fn steer_active_turn_blocks(&self, content_blocks: Vec<Value>) -> error::Result<bool> {
-        let Some(steered) = &self.steered_prompts else {
-            return Ok(false);
-        };
-        let id = format!("xmatrix-steer-{}", uuid::Uuid::new_v4());
-        steered.open(id.clone());
-        let request = serde_json::json!({
-            "jsonrpc": "2.0",
-            "id": id,
-            "method": "session/prompt",
-            "params": {
-                "sessionId": self.session_id,
-                "prompt": content_blocks,
-            },
-        });
-        if let Err(err) = write_acp_message(&self.write, &request).await {
-            steered.close(Some(&Value::String(id)));
-            return Err(err);
-        }
-        Ok(true)
+        self.steer_with_fallback(content_blocks, None, None, None)
+            .await
+    }
+
+    async fn steer_active_turn_event(
+        &self,
+        event: &agent_instance_connection::AgentInstanceConnectionEvent,
+        source_message_id: Option<&str>,
+        content_blocks: Vec<Value>,
+    ) -> error::Result<bool> {
+        self.steer_with_fallback(
+            content_blocks,
+            Some(event.clone()),
+            source_message_id.map(str::to_string),
+            None,
+        )
+        .await
     }
 }
 
@@ -3087,11 +3138,6 @@ struct AcpVendorConfig {
     /// Whether this ACP harness writes Antigravity's local `transcript.jsonl`
     /// under `~/.gemini/antigravity-cli/brain/<session_id>`.
     uses_antigravity_transcript: bool,
-    /// Whether a `session/prompt` sent while a turn runs joins that turn
-    /// (Antigravity's queued messages): the earlier prompt then returns
-    /// `end_turn` and the work carries on under the newer one. Without it a
-    /// channel message that arrives mid-turn cancels the turn instead.
-    steers_mid_turn: bool,
     /// Whether inbound image attachments are base64-inlined into ACP
     /// `session/prompt` blocks. Antigravity reads materialized local files on
     /// demand via `read_file`, so skipping eager inlining avoids media bloat
@@ -3149,7 +3195,6 @@ impl AcpVendorConfig {
             preset_acp_args: None,
             supports_background_tasks: false,
             uses_antigravity_transcript: false,
-            steers_mid_turn: false,
             inline_prompt_images: true,
             service_probe_url: None,
         }
@@ -3201,7 +3246,6 @@ impl AcpVendorConfig {
             preset_acp_args: preset.and_then(|preset| preset.acp_args.clone()),
             supports_background_tasks: stem == "antigravity",
             uses_antigravity_transcript: stem == "antigravity",
-            steers_mid_turn: stem == "antigravity",
             inline_prompt_images: stem != "antigravity",
             // Google accounts refresh their tokens here.
             service_probe_url: matches!(stem.as_str(), "antigravity" | "gemini")
@@ -3490,33 +3534,92 @@ impl AcpSharedGoalState {
     }
 }
 
-/// JSON-RPC ids of the `session/prompt` requests a running turn was steered
-/// with, shared by the turn loop and its interrupter.
+struct AcpSteeredPromptEntry {
+    id: String,
+    fallback_event: Option<agent_instance_connection::AgentInstanceConnectionEvent>,
+    joined_source_message_id: Option<String>,
+    rollback_goal: Option<Option<protocol::AgentGoalStatus>>,
+}
+
+#[derive(Default)]
+struct AcpSteeredPromptsInner {
+    open: Vec<AcpSteeredPromptEntry>,
+    /// Set once this ACP session rejects a mid-turn `session/prompt` with a
+    /// JSON-RPC error while the main turn is still running.
+    disabled: bool,
+    /// Original events whose mid-turn `session/prompt` was rejected (or left
+    /// open when the main turn cancelled), replayed on the next turn.
+    deferred: Vec<agent_instance_connection::AgentInstanceConnectionEvent>,
+}
+
+/// JSON-RPC ids and fallback state of the `session/prompt` requests a running
+/// ACP turn was steered with, shared by the turn loop and its interrupter.
 #[derive(Clone, Default)]
-pub(crate) struct AcpSteeredPrompts(Arc<std::sync::Mutex<Vec<String>>>);
+pub(crate) struct AcpSteeredPrompts(Arc<std::sync::Mutex<AcpSteeredPromptsInner>>);
 
 impl AcpSteeredPrompts {
-    fn open(&self, id: String) {
-        self.0.lock_unpoisoned().push(id);
+    fn can_steer(&self) -> bool {
+        !self.0.lock_unpoisoned().disabled
     }
 
-    /// Close the steer `id` answers; false when it is not one of them.
-    fn close(&self, id: Option<&Value>) -> bool {
-        let Some(id) = id.and_then(Value::as_str) else {
+    fn open(&self, entry: AcpSteeredPromptEntry) -> bool {
+        let mut inner = self.0.lock_unpoisoned();
+        if inner.disabled {
             return false;
-        };
-        let mut open = self.0.lock_unpoisoned();
-        let before = open.len();
-        open.retain(|steer| steer != id);
-        open.len() != before
+        }
+        inner.open.push(entry);
+        true
+    }
+
+    /// Close the steer `id` answers; `None` when it is not one of them.
+    fn close(&self, id: Option<&Value>) -> Option<AcpSteeredPromptEntry> {
+        let id = id.and_then(Value::as_str)?;
+        let mut inner = self.0.lock_unpoisoned();
+        let pos = inner.open.iter().position(|steer| steer.id == id)?;
+        Some(inner.open.remove(pos))
+    }
+
+    /// Mark mid-turn steering unsupported for this session and retain the
+    /// rejected event so it runs as the next turn once the active turn finishes.
+    fn reject_mid_turn(&self, entry: AcpSteeredPromptEntry) {
+        let mut inner = self.0.lock_unpoisoned();
+        inner.disabled = true;
+        if let Some(event) = entry.fallback_event {
+            inner.deferred.push(event);
+        }
+    }
+
+    /// Preserve any still-open steered events if the primary prompt ended with
+    /// a cancellation so they are neither leaked nor lost.
+    fn defer_open_on_cancel(&self) -> Vec<String> {
+        let mut inner = self.0.lock_unpoisoned();
+        let mut unjoined_ids = Vec::new();
+        let open = std::mem::take(&mut inner.open);
+        for entry in open {
+            if let Some(msg_id) = entry.joined_source_message_id {
+                unjoined_ids.push(msg_id);
+            }
+            if let Some(event) = entry.fallback_event {
+                inner.deferred.push(event);
+            }
+        }
+        unjoined_ids
+    }
+
+    fn take_deferred(&self) -> Vec<agent_instance_connection::AgentInstanceConnectionEvent> {
+        std::mem::take(&mut self.0.lock_unpoisoned().deferred)
     }
 
     fn any_open(&self) -> bool {
-        !self.0.lock_unpoisoned().is_empty()
+        !self.0.lock_unpoisoned().open.is_empty()
     }
 
-    fn clear(&self) {
-        self.0.lock_unpoisoned().clear();
+    /// Reset per-turn open/deferred tracking while keeping any learned
+    /// `disabled` verdict for the lifetime of this ACP session.
+    fn clear_open(&self) {
+        let mut inner = self.0.lock_unpoisoned();
+        inner.open.clear();
+        inner.deferred.clear();
     }
 }
 
