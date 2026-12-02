@@ -1294,6 +1294,76 @@ test("Trace = Attention renders non-blinking reading cursor with 在看, keeps r
   await expect(caret).toHaveCount(0);
 });
 
+test("adjacent Channel cursors stay in order as the leading cursor's status updates", async ({ page }) => {
+  const space = workingAgentsSpace(2, "cursor-order", { focusedInstances: 2 });
+  const writer = space.agents[0]!.instances[0]!;
+  const author = space.agents[1]!;
+  const reader = author.instances[0]!;
+  const blockId = "cursor-order-block";
+  const history = [buildAgentSocketMessage(author, reader, {
+    messageId: blockId,
+    sequence: 1,
+    body: "Shared **cursor anchor**.",
+    sentAt: new Date().toISOString(),
+  })];
+  const send = await openWorkingAgentsSpace(page, space, history, "Shared cursor anchor.");
+  await closeChannelDetails(page);
+  const row = page.locator(`[id="message:${blockId}"]`);
+  const caret = (actorId: string) => row.locator(`[data-cursor-actor-key="agent:${actorId}"]`);
+  const sendPresence = (verb: string, object?: string) => send({
+    type: "working_presence",
+    channelId: E2E_CHANNEL.id,
+    record: {
+      actor: { kind: "agent", id: writer.id, name: writer.label },
+      blockId,
+      verb,
+      object,
+      since: Date.now(),
+    },
+  });
+
+  sendPresence("writing");
+  await expect(caret(writer.id)).toContainText("正在写");
+  await expect(caret(reader.id)).toHaveAttribute("data-cursor-state", "idle");
+
+  const nextStatus = "Reviewing adjacent cursors";
+  // A whole animation can begin and finish between locator assertions. Sample
+  // the actual on-screen order every frame while the status change goes through.
+  const probe = await row.evaluateHandle((el, { writerKey, readerKey, nextStatus }) => {
+    let minGap = Infinity;
+    let maxLineDelta = 0;
+    let samples = 0;
+    let frame = 0;
+    const sample = () => {
+      const writer = el.querySelector(`[data-cursor-actor-key="${writerKey}"]`);
+      const reader = el.querySelector(`[data-cursor-actor-key="${readerKey}"]`);
+      if (writer?.textContent?.includes(nextStatus) && reader) {
+        const leading = writer.getBoundingClientRect();
+        const trailing = reader.getBoundingClientRect();
+        minGap = Math.min(minGap, trailing.left - leading.right);
+        maxLineDelta = Math.max(maxLineDelta, Math.abs(leading.top - trailing.top));
+        samples++;
+      }
+      frame = requestAnimationFrame(sample);
+    };
+    sample();
+    return () => {
+      cancelAnimationFrame(frame);
+      return { minGap, maxLineDelta, samples };
+    };
+  }, { writerKey: `agent:${writer.id}`, readerKey: `agent:${reader.id}`, nextStatus });
+
+  sendPresence("tool", nextStatus);
+  await expect(caret(writer.id)).toContainText(nextStatus);
+  const { minGap, maxLineDelta, samples } = await probe.evaluate(async (finish) => {
+    await new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(resolve)));
+    return finish();
+  });
+  expect(samples).toBeGreaterThan(0);
+  expect(maxLineDelta).toBeLessThan(4);
+  expect(minGap).toBeGreaterThanOrEqual(-1);
+});
+
 test("cursor FLIP glide animates smoothly across blocks and settles with zero residual transform, while reduced-motion skips animation", async ({ page }) => {
   const space = workingAgentsSpace(1, "glide", { focusedInstances: 1 });
   const agent = space.agents[0]!;
