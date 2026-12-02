@@ -15,16 +15,36 @@ export function parseSpaceAllowlist(raw: string | undefined): Set<string> {
   );
 }
 
+export function evaluateSpaceFeatureFlag(
+  enabledRaw: string | undefined,
+  allowlistRaw: string | undefined,
+  spaceId?: string,
+): boolean {
+  const explicit = enabledRaw?.trim().toLowerCase();
+  if (explicit === "false") return false;
+  if (explicit === "true") return true;
+  const trimmedSpaceId = typeof spaceId === "string" ? spaceId.trim() : "";
+  return trimmedSpaceId.length > 0 && parseSpaceAllowlist(allowlistRaw).has(trimmedSpaceId);
+}
+
+export function maySpaceFeatureFlagBeEnabled(
+  enabledRaw: string | undefined,
+  allowlistRaw: string | undefined,
+): boolean {
+  switch (enabledRaw?.trim().toLowerCase()) {
+    case "false": return false;
+    case "true": return true;
+    default: return parseSpaceAllowlist(allowlistRaw).size > 0;
+  }
+}
+
 /**
  * Coarse pre-lookup gate: returns `false` when `data.block_revisions` cannot
  * possibly be enabled for any Space (explicit kill-switch `"false"`, or unset
  * with an empty `BLOCK_REVISIONS_SPACE_IDS` allowlist).
  */
 export function mayBlockRevisionsBeEnabled(env: BlockRevisionFlagEnv): boolean {
-  const explicit = env.BLOCK_REVISIONS_ENABLED?.trim().toLowerCase();
-  if (explicit === "false") return false;
-  if (explicit === "true") return true;
-  return parseSpaceAllowlist(env.BLOCK_REVISIONS_SPACE_IDS).size > 0;
+  return maySpaceFeatureFlagBeEnabled(env.BLOCK_REVISIONS_ENABLED, env.BLOCK_REVISIONS_SPACE_IDS);
 }
 
 /**
@@ -42,9 +62,5 @@ export function isBlockRevisionsEnabled(
   env: BlockRevisionFlagEnv,
   spaceId?: string,
 ): boolean {
-  const explicit = env.BLOCK_REVISIONS_ENABLED?.trim().toLowerCase();
-  if (explicit === "false") return false;
-  if (explicit === "true") return true;
-  if (typeof spaceId !== "string" || !spaceId.trim()) return false;
-  return parseSpaceAllowlist(env.BLOCK_REVISIONS_SPACE_IDS).has(spaceId.trim());
+  return evaluateSpaceFeatureFlag(env.BLOCK_REVISIONS_ENABLED, env.BLOCK_REVISIONS_SPACE_IDS, spaceId);
 }

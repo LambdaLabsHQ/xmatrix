@@ -231,5 +231,9 @@ export interface Env {
   PAGE_BLOCKS_SPACE_IDS?: string;
   /** Phase 3b rollback safety switch ("false" disables page_revisions.body mirror writes; unset/true defaults ON). */
   PAGE_BLOCKS_MIRROR_REVISIONS?: string;
+  /** Phase 4 cross-container block placements global toggle ("true" enables all Spaces, "false" forces OFF everywhere; unset defaults to OFF unless listed in BLOCK_PLACEMENTS_SPACE_IDS). */
+  BLOCK_PLACEMENTS_ENABLED?: string;
+  /** Comma-separated Space ids allowed to use Phase 4 cross-container block placements when BLOCK_PLACEMENTS_ENABLED is unset. */
+  BLOCK_PLACEMENTS_SPACE_IDS?: string;
   XMATRIX_SECRET_CATALOG_KEY?: string;
 }

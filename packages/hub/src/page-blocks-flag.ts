@@ -1,5 +1,5 @@
 import type { PageRepositoryOptions } from "@xmatrix/db";
-import { parseSpaceAllowlist } from "./block-revision-flag";
+import { evaluateSpaceFeatureFlag } from "./block-revision-flag";
 import { platformAdminSpaceId } from "./admin-platform-access";
 import type { Env } from "./types";
 
@@ -20,11 +20,7 @@ type PageBlocksFlagEnv = Pick<
  *      `PAGE_BLOCKS_SPACE_IDS`.
  */
 export function isPageBlocksEnabled(env: PageBlocksFlagEnv, spaceId?: string): boolean {
-  const explicit = env.PAGE_BLOCKS_ENABLED?.trim().toLowerCase();
-  if (explicit === "false") return false;
-  if (explicit === "true") return true;
-  if (typeof spaceId !== "string" || !spaceId.trim()) return false;
-  return parseSpaceAllowlist(env.PAGE_BLOCKS_SPACE_IDS).has(spaceId.trim());
+  return evaluateSpaceFeatureFlag(env.PAGE_BLOCKS_ENABLED, env.PAGE_BLOCKS_SPACE_IDS, spaceId);
 }
 
 /**

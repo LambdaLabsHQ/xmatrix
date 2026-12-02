@@ -250,6 +250,7 @@ jobs:
           CONNECTOR_STRIPE_PUBLISHER_SIGNING_SECRET: ${{ secrets.CONNECTOR_STRIPE_PUBLISHER_SIGNING_SECRET }}
           BLOCK_REVISIONS_SPACE_IDS: ${{ secrets.BLOCK_REVISIONS_SPACE_IDS }}
           PAGE_BLOCKS_SPACE_IDS: ${{ secrets.PAGE_BLOCKS_SPACE_IDS }}
+          BLOCK_PLACEMENTS_SPACE_IDS: ${{ secrets.BLOCK_PLACEMENTS_SPACE_IDS }}
           SENTRY_DSN: ${{ secrets.SENTRY_DSN_HUB }}
         run: |
           set -euo pipefail
@@ -506,7 +507,7 @@ jobs:
               throw new Error("Invalid production Google Picker configuration");
             }
           }
-          for (const allowlistKey of ["BLOCK_REVISIONS_SPACE_IDS", "PAGE_BLOCKS_SPACE_IDS"]) {
+          for (const allowlistKey of ["BLOCK_REVISIONS_SPACE_IDS", "PAGE_BLOCKS_SPACE_IDS", "BLOCK_PLACEMENTS_SPACE_IDS"]) {
             if (process.env[allowlistKey]?.trim()) {
               const spaceIds = process.env[allowlistKey]
                 .split(/[\s,]+/u)
