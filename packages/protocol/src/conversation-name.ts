@@ -4,7 +4,7 @@ import { postgresJsonText, sliceCodeUnitsSafe } from "./field-validation.js";
 
 /**
  * Removes operational summon mentions together with their trailing launch
- * conditions (for example `@antigravity machine:srv2006562 model:gemini-4-neon`
+ * conditions (for example `@antigravity machine:build01 model:gemini-4-neon`
  * or `@auto repo:owner/repo`), preserving line breaks so summaries and
  * automatic conversation names read the human's actual words.
  */

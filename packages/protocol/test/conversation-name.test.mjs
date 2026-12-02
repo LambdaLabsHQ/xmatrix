@@ -33,7 +33,7 @@ test("automatic conversation names never split an emoji or keep PostgreSQL-rejec
 test("automatic conversation names strip summon launch conditions and markdown image embeds", () => {
   assert.equal(
     automaticConversationName(
-      "@antigravity machine:srv2006562 model:gemini-4-neon\n![image.png](attachment:1)\n\n这个草稿我还是觉得奇怪，还是在默认往下追加。",
+      "@antigravity machine:build01 model:gemini-4-neon\n![image.png](attachment:1)\n\n这个草稿我还是觉得奇怪，还是在默认往下追加。",
     ),
     "这个草稿我还是觉得奇怪，还是在默认往下追加。",
   );

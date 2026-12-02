@@ -790,7 +790,7 @@ test("single-turn completed channel stays expanded, and earlier folded turns str
       channelId: "channel-general",
       sequence: 1,
       from: E2E_USER_SENDER,
-      body: "@antigravity machine:srv2006562 model:gemini-4-neon\n![image.png](attachment:1)\n\n这个草稿我还是觉得奇怪，还是在默认往下追加。",
+      body: "@antigravity machine:build01 model:gemini-4-neon\n![image.png](attachment:1)\n\n这个草稿我还是觉得奇怪，还是在默认往下追加。",
       sentAt: at(0),
     },
     {
@@ -910,7 +910,7 @@ test("single-turn completed channel stays expanded, and earlier folded turns str
   const foldRow = page.getByTestId("completed-task-fold");
   await expect(foldRow).toHaveCount(1);
   await expect(foldRow).toContainText("这个草稿我还是觉得奇怪，还是在默认往下追加。");
-  await expect(foldRow).not.toContainText("machine:srv2006562");
+  await expect(foldRow).not.toContainText("machine:build01");
   await expect(timeline.getByText("方案 A 已落地并验证通过。")).toBeVisible();
 
   // Fold toggle aligns with normal document prose instead of centering inside a narrow 760px column.

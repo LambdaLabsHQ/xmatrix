@@ -695,7 +695,7 @@ test("in-place single PR status block and commit-grouped workflow run block expo
 test("extractLeadSentence skips summon launch conditions, mention-only lines, and markdown image embeds", () => {
   assert.equal(
     extractLeadSentence(
-      "@antigravity machine:srv2006562 model:gemini-4-neon\n![image.png](attachment:1)\n\n这个草稿我还是觉得奇怪，还是在默认往下追加。深度思考一个更合适文档的交互",
+      "@antigravity machine:build01 model:gemini-4-neon\n![image.png](attachment:1)\n\n这个草稿我还是觉得奇怪，还是在默认往下追加。深度思考一个更合适文档的交互",
       56,
     ),
     "这个草稿我还是觉得奇怪，还是在默认往下追加。",
@@ -712,7 +712,7 @@ test("keepRecentTailCount: 1 keeps the latest completed task expanded (even befo
     makeItem({
       messageId: "tail-req-1",
       sequence: 1,
-      body: "@antigravity machine:srv2006562 model:gemini-4-neon\n![image.png](attachment:1)\n\n第一轮问题。",
+      body: "@antigravity machine:build01 model:gemini-4-neon\n![image.png](attachment:1)\n\n第一轮问题。",
       sentAt: T(0, 0),
     }),
     makeWorkItem({ messageId: "tail-work-1", sequence: 2, sentAt: T(1, 0) }),
