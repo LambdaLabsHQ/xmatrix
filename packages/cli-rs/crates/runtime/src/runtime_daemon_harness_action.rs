@@ -814,7 +814,7 @@ fn should_apply_release(
     if version.is_none() {
         return probe_status == "failed";
     }
-    !latest.is_some_and(|latest| version == Some(latest))
+    latest.is_none_or(|latest| version != Some(latest))
 }
 
 async fn apply_release(
