@@ -156,6 +156,12 @@ function collectActiveSelections(
   return ranges;
 }
 
+function cursorTargetRange(cursor: RichMessageCollaborativeCursor) {
+  return typeof cursor.editEndOffset === "number"
+    ? { start: cursor.editStartOffset ?? 0, end: cursor.editEndOffset }
+    : normalizeSelectionRange(cursor.selectionStart, cursor.selectionEnd);
+}
+
 /**
  * Inserts a custom `<xmatrix-cursor>` marker node at the exact mid-block edit point
  * (when `editEndOffset` is interior), at the active selection edge (when
@@ -181,10 +187,7 @@ function rehypeCollaborativeCursor(
         children: [],
       };
 
-      const primarySelection = normalizeSelectionRange(cursor.selectionStart, cursor.selectionEnd);
-      const targetRange = typeof cursor.editEndOffset === "number"
-        ? { start: cursor.editStartOffset ?? 0, end: cursor.editEndOffset }
-        : primarySelection;
+      const targetRange = cursorTargetRange(cursor);
 
       let insertedMidBlock = false;
       if (targetRange) {
@@ -274,11 +277,13 @@ function rehypeCollaborativeCursor(
 }
 
 function renderCollaborativeCursorCluster(cursor: RichMessageCollaborativeCursor): ReactNode {
+  const textOffset = cursorTargetRange(cursor)?.end;
   return (
     <>
       <PageCollaborativeCursor
         actorKey={cursor.actorKey}
         blockId={cursor.blockId}
+        textOffset={textOffset}
         streaming={cursor.streaming}
         color={cursor.color}
         actorKind={cursor.actorKind}
@@ -298,7 +303,8 @@ function renderCollaborativeCursorCluster(cursor: RichMessageCollaborativeCursor
           key={extra.actorKey ?? `${extra.actorKind}:${extra.liveInstanceId ?? extra.label ?? index}`}
           actorKey={extra.actorKey}
           blockId={extra.blockId ?? cursor.blockId}
-          streaming={extra.streaming}
+          textOffset={textOffset}
+          streaming={extra.streaming || cursor.streaming}
           color={extra.color}
           actorKind={extra.actorKind}
           label={extra.label}
