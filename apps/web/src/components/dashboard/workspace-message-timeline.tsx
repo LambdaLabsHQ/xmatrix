@@ -1284,7 +1284,7 @@ export const MessageTimeline = memo(function MessageTimeline({
           changeKind && "pt-6",
         )}
       >
-        {isWriteTarget && !hasWorkingCursor && (
+        {isWriteTarget && (
           <span
             aria-hidden="true"
             data-write-target-line=""
