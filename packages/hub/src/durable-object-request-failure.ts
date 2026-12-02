@@ -31,6 +31,15 @@ export function recordSocketFetchFailure(error: unknown, cell: SocketFailure["ce
       (PLATFORM_INTERNAL_MESSAGE.test(flags.message) ? "internal" : "other") : "other" });
 }
 
+/**
+ * A WebSocket upgrade `runtime.fetch()` to a Runtime Durable Object rejected
+ * with Cloudflare's platform `internal error; reference = …` before any
+ * WebSocket was accepted or application state changed (XMATRIX-HUB-FC).
+ */
+export function isTransientSocketFetchInternalFailure(error: unknown): boolean {
+  return Boolean(error && typeof error === "object" && socketFailures.get(error)?.reason === "internal");
+}
+
 function socketMetadata(value: unknown): string | undefined {
   if (!value || typeof value !== "object" || Array.isArray(value)) return;
   const row = value as Record<string, unknown>;
