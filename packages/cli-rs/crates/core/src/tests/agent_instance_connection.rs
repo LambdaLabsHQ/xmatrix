@@ -1212,94 +1212,61 @@ fn reconnect_replays_merged_presence_and_preserves_quota_windows() {
         "codex".into(),
         None,
     );
-    let full = AgentInstanceClientMessage::PresenceUpdate {
-        request_id: None,
+    let full = super::AgentPresenceSnapshot {
         status: Some("busy".into()),
         activity: Some("working".into()),
         files: Some(vec!["src/main.rs".into()]),
         intent: Some("verify reconnect".into()),
         git_branch: Some("fix/reconnect".into()),
         capabilities: Some(vec!["chat".into(), "tools".into()]),
-        runtime_state: Some(
-            AgentRuntimeState {
-                execution: None,
-                recent_executions: Vec::new(),
-                status: "running".into(),
-                source: Some("codex".into()),
-                active_channel_id: Some("channel-1".into()),
-                active_message_id: None,
-                active_thread_id: None,
-                active_turn_id: None,
-                started_at_millis: Some(1),
-                updated_at_millis: Some(2),
-                waiting: None,
-                issue: None,
-                notice: None,
-            }
-            .into(),
-        ),
+        runtime_state: Some(AgentRuntimeState {
+            status: "running".into(),
+            source: Some("codex".into()),
+            active_channel_id: Some("channel-1".into()),
+            started_at_millis: Some(1),
+            updated_at_millis: Some(2),
+            ..Default::default()
+        }),
         goal: Some(Some(AgentGoalStatus {
             active: Some(true),
             objective: Some("restore presentation".into()),
             ..Default::default()
         })),
         model: Some("gpt-5.6-sol".into()),
-        models: None,
         effort: Some("xhigh".into()),
-        commands: None,
-        parameters: None,
-        status_chips: None,
-        usage: Some(
-            LlmUsage {
-                input_tokens: Some(100),
-                output_tokens: Some(23),
-                total_tokens: Some(123),
-                context_used_tokens: Some(123),
-                context_window_tokens: Some(1_000),
-                context_usage_percent: Some(12.3),
-                quota_usages: Some(vec![LlmQuotaUsage {
-                    label: Some("5h".into()),
-                    window: Some("5h".into()),
-                    used: Some(30.0),
-                    limit: Some(100.0),
-                    remaining: Some(70.0),
-                    percent: Some(30.0),
-                    reset_at: None,
-                    scope: None,
-                }]),
+        usage: Some(LlmUsage {
+            input_tokens: Some(100),
+            output_tokens: Some(23),
+            total_tokens: Some(123),
+            context_used_tokens: Some(123),
+            context_window_tokens: Some(1_000),
+            context_usage_percent: Some(12.3),
+            quota_usages: Some(vec![LlmQuotaUsage {
+                label: Some("5h".into()),
+                window: Some("5h".into()),
+                used: Some(30.0),
+                limit: Some(100.0),
+                remaining: Some(70.0),
+                percent: Some(30.0),
                 ..Default::default()
-            }
-            .into(),
-        ),
-    };
+            }]),
+            ..Default::default()
+        }),
+        ..Default::default()
+    }
+    .message();
     assert!(client.send_message(full).is_err());
 
-    let token_only = AgentInstanceClientMessage::PresenceUpdate {
-        request_id: None,
-        status: None,
-        activity: None,
-        files: None,
-        intent: None,
-        git_branch: None,
-        capabilities: None,
-        runtime_state: None,
-        goal: None,
-        model: None,
-        models: None,
-        effort: None,
-        commands: None,
-        parameters: None,
-        status_chips: None,
-        usage: Some(
-            LlmUsage {
-                input_tokens: Some(150),
-                output_tokens: Some(30),
-                total_tokens: Some(180),
-                ..Default::default()
-            }
-            .into(),
-        ),
-    };
+    let token_only = super::AgentPresenceSnapshot {
+        usage: Some(LlmUsage {
+            input_tokens: Some(150),
+            output_tokens: Some(30),
+            total_tokens: Some(180),
+            ..Default::default()
+        }),
+        ..Default::default()
+    }
+    .message();
     assert!(client.send_message(token_only).is_err());
 
     let (writer, mut receiver) = mpsc::channel(2);
@@ -1328,38 +1295,21 @@ fn reconnect_snapshot_resolves_and_retains_model_display_name_from_catalog() {
         |model: Option<&str>,
          models: Option<Vec<crate::protocol::AgentModelInfo>>,
          status_chips: Option<Vec<crate::protocol::AgentStatusChip>>| {
-            AgentInstanceClientMessage::PresenceUpdate {
-                request_id: None,
+            super::AgentPresenceSnapshot {
                 status: Some("busy".into()),
-                activity: None,
-                files: None,
-                intent: None,
-                git_branch: None,
-                capabilities: None,
-                runtime_state: None,
-                goal: None,
                 model: model.map(str::to_string),
                 models,
-                effort: None,
-                commands: None,
-                parameters: None,
                 status_chips,
-                usage: None,
+                ..Default::default()
             }
+            .message()
         };
     let catalog = vec![crate::protocol::AgentModelInfo {
         id: "claude-fable-5-2".into(),
         model: "claude-fable-5-2".into(),
         display_name: Some("Fable 5.2".into()),
-        hidden: None,
         is_default: Some(true),
-        default_reasoning_effort: None,
-        input_modalities: None,
-        supports_personality: None,
-        upgrade: None,
-        description: None,
-        supported_reasoning_efforts: None,
-        quota_scopes: None,
+        ..Default::default()
     }];
     snapshot.merge(&presence(Some("claude-fable-5-2"), Some(catalog), None));
     // A later raw-id model chip frame without `models` keeps the resolved name.
@@ -1370,9 +1320,7 @@ fn reconnect_snapshot_resolves_and_retains_model_display_name_from_catalog() {
             id: "model".into(),
             label: "Model".into(),
             value: Some("claude-fable-5-2".into()),
-            source: None,
-            percent: None,
-            reset_at: None,
+            ..Default::default()
         }]),
     ));
     let AgentInstanceClientMessage::PresenceUpdate {
@@ -1398,63 +1346,26 @@ fn reconnect_snapshot_applies_explicit_goal_clear_and_idle_runtime_clear() {
         "codex".into(),
         None,
     );
-    let running = AgentInstanceClientMessage::PresenceUpdate {
-        request_id: None,
+    let running = super::AgentPresenceSnapshot {
         status: Some("busy".into()),
-        activity: None,
-        files: None,
-        intent: None,
-        git_branch: None,
-        capabilities: None,
-        runtime_state: Some(
-            AgentRuntimeState {
-                execution: None,
-                recent_executions: Vec::new(),
-                status: "running".into(),
-                source: None,
-                active_channel_id: None,
-                active_message_id: None,
-                active_thread_id: None,
-                active_turn_id: None,
-                started_at_millis: None,
-                updated_at_millis: None,
-                waiting: None,
-                issue: None,
-                notice: None,
-            }
-            .into(),
-        ),
+        runtime_state: Some(AgentRuntimeState {
+            status: "running".into(),
+            ..Default::default()
+        }),
         goal: Some(Some(AgentGoalStatus {
             objective: Some("old goal".into()),
             ..Default::default()
         })),
-        model: None,
-        models: None,
-        effort: None,
-        commands: None,
-        parameters: None,
-        status_chips: None,
-        usage: None,
-    };
+        ..Default::default()
+    }
+    .message();
     assert!(client.send_message(running).is_err());
-    let cleared = AgentInstanceClientMessage::PresenceUpdate {
-        request_id: None,
+    let cleared = super::AgentPresenceSnapshot {
         status: Some("idle".into()),
-        activity: None,
-        files: None,
-        intent: None,
-        git_branch: None,
-        capabilities: None,
-        runtime_state: None,
         goal: Some(None),
-        model: None,
-        models: None,
-        effort: None,
-        commands: None,
-        parameters: None,
-        status_chips: None,
-        usage: None,
-    };
+        ..Default::default()
+    }
+    .message();
     assert!(client.send_message(cleared).is_err());
 
     let replay = client

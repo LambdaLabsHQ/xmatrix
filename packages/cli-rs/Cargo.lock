@@ -3515,6 +3515,14 @@ dependencies = [
  "xmatrix-cli-core",
  "xmatrix-cli-workspace",
  "xmatrix-process-tree",
+ "xmatrix-test-support",
+]
+
+[[package]]
+name = "xmatrix-test-support"
+version = "0.0.0"
+dependencies = [
+ "uuid",
 ]
 
 [[package]]
