@@ -33,6 +33,7 @@ const NOT_THE_BOARD = new Set([
   "workspace-message-timeline.tsx",
   "channel-bottom-dock.tsx",
   "message-row-chrome.tsx",
+  "block-context-menu.tsx",
   "workspace-shell-chrome.tsx",
   "workspace-composer-dialogs.tsx",
   "composer-input.tsx",

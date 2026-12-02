@@ -94,10 +94,11 @@ function runLabel(run: GitHubWorkflowRunRef): string {
   return `[${name}${run.number ? ` #${run.number}` : ""}](${run.url})`;
 }
 
-function groupStateLabel(state: GitHubWorkflowRunGroupState): string {
+/** Human-readable status label for a commit/workflow run group. */
+export function githubWorkflowRunGroupStateLabel(state: GitHubWorkflowRunGroupState): string {
   switch (state) {
     case "running":
-      return "跑着";
+      return "运行中";
     case "passed":
       return "已通过";
     case "failed":
@@ -107,14 +108,33 @@ function groupStateLabel(state: GitHubWorkflowRunGroupState): string {
   }
 }
 
-function entryStatusLabel(entry: GitHubWorkflowRunGroupEntry): string {
+function workflowRunFailureVerdictLabel(verdict: string | undefined): string {
+  if (!verdict || verdict === "failed") return "失败";
+  switch (verdict) {
+    case "timed_out":
+      return "失败（超时）";
+    case "action_required":
+      return "失败（需要处理）";
+    case "startup_failure":
+      return "启动失败";
+    case "stale":
+      return "失败（已过期）";
+    default:
+      return `失败（${verdict}）`;
+  }
+}
+
+/** Human-readable status label for a single workflow run entry inside a group. */
+export function githubWorkflowRunEntryStatusLabel(
+  entry: Pick<GitHubWorkflowRunGroupEntry, "status" | "verdict" | "replacedByRunId">,
+): string {
   switch (entry.status) {
     case "running":
-      return "跑着";
+      return "运行中";
     case "passed":
       return "通过";
     case "failed":
-      return entry.verdict && entry.verdict !== "failed" ? `失败 (${entry.verdict})` : "失败";
+      return workflowRunFailureVerdictLabel(entry.verdict);
     case "cancelled":
       return "已取消";
     case "handed_off":
@@ -125,18 +145,18 @@ function entryStatusLabel(entry: GitHubWorkflowRunGroupEntry): string {
 /** Plain-text/markdown body for a followed workflow run or commit-grouped block. */
 export function formatGitHubWorkflowRunFact(fact: GitHubWorkflowRunFact): string {
   if (fact.kind === "group") {
-    const stateLabel = groupStateLabel(fact.state);
+    const stateLabel = githubWorkflowRunGroupStateLabel(fact.state);
     if (fact.commitSha) {
-      const head = `提交 \`${fact.commitSha.slice(0, 7)}\`（${fact.repository}）· ${stateLabel}`;
-      const lines = fact.runs.map((entry) => `- ${runLabel(entry)} · ${entryStatusLabel(entry)}`);
+      const head = `Commit \`${fact.commitSha.slice(0, 7)}\`（${fact.repository}）· ${stateLabel}`;
+      const lines = fact.runs.map((entry) => `- ${runLabel(entry)} · ${githubWorkflowRunEntryStatusLabel(entry)}`);
       return lines.length > 0 ? `${head}\n${lines.join("\n")}` : head;
     }
     const primary = fact.runs[fact.runs.length - 1];
     const head = primary
       ? `${runLabel(primary)}（${fact.repository}）· ${stateLabel}`
-      : `Workflow run（${fact.repository}）· ${stateLabel}`;
+      : `工作流（${fact.repository}）· ${stateLabel}`;
     if (fact.runs.length <= 1) return head;
-    const lines = fact.runs.map((entry) => `- ${runLabel(entry)} · ${entryStatusLabel(entry)}`);
+    const lines = fact.runs.map((entry) => `- ${runLabel(entry)} · ${githubWorkflowRunEntryStatusLabel(entry)}`);
     return `${head}\n${lines.join("\n")}`;
   }
   const lead = `Workflow run ${runLabel(fact.run)} in ${fact.repository}`;

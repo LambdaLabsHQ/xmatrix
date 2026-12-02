@@ -632,7 +632,7 @@ test("in-place single PR status block and commit-grouped workflow run block expo
     senderId: "github",
     author: "GitHub",
     sequence: 10,
-    body: "[LambdaLabsHQ/xmatrix#2499](https://github.com/LambdaLabsHQ/xmatrix/pull/2499) Live PR · CI 绿待评审\nCI (abc1234): 通过",
+    body: "[LambdaLabsHQ/xmatrix#2499](https://github.com/LambdaLabsHQ/xmatrix/pull/2499) Live PR · CI 通过 · 待评审\nCI (abc1234): 通过",
     metadata: {
       xmatrixGitHubPullRequest: {
         repository: "LambdaLabsHQ/xmatrix",
@@ -652,7 +652,7 @@ test("in-place single PR status block and commit-grouped workflow run block expo
     senderId: "github",
     author: "GitHub",
     sequence: 11,
-    body: "提交 `628cb53`（LambdaLabsHQ/xmatrix）· 已通过",
+    body: "Commit `628cb53`（LambdaLabsHQ/xmatrix）· 已通过",
     metadata: {
       xmatrixGitHubWorkflowRun: {
         kind: "group",

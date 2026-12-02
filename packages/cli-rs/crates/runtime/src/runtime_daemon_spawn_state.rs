@@ -1191,8 +1191,8 @@ async fn rehydrate_daemon_run_registry(
     ));
 }
 
-fn terminate_daemon_pid(pid: u32) -> error::Result<()> {
-    match process_tree::terminate_process_tree(pid) {
+fn map_terminate_daemon_pid_result(pid: u32, result: std::io::Result<()>) -> error::Result<()> {
+    match result {
         Ok(()) => Ok(()),
         Err(err)
             if process_tree::termination_target_is_gone(&err)
@@ -1204,6 +1204,18 @@ fn terminate_daemon_pid(pid: u32) -> error::Result<()> {
             "failed to terminate process tree {pid}: {err}"
         ))),
     }
+}
+
+fn terminate_daemon_pid(pid: u32) -> error::Result<()> {
+    map_terminate_daemon_pid_result(pid, process_tree::terminate_process_tree(pid))
+}
+
+#[cfg(not(windows))]
+fn terminate_daemon_pid_excluding(pid: u32, excluded_pid: u32) -> error::Result<()> {
+    map_terminate_daemon_pid_result(
+        pid,
+        process_tree::terminate_process_tree_excluding(pid, Some(excluded_pid)),
+    )
 }
 
 fn daemon_repo_pool_layout(
