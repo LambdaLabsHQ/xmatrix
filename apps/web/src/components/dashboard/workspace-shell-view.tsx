@@ -1751,6 +1751,7 @@ export function WorkspaceShellView({ model }: { model: WorkspaceShellModel }) {
       onRunChannelCommand={canUseSelectedChannel ? runSelectedChannelCommand : undefined}
       onManageApps={manageSelectedApps}
       onDeleteChannel={canDeleteSelectedChannel ? openSelectedChannelDeletion : undefined}
+      onOpenSearch={openWorkspaceSearch}
       mobileOverlayOpen={mobileChannelDetailsOpen}
       mobileOverlayMode={mobileDetailsMode}
       onCloseMobileOverlay={closeDetailsOverlay}

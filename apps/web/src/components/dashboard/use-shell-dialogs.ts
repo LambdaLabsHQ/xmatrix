@@ -4,10 +4,12 @@ import { useCallback, useEffect, useState } from "react";
 import { flushSync } from "react-dom";
 
 /**
- * Search (Cmd/Ctrl+F, or a search button): one dialog. The shortcut searches where
- * the reader is, so inside a conversation it starts scoped to it; the search
- * button searches the whole Space. Opening search on mobile focuses its input
- * in the same task so the on-screen keyboard comes up.
+ * Search (Cmd/Ctrl+F, Cmd/Ctrl+K, or a search button): one dialog.
+ * Cmd/Ctrl+F searches where the reader is (scoped to the open conversation);
+ * Cmd/Ctrl+K and the search button open workspace search. Both shortcuts work
+ * even when focus is inside an input, textarea, or contenteditable composer.
+ * Opening search on mobile focuses its input in the same task so the on-screen
+ * keyboard comes up.
  */
 export function useShellDialogs(isMobileViewport: boolean) {
   const [workspaceSearchOpen, setWorkspaceSearchOpen] = useState(false);
@@ -18,14 +20,15 @@ export function useShellDialogs(isMobileViewport: boolean) {
     const handleKeyDown = (event: KeyboardEvent) => {
       const hasCommandModifier = event.metaKey || event.ctrlKey;
       if (!hasCommandModifier || event.altKey || event.shiftKey || event.defaultPrevented) return;
-      if (event.key.toLowerCase() !== "f") return;
+      const key = event.key.toLowerCase();
+      if (key !== "f" && key !== "k") return;
       event.preventDefault();
-      setWorkspaceSearchHere(true);
+      setWorkspaceSearchHere(key === "f");
       setWorkspaceSearchOpen(true);
     };
 
-    document.addEventListener("keydown", handleKeyDown);
-    return () => document.removeEventListener("keydown", handleKeyDown);
+    window.addEventListener("keydown", handleKeyDown, true);
+    return () => window.removeEventListener("keydown", handleKeyDown, true);
   }, []);
 
   const openWorkspaceSearch = useCallback(() => {

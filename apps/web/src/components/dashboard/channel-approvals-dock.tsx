@@ -79,20 +79,18 @@ export function ChannelApprovalsDock({ summaries, status, mobileSheet = false, c
           </button>
         </section>
         {openSheet && typeof document !== "undefined" && createPortal(
-          <div className="fixed inset-0 z-[70] flex flex-col justify-end bg-black/25 backdrop-blur-[2px]">
-            <button
-              type="button"
-              aria-label="Dismiss pending approvals"
-              tabIndex={-1}
-              onClick={() => setSheetOpen(false)}
-              className="min-h-12 flex-1 cursor-default"
+          <div className="pointer-events-none fixed inset-0 z-[70] flex flex-col justify-end">
+            <div
+              aria-hidden="true"
+              data-testid="mobile-approvals-scrim"
+              className="pointer-events-none flex-1 bg-black/15"
             />
             <div
               role="dialog"
-              aria-modal="true"
+              aria-modal="false"
               aria-label="Pending approvals"
               data-testid="mobile-approvals-sheet"
-              className="xmatrix-app app-tool-paper flex max-h-[82dvh] flex-col rounded-t-3xl border-t border-border/60 bg-card text-foreground shadow-xl"
+              className="xmatrix-app app-tool-paper pointer-events-auto flex max-h-[60dvh] flex-col rounded-t-3xl border-t border-border/70 bg-card text-foreground shadow-2xl"
             >
               <div className="flex shrink-0 items-center justify-between gap-2 border-b border-border/50 px-5 py-3.5">
                 <div className="flex min-w-0 items-center gap-2">
