@@ -15,3 +15,6 @@ tokio = { workspace = true, features = ["fs", "process"] }
 xmatrix-cli-core = { path = "../core" }
 xmatrix-process-tree = { path = "../process-tree" }
 xmatrix-windows-continuity = { path = "../windows-continuity" }
+
+[dev-dependencies]
+xmatrix-test-support = { path = "../test-support" }

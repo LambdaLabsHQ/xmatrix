@@ -1015,16 +1015,6 @@ fn parse_session(raw: &str) -> serde_json::Result<CliSession> {
 }
 
 #[cfg(test)]
-#[path = "../tests/support/process_env.rs"]
-mod process_env;
-#[cfg(test)]
-pub(crate) use process_env::test_process_env_lock as test_env_lock;
-
-#[cfg(test)]
-#[expect(
-    clippy::await_holding_lock,
-    reason = "each #[tokio::test] runs on its own thread; the guard only serializes process-global env across test threads"
-)]
 mod tests {
     use super::{
         CliConfig, ProfileTaskSet, SESSION_MAX_AGE_SECS, config_path, derive_machine_id,
@@ -1032,18 +1022,16 @@ mod tests {
         load_session_for_hub, parse_config, parse_machine_guid, pending_legacy_machine_ids,
         profile_state_dir, renewed_session_expires_at, replace_file_atomically, save_session,
         scope_profile_context, scope_profile_tasks, session_path_for_hub, spawn_profile_task,
-        stable_fingerprint_value, test_env_lock, unique_temporary_path, unix_now_secs,
-        valid_machine_id, wsl_distro_from_unc,
+        stable_fingerprint_value, unique_temporary_path, unix_now_secs, valid_machine_id,
+        wsl_distro_from_unc,
     };
     use crate::profile::{InstallationRoot, ProfileStore};
     use crate::protocol::AuthUser;
+    use xmatrix_test_support::{EnvGuard, TempDir};
 
     #[tokio::test]
     async fn concurrent_actor_scopes_keep_distinct_profile_roots() {
-        let root = std::env::temp_dir().join(format!(
-            "xmatrix-config-profile-scopes-{}",
-            uuid::Uuid::new_v4()
-        ));
+        let root = TempDir::new("config-profile-scopes");
         let (store, created) = isolated_profile_store(&root);
         let legacy = store.context_for_default(&created).unwrap();
         let isolated = store
@@ -1064,15 +1052,11 @@ mod tests {
         );
         assert_eq!(observed_legacy, expected_legacy);
         assert_eq!(observed_isolated, expected_isolated);
-        let _ = std::fs::remove_dir_all(root);
     }
 
     #[tokio::test]
     async fn nested_profile_tasks_retain_the_actor_context() {
-        let root = std::env::temp_dir().join(format!(
-            "xmatrix-config-profile-nested-task-{}",
-            uuid::Uuid::new_v4()
-        ));
+        let root = TempDir::new("config-profile-nested-task");
         let (store, created) = isolated_profile_store(&root);
         let isolated = store
             .context_for_selector(&created, "isolated", false)
@@ -1087,7 +1071,6 @@ mod tests {
         .await;
 
         assert_eq!(observed, expected);
-        let _ = std::fs::remove_dir_all(root);
     }
 
     fn isolated_profile_store(
@@ -1101,22 +1084,10 @@ mod tests {
         (store, created)
     }
 
-    fn temp_config_dir(name: &str) -> std::path::PathBuf {
-        std::env::temp_dir().join(format!("xmatrix-{name}-{}", uuid::Uuid::new_v4()))
-    }
-
-    fn set_test_config_dir(dir: &std::path::Path) {
-        // Tests hold `test_env_lock` while mutating process-wide environment.
-        unsafe {
-            std::env::set_var("XMATRIX_CONFIG_DIR", dir);
-        }
-    }
-
-    fn clear_test_config_dir() {
-        // Tests hold `test_env_lock` while mutating process-wide environment.
-        unsafe {
-            std::env::remove_var("XMATRIX_CONFIG_DIR");
-        }
+    fn temp_config_env(name: &str) -> (TempDir, EnvGuard) {
+        let dir = TempDir::new(name);
+        let env = EnvGuard::new().set("XMATRIX_CONFIG_DIR", &dir);
+        (dir, env)
     }
 
     #[test]
@@ -1156,8 +1127,7 @@ mod tests {
 
     #[test]
     fn atomic_file_replace_overwrites_an_existing_destination() {
-        let dir = temp_config_dir("atomic-replace");
-        std::fs::create_dir_all(&dir).unwrap();
+        let dir = TempDir::new("atomic-replace");
         let destination = dir.join("state.json");
         let temporary = dir.join("state.json.tmp");
         std::fs::write(&destination, "old").unwrap();
@@ -1167,7 +1137,6 @@ mod tests {
 
         assert_eq!(std::fs::read_to_string(&destination).unwrap(), "new");
         assert!(!temporary.exists());
-        let _ = std::fs::remove_dir_all(dir);
     }
 
     #[test]
@@ -1253,10 +1222,7 @@ mod tests {
 
     #[tokio::test]
     async fn adopted_legacy_ids_are_forgotten_and_others_kept() {
-        let _guard = test_env_lock();
-        let dir = temp_config_dir("forget-legacy");
-        set_test_config_dir(&dir);
-        tokio::fs::create_dir_all(&dir).await.unwrap();
+        let (_dir, _env) = temp_config_env("forget-legacy");
         tokio::fs::write(
             config_path(),
             r#"{"machineId":"machine:old","machineFingerprint":{"source":"test","value":"test:1"},
@@ -1275,9 +1241,6 @@ mod tests {
             pending_legacy_machine_ids("machine:x").await,
             vec!["machine:older"]
         );
-
-        clear_test_config_dir();
-        let _ = tokio::fs::remove_dir_all(dir).await;
     }
 
     #[test]
@@ -1293,10 +1256,7 @@ mod tests {
 
     #[tokio::test]
     async fn load_session_falls_back_to_legacy_config_session() {
-        let _guard = test_env_lock();
-        let dir = temp_config_dir("legacy-session");
-        set_test_config_dir(&dir);
-        tokio::fs::create_dir_all(&dir).await.unwrap();
+        let (_dir, _env) = temp_config_env("legacy-session");
         tokio::fs::write(
             config_path(),
             r#"{
@@ -1320,17 +1280,11 @@ mod tests {
 
         assert_eq!(session.token, "legacy-access");
         assert_eq!(session.refresh_token.as_deref(), Some("legacy-refresh"));
-
-        clear_test_config_dir();
-        let _ = tokio::fs::remove_dir_all(dir).await;
     }
 
     #[tokio::test]
     async fn save_session_writes_split_session_and_clears_legacy_config_session() {
-        let _guard = test_env_lock();
-        let dir = temp_config_dir("split-session");
-        set_test_config_dir(&dir);
-        tokio::fs::create_dir_all(&dir).await.unwrap();
+        let (_dir, _env) = temp_config_env("split-session");
         tokio::fs::write(
             config_path(),
             r#"{
@@ -1398,16 +1352,11 @@ mod tests {
                 .token,
             "split-access"
         );
-
-        clear_test_config_dir();
-        let _ = tokio::fs::remove_dir_all(dir).await;
     }
 
     #[tokio::test]
     async fn sessions_are_selected_only_by_exact_hub_origin() {
-        let _guard = test_env_lock();
-        let dir = temp_config_dir("origin-sessions");
-        set_test_config_dir(&dir);
+        let (_dir, _env) = temp_config_env("origin-sessions");
         let user = AuthUser {
             id: "user:test".to_string(),
             email: "test@example.com".to_string(),
@@ -1465,9 +1414,6 @@ mod tests {
                 .await
                 .is_none()
         );
-
-        clear_test_config_dir();
-        let _ = tokio::fs::remove_dir_all(dir).await;
     }
 
     #[tokio::test]
