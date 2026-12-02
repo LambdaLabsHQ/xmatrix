@@ -1,0 +1,547 @@
+import assert from "node:assert/strict";
+import { test } from "node:test";
+import { MessageAuthorityError, SpaceControlError } from "@xmatrix/db";
+import {
+  CHANNEL_BLOCK_YJS_FRAGMENT,
+  CHANNEL_BLOCK_YJS_MSG_AWARENESS,
+  CHANNEL_BLOCK_YJS_MSG_FLUSH,
+  CHANNEL_BLOCK_YJS_MSG_NOTICE,
+  CHANNEL_BLOCK_YJS_MSG_SYNC,
+} from "@xmatrix/protocol";
+import {
+  markdownToPageDoc,
+  pageDocToMarkdown,
+  pageSchema,
+} from "@xmatrix/protocol/page-document";
+import * as decoding from "lib0/decoding";
+import * as encoding from "lib0/encoding";
+import { updateYFragment, yXmlFragmentToProseMirrorRootNode } from "y-prosemirror";
+import * as awarenessProtocol from "y-protocols/awareness";
+import * as syncProtocol from "y-protocols/sync";
+import * as Y from "yjs";
+import { ChannelBlockSession } from "../src/channel-block-session.ts";
+import { channelBlockSessionId, pageSessionId } from "../src/page-session-id.ts";
+import { postgresReadCollaborativeChannelBlock } from "../src/postgres-message-authority.ts";
+import {
+  prepareRelayV2MessageRecord,
+  RELAY_V2_MESSAGE_PAYLOAD_SCHEMA_VERSION,
+} from "../src/relay-v2-message-record.ts";
+import { base64UrlEncodeBytes } from "../src/relay-v2-primitives.ts";
+import { activePlacementRow, sessionAuthorityDatabase } from "./support/postgres-database.mjs";
+
+function encodeFlushFrame(payload) {
+  const enc = encoding.createEncoder();
+  encoding.writeVarUint(enc, CHANNEL_BLOCK_YJS_MSG_FLUSH);
+  encoding.writeVarString(enc, JSON.stringify(payload));
+  return encoding.toUint8Array(enc);
+}
+
+function readClientMarkdown(doc) {
+  const fragment = doc.getXmlFragment(CHANNEL_BLOCK_YJS_FRAGMENT);
+  if (fragment.length === 0) return "";
+  return pageDocToMarkdown(yXmlFragmentToProseMirrorRootNode(fragment, pageSchema)).trim();
+}
+
+function makeYjsPeer(id, principal, { canEdit = true } = {}) {
+  const doc = new Y.Doc();
+  const fragment = doc.getXmlFragment(CHANNEL_BLOCK_YJS_FRAGMENT);
+  const awareness = new awarenessProtocol.Awareness(doc);
+  const notices = [];
+  const outboundQueue = [];
+  let closed = null;
+
+  const peer = {
+    id,
+    principal,
+    canEdit,
+    doc,
+    fragment,
+    awareness,
+    notices,
+    outboundQueue,
+    get closed() {
+      return closed;
+    },
+    markClosed(code, reason) {
+      closed = { code, reason };
+    },
+    receiveFromServer(bytes) {
+      const dec = decoding.createDecoder(bytes);
+      const kind = decoding.readVarUint(dec);
+      if (kind === CHANNEL_BLOCK_YJS_MSG_SYNC) {
+        const reply = encoding.createEncoder();
+        encoding.writeVarUint(reply, CHANNEL_BLOCK_YJS_MSG_SYNC);
+        syncProtocol.readSyncMessage(dec, reply, doc, "server");
+        if (encoding.length(reply) > 1) {
+          outboundQueue.push(encoding.toUint8Array(reply));
+        }
+        return;
+      }
+      if (kind === CHANNEL_BLOCK_YJS_MSG_AWARENESS) {
+        awarenessProtocol.applyAwarenessUpdate(awareness, decoding.readVarUint8Array(dec), "server");
+        return;
+      }
+      if (kind === CHANNEL_BLOCK_YJS_MSG_NOTICE) {
+        notices.push(JSON.parse(decoding.readVarString(dec)));
+      }
+    },
+    mutate(fn) {
+      let captured = null;
+      const listener = (update, origin) => {
+        if (origin === "local") captured = update;
+      };
+      doc.on("update", listener);
+      try {
+        doc.transact(() => fn(doc, fragment), "local");
+      } finally {
+        doc.off("update", listener);
+      }
+      assert.ok(captured, "expected local Y.Doc update");
+      const enc = encoding.createEncoder();
+      encoding.writeVarUint(enc, CHANNEL_BLOCK_YJS_MSG_SYNC);
+      syncProtocol.writeUpdate(enc, captured);
+      return encoding.toUint8Array(enc);
+    },
+    setAwareness(state) {
+      awareness.setLocalState(state);
+      const enc = encoding.createEncoder();
+      encoding.writeVarUint(enc, CHANNEL_BLOCK_YJS_MSG_AWARENESS);
+      encoding.writeVarUint8Array(
+        enc,
+        awarenessProtocol.encodeAwarenessUpdate(awareness, [doc.clientID]),
+      );
+      return encoding.toUint8Array(enc);
+    },
+    destroy() {
+      awareness.destroy();
+      doc.destroy();
+    },
+  };
+  return peer;
+}
+
+function createHarness({ initialBody = "Hello world", initialVersion = 1 } = {}) {
+  const peers = new Map();
+  let loadCount = 0;
+  let clearCount = 0;
+  let persisted = null;
+  let version = initialVersion;
+  const commits = [];
+
+  const session = new ChannelBlockSession({
+    channelId: "chan-crdt",
+    blockId: "blk-1",
+    loadBlock: async () => {
+      loadCount += 1;
+      return { body: initialBody, entityVersion: version };
+    },
+    commitBlock: async (input) => {
+      version += 1;
+      commits.push({ ...input, entityVersion: version });
+      return {
+        entityVersion: version,
+        editedAt: "2026-12-02T21:55:00.000Z",
+        editedBy: { kind: "user", userId: input.principal.id, label: input.principal.label },
+        ...(input.notifyAgents ? { wokenInstanceIds: ["chan-crdt:1"] } : {}),
+      };
+    },
+    persist: async (state) => {
+      persisted = state;
+    },
+    clearPersisted: async () => {
+      clearCount += 1;
+      persisted = null;
+    },
+    send: (connId, bytes) => {
+      peers.get(connId)?.receiveFromServer(bytes);
+    },
+    broadcast: (bytes, except) => {
+      for (const [connId, peer] of peers) {
+        if (connId !== except) peer.receiveFromServer(bytes);
+      }
+    },
+    close: (connId, code, reason) => {
+      peers.get(connId)?.markClosed(code, reason);
+    },
+  });
+
+  const drainPeer = async (peer) => {
+    while (peer.outboundQueue.length > 0) {
+      const next = peer.outboundQueue.shift();
+      await session.receive(peer.id, next);
+    }
+  };
+
+  const join = async (peer) => {
+    peers.set(peer.id, peer);
+    await session.ensureLoaded(peer.principal);
+    session.connect({ id: peer.id, principal: peer.principal, canEdit: peer.canEdit });
+    await drainPeer(peer);
+    // Client sends SyncStep1 to fetch server state.
+    const step1 = encoding.createEncoder();
+    encoding.writeVarUint(step1, CHANNEL_BLOCK_YJS_MSG_SYNC);
+    syncProtocol.writeSyncStep1(step1, peer.doc);
+    await session.receive(peer.id, encoding.toUint8Array(step1));
+    await drainPeer(peer);
+  };
+
+  return {
+    session,
+    peers,
+    commits,
+    join,
+    get loadCount() {
+      return loadCount;
+    },
+    get clearCount() {
+      return clearCount;
+    },
+    get persisted() {
+      return persisted;
+    },
+  };
+}
+
+test("channelBlockSessionId stays strictly disjoint from pageSessionId", () => {
+  assert.notEqual(channelBlockSessionId("sp-1", "p-1"), pageSessionId("sp-1", "p-1"));
+  assert.ok(channelBlockSessionId("ch-1", "blk-1").startsWith("channel-block\u0000"));
+});
+
+test("two humans concurrently edit the same block via Yjs CRDT with zero character loss, zero DB writes while typing, and 1.5s pause flush", async () => {
+  const h = createHarness({ initialBody: "Hello world", initialVersion: 2 });
+  const alice = makeYjsPeer("c-alice", { id: "u-alice", label: "Alice" });
+  const bob = makeYjsPeer("c-bob", { id: "u-bob", label: "Bob" });
+
+  await h.join(alice);
+  await h.join(bob);
+  assert.equal(h.loadCount, 1, "hydrates strictly once on demand");
+  assert.equal(readClientMarkdown(alice.doc), "Hello world");
+  assert.equal(readClientMarkdown(bob.doc), "Hello world");
+  assert.equal(alice.notices[0]?.type, "session");
+  assert.equal(alice.notices[0]?.entityVersion, 2);
+
+  // Awareness cursor/selection broadcasts from Alice to Bob.
+  const awarenessFrame = alice.setAwareness({ user: { name: "Alice" }, cursor: { anchor: 1, head: 5 } });
+  await h.session.receive(alice.id, awarenessFrame);
+  assert.equal(bob.awareness.getStates().get(alice.doc.clientID)?.user?.name, "Alice");
+
+  // True concurrent character-level edits before either peer sees the other's update:
+  // Alice prepends "[A] " at start of paragraph; Bob appends " [B] @antigravity:1" at end.
+  const aliceUpdate = alice.mutate((_doc, frag) => {
+    const p = frag.get(0);
+    const text = p.get(0);
+    text.insert(0, "[A] ");
+  });
+  const bobUpdate = bob.mutate((_doc, frag) => {
+    const p = frag.get(0);
+    const text = p.get(0);
+    text.insert(text.length, " [B] @antigravity:1");
+  });
+
+  await h.session.receive(alice.id, aliceUpdate);
+  await h.session.receive(bob.id, bobUpdate);
+
+  // Zero PostgreSQL writes during typing!
+  assert.equal(h.commits.length, 0);
+  assert.equal(h.session.hasPendingEdits, true);
+
+  // Both peers and the Hub converge to the exact combined text with zero dropped characters.
+  const expected = "[A] Hello world [B] @antigravity:1";
+  assert.equal(h.session.currentMarkdown(), expected);
+  assert.equal(readClientMarkdown(alice.doc), expected);
+  assert.equal(readClientMarkdown(bob.doc), expected);
+
+  // 1.5s pause flush commits once with notifyAgents: true and broadcasts committed notice.
+  await h.session.receive(bob.id, encodeFlushFrame({ notifyAgents: true, reason: "pause" }));
+  assert.equal(h.commits.length, 1);
+  assert.equal(h.commits[0].body, expected);
+  assert.equal(h.commits[0].notifyAgents, true);
+  assert.equal(h.commits[0].reason, "pause");
+  assert.equal(h.session.hasPendingEdits, false);
+  assert.equal(h.session.currentEntityVersion, 3);
+  const committedNotice = alice.notices.find((n) => n.type === "committed");
+  assert.equal(committedNotice?.entityVersion, 3);
+  assert.deepEqual(committedNotice?.wokenInstanceIds, ["chan-crdt:1"]);
+
+  // Redundant flush with no new changes and notifyAgents=false is a zero-DB-write no-op.
+  await h.session.receive(alice.id, encodeFlushFrame({ notifyAgents: false, reason: "pause" }));
+  assert.equal(h.commits.length, 1);
+
+  // Alice disconnects -> Bob's awareness drops Alice immediately, session remains alive for Bob.
+  await h.session.disconnect(alice.id);
+  h.peers.delete(alice.id);
+  assert.equal(bob.awareness.getStates().has(alice.doc.clientID), false);
+  assert.equal(h.session.loaded, true);
+
+  // Bob disconnects clean -> Y.Doc + storage reclaimed completely.
+  await h.session.disconnect(bob.id);
+  h.peers.delete(bob.id);
+  alice.destroy();
+  bob.destroy();
+  assert.equal(h.session.loaded, false);
+  assert.equal(h.clearCount, 1);
+  assert.equal(h.persisted, null);
+});
+
+test("external Agent PATCH merges live into active Y.Doc without overwriting uncommitted human edits", async () => {
+  const h = createHarness({
+    initialBody: "Paragraph one.\n\nParagraph two.",
+    initialVersion: 4,
+  });
+  const alice = makeYjsPeer("c-alice", { id: "u-alice", label: "Alice" });
+  await h.join(alice);
+
+  // Stale external version is ignored.
+  const stale = await h.session.applyExternalEdit({
+    entityVersion: 4,
+    body: "Stale body",
+    authorLabel: "claude:1",
+  });
+  assert.deepEqual(stale, { applied: false, reason: "stale_version" });
+
+  // Case A: clean open session receives Agent edit incrementally.
+  const cleanSync = await h.session.applyExternalEdit({
+    entityVersion: 5,
+    body: "Paragraph one.\n\nParagraph two updated by Agent.",
+    authorLabel: "claude:1",
+  });
+  assert.equal(cleanSync.applied, true);
+  assert.equal(cleanSync.hadConflict, false);
+  assert.equal(readClientMarkdown(alice.doc), "Paragraph one.\n\nParagraph two updated by Agent.");
+  assert.equal(alice.notices.at(-1)?.type, "external_sync");
+
+  // Case B: Alice starts typing in Paragraph one (uncommitted) while Agent edits Paragraph two!
+  const aliceEdit = alice.mutate((doc, frag) => {
+    const target = markdownToPageDoc("Paragraph one edited by Alice.\n\nParagraph two updated by Agent.");
+    updateYFragment(doc, frag, target, { mapping: new Map(), isOMark: new Map() });
+  });
+  await h.session.receive(alice.id, aliceEdit);
+  assert.equal(h.session.hasPendingEdits, true);
+
+  const mergedSync = await h.session.applyExternalEdit({
+    entityVersion: 6,
+    body: "Paragraph one.\n\nParagraph two finalized by Agent.",
+    authorLabel: "claude:1",
+  });
+  assert.equal(mergedSync.applied, true);
+  assert.equal(mergedSync.hadConflict, false);
+  // BOTH Alice's uncommitted edit AND Agent's edit survive cleanly in the live Y.Doc!
+  assert.equal(
+    readClientMarkdown(alice.doc),
+    "Paragraph one edited by Alice.\n\nParagraph two finalized by Agent.",
+  );
+  assert.equal(h.session.hasPendingEdits, true);
+
+  // When Alice disconnects as the last editor, the merged dirty state auto-flushes to DB and reclaims memory!
+  await h.session.disconnect(alice.id);
+  h.peers.delete(alice.id);
+  assert.equal(h.commits.length, 1);
+  assert.equal(
+    h.commits[0].body,
+    "Paragraph one edited by Alice.\n\nParagraph two finalized by Agent.",
+  );
+  assert.equal(h.commits[0].notifyAgents, false);
+  assert.equal(h.session.loaded, false);
+  assert.equal(h.clearCount, 1);
+
+  // Subsequent external edit short-circuits with session_inactive and zero DB load.
+  const inactive = await h.session.applyExternalEdit({
+    entityVersion: 8,
+    body: "After close",
+    authorLabel: "claude:1",
+  });
+  alice.destroy();
+  assert.deepEqual(inactive, { applied: false, reason: "session_inactive" });
+  assert.equal(h.loadCount, 1);
+});
+
+test("read-only sockets cannot mutate Y.Doc or flush, and external recall closes active editors", async () => {
+  const h = createHarness({ initialBody: "Protected paragraph", initialVersion: 1 });
+  const viewer = makeYjsPeer("c-viewer", { id: "u-viewer", label: "Viewer" }, { canEdit: false });
+  await h.join(viewer);
+  assert.equal(readClientMarkdown(viewer.doc), "Protected paragraph");
+
+  const forbiddenUpdate = viewer.mutate((_doc, frag) => {
+    const p = frag.get(0);
+    p.get(0).insert(0, "HACK ");
+  });
+  await h.session.receive(viewer.id, forbiddenUpdate);
+  assert.equal(h.session.currentMarkdown(), "Protected paragraph");
+  assert.equal(h.session.hasPendingEdits, false);
+  assert.equal(viewer.notices.at(-1)?.type, "error");
+  assert.equal(viewer.notices.at(-1)?.code, "channel_write_forbidden");
+
+  await h.session.receive(viewer.id, encodeFlushFrame({ notifyAgents: true }));
+  assert.equal(h.commits.length, 0);
+  assert.equal(viewer.notices.at(-1)?.code, "channel_write_forbidden");
+
+  // External recall broadcasts closed notice, closes socket, and reclaims memory.
+  await h.session.applyExternalTombstone("recalled");
+  viewer.destroy();
+  assert.equal(viewer.notices.at(-1)?.type, "closed");
+  assert.equal(viewer.notices.at(-1)?.reason, "recalled");
+  assert.equal(viewer.closed?.code, 1000);
+  assert.equal(h.session.loaded, false);
+  assert.equal(h.clearCount, 1);
+});
+
+test("postgresReadCollaborativeChannelBlock enforces channel_get_v5 canWrite and rejects non-editable/streaming/recalled blocks", async () => {
+  const buildDb = async ({
+    canWrite = true,
+    channelVisible = true,
+    authorKind = "agent",
+    messageKind = "xmatrix.message.text",
+    appMetadata = undefined,
+    recalledAt = null,
+    messageId = "blk-agent-1",
+  } = {}) => {
+    const prepared = await prepareRelayV2MessageRecord({
+      messageId,
+      channelId: "ch-1",
+      timelineSequence: 7,
+      senderKind: authorKind,
+      senderId: authorKind === "agent" ? "agent:owner:claude" : "u-author",
+      messageKind,
+      payloadSchemaVersion: RELAY_V2_MESSAGE_PAYLOAD_SCHEMA_VERSION,
+      entityVersion: 3,
+      sentAt: "2026-12-02T21:00:00.000Z",
+      body: "Editable prose block",
+      senderSnapshot: { kind: authorKind, label: authorKind === "agent" ? "claude:1" : "Author" },
+      ...(appMetadata ? { residual: { appMetadata } } : {}),
+    });
+    const row = {
+      message_id: messageId,
+      channel_id: "ch-1",
+      timeline_sequence: 7,
+      entity_version: 3,
+      author_kind: authorKind,
+      author_id: authorKind === "agent" ? "agent:owner:claude" : "u-author",
+      message_kind: messageKind,
+      sent_at: "2026-12-02T21:00:00.000Z",
+      created_at: "2026-12-02T21:00:00.000Z",
+      updated_at: "2026-12-02T21:00:00.000Z",
+      edited_at: null,
+      recalled_at: recalledAt,
+      deleted_at: null,
+      codec_id: prepared.codecId,
+      payload_schema_version: prepared.payloadSchemaVersion,
+      payload_kind: "hot-inline",
+      field_presence_base64: base64UrlEncodeBytes(prepared.fieldPresenceBytes),
+      record_encoded_bytes: prepared.recordEncodedBytes,
+      content_hash: prepared.bodyHash,
+      payload_bundle_base64: base64UrlEncodeBytes(prepared.payloadBundleBytes),
+      body_hash: prepared.bodyHash,
+      sender_snapshot_digest: prepared.senderSnapshotDigest,
+      record_digest: prepared.recordDigest,
+      reactions_json: [],
+      annotations_json: [],
+      attachments_json: [],
+    };
+    const placement = activePlacementRow("shard-0", "sp-1");
+    return sessionAuthorityDatabase((spec) => {
+      if (spec.name === "space_placement_resolve_v1") return [placement];
+      if (spec.name?.startsWith("channel_space_directory_resolve_")) {
+        return [{
+          channel_id: "ch-1",
+          space_id: "sp-1",
+          shard_id: "shard-0",
+          placement_epoch: 1,
+          entity_version: 1,
+          placement_space_id: placement.space_id,
+          placement_shard_id: placement.shard_id,
+          placement_placement_epoch: placement.placement_epoch,
+          placement_state: placement.state,
+          placement_target_shard_id: placement.target_shard_id,
+          placement_plan_class: placement.plan_class,
+        }];
+      }
+      if (spec.name === "channel_get_v5") {
+        return channelVisible
+          ? [{
+              channel_id: "ch-1",
+              space_id: "sp-1",
+              name: "general",
+              mode: "open",
+              metadata_json: {},
+              version: 1,
+              created_at: "2026-12-02T00:00:00.000Z",
+              updated_at: "2026-12-02T00:00:00.000Z",
+              created_by_fallback: "u-owner",
+              content_revision: 1,
+              can_write: canWrite,
+            }]
+          : [];
+      }
+      if (spec.name?.includes("channel_instances") || spec.name?.includes("space_members")) return [];
+      if (spec.name === "message_active_command_preflight" || spec.text?.includes("FROM data.channels")) {
+        return channelVisible ? [{ channel_id: "ch-1", space_id: "sp-1", mode: "open", metadata_json: {}, authorized: true }] : [];
+      }
+      if (spec.name === "message_mutation_candidate_read_v1") return [row];
+      return [];
+    });
+  };
+
+  const env = { RELAY_POSTGRES_SHARD_ID: "shard-0" };
+
+  // 1. Human with canWrite=true can open Y.Doc session on an Agent prose block.
+  const ok = await postgresReadCollaborativeChannelBlock(
+    env,
+    { channelId: "ch-1", blockId: "blk-agent-1", principal: { kind: "user", id: "u-editor" } },
+    { database: await buildDb({ canWrite: true, authorKind: "agent" }) },
+  );
+  assert.equal(ok.canEdit, true);
+  assert.equal(ok.body, "Editable prose block");
+  assert.equal(ok.entityVersion, 3);
+
+  const expectDenied = async (dbOpts, userId, check) => {
+    const db = await buildDb(dbOpts);
+    await assert.rejects(
+      () => postgresReadCollaborativeChannelBlock(
+        env,
+        { channelId: "ch-1", blockId: "blk-agent-1", principal: { kind: "user", id: userId } },
+        { database: db },
+      ),
+      check,
+    );
+  };
+
+  // 2. Read-only viewer (channel_get_v5 can_write=false) is refused 403.
+  await expectDenied(
+    { canWrite: false },
+    "u-readonly",
+    (err) => err instanceof MessageAuthorityError && err.status === 403 && err.code === "channel_write_forbidden",
+  );
+
+  // 3. Non-member / hidden channel is refused 404 (fail-closed).
+  await expectDenied(
+    { channelVisible: false },
+    "u-outsider",
+    (err) => err instanceof SpaceControlError && err.status === 404,
+  );
+
+  // 4. Streaming live work block is refused 409 block_streaming.
+  await expectDenied(
+    { appMetadata: { xmatrixLiveWork: { instanceId: "ch-1:1" } } },
+    "u-editor",
+    (err) => err instanceof MessageAuthorityError && err.status === 409 && err.code === "block_streaming",
+  );
+
+  // 5. Recalled block is refused 409 message_recalled.
+  await expectDenied(
+    { recalledAt: "2026-12-02T21:10:00.000Z" },
+    "u-editor",
+    (err) => err instanceof MessageAuthorityError && err.status === 409 && err.code === "message_recalled",
+  );
+
+  // 6. System / app / card blocks are refused 409 message_not_editable.
+  await expectDenied(
+    { authorKind: "system" },
+    "u-editor",
+    (err) => err instanceof MessageAuthorityError && err.status === 409 && err.code === "message_not_editable",
+  );
+  await expectDenied(
+    { appMetadata: { questionnaire: { id: "q-1" } } },
+    "u-editor",
+    (err) => err instanceof MessageAuthorityError && err.status === 409 && err.code === "message_not_editable",
+  );
+});

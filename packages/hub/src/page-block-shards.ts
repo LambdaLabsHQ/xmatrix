@@ -93,7 +93,7 @@ interface LiveBlockShard {
   dirtyPersist: boolean;
 }
 
-function normalizeBlockBody(body: string): string {
+export function normalizeBlockBody(body: string): string {
   return body.replace(/\r\n?/gu, "\n").replace(/^\n+|\n+$/gu, "");
 }
 
@@ -108,7 +108,7 @@ function fastBodyFingerprint(body: string): string {
   return `f:${body.length}:${h1.toString(16)}:${h2.toString(16)}`;
 }
 
-function writeShardFragment(fragment: Y.XmlFragment, body: string, origin: unknown): void {
+export function writeShardFragment(fragment: Y.XmlFragment, body: string, origin: unknown): void {
   const doc = fragment.doc;
   if (!doc) return;
   const target = markdownToPageDoc(body);
@@ -122,7 +122,7 @@ function writeShardFragment(fragment: Y.XmlFragment, body: string, origin: unkno
   doc.transact(() => updateYFragment(doc, fragment, target, meta), origin);
 }
 
-function readShardFragment(fragment: Y.XmlFragment): string {
+export function readShardFragment(fragment: Y.XmlFragment): string {
   if (fragment.length === 0) return "";
   return normalizeBlockBody(pageDocToMarkdown(yXmlFragmentToProseMirrorRootNode(fragment, pageSchema)));
 }

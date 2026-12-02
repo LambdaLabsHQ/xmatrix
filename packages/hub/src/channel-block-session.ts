@@ -1,0 +1,597 @@
+import {
+  CHANNEL_BLOCK_YJS_FRAGMENT,
+  CHANNEL_BLOCK_YJS_MSG_AWARENESS,
+  CHANNEL_BLOCK_YJS_MSG_FLUSH,
+  CHANNEL_BLOCK_YJS_MSG_NOTICE,
+  CHANNEL_BLOCK_YJS_MSG_SYNC,
+  mergePagePreservingConflicts,
+  parseChannelBlockYjsFlushPayload,
+  type ChannelBlockYjsFlushReason,
+  type ChannelBlockYjsNotice,
+} from "@xmatrix/protocol";
+import * as Y from "yjs";
+import * as syncProtocol from "y-protocols/sync";
+import * as awarenessProtocol from "y-protocols/awareness";
+import * as encoding from "lib0/encoding";
+import * as decoding from "lib0/decoding";
+import {
+  normalizeBlockBody,
+  readShardFragment,
+  writeShardFragment,
+} from "./page-block-shards";
+
+/**
+ * Pure per-block Y.Doc CRDT engine for Channel collaborative editing (Track D1).
+ *
+ * Key invariants:
+ *   - Hydrates a single block's `Y.Doc` strictly on demand when the first
+ *     collaborator connects — never holds idle channel blocks in memory;
+ *   - Zero PostgreSQL writes & zero Agent wakes during typing (pure Yjs sync +
+ *     Awareness fanout);
+ *   - Enforces `canEdit` on every incoming Yjs write update and flush frame
+ *     (defense-in-depth behind `channel_get_v5` write checks);
+ *   - Flushes canonical Markdown through the authoritative `edit-message` path
+ *     on explicit flush (1.5s pause / blur / shortcut) or last-editor disconnect;
+ *   - Merges external edits (e.g. Agent `PATCH /messages/:id`) back into the
+ *     live `Y.Doc` via 3-way merge so human keystrokes and Agent edits never
+ *     overwrite each other;
+ *   - Destroys `Y.Doc` and `Awareness` completely once the last collaborator
+ *     leaves and pending edits have flushed.
+ */
+
+const ORIGIN_HYDRATE = "channel-block-hydrate";
+const ORIGIN_EXTERNAL = "channel-block-external";
+
+export interface ChannelBlockSessionPrincipal {
+  readonly id: string;
+  readonly label: string;
+  readonly actorSnapshot?: Record<string, unknown>;
+}
+
+export interface ChannelBlockSessionClient {
+  readonly id: string;
+  readonly principal: ChannelBlockSessionPrincipal;
+  readonly canEdit: boolean;
+}
+
+export interface ChannelBlockLoadedHead {
+  readonly body: string;
+  readonly entityVersion: number;
+}
+
+export interface ChannelBlockCommitResult {
+  readonly entityVersion: number;
+  readonly editedAt: string;
+  readonly editedBy?: Record<string, unknown>;
+  readonly wokenInstanceIds?: readonly string[];
+}
+
+export interface ChannelBlockPersistedState {
+  readonly update: Uint8Array;
+  readonly committedBody: string;
+  readonly entityVersion: number;
+  readonly dirty: boolean;
+  readonly lastEditor?: ChannelBlockSessionPrincipal;
+}
+
+export interface ChannelBlockExternalEditInput {
+  readonly entityVersion: number;
+  readonly body: string;
+  readonly authorLabel: string;
+}
+
+export interface ChannelBlockExternalEditOutcome {
+  readonly applied: boolean;
+  readonly reason?: "session_inactive" | "stale_version";
+  readonly hadConflict?: boolean;
+  readonly body?: string;
+}
+
+export interface ChannelBlockSessionPorts {
+  readonly channelId: string;
+  readonly blockId: string;
+  loadBlock(principal: ChannelBlockSessionPrincipal): Promise<ChannelBlockLoadedHead>;
+  commitBlock(input: {
+    principal: ChannelBlockSessionPrincipal;
+    body: string;
+    notifyAgents: boolean;
+    reason?: ChannelBlockYjsFlushReason;
+  }): Promise<ChannelBlockCommitResult>;
+  persist?(state: ChannelBlockPersistedState): Promise<void>;
+  clearPersisted?(): Promise<void>;
+  send(connectionId: string, data: Uint8Array): void;
+  broadcast(data: Uint8Array, exceptConnectionId?: string): void;
+  close(connectionId: string, code: number, reason: string): void;
+}
+
+function encodeChannelBlockNotice(notice: ChannelBlockYjsNotice): Uint8Array {
+  const encoder = encoding.createEncoder();
+  encoding.writeVarUint(encoder, CHANNEL_BLOCK_YJS_MSG_NOTICE);
+  encoding.writeVarString(encoder, JSON.stringify(notice));
+  return encoding.toUint8Array(encoder);
+}
+
+export class ChannelBlockSession {
+  private doc: Y.Doc | null = null;
+  private fragment: Y.XmlFragment | null = null;
+  private awareness: awarenessProtocol.Awareness | null = null;
+  private readonly clients = new Map<string, ChannelBlockSessionClient>();
+  private readonly awarenessClientsByConn = new Map<string, Set<number>>();
+  private committedBody = "";
+  private entityVersion = 0;
+  private dirty = false;
+  private editEpoch = 0;
+  private lastEditor: ChannelBlockSessionPrincipal | undefined;
+  private loading: Promise<void> | null = null;
+  private flushing: Promise<ChannelBlockCommitResult | null> | null = null;
+  private onUpdateHandler: ((update: Uint8Array, origin: unknown) => void) | null = null;
+
+  constructor(private readonly ports: ChannelBlockSessionPorts) {}
+
+  get loaded(): boolean {
+    return this.doc !== null;
+  }
+
+  get connectionCount(): number {
+    return this.clients.size;
+  }
+
+  get hasPendingEdits(): boolean {
+    return this.dirty;
+  }
+
+  get currentEntityVersion(): number {
+    return this.entityVersion;
+  }
+
+  currentMarkdown(): string {
+    return this.fragment ? readShardFragment(this.fragment) : "";
+  }
+
+  /** Hydrates this block's isolated `Y.Doc` strictly on demand. */
+  async ensureLoaded(
+    principal: ChannelBlockSessionPrincipal,
+    persisted: ChannelBlockPersistedState | null = null,
+  ): Promise<void> {
+    if (this.doc) return;
+    if (!this.loading) {
+      this.loading = (async () => {
+        const doc = new Y.Doc();
+        const fragment = doc.getXmlFragment(CHANNEL_BLOCK_YJS_FRAGMENT);
+        const awareness = new awarenessProtocol.Awareness(doc);
+        // Server itself never publishes a synthetic awareness state.
+        awareness.setLocalState(null);
+
+        if (persisted) {
+          Y.applyUpdate(doc, persisted.update, ORIGIN_HYDRATE);
+          this.committedBody = normalizeBlockBody(persisted.committedBody);
+          this.entityVersion = persisted.entityVersion;
+          this.dirty = persisted.dirty;
+          this.lastEditor = persisted.lastEditor;
+        } else {
+          const head = await this.ports.loadBlock(principal);
+          const normalized = normalizeBlockBody(head.body);
+          writeShardFragment(fragment, normalized, ORIGIN_HYDRATE);
+          this.committedBody = normalized;
+          this.entityVersion = head.entityVersion;
+          this.dirty = false;
+          this.lastEditor = undefined;
+        }
+
+        const onUpdate = (update: Uint8Array, origin: unknown) => {
+          if (origin === ORIGIN_HYDRATE) return;
+          const encoder = encoding.createEncoder();
+          encoding.writeVarUint(encoder, CHANNEL_BLOCK_YJS_MSG_SYNC);
+          syncProtocol.writeUpdate(encoder, update);
+          const except = typeof origin === "string" && this.clients.has(origin) ? origin : undefined;
+          this.ports.broadcast(encoding.toUint8Array(encoder), except);
+        };
+        doc.on("update", onUpdate);
+        this.onUpdateHandler = onUpdate;
+        this.doc = doc;
+        this.fragment = fragment;
+        this.awareness = awareness;
+      })();
+      this.loading.catch(() => {
+        this.loading = null;
+      });
+    }
+    await this.loading;
+  }
+
+  connect(client: ChannelBlockSessionClient, options?: { resumed?: boolean }): void {
+    if (!this.doc || !this.awareness) {
+      throw new Error("ChannelBlockSession must be loaded before connecting clients");
+    }
+    this.clients.set(client.id, client);
+    this.awarenessClientsByConn.set(client.id, new Set());
+    if (options?.resumed) return;
+
+    this.ports.send(
+      client.id,
+      encodeChannelBlockNotice({
+        type: "session",
+        channelId: this.ports.channelId,
+        blockId: this.ports.blockId,
+        canEdit: client.canEdit,
+        entityVersion: this.entityVersion,
+      }),
+    );
+
+    // Send SyncStep1 so client reconciles immediately.
+    const syncEncoder = encoding.createEncoder();
+    encoding.writeVarUint(syncEncoder, CHANNEL_BLOCK_YJS_MSG_SYNC);
+    syncProtocol.writeSyncStep1(syncEncoder, this.doc);
+    this.ports.send(client.id, encoding.toUint8Array(syncEncoder));
+
+    // Replay current peer awareness cursors/selections.
+    const peerIds = Array.from(this.awareness.getStates().keys());
+    if (peerIds.length > 0) {
+      const awarenessEncoder = encoding.createEncoder();
+      encoding.writeVarUint(awarenessEncoder, CHANNEL_BLOCK_YJS_MSG_AWARENESS);
+      encoding.writeVarUint8Array(
+        awarenessEncoder,
+        awarenessProtocol.encodeAwarenessUpdate(this.awareness, peerIds),
+      );
+      this.ports.send(client.id, encoding.toUint8Array(awarenessEncoder));
+    }
+  }
+
+  /**
+   * Handles one binary frame from a connected client.
+   * Returns a Promise ONLY when a `FLUSH` command triggers an async commit.
+   */
+  receive(connectionId: string, bytes: Uint8Array): Promise<void> | void {
+    const client = this.clients.get(connectionId);
+    if (!client || !this.doc || !this.awareness) return;
+    const decoder = decoding.createDecoder(bytes);
+    const kind = decoding.readVarUint(decoder);
+
+    if (kind === CHANNEL_BLOCK_YJS_MSG_SYNC) {
+      this.handleSyncFrame(client, decoder);
+      return;
+    }
+
+    if (kind === CHANNEL_BLOCK_YJS_MSG_AWARENESS) {
+      const update = decoding.readVarUint8Array(decoder);
+      this.handleAwarenessFrame(connectionId, update);
+      return;
+    }
+
+    if (kind === CHANNEL_BLOCK_YJS_MSG_FLUSH) {
+      if (!client.canEdit) {
+        this.ports.send(
+          connectionId,
+          encodeChannelBlockNotice({
+            type: "error",
+            code: "channel_write_forbidden",
+            message: "Write permission is required to save edits",
+          }),
+        );
+        return;
+      }
+      const rawText = decoding.readVarString(decoder);
+      let parsedJson: unknown;
+      try {
+        parsedJson = rawText ? JSON.parse(rawText) : {};
+      } catch {
+        this.ports.send(
+          connectionId,
+          encodeChannelBlockNotice({
+            type: "error",
+            code: "invalid_flush_payload",
+            message: "Flush payload must be valid JSON",
+          }),
+        );
+        return;
+      }
+      const payload = parseChannelBlockYjsFlushPayload(parsedJson);
+      if (!payload) {
+        this.ports.send(
+          connectionId,
+          encodeChannelBlockNotice({
+            type: "error",
+            code: "invalid_flush_payload",
+            message: "Invalid flush payload",
+          }),
+        );
+        return;
+      }
+      return this.flush({
+        principal: client.principal,
+        notifyAgents: payload.notifyAgents,
+        reason: payload.reason,
+      }).then(() => undefined);
+    }
+  }
+
+  private handleSyncFrame(client: ChannelBlockSessionClient, decoder: decoding.Decoder): void {
+    const doc = this.doc;
+    if (!doc) return;
+    const syncMessageType = decoding.peekVarUint(decoder);
+    const isWriteUpdate =
+      syncMessageType === syncProtocol.messageYjsSyncStep2 ||
+      syncMessageType === syncProtocol.messageYjsUpdate;
+
+    if (isWriteUpdate && !client.canEdit) {
+      this.ports.send(
+        client.id,
+        encodeChannelBlockNotice({
+          type: "error",
+          code: "channel_write_forbidden",
+          message: "Read-only viewers cannot edit this block",
+        }),
+      );
+      return;
+    }
+
+    const replyEncoder = encoding.createEncoder();
+    encoding.writeVarUint(replyEncoder, CHANNEL_BLOCK_YJS_MSG_SYNC);
+    const beforeState = isWriteUpdate ? Y.encodeStateVector(doc) : null;
+    syncProtocol.readSyncMessage(decoder, replyEncoder, doc, client.id);
+    if (encoding.length(replyEncoder) > 1) {
+      this.ports.send(client.id, encoding.toUint8Array(replyEncoder));
+    }
+
+    if (isWriteUpdate && beforeState) {
+      const diff = Y.encodeStateAsUpdate(doc, beforeState);
+      // Yjs empty update is 2 bytes ([0, 0]); only mark dirty when real mutations applied.
+      if (diff.byteLength > 2) {
+        this.dirty = true;
+        this.editEpoch += 1;
+        this.lastEditor = client.principal;
+        void this.persistSnapshot();
+      }
+    }
+  }
+
+  private handleAwarenessFrame(connectionId: string, update: Uint8Array): void {
+    if (!this.awareness) return;
+    const before = new Set(this.awareness.getStates().keys());
+    awarenessProtocol.applyAwarenessUpdate(this.awareness, update, connectionId);
+    const after = this.awareness.getStates();
+    const tracked = this.awarenessClientsByConn.get(connectionId);
+    if (tracked) {
+      for (const id of after.keys()) {
+        if (!before.has(id) || tracked.has(id)) tracked.add(id);
+      }
+      // Track updated clientIds parsed directly from awareness frame when existing.
+      const dec = decoding.createDecoder(update);
+      const count = decoding.readVarUint(dec);
+      for (let i = 0; i < count; i += 1) {
+        const clientId = decoding.readVarUint(dec);
+        decoding.readVarUint(dec); // clock
+        const stateJson = decoding.readVarString(dec);
+        if (stateJson === "null") tracked.delete(clientId);
+        else tracked.add(clientId);
+      }
+    }
+    const relay = encoding.createEncoder();
+    encoding.writeVarUint(relay, CHANNEL_BLOCK_YJS_MSG_AWARENESS);
+    encoding.writeVarUint8Array(relay, update);
+    this.ports.broadcast(encoding.toUint8Array(relay), connectionId);
+  }
+
+  /**
+   * Flushes current Y.Doc content to authoritative PostgreSQL via `edit-message`.
+   * Serialized single-flight; preserves `dirty` if new keystrokes arrive mid-commit.
+   */
+  async flush(options: {
+    principal?: ChannelBlockSessionPrincipal;
+    notifyAgents?: boolean;
+    reason?: ChannelBlockYjsFlushReason;
+  } = {}): Promise<ChannelBlockCommitResult | null> {
+    if (this.flushing) {
+      await this.flushing;
+      if (!this.dirty && options.notifyAgents !== true) return null;
+    }
+    const task = this.performFlush(options);
+    this.flushing = task;
+    try {
+      return await task;
+    } finally {
+      if (this.flushing === task) this.flushing = null;
+    }
+  }
+
+  private async performFlush(options: {
+    principal?: ChannelBlockSessionPrincipal;
+    notifyAgents?: boolean;
+    reason?: ChannelBlockYjsFlushReason;
+  }): Promise<ChannelBlockCommitResult | null> {
+    if (!this.doc || !this.fragment) return null;
+    const editor = options.principal ?? this.lastEditor;
+    const notifyAgents = options.notifyAgents === true;
+    const epochBefore = this.editEpoch;
+    const body = readShardFragment(this.fragment);
+
+    if (!this.dirty && body === this.committedBody && !notifyAgents) {
+      return null;
+    }
+    if (!editor) return null;
+    if (body.trim().length === 0) {
+      this.ports.broadcast(
+        encodeChannelBlockNotice({
+          type: "error",
+          code: "empty_block_body",
+          message: "Block content cannot be empty",
+        }),
+      );
+      return null;
+    }
+
+    try {
+      const committed = await this.ports.commitBlock({
+        principal: editor,
+        body,
+        notifyAgents,
+        ...(options.reason ? { reason: options.reason } : {}),
+      });
+      this.committedBody = body;
+      this.entityVersion = committed.entityVersion;
+      if (this.editEpoch === epochBefore) {
+        this.dirty = false;
+      }
+      if (this.clients.size > 0) {
+        await this.persistSnapshot();
+      }
+      this.ports.broadcast(
+        encodeChannelBlockNotice({
+          type: "committed",
+          blockId: this.ports.blockId,
+          entityVersion: committed.entityVersion,
+          body,
+          editedAt: committed.editedAt,
+          ...(committed.editedBy ? { editedBy: committed.editedBy } : {}),
+          ...(committed.wokenInstanceIds?.length
+            ? { wokenInstanceIds: committed.wokenInstanceIds }
+            : {}),
+        }),
+      );
+      return committed;
+    } catch (error) {
+      const code = error && typeof error === "object" && "code" in error && typeof (error as { code?: unknown }).code === "string"
+        ? (error as { code: string }).code
+        : "commit_failed";
+      const message = error instanceof Error ? error.message : "Failed to save block edit";
+      this.ports.broadcast(
+        encodeChannelBlockNotice({
+          type: "error",
+          code,
+          message,
+        }),
+      );
+      return null;
+    }
+  }
+
+  /**
+   * Merges an authoritative external edit (e.g. Agent `PATCH /messages/:id`) into
+   * the live `Y.Doc` without overwriting uncommitted human keystrokes.
+   */
+  async applyExternalEdit(input: ChannelBlockExternalEditInput): Promise<ChannelBlockExternalEditOutcome> {
+    if (!this.doc || !this.fragment) {
+      return { applied: false, reason: "session_inactive" };
+    }
+    if (input.entityVersion <= this.entityVersion) {
+      return { applied: false, reason: "stale_version" };
+    }
+
+    const incomingBody = normalizeBlockBody(input.body);
+    const localBody = readShardFragment(this.fragment);
+    const hasLocalEdits = this.dirty && localBody !== this.committedBody;
+
+    let nextBody = incomingBody;
+    let hadConflict = false;
+    if (hasLocalEdits && localBody !== incomingBody) {
+      const merged = mergePagePreservingConflicts(
+        `${this.committedBody}\n`,
+        `${localBody}\n`,
+        `${incomingBody}\n`,
+        input.authorLabel || "external",
+      );
+      nextBody = normalizeBlockBody(merged.text);
+      hadConflict = merged.conflicts > 0;
+    }
+
+    writeShardFragment(this.fragment, nextBody, ORIGIN_EXTERNAL);
+    this.committedBody = incomingBody;
+    this.entityVersion = input.entityVersion;
+    this.dirty = nextBody !== incomingBody;
+    if (this.clients.size > 0) {
+      await this.persistSnapshot();
+    }
+    this.ports.broadcast(
+      encodeChannelBlockNotice({
+        type: "external_sync",
+        blockId: this.ports.blockId,
+        entityVersion: input.entityVersion,
+        authorLabel: input.authorLabel || "external",
+        hadConflict,
+      }),
+    );
+    return {
+      applied: true,
+      hadConflict,
+      body: nextBody,
+    };
+  }
+
+  /** Closes all active editors and reclaims memory when the block is recalled or deleted. */
+  async applyExternalTombstone(reason: "recalled" | "deleted"): Promise<void> {
+    if (!this.doc && this.clients.size === 0) return;
+    this.ports.broadcast(encodeChannelBlockNotice({ type: "closed", reason }));
+    for (const connectionId of Array.from(this.clients.keys())) {
+      this.ports.close(connectionId, 1000, `Block ${reason}`);
+    }
+    await this.destroy();
+  }
+
+  /**
+   * Disconnects one collaborator, removes their awareness cursor, and — when the
+   * last collaborator leaves — flushes any dirty edits and reclaims all memory.
+   */
+  async disconnect(connectionId: string): Promise<void> {
+    const leaving = this.clients.get(connectionId);
+    this.clients.delete(connectionId);
+    const removedAwarenessIds = Array.from(this.awarenessClientsByConn.get(connectionId) ?? []);
+    this.awarenessClientsByConn.delete(connectionId);
+
+    if (this.awareness && removedAwarenessIds.length > 0) {
+      awarenessProtocol.removeAwarenessStates(this.awareness, removedAwarenessIds, connectionId);
+      if (this.clients.size > 0) {
+        const encoder = encoding.createEncoder();
+        encoding.writeVarUint(encoder, CHANNEL_BLOCK_YJS_MSG_AWARENESS);
+        encoding.writeVarUint8Array(
+          encoder,
+          awarenessProtocol.encodeAwarenessUpdate(this.awareness, removedAwarenessIds),
+        );
+        this.ports.broadcast(encoding.toUint8Array(encoder), connectionId);
+      }
+    }
+
+    if (this.clients.size === 0) {
+      if (this.dirty) {
+        await this.flush({
+          principal: leaving?.principal ?? this.lastEditor,
+          notifyAgents: false,
+          reason: "blur",
+        });
+      }
+      await this.destroy();
+    }
+  }
+
+  /** Destroys `Y.Doc` + `Awareness` and clears DO storage completely. */
+  async destroy(): Promise<void> {
+    if (this.doc && this.onUpdateHandler) {
+      this.doc.off("update", this.onUpdateHandler);
+    }
+    this.onUpdateHandler = null;
+    this.awareness?.destroy();
+    this.awareness = null;
+    this.doc?.destroy();
+    this.doc = null;
+    this.fragment = null;
+    this.clients.clear();
+    this.awarenessClientsByConn.clear();
+    this.committedBody = "";
+    this.entityVersion = 0;
+    this.dirty = false;
+    this.editEpoch = 0;
+    this.lastEditor = undefined;
+    this.loading = null;
+    await this.ports.clearPersisted?.();
+  }
+
+  private async persistSnapshot(): Promise<void> {
+    if (!this.doc || !this.ports.persist) return;
+    await this.ports.persist({
+      update: Y.encodeStateAsUpdate(this.doc),
+      committedBody: this.committedBody,
+      entityVersion: this.entityVersion,
+      dirty: this.dirty,
+      ...(this.lastEditor ? { lastEditor: this.lastEditor } : {}),
+    });
+  }
+}
