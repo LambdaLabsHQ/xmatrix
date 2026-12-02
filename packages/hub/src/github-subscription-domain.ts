@@ -53,6 +53,7 @@ export function githubWebhookRepositoryIdentity(
  * any other event it caused. It is stored beside the features.
  */
 const GITHUB_EXCEPT_PREFIX = "except:";
+const GITHUB_SUBSCRIBER_PREFIX = "subscriber:";
 const GITHUB_LOGIN = /^[a-z0-9](?:[a-z0-9-]{0,38})(?:\[bot\])?$/u;
 
 export interface GitHubSubscriptionSelection {
@@ -103,6 +104,36 @@ export function githubSubscriptionExceptions(stored: unknown): string[] {
   if (!Array.isArray(stored)) return [];
   return stored.flatMap((value) => typeof value === "string" ? [githubException(value)] : [])
     .filter((value): value is string => value !== undefined);
+}
+
+/** Encode a subscribing Agent Instance ID as a feature-list tag (no DB migration required). */
+export function githubSubscriptionSubscriberToken(instanceId: string | undefined): string | undefined {
+  const trimmed = typeof instanceId === "string" ? instanceId.trim() : "";
+  if (!trimmed || trimmed.length > 200) return undefined;
+  return `${GITHUB_SUBSCRIBER_PREFIX}${trimmed}`;
+}
+
+/** The subscribing Agent Instance IDs stored alongside a relation's features. */
+export function githubSubscriptionSubscribers(stored: unknown): string[] {
+  if (!Array.isArray(stored)) return [];
+  const ids = new Set<string>();
+  for (const value of stored) {
+    if (typeof value !== "string" || !value.startsWith(GITHUB_SUBSCRIBER_PREFIX)) continue;
+    const id = value.slice(GITHUB_SUBSCRIBER_PREFIX.length).trim();
+    if (id && id.length <= 200) ids.add(id);
+  }
+  return [...ids];
+}
+
+/** Combine relation features with optional subscribing Agent Instance IDs. */
+export function withGitHubSubscriptionSubscribers(
+  features: readonly string[],
+  instanceIds: readonly (string | undefined)[],
+): string[] {
+  const tokens = instanceIds
+    .map((id) => githubSubscriptionSubscriberToken(id))
+    .filter((token): token is string => token !== undefined);
+  return tokens.length > 0 ? [...new Set([...features, ...tokens])] : [...features];
 }
 
 /**

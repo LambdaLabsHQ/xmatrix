@@ -411,6 +411,10 @@ export class AgentInstanceRuntimeTransport {
     let delivered = 0;
     let interrupted = 0;
     const interruptedInstances: AgentInterruptedInstance[] = [];
+    const wokenInstanceIds: string[] = [];
+    const wakeSubscribers = input.wakeSubscriberInstanceIds !== undefined
+      ? new Set(input.wakeSubscriberInstanceIds)
+      : null;
     for (const [socket, session] of this.sockets.entries()) {
       if (session.run.channelId !== channelId) continue;
       if (input.deliveryKind !== "update" && deliveryWasAuthoredBy(input.from, session)) continue;
@@ -423,6 +427,26 @@ export class AgentInstanceRuntimeTransport {
         try {
           this.sockets.send(socket, { type: "channel_message_updated", channelId, message });
           delivered += 1;
+          // A terminal update on a subscribed fact block wakes the explicit
+          // subscribing Instance(s) as work (or all live Instances for legacy
+          // pre-rollout relations that recorded no subscriber) without posting a new block.
+          const shouldWakeOnUpdate = input.wakeAllLiveAgents === true || Boolean(wakeSubscribers?.has(session.run.instanceId));
+          if (shouldWakeOnUpdate) {
+            const recipient = {
+              agentName: session.principal.agentName,
+              instanceId: session.run.instanceId,
+              agentId: session.principal.agentId,
+              channelInstanceId: session.run.channelInstanceId,
+            };
+            const wakeOutbound: Extract<AgentInstanceServerMessage, { type: "channel_message_received" }> = {
+              type: "channel_message_received",
+              message,
+              prompt: renderAgentTurnMessage(message, recipient, new Date().toISOString()),
+              ackRequired: true,
+            };
+            this.sockets.send(socket, wakeOutbound);
+            wokenInstanceIds.push(session.run.instanceId);
+          }
         } catch {
           // Offline clients repair from authoritative history. A mutation never starts a turn.
         }
@@ -442,8 +466,11 @@ export class AgentInstanceRuntimeTransport {
         agentId: session.principal.agentId,
         channelInstanceId: session.run.channelInstanceId,
       };
-      const deliveryIntent = answerIsAnothers ? "context" : agentChannelMessageDeliveryIntent(message, recipient);
-      const interruptRequested = !answerIsAnothers && agentChannelMessageRequestsInterrupt(message, recipient);
+      const deliveryIntent = wakeSubscribers !== null
+        ? (wakeSubscribers.has(session.run.instanceId) ? "work" : "context")
+        : answerIsAnothers ? "context" : agentChannelMessageDeliveryIntent(message, recipient);
+      const interruptRequested = deliveryIntent !== "context" && !answerIsAnothers &&
+        agentChannelMessageRequestsInterrupt(message, recipient);
       const steerAllowed = interruptRequested && agentChannelMessageMaySteer(message, recipient);
       const cancelsActiveTurn = interruptRequested && !steerAllowed &&
         (session.run.instanceStatus === "busy" || session.presentation?.runtimeState?.status === "running");
@@ -459,6 +486,9 @@ export class AgentInstanceRuntimeTransport {
       try {
         this.sockets.send(socket, outbound);
         delivered += 1;
+        if (wakeSubscribers?.has(session.run.instanceId)) {
+          wokenInstanceIds.push(session.run.instanceId);
+        }
         if (interruptRequested) interrupted += 1;
         if (cancelsActiveTurn) {
           interruptedInstances.push({
@@ -471,7 +501,13 @@ export class AgentInstanceRuntimeTransport {
         // Best-effort live fanout; offline sockets drop without failing the commit path.
       }
     }
-    return { matched, delivered, interrupted, ...(interruptedInstances.length ? { interruptedInstances } : {}) };
+    return {
+      matched,
+      delivered,
+      interrupted,
+      ...(interruptedInstances.length ? { interruptedInstances } : {}),
+      ...(wokenInstanceIds.length ? { wokenInstanceIds } : {}),
+    };
   }
 
   /**
@@ -1214,6 +1250,10 @@ export type AgentChannelLiveDeliveryInput = {
   metadata?: Record<string, unknown>;
   attachments?: unknown[];
   appMentions?: unknown[];
+  /** Explicit subscribing Instances to wake as work (peers get silent update or context). */
+  wakeSubscriberInstanceIds?: readonly string[];
+  /** On `deliveryKind: "update"`, wake all live Instances in the Channel (legacy relations without subscribers). */
+  wakeAllLiveAgents?: boolean;
 };
 
 export type AgentInterruptedInstance = {
@@ -1227,6 +1267,7 @@ export type AgentChannelLiveDeliveryResult = {
   delivered: number;
   interrupted: number;
   interruptedInstances?: AgentInterruptedInstance[];
+  wokenInstanceIds?: string[];
 };
 
 

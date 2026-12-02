@@ -58,7 +58,8 @@ test("an opened pull request subscribes the conversation it was opened in, as th
   });
   assert.equal(commands[0].input.body, "↗ Opened pull request LambdaLabsHQ/xmatrix#189");
   assert.deepEqual(opened, [{ spaceId: "space", channelId: "channel", ownerUserId: "owner",
-    repository: "LambdaLabsHQ/xmatrix", number: 189, commandId: "activity:r-3" }]);
+    repository: "LambdaLabsHQ/xmatrix", number: 189, commandId: "activity:r-3",
+    subscriberInstanceId: "instance-1" }]);
   assert.equal(opened.length, 1);
 });
 

@@ -1,20 +1,29 @@
 import {
-  formatGitHubWorkflowRunFact, normalizeGitHubWorkflowRunName,
-  type GitHubWorkflowRunFact, type GitHubWorkflowRunRef,
+  normalizeGitHubWorkflowRunName,
+  type GitHubWorkflowRunRef,
 } from "@xmatrix/protocol";
 import { appCommand, findAppConnection } from "./apps";
-import { githubConnectionInstallationFor, listGitHubWorkflowRuns, readGitHubWorkflowRun, type GitHubWorkflowRunListed } from "./app-connectors";
-import { record, text, type GitHubRepositoryFeature } from "./github-subscription-domain";
+import { upsertChannelGitHubFact } from "./channel-messages";
+import {
+  githubConnectionInstallationFor, listGitHubWorkflowRuns, readGitHubWorkflowRun, type GitHubWorkflowRunListed,
+} from "./app-connectors";
+import {
+  commitGroupShaForWorkflowRun,
+  mergeGitHubWorkflowRunGroupFact,
+  workflowRunBlockMessageId,
+  workflowRunGroupBlockMetadata,
+} from "./github-fact-block-state";
+import {
+  record, text, withGitHubSubscriptionSubscribers, type GitHubRepositoryFeature,
+} from "./github-subscription-domain";
 import type { Env } from "./types";
 
 /*
- * A conversation follows one GitHub Actions workflow run, as it follows a pull
- * request it opened (github-pull-request-subscription.ts): the run's verdict
- * comes back as one message when it completes, and the relation ends then. An
- * Agent that started a release train or a dispatched workflow ends its turn
- * instead of polling GitHub (`gh run watch` asks every three seconds, and
- * every Agent on every machine spends one owner's REST quota), and is woken
- * by the verdict.
+ * A conversation follows GitHub Actions workflow runs in place: commit-bound
+ * runs on the same `head_sha` (release intents, trains, version releases,
+ * cancelled & replaced runs) share one commit block, while commit-independent
+ * runs each update their own single block. Terminal completion wakes only the
+ * explicit subscribing Agent Instance(s); failure also posts a short alert reply.
  */
 
 /** `workflow_run` deliveries are the `status` feature (github-subscription-domain). */
@@ -53,37 +62,72 @@ export function githubWebhookWorkflowRunAttempt(payload: Record<string, unknown>
   return Number.isSafeInteger(attempt) && attempt > 0 ? attempt : 1;
 }
 
-const verdictWord = (conclusion: string) =>
-  conclusion === "success" ? "passed" : conclusion === "failure" ? "failed" : conclusion || "completed";
+export function workflowRunVerdictWord(conclusion: string): string {
+  return conclusion === "success" ? "passed" : conclusion === "failure" ? "failed" : conclusion || "completed";
+}
 
-/**
- * The verdict a followed run posts once it completes; nothing before. A run that is re-run completes again
- * and says so again: each attempt is its own verdict. `cancelled` marks a run that may have been replaced
- * (github-workflow-run-subscription's successor).
- */
-export function githubWorkflowRunEventMessage(input: {
+/** Extract normalized run context from a `workflow_run` webhook payload. */
+export function githubWebhookWorkflowRunContext(input: {
   event: string;
   payload: Record<string, unknown>;
   repository: { owner: string; repo: string; url: string };
-}): { body: string; fact: GitHubWorkflowRunFact; completed: true; cancelled: boolean; run: GitHubWorkflowRunRef } | undefined {
-  if (input.event !== "workflow_run" || input.payload.action !== "completed") return undefined;
+}): {
+  runId: number;
+  attempt: number;
+  action: string;
+  completed: boolean;
+  cancelled: boolean;
+  conclusion: string;
+  verdict: string;
+  run: GitHubWorkflowRunRef;
+  commitSha?: string;
+} | undefined {
+  if (input.event !== "workflow_run") return undefined;
   const run = record(input.payload.workflow_run);
-  const conclusion = text(run.conclusion) || "completed";
+  const runId = Number(run.id);
+  if (!Number.isSafeInteger(runId) || runId <= 0) return undefined;
+  const action = text(input.payload.action);
+  const completed = action === "completed";
+  const running = action === "in_progress" || action === "requested";
+  if (!completed && !running) return undefined;
+  const conclusion = text(run.conclusion) || (completed ? "completed" : "");
   const number = Number(run.run_number);
+  const displayTitle = text(run.display_title) || text(run.name);
   const runRef: GitHubWorkflowRunRef = {
-    name: normalizeGitHubWorkflowRunName(text(run.display_title) || text(run.name)),
+    name: normalizeGitHubWorkflowRunName(displayTitle),
     ...(Number.isSafeInteger(number) && number > 0 ? { number } : {}),
-    url: text(run.html_url) || `${input.repository.url}/actions/runs/${text(run.id)}`,
+    url: text(run.html_url) || `${input.repository.url}/actions/runs/${runId}`,
   };
-  const repository = `${input.repository.owner}/${input.repository.repo}`;
-  const fact: GitHubWorkflowRunFact = { kind: "completed", repository, run: runRef, verdict: verdictWord(conclusion) };
-  return { body: formatGitHubWorkflowRunFact(fact), fact, completed: true, cancelled: conclusion === "cancelled", run: runRef };
+  const pullRequestNumbers = Array.isArray(run.pull_requests)
+    ? run.pull_requests
+      .map((item) => Number(record(item).number))
+      .filter((num) => Number.isSafeInteger(num) && num > 0)
+    : [];
+  const defaultBranch = text(record(input.payload.repository).default_branch) || "main";
+  const commitSha = commitGroupShaForWorkflowRun({
+    headSha: text(run.head_sha),
+    headBranch: text(run.head_branch),
+    defaultBranch,
+    displayTitle,
+    event: text(run.event),
+    pullRequestNumbers,
+  });
+  return {
+    runId,
+    attempt: githubWebhookWorkflowRunAttempt(input.payload),
+    action,
+    completed,
+    cancelled: completed && conclusion === "cancelled",
+    conclusion,
+    verdict: workflowRunVerdictWord(conclusion),
+    run: runRef,
+    ...(commitSha ? { commitSha } : {}),
+  };
 }
 
 /**
  * The run that took a cancelled one's place: the first later run of the same workflow on the same branch that
- * was not cancelled itself. A newer run in a concurrency group cancels the older one (a release train that a
- * newer train replaces does); whoever followed the old run wants the verdict of the one that went on instead.
+ * was not cancelled itself.
  */
 export function githubWorkflowRunSuccessor(runs: readonly GitHubWorkflowRunListed[], cancelledRunId: number):
   GitHubWorkflowRunListed | undefined {
@@ -106,36 +150,27 @@ export async function readGitHubWorkflowRunSuccessor(env: Env, input: { spaceId:
     { workflowId, branch }), runId);
 }
 
-/** What a followed run that was cancelled says when another run took its place, and how that one stands. */
-export function githubWorkflowRunHandoffMessage(input: { run: GitHubWorkflowRunRef; repository: string;
-  successor: GitHubWorkflowRunListed }): { body: string; fact: GitHubWorkflowRunFact } {
-  const replacedBy: GitHubWorkflowRunRef = {
-    name: normalizeGitHubWorkflowRunName(input.successor.name),
-    ...(input.successor.runNumber > 0 ? { number: input.successor.runNumber } : {}),
-    url: input.successor.url || `https://github.com/${input.repository}/actions/runs/${input.successor.id}`,
-  };
-  const fact: GitHubWorkflowRunFact = input.successor.status === "completed"
-    ? { kind: "replaced_and_completed", repository: input.repository, run: input.run, replacedBy,
-      verdict: verdictWord(input.successor.conclusion) }
-    : { kind: "handed_off", repository: input.repository, run: input.run, replacedBy };
-  return { body: formatGitHubWorkflowRunFact(fact), fact };
-}
-
 export interface WorkflowRunSubscriptionDependencies {
   findConnection: typeof findAppConnection;
   installationFor: typeof githubConnectionInstallationFor;
   readRun: typeof readGitHubWorkflowRun;
   command: typeof appCommand;
+  upsertFact: typeof upsertChannelGitHubFact;
 }
 
 /**
  * `xmatrix channel subscribe <run URL>`: an Agent subscribes its conversation
- * to a workflow run, as its owner. A run that already completed is answered
- * with its conclusion and not subscribed; one the Space's GitHub connection
- * does not reach is not subscribed either.
+ * to a workflow run, as its owner. Stores `subscriber:<instanceId>` alongside
+ * the relation features so terminal completion wakes the subscriber without
+ * posting a new block or waking peers.
  */
 export async function subscribeRunToWorkflowRun(env: Env, input: {
-  spaceId: string; channelId: string; ownerUserId: string; commandId: string; url: unknown;
+  spaceId: string;
+  channelId: string;
+  ownerUserId: string;
+  commandId: string;
+  url: unknown;
+  subscriberInstanceId?: string;
 }, dependencies: Partial<WorkflowRunSubscriptionDependencies> = {}): Promise<{
   repository: string; runId: number; subscription: "subscribed" | "completed" | "unreachable";
   conclusion?: string; name?: string; url?: string;
@@ -158,12 +193,53 @@ export async function subscribeRunToWorkflowRun(env: Env, input: {
   if (run.status === "completed") {
     return { repository, runId, subscription: "completed", conclusion: run.conclusion || "completed", ...named };
   }
+  const features = withGitHubSubscriptionSubscribers(WORKFLOW_RUN_SUBSCRIPTION_FEATURES, [input.subscriberInstanceId]);
   await (dependencies.command ?? appCommand)(env, "put-relation", {
     commandId: `product:github-workflow-run:${input.commandId}`.slice(0, 200),
     connectionId: connection.id, channelId: input.channelId, sourceKind: "workflow_run",
     sourceRef: githubWorkflowRunSourceRef(repository, runId),
-    features: WORKFLOW_RUN_SUBSCRIPTION_FEATURES,
+    features,
     principal: { kind: "user", id: input.ownerUserId },
   });
+  if (dependencies.upsertFact || (env as { RELAY_POSTGRES?: unknown }).RELAY_POSTGRES) {
+    const commitSha = commitGroupShaForWorkflowRun({
+      headSha: run.headSha,
+      headBranch: run.headBranch,
+      displayTitle: run.name,
+      event: run.event,
+      pullRequestNumbers: run.pullRequestNumbers,
+    });
+    const messageId = workflowRunBlockMessageId({ repository, runId, channelId: input.channelId, commitSha });
+    await (dependencies.upsertFact ?? upsertChannelGitHubFact)(env, {
+      commandId: `product:github-workflow-run-init:${input.commandId}:${input.channelId}`.slice(0, 200),
+      channelId: input.channelId,
+      messageId,
+      principal: { kind: "user", id: input.ownerUserId },
+      merge: (existing) => {
+        const merged = mergeGitHubWorkflowRunGroupFact(existing, {
+          repository,
+          ...(commitSha ? { commitSha } : {}),
+          run: {
+            runId,
+            name: run.name || `Workflow run #${runId}`,
+            ...(run.runNumber > 0 ? { number: run.runNumber } : {}),
+            url: run.url || `https://github.com/${repository}/actions/runs/${runId}`,
+            status: "running",
+          },
+        });
+        return {
+          body: merged.body,
+          appMetadata: workflowRunGroupBlockMetadata(merged.fact),
+          unchanged: merged.unchanged,
+          terminal: false,
+        };
+      },
+    }).catch((error: unknown) => {
+      console.warn("Initial workflow run fact block creation failed", {
+        channelId: input.channelId, repository, runId,
+        error: error instanceof Error ? error.message : String(error),
+      });
+    });
+  }
   return { repository, runId, subscription: "subscribed", ...named };
 }

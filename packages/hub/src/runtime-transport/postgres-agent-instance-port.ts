@@ -171,7 +171,7 @@ export interface PostgresAgentInstancePortDependencies {
   runInBackground?(task: Promise<unknown>): void;
   /** Subscribe the conversation to a pull request its Run opened (conversation-activity.md §3.6). */
   pullRequestOpened?(input: { spaceId: string; channelId: string; ownerUserId: string; repository: string;
-    number: number; commandId: string }): Promise<unknown>;
+    number: number; commandId: string; subscriberInstanceId?: string }): Promise<unknown>;
   turnRetry?(session: Readonly<AgentInstanceRuntimeSession>, message: Message<"agent_turn_retry">): Promise<AuthorityOutput>;
   /** A turn its program refused as signed out: what its notice offers (signedOutTurn). */
   signedOutTurn?(session: Readonly<AgentInstanceRuntimeSession>): Promise<SignedOutRefusal | undefined>;
@@ -1133,6 +1133,7 @@ export class PostgresAgentInstancePort implements AgentInstanceSocketBackend {
       const subscribed = this.dependencies.pullRequestOpened({ spaceId: session.principal.spaceId,
         channelId: message.channelId, ownerUserId: session.principal.ownerUserId,
         repository: activity.repository, number: activity.number, commandId: messageId,
+        subscriberInstanceId: session.run.instanceId,
       }).catch((error: unknown) => {
         console.error("Pull request subscription failed", { channelId: message.channelId,
           error: error instanceof Error ? error.message : String(error) });

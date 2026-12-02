@@ -987,6 +987,10 @@ export interface GitHubWorkflowRunState {
   name: string;
   runNumber: number;
   url: string;
+  headSha?: string;
+  headBranch?: string;
+  event?: string;
+  pullRequestNumbers?: number[];
 }
 
 export async function readGitHubWorkflowRun(
@@ -1004,12 +1008,24 @@ export async function readGitHubWorkflowRun(
 
 /** How GitHub describes a run, as a followed run's verdict names it. */
 function workflowRunState(run: Record<string, unknown>): GitHubWorkflowRunState {
+  const headSha = githubString(run.head_sha);
+  const headBranch = githubString(run.head_branch);
+  const event = githubString(run.event);
+  const pullRequestNumbers = Array.isArray(run.pull_requests)
+    ? run.pull_requests
+      .map((item) => Number((item as { number?: unknown } | null)?.number))
+      .filter((num) => Number.isSafeInteger(num) && num > 0)
+    : [];
   return {
     status: githubString(run.status) ?? "",
     conclusion: githubString(run.conclusion) ?? "",
     name: githubString(run.display_title) || githubString(run.name) || "",
     runNumber: Number(run.run_number) || 0,
     url: githubString(run.html_url) ?? "",
+    ...(headSha ? { headSha } : {}),
+    ...(headBranch ? { headBranch } : {}),
+    ...(event ? { event } : {}),
+    ...(pullRequestNumbers.length > 0 ? { pullRequestNumbers } : {}),
   };
 }
 

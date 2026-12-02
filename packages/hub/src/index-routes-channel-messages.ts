@@ -650,6 +650,7 @@ export function registerChannelMessageRoutes(app: Hono<{ Bindings: Env }>): void
       try {
         return c.json({ ok: true, ...await subscription.subscribe(c.env, {
           spaceId: run.spaceId, channelId, ownerUserId: run.ownerUserId, url: body.url,
+          subscriberInstanceId: run.instanceId,
           commandId: productCommandId(c.req.raw, subscription.command),
         }) });
       } catch (error) {
