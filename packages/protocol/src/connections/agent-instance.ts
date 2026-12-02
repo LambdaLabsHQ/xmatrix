@@ -538,6 +538,7 @@ export type AgentInstanceServerMessage =
   | AgentLiveChannelDelivery
   | AgentReplayChannelDelivery
   | { type: "channel_message_updated"; channelId: string; message: ChannelMessage }
+  | import("../blocks.js").UnifiedBlockDiffFrame
   | {
       type: "channel_message_undelivered";
       requestId?: string;
