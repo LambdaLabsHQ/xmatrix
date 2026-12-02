@@ -375,6 +375,11 @@ pub enum Commands {
         #[command(subcommand)]
         command: PageCommand,
     },
+    /// Unified blocks: list, read, place, move, unplace, edit, and transfer-home across containers
+    Block {
+        #[command(subcommand)]
+        command: BlockCommand,
+    },
     /// Run an external command (passthrough)
     #[command(external_subcommand)]
     External(Vec<String>),
@@ -1944,6 +1949,208 @@ pub enum PageMigrationCommand {
     },
 }
 
+#[derive(Copy, Clone, Debug, Eq, PartialEq, ValueEnum)]
+pub enum BlockListOrder {
+    /// Fractional container layout order (default)
+    Position,
+    /// Placement insertion order (`local_sequence`)
+    Sequence,
+}
+
+impl BlockListOrder {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Position => "position",
+            Self::Sequence => "sequence",
+        }
+    }
+}
+
+#[derive(Copy, Clone, Debug, Eq, PartialEq, ValueEnum)]
+pub enum BlockRole {
+    Body,
+    Stream,
+    Pinned,
+}
+
+impl BlockRole {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Body => "body",
+            Self::Stream => "stream",
+            Self::Pinned => "pinned",
+        }
+    }
+}
+
+#[derive(Subcommand, Debug)]
+pub enum BlockCommand {
+    /// List or search unified blocks placed in a container (Channel or Page)
+    #[command(alias = "ls")]
+    List {
+        /// Container ID (Channel ID or Page ID)
+        container: String,
+        /// Space ID (defaults to this Run's conversation's Space)
+        #[arg(long)]
+        space: Option<String>,
+        /// Order blocks by fractional `position` (default) or `sequence`
+        #[arg(long, value_enum, conflicts_with = "search")]
+        order: Option<BlockListOrder>,
+        /// Filter blocks whose content holds every word of this query
+        #[arg(long)]
+        search: Option<String>,
+        /// Maximum number of blocks to return (1-500)
+        #[arg(long, value_parser = clap::value_parser!(u32).range(1..=500))]
+        limit: Option<u32>,
+        /// Print the raw JSON payload returned by the Hub
+        #[arg(long)]
+        json: bool,
+    },
+    /// Read a single block through a container where it is placed
+    Read {
+        /// Container ID (Channel ID or Page ID)
+        container: String,
+        /// Block ID
+        block: String,
+        /// Space ID (defaults to this Run's conversation's Space)
+        #[arg(long)]
+        space: Option<String>,
+        /// Print the raw JSON payload returned by the Hub
+        #[arg(long)]
+        json: bool,
+    },
+    /// Place an existing block into a target container without copying its content
+    Place {
+        /// Target container ID (Channel ID or Page ID)
+        container: String,
+        /// Block ID to place
+        block: String,
+        /// Space ID (defaults to this Run's conversation's Space)
+        #[arg(long)]
+        space: Option<String>,
+        /// Placement role inside the target container
+        #[arg(long, value_enum)]
+        role: Option<BlockRole>,
+        /// Sibling block ID to place immediately after
+        #[arg(long, conflicts_with = "under")]
+        after: Option<String>,
+        /// Parent block ID to place under
+        #[arg(long, conflicts_with = "after")]
+        under: Option<String>,
+        /// Optional heading slug for page-section placements
+        #[arg(long = "heading-slug")]
+        heading_slug: Option<String>,
+        /// Print the raw JSON payload returned by the Hub
+        #[arg(long)]
+        json: bool,
+    },
+    /// Reposition a block inside a container (requires write access on that container only)
+    Move {
+        /// Container ID (Channel ID or Page ID)
+        container: String,
+        /// Block ID to reposition
+        block: String,
+        /// Space ID (defaults to this Run's conversation's Space)
+        #[arg(long)]
+        space: Option<String>,
+        /// Sibling block ID to move immediately after
+        #[arg(long, conflicts_with = "under")]
+        after: Option<String>,
+        /// Parent block ID to move under
+        #[arg(long, conflicts_with = "after")]
+        under: Option<String>,
+        /// Optional new placement role inside this container
+        #[arg(long, value_enum)]
+        role: Option<BlockRole>,
+        /// Print the raw JSON payload returned by the Hub
+        #[arg(long)]
+        json: bool,
+    },
+    /// Remove a non-home block placement from a container (the block remains in its home container)
+    Unplace {
+        /// Container ID (Channel ID or Page ID)
+        container: String,
+        /// Block ID to unplace
+        block: String,
+        /// Space ID (defaults to this Run's conversation's Space)
+        #[arg(long)]
+        space: Option<String>,
+        /// Print the raw JSON payload returned by the Hub
+        #[arg(long)]
+        json: bool,
+    },
+    /// Edit a placed block's content (checked against the block's home container write policy)
+    Edit {
+        /// Container ID through which the block is addressed
+        container: String,
+        /// Block ID to edit
+        block: String,
+        /// Space ID (defaults to this Run's conversation's Space)
+        #[arg(long)]
+        space: Option<String>,
+        /// New block body text
+        #[arg(long = "message", short = 'm')]
+        body: Option<String>,
+        /// Read new block body text from a file
+        #[arg(long, short = 'f')]
+        file: Option<PathBuf>,
+        /// Read new block body text from stdin
+        #[arg(long = "stdin")]
+        stdin: bool,
+        /// Expected entity version for optimistic concurrency control
+        #[arg(long = "expected-version", value_parser = clap::value_parser!(u64).range(1..))]
+        expected_version: Option<u64>,
+        /// Print the raw JSON payload returned by the Hub
+        #[arg(long)]
+        json: bool,
+    },
+    /// Transfer a block's permission and lifecycle home to another container
+    TransferHome {
+        /// Block ID whose home container is being transferred
+        block: String,
+        /// Destination container ID (Channel ID or Page ID)
+        target_container: String,
+        /// Space ID (defaults to this Run's conversation's Space)
+        #[arg(long)]
+        space: Option<String>,
+        /// Explicitly confirm when the target container widens exposure (requires old-home human admin)
+        #[arg(long = "confirm-exposure-widening")]
+        confirm_exposure_widening: bool,
+        /// Remove the placement from the old home container instead of keeping a cross-container view there
+        #[arg(long = "remove-from-old-home")]
+        remove_from_old_home: bool,
+        /// Placement role in the new home container
+        #[arg(long, value_enum)]
+        role: Option<BlockRole>,
+        /// Sibling block ID in the target container to place after
+        #[arg(long, conflicts_with = "under")]
+        after: Option<String>,
+        /// Parent block ID in the target container to place under
+        #[arg(long, conflicts_with = "after")]
+        under: Option<String>,
+        /// Print the raw JSON payload returned by the Hub
+        #[arg(long)]
+        json: bool,
+    },
+    /// Inspect the placement/move/unplace/transfer-home audit log of a container
+    Events {
+        /// Container ID (Channel ID or Page ID)
+        container: String,
+        /// Optional block ID filter
+        #[arg(long)]
+        block: Option<String>,
+        /// Space ID (defaults to this Run's conversation's Space)
+        #[arg(long)]
+        space: Option<String>,
+        /// Maximum number of events to return (1-100)
+        #[arg(long, value_parser = clap::value_parser!(u32).range(1..=100))]
+        limit: Option<u32>,
+        /// Print the raw JSON payload returned by the Hub
+        #[arg(long)]
+        json: bool,
+    },
+}
+
 #[cfg(test)]
 mod invocation_diagnostic_args_tests {
     use super::*;
@@ -2158,5 +2365,182 @@ mod registration_argument_tests {
             panic!("expected agent remove command");
         };
         assert_eq!((harness.as_str(), space.as_str()), ("claude", "space-1"));
+    }
+
+    #[test]
+    fn block_placement_subcommands_parse_and_enforce_anchor_conflicts() {
+        assert!(matches!(
+            Cli::try_parse_from([
+                "xmatrix", "block", "ls", "c-1", "--space", "sp-1", "--order", "sequence", "--limit", "50", "--json"
+            ])
+            .expect("block ls should parse")
+            .command,
+            Some(Commands::Block {
+                command: BlockCommand::List {
+                    ref container,
+                    ref space,
+                    order: Some(BlockListOrder::Sequence),
+                    search: None,
+                    limit: Some(50),
+                    json: true,
+                }
+            }) if container == "c-1" && space.as_deref() == Some("sp-1")
+        ));
+
+        assert!(matches!(
+            Cli::try_parse_from(["xmatrix", "block", "list", "c-1", "--search", "roadmap"])
+                .expect("block list --search should parse")
+                .command,
+            Some(Commands::Block {
+                command: BlockCommand::List {
+                    order: None,
+                    ref search,
+                    ..
+                }
+            }) if search.as_deref() == Some("roadmap")
+        ));
+        assert!(
+            Cli::try_parse_from([
+                "xmatrix", "block", "list", "c-1", "--order", "position", "--search", "roadmap"
+            ])
+            .is_err()
+        );
+
+        assert!(matches!(
+            Cli::try_parse_from([
+                "xmatrix", "block", "place", "c-2", "b-1", "--role", "pinned", "--after", "b-0", "--heading-slug", "intro"
+            ])
+            .expect("block place should parse")
+            .command,
+            Some(Commands::Block {
+                command: BlockCommand::Place {
+                    ref container,
+                    ref block,
+                    role: Some(BlockRole::Pinned),
+                    ref after,
+                    under: None,
+                    ref heading_slug,
+                    ..
+                }
+            }) if container == "c-2" && block == "b-1" && after.as_deref() == Some("b-0") && heading_slug.as_deref() == Some("intro")
+        ));
+        assert!(
+            Cli::try_parse_from([
+                "xmatrix", "block", "place", "c-2", "b-1", "--after", "b-0", "--under", "b-root"
+            ])
+            .is_err()
+        );
+
+        assert!(matches!(
+            Cli::try_parse_from([
+                "xmatrix", "block", "move", "c-2", "b-1", "--under", "b-parent", "--role", "body"
+            ])
+            .expect("block move should parse")
+            .command,
+            Some(Commands::Block {
+                command: BlockCommand::Move {
+                    ref under,
+                    after: None,
+                    role: Some(BlockRole::Body),
+                    ..
+                }
+            }) if under.as_deref() == Some("b-parent")
+        ));
+        assert!(
+            Cli::try_parse_from([
+                "xmatrix", "block", "move", "c-2", "b-1", "--after", "b-0", "--under", "b-parent"
+            ])
+            .is_err()
+        );
+
+        assert!(matches!(
+            Cli::try_parse_from(["xmatrix", "block", "unplace", "c-2", "b-1", "--json"])
+                .expect("block unplace should parse")
+                .command,
+            Some(Commands::Block {
+                command: BlockCommand::Unplace {
+                    ref container,
+                    ref block,
+                    json: true,
+                    ..
+                }
+            }) if container == "c-2" && block == "b-1"
+        ));
+
+        assert!(matches!(
+            Cli::try_parse_from([
+                "xmatrix", "block", "edit", "c-2", "b-1", "-m", "updated", "--expected-version", "3"
+            ])
+            .expect("block edit should parse")
+            .command,
+            Some(Commands::Block {
+                command: BlockCommand::Edit {
+                    ref container,
+                    ref block,
+                    ref body,
+                    expected_version: Some(3),
+                    ..
+                }
+            }) if container == "c-2" && block == "b-1" && body.as_deref() == Some("updated")
+        ));
+        assert!(
+            Cli::try_parse_from([
+                "xmatrix",
+                "block",
+                "edit",
+                "c-2",
+                "b-1",
+                "-m",
+                "x",
+                "--expected-version",
+                "0"
+            ])
+            .is_err()
+        );
+
+        assert!(matches!(
+            Cli::try_parse_from([
+                "xmatrix",
+                "block",
+                "transfer-home",
+                "b-1",
+                "c-target",
+                "--confirm-exposure-widening",
+                "--remove-from-old-home",
+                "--role",
+                "stream",
+            ])
+            .expect("block transfer-home should parse")
+            .command,
+            Some(Commands::Block {
+                command: BlockCommand::TransferHome {
+                    ref block,
+                    ref target_container,
+                    confirm_exposure_widening: true,
+                    remove_from_old_home: true,
+                    role: Some(BlockRole::Stream),
+                    ..
+                }
+            }) if block == "b-1" && target_container == "c-target"
+        ));
+
+        assert!(matches!(
+            Cli::try_parse_from([
+                "xmatrix", "block", "events", "c-2", "--block", "b-1", "--limit", "25"
+            ])
+            .expect("block events should parse")
+            .command,
+            Some(Commands::Block {
+                command: BlockCommand::Events {
+                    ref container,
+                    ref block,
+                    limit: Some(25),
+                    ..
+                }
+            }) if container == "c-2" && block.as_deref() == Some("b-1")
+        ));
+        assert!(
+            Cli::try_parse_from(["xmatrix", "block", "events", "c-2", "--limit", "101"]).is_err()
+        );
     }
 }
