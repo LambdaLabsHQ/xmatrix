@@ -1089,7 +1089,7 @@ export async function postgresMessageMutation(
     const editAppMetadata = (() => {
       if (family !== "edit-message") return undefined;
       if (!isOriginalAuthor && actorSnapshot) {
-        return { ...(existingAppMetadata ?? {}), [LAST_EDITED_BY_METADATA_KEY]: actorSnapshot };
+        return { ...existingAppMetadata, [LAST_EDITED_BY_METADATA_KEY]: actorSnapshot };
       }
       if (isOriginalAuthor && existingAppMetadata &&
           Object.prototype.hasOwnProperty.call(existingAppMetadata, LAST_EDITED_BY_METADATA_KEY)) {
@@ -1107,7 +1107,7 @@ export async function postgresMessageMutation(
       : (() => {
           if (editAppMetadata === existingAppMetadata) return bundle.residual;
           const nextResidual: Record<string, unknown> = {
-            ...(bundle.residual ?? {}),
+            ...bundle.residual,
           };
           if (editAppMetadata) nextResidual.appMetadata = editAppMetadata;
           else delete nextResidual.appMetadata;

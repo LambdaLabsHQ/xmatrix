@@ -611,9 +611,9 @@ export class ChannelLiveOutput {
     extraRecipientsForChannel?: (channelId: string) => readonly string[] | undefined,
   ): void {
     const prefix = `user:${userId}:`;
-    for (const [channelId, channelDrafts] of [...this.liveBlockDrafts.entries()]) {
+    for (const [channelId, channelDrafts] of this.liveBlockDrafts.entries()) {
       const cleared: LiveBlockDraftRecord[] = [];
-      for (const [key, held] of [...channelDrafts.entries()]) {
+      for (const [key, held] of channelDrafts.entries()) {
         if (!key.startsWith(prefix)) continue;
         channelDrafts.delete(key);
         cleared.push(held.record);
@@ -653,7 +653,7 @@ export class ChannelLiveOutput {
     if (!channelDrafts) return;
     const prefix = `user:${userId}:`;
     const matched: LiveBlockDraftRecord[] = [];
-    for (const [key, held] of [...channelDrafts.entries()]) {
+    for (const [key, held] of channelDrafts.entries()) {
       if (!key.startsWith(prefix)) continue;
       const draft = held.record;
       const matches = target.mode === "edit"
