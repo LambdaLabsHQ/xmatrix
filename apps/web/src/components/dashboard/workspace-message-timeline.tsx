@@ -725,6 +725,7 @@ export const MessageTimeline = memo(function MessageTimeline({
   const [activeLiveEdit, setActiveLiveEdit] = useState<{
     blockId: string;
     caret?: LiveBlockCaretTarget;
+    initialBodyOverride?: string;
     seed: number;
   } | null>(null);
   const [activeLiveInsert, setActiveLiveInsert] = useState<{
@@ -747,10 +748,19 @@ export const MessageTimeline = memo(function MessageTimeline({
     stableOnInlineDraftOpenChange(false);
   }, [stableOnInlineDraftOpenChange]);
   const closeInlineReply = useStableCallback(() => setInlineDraft(null));
-  const openLiveEditBlock = useStableCallback((blockId: string, caret?: LiveBlockCaretTarget) => {
+  const openLiveEditBlock = useStableCallback((
+    blockId: string,
+    caret?: LiveBlockCaretTarget,
+    initialBodyOverride?: string,
+  ) => {
     setInlineDraft(null);
     setActiveLiveInsert(null);
-    setActiveLiveEdit({ blockId, caret, seed: (inlineSeedRef.current += 1) });
+    setActiveLiveEdit({
+      blockId,
+      caret,
+      ...(initialBodyOverride !== undefined ? { initialBodyOverride } : {}),
+      seed: (inlineSeedRef.current += 1),
+    });
   });
   const closeLiveEditBlock = useStableCallback((blockId?: string) => {
     setActiveLiveEdit((current) => (!blockId || current?.blockId === blockId ? null : current));
@@ -1903,6 +1913,7 @@ export const MessageTimeline = memo(function MessageTimeline({
           followed={Boolean(launchWindow) && rows[rows.length - 1]?.id !== message.id}
           onComposeMention={onComposeMention} initiallyExpanded={isThread && _index < (threadRootMessage ? 1 : 2)}
           foldsDiscussionHead={inPageMargin}
+          inPageMargin={inPageMargin}
           inlineComposerConfig={unifiedDocumentFlow && message.messageId && inlineDraft?.messageId === message.messageId ? inlineDraft : undefined}
           onCloseInlineComposer={closeInlineReply}
           onWriteAtBlock={unifiedDocumentFlow && message.messageId ? stableOnWriteAtBlock : undefined}
@@ -1922,6 +1933,7 @@ export const MessageTimeline = memo(function MessageTimeline({
           prReviewStates={prReviewStates}
           liveEditActive={Boolean(message.messageId && activeLiveEdit?.blockId === message.messageId)}
           liveEditCaret={message.messageId && activeLiveEdit?.blockId === message.messageId ? activeLiveEdit.caret : undefined}
+          liveEditInitialBody={message.messageId && activeLiveEdit?.blockId === message.messageId ? activeLiveEdit.initialBodyOverride : undefined}
           liveEditSeed={message.messageId && activeLiveEdit?.blockId === message.messageId ? activeLiveEdit.seed : 0}
           remoteEditDraft={remoteEditDraft && remoteEditPresentation ? { draft: remoteEditDraft, ...remoteEditPresentation } : undefined}
           onRequestLiveEdit={openLiveEditBlock}
@@ -1931,24 +1943,28 @@ export const MessageTimeline = memo(function MessageTimeline({
             closeLiveEditBlock(message.messageId);
             openLiveInsertAfter(message.messageId!);
           } : undefined}
-          onMergeBlockWithPrevious={message.messageId && !inPageMargin ? (currentBody: string) => {
+          onMergeBlockWithPrevious={message.messageId && !inPageMargin ? (currentBody: string): boolean => {
+            if (!message.own || message.recalledAt) return false;
             const prev = findAdjacentCoEditable(message.messageId!, "up");
-            if (!prev?.messageId) return;
-            if (currentBody.trim()) {
-              const merged = `${prev.body.trimEnd()}\n${currentBody}`;
+            if (!prev?.messageId) return false;
+            const trimmedCurrent = currentBody.trim();
+            const merged = trimmedCurrent ? `${prev.body.trimEnd()}\n${currentBody}` : prev.body;
+            if (trimmedCurrent) {
               stableOnEdit(prev, merged, { notifyAgents: true });
             }
-            openLiveEditBlock(prev.messageId, { kind: "end" });
+            stableOnRecall(message);
+            openLiveEditBlock(prev.messageId, { kind: "end" }, merged);
+            return true;
           } : undefined}
-          onNavigateAdjacentBlock={message.messageId && !inPageMargin ? (direction: "up" | "down", goalX: number) => {
+          onNavigateAdjacentBlock={message.messageId && !inPageMargin ? (direction: "up" | "down", goalX: number): boolean => {
             const target = findAdjacentCoEditable(message.messageId!, direction);
-            if (target?.messageId) {
-              openLiveEditBlock(target.messageId, {
-                kind: "edge",
-                edge: direction === "up" ? "bottom" : "top",
-                goalX,
-              });
-            }
+            if (!target?.messageId) return false;
+            openLiveEditBlock(target.messageId, {
+              kind: "edge",
+              edge: direction === "up" ? "bottom" : "top",
+              goalX,
+            });
+            return true;
           } : undefined}
           reborningSender={reborningSenderKeys.size > 0
             && [message.senderInstanceId, message.senderMention, message.messageId, message.author].some((k) => Boolean(k) && reborningSenderKeys.has(k!))}
@@ -1980,24 +1996,26 @@ export const MessageTimeline = memo(function MessageTimeline({
                   closeLiveInsert();
                 }}
                 onCancel={closeLiveInsert}
-                onMergeWithPrevious={() => {
+                onMergeWithPrevious={(currentBody): boolean => {
+                  if (currentBody.trim().length > 0) return false;
                   closeLiveInsert();
                   if (isCoEditableRow && message.messageId) {
                     openLiveEditBlock(message.messageId, { kind: "end" });
                   }
+                  return true;
                 }}
-                onNavigateAdjacent={(direction, goalX) => {
-                  closeLiveInsert();
+                onNavigateAdjacent={(direction, goalX): boolean => {
                   const target = direction === "up"
                     ? (isCoEditableRow ? message : findAdjacentCoEditable(message.messageId!, "up"))
                     : findAdjacentCoEditable(message.messageId!, "down");
-                  if (target?.messageId) {
-                    openLiveEditBlock(target.messageId, {
-                      kind: "edge",
-                      edge: direction === "up" ? "bottom" : "top",
-                      goalX,
-                    });
-                  }
+                  if (!target?.messageId) return false;
+                  closeLiveInsert();
+                  openLiveEditBlock(target.messageId, {
+                    kind: "edge",
+                    edge: direction === "up" ? "bottom" : "top",
+                    goalX,
+                  });
+                  return true;
                 }}
               />
             </div>
@@ -2446,6 +2464,7 @@ const MessageRow = memo(function MessageRow({
   contextOnly = false,
   initiallyExpanded = false,
   foldsDiscussionHead = false,
+  inPageMargin = false,
   compactLayout = false,
   inlineComposerConfig,
   onCloseInlineComposer,
@@ -2467,6 +2486,7 @@ const MessageRow = memo(function MessageRow({
   prReviewStates,
   liveEditActive = false,
   liveEditCaret,
+  liveEditInitialBody,
   liveEditSeed = 0,
   remoteEditDraft,
   onRequestLiveEdit,
@@ -2521,6 +2541,7 @@ const MessageRow = memo(function MessageRow({
   contextOnly?: boolean;
   initiallyExpanded?: boolean;
   foldsDiscussionHead?: boolean;
+  inPageMargin?: boolean;
   compactLayout?: boolean;
   inlineComposerConfig?: {
     messageId: string;
@@ -2550,6 +2571,7 @@ const MessageRow = memo(function MessageRow({
   prReviewStates?: ReadonlyMap<string, PrReviewState>;
   liveEditActive?: boolean;
   liveEditCaret?: LiveBlockCaretTarget;
+  liveEditInitialBody?: string;
   liveEditSeed?: number;
   remoteEditDraft?: {
     readonly draft: LiveBlockDraftRecord;
@@ -2557,11 +2579,11 @@ const MessageRow = memo(function MessageRow({
     readonly label: string;
     readonly face: FaceOf;
   };
-  onRequestLiveEdit?: (blockId: string, caret?: LiveBlockCaretTarget) => void;
+  onRequestLiveEdit?: (blockId: string, caret?: LiveBlockCaretTarget, initialBodyOverride?: string) => void;
   onCancelLiveEdit?: (blockId?: string) => void;
   onSplitAfterBlock?: (body: string) => void;
-  onMergeBlockWithPrevious?: (currentBody: string) => void;
-  onNavigateAdjacentBlock?: (direction: "up" | "down", goalX: number) => void;
+  onMergeBlockWithPrevious?: (currentBody: string) => boolean;
+  onNavigateAdjacentBlock?: (direction: "up" | "down", goalX: number) => boolean;
   onOpenHumanProfile: (userId: string) => void;
 } & MessageRowProps) {
   const rowScopeRef = useMountScope("visit", "message-row");
@@ -3228,6 +3250,7 @@ const MessageRow = memo(function MessageRow({
   const hasCardBody = cardBody !== null || Boolean(message.isEvent);
   const canCoEditBlock = Boolean(
     isJoined
+    && !inPageMargin
     && !recalled
     && !isOutboundPending
     && !hasCardBody
@@ -3659,16 +3682,16 @@ const MessageRow = memo(function MessageRow({
             draftId={`edit:${channel?.id ?? "ch"}:${message.messageId}`}
             mode="edit"
             blockId={message.messageId}
-            initialBody={message.body}
+            initialBody={liveEditInitialBody ?? message.body}
             initialCaret={liveEditCaret}
             mentionCandidates={composeContext?.mentionCandidates}
             onUploadImage={composeContext?.uploadInlineImage}
             onCommit={(body, meta) => {
               const trimmed = body.trim();
-              if (trimmed && trimmed !== message.body) {
+              if (trimmed && trimmed !== (liveEditInitialBody ?? message.body)) {
                 onEdit(message, trimmed, { notifyAgents: meta.notifyAgents });
               }
-              if (meta.reason !== "pause") {
+              if (meta.reason !== "pause" && meta.reason !== "navigate") {
                 onCancelLiveEdit?.(message.messageId);
               }
             }}

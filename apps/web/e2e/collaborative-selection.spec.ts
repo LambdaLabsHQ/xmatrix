@@ -69,7 +69,9 @@ test("Channel highlights remote collaborator selectionStart < selectionEnd in ~2
       opacity: selStyle.opacity,
       caretInsideSelection: sel.contains(caret),
       caretLeft: caretRect.left,
+      caretTop: caretRect.top,
       selRight: selRect.right,
+      selBottom: selRect.bottom,
       clip: {
         x: Math.max(0, Math.floor(row.getBoundingClientRect().left - 16)),
         y: Math.max(0, Math.floor(row.getBoundingClientRect().top - 16)),
@@ -81,7 +83,8 @@ test("Channel highlights remote collaborator selectionStart < selectionEnd in ~2
   expect(metrics.bg).toMatch(/^rgba\(\d+, \d+, \d+, 0\.22\)$/);
   expect(metrics.opacity).toBe("1");
   expect(metrics.caretInsideSelection).toBe(false);
-  expect(metrics.caretLeft).toBeGreaterThanOrEqual(metrics.selRight - 4);
+  // Caret follows immediately after selection (either right on the same line or wrapped cleanly onto the next line).
+  expect(metrics.caretLeft >= metrics.selRight - 4 || metrics.caretTop >= metrics.selBottom - 6).toBe(true);
 
   // Normal typing / collapsed caret block must have ZERO selection highlight spans.
   const typingRow = page.locator(`[id="message:${typingBlockId}"]`);

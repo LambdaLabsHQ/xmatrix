@@ -1,5 +1,5 @@
 import { expect, test } from "./fixtures";
-import { fixtureRequestBodies, fixtureRule } from "./in-page-api-fixtures";
+import { fixtureRequestBodies, fixtureRequestRecords, fixtureRule } from "./in-page-api-fixtures";
 import { channelHistory, openWorkingAgentsSpace, workingAgentsSpace } from "./working-agents-fixtures";
 import {
   E2E_CHANNEL,
@@ -36,7 +36,7 @@ test.describe("Track B2 desktop borderless live editing", () => {
         ? "这是人类写的第一段背景说明，支持跨块上下移动和实时协同选区。"
         : row === 2
           ? "这是第二段远端协作者即将原地直编的正文段落，包含关键结论与方案对比。"
-          : "Agent 撰写的第三段分析：点击这里可以直接原地编辑，零弹窗零保存键。"
+          : "Agent 撰写的第三段分析：点击这里直接原地编辑。"
     ));
     const history = [
       rawHistory[0]!,
@@ -205,6 +205,112 @@ test.describe("Track B2 desktop borderless live editing", () => {
     const postBody = (await fixtureRequestBodies(page, "track-b2-post-gap-insert"))[0] as Record<string, unknown>;
     expect(postBody.afterMessageId).toBe("b2-agent-block");
     expect(String(postBody.body)).toContain("在块间隙直插新段 @");
+  });
+
+  test("click-in/blur with non-canonical Markdown sends zero PATCH, boundary ArrowUp/ArrowDown/Backspace never zombies editor, and own-block Backspace merges without duplicate or stale overwrite", async ({ page }) => {
+    const space = workingAgentsSpace(1, "live", { focusedInstances: 1 });
+    const rawHistory = channelHistory(2, "edge", (row) => (
+      row === 1
+        ? "__加粗标题__ 与 *星号强调*"
+        : "第二段可合并正文"
+    ));
+    const firstId = rawHistory[0]!.messageId;
+    const secondId = rawHistory[1]!.messageId;
+
+    await openWorkingAgentsSpace(page, space, rawHistory, "第二段可合并正文", {
+      fixtures: async () => {
+        await fixtureRule(page, {
+          id: "track-b2-patch-first",
+          pattern: `**/api/xmatrix/channels/${E2E_CHANNEL.id}/messages/${firstId}`,
+          method: "PATCH",
+          responder: {
+            kind: "json",
+            json: {
+              message: {
+                ...rawHistory[0],
+                body: "**加粗标题** 与 *星号强调*",
+                editedAt: new Date().toISOString(),
+              },
+            },
+          },
+        });
+        await fixtureRule(page, {
+          id: "track-b2-recall-second",
+          pattern: `**/api/xmatrix/channels/${E2E_CHANNEL.id}/messages/${secondId}`,
+          method: "DELETE",
+          responder: {
+            kind: "json",
+            json: {
+              message: {
+                ...rawHistory[1],
+                recalledAt: new Date().toISOString(),
+              },
+            },
+          },
+        });
+      },
+    });
+
+    const firstRow = page.locator(`[id="message:${firstId}"]`);
+    const secondRow = page.locator(`[id="message:${secondId}"]`);
+
+    // 1. Click into non-canonical Markdown (`__加粗标题__`) and blur without typing -> ZERO PATCH sent!
+    await firstRow.locator(".rich-message").click({ position: { x: 40, y: 12 } });
+    await expect(firstRow.locator('[data-live-block-editor="edit"]')).toBeVisible();
+    await page.locator("header, main").first().click({ position: { x: 10, y: 10 } });
+    await expect(firstRow.locator('[data-live-block-editor="edit"]')).toHaveCount(0);
+    await page.waitForTimeout(200);
+    expect((await fixtureRequestBodies(page, "track-b2-patch-first")).length).toBe(0);
+
+    // 2. First block boundary ArrowUp + Backspace at start must NOT zombie the editor: subsequent typing still commits!
+    await firstRow.locator(".rich-message").click({ position: { x: 4, y: 12 } });
+    await expect(firstRow.locator('[data-live-block-editor="edit"]')).toBeVisible();
+    for (let i = 0; i < 6; i += 1) {
+      await page.keyboard.press("ArrowLeft");
+    }
+    await page.keyboard.press("ArrowUp");
+    await page.keyboard.press("Backspace");
+    await page.keyboard.press("End");
+    await page.keyboard.type(" 首块不僵尸");
+    await expect.poll(async () => (await fixtureRequestBodies(page, "track-b2-patch-first")).length, {
+      timeout: 5_000,
+    }).toBe(1);
+    const firstPatch = (await fixtureRequestBodies(page, "track-b2-patch-first"))[0] as Record<string, unknown>;
+    expect(String(firstPatch.body)).toContain("首块不僵尸");
+    expect(firstPatch.notifyAgents).toBe(true);
+
+    // 3. Last block boundary ArrowDown must NOT zombie; start-of-block Backspace on own block merges cleanly into first block,
+    //    recalls second block, and keeps merged text live in first block's editor (no stale prev.body overwrite).
+    await secondRow.locator(".rich-message").click({ position: { x: 12, y: 12 } });
+    await expect(secondRow.locator('[data-live-block-editor="edit"]')).toBeVisible();
+    await page.keyboard.press("ArrowRight");
+    await page.keyboard.press("ArrowDown");
+    for (let i = 0; i < 12; i += 1) {
+      await page.keyboard.press("ArrowLeft");
+    }
+    await page.keyboard.press("Backspace");
+
+    await expect.poll(async () => (await fixtureRequestRecords(page, "track-b2-recall-second")).length, {
+      timeout: 5_000,
+    }).toBe(1);
+    await expect.poll(async () => (await fixtureRequestBodies(page, "track-b2-patch-first")).length, {
+      timeout: 5_000,
+    }).toBe(2);
+    const mergedPatch = (await fixtureRequestBodies(page, "track-b2-patch-first"))[1] as Record<string, unknown>;
+    expect(String(mergedPatch.body)).toContain("第二段可合并正文");
+
+    // Newly focused first block editor must already hold the merged text (not stale pre-merge body) and keep saving edits!
+    const reopenedFirstEditor = firstRow.locator('[data-live-block-editor="edit"]');
+    await expect(reopenedFirstEditor).toBeVisible();
+    await expect(reopenedFirstEditor).toContainText("第二段可合并正文");
+    await page.keyboard.type(" 继续写");
+    await page.keyboard.press("ControlOrMeta+Enter");
+
+    await expect.poll(async () => (await fixtureRequestBodies(page, "track-b2-patch-first")).length, {
+      timeout: 5_000,
+    }).toBe(3);
+    const continuedPatch = (await fixtureRequestBodies(page, "track-b2-patch-first"))[2] as Record<string, unknown>;
+    expect(String(continuedPatch.body)).toContain("第二段可合并正文 继续写");
   });
 });
 

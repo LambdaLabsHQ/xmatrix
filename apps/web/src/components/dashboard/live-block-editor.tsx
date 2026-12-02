@@ -56,8 +56,8 @@ export interface LiveBlockEditorProps {
   readonly onCommit: (body: string, meta: LiveBlockCommitMeta) => void | Promise<void>;
   readonly onCancel: () => void;
   readonly onSplitAfter?: (currentBody: string) => void;
-  readonly onMergeWithPrevious?: (currentBody: string) => void;
-  readonly onNavigateAdjacent?: (direction: "up" | "down", goalX: number, currentBody: string) => void;
+  readonly onMergeWithPrevious?: (currentBody: string) => boolean;
+  readonly onNavigateAdjacent?: (direction: "up" | "down", goalX: number, currentBody: string) => boolean;
   readonly className?: string;
 }
 
@@ -221,7 +221,9 @@ export function LiveBlockEditor(props: LiveBlockEditorProps) {
     if (!host) return;
 
     const history = new BlockHistory();
-    let baselineMarkdown = propsRef.current.initialBody.replace(/\n+$/u, "");
+    const initialDoc = markdownToPageDoc(propsRef.current.initialBody);
+    let baselineMarkdown = pageDocToMarkdown(initialDoc).replace(/\n+$/u, "");
+    let hasUserDocChange = false;
     let composing = false;
     let dismissed = false;
     let autoCommitTimer: number | null = null;
@@ -279,7 +281,7 @@ export function LiveBlockEditor(props: LiveBlockEditorProps) {
       const md = currentMarkdown();
       const attachments = attachedImagesRef.current;
       const hasContent = md.trim().length > 0 || attachments.length > 0;
-      const changed = md !== baselineMarkdown || attachments.length > 0;
+      const changed = (hasUserDocChange && md !== baselineMarkdown) || attachments.length > 0;
 
       if (!hasContent || !changed) {
         if (closeAfter) {
@@ -292,6 +294,7 @@ export function LiveBlockEditor(props: LiveBlockEditorProps) {
       }
 
       baselineMarkdown = md;
+      hasUserDocChange = false;
       if (closeAfter) {
         dismissed = true;
         clearTimers();
@@ -379,23 +382,16 @@ export function LiveBlockEditor(props: LiveBlockEditorProps) {
       const { selection, doc } = state;
       if (!selection.empty) return false;
       const atStart = selection.from <= Selection.atStart(doc).from;
-      if (!atStart) return false;
-      const md = currentMarkdown();
-      if (propsRef.current.mode === "insert" && md.trim().length === 0) {
-        dismissed = true;
-        clearTimers();
-        emitDraft(false, true);
-        propsRef.current.onMergeWithPrevious?.("");
-        return true;
-      }
-      if (propsRef.current.onMergeWithPrevious) {
-        dismissed = true;
-        clearTimers();
-        emitDraft(false, true);
-        propsRef.current.onMergeWithPrevious(md);
-        return true;
-      }
-      return false;
+      if (!atStart || !propsRef.current.onMergeWithPrevious) return false;
+      const md = propsRef.current.mode === "insert" && currentMarkdown().trim().length === 0
+        ? ""
+        : currentMarkdown();
+      const handled = propsRef.current.onMergeWithPrevious(md);
+      if (!handled) return false;
+      dismissed = true;
+      clearTimers();
+      emitDraft(false, true);
+      return true;
     };
 
     const handleVerticalNav = (direction: "up" | "down"): boolean => {
@@ -409,15 +405,15 @@ export function LiveBlockEditor(props: LiveBlockEditorProps) {
       if (!propsRef.current.onNavigateAdjacent || !isAtVisualBoundary(view, direction)) return false;
       const coords = view.coordsAtPos(view.state.selection.from);
       const md = currentMarkdown();
+      const moved = propsRef.current.onNavigateAdjacent(direction, coords.left, md);
+      if (!moved) return false;
       commitIfDirty("navigate", false);
       dismissed = true;
       clearTimers();
       emitDraft(false, true);
-      propsRef.current.onNavigateAdjacent(direction, coords.left, md);
       return true;
     };
 
-    const initialDoc = markdownToPageDoc(propsRef.current.initialBody);
     const view: EditorView = new EditorView(host, {
       state: EditorState.create({
         schema: pageSchema,
@@ -554,6 +550,7 @@ export function LiveBlockEditor(props: LiveBlockEditorProps) {
         const nextState = before.apply(transaction);
         view.updateState(nextState);
         if (transaction.docChanged) {
+          hasUserDocChange = true;
           if (!transaction.getMeta("liveBlockUndo")) {
             history.record({ doc: before.doc, from: before.selection.from, to: before.selection.to });
           }
