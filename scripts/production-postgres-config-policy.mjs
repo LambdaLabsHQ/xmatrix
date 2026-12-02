@@ -5,10 +5,18 @@ import fs from "node:fs";
 import { parse as parseToml } from "smol-toml";
 
 import { runCliMain } from "./cli-entrypoint.mjs";
-import { parseHyperdriveReadback } from "./hyperdrive-cache-policy.mjs";
+import { parseWranglerJsonValue } from "./wrangler-d1-readback.mjs";
 import {
   PRODUCTION_HYPERDRIVE_BINDINGS, productionHyperdrivePolicy, productionPostgresOrigin, verifyProductionHyperdrive,
 } from "./production-hyperdrive-prepare.mjs";
+
+function parseHyperdriveReadback(raw) {
+  return parseWranglerJsonValue(raw, (value) => (
+    value && typeof value === "object" && !Array.isArray(value) &&
+    typeof value.id === "string" && typeof value.name === "string" &&
+    value.caching && typeof value.caching === "object"
+  ));
+}
 
 export const PRODUCTION_POSTGRES_AUTHORITY_SELECTORS = Object.freeze([
   "AUTH_AUTHORITY",

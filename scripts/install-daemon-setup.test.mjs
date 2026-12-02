@@ -8,14 +8,21 @@ const unixOnly = process.platform === "win32"
   ? { skip: "install.sh is verified by the Windows PowerShell harness" }
   : {};
 
-/** Lifts one top-level `name() { ... }` definition out of install.sh. */
-function shellFunction(name) {
+/** Extract a top-level `name() { ... }` by brace depth so nested `if`/`case` is allowed. */
+function extractFunction(name) {
   const lines = installScript.split("\n");
   const start = lines.findIndex((line) => line === `${name}() {`);
   assert.notEqual(start, -1, `install.sh no longer defines ${name}()`);
-  const end = lines.indexOf("}", start);
-  assert.notEqual(end, -1, `install.sh has an unterminated ${name}()`);
-  return lines.slice(start, end + 1).join("\n");
+  let depth = 0;
+  for (let i = start; i < lines.length; i += 1) {
+    const opens = (lines[i].match(/\{/g) || []).length;
+    const closes = (lines[i].match(/\}/g) || []).length;
+    depth += opens - closes;
+    if (i > start && depth === 0) {
+      return lines.slice(start, i + 1).join("\n");
+    }
+  }
+  assert.fail(`install.sh has an unterminated ${name}()`);
 }
 
 /**
@@ -59,9 +66,9 @@ function runSetupDaemon({ osName = "macos", loggedIn = false, connect, loginFail
     "mark_done() { :; }",
     'install_daemon_autostart_macos() { echo "STARTUP_ENTRY_INSTALLED"; }',
     'install_daemon_autostart_linux() { echo "STARTUP_ENTRY_INSTALLED"; }',
-    shellFunction("has_controlling_tty"),
-    shellFunction("daemon_setup_supported"),
-    shellFunction("setup_daemon"),
+    extractFunction("has_controlling_tty"),
+    extractFunction("daemon_setup_supported"),
+    extractFunction("setup_daemon"),
     `setup_daemon "${fakeBin}"`,
     "",
   ].join("\n");
@@ -116,23 +123,6 @@ test("an unsupported platform skips daemon setup without touching the binary", u
   assert.doesNotMatch(run.stdout, /STARTUP_ENTRY_INSTALLED/);
   assert.match(run.stdout, /not supported for windows/);
 });
-
-/** Extract a top-level `name() { ... }` by brace depth so nested `if`/`case` is allowed. */
-function extractFunction(name) {
-  const lines = installScript.split("\n");
-  const start = lines.findIndex((line) => line === `${name}() {`);
-  assert.notEqual(start, -1, `install.sh no longer defines ${name}()`);
-  let depth = 0;
-  for (let i = start; i < lines.length; i += 1) {
-    const opens = (lines[i].match(/\{/g) || []).length;
-    const closes = (lines[i].match(/\}/g) || []).length;
-    depth += opens - closes;
-    if (i > start && depth === 0) {
-      return lines.slice(start, i + 1).join("\n");
-    }
-  }
-  assert.fail(`install.sh has an unterminated ${name}()`);
-}
 
 function runInstallHelpers(scriptBody) {
   const result = spawnSync("bash", ["-c", scriptBody], {

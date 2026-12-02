@@ -112,76 +112,37 @@ async function verifyPostgresReadiness(target, fetchImpl, extraHeaders) {
 
 async function verifyCompatibilityGate(target, fetchImpl, webVersion, cliVersion, extraHeaders = {}) {
   const endpoint = new URL("/api/client-compatibility", target);
-  const admittedResponse = await fetchImpl(endpoint, {
-    method: "GET",
-    redirect: "error",
-    headers: {
-      Accept: "application/json",
-      "Cache-Control": "no-cache",
+  const protocol = String(compatibilityPolicy.protocolVersion);
+  const check = async (expectedAdmitted, headers = {}) => {
+    const { response, payload } = await fetchNoCacheJson(endpoint, fetchImpl, "Client compatibility", {
       ...extraHeaders,
-      "x-xmatrix-client-component": "cli",
-      "x-xmatrix-client-version": compatibilityPolicy.minimumVersions.cli,
-      "x-xmatrix-client-protocol": String(compatibilityPolicy.protocolVersion),
-    },
-    signal: AbortSignal.timeout(10_000),
-  });
-  validateHubCompatibilityResponse(
-    admittedResponse,
-    await admittedResponse.json(),
-    true,
-  );
-
-  if (cliVersion !== undefined) {
-    if (!isReleaseVersion(cliVersion)) {
-      throw new Error("CLI compatibility version must be a release version (X.Y.Z or X.Y.Z-beta.N)");
-    }
-    const cliResponse = await fetchImpl(endpoint, {
-      method: "GET",
-      redirect: "error",
-      headers: {
-        Accept: "application/json",
-        "Cache-Control": "no-cache",
-        ...extraHeaders,
-        "x-xmatrix-client-component": "cli",
-        "x-xmatrix-client-version": cliVersion,
-        "x-xmatrix-client-protocol": String(compatibilityPolicy.protocolVersion),
-      },
-      signal: AbortSignal.timeout(10_000),
+      ...headers,
     });
-    validateHubCompatibilityResponse(cliResponse, await cliResponse.json(), true);
+    validateHubCompatibilityResponse(response, payload, expectedAdmitted);
+  };
+
+  await check(true, {
+    "x-xmatrix-client-component": "cli",
+    "x-xmatrix-client-version": compatibilityPolicy.minimumVersions.cli,
+    "x-xmatrix-client-protocol": protocol,
+  });
+
+  for (const [label, component, version] of [
+    ["CLI", "cli", cliVersion],
+    ["Web", "app", webVersion],
+  ]) {
+    if (version === undefined) continue;
+    if (!isReleaseVersion(version)) {
+      throw new Error(`${label} compatibility version must be a release version (X.Y.Z or X.Y.Z-beta.N)`);
+    }
+    await check(true, {
+      "x-xmatrix-client-component": component,
+      "x-xmatrix-client-version": version,
+      "x-xmatrix-client-protocol": protocol,
+    });
   }
 
-  if (webVersion !== undefined) {
-    if (!isReleaseVersion(webVersion)) {
-      throw new Error("Web compatibility version must be a release version (X.Y.Z or X.Y.Z-beta.N)");
-    }
-    const webResponse = await fetchImpl(endpoint, {
-      method: "GET",
-      redirect: "error",
-      headers: {
-        Accept: "application/json",
-        "Cache-Control": "no-cache",
-        ...extraHeaders,
-        "x-xmatrix-client-component": "app",
-        "x-xmatrix-client-version": webVersion,
-        "x-xmatrix-client-protocol": String(compatibilityPolicy.protocolVersion),
-      },
-      signal: AbortSignal.timeout(10_000),
-    });
-    validateHubCompatibilityResponse(webResponse, await webResponse.json(), true);
-  }
-
-  const missingResponse = await fetchImpl(endpoint, {
-    method: "GET",
-    redirect: "error",
-    headers: { Accept: "application/json", "Cache-Control": "no-cache", ...extraHeaders },
-    signal: AbortSignal.timeout(10_000),
-  });
-  validateHubCompatibilityResponse(
-    missingResponse,
-    await missingResponse.json(),
-    false,
-  );
+  await check(false);
 }
 
 export async function waitForHubHealth({

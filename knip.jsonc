@@ -31,17 +31,6 @@
         // The node test suite spawns these by path (`--import`, `--test-reporter`,
         // child processes), never through an import knip can follow.
         "scripts/test-telemetry/{node-resource-probe,ordered-node-test-runner,node-test-reporter}.mjs",
-        // Hub Deploy runs this gate before the live deploy, but knip can only
-        // see a workflow invocation it can parse: once the runner interposed
-        // proxy flags (`node "${node_args[@]}" scripts/...`) the reference was
-        // lost and the gate read as dead code, and nothing else points at it.
-        // Declared here rather than reshaping a production deploy step to suit
-        // the scanner.
-        "scripts/hub-client-compatibility-release-gate.mjs",
-        // A CLI gate over runner-temporary provider readbacks; declare it and
-        // its negative contract tests explicitly.
-        "scripts/hyperdrive-cache-policy.mjs",
-        "scripts/hyperdrive-cache-policy.test.mjs",
       ],
     },
     "apps/desktop": {
