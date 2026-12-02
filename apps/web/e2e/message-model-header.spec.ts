@@ -6,6 +6,7 @@ import {
   E2E_NOW,
   E2E_SPACE,
   fixtureJson,
+  openChannelDetails,
   openWorkspaceWithStubs,
 } from "./workspace-fixtures";
 
@@ -179,6 +180,7 @@ test("details rail shows live instance header labels instead of message snapshot
     }),
   ]);
 
+  await openChannelDetails(page);
   const liveStatus = page.locator(".app-details [data-live-agent-header-chips]");
   await expect(liveStatus).toBeVisible();
   const liveGoal = liveStatus.locator(".app-goal-status-badge");
@@ -289,6 +291,7 @@ test("a prepaid Agent's card shows the money left on its account", async ({ page
     quotaState: "observed", quotaSource: "provider_api", quotaObservedAt: E2E_NOW, quotaUsages: [],
     quotaAccount: { allowed: true, credits: { balance: 6.97, currency: "CNY" } },
   }), [PREPAID_AGENT_MESSAGE]);
+  await openChannelDetails(page);
   const liveStatus = page.locator(".app-details [data-live-agent-header-chips]");
   await expect(liveStatus.locator("[data-status-chip='model']")).toContainText("DeepSeek-V4.1-Flash");
   await expect(liveStatus.getByTitle("Provider balance: ¥6.97 left")).toHaveText("¥6.97");
@@ -301,6 +304,7 @@ test("a prepaid Agent's card shows the money left on its account", async ({ page
 test("a prepaid Agent's card without a reading keeps its other tags", async ({ page }, testInfo) => {
   // A key the provider refuses, or a failed read, leaves no reading.
   await openGeneralChannel(page, prepaidAgentChannel({ quotaState: "unknown" }), [PREPAID_AGENT_MESSAGE]);
+  await openChannelDetails(page);
   const liveStatus = page.locator(".app-details [data-live-agent-header-chips]");
   await expect(liveStatus.locator("[data-status-chip='model']")).toContainText("DeepSeek-V4.1-Flash");
   await expect(liveStatus.locator("[data-usage-meter-chip]")).toContainText("ctx");
@@ -390,7 +394,7 @@ test("agent usage alerts stop at the provider-reported reset time", async ({ pag
   await openGeneralChannel(page, channel, []);
 
   await expect(page.locator(".app-agent-work-item")).toHaveCount(0);
-  const rail = page.locator(".app-details");
+  const rail = await openChannelDetails(page);
   const expiredRow = rail.locator('[data-rail-agent]').filter({ hasText: "@Codex:5" });
   const currentRow = rail.locator('[data-rail-agent]').filter({ hasText: "@Current Codex:6" });
   await expect(expiredRow).toHaveCount(1);

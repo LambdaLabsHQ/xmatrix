@@ -2137,6 +2137,11 @@ export const ChannelDetails = memo(function ChannelDetails({
     setAboutSummaryError(null);
   }, [channelId]);
 
+  const closeOverlayOnPhoneOnly = useCallback(() => {
+    if (!onCloseMobileOverlay) return;
+    if (typeof window !== "undefined" && window.matchMedia("(min-width: 768px)").matches) return;
+    onCloseMobileOverlay();
+  }, [onCloseMobileOverlay]);
   const handlePrefillInDetails = useMemo(
     () => mobileOverlayOpen && onCloseMobileOverlay && onPrefillCommand
       ? (commandPrefix: string) => {
@@ -2149,11 +2154,11 @@ export const ChannelDetails = memo(function ChannelDetails({
   const handleRunCommandInDetails = useMemo(
     () => mobileOverlayOpen && onCloseMobileOverlay && onRunChannelCommand
       ? (body: string) => {
-          onCloseMobileOverlay();
+          closeOverlayOnPhoneOnly();
           onRunChannelCommand(body);
         }
       : onRunChannelCommand,
-    [mobileOverlayOpen, onCloseMobileOverlay, onRunChannelCommand],
+    [closeOverlayOnPhoneOnly, mobileOverlayOpen, onCloseMobileOverlay, onRunChannelCommand],
   );
   const renderAgentChips = useCallback(
     ({ instance, usageLimit, mention, onAfterPrefill }: {
@@ -2205,20 +2210,13 @@ export const ChannelDetails = memo(function ChannelDetails({
   useEffect(() => {
     if (!mobileOverlayOpen || !onCloseMobileOverlay) return;
     const onKeyDown = (event: KeyboardEvent) => {
-      if (event.key === "Escape") onCloseMobileOverlay();
-    };
-    // Desktop already has the permanent rail; dismiss the mobile sheet if the
-    // viewport crosses into xl so we never stack both presentations.
-    const media = window.matchMedia("(min-width: 1280px)");
-    const onViewportChange = () => {
-      if (media.matches) onCloseMobileOverlay();
+      if (event.key !== "Escape") return;
+      if (document.querySelector("[data-rail-agent-popover]")) return;
+      onCloseMobileOverlay();
     };
     window.addEventListener("keydown", onKeyDown);
-    media.addEventListener("change", onViewportChange);
-    onViewportChange();
     return () => {
       window.removeEventListener("keydown", onKeyDown);
-      media.removeEventListener("change", onViewportChange);
     };
   }, [mobileOverlayOpen, onCloseMobileOverlay]);
 
@@ -2237,13 +2235,13 @@ export const ChannelDetails = memo(function ChannelDetails({
     : onJumpToMessage;
   const handleOpenTraceInDetails = mobileOverlayOpen && onCloseMobileOverlay
     ? (target: AgentTraceTarget) => {
-        onCloseMobileOverlay();
+        closeOverlayOnPhoneOnly();
         onOpenAgentTrace(target);
       }
     : onOpenAgentTrace;
   const handleHandoffInDetails = mobileOverlayOpen && onCloseMobileOverlay && onHandoffAgentInstance
     ? (agentId: string, instance: SerializedAgentInstance, agentLabel: string) => {
-        onCloseMobileOverlay();
+        closeOverlayOnPhoneOnly();
         onHandoffAgentInstance(agentId, instance, agentLabel);
       }
     : onHandoffAgentInstance;
@@ -2422,13 +2420,16 @@ export const ChannelDetails = memo(function ChannelDetails({
     const overlayHeading = runsOnlyOverlay ? "Runs" : "Channel details";
     return createPortal(
       <div
-        className="xmatrix-app fixed inset-0 z-[var(--z-overlay)] flex flex-col bg-background xl:hidden"
+        className="xmatrix-app fixed inset-0 z-[var(--z-overlay)] flex justify-end bg-black/15"
         role="dialog"
         aria-modal="true"
         aria-label={overlayHeading}
         data-mobile-overlay-mode={mobileOverlayMode}
+        onClick={(event) => {
+          if (event.target === event.currentTarget) onCloseMobileOverlay();
+        }}
       >
-        <div className="app-details app-mobile-channel-details-surface flex min-h-0 flex-1 flex-col">
+        <div className="app-details app-mobile-channel-details-surface flex min-h-0 w-full flex-col bg-background md:max-w-[22rem] md:border-l md:border-border md:shadow-xl">
           <header className="app-detail-sheet app-paper-tile app-mobile-channel-details-header flex shrink-0 items-center gap-2 px-4 py-3">
             <button
               type="button"

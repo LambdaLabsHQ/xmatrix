@@ -1,6 +1,13 @@
 import { expect, test } from "./fixtures";
 import { channelHistory, openWorkingAgentsSpace, workingAgentsSpace } from "./working-agents-fixtures";
-import { E2E_CHANNEL, E2E_MOBILE_CONTEXT, routeHumanSocket, type HumanSocketFrame } from "./workspace-fixtures";
+import {
+  closeChannelDetails,
+  E2E_CHANNEL,
+  E2E_MOBILE_CONTEXT,
+  openChannelDetails,
+  routeHumanSocket,
+  type HumanSocketFrame,
+} from "./workspace-fixtures";
 
 test.use({ deviceScaleFactor: 2, hasTouch: false, isMobile: false, viewport: { height: 860, width: 1360 } });
 
@@ -63,8 +70,9 @@ test("working cursor shows off-viewport edit counter, jumps to old block on clic
     since: Date.now() - 45_000,
   });
 
-  // Right-margin Agents panel immediately shows both working cursors without auto-scrolling the viewer!
-  const rail = page.locator(".app-details");
+  // Desktop has zero permanent right sidebar; on-demand Channel details drawer shows both working cursors.
+  await expect(page.locator(".app-details")).toHaveCount(0);
+  const rail = await openChannelDetails(page);
   const editorRow = rail.locator(`[data-testid="working-cursor-row"][data-actor-key="agent:${editorInstanceId}"]`);
   await expect(editorRow).toBeVisible();
   await expect(editorRow).toContainText("正在改 · Section 3");
@@ -73,6 +81,7 @@ test("working cursor shows off-viewport edit counter, jumps to old block on clic
   await expect(waiterRow).toBeVisible();
   await expect(waiterRow).toHaveAttribute("data-waiting-on-viewer", "true");
   await expect(waiterRow).toContainText("在等你 · 批准发布");
+  await closeChannelDetails(page);
 
   // Viewer stayed at the bottom (never auto-jumped!) and sees the off-viewport counter `上面 1 块在变`.
   await expect(bottomRow).toBeVisible();
@@ -87,13 +96,69 @@ test("working cursor shows off-viewport edit counter, jumps to old block on clic
   const targetRow = page.locator(`[id="message:${targetOldId}"]`);
   await expect(targetRow).toBeVisible();
   await expect(targetRow).toHaveAttribute("data-working-cursor-active", "true");
-  // Active block carries a thin side accent line AND a text-only top-right margin tag (no avatar stamped on the block).
-  await expect(targetRow.locator("[data-working-cursor-line]")).toBeVisible();
-  const blockTag = targetRow.locator("[data-working-cursor-label]");
-  await expect(blockTag).toBeVisible();
-  await expect(blockTag).toContainText(`${space.agents[0]!.instances[0]!.label} 正在改`);
-  await expect(blockTag.locator(".identity-avatar, img, svg")).toHaveCount(0);
+  // Active block uses ONLY the inline Pages `.ProseMirror-yjs-cursor` square-flag caret (zero left vertical bar, zero block-top tag, zero avatars).
+  await expect(targetRow.locator("[data-working-cursor-line]")).toHaveCount(0);
+  await expect(targetRow.locator("[data-working-cursor-label]")).toHaveCount(0);
   await expect(targetRow.locator(".message-author-avatar")).toHaveCount(0);
+  const inlineCaret = targetRow.locator('[data-working-cursor-caret="true"]');
+  await expect(inlineCaret).toBeVisible();
+  await expect(inlineCaret.locator(".ProseMirror-yjs-cursor")).toBeVisible();
+  await expect(inlineCaret.locator(".ProseMirror-yjs-cursor-label")).toContainText(space.agents[0]!.instances[0]!.label);
+
+  const cursorGeometry = await targetRow.evaluate((row) => {
+    const caret = row.querySelector<HTMLElement>('[data-working-cursor-caret="true"] .ProseMirror-yjs-cursor')!;
+    const cRect = caret.getBoundingClientRect();
+    return {
+      rowBoxShadow: getComputedStyle(row).boxShadow,
+      caretBorderColor: getComputedStyle(caret).borderLeftColor,
+      caretHeight: cRect.height,
+    };
+  });
+  expect(cursorGeometry.rowBoxShadow).not.toContain("inset");
+  expect(cursorGeometry.caretBorderColor).not.toBe("rgba(0, 0, 0, 0)");
+  expect(cursorGeometry.caretHeight).toBeGreaterThanOrEqual(10);
+
+  // Two remote Human cursors alongside the Agent cursor: all three render inline carets with pairwise distinct colors.
+  const humanTargetId = history[3]!.messageId;
+  const thirdTargetId = history[4]!.messageId;
+  send({
+    type: "working_presence",
+    channelId: E2E_CHANNEL.id,
+    record: {
+      actor: { kind: "user", id: "user-bob", name: "Bob" },
+      blockId: humanTargetId,
+      verb: "editing",
+      since: Date.now() - 3_000,
+    },
+  });
+  send({
+    type: "working_presence",
+    channelId: E2E_CHANNEL.id,
+    record: {
+      actor: { kind: "user", id: "user-cara", name: "Cara" },
+      blockId: thirdTargetId,
+      verb: "writing",
+      since: Date.now() - 1_000,
+    },
+  });
+  const humanRow = page.locator(`[id="message:${humanTargetId}"]`);
+  const thirdRow = page.locator(`[id="message:${thirdTargetId}"]`);
+  await expect(humanRow.locator('[data-working-cursor-caret="true"]')).toBeVisible();
+  await expect(humanRow.locator(".ProseMirror-yjs-cursor-label")).toContainText("Bob");
+  await expect(thirdRow.locator('[data-working-cursor-caret="true"]')).toBeVisible();
+  await expect(thirdRow.locator(".ProseMirror-yjs-cursor-label")).toContainText("Cara");
+
+  const distinctColors = await page.evaluate(([id1, id2, id3]) => {
+    return [id1, id2, id3].map((id) => {
+      const caret = document.querySelector<HTMLElement>(`[id="message:${id}"] .ProseMirror-yjs-cursor`)!;
+      return getComputedStyle(caret).borderLeftColor;
+    });
+  }, [targetOldId, humanTargetId, thirdTargetId] as const);
+  expect(new Set(distinctColors).size).toBe(3);
+
+  if (process.env.CURSOR_AUDIT_SCREENSHOT_DIR) {
+    await page.screenshot({ path: `${process.env.CURSOR_AUDIT_SCREENSHOT_DIR}/cursor-old-block-1280.png` });
+  }
 
   // Off-viewport edge counters live in dedicated slots outside the scrolling prose area (never covering message text).
   const belowCounter = page.getByTestId("working-cursor-edge-below");
@@ -115,8 +180,11 @@ test("working cursor shows off-viewport edit counter, jumps to old block on clic
     waitingOn: { kind: "user", id: "someone-else" },
     since: Date.now() - 45_000,
   });
-  await expect(waiterRow).not.toHaveAttribute("data-waiting-on-viewer", "true");
-  await expect(waiterRow).toContainText("在等他人 · 评审");
+  const reopenedRail = await openChannelDetails(page);
+  const reopenedWaiter = reopenedRail.locator(`[data-testid="working-cursor-row"][data-actor-key="agent:${waiterInstanceId}"]`);
+  await expect(reopenedWaiter).not.toHaveAttribute("data-waiting-on-viewer", "true");
+  await expect(reopenedWaiter).toContainText("在等他人 · 评审");
+  await closeChannelDetails(page);
 
   // 5. Clicking a block emits Human `user_working_presence` over the Human WebSocket.
   await targetRow.click();
@@ -150,7 +218,7 @@ test("right rail fits 4 single-line <=56px Agents above the fold, opens popover 
     send({ type: "working_presence", channelId: E2E_CHANNEL.id, record });
   }
 
-  const rail = page.locator(".app-details");
+  const rail = await openChannelDetails(page);
   const railRows = rail.locator("[data-rail-agent]");
   await expect(railRows).toHaveCount(4);
 
@@ -173,6 +241,7 @@ test("right rail fits 4 single-line <=56px Agents above the fold, opens popover 
   await expect(stopBtn.locator("svg.lucide-trash-2")).toHaveCount(0);
   await page.keyboard.press("Escape");
   await expect(popover).toHaveCount(0);
+  await closeChannelDetails(page);
 
   // Hovering a block reveals nothing (no header strip, no toolbar, no rail); its author and time
   // open from a right-click, floating at the pointer without moving any text.
@@ -278,47 +347,25 @@ test("tall active block keeps cursor tag unclipped at scrollport top (P2-7) and 
     },
   });
 
-  // When the tall active block's top edge scrolls above the scrollport, its tag moves out of
-  // prose into [data-timeline-top-slot] (zero prose overlap, zero top-edge clipping).
-  const topSlotTag = page.locator('[data-timeline-top-slot] [data-working-cursor-label][data-working-cursor-top-slot="true"]');
-  await expect(topSlotTag).toBeVisible();
+  // Tall active block renders its inline caret at the tail (no floating block-top label) and never clips.
+  await expect(tallRow.locator('[data-working-cursor-caret="true"]')).toBeVisible();
   await expect(tallRow.locator("[data-working-cursor-label]")).toHaveCount(0);
 
   const nornCodeScroll = page.locator('[id="message:p2-norn-block"] .message-code-scroll');
   await expect(nornCodeScroll).toBeVisible();
 
   const geometry = await page.evaluate(() => {
-    const scroller = document.querySelector<HTMLElement>(".app-message-timeline")!;
-    const row = document.getElementById("message:p2-tall-block")!;
-    const label = document.querySelector<HTMLElement>('[data-timeline-top-slot] [data-working-cursor-label][data-working-cursor-top-slot="true"]')!;
     const codeScroll = document.querySelector<HTMLElement>('#message\\:p2-norn-block .message-code-scroll')!;
-    const sRect = scroller.getBoundingClientRect();
-    const rRect = row.getBoundingClientRect();
-    const lRect = label.getBoundingClientRect();
     const initialOverflow = codeScroll.scrollWidth > codeScroll.clientWidth;
     codeScroll.scrollLeft = codeScroll.scrollWidth;
     const scrolledLeft = codeScroll.scrollLeft;
     return {
-      rowTopAboveScrollport: rRect.top < sRect.top - 100,
-      labelBottomAtOrAboveScrollportTop: lRect.bottom <= sRect.top + 1,
       initialOverflow,
       scrolledLeft,
       pageHorizontalOverflow: document.documentElement.scrollWidth > window.innerWidth,
       codeTextContainsEndToken: codeScroll.textContent?.includes("END_OF_NORN_LINE_TOKEN") ?? false,
     };
   });
-
-  // P2-7: tall active block's top scrolled off-screen -> tag rides outside scrollport in top slot.
-  expect(geometry.rowTopAboveScrollport).toBe(true);
-  expect(geometry.labelBottomAtOrAboveScrollportTop).toBe(true);
-
-  // Scrolling the tall block's top back into view returns the tag to the block's own top-right rail.
-  await page.evaluate(() => {
-    const scroller = document.querySelector<HTMLElement>(".app-message-timeline")!;
-    scroller.scrollTop = 0;
-  });
-  await expect(tallRow.locator("[data-working-cursor-label]")).toBeVisible();
-  await expect(topSlotTag).toHaveCount(0);
 
   // P2-8: long single-line Norn code block scrolls horizontally with full text reachable and zero page overflow.
   expect(geometry.initialOverflow).toBe(true);
@@ -333,4 +380,257 @@ test("tall active block keeps cursor tag unclipped at scrollport top (P2-7) and 
   await expect(page.locator("[data-workspace-search-input]")).toBeVisible();
   await page.keyboard.press("Escape");
   await expect(page.locator("[data-workspace-search-input]")).toHaveCount(0);
+});
+
+test.describe("mobile narrow live work row", () => {
+  test.use({ ...E2E_MOBILE_CONTEXT, viewport: { width: 390, height: 844 } });
+
+  test("narrow-width touch live work row keeps elapsed time intact without caret or hover toolbar, and shows caret only when expanded", async ({ page }) => {
+    const space = workingAgentsSpace(1, "narrowwork", { focusedInstances: 1 });
+    const inst = space.agents[0]!.instances[0]!;
+    const agent = space.agents[0]!;
+    const startedAt = new Date(Date.now() - 62_000).toISOString();
+    const editedAt = new Date(Date.now() - 5_000).toISOString();
+    const steps = Array.from({ length: 10 }, (_, idx) => ({
+      tool: idx === 9 ? "Edit" : "Read",
+      detail: `apps/web/src/components/dashboard/file-${idx + 1}.tsx`,
+      at: new Date(Date.now() - (60 - idx * 5) * 1000).toISOString(),
+      ...(idx === 9 ? { diff: "@@ -1,2 +1,14 @@\n context\n+line 1\n+line 2\n+line 3\n+line 4\n+line 5\n+line 6\n+line 7\n+line 8\n+line 9\n+line 10\n+line 11\n+line 12" } : {}),
+    }));
+
+    const workMessageId = "work-live-narrow-1";
+    const history = [
+      ...channelHistory(2, "pre", (row) => `Context block ${row}`),
+      {
+        messageId: workMessageId,
+        channelId: E2E_CHANNEL.id,
+        sequence: 3,
+        body: "Working for 1m 02s",
+        sentAt: startedAt,
+        editedAt,
+        from: {
+          kind: "agent" as const,
+          identityId: agent.id,
+          agentId: agent.id,
+          agentName: agent.name,
+          label: inst.label,
+          instanceId: inst.id,
+          channelInstanceId: "1",
+          userId: "e2e-user",
+          email: "",
+        },
+        metadata: {
+          xmatrixProvenance: "activity",
+          xmatrixActivity: {
+            kind: "work",
+            startedAt,
+            endedAt: editedAt,
+            inProgress: true,
+            steps,
+          },
+        },
+      },
+    ];
+
+    const send = await openWorkingAgentsSpace(page, space, history, "Context block 2");
+
+    // Emit a working_presence targeting the Agent's own live work row: duplicate status tag MUST NOT appear above it.
+    send({
+      type: "working_presence",
+      channelId: E2E_CHANNEL.id,
+      record: {
+        actor: { kind: "agent", id: inst.id, name: inst.label },
+        blockId: workMessageId,
+        verb: "thinking",
+        since: Date.now() - 62_000,
+      },
+    });
+
+    const workRow = page.locator(`[id="message:${workMessageId}"]`);
+    const pill = workRow.locator(".app-work-fold-head");
+    const elapsed = workRow.locator("[data-work-elapsed]");
+    const traceBtn = workRow.locator('button[data-action="trace"]');
+    const stopBtn = workRow.locator('button[data-action="stop"]');
+    await expect(pill).toBeVisible();
+    // On touch (`@media(hover:none)`), Trace & Stop are visible without hovering, and no hover toolbar exists.
+    await expect(traceBtn).toBeVisible();
+    await expect(stopBtn).toBeVisible();
+    await expect(workRow.locator(".app-message-hover-toolbar")).toHaveCount(0);
+
+    // 1. No duplicate working-cursor tag on the live work row itself.
+    await expect(workRow.locator("[data-working-cursor-label]")).toHaveCount(0);
+    // 2. Collapsed pill MUST NOT show a blinking caret (caret belongs only in expanded live prose/tail).
+    await expect(workRow.locator('[data-working-cursor-caret="true"]')).toHaveCount(0);
+    // 3. No `edited` timestamp shown on live work row even though `editedAt` is set on the message.
+    await expect(workRow).not.toContainText(/edited\s+\d/i);
+    // 4. Elapsed time (`working 1m 02s`) is preserved untruncated while `10 actions` is dropped at 390px.
+    await expect(elapsed).toBeVisible();
+    await expect(elapsed).toHaveText(/^working 1m 0\ds$/);
+
+    // 5. Zero overlap between the pill and Trace/Stop, single line (no wrapping), elapsed time unclipped.
+    const layout = await workRow.evaluate((row) => {
+      const pEl = row.querySelector<HTMLElement>(".app-work-fold-head")!;
+      const eEl = row.querySelector<HTMLElement>("[data-work-elapsed]")!;
+      const p = pEl.getBoundingClientRect();
+      const e = eEl.getBoundingClientRect();
+      const t = row.querySelector<HTMLElement>('button[data-action="trace"]')!.getBoundingClientRect();
+      const s = row.querySelector<HTMLElement>('button[data-action="stop"]')!.getBoundingClientRect();
+      return {
+        pillRight: p.right,
+        traceLeft: t.left,
+        traceRight: t.right,
+        stopLeft: s.left,
+        pillMidY: p.top + p.height / 2,
+        traceMidY: t.top + t.height / 2,
+        stopMidY: s.top + s.height / 2,
+        pillOverflow: getComputedStyle(pEl).overflow,
+        elapsedUntruncated: eEl.scrollWidth <= eEl.clientWidth + 1 && e.right <= p.right + 1,
+        actionsVisible: Array.from(pEl.querySelectorAll("span")).some((el) => el.textContent?.includes("actions") && getComputedStyle(el).display !== "none"),
+      };
+    });
+    expect(layout.pillOverflow).toBe("hidden");
+    expect(layout.elapsedUntruncated).toBe(true);
+    expect(layout.actionsVisible).toBe(false);
+    expect(layout.pillRight).toBeLessThanOrEqual(layout.traceLeft + 1);
+    expect(layout.traceRight).toBeLessThanOrEqual(layout.stopLeft + 1);
+    expect(Math.abs(layout.traceMidY - layout.pillMidY)).toBeLessThan(8);
+    expect(Math.abs(layout.stopMidY - layout.traceMidY)).toBeLessThan(4);
+
+    if (process.env.CURSOR_AUDIT_SCREENSHOT_DIR) {
+      await page.screenshot({ path: `${process.env.CURSOR_AUDIT_SCREENSHOT_DIR}/work-row-narrow-390.png` });
+    }
+
+    // 6. Expanding the work row while live thinking shows the blinking caret at the end of the expanded live tail.
+    send({
+      type: "instance_live",
+      instanceId: inst.id,
+      channelId: E2E_CHANNEL.id,
+      seq: 1,
+      segmentId: "seg-narrow",
+      state: "thinking",
+      workMessageId,
+    });
+    await pill.tap();
+    await expect(workRow.locator('[data-working-cursor-caret="true"]')).toBeVisible();
+  });
+});
+
+test("streaming reply tokens keep blinking caret right after the last rendered character and remove it on finalize", async ({ page }) => {
+  await page.setViewportSize({ width: 1280, height: 800 });
+  const space = workingAgentsSpace(1, "streamcaret", { focusedInstances: 1 });
+  const inst = space.agents[0]!.instances[0]!;
+  const agent = space.agents[0]!;
+  const send = await openWorkingAgentsSpace(
+    page,
+    space,
+    channelHistory(2, "seed", (row) => `Seed block ${row}`),
+    "Seed block 2",
+  );
+
+  let seq = 0;
+  const live = (fields: Record<string, unknown>) => send({
+    type: "instance_live",
+    instanceId: inst.id,
+    channelId: E2E_CHANNEL.id,
+    seq: ++seq,
+    segmentId: "seg-caret",
+    state: "writing",
+    ...fields,
+  });
+
+  // Helper verifies the caret is literally the last visible element in the message body and sits on the final line.
+  const inspectCaretTail = async (rowLocator: ReturnType<typeof page.locator>) => rowLocator.evaluate((row) => {
+    const body = row.querySelector<HTMLElement>("[data-message-body]");
+    const caret = body?.querySelector<HTMLElement>('[data-working-cursor-caret="true"]');
+    if (!body || !caret) return null;
+    const walker = document.createTreeWalker(body, NodeFilter.SHOW_TEXT | NodeFilter.SHOW_ELEMENT);
+    let lastVisible: Node | null = null;
+    let lastTextNode: Text | null = null;
+    let node: Node | null;
+    while ((node = walker.nextNode())) {
+      if (node !== caret && caret.contains(node)) continue;
+      if (node.nodeType === Node.TEXT_NODE) {
+        if (node.textContent && node.textContent.trim().length > 0) {
+          lastVisible = node;
+          lastTextNode = node as Text;
+        }
+      } else if (node === caret) {
+        lastVisible = node;
+      }
+    }
+    const range = document.createRange();
+    let textRect: DOMRect | null = null;
+    if (lastTextNode) {
+      const len = lastTextNode.textContent!.length;
+      range.setStart(lastTextNode, Math.max(0, len - 1));
+      range.setEnd(lastTextNode, len);
+      textRect = range.getBoundingClientRect();
+    }
+    const caretRect = caret.getBoundingClientRect();
+    return {
+      isLastVisibleNode: lastVisible === caret,
+      caretLeft: caretRect.left,
+      caretTop: caretRect.top,
+      caretBg: getComputedStyle(caret).backgroundColor,
+      lastCharRight: textRect?.right ?? null,
+      lastCharTop: textRect?.top ?? null,
+      lastText: lastTextNode?.textContent ?? "",
+    };
+  });
+
+  // Chunk 1
+  live({ replyMessageId: "stream-caret-1", append: "第一段正在流出" });
+  const row = page.locator('[data-timeline-row-id="message:stream-caret-1"]');
+  await expect(row).toContainText("第一段正在流出");
+  await expect(row.locator('[data-working-cursor-caret="true"]')).toBeVisible();
+  // No duplicate "Writing" LiveWorkMark line and no block-top cursor label — inline caret only.
+  await expect(row.locator(".app-live-work-mark")).toHaveCount(0);
+  await expect(row.locator("[data-working-cursor-label]")).toHaveCount(0);
+  await expect(row.getByRole("status", { name: "Writing" })).toBeVisible();
+  const tail1 = await inspectCaretTail(row);
+  expect(tail1?.isLastVisibleNode).toBe(true);
+  expect(tail1?.lastCharRight).not.toBeNull();
+  expect(tail1!.caretLeft).toBeGreaterThanOrEqual(tail1!.lastCharRight! - 2);
+  expect(Math.abs(tail1!.caretTop - tail1!.lastCharTop!)).toBeLessThan(8);
+
+  // Chunk 2: moves into a second paragraph; caret follows to the end of paragraph 2!
+  live({ replyMessageId: "stream-caret-1", append: "，继续补全。\n\n第二段换行后的末尾文字" });
+  await expect(row).toContainText("第二段换行后的末尾文字");
+  const tail2 = await inspectCaretTail(row);
+  expect(tail2?.isLastVisibleNode).toBe(true);
+  expect(tail2!.caretTop).toBeGreaterThan(tail1!.caretTop + 12);
+  expect(tail2!.caretLeft).toBeGreaterThanOrEqual(tail2!.lastCharRight! - 2);
+  expect(Math.abs(tail2!.caretTop - tail2!.lastCharTop!)).toBeLessThan(8);
+
+  if (process.env.CURSOR_AUDIT_SCREENSHOT_DIR) {
+    await page.screenshot({ path: `${process.env.CURSOR_AUDIT_SCREENSHOT_DIR}/streaming-caret-1280.png` });
+  }
+
+  // Finalize: committed message lands and instance idles -> caret disappears immediately.
+  send({
+    type: "channel_message_received",
+    message: {
+      messageId: "stream-caret-1",
+      channelId: E2E_CHANNEL.id,
+      sequence: 10,
+      body: "第一段正在流出，继续补全。\n\n第二段换行后的末尾文字。",
+      sentAt: new Date().toISOString(),
+      reactions: [],
+      annotations: [],
+      attachments: [],
+      from: {
+        kind: "agent",
+        label: agent.name,
+        userId: "e2e-user",
+        email: agent.email,
+        identityId: agent.id,
+        instanceId: inst.id,
+        channelInstanceId: "1",
+        instanceLabel: inst.label,
+      },
+    },
+  });
+  live({ state: "idle" });
+  await expect(row).toContainText("第二段换行后的末尾文字。");
+  await expect(row.locator('[data-working-cursor-caret="true"]')).toHaveCount(0);
 });

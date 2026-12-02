@@ -1,7 +1,7 @@
 import { FIXTURE_AGENT_REGISTRATION } from "./workspace-fixtures";
 import type { Page } from "@playwright/test";
 import { expect, test } from "./fixtures";
-import { E2E_CHANNEL, E2E_DESKTOP_CONTEXT, E2E_NOW, E2E_SPACE, fixtureJson, installWorkspaceStubs } from "./workspace-fixtures";
+import { E2E_CHANNEL, E2E_DESKTOP_CONTEXT, E2E_NOW, E2E_SPACE, fixtureJson, installWorkspaceStubs, openChannelDetails } from "./workspace-fixtures";
 import { expectDraft } from "./composer-draft";
 
 test.use(E2E_DESKTOP_CONTEXT);
@@ -124,7 +124,10 @@ test("message headers and the details rail distinguish same-name Agents by owner
       const before = tags.every((tag) => (time.compareDocumentPosition(tag) & Node.DOCUMENT_POSITION_FOLLOWING) !== 0);
       return before ? "time first" : "a tag precedes the time";
     })).toBe("time first");
-    const railLabels = page.locator(".app-details .app-agent-identity-labels").filter({ hasText: `Owner ${index}` });
+  }
+  const rail = await openChannelDetails(page);
+  for (const [index] of agents.entries()) {
+    const railLabels = rail.locator(".app-agent-identity-labels").filter({ hasText: `Owner ${index}` });
     await expect(railLabels.locator("[data-status-chip=machine]")).toHaveText(`Chosen Machine ${index}`);
   }
 });
@@ -189,7 +192,7 @@ test("the details rail tags where an Agent works: repository when there is one, 
     workspaces: [],
   });
   await page.goto("/app/personal-sspaceperso/channels/channel-general");
-  const rail = page.locator(".app-details");
+  const rail = await openChannelDetails(page);
   await expect(rail.locator("[data-status-chip=repo]")).toHaveText("LambdaLabsHQ/xmatrix");
   await expect(rail.locator("[data-status-chip=workspace]")).toHaveText("code/scratchpad");
   // The machine is its own tag; the working directory never repeats it.
