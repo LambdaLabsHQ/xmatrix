@@ -351,9 +351,21 @@ export function useWorkspaceShellActions(s: WorkspaceShellState) {
     if (!targetChannelId) return;
     composerDraftAtom.updateChannel(
       channelKey(targetChannelId),
-      (draft) => patchDraft(draft, { replyTarget: message }),
+      (draft) => patchDraft(draft, { replyTarget: message, writeTargetMode: "reply" }),
       { persist: "none" },
     );
+  });
+
+  const handleTimelineWriteHere = useStableCallback((message: TimelineItem) => {
+    const targetChannelId = message.channelId ?? s.selectedChannelIdRef.current;
+    if (!targetChannelId) return;
+    const key = channelKey(targetChannelId);
+    composerDraftAtom.updateChannel(
+      key,
+      (draft) => patchDraft(draft, { replyTarget: message, writeTargetMode: "under" }),
+      { persist: "none" },
+    );
+    composerDraftAtom.focusChannel(key);
   });
 
   /* Jumping to a quoted message inside the open channel arms the same intent a
@@ -2781,6 +2793,8 @@ export function useWorkspaceShellActions(s: WorkspaceShellState) {
     }
     const appMentions = parseAppMentions(body, APP_CONNECTORS);
     const replyToMessageId = replySnapshot?.messageId;
+    const underMessageId = composerSnapshot?.underMessageId
+      ?? (fromComposer && currentDraft.writeTargetMode === "under" ? replySnapshot?.messageId : undefined);
     const replyTo = replySnapshot?.messageId
       ? {
           messageId: replySnapshot.messageId,
@@ -2804,15 +2818,17 @@ export function useWorkspaceShellActions(s: WorkspaceShellState) {
       body, invocationSelections,
       ...(fromComposer && composerSnapshot?.launch === false ? { launch: false } : {}),
       ...(pendingLaunch ? { pendingLaunch } : {}),
-      attachments, uploads, replyToMessageId, replyTo, appMentions,
+      attachments, uploads, replyToMessageId,
+      ...(underMessageId ? { underMessageId } : {}),
+      replyTo, appMentions,
     }, fromComposer ? rawComposerBody : undefined);
   }
 
   /** Shows the message as pending in its channel at once, then appends it. */
   async function deliverOutgoingMessage(
     channel: ChannelSnapshot,
-    { body, invocationSelections, launch, pendingLaunch, attachments, uploads, replyToMessageId, replyTo, appMentions }:
-      Pick<OutgoingMessage, "body" | "invocationSelections" | "launch" | "pendingLaunch" | "attachments" | "uploads" | "replyToMessageId" | "replyTo" | "appMentions">,
+    { body, invocationSelections, launch, pendingLaunch, attachments, uploads, replyToMessageId, underMessageId, replyTo, appMentions }:
+      Pick<OutgoingMessage, "body" | "invocationSelections" | "launch" | "pendingLaunch" | "attachments" | "uploads" | "replyToMessageId" | "underMessageId" | "replyTo" | "appMentions">,
     rawComposerBody?: string,
     options?: { clientMessageId?: string },
   ): Promise<string | null> {
@@ -2841,6 +2857,7 @@ export function useWorkspaceShellActions(s: WorkspaceShellState) {
       attachments,
       ...(uploads?.length ? { uploads } : {}),
       replyToMessageId,
+      ...(underMessageId ? { underMessageId } : {}),
       replyTo,
       appMentions,
       // Written in the extension's side panel: the page the person is looking at goes with it.
@@ -2879,7 +2896,7 @@ export function useWorkspaceShellActions(s: WorkspaceShellState) {
    * Answers the stored message's id, or null when the row stayed unsent or unconfirmed.
    */
   async function attemptOutgoingSend(token: string, channel: ChannelSnapshot, outgoing: OutgoingMessage): Promise<string | null> {
-    const { clientMessageId, replyToMessageId, sentAt, uploads, pendingLaunch, metadata } = outgoing;
+    const { clientMessageId, replyToMessageId, underMessageId, sentAt, uploads, pendingLaunch, metadata } = outgoing;
     let { body, invocationSelections, launch, attachments, appMentions } = outgoing;
     const channelId = channel.id;
     try {
@@ -2945,6 +2962,7 @@ export function useWorkspaceShellActions(s: WorkspaceShellState) {
         ...(launch === false ? { launch: false } : {}),
         attachments,
         replyToMessageId,
+        ...(underMessageId ? { underMessageId } : {}),
         appMentions,
         metadata,
       });
@@ -3284,6 +3302,7 @@ export function useWorkspaceShellActions(s: WorkspaceShellState) {
     handleTimelineRecall,
     handleTimelineUnsentAction,
     handleTimelineReply,
+    handleTimelineWriteHere,
     handleTimelineJumpToMessage,
     handleTimelineOpenThread,
     handleTimelineDiscussPassage,

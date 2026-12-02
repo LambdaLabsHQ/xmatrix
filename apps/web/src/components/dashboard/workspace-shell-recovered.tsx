@@ -372,6 +372,7 @@ async function appendChannelMessageWithAttachments(input: {
   body: string;
   attachments: readonly ChannelAttachment[];
   replyToMessageId?: string;
+  underMessageId?: string;
   appMentions: ReturnType<typeof parseAppMentions>;
   invocationSelections?: AgentInvocationSelections;
   launch?: boolean;
@@ -396,6 +397,7 @@ async function appendChannelMessageWithAttachments(input: {
     body: input.body,
     clientMessageId: input.clientMessageId,
     replyToMessageId: input.replyToMessageId,
+    underMessageId: input.underMessageId,
     appMentions: input.appMentions.length > 0 ? input.appMentions : undefined,
     invocationSelections: input.invocationSelections,
     metadata: input.metadata,
