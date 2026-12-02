@@ -602,35 +602,12 @@ test("the invocation chip sits on the baseline of the prose around it", async ({
   for (const measured of offsets) expect(measured).toMatchObject({ offset: 0 });
 });
 
-/* The visible circle is the face inside the avatar, and it sits in a pill, so
-   it is centred on the pill: a circle on the text's x-height midline rode
-   ~1.4px low in its pill. Check both faces the component can render — a
-   picture and the initial fallback used to disagree by 3.8px because each
-   synthesized the avatar's baseline differently; the face is now out of flow,
-   so neither can move it. */
-test("the invocation chip's avatar is centred in its pill, picture or initial", async ({ page }) => {
+test("the invocation chip renders cleanly in its pill without an avatar circle", async ({ page }) => {
   await installInvocationFixture(page, [],
     `${reborn.sourceMention} restart; ${handoff.sourceMention} continue.`, [reborn, handoff]);
   await page.goto("/app/personal-sspaceperso/channels/general-cchannelgen", { waitUntil: "domcontentloaded" });
   await expect(page.locator(".app-mention-invocation")).toHaveCount(3);
-  await page.evaluate(() => document.fonts.ready);
-  const offsets = (usePicture: boolean) => page.evaluate((picture) => {
-    return [...document.querySelectorAll(".rich-message .app-mention-invocation")].map((chip) => {
-      const face = chip.querySelector(".app-mention-chip-avatar-face") as HTMLElement;
-      if (picture) {
-        const img = document.createElement("img");
-        // A 1x1 transparent GIF: the component's own <img> geometry, no network.
-        img.src = "data:image/gif;base64,R0lGODlhAQABAIAAAAAAAP///yH5BAEAAAAALAAAAAABAAEAAAIBRAA7";
-        face.replaceChildren(img);
-      }
-      const pill = chip.getClientRects()[0]!;
-      const box = face.getBoundingClientRect();
-      return { name: chip.textContent?.slice(0, 10), offset: Math.round(Math.abs(box.top + box.height / 2 - (pill.top + pill.height / 2)) * 2) / 2,
-        inside: box.top >= pill.top && box.bottom <= pill.bottom };
-    });
-  }, usePicture);
-  for (const measured of await offsets(false)) expect(measured).toMatchObject({ offset: 0, inside: true });
-  for (const measured of await offsets(true)) expect(measured).toMatchObject({ offset: 0, inside: true });
+  await expect(page.locator(".rich-message .app-mention-invocation .app-mention-chip-avatar-face")).toHaveCount(0);
 });
 
 

@@ -10,8 +10,10 @@ import {
   E2E_SPACE,
   E2E_USER_SENDER,
   FIXTURE_AGENT_REGISTRATION,
+  closeChannelDetails,
   conversationOpened,
   installWorkspaceStubs,
+  openChannelDetails,
 } from "./workspace-fixtures";
 
 test.use({ ...E2E_DESKTOP_CONTEXT, viewport: { width: 1360, height: 860 }, deviceScaleFactor: 2 });
@@ -183,8 +185,8 @@ test("desktop REPL document view: tail paper draft, positioned provenance collap
   const [resultBox, nornBox] = await Promise.all([resultRow.boundingBox(), nornRow.boundingBox()]);
   expect(resultBox!.y).toBeLessThan(nornBox!.y);
 
-  // Right rail hosts single-line Agent row (<=56px) whose details popover carries Waiting + Locate / Handoff / Reborn / Stop.
-  const rail = page.locator(".app-details");
+  // On-demand Channel details drawer hosts single-line Agent row (<=56px) whose details popover carries Waiting + Locate / Handoff / Reborn / Stop.
+  const rail = await openChannelDetails(page);
   const railRow = rail.locator('[data-rail-agent="instance-agy-6"]');
   await expect(railRow).toBeVisible();
   expect((await railRow.boundingBox())?.height ?? 999).toBeLessThanOrEqual(56);
@@ -199,6 +201,7 @@ test("desktop REPL document view: tail paper draft, positioned provenance collap
   await expect(railToolbar.getByRole("button", { name: "Reborn antigravity:6" })).toBeVisible();
   await expect(railToolbar.getByRole("button", { name: "Stop antigravity:6" })).toBeVisible();
   await page.keyboard.press("Escape");
+  await closeChannelDetails(page);
 
   const provenanceBar = resultRow.getByTestId("document-provenance-bar");
   await expect(provenanceBar).toContainText("把底部输入框和胶囊干掉");
@@ -275,9 +278,10 @@ test("desktop REPL document view: tail paper draft, positioned provenance collap
   });
   await expect(goalRow.getByTestId("goal-command-receipt")).toContainText("Goal set");
 
-  // 6. Opening the right-rail popover and clicking Handoff populates the desktop tail draft.
-  await railRow.locator('[data-rail-agent-details-trigger="instance-agy-6"]').click();
-  await rail.getByRole("toolbar", { name: "Controls for antigravity:6" }).getByRole("button", { name: "Hand off antigravity:6" }).click();
+  // 6. Opening the on-demand Channel details popover and clicking Handoff populates the desktop tail draft.
+  const reopenedRail = await openChannelDetails(page);
+  await reopenedRail.locator('[data-rail-agent="instance-agy-6"] [data-rail-agent-details-trigger="instance-agy-6"]').click();
+  await reopenedRail.getByRole("toolbar", { name: "Controls for antigravity:6" }).getByRole("button", { name: "Hand off antigravity:6" }).click();
   await expectDraft(tailSlot.locator(".composer-textarea").first(), "@antigravity:6:handoff:@");
 });
 
@@ -309,14 +313,14 @@ function buildNumberedDocumentFixture(
 
 test("writing under block #40 keeps the viewport at block #40 and places the new block directly below it (P0-4)", async ({ page }) => {
   const { channel, messages } = buildNumberedDocumentFixture(
-    60,
+    80,
     (seq) => `Section block #${seq}: architectural note for item ${seq} with enough prose height to scroll naturally.`,
   );
 
   const insertedUnder40 = {
     messageId: "m-under-40",
     channelId: channel.id,
-    sequence: 61,
+    sequence: 81,
     position: messagePositionBetween(defaultMessagePosition(40), defaultMessagePosition(41)).position,
     parentMessageId: "m-40",
     body: "Follow-up instruction anchored directly under block #40.",

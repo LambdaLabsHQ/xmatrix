@@ -2,7 +2,7 @@ import type { Page } from "@playwright/test";
 import { expect, test } from "./fixtures";
 import {
   E2E_CHANNEL, E2E_DESKTOP_CONTEXT, E2E_NOW, E2E_SPACE, E2E_USER_SENDER,
-  fixtureJson, fixtureRequests, fixtureRequestBodies, installWorkspaceStubs, routeHumanSocket,
+  fixtureJson, fixtureRequests, fixtureRequestBodies, installWorkspaceStubs, openChannelDetails, routeHumanSocket,
 } from "./workspace-fixtures";
 
 test.use(E2E_DESKTOP_CONTEXT);
@@ -40,6 +40,7 @@ for (const { memberId, retainedAlias } of [
       rejections: [], continuations: [], executions: [], nextCursor: null,
     });
     await page.goto("/app/personal-sspaceperso/channels/general-cchannelgen", { waitUntil: "domcontentloaded" });
+    await openChannelDetails(page);
     const avatars = page.locator(".app-details .app-detail-agent-avatar-button");
     await expect(avatars).toHaveCount(1);
     await expect(avatars.locator("img")).toHaveAttribute("src", avatarUrl);
@@ -101,6 +102,7 @@ test("two successive unknown Instance reports both obtain authoritative cards", 
       registration: { ownerUserId: "owner", machineId: "machine", harness: "claude" } };
     await fixtureChannelCatalog(page, `rapid-authority-${slot}`, [{ ...initial, memberPresence: { ...members } }]);
     send(report);
+    await openChannelDetails(page);
     await expect(page.locator(".app-details .app-detail-agent-avatar-button")).toHaveCount(slot);
   }
   await expect(page.locator(".app-details .app-detail-agent-avatar-button img")).toHaveCount(2);
@@ -126,6 +128,7 @@ test("an Instance that joins with its card and its Channel together is placed wi
     status: "busy", connectedAt: E2E_NOW, lastSeenAt: E2E_NOW, instances: [instance] } });
   send({ type: "channel_updated", channel: { ...initial, memberPresence: { [instance.id]: { kind: "agent",
     label: "Claude", instances: [instance], registration: { ownerUserId: "owner", machineId: "machine", harness: "claude" } } } } });
+  await openChannelDetails(page);
   await expect(page.locator(".app-details .app-detail-agent-avatar-button")).toHaveCount(1);
   // Past the batch and a catalog read's round trip: the rail stays and nothing was read again.
   await page.waitForTimeout(600);
@@ -162,7 +165,7 @@ test("versioned Instance reports alone drive dock, sender badge and Reborn throu
   await expect.poll(() => Boolean(send)).toBe(true);
   // The connect snapshot never arrived: the report must introduce itself.
   send!({ type: "instance_records", records: [instance] });
-  const rail = page.locator(".app-details");
+  const rail = await openChannelDetails(page);
   await expect(rail.getByRole("button", { name: /Open @codex:1 instance details/i })).toBeVisible();
   await expect(row.getByRole("button", { name: "codex:1 Agent busy", exact: true })).toHaveCount(1);
   // The late/empty directory is a query window, never a roster removal.

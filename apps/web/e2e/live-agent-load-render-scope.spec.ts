@@ -1,6 +1,6 @@
 import { installRenderCounter } from "./render-counts";
 import { expect, test } from "./fixtures";
-import { E2E_DESKTOP_CONTEXT, FIXTURE_AGENT_REGISTRATION, conversationOpened, fixtureJson, fixtureRequests } from "./workspace-fixtures";
+import { E2E_DESKTOP_CONTEXT, FIXTURE_AGENT_REGISTRATION, conversationOpened, fixtureJson, fixtureRequests, openChannelDetails } from "./workspace-fixtures";
 import { channelHistory, openWorkingAgentsSpace, workingAgentsSpace } from "./working-agents-fixtures";
 
 test.use(E2E_DESKTOP_CONTEXT);
@@ -74,7 +74,7 @@ test("current-Channel activity leaves Markdown alone and opens the latest owned 
   // Establish the authoritative snapshot after the opening/read acknowledgement.
   for (const frame of current.report(0, "Working")) send(frame);
   await expect(page.locator(".app-agent-work-item")).toHaveCount(0);
-  const rail = page.locator(".app-details");
+  const rail = await openChannelDetails(page);
   await expect(rail.getByRole("button", { name: /^Open @agent0\b/u })).toBeVisible();
   await page.waitForLoadState("networkidle");
   await page.waitForTimeout(500);

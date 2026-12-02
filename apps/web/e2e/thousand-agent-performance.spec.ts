@@ -2,7 +2,7 @@ import { setTimeout as delay } from "node:timers/promises";
 import { readNativeHumanSocketTraffic, routeNativeHumanSocket, type NativeHumanSocketTraffic } from "./native-human-socket-fixture";
 import { installRenderCounter } from "./render-counts";
 import { expect, test } from "./fixtures";
-import { E2E_DESKTOP_CONTEXT, conversationOpened, fixtureJson } from "./workspace-fixtures";
+import { E2E_DESKTOP_CONTEXT, conversationOpened, fixtureJson, openChannelDetails } from "./workspace-fixtures";
 import { channelHistory, openWorkingAgentsSpace, workingAgentsSpace } from "./working-agents-fixtures";
 
 const FOCUSED_INSTANCES = 10;
@@ -53,6 +53,7 @@ test(`${AGENTS} Agents across ${CHANNELS} Channels stay below ten percent with b
   const send = await openWorkingAgentsSpace(page, space, messages, "Row 40:",
     { routeSocket: nativeSocket ? routeNativeHumanSocket : undefined, initialAgentList: [] });
   await conversationOpened(page);
+  await openChannelDetails(page);
   await expect(page.locator(".app-details [data-rail-agent]")).toHaveCount(FOCUSED_INSTANCES);
   await page.waitForLoadState("networkidle");
   await delay(2_000);

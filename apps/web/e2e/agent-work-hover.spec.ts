@@ -2,7 +2,7 @@ import { FIXTURE_AGENT_REGISTRATION } from "./workspace-fixtures";
 import { type Locator, type Page } from "@playwright/test";
 import { expect, test } from "./fixtures";
 import { fixtureJson, fixtureRequestBodies } from "./in-page-api-fixtures";
-import { E2E_CHANNEL, E2E_MOBILE_CONTEXT, E2E_NOW, E2E_SPACE, openWorkspaceWithStubs } from "./workspace-fixtures";
+import { E2E_CHANNEL, E2E_MOBILE_CONTEXT, E2E_NOW, E2E_SPACE, openChannelDetails, openWorkspaceWithStubs } from "./workspace-fixtures";
 
 const DESKTOP_HOVER_CONTEXT = {
   deviceScaleFactor: 2,
@@ -92,7 +92,7 @@ for (const mobile of [false, true]) {
         await expect(page.locator(".app-channel-bottom-dock")).toHaveCount(0);
       }
 
-      const panel = page.locator(".app-details");
+      const panel = await openChannelDetails(page);
       const issue = panel.locator("[data-runtime-issue='failed']");
       await expect(issue).toContainText("Turn failed");
       await panel.locator('[data-rail-agent-details-trigger]').first().click();
@@ -109,7 +109,7 @@ for (const mobile of [false, true]) {
 
 test("opening Trace from the Agents rail exposes live lifecycle controls in the dialog header", async ({ page }, testInfo) => {
   await openActiveAgentWorkspace(page);
-  const rail = page.locator(".app-details");
+  const rail = await openChannelDetails(page);
   const avatar = rail.getByRole("button", { name: "Open @Codex:1 instance details" });
   await expect(page.locator(".app-agent-work-item")).toHaveCount(0);
   await avatar.click();
@@ -180,7 +180,7 @@ test("Reborn asks in place and posts the reborn mention on the second press", as
 async function openCodexControlsWithSend(page: Page, key: string) {
   await fixtureJson(page, key, new RegExp(`/api/xmatrix/channels/${ACTIVE_AGENT_CHANNEL.id}/messages$`, "u"),
     { message: { messageId: `m-${key}` } }, { method: "POST" });
-  const rail = page.locator(".app-details");
+  const rail = await openChannelDetails(page);
   await rail.locator('[data-rail-agent-details-trigger]').first().click();
   const toolbar = rail.getByRole("toolbar", { name: "Controls for codex:1" });
   await expect(toolbar).toBeVisible();
@@ -269,7 +269,7 @@ test("right-side Agent navigation is limited to a flat avatar button and hosts d
     { message: { messageId: "m-rail-lifecycle" } }, { method: "POST" });
 
   await expect(page.locator(".app-agent-work-item")).toHaveCount(0);
-  const rail = page.locator(".app-details");
+  const rail = await openChannelDetails(page);
   const avatar = rail.getByRole("button", { name: "Open @Codex:1 instance details" });
   await expect(rail.locator("button.app-detail-agent-row")).toHaveCount(0);
   await expect(avatar).toBeVisible();

@@ -165,7 +165,7 @@ export function createMessageMarkdownComponents(
     // Agents often wrap `page:<id>` or `channel:<id>` in backticks; promote a lone reference to the same live chip.
     const span = loneMessageReference(markdownTextContent(children));
     if (span) return <MessageReferenceChip span={span} />;
-    return <code className="rounded-[4px] border-0! bg-muted px-[0.3em] py-[0.1em] font-mono text-[0.9em] [overflow-wrap:anywhere]">{children}</code>;
+    return <code className="rounded-[4px] border-0! bg-muted px-[0.3em] py-0 font-mono text-[0.9em] [overflow-wrap:anywhere]">{children}</code>;
   },
   pre: MarkdownPre,
   table: ({ children }) => (
