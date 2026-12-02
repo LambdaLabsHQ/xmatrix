@@ -44,7 +44,7 @@ export default {
       }
       await asset.body?.cancel();
     }
-    const response = await handler.fetch(request, env, ctx);
+    let response = await handler.fetch(request, env, ctx);
     // A prerendered page (`/app` among them) is answered from this build's copy
     // with `s-maxage` for a year. Its HTML names this build's chunks, which the
     // next deploy removes, so no cache may keep it past a deploy: every cache,
@@ -52,8 +52,35 @@ export default {
     if (response.headers.get("cache-control")?.startsWith("s-maxage=")) {
       const revalidated = new Response(response.body, response);
       revalidated.headers.set("cache-control", "public, max-age=0, must-revalidate");
-      return revalidated;
+      response = revalidated;
     }
-    return response;
+    return withFixedContentLength(request, response, ctx);
   },
 };
+
+// OpenNext's cloudflare-node wrapper always yields a plain ReadableStream, so
+// workerd strips Content-Length and sends chunked transfer encoding. Piping a
+// known uncompressed length through FixedLengthStream preserves Content-Length
+// so browsers show total file size and progress on downloads.
+function withFixedContentLength(request, response, ctx) {
+  const FixedLength = globalThis.FixedLengthStream;
+  if (request.method === "HEAD" || !response.body || typeof FixedLength !== "function") {
+    return response;
+  }
+  const encoding = response.headers.get("content-encoding");
+  if (encoding && encoding.trim().toLowerCase() !== "identity") {
+    return response;
+  }
+  const rawLength = response.headers.get("content-length");
+  if (!rawLength || !/^\d+$/u.test(rawLength.trim())) {
+    return response;
+  }
+  const length = Number(rawLength.trim());
+  if (!Number.isSafeInteger(length)) {
+    return response;
+  }
+  const fixed = new FixedLength(length);
+  const piped = response.body.pipeTo(fixed.writable).catch(() => {});
+  if (typeof ctx?.waitUntil === "function") ctx.waitUntil(piped);
+  return new Response(fixed.readable, response);
+}

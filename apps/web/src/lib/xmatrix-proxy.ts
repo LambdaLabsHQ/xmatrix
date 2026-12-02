@@ -95,8 +95,20 @@ export async function proxyXMatrixRequest(input: HubProxyRequest): Promise<NextR
       "content-type": response.headers.get("content-type") || "application/json",
       "cache-control": response.headers.get("cache-control") || "no-store",
     };
+    const upstreamEncoding = response.headers.get("content-encoding")?.trim().toLowerCase();
+    const upstreamEncoded = Boolean(upstreamEncoding && upstreamEncoding !== "identity");
     for (const name of forwardNames) {
       if (name === "content-type" || name === "cache-control") continue;
+      if (name === "content-length") {
+        const value = response.headers.get(name);
+        if (!value) continue;
+        if (body instanceof ArrayBuffer) {
+          headers[name] = String(body.byteLength);
+        } else if (!upstreamEncoded) {
+          headers[name] = value;
+        }
+        continue;
+      }
       const value = response.headers.get(name);
       if (value) headers[name] = value;
     }

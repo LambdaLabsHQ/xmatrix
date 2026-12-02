@@ -128,6 +128,89 @@ test("Web makes every cache revalidate prerendered pages", async () => {
   } finally { await rm(dir, { recursive: true, force: true }); }
 });
 
+test("Web pipes fixed-length download streams through FixedLengthStream so workerd keeps Content-Length", async () => {
+  const dir = await webWorkerFixture("xmatrix-fixed-length-", `export default { fetch: (request) => {
+      const path = new URL(request.url).pathname;
+      const stream = (text) => new ReadableStream({
+        start(c) { if (text) c.enqueue(new TextEncoder().encode(text)); c.close(); },
+      });
+      if (path === "/download") {
+        const ranged = request.headers.get("range") === "bytes=0-3";
+        const body = request.method === "HEAD" ? "" : ranged ? "abcd" : "abcdefghij";
+        return new Response(stream(body), {
+          status: ranged ? 206 : 200,
+          headers: {
+            "content-type": "application/x-apple-diskimage",
+            "content-length": ranged ? "4" : "10",
+            ...(ranged ? { "content-range": "bytes 0-3/10" } : {}),
+            "content-disposition": 'attachment; filename="xMatrix.dmg"',
+          },
+        });
+      }
+      if (path === "/compressed") {
+        return new Response(stream("abcdefghij"), {
+          status: 200,
+          headers: { "content-encoding": "gzip", "content-length": "5" },
+        });
+      }
+      return new Response(stream("chunked"), { status: 200 });
+    } };`);
+  const previousFixedLength = globalThis.FixedLengthStream;
+  const wrappedLengths = [];
+  class StubFixedLengthStream extends TransformStream {
+    constructor(expected) {
+      let seen = 0;
+      super({
+        transform(chunk, controller) {
+          seen += chunk.byteLength;
+          controller.enqueue(chunk);
+        },
+        flush() {
+          if (seen !== expected) throw new Error(`expected ${expected} bytes, got ${seen}`);
+        },
+      });
+      wrappedLengths.push(expected);
+    }
+  }
+  globalThis.FixedLengthStream = StubFixedLengthStream;
+  try {
+    const { default: worker } = await import(pathToFileURL(`${dir}/worker.mjs`));
+    const env = { ASSETS: { fetch: async () => new Response(null, { status: 404 }) } };
+    const pending = [];
+    const ctx = { waitUntil: (promise) => pending.push(promise) };
+
+    const full = await worker.fetch(new Request("https://xmatrix.sh/download"), env, ctx);
+    assert.equal(full.status, 200);
+    assert.equal(full.headers.get("content-length"), "10");
+    assert.equal(full.headers.get("content-disposition"), 'attachment; filename="xMatrix.dmg"');
+    assert.equal(await full.text(), "abcdefghij");
+
+    const partial = await worker.fetch(new Request("https://xmatrix.sh/download", { headers: { range: "bytes=0-3" } }), env, ctx);
+    assert.equal(partial.status, 206);
+    assert.equal(partial.headers.get("content-length"), "4");
+    assert.equal(partial.headers.get("content-range"), "bytes 0-3/10");
+    assert.equal(await partial.text(), "abcd");
+
+    const head = await worker.fetch(new Request("https://xmatrix.sh/download", { method: "HEAD" }), env, ctx);
+    assert.equal(head.status, 200);
+    assert.equal(head.headers.get("content-length"), "10");
+
+    const compressed = await worker.fetch(new Request("https://xmatrix.sh/compressed"), env, ctx);
+    assert.equal(await compressed.text(), "abcdefghij");
+
+    const chunked = await worker.fetch(new Request("https://xmatrix.sh/chunked"), env, ctx);
+    assert.equal(await chunked.text(), "chunked");
+
+    await Promise.all(pending);
+    assert.deepEqual(wrappedLengths, [10, 4]);
+    assert.equal(pending.length, 2);
+  } finally {
+    if (previousFixedLength === undefined) delete globalThis.FixedLengthStream;
+    else globalThis.FixedLengthStream = previousFixedLength;
+    await rm(dir, { recursive: true, force: true });
+  }
+});
+
 test("the rendered Web config runs the TLS guard before static assets", async () => {
   const config = JSON.parse(await renderComponent("web", resolveProfile(await loadProfile("ci"))));
   assert.equal(config.main, "worker.mjs");

@@ -496,7 +496,10 @@ function releaseAssetResponse(
       "content-disposition": `attachment; filename="${asset.name}"`,
       "content-type": response.headers.get("content-type") || asset.content_type || "application/octet-stream",
     });
-    copyHeader(response.headers, headers, "content-length");
+    const encoding = response.headers.get("content-encoding")?.trim().toLowerCase();
+    if (!encoding || encoding === "identity") {
+      copyHeader(response.headers, headers, "content-length");
+    }
     copyHeader(response.headers, headers, "content-encoding");
     copyHeader(response.headers, headers, "accept-ranges");
     copyHeader(response.headers, headers, "content-range");

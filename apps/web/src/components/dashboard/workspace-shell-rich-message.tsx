@@ -4,7 +4,14 @@
  * Shared rich-message presentation (markdown body).
  * Lives below composer/timeline so both views can import without forming an SCC.
  */
-import { Fragment, memo, type MouseEvent as ReactMouseEvent, type ReactNode } from "react";
+import {
+  createContext,
+  Fragment,
+  memo,
+  useContext,
+  type MouseEvent as ReactMouseEvent,
+  type ReactNode,
+} from "react";
 import renderMarkdown, { type Components } from "react-markdown";
 import { nornRunBlock, type ConnectorInvocation, type FaceOf } from "@xmatrix/protocol";
 import { markdownRemarkPlugins } from "@/lib/markdown-plugins";
@@ -28,7 +35,9 @@ import { mapRawRangeToRendered } from "./working-cursor-state";
 import {
   applyCollaborativeSelectionsToHast,
   normalizeSelectionRange,
+  sliceHastTextNode,
   type CollaborativeSelectionRange,
+  type SelectionHastNode,
 } from "./collaborative-selection";
 
 export const messageMarkdownComponents: Components = createMessageMarkdownComponents();
@@ -88,14 +97,14 @@ const CARET_BLOCK_CONTAINERS = new Set([
   "p", "li", "blockquote", "h1", "h2", "h3", "h4", "h5", "h6", "div", "td", "th", "dd", "dt", "section", "ul", "ol",
 ]);
 const COLLABORATIVE_CURSOR_TAG = "xmatrix-cursor";
+const CollaborativeCursorContext = createContext<RichMessageCollaborativeCursor | undefined>(undefined);
 
-interface HastNode {
-  type?: string;
-  tagName?: string;
-  value?: string;
-  properties?: Record<string, unknown>;
-  children?: HastNode[];
+function CollaborativeCursorSlot() {
+  const cursor = useContext(CollaborativeCursorContext);
+  return cursor ? renderCollaborativeCursorCluster(cursor) : null;
 }
+
+type HastNode = SelectionHastNode;
 
 const CURSOR_SKIP_TAGS = new Set(["pre", "code", "svg", "math"]);
 
@@ -202,10 +211,10 @@ function rehypeCollaborativeCursor(
                 offset = nodeEnd;
                 if (endOffset >= nodeStart && endOffset <= nodeEnd) {
                   const split = endOffset - nodeStart;
-                  if (split > 0) nextChildren.push({ type: "text", value: text.slice(0, split) });
+                  if (split > 0) nextChildren.push(sliceHastTextNode(child, text, 0, split));
                   nextChildren.push(caretMarker);
                   insertedMidBlock = true;
-                  if (split < text.length) nextChildren.push({ type: "text", value: text.slice(split) });
+                  if (split < text.length) nextChildren.push(sliceHastTextNode(child, text, split, text.length));
                   continue;
                 }
                 nextChildren.push(child);
@@ -440,7 +449,7 @@ export function prepareRichMessageContent({
   const resolvedComponents = collaborativeCursor
     ? ({
         ...baseComponents,
-        [COLLABORATIVE_CURSOR_TAG]: () => renderCollaborativeCursorCluster(collaborativeCursor),
+        [COLLABORATIVE_CURSOR_TAG]: CollaborativeCursorSlot,
       } as Components)
     : baseComponents;
   const activeSelections = collectActiveSelections(collaborativeCursor, collaborativeSelections);
@@ -529,7 +538,9 @@ export function prepareRichMessageContent({
           {connectorChip?.(invocation, command) ?? <ConnectorCommandChip invocation={invocation} text={command} />}
         </p>
       ) : null}
-      {prose}
+      <CollaborativeCursorContext.Provider value={collaborativeCursor}>
+        {prose}
+      </CollaborativeCursorContext.Provider>
     </div>
   );
   return { content, picturedPlaces, nornRunBlockCount: nornRunBlocks.count };
