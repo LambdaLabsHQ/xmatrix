@@ -4,6 +4,7 @@ import {
   closeChannelDetails,
   E2E_CHANNEL,
   E2E_MOBILE_CONTEXT,
+  E2E_USER_SENDER,
   openChannelDetails,
   routeHumanSocket,
   type HumanSocketFrame,
@@ -609,28 +610,274 @@ test("streaming reply tokens keep blinking caret right after the last rendered c
   // Finalize: committed message lands and instance idles -> caret disappears immediately.
   send({
     type: "channel_message_received",
-    message: {
+    message: buildAgentSocketMessage(agent, inst, {
       messageId: "stream-caret-1",
-      channelId: E2E_CHANNEL.id,
       sequence: 10,
       body: "第一段正在流出，继续补全。\n\n第二段换行后的末尾文字。",
-      sentAt: new Date().toISOString(),
-      reactions: [],
-      annotations: [],
-      attachments: [],
-      from: {
-        kind: "agent",
-        label: agent.name,
-        userId: "e2e-user",
-        email: agent.email,
-        identityId: agent.id,
-        instanceId: inst.id,
-        channelInstanceId: "1",
-        instanceLabel: inst.label,
-      },
-    },
+    }),
   });
   live({ state: "idle" });
   await expect(row).toContainText("第二段换行后的末尾文字。");
-  await expect(row.locator('[data-working-cursor-caret="true"]')).toHaveCount(0);
+  // Active blinking ends, zero text highlights exist, and the online Agent parks its calm idle cursor + avatar at the end of its latest block.
+  await expect(row.locator('[data-working-cursor-caret="true"][data-cursor-state="active"]')).toHaveCount(0);
+  await expect(row.locator('[data-working-cursor-ink="true"]')).toHaveCount(0);
+  const idleCursor = row.locator('[data-working-cursor-caret="true"][data-cursor-state="idle"]');
+  await expect(idleCursor).toBeVisible();
+  await expect(idleCursor.locator(".identity-avatar")).toHaveCount(1);
+
+  // Clicking the parked cursor flag opens the Agent instance details popover with Trace / Mention / Handoff / Stop.
+  await idleCursor.locator('[data-working-cursor-flag="true"]').click();
+  const popover = page.getByTestId("cursor-instance-popover");
+  await expect(popover).toBeVisible();
+  await expect(popover).toContainText(agent.name);
+  await expect(popover.getByRole("button", { name: "Trace" })).toBeVisible();
+  await page.keyboard.press("Escape");
+  await expect(popover).toHaveCount(0);
+});
+
+test("P0 cursor fixes: persistent avatar+name+verb flag, no UUID leak, inline-code trailing placement, and LiveWorkFold avatar", async ({ page }) => {
+  const uuidInstanceId = "d2efd7ec-f81b-21e8-0d96-169886005dad:8";
+  const baseSpace = workingAgentsSpace(1, "p0cursor", { focusedInstances: 1 });
+  const baseAgent = baseSpace.agents[0]!;
+  const baseInst = baseAgent.instances[0]!;
+  const updatedInstance = {
+    ...baseInst,
+    id: uuidInstanceId,
+    label: "antigravity:8",
+    channelInstanceId: "8",
+    model: "gemini-3-pro",
+    hostname: "devbox-1",
+  };
+  const baseChannel = baseSpace.channels[0]!;
+  const basePresence = (baseChannel.memberPresence as Record<string, Record<string, unknown>>)[baseAgent.id]!;
+  const space = {
+    ...baseSpace,
+    agents: [
+      {
+        ...baseAgent,
+        name: "antigravity",
+        instances: [updatedInstance],
+      },
+    ],
+    channels: [
+      {
+        ...baseChannel,
+        memberPresence: {
+          [baseAgent.id]: {
+            ...basePresence,
+            label: "antigravity",
+            instances: [updatedInstance],
+          },
+        },
+      },
+      ...baseSpace.channels.slice(1),
+    ],
+  };
+  const history = [
+    {
+      messageId: "code-block-1",
+      channelId: E2E_CHANNEL.id,
+      sequence: 1,
+      body: "为避免在 `workspace-message-timeline.tsx` 上与 P0 热修撞车，暂无需额外改动。",
+      sentAt: new Date(Date.now() - 10_000).toISOString(),
+      reactions: [],
+      annotations: [],
+      attachments: [],
+      from: E2E_USER_SENDER,
+    },
+  ];
+
+  const send = await openWorkingAgentsSpace(page, space, history, "暂无需额外改动。");
+  // Emit a live frame carrying ONLY the raw channel-UUID instanceId (no actor.name) anchored on the code block.
+  send({
+    type: "instance_live",
+    instanceId: uuidInstanceId,
+    channelId: E2E_CHANNEL.id,
+    seq: 1,
+    segmentId: "seg-p0-code-uuid",
+    state: "writing",
+    anchorMessageId: "code-block-1",
+  });
+
+  const row = page.locator('[id="message:code-block-1"]');
+  const caret = row.locator('[data-working-cursor-caret="true"][data-cursor-state="active"]');
+  const flag = caret.locator('[data-working-cursor-flag="true"]');
+  await expect(flag).toBeVisible();
+  await expect(flag).toContainText("antigravity:8");
+  await expect(flag).toContainText("正在改");
+  await expect(flag.locator(".identity-avatar")).toHaveCount(1);
+  await expect(row).not.toContainText("d2efd7ec");
+
+  // Wait > 1.8s: flag MUST stay visible (opacity 1) — never auto-hidden after 1.5s.
+  await page.waitForTimeout(1_800);
+  const flagOpacity = await flag.evaluate((el) => parseFloat(getComputedStyle(el).opacity));
+  expect(flagOpacity).toBe(1);
+
+  // Zero text/row highlighting anywhere, and caret sits immediately after the final `。` (NOT after `<code>`).
+  const placement = await row.evaluate((node) => {
+    const inkCount = node.querySelectorAll('[data-working-cursor-ink="true"]').length;
+    const caretEl = node.querySelector<HTMLElement>('[data-working-cursor-caret="true"]')!;
+    const codeEl = node.querySelector<HTMLElement>(".rich-message code")!;
+    const caretRect = caretEl.getBoundingClientRect();
+    const codeRect = codeEl.getBoundingClientRect();
+    const prevText = caretEl.previousSibling?.textContent ?? "";
+    const wrappedBelow = caretRect.top >= codeRect.bottom - 4;
+    const sameLineRightOfCode = Math.abs(caretRect.bottom - codeRect.bottom) <= 10 && caretRect.left > codeRect.right + 10;
+    return {
+      inkCount,
+      immediatelyAfterSentence: prevText.trimEnd().endsWith("暂无需额外改动。"),
+      caretRightOfCodeOrBelow: wrappedBelow || sameLineRightOfCode,
+    };
+  });
+  expect(placement.inkCount).toBe(0);
+  expect(placement.immediatelyAfterSentence).toBe(true);
+  expect(placement.caretRightOfCodeOrBelow).toBe(true);
+
+  if (process.env.CURSOR_AUDIT_SCREENSHOT_DIR) {
+    await page.screenshot({ path: `${process.env.CURSOR_AUDIT_SCREENSHOT_DIR}/p0-cursor-flag-avatar-1280.png` });
+  }
+
+  // Clicking the active cursor flag opens the Agent details popover with model & hostname.
+  await flag.click();
+  const popover = page.getByTestId("cursor-instance-popover");
+  await expect(popover).toBeVisible();
+  await expect(popover).toContainText("antigravity:8");
+  await expect(popover).toContainText("gemini-3-pro");
+  await expect(popover).toContainText("devbox-1");
+  await page.keyboard.press("Escape");
+
+  // Switching to a live work row shows the Agent's `<Face>` avatar right on `LiveWorkFold`.
+  send({
+    type: "instance_live",
+    instanceId: uuidInstanceId,
+    channelId: E2E_CHANNEL.id,
+    seq: 2,
+    segmentId: "seg-p0-work",
+    state: "thinking",
+  });
+  const liveWorkFold = page.locator(".app-work-fold.group\\/live").first();
+  await expect(liveWorkFold).toBeVisible();
+  await expect(liveWorkFold.locator(".identity-avatar")).toHaveCount(1);
+});
+
+function buildAgentSocketMessage(
+  agent: { id: string; name: string; email: string },
+  inst: { id: string; label: string },
+  fields: { messageId: string; sequence: number; body: string; sentAt?: string; editedAt?: string },
+) {
+  return {
+    channelId: E2E_CHANNEL.id,
+    sentAt: fields.sentAt ?? new Date().toISOString(),
+    ...(fields.editedAt ? { editedAt: fields.editedAt } : {}),
+    messageId: fields.messageId,
+    sequence: fields.sequence,
+    body: fields.body,
+    reactions: [],
+    annotations: [],
+    attachments: [],
+    from: {
+      kind: "agent",
+      label: agent.name,
+      userId: "e2e-user",
+      email: agent.email,
+      identityId: agent.id,
+      instanceId: inst.id,
+      channelInstanceId: "1",
+      instanceLabel: inst.label,
+    },
+  };
+}
+
+test("streaming reuses settled paragraph DOM nodes in O(1), and mid-block edits land the caret at the edited paragraph", async ({ page }) => {
+  const space = workingAgentsSpace(1, "incstream", { focusedInstances: 1 });
+  const agent = space.agents[0]!;
+  const inst = agent.instances[0]!;
+  const multiParagraphId = "mid-edit-block";
+  const sentAt = new Date(Date.now() - 10_000).toISOString();
+  const initialMultiBody = "Paragraph one stays completely untouched.\n\nStatus: waiting for review.\n\nParagraph three stays completely untouched.";
+  const history = [
+    ...channelHistory(3, "inc", (row) => `Intro block ${row}`),
+    buildAgentSocketMessage(agent, inst, { messageId: multiParagraphId, sequence: 4, body: initialMultiBody, sentAt }),
+  ];
+  const send = await openWorkingAgentsSpace(page, space, history, "Paragraph three stays completely untouched.");
+
+  // 1. Streaming multi-paragraph reply preserves settled paragraph 1 DOM node identity across tail updates.
+  let seq = 0;
+  const live = (fields: Record<string, unknown>) =>
+    send({
+      type: "instance_live",
+      instanceId: inst.id,
+      channelId: E2E_CHANNEL.id,
+      seq: ++seq,
+      segmentId: "seg-inc",
+      state: "writing",
+      ...fields,
+    });
+
+  live({ replyMessageId: "stream-inc-1", append: "Settled first paragraph.\n\nSecond paragraph starts" });
+  const streamRow = page.locator('[data-timeline-row-id="message:stream-inc-1"]');
+  await expect(streamRow).toContainText("Second paragraph starts");
+
+  // Tag the settled first paragraph's DOM node reference before more text streams into paragraph 2.
+  const tagged = await streamRow.evaluate((el) => {
+    const firstP = el.querySelector(".rich-message > p");
+    if (!firstP) return false;
+    (window as unknown as { __settledParagraphRef?: Element }).__settledParagraphRef = firstP;
+    return firstP.textContent?.includes("Settled first paragraph.") ?? false;
+  });
+  expect(tagged).toBe(true);
+
+  live({ replyMessageId: "stream-inc-1", append: " and keeps streaming smoothly with more words." });
+  await expect(streamRow).toContainText("streaming smoothly with more words.");
+
+  const preservedIdentity = await streamRow.evaluate((el) => {
+    const firstP = el.querySelector(".rich-message > p");
+    return firstP !== null && firstP === (window as unknown as { __settledParagraphRef?: Element }).__settledParagraphRef;
+  });
+  expect(preservedIdentity).toBe(true);
+  live({ state: "idle" });
+
+  // 2. Mid-block in-place edit places the caret inside paragraph 2 with zero text background highlighting.
+  send({
+    type: "working_presence",
+    channelId: E2E_CHANNEL.id,
+    record: {
+      actor: { kind: "agent", id: inst.id, name: inst.label },
+      blockId: multiParagraphId,
+      verb: "editing",
+      object: "status",
+      since: Date.now() - 1_000,
+    },
+  });
+  const editRow = page.locator(`[data-timeline-row-id="message:${multiParagraphId}"]`);
+  await expect(editRow.locator('[data-working-cursor-caret="true"]')).toBeVisible();
+
+  send({
+    type: "channel_message_updated",
+    channelId: E2E_CHANNEL.id,
+    message: buildAgentSocketMessage(agent, inst, {
+      messageId: multiParagraphId,
+      sequence: 4,
+      body: "Paragraph one stays completely untouched.\n\nStatus: shipped to beta.\n\nParagraph three stays completely untouched.",
+      sentAt,
+      editedAt: new Date().toISOString(),
+    }),
+  });
+  await expect(editRow).toContainText("Status: shipped to beta");
+
+  const diffCaretCheck = await editRow.evaluate((el) => {
+    const paragraphs = Array.from(el.querySelectorAll(".rich-message > p"));
+    return {
+      count: paragraphs.length,
+      inkCount: el.querySelectorAll('[data-working-cursor-ink="true"]').length,
+      p0HasCaret: Boolean(paragraphs[0]?.querySelector('[data-working-cursor-caret="true"]')),
+      p1HasCaret: Boolean(paragraphs[1]?.querySelector('[data-working-cursor-caret="true"]')),
+      p2HasCaret: Boolean(paragraphs[2]?.querySelector('[data-working-cursor-caret="true"]')),
+    };
+  });
+  expect(diffCaretCheck.count).toBe(3);
+  expect(diffCaretCheck.inkCount).toBe(0);
+  expect(diffCaretCheck.p0HasCaret).toBe(false);
+  expect(diffCaretCheck.p1HasCaret).toBe(true);
+  expect(diffCaretCheck.p2HasCaret).toBe(false);
 });

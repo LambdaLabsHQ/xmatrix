@@ -3740,6 +3740,22 @@ html .xmatrix-app.xmatrix-app.app-hint-tooltip {
 
 @keyframes invocation-spin { to { transform: rotate(360deg); } }
 @keyframes app-message-sending-in { from { opacity: 0; } }
+/* Cursor-attached wet-ink settle: starts at 0.32 opacity so text stays visibly
+   anchored right behind the moving collaborative caret with zero ghost gap. */
+@keyframes app-ink-emerge {
+  from { opacity: 0.32; }
+  to { opacity: 1; }
+}
+/* Calm breathing cadence for a paused live collaborative caret. */
+@keyframes app-caret-breathe {
+  0%, 100% { opacity: 1; }
+  50% { opacity: 0.28; }
+}
+/* Compositor-only micro-settle for newly arriving/inserted document blocks (zero layout or box shift). */
+@keyframes app-block-arrive {
+  from { opacity: 0; }
+  to { opacity: 1; }
+}
 
 @keyframes app-composer-attach-in {
   from {

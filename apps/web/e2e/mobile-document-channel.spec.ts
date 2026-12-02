@@ -142,10 +142,10 @@ test("mobile document channel: idle hides run bar, generous margins, working cur
   await expect(topOldRow).toHaveAttribute("data-working-cursor-active", "true");
   await expect(topOldRow.locator('[data-working-cursor-caret="true"]')).toBeVisible();
   await expect(page.getByTestId("working-cursor-edge-below")).toContainText("下面 1 块在变");
-  // Jumping onto a block that already has an inset working-cursor line must not stack
-  // a second outer inset bar (no nested-quote double vertical bars).
+  // Jumping onto a block that already has an active collaborative caret must not stack
+  // an outer inset bar or legacy working-cursor side line.
   expectNoShadow(await topOldRow.evaluate((el) => getComputedStyle(el).boxShadow));
-  await expect(topOldRow.locator("[data-working-cursor-line], [data-write-target-line]")).toHaveCount(1);
+  await expect(topOldRow.locator("[data-working-cursor-line], [data-write-target-line]")).toHaveCount(0);
 
   // 4. Tapping a block opens inline provenance (author + UTC offset timestamp) and primary "Write here" action.
   await topOldRow.locator(".rich-message").tap();
@@ -166,7 +166,7 @@ test("mobile document channel: idle hides run bar, generous margins, working cur
   expectNoShadow(await targetBanner.evaluate((el) => getComputedStyle(el).boxShadow));
   await expect(topOldRow).toHaveAttribute("data-mobile-write-target", "true");
   expectNoShadow(await topOldRow.evaluate((el) => getComputedStyle(el).boxShadow));
-  await expect(topOldRow.locator("[data-working-cursor-line], [data-write-target-line]")).toHaveCount(1);
+  await expect(topOldRow.locator("[data-working-cursor-line], [data-write-target-line]")).toHaveCount(0);
   await page.screenshot({ path: testInfo.outputPath("mobile-05-write-here-anchored.png") });
 
   const composer = page.getByRole("textbox", { name: "Message composer" });
