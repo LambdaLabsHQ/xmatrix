@@ -13,6 +13,7 @@ const {
   extractWorkingPresenceSelection,
   normalizeSelectionRange,
   resolveReadingSelectionPhase,
+  sliceHastTextNode,
 } = require("./collaborative-selection.ts");
 const {
   collaborativeSelectionsForBlock,
@@ -192,9 +193,10 @@ test("extractReadingFocusRange selects explicit range, mention clause, or restra
   assert.ok(proseSpan);
   assert.equal(longBlock.slice(proseSpan.start, proseSpan.end), "光标体验优化记录");
 
-  // 4. Phase lifecycle transitions visible -> fading -> expired over 2.4s, skipping fade on reduced motion.
+  // 4. Phase lifecycle transitions visible -> fading -> expired over 6.0s (650ms fade tail), skipping fade on reduced motion.
   assert.equal(READING_SELECTION_ALPHA, 0.15);
-  assert.equal(READING_SELECTION_DURATION_MS, 2_400);
+  assert.equal(READING_SELECTION_DURATION_MS, 6_000);
+  assert.equal(READING_SELECTION_FADE_MS, 650);
   assert.equal(resolveReadingSelectionPhase(0), "visible");
   assert.equal(resolveReadingSelectionPhase(READING_SELECTION_DURATION_MS - READING_SELECTION_FADE_MS - 1), "visible");
   assert.equal(resolveReadingSelectionPhase(READING_SELECTION_DURATION_MS - READING_SELECTION_FADE_MS), "fading");
@@ -227,4 +229,31 @@ test("extractReadingFocusRange selects explicit range, mention clause, or restra
     fading: true,
   }]);
   assert.match(String(findSelectionSpans(fadingTree)[0].properties.style), /background-color: transparent/);
+
+  // 6. Splitting HAST text nodes preserves 1:1 source offsets so downstream @mention chips stay stable.
+  const fullText = "Ping @claude:1 first. Then @codex:2 next.";
+  const positionedNode = {
+    type: "text",
+    value: fullText,
+    position: { start: { offset: 10 }, end: { offset: 10 + fullText.length } },
+  };
+  const leftSlice = sliceHastTextNode(positionedNode, fullText, 0, 21);
+  const rightSlice = sliceHastTextNode(positionedNode, fullText, 21, fullText.length);
+  assert.equal(leftSlice.value, "Ping @claude:1 first.");
+  assert.equal(leftSlice.position.start.offset, 10);
+  assert.equal(leftSlice.position.end.offset, 31);
+  assert.equal(rightSlice.value, " Then @codex:2 next.");
+  assert.equal(rightSlice.position.start.offset, 31);
+  assert.equal(rightSlice.position.end.offset, 10 + fullText.length);
+
+  const positionedTree = {
+    type: "root",
+    children: [{ type: "element", tagName: "p", properties: {}, children: [positionedNode] }],
+  };
+  applyCollaborativeSelectionsToHast(positionedTree, [{ start: 0, end: 21, color: "#2563eb", kind: "reading" }]);
+  const pChildren = positionedTree.children[0].children;
+  assert.equal(pChildren[0].children[0].position.start.offset, 10);
+  assert.equal(pChildren[0].children[0].position.end.offset, 31);
+  assert.equal(pChildren[1].position.start.offset, 31);
+  assert.equal(pChildren[1].position.end.offset, 10 + fullText.length);
 });
