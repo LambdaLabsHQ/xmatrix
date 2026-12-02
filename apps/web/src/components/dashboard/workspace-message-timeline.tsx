@@ -885,6 +885,7 @@ export const MessageTimeline = memo(function MessageTimeline({
             && "scroll-mt-20 message-jump-highlight",
           (Boolean(message.connectorResults?.length) || hasWorkingCursor || isWriteTarget) && "relative",
           hasWorkingCursor && "group/cursor",
+          cursorBlockTag && "pt-6 [@media(hover:hover)]:pt-0",
         )}
       >
         {/* Active Agent working cursor or Write-Here target: thin left inset side accent line + text-only top-right margin tag (no avatar). */}
