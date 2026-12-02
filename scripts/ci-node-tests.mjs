@@ -6,6 +6,7 @@ const pureContractFiles = Object.freeze([
   "scripts/agent-lifecycle-cleanup-policy.test.mjs",
   "scripts/android-gradle-retry.test.mjs",
   "scripts/android-release-assets.test.mjs",
+  "scripts/beta-ui-walkthrough.test.mjs",
   "scripts/check-css-duplicate-rules.test.mjs",
   "scripts/check-lifecycle-ratchet.test.mjs",
   "scripts/check-unused-imports.test.mjs",
@@ -49,6 +50,7 @@ const pureContractFiles = Object.freeze([
   "scripts/stable-web-compatibility.test.mjs",
   "scripts/test-postgres-tools.test.mjs",
   "scripts/turbo-cache.test.mjs",
+  "scripts/ui-visual-review-comment.test.mjs",
   "scripts/workflow-source.test.mjs",
 ]);
 
