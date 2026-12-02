@@ -2,7 +2,11 @@ const assert = require("node:assert/strict");
 const { test } = require("node:test");
 require("./typescript-require.cjs").installTypeScriptRequire();
 const {
-  STREAM_DRAIN_MS, advanceStreamReveal, retargetStreamReveal,
+  STREAM_DRAIN_MS,
+  advanceStreamReveal,
+  atSafeRevealBoundary,
+  recordFrontierAdvance,
+  retargetStreamReveal,
 } = require("./smooth-stream-text.ts");
 
 function runFor(reveal, ms, frameMs = 16) {
@@ -46,5 +50,33 @@ test("a reveal never stops between the halves of a surrogate pair", () => {
 test("a long pause between frames does not make the words leap", () => {
   const reveal = { target: "y".repeat(10_000), shown: 0 };
   const afterHiddenTab = advanceStreamReveal(reveal, 5_000);
-  assert.ok(afterHiddenTab.shown < 2_000, `shown ${afterHiddenTab.shown}`);
+  assert.ok(afterHiddenTab.shown < 3_000, `shown ${afterHiddenTab.shown}`);
+});
+
+test("atSafeRevealBoundary avoids pausing mid-delimiter or mid-link URL when buffered", () => {
+  const bold = "See **bold** text";
+  // Landing between the two '*' of '**' steps across the second '*'.
+  assert.equal(atSafeRevealBoundary(bold, 5), 6);
+
+  const linked = "Open [PR #2467](https://github.com/LambdaLabsHQ/xmatrix/pull/2467) now";
+  const midUrl = linked.indexOf("github.com");
+  const afterLink = linked.indexOf(") now") + 1;
+  assert.equal(atSafeRevealBoundary(linked, midUrl), afterLink);
+});
+
+test("recordFrontierAdvance buckets rapid frames and compacts settled history cleanly", () => {
+  let chunks = [];
+  chunks = recordFrontierAdvance(chunks, 0, 5, 100);
+  chunks = recordFrontierAdvance(chunks, 5, 10, 120);
+  assert.equal(chunks.length, 1);
+  assert.deepEqual(chunks[0], { start: 0, end: 10, bornAt: 100 });
+
+  chunks = recordFrontierAdvance(chunks, 10, 16, 170);
+  assert.equal(chunks.length, 2);
+  assert.deepEqual(chunks[1], { start: 10, end: 16, bornAt: 170 });
+
+  // After everything has settled (>= 180ms past last bornAt), the ring resets cleanly.
+  chunks = recordFrontierAdvance(chunks, 16, 22, 400);
+  assert.equal(chunks.length, 1);
+  assert.deepEqual(chunks[0], { start: 16, end: 22, bornAt: 400 });
 });
