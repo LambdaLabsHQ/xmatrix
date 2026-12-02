@@ -844,7 +844,7 @@ export function startHumanRelay(ctx: HumanRelayContext): (() => void) | undefine
           const edited = editedHistoryMessage(historyBook.messages(message.channelId), message.message);
           if (edited) mergeAndRememberChannelHistory(message.channelId, [edited]);
           const updatedActivity = channelActivityOf(message.message.metadata);
-          if (updatedActivity?.kind === "work" && !updatedActivity.inProgress) {
+          if (!(updatedActivity?.kind === "work" && updatedActivity.inProgress)) {
             channelLive.store.committed(message.message.messageId);
           }
           break;

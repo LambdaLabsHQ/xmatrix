@@ -222,6 +222,7 @@ export * from "./message-references.js";
 export * from "./pages.js";
 export * from "./page-position.js";
 export * from "./message-position.js";
+export * from "./block-placement.js";
 export * from "./app-view-address.js";
 export * from "./external-app-source.js";
 export * from "./harness-parameters.js";

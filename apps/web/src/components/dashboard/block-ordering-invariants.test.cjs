@@ -1,0 +1,178 @@
+const assert = require("node:assert/strict");
+const test = require("node:test");
+require("./typescript-require.cjs").installTypeScriptRequire();
+
+const {
+  resolveBlockPlacementInMemory,
+  resolveVisualInsertAnchorId,
+} = require("@xmatrix/protocol");
+const { editedHistoryMessage, mergeChannelHistory } = require("./channel-history.ts");
+const {
+  applyInstanceLive,
+  commitLiveReply,
+  liveBlockEditForMessage,
+  liveReplies,
+  NO_INSTANCE_LIVE,
+} = require("./instance-live-state.ts");
+const { liveReplyMessages } = require("./live-reply-rows.ts");
+const { remoteInsertDraftsByAnchor } = require("./live-block-draft-state.ts");
+const { appendOutgoingTimelineItems, buildTimeline } = require("./workspace-shell-recovered.tsx");
+
+const human = { kind: "user", label: "Daniel", userId: "u-1", email: "d@example.test", identityId: "user:u-1" };
+const agentSender = {
+  kind: "agent", identityId: "agent:ag", label: "antigravity", agentName: "antigravity",
+  userId: "u-1", email: "", instanceId: "inst-1", instanceLabel: "antigravity:1",
+  registration: { ownerUserId: "u-1", machineId: "m-1", harness: "agy" },
+};
+const instances = new Map([["inst-1", {
+  id: "inst-1", channelId: "ch-1", channelInstanceId: "1", label: "antigravity:1", agentName: "antigravity",
+  registration: agentSender.registration, status: "busy",
+  connectedAt: "2026-12-02T00:00:00.000Z", lastSeenAt: "2026-12-02T00:00:00.000Z",
+}]]);
+const channel = {
+  id: "ch-1", spaceId: "sp-1", name: "doc",
+  presence: { channelId: "ch-1", humans: new Map(), instances },
+};
+
+function msg(messageId, sequence, extra = {}) {
+  return {
+    messageId,
+    channelId: "ch-1",
+    sequence,
+    body: `body-${messageId}`,
+    from: human,
+    sentAt: new Date(Date.UTC(2026, 11, 2, 0, 0, sequence)).toISOString(),
+    ...extra,
+  };
+}
+
+function sampleSubtreeHistory(includeTailC = false) {
+  const base = [
+    msg("A", 1),
+    msg("A1", 2, { position: "00000000000000000011", parentMessageId: "A" }),
+    msg("B", 3),
+  ];
+  return includeTailC ? [...base, msg("C", 4)] : base;
+}
+
+test("Web invariant: streaming reply and committed reply keep identical document rank across tail, after:X, and under:X (including parent with children)", () => {
+  const history = sampleSubtreeHistory(true);
+
+  const cases = [
+    {
+      name: "tail reply with old anchorMessageId (attention != placement)",
+      frame: { replyMessageId: "r-tail", replyToMessageId: "A", anchorMessageId: "A", append: "Tail answer" },
+      commit: () => msg("r-tail", 5, { from: agentSender, replyToMessageId: "A" }),
+    },
+    {
+      name: "explicit after:A (skips A1 subtree in both live and committed)",
+      frame: { replyMessageId: "r-after", replyAfterMessageId: "A", append: "Sibling after A" },
+      commit: () => {
+        const p = resolveBlockPlacementInMemory(history, { kind: "insert", mode: "after", targetId: "A" });
+        return msg("r-after", 5, { from: agentSender, position: p.syntheticPosition, afterMessageId: "A" });
+      },
+    },
+    {
+      name: "explicit under:A (appends after A1 under parent A in both live and committed)",
+      frame: { replyMessageId: "r-under", replyUnderMessageId: "A", append: "Child under A" },
+      commit: () => {
+        const p = resolveBlockPlacementInMemory(history, { kind: "insert", mode: "under", targetId: "A" });
+        return msg("r-under", 5, { from: agentSender, position: p.syntheticPosition, parentMessageId: p.resolvedParentId });
+      },
+    },
+    {
+      name: "explicit after:A1 (inserts inside A subtree right after A1)",
+      frame: { replyMessageId: "r-after-child", replyAfterMessageId: "A1", append: "Next child" },
+      commit: () => {
+        const p = resolveBlockPlacementInMemory(history, { kind: "insert", mode: "after", targetId: "A1" });
+        return msg("r-after-child", 5, { from: agentSender, position: p.syntheticPosition, parentMessageId: p.resolvedParentId, afterMessageId: "A1" });
+      },
+    },
+  ];
+
+  for (const tc of cases) {
+    const liveState = applyInstanceLive(NO_INSTANCE_LIVE, {
+      type: "instance_live", instanceId: "inst-1", channelId: "ch-1", seq: 1, segmentId: "seg-1",
+      state: "writing", ...tc.frame,
+    }, 10_000);
+    const liveRows = liveReplyMessages(liveReplies(liveState), "ch-1", history, instances);
+    const liveOrder = buildTimeline([...history, ...liveRows], channel, [channel]).map((item) => item.messageId);
+
+    const committed = tc.commit();
+    const committedOrder = buildTimeline(mergeChannelHistory("ch-1", history, [committed]), channel, [channel]).map((item) => item.messageId);
+    assert.deepEqual(committedOrder, liveOrder, `rank mismatch on commit for: ${tc.name}`);
+  }
+});
+
+test("Web invariant: Agent in-place live edit streams inside existing block with zero extra row and clears cleanly on commit", () => {
+  let state = applyInstanceLive(NO_INSTANCE_LIVE, {
+    type: "instance_live", instanceId: "inst-1", channelId: "ch-1", seq: 1, segmentId: "seg-edit",
+    state: "writing", editMessageId: "A", editMode: "replace", anchorMessageId: "A", append: "Revised ",
+  }, 1_000);
+  state = applyInstanceLive(state, {
+    type: "instance_live", instanceId: "inst-1", channelId: "ch-1", seq: 2, segmentId: "seg-edit",
+    state: "writing", editMessageId: "A", editMode: "replace", anchorMessageId: "A", append: "block A",
+  }, 1_050);
+
+  // Never allocates a new reply bubble.
+  assert.deepEqual(liveReplies(state), []);
+  assert.deepEqual(liveBlockEditForMessage(state, "A"), {
+    blockId: "A", instanceId: "inst-1", mode: "replace", text: "Revised block A",
+  });
+
+  // Clearing on channel_message_updated hands off cleanly.
+  const settled = commitLiveReply(state, "A");
+  assert.equal(liveBlockEditForMessage(settled, "A"), undefined);
+});
+
+test("Web invariant: inline insert editor, remote live insert drafts, pending outgoing row, and committed DB row all agree on exact slot across subtrees and keystrokes", () => {
+  const history = sampleSubtreeHistory();
+  const timeline = buildTimeline(history, channel, [channel]);
+
+  // 1. Visual anchor for `after:A` must be `A1` (end of A's subtree), matching DB resolveBlockPlacement.
+  assert.equal(resolveVisualInsertAnchorId(timeline, { afterBlockId: "A" }), "A1");
+  assert.equal(resolveVisualInsertAnchorId(timeline, { underBlockId: "A" }), "A1");
+  assert.equal(resolveVisualInsertAnchorId(timeline, { afterBlockId: "A1" }), "A1");
+
+  // 2. Pending outgoing `after:A` lands right after A1 (index 2), matching committed DB position.
+  const withPending = appendOutgoingTimelineItems(timeline, [{
+    clientMessageId: "out-1", channelId: "ch-1", body: "New sibling", attachments: [],
+    afterMessageId: "A", sentAt: "2026-12-02T00:05:00.000Z", status: "pending",
+  }], "ch-1");
+  assert.deepEqual(withPending.map((item) => item.messageId ?? item.clientMessageId), ["A", "A1", "out-1", "B"]);
+
+  // 3. Remote insert drafts for `after:A` anchor at `A1` and keep stable order by `createdAt` even when `updatedAt` flips!
+  const drafts = [
+    {
+      draftId: "d-first", mode: "insert", afterBlockId: "A", body: "First typing", caretOffset: 12,
+      active: true, actor: { kind: "user", id: "u-2" }, createdAt: 1000, updatedAt: 5000, expiresAt: 20_000,
+    },
+    {
+      draftId: "d-second", mode: "insert", afterBlockId: "A", body: "Second typing", caretOffset: 13,
+      active: true, actor: { kind: "user", id: "u-3" }, createdAt: 2000, updatedAt: 3000, expiresAt: 20_000,
+    },
+  ];
+  const grouped = remoteInsertDraftsByAnchor(drafts, "u-1", timeline);
+  assert.equal(grouped.get("A"), undefined);
+  assert.deepEqual(grouped.get("A1")?.map((d) => d.draftId), ["d-first", "d-second"]);
+});
+
+test("Web invariant: in-place edit preserves original sentAt, position, parentMessageId, and document rank", () => {
+  const history = sampleSubtreeHistory();
+  const edited = editedHistoryMessage(history, {
+    messageId: "A1",
+    channelId: "ch-1",
+    sequence: 2,
+    body: "Updated A1",
+    from: human,
+    sentAt: "2026-12-02T09:00:00.000Z", // simulated buggy/stale timestamp
+    editedAt: "2026-12-02T09:00:00.000Z",
+  });
+  assert.ok(edited);
+  assert.equal(edited.sentAt, history[1].sentAt, "in-place edit must preserve original sentAt");
+  assert.equal(edited.position, "00000000000000000011", "in-place edit must preserve position");
+  assert.equal(edited.parentMessageId, "A", "in-place edit must preserve parentMessageId");
+
+  const merged = mergeChannelHistory("ch-1", history, [edited]);
+  assert.deepEqual(merged.map((m) => m.messageId), ["A", "A1", "B"]);
+});

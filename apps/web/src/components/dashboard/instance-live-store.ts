@@ -1,8 +1,8 @@
 import { shareByKey } from "../../lib/same-value";
 import {
   applyInstanceLive, commitLiveReply, expireLiveReplies, instanceLiveLabel, instanceLiveProgress, isInstanceLiveFrame,
-  keepLiveInstances, liveReplies, liveReplyText, liveWork, nextLiveReplyExpiry, NO_INSTANCE_LIVE,
-  type InstanceLiveProgress, type InstanceLiveState, type LiveReplyRef, type LiveWorkRef,
+  keepLiveInstances, liveBlockEditForMessage, liveReplies, liveReplyText, liveWork, nextLiveReplyExpiry, NO_INSTANCE_LIVE,
+  type InstanceLiveProgress, type InstanceLiveState, type LiveBlockEditView, type LiveReplyRef, type LiveWorkRef,
 } from "./instance-live-state";
 
 type Cancel = () => void;
@@ -54,6 +54,7 @@ export function createInstanceLiveStore(options: InstanceLiveStoreOptions = {}) 
   let work = NO_WORK;
   // Read on every frame by each work row: one object per step, so a row redraws only when its own step moves.
   const progressHeld = new Map<string, InstanceLiveProgress>();
+  const blockEditHeld = new Map<string, LiveBlockEditView>();
   let focusedChannelId: string | null = null;
   let live: { channelId: string | null; ids: ReadonlySet<string> } = { channelId: null, ids: noInstances };
   let pending: unknown[] = [];
@@ -132,6 +133,14 @@ export function createInstanceLiveStore(options: InstanceLiveStoreOptions = {}) 
     /** The replies that have a row. The same array until a reply begins or ends. */
     replies: (): readonly LiveReplyRef[] => replies,
     replyText: (replyMessageId: string): string | undefined => liveReplyText(state, replyMessageId),
+    blockEdit(blockId: string): LiveBlockEditView | undefined {
+      const next = liveBlockEditForMessage(state, blockId);
+      const held = blockEditHeld.get(blockId);
+      if (!next) { blockEditHeld.delete(blockId); return undefined; }
+      if (held && held.instanceId === next.instanceId && held.mode === next.mode && held.text === next.text) return held;
+      blockEditHeld.set(blockId, next);
+      return next;
+    },
     label: (instanceId: string): string | undefined => instanceLiveLabel(state.instances.get(instanceId)),
     /** The Instances at work and not writing a reply. The same array until one begins, ends or starts a reply. */
     work: (): readonly LiveWorkRef[] => work,
