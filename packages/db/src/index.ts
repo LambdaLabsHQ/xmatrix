@@ -395,3 +395,8 @@ export {
   type ContainerDocumentPort,
   type ContainerRevisionManifest,
 } from "./block-store.js";
+export {
+  shouldCoalesceBlockRevision,
+  type BlockRevisionCoalesceIncoming,
+  type BlockRevisionCoalesceLatest,
+} from "./block-revision-control.js";

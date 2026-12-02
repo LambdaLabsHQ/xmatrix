@@ -27,6 +27,7 @@ import {
   messagePublicationEvidence,
   parseAgentInterruptCommand,
   parseAutoLaunchMentions,
+  parseBlockRevisionCommand,
   parseHarnessCapabilityMentions,
   MENTION_BROADCAST_NAMES,
   type ChannelMessage,
@@ -94,6 +95,7 @@ export function shouldResolveDefaultWorkTarget(input: {
   if (parseProductAgentStopCommand(input.body)) return false;
   if (parseAgentInterruptCommand(input.body)) return false;
   if (parseProductAgentControlCommands(input.body).length > 0) return false;
+  if (parseBlockRevisionCommand(input.body)) return false;
   if (parseProductHandoffInstanceMentions(input.body).length > 0 ||
       parseProductRebornInstanceMentions(input.body).length > 0) return false;
   if (hasBroadcastMention(input.body)) return false;
@@ -178,6 +180,9 @@ export function agentChannelMessageDeliveryIntent(
   // and posts the receipt. Delivering the text as work makes the addressed
   // Instance burn a turn answering a command already being carried out.
   if (parseProductAgentControlCommands(message.body).length > 0) return "context";
+  // `@x:history` / `@x:undo` (and `/history` / `/undo`) are Hub-executed block
+  // revision REPL commands whose receipts attach directly to the command block.
+  if (parseBlockRevisionCommand(message.body)) return "context";
   // A reborn or handoff restarts or replaces its target, and carries the
   // message's request to the new Run itself. As work it would first spend a
   // turn on the Instance being stopped: one already out of usage reports its
