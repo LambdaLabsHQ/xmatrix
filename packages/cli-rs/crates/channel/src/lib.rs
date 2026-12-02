@@ -13,8 +13,7 @@ pub use marked_reply::{MarkedReply, ReplyAuthor, edit_marked_reply, send_marked_
 mod message_receipt;
 pub use message_receipt::cmd_message_receipt;
 #[cfg(test)]
-#[path = "../../core/tests/support/http_fixture.rs"]
-mod http_fixture;
+use xmatrix_test_support::http as http_fixture;
 
 use std::collections::{HashMap, HashSet};
 use std::io::Write;
