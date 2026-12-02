@@ -207,8 +207,10 @@ import { threadChipState } from "./thread-chip-state";
 import { HumanAboveViewJump, TIMELINE_ROW_ID_ATTRIBUTE } from "./timeline-human-above";
 import {
   applyAutoFoldToTimelineRows,
+  collectPrReviewStates,
   summarizeChangesSince,
   type ChangesSinceSummary,
+  type PrReviewState,
 } from "./timeline-auto-fold";
 import {
   BlockChangeBadge,
@@ -753,6 +755,7 @@ export const MessageTimeline = memo(function MessageTimeline({
     expandedAutoFoldIds,
   ]);
   const continuedTurnFailures = useMemo(() => turnFailuresContinuedByLaterSpeech(timeline), [timeline]);
+  const prReviewStates = useMemo(() => collectPrReviewStates(timeline), [timeline]);
 
   const isThread = Boolean(channel && isThreadChannel(channel));
   const readingAnchor = useTimelineReadingAnchor(timelineScrollRoot);
@@ -1163,6 +1166,7 @@ export const MessageTimeline = memo(function MessageTimeline({
           onWriteHere={onWriteHere && message.messageId ? stableOnWriteHere : undefined}
           isWriteTarget={isWriteTarget}
           onHandleApprovalInSidePanel={onHandleApprovalInSidePanel} turnContinued={continuedTurnFailures.has(message.id)}
+          prReviewStates={prReviewStates}
           currentUserIdentityId={currentUserIdentityId} channel={rowChannel} token={token} mediaStore={mediaStore}
           isJoined={isJoined} onReact={stableOnReact} onEdit={stableOnEdit} onRecall={stableOnRecall}
           onUnsentAction={stableOnUnsentAction} onReply={stableOnReply} onOpenThread={stableOnOpenThread}
@@ -1554,6 +1558,7 @@ const MessageRow = memo(function MessageRow({
   isWriteTarget = false,
   onHandleApprovalInSidePanel,
   turnContinued = false,
+  prReviewStates,
   currentUserIdentityId,
   channel,
   token,
@@ -1614,6 +1619,7 @@ const MessageRow = memo(function MessageRow({
   isWriteTarget?: boolean;
   onHandleApprovalInSidePanel?: (messageId?: string) => void;
   turnContinued?: boolean;
+  prReviewStates?: ReadonlyMap<string, PrReviewState>;
   onOpenHumanProfile: (userId: string) => void;
 } & MessageRowProps) {
   const rowScopeRef = useMountScope("visit", "message-row");
@@ -2199,7 +2205,7 @@ const MessageRow = memo(function MessageRow({
   } else if (eventCard) {
     baseCardBody = <EventCard card={eventCard} spaceId={channel?.spaceId ?? null} token={token} userId={viewerUserId} />;
   } else if (message.githubSlip) {
-    baseCardBody = <PullRequestSlip entries={message.githubSlip} />;
+    baseCardBody = <PullRequestSlip entries={message.githubSlip} reviewStatesByPr={prReviewStates} />;
   } else if (githubFact) {
     baseCardBody = <GitHubWordsSlip fact={githubFact} />;
   } else if (workActivity || liveWork) {

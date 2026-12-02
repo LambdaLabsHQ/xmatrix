@@ -39,6 +39,8 @@ export type PrLifecycleStatus =
   | "closed"
   | "released";
 
+export type PrReviewState = "pending_review" | "changes_requested" | "approved" | "settled";
+
 export interface CompletedTaskPageLink {
   pageId: string;
   title?: string;
@@ -85,6 +87,8 @@ export type AutoFoldEntry =
       id: string;
       collapsed: boolean;
       needsAttention: boolean;
+      reviewState: PrReviewState;
+      pendingReview: boolean;
       ref: { repository: string; number: number; url: string; title?: string };
       status: PrLifecycleStatus;
       statusLabel: string;
@@ -293,8 +297,57 @@ export function formatAutoFoldDuration(durationMs: number | undefined): string |
   return formatWorkingCursorElapsed(0, roundedSeconds * 1_000);
 }
 
-function prKey(ref: Pick<PrRef, "repository" | "number">): string {
+export function prFactKey(ref: Pick<PrRef, "repository" | "number">): string {
   return `${ref.repository.toLowerCase()}#${ref.number}`;
+}
+
+/**
+ * Collects the latest human review verdict per pull request from timeline items
+ * (`event === "reviewed"`) without absorbing or hiding the review blocks themselves.
+ */
+export function collectPrReviewStates(items: readonly TimelineItem[]): ReadonlyMap<string, PrReviewState> {
+  const states = new Map<string, PrReviewState>();
+  const visit = (item: TimelineItem) => {
+    if (item.recalledAt || item.sendStatus || item.isEvent) return;
+    const fact = timelineItemGitHubFact(item);
+    if (fact?.event === "reviewed") {
+      const key = prFactKey(fact);
+      const verdict = fact.verdict.trim();
+      if (/\bapproved?\b/iu.test(verdict)) {
+        states.set(key, "approved");
+      } else if (/changes?\s*requested/iu.test(verdict)) {
+        states.set(key, "changes_requested");
+      } else if (!states.has(key)) {
+        states.set(key, "pending_review");
+      }
+      return;
+    }
+    if (item.folded && item.folded.length > 0) {
+      for (const child of item.folded) visit(child);
+    }
+  };
+  for (const item of items) visit(item);
+  return states;
+}
+
+/** Badge copy and status tone for a pull request's pending/settled review state on a fact block. */
+export function prReviewBadgeCopy(
+  reviewState: PrReviewState,
+): { label: string; tone: "attention" | "settled" } | null {
+  switch (reviewState) {
+    case "pending_review":
+      return { label: "待评审", tone: "attention" };
+    case "changes_requested":
+      return { label: "待修改", tone: "attention" };
+    case "approved":
+      return { label: "已批准", tone: "settled" };
+    case "settled":
+      return null;
+  }
+}
+
+function isTerminalPrStatus(status: PrLifecycleStatus): boolean {
+  return status === "merged" || status === "closed" || status === "released";
 }
 
 function extractCommitSha(item: TimelineItem): string | undefined {
@@ -453,7 +506,7 @@ function collectPrRefsTouchedByItems(items: readonly TimelineItem[]): string[] {
   for (const item of items) {
     const direct = timelineItemPullRequest(item);
     if (direct) {
-      keys.add(prKey(direct));
+      keys.add(prFactKey(direct));
       continue;
     }
     const refMatch = PR_REF_IN_TEXT.exec(item.body) ?? PR_URL_IN_TEXT.exec(item.body);
@@ -603,7 +656,7 @@ export function foldCompletedTimeline(
     event: { ref: PrRef; status: PrLifecycleStatus; title?: string; releaseLabel?: string },
     fromMultiSlip: boolean,
   ) => {
-    const key = prKey(event.ref);
+    const key = prFactKey(event.ref);
     if (!fromMultiSlip) prIndexOwner.set(index, key);
     const existing = prByKey.get(key);
     const unread = isUnreadItem(sourceItem, context);
@@ -635,7 +688,7 @@ export function foldCompletedTimeline(
       const keys = new Set<string>();
       for (const entry of item.githubSlip) {
         if (entry.kind === "pull_request") {
-          const key = prKey(entry.ref);
+          const key = prFactKey(entry.ref);
           keys.add(key);
           for (const child of entry.items) {
             const event = prLifecycleEventOf(child, knownReposByPrNumber, knownPrByShortSha);
@@ -644,7 +697,7 @@ export function foldCompletedTimeline(
         } else {
           const event = prLifecycleEventOf(entry.item, knownReposByPrNumber, knownPrByShortSha);
           if (event) {
-            keys.add(prKey(event.ref));
+            keys.add(prFactKey(event.ref));
             recordPrEvent(index, entry.item, event, multi);
           }
         }
@@ -658,6 +711,16 @@ export function foldCompletedTimeline(
     if (!event) continue;
     recordPrEvent(index, item, event, false);
   }
+
+  // Snapshot every PR's latest lifecycle status (including single-row PRs retained as native slips)
+  // so Tier 3 keeps tasks unfolded while any referenced PR still awaits CI or review.
+  const allPrStatusByKey = new Map<string, PrLifecycleStatus>();
+  for (const [key, acc] of prByKey.entries()) {
+    allPrStatusByKey.set(key, acc.status);
+  }
+  const reviewStateByPrKey = collectPrReviewStates(items);
+  const resolvePrReviewState = (key: string, status: PrLifecycleStatus): PrReviewState =>
+    isTerminalPrStatus(status) ? "settled" : (reviewStateByPrKey.get(key) ?? "pending_review");
 
   // In `"multi_event"` mode, only PRs spanning 2+ separate rows collapse into `pr_lifecycle`;
   // a PR that already lives in a single row stays untouched as its native slip.
@@ -904,13 +967,19 @@ export function foldCompletedTimeline(
       const id = itemKey(item);
       return activeCursorBlockIds.has(id) || (item.messageId ? activeCursorBlockIds.has(item.messageId) : false);
     })) continue;
-    // Also keep expanded if a PR touched by this task still has pending or failed CI.
+    // Also keep expanded if a PR touched by this task still has pending/failed CI or pending review.
     const touchedPrKeys = collectPrRefsTouchedByItems(taskItems);
-    const hasOpenCi = touchedPrKeys.some((key) => {
-      const pr = prByKey.get(key);
-      return pr !== undefined && (pr.status === "opened" || pr.status === "ci_failed");
+    const hasUnfinishedPr = touchedPrKeys.some((key) => {
+      const status = allPrStatusByKey.get(key);
+      if (!status) return false;
+      if (status === "opened" || status === "ci_failed") return true;
+      if (status === "ci_passed") {
+        const reviewState = resolvePrReviewState(key, status);
+        return reviewState === "pending_review" || reviewState === "changes_requested";
+      }
+      return false;
     });
-    if (hasOpenCi) continue;
+    if (hasUnfinishedPr) continue;
     // If an execution's instance still holds an active working cursor targeting no other block, stay expanded.
     if (rootExecutions.some((exec) => activeCursorAgentIds.has(exec.instanceId) &&
       (context.activeWorkingPresence ?? []).some((record) =>
@@ -943,9 +1012,9 @@ export function foldCompletedTimeline(
     const multiSlip = slipEntriesByIndex.get(index);
     if (multiSlip && multiSlip.item.githubSlip) {
       const remainingSlip = multiSlip.item.githubSlip.filter((entry) => {
-        if (entry.kind === "pull_request") return !prByKey.has(prKey(entry.ref));
+        if (entry.kind === "pull_request") return !prByKey.has(prFactKey(entry.ref));
         const ev = prLifecycleEventOf(entry.item, knownReposByPrNumber, knownPrByShortSha);
-        return !ev || !prByKey.has(prKey(ev.ref));
+        return !ev || !prByKey.has(prFactKey(ev.ref));
       });
       if (remainingSlip.length > 0) {
         const remainingFolded = remainingSlip.flatMap((entry) =>
@@ -965,6 +1034,8 @@ export function foldCompletedTimeline(
       for (const prAnchor of prAnchors) {
         const id = `fold-pr:${prAnchor.key}`;
         const latestItem = prAnchor.items[prAnchor.items.length - 1]!;
+        const reviewState = resolvePrReviewState(prAnchor.key, prAnchor.status);
+        const pendingReview = reviewState === "pending_review" || reviewState === "changes_requested";
         const needsAttention = prAnchor.status === "ci_failed" || prAnchor.unread;
         const expanded = Boolean(context.expandedGroupIds?.has(id));
         entries.push({
@@ -972,6 +1043,8 @@ export function foldCompletedTimeline(
           id,
           collapsed: !expanded && !needsAttention,
           needsAttention,
+          reviewState,
+          pendingReview,
           ref: {
             ...prAnchor.ref,
             ...(prAnchor.title ? { title: prAnchor.title } : {}),
