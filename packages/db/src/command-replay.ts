@@ -14,6 +14,13 @@ interface CommandReplayKey {
   requestDigest: string;
 }
 
+interface CommandReplayReadOptions {
+  alternateRequestDigest?: string;
+  tolerateDigestMismatch?: boolean;
+  ignoreExpiry?: boolean;
+  filterCommandKind?: boolean;
+}
+
 interface StoredCommandReplay {
   result: unknown;
   at: string;
@@ -21,9 +28,15 @@ interface StoredCommandReplay {
 }
 
 function matchingReplay(rows: readonly QueryResultRow[], key: CommandReplayKey,
-  reused: () => Error): Record<string, unknown> | null {
+  reused: () => Error, options: CommandReplayReadOptions = {}): Record<string, unknown> | null {
   if (!rows[0]) return null;
-  if (rows[0].command_kind !== key.commandKind || rows[0].request_digest !== key.requestDigest) throw reused();
+  if (!options.filterCommandKind && rows[0].command_kind !== key.commandKind) throw reused();
+  const digestMatches = rows[0].request_digest === key.requestDigest ||
+    (options.alternateRequestDigest !== undefined && rows[0].request_digest === options.alternateRequestDigest);
+  if (!digestMatches) {
+    if (options.tolerateDigestMismatch) return null;
+    throw reused();
+  }
   return rows[0].result_json as Record<string, unknown>;
 }
 
@@ -39,11 +52,17 @@ export interface ScopedCommandKey extends CommandReplayKey {
 
 /** The unexpired result stored for a scoped command, or null. */
 export async function readScopedCommandReplay(tx: DatabaseTransaction, name: string,
-  key: ScopedCommandKey, reused: () => Error): Promise<Record<string, unknown> | null> {
+  key: ScopedCommandKey, reused: () => Error,
+  options?: CommandReplayReadOptions): Promise<Record<string, unknown> | null> {
+  const columns = options?.filterCommandKind ? "request_digest,result_json" : "command_kind,request_digest,result_json";
+  const kindFilter = options?.filterCommandKind ? " AND command_kind=$4" : "";
+  const values = options?.filterCommandKind
+    ? [key.scopeKind, key.scopeId, key.commandId, key.commandKind]
+    : [key.scopeKind, key.scopeId, key.commandId];
   return matchingReplay(await tx.query<QueryResultRow>({ name, text: `SELECT
-    command_kind,request_digest,result_json FROM control.scoped_control_command_replays
-    WHERE scope_kind=$1 AND scope_id=$2 AND command_id=$3 AND expires_at>clock_timestamp() LIMIT 1`,
-  values: [key.scopeKind, key.scopeId, key.commandId], maxRows: 1 }), key, reused);
+    ${columns} FROM control.scoped_control_command_replays
+    WHERE scope_kind=$1 AND scope_id=$2 AND command_id=$3${kindFilter}${options?.ignoreExpiry ? "" : " AND expires_at>clock_timestamp()"} LIMIT 1`,
+  values, maxRows: 1 }), key, reused, options);
 }
 
 export async function storeScopedCommandReplay(tx: DatabaseTransaction, name: string,
@@ -59,13 +78,14 @@ export interface SpaceCommandKey extends CommandReplayKey {
   spaceId: string;
 }
 
-/** The unexpired result stored for a Space command, or null. */
+/** The stored result for a Space command, or null. */
 export async function readSpaceCommandReplay(tx: DatabaseTransaction, name: string,
-  key: SpaceCommandKey, reused: () => Error): Promise<Record<string, unknown> | null> {
+  key: SpaceCommandKey, reused: () => Error,
+  options?: CommandReplayReadOptions): Promise<Record<string, unknown> | null> {
   return matchingReplay(await tx.query<QueryResultRow>({ name, text: `SELECT
     command_kind,request_digest,result_json FROM data.idempotency_keys
-    WHERE space_id=$1 AND idempotency_key=$2 AND expires_at>clock_timestamp() LIMIT 1`,
-  values: [key.spaceId, key.commandId], maxRows: 1 }), key, reused);
+    WHERE space_id=$1 AND idempotency_key=$2${options?.ignoreExpiry ? "" : " AND expires_at>clock_timestamp()"} LIMIT 1`,
+  values: [key.spaceId, key.commandId], maxRows: 1 }), key, reused, options);
 }
 
 /** Stores a Space command's result at the commit it made, if any. */

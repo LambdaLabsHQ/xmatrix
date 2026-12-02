@@ -21,7 +21,7 @@ import { ACTIVE_RUN_STATUS_SQL, isActiveRunStatus, isRunStatus, isTerminalRunSta
 import { commandDigest as digest } from "./command-digest.js";
 
 import type { AuthorityDatabase, DatabaseTransaction } from "./contracts.js";
-import { COMMAND_REPLAY_TTL_MS as REPLAY_TTL_MS, storeScopedCommandReplay } from "./command-replay.js";
+import { COMMAND_REPLAY_TTL_MS as REPLAY_TTL_MS, readScopedCommandReplay, storeScopedCommandReplay } from "./command-replay.js";
 import { writeOutbox } from "./outbox.js";
 import { advanceSpaceControlHead } from "./space-control-head.js";
 import { storedObject } from "./stored-values.js";
@@ -93,16 +93,12 @@ function result(entityId: string, entityVersion: number, extra: Record<string, u
 
 async function replay(tx: DatabaseTransaction, spaceId: string, commandId: string,
   kind: string, requestDigest: string, legacyRequestDigest = requestDigest): Promise<Record<string, unknown> | null> {
-  const rows = await tx.query<QueryResultRow>({ name: "runtime_replay_read_v1", text: `SELECT
-    command_kind,request_digest,result_json FROM control.scoped_control_command_replays
-    WHERE scope_kind='space' AND scope_id=$1 AND command_id=$2 AND expires_at>clock_timestamp() LIMIT 1`,
-  values: [spaceId, commandId], maxRows: 1 });
-  if (!rows[0]) return null;
-  if (rows[0].command_kind !== kind ||
-      rows[0].request_digest !== requestDigest && rows[0].request_digest !== legacyRequestDigest) {
-    throw new RuntimeControlError("idempotency_mismatch", 409, "command id was reused");
-  }
-  return { ...(rows[0].result_json as Record<string, unknown>), reused: true };
+  const stored = await readScopedCommandReplay(tx, "runtime_replay_read_v1", {
+    scopeKind: "space", scopeId: spaceId, commandId, commandKind: kind, requestDigest,
+  }, () => new RuntimeControlError("idempotency_mismatch", 409, "command id was reused"), {
+    alternateRequestDigest: legacyRequestDigest,
+  });
+  return stored ? { ...stored, reused: true } : null;
 }
 
 function storeReplay(tx: DatabaseTransaction, spaceId: string, commandId: string,
