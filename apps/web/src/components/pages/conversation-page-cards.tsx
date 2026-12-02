@@ -144,7 +144,7 @@ export function ConversationPageCards({ spaceId, conversationId, conversationNam
   const pages = useConversationPages({ spaceId, conversationId, token, excludePageId });
   if (pages.length === 0) return null;
   return (
-    <nav aria-label="Pages" className="conversation-page-bookmarks hidden shrink-0 items-start gap-1 overflow-x-auto px-2 py-1.5 md:flex"
+    <nav aria-label="Pages" className="conversation-page-bookmarks hidden shrink-0 items-start gap-1 overflow-x-auto px-2 py-1.5 bg-[color-mix(in_oklch,var(--foreground)_3%,var(--background))] [scrollbar-width:none] [&::-webkit-scrollbar]:hidden md:flex"
       data-testid="conversation-page-cards">
       {pages.map((entry) => (
         <ConversationPageBookmark key={entry.pageId} spaceId={spaceId} conversationId={conversationId} token={token}
@@ -176,18 +176,18 @@ function ConversationPageBookmark({ spaceId, conversationId, token, entry: { pag
   const detail = quote ? `“${quote}”` : change?.text ?? (now || "—");
   return (
     <ReferenceChip
-      className="conversation-page-bookmark"
+      className="conversation-page-bookmark flex flex-1 items-start gap-1.5 min-w-[13rem] max-w-[22rem] px-2 py-1.5 border-0 rounded-lg bg-transparent text-foreground text-left cursor-pointer transition-colors duration-120 hover:bg-white data-[popup-open]:bg-white focus-visible:outline-2 focus-visible:outline-ring focus-visible:-outline-offset-2 [&_.app-page-reference-chip-icon]:flex-none [&_.app-page-reference-chip-icon]:size-[14px] [&_.app-page-reference-chip-icon]:mt-[3px] [&_.app-page-reference-chip-icon]:mr-0 [&_.app-page-reference-chip-icon]:text-muted-foreground [&_.app-page-reference-chip-label]:flex [&_.app-page-reference-chip-label]:flex-1 [&_.app-page-reference-chip-label]:flex-col [&_.app-page-reference-chip-label]:gap-[1px] [&_.app-page-reference-chip-label]:min-w-0 [&_.app-page-reference-chip-label]:[overflow-wrap:normal]"
       icon={<FileText aria-hidden="true" />}
       label={<>
-        <span className="conversation-page-bookmark-head">
-          <span className="conversation-page-bookmark-title">
-            {page.title}{section && <span className="conversation-page-bookmark-section"> › {section.title}</span>}
+        <span className="conversation-page-bookmark-head flex min-w-0 items-baseline gap-2">
+          <span className="conversation-page-bookmark-title flex-1 min-w-0 truncate text-[13px] font-medium leading-[20px]">
+            {page.title}{section && <span className="conversation-page-bookmark-section font-normal text-muted-foreground"> › {section.title}</span>}
           </span>
           {!quote && change && (
-            <span className="conversation-page-bookmark-who">{change.author} {formatRelativeAge(change.at) ?? ""}</span>
+            <span className="conversation-page-bookmark-who flex-none whitespace-nowrap text-[11px] text-muted-foreground">{change.author} {formatRelativeAge(change.at) ?? ""}</span>
           )}
         </span>
-        <span className={`conversation-page-bookmark-detail${quote ? " italic" : ""}`}><InlineRowPreview text={detail} /></span>
+        <span className={`conversation-page-bookmark-detail truncate text-[12px] leading-[18px] text-muted-foreground${quote ? " italic" : ""}`}><InlineRowPreview text={detail} /></span>
       </>}
       title={heading}
       preview={<InlineRowPreview text={quote ? `“${quote}”` : now || "Open this page"} />}

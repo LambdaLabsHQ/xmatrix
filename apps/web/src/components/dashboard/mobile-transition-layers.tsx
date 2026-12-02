@@ -43,14 +43,14 @@ export function MobileListTransitionLayer({ store, bar, listCreate, webDock, sta
   return (
     <>
       {/* The conversation bar's paper, which clears as the list arrives under it. */}
-      <div className="app-list-transition-band" aria-hidden="true" />
+      <div className="app-list-transition-band max-md:fixed max-md:inset-x-0 max-md:top-0 max-md:h-[var(--mobile-topbar-space)] max-md:z-[calc(var(--z-nav)-1)] max-md:pointer-events-none" aria-hidden="true" />
       <TopWorkspaceBar ghost="app-list-transition-target" channel={null} view="messages" {...bar} />
       <div className="app-list-transition-controls contents" inert aria-hidden="true">
         <CreateFab action={listCreate} />
         {webDock && <MobileTabDock activeView="messages" statusLive={statusLive} onChangeView={onChangeView} />}
       </div>
       {/* Set up for a swipe that may not come, the page still takes taps. */}
-      {stage !== "prepared" && <div className="app-list-transition-shield" aria-hidden="true" />}
+      {stage !== "prepared" && <div className="app-list-transition-shield fixed inset-0 z-[var(--z-toast)]" aria-hidden="true" />}
     </>
   );
 }

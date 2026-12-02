@@ -60,19 +60,22 @@ function RoutingRow({ row, rank }: { row: RoutingChoiceRow; rank?: number }) {
     row.ownerLabel && row.ownerLabel !== row.label ? row.ownerLabel : undefined,
     `${row.activeRuns} active instances · machine total: ${row.machineActiveRuns ?? "unknown"}`,
   ].filter(Boolean).join(" · ");
-  return <li className="app-routing-row" data-selected={row.selected || undefined}
-    data-excluded={row.excluded?.length ? "true" : undefined} title={routingChoiceIdentity(row)}>
-    <span className="app-routing-rank">{rank ?? ""}</span>
-    <span className="app-routing-name">{name}{row.selected ? <span className="app-routing-started">Selected</span> : null}</span>
-    <span className="app-routing-meta">{detail}</span>
-    <span className="app-routing-quota">
-      {row.excluded?.length ? <span className="app-routing-reason">{routingExclusionText(row.excluded)}</span> : null}
-      <span className="app-routing-meter" data-quota={row.remainingQuota === undefined || row.quotaAssumed ? "default" : "known"} aria-hidden="true">
-        {<span style={{ width: `${row.quotaAssumed ? 0 : row.remainingQuota ?? 0}%` }} />}
+  const excluded = Boolean(row.excluded?.length);
+  return <li className="app-routing-row grid grid-cols-[1.5rem_minmax(0,1fr)] gap-x-2 gap-y-[1px] items-start p-2 rounded-[10px] data-[selected]:bg-[color-mix(in_oklab,var(--invocation-color)_12%,transparent)] data-[selected]:shadow-[inset_3px_0_0_var(--invocation-color)] data-[excluded]:text-muted-foreground"
+    data-selected={row.selected || undefined}
+    data-excluded={excluded ? "true" : undefined} title={routingChoiceIdentity(row)}>
+    <span className="app-routing-rank row-span-3 pt-[1px] text-[11px] tabular-nums text-muted-foreground">{rank ?? ""}</span>
+    <span className="app-routing-name col-start-2 font-[650] [overflow-wrap:anywhere]">{name}{row.selected ? <span className="app-routing-started ml-2 text-[11px] font-[650] text-[var(--invocation-color)]">Selected</span> : null}</span>
+    <span className="app-routing-meta col-start-2 text-[11px] font-[450] text-muted-foreground [overflow-wrap:anywhere]">{detail}</span>
+    <span className="app-routing-quota col-start-2 mt-[3px] flex flex-wrap items-center gap-2 text-[11px] tabular-nums">
+      {excluded ? <span className="app-routing-reason font-[650]">{routingExclusionText(row.excluded!)}</span> : null}
+      <span className="app-routing-meter w-[4.5rem] h-[4px] rounded-full overflow-hidden bg-[color-mix(in_oklab,var(--muted-foreground)_28%,transparent)] data-[quota=unknown]:bg-transparent data-[quota=unknown]:border data-[quota=unknown]:border-dashed data-[quota=unknown]:border-[color-mix(in_oklab,var(--muted-foreground)_55%,transparent)]"
+        data-quota={row.remainingQuota === undefined || row.quotaAssumed ? "default" : "known"} aria-hidden="true">
+        <span className={`block h-full ${excluded ? "bg-muted-foreground" : "bg-[var(--invocation-color)]"}`} style={{ width: `${row.quotaAssumed ? 0 : row.remainingQuota ?? 0}%` }} />
       </span>
       <span>{routingQuotaText(row)}</span>
     </span>
-    <details className="app-routing-meta"><summary>Observed facts</summary>
+    <details className="app-routing-meta col-start-2 text-[11px] font-[450] text-muted-foreground [overflow-wrap:anywhere]"><summary>Observed facts</summary>
       <p>CPU: {row.machineResources?.cpuLogicalCount ?? "unknown"} logical cores · usage: {row.machineResources?.cpuUsagePercent ?? "unknown"}%</p>
       <p>Memory: {row.machineResources?.memoryAvailableBytes ?? "unknown"} bytes available / {row.machineResources?.memoryTotalBytes ?? "unknown"} bytes total</p>
       {row.lastSpawnFailureAt && <p>Last spawn failure {formatZonedDateTime(row.lastSpawnFailureAt)}</p>}
@@ -87,9 +90,9 @@ function RoutingRow({ row, rank }: { row: RoutingChoiceRow; rank?: number }) {
 }
 
 function RoutingSection({ title, rows, ranked }: { title: string; rows: RoutingChoiceRow[]; ranked?: boolean }) {
-  return <div className="app-routing-section">
-    <p className="app-routing-section-title">{title} ({rows.length})</p>
-    <ol className="app-routing-list" aria-label={title}>
+  return <div className="app-routing-section grid gap-1">
+    <p className="app-routing-section-title m-0 text-[12px] font-[650]">{title} ({rows.length})</p>
+    <ol className="app-routing-list m-0 grid list-none gap-1 p-0" aria-label={title}>
       {rows.map((row, index) => <RoutingRow key={`${index}:${row.harness}:${row.machineId}:${row.label ?? ""}:${row.excluded?.join(",") ?? "in"}`}
         row={row} rank={ranked ? index + 1 : undefined} />)}
     </ol>
@@ -107,21 +110,21 @@ export function RoutingDecisionBoard({ decision, compact = false, evidenceOnly =
   const excluded = rows.filter(row => row.excluded?.length);
   if (compact) {
     const selected = rows.find(row => row.selected);
-    return <section className="app-routing-board" aria-label="Routing decision">
-      <p className="app-routing-verdict">{selected ? `Selected environment: ${routingChoiceIdentity(selected)}` : copy.verdict}</p>
-      <details className="app-invocation-request"><summary>Candidate observations</summary>
+    return <section className="app-routing-board [--invocation-color:var(--primary)] mt-1 mb-3 grid gap-2" aria-label="Routing decision">
+      <p className="app-routing-verdict m-0 text-[13px] leading-[1.45] text-foreground">{selected ? `Selected environment: ${routingChoiceIdentity(selected)}` : copy.verdict}</p>
+      <details className="app-invocation-request my-[10px] text-[12px] text-muted-foreground [&_summary]:cursor-pointer [&_code]:mt-1.5 [&_code]:block [&_code]:[overflow-wrap:anywhere]"><summary>Candidate observations</summary>
         {eligible.length ? <RoutingSection title="Eligible" rows={eligible} /> : null}
         {excluded.length ? <RoutingSection title="Not eligible" rows={excluded} /> : null}
       </details>
     </section>;
   }
-  return <section className="app-routing-board" aria-label="Routing decision">
+  return <section className="app-routing-board [--invocation-color:var(--primary)] mt-1 mb-3 grid gap-2" aria-label="Routing decision">
     {!evidenceOnly && <>
-      <p className="app-routing-verdict">{copy.verdict}</p>
-      <p className="app-routing-rule">{copy.rule}</p>
+      <p className="app-routing-verdict m-0 text-[13px] leading-[1.45] text-foreground">{copy.verdict}</p>
+      <p className="app-routing-rule m-0 text-[12px] leading-[1.45] text-muted-foreground">{copy.rule}</p>
       <p>{rows.length} candidates in the requested scope.</p>
     </>}
-    {decision.parameters && <details className="app-invocation-request"><summary>Launch parameter decisions</summary>
+    {decision.parameters && <details className="app-invocation-request my-[10px] text-[12px] text-muted-foreground [&_summary]:cursor-pointer [&_code]:mt-1.5 [&_code]:block [&_code]:[overflow-wrap:anywhere]"><summary>Launch parameter decisions</summary>
       {decision.parameters.selections.model && <p>Model: {decision.parameters.selections.model} · Effort: {decision.parameters.selections.effort ?? "harness default"}</p>}
       <p>Workspace: {decision.parameters.selections.workspaceKind}{decision.parameters.selections.repo ? ` · ${decision.parameters.selections.repo}` : ""}</p>
       <p>Evaluated {formatZonedDateTime(decision.parameters.evaluatedAt)} · {decision.parameters.rubricVersion}</p>
@@ -134,7 +137,7 @@ export function RoutingDecisionBoard({ decision, compact = false, evidenceOnly =
       </p>)}
       <code>Input digest: {decision.parameters.inputDigest}</code>
     </details>}
-    <div className="app-routing-rows" aria-label={`${rows.length} environments checked`}>
+    <div className="app-routing-rows grid gap-3" aria-label={`${rows.length} environments checked`}>
       {eligible.length ? <RoutingSection title="Eligible" rows={eligible} /> : null}
       {excluded.length ? <RoutingSection title="Not eligible" rows={excluded} /> : null}
     </div>

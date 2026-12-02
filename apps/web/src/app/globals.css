@@ -519,47 +519,6 @@
     color: inherit !important;
   }
 
-  .xmatrix-app .app-glass-select-list {
-    border-radius: 12px;
-    background: var(--popover);
-    box-shadow:
-      inset 0 0 0 1px var(--border),
-      0 10px 28px -12px oklch(0.2 0.04 55 / 0.35);
-  }
-
-  .xmatrix-app .app-glass-select-option[data-active="true"] {
-    background: var(--muted);
-  }
-
-  .xmatrix-app .app-glass-select-option[aria-selected="true"] {
-    font-weight: 800;
-  }
-
-  .xmatrix-app .app-glass-select-option[data-disabled="true"] {
-    cursor: default;
-    opacity: 0.5;
-  }
-
-  /* Diff lines: the one place where two states genuinely have to be told apart
-     rather than merely named. The washes that used to do it (a green fill for
-     an added line, a red one for a removed line) are exactly what the sweep
-     below flattens, so both sides ended up the same grey and the diff stopped
-     being a diff. Said in the notice's own language instead: one neutral fill
-     for both, and an inset rail that says which side a line is on. */
-  .xmatrix-app .app-diff-line-added,
-  .xmatrix-app .app-diff-line-removed {
-    background-color: var(--m-notice-bg, oklch(0 0 0 / 0.05));
-    box-shadow: inset var(--m-notice-rail, 3px) 0 0 var(--app-diff-line-ink, transparent);
-  }
-
-  .xmatrix-app .app-diff-line-added {
-    --app-diff-line-ink: var(--m-ink-settled, var(--muted-foreground));
-  }
-
-  .xmatrix-app .app-diff-line-removed {
-    --app-diff-line-ink: var(--m-ink-alert, var(--destructive));
-  }
-
   /* Count chip: geometry only, one rule for the whole app. The material comes
      from COUNT_CHIP_MATERIAL_CLASS, the same recipe as the avatar stack's "+N"
      overflow chip, so a count is literally the same chip as the one it sits
@@ -5558,11 +5517,6 @@ html .xmatrix-app.xmatrix-app.app-hint-tooltip {
   border-radius: 0;
 }
 
-/* The arguments are prose the command carries: highlighted with it, read at body weight. */
-.xmatrix-app .app-connector-command-arguments {
-  font-weight: 400;
-}
-
 .xmatrix-app .app-mention-chip[data-read-state="unread"] .app-mention-chip-avatar-face {
   box-shadow: 0 0 0 1.25px color-mix(in oklab, oklch(0.64 0.12 235) 70%, transparent);
 }
@@ -5575,94 +5529,6 @@ html .xmatrix-app.xmatrix-app.app-hint-tooltip {
 .xmatrix-app .app-mention-chip-label {
   min-width: 0;
   overflow-wrap: anywhere;
-}
-
-/* Stay on the avatar corner for both single-line and wrapped mentions. */
-.xmatrix-app .app-mention-chip-receipt {
-  position: absolute;
-  right: -0.18em;
-  top: -0.18em;
-  z-index: 1;
-  display: inline-flex;
-}
-
-.xmatrix-app .app-mention-chip-receipt-button {
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  width: 0.56em;
-  height: 0.56em;
-  border: 1.5px solid color-mix(in oklab, var(--card) 92%, transparent);
-  border-radius: 999px;
-  background: oklch(0.62 0.12 235);
-  color: oklch(0.99 0.004 235);
-  box-shadow: 0 1px 2px color-mix(in oklab, oklch(0.62 0.12 235) 28%, transparent);
-  cursor: pointer;
-}
-
-.xmatrix-app .app-mention-chip-receipt-button[data-read-state="unread"] {
-  background: oklch(0.72 0.12 82);
-  border-color: color-mix(in oklab, var(--card) 92%, transparent);
-  box-shadow: 0 1px 2px color-mix(in oklab, oklch(0.72 0.12 82) 28%, transparent);
-}
-
-.xmatrix-app .app-mention-chip-receipt-button[data-read-state="unknown"] {
-  background: color-mix(in oklab, var(--muted-foreground) 48%, var(--card));
-  border-color: color-mix(in oklab, var(--card) 92%, transparent);
-  box-shadow: none;
-}
-
-/* Unread, and the mentioned Agent's machine is unreachable: it will stay unread. */
-.xmatrix-app .app-mention-chip-receipt-button[data-machine-offline="true"] {
-  background: var(--destructive);
-  box-shadow: 0 1px 2px color-mix(in oklab, var(--destructive) 28%, transparent);
-}
-
-.xmatrix-app .app-mention-chip-receipt-button:focus-visible {
-  outline: 2px solid var(--ring);
-  outline-offset: 2px;
-}
-
-.xmatrix-app .app-mention-chip-receipt-popover {
-  position: absolute;
-  left: 0;
-  top: calc(100% + 0.45rem);
-  z-index: 20;
-  display: flex;
-  min-width: 9.5rem;
-  align-items: center;
-  justify-content: space-between;
-  gap: 0.75rem;
-  padding: 0.45rem 0.55rem;
-  border: 1px solid var(--border);
-  border-radius: 0.45rem;
-  background: var(--popover);
-  color: var(--popover-foreground);
-  box-shadow: 0 0.55rem 1.2rem color-mix(in oklab, var(--foreground) 16%, transparent);
-  font-size: 0.75rem;
-  line-height: 1.2;
-  white-space: nowrap;
-}
-
-.xmatrix-app .app-mention-chip-receipt-name {
-  max-width: 8rem;
-  overflow: hidden;
-  font-weight: 700;
-  text-overflow: ellipsis;
-}
-
-.xmatrix-app .app-mention-chip-receipt-state {
-  flex: none;
-  font-weight: 800;
-  color: oklch(0.54 0.12 235);
-}
-
-.xmatrix-app .app-mention-chip-receipt-state[data-read-state="unread"] {
-  color: oklch(0.54 0.1 82);
-}
-
-.xmatrix-app .app-mention-chip-receipt-state[data-read-state="unknown"] {
-  color: var(--muted-foreground);
 }
 
 /* Invocation status lives in the addressed phrase, independently of read receipts. */
@@ -5697,14 +5563,10 @@ html .xmatrix-app.xmatrix-app.app-hint-tooltip {
   background: color-mix(in oklab, var(--invocation-color) 12%, transparent);
   transition: background-color 160ms ease;
 }
-.xmatrix-app .app-mention-invocation[data-tone="waiting"],
-.app-invocation-popup[data-tone="waiting"] { --invocation-color: oklch(0.66 0.13 78); }
-.xmatrix-app .app-mention-invocation[data-tone="error"],
-.app-invocation-popup[data-tone="error"] { --invocation-color: var(--destructive); }
-.xmatrix-app .app-mention-invocation[data-tone="success"],
-.app-invocation-popup[data-tone="success"] { --invocation-color: oklch(0.6 0.12 155); }
-.xmatrix-app .app-mention-invocation[data-tone="neutral"],
-.app-invocation-popup[data-tone="neutral"] { --invocation-color: var(--muted-foreground); }
+.xmatrix-app .app-mention-invocation[data-tone="waiting"] { --invocation-color: oklch(0.66 0.13 78); }
+.xmatrix-app .app-mention-invocation[data-tone="error"] { --invocation-color: var(--destructive); }
+.xmatrix-app .app-mention-invocation[data-tone="success"] { --invocation-color: oklch(0.6 0.12 155); }
+.xmatrix-app .app-mention-invocation[data-tone="neutral"] { --invocation-color: var(--muted-foreground); }
 .xmatrix-app .app-mention-invocation:hover,
 .xmatrix-app .app-mention-invocation[data-popup-open] { background: color-mix(in oklab, var(--invocation-color) 20%, transparent); }
 .xmatrix-app .app-mention-invocation:focus-visible { outline: 2px solid var(--ring); outline-offset: 3px; }
@@ -5712,72 +5574,8 @@ html .xmatrix-app.xmatrix-app.app-hint-tooltip {
 .app-mention-invocation-status svg { width: .9em; height: .9em; }
 .app-mention-invocation-step[data-state="current"] { color: var(--invocation-color); font-weight: 650; }
 .app-mention-invocation-step[data-state="failed"] { color: var(--destructive); font-weight: 650; }
-.app-invocation-close { flex-shrink: 0; }
-.app-invocation-spinner { animation: invocation-spin 1.4s linear infinite; }
 @keyframes invocation-spin { to { transform: rotate(360deg); } }
-
-/* "Sending" on a message the server has not confirmed yet. Most sends are
-   confirmed within a few hundred milliseconds; the mark waits that long, so it
-   only appears on a send that is actually taking a while. */
-.xmatrix-app .app-message-sending {
-  animation: app-message-sending-in 160ms ease-out 700ms backwards;
-}
 @keyframes app-message-sending-in { from { opacity: 0; } }
-
-/* A message of the reader's own that did not go out. Its text steps back, since
-   it is not in the conversation, and the line under it leads with the filled
-   badge chat apps use for this: red "!" when the send failed, brass "?" when
-   nobody knows whether it was written. Its actions are links in the text's ink. */
-.xmatrix-app .app-message-unsent-body {
-  opacity: 0.5;
-}
-.xmatrix-app .app-message-unsent {
-  --app-unsent-ink: var(--m-ink-alert, var(--destructive));
-}
-.xmatrix-app .app-message-unsent[data-message-unsent="unconfirmed"] {
-  --app-unsent-ink: var(--m-ink-attention, var(--accent));
-}
-.xmatrix-app .app-message-unsent-ink {
-  color: var(--app-unsent-ink);
-}
-.xmatrix-app .app-message-unsent-badge {
-  display: inline-flex;
-  flex: none;
-  align-items: center;
-  justify-content: center;
-  width: 18px;
-  height: 18px;
-  border-radius: 999px;
-  background: var(--app-unsent-ink);
-  color: #fff;
-  font-size: 12px;
-  font-weight: 800;
-  line-height: 1;
-}
-.xmatrix-app .app-message-unsent-action {
-  text-decoration: underline;
-  text-underline-offset: 3px;
-  text-decoration-color: color-mix(in oklab, currentColor 35%, transparent);
-}
-.xmatrix-app .app-message-unsent-action:hover {
-  text-decoration-color: currentColor;
-}
-.xmatrix-app .app-message-unsent-action:focus-visible {
-  outline: 2px solid var(--ring);
-  outline-offset: 2px;
-  border-radius: 3px;
-}
-.app-invocation-positioner { z-index: 80; }
-.app-invocation-popup { --invocation-color: var(--primary); width: min(360px, calc(100vw - 24px)); max-height: var(--available-height); overflow-y: auto; padding: 18px; color: var(--foreground); font-size: 13px; line-height: 1.5; }
-.app-invocation-heading { display: flex; justify-content: space-between; gap: 12px; align-items: start; }
-.app-invocation-heading > div { min-width: 0; }
-.app-invocation-title { margin: 0; font-size: 14px; font-weight: 650; overflow-wrap: anywhere; }
-.app-invocation-machine { margin: 3px 0 0; color: var(--muted-foreground); font-size: 12px; overflow-wrap: anywhere; }
-.app-invocation-close { display: flex; align-items: center; justify-content: center; flex: none; width: 32px; height: 32px; border: 0; border-radius: 8px; background: transparent; color: inherit; cursor: pointer; }
-.app-invocation-close:hover { background: var(--accent); }
-.app-invocation-current { display: flex; gap: 8px; align-items: center; margin-top: 16px; }
-.app-invocation-current svg { color: var(--invocation-color); }
-.app-invocation-description { margin: 6px 0 12px; color: var(--muted-foreground); overflow-wrap: anywhere; }
 /* Completion rows are one flat bar across the panel, not a rounded pill
    floating inside it. The blanket `.app-composer button { border-radius: 999px }`
    rule would otherwise turn the selected fill into a capsule that stops short
@@ -5902,50 +5700,7 @@ html .xmatrix-app.xmatrix-app.app-hint-tooltip {
   }
 }
 
-.app-invocation-popup:has(.app-routing-board, .app-connector-receipt) { width: min(520px, calc(100vw - 24px)); }
-.app-routing-board { --invocation-color: var(--primary); display: grid; gap: 8px; margin: 4px 0 12px; }
-.app-routing-verdict { margin: 0; color: var(--foreground); font-size: 13px; line-height: 1.45; }
-.app-routing-rule { margin: 0; color: var(--muted-foreground); font-size: 12px; line-height: 1.45; }
-.app-routing-rows { display: grid; gap: 12px; }
-.app-routing-section { display: grid; gap: 4px; }
-.app-routing-section-title { margin: 0; font-size: 12px; font-weight: 650; }
-.app-routing-list { list-style: none; padding: 0; margin: 0; display: grid; gap: 4px; }
-.app-routing-row { display: grid; grid-template-columns: 1.5rem minmax(0, 1fr); column-gap: 8px; row-gap: 1px; align-items: start; padding: 8px; border-radius: 10px; }
-.app-routing-row[data-selected] { background: color-mix(in oklab, var(--invocation-color) 12%, transparent); box-shadow: inset 3px 0 0 var(--invocation-color); }
-.app-routing-row[data-excluded] { color: var(--muted-foreground); }
-.app-routing-rank { grid-row: 1 / span 3; padding-top: 1px; font-size: 11px; font-variant-numeric: tabular-nums; color: var(--muted-foreground); }
-.app-routing-name, .app-routing-meta, .app-routing-quota { grid-column: 2; }
-.app-routing-name { font-weight: 650; overflow-wrap: anywhere; }
-.app-routing-started { margin-left: 8px; color: var(--invocation-color); font-size: 11px; font-weight: 650; }
-.app-routing-meta { color: var(--muted-foreground); font-size: 11px; font-weight: 450; overflow-wrap: anywhere; }
-.app-routing-quota { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin-top: 3px; font-size: 11px; font-variant-numeric: tabular-nums; }
-.app-routing-reason { font-weight: 650; }
-.app-routing-meter { width: 4.5rem; height: 4px; border-radius: 999px; overflow: hidden; background: color-mix(in oklab, var(--muted-foreground) 28%, transparent); }
-.app-routing-meter > span { display: block; height: 100%; background: var(--invocation-color); }
-.app-routing-meter[data-quota="unknown"] { background: transparent; border: 1px dashed color-mix(in oklab, var(--muted-foreground) 55%, transparent); }
-.app-routing-row[data-excluded] .app-routing-meter > span { background: var(--muted-foreground); }
-.app-invocation-steps { list-style: none; padding: 12px 0; margin: 12px 0; border-block: 1px solid var(--border); }
-.app-invocation-steps li { position: relative; display: grid; grid-template-columns: 18px minmax(0, 1fr) auto; align-items: center; gap: 8px;
- padding-block: 4px; }
-.app-invocation-step-mark { width: 16px; height: 16px; display: flex; align-items: center; justify-content: center; border: 1px solid var(--border); border-radius: 50%; }
-.app-invocation-steps li[data-state="done"] > .app-invocation-step-mark { border-color: transparent; background: var(--accent); }
-.app-invocation-steps li[data-state="current"] { color: var(--invocation-color); font-weight: 650; }
-.app-invocation-steps li[data-state="current"] > .app-invocation-step-mark { border-color: var(--invocation-color); }
-.app-invocation-step-mark > span { width: 6px; height: 6px; border-radius: 50%; background: var(--invocation-color); }
-.app-invocation-step-time { font-size: 11px; color: var(--muted-foreground); font-variant-numeric: tabular-nums; }
-.app-invocation-step-note { color: var(--muted-foreground); font-weight: 400; }
-.app-invocation-code { margin: 8px 0 0; color: var(--muted-foreground); font-size: 11px; overflow-wrap: anywhere; }
-.app-invocation-retry { border: 0; padding: 9px 12px; margin-top: 12px; border-radius: 8px; background: var(--primary); color: var(--primary-foreground); font-weight: 600; cursor: pointer; }
-.app-invocation-retry:disabled { opacity: .6; cursor: wait; }
-/* A page call's way to its conversation: a quiet line under the steps, not a second action. */
-.app-invocation-open { display: block; border: 0; padding: 0; margin-top: 12px; background: none; color: var(--primary); font-weight: 600; cursor: pointer; }
-.app-invocation-open:hover { text-decoration: underline; }
-.app-invocation-reply-recovery { margin-top: 4px; padding-top: 8px; display: grid; gap: 8px; }
-.app-invocation-reply-recovery .app-invocation-description { margin: 0; }
-.app-invocation-reply-recovery .app-invocation-retry { margin-top: 0; width: 100%; }
-.app-invocation-action-error { color: var(--destructive); }
-@media (prefers-reduced-motion: reduce) { .app-invocation-spinner { animation: none; } .xmatrix-app .app-mention-invocation { transition: none; } }
-@media (pointer: coarse) { .app-invocation-close { width: 44px; height: 44px; } .app-invocation-retry { min-height: 44px; } }
+@media (prefers-reduced-motion: reduce) { .xmatrix-app .app-mention-invocation { transition: none; } }
 
 /* The label carries the whole `@` expression. It wraps inside the pill like
    the plain mention chip (`overflow-wrap: anywhere` from the base rule) and is
@@ -5955,87 +5710,11 @@ html .xmatrix-app.xmatrix-app.app-hint-tooltip {
    avatar box alone is placed. In an inline summon it takes the shared mention
    offset, like a person's avatar; in a flex summon it is centred on the line. */
 .xmatrix-app .app-mention-invocation .app-mention-chip-avatar { flex: none; align-self: center; line-height: 0; }
-.app-invocation-request { margin: 10px 0; color: var(--muted-foreground); font-size: 12px; }
-.app-invocation-request summary { cursor: pointer; }
-.app-invocation-request code { display: block; margin-top: 6px; overflow-wrap: anywhere; }
 
-.app-invocation-steps li[data-state="failed"] > .app-invocation-step-mark { border-color: var(--destructive); color: var(--destructive); }
-
-.app-invocation-popup { overscroll-behavior: contain; }
-
-/* --- A written summon ----------------------------------------------------- */
-/* `@auto repo:… harness:…` is the author's own text, so the chip carries
-   the whole expression as written, the same as every other invocation address.
-   It used to be taken apart and re-typeset — the mention and each condition
-   drawn as a separate hand-written `rounded bg-muted px-1 text-xs` pill, which
-   the blanket `span.rounded` rule in this file then gave the same 999px glass —
-   so a three-condition summon opened the message with four identical boxes and
-   nothing said which of them was being summoned.
-
-   Each condition is highlighted where it sits, key and value together. A
-   quieter key left a short field such as `effort:high` looking like prose
-   beside a long `repo:` value. The pair never breaks across lines; the spaces
-   between conditions are the break opportunities, and `.app-mention-chip`
-   already clones its pill across them. */
-/* The whole expression is one label, as it is in the routed chip: an inline
-   flex box lays its children out on a single line, so conditions left loose
-   inside it would run out of the bubble instead of wrapping between them. */
-.xmatrix-app .app-mention-summon-written {
-  cursor: default;
-}
-
-.xmatrix-app .app-mention-summon-written:hover {
-  background: color-mix(in oklab, var(--invocation-color) 12%, transparent);
-}
-
-/* A summon starting. Right after sending, xMatrix chooses where it runs: a light
-   band sweeps across the author's own words. The answer resolves in place — a
-   request lights into the routed chip; anything else settles back into prose
-   with a dotted underline that explains itself. */
-.xmatrix-app .app-mention-summon-written[data-reading="true"] {
-  --invocation-color: oklch(0.62 0.16 285);
-  background:
-    linear-gradient(100deg, transparent 20%, color-mix(in oklab, var(--invocation-color) 30%, transparent) 50%, transparent 80%) 0 0 / 220% 100% no-repeat,
-    color-mix(in oklab, var(--invocation-color) 10%, transparent);
-  animation: intent-reading-sweep 1.6s cubic-bezier(.45, 0, .25, 1) infinite;
-}
-.xmatrix-app .app-mention-summon-written[data-reading="true"] .app-intent-reading-label {
-  color: var(--invocation-color);
-  font-weight: 600;
-}
 @keyframes intent-reading-sweep {
   from { background-position: 120% 0, 0 0; }
   to { background-position: -120% 0, 0 0; }
 }
-
-.xmatrix-app .app-mention-intent-declined {
-  display: inline;
-  padding: 0;
-  margin: 0;
-  border: 0;
-  background: none;
-  font: inherit;
-  color: inherit;
-  cursor: help;
-  text-decoration: underline dotted color-mix(in oklab, var(--muted-foreground) 70%, transparent);
-  text-decoration-thickness: 1.5px;
-  text-underline-offset: .22em;
-  animation: intent-settle 320ms ease-out both;
-  transition: color 200ms ease, text-decoration-color 200ms ease;
-}
-.xmatrix-app .app-mention-intent-declined:hover,
-.xmatrix-app .app-mention-intent-declined[data-popup-open] {
-  color: var(--foreground);
-  text-decoration-color: var(--foreground);
-}
-.xmatrix-app .app-mention-intent-declined[data-launching="true"] {
-  text-decoration-style: solid;
-  text-decoration-color: oklch(0.72 0.16 70);
-  background: color-mix(in oklab, oklch(0.72 0.16 70) 18%, transparent);
-  border-radius: 6px;
-  animation: intent-relight 900ms ease-in-out infinite alternate;
-}
-.xmatrix-app .app-mention-intent-declined:focus-visible { outline: 2px solid var(--ring); outline-offset: 2px; border-radius: 4px; }
 @keyframes intent-settle {
   from { background: color-mix(in oklab, var(--primary) 14%, transparent); border-radius: 7px; }
   to { background: transparent; }
@@ -6044,20 +5723,6 @@ html .xmatrix-app.xmatrix-app.app-hint-tooltip {
   from { opacity: 0.62; }
   to { opacity: 1; }
 }
-
-.app-intent-reading { margin: 14px 0 10px; font-size: 13.5px; line-height: 1.55; }
-.app-intent-reading strong { font-weight: 650; }
-.app-intent-launch {
-  display: inline-flex; align-items: center; gap: 6px; margin: 0 0 10px; padding: 7px 12px;
-  border: 1px solid color-mix(in oklab, oklch(0.72 0.16 70) 45%, var(--border)); border-radius: 10px;
-  background: color-mix(in oklab, oklch(0.72 0.16 70) 12%, transparent); color: var(--foreground);
-  font: inherit; font-weight: 600; cursor: pointer; transition: background-color 160ms ease, transform 160ms ease;
-}
-.app-intent-launch:hover:not(:disabled) { background: color-mix(in oklab, oklch(0.72 0.16 70) 22%, transparent); }
-.app-intent-launch:active:not(:disabled) { transform: scale(.97); }
-.app-intent-launch:disabled { cursor: default; opacity: .8; }
-.app-intent-launch svg { color: oklch(0.68 0.16 70); }
-.app-intent-launch[data-state="launching"] [data-slot="animated-icon"] { animation: intent-zap 700ms ease-in-out infinite alternate; }
 @keyframes intent-zap { from { opacity: 0.72; transform: scale(1); } to { opacity: 1; transform: scale(1.25); } }
 
 /* The composer's editor (composer-editor.tsx): plain text in paragraphs, one per line. */
@@ -6090,80 +5755,17 @@ html .xmatrix-app.xmatrix-app.app-hint-tooltip {
 }
 /* What the draft knows before it is sent: a malformed summon. */
 .xmatrix-app .composer-textarea .app-mention-chip[data-invalid="true"] {
+  --chip-ink: var(--destructive);
   background: color-mix(in oklab, var(--chip-ink) var(--chip-fill, 14%), transparent);
   color: var(--chip-ink);
 }
-.xmatrix-app .composer-textarea .app-mention-chip[data-invalid="true"] { --chip-ink: var(--destructive); }
-.app-composer-hint-overlay { position: absolute; pointer-events: none; user-select: none; white-space: pre; }
-/* The empty composer's hint (composer-hints.ts), drawn where the text would start.
-   The words stay faint; the trigger they teach sits in the band it will become,
-   and @ wears the summon violet because typing it calls an Agent in. It starts
-   a hair after the caret, so the caret never touches the chip. */
-.app-composer-hint { margin-left: 0.18em; color: color-mix(in oklab, var(--muted-foreground) 55%, transparent); }
-.app-composer-hint[data-rotating="true"] { position: relative; display: inline-block; animation: composer-hint-in 420ms cubic-bezier(.2, .7, .2, 1) both; }
-/* Crossfade a fixed blur into the sharp ink while the hint rises. Changing
-   blur's radius on every frame rebuilt the workspace's compositing overlaps;
-   these fixed textures move and fade entirely on the compositor instead. */
-.app-composer-hint-sharp { display: inline-block; animation: composer-hint-sharpen 420ms cubic-bezier(.2, .7, .2, 1) both; }
-.app-composer-hint-blur {
-  position: absolute; inset: 0; pointer-events: none; opacity: 0; filter: blur(3px);
-  animation: composer-hint-soften 420ms cubic-bezier(.2, .7, .2, 1) both;
-}
-.app-composer-hint-trigger {
-  --hint-ink: var(--primary);
-  position: relative; isolation: isolate;
-  margin-right: 0.1em; padding: 0 0.28em; font-weight: 600;
-  color: color-mix(in oklab, var(--hint-ink) 75%, var(--muted-foreground));
-}
-/* The fill covers the font's box, exactly the span the caret covers, so chip,
-   caret and the trigger's glyph share one middle line. */
-.app-composer-hint-trigger::before {
-  content: ""; position: absolute; z-index: -1; inset: 0; border-radius: 0.3em;
-  background: color-mix(in oklab, var(--hint-ink) 9%, transparent);
-}
-.app-composer-hint[data-summon="true"] .app-composer-hint-trigger { --hint-ink: oklch(0.62 0.16 285); }
-.app-composer-hint[data-summon="true"] .app-composer-hint-trigger::before {
-  background: color-mix(in oklab, var(--hint-ink) 11%, transparent);
-}
-/* Keep the chip's fill and gradient static. Moving a separate clipped layer
-   preserves the glint without repainting a background-position every frame. */
-.app-composer-hint-sweep {
-  position: absolute; z-index: -1; inset: 0; overflow: hidden; border-radius: 0.3em;
-}
-.app-composer-hint-sweep::before {
-  content: ""; position: absolute; top: 0; bottom: 0; left: -168%; width: 240%;
-  background: linear-gradient(100deg, transparent 20%, color-mix(in oklab, var(--hint-ink) 26%, transparent) 50%, transparent 80%);
-  animation: composer-hint-summon 2.4s cubic-bezier(.45, 0, .25, 1) 300ms 1;
-}
-/* The composer's own caret (composer-editor.tsx draws it over the field):
-   a rounded 2px bar over the font's box that fades instead of snapping on and
-   off, in place of the native hairline. The native caret returns for IME
-   composition and on touch screens, where the system's handles depend on it. */
 .xmatrix-app .composer-textarea[data-soft-caret="true"] { caret-color: transparent !important; }
-.app-composer-caret {
-  position: absolute; left: 0; top: 0; width: 2px; border-radius: 999px;
-  background: color-mix(in oklab, var(--primary) 78%, transparent);
-  animation: composer-caret-blink 1.1s ease-in-out 500ms infinite;
-}
-.app-composer-caret[hidden] { display: none; }
 @keyframes composer-caret-blink { 0%, 40% { opacity: 1; } 55%, 85% { opacity: 0; } 100% { opacity: 1; } }
-@media (prefers-reduced-motion: reduce) {
-  .app-composer-caret { animation: none; }
-}
 @keyframes composer-hint-in { from { opacity: 0; transform: translateY(0.45em); } }
 @keyframes composer-hint-sharpen { from { opacity: 0; } to { opacity: 1; } }
 @keyframes composer-hint-soften { from { opacity: 1; } to { opacity: 0; } }
 @keyframes composer-hint-summon { from { transform: translateX(0); } to { transform: translateX(140%); } }
 @media (prefers-reduced-motion: reduce) {
-  .app-composer-hint[data-rotating="true"], .app-composer-hint-sharp { animation: none; }
-  .app-composer-hint-sweep, .app-composer-hint-blur { display: none; }
-}
-
-@media (prefers-reduced-motion: reduce) {
-  .xmatrix-app .app-mention-summon-written[data-reading="true"] { animation: none; background: color-mix(in oklab, var(--invocation-color) 14%, transparent); }
-  .xmatrix-app .app-mention-intent-declined,
-  .xmatrix-app .app-mention-intent-declined[data-launching="true"],
-  .app-intent-launch[data-state="launching"] [data-slot="animated-icon"],
   .xmatrix-app .app-summon-condition[data-jev-arriving="true"] { animation: none; }
 }
 
@@ -6813,53 +6415,12 @@ html[data-app-theme] .xmatrix-app.xmatrix-app.xmatrix-app :is(.app-tool-detail, 
   background: var(--app-ask-tint);
 }
 
-/* A setting card (settings-card.tsx), for a stopped command or an Agent: the receipt's own rounded slip of tinted
-   paper, without a rail (Daniel 2026-11-01: 圆角，左边竖条不要), its settings laid flat in it one row each,
-   divided by a hairline rather than nested in a second block. What is missing reads in the alert ink of its
-   dot and words; once the setting is in, both settle to the body's ink and the slip lightens. */
-.xmatrix-app .app-settings-card {
-  --app-settings-ink: var(--m-ink-alert, var(--destructive));
-  padding: 10px 14px 12px;
-  border-radius: 10px;
-  background: color-mix(in oklab, var(--foreground) 4.5%, transparent);
-}
-.xmatrix-app .app-settings-card[data-settings-card="settled"] {
-  --app-settings-ink: var(--foreground);
-  background: color-mix(in oklab, var(--foreground) 2.5%, transparent);
-}
-.xmatrix-app .app-settings-card-row {
-  padding-top: 8px;
-  border-top: 1px solid color-mix(in oklab, var(--foreground) 10%, transparent);
-}
-.xmatrix-app .app-settings-card-state { color: var(--app-settings-ink); }
 /* Paper all through (Daniel 2026-11-01: 纸面风格, no shadow): the card is a piece of the paper, so its
    controls take the paper's flat ink and hairline, and on it even the paper's faint lift is dropped. */
 html[data-app-theme] .xmatrix-app.xmatrix-app.xmatrix-app .app-settings-card:is(.app-tool-detail, .app-tool-list, .app-paper-card) :is(.app-action-secondary, .app-action-danger, [data-slot="button"]:not([data-variant="ghost"]):not([data-variant="default"]), button:is(.rounded, .rounded-md, .rounded-lg).border:not(.app-glass-select-trigger)):not(.app-material-wood-panel *, .app-admin-view *),
 html[data-app-theme] .xmatrix-app.xmatrix-app.xmatrix-app .app-settings-card:is(.app-tool-detail, .app-tool-list, .app-paper-card) :is(input:is([data-slot="input"], .border):not([type="file"]):not([type="checkbox"]):not([type="radio"]), textarea:is([data-slot="textarea"], .border), .app-glass-select-trigger):not(.border-0, .app-search-panel-input, .composer-textarea, .app-material-wood-panel *, .app-admin-view *) {
   box-shadow: 0 0 0 1px oklch(0.35 0.07 60 / 0.16) !important;
 }
-.xmatrix-app .app-settings-card-dot { width: 6px; height: 6px; border-radius: 999px; background: currentColor; }
-
-/* An App event (event-card.tsx: a payment, a canceled subscription) is the same rounded slip of tinted
-   paper as a setting card, with no rail. The slip's colour says how it ended (Daniel 2026-11-13:
-   加点颜色区分): green when money arrived, the alert red when someone has to act, plain paper for the
-   rest. The icon wears the same ink at full strength; the words stay in the body's ink. */
-.xmatrix-app .app-event-card {
-  --app-event-ink: var(--m-ink-settled, var(--muted-foreground));
-  padding: 10px 14px 11px;
-  border-radius: 10px;
-  background: color-mix(in oklab, var(--foreground) 4.5%, transparent);
-}
-.xmatrix-app .app-event-card[data-event-card="good"] {
-  --app-event-ink: oklch(0.55 0.14 152);
-  background: color-mix(in oklab, var(--app-event-ink) 11%, transparent);
-}
-.xmatrix-app .app-event-card[data-event-card="bad"] {
-  --app-event-ink: var(--m-ink-alert, var(--destructive));
-  background: color-mix(in oklab, var(--app-event-ink) 9%, transparent);
-}
-.xmatrix-app .app-event-card-icon { color: var(--app-event-ink); }
-.xmatrix-app .app-event-card-link { color: inherit; text-decoration: none; }
 
 /* A problem the reader can fix is a sheet of the paper, with the alert ink
    on its rail and its icon: it says something stopped, and the rest of the
@@ -6918,31 +6479,6 @@ html[data-app-theme] .xmatrix-app.xmatrix-app.xmatrix-app .app-problem-card.app-
   background: color-mix(in oklch, var(--foreground) 7%, var(--app-panel-paper, oklch(0.976 0.005 85)));
 }
 
-/* An App's page (connector-page.tsx) has one lead: the thing the reader has
-   to do now is a sheet of the same tinted paper as a problem card, square
-   like all paper; when something stopped it carries the problem card's alert
-   rail. Everything else on the page is the plain paper around it. */
-.xmatrix-app .app-connector-sheet {
-  padding: 18px 20px 20px;
-  border-radius: 0;
-  background: color-mix(in oklch, var(--foreground) 4%, var(--app-panel-paper, oklch(0.976 0.005 85)));
-}
-
-.xmatrix-app .app-connector-sheet[data-tone="alert"] {
-  box-shadow: inset 3px 0 0 var(--m-ink-alert, var(--destructive));
-}
-
-/* A value to paste elsewhere and Recent activity's audit list are slips of one
-   tint with rounded corners, each the full width of the part it is in so their
-   edges line up: the copy line carries its Copy inside, and the list's lines
-   are set apart by space rather than rules. */
-.xmatrix-app .app-connector-copy-line,
-.xmatrix-app .app-connector-audit {
-  border-radius: 10px;
-  background: color-mix(in oklch, var(--foreground) 5%, transparent);
-}
-.xmatrix-app .app-connector-audit { padding-block: 4px; }
-
 .xmatrix-app .app-ask-card[data-ask-card="open"],
 .xmatrix-app .app-channel-approvals {
   --app-ask-ink: var(--m-ink-attention, var(--accent));
@@ -6957,45 +6493,6 @@ html[data-app-theme] .xmatrix-app.xmatrix-app.xmatrix-app .app-problem-card.app-
    connector settings' own, not in the browser's blue. */
 .xmatrix-app .app-ask-card input:is([type="radio"], [type="checkbox"]) {
   accent-color: currentColor;
-}
-
-/* An answer the reader writes on an ask (norn-request-card.tsx) is written
-   on a strip of plain paper laid on the slip, not into a box (Daniel
-   2026-11-13: 这输入框太丑了, then 不要有边框): a pencil and the words, with the
-   composer's round Send at its end. The strip has no edge, but it is filled
-   with the paper's own colour so the field stands apart from the brass slip
-   around it (Daniel 2026-11-17: 这个输入框要有一个背景颜色区分). Until the reader
-   writes, the pencil and the words inviting an answer are in the card's brass,
-   at the weight of the line saying who asks (Daniel 2026-11-13: 根本看不出来需要你
-   写答案). */
-.xmatrix-app .app-ask-answer {
-  padding: 8px 8px 8px 12px;
-  border-radius: 10px;
-  background: var(--app-panel-paper, oklch(0.976 0.005 85));
-  cursor: text;
-}
-.xmatrix-app .app-ask-answer button { cursor: pointer; }
-.xmatrix-app .app-ask-answer textarea::placeholder {
-  color: var(--app-ask-ink);
-  font-weight: 700;
-  opacity: 1;
-}
-
-/* What a program asks is drawn as a message's words are, so a Page it names
-   is a link, but at the size of the line it stands in: the question's own
-   paragraph, and under it the rest of what the program wrote in the body's ink. */
-.xmatrix-app .app-ask-question :is(p, li) {
-  margin: 0;
-  font: inherit;
-  letter-spacing: inherit;
-}
-
-.xmatrix-app .app-ask-more {
-  margin-top: 6px;
-  color: var(--app-panel-ink, var(--foreground));
-  font-size: 14px;
-  line-height: 1.5;
-  overflow-wrap: anywhere;
 }
 
 html[data-app-theme] .xmatrix-app.xmatrix-app .app-ask-answer.app-ask-answer textarea {
@@ -7138,104 +6635,6 @@ html[data-app-theme] .xmatrix-app.xmatrix-app .app-tool-detail .app-liquid-glass
   content: none !important;
 }
 
-/* The pages a conversation touches, under the header like Slack's bookmarks:
-   the page in a line, what last changed there in small type below it. Plain
-   text on the paper with the page icon, no frame or fill until hovered. */
-/* A faintly deeper paper tint, no rule: the line belongs to the header, and
-   the message stream starts where the tint ends. */
-.xmatrix-app .conversation-page-bookmarks {
-  background: color-mix(in oklch, var(--foreground) 3%, var(--background));
-  scrollbar-width: none;
-}
-
-.xmatrix-app .conversation-page-bookmarks::-webkit-scrollbar {
-  display: none;
-}
-
-.xmatrix-app .conversation-page-bookmark {
-  display: flex;
-  flex: 1 1 0;
-  align-items: flex-start;
-  gap: 6px;
-  min-width: 13rem;
-  max-width: 22rem;
-  padding: 6px 8px;
-  border: 0;
-  border-radius: 8px;
-  background: transparent;
-  color: var(--foreground);
-  text-align: left;
-  cursor: pointer;
-  transition: background-color 120ms ease;
-}
-
-/* Hovered, a bookmark becomes a white control on the tint. */
-.xmatrix-app .conversation-page-bookmark:is(:hover, [data-popup-open]) {
-  background: white;
-}
-
-.xmatrix-app .conversation-page-bookmark:focus-visible {
-  outline: 2px solid var(--ring);
-  outline-offset: -2px;
-}
-
-.xmatrix-app .conversation-page-bookmark .app-page-reference-chip-icon {
-  flex: none;
-  width: 14px;
-  height: 14px;
-  margin: 3px 0 0;
-  color: var(--muted-foreground);
-}
-
-.xmatrix-app .conversation-page-bookmark .app-page-reference-chip-label {
-  display: flex;
-  flex: 1;
-  flex-direction: column;
-  gap: 1px;
-  min-width: 0;
-  overflow-wrap: normal;
-}
-
-.xmatrix-app .conversation-page-bookmark-head {
-  display: flex;
-  align-items: baseline;
-  gap: 8px;
-  min-width: 0;
-}
-
-.xmatrix-app :is(.conversation-page-bookmark-title, .conversation-page-bookmark-detail) {
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-
-.xmatrix-app .conversation-page-bookmark-title {
-  flex: 1;
-  min-width: 0;
-  font-size: 13px;
-  font-weight: 500;
-  line-height: 20px;
-}
-
-.xmatrix-app .conversation-page-bookmark-section {
-  color: var(--muted-foreground);
-  font-weight: 400;
-}
-
-.xmatrix-app .conversation-page-bookmark-detail {
-  color: var(--muted-foreground);
-  font-size: 12px;
-  line-height: 18px;
-}
-
-/* Who changed it and when: a quiet stamp at the end of the title line. */
-.xmatrix-app .conversation-page-bookmark-who {
-  flex: none;
-  color: var(--muted-foreground);
-  font-size: 11px;
-  white-space: nowrap;
-}
-
 /* Inline `page:<id>` and `channel:<id>` chips in messages: same capsule language
    as mentions, with a document or # icon instead of an avatar (设计规范: 前缀用图标). */
 .xmatrix-app .app-page-reference-chip {
@@ -7287,96 +6686,6 @@ html[data-app-theme] .xmatrix-app.xmatrix-app .app-tool-detail .app-liquid-glass
   overflow-wrap: anywhere;
 }
 
-/* A handoff, drawn as what it does: the work leaves one Agent and arrives at
-   the other. Both ends are ordinary invocation chips in their own tones; only
-   the arrow between them is the handoff's, and it carries the motion. */
-.xmatrix-app .app-mention-handoff {
-  display: inline-flex;
-  flex-wrap: wrap;
-  align-items: center;
-  gap: 0.2em 0.1em;
-  max-width: 100%;
-  vertical-align: baseline;
-  cursor: default;
-}
-
-/* Picks on the successor use the summon's inline flow. A flex row would
-   blockify that chip and stack the avatar, the picks and the status. */
-.xmatrix-app .app-mention-handoff:has(.app-summon-condition) {
-  display: inline;
-}
-.xmatrix-app .app-mention-handoff:has(.app-summon-condition) .app-handoff-arrow {
-  vertical-align: middle;
-}
-
-.xmatrix-app .app-handoff-arrow {
-  --invocation-color: var(--muted-foreground);
-  position: relative;
-  display: inline-flex;
-  flex: none;
-  align-self: center;
-  color: var(--invocation-color);
-}
-
-.xmatrix-app .app-handoff-arrow[data-tone="active"] { --invocation-color: var(--primary); }
-.xmatrix-app .app-handoff-arrow[data-tone="success"] { --invocation-color: oklch(0.6 0.12 155); }
-.xmatrix-app .app-handoff-arrow[data-tone="error"] { --invocation-color: var(--destructive); }
-
-.xmatrix-app .app-handoff-arrow svg {
-  width: 2.4em;
-  height: auto;
-  overflow: visible;
-  fill: none;
-  stroke: currentColor;
-  stroke-width: 1.5;
-  stroke-linecap: round;
-  stroke-linejoin: round;
-}
-
-.xmatrix-app .app-handoff-head {
-  position: absolute;
-  inset: 0;
-}
-
-.xmatrix-app .app-handoff-head svg { width: 100%; height: 100%; }
-
-/* The 38-unit track has 1.3-unit round caps. Its static clip holds a moving
-   HTML capsule: the old 10/40 normalized dash is 9.5 units plus those caps.
-   SVG stroke-dashoffset would repaint the message on every animation frame. */
-.xmatrix-app .app-handoff-comet-window {
-  position: absolute;
-  left: calc(2.4em * 0.7 / 44);
-  top: calc(2.4em * 4.7 / 44);
-  width: calc(2.4em * 40.6 / 44);
-  height: calc(2.4em * 2.6 / 44);
-  overflow: hidden;
-  border-radius: 999px;
-}
-
-.xmatrix-app .app-handoff-comet {
-  position: absolute;
-  inset-block: 0;
-  left: 0;
-  width: calc(2.4em * 12.1 / 44);
-  border-radius: inherit;
-  background: currentColor;
-  opacity: 0;
-}
-.xmatrix-app .app-handoff-arrow[data-tone="error"] .app-handoff-line { stroke-dasharray: 2 3; }
-
-/* In flight: a faint track, a bright comet running from one Agent to the
-   other, and a head that pulses as it lands. */
-.xmatrix-app .app-handoff-arrow[data-flowing="true"] .app-handoff-line { opacity: 0.3; }
-
-.xmatrix-app .app-handoff-arrow[data-flowing="true"] .app-handoff-comet {
-  opacity: 1;
-  animation: app-handoff-comet 1.3s cubic-bezier(0.5, 0, 0.25, 1) infinite;
-}
-
-.xmatrix-app .app-handoff-arrow[data-flowing="true"] .app-handoff-head {
-  animation: app-handoff-land 1.3s ease-out infinite;
-}
-
 @keyframes app-handoff-comet {
   from { transform: translateX(calc(2.4em * -9.5 / 44)); }
   to { transform: translateX(calc(2.4em * 38 / 44)); }
@@ -7386,54 +6695,6 @@ html[data-app-theme] .xmatrix-app.xmatrix-app .app-tool-detail .app-liquid-glass
   0%, 60% { opacity: 0.45; transform: translateX(0); }
   80% { opacity: 1; transform: translateX(3.409091%); }
   100% { opacity: 0.45; transform: translateX(0); }
-}
-
-@media (prefers-reduced-motion: reduce) {
-  .xmatrix-app .app-handoff-arrow[data-flowing="true"] .app-handoff-comet,
-  .xmatrix-app .app-handoff-arrow[data-flowing="true"] .app-handoff-head { animation: none; }
-}
-
-/* The ECG path is a static mask. Its moving, transparent break rides a
-   compositor transform inside that mask; animating SVG stroke-dashoffset
-   instead repainted the rail even when the whole workspace was idle. */
-.xmatrix-app .app-status-pulse {
-  position: relative;
-  display: inline-block;
-  flex: none;
-  vertical-align: middle;
-  mask-size: 100% 100%;
-  mask-repeat: no-repeat;
-  -webkit-mask-size: 100% 100%;
-  -webkit-mask-repeat: no-repeat;
-}
-
-.xmatrix-app .app-status-pulse::before {
-  content: "";
-  position: absolute;
-  inset: 0;
-  background: currentColor;
-}
-
-.xmatrix-app .app-status-pulse-sweep { display: none; }
-
-.xmatrix-app .app-status-pulse[data-live]::before { display: none; }
-
-.xmatrix-app .app-status-pulse[data-live] .app-status-pulse-sweep {
-  position: absolute;
-  display: block;
-  top: 0;
-  bottom: 0;
-  left: -140%;
-  width: 240%;
-  background: linear-gradient(to right,
-    currentColor 0% 46.666667%, transparent 46.666667% 53.333333%, currentColor 53.333333% 100%);
-  /* The whole trace is visible at frame zero before the first IO observation. */
-  transform: translateX(0);
-}
-
-@media (prefers-reduced-motion: reduce) {
-  .xmatrix-app .app-status-pulse[data-live]::before { display: block; }
-  .xmatrix-app .app-status-pulse[data-live] .app-status-pulse-sweep { display: none; animation: none; }
 }
 
 @keyframes launch-line-enter {
@@ -7468,16 +6729,6 @@ html[data-app-theme] .xmatrix-app.xmatrix-app .app-tool-detail .app-liquid-glass
   cursor: default;
 }
 
-.xmatrix-app .app-rail-update-window {
-  position: absolute;
-  inset: 0;
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  overflow: hidden;
-  border-radius: inherit;
-}
-
 @keyframes app-rail-update-in {
   from { opacity: 0; transform: scale(0.5); }
   to { opacity: 1; transform: scale(1); }
@@ -7496,60 +6747,6 @@ html[data-app-theme] .xmatrix-app.xmatrix-app .app-tool-detail .app-liquid-glass
 html[data-overlay-scrollbars]::-webkit-scrollbar,
 html[data-overlay-scrollbars] ::-webkit-scrollbar {
   display: none;
-}
-
-.overlay-scrollbars {
-  position: fixed;
-  inset: 0;
-  z-index: 2147483647;
-  overflow: hidden;
-  pointer-events: none;
-}
-
-.overlay-scrollbar-thumb {
-  position: absolute;
-  opacity: 0;
-  transition: opacity 0.2s ease-out;
-}
-
-.overlay-scrollbar-thumb[data-visible] {
-  opacity: 1;
-  transition-duration: 0s;
-  pointer-events: auto;
-}
-
-.overlay-scrollbar-thumb::before {
-  content: "";
-  position: absolute;
-  border-radius: 9999px;
-  background: oklch(0.3 0 0 / 0.42);
-  transition: width 0.12s ease-out, height 0.12s ease-out, background-color 0.12s ease-out;
-}
-
-.overlay-scrollbar-thumb[data-axis="y"]::before {
-  top: 0;
-  right: 2px;
-  bottom: 0;
-  width: 6px;
-}
-
-.overlay-scrollbar-thumb[data-axis="x"]::before {
-  right: 0;
-  bottom: 2px;
-  left: 0;
-  height: 6px;
-}
-
-.overlay-scrollbar-thumb[data-axis="y"]:is(:hover, [data-dragging])::before {
-  width: 9px;
-}
-
-.overlay-scrollbar-thumb[data-axis="x"]:is(:hover, [data-dragging])::before {
-  height: 9px;
-}
-
-.overlay-scrollbar-thumb:is(:hover, [data-dragging])::before {
-  background: oklch(0.3 0 0 / 0.58);
 }
 
 /* Explicitly registered animation hosts keep their geometry outside scrolling
@@ -7584,14 +6781,6 @@ html[data-overlay-scrollbars] ::-webkit-scrollbar {
     background: transparent !important;
   }
 
-  .xmatrix-app.xmatrix-app-shell .app-list-transition-band {
-    position: fixed;
-    inset: 0 0 auto 0;
-    height: var(--mobile-topbar-space);
-    z-index: calc(var(--z-nav) - 1);
-    pointer-events: none;
-  }
-
   /* The list's bar lies over the conversation's for the length of the change:
      clear, so the sign and glyphs under it show, and out of reach. */
   html[data-app-theme] .xmatrix-app.xmatrix-app.xmatrix-app.xmatrix-app-shell[data-list-transition] .app-topbar.app-list-transition-target {
@@ -7616,15 +6805,6 @@ html[data-overlay-scrollbars] ::-webkit-scrollbar {
     overflow: hidden !important;
   }
 
-}
-
-/* Nothing on either screen takes a tap until one of them is the screen again.
-   A shield over the page, not `pointer-events` on it: that one inherits, and
-   setting it would restyle every node the page has. */
-.xmatrix-app .app-list-transition-shield {
-  position: fixed;
-  inset: 0;
-  z-index: var(--z-toast);
 }
 
 /* The band of light that crosses the words saying what an Agent is doing, in

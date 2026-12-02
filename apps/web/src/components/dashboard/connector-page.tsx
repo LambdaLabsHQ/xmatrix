@@ -33,7 +33,7 @@ export function ConnectorBlock({ lead = false, tone = "plain", title, note, acti
   testId?: string;
 }) {
   return (
-    <section className={lead ? "app-connector-sheet" : "app-connector-section"} data-tone={lead ? tone : undefined}
+    <section className={lead ? "app-connector-sheet rounded-none bg-[color-mix(in_oklab,var(--foreground)_4%,var(--app-panel-paper,oklch(0.976_0.005_85)))] px-5 pt-[18px] pb-5 data-[tone=alert]:shadow-[inset_3px_0_0_var(--m-ink-alert,var(--destructive))]" : "app-connector-section"} data-tone={lead ? tone : undefined}
       data-testid={testId} aria-label={typeof title === "string" ? title : undefined}>
       <div className="flex min-h-7 min-w-0 items-center justify-between gap-3">
         <h3 className={cn("min-w-0 tracking-tight [overflow-wrap:anywhere]",
@@ -129,7 +129,7 @@ export function ConnectorAction({ className, children, ...props }: ButtonHTMLAtt
 export function ConnectorCopyLine({ value, label, display }: { value: string; label: string; display?: string }) {
   const [copied, setCopied] = useState(false);
   return (
-    <div className="app-connector-copy-line flex min-w-0 items-center gap-1 pr-1">
+    <div className="app-connector-copy-line rounded-[10px] bg-[color-mix(in_oklab,var(--foreground)_5%,transparent)] flex min-w-0 items-center gap-1 pr-1">
       <code className="min-w-0 flex-1 truncate bg-transparent px-3 py-1.5 font-mono text-[13px]">{display ?? value}</code>
       <ConnectorAction aria-label={`Copy ${label}`} title={`Copy ${label}`}
         onClick={() => void navigator.clipboard?.writeText(value).then(() => {

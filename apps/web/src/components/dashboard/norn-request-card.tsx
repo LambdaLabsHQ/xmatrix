@@ -160,10 +160,10 @@ export function NornRequestCard({ request, channelId, outcome, token, userId, re
       icon={<MessageCircleQuestion className="size-3.5" />}
       open={open}
       aside={open && !onHandleInSidePanel && decline}
-      question={<div className="app-ask-question">{render(asked)}</div>}
+      question={<div className="app-ask-question [&_:is(p,li)]:m-0 [&_:is(p,li)]:[font:inherit] [&_:is(p,li)]:[letter-spacing:inherit]">{render(asked)}</div>}
       detail={<>
         {request.delegatedBy && <div>{request.delegatedBy.replace(/^@/u, "")} delegated this to you: you answer it for them.</div>}
-        {more && <div className="app-ask-more">{render(more)}</div>}
+        {more && <div className="app-ask-more mt-1.5 text-[var(--app-panel-ink,var(--foreground))] text-[14px] leading-[1.5] [overflow-wrap:anywhere]">{render(more)}</div>}
         {request.context && <div className="whitespace-pre-wrap [overflow-wrap:anywhere]">{request.context}</div>}
         {request.by && !outcome && sent === null && <div>Closes {new Date(request.by).toLocaleString()}. {request.otherwise
           ? `Without an answer by then: ${request.otherwise}.` : "Without an answer by then it counts as no reply."}</div>}
@@ -236,7 +236,7 @@ export function NornRequestCard({ request, channelId, outcome, token, userId, re
             </div>
           )}
           {writing && (
-            <div className="app-ask-answer flex min-w-0 items-start gap-3">
+            <div className="app-ask-answer rounded-[10px] bg-[var(--app-panel-paper,oklch(0.976_0.005_85))] py-2 pr-2 pl-3 cursor-text [&_button]:cursor-pointer [&_textarea::placeholder]:text-[var(--app-ask-ink)] [&_textarea::placeholder]:font-bold [&_textarea::placeholder]:opacity-100 flex min-w-0 items-start gap-3">
               <span className="app-tool-state-icon mt-[3px]" data-state={words.trim() ? "running" : "attention"} aria-hidden="true">
                 <Pencil className="size-4" />
               </span>

@@ -90,7 +90,7 @@ export function ConnectorActivity({ executions, members, loading, error, credent
           <AnimatedIcon icon={RefreshCw} className={cn("size-3.5", loading && "animate-spin")} /> Refresh
         </ConnectorAction>
       )}>
-      <ConnectorRows className={executions.length ? "app-connector-audit" : undefined}>
+      <ConnectorRows className={executions.length ? "app-connector-audit rounded-[10px] bg-[color-mix(in_oklab,var(--foreground)_5%,transparent)] py-1" : undefined}>
         {executions.map((execution) => (
           <ExecutionRow key={execution.id} execution={execution} members={members} credentials={credentials}
             onRefresh={onRefresh} onReconnect={onReconnect} />

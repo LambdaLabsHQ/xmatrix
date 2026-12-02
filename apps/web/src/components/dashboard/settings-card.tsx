@@ -209,7 +209,7 @@ export function SettingsCard({ channelId, messageId, sequence, token, userId, ag
   const error = userErrorMessage(make.error, "Couldn't save the setting");
   const makeOne: Make = (address, value) => make.mutateAsync({ address, value });
   return (
-    <section className="app-paper-card app-settings-card mt-2 w-full max-w-2xl" data-settings-card={view.satisfied ? "settled" : "open"}
+    <section className="app-paper-card app-settings-card [--app-settings-ink:var(--m-ink-alert,var(--destructive))] rounded-[10px] px-[14px] pt-[10px] pb-[12px] bg-[color-mix(in_oklab,var(--foreground)_4.5%,transparent)] data-[settings-card=settled]:[--app-settings-ink:var(--foreground)] data-[settings-card=settled]:bg-[color-mix(in_oklab,var(--foreground)_2.5%,transparent)] mt-2 w-full max-w-2xl" data-settings-card={view.satisfied ? "settled" : "open"}
       aria-label={heading(view.settings, view.satisfied, copy)}>
       {asked !== undefined ? (
         <div data-settings-request="">
@@ -225,15 +225,15 @@ export function SettingsCard({ channelId, messageId, sequence, token, userId, ag
       {view.settings.map((setting) => {
         const Control = CONTROLS[setting.control];
         return (
-          <div key={setting.address} className="app-settings-card-row mt-2" data-setting={setting.address}>
+          <div key={setting.address} className="app-settings-card-row mt-2 border-t border-[color-mix(in_oklab,var(--foreground)_10%,transparent)] pt-2" data-setting={setting.address}>
             <div className="flex items-center gap-3">
               <div className="min-w-0 flex-1">
                 <p className="text-[13.5px] font-medium">{setting.control === "adopt" ? copy.preApprovalsLabel(setting.label) : setting.label}</p>
                 <p className="truncate font-mono text-[11.5px] text-muted-foreground">{setting.address}</p>
               </div>
-              <span className="app-settings-card-state inline-flex items-center gap-1.5 text-[12.5px] font-semibold"
+              <span className="app-settings-card-state text-[var(--app-settings-ink)] inline-flex items-center gap-1.5 text-[12.5px] font-semibold"
                 data-settled={setting.satisfied ? "true" : "false"} role="status">
-                <span aria-hidden="true" className="app-settings-card-dot" />{make.isPending && make.variables?.address === setting.address
+                <span aria-hidden="true" className="app-settings-card-dot size-1.5 rounded-full bg-current" />{make.isPending && make.variables?.address === setting.address
                   ? copy.checking : stateWord(setting, copy)}
               </span>
             </div>
