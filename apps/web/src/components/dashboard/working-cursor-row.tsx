@@ -4,7 +4,7 @@ import type { ReactNode } from "react";
 import type { FaceOf, WorkingPresenceRecord } from "@xmatrix/protocol";
 import { ChevronDown, ChevronUp } from "lucide-react";
 import { Face } from "./face";
-import { noticeClass, statusInkClass } from "@/components/ui/status-tone";
+import { statusInkClass } from "@/components/ui/status-tone";
 import { cn } from "@/lib/utils";
 import {
   formatWorkingCursorAction,
@@ -106,9 +106,9 @@ export function WorkingCursorRow({
       data-block-id={record.blockId ?? undefined}
       data-waiting-on-viewer={waitingOnMe ? "true" : undefined}
       className={cn(
-        "group flex h-10 w-full max-w-full min-w-0 items-center gap-1.5 overflow-hidden rounded-lg px-1.5 transition-colors",
+        "group flex h-10 w-full max-w-full min-w-0 items-center gap-1.5 overflow-hidden rounded-lg px-2 shadow-none transition-colors",
         waitingOnMe
-          ? noticeClass("attention")
+          ? "bg-[color-mix(in_oklch,oklch(0.76_0.095_75)_16%,var(--background))] hover:bg-[color-mix(in_oklch,oklch(0.76_0.095_75)_22%,var(--background))]"
           : "hover:bg-foreground/[0.04]",
         className,
       )}
@@ -138,7 +138,7 @@ export function WorkingCursorRow({
             aria-hidden="true"
             className={cn(
               "size-2 shrink-0 rounded-full",
-              waitingOnMe ? "bg-current" : "bg-primary animate-pulse",
+              waitingOnMe ? "bg-[var(--m-ink-attention,var(--accent))]" : "bg-primary animate-pulse",
             )}
           />
         ))}
