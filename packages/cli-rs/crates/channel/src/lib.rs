@@ -2888,15 +2888,23 @@ fn command_result_lines(result: Option<&serde_json::Value>) -> Vec<String> {
             text(control, "target").unwrap_or_default()
         );
         let outcome = match text(control, "status").as_deref() {
-            Some("switched") => format!(
-                "{} {}",
-                if control.get("onWake").and_then(serde_json::Value::as_bool) == Some(true) {
-                    "asleep; starts when it wakes on"
-                } else {
-                    "switched to"
-                },
-                text(control, "selected").unwrap_or_default()
-            ),
+            Some("switched") => text(control, "summary").unwrap_or_else(|| {
+                format!(
+                    "{} {}",
+                    if control.get("onWake").and_then(serde_json::Value::as_bool) == Some(true) {
+                        "asleep; starts when it wakes on"
+                    } else if control
+                        .get("nextTurn")
+                        .and_then(serde_json::Value::as_bool)
+                        == Some(true)
+                    {
+                        "next turn:"
+                    } else {
+                        "switched to"
+                    },
+                    text(control, "selected").unwrap_or_default()
+                )
+            }),
             Some("catalog") => {
                 let options = control
                     .get("options")
@@ -2935,10 +2943,12 @@ fn command_result_lines(result: Option<&serde_json::Value>) -> Vec<String> {
                 }
             }
             Some("no_instance") => "not applied: no such running Instance".to_string(),
-            Some("error") => format!(
-                "not applied: {}",
-                text(control, "message").unwrap_or_default()
-            ),
+            Some("error") => text(control, "summary").unwrap_or_else(|| {
+                format!(
+                    "not applied: {}",
+                    text(control, "message").unwrap_or_default()
+                )
+            }),
             other => other.unwrap_or("unknown").to_string(),
         };
         lines.push(format!("{statement}: {outcome}"));
@@ -3925,6 +3935,8 @@ mod tests {
                   "usedUp": [{ "option": "high", "resetsAt": "2026-11-19T18:00:00.000Z" }] },
                 { "kind": "effort", "target": "claude:9", "status": "no_instance" },
                 { "kind": "model", "target": "claude:4", "status": "switched", "selected": "fable", "onWake": true },
+                { "kind": "model", "target": "claude:5", "status": "switched", "selected": "opus", "nextTurn": true, "summary": "下一轮起用 opus" },
+                { "kind": "model", "target": "claude:6", "status": "error", "message": "已取消，仍是 sonnet（被后一条切换取代）", "summary": "已取消，仍是 sonnet（被后一条切换取代）" },
             ],
             "notes": [{ "id": "n-1", "text": "It closed without an answer.", "at": "2026-11-16T20:30:00Z" }],
         }));
@@ -3943,6 +3955,14 @@ mod tests {
         );
         assert!(
             output.contains("  [result] /model @claude:4: asleep; starts when it wakes on fable\n"),
+            "{output}"
+        );
+        assert!(
+            output.contains("  [result] /model @claude:5: 下一轮起用 opus\n"),
+            "{output}"
+        );
+        assert!(
+            output.contains("  [result] /model @claude:6: 已取消，仍是 sonnet（被后一条切换取代）\n"),
             "{output}"
         );
         assert!(
