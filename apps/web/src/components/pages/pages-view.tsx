@@ -25,6 +25,7 @@ import {
 import type { PageBlameSource } from "./page-blame";
 import { cn } from "@/lib/utils";
 import { PageDocumentSkeleton } from "@/components/dashboard/view-skeletons";
+import { CodexVoiceControl } from "@/components/voice/codex-voice-control";
 import { Face } from "@/components/dashboard/face";
 import { useMessageReferenceCatalog } from "@/components/dashboard/message-reference-catalog";
 import { useRealtimeChannelsSelection } from "@/components/dashboard/realtime-channels";
@@ -909,6 +910,14 @@ function PagesView({
   const historyRail = <PageHistoryRail history={history} fold={!roomy} conversationName={conversationName} onOpenConversation={openConversation} />;
   const controls = (
     <>
+      {!pending && page && (
+        <CodexVoiceControl
+          spaceId={spaceId}
+          containerKind="page"
+          containerId={page.pageId}
+          containerTitle={pageTitleLine(document.data?.body ?? "")?.title || page.title || "Page"}
+        />
+      )}
       {mode === "page" && drawn && changeList.length > 0 && (
         <Button variant="ghost" size="sm" aria-pressed={changesOpen} title="Changes since you opened this page" onClick={() => setChangesOpen((o) => !o)}>
           <Undo2 /> Changes

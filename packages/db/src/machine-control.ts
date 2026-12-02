@@ -8,7 +8,8 @@ import {
   MACHINE_WORKTREE_ACTION_CAPABILITY, parseWorktreeActionRequest, parseWorktreeActionResult, WORKTREE_ACTION_CLAIM_TTL_MS,
   MACHINE_TEXT_TASK_CAPABILITY, parseTextTaskRequest, parseTextTaskResult, TEXT_TASK_CLAIM_TTL_MS,
   MACHINE_SLEEP_CAPABILITY, MACHINE_LOG_EXCERPT_CAPABILITY, parseLogExcerptRequest, parseLogExcerptResult,
-  LOG_EXCERPT_CLAIM_TTL_MS, machineNotAnsweringDetail, parseMachineCliUpdateStatus, stableMachineDaemonId,
+  LOG_EXCERPT_CLAIM_TTL_MS, MACHINE_CODEX_VOICE_CAPABILITY, parseCodexVoiceRequest, parseCodexVoiceResult,
+  CODEX_VOICE_CLAIM_TTL_MS, machineNotAnsweringDetail, parseMachineCliUpdateStatus, stableMachineDaemonId,
   sha256Hex, type MachineResourceObservation } from "@xmatrix/protocol";
 import { commandDigest as digest, commandJson as stable } from "./command-digest.js";
 
@@ -30,7 +31,7 @@ const ACTIONS = new Set(["enroll", "connect", "report", "unregister", "issue", "
   "renew", "complete", "retry", "failed-deliver", "confirm-online", "migration_preflight", "migration_fence",
   "recover_connect", "activation_begin", "activation_prepare", "activation_advance"]);
 const COMMAND_TYPES = new Set(["spawn", "stop", "cleanup", "request_resolve", "recover_reply", "quota_probe",
-  "harness_action", "worktree_action", "text_task", "sleep", "log_excerpt"]);
+  "harness_action", "worktree_action", "text_task", "sleep", "log_excerpt", "codex_voice"]);
 const RESULT_TYPES: Record<string, string> = {
   spawn: "machine_spawn_result", stop: "machine_stop_result",
   recover_reply: "machine_recover_reply_result",
@@ -40,6 +41,7 @@ const RESULT_TYPES: Record<string, string> = {
   text_task: "machine_text_task_result",
   sleep: "machine_sleep_result",
   log_excerpt: "machine_log_excerpt_result",
+  codex_voice: "machine_codex_voice_result",
   cleanup: "machine_worktree_cleanup_result", request_resolve: "machine_request_resolve_result",
 };
 const REPLAY_TTL_MS = 30 * 24 * 60 * 60 * 1_000;
@@ -428,6 +430,14 @@ const PARSED_RESULTS: Record<string, {
     parse: (issued, payload) => {
       parseLogExcerptRequest(issued);
       parseLogExcerptResult(payload.result);
+    },
+  },
+  codex_voice: {
+    keys: ["type", "requestId", "result", "relayLease"],
+    message: "Codex voice result differs from the issued command",
+    parse: (issued, payload) => {
+      const request = parseCodexVoiceRequest(issued);
+      parseCodexVoiceResult(payload.result, { sessionId: request.sessionId, action: request.action });
     },
   },
   text_task: {
@@ -1319,6 +1329,20 @@ export class PostgresMachineControlRepository {
         MACHINE_LOG_EXCERPT_CAPABILITY, "log_excerpt_unavailable",
         "Update this machine's xMatrix daemon before reading its logs from here");
     }
+    if (commandType === "codex_voice") {
+      try {
+        const request = parseCodexVoiceRequest(payload);
+        if (payload.type !== "machine_codex_voice" || request.requestId !== controlId ||
+            Object.keys(payload).some(key => !["type", "requestId", "sessionId", "action", "sdpOffer", "voice", "instructions", "initialItems", "role", "text"].includes(key))) {
+          throw new Error("Invalid Codex voice envelope");
+        }
+      } catch {
+        throw new MachineControlError("invalid_codex_voice", 400, "Codex voice request is invalid");
+      }
+      await requireOnlineDaemonCapability(tx, ownerUserId, machineId, "machine_codex_voice_daemon_v1",
+        MACHINE_CODEX_VOICE_CAPABILITY, "codex_voice_unavailable",
+        "Update this machine's xMatrix daemon before starting Codex voice");
+    }
     if (commandType === "worktree_action") {
       try {
         const action = parseWorktreeActionRequest(payload);
@@ -1359,7 +1383,8 @@ export class PostgresMachineControlRepository {
         : commandType === "harness_action" ? HARNESS_ACTION_CLAIM_TTL_MS
           : commandType === "worktree_action" ? WORKTREE_ACTION_CLAIM_TTL_MS
             : commandType === "text_task" ? TEXT_TASK_CLAIM_TTL_MS
-              : commandType === "log_excerpt" ? LOG_EXCERPT_CLAIM_TTL_MS : COMMAND_TTL_MS)).toISOString()], maxRows: 1 });
+              : commandType === "log_excerpt" ? LOG_EXCERPT_CLAIM_TTL_MS
+                : commandType === "codex_voice" ? CODEX_VOICE_CLAIM_TTL_MS : COMMAND_TTL_MS)).toISOString()], maxRows: 1 });
     if (!rows[0]) throw new MachineControlError("machine_command_exists", 409,
       "Machine command already exists");
     if (commandType === "spawn" || commandType === "stop" &&
@@ -1595,7 +1620,7 @@ export class PostgresMachineControlRepository {
     const leaseMs = Math.min(integer(input.leaseMs ?? 30_000, "leaseMs", 1), 60_000);
     const leaseOwner = `machine-daemon:${String(current.owner_user_id)}:${String(current.machine_id)}:epoch:${connectionEpoch}`;
     const unansweredRunChannelIds = await this.failUnansweredCommands(tx, current, connectionEpoch);
-    const rows = await tx.query<QueryResultRow>({ name: "machine_control_claim_candidates_v12", text: `SELECT
+    const rows = await tx.query<QueryResultRow>({ name: "machine_control_claim_candidates_v13", text: `SELECT
       command.command_id,command.command_type,
       CASE WHEN command.command_type='spawn' AND launch.launch_id IS NOT NULL
         THEN command.payload_json || jsonb_build_object(
@@ -1626,11 +1651,13 @@ export class PostgresMachineControlRepository {
         AND (command.command_type<>'text_task' OR $12::boolean)
         AND (command.command_type<>'sleep' OR $13::boolean)
         AND (command.command_type<>'log_excerpt' OR $17::boolean)
+        AND (command.command_type<>'codex_voice' OR $18::boolean)
       ORDER BY command.created_at,command.command_id LIMIT 5
       FOR UPDATE OF command SKIP LOCKED`, values: [current.owner_user_id, current.machine_id, types, Array.isArray(current.capabilities_json) && current.capabilities_json.includes("machine_quota_probe_v2"), String(connectionEpoch), Array.isArray(current.capabilities_json) && current.capabilities_json.includes(MACHINE_HARNESS_ACTION_CAPABILITY), Array.isArray(current.capabilities_json) && current.capabilities_json.includes(MACHINE_HARNESS_CURSOR_LAUNCHER_CAPABILITY), Array.isArray(current.capabilities_json) && current.capabilities_json.includes(MACHINE_HARNESS_UNINSTALL_CAPABILITY), Array.isArray(current.capabilities_json) && current.capabilities_json.includes(MACHINE_HARNESS_RELEASE_CAPABILITY), Array.isArray(current.capabilities_json) && current.capabilities_json.includes(MACHINE_HARNESS_LOGIN_CAPABILITY), Array.isArray(current.capabilities_json) && current.capabilities_json.includes(MACHINE_WORKTREE_ACTION_CAPABILITY), Array.isArray(current.capabilities_json) && current.capabilities_json.includes(MACHINE_TEXT_TASK_CAPABILITY), Array.isArray(current.capabilities_json) && current.capabilities_json.includes(MACHINE_SLEEP_CAPABILITY), LEASE_RENEW_SKEW_MS,
         Array.isArray(current.capabilities_json) && current.capabilities_json.includes(MACHINE_HARNESS_CHECK_CAPABILITY),
         Array.isArray(current.capabilities_json) && current.capabilities_json.includes(MACHINE_HARNESS_QUOTA_ACCESS_CAPABILITY),
-        Array.isArray(current.capabilities_json) && current.capabilities_json.includes(MACHINE_LOG_EXCERPT_CAPABILITY)],
+        Array.isArray(current.capabilities_json) && current.capabilities_json.includes(MACHINE_LOG_EXCERPT_CAPABILITY),
+        Array.isArray(current.capabilities_json) && current.capabilities_json.includes(MACHINE_CODEX_VOICE_CAPABILITY)],
     maxRows: 5 });
     const commands = [];
     for (const row of rows) {

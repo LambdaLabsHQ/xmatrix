@@ -9,6 +9,7 @@ export type {
 export * from "./harness-management.js";
 export * from "./worktree-management.js";
 export * from "./text-task.js";
+export * from "./codex-voice.js";
 export * from "./page-co-writing.js";
 export * from "./discussion-head.js";
 export * from "./browser-page.js";

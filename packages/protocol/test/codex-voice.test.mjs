@@ -1,0 +1,85 @@
+import assert from "node:assert/strict";
+import { test } from "node:test";
+import {
+  isCodexVoiceRequestId,
+  isCodexVoiceSessionId,
+  parseCodexVoiceRequest,
+  parseCodexVoiceResult,
+} from "../dist/index.js";
+
+const requestId = "voice:00000000-0000-4000-8000-000000000001";
+const sessionId = "00000000-0000-4000-8000-000000000002";
+
+test("codex voice request parser validates start, append_context, and stop payloads", () => {
+  assert.equal(isCodexVoiceRequestId(requestId), true);
+  assert.equal(isCodexVoiceRequestId("logs:00000000-0000-4000-8000-000000000001"), false);
+  assert.equal(isCodexVoiceSessionId(sessionId), true);
+
+  const start = parseCodexVoiceRequest({
+    type: "machine_codex_voice",
+    requestId,
+    sessionId,
+    action: "start",
+    sdpOffer: "v=0\r\no=- 1 1 IN IP4 127.0.0.1\r\n",
+    voice: "marin",
+    instructions: "Help navigate the document.",
+    initialItems: [{ role: "developer", text: "Outline" }],
+  });
+  assert.equal(start.action, "start");
+  assert.equal(start.voice, "marin");
+
+  const append = parseCodexVoiceRequest({
+    requestId,
+    sessionId,
+    action: "append_context",
+    role: "developer",
+    text: "User scrolled to section 2.",
+  });
+  assert.equal(append.action, "append_context");
+
+  const stop = parseCodexVoiceRequest({ requestId, sessionId, action: "stop" });
+  assert.deepEqual(stop, { requestId, sessionId, action: "stop" });
+
+  for (const invalid of [
+    { requestId: "bad", sessionId, action: "stop" },
+    { requestId, sessionId: "bad", action: "stop" },
+    { requestId, sessionId, action: "start", sdpOffer: "   " },
+    { requestId, sessionId, action: "start", sdpOffer: "x".repeat(70_000) },
+    { requestId, sessionId, action: "append_context", role: "system", text: "hi" },
+    { requestId, sessionId, action: "unknown" },
+  ]) {
+    assert.throws(() => parseCodexVoiceRequest(invalid));
+  }
+});
+
+test("codex voice result parser enforces action, status, and session binding", () => {
+  const ready = parseCodexVoiceResult(
+    {
+      sessionId,
+      action: "start",
+      status: "ready",
+      sdpAnswer: "v=0\r\n",
+      threadId: "thread-1",
+    },
+    { sessionId, action: "start" },
+  );
+  assert.equal(ready.status, "ready");
+  assert.equal(ready.sdpAnswer, "v=0\r\n");
+
+  assert.equal(
+    parseCodexVoiceResult(
+      { sessionId, action: "stop", status: "stopped" },
+      { sessionId, action: "stop" },
+    ).status,
+    "stopped",
+  );
+
+  for (const invalid of [
+    { sessionId, action: "start", status: "ready" },
+    { sessionId, action: "stop", status: "ready", sdpAnswer: "v=0" },
+    { sessionId, action: "start", status: "failed" },
+    { sessionId: "00000000-0000-4000-8000-000000000099", action: "start", status: "ready", sdpAnswer: "v=0" },
+  ]) {
+    assert.throws(() => parseCodexVoiceResult(invalid, { sessionId, action: "start" }));
+  }
+});

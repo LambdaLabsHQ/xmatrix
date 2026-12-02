@@ -83,6 +83,7 @@ fn command_admission_report(command: &MachineDaemonCommand) -> error::Result<Mac
             ..
         } => (request_id.clone(), None, Some(channel_id.clone())),
         MachineDaemonCommand::MachineLogExcerpt { request_id, .. }
+        | MachineDaemonCommand::MachineCodexVoice { request_id, .. }
         | MachineDaemonCommand::MachineQuotaProbe { request_id, .. }
         | MachineDaemonCommand::MachineHarnessAction { request_id, .. }
         | MachineDaemonCommand::MachineTextTask { request_id, .. }
@@ -2083,6 +2084,8 @@ pub(crate) const DAEMON_CAPABILITIES: &[&str] = &[
     "machine_worktree_action_v1",
     // The owner previews a redacted tail of this daemon's log for a support handoff.
     "machine_log_excerpt_v1",
+    // Full-duplex live voice negotiated through this machine's signed-in Codex app-server.
+    "machine_codex_voice_v1",
     // A spawn's prompt bundle may carry further official texts by name.
     "bootstrap_prompt_texts_v1",
     // The daemon keeps the Hub's harness registry and uses it over its compiled copy.
@@ -2523,6 +2526,7 @@ async fn run_daemon_connection(
                             MachineDaemonCommand::MachineTextTask { .. } => "report text task result",
                             MachineDaemonCommand::MachineSleepAgent { .. } => "report sleep result",
                             MachineDaemonCommand::MachineLogExcerpt { .. } => "report log excerpt",
+                            MachineDaemonCommand::MachineCodexVoice { .. } => "report codex voice result",
                             MachineDaemonCommand::MachineWorktreeAction { .. } => "report worktree action result",
                             MachineDaemonCommand::MachineSpawnAgent { .. }
                             | MachineDaemonCommand::MachineStopAgent { .. } => continue,
@@ -2599,6 +2603,35 @@ async fn run_daemon_connection(
                                 MachineDaemonCommand::MachineLogExcerpt { request_id, relay_lease } => {
                                     let result = crate::runtime_daemon_log_excerpt::read_redacted_daemon_log().await;
                                     Some(MachineDaemonReport::MachineLogExcerptResult { request_id, result, relay_lease })
+                                }
+                                MachineDaemonCommand::MachineCodexVoice {
+                                    request_id,
+                                    session_id,
+                                    action,
+                                    sdp_offer,
+                                    voice,
+                                    instructions,
+                                    initial_items,
+                                    role,
+                                    text,
+                                    relay_lease,
+                                } => {
+                                    let result = crate::runtime_daemon_codex_voice::execute(
+                                        session_id,
+                                        action,
+                                        sdp_offer,
+                                        voice,
+                                        instructions,
+                                        initial_items,
+                                        role,
+                                        text,
+                                    )
+                                    .await;
+                                    Some(MachineDaemonReport::MachineCodexVoiceResult {
+                                        request_id,
+                                        result,
+                                        relay_lease,
+                                    })
                                 }
                                 MachineDaemonCommand::MachineWorktreeAction { .. } => {
                                     let live_cwds: std::collections::HashSet<std::path::PathBuf> = run_registry
