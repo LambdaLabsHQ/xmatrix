@@ -5,6 +5,7 @@ import { HUB_ROUTES } from "@xmatrix/protocol";
 import { compileCommonJsSourceModule } from "./support/commonjs-source-module.mjs";
 import { teamsSource } from "../src/connectors/teams-events.ts";
 
+const groupModule = await compileCommonJsSourceModule(new URL("../src/index-routes-group-link.ts", import.meta.url));
 const compiled = await compileCommonJsSourceModule(new URL("../src/index-routes-teams.ts", import.meta.url));
 const room = "room-" + "a".repeat(64);
 function endpoint(state = {}) {
@@ -28,6 +29,7 @@ function endpoint(state = {}) {
       }),
     },
   };
+  dependencies["./index-routes-group-link"] = groupModule(name => dependencies[name]);
   const app = new Hono(); compiled(name => dependencies[name]).registerTeamsRoutes(app);
   return { effects, request: (method, body = {}) => app.request(HUB_ROUTES.space_app_connection_teams_link("space"), {
     method, ...(method === "GET" ? {} : { body: typeof body === "string" ? body : JSON.stringify(body) }) }, {}) };

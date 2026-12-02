@@ -50,7 +50,6 @@ import { InvalidAuthTokenError, verifyAuthToken, type AgentRunPrincipal, type Au
 import { relayRuntimeCellsForOwners } from "../relay-authority-locator";
 import type { Env } from "../types";
 import {
-  AGENT_INSTANCE_AUTHORITY_REQUIRED_CAPABILITIES,
   AgentInstanceReconnectRequiredError,
   type AgentInstanceAuthorityAuthentication,
   type AgentInstanceAuthorityRunBinding,
@@ -187,8 +186,6 @@ export interface PostgresAgentInstancePortDependencies {
 }
 
 export class PostgresAgentInstancePort implements AgentInstanceSocketBackend {
-  readonly capabilities = new Set(AGENT_INSTANCE_AUTHORITY_REQUIRED_CAPABILITIES);
-
   static fromEnv(input: {
     env: Env;
     history: AgentChannelHistoryPort;

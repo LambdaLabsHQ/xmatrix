@@ -3,7 +3,6 @@ import type { ChannelMessage } from "@xmatrix/protocol";
 import { InvalidAuthTokenError, verifyAuthToken, type AuthUser } from "../auth";
 import type { Env } from "../types";
 import {
-  HUMAN_AUTHORITY_REQUIRED_CAPABILITIES,
   type HumanSocketBackend,
   type HumanRuntimeSession,
 } from "./human-port";
@@ -21,8 +20,6 @@ export interface PostgresHumanPortDependencies {
 
 /** Concrete Human composition using only typed auth, private Authority commands, and live projection fanout. */
 export class PostgresHumanPort implements HumanSocketBackend {
-  readonly capabilities = new Set(HUMAN_AUTHORITY_REQUIRED_CAPABILITIES);
-
   static fromEnv(input: { env: Env }): PostgresHumanPort {
     return new PostgresHumanPort({
       authenticate: (token) => verifyAuthToken(token, input.env),

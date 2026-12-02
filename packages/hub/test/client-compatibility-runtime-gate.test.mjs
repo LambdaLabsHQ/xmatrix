@@ -6,9 +6,8 @@ import * as machineModule from "../src/runtime-transport/machine-daemon-port.ts"
 import * as agentModule from "../src/runtime-transport/agent-instance-port.ts";
 import { FakeSocket } from "./support/runtime-transport.mjs";
 
-function forbiddenAuthority(capabilities, calls) {
+function forbiddenAuthority(calls) {
   return {
-    capabilities: new Set(capabilities),
     async authenticate() {
       calls.push("authenticate");
       throw new Error("incompatible traffic reached Authority");
@@ -25,7 +24,6 @@ test("all three realtime domains reject old clients before Authority authenticat
   const cases = [
     {
       Transport: humanModule.HumanRuntimeTransport,
-      capabilities: humanModule.HUMAN_AUTHORITY_REQUIRED_CAPABILITIES,
       frame: {
         type: "human_connect",
         requestId: "human-old",
@@ -35,7 +33,6 @@ test("all three realtime domains reject old clients before Authority authenticat
     },
     {
       Transport: machineModule.MachineDaemonRuntimeTransport,
-      capabilities: machineModule.MACHINE_DAEMON_AUTHORITY_REQUIRED_CAPABILITIES,
       frame: {
         type: "machine_daemon_connect",
         requestId: "machine-old",
@@ -49,7 +46,6 @@ test("all three realtime domains reject old clients before Authority authenticat
     },
     {
       Transport: agentModule.AgentInstanceRuntimeTransport,
-      capabilities: agentModule.AGENT_INSTANCE_AUTHORITY_REQUIRED_CAPABILITIES,
       frame: {
         type: "agent_instance_connect",
         requestId: "agent-old",
@@ -60,10 +56,10 @@ test("all three realtime domains reject old clients before Authority authenticat
     },
   ];
 
-  for (const { Transport, capabilities, frame } of cases) {
+  for (const { Transport, frame } of cases) {
     const calls = [];
     const socket = new FakeSocket();
-    const transport = new Transport(forbiddenAuthority(capabilities, calls));
+    const transport = new Transport(forbiddenAuthority(calls));
     transport.accept(socket);
     await transport.handleFrame(socket, JSON.stringify(frame));
 
@@ -124,9 +120,7 @@ for (const { name, client } of [
 ]) {
   test(name, () => {
     const calls = [];
-    const transport = new humanModule.HumanRuntimeTransport(
-      forbiddenAuthority(humanModule.HUMAN_AUTHORITY_REQUIRED_CAPABILITIES, calls),
-    );
+    const transport = new humanModule.HumanRuntimeTransport(forbiddenAuthority(calls));
     const socket = new FakeSocket();
     const restored = transport.rehydrate(socket, {
       version: 1,
@@ -158,7 +152,6 @@ test("a refused Human credential is a typed auth failure that closes the socket"
     async () => ({ id: "user-1", email: "user@example.test", agentRun: { runId: "run-1" } }),
   ]) {
     const port = new PostgresHumanPort({ authenticate, readHistory: async () => { throw new Error("unexpected history read"); } });
-    port.capabilities = new Set(humanModule.HUMAN_AUTHORITY_REQUIRED_CAPABILITIES);
     const transport = new humanModule.HumanRuntimeTransport(port);
     const socket = new FakeSocket();
     transport.accept(socket);
@@ -182,7 +175,6 @@ test("an outage while checking a Human credential is not a sign-out", async () =
   const { PostgresHumanPort } = await import("../src/runtime-transport/postgres-human-port.ts");
   const outage = Object.assign(new Error("connection terminated unexpectedly"), { code: "57P01" });
   const port = new PostgresHumanPort({ authenticate: async () => { throw outage; }, readHistory: async () => { throw new Error("unexpected history read"); } });
-  port.capabilities = new Set(humanModule.HUMAN_AUTHORITY_REQUIRED_CAPABILITIES);
   const transport = new humanModule.HumanRuntimeTransport(port);
   const socket = new FakeSocket();
   transport.accept(socket);
