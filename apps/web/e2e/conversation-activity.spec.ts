@@ -401,42 +401,35 @@ function pullRequestLife() {
   ];
 }
 
-test("GitHub's pull request facts are its messages: one slip per stretch, a review's words whole", async ({ page }) => {
+test("GitHub's pull request facts fold across stretches by PR number while single-event slips and reviews stay whole", async ({ page }) => {
   const messages = pullRequestLife();
   await openGeneralChannelWithHistory(page, { ...E2E_CHANNEL, messageCount: messages.length,
     lastMessageSequence: messages.length, updatedAt: at(26) }, messages);
 
-  // A stretch of pull request facts is one slip, one entry per pull request; the review ends the first stretch.
+  // #121 spans two stretches around yiming's review, so all 6 of its lifecycle events collapse into one current-status PR row.
+  const foldedPr = page.getByTestId("pr-lifecycle-fold");
+  await expect(foldedPr).toHaveCount(1);
+  await expect(foldedPr).toHaveAttribute("data-pr-status", "merged");
+  await expect(foldedPr).toContainText("#121");
+  await expect(foldedPr).toContainText("Reload on reconnect");
+  await expect(foldedPr).toContainText("已合并");
+  await expect(foldedPr).toContainText("6 条事件");
+  await expect(foldedPr.getByRole("link", { name: "GitHub" })).toHaveAttribute("href", pullUrl);
+
+  // Expanding the PR fold reveals every historical event (opening, CI fail/pass, merge).
+  await foldedPr.getByTestId("pr-lifecycle-fold-toggle").click();
+  await expect(foldedPr.getByTestId("pr-lifecycle-fold-events").locator("li")).toHaveCount(6);
+  await foldedPr.getByTestId("pr-lifecycle-fold-toggle").click();
+
+  // #122 only has one event, so it remains as its own native pull request slip.
   const slips = page.locator("[data-pull-requests]");
-  await expect(slips).toHaveCount(2);
+  await expect(slips).toHaveCount(1);
   await expect(slips.nth(0).locator("[data-pull-request]")).toHaveCount(1);
-  const opened = slips.nth(0).locator("[data-pull-request='#121']");
-  // Named from the start by the title read when it was subscribed; the subscription itself is
-  // plumbing and says nothing on the line, which reads from opening to what GitHub reported.
-  await expect(opened).toHaveText(/#121 Reload when the network returns.*opened by claude:1 · CI passed$/u);
-  await expect(opened).not.toContainText("following");
-  // A pass is green, the same tick as a connected App; a failure is red.
-  await expect(opened.locator("svg[data-ci='passed']")).toHaveCSS("color", /oklch\(0\.696 0\.17 162\.48\)|rgb\(0, 188, 125\)/u);
-  await expect(opened.getByRole("link", { name: "LambdaLabsHQ/NomadCafe#121" })).toHaveAttribute("href", pullUrl);
-  const later = slips.nth(1).locator("[data-pull-request]");
-  await expect(later).toHaveCount(2);
-  // Entries stay ordered oldest-to-newest by their latest event: #122 (18:24) sits above #121 (18:26).
-  await expect(later.nth(0)).toHaveText(/#122.*opened by claude:1/u);
-  // The latest title GitHub said names it; a merge says it is done without "stopped following".
-  await expect(later.nth(1)).toHaveText(/#121 Reload on reconnect.*CI failed: web, ios · CI passed · merged$/u);
-  // A failure a later pass replaced is history: it reads in the line's ink, not the alarm's red.
-  const fixed = later.nth(1).locator("[data-ci='superseded']");
-  await expect(fixed).toHaveText("CI failed: web, ios");
-  expect(await fixed.evaluate((element) => getComputedStyle(element).color))
-    .toBe(await later.nth(1).locator(".app-connector-receipt-detail").evaluate((element) => getComputedStyle(element).color));
-  await expect(later.nth(1).getByRole("link", { name: "web" }))
-    .toHaveAttribute("href", "https://github.com/LambdaLabsHQ/NomadCafe/runs/1");
-  // A person's review is GitHub's message too, its words whole on the same slip.
+  await expect(slips.nth(0).locator("[data-pull-request='#122']")).toHaveText(/#122.*opened by claude:1/u);
+
+  // A person's review is GitHub's message too, its words whole and never folded away.
   const review = page.locator("[data-github-fact='reviewed']");
   await expect(review).toHaveText(/yiming reviewed #121.*Can the retry back off\?/u);
-  // Each GitHub slip/review row carries a hover-revealed GitHub provenance header (including continuations).
-  await expect(page.locator(".app-message-timeline").getByText("GitHub", { exact: true })).toHaveCount(3);
-  // The same tinted slip as any App's receipt.
   const tint = (slip: Locator) => slip.evaluate((element) =>
     `${getComputedStyle(element).backgroundColor}/${getComputedStyle(element).borderRadius}`);
   expect(await tint(review)).toBe(await tint(slips.nth(0)));
