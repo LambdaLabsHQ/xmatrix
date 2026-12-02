@@ -2239,10 +2239,7 @@ const MessageRow = memo(function MessageRow({
   } else if (githubFact) {
     baseCardBody = <GitHubWordsSlip fact={githubFact} />;
   } else if (workActivity || liveWork) {
-    const who = {
-      name: message.author,
-      face: <Face of={message.face} size="xs" shape="circle" showKindBadge={false} glass={false} className="shrink-0" />,
-    };
+    const who = { name: message.author };
     const persistedLive = Boolean(
       workActivity?.inProgress &&
       message.senderInstanceId &&

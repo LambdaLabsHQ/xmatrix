@@ -2080,6 +2080,7 @@ export const ChannelDetails = memo(function ChannelDetails({
   onOpenAgentTrace,
   onJumpToMessage,
   onRunChannelCommand,
+  onPrefillCommand,
   onManageApps,
   onDeleteChannel,
   onOpenSearch,
@@ -2129,20 +2130,40 @@ export const ChannelDetails = memo(function ChannelDetails({
     setAboutSummaryError(null);
   }, [channelId]);
 
+  const handlePrefillInDetails = useMemo(
+    () => mobileOverlayOpen && onCloseMobileOverlay && onPrefillCommand
+      ? (commandPrefix: string) => {
+          onCloseMobileOverlay();
+          onPrefillCommand(commandPrefix);
+        }
+      : onPrefillCommand,
+    [mobileOverlayOpen, onCloseMobileOverlay, onPrefillCommand],
+  );
+  const handleRunCommandInDetails = useMemo(
+    () => mobileOverlayOpen && onCloseMobileOverlay && onRunChannelCommand
+      ? (body: string) => {
+          onCloseMobileOverlay();
+          onRunChannelCommand(body);
+        }
+      : onRunChannelCommand,
+    [mobileOverlayOpen, onCloseMobileOverlay, onRunChannelCommand],
+  );
   const renderAgentChips = useCallback(
-    ({ instance, usageLimit, mention }: {
+    ({ instance, usageLimit, mention, onAfterPrefill }: {
       instance: SerializedAgentInstance;
       usageLimit?: UsageLimitSummary;
       mention?: string;
+      onAfterPrefill?: () => void;
     }) => (
       <LiveAgentPresentationChips
         instance={instance}
         usageLimit={usageLimit}
         mention={mention}
-        onRunCommand={onRunChannelCommand}
+        onPrefillCommand={handlePrefillInDetails}
+        onAfterPrefill={onAfterPrefill}
       />
     ),
-    [onRunChannelCommand],
+    [handlePrefillInDetails],
   );
   const connectorsQuery = useQuery({
     queryKey: xmatrixQueryKeys.domain(
@@ -2363,6 +2384,8 @@ export const ChannelDetails = memo(function ChannelDetails({
             onStopAgentInstance={onStopAgentInstance}
             onRebornAgentInstance={onRebornAgentInstance}
             onHandoffAgentInstance={handleHandoffInDetails}
+            onRunChannelCommand={handleRunCommandInDetails}
+            onPrefillCommand={handlePrefillInDetails}
             onOpenAgentTrace={handleOpenTraceInDetails}
             onJumpToMessage={handleJumpInDetails}
             renderChips={renderAgentChips}
@@ -2463,14 +2486,16 @@ const LiveAgentPresentationChips = memo(function LiveAgentPresentationChips({
   instance,
   usageLimit,
   mention,
-  onRunCommand,
+  onPrefillCommand,
+  onAfterPrefill,
 }: {
   instance: SerializedAgentInstance;
   /** Shown on the tag of the window it is about, not as a tag of its own. */
   usageLimit?: UsageLimitSummary;
   /** `@agent:<n>` — absent for an instance this channel cannot address. */
   mention?: string;
-  onRunCommand?: (body: string) => void;
+  onPrefillCommand?: (commandPrefix: string) => void;
+  onAfterPrefill?: () => void;
 }) {
   const limitChipId = usageLimit?.window ? `quota:${usageLimit.window.toLowerCase()}` : undefined;
   const noteTone = usageLimit?.credits ? "yellow" as const : usageLimit?.severity === "limit" ? "red" as const : undefined;
@@ -2515,7 +2540,8 @@ const LiveAgentPresentationChips = memo(function LiveAgentPresentationChips({
           instance={instance}
           chips={statusChips}
           mention={mention}
-          onRunCommand={onRunCommand}
+          onPrefillCommand={onPrefillCommand}
+          onAfterPrefill={onAfterPrefill}
         />
       ) : null}
       <TagRow tags={usageMeterTags} compact />

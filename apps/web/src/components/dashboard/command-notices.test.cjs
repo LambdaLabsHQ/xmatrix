@@ -2,8 +2,8 @@ const assert = require("node:assert/strict");
 const test = require("node:test");
 require("./typescript-require.cjs").installTypeScriptRequire();
 const { foldCommandNotices } = require("./command-notices.ts");
-const { segmentMessageInteraction, controlView, controlNextStep, stopView } = require("./mention-invocation-state.ts");
-const { parseAgentControlInvocations } = require("@xmatrix/protocol");
+const { segmentMessageInteraction, controlView, controlNextStep, stopView, turnInterruptView } = require("./mention-invocation-state.ts");
+const { parseAgentControlInvocations, parseAgentInterruptInvocation, mergeCommandResult } = require("@xmatrix/protocol");
 
 const sentAt = "2026-10-21T21:08:00Z";
 const human = (messageId, body, extra = {}) => ({ messageId, channelId: "c", body, sentAt,
@@ -143,4 +143,118 @@ test("a refused switch offers its author one step, said as what it does", () => 
   assert.equal(controlNextStep(switching, refused({ quotaExhausted: { model: "claude-fable-5-2" } })), undefined);
   assert.equal(controlNextStep(switching, refused({})), undefined);
   assert.equal(controlNextStep(switching, { kind: "model", target: "claude:3", status: "switched", selected: "fable" }), undefined);
+});
+
+test("queued busy-turn switches and structured settlements drive tone and copy without text-prefix guessing", () => {
+  const [switching] = parseAgentControlInvocations("@claude:7 /model claude-opus-4-6");
+  const queued = controlView(switching, {
+    kind: "model", target: "claude:7", status: "switched", selected: "claude-opus-4-6",
+    nextTurn: true, summary: "下一轮起用 claude-opus-4-6",
+  }, undefined, { fresh: false });
+  assert.deepEqual([queued.label, queued.tone, queued.terminal, queued.detail], [
+    "Queued", "waiting", false, "下一轮起用 claude-opus-4-6",
+  ]);
+
+  const applied = controlView(switching, {
+    kind: "model", target: "claude:7", status: "switched", selected: "claude-opus-4-6",
+    settlement: "applied", summary: "已切到 claude-opus-4-6",
+  }, undefined, { fresh: false });
+  assert.deepEqual([applied.label, applied.tone, applied.terminal, applied.detail], [
+    "Switched", "success", true, "已切到 claude-opus-4-6",
+  ]);
+
+  // Structured settlement="cancelled" / "superseded" stays neutral regardless of wording changes.
+  const superseded = controlView(switching, {
+    kind: "model", target: "claude:7", status: "error", settlement: "superseded",
+    message: "replaced by newer switch", summary: "已被新命令取代，仍保持原模型",
+  }, undefined, { fresh: false });
+  assert.deepEqual([superseded.label, superseded.tone, superseded.terminal, superseded.detail], [
+    "Cancelled", "neutral", true, "已被新命令取代，仍保持原模型",
+  ]);
+
+  const cancelled = controlView(switching, {
+    kind: "model", target: "claude:7", status: "error", settlement: "cancelled",
+    message: "cancelled", summary: "已取消，仍是 claude-sonnet-4-6",
+  }, undefined, { fresh: false });
+  assert.deepEqual([cancelled.label, cancelled.tone, cancelled.terminal], ["Cancelled", "neutral", true]);
+
+  const refused = controlView(switching, {
+    kind: "model", target: "claude:7", status: "error", settlement: "refused",
+    message: "provider error", summary: "没切成，仍是 claude-sonnet-4-6（provider error）",
+  }, undefined, { fresh: false });
+  assert.deepEqual([refused.label, refused.tone, refused.detail], [
+    "Failed", "error", "没切成，仍是 claude-sonnet-4-6（provider error）",
+  ]);
+
+  // Legacy Hub fallback: outcomes without `settlement` fall back to `status`.
+  const legacySwitched = controlView(switching, {
+    kind: "model", target: "claude:7", status: "switched", selected: "claude-opus-4-6",
+  }, undefined, { fresh: false });
+  assert.deepEqual([legacySwitched.label, legacySwitched.tone, legacySwitched.terminal], ["Switched", "success", true]);
+
+  const legacyError = controlView(switching, {
+    kind: "model", target: "claude:7", status: "error", message: "refused by older Hub",
+  }, undefined, { fresh: false });
+  assert.deepEqual([legacyError.label, legacyError.tone, legacyError.detail], [
+    "Failed", "error", "Could not switch the model: refused by older Hub",
+  ]);
+
+  const [listing] = parseAgentControlInvocations("@claude:7 /model");
+  const legacyCatalog = controlView(listing, {
+    kind: "model", target: "claude:7", status: "catalog", current: "claude-sonnet-4-6", options: ["claude-sonnet-4-6"],
+  }, undefined, { fresh: false });
+  assert.deepEqual([legacyCatalog.label, legacyCatalog.tone, legacyCatalog.terminal], ["Options", "neutral", true]);
+});
+
+test("turn interrupt commands segment into turn-interrupt.v1 and render tone strictly from structured outcomes", () => {
+  const body = "@claude:7:interrupt";
+  const turnInterrupt = parseAgentInterruptInvocation(body);
+  assert.ok(turnInterrupt);
+  const segments = segmentMessageInteraction(body, { turnInterrupt });
+  assert.equal(segments.length, 1);
+  assert.equal(segments[0].presentationRef, "turn-interrupt.v1");
+
+  // Protocol mergeCommandResult preserves structured outcomes on CommandResultNote.
+  const merged = mergeCommandResult(undefined, "xmatrix.command-result:m1:turn-interrupt", {
+    note: {
+      text: "已中断 @claude:7 的当前轮，实例仍在运行（空闲待命）。",
+      at: sentAt,
+      outcomes: [{ status: "interrupted", instanceId: "inst-7", mentionTarget: "claude:7" }],
+    },
+  });
+  const { noticesBySource } = foldCommandNotices([human("m1", body, { commandResult: merged })]);
+  const notices = noticesBySource.get("m1");
+  assert.equal(notices.length, 1);
+  assert.deepEqual(notices[0].turnInterruptOutcomes, [
+    { status: "interrupted", instanceId: "inst-7", mentionTarget: "claude:7" },
+  ]);
+
+  const ok = turnInterruptView(notices, { fresh: false });
+  assert.deepEqual([ok.label, ok.tone, ok.detail], [
+    "Interrupted", "success", "已中断 @claude:7 的当前轮，实例仍在运行（空闲待命）。",
+  ]);
+
+  const idle = turnInterruptView([{
+    messageId: "n2", sentAt, body: "@claude:7 当前未在执行轮次，实例仍在运行（空闲待命）。",
+    turnInterruptOutcomes: [{ status: "idle", mentionTarget: "claude:7" }],
+  }], { fresh: false });
+  assert.deepEqual([idle.label, idle.tone], ["Idle", "neutral"]);
+
+  const unsupported = turnInterruptView([{
+    messageId: "n3", sentAt, body: "@claude:7 当前不支持中断本轮（可升级 CLI 或使用 /stop）。",
+    turnInterruptOutcomes: [{ status: "unsupported", mentionTarget: "claude:7" }],
+  }], { fresh: false });
+  assert.deepEqual([unsupported.label, unsupported.tone], ["Unsupported", "waiting"]);
+
+  const missing = turnInterruptView([{
+    messageId: "n4", sentAt, body: "未找到在线的 @claude:7，没有中断任何轮次。",
+    turnInterruptOutcomes: [{ status: "no_instance", mentionTarget: "claude:7" }],
+  }], { fresh: false });
+  assert.deepEqual([missing.label, missing.tone], ["Failed", "error"]);
+
+  const legacy = turnInterruptView([{ messageId: "n5", sentAt, body: "旧版纯文本回执" }], { fresh: false });
+  assert.deepEqual([legacy.label, legacy.tone, legacy.detail], ["Interrupted", "neutral", "旧版纯文本回执"]);
+
+  const pending = turnInterruptView(undefined, { fresh: true });
+  assert.deepEqual([pending.label, pending.tone, pending.animate, pending.terminal], ["Interrupting", "active", true, false]);
 });

@@ -271,6 +271,7 @@ export function WorkspaceShellView({ model }: { model: WorkspaceShellModel }) {
     handleTimelineQuotePassage,
     handleTimelineMentionSender,
     handleTimelineComposeMention,
+    handlePrefillChannelCommand,
     handleTimelineRebornSender,
     handleTimelineQuestionnaireAnswer,
     handleTimelineOpenInternalAppLink,
@@ -1715,6 +1716,7 @@ export function WorkspaceShellView({ model }: { model: WorkspaceShellModel }) {
       onOpenAgentTrace={openAgentTraceStable}
       onJumpToMessage={handleTimelineJumpToMessage}
       onRunChannelCommand={canUseSelectedChannel ? runSelectedChannelCommand : undefined}
+      onPrefillCommand={canUseSelectedChannel ? handlePrefillChannelCommand : undefined}
       onManageApps={manageSelectedApps}
       onDeleteChannel={canDeleteSelectedChannel ? openSelectedChannelDeletion : undefined}
       onOpenSearch={openWorkspaceSearch}

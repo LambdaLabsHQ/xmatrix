@@ -34,6 +34,9 @@ export interface AgentControlInvocation extends AgentControlCommand {
   text: string;
 }
 
+/** Structured outcome of a queued busy-turn switch once settled by the runtime. */
+export type AgentControlSettlement = "applied" | "superseded" | "cancelled" | "refused";
+
 /** What one statement came to, in statement order on the Hub's receipt. */
 export type AgentControlOutcomeRecord = Pick<AgentControlCommand, "kind" | "target"> & (
   | { status: "switched"; selected: string;
@@ -41,6 +44,8 @@ export type AgentControlOutcomeRecord = Pick<AgentControlCommand, "kind" | "targ
       onWake?: true;
       /** The Instance is busy: `selected` takes effect at the next turn boundary. */
       nextTurn?: true;
+      /** Structured settlement state once a queued switch completes. */
+      settlement?: AgentControlSettlement;
       /** Human-readable status text (updated in place when queued switch lands). */
       summary?: string }
   | { status: "catalog"; current?: string; options: string[]; usedUp?: AgentControlUsedUpOption[] }
@@ -48,6 +53,8 @@ export type AgentControlOutcomeRecord = Pick<AgentControlCommand, "kind" | "targ
   | { status: "error"; message: string; quotaExhausted?: AgentControlQuotaExhausted;
       /** The Instance is still starting: the same statement works once it runs. */
       starting?: true;
+      /** Structured settlement state when a queued switch is superseded, cancelled, or refused. */
+      settlement?: AgentControlSettlement;
       /** Human-readable status text when a queued switch fails at turn boundary. */
       summary?: string });
 

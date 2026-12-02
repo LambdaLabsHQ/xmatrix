@@ -352,7 +352,7 @@ export function GitHubWordsSlip({ fact }: { fact: GitHubPullRequestFact }) {
  */
 /* A pill in small muted type: about the reply, not part of it. Shared by live and finished work blocks. */
 export const WORK_FOLD = "app-work-fold mt-0.5 text-[12px] leading-snug text-muted-foreground";
-export const WORK_FOLD_HEAD = "app-work-fold-head inline-flex max-w-full select-none items-center gap-[5px] rounded-2xl bg-foreground/[0.05] py-0.5 pl-[7px] pr-[9px]";
+export const WORK_FOLD_HEAD = "app-work-fold-head inline-flex max-w-full select-none items-center gap-[5px] rounded-2xl bg-foreground/[0.05] px-[9px] py-0.5";
 
 export type WorkFoldStep = Readonly<{ tool: string; detail?: string; diff?: string; at: string }>;
 
@@ -417,14 +417,14 @@ export function WorkFoldSteps({
 export function WorkActivityFold({ activity, who }: {
   activity: Extract<ChannelActivity, { kind: "work" }>;
   /** Whose work it was, drawn on the line itself: the row carries no message header. */
-  who?: { name: string; face: ReactNode };
+  who?: { name: string };
 }) {
   const line = channelActivityLine(activity);
   const diffSummary = sumStepDiffStats(activity.steps);
   // A pill in small muted type: it is about the reply, not part of it, so it must not read as one more line
   // of the reply. It names its Agent itself (`claude:1 worked for 11s · 3 actions`); a block needs no header.
   const head = who
-    ? <>{who.face}<span className="shrink-0 font-semibold text-foreground/80">{who.name}</span><span className="tabular-nums">{line.charAt(0).toLowerCase()}{line.slice(1)}</span><DiffStatSummary added={diffSummary.added} removed={diffSummary.removed} /></>
+    ? <><span className="shrink-0 font-semibold text-foreground/80">{who.name}</span><span className="tabular-nums">{line.charAt(0).toLowerCase()}{line.slice(1)}</span><DiffStatSummary added={diffSummary.added} removed={diffSummary.removed} /></>
     : <><Timer aria-hidden="true" className="size-3 shrink-0 opacity-75" /><span className="tabular-nums">{line}</span><DiffStatSummary added={diffSummary.added} removed={diffSummary.removed} /></>;
   if (activity.steps.length === 0) {
     return <p className={WORK_FOLD} data-work-steps="0"><span className={WORK_FOLD_HEAD}>{head}</span></p>;
