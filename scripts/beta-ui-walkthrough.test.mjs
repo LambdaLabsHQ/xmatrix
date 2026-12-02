@@ -5,6 +5,7 @@ import {
   hasBetaQaSecrets,
   redactConnectTokens,
   redactSecrets,
+  redactSetupIntentPayload,
   renderBetaWalkthroughSummary,
   resolveChannelPathFromCatalog,
   shouldRunForProductionReleaseTitle,
@@ -108,4 +109,26 @@ test("renderBetaWalkthroughSummary handles both completed runs and graceful skip
   assert.match(passed, /beta-walkthrough-1280\.webm/u);
   assert.match(passed, /beta-01-opened-1280\.png/u);
   assert.match(passed, /actions\/runs\/12345\/artifacts\/77/u);
+});
+
+test("redactSetupIntentPayload replaces pairing intentId with [REDACTED] before it reaches the browser DOM", () => {
+  const fromRaw = redactSetupIntentPayload(
+    {
+      intentId: "7db69d69c8674409a2eddc426fd5c149",
+      spaceId: "space-qa",
+      expiresAt: "2026-12-02T20:00:00.000Z",
+      phase: "waiting",
+      registeredHarnesses: [],
+    },
+    "fallback-space",
+  );
+  assert.equal(fromRaw.intentId, "[REDACTED]");
+  assert.equal(fromRaw.spaceId, "space-qa");
+  assert.equal(fromRaw.phase, "waiting");
+
+  const synthetic = redactSetupIntentPayload(null, "space-qa");
+  assert.equal(synthetic.intentId, "[REDACTED]");
+  assert.equal(synthetic.spaceId, "space-qa");
+  assert.equal(synthetic.phase, "waiting");
+  assert.deepEqual(synthetic.registeredHarnesses, []);
 });
