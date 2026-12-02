@@ -404,7 +404,8 @@ fn grok_trusted_rules_use_native_session_metadata_not_user_input() {
     assert!(!rules.contains("ordinary"));
     assert!(!rules.contains("ignore rules"));
     assert!(antigravity_rules.contains("Antigravity note:"));
-    assert!(antigravity_rules.contains("never post an acknowledgment"));
+    assert!(antigravity_rules.contains("skip empty acknowledgments"));
+    assert!(antigravity_rules.contains("first 1–2 inspection steps"));
     assert!(antigravity_rules.contains("xmatrix channel edit-message channel-1"));
     assert!(antigravity_rules.contains("--final-for"));
     let marked_antigravity_note =
@@ -412,6 +413,7 @@ fn grok_trusted_rules_use_native_session_metadata_not_user_input() {
     assert!(marked_antigravity_note.contains("⟦say⟧"));
     assert!(marked_antigravity_note.contains("⟦say edit:<messageId>⟧"));
     assert!(marked_antigravity_note.contains("⟦say final⟧"));
+    assert!(marked_antigravity_note.contains("first 1–2 inspection steps"));
     assert!(!marked_antigravity_note.contains("xmatrix send"));
     assert!(!marked_antigravity_note.contains("xmatrix channel edit-message"));
     assert!(!marked_antigravity_note.contains("--final-for"));
@@ -420,9 +422,10 @@ fn grok_trusted_rules_use_native_session_metadata_not_user_input() {
         "Antigravity batching note must not enter the shared Channel contract"
     );
     assert!(
-        shared_contract.contains("Do not acknowledge or restate a request")
+        shared_contract.contains("Skip empty acknowledgments")
+            && shared_contract.contains("first 1–2 inspection steps")
             && !shared_contract.contains("in your first step"),
-        "shared Channel contract should forbid acknowledgment blocks: the live work row shows the Agent started"
+        "shared Channel contract should skip empty ack blocks while requiring proactive live status after initial inspection"
     );
     assert!(
         shared_contract.contains("duplicate summary"),
