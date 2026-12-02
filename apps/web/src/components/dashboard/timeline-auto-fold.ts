@@ -652,7 +652,7 @@ export function foldCompletedTimeline(
   // In `"multi_event"` mode, only PRs spanning 2+ separate rows collapse into `pr_lifecycle`;
   // a PR that already lives in a single row stays untouched as its native slip.
   if (context.prCollapseMode === "multi_event") {
-    for (const [key, acc] of [...prByKey.entries()]) {
+    for (const [key, acc] of prByKey.entries()) {
       if (acc.indices.length < 2) {
         for (const idx of acc.indices) {
           if (prIndexOwner.get(idx) === key) prIndexOwner.delete(idx);
