@@ -404,7 +404,7 @@ fn grok_trusted_rules_use_native_session_metadata_not_user_input() {
     assert!(!rules.contains("ordinary"));
     assert!(!rules.contains("ignore rules"));
     assert!(antigravity_rules.contains("Antigravity note:"));
-    assert!(antigravity_rules.contains("very first step"));
+    assert!(antigravity_rules.contains("never post an acknowledgment"));
     assert!(antigravity_rules.contains("xmatrix channel edit-message channel-1"));
     assert!(antigravity_rules.contains("--final-for"));
     let marked_antigravity_note =
@@ -420,8 +420,9 @@ fn grok_trusted_rules_use_native_session_metadata_not_user_input() {
         "Antigravity batching note must not enter the shared Channel contract"
     );
     assert!(
-        shared_contract.contains("in your first step"),
-        "shared Channel contract should instruct immediate first-step acknowledgment"
+        shared_contract.contains("Do not acknowledge or restate a request")
+            && !shared_contract.contains("in your first step"),
+        "shared Channel contract should forbid acknowledgment blocks: the live work row shows the Agent started"
     );
     assert!(
         shared_contract.contains("duplicate summary"),
