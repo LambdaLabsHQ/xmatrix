@@ -2022,6 +2022,10 @@ export class PostgresMessageRepository {
       let storedPosition: string | null = null;
       let storedParentMessageId: string | null = null;
       if (afterMessageId !== undefined || underMessageId !== undefined) {
+        // Serialize positioned appends against channel moves so concurrent
+        // `under:X` appends and `move X under:P` cannot create two-level nesting.
+        // Plain tail appends do not acquire this lock.
+        await lockChannelMoves(transaction, spaceId, channelId);
         const mode = underMessageId !== undefined ? "under" : "after";
         const targetId = (underMessageId ?? afterMessageId)!;
         const anchor = await resolveBlockPlacement(transaction, {
@@ -2631,10 +2635,11 @@ export class PostgresMessageRepository {
         spaceId, channelId, messageId, targetId, mode,
       });
       const updatedRow = (await transaction.query<StoredMessageRow>({
-        name: "message_move_update_v1",
+        name: "message_move_update_v2",
         text: `UPDATE data.messages
           SET position = $4, parent_message_id = $5, moved_at = $6, updated_at = $6,
-              entity_version = entity_version + 1, invocation_input_version = entity_version + 1
+              invocation_input_version = COALESCE(invocation_input_version, entity_version),
+              entity_version = entity_version + 1
           WHERE space_id = $1 AND channel_id = $2 AND message_id = $3
           RETURNING *`,
         values: [spaceId, channelId, messageId, newPosition, placement.resolvedParentId, now],
@@ -2648,10 +2653,11 @@ export class PostgresMessageRepository {
           spaceId, channelId, messageId: child.message_id, parentMessageId: messageId, targetId, mode,
         });
         const updatedChild = (await transaction.query<StoredMessageRow>({
-          name: "message_move_child_update_v1",
+          name: "message_move_child_update_v2",
           text: `UPDATE data.messages
             SET position = $4, moved_at = $5, updated_at = $5,
-                entity_version = entity_version + 1, invocation_input_version = entity_version + 1
+                invocation_input_version = COALESCE(invocation_input_version, entity_version),
+                entity_version = entity_version + 1
             WHERE space_id = $1 AND channel_id = $2 AND message_id = $3
             RETURNING *`,
           values: [spaceId, channelId, child.message_id, nextChildPos, now],
@@ -2701,21 +2707,58 @@ export class PostgresMessageRepository {
         throw new MessageAuthorityError("move_already_reverted", 409, "Latest move was already reverted");
       }
       let restoredParentId: string | null = latest.from_parent_message_id;
+      const latestMovedAt = iso(latest.moved_at) ?? now;
+      const hasMoveAtOrAfter = async (targetMessageId: string): Promise<boolean> => {
+        const rows = await transaction.query({
+          name: "message_move_revert_newer_move_v1",
+          text: `SELECT 1 FROM data.message_moves
+            WHERE space_id = $1 AND channel_id = $2 AND message_id = $3
+              AND moved_at >= $4::timestamptz
+            LIMIT 1`,
+          values: [spaceId, channelId, targetMessageId, latestMovedAt],
+          maxRows: 1,
+        });
+        return Boolean(rows[0]);
+      };
       if (restoredParentId !== null) {
-        const parentExists = await transaction.query({
-          name: "message_move_revert_parent_check_v1",
-          text: `SELECT 1 FROM data.messages
+        const parentRows = await transaction.query<QueryResultRow & { parent_message_id: string | null }>({
+          name: "message_move_revert_parent_check_v2",
+          text: `SELECT parent_message_id FROM data.messages
             WHERE space_id = $1 AND channel_id = $2 AND message_id = $3 AND deleted_at IS NULL LIMIT 1`,
           values: [spaceId, channelId, restoredParentId],
           maxRows: 1,
         });
-        if (!parentExists[0]) restoredParentId = null;
+        if (!parentRows[0]) {
+          restoredParentId = null;
+        } else if (parentRows[0].parent_message_id !== null || await hasMoveAtOrAfter(restoredParentId)) {
+          throw new MessageAuthorityError(
+            "move_revert_target_moved", 409,
+            `Cannot revert this block back under ${restoredParentId} because that parent block has moved since; place it again with under:${restoredParentId}`,
+          );
+        }
+      }
+      if (restoredParentId !== null) {
+        const existingChild = await transaction.query({
+          name: "message_move_revert_children_guard_v1",
+          text: `SELECT 1 FROM data.messages
+            WHERE space_id = $1 AND channel_id = $2 AND parent_message_id = $3 AND deleted_at IS NULL
+            LIMIT 1`,
+          values: [spaceId, channelId, messageId],
+          maxRows: 1,
+        });
+        if (existingChild[0]) {
+          throw new MessageAuthorityError(
+            "cannot_nest_parent_block", 409,
+            "Cannot revert this block back under its previous parent because it now has child blocks (nesting is capped at one level); move it with after:<targetId> instead",
+          );
+        }
       }
       const updatedRow = (await transaction.query<StoredMessageRow>({
-        name: "message_move_revert_update_v1",
+        name: "message_move_revert_update_v2",
         text: `UPDATE data.messages
           SET position = $4, parent_message_id = $5, moved_at = $6, updated_at = $6,
-              entity_version = entity_version + 1, invocation_input_version = entity_version + 1
+              invocation_input_version = COALESCE(invocation_input_version, entity_version),
+              entity_version = entity_version + 1
           WHERE space_id = $1 AND channel_id = $2 AND message_id = $3
           RETURNING *`,
         values: [spaceId, channelId, messageId, latest.from_position, restoredParentId, now],
@@ -2736,11 +2779,14 @@ export class PostgresMessageRepository {
           maxRows: 1,
         }))[0];
         if (!currentChild) continue;
+        // Skip restoring a child that was independently moved after the parent move being reverted.
+        if (await hasMoveAtOrAfter(childEntry.messageId)) continue;
         const restoredChild = (await transaction.query<StoredMessageRow>({
-          name: "message_move_revert_child_update_v1",
+          name: "message_move_revert_child_update_v2",
           text: `UPDATE data.messages
             SET position = $4, moved_at = $5, updated_at = $5,
-                entity_version = entity_version + 1, invocation_input_version = entity_version + 1
+                invocation_input_version = COALESCE(invocation_input_version, entity_version),
+                entity_version = entity_version + 1
             WHERE space_id = $1 AND channel_id = $2 AND message_id = $3
             RETURNING *`,
           values: [spaceId, channelId, childEntry.messageId, childEntry.fromPosition ?? null, now],
