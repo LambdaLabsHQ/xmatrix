@@ -1,4 +1,10 @@
+import type { QueryClient } from "@tanstack/react-query";
 import type { HistoryBook } from "./channel-history-book";
+import {
+  PRIVATE_CONNECTOR_RESULT_PREFETCH_TIMEOUT_MS,
+  hasMissingPrivateConnectorResults,
+  prefetchChannelPrivateConnectorResults,
+} from "@/lib/private-connector-result";
 import { createTailContiguity } from "./tail-contiguity";
 import type { SocketTransport } from "@/lib/connectivity/reconnecting-socket";
 // Product tail cache engine for the workspace shell (peeled by semantic
@@ -74,6 +80,8 @@ function snapshotChannelForBroadcast(channel: ChannelSnapshot): ChannelSnapshot 
 
 export function useWorkspaceShellTailCache(deps: {
   user: { id: string } | null;
+  token: string | undefined;
+  queryClient: QueryClient;
   mobileListFixture: unknown;
   channels: ChannelSnapshot[];
   channelsRef: React.MutableRefObject<ChannelSnapshot[]>;
@@ -99,6 +107,8 @@ export function useWorkspaceShellTailCache(deps: {
 }) {
   const {
     user,
+    token,
+    queryClient,
     mobileListFixture,
     channels,
     channelsRef,
@@ -527,18 +537,48 @@ export function useWorkspaceShellTailCache(deps: {
       }
       if (historyBook.has(channelId)) continue;
       const messages = admission.entry.messages as unknown as ChannelMessage[];
-      historyBook.set(channelId, messages, admission.entry.hasOlderMessages, admission.entry.cachedAt);
-      productTailCacheHydratedStampsRef.current.set(channelId, {
-        appliedContentRevision: entry.appliedContentRevision,
-      });
-      // These bytes now ARE the applied revision; later persists inherit it
-      // even when the session never fetches this channel's history over HTTP.
-      noteChannelContentRevision(channelId, entry.appliedContentRevision);
-      // Appends never move the watermark, so an admitted window always
-      // revalidates its tail with one afterSequence fetch (empty when fresh).
-      productTailCacheGapRef.current.set(channelId, admission.revalidateAfterSequence);
-      syncChannelSummaryFromHistory(channelId, messages);
-      hydrated = true;
+      const commitHydrated = () => {
+        if (historyBook.has(channelId) || productTailCacheUserIdRef.current !== userId) return false;
+        const currentChannel = channelsRef.current.find((candidate) => candidate.id === channelId);
+        const currentRevision = currentChannel ? channelCatalogContentRevision(currentChannel) : undefined;
+        if (!currentChannel || (currentRevision !== undefined && currentRevision !== entry.appliedContentRevision)) {
+          return false;
+        }
+        historyBook.set(channelId, messages, admission.entry.hasOlderMessages, admission.entry.cachedAt);
+        productTailCacheHydratedStampsRef.current.set(channelId, {
+          appliedContentRevision: entry.appliedContentRevision,
+        });
+        // These bytes now ARE the applied revision; later persists inherit it
+        // even when the session never fetches this channel's history over HTTP.
+        noteChannelContentRevision(channelId, entry.appliedContentRevision);
+        // Appends never move the watermark, so an admitted window always
+        // revalidates its tail with one afterSequence fetch (empty when fresh).
+        productTailCacheGapRef.current.set(channelId, admission.revalidateAfterSequence);
+        syncChannelSummaryFromHistory(channelId, messages);
+        return true;
+      };
+      const needsPrivatePrefetch = Boolean(
+        token && hasMissingPrivateConnectorResults(queryClient, userId, channelId, messages),
+      );
+      if (needsPrivatePrefetch && selectedChannelIdRef.current === channelId) {
+        void prefetchChannelPrivateConnectorResults(queryClient, {
+          userId, token, channelId, messages, timeoutMs: PRIVATE_CONNECTOR_RESULT_PREFETCH_TIMEOUT_MS,
+        }).then(() => {
+          if (!commitHydrated()) return;
+          if (selectedChannelIdRef.current === channelId && historyChannelIdRef.current === channelId &&
+              historyBook.messages(channelId).length > 0) setLoadingHistory(false);
+          setProductTailCacheHydrationTick((current) => current + 1);
+        });
+        continue;
+      }
+      if (commitHydrated()) {
+        hydrated = true;
+        if (needsPrivatePrefetch) {
+          void prefetchChannelPrivateConnectorResults(queryClient, {
+            userId, token, channelId, messages,
+          });
+        }
+      }
     }
     if (!hydrated) return;
     const selectedChannelId = selectedChannelIdRef.current;
@@ -547,14 +587,17 @@ export function useWorkspaceShellTailCache(deps: {
     setProductTailCacheHydrationTick((current) => current + 1);
   }, [
     channels,
+    channelsRef,
     clearChannelHistory,
     hasAuthoritativeCatalog,
     historyBook,
     historyChannelIdRef,
     productTailCacheAdmissionInput,
+    queryClient,
     selectedChannelIdRef,
     setLoadingHistory,
     syncChannelSummaryFromHistory,
+    token,
   ]);
 
   return {

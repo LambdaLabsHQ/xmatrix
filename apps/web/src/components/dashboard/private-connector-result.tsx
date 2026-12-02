@@ -1,11 +1,16 @@
 "use client";
 
-import { useEffect, useState } from "react";
+import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { Lock } from "lucide-react";
 import type { Components } from "react-markdown";
-import { WEB_PROXY_ROUTES } from "@xmatrix/protocol";
 import { useAuth } from "@/lib/auth-context";
-import { useXMatrixQueryFetch } from "@/lib/query/use-query-fetch";
+import {
+  PRIVATE_CONNECTOR_RESULT_GC_TIME_MS,
+  PRIVATE_CONNECTOR_RESULT_STALE_TIME_MS,
+  privateConnectorResultQueryKey,
+  readPrivateConnectorResult,
+  type PrivateConnectorResultState,
+} from "@/lib/private-connector-result";
 import { parseGmailMessage } from "@/lib/gmail-message";
 import { GmailMessageCard } from "./gmail-message-card";
 import { splitConnectorResult } from "@/lib/connector-result";
@@ -31,28 +36,24 @@ export function PrivateConnectorResult({ channelId, messageId, ownerUserId, owne
   compact?: boolean;
 }) {
   const { user } = useAuth();
-  const fetcher = useXMatrixQueryFetch(user?.id);
-  const key = `${user?.id}:${channelId}:${messageId}`;
-  const [value, setValue] = useState<{ key: string; detail: string } | null>(null);
-  const [unavailable, setUnavailable] = useState(false);
+  const queryClient = useQueryClient();
   const owns = Boolean(user?.id && user.id === ownerUserId);
-  useEffect(() => {
-    setValue(null); setUnavailable(false);
-    if (!owns || !token) return;
-    const controller = new AbortController();
-    const timer = setTimeout(() => { controller.abort(); setUnavailable(true); }, 15_000);
-    void fetcher(WEB_PROXY_ROUTES.channel_message_connector_result(channelId, messageId), {
-      headers: { authorization: `Bearer ${token}` }, signal: controller.signal, cache: "no-store",
-    }).then(async response => {
-      if (!response.ok) throw new Error("Private result is unavailable");
-      const payload = await response.json() as { detail?: unknown };
-      if (typeof payload.detail !== "string") throw new Error("Private result is invalid");
-      if (!controller.signal.aborted) setValue({ key, detail: payload.detail });
-    }).catch(() => { if (!controller.signal.aborted) setUnavailable(true); })
-      .finally(() => clearTimeout(timer));
-    return () => { controller.abort(); clearTimeout(timer); };
-  }, [channelId, messageId, fetcher, key, owns, token]);
-  const detail = owns && value?.key === key ? value.detail : undefined;
+  const query = useQuery<PrivateConnectorResultState>({
+    queryKey: privateConnectorResultQueryKey(user?.id ?? "anonymous", channelId, messageId),
+    enabled: Boolean(owns && token),
+    staleTime: PRIVATE_CONNECTOR_RESULT_STALE_TIME_MS,
+    gcTime: PRIVATE_CONNECTOR_RESULT_GC_TIME_MS,
+    retry: false,
+    queryFn: ({ signal }) => readPrivateConnectorResult(queryClient, {
+      userId: user!.id,
+      token: token!,
+      channelId,
+      messageId,
+      signal,
+    }),
+  });
+  const detail = owns && query.data?.status === "ok" ? query.data.detail : undefined;
+  const unavailable = owns && (query.isError || query.data?.status === "unavailable");
   const email = detail === undefined ? undefined : parseGmailMessage(detail);
   const result = detail === undefined || email ? undefined : splitConnectorResult(detail);
   if (compact) return <>

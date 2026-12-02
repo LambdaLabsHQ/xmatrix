@@ -15,6 +15,10 @@ import { createPresentedChannelTail } from "./presented-channel-tail";
 import { useMachineDaemonLoad } from "./use-machine-daemon-load";
 
 import { ChannelHistoryPreload } from "./channel-history-preload";
+import {
+  PRIVATE_CONNECTOR_RESULT_PREFETCH_TIMEOUT_MS,
+  prefetchChannelPrivateConnectorResults,
+} from "@/lib/private-connector-result";
 import { useStartupBackgroundReady } from "./use-startup-background-ready";
 import { nativeBackOwnsAnimation } from "./use-system-back";
 import type { MobileListTransitionDriver } from "./use-mobile-list-transition";
@@ -288,10 +292,22 @@ export function useWorkspaceShellState({ children }: { children?: React.ReactNod
    * uncached Channel paints one Hub round trip after the reader's intent.
    */
   const preloadChannelHistory = useCallback((channelId: string) => {
-    if (!token || !authenticatedUserId || historyBook.has(channelId)) return;
-    historyPreloadRef.current.start(historyPreloadKey(token, channelId), (signal) =>
-      fetchChannelHistory(token, channelId, { limit: INITIAL_HISTORY_LIMIT, signal }));
-  }, [historyBook, authenticatedUserId, historyPreloadKey, token]);
+    if (!token || !authenticatedUserId) return;
+    if (historyBook.has(channelId)) {
+      void prefetchChannelPrivateConnectorResults(queryClient, {
+        userId: authenticatedUserId, token, channelId, messages: historyBook.messages(channelId),
+      });
+      return;
+    }
+    historyPreloadRef.current.start(historyPreloadKey(token, channelId), async (signal) => {
+      const page = await fetchChannelHistory(token, channelId, { limit: INITIAL_HISTORY_LIMIT, signal });
+      await prefetchChannelPrivateConnectorResults(queryClient, {
+        userId: authenticatedUserId, token, channelId, messages: page.messages,
+        signal, timeoutMs: PRIVATE_CONNECTOR_RESULT_PREFETCH_TIMEOUT_MS,
+      });
+      return page;
+    });
+  }, [historyBook, authenticatedUserId, historyPreloadKey, queryClient, token]);
 
   const fetchChannelHistoryQuery = useCallback(async (
     accessToken: string,
@@ -314,12 +330,23 @@ export function useWorkspaceShellState({ children }: { children?: React.ReactNod
           const preloaded = await historyPreloadRef.current.take(
             historyPreloadKey(accessToken, channelId), knownHead,
           );
-          if (preloaded) return preloaded;
+          if (preloaded) {
+            await prefetchChannelPrivateConnectorResults(queryClient, {
+              userId: authenticatedUserId, token: accessToken, channelId, messages: preloaded.messages,
+              signal, timeoutMs: PRIVATE_CONNECTOR_RESULT_PREFETCH_TIMEOUT_MS,
+            });
+            return preloaded;
+          }
         }
-        return fetchChannelHistory(accessToken, channelId, {
+        const page = await fetchChannelHistory(accessToken, channelId, {
           ...sharedOptions,
           signal,
         });
+        await prefetchChannelPrivateConnectorResults(queryClient, {
+          userId: authenticatedUserId, token: accessToken, channelId, messages: page.messages,
+          signal, timeoutMs: PRIVATE_CONNECTOR_RESULT_PREFETCH_TIMEOUT_MS,
+        });
+        return page;
       },
       initialPageParam: null,
       getNextPageParam: () => undefined,
@@ -746,7 +773,7 @@ export function useWorkspaceShellState({ children }: { children?: React.ReactNod
     purgeProductTailCacheChannel,
     cachedCatalogChannels, setCachedCatalogChannels,
   } = useWorkspaceShellTailCache({
-    user, mobileListFixture, channels, channelsRef,
+    user, token, queryClient, mobileListFixture, channels, channelsRef,
     hasAuthoritativeCatalog: settledStartupCatalogKey !== null,
     setChannels,
     outgoingMessagesRef, setOutgoingMessages,
@@ -1109,6 +1136,8 @@ export function useWorkspaceShellState({ children }: { children?: React.ReactNod
 
   useChannelHistoryWarmup({
     token,
+    userId: authenticatedUserId,
+    queryClient,
     ready: Boolean(authenticatedUserId && startupBackgroundReady),
     spaceId: resolvedSpaceId,
     channels,
@@ -1490,7 +1519,7 @@ export function useWorkspaceShellState({ children }: { children?: React.ReactNod
     lastHumanHistoryResponseRef, relaySocketLive, viewRef, productTailCacheGapRef, historyPreloadRef,
     historyPreloadKey, historyTailContiguous, beginHistoryTailRead, fetchChannelHistoryQuery,
     adoptIncrementalHistory, applyChannelHistory, productTailCacheHydratedStampsRef, historyRefreshInFlightRef,
-    preloadChannelHistory,
+    preloadChannelHistory, queryClient, userId: authenticatedUserId,
   }), [
     historyBook,
     adoptIncrementalHistory,
@@ -1517,6 +1546,8 @@ export function useWorkspaceShellState({ children }: { children?: React.ReactNod
     tailContiguity,
     productTailCacheGapRef,
     productTailCacheHydratedStampsRef,
+    queryClient,
+    authenticatedUserId,
   ]);
 
   const presentedHead = selectedChannelId && history.at(-1)?.channelId === selectedChannelId
