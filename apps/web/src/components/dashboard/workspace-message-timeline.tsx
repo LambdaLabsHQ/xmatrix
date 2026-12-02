@@ -117,7 +117,7 @@ import {
   remoteInsertDraftsByAnchor,
   TAIL_INSERT_ANCHOR_KEY,
 } from "./live-block-draft-state";
-import { BlockGapInsertTrigger, RemoteLiveInsertBlock } from "./live-block-slots";
+import { RemoteLiveInsertBlock } from "./live-block-slots";
 import {
   buildCommandRerunDraft,
   isReplCommandBlock,
@@ -1854,9 +1854,6 @@ export const MessageTimeline = memo(function MessageTimeline({
     const remoteEditPresentation = remoteEditDraft ? resolveRemoteDraftPresentation(remoteEditDraft) : undefined;
     const remoteInsertsAfter = message.messageId ? remoteInsertDraftsMap.get(message.messageId) : undefined;
     const isInsertingAfter = Boolean(message.messageId && activeLiveInsert && liveInsertVisualAnchorId === message.messageId);
-    const nextRowIsChild = Boolean(
-      message.messageId && !options?.insideFold && rows[_index + 1]?.parentMessageId === message.messageId,
-    );
     const findAdjacentCoEditable = (fromId: string, direction: "up" | "down"): TimelineItem | undefined => {
       const idx = rows.findIndex((item) => item.messageId === fromId);
       if (idx < 0) return undefined;
@@ -2046,13 +2043,6 @@ export const MessageTimeline = memo(function MessageTimeline({
               />
             </div>
           </div>
-        )}
-        {!isInsertingAfter && !nextRowIsChild && isCoEditableRow && message.messageId && (
-          <BlockGapInsertTrigger
-            afterBlockId={message.messageId}
-            compactLayout={compactLayout}
-            onInsert={openLiveInsertAfter}
-          />
         )}
         {remoteInsertsAfter?.map((draft) => {
           const presented = resolveRemoteDraftPresentation(draft);
