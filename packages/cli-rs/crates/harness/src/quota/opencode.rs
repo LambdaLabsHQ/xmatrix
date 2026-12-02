@@ -696,8 +696,8 @@ mod tests {
     mod fake_cli {
         use super::*;
 
-        fn temp_dir(name: &str) -> PathBuf {
-            crate::quota::test_temp_dir("opencode-usage", name)
+        fn temp_dir(name: &str) -> crate::quota::TestTempDir {
+            crate::quota::TestTempDir::new("opencode-usage", name)
         }
 
         /// An `opencode` that prints `version` and, for `serve`, the
@@ -753,7 +753,6 @@ exit 2
             );
             assert!(request.contains("authorization: basic "), "{request}");
             assert!(opencode_go_usage_from_limits(&data).is_some());
-            let _ = std::fs::remove_dir_all(&dir);
         }
 
         #[tokio::test]
@@ -766,7 +765,6 @@ exit 2
                     .is_none()
             );
             assert!(!dir.join("served").exists());
-            let _ = std::fs::remove_dir_all(&dir);
         }
 
         /// OpenCode's `auth.json` is a FIFO here: opening it for reading
@@ -785,7 +783,6 @@ exit 2
                     .join("auth.json")],
                 async move { ask_opencode_serve(&program, Some(&home), Duration::from_secs(5)).await },
             );
-            let _ = std::fs::remove_dir_all(&dir);
         }
 
         /// An endpoint nothing listens on: reaching it would be a request to OpenCode.
@@ -823,7 +820,6 @@ exit 2
                 });
             assert!(matches!(read, GrantedRead::Closed), "{read:?}");
             assert!(!dir.join("served").exists());
-            let _ = std::fs::remove_dir_all(&dir);
         }
 
         /// From 2.2.0 OpenCode answers for itself: a grant reads nothing.
@@ -851,7 +847,6 @@ exit 2
                 "{read:?}"
             );
             assert!(dir.join("served").exists(), "opencode serve was asked");
-            let _ = std::fs::remove_dir_all(&dir);
         }
 
         #[tokio::test]
@@ -936,7 +931,6 @@ exit 2
             assert_eq!(quotas[0].percent, Some(8.0));
             assert_eq!(quotas[2].remaining, Some(0.0));
             assert!(!dir.join("served").exists(), "1.x is never served");
-            let _ = std::fs::remove_dir_all(&dir);
         }
     }
 
