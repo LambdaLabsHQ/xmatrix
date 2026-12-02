@@ -20,6 +20,7 @@
       }
     },
     "vars": {
+      "CONNECTOR_GOOGLEPLAY_STORAGE_SCOPE": "1",
       "RELAY_POSTGRES_SHARD_1_ID": "shard-1",
       "AUTH_COOKIE_DOMAIN": ".xmatrix.sh",
       "GITHUB_APP_CLIENT_ID": "Iv23limvMtfVQPAwswdX",

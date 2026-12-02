@@ -1,5 +1,11 @@
 # Release Updates
 
+## Unreleased: production Google Play connects request Cloud Storage read access
+
+Google approved `devstorage.read_only` for the company OAuth client. The production Hub sets `CONNECTOR_GOOGLEPLAY_STORAGE_SCOPE=1`, so a new or reconnected Google Play Console connection asks for Cloud Storage read access and `@googleplay:store_reports` can read that account's `pubsite_prod_rev_*` bulk reports without a service account. Existing two-scope grants keep refreshing and ask for a reconnect. Other deployments leave the var unset.
+
+Hub only. Recovery is a CI-validated beta reverting this change.
+
 ## Unreleased: O(1) incremental streaming Markdown, cursor-attached wet-ink emergence, and mid-block diff carets
 
 Brings both streaming performance and cursor-driven document motion in Channels to peak smoothness:
