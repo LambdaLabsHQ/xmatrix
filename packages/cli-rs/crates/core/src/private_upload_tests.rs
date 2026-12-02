@@ -3,8 +3,7 @@ use std::net::TcpListener;
 
 use serde_json::{Value, json};
 
-#[path = "../tests/support/http_fixture.rs"]
-mod http_fixture;
+use xmatrix_test_support::http as http_fixture;
 
 fn respond(socket: &mut std::net::TcpStream, body: Value) {
     let body = body.to_string();

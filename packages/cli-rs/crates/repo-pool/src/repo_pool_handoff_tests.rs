@@ -92,5 +92,4 @@ async fn retained_handoff_exports_exact_work_before_and_after_eviction() {
         retained_handoff_source_at(&layout, &stale).await.is_err(),
         "evicted source still requires exact Run"
     );
-    cleanup_test_dirs(&[&base, &remote, &pools]);
 }
