@@ -42,6 +42,7 @@ export function CompletionOptionButton({
       aria-disabled={disabled || undefined}
       disabled={disabled}
       onPointerDown={preventMousePointerDefault}
+      onMouseDown={(event) => event.preventDefault()}
       onClick={(event) => {
         event.preventDefault();
         if (disabled) return;

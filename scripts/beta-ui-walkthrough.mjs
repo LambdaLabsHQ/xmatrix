@@ -358,16 +358,23 @@ async function runRealBetaWalkthrough({
       if (anchorMsg?.messageId) {
         const anchorRow = page.locator(`[id="message:${anchorMsg.messageId}"]`).first();
         await anchorRow.waitFor({ state: "visible", timeout: 15_000 });
-        await anchorRow.hover();
-        const writeBtn = anchorRow.getByRole("button", { name: "Write at block" });
-        if ((await writeBtn.count()) > 0) {
-          await writeBtn.first().click();
-          const inlineSlot = anchorRow.locator(`[data-document-inline-composer="${anchorMsg.messageId}"]`);
-          await inlineSlot.waitFor({ state: "visible", timeout: 10_000 }).catch(() => {});
-          const inlineEditor = inlineSlot.locator(".composer-textarea").first();
-          if ((await inlineEditor.count()) > 0) {
-            await inlineEditor.fill(`[beta-walkthrough ${runTag}] inline under-block note`);
+        await anchorRow.locator(".rich-message").first().click({ button: "right" });
+        const contextWriteBtn = page.locator('[data-testid="block-context-menu"] [data-action="write-at-block"]');
+        if ((await contextWriteBtn.count()) > 0) {
+          await contextWriteBtn.first().click();
+        } else {
+          await page.keyboard.press("Escape").catch(() => {});
+          await anchorRow.hover();
+          const legacyWriteBtn = anchorRow.getByRole("button", { name: "Write at block" });
+          if ((await legacyWriteBtn.count()) > 0) {
+            await legacyWriteBtn.first().click();
           }
+        }
+        const inlineSlot = anchorRow.locator(`[data-document-inline-composer="${anchorMsg.messageId}"]`);
+        await inlineSlot.waitFor({ state: "visible", timeout: 10_000 }).catch(() => {});
+        const inlineEditor = inlineSlot.locator(".composer-textarea").first();
+        if ((await inlineEditor.count()) > 0) {
+          await inlineEditor.fill(`[beta-walkthrough ${runTag}] inline under-block note`);
         }
         await captureStep(page, outputDir, steps, {
           id: "beta-03-inline-compose",
