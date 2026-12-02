@@ -1814,11 +1814,14 @@ impl CodexAppSession {
         })
     }
 
-    async fn update_goal(&mut self, patch: Value) -> error::Result<Value> {
-        let thread_id = self
-            .thread_id
+    fn require_thread_id(&self) -> error::Result<String> {
+        self.thread_id
             .clone()
-            .ok_or_else(|| CliError::Launch("codex app-server thread not initialized".into()))?;
+            .ok_or_else(|| CliError::Launch("codex app-server thread not initialized".into()))
+    }
+
+    async fn update_goal(&mut self, patch: Value) -> error::Result<Value> {
+        let thread_id = self.require_thread_id()?;
         let Value::Object(mut params) = patch else {
             return Err(CliError::Launch(
                 "codex goal update must be a JSON object".into(),
@@ -1837,34 +1840,19 @@ impl CodexAppSession {
     }
 
     async fn clear_goal(&mut self) -> error::Result<Value> {
-        let thread_id = self
-            .thread_id
-            .clone()
-            .ok_or_else(|| CliError::Launch("codex app-server thread not initialized".into()))?;
-        self.request(
-            "thread/goal/clear",
-            serde_json::json!({ "threadId": thread_id }),
-        )
-        .await
+        let thread_id = self.require_thread_id()?;
+        self.request("thread/goal/clear", serde_json::json!({ "threadId": thread_id }))
+            .await
     }
 
     async fn get_goal(&mut self) -> error::Result<Value> {
-        let thread_id = self
-            .thread_id
-            .clone()
-            .ok_or_else(|| CliError::Launch("codex app-server thread not initialized".into()))?;
-        self.request(
-            "thread/goal/get",
-            serde_json::json!({ "threadId": thread_id }),
-        )
-        .await
+        let thread_id = self.require_thread_id()?;
+        self.request("thread/goal/get", serde_json::json!({ "threadId": thread_id }))
+            .await
     }
 
     async fn resume_goal(&mut self) -> error::Result<Value> {
-        let thread_id = self
-            .thread_id
-            .clone()
-            .ok_or_else(|| CliError::Launch("codex app-server thread not initialized".into()))?;
+        let thread_id = self.require_thread_id()?;
         let current = self.get_goal().await?;
         let params = codex_resume_goal_params(&thread_id, &current)?;
         self.request("thread/goal/set", params).await

@@ -16,7 +16,14 @@ import {
   composerTextOf,
   composerTextOfFragment,
 } from "./composer-editor-text";
-import { MentionChipFace } from "./mention-chip-face";
+import {
+  MENTION_CHIP_AVATAR_CLASS,
+  MENTION_CHIP_AVATAR_FACE_CLASS,
+  MENTION_CHIP_CLASS,
+  MENTION_CHIP_SELF_CLASS,
+  MentionChipFace,
+} from "./mention-chip-face";
+import { PAGE_REFERENCE_CHIP_CLASS } from "./page-reference-chip";
 import { composerBlocks } from "./composer-blocks";
 import { composerMentionSpans, type BusyMentionInstance, type ComposerMentionSpan, type MentionReadIndex } from "./mention-read-state";
 
@@ -500,10 +507,11 @@ function spanDecorations(drawnRef: RefObject<ComposerEditorProps>, portals: Port
       seen.set(written, count + 1);
       const data = chipData(span);
       if (span.kind === "reference") {
-        decorations.push(Decoration.inline(from, to, { nodeName: "span", class: "app-page-reference-chip", ...data }));
+        decorations.push(Decoration.inline(from, to, { nodeName: "span", class: PAGE_REFERENCE_CHIP_CLASS, ...data }));
         continue;
       }
-      const chip = span.self ? "app-mention-chip app-mention-chip-self" : "app-mention-chip";
+      const invalidClass = "data-[invalid=true]:[--chip-ink:var(--destructive)] data-[invalid=true]:bg-[color-mix(in_oklab,var(--chip-ink)_var(--chip-fill,14%),transparent)] data-[invalid=true]:text-[var(--chip-ink)]";
+      const chip = span.self ? `${MENTION_CHIP_CLASS} ${MENTION_CHIP_SELF_CLASS} ${invalidClass}` : `${MENTION_CHIP_CLASS} ${invalidClass}`;
       const interruptFill = span.interrupt
         ? "bg-[color-mix(in_oklab,var(--m-ink-attention,oklch(0.66_0.13_78))_14%,transparent)]" : "";
       const face = span.face;
@@ -514,17 +522,17 @@ function spanDecorations(drawnRef: RefObject<ComposerEditorProps>, portals: Port
         const key = `face\u0000${written}\u0000${count}\u0000${JSON.stringify(face)}\u0000${chip}\u0000${JSON.stringify(drawn)}`;
         decorations.push(Decoration.widget(from, () => {
           const lead = document.createElement("span");
-          lead.className = [chip, "app-composer-chip-lead", interruptFill].filter(Boolean).join(" ");
+          lead.className = [chip, "app-composer-chip-lead pr-0 rounded-r-none select-none", interruptFill].filter(Boolean).join(" ");
           lead.contentEditable = "false";
           // The colours the chip's state gives it; the text half alone is the addressable mention.
           for (const [name, value] of Object.entries(data)) {
             if (name !== "data-mention" && name !== "data-start") lead.setAttribute(name, value);
           }
           const avatar = document.createElement("span");
-          avatar.className = "app-mention-chip-avatar";
+          avatar.className = MENTION_CHIP_AVATAR_CLASS;
           avatar.setAttribute("aria-hidden", "true");
           const element = document.createElement("span");
-          element.className = "app-mention-chip-avatar-face";
+          element.className = MENTION_CHIP_AVATAR_FACE_CLASS;
           avatar.append(element);
           lead.append(avatar);
           portals.add({ key, element, face });
@@ -536,7 +544,7 @@ function spanDecorations(drawnRef: RefObject<ComposerEditorProps>, portals: Port
       }
       const tailClass = [
         chip,
-        face ? "app-composer-chip-tail" : "",
+        face ? "app-composer-chip-tail pl-0 rounded-l-none" : "",
         span.interrupt ? "pr-0 rounded-r-none" : "",
         interruptFill,
       ].filter(Boolean).join(" ");
@@ -547,7 +555,7 @@ function spanDecorations(drawnRef: RefObject<ComposerEditorProps>, portals: Port
         const key = `interrupt\u0000${written}\u0000${count}\u0000${chip}`;
         decorations.push(Decoration.widget(to, () => {
           const badge = document.createElement("span");
-          badge.className = `${chip} app-composer-chip-interrupt app-ink-attention pl-[0.28em] rounded-l-none text-[0.85em] font-medium select-none ${interruptFill}`;
+          badge.className = `${chip} app-composer-chip-interrupt app-ink-attention text-[var(--m-ink-attention,var(--accent))] pl-[0.28em] rounded-l-none text-[0.85em] font-medium select-none ${interruptFill}`;
           badge.contentEditable = "false";
           badge.setAttribute("data-interrupt", "true");
           badge.setAttribute("aria-hidden", "true");

@@ -1947,6 +1947,9 @@ export function parseInviteEmails(value: string): string[] {
   return Array.from(new Set(emails));
 }
 
+const GOAL_STATUS_TOOLTIP_CLASS =
+  "xmatrix-app app-goal-status-tooltip app-hint-tooltip fixed top-0 left-0 z-[var(--z-popover)] block w-max max-w-[min(28rem,calc(100vw-2rem))] [overflow-wrap:anywhere] whitespace-pre-wrap rounded-lg px-2.5 py-2 text-left text-xs font-[650] leading-[1.45] pointer-events-none transform-none";
+
 export function GoalStatusBadge({
   goal,
   presentation = "historical",
@@ -1962,7 +1965,7 @@ export function GoalStatusBadge({
 
   return (
     <span
-      className="app-goal-status-badge-shell relative inline-flex shrink-0 align-middle"
+      className="app-goal-status-badge-shell relative inline-flex shrink-0 align-middle outline-none"
       tabIndex={0}
       aria-label={title}
       {...tip.anchorProps}
@@ -1981,7 +1984,7 @@ export function GoalStatusBadge({
       </span>
       {tip.open && typeof document !== "undefined"
         ? createPortal(
-            <span ref={tip.ref} role="tooltip" className="xmatrix-app app-goal-status-tooltip app-hint-tooltip">
+            <span ref={tip.ref} role="tooltip" className={GOAL_STATUS_TOOLTIP_CLASS}>
               {title}
             </span>,
             document.body
@@ -2156,7 +2159,7 @@ function MachineLoadTag({ tag, name, label, glance, onOpen }: {
       {glance && tip.open && typeof document !== "undefined"
         ? createPortal(
             <span ref={tip.ref} role="tooltip" data-machine-load-tip {...tip.tipProps}
-              className={cn("xmatrix-app app-goal-status-tooltip app-hint-tooltip app-machine-load-tip flex flex-col gap-2 whitespace-nowrap",
+              className={cn(GOAL_STATUS_TOOLTIP_CLASS, "app-machine-load-tip flex flex-col gap-2 whitespace-nowrap",
                 open && "app-machine-load-tip-link pointer-events-auto cursor-pointer")}
               onClick={open}>
               {name ? <span className="app-machine-load-tip-name font-[650]">{name}</span> : null}

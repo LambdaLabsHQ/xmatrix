@@ -62,26 +62,29 @@ export function citingComponents(components: Components): Components {
  * from, which opens it. A passage of a message in this conversation is its own reference: the slip alone, which
  * opens that message with the quoted words marked. Quoted text never summons anyone, so it stays plain text.
  */
+const MESSAGE_CITATION_BASE =
+  "message-citation relative m-0 w-fit max-w-full rounded-[10px] bg-[var(--app-quote-tint)] py-2.5 pr-3.5 pb-[9px] pl-[50px] not-first:mt-2.5 [&+*]:mt-2.5";
+
 export function DiscussionCitation({ citation, components }: { citation: Citation; components: Components }) {
   const conversation = useContext(CitingConversationContext);
   const messageId = conversation ? messageHere(citation.href, conversation.channel) : undefined;
   if (conversation && messageId) {
     return (
-      <button type="button" className="message-citation"
+      <button type="button" className={`${MESSAGE_CITATION_BASE} block text-left [font:inherit] cursor-pointer transition-colors duration-120 ease-out hover:bg-[color-mix(in_oklch,var(--app-quote-wood)_50%,var(--app-panel-paper,oklch(0.976_0.005_85)))]`}
         onClick={() => {
           notePassageOpened(messageId, citation.quote);
           conversation.openMessage(messageId);
         }}>
         {/* Its words name the button, as a blockquote inside one would not. */}
-        <span className="message-citation-text">{citation.quote}</span>
+        <span className="message-citation-text m-0 block whitespace-pre-wrap [overflow-wrap:anywhere] text-foreground">{citation.quote}</span>
       </button>
     );
   }
   const Anchor = components.a ?? "a";
   return (
-    <figure className="message-citation">
-      <blockquote className="message-citation-text">{citation.quote}</blockquote>
-      <figcaption className="message-citation-source">
+    <figure className={MESSAGE_CITATION_BASE}>
+      <blockquote className="message-citation-text m-0 block whitespace-pre-wrap [overflow-wrap:anywhere] text-foreground">{citation.quote}</blockquote>
+      <figcaption className="message-citation-source mt-1 truncate text-[12.5px] leading-[18px] text-muted-foreground [&_a]:text-muted-foreground! [&_a]:no-underline! [&_a:hover]:text-foreground!">
         <Anchor href={citation.href}>{citation.label}</Anchor>
       </figcaption>
     </figure>

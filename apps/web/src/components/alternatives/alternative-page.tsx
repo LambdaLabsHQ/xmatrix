@@ -108,7 +108,7 @@ export function AlternativeDetailPage({
 
         <section className="mx-auto max-w-6xl px-6 py-8">
           <div className="mx-auto max-w-5xl">
-            <p className="x-eyebrow uppercase">{chrome.meetEyebrow}</p>
+            <p className="x-eyebrow inline-flex items-center rounded-full border border-[oklch(0.28_0.018_232/0.16)] bg-[linear-gradient(135deg,oklch(1_0_0/0.58),oklch(1_0_0/0.24))] px-3 py-1 text-[0.625rem] font-bold tracking-[0.2em] text-[oklch(0.42_0.02_232)] uppercase shadow-[inset_0_1px_0_oklch(1_0_0/0.6)]">{chrome.meetEyebrow}</p>
             <h2 className="site-display mt-2 text-2xl font-semibold text-foreground sm:text-3xl">
               {chrome.meetHeading}
             </h2>

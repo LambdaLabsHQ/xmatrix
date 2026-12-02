@@ -76,6 +76,9 @@ export const LiquidGlassPill = React.forwardRef<HTMLElement, LiquidPillProps>(
 );
 
 
+const PAPER_POPOVER_CLASS =
+  "app-material-paper-popover rounded-lg bg-[color-mix(in_oklch,var(--app-wood-panel-base,oklch(0.83_0.07_76))_35%,var(--app-panel-paper,oklch(0.976_0.005_85)))] text-[var(--app-panel-ink,var(--foreground))] shadow-none [&:is([role=toolbar],[role=listbox],[role=menu])>button]:bg-transparent [&:is([role=toolbar],[role=listbox],[role=menu]):not(.rounded-full)]:p-0 [&:is([role=toolbar],[role=listbox],[role=menu]):not(.rounded-full)]:gap-0 [&:is([role=toolbar],[role=listbox],[role=menu]):not(.rounded-full)]:overflow-auto [&:is([role=toolbar],[role=listbox],[role=menu]):not(.rounded-full)>button]:rounded-none [&[role=toolbar]:not(.rounded-full)>button]:min-h-9 [&[role=toolbar]:not(.rounded-full)>button]:min-w-9 [&:is([role=toolbar],[role=listbox],[role=menu])>button:is(:hover:not(:disabled),:active,[aria-selected=true],[aria-pressed=true])]:bg-[color-mix(in_oklch,var(--foreground)_7%,transparent)]";
+
 /** A flat wood-tinted slip over paper; constrained menus scroll within its rounded edge. */
 export const PaperPopover = React.forwardRef<HTMLElement, MaterialElementProps>(function PaperPopover(
   { as, className, ...props },
@@ -87,7 +90,7 @@ export const PaperPopover = React.forwardRef<HTMLElement, MaterialElementProps>(
     <Component
       ref={ref}
       data-material="paper-popover"
-      className={cn("app-material-paper-popover", className)}
+      className={cn(PAPER_POPOVER_CLASS, className)}
       {...props}
     />
   );

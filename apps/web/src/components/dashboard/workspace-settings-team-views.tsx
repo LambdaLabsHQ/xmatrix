@@ -131,7 +131,9 @@ import { appAddressOrigin } from "@/lib/app-address";
 /* Access is told in ink on the chip material the call site already wears:
    `auto` is the resting state, `ask` asks a person each time. */
 export function secretAccessChipClass(access: SpaceSecretAccess): string {
-  return access === "ask" ? "app-status-chip app-status-chip-attention" : "app-status-chip";
+  return access === "ask"
+    ? "app-status-chip app-status-chip-attention text-[var(--m-ink-attention,var(--accent))]"
+    : "app-status-chip text-inherit";
 }
 
 /** Settings' one update action: restart into a downloaded version, or check now. */

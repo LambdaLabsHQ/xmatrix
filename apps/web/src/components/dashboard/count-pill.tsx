@@ -20,8 +20,15 @@ export function CountPill({
   className?: string;
 }) {
   return (
-    <span title={title} className={cn("app-count-pill", COUNT_CHIP_MATERIAL_CLASS, className)}>
-      <span className="app-count-pill-value">{formatUnreadCount(count)}</span>
+    <span
+      title={title}
+      className={cn(
+        "app-count-pill box-border inline-flex h-[1.125rem] min-w-[1.125rem] items-center justify-center rounded-full border-0 px-[0.3125rem] text-inherit",
+        COUNT_CHIP_MATERIAL_CLASS,
+        className,
+      )}
+    >
+      <span className="app-count-pill-value block text-[11px] font-[620] leading-none tabular-nums tracking-[0]! [text-rendering:geometricPrecision] [text-shadow:none]!">{formatUnreadCount(count)}</span>
     </span>
   );
 }

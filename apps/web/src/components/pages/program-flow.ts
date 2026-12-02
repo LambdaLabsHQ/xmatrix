@@ -278,10 +278,10 @@ const BRANCH_DOT_CLASS: Record<PageProgramBranchStatus["state"], string> = {
 };
 
 const BRANCH_NOTE_CLASS: Record<PageProgramBranchStatus["state"], string> = {
-  running: "ml-auto max-w-[32%] shrink-0 truncate rounded-full px-2 py-0.5 text-[11px] app-status-chip",
-  waiting: "ml-auto max-w-[32%] shrink-0 truncate rounded-full px-2 py-0.5 text-[11px] app-status-chip app-status-chip-attention",
-  completed: "ml-auto max-w-[32%] shrink-0 truncate rounded-full px-2 py-0.5 text-[11px] app-status-chip app-status-chip-secondary",
-  failed: "ml-auto max-w-[32%] shrink-0 truncate rounded-full px-2 py-0.5 text-[11px] app-status-chip app-status-chip-alert",
+  running: "ml-auto max-w-[32%] shrink-0 truncate rounded-full px-2 py-0.5 text-[11px] app-status-chip text-inherit",
+  waiting: "ml-auto max-w-[32%] shrink-0 truncate rounded-full px-2 py-0.5 text-[11px] app-status-chip app-status-chip-attention text-[var(--m-ink-attention,var(--accent))]",
+  completed: "ml-auto max-w-[32%] shrink-0 truncate rounded-full px-2 py-0.5 text-[11px] app-status-chip app-status-chip-secondary text-[var(--m-ink-secondary,var(--muted-foreground))]",
+  failed: "ml-auto max-w-[32%] shrink-0 truncate rounded-full px-2 py-0.5 text-[11px] app-status-chip app-status-chip-alert text-[var(--m-ink-alert,var(--destructive))]",
 };
 
 /** Draws a generic clickable Program → Branch Tree below a program's flow. */

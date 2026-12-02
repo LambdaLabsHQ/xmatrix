@@ -590,6 +590,22 @@ async fn resolve_cli_session_for_hub(
     auth::refresh_cli_session(&session).await.map(Some)
 }
 
+/// Resolve a fallback `(url, capability)` after a daemon replacement rotated
+/// the loopback broker: prefers an exact-lineage binding, then a rotated URL.
+fn rediscover_daemon_broker_binding(
+    current_url: &str,
+    current_capability: &str,
+    lineage_binding: Option<(String, String)>,
+    state_url: Option<&str>,
+) -> Option<(String, String)> {
+    rediscovered_daemon_auth_binding(current_url, current_capability, lineage_binding).or_else(
+        || {
+            rediscovered_daemon_auth_url(current_url, state_url)
+                .map(|url| (url, current_capability.to_string()))
+        },
+    )
+}
+
 async fn resolve_local_daemon_auth_token() -> error::Result<Option<String>> {
     let Some((url, capability)) = local_daemon_auth_env() else {
         return Ok(None);
@@ -601,30 +617,16 @@ async fn resolve_local_daemon_auth_token() -> error::Result<Option<String>> {
             // legacy exact-lineage raw capability when present; otherwise the
             // surviving wrapper's raw proof is checked against the recovered
             // one-way verifier at the replacement broker.
-            if let Some((rediscovered_url, rediscovered_capability)) =
-                rediscovered_daemon_auth_binding(
-                    &url,
-                    &capability,
-                    local_daemon_auth_lineage_binding(),
-                )
-            {
-                return request_local_daemon_auth_token(
-                    &rediscovered_url,
-                    &rediscovered_capability,
-                )
-                .await
-                .map(Some);
-            }
-            let rediscovered_url = rediscovered_daemon_auth_url(
+            let state = read_daemon_auth_broker_state();
+            let Some((rediscovered_url, rediscovered_capability)) = rediscover_daemon_broker_binding(
                 &url,
-                read_daemon_auth_broker_state()
-                    .as_ref()
-                    .map(|state| state.url.as_str()),
-            );
-            let Some(rediscovered_url) = rediscovered_url else {
+                &capability,
+                local_daemon_auth_lineage_binding(),
+                state.as_ref().map(|s| s.url.as_str()),
+            ) else {
                 return Err(err);
             };
-            request_local_daemon_auth_token(&rediscovered_url, &capability)
+            request_local_daemon_auth_token(&rediscovered_url, &rediscovered_capability)
                 .await
                 .map(Some)
         }

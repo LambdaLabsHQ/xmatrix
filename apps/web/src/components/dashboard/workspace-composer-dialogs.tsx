@@ -8,6 +8,13 @@ import { spaceLaunchTargetsQuery } from "./space-launch-targets-query";
 import { applyComposerLaunchToSend } from "./composer-launch-preview";
 import { useComposerLaunchPreview } from "./use-composer-launch-preview";
 import { ComposerLaunchBar } from "./composer-launch-bar";
+import {
+  COMPOSER_QUOTE_BLOCK_CLASS,
+  COMPOSER_QUOTE_BODY_CLASS,
+  COMPOSER_QUOTE_REMOVE_CLASS,
+  COMPOSER_QUOTE_SOURCE_CLASS,
+  COMPOSER_QUOTE_TEXT_CLASS,
+} from "./composer-blocks";
 import { ChannelDetailsAgents, type ChannelDetailsAgentControlsProps } from "./channel-details-agents";
 import { ImageGalleryLightbox } from "./attachment-lightbox";
 import { useSystemBackHandler } from "./use-system-back";
@@ -1499,7 +1506,7 @@ const ComposerVisit = memo(function ComposerVisit({
     ) : (
       <div
         key={attachment.id}
-        className="composer-image-attachment group relative h-20 w-20 shrink-0 overflow-visible rounded-md border border-border bg-muted"
+        className="composer-image-attachment group relative h-20 w-20 shrink-0 overflow-visible! rounded-2xl border border-border bg-transparent shadow-none before:content-none after:content-none [&_img]:block [&_img]:opacity-100 [&_img]:filter-none"
       >
         <button
           type="button"
@@ -1520,7 +1527,7 @@ const ComposerVisit = memo(function ComposerVisit({
           title="Remove attachment"
           aria-label={`Remove ${attachment.name}`}
           onClick={() => removeDraftFile(attachment.id)}
-          className="composer-image-remove absolute -right-2 -top-2 z-20 flex size-7 items-center justify-center rounded-full bg-background text-foreground shadow-md ring-1 ring-border hover:bg-muted"
+          className="composer-image-remove absolute -right-2 -top-2 z-20 flex size-7 items-center justify-center rounded-full bg-background! text-foreground! opacity-100! shadow-[0_8px_18px_rgb(0_0_0/0.28)]! backdrop-filter-none! ring-1 ring-border hover:bg-muted"
         >
           <X className="size-3.5" />
         </button>
@@ -1937,14 +1944,14 @@ const ComposerVisit = memo(function ComposerVisit({
               {replyTarget && writeTargetMode !== "under" && (
                 /* The message replied to is quoted whole: the same slip as a quoted passage in the draft. */
                 <div className="px-3 pt-3">
-                  <div className="message-citation-composer composer-quote-block" data-testid="composer-reply">
-                    <div className="composer-quote-block-body">
-                      <div className="composer-quote-block-text">
+                  <div className={COMPOSER_QUOTE_BLOCK_CLASS} data-testid="composer-reply">
+                    <div className={COMPOSER_QUOTE_BODY_CLASS}>
+                      <div className={COMPOSER_QUOTE_TEXT_CLASS}>
                         <InlineRowPreview text={foldedDiscussionBody(replyTarget.body) || "Attachment"} />
                       </div>
-                      <div className="message-citation-source">{replyTarget.author}</div>
+                      <div className={COMPOSER_QUOTE_SOURCE_CLASS}>{replyTarget.author}</div>
                       {replyTarget.linkOrigin?.kind === "link" && (
-                        <div className="message-citation-source">
+                        <div className={COMPOSER_QUOTE_SOURCE_CLASS}>
                           {replyTarget.linkOrigin.channelName
                             ? `Your reply will also be posted in #${replyTarget.linkOrigin.channelName}.`
                             : "Your reply will also be posted in the Channel this Agent works in."}
@@ -1956,7 +1963,7 @@ const ComposerVisit = memo(function ComposerVisit({
                       title="Cancel reply"
                       aria-label="Cancel reply"
                       onClick={handleCancelReply}
-                      className="composer-quote-block-remove"
+                      className={COMPOSER_QUOTE_REMOVE_CLASS}
                     >
                       <X className="size-3.5" />
                     </button>
@@ -1979,7 +1986,7 @@ const ComposerVisit = memo(function ComposerVisit({
                     </span>
                     <button type="button" title="Don't send this page" aria-label="Don't send this page"
                       onClick={leaveOutEmbedBrowserPage}
-                      className="composer-quote-block-remove shrink-0 self-center">
+                      className={`${COMPOSER_QUOTE_REMOVE_CLASS} shrink-0 self-center`}>
                       <X className="size-3.5" />
                     </button>
                   </div>

@@ -13,7 +13,16 @@ import { noteJevReading } from "./jev-filled-tags";
 import type { AgentControlInvocation, AgentControlOutcomeRecord, AgentInterruptInvocation, AgentStopInvocation, LaunchParameterEvidence, SerializedAgentMessageExecution, SerializedAgentStop, AgentLaunchActivity, SerializedAgentContinuation, SerializedAgentInvocationRejection, SerializedAgentLaunch } from "@xmatrix/protocol";
 import { summonView, instanceCallView, invocationChipStatus, addressedAgentFace, continuationFaces, launchFace, operationFailureStageLabel, continuationView, handoffView, stopView, STOP_RECEIPT_PENDING_MS, turnInterruptView, TURN_INTERRUPT_RECEIPT_PENDING_MS, controlView, controlNextStep, CONTROL_RECEIPT_PENDING_MS, lifecycleRefusalView, type InvocationView, type InvocationStep } from "./mention-invocation-state";
 import type { CommandNotice } from "./command-notices";
-import { MentionChipFace } from "./mention-chip-face";
+import {
+  MENTION_CHIP_AVATAR_CLASS,
+  MENTION_CHIP_AVATAR_FACE_CLASS,
+  MENTION_CHIP_LABEL_CLASS,
+  MENTION_INVOCATION_CLASS,
+  MENTION_INVOCATION_STATUS_CLASS,
+  MENTION_INVOCATION_STEP_CLASS,
+  MentionChipFace,
+  SUMMON_CONDITION_CLASS,
+} from "./mention-chip-face";
 import { formatZonedDateTime } from "./time-display";
 import { JevDecisionFiles, JevDecisionSection, useJevDecisions } from "./summon-decision-records";
 import { MentionReplyRecovery } from "./mention-reply-recovery";
@@ -387,7 +396,7 @@ export function MentionControlChip({ invocation, outcome, notice, sentAt, onRunC
   const value = invocation.value;
   const valueAt = value && invocation.text.endsWith(value) ? invocation.text.length - value.length : -1;
   const labelContent = valueAt > 0
-    ? <>{invocation.text.slice(0, valueAt)}<span className="app-summon-condition">{value}</span></>
+    ? <>{invocation.text.slice(0, valueAt)}<span className={SUMMON_CONDITION_CLASS}>{value}</span></>
     : invocation.text;
   const options = outcome?.status === "catalog" ? outcome.options : [];
   const usedUp = outcome?.status === "catalog" ? outcome.usedUp ?? [] : [];
@@ -487,9 +496,9 @@ export function MentionLaunchHintChip({ rejection, labelContent }: {
  *  parameters that arrive afterwards highlight once inside the same mention. */
 export function MentionSummonPending({ labelContent, starting, fillKey }: { labelContent: ReactNode; starting: boolean; fillKey?: string }) {
   useEffect(() => { if (starting && fillKey) noteJevReading(fillKey); }, [starting, fillKey]);
-  return <span className="app-mention-chip app-mention-invocation app-mention-summon-written cursor-default! hover:bg-[color-mix(in_oklab,var(--invocation-color)_12%,transparent)]! data-[reading=true]:[--invocation-color:oklch(0.62_0.16_285)]! data-[reading=true]:[background:linear-gradient(100deg,transparent_20%,color-mix(in_oklab,var(--invocation-color)_30%,transparent)_50%,transparent_80%)_0_0/220%_100%_no-repeat,color-mix(in_oklab,var(--invocation-color)_10%,transparent)]! data-[reading=true]:animate-[intent-reading-sweep_1.6s_cubic-bezier(.45,0,.25,1)_infinite] motion-reduce:data-[reading=true]:animate-none motion-reduce:data-[reading=true]:[background:color-mix(in_oklab,var(--invocation-color)_14%,transparent)]!" data-reading={starting ? "true" : undefined}>
-    <span className="app-mention-chip-label">{labelContent}</span>
-    {starting && <span className="app-mention-invocation-status" role="status">
+  return <span className={`${MENTION_INVOCATION_CLASS} app-mention-summon-written cursor-default! hover:bg-[color-mix(in_oklab,var(--invocation-color)_12%,transparent)]! data-[reading=true]:[--invocation-color:oklch(0.62_0.16_285)]! data-[reading=true]:[background:linear-gradient(100deg,transparent_20%,color-mix(in_oklab,var(--invocation-color)_30%,transparent)_50%,transparent_80%)_0_0/220%_100%_no-repeat,color-mix(in_oklab,var(--invocation-color)_10%,transparent)]! data-[reading=true]:animate-[intent-reading-sweep_1.6s_cubic-bezier(.45,0,.25,1)_infinite] motion-reduce:data-[reading=true]:animate-none motion-reduce:data-[reading=true]:[background:color-mix(in_oklab,var(--invocation-color)_14%,transparent)]!`} data-reading={starting ? "true" : undefined}>
+    <span className={MENTION_CHIP_LABEL_CLASS}>{labelContent}</span>
+    {starting && <span className={MENTION_INVOCATION_STATUS_CLASS} role="status">
       <span aria-hidden="true">·</span><span className="app-intent-reading-label font-semibold text-[var(--invocation-color)]">Starting</span>
     </span>}
   </span>;
@@ -573,22 +582,22 @@ export function InvocationChip({ label, labelContent, announcement, name, instan
     <Popover.Trigger ref={portal.triggerRef} openOnHover delay={250} closeDelay={180} nativeButton={false} render={<span />}
       className={variant === "handoff"
         ? "app-mention-handoff inline-flex flex-wrap items-center gap-x-[0.1em] gap-y-[0.2em] max-w-full align-baseline cursor-default has-[.app-summon-condition]:inline [&:has(.app-summon-condition)_.app-handoff-arrow]:align-middle"
-        : "app-mention-chip app-mention-invocation"}
+        : MENTION_INVOCATION_CLASS}
       data-tone={view.tone}
       aria-label={`@${label}: ${statusText}. ${announcement ? `${announcement}. ` : ""}Show invocation details`}
       onPointerDown={(event) => event.stopPropagation()} onClick={(event) => event.stopPropagation()}>
-      {variant !== "handoff" && <span className="app-mention-chip-avatar" aria-hidden="true">
-        <span className="app-mention-chip-avatar-face"><MentionChipFace of={face} /></span>
+      {variant !== "handoff" && <span className={MENTION_CHIP_AVATAR_CLASS} aria-hidden="true">
+        <span className={MENTION_CHIP_AVATAR_FACE_CLASS}><MentionChipFace of={face} /></span>
       </span>}
       {/* The chip shows the whole `@` expression as written; the name and
           instance ordinal alone would omit the lifecycle and workspace the
           author typed. A handoff names its destination inside that expression
           already, so the `→ @target` summary lives only in the popover title. */}
-      {variant === "handoff" ? labelContent : <span className="app-mention-chip-label">{labelContent ?? <>@{label}</>}</span>}
-      {variant !== "handoff" && <span className="app-mention-invocation-status" contentEditable={false}>
+      {variant === "handoff" ? labelContent : <span className={MENTION_CHIP_LABEL_CLASS}>{labelContent ?? <>@{label}</>}</span>}
+      {variant !== "handoff" && <span className={MENTION_INVOCATION_STATUS_CLASS} contentEditable={false}>
         <span aria-hidden="true">·</span><AnimatedIcon icon={Icon} aria-hidden="true" className={view.animate ? "size-[.9em] app-invocation-spinner animate-[invocation-spin_1.4s_linear_infinite] motion-reduce:animate-none" : "size-[.9em]"} />
         {liveStage
-          ? <span className="app-mention-invocation-step" data-state={liveStage.state}>{statusText}</span>
+          ? <span className={MENTION_INVOCATION_STEP_CLASS} data-state={liveStage.state}>{statusText}</span>
           : <span>{view.label}</span>}
       </span>}
     </Popover.Trigger>

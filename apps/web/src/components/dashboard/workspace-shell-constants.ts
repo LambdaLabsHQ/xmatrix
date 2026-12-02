@@ -212,3 +212,16 @@ export const EVENT_ICONS: Record<string, ComponentType<{ className?: string }>> 
 export const SIDEBAR_CHANNEL_HIGHLIGHT_ROW_CLASS_NAME =
   "app-channel-row group/channel-row relative my-1 flex h-8 w-full items-center gap-2 rounded px-2 text-left text-sidebar-foreground/75";
 
+export const MOBILE_SPACE_SHEET_CLASS =
+  "xmatrix-app app-mobile-space-sheet max-md:max-h-[min(72dvh,30rem)] max-md:gap-0 max-md:rounded-t-[1.25rem] max-md:rounded-b-none max-md:px-3 max-md:pt-2 max-md:pb-[calc(0.75rem+var(--app-safe-area-bottom))] max-md:overflow-y-auto";
+
+export const MOBILE_SPACE_SHEET_GRABBER_CLASS =
+  "app-mobile-space-sheet-grabber max-md:flex-none max-md:w-9 max-md:h-[0.3125rem] max-md:mx-auto max-md:mt-0.5 max-md:mb-2.5 max-md:rounded-full max-md:bg-muted-foreground max-md:opacity-35";
+
+export const MOBILE_SPACE_SHEET_HEADER_CLASS =
+  "app-mobile-space-sheet-header max-md:px-2 max-md:pt-0 max-md:pb-1.5 max-md:[&_h2]:m-0 max-md:[&_h2]:text-foreground max-md:[&_h2]:text-lg max-md:[&_h2]:font-black max-md:[&_h2]:leading-[1.2]";
+
+export const MOBILE_SPACE_OPTION_CLASS =
+  "app-mobile-space-option max-md:flex max-md:w-full max-md:min-w-0 max-md:min-h-[3.25rem] max-md:items-center max-md:gap-3 max-md:rounded-[0.875rem] max-md:px-2.5 max-md:py-2 max-md:text-left max-md:text-foreground max-md:active:bg-muted";
+
+

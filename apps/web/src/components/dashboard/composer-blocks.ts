@@ -80,10 +80,20 @@ function removeBlock(state: EditorState, block: { from: number; to: number }): T
   return tr.setSelection(TextSelection.near(tr.doc.resolve(Math.max(0, Math.min(at + 1, tr.doc.content.size)))));
 }
 
+export const COMPOSER_QUOTE_BLOCK_CLASS =
+  "message-citation-composer composer-quote-block relative my-1 first:mt-0 flex cursor-default select-none items-start gap-2 rounded-[10px] bg-[var(--app-quote-tint)] py-2 pr-3 pl-11 text-[13px] leading-[19px]";
+export const COMPOSER_QUOTE_BODY_CLASS = "composer-quote-block-body min-w-0 flex-1";
+export const COMPOSER_QUOTE_TEXT_CLASS =
+  "composer-quote-block-text line-clamp-3 whitespace-pre-wrap [overflow-wrap:anywhere] text-foreground";
+export const COMPOSER_QUOTE_SOURCE_CLASS =
+  "message-citation-source mt-0.5 [&+.message-citation-source]:mt-0 truncate text-[12px] leading-[18px] text-muted-foreground";
+export const COMPOSER_QUOTE_REMOVE_CLASS =
+  "composer-quote-block-remove -my-0.5 -mr-1.5 flex size-6 flex-none items-center justify-center rounded-[6px] text-muted-foreground hover:text-foreground";
+
 function removeButton(label: string, onRemove: () => void): HTMLButtonElement {
   const remove = document.createElement("button");
   remove.type = "button";
-  remove.className = "composer-quote-block-remove";
+  remove.className = COMPOSER_QUOTE_REMOVE_CLASS;
   remove.title = label;
   remove.setAttribute("aria-label", label);
   remove.innerHTML = '<svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><path d="M18 6 6 18M6 6l12 12"/></svg>';
@@ -98,11 +108,11 @@ export type PictureSlots = { add(element: HTMLElement, ref: string): void; remov
 /** A row of the draft's pictures: a place for each, which the composer fills with its attachment's card. */
 function pictureRow(row: PictureRow, slots: PictureSlots): HTMLElement {
   const element = document.createElement("div");
-  element.className = "composer-picture-row";
+  element.className = "composer-picture-row mb-1 first:mt-0 flex flex-wrap gap-x-1.5 gap-y-0.5 select-none";
   element.contentEditable = "false";
   for (const picture of row.pictures) {
     const slot = document.createElement("span");
-    slot.className = "composer-picture";
+    slot.className = "composer-picture block pt-2 pr-2";
     slot.dataset.testid = "composer-picture";
     slot.dataset.ref = picture.ref;
     slots.add(slot, picture.ref);
@@ -114,19 +124,19 @@ function pictureRow(row: PictureRow, slots: PictureSlots): HTMLElement {
 function slip(view: EditorView, block: QuoteBlock, isHere: (href: string) => boolean,
   getPos: () => number | undefined): HTMLElement {
   const element = document.createElement("div");
-  element.className = "message-citation-composer composer-quote-block";
+  element.className = COMPOSER_QUOTE_BLOCK_CLASS;
   element.contentEditable = "false";
   element.dataset.testid = "composer-quote";
   const body = document.createElement("div");
-  body.className = "composer-quote-block-body";
+  body.className = COMPOSER_QUOTE_BODY_CLASS;
   const words = document.createElement("div");
-  words.className = "composer-quote-block-text";
+  words.className = COMPOSER_QUOTE_TEXT_CLASS;
   words.textContent = block.quote;
   body.append(words);
   // A quote of this conversation is its own reference; one from elsewhere says where it came from.
   if (!isHere(block.href)) {
     const source = document.createElement("div");
-    source.className = "message-citation-source";
+    source.className = COMPOSER_QUOTE_SOURCE_CLASS;
     source.textContent = block.label;
     body.append(source);
   }
@@ -186,7 +196,7 @@ export function composerBlocks(isHere: () => (href: string) => boolean, slots: P
           let pos = block.from;
           for (let line = block.first; line <= block.last; line += 1) {
             const paragraph = state.doc.child(line);
-            decorations.push(Decoration.node(pos, pos + paragraph.nodeSize, { class: "composer-quote-line" }));
+            decorations.push(Decoration.node(pos, pos + paragraph.nodeSize, { class: "composer-quote-line hidden" }));
             pos += paragraph.nodeSize;
           }
         }
