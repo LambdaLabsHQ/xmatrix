@@ -2,9 +2,8 @@ const assert = require("node:assert/strict");
 const { readFileSync } = require("node:fs");
 const { runInNewContext } = require("node:vm");
 const test = require("node:test");
-const ts = require("typescript");
-const source = readFileSync(require.resolve("./google-doc-picker.ts"), "utf8");
-const code = ts.transpileModule(source, { compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022 } }).outputText;
+const { transpileTypeScript } = require("../components/dashboard/typescript-require.cjs");
+const code = transpileTypeScript(readFileSync(require.resolve("./google-doc-picker.ts"), "utf8"));
 
 function fixture() {
   const events = [];

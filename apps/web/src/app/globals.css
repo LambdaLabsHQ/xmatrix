@@ -5520,8 +5520,7 @@ html[data-app-theme] .xmatrix-app.xmatrix-app .app-composer-send-ready {
   .x-glass-button,
   .x-ghost-button,
   .app-material-liquid-card,
-  .app-material-liquid-pill,
-  .app-composer-glass
+  .app-material-liquid-pill
 ) :where(
   .app-liquid-glass-fill,
   .glass-surface,
@@ -5529,7 +5528,6 @@ html[data-app-theme] .xmatrix-app.xmatrix-app .app-composer-send-ready {
   .x-ghost-button,
   .app-material-liquid-card,
   .app-material-liquid-pill,
-  .app-composer-glass,
   .bg-popover,
   .rounded-lg.border,
   .rounded-md.border,
@@ -5551,8 +5549,7 @@ html[data-app-theme] .xmatrix-app.xmatrix-app .app-composer-send-ready {
   .x-glass-button,
   .x-ghost-button,
   .app-material-liquid-card,
-  .app-material-liquid-pill,
-  .app-composer-glass
+  .app-material-liquid-pill
 ) :where(
   .app-liquid-glass-fill,
   .glass-surface,
@@ -5560,7 +5557,6 @@ html[data-app-theme] .xmatrix-app.xmatrix-app .app-composer-send-ready {
   .x-ghost-button,
   .app-material-liquid-card,
   .app-material-liquid-pill,
-  .app-composer-glass,
   .bg-popover,
   .rounded-lg.border,
   .rounded-md.border,
@@ -5572,8 +5568,7 @@ html[data-app-theme] .xmatrix-app.xmatrix-app .app-composer-send-ready {
   .x-glass-button,
   .x-ghost-button,
   .app-material-liquid-card,
-  .app-material-liquid-pill,
-  .app-composer-glass
+  .app-material-liquid-pill
 ) :where(
   .app-liquid-glass-fill,
   .glass-surface,
@@ -5581,7 +5576,6 @@ html[data-app-theme] .xmatrix-app.xmatrix-app .app-composer-send-ready {
   .x-ghost-button,
   .app-material-liquid-card,
   .app-material-liquid-pill,
-  .app-composer-glass,
   .bg-popover,
   .rounded-lg.border,
   .rounded-md.border,
@@ -5610,7 +5604,7 @@ html[data-app-theme] .xmatrix-app.xmatrix-app .app-composer-send-ready {
   box-shadow: inset 0 0 0 1px var(--border) !important;
 }
 
-.xmatrix-app .app-detail-sheet :where(.rounded-md.border, .app-member-row) {
+.xmatrix-app .app-detail-sheet :where(.rounded-md.border) {
   border-color: color-mix(in oklch, var(--border), transparent 22%) !important;
   background: color-mix(in oklch, var(--card), transparent 8%) !important;
   background-color: color-mix(in oklch, var(--card), transparent 8%) !important;
@@ -5618,8 +5612,8 @@ html[data-app-theme] .xmatrix-app.xmatrix-app .app-composer-send-ready {
   transform: none !important;
 }
 
-.xmatrix-app .app-detail-sheet :where(.rounded-md.border, .app-member-row)::before,
-.xmatrix-app .app-detail-sheet :where(.rounded-md.border, .app-member-row)::after {
+.xmatrix-app .app-detail-sheet :where(.rounded-md.border)::before,
+.xmatrix-app .app-detail-sheet :where(.rounded-md.border)::after {
   content: none !important;
   display: none !important;
   background: none !important;

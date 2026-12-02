@@ -1,6 +1,6 @@
 const assert = require("node:assert/strict");
 const test = require("node:test");
-const ts = require("typescript");
+const { evalTypeScriptModule } = require("./typescript-require.cjs");
 const {
   navigationSource,
   extractFunctionSource,
@@ -9,10 +9,7 @@ const {
 // The Pages view's address is written by one function and read by its reverse.
 const source = ["parseAppLocation", "pagesViewPath", "pagesViewSelection"]
   .map((name) => extractFunctionSource(navigationSource, name)).join("\n");
-const { outputText } = ts.transpileModule(source, {
-  compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022 },
-});
-const { pagesViewPath, pagesViewSelection } = new Function("exports", `${outputText}\nreturn exports;`)({});
+const { pagesViewPath, pagesViewSelection } = evalTypeScriptModule(source, { bindings: {} });
 
 test("a Pages address reads back as the page and conversation it was written for", () => {
   const selection = { pageId: "p 1", conversationId: "c1" };

@@ -1,40 +1,7 @@
 const assert = require("node:assert/strict");
-const fs = require("node:fs");
-const path = require("node:path");
 const { test } = require("node:test");
-const ts = require("typescript");
-
-const compiledPaths = [];
-
-function compile(name, rewrites = {}) {
-  const compiledPath = path.join(__dirname, `.${name}-${process.pid}.cjs`);
-  const compiled = ts.transpileModule(
-    fs.readFileSync(path.join(__dirname, `${name}.ts`), "utf8"),
-    {
-      compilerOptions: {
-        module: ts.ModuleKind.CommonJS,
-        target: ts.ScriptTarget.ES2022,
-        esModuleInterop: true,
-      },
-    },
-  );
-  const text = Object.entries(rewrites).reduce(
-    (current, [from, to]) => current.split(from).join(to),
-    compiled.outputText,
-  );
-  fs.writeFileSync(compiledPath, text);
-  compiledPaths.push(compiledPath);
-  return compiledPath;
-}
-
-const readStatePath = compile("channel-read-state");
-const { applyChannelReadStateToCatalog } = require(compile("channel-catalog-read-state", {
-  '"./channel-read-state"': JSON.stringify(readStatePath),
-}));
-
-test.after(() => {
-  for (const compiledPath of compiledPaths) fs.rmSync(compiledPath, { force: true });
-});
+require("./typescript-require.cjs").installTypeScriptRequire();
+const { applyChannelReadStateToCatalog } = require("./channel-catalog-read-state");
 
 const PREFIX = ["xmatrix", "https://hub.test", "user-1"];
 

@@ -3,9 +3,9 @@ const fs = require("node:fs");
 const path = require("node:path");
 const test = require("node:test");
 const { decodeChannelSnapshot, channelPresenceMember } = require("@xmatrix/protocol");
-require("./typescript-require.cjs").installTypeScriptRequire();
+const { evalTypeScriptModule, installTypeScriptRequire } = require("./typescript-require.cjs");
+installTypeScriptRequire();
 const { sameValue } = require("../../lib/same-value.ts");
-const vm = require("node:vm");
 const ts = require("typescript");
 
 function functions(file, names) {
@@ -14,11 +14,11 @@ function functions(file, names) {
   return parsed.statements.filter(node => ts.isFunctionDeclaration(node) && names.includes(node.name?.text))
     .map(node => node.getText(parsed)).join("\n");
 }
-const exportsForTest = {};
 const source = functions("workspace-shell-presence.ts", ["memberPresence", "presenceStatusLabel"]) + "\n" +
   functions("workspace-admin-views.tsx", ["mergeChannelPresence"]);
-vm.runInNewContext(ts.transpileModule(source, { compilerOptions: { module: ts.ModuleKind.CommonJS } }).outputText,
-  { exports: exportsForTest, channelPresenceMember, sameValue, ...require("@xmatrix/protocol") });
+const exportsForTest = evalTypeScriptModule(source, {
+  globals: { channelPresenceMember, sameValue, ...require("@xmatrix/protocol") },
+});
 
 test("missing Human presence is unknown, while a complete empty map is offline", () => {
   const unknown = exportsForTest.memberPresence({ id: "channel" }, "user:viewer");
