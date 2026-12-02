@@ -28,6 +28,14 @@ function emitMobileCursor(
   });
 }
 
+function expectNoShadow(boxShadow: string) {
+  if (boxShadow === "none") return;
+  const layers = boxShadow.split(/,(?![^(]*\))/).map((layer) => layer.trim());
+  for (const layer of layers) {
+    expect(layer).toMatch(/^rgba\(0,\s*0,\s*0,\s*0\)\s+0px\s+0px\s+0px\s+0px$/);
+  }
+}
+
 test("mobile document channel: idle hides run bar, generous margins, working cursor bar/sheet, off-viewport counters, inline provenance & Write Here", async ({ page }, testInfo) => {
   const space = workingAgentsSpace(2, "live", { focusedInstances: 2 });
   // Start both instances idle ("online") so Step 1 verifies the idle zero-pixel Run status bar rule.
@@ -91,6 +99,14 @@ test("mobile document channel: idle hides run bar, generous margins, working cur
   await expect(runBar).toHaveAttribute("data-attention", "true");
   await expect(runBar).toContainText("1 waiting · +1");
   await expect(runBar).toContainText("在等你 · 批准发布");
+  // Pure flat warm-paper style: zero drop shadow and zero glass blur on the attention bar.
+  const runBarStyle = await runBar.evaluate((el) => {
+    const cs = getComputedStyle(el);
+    return { boxShadow: cs.boxShadow, backdropFilter: cs.backdropFilter, borderRadius: cs.borderRadius };
+  });
+  expectNoShadow(runBarStyle.boxShadow);
+  expect(runBarStyle.backdropFilter).toBe("none");
+  expect(runBarStyle.borderRadius).toBe("0px");
 
   // Thin working cursor line on bottom block is inset from the left screen edge (never hugging x=0).
   const cursorLineBox = await bottomRow.locator("[data-working-cursor-line]").boundingBox();
@@ -108,7 +124,15 @@ test("mobile document channel: idle hides run bar, generous margins, working cur
   const runsDialog = page.getByRole("dialog", { name: "Runs" });
   await expect(runsDialog).toBeVisible();
   await expect(runsDialog.locator(`[data-testid="working-cursor-row"][data-actor-key="agent:${editorInstanceId}"]`)).toBeVisible();
-  await expect(runsDialog.locator(`[data-testid="working-cursor-row"][data-actor-key="agent:${waiterInstanceId}"]`)).toHaveAttribute("data-waiting-on-viewer", "true");
+  const waiterRunsRow = runsDialog.locator(`[data-testid="working-cursor-row"][data-actor-key="agent:${waiterInstanceId}"]`);
+  await expect(waiterRunsRow).toHaveAttribute("data-waiting-on-viewer", "true");
+  // Pure flat paper row inside Runs: zero drop shadow and zero glass blur.
+  const waiterRowStyle = await waiterRunsRow.evaluate((el) => {
+    const cs = getComputedStyle(el);
+    return { boxShadow: cs.boxShadow, backdropFilter: cs.backdropFilter };
+  });
+  expectNoShadow(waiterRowStyle.boxShadow);
+  expect(waiterRowStyle.backdropFilter).toBe("none");
   await page.screenshot({ path: testInfo.outputPath("mobile-03-runs-fullscreen.png") });
 
   // Tapping an agent's WorkingCursorRow inside Runs jumps to that block and automatically dismisses the sheet.
@@ -118,6 +142,10 @@ test("mobile document channel: idle hides run bar, generous margins, working cur
   await expect(topOldRow).toBeVisible();
   await expect(topOldRow).toHaveAttribute("data-working-cursor-active", "true");
   await expect(page.getByTestId("working-cursor-edge-below")).toContainText("下面 1 块在变");
+  // Jumping onto a block that already has an inset working-cursor line must not stack
+  // a second outer inset bar (no nested-quote double vertical bars).
+  expectNoShadow(await topOldRow.evaluate((el) => getComputedStyle(el).boxShadow));
+  await expect(topOldRow.locator("[data-working-cursor-line], [data-write-target-line]")).toHaveCount(1);
 
   // 4. Tapping a block opens inline provenance (author + UTC offset timestamp) and primary "Write here" action.
   await topOldRow.locator(".rich-message").tap();
@@ -135,7 +163,10 @@ test("mobile document channel: idle hides run bar, generous margins, working cur
   const targetBanner = page.getByTestId("composer-write-under-banner");
   await expect(targetBanner).toBeVisible();
   await expect(targetBanner).toHaveAttribute("data-target-message-id", topOldId);
+  expectNoShadow(await targetBanner.evaluate((el) => getComputedStyle(el).boxShadow));
   await expect(topOldRow).toHaveAttribute("data-mobile-write-target", "true");
+  expectNoShadow(await topOldRow.evaluate((el) => getComputedStyle(el).boxShadow));
+  await expect(topOldRow.locator("[data-working-cursor-line], [data-write-target-line]")).toHaveCount(1);
   await page.screenshot({ path: testInfo.outputPath("mobile-05-write-here-anchored.png") });
 
   const composer = page.getByRole("textbox", { name: "Message composer" });

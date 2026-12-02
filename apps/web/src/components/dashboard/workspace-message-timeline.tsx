@@ -1116,6 +1116,11 @@ export const MessageTimeline = memo(function MessageTimeline({
     const isWriteTarget = Boolean(
       writeTargetMessageId && (message.messageId === writeTargetMessageId || message.id === writeTargetMessageId),
     );
+    const isJumpHighlighted = Boolean(
+      highlightMessageId
+        && (message.messageId === highlightMessageId || message.connectorResults?.some((r) => r.messageId === highlightMessageId)),
+    );
+    const hasInsetLine = hasWorkingCursor || isWriteTarget;
     const changeKind = !changesSinceDismissed ? changesSince.blockChangeKindById.get(messageKey) : undefined;
     const cursorTagInTopSlot = Boolean(
       cursorBlockTag && !inPageMargin && (topClippedBlockIdSet.has(messageKey) || topClippedBlockIdSet.has(message.id)),
@@ -1132,9 +1137,12 @@ export const MessageTimeline = memo(function MessageTimeline({
         data-exposure-channel={message.channelId ?? channel?.id}
         data-exposure-sequence={typeof message.sequence === "number" && Number.isFinite(message.sequence) && message.sequence > 0 ? message.sequence : undefined}
         className={cn(
-          highlightMessageId && (message.messageId === highlightMessageId || message.connectorResults?.some((r) => r.messageId === highlightMessageId))
-            && "scroll-mt-20 message-jump-highlight rounded-none bg-[color-mix(in_oklab,var(--primary)_10%,transparent)] pb-2.5 -mb-2.5 shadow-[inset_3px_0_0_var(--primary)]",
-          (Boolean(message.connectorResults?.length) || hasWorkingCursor || isWriteTarget || Boolean(changeKind)) && "relative",
+          isJumpHighlighted && (
+            hasInsetLine
+              ? "scroll-mt-20 message-jump-highlight rounded-none bg-[color-mix(in_oklab,var(--primary)_5.5%,transparent)] pb-2.5 -mb-2.5 shadow-none"
+              : "scroll-mt-20 message-jump-highlight rounded-none bg-[color-mix(in_oklab,var(--primary)_8%,transparent)] pb-2.5 -mb-2.5 shadow-[inset_3px_0_0_var(--primary)]"
+          ),
+          (Boolean(message.connectorResults?.length) || hasInsetLine || Boolean(changeKind)) && "relative",
           hasWorkingCursor && "group/cursor",
           (cursorBlockTag || changeKind) && "pt-6 [@media(hover:hover)]:pt-0",
         )}
@@ -1203,6 +1211,7 @@ export const MessageTimeline = memo(function MessageTimeline({
           onRerunCommand={unifiedDocumentFlow && message.messageId && isReplCommandBlock(message.body) ? stableOnRerunCommand : undefined}
           onWriteHere={onWriteHere && message.messageId ? stableOnWriteHere : undefined}
           isWriteTarget={isWriteTarget}
+          isJumpHighlighted={isJumpHighlighted}
           turnContinued={continuedTurnFailures.has(message.id)}
           prReviewStates={prReviewStates}
           reborningSender={reborningSenderKeys.size > 0
@@ -1587,6 +1596,7 @@ const MessageRow = memo(function MessageRow({
   onRerunCommand,
   onWriteHere,
   isWriteTarget = false,
+  isJumpHighlighted = false,
   onHandleApprovalInSidePanel,
   turnContinued = false,
   prReviewStates,
@@ -1648,6 +1658,7 @@ const MessageRow = memo(function MessageRow({
   onRerunCommand?: (message: TimelineItem) => void;
   onWriteHere?: (message: TimelineItem) => void;
   isWriteTarget?: boolean;
+  isJumpHighlighted?: boolean;
   onHandleApprovalInSidePanel?: (messageId?: string) => void;
   turnContinued?: boolean;
   prReviewStates?: ReadonlyMap<string, PrReviewState>;
@@ -2411,8 +2422,8 @@ const MessageRow = memo(function MessageRow({
         compactLayout ? "app-message-row group/row relative block px-4" : MESSAGE_ROW_CLASS_NAME,
         message.continuation ? MESSAGE_ROW_CONTINUATION_CLASS_NAME : MESSAGE_ROW_HEADED_CLASS_NAME,
         "[@media(hover:hover)]:hover:bg-foreground/[0.035]",
-        actionsOpen && "bg-foreground/[0.045]",
-        isWriteTarget && !actionsOpen && "bg-foreground/[0.035]",
+        !isJumpHighlighted && actionsOpen && "bg-foreground/[0.045]",
+        !isJumpHighlighted && isWriteTarget && !actionsOpen && "bg-foreground/[0.035]",
       )}>
       {!recalled && !isOutboundPending && !editing && !liveWork && (
         <MessageHoverToolbar copied={copied} onCopy={() => void copyMessage()} onReply={() => onReply(message)}

@@ -54,7 +54,7 @@ export function statusInkClass(tone: StatusTone = "settled", className?: string)
 /** A block-scale notice: flat neutral surface, tone carried by an inset rail. */
 export function noticeClass(tone: StatusTone = "attention", className?: string): string {
   return cn(
-    "app-notice rounded-md border border-transparent bg-[var(--m-notice-bg,oklch(0_0_0/0.05))] shadow-[inset_var(--m-notice-rail,3px)_0_0_var(--app-notice-ink,transparent)] px-3 py-2 text-sm",
+    "app-notice rounded-md bg-[var(--m-notice-bg,oklch(0_0_0/0.05))] shadow-[inset_var(--m-notice-rail,3px)_0_0_var(--app-notice-ink,transparent)] px-3 py-2 text-sm",
     NOTICE_TONE_CLASS[tone],
     className
   );
