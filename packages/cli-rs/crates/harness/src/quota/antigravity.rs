@@ -897,8 +897,8 @@ mod tests {
     mod unix_cli_tests {
         use super::*;
 
-        fn unique_temp_dir(name: &str) -> PathBuf {
-            crate::quota::test_temp_dir("agy-quota", name)
+        fn unique_temp_dir(name: &str) -> crate::quota::TestTempDir {
+            crate::quota::TestTempDir::new("agy-quota", name)
         }
 
         fn write_fake_agy(dir: &Path, script: &str) -> PathBuf {
@@ -991,7 +991,6 @@ exit 2
                 2
             );
 
-            let _ = std::fs::remove_dir_all(&dir);
         }
 
         #[tokio::test]
@@ -1029,7 +1028,6 @@ exit 0
                 !marker.exists(),
                 "older agy releases must not be called with -p /usage"
             );
-            let _ = std::fs::remove_dir_all(&dir);
         }
 
         #[tokio::test]
@@ -1066,7 +1064,6 @@ sleep 30
                 "expected fast abort on auth prompt, took {:?}",
                 started.elapsed()
             );
-            let _ = std::fs::remove_dir_all(&dir);
         }
 
         #[tokio::test]
@@ -1130,8 +1127,6 @@ printf '%s\n' '{}'
                 "reading from before account switch must be discarded"
             );
 
-            let _ = std::fs::remove_dir_all(&dir);
-            let _ = std::fs::remove_dir_all(&slow_dir);
         }
     }
 

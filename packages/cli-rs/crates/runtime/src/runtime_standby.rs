@@ -44,26 +44,20 @@ static STANDBY_CODEX_SESSION: std::sync::Mutex<Option<StandbyCodexSession>> =
 
 /// The prestarted Codex app-server, once: the Run that claimed the slot takes it.
 fn take_standby_codex_session() -> Option<StandbyCodexSession> {
-    STANDBY_CODEX_SESSION
-        .lock()
-        .unwrap_or_else(|poison| poison.into_inner())
+    STANDBY_CODEX_SESSION.lock_unpoisoned()
         .take()
 }
 
 /// The prestarted Claude process, once.
 pub(crate) fn take_standby_claude_stream()
 -> Option<crate::runtime_claude_stream_io::ClaudeStreamChild> {
-    STANDBY_CLAUDE_STREAM
-        .lock()
-        .unwrap_or_else(|poison| poison.into_inner())
+    STANDBY_CLAUDE_STREAM.lock_unpoisoned()
         .take()
 }
 
 /// The prestarted harness, once: the Run that claimed the slot takes it.
 fn take_standby_acp_session() -> Option<AcpSession> {
-    STANDBY_ACP_SESSION
-        .lock()
-        .unwrap_or_else(|poison| poison.into_inner())
+    STANDBY_ACP_SESSION.lock_unpoisoned()
         .take()
 }
 
@@ -99,9 +93,7 @@ async fn serve_standby_slot(cmd: &str, cmd_args: &[String]) -> error::Result<boo
         let mut app = AcpSession::spawn(cmd, cmd_args, cwd.as_deref(), config).await?;
         app.handshake().await?;
         app.warm_up_session(cwd.as_deref()).await;
-        *STANDBY_ACP_SESSION
-            .lock()
-            .unwrap_or_else(|poison| poison.into_inner()) = Some(app);
+        *STANDBY_ACP_SESSION.lock_unpoisoned() = Some(app);
     } else if env_flag("XMATRIX_CLAUDE_PRINT") {
         // Started as a launch without a model of its own would start it; a
         // launch that asks for anything else starts its own.
@@ -115,17 +107,13 @@ async fn serve_standby_slot(cmd: &str, cmd_args: &[String]) -> error::Result<boo
         };
         let mut child = crate::runtime_claude_stream_io::spawn_claude_stream_child(&launch)?;
         child.initialize_ahead().await;
-        *STANDBY_CLAUDE_STREAM
-            .lock()
-            .unwrap_or_else(|poison| poison.into_inner()) = Some(child);
+        *STANDBY_CLAUDE_STREAM.lock_unpoisoned() = Some(child);
     } else if use_codex_app_backend(tool) {
         let mut app = CodexAppSession::spawn(cmd, cwd.as_deref(), None).await?;
         app.handshake().await?;
         let (parameter_schemas, initial_usage) = read_codex_startup_catalogs(&mut app, cmd).await;
         let available_models = read_codex_model_catalog(&mut app).await;
-        *STANDBY_CODEX_SESSION
-            .lock()
-            .unwrap_or_else(|poison| poison.into_inner()) = Some(StandbyCodexSession {
+        *STANDBY_CODEX_SESSION.lock_unpoisoned() = Some(StandbyCodexSession {
             app,
             parameter_schemas,
             available_models,

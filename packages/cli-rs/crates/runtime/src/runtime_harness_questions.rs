@@ -4,6 +4,7 @@
 // harness's native request, posts it as a questionnaire card, and answers the
 // request with what the person picked, so the harness continues the same turn.
 
+use crate::MutexExt;
 use std::collections::{BTreeMap, HashMap};
 use std::sync::{Arc, Mutex};
 
@@ -238,9 +239,7 @@ impl<T> Default for PendingQuestions<T> {
 
 impl<T> PendingQuestions<T> {
     pub(crate) fn park(&self, key: String, native: T, card: QuestionCard) {
-        self.parked
-            .lock()
-            .unwrap_or_else(|p| p.into_inner())
+        self.parked.lock_unpoisoned()
             .insert(key, (native, card));
         self.changed.notify_waiters();
     }
@@ -248,9 +247,7 @@ impl<T> PendingQuestions<T> {
     /// The request a card answer settles. Hub recorded the answer on the card.
     pub(crate) fn take(&self, key: &str) -> Option<T> {
         let taken = self
-            .parked
-            .lock()
-            .unwrap_or_else(|p| p.into_inner())
+            .parked.lock_unpoisoned()
             .remove(key)
             .map(|(native, _)| native);
         if taken.is_some() {
@@ -261,16 +258,12 @@ impl<T> PendingQuestions<T> {
 
     pub(crate) fn any(&self) -> bool {
         !self
-            .parked
-            .lock()
-            .unwrap_or_else(|p| p.into_inner())
+            .parked.lock_unpoisoned()
             .is_empty()
     }
 
     pub(crate) fn contains(&self, key: &str) -> bool {
-        self.parked
-            .lock()
-            .unwrap_or_else(|p| p.into_inner())
+        self.parked.lock_unpoisoned()
             .contains_key(key)
     }
 
@@ -282,9 +275,7 @@ impl<T> PendingQuestions<T> {
     /// Every parked request, for cancelling them all; their cards are withdrawn.
     pub(crate) fn drain(&self) -> Vec<T> {
         let drained: Vec<_> = self
-            .parked
-            .lock()
-            .unwrap_or_else(|p| p.into_inner())
+            .parked.lock_unpoisoned()
             .drain()
             .map(|(_, parked)| parked)
             .collect();
@@ -304,7 +295,7 @@ impl<T> PendingQuestions<T> {
     /// withdrew them itself, so their cards are withdrawn too.
     pub(crate) fn forget(&self, matches: impl Fn(&T) -> bool) {
         let forgotten: Vec<_> = {
-            let mut parked = self.parked.lock().unwrap_or_else(|p| p.into_inner());
+            let mut parked = self.parked.lock_unpoisoned();
             let keys: Vec<String> = parked
                 .iter()
                 .filter(|(_, (native, _))| matches(native))

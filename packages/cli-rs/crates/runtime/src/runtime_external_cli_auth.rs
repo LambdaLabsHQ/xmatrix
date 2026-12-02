@@ -2646,23 +2646,9 @@ async fn submit_acp_turn_interruptible(
         trace_channel_id,
         Some(runtime_state),
     );
+    let harness_label = format!("{display_name} ACP");
     await_turn_with_events(turn, event_rx, pending_events, async |event| {
         let relay = trace_relay.map(|relay| relay.as_ref());
-        if reassert_busy_on_reconnect(event, relay, trace_channel_id, || {
-            PresencePatch::usage(latest_usage.clone()).runtime_state(Some(runtime_state.snapshot()))
-        }) {
-            return true;
-        }
-        // A card answer goes to the question the agent waits on, and the
-        // turn carries on.
-        if let Some(reply) = crate::runtime_harness_questions::questionnaire_reply(event)
-            && interrupter.answer_question(&reply).await
-        {
-            if let Some(relay) = relay {
-                crate::runtime_harness_questions::ack_questionnaire_reply(relay, &reply);
-            }
-            return true;
-        }
         // Self-queued `xmatrix goal` commands join the active turn immediately
         // when the ACP agent accepts mid-turn prompts (Antigravity) and
         // advertises `/goal`, instead of waiting for a long steered turn to
@@ -2700,66 +2686,29 @@ async fn submit_acp_turn_interruptible(
                 ),
             }
         }
-        // A message that would cut the turn short joins it instead when the
-        // agent takes prompts mid-turn, as Claude's turns do.
-        if interrupter.can_steer()
-            && let Some(message) = crate::active_turn_steer_message(
-                event,
-                trace_channel_id,
-                agent,
-                interrupt_history_replay,
-            )
-        {
-            interrupter.cancel_questions().await;
-            let (input, inbound_images) =
-                crate::prepare_steered_turn_input(&message, agent, relay, runtime_state).await;
-            let steer_blocks = match acp_prompt_content_blocks(
-                &input,
-                message.attachments.as_deref(),
-                inbound_images.as_ref().map(LocalImageFiles::image_paths),
-                inline_prompt_images,
-            ) {
-                Ok(blocks) => blocks,
-                Err(err) => {
-                    eprintln!(
-                        "{} {display_name} ACP steer content block build failed: {err}; falling back to text-only steer",
-                        "⚠".yellow().bold()
-                    );
-                    vec![acp_text_block(&input)]
-                }
-            };
-            if let Some(files) = inbound_images.filter(|files| !files.paths().is_empty()) {
-                materialized_inbound_images.push(files);
-            }
-            match interrupter.steer_active_turn_blocks(steer_blocks).await {
-                Ok(true) => {
-                    if let Some(relay) = relay {
-                        crate::ack_inbound_channel_messages(relay, std::slice::from_ref(&message));
-                    }
-                    return true;
-                }
-                Ok(false) => {}
-                Err(err) => eprintln!(
-                    "{} {display_name} ACP steer failed: {err}; interrupting instead",
-                    "⚠".yellow().bold()
-                ),
-            }
-        }
-        if event_requests_active_turn_interrupt_with_replay(
+        handle_active_turn_event(
             event,
+            &interrupter,
+            relay,
             trace_channel_id,
-            Some(agent.id.as_str()),
+            agent,
+            runtime_state,
+            &latest_usage,
             interrupt_history_replay,
-        ) {
-            interrupter.cancel_questions().await;
-            if let Err(err) = interrupter.interrupt_active_turn().await {
-                eprintln!(
-                    "{} {display_name} ACP interrupt failed: {err}",
-                    "⚠".yellow().bold()
-                );
-            }
-        }
-        false
+            &harness_label,
+            materialized_inbound_images,
+            |input, attachments, image_paths| {
+                acp_prompt_content_blocks(input, attachments, image_paths, inline_prompt_images)
+                    .unwrap_or_else(|err| {
+                        eprintln!(
+                            "{} {display_name} ACP steer content block build failed: {err}; falling back to text-only steer",
+                            "⚠".yellow().bold()
+                        );
+                        vec![acp_text_block(input)]
+                    })
+            },
+        )
+        .await
     })
     .await
 }
@@ -2916,9 +2865,23 @@ impl AcpInterrupter {
     ) {
         self.shared_goal.push_steered_update(command, optimistic);
     }
+
+    /// Join `text` to the running turn as another `session/prompt`. False when
+    /// this agent does not join mid-turn prompts; the caller then interrupts.
+    #[cfg(test)]
+    pub(crate) async fn steer_active_turn(&self, text: &str) -> error::Result<bool> {
+        self.steer_active_turn_blocks(vec![acp_text_block(text)]).await
+    }
+}
+
+impl ActiveTurnInterrupter for AcpInterrupter {
+    fn can_steer(&self) -> bool {
+        self.steered_prompts.is_some()
+    }
+
     /// Answer the elicitation `reply` is for. False when none is parked (the
     /// card outlived its turn): the reply is then an ordinary message.
-    pub(crate) async fn answer_question(
+    async fn answer_question(
         &self,
         reply: &crate::runtime_harness_questions::QuestionnaireReply,
     ) -> bool {
@@ -2933,7 +2896,7 @@ impl AcpInterrupter {
     }
 
     /// Cancel every parked elicitation: the person typed a message instead.
-    pub(crate) async fn cancel_questions(&self) {
+    async fn cancel_questions(&self) {
         for (id, params) in self.questions.drain() {
             let cancelled = crate::runtime_harness_questions::acp_permission_outcome(&params, None)
                 .unwrap_or_else(|| serde_json::json!({ "action": "cancel" }));
@@ -2941,26 +2904,12 @@ impl AcpInterrupter {
         }
     }
 
-    pub(crate) async fn interrupt_active_turn(&self) -> error::Result<()> {
+    async fn interrupt_active_turn(&self) -> error::Result<()> {
         write_acp_message(&self.write, &acp_cancel_notification(&self.session_id)).await
     }
 
-    pub(crate) fn can_steer(&self) -> bool {
-        self.steered_prompts.is_some()
-    }
-
-    /// Join `text` to the running turn as another `session/prompt`. False when
-    /// this agent does not join mid-turn prompts; the caller then interrupts.
-    #[cfg(test)]
-    pub(crate) async fn steer_active_turn(&self, text: &str) -> error::Result<bool> {
-        self.steer_active_turn_blocks(vec![acp_text_block(text)]).await
-    }
-
     /// Join structured ACP `session/prompt` content blocks to the running turn.
-    pub(crate) async fn steer_active_turn_blocks(
-        &self,
-        content_blocks: Vec<Value>,
-    ) -> error::Result<bool> {
+    async fn steer_active_turn_blocks(&self, content_blocks: Vec<Value>) -> error::Result<bool> {
         let Some(steered) = &self.steered_prompts else {
             return Ok(false);
         };
@@ -3447,30 +3396,22 @@ pub(crate) struct AcpSharedGoalState(Arc<std::sync::Mutex<AcpSharedGoalInner>>);
 
 impl AcpSharedGoalState {
     fn set_profile(&self, profile: Option<AcpGoalProfile>) {
-        self.0
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner())
+        self.0.lock_unpoisoned()
             .profile = profile;
     }
 
     fn profile(&self) -> Option<AcpGoalProfile> {
-        self.0
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner())
+        self.0.lock_unpoisoned()
             .profile
     }
 
     fn set_current_goal(&self, goal: Option<protocol::AgentGoalStatus>) {
-        self.0
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner())
+        self.0.lock_unpoisoned()
             .current_goal = goal;
     }
 
     fn current_goal(&self) -> Option<protocol::AgentGoalStatus> {
-        self.0
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner())
+        self.0.lock_unpoisoned()
             .current_goal
             .clone()
     }
@@ -3481,9 +3422,7 @@ impl AcpSharedGoalState {
         optimistic: Option<protocol::AgentGoalStatus>,
     ) {
         let mut inner = self
-            .0
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner());
+            .0.lock_unpoisoned();
         if let Some(goal) = optimistic.as_ref() {
             inner.current_goal = (!goal_status_represents_absence(goal)).then(|| goal.clone());
         }
@@ -3493,17 +3432,13 @@ impl AcpSharedGoalState {
     fn drain_steered_updates(&self) -> Vec<(GoalCommand, Option<protocol::AgentGoalStatus>)> {
         std::mem::take(
             &mut self
-                .0
-                .lock()
-                .unwrap_or_else(|poisoned| poisoned.into_inner())
+                .0.lock_unpoisoned()
                 .steered_updates,
         )
     }
 
     fn clear_pending_steered(&self) {
-        self.0
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner())
+        self.0.lock_unpoisoned()
             .steered_updates
             .clear();
     }
@@ -3516,7 +3451,7 @@ pub(crate) struct AcpSteeredPrompts(Arc<std::sync::Mutex<Vec<String>>>);
 
 impl AcpSteeredPrompts {
     fn open(&self, id: String) {
-        self.0.lock().unwrap_or_else(|poisoned| poisoned.into_inner()).push(id);
+        self.0.lock_unpoisoned().push(id);
     }
 
     /// Close the steer `id` answers; false when it is not one of them.
@@ -3524,18 +3459,18 @@ impl AcpSteeredPrompts {
         let Some(id) = id.and_then(Value::as_str) else {
             return false;
         };
-        let mut open = self.0.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+        let mut open = self.0.lock_unpoisoned();
         let before = open.len();
         open.retain(|steer| steer != id);
         open.len() != before
     }
 
     fn any_open(&self) -> bool {
-        !self.0.lock().unwrap_or_else(|poisoned| poisoned.into_inner()).is_empty()
+        !self.0.lock_unpoisoned().is_empty()
     }
 
     fn clear(&self) {
-        self.0.lock().unwrap_or_else(|poisoned| poisoned.into_inner()).clear();
+        self.0.lock_unpoisoned().clear();
     }
 }
 

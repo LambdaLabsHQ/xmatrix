@@ -562,17 +562,8 @@ mod tests {
     mod unix_app_server_tests {
         use super::*;
 
-        fn unique_temp_dir(name: &str) -> PathBuf {
-            let nanos = std::time::SystemTime::now()
-                .duration_since(std::time::UNIX_EPOCH)
-                .expect("clock")
-                .as_nanos();
-            let dir = std::env::temp_dir().join(format!(
-                "xmatrix-codex-quota-{name}-{}-{nanos}",
-                std::process::id()
-            ));
-            std::fs::create_dir_all(&dir).expect("temp dir");
-            dir
+        fn unique_temp_dir(name: &str) -> crate::quota::TestTempDir {
+            crate::quota::TestTempDir::new("codex-quota", name)
         }
 
         /// A stand-in `codex` that speaks the app-server handshake on stdio,
@@ -651,7 +642,6 @@ done
                 .is_some()
             );
             assert_eq!(received(&dir), "");
-            std::fs::remove_dir_all(&dir).ok();
         }
 
         #[test]
@@ -688,7 +678,6 @@ done
                 .recv_timeout(Duration::from_secs(20))
                 .expect("the reader blocked: it opened the Codex login file");
             assert!(usage.is_some());
-            std::fs::remove_dir_all(&dir).ok();
         }
 
         #[tokio::test]
@@ -714,7 +703,6 @@ done
                 read_codex_account_usage_unless(false, || Some(program.clone()), Some(&dir), true)
                     .await;
             assert!(enabled.is_some());
-            std::fs::remove_dir_all(&dir).ok();
         }
 
         #[tokio::test]
@@ -737,7 +725,6 @@ done
             let log = received(&dir);
             assert!(log.contains(r#""method":"initialize""#), "{log}");
             assert!(!log.contains(ACCOUNT_RATE_LIMITS_METHOD), "{log}");
-            std::fs::remove_dir_all(&dir).ok();
         }
 
         #[tokio::test]
@@ -753,7 +740,6 @@ done
                     .is_none()
             );
             assert!(started.elapsed() < Duration::from_secs(5));
-            std::fs::remove_dir_all(&dir).ok();
         }
     }
 }

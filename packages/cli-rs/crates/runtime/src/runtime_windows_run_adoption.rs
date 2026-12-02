@@ -1,3 +1,4 @@
+use crate::MutexExt;
 use std::io::{Read as _, Write as _};
 use std::net::{TcpListener, TcpStream};
 use std::os::windows::ffi::OsStrExt as _;
@@ -123,17 +124,13 @@ fn take_bootstrap_from_env() -> error::Result<Option<StandbyBootstrap>> {
 /// them from the process environment so the harness never inherits them.
 pub(super) fn secure_standby_bootstrap_pipe() -> error::Result<()> {
     if let Some(bootstrap) = take_bootstrap_from_env()? {
-        *STANDBY_BOOTSTRAP
-            .lock()
-            .unwrap_or_else(|poison| poison.into_inner()) = Some(bootstrap);
+        *STANDBY_BOOTSTRAP.lock_unpoisoned() = Some(bootstrap);
     }
     Ok(())
 }
 
 pub(super) fn complete_wrapper_bootstrap() -> error::Result<()> {
-    let secured = STANDBY_BOOTSTRAP
-        .lock()
-        .unwrap_or_else(|poison| poison.into_inner())
+    let secured = STANDBY_BOOTSTRAP.lock_unpoisoned()
         .take();
     let Some(StandbyBootstrap {
         nonce: bootstrap_nonce,
