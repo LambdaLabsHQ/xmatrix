@@ -1,0 +1,402 @@
+import assert from "node:assert/strict";
+import { test } from "node:test";
+import { MessageAuthorityError } from "@xmatrix/db";
+import { postgresMessageMutation, postgresProductMessage } from "../src/postgres-message-authority.ts";
+import { selectEditNotifyInstanceIds } from "../src/channel-messages.ts";
+import { AgentInstanceRuntimeTransport } from "../src/runtime-transport/agent-instance-port.ts";
+import { WORK_TARGET_INSTANCE_KEY } from "../src/runtime-transport/channel-message-frame.ts";
+import {
+  decodeRelayV2MessagePayloadBundle,
+  prepareRelayV2MessageRecord,
+  RELAY_V2_MESSAGE_PAYLOAD_SCHEMA_VERSION,
+} from "../src/relay-v2-message-record.ts";
+import { base64UrlDecodeBytes, base64UrlEncodeBytes } from "../src/relay-v2-primitives.ts";
+import { agentInstanceAttachment, AttachedSocket } from "./support/runtime-transport.mjs";
+import { recordingRuntimeNamespace } from "./support/runtime-namespace.mjs";
+import { activePlacementRow, sessionAuthorityDatabase } from "./support/postgres-database.mjs";
+
+const SENT_AT = "2026-12-02T17:00:00.000Z";
+const ENV_BASE = { RELAY_POSTGRES_SHARD_ID: "shard-0" };
+
+async function makeStoredBlock({
+  messageId = "msg-agent-1",
+  authorKind = "agent",
+  authorId = "agent:owner-1:claude",
+  messageKind = "xmatrix.message.text",
+  body = "Original agent paragraph",
+  senderSnapshot = {
+    kind: "agent",
+    agentId: "agent:owner-1:claude",
+    agentName: "claude",
+    instanceId: "inst-1",
+    channelInstanceId: "1",
+    label: "claude:1",
+  },
+  appMetadata,
+  recalledAt = null,
+} = {}) {
+  const prepared = await prepareRelayV2MessageRecord({
+    messageId,
+    channelId: "ch-1",
+    timelineSequence: 4,
+    senderKind: authorKind,
+    senderId: authorId,
+    messageKind,
+    payloadSchemaVersion: RELAY_V2_MESSAGE_PAYLOAD_SCHEMA_VERSION,
+    entityVersion: 1,
+    sentAt: SENT_AT,
+    body,
+    senderSnapshot,
+    ...(appMetadata ? { residual: { appMetadata } } : {}),
+  });
+  return {
+    message_id: messageId,
+    channel_id: "ch-1",
+    timeline_sequence: 4,
+    entity_version: 1,
+    author_kind: authorKind,
+    author_id: authorId,
+    message_kind: messageKind,
+    sent_at: SENT_AT,
+    created_at: SENT_AT,
+    updated_at: SENT_AT,
+    edited_at: null,
+    recalled_at: recalledAt,
+    deleted_at: null,
+    codec_id: prepared.codecId,
+    payload_schema_version: prepared.payloadSchemaVersion,
+    payload_kind: "hot-inline",
+    field_presence_base64: base64UrlEncodeBytes(prepared.fieldPresenceBytes),
+    record_encoded_bytes: prepared.recordEncodedBytes,
+    content_hash: prepared.bodyHash,
+    payload_bundle_base64: base64UrlEncodeBytes(prepared.payloadBundleBytes),
+    body_hash: prepared.bodyHash,
+    sender_snapshot_digest: prepared.senderSnapshotDigest,
+    record_digest: prepared.recordDigest,
+    reactions_json: [],
+    annotations_json: [],
+    attachments_json: [],
+  };
+}
+
+function makeEditDb(row, { isAdmin = false, liveInstances = [] } = {}) {
+  let currentRow = { ...row };
+  const blockRevisionQueries = [];
+  const placement = activePlacementRow("shard-0", "sp-1");
+  const directoryRow = {
+    channel_id: "ch-1",
+    space_id: "sp-1",
+    shard_id: "shard-0",
+    placement_epoch: 1,
+    entity_version: 1,
+    placement_space_id: placement.space_id,
+    placement_shard_id: placement.shard_id,
+    placement_placement_epoch: placement.placement_epoch,
+    placement_state: placement.state,
+    placement_target_shard_id: placement.target_shard_id,
+    placement_plan_class: placement.plan_class,
+  };
+  const db = sessionAuthorityDatabase((spec) => {
+    if (spec.name === "space_placement_resolve_v1") return [placement];
+    if (spec.name?.startsWith("channel_space_directory_resolve_")) return [directoryRow];
+    if (spec.name === "channel_capability_read_v1" || spec.name === "channel_capability_check_v1" ||
+        spec.name === "message_active_command" || spec.name === "message_active_command_preflight" ||
+        spec.text?.includes("FROM data.channels")) {
+      return [{ channel_id: "ch-1", space_id: "sp-1", mode: "open", metadata_json: {}, authorized: true }];
+    }
+    if (spec.name === "message_mutation_candidate_read_v1" || spec.name === "message_mutation_candidate_lock_v1") {
+      return [{ ...currentRow }];
+    }
+    if (spec.name === "message_mutation_admin_v1") {
+      return isAdmin ? [{ user_id: spec.values[1] }] : [];
+    }
+    if (spec.name === "message_edit_update_v1") {
+      currentRow = {
+        ...currentRow,
+        entity_version: spec.values[3],
+        content_hash: spec.values[4],
+        edited_at: spec.values[5],
+        updated_at: spec.values[5],
+        payload_bundle_base64: spec.values[9],
+        body_hash: spec.values[4],
+        sender_snapshot_digest: spec.values[10],
+        record_digest: spec.values[11],
+      };
+      return [{ message_id: currentRow.message_id }];
+    }
+    if (typeof spec.name === "string" && spec.name.startsWith("block_revision_")) {
+      blockRevisionQueries.push({ name: spec.name, values: spec.values });
+      if (spec.name.includes("latest") || spec.name.includes("read")) return [];
+      return [{ revision_no: blockRevisionQueries.length }];
+    }
+    if (spec.name === "message_live_recipients_open_v1" || spec.name === "message_live_recipients_private_v1") {
+      return [{ user_id: "user-member" }];
+    }
+    if (spec.name === "message_live_instance_owners_v1") {
+      return liveInstances.map((inst) => ({ owner_user_id: inst.ownerUserId }));
+    }
+    return [];
+  });
+  return {
+    db,
+    getRow: () => currentRow,
+    blockRevisionQueries,
+  };
+}
+
+test("Human member collaboratively edits an Agent prose block, preserves original author, stamps editedBy, and forces block_revisions", async () => {
+  const row = await makeStoredBlock({
+    appMetadata: { [WORK_TARGET_INSTANCE_KEY]: "inst-1" },
+  });
+  const { db, getRow, blockRevisionQueries } = makeEditDb(row, { isAdmin: false });
+  const editorSnapshot = { kind: "user", userId: "user-daniel", label: "Daniel", email: "daniel@example.test" };
+
+  const result = await postgresMessageMutation(
+    ENV_BASE,
+    "edit-message",
+    {
+      commandId: "cmd-coedit-1",
+      channelId: "ch-1",
+      messageId: row.message_id,
+      expectedEntityVersion: 1,
+      body: "Updated collaboratively by Daniel",
+      actorSnapshot: editorSnapshot,
+      principal: { kind: "user", id: "user-daniel" },
+    },
+    { database: db, spaceId: "sp-1", placement: { spaceId: "sp-1", shardId: "shard-0", placementEpoch: 1 } },
+  );
+
+  // Original Agent author is strictly preserved; Daniel is recorded as editedBy.
+  assert.equal(result.from.kind, "agent");
+  assert.equal(result.from.agentName, "claude");
+  assert.equal(result.from.instanceId, "inst-1");
+  assert.deepEqual(result.editedBy, editorSnapshot);
+  assert.equal(result.entityVersion, 2);
+
+  // Persisted bundle keeps original workTarget and projects editedBy on subsequent history reads.
+  const updatedRow = getRow();
+  const decoded = decodeRelayV2MessagePayloadBundle(base64UrlDecodeBytes(updatedRow.payload_bundle_base64));
+  assert.equal(decoded.body, "Updated collaboratively by Daniel");
+  assert.equal(decoded.residual?.appMetadata?.[WORK_TARGET_INSTANCE_KEY], "inst-1");
+  const projected = postgresProductMessage({
+    messageId: updatedRow.message_id,
+    channelId: updatedRow.channel_id,
+    sequence: updatedRow.timeline_sequence,
+    senderKind: updatedRow.author_kind,
+    senderId: updatedRow.author_id,
+    messageKind: updatedRow.message_kind,
+    sentAt: updatedRow.sent_at,
+    editedAt: updatedRow.edited_at,
+    payloadBundleBase64: updatedRow.payload_bundle_base64,
+    reactions: [],
+    annotations: [],
+    attachments: [],
+  });
+  assert.equal(projected.from.kind, "agent");
+  assert.deepEqual(projected.editedBy, editorSnapshot);
+
+  // Collaborative edit ALWAYS writes block_revisions even when BLOCK_REVISIONS_ENABLED is unset.
+  assert.ok(blockRevisionQueries.length > 0, "collaborative edit writes block_revisions history");
+
+  // When original author edits their own block later, stale editedBy is cleared.
+  const selfResult = await postgresMessageMutation(
+    ENV_BASE,
+    "edit-message",
+    {
+      commandId: "cmd-self-edit-2",
+      channelId: "ch-1",
+      messageId: row.message_id,
+      expectedEntityVersion: 2,
+      body: "Agent refined it again",
+      principal: { kind: "agent", id: "agent:owner-1:claude" },
+    },
+    { database: db, spaceId: "sp-1", placement: { spaceId: "sp-1", shardId: "shard-0", placementEpoch: 1 } },
+  );
+  assert.equal(selfResult.editedBy, undefined);
+});
+
+test("Collaborative edit fails closed on system, app, activity, card, and thread-root blocks, and keeps Agents strictly author-only", async () => {
+  const cases = [
+    { label: "system author", opts: { authorKind: "system", authorId: "system:xmatrix" }, expectedStatus: 409 },
+    { label: "app author", opts: { authorKind: "app", authorId: "app:github" }, expectedStatus: 409 },
+    { label: "activity kind", opts: { messageKind: "xmatrix.activity" }, expectedStatus: 409 },
+    { label: "system_fact provenance", opts: { appMetadata: { xmatrixProvenance: "system_fact" } }, expectedStatus: 409 },
+    { label: "event card metadata", opts: { appMetadata: { xmatrixEventCard: { title: "Alert" } } }, expectedStatus: 409 },
+    { label: "settings card metadata", opts: { appMetadata: { xmatrixSettingsRequest: { id: "s1" } } }, expectedStatus: 409 },
+    { label: "questionnaire metadata", opts: { appMetadata: { questionnaire: { questions: [] } } }, expectedStatus: 409 },
+    { label: "thread-root prefix", opts: { messageId: "thread-root:m-1" }, expectedStatus: 409 },
+    { label: "norn-ask prefix", opts: { messageId: "norn-ask:req-1" }, expectedStatus: 409 },
+  ];
+
+  for (const entry of cases) {
+    const row = await makeStoredBlock(entry.opts);
+    const { db } = makeEditDb(row, { isAdmin: true });
+    await assert.rejects(
+      () => postgresMessageMutation(
+        ENV_BASE,
+        "edit-message",
+        {
+          commandId: `cmd-reject-${entry.label}`,
+          channelId: "ch-1",
+          messageId: row.message_id,
+          expectedEntityVersion: 1,
+          body: "Attempted override",
+          principal: { kind: "user", id: "user-daniel" },
+        },
+        { database: db, spaceId: "sp-1", placement: { spaceId: "sp-1", shardId: "shard-0", placementEpoch: 1 } },
+      ),
+      (err) => err instanceof MessageAuthorityError && err.status === entry.expectedStatus && err.code === "message_not_editable",
+      `${entry.label} must fail closed with 409 message_not_editable`,
+    );
+  }
+
+  // An Agent attempting to edit another Agent's or Human's prose block fails closed with 403 forbidden.
+  const humanRow = await makeStoredBlock({
+    messageId: "msg-human-1",
+    authorKind: "user",
+    authorId: "user-daniel",
+    senderSnapshot: { kind: "user", userId: "user-daniel", label: "Daniel" },
+  });
+  const { db: humanDb } = makeEditDb(humanRow);
+  await assert.rejects(
+    () => postgresMessageMutation(
+      ENV_BASE,
+      "edit-message",
+      {
+        commandId: "cmd-agent-forbidden",
+        channelId: "ch-1",
+        messageId: humanRow.message_id,
+        expectedEntityVersion: 1,
+        body: "Unauthorized agent edit",
+        principal: { kind: "agent", id: "agent:owner-1:claude" },
+      },
+      { database: humanDb, spaceId: "sp-1", placement: { spaceId: "sp-1", shardId: "shard-0", placementEpoch: 1 } },
+    ),
+    (err) => err instanceof MessageAuthorityError && err.status === 403 && err.code === "forbidden",
+    "Agents remain strictly author-only",
+  );
+});
+
+test("Pause-to-commit edit wakes ZERO Agents by default, and wakes ONLY targeted Agent(s) when notifyAgents: true", async () => {
+  const transport = new AgentInstanceRuntimeTransport({
+    async authenticate() { throw new Error("unexpected"); },
+    async execute() { return { frames: [] }; },
+    async disconnected() {},
+  });
+  const sock1 = new AttachedSocket(agentInstanceAttachment({
+    principal: {
+      ownerUserId: "owner-1",
+      agentName: "claude",
+      agentId: "agent:owner-1:claude",
+      spaceId: "sp-1",
+      channelId: "ch-1",
+      runId: "run-1",
+      executionKey: "exec-1",
+      machineId: "machine-1",
+    },
+    run: { channelId: "ch-1", instanceId: "inst-1", channelInstanceId: "1", status: "running", instanceStatus: "idle" },
+  }));
+  const sock2 = new AttachedSocket(agentInstanceAttachment({
+    principal: {
+      ownerUserId: "owner-1",
+      agentName: "codex",
+      agentId: "agent:owner-1:codex",
+      spaceId: "sp-1",
+      channelId: "ch-1",
+      runId: "run-2",
+      executionKey: "exec-2",
+      machineId: "machine-1",
+    },
+    run: { channelId: "ch-1", instanceId: "inst-2", channelInstanceId: "2", status: "running", instanceStatus: "idle" },
+  }));
+  assert.equal(transport.rehydrate(sock1, sock1.deserializeAttachment()), true);
+  assert.equal(transport.rehydrate(sock2, sock2.deserializeAttachment()), true);
+
+  const calls = [];
+  const env = {
+    ...ENV_BASE,
+    RELAY_RUNTIME: recordingRuntimeNamespace(calls, async (_name, request) => {
+      const payload = await request.json();
+      const agent = payload.instances === false
+        ? { matched: 0, delivered: 0, interrupted: 0, wokenInstanceIds: [] }
+        : transport.deliverChannelMessage(payload);
+      return Response.json({ agent });
+    }),
+  };
+
+  // 1) Passive edit (notifyAgents omitted): both Agents get channel_message_updated, ZERO get woken.
+  const passivePayload = {
+    channelId: "ch-1",
+    messageId: "msg-1",
+    sequence: 4,
+    entityVersion: 2,
+    body: "Edited without handoff",
+    sentAt: SENT_AT,
+    editedAt: SENT_AT,
+    from: { kind: "agent", agentName: "claude", instanceId: "inst-1", label: "claude:1" },
+    deliveryKind: "update",
+  };
+  const passiveRes = transport.deliverChannelMessage(passivePayload);
+  assert.equal(passiveRes.wokenInstanceIds, undefined);
+  assert.equal(sock1.sent.filter((f) => f.type === "channel_message_updated").length, 1);
+  assert.equal(sock1.sent.filter((f) => f.type === "channel_message_received").length, 0);
+  assert.equal(sock2.sent.filter((f) => f.type === "channel_message_received").length, 0);
+
+  // 2) Directed pause-commit wake (`wakeSubscriberInstanceIds: ["inst-2"]`): ONLY codex:2 wakes.
+  const directedRes = transport.deliverChannelMessage({
+    ...passivePayload,
+    body: "@codex:2 please take over this updated paragraph",
+    wakeSubscriberInstanceIds: ["inst-2"],
+  });
+  assert.deepEqual(directedRes.wokenInstanceIds, ["inst-2"]);
+  assert.equal(sock1.sent.filter((f) => f.type === "channel_message_received").length, 0, "unrelated peer inst-1 stays asleep");
+  assert.equal(sock2.sent.filter((f) => f.type === "channel_message_received").length, 1, "targeted inst-2 wakes once");
+  assert.ok(env.RELAY_RUNTIME, "namespace helper available");
+
+  // 3) Target selection rules for notifyAgents: true.
+  const instances = [
+    { id: "inst-1", agentName: "claude", channelInstanceId: "1", label: "claude:1", status: "idle" },
+    { id: "inst-2", agentName: "codex", channelInstanceId: "2", label: "codex:2", status: "online" },
+    { id: "inst-3", agentName: "gemini", channelInstanceId: "3", label: "gemini:3", status: "offline" },
+  ];
+  assert.deepEqual(
+    selectEditNotifyInstanceIds(
+      { body: "Please check @codex:2", from: { kind: "agent", instanceId: "inst-1" } },
+      instances,
+    ),
+    ["inst-2"],
+    "explicit @mention overrides original Agent author",
+  );
+  assert.deepEqual(
+    selectEditNotifyInstanceIds(
+      { body: "Clarified requirement without mention", from: { kind: "agent", instanceId: "inst-1" } },
+      instances,
+    ),
+    ["inst-1"],
+    "editing an Agent block with notifyAgents: true wakes only that live Agent author",
+  );
+  assert.deepEqual(
+    selectEditNotifyInstanceIds(
+      { body: "Human block tweaked without mention", from: { kind: "user", userId: "user-daniel" } },
+      instances,
+    ),
+    [],
+    "editing a Human block without @mention wakes zero Agents",
+  );
+  assert.deepEqual(
+    selectEditNotifyInstanceIds(
+      { body: "Mentioning offline @gemini:3", from: { kind: "user", userId: "user-daniel" } },
+      instances,
+    ),
+    [],
+    "offline instances are never selected for wake",
+  );
+  assert.deepEqual(
+    selectEditNotifyInstanceIds(
+      { body: "Blank author metadata", from: { kind: "agent", agentId: "agent:owner-1:unknown", label: "", agentName: "" } },
+      instances,
+    ),
+    [],
+    "empty label/agentName never match a live instance by accident",
+  );
+});

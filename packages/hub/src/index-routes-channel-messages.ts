@@ -667,7 +667,11 @@ export function registerChannelMessageRoutes(app: Hono<{ Bindings: Env }>): void
     const body = (await c.req.json().catch(() => ({}))) as {
       body?: string;
       sourceExecutionId?: string;
+      notifyAgents?: unknown;
     };
+    if (body.notifyAgents !== undefined && typeof body.notifyAgents !== "boolean") {
+      return c.json({ error: "notifyAgents must be a boolean" }, 400);
+    }
     if (principal.kind === "agent" && containsRawSayMarker(body.body)) {
       return c.json(
         {
@@ -681,16 +685,23 @@ export function registerChannelMessageRoutes(app: Hono<{ Bindings: Env }>): void
       ? body.sourceExecutionId.trim().slice(0, 300)
       : undefined;
     const command = {
-        commandId: productCommandId(c.req.raw, "edit-message"),
-        messageId,
-        channelId,
-        body: body.body,
-        ...(sourceExecutionId ? { sourceExecutionId } : {}),
-        principal,
-      };
+      commandId: productCommandId(c.req.raw, "edit-message"),
+      messageId,
+      channelId,
+      body: body.body,
+      actorSnapshot: moveActorSnapshot(mutation),
+      ...(sourceExecutionId ? { sourceExecutionId } : {}),
+      ...(body.notifyAgents === true && principal.kind === "user" ? { notifyAgents: true } : {}),
+      principal,
+    };
     const result = await channelMessageResult(() => channelMessageCommand(c.env, channelId, "edit-message", command));
     if (!result.ok) return result.response;
     return mutationMessageResponse(c, mutation, result.payload, {
+      ...(result.payload.from ? { from: result.payload.from } : {}),
+      ...(typeof result.payload.entityVersion === "number" ? { entityVersion: result.payload.entityVersion } : {}),
+      ...(result.payload.editedBy ? { editedBy: result.payload.editedBy } : {}),
+      ...(Array.isArray(result.payload.wokenInstanceIds)
+        ? { wokenInstanceIds: result.payload.wokenInstanceIds } : {}),
       body: typeof body.body === "string" ? body.body.trim() : "",
       sentAt: result.payload.editedAt,
       editedAt: result.payload.editedAt,

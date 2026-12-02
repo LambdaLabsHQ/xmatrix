@@ -1,4 +1,9 @@
-import { isPlainRecord, parseWorkingPresenceRecord, utf8ByteLength } from "@xmatrix/protocol";
+import {
+  isPlainRecord,
+  parseLiveBlockDraftRecord,
+  parseWorkingPresenceRecord,
+  utf8ByteLength,
+} from "@xmatrix/protocol";
 import { readBoundedRequestBody } from "../request-body";
 import { boundedText, parseLiveOutputFrame, type ChannelLiveOutputFrame } from "./live-output-watches";
 
@@ -103,6 +108,12 @@ export async function readInstanceLiveDelivery(request: Request): Promise<Instan
       const record = parseWorkingPresenceRecord(entry.record);
       if (!record || !boundedText(entry.channelId, 180)) return undefined;
       frames.push({ type: "working_presence", channelId: entry.channelId, record });
+      continue;
+    }
+    if (isPlainRecord(entry) && entry.type === "channel_live_block_draft") {
+      const draft = parseLiveBlockDraftRecord(entry.draft);
+      if (!draft || !boundedText(entry.channelId, 180)) return undefined;
+      frames.push({ type: "channel_live_block_draft", channelId: entry.channelId, draft });
       continue;
     }
     const frame = parseLiveOutputFrame(entry);
