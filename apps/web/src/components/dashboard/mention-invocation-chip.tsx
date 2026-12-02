@@ -5,11 +5,13 @@ import { AnimatedIcon } from "@/components/ui/animated-icon";
 import { createContext, Fragment, useCallback, useContext, useEffect, useId, useMemo, useRef, useState, type ReactNode, type Dispatch, type SetStateAction } from "react";
 import { Popover } from "@base-ui/react/popover";
 import { LiquidGlassCard } from "@/components/ui/material-surfaces";
+import { statusInkClass } from "@/components/ui/status-tone";
+import { cn } from "@/lib/utils";
 import { Check, CircleHelp, Clock3, LoaderCircle, TriangleAlert, X, Zap } from "lucide-react";
 import { launchRejectionCause, lifecycleRefusalCode, lifecycleRefusalWords, rejectionCause, STARTUP_FAILURES, startupFailureWords, type FaceOf, type LifecycleKind } from "@xmatrix/protocol";
 import { noteJevReading } from "./jev-filled-tags";
-import type { AgentControlInvocation, AgentControlOutcomeRecord, AgentStopInvocation, LaunchParameterEvidence, SerializedAgentMessageExecution, SerializedAgentStop, AgentLaunchActivity, SerializedAgentContinuation, SerializedAgentInvocationRejection, SerializedAgentLaunch } from "@xmatrix/protocol";
-import { summonView, instanceCallView, invocationChipStatus, addressedAgentFace, continuationFaces, launchFace, operationFailureStageLabel, continuationView, handoffView, stopView, STOP_RECEIPT_PENDING_MS, controlView, controlNextStep, CONTROL_RECEIPT_PENDING_MS, lifecycleRefusalView, type InvocationView, type InvocationStep } from "./mention-invocation-state";
+import type { AgentControlInvocation, AgentControlOutcomeRecord, AgentInterruptInvocation, AgentStopInvocation, LaunchParameterEvidence, SerializedAgentMessageExecution, SerializedAgentStop, AgentLaunchActivity, SerializedAgentContinuation, SerializedAgentInvocationRejection, SerializedAgentLaunch } from "@xmatrix/protocol";
+import { summonView, instanceCallView, invocationChipStatus, addressedAgentFace, continuationFaces, launchFace, operationFailureStageLabel, continuationView, handoffView, stopView, STOP_RECEIPT_PENDING_MS, turnInterruptView, TURN_INTERRUPT_RECEIPT_PENDING_MS, controlView, controlNextStep, CONTROL_RECEIPT_PENDING_MS, lifecycleRefusalView, type InvocationView, type InvocationStep } from "./mention-invocation-state";
 import type { CommandNotice } from "./command-notices";
 import { MentionChipFace } from "./mention-chip-face";
 import { formatZonedDateTime } from "./time-display";
@@ -300,6 +302,49 @@ function NoticeLines({ notices, agent }: { notices: readonly CommandNotice[]; ag
   })}</>;
 }
 
+function inlineReceiptTrailing(
+  text: string | undefined,
+  tone: InvocationView["tone"],
+  testId: string,
+  extraAttr?: Record<string, string | undefined>,
+) {
+  if (!text) return undefined;
+  return {
+    content: <span data-testid={testId} data-receipt-tone={tone} {...extraAttr}>{text}</span>,
+    className: cn(
+      "ml-2 inline-flex max-w-full items-center text-[12px] leading-snug align-baseline cursor-pointer",
+      tone === "error"
+        ? statusInkClass("alert")
+        : tone === "waiting"
+          ? statusInkClass("attention")
+          : "text-muted-foreground",
+    ),
+    ariaLabel: text,
+  };
+}
+
+/** A non-destructive turn interrupt command (`@agent:1:interrupt`). Its receipt
+ * hangs directly on the command block, never killing the Instance. */
+export function MentionTurnInterruptChip({ invocation, sentAt, notices }: {
+  invocation: AgentInterruptInvocation;
+  sentAt?: string;
+  notices?: readonly CommandNotice[];
+}) {
+  const hasReceipt = Boolean(notices?.some((notice) => notice.turnInterruptOutcomes?.length || notice.body));
+  const fresh = useBefore(sentAt && !hasReceipt ? Date.parse(sentAt) + TURN_INTERRUPT_RECEIPT_PENDING_MS : undefined);
+  const view = turnInterruptView(notices, { fresh });
+  const agentName = invocation.all ? "all" : invocation.target.replace(/:[1-9]\d*$/u, "");
+  const ordinal = invocation.target.match(/:([1-9]\d*)$/u)?.[1];
+  const inlineText = hasReceipt ? view.detail : undefined;
+  return <InvocationChip label={invocation.text.replace(/^[@＠]/u, "")} labelContent={invocation.text}
+    name={agentName} instanceOrdinal={ordinal}
+    face={addressedAgentFace({ name: agentName, address: `@${agentName}` })}
+    sourceAddress={invocation.text}
+    subtitle="Interrupt turn"
+    view={view}
+    trailing={inlineReceiptTrailing(inlineText, view.tone, "turn-interrupt-receipt")} />;
+}
+
 /** A `/model` or `/effort` statement, highlighted whole like the `@` it starts
  * with, its value marked where it sits, and the Instance's answer beside it:
  * the switch receipt is drawn here instead of as a message of its own. */
@@ -322,12 +367,23 @@ export function MentionControlChip({ invocation, outcome, notice, sentAt, onRunC
     : invocation.text;
   const options = outcome?.status === "catalog" ? outcome.options : [];
   const usedUp = outcome?.status === "catalog" ? outcome.usedUp ?? [] : [];
+  const inlineSummary = outcome && ("summary" in outcome && outcome.summary
+    ? outcome.summary
+    : outcome.status === "switched" && outcome.nextTurn
+      ? `下一轮起用 ${outcome.selected}`
+      : undefined);
+  const settlementState = outcome?.status === "switched" && outcome.nextTurn
+    ? "queued"
+    : outcome && "settlement" in outcome ? outcome.settlement : undefined;
   return <InvocationChip label={invocation.text.replace(/^[@＠]/u, "")} labelContent={labelContent}
     name={agentName} instanceOrdinal={ordinal}
     face={addressedAgentFace({ name: agentName, address: `@${agentName}` })}
     sourceAddress={invocation.text}
     subtitle={invocation.kind === "model" ? "Model" : "Effort"}
     view={view}
+    trailing={inlineReceiptTrailing(inlineSummary, view.tone, "control-switch-receipt", {
+      "data-control-settlement": settlementState,
+    })}
     action={next && { label: next.label, busyLabel: "Sending…", explanation: next.explanation,
       failure: "That was not sent. Try again.", run: () => onRunCommand!(next.body) }}
     lead={notes?.length ? <NoticeLines notices={notes} /> : undefined}

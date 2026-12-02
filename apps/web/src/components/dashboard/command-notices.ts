@@ -1,4 +1,9 @@
-import { parseMessageInteraction, type AgentControlOutcomeRecord, type ChannelMessage } from "@xmatrix/protocol";
+import {
+  parseMessageInteraction,
+  type AgentControlOutcomeRecord,
+  type ChannelMessage,
+  type CommandResultTurnInterruptOutcome,
+} from "@xmatrix/protocol";
 
 /**
  * What the Hub said about a command a message wrote, drawn on that command
@@ -14,6 +19,8 @@ export type CommandNotice = {
   controlOutcomes?: readonly AgentControlOutcomeRecord[];
   /** A stop command's notice that settles it, when the Hub said which way. */
   stopOutcome?: "stopped" | "not_stopped";
+  /** Structured per-instance outcomes for a `:interrupt` / `/interrupt` command. */
+  turnInterruptOutcomes?: readonly CommandResultTurnInterruptOutcome[];
   /** The Run it is about: the summon chip that started that Run shows it. */
   runId?: string;
   /** The refusal's stable code, so the chip words it in the reader's language. */
@@ -76,7 +83,7 @@ export function foldCommandNotices(history: readonly ChannelMessage[]): {
     if (!source || source.recalledAt || source.editedAt || message.recalledAt) continue;
     let interaction = interactions.get(source.messageId);
     if (!interaction) interactions.set(source.messageId, interaction = parseMessageInteraction(source.body));
-    const answers = interaction.controls.length > 0 || interaction.stop !== undefined ||
+    const answers = interaction.controls.length > 0 || interaction.stop !== undefined || interaction.interrupt !== undefined ||
       [...interaction.reborn.map(({ agentName, channelInstanceId }) => ({ agentName, channelInstanceId })),
         ...interaction.handoff.map(({ sourceAgentName, channelInstanceId }) => ({ agentName: sourceAgentName, channelInstanceId }))]
         .some(({ agentName, channelInstanceId }) => namesAddress(message.body, agentName, channelInstanceId));
@@ -102,7 +109,9 @@ function recordedNotices(message: ChannelMessage): CommandNotice[] {
     ...(result.controls ? [{ messageId: `${message.messageId}:controls`, body: "", sentAt: message.sentAt,
       controlOutcomes: result.controls }] : []),
     ...(result.notes ?? []).map((note) => ({ messageId: note.id, body: note.text, sentAt: note.at,
-      ...(note.stopOutcome ? { stopOutcome: note.stopOutcome } : {}), ...(note.runId ? { runId: note.runId } : {}),
+      ...(note.stopOutcome ? { stopOutcome: note.stopOutcome } : {}),
+      ...(note.outcomes?.length ? { turnInterruptOutcomes: note.outcomes } : {}),
+      ...(note.runId ? { runId: note.runId } : {}),
       ...(note.code ? { code: note.code } : {}) })),
   ];
 }

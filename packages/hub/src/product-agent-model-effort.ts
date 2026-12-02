@@ -340,12 +340,24 @@ export function applyQueuedSwitchSettlementToOutcomes(
     const error = settlement.error?.trim();
     if (error) {
       const retained = settlement.current?.trim() || "原配置";
-      const summary = error === "superseded"
-        ? `已取消，仍是 ${retained}（被后一条切换取代）`
+      const settlementKind = error === "superseded"
+        ? "superseded" as const
         : error === "cancelled"
+          ? "cancelled" as const
+          : "refused" as const;
+      const summary = settlementKind === "superseded"
+        ? `已取消，仍是 ${retained}（被后一条切换取代）`
+        : settlementKind === "cancelled"
           ? `已取消，仍是 ${retained}`
           : `没切成，仍是 ${retained}（${error}）`;
-      return { kind: entry.kind, target: entry.target, status: "error", message: summary, summary };
+      return {
+        kind: entry.kind,
+        target: entry.target,
+        status: "error",
+        settlement: settlementKind,
+        message: summary,
+        summary,
+      };
     }
     const applied = settlement.current?.trim() || settlement.selected;
     return {
@@ -353,6 +365,7 @@ export function applyQueuedSwitchSettlementToOutcomes(
       target: entry.target,
       status: "switched",
       selected: applied,
+      settlement: "applied",
       summary: `已切到 ${applied}`,
     };
   });

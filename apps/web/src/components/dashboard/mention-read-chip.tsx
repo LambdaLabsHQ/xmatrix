@@ -20,7 +20,7 @@ import { createContext, Fragment, memo, useContext, useEffect, useMemo, useRef, 
 import { Check } from "lucide-react";
 
 import type { CommandNotice } from "./command-notices";
-import { parseAgentStopInvocation, type AgentControlInvocation, type ChannelMentionReadStatus, type CommandResultInterrupt, type ConnectorInvocation, type SerializedAgentLaunch, type SerializedAgentInvocationRejection, type SerializedAgentStop } from "@xmatrix/protocol";
+import { parseAgentInterruptInvocation, parseAgentStopInvocation, type AgentControlInvocation, type ChannelMentionReadStatus, type CommandResultInterrupt, type ConnectorInvocation, type SerializedAgentLaunch, type SerializedAgentInvocationRejection, type SerializedAgentStop } from "@xmatrix/protocol";
 import { MentionChipFace } from "./mention-chip-face";
 import {
   mentionChipLabel,
@@ -35,7 +35,7 @@ import {
 import { cn } from "@/lib/utils";
 import { statusInkClass } from "@/components/ui/status-tone";
 import { MentionInvocationChip, MentionInvocationRejectionChip, MentionContinuationChip, InvocationPopoverGroup,
-  MentionOnlyChip, MentionLaunchHintChip, MentionStopChip, MentionSummonPending, MentionControlChip,
+  MentionOnlyChip, MentionLaunchHintChip, MentionStopChip, MentionTurnInterruptChip, MentionSummonPending, MentionControlChip,
   MentionRefusedLifecycleChip } from "./mention-invocation-chip";
 import { mentionOnly, summonStartingUntil } from "./summon-start";
 import { handoffSuccessorLaunch, segmentMessageInteraction, type InteractionSegment } from "./mention-invocation-state";
@@ -219,9 +219,12 @@ export const MentionRichText = memo(function MentionRichText({ text, rawMarkdown
       ? parseAgentStopInvocation(scope.sourceBody) : undefined;
     // Only the message that is the command carries the chip. A quote of it does not.
     const stop = stopInvocation ? { invocation: stopInvocation, receipts: scope?.stops ?? [] } : undefined;
+    const turnInterrupt = scope?.sentAt && scope.sourceBody
+      ? parseAgentInterruptInvocation(scope.sourceBody) : undefined;
     return segmentMessageInteraction<MentionReadTarget>(text, {
       continuations: scope?.continuations, rejections: scope?.rejections, launches,
       ...(stop ? { stop } : {}),
+      ...(turnInterrupt ? { turnInterrupt } : {}),
       ...(scope?.controls ? { controls: scope.controls } : {}),
       ...(scope?.notices ? { notices: scope.notices } : {}),
       ...(scope?.interrupts?.length ? { interrupts: scope.interrupts } : {}),
@@ -229,7 +232,7 @@ export const MentionRichText = memo(function MentionRichText({ text, rawMarkdown
       mentions: run => splitMentionSegments(run, index ? index(run) : null),
     }, allowed);
   }, [text, allowed, base, scope?.continuations, scope?.rejections, scope?.launches,
-    scope?.stops, scope?.stopReceiptsLoaded, scope?.controls, scope?.notices, scope?.interrupts, scope?.sourceBody, scope?.launchStatusUnavailable]);
+    scope?.stops, scope?.stopReceiptsLoaded, scope?.controls, scope?.notices, scope?.interrupts, scope?.sourceBody, scope?.sentAt, scope?.launchStatusUnavailable]);
   if (!operational) return <PageReferenceRichText text={text} />;
   return <>{segments.map((segment, index) =>
     <InteractionSegmentView key={index} segment={segment} scope={scope} starting={starting} />)}</>;
@@ -294,6 +297,8 @@ function InteractionSegmentView({ segment, scope, starting }: {
       return <MentionStopChip invocation={segment.invocation} receipts={segment.receipts}
         sentAt={scope?.sentAt} pending={scope?.stopReceiptsLoaded === false}
         unavailable={scope?.launchStatusUnavailable} notices={scope?.notices} />;
+    case "turn-interrupt.v1":
+      return <MentionTurnInterruptChip invocation={segment.invocation} sentAt={scope?.sentAt} notices={scope?.notices} />;
     case "runtime-control.v1":
       return <MentionControlChip invocation={segment.invocation} outcome={segment.outcome}
         notice={segment.notice} sentAt={scope?.sentAt} onRunCommand={scope?.onRunCommand}

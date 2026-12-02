@@ -4,13 +4,14 @@
  * editable when the instance advertises a typed command whose argument comes
  * from a catalog the instance also reports — `argumentSource` is the protocol's
  * own statement of "this command picks from that list", and that is the whole
- * rule. A runtime that stops reporting a catalog stops offering the editor, and
- * one that advertises a third such command gets an editor without a code change.
+ * rule. Clicking the tag prefills the visible command (`@agent:1 /model `) into
+ * the composer draft so the reader chooses via existing completion and sends
+ * explicitly with Enter — never a hidden mini-form.
  *
  * Kept apart from the component so a test can run it rather than read it.
  */
 
-import type { SerializedAgentInstance } from "@xmatrix/protocol";
+import { agentModelLabel, type SerializedAgentInstance } from "@xmatrix/protocol";
 
 import { advertisedInstanceCommands, instanceEffortOptions } from "./mention-complete";
 
@@ -86,34 +87,65 @@ export function agentInstanceTagEdits(
   return edits;
 }
 
-/** A staged value differs from what is live, so it is worth sending. */
-export function agentInstanceTagChanges(
-  edits: readonly AgentInstanceTagEdit[],
-  staged: Readonly<Record<string, string>>,
-): AgentInstanceTagEdit[] {
-  return edits.filter((edit) => {
-    const value = staged[edit.chipId];
-    return Boolean(value) && value !== edit.current;
-  });
+/**
+ * Visible command prefix prefilled into the channel composer draft when a
+ * reader clicks an editable tag (`@agent:1 /model ` or `@agent:1 /effort `).
+ * The trailing space opens existing completion immediately; the reader still
+ * chooses and presses Enter to send.
+ */
+export function agentInstanceTagPrefillCommand(
+  mention: string,
+  edit: Pick<AgentInstanceTagEdit, "token">,
+): string | undefined {
+  const target = mention.trim().replace(/^@+/u, "");
+  const token = edit.token.trim();
+  if (!target || !token) return undefined;
+  return `@${target} ${token} `;
 }
 
 /**
- * The whole tag edit as one channel message, a statement per line.
- *
- * The Hub executes each statement against the instance the mention names, so
- * the message a human would have typed by hand is exactly what the tags post —
- * one decision, one message, one audit line.
+ * Queued next-turn target value for a tag (`pendingModel` / `pendingEffort`),
+ * read directly from `SerializedAgentInstance` presentation. Returns undefined
+ * when nothing is queued or the queued value already matches the live value.
  */
-export function agentInstanceTagCommandBody(
-  mention: string,
-  edits: readonly AgentInstanceTagEdit[],
-  staged: Readonly<Record<string, string>>,
-): string | undefined {
-  const target = mention.trim().replace(/^@+/u, "");
-  if (!target) return undefined;
-  const changes = agentInstanceTagChanges(edits, staged);
-  if (changes.length === 0) return undefined;
-  return changes
-    .map((edit) => `@${target} ${edit.token} ${staged[edit.chipId]}`)
-    .join("\n");
+export function agentInstancePendingTagValue(
+  instance: SerializedAgentInstance,
+  chipId: string,
+): { raw: string; label: string } | undefined {
+  const id = chipId.toLowerCase();
+  if (id === "model") {
+    const pending = instance.pendingModel?.trim();
+    if (!pending) return undefined;
+    const current = instance.model?.trim();
+    if (current && current.toLowerCase() === pending.toLowerCase()) return undefined;
+    return { raw: pending, label: agentModelLabel(pending, instance.models) };
+  }
+  if (id === "effort") {
+    const pending = instance.pendingEffort?.trim();
+    if (!pending) return undefined;
+    const current = instance.effort?.trim();
+    if (current && current.toLowerCase() === pending.toLowerCase()) return undefined;
+    return { raw: pending, label: pending };
+  }
+  return undefined;
+}
+
+/**
+ * Compact `current → queued` label shown on the right-rail Agent row while a
+ * busy instance has a `pendingModel` queued for its next turn boundary.
+ */
+export function agentInstancePendingModelSummary(
+  instance: SerializedAgentInstance,
+): { current?: string; pending: string; label: string } | undefined {
+  const next = agentInstancePendingTagValue(instance, "model");
+  if (!next) return undefined;
+  const existingModelChip = instance.statusChips?.find((chip) => chip.id?.toLowerCase() === "model")?.value;
+  const current = instance.model?.trim()
+    ? agentModelLabel(instance.model.trim(), instance.models, existingModelChip)
+    : existingModelChip?.trim() || undefined;
+  return {
+    ...(current ? { current } : {}),
+    pending: next.label,
+    label: current ? `${current} → ${next.label}` : `→ ${next.label}`,
+  };
 }

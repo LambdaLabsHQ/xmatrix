@@ -390,6 +390,10 @@ export function useWorkspaceShellActions(s: WorkspaceShellState) {
     insertMentionIntoComposer(mention);
   });
 
+  const handlePrefillChannelCommand = useStableCallback((commandPrefix: string) => {
+    prefillCommandIntoComposer(commandPrefix);
+  });
+
   const handleTimelineRebornSender = useStableCallback((message: TimelineItem) => {
     void rebornMessageSender(message);
   });
@@ -2530,18 +2534,11 @@ export function useWorkspaceShellActions(s: WorkspaceShellState) {
     const channelId = s.selectedChannelIdRef.current;
     if (!channelId) return;
     s.setAgentTraceTarget(null);
-    const key = channelKey(channelId);
-    const next = composerDraftAtom.updateChannel(
-      key,
+    updateSelectedChannelDraft(
+      channelId,
       (draft) => insertHandoff(draft, `${mentionName}:${channelInstanceId}`),
-      { persist: "debounced" },
+      "reopen",
     );
-    composerDraftAtom.syncSurfaceAfterInsert(key, {
-      cursor: next.cursor,
-      text: next.text,
-      completion: "reopen",
-      focus: true,
-    });
   }
 
   async function rebornMessageSender(message: TimelineItem) {
@@ -2703,27 +2700,52 @@ export function useWorkspaceShellActions(s: WorkspaceShellState) {
     }
   }
 
+  function updateSelectedChannelDraft(
+    channelId: string,
+    updater: (draft: ReturnType<typeof composerDraftAtom.read>) => ReturnType<typeof composerDraftAtom.read>,
+    completion: "reopen" | "dismiss",
+  ) {
+    const key = channelKey(channelId);
+    const next = composerDraftAtom.updateChannel(key, updater, { persist: "debounced" });
+    composerDraftAtom.syncSurfaceAfterInsert(key, {
+      cursor: next.cursor,
+      text: next.text,
+      completion,
+      focus: true,
+    });
+  }
+
   function insertMentionIntoComposer(mention: string) {
     const channelId = s.selectedChannelIdRef.current;
     const normalized = mention.trim().replace(/^[@＠]/, "");
     if (!channelId || !normalized) return;
-    const key = channelKey(channelId);
-    const liveCursor = composerDraftAtom.readLiveCursor(key);
-    const next = composerDraftAtom.updateChannel(
-      key,
+    const liveCursor = composerDraftAtom.readLiveCursor(channelKey(channelId));
+    updateSelectedChannelDraft(
+      channelId,
       (draft) =>
         insertMention(
           liveCursor !== undefined ? patchDraft(draft, { cursor: liveCursor }) : draft,
           normalized,
         ),
-      { persist: "debounced" },
+      "dismiss",
     );
-    composerDraftAtom.syncSurfaceAfterInsert(key, {
-      cursor: next.cursor,
-      text: next.text,
-      completion: "dismiss",
-      focus: true,
-    });
+  }
+
+  function prefillCommandIntoComposer(commandPrefix: string) {
+    const channelId = s.selectedChannelIdRef.current;
+    if (!channelId || !commandPrefix.trim()) return;
+    updateSelectedChannelDraft(
+      channelId,
+      (draft) => {
+        const nextText = draft.text.trim().length === 0
+          ? commandPrefix
+          : draft.text.endsWith("\n")
+            ? `${draft.text}${commandPrefix}`
+            : `${draft.text}\n${commandPrefix}`;
+        return patchDraft(draft, { text: nextText, cursor: nextText.length });
+      },
+      "reopen",
+    );
   }
 
   async function sendChannelMessage(
@@ -3305,6 +3327,7 @@ export function useWorkspaceShellActions(s: WorkspaceShellState) {
     desktopFrameClass,
     handleTimelineMentionSender,
     handleTimelineComposeMention,
+    handlePrefillChannelCommand,
     handleTimelineRebornSender,
     handleTimelineQuestionnaireAnswer,
     handleTimelineOpenInternalAppLink,

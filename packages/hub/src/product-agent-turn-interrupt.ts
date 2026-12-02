@@ -2,6 +2,7 @@ import {
   parseAgentInterruptCommand,
   plainRecord as record,
   type AgentTurnInterruptOutcome,
+  type CommandResultTurnInterruptOutcome,
 } from "@xmatrix/protocol";
 import { recordCommandResult } from "./command-result";
 import { RELAY_RUNTIME_AGENT_TURN_INTERRUPT_PATH } from "./product-agent-model-effort";
@@ -188,7 +189,26 @@ export interface ProductAgentTurnInterruptDependencies {
     channelId: string,
     reason: string | undefined,
   ) => Promise<AgentInstanceTurnInterruptOutcome[]>;
-  recordReceipt?: (input: { channelId: string; messageId: string; text: string }) => Promise<void>;
+  recordReceipt?: (input: {
+    channelId: string;
+    messageId: string;
+    text: string;
+    outcomes?: CommandResultTurnInterruptOutcome[];
+  }) => Promise<void>;
+}
+
+function toReceiptOutcomes(
+  outcomes: readonly AgentInstanceTurnInterruptOutcome[],
+  fallbackTarget?: string,
+): CommandResultTurnInterruptOutcome[] {
+  if (outcomes.length === 0) {
+    return [{ status: "no_instance", ...(fallbackTarget ? { mentionTarget: fallbackTarget } : {}) }];
+  }
+  return outcomes.map((item) => ({
+    status: item.status,
+    ...(item.instanceId ? { instanceId: item.instanceId } : {}),
+    ...(item.mentionTarget ? { mentionTarget: item.mentionTarget } : {}),
+  }));
 }
 
 /**
@@ -209,12 +229,12 @@ export async function dispatchProductAgentTurnInterruptAfterAuthorityMessage(
   const command = parseAgentInterruptCommand(input.body);
   if (!command) return { outcomes: [], refusals: [] };
   const targetLabel = command.all ? "所有在线实例" : `@${command.target}`;
-  const writeReceipt = dependencies.recordReceipt ?? (({ channelId, messageId, text }) =>
+  const writeReceipt = dependencies.recordReceipt ?? (({ channelId, messageId, text, outcomes }) =>
     recordCommandResult(input.env, {
       channelId,
       messageId,
       key: "turn-interrupt",
-      entry: { note: { text } },
+      entry: { note: { text, ...(outcomes?.length ? { outcomes } : {}) } },
     }));
   let authorized: AuthorizedLiveTarget[];
   try {
@@ -224,7 +244,12 @@ export async function dispatchProductAgentTurnInterruptAfterAuthorityMessage(
   } catch (error) {
     const detail = error instanceof Error ? error.message : String(error);
     const text = `无法校验中断权限或读取在线实例：${detail}`;
-    await writeReceipt({ channelId: input.channelId, messageId: input.messageId, text });
+    await writeReceipt({
+      channelId: input.channelId,
+      messageId: input.messageId,
+      text,
+      outcomes: [{ status: "error" }],
+    });
     return { outcomes: [], refusals: [text] };
   }
   const matched = selectInterruptTargets(authorized, command);
@@ -234,7 +259,12 @@ export async function dispatchProductAgentTurnInterruptAfterAuthorityMessage(
       ? await dependencies.dispatchToCells(matched, input.channelId, command.reason)
       : await dispatchInterruptToCells(input.env, matched, input.channelId, command.reason);
   const receipt = formatTurnInterruptReceipt(targetLabel, outcomes);
-  await writeReceipt({ channelId: input.channelId, messageId: input.messageId, text: receipt });
+  await writeReceipt({
+    channelId: input.channelId,
+    messageId: input.messageId,
+    text: receipt,
+    outcomes: toReceiptOutcomes(outcomes, command.all ? undefined : command.target),
+  });
   const refusals = outcomes.length === 0 || outcomes.some((item) => item.status === "error" || item.status === "unsupported")
     ? [receipt]
     : [];

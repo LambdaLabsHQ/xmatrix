@@ -417,14 +417,14 @@ export function WorkFoldSteps({
 export function WorkActivityFold({ activity, who }: {
   activity: Extract<ChannelActivity, { kind: "work" }>;
   /** Whose work it was, drawn on the line itself: the row carries no message header. */
-  who?: { name: string; face: ReactNode };
+  who?: { name: string };
 }) {
   const line = channelActivityLine(activity);
   const diffSummary = sumStepDiffStats(activity.steps);
   // A pill in small muted type: it is about the reply, not part of it, so it must not read as one more line
   // of the reply. It names its Agent itself (`claude:1 worked for 11s · 3 actions`); a block needs no header.
   const head = who
-    ? <>{who.face}<span className="shrink-0 font-semibold text-foreground/80">{who.name}</span><span className="tabular-nums">{line.charAt(0).toLowerCase()}{line.slice(1)}</span><DiffStatSummary added={diffSummary.added} removed={diffSummary.removed} /></>
+    ? <><span className="shrink-0 font-semibold text-foreground/80">{who.name}</span><span className="tabular-nums">{line.charAt(0).toLowerCase()}{line.slice(1)}</span><DiffStatSummary added={diffSummary.added} removed={diffSummary.removed} /></>
     : <><Timer aria-hidden="true" className="size-3 shrink-0 opacity-75" /><span className="tabular-nums">{line}</span><DiffStatSummary added={diffSummary.added} removed={diffSummary.removed} /></>;
   if (activity.steps.length === 0) {
     return <p className={WORK_FOLD} data-work-steps="0"><span className={WORK_FOLD_HEAD}>{head}</span></p>;

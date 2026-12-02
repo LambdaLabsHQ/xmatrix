@@ -1,6 +1,6 @@
 "use client";
 
-import { createContext, memo, useContext, useState, type ReactNode } from "react";
+import { createContext, memo, useContext, useState } from "react";
 import { ChevronRight, Loader2, Square, Terminal } from "lucide-react";
 import type { ChannelActivity } from "@xmatrix/protocol";
 import { AnimatedIcon } from "@/components/ui/animated-icon";
@@ -191,7 +191,7 @@ export const LiveWorkFold = memo(function LiveWorkFold({
   onToggle,
 }: {
   instanceId: string;
-  who: { name: string; face: ReactNode };
+  who: { name: string };
   fallback?: string;
   others?: readonly string[];
   /** Durably persisted in-progress work checkpoint, when already stored in history. */
@@ -236,7 +236,6 @@ export const LiveWorkFold = memo(function LiveWorkFold({
   const diffSummary = sumStepDiffStats(steps);
   const head = (
     <>
-      {who.face}
       <span className="shrink-0 font-semibold text-foreground/80">{who.name}</span>
       {runningTally && (
         <>
