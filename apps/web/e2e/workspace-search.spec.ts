@@ -60,7 +60,7 @@ test("⌘F inside a conversation scopes to it via below-input tabs, truncates lo
   await stubMessageSearch(page);
   await page.goto(`/app/${E2E_SPACE.id}/channels/${encodeURIComponent(longChannel.name)}--${longChannel.id}`, { waitUntil: "domcontentloaded" });
   // The startup frame draws the rail before the shell that answers ⌘F; the open conversation's composer is the shell's.
-  await expect(page.locator(".app-composer").first()).toBeVisible();
+  await expect(page.locator('[data-testid="document-tail-trigger"], [data-testid="document-tail-slot"]').first()).toBeVisible();
 
   await page.keyboard.press("Control+f");
   const dialog = page.getByRole("dialog", { name: "Search workspace" });
@@ -527,7 +527,7 @@ test.describe("on a phone", () => {
     const backSign = page.locator(".app-topbar .app-mobile-back-sign");
     const messageSurface = page.locator(".app-message-surface");
     await expect(backSign).toBeVisible();
-    await expect(page.locator(".app-composer").first()).toBeVisible();
+    await expect(page.locator('[data-testid="document-tail-trigger"], [data-testid="document-tail-slot"]').first()).toBeVisible();
     const signBefore = (await backSign.boundingBox())!;
 
     await page.keyboard.press("Control+f");

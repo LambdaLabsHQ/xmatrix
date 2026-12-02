@@ -251,32 +251,28 @@ async function runVisualWalkthrough(page: Page, viewport: ViewportSpec): Promise
   await expect(cursorPopover).toHaveCount(0);
   emitLive({ segmentId: "vr-work", state: "idle" });
 
-  // 3. Draft / headless REPL (`draft-repl`) — verify resting desktop hides tail draft, then open on demand.
+  // 3. Draft / headless WYSIWYG (`draft-repl`) — verify zero bottom input box on both desktop & mobile, open tail block on demand.
+  await expect(page.locator(".app-composer")).toHaveCount(0);
   await expect(page.locator('[id="message:vr-goal-21"]').getByTestId("goal-command-receipt")).toBeVisible();
-  if (!viewport.isMobile) {
-    const tailSlot = timeline.locator("[data-testid='document-tail-slot']");
-    await expect(tailSlot).toHaveCount(0);
-    await timeline.locator("[data-testid='document-tail-trigger']").click();
-    await expect(tailSlot).toBeVisible();
-    const tailEditor = tailSlot.locator(".composer-textarea").first();
-    await tailEditor.focus();
-    await tailEditor.fill("@agent0:1 核对双宽排版\n保持纯纸面无阴影草稿");
+  const tailSlot = timeline.locator("[data-testid='document-tail-slot']");
+  await expect(tailSlot).toHaveCount(0);
+  if (viewport.isMobile) {
+    await timeline.locator("[data-testid='document-tail-trigger']").tap();
   } else {
-    const mobileComposer = page.getByRole("textbox", { name: "Message composer" });
-    await expect(mobileComposer).toBeVisible();
-    await mobileComposer.fill("@agent0:1 移动端草稿输入核验");
+    await timeline.locator("[data-testid='document-tail-trigger']").click();
   }
+  await expect(tailSlot).toBeVisible();
+  const tailEditor = tailSlot.locator('[data-live-block-editor="insert"]').first();
+  await expect(tailEditor).toBeVisible();
+  await tailEditor.click();
+  await page.keyboard.type(viewport.isMobile ? "@agent0:1 移动端无输入框原地书写核验" : "@agent0:1 核对双宽排版");
   await capture("draft-repl", "草稿");
 
-  // Clear draft (and dismiss on desktop via Escape) before jumping up to older blocks.
-  const clearTarget = viewport.isMobile
-    ? page.getByRole("textbox", { name: "Message composer" })
-    : timeline.locator("[data-testid='document-tail-slot'] .composer-textarea").first();
-  await clearTarget.fill("");
-  if (!viewport.isMobile) {
-    await page.keyboard.press("Escape");
-    await expect(timeline.locator("[data-testid='document-tail-slot']")).toHaveCount(0);
-  }
+  // Clear and dismiss tail editor before jumping up to older blocks.
+  await page.keyboard.press("ControlOrMeta+a");
+  await page.keyboard.press("Backspace");
+  await page.keyboard.press("Escape");
+  await expect(tailSlot).toHaveCount(0);
 
   // 4. Agent editing old block (`agent-editing-old-block`)
   const oldBlockId = "vr-3";
@@ -331,16 +327,17 @@ async function runVisualWalkthrough(page: Page, viewport: ViewportSpec): Promise
   expect(movedBox!.y).toBeLessThan(row4Box!.y);
   await capture("block-move", "块移动");
 
-  // 6. `+` menu / Write-at-block inline placement (`plus-menu`)
+  // 6. `+` menu / Write-at-block borderless inline placement (`plus-menu`)
   if (!viewport.isMobile) {
     await oldRow.locator(".rich-message").click({ button: "right" });
     const contextMenu = page.getByTestId("block-context-menu");
     await expect(contextMenu).toBeVisible();
     await contextMenu.locator('[data-action="write-at-block"]').click();
-    const inlineSlot = oldRow.locator(`[data-document-inline-composer="${oldBlockId}"]`);
+    const inlineSlot = oldRow.locator(`[data-live-insert-slot="${oldBlockId}"]`);
     await expect(inlineSlot).toBeVisible();
     await expect(timeline.locator("[data-testid='document-tail-slot']")).toHaveCount(0);
-    await inlineSlot.locator(".composer-textarea").first().fill("在 Section 3 下原地补充审查意见");
+    await inlineSlot.locator('[data-live-block-editor="insert"]').first().click();
+    await page.keyboard.type("在 Section 3 下原地补充审查意见");
     await capture("plus-menu", "+ 菜单");
     await page.keyboard.press("Escape");
   } else {
@@ -348,10 +345,12 @@ async function runVisualWalkthrough(page: Page, viewport: ViewportSpec): Promise
     const inlineToolbar = oldRow.getByRole("toolbar", { name: "Message actions" });
     await expect(inlineToolbar).toBeVisible();
     await inlineToolbar.getByRole("button", { name: "Write here" }).tap();
-    const writeUnderBanner = page.getByTestId("composer-write-under-banner");
-    await expect(writeUnderBanner).toBeVisible();
+    const inlineSlot = oldRow.locator(`[data-live-insert-slot="${oldBlockId}"]`);
+    await expect(inlineSlot).toBeVisible();
+    await inlineSlot.locator('[data-live-block-editor="insert"]').first().click();
+    await page.keyboard.type("在 Section 3 下手机端原地补充");
     await capture("plus-menu", "+ 菜单");
-    await writeUnderBanner.locator("button").last().tap().catch(() => {});
+    await page.keyboard.press("Escape");
   }
 
   // 7. PR fact block with structured pending reviews (`pr-pending-reviews`)

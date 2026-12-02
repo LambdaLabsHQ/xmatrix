@@ -81,11 +81,11 @@ test("the composer asks every send to start the Agents it summons", async ({ pag
   await fixtureJson(page, "composer-send", "**/api/xmatrix/channels/channel-general/messages", {});
   await page.goto("/app/personal-sspaceperso/channels/general-cchannelgen", { waitUntil: "domcontentloaded" });
   await page.locator(".app-message-timeline [data-testid='document-tail-trigger']").click();
-  const input = page.locator(".composer-textarea").first();
+  const input = page.locator('[data-live-block-editor="insert"]').first();
   const draft = "@claude repo:owner/xmatrix fix the flaky test";
   await input.fill(draft);
-  await expect(page.locator('.composer-textarea .app-mention-chip[data-intent]')).toHaveCount(0);
-  await input.press("Enter");
+  await expect(page.locator('[data-live-block-editor="insert"] .app-mention-chip[data-intent]')).toHaveCount(0);
+  await input.press("ControlOrMeta+Enter");
   await expect.poll(async () => (await fixtureRequestBodies(page, "composer-send")).length).toBe(1);
   const [sent] = await fixtureRequestBodies(page, "composer-send") as Array<{ body: string; launch?: boolean; summonIntents?: unknown }>;
   expect(sent.body).toBe(draft);

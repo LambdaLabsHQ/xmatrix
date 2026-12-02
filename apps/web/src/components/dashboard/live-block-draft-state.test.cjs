@@ -2,7 +2,7 @@ const assert = require("node:assert/strict");
 const { test } = require("node:test");
 require("./typescript-require.cjs").installTypeScriptRequire();
 
-const { markdownToPageDoc } = require("@xmatrix/protocol/page-document");
+const { markdownToPageDoc, pageSchema } = require("@xmatrix/protocol/page-document");
 const {
   createLiveBlockDraftStore,
   remoteEditDraftForBlock,
@@ -11,8 +11,12 @@ const {
 } = require("./live-block-draft-state.ts");
 const {
   detectActiveMentionQuery,
+  editableMarkdownOf,
   filterMentionCandidates,
+  mapMarkdownOffsetToPlain,
   markdownCursorOffsetsOf,
+  minimalTextPatch,
+  proseMirrorPosOfMarkdownOffset,
 } = require("./live-block-editor-helpers.ts");
 
 test("createLiveBlockDraftStore ingests edit/insert drafts, removes inactive ones, and prunes expired TTLs", () => {
@@ -137,4 +141,33 @@ test("detectActiveMentionQuery and filterMentionCandidates match @queries and sk
     "cl",
   );
   assert.deepEqual(ranked.map((item) => item.token), ["claude:2", "claire"]);
+});
+
+test("editableMarkdownOf preserves trailing spaces and reverse offset mapping round-trips cleanly", () => {
+  const docWithTrailingSpace = pageSchema.node("doc", null, [
+    pageSchema.node("paragraph", null, [pageSchema.text("@codex ")]),
+  ]);
+  assert.equal(editableMarkdownOf(docWithTrailingSpace), "@codex ");
+  const endPos = proseMirrorPosOfMarkdownOffset(docWithTrailingSpace, 7);
+  assert.equal(endPos, 8);
+  const offsets = markdownCursorOffsetsOf(docWithTrailingSpace, endPos, endPos, endPos);
+  assert.equal(offsets.caretOffset, 7);
+  assert.equal(offsets.markdown, "@codex ");
+
+  const richDoc = markdownToPageDoc("Review **critical** rollout plan\n\nNext @auto repo:owner/xmatrix");
+  const richMd = editableMarkdownOf(richDoc);
+  const richPlain = richDoc.textBetween(0, richDoc.content.size, "\n\n", "\n");
+  const repoIdx = richMd.indexOf("repo:owner/xmatrix");
+  assert.equal(mapMarkdownOffsetToPlain(richMd, richPlain, repoIdx), richPlain.indexOf("repo:owner/xmatrix"));
+  const pmPos = proseMirrorPosOfMarkdownOffset(richDoc, repoIdx);
+  assert.equal(richDoc.textBetween(pmPos, pmPos + 4), "repo");
+
+  assert.deepEqual(
+    minimalTextPatch("@auto repo:xmat", "@auto repo:owner/xmatrix "),
+    { start: 11, oldEnd: 15, insert: "owner/xmatrix " },
+  );
+  assert.deepEqual(
+    minimalTextPatch("hello @cod world", "hello @codex world"),
+    { start: 10, oldEnd: 10, insert: "ex" },
+  );
 });

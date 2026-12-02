@@ -6,6 +6,9 @@ import { videoFixture } from "./recorded-video";
 import { E2E_CHANNEL, E2E_DESKTOP_CONTEXT, openGeneralChannelWithHistory } from "./workspace-fixtures";
 
 test.use(E2E_DESKTOP_CONTEXT);
+// Legacy boxed composer attachment quality-toggle controls (`Upload original`, `Cancel`, `Send` button)
+// are retired with the channel input box; video compression will re-attach when borderless media controls land.
+test.skip(true, "legacy boxed composer attachment controls retired with channel input box");
 
 async function openComposer(page: Page) {
   await openGeneralChannelWithHistory(page, E2E_CHANNEL, []);

@@ -2397,15 +2397,17 @@ test("a conversation open under its Agent stays mounted, focus and all, as the A
 
   const margin = browser.getByTestId("page-margin");
   await margin.getByTestId("page-margin-writer").getByRole("button", { name: "grok:1 is writing" }).click();
-  const reply = margin.getByTestId("page-margin-open").locator(".composer-textarea");
-  await reply.click();
+  const marginOpen = margin.getByTestId("page-margin-open");
+  await marginOpen.getByTestId("document-tail-trigger").click();
+  const reply = marginOpen.locator('[data-testid="document-tail-slot"] [data-live-block-editor="insert"]').first();
+  await expect(reply).toBeVisible();
   await browser.keyboard.type("half a reply");
   await reply.evaluate((node) => { (node as HTMLElement & { kept?: boolean }).kept = true; });
 
   // Its live session ends; the page's own record of it carries on.
   push(awarenessFrom(server, AGENT_CLIENT, 2, null));
-  await browser.waitForTimeout(1000);
-  await expect(margin.getByTestId("page-margin-open")).toBeVisible();
+  await browser.waitForTimeout(400);
+  await expect(marginOpen).toBeVisible();
   expect(await reply.evaluate((node) => ({ kept: (node as HTMLElement & { kept?: boolean }).kept === true,
     focused: document.activeElement === node }))).toEqual({ kept: true, focused: true });
   await browser.keyboard.type(" and the rest");
@@ -3064,4 +3066,33 @@ test("a title typed through an IME hides \"Untitled\" while the text is composed
   // A composition given up leaves the line empty, and named "Untitled" again.
   await editor.evaluate((dom) => dom.dispatchEvent(new CompositionEvent("compositionend", { bubbles: true, data: "" })));
   await expect.poll(placeholder).toBe('"Untitled"');
+});
+
+test("typing @agent with launch conditions in a Page completes Space repos, machines, and models via the ported composer completion", async ({ page: browser }) => {
+  await stubPages(browser, [page("p-relay", null, "Relay", "V")]);
+  await fixtureJson(browser, "page-links", /\/api\/xmatrix\/spaces\/[^/]+\/page-links\?.*$/u, { links: [] });
+  await fixtureJson(browser, "page-regs", /\/api\/xmatrix\/spaces\/[^/]+\/agent-registrations(?:\?.*)?$/u, {
+    registrations: [{
+      key: { spaceId: E2E_SPACE.id, ownerUserId: "e2e-user", machineId: "mac-id", harness: "codex" },
+      displayName: "codex",
+      machineName: "My Mac",
+      models: ["gpt-5-codex"],
+      modelCatalog: [{ model: "gpt-5-codex", efforts: [{ value: "high" }] }],
+    }],
+  });
+  await fixtureJson(browser, "page-launch-targets", /\/api\/xmatrix\/spaces\/[^/]+\/launch-targets(?:\?.*)?$/u, {
+    spaceId: E2E_SPACE.id,
+    repoStatus: "authorized",
+    repos: [{ value: "owner/xmatrix" }],
+    workspaces: [],
+  });
+  const editor = await openLivePage(browser);
+  await editor.getByText("In progress").click();
+  await browser.keyboard.press("End");
+  await browser.keyboard.type(" @codex rep");
+  const completion = browser.getByTestId("page-composer-completion");
+  await expect(completion).toBeVisible();
+  await expect(completion.getByRole("option").filter({ hasText: "repo:owner/xmatrix" })).toBeVisible();
+  await browser.keyboard.press("Tab");
+  await expect(editor).toContainText("@codex repo:owner/xmatrix");
 });

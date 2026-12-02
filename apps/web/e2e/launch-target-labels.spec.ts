@@ -18,11 +18,11 @@ test.describe("tag launch targets and retired suffixes", () => {
       }] },
     });
     await page.goto("/app/personal-sspaceperso/channels/channel-general");
-    await expect(page.locator(".composer-textarea").first()).toBeVisible();
+    await expect(page.locator('[data-live-block-editor="insert"]').first()).toBeVisible();
   });
 
   test("retired suffixes never open the start-action or target wizard", async ({ page }) => {
-    const textarea = page.locator(".composer-textarea").first();
+    const textarea = page.locator('[data-live-block-editor="insert"]').first();
     for (const draft of ["@codex:", "@codex:new:", "@codex:once:"]) {
       await textarea.fill(draft);
       await expect(page.getByRole("option").filter({ hasText: "Start persistent instance" })).toHaveCount(0);
@@ -33,7 +33,7 @@ test.describe("tag launch targets and retired suffixes", () => {
   });
 
   test("tag search distinguishes repositories from machine-bound directories", async ({ page }) => {
-    const textarea = page.locator(".composer-textarea").first();
+    const textarea = page.locator('[data-live-block-editor="insert"]').first();
     await textarea.fill("@auto repo:LambdaLabsHQ");
     const overlay = page.locator(".app-mention-suggestions");
     const repo = overlay.getByRole("option").filter({ hasText: "LambdaLabsHQ/xmatrix" });
@@ -45,12 +45,12 @@ test.describe("tag launch targets and retired suffixes", () => {
     await expect(directory).toHaveCount(1);
     await expect(directory).toContainText("Directory");
     await expect(directory).toContainText("Devs-MacBook-Pro");
-    expect(await overlay.evaluate(node => node.parentElement?.classList.contains("app-composer-box"))).toBe(true);
+    expect(await overlay.evaluate(node => Boolean(node.closest('[data-live-block-completion-popover="true"]')))).toBe(true);
     expect(await overlay.evaluate(node => node.classList.contains("app-liquid-glass-surface"))).toBe(false);
   });
 
   test("IME Enter does not accept a mention or create a launch tag", async ({ page }) => {
-    const textarea = page.locator(".composer-textarea").first();
+    const textarea = page.locator('[data-live-block-editor="insert"]').first();
     await textarea.fill("@codex");
     const overlay = page.locator(".app-mention-suggestions");
     await expect(overlay).toBeVisible();

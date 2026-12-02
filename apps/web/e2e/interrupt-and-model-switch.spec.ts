@@ -288,7 +288,7 @@ test.describe("desktop interrupt and model switch command entries", () => {
 
     // No inline mini-form opened; tail draft holds `@claude:1 /model ` with completion list open and zero auto-send.
     await expect(rail.locator('[role="listbox"]')).toHaveCount(0);
-    const composer = page.getByRole("textbox", { name: "Message composer" });
+    const composer = page.getByRole("textbox", { name: "Write in document" });
     await expectDraft(composer, "@claude:1 /model ");
     const selection = await draftSelection(composer);
     expect(selection.selectionStart).toBe("@claude:1 /model ".length);
@@ -310,7 +310,7 @@ test.describe("desktop interrupt and model switch command entries", () => {
     await page.getByRole("option", { name: /claude-opus-4-6/i }).click();
     await expectDraft(composer, /@claude:1 \/model claude-opus-4-6\s*$/);
     expect((await postedBodies()).length).toBe(countBeforeModelClick);
-    await composer.press("Enter");
+    await composer.press("ControlOrMeta+Enter");
     await expect.poll(async () => (await postedBodies()).at(-1)?.trim()).toBe("@claude:1 /model claude-opus-4-6");
 
     const modelRow = page.locator('[id="message:sent-3"]');
@@ -395,7 +395,7 @@ test.describe("mobile 390px interrupt and model switch entries", () => {
     await page.locator('[data-rail-agent="instance-claude-1"]').getByTestId("rail-agent-pending-model").click();
 
     await expect(page.locator('[role="listbox"][aria-label*="options"]')).toHaveCount(0);
-    const mobileComposer = page.getByRole("textbox", { name: "Message composer" });
+    const mobileComposer = page.getByRole("textbox", { name: "Write in document" });
     await expectDraft(mobileComposer, "@claude:1 /model ");
     expect((await postedBodies()).length).toBe(beforePrefillCount);
   });

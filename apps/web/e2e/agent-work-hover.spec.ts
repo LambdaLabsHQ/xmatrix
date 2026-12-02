@@ -209,7 +209,7 @@ async function openHandoffComposer(page: Page, fixtureKey: string) {
     registrations: HANDOFF_TEST_REGISTRATIONS,
   });
   const { toolbar } = await openCodexControlsWithSend(page, fixtureKey);
-  const composer = page.locator(".composer-textarea").first();
+  const composer = page.locator('[data-live-block-editor="insert"]').first();
   await toolbar.getByRole("button", { name: "Hand off codex:1" }).click();
   return { composer, listbox: page.getByRole("listbox") };
 }
@@ -241,7 +241,7 @@ test("Handoff fills the composer and opens agent + parameter completion without 
   await listbox.getByRole("option", { name: /effort:high/ }).click();
   await expect(composer).toHaveText("@Codex:1:handoff:@claude machine:Laptop model:claude-opus-4-6 effort:high ");
   await composer.pressSequentially("continue the fix");
-  await composer.press("Enter");
+  await composer.press("ControlOrMeta+Enter");
   await expect.poll(async () => (await fixtureRequestBodies(page, "handoff-send")).map((body) => body.body))
     .toEqual(["@Codex:1:handoff:@claude machine:Laptop model:claude-opus-4-6 effort:high continue the fix"]);
 });
@@ -253,7 +253,7 @@ test("Handoff supports condition-first selection directly from the composer menu
   await expect(composer).toHaveText("@Codex:1:handoff:@machine:Laptop ");
   await listbox.getByRole("option", { name: /model:claude-opus-4-6/ }).click();
   await expect(composer).toHaveText("@Codex:1:handoff:@machine:Laptop model:claude-opus-4-6 ");
-  await composer.press("Enter");
+  await composer.press("ControlOrMeta+Enter");
   await expect.poll(async () => (await fixtureRequestBodies(page, "handoff-params")).map((body) => body.body.trim()))
     .toEqual(["@Codex:1:handoff:@machine:Laptop model:claude-opus-4-6"]);
 });
@@ -296,7 +296,7 @@ test("right-side Agent navigation is limited to a flat avatar button and hosts d
     .toEqual([expect.stringMatching(/^@codex:1:reborn$/iu)]);
 
   await toolbar.getByRole("button", { name: "Hand off codex:1" }).click();
-  await expect(page.locator(".composer-textarea").first()).toHaveText("@Codex:1:handoff:@");
+  await expect(page.locator('[data-live-block-editor="insert"]').first()).toHaveText("@Codex:1:handoff:@");
 });
 
 test.describe("mobile agent controls", () => {
@@ -345,17 +345,17 @@ test.describe("mobile agent controls", () => {
     const toolbar = drawer.getByRole("toolbar", { name: "Controls for codex:1" });
     await expect(toolbar).toBeVisible();
 
-    // Tapping Handoff closes the mobile details sheet, fills the composer, and opens completion.
+    // Tapping Handoff closes the mobile details sheet, fills the tail editor, and opens completion.
     await toolbar.getByRole("button", { name: "Hand off codex:1" }).tap();
     await expect(drawerDialog).toHaveCount(0);
-    const composer = page.locator(".composer-textarea").first();
+    const composer = page.locator('[data-live-block-editor="insert"]').first();
     await expect(composer).toHaveText("@Codex:1:handoff:@");
     expect(await fixtureRequestBodies(page, "mobile-confirm-send")).toEqual([]);
     const listbox = page.getByRole("listbox");
     await expect(listbox).toBeVisible();
     await listbox.getByRole("option", { name: /^claude\b/ }).tap();
     await expect(composer).toHaveText("@Codex:1:handoff:@claude ");
-    await page.getByRole("button", { name: "Send" }).tap();
+    await composer.press("ControlOrMeta+Enter");
     await expect.poll(async () => (await fixtureRequestBodies(page, "mobile-confirm-send")).map((body) => body.body.trim()))
       .toEqual(["@Codex:1:handoff:@claude"]);
 

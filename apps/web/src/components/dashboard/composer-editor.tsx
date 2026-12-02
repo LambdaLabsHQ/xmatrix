@@ -371,7 +371,7 @@ function attributesOf(props: ComposerEditorProps): Record<string, string> {
   };
 }
 
-function keyEvent(event: KeyboardEvent): ComposerKeyEvent {
+export function keyEvent(event: KeyboardEvent): ComposerKeyEvent {
   return {
     key: event.key,
     shiftKey: event.shiftKey,
@@ -453,10 +453,10 @@ class TextHistory {
 }
 
 /** An element a decoration drew that React fills: a chip's face, or a picture of the draft by its reference. */
-type PortalEntry = { key: string; element: HTMLElement } & ({ face: FaceOf; picture?: never } | { picture: string; face?: never });
+export type PortalEntry = { key: string; element: HTMLElement } & ({ face: FaceOf; picture?: never } | { picture: string; face?: never });
 
 /** The elements decorations drew that React fills: the chips' faces. */
-class PortalRegistry {
+export class PortalRegistry {
   private entries = new Map<HTMLElement, PortalEntry>();
   private listeners = new Set<() => void>();
   private current: PortalEntry[] = [];
@@ -486,6 +486,93 @@ class PortalRegistry {
   }
 }
 
+export interface MentionDecorationInputs {
+  readonly mentionIndex: MentionReadIndex | null;
+  readonly busyInstances?: readonly BusyMentionInstance[];
+  readonly currentUserIdentityId?: string;
+  readonly references?: ReadonlyArray<{ start: number; end: number; text: string }>;
+}
+
+/**
+ * Shared ProseMirror decorations for `@` mentions, summon chips (with harness
+ * avatar + optional `· Interrupt` badge), and picked `#channel`/`[[page]]`
+ * references. Used by both `ComposerEditor` and `LiveBlockEditor`.
+ */
+export function buildMentionSpanDecorations(
+  doc: EditorState["doc"],
+  text: string,
+  posOf: (offset: number) => number,
+  inputs: MentionDecorationInputs,
+  portals: PortalRegistry,
+): DecorationSet {
+  const decorations: Decoration[] = [];
+  const seen = new Map<string, number>();
+  for (const span of draftSpans(text, inputs)) {
+    const from = posOf(span.start);
+    const to = posOf(span.end);
+    if (to <= from) continue;
+    const written = text.slice(span.start, span.end);
+    const count = seen.get(written) ?? 0;
+    seen.set(written, count + 1);
+    const data = chipData(span);
+    if (span.kind === "reference") {
+      decorations.push(Decoration.inline(from, to, { nodeName: "span", class: PAGE_REFERENCE_CHIP_CLASS, ...data }));
+      continue;
+    }
+    const invalidClass = "data-[invalid=true]:[--chip-ink:var(--destructive)] data-[invalid=true]:bg-[color-mix(in_oklab,var(--chip-ink)_var(--chip-fill,14%),transparent)] data-[invalid=true]:text-[var(--chip-ink)]";
+    const chip = span.self ? `${MENTION_CHIP_CLASS} ${MENTION_CHIP_SELF_CLASS} ${invalidClass}` : `${MENTION_CHIP_CLASS} ${invalidClass}`;
+    const interruptFill = span.interrupt
+      ? "bg-[color-mix(in_oklab,var(--m-ink-attention,oklch(0.66_0.13_78))_14%,transparent)]" : "";
+    const face = span.face;
+    if (face) {
+      const drawn = Object.entries(data).filter(([name]) => name !== "data-start");
+      const key = `face\u0000${written}\u0000${count}\u0000${JSON.stringify(face)}\u0000${chip}\u0000${JSON.stringify(drawn)}`;
+      decorations.push(Decoration.widget(from, () => {
+        const lead = document.createElement("span");
+        lead.className = [chip, "app-composer-chip-lead pr-0 rounded-r-none select-none", interruptFill].filter(Boolean).join(" ");
+        lead.contentEditable = "false";
+        for (const [name, value] of Object.entries(data)) {
+          if (name !== "data-mention" && name !== "data-start") lead.setAttribute(name, value);
+        }
+        const avatar = document.createElement("span");
+        avatar.className = MENTION_CHIP_AVATAR_CLASS;
+        avatar.setAttribute("aria-hidden", "true");
+        const element = document.createElement("span");
+        element.className = MENTION_CHIP_AVATAR_FACE_CLASS;
+        avatar.append(element);
+        lead.append(avatar);
+        portals.add({ key, element, face });
+        return lead;
+      }, { key, side: -1, ignoreSelection: true, destroy: (node) => {
+        const element = (node as HTMLElement).querySelector<HTMLElement>(".app-mention-chip-avatar-face");
+        if (element) portals.remove(element);
+      } }));
+    }
+    const tailClass = [
+      chip,
+      face ? "app-composer-chip-tail pl-0 rounded-l-none" : "",
+      span.interrupt ? "pr-0 rounded-r-none" : "",
+      interruptFill,
+    ].filter(Boolean).join(" ");
+    decorations.push(Decoration.inline(from, to, {
+      nodeName: "span", class: tailClass, ...data,
+    }));
+    if (span.interrupt) {
+      const key = `interrupt\u0000${written}\u0000${count}\u0000${chip}`;
+      decorations.push(Decoration.widget(to, () => {
+        const badge = document.createElement("span");
+        badge.className = `${chip} app-composer-chip-interrupt app-ink-attention text-[var(--m-ink-attention,var(--accent))] pl-[0.28em] rounded-l-none text-[0.85em] font-medium select-none ${interruptFill}`;
+        badge.contentEditable = "false";
+        badge.setAttribute("data-interrupt", "true");
+        badge.setAttribute("aria-hidden", "true");
+        badge.textContent = "· Interrupt";
+        return badge;
+      }, { key, side: -1, ignoreSelection: true }));
+    }
+  }
+  return DecorationSet.create(doc, decorations);
+}
+
 /**
  * The chips over the draft: each mention is the message's `.app-mention-chip`,
  * drawn as two halves that read as one pill, the face as a widget and the
@@ -498,81 +585,19 @@ function spanDecorations(drawnRef: RefObject<ComposerEditorProps>, portals: Port
     const text = composerTextOf(state.doc);
     const inputs = [props.mentionIndex, props.busyInstances, props.currentUserIdentityId, props.references];
     if (cache && cache.text === text && inputs.every((input, index) => input === cache!.inputs[index])) return cache.set;
-    const decorations: Decoration[] = [];
-    const seen = new Map<string, number>();
-    for (const span of draftSpans(text, props)) {
-      const from = composerPosOf(state.doc, span.start);
-      const to = composerPosOf(state.doc, span.end);
-      if (to <= from) continue;
-      const written = text.slice(span.start, span.end);
-      const count = seen.get(written) ?? 0;
-      seen.set(written, count + 1);
-      const data = chipData(span);
-      if (span.kind === "reference") {
-        decorations.push(Decoration.inline(from, to, { nodeName: "span", class: PAGE_REFERENCE_CHIP_CLASS, ...data }));
-        continue;
-      }
-      const invalidClass = "data-[invalid=true]:[--chip-ink:var(--destructive)] data-[invalid=true]:bg-[color-mix(in_oklab,var(--chip-ink)_var(--chip-fill,14%),transparent)] data-[invalid=true]:text-[var(--chip-ink)]";
-      const chip = span.self ? `${MENTION_CHIP_CLASS} ${MENTION_CHIP_SELF_CLASS} ${invalidClass}` : `${MENTION_CHIP_CLASS} ${invalidClass}`;
-      const interruptFill = span.interrupt
-        ? "bg-[color-mix(in_oklab,var(--m-ink-attention,oklch(0.66_0.13_78))_14%,transparent)]" : "";
-      const face = span.face;
-      if (face) {
-        // Keyed by everything it draws but where it is, so a chip whose reading
-        // changes is drawn again while typing before it only moves it.
-        const drawn = Object.entries(data).filter(([name]) => name !== "data-start");
-        const key = `face\u0000${written}\u0000${count}\u0000${JSON.stringify(face)}\u0000${chip}\u0000${JSON.stringify(drawn)}`;
-        decorations.push(Decoration.widget(from, () => {
-          const lead = document.createElement("span");
-          lead.className = [chip, "app-composer-chip-lead pr-0 rounded-r-none select-none", interruptFill].filter(Boolean).join(" ");
-          lead.contentEditable = "false";
-          // The colours the chip's state gives it; the text half alone is the addressable mention.
-          for (const [name, value] of Object.entries(data)) {
-            if (name !== "data-mention" && name !== "data-start") lead.setAttribute(name, value);
-          }
-          const avatar = document.createElement("span");
-          avatar.className = MENTION_CHIP_AVATAR_CLASS;
-          avatar.setAttribute("aria-hidden", "true");
-          const element = document.createElement("span");
-          element.className = MENTION_CHIP_AVATAR_FACE_CLASS;
-          avatar.append(element);
-          lead.append(avatar);
-          portals.add({ key, element, face });
-          return lead;
-        }, { key, side: -1, ignoreSelection: true, destroy: (node) => {
-          const element = (node as HTMLElement).querySelector<HTMLElement>(".app-mention-chip-avatar-face");
-          if (element) portals.remove(element);
-        } }));
-      }
-      const tailClass = [
-        chip,
-        face ? "app-composer-chip-tail pl-0 rounded-l-none" : "",
-        span.interrupt ? "pr-0 rounded-r-none" : "",
-        interruptFill,
-      ].filter(Boolean).join(" ");
-      decorations.push(Decoration.inline(from, to, {
-        nodeName: "span", class: tailClass, ...data,
-      }));
-      if (span.interrupt) {
-        const key = `interrupt\u0000${written}\u0000${count}\u0000${chip}`;
-        decorations.push(Decoration.widget(to, () => {
-          const badge = document.createElement("span");
-          badge.className = `${chip} app-composer-chip-interrupt app-ink-attention text-[var(--m-ink-attention,var(--accent))] pl-[0.28em] rounded-l-none text-[0.85em] font-medium select-none ${interruptFill}`;
-          badge.contentEditable = "false";
-          badge.setAttribute("data-interrupt", "true");
-          badge.setAttribute("aria-hidden", "true");
-          badge.textContent = "· Interrupt";
-          return badge;
-        }, { key, side: -1, ignoreSelection: true }));
-      }
-    }
-    const set = DecorationSet.create(state.doc, decorations);
+    const set = buildMentionSpanDecorations(
+      state.doc,
+      text,
+      (offset) => composerPosOf(state.doc, offset),
+      props,
+      portals,
+    );
     cache = { text, inputs, set };
     return set;
   };
 }
 
-function draftSpans(text: string, props: ComposerEditorProps): readonly ComposerMentionSpan[] {
+function draftSpans(text: string, props: MentionDecorationInputs): readonly ComposerMentionSpan[] {
   if (!text) return NO_SPANS;
   const mentions = composerMentionSpans(text, props.mentionIndex, props.currentUserIdentityId, props.busyInstances);
   const picked = (props.references ?? []).filter((reference) => text.slice(reference.start, reference.end) === reference.text &&

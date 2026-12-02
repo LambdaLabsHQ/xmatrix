@@ -332,7 +332,7 @@ function screenLayout(page: Page) {
       sign: left(".app-mobile-channel-detail-bar .app-mobile-back-sign"),
       timeline: left(".app-message-timeline"),
       list: left(".app-mobile-channel-list-pane"),
-      composer: left(".app-composer-box"),
+      composer: left("[data-testid='document-tail-trigger']"),
     };
   });
 }
@@ -342,7 +342,7 @@ function swipedParts(page: Page) {
   return page.evaluate(() => Array.from(document.querySelectorAll<HTMLElement>([
     ".app-mobile-channel-detail-bar :is(.app-mobile-back-sign > *, .app-mobile-share-button, .app-mobile-channel-more-button)",
     ".app-list-transition-target :is(.app-mobile-title > *, .app-mobile-search-icon)",
-    ".app-composer-box",
+    "[data-testid='document-tail-trigger']",
     ".app-list-transition-controls :is(.app-mobile-create-fab, .app-mobile-tab-dock)",
   ].join(", "))).map((element) => {
     const { left, top } = element.getBoundingClientRect();
@@ -368,9 +368,9 @@ async function swipeFromConversation(page: Page) {
 test("the iOS app's edge swipe moves only the lists under a still bar, and lands on the channel list", async ({ page }) => {
   const { before, gesture } = await swipeFromConversation(page);
   await gesture.move(150);
-  // The sign and the composer stay; the conversation goes with the finger and
+  // The sign stays; the conversation (and its inline tail trigger) goes with the finger and
   // the channel list lies right beside it.
-  expect(await screenLayout(page)).toEqual({ ...before, timeline: 150, list: 150 - page.viewportSize()!.width });
+  expect(await screenLayout(page)).toEqual({ ...before, timeline: 150, composer: 150, list: 150 - page.viewportSize()!.width });
 
   await gesture.end(true, 900);
   await expectChannelListVisible(page);

@@ -134,7 +134,7 @@ test("the menu's last row hands the summon to the composer for its other paramet
   const line = await changeFromJevsPick(page);
   await page.getByRole("menuitem", { name: "Model, effort, machine…" }).click();
   await expect(page.getByRole("menu", { name: "Choose the Agent that starts" })).toHaveCount(0);
-  await expect(page.getByRole("textbox", { name: "Message composer" })).toContainText("@codex");
+  await expect(page.getByRole("textbox", { name: "Write in document" })).toContainText("@codex");
   expect(await fixtureRequestBodies(page, "first-send")).toEqual([]);
   // Nothing was sent, so the author can still ask from the line.
   await expect(line.getByRole("button", { name: "Ask an Agent" })).toBeEnabled();
