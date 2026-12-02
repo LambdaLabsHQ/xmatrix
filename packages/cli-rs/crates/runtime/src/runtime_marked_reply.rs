@@ -894,8 +894,12 @@ mod tests {
         }
     }
 
-    #[test]
-    fn progress_coalescing_excludes_targeted_and_mention_replies_and_suppresses_live_bubble() {
+    static TEST_FINAL_REF_LOCK: LazyLock<tokio::sync::Mutex<()>> =
+        LazyLock::new(|| tokio::sync::Mutex::new(()));
+
+    #[tokio::test]
+    async fn progress_coalescing_excludes_targeted_and_mention_replies_and_suppresses_live_bubble() {
+        let _guard = TEST_FINAL_REF_LOCK.lock().await;
         let channel = "coalesce-eligibility-channel";
         let exec_id = "11111111-1111-4111-8111-111111111111";
         set_final_reference(Some((channel.into(), exec_id.into())));
@@ -974,8 +978,14 @@ mod tests {
         set_final_reference(None);
     }
 
-    #[tokio::test]
-    async fn progress_replies_append_in_place_and_skip_mentions_and_final() {
+    async fn spawn_mock_message_hub(
+        expected_requests: usize,
+        channel_id: &'static str,
+    ) -> (
+        Arc<AgentInstanceConnectionClient>,
+        Arc<Mutex<Vec<(String, String, serde_json::Value)>>>,
+        tokio::task::JoinHandle<()>,
+    ) {
         use tokio::io::{AsyncReadExt, AsyncWriteExt};
         use tokio::net::TcpListener;
 
@@ -985,14 +995,14 @@ mod tests {
         let recorded = Arc::new(Mutex::new(Vec::<(String, String, serde_json::Value)>::new()));
         let recorded_server = recorded.clone();
         let server = tokio::spawn(async move {
-            for _ in 0..4 {
+            for _ in 0..expected_requests {
                 let Ok(Ok((mut stream, _))) =
                     tokio::time::timeout(Duration::from_secs(5), listener.accept()).await
                 else {
                     break;
                 };
                 let mut raw = Vec::new();
-                let mut chunk = [0u8; 4096];
+                let mut chunk = [0u8; 8192];
                 let mut content_length = 0usize;
                 let mut header_end = None;
                 loop {
@@ -1005,8 +1015,7 @@ mod tests {
                         && let Some(pos) = raw.windows(4).position(|w| w == b"\r\n\r\n")
                     {
                         header_end = Some(pos + 4);
-                        let headers = String::from_utf8_lossy(&raw[..pos]);
-                        for line in headers.lines() {
+                        for line in String::from_utf8_lossy(&raw[..pos]).lines() {
                             if let Some((k, v)) = line.split_once(':')
                                 && k.eq_ignore_ascii_case("content-length")
                             {
@@ -1023,8 +1032,7 @@ mod tests {
                 let end = header_end.unwrap_or(raw.len());
                 let head = String::from_utf8_lossy(&raw[..end]).to_string();
                 let body_str = String::from_utf8_lossy(&raw[end..]).to_string();
-                let first_line = head.lines().next().unwrap_or_default();
-                let mut tokens = first_line.split_whitespace();
+                let mut tokens = head.lines().next().unwrap_or_default().split_whitespace();
                 let method = tokens.next().unwrap_or_default().to_string();
                 let path = tokens.next().unwrap_or_default().to_string();
                 let json_body: serde_json::Value =
@@ -1036,11 +1044,7 @@ mod tests {
                 let resp_body = if method == "POST" {
                     let msg_id = json_body["clientMessageId"].as_str().unwrap_or("m-x");
                     serde_json::json!({
-                        "message": {
-                            "messageId": msg_id,
-                            "channelId": "99999999-9999-4999-8999-999999999999",
-                            "sequence": 1
-                        }
+                        "message": { "messageId": msg_id, "channelId": channel_id, "sequence": 1 }
                     })
                     .to_string()
                 } else {
@@ -1054,18 +1058,20 @@ mod tests {
                 let _ = stream.write_all(response.as_bytes()).await;
             }
         });
-
-        let ws_url = format!("ws://{addr}/ws/agent-instances");
         let relay = Arc::new(AgentInstanceConnectionClient::new(
-            ws_url,
+            format!("ws://{addr}/ws/agent-instances"),
             "test-token".into(),
             "antigravity".into(),
             "acp".into(),
             None,
         ));
-        let agent = SerializedAgent {
+        (relay, recorded, server)
+    }
+
+    fn mock_serialized_agent(instance_id: &str) -> SerializedAgent {
+        SerializedAgent {
             id: "agent-1".into(),
-            instance_id: Some("chan-coalesce:1".into()),
+            instance_id: Some(instance_id.into()),
             user_id: "user-1".into(),
             name: "antigravity".into(),
             agent_type: "acp".into(),
@@ -1080,70 +1086,65 @@ mod tests {
             model: None,
             usage: None,
             instances: None,
-        };
+        }
+    }
+
+    fn parse_single_closed(
+        reporter: &mut crate::runtime_live_output::Reporter,
+        text: &str,
+    ) -> ClosedReply {
+        match reporter.text(text).into_iter().next().unwrap() {
+            ReplyEnd::Closed(reply) => reply,
+            other => panic!("expected closed reply, got {other:?}"),
+        }
+    }
+
+    async fn deliver_test_replies(
+        relay: &Arc<AgentInstanceConnectionClient>,
+        agent: &SerializedAgent,
+        channel: &str,
+        exec_id: &str,
+        replies: impl IntoIterator<Item = ClosedReply>,
+    ) {
+        for reply in replies {
+            deliver(Outgoing {
+                relay: relay.clone(),
+                agent: agent.clone(),
+                channel_id: channel.into(),
+                reply,
+                execution_id: Some(exec_id.into()),
+                final_for: None,
+            })
+            .await;
+        }
+    }
+
+    #[tokio::test]
+    async fn progress_replies_append_in_place_and_skip_mentions_and_final() {
+        let _guard = TEST_FINAL_REF_LOCK.lock().await;
         let channel = "99999999-9999-4999-8999-999999999999";
         let exec_id = "33333333-3333-4333-8333-333333333333";
+        let (relay, recorded, server) = spawn_mock_message_hub(4, channel).await;
+        let agent = mock_serialized_agent("chan-coalesce:1");
         locked(&PROGRESS_BLOCKS).remove(channel);
         set_final_reference(Some((channel.into(), exec_id.into())));
 
         let mut reporter = crate::runtime_live_output::Reporter::new(channel);
-        let send_text = |rep: &mut crate::runtime_live_output::Reporter, text: &str| -> ClosedReply {
-            let ends = rep.text(text);
-            match ends.into_iter().next().unwrap() {
-                ReplyEnd::Closed(reply) => reply,
-                other => panic!("expected closed reply, got {other:?}"),
-            }
-        };
-
-        // 1. First progress segment -> POST
-        let r1 = send_text(&mut reporter, "⟦say⟧Found root cause.⟦/say⟧");
+        let r1 = parse_single_closed(&mut reporter, "⟦say⟧Found root cause.⟦/say⟧");
         let first_id = r1.reply.message_id.clone();
-        deliver(Outgoing {
-            relay: relay.clone(),
-            agent: agent.clone(),
-            channel_id: channel.into(),
-            reply: r1,
-            execution_id: Some(exec_id.into()),
-            final_for: None,
-        })
-        .await;
+        deliver_test_replies(&relay, &agent, channel, exec_id, [r1]).await;
 
-        // 2. Second progress segment -> PATCH appending with blank line
-        let r2 = send_text(&mut reporter, "⟦say⟧Applied fix and running tests.⟦/say⟧");
-        assert!(!r2.streamed, "second progress block must not stream a duplicate bubble");
-        deliver(Outgoing {
-            relay: relay.clone(),
-            agent: agent.clone(),
-            channel_id: channel.into(),
-            reply: r2,
-            execution_id: Some(exec_id.into()),
-            final_for: None,
-        })
-        .await;
-
-        // 3. Segment with @mention -> standalone POST (not coalesced)
-        let r3 = send_text(&mut reporter, "⟦say⟧@claude:7 please verify this edge case.⟦/say⟧");
-        deliver(Outgoing {
-            relay: relay.clone(),
-            agent: agent.clone(),
-            channel_id: channel.into(),
-            reply: r3,
-            execution_id: Some(exec_id.into()),
-            final_for: None,
-        })
-        .await;
-
-        // 4. Final reply -> standalone POST and clears tracked progress block
-        let r4 = send_text(&mut reporter, "⟦say final⟧All checks green.⟦/say⟧");
-        deliver(Outgoing {
-            relay: relay.clone(),
-            agent: agent.clone(),
-            channel_id: channel.into(),
-            reply: r4,
-            execution_id: Some(exec_id.into()),
-            final_for: None,
-        })
-        .await;
+        let r2 = parse_single_closed(
+            &mut reporter,
+            "⟦say⟧Applied fix and running tests.⟦/say⟧",
+        );
+        assert!(!r2.streamed);
+        let r3 = parse_single_closed(
+            &mut reporter,
+            "⟦say⟧@claude:7 please verify this edge case.⟦/say⟧",
+        );
+        let r4 = parse_single_closed(&mut reporter, "⟦say final⟧All checks green.⟦/say⟧");
+        deliver_test_replies(&relay, &agent, channel, exec_id, [r2, r3, r4]).await;
         server.await.unwrap();
 
         let ops = recorded.lock().unwrap();
@@ -1161,6 +1162,36 @@ mod tests {
         assert_eq!(ops[3].0, "POST");
         assert_eq!(ops[3].2["body"], "All checks green.");
         assert_eq!(coalesced_progress_target(channel, &SayAttrs::default()), None);
+        set_final_reference(None);
+    }
+
+    #[tokio::test]
+    async fn progress_overflow_opens_one_new_block_and_continues_appending_to_it() {
+        let _guard = TEST_FINAL_REF_LOCK.lock().await;
+        let channel = "88888888-8888-4888-8888-888888888888";
+        let exec_id = "44444444-4444-4444-8444-444444444444";
+        let (relay, recorded, server) = spawn_mock_message_hub(3, channel).await;
+        let agent = mock_serialized_agent("chan-overflow:1");
+        locked(&PROGRESS_BLOCKS).remove(channel);
+        set_final_reference(Some((channel.into(), exec_id.into())));
+
+        let mut reporter = crate::runtime_live_output::Reporter::new(channel);
+        let big = "a".repeat(59 * 1024);
+        let seg2 = "b".repeat(3 * 1024);
+        let r1 = parse_single_closed(&mut reporter, &format!("⟦say⟧{big}⟦/say⟧"));
+        let r2 = parse_single_closed(&mut reporter, &format!("⟦say⟧{seg2}⟦/say⟧"));
+        let second_id = r2.reply.message_id.clone();
+        let r3 = parse_single_closed(&mut reporter, "⟦say⟧third segment⟦/say⟧");
+        deliver_test_replies(&relay, &agent, channel, exec_id, [r1, r2, r3]).await;
+        server.await.unwrap();
+
+        let ops = recorded.lock().unwrap();
+        assert_eq!(ops.len(), 3, "recorded ops: {ops:?}");
+        assert_eq!(ops[0].0, "POST");
+        assert_eq!(ops[1].0, "POST");
+        assert_eq!(ops[2].0, "PATCH");
+        assert!(ops[2].1.ends_with(&format!("/messages/{second_id}")));
+        assert_eq!(ops[2].2["body"], format!("{seg2}\n\nthird segment"));
         set_final_reference(None);
     }
 }
