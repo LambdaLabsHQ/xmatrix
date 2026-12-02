@@ -5,7 +5,7 @@ import type {
   ContainerKind,
 } from "@xmatrix/protocol";
 import { isBlockPlacementsEnabled } from "./block-placements-flag";
-import { pageSessionId } from "./page-session-do";
+import { pageSessionId } from "./page-session-id";
 import { createPostgresAuthorityDatabase } from "./postgres-authority-fleet";
 import { POSTGRES_MESSAGE_CONNECT_TIMEOUT_MS } from "./postgres-message-database-policy";
 import {
