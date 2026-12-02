@@ -84,9 +84,10 @@ const ENVELOPE_REF = "credentials";
 
 async function advanceCredentialConnection(tx: DatabaseTransaction, connectionId: string, at: string, installed: boolean) {
   // Human edits also advance the connection revision, fencing the empty->write->clear ABA case.
-  await tx.query({ name: "app_credential_connection_advance_v1", text: `UPDATE data.app_connector_connections
-    SET version=version+1,updated_at=$2,status=CASE WHEN $3 THEN 'configured' ELSE status END,
-      last_checked_at=CASE WHEN $3 THEN $2 ELSE last_checked_at END,
+  await tx.query({ name: "app_credential_connection_advance_v2", text: `UPDATE data.app_connector_connections
+    SET version=version+1,updated_at=GREATEST(created_at,updated_at,$2::timestamptz),
+      status=CASE WHEN $3 THEN 'configured' ELSE status END,
+      last_checked_at=CASE WHEN $3 THEN $2::timestamptz ELSE last_checked_at END,
       error=CASE WHEN $3 THEN NULL ELSE error END WHERE connection_id=$1`,
   values: [connectionId, new Date(at).toISOString(), installed], maxRows: 0 });
 }
@@ -348,12 +349,13 @@ export class PostgresAppCredentialRepository {
       const version = Number(current?.version ?? 0) + 1;
       const envelope = await encryptSecretValue(this.material, envelopeOwner(connectionId), ENVELOPE_REF,
         version, JSON.stringify(values));
-      await tx.query({ name: "app_credential_upsert_v1", text: `INSERT INTO data.app_connector_credentials
+      await tx.query({ name: "app_credential_upsert_v2", text: `INSERT INTO data.app_connector_credentials
         (connection_id,space_id,field_names_json,encrypted_value_json,version,updated_by,created_at,updated_at)
         VALUES ($1,$2,$3::jsonb,$4::jsonb,$5,$6,$7,$7)
         ON CONFLICT (connection_id) DO UPDATE SET field_names_json=EXCLUDED.field_names_json,
           encrypted_value_json=EXCLUDED.encrypted_value_json,version=EXCLUDED.version,
-          updated_by=EXCLUDED.updated_by,updated_at=EXCLUDED.updated_at`,
+          updated_by=EXCLUDED.updated_by,
+          updated_at=GREATEST(data.app_connector_credentials.created_at,data.app_connector_credentials.updated_at,EXCLUDED.updated_at)`,
       values: [connectionId, spaceId, JSON.stringify(names), JSON.stringify(envelope), version, actorUserId,
         new Date(input.at).toISOString()], maxRows: 0 });
       if (installation) {

@@ -170,9 +170,17 @@ integration("Chat routing checks app identity, exact opaque case, event time and
 });
 integration("Chat native confirmation replaces manual credentials; explicit later credential editing replaces native mode", async () => {
   await fixture(async ({ spaces, credentials, begin, confirm, resolve, current, sql }) => {
-    const put = fields => credentials.put({ requestId: crypto.randomUUID(), spaceId: spaces[0], providerId: "googlechat",
-      actorUserId: "owner", fields, policy: { allowed: ["webhookUrl"] }, at: new Date().toISOString() });
-    await put({ webhookUrl: "https://chat.googleapis.com/v1/spaces/fixture/messages?key=fixture" });
+    const truncatedAt = (await sql(
+      `UPDATE data.app_connector_connections
+        SET created_at=date_trunc('milliseconds',created_at)+interval '900 microseconds',
+            updated_at=date_trunc('milliseconds',created_at)+interval '900 microseconds'
+        WHERE space_id=$1
+        RETURNING date_trunc('milliseconds',created_at) AS truncated_at`,
+      [spaces[0]],
+    )).rows[0].truncated_at.toISOString();
+    const put = (fields, at = new Date().toISOString()) => credentials.put({ requestId: crypto.randomUUID(), spaceId: spaces[0], providerId: "googlechat",
+      actorUserId: "owner", fields, policy: { allowed: ["webhookUrl"] }, at });
+    await put({ webhookUrl: "https://chat.googleapis.com/v1/spaces/fixture/messages?key=fixture" }, truncatedAt);
     const bound = await confirm(await begin());
     assert.equal((await sql("SELECT count(*) FROM data.app_connector_credentials WHERE space_id=$1", [spaces[0]])).rows[0].count, "0");
     const pending = await begin();
