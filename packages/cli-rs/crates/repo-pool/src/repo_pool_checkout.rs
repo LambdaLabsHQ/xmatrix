@@ -69,31 +69,26 @@ pub async fn checkout_for_session_at(
                 .any(|binding| binding.session_key == request.session_key)
         })
     };
-    let (lease, outcome) = if session_bound {
+    if session_bound {
         record_lost_retained_checkout_at(layout, base_repo, &request.session_key).await?;
-        match rehydrate_record_for_session_at(layout, &request.session_key).await? {
-            Some(record) => (
+    }
+    let (lease, outcome) =
+        if let Some(record) = rehydrate_record_for_session_at(layout, &request.session_key).await? {
+            (
                 rehydrate_retained_lease_at(layout, base_repo, &record, request).await?,
                 CheckoutOutcome::Rehydrated,
-            ),
-            None => {
-                let retained = retained_binding_for_session_at(layout, &request.session_key).await?;
-                (
-                    rebind_retained_lease_at(layout, base_repo, &retained.authority, request).await?,
-                    CheckoutOutcome::Reborn,
-                )
-            }
-        }
-    } else if let Some(record) = rehydrate_record_for_session_at(layout, &request.session_key).await? {
-        (
-            rehydrate_retained_lease_at(layout, base_repo, &record, request).await?,
-            CheckoutOutcome::Rehydrated,
-        )
-    } else {
-        let lease = lease_available_or_create_at(layout, base_repo, canonical_repo, request).await?;
-        let outcome = if lease.reused_available { CheckoutOutcome::Reused } else { CheckoutOutcome::Created };
-        (lease, outcome)
-    };
+            )
+        } else if session_bound {
+            let retained = retained_binding_for_session_at(layout, &request.session_key).await?;
+            (
+                rebind_retained_lease_at(layout, base_repo, &retained.authority, request).await?,
+                CheckoutOutcome::Reborn,
+            )
+        } else {
+            let lease = lease_available_or_create_at(layout, base_repo, canonical_repo, request).await?;
+            let outcome = if lease.reused_available { CheckoutOutcome::Reused } else { CheckoutOutcome::Created };
+            (lease, outcome)
+        };
     // No process starts here: the Run that asked is already running, so the
     // Starting slot is claimed at once.
     let authority = BindingAuthority::new(

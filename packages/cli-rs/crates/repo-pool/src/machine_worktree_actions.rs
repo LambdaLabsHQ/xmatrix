@@ -15,7 +15,7 @@ use std::time::{Duration, Instant};
 use serde_json::{Value, json};
 
 use crate::machine_worktrees::{
-    self, MachineWorktree, canonical, machine_worktrees, process_cwds, reclaim_foreign_worktrees,
+    self, MachineWorktree, busy_dirs, machine_worktrees, path_in_use, reclaim_foreign_worktrees,
     set_foreign_auto_reclaim,
 };
 use crate::run_worktree;
@@ -85,17 +85,6 @@ fn bounded(text: &str) -> String {
     }
 }
 
-fn busy_dirs(live_cwds: &HashSet<PathBuf>) -> Vec<PathBuf> {
-    let mut busy: Vec<PathBuf> = live_cwds.iter().map(|cwd| canonical(cwd)).collect();
-    busy.extend(process_cwds());
-    busy
-}
-
-fn in_use(tree: &MachineWorktree, busy: &[PathBuf]) -> bool {
-    let path = canonical(&tree.path);
-    busy.iter().any(|cwd| cwd.starts_with(&path))
-}
-
 async fn list(live_cwds: &HashSet<PathBuf>) -> Result<Value, String> {
     let foreign_auto_reclaim = machine_worktrees::foreign_auto_reclaim_enabled()?;
     let known: Vec<PathBuf> = live_cwds.iter().cloned().collect();
@@ -114,7 +103,7 @@ async fn list(live_cwds: &HashSet<PathBuf>) -> Result<Value, String> {
                 "origin": tree.origin.label(),
                 "locked": tree.locked.is_some(),
                 "missing": tree.missing,
-                "inUse": !tree.missing && in_use(tree, &busy),
+                "inUse": !tree.missing && path_in_use(&tree.path, &busy),
             });
             if let Some(branch) = tree.branch.as_deref().filter(|branch| !branch.is_empty()) {
                 entry["branch"] = json!(branch);

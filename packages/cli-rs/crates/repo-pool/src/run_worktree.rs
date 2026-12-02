@@ -395,8 +395,7 @@ async fn ensure_remote_repo_accessible(remote_repo: &str) -> Result<(), String> 
     let repo_ref = clean_remote_repo_ref(remote_repo)
         .ok_or_else(|| format!("invalid remote repository reference {remote_repo:?}"))?;
     let mut errors = Vec::new();
-
-    if repo_ref_looks_like_owner_repo(&repo_ref) {
+    let probe_urls = if repo_ref_looks_like_owner_repo(&repo_ref) {
         match gh(
             &["repo", "view", &repo_ref, "--json", "nameWithOwner"],
             GIT_LOCAL_TIMEOUT,
@@ -406,30 +405,15 @@ async fn ensure_remote_repo_accessible(remote_repo: &str) -> Result<(), String> 
             Ok(_) => return Ok(()),
             Err(err) => errors.push(err),
         }
-
-        let https_url = format!("https://github.com/{repo_ref}.git");
-        match git_no_cwd(
-            &["ls-remote", "--exit-code", &https_url, "HEAD"],
-            GIT_LOCAL_TIMEOUT,
-        )
-        .await
-        {
-            Ok(_) => return Ok(()),
-            Err(err) => errors.push(err),
-        }
-
-        let ssh_url = format!("git@github.com:{repo_ref}.git");
-        match git_no_cwd(
-            &["ls-remote", "--exit-code", &ssh_url, "HEAD"],
-            GIT_LOCAL_TIMEOUT,
-        )
-        .await
-        {
-            Ok(_) => return Ok(()),
-            Err(err) => errors.push(err),
-        }
+        vec![
+            format!("https://github.com/{repo_ref}.git"),
+            format!("git@github.com:{repo_ref}.git"),
+        ]
     } else {
-        let remote_url = clone_url_for_repo_ref(&repo_ref);
+        vec![clone_url_for_repo_ref(&repo_ref)]
+    };
+
+    for remote_url in probe_urls {
         match git_no_cwd(
             &["ls-remote", "--exit-code", &remote_url, "HEAD"],
             GIT_LOCAL_TIMEOUT,
@@ -762,50 +746,17 @@ async fn resolve_base_ref(base_cwd: &Path, freshness: BaseRefFreshness) -> Resul
     if matches!(freshness, BaseRefFreshness::RequireRemoteFetch) {
         return fetch_confirmed_remote_default(base_cwd).await;
     }
-    let remote_branch = match git(
-        base_cwd,
-        &[
-            "symbolic-ref",
-            "--quiet",
-            "--short",
-            "refs/remotes/origin/HEAD",
-        ],
-        GIT_LOCAL_TIMEOUT,
-    )
-    .await
-    {
-        Ok(branch) => Some(branch),
-        Err(_) => {
-            let mut found = None;
-            for candidate in ["origin/main", "origin/master"] {
-                let verify = git(
-                    base_cwd,
-                    &["rev-parse", "--verify", "--quiet", candidate],
-                    GIT_LOCAL_TIMEOUT,
-                )
-                .await;
-                if verify.is_ok() {
-                    found = Some(candidate.to_string());
-                    break;
-                }
-            }
-            found
-        }
-    };
-
-    let Some(remote_branch) = remote_branch else {
+    let Some((_, _, Some(branch))) = resolve_origin_default_ref(base_cwd).await else {
         return Ok("HEAD".to_string());
     };
-    if let Some(branch) = remote_branch.strip_prefix("origin/") {
-        let refspec = format!("+refs/heads/{branch}:refs/remotes/origin/{branch}");
-        let _ = git(
-            base_cwd,
-            &["fetch", "--quiet", "--no-tags", "origin", &refspec],
-            GIT_FETCH_TIMEOUT,
-        )
-        .await;
-    }
-    Ok(remote_branch)
+    let refspec = format!("+refs/heads/{branch}:refs/remotes/origin/{branch}");
+    let _ = git(
+        base_cwd,
+        &["fetch", "--quiet", "--no-tags", "origin", &refspec],
+        GIT_FETCH_TIMEOUT,
+    )
+    .await;
+    Ok(format!("origin/{branch}"))
 }
 
 /// A local `origin/HEAD` may name a branch origin has since renamed or
@@ -1909,18 +1860,21 @@ async fn command_output_with_progress(
                 }
             }
             _ = tokio::time::sleep_until(wait_deadline) => {
-                if started.elapsed() >= max_timeout {
-                    let _ = process_tree.terminate();
-                    let detail = last_progress
+                let progress_detail = |ignore_when_seen: bool| {
+                    last_progress
                         .as_deref()
                         .map(|line| format!("; last progress: {line}"))
                         .unwrap_or_else(|| {
-                            if saw_progress {
+                            if ignore_when_seen && saw_progress {
                                 String::new()
                             } else {
                                 "; no progress output observed".to_string()
                             }
-                        });
+                        })
+                };
+                if started.elapsed() >= max_timeout {
+                    let _ = process_tree.terminate();
+                    let detail = progress_detail(true);
                     return Err(format!(
                         "{program} {joined_args} exceeded max fetch time {:?} while still active{detail}",
                         max_timeout
@@ -1928,10 +1882,7 @@ async fn command_output_with_progress(
                 }
                 if last_activity.elapsed() >= stall_timeout {
                     let _ = process_tree.terminate();
-                    let detail = last_progress
-                        .as_deref()
-                        .map(|line| format!("; last progress: {line}"))
-                        .unwrap_or_else(|| "; no progress output observed".to_string());
+                    let detail = progress_detail(false);
                     return Err(format!(
                         "{program} {joined_args} stalled for {:?} with no download progress{detail}",
                         stall_timeout
