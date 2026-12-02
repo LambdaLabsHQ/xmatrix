@@ -1,7 +1,6 @@
 import type { Metadata, Viewport } from "next";
 import "@/app/globals.css";
 import "@/app/themes/materials.css";
-import "@/app/themes/wood.css";
 import "@/app/themes/site.css";
 import { AuthProvider } from "@/lib/auth-context";
 import { LiquidGlassFilter } from "@/components/ui/liquid-glass-filter";

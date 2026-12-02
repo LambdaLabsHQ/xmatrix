@@ -3308,21 +3308,112 @@ pub(crate) async fn survive_accept_error(listener: &str, error: std::io::Error) 
     tokio::time::sleep(Duration::from_millis(100)).await;
 }
 
+fn bind_daemon_broker_tcp(label: &str) -> error::Result<(tokio::net::TcpListener, std::net::SocketAddr)> {
+    let std_listener = std::net::TcpListener::bind("127.0.0.1:0")
+        .map_err(|err| CliError::Launch(format!("Failed to bind {label}: {err}")))?;
+    std_listener
+        .set_nonblocking(true)
+        .map_err(|err| CliError::Launch(format!("Failed to configure {label}: {err}")))?;
+    let addr = std_listener
+        .local_addr()
+        .map_err(|err| CliError::Launch(format!("Failed to read {label} addr: {err}")))?;
+    let listener = tokio::net::TcpListener::from_std(std_listener)
+        .map_err(|err| CliError::Launch(format!("Failed to start {label}: {err}")))?;
+    Ok((listener, addr))
+}
+
+#[cfg(unix)]
+async fn spawn_daemon_broker_unix_socket<F, Fut>(
+    socket_name: &str,
+    accept_label: &'static str,
+    record_field: fn(&mut xmatrix_cli_core::daemon_record::DaemonRecord, Option<String>),
+    handler: F,
+) where
+    F: Fn(tokio::net::UnixStream) -> Fut + Send + Sync + 'static,
+    Fut: std::future::Future<Output = ()> + Send + 'static,
+{
+    match crate::runtime_daemon_socket::bind_daemon_socket(socket_name).await {
+        Ok(bound) => {
+            let path = bound.path.display().to_string();
+            if let Err(error) =
+                xmatrix_cli_core::daemon_record::update_record(|record| record_field(record, Some(path.clone())))
+            {
+                eprintln!("⚠ daemon record could not record the {socket_name} socket: {error}");
+            }
+            let handler = Arc::new(handler);
+            config::spawn_profile_task(async move {
+                let bound = bound;
+                loop {
+                    let stream = match bound.listener.accept().await {
+                        Ok((stream, _)) => stream,
+                        Err(error) => {
+                            survive_accept_error(accept_label, error).await;
+                            continue;
+                        }
+                    };
+                    if !crate::runtime_daemon_socket::peer_is_owner(&stream) {
+                        continue;
+                    }
+                    let handler = handler.clone();
+                    config::spawn_profile_task(async move {
+                        handler(stream).await;
+                    });
+                }
+            });
+        }
+        Err(error) => {
+            eprintln!("⚠ daemon {socket_name} socket unavailable, TCP only: {error}");
+            if let Err(error) =
+                xmatrix_cli_core::daemon_record::update_record(|record| record_field(record, None))
+            {
+                eprintln!("⚠ daemon record could not drop the {socket_name} socket: {error}");
+            }
+        }
+    }
+}
+
+fn spawn_daemon_broker_tcp_loop<F, Fut>(
+    listener: tokio::net::TcpListener,
+    accept_label: &'static str,
+    handler: F,
+) where
+    F: Fn(tokio::net::TcpStream) -> Fut + Send + Sync + 'static,
+    Fut: std::future::Future<Output = ()> + Send + 'static,
+{
+    let handler = Arc::new(handler);
+    config::spawn_profile_task(async move {
+        loop {
+            let stream = match listener.accept().await {
+                Ok((stream, _)) => stream,
+                Err(error) => {
+                    survive_accept_error(accept_label, error).await;
+                    continue;
+                }
+            };
+            let handler = handler.clone();
+            config::spawn_profile_task(async move {
+                handler(stream).await;
+            });
+        }
+    });
+}
+
+#[derive(Clone)]
+struct DaemonAuthBrokerHandler {
+    session_state: Option<DaemonSessionState>,
+    hub_url: String,
+    capabilities: Arc<Mutex<HashMap<String, DaemonAgentAuthGrantState>>>,
+    git_credentials: DaemonGitCredentialGrants,
+    session_reload_capability: String,
+    relay: SharedMachineDaemonConnection,
+}
+
 async fn spawn_daemon_auth_broker(
     hub_url: String,
     session_state: Option<DaemonSessionState>,
     relay: SharedMachineDaemonConnection,
 ) -> error::Result<Option<DaemonAuthBroker>> {
-    let std_listener = std::net::TcpListener::bind("127.0.0.1:0")
-        .map_err(|err| CliError::Launch(format!("Failed to bind daemon auth broker: {err}")))?;
-    std_listener.set_nonblocking(true).map_err(|err| {
-        CliError::Launch(format!("Failed to configure daemon auth broker: {err}"))
-    })?;
-    let addr = std_listener.local_addr().map_err(|err| {
-        CliError::Launch(format!("Failed to read daemon auth broker addr: {err}"))
-    })?;
-    let listener = tokio::net::TcpListener::from_std(std_listener)
-        .map_err(|err| CliError::Launch(format!("Failed to start daemon auth broker: {err}")))?;
+    let (listener, addr) = bind_daemon_broker_tcp("daemon auth broker")?;
     let capabilities = Arc::new(Mutex::new(HashMap::new()));
     let git_credentials: DaemonGitCredentialGrants = Arc::new(Mutex::new(HashMap::new()));
     let broker = DaemonAuthBroker {
@@ -3332,105 +3423,29 @@ async fn spawn_daemon_auth_broker(
         git_credentials: git_credentials.clone(),
     };
     persist_daemon_auth_broker_state(&broker.url, &broker.session_reload_capability);
-    let session_reload_capability = broker.session_reload_capability.clone();
+    let state = DaemonAuthBrokerHandler {
+        session_state,
+        hub_url,
+        capabilities,
+        git_credentials,
+        session_reload_capability: broker.session_reload_capability.clone(),
+        relay,
+    };
 
-    // Serve the same broker over a Unix socket as well. The socket keeps its
-    // name across restarts where the port does not, and the filesystem plus the
-    // peer's uid guard it rather than reachability by any local user. TCP stays
-    // until the socket is proven: losing the daemon costs every live Run.
     #[cfg(unix)]
     {
-        match crate::runtime_daemon_socket::bind_daemon_socket("auth-broker").await {
-            Ok(bound) => {
-                let path = bound.path.clone();
-                if let Err(error) = xmatrix_cli_core::daemon_record::update_record(|record| {
-                    record.auth_broker_socket = Some(path.display().to_string());
-                }) {
-                    eprintln!("⚠ daemon record could not record the auth socket: {error}");
-                }
-                let session_state = session_state.clone();
-                let hub_url = hub_url.clone();
-                let capabilities = capabilities.clone();
-                let git_credentials = git_credentials.clone();
-                let reload = session_reload_capability.clone();
-                let relay = relay.clone();
-                config::spawn_profile_task(async move {
-                    let _bound = bound;
-                    loop {
-                        let stream = match _bound.listener.accept().await {
-                            Ok((stream, _)) => stream,
-                            Err(error) => {
-                                survive_accept_error("auth broker socket", error).await;
-                                continue;
-                            }
-                        };
-                        if !crate::runtime_daemon_socket::peer_is_owner(&stream) {
-                            continue;
-                        }
-                        let session_state = session_state.clone();
-                        let hub_url = hub_url.clone();
-                        let capabilities = capabilities.clone();
-                        let git_credentials = git_credentials.clone();
-                        let reload = reload.clone();
-                        let relay = relay.clone();
-                        config::spawn_profile_task(async move {
-                            handle_daemon_auth_broker_request(
-                                stream,
-                                session_state,
-                                hub_url,
-                                capabilities,
-                                git_credentials,
-                                reload,
-                                relay,
-                            )
-                            .await;
-                        });
-                    }
-                });
-            }
-            // A daemon that cannot open its socket must still serve over TCP,
-            // and must stop advertising a socket it does not answer on: a
-            // wrapper prefers the recorded socket, and a stale path sent every
-            // new Run to whoever still held it.
-            Err(error) => {
-                eprintln!("⚠ daemon auth socket unavailable, TCP only: {error}");
-                if let Err(error) = xmatrix_cli_core::daemon_record::update_record(|record| {
-                    record.auth_broker_socket = None;
-                }) {
-                    eprintln!("⚠ daemon record could not drop the auth socket: {error}");
-                }
-            }
-        }
+        let socket_state = state.clone();
+        spawn_daemon_broker_unix_socket(
+            "auth-broker",
+            "auth broker socket",
+            |record, path| record.auth_broker_socket = path,
+            move |stream| handle_daemon_auth_broker_request(stream, socket_state.clone()),
+        )
+        .await;
     }
 
-    config::spawn_profile_task(async move {
-        loop {
-            let stream = match listener.accept().await {
-                Ok((stream, _)) => stream,
-                Err(error) => {
-                    survive_accept_error("auth broker", error).await;
-                    continue;
-                }
-            };
-            let session_state = session_state.clone();
-            let hub_url = hub_url.clone();
-            let capabilities = capabilities.clone();
-            let git_credentials = git_credentials.clone();
-            let session_reload_capability = session_reload_capability.clone();
-            let relay = relay.clone();
-            config::spawn_profile_task(async move {
-                handle_daemon_auth_broker_request(
-                    stream,
-                    session_state,
-                    hub_url,
-                    capabilities,
-                    git_credentials,
-                    session_reload_capability,
-                    relay,
-                )
-                .await;
-            });
-        }
+    spawn_daemon_broker_tcp_loop(listener, "auth broker", move |stream| {
+        handle_daemon_auth_broker_request(stream, state.clone())
     });
 
     Ok(Some(broker))
@@ -3440,25 +3455,33 @@ async fn handle_daemon_auth_broker_request<
     S: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin,
 >(
     mut stream: S,
-    session_state: Option<DaemonSessionState>,
-    hub_url: String,
-    capabilities: Arc<Mutex<HashMap<String, DaemonAgentAuthGrantState>>>,
-    git_credentials: DaemonGitCredentialGrants,
-    session_reload_capability: String,
-    relay: SharedMachineDaemonConnection,
+    state: DaemonAuthBrokerHandler,
 ) {
-    let mut buffer = vec![0_u8; 4096];
-    let Ok(n) = stream.read(&mut buffer).await else {
+    let Ok(request) = xmatrix_cli_core::local_http_response::read_local_http_request(
+        &mut stream,
+        16 * 1024,
+        64 * 1024,
+        Duration::from_secs(5),
+        false,
+    )
+    .await
+    else {
         return;
     };
-    let request = String::from_utf8_lossy(&buffer[..n]);
-    let request_line = request.lines().next().unwrap_or_default();
-    let mut request_parts = request_line.split_whitespace();
-    let method = request_parts.next().unwrap_or_default();
-    let path = request_parts.next().unwrap_or_default();
+    let DaemonAuthBrokerHandler {
+        session_state,
+        hub_url,
+        capabilities,
+        git_credentials,
+        session_reload_capability,
+        relay,
+    } = state;
+    let method = request.method.as_str();
+    let path = request.path.as_str();
 
     if method == "POST" && path == daemon_auth::ENVIRONMENT_SWITCH_STOP_PATH {
-        let authorized = http_header_value(&request, daemon_auth::SESSION_RELOAD_CAPABILITY_HEADER)
+        let authorized = request
+            .header(daemon_auth::SESSION_RELOAD_CAPABILITY_HEADER)
             .is_some_and(|value| value == session_reload_capability);
         if !authorized {
             write_daemon_auth_broker_response(
@@ -3479,7 +3502,8 @@ async fn handle_daemon_auth_broker_request<
     }
 
     if method == "POST" && path == daemon_auth::SESSION_RELOAD_PATH {
-        let authorized = http_header_value(&request, daemon_auth::SESSION_RELOAD_CAPABILITY_HEADER)
+        let authorized = request
+            .header(daemon_auth::SESSION_RELOAD_CAPABILITY_HEADER)
             .is_some_and(|value| value == session_reload_capability);
         if !authorized {
             write_daemon_auth_broker_response(
@@ -3513,9 +3537,9 @@ async fn handle_daemon_auth_broker_request<
     }
 
     if method == "GET" && path == xmatrix_cli_core::run_env::RUN_ENV_PATH {
-        let capability = http_header_value(&request, DAEMON_AUTH_CAPABILITY_ENV).or_else(|| {
-            http_header_value(&request, xmatrix_cli_core::run_env::RUN_ENV_CAPABILITY_HEADER)
-        });
+        let capability = request
+            .header(DAEMON_AUTH_CAPABILITY_ENV)
+            .or_else(|| request.header(xmatrix_cli_core::run_env::RUN_ENV_CAPABILITY_HEADER));
         match capability.and_then(|capability| daemon_agent_run_env(&capabilities, capability)) {
             Some(env) => {
                 let body = serde_json::to_string(env.as_ref()).unwrap_or_else(|_| "{}".into());
@@ -3539,8 +3563,9 @@ async fn handle_daemon_auth_broker_request<
         return;
     }
 
-    let capability = http_header_value(&request, DAEMON_AUTH_CAPABILITY_ENV)
-        .or_else(|| http_header_value(&request, "x-xmatrix-auth-capability"));
+    let capability = request
+        .header(DAEMON_AUTH_CAPABILITY_ENV)
+        .or_else(|| request.header("x-xmatrix-auth-capability"));
     let grant =
         capability.and_then(|capability| take_daemon_agent_auth_grant(&capabilities, capability));
     let Some((context, reusable_token)) = grant else {
@@ -3585,14 +3610,12 @@ struct AgentRunTokenResponse {
 /// through a login on the host.
 async fn handle_git_credential_request<S: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin>(
     stream: &mut S,
-    request: &str,
+    request: &DaemonLocalHttpRequest,
     hub_url: &str,
     relay: &SharedMachineDaemonConnection,
     git_credentials: &DaemonGitCredentialGrants,
 ) {
-    let Some(capability) =
-        http_header_value(request, git_credential::GIT_CREDENTIAL_CAPABILITY_HEADER)
-    else {
+    let Some(capability) = request.header(git_credential::GIT_CREDENTIAL_CAPABILITY_HEADER) else {
         write_daemon_auth_broker_response(
             stream,
             "401 Unauthorized",
@@ -3601,10 +3624,8 @@ async fn handle_git_credential_request<S: tokio::io::AsyncRead + tokio::io::Asyn
         .await;
         return;
     };
-    let repository = request
-        .split_once("\r\n\r\n")
-        .map(|(_, body)| body)
-        .and_then(|body| serde_json::from_str::<GitCredentialRequestBody>(body).ok())
+    let repository = serde_json::from_slice::<GitCredentialRequestBody>(&request.body)
+        .ok()
         .map(|body| body.repository)
         .unwrap_or_default();
     let repository = repository.trim();
@@ -3700,17 +3721,6 @@ async fn mint_agent_run_token_with_machine_credential(
     Ok(response.token)
 }
 
-fn http_header_value<'a>(request: &'a str, name: &str) -> Option<&'a str> {
-    request.lines().skip(1).find_map(|line| {
-        let (key, value) = line.split_once(':')?;
-        if key.trim().eq_ignore_ascii_case(name) {
-            Some(value.trim())
-        } else {
-            None
-        }
-    })
-}
-
 async fn write_daemon_json_result<S: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin>(
     stream: &mut S,
     result: error::Result<Value>,
@@ -3733,13 +3743,10 @@ async fn write_daemon_auth_broker_response<
     status: &str,
     body: &str,
 ) {
-    let response = format!(
-        "HTTP/1.1 {status}\r\ncontent-type: application/json\r\ncache-control: no-store\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{}",
-        body.len(),
-        body
-    );
-    let _ = stream.write_all(response.as_bytes()).await;
-    let _ = stream.flush().await;
+    xmatrix_cli_core::local_http_response::write_local_http_json_response(
+        stream, status, body, true, false,
+    )
+    .await;
 }
 
 #[cfg(test)]
