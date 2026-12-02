@@ -100,7 +100,7 @@ async function readShard(
     if (!space) return null;
 
     const totals = (await transaction.query<TotalsRow>({
-      name: "postgres_admin_space_totals_v1",
+      name: "postgres_admin_space_totals_v2",
       text: `WITH space_messages AS (
           SELECT author_kind, created_at FROM data.messages
           WHERE space_id = $1 AND container_kind = 'channel' AND deleted_at IS NULL
@@ -130,7 +130,7 @@ async function readShard(
     }))[0];
 
     const members = await transaction.query<MemberRow>({
-      name: "postgres_admin_space_members_v1",
+      name: "postgres_admin_space_members_v2",
       text: `SELECT m.user_id, m.email, m.role, m.created_at,
           (SELECT COUNT(*) FROM data.messages msg WHERE msg.space_id = m.space_id
             AND msg.container_kind = 'channel'
@@ -207,7 +207,7 @@ async function readShard(
     });
 
     const activity = await transaction.query<ActivityRow>({
-      name: "postgres_admin_space_activity_v1",
+      name: "postgres_admin_space_activity_v2",
       text: `SELECT to_char(date_trunc('day', created_at AT TIME ZONE 'UTC'), 'YYYY-MM-DD') AS day,
           COUNT(*) AS messages,
           COUNT(*) FILTER (WHERE author_kind = 'user') AS human_messages,

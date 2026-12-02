@@ -122,7 +122,7 @@ export async function rollUpAdminActivity(
     const values = from === null ? [through] : [from, through];
     await transaction.query({ name: `admin_activity_rollup_clear_${from === null ? "first" : "next"}_v1`,
       text: remove, values, maxRows: 0 });
-    await transaction.query({ name: `admin_activity_rollup_settle_${from === null ? "first" : "next"}_v1`,
+    await transaction.query({ name: `admin_activity_rollup_settle_${from === null ? "first" : "next"}_v2`,
       text: insert, values, maxRows: 0 });
     await transaction.query({
       name: "admin_activity_rollup_advance_v1",

@@ -119,7 +119,7 @@ async function readShard(
   const bound = ADMIN_USER_DETAIL_MAX_ROWS;
   return adminReadTransaction(database, `admin-user-detail:${shardId}`, "admin.user.detail.read", async (transaction) => {
     const memberships = await transaction.query<MembershipRow>({
-      name: "postgres_admin_user_spaces_v1",
+      name: "postgres_admin_user_spaces_v2",
       text: `SELECT m.space_id, s.name, m.role, s.owner_user_id, m.created_at AS joined_at,
           (SELECT COUNT(*) FROM data.space_members all_members
             WHERE all_members.space_id = m.space_id) AS members,
@@ -156,7 +156,7 @@ async function readShard(
     }) : [];
 
     const connectors = await transaction.query<ConnectorRow>({
-      name: "postgres_admin_user_connectors_v2",
+      name: "postgres_admin_user_connectors_v3",
       text: `WITH connections AS MATERIALIZED (
           SELECT connection_id, space_id, provider_id, provider_name, status, created_at, last_checked_at
           FROM data.app_connector_connections WHERE created_by = $1
@@ -216,7 +216,7 @@ async function readShard(
     }))[0] : undefined;
     const settledThrough = settled?.settled_through ? adminDate(settled.settled_through) : null;
     const messages = spaceIds.length ? (await transaction.query<MessageRow>({
-      name: "postgres_admin_user_messages_v2",
+      name: "postgres_admin_user_messages_v3",
       text: POSTGRES_ADMIN_USER_MESSAGES_QUERY,
       values: [spaceIds, userId, window7d.firstDay, window30d.firstDay,
         settledThrough === null ? "-infinity" : `${adminDayAfter(settledThrough)}T00:00:00.000Z`, window.firstDay],
