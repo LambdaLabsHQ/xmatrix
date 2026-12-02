@@ -677,22 +677,21 @@ final class WebContainerTests: XCTestCase {
 
     func testArmedAttachmentSourceScriptConsumesOnceAndIgnoresExpiredRecords() async throws {
         let webView = WKWebView(frame: .zero)
-        let nowMs = Int64(Date().timeIntervalSince1970 * 1000)
-
-        _ = try await webView.evaluateJavaScript(
-            "window.__xmatrixPendingAttachmentSource = { source: 'photos', expiresAt: \(nowMs + 5000) }; true;"
-        )
-        let first = try await webView.evaluateJavaScript(NativeAttachmentPicker.readArmedSourceScript)
+        // Use WebKit's clock after the web process has started.
+        let first = try await webView.evaluateJavaScript("""
+        window.__xmatrixPendingAttachmentSource = { source: 'photos', expiresAt: Date.now() + 5000 };
+        \(NativeAttachmentPicker.readArmedSourceScript)
+        """)
         XCTAssertEqual(NativeAttachmentPicker.parseArmedSource(first), .photos)
         // Second call (e.g. profile avatar picker) sees nil.
         let second = try await webView.evaluateJavaScript(NativeAttachmentPicker.readArmedSourceScript)
         XCTAssertNil(NativeAttachmentPicker.parseArmedSource(second))
 
         // Expired record is cleared and ignored.
-        _ = try await webView.evaluateJavaScript(
-            "window.__xmatrixPendingAttachmentSource = { source: 'camera', expiresAt: \(nowMs - 1000) }; true;"
-        )
-        let expired = try await webView.evaluateJavaScript(NativeAttachmentPicker.readArmedSourceScript)
+        let expired = try await webView.evaluateJavaScript("""
+        window.__xmatrixPendingAttachmentSource = { source: 'camera', expiresAt: Date.now() - 1000 };
+        \(NativeAttachmentPicker.readArmedSourceScript)
+        """)
         XCTAssertNil(NativeAttachmentPicker.parseArmedSource(expired))
     }
 
